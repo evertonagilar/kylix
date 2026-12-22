@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+KYLIX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [ ! -f "$KYLIX_ROOT/build/shim/compile.beam" ] || [ ! -f "$KYLIX_ROOT/build/stage2/kylix_beam.beam" ]; then
+    make -C "$KYLIX_ROOT" shim
+fi
+
+export PATH="$KYLIX_ROOT/bin:$PATH"
+export ERL_AFLAGS="-pa $KYLIX_ROOT/build/shim -pa $KYLIX_ROOT/build/stage2 ${ERL_AFLAGS:-}"
+
+if [ $# -eq 0 ]; then
+    echo "Usage: $(basename "$0") <command> [args...]"
+    echo "Example: $(basename "$0") ./build.sh"
+    exit 1
+fi
+
+exec "$@"

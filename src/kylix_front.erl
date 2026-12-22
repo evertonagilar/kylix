@@ -3,7 +3,7 @@
 %%% Full Erlang/OTP 29 syntax support, self-contained.
 %%%-------------------------------------------------------------------
 -module(kylix_front).
--export([parse_file/2, parse_string/3, scan/1]).
+-export([parse_file/2, parse_string/3, parse_abs_forms/2, scan/1]).
 
 %% ===================================================================
 %% Public API
@@ -27,6 +27,35 @@ parse_string(Src, File, Opts) ->
                 Err -> Err
             end;
         Err -> Err
+    end.
+
+parse_abs_forms(AbsForms, Opts) ->
+    File = case [F || {attribute, _, file, {F, _}} <- AbsForms] of
+        [F0 | _] -> F0;
+        [] -> "nofile"
+    end,
+    BaseMod = #{
+        file => File,
+        module => undefined,
+        exports => [],
+        imports => [],
+        records => #{},
+        native_records => [],
+        export_records => [],
+        attrs => [],
+        raw_attrs => [],
+        compile_opts => Opts,
+        on_load => undefined,
+        nifs => [],
+        unsafe => [],
+        functions => []
+    },
+    try
+        Mod1 = abs_to_mod(AbsForms, BaseMod),
+        Mod2 = apply_parse_transforms(Mod1, Opts),
+        {ok, Mod2}
+    catch
+        throw:{parse_error, Err} -> {error, Err}
     end.
 
 %% ===================================================================

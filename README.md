@@ -28,9 +28,20 @@ make test-compat
 # Build e execução real do erlangMS/ems-bus (+ 9 dependências) compilado pelo Kylix Stage 2
 make test-emsbus
 
-# Executar tudo (bootstrap + compatibilidade + ems-bus)
+# Executar tudo (bootstrap + shim + compatibilidade + ems-bus via rebar3)
 make test
 ```
+
+### Usar o Kylix como compilador drop-in em qualquer projeto `rebar3` / `erlc` (sem alterar `build.sh` nem `start.sh`)
+
+```bash
+# Exemplo com o erlangMS/ems-bus sem modificar nada no projeto:
+cd test/projects/ems-bus
+../../../bin/kylix-run ./build.sh
+./start.sh
+```
+
+`bin/kylix-run` coloca o shim `compile.beam` (compilado pelo próprio Kylix Stage 2) e `bin/erlc` à frente do compilador oficial do OTP via `ERL_AFLAGS` e `PATH`, garantindo que 100% dos `.beam` gerados pelo `rebar3` sejam compilados pelo Kylix (`compile_info` com `{version, "kylix-0.1"}`).
 
 ### Compilar arquivos diretamente com o Kylix Stage 2
 

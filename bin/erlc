@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+KYLIX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+exec erl -pa "$KYLIX_ROOT/build/stage2" -noshell \
+    -eval 'kylix_beam:main(init:get_plain_arguments()), halt(0).' \
+    -- "$@"

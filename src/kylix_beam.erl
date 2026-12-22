@@ -3,7 +3,8 @@
 %%% Emits deterministic Erlang/OTP 29 .beam bytecode directly.
 %%%-------------------------------------------------------------------
 -module(kylix_beam).
--export([compile_file/1, compile_file/2, compile_string/3, emit/2, main/1]).
+-export([compile_file/1, compile_file/2, compile_string/3, compile_forms/2,
+         erl_file/2, erl_forms/2, format_error/1, emit/2, main/1]).
 
 %% ===================================================================
 %% Public Driver API & CLI
@@ -13,7 +14,8 @@ compile_file(File) ->
     compile_file(File, []).
 
 compile_file(File, Opts) ->
-    case kylix_front:parse_file(File, Opts) of
+    FilePath = resolve_erl_file(File),
+    case kylix_front:parse_file(FilePath, Opts) of
         {ok, ModAST} -> compile_ast(ModAST, Opts);
         Err -> Err
     end.
@@ -24,24 +26,88 @@ compile_string(Src, File, Opts) ->
         Err -> Err
     end.
 
+compile_forms(AbsForms, Opts) ->
+    case kylix_front:parse_abs_forms(AbsForms, Opts) of
+        {ok, ModAST} -> compile_ast(ModAST, Opts);
+        Err -> Err
+    end.
+
+%% Standard OTP compile:file/2 & compile:forms/2 compatible return values (for rebar3 / erlc / qlc)
+erl_file(File, Opts0) ->
+    Opts = normalize_opts(Opts0),
+    FilePath = resolve_erl_file(File),
+    Res = compile_file(FilePath, Opts),
+    format_compile_res(Res, FilePath, Opts).
+
+erl_forms(AbsForms, Opts0) ->
+    Opts = normalize_opts(Opts0),
+    Res = compile_forms(AbsForms, Opts),
+    format_compile_res(Res, "nofile", Opts).
+
+format_error(Reason) ->
+    io_lib:format("~p", [Reason]).
+
+resolve_erl_file(File) when is_atom(File) ->
+    resolve_erl_file(atom_to_list(File));
+resolve_erl_file(File) when is_list(File) ->
+    case filelib:is_regular(File) of
+        true -> File;
+        false ->
+            WithExt = File ++ ".erl",
+            case filelib:is_regular(WithExt) of
+                true -> WithExt;
+                false -> File
+            end
+    end.
+
+normalize_opts(Opts) when is_list(Opts) -> Opts;
+normalize_opts(Opt) -> [Opt].
+
+format_compile_res({ok, Mod}, _File, Opts) ->
+    case want_warnings(Opts) of
+        true -> {ok, Mod, []};
+        false -> {ok, Mod}
+    end;
+format_compile_res({ok, Mod, Bin}, _File, Opts) ->
+    case want_warnings(Opts) of
+        true -> {ok, Mod, Bin, []};
+        false -> {ok, Mod, Bin}
+    end;
+format_compile_res({error, Reason}, File, Opts) ->
+    case lists:member(report, Opts) orelse lists:member(report_errors, Opts) of
+        true -> io:format("~s: kylix error: ~p~n", [File, Reason]);
+        false -> ok
+    end,
+    case lists:member(return, Opts) orelse lists:member(return_errors, Opts) of
+        true -> {error, [{File, [{1, kylix_beam, Reason}]}], []};
+        false -> error
+    end.
+
+want_warnings(Opts) ->
+    lists:member(return, Opts) orelse lists:member(return_warnings, Opts).
+
 compile_ast(ModAST, Opts) ->
     case kylix_mid:lower(ModAST, Opts) of
         {ok, IRMod} ->
-            case emit(IRMod, Opts) of
-                {ok, BeamBin} ->
-                    Mod = maps:get(module, IRMod),
-                    case lists:member(binary, Opts) of
-                        true -> {ok, Mod, BeamBin};
-                        false ->
-                            OutDir = proplists:get_value(outdir, Opts, "."),
-                            OutFile = filename:join(OutDir, atom_to_list(Mod) ++ ".beam"),
-                            ok = filelib:ensure_dir(OutFile),
-                            case file:write_file(OutFile, BeamBin) of
-                                ok -> {ok, Mod};
-                                {error, R} -> {error, {write_beam, OutFile, R}}
-                            end
-                    end;
-                Err -> Err
+            Mod = maps:get(module, IRMod),
+            case lists:member(strong_validation, Opts) of
+                true -> {ok, Mod};
+                false ->
+                    case emit(IRMod, Opts) of
+                        {ok, BeamBin} ->
+                            case lists:member(binary, Opts) of
+                                true -> {ok, Mod, BeamBin};
+                                false ->
+                                    OutDir = proplists:get_value(outdir, Opts, "."),
+                                    OutFile = filename:join(OutDir, atom_to_list(Mod) ++ ".beam"),
+                                    ok = filelib:ensure_dir(OutFile),
+                                    case file:write_file(OutFile, BeamBin) of
+                                        ok -> {ok, Mod};
+                                        {error, R} -> {error, {write_beam, OutFile, R}}
+                                    end
+                            end;
+                        Err -> Err
+                    end
             end;
         Err -> Err
     end.
