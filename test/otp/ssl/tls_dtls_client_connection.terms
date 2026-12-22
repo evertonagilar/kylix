@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — tls_dtls_client_connection
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, abbreviated, [internal, undefined, undefined]}.
+{isolated, certify, [internal, undefined, undefined]}.
+{isolated, cipher, [internal, undefined, undefined]}.
+{isolated, connection, [{}, renegotiate, undefined]}.
+{isolated, downgrade, [sample, sample, sample]}.
+{isolated, handle_session, [undefined, 1, undefined, [], undefined, undefined, undefined]}.
+{isolated, hello, [internal, undefined, undefined]}.
+{isolated, user_hello, [sample, sample, sample]}.
+{isolated, wait_stapling, [internal, undefined, undefined]}.

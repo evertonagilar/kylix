@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — erl_compile
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, compile, [[], undefined]}.
+{isolated, compile_cmdline, []}.

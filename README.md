@@ -25,6 +25,108 @@ Um compilador **Erlang/OTP 29** minimalista e *self-hosting* em **apenas 3 arqui
 - **Rust** (`rustc`, edition 2021) — para compilar a `kylix_vm` (zero crates externos)
 - `git` e `make`
 
+## Docker e Compose
+
+A imagem `evertonagilar/kylix:1.0.0` inclui a Kylix VM, o compilador Stage 3
+e bibliotecas recompiladas pelo Kylix a partir dos fontes do OTP 29.2.1.
+O build compara os três estágios byte a byte. A imagem final roda como
+usuário `kylix` (UID 10001), sem `erl`, `erlc`, `beam.smp` ou Rust.
+
+Com Docker, BuildKit, Compose v2 ou superior, Git e Make, execute na raiz do projeto.
+
+```bash
+make docker-image
+docker run --rm evertonagilar/kylix:1.0.0
+
+# Compilar o ems-bus, iniciar o serviço e aguardar o healthcheck
+make docker-up
+curl -i http://127.0.0.1:2301/
+docker compose logs -f ems-bus
+make docker-down
+```
+
+`make docker-up` também funciona na primeira execução. Ele constrói a imagem
+localmente, baixa o ems-bus se necessário e usa o rebar3 com o Kylix para
+compilar a aplicação e as dependências dentro do Docker. O build verifica
+o campo `compile_info` de cada módulo. O Compose monta `build/docker/ebin`,
+`priv/conf`, `priv/catalog` e `priv/www` em modo somente leitura.
+
+O exemplo publica apenas HTTP na interface local. Para trocar a porta, use
+`EMS_HTTP_PORT=8080 make docker-up`. O banco usa `tmpfs` em
+`/app/priv/db` e perde os dados ao parar o container. O exemplo não inclui
+o dashboard nem os drivers ODBC.
+
+Para compilar e executar um módulo próprio com `main/1`, monte o diretório
+do código e use o UID do host para gravar o arquivo `.beam`.
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/app" \
+  evertonagilar/kylix:1.0.0 -main kylix_beam -o . meu_modulo.erl
+docker run --rm -v "$PWD:/app:ro" \
+  evertonagilar/kylix:1.0.0 -pa /app -main meu_modulo
+```
+
+### Bibliotecas do OTP e testes de conformidade
+
+O Dockerfile fixa a imagem de origem pelo digest. O compilador Stage 3
+executado sobre a BEAM oficial compila os 393 módulos de `stdlib`, `kernel`,
+`sasl`, `mnesia`, `inets`, `ssl` e `crypto`. Os arquivos `.app` e os cabeçalhos
+públicos acompanham os módulos em `/opt/kylix/lib`. O build confere a versão
+do compilador em cada `.beam` e compara as exportações com a distribuição oficial.
+
+A VM consulta os diretórios `ebin` de `KYLIX_OTP_LIB` depois dos caminhos
+explícitos. Quando as bibliotecas estão instaladas, a VM usa o código Erlang
+de `queue`, `orddict`, `gb_trees`, `proplists`, `base64`, `calendar` e `uri_string`,
+além de funções selecionadas de outros módulos. Ainda há chamadas atendidas
+em Rust. A presença de um módulo não garante acesso a NIFs, drivers ou
+serviços do ERTS. A imagem não inclui toda a cadeia de dependências do TLS.
+
+Cada módulo tem um arquivo em `test/otp/<aplicação>/<módulo>.terms`.
+O build confere as assinaturas dos arquivos contra as exportações da versão
+oficial. Falta de arquivo, função ausente e aridade extra interrompem o build.
+
+```bash
+# Verificação usada no build da imagem
+make test-otp-libs
+
+# Verificação de um módulo, incluindo seus casos isolados
+make test-otp-full MODULE=lists
+cat build/otp-libs/module.tsv
+
+# Suíte completa e relatório por função
+make test-otp-full
+awk -F '\t' 'NR == 1 || $6 != "pass"' build/otp-libs/full.tsv
+```
+
+O relatório rápido `coverage.tsv` compara as exportações e a rejeição de aridade
+incorreta nas duas VMs. Também executa os casos em lote. A marca `pending`
+indica que a chamada com aridade correta está na suíte isolada. Essa suíte
+é mais demorada e pode falhar mesmo quando a imagem foi construída.
+
+Os arquivos aceitam termos Erlang terminados por ponto. Por exemplo,
+`{reverse,[[1,2,3]]}.` testa `lists:reverse/1` no lote e
+`{isolated, map, [{fixture,inc},[1,2,3]]}.` testa `lists:map/2`
+com uma função criada localmente. Os dados e funções auxiliares ficam em
+`test/kylix_otp_probe.erl`. Use o modo isolado para novos casos que alteram
+estado, iniciam serviços ou podem bloquear. Cada caso isolado inicia duas
+VMs em processos separados, com diretórios temporários limpos, três segundos
+por execução e um contêiner sem rede externa ou montagem do projeto.
+
+A coluna `behavior` registra a comparação de retornos e exceções. Para os
+casos isolados, `same_error` indica o mesmo retorno `{error, Motivo}` e
+`same_exception` indica a mesma classe e motivo de exceção. Esses resultados
+cobrem o caminho de erro. As colunas `otp` e `kylix` resumem os resultados sem
+imprimir seus conteúdos. A suíte completa retorna erro se houver diferenças,
+chamadas sem implementação, falhas de preparação ou execuções inconclusivas.
+Compare o relatório com os argumentos do arquivo do módulo antes de atribuir
+uma diferença à VM. Relógios, identificadores, recursos nativos e serviços
+ausentes podem alterar os resultados. Casos com entradas inválidas não
+comprovam o funcionamento com entradas válidas.
+
+Os avisos de autoria e as licenças do [Erlang/OTP 29.2.1](https://github.com/erlang/otp/tree/OTP-29.2.1)
+e dos [dados Unicode](https://www.unicode.org/license.txt) acompanham a imagem
+em `/opt/kylix/licenses/OTP/`. Preserve esses arquivos ao redistribuir as bibliotecas.
+
 ## Como usar
 
 ```bash

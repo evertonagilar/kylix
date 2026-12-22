@@ -1,0 +1,10 @@
+%% OTP 29.2.1 — misc_supp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, assq, [sample, [1,2,3]]}.
+{isolated, format_pdict, [normal, undefined, undefined]}.
+{isolated, format_tuples, [[], undefined]}.
+{isolated, is_string, [[]]}.
+{isolated, modifier, [undefined]}.
+{isolated, multi_map, [reverse, []]}.
+{isolated, passq, [sample, [1,2,3]]}.

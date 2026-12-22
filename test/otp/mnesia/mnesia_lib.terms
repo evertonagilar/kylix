@@ -1,0 +1,145 @@
+%% OTP 29.2.1 — mnesia_lib
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, activate_debug_fun, [undefined, {fixture,inc}, undefined, "sample.txt", 1]}.
+{isolated, active_tables, []}.
+{isolated, add, [sample, sample]}.
+{isolated, add_list, [sample, [1,2,3]]}.
+{isolated, add_lsort, [sample, sample]}.
+{isolated, all_nodes, []}.
+{isolated, copy_file, [sample, undefined]}.
+{isolated, copy_holders, [[]]}.
+{isolated, core_file, []}.
+{isolated, coredump, []}.
+{isolated, coredump, [undefined]}.
+{isolated, create_counter, [sample]}.
+{isolated, cs_to_nodes, [[]]}.
+{isolated, cs_to_storage_type, [nonode@nohost, []]}.
+{isolated, db_chunk, [{}, sample]}.
+{isolated, db_erase, [sample, sample]}.
+{isolated, db_erase, [ram_copies, sample, sample]}.
+{isolated, db_erase_tab, [sample]}.
+{isolated, db_erase_tab, [ram_copies, sample]}.
+{isolated, db_first, [sample]}.
+{isolated, db_first, [ram_copies, sample]}.
+{isolated, db_fixtable, [ets, sample, true]}.
+{isolated, db_foldl, [{fixture,inc}, [], sample]}.
+{isolated, db_foldl, [undefined, {fixture,inc}, [], sample]}.
+{isolated, db_foldl, [ram_copies, {fixture,inc}, [], sample, undefined, 1]}.
+{isolated, db_get, [sample, sample]}.
+{isolated, db_get, [ram_copies, sample, sample]}.
+{isolated, db_init_chunk, [sample]}.
+{isolated, db_init_chunk, [sample, 1]}.
+{isolated, db_init_chunk, [{}, sample, 1]}.
+{isolated, db_last, [sample]}.
+{isolated, db_last, [ram_copies, sample]}.
+{isolated, db_match_erase, [sample, '_']}.
+{isolated, db_match_erase, [ram_copies, sample, undefined]}.
+{isolated, db_match_object, [sample, undefined]}.
+{isolated, db_match_object, [undefined, sample, undefined]}.
+{isolated, db_next_key, [sample, sample]}.
+{isolated, db_next_key, [ram_copies, sample, sample]}.
+{isolated, db_prev_key, [sample, sample]}.
+{isolated, db_prev_key, [ram_copies, sample, sample]}.
+{isolated, db_put, [sample, sample]}.
+{isolated, db_put, [ram_copies, sample, sample]}.
+{isolated, db_select, [sample, undefined]}.
+{isolated, db_select, [undefined, sample, undefined]}.
+{isolated, db_select_cont, [{}, undefined, []]}.
+{isolated, db_select_init, [{}, sample, undefined, 1]}.
+{isolated, db_select_rev, [sample, undefined]}.
+{isolated, db_select_rev, [undefined, sample, undefined]}.
+{isolated, db_select_rev_init, [{}, sample, undefined, 1]}.
+{isolated, db_slot, [sample, []]}.
+{isolated, db_slot, [ram_copies, sample, []]}.
+{isolated, db_update_counter, [sample, 1, sample]}.
+{isolated, db_update_counter, [ram_copies, sample, 1, sample]}.
+{isolated, dbg_out, ["sample", []]}.
+{isolated, deactivate_debug_fun, [undefined, "sample.txt", 1]}.
+{isolated, del, [sample, sample]}.
+{isolated, dets_sync_close, [sample]}.
+{isolated, dets_sync_open, [sample, []]}.
+{isolated, dets_sync_open, [sample, undefined, "sample.txt"]}.
+{isolated, dets_to_ets, [undefined, sample, "sample.txt", sample, undefined, undefined]}.
+{isolated, dir, []}.
+{isolated, dir, ["sample.txt"]}.
+{isolated, dir_info, []}.
+{isolated, dirty_rpc_error_tag, [sample]}.
+{isolated, disk_type, [sample]}.
+{isolated, disk_type, [sample, ordered_set]}.
+{isolated, dist_coredump, []}.
+{isolated, elems, [1, []]}.
+{isolated, ensure_loaded, [undefined]}.
+{isolated, error, ["sample", []]}.
+{isolated, error_desc, [nested_transaction]}.
+{isolated, etype, [1]}.
+{isolated, eval_debug_fun, [undefined, undefined, "sample.txt", undefined]}.
+{isolated, exists, ["sample.txt"]}.
+{isolated, fatal, ["sample", []]}.
+{isolated, fix_error, [1]}.
+{isolated, get_node_number, []}.
+{isolated, have_majority, [sample, []]}.
+{isolated, have_majority, [sample, [], []]}.
+{isolated, important, ["sample", []]}.
+{isolated, incr_counter, [sample]}.
+{isolated, incr_counter, [sample, 1]}.
+{isolated, intersect, [[1,2,3], [1,2,3]]}.
+{isolated, is_debug_compiled, []}.
+{isolated, is_running, []}.
+{isolated, is_running, [nonode@nohost]}.
+{isolated, is_running_remote, []}.
+{isolated, is_string, [[]]}.
+{isolated, key_search_all, [sample, [], []]}.
+{isolated, key_search_delete, [sample, [], []]}.
+{isolated, last_error, []}.
+{isolated, local_active_tables, []}.
+{isolated, lock_table, [sample]}.
+{isolated, mkcore, [undefined]}.
+{isolated, not_active_here, [sample]}.
+{isolated, other_val, [sample, []]}.
+{isolated, overload_read, []}.
+{isolated, overload_read, [1]}.
+{isolated, overload_set, [sample, true]}.
+{isolated, pad_name, [[], 1, undefined]}.
+{isolated, random_time, [[], undefined]}.
+{isolated, read_counter, [sample]}.
+{isolated, readable_indecies, [sample]}.
+{isolated, remote_copy_holders, [[]]}.
+{isolated, report_fatal, ["sample", []]}.
+{isolated, report_system_event, [undefined]}.
+{isolated, running_nodes, []}.
+{isolated, running_nodes, [[]]}.
+{isolated, schema_cs_to_storage_type, [nonode@nohost, []]}.
+{isolated, scratch_debug_fun, []}.
+{isolated, search_delete, [sample, [1,2,3]]}.
+{isolated, semantics, [{}, sample]}.
+{isolated, set, [sample, sample]}.
+{isolated, set_counter, [sample, sample]}.
+{isolated, set_local_content_whereabouts, [sample]}.
+{isolated, set_remote_where_to_read, [sample]}.
+{isolated, set_remote_where_to_read, [sample, undefined]}.
+{isolated, show, [1]}.
+{isolated, show, [1, 1]}.
+{isolated, sort_commit, [[1,2,3]]}.
+{isolated, storage_type_at_node, [nonode@nohost, sample]}.
+{isolated, tab2dat, [sample]}.
+{isolated, tab2dcd, [sample]}.
+{isolated, tab2dcl, [sample]}.
+{isolated, tab2dmp, [sample]}.
+{isolated, tab2logtmp, [sample]}.
+{isolated, tab2tmp, [sample]}.
+{isolated, to_list, [1]}.
+{isolated, union, [[], [1,2,3]]}.
+{isolated, uniq, [[]]}.
+{isolated, unlock_table, [sample]}.
+{isolated, unset, [sample]}.
+{isolated, val, [sample]}.
+{isolated, validate_key, [sample, sample]}.
+{isolated, validate_record, [sample, sample]}.
+{isolated, vcore, []}.
+{isolated, vcore, [<<"abc">>]}.
+{isolated, verbose, ["sample", []]}.
+{isolated, view, []}.
+{isolated, view, ["sample.txt"]}.
+{isolated, view, ["sample.txt", dat]}.
+{isolated, warning, ["sample", []]}.

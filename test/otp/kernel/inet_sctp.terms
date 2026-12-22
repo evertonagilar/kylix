@@ -1,0 +1,18 @@
+%% OTP 29.2.1 — inet_sctp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, close, ["sample"]}.
+{isolated, connect, ["sample", undefined, [], 0]}.
+{isolated, connect, ["sample", {127,0,0,1}, 0, [], 0]}.
+{isolated, connectx, ["sample", [], []]}.
+{isolated, connectx, ["sample", [], 0, []]}.
+{isolated, getaddr, [{127,0,0,1}]}.
+{isolated, getaddr, [{127,0,0,1}, 0]}.
+{isolated, getserv, [0]}.
+{isolated, listen, ["sample", true]}.
+{isolated, open, [[]]}.
+{isolated, peeloff, ["sample", undefined]}.
+{isolated, recv, ["sample", 0]}.
+{isolated, send, ["sample", undefined, undefined, sample]}.
+{isolated, sendmsg, ["sample", undefined, sample]}.
+{isolated, translate_ip, [{127,0,0,1}]}.

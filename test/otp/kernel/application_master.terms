@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — application_master
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, get_child, [undefined]}.
+{isolated, init, [undefined, undefined, sample]}.
+{isolated, start_it, [sample, sample, sample, sample]}.
+{isolated, start_link, [undefined, sample]}.
+{isolated, start_type, []}.
+{isolated, stop, [undefined]}.

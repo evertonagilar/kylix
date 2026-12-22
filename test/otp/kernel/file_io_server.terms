@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — file_io_server
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, count_and_find, [<<"abc">>, 1, undefined]}.
+{isolated, format_error, [{}]}.
+{isolated, start, [undefined, "sample.txt", []]}.
+{isolated, start_link, [undefined, "sample.txt", []]}.

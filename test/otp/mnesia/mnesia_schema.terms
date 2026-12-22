@@ -1,0 +1,88 @@
+%% OTP 29.2.1 — mnesia_schema
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_backend_type, [sample, lists]}.
+{isolated, add_index_plugin, [sample, lists, reverse]}.
+{isolated, add_snmp, [sample, undefined]}.
+{isolated, add_table_copy, [sample, nonode@nohost, undefined]}.
+{isolated, add_table_index, [sample, []]}.
+{isolated, arrange_restore, [1, {fixture,inc}, []]}.
+{isolated, attr_tab_to_pos, [sample, []]}.
+{isolated, attr_to_pos, [{}, undefined]}.
+{isolated, backend_types, []}.
+{isolated, change_table_access_mode, [sample, 1]}.
+{isolated, change_table_copy_type, [sample, nonode@nohost, []]}.
+{isolated, change_table_frag, [sample, undefined]}.
+{isolated, change_table_load_order, [sample, undefined]}.
+{isolated, change_table_majority, [sample, undefined]}.
+{isolated, check_duplicates, [sample, []]}.
+{isolated, check_keys, [sample, [], [1,2,3]]}.
+{isolated, create_table, [[]]}.
+{isolated, cs2list, [[]]}.
+{isolated, del_snmp, [sample]}.
+{isolated, del_table_copy, [sample, nonode@nohost]}.
+{isolated, del_table_index, [sample, []]}.
+{isolated, delete_backend_type, [sample]}.
+{isolated, delete_cstruct, [undefined, []]}.
+{isolated, delete_index_plugin, [1]}.
+{isolated, delete_schema, [[]]}.
+{isolated, delete_schema2, []}.
+{isolated, delete_table, [sample]}.
+{isolated, delete_table_property, [sample, undefined]}.
+{isolated, do_add_backend_type, [sample, lists]}.
+{isolated, do_add_index_plugin, [sample, lists, reverse]}.
+{isolated, do_change_table_copy_type, [sample, nonode@nohost, []]}.
+{isolated, do_create_table, [undefined]}.
+{isolated, do_delete_backend_type, [sample]}.
+{isolated, do_delete_index_plugin, [{}]}.
+{isolated, do_delete_table, [schema]}.
+{isolated, do_delete_table_property, [sample, undefined]}.
+{isolated, do_read_table_property, [sample, sample]}.
+{isolated, do_write_table_property, [sample, sample]}.
+{isolated, dump_tables, [[]]}.
+{isolated, ensure_active, [[]]}.
+{isolated, ensure_no_schema, [[]]}.
+{isolated, get_create_list, [sample]}.
+{isolated, get_initial_schema, [undefined, [], []]}.
+{isolated, get_table_properties, [sample]}.
+{isolated, get_tid_ts_and_lock, [sample, undefined]}.
+{isolated, incr_version, [[]]}.
+{isolated, index_plugins, []}.
+{isolated, info, []}.
+{isolated, info, [sample]}.
+{isolated, init, [undefined]}.
+{isolated, init_backends, []}.
+{isolated, insert_cstruct, [undefined, [], []]}.
+{isolated, insert_schema_ops, [{}, []]}.
+{isolated, is_remote_member, [sample]}.
+{isolated, list2cs, [[1,2,3]]}.
+{isolated, list2cs, [[1,2,3], []]}.
+{isolated, lock_schema, []}.
+{isolated, make_create_table, [[]]}.
+{isolated, make_delete_table, [sample, 1]}.
+{isolated, merge_schema, []}.
+{isolated, merge_schema, [undefined]}.
+{isolated, move_table, [sample, undefined, undefined]}.
+{isolated, normalize_cs, [[], nonode@nohost]}.
+{isolated, opt_create_dir, [undefined, "sample.txt"]}.
+{isolated, pick, [sample, sample, [1,2,3], undefined]}.
+{isolated, prepare_commit, [undefined, undefined, undefined]}.
+{isolated, purge_dir, ["sample.txt", "sample.txt"]}.
+{isolated, purge_tmp_files, []}.
+{isolated, ram_delete_table, [sample, undefined]}.
+{isolated, read_cstructs_from_disc, []}.
+{isolated, read_nodes, []}.
+{isolated, remote_read_schema, []}.
+{isolated, restore, [undefined]}.
+{isolated, restore, [undefined, []]}.
+{isolated, restore, [undefined, [], lists]}.
+{isolated, schema_coordinator, [undefined, {fixture,inc}, undefined]}.
+{isolated, schema_transaction, [{fixture,inc}]}.
+{isolated, set_where_to_read, [sample, nonode@nohost, []]}.
+{isolated, transform_table, [sample, {fixture,inc}, [], undefined]}.
+{isolated, undo_prepare_commit, [undefined, undefined]}.
+{isolated, unlock_schema, []}.
+{isolated, verify, [undefined, {fixture,inc}, undefined]}.
+{isolated, version, []}.
+{isolated, vsn_cs2list, [[]]}.
+{isolated, write_table_property, [sample, sample]}.

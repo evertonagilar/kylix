@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — erl_compile_server
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, compile, [[]]}.
+{isolated, handle_call, [{}, sample, undefined]}.
+{isolated, handle_cast, [undefined, sample]}.
+{isolated, handle_info, [{}, undefined]}.
+{isolated, init, [[]]}.
+{isolated, start_link, []}.

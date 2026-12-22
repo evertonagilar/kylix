@@ -1,0 +1,25 @@
+%% OTP 29.2.1 — zip
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, create, [1, []]}.
+{isolated, create, [1, [], 1]}.
+{isolated, extract, [1]}.
+{isolated, extract, [1, 1]}.
+{isolated, foldl, [{fixture,inc}, [], {}]}.
+{isolated, list_dir, [1]}.
+{isolated, list_dir, [1, []]}.
+{isolated, t, [1]}.
+{isolated, table, [1]}.
+{isolated, table, [1, 1]}.
+{isolated, tt, [1]}.
+{isolated, unzip, [1]}.
+{isolated, unzip, [1, []]}.
+{isolated, zip, [1, "sample.txt"]}.
+{isolated, zip, [1, "sample.txt", []]}.
+{isolated, zip_close, [undefined]}.
+{isolated, zip_get, [undefined]}.
+{isolated, zip_get, ["sample.txt", undefined]}.
+{isolated, zip_get_crc32, ["sample.txt", undefined]}.
+{isolated, zip_list_dir, [undefined]}.
+{isolated, zip_open, [undefined]}.
+{isolated, zip_open, [undefined, []]}.

@@ -1,0 +1,10 @@
+%% OTP 29.2.1 — erl_signal_handler
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, "sample", []]}.
+{isolated, handle_call, [sample, "sample"]}.
+{isolated, handle_event, [sigusr1, "sample"]}.
+{isolated, handle_info, [undefined, "sample"]}.
+{isolated, init, [[]]}.
+{isolated, start, []}.
+{isolated, terminate, [[], "sample"]}.

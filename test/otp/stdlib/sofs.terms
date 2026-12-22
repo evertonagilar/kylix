@@ -1,0 +1,89 @@
+%% OTP 29.2.1 — sofs
+{module_info,[]}.
+{module_info,[module]}.
+{a_function,[[{1,a},{1,b}]]}.
+{is_set,"*"}.
+{is_sofs_set,"*"}.
+{is_type,"*"}.
+{is_type,[atom]}.
+{is_type,[{a,b}]}.
+{is_type,[[atom]]}.
+{relation,[[a,b,c]]}.
+{isolated, a_function, [[{1,2},{2,3}], [{atom,atom}]]}.
+{isolated, canonical_relation, [{fixture,set_of_sets}]}.
+{isolated, composite, [{fixture,relation}, {fixture,relation}]}.
+{isolated, constant_function, [{fixture,sofs_set}, {fixture,sofs_value}]}.
+{isolated, converse, [{fixture,relation}]}.
+{isolated, difference, [{fixture,sofs_set}, {fixture,sofs_set2}]}.
+{isolated, digraph_to_family, [{fixture,digraph}]}.
+{isolated, digraph_to_family, [{fixture,digraph}, [{atom,[atom]}]]}.
+{isolated, domain, [{fixture,relation}]}.
+{isolated, drestriction, [{fixture,relation}, {fixture,sofs_set}]}.
+{isolated, drestriction, [1, {fixture,relation}, {fixture,sofs_set}]}.
+{isolated, empty_set, []}.
+{isolated, extension, [{fixture,relation}, {fixture,sofs_set}, {fixture,sofs_value}]}.
+{isolated, fam2rel, [{fixture,family}]}.
+{isolated, family, [[{1,[2,3]},{2,[3]}]]}.
+{isolated, family, [[{1,[2,3]},{2,[3]}], [{atom,[atom]}]]}.
+{isolated, family_difference, [{fixture,family}, {fixture,family}]}.
+{isolated, family_domain, [{fixture,rel_family}]}.
+{isolated, family_field, [{fixture,rel_family}]}.
+{isolated, family_intersection, [{fixture,family}]}.
+{isolated, family_intersection, [{fixture,family}, {fixture,family}]}.
+{isolated, family_projection, [{fixture,sofs_projection}, {fixture,family}]}.
+{isolated, family_range, [{fixture,rel_family}]}.
+{isolated, family_specification, [{fixture,nonempty}, {fixture,family}]}.
+{isolated, family_to_digraph, [{fixture,family}]}.
+{isolated, family_to_digraph, [{fixture,family}, []]}.
+{isolated, family_to_relation, [{fixture,family}]}.
+{isolated, family_union, [{fixture,family}]}.
+{isolated, family_union, [{fixture,family}, {fixture,family}]}.
+{isolated, field, [{fixture,relation}]}.
+{isolated, from_external, [[1,2,3], [atom]]}.
+{isolated, from_sets, [{fixture,set_list}]}.
+{isolated, from_term, [[1,2,3]]}.
+{isolated, from_term, [[1,2,3], [atom]]}.
+{isolated, image, [{fixture,relation}, {fixture,sofs_set}]}.
+{isolated, intersection, [{fixture,set_of_sets}]}.
+{isolated, intersection, [{fixture,sofs_set}, {fixture,sofs_set2}]}.
+{isolated, intersection_of_family, [{fixture,family}]}.
+{isolated, inverse, [{fixture,relation}]}.
+{isolated, inverse_image, [{fixture,relation}, {fixture,sofs_set}]}.
+{isolated, is_a_function, [{fixture,relation}]}.
+{isolated, is_disjoint, [{fixture,sofs_set}, {fixture,sofs_set2}]}.
+{isolated, is_empty_set, [{fixture,sofs_set}]}.
+{isolated, is_equal, [{fixture,sofs_set}, {fixture,sofs_set2}]}.
+{isolated, is_subset, [{fixture,sofs_set}, {fixture,sofs_set2}]}.
+{isolated, join, [{fixture,relation}, 2, {fixture,relation}, 1]}.
+{isolated, multiple_relative_product, [{fixture,relation_pair}, {fixture,relation}]}.
+{isolated, no_elements, [{fixture,sofs_set}]}.
+{isolated, partition, [{fixture,set_of_sets}]}.
+{isolated, partition, [1, {fixture,relation}]}.
+{isolated, partition, [1, {fixture,relation}, {fixture,sofs_set}]}.
+{isolated, partition_family, [1, {fixture,relation}]}.
+{isolated, product, [{fixture,set_pair}]}.
+{isolated, product, [{fixture,sofs_set}, {fixture,sofs_set2}]}.
+{isolated, projection, [1, {fixture,relation}]}.
+{isolated, range, [{fixture,relation}]}.
+{isolated, rel2fam, [{fixture,relation}]}.
+{isolated, relation, [[{1,2},{2,3}], [{atom,atom}]]}.
+{isolated, relation_to_family, [{fixture,relation}]}.
+{isolated, relative_product, [{fixture,relation_list}]}.
+{isolated, relative_product, [{fixture,relation}, {fixture,relation}]}.
+{isolated, relative_product1, [{fixture,relation}, {fixture,relation}]}.
+{isolated, restriction, [{fixture,relation}, {fixture,sofs_set}]}.
+{isolated, restriction, [1, {fixture,relation}, {fixture,sofs_set}]}.
+{isolated, set, [[1,2,3]]}.
+{isolated, set, [[1,2,3], [atom]]}.
+{isolated, specification, [{fixture,sofs_odd}, {fixture,sofs_set}]}.
+{isolated, strict_relation, [{fixture,relation}]}.
+{isolated, substitution, [1, {fixture,relation}]}.
+{isolated, symdiff, [{fixture,sofs_set}, {fixture,sofs_set2}]}.
+{isolated, symmetric_partition, [{fixture,sofs_set}, {fixture,sofs_set2}]}.
+{isolated, to_external, [{fixture,sofs_set}]}.
+{isolated, to_sets, [{fixture,sofs_set}]}.
+{isolated, type, [{fixture,sofs_set}]}.
+{isolated, union, [{fixture,set_of_sets}]}.
+{isolated, union, [{fixture,sofs_set}, {fixture,sofs_set2}]}.
+{isolated, union_of_family, [{fixture,family}]}.
+{isolated, weak_relation, [{fixture,relation}]}.

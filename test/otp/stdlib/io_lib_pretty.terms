@@ -1,0 +1,13 @@
+%% OTP 29.2.1 — io_lib_pretty
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, intermediate, [undefined, 1, 1, undefined, undefined, "sample", undefined]}.
+{isolated, print, [undefined]}.
+{isolated, print, [undefined, []]}.
+{isolated, print, [undefined, 1, undefined]}.
+{isolated, print, [undefined, undefined, undefined, 1]}.
+{isolated, print, [undefined, undefined, undefined, 1, undefined]}.
+{isolated, print, [undefined, undefined, undefined, 1, 1, undefined]}.
+{isolated, print_bin, [undefined, []]}.
+{isolated, write, [{}]}.
+{isolated, write, [undefined, {}]}.

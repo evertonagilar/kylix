@@ -1,0 +1,23 @@
+%% OTP 29.2.1 — os
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, cmd, ["printf kylix"]}.
+{isolated, cmd, ["printf kylix", []]}.
+{isolated, env, []}.
+{isolated, find_executable, ["sh"]}.
+{isolated, find_executable, ["sh", "/bin"]}.
+{isolated, getenv, []}.
+{isolated, getenv, ["HOME"]}.
+{isolated, getenv, ["KYLIX_UNSET_VALUE", "fallback"]}.
+{isolated, getpid, []}.
+{isolated, internal_init_cmd_shell, []}.
+{isolated, perf_counter, []}.
+{isolated, perf_counter, [microsecond]}.
+{isolated, putenv, ["KYLIX_TEMP", "test"]}.
+{isolated, set_signal, [undefined, undefined]}.
+{isolated, system_time, []}.
+{isolated, system_time, [second]}.
+{isolated, timestamp, []}.
+{isolated, type, []}.
+{isolated, unsetenv, ["KYLIX_TEMP"]}.
+{isolated, version, []}.

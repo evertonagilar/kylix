@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — erl_bits
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, as_list, [undefined]}.
+{isolated, set_bit_type, [1, default]}.
+{isolated, system_bitdefault, []}.
+{isolated, system_bittypes, []}.

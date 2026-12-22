@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — otp_internal
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, obsolete, [auth, cookie, 0]}.
+{isolated, obsolete_callback, [gen_event, format_status, 2]}.
+{isolated, obsolete_type, [ssl, prf_random, 0]}.

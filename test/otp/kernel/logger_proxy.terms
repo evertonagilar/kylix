@@ -1,0 +1,13 @@
+%% OTP 29.2.1 — logger_proxy
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, child_spec, []}.
+{isolated, get_default_config, []}.
+{isolated, handle_info, [undefined, sample]}.
+{isolated, handle_load, [{}, sample]}.
+{isolated, init, [[]]}.
+{isolated, log, [undefined]}.
+{isolated, notify, [{}, sample]}.
+{isolated, restart, []}.
+{isolated, start_link, []}.
+{isolated, terminate, [overloaded, sample]}.

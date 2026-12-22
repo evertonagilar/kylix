@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — tls_bloom_filter
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_elem, [#{}, undefined]}.
+{isolated, contains, [#{}, undefined]}.
+{isolated, new, [sample, 1]}.
+{isolated, rotate, [#{}]}.

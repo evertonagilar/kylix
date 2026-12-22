@@ -1,0 +1,66 @@
+%% OTP 29.2.1 — graph
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_edge, [{fixture,graph}, a, c]}.
+{isolated, add_edge, [{fixture,graph}, a, c, label]}.
+{isolated, add_vertex, [{fixture,graph}]}.
+{isolated, add_vertex, [{fixture,graph}, d]}.
+{isolated, add_vertex, [{fixture,graph}, d, label]}.
+{isolated, arborescence_root, [{fixture,graph}]}.
+{isolated, components, [{fixture,graph}]}.
+{isolated, condensation, [{fixture,graph}]}.
+{isolated, cyclic_strong_components, [{fixture,graph}]}.
+{isolated, del_edge, [{fixture,graph}, {a,b}]}.
+{isolated, del_edges, [{fixture,graph}, [{a,b}]]}.
+{isolated, del_edges, [{fixture,graph}, a, b]}.
+{isolated, del_path, [{fixture,graph}, a, b]}.
+{isolated, del_vertex, [{fixture,graph}, a]}.
+{isolated, del_vertices, [{fixture,graph}, [a,b]]}.
+{isolated, edges, [{fixture,graph}]}.
+{isolated, edges, [{fixture,graph}, a]}.
+{isolated, edges, [{fixture,graph}, a, b]}.
+{isolated, fold_vertices, [{fixture,graph}, {fixture,collect_vertex}, []]}.
+{isolated, get_cycle, [{fixture,graph}, a]}.
+{isolated, get_path, [{fixture,graph}, a, b]}.
+{isolated, get_short_cycle, [{fixture,graph}, a]}.
+{isolated, get_short_path, [{fixture,graph}, a, b]}.
+{isolated, has_edge, [{fixture,graph}, a]}.
+{isolated, has_edge, [{fixture,graph}, a, b]}.
+{isolated, has_path, [{fixture,graph}, a, b]}.
+{isolated, has_vertex, [{fixture,graph}, a]}.
+{isolated, in_degree, [{fixture,graph}, a]}.
+{isolated, in_edges, [{fixture,graph}, a]}.
+{isolated, in_neighbours, [{fixture,graph}, a]}.
+{isolated, info, [{fixture,graph}]}.
+{isolated, is_acyclic, [{fixture,graph}]}.
+{isolated, is_arborescence, [{fixture,graph}]}.
+{isolated, is_tree, [{fixture,graph}]}.
+{isolated, loop_vertices, [{fixture,graph}]}.
+{isolated, new, []}.
+{isolated, new, [[acyclic]]}.
+{isolated, no_edges, [{fixture,graph}]}.
+{isolated, no_vertices, [{fixture,graph}]}.
+{isolated, out_degree, [{fixture,graph}, a]}.
+{isolated, out_edges, [{fixture,graph}, a]}.
+{isolated, out_neighbours, [{fixture,graph}, a]}.
+{isolated, postorder, [{fixture,graph}]}.
+{isolated, postorder, [{fixture,graph}, []]}.
+{isolated, preorder, [{fixture,graph}]}.
+{isolated, preorder, [{fixture,graph}, []]}.
+{isolated, reachable, [{fixture,graph}, [a,b]]}.
+{isolated, reachable_via_neighbours, [{fixture,graph}, [a,b]]}.
+{isolated, reaching, [{fixture,graph}, [a,b]]}.
+{isolated, reaching_via_neighbours, [{fixture,graph}, [a,b]]}.
+{isolated, reverse_postorder, [{fixture,graph}]}.
+{isolated, reverse_postorder, [{fixture,graph}, []]}.
+{isolated, roots, [{fixture,graph}]}.
+{isolated, sink_vertices, [{fixture,graph}]}.
+{isolated, source_vertices, [{fixture,graph}]}.
+{isolated, strong_components, [{fixture,graph}]}.
+{isolated, subgraph, [{fixture,graph}, [a,b]]}.
+{isolated, subgraph, [{fixture,graph}, [a,b], []]}.
+{isolated, topsort, [{fixture,graph}]}.
+{isolated, vertex, [{fixture,graph}, a]}.
+{isolated, vertex, [{fixture,graph}, a, label]}.
+{isolated, vertices, [{fixture,graph}]}.
+{isolated, vertices_with_labels, [{fixture,graph}]}.

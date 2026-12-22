@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — dist_util
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, cancel_timer, [0]}.
+{isolated, handshake_other_started, [undefined]}.
+{isolated, handshake_we_started, [undefined]}.
+{isolated, is_allowed, [nonode@nohost, []]}.
+{isolated, is_node_name, [undefined]}.
+{isolated, net_ticker_spawn_options, []}.
+{isolated, rejectable_flags, []}.
+{isolated, reset_timer, [0]}.
+{isolated, setup_timer, [undefined, 0]}.
+{isolated, shutdown, [lists, 1, sample]}.
+{isolated, shutdown, [lists, 1, sample, sample]}.
+{isolated, split_node, [nonode@nohost]}.
+{isolated, start_timer, [0]}.
+{isolated, strict_order_flags, []}.

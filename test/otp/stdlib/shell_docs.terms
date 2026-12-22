@@ -1,0 +1,23 @@
+%% OTP 29.2.1 — shell_docs
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, extract_type_specs, [lists]}.
+{isolated, get_callback_doc, [lists, undefined, 1]}.
+{isolated, get_doc, [lists]}.
+{isolated, get_doc, [lists, reverse, 1]}.
+{isolated, get_type_doc, [lists, sample, 1]}.
+{isolated, normalize, [[]]}.
+{isolated, render, [lists, undefined]}.
+{isolated, render, [lists, undefined, []]}.
+{isolated, render, [lists, reverse, 1, []]}.
+{isolated, render, [lists, reverse, 1, undefined, []]}.
+{isolated, render_callback, [lists, 1]}.
+{isolated, render_callback, [lists, undefined, undefined]}.
+{isolated, render_callback, [lists, undefined, 1, undefined]}.
+{isolated, render_callback, [lists, undefined, 1, undefined, []]}.
+{isolated, render_type, [lists, 1]}.
+{isolated, render_type, [lists, undefined, []]}.
+{isolated, render_type, [lists, sample, undefined, []]}.
+{isolated, render_type, [lists, sample, 1, undefined, []]}.
+{isolated, supported_tags, []}.
+{isolated, validate, [lists]}.

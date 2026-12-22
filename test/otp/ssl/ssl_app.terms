@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — ssl_app
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, start, [sample, []]}.
+{isolated, stop, [sample]}.

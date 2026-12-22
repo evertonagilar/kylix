@@ -1,0 +1,33 @@
+%% OTP 29.2.1 — inet_tcp_dist
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [undefined]}.
+{isolated, accept_connection, [undefined, undefined, undefined, undefined, 0]}.
+{isolated, accept_loop, [undefined, undefined, undefined]}.
+{isolated, address, []}.
+{isolated, close, [undefined]}.
+{isolated, do_accept, [undefined, undefined, undefined, undefined, undefined, undefined, 0]}.
+{isolated, do_setup, [undefined, undefined, nonode@nohost, sample, undefined, [], 0]}.
+{isolated, fam_address, [undefined]}.
+{isolated, fam_listen, [undefined, sample, "localhost", undefined]}.
+{isolated, fam_select, [undefined, nonode@nohost]}.
+{isolated, fam_setup, [undefined, nonode@nohost, [], []]}.
+{isolated, gen_accept, [undefined, undefined]}.
+{isolated, gen_accept_connection, [undefined, undefined, undefined, undefined, undefined, 0]}.
+{isolated, gen_address, [undefined]}.
+{isolated, gen_hs_data, [undefined, undefined]}.
+{isolated, gen_listen, [undefined, sample, "localhost"]}.
+{isolated, gen_select, [undefined, nonode@nohost]}.
+{isolated, gen_setup, [undefined, nonode@nohost, sample, undefined, [], 0]}.
+{isolated, getopts, ["sample", []]}.
+{isolated, getstat, [undefined]}.
+{isolated, is_node_name, [nonode@nohost]}.
+{isolated, listen, [sample]}.
+{isolated, listen, [sample, "localhost"]}.
+{isolated, merge_options, [[], []]}.
+{isolated, merge_options, [[], [], []]}.
+{isolated, nodelay, []}.
+{isolated, select, [nonode@nohost]}.
+{isolated, setopts, ["sample", []]}.
+{isolated, setup, [nonode@nohost, sample, undefined, [], 0]}.
+{isolated, tick, [undefined, undefined]}.

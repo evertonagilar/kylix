@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — mod_alias
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, default_index, [undefined, "sample.txt"]}.
+{isolated, do, [undefined]}.
+{isolated, path, [sample, undefined, undefined]}.
+{isolated, real_name, [undefined, undefined, []]}.
+{isolated, real_script_name, [undefined, undefined, []]}.
+{isolated, store, [{}, undefined]}.

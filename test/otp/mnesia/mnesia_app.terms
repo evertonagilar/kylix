@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — mnesia_app
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, start, [normal, []]}.
+{isolated, stop, [[]]}.

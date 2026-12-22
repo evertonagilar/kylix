@@ -1059,9 +1059,10 @@ bin_pat_size_op({var, Id}, St) ->
     {Y, St1} = var_y(Id, St),
     {{y, Y}, St1};
 bin_pat_size_op(Other, St) ->
-    %% Constant fallback
-    {Y, St1} = eval_to_y(Other, St),
-    {{y, Y}, St1}.
+    %% Size expressions may clobber x0, which holds the match context.
+    {Ctx, St0} = alloc_y(St),
+    {Y, St1} = eval_to_y(Other, emit_i({move, {x, 0}, {y, Ctx}}, St0)),
+    {{y, Y}, emit_i({move, {y, Ctx}, {x, 0}}, St1)}.
 
 %% ===================================================================
 %% Guard Code Generation (Non-crashing BIFs/Tests with {f, FailLbl})

@@ -1,0 +1,29 @@
+%% OTP 29.2.1 — math
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, acos, [0.5]}.
+{isolated, acosh, [2.0]}.
+{isolated, asin, [0.5]}.
+{isolated, asinh, [0.5]}.
+{isolated, atan, [0.5]}.
+{isolated, atan2, [0.5, 0.5]}.
+{isolated, atanh, [0.5]}.
+{isolated, ceil, [0.5]}.
+{isolated, cos, [0.5]}.
+{isolated, cosh, [0.5]}.
+{isolated, erf, [0.5]}.
+{isolated, erfc, [0.5]}.
+{isolated, exp, [0.5]}.
+{isolated, floor, [0.5]}.
+{isolated, fmod, [0.5, 0.5]}.
+{isolated, log, [0.5]}.
+{isolated, log10, [0.5]}.
+{isolated, log2, [0.5]}.
+{isolated, pi, []}.
+{isolated, pow, [0.5, 0.5]}.
+{isolated, sin, [0.5]}.
+{isolated, sinh, [0.5]}.
+{isolated, sqrt, [0.5]}.
+{isolated, tan, [0.5]}.
+{isolated, tanh, [0.5]}.
+{isolated, tau, []}.

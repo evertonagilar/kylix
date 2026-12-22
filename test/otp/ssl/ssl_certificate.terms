@@ -1,0 +1,18 @@
+%% OTP 29.2.1 — ssl_certificate
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, available_cert_key_pairs, [[]]}.
+{isolated, available_cert_key_pairs, [[], {}]}.
+{isolated, certificate_chain, [[], undefined, undefined]}.
+{isolated, certificate_chain, [undefined, undefined, undefined, [], sample]}.
+{isolated, extensions_list, [asn1_NOVALUE]}.
+{isolated, file_to_certificats, ["sample.txt", undefined]}.
+{isolated, file_to_crls, ["sample.txt", undefined]}.
+{isolated, find_cross_sign_root_paths, [[], undefined, undefined, []]}.
+{isolated, handle_cert_auths, [undefined, [], undefined, undefined]}.
+{isolated, handle_trace, [crt, {}, []]}.
+{isolated, is_valid_key_usage, [undefined, undefined]}.
+{isolated, public_key_type, [{}]}.
+{isolated, select_extension, [undefined, []]}.
+{isolated, trusted_cert_and_paths, [[], undefined, undefined, undefined, 1]}.
+{isolated, validate, [undefined, {}, #{}, undefined]}.

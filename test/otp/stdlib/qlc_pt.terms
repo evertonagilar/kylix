@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — qlc_pt
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, parse_transform, [undefined, []]}.
+{isolated, transform_expression, [undefined, <<"abc">>]}.
+{isolated, transform_from_evaluator, [undefined, <<"abc">>]}.

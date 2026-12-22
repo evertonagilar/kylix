@@ -1,0 +1,38 @@
+%% OTP 29.2.1 — mnesia_recover
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, allow_garb, []}.
+{isolated, call, [sample]}.
+{isolated, code_change, [undefined, {}, []]}.
+{isolated, connect_nodes, [[]]}.
+{isolated, disconnect, [nonode@nohost]}.
+{isolated, dump_decision_tab, []}.
+{isolated, get_master_node_info, []}.
+{isolated, get_master_node_tables, []}.
+{isolated, get_master_nodes, [sample]}.
+{isolated, get_mnesia_downs, []}.
+{isolated, handle_call, [init, sample, sample]}.
+{isolated, handle_cast, [sample, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, has_mnesia_down, [nonode@nohost]}.
+{isolated, incr_trans_tid_serial, []}.
+{isolated, init, []}.
+{isolated, init, [[]]}.
+{isolated, log_decision, [1]}.
+{isolated, log_dump_overload, [true]}.
+{isolated, log_master_nodes, [[], undefined, undefined]}.
+{isolated, log_mnesia_down, [nonode@nohost]}.
+{isolated, log_mnesia_up, [nonode@nohost]}.
+{isolated, mnesia_down, [nonode@nohost]}.
+{isolated, next_check_overload, []}.
+{isolated, next_garb, []}.
+{isolated, note_decision, [undefined, undefined]}.
+{isolated, note_log_decision, [undefined, undefined]}.
+{isolated, outcome, [undefined, undefined]}.
+{isolated, start, []}.
+{isolated, still_pending, [[]]}.
+{isolated, sync, []}.
+{isolated, sync_trans_tid_serial, [undefined]}.
+{isolated, terminate, [sample, sample]}.
+{isolated, wait_for_decision, [presume_commit, undefined]}.
+{isolated, what_happened, [undefined, undefined, []]}.

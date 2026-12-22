@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — mnesia_loader
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, disc_load_table, [sample, sample, []]}.
+{isolated, net_load_table, [sample, {}, [], []]}.
+{isolated, send_table, [undefined, sample, [], sample]}.
+{isolated, spawned_receiver, [undefined, sample, undefined, [], undefined, undefined, undefined]}.

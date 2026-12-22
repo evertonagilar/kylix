@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — release_handler_1
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, check_old_processes, [undefined, undefined]}.
+{isolated, check_script, [[], []]}.
+{isolated, eval_script, [undefined]}.
+{isolated, eval_script, [undefined, [], [], [], []]}.
+{isolated, get_current_vsn, [lists]}.
+{isolated, get_supervised_procs, []}.

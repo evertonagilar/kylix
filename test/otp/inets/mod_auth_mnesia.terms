@@ -1,0 +1,29 @@
+%% OTP 29.2.1 — mod_auth_mnesia
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_group_member, [undefined, undefined, undefined]}.
+{isolated, add_user, [undefined, undefined]}.
+{isolated, delete_group, [undefined, undefined]}.
+{isolated, delete_group_member, [undefined, undefined, undefined]}.
+{isolated, delete_user, [undefined, undefined]}.
+{isolated, get_user, [undefined, undefined]}.
+{isolated, list_group_members, [undefined, undefined]}.
+{isolated, list_group_members, [undefined, 0, "sample.txt"]}.
+{isolated, list_group_members, [undefined, {127,0,0,1}, 0, "sample.txt"]}.
+{isolated, list_groups, [undefined]}.
+{isolated, list_groups, [0, "sample.txt"]}.
+{isolated, list_groups, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, list_users, [undefined]}.
+{isolated, list_users, [0, "sample.txt"]}.
+{isolated, list_users, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, remove_group, [undefined, 0, "sample.txt", undefined]}.
+{isolated, remove_group, [undefined, {127,0,0,1}, 0, "sample.txt", undefined]}.
+{isolated, remove_group_member, [undefined, undefined, 0, "sample.txt", undefined]}.
+{isolated, remove_group_member, [undefined, undefined, {127,0,0,1}, 0, "sample.txt", undefined]}.
+{isolated, remove_user, [undefined, 0, "sample.txt", undefined]}.
+{isolated, remove_user, [undefined, {127,0,0,1}, 0, "sample.txt", undefined]}.
+{isolated, store_directory_data, ["sample.txt", undefined, undefined]}.
+{isolated, store_group_member, [undefined, undefined, 0, "sample.txt", undefined]}.
+{isolated, store_group_member, [undefined, undefined, {127,0,0,1}, 0, "sample.txt", undefined]}.
+{isolated, store_user, [undefined, undefined, 0, "sample.txt", undefined]}.
+{isolated, store_user, [undefined, undefined, {127,0,0,1}, 0, "sample.txt", undefined]}.

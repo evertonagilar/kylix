@@ -1,0 +1,56 @@
+%% OTP 29.2.1 — io
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, columns, []}.
+{isolated, columns, [undefined]}.
+{isolated, format, ["sample"]}.
+{isolated, format, ["sample", []]}.
+{isolated, format, [undefined, "sample", []]}.
+{isolated, fread, [undefined, "sample"]}.
+{isolated, fread, [undefined, undefined, "sample"]}.
+{isolated, fwrite, ["sample"]}.
+{isolated, fwrite, ["sample", []]}.
+{isolated, fwrite, [undefined, "sample", []]}.
+{isolated, get_chars, [undefined, 1]}.
+{isolated, get_chars, [undefined, undefined, 1]}.
+{isolated, get_line, [undefined]}.
+{isolated, get_line, [undefined, undefined]}.
+{isolated, get_password, []}.
+{isolated, get_password, [undefined]}.
+{isolated, getopts, []}.
+{isolated, getopts, [undefined]}.
+{isolated, nl, []}.
+{isolated, nl, [undefined]}.
+{isolated, parse_erl_exprs, [undefined]}.
+{isolated, parse_erl_exprs, [undefined, undefined]}.
+{isolated, parse_erl_exprs, [undefined, undefined, undefined]}.
+{isolated, parse_erl_exprs, [undefined, undefined, undefined, []]}.
+{isolated, parse_erl_form, [undefined]}.
+{isolated, parse_erl_form, [undefined, undefined]}.
+{isolated, parse_erl_form, [undefined, undefined, undefined]}.
+{isolated, parse_erl_form, [undefined, undefined, undefined, []]}.
+{isolated, printable_range, []}.
+{isolated, put_chars, ["sample"]}.
+{isolated, put_chars, [undefined, "sample"]}.
+{isolated, read, [undefined]}.
+{isolated, read, [undefined, undefined]}.
+{isolated, read, [undefined, undefined, undefined]}.
+{isolated, read, [undefined, undefined, undefined, []]}.
+{isolated, request, [sample]}.
+{isolated, request, [sample, sample]}.
+{isolated, requests, [[]]}.
+{isolated, requests, [standard_io, []]}.
+{isolated, rows, []}.
+{isolated, rows, [undefined]}.
+{isolated, scan_erl_exprs, [undefined]}.
+{isolated, scan_erl_exprs, [undefined, undefined]}.
+{isolated, scan_erl_exprs, [undefined, undefined, undefined]}.
+{isolated, scan_erl_exprs, [undefined, undefined, undefined, []]}.
+{isolated, scan_erl_form, [undefined]}.
+{isolated, scan_erl_form, [undefined, undefined]}.
+{isolated, scan_erl_form, [undefined, undefined, undefined]}.
+{isolated, scan_erl_form, [undefined, undefined, undefined, []]}.
+{isolated, setopts, [[]]}.
+{isolated, setopts, [undefined, []]}.
+{isolated, write, [undefined]}.
+{isolated, write, [undefined, undefined]}.

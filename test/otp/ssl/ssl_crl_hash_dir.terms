@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — ssl_crl_hash_dir
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, fresh_crl, [undefined, undefined]}.
+{isolated, lookup, [undefined, undefined, <<"abc">>]}.
+{isolated, select, [{}, undefined]}.

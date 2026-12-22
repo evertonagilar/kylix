@@ -1,0 +1,26 @@
+%% OTP 29.2.1 — inet_tcp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [[1,2,3]]}.
+{isolated, accept, [[1,2,3], 0]}.
+{isolated, close, [undefined]}.
+{isolated, connect, [{127,0,0,1}, 0, []]}.
+{isolated, connect, [{127,0,0,1}, 0, [], infinity]}.
+{isolated, controlling_process, [undefined, undefined]}.
+{isolated, family, []}.
+{isolated, fdopen, [undefined, []]}.
+{isolated, getaddr, [{127,0,0,1}]}.
+{isolated, getaddr, [{127,0,0,1}, 0]}.
+{isolated, getaddrs, [{127,0,0,1}]}.
+{isolated, getaddrs, [{127,0,0,1}, 0]}.
+{isolated, getserv, [0]}.
+{isolated, listen, [0, []]}.
+{isolated, mask, [{}, {}]}.
+{isolated, parse_address, ["localhost"]}.
+{isolated, recv, [undefined, 1]}.
+{isolated, recv, [undefined, 1, 0]}.
+{isolated, send, [undefined, undefined]}.
+{isolated, send, [undefined, undefined, []]}.
+{isolated, shutdown, [undefined, undefined]}.
+{isolated, translate_ip, [{127,0,0,1}]}.
+{isolated, unrecv, [undefined, sample]}.

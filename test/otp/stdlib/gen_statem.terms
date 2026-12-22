@@ -1,0 +1,44 @@
+%% OTP 29.2.1 — gen_statem
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.
+{isolated, call, [undefined, sample]}.
+{isolated, call, [undefined, sample, 0]}.
+{isolated, cast, [undefined, sample]}.
+{isolated, check_response, [sample, undefined]}.
+{isolated, check_response, [sample, undefined, undefined]}.
+{isolated, enter_loop, [lists, [], sample, sample]}.
+{isolated, enter_loop, [lists, [], sample, sample, []]}.
+{isolated, enter_loop, [lists, [], sample, sample, undefined, []]}.
+{isolated, format_log, [0]}.
+{isolated, format_log, [0, undefined]}.
+{isolated, format_status, [undefined, []]}.
+{isolated, init_it, [undefined, self, undefined, lists, [], []]}.
+{isolated, receive_response, [undefined]}.
+{isolated, receive_response, [undefined, 0]}.
+{isolated, receive_response, [undefined, 0, undefined]}.
+{isolated, reply, [{}]}.
+{isolated, reply, [sample, sample]}.
+{isolated, reqids_add, [undefined, undefined, undefined]}.
+{isolated, reqids_new, []}.
+{isolated, reqids_size, [undefined]}.
+{isolated, reqids_to_list, [undefined]}.
+{isolated, send_request, [undefined, sample]}.
+{isolated, send_request, [undefined, sample, undefined, undefined]}.
+{isolated, start, [lists, [], []]}.
+{isolated, start, [undefined, lists, [], []]}.
+{isolated, start_link, [lists, [], []]}.
+{isolated, start_link, [undefined, lists, [], []]}.
+{isolated, start_monitor, [lists, [], []]}.
+{isolated, start_monitor, [undefined, lists, [], []]}.
+{isolated, stop, [undefined]}.
+{isolated, stop, [undefined, sample, 0]}.
+{isolated, system_code_change, [{}, lists, undefined, []]}.
+{isolated, system_continue, [undefined, undefined, {}]}.
+{isolated, system_get_state, [{}]}.
+{isolated, system_replace_state, [undefined, {}]}.
+{isolated, system_terminate, [sample, undefined, undefined, {}]}.
+{isolated, wait_response, [undefined]}.
+{isolated, wait_response, [undefined, 0]}.
+{isolated, wait_response, [undefined, 0, undefined]}.

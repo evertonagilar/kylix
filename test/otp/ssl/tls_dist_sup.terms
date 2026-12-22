@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — tls_dist_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [[]]}.
+{isolated, start_link, []}.

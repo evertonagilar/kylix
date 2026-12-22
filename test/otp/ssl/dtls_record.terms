@@ -1,0 +1,31 @@
+%% OTP 29.2.1 — dtls_record
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, current_connection_state_epoch, [#{}, read]}.
+{isolated, decode_cipher_text, [undefined, undefined]}.
+{isolated, empty_connection_state, [undefined]}.
+{isolated, encode_alert_record, [undefined, 1, []]}.
+{isolated, encode_change_cipher_spec, [1, undefined, []]}.
+{isolated, encode_data, [sample, 1, []]}.
+{isolated, encode_handshake, [undefined, 1, undefined, []]}.
+{isolated, encode_plain_text, [sample, 1, undefined, sample, []]}.
+{isolated, get_connection_state_by_epoch, [undefined, #{}, write]}.
+{isolated, get_dtls_records, [sample, undefined, undefined, #{}]}.
+{isolated, hello_version, [1, []]}.
+{isolated, highest_protocol_version, [[]]}.
+{isolated, highest_protocol_version, [undefined, undefined]}.
+{isolated, init_connection_state_seq, [1, #{}]}.
+{isolated, init_connection_states, [undefined, undefined]}.
+{isolated, init_replay_window, []}.
+{isolated, is_acceptable_version, [1, []]}.
+{isolated, is_higher, [undefined, undefined]}.
+{isolated, is_replay, [undefined, #{}]}.
+{isolated, lowest_protocol_version, [[]]}.
+{isolated, lowest_protocol_version, [undefined, undefined]}.
+{isolated, next_epoch, [#{}, read]}.
+{isolated, protocol_version, [{}]}.
+{isolated, protocol_version_name, ['dtlsv1.2']}.
+{isolated, replay_detect, [undefined, #{}]}.
+{isolated, save_current_connection_state, [#{}, read]}.
+{isolated, supported_protocol_versions, []}.
+{isolated, update_replay_window, [undefined, #{}]}.

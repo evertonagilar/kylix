@@ -1,0 +1,106 @@
+%% OTP 29.2.1 — crypto
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, bytes_to_integer, [<<"abc">>]}.
+{isolated, cipher_info, [aes_128_gcm]}.
+{isolated, compute_key, [dh, undefined, undefined, []]}.
+{isolated, crypto_final, [sample]}.
+{isolated, crypto_get_data, [sample]}.
+{isolated, crypto_init, [undefined, sample, []]}.
+{isolated, crypto_init, [undefined, sample, undefined, []]}.
+{isolated, crypto_one_time, [undefined, sample, sample, []]}.
+{isolated, crypto_one_time, [undefined, sample, undefined, sample, []]}.
+{isolated, crypto_one_time_aead, [sample, undefined, undefined, undefined]}.
+{isolated, crypto_one_time_aead, [undefined, sample, undefined, undefined, undefined, true]}.
+{isolated, crypto_one_time_aead, [undefined, sample, undefined, undefined, undefined, undefined, undefined]}.
+{isolated, crypto_one_time_aead_init, [undefined, sample, 1, undefined]}.
+{isolated, crypto_update, [sample, sample]}.
+{isolated, decapsulate_key, [sample, undefined, undefined]}.
+{isolated, ec_curve, [1]}.
+{isolated, ec_curves, []}.
+{isolated, enable_fips_mode, [undefined]}.
+{isolated, encapsulate_key, [sample, undefined]}.
+{isolated, engine_add, [undefined]}.
+{isolated, engine_by_id, [undefined]}.
+{isolated, engine_ctrl_cmd_string, [undefined, undefined, undefined]}.
+{isolated, engine_ctrl_cmd_string, [undefined, undefined, undefined, undefined]}.
+{isolated, engine_get_all_methods, []}.
+{isolated, engine_get_id, [undefined]}.
+{isolated, engine_get_name, [undefined]}.
+{isolated, engine_list, []}.
+{isolated, engine_load, [undefined, [], []]}.
+{isolated, engine_load, [undefined, [], [], []]}.
+{isolated, engine_methods_convert_to_bitmask, [[], undefined]}.
+{isolated, engine_register, [undefined, []]}.
+{isolated, engine_remove, [undefined]}.
+{isolated, engine_unload, [undefined]}.
+{isolated, engine_unload, [undefined, []]}.
+{isolated, engine_unregister, [undefined, []]}.
+{isolated, ensure_engine_loaded, [undefined, undefined]}.
+{isolated, ensure_engine_loaded, [undefined, undefined, []]}.
+{isolated, ensure_engine_unloaded, [undefined]}.
+{isolated, ensure_engine_unloaded, [undefined, []]}.
+{isolated, exor, [<<"abc">>, <<"abc">>]}.
+{isolated, format_error, [{}, []]}.
+{isolated, generate_key, [sample, []]}.
+{isolated, generate_key, [dh, undefined, undefined]}.
+{isolated, get_test_engine, []}.
+{isolated, hash, [sha256, <<"abc">>]}.
+{isolated, hash_equals, [<<"a">>, <<"b">>]}.
+{isolated, hash_final, [sample]}.
+{isolated, hash_final_xof, [sample, 1]}.
+{isolated, hash_info, [sha256]}.
+{isolated, hash_init, [sha256]}.
+{isolated, hash_update, [sample, sample]}.
+{isolated, hash_xof, [sample, sample, 1]}.
+{isolated, info, []}.
+{isolated, info_fips, []}.
+{isolated, info_lib, []}.
+{isolated, mac, [poly1305, sample, sample]}.
+{isolated, mac, [sample, undefined, undefined, sample]}.
+{isolated, macN, [sample, sample, sample, undefined]}.
+{isolated, macN, [sample, undefined, sample, sample, undefined]}.
+{isolated, mac_final, [undefined]}.
+{isolated, mac_finalN, [undefined, undefined]}.
+{isolated, mac_init, [poly1305, sample]}.
+{isolated, mac_init, [sample, undefined, undefined]}.
+{isolated, mac_update, [undefined, sample]}.
+{isolated, mod_pow, [undefined, undefined, undefined]}.
+{isolated, packed_openssl_version, [undefined, 1, undefined, undefined]}.
+{isolated, pbkdf2_hmac, [sha256, <<"example">>, <<"test-salt">>, 2, 16]}.
+{isolated, private_decrypt, [undefined, undefined, undefined, []]}.
+{isolated, private_encrypt, [undefined, undefined, undefined, []]}.
+{isolated, privkey_to_pubkey, [undefined, #{a=>1}]}.
+{isolated, public_decrypt, [undefined, undefined, undefined, []]}.
+{isolated, public_encrypt, [undefined, undefined, undefined, []]}.
+{isolated, rand_cache_plugin_bytes, [1, undefined]}.
+{isolated, rand_cache_plugin_next, [{}]}.
+{isolated, rand_plugin_aes_jump, [{}]}.
+{isolated, rand_plugin_aes_jump_2pow20, [undefined]}.
+{isolated, rand_plugin_aes_next, [[]]}.
+{isolated, rand_plugin_bytes, [1, sample]}.
+{isolated, rand_plugin_next, [sample]}.
+{isolated, rand_plugin_prng_bytes, [1, {}]}.
+{isolated, rand_plugin_prng_jump, [{}]}.
+{isolated, rand_plugin_prng_next, [{}]}.
+{isolated, rand_plugin_uniform, [sample]}.
+{isolated, rand_plugin_uniform, [1, sample]}.
+{isolated, rand_seed, []}.
+{isolated, rand_seed, [1]}.
+{isolated, rand_seed_alg, [undefined]}.
+{isolated, rand_seed_alg, [undefined, 1]}.
+{isolated, rand_seed_alg_s, [{}]}.
+{isolated, rand_seed_alg_s, [undefined, 1]}.
+{isolated, rand_seed_s, []}.
+{isolated, rand_uniform, [sample, undefined]}.
+{isolated, sign, [undefined, sample, sample, sample]}.
+{isolated, sign, [undefined, undefined, sample, undefined, []]}.
+{isolated, start, []}.
+{isolated, stop, []}.
+{isolated, strong_rand_bytes, [16]}.
+{isolated, strong_rand_range, [undefined]}.
+{isolated, supports, []}.
+{isolated, supports, [hashs]}.
+{isolated, verify, [undefined, sample, sample, undefined, sample]}.
+{isolated, verify, [undefined, undefined, sample, undefined, sample, []]}.
+{isolated, version, []}.

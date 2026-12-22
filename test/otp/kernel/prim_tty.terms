@@ -1,0 +1,40 @@
+%% OTP 29.2.1 — prim_tty
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, ansi_regexp, []}.
+{isolated, disable_reader, [undefined]}.
+{isolated, enable_reader, [undefined]}.
+{isolated, handle_request, [undefined, sample]}.
+{isolated, handle_signal, [sample, sigwinch]}.
+{isolated, handles, [undefined]}.
+{isolated, init, [[]]}.
+{isolated, init_ssh, [[], {}, undefined]}.
+{isolated, is_reader, [undefined, undefined]}.
+{isolated, is_writer, [undefined, undefined]}.
+{isolated, isatty, [undefined]}.
+{isolated, load, []}.
+{isolated, npwcwidth, [undefined]}.
+{isolated, npwcwidth, [undefined, true]}.
+{isolated, output_mode, [sample]}.
+{isolated, read, [undefined]}.
+{isolated, read, [sample, 0]}.
+{isolated, reader, [[]]}.
+{isolated, reader_loop, [undefined, []]}.
+{isolated, reader_stop, [undefined]}.
+{isolated, reinit, [undefined, []]}.
+{isolated, sizeof_wchar, []}.
+{isolated, tigetflag, [undefined]}.
+{isolated, tigetnum, [undefined]}.
+{isolated, tigetstr, [undefined]}.
+{isolated, tinfo, []}.
+{isolated, tputs, [undefined, []]}.
+{isolated, tty_is_open, [undefined, undefined]}.
+{isolated, unicode, [sample]}.
+{isolated, unicode, [undefined, true]}.
+{isolated, update_geometry, [sample, [], []]}.
+{isolated, wcswidth, [undefined]}.
+{isolated, window_size, [undefined]}.
+{isolated, write, [undefined, "sample"]}.
+{isolated, write, [undefined, "sample", sample]}.
+{isolated, writer, [[]]}.
+{isolated, writer_loop, [undefined, undefined]}.

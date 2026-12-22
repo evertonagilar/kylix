@@ -1,0 +1,11 @@
+%% OTP 29.2.1 — records
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, create, [lists, undefined, #{a=>1}, []]}.
+{isolated, get, [sample, undefined]}.
+{isolated, get_definition, [lists, sample]}.
+{isolated, get_field_names, [undefined]}.
+{isolated, get_module, [undefined]}.
+{isolated, get_name, [undefined]}.
+{isolated, is_exported, [undefined]}.
+{isolated, update, [undefined, lists, undefined, #{a=>1}]}.

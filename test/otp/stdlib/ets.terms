@@ -1,0 +1,79 @@
+%% OTP 29.2.1 — ets
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, all, []}.
+{isolated, delete, [{fixture,ets}]}.
+{isolated, delete, [{fixture,ets}, a]}.
+{isolated, delete_all_objects, [{fixture,ets}]}.
+{isolated, delete_object, [{fixture,ets}, {a,1}]}.
+{isolated, file2tab, ["sample.txt"]}.
+{isolated, file2tab, ["sample.txt", []]}.
+{isolated, first, [{fixture,ets}]}.
+{isolated, first_lookup, [{fixture,ets}]}.
+{isolated, foldl, [{fixture,ets_sum}, 0, {fixture,ets}]}.
+{isolated, foldr, [{fixture,ets_sum}, 0, {fixture,ets}]}.
+{isolated, from_dets, [undefined, undefined]}.
+{isolated, fun2ms, [undefined]}.
+{isolated, give_away, [undefined, undefined, undefined]}.
+{isolated, i, []}.
+{isolated, i, [sample]}.
+{isolated, i, [sample, undefined]}.
+{isolated, i, [undefined, undefined, undefined]}.
+{isolated, info, [{fixture,ets}]}.
+{isolated, info, [{fixture,ets}, size]}.
+{isolated, init_table, [undefined, {fixture,inc}]}.
+{isolated, insert, [{fixture,ets}, {c,3}]}.
+{isolated, insert_new, [{fixture,ets}, {c,3}]}.
+{isolated, internal_delete_all, [undefined, undefined]}.
+{isolated, internal_request_all, []}.
+{isolated, internal_select_delete, [undefined, undefined]}.
+{isolated, is_compiled_ms, [undefined]}.
+{isolated, last, [{fixture,ets}]}.
+{isolated, last_lookup, [{fixture,ets}]}.
+{isolated, lookup, [{fixture,ets}, a]}.
+{isolated, lookup_element, [{fixture,ets}, a, 2]}.
+{isolated, lookup_element, [{fixture,ets}, a, 2, {a,0}]}.
+{isolated, match, [{fixture,ets}]}.
+{isolated, match, [{fixture,ets}, {'$1','_'}]}.
+{isolated, match, [{fixture,ets}, {'$1','_'}, 2]}.
+{isolated, match_delete, [{fixture,ets}, {a,'_'}]}.
+{isolated, match_object, [{fixture,ets}]}.
+{isolated, match_object, [{fixture,ets}, {a,'_'}]}.
+{isolated, match_object, [{fixture,ets}, {a,'_'}, 2]}.
+{isolated, match_spec_compile, [undefined]}.
+{isolated, match_spec_run, [[1,2,3], []]}.
+{isolated, match_spec_run_r, [undefined, undefined, undefined]}.
+{isolated, member, [{fixture,ets}, a]}.
+{isolated, new, [table_test, [ordered_set]]}.
+{isolated, next, [{fixture,ets}, a]}.
+{isolated, next_lookup, [{fixture,ets}, a]}.
+{isolated, prev, [{fixture,ets}, a]}.
+{isolated, prev_lookup, [{fixture,ets}, a]}.
+{isolated, rename, [{fixture,ets}, renamed_table]}.
+{isolated, repair_continuation, ['$end_of_table', undefined]}.
+{isolated, safe_fixtable, [{fixture,ets}, true]}.
+{isolated, select, [{fixture,ets}]}.
+{isolated, select, [{fixture,ets}, [{'_',[],[true]}]]}.
+{isolated, select, [{fixture,ets}, [{'_',[],[true]}], 2]}.
+{isolated, select_count, [{fixture,ets}, [{'_',[],[true]}]]}.
+{isolated, select_delete, [{fixture,ets}, [{'_',[],[true]}]]}.
+{isolated, select_replace, [undefined, undefined]}.
+{isolated, select_reverse, [undefined]}.
+{isolated, select_reverse, [{fixture,ets}, [{'_',[],['$_']}]]}.
+{isolated, select_reverse, [{fixture,ets}, [{'_',[],['$_']}], 1]}.
+{isolated, setopts, [undefined, undefined]}.
+{isolated, slot, [{fixture,ets}, 0]}.
+{isolated, tab2file, [sample, "sample.txt"]}.
+{isolated, tab2file, [undefined, "sample.txt", []]}.
+{isolated, tab2list, [{fixture,ets}]}.
+{isolated, tabfile_info, ["sample.txt"]}.
+{isolated, table, [sample]}.
+{isolated, table, [undefined, []]}.
+{isolated, take, [{fixture,ets}, a]}.
+{isolated, test_ms, [undefined, []]}.
+{isolated, to_dets, [undefined, undefined]}.
+{isolated, update_counter, [{fixture,ets}, a, 2]}.
+{isolated, update_counter, [{fixture,ets}, a, 2, {a,0}]}.
+{isolated, update_element, [{fixture,ets}, a, {2,8}]}.
+{isolated, update_element, [{fixture,ets}, a, {2,8}, {a,0}]}.
+{isolated, whereis, [nonexistent_table]}.

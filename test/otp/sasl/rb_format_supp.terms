@@ -1,0 +1,4 @@
+%% OTP 29.2.1 — rb_format_supp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, print, [undefined, 0, undefined]}.

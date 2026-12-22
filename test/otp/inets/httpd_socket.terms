@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — httpd_socket
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, close, [undefined, undefined]}.
+{isolated, deliver, [undefined, undefined, <<"abc">>]}.
+{isolated, peername, [undefined, undefined]}.
+{isolated, resolve, []}.

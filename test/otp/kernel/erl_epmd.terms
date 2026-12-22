@@ -1,0 +1,23 @@
+%% OTP 29.2.1 — erl_epmd
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, address_please, [sample, "localhost", undefined]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, handle_call, [{}, sample, sample]}.
+{isolated, handle_cast, [undefined, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, init, [undefined]}.
+{isolated, listen_port_please, [sample, "localhost"]}.
+{isolated, names, []}.
+{isolated, names, ["localhost"]}.
+{isolated, open, []}.
+{isolated, open, [{}]}.
+{isolated, open, [{}, 0]}.
+{isolated, port_please, [nonode@nohost, "localhost"]}.
+{isolated, port_please, [nonode@nohost, "localhost", 0]}.
+{isolated, register_node, [sample, 0]}.
+{isolated, register_node, [sample, 0, inet_tcp]}.
+{isolated, start, []}.
+{isolated, start_link, []}.
+{isolated, stop, []}.
+{isolated, terminate, [undefined, undefined]}.

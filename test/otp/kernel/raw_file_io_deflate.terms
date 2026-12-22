@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — raw_file_io_deflate
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, callback_mode, []}.
+{isolated, init, [{}]}.
+{isolated, opened, [info, {}, #{}]}.
+{isolated, opening, [{}, {}, #{}]}.
+{isolated, terminate, [sample, sample, sample]}.

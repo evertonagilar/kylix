@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — error_logger_file_h
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, handle_call, [filename, undefined]}.
+{isolated, handle_event, [{}, sample]}.
+{isolated, handle_info, [{}, undefined]}.
+{isolated, init, [{}]}.
+{isolated, terminate, [sample, undefined]}.

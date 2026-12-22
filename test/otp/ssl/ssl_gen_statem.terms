@@ -1,0 +1,49 @@
+%% OTP 29.2.1 — ssl_gen_statem
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, call, [undefined, sample]}.
+{isolated, close, [undefined, undefined]}.
+{isolated, config_error, [{}, {}, undefined]}.
+{isolated, connection, [{}, {}, undefined]}.
+{isolated, connection_information, [undefined, undefined]}.
+{isolated, dist_handshake_complete, [undefined, undefined]}.
+{isolated, downgrade, [internal, undefined, undefined]}.
+{isolated, dtls_start_link, [undefined, []]}.
+{isolated, format_options, [[]]}.
+{isolated, format_status, [[]]}.
+{isolated, get_opts, [undefined, []]}.
+{isolated, handle_alert, [undefined, undefined, sample]}.
+{isolated, handle_call, [{}, undefined, undefined, undefined]}.
+{isolated, handle_common_event, [internal, {}, undefined, undefined]}.
+{isolated, handle_info, [{}, undefined, undefined]}.
+{isolated, handle_normal_shutdown, [undefined, undefined, undefined]}.
+{isolated, handle_own_alert, [undefined, undefined, undefined]}.
+{isolated, handle_sni_extension, [undefined, sample]}.
+{isolated, handle_trace, [api, {}, undefined]}.
+{isolated, handle_trusted_certs_db, [undefined]}.
+{isolated, handshake, [undefined, 0]}.
+{isolated, handshake, [undefined, [], 0]}.
+{isolated, handshake_cancel, [undefined]}.
+{isolated, handshake_continue, [undefined, [], 0]}.
+{isolated, hibernate_after, [undefined, undefined, []]}.
+{isolated, init, [undefined]}.
+{isolated, init_ssl_config, [[], undefined, undefined]}.
+{isolated, initial_hello, [{}, {}, sample]}.
+{isolated, ktls_handover, [undefined]}.
+{isolated, maybe_invalidate_session, [{}, undefined, "localhost", 0, undefined]}.
+{isolated, maybe_invalidate_session, [{}, undefined, undefined, undefined, undefined, undefined]}.
+{isolated, negotiated_protocol, [undefined]}.
+{isolated, new_user, [undefined, undefined]}.
+{isolated, opposite_role, [client]}.
+{isolated, peer_certificate, [undefined]}.
+{isolated, prepare_connection, [undefined, undefined]}.
+{isolated, read_application_data, [sample, undefined]}.
+{isolated, recv, [undefined, 1, 0]}.
+{isolated, send, [undefined, sample]}.
+{isolated, send_alert, [undefined, connection, undefined]}.
+{isolated, set_opts, [undefined, []]}.
+{isolated, shutdown, [undefined, undefined]}.
+{isolated, socket_control, [undefined]}.
+{isolated, ssl_config, [[], undefined, undefined]}.
+{isolated, terminate, [{}, connection, sample]}.
+{isolated, tls_start_link, [undefined, []]}.

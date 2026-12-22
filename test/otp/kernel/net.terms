@@ -1,0 +1,25 @@
+%% OTP 29.2.1 — net
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, broadcast, [1, 1, 1]}.
+{isolated, call, [1, 1, 1, 1]}.
+{isolated, cast, [1, 1, 1, 1]}.
+{isolated, debug, [1]}.
+{isolated, getaddrinfo, ["localhost"]}.
+{isolated, getaddrinfo, ["localhost", undefined]}.
+{isolated, gethostname, []}.
+{isolated, getifaddrs, []}.
+{isolated, getifaddrs, [{fixture,inc}]}.
+{isolated, getifaddrs, [{fixture,inc}, undefined]}.
+{isolated, getnameinfo, [undefined]}.
+{isolated, getnameinfo, [undefined, []]}.
+{isolated, getservbyname, [sample]}.
+{isolated, getservbyname, [sample, undefined]}.
+{isolated, getservbyport, [0]}.
+{isolated, getservbyport, [0, undefined]}.
+{isolated, if_index2name, [1]}.
+{isolated, if_name2index, [sample]}.
+{isolated, if_names, []}.
+{isolated, info, []}.
+{isolated, ping, [nonode@nohost]}.
+{isolated, sleep, [1]}.

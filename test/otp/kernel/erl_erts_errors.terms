@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — erl_erts_errors
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, format_bs_fail, [sample, []]}.
+{isolated, format_error, [sample, []]}.

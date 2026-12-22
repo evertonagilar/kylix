@@ -1,0 +1,67 @@
+%% OTP 29.2.1 — dets
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_user, [undefined, sample, []]}.
+{isolated, all, []}.
+{isolated, bchunk, [sample, start]}.
+{isolated, close, [sample]}.
+{isolated, delete, [sample, sample]}.
+{isolated, delete_all_objects, [sample]}.
+{isolated, delete_object, [sample, 1]}.
+{isolated, file_info, ["sample.txt"]}.
+{isolated, first, [sample]}.
+{isolated, foldl, [{fixture,inc}, [], sample]}.
+{isolated, foldr, [{fixture,inc}, [], sample]}.
+{isolated, from_ets, [undefined, undefined]}.
+{isolated, fsck, ["sample.txt"]}.
+{isolated, fsck, ["sample.txt", 1]}.
+{isolated, get_head_field, [undefined, sample]}.
+{isolated, info, [sample]}.
+{isolated, info, [sample, owner]}.
+{isolated, init, [undefined, undefined]}.
+{isolated, init_table, [sample, undefined]}.
+{isolated, init_table, [sample, undefined, []]}.
+{isolated, insert, [sample, []]}.
+{isolated, insert_new, [sample, []]}.
+{isolated, internal_close, [undefined]}.
+{isolated, internal_open, [undefined, undefined, []]}.
+{isolated, is_compatible_bchunk_format, [sample, undefined]}.
+{isolated, is_dets_file, ["sample.txt"]}.
+{isolated, istart_link, [undefined]}.
+{isolated, lookup, [sample, sample]}.
+{isolated, lookup_keys, [sample, []]}.
+{isolated, match, [sample]}.
+{isolated, match, [sample, undefined]}.
+{isolated, match, [sample, undefined, 1]}.
+{isolated, match_delete, [sample, undefined]}.
+{isolated, match_object, [sample]}.
+{isolated, match_object, [sample, undefined]}.
+{isolated, match_object, [sample, undefined, 1]}.
+{isolated, member, [sample, sample]}.
+{isolated, next, [sample, sample]}.
+{isolated, open_file, ["sample.txt"]}.
+{isolated, open_file, [sample, []]}.
+{isolated, pid2name, [undefined]}.
+{isolated, remove_user, [undefined, sample]}.
+{isolated, repair_continuation, [undefined, []]}.
+{isolated, safe_fixtable, [sample, true]}.
+{isolated, select, [sample]}.
+{isolated, select, [sample, undefined]}.
+{isolated, select, [sample, undefined, 1]}.
+{isolated, select_delete, [sample, undefined]}.
+{isolated, slot, [sample, undefined]}.
+{isolated, start, []}.
+{isolated, stop, []}.
+{isolated, sync, [sample]}.
+{isolated, system_code_change, [sample, lists, undefined, []]}.
+{isolated, system_continue, [undefined, undefined, undefined]}.
+{isolated, system_terminate, [sample, undefined, undefined, undefined]}.
+{isolated, table, [sample]}.
+{isolated, table, [sample, []]}.
+{isolated, to_ets, [undefined, undefined]}.
+{isolated, traverse, [sample, {fixture,inc}]}.
+{isolated, update_counter, [sample, sample, 1]}.
+{isolated, verbose, []}.
+{isolated, verbose, [sample]}.
+{isolated, view, ["sample.txt"]}.
+{isolated, where, [sample, undefined]}.

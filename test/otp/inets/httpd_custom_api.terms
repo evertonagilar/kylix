@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — httpd_custom_api
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.

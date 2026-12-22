@@ -1,0 +1,61 @@
+%% OTP 29.2.1 — dets_utils
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, all_allocated, [undefined]}.
+{isolated, all_allocated_as_list, [undefined]}.
+{isolated, all_free, [undefined]}.
+{isolated, alloc, [undefined, undefined]}.
+{isolated, alloc_many, [undefined, undefined, 0, undefined]}.
+{isolated, bad_object, [undefined, []]}.
+{isolated, cache_lookup, [sample, [], undefined, undefined]}.
+{isolated, cache_size, [1]}.
+{isolated, cmp, [1, 1]}.
+{isolated, code_to_type, [1]}.
+{isolated, corrupt, [undefined, undefined]}.
+{isolated, corrupt_file, [undefined, {}]}.
+{isolated, corrupt_reason, [undefined, undefined]}.
+{isolated, debug_mode, []}.
+{isolated, disk_map_segment, [1, undefined]}.
+{isolated, disk_map_segment_p, [undefined, 1]}.
+{isolated, empty_free_lists, []}.
+{isolated, family, [[]]}.
+{isolated, file_error, ["sample.txt", {}]}.
+{isolated, find_allocated, [undefined, {127,0,0,1}, 1, undefined]}.
+{isolated, find_next_allocated, [undefined, {127,0,0,1}, undefined]}.
+{isolated, free, [undefined, {127,0,0,1}, undefined]}.
+{isolated, fwrite, [undefined, "sample.txt", 1]}.
+{isolated, get_freelists, [undefined]}.
+{isolated, init_alloc, [undefined]}.
+{isolated, init_disk_map, [sample]}.
+{isolated, ipread, [undefined, undefined, undefined]}.
+{isolated, is_empty_cache, [undefined]}.
+{isolated, list_to_tree, [[1,2,3]]}.
+{isolated, log2, [1]}.
+{isolated, make_zeros, [0]}.
+{isolated, mkeysearch, [sample, 1, [1,2,3]]}.
+{isolated, mkeysort, [1, [1,2,3]]}.
+{isolated, msort, [[1,2,3]]}.
+{isolated, new_cache, [{}]}.
+{isolated, open, ["sample.txt", []]}.
+{isolated, position, [undefined, []]}.
+{isolated, position, [undefined, "sample.txt", []]}.
+{isolated, position_close, [undefined, "sample.txt", []]}.
+{isolated, pread, [[], undefined]}.
+{isolated, pread, [undefined, [], 1, []]}.
+{isolated, pread_close, [undefined, "sample.txt", [], 1]}.
+{isolated, pread_n, [undefined, undefined, 1]}.
+{isolated, pwrite, [undefined, []]}.
+{isolated, pwrite, [undefined, "sample.txt", <<"abc">>]}.
+{isolated, read_4, [undefined, undefined]}.
+{isolated, read_n, [undefined, 1]}.
+{isolated, rename, [sample, undefined]}.
+{isolated, reset_cache, [1]}.
+{isolated, stop_disk_map, []}.
+{isolated, sync, [undefined]}.
+{isolated, tree_to_bin, [v, 1, 1, [], undefined]}.
+{isolated, truncate, [undefined, []]}.
+{isolated, truncate, [undefined, "sample.txt", []]}.
+{isolated, type_to_code, [set]}.
+{isolated, vformat, [1, []]}.
+{isolated, write, [undefined, []]}.
+{isolated, write_file, [undefined, <<"abc">>]}.

@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — httpd_conf
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, get_config, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, get_config, [{127,0,0,1}, 0, "sample.txt", []]}.
+{isolated, load_mime_types, ["sample.txt"]}.
+{isolated, lookup, [sample, sample]}.
+{isolated, lookup, [sample, sample, undefined]}.
+{isolated, lookup, [{127,0,0,1}, 0, sample, undefined]}.
+{isolated, lookup_socket_type, [undefined]}.
+{isolated, remove, [undefined]}.
+{isolated, remove_all, [undefined]}.
+{isolated, store, [undefined]}.
+{isolated, store, [{}, []]}.
+{isolated, validate_config, [[]]}.
+{isolated, validate_properties, [[]]}.
+{isolated, white_space_clean, ["sample"]}.

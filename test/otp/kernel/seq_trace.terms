@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — seq_trace
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, get_system_tracer, []}.
+{isolated, get_token, []}.
+{isolated, get_token, [sample]}.
+{isolated, print, [undefined]}.
+{isolated, print, [undefined, undefined]}.
+{isolated, reset_trace, []}.
+{isolated, set_system_tracer, [{}]}.
+{isolated, set_token, [[]]}.
+{isolated, set_token, [sample, sample]}.

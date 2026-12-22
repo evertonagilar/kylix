@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — ssl_alert
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, alert_format, [undefined, undefined, undefined, undefined]}.
+{isolated, decode, [<<"abc">>]}.
+{isolated, own_alert_format, [undefined, undefined, undefined, undefined]}.
+{isolated, reason_code, [undefined, undefined, undefined, undefined]}.

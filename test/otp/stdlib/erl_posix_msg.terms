@@ -1,0 +1,4 @@
+%% OTP 29.2.1 — erl_posix_msg
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, message, [1]}.

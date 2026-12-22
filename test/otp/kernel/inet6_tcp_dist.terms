@@ -1,0 +1,13 @@
+%% OTP 29.2.1 — inet6_tcp_dist
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [undefined]}.
+{isolated, accept_connection, [undefined, undefined, undefined, undefined, 0]}.
+{isolated, address, []}.
+{isolated, close, [undefined]}.
+{isolated, getopts, ["sample", []]}.
+{isolated, is_node_name, [nonode@nohost]}.
+{isolated, listen, [sample, "localhost"]}.
+{isolated, select, [nonode@nohost]}.
+{isolated, setopts, ["sample", []]}.
+{isolated, setup, [nonode@nohost, sample, undefined, [], 0]}.

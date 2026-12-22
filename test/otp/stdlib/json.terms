@@ -1,0 +1,26 @@
+%% OTP 29.2.1 — json
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, decode, [<<"abc">>]}.
+{isolated, decode, [<<"abc">>, [], []]}.
+{isolated, decode_continue, [end_of_input, sample]}.
+{isolated, decode_start, [<<"abc">>, [], []]}.
+{isolated, encode, [undefined]}.
+{isolated, encode, [undefined, undefined]}.
+{isolated, encode_atom, [null, undefined]}.
+{isolated, encode_binary, [<<"abc">>]}.
+{isolated, encode_binary_escape_all, [<<"abc">>]}.
+{isolated, encode_float, [undefined]}.
+{isolated, encode_integer, [1]}.
+{isolated, encode_key_value_list, [[1,2,3], undefined]}.
+{isolated, encode_key_value_list_checked, [[1,2,3], undefined]}.
+{isolated, encode_list, [[1,2,3], undefined]}.
+{isolated, encode_map, [#{a=>1}, undefined]}.
+{isolated, encode_map_checked, [#{a=>1}, undefined]}.
+{isolated, encode_value, [sample, undefined]}.
+{isolated, format, [undefined]}.
+{isolated, format, [undefined, []]}.
+{isolated, format, [undefined, undefined, []]}.
+{isolated, format_key_value_list, [[], undefined, #{}]}.
+{isolated, format_key_value_list_checked, [[], undefined, sample]}.
+{isolated, format_value, [sample, undefined, sample]}.

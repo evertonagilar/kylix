@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — escript
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, create, ["sample.txt", []]}.
+{isolated, extract, ["sample.txt", []]}.
+{isolated, parse_file, ["sample.txt"]}.
+{isolated, script_name, []}.
+{isolated, start, []}.
+{isolated, start, [[]]}.

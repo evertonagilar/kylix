@@ -1,0 +1,41 @@
+%% OTP 29.2.1 — mnesia_monitor
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, call, [sample]}.
+{isolated, cast, [sample]}.
+{isolated, close_dets, [sample]}.
+{isolated, close_log, [sample]}.
+{isolated, code_change, [undefined, {}, undefined]}.
+{isolated, detect_inconcistency, [[], sample]}.
+{isolated, detect_partitioned_network, [undefined, nonode@nohost]}.
+{isolated, disconnect, [nonode@nohost]}.
+{isolated, do_check_type, [access_module, 1]}.
+{isolated, get_env, [1]}.
+{isolated, handle_call, [{}, sample, sample]}.
+{isolated, handle_cast, [{}, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, has_remote_mnesia_down, [nonode@nohost]}.
+{isolated, init, []}.
+{isolated, init, [[]]}.
+{isolated, mktab, [sample, []]}.
+{isolated, mnesia_down, [sample, nonode@nohost]}.
+{isolated, needs_protocol_conversion, [nonode@nohost]}.
+{isolated, negotiate_protocol, [[]]}.
+{isolated, negotiate_protocol_impl, [[], undefined]}.
+{isolated, open_dets, [sample, []]}.
+{isolated, open_log, [[]]}.
+{isolated, patch_env, [[], sample]}.
+{isolated, protocol_version, []}.
+{isolated, reopen_log, [sample, "sample.txt", undefined]}.
+{isolated, set_env, [1, sample]}.
+{isolated, start, []}.
+{isolated, start_proc, [undefined, lists, {fixture,inc}, []]}.
+{isolated, sync_log, [sample]}.
+{isolated, terminate, [sample, sample]}.
+{isolated, terminate_proc, [undefined, 1, sample]}.
+{isolated, unsafe_close_dets, [sample]}.
+{isolated, unsafe_close_log, [sample]}.
+{isolated, unsafe_create_external, [sample, [], lists, []]}.
+{isolated, unsafe_mktab, [sample, []]}.
+{isolated, unsafe_open_dets, [sample, []]}.
+{isolated, use_dir, []}.

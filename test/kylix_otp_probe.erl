@@ -1,0 +1,134 @@
+%% Same test calls compiled independently for OTP and Kylix.
+-module(kylix_otp_probe).
+-export([main/1,outcome/3,check_exports/2]).
+
+main([Input,Output]) ->
+    {ok,Bin} = file:read_file(Input),
+    {M,F,Args} = binary_to_term(Bin),
+    Result = outcome(M,F,Args),
+    ok = file:write_file(Output,term_to_binary(Result));
+main([]) ->
+    ok = application:start(crypto),
+    {error,{not_started,public_key}} = application:start(ssl),
+    {error,{not_started,public_key}} = application:start(ssl),
+    {ok,Manifest} = file:read_file("exports.etf"),
+    {ok,Vectors} = file:read_file("calls.etf"),
+    Exports = maps:from_list([{M,check_exports(M,E)}
+                              || {M,_,E} <- binary_to_term(Manifest)]),
+    Results = [outcome(M,F,A) || {M,F,A} <- binary_to_term(Vectors)],
+    ok = file:write_file("actual.etf", term_to_binary({Exports,Results})).
+
+outcome(M,F,A) ->
+    try [arg(X) || X <- A] of
+        Args -> invoke(M,F,Args)
+    catch Class:Reason -> {fixture_error,Class,Reason} end.
+
+invoke(M,F,Args) ->
+    try apply(M,F,Args) of
+        Info when F =:= module_info, Args =:= [] ->
+            %% Paths, compiler stamps and hashes are expected to differ.
+            {ok,proplists:get_value(module,Info),lists:sort(proplists:get_value(exports,Info))};
+        Pattern when M =:= binary, F =:= compile_pattern ->
+            {ok,binary:matches(<<"xxabcabc">>,Pattern)};
+        Iter when M =:= maps, F =:= iterator, length(Args) =:= 1 ->
+            {ok,lists:sort(iterator_items(maps:next(Iter)))};
+        Iter when M =:= maps, F =:= iterator ->
+            {ok,iterator_items(maps:next(Iter))};
+        Next when M =:= maps, F =:= next ->
+            {ok,iterator_items(Next)};
+        L when M =:= maps, (F =:= keys orelse F =:= values orelse F =:= to_list) ->
+            {ok,lists:sort(L)};
+        Bytes when M =:= crypto, F =:= strong_rand_bytes, is_binary(Bytes) ->
+            {ok,byte_size(Bytes)};
+        Tab when M =:= ets, (F =:= new orelse F =:= rename) ->
+            {ok,ets:info(Tab,name),ets:info(Tab,size)};
+        G when M =:= digraph, F =:= new ->
+            {ok,digraph:no_vertices(G),digraph:no_edges(G)};
+        G when (M =:= digraph_utils andalso (F =:= condensation orelse F =:= subgraph))
+                    orelse (M =:= sofs andalso F =:= family_to_digraph) ->
+            {ok,lists:sort(digraph:vertices(G)),digraph:no_edges(G)};
+        L when (M =:= graph orelse M =:= digraph orelse M =:= digraph_utils),
+               (F =:= components orelse F =:= strong_components orelse F =:= cyclic_strong_components) ->
+            {ok,lists:sort([lists:sort(C) || C <- L])};
+        L when (M =:= graph orelse M =:= digraph),
+               (F =:= vertices orelse F =:= edges orelse F =:= vertices_with_labels
+                orelse F =:= fold_vertices orelse F =:= sink_vertices orelse F =:= source_vertices) ->
+            {ok,lists:sort(L)};
+        Value -> {ok,Value}
+    catch Class:Reason -> {Class,Reason} end.
+
+iterator_items(none) -> [];
+iterator_items({K,V,Iter}) -> [{K,V}|iterator_items(maps:next(Iter))].
+
+arg({fixture,even}) -> fun(X) -> X rem 2 =:= 0 end;
+arg({fixture,sum}) -> fun(X,Y) -> X+Y end;
+arg({fixture,inc}) -> fun(X) -> X+1 end;
+arg({fixture,double}) -> fun(_,V) -> V*2 end;
+arg({fixture,positive}) -> fun(_,V) -> V>0 end;
+arg({fixture,sum_values}) -> fun(_,X,Y) -> X+Y end;
+arg({fixture,le}) -> fun(X,Y) -> X =< Y end;
+arg({fixture,singleton}) -> fun(X) -> [X] end;
+arg({fixture,mapfold}) -> fun(X,Y) -> {X*2,X+Y} end;
+arg({fixture,array_mapfold}) -> fun(_,X,Y) -> {X*2,X+Y} end;
+arg({fixture,generate}) -> fun(0) -> done; (N) -> {N,N-1} end;
+arg({fixture,array}) -> array:from_list([2,4,6]);
+arg({fixture,arrays}) -> [array:from_list([2,4]),array:from_list([6])];
+arg({fixture,dict}) -> dict:from_list([{a,1},{b,2}]);
+arg({fixture,ordsets}) -> [1,2,3];
+arg({fixture,ordsets2}) -> [2,4];
+arg({fixture,ordsets_list}) -> [[1,2,3],[2,4]];
+arg({fixture,sets}) -> sets:from_list([1,2,3]);
+arg({fixture,sets2}) -> sets:from_list([2,4]);
+arg({fixture,sets_list}) -> [sets:from_list([1,2,3]),sets:from_list([2,4])];
+arg({fixture,gb_sets}) -> gb_sets:from_list([1,2,3]);
+arg({fixture,gb_sets2}) -> gb_sets:from_list([2,4]);
+arg({fixture,gb_sets_list}) -> [gb_sets:from_list([1,2,3]),gb_sets:from_list([2,4])];
+arg({fixture,gb_iter}) -> gb_sets:iterator(gb_sets:from_list([1,2,3]));
+arg({fixture,map_iterator}) -> maps:iterator(#{a=>1});
+arg({fixture,sofs_value}) -> sofs:from_term(1);
+arg({fixture,sofs_set}) -> sofs:set([1,2,3]);
+arg({fixture,sofs_set2}) -> sofs:set([2,4]);
+arg({fixture,sofs_odd}) -> fun(X) -> sofs:to_external(X) rem 2 =:= 1 end;
+arg({fixture,sofs_projection}) -> fun(X) -> sofs:from_term(sofs:no_elements(X)) end;
+arg({fixture,nonempty}) -> fun(X) -> not sofs:is_empty_set(X) end;
+arg({fixture,relation}) -> sofs:relation([{1,2},{2,3},{3,1}]);
+arg({fixture,relation_list}) -> [arg({fixture,relation}),arg({fixture,relation})];
+arg({fixture,relation_pair}) -> list_to_tuple(arg({fixture,relation_list}));
+arg({fixture,set_list}) -> [arg({fixture,sofs_set}),arg({fixture,sofs_set2})];
+arg({fixture,set_pair}) -> list_to_tuple(arg({fixture,set_list}));
+arg({fixture,set_of_sets}) -> sofs:from_sets(arg({fixture,set_list}));
+arg({fixture,family}) -> sofs:family([{1,[2,3]},{2,[3]}]);
+arg({fixture,rel_family}) -> sofs:family([{1,[{1,2},{2,3}]}]);
+arg({fixture,ets_sum}) -> fun({_,V},Acc) -> V+Acc end;
+arg({fixture,collect_vertex}) -> fun(V,_,Acc) -> [V|Acc] end;
+arg({fixture,graph}) ->
+    G = lists:foldl(fun(V,G0) -> graph:add_vertex(G0,V) end,graph:new(),[a,b,c]),
+    graph:add_edge(graph:add_edge(G,a,b),b,c);
+arg({fixture,digraph}) ->
+    G = digraph:new(),
+    lists:foreach(fun(V) -> digraph:add_vertex(G,V) end,[a,b,c]),
+    ab = digraph:add_edge(G,ab,a,b,[]),
+    bc = digraph:add_edge(G,bc,b,c,[]),
+    G;
+arg({fixture,file}) ->
+    {ok,F} = file:open("sample.txt",[read,write,binary]), F;
+arg({fixture,ets}) ->
+    T = ets:new(kylix_test,[ordered_set]),
+    true = ets:insert(T,[{a,1},{b,2}]),
+    T;
+arg({fixture,Name}) -> error({unknown_fixture,Name});
+arg(X) -> X.
+
+%% Probe every exported function without running arbitrary side effects.
+check_exports(M,Expected) ->
+    Exports = erlang:get_module_info(M,exports),
+    lists:foreach(fun({F,A}) ->
+        true = erlang:function_exported(M,F,A),
+        Fun = erlang:make_fun(M,F,A),
+        {arity,A} = erlang:fun_info(Fun,arity),
+        Args = case A of 0 -> [unexpected]; _ -> [] end,
+        try apply(Fun,Args) of
+            _ -> erlang:error({accepted_badarity,M,F,A})
+        catch error:{badarity,{Fun,Args}} -> ok end
+    end, Expected),
+    Exports.

@@ -1,0 +1,23 @@
+%% OTP 29.2.1 — dtls_packet_demux
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [undefined, undefined]}.
+{isolated, active_once, [undefined, undefined, undefined]}.
+{isolated, close, [undefined]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, connection_setup, [undefined, undefined]}.
+{isolated, format_status, [[]]}.
+{isolated, get_all_opts, [undefined]}.
+{isolated, get_sock_opts, [undefined, []]}.
+{isolated, getstat, [undefined, []]}.
+{isolated, handle_call, [{}, undefined, undefined]}.
+{isolated, handle_cast, [{}, undefined]}.
+{isolated, handle_info, [{}, undefined]}.
+{isolated, init, [[]]}.
+{isolated, new_connection, [undefined, undefined]}.
+{isolated, new_owner, [undefined, undefined]}.
+{isolated, set_all_opts, [undefined, []]}.
+{isolated, set_sock_opts, [undefined, []]}.
+{isolated, sockname, [undefined]}.
+{isolated, start_link, [undefined, 0, 0, [], [], []]}.
+{isolated, terminate, [sample, sample]}.

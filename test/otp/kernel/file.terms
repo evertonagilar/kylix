@@ -1,0 +1,72 @@
+%% OTP 29.2.1 — file
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, advise, [{fixture,file}, 0, 3, normal]}.
+{isolated, allocate, [{fixture,file}, 0, 8]}.
+{isolated, altname, ["sample.txt"]}.
+{isolated, change_group, ["sample.txt", 65534]}.
+{isolated, change_mode, ["sample.txt", 8#600]}.
+{isolated, change_owner, ["sample.txt", 65534]}.
+{isolated, change_owner, ["sample.txt",65534,65534]}.
+{isolated, change_time, [sample, {}]}.
+{isolated, change_time, [sample, {}, {}]}.
+{isolated, close, [{fixture,file}]}.
+{isolated, consult, ["sample.txt"]}.
+{isolated, copy, ["sample.txt", "target"]}.
+{isolated, copy, ["sample.txt", "target", 3]}.
+{isolated, copy_opened, [undefined, undefined, 1]}.
+{isolated, datasync, [{fixture,file}]}.
+{isolated, del_dir, ["empty"]}.
+{isolated, del_dir_r, ["empty"]}.
+{isolated, delete, ["sample.txt"]}.
+{isolated, delete, ["sample.txt", []]}.
+{isolated, eval, ["sample.txt"]}.
+{isolated, eval, ["sample.txt", []]}.
+{isolated, format_error, [enoent]}.
+{isolated, get_cwd, []}.
+{isolated, get_cwd, [undefined]}.
+{isolated, ipread_s32bu_p32bu, ["sample.txt", [], undefined]}.
+{isolated, ipread_s32bu_p32bu_int, ["sample.txt", [], undefined]}.
+{isolated, list_dir, ["."]}.
+{isolated, list_dir_all, ["."]}.
+{isolated, make_dir, ["empty"]}.
+{isolated, make_link, ["sample.txt", "target"]}.
+{isolated, make_symlink, ["sample.txt", "target"]}.
+{isolated, native_name_encoding, []}.
+{isolated, open, ["sample.txt", [read,binary]]}.
+{isolated, path_consult, [["."], "sample.txt"]}.
+{isolated, path_eval, [["."], "sample.txt"]}.
+{isolated, path_eval, [["."], "sample.txt", []]}.
+{isolated, path_open, [["."], "sample.txt", [read]]}.
+{isolated, path_script, [["."], "sample.txt"]}.
+{isolated, path_script, [["."], "sample.txt", []]}.
+{isolated, position, [{fixture,file}, 2]}.
+{isolated, pread, [{fixture,file}, [{0,3}]]}.
+{isolated, pread, [{fixture,file}, 0, 3]}.
+{isolated, pwrite, [{fixture,file}, [{0,<<"xy">>}]]}.
+{isolated, pwrite, [{fixture,file}, 2, <<"z">>]}.
+{isolated, raw_read_file_info, ["sample.txt"]}.
+{isolated, raw_write_file_info, [sample, undefined]}.
+{isolated, read, [{fixture,file}, 3]}.
+{isolated, read_file, ["sample.txt"]}.
+{isolated, read_file, ["sample.txt", []]}.
+{isolated, read_file_info, ["sample.txt"]}.
+{isolated, read_file_info, ["sample.txt", []]}.
+{isolated, read_line, [{fixture,file}]}.
+{isolated, read_link, ["sample.txt"]}.
+{isolated, read_link_all, ["sample.txt"]}.
+{isolated, read_link_info, ["sample.txt"]}.
+{isolated, read_link_info, ["sample.txt", []]}.
+{isolated, rename, ["sample.txt", "target"]}.
+{isolated, script, ["sample.txt"]}.
+{isolated, script, ["sample.txt", []]}.
+{isolated, sendfile, ["sample.txt", undefined]}.
+{isolated, sendfile, ["sample.txt", undefined, undefined, <<"abc">>, []]}.
+{isolated, set_cwd, ["."]}.
+{isolated, sync, [{fixture,file}]}.
+{isolated, truncate, [{fixture,file}]}.
+{isolated, write, [{fixture,file}, <<"data">>]}.
+{isolated, write_file, ["sample.txt", <<"data">>]}.
+{isolated, write_file, ["sample.txt", <<"data">>, [append]]}.
+{isolated, write_file_info, [sample, "sample.txt"]}.
+{isolated, write_file_info, [sample, "sample.txt", []]}.

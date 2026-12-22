@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — io_lib_fread
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, fread, ["sample", 1]}.
+{isolated, fread, [[], "sample", "sample"]}.

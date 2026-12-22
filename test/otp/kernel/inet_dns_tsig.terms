@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — inet_dns_tsig
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [[]]}.
+{isolated, sign, [undefined, []]}.
+{isolated, sign, [<<"abc">>, undefined, undefined]}.
+{isolated, verify, [undefined, undefined, []]}.

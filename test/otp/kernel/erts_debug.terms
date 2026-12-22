@@ -1,0 +1,36 @@
+%% OTP 29.2.1 — erts_debug
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, alloc_blocks_size, [sample]}.
+{isolated, breakpoint, [undefined, undefined]}.
+{isolated, copy_shared, [undefined]}.
+{isolated, copy_shared, [undefined, undefined]}.
+{isolated, df, [lists]}.
+{isolated, df, [lists, reverse]}.
+{isolated, df, [lists, reverse, 1]}.
+{isolated, dirty, [undefined, undefined, undefined]}.
+{isolated, dirty_cpu, [undefined, undefined]}.
+{isolated, dirty_io, [undefined, undefined]}.
+{isolated, dis_to_file, [lists, sample]}.
+{isolated, disassemble, [undefined]}.
+{isolated, dist_ext_to_term, [undefined, undefined]}.
+{isolated, flat_size, [undefined]}.
+{isolated, get_internal_state, [undefined]}.
+{isolated, ic, [1]}.
+{isolated, instructions, []}.
+{isolated, interpreter_size, []}.
+{isolated, lc_graph, []}.
+{isolated, lc_graph_merge, []}.
+{isolated, lc_graph_merge, ["sample.txt"]}.
+{isolated, lc_graph_merge, ["sample.txt", []]}.
+{isolated, lc_graph_to_dot, ["sample.txt", "sample.txt"]}.
+{isolated, lcnt_clear, []}.
+{isolated, lcnt_collect, []}.
+{isolated, lcnt_control, [undefined]}.
+{isolated, lcnt_control, [undefined, sample]}.
+{isolated, map_info, [undefined]}.
+{isolated, same, [undefined, undefined]}.
+{isolated, set_internal_state, [undefined, undefined]}.
+{isolated, size, [undefined]}.
+{isolated, size_shared, [undefined]}.
+{isolated, unaligned_bitstring, [undefined, undefined]}.

@@ -1,0 +1,16 @@
+%% OTP 29.2.1 — httpd_response
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, cache_headers, [undefined, undefined]}.
+{isolated, generate_and_send_response, [undefined]}.
+{isolated, handle_continuation, [lists]}.
+{isolated, is_disable_chunked_send, [undefined]}.
+{isolated, map_status_code, [undefined, 1]}.
+{isolated, send_body, [undefined, undefined, nobody]}.
+{isolated, send_chunk, [undefined, <<>>, undefined]}.
+{isolated, send_final_chunk, [lists, undefined]}.
+{isolated, send_final_chunk, [undefined, [], false]}.
+{isolated, send_header, [undefined, undefined, []]}.
+{isolated, send_status, [undefined, 100, []]}.
+{isolated, send_status, [undefined, undefined, [], []]}.
+{isolated, split_header, [[], undefined]}.

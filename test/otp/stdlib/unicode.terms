@@ -1,0 +1,34 @@
+%% OTP 29.2.1 — unicode
+{module_info,[]}.
+{module_info,[module]}.
+{category,"["}.
+{category,"a"}.
+{category,"Ä"}.
+{category,[8364]}.
+{category,[128522]}.
+{characters_to_nfc_binary,[[<<"abc..a">>,[778],97,[776],111,[776]]]}.
+{characters_to_nfc_list,[[<<"abc..a">>,[778],97,[776],111,[776]]]}.
+{characters_to_nfd_binary,["abc..åäö"]}.
+{characters_to_nfd_list,["abc..åäö"]}.
+{characters_to_nfkc_binary,[[<<"abc..a">>,[778],97,[776],111,[776],[65299,65298]]]}.
+{characters_to_nfkc_list,[[<<"abc..a">>,[778],97,[776],111,[776],[65299,65298]]]}.
+{characters_to_nfkd_binary,[["abc..åäö",[65299,65298]]]}.
+{characters_to_nfkd_list,[["abc..åäö",[65299,65298]]]}.
+{is_id_continue,"-"}.
+{is_id_continue,"_"}.
+{is_id_continue,"a"}.
+{is_id_start,"-"}.
+{is_id_start,"_"}.
+{is_id_start,"a"}.
+{is_whitespace," "}.
+{is_whitespace,[128522]}.
+{isolated, bin_is_7bit, [<<"abc">>]}.
+{isolated, bom_to_encoding, [<<239,187,191>>]}.
+{isolated, characters_to_binary, [<<"abc">>]}.
+{isolated, characters_to_binary, [<<"abc">>, utf8]}.
+{isolated, characters_to_binary, [<<"abc">>, utf8, utf8]}.
+{isolated, characters_to_binary_int, [<<"abc">>, utf8]}.
+{isolated, characters_to_list, [<<"abc">>]}.
+{isolated, characters_to_list, [<<"abc">>, utf8]}.
+{isolated, characters_to_list_int, [<<"abc">>, utf8]}.
+{isolated, encoding_to_bom, [utf8]}.

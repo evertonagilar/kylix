@@ -1,0 +1,27 @@
+%% OTP 29.2.1 — epp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, close, [undefined]}.
+{isolated, default_encoding, []}.
+{isolated, encoding_to_string, [latin1]}.
+{isolated, format_error, [undefined]}.
+{isolated, interpret_file_attribute, [[]]}.
+{isolated, macro_defs, [undefined]}.
+{isolated, normalize_typed_record_fields, [[]]}.
+{isolated, open, [[]]}.
+{isolated, open, [sample, "sample.txt"]}.
+{isolated, open, [sample, "sample.txt", undefined]}.
+{isolated, parse_erl_form, [undefined]}.
+{isolated, parse_file, [undefined]}.
+{isolated, parse_file, ["sample.txt", []]}.
+{isolated, parse_file, ["sample.txt", "sample.txt", []]}.
+{isolated, read_encoding, [sample]}.
+{isolated, read_encoding, [sample, []]}.
+{isolated, read_encoding_from_binary, [<<"abc">>]}.
+{isolated, read_encoding_from_binary, [<<"abc">>, []]}.
+{isolated, restore_typed_record_fields, [[]]}.
+{isolated, scan_erl_form, [undefined]}.
+{isolated, scan_file, [undefined]}.
+{isolated, scan_file, ["sample.txt", []]}.
+{isolated, set_encoding, ["sample.txt"]}.
+{isolated, set_encoding, ["sample.txt", undefined]}.

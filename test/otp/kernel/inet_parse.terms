@@ -1,0 +1,36 @@
+%% OTP 29.2.1 — inet_parse
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, address, ["127.0.0.1"]}.
+{isolated, domain, ["example.org"]}.
+{isolated, dots, ["example.org"]}.
+{isolated, host_conf_bsdos, [{chars,"order hosts,bind\n"}]}.
+{isolated, host_conf_bsdos, ["sample.txt", {chars,"order hosts,bind\n"}]}.
+{isolated, host_conf_freebsd, [{chars,"order hosts,bind\n"}]}.
+{isolated, host_conf_freebsd, ["sample.txt", {chars,"order hosts,bind\n"}]}.
+{isolated, host_conf_linux, [{chars,"order hosts,bind\n"}]}.
+{isolated, host_conf_linux, ["sample.txt", {chars,"order hosts,bind\n"}]}.
+{isolated, hosts, [{chars,"127.0.0.1 localhost\n"}]}.
+{isolated, hosts, ["sample.txt", {chars,"127.0.0.1 localhost\n"}]}.
+{isolated, ipv4_address, ["127.0.0.1"]}.
+{isolated, ipv4strict_address, ["127.0.0.1"]}.
+{isolated, ipv6_address, ["2001:db8::1"]}.
+{isolated, ipv6strict_address, ["2001:db8::1"]}.
+{isolated, netmasks, [{chars,"127.0.0.0 255.0.0.0\n"}]}.
+{isolated, netmasks, ["sample.txt", {chars,"127.0.0.0 255.0.0.0\n"}]}.
+{isolated, networks, [{chars,"loopback 127\n"}]}.
+{isolated, networks, ["sample.txt", {chars,"loopback 127\n"}]}.
+{isolated, nsswitch_conf, [{chars,"hosts: files dns\n"}]}.
+{isolated, nsswitch_conf, ["sample.txt", {chars,"hosts: files dns\n"}]}.
+{isolated, ntoa, [{127,0,0,1}]}.
+{isolated, protocols, [{chars,"tcp 6 TCP\n"}]}.
+{isolated, protocols, ["sample.txt", {chars,"tcp 6 TCP\n"}]}.
+{isolated, resolv, [{chars,"nameserver 127.0.0.1\n"}]}.
+{isolated, resolv, ["sample.txt", {chars,"nameserver 127.0.0.1\n"}]}.
+{isolated, rpc, [{chars,"portmapper 100000\n"}]}.
+{isolated, rpc, ["sample.txt", {chars,"portmapper 100000\n"}]}.
+{isolated, services, [{chars,"http 80/tcp\n"}]}.
+{isolated, services, ["sample.txt", {chars,"http 80/tcp\n"}]}.
+{isolated, split_line, ["abc  def # comment"]}.
+{isolated, strict_address, ["127.0.0.1"]}.
+{isolated, visible_string, ["example.org"]}.

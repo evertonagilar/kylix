@@ -1,0 +1,16 @@
+%% OTP 29.2.1 — gen_udp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, close, [{}]}.
+{isolated, connect, ["sample", undefined]}.
+{isolated, connect, [{}, {127,0,0,1}, 0]}.
+{isolated, controlling_process, [{}, undefined]}.
+{isolated, fdopen, [undefined, undefined]}.
+{isolated, open, [0]}.
+{isolated, open, [0, undefined]}.
+{isolated, recv, [{}, 1]}.
+{isolated, recv, [{}, 1, 0]}.
+{isolated, send, [{}, undefined]}.
+{isolated, send, [{}, undefined, undefined]}.
+{isolated, send, [{}, undefined, undefined, undefined]}.
+{isolated, send, [{}, "localhost", 0, undefined, undefined]}.

@@ -1,0 +1,3 @@
+%% OTP 29.2.1 — mnesia_registry
+{module_info,[]}.
+{module_info,[module]}.

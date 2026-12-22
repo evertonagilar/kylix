@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — httpd_connection_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, connection_sup, [{127,0,0,1}, 0]}.
+{isolated, init, [[]]}.
+{isolated, start_child, [undefined, []]}.
+{isolated, start_link, [[]]}.

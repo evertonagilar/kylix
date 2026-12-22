@@ -1,0 +1,58 @@
+%% OTP 29.2.1 — ssl
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, append_cipher_suites, [[], undefined]}.
+{isolated, cipher_suites, [undefined, 1]}.
+{isolated, cipher_suites, [undefined, 1, undefined]}.
+{isolated, clear_pem_cache, []}.
+{isolated, close, [undefined]}.
+{isolated, close, [undefined, {}]}.
+{isolated, connect, [undefined, []]}.
+{isolated, connect, [undefined, [], 0]}.
+{isolated, connect, ["localhost", 0, [], 0]}.
+{isolated, connection_information, [undefined]}.
+{isolated, connection_information, [undefined, [1,2,3]]}.
+{isolated, controlling_process, [undefined, undefined]}.
+{isolated, eccs, []}.
+{isolated, eccs, [dtlsv1]}.
+{isolated, export_key_materials, [undefined, [], [], []]}.
+{isolated, export_key_materials, [undefined, [], [], [], undefined]}.
+{isolated, filter_cipher_suites, [[], undefined]}.
+{isolated, format_error, [{}]}.
+{isolated, getopts, [undefined, []]}.
+{isolated, getstat, [undefined]}.
+{isolated, getstat, [undefined, []]}.
+{isolated, groups, []}.
+{isolated, groups, [default]}.
+{isolated, handle_trace, [rle, {}, undefined]}.
+{isolated, handshake, [undefined]}.
+{isolated, handshake, [undefined, 0]}.
+{isolated, handshake, [undefined, [], 0]}.
+{isolated, handshake_cancel, [undefined]}.
+{isolated, handshake_continue, [undefined, []]}.
+{isolated, handshake_continue, [undefined, [], 0]}.
+{isolated, listen, [0, []]}.
+{isolated, negotiated_protocol, [undefined]}.
+{isolated, peercert, [undefined]}.
+{isolated, peername, [undefined]}.
+{isolated, prepend_cipher_suites, [[], undefined]}.
+{isolated, prf, [undefined, master_secret, undefined, [], undefined]}.
+{isolated, recv, [undefined, 1]}.
+{isolated, recv, [undefined, 1, 0]}.
+{isolated, renegotiate, [undefined]}.
+{isolated, send, [undefined, sample]}.
+{isolated, setopts, [undefined, []]}.
+{isolated, shutdown, [undefined, undefined]}.
+{isolated, signature_algs, [default, 'tlsv1.3']}.
+{isolated, sockname, [undefined]}.
+{isolated, start, []}.
+{isolated, start, [sample]}.
+{isolated, stop, []}.
+{isolated, str_to_suite, [undefined]}.
+{isolated, suite_to_openssl_str, [undefined]}.
+{isolated, suite_to_str, [undefined]}.
+{isolated, tls_version, [1]}.
+{isolated, transport_accept, [undefined]}.
+{isolated, transport_accept, [undefined, 0]}.
+{isolated, update_keys, [undefined, sample]}.
+{isolated, versions, []}.

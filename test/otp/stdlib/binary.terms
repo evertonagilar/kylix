@@ -1,0 +1,62 @@
+%% OTP 29.2.1 — binary
+{module_info,[]}.
+{module_info,[module]}.
+{at,[<<5,19,72,33>>,0]}.
+{at,[<<5,19,72,33>>,1]}.
+{at,[<<5,19,72,33>>,4]}.
+{bin_to_list,[<<"erlang">>,1,3]}.
+{bin_to_list,[<<"erlang">>,5,3]}.
+{bin_to_list,[<<"erlang">>,{1,3}]}.
+{bin_to_list,[<<101,114,108,97,110,103,0>>]}.
+{copy,[<<"-">>,10]}.
+{decode_hex,[<<"666f6f">>]}.
+{decode_hex,[<<"A">>]}.
+{decode_unsigned,[<<1,0>>]}.
+{decode_unsigned,[<<7>>]}.
+{decode_unsigned,[<<169,138,199>>]}.
+{decode_unsigned,[<<169,138,199>>,big]}.
+{decode_unsigned,[<<169,138,199>>,little]}.
+{encode_hex,[<<"/">>,lowercase]}.
+{encode_hex,[<<"/">>,uppercase]}.
+{encode_hex,[<<"foo">>,uppercase]}.
+{encode_unsigned,[0,big]}.
+{encode_unsigned,[255,big]}.
+{encode_unsigned,[256,big]}.
+{encode_unsigned,[256,little]}.
+{encode_unsigned,[11111111,big]}.
+{encode_unsigned,[11111111,little]}.
+{first,[<<>>]}.
+{first,[<<"*cd">>]}.
+{join,[[<<"a">>,<<"b">>,<<"c">>],<<", ">>]}.
+{last,[<<>>]}.
+{last,[<<"*cd">>]}.
+{longest_common_prefix,[[<<"erlang">>,<<"ergonomy">>]]}.
+{longest_common_prefix,[[<<"erlang">>,<<"perl">>]]}.
+{longest_common_suffix,[[<<"erlang">>,<<"fang">>]]}.
+{longest_common_suffix,[[<<"erlang">>,<<"perl">>]]}.
+{match,[<<"abcde">>,[<<"bcde">>,<<"cd">>],[]]}.
+{match,[<<"the rain in spain">>,<<"ain">>,[]]}.
+{matches,[<<"the rain in spain">>,<<"ai">>,[]]}.
+{replace,[<<"abcde">>,[<<"b">>,<<"d">>],<<"X">>,[]]}.
+{replace,[<<"abcde">>,[<<"b">>,<<"d">>],<<"X">>,[global]]}.
+{replace,[<<"abcde">>,[<<"b">>,<<"d">>],<<"[-]">>,[global,{insert_replaced,[1,2]}]]}.
+{replace,[<<"abcde">>,[<<"b">>,<<"d">>],<<"[]">>,[global,{insert_replaced,1}]]}.
+{replace,[<<"abcde">>,[<<"b">>,<<"d">>],<<"[]">>,[global,{insert_replaced,[1,1]}]]}.
+{replace,[<<"abcde">>,<<"b">>,<<"[]">>,[{insert_replaced,1}]]}.
+{split,[<<0,1,0,0,4,255,255,9>>,[<<0,0>>,<<"ÿÿ">>],[global]]}.
+{split,[<<1,255,4,0,0,0,2,3>>,[<<0,0,0>>,<<2>>],[]]}.
+{split,[<<"banana">>,[<<"a">>],[{scope,{2,3}}]]}.
+{split,[<<"the quick brown fox">>,<<" ">>,[]]}.
+{split,[<<"the quick brown fox">>,<<" ">>,[global]]}.
+{part,[<<"hello">>,{3,-2}]}.
+{isolated, compile_pattern, [<<"abc">>]}.
+{isolated, copy, [<<"abc">>]}.
+{isolated, encode_hex, [<<"abc">>]}.
+{isolated, encode_unsigned, [1024]}.
+{isolated, list_to_bin, [[1,2,3]]}.
+{isolated, match, [<<"abc">>, <<"b">>]}.
+{isolated, matches, [<<"abc">>, <<"b">>]}.
+{isolated, part, [<<"abc">>, 1, 2]}.
+{isolated, referenced_byte_size, [<<"abc">>]}.
+{isolated, replace, [<<"abc">>, <<"b">>, <<"z">>]}.
+{isolated, split, [<<"abc">>, <<"b">>]}.

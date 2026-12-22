@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — inets_lib
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, format_timestamp, [{}]}.
+{isolated, formated_timestamp, []}.
+{isolated, millisec_passed, [undefined]}.

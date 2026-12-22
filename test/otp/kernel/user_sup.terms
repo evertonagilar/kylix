@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — user_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [[]]}.
+{isolated, relay, [undefined]}.
+{isolated, start, []}.
+{isolated, terminate, [sample, undefined]}.

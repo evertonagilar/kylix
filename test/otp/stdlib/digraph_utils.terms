@@ -1,0 +1,21 @@
+%% OTP 29.2.1 — digraph_utils
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, arborescence_root, [{fixture,digraph}]}.
+{isolated, components, [{fixture,digraph}]}.
+{isolated, condensation, [{fixture,digraph}]}.
+{isolated, cyclic_strong_components, [{fixture,digraph}]}.
+{isolated, is_acyclic, [{fixture,digraph}]}.
+{isolated, is_arborescence, [{fixture,digraph}]}.
+{isolated, is_tree, [{fixture,digraph}]}.
+{isolated, loop_vertices, [{fixture,digraph}]}.
+{isolated, postorder, [{fixture,digraph}]}.
+{isolated, preorder, [{fixture,digraph}]}.
+{isolated, reachable, [[a], {fixture,digraph}]}.
+{isolated, reachable_neighbours, [[a], {fixture,digraph}]}.
+{isolated, reaching, [[a], {fixture,digraph}]}.
+{isolated, reaching_neighbours, [[a], {fixture,digraph}]}.
+{isolated, strong_components, [{fixture,digraph}]}.
+{isolated, subgraph, [{fixture,digraph}, [a,b]]}.
+{isolated, subgraph, [{fixture,digraph}, [a,b], []]}.
+{isolated, topsort, [{fixture,digraph}]}.

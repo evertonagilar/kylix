@@ -1,0 +1,26 @@
+%% OTP 29.2.1 — tls_sender
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, async_wait, [info, {}, undefined]}.
+{isolated, callback_mode, []}.
+{isolated, code_change, [undefined, sample, sample, []]}.
+{isolated, connection, [{}, {}, undefined]}.
+{isolated, death_row, [state_timeout, sample, undefined]}.
+{isolated, dist_handshake_complete, [undefined, nonode@nohost, undefined]}.
+{isolated, downgrade, [undefined, 0]}.
+{isolated, format_status, [[]]}.
+{isolated, handle_trace, [kdt, {}, []]}.
+{isolated, handshake, [{}, undefined, undefined]}.
+{isolated, init, [undefined]}.
+{isolated, init, [{}, {}, undefined]}.
+{isolated, initialize, [undefined, undefined]}.
+{isolated, peer_renegotiate, [undefined]}.
+{isolated, renegotiate, [undefined]}.
+{isolated, send_alert, [undefined, undefined]}.
+{isolated, send_and_ack_alert, [undefined, undefined]}.
+{isolated, send_data, [undefined, undefined]}.
+{isolated, send_post_handshake, [undefined, undefined]}.
+{isolated, start_link, []}.
+{isolated, start_link, [[]]}.
+{isolated, terminate, [sample, sample, sample]}.
+{isolated, update_connection_state, [undefined, undefined, 1, undefined]}.

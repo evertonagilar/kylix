@@ -1,0 +1,22 @@
+%% OTP 29.2.1 — tls_dtls_gen_connection
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, abbreviated, [{}, sample, sample]}.
+{isolated, calculate_master_secret, [undefined, undefined]}.
+{isolated, calculate_master_secret, [undefined, undefined, undefined, undefined, undefined]}.
+{isolated, certify, [{}, sample, sample]}.
+{isolated, cipher, [{}, sample, sample]}.
+{isolated, connection, [{}, negotiated_protocol, undefined]}.
+{isolated, downgrade, [sample, sample, sample]}.
+{isolated, finalize_handshake, [undefined, undefined, undefined]}.
+{isolated, handle_peer_cert, [undefined, undefined, undefined, undefined, undefined, []]}.
+{isolated, hello, [{}, sample, sample]}.
+{isolated, initial_state, [undefined, undefined, sample, "localhost", 0, undefined, {}, undefined, {}]}.
+{isolated, internal_renegotiation, [undefined, #{}]}.
+{isolated, is_anonymous, [undefined]}.
+{isolated, make_premaster_secret, [1, rsa]}.
+{isolated, mark_auth_tightened, [[], [], undefined]}.
+{isolated, negotiated_hashsign, [undefined, undefined, undefined, 1]}.
+{isolated, renegotiation, [undefined]}.
+{isolated, renegotiation, [undefined, undefined]}.
+{isolated, user_hello, [{}, cancel, sample]}.

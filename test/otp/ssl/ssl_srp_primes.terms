@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — ssl_srp_primes
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, check_srp_params, [<<"abc">>, <<"abc">>]}.
+{isolated, get_srp_params, [srp_2048]}.

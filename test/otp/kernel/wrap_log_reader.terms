@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — wrap_log_reader
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, chunk, [undefined]}.
+{isolated, chunk, [undefined, infinity]}.
+{isolated, close, [undefined]}.
+{isolated, open, ["sample.txt"]}.
+{isolated, open, ["sample.txt", "sample.txt"]}.

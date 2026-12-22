@@ -1,0 +1,36 @@
+%% OTP 29.2.1 — tls_socket
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [undefined, undefined, 0]}.
+{isolated, close, [gen_tcp, undefined]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, connect, ["localhost", 0, undefined, 0]}.
+{isolated, default_inet_values, [tls_socket_tcp]}.
+{isolated, emulated_options, [tls_socket_tcp]}.
+{isolated, emulated_options, [0, []]}.
+{isolated, emulated_socket_options, [[], undefined]}.
+{isolated, format_status, [[]]}.
+{isolated, get_emulated_opts, [undefined]}.
+{isolated, get_socket_opts, [undefined, [], undefined]}.
+{isolated, getopts, [gen_tcp, undefined, []]}.
+{isolated, getstat, [gen_tcp, undefined, []]}.
+{isolated, handle_call, [{}, sample, undefined]}.
+{isolated, handle_cast, [undefined, sample]}.
+{isolated, handle_info, [{}, undefined]}.
+{isolated, init, [[]]}.
+{isolated, internal_inet_values, [tls_socket_tcp]}.
+{isolated, listen, [0, 0, undefined]}.
+{isolated, monitor_socket, [{}]}.
+{isolated, peername, [gen_tcp, undefined]}.
+{isolated, port, [gen_tcp, undefined]}.
+{isolated, send, [0, undefined, sample]}.
+{isolated, send, [tls_socket_tcp, undefined, [], undefined]}.
+{isolated, set_emulated_opts, [undefined, []]}.
+{isolated, setopts, [gen_tcp, undefined, []]}.
+{isolated, socket, [[], 0, undefined, undefined, sample, []]}.
+{isolated, sockname, [gen_tcp, undefined]}.
+{isolated, split_options, [0, []]}.
+{isolated, start_link, [0, [], [], []]}.
+{isolated, terminate, [sample, sample]}.
+{isolated, update_active_n, [undefined, undefined]}.
+{isolated, upgrade, [client, undefined, undefined, 0]}.

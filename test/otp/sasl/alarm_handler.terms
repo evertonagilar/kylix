@@ -1,0 +1,15 @@
+%% OTP 29.2.1 — alarm_handler
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_alarm_handler, [lists]}.
+{isolated, add_alarm_handler, [lists, []]}.
+{isolated, clear_alarm, [undefined]}.
+{isolated, delete_alarm_handler, [lists]}.
+{isolated, get_alarms, []}.
+{isolated, handle_call, [get_alarms, []]}.
+{isolated, handle_event, [{}, []]}.
+{isolated, handle_info, [undefined, []]}.
+{isolated, init, [undefined]}.
+{isolated, set_alarm, [undefined]}.
+{isolated, start_link, []}.
+{isolated, terminate, [swap, []]}.

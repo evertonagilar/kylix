@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — raw_file_io_inflate
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, callback_mode, []}.
+{isolated, init, [{}]}.
+{isolated, opened_active, [info, {}, #{}]}.
+{isolated, opened_passthrough, [info, {}, #{}]}.
+{isolated, opening, [{}, {}, #{}]}.
+{isolated, terminate, [sample, sample, sample]}.

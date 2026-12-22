@@ -1,0 +1,40 @@
+%% OTP 29.2.1 — httpc
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, cancel_request, [undefined]}.
+{isolated, cancel_request, [undefined, "sample.txt"]}.
+{isolated, cookie_header, ["sample"]}.
+{isolated, cookie_header, ["sample", "sample.txt"]}.
+{isolated, cookie_header, ["sample", [], "sample.txt"]}.
+{isolated, default_profile, []}.
+{isolated, get_option, [sample]}.
+{isolated, get_option, [sample, "sample.txt"]}.
+{isolated, get_options, [[]]}.
+{isolated, get_options, [[], "sample.txt"]}.
+{isolated, info, []}.
+{isolated, info, ["sample.txt"]}.
+{isolated, profile_name, [default]}.
+{isolated, profile_name, [undefined, "sample.txt"]}.
+{isolated, request, ["sample"]}.
+{isolated, request, ["sample", "sample.txt"]}.
+{isolated, request, [undefined, sample, [], []]}.
+{isolated, request, [undefined, sample, [], [], "sample.txt"]}.
+{isolated, reset_cookies, []}.
+{isolated, reset_cookies, ["sample.txt"]}.
+{isolated, service_info, [undefined]}.
+{isolated, services, []}.
+{isolated, set_option, [sample, sample]}.
+{isolated, set_option, [sample, sample, "sample.txt"]}.
+{isolated, set_options, [[]]}.
+{isolated, set_options, [[], "sample.txt"]}.
+{isolated, ssl_verify_host_options, [undefined]}.
+{isolated, start_service, [[]]}.
+{isolated, start_standalone, [[]]}.
+{isolated, stop_service, ["sample.txt"]}.
+{isolated, store_cookies, [[], "sample"]}.
+{isolated, store_cookies, [[], "sample", "sample.txt"]}.
+{isolated, stream_next, [undefined]}.
+{isolated, which_cookies, []}.
+{isolated, which_cookies, ["sample.txt"]}.
+{isolated, which_sessions, []}.
+{isolated, which_sessions, ["sample.txt"]}.

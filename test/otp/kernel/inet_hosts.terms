@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — inet_hosts
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, gethostbyaddr, [{}]}.
+{isolated, gethostbyname, [sample]}.
+{isolated, gethostbyname, [sample, sample]}.

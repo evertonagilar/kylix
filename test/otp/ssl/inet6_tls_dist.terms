@@ -1,0 +1,11 @@
+%% OTP 29.2.1 — inet6_tls_dist
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [undefined]}.
+{isolated, accept_connection, [undefined, undefined, undefined, undefined, 0]}.
+{isolated, address, []}.
+{isolated, childspecs, []}.
+{isolated, close, [undefined]}.
+{isolated, listen, [sample, "localhost"]}.
+{isolated, select, [nonode@nohost]}.
+{isolated, setup, [nonode@nohost, sample, undefined, [], 0]}.

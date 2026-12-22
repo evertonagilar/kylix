@@ -1,0 +1,93 @@
+%% OTP 29.2.1 — string
+{module_info,[]}.
+{module_info,[module]}.
+{casefold,[[937,32,97,110,100,32,7838,32,83,72,65,82,80,32,83]]}.
+{chomp,["\nHello\r\r\n"]}.
+{chomp,[<<"\nHello\n\n">>]}.
+{equal,["åäö",<<"åäö"/utf8>>]}.
+{find,["ab..cd..ef","."]}.
+{find,["ab..cd..ef","x",trailing]}.
+{find,[<<"ab..cd..ef">>,"..",trailing]}.
+{find,[<<"ab..cd..ef">>,"x",leading]}.
+{is_empty,["foo"]}.
+{is_empty,[[[],<<>>]]}.
+{jaro_similarity,["ditto","ditto"]}.
+{jaro_similarity,["foo","bar"]}.
+{jaro_similarity,["michelle","michael"]}.
+{jaro_similarity,[<<"Édouard"/utf8>>,<<"Claude">>]}.
+{length,[[223,8593,101,778]]}.
+{length,[<<195,159,226,134,145,101,204,138>>]}.
+{lexemes,["foo bar"," "]}.
+{lexemes,[<<"foo bar">>," "]}.
+{nth_lexeme,[[97,98,99,46,100,101,778,102,46,103,104,105,101,106,107,108],3,".e"]}.
+{pad,[<<72,101,204,138,108,108,195,182>>,8]}.
+{prefix,["pre","prefix"]}.
+{prefix,[<<"prefix of string">>,"pre"]}.
+{replace,[<<"ab..cd..ef">>,"..","*"]}.
+{replace,[<<"ab..cd..ef">>,"..","*",all]}.
+{slice,[[[72,101,778,108,108,246,32],<<"Wörld"/utf8>>],4,4]}.
+{slice,[[[72,101,778,108,108,246,32],<<"Wörld"/utf8>>],4,50]}.
+{slice,[<<72,101,204,138,108,108,195,182,32,87,195,182,114,108,100>>,4]}.
+{split,["ab..bc..cd",".."]}.
+{split,[<<"ab..bc....cd">>,"..",all]}.
+{split,[<<"ab..bc..cd">>,"..",trailing]}.
+{titlecase,["ß is a SHARP s"]}.
+{to_float,["-1.5eX"]}.
+{to_float,["3/2=1.5"]}.
+{to_graphemes,[[223,8593,101,778]]}.
+{to_graphemes,[<<195,159,226,134,145,101,204,138>>]}.
+{to_integer,["0.5"]}.
+{to_integer,["x=2"]}.
+{trim,["\t  Hello  \n"]}.
+{trim,["  sarah  "]}.
+{trim,[<<"\t  Hello  \n">>,leading]}.
+{trim,[<<"  sarah  ">>]}.
+{trim,[<<".Hello.\n">>,trailing,"\n."]}.
+{uppercase,[[77,105,99,104,97,322]]}.
+{to_float,["12.25e-2kg"]}.
+{to_integer,["-123px"]}.
+{isolated, centre, ["abc", 2]}.
+{isolated, centre, ["abc", 2, 2]}.
+{isolated, chars, [97, 3]}.
+{isolated, chars, [97, 3, "tail"]}.
+{isolated, chr, ["abc", 98]}.
+{isolated, concat, ["abc", "b"]}.
+{isolated, copies, ["abc", 2]}.
+{isolated, cspan, ["abc", "b"]}.
+{isolated, equal, ["abc", "ABC", true]}.
+{isolated, equal, ["abc", "ABC", true, none]}.
+{isolated, join, [["a","b"], ","]}.
+{isolated, left, ["abc", 2]}.
+{isolated, left, ["abc", 2, 2]}.
+{isolated, len, ["abc"]}.
+{isolated, list_to_float, ["1.5x"]}.
+{isolated, list_to_integer, ["23x"]}.
+{isolated, lowercase, ["abc"]}.
+{isolated, next_codepoint, ["abc"]}.
+{isolated, next_grapheme, ["abc"]}.
+{isolated, pad, ["abc", 5, trailing]}.
+{isolated, pad, ["abc", 5, trailing, 46]}.
+{isolated, rchr, ["abc", 98]}.
+{isolated, reverse, ["abc"]}.
+{isolated, right, ["abc", 2]}.
+{isolated, right, ["abc", 2, 2]}.
+{isolated, rstr, ["abc", "b"]}.
+{isolated, span, ["abc", "b"]}.
+{isolated, str, ["abc", "b"]}.
+{isolated, strip, [" abc "]}.
+{isolated, strip, [" abc ", both]}.
+{isolated, strip, [" abc ", both, 32]}.
+{isolated, sub_string, ["abc", 2]}.
+{isolated, sub_string, ["abc", 2, 2]}.
+{isolated, sub_word, ["a b", 2]}.
+{isolated, sub_word, ["a b", 2, 32]}.
+{isolated, substr, ["abc", 2]}.
+{isolated, substr, ["abc", 2, 2]}.
+{isolated, take, ["ab12", "ab"]}.
+{isolated, take, ["ab12", "ab", false]}.
+{isolated, take, ["ab12", "ab", false, leading]}.
+{isolated, to_lower, ["abc"]}.
+{isolated, to_upper, ["abc"]}.
+{isolated, tokens, ["abc", "b"]}.
+{isolated, words, ["a b"]}.
+{isolated, words, ["a b", 32]}.

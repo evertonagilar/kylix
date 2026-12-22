@@ -1,0 +1,24 @@
+%% OTP 29.2.1 — orddict
+{module_info,[]}.
+{module_info,[module]}.
+{new,[]}.
+{find,[a,[{a,1}]]}.
+{from_list,[[{a,1},{b,2},{c,3}]]}.
+{is_empty,[[{a,1},{b,2},{c,3}]]}.
+{fetch_keys,[[{a,1},{b,2},{c,3}]]}.
+{size,[[{a,1},{b,2},{c,3}]]}.
+{to_list,[[{a,1},{b,2},{c,3}]]}.
+{is_key,[b,[{a,1},{b,2},{c,3}]]}.
+{take,[b,[{a,1},{b,2},{c,3}]]}.
+{erase,[b,[{a,1},{b,2},{c,3}]]}.
+{fetch,[b,[{a,1},{b,2},{c,3}]]}.
+{append,[d,4,[{a,1},{b,2},{c,3}]]}.
+{append_list,[d,[4,5],[{a,1},{b,2},{c,3}]]}.
+{store,[b,20,[{a,1},{b,2},{c,3}]]}.
+{update_counter,[b,5,[{a,1},{b,2},{c,3}]]}.
+{update,[b,{fixture,inc},[{a,1},{b,2},{c,3}]]}.
+{update,[z,{fixture,inc},4,[{a,1},{b,2},{c,3}]]}.
+{map,[{fixture,double},[{a,1},{b,2},{c,3}]]}.
+{filter,[{fixture,positive},[{a,1},{b,2},{c,3}]]}.
+{fold,[{fixture,sum_values},0,[{a,1},{b,2},{c,3}]]}.
+{merge,[{fixture,sum_values},[{a,1},{b,2},{c,3}],[{a,1},{b,2},{c,3}]]}.

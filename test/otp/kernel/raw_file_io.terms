@@ -1,0 +1,4 @@
+%% OTP 29.2.1 — raw_file_io
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, open, ["sample.txt", []]}.

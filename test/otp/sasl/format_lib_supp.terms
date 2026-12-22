@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — format_lib_supp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, print_info, [undefined, "sample"]}.
+{isolated, print_info, [undefined, 1, "sample"]}.

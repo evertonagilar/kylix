@@ -1,0 +1,54 @@
+%% OTP 29.2.1 — mnesia_controller
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_active_replica, [sample, nonode@nohost]}.
+{isolated, add_active_replica, [sample, nonode@nohost, undefined]}.
+{isolated, add_active_replica, [sample, nonode@nohost, undefined, undefined]}.
+{isolated, async_dump_log, [undefined]}.
+{isolated, block_controller, []}.
+{isolated, block_table, [sample]}.
+{isolated, call, [sample]}.
+{isolated, cast, [sample]}.
+{isolated, change_table_access_mode, [[]]}.
+{isolated, change_table_majority, [[]]}.
+{isolated, code_change, [undefined, undefined, []]}.
+{isolated, connect_nodes, [[]]}.
+{isolated, connect_nodes, [[], undefined]}.
+{isolated, connect_nodes2, [undefined, [], undefined]}.
+{isolated, create_table, [sample]}.
+{isolated, del_active_replica, [sample, nonode@nohost]}.
+{isolated, dump_and_reply, [undefined, undefined]}.
+{isolated, force_load_table, [sample]}.
+{isolated, get_cstructs, []}.
+{isolated, get_disc_copy, [sample]}.
+{isolated, get_info, [0]}.
+{isolated, get_network_copy, [undefined, sample, []]}.
+{isolated, get_remote_cstructs, []}.
+{isolated, get_workers, [0]}.
+{isolated, handle_call, [{}, sample, sample]}.
+{isolated, handle_cast, [{}, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, i_have_tab, [sample, []]}.
+{isolated, info, []}.
+{isolated, init, [[]]}.
+{isolated, load_and_reply, [undefined, undefined]}.
+{isolated, master_nodes_updated, [schema, []]}.
+{isolated, merge_schema, []}.
+{isolated, mnesia_down, [nonode@nohost]}.
+{isolated, release_schema_commit_lock, []}.
+{isolated, schedule_late_disc_load, [[], sample]}.
+{isolated, send_and_reply, [undefined, undefined]}.
+{isolated, snapshot_dcd, [[]]}.
+{isolated, start, []}.
+{isolated, start_remote_sender, [nonode@nohost, sample, undefined, undefined, undefined]}.
+{isolated, sync_and_block_table_whereabouts, [sample, undefined, [], undefined]}.
+{isolated, sync_del_table_copy_whereabouts, [sample, undefined]}.
+{isolated, sync_dump_log, [undefined]}.
+{isolated, terminate, [sample, sample]}.
+{isolated, unannounce_add_table_copy, [sample, undefined]}.
+{isolated, unblock_controller, []}.
+{isolated, unblock_table, [sample]}.
+{isolated, update, [{fixture,inc}]}.
+{isolated, wait_for_schema_commit_lock, []}.
+{isolated, wait_for_tables, [[], 0]}.
+{isolated, wait_for_tables_init, [sample, [], []]}.

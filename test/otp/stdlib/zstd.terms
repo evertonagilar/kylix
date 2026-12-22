@@ -1,0 +1,20 @@
+%% OTP 29.2.1 — zstd
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, close, [{}]}.
+{isolated, compress, [sample]}.
+{isolated, compress, [sample, []]}.
+{isolated, context, [1]}.
+{isolated, context, [compress, []]}.
+{isolated, decompress, [sample]}.
+{isolated, decompress, [sample, []]}.
+{isolated, dict, [1, undefined]}.
+{isolated, dict, [compress, undefined, #{}]}.
+{isolated, finish, [{}, sample]}.
+{isolated, flush, [{}]}.
+{isolated, get_dict_id, [{}]}.
+{isolated, get_frame_header, [undefined]}.
+{isolated, get_parameter, [{}, sample]}.
+{isolated, reset, [{}]}.
+{isolated, set_parameter, [{}, dictionary, {}]}.
+{isolated, stream, [sample, sample]}.

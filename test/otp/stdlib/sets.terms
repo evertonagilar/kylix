@@ -1,0 +1,26 @@
+%% OTP 29.2.1 — sets
+{module_info,[]}.
+{module_info,[module]}.
+{intersection,[[]]}.
+{is_set,[0]}.
+{isolated, add_element, [2, {fixture,sets}]}.
+{isolated, del_element, [2, {fixture,sets}]}.
+{isolated, filter, [{fixture,even}, {fixture,sets}]}.
+{isolated, filtermap, [{fixture,even}, {fixture,sets}]}.
+{isolated, fold, [{fixture,sum}, 0, {fixture,sets}]}.
+{isolated, from_list, [[1,2,3]]}.
+{isolated, from_list, [[1,2,3], [{version,2}]]}.
+{isolated, intersection, [{fixture,sets}, {fixture,sets2}]}.
+{isolated, is_disjoint, [{fixture,sets}, {fixture,sets2}]}.
+{isolated, is_element, [2, {fixture,sets}]}.
+{isolated, is_empty, [{fixture,sets}]}.
+{isolated, is_equal, [{fixture,sets}, {fixture,sets2}]}.
+{isolated, is_subset, [{fixture,sets}, {fixture,sets2}]}.
+{isolated, map, [{fixture,inc}, {fixture,sets}]}.
+{isolated, new, []}.
+{isolated, new, [[{version,2}]]}.
+{isolated, size, [{fixture,sets}]}.
+{isolated, subtract, [{fixture,sets}, {fixture,sets2}]}.
+{isolated, to_list, [{fixture,sets}]}.
+{isolated, union, [{fixture,sets_list}]}.
+{isolated, union, [{fixture,sets}, {fixture,sets2}]}.

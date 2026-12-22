@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — http_request
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, headers, [[], []]}.
+{isolated, http_headers, [undefined]}.
+{isolated, is_absolut_uri, [undefined]}.
+{isolated, key_value, [undefined]}.
+{isolated, normalize_host, [https, "localhost", 0]}.

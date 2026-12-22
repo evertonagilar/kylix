@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — sasl
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [[]]}.
+{isolated, pred, [{}]}.
+{isolated, start, [undefined, []]}.
+{isolated, stop, [sample]}.

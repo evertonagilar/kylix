@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — httpd_logger
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, error_report, [undefined, sample, undefined, 1]}.
+{isolated, format, [#{}]}.
+{isolated, log, [1, #{}, undefined]}.

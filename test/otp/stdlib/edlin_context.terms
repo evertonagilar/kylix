@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — edlin_context
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, get_context, [1]}.
+{isolated, get_context, [undefined, [1,2,3]]}.
+{isolated, odd_quotes, [undefined, 1]}.

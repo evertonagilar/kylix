@@ -1,0 +1,19 @@
+%% OTP 29.2.1 — erl_pp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, attribute, [undefined]}.
+{isolated, attribute, [undefined, []]}.
+{isolated, expr, [1]}.
+{isolated, expr, [1, []]}.
+{isolated, expr, [1, 1, []]}.
+{isolated, expr, [1, 1, 1, []]}.
+{isolated, exprs, [[]]}.
+{isolated, exprs, [[], []]}.
+{isolated, exprs, [[], 1, []]}.
+{isolated, form, [undefined]}.
+{isolated, form, [undefined, []]}.
+{isolated, function, [1]}.
+{isolated, function, [1, []]}.
+{isolated, guard, [[]]}.
+{isolated, guard, [[], []]}.
+{isolated, legalize_vars, [{}]}.

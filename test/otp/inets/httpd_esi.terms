@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — httpd_esi
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, handle_headers, [undefined]}.
+{isolated, parse_headers, [sample]}.

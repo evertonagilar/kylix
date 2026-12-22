@@ -1,0 +1,16 @@
+%% OTP 29.2.1 — ssl_dh_groups
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, dh_params, [ffdhe2048]}.
+{isolated, ffdhe2048_generator, []}.
+{isolated, ffdhe2048_prime, []}.
+{isolated, ffdhe3072_generator, []}.
+{isolated, ffdhe3072_prime, []}.
+{isolated, ffdhe4096_generator, []}.
+{isolated, ffdhe4096_prime, []}.
+{isolated, ffdhe6144_generator, []}.
+{isolated, ffdhe6144_prime, []}.
+{isolated, ffdhe8192_generator, []}.
+{isolated, ffdhe8192_prime, []}.
+{isolated, modp2048_generator, []}.
+{isolated, modp2048_prime, []}.

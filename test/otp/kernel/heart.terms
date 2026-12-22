@@ -1,0 +1,14 @@
+%% OTP 29.2.1 — heart
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, clear_callback, []}.
+{isolated, clear_cmd, []}.
+{isolated, cycle, []}.
+{isolated, get_callback, []}.
+{isolated, get_cmd, []}.
+{isolated, get_options, []}.
+{isolated, init, [undefined, undefined]}.
+{isolated, set_callback, [lists, reverse]}.
+{isolated, set_cmd, ["sample"]}.
+{isolated, set_options, [[]]}.
+{isolated, start, []}.

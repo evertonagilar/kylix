@@ -1,0 +1,15 @@
+%% OTP 29.2.1 — mnesia_dumper
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, dump_to_logfile, [undefined, sample]}.
+{isolated, get_log_writes, []}.
+{isolated, incr_log_writes, []}.
+{isolated, load_from_logfile, [undefined, sample, 1]}.
+{isolated, needs_dump_ets, [sample]}.
+{isolated, opt_dump_log, [undefined]}.
+{isolated, raw_dump_table, [undefined, undefined]}.
+{isolated, raw_named_dump_table, [sample, undefined]}.
+{isolated, regulator_init, [undefined]}.
+{isolated, snapshot_dcd, [[]]}.
+{isolated, start_regulator, []}.
+{isolated, update, [undefined, [], undefined]}.

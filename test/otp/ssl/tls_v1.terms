@@ -1,0 +1,70 @@
+%% OTP 29.2.1 — tls_v1
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, aes_ccm_8_suites, [{}]}.
+{isolated, calculate_traffic_keys, [undefined, undefined, undefined]}.
+{isolated, cbc_suites, [1]}.
+{isolated, certificate_verify, [md5sha, undefined]}.
+{isolated, client_application_traffic_secret_0, [undefined, {}, 1]}.
+{isolated, client_early_traffic_secret, [undefined, {}, 1]}.
+{isolated, client_handshake_traffic_secret, [undefined, {}, 1]}.
+{isolated, create_info, [undefined, undefined, 1, undefined]}.
+{isolated, default_groups, []}.
+{isolated, default_signature_algs, [[]]}.
+{isolated, default_suites, [{}]}.
+{isolated, derive_secret, [undefined, undefined, [], undefined]}.
+{isolated, des_exclusive, [{}]}.
+{isolated, des_suites, [1]}.
+{isolated, early_exporter_master_secret, [undefined, {}, 1]}.
+{isolated, ec_curves, [undefined, 1]}.
+{isolated, ec_groups, []}.
+{isolated, ecc_curves, [1]}.
+{isolated, enum_to_group, [23]}.
+{isolated, enum_to_oid, [1]}.
+{isolated, exclusive_anonymous_suites, [{}]}.
+{isolated, exclusive_suites, [{}]}.
+{isolated, exporter_master_secret, [undefined, {}, 1]}.
+{isolated, external_binder_key, [undefined, {}]}.
+{isolated, finished, [undefined, 1, undefined, undefined, undefined]}.
+{isolated, finished_key, [undefined, undefined]}.
+{isolated, finished_verify_data, [undefined, undefined, []]}.
+{isolated, group_to_enum, [secp256r1]}.
+{isolated, groups, []}.
+{isolated, groups, [all]}.
+{isolated, handle_trace, [kdt, {}, []]}.
+{isolated, hkdf_expand, [undefined, undefined, 1, undefined]}.
+{isolated, hkdf_expand_label, [undefined, undefined, sample, 1, undefined]}.
+{isolated, hkdf_extract, [undefined, undefined, undefined]}.
+{isolated, hmac_hash, [0, undefined, undefined]}.
+{isolated, key_length, [undefined]}.
+{isolated, key_schedule, [early_secret, undefined, {}]}.
+{isolated, key_schedule, [handshake_secret, undefined, undefined, {}]}.
+{isolated, legacy_signature_algs_pre_13, []}.
+{isolated, mac_hash, [undefined, undefined, undefined, sample, 1, 1, undefined]}.
+{isolated, master_secret, [undefined, undefined, undefined, undefined]}.
+{isolated, oid_to_enum, [{}]}.
+{isolated, pqc_groups, []}.
+{isolated, pre_shared_key, [[], undefined, undefined]}.
+{isolated, prf, [4711, undefined, undefined, 1, undefined]}.
+{isolated, psk_exclusive, [{}]}.
+{isolated, psk_suites, [1]}.
+{isolated, psk_suites_anon, [1]}.
+{isolated, rc4_exclusive, [{}]}.
+{isolated, rc4_suites, [1]}.
+{isolated, resumption_binder_key, [undefined, {}]}.
+{isolated, resumption_master_secret, [undefined, {}, 1]}.
+{isolated, rsa_exclusive, [{}]}.
+{isolated, rsa_schemes, []}.
+{isolated, rsa_suites, [1]}.
+{isolated, server_application_traffic_secret_0, [undefined, {}, 1]}.
+{isolated, server_handshake_traffic_secret, [undefined, {}, 1]}.
+{isolated, setup_keys, [{}, undefined, undefined, undefined, undefined, undefined, undefined, undefined]}.
+{isolated, signature_algs, [{}, []]}.
+{isolated, signature_schemes, [1, []]}.
+{isolated, slh_dsa_schemes, []}.
+{isolated, srp_exclusive, [{}]}.
+{isolated, srp_suites, [{}]}.
+{isolated, srp_suites_anon, [{}]}.
+{isolated, suites, [1]}.
+{isolated, transcript_hash, [[], undefined]}.
+{isolated, update_traffic_secret, [undefined, undefined]}.

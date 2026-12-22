@@ -1,0 +1,30 @@
+%% OTP 29.2.1 — ssl_record
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, activate_pending_connection_state, [#{}, read, undefined]}.
+{isolated, cipher, [1, undefined, #{}, undefined]}.
+{isolated, cipher, [1, undefined, undefined, undefined, undefined]}.
+{isolated, cipher_aead, [1, undefined, #{}, undefined]}.
+{isolated, cipher_aead, [1, undefined, [], undefined, undefined]}.
+{isolated, current_connection_state, [[], read]}.
+{isolated, decipher, [1, undefined, #{}, undefined]}.
+{isolated, decipher_aead, [sample, undefined, undefined, undefined, undefined]}.
+{isolated, drop_aead_handles, [[]]}.
+{isolated, empty_connection_state, [undefined]}.
+{isolated, empty_connection_state, [undefined, 1, undefined]}.
+{isolated, initial_security_params, [undefined]}.
+{isolated, is_correct_mac, [undefined, undefined]}.
+{isolated, maybe_set_max_fragment_length, [undefined, []]}.
+{isolated, nonce_seed, [9, 1, undefined]}.
+{isolated, pending_connection_state, [[], read]}.
+{isolated, record_protocol_role, [client]}.
+{isolated, set_client_verify_data, [sample, sample, []]}.
+{isolated, set_mac_secret, [undefined, undefined, client, []]}.
+{isolated, set_master_secret, [undefined, undefined]}.
+{isolated, set_pending_cipher_state, [#{}, undefined, undefined, undefined]}.
+{isolated, set_renegotiation_flag, [true, #{}]}.
+{isolated, set_security_params, [[], [], #{}]}.
+{isolated, set_server_verify_data, [sample, sample, []]}.
+{isolated, step_encryption_state, [undefined]}.
+{isolated, step_encryption_state_read, [undefined]}.
+{isolated, step_encryption_state_write, [undefined]}.

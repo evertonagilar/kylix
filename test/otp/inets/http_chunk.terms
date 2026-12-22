@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — http_chunk
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, decode, [undefined, undefined, undefined]}.
+{isolated, decode_data, [[]]}.
+{isolated, decode_size, [[]]}.
+{isolated, decode_trailer, [[]]}.
+{isolated, encode, [undefined]}.
+{isolated, encode_last, []}.
+{isolated, encode_last, [[]]}.
+{isolated, handle_headers, [undefined, []]}.
+{isolated, ignore_extensions, [[]]}.

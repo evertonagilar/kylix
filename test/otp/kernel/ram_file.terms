@@ -1,0 +1,21 @@
+%% OTP 29.2.1 — ram_file
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, advise, [undefined, 1, 1, undefined]}.
+{isolated, allocate, [undefined, 1, 1]}.
+{isolated, close, [undefined]}.
+{isolated, copy, [undefined, undefined, 1]}.
+{isolated, datasync, [undefined]}.
+{isolated, get_file, [undefined]}.
+{isolated, get_size, [undefined]}.
+{isolated, ipread_s32bu_p32bu, [undefined, [], undefined]}.
+{isolated, open, [sample, []]}.
+{isolated, position, [undefined, []]}.
+{isolated, pread, [undefined, [1,2,3]]}.
+{isolated, pread, [undefined, undefined, undefined]}.
+{isolated, pwrite, [undefined, [1,2,3]]}.
+{isolated, pwrite, [undefined, undefined, <<"abc">>]}.
+{isolated, read, [undefined, undefined]}.
+{isolated, sync, [undefined]}.
+{isolated, truncate, [undefined]}.
+{isolated, write, [undefined, <<"abc">>]}.

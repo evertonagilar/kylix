@@ -1,0 +1,36 @@
+%% OTP 29.2.1 — erpc
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, call, [1, {fixture,inc}]}.
+{isolated, call, [1, {fixture,inc}, 0]}.
+{isolated, call, [1, 1, 1, 1]}.
+{isolated, call, [1, 1, 1, 1, #{}]}.
+{isolated, call_result, [sample, undefined, [], sample]}.
+{isolated, cast, [1, {fixture,inc}]}.
+{isolated, cast, [nonode@nohost, lists, {fixture,inc}, []]}.
+{isolated, check_response, [{}, []]}.
+{isolated, check_response, [sample, undefined, undefined]}.
+{isolated, execute_call, [1, 1, 1]}.
+{isolated, execute_call, [undefined, 1, 1, 1]}.
+{isolated, execute_cast, [1, 1, 1]}.
+{isolated, is_arg_error, [system_limit, 1, 1, 1]}.
+{isolated, multicall, [[], {fixture,inc}]}.
+{isolated, multicall, [[], {fixture,inc}, 0]}.
+{isolated, multicall, [[], 1, 1, 1]}.
+{isolated, multicall, [[], 1, 1, 1, #{}]}.
+{isolated, multicast, [1, {fixture,inc}]}.
+{isolated, multicast, [[], lists, {fixture,inc}, []]}.
+{isolated, receive_response, [[]]}.
+{isolated, receive_response, [[], undefined]}.
+{isolated, receive_response, [undefined, undefined, undefined]}.
+{isolated, reqids_add, [[], undefined, undefined]}.
+{isolated, reqids_new, []}.
+{isolated, reqids_size, [undefined]}.
+{isolated, reqids_to_list, [undefined]}.
+{isolated, send_request, [1, 1]}.
+{isolated, send_request, [1, 1, 1, 1]}.
+{isolated, send_request, [1, 1, 1, 1, [1,2,3], 1]}.
+{isolated, trim_stack, [[], 1, 1, 1]}.
+{isolated, wait_response, [[]]}.
+{isolated, wait_response, [[], undefined]}.
+{isolated, wait_response, [undefined, undefined, undefined]}.

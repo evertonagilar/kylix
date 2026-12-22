@@ -1,0 +1,4 @@
+%% OTP 29.2.1 — erl_expand_records
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, module, [undefined, undefined]}.

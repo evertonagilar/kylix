@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — http_uri
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, decode, [undefined]}.
+{isolated, encode, [sample]}.

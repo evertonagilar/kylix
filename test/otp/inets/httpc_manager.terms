@@ -1,0 +1,30 @@
+%% OTP 29.2.1 — httpc_manager
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, cancel_request, [undefined, "sample.txt"]}.
+{isolated, code_change, [undefined, undefined, upgrade_from_pre_5_8_1]}.
+{isolated, delete_session, [undefined, "sample.txt"]}.
+{isolated, get_options, [[], "sample.txt"]}.
+{isolated, handle_call, [{}, undefined, sample]}.
+{isolated, handle_cast, [{}, undefined]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, info, ["sample.txt"]}.
+{isolated, init, [[]]}.
+{isolated, insert_session, [undefined, "sample.txt"]}.
+{isolated, lookup_session, [undefined, "sample.txt"]}.
+{isolated, redirect_request, [sample, "sample.txt"]}.
+{isolated, request, [sample, "sample.txt"]}.
+{isolated, request_done, [undefined, "sample.txt"]}.
+{isolated, reset_cookies, ["sample.txt"]}.
+{isolated, retry_request, [sample, "sample.txt"]}.
+{isolated, session_type, [undefined]}.
+{isolated, set_options, [[], "sample.txt"]}.
+{isolated, start_link, ["sample.txt", undefined, stand_alone]}.
+{isolated, store_cookies, [[], undefined, undefined]}.
+{isolated, terminate, [undefined, sample]}.
+{isolated, update_session, ["sample.txt", undefined, [], sample]}.
+{isolated, which_cookies, ["sample.txt"]}.
+{isolated, which_cookies, ["sample", "sample.txt"]}.
+{isolated, which_cookies, ["sample", [], "sample.txt"]}.
+{isolated, which_session_info, ["sample.txt"]}.
+{isolated, which_sessions, ["sample.txt"]}.

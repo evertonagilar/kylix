@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — httpd_custom
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, customize_headers, [httpd_custom, reverse, sample]}.
+{isolated, request_header, [undefined]}.
+{isolated, response_default_headers, []}.
+{isolated, response_default_headers, [httpd_custom]}.
+{isolated, response_header, [undefined]}.

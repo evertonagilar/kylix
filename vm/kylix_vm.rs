@@ -1556,6 +1556,8 @@ pub struct EtsTable {
     pub name: AtomId,
     pub keypos: usize, // 1-based
     pub is_bag: bool,
+    pub ordered: bool,
+    pub protection: AtomId,
     pub rows: Vec<Term>,
 }
 
@@ -1564,6 +1566,7 @@ pub struct Vm {
     pub modules: Vec<BeamModule>,
     pub mod_by_name: HashMap<AtomId, usize>,
     pub code_paths: Vec<PathBuf>,
+    pub otp_libs: bool,
     pub procs: Vec<Process>,
     pub pid_to_idx: HashMap<u64, usize>,
     pub run_queue: VecDeque<usize>,
@@ -1607,6 +1610,7 @@ impl Vm {
             modules: Vec::new(),
             mod_by_name: HashMap::new(),
             code_paths,
+            otp_libs: env::var_os("KYLIX_OTP_LIB").is_some(),
             procs: Vec::new(),
             pid_to_idx: HashMap::new(),
             run_queue: VecDeque::new(),
@@ -4414,6 +4418,13 @@ fn main() {
         }
     };
 
+    // Installed OTP applications follow explicit user paths in a stable order.
+    if let Some(root) = env::var_os("KYLIX_OTP_LIB") {
+        let mut libs: Vec<_> = fs::read_dir(root).expect("invalid KYLIX_OTP_LIB")
+            .flatten().map(|e| e.path().join("ebin")).filter(|p| p.is_dir()).collect();
+        libs.sort();
+        paths.extend(libs);
+    }
     let mut vm = Vm::new(paths);
     vm.keepalive = keepalive;
     vm.cli_args = cli_args;

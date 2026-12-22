@@ -1,0 +1,34 @@
+%% OTP 29.2.1 — mnesia_frag
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, all_keys, [undefined, undefined, sample, undefined]}.
+{isolated, change_table_frag, [sample, {}]}.
+{isolated, clear_table, [undefined, undefined, sample, sample]}.
+{isolated, delete, [undefined, undefined, sample, sample, undefined]}.
+{isolated, delete_object, [undefined, undefined, sample, undefined, undefined]}.
+{isolated, expand_cstruct, [[]]}.
+{isolated, first, [undefined, undefined, sample]}.
+{isolated, foldl, [undefined, undefined, {fixture,inc}, [], sample, undefined]}.
+{isolated, foldr, [undefined, undefined, {fixture,inc}, [], sample, undefined]}.
+{isolated, frag_names, [sample]}.
+{isolated, index_match_object, [undefined, undefined, sample, undefined, undefined, undefined]}.
+{isolated, index_read, [undefined, undefined, sample, sample, undefined, undefined]}.
+{isolated, last, [undefined, undefined, sample]}.
+{isolated, local_select, [undefined, undefined, [], undefined]}.
+{isolated, lock, [undefined, undefined, {}, undefined]}.
+{isolated, lookup_foreigners, [sample]}.
+{isolated, lookup_frag_hash, [sample]}.
+{isolated, match_object, [undefined, undefined, sample, undefined, undefined]}.
+{isolated, next, [undefined, undefined, sample, sample]}.
+{isolated, prev, [undefined, undefined, sample, sample]}.
+{isolated, read, [undefined, undefined, sample, sample, undefined]}.
+{isolated, remote_select, [undefined, undefined, [], undefined]}.
+{isolated, remove_node, [nonode@nohost, []]}.
+{isolated, select, [undefined, undefined, sample, undefined, undefined]}.
+{isolated, select, [undefined, undefined, sample, undefined, 1, undefined]}.
+{isolated, select_cont, [undefined, undefined, {}]}.
+{isolated, select_reverse, [undefined, undefined, sample, undefined, undefined]}.
+{isolated, select_reverse, [undefined, undefined, sample, undefined, 1, undefined]}.
+{isolated, set_frag_hash, [sample, []]}.
+{isolated, table_info, [undefined, undefined, {}, sample]}.
+{isolated, write, [undefined, undefined, sample, undefined, undefined]}.

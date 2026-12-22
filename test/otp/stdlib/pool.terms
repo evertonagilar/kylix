@@ -1,0 +1,19 @@
+%% OTP 29.2.1 — pool
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, attach, [nonode@nohost]}.
+{isolated, do_spawn, [undefined, 1, 1, 1]}.
+{isolated, get_node, []}.
+{isolated, get_nodes, []}.
+{isolated, get_nodes_and_load, []}.
+{isolated, handle_call, [get_nodes, sample, []]}.
+{isolated, handle_cast, [undefined, []]}.
+{isolated, handle_info, [{}, []]}.
+{isolated, init, [[]]}.
+{isolated, pspawn, [1, 1, 1]}.
+{isolated, pspawn_link, [1, 1, 1]}.
+{isolated, start, [sample]}.
+{isolated, start, [sample, []]}.
+{isolated, statistic_collector, []}.
+{isolated, stop, []}.
+{isolated, terminate, [sample, []]}.

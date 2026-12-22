@@ -1,0 +1,18 @@
+%% OTP 29.2.1 — re
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, compile, [undefined]}.
+{isolated, compile, [undefined, undefined]}.
+{isolated, grun, [undefined, undefined, {}]}.
+{isolated, import, [undefined]}.
+{isolated, inspect, [undefined, undefined]}.
+{isolated, internal_run, [undefined, undefined, undefined, undefined]}.
+{isolated, replace, [undefined, undefined, undefined]}.
+{isolated, replace, [undefined, undefined, undefined, []]}.
+{isolated, run, [undefined, undefined]}.
+{isolated, run, [undefined, undefined, undefined]}.
+{isolated, split, [undefined, undefined]}.
+{isolated, split, [undefined, undefined, []]}.
+{isolated, ucompile, [undefined, []]}.
+{isolated, urun, [undefined, undefined, []]}.
+{isolated, version, []}.

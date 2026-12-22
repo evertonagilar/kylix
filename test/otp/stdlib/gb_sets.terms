@@ -1,0 +1,45 @@
+%% OTP 29.2.1 — gb_sets
+{module_info,[]}.
+{module_info,[module]}.
+{intersection,[[]]}.
+{is_set,[0]}.
+{isolated, add, [2, {fixture,gb_sets}]}.
+{isolated, add_element, [2, {fixture,gb_sets}]}.
+{isolated, balance, [{fixture,gb_sets}]}.
+{isolated, del_element, [2, {fixture,gb_sets}]}.
+{isolated, delete, [2, {fixture,gb_sets}]}.
+{isolated, delete_any, [2, {fixture,gb_sets}]}.
+{isolated, difference, [{fixture,gb_sets}, {fixture,gb_sets2}]}.
+{isolated, empty, []}.
+{isolated, filter, [{fixture,even}, {fixture,gb_sets}]}.
+{isolated, filtermap, [{fixture,even}, {fixture,gb_sets}]}.
+{isolated, fold, [{fixture,sum}, 0, {fixture,gb_sets}]}.
+{isolated, from_list, [[1,2,3]]}.
+{isolated, from_ordset, [[1,2,3]]}.
+{isolated, insert, [5, {fixture,gb_sets}]}.
+{isolated, intersection, [{fixture,gb_sets}, {fixture,gb_sets2}]}.
+{isolated, is_disjoint, [{fixture,gb_sets}, {fixture,gb_sets2}]}.
+{isolated, is_element, [2, {fixture,gb_sets}]}.
+{isolated, is_empty, [{fixture,gb_sets}]}.
+{isolated, is_equal, [{fixture,gb_sets}, {fixture,gb_sets2}]}.
+{isolated, is_member, [2, {fixture,gb_sets}]}.
+{isolated, is_subset, [{fixture,gb_sets}, {fixture,gb_sets2}]}.
+{isolated, iterator, [{fixture,gb_sets}]}.
+{isolated, iterator, [{fixture,gb_sets}, reversed]}.
+{isolated, iterator_from, [2, {fixture,gb_sets}]}.
+{isolated, iterator_from, [2, {fixture,gb_sets}, reversed]}.
+{isolated, larger, [2, {fixture,gb_sets}]}.
+{isolated, largest, [{fixture,gb_sets}]}.
+{isolated, map, [{fixture,inc}, {fixture,gb_sets}]}.
+{isolated, new, []}.
+{isolated, next, [{fixture,gb_iter}]}.
+{isolated, singleton, [3]}.
+{isolated, size, [{fixture,gb_sets}]}.
+{isolated, smaller, [2, {fixture,gb_sets}]}.
+{isolated, smallest, [{fixture,gb_sets}]}.
+{isolated, subtract, [{fixture,gb_sets}, {fixture,gb_sets2}]}.
+{isolated, take_largest, [{fixture,gb_sets}]}.
+{isolated, take_smallest, [{fixture,gb_sets}]}.
+{isolated, to_list, [{fixture,gb_sets}]}.
+{isolated, union, [{fixture,gb_sets_list}]}.
+{isolated, union, [{fixture,gb_sets}, {fixture,gb_sets2}]}.

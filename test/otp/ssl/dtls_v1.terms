@@ -1,0 +1,13 @@
+%% OTP 29.2.1 — dtls_v1
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, all_suites, [1]}.
+{isolated, anonymous_suites, [1]}.
+{isolated, cookie_secret, []}.
+{isolated, cookie_timeout, []}.
+{isolated, corresponding_dtls_version, [{}]}.
+{isolated, corresponding_tls_version, [{}]}.
+{isolated, exclusive_anonymous_suites, [1]}.
+{isolated, exclusive_suites, [1]}.
+{isolated, hmac_hash, [undefined, undefined, sample]}.
+{isolated, suites, [1]}.

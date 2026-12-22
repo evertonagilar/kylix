@@ -1,0 +1,34 @@
+%% OTP 29.2.1 — gen_fsm
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.
+{isolated, cancel_timer, [undefined]}.
+{isolated, enter_loop, [lists, [], undefined, undefined]}.
+{isolated, enter_loop, [lists, [], undefined, undefined, {}]}.
+{isolated, enter_loop, [lists, [], undefined, undefined, undefined, 0]}.
+{isolated, format_log, [0]}.
+{isolated, format_log, [0, undefined]}.
+{isolated, format_status, [undefined, undefined]}.
+{isolated, init_it, [undefined, self, sample, lists, [], []]}.
+{isolated, reply, [sample, sample]}.
+{isolated, send_all_state_event, [{}, sample]}.
+{isolated, send_event, [{}, sample]}.
+{isolated, send_event_after, [0, sample]}.
+{isolated, start, [lists, [], []]}.
+{isolated, start, [sample, lists, [], []]}.
+{isolated, start_link, [lists, [], []]}.
+{isolated, start_link, [sample, lists, [], []]}.
+{isolated, start_timer, [0, sample]}.
+{isolated, stop, [sample]}.
+{isolated, stop, [sample, sample, 0]}.
+{isolated, sync_send_all_state_event, [sample, sample]}.
+{isolated, sync_send_all_state_event, [sample, sample, 0]}.
+{isolated, sync_send_event, [sample, sample]}.
+{isolated, sync_send_event, [sample, sample, 0]}.
+{isolated, system_code_change, [[], lists, undefined, []]}.
+{isolated, system_continue, [undefined, undefined, []]}.
+{isolated, system_get_state, [[]]}.
+{isolated, system_replace_state, [undefined, []]}.
+{isolated, system_terminate, [sample, undefined, undefined, []]}.
+{isolated, wake_hib, [undefined, sample, undefined, undefined, lists, 0, undefined]}.

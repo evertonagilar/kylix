@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — dtls_connection_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [undefined]}.
+{isolated, start_child, [[]]}.
+{isolated, start_child_dist, [[]]}.
+{isolated, start_link, []}.
+{isolated, start_link_dist, []}.

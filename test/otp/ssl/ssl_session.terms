@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — ssl_session
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, client_select_session, [{}, undefined, undefined, undefined, []]}.
+{isolated, is_new, [<<>>, undefined]}.
+{isolated, legacy_session_id, [[]]}.
+{isolated, server_select_session, [undefined, undefined, <<>>, undefined, [], []]}.
+{isolated, valid_session, [undefined, {}]}.

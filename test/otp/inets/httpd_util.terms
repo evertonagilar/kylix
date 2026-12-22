@@ -1,0 +1,40 @@
+%% OTP 29.2.1 — httpd_util
+{module_info,[]}.
+{module_info,[module]}.
+{reason_phrase,[404]}.
+{isolated, collapse_slashes, ["sample.txt"]}.
+{isolated, convert_netscapecookie_date, [undefined]}.
+{isolated, convert_request_date, [[]]}.
+{isolated, create_etag, ["sample.txt"]}.
+{isolated, create_etag, [{}, 1]}.
+{isolated, custom_date, []}.
+{isolated, day, [1]}.
+{isolated, dir_validate, [undefined, "sample.txt"]}.
+{isolated, enable_debug, [[]]}.
+{isolated, error_log, [undefined, 0]}.
+{isolated, file_validate, ["sample.txt", "sample.txt"]}.
+{isolated, ip_address, [{}, undefined]}.
+{isolated, lookup, [sample, sample]}.
+{isolated, lookup, [sample, sample, undefined]}.
+{isolated, lookup_mime, [undefined, undefined]}.
+{isolated, lookup_mime, [undefined, undefined, undefined]}.
+{isolated, lookup_mime_default, [undefined, undefined]}.
+{isolated, lookup_mime_default, [undefined, undefined, undefined]}.
+{isolated, make_name, [undefined, 0]}.
+{isolated, make_name, [undefined, {127,0,0,1}, 0]}.
+{isolated, make_name, [undefined, {127,0,0,1}, 0, undefined]}.
+{isolated, message, [301, "sample", undefined]}.
+{isolated, mime_type_validate, [{}]}.
+{isolated, mime_types_validate, [[]]}.
+{isolated, module_validate, [lists]}.
+{isolated, modules_validate, [[]]}.
+{isolated, month, [1]}.
+{isolated, multi_lookup, [sample, sample]}.
+{isolated, rfc1123_date, []}.
+{isolated, rfc1123_date, [undefined]}.
+{isolated, split, ["sample", undefined, 1]}.
+{isolated, split_path, ["sample"]}.
+{isolated, split_script_path, ["sample"]}.
+{isolated, strip_extension_dot, ["sample.txt"]}.
+{isolated, uniq, [[]]}.
+{isolated, valid_options, [undefined, 0, []]}.

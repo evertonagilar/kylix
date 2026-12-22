@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — file_sorter
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, check, ["sample.txt"]}.
+{isolated, check, ["sample.txt", []]}.
+{isolated, keycheck, [[], "sample.txt"]}.
+{isolated, keycheck, [[], "sample.txt", []]}.
+{isolated, keymerge, [[], "sample.txt", undefined]}.
+{isolated, keymerge, [[], "sample.txt", undefined, []]}.
+{isolated, keysort, [[], "sample.txt"]}.
+{isolated, keysort, [[], undefined, undefined]}.
+{isolated, keysort, [[], undefined, undefined, []]}.
+{isolated, merge, ["sample.txt", undefined]}.
+{isolated, merge, ["sample.txt", undefined, []]}.
+{isolated, sort, ["sample.txt"]}.
+{isolated, sort, [undefined, undefined]}.
+{isolated, sort, [undefined, undefined, []]}.

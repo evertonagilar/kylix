@@ -1,0 +1,40 @@
+%% OTP 29.2.1 — global
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, "sample", []]}.
+{isolated, del_lock, [sample]}.
+{isolated, del_lock, [{}, []]}.
+{isolated, disconnect, []}.
+{isolated, get_locker, []}.
+{isolated, handle_call, [{}, sample, "sample"]}.
+{isolated, handle_cast, [{}, undefined]}.
+{isolated, handle_info, [{}, undefined]}.
+{isolated, info, []}.
+{isolated, init, [[]]}.
+{isolated, notify_all_name, [sample, undefined, undefined]}.
+{isolated, random_exit_name, [sample, undefined, undefined]}.
+{isolated, random_notify_name, [sample, undefined, undefined]}.
+{isolated, re_register_name, [sample, undefined]}.
+{isolated, re_register_name, [sample, undefined, undefined]}.
+{isolated, register_name, [sample, undefined]}.
+{isolated, register_name, [sample, undefined, undefined]}.
+{isolated, register_name_external, [sample, undefined]}.
+{isolated, register_name_external, [sample, undefined, undefined]}.
+{isolated, registered_names, []}.
+{isolated, resolve_it, [undefined, sample, undefined, undefined]}.
+{isolated, send, [sample, sample]}.
+{isolated, set_lock, [sample]}.
+{isolated, set_lock, [sample, []]}.
+{isolated, set_lock, [sample, [], []]}.
+{isolated, start, []}.
+{isolated, start_link, []}.
+{isolated, stop, []}.
+{isolated, sync, []}.
+{isolated, sync, [[]]}.
+{isolated, terminate, [sample, "sample"]}.
+{isolated, trans, [sample, {fixture,inc}]}.
+{isolated, trans, [sample, {fixture,inc}, []]}.
+{isolated, trans, [sample, {fixture,inc}, [], []]}.
+{isolated, unregister_name, [sample]}.
+{isolated, unregister_name_external, [sample]}.
+{isolated, whereis_name, [sample]}.

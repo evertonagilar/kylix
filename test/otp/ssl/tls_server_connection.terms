@@ -1,0 +1,19 @@
+%% OTP 29.2.1 — tls_server_connection
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, abbreviated, [info, sample, sample]}.
+{isolated, callback_mode, []}.
+{isolated, certify, [info, sample, sample]}.
+{isolated, cipher, [info, sample, sample]}.
+{isolated, code_change, [undefined, undefined, sample, undefined]}.
+{isolated, config_error, [sample, sample, sample]}.
+{isolated, connection, [info, sample, sample]}.
+{isolated, downgrade, [sample, sample, sample]}.
+{isolated, format_status, [sample]}.
+{isolated, handle_trace, [hbn, {}, []]}.
+{isolated, hello, [internal, undefined, undefined]}.
+{isolated, init, [[]]}.
+{isolated, initial_hello, [{}, {}, undefined]}.
+{isolated, terminate, [sample, undefined, sample]}.
+{isolated, user_hello, [sample, sample, sample]}.
+{isolated, wait_cert_verify, [info, sample, sample]}.

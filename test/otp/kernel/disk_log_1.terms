@@ -1,0 +1,47 @@
+%% OTP 29.2.1 — disk_log_1
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, change_size_rotate, [undefined, {}]}.
+{isolated, change_size_wrap, [undefined, {}, 1]}.
+{isolated, chunk, [undefined, "sample.txt", [], 1, 1]}.
+{isolated, chunk_read_only, [undefined, "sample.txt", [], 1, 1]}.
+{isolated, close, [undefined, "sample.txt", read_only]}.
+{isolated, do_rotate, [undefined, undefined]}.
+{isolated, ext_open, ["sample.txt", truncate, read_write, undefined]}.
+{isolated, fclose, [undefined, "sample.txt"]}.
+{isolated, fwrite, [undefined, undefined, 1, 0]}.
+{isolated, get_rotate_size, [undefined]}.
+{isolated, get_wrap_size, [undefined]}.
+{isolated, int_open, ["sample.txt", truncate, read_write, undefined]}.
+{isolated, is_head, [<<"abc">>]}.
+{isolated, is_quiet, []}.
+{isolated, logl, [1]}.
+{isolated, mf_ext_close, [undefined, 1]}.
+{isolated, mf_ext_inc, [undefined, undefined]}.
+{isolated, mf_ext_log, [undefined, <<"abc">>, undefined]}.
+{isolated, mf_ext_open, ["sample.txt", undefined, undefined, undefined, 1, undefined, 1]}.
+{isolated, mf_int_chunk, [undefined, 0, <<"abc">>, 1]}.
+{isolated, mf_int_chunk_read_only, [undefined, 0, <<"abc">>, 1]}.
+{isolated, mf_int_chunk_step, [undefined, 0, undefined]}.
+{isolated, mf_int_close, [undefined, 1]}.
+{isolated, mf_int_inc, [undefined, undefined]}.
+{isolated, mf_int_log, [undefined, <<"abc">>, undefined]}.
+{isolated, mf_int_open, ["sample.txt", undefined, undefined, undefined, 1, undefined, 1]}.
+{isolated, mf_sync, [undefined]}.
+{isolated, mf_write_cache, [undefined]}.
+{isolated, open_rotate_log_file, ["sample.txt", 1, undefined]}.
+{isolated, position, [undefined, "sample.txt", []]}.
+{isolated, print_index_file, ["sample.txt"]}.
+{isolated, read_index_file, ["sample.txt"]}.
+{isolated, read_size_file, ["sample.txt"]}.
+{isolated, read_size_file_version, ["sample.txt"]}.
+{isolated, remove_files, [sample, "sample.txt", 1, 1]}.
+{isolated, rotate_ext_close, [undefined]}.
+{isolated, rotate_ext_log, [undefined, <<"abc">>, undefined]}.
+{isolated, rotate_files, ["sample.txt", 0]}.
+{isolated, rotate_write_cache, [undefined]}.
+{isolated, set_quiet, [true]}.
+{isolated, sync, [undefined, "sample.txt"]}.
+{isolated, truncate, [undefined, "sample.txt", undefined]}.
+{isolated, truncate_at, [undefined, "sample.txt", []]}.
+{isolated, write_cache, [undefined, "sample.txt"]}.

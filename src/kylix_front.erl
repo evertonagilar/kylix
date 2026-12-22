@@ -926,7 +926,8 @@ parse_module(Forms, File, Opts) ->
         throw:{parse_error, Err} -> {error, Err}
     end.
 
-finalize_module(Mod) ->
+finalize_module(Mod0) ->
+    Mod = add_behaviour_info(Mod0),
     ExpRecs = maps:get(export_records, Mod),
     NRecs = [{N, lists:member(N, ExpRecs), Fs}
              || {N, _, Fs} <- lists:reverse(maps:get(native_records, Mod))],
@@ -938,6 +939,27 @@ finalize_module(Mod) ->
         raw_attrs => lists:reverse(maps:get(raw_attrs, Mod)),
         functions => lists:reverse(maps:get(functions, Mod))
     }.
+
+%% The compiler generates this API for behaviours that declare callbacks.
+add_behaviour_info(#{callbacks := Callbacks} = Mod) ->
+    Optional = maps:get(optional_callbacks, Mod, []),
+    Clauses = [{clause, 0, [{atom, 0, Key}], [],
+                [build_cons_list([{tuple, 0, [{atom, 0, F}, {int, 0, A}]} || {F,A} <- FAs],
+                                 {nil, 0}, 0)]}
+               || {Key, FAs} <- [{callbacks, lists:reverse(Callbacks)}, {optional_callbacks, Optional}]],
+    Mod#{functions => [{func, 0, behaviour_info, 1, Clauses} | maps:get(functions, Mod)],
+         exports => [{behaviour_info, 1} | maps:get(exports, Mod)]};
+add_behaviour_info(Mod) -> Mod.
+
+%% Count only commas at the outer level of the callback's argument types.
+callback_arity([{')', _} | _], 0, N) -> N;
+callback_arity([{',', _} | T], 0, N) -> callback_arity(T, 0, N + 1);
+callback_arity([{K, _} | T], D, N) when K =:= '('; K =:= '{'; K =:= '['; K =:= '<<' ->
+    callback_arity(T, D + 1, N);
+callback_arity([{K, _} | T], D, N) when K =:= ')'; K =:= '}'; K =:= ']'; K =:= '>>' ->
+    callback_arity(T, D - 1, N);
+callback_arity([_ | T], D, N) -> callback_arity(T, D, N);
+callback_arity([], _, _) -> parse_error(0, bad_callback).
 
 parse_error(L, Reason) ->
     throw({parse_error, {parse, L, Reason}}).
@@ -963,8 +985,15 @@ parse_form([{'-', _}, {atom, _, nifs}, {'(', _} | Rest], Mod) ->
     {FAs, _} = parse_fa_list(Rest),
     Mod#{nifs => maps:get(nifs, Mod) ++ FAs};
 parse_form([{'-', _}, {atom, _, unsafe}, {'(', _} | Rest], Mod) ->
-    {FAs, _} = parse_fa_list(Rest),
+    {Expr, _} = parse_expr(Rest),
+    FAs = ast_to_term(Expr),
     Mod#{unsafe => maps:get(unsafe, Mod) ++ FAs};
+parse_form([{'-', _}, {atom, _, callback}, {atom, _, F}, {'(', _} | Rest], Mod) ->
+    A = case Rest of [{')', _} | _] -> 0; _ -> callback_arity(Rest, 0, 1) end,
+    Mod#{callbacks => [{F, A} | maps:get(callbacks, Mod, [])]};
+parse_form([{'-', _}, {atom, _, optional_callbacks}, {'(', _} | Rest], Mod) ->
+    {FAs, _} = parse_fa_list(Rest),
+    Mod#{optional_callbacks => maps:get(optional_callbacks, Mod, []) ++ FAs};
 %% OTP 29 Native Record: -record #name{f1 = def1, f2}.
 parse_form([{'-', _}, {atom, _, record}, {'#', _}, {atom, _, Name}, {'{', _} | Rest], Mod) ->
     {Fields, _} = parse_record_fields(Rest, []),

@@ -1,0 +1,37 @@
+%% OTP 29.2.1 — maps
+{module_info,[]}.
+{module_info,[module]}.
+{new,[]}.
+{get,[missing,#{}]}.
+{isolated, filter, [{fixture,positive}, #{a=>1,b=>2}]}.
+{isolated, filtermap, [{fixture,positive}, #{a=>1,b=>2}]}.
+{isolated, find, [a, #{a=>1,b=>2}]}.
+{isolated, fold, [{fixture,sum_values}, 0, #{a=>1,b=>2}]}.
+{isolated, foreach, [{fixture,positive}, #{a=>1,b=>2}]}.
+{isolated, from_keys, [[a,b], 1]}.
+{isolated, from_list, [[{a,1},{b,2}]]}.
+{isolated, get, [a, #{a=>1,b=>2}, 0]}.
+{isolated, groups_from_list, [{fixture,even}, [1,2,3]]}.
+{isolated, groups_from_list, [{fixture,even}, {fixture,inc}, [1,2,3]]}.
+{isolated, intersect, [#{a=>1,b=>2}, #{b=>3,c=>4}]}.
+{isolated, intersect_with, [{fixture,sum_values}, #{a=>1,b=>2}, #{b=>3,c=>4}]}.
+{isolated, is_iterator_valid, [{fixture,map_iterator}]}.
+{isolated, is_key, [a, #{a=>1,b=>2}]}.
+{isolated, iterator, [#{a=>1,b=>2}]}.
+{isolated, iterator, [#{a=>1,b=>2}, ordered]}.
+{isolated, keys, [#{a=>1,b=>2}]}.
+{isolated, map, [{fixture,double}, #{a=>1,b=>2}]}.
+{isolated, merge, [#{a=>1,b=>2}, #{b=>3,c=>4}]}.
+{isolated, merge_with, [{fixture,sum_values}, #{a=>1,b=>2}, #{b=>3,c=>4}]}.
+{isolated, next, [{fixture,map_iterator}]}.
+{isolated, put, [a, 3, #{a=>1,b=>2}]}.
+{isolated, remove, [a, #{a=>1,b=>2}]}.
+{isolated, size, [#{a=>1,b=>2}]}.
+{isolated, take, [a, #{a=>1,b=>2}]}.
+{isolated, to_list, [#{a=>1,b=>2}]}.
+{isolated, update, [a, 3, #{a=>1,b=>2}]}.
+{isolated, update_with, [a, {fixture,inc}, #{a=>1,b=>2}]}.
+{isolated, update_with, [a, {fixture,inc}, 0, #{a=>1,b=>2}]}.
+{isolated, values, [#{a=>1,b=>2}]}.
+{isolated, with, [[a], #{a=>1,b=>2}]}.
+{isolated, without, [[a], #{a=>1,b=>2}]}.

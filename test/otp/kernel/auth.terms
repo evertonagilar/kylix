@@ -1,0 +1,21 @@
+%% OTP 29.2.1 — auth
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, cookie, []}.
+{isolated, cookie, [[]]}.
+{isolated, get_cookie, []}.
+{isolated, get_cookie, [nonode@nohost]}.
+{isolated, handle_call, [get_our_cookie, {}, sample]}.
+{isolated, handle_cast, [{}, 1]}.
+{isolated, handle_info, [{}, 1]}.
+{isolated, init, [[]]}.
+{isolated, is_auth, [nonode@nohost]}.
+{isolated, node_cookie, [[]]}.
+{isolated, node_cookie, [nonode@nohost, undefined]}.
+{isolated, print, [nonode@nohost, "sample", []]}.
+{isolated, set_cookie, [undefined]}.
+{isolated, set_cookie, [nonode@nohost, undefined]}.
+{isolated, start_link, []}.
+{isolated, sync_cookie, []}.
+{isolated, terminate, [sample, sample]}.

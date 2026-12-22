@@ -1,0 +1,102 @@
+%% OTP 29.2.1 — inet
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, cancel_monitor, [undefined]}.
+{isolated, close, [{}]}.
+{isolated, connect_options, [[], lists]}.
+{isolated, ensure_sockaddr, [undefined]}.
+{isolated, fdopen, [undefined, [], undefined, undefined, sample, lists]}.
+{isolated, format_error, [exbadport]}.
+{isolated, gen_tcp_module, [[]]}.
+{isolated, gen_udp_module, [[]]}.
+{isolated, get_rc, []}.
+{isolated, getaddr, [{127,0,0,1}, undefined]}.
+{isolated, getaddr, [{127,0,0,1}, undefined, 0]}.
+{isolated, getaddr_tm, [{127,0,0,1}, undefined, 0]}.
+{isolated, getaddrs, [{127,0,0,1}, undefined]}.
+{isolated, getaddrs, [{127,0,0,1}, undefined, 0]}.
+{isolated, getaddrs_tm, [{}, undefined, undefined]}.
+{isolated, getfd, [{}]}.
+{isolated, gethostbyaddr, [{127,0,0,1}]}.
+{isolated, gethostbyaddr, [{127,0,0,1}, 0]}.
+{isolated, gethostbyaddr_tm, [{127,0,0,1}, 0]}.
+{isolated, gethostbyname, [sample]}.
+{isolated, gethostbyname, [sample, undefined]}.
+{isolated, gethostbyname, [sample, undefined, 0]}.
+{isolated, gethostbyname_self, [sample, sample]}.
+{isolated, gethostbyname_string, [sample, sample]}.
+{isolated, gethostbyname_tm, [sample, undefined, 0]}.
+{isolated, gethostname, []}.
+{isolated, gethostname, [{}]}.
+{isolated, getif, []}.
+{isolated, getif, [[]]}.
+{isolated, getifaddrs, []}.
+{isolated, getifaddrs, [[]]}.
+{isolated, getiflist, []}.
+{isolated, getiflist, [[]]}.
+{isolated, getll, [undefined]}.
+{isolated, getopts, [{}, []]}.
+{isolated, getservbyname, [sample, undefined]}.
+{isolated, getservbyport, [0, undefined]}.
+{isolated, getstat, [undefined]}.
+{isolated, getstat, [{}, sample]}.
+{isolated, i, []}.
+{isolated, i, [show_ports]}.
+{isolated, i, [undefined, show_ports]}.
+{isolated, ifget, [sample, []]}.
+{isolated, ifget, [{}, sample, []]}.
+{isolated, ifset, [sample, []]}.
+{isolated, ifset, [{}, sample, []]}.
+{isolated, inet_backend, []}.
+{isolated, info, [{}]}.
+{isolated, ip, [{}]}.
+{isolated, ipv4_mapped_ipv6_address, [{}]}.
+{isolated, is_ip_address, [{127,0,0,1}]}.
+{isolated, is_ipv4_address, [{}]}.
+{isolated, is_ipv6_address, [{}]}.
+{isolated, listen_options, [[], lists]}.
+{isolated, lock_socket, ["sample", sample]}.
+{isolated, monitor, [{}]}.
+{isolated, ntoa, [{127,0,0,1}]}.
+{isolated, open, [undefined, undefined, 0, [], undefined, undefined, sample, lists]}.
+{isolated, open_bind, [undefined, undefined, 0, [], undefined, undefined, sample, lists]}.
+{isolated, options, []}.
+{isolated, parse_address, [{127,0,0,1}]}.
+{isolated, parse_address, [{127,0,0,1}, inet]}.
+{isolated, parse_ipv4_address, [{127,0,0,1}]}.
+{isolated, parse_ipv4strict_address, [{127,0,0,1}]}.
+{isolated, parse_ipv6_address, [{127,0,0,1}]}.
+{isolated, parse_ipv6strict_address, [{127,0,0,1}]}.
+{isolated, parse_strict_address, [{127,0,0,1}]}.
+{isolated, parse_strict_address, [{127,0,0,1}, inet]}.
+{isolated, peername, [{}]}.
+{isolated, peernames, [undefined]}.
+{isolated, peernames, [undefined, undefined]}.
+{isolated, popf, [undefined]}.
+{isolated, port, [{}]}.
+{isolated, pushf, [undefined, {fixture,inc}, sample]}.
+{isolated, sctp_module, [[]]}.
+{isolated, sctp_options, [[], lists]}.
+{isolated, send, [{}, undefined]}.
+{isolated, setopts, [{}, []]}.
+{isolated, setpeername, [undefined, {}]}.
+{isolated, setsockname, [undefined, {}]}.
+{isolated, socket_to_list, [{}]}.
+{isolated, sockname, [{}]}.
+{isolated, socknames, [{}]}.
+{isolated, socknames, [undefined, undefined]}.
+{isolated, start_timer, [infinity]}.
+{isolated, stats, []}.
+{isolated, stop_timer, [false]}.
+{isolated, tcp_close, ["sample"]}.
+{isolated, tcp_controlling_process, ["sample", undefined]}.
+{isolated, tcp_module, [[]]}.
+{isolated, tcp_module, [[], {127,0,0,1}]}.
+{isolated, timeout, [false]}.
+{isolated, timeout, [0, false]}.
+{isolated, translate_ip, [any, inet]}.
+{isolated, udp_close, ["sample"]}.
+{isolated, udp_controlling_process, ["sample", undefined]}.
+{isolated, udp_module, [[]]}.
+{isolated, udp_module, [[], {127,0,0,1}]}.
+{isolated, udp_options, [[], lists]}.

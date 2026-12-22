@@ -1,0 +1,57 @@
+%% OTP 29.2.1 — mnesia_log
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, append, [undefined, <<"abc">>]}.
+{isolated, backup, [undefined]}.
+{isolated, backup, [undefined, lists]}.
+{isolated, backup_checkpoint, [sample, undefined]}.
+{isolated, backup_checkpoint, [sample, undefined, lists]}.
+{isolated, backup_log_header, []}.
+{isolated, backup_master, [undefined, 1]}.
+{isolated, chunk_decision_log, [undefined]}.
+{isolated, chunk_decision_tab, [undefined]}.
+{isolated, chunk_log, [undefined]}.
+{isolated, chunk_log, [undefined, eof]}.
+{isolated, close_decision_log, []}.
+{isolated, close_decision_tab, []}.
+{isolated, close_log, [undefined]}.
+{isolated, confirm_decision_log_dump, []}.
+{isolated, confirm_log_dump, [[]]}.
+{isolated, dcd2ets, [sample]}.
+{isolated, dcd2ets, [sample, undefined]}.
+{isolated, dcd_log_header, []}.
+{isolated, dcd_version, []}.
+{isolated, dcl_log_header, []}.
+{isolated, dcl_version, []}.
+{isolated, decision_log_file, []}.
+{isolated, decision_log_version, []}.
+{isolated, decision_tab_file, []}.
+{isolated, decision_tab_version, []}.
+{isolated, ets2dcd, [sample]}.
+{isolated, ets2dcd, [sample, undefined]}.
+{isolated, init, []}.
+{isolated, init_log_dump, []}.
+{isolated, latest_log_file, []}.
+{isolated, log, [1]}.
+{isolated, log_decision, [undefined]}.
+{isolated, log_files, []}.
+{isolated, open_decision_log, []}.
+{isolated, open_decision_tab, []}.
+{isolated, open_log, [sample, undefined, "sample.txt", []]}.
+{isolated, open_log, [sample, undefined, "sample.txt", [], undefined, 1]}.
+{isolated, prepare_decision_log_dump, []}.
+{isolated, prepare_log_dump, [undefined]}.
+{isolated, previous_decision_log_file, []}.
+{isolated, previous_log_file, []}.
+{isolated, purge_all_logs, []}.
+{isolated, purge_some_logs, []}.
+{isolated, save_decision_tab, [[]]}.
+{isolated, slog, [1]}.
+{isolated, stop, []}.
+{isolated, tab_copier, [undefined, 1, sample]}.
+{isolated, trans_log_header, []}.
+{isolated, unsafe_close_log, [undefined]}.
+{isolated, version, []}.
+{isolated, view, []}.
+{isolated, view, ["sample.txt"]}.
+{isolated, write_trans_log_header, []}.

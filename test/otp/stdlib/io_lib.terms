@@ -1,0 +1,71 @@
+%% OTP 29.2.1 — io_lib
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, bformat, ["sample", []]}.
+{isolated, bformat, ["sample", [], []]}.
+{isolated, bfwrite, [1, 1]}.
+{isolated, bfwrite, [1, 1, []]}.
+{isolated, bprint, [undefined]}.
+{isolated, bprint, [undefined, []]}.
+{isolated, build_text, [[]]}.
+{isolated, build_text, [[], []]}.
+{isolated, bwrite, [undefined, []]}.
+{isolated, bwrite_string, ["sample", undefined, undefined]}.
+{isolated, char_list, [[]]}.
+{isolated, chars_length, ["sample"]}.
+{isolated, collect_chars, [{}]}.
+{isolated, collect_chars, [sample, sample, 1]}.
+{isolated, collect_chars, [start, sample, unicode, 1]}.
+{isolated, collect_chars_eager, [sample, "sample", undefined, 1]}.
+{isolated, collect_line, [sample]}.
+{isolated, collect_line, [sample, sample, undefined]}.
+{isolated, collect_line, [start, sample, undefined, undefined]}.
+{isolated, collect_line_no_eol, [sample, sample, undefined, undefined]}.
+{isolated, deep_char_list, [[]]}.
+{isolated, deep_latin1_char_list, [[]]}.
+{isolated, deep_unicode_char_list, [undefined]}.
+{isolated, format, ["sample", []]}.
+{isolated, format, ["sample", [], []]}.
+{isolated, format_prompt, [undefined]}.
+{isolated, format_prompt, [{}, undefined]}.
+{isolated, fread, ["sample", "sample"]}.
+{isolated, fread, [undefined, "sample", "sample"]}.
+{isolated, fwrite, ["sample", []]}.
+{isolated, fwrite, ["sample", [], []]}.
+{isolated, get_until, [sample]}.
+{isolated, get_until, [undefined, sample, sample]}.
+{isolated, get_until, [start, sample, undefined, undefined]}.
+{isolated, indentation, ["sample", undefined]}.
+{isolated, latin1_char_list, [[]]}.
+{isolated, limit_term, [undefined, 1]}.
+{isolated, nl, []}.
+{isolated, print, [undefined]}.
+{isolated, print, [undefined, []]}.
+{isolated, print, [undefined, 1, undefined, 1]}.
+{isolated, printable_latin1_list, [[]]}.
+{isolated, printable_list, [[1,2,3]]}.
+{isolated, printable_unicode_list, [[]]}.
+{isolated, quote_atom, [sample, undefined]}.
+{isolated, scan_format, ["sample", []]}.
+{isolated, unscan_format, [[]]}.
+{isolated, write, [undefined]}.
+{isolated, write, [undefined, []]}.
+{isolated, write, [undefined, 1, true]}.
+{isolated, write, [undefined, 1, undefined, #{a=>1}, undefined]}.
+{isolated, write_atom, [sample]}.
+{isolated, write_atom_as_latin1, [sample]}.
+{isolated, write_bin, [undefined, 1, undefined, #{a=>1}, undefined]}.
+{isolated, write_binary, [1, 1, 1]}.
+{isolated, write_binary_bin, [1, 1, 1, []]}.
+{isolated, write_char, [undefined]}.
+{isolated, write_char_as_latin1, [undefined]}.
+{isolated, write_latin1_char, [undefined]}.
+{isolated, write_latin1_string, ["sample"]}.
+{isolated, write_latin1_string, ["sample", undefined]}.
+{isolated, write_string, ["sample"]}.
+{isolated, write_string, ["sample", undefined]}.
+{isolated, write_string_as_latin1, ["sample"]}.
+{isolated, write_string_as_latin1, ["sample", undefined]}.
+{isolated, write_string_bin, ["sample", undefined, undefined]}.
+{isolated, write_unicode_char, [1]}.
+{isolated, write_unicode_string, ["sample"]}.

@@ -1,0 +1,21 @@
+%% OTP 29.2.1 — tls_gen_connection_1_3
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, connection, [enter, undefined, sample]}.
+{isolated, do_maybe, []}.
+{isolated, downgrade, [enter, undefined, sample]}.
+{isolated, handle_change_cipher_spec, [sample, sample, undefined, undefined]}.
+{isolated, handle_middlebox, [undefined]}.
+{isolated, handle_resumption, [sample, undefined]}.
+{isolated, init_max_early_data_size, [client]}.
+{isolated, initial_state, [undefined, undefined, sample, "localhost", 0, undefined, {}, undefined, {}]}.
+{isolated, maybe_append_change_cipher_spec, [undefined, <<"abc">>]}.
+{isolated, maybe_forget_hs_secrets, [{}, undefined]}.
+{isolated, maybe_prepend_change_cipher_spec, [undefined, <<"abc">>]}.
+{isolated, maybe_queue_change_cipher_spec, [undefined, first]}.
+{isolated, maybe_traffic_keylog_1_3, [{}, undefined, [], 1]}.
+{isolated, send_key_update, [undefined, sample]}.
+{isolated, update_cipher_key, [undefined, undefined]}.
+{isolated, user_hello, [info, {}, sample]}.
+{isolated, wait_cert, [enter, undefined, undefined]}.
+{isolated, wait_cv, [enter, undefined, undefined]}.

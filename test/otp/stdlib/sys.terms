@@ -1,0 +1,41 @@
+%% OTP 29.2.1 — sys
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.
+{isolated, change_code, [sample, lists, undefined, []]}.
+{isolated, change_code, [sample, lists, undefined, [], 0]}.
+{isolated, debug_options, [[]]}.
+{isolated, get_debug, [sample, undefined, undefined]}.
+{isolated, get_log, [undefined]}.
+{isolated, get_state, [sample]}.
+{isolated, get_state, [sample, 0]}.
+{isolated, get_status, [sample]}.
+{isolated, get_status, [sample, 0]}.
+{isolated, handle_debug, [[], undefined, sample, sample]}.
+{isolated, handle_system_msg, [sample, sample, undefined, lists, undefined, undefined]}.
+{isolated, handle_system_msg, [sample, sample, undefined, lists, undefined, undefined, undefined]}.
+{isolated, install, [sample, {}]}.
+{isolated, install, [sample, {}, 0]}.
+{isolated, log, [sample, true]}.
+{isolated, log, [sample, true, 0]}.
+{isolated, log_to_file, [sample, "sample.txt"]}.
+{isolated, log_to_file, [sample, "sample.txt", 0]}.
+{isolated, no_debug, [sample]}.
+{isolated, no_debug, [sample, 0]}.
+{isolated, print_log, [undefined]}.
+{isolated, remove, [sample, undefined]}.
+{isolated, remove, [sample, undefined, 0]}.
+{isolated, replace_state, [sample, undefined]}.
+{isolated, replace_state, [sample, undefined, 0]}.
+{isolated, resume, [sample]}.
+{isolated, resume, [sample, 0]}.
+{isolated, statistics, [sample, true]}.
+{isolated, statistics, [sample, true, 0]}.
+{isolated, suspend, [sample]}.
+{isolated, suspend, [sample, 0]}.
+{isolated, suspend_loop_hib, [undefined, undefined, lists, undefined, undefined, undefined]}.
+{isolated, terminate, [sample, sample]}.
+{isolated, terminate, [sample, sample, 0]}.
+{isolated, trace, [sample, true]}.
+{isolated, trace, [sample, true, 0]}.

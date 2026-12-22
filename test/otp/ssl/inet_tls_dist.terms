@@ -1,0 +1,32 @@
+%% OTP 29.2.1 — inet_tls_dist
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [undefined]}.
+{isolated, accept_connection, [undefined, undefined, undefined, undefined, 0]}.
+{isolated, address, []}.
+{isolated, allowed_hosts, [undefined]}.
+{isolated, cert_nodes, [undefined]}.
+{isolated, childspecs, []}.
+{isolated, close, [undefined]}.
+{isolated, dbg, []}.
+{isolated, fam_accept, [undefined, undefined]}.
+{isolated, fam_accept_connection, [undefined, undefined, undefined, undefined, undefined, 0]}.
+{isolated, fam_address, [undefined]}.
+{isolated, fam_listen, [undefined, sample, "localhost"]}.
+{isolated, fam_select, [undefined, nonode@nohost]}.
+{isolated, fam_setup, [undefined, nonode@nohost, sample, undefined, [], 0]}.
+{isolated, get_ssl_client_options, []}.
+{isolated, get_ssl_server_options, [undefined]}.
+{isolated, inet_ktls_getopt, [undefined, {}, 1]}.
+{isolated, inet_ktls_setopt, [undefined, {}, sample]}.
+{isolated, is_node_name, [nonode@nohost]}.
+{isolated, ktls_opt_cipher, [[], undefined, undefined, undefined, undefined, undefined]}.
+{isolated, ktls_opt_ulp, [[]]}.
+{isolated, ktls_os, []}.
+{isolated, listen, [sample, "localhost"]}.
+{isolated, select, [nonode@nohost]}.
+{isolated, set_ktls, [undefined]}.
+{isolated, set_ktls_cipher, [undefined, [], undefined, undefined, undefined]}.
+{isolated, set_ktls_ulp, [#{}, []]}.
+{isolated, setup, [nonode@nohost, sample, undefined, [], 0]}.
+{isolated, verify_client, [undefined, {}, undefined]}.

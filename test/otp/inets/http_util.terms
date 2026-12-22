@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — http_util
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, connection_tokens, [undefined]}.
+{isolated, convert_day, [1]}.
+{isolated, convert_month, [undefined]}.
+{isolated, convert_netscapecookie_date, [[]]}.
+{isolated, hexlist_to_integer, [[1,2,3]]}.
+{isolated, html_encode, ["sample"]}.
+{isolated, integer_to_hexlist, [1]}.
+{isolated, is_hostname, [undefined]}.
+{isolated, maybe_add_brackets, [{127,0,0,1}, false]}.
+{isolated, strip_ctl_chars, [sample]}.
+{isolated, timeout, [0, undefined]}.
+{isolated, timestamp, []}.
+{isolated, to_lower, ["sample"]}.
+{isolated, to_upper, ["sample"]}.

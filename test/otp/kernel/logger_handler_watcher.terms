@@ -1,0 +1,10 @@
+%% OTP 29.2.1 — logger_handler_watcher
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, handle_call, [{}, sample, undefined]}.
+{isolated, handle_cast, [sample, sample]}.
+{isolated, handle_info, [{}, undefined]}.
+{isolated, init, [[]]}.
+{isolated, register_handler, [sample, undefined]}.
+{isolated, start_link, []}.
+{isolated, terminate, [sample, sample]}.

@@ -1,0 +1,48 @@
+%% OTP 29.2.1 — net_kernel
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, allow, [[]]}.
+{isolated, allowed, []}.
+{isolated, async_disconnect, [nonode@nohost]}.
+{isolated, aux_ticker, [undefined, undefined, undefined, undefined]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, connect_node, [nonode@nohost]}.
+{isolated, connecttime, []}.
+{isolated, dflag_unicode_io, [undefined]}.
+{isolated, disconnect, [nonode@nohost]}.
+{isolated, do_spawn, [[], [], sample]}.
+{isolated, epmd_module, []}.
+{isolated, get_net_ticktime, []}.
+{isolated, get_state, []}.
+{isolated, getopts, [nonode@nohost, []]}.
+{isolated, handle_call, [{}, sample, sample]}.
+{isolated, handle_cast, [{}, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, hidden_connect_node, [nonode@nohost]}.
+{isolated, i, []}.
+{isolated, i, [nonode@nohost]}.
+{isolated, init, [#{}]}.
+{isolated, kernel_apply, [1, 1, 1]}.
+{isolated, longnames, []}.
+{isolated, monitor_nodes, [true]}.
+{isolated, monitor_nodes, [true, []]}.
+{isolated, node_info, [nonode@nohost]}.
+{isolated, node_info, [nonode@nohost, sample]}.
+{isolated, nodename, []}.
+{isolated, nodes_info, []}.
+{isolated, passive_cnct, [nonode@nohost]}.
+{isolated, passive_connect_monitor, [sample, nonode@nohost]}.
+{isolated, protocol_childspecs, []}.
+{isolated, publish_on_node, [nonode@nohost]}.
+{isolated, set_net_ticktime, [1]}.
+{isolated, set_net_ticktime, [1, undefined]}.
+{isolated, setopts, [nonode@nohost, []]}.
+{isolated, spawn_func, [link, {}, 1, 1, 1, undefined]}.
+{isolated, start, [[]]}.
+{isolated, start, [sample, []]}.
+{isolated, start_link, [[]]}.
+{isolated, stop, []}.
+{isolated, terminate, [sample, sample]}.
+{isolated, ticker, [undefined, undefined]}.
+{isolated, ticker_loop, [undefined, undefined]}.
+{isolated, verbose, [1]}.

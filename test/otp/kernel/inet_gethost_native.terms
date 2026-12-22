@@ -1,0 +1,15 @@
+%% OTP 29.2.1 — inet_gethost_native
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, control, [{}]}.
+{isolated, gethostbyaddr, [{}]}.
+{isolated, gethostbyname, [sample]}.
+{isolated, gethostbyname, [sample, inet]}.
+{isolated, init, [[]]}.
+{isolated, main_loop, [sample]}.
+{isolated, server_init, [undefined, undefined]}.
+{isolated, start_link, []}.
+{isolated, system_code_change, [sample, lists, undefined, []]}.
+{isolated, system_continue, [undefined, undefined, sample]}.
+{isolated, system_terminate, [sample, undefined, undefined, sample]}.
+{isolated, terminate, [sample, undefined]}.

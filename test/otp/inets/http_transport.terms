@@ -1,0 +1,22 @@
+%% OTP 29.2.1 — http_transport
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [undefined, undefined]}.
+{isolated, accept, [ip_comm, undefined, 0]}.
+{isolated, close, [ip_comm, undefined]}.
+{isolated, close_tag, [ip_comm]}.
+{isolated, connect, [undefined, {127,0,0,1}, []]}.
+{isolated, connect, [ip_comm, {}, undefined, 0]}.
+{isolated, controlling_process, [ip_comm, undefined, undefined]}.
+{isolated, getopts, [undefined, undefined]}.
+{isolated, getopts, [ip_comm, undefined, []]}.
+{isolated, getstat, [undefined, undefined]}.
+{isolated, listen, [ip_comm, {127,0,0,1}, 0, undefined]}.
+{isolated, listen, [ip_comm, {127,0,0,1}, 0, undefined, undefined]}.
+{isolated, negotiate, [ip_comm, undefined, undefined]}.
+{isolated, peername, [ip_comm, undefined]}.
+{isolated, resolve, []}.
+{isolated, send, [ip_comm, undefined, undefined]}.
+{isolated, setopts, [ip_comm, undefined, []]}.
+{isolated, sockname, [ip_comm, undefined]}.
+{isolated, start, [ip_comm]}.

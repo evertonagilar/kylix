@@ -1,0 +1,4 @@
+%% OTP 29.2.1 — mnesia_sp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init_proc, [undefined, lists, {fixture,inc}, []]}.

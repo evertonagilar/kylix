@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — kernel
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, config_change, [undefined, undefined, undefined]}.
+{isolated, init, [[]]}.
+{isolated, start, [undefined, []]}.
+{isolated, stop, [sample]}.

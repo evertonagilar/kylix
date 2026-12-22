@@ -1,0 +1,89 @@
+%% OTP 29.2.1 — inet_db
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_alt_ns, [{127,0,0,1}]}.
+{isolated, add_alt_ns, [{127,0,0,1}, 0]}.
+{isolated, add_host, [{127,0,0,1}, []]}.
+{isolated, add_hosts, ["sample.txt"]}.
+{isolated, add_ns, [{127,0,0,1}]}.
+{isolated, add_ns, [{127,0,0,1}, 0]}.
+{isolated, add_rc, ["sample.txt"]}.
+{isolated, add_rc_bin, [<<"abc">>]}.
+{isolated, add_rc_list, [[1,2,3]]}.
+{isolated, add_resolv, ["sample.txt"]}.
+{isolated, add_rr, [undefined]}.
+{isolated, add_rr, [undefined, [], sample, undefined, sample]}.
+{isolated, add_search, [undefined]}.
+{isolated, add_socks_methods, [[]]}.
+{isolated, add_socks_noproxy, [{}]}.
+{isolated, clear_cache, []}.
+{isolated, clear_hosts, []}.
+{isolated, del_alt_ns, [{127,0,0,1}]}.
+{isolated, del_alt_ns, [{127,0,0,1}, 0]}.
+{isolated, del_host, [{127,0,0,1}]}.
+{isolated, del_ns, [{127,0,0,1}]}.
+{isolated, del_ns, [{127,0,0,1}, 0]}.
+{isolated, del_rr, [undefined, [], sample, sample]}.
+{isolated, del_search, [undefined]}.
+{isolated, del_socks_methods, []}.
+{isolated, del_socks_methods, [[]]}.
+{isolated, del_socks_noproxy, [undefined]}.
+{isolated, eq_domains, [[], []]}.
+{isolated, get_hosts_file, []}.
+{isolated, get_rc, []}.
+{isolated, get_searchlist, []}.
+{isolated, getbyname, [sample, sample]}.
+{isolated, gethostbyaddr, [undefined, {127,0,0,1}]}.
+{isolated, gethostname, []}.
+{isolated, handle_call, [sample, sample, undefined]}.
+{isolated, handle_cast, [sample, sample]}.
+{isolated, handle_info, [refresh_timeout, sample]}.
+{isolated, init, [[]]}.
+{isolated, ins_alt_ns, [{127,0,0,1}]}.
+{isolated, ins_alt_ns, [{127,0,0,1}, 0]}.
+{isolated, ins_ns, [{127,0,0,1}]}.
+{isolated, ins_ns, [{127,0,0,1}, 0]}.
+{isolated, ins_search, [undefined]}.
+{isolated, lookup_socket, [undefined]}.
+{isolated, put_socket_type, [undefined, sample]}.
+{isolated, register_socket, [undefined, lists]}.
+{isolated, res_check_option, [nameserver, []]}.
+{isolated, res_gethostbyaddr, [undefined, {127,0,0,1}, undefined]}.
+{isolated, res_hostent_by_domain, [undefined, sample, undefined]}.
+{isolated, res_option, [next_id]}.
+{isolated, res_option, [undefined, sample]}.
+{isolated, res_update_conf, []}.
+{isolated, res_update_hosts, []}.
+{isolated, reset, []}.
+{isolated, sctp_module, []}.
+{isolated, set_cache_refresh, [0]}.
+{isolated, set_cache_size, [1]}.
+{isolated, set_dnssec_ok, [undefined]}.
+{isolated, set_domain, [undefined]}.
+{isolated, set_edns, [1]}.
+{isolated, set_hostname, [sample]}.
+{isolated, set_hosts_file, ["sample.txt"]}.
+{isolated, set_inet6, [true]}.
+{isolated, set_lookup, [[]]}.
+{isolated, set_recurse, [true]}.
+{isolated, set_resolv_conf, ["sample.txt"]}.
+{isolated, set_retry, [1]}.
+{isolated, set_sctp_module, [undefined]}.
+{isolated, set_servfail_retry_timeout, [0]}.
+{isolated, set_socks_port, [0]}.
+{isolated, set_socks_server, [undefined]}.
+{isolated, set_tcp_module, [lists]}.
+{isolated, set_timeout, [0]}.
+{isolated, set_udp_module, [lists]}.
+{isolated, set_udp_payload_size, [1]}.
+{isolated, set_usevc, [true]}.
+{isolated, socks_option, [server]}.
+{isolated, start, []}.
+{isolated, start_link, []}.
+{isolated, stop, []}.
+{isolated, take_socket_type, [undefined]}.
+{isolated, tcp_module, []}.
+{isolated, terminate, [sample, sample]}.
+{isolated, tolower, [undefined]}.
+{isolated, udp_module, []}.
+{isolated, unregister_socket, [undefined]}.

@@ -1,0 +1,23 @@
+%% OTP 29.2.1 — unicode_util
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, casefold, [undefined]}.
+{isolated, category, [undefined]}.
+{isolated, cp, [[]]}.
+{isolated, gc, [[]]}.
+{isolated, get_case, [undefined]}.
+{isolated, is_letter_not_pattern_syntax, [undefined]}.
+{isolated, is_other_id_continue, [183]}.
+{isolated, is_other_id_start, [6277]}.
+{isolated, is_whitespace, [[]]}.
+{isolated, is_wide, [1]}.
+{isolated, lookup, [undefined]}.
+{isolated, lowercase, [undefined]}.
+{isolated, nfc, [undefined]}.
+{isolated, nfd, [undefined]}.
+{isolated, nfkc, [undefined]}.
+{isolated, nfkd, [undefined]}.
+{isolated, pattern_whitespace, []}.
+{isolated, spec_version, []}.
+{isolated, titlecase, [undefined]}.
+{isolated, uppercase, [undefined]}.

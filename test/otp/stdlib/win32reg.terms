@@ -1,0 +1,16 @@
+%% OTP 29.2.1 — win32reg
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, change_key, [{}, sample]}.
+{isolated, change_key_create, [{}, sample]}.
+{isolated, close, [{}]}.
+{isolated, current_key, [{}]}.
+{isolated, delete_key, [{}]}.
+{isolated, delete_value, [{}, undefined]}.
+{isolated, expand, [sample]}.
+{isolated, format_error, [undefined]}.
+{isolated, open, [[]]}.
+{isolated, set_value, [{}, undefined, sample]}.
+{isolated, sub_keys, [{}]}.
+{isolated, value, [{}, undefined]}.
+{isolated, values, [{}]}.

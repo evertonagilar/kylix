@@ -1,0 +1,18 @@
+%% OTP 29.2.1 — inet6_udp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, close, ["sample"]}.
+{isolated, connect, ["sample", #{}]}.
+{isolated, connect, ["sample", undefined, 0]}.
+{isolated, controlling_process, [undefined, undefined]}.
+{isolated, fdopen, [undefined, []]}.
+{isolated, getaddr, [{127,0,0,1}]}.
+{isolated, getaddr, [{127,0,0,1}, 0]}.
+{isolated, getserv, [0]}.
+{isolated, open, [0]}.
+{isolated, open, [0, []]}.
+{isolated, recv, ["sample", 1]}.
+{isolated, recv, ["sample", 1, 0]}.
+{isolated, send, ["sample", sample]}.
+{isolated, send, ["sample", {}, 0, sample]}.
+{isolated, translate_ip, [{127,0,0,1}]}.

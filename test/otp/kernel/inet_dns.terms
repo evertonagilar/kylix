@@ -1,0 +1,36 @@
+%% OTP 29.2.1 — inet_dns
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, decode, [undefined]}.
+{isolated, decode, [undefined, []]}.
+{isolated, decode_algname, [undefined]}.
+{isolated, decode_reply, [undefined, undefined, []]}.
+{isolated, dns_query, [undefined]}.
+{isolated, dns_query, [undefined, domain]}.
+{isolated, encode, [undefined]}.
+{isolated, encode, [undefined, []]}.
+{isolated, encode_algname, [undefined]}.
+{isolated, header, [undefined]}.
+{isolated, header, [undefined, id]}.
+{isolated, make_dns_query, []}.
+{isolated, make_dns_query, [[1,2,3]]}.
+{isolated, make_dns_query, [domain, undefined]}.
+{isolated, make_dns_query, [undefined, domain, undefined]}.
+{isolated, make_header, []}.
+{isolated, make_header, [[1,2,3]]}.
+{isolated, make_header, [id, undefined]}.
+{isolated, make_header, [undefined, id, undefined]}.
+{isolated, make_msg, []}.
+{isolated, make_msg, [[1,2,3]]}.
+{isolated, make_msg, [header, undefined]}.
+{isolated, make_msg, [undefined, header, undefined]}.
+{isolated, make_rr, []}.
+{isolated, make_rr, [[1,2,3]]}.
+{isolated, make_rr, [type, opt]}.
+{isolated, make_rr, [undefined, type, opt]}.
+{isolated, msg, [undefined]}.
+{isolated, msg, [undefined, header]}.
+{isolated, record_type, [undefined]}.
+{isolated, rr, [undefined]}.
+{isolated, rr, [undefined, [1,2,3]]}.
+{isolated, update_id, [<<"abc">>, sample]}.

@@ -1,0 +1,4 @@
+%% OTP 29.2.1 — ssl_crl
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, trusted_cert_and_path, [undefined, {}, undefined, {}]}.

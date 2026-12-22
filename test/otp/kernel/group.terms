@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — group
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, callback_mode, []}.
+{isolated, dumb, [internal, {}, undefined]}.
+{isolated, format_io_request_log, [#{}]}.
+{isolated, format_status, [#{}]}.
+{isolated, handle_info, [sample, {}, undefined]}.
+{isolated, init, [[]]}.
+{isolated, init, [internal, [], undefined]}.
+{isolated, log_io_request, [sample, undefined, sample]}.
+{isolated, server, [info, {}, sample]}.
+{isolated, start, [undefined]}.
+{isolated, start, [undefined, undefined]}.
+{isolated, start, [undefined, undefined, []]}.
+{isolated, whereis_shell, []}.
+{isolated, xterm, [internal, {}, sample]}.

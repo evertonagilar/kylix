@@ -1,0 +1,51 @@
+%% OTP 29.2.1 — disk_log
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, all, []}.
+{isolated, alog, [undefined, undefined]}.
+{isolated, alog_terms, [undefined, []]}.
+{isolated, balog, [undefined, <<"abc">>]}.
+{isolated, balog_terms, [undefined, []]}.
+{isolated, bchunk, [undefined, undefined]}.
+{isolated, bchunk, [undefined, undefined, infinity]}.
+{isolated, block, [undefined]}.
+{isolated, block, [undefined, []]}.
+{isolated, blog, [undefined, <<"abc">>]}.
+{isolated, blog_terms, [undefined, []]}.
+{isolated, breopen, [undefined, "sample.txt", undefined]}.
+{isolated, btruncate, [undefined, undefined]}.
+{isolated, change_header, [undefined, undefined]}.
+{isolated, change_notify, [undefined, undefined, undefined]}.
+{isolated, change_size, [undefined, undefined]}.
+{isolated, chunk, [undefined, undefined]}.
+{isolated, chunk, [undefined, undefined, infinity]}.
+{isolated, chunk_info, [undefined]}.
+{isolated, chunk_step, [undefined, undefined, 1]}.
+{isolated, close, [undefined]}.
+{isolated, do_info, [[1,2,3], undefined]}.
+{isolated, do_log, [[1,2,3], 1]}.
+{isolated, do_sync, [undefined]}.
+{isolated, format_error, [undefined]}.
+{isolated, ichunk_end, [{}, undefined]}.
+{isolated, inc_wrap_file, [undefined]}.
+{isolated, info, [undefined]}.
+{isolated, init, [undefined, undefined]}.
+{isolated, internal_open, [undefined, 1]}.
+{isolated, istart_link, [undefined]}.
+{isolated, ll_close, [undefined]}.
+{isolated, ll_open, [1]}.
+{isolated, log, [undefined, undefined]}.
+{isolated, log_terms, [undefined, []]}.
+{isolated, next_file, [undefined]}.
+{isolated, open, [1]}.
+{isolated, pid2name, [undefined]}.
+{isolated, reopen, [undefined, "sample.txt"]}.
+{isolated, reopen, [undefined, "sample.txt", undefined]}.
+{isolated, start, []}.
+{isolated, sync, [undefined]}.
+{isolated, system_code_change, [sample, lists, undefined, []]}.
+{isolated, system_continue, [undefined, undefined, sample]}.
+{isolated, system_terminate, [sample, undefined, undefined, sample]}.
+{isolated, truncate, [undefined]}.
+{isolated, truncate, [undefined, undefined]}.
+{isolated, unblock, [undefined]}.

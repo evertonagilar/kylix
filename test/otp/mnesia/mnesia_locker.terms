@@ -1,0 +1,28 @@
+%% OTP 29.2.1 — mnesia_locker
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, async_release_tid, [[], undefined]}.
+{isolated, get_held_locks, []}.
+{isolated, get_held_locks, [sample]}.
+{isolated, get_lock_queue, []}.
+{isolated, global_lock, [undefined, undefined, sample, write, []]}.
+{isolated, init, [undefined]}.
+{isolated, ixrlock, [undefined, undefined, sample, undefined, []]}.
+{isolated, load_lock_table, [undefined, undefined, sample]}.
+{isolated, mnesia_down, [nonode@nohost, undefined]}.
+{isolated, receive_release_tid_acc, [[], undefined]}.
+{isolated, release_tid, [undefined]}.
+{isolated, rlock, [undefined, undefined, undefined]}.
+{isolated, rlock_table, [undefined, undefined, sample]}.
+{isolated, rwlock, [undefined, undefined, undefined]}.
+{isolated, send_release_tid, [[], undefined]}.
+{isolated, start, []}.
+{isolated, sticky_rwlock, [undefined, undefined, undefined]}.
+{isolated, sticky_wlock, [undefined, undefined, undefined]}.
+{isolated, sticky_wlock_table, [undefined, undefined, sample]}.
+{isolated, system_code_change, [sample, lists, undefined, []]}.
+{isolated, system_continue, [undefined, undefined, sample]}.
+{isolated, system_terminate, [sample, undefined, undefined, sample]}.
+{isolated, wlock, [undefined, undefined, undefined]}.
+{isolated, wlock_no_exist, [undefined, undefined, sample, []]}.
+{isolated, wlock_table, [undefined, undefined, sample]}.

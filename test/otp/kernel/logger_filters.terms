@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — logger_filters
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, domain, [#{}, {}]}.
+{isolated, level, [#{}, {}]}.
+{isolated, progress, [undefined, undefined]}.
+{isolated, remote_gl, [undefined, undefined]}.

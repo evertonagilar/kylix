@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — systools_lib
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, file_term2binary, ["sample.txt", "sample.txt"]}.
+{isolated, get_dirs, [undefined]}.
+{isolated, get_path, [undefined]}.
+{isolated, read_term, ["sample.txt"]}.
+{isolated, read_term_from_stream, [undefined, "sample.txt"]}.
+{isolated, werror, [[], []]}.

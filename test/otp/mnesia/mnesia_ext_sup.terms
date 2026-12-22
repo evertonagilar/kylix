@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — mnesia_ext_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [undefined]}.
+{isolated, start, []}.
+{isolated, start_proc, [sample, 1, 1, 1]}.
+{isolated, start_proc, [sample, 1, 1, 1, []]}.
+{isolated, stop_proc, [sample]}.

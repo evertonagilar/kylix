@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — crypto_ec_curves
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, curve, [undefined]}.
+{isolated, curve_with_name, [undefined]}.
+{isolated, curves, []}.

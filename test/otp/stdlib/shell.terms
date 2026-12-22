@@ -1,0 +1,34 @@
+%% OTP 29.2.1 — shell
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, catch_exception, [true]}.
+{isolated, default_multiline_prompt, [[]]}.
+{isolated, erl_pp_format_func, ["sample"]}.
+{isolated, format_shell_func, [undefined]}.
+{isolated, get_function, [reverse, 1]}.
+{isolated, get_state, []}.
+{isolated, help, []}.
+{isolated, hints, [[]]}.
+{isolated, history, [[1,2,3]]}.
+{isolated, inverted_space_prompt, [[]]}.
+{isolated, local_allowed, [q, [], sample]}.
+{isolated, local_func, []}.
+{isolated, local_func, [reverse]}.
+{isolated, multiline_prompt_func, [undefined]}.
+{isolated, non_local_allowed, [{}, [], sample]}.
+{isolated, prompt_func, [undefined]}.
+{isolated, prompt_width, ["sample"]}.
+{isolated, prompt_width, ["sample", undefined]}.
+{isolated, read_and_add_records, ["sample.txt", undefined, [], [], undefined]}.
+{isolated, results, [[1,2,3]]}.
+{isolated, server, [undefined]}.
+{isolated, server, [undefined, undefined]}.
+{isolated, start, []}.
+{isolated, start, [init]}.
+{isolated, start, [undefined, undefined]}.
+{isolated, start_interactive, []}.
+{isolated, start_interactive, [{}]}.
+{isolated, start_restricted, [undefined]}.
+{isolated, stop_restricted, []}.
+{isolated, strings, [[]]}.
+{isolated, whereis, []}.

@@ -1,0 +1,22 @@
+%% OTP 29.2.1 — httpd_example
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, chunk_timeout, [undefined, undefined, undefined]}.
+{isolated, delay, [undefined, undefined, undefined]}.
+{isolated, get, [undefined, [], undefined]}.
+{isolated, get_bin, [undefined, [], undefined]}.
+{isolated, get_chunks, [undefined, [], undefined]}.
+{isolated, get_reply_headers, [undefined, [], undefined]}.
+{isolated, ignore_invalid_header, [undefined, [], undefined]}.
+{isolated, new_status_and_location, [undefined, [], undefined]}.
+{isolated, newformat, [undefined, undefined, undefined]}.
+{isolated, options, [undefined, [], undefined]}.
+{isolated, patch, [undefined, [], undefined]}.
+{isolated, peer, [undefined, [], undefined]}.
+{isolated, post, [undefined, [], undefined]}.
+{isolated, post_204, [undefined, [], undefined]}.
+{isolated, post_chunked, [undefined, [], {}]}.
+{isolated, print, [undefined, [], undefined]}.
+{isolated, put, [undefined, [], undefined]}.
+{isolated, test1, [undefined, [], undefined]}.
+{isolated, yahoo, [undefined, [], undefined]}.

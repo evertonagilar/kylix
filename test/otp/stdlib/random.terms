@@ -1,0 +1,11 @@
+%% OTP 29.2.1 — random
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, seed, []}.
+{isolated, seed, [1]}.
+{isolated, seed, [undefined, undefined, undefined]}.
+{isolated, seed0, []}.
+{isolated, uniform, []}.
+{isolated, uniform, [1]}.
+{isolated, uniform_s, [{}]}.
+{isolated, uniform_s, [1, undefined]}.

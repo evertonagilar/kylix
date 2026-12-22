@@ -1,0 +1,14 @@
+%% OTP 29.2.1 — httpc_handler
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, cancel, [undefined, undefined]}.
+{isolated, code_change, [undefined, sample, undefined]}.
+{isolated, handle_call, [sample, sample, undefined]}.
+{isolated, handle_cast, [sample, sample]}.
+{isolated, handle_info, [undefined, sample]}.
+{isolated, info, [undefined]}.
+{isolated, init, [[]]}.
+{isolated, send, [sample, undefined]}.
+{isolated, start_link, [undefined, sample, [], "sample.txt"]}.
+{isolated, stream_next, [undefined]}.
+{isolated, terminate, [normal, undefined]}.

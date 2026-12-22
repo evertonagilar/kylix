@@ -1,0 +1,10 @@
+%% OTP 29.2.1 — httpd_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [[]]}.
+{isolated, listen_init, [sample, {127,0,0,1}, 0, []]}.
+{isolated, restart_child, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, start_child, [[]]}.
+{isolated, start_link, [[]]}.
+{isolated, start_link, [[], stand_alone]}.
+{isolated, stop_child, [{127,0,0,1}, 0, "sample.txt"]}.

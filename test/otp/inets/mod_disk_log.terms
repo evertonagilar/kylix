@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — mod_disk_log
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, do, [undefined]}.
+{isolated, error_log, [undefined, sample]}.
+{isolated, remove, [undefined]}.
+{isolated, report_error, [undefined, undefined]}.
+{isolated, security_log, [undefined, sample]}.
+{isolated, store, [{}, []]}.

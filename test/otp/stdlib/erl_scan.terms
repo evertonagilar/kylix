@@ -1,0 +1,19 @@
+%% OTP 29.2.1 — erl_scan
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, category, [{atom,1,hello}]}.
+{isolated, column, [{atom,1,hello}]}.
+{isolated, continuation_location, [{}]}.
+{isolated, end_location, [{atom,1,hello}]}.
+{isolated, f_reserved_word, ['after']}.
+{isolated, format_error, [unterminated]}.
+{isolated, line, [{atom,1,hello}]}.
+{isolated, location, [{atom,1,hello}]}.
+{isolated, reserved_word, [sample]}.
+{isolated, string, ["sample"]}.
+{isolated, string, ["foo.", 1]}.
+{isolated, string, ["sample", 1, []]}.
+{isolated, symbol, [{atom,1,hello}]}.
+{isolated, text, [{atom,1,hello}]}.
+{isolated, tokens, [[], "foo. ", 1]}.
+{isolated, tokens, [[], "foo. ", 1, []]}.

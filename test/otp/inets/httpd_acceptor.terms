@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — httpd_acceptor
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, acceptor_init, [undefined, undefined, undefined, {127,0,0,1}, 0, undefined, undefined, 0]}.
+{isolated, acceptor_init, [undefined, undefined, undefined, {127,0,0,1}, 0, {}, undefined, undefined, 0]}.
+{isolated, acceptor_loop, [undefined, undefined, {127,0,0,1}, 0, undefined, undefined, undefined, 0]}.
+{isolated, start_link, [undefined, undefined, {127,0,0,1}, 0, undefined, undefined, 0]}.
+{isolated, start_link, [undefined, undefined, {127,0,0,1}, 0, undefined, undefined, undefined, 0]}.

@@ -1,0 +1,26 @@
+%% OTP 29.2.1 — ordsets
+{module_info,[]}.
+{module_info,[module]}.
+{from_list,[[a,b,a,b,b,c]]}.
+{intersection,[[]]}.
+{is_set,[{a,b}]}.
+{is_set,[[a,b,c]]}.
+{is_set,[[z,a]]}.
+{new,[]}.
+{union,[[a,c],[b,c]]}.
+{isolated, add_element, [2, {fixture,ordsets}]}.
+{isolated, del_element, [2, {fixture,ordsets}]}.
+{isolated, filter, [{fixture,even}, {fixture,ordsets}]}.
+{isolated, filtermap, [{fixture,even}, {fixture,ordsets}]}.
+{isolated, fold, [{fixture,sum}, 0, {fixture,ordsets}]}.
+{isolated, intersection, [{fixture,ordsets}, {fixture,ordsets2}]}.
+{isolated, is_disjoint, [{fixture,ordsets}, {fixture,ordsets2}]}.
+{isolated, is_element, [2, {fixture,ordsets}]}.
+{isolated, is_empty, [{fixture,ordsets}]}.
+{isolated, is_equal, [{fixture,ordsets}, {fixture,ordsets2}]}.
+{isolated, is_subset, [{fixture,ordsets}, {fixture,ordsets2}]}.
+{isolated, map, [{fixture,inc}, {fixture,ordsets}]}.
+{isolated, size, [{fixture,ordsets}]}.
+{isolated, subtract, [{fixture,ordsets}, {fixture,ordsets2}]}.
+{isolated, to_list, [{fixture,ordsets}]}.
+{isolated, union, [{fixture,ordsets_list}]}.

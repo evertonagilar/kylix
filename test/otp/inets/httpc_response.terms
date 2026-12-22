@@ -1,0 +1,15 @@
+%% OTP 29.2.1 — httpc_response
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, error, [undefined, sample]}.
+{isolated, is_server_closing, [[]]}.
+{isolated, parse, [[]]}.
+{isolated, parse_headers, [[]]}.
+{isolated, parse_reason_phrase, [[]]}.
+{isolated, parse_status_code, [[]]}.
+{isolated, parse_version, [[]]}.
+{isolated, result, [undefined, undefined]}.
+{isolated, send, [undefined, sample]}.
+{isolated, stream_start, [[], sample, ignore]}.
+{isolated, whole_body, [[]]}.
+{isolated, whole_body, [<<"abc">>, 1]}.

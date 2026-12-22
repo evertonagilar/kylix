@@ -1,0 +1,14 @@
+%% OTP 29.2.1 — httpd_request_handler
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, format_status, [normal, []]}.
+{isolated, get_esi_headers, []}.
+{isolated, handle_call, [sample, sample, undefined]}.
+{isolated, handle_cast, [sample, undefined]}.
+{isolated, handle_info, [{}, undefined]}.
+{isolated, init, [[]]}.
+{isolated, socket_ownership_transfered, [undefined, undefined, undefined]}.
+{isolated, start_link, [undefined, undefined]}.
+{isolated, start_link, [undefined, undefined, 0]}.
+{isolated, terminate, [sample, sample]}.

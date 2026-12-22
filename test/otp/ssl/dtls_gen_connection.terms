@@ -1,0 +1,35 @@
+%% OTP 29.2.1 — dtls_gen_connection
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, alert_or_reset_connection, [undefined, undefined, undefined]}.
+{isolated, close, [downgrade, undefined, undefined, undefined]}.
+{isolated, empty_connection_state, [undefined]}.
+{isolated, gen_info, [sample, undefined, sample]}.
+{isolated, getopts, [0, undefined, sample]}.
+{isolated, handle_flight_timer, [undefined]}.
+{isolated, handle_info, [{}, undefined, undefined]}.
+{isolated, handle_protocol_record, [undefined, undefined, undefined]}.
+{isolated, handle_state_timeout, [flight_retransmission_timeout, undefined, undefined]}.
+{isolated, initial_flight_state, [udp]}.
+{isolated, initial_state, [undefined, sample, "localhost", 0, undefined, {}, undefined, {}]}.
+{isolated, new_flight, []}.
+{isolated, next_event, [undefined, undefined, sample]}.
+{isolated, next_event, [undefined, no_record, undefined, []]}.
+{isolated, next_flight, [undefined]}.
+{isolated, pids, [undefined]}.
+{isolated, prepare_flight, [undefined]}.
+{isolated, protocol_name, []}.
+{isolated, queue_change_cipher, [undefined, undefined]}.
+{isolated, queue_handshake, [undefined, undefined]}.
+{isolated, reinit, [undefined]}.
+{isolated, reinit_handshake_data, [undefined]}.
+{isolated, retransmit_epoch, [undefined, undefined]}.
+{isolated, select_sni_extension, [undefined]}.
+{isolated, send, [0, {}, sample]}.
+{isolated, send_alert, [undefined, undefined]}.
+{isolated, send_alert_in_connection, [undefined, sample]}.
+{isolated, send_application_data, [sample, sample, undefined, undefined]}.
+{isolated, send_handshake, [undefined, undefined]}.
+{isolated, send_handshake_flight, [undefined, undefined]}.
+{isolated, setopts, [0, undefined, undefined]}.
+{isolated, start_fsm, [undefined, "localhost", 0, undefined, [], undefined, <<"abc">>, 0]}.

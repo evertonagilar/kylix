@@ -1,0 +1,20 @@
+%% OTP 29.2.1 — inets
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, disable_trace, []}.
+{isolated, enable_trace, [1, undefined]}.
+{isolated, enable_trace, [1, undefined, undefined]}.
+{isolated, print_version_info, []}.
+{isolated, print_version_info, [[]]}.
+{isolated, report_event, [undefined, undefined, undefined, undefined]}.
+{isolated, service_names, []}.
+{isolated, services, []}.
+{isolated, services_info, []}.
+{isolated, set_trace, [1]}.
+{isolated, start, []}.
+{isolated, start, [sample]}.
+{isolated, start, [undefined, undefined]}.
+{isolated, start, [undefined, undefined, undefined]}.
+{isolated, stop, []}.
+{isolated, stop, [stand_alone, undefined]}.
+{isolated, versions, []}.

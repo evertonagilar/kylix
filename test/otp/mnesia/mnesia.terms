@@ -1,0 +1,185 @@
+%% OTP 29.2.1 — mnesia
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, abort, [undefined]}.
+{isolated, activate_checkpoint, [[]]}.
+{isolated, activity, [undefined, {fixture,inc}]}.
+{isolated, activity, [undefined, {fixture,inc}, []]}.
+{isolated, activity, [undefined, {fixture,inc}, [], lists]}.
+{isolated, add_backend_type, [[], lists]}.
+{isolated, add_table_copy, [sample, 1, "sample"]}.
+{isolated, add_table_index, [sample, undefined]}.
+{isolated, all_keys, [sample]}.
+{isolated, all_keys, [undefined, [], sample, undefined]}.
+{isolated, async_dirty, [{fixture,inc}]}.
+{isolated, async_dirty, [{fixture,inc}, []]}.
+{isolated, backup, [undefined]}.
+{isolated, backup, [undefined, undefined]}.
+{isolated, backup_checkpoint, [sample, undefined]}.
+{isolated, backup_checkpoint, [sample, undefined, lists]}.
+{isolated, change_config, [extra_db_nodes, []]}.
+{isolated, change_table_access_mode, [1, []]}.
+{isolated, change_table_copy_type, [1, 1, "sample"]}.
+{isolated, change_table_frag, [sample, undefined]}.
+{isolated, change_table_load_order, [1, 1]}.
+{isolated, change_table_majority, [1, 1]}.
+{isolated, clear_table, [sample]}.
+{isolated, clear_table, [undefined, [], sample, sample]}.
+{isolated, create_schema, [[]]}.
+{isolated, create_schema, [[], []]}.
+{isolated, create_table, [sample]}.
+{isolated, create_table, [sample, sample]}.
+{isolated, deactivate_checkpoint, [sample]}.
+{isolated, del_table_copy, [sample, 1]}.
+{isolated, del_table_index, [sample, undefined]}.
+{isolated, delete, [{}]}.
+{isolated, delete, [sample, sample, undefined]}.
+{isolated, delete, [undefined, [], sample, sample, undefined]}.
+{isolated, delete_object, [sample]}.
+{isolated, delete_object, [sample, sample, undefined]}.
+{isolated, delete_object, [undefined, [], sample, sample, undefined]}.
+{isolated, delete_schema, [[]]}.
+{isolated, delete_table, [sample]}.
+{isolated, delete_table_property, [sample, undefined]}.
+{isolated, dirty_all_keys, [sample]}.
+{isolated, dirty_delete, [{}]}.
+{isolated, dirty_delete, [sample, sample]}.
+{isolated, dirty_delete_object, [sample]}.
+{isolated, dirty_delete_object, [sample, sample]}.
+{isolated, dirty_first, [sample]}.
+{isolated, dirty_index_match_object, [undefined, undefined]}.
+{isolated, dirty_index_match_object, [sample, undefined, undefined]}.
+{isolated, dirty_index_read, [sample, sample, undefined]}.
+{isolated, dirty_last, [sample]}.
+{isolated, dirty_match_object, [undefined]}.
+{isolated, dirty_match_object, [sample, undefined]}.
+{isolated, dirty_next, [sample, sample]}.
+{isolated, dirty_prev, [sample, sample]}.
+{isolated, dirty_read, [{}]}.
+{isolated, dirty_read, [sample, sample]}.
+{isolated, dirty_rpc, [sample, 1, 1, []]}.
+{isolated, dirty_sel_init, [nonode@nohost, sample, undefined, [], sample]}.
+{isolated, dirty_select, [sample, undefined]}.
+{isolated, dirty_select_reverse, [sample, undefined]}.
+{isolated, dirty_slot, [sample, undefined]}.
+{isolated, dirty_update_counter, [{}, undefined]}.
+{isolated, dirty_update_counter, [sample, sample, undefined]}.
+{isolated, dirty_write, [sample]}.
+{isolated, dirty_write, [sample, sample]}.
+{isolated, dump_log, []}.
+{isolated, dump_tables, [[]]}.
+{isolated, dump_to_textfile, [1]}.
+{isolated, error_description, [undefined]}.
+{isolated, ets, [{fixture,inc}]}.
+{isolated, ets, [{fixture,inc}, []]}.
+{isolated, first, [sample]}.
+{isolated, first, [undefined, [], sample]}.
+{isolated, foldl, [{fixture,inc}, [], sample]}.
+{isolated, foldl, [{fixture,inc}, [], sample, undefined]}.
+{isolated, foldl, [undefined, undefined, {fixture,inc}, [], sample, undefined]}.
+{isolated, foldr, [{fixture,inc}, [], sample]}.
+{isolated, foldr, [{fixture,inc}, [], sample, undefined]}.
+{isolated, foldr, [undefined, undefined, {fixture,inc}, [], sample, undefined]}.
+{isolated, force_load_table, [sample]}.
+{isolated, fun_select, [undefined, [], sample, undefined, undefined, undefined, undefined]}.
+{isolated, fun_select, [undefined, [], sample, undefined, undefined, undefined, undefined, [], nonode@nohost, undefined]}.
+{isolated, get_activity_id, []}.
+{isolated, has_var, [1]}.
+{isolated, index_match_object, [undefined, undefined]}.
+{isolated, index_match_object, [sample, undefined, undefined, undefined]}.
+{isolated, index_match_object, [undefined, [], sample, undefined, undefined, undefined]}.
+{isolated, index_read, [sample, sample, undefined]}.
+{isolated, index_read, [undefined, [], sample, sample, undefined, undefined]}.
+{isolated, info, []}.
+{isolated, install_fallback, [undefined]}.
+{isolated, install_fallback, [undefined, undefined]}.
+{isolated, is_transaction, []}.
+{isolated, kill, []}.
+{isolated, last, [sample]}.
+{isolated, last, [undefined, [], sample]}.
+{isolated, lkill, []}.
+{isolated, load_textfile, [1]}.
+{isolated, lock, [undefined, undefined]}.
+{isolated, lock, [undefined, [], undefined, undefined]}.
+{isolated, lock_table, [sample, undefined]}.
+{isolated, match_object, [undefined]}.
+{isolated, match_object, [sample, undefined, undefined]}.
+{isolated, match_object, [undefined, [], sample, undefined, undefined]}.
+{isolated, move_table_copy, [sample, sample, undefined]}.
+{isolated, ms, []}.
+{isolated, next, [sample, sample]}.
+{isolated, next, [undefined, [], sample, sample]}.
+{isolated, prev, [sample, sample]}.
+{isolated, prev, [undefined, [], sample, sample]}.
+{isolated, put_activity_id, [undefined]}.
+{isolated, raw_table_info, [sample, sample]}.
+{isolated, read, [{}]}.
+{isolated, read, [sample, sample]}.
+{isolated, read, [sample, sample, undefined]}.
+{isolated, read, [undefined, [], sample, sample, undefined]}.
+{isolated, read_lock_table, [sample]}.
+{isolated, read_table_property, [sample, undefined]}.
+{isolated, remote_dirty_match_object, [sample, undefined]}.
+{isolated, remote_dirty_select, [sample, undefined]}.
+{isolated, remote_dirty_select_reverse, [sample, undefined]}.
+{isolated, report_event, [sample]}.
+{isolated, restore, [undefined, []]}.
+{isolated, s_delete, [{}]}.
+{isolated, s_delete_object, [sample]}.
+{isolated, s_write, [sample]}.
+{isolated, schema, []}.
+{isolated, schema, [sample]}.
+{isolated, select, [undefined]}.
+{isolated, select, [sample, undefined]}.
+{isolated, select, [sample, undefined, undefined]}.
+{isolated, select, [sample, undefined, [], undefined]}.
+{isolated, select, [undefined, [], sample, undefined, undefined]}.
+{isolated, select, [undefined, [], sample, undefined, [], undefined]}.
+{isolated, select_cont, [undefined, [], '$end_of_table']}.
+{isolated, select_reverse, [undefined]}.
+{isolated, select_reverse, [sample, undefined]}.
+{isolated, select_reverse, [sample, undefined, undefined]}.
+{isolated, select_reverse, [sample, undefined, [], undefined]}.
+{isolated, select_reverse, [undefined, [], sample, undefined, undefined]}.
+{isolated, select_reverse, [undefined, [], sample, undefined, [], undefined]}.
+{isolated, set_debug_level, [1]}.
+{isolated, set_master_nodes, [[]]}.
+{isolated, set_master_nodes, [sample, []]}.
+{isolated, snmp_close_table, [sample]}.
+{isolated, snmp_get_mnesia_key, [sample, undefined]}.
+{isolated, snmp_get_next_index, [sample, undefined]}.
+{isolated, snmp_get_row, [sample, undefined]}.
+{isolated, snmp_open_table, [sample, []]}.
+{isolated, start, []}.
+{isolated, start, [undefined]}.
+{isolated, stop, []}.
+{isolated, subscribe, [undefined]}.
+{isolated, sync_dirty, [{fixture,inc}]}.
+{isolated, sync_dirty, [{fixture,inc}, []]}.
+{isolated, sync_log, []}.
+{isolated, sync_transaction, [{fixture,inc}]}.
+{isolated, sync_transaction, [{fixture,inc}, []]}.
+{isolated, sync_transaction, [{fixture,inc}, [], []]}.
+{isolated, system_info, []}.
+{isolated, system_info, [sample]}.
+{isolated, table, [sample]}.
+{isolated, table, [sample, []]}.
+{isolated, table_info, [sample, sample]}.
+{isolated, table_info, [undefined, [], sample, sample]}.
+{isolated, transaction, [{fixture,inc}]}.
+{isolated, transaction, [{fixture,inc}, []]}.
+{isolated, transaction, [{fixture,inc}, [], []]}.
+{isolated, transform_table, [sample, {fixture,inc}, undefined]}.
+{isolated, transform_table, [sample, {fixture,inc}, undefined, undefined]}.
+{isolated, traverse_backup, ["sample", 1, {fixture,inc}, []]}.
+{isolated, traverse_backup, ["sample", undefined, 1, undefined, 1, 1]}.
+{isolated, uninstall_fallback, []}.
+{isolated, uninstall_fallback, [[]]}.
+{isolated, unsubscribe, [undefined]}.
+{isolated, wait_for_tables, [[], 0]}.
+{isolated, wread, [{}]}.
+{isolated, write, [sample]}.
+{isolated, write, [sample, sample, undefined]}.
+{isolated, write, [undefined, [], sample, sample, undefined]}.
+{isolated, write_lock_table, [sample]}.
+{isolated, write_table_property, [sample, sample]}.

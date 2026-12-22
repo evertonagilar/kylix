@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — inets_trace
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, disable, []}.
+{isolated, enable, [1, undefined]}.
+{isolated, enable, [1, undefined, undefined]}.
+{isolated, report_event, [undefined, undefined, undefined, undefined]}.
+{isolated, set_level, [1]}.
+{isolated, set_level, [1, undefined]}.

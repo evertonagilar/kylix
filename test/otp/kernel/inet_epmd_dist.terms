@@ -1,0 +1,28 @@
+%% OTP 29.2.1 — inet_epmd_dist
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [{}]}.
+{isolated, accept_connection, [undefined, [], undefined, undefined, 0]}.
+{isolated, accept_controller, [[], undefined, undefined]}.
+{isolated, accept_open, [[], undefined]}.
+{isolated, accepted, [[], 0, undefined]}.
+{isolated, address, ["localhost"]}.
+{isolated, check_ip, [{127,0,0,1}, undefined]}.
+{isolated, childspecs, []}.
+{isolated, close, [undefined]}.
+{isolated, connect, [[], 0, []]}.
+{isolated, f_address, [[], nonode@nohost]}.
+{isolated, getopts, ["sample", []]}.
+{isolated, getstat, [undefined]}.
+{isolated, hs_data, [[], undefined]}.
+{isolated, listen, [sample, "localhost"]}.
+{isolated, listen_close, [undefined]}.
+{isolated, listen_open, [[], []]}.
+{isolated, listen_port, [[], 0, []]}.
+{isolated, merge_options, [[], [], []]}.
+{isolated, net_address, []}.
+{isolated, nodelay, []}.
+{isolated, select, [nonode@nohost]}.
+{isolated, setopts, ["sample", []]}.
+{isolated, setup, [nonode@nohost, sample, undefined, [], 0]}.
+{isolated, tick, [undefined]}.

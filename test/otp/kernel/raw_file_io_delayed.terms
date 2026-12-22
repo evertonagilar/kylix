@@ -1,0 +1,27 @@
+%% OTP 29.2.1 — raw_file_io_delayed
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, advise, [undefined, 1, 1, undefined]}.
+{isolated, allocate, [undefined, 1, 1]}.
+{isolated, callback_mode, []}.
+{isolated, close, [undefined]}.
+{isolated, datasync, [undefined]}.
+{isolated, init, [{}]}.
+{isolated, internal_get_nif_resource, [undefined]}.
+{isolated, ipread_s32bu_p32bu, [undefined, 1, undefined]}.
+{isolated, open_layer, ["sample.txt", [], []]}.
+{isolated, opened, [info, {}, #{}]}.
+{isolated, opening, [{}, {}, #{}]}.
+{isolated, position, [undefined, undefined]}.
+{isolated, pread, [undefined, []]}.
+{isolated, pread, [undefined, 1, 1]}.
+{isolated, pwrite, [undefined, []]}.
+{isolated, pwrite, [undefined, 1, undefined]}.
+{isolated, read, [undefined, 1]}.
+{isolated, read_handle_info, [undefined, []]}.
+{isolated, read_line, [undefined]}.
+{isolated, sendfile, [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined]}.
+{isolated, sync, [undefined]}.
+{isolated, terminate, [sample, sample, sample]}.
+{isolated, truncate, [undefined]}.
+{isolated, write, [undefined, undefined]}.

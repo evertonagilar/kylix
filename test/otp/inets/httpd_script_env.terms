@@ -1,0 +1,4 @@
+%% OTP 29.2.1 — httpd_script_env
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, create_env, [undefined, undefined, []]}.

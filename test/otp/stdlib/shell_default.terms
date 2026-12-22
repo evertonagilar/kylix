@@ -1,0 +1,79 @@
+%% OTP 29.2.1 — shell_default
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, '$handle_undefined_function', [reverse, []]}.
+{isolated, bi, [1]}.
+{isolated, bt, [undefined]}.
+{isolated, c, ["sample.txt"]}.
+{isolated, c, ["sample.txt", undefined]}.
+{isolated, c, ["sample.txt", undefined, {fixture,inc}]}.
+{isolated, cd, [1]}.
+{isolated, erlangrc, [1]}.
+{isolated, flush, []}.
+{isolated, h, [1]}.
+{isolated, h, [1, 1]}.
+{isolated, h, [1, 1, 1]}.
+{isolated, hcb, [1]}.
+{isolated, hcb, [1, 1]}.
+{isolated, hcb, [1, 1, 1]}.
+{isolated, help, []}.
+{isolated, ht, [1]}.
+{isolated, ht, [1, 1]}.
+{isolated, ht, [1, 1, 1]}.
+{isolated, i, []}.
+{isolated, i, [1, 1, 1]}.
+{isolated, ia, [undefined]}.
+{isolated, ia, [undefined, undefined]}.
+{isolated, ia, [1, 1, 1]}.
+{isolated, ia, [1, 1, 1, undefined]}.
+{isolated, iaa, [true]}.
+{isolated, iaa, [true, undefined]}.
+{isolated, ib, [lists, 1]}.
+{isolated, ib, [lists, undefined, 1]}.
+{isolated, iba, [1, [1,2,3], undefined]}.
+{isolated, ibc, [1, [1,2,3], undefined]}.
+{isolated, ibd, [lists, 1]}.
+{isolated, ibe, [lists, 1]}.
+{isolated, ic, []}.
+{isolated, ih, []}.
+{isolated, ii, [lists]}.
+{isolated, ii, [lists, undefined]}.
+{isolated, il, []}.
+{isolated, im, []}.
+{isolated, ini, [lists]}.
+{isolated, ini, [lists, undefined]}.
+{isolated, inq, [lists]}.
+{isolated, ip, []}.
+{isolated, ipb, []}.
+{isolated, ipb, [lists]}.
+{isolated, iq, [lists]}.
+{isolated, ir, []}.
+{isolated, ir, [lists]}.
+{isolated, ir, [lists, 1]}.
+{isolated, ir, [lists, undefined, 1]}.
+{isolated, ist, [true]}.
+{isolated, iv, []}.
+{isolated, l, [lists]}.
+{isolated, lc, [1]}.
+{isolated, lm, []}.
+{isolated, ls, []}.
+{isolated, ls, ["sample"]}.
+{isolated, m, []}.
+{isolated, m, [lists]}.
+{isolated, memory, []}.
+{isolated, memory, [sample]}.
+{isolated, mm, []}.
+{isolated, nc, [1]}.
+{isolated, ni, []}.
+{isolated, nl, [lists]}.
+{isolated, nregs, []}.
+{isolated, pi, [undefined]}.
+{isolated, pi, [1, 1, 1]}.
+{isolated, pid, [1, 1, 1]}.
+{isolated, pwd, []}.
+{isolated, q, []}.
+{isolated, regs, []}.
+{isolated, uptime, []}.
+{isolated, xm, [lists]}.
+{isolated, y, ["sample.txt"]}.
+{isolated, y, ["sample.txt", []]}.

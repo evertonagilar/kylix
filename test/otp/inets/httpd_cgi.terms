@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — httpd_cgi
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, handle_headers, [[]]}.
+{isolated, parse_headers, [[]]}.

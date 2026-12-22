@@ -1,0 +1,50 @@
+%% OTP 29.2.1 — release_handler
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, check_install_release, [undefined]}.
+{isolated, check_install_release, [undefined, []]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, consult, ["sample.txt", false]}.
+{isolated, create_RELEASES, [[]]}.
+{isolated, create_RELEASES, [undefined, "sample.txt"]}.
+{isolated, create_RELEASES, [undefined, "sample.txt", []]}.
+{isolated, create_RELEASES, [undefined, undefined, "sample.txt", []]}.
+{isolated, do_copy_file, ["sample.txt", "sample.txt"]}.
+{isolated, do_copy_files, [[]]}.
+{isolated, do_copy_files, ["sample.txt", []]}.
+{isolated, do_ensure_RELEASES, ["sample.txt"]}.
+{isolated, do_remove_files, [[]]}.
+{isolated, do_rename_files, [[]]}.
+{isolated, do_write_file, ["sample.txt", "sample"]}.
+{isolated, do_write_file, ["sample.txt", "sample", "sample.txt"]}.
+{isolated, do_write_release, ["sample.txt", [], []]}.
+{isolated, downgrade_app, [sample, undefined]}.
+{isolated, downgrade_app, [sample, undefined, undefined]}.
+{isolated, downgrade_script, [sample, undefined, undefined]}.
+{isolated, eval_appup_script, [sample, undefined, undefined, undefined]}.
+{isolated, handle_call, [{}, sample, "sample"]}.
+{isolated, handle_cast, [sample, sample]}.
+{isolated, handle_info, [timeout, "sample"]}.
+{isolated, init, [[]]}.
+{isolated, install_file, [undefined, "sample.txt"]}.
+{isolated, install_release, [undefined]}.
+{isolated, install_release, [undefined, undefined]}.
+{isolated, make_permanent, [undefined]}.
+{isolated, new_emulator_upgrade, [undefined, []]}.
+{isolated, reboot_old_release, [undefined]}.
+{isolated, remove_file, ["sample.txt"]}.
+{isolated, remove_release, [undefined]}.
+{isolated, root_dir_relative_ensure_dir, ["sample.txt"]}.
+{isolated, root_dir_relative_make_dir, ["sample.txt"]}.
+{isolated, root_dir_relative_read_file, ["sample.txt"]}.
+{isolated, root_dir_relative_read_file_info, ["sample.txt"]}.
+{isolated, root_dir_relative_rename_file, [undefined, undefined]}.
+{isolated, set_removed, [undefined]}.
+{isolated, set_unpacked, ["sample.txt", []]}.
+{isolated, start_link, []}.
+{isolated, terminate, [sample, sample]}.
+{isolated, unpack_release, [undefined]}.
+{isolated, upgrade_app, [sample, undefined]}.
+{isolated, upgrade_script, [sample, undefined]}.
+{isolated, which_releases, []}.
+{isolated, which_releases, [[]]}.

@@ -1,0 +1,28 @@
+%% OTP 29.2.1 — ssl_manager
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, async_insert_crls, ["sample.txt", [], undefined]}.
+{isolated, cache_pem_file, ["sample.txt", undefined]}.
+{isolated, clean_cert_db, [undefined, "sample.txt"]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, connection_init, [{}, undefined, undefined]}.
+{isolated, delete_crls, ["sample.txt"]}.
+{isolated, delete_crls, [undefined, undefined]}.
+{isolated, format_status, [[]]}.
+{isolated, handle_call, [{}, sample, undefined]}.
+{isolated, handle_cast, [{}, undefined]}.
+{isolated, handle_info, [validate_sessions, undefined]}.
+{isolated, init, [[]]}.
+{isolated, init_session_validator, [[]]}.
+{isolated, insert_crls, ["sample.txt", []]}.
+{isolated, insert_crls, [undefined, [], undefined]}.
+{isolated, invalidate_session, [0, undefined]}.
+{isolated, invalidate_session, ["localhost", 0, undefined]}.
+{isolated, lookup_trusted_cert, [undefined, undefined, undefined, undefined]}.
+{isolated, name, [normal]}.
+{isolated, refresh_trusted_db, [undefined]}.
+{isolated, refresh_trusted_db, [undefined, "sample.txt"]}.
+{isolated, register_session, ["localhost", 0, undefined, true]}.
+{isolated, start_link, [[]]}.
+{isolated, start_link_dist, [[]]}.
+{isolated, terminate, [sample, undefined]}.

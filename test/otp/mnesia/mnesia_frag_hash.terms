@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — mnesia_frag_hash
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_frag, [undefined]}.
+{isolated, del_frag, [undefined]}.
+{isolated, init_state, [sample, sample]}.
+{isolated, key_to_frag_number, [undefined, sample]}.
+{isolated, match_spec_to_frag_numbers, [undefined, undefined]}.

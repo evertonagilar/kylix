@@ -1,0 +1,25 @@
+%% OTP 29.2.1 — proplists
+{module_info,[]}.
+{module_info,[module]}.
+{get_value,[a,[{a,1},{a,2}]]}.
+{compact,[[a,{b,2},{b,3}]]}.
+{get_keys,[[a,{b,2},{b,3}]]}.
+{to_map,[[a,{b,2},{b,3}]]}.
+{unfold,[[a,{b,2},{b,3}]]}.
+{append_values,[b,[a,{b,2},{b,3}]]}.
+{delete,[b,[a,{b,2},{b,3}]]}.
+{get_all_values,[b,[a,{b,2},{b,3}]]}.
+{get_bool,[b,[a,{b,2},{b,3}]]}.
+{is_defined,[b,[a,{b,2},{b,3}]]}.
+{lookup,[b,[a,{b,2},{b,3}]]}.
+{lookup_all,[b,[a,{b,2},{b,3}]]}.
+{expand,[[{a,[z]}],[a,{b,2},{b,3}]]}.
+{from_map,[#{a => true}]}.
+{get_value,[c,[a,{b,2},{b,3}],none]}.
+{normalize,[[a,{b,2},{b,3}],[]]}.
+{property,[{a,true}]}.
+{property,[a,true]}.
+{split,[[a,{b,2},{b,3}],[a]]}.
+{substitute_aliases,[[{a,c}],[a,{b,2},{b,3}]]}.
+{substitute_negations,[[{a,c}],[a,{b,2},{b,3}]]}.
+{to_map,[[a,{b,2},{b,3}],[]]}.

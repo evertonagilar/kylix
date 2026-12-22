@@ -1,0 +1,28 @@
+%% OTP 29.2.1 — tls_gen_connection
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, close, [{}, undefined, 0, undefined]}.
+{isolated, empty_connection_state, [undefined]}.
+{isolated, encode_handshake, [undefined, 1, undefined, undefined]}.
+{isolated, gen_info, [sample, undefined, sample]}.
+{isolated, getopts, [0, undefined, sample]}.
+{isolated, handle_info, [{}, undefined, undefined]}.
+{isolated, handle_protocol_record, [undefined, undefined, undefined]}.
+{isolated, initialize_tls_sender, [undefined]}.
+{isolated, next_event, [connection, undefined, sample]}.
+{isolated, next_event, [undefined, no_record, undefined, []]}.
+{isolated, pids, [undefined]}.
+{isolated, protocol_name, []}.
+{isolated, queue_change_cipher, [sample, undefined]}.
+{isolated, queue_handshake, [undefined, undefined]}.
+{isolated, reinit, [undefined]}.
+{isolated, reinit_handshake_data, [undefined]}.
+{isolated, select_sni_extension, [undefined]}.
+{isolated, send_alert, [undefined, undefined]}.
+{isolated, send_alert_in_connection, [undefined, sample]}.
+{isolated, send_handshake, [undefined, sample]}.
+{isolated, send_handshake_flight, [undefined]}.
+{isolated, send_sync_alert, [undefined, undefined]}.
+{isolated, setopts, [0, undefined, undefined]}.
+{isolated, start_fsm, [0, undefined, {}, undefined, <<"abc">>, 0]}.
+{isolated, start_fsm, ["localhost", 0, undefined, {}, undefined, <<"abc">>, 0]}.

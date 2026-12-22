@@ -1,0 +1,20 @@
+%% OTP 29.2.1 — dets_server
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, all, []}.
+{isolated, close, [sample]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, get_pid, [sample]}.
+{isolated, handle_call, [all, sample, sample]}.
+{isolated, handle_cast, [sample, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, init, [undefined]}.
+{isolated, open_file, ["sample.txt"]}.
+{isolated, open_file, [sample, []]}.
+{isolated, pid2name, [undefined]}.
+{isolated, start, []}.
+{isolated, start_link, []}.
+{isolated, stop, []}.
+{isolated, terminate, [sample, sample]}.
+{isolated, users, [sample]}.
+{isolated, verbose, [sample]}.

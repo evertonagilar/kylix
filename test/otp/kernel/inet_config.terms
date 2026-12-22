@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — inet_config
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, do_load_resolv, [{}, longnames]}.
+{isolated, init, []}.

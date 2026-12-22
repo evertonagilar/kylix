@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — httpc_handler_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [[]]}.
+{isolated, start_child, [[]]}.
+{isolated, start_link, []}.

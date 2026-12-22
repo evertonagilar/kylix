@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — prim_tty_sighandler
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, handle_call, [sample, sample]}.
+{isolated, handle_event, [undefined, #{}]}.
+{isolated, init, [#{}]}.

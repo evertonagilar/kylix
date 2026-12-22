@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — systools_relup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, appup_search_for_version, [undefined, []]}.
+{isolated, format_error, [{}]}.
+{isolated, format_warning, [undefined]}.
+{isolated, mk_relup, ["sample.txt", [], []]}.
+{isolated, mk_relup, ["sample.txt", [], [], []]}.

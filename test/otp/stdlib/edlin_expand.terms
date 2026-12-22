@@ -1,0 +1,14 @@
+%% OTP 29.2.1 — edlin_expand
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, bif, [{fixture,inc}]}.
+{isolated, expand, [undefined]}.
+{isolated, expand, [undefined, []]}.
+{isolated, expand, [undefined, [], undefined]}.
+{isolated, format_matches, [[], undefined]}.
+{isolated, get_exports, [lists]}.
+{isolated, is_type, [sample, [], "sample"]}.
+{isolated, match_arguments1, [undefined, undefined, []]}.
+{isolated, number_matches, [[]]}.
+{isolated, over_word, [undefined]}.
+{isolated, shell_default_or_bif, [{fixture,inc}]}.

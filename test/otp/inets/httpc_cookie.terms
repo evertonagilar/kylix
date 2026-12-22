@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — httpc_cookie
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, close_db, [undefined]}.
+{isolated, cookies, [[], undefined, undefined]}.
+{isolated, header, [undefined, undefined, {}, "sample.txt"]}.
+{isolated, image_of, [undefined, undefined]}.
+{isolated, insert, [undefined, undefined]}.
+{isolated, open_db, [undefined, only_session_cookies, undefined]}.
+{isolated, print, [undefined, undefined]}.
+{isolated, reset_db, [undefined]}.
+{isolated, which_cookies, [undefined]}.

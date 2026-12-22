@@ -1,0 +1,14 @@
+%% OTP 29.2.1 — tls_client_ticket_store
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, find_ticket_candidates, [undefined, [], [], undefined, undefined]}.
+{isolated, format_status, [[]]}.
+{isolated, handle_call, [{}, sample, sample]}.
+{isolated, handle_cast, [sample, sample]}.
+{isolated, handle_info, [remove_invalid_tickets, undefined]}.
+{isolated, init, [[]]}.
+{isolated, start_link, [1, 0]}.
+{isolated, store_ticket, [undefined, undefined, undefined, undefined]}.
+{isolated, take_ticket, [undefined, sample]}.
+{isolated, terminate, [sample, sample]}.

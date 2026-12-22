@@ -1,0 +1,18 @@
+%% OTP 29.2.1 — httpd
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.
+{isolated, info, [undefined]}.
+{isolated, info, [undefined, []]}.
+{isolated, info, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, info, [{127,0,0,1}, 0, "sample.txt", []]}.
+{isolated, parse_query, ["sample"]}.
+{isolated, reload_config, [undefined, 1]}.
+{isolated, serve, [[]]}.
+{isolated, service_info, [undefined]}.
+{isolated, services, []}.
+{isolated, start, [[]]}.
+{isolated, start_service, [undefined]}.
+{isolated, start_standalone, [undefined]}.
+{isolated, stop_service, [{}]}.

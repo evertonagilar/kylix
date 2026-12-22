@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — systools_make
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, format_error, [badly_formatted_release]}.
+{isolated, format_warning, [[]]}.
+{isolated, get_release, ["sample.txt", "sample.txt"]}.
+{isolated, get_release, ["sample.txt", "sample.txt", undefined]}.
+{isolated, make_hybrid_boot, [undefined, undefined, undefined, []]}.
+{isolated, make_script, [undefined]}.
+{isolated, make_script, [undefined, []]}.
+{isolated, make_script, [undefined, undefined, []]}.
+{isolated, make_tar, [undefined]}.
+{isolated, make_tar, [undefined, []]}.
+{isolated, pack_app, [undefined]}.
+{isolated, preloaded, []}.
+{isolated, read_application, [sample, undefined, "sample.txt", []]}.
+{isolated, read_release, ["sample.txt", "sample.txt"]}.

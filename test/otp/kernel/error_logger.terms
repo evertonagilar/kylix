@@ -1,0 +1,32 @@
+%% OTP 29.2.1 — error_logger
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_report_handler, [lists]}.
+{isolated, add_report_handler, [lists, []]}.
+{isolated, adding_handler, [#{}]}.
+{isolated, delete_report_handler, [lists]}.
+{isolated, error_info, [undefined]}.
+{isolated, error_msg, ["sample"]}.
+{isolated, error_msg, ["sample", []]}.
+{isolated, error_report, [0]}.
+{isolated, error_report, [sample, 0]}.
+{isolated, format, ["sample", []]}.
+{isolated, get_format_depth, []}.
+{isolated, info_msg, ["sample"]}.
+{isolated, info_msg, ["sample", []]}.
+{isolated, info_report, [0]}.
+{isolated, info_report, [sample, 0]}.
+{isolated, limit_term, [undefined]}.
+{isolated, log, [#{}, []]}.
+{isolated, logfile, [{}]}.
+{isolated, removing_handler, [#{}]}.
+{isolated, start, []}.
+{isolated, start_link, []}.
+{isolated, stop, []}.
+{isolated, tty, [true]}.
+{isolated, warning_map, []}.
+{isolated, warning_msg, ["sample"]}.
+{isolated, warning_msg, ["sample", []]}.
+{isolated, warning_report, [0]}.
+{isolated, warning_report, [sample, 0]}.
+{isolated, which_report_handlers, []}.

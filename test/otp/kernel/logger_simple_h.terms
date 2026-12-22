@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — logger_simple_h
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, adding_handler, [#{}]}.
+{isolated, log, [#{}, undefined]}.
+{isolated, removing_handler, [#{}]}.

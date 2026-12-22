@@ -1,0 +1,25 @@
+%% OTP 29.2.1 — dict
+{module_info,[]}.
+{module_info,[module]}.
+{new,[]}.
+{find,[hello_world,{dict,1,16,16,8,80,48,{[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]},{{[],[],[],[],[[hello_world|42]],[],[],[],[],[],[],[],[],[],[],[]}}}]}.
+{find,[x,{dict,0,16,16,8,80,48,{[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]},{{[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]}}}]}.
+{isolated, append, [c, 3, {fixture,dict}]}.
+{isolated, append_list, [c, [3], {fixture,dict}]}.
+{isolated, erase, [a, {fixture,dict}]}.
+{isolated, fetch, [a, {fixture,dict}]}.
+{isolated, fetch_keys, [{fixture,dict}]}.
+{isolated, filter, [{fixture,positive}, {fixture,dict}]}.
+{isolated, fold, [{fixture,sum_values}, 0, {fixture,dict}]}.
+{isolated, from_list, [[{0,10},{1,20}]]}.
+{isolated, is_empty, [{fixture,dict}]}.
+{isolated, is_key, [a, {fixture,dict}]}.
+{isolated, map, [{fixture,double}, {fixture,dict}]}.
+{isolated, merge, [{fixture,sum_values}, {fixture,dict}, {fixture,dict}]}.
+{isolated, size, [{fixture,dict}]}.
+{isolated, store, [a, 2, {fixture,dict}]}.
+{isolated, take, [a, {fixture,dict}]}.
+{isolated, to_list, [{fixture,dict}]}.
+{isolated, update, [a, {fixture,inc}, {fixture,dict}]}.
+{isolated, update, [a, {fixture,inc}, 0, {fixture,dict}]}.
+{isolated, update_counter, [a, 2, {fixture,dict}]}.

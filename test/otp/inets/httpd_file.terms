@@ -1,0 +1,4 @@
+%% OTP 29.2.1 — httpd_file
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, handle_error, [eacces, undefined, undefined, "sample.txt"]}.

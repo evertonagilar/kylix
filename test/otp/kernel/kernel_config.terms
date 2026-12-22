@@ -1,0 +1,11 @@
+%% OTP 29.2.1 — kernel_config
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, handle_call, ['__not_used', sample, sample]}.
+{isolated, handle_cast, ['__not_used', sample]}.
+{isolated, handle_info, [undefined, sample]}.
+{isolated, init, [[]]}.
+{isolated, send_timeout, [0, undefined]}.
+{isolated, start_link, []}.
+{isolated, terminate, [sample, sample]}.

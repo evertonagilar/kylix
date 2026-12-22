@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — ssl_crl_cache
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, delete, [{}]}.
+{isolated, fresh_crl, [undefined, undefined]}.
+{isolated, insert, [undefined]}.
+{isolated, insert, [undefined, {}]}.
+{isolated, is_allowed, [undefined, undefined, []]}.
+{isolated, is_internal_ip, [{}]}.
+{isolated, lookup, [undefined, undefined, <<"abc">>]}.
+{isolated, select, [[], undefined]}.
+{isolated, validate_host, [undefined, undefined, undefined, unknown]}.

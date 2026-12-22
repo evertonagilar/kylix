@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — ssl_logger
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, debug, [undefined, undefined, undefined, undefined]}.
+{isolated, format, [#{}]}.
+{isolated, format, [#{}, undefined]}.
+{isolated, keylog, [undefined, undefined, {fixture,inc}]}.
+{isolated, keylog_early_data, [undefined, undefined, undefined]}.
+{isolated, keylog_hs, [undefined, undefined, <<"abc">>, <<"abc">>]}.
+{isolated, keylog_traffic_1_3, [undefined, undefined, undefined, <<"abc">>, 1]}.
+{isolated, keylog_traffic_pre_1_3, [undefined, undefined]}.
+{isolated, log, [1, undefined, 0, undefined]}.

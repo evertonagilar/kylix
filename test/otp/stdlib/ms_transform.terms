@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — ms_transform
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, format_error, [{}]}.
+{isolated, parse_transform, [[], []]}.
+{isolated, parse_transform_info, []}.
+{isolated, transform_from_shell, [undefined, [], undefined]}.

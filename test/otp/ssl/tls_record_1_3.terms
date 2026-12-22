@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — tls_record_1_3
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, decode_cipher_text, [undefined, #{}]}.
+{isolated, encode_alert_record, [undefined, []]}.
+{isolated, encode_data, [undefined, []]}.
+{isolated, encode_handshake, [undefined, []]}.
+{isolated, encode_plain_text, [sample, sample, []]}.

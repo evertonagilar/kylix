@@ -1,0 +1,16 @@
+%% OTP 29.2.1 — erl_error
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.
+{isolated, format_call, [1, undefined, [], undefined]}.
+{isolated, format_call, [1, undefined, [], undefined, undefined]}.
+{isolated, format_exception, [[], sample, []]}.
+{isolated, format_exception, [[], sample, [], []]}.
+{isolated, format_exception, [1, [], sample, [], undefined, undefined]}.
+{isolated, format_exception, [1, [], sample, [], undefined, undefined, undefined]}.
+{isolated, format_exception, [1, [], sample, [], undefined, undefined, undefined, undefined]}.
+{isolated, format_fun, [{fixture,inc}]}.
+{isolated, format_fun, [{fixture,inc}, undefined]}.
+{isolated, format_stacktrace, [1, [], undefined, undefined]}.
+{isolated, format_stacktrace, [1, [], undefined, undefined, undefined]}.

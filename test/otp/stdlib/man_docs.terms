@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — man_docs
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, markdown_to_manpage, [undefined, "sample.txt", undefined]}.
+{isolated, module_to_manpage, [lists, "sample.txt", undefined]}.
+{isolated, module_to_manpage, [lists, "sample.txt", undefined, undefined]}.

@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — logger_formatter
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.
+{isolated, check_config, [[]]}.
+{isolated, format, [#{}, undefined]}.

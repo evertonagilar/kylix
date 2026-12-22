@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — tls_handshake
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, assemble_server_hello, [1, sample, undefined, []]}.
+{isolated, assemble_tls_handshakes, [1, sample, <<>>, []]}.
+{isolated, client_hello, ["localhost", 0, [], #{}, sample, undefined, undefined, undefined, undefined, undefined, undefined]}.
+{isolated, decode_handshake, [1, 0, <<>>]}.
+{isolated, encode_handshake, [undefined, 1]}.
+{isolated, get_signature_ext, [undefined, undefined, {}]}.
+{isolated, hello, [undefined, #{}, undefined, undefined]}.
+{isolated, hello, [undefined, #{}, undefined, undefined, undefined]}.
+{isolated, ocsp_nonce, [[]]}.

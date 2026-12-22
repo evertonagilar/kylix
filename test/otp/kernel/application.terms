@@ -1,0 +1,43 @@
+%% OTP 29.2.1 — application
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.
+{isolated, ensure_all_started, [undefined]}.
+{isolated, ensure_all_started, [undefined, sample]}.
+{isolated, ensure_all_started, [undefined, sample, 1]}.
+{isolated, ensure_started, [undefined]}.
+{isolated, ensure_started, [undefined, undefined]}.
+{isolated, get_all_env, []}.
+{isolated, get_all_env, [undefined]}.
+{isolated, get_all_key, []}.
+{isolated, get_all_key, [undefined]}.
+{isolated, get_application, []}.
+{isolated, get_application, [undefined]}.
+{isolated, get_env, [sample]}.
+{isolated, get_env, [undefined, sample]}.
+{isolated, get_env, [undefined, sample, undefined]}.
+{isolated, get_key, [sample]}.
+{isolated, get_key, [undefined, sample]}.
+{isolated, get_supervisor, [undefined]}.
+{isolated, info, []}.
+{isolated, load, [undefined]}.
+{isolated, load, [undefined, []]}.
+{isolated, loaded_applications, []}.
+{isolated, permit, [undefined, true]}.
+{isolated, set_env, [[]]}.
+{isolated, set_env, [[], []]}.
+{isolated, set_env, [undefined, sample, sample]}.
+{isolated, set_env, [undefined, sample, sample, infinity]}.
+{isolated, start, [undefined]}.
+{isolated, start, [undefined, undefined]}.
+{isolated, start_boot, [undefined]}.
+{isolated, start_boot, [undefined, undefined]}.
+{isolated, start_type, []}.
+{isolated, stop, [undefined]}.
+{isolated, takeover, [undefined, undefined]}.
+{isolated, unload, [undefined]}.
+{isolated, unset_env, [undefined, sample]}.
+{isolated, unset_env, [undefined, sample, infinity]}.
+{isolated, which_applications, []}.
+{isolated, which_applications, [infinity]}.

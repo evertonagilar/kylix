@@ -1,0 +1,35 @@
+%% OTP 29.2.1 — mod_auth
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_group_member, [undefined, undefined, undefined]}.
+{isolated, add_group_member, [undefined, undefined, 0, "sample.txt"]}.
+{isolated, add_group_member, [undefined, undefined, {127,0,0,1}, 0, "sample.txt"]}.
+{isolated, add_user, [undefined, undefined]}.
+{isolated, add_user, [undefined, undefined, undefined, 0, "sample.txt"]}.
+{isolated, add_user, [undefined, undefined, undefined, {127,0,0,1}, 0, "sample.txt"]}.
+{isolated, delete_group, [undefined, undefined]}.
+{isolated, delete_group, [undefined, 0, "sample.txt"]}.
+{isolated, delete_group, [undefined, {127,0,0,1}, 0, "sample.txt"]}.
+{isolated, delete_group_member, [undefined, undefined, undefined]}.
+{isolated, delete_group_member, [undefined, undefined, 0, "sample.txt"]}.
+{isolated, delete_group_member, [undefined, undefined, {127,0,0,1}, 0, "sample.txt"]}.
+{isolated, delete_user, [undefined, undefined]}.
+{isolated, delete_user, [undefined, 0, "sample.txt"]}.
+{isolated, delete_user, [undefined, {127,0,0,1}, 0, "sample.txt"]}.
+{isolated, do, [undefined]}.
+{isolated, get_user, [undefined, undefined]}.
+{isolated, get_user, [undefined, 0, "sample.txt"]}.
+{isolated, get_user, [undefined, {127,0,0,1}, 0, "sample.txt"]}.
+{isolated, list_group_members, [undefined, undefined]}.
+{isolated, list_group_members, [undefined, 0, "sample.txt"]}.
+{isolated, list_group_members, [undefined, {127,0,0,1}, 0, "sample.txt"]}.
+{isolated, list_groups, [undefined]}.
+{isolated, list_groups, [0, "sample.txt"]}.
+{isolated, list_groups, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, list_users, [undefined]}.
+{isolated, list_users, [0, "sample.txt"]}.
+{isolated, list_users, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, remove, [undefined]}.
+{isolated, store, [{}, []]}.
+{isolated, update_password, [0, "sample.txt", undefined, undefined, undefined]}.
+{isolated, update_password, [{127,0,0,1}, 0, "sample.txt", undefined, undefined, undefined]}.

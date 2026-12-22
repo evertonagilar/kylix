@@ -1,0 +1,41 @@
+%% OTP 29.2.1 — calendar
+{module_info,[]}.
+{module_info,[module]}.
+{rfc3339_to_system_time,["2018-02-01T16:17:58+01:00"]}.
+{is_leap_year,[2000]}.
+{is_leap_year,[1900]}.
+{date_to_gregorian_days,[{2024,2,29}]}.
+{day_of_the_week,[{2024,2,29}]}.
+{iso_week_number,[{2024,2,29}]}.
+{valid_date,[{2024,2,29}]}.
+{date_to_gregorian_days,[2023,2,28]}.
+{day_of_the_week,[2023,2,28]}.
+{valid_date,[2023,2,28]}.
+{valid_date,[2023,2,29]}.
+{datetime_to_gregorian_seconds,[{{2024,2,29},{23,59,59}}]}.
+{gregorian_days_to_date,[739310]}.
+{gregorian_seconds_to_datetime,[1000000]}.
+{last_day_of_the_month,[2024,2]}.
+{seconds_to_daystime,[90000]}.
+{seconds_to_time,[1234]}.
+{time_to_seconds,[{23,59,59}]}.
+{time_difference,[{{2024,2,29},{23,59,59}},{{2024,3,1},{0,0,0}}]}.
+{system_time_to_universal_time,[123456789,millisecond]}.
+{universal_time_to_system_time,[{{2024,2,29},{23,59,59}},second]}.
+{rfc3339_to_system_time,["2000-01-01T00:00:00Z",[{unit,millisecond}]]}.
+{isolated, iso_week_number, []}.
+{isolated, local_time, []}.
+{isolated, local_time_to_system_time, [{{2024,2,29},{12,34,56}}]}.
+{isolated, local_time_to_system_time, [{{2024,2,29},{12,34,56}}, [{unit,second}]]}.
+{isolated, local_time_to_universal_time, [{{2024,2,29},{12,34,56}}]}.
+{isolated, local_time_to_universal_time, [{{2024,2,29},{12,34,56}}, false]}.
+{isolated, local_time_to_universal_time_dst, [{{2024,2,29},{12,34,56}}]}.
+{isolated, now_to_datetime, [{1,2,3000}]}.
+{isolated, now_to_local_time, [{1,2,3000}]}.
+{isolated, now_to_universal_time, [{1,2,3000}]}.
+{isolated, system_time_to_local_time, [0, second]}.
+{isolated, system_time_to_rfc3339, [0]}.
+{isolated, system_time_to_rfc3339, [0, [{offset,"Z"}]]}.
+{isolated, universal_time, []}.
+{isolated, universal_time_to_local_time, [{{2024,2,29},{12,34,56}}]}.
+{isolated, universal_time_to_system_time, [{{2024,2,29},{12,34,56}}]}.

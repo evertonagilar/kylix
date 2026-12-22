@@ -1,0 +1,30 @@
+%% OTP 29.2.1 — mnesia_tm
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, block_tab, [sample]}.
+{isolated, commit_participant, [undefined, undefined, undefined, <<"abc">>, [], []]}.
+{isolated, dirty, [undefined, sample]}.
+{isolated, display_info, [undefined, {}]}.
+{isolated, do_snmp, [undefined, []]}.
+{isolated, do_update_op, [undefined, undefined, {}]}.
+{isolated, fixtable, [sample, undefined, undefined]}.
+{isolated, get_info, [0]}.
+{isolated, get_transactions, []}.
+{isolated, get_transactions_count, []}.
+{isolated, info, [undefined]}.
+{isolated, init, [undefined]}.
+{isolated, mnesia_down, [nonode@nohost]}.
+{isolated, new_cr_format, [undefined]}.
+{isolated, non_transaction, [undefined, {fixture,inc}, [], undefined, lists]}.
+{isolated, prepare_checkpoint, [undefined]}.
+{isolated, prepare_checkpoint, [[], undefined]}.
+{isolated, prepare_snmp, [sample, sample, [1,2,3]]}.
+{isolated, put_activity_id, [undefined]}.
+{isolated, put_activity_id, [undefined, undefined]}.
+{isolated, start, []}.
+{isolated, sync, []}.
+{isolated, system_code_change, [undefined, lists, undefined, downgrade]}.
+{isolated, system_continue, [undefined, undefined, sample]}.
+{isolated, system_terminate, [sample, undefined, undefined, sample]}.
+{isolated, transaction, [[], {fixture,inc}, [], [], lists, sample]}.
+{isolated, unblock_tab, [sample]}.

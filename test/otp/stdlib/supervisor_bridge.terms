@@ -1,0 +1,15 @@
+%% OTP 29.2.1 — supervisor_bridge
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, format_log, [0]}.
+{isolated, format_log, [0, undefined]}.
+{isolated, handle_call, [which_children, sample, sample]}.
+{isolated, handle_cast, [undefined, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, init, [[]]}.
+{isolated, start_link, [lists, []]}.
+{isolated, start_link, [sample, lists, []]}.
+{isolated, terminate, [sample, undefined]}.

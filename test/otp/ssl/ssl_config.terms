@@ -1,0 +1,16 @@
+%% OTP 29.2.1 — ssl_config
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, get_internal_active_n, []}.
+{isolated, get_internal_active_n, [true]}.
+{isolated, get_max_crl_cache_size, []}.
+{isolated, get_max_early_data_size, []}.
+{isolated, get_ticket_lifetime, []}.
+{isolated, get_ticket_store_size, []}.
+{isolated, handle_options, [[], undefined, "localhost"]}.
+{isolated, handle_options, [undefined, [], undefined, "localhost"]}.
+{isolated, handle_trace, [csp, {}, []]}.
+{isolated, init, [[], undefined]}.
+{isolated, new_emulated, [[], []]}.
+{isolated, pre_1_3_session_opts, [undefined]}.
+{isolated, update_options, [[], undefined, []]}.

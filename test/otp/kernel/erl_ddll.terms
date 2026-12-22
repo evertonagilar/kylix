@@ -1,0 +1,21 @@
+%% OTP 29.2.1 — erl_ddll
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, demonitor, [undefined]}.
+{isolated, format_error, [1]}.
+{isolated, format_error_int, [undefined]}.
+{isolated, info, []}.
+{isolated, info, [undefined]}.
+{isolated, info, [undefined, undefined]}.
+{isolated, load, ["sample.txt", undefined]}.
+{isolated, load_driver, ["sample.txt", undefined]}.
+{isolated, loaded_drivers, []}.
+{isolated, monitor, [undefined, undefined]}.
+{isolated, reload, ["sample.txt", undefined]}.
+{isolated, reload_driver, ["sample.txt", undefined]}.
+{isolated, start, []}.
+{isolated, stop, []}.
+{isolated, try_load, [undefined, undefined, undefined]}.
+{isolated, try_unload, [undefined, undefined]}.
+{isolated, unload, [undefined]}.
+{isolated, unload_driver, [undefined]}.

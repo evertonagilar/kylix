@@ -1,0 +1,15 @@
+%% OTP 29.2.1 — mnesia_snmp_hook
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, check_ustruct, [[]]}.
+{isolated, create_table, [[], undefined, undefined]}.
+{isolated, delete_table, [undefined, undefined]}.
+{isolated, get_mnesia_key, [sample, undefined]}.
+{isolated, get_next_index, [sample, undefined]}.
+{isolated, get_row, [sample, undefined]}.
+{isolated, key_to_oid, [sample, sample]}.
+{isolated, key_to_oid, [sample, sample, []]}.
+{isolated, key_to_oid_i, [sample, integer]}.
+{isolated, oid_to_key, [undefined, sample]}.
+{isolated, oid_to_key_1, [integer, []]}.
+{isolated, update, [{}]}.

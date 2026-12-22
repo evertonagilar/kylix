@@ -1,0 +1,24 @@
+%% OTP 29.2.1 — base64
+{module_info,[]}.
+{module_info,[module]}.
+{decode,["AQ ID BA=="]}.
+{decode,["AQIDBA=="]}.
+{decode_to_string,["SGVsbG8gV29ybGQ=",#{padding => false}]}.
+{decode_to_string,["_w==",#{mode => urlsafe}]}.
+{decode_to_string,[<<"SGVsbG8gV29ybGQ=">>]}.
+{encode,["Hello World"]}.
+{encode,["Hello World",#{padding => false}]}.
+{encode,[<<"ÿ">>,#{}]}.
+{encode,[<<"ÿ">>,#{mode => urlsafe}]}.
+{encode_to_string,["Hello World"]}.
+{encode_to_string,["Hello World",#{padding => false}]}.
+{encode_to_string,[<<"ÿ">>,#{mode => urlsafe}]}.
+{encode_to_string,[<<"ÿ">>,#{mode => standard,padding => true}]}.
+{mime_decode,["AQIDBA=="]}.
+{mime_decode,["AQIDBA==",#{mode => urlsafe,padding => false}]}.
+{mime_decode_to_string,["SGVsbG8gV29ybGQ",#{padding => false}]}.
+{mime_decode_to_string,["SGVsbG8gV29ybGQ="]}.
+{mime_decode_to_string,["_a==",#{mode => urlsafe}]}.
+{encode,[<<"Kylix">>]}.
+{format_error,[missing_padding,[]]}.
+{decode,[<<"YQ">>,#{padding => false}]}.

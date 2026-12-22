@@ -1,0 +1,21 @@
+%% OTP 29.2.1 — httpd_manager
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, block, [undefined, undefined]}.
+{isolated, block, [undefined, undefined, 0]}.
+{isolated, code_change, [{}, sample, []]}.
+{isolated, config_match, [0, "sample.txt", undefined]}.
+{isolated, config_match, [{127,0,0,1}, 0, "sample.txt", undefined]}.
+{isolated, handle_call, [stop, sample, sample]}.
+{isolated, handle_cast, [undefined, sample]}.
+{isolated, handle_info, [connections_terminated, undefined]}.
+{isolated, init, [[]]}.
+{isolated, new_connection, [undefined]}.
+{isolated, reload, [undefined, undefined]}.
+{isolated, start, ["sample.txt", []]}.
+{isolated, start_link, ["sample.txt", []]}.
+{isolated, start_link, ["sample.txt", [], 0]}.
+{isolated, start_link, ["sample.txt", [], 0, undefined]}.
+{isolated, stop, [undefined]}.
+{isolated, terminate, [undefined, undefined]}.
+{isolated, unblock, [undefined]}.

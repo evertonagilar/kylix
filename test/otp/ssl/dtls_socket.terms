@@ -1,0 +1,22 @@
+%% OTP 29.2.1 — dtls_socket
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [{}, undefined, 0]}.
+{isolated, close, [gen_udp, {}]}.
+{isolated, close_listen, [undefined, 0]}.
+{isolated, connect, ["localhost", 0, undefined, 0]}.
+{isolated, default_cb_info, []}.
+{isolated, default_inet_values, []}.
+{isolated, emulated_options, []}.
+{isolated, emulated_options, [[]]}.
+{isolated, emulated_socket_options, [[], undefined]}.
+{isolated, getopts, [undefined, undefined, []]}.
+{isolated, getstat, [gen_udp, undefined, []]}.
+{isolated, internal_inet_values, []}.
+{isolated, listen, [0, undefined]}.
+{isolated, peername, [undefined, undefined]}.
+{isolated, port, [gen_udp, {}]}.
+{isolated, send, [0, {}, sample]}.
+{isolated, setopts, [undefined, undefined, []]}.
+{isolated, socket, [[], 0, 0, undefined, sample]}.
+{isolated, sockname, [gen_udp, {}]}.

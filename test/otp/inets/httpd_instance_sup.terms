@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — httpd_instance_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [[]]}.
+{isolated, start_link, [[], 0, undefined]}.
+{isolated, start_link, [[], 0, undefined, undefined]}.

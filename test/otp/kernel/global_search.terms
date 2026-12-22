@@ -1,0 +1,10 @@
+%% OTP 29.2.1 — global_search
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init_names, [{}]}.
+{isolated, init_send, [{}]}.
+{isolated, init_whereis, [{}]}.
+{isolated, names_test, [[]]}.
+{isolated, send_test, [[]]}.
+{isolated, start, [true, sample]}.
+{isolated, whereis_test, [[]]}.

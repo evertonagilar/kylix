@@ -1,0 +1,39 @@
+%% OTP 29.2.1 — timer
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, apply_after, [0, 1]}.
+{isolated, apply_after, [0, 1, 1]}.
+{isolated, apply_after, [0, 1, 1, 1]}.
+{isolated, apply_interval, [0, 1]}.
+{isolated, apply_interval, [0, 1, 1]}.
+{isolated, apply_interval, [0, 1, 1, 1]}.
+{isolated, apply_repeatedly, [0, 1]}.
+{isolated, apply_repeatedly, [0, 1, 1]}.
+{isolated, apply_repeatedly, [0, 1, 1, 1]}.
+{isolated, cancel, [{}]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, exit_after, [0, sample]}.
+{isolated, exit_after, [0, undefined, sample]}.
+{isolated, handle_call, [{}, sample, sample]}.
+{isolated, handle_cast, [sample, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, hms, [1, 1, "sample"]}.
+{isolated, hours, [[]]}.
+{isolated, init, [[]]}.
+{isolated, kill_after, [0]}.
+{isolated, kill_after, [0, undefined]}.
+{isolated, minutes, [[]]}.
+{isolated, now_diff, [{}, {}]}.
+{isolated, seconds, [[]]}.
+{isolated, send_after, [0, undefined]}.
+{isolated, send_after, [0, undefined, undefined]}.
+{isolated, send_interval, [0, undefined]}.
+{isolated, send_interval, [0, undefined, undefined]}.
+{isolated, sleep, [1]}.
+{isolated, start, []}.
+{isolated, start_link, []}.
+{isolated, tc, [1]}.
+{isolated, tc, [1, 1]}.
+{isolated, tc, [1, 1, 1]}.
+{isolated, tc, [1, 1, 1, 0]}.
+{isolated, terminate, [sample, undefined]}.

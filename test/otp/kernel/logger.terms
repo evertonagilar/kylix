@@ -1,0 +1,80 @@
+%% OTP 29.2.1 — logger
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_default_metadata, [undefined]}.
+{isolated, add_handler, [undefined, lists, []]}.
+{isolated, add_handler_filter, [undefined, undefined, {fixture,inc}]}.
+{isolated, add_handlers, [kernel]}.
+{isolated, add_primary_filter, [undefined, {fixture,inc}]}.
+{isolated, alert, [0]}.
+{isolated, alert, [undefined, []]}.
+{isolated, alert, [undefined, [], undefined]}.
+{isolated, allow, [1, lists]}.
+{isolated, compare_levels, [1, 1]}.
+{isolated, critical, [0]}.
+{isolated, critical, [undefined, []]}.
+{isolated, critical, [undefined, [], undefined]}.
+{isolated, debug, [0]}.
+{isolated, debug, [undefined, []]}.
+{isolated, debug, [undefined, [], undefined]}.
+{isolated, emergency, [0]}.
+{isolated, emergency, [undefined, []]}.
+{isolated, emergency, [undefined, [], undefined]}.
+{isolated, error, [0]}.
+{isolated, error, [undefined, []]}.
+{isolated, error, [undefined, [], undefined]}.
+{isolated, filter_stacktrace, [lists, []]}.
+{isolated, format_otp_report, [#{}]}.
+{isolated, format_report, [0]}.
+{isolated, get_config, []}.
+{isolated, get_handler_config, []}.
+{isolated, get_handler_config, [undefined]}.
+{isolated, get_handler_ids, []}.
+{isolated, get_module_level, []}.
+{isolated, get_module_level, [lists]}.
+{isolated, get_primary_config, []}.
+{isolated, get_process_metadata, []}.
+{isolated, get_proxy_config, []}.
+{isolated, i, []}.
+{isolated, i, [primary]}.
+{isolated, info, [0]}.
+{isolated, info, [undefined, []]}.
+{isolated, info, [undefined, [], undefined]}.
+{isolated, internal_init_logger, []}.
+{isolated, internal_log, [1, undefined]}.
+{isolated, log, [1, 0]}.
+{isolated, log, [1, 0, undefined]}.
+{isolated, log, [1, undefined, [], undefined]}.
+{isolated, macro_log, [1, 1, 0]}.
+{isolated, macro_log, [1, 1, 0, undefined]}.
+{isolated, macro_log, [1, 1, undefined, [], undefined]}.
+{isolated, notice, [0]}.
+{isolated, notice, [undefined, []]}.
+{isolated, notice, [undefined, [], undefined]}.
+{isolated, reconfigure, []}.
+{isolated, remove_handler, [undefined]}.
+{isolated, remove_handler_filter, [undefined, undefined]}.
+{isolated, remove_primary_filter, [undefined]}.
+{isolated, set_application_level, [sample, 1]}.
+{isolated, set_handler_config, [undefined, []]}.
+{isolated, set_handler_config, [undefined, sample, sample]}.
+{isolated, set_module_level, [lists, 1]}.
+{isolated, set_primary_config, [[]]}.
+{isolated, set_primary_config, [sample, sample]}.
+{isolated, set_process_metadata, [undefined]}.
+{isolated, set_proxy_config, [[]]}.
+{isolated, timestamp, []}.
+{isolated, unset_application_level, [sample]}.
+{isolated, unset_module_level, []}.
+{isolated, unset_module_level, [lists]}.
+{isolated, unset_process_metadata, []}.
+{isolated, update_formatter_config, [undefined, undefined]}.
+{isolated, update_formatter_config, [undefined, sample, sample]}.
+{isolated, update_handler_config, [undefined, []]}.
+{isolated, update_handler_config, [undefined, sample, sample]}.
+{isolated, update_primary_config, [[]]}.
+{isolated, update_process_metadata, [undefined]}.
+{isolated, update_proxy_config, [[]]}.
+{isolated, warning, [0]}.
+{isolated, warning, [undefined, []]}.
+{isolated, warning, [undefined, [], undefined]}.

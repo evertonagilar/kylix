@@ -1,0 +1,35 @@
+%% OTP 29.2.1 — pg
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, data_diff, [undefined, undefined]}.
+{isolated, demonitor, [undefined]}.
+{isolated, demonitor, [undefined, undefined]}.
+{isolated, get_local_members, [undefined]}.
+{isolated, get_local_members, [undefined, undefined]}.
+{isolated, get_members, [undefined]}.
+{isolated, get_members, [undefined, undefined]}.
+{isolated, init_global_view, [undefined, []]}.
+{isolated, init_local_data, [[]]}.
+{isolated, join, [undefined, []]}.
+{isolated, join, [undefined, undefined, []]}.
+{isolated, leave, [undefined, []]}.
+{isolated, leave, [undefined, undefined, []]}.
+{isolated, monitor, [undefined]}.
+{isolated, monitor, [undefined, undefined]}.
+{isolated, monitor_scope, []}.
+{isolated, monitor_scope, [undefined]}.
+{isolated, new_subscription, [scope, {}]}.
+{isolated, start, [undefined]}.
+{isolated, start_link, []}.
+{isolated, start_link, [undefined]}.
+{isolated, stop_global_view, [{}]}.
+{isolated, translate_local_data, [1, 0, undefined]}.
+{isolated, translate_message, [{}, undefined]}.
+{isolated, translate_update, [1, 0, undefined]}.
+{isolated, update_global_view_and_notify, [nonode@nohost, [], [], undefined]}.
+{isolated, update_local_data, [[], undefined]}.
+{isolated, version, []}.
+{isolated, which_groups, []}.
+{isolated, which_groups, [undefined]}.
+{isolated, which_local_groups, []}.
+{isolated, which_local_groups, [undefined]}.

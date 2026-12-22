@@ -1,0 +1,102 @@
+%% OTP 29.2.1 — socket
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [undefined]}.
+{isolated, accept, [{}, 0]}.
+{isolated, bind, [{}, {127,0,0,1}]}.
+{isolated, bind, [{}, [], undefined]}.
+{isolated, cancel, [{}, {}]}.
+{isolated, cancel_monitor, [undefined]}.
+{isolated, close, [{}]}.
+{isolated, connect, [{}]}.
+{isolated, connect, [undefined, []]}.
+{isolated, connect, [{}, [], 0]}.
+{isolated, debug, [1]}.
+{isolated, getopt, [{}, undefined]}.
+{isolated, getopt, [{}, {}, #{}]}.
+{isolated, getopt_native, [{}, undefined, undefined]}.
+{isolated, i, []}.
+{isolated, i, [[]]}.
+{isolated, i, [undefined, []]}.
+{isolated, info, []}.
+{isolated, info, [{}]}.
+{isolated, ioctl, [{}, undefined]}.
+{isolated, ioctl, [{}, undefined, 1]}.
+{isolated, ioctl, [{}, undefined, sample, []]}.
+{isolated, is_supported, [undefined]}.
+{isolated, is_supported, [undefined, undefined]}.
+{isolated, is_supported, [options, 1, undefined]}.
+{isolated, listen, [undefined]}.
+{isolated, listen, [{}, undefined]}.
+{isolated, mk_sockaddr, [undefined, {127,0,0,1}]}.
+{isolated, mk_sockaddr, [undefined, {127,0,0,1}, 0]}.
+{isolated, monitor, [{}]}.
+{isolated, monitored_by, [{}]}.
+{isolated, number_of, []}.
+{isolated, number_of_monitors, []}.
+{isolated, number_of_monitors, [undefined]}.
+{isolated, open, [undefined]}.
+{isolated, open, [undefined, []]}.
+{isolated, open, [undefined, sample, []]}.
+{isolated, open, [undefined, sample, undefined, []]}.
+{isolated, option, [{}]}.
+{isolated, option, [1, undefined]}.
+{isolated, options, []}.
+{isolated, options, [1]}.
+{isolated, options, [1, 0]}.
+{isolated, peeloff, [undefined, undefined]}.
+{isolated, peeloff, [{}, undefined, []]}.
+{isolated, peername, [{}]}.
+{isolated, peernames, [{}, undefined]}.
+{isolated, protocol, [undefined]}.
+{isolated, protocols, []}.
+{isolated, recv, [undefined]}.
+{isolated, recv, [undefined, []]}.
+{isolated, recv, [undefined, [], 0]}.
+{isolated, recv, [{}, 1, [], 0]}.
+{isolated, recvfrom, [undefined]}.
+{isolated, recvfrom, [undefined, []]}.
+{isolated, recvfrom, [undefined, [], 0]}.
+{isolated, recvfrom, [{}, undefined, [], 0]}.
+{isolated, recvmmsg, [{}, undefined, undefined, undefined, [], 0]}.
+{isolated, recvmsg, [undefined]}.
+{isolated, recvmsg, [undefined, []]}.
+{isolated, recvmsg, [undefined, [], 0]}.
+{isolated, recvmsg, [undefined, undefined, undefined, 0]}.
+{isolated, recvmsg, [{}, undefined, undefined, [], 0]}.
+{isolated, rest_iov, [undefined, undefined]}.
+{isolated, send, [undefined, sample]}.
+{isolated, send, [undefined, sample, undefined]}.
+{isolated, send, [{}, sample, {}, 0]}.
+{isolated, sendfile, [undefined, "sample.txt"]}.
+{isolated, sendfile, [undefined, "sample.txt", 0]}.
+{isolated, sendfile, [undefined, "sample.txt", 1, 1]}.
+{isolated, sendfile, [{}, "sample.txt", 1, 1, 0]}.
+{isolated, sendmmsg, [{}, [], [], 0]}.
+{isolated, sendmsg, [undefined, sample]}.
+{isolated, sendmsg, [undefined, sample, []]}.
+{isolated, sendmsg, [{}, undefined, {}, 0]}.
+{isolated, sendto, [undefined, sample, {}]}.
+{isolated, sendto, [undefined, sample, undefined, []]}.
+{isolated, sendto, [{}, sample, undefined, [], 0]}.
+{isolated, sendv, [undefined, undefined]}.
+{isolated, sendv, [{}, undefined, {}]}.
+{isolated, sendv, [{}, undefined, {}, 0]}.
+{isolated, setopt, [{}, undefined, sample]}.
+{isolated, setopt, [undefined, 1, undefined, sample]}.
+{isolated, setopt_native, [{}, undefined, sample]}.
+{isolated, shutdown, [{}, undefined]}.
+{isolated, socket_debug, [1]}.
+{isolated, sockname, [{}]}.
+{isolated, socknames, [{}, undefined]}.
+{isolated, supports, []}.
+{isolated, supports, [sample]}.
+{isolated, supports, [undefined, undefined]}.
+{isolated, table, [sample]}.
+{isolated, tables, []}.
+{isolated, to_list, [{}]}.
+{isolated, use_registry, [1]}.
+{isolated, which_monitors, [undefined]}.
+{isolated, which_socket_kind, [{}]}.
+{isolated, which_sockets, []}.
+{isolated, which_sockets, [undefined]}.

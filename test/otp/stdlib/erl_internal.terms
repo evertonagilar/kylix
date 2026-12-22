@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — erl_internal
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_predefined_functions, [[]]}.
+{isolated, arith_op, ['+', 2]}.
+{isolated, bif, [is_atom, 1]}.
+{isolated, bif, [erlang, is_atom, 1]}.
+{isolated, bool_op, ['and', 2]}.
+{isolated, comp_op, ['=:=', 2]}.
+{isolated, guard_bif, [is_atom, 1]}.
+{isolated, is_type, [list, 1]}.
+{isolated, list_op, ['++', 2]}.
+{isolated, new_type_test, [is_atom, 1]}.
+{isolated, old_type_test, [is_atom, 1]}.
+{isolated, op_type, ['+', 2]}.
+{isolated, send_op, ['!', 2]}.
+{isolated, type_test, [is_atom, 1]}.

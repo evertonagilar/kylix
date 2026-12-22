@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — eval_bits
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, bin_gen, [{}, <<"abc">>, undefined, undefined, undefined, undefined]}.
+{isolated, bin_gen, [{}, <<"abc">>, undefined, undefined, undefined, undefined, undefined]}.
+{isolated, expr_grp, [[], <<"abc">>, undefined]}.
+{isolated, expr_grp, [[], <<"abc">>, undefined, undefined]}.
+{isolated, match_bits, [[], <<"abc">>, undefined, [], undefined, undefined]}.
+{isolated, match_bits, [[], <<"abc">>, undefined, [], undefined, undefined, undefined]}.

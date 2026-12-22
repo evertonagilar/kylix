@@ -1,0 +1,28 @@
+%% OTP 29.2.1 — rb
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, filter, [[]]}.
+{isolated, filter, [[], []]}.
+{isolated, grep, [undefined]}.
+{isolated, h, []}.
+{isolated, handle_call, [{}, sample, sample]}.
+{isolated, handle_cast, [sample, sample]}.
+{isolated, handle_info, [undefined, sample]}.
+{isolated, help, []}.
+{isolated, init, [[]]}.
+{isolated, list, []}.
+{isolated, list, [sample]}.
+{isolated, log_list, []}.
+{isolated, log_list, [sample]}.
+{isolated, rescan, []}.
+{isolated, rescan, [[]]}.
+{isolated, show, []}.
+{isolated, show, [1]}.
+{isolated, start, []}.
+{isolated, start, [[]]}.
+{isolated, start_link, [[]]}.
+{isolated, start_log, ["sample.txt"]}.
+{isolated, stop, []}.
+{isolated, stop_log, []}.
+{isolated, terminate, [sample, undefined]}.

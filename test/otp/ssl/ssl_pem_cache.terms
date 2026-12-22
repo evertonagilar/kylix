@@ -1,0 +1,16 @@
+%% OTP 29.2.1 — ssl_pem_cache
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, clear, []}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, handle_call, [{}, undefined, undefined]}.
+{isolated, handle_cast, [{}, undefined]}.
+{isolated, handle_info, [clear_pem_cache, undefined]}.
+{isolated, init, [[]]}.
+{isolated, init_pem_cache_validator, [[]]}.
+{isolated, insert, ["sample.txt", undefined]}.
+{isolated, insert, [sample, "sample.txt", undefined]}.
+{isolated, name, [normal]}.
+{isolated, start_link, [undefined]}.
+{isolated, start_link_dist, [undefined]}.
+{isolated, terminate, [sample, undefined]}.

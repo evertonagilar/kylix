@@ -1,0 +1,19 @@
+%% OTP 29.2.1 — mod_security
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.
+{isolated, block_user, [undefined, 0, "sample.txt", 0]}.
+{isolated, block_user, [undefined, {127,0,0,1}, 0, "sample.txt", 0]}.
+{isolated, do, [undefined]}.
+{isolated, list_auth_users, [0]}.
+{isolated, list_auth_users, [0, "sample.txt"]}.
+{isolated, list_auth_users, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, list_blocked_users, [0]}.
+{isolated, list_blocked_users, [0, "sample.txt"]}.
+{isolated, list_blocked_users, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, remove, [undefined]}.
+{isolated, store, [{}, []]}.
+{isolated, unblock_user, [undefined, 0]}.
+{isolated, unblock_user, [undefined, 0, "sample.txt"]}.
+{isolated, unblock_user, [undefined, {127,0,0,1}, 0, "sample.txt"]}.

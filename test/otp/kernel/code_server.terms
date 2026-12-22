@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — code_server
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, absname, ["sample.txt"]}.
+{isolated, call, [sample]}.
+{isolated, error_msg, ["sample", []]}.
+{isolated, get_mode, []}.
+{isolated, info_msg, ["sample", []]}.
+{isolated, is_loaded, [lists]}.
+{isolated, is_sticky, [lists]}.
+{isolated, start_link, [[]]}.
+{isolated, system_code_change, [sample, lists, undefined, []]}.

@@ -1,0 +1,13 @@
+%% OTP 29.2.1 — ssl_server_session_cache
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, format_status, [[]]}.
+{isolated, handle_call, [new_session_id, sample, undefined]}.
+{isolated, handle_cast, [{}, undefined]}.
+{isolated, handle_info, [{}, undefined]}.
+{isolated, init, [[]]}.
+{isolated, new_session_id, [undefined]}.
+{isolated, register_session, [undefined, undefined]}.
+{isolated, reuse_session, [undefined, undefined]}.
+{isolated, start_link, [undefined, #{a=>1}]}.
+{isolated, terminate, [undefined, undefined]}.

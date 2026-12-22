@@ -1,0 +1,25 @@
+%% OTP 29.2.1 — tls_record
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, build_tls_record, [undefined]}.
+{isolated, decode_cipher_text, [{}, undefined, [], undefined]}.
+{isolated, encode_alert_record, [undefined, {}, []]}.
+{isolated, encode_change_cipher_spec, [1, []]}.
+{isolated, encode_data, [sample, {}, []]}.
+{isolated, encode_handshake, [undefined, {}, []]}.
+{isolated, encode_plain_text, [sample, 1, sample, undefined]}.
+{isolated, get_tls_records, [[], [], {}, undefined, undefined]}.
+{isolated, hello_version, [[]]}.
+{isolated, highest_protocol_version, [[]]}.
+{isolated, highest_protocol_version, [undefined, undefined]}.
+{isolated, init_connection_states, [undefined, 1, undefined, undefined]}.
+{isolated, is_acceptable_version, [1]}.
+{isolated, is_acceptable_version, [1, []]}.
+{isolated, is_higher, [undefined, undefined]}.
+{isolated, lowest_protocol_version, [[]]}.
+{isolated, lowest_protocol_version, [undefined, undefined]}.
+{isolated, protocol_version, [{}]}.
+{isolated, protocol_version_name, ['tlsv1.3']}.
+{isolated, split_iovec, [[], undefined]}.
+{isolated, sufficient_crypto_support, [1]}.
+{isolated, supported_protocol_versions, []}.

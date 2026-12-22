@@ -1,0 +1,18 @@
+%% OTP 29.2.1 — erlsrv
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, disable_service, [undefined]}.
+{isolated, disable_service, [undefined, undefined]}.
+{isolated, enable_service, [undefined]}.
+{isolated, enable_service, [undefined, undefined]}.
+{isolated, erlsrv, [undefined]}.
+{isolated, get_all_services, []}.
+{isolated, get_service, [undefined]}.
+{isolated, get_service, [undefined, undefined]}.
+{isolated, new_service, [undefined, undefined, sample]}.
+{isolated, new_service, [undefined, undefined, sample, undefined]}.
+{isolated, remove_service, [undefined]}.
+{isolated, rename_service, [undefined, undefined]}.
+{isolated, rename_service, [undefined, undefined, undefined]}.
+{isolated, store_service, [undefined]}.
+{isolated, store_service, [undefined, undefined]}.

@@ -1,5 +1,5 @@
 %%%-------------------------------------------------------------------
-%%% Kylix Conformance Test: ems-bus `ems_util` & `sha1`
+%%% Kylix Conformance Test: ems-bus Modules (15 production modules)
 %%% 3-way differential verification:
 %%%   1. Official `erlc` + `erl` (Oracle)
 %%%   2. Kylix compiler (`kylix_beam`) + official BEAM (`erl`)
@@ -9,8 +9,12 @@
 -module(kylix_emsutil_test).
 -export([run/0, main/1, run_all_groups/0]).
 
+-include("test/projects/ems-bus/include/ems_config.hrl").
+-include("test/projects/ems-bus/include/ems_schema.hrl").
+-include("test/projects/ems-bus/include/LDAP.hrl").
+
 run() ->
-    io:format("~n=== Kylix Conformance Test: ems-bus `sha1` & `ems_util` (erlc+erl vs kylix+BEAM vs kylix+kylix_vm) ===~n~n"),
+    io:format("~n=== Kylix Conformance Test: ems-bus 15 Modules (erlc+erl vs kylix+BEAM vs kylix+kylix_vm) ===~n~n"),
     BaseDir = "build/emsutil_test",
     ErlcDir = filename:join(BaseDir, "erlc"),
     KylixDir = filename:join(BaseDir, "kylix"),
@@ -19,23 +23,37 @@ run() ->
 
     EmsRoot = "test/projects/ems-bus",
     IncDir = filename:join(EmsRoot, "include"),
-    Sha1Src = filename:join(EmsRoot, "src/util/sha1.erl"),
-    UtilSrc = filename:join(EmsRoot, "src/util/ems_util.erl"),
+    Sources = [
+        "src/util/sha1.erl",
+        "src/util/ems_util.erl",
+        "src/api_query/ems_api_query_db2_parse.erl",
+        "src/api_query/ems_api_query_postgresql_parse.erl",
+        "src/api_query/ems_api_query_sqlserver_parse.erl",
+        "src/api_query/ems_api_query_mnesia_parse.erl",
+        "src/auth/oauth2/src/oauth2_priv_set.erl",
+        "src/auth/oauth2/src/oauth2_response.erl",
+        "src/ldap/LDAP.erl",
+        "src/auth/client/ems_client.erl",
+        "src/auth/user/ems_user_email.erl",
+        "src/auth/user/ems_user_endereco.erl",
+        "src/auth/user/ems_user_telefone.erl",
+        "src/auth/user/ems_user_dados_funcionais.erl",
+        "src/util/ems_tarpit.erl"
+    ],
     SelfSrc = "test/kylix_emsutil_test.erl",
 
-    %% 1. Compile with official erlc
     ErlcOpts = [{i, EmsRoot}, {i, IncDir}, {outdir, ErlcDir}],
-    {ok, sha1} = compile:file(Sha1Src, ErlcOpts),
-    {ok, ems_util} = compile:file(UtilSrc, ErlcOpts),
-    {ok, ?MODULE} = compile:file(SelfSrc, [{outdir, ErlcDir}]),
-
-    %% 2. Compile with Kylix compiler
     KylixOpts = [{i, EmsRoot}, {i, IncDir}, {outdir, KylixDir}],
-    {ok, sha1} = kylix_beam:compile_file(Sha1Src, KylixOpts),
-    {ok, ems_util} = kylix_beam:compile_file(UtilSrc, KylixOpts),
-    {ok, ?MODULE} = kylix_beam:compile_file(SelfSrc, [{outdir, KylixDir}]),
 
-    %% 3. Run Oracle (erlc + erl), Kylix + BEAM (erl), Kylix + Kylix VM
+    lists:foreach(fun(Rel) ->
+        Full = filename:join(EmsRoot, Rel),
+        {ok, _} = compile:file(Full, ErlcOpts),
+        {ok, _} = kylix_beam:compile_file(Full, KylixOpts)
+    end, Sources),
+
+    {ok, ?MODULE} = compile:file(SelfSrc, [{i, "."}, {outdir, ErlcDir}]),
+    {ok, ?MODULE} = kylix_beam:compile_file(SelfSrc, [{i, "."}, {outdir, KylixDir}]),
+
     OracleOut = filename:absname(filename:join(BaseDir, "oracle.etf")),
     BeamOut   = filename:absname(filename:join(BaseDir, "kylix_beam.etf")),
     VmOut     = filename:absname(filename:join(BaseDir, "kylix_vm.etf")),
@@ -53,7 +71,7 @@ run() ->
     VmRes = binary_to_term(BinV),
 
     {Pass, Fail} = compare_3way(Oracle, BeamRes, VmRes, 0, 0),
-    io:format("~n=== ems_util & sha1 3-Way Conformance: ~p passed, ~p failed ===~n", [Pass, Fail]),
+    io:format("~n=== ems-bus 15-Module 3-Way Conformance: ~p passed, ~p failed ===~n", [Pass, Fail]),
     case Fail of
         0 -> halt(0);
         _ -> halt(1)
@@ -95,11 +113,11 @@ compare_3way([{Name, OList} | TO], [{Name, BList} | TB], [{Name, VList} | TV], P
     Total = length(OList),
     case Mismatches of
         [] ->
-            io:format("  [PASS] ems:~-18s (~p/~p exact 3-way =:=)~n",
+            io:format("  [PASS] ems:~-20s (~p/~p exact 3-way =:=)~n",
                       [atom_to_list(Name), Total, Total]),
             compare_3way(TO, TB, TV, P + Total, F);
         _ ->
-            io:format("  [FAIL] ems:~-18s (~p/~p mismatched)~n",
+            io:format("  [FAIL] ems:~-20s (~p/~p mismatched)~n",
                       [atom_to_list(Name), length(Mismatches), Total]),
             lists:foreach(fun({Idx, O, B, V}) ->
                 io:format("         #~p:~n           erlc+erl: ~p~n           kylix+VM: ~p~n           kylix+BM: ~p~n",
@@ -122,14 +140,22 @@ safe(F) ->
 
 run_all_groups() ->
     [
-        {sha1,          grp_sha1()},
-        {crypto_hex,    grp_crypto_hex()},
-        {validators,    grp_validators()},
-        {strings_lists, grp_strings_lists()},
-        {dates_months,  grp_dates_months()},
-        {network_cidr,  grp_network_cidr()},
-        {parsers,       grp_parsers()},
-        {routing_misc,  grp_routing_misc()}
+        {sha1,            grp_sha1()},
+        {crypto_json_jwt, grp_crypto_json_jwt()},
+        {validators,      grp_validators()},
+        {strings_lists,   grp_strings_lists()},
+        {dates_months,    grp_dates_months()},
+        {network_cidr,    grp_network_cidr()},
+        {parsers,         grp_parsers()},
+        {routing_misc,    grp_routing_misc()},
+        {query_db2,       grp_query_db2()},
+        {query_pg,        grp_query_pg()},
+        {query_sqlsrv,    grp_query_sqlsrv()},
+        {query_mnesia,    grp_query_mnesia()},
+        {oauth2_priv_set, grp_oauth2_priv_set()},
+        {oauth2_response, grp_oauth2_response()},
+        {ldap_ber_codec,  grp_ldap_ber_codec()},
+        {entities_tarpit, grp_entities_tarpit()}
     ].
 
 grp_sha1() ->
@@ -151,7 +177,7 @@ grp_sha1() ->
         safe(fun() -> sha1:binstring("erlangMS/ems-bus@2026!") end)
     ].
 
-grp_crypto_hex() ->
+grp_crypto_json_jwt() ->
     [
         safe(fun() -> ems_util:criptografia_sha1(<<"">>) end),
         safe(fun() -> ems_util:criptografia_sha1(<<"abc">>) end),
@@ -164,7 +190,13 @@ grp_crypto_hex() ->
         safe(fun() -> ems_util:binary_to_hex(<<0, 1, 15, 16, 171, 205, 255>>) end),
         safe(fun() -> ems_util:binary_to_hex(sha1:binstring("abc")) end),
         safe(fun() -> ems_util:url_mask_str("/users/123") end),
-        safe(fun() -> ems_util:url_mask_str(<<"/api/v1/test">>) end)
+        safe(fun() -> ems_util:url_mask_str(<<"/api/v1/test">>) end),
+        safe(fun() -> ems_util:json_encode(#{<<"a">> => 1, <<"b">> => true, <<"c">> => <<"hi">>}) end),
+        safe(fun() -> ems_util:json_encode([1, 2, 3]) end),
+        safe(fun() -> ems_util:json_encode([]) end),
+        safe(fun() -> ems_util:json_decode(<<"{\"x\":42,\"y\":\"ok\",\"z\":false}">>) end),
+        safe(fun() -> ems_util:json_decode_as_map(<<"{\"id\":7,\"name\":\"Kylix\",\"tags\":[\"a\",\"b\"]}">>) end),
+        safe(fun() -> ems_util:jwt_encode(#{<<"sub">> => <<"kylix_user">>, <<"iat">> => 1700000000}, <<"super_secret">>) end)
     ].
 
 grp_validators() ->
@@ -357,4 +389,228 @@ grp_routing_misc() ->
         safe(fun() -> ems_util:integer_to_list_def(undefined, "0") end),
         safe(fun() -> ems_util:integer_to_binary_def(456, <<"0">>) end),
         safe(fun() -> ems_util:integer_to_binary_def(undefined, <<"0">>) end)
+    ].
+
+%% --- SQL & Mnesia API Query Parsers ---
+sql_query_cases(Mod) ->
+    DS = #service_datasource{table_name = "users", primary_key = "id", sql = undefined},
+    DSSql = #service_datasource{table_name = "users", primary_key = "id", sql = "select id, name from users"},
+    [
+        safe(fun() -> Mod:generate_dynamic_query(42, "", DS) end),
+        safe(fun() -> Mod:generate_dynamic_query(42, "id,name", DS) end),
+        safe(fun() -> Mod:generate_dynamic_query(0, "", DS) end),
+        safe(fun() -> Mod:generate_dynamic_delete(42, DS) end),
+        safe(fun() -> Mod:generate_dynamic_query(<<>>, "", DS, 10, 1, "") end),
+        safe(fun() -> Mod:generate_dynamic_query(<<>>, "id,name", DS, 20, 5, "name asc, id desc") end),
+        safe(fun() -> Mod:generate_dynamic_query(<<"{\"id\":10}">>, "id,name", DS, 10, 1, "id asc") end),
+        safe(fun() -> Mod:generate_dynamic_query(<<"{\"age__gte\":18,\"age__lt\":65}">>, "", DS, 50, 1, "") end),
+        safe(fun() -> Mod:generate_dynamic_query(<<"{\"name__ilike\":\"Ali\",\"bio__icontains\":\"dev\"}">>, "id,name", DS, 10, 1, "") end),
+        safe(fun() -> Mod:generate_dynamic_query(<<"{\"code__like\":\"UNB\",\"tag__contains\":\"ok\",\"active\":true}">>, "", DS, 10, 1, "") end),
+        safe(fun() -> Mod:generate_dynamic_query(<<"{\"deleted__isnull\":false,\"status__ne\":0}">>, "", DS, 10, 1, "") end),
+        safe(fun() -> Mod:generate_dynamic_query(<<"{\"id__gt\":5}">>, "id,name", DSSql, 10, 1, "id desc") end),
+        safe(fun() -> Mod:generate_dynamic_query(<<"{\"id__lte\":100}">>, "id", DSSql, 10, 2, "") end),
+        safe(fun() -> Mod:generate_dynamic_query(<<>>, "", DS, 0, 1, "") end),
+        safe(fun() -> Mod:generate_dynamic_query(<<>>, "", DS, 10, 1, "id sideways") end),
+        safe(fun() -> Mod:generate_dynamic_query(<<"{\"id__badop\":1}">>, "", DS, 10, 1, "") end)
+    ].
+
+grp_query_db2()    -> sql_query_cases(ems_api_query_db2_parse).
+grp_query_pg()     -> sql_query_cases(ems_api_query_postgresql_parse).
+grp_query_sqlsrv() -> sql_query_cases(ems_api_query_sqlserver_parse).
+
+grp_query_mnesia() ->
+    DS1 = #service_datasource{fields = ["id", "name", "age"], remap_fields = undefined},
+    DS2 = #service_datasource{fields = ["id", "name", "age"], remap_fields = #{<<"uid">> => <<"id">>, <<"full_name">> => <<"name">>}},
+    [
+        safe(fun() -> ems_api_query_mnesia_parse:generate_dynamic_query(1, "", DS1) end),
+        safe(fun() -> ems_api_query_mnesia_parse:generate_dynamic_query(1, "id,name", DS1) end),
+        safe(fun() -> ems_api_query_mnesia_parse:generate_dynamic_query(1, "uid,full_name", DS2) end),
+        safe(fun() -> ems_api_query_mnesia_parse:generate_dynamic_query(<<>>, "", DS1, 10, 0, "") end),
+        safe(fun() -> ems_api_query_mnesia_parse:generate_dynamic_query(<<"{\"id\":5,\"age__gte\":18,\"age__lte\":60}">>, "id,name", DS1, 25, 0, "") end),
+        safe(fun() -> ems_api_query_mnesia_parse:generate_dynamic_query(<<"{\"uid__gt\":1,\"full_name__ne\":\"root\"}">>, "uid,full_name", DS2, 10, 5, "") end),
+        safe(fun() -> ems_api_query_mnesia_parse:generate_dynamic_query(<<"{\"id__lt\":99}">>, "", DS1, 10, 0, "") end),
+        safe(fun() -> ems_api_query_mnesia_parse:generate_dynamic_query(<<"{\"id__bad\":1}">>, "", DS1, 10, 0, "") end),
+        safe(fun() -> ems_api_query_mnesia_parse:generate_dynamic_query(<<>>, "", DS1, 0, 0, "") end)
+    ].
+
+%% --- OAuth2 Privilege Sets & Responses ---
+grp_oauth2_priv_set() ->
+    S1 = oauth2_priv_set:new(<<"a.b.c">>),
+    S2 = oauth2_priv_set:new([<<"a.b.c">>, <<"a.b.d">>, <<"x.y">>]),
+    SWild = oauth2_priv_set:new(<<"a.*">>),
+    SAll = oauth2_priv_set:new(<<"*">>),
+    [
+        safe(fun() -> S1 end),
+        safe(fun() -> S2 end),
+        safe(fun() -> SWild end),
+        safe(fun() -> oauth2_priv_set:union(S1, oauth2_priv_set:new(<<"a.b.e">>)) end),
+        safe(fun() -> oauth2_priv_set:union(S1, SAll) end),
+        safe(fun() -> oauth2_priv_set:is_member(<<"a.b.c">>, S2) end),
+        safe(fun() -> oauth2_priv_set:is_member(<<"a.b.z">>, S2) end),
+        safe(fun() -> oauth2_priv_set:is_member(<<"a.b.c.d">>, SWild) end),
+        safe(fun() -> oauth2_priv_set:is_member(<<"x.y">>, SWild) end),
+        safe(fun() -> oauth2_priv_set:is_subset(S1, S2) end),
+        safe(fun() -> oauth2_priv_set:is_subset(S2, S1) end),
+        safe(fun() -> oauth2_priv_set:is_subset(S1, SWild) end),
+        safe(fun() -> oauth2_priv_set:is_subset(S2, SAll) end),
+        safe(fun() -> oauth2_priv_set:is_subset([], S1) end)
+    ].
+
+grp_oauth2_response() ->
+    R1 = oauth2_response:new(<<"tok_abc">>),
+    R2 = oauth2_response:new(<<"tok_abc">>, 3600),
+    R6 = oauth2_response:new(<<"tok_abc">>, 3600, #{<<"id">> => 1}, #{<<"cid">> => 2}, <<"read">>, <<"st1">>),
+    R8 = oauth2_response:new(<<"tok_abc">>, 3600, owner, client, <<"read write">>, <<"st2">>, <<"ref_xyz">>, 7200),
+    R9 = oauth2_response:new(undefined, 600, owner, client, <<"openid">>, <<"st3">>, undefined, undefined, <<"code_999">>),
+    [
+        safe(fun() -> oauth2_response:access_token(R1) end),
+        safe(fun() -> oauth2_response:token_type(R1) end),
+        safe(fun() -> oauth2_response:expires_in(R2) end),
+        safe(fun() -> oauth2_response:access_token(oauth2_response:access_token(R1, <<"tok_new">>)) end),
+        safe(fun() -> oauth2_response:expires_in(oauth2_response:expires_in(R2, 1800)) end),
+        safe(fun() -> oauth2_response:scope(oauth2_response:scope(R6, <<"admin">>)) end),
+        safe(fun() -> oauth2_response:resource_owner(R6) end),
+        safe(fun() -> oauth2_response:refresh_token(R8) end),
+        safe(fun() -> oauth2_response:refresh_token_expires_in(R8) end),
+        safe(fun() -> oauth2_response:access_code(R9) end),
+        safe(fun() -> oauth2_response:to_proplist(R8) end),
+        safe(fun() -> oauth2_response:to_map(R8) end),
+        safe(fun() -> oauth2_response:to_map(R9) end)
+    ].
+
+%% --- LDAPv3 ASN.1 BER Codec ('LDAP.erl') ---
+ldap_roundtrip(Msg) ->
+    {ok, Bin} = 'LDAP':encode('LDAPMessage', Msg),
+    {ok, Dec} = 'LDAP':decode('LDAPMessage', Bin),
+    {Bin, Dec}.
+
+grp_ldap_ber_codec() ->
+    BindReq = #'LDAPMessage'{
+        messageID = 1,
+        protocolOp = {bindRequest, #'BindRequest'{
+            version = 3,
+            name = <<"uid=admin,dc=unb,dc=br">>,
+            authentication = {simple, <<"kylix_ldap_pass">>}
+        }},
+        controls = asn1_NOVALUE
+    },
+    BindRespOk = #'LDAPMessage'{
+        messageID = 1,
+        protocolOp = {bindResponse, #'BindResponse'{
+            resultCode = success,
+            matchedDN = <<"uid=admin,dc=unb,dc=br">>,
+            diagnosticMessage = <<>>,
+            referral = asn1_NOVALUE,
+            serverSaslCreds = asn1_NOVALUE
+        }},
+        controls = asn1_NOVALUE
+    },
+    BindRespErr = #'LDAPMessage'{
+        messageID = 2,
+        protocolOp = {bindResponse, #'BindResponse'{
+            resultCode = invalidCredentials,
+            matchedDN = <<>>,
+            diagnosticMessage = <<"bad password">>,
+            referral = asn1_NOVALUE,
+            serverSaslCreds = asn1_NOVALUE
+        }},
+        controls = asn1_NOVALUE
+    },
+    UnbindReq = #'LDAPMessage'{
+        messageID = 3,
+        protocolOp = {unbindRequest, 'NULL'},
+        controls = asn1_NOVALUE
+    },
+    SearchReq = #'LDAPMessage'{
+        messageID = 4,
+        protocolOp = {searchRequest, #'SearchRequest'{
+            baseObject = <<"dc=unb,dc=br">>,
+            scope = wholeSubtree,
+            derefAliases = neverDerefAliases,
+            sizeLimit = 10,
+            timeLimit = 30,
+            typesOnly = false,
+            filter = {'and', [
+                {equalityMatch, #'AttributeValueAssertion'{
+                    attributeDesc = <<"uid">>,
+                    assertionValue = <<"kylix_user">>
+                }},
+                {present, <<"objectClass">>}
+            ]},
+            attributes = [<<"cn">>, <<"mail">>]
+        }},
+        controls = asn1_NOVALUE
+    },
+    SearchEntry = #'LDAPMessage'{
+        messageID = 4,
+        protocolOp = {searchResEntry, #'SearchResultEntry'{
+            objectName = <<"uid=kylix_user,dc=unb,dc=br">>,
+            attributes = [
+                #'PartialAttribute'{type = <<"cn">>, vals = [<<"Kylix User">>]},
+                #'PartialAttribute'{type = <<"mail">>, vals = [<<"kylix@unb.br">>]}
+            ]
+        }},
+        controls = asn1_NOVALUE
+    },
+    SearchDone = #'LDAPMessage'{
+        messageID = 4,
+        protocolOp = {searchResDone, #'LDAPResult'{
+            resultCode = success,
+            matchedDN = <<>>,
+            diagnosticMessage = <<>>,
+            referral = asn1_NOVALUE
+        }},
+        controls = asn1_NOVALUE
+    },
+    [
+        safe(fun() -> ldap_roundtrip(BindReq) end),
+        safe(fun() -> ldap_roundtrip(BindRespOk) end),
+        safe(fun() -> ldap_roundtrip(BindRespErr) end),
+        safe(fun() -> ldap_roundtrip(UnbindReq) end),
+        safe(fun() -> ldap_roundtrip(SearchReq) end),
+        safe(fun() -> ldap_roundtrip(SearchEntry) end),
+        safe(fun() -> ldap_roundtrip(SearchDone) end)
+    ].
+
+%% --- Entity Converters & Tarpit ---
+grp_entities_tarpit() ->
+    Conf = #config{
+        rest_base_url = <<"http://localhost:2301">>,
+        rest_auth_url = <<"http://localhost:2301/authorize">>,
+        sufixo_email_institucional = "@unb.br"
+    },
+    ClientRec = #client{id = 1, name = <<"kylix_app">>, description = <<"Test">>, active = true, json_cache = undefined},
+    ClientCached = #client{id = 1, name = <<"x">>, description = <<"y">>, active = false, json_cache = <<"{\"cached\":true}">>},
+    [
+        safe(fun() -> ems_client:get_table(db) end),
+        safe(fun() -> ems_client:get_table(fs) end),
+        safe(fun() -> ems_client:to_json(undefined) end),
+        safe(fun() -> ems_client:to_json(ClientRec) end),
+        safe(fun() -> ems_client:to_json(ClientCached) end),
+        safe(fun() ->
+            {ok, C} = ems_client:new_from_map(#{<<"id">> => 10, <<"name">> => <<"app1">>, <<"secret">> => <<"sec">>, <<"active">> => true}, Conf),
+            C#client{ctrl_hash = 0}
+        end),
+        safe(fun() -> {ems_user_email:get_table(db), ems_user_email:get_table(fs)} end),
+        safe(fun() ->
+            {ok, E1} = ems_user_email:new_from_map(#{<<"id">> => 1, <<"codigo">> => 100, <<"email">> => <<"aluno@unb.br">>}, Conf),
+            {ok, E2} = ems_user_email:new_from_map(#{<<"id">> => 2, <<"codigo">> => 100, <<"email">> => <<"aluno@gmail.com">>}, Conf),
+            {E1#user_email{ctrl_hash = 0}, E2#user_email{ctrl_hash = 0}}
+        end),
+        safe(fun() -> {ems_user_endereco:get_table(db), ems_user_endereco:get_table(fs)} end),
+        safe(fun() ->
+            {ok, End} = ems_user_endereco:new_from_map(#{<<"id">> => 1, <<"codigo">> => 100, <<"endereco">> => <<"Campus Darcy">>, <<"complemento">> => <<"ICC">>, <<"cidade">> => <<"Brasilia">>, <<"bairro">> => <<"Asa Norte">>, <<"uf">> => <<"DF">>, <<"cep">> => <<"70910900">>, <<"type">> => 1}, Conf),
+            End#user_endereco{ctrl_hash = 0}
+        end),
+        safe(fun() -> {ems_user_telefone:get_table(db), ems_user_telefone:get_table(fs)} end),
+        safe(fun() ->
+            {ok, Tel} = ems_user_telefone:new_from_map(#{<<"id">> => 1, <<"codigo">> => 100, <<"numero">> => <<"31070000">>, <<"ramal">> => <<"123">>, <<"ddd">> => <<"61">>, <<"type">> => 1}, Conf),
+            Tel#user_telefone{ctrl_hash = 0}
+        end),
+        safe(fun() -> {ems_user_dados_funcionais:get_table(db), ems_user_dados_funcionais:get_table(fs)} end),
+        safe(fun() ->
+            {ok, DF} = ems_user_dados_funcionais:new_from_map(#{<<"id">> => 1, <<"type">> => 2, <<"subtype">> => 3, <<"active">> => <<"true">>, <<"user_id">> => 99}, Conf),
+            DF#user_dados_funcionais{ctrl_hash = 0}
+        end),
+        safe(fun() -> ems_tarpit:init() end)
     ].

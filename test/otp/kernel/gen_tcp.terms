@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — gen_tcp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [{}]}.
+{isolated, accept, [{}, 0]}.
+{isolated, close, [{}]}.
+{isolated, connect, [undefined, []]}.
+{isolated, connect, [{127,0,0,1}, 0, []]}.
+{isolated, connect, [{127,0,0,1}, 0, undefined, 0]}.
+{isolated, controlling_process, [{}, undefined]}.
+{isolated, fdopen, [undefined, undefined]}.
+{isolated, listen, [0, undefined]}.
+{isolated, recv, [{}, 1]}.
+{isolated, recv, [{}, 1, 0]}.
+{isolated, send, [{}, undefined]}.
+{isolated, shutdown, [{}, undefined]}.
+{isolated, unrecv, [{}, sample]}.

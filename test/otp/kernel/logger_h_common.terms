@@ -1,0 +1,19 @@
+%% OTP 29.2.1 — logger_h_common
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, adding_handler, [#{}]}.
+{isolated, changing_config, [undefined, #{}, undefined]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, error_notify, [undefined]}.
+{isolated, filesync, [lists, sample]}.
+{isolated, filter_config, [#{}]}.
+{isolated, handle_call, [filesync, sample, undefined]}.
+{isolated, handle_cast, [{}, "sample.txt"]}.
+{isolated, handle_info, [{}, "sample.txt"]}.
+{isolated, handle_load, [<<"abc">>, #{}]}.
+{isolated, init, [#{}]}.
+{isolated, log, [undefined, undefined]}.
+{isolated, notify, [{}, #{}]}.
+{isolated, removing_handler, [#{}]}.
+{isolated, reset_state, [#{}]}.
+{isolated, terminate, [undefined, #{}]}.

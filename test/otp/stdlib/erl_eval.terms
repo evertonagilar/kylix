@@ -1,0 +1,27 @@
+%% OTP 29.2.1 — erl_eval
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_binding, [sample, sample, []]}.
+{isolated, binding, [sample, []]}.
+{isolated, bindings, [[]]}.
+{isolated, check_command, [[], []]}.
+{isolated, del_binding, [sample, []]}.
+{isolated, eval_str, ["1 + 2."]}.
+{isolated, expr, [{integer,1,42}, []]}.
+{isolated, expr, [{integer,1,42}, [], undefined]}.
+{isolated, expr, [{integer,1,42}, [], undefined, undefined]}.
+{isolated, expr, [{integer,1,42}, [], undefined, undefined, []]}.
+{isolated, expr_list, [[{integer,1,42}], []]}.
+{isolated, expr_list, [[{integer,1,42}], [], undefined]}.
+{isolated, expr_list, [[{integer,1,42}], [], undefined, undefined]}.
+{isolated, exprs, [[{integer,1,42}], []]}.
+{isolated, exprs, [[{integer,1,42}], [], undefined]}.
+{isolated, exprs, [[{integer,1,42}], [], undefined, undefined]}.
+{isolated, extended_parse_exprs, [[{integer,1,42},{dot,1}]]}.
+{isolated, extended_parse_term, [[{integer,1,42},{dot,1}]]}.
+{isolated, fun_data, [1]}.
+{isolated, is_constant_expr, [{integer,1,42}]}.
+{isolated, match_clause, [[], [], [], undefined]}.
+{isolated, new_bindings, []}.
+{isolated, new_bindings, [[]]}.
+{isolated, partial_eval, [{op,1,'+',{integer,1,2},{integer,1,3}}]}.

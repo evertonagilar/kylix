@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — httpd_request
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_chunk, [[]]}.
+{isolated, body_chunk, [<<"abc">>, 1, nolimit]}.
+{isolated, body_chunk_first, [<<"abc">>, undefined, undefined]}.
+{isolated, body_data, [[], <<"abc">>]}.
+{isolated, default_version, []}.
+{isolated, parse, [[]]}.
+{isolated, parse_headers, [[]]}.
+{isolated, parse_method, [[]]}.
+{isolated, parse_uri, [[]]}.
+{isolated, parse_version, [[]]}.
+{isolated, update_mod_data, [undefined, undefined, undefined, undefined, []]}.
+{isolated, validate, [undefined, "sample", undefined]}.
+{isolated, whole_body, [[]]}.
+{isolated, whole_body, [<<"abc">>, 1]}.

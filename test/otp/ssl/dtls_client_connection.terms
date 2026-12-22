@@ -1,0 +1,19 @@
+%% OTP 29.2.1 — dtls_client_connection
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, abbreviated, [enter, undefined, undefined]}.
+{isolated, callback_mode, []}.
+{isolated, certify, [enter, undefined, undefined]}.
+{isolated, cipher, [enter, undefined, undefined]}.
+{isolated, code_change, [undefined, undefined, sample, []]}.
+{isolated, config_error, [enter, undefined, sample]}.
+{isolated, connection, [enter, undefined, sample]}.
+{isolated, downgrade, [enter, undefined, sample]}.
+{isolated, format_status, [sample]}.
+{isolated, handle_trace, [hbn, {}, []]}.
+{isolated, hello, [enter, undefined, undefined]}.
+{isolated, init, [[]]}.
+{isolated, initial_hello, [enter, undefined, sample]}.
+{isolated, terminate, [sample, undefined, sample]}.
+{isolated, user_hello, [enter, undefined, sample]}.
+{isolated, wait_stapling, [enter, sample, undefined]}.

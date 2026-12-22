@@ -1,0 +1,26 @@
+%% OTP 29.2.1 — gen_sctp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, abort, ["sample", undefined]}.
+{isolated, close, ["sample"]}.
+{isolated, connect, ["sample", undefined, []]}.
+{isolated, connect, ["sample", undefined, [], 0]}.
+{isolated, connect, ["sample", {127,0,0,1}, 0, [], 0]}.
+{isolated, connect_init, ["sample", undefined, []]}.
+{isolated, connect_init, ["sample", undefined, [], 0]}.
+{isolated, connect_init, ["sample", {127,0,0,1}, 0, [], 0]}.
+{isolated, connectx_init, ["sample", [], []]}.
+{isolated, connectx_init, ["sample", [], 0, []]}.
+{isolated, connectx_init, ["sample", [], 0, [], 0]}.
+{isolated, controlling_process, ["sample", undefined]}.
+{isolated, eof, ["sample", undefined]}.
+{isolated, error_string, [0]}.
+{isolated, listen, ["sample", undefined]}.
+{isolated, open, []}.
+{isolated, open, [undefined]}.
+{isolated, open, [0, []]}.
+{isolated, peeloff, ["sample", undefined]}.
+{isolated, recv, ["sample"]}.
+{isolated, recv, ["sample", 0]}.
+{isolated, send, ["sample", undefined, sample]}.
+{isolated, send, ["sample", undefined, undefined, sample]}.

@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — ssl_admin_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [[]]}.
+{isolated, manager_opts, []}.
+{isolated, start_link, []}.

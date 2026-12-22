@@ -1,0 +1,23 @@
+%% OTP 29.2.1 — logger_server
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_filter, [undefined, {fixture,inc}]}.
+{isolated, add_handler, [sample, lists, undefined]}.
+{isolated, diff_maps, [undefined, undefined]}.
+{isolated, do_internal_log, [1, 1, undefined, []]}.
+{isolated, handle_call, [{}, sample, undefined]}.
+{isolated, handle_cast, [{}, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, init, [[]]}.
+{isolated, remove_filter, [undefined, undefined]}.
+{isolated, remove_handler, [undefined]}.
+{isolated, set_config, [undefined, []]}.
+{isolated, set_config, [undefined, sample, sample]}.
+{isolated, set_module_level, [[], 1]}.
+{isolated, start_link, []}.
+{isolated, terminate, [sample, sample]}.
+{isolated, unset_module_level, []}.
+{isolated, unset_module_level, [[]]}.
+{isolated, update_config, [undefined, []]}.
+{isolated, update_config, [undefined, sample, sample]}.
+{isolated, update_formatter_config, [undefined, undefined]}.

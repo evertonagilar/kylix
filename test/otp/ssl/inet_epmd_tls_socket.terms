@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — inet_epmd_tls_socket
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept_controller, [[], undefined, undefined]}.
+{isolated, accept_open, [[], undefined]}.
+{isolated, accepted, [[], 0, undefined]}.
+{isolated, childspecs, []}.
+{isolated, connect, [undefined, 0, []]}.
+{isolated, listen_close, [undefined]}.
+{isolated, listen_open, [undefined, []]}.
+{isolated, listen_port, [undefined, 0, {}]}.
+{isolated, net_address, []}.

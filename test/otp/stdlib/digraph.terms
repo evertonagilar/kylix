@@ -1,0 +1,37 @@
+%% OTP 29.2.1 — digraph
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_edge, [{fixture,digraph}, a, c]}.
+{isolated, add_edge, [{fixture,digraph}, a, c, label]}.
+{isolated, add_edge, [{fixture,digraph}, ac, a, c, label]}.
+{isolated, add_vertex, [{fixture,digraph}]}.
+{isolated, add_vertex, [{fixture,digraph}, d]}.
+{isolated, add_vertex, [{fixture,digraph}, d, label]}.
+{isolated, del_edge, [{fixture,digraph}, ab]}.
+{isolated, del_edges, [{fixture,digraph}, [ab]]}.
+{isolated, del_path, [{fixture,digraph}, a, b]}.
+{isolated, del_vertex, [{fixture,digraph}, a]}.
+{isolated, del_vertices, [{fixture,digraph}, [a,b]]}.
+{isolated, delete, [{fixture,digraph}]}.
+{isolated, edge, [{fixture,digraph}, ab]}.
+{isolated, edges, [{fixture,digraph}]}.
+{isolated, edges, [{fixture,digraph}, a]}.
+{isolated, get_cycle, [{fixture,digraph}, a]}.
+{isolated, get_path, [{fixture,digraph}, a, b]}.
+{isolated, get_short_cycle, [{fixture,digraph}, a]}.
+{isolated, get_short_path, [{fixture,digraph}, a, b]}.
+{isolated, in_degree, [{fixture,digraph}, a]}.
+{isolated, in_edges, [{fixture,digraph}, a]}.
+{isolated, in_neighbours, [{fixture,digraph}, a]}.
+{isolated, info, [{fixture,digraph}]}.
+{isolated, new, []}.
+{isolated, new, [[acyclic]]}.
+{isolated, no_edges, [{fixture,digraph}]}.
+{isolated, no_vertices, [{fixture,digraph}]}.
+{isolated, out_degree, [{fixture,digraph}, a]}.
+{isolated, out_edges, [{fixture,digraph}, a]}.
+{isolated, out_neighbours, [{fixture,digraph}, a]}.
+{isolated, sink_vertices, [{fixture,digraph}]}.
+{isolated, source_vertices, [{fixture,digraph}]}.
+{isolated, vertex, [{fixture,digraph}, a]}.
+{isolated, vertices, [{fixture,digraph}]}.

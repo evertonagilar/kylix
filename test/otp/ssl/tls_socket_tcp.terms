@@ -1,0 +1,22 @@
+%% OTP 29.2.1 — tls_socket_tcp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [undefined, 0]}.
+{isolated, cancel, [undefined, undefined]}.
+{isolated, cb_info, []}.
+{isolated, close, [undefined]}.
+{isolated, connect, [{127,0,0,1}, 0, undefined, 0]}.
+{isolated, controlling_process, [undefined, undefined]}.
+{isolated, data_available, [undefined, completion, {}, undefined]}.
+{isolated, getopts, [undefined, []]}.
+{isolated, getstat, [undefined, []]}.
+{isolated, listen, [0, undefined]}.
+{isolated, peername, [undefined]}.
+{isolated, port, [undefined]}.
+{isolated, recv, [undefined, 1]}.
+{isolated, recv, [undefined, 1, 0]}.
+{isolated, send, [undefined, sample]}.
+{isolated, send_async, [undefined, sample, undefined]}.
+{isolated, setopts, [undefined, [1,2,3]]}.
+{isolated, shutdown, [undefined, undefined]}.
+{isolated, sockname, [undefined]}.

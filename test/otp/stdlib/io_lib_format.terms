@@ -1,0 +1,15 @@
+%% OTP 29.2.1 — io_lib_format
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, build, [[]]}.
+{isolated, build, [[], []]}.
+{isolated, build_bin, [[]]}.
+{isolated, build_bin, [[], []]}.
+{isolated, fwrite, ["sample", []]}.
+{isolated, fwrite, ["sample", [], []]}.
+{isolated, fwrite_bin, ["sample", []]}.
+{isolated, fwrite_bin, ["sample", [], []]}.
+{isolated, fwrite_g, [undefined]}.
+{isolated, indentation, [[], 1]}.
+{isolated, scan, ["sample", []]}.
+{isolated, unscan, [[]]}.

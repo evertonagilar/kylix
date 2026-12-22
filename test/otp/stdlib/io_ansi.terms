@@ -1,0 +1,156 @@
+%% OTP 29.2.1 — io_ansi
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, alternate_character_set_mode, []}.
+{isolated, alternate_character_set_mode_off, []}.
+{isolated, alternate_screen, []}.
+{isolated, alternate_screen_off, []}.
+{isolated, background, [blue]}.
+{isolated, background, [2, 2, 2]}.
+{isolated, black, []}.
+{isolated, black_background, []}.
+{isolated, black_underline, []}.
+{isolated, blink, []}.
+{isolated, blink_off, []}.
+{isolated, blue, []}.
+{isolated, blue_background, []}.
+{isolated, blue_underline, []}.
+{isolated, bold, []}.
+{isolated, bold_off, []}.
+{isolated, clear, []}.
+{isolated, color, [red]}.
+{isolated, color, [2, 2, 2]}.
+{isolated, color_name_to_index, [red]}.
+{isolated, curly_underline, []}.
+{isolated, cursor, [2, 2]}.
+{isolated, cursor_backward, []}.
+{isolated, cursor_backward, [2]}.
+{isolated, cursor_down, []}.
+{isolated, cursor_down, [2]}.
+{isolated, cursor_forward, []}.
+{isolated, cursor_forward, [2]}.
+{isolated, cursor_get_position, []}.
+{isolated, cursor_hide, []}.
+{isolated, cursor_home, []}.
+{isolated, cursor_horizontal_absolute, [2]}.
+{isolated, cursor_horizontal_vertical, [2, 2]}.
+{isolated, cursor_move, [2, 2]}.
+{isolated, cursor_next_line, []}.
+{isolated, cursor_previous_line, []}.
+{isolated, cursor_report_position, []}.
+{isolated, cursor_restore, []}.
+{isolated, cursor_save, []}.
+{isolated, cursor_show, []}.
+{isolated, cursor_up, []}.
+{isolated, cursor_up, [2]}.
+{isolated, cursor_vertical_absolute, [2]}.
+{isolated, cyan, []}.
+{isolated, cyan_background, []}.
+{isolated, cyan_underline, []}.
+{isolated, dashed_underline, []}.
+{isolated, default_background, []}.
+{isolated, default_color, []}.
+{isolated, default_underline_color, []}.
+{isolated, delete_character, []}.
+{isolated, delete_character, [2]}.
+{isolated, delete_line, []}.
+{isolated, delete_line, [2]}.
+{isolated, device_report_attributes, []}.
+{isolated, dim, []}.
+{isolated, dim_off, []}.
+{isolated, dotted_underline, []}.
+{isolated, double_underline, []}.
+{isolated, enabled, []}.
+{isolated, enabled, [2]}.
+{isolated, erase_character, [2]}.
+{isolated, erase_display, []}.
+{isolated, erase_line, []}.
+{isolated, format, [2]}.
+{isolated, format, [2, 2]}.
+{isolated, format, [2, 2, 2]}.
+{isolated, fwrite, [2]}.
+{isolated, fwrite, [2, 2]}.
+{isolated, fwrite, [2, 2, 2]}.
+{isolated, fwrite, [2, 2, 2, 2]}.
+{isolated, green, []}.
+{isolated, green_background, []}.
+{isolated, green_underline, []}.
+{isolated, hyperlink_reset, []}.
+{isolated, hyperlink_start, [2]}.
+{isolated, hyperlink_start, [2, 2]}.
+{isolated, insert_character, [2]}.
+{isolated, insert_line, []}.
+{isolated, insert_line, [2]}.
+{isolated, inverse, []}.
+{isolated, inverse_off, []}.
+{isolated, invisible, []}.
+{isolated, invisible_off, []}.
+{isolated, italic, []}.
+{isolated, italic_off, []}.
+{isolated, keypad_transmit_mode, []}.
+{isolated, keypad_transmit_mode_off, []}.
+{isolated, light_black, []}.
+{isolated, light_black_background, []}.
+{isolated, light_black_underline, []}.
+{isolated, light_blue, []}.
+{isolated, light_blue_background, []}.
+{isolated, light_blue_underline, []}.
+{isolated, light_cyan, []}.
+{isolated, light_cyan_background, []}.
+{isolated, light_cyan_underline, []}.
+{isolated, light_green, []}.
+{isolated, light_green_background, []}.
+{isolated, light_green_underline, []}.
+{isolated, light_magenta, []}.
+{isolated, light_magenta_background, []}.
+{isolated, light_magenta_underline, []}.
+{isolated, light_red, []}.
+{isolated, light_red_background, []}.
+{isolated, light_red_underline, []}.
+{isolated, light_white, []}.
+{isolated, light_white_background, []}.
+{isolated, light_white_underline, []}.
+{isolated, light_yellow, []}.
+{isolated, light_yellow_background, []}.
+{isolated, light_yellow_underline, []}.
+{isolated, magenta, []}.
+{isolated, magenta_background, []}.
+{isolated, magenta_underline, []}.
+{isolated, modify_color, [2, 2, 2, 2]}.
+{isolated, overline, []}.
+{isolated, overline_off, []}.
+{isolated, red, []}.
+{isolated, red_background, []}.
+{isolated, red_underline, []}.
+{isolated, render, [2]}.
+{isolated, render, [2, 2]}.
+{isolated, reset, []}.
+{isolated, reverse_index, []}.
+{isolated, scan, [2]}.
+{isolated, scroll_backward, []}.
+{isolated, scroll_backward, [2]}.
+{isolated, scroll_change_region, [2, 2]}.
+{isolated, scroll_forward, []}.
+{isolated, scroll_forward, [2]}.
+{isolated, strikethrough, []}.
+{isolated, strikethrough_off, []}.
+{isolated, tab, []}.
+{isolated, tab_backward, []}.
+{isolated, tab_clear, []}.
+{isolated, tab_clear_all, []}.
+{isolated, tab_set, []}.
+{isolated, tigetflag, ["xn"]}.
+{isolated, tigetnum, ["co"]}.
+{isolated, tinfo, []}.
+{isolated, tput, ["bold"]}.
+{isolated, tput, ["cup", [1,2]]}.
+{isolated, underline, []}.
+{isolated, underline_color, [green]}.
+{isolated, underline_color, [2, 2, 2]}.
+{isolated, underline_off, []}.
+{isolated, white, []}.
+{isolated, white_background, []}.
+{isolated, white_underline, []}.
+{isolated, yellow, []}.
+{isolated, yellow_background, []}.
+{isolated, yellow_underline, []}.

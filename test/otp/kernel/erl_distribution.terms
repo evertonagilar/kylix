@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — erl_distribution
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [[]]}.
+{isolated, start, [[]]}.
+{isolated, start_link, []}.
+{isolated, start_link, [[]]}.
+{isolated, stop, []}.

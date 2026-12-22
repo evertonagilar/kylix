@@ -1,0 +1,10 @@
+%% OTP 29.2.1 — edlin_type_suggestion
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, get_arity, [[], sample, []]}.
+{isolated, get_atoms, [[], sample, []]}.
+{isolated, get_function_type, [lists, {fixture,inc}, 1, undefined]}.
+{isolated, get_types, [[], 1, []]}.
+{isolated, get_types, [[], 1, [], []]}.
+{isolated, print_type, [sample, [], []]}.
+{isolated, type_tree, [lists, undefined, [], undefined]}.

@@ -1,0 +1,22 @@
+%% OTP 29.2.1 — filename
+{module_info,[]}.
+{module_info,[module]}.
+{extension,["foo.erl"]}.
+{isolated, absname, ["dir/a.erl"]}.
+{isolated, absname, ["dir/a.erl", "b"]}.
+{isolated, absname_join, ["dir/a.erl", "b"]}.
+{isolated, append, ["dir/a.erl", "b"]}.
+{isolated, basedir, [user_cache, "kylix"]}.
+{isolated, basedir, [user_cache, "kylix", #{}]}.
+{isolated, basename, ["dir/a.erl"]}.
+{isolated, basename, ["dir/a.erl", ".erl"]}.
+{isolated, dirname, ["dir/a.erl"]}.
+{isolated, flatten, ["dir/a.erl"]}.
+{isolated, join, [["a","b"]]}.
+{isolated, join, ["dir/a.erl", "b"]}.
+{isolated, nativename, ["dir/a.erl"]}.
+{isolated, pathtype, ["dir/a.erl"]}.
+{isolated, rootname, ["dir/a.erl"]}.
+{isolated, rootname, ["dir/a.erl", ".erl"]}.
+{isolated, split, ["dir/a.erl"]}.
+{isolated, validate, ["dir/a.erl"]}.

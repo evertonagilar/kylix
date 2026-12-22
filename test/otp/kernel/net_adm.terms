@@ -1,0 +1,14 @@
+%% OTP 29.2.1 — net_adm
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, dns_hostname, ["localhost"]}.
+{isolated, host_file, []}.
+{isolated, localhost, []}.
+{isolated, names, []}.
+{isolated, names, ["localhost"]}.
+{isolated, ping, [nonode@nohost]}.
+{isolated, ping_list, [[]]}.
+{isolated, world, []}.
+{isolated, world, [undefined]}.
+{isolated, world_list, [[]]}.
+{isolated, world_list, [[], undefined]}.

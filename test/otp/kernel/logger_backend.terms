@@ -1,0 +1,4 @@
+%% OTP 29.2.1 — logger_backend
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, log_allowed, [undefined, undefined, undefined]}.

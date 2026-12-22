@@ -1,0 +1,10 @@
+%% OTP 29.2.1 — mnesia_late_loader
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, async_late_disc_load, [undefined, [], undefined]}.
+{isolated, init, [undefined]}.
+{isolated, maybe_async_late_disc_load, [undefined, [], undefined]}.
+{isolated, start, []}.
+{isolated, system_code_change, [sample, lists, undefined, []]}.
+{isolated, system_continue, [undefined, undefined, sample]}.
+{isolated, system_terminate, [sample, undefined, undefined, sample]}.

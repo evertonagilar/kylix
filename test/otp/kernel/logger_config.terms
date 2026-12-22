@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — logger_config
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, allow, [1]}.
+{isolated, allow, [1, lists]}.
+{isolated, create, [undefined, proxy, []]}.
+{isolated, delete, [undefined, sample]}.
+{isolated, exist, [undefined, sample]}.
+{isolated, get, [undefined]}.
+{isolated, get, [undefined, sample]}.
+{isolated, get, [undefined, sample, 1]}.
+{isolated, get_module_level, []}.
+{isolated, level_to_int, [none]}.
+{isolated, new, [sample]}.
+{isolated, set, [undefined, proxy, []]}.
+{isolated, set_module_level, [[], 1]}.
+{isolated, unset_module_level, [all]}.

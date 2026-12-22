@@ -1,0 +1,20 @@
+%% OTP 29.2.1 — erl_lint
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, bool_option, [true, undefined, undefined, []]}.
+{isolated, check_format_string, ["sample"]}.
+{isolated, check_format_string, ["sample", undefined]}.
+{isolated, exprs, [[], <<"abc">>]}.
+{isolated, exprs_opt, [[], <<"abc">>, []]}.
+{isolated, format_error, [undefined]}.
+{isolated, is_guard_expr, [1]}.
+{isolated, is_guard_test, [1]}.
+{isolated, is_guard_test, [undefined, []]}.
+{isolated, is_guard_test, [undefined, [], undefined]}.
+{isolated, is_pattern_expr, [undefined]}.
+{isolated, module, [[]]}.
+{isolated, module, [[], "sample.txt"]}.
+{isolated, module, [[], "sample.txt", undefined]}.
+{isolated, used_vars, [[], <<"abc">>]}.
+{isolated, value_option, [true, undefined, []]}.
+{isolated, value_option, [true, undefined, true, undefined, undefined, undefined, []]}.

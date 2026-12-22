@@ -1,0 +1,4 @@
+%% OTP 29.2.1 — mod_responsecontrol
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, do, [undefined]}.

@@ -1,0 +1,27 @@
+%% OTP 29.2.1 — erl_parse
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, abstract, [1]}.
+{isolated, abstract, [1, []]}.
+{isolated, anno_from_term, [{integer,1,42}]}.
+{isolated, anno_to_term, [{integer,1,42}]}.
+{isolated, first_anno, [{integer,1,42}]}.
+{isolated, fold_anno, [{fixture,sum}, 0, {integer,1,42}]}.
+{isolated, format_error, [undefined]}.
+{isolated, func_prec, []}.
+{isolated, inop_prec, ['=']}.
+{isolated, map_anno, [{fixture,inc}, {integer,1,42}]}.
+{isolated, mapfold_anno, [{fixture,mapfold}, 0, {integer,1,42}]}.
+{isolated, max_prec, []}.
+{isolated, new_anno, [{integer,1,42}]}.
+{isolated, normalise, [{integer,1,42}]}.
+{isolated, parse, [[]]}.
+{isolated, parse_and_scan, [{}]}.
+{isolated, parse_exprs, [[{integer,1,42},{dot,1}]]}.
+{isolated, parse_form, [[]]}.
+{isolated, parse_term, [[{integer,1,42},{dot,1}]]}.
+{isolated, preop_prec, ['catch']}.
+{isolated, tokens, [{integer,1,42}]}.
+{isolated, tokens, [{integer,1,42}, []]}.
+{isolated, type_inop_prec, ['=']}.
+{isolated, type_preop_prec, ['+']}.

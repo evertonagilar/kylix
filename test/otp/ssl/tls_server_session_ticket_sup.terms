@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — tls_server_session_ticket_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [undefined]}.
+{isolated, start_child, [[]]}.
+{isolated, start_child_dist, [[]]}.
+{isolated, start_link, []}.
+{isolated, start_link_dist, []}.
+{isolated, sup_name, [normal]}.

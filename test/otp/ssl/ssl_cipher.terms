@@ -1,0 +1,41 @@
+%% OTP 29.2.1 — ssl_cipher
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_zero_padding, [<<"abc">>, undefined]}.
+{isolated, aead_decrypt, [sample, sample, undefined, undefined, undefined, undefined]}.
+{isolated, aead_encrypt, [sample, sample, undefined, undefined, undefined, undefined]}.
+{isolated, aead_type, [8, 16]}.
+{isolated, all_suites, [{}]}.
+{isolated, anonymous_suites, [1]}.
+{isolated, bulk_cipher_algorithm, [null]}.
+{isolated, calc_mac_hash, [sample, 1, undefined, #{}]}.
+{isolated, calc_mac_hash, [sample, 1, undefined, undefined, undefined, undefined]}.
+{isolated, cipher, [0, undefined, <<>>, undefined, 1]}.
+{isolated, cipher_init, [1, undefined, sample]}.
+{isolated, crypto_support_filters, []}.
+{isolated, decipher, [0, undefined, undefined, undefined, undefined, undefined]}.
+{isolated, decrypt_data, [undefined, undefined, undefined, undefined]}.
+{isolated, decrypt_ticket, [undefined, undefined, undefined]}.
+{isolated, encrypt_data, [undefined, undefined, undefined, undefined]}.
+{isolated, encrypt_ticket, [undefined, undefined, undefined]}.
+{isolated, filter, [undefined, [], undefined]}.
+{isolated, filter_suites, [[]]}.
+{isolated, filter_suites, [[], []]}.
+{isolated, hash_algorithm, [null]}.
+{isolated, hash_size, [null]}.
+{isolated, is_acceptable_hash, [null, []]}.
+{isolated, is_fallback, [[]]}.
+{isolated, is_stream_ciphersuite, [#{}]}.
+{isolated, is_supported_sign, [{}, []]}.
+{isolated, key_material, [null]}.
+{isolated, nonce_seed, [1, undefined]}.
+{isolated, random_bytes, [1]}.
+{isolated, scheme_to_components, [rsa_pkcs1_sha256]}.
+{isolated, security_parameters, [<<"abc">>, []]}.
+{isolated, security_parameters, [1, undefined, []]}.
+{isolated, security_parameters_1_3, [[], undefined]}.
+{isolated, sign_algorithm, [anon]}.
+{isolated, signature_algorithm_to_scheme, [undefined]}.
+{isolated, signature_scheme, [rsa_pkcs1_sha256]}.
+{isolated, signature_schemes_1_2, [[]]}.
+{isolated, suites, [1]}.

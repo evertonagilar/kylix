@@ -1,0 +1,10 @@
+%% OTP 29.2.1 — mnesia_backup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, abort_write, [undefined]}.
+{isolated, close_read, [undefined]}.
+{isolated, commit_write, [undefined]}.
+{isolated, open_read, [undefined]}.
+{isolated, open_write, [undefined]}.
+{isolated, read, [undefined]}.
+{isolated, write, [undefined, []]}.

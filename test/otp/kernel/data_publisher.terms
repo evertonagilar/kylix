@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — data_publisher
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.
+{isolated, handle_call, [{}, sample, sample]}.
+{isolated, handle_cast, [undefined, sample]}.
+{isolated, handle_info, [{}, undefined]}.
+{isolated, init, [{}]}.
+{isolated, start, [undefined, lists]}.
+{isolated, start, [undefined, lists, []]}.
+{isolated, start_link, [undefined, lists]}.
+{isolated, start_link, [undefined, lists, []]}.
+{isolated, subscribe, [undefined, undefined]}.
+{isolated, terminate, [undefined, undefined]}.
+{isolated, unsubscribe, [undefined, undefined]}.
+{isolated, update, [undefined, undefined]}.

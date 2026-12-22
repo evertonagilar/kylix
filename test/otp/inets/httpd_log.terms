@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — httpd_log
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, access_entry, [undefined, undefined, undefined, undefined, undefined, undefined, undefined, []]}.
+{isolated, error_entry, [undefined, undefined, undefined, undefined, sample]}.
+{isolated, error_report_entry, [undefined, undefined, undefined, undefined, undefined]}.
+{isolated, security_entry, [undefined, undefined, undefined, undefined, sample]}.

@@ -1,0 +1,55 @@
+%% OTP 29.2.1 — array
+{module_info,[]}.
+{module_info,[module]}.
+{new,"d"}.
+{new,[100,{default,0}]}.
+{new,[{default,0}]}.
+{new,[[{size,10},{fixed,false},{default,-1}]]}.
+{isolated, append, [1, {fixture,array}]}.
+{isolated, concat, [{fixture,arrays}]}.
+{isolated, concat, [{fixture,array}, {fixture,array}]}.
+{isolated, default, [{fixture,array}]}.
+{isolated, fix, [{fixture,array}]}.
+{isolated, foldl, [{fixture,sum_values}, 0, {fixture,array}]}.
+{isolated, foldl, [0, 2, {fixture,sum_values}, 0, {fixture,array}]}.
+{isolated, foldr, [{fixture,sum_values}, 0, {fixture,array}]}.
+{isolated, foldr, [0, 2, {fixture,sum_values}, 0, {fixture,array}]}.
+{isolated, from, [{fixture,generate}, 3]}.
+{isolated, from, [{fixture,generate}, 3, 0]}.
+{isolated, from_list, [[1,2,3]]}.
+{isolated, from_list, [[1,2,3], 0]}.
+{isolated, from_orddict, [[{0,10},{1,20}]]}.
+{isolated, from_orddict, [[{0,10},{1,20}], 0]}.
+{isolated, get, [1, {fixture,array}]}.
+{isolated, is_array, [{fixture,array}]}.
+{isolated, is_fix, [{fixture,array}]}.
+{isolated, map, [{fixture,double}, {fixture,array}]}.
+{isolated, mapfoldl, [{fixture,array_mapfold}, 0, {fixture,array}]}.
+{isolated, mapfoldl, [0, 2, {fixture,array_mapfold}, 0, {fixture,array}]}.
+{isolated, mapfoldr, [{fixture,array_mapfold}, 0, {fixture,array}]}.
+{isolated, mapfoldr, [0, 2, {fixture,array_mapfold}, 0, {fixture,array}]}.
+{isolated, new, []}.
+{isolated, prepend, [1, {fixture,array}]}.
+{isolated, relax, [{fixture,array}]}.
+{isolated, reset, [1, {fixture,array}]}.
+{isolated, resize, [{fixture,array}]}.
+{isolated, resize, [1, {fixture,array}]}.
+{isolated, set, [1, 2, {fixture,array}]}.
+{isolated, shift, [1, {fixture,array}]}.
+{isolated, size, [{fixture,array}]}.
+{isolated, slice, [1, 2, {fixture,array}]}.
+{isolated, sparse_foldl, [{fixture,sum_values}, 0, {fixture,array}]}.
+{isolated, sparse_foldl, [0, 2, {fixture,sum_values}, 0, {fixture,array}]}.
+{isolated, sparse_foldr, [{fixture,sum_values}, 0, {fixture,array}]}.
+{isolated, sparse_foldr, [0, 2, {fixture,sum_values}, 0, {fixture,array}]}.
+{isolated, sparse_map, [{fixture,double}, {fixture,array}]}.
+{isolated, sparse_mapfoldl, [{fixture,array_mapfold}, 0, {fixture,array}]}.
+{isolated, sparse_mapfoldl, [0, 2, {fixture,array_mapfold}, 0, {fixture,array}]}.
+{isolated, sparse_mapfoldr, [{fixture,array_mapfold}, 0, {fixture,array}]}.
+{isolated, sparse_mapfoldr, [0, 2, {fixture,array_mapfold}, 0, {fixture,array}]}.
+{isolated, sparse_size, [{fixture,array}]}.
+{isolated, sparse_to_list, [{fixture,array}]}.
+{isolated, sparse_to_orddict, [{fixture,array}]}.
+{isolated, to_list, [{fixture,array}]}.
+{isolated, to_orddict, [{fixture,array}]}.
+{isolated, upgrade, [{fixture,array}]}.

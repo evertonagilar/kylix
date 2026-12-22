@@ -1,0 +1,19 @@
+%% OTP 29.2.1 — edlin
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, current_chars, [{}]}.
+{isolated, current_line, [{}]}.
+{isolated, edit_line, [[], {}]}.
+{isolated, edit_line1, [[], {}]}.
+{isolated, erase_inp, [{}]}.
+{isolated, erase_line, []}.
+{isolated, init, []}.
+{isolated, init, [undefined]}.
+{isolated, keymap, []}.
+{isolated, length_after, [{}]}.
+{isolated, length_before, [{}]}.
+{isolated, over_word, [[], [], 1]}.
+{isolated, prompt, [{}]}.
+{isolated, redraw_line, [{}]}.
+{isolated, start, [[]]}.
+{isolated, start, [[], {}]}.

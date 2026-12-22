@@ -1,0 +1,4 @@
+%% OTP 29.2.1 — erl_abstract_code
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, debug_info, ["sample", lists, {}, []]}.

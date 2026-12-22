@@ -1,0 +1,21 @@
+%% OTP 29.2.1 — erl_boot_server
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_slave, [undefined]}.
+{isolated, add_subnet, [undefined, {127,0,0,1}]}.
+{isolated, boot_accept, [undefined, undefined, sample]}.
+{isolated, boot_init, [sample]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, delete_slave, [undefined]}.
+{isolated, delete_subnet, [undefined, {127,0,0,1}]}.
+{isolated, handle_call, [{}, undefined, undefined]}.
+{isolated, handle_cast, [undefined, []]}.
+{isolated, handle_info, [{}, undefined]}.
+{isolated, init, [#{}]}.
+{isolated, start, [[]]}.
+{isolated, start, [[], []]}.
+{isolated, start_link, [[]]}.
+{isolated, start_link, [[], []]}.
+{isolated, terminate, [sample, undefined]}.
+{isolated, which_slaves, []}.
+{isolated, would_be_booted, [{127,0,0,1}]}.

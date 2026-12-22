@@ -1,0 +1,22 @@
+%% OTP 29.2.1 — erl_anno
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, column, [{2,3}]}.
+{isolated, end_location, [{2,3}]}.
+{isolated, file, [{2,3}]}.
+{isolated, from_term, [{2,3}]}.
+{isolated, generated, [{2,3}]}.
+{isolated, is_anno, [{2,3}]}.
+{isolated, line, [{2,3}]}.
+{isolated, location, [{2,3}]}.
+{isolated, new, [{2,3}]}.
+{isolated, record, [{2,3}]}.
+{isolated, set_end_location, [{2,3}, 1]}.
+{isolated, set_file, ["sample.erl", 1]}.
+{isolated, set_generated, [true, 1]}.
+{isolated, set_line, [3, 1]}.
+{isolated, set_location, [{2,3}, 1]}.
+{isolated, set_record, [true, 1]}.
+{isolated, set_text, ["word", 1]}.
+{isolated, text, [{2,3}]}.
+{isolated, to_term, [{2,3}]}.

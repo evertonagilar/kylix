@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — mnesia_backend_type
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.

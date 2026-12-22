@@ -1,0 +1,23 @@
+%% OTP 29.2.1 — logger_olp
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, call, [{}, sample]}.
+{isolated, cast, [{}, sample]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, get_default_opts, []}.
+{isolated, get_opts, [undefined]}.
+{isolated, get_pid, [{}]}.
+{isolated, get_ref, []}.
+{isolated, get_ref, [undefined]}.
+{isolated, handle_call, [{}, sample, sample]}.
+{isolated, handle_cast, [{}, sample]}.
+{isolated, handle_info, [timeout, #{}]}.
+{isolated, info, [undefined]}.
+{isolated, init, [[]]}.
+{isolated, load, [{}, sample]}.
+{isolated, reset, [undefined]}.
+{isolated, restart, [{fixture,inc}]}.
+{isolated, set_opts, [undefined, []]}.
+{isolated, start_link, [sample, lists, [], undefined]}.
+{isolated, stop, [{}]}.
+{isolated, terminate, [{}, #{}]}.

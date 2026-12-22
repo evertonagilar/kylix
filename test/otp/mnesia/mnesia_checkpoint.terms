@@ -1,0 +1,31 @@
+%% OTP 29.2.1 — mnesia_checkpoint
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, activate, [[]]}.
+{isolated, call, [sample, sample]}.
+{isolated, cast, [sample, sample]}.
+{isolated, checkpoints, []}.
+{isolated, deactivate, [sample]}.
+{isolated, deactivate, [[], sample]}.
+{isolated, init, [undefined]}.
+{isolated, iterate, [sample, sample, {fixture,inc}, [], undefined, sample]}.
+{isolated, most_local_node, [sample, sample]}.
+{isolated, really_retain, [sample, sample]}.
+{isolated, remote_deactivate, [sample]}.
+{isolated, start, [undefined]}.
+{isolated, stop, []}.
+{isolated, stop_iteration, [sample]}.
+{isolated, system_code_change, [undefined, lists, undefined, []]}.
+{isolated, system_continue, [undefined, undefined, undefined]}.
+{isolated, system_terminate, [sample, undefined, undefined, undefined]}.
+{isolated, tables_and_cookie, [sample]}.
+{isolated, tm_add_copy, [sample, nonode@nohost]}.
+{isolated, tm_change_table_copy_type, [sample, sample, undefined]}.
+{isolated, tm_del_copy, [sample, nonode@nohost]}.
+{isolated, tm_enter_pending, [undefined]}.
+{isolated, tm_enter_pending, [undefined, [], []]}.
+{isolated, tm_exit_pending, [undefined]}.
+{isolated, tm_mnesia_down, [nonode@nohost]}.
+{isolated, tm_prepare, [undefined]}.
+{isolated, tm_retain, [undefined, sample, sample, undefined]}.
+{isolated, tm_retain, [undefined, sample, sample, undefined, []]}.

@@ -1,0 +1,30 @@
+%% OTP 29.2.1 — inet_res
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, dns_msg, [[]]}.
+{isolated, getbyname, [sample, sample]}.
+{isolated, getbyname, [sample, sample, 0]}.
+{isolated, getbyname, [sample, sample, [], 0]}.
+{isolated, getbyname_tm, [sample, sample, 0]}.
+{isolated, getbyname_tm, [sample, sample, [], 0]}.
+{isolated, gethostbyaddr, [{127,0,0,1}]}.
+{isolated, gethostbyaddr, [{127,0,0,1}, 0]}.
+{isolated, gethostbyaddr, [{127,0,0,1}, [], 0]}.
+{isolated, gethostbyaddr_tm, [{127,0,0,1}, 0]}.
+{isolated, gethostbyaddr_tm, [{127,0,0,1}, [], 0]}.
+{isolated, gethostbyname, [sample]}.
+{isolated, gethostbyname, [sample, undefined]}.
+{isolated, gethostbyname, [sample, undefined, 0]}.
+{isolated, gethostbyname, [sample, undefined, [], 0]}.
+{isolated, gethostbyname_tm, [sample, sample, 0]}.
+{isolated, gethostbyname_tm, [sample, inet, [], 0]}.
+{isolated, lookup, [sample, [], sample]}.
+{isolated, lookup, [sample, [], sample, []]}.
+{isolated, lookup, [sample, [], sample, [], 0]}.
+{isolated, nnslookup, [sample, [], sample, []]}.
+{isolated, nnslookup, [sample, [], sample, [], 0]}.
+{isolated, nslookup, [sample, [], sample]}.
+{isolated, nslookup, [sample, [], sample, 0]}.
+{isolated, resolve, [sample, [], sample]}.
+{isolated, resolve, [sample, [], sample, []]}.
+{isolated, resolve, [sample, [], sample, [], 0]}.

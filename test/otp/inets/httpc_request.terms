@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — httpc_request
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, is_client_closing, [[]]}.
+{isolated, is_idempotent, [head]}.
+{isolated, send, [undefined, undefined, undefined]}.

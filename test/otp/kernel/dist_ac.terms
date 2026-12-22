@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — dist_ac
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, get_known_nodes, []}.
+{isolated, handle_call, [info, sample, "sample"]}.
+{isolated, handle_cast, [init_sync, "sample"]}.
+{isolated, handle_info, [{}, "sample"]}.
+{isolated, info, []}.
+{isolated, init, [[]]}.
+{isolated, load_application, [undefined, []]}.
+{isolated, permit_application, [undefined, true]}.
+{isolated, permit_only_loaded_application, [undefined, true]}.
+{isolated, send_timeout, [undefined, 0, sample]}.
+{isolated, start_link, []}.
+{isolated, takeover_application, [undefined, undefined]}.
+{isolated, terminate, [sample, "sample"]}.

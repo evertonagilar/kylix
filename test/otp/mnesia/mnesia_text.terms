@@ -1,0 +1,7 @@
+%% OTP 29.2.1 — mnesia_text
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, dump_to_textfile, ["sample.txt"]}.
+{isolated, file, ["sample.txt"]}.
+{isolated, load_textfile, ["sample.txt"]}.
+{isolated, parse, ["sample.txt"]}.

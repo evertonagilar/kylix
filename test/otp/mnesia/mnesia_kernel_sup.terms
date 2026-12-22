@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — mnesia_kernel_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [[]]}.
+{isolated, start, []}.
+{isolated, supervisor_timeout, [undefined]}.

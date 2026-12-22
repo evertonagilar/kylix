@@ -1,0 +1,39 @@
+%% OTP 29.2.1 — qlc
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, all_selections, [[]]}.
+{isolated, append, [[]]}.
+{isolated, append, [undefined, undefined]}.
+{isolated, aux_name, [sample, 1, []]}.
+{isolated, cursor, [undefined]}.
+{isolated, cursor, [undefined, []]}.
+{isolated, delete_cursor, [undefined]}.
+{isolated, e, [undefined]}.
+{isolated, e, [undefined, []]}.
+{isolated, eval, [undefined]}.
+{isolated, eval, [undefined, []]}.
+{isolated, fold, [{fixture,inc}, [], undefined]}.
+{isolated, fold, [{fixture,inc}, [], undefined, []]}.
+{isolated, format_error, [not_a_query_list_comprehension]}.
+{isolated, info, [undefined]}.
+{isolated, info, [undefined, []]}.
+{isolated, keysort, [[], undefined]}.
+{isolated, keysort, [[], undefined, []]}.
+{isolated, name_suffix, [1, undefined]}.
+{isolated, next_answers, [1]}.
+{isolated, next_answers, [undefined, []]}.
+{isolated, parse_transform, [[], []]}.
+{isolated, parse_transform_info, []}.
+{isolated, q, [undefined]}.
+{isolated, q, [undefined, []]}.
+{isolated, sort, [undefined]}.
+{isolated, sort, [undefined, []]}.
+{isolated, string_to_handle, ["sample"]}.
+{isolated, string_to_handle, ["sample", []]}.
+{isolated, string_to_handle, ["sample", [], <<"abc">>]}.
+{isolated, table, [undefined, []]}.
+{isolated, template_state, []}.
+{isolated, transform_from_evaluator, [undefined, undefined]}.
+{isolated, var_fold, [1, 1, {}]}.
+{isolated, var_ufold, [1, 1]}.
+{isolated, vars, [1]}.

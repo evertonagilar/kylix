@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — ssl_dist_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, consult, ["sample.txt"]}.
+{isolated, init, [[]]}.
+{isolated, start_link, []}.

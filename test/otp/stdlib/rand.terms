@@ -1,0 +1,44 @@
+%% OTP 29.2.1 — rand
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, bc64, [1]}.
+{isolated, bytes, [1]}.
+{isolated, bytes_s, [1, undefined]}.
+{isolated, export_seed, []}.
+{isolated, export_seed_s, [{}]}.
+{isolated, exro928_jump_2pow20, [undefined]}.
+{isolated, exro928_jump_2pow512, [undefined]}.
+{isolated, exro928_next, [{}]}.
+{isolated, exro928_next_state, [{}]}.
+{isolated, exro928_seed, [[1,2,3]]}.
+{isolated, exsp_jump, ["sample"]}.
+{isolated, exsp_next, [[]]}.
+{isolated, float2str, [1]}.
+{isolated, format_jumpconst58, ["sample"]}.
+{isolated, jump, []}.
+{isolated, jump, [undefined]}.
+{isolated, make_float, ["sample", 1, 1]}.
+{isolated, mwc59, [undefined]}.
+{isolated, mwc59_float, [undefined]}.
+{isolated, mwc59_seed, []}.
+{isolated, mwc59_seed, ["sample"]}.
+{isolated, mwc59_value, [undefined]}.
+{isolated, mwc59_value32, [undefined]}.
+{isolated, normal, []}.
+{isolated, normal, [undefined, undefined]}.
+{isolated, normal_s, [undefined]}.
+{isolated, normal_s, [undefined, undefined, undefined]}.
+{isolated, seed, [undefined]}.
+{isolated, seed, [undefined, 1]}.
+{isolated, seed58, [0, 1]}.
+{isolated, seed_s, [undefined]}.
+{isolated, seed_s, [default, 1]}.
+{isolated, shuffle, [[1,2,3]]}.
+{isolated, shuffle_s, [[1,2,3], {}]}.
+{isolated, splitmix64_next, [undefined]}.
+{isolated, uniform, []}.
+{isolated, uniform, [1]}.
+{isolated, uniform_real, []}.
+{isolated, uniform_real_s, [{}]}.
+{isolated, uniform_s, [undefined]}.
+{isolated, uniform_s, [1, undefined]}.

@@ -1,0 +1,38 @@
+%% OTP 29.2.1 — rpc
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, abcast, [sample, []]}.
+{isolated, abcast, [[], sample, []]}.
+{isolated, async_call, [nonode@nohost, lists, {fixture,inc}, []]}.
+{isolated, block_call, [1, 1, 1, 1]}.
+{isolated, block_call, [1, 1, 1, 1, 0]}.
+{isolated, call, [1, 1, 1, 1]}.
+{isolated, call, [1, 1, 1, 1, 1]}.
+{isolated, cast, [nonode@nohost, lists, {fixture,inc}, []]}.
+{isolated, code_change, [undefined, "sample", undefined]}.
+{isolated, eval_everywhere, [lists, {fixture,inc}, []]}.
+{isolated, eval_everywhere, [[], lists, {fixture,inc}, []]}.
+{isolated, handle_call, [{}, undefined, "sample"]}.
+{isolated, handle_cast, [{}, "sample"]}.
+{isolated, handle_info, [{}, #{}]}.
+{isolated, init, [[]]}.
+{isolated, multi_server_call, [sample, sample]}.
+{isolated, multi_server_call, [[], sample, sample]}.
+{isolated, multicall, [1, 1, 1]}.
+{isolated, multicall, [[], 1, 1, 1]}.
+{isolated, multicall, [[], 1, 1, 1, 0]}.
+{isolated, nb_yield, [sample]}.
+{isolated, nb_yield, [sample, undefined]}.
+{isolated, parallel_eval, [undefined]}.
+{isolated, pinfo, [undefined]}.
+{isolated, pinfo, [undefined, sample]}.
+{isolated, pmap, [{}, [], [1,2,3]]}.
+{isolated, proxy_user_flush, []}.
+{isolated, sbcast, [sample, []]}.
+{isolated, sbcast, [[], sample, []]}.
+{isolated, server_call, [nonode@nohost, sample, undefined, sample]}.
+{isolated, start, []}.
+{isolated, start_link, []}.
+{isolated, stop, []}.
+{isolated, terminate, [undefined, "sample"]}.
+{isolated, yield, [sample]}.

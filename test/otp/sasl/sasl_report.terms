@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — sasl_report
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, format_report, [undefined, sample, 0]}.
+{isolated, write_report, [undefined, sample, 0]}.

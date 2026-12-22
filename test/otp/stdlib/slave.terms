@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — slave
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, pseudo, [[]]}.
+{isolated, pseudo, [undefined, []]}.
+{isolated, relay, [{}]}.
+{isolated, slave_start, [[]]}.
+{isolated, start, ["localhost"]}.
+{isolated, start, ["localhost", sample]}.
+{isolated, start, ["localhost", sample, []]}.
+{isolated, start, [undefined, sample, [], undefined, undefined]}.
+{isolated, start_link, ["localhost"]}.
+{isolated, start_link, ["localhost", sample]}.
+{isolated, start_link, ["localhost", sample, []]}.
+{isolated, stop, [nonode@nohost]}.
+{isolated, wait_for_master_to_die, [undefined, undefined]}.
+{isolated, wait_for_slave, [undefined, "localhost", sample, nonode@nohost, [], undefined, undefined]}.

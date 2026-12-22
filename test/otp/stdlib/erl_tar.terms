@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — erl_tar
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add, [undefined, {}, []]}.
+{isolated, add, [undefined, <<"abc">>, undefined, []]}.
+{isolated, close, [undefined]}.
+{isolated, create, [sample, "sample.txt"]}.
+{isolated, create, [sample, "sample.txt", []]}.
+{isolated, extract, [sample]}.
+{isolated, extract, [{}, []]}.
+{isolated, format_error, [invalid_tar_checksum]}.
+{isolated, init, [undefined, undefined, {fixture,inc}]}.
+{isolated, open, [{}, 1]}.
+{isolated, t, [sample]}.
+{isolated, table, [sample]}.
+{isolated, table, [sample, []]}.
+{isolated, tt, [sample]}.

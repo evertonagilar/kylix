@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — systools_rc
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, format_error, [{}]}.
+{isolated, translate_scripts, [[], [], []]}.
+{isolated, translate_scripts, [1, [], [], []]}.

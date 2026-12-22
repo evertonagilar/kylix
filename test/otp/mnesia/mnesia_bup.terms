@@ -1,0 +1,27 @@
+%% OTP 29.2.1 — mnesia_bup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, create_schema, [[]]}.
+{isolated, create_schema, [[], []]}.
+{isolated, do_traverse_backup, [undefined, undefined, undefined, undefined, undefined, {fixture,inc}, []]}.
+{isolated, fallback_bup, []}.
+{isolated, fallback_exists, []}.
+{isolated, fallback_receiver, [undefined, undefined]}.
+{isolated, fallback_to_schema, []}.
+{isolated, install_fallback, [undefined]}.
+{isolated, install_fallback, [undefined, []]}.
+{isolated, install_fallback_master, [undefined, undefined]}.
+{isolated, iterate, [lists, {fixture,inc}, undefined, []]}.
+{isolated, local_uninstall_fallback, [undefined, undefined]}.
+{isolated, lookup_schema, [sample, undefined]}.
+{isolated, make_initial_backup, [[], undefined, lists]}.
+{isolated, read_schema, [lists, undefined]}.
+{isolated, refresh_cookie, [undefined, undefined]}.
+{isolated, schema2bup, [{}]}.
+{isolated, tm_fallback_start, [undefined]}.
+{isolated, trav_apply, [[], undefined, undefined, undefined, {}]}.
+{isolated, traverse_backup, [undefined, undefined, {fixture,inc}, []]}.
+{isolated, traverse_backup, [undefined, undefined, undefined, undefined, {fixture,inc}, []]}.
+{isolated, uninstall_fallback, []}.
+{isolated, uninstall_fallback, [[]]}.
+{isolated, uninstall_fallback_master, [undefined, undefined]}.

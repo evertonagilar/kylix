@@ -1,0 +1,11 @@
+%% OTP 29.2.1 — kernel_refc
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, handle_call, [{}, sample, sample]}.
+{isolated, handle_cast, [undefined, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, init, [[]]}.
+{isolated, scheduler_wall_time, [true]}.
+{isolated, start_link, []}.
+{isolated, terminate, [sample, sample]}.

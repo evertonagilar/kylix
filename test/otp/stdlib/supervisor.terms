@@ -1,0 +1,28 @@
+%% OTP 29.2.1 — supervisor
+{module_info,[]}.
+{module_info,[module]}.
+{behaviour_info,[callbacks]}.
+{behaviour_info,[optional_callbacks]}.
+{isolated, check_childspecs, [[]]}.
+{isolated, check_childspecs, [[], undefined]}.
+{isolated, code_change, [undefined, sample, undefined]}.
+{isolated, count_children, [undefined]}.
+{isolated, delete_child, [undefined, sample]}.
+{isolated, format_log, [0]}.
+{isolated, format_log, [0, undefined]}.
+{isolated, get_callback_module, [undefined]}.
+{isolated, get_childspec, [undefined, sample]}.
+{isolated, handle_call, [sample, sample, undefined]}.
+{isolated, handle_cast, [sample, undefined]}.
+{isolated, handle_info, [{}, undefined]}.
+{isolated, init, [{}]}.
+{isolated, restart_child, [undefined, sample]}.
+{isolated, start_child, [undefined, []]}.
+{isolated, start_link, [lists, []]}.
+{isolated, start_link, [undefined, lists, []]}.
+{isolated, stop, [undefined]}.
+{isolated, stop, [undefined, sample, 0]}.
+{isolated, terminate, [sample, sample]}.
+{isolated, terminate_child, [undefined, sample]}.
+{isolated, which_child, [undefined, sample]}.
+{isolated, which_children, [undefined]}.

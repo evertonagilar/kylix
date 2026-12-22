@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — mod_cgi
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, do, [undefined]}.
+{isolated, env, [undefined, undefined, undefined]}.
+{isolated, store, [{}, undefined]}.

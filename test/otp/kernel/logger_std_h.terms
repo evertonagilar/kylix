@@ -1,0 +1,17 @@
+%% OTP 29.2.1 — logger_std_h
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, adding_handler, [[]]}.
+{isolated, changing_config, [undefined, undefined, undefined]}.
+{isolated, check_config, [sample, set, undefined, undefined]}.
+{isolated, config_changed, [sample, #{}, #{}]}.
+{isolated, filesync, [sample]}.
+{isolated, filesync, [sample, undefined, #{}]}.
+{isolated, filter_config, [[]]}.
+{isolated, handle_info, [sample, {}, #{}]}.
+{isolated, init, [sample, []]}.
+{isolated, log, [undefined, []]}.
+{isolated, removing_handler, [[]]}.
+{isolated, reset_state, [sample, sample]}.
+{isolated, terminate, [sample, sample, #{}]}.
+{isolated, write, [sample, undefined, <<"abc">>, #{}]}.

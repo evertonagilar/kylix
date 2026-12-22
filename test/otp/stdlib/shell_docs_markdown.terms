@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — shell_docs_markdown
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, parse_md, [undefined]}.
+{isolated, parse_md, [undefined, []]}.

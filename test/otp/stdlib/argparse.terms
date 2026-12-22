@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — argparse
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, format_error, [{}]}.
+{isolated, format_error, [{}, []]}.
+{isolated, help, [#{arguments=>[]}]}.
+{isolated, help, [#{arguments=>[]}, #{progname=>"demo"}]}.
+{isolated, parse, [["-v"], #{arguments=>[#{name=>verbose,short=>$v,type=>boolean}]}]}.
+{isolated, parse, [["-v"], #{arguments=>[#{name=>verbose,short=>$v,type=>boolean}]}, #{}]}.
+{isolated, run, [[], "sample", []]}.
+{isolated, validate, [#{arguments=>[]}]}.
+{isolated, validate, [#{arguments=>[]}, #{}]}.

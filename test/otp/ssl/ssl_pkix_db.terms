@@ -1,0 +1,24 @@
+%% OTP 29.2.1 — ssl_pkix_db
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_crls, [[], undefined, []]}.
+{isolated, add_trusted_certs, [undefined, {}, undefined]}.
+{isolated, clear, [undefined]}.
+{isolated, create, [undefined]}.
+{isolated, create_pem_cache, [sample]}.
+{isolated, db_size, [undefined]}.
+{isolated, decode_pem_file, ["sample.txt"]}.
+{isolated, extract_trusted_certs, [{}]}.
+{isolated, foldl, [{fixture,inc}, [], undefined]}.
+{isolated, insert, [sample, sample, undefined]}.
+{isolated, lookup, [sample, undefined]}.
+{isolated, lookup_trusted_cert, [undefined, undefined, undefined, undefined]}.
+{isolated, ref_count, [{}, undefined, 1]}.
+{isolated, refresh_trusted_certs, [[], undefined]}.
+{isolated, refresh_trusted_certs, ["sample.txt", [], undefined]}.
+{isolated, remove, [[]]}.
+{isolated, remove, [sample, undefined]}.
+{isolated, remove_crls, [[], {}]}.
+{isolated, remove_trusted_certs, [undefined, undefined]}.
+{isolated, select_certentries_by_ref, [undefined, undefined]}.
+{isolated, select_certs_by_ref, [undefined, undefined]}.

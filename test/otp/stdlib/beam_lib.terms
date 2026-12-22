@@ -1,0 +1,31 @@
+%% OTP 29.2.1 — beam_lib
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, all_chunks, ["sample.txt"]}.
+{isolated, build_module, [undefined]}.
+{isolated, chunks, ["sample.txt", []]}.
+{isolated, chunks, ["sample.txt", [], []]}.
+{isolated, clear_crypto_key_fun, []}.
+{isolated, cmp, ["sample.txt", "sample.txt"]}.
+{isolated, cmp_dirs, [undefined, undefined]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, crypto_key_fun, [1]}.
+{isolated, diff_dirs, [undefined, undefined]}.
+{isolated, format_error, [{}]}.
+{isolated, get_crypto_key, [sample]}.
+{isolated, handle_call, [{}, sample, undefined]}.
+{isolated, handle_cast, [undefined, sample]}.
+{isolated, handle_info, [undefined, sample]}.
+{isolated, info, ["sample.txt"]}.
+{isolated, init, [[]]}.
+{isolated, make_crypto_key, [undefined, "sample"]}.
+{isolated, md5, ["sample.txt"]}.
+{isolated, significant_chunks, []}.
+{isolated, strip, ["sample.txt"]}.
+{isolated, strip, ["sample.txt", []]}.
+{isolated, strip_files, ["sample.txt"]}.
+{isolated, strip_files, ["sample.txt", []]}.
+{isolated, strip_release, [undefined]}.
+{isolated, strip_release, [undefined, []]}.
+{isolated, terminate, [sample, sample]}.
+{isolated, version, ["sample.txt"]}.

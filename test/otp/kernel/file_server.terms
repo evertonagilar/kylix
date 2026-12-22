@@ -1,0 +1,13 @@
+%% OTP 29.2.1 — file_server
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, format_error, [{}]}.
+{isolated, handle_call, [{}, {}, sample]}.
+{isolated, handle_cast, [sample, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, init, [[]]}.
+{isolated, start, []}.
+{isolated, start_link, []}.
+{isolated, stop, []}.
+{isolated, terminate, [sample, sample]}.

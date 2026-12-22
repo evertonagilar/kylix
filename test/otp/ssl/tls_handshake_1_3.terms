@@ -1,0 +1,60 @@
+%% OTP 29.2.1 — tls_handshake_1_3
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, calculate_client_early_traffic_secret, [undefined, undefined]}.
+{isolated, calculate_client_early_traffic_secret, [undefined, undefined, undefined, undefined, undefined]}.
+{isolated, calculate_exporter_master_secret, [undefined]}.
+{isolated, calculate_handshake_secrets, [undefined, undefined, undefined, undefined, undefined]}.
+{isolated, calculate_read_traffic_secrets, [undefined]}.
+{isolated, calculate_write_traffic_secrets, [undefined]}.
+{isolated, certificate, [undefined, undefined, undefined, undefined, client]}.
+{isolated, certificate_request, [undefined, undefined, undefined, undefined, undefined]}.
+{isolated, certificate_verify, [undefined, undefined, undefined, undefined]}.
+{isolated, check_cert_sign_algo, [undefined, undefined, [], undefined]}.
+{isolated, choose_ticket, [{}, undefined]}.
+{isolated, ciphers_for_early_data, [undefined]}.
+{isolated, create_change_cipher_spec, [undefined]}.
+{isolated, decode_handshake, [2, <<"abc">>]}.
+{isolated, early_data_secret, [undefined]}.
+{isolated, early_data_size, [undefined]}.
+{isolated, encode_early_data, [undefined, undefined]}.
+{isolated, encode_handshake, [undefined]}.
+{isolated, encrypted_extensions, [undefined]}.
+{isolated, finished, [undefined]}.
+{isolated, forget_master_secret, [undefined]}.
+{isolated, generate_kex_keys, [secp256r1]}.
+{isolated, get_certificate_authorities, [undefined]}.
+{isolated, get_certificate_params, [undefined]}.
+{isolated, get_client_signatures, [[]]}.
+{isolated, get_max_early_data, [[]]}.
+{isolated, get_pre_shared_key, [undefined, undefined]}.
+{isolated, get_pre_shared_key, [undefined, undefined, undefined, undefined]}.
+{isolated, get_pre_shared_key_early_data, [[], undefined]}.
+{isolated, get_signature_scheme_list, [undefined]}.
+{isolated, get_supported_groups, [[]]}.
+{isolated, get_ticket_data, [undefined, undefined, undefined]}.
+{isolated, handle_pre_shared_key, [undefined, undefined, undefined]}.
+{isolated, hs_traffic_secrets, [undefined, undefined]}.
+{isolated, hybrid_algs, [x25519mlkem768]}.
+{isolated, is_valid_binder, [<<"abc">>, undefined, undefined, undefined]}.
+{isolated, key_update, [sample]}.
+{isolated, maybe_add_binders, [undefined, undefined, undefined]}.
+{isolated, maybe_add_binders, [undefined, undefined, undefined, undefined]}.
+{isolated, maybe_add_cookie_extension, [undefined, undefined]}.
+{isolated, maybe_add_early_data_indication, [undefined, undefined, {}]}.
+{isolated, maybe_calculate_resumption_master_secret, [undefined]}.
+{isolated, maybe_hello_retry_request, [undefined, undefined]}.
+{isolated, path_validation, [undefined, "sample.txt", undefined, undefined, undefined, undefined, undefined, 1, #{}, #{}]}.
+{isolated, prepare_connection, [undefined]}.
+{isolated, process_certificate, [undefined, undefined]}.
+{isolated, process_certificate_request, [undefined, undefined]}.
+{isolated, replace_ch1_with_message_hash, [undefined]}.
+{isolated, select_common_groups, [undefined, []]}.
+{isolated, select_sign_algo, [dsa, undefined, undefined, [], undefined]}.
+{isolated, server_hello, [undefined, undefined, undefined, undefined, []]}.
+{isolated, set_client_random, [undefined, undefined]}.
+{isolated, supported_groups_from_extensions, [[]]}.
+{isolated, update_start_state, [sample, #{a=>1}]}.
+{isolated, validate_finished, [undefined, undefined]}.
+{isolated, verify_certificate_verify, [undefined, undefined]}.
+{isolated, verify_signature_algorithm, [undefined, undefined]}.

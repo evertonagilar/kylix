@@ -1,0 +1,14 @@
+%% OTP 29.2.1 — tls_server_session_ticket
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, format_status, [[]]}.
+{isolated, handle_call, [{}, sample, undefined]}.
+{isolated, handle_cast, [sample, sample]}.
+{isolated, handle_info, [rotate_bloom_filters, undefined]}.
+{isolated, handle_trace, [rle, {}, []]}.
+{isolated, init, [[]]}.
+{isolated, new, [undefined, undefined, undefined, undefined, undefined, undefined]}.
+{isolated, start_link, [undefined, undefined, 0, undefined, undefined, undefined, 1]}.
+{isolated, terminate, [sample, sample]}.
+{isolated, use, [undefined, [], undefined, undefined, undefined]}.

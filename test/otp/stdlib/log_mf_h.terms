@@ -1,0 +1,11 @@
+%% OTP 29.2.1 — log_mf_h
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, code_change, [undefined, sample, []]}.
+{isolated, handle_call, [null, sample]}.
+{isolated, handle_event, [sample, sample]}.
+{isolated, handle_info, [{}, sample]}.
+{isolated, init, [{}]}.
+{isolated, init, ["sample.txt", undefined, undefined]}.
+{isolated, init, ["sample.txt", undefined, undefined, {fixture,inc}]}.
+{isolated, terminate, [undefined, sample]}.

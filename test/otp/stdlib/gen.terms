@@ -1,0 +1,33 @@
+%% OTP 29.2.1 — gen
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, '@wait_response_recv_opt', [[], sample, sample]}.
+{isolated, call, [[], undefined, sample]}.
+{isolated, call, [[], undefined, sample, 0]}.
+{isolated, check_response, [sample, undefined]}.
+{isolated, check_response, [sample, undefined, undefined]}.
+{isolated, debug_options, [sample, []]}.
+{isolated, format_status, [lists, undefined, [], []]}.
+{isolated, format_status_header, [undefined, undefined]}.
+{isolated, get_parent, []}.
+{isolated, get_proc_name, [undefined]}.
+{isolated, hibernate_after, [[]]}.
+{isolated, init_it, [undefined, undefined, undefined, lists, [], []]}.
+{isolated, init_it, [undefined, undefined, undefined, sample, lists, [], []]}.
+{isolated, name, [{}]}.
+{isolated, receive_response, [undefined, 0]}.
+{isolated, receive_response, [undefined, 0, undefined]}.
+{isolated, reply, [{}, sample]}.
+{isolated, reqids_add, [undefined, undefined, undefined]}.
+{isolated, reqids_new, []}.
+{isolated, reqids_size, [undefined]}.
+{isolated, reqids_to_list, [undefined]}.
+{isolated, send_request, [[], sample, sample]}.
+{isolated, send_request, [[], sample, sample, undefined, undefined]}.
+{isolated, start, [undefined, undefined, lists, [], []]}.
+{isolated, start, [undefined, undefined, sample, lists, [], []]}.
+{isolated, stop, [[]]}.
+{isolated, stop, [[], sample, 0]}.
+{isolated, unregister_name, [{}]}.
+{isolated, wait_response, [undefined, 0]}.
+{isolated, wait_response, [undefined, 0, undefined]}.

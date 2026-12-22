@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — group_history
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add, [1]}.
+{isolated, load, []}.

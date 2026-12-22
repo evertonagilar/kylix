@@ -1,0 +1,16 @@
+%% OTP 29.2.1 — erl_debugger
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, breakpoint, [undefined, undefined, undefined]}.
+{isolated, breakpoints, [undefined]}.
+{isolated, breakpoints, [undefined, undefined, undefined]}.
+{isolated, instrumentations, []}.
+{isolated, peek_stack_frame_slot, [undefined, undefined, undefined, undefined]}.
+{isolated, peek_xreg, [undefined, undefined, undefined]}.
+{isolated, register, [undefined]}.
+{isolated, stack_frames, [undefined, undefined]}.
+{isolated, supported, []}.
+{isolated, toggle_instrumentations, [undefined]}.
+{isolated, unregister, [undefined, undefined]}.
+{isolated, whereis, []}.
+{isolated, xregs_count, [undefined]}.

@@ -1,0 +1,71 @@
+%% OTP 29.2.1 — ssl_handshake
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_alpn, [[], undefined]}.
+{isolated, add_selected_version, [[]]}.
+{isolated, add_server_share, [server_hello, [], undefined]}.
+{isolated, available_signature_algs, [undefined, undefined]}.
+{isolated, available_signature_algs, [undefined, 0, 1]}.
+{isolated, available_suites, [[], 1]}.
+{isolated, certificate, [[], undefined, undefined, client]}.
+{isolated, certificate_authorities, [undefined, undefined]}.
+{isolated, certificate_request, [undefined, undefined, [], 1, []]}.
+{isolated, certificate_verify, [undefined, undefined, undefined, undefined, undefined, undefined]}.
+{isolated, certificate_verify_signature_algorithm, [undefined, 0, 1]}.
+{isolated, certify, [[], undefined, undefined, #{}, undefined, undefined, "localhost", 1, undefined]}.
+{isolated, cipher_suites, [[], undefined, true]}.
+{isolated, client_certificate_verify, [[], undefined, undefined, undefined, undefined, undefined]}.
+{isolated, client_hello_extensions, [1, [], [], [], undefined, undefined, undefined, undefined, undefined, undefined]}.
+{isolated, decode_alpn, [undefined]}.
+{isolated, decode_client_key, [undefined, sample, 1]}.
+{isolated, decode_extensions, [[], 1, undefined]}.
+{isolated, decode_handshake, [undefined, 0, <<>>]}.
+{isolated, decode_hello_extensions, [[], undefined, undefined, undefined]}.
+{isolated, decode_server_key, [undefined, sample, 1]}.
+{isolated, decode_suites, ['2_bytes', undefined]}.
+{isolated, decode_vector, [<<>>]}.
+{isolated, digitally_signed, [1, sample, undefined, undefined, undefined]}.
+{isolated, empty_extensions, [{}, client_hello]}.
+{isolated, encode_client_protocol_negotiation, [undefined, undefined]}.
+{isolated, encode_extensions, [[]]}.
+{isolated, encode_extensions, [[], <<>>]}.
+{isolated, encode_handshake, [undefined, 1]}.
+{isolated, encode_hello_extensions, [[]]}.
+{isolated, encode_protocols_advertised_on_server, [undefined]}.
+{isolated, extension_value, [undefined]}.
+{isolated, finished, [1, undefined, undefined, undefined, {}]}.
+{isolated, get_cert_params, [undefined]}.
+{isolated, handle_client_hello_extensions, [undefined, undefined, [], [], 1, #{}, undefined, undefined, undefined, undefined]}.
+{isolated, handle_server_hello_extensions, [undefined, undefined, undefined, [], 1, [], undefined, undefined, undefined]}.
+{isolated, handle_trace, [csp, {}, []]}.
+{isolated, hello_request, []}.
+{isolated, init_handshake_history, []}.
+{isolated, key_exchange, [client, 1, {}]}.
+{isolated, master_secret, [1, undefined, [], undefined]}.
+{isolated, max_frag_enum, [512]}.
+{isolated, next_protocol, [undefined]}.
+{isolated, path_validation, [undefined, "sample.txt", undefined, undefined, undefined, undefined, undefined, 1, #{}, #{}]}.
+{isolated, path_validation_options, [[], undefined]}.
+{isolated, premaster_secret, [undefined, undefined]}.
+{isolated, premaster_secret, [undefined, undefined, undefined]}.
+{isolated, premaster_secret, [undefined, undefined, undefined, undefined]}.
+{isolated, psk_secret, [undefined, undefined, undefined]}.
+{isolated, select_curve, [undefined, undefined]}.
+{isolated, select_curve, [undefined, undefined, undefined]}.
+{isolated, select_hashsign, [undefined, undefined, 0, {}]}.
+{isolated, select_hashsign, [undefined, undefined, undefined, undefined, 1]}.
+{isolated, select_hashsign_algs, [undefined, undefined, {}]}.
+{isolated, select_own_cert, [[]]}.
+{isolated, select_session, [undefined, [], [], undefined, undefined, undefined, 1, [], []]}.
+{isolated, select_supported_version, [[], []]}.
+{isolated, select_version, [undefined, undefined, []]}.
+{isolated, server_hello, [undefined, 1, [], []]}.
+{isolated, server_hello_done, []}.
+{isolated, server_key_exchange_hash, [md5sha, sample]}.
+{isolated, server_key_signature_algorithm, [undefined, 0, 1]}.
+{isolated, supported_hashsigns, [undefined]}.
+{isolated, update_handshake_history, [{}, sample]}.
+{isolated, validation_fun_and_state, [{}, undefined, undefined, undefined]}.
+{isolated, verify_connection, [1, undefined, undefined, undefined, undefined, {}]}.
+{isolated, verify_server_key, [undefined, undefined, [], 1, undefined]}.
+{isolated, verify_signature, [undefined, sample, {}, undefined, {}]}.

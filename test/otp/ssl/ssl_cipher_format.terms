@@ -1,0 +1,10 @@
+%% OTP 29.2.1 — ssl_cipher_format
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, suite_bin_to_map, [<<"abc">>]}.
+{isolated, suite_legacy, [<<"abc">>]}.
+{isolated, suite_map_to_bin, [#{}]}.
+{isolated, suite_map_to_openssl_str, [#{}]}.
+{isolated, suite_map_to_str, [#{}]}.
+{isolated, suite_openssl_str_to_map, [undefined]}.
+{isolated, suite_str_to_map, [undefined]}.

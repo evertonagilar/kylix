@@ -1,0 +1,26 @@
+%% OTP 29.2.1 — mnesia_index
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_index, [undefined, undefined, sample, sample, sample, undefined]}.
+{isolated, clear_index, [1, sample, sample, sample]}.
+{isolated, db_get, [{}, undefined]}.
+{isolated, db_match_erase, [{}, undefined]}.
+{isolated, db_put, [{}, 1]}.
+{isolated, del_index_table, [undefined, unknown, undefined]}.
+{isolated, del_object_index, [undefined, undefined, sample, sample, sample]}.
+{isolated, del_transient, [sample, undefined]}.
+{isolated, del_transient, [undefined, [], undefined]}.
+{isolated, delete_index, [1, undefined, sample, sample]}.
+{isolated, dirty_match_object, [sample, undefined, []]}.
+{isolated, dirty_read, [sample, undefined, []]}.
+{isolated, dirty_read2, [sample, undefined, []]}.
+{isolated, dirty_select, [sample, undefined, []]}.
+{isolated, ext_index_instances, [sample]}.
+{isolated, get_index_table, [sample, []]}.
+{isolated, get_index_table, [sample, undefined, []]}.
+{isolated, index_info, [undefined, []]}.
+{isolated, index_vals_f, [undefined, sample, {}]}.
+{isolated, init_indecies, [sample, undefined, []]}.
+{isolated, init_index, [sample, undefined]}.
+{isolated, read, [undefined, undefined, sample, undefined, []]}.
+{isolated, tab2filename, [sample, {}]}.

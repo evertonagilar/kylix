@@ -1,0 +1,13 @@
+%% OTP 29.2.1 — tls_dtls_server_connection
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, abbreviated, [internal, undefined, undefined]}.
+{isolated, certify, [internal, undefined, undefined]}.
+{isolated, cipher, [internal, undefined, undefined]}.
+{isolated, connection, [cast, {}, undefined]}.
+{isolated, downgrade, [sample, sample, sample]}.
+{isolated, handle_sni_extension, [undefined, undefined]}.
+{isolated, hello, [internal, {}, sample]}.
+{isolated, initial_hello, [{}, {}, sample]}.
+{isolated, user_hello, [sample, sample, sample]}.
+{isolated, wait_cert_verify, [internal, undefined, undefined]}.

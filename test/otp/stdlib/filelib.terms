@@ -1,0 +1,27 @@
+%% OTP 29.2.1 — filelib
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, compile_wildcard, [undefined]}.
+{isolated, ensure_dir, [undefined]}.
+{isolated, ensure_path, [undefined]}.
+{isolated, file_size, ["sample.txt"]}.
+{isolated, file_size, ["sample.txt", lists]}.
+{isolated, find_file, ["sample.txt", "sample.txt"]}.
+{isolated, find_file, ["sample.txt", "sample.txt", []]}.
+{isolated, find_source, ["sample.txt"]}.
+{isolated, find_source, ["sample.txt", "sample.txt"]}.
+{isolated, find_source, ["sample.txt", "sample.txt", []]}.
+{isolated, fold_files, ["sample.txt", undefined, undefined, {fixture,inc}, []]}.
+{isolated, fold_files, ["sample.txt", undefined, undefined, {fixture,inc}, [], lists]}.
+{isolated, is_dir, ["sample.txt"]}.
+{isolated, is_dir, ["sample.txt", lists]}.
+{isolated, is_file, ["sample.txt"]}.
+{isolated, is_file, ["sample.txt", lists]}.
+{isolated, is_regular, ["sample.txt"]}.
+{isolated, is_regular, ["sample.txt", lists]}.
+{isolated, last_modified, ["sample.txt"]}.
+{isolated, last_modified, ["sample.txt", lists]}.
+{isolated, safe_relative_path, ["sample.txt", undefined]}.
+{isolated, wildcard, [undefined]}.
+{isolated, wildcard, [undefined, undefined]}.
+{isolated, wildcard, [undefined, undefined, lists]}.

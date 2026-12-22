@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — error_handler
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, breakpoint, [lists, reverse, []]}.
+{isolated, raise_undef_exception, [lists, reverse, []]}.
+{isolated, stub_function, [lists, reverse, []]}.
+{isolated, undefined_function, [lists, reverse, []]}.
+{isolated, undefined_lambda, [lists, {fixture,inc}, []]}.

@@ -1,0 +1,28 @@
+%% OTP 29.2.1 — dets_v9
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, bchunk_init, [undefined, undefined]}.
+{isolated, bulk_input, [undefined, undefined, []]}.
+{isolated, cache_segps, [undefined, "sample.txt", 1]}.
+{isolated, check_file_header, [undefined, undefined]}.
+{isolated, compact_init, [undefined, undefined, []]}.
+{isolated, db_hash, [sample, undefined]}.
+{isolated, do_perform_save, [1]}.
+{isolated, file_info, [undefined]}.
+{isolated, find_object, [undefined, undefined]}.
+{isolated, fsck_input, [undefined, undefined, [], "sample.txt"]}.
+{isolated, init_freelist, [undefined]}.
+{isolated, initiate_file, [undefined, sample, "sample.txt", sample, undefined, undefined, undefined, undefined, undefined, undefined, []]}.
+{isolated, mark_dirty, [undefined]}.
+{isolated, may_grow, [undefined, 0, once]}.
+{isolated, no_slots, [undefined]}.
+{isolated, output_objs, [undefined, [], []]}.
+{isolated, prep_table_copy, [undefined, sample, "sample.txt", sample, undefined, undefined, undefined, undefined, []]}.
+{isolated, read_bchunks, [undefined, [1,2,3]]}.
+{isolated, read_file_header, [undefined, "sample.txt"]}.
+{isolated, scan_objs, [undefined, <<"abc">>, sample, undefined, [1,2,3], [], 1, sample]}.
+{isolated, slot_objs, [1, undefined]}.
+{isolated, table_parameters, [undefined]}.
+{isolated, try_bchunk_header, [<<"abc">>, undefined]}.
+{isolated, v_segments, [undefined]}.
+{isolated, write_cache, [undefined]}.

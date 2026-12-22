@@ -190,3 +190,35 @@ test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus 
 
 clean:
 	rm -rf build erl_crash.dump test/projects/ems-bus/priv/db
+
+.PHONY: docker-image docker-emsbus docker-up docker-down
+
+docker-image:
+	docker build --target runtime -t evertonagilar/kylix:$(VERSION) .
+
+docker-emsbus: fetch-emsbus
+	docker build --target ems-artifacts --output type=local,dest=build/docker .
+	chmod 755 build/docker/ebin
+
+docker-up: docker-image docker-emsbus
+	docker compose up -d --no-build --pull never --wait --wait-timeout 90
+
+docker-down:
+	docker compose down
+
+.PHONY: test-otp-libs
+test-otp-libs:
+	docker build --target otp-report --output type=local,dest=build/otp-libs .
+	@test "$$(cat build/otp-libs/failures)" = 0
+
+.PHONY: test-otp-full
+test-otp-full: export OTP_MODULE := $(MODULE)
+test-otp-full: REPORT := build/otp-libs/$(if $(MODULE),module,full).tsv
+test-otp-full:
+	@mkdir -p build/otp-libs
+	docker build --target otp-suite --quiet -t kylix-otp-suite:$(VERSION) .
+	docker run --rm --env OTP_MODULE --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=256m,mode=1777 \
+		--cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g \
+		kylix-otp-suite:$(VERSION) > $(REPORT).tmp
+	@mv $(REPORT).tmp $(REPORT)
+	@awk -F '\t' 'NR>1 {n[$$6]++} END {for (s in n) print s, n[s]; exit (NR<2 || n["pass"] + n["same_error"] + n["same_exception"] != NR-1)}' $(REPORT)

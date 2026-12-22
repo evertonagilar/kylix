@@ -1,0 +1,57 @@
+%% OTP 29.2.1 — c
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, appcall, [sample, 1, 1, []]}.
+{isolated, bi, [1]}.
+{isolated, bt, [undefined]}.
+{isolated, c, [lists]}.
+{isolated, c, [lists, undefined]}.
+{isolated, c, [lists, [], {fixture,inc}]}.
+{isolated, cd, ["sample.txt"]}.
+{isolated, display_info, [undefined]}.
+{isolated, erlangrc, []}.
+{isolated, erlangrc, [[]]}.
+{isolated, flush, []}.
+{isolated, h, [lists]}.
+{isolated, h, [lists, reverse]}.
+{isolated, h, [lists, reverse, 1]}.
+{isolated, h1, [lists]}.
+{isolated, h1, [lists, reverse]}.
+{isolated, h1, [lists, reverse, 1]}.
+{isolated, hcb, [lists]}.
+{isolated, hcb, [lists, undefined]}.
+{isolated, hcb, [lists, undefined, 1]}.
+{isolated, help, []}.
+{isolated, ht, [lists]}.
+{isolated, ht, [lists, sample]}.
+{isolated, ht, [lists, sample, 1]}.
+{isolated, i, []}.
+{isolated, i, [[]]}.
+{isolated, i, [1, 1, 1]}.
+{isolated, l, [lists]}.
+{isolated, lc, [[]]}.
+{isolated, lc_batch, []}.
+{isolated, lc_batch, [[]]}.
+{isolated, lm, []}.
+{isolated, ls, []}.
+{isolated, ls, [undefined]}.
+{isolated, m, []}.
+{isolated, m, [1]}.
+{isolated, memory, []}.
+{isolated, memory, [undefined]}.
+{isolated, mm, []}.
+{isolated, nc, ["sample.txt"]}.
+{isolated, nc, ["sample.txt", undefined]}.
+{isolated, ni, []}.
+{isolated, nl, [lists]}.
+{isolated, nregs, []}.
+{isolated, pi, [undefined]}.
+{isolated, pi, [1, 1, 1]}.
+{isolated, pid, [1, 1, 1]}.
+{isolated, pwd, []}.
+{isolated, q, []}.
+{isolated, regs, []}.
+{isolated, uptime, []}.
+{isolated, xm, [undefined]}.
+{isolated, y, ["sample.txt"]}.
+{isolated, y, ["sample.txt", []]}.

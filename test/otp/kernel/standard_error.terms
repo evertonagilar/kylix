@@ -1,0 +1,6 @@
+%% OTP 29.2.1 — standard_error
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [[]]}.
+{isolated, start_link, []}.
+{isolated, terminate, [sample, undefined]}.

@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — ssl_server_session_cache_db
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, delete, [undefined, sample]}.
+{isolated, init, [[]]}.
+{isolated, lookup, [undefined, sample]}.
+{isolated, size, [undefined]}.
+{isolated, terminate, [undefined]}.
+{isolated, update, [undefined, sample, undefined]}.

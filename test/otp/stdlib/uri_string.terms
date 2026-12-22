@@ -1,0 +1,32 @@
+%% OTP 29.2.1 — uri_string
+{module_info,[]}.
+{module_info,[module]}.
+{compose_query,[[{"foo bar","1"},{"city","örebro"}]]}.
+{dissect_query,["foo+bar=1&city=%C3%B6rebro"]}.
+{dissect_query,[<<"foo+bar=1&city=%26%2326481%3B%26%2320140%3B">>]}.
+{normalize,["/a/b/c/./../../g"]}.
+{normalize,["/a/b/c/./../../g",[return_map]]}.
+{normalize,["http://localhost:80"]}.
+{normalize,["http://localhost:80",[return_map]]}.
+{normalize,[<<"mid/content=5/../6">>]}.
+{normalize,[<<"mid/content=5/../6">>,[return_map]]}.
+{parse,["foo://user@example.com:8042/over/there?name=ferret#nose"]}.
+{parse,[<<"foo://user@example.com:8042/over/there?name=ferret">>]}.
+{percent_decode,[<<"%C3%B6rebro">>]}.
+{quote,["SomeId/04"]}.
+{quote,["SomeId/04","/"]}.
+{quote,[<<"SomeId/04">>]}.
+{quote,[<<"SomeId/04">>,"/"]}.
+{resolve,[#{path => "path",query => "xyz"},"http://localhost/a/b/c?q"]}.
+{resolve,["../relative","http://localhost/a/b/c?q"]}.
+{resolve,["/abs/ol/ute","http://localhost/a/b/c?q"]}.
+{resolve,["/abs/ol/ute","http://localhost/a/b/c?q",[return_map]]}.
+{resolve,["http://localhost/full","http://localhost/a/b/c?q"]}.
+{unquote,["SomeId%2F04"]}.
+{unquote,[<<"SomeId%2F04">>]}.
+{isolated, allowed_characters, []}.
+{isolated, compose_query, [[], []]}.
+{isolated, is_host, [undefined]}.
+{isolated, is_path, [undefined]}.
+{isolated, recompose, [#{a=>1}]}.
+{isolated, transcode, [undefined, []]}.

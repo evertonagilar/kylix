@@ -25,8 +25,39 @@ pub fn try_bif(
 ) -> Option<Result<Term, Exc>> {
     let m = vm.atoms.get(mod_atom).to_string();
     let f = vm.atoms.get(fun_atom).to_string();
+    // Use the original pure Erlang implementations when supplied. The bootstrap
+    // VM still works without any installed libraries.
+    if vm.otp_libs && (matches!(m.as_str(),
+            "queue" | "orddict" | "gb_trees" | "proplists" | "base64" | "calendar" | "uri_string"
+            | "json" | "io_lib" | "rand" | "sets" | "filename" | "httpd_util")
+        || (m == "binary" && f == "replace")
+        || (m == "string" && matches!(f.as_str(), "slice" | "split"))
+        || (m == "lists" && f == "seq")
+        || (m == "maps" && matches!(f.as_str(), "iterator" | "next" | "is_iterator_valid")))
+        && vm.ensure_module(mod_atom).is_some() {
+        return None;
+    }
     match m.as_str() {
+        // No terminfo database is initialized in the headless runtime.
+        // io_ansi uses its OTP-provided ANSI fallback in this case.
+        "prim_tty" if args.len() == 1 => match f.as_str() {
+            "tigetstr" => Some(Err(vm.make_error("badarg"))),
+            "tigetnum" => Some(Ok(Term::Int(-1))),
+            "tigetflag" => Some(Ok(b_atom(vm, false))),
+            _ => None,
+        },
         "erlang" => bif_erlang(vm, proc_idx, &f, args),
+        "erts_internal" if f == "cmp_term" && args.len() == 2 =>
+            Some(Ok(Term::Int(term_cmp(&args[0], &args[1], true) as i128))),
+        "erts_internal" if f == "map_next" && args.len() == 3 =>
+            Some(map_next(vm, &args[0], &args[1], &args[2])),
+        "erts_internal" if f == "list_to_integer" && args.len() == 2 => {
+            match args[1] {
+                Term::Int(base) if (2..=36).contains(&base) =>
+                    Some(Ok(number_prefix(vm, &args[0], Some(base as u32)))),
+                _ => Some(Err(vm.make_error("badarg"))),
+            }
+        }
         "lists" => bif_lists(vm, proc_idx, &f, args),
         "maps" => bif_maps(vm, proc_idx, &f, args),
         "sets" => bif_sets(vm, proc_idx, &f, args),
@@ -397,6 +428,18 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 Err(()) => Err(vm.make_error("badarg")),
             }
         }
+        ("make_tuple", 2) => match args[0] {
+            Term::Int(n) if (0..=0xffffff).contains(&n) => Ok(Term::tuple(vec![args[1].clone(); n as usize])),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("binary_to_list", 3) => match (&args[0], &args[1], &args[2]) {
+            (Term::Bin(b), Term::Int(i), Term::Int(j)) if b.bit_len % 8 == 0
+                && *i > 0 && *j >= *i && *j <= (b.bit_len / 8) as i128 => {
+                let bytes = b.to_bytes_aligned();
+                Ok(Term::list(bytes[*i as usize - 1..*j as usize].iter().map(|&c| Term::Int(c as i128)).collect()))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
         ("binary_to_list", 1) => match &args[0] {
             Term::Bin(b) if b.bit_len % 8 == 0 => {
                 let bytes = b.to_bytes_aligned();
@@ -477,6 +520,46 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             _ => Err(vm.make_error("badarg")),
         },
+        ("binary_to_integer", 2) => match (&args[0], &args[1]) {
+            (Term::Bin(b), Term::Int(base)) if b.bit_len % 8 == 0 && (2..=36).contains(base) => {
+                match String::from_utf8(b.to_bytes_aligned()).ok().and_then(|s| BigInt::from_radix_str(&s, *base as u32)) {
+                    Some(bi) => Ok(Term::from_bigint(bi)),
+                    None => Err(vm.make_error("badarg")),
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("unique_integer", 0) => {
+            let n = vm.next_ref as i128;
+            vm.next_ref += 1;
+            Ok(Term::Int(n))
+        }
+        ("unique_integer", 1) => match args[0].to_vec() {
+            Some(opts) => {
+                for o in &opts {
+                    match o {
+                        Term::Atom(a) if matches!(vm.atoms.get(*a), "positive" | "monotonic") => {}
+                        _ => return Some(Err(vm.make_error("badarg"))),
+                    }
+                }
+                let n = vm.next_ref as i128;
+                vm.next_ref += 1;
+                Ok(Term::Int(n))
+            }
+            None => Err(vm.make_error("badarg")),
+        },
+        ("fun_to_list", 1) => match &args[0] {
+            Term::Fun(_) => Ok(Term::string(&format_term(&args[0], &vm.atoms))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("port_to_list", 1) => match &args[0] {
+            Term::Port(p) => Ok(Term::string(&format!("#Port<0.{}>", p))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("ref_to_list", 1) => match &args[0] {
+            Term::Ref(r) => Ok(Term::string(&format!("#Ref<0.0.0.{}>", r))),
+            _ => Err(vm.make_error("badarg")),
+        },
         ("float_to_list", 1) => match &args[0] {
             Term::Float(x) => Ok(Term::string(&format!("{:.20e}", x))),
             _ => Err(vm.make_error("badarg")),
@@ -529,7 +612,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
 
         // Exceptions
-        ("error", 1) => Err(Exc { class: vm.intern("error"), reason: args[0].clone() }),
+        ("error", 1) | ("nif_error", 1 | 2) => Err(Exc { class: vm.intern("error"), reason: args[0].clone() }),
         ("error", 2) | ("error", 3) => Err(Exc { class: vm.intern("error"), reason: args[0].clone() }),
         ("exit", 1) => Err(Exc { class: vm.intern("exit"), reason: args[0].clone() }),
         ("throw", 1) => Err(Exc { class: vm.intern("throw"), reason: args[0].clone() }),
@@ -857,6 +940,24 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             },
             _ => Ok(Term::Atom(vm.intern("undefined"))),
         },
+        ("convert_time_unit", 3) => {
+            let scale = |t: &Term| match t {
+                Term::Int(n) if *n > 0 => Some(*n),
+                Term::Atom(a) => match vm.atoms.get(*a) {
+                    "native" | "nanosecond" => Some(1_000_000_000),
+                    "microsecond" => Some(1_000_000),
+                    "millisecond" => Some(1_000),
+                    "second" => Some(1),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match (&args[0], scale(&args[1]), scale(&args[2])) {
+                (Term::Int(n), Some(from), Some(to)) => n.checked_mul(to)
+                    .map(|v| Term::Int(v.div_euclid(from))).ok_or_else(|| vm.make_error("system_limit")),
+                _ => Err(vm.make_error("badarg")),
+            }
+        }
         ("system_time", 0) => {
             let ns = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as i128;
             Ok(Term::Int(ns))
@@ -892,12 +993,39 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             };
             Ok(Term::Int(v))
         }
+        // The VM uses UTC for both local and universal clocks.
+        ("localtime_to_universaltime", 1 | 2) | ("universaltime_to_localtime", 1) => {
+            match datetime_to_gregorian_secs(&args[0]) {
+                Some(_) => Ok(args[0].clone()),
+                None => Err(vm.make_error("badarg")),
+            }
+        }
         ("localtime", 0) | ("universaltime", 0) => Ok(current_datetime_tuple()),
         ("statistics", 1) => {
             let ms = vm.start_time.elapsed().as_millis() as i128;
             Ok(Term::tuple(vec![Term::Int(ms), Term::Int(0)]))
         }
         ("garbage_collect", 0) | ("garbage_collect", 2) => Ok(b_atom(vm, true)),
+        // Legacy phash uses the atom table hash and a one-based range.
+        ("phash", 2) => match (&args[0], &args[1]) {
+            (Term::Atom(a), Term::Int(n)) if (1..=4_294_967_296).contains(n) => {
+                let mut h = 0u32;
+                for c in vm.atoms.get(*a).chars() {
+                    let mut bytes = [0;4];
+                    let encoded = if (c as u32) <= 255 {
+                        bytes[0] = c as u8;
+                        &bytes[..1]
+                    } else { c.encode_utf8(&mut bytes).as_bytes() };
+                    for &b in encoded {
+                        h = (h << 4).wrapping_add(b as u32);
+                        let high = h & 0xf0000000;
+                        h ^= high | (high >> 24);
+                    }
+                }
+                Ok(Term::Int(1 + (h as i128) % n))
+            }
+            _ => return None,
+        },
         ("phash2", 1) | ("phash2", 2) => {
             let range = if args.len() == 2 {
                 match args[1] { Term::Int(n) if n > 0 => n as u64, _ => 134217728 }
@@ -1189,12 +1317,15 @@ fn bif_lists(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Res
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("keyfind", 3) => match (&args[1], args[2].to_vec()) {
+        ("keyfind" | "keysearch", 3) => match (&args[1], args[2].to_vec()) {
             (Term::Int(pos), Some(v)) if *pos >= 1 => {
                 let idx = *pos as usize - 1;
                 for x in v {
                     if let Term::Tuple(ref t) = x {
                         if t.len() > idx && term_eq_arith(&t[idx], &args[0]) {
+                            if f == "keysearch" {
+                                return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("value")),x])));
+                            }
                             return Some(Ok(x));
                         }
                     }
@@ -1570,6 +1701,40 @@ fn bif_lists(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Res
     })
 }
 
+// OTP maps:next/1 requests a chain of triples followed by 'none' or a
+// continuation [Path | Map]. Bound the chain size for large maps.
+fn map_next(vm: &mut Vm, path: &Term, map: &Term, mode: &Term) -> Result<Term, Exc> {
+    let Term::Map(entries) = map else { return Err(vm.make_error("badarg")); };
+    if !matches!(mode, Term::Atom(a) if vm.atoms.get(*a) == "iterator") {
+        return Err(vm.make_error("badarg"));
+    }
+    let mut items = Vec::new();
+    let mut tail = Term::Atom(vm.intern("none"));
+    const BATCH: usize = 32;
+    if let Term::Int(i) = path {
+        if *i < 0 || *i > entries.len() as i128 { return Err(vm.make_error("badarg")); }
+        for (k,v) in entries.iter().skip(*i as usize).take(BATCH) {
+            items.push((k.0.clone(),v.clone()));
+        }
+        let next = *i as usize + items.len();
+        if next < entries.len() { tail = Term::cons(Term::Int(next as i128),map.clone()); }
+    } else {
+        let mut rest = path;
+        while let Term::Cons(cell) = rest {
+            if items.len() == BATCH {
+                tail = Term::cons(rest.clone(), map.clone());
+                break;
+            }
+            let Some(v) = entries.get(&OrdTerm(cell.0.clone())) else { return Err(vm.make_error("badarg")); };
+            items.push((cell.0.clone(), v.clone()));
+            rest = &cell.1;
+        }
+        if !matches!(rest, Term::Nil | Term::Cons(_)) { return Err(vm.make_error("badarg")); }
+    }
+    for (k,v) in items.into_iter().rev() { tail = Term::tuple(vec![k,v,tail]); }
+    Ok(tail)
+}
+
 fn bif_maps(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("new", 0) => Ok(Term::Map(Rc::new(BTreeMap::new()))),
@@ -1595,7 +1760,14 @@ fn bif_maps(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resu
             },
             other => Err(vm.make_error_tuple("badmap", other.clone())),
         },
-        ("put", 3) => match &args[2] {
+        ("from_keys", 2) => match args[0].to_vec() {
+            Some(keys) => Ok(Term::Map(Rc::new(keys.into_iter()
+                .map(|k| (OrdTerm(k),args[1].clone())).collect()))),
+            None => Err(vm.make_error("badarg")),
+        },
+        ("update", 3) if matches!(&args[2], Term::Map(m) if !m.contains_key(&OrdTerm(args[0].clone()))) =>
+            Err(vm.make_error_tuple("badkey", args[0].clone())),
+        ("put" | "update", 3) => match &args[2] {
             Term::Map(m) => {
                 let mut nm = (**m).clone();
                 nm.insert(OrdTerm(args[0].clone()), args[1].clone());
@@ -1820,12 +1992,142 @@ fn bif_sets(vm: &mut Vm, _proc_idx: usize, f: &str, args: &[Term]) -> Option<Res
     })
 }
 
+// Shared binary search primitives used by the OTP binary and string modules.
+fn binary_search_bif(vm: &mut Vm, f: &str, args: &[Term]) -> Result<Term, Exc> {
+    let pattern = &args[if f == "compile_pattern" { 0 } else { 1 }];
+    let raw = match pattern {
+        Term::Tuple(t) if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "kylix_pattern") => &t[1],
+        other => other,
+    };
+    let items = match raw {
+        Term::Bin(_) => vec![raw.clone()],
+        _ => raw.to_vec().ok_or_else(|| vm.make_error("badarg"))?,
+    };
+    if items.is_empty() { return Err(vm.make_error("badarg")); }
+    let mut patterns = Vec::new();
+    for item in items {
+        match item {
+            Term::Bin(b) if b.bit_len > 0 && b.bit_len % 8 == 0 => patterns.push(b.to_bytes_aligned()),
+            _ => return Err(vm.make_error("badarg")),
+        }
+    }
+    if f == "compile_pattern" {
+        return Ok(Term::tuple(vec![Term::Atom(vm.intern("kylix_pattern")),raw.clone()]));
+    }
+    let data = match &args[0] {
+        Term::Bin(b) if b.bit_len % 8 == 0 => b.to_bytes_aligned(),
+        _ => return Err(vm.make_error("badarg")),
+    };
+    let (mut start, mut end) = (0, data.len());
+    let mut global = f == "matches";
+    let (mut trim,mut trim_all) = (false,false);
+    if let Some(options) = args.get(2) {
+        for opt in options.to_vec().ok_or_else(|| vm.make_error("badarg"))? {
+            match opt {
+                Term::Atom(a) if f == "split" => match vm.atoms.get(a) {
+                    "global" => global = true,
+                    "trim" => trim = true,
+                    "trim_all" => trim_all = true,
+                    _ => return Err(vm.make_error("badarg")),
+                },
+                Term::Tuple(t) if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "scope") => {
+                    if let Term::Tuple(range) = &t[1] {
+                        if let [Term::Int(pos), Term::Int(len)] = range.as_slice() {
+                            if let Some(last) = pos.checked_add(*len) {
+                                let (a,b) = ((*pos).min(last),(*pos).max(last));
+                                if a >= 0 && b <= data.len() as i128 {
+                                    (start,end) = (a as usize,b as usize);
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    return Err(vm.make_error("badarg"));
+                }
+                _ => return Err(vm.make_error("badarg")),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut prev = 0;
+    let bin = |s: &[u8]| Term::Bin(BinVal::from_bytes(s.to_vec()));
+    while start < end {
+        let size = patterns.iter().filter(|pat| data[start..end].starts_with(pat))
+            .map(Vec::len).max().unwrap_or(0);
+        if size == 0 { start += 1; continue; }
+        if f == "split" {
+            if !trim_all || start > prev { out.push(bin(&data[prev..start])); }
+        } else {
+            let position = Term::tuple(vec![Term::Int(start as i128), Term::Int(size as i128)]);
+            if f == "match" { return Ok(position); }
+            out.push(position);
+        }
+        start += size;
+        prev = start;
+        if !global { break; }
+    }
+    if f == "match" { return Ok(Term::Atom(vm.intern("nomatch"))); }
+    if f == "split" {
+        if !trim_all || prev < data.len() { out.push(bin(&data[prev..])); }
+        if trim {
+            while matches!(out.last(),Some(Term::Bin(b)) if b.bit_len == 0) { out.pop(); }
+        }
+    }
+    Ok(Term::list(out))
+}
+
 fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
-        ("encode_unsigned", 1) => match args[0].as_bigint() {
-            Some(bi) if !bi.neg => Ok(Term::Bin(BinVal::from_bytes(bi.to_be_unsigned_bytes()))),
+        ("list_to_bin", 1) => {
+            let mut bytes = Vec::new();
+            match collect_iolist(&args[0], &mut bytes) {
+                Ok(()) => Ok(Term::Bin(BinVal::from_bytes(bytes))),
+                Err(()) => Err(vm.make_error("badarg")),
+            }
+        }
+        ("referenced_byte_size", 1) => match &args[0] {
+            Term::Bin(b) => Ok(Term::Int(b.bytes.len() as i128)),
             _ => Err(vm.make_error("badarg")),
         },
+        ("encode_unsigned" | "decode_unsigned", 1 | 2) => {
+            let little = match args.get(1) {
+                None => false,
+                Some(Term::Atom(a)) if vm.atoms.get(*a) == "big" => false,
+                Some(Term::Atom(a)) if vm.atoms.get(*a) == "little" => true,
+                _ => return Some(Err(vm.make_error("badarg"))),
+            };
+            if f == "encode_unsigned" {
+                match args[0].as_bigint() {
+                    Some(n) if !n.neg => Ok(Term::Bin(BinVal::from_bytes(
+                        if little { n.to_le_bytes() } else { n.to_be_unsigned_bytes() }))),
+                    _ => Err(vm.make_error("badarg")),
+                }
+            } else {
+                match &args[0] {
+                    Term::Bin(b) if b.bit_len % 8 == 0 => {
+                        let mut bytes = b.to_bytes_aligned();
+                        if little { bytes.reverse(); }
+                        Ok(Term::from_bigint(BigInt::from_be_unsigned(&bytes)))
+                    }
+                    _ => Err(vm.make_error("badarg")),
+                }
+            }
+        }
+        ("longest_common_prefix" | "longest_common_suffix", 1) => {
+            let bins = args[0].to_vec().and_then(|items| items.iter().map(|v| match v {
+                Term::Bin(b) if b.bit_len % 8 == 0 => Some(b.to_bytes_aligned()),
+                _ => None,
+            }).collect::<Option<Vec<_>>>());
+            match bins {
+                Some(mut bins) if !bins.is_empty() => {
+                    if f == "longest_common_suffix" { for b in &mut bins { b.reverse(); } }
+                    let n = bins[1..].iter().fold(bins[0].len(), |n,b|
+                        bins[0][..n].iter().zip(b).take_while(|(x,y)| x == y).count());
+                    Ok(Term::Int(n as i128))
+                }
+                _ => Err(vm.make_error("badarg")),
+            }
+        }
         ("copy", 1) => Ok(args[0].clone()),
         ("copy", 2) => match (&args[0], &args[1]) {
             (Term::Bin(b), Term::Int(n)) if b.bit_len % 8 == 0 && *n >= 0 => {
@@ -1854,6 +2156,10 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             }
             _ => Err(vm.make_error("badarg")),
         },
+        ("part", 2) => match (&args[0], &args[1]) {
+            (Term::Bin(b), Term::Tuple(t)) if t.len() == 2 => binary_part_impl(vm,b,&t[0],&t[1]),
+            _ => Err(vm.make_error("badarg")),
+        },
         ("part", 3) => match (&args[0], &args[1], &args[2]) {
             (Term::Bin(b), Term::Int(pos), Term::Int(len)) if b.bit_len % 8 == 0 => {
                 let bytes = b.to_bytes_aligned();
@@ -1864,65 +2170,8 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("match", 2) | ("match", 3) => match &args[0] {
-            Term::Bin(b) if b.bit_len % 8 == 0 => {
-                let hay = b.to_bytes_aligned();
-                let pats: Vec<Vec<u8>> = match &args[1] {
-                    Term::Bin(p) => vec![p.to_bytes_aligned()],
-                    _ => args[1].to_vec().unwrap_or_default().into_iter().filter_map(|t| match t { Term::Bin(p) => Some(p.to_bytes_aligned()), _ => None }).collect(),
-                };
-                let mut best: Option<(usize, usize)> = None;
-                for pat in pats {
-                    if pat.is_empty() { continue; }
-                    if let Some(pos) = hay.windows(pat.len()).position(|w| w == pat.as_slice()) {
-                        if best.map(|(bp, _)| pos < bp).unwrap_or(true) {
-                            best = Some((pos, pat.len()));
-                        }
-                    }
-                }
-                match best {
-                    Some((p, l)) => Ok(Term::tuple(vec![Term::Int(p as i128), Term::Int(l as i128)])),
-                    None => Ok(Term::Atom(vm.intern("nomatch"))),
-                }
-            }
-            _ => Err(vm.make_error("badarg")),
-        },
-        ("split", 2) | ("split", 3) => match &args[0] {
-            Term::Bin(b) if b.bit_len % 8 == 0 => {
-                let hay = b.to_bytes_aligned();
-                let pat = match &args[1] {
-                    Term::Bin(p) => p.to_bytes_aligned(),
-                    _ => args[1].to_vec().unwrap_or_default().into_iter().find_map(|t| match t { Term::Bin(p) => Some(p.to_bytes_aligned()), _ => None }).unwrap_or_default(),
-                };
-                let opts = if args.len() == 3 { args[2].to_vec().unwrap_or_default() } else { vec![] };
-                let global = opts.iter().any(|o| matches!(o, Term::Atom(a) if vm.atoms.get(*a) == "global"));
-                let trim_all = opts.iter().any(|o| matches!(o, Term::Atom(a) if vm.atoms.get(*a) == "trim_all"));
-                let trim = opts.iter().any(|o| matches!(o, Term::Atom(a) if vm.atoms.get(*a) == "trim"));
-                let mut parts: Vec<Vec<u8>> = Vec::new();
-                if pat.is_empty() {
-                    parts.push(hay);
-                } else {
-                    let mut start = 0;
-                    while start <= hay.len() {
-                        if let Some(rel) = hay[start..].windows(pat.len()).position(|w| w == pat.as_slice()) {
-                            parts.push(hay[start..start + rel].to_vec());
-                            start += rel + pat.len();
-                            if !global {
-                                parts.push(hay[start..].to_vec());
-                                break;
-                            }
-                        } else {
-                            parts.push(hay[start..].to_vec());
-                            break;
-                        }
-                    }
-                }
-                if trim_all { parts.retain(|p| !p.is_empty()); }
-                else if trim { while parts.last().map(|p| p.is_empty()).unwrap_or(false) { parts.pop(); } }
-                Ok(Term::list(parts.into_iter().map(|p| Term::Bin(BinVal::from_bytes(p))).collect()))
-            }
-            _ => Err(vm.make_error("badarg")),
-        },
+        ("compile_pattern", 1) | ("match" | "matches" | "split", 2 | 3) =>
+            binary_search_bif(vm, f, args),
         ("replace", 3) | ("replace", 4) => match (&args[0], &args[1], &args[2]) {
             (Term::Bin(b), Term::Bin(pat), Term::Bin(rep)) => {
                 let hay = b.to_bytes_aligned();
@@ -1957,6 +2206,10 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
 
 fn bif_unicode(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
+        ("bin_is_7bit", 1) => match &args[0] {
+            Term::Bin(b) if b.bit_len % 8 == 0 => Ok(b_atom(vm, b.to_bytes_aligned().is_ascii())),
+            _ => Err(vm.make_error("badarg")),
+        },
         ("characters_to_list", 1) | ("characters_to_list", 2) => match term_to_utf8_string(&args[0]) {
             Ok(s) => Ok(Term::string(&s)),
             Err(()) => Err(vm.make_error("badarg")),
@@ -2023,11 +2276,52 @@ fn term_to_utf8_string(t: &Term) -> Result<String, ()> {
     Ok(s)
 }
 
+// OTP's string module consumes a numeric prefix and keeps the unparsed tail.
+fn number_prefix(vm: &mut Vm, input: &Term, radix: Option<u32>) -> Term {
+    let error = |vm: &mut Vm, name| {
+        let reason = Term::Atom(vm.intern(name));
+        if radix.is_some() { reason } else { Term::tuple(vec![Term::Atom(vm.intern("error")),reason]) }
+    };
+    let Some(chars) = input.to_vec() else { return error(vm,"not_a_list"); };
+    let text: String = chars.iter().map_while(|t| match t {
+        Term::Int(n) if (0..128).contains(n) => Some(*n as u8 as char),
+        _ => None,
+    }).collect();
+    let bytes = text.as_bytes();
+    let sign = |i| usize::from(matches!(bytes.get(i),Some(b'+' | b'-')));
+    let mut end = sign(0);
+    let first = end;
+    let base = radix.unwrap_or(10);
+    while end < bytes.len() && (bytes[end] as char).is_digit(base) { end += 1; }
+    if first == end { return error(vm, if radix.is_some() { "no_integer" } else { "no_float" }); }
+    let value = if radix.is_some() {
+        Term::from_bigint(BigInt::from_radix_str(&text[..end],base).unwrap())
+    } else {
+        if !matches!(bytes.get(end),Some(b'.' | b',')) { return error(vm,"no_float"); }
+        end += 1;
+        let frac = end;
+        while end < bytes.len() && bytes[end].is_ascii_digit() { end += 1; }
+        if frac == end { return error(vm,"no_float"); }
+        if matches!(bytes.get(end),Some(b'e' | b'E')) {
+            let exp = end + 1 + sign(end + 1);
+            let mut next = exp;
+            while next < bytes.len() && bytes[next].is_ascii_digit() { next += 1; }
+            if next > exp { end = next; }
+        }
+        match text[..end].replace(',',".").parse::<f64>() {
+            Ok(v) if v.is_finite() => Term::Float(v),
+            _ => return error(vm,"no_float"),
+        }
+    };
+    Term::tuple(vec![value,Term::list(chars[end..].to_vec())])
+}
+
 fn bif_string(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     let wrap_like = |orig: &Term, s: String| -> Term {
         if matches!(orig, Term::Bin(_)) { Term::Bin(BinVal::from_bytes(s.into_bytes())) } else { Term::string(&s) }
     };
     Some(match (f, args.len()) {
+        ("list_to_float", 1) => Ok(number_prefix(vm, &args[0], None)),
         ("len", 1) => match term_to_utf8_string(&args[0]) {
             Ok(s) => Ok(Term::Int(s.chars().count() as i128)),
             Err(()) => Err(vm.make_error("badarg")),
@@ -2379,6 +2673,7 @@ fn bif_filename(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>
 
 fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
+        ("native_name_encoding", 0) => Ok(Term::Atom(vm.intern("utf8"))),
         ("read_file", 1) => match term_to_utf8_string(&args[0]) {
             Ok(path) => match fs::read(&path) {
                 Ok(bytes) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Bin(BinVal::from_bytes(bytes))])),
@@ -2674,6 +2969,7 @@ fn bif_io(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Ok(Term::Atom(vm.intern("ok")))
         }
         ("columns", 0) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Int(120)])),
+        ("printable_range", 0) => Ok(Term::Atom(vm.intern("unicode"))),
         _ => return None,
     })
 }
@@ -2686,32 +2982,71 @@ fn bif_io_lib(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
         },
         ("write", 1) => Ok(Term::string(&format_term(&args[0], &vm.atoms))),
         ("printable_list", 1) | ("deep_char_list", 1) => {
-            let ok = term_to_utf8_string(&args[0]).is_ok();
+            let ok = match args[0].to_vec() {
+                Some(items) => items.iter().all(|t| matches!(t, Term::Int(c) if
+                    (*c >= 32 && *c <= 126) || *c == 8 || *c == 9 || *c == 10 || *c == 12 || *c == 13 || *c == 27
+                    || (*c >= 160 && *c <= 0x10ffff)
+                )),
+                None => false,
+            };
             Ok(b_atom(vm, ok))
         }
         _ => return None,
     })
 }
 
+#[cfg(unix)]
+#[link(name = "m")]
+extern "C" {
+    fn erf(x: f64) -> f64;
+    fn erfc(x: f64) -> f64;
+}
+
 fn bif_math(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
-    Some(match (f, args.len()) {
-        ("pow", 2) => match (args[0].as_f64(), args[1].as_f64()) {
-            (Some(a), Some(b)) => Ok(Term::Float(a.powf(b))),
-            _ => Err(vm.make_error("badarg")),
-        },
-        ("sqrt", 1) => match args[0].as_f64() {
-            Some(a) if a >= 0.0 => Ok(Term::Float(a.sqrt())),
-            _ => Err(vm.make_error("badarith")),
-        },
-        ("log2", 1) => match args[0].as_f64() {
-            Some(a) if a > 0.0 => Ok(Term::Float(a.log2())),
-            _ => Err(vm.make_error("badarith")),
-        },
-        ("log10", 1) => match args[0].as_f64() {
-            Some(a) if a > 0.0 => Ok(Term::Float(a.log10())),
-            _ => Err(vm.make_error("badarith")),
-        },
+    let unary: fn(f64) -> f64 = match (f, args.len()) {
+        ("pi", 0) => return Some(Ok(Term::Float(std::f64::consts::PI))),
+        ("tau", 0) => return Some(Ok(Term::Float(std::f64::consts::TAU))),
+        ("pow" | "atan2" | "fmod", 2) => {
+            let (Some(x),Some(y)) = (args[0].as_f64(),args[1].as_f64()) else {
+                return Some(Err(vm.make_error("badarg")));
+            };
+            let result = match f {
+                "pow" => x.powf(y),
+                "atan2" => x.atan2(y),
+                _ => x % y,
+            };
+            return Some(if result.is_finite() { Ok(Term::Float(result)) } else { Err(vm.make_error("badarith")) });
+        }
+        ("acos", 1) => f64::acos,
+        ("acosh", 1) => f64::acosh,
+        ("asin", 1) => f64::asin,
+        ("asinh", 1) => f64::asinh,
+        ("atan", 1) => f64::atan,
+        ("atanh", 1) => f64::atanh,
+        ("ceil", 1) => f64::ceil,
+        ("cos", 1) => f64::cos,
+        ("cosh", 1) => f64::cosh,
+        // SAFETY: these libm functions accept all double values by value.
+        #[cfg(unix)]
+        ("erf", 1) => |x| unsafe { erf(x) },
+        #[cfg(unix)]
+        ("erfc", 1) => |x| unsafe { erfc(x) },
+        ("exp", 1) => f64::exp,
+        ("floor", 1) => f64::floor,
+        ("log", 1) => f64::ln,
+        ("log2", 1) => f64::log2,
+        ("log10", 1) => f64::log10,
+        ("sin", 1) => f64::sin,
+        ("sinh", 1) => f64::sinh,
+        ("sqrt", 1) => f64::sqrt,
+        ("tan", 1) => f64::tan,
+        ("tanh", 1) => f64::tanh,
         _ => return None,
+    };
+    Some(match args[0].as_f64().map(unary) {
+        Some(x) if x.is_finite() => Ok(Term::Float(x)),
+        Some(_) => Err(vm.make_error("badarith")),
+        None => Err(vm.make_error("badarg")),
     })
 }
 
@@ -2780,15 +3115,37 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         }
         ("objfile_extension", 0) => Ok(Term::string(".beam")),
         ("delete", 1) | ("purge", 1) => Ok(b_atom(vm, true)),
+        ("ensure_modules_loaded", 1) => match args[0].to_vec() {
+            Some(mods) => {
+                let mut errs = Vec::new();
+                for m in mods {
+                    match m {
+                        Term::Atom(a) => {
+                            if vm.ensure_module(a).is_none() {
+                                errs.push(Term::tuple(vec![Term::Atom(a), Term::Atom(vm.intern("nofile"))]));
+                            }
+                        }
+                        _ => return Some(Err(vm.make_error("badarg"))),
+                    }
+                }
+                if errs.is_empty() {
+                    Ok(Term::Atom(vm.intern("ok")))
+                } else {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::list(errs)]))
+                }
+            }
+            None => Err(vm.make_error("badarg")),
+        },
         ("lib_dir", 1) => match &args[0] {
             Term::Atom(app) => {
                 let app_name = vm.atoms.get(*app).to_string();
-                let root = Path::new("/usr/local/lib/erlang/lib");
+                let root = std::env::var_os("KYLIX_OTP_LIB")
+                    .unwrap_or_else(|| "/usr/local/lib/erlang/lib".into());
                 if let Ok(rd) = fs::read_dir(root) {
                     let prefix = format!("{}-", app_name);
                     for entry in rd.flatten() {
                         let name = entry.file_name().to_string_lossy().to_string();
-                        if name.starts_with(&prefix) {
+                        if name == app_name || name.starts_with(&prefix) {
                             return Some(Ok(Term::string(&entry.path().to_string_lossy())));
                         }
                     }
@@ -2808,13 +3165,20 @@ fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 let mut named = false;
                 let mut keypos = 1usize;
                 let mut is_bag = false;
+                let mut ordered = false;
+                let mut protection = vm.intern("protected");
                 for o in opts {
                     match o {
                         Term::Atom(a) if vm.atoms.get(a) == "named_table" => named = true,
+                        Term::Atom(a) if vm.atoms.get(a) == "ordered_set" => ordered = true,
                         Term::Atom(a) if vm.atoms.get(a) == "bag" || vm.atoms.get(a) == "duplicate_bag" => is_bag = true,
+                        Term::Atom(a) if matches!(vm.atoms.get(a), "public" | "protected" | "private") => protection = a,
                         Term::Tuple(t) if t.len() == 2 => {
                             if let (Term::Atom(k), Term::Int(p)) = (&t[0], &t[1]) {
-                                if vm.atoms.get(*k) == "keypos" { keypos = *p as usize; }
+                                if vm.atoms.get(*k) == "keypos" {
+                                    if *p < 1 || *p > 0xffffff { return Some(Err(vm.make_error("badarg"))); }
+                                    keypos = *p as usize;
+                                }
                             }
                         }
                         _ => {}
@@ -2822,7 +3186,7 @@ fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 }
                 let id = vm.next_ets;
                 vm.next_ets += 1;
-                vm.ets_tables.insert(id, EtsTable { id, name: *name, keypos, is_bag, rows: Vec::new() });
+                vm.ets_tables.insert(id, EtsTable { id, name: *name, keypos, is_bag, ordered, protection, rows: Vec::new() });
                 if named {
                     vm.ets_by_name.insert(*name, id);
                     Ok(Term::Atom(*name))
@@ -2878,36 +3242,101 @@ fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 } else { Err(vm.make_error("badarg")) }
             } else { Err(vm.make_error("badarg")) }
         }
-        ("lookup", 2) => {
-            if let Some(id) = resolve_ets_id(vm, &args[0]) {
-                if let Some(tab) = vm.ets_tables.get(&id) {
-                    let kp = tab.keypos - 1;
-                    let matches: Vec<Term> = tab.rows.iter()
-                        .filter(|r| matches!(r, Term::Tuple(t) if t.len() > kp && term_eq_exact(&t[kp], &args[1])))
-                        .cloned().collect();
-                    Ok(Term::list(matches))
-                } else { Err(vm.make_error("badarg")) }
-            } else { Err(vm.make_error("badarg")) }
-        }
-        ("lookup_element", 3) => match &args[2] {
-            Term::Int(pos) if *pos >= 1 => {
-                if let Some(id) = resolve_ets_id(vm, &args[0]) {
-                    if let Some(tab) = vm.ets_tables.get(&id) {
-                        let kp = tab.keypos - 1;
-                        let p = (*pos - 1) as usize;
-                        for r in &tab.rows {
-                            if let Term::Tuple(t) = r {
-                                if t.len() > kp && term_eq_exact(&t[kp], &args[1]) && t.len() > p {
-                                    return Some(Ok(t[p].clone()));
-                                }
-                            }
-                        }
-                        Err(vm.make_error("badarg"))
-                    } else { Err(vm.make_error("badarg")) }
-                } else { Err(vm.make_error("badarg")) }
+        ("member" | "lookup" | "delete_object", 2) | ("lookup_element", 3 | 4) => {
+            let Some(tab) = resolve_ets_id(vm,&args[0]).and_then(|id| vm.ets_tables.get_mut(&id)) else {
+                return Some(Err(vm.make_error("badarg")));
+            };
+            let kp = tab.keypos - 1;
+            if f == "delete_object" {
+                if !matches!(&args[1],Term::Tuple(t) if t.len() > kp) {
+                    return Some(Err(vm.make_error("badarg")));
+                }
+                tab.rows.retain(|r| !term_eq_exact(r,&args[1]));
+                return Some(Ok(b_atom(vm,true)));
             }
+            let mut matches = tab.rows.iter().filter(|r| matches!(r, Term::Tuple(t)
+                if t.len() > kp && term_cmp(&t[kp],&args[1],!tab.ordered) == std::cmp::Ordering::Equal));
+            match f {
+                "member" => {
+                    let found = matches.next().is_some();
+                    Ok(b_atom(vm,found))
+                }
+                "lookup" => Ok(Term::list(matches.cloned().collect())),
+                _ => {
+                    let index = match args[2] {
+                        Term::Int(i) if i > 0 && i <= 0xffffff => i as usize - 1,
+                        _ => return Some(Err(vm.make_error("badarg"))),
+                    };
+                    let mut values = Vec::new();
+                    for row in matches {
+                        if let Term::Tuple(t) = row {
+                            let Some(value) = t.get(index) else { return Some(Err(vm.make_error("badarg"))); };
+                            values.push(value.clone());
+                        }
+                    }
+                    if values.is_empty() { args.get(3).cloned().ok_or_else(|| vm.make_error("badarg")) }
+                    else if tab.is_bag { Ok(Term::list(values)) }
+                    else { Ok(values.remove(0)) }
+                }
+            }
+        }
+        ("whereis", 1) => match args[0] {
+            Term::Atom(a) => Ok(match vm.ets_by_name.get(&a) {
+                Some(id) => Term::Ref(*id),
+                None => Term::Atom(vm.intern("undefined")),
+            }),
             _ => Err(vm.make_error("badarg")),
         },
+        ("rename", 2) => {
+            let Some(id) = resolve_ets_id(vm,&args[0]) else { return Some(Err(vm.make_error("badarg"))); };
+            let Term::Atom(name) = args[1] else { return Some(Err(vm.make_error("badarg"))); };
+            let Some(tab) = vm.ets_tables.get_mut(&id) else { return Some(Err(vm.make_error("badarg"))); };
+            let named = vm.ets_by_name.get(&tab.name) == Some(&id);
+            if named {
+                if vm.ets_by_name.get(&name).is_some_and(|other| *other != id) {
+                    return Some(Err(vm.make_error("badarg")));
+                }
+                vm.ets_by_name.remove(&tab.name);
+                vm.ets_by_name.insert(name,id);
+            }
+            tab.name = name;
+            Ok(if named { Term::Atom(name) } else { Term::Ref(id) })
+        }
+        ("update_element", 3 | 4) => {
+            let Some(tab) = resolve_ets_id(vm,&args[0]).and_then(|id| vm.ets_tables.get_mut(&id)) else {
+                return Some(Err(vm.make_error("badarg")));
+            };
+            if tab.is_bag { return Some(Err(vm.make_error("badarg"))); }
+            let kp = tab.keypos - 1;
+            let index = tab.rows.iter().position(|r| matches!(r,Term::Tuple(t)
+                if t.len() > kp && term_cmp(&t[kp],&args[1],!tab.ordered) == std::cmp::Ordering::Equal));
+            let mut row = match index.map(|i| &tab.rows[i]).or_else(|| args.get(3)) {
+                Some(Term::Tuple(t)) if t.len() > kp => (**t).clone(),
+                None => return Some(Ok(b_atom(vm,false))),
+                _ => return Some(Err(vm.make_error("badarg"))),
+            };
+            if index.is_none() { row[kp] = args[1].clone(); }
+            let updates = match &args[2] {
+                Term::Tuple(_) => vec![args[2].clone()],
+                v => match v.to_vec() {
+                    Some(items) => items,
+                    None => return Some(Err(vm.make_error("badarg"))),
+                },
+            };
+            for update in updates {
+                let Term::Tuple(t) = update else { return Some(Err(vm.make_error("badarg"))); };
+                match t.as_slice() {
+                    [Term::Int(p),value] if *p > 0 && *p <= row.len() as i128 && *p != tab.keypos as i128 =>
+                        row[*p as usize - 1] = value.clone(),
+                    _ => return Some(Err(vm.make_error("badarg"))),
+                }
+            }
+            match index {
+                Some(i) => tab.rows[i] = Term::tuple(row),
+                None => tab.rows.push(Term::tuple(row)),
+            }
+            Ok(b_atom(vm,true))
+        }
         ("take", 2) => {
             if let Some(id) = resolve_ets_id(vm, &args[0]) {
                 if let Some(tab) = vm.ets_tables.get_mut(&id) {
@@ -2991,17 +3420,38 @@ fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 } else { Err(vm.make_error("badarg")) }
             } else { Err(vm.make_error("badarg")) }
         }
-        ("first", 1) => {
-            if let Some(id) = resolve_ets_id(vm, &args[0]) {
-                let res = vm.ets_tables.get(&id).and_then(|tab| {
-                    let kp = tab.keypos - 1;
-                    tab.rows.first().and_then(|r| match r {
-                        Term::Tuple(t) if t.len() > kp => Some(t[kp].clone()),
-                        _ => None,
-                    })
-                });
-                Ok(res.unwrap_or_else(|| Term::Atom(vm.intern("$end_of_table"))))
-            } else { Err(vm.make_error("badarg")) }
+        ("first" | "first_lookup" | "last" | "last_lookup", 1)
+        | ("next" | "next_lookup" | "prev" | "prev_lookup", 2) => {
+            let Some(tab) = resolve_ets_id(vm,&args[0]).and_then(|id| vm.ets_tables.get(&id)) else {
+                return Some(Err(vm.make_error("badarg")));
+            };
+            let kp = tab.keypos - 1;
+            let mut keys: Vec<_> = tab.rows.iter().filter_map(|r| match r {
+                Term::Tuple(t) => t.get(kp),
+                _ => None,
+            }).collect();
+            if tab.ordered { keys.sort_by(|a,b| term_cmp(a,b,false)); }
+            if tab.ordered && (f.starts_with("last") || f.starts_with("prev")) { keys.reverse(); }
+            let key = if args.len() == 1 {
+                keys.first().copied()
+            } else if tab.ordered {
+                let order = if f.starts_with("prev") { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+                keys.into_iter().find(|k| term_cmp(k,&args[1],false) == order)
+            } else {
+                let Some(pos) = keys.iter().position(|k| term_eq_exact(k,&args[1])) else {
+                    return Some(Err(vm.make_error("badarg")));
+                };
+                keys.into_iter().skip(pos+1).find(|k| !term_eq_exact(k,&args[1]))
+            };
+            match key {
+                None => Ok(Term::Atom(vm.intern("$end_of_table"))),
+                Some(k) if f.ends_with("_lookup") => {
+                    let rows = tab.rows.iter().filter(|r| matches!(r,Term::Tuple(t)
+                        if t.len() > kp && term_eq_exact(&t[kp],k))).cloned().collect();
+                    Ok(Term::tuple(vec![k.clone(),Term::list(rows)]))
+                }
+                Some(k) => Ok(k.clone()),
+            }
         }
         ("info", 1) => {
             if let Some(id) = resolve_ets_id(vm, &args[0]) {
@@ -3020,11 +3470,22 @@ fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 if let Some(tab) = vm.ets_tables.get(&id) {
                     let sz = tab.rows.len() as i128;
                     let nm = tab.name;
+                    let kp = tab.keypos as i128;
+                    let prot = tab.protection;
+                    let typ = if tab.ordered { "ordered_set" } else if tab.is_bag { "bag" } else { "set" };
+                    let named = vm.ets_by_name.get(&nm) == Some(&id);
                     if let Term::Atom(k) = args[1] {
                         match vm.atoms.get(k) {
                             "size" => return Some(Ok(Term::Int(sz))),
                             "name" => return Some(Ok(Term::Atom(nm))),
                             "memory" => return Some(Ok(Term::Int(sz * 64 + 300))),
+                            "protection" => return Some(Ok(Term::Atom(prot))),
+                            "type" => return Some(Ok(Term::Atom(vm.intern(typ)))),
+                            "keypos" => return Some(Ok(Term::Int(kp))),
+                            "named_table" => return Some(Ok(b_atom(vm, named))),
+                            "id" => return Some(Ok(Term::Ref(id))),
+                            "compressed" | "read_concurrency" | "write_concurrency" | "decentralized_counters" =>
+                                return Some(Ok(b_atom(vm, false))),
                             _ => return Some(Ok(Term::Atom(vm.intern("undefined")))),
                         }
                     }
@@ -3032,14 +3493,53 @@ fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             }
             Ok(Term::Atom(vm.intern("undefined")))
         }
-        ("match", 2) => {
+        ("all", 0) => {
+            let ids: Vec<Term> = vm.ets_tables.iter().map(|(&id, tab)| {
+                if vm.ets_by_name.get(&tab.name) == Some(&id) { Term::Atom(tab.name) } else { Term::Ref(id) }
+            }).collect();
+            Ok(Term::list(ids))
+        }
+        ("safe_fixtable", 2) => {
+            if resolve_ets_id(vm, &args[0]).is_some() && is_true(&vm.atoms, &args[1]).is_some() {
+                Ok(b_atom(vm, true))
+            } else {
+                Err(vm.make_error("badarg"))
+            }
+        }
+        ("is_compiled_ms", 1) => Ok(b_atom(vm, false)),
+        ("setopts", 2) => {
+            if resolve_ets_id(vm, &args[0]).is_some() && args[1].to_vec().is_some() {
+                Ok(b_atom(vm, true))
+            } else { Err(vm.make_error("badarg")) }
+        }
+        ("give_away", 3) => {
+            if resolve_ets_id(vm, &args[0]).is_some() && matches!(args[1], Term::Pid(_)) {
+                Ok(b_atom(vm, true))
+            } else { Err(vm.make_error("badarg")) }
+        }
+        ("slot", 2) => match (resolve_ets_id(vm, &args[0]), &args[1]) {
+            (Some(id), Term::Int(i)) if *i >= 0 => {
+                if let Some(tab) = vm.ets_tables.get(&id) {
+                    if *i == 0 { Ok(Term::list(tab.rows.clone())) }
+                    else { Ok(Term::Atom(vm.intern("$end_of_table"))) }
+                } else { Err(vm.make_error("badarg")) }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("internal_request_all", 0) => {
+            let ids: Vec<Term> = vm.ets_tables.iter().map(|(&id, tab)| {
+                if vm.ets_by_name.get(&tab.name) == Some(&id) { Term::Atom(tab.name) } else { Term::Ref(id) }
+            }).collect();
+            Ok(Term::list(ids))
+        }
+        ("match" | "match_object", 2) => {
             if let Some(id) = resolve_ets_id(vm, &args[0]) {
                 let rows = vm.ets_tables.get(&id).map(|t| t.rows.clone()).unwrap_or_default();
                 let mut out = Vec::new();
                 for r in &rows {
                     let mut binds = BTreeMap::new();
                     if ets_match_pat(vm, &args[1], r, &mut binds) {
-                        out.push(Term::list(binds.into_values().collect()));
+                        out.push(if f == "match_object" { r.clone() } else { Term::list(binds.into_values().collect()) });
                     }
                 }
                 Ok(Term::list(out))
@@ -3056,11 +3556,14 @@ fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 Ok(b_atom(vm, true))
             } else { Err(vm.make_error("badarg")) }
         }
-        ("select", 2) => {
+        ("select" | "select_count" | "select_reverse", 2) => {
             if let Some(id) = resolve_ets_id(vm, &args[0]) {
                 let rows = vm.ets_tables.get(&id).map(|t| t.rows.clone()).unwrap_or_default();
-                let res = eval_match_spec(vm, &rows, &args[1]);
-                Ok(Term::list(res))
+                let mut res = eval_match_spec(vm, &rows, &args[1]);
+                if f == "select_reverse" { res.reverse(); }
+                if f == "select_count" {
+                    Ok(Term::Int(res.iter().filter(|r| is_true(&vm.atoms,r) == Some(true)).count() as i128))
+                } else { Ok(Term::list(res)) }
             } else { Err(vm.make_error("badarg")) }
         }
         ("select_delete", 2) => {
@@ -3107,13 +3610,14 @@ fn bif_os(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 .collect();
             Ok(Term::list(vars))
         }
-        ("getenv", 1) => match term_to_utf8_string(&args[0]) {
+        ("getenv", 1 | 2) => match term_to_utf8_string(&args[0]) {
             Ok(k) => match std::env::var(&k) {
                 Ok(v) => Ok(Term::string(&v)),
-                Err(_) => Ok(b_atom(vm, false)),
+                Err(_) => Ok(args.get(1).cloned().unwrap_or_else(|| b_atom(vm, false))),
             },
             Err(()) => Err(vm.make_error("badarg")),
         },
+        ("system_time", 0 | 1) => return bif_erlang(vm, 0, f, args),
         ("getpid", 0) => Ok(Term::string(&std::process::id().to_string())),
         ("timestamp", 0) => {
             let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -3991,6 +4495,21 @@ fn bif_application(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
                     ])));
                 }
                 let app_name = vm.atoms.get(*app).to_string();
+                if vm.otp_libs {
+                    let descriptor = format!("{}.app", app_name);
+                    if let Some(dir) = vm.code_paths.iter().find(|d| d.join(&descriptor).is_file()) {
+                        if let Ok(deps) = fs::read_to_string(dir.join(format!("{}.deps", descriptor))) {
+                            for dep in deps.lines().filter(|s| !matches!(*s, "kernel" | "stdlib")) {
+                                let running = vm.started_apps.iter().any(|id| vm.atoms.get(*id) == dep);
+                                let installed = vm.code_paths.iter().any(|d| d.join(format!("{}.app", dep)).is_file());
+                                if !running || !installed {
+                                    return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")),
+                                        Term::tuple(vec![Term::Atom(vm.intern("not_started")), Term::Atom(vm.intern(dep))])])));
+                                }
+                            }
+                        }
+                    }
+                }
                 vm.started_apps.push(*app);
                 if let Some((mod_a, start_args)) = parse_app_file_mod(vm, &app_name) {
                     let start_f = vm.intern("start");
@@ -3999,8 +4518,10 @@ fn bif_application(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
                         Ok(Term::Tuple(v)) if !v.is_empty() && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "ok") => {
                             Ok(Term::Atom(vm.intern("ok")))
                         }
-                        Ok(other) => Ok(other),
-                        Err(e) => Err(e),
+                        other => {
+                            vm.started_apps.retain(|a| a != app);
+                            other
+                        }
                     }
                 } else {
                     Ok(Term::Atom(vm.intern("ok")))
@@ -4009,7 +4530,15 @@ fn bif_application(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
             _ => Err(vm.make_error("badarg")),
         },
         ("ensure_all_started", 1) => {
-            let _ = bif_application(vm, proc_idx, "start", args);
+            if let Term::Atom(app) = args[0] {
+                if vm.started_apps.contains(&app) {
+                    return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")),Term::Nil])));
+                }
+            }
+            match bif_application(vm, proc_idx, "start", args) {
+                Some(Ok(Term::Atom(a))) if vm.atoms.get(a) == "ok" => (),
+                other => return other,
+            }
             Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::list(vec![args[0].clone()])]))
         }
         ("stop", 1) => match &args[0] {
@@ -5439,13 +5968,40 @@ fn bif_crypto(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
         ("hash", 2) => {
             let mut buf = Vec::new();
             if collect_iolist(&args[1], &mut buf).is_err() { return Some(Err(vm.make_error("badarg"))); }
-            let alg = match &args[0] { Term::Atom(a) => vm.atoms.get(*a), _ => "md5" };
+            let alg = match &args[0] { Term::Atom(a) => vm.atoms.get(*a), _ => return Some(Err(vm.make_error("badarg"))) };
             let out = match alg {
                 "sha" | "sha1" => sha1_digest(&buf).to_vec(),
                 "sha256" => sha256_digest(&buf).to_vec(),
-                _ => md5_bytes(&buf).to_vec(),
+                "md5" => md5_bytes(&buf).to_vec(),
+                _ => return Some(Err(vm.make_error("badarg"))),
             };
             Ok(Term::Bin(BinVal::from_bytes(out)))
+        }
+        ("mac", 4) => {
+            let mac_type = match &args[0] { Term::Atom(a) => vm.atoms.get(*a), _ => return Some(Err(vm.make_error("badarg"))) };
+            if mac_type != "hmac" { return Some(Err(vm.make_error("badarg"))); }
+            let alg = match &args[1] { Term::Atom(a) => vm.atoms.get(*a), _ => return Some(Err(vm.make_error("badarg"))) };
+            let mut key = Vec::new();
+            let mut data = Vec::new();
+            if collect_iolist(&args[2], &mut key).is_err() || collect_iolist(&args[3], &mut data).is_err() {
+                return Some(Err(vm.make_error("badarg")));
+            }
+            let hash_fn: fn(&[u8]) -> Vec<u8> = match alg {
+                "sha256" => |d| sha256_digest(d).to_vec(),
+                "sha" | "sha1" => |d| sha1_digest(d).to_vec(),
+                "md5" => |d| md5_bytes(d).to_vec(),
+                _ => return Some(Err(vm.make_error("badarg"))),
+            };
+            let block_size = 64usize;
+            let mut k = if key.len() > block_size { hash_fn(&key) } else { key };
+            k.resize(block_size, 0u8);
+            let mut ipad = Vec::with_capacity(block_size + data.len());
+            let mut opad = Vec::with_capacity(block_size + 32);
+            for &b in &k { ipad.push(b ^ 0x36); opad.push(b ^ 0x5c); }
+            ipad.extend_from_slice(&data);
+            let inner = hash_fn(&ipad);
+            opad.extend_from_slice(&inner);
+            Ok(Term::Bin(BinVal::from_bytes(hash_fn(&opad))))
         }
         ("strong_rand_bytes", 1) => match args[0] {
             Term::Int(n) if n >= 0 => {
@@ -6041,6 +6597,24 @@ fn bif_error_logger(vm: &mut Vm, f: &str, _args: &[Term]) -> Option<Result<Term,
 
 fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     match (f, args.len()) {
+        ("get_arguments", 0) => {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+            let mut out = vec![Term::tuple(vec![
+                Term::Atom(vm.intern("home")),
+                Term::list(vec![Term::string(&home)]),
+            ])];
+            for (k, vals) in vm.cli_args.clone() {
+                let ka = vm.intern(&k);
+                let vlist: Vec<Term> = vals.into_iter().map(|s| Term::string(&s)).collect();
+                out.push(Term::tuple(vec![Term::Atom(ka), Term::list(vlist)]));
+            }
+            Some(Ok(Term::list(out)))
+        }
+        ("get_plain_arguments", 0) => Some(Ok(Term::Nil)),
+        ("get_status", 0) => Some(Ok(Term::tuple(vec![
+            Term::Atom(vm.intern("started")),
+            Term::Atom(vm.intern("started")),
+        ]))),
         ("get_argument", 1) => {
             if let Term::Atom(a) = args[0] {
                 let key = vm.atoms.get(a).to_string();
@@ -6349,7 +6923,8 @@ fn bif_qlc(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
             vm.next_ets += 1;
             let nm = vm.intern("qlc_cursor");
             let rows = items.to_vec().unwrap_or_default();
-            vm.ets_tables.insert(id, EtsTable { id, name: nm, keypos: 1, is_bag: true, rows });
+            let prot = vm.intern("public");
+            vm.ets_tables.insert(id, EtsTable { id, name: nm, keypos: 1, is_bag: true, ordered: false, protection: prot, rows });
             Ok(Term::Ref(id))
         }
         ("next_answers", 2) => match (&args[0], &args[1]) {

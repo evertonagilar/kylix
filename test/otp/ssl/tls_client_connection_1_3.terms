@@ -1,0 +1,25 @@
+%% OTP 29.2.1 — tls_client_connection_1_3
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, callback_mode, []}.
+{isolated, code_change, [undefined, undefined, sample, undefined]}.
+{isolated, config_error, [enter, undefined, sample]}.
+{isolated, connection, [enter, undefined, undefined]}.
+{isolated, downgrade, [sample, sample, sample]}.
+{isolated, format_status, [sample]}.
+{isolated, hello_middlebox_assert, [enter, undefined, sample]}.
+{isolated, hello_retry_middlebox_assert, [enter, undefined, sample]}.
+{isolated, init, [[]]}.
+{isolated, initial_hello, [enter, undefined, sample]}.
+{isolated, maybe_automatic_session_resumption, [undefined]}.
+{isolated, maybe_generate_client_shares, [#{}]}.
+{isolated, maybe_send_early_data, [undefined]}.
+{isolated, start, [enter, undefined, undefined]}.
+{isolated, terminate, [sample, undefined, sample]}.
+{isolated, user_hello, [enter, undefined, sample]}.
+{isolated, wait_cert, [sample, sample, sample]}.
+{isolated, wait_cert_cr, [enter, undefined, undefined]}.
+{isolated, wait_cv, [internal, undefined, undefined]}.
+{isolated, wait_ee, [enter, undefined, undefined]}.
+{isolated, wait_finished, [enter, undefined, undefined]}.
+{isolated, wait_sh, [enter, undefined, undefined]}.

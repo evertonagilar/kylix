@@ -1,0 +1,42 @@
+%% OTP 29.2.1 — proc_lib
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, format, [0]}.
+{isolated, format, [0, undefined]}.
+{isolated, format, [0, undefined, 1]}.
+{isolated, get_label, [undefined]}.
+{isolated, hibernate, [1, 1, 1]}.
+{isolated, init_ack, [undefined]}.
+{isolated, init_ack, [undefined, undefined]}.
+{isolated, init_fail, [undefined, undefined]}.
+{isolated, init_fail, [undefined, undefined, undefined]}.
+{isolated, init_p, [undefined, [], {fixture,inc}]}.
+{isolated, init_p, [undefined, [], 1, 1, 1]}.
+{isolated, initial_call, [undefined]}.
+{isolated, report_cb, [#{}, []]}.
+{isolated, set_label, [undefined]}.
+{isolated, spawn, [1]}.
+{isolated, spawn, [nonode@nohost, 1]}.
+{isolated, spawn, [1, 1, 1]}.
+{isolated, spawn, [nonode@nohost, 1, 1, 1]}.
+{isolated, spawn_link, [1]}.
+{isolated, spawn_link, [nonode@nohost, 1]}.
+{isolated, spawn_link, [1, 1, 1]}.
+{isolated, spawn_link, [nonode@nohost, 1, 1, 1]}.
+{isolated, spawn_opt, [1, []]}.
+{isolated, spawn_opt, [nonode@nohost, 1, []]}.
+{isolated, spawn_opt, [1, 1, 1, []]}.
+{isolated, spawn_opt, [nonode@nohost, 1, 1, 1, []]}.
+{isolated, start, [1, 1, 1]}.
+{isolated, start, [1, 1, 1, 0]}.
+{isolated, start, [1, 1, 1, 0, []]}.
+{isolated, start_link, [1, 1, 1]}.
+{isolated, start_link, [1, 1, 1, 0]}.
+{isolated, start_link, [1, 1, 1, 0, []]}.
+{isolated, start_monitor, [1, 1, 1]}.
+{isolated, start_monitor, [1, 1, 1, 0]}.
+{isolated, start_monitor, [1, 1, 1, 0, []]}.
+{isolated, stop, [[]]}.
+{isolated, stop, [[], sample, 0]}.
+{isolated, translate_initial_call, [undefined]}.
+{isolated, wake_up, [1, 1, 1]}.

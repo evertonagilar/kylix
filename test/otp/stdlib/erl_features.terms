@@ -1,0 +1,18 @@
+%% OTP 29.2.1 — erl_features
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, all, []}.
+{isolated, configurable, []}.
+{isolated, enabled, []}.
+{isolated, format_error, [{}]}.
+{isolated, format_error, [sample, []]}.
+{isolated, info, [undefined]}.
+{isolated, init_parse_state, [[], undefined]}.
+{isolated, keyword_fun, [[], undefined]}.
+{isolated, keyword_fun, [undefined, undefined, [], undefined]}.
+{isolated, keywords, []}.
+{isolated, keywords, [undefined]}.
+{isolated, long, [undefined]}.
+{isolated, short, [undefined]}.
+{isolated, update_parse_state, [undefined, undefined, [], undefined]}.
+{isolated, used, [lists]}.

@@ -1,0 +1,9 @@
+%% OTP 29.2.1 — httpd_misc_sup
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, init, [undefined]}.
+{isolated, start_auth_server, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, start_link, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, start_sec_server, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, stop_auth_server, [{127,0,0,1}, 0, "sample.txt"]}.
+{isolated, stop_sec_server, [{127,0,0,1}, 0, "sample.txt"]}.

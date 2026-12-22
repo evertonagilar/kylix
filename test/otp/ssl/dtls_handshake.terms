@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — dtls_handshake
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, client_hello, ["localhost", 0, [], [], sample, undefined]}.
+{isolated, client_hello, ["localhost", 0, undefined, [], #{}, sample, undefined, undefined]}.
+{isolated, cookie, [sample, {127,0,0,1}, 0, undefined]}.
+{isolated, encode_handshake, [undefined, 1, undefined]}.
+{isolated, fragment_handshake, [<<"abc">>, undefined]}.
+{isolated, get_dtls_handshake, [1, undefined, [], []]}.
+{isolated, hello, [undefined, #{}, undefined, undefined]}.
+{isolated, hello, [undefined, #{}, undefined, undefined, undefined]}.
+{isolated, hello_verify_request, [undefined, 1]}.

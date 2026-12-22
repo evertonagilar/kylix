@@ -1,0 +1,14 @@
+%% OTP 29.2.1 — trace
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, delivered, [undefined, undefined]}.
+{isolated, function, [undefined, lists, undefined, []]}.
+{isolated, info, [undefined, 0, sample]}.
+{isolated, port, [undefined, 0, undefined, []]}.
+{isolated, process, [undefined, [], undefined, []]}.
+{isolated, recv, [undefined, undefined, []]}.
+{isolated, send, [undefined, undefined, []]}.
+{isolated, session_create, [sample, undefined, []]}.
+{isolated, session_destroy, [undefined]}.
+{isolated, session_info, [all]}.
+{isolated, system, [undefined, sample, sample]}.

@@ -1,0 +1,32 @@
+%% OTP 29.2.1 — gen_tcp_socket
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, accept, [{}, 0]}.
+{isolated, callback_mode, []}.
+{isolated, cancel_monitor, [undefined]}.
+{isolated, close, [{}]}.
+{isolated, connect, [undefined, [], 0]}.
+{isolated, connect, [{127,0,0,1}, 0, [], 0]}.
+{isolated, controlling_process, [{}, undefined]}.
+{isolated, fdopen, [undefined, undefined]}.
+{isolated, getopts, [{}, []]}.
+{isolated, getstat, [{}, sample]}.
+{isolated, handle_event, [info, {}, sample, {}]}.
+{isolated, info, [{}]}.
+{isolated, init, [{}]}.
+{isolated, listen, [0, undefined]}.
+{isolated, monitor, [{}]}.
+{isolated, peername, [{}]}.
+{isolated, recv, [{}, 1, 0]}.
+{isolated, send, [{}, sample]}.
+{isolated, sendfile, [{}, "sample.txt", 1, 1]}.
+{isolated, setopts, [{}, []]}.
+{isolated, shutdown, [{}, undefined]}.
+{isolated, socket_setopts, [undefined, []]}.
+{isolated, socket_to_list, [{}]}.
+{isolated, sockname, [{}]}.
+{isolated, socknames, [undefined]}.
+{isolated, terminate, [sample, sample, undefined]}.
+{isolated, unrecv, [{}, sample]}.
+{isolated, which_packet_type, [{}]}.
+{isolated, which_sockets, []}.

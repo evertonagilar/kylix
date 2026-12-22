@@ -1,0 +1,8 @@
+%% OTP 29.2.1 — sasl_report_tty_h
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, handle_call, [undefined, sample]}.
+{isolated, handle_event, [{}, sample]}.
+{isolated, handle_info, [undefined, sample]}.
+{isolated, init, [sample]}.
+{isolated, terminate, [sample, sample]}.

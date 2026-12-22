@@ -1,0 +1,12 @@
+%% OTP 29.2.1 — systools
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, compile_rel, [undefined, undefined, []]}.
+{isolated, make_relup, [undefined, [], []]}.
+{isolated, make_relup, [undefined, [], [], []]}.
+{isolated, make_script, [[]]}.
+{isolated, make_script, [undefined, undefined]}.
+{isolated, make_tar, [undefined]}.
+{isolated, make_tar, [undefined, undefined]}.
+{isolated, script2boot, ["sample.txt"]}.
+{isolated, script2boot, ["sample.txt", undefined, undefined]}.

@@ -1,0 +1,5 @@
+%% OTP 29.2.1 — edlin_key
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, get_key_map, []}.
+{isolated, get_valid_escape_key, [[], {}]}.

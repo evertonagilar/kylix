@@ -1,0 +1,72 @@
+%% OTP 29.2.1 — code
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, add_path, ["sample.txt"]}.
+{isolated, add_path, ["sample.txt", undefined]}.
+{isolated, add_patha, ["sample.txt"]}.
+{isolated, add_patha, ["sample.txt", undefined]}.
+{isolated, add_paths, [[]]}.
+{isolated, add_paths, [[], undefined]}.
+{isolated, add_pathsa, [[]]}.
+{isolated, add_pathsa, [[], undefined]}.
+{isolated, add_pathsz, [[]]}.
+{isolated, add_pathsz, [[], undefined]}.
+{isolated, add_pathz, ["sample.txt"]}.
+{isolated, add_pathz, ["sample.txt", undefined]}.
+{isolated, all_available, []}.
+{isolated, all_loaded, []}.
+{isolated, atomic_load, [[]]}.
+{isolated, clash, []}.
+{isolated, clear_cache, []}.
+{isolated, compiler_dir, []}.
+{isolated, coverage_support, []}.
+{isolated, del_path, [sample]}.
+{isolated, del_paths, [[]]}.
+{isolated, delete, [lists]}.
+{isolated, ensure_loaded, [lists]}.
+{isolated, ensure_modules_loaded, [[]]}.
+{isolated, finish_loading, [{}]}.
+{isolated, get_chunk, [<<"abc">>, undefined]}.
+{isolated, get_coverage, [1, lists]}.
+{isolated, get_coverage_mode, []}.
+{isolated, get_coverage_mode, [lists]}.
+{isolated, get_debug_info, [lists]}.
+{isolated, get_doc, [lists]}.
+{isolated, get_doc, [lists, #{}]}.
+{isolated, get_mode, []}.
+{isolated, get_object_code, [lists]}.
+{isolated, get_path, []}.
+{isolated, is_loaded, [lists]}.
+{isolated, is_sticky, [lists]}.
+{isolated, lib_dir, []}.
+{isolated, lib_dir, [sample]}.
+{isolated, lib_dir, [sample, undefined]}.
+{isolated, load_abs, ["sample.txt"]}.
+{isolated, load_abs, ["sample.txt", 1]}.
+{isolated, load_binary, [lists, "sample.txt", <<"abc">>]}.
+{isolated, load_file, [lists]}.
+{isolated, modified_modules, []}.
+{isolated, module_md5, [<<"abc">>]}.
+{isolated, module_status, []}.
+{isolated, module_status, [[]]}.
+{isolated, objfile_extension, []}.
+{isolated, prepare_loading, [[]]}.
+{isolated, priv_dir, [sample]}.
+{isolated, purge, [lists]}.
+{isolated, replace_path, [sample, "sample.txt"]}.
+{isolated, replace_path, [sample, "sample.txt", undefined]}.
+{isolated, reset_coverage, [lists]}.
+{isolated, root_dir, []}.
+{isolated, set_coverage_mode, [1]}.
+{isolated, set_path, [[]]}.
+{isolated, set_path, [[], undefined]}.
+{isolated, soft_purge, [lists]}.
+{isolated, start_link, []}.
+{isolated, stick_dir, ["sample.txt"]}.
+{isolated, stick_mod, [lists]}.
+{isolated, stop, []}.
+{isolated, unstick_dir, ["sample.txt"]}.
+{isolated, unstick_mod, [lists]}.
+{isolated, where_is_file, ["sample.txt"]}.
+{isolated, where_is_file, [[], undefined]}.
+{isolated, which, [lists]}.

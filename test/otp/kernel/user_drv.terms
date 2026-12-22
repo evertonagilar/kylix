@@ -1,0 +1,14 @@
+%% OTP 29.2.1 — user_drv
+{module_info,[]}.
+{module_info,[module]}.
+{isolated, callback_mode, []}.
+{isolated, flush, []}.
+{isolated, init, [[]]}.
+{isolated, init, [internal, undefined, {}]}.
+{isolated, server, [{}, {}, undefined]}.
+{isolated, start, []}.
+{isolated, start, [[]]}.
+{isolated, start_shell, []}.
+{isolated, start_shell, [[]]}.
+{isolated, switch_loop, [internal, init, sample]}.
+{isolated, whereis_group, []}.
