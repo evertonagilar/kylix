@@ -2,6 +2,7 @@
 
 VERSION := 1.0.0
 KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+RUSTC := $(shell command -v rustc 2>/dev/null || echo $(HOME)/.cargo/bin/rustc)
 SRCS = src/kylix_front.erl src/kylix_mid.erl src/kylix_beam.erl
 VM_SRCS = vm/kylix_vm.rs vm/kylix_bif.rs
 
@@ -27,7 +28,7 @@ bootstrap: stage2
 
 vm: $(VM_SRCS)
 	@mkdir -p build
-	rustc --edition 2021 -O vm/kylix_vm.rs -o build/kylix_vm
+	$(RUSTC) --edition 2021 -O vm/kylix_vm.rs -o build/kylix_vm
 	@./build/kylix_vm --version
 
 stage3: bootstrap vm
