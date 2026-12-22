@@ -48,6 +48,9 @@ make test-compat
 # Suítes oficiais do compilador Erlang/OTP (lib/compiler/test/*_SUITE.erl) no Kylix + Kylix VM
 make test-otp
 
+# Fuzzing diferencial (300 funções aleatórias: erlc+erl == kylix+BEAM == kylix+kylix_vm)
+make test-fuzz
+
 # Build e execução real do erlangMS/ems-bus (+ 9 dependências) compilado pelo Kylix Stage 2
 make test-emsbus
 
