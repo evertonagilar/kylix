@@ -112,6 +112,10 @@ compile_ast(ModAST, Opts) ->
         Err -> Err
     end.
 
+main(["--version"]) ->
+    io:format("Kylix 1.0.0 (Erlang/OTP ~s compatible)~n", [erlang:system_info(otp_release)]);
+main(["-v"]) ->
+    io:format("Kylix 1.0.0 (Erlang/OTP ~s compatible)~n", [erlang:system_info(otp_release)]);
 main(Args) ->
     {Opts, Files} = parse_cli_args(Args, [], []),
     Results = [compile_file(F, Opts) || F <- Files],
@@ -1328,7 +1332,7 @@ assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, NumLabels, _Opts)
             [{vsn, [VsnNum]} | Attrs]
     end,
     AttrChunk = iff_chunk(<<"Attr">>, term_to_binary(AttrList, [{minor_version, 2}, deterministic])),
-    CInfChunk = iff_chunk(<<"CInf">>, term_to_binary([{version, "kylix-0.1"}], [{minor_version, 2}, deterministic])),
+    CInfChunk = iff_chunk(<<"CInf">>, term_to_binary([{version, "kylix-1.0.0"}], [{minor_version, 2}, deterministic])),
 
     AllChunks = iolist_to_binary([Essentials, LocChunk, AttrChunk, CInfChunk, LineChunk]),
     Size = byte_size(AllChunks),

@@ -1,5 +1,6 @@
-.PHONY: all stage0 stage1 stage2 bootstrap shim env unenv test test-compat test-emsbus fetch-emsbus clean
+.PHONY: all stage0 stage1 stage2 bootstrap shim env unenv release test test-compat test-emsbus fetch-emsbus clean
 
+VERSION := 1.0.0
 KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 SRCS = src/kylix_front.erl src/kylix_mid.erl src/kylix_beam.erl
 
@@ -19,8 +20,20 @@ stage2: stage1
 
 bootstrap: stage2
 	@diff -rq build/stage1 build/stage2
+	@erl -noshell -eval 'Fs = ["build/stage2/kylix_front.beam", "build/stage2/kylix_mid.beam", "build/stage2/kylix_beam.beam"], lists:foreach(fun(F) -> {ok, {_, [{compile_info, Info}]}} = beam_lib:chunks(F, [compile_info]), "kylix-$(VERSION)" = proplists:get_value(version, Info) end, Fs), io:format("SELF-HOSTING STAMP OK: all Stage-2 beams stamped \"kylix-$(VERSION)\"~n"), halt(0).'
 	@sha256sum build/stage1/*.beam build/stage2/*.beam
 	@echo "BOOTSTRAP FIXPOINT OK: Stage 1 and Stage 2 are byte-for-byte identical!"
+
+release: shim
+	@mkdir -p build/release/kylix-$(VERSION)/ebin build/release/kylix-$(VERSION)/shim build/release/kylix-$(VERSION)/bin build/release/kylix-$(VERSION)/src
+	@cp build/stage2/*.beam build/release/kylix-$(VERSION)/ebin/
+	@cp build/shim/compile.beam build/release/kylix-$(VERSION)/shim/
+	@cp bin/kylix-run bin/erlc build/release/kylix-$(VERSION)/bin/
+	@cp src/*.erl build/release/kylix-$(VERSION)/src/
+	@cp Makefile README.md build/release/kylix-$(VERSION)/
+	@(cd build/release/kylix-$(VERSION) && sha256sum ebin/*.beam shim/*.beam > SHA256SUMS)
+	@tar -czf build/release/kylix-$(VERSION).tar.gz -C build/release kylix-$(VERSION)
+	@echo "RELEASE OK: build/release/kylix-$(VERSION).tar.gz"
 
 shim: bootstrap
 	@mkdir -p build/shim

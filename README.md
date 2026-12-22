@@ -1,4 +1,4 @@
-# Kylix
+# Kylix v1.0.0
 
 Um compilador minimalista, *self-hosting*, escrito em Erlang em **apenas 3 arquivos**, sem módulos próprios de runtime/stdlib e compatível com o ecossistema **Erlang/OTP 29**.
 
@@ -54,7 +54,7 @@ cd test/projects/ems-bus
 ./start.sh
 ```
 
-`bin/kylix-run` coloca o shim `compile.beam` (compilado pelo próprio Kylix Stage 2) e `bin/erlc` à frente do compilador oficial do OTP via `ERL_AFLAGS` e `PATH`, garantindo que 100% dos `.beam` gerados pelo `rebar3` sejam compilados pelo Kylix (`compile_info` com `{version, "kylix-0.1"}`).
+`bin/kylix-run` coloca o shim `compile.beam` (compilado pelo próprio Kylix Stage 2) e `bin/erlc` à frente do compilador oficial do OTP via `ERL_AFLAGS` e `PATH`, garantindo que 100% dos `.beam` gerados pelo `rebar3` sejam compilados pelo Kylix (`compile_info` com `{version, "kylix-1.0.0"}`).
 
 ### Compilar arquivos diretamente com o Kylix Stage 2
 
