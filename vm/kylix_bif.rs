@@ -72,6 +72,7 @@ pub fn try_bif(
         "json" => bif_json(vm, &f, args),
         "sys" => bif_sys(vm, &f, args),
         "erts_debug" => bif_erts_debug(vm, &f, args),
+        "asn1rt_nif" => bif_asn1rt_nif(vm, &f, args),
         _ => None,
     }
 }
@@ -444,6 +445,12 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         ("integer_to_binary", 1) => match args[0].as_bigint() {
             Some(bi) => Ok(Term::Bin(BinVal::from_bytes(bi.to_radix_string(10).into_bytes()))),
             None => Err(vm.make_error("badarg")),
+        },
+        ("integer_to_binary", 2) => match (args[0].as_bigint(), &args[1]) {
+            (Some(bi), Term::Int(base)) if *base >= 2 && *base <= 36 => {
+                Ok(Term::Bin(BinVal::from_bytes(bi.to_radix_string(*base as u32).into_bytes())))
+            }
+            _ => Err(vm.make_error("badarg")),
         },
         ("list_to_integer", 1) => match args[0].to_string_lossy() {
             Some(s) => match BigInt::from_radix_str(&s, 10) {
@@ -1266,6 +1273,23 @@ fn bif_lists(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Res
         }
         ("last", 1) => match args[0].to_vec() {
             Some(v) if !v.is_empty() => Ok(v.into_iter().last().unwrap()),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("nth", 2) => match (&args[0], args[1].to_vec()) {
+            (Term::Int(n), Some(v)) if *n >= 1 && (*n as usize) <= v.len() => Ok(v[*n as usize - 1].clone()),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("seq", 3) => match (&args[0], &args[1], &args[2]) {
+            (Term::Int(a), Term::Int(b), Term::Int(step)) if *step != 0 => {
+                let mut out = Vec::new();
+                let mut cur = *a;
+                if *step > 0 {
+                    while cur <= *b { out.push(Term::Int(cur)); cur += *step; }
+                } else {
+                    while cur >= *b { out.push(Term::Int(cur)); cur += *step; }
+                }
+                Ok(Term::list(out))
+            }
             _ => Err(vm.make_error("function_clause")),
         },
         ("concat", 1) => match args[0].to_vec() {
@@ -2139,11 +2163,34 @@ fn bif_string(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             _ => Err(vm.make_error("badarg")),
         },
         ("replace", 3) => match (term_to_utf8_string(&args[0]), term_to_utf8_string(&args[1]), term_to_utf8_string(&args[2])) {
-            (Ok(s), Ok(pat), Ok(rep)) => Ok(wrap_like(&args[0], s.replacen(&pat, &rep, 1))),
+            (Ok(s), Ok(pat), Ok(rep)) => {
+                if let Some(pos) = s.find(&pat) {
+                    let parts = vec![wrap_like(&args[0], s[..pos].to_string()), wrap_like(&args[2], rep), wrap_like(&args[0], s[pos + pat.len()..].to_string())];
+                    Ok(Term::list(parts))
+                } else {
+                    Ok(Term::list(vec![args[0].clone()]))
+                }
+            }
             _ => Err(vm.make_error("badarg")),
         },
-        ("replace", 4) => match (term_to_utf8_string(&args[0]), term_to_utf8_string(&args[1]), term_to_utf8_string(&args[2])) {
-            (Ok(s), Ok(pat), Ok(rep)) => Ok(wrap_like(&args[0], s.replace(&pat, &rep))),
+        ("replace", 4) => match (term_to_utf8_string(&args[0]), term_to_utf8_string(&args[1]), term_to_utf8_string(&args[2]), &args[3]) {
+            (Ok(s), Ok(pat), Ok(rep), Term::Atom(w)) if vm.atoms.get(*w) == "all" => {
+                let segs: Vec<&str> = s.split(&pat).collect();
+                let mut out = Vec::new();
+                for (i, seg) in segs.iter().enumerate() {
+                    if i > 0 { out.push(wrap_like(&args[2], rep.clone())); }
+                    out.push(wrap_like(&args[0], (*seg).to_string()));
+                }
+                Ok(Term::list(out))
+            }
+            (Ok(s), Ok(pat), Ok(rep), _) => {
+                if let Some(pos) = s.find(&pat) {
+                    let parts = vec![wrap_like(&args[0], s[..pos].to_string()), wrap_like(&args[2], rep), wrap_like(&args[0], s[pos + pat.len()..].to_string())];
+                    Ok(Term::list(parts))
+                } else {
+                    Ok(Term::list(vec![args[0].clone()]))
+                }
+            }
             _ => Err(vm.make_error("badarg")),
         },
         ("find", 2) => match (term_to_utf8_string(&args[0]), term_to_utf8_string(&args[1])) {
@@ -2159,6 +2206,39 @@ fn bif_string(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
 
 fn bif_proplists(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
+        ("is_defined", 2) => match args[1].to_vec() {
+            Some(list) => {
+                let found = list.iter().any(|item| match item {
+                    Term::Tuple(t) if t.len() >= 1 => term_eq_exact(&t[0], &args[0]),
+                    other => term_eq_exact(other, &args[0]),
+                });
+                Ok(b_atom(vm, found))
+            }
+            None => Err(vm.make_error("badarg")),
+        },
+        ("lookup", 2) => match args[1].to_vec() {
+            Some(list) => {
+                for item in list {
+                    match &item {
+                        Term::Tuple(t) if t.len() >= 1 && term_eq_exact(&t[0], &args[0]) => return Some(Ok(item)),
+                        other if term_eq_exact(other, &args[0]) => return Some(Ok(Term::tuple(vec![args[0].clone(), b_atom(vm, true)]))),
+                        _ => {}
+                    }
+                }
+                Ok(Term::Atom(vm.intern("none")))
+            }
+            None => Err(vm.make_error("badarg")),
+        },
+        ("delete", 2) => match args[1].to_vec() {
+            Some(list) => {
+                let kept: Vec<Term> = list.into_iter().filter(|item| match item {
+                    Term::Tuple(t) if t.len() >= 1 => !term_eq_exact(&t[0], &args[0]),
+                    other => !term_eq_exact(other, &args[0]),
+                }).collect();
+                Ok(Term::list(kept))
+            }
+            None => Err(vm.make_error("badarg")),
+        },
         ("get_value", 2) | ("get_value", 3) => {
             let def = if args.len() == 3 { args[2].clone() } else { Term::Atom(vm.intern("undefined")) };
             match args[1].to_vec() {
@@ -5839,11 +5919,19 @@ fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     match (f, args.len()) {
         ("get_argument", 1) => {
             if let Term::Atom(a) = args[0] {
-                if vm.atoms.get(a) == "home" {
+                let key = vm.atoms.get(a).to_string();
+                if key == "home" {
                     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
                     return Some(Ok(Term::tuple(vec![
                         Term::Atom(vm.intern("ok")),
                         Term::list(vec![Term::list(vec![Term::string(&home)])]),
+                    ])));
+                }
+                if let Some(vals) = vm.cli_args.get(&key).cloned() {
+                    let vlist: Vec<Term> = vals.into_iter().map(|s| Term::list(vec![Term::string(&s)])).collect();
+                    return Some(Ok(Term::tuple(vec![
+                        Term::Atom(vm.intern("ok")),
+                        Term::list(vlist),
                     ])));
                 }
             }
@@ -5886,7 +5974,7 @@ fn bif_httpd_util(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Ex
                 Term::Int(200) => "OK", Term::Int(201) => "Created", Term::Int(204) => "No Content",
                 Term::Int(301) => "Moved Permanently", Term::Int(302) => "Found", Term::Int(304) => "Not Modified",
                 Term::Int(400) => "Bad Request", Term::Int(401) => "Unauthorized", Term::Int(403) => "Forbidden",
-                Term::Int(404) => "Not Found", Term::Int(405) => "Method Not Allowed",
+                Term::Int(404) => "Object Not Found", Term::Int(405) => "Method Not Allowed",
                 Term::Int(500) => "Internal Server Error", Term::Int(503) => "Service Unavailable",
                 _ => "OK",
             };
@@ -6153,6 +6241,127 @@ fn bif_qlc(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
         ("delete_cursor", 1) => {
             if let Term::Ref(id) = args[0] { vm.ets_tables.remove(&id); }
             Ok(Term::Atom(vm.intern("ok")))
+        }
+        _ => return None,
+    })
+}
+
+fn ber_decode_one(bytes: &[u8], pos: &mut usize) -> Option<Term> {
+    if *pos >= bytes.len() { return None; }
+    let first = bytes[*pos];
+    *pos += 1;
+    let class = ((first >> 6) & 0x03) as i128;
+    let constructed = (first & 0x20) != 0;
+    let mut tag_num = (first & 0x1F) as i128;
+    if tag_num == 31 {
+        tag_num = 0;
+        loop {
+            if *pos >= bytes.len() { return None; }
+            let b = bytes[*pos];
+            *pos += 1;
+            tag_num = (tag_num << 7) | ((b & 0x7F) as i128);
+            if (b & 0x80) == 0 { break; }
+        }
+    }
+    let tag = (class << 16) | tag_num;
+    if *pos >= bytes.len() { return None; }
+    let lb = bytes[*pos];
+    *pos += 1;
+    let len = if (lb & 0x80) == 0 {
+        lb as usize
+    } else {
+        let n = (lb & 0x7F) as usize;
+        if n == 0 || *pos + n > bytes.len() { return None; }
+        let mut l = 0usize;
+        for _ in 0..n { l = (l << 8) | (bytes[*pos] as usize); *pos += 1; }
+        l
+    };
+    if *pos + len > bytes.len() { return None; }
+    let end = *pos + len;
+    let val = if constructed {
+        let mut items = Vec::new();
+        while *pos < end {
+            items.push(ber_decode_one(bytes, pos)?);
+        }
+        Term::list(items)
+    } else {
+        let slice = bytes[*pos..end].to_vec();
+        *pos = end;
+        Term::Bin(BinVal::from_bytes(slice))
+    };
+    Some(Term::tuple(vec![Term::Int(tag), val]))
+}
+
+fn ber_encode_one(t: &Term, out: &mut Vec<u8>) -> Result<(), ()> {
+    match t {
+        Term::Tuple(v) if v.len() == 2 => {
+            let tag = match v[0] { Term::Int(n) => n, _ => return Err(()) };
+            let class = ((tag >> 16) & 0x03) as u8;
+            let tag_num = (tag & 0xFFFF) as u32;
+            let mut body = Vec::new();
+            let constructed = match &v[1] {
+                Term::Nil => true,
+                Term::Cons(_) => {
+                    for item in v[1].to_vec().ok_or(())? { ber_encode_one(&item, &mut body)?; }
+                    true
+                }
+                _ => {
+                    collect_iolist(&v[1], &mut body)?;
+                    false
+                }
+            };
+            let first = (class << 6) | (if constructed { 0x20 } else { 0 });
+            if tag_num < 31 {
+                out.push(first | (tag_num as u8));
+            } else {
+                out.push(first | 31);
+                let mut tmp = Vec::new();
+                let mut x = tag_num;
+                while x > 0 { tmp.push((x & 0x7F) as u8); x >>= 7; }
+                for (i, &b) in tmp.iter().rev().enumerate() {
+                    out.push(if i + 1 < tmp.len() { b | 0x80 } else { b });
+                }
+            }
+            let len = body.len();
+            if len < 128 {
+                out.push(len as u8);
+            } else {
+                let mut lb = Vec::new();
+                let mut l = len;
+                while l > 0 { lb.push((l & 0xFF) as u8); l >>= 8; }
+                lb.reverse();
+                out.push(0x80 | (lb.len() as u8));
+                out.extend_from_slice(&lb);
+            }
+            out.extend_from_slice(&body);
+            Ok(())
+        }
+        _ => Err(()),
+    }
+}
+
+fn bif_asn1rt_nif(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, args.len()) {
+        ("decode_ber_tlv", 1) => match &args[0] {
+            Term::Bin(b) if b.bit_len % 8 == 0 => {
+                let bytes = b.to_bytes_aligned();
+                let mut pos = 0usize;
+                match ber_decode_one(&bytes, &mut pos) {
+                    Some(tlv) => {
+                        let rest = Term::Bin(BinVal::from_bytes(bytes[pos..].to_vec()));
+                        Ok(Term::tuple(vec![tlv, rest]))
+                    }
+                    None => Err(vm.make_error("badarg")),
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("encode_ber_tlv", 1) => {
+            let mut out = Vec::new();
+            match ber_encode_one(&args[0], &mut out) {
+                Ok(()) => Ok(Term::Bin(BinVal::from_bytes(out))),
+                Err(()) => Err(vm.make_error("badarg")),
+            }
         }
         _ => return None,
     })

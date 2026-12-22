@@ -1,0 +1,475 @@
+%%%-------------------------------------------------------------------
+%%% Kylix Rigorous Differential BIF Test Suite (`kylix_vm` vs `erl`)
+%%% Runs the EXACT same BIF test groups on official `erl` (oracle)
+%%% and inside `./build/kylix_vm`, serializing every result via ETF
+%%% and asserting strict =:= equality on both values AND exceptions.
+%%%-------------------------------------------------------------------
+-module(kylix_bif_test).
+-export([run/0, main/1, run_all_groups/0]).
+-record(rec, {a, b}).
+
+run() ->
+    io:format("~n=== Kylix Differential BIF Verification (`kylix_vm` vs `erl`) ===~n~n"),
+    OutDir = "build/bif_test",
+    ok = filelib:ensure_dir(OutDir ++ "/x"),
+    {ok, ?MODULE} = kylix_beam:compile_file("test/kylix_bif_test.erl", [{outdir, OutDir}]),
+    Oracle = run_all_groups(),
+
+    VmOut = filename:absname(filename:join(OutDir, "vm_bifs.etf")),
+    VmBin = filename:absname("build/kylix_vm"),
+    OutAbs = filename:absname(OutDir),
+    Cmd = lists:flatten(io_lib:format(
+        "timeout 20 \"~s\" -pa \"~s\" -main kylix_bif_test \"~s\" 2>&1; echo \"EXIT=$?\"",
+        [VmBin, OutAbs, VmOut])),
+    Log = os:cmd(Cmd),
+    case string:find(Log, "EXIT=0") of
+        nomatch ->
+            io:format("  [FAIL] kylix_vm crashed:~n~s~n", [Log]),
+            halt(1);
+        _ -> ok
+    end,
+    {ok, Bin} = file:read_file(VmOut),
+    VmRes = binary_to_term(Bin),
+
+    {Pass, Fail} = compare_groups(Oracle, VmRes, 0, 0),
+    io:format("~n=== Differential BIF Suite: ~p passed, ~p failed ===~n", [Pass, Fail]),
+    case Fail of
+        0 -> halt(0);
+        _ -> halt(1)
+    end.
+
+main([OutFile]) ->
+    Res = run_all_groups(),
+    ok = file:write_file(OutFile, term_to_binary(Res, [{minor_version, 2}, deterministic])),
+    ok.
+
+compare_groups([], [], P, F) -> {P, F};
+compare_groups([{Name, OList} | TO], [{Name, VList} | TV], P, F) ->
+    Mismatches = diff_items(1, OList, VList, []),
+    case Mismatches of
+        [] ->
+            io:format("  [PASS] bif:~-18s (~p/~p exact =:=)~n",
+                      [atom_to_list(Name), length(OList), length(OList)]),
+            compare_groups(TO, TV, P + length(OList), F);
+        _ ->
+            io:format("  [FAIL] bif:~-18s (~p/~p mismatched)~n",
+                      [atom_to_list(Name), length(Mismatches), length(OList)]),
+            lists:foreach(fun({Idx, O, V}) ->
+                io:format("         #~p: erl=~p  kylix_vm=~p~n", [Idx, O, V])
+            end, lists:sublist(Mismatches, 6)),
+            compare_groups(TO, TV, P + length(OList) - length(Mismatches), F + length(Mismatches))
+    end.
+
+diff_items(_, [], [], Acc) -> lists:reverse(Acc);
+diff_items(I, [A | TA], [B | TB], Acc) ->
+    case A =:= B of
+        true -> diff_items(I + 1, TA, TB, Acc);
+        false -> diff_items(I + 1, TA, TB, [{I, A, B} | Acc])
+    end.
+
+safe(F) ->
+    try {ok, F()}
+    catch C:R -> {exc, C, R}
+    end.
+
+run_all_groups() ->
+    [
+        {erlang_arith, grp_erlang_arith()},
+        {erlang_types, grp_erlang_types()},
+        {erlang_struct, grp_erlang_struct()},
+        {erlang_conv, grp_erlang_conv()},
+        {lists, grp_lists()},
+        {maps, grp_maps()},
+        {sets, grp_sets()},
+        {binary, grp_binary()},
+        {unicode, grp_unicode()},
+        {string, grp_string()},
+        {proplists, grp_proplists()},
+        {filename, grp_filename()},
+        {io_lib, grp_io_lib()},
+        {math, grp_math()},
+        {ets, grp_ets()},
+        {calendar, grp_calendar()},
+        {base64_crypto, grp_base64_crypto()},
+        {re, grp_re()},
+        {data_structs, grp_data_structs()},
+        {web_inet_misc, grp_web_inet_misc()}
+    ].
+
+grp_erlang_arith() ->
+    [
+        safe(fun() -> +42 end),
+        safe(fun() -> -42 end),
+        safe(fun() -> bnot 0 end),
+        safe(fun() -> bnot (-1) end),
+        safe(fun() -> not true end),
+        safe(fun() -> not false end),
+        safe(fun() -> 10 + 32 end),
+        safe(fun() -> 10 - 32 end),
+        safe(fun() -> 6 * 7 end),
+        safe(fun() -> 10 / 4 end),
+        safe(fun() -> -10 div 3 end),
+        safe(fun() -> -10 rem 3 end),
+        safe(fun() -> 1 div 0 end),
+        safe(fun() -> 1 / 0 end),
+        safe(fun() -> (1 bsl 100) + (1 bsl 100) end),
+        safe(fun() -> (1 bsl 100) bsr 50 end),
+        safe(fun() -> 16#F0 band 16#3C end),
+        safe(fun() -> 16#F0 bor 16#0F end),
+        safe(fun() -> 16#FF bxor 16#0F end),
+        safe(fun() -> abs(-99) end),
+        safe(fun() -> abs(-3.5) end),
+        safe(fun() -> float(7) end),
+        safe(fun() -> round(3.6) end),
+        safe(fun() -> round(-3.6) end),
+        safe(fun() -> trunc(-3.9) end),
+        safe(fun() -> ceil(3.1) end),
+        safe(fun() -> ceil(-3.1) end),
+        safe(fun() -> floor(3.9) end),
+        safe(fun() -> floor(-3.1) end),
+        safe(fun() -> min(1, 1.0) end),
+        safe(fun() -> max(2, 1.5) end),
+        safe(fun() -> (1 == 1.0) end),
+        safe(fun() -> (1 =:= 1.0) end),
+        safe(fun() -> (1 < atom) end),
+        safe(fun() -> [1, 2] ++ [3, 4] end),
+        safe(fun() -> [1, 2, 3, 2, 1] -- [2, 1] end)
+    ].
+
+grp_erlang_types() ->
+    [
+        safe(fun() -> is_atom(ok) end),
+        safe(fun() -> is_boolean(true) end),
+        safe(fun() -> is_boolean(ok) end),
+        safe(fun() -> is_integer(42) end),
+        safe(fun() -> is_integer(1 bsl 100) end),
+        safe(fun() -> is_float(1.5) end),
+        safe(fun() -> is_number(1.5) end),
+        safe(fun() -> is_list([]) end),
+        safe(fun() -> is_list([1 | 2]) end),
+        safe(fun() -> is_tuple({a, b}) end),
+        safe(fun() -> is_map(#{a => 1}) end),
+        safe(fun() -> is_binary(<<1, 2>>) end),
+        safe(fun() -> is_binary(<<1:3>>) end),
+        safe(fun() -> is_bitstring(<<1:3>>) end),
+        safe(fun() -> is_pid(self()) end),
+        safe(fun() -> is_reference(make_ref()) end),
+        safe(fun() -> is_port(self()) end),
+        safe(fun() -> is_function(fun(X) -> X end) end),
+        safe(fun() -> is_function(fun(X) -> X end, 1) end),
+        safe(fun() -> is_function(fun(X) -> X end, 2) end),
+        safe(fun() -> is_record({rec, 1, 2}, rec) end),
+        safe(fun() -> is_record({rec, 1, 2}, rec, 3) end),
+        safe(fun() -> is_record({rec, 1, 2}, rec, 4) end)
+    ].
+
+grp_erlang_struct() ->
+    [
+        safe(fun() -> hd([10, 20]) end),
+        safe(fun() -> tl([10, 20]) end),
+        safe(fun() -> hd([]) end),
+        safe(fun() -> length([a, b, c]) end),
+        safe(fun() -> tuple_size({a, b, c}) end),
+        safe(fun() -> element(2, {a, b, c}) end),
+        safe(fun() -> element(5, {a, b, c}) end),
+        safe(fun() -> setelement(2, {a, b, c}, z) end),
+        safe(fun() -> tuple_to_list({1, 2, 3}) end),
+        safe(fun() -> list_to_tuple([1, 2, 3]) end),
+        safe(fun() -> erlang:append_element({1, 2}, 3) end),
+        safe(fun() -> erlang:delete_element(2, {1, 2, 3}) end),
+        safe(fun() -> map_size(#{a => 1, b => 2}) end),
+        safe(fun() -> is_map_key(a, #{a => 1}) end),
+        safe(fun() -> is_map_key(z, #{a => 1}) end),
+        safe(fun() -> byte_size(<<1, 2, 3>>) end),
+        safe(fun() -> bit_size(<<1:5>>) end),
+        safe(fun() -> iolist_size([<<"ab">>, [99, <<"de">>]]) end),
+        safe(fun() -> iolist_to_binary([<<"ab">>, [99, <<"de">>]]) end),
+        safe(fun() -> begin put(bif_k1, v1), put(bif_k2, v1), R = {get(bif_k1), lists:sort(get_keys(v1)), erase(bif_k1), get(bif_k1)}, erase(bif_k2), R end end),
+        safe(fun() -> erlang:md5(<<"hello">>) end),
+        safe(fun() -> binary_to_term(term_to_binary({a, [1, 2], #{k => <<"v">>}}, [{minor_version, 2}, deterministic])) end)
+    ].
+
+grp_erlang_conv() ->
+    [
+        safe(fun() -> integer_to_list(255) end),
+        safe(fun() -> integer_to_list(255, 16) end),
+        safe(fun() -> integer_to_list(-255, 16) end),
+        safe(fun() -> integer_to_binary(255) end),
+        safe(fun() -> integer_to_binary(255, 16) end),
+        safe(fun() -> list_to_integer("12345") end),
+        safe(fun() -> list_to_integer("-ff", 16) end),
+        safe(fun() -> list_to_integer("bad") end),
+        safe(fun() -> binary_to_integer(<<"-42">>) end),
+        safe(fun() -> atom_to_list(hello) end),
+        safe(fun() -> atom_to_binary(hello, utf8) end),
+        safe(fun() -> list_to_atom("kylix_test_atom") end),
+        safe(fun() -> list_to_existing_atom("ok") end),
+        safe(fun() -> binary_to_atom(<<"hello">>, utf8) end),
+        safe(fun() -> binary_to_existing_atom(<<"ok">>, utf8) end),
+        safe(fun() -> list_to_binary([1, 2, 3]) end),
+        safe(fun() -> binary_to_list(<<1, 2, 3>>) end)
+    ].
+
+grp_lists() ->
+    [
+        safe(fun() -> lists:reverse([1, 2, 3]) end),
+        safe(fun() -> lists:reverse([1, 2], [3, 4]) end),
+        safe(fun() -> lists:append([[1, 2], [3], [4, 5]]) end),
+        safe(fun() -> lists:flatten([1, [2, [3, []]], 4]) end),
+        safe(fun() -> lists:concat([abc, 123, "def"]) end),
+        safe(fun() -> lists:join(sep, [a, b, c]) end),
+        safe(fun() -> lists:sum([1, 2, 3, 4]) end),
+        safe(fun() -> lists:duplicate(3, x) end),
+        safe(fun() -> lists:delete(2, [1, 2, 3, 2]) end),
+        safe(fun() -> lists:member(2, [1, 2, 3]) end),
+        safe(fun() -> lists:nth(2, [a, b, c]) end),
+        safe(fun() -> lists:last([a, b, c]) end),
+        safe(fun() -> lists:prefix([1, 2], [1, 2, 3]) end),
+        safe(fun() -> lists:prefix([1, 3], [1, 2, 3]) end),
+        safe(fun() -> lists:seq(1, 5) end),
+        safe(fun() -> lists:seq(1, 10, 3) end),
+        safe(fun() -> lists:sort([3, 1, 2, 1]) end),
+        safe(fun() -> lists:usort([3, 1, 2, 1]) end),
+        safe(fun() -> lists:keyfind(b, 1, [{a, 1}, {b, 2}]) end),
+        safe(fun() -> lists:keymember(z, 1, [{a, 1}, {b, 2}]) end),
+        safe(fun() -> lists:keydelete(a, 1, [{a, 1}, {b, 2}]) end),
+        safe(fun() -> lists:keyreplace(b, 1, [{a, 1}, {b, 2}], {b, 99}) end),
+        safe(fun() -> lists:keystore(c, 1, [{a, 1}], {c, 3}) end),
+        safe(fun() -> lists:keytake(a, 1, [{a, 1}, {b, 2}]) end),
+        safe(fun() -> lists:keysort(2, [{a, 3}, {b, 1}, {c, 2}]) end),
+        safe(fun() -> lists:map(fun(X) -> X + 1 end, [1, 2, 3]) end),
+        safe(fun() -> lists:filter(fun(X) -> X > 1 end, [1, 2, 3]) end),
+        safe(fun() -> lists:filtermap(fun(X) when X > 1 -> {true, X * 10}; (_) -> false end, [1, 2, 3]) end),
+        safe(fun() -> lists:foldl(fun(X, A) -> [X | A] end, [], [1, 2, 3]) end),
+        safe(fun() -> lists:foldr(fun(X, A) -> [X | A] end, [], [1, 2, 3]) end),
+        safe(fun() -> lists:mapfoldl(fun(X, A) -> {X * 2, A + X} end, 0, [1, 2, 3]) end),
+        safe(fun() -> lists:all(fun(X) -> X > 0 end, [1, 2, 3]) end),
+        safe(fun() -> lists:any(fun(X) -> X > 2 end, [1, 2, 3]) end),
+        safe(fun() -> lists:dropwhile(fun(X) -> X < 3 end, [1, 2, 3, 1, 4]) end)
+    ].
+
+grp_maps() ->
+    M = #{a => 1, b => 2, c => 3},
+    [
+        safe(fun() -> maps:new() end),
+        safe(fun() -> maps:size(M) end),
+        safe(fun() -> maps:get(b, M) end),
+        safe(fun() -> maps:get(z, M) end),
+        safe(fun() -> maps:get(z, M, def) end),
+        safe(fun() -> maps:find(a, M) end),
+        safe(fun() -> maps:find(z, M) end),
+        safe(fun() -> maps:put(d, 4, M) end),
+        safe(fun() -> maps:remove(b, M) end),
+        safe(fun() -> maps:is_key(c, M) end),
+        safe(fun() -> lists:sort(maps:keys(M)) end),
+        safe(fun() -> lists:sort(maps:values(M)) end),
+        safe(fun() -> lists:sort(maps:to_list(M)) end),
+        safe(fun() -> maps:from_list([{x, 1}, {y, 2}]) end),
+        safe(fun() -> maps:merge(#{a => 1, b => 2}, #{b => 20, c => 30}) end),
+        safe(fun() -> maps:take(b, M) end),
+        safe(fun() -> maps:take(z, M) end),
+        safe(fun() -> maps:with([a, c, z], M) end),
+        safe(fun() -> maps:without([b, z], M) end),
+        safe(fun() -> maps:filter(fun(_, V) -> V >= 2 end, M) end),
+        safe(fun() -> maps:map(fun(_, V) -> V * 10 end, M) end),
+        safe(fun() -> maps:fold(fun(_, V, Acc) -> V + Acc end, 0, M) end),
+        safe(fun() -> maps:get(a, not_a_map) end)
+    ].
+
+grp_sets() ->
+    S1 = sets:from_list([1, 2, 3]),
+    S2 = sets:from_list([2, 3, 4]),
+    [
+        safe(fun() -> sets:size(sets:new()) end),
+        safe(fun() -> sets:size(S1) end),
+        safe(fun() -> sets:is_element(2, S1) end),
+        safe(fun() -> sets:is_element(9, S1) end),
+        safe(fun() -> lists:sort(sets:to_list(sets:add_element(9, S1))) end),
+        safe(fun() -> lists:sort(sets:to_list(sets:del_element(2, S1))) end),
+        safe(fun() -> lists:sort(sets:to_list(sets:union(S1, S2))) end),
+        safe(fun() -> lists:sort(sets:to_list(sets:intersection(S1, S2))) end),
+        safe(fun() -> lists:sort(sets:to_list(sets:subtract(S1, S2))) end)
+    ].
+
+grp_binary() ->
+    [
+        safe(fun() -> binary:encode_unsigned(258) end),
+        safe(fun() -> binary:copy(<<"ab">>, 3) end),
+        safe(fun() -> binary:at(<<"hello">>, 1) end),
+        safe(fun() -> binary:first(<<"hello">>) end),
+        safe(fun() -> binary:last(<<"hello">>) end),
+        safe(fun() -> binary:part(<<"abcdef">>, 2, 3) end),
+        safe(fun() -> binary:part(<<"abcdef">>, 4, -2) end),
+        safe(fun() -> binary:match(<<"hello world">>, <<"wor">>) end),
+        safe(fun() -> binary:match(<<"hello world">>, <<"zzz">>) end),
+        safe(fun() -> binary:split(<<"a,b,c">>, <<",">>) end),
+        safe(fun() -> binary:split(<<"a,b,c,">>, <<",">>, [global, trim]) end),
+        safe(fun() -> binary:split(<<"a,,b,">>, <<",">>, [global, trim_all]) end),
+        safe(fun() -> binary:replace(<<"foo bar foo">>, <<"foo">>, <<"baz">>) end),
+        safe(fun() -> binary:replace(<<"foo bar foo">>, <<"foo">>, <<"baz">>, [global]) end)
+    ].
+
+grp_unicode() ->
+    [
+        safe(fun() -> unicode:characters_to_list(<<"Olá"/utf8>>) end),
+        safe(fun() -> unicode:characters_to_binary("Olá") end),
+        safe(fun() -> unicode:characters_to_binary("AB", unicode, {utf16, big}) end),
+        safe(fun() -> unicode:characters_to_binary("AB", unicode, {utf16, little}) end),
+        safe(fun() -> unicode:characters_to_binary("A", unicode, {utf32, big}) end)
+    ].
+
+grp_string() ->
+    [
+        safe(fun() -> string:len("hello") end),
+        safe(fun() -> string:substr("abcdef", 2, 3) end),
+        safe(fun() -> string:sub_string("abcdef", 2, 4) end),
+        safe(fun() -> string:slice("abcdef", 2, 3) end),
+        safe(fun() -> string:slice(<<"abcdef">>, 2, 3) end),
+        safe(fun() -> string:to_lower("HeLLo") end),
+        safe(fun() -> string:lowercase(<<"HeLLo">>) end),
+        safe(fun() -> string:to_upper("HeLLo") end),
+        safe(fun() -> string:trim("  hi  ") end),
+        safe(fun() -> string:trim(<<"--hi--">>, both, "-") end),
+        safe(fun() -> string:trim("  hi  ", leading) end),
+        safe(fun() -> string:trim("  hi  ", trailing) end),
+        safe(fun() -> string:chr("abcabc", $b) end),
+        safe(fun() -> string:str("hello world", "world") end),
+        safe(fun() -> string:tokens("a:b::c", ":") end),
+        safe(fun() -> string:join(["a", "b", "c"], "-") end),
+        safe(fun() -> string:split("a,b,c", ",", all) end),
+        safe(fun() -> string:split(<<"a,b,c">>, <<",">>, all) end),
+        safe(fun() -> string:replace("a-b-c", "-", "_", all) end),
+        safe(fun() -> string:find("hello world", "wor") end),
+        safe(fun() -> string:find("hello", "zzz") end)
+    ].
+
+grp_proplists() ->
+    L = [flag, {a, 1}, {b, 2}, {a, 9}],
+    [
+        safe(fun() -> proplists:get_value(a, L) end),
+        safe(fun() -> proplists:get_value(flag, L) end),
+        safe(fun() -> proplists:get_value(missing, L) end),
+        safe(fun() -> proplists:get_value(missing, L, def) end),
+        safe(fun() -> proplists:is_defined(flag, L) end),
+        safe(fun() -> proplists:is_defined(missing, L) end),
+        safe(fun() -> proplists:lookup(a, L) end),
+        safe(fun() -> proplists:delete(a, L) end)
+    ].
+
+grp_filename() ->
+    [
+        safe(fun() -> filename:dirname("/a/b/c.erl") end),
+        safe(fun() -> filename:basename("/a/b/c.erl") end),
+        safe(fun() -> filename:join(["/a", "b", "c.erl"]) end),
+        safe(fun() -> filename:join("/a/b", "c.erl") end),
+        safe(fun() -> filename:split("/a/b/c.erl") end),
+        safe(fun() -> filename:split("a/b/c.erl") end),
+        safe(fun() -> filename:extension("/a/b/c.erl") end),
+        safe(fun() -> filename:extension("/a/b/noext") end),
+        safe(fun() -> filename:rootname("/a/b/c.erl") end)
+    ].
+
+grp_io_lib() ->
+    [
+        safe(fun() -> lists:flatten(io_lib:format("~p", [<<"Okatsu">>])) end),
+        safe(fun() -> lists:flatten(io_lib:format("~p", [<<0, 1, 2>>])) end),
+        safe(fun() -> lists:flatten(io_lib:format("~s=~p", ["x", 42])) end),
+        safe(fun() -> lists:flatten(io_lib:format("~~", [])) end),
+        safe(fun() -> io_lib:printable_list("hello") end)
+    ].
+
+grp_math() ->
+    [
+        safe(fun() -> math:pow(2, 10) end),
+        safe(fun() -> math:sqrt(16) end),
+        safe(fun() -> math:log2(8) end),
+        safe(fun() -> math:log10(1000) end)
+    ].
+
+grp_ets() ->
+    T = ets:new(bif_ets_t, [set]),
+    [
+        safe(fun() -> ets:insert(T, [{a, 10}, {b, 20}]) end),
+        safe(fun() -> ets:insert_new(T, {a, 99}) end),
+        safe(fun() -> ets:insert_new(T, {c, 30}) end),
+        safe(fun() -> ets:lookup(T, a) end),
+        safe(fun() -> ets:lookup_element(T, b, 2) end),
+        safe(fun() -> ets:update_counter(T, a, {2, 5}) end),
+        safe(fun() -> ets:update_counter(T, z, {2, 1}, {z, 100}) end),
+        safe(fun() -> ets:info(T, size) end),
+        safe(fun() -> lists:sort(ets:select(T, [{{'$1', '$2'}, [{'>', '$2', 20}], ['$1']}])) end),
+        safe(fun() -> ets:take(T, c) end),
+        safe(fun() -> ets:delete(T, b) end),
+        safe(fun() -> ets:delete_all_objects(T) end),
+        safe(fun() -> ets:info(T, size) end),
+        safe(fun() -> ets:delete(T) end)
+    ].
+
+grp_calendar() ->
+    DT = {{2026, 12, 22}, {18, 30, 0}},
+    [
+        safe(fun() -> calendar:datetime_to_gregorian_seconds(DT) end),
+        safe(fun() -> calendar:gregorian_seconds_to_datetime(calendar:datetime_to_gregorian_seconds(DT)) end),
+        safe(fun() -> calendar:seconds_to_daystime(90061) end),
+        safe(fun() -> calendar:day_of_the_week({2026, 12, 22}) end),
+        safe(fun() -> calendar:now_to_datetime({1700, 0, 0}) end)
+    ].
+
+grp_base64_crypto() ->
+    [
+        safe(fun() -> base64:encode(<<"hello world">>) end),
+        safe(fun() -> base64:decode(<<"aGVsbG8gd29ybGQ=">>) end),
+        safe(fun() -> base64:decode_to_string(<<"aGVsbG8=">>) end),
+        safe(fun() -> crypto:hash(md5, <<"abc">>) end),
+        safe(fun() -> crypto:hash(sha, <<"abc">>) end),
+        safe(fun() -> crypto:hash(sha256, <<"abc">>) end)
+    ].
+
+grp_re() ->
+    [
+        safe(fun() -> case re:run(<<"abc123">>, "^[a-z]+[0-9]{1,4}$") of {match, _} -> matched; X -> X end end),
+        safe(fun() -> re:run(<<"123abc">>, "^[a-z]+$") end),
+        safe(fun() -> re:replace("a {{ www_path }}/x", "{{.?www_path.?}}", "/tmp", [global, {return, list}]) end),
+        safe(fun() -> re:replace(<<"a-b-c">>, "-", "_", [global, {return, binary}]) end),
+        safe(fun() -> re:split("a,b,c", ",", [{return, list}]) end)
+    ].
+
+grp_data_structs() ->
+    Q0 = queue:new(),
+    Q1 = queue:in(1, queue:in(2, Q0)),
+    G0 = gb_trees:empty(),
+    G1 = gb_trees:insert(a, 10, gb_trees:enter(b, 20, G0)),
+    O0 = orddict:new(),
+    O1 = orddict:store(b, 2, orddict:store(a, 1, O0)),
+    [
+        safe(fun() -> queue:len(Q1) end),
+        safe(fun() -> queue:peek_r(Q1) end),
+        safe(fun() -> {V, Q2} = queue:out(Q1), {V, queue:len(Q2)} end),
+        safe(fun() -> gb_trees:lookup(a, G1) end),
+        safe(fun() -> gb_trees:lookup(z, G1) end),
+        safe(fun() -> gb_trees:get(b, G1) end),
+        safe(fun() -> lists:sort(gb_trees:values(gb_trees:delete_any(a, G1))) end),
+        safe(fun() -> orddict:find(a, O1) end),
+        safe(fun() -> orddict:find(z, O1) end),
+        safe(fun() -> orddict:append(k, 2, orddict:append(k, 1, orddict:new())) end)
+    ].
+
+grp_web_inet_misc() ->
+    [
+        safe(fun() -> inet:parse_address("127.0.0.1") end),
+        safe(fun() -> inet:parse_address("not_an_ip") end),
+        safe(fun() -> inet:ntoa({127, 0, 0, 1}) end),
+        safe(fun() -> inet_parse:address("10.0.0.1") end),
+        safe(fun() -> httpd_util:day(1) end),
+        safe(fun() -> httpd_util:month(12) end),
+        safe(fun() -> httpd_util:reason_phrase(404) end),
+        safe(fun() -> uri_string:dissect_query(<<"a=1&b=2&flag">>) end),
+        safe(fun() -> json:decode(<<"{\"a\":1,\"b\":[true,null,\"hi\"]}">>) end),
+        safe(fun() -> timer:seconds(5) end),
+        safe(fun() -> timer:now_diff({1, 2, 500}, {1, 1, 200}) end),
+        safe(fun() ->
+            Pkt = <<48,42, 2,1,1, 96,37, 2,1,3, 4,22,"uid=admin,dc=unb,dc=br", 128,8,"password">>,
+            {Tlv, <<>>} = asn1rt_nif:decode_ber_tlv(Pkt),
+            {Tlv, iolist_to_binary(asn1rt_nif:encode_ber_tlv(Tlv)) =:= Pkt}
+        end)
+    ].

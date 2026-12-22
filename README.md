@@ -42,6 +42,9 @@ make stage3
 # Rodar os 20 testes de runtime da Kylix VM (OTP, Mnesia, TCP, regex, crypto) + Stage-3
 make test-vm
 
+# Suíte diferencial rigorosa de BIFs (282 verificações exatas =:= kylix_vm vs erl)
+make test-bifs
+
 # Suíte diferencial kylix vs erlc + compilação/validação de toda a stdlib OTP 29
 make test-compat
 

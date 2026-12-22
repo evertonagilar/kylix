@@ -1,4 +1,4 @@
-.PHONY: all stage0 stage1 stage2 stage3 bootstrap vm shim env unenv release test test-compat test-vm test-otp test-fuzz test-emsbus test-emsbus-vm run-emsbus-vm fetch-emsbus fetch-otp-tests clean
+.PHONY: all stage0 stage1 stage2 stage3 bootstrap vm shim env unenv release test test-compat test-vm test-bifs test-otp test-fuzz test-emsbus test-emsbus-vm run-emsbus-vm fetch-emsbus fetch-otp-tests clean
 
 VERSION := 1.0.0
 KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
@@ -105,43 +105,53 @@ test-emsbus-vm: vm fetch-emsbus
 	@if [ ! -d /tmp/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
 		$(MAKE) --no-print-directory shim && (cd test/projects/ems-bus && "$(KYLIX_ROOT)/bin/kylix-run" ./build.sh); \
 	fi
-	@echo "=== Kylix VM Live Test: erlangMS/ems-bus (ZERO erl/beam.smp) ==="
+	@echo "=== Kylix VM Live Test: erlangMS/ems-bus HTTP + OAuth2 + LDAP (ZERO erl/beam.smp) ==="
 	@cd test/projects/ems-bus && ( \
+		CONF_DIR="/tmp/emsbus_vm_test_conf"; \
+		rm -rf "$$CONF_DIR" && mkdir -p "$$CONF_DIR"; \
+		printf '[{"id":1,"name":"kylix_app","description":"Kylix Test Client","secret":"kylix_secret","redirect_uri":"http://127.0.0.1:2301/","active":true}]\n' > "$$CONF_DIR/clients.json"; \
+		printf '[{"id":1,"name":"Kylix Test User","login":"kylix_user","password":"kylix_pass","passwd_crypto":"","active":true,"admin":true,"type":1,"email":"kylix@unb.br","type_email":1}]\n' > "$$CONF_DIR/users.json"; \
+		printf '{"enable_services":["ems_ldap_server"],"disable_services":[],"client_path_search":"%s/clients.json","user_path_search":"%s/users.json","tcp_listen_address":["0.0.0.0"],"tcp_allowed_address":["*.*.*.*"],"ldap_admin":"uid=admin,dc=unb,dc=br","ldap_password_admin":"kylix_ldap_pass","authorization":"oauth2","oauth2_with_check_constraint":false,"oauth2_refresh_token":7200,"auth_default_scope":["user_fs"],"auth_default_scope_ldap":["user_fs"],"auth_password_check_between_scope":true,"sufixo_email_institucional":"@unb.br","force_https":false,"debug":false}\n' "$$CONF_DIR" "$$CONF_DIR" > "$$CONF_DIR/emsbus.conf"; \
 		"$(KYLIX_ROOT)/build/kylix_vm" -sname emsbus_vm_test -setcookie erlangms \
+			-conf "$$CONF_DIR/emsbus.conf" \
 			$$(for d in /tmp/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
 			-run ems_bus start -keepalive > /tmp/emsbus_kylix_vm_test.log 2>&1 & \
 		VMPID=$$!; \
 		trap 'kill $$VMPID 2>/dev/null || true; wait $$VMPID 2>/dev/null || true' EXIT; \
 		for i in $$(seq 1 40); do \
-			if curl -s -m 1 http://127.0.0.1:2301/ >/dev/null 2>&1; then break; fi; \
+			if curl -s -m 1 http://127.0.0.1:2301/ >/dev/null 2>&1; then sleep 0.5; break; fi; \
 			sleep 0.5; \
 		done; \
 		R200=$$(curl -i -s -m 5 http://127.0.0.1:2301/); \
 		echo "$$R200" | grep -q "200 OK" && echo "$$R200" | grep -q "It works" || { echo "FAIL /"; echo "$$R200"; exit 1; }; \
-		echo "  [1/8] GET / -> HTTP 200 OK: $$(echo "$$R200" | tail -n 1)"; \
+		echo "  [1/10] GET / -> HTTP 200 OK: $$(echo "$$R200" | tail -n 1)"; \
 		R404=$$(curl -i -s -m 5 http://127.0.0.1:2301/unknown_route); \
 		echo "$$R404" | grep -q "404 Not Found" && echo "$$R404" | grep -q "enoent_service_contract" || { echo "FAIL /unknown_route"; echo "$$R404"; exit 1; }; \
-		echo "  [2/8] GET /unknown_route -> HTTP 404: $$(echo "$$R404" | tail -n 1)"; \
+		echo "  [2/10] GET /unknown_route -> HTTP 404: $$(echo "$$R404" | tail -n 1)"; \
 		ROA=$$(curl -i -s -m 5 http://127.0.0.1:2301/.well-known/oauth-authorization-server); \
 		echo "$$ROA" | grep -q "200 OK" && echo "$$ROA" | grep -q "authorization_endpoint" || { echo "FAIL OAuth2 metadata"; echo "$$ROA"; exit 1; }; \
-		echo "  [3/8] GET /.well-known/oauth-authorization-server -> HTTP 200 OK (OAuth2 metadata)"; \
+		echo "  [3/10] GET /.well-known/oauth-authorization-server -> HTTP 200 OK (OAuth2 metadata)"; \
 		RROB=$$(curl -i -s -m 5 http://127.0.0.1:2301/robots.txt); \
 		echo "$$RROB" | grep -q "200 OK" && echo "$$RROB" | grep -q "User-agent" || { echo "FAIL /robots.txt"; echo "$$RROB"; exit 1; }; \
-		echo "  [4/8] GET /robots.txt -> HTTP 200 OK (static text file)"; \
+		echo "  [4/10] GET /robots.txt -> HTTP 200 OK (static text file)"; \
 		FAVC=$$(curl -s -o /tmp/ems_fav.ico -w "%{http_code}" -m 5 http://127.0.0.1:2301/favicon.ico); \
 		FAVSZ=$$(wc -c < /tmp/ems_fav.ico); \
 		[ "$$FAVC" = "200" ] && [ "$$FAVSZ" = "1406" ] || { echo "FAIL /favicon.ico (HTTP $$FAVC, $${FAVSZ}B)"; exit 1; }; \
-		echo "  [5/8] GET /favicon.ico -> HTTP 200 OK ($${FAVSZ}B binary static file)"; \
+		echo "  [5/10] GET /favicon.ico -> HTTP 200 OK ($${FAVSZ}B binary static file)"; \
 		R401=$$(curl -i -s -m 5 http://127.0.0.1:2301/userinfo); \
 		echo "$$R401" | grep -q "401 Unauthorized" && echo "$$R401" | grep -q "invalid_token" || { echo "FAIL /userinfo"; echo "$$R401"; exit 1; }; \
-		echo "  [6/8] GET /userinfo -> HTTP 401 Unauthorized (OAuth2 guard)"; \
+		echo "  [6/10] GET /userinfo -> HTTP 401 Unauthorized (OAuth2 guard)"; \
 		ROPT=$$(curl -i -s -X OPTIONS -m 5 http://127.0.0.1:2301/); \
 		echo "$$ROPT" | grep -q "200 OK" && echo "$$ROPT" | grep -qi "access-control-allow-methods" || { echo "FAIL OPTIONS /"; echo "$$ROPT"; exit 1; }; \
-		echo "  [7/8] OPTIONS / -> HTTP 200 OK (CORS preflight)"; \
+		echo "  [7/10] OPTIONS / -> HTTP 200 OK (CORS preflight)"; \
 		OKC=$$( (for k in 1 2 3 4 5; do curl -s -o /dev/null -w "%{http_code}\n" -m 5 http://127.0.0.1:2301/ & done; wait) | grep -c "^200$$"); \
 		[ "$$OKC" = "5" ] || { echo "FAIL concurrent GET / ($$OKC/5)"; exit 1; }; \
-		echo "  [8/8] 5x concurrent GET / -> 5/5 HTTP 200 OK"; \
-		echo "=== Kylix VM Live Test (ems-bus, 8/8 checks): PASSED ==="; \
+		echo "  [8/10] 5x concurrent GET / -> 5/5 HTTP 200 OK"; \
+		OA_TOK=$$(curl -s -m 5 -X POST "http://127.0.0.1:2301/authorize?grant_type=password&username=kylix_user&password=kylix_pass&client_id=1&client_secret=kylix_secret"); \
+		echo "$$OA_TOK" | grep -q '"access_token"' && echo "$$OA_TOK" | grep -q '"kylix_user"' || { echo "FAIL OAuth2 POST /authorize"; echo "$$OA_TOK"; exit 1; }; \
+		echo "  [9/10] POST /authorize (OAuth2 password grant) -> HTTP 200 OK (access_token minted for kylix_user)"; \
+		python3 -c 'import socket; bind=lambda dn,pw:(lambda s:(s.sendall((lambda m:bytes([0x30,len(m)])+m)(bytes([2,1,1])+(lambda b:bytes([0x60,len(b)])+b)(bytes([2,1,3,4,len(dn)])+dn+bytes([0x80,len(pw)])+pw))),r:=s.recv(4096),s.close(),r)[3])(socket.create_connection(("127.0.0.1",2389),timeout=5)); r1=bind(b"uid=admin,dc=unb,dc=br",b"kylix_ldap_pass"); r2=bind(b"uid=kylix_user,dc=unb,dc=br",b"kylix_pass"); r3=bind(b"uid=admin,dc=unb,dc=br",b"wrong_pass"); assert b"\x0a\x01\x00" in r1, r1.hex(); assert b"\x0a\x01\x00" in r2, r2.hex(); assert b"\x0a\x01\x32" in r3, r3.hex(); print("  [10/10] LDAPv3 TCP :2389 -> BindResponse admin+user success (0x00) + wrong_pass rejected (0x32)")' || exit 1; \
+		echo "=== Kylix VM Live Test (ems-bus HTTP + OAuth2 + LDAP, 10/10 checks): PASSED ==="; \
 	)
 
 fetch-otp-tests:
@@ -166,7 +176,12 @@ test-fuzz: bootstrap vm
 	erlc -o build/test test/kylix_fuzz_test.erl
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_fuzz_test:run().'
 
-test: test-compat test-vm test-otp test-fuzz test-emsbus test-emsbus-vm
+test-bifs: bootstrap vm
+	@mkdir -p build/test build/bif_test
+	erlc -o build/test test/kylix_bif_test.erl
+	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_bif_test:run().'
+
+test: test-compat test-vm test-bifs test-otp test-fuzz test-emsbus test-emsbus-vm
 
 clean:
 	rm -rf build erl_crash.dump test/projects/ems-bus/priv/db

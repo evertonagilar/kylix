@@ -1586,6 +1586,7 @@ pub struct Vm {
     pub node_name: String,
     pub cookie: String,
     pub keepalive: bool,
+    pub cli_args: HashMap<String, Vec<String>>,
     pub last_undef: Option<String>,
     pub start_time: Instant,
     pub halted: Option<i32>,
@@ -1628,6 +1629,7 @@ impl Vm {
             node_name: "nonode@nohost".to_string(),
             cookie: "nocookie".to_string(),
             keepalive: false,
+            cli_args: HashMap::new(),
             last_undef: None,
             start_time: Instant::now(),
             halted: None,
@@ -4344,6 +4346,7 @@ fn main() {
     let mut keepalive = false;
     let mut sname: Option<String> = None;
     let mut cookie: Option<String> = None;
+    let mut cli_args: HashMap<String, Vec<String>> = HashMap::new();
     let mut i = 0;
 
     while i < args.len() {
@@ -4395,6 +4398,10 @@ fn main() {
                     std::process::exit(1);
                 }
             }
+            arg if arg.starts_with('-') && i + 1 < args.len() && !args[i + 1].starts_with('-') => {
+                cli_args.entry(arg[1..].to_string()).or_default().push(args[i + 1].clone());
+                i += 2;
+            }
             _ => { i += 1; }
         }
     }
@@ -4409,6 +4416,7 @@ fn main() {
 
     let mut vm = Vm::new(paths);
     vm.keepalive = keepalive;
+    vm.cli_args = cli_args;
     if let Some(sn) = sname {
         vm.node_name = if sn.contains('@') { sn } else { format!("{}@localhost", sn) };
     }
