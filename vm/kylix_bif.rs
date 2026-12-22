@@ -2225,6 +2225,41 @@ fn bif_filename(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>
             }
             Err(()) => Err(vm.make_error("badarg")),
         },
+        ("split", 1) => match term_to_utf8_string(&args[0]) {
+            Ok(s) => {
+                let is_bin = matches!(args[0], Term::Bin(_));
+                let mut parts: Vec<Term> = Vec::new();
+                if s.starts_with('/') {
+                    parts.push(if is_bin { Term::Bin(BinVal::from_bytes(b"/".to_vec())) } else { Term::string("/") });
+                }
+                for seg in s.split('/').filter(|x| !x.is_empty()) {
+                    parts.push(if is_bin { Term::Bin(BinVal::from_bytes(seg.as_bytes().to_vec())) } else { Term::string(seg) });
+                }
+                Ok(Term::list(parts))
+            }
+            Err(()) => Err(vm.make_error("badarg")),
+        },
+        ("extension", 1) => match term_to_utf8_string(&args[0]) {
+            Ok(s) => {
+                let ext = Path::new(&s).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+                let res = if matches!(args[0], Term::Bin(_)) { Term::Bin(BinVal::from_bytes(ext.into_bytes())) } else { Term::string(&ext) };
+                Ok(res)
+            }
+            Err(()) => Err(vm.make_error("badarg")),
+        },
+        ("rootname", 1) => match term_to_utf8_string(&args[0]) {
+            Ok(s) => {
+                let p = Path::new(&s);
+                let res_s = match (p.parent(), p.file_stem()) {
+                    (Some(par), Some(st)) if !par.as_os_str().is_empty() => par.join(st).to_string_lossy().to_string(),
+                    (_, Some(st)) => st.to_string_lossy().to_string(),
+                    _ => s,
+                };
+                let res = if matches!(args[0], Term::Bin(_)) { Term::Bin(BinVal::from_bytes(res_s.into_bytes())) } else { Term::string(&res_s) };
+                Ok(res)
+            }
+            Err(()) => Err(vm.make_error("badarg")),
+        },
         _ => return None,
     })
 }
@@ -5268,17 +5303,20 @@ fn parse_re_seq(cs: &[char], i: &mut usize) -> ReNode {
                     '{' => {
                         if let Some(rel) = cs[*i + 1..].iter().position(|&c| c == '}') {
                             let spec: String = cs[*i + 1..*i + 1 + rel].iter().collect();
-                            *i += rel + 2;
-                            if *i < cs.len() && cs[*i] == '?' { *i += 1; }
-                            let (min, max) = if let Some((a, b)) = spec.split_once(',') {
-                                let lo = a.trim().parse().unwrap_or(0);
-                                let hi = if b.trim().is_empty() { usize::MAX } else { b.trim().parse().unwrap_or(lo) };
-                                (lo, hi)
-                            } else {
-                                let n = spec.trim().parse().unwrap_or(1);
-                                (n, n)
-                            };
-                            node = ReNode::Rep { inner: Box::new(node), min, max };
+                            let valid_quant = !spec.is_empty() && spec.chars().all(|c| c.is_ascii_digit() || c == ',' || c == ' ');
+                            if valid_quant {
+                                *i += rel + 2;
+                                if *i < cs.len() && cs[*i] == '?' { *i += 1; }
+                                let (min, max) = if let Some((a, b)) = spec.split_once(',') {
+                                    let lo = a.trim().parse().unwrap_or(0);
+                                    let hi = if b.trim().is_empty() { usize::MAX } else { b.trim().parse().unwrap_or(lo) };
+                                    (lo, hi)
+                                } else {
+                                    let n = spec.trim().parse().unwrap_or(1);
+                                    (n, n)
+                                };
+                                node = ReNode::Rep { inner: Box::new(node), min, max };
+                            }
                         }
                     }
                     _ => {}
@@ -5473,11 +5511,35 @@ fn bif_re(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         }
         ("replace", 4) => {
             let subj = term_to_utf8_string(&args[0]).unwrap_or_default();
-            let pat = term_to_utf8_string(&args[1]).unwrap_or_default();
+            let pat = match &args[1] {
+                Term::Tuple(v) if v.len() == 2 => term_to_utf8_string(&v[1]).unwrap_or_default(),
+                t => term_to_utf8_string(t).unwrap_or_default(),
+            };
             let repl = term_to_utf8_string(&args[2]).unwrap_or_default();
             let opts = args[3].to_vec().unwrap_or_default();
+            let global = opts.iter().any(|o| matches!(o, Term::Atom(a) if vm.atoms.get(*a) == "global"));
             let is_bin = opts.iter().any(|o| matches!(o, Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "return") && matches!(v[1], Term::Atom(a) if vm.atoms.get(a) == "binary")));
-            let out = subj.replace(&pat, &repl);
+            let ast = parse_regex(&pat);
+            let tchars: Vec<char> = subj.chars().collect();
+            let mut out = String::new();
+            let mut i = 0usize;
+            let mut replaced_once = false;
+            while i < tchars.len() {
+                if !replaced_once || global {
+                    let mut steps = 0usize;
+                    let ends = re_match_positions(&ast, &tchars, i, &mut steps);
+                    if let Some(&best_end) = ends.iter().max() {
+                        if best_end > i {
+                            out.push_str(&repl);
+                            i = best_end;
+                            replaced_once = true;
+                            continue;
+                        }
+                    }
+                }
+                out.push(tchars[i]);
+                i += 1;
+            }
             if is_bin { Ok(Term::Bin(BinVal::from_bytes(out.into_bytes()))) } else { Ok(Term::string(&out)) }
         }
         ("split", 2) | ("split", 3) => {

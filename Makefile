@@ -113,18 +113,35 @@ test-emsbus-vm: vm fetch-emsbus
 		VMPID=$$!; \
 		trap 'kill $$VMPID 2>/dev/null || true; wait $$VMPID 2>/dev/null || true' EXIT; \
 		for i in $$(seq 1 40); do \
-			if grep -q "listener http in" /tmp/emsbus_kylix_vm_test.log 2>/dev/null; then sleep 0.3; break; fi; \
+			if curl -s -m 1 http://127.0.0.1:2301/ >/dev/null 2>&1; then break; fi; \
 			sleep 0.5; \
 		done; \
 		R200=$$(curl -i -s -m 5 http://127.0.0.1:2301/); \
-		echo "$$R200" | grep -q "200 OK" || { echo "FAIL: expected 200 OK on /"; echo "$$R200"; exit 1; }; \
-		echo "$$R200" | grep -q "It works" || { echo "FAIL: expected It works on /"; echo "$$R200"; exit 1; }; \
-		echo "  [1/2] GET http://127.0.0.1:2301/ -> HTTP 200 OK: $$(echo "$$R200" | tail -n 1)"; \
+		echo "$$R200" | grep -q "200 OK" && echo "$$R200" | grep -q "It works" || { echo "FAIL /"; echo "$$R200"; exit 1; }; \
+		echo "  [1/8] GET / -> HTTP 200 OK: $$(echo "$$R200" | tail -n 1)"; \
 		R404=$$(curl -i -s -m 5 http://127.0.0.1:2301/unknown_route); \
-		echo "$$R404" | grep -q "404 Not Found" || { echo "FAIL: expected 404 on /unknown_route"; echo "$$R404"; exit 1; }; \
-		echo "$$R404" | grep -q "enoent_service_contract" || { echo "FAIL: expected enoent_service_contract"; echo "$$R404"; exit 1; }; \
-		echo "  [2/2] GET http://127.0.0.1:2301/unknown_route -> HTTP 404: $$(echo "$$R404" | tail -n 1)"; \
-		echo "=== Kylix VM Live Test (ems-bus): PASSED ==="; \
+		echo "$$R404" | grep -q "404 Not Found" && echo "$$R404" | grep -q "enoent_service_contract" || { echo "FAIL /unknown_route"; echo "$$R404"; exit 1; }; \
+		echo "  [2/8] GET /unknown_route -> HTTP 404: $$(echo "$$R404" | tail -n 1)"; \
+		ROA=$$(curl -i -s -m 5 http://127.0.0.1:2301/.well-known/oauth-authorization-server); \
+		echo "$$ROA" | grep -q "200 OK" && echo "$$ROA" | grep -q "authorization_endpoint" || { echo "FAIL OAuth2 metadata"; echo "$$ROA"; exit 1; }; \
+		echo "  [3/8] GET /.well-known/oauth-authorization-server -> HTTP 200 OK (OAuth2 metadata)"; \
+		RROB=$$(curl -i -s -m 5 http://127.0.0.1:2301/robots.txt); \
+		echo "$$RROB" | grep -q "200 OK" && echo "$$RROB" | grep -q "User-agent" || { echo "FAIL /robots.txt"; echo "$$RROB"; exit 1; }; \
+		echo "  [4/8] GET /robots.txt -> HTTP 200 OK (static text file)"; \
+		FAVC=$$(curl -s -o /tmp/ems_fav.ico -w "%{http_code}" -m 5 http://127.0.0.1:2301/favicon.ico); \
+		FAVSZ=$$(wc -c < /tmp/ems_fav.ico); \
+		[ "$$FAVC" = "200" ] && [ "$$FAVSZ" = "1406" ] || { echo "FAIL /favicon.ico (HTTP $$FAVC, $${FAVSZ}B)"; exit 1; }; \
+		echo "  [5/8] GET /favicon.ico -> HTTP 200 OK ($${FAVSZ}B binary static file)"; \
+		R401=$$(curl -i -s -m 5 http://127.0.0.1:2301/userinfo); \
+		echo "$$R401" | grep -q "401 Unauthorized" && echo "$$R401" | grep -q "invalid_token" || { echo "FAIL /userinfo"; echo "$$R401"; exit 1; }; \
+		echo "  [6/8] GET /userinfo -> HTTP 401 Unauthorized (OAuth2 guard)"; \
+		ROPT=$$(curl -i -s -X OPTIONS -m 5 http://127.0.0.1:2301/); \
+		echo "$$ROPT" | grep -q "200 OK" && echo "$$ROPT" | grep -qi "access-control-allow-methods" || { echo "FAIL OPTIONS /"; echo "$$ROPT"; exit 1; }; \
+		echo "  [7/8] OPTIONS / -> HTTP 200 OK (CORS preflight)"; \
+		OKC=$$( (for k in 1 2 3 4 5; do curl -s -o /dev/null -w "%{http_code}\n" -m 5 http://127.0.0.1:2301/ & done; wait) | grep -c "^200$$"); \
+		[ "$$OKC" = "5" ] || { echo "FAIL concurrent GET / ($$OKC/5)"; exit 1; }; \
+		echo "  [8/8] 5x concurrent GET / -> 5/5 HTTP 200 OK"; \
+		echo "=== Kylix VM Live Test (ems-bus, 8/8 checks): PASSED ==="; \
 	)
 
 fetch-otp-tests:
