@@ -1,0 +1,5 @@
+build/
+test/projects/
+erl_crash.dump
+*.beam
+*.dump

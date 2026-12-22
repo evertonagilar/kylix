@@ -1,0 +1,1988 @@
+%%%-------------------------------------------------------------------
+%%% Kylix Compiler - File 1 of 3: Front-End (Lexer, Preprocessor, Parser)
+%%% Full Erlang/OTP 29 syntax support, self-contained.
+%%%-------------------------------------------------------------------
+-module(kylix_front).
+-export([parse_file/2, parse_string/3, scan/1]).
+
+%% ===================================================================
+%% Public API
+%% ===================================================================
+
+parse_file(File, Opts) ->
+    case file:read_file(File) of
+        {ok, Bin} ->
+            Src = unicode:characters_to_list(Bin),
+            parse_string(Src, File, Opts);
+        {error, Reason} ->
+            {error, {file_read, File, Reason}}
+    end.
+
+parse_string(Src, File, Opts) ->
+    case scan(Src) of
+        {ok, Tokens} ->
+            case preprocess(Tokens, File, Opts) of
+                {ok, Forms} ->
+                    parse_module(Forms, File, Opts);
+                Err -> Err
+            end;
+        Err -> Err
+    end.
+
+%% ===================================================================
+%% 1. Lexer / Scanner
+%% ===================================================================
+
+scan(Src) ->
+    scan_loop(Src, 1, []).
+
+scan_loop([], Line, Acc) ->
+    {ok, lists:reverse([{eof, Line} | Acc])};
+scan_loop([$\n | T], Line, Acc) ->
+    scan_loop(T, Line + 1, Acc);
+scan_loop([$\r, $\n | T], Line, Acc) ->
+    scan_loop(T, Line + 1, Acc);
+scan_loop([$\r | T], Line, Acc) ->
+    scan_loop(T, Line + 1, Acc);
+scan_loop([C | T], Line, Acc) when C =:= $\s; C =:= $\t; C =:= $\v; C =:= $\f; C =:= 160 ->
+    scan_loop(T, Line, Acc);
+scan_loop([$% | T], Line, Acc) ->
+    {Rest, Line2} = skip_comment(T, Line),
+    scan_loop(Rest, Line2, Acc);
+%% Character literal $x
+scan_loop([$$ | T], Line, Acc) ->
+    case scan_char(T, Line) of
+        {ok, Ch, Rest, Line2} ->
+            scan_loop(Rest, Line2, [{int, Line, Ch} | Acc]);
+        Err -> Err
+    end;
+%% Sigils ~"..." ~b"..." ~B"..." ~s"..." ~S"..." ~"""...""" etc.
+scan_loop([$~ | T], Line, Acc) ->
+    case scan_sigil(T, Line) of
+        {ok, Tok, Rest, Line2} ->
+            scan_loop(Rest, Line2, [Tok | Acc]);
+        Err -> Err
+    end;
+%% Triple-quoted (or N>=3 quoted) strings """..."""
+scan_loop([$", $", $" | T], Line, Acc) ->
+    case scan_tq_string(T, 3, Line) of
+        {ok, Str, Rest, Line2} ->
+            scan_loop(Rest, Line2, [{str, Line, Str} | Acc]);
+        Err -> Err
+    end;
+%% Normal string "..."
+scan_loop([$" | T], Line, Acc) ->
+    case scan_string(T, $", Line, []) of
+        {ok, Str, Rest, Line2} ->
+            scan_loop(Rest, Line2, [{str, Line, Str} | Acc]);
+        Err -> Err
+    end;
+%% Quoted atom '...'
+scan_loop([$' | T], Line, Acc) ->
+    case scan_string(T, $', Line, []) of
+        {ok, Str, Rest, Line2} ->
+            scan_loop(Rest, Line2, [{atom, Line, list_to_atom(Str)} | Acc]);
+        Err -> Err
+    end;
+%% Numbers
+scan_loop([C | _] = S, Line, Acc) when C >= $0, C =< $9 ->
+    case scan_number(S, Line) of
+        {ok, Tok, Rest} ->
+            scan_loop(Rest, Line, [Tok | Acc]);
+        Err -> Err
+    end;
+%% Unquoted atoms & keywords
+scan_loop([C | T], Line, Acc) when C >= $a, C =< $z ->
+    {Word, Rest} = take_ident(T, [C]),
+    Tok = case is_keyword(Word) of
+        true -> {list_to_atom(Word), Line};
+        false -> {atom, Line, list_to_atom(Word)}
+    end,
+    scan_loop(Rest, Line, [Tok | Acc]);
+%% Variables
+scan_loop([C | T], Line, Acc) when (C >= $A andalso C =< $Z) orelse C =:= $_ ->
+    {Word, Rest} = take_ident(T, [C]),
+    scan_loop(Rest, Line, [{var, Line, list_to_atom(Word)} | Acc]);
+%% Multi-character operators & punctuation
+scan_loop([$., $., $. | T], Line, Acc) -> scan_loop(T, Line, [{'...', Line} | Acc]);
+scan_loop([$., $. | T], Line, Acc) -> scan_loop(T, Line, [{'..', Line} | Acc]);
+scan_loop([$<, $=, $:, $- | T], Line, Acc) -> scan_loop(T, Line, [{'<=:-', Line} | Acc]);
+scan_loop([$<, $:, $- | T], Line, Acc) -> scan_loop(T, Line, [{'<:-', Line} | Acc]);
+scan_loop([$<, $:, $= | T], Line, Acc) -> scan_loop(T, Line, [{'<:=', Line} | Acc]);
+scan_loop([$= , $:, $= | T], Line, Acc) -> scan_loop(T, Line, [{'=:=', Line} | Acc]);
+scan_loop([$= , $/, $= | T], Line, Acc) -> scan_loop(T, Line, [{'=/=', Line} | Acc]);
+scan_loop([$:, $: | T], Line, Acc) -> scan_loop(T, Line, [{'::', Line} | Acc]);
+scan_loop([$:, $= | T], Line, Acc) -> scan_loop(T, Line, [{':=', Line} | Acc]);
+scan_loop([$= , $> | T], Line, Acc) -> scan_loop(T, Line, [{'=>', Line} | Acc]);
+scan_loop([$- , $> | T], Line, Acc) -> scan_loop(T, Line, [{'->', Line} | Acc]);
+scan_loop([$< , $- | T], Line, Acc) -> scan_loop(T, Line, [{'<-', Line} | Acc]);
+scan_loop([$< , $= | T], Line, Acc) -> scan_loop(T, Line, [{'<=', Line} | Acc]);
+scan_loop([$< , $< | T], Line, Acc) -> scan_loop(T, Line, [{'<<', Line} | Acc]);
+scan_loop([$> , $> | T], Line, Acc) -> scan_loop(T, Line, [{'>>', Line} | Acc]);
+scan_loop([$+ , $+ | T], Line, Acc) -> scan_loop(T, Line, [{'++', Line} | Acc]);
+scan_loop([$- , $- | T], Line, Acc) -> scan_loop(T, Line, [{'--', Line} | Acc]);
+scan_loop([$= , $= | T], Line, Acc) -> scan_loop(T, Line, [{'==', Line} | Acc]);
+scan_loop([$/ , $= | T], Line, Acc) -> scan_loop(T, Line, [{'/=', Line} | Acc]);
+scan_loop([$= , $< | T], Line, Acc) -> scan_loop(T, Line, [{'=<', Line} | Acc]);
+scan_loop([$> , $= | T], Line, Acc) -> scan_loop(T, Line, [{'>=', Line} | Acc]);
+scan_loop([$| , $| | T], Line, Acc) -> scan_loop(T, Line, [{'||', Line} | Acc]);
+scan_loop([$& , $& | T], Line, Acc) -> scan_loop(T, Line, [{'&&', Line} | Acc]);
+scan_loop([$? , $= | T], Line, Acc) -> scan_loop(T, Line, [{'?=', Line} | Acc]);
+scan_loop([$? , $? | T], Line, Acc) -> scan_loop(T, Line, [{'??', Line} | Acc]);
+%% Dot: distinguish form-ending dot vs record/field dot
+scan_loop([$. | T], Line, Acc) ->
+    case is_dot_end(T) of
+        true -> scan_loop(T, Line, [{dot, Line} | Acc]);
+        false -> scan_loop(T, Line, [{'.', Line} | Acc])
+    end;
+%% Single-character tokens
+scan_loop([C | T], Line, Acc) ->
+    case single_tok(C) of
+        {ok, Sym} -> scan_loop(T, Line, [{Sym, Line} | Acc]);
+        error -> {error, {lex, Line, {unexpected_char, C}}}
+    end.
+
+is_dot_end([]) -> true;
+is_dot_end([C | _]) when C =:= $\s; C =:= $\t; C =:= $\n; C =:= $\r; C =:= $\v; C =:= $\f; C =:= 160; C =:= $% -> true;
+is_dot_end(_) -> false.
+
+single_tok($() -> {ok, '('};
+single_tok($)) -> {ok, ')'};
+single_tok($[) -> {ok, '['};
+single_tok($]) -> {ok, ']'};
+single_tok(${) -> {ok, '{'};
+single_tok($}) -> {ok, '}'};
+single_tok($,) -> {ok, ','};
+single_tok($;) -> {ok, ';'};
+single_tok($:) -> {ok, ':'};
+single_tok($|) -> {ok, '|'};
+single_tok($#) -> {ok, '#'};
+single_tok($?) -> {ok, '?'};
+single_tok($!) -> {ok, '!'};
+single_tok($=) -> {ok, '='};
+single_tok($<) -> {ok, '<'};
+single_tok($>) -> {ok, '>'};
+single_tok($+) -> {ok, '+'};
+single_tok($-) -> {ok, '-'};
+single_tok($*) -> {ok, '*'};
+single_tok($/) -> {ok, '/'};
+single_tok(_) -> error.
+
+is_keyword("after") -> true;
+is_keyword("and") -> true;
+is_keyword("andalso") -> true;
+is_keyword("band") -> true;
+is_keyword("begin") -> true;
+is_keyword("bnot") -> true;
+is_keyword("bor") -> true;
+is_keyword("bsl") -> true;
+is_keyword("bsr") -> true;
+is_keyword("bxor") -> true;
+is_keyword("case") -> true;
+is_keyword("catch") -> true;
+is_keyword("cond") -> true;
+is_keyword("div") -> true;
+is_keyword("else") -> true;
+is_keyword("end") -> true;
+is_keyword("fun") -> true;
+is_keyword("if") -> true;
+is_keyword("let") -> true;
+is_keyword("maybe") -> true;
+is_keyword("not") -> true;
+is_keyword("of") -> true;
+is_keyword("or") -> true;
+is_keyword("orelse") -> true;
+is_keyword("receive") -> true;
+is_keyword("rem") -> true;
+is_keyword("try") -> true;
+is_keyword("when") -> true;
+is_keyword("xor") -> true;
+is_keyword(_) -> false.
+
+skip_comment([], Line) -> {[], Line};
+skip_comment([$\n | T], Line) -> {T, Line + 1};
+skip_comment([$\r, $\n | T], Line) -> {T, Line + 1};
+skip_comment([_ | T], Line) -> skip_comment(T, Line).
+
+take_ident([C | T], Acc) when (C >= $a andalso C =< $z);
+                               (C >= $A andalso C =< $Z);
+                               (C >= $0 andalso C =< $9);
+                               C =:= $_; C =:= $@ ->
+    take_ident(T, [C | Acc]);
+take_ident(Rest, Acc) ->
+    {lists:reverse(Acc), Rest}.
+
+scan_char([$\\ | T], Line) ->
+    scan_escape(T, Line);
+scan_char([$\n | T], Line) ->
+    {ok, $\n, T, Line + 1};
+scan_char([C | T], Line) ->
+    {ok, C, T, Line};
+scan_char([], Line) ->
+    {error, {lex, Line, eof_in_char}}.
+
+scan_escape([$b | T], Line) -> {ok, $\b, T, Line};
+scan_escape([$d | T], Line) -> {ok, $\d, T, Line};
+scan_escape([$e | T], Line) -> {ok, $\e, T, Line};
+scan_escape([$f | T], Line) -> {ok, $\f, T, Line};
+scan_escape([$n | T], Line) -> {ok, $\n, T, Line};
+scan_escape([$r | T], Line) -> {ok, $\r, T, Line};
+scan_escape([$s | T], Line) -> {ok, $\s, T, Line};
+scan_escape([$t | T], Line) -> {ok, $\t, T, Line};
+scan_escape([$v | T], Line) -> {ok, $\v, T, Line};
+scan_escape([$\\ | T], Line) -> {ok, $\\, T, Line};
+scan_escape([$' | T], Line) -> {ok, $', T, Line};
+scan_escape([$" | T], Line) -> {ok, $", T, Line};
+scan_escape([$^, C | T], Line) -> {ok, C band 31, T, Line};
+scan_escape([$x, ${ | T], Line) ->
+    {Hex, Rest} = take_hex(T, []),
+    case Rest of
+        [$} | Rest2] when Hex =/= [] ->
+            {ok, list_to_integer(Hex, 16), Rest2, Line};
+        _ -> {error, {lex, Line, bad_hex_escape}}
+    end;
+scan_escape([$x, H1, H2 | T], Line) ->
+    {ok, list_to_integer([H1, H2], 16), T, Line};
+scan_escape([C | T], Line) when C >= $0, C =< $7 ->
+    {Oct, Rest} = take_octal(T, [C], 2),
+    {ok, list_to_integer(Oct, 8), Rest, Line};
+scan_escape([$\n | T], Line) -> {ok, $\n, T, Line + 1};
+scan_escape([C | T], Line) -> {ok, C, T, Line};
+scan_escape([], Line) -> {error, {lex, Line, eof_in_escape}}.
+
+take_hex([C | T], Acc) when (C >= $0 andalso C =< $9);
+                             (C >= $a andalso C =< $f);
+                             (C >= $A andalso C =< $F) ->
+    take_hex(T, [C | Acc]);
+take_hex(Rest, Acc) ->
+    {lists:reverse(Acc), Rest}.
+
+take_octal([C | T], Acc, N) when N > 0, C >= $0, C =< $7 ->
+    take_octal(T, [C | Acc], N - 1);
+take_octal(Rest, Acc, _) ->
+    {lists:reverse(Acc), Rest}.
+
+scan_string([], _Quote, Line, _Acc) ->
+    {error, {lex, Line, unterminated_string}};
+scan_string([Q | T], Q, Line, Acc) ->
+    {ok, lists:reverse(Acc), T, Line};
+scan_string([$\\ | T], Q, Line, Acc) ->
+    case scan_escape(T, Line) of
+        {ok, Ch, Rest, Line2} -> scan_string(Rest, Q, Line2, [Ch | Acc]);
+        Err -> Err
+    end;
+scan_string([$\n | T], Q, Line, Acc) ->
+    scan_string(T, Q, Line + 1, [$\n | Acc]);
+scan_string([$\r, $\n | T], Q, Line, Acc) ->
+    scan_string(T, Q, Line + 1, [$\n | Acc]);
+scan_string([C | T], Q, Line, Acc) ->
+    scan_string(T, Q, Line, [C | Acc]).
+
+scan_raw_string([], _EndQ, Line, _Acc) ->
+    {error, {lex, Line, unterminated_sigil}};
+scan_raw_string([Q | T], Q, Line, Acc) ->
+    {ok, lists:reverse(Acc), T, Line};
+scan_raw_string([$\n | T], Q, Line, Acc) ->
+    scan_raw_string(T, Q, Line + 1, [$\n | Acc]);
+scan_raw_string([$\r, $\n | T], Q, Line, Acc) ->
+    scan_raw_string(T, Q, Line + 1, [$\n | Acc]);
+scan_raw_string([C | T], Q, Line, Acc) ->
+    scan_raw_string(T, Q, Line, [C | Acc]).
+
+%% Triple-quoted strings (EEP-64)
+scan_tq_string([$" | T], N, Line) ->
+    scan_tq_string(T, N + 1, Line);
+scan_tq_string(T, N, Line) ->
+    {T2, Line2} = skip_ws_to_nl(T, Line),
+    scan_tq_lines(T2, N, Line2, [], []).
+
+skip_ws_to_nl([C | T], Line) when C =:= $\s; C =:= $\t ->
+    skip_ws_to_nl(T, Line);
+skip_ws_to_nl([$\r, $\n | T], Line) -> {T, Line + 1};
+skip_ws_to_nl([$\n | T], Line) -> {T, Line + 1};
+skip_ws_to_nl(T, Line) -> {T, Line}.
+
+scan_tq_lines([], _N, Line, _Cur, _Lines) ->
+    {error, {lex, Line, unterminated_triple_quoted}};
+scan_tq_lines([$\r, $\n | T], N, Line, Cur, Lines) ->
+    scan_tq_lines(T, N, Line + 1, [], [lists:reverse(Cur) | Lines]);
+scan_tq_lines([$\n | T], N, Line, Cur, Lines) ->
+    scan_tq_lines(T, N, Line + 1, [], [lists:reverse(Cur) | Lines]);
+scan_tq_lines([C | T] = All, N, Line, Cur, Lines) ->
+    case check_tq_close(All, N, Cur) of
+        {closed, Indent, Rest} ->
+            RawLines = lists:reverse(Lines),
+            Stripped = [strip_indent(L, Indent) || L <- RawLines],
+            Joined = join_lines(Stripped),
+            {ok, Joined, Rest, Line};
+        no ->
+            scan_tq_lines(T, N, Line, [C | Cur], Lines)
+    end.
+
+check_tq_close(All, N, Cur) ->
+    case all_ws(Cur) of
+        true ->
+            case take_n_quotes(All, N) of
+                {ok, Rest} -> {closed, length(Cur), Rest};
+                no -> no
+            end;
+        false -> no
+    end.
+
+all_ws([]) -> true;
+all_ws([C | T]) when C =:= $\s; C =:= $\t -> all_ws(T);
+all_ws(_) -> false.
+
+take_n_quotes(Rest, 0) -> {ok, Rest};
+take_n_quotes([$" | T], N) when N > 0 -> take_n_quotes(T, N - 1);
+take_n_quotes(_, _) -> no.
+
+strip_indent([], _) -> [];
+strip_indent(L, 0) -> L;
+strip_indent([C | T], N) when C =:= $\s; C =:= $\t -> strip_indent(T, N - 1);
+strip_indent(L, _) -> L.
+
+join_lines([]) -> [];
+join_lines([L]) -> L;
+join_lines([H | T]) -> H ++ [$\n | join_lines(T)].
+
+%% Sigils (EEP-66): ~"...", ~b"...", ~B"...", ~s"...", ~S"..."
+scan_sigil(T, Line) ->
+    {Type, Rest1} = case T of
+        [$b | R] -> {bin_esc, R};
+        [$B | R] -> {bin_raw, R};
+        [$s | R] -> {str_esc, R};
+        [$S | R] -> {str_raw, R};
+        _ -> {bin_esc, T}
+    end,
+    case Rest1 of
+        [$", $", $" | R2] ->
+            case scan_tq_string(R2, 3, Line) of
+                {ok, Str, Rest2, Line2} ->
+                    make_sigil_tok(Type, Str, Line, Rest2, Line2);
+                Err -> Err
+            end;
+        [Delim | R2] ->
+            EndDelim = sigil_close(Delim),
+            Res = case Type of
+                bin_raw -> scan_raw_string(R2, EndDelim, Line, []);
+                str_raw -> scan_raw_string(R2, EndDelim, Line, []);
+                _ -> scan_string(R2, EndDelim, Line, [])
+            end,
+            case Res of
+                {ok, Str, Rest2, Line2} ->
+                    make_sigil_tok(Type, Str, Line, Rest2, Line2);
+                Err -> Err
+            end;
+        [] -> {error, {lex, Line, eof_in_sigil}}
+    end.
+
+sigil_close($() -> $);
+sigil_close($[) -> $];
+sigil_close(${) -> $};
+sigil_close($<) -> $>;
+sigil_close(C) -> C.
+
+make_sigil_tok(str_esc, Str, Line, Rest, Line2) -> {ok, {str, Line, Str}, Rest, Line2};
+make_sigil_tok(str_raw, Str, Line, Rest, Line2) -> {ok, {str, Line, Str}, Rest, Line2};
+make_sigil_tok(_, Str, Line, Rest, Line2) ->
+    {ok, {bin_lit, Line, unicode:characters_to_binary(Str)}, Rest, Line2}.
+
+%% Numbers: int, Base#Digits, float
+scan_number(S, Line) ->
+    {IntPart, Rest1} = take_digits(S, []),
+    case Rest1 of
+        [$# | Rest2] ->
+            Base = list_to_integer(IntPart),
+            {BaseDigits, Rest3} = take_base_digits(Rest2, Base, []),
+            case BaseDigits of
+                [] -> {error, {lex, Line, bad_based_int}};
+                _ ->
+                    case Rest3 of
+                        [$., C | Rest4] ->
+                            case is_base_digit(C, Base) of
+                                true ->
+                                    {FracDigits, Rest5} = take_base_digits([C | Rest4], Base, []),
+                                    {Exp, Rest6} = take_based_exp(Rest5),
+                                    IntVal = list_to_integer(BaseDigits, Base),
+                                    FracVal = list_to_integer(FracDigits, Base),
+                                    FVal = (IntVal + FracVal / math:pow(Base, length(FracDigits))) * math:pow(Base, Exp),
+                                    {ok, {float, Line, FVal}, Rest6};
+                                false ->
+                                    {ok, {int, Line, list_to_integer(BaseDigits, Base)}, Rest3}
+                            end;
+                        _ ->
+                            {ok, {int, Line, list_to_integer(BaseDigits, Base)}, Rest3}
+                    end
+            end;
+        [$., C | Rest2] when C >= $0, C =< $9 ->
+            {FracPart, Rest3} = take_digits([C | Rest2], []),
+            {ExpPart, Rest4} = take_exponent(Rest3),
+            FloatStr = IntPart ++ "." ++ FracPart ++ ExpPart,
+            {ok, {float, Line, list_to_float(FloatStr)}, Rest4};
+        _ ->
+            {ok, {int, Line, list_to_integer(IntPart)}, Rest1}
+    end.
+
+take_digits([C | T], Acc) when C >= $0, C =< $9 ->
+    take_digits(T, [C | Acc]);
+take_digits([$_, C | T], Acc) when C >= $0, C =< $9 ->
+    take_digits(T, [C | Acc]);
+take_digits(Rest, Acc) ->
+    {lists:reverse(Acc), Rest}.
+
+take_base_digits([C | T], Base, Acc) ->
+    case is_base_digit(C, Base) of
+        true -> take_base_digits(T, Base, [C | Acc]);
+        false ->
+            case {C, T} of
+                {$_, [C2 | T2]} ->
+                    case is_base_digit(C2, Base) of
+                        true -> take_base_digits(T2, Base, [C2 | Acc]);
+                        false -> {lists:reverse(Acc), [C | T]}
+                    end;
+                _ -> {lists:reverse(Acc), [C | T]}
+            end
+    end;
+take_base_digits([], _Base, Acc) ->
+    {lists:reverse(Acc), []}.
+
+is_base_digit(C, Base) when C >= $0, C =< $9 -> (C - $0) < Base;
+is_base_digit(C, Base) when C >= $a, C =< $z -> (C - $a + 10) < Base;
+is_base_digit(C, Base) when C >= $A, C =< $Z -> (C - $A + 10) < Base;
+is_base_digit(_, _) -> false.
+
+take_exponent([E | T]) when E =:= $e; E =:= $E ->
+    {Sign, T2} = case T of
+        [$+ | R] -> {"+", R};
+        [$- | R] -> {"-", R};
+        R -> {"", R}
+    end,
+    {Digs, Rest} = take_digits(T2, []),
+    {[E | Sign] ++ Digs, Rest};
+take_exponent(Rest) ->
+    {"", Rest}.
+
+take_based_exp([$#, E | T]) when E =:= $e; E =:= $E ->
+    {Sign, T2} = case T of
+        [$+ | R] -> {1, R};
+        [$- | R] -> {-1, R};
+        R -> {1, R}
+    end,
+    {Digs, Rest} = take_digits(T2, []),
+    {Sign * list_to_integer(Digs), Rest};
+take_based_exp(Rest) ->
+    {0, Rest}.
+
+%% ===================================================================
+%% 2. Preprocessor (Macros, Includes, Conditionals)
+%% ===================================================================
+
+preprocess(Tokens, File, Opts) ->
+    Includes = [P || {i, P} <- Opts],
+    PreDefs = init_macros(File, Opts),
+    State = #{
+        macros => PreDefs,
+        file => File,
+        includes => [filename:dirname(File) | Includes],
+        cond_stack => [],
+        module => undefined
+    },
+    RawForms = split_forms(Tokens, [], []),
+    pp_forms(RawForms, State, []).
+
+init_macros(File, Opts) ->
+    OtpRel = try list_to_integer(erlang:system_info(otp_release)) catch _:_ -> 29 end,
+    Base = #{
+        {'FILE', none} => [{str, 1, File}],
+        {'OTP_RELEASE', none} => [{int, 1, OtpRel}],
+        {'MACHINE', none} => [{atom, 1, 'BEAM'}]
+    },
+    lists:foldl(fun
+        ({d, Name}, M) -> M#{{Name, none} => [{atom, 1, true}]};
+        ({d, Name, Val}, M) -> M#{{Name, none} => term_to_tokens(Val, 1)};
+        (_, M) -> M
+    end, Base, Opts).
+
+term_to_tokens(A, L) when is_atom(A) -> [{atom, L, A}];
+term_to_tokens(N, L) when is_integer(N) -> [{int, L, N}];
+term_to_tokens(F, L) when is_float(F) -> [{float, L, F}];
+term_to_tokens(S, L) when is_list(S) -> [{str, L, S}];
+term_to_tokens(_, L) -> [{atom, L, true}].
+
+split_forms([{eof, _}], [], Acc) ->
+    lists:reverse(Acc);
+split_forms([{eof, _}], Cur, Acc) ->
+    lists:reverse([lists:reverse(Cur) | Acc]);
+split_forms([{dot, L} | T], Cur, Acc) ->
+    split_forms(T, [], [lists:reverse([{dot, L} | Cur]) | Acc]);
+split_forms([Tok | T], Cur, Acc) ->
+    split_forms(T, [Tok | Cur], Acc);
+split_forms([], [], Acc) ->
+    lists:reverse(Acc);
+split_forms([], Cur, Acc) ->
+    lists:reverse([lists:reverse(Cur) | Acc]).
+
+is_active(#{cond_stack := Stack}) ->
+    lists:all(fun({Active, _}) -> Active end, Stack).
+
+pp_forms([], _St, Acc) ->
+    {ok, lists:reverse(Acc)};
+pp_forms([Form | Rest], St, Acc) ->
+    case Form of
+        [{'-', _}, {atom, _, ifdef}, {'(', _}, NameTok, {')', _}, {dot, _}] ->
+            Name = macro_name_tok(NameTok),
+            Def = is_macro_defined(Name, St),
+            Cur = is_active(St),
+            St2 = St#{cond_stack => [{Cur andalso Def, Def} | maps:get(cond_stack, St)]},
+            pp_forms(Rest, St2, Acc);
+        [{'-', _}, {atom, _, ifndef}, {'(', _}, NameTok, {')', _}, {dot, _}] ->
+            Name = macro_name_tok(NameTok),
+            Def = not is_macro_defined(Name, St),
+            Cur = is_active(St),
+            St2 = St#{cond_stack => [{Cur andalso Def, Def} | maps:get(cond_stack, St)]},
+            pp_forms(Rest, St2, Acc);
+        [{'-', _}, {'if', _}, {'(', _} | CondRest] ->
+            CondToks = strip_closing_paren_dot(CondRest),
+            Cur = is_active(St),
+            Val = case Cur of
+                true -> eval_pp_cond(CondToks, St);
+                false -> false
+            end,
+            St2 = St#{cond_stack => [{Cur andalso Val, Val} | maps:get(cond_stack, St)]},
+            pp_forms(Rest, St2, Acc);
+        [{'-', _}, {atom, _, elif}, {'(', _} | CondRest] ->
+            [{_Act, Matched} | Tail] = maps:get(cond_stack, St),
+            ParentAct = lists:all(fun({A, _}) -> A end, Tail),
+            CondToks = strip_closing_paren_dot(CondRest),
+            Val = case ParentAct andalso (not Matched) of
+                true -> eval_pp_cond(CondToks, St);
+                false -> false
+            end,
+            St2 = St#{cond_stack => [{ParentAct andalso (not Matched) andalso Val, Matched orelse Val} | Tail]},
+            pp_forms(Rest, St2, Acc);
+        [{'-', _}, {'else', _}, {dot, _}] ->
+            [{_Act, Matched} | Tail] = maps:get(cond_stack, St),
+            ParentAct = lists:all(fun({A, _}) -> A end, Tail),
+            St2 = St#{cond_stack => [{ParentAct andalso (not Matched), true} | Tail]},
+            pp_forms(Rest, St2, Acc);
+        [{'-', _}, {atom, _, endif}, {dot, _}] ->
+            [_ | Tail] = maps:get(cond_stack, St),
+            pp_forms(Rest, St#{cond_stack => Tail}, Acc);
+        _ ->
+            case is_active(St) of
+                false -> pp_forms(Rest, St, Acc);
+                true -> pp_active_form(Form, Rest, St, Acc)
+            end
+    end.
+
+pp_active_form([{'-', _}, {atom, _, define}, {'(', _} | BodyRest], Rest, St, Acc) ->
+    BodyToks = strip_closing_paren_dot(BodyRest),
+    case parse_define(BodyToks) of
+        {ok, Key, Repl} ->
+            Macros = maps:get(macros, St),
+            pp_forms(Rest, St#{macros => Macros#{Key => Repl}}, Acc);
+        Err -> Err
+    end;
+pp_active_form([{'-', _}, {atom, _, undef}, {'(', _}, NameTok, {')', _}, {dot, _}], Rest, St, Acc) ->
+    Name = macro_name_tok(NameTok),
+    Macros = maps:filter(fun({N, _}, _) -> N =/= Name end, maps:get(macros, St)),
+    pp_forms(Rest, St#{macros => Macros}, Acc);
+pp_active_form([{'-', _}, {atom, _, include}, {'(', _}, {str, L, IncFile}, {')', _}, {dot, _}], Rest, St, Acc) ->
+    case find_include(IncFile, maps:get(includes, St)) of
+        {ok, Path} ->
+            case file:read_file(Path) of
+                {ok, Bin} ->
+                    case scan(unicode:characters_to_list(Bin)) of
+                        {ok, IncToks} ->
+                            IncForms = split_forms(IncToks, [], []),
+                            pp_forms(IncForms ++ Rest, St, Acc);
+                        Err -> Err
+                    end;
+                {error, R} -> {error, {include, L, IncFile, R}}
+            end;
+        error -> {error, {include_not_found, L, IncFile}}
+    end;
+pp_active_form([{'-', _}, {atom, _, include_lib}, {'(', _}, {str, L, LibPath}, {')', _}, {dot, _}], Rest, St, Acc) ->
+    case resolve_include_lib(LibPath, maps:get(includes, St)) of
+        {ok, Path} ->
+            case file:read_file(Path) of
+                {ok, Bin} ->
+                    case scan(unicode:characters_to_list(Bin)) of
+                        {ok, IncToks} ->
+                            IncForms = split_forms(IncToks, [], []),
+                            pp_forms(IncForms ++ Rest, St, Acc);
+                        Err -> Err
+                    end;
+                {error, R} -> {error, {include_lib, L, LibPath, R}}
+            end;
+        error -> {error, {include_lib_not_found, L, LibPath}}
+    end;
+pp_active_form([{'-', _}, {atom, _, file}, {'(', _}, {str, _, NewFile}, {',', _}, {int, _, _}, {')', _}, {dot, _}], Rest, St, Acc) ->
+    Macros = maps:get(macros, St),
+    pp_forms(Rest, St#{file => NewFile, macros => Macros#{{'FILE', none} => [{str, 1, NewFile}]}}, Acc);
+pp_active_form(Form, Rest, St, Acc) ->
+    case expand_macros(Form, St, 0) of
+        {ok, ExpForm} ->
+            St2 = maybe_update_module_macro(ExpForm, St),
+            pp_forms(Rest, St2, [ExpForm | Acc]);
+        Err -> Err
+    end.
+
+maybe_update_module_macro([{'-', _}, {atom, _, module}, {'(', _}, {atom, L, Mod}, {')', _}, {dot, _}], St) ->
+    Macros = maps:get(macros, St),
+    M2 = Macros#{{'MODULE', none} => [{atom, L, Mod}],
+                 {'MODULE_STRING', none} => [{str, L, atom_to_list(Mod)}]},
+    St#{module => Mod, macros => M2};
+maybe_update_module_macro(_, St) -> St.
+
+macro_name_tok({atom, _, A}) -> A;
+macro_name_tok({var, _, V}) -> V;
+macro_name_tok({Kw, _}) when is_atom(Kw) -> Kw.
+
+is_macro_defined(Name, #{macros := Macros}) ->
+    lists:any(fun({N, _}) -> N =:= Name end, maps:keys(Macros)).
+
+strip_closing_paren_dot(Toks) ->
+    case lists:reverse(Toks) of
+        [{dot, _}, {')', _} | Rev] -> lists:reverse(Rev);
+        [{')', _} | Rev] -> lists:reverse(Rev);
+        _ -> Toks
+    end.
+
+parse_define([NameTok, {',', _} | Repl]) ->
+    {ok, {macro_name_tok(NameTok), none}, Repl};
+parse_define([NameTok, {'(', _} | Rest]) ->
+    {Params, Rest2} = take_macro_params(Rest, []),
+    case Rest2 of
+        [{',', _} | Repl] ->
+            {ok, {macro_name_tok(NameTok), length(Params)}, {Params, Repl}};
+        _ -> {error, {pp, bad_define}}
+    end;
+parse_define(_) ->
+    {error, {pp, bad_define}}.
+
+take_macro_params([{')', _} | Rest], Acc) ->
+    {lists:reverse(Acc), Rest};
+take_macro_params([{var, _, V}, {',', _} | Rest], Acc) ->
+    take_macro_params(Rest, [V | Acc]);
+take_macro_params([{var, _, V}, {')', _} | Rest], Acc) ->
+    {lists:reverse([V | Acc]), Rest}.
+
+find_include(File, []) ->
+    case filelib:is_regular(File) of
+        true -> {ok, File};
+        false -> error
+    end;
+find_include(File, [Dir | Rest]) ->
+    Path = filename:join(Dir, File),
+    case filelib:is_regular(Path) of
+        true -> {ok, Path};
+        false -> find_include(File, Rest)
+    end.
+
+resolve_include_lib(LibPath, Includes) ->
+    case string:split(LibPath, "/") of
+        [AppStr, RelPath] ->
+            case code:lib_dir(list_to_atom(AppStr)) of
+                {error, _} -> find_include(LibPath, Includes);
+                AppDir ->
+                    Full = filename:join(AppDir, RelPath),
+                    case filelib:is_regular(Full) of
+                        true -> {ok, Full};
+                        false -> find_include(LibPath, Includes)
+                    end
+            end;
+        _ -> find_include(LibPath, Includes)
+    end.
+
+expand_macros(_Toks, _St, Depth) when Depth > 64 ->
+    {error, {pp, macro_recursion_limit}};
+expand_macros(Toks, St, Depth) ->
+    FnInfo = detect_func_info(Toks),
+    expand_toks(Toks, St, FnInfo, Depth, []).
+
+detect_func_info([{atom, _, Name}, {'(', _} | Rest]) ->
+    case count_call_arity(Rest) of
+        {ok, Arity} -> {Name, Arity};
+        error -> undefined
+    end;
+detect_func_info(_) -> undefined.
+
+count_call_arity([{')', _} | _]) -> {ok, 0};
+count_call_arity(Toks) -> count_call_arity(Toks, 0, 1).
+
+count_call_arity([], _, _) -> error;
+count_call_arity([{')', _} | _], 0, N) -> {ok, N};
+count_call_arity([{',', _} | T], 0, N) -> count_call_arity(T, 0, N + 1);
+count_call_arity([{Open, _} | T], D, N) when Open =:= '('; Open =:= '['; Open =:= '{'; Open =:= '<<' ->
+    count_call_arity(T, D + 1, N);
+count_call_arity([{Close, _} | T], D, N)
+  when (Close =:= ')' orelse Close =:= ']' orelse Close =:= '}' orelse Close =:= '>>'), D > 0 ->
+    count_call_arity(T, D - 1, N);
+count_call_arity([_ | T], D, N) ->
+    count_call_arity(T, D, N).
+
+expand_toks([], _St, _FnInfo, _Depth, Acc) ->
+    {ok, lists:reverse(Acc)};
+expand_toks([{'?', L}, NameTok | Rest], St, FnInfo, Depth, Acc) ->
+    Name = macro_name_tok(NameTok),
+    case Name of
+        'LINE' ->
+            expand_toks(Rest, St, FnInfo, Depth, [{int, L, L} | Acc]);
+        'FUNCTION_NAME' ->
+            FName = case FnInfo of {F, _} -> F; undefined -> undefined end,
+            expand_toks(Rest, St, FnInfo, Depth, [{atom, L, FName} | Acc]);
+        'FUNCTION_ARITY' ->
+            FAr = case FnInfo of {_, A} -> A; undefined -> 0 end,
+            expand_toks(Rest, St, FnInfo, Depth, [{int, L, FAr} | Acc]);
+        _ ->
+            Macros = maps:get(macros, St),
+            case Rest of
+                [{'(', _} | ArgRest] ->
+                    case take_macro_args(ArgRest) of
+                        {ok, Args, After} ->
+                            Arity = length(Args),
+                            case maps:find({Name, Arity}, Macros) of
+                                {ok, {Params, Body}} ->
+                                    Subst = subst_macro(Body, maps:from_list(lists:zip(Params, Args)), L),
+                                    case expand_toks(Subst, St, FnInfo, Depth + 1, []) of
+                                        {ok, Exp} -> expand_toks(After, St, FnInfo, Depth, lists:reverse(Exp) ++ Acc);
+                                        Err -> Err
+                                    end;
+                                error ->
+                                    %% Maybe 0-arg macro followed by '('
+                                    case maps:find({Name, none}, Macros) of
+                                        {ok, Body} ->
+                                            Body2 = reline_toks(Body, L),
+                                            case expand_toks(Body2, St, FnInfo, Depth + 1, []) of
+                                                {ok, Exp} -> expand_toks(Rest, St, FnInfo, Depth, lists:reverse(Exp) ++ Acc);
+                                                Err -> Err
+                                            end;
+                                        error -> {error, {pp, L, {undefined_macro, Name, Arity}}}
+                                    end
+                            end;
+                        error -> {error, {pp, L, {bad_macro_call, Name}}}
+                    end;
+                _ ->
+                    case maps:find({Name, none}, Macros) of
+                        {ok, Body} ->
+                            Body2 = reline_toks(Body, L),
+                            case expand_toks(Body2, St, FnInfo, Depth + 1, []) of
+                                {ok, Exp} -> expand_toks(Rest, St, FnInfo, Depth, lists:reverse(Exp) ++ Acc);
+                                Err -> Err
+                            end;
+                        error -> {error, {pp, L, {undefined_macro, Name}}}
+                    end
+            end
+    end;
+expand_toks([Tok | Rest], St, FnInfo, Depth, Acc) ->
+    expand_toks(Rest, St, FnInfo, Depth, [Tok | Acc]).
+
+reline_toks([], _L) -> [];
+reline_toks([Tok | T], L) -> [setelement(2, Tok, L) | reline_toks(T, L)].
+
+take_macro_args([{')', _} | Rest]) ->
+    {ok, [], Rest};
+take_macro_args(Toks) ->
+    take_macro_args(Toks, 0, [], []).
+
+take_macro_args([], _, _, _) -> error;
+take_macro_args([{')', _} | Rest], 0, Cur, Acc) ->
+    {ok, lists:reverse([lists:reverse(Cur) | Acc]), Rest};
+take_macro_args([{',', _} | Rest], 0, Cur, Acc) ->
+    take_macro_args(Rest, 0, [], [lists:reverse(Cur) | Acc]);
+take_macro_args([{Open, _} = Tok | Rest], D, Cur, Acc)
+  when Open =:= '('; Open =:= '['; Open =:= '{'; Open =:= '<<';
+       Open =:= 'begin'; Open =:= 'case'; Open =:= 'if'; Open =:= 'try';
+       Open =:= 'receive'; Open =:= 'maybe' ->
+    take_macro_args(Rest, D + 1, [Tok | Cur], Acc);
+take_macro_args([{Close, _} = Tok | Rest], D, Cur, Acc)
+  when (Close =:= ')' orelse Close =:= ']' orelse Close =:= '}' orelse Close =:= '>>' orelse Close =:= 'end'), D > 0 ->
+    take_macro_args(Rest, D - 1, [Tok | Cur], Acc);
+take_macro_args([Tok | Rest], D, Cur, Acc) ->
+    take_macro_args(Rest, D, [Tok | Cur], Acc).
+
+subst_macro([], _Map, _L) -> [];
+subst_macro([{'??', _}, {var, _, V} | T], Map, L) ->
+    case maps:find(V, Map) of
+        {ok, ArgToks} ->
+            [{str, L, tokens_to_string(ArgToks)} | subst_macro(T, Map, L)];
+        error ->
+            [{'??', L}, {var, L, V} | subst_macro(T, Map, L)]
+    end;
+subst_macro([{var, _, V} | T], Map, L) ->
+    case maps:find(V, Map) of
+        {ok, ArgToks} -> reline_toks(ArgToks, L) ++ subst_macro(T, Map, L);
+        error -> [{var, L, V} | subst_macro(T, Map, L)]
+    end;
+subst_macro([Tok | T], Map, L) ->
+    [setelement(2, Tok, L) | subst_macro(T, Map, L)].
+
+tokens_to_string(Toks) ->
+    lists:flatten(lists:join(" ", [tok_str(T) || T <- Toks])).
+
+tok_str({atom, _, A}) -> atom_to_list(A);
+tok_str({var, _, V}) -> atom_to_list(V);
+tok_str({int, _, N}) -> integer_to_list(N);
+tok_str({float, _, F}) -> float_to_list(F);
+tok_str({str, _, S}) -> "\"" ++ S ++ "\"";
+tok_str({Sym, _}) -> atom_to_list(Sym).
+
+eval_pp_cond(Toks, St) ->
+    case expand_macros(Toks, St, 0) of
+        {ok, Exp} ->
+            try
+                {Expr, _} = parse_expr(Exp),
+                eval_const_guard(Expr, St) =:= true
+            catch _:_ -> false
+            end;
+        _ -> false
+    end.
+
+eval_const_guard({atom, _, A}, _) -> A;
+eval_const_guard({int, _, N}, _) -> N;
+eval_const_guard({float, _, F}, _) -> F;
+eval_const_guard({str, _, S}, _) -> S;
+eval_const_guard({unop, _, 'not', E}, St) -> not eval_const_guard(E, St);
+eval_const_guard({unop, _, '-', E}, St) -> -eval_const_guard(E, St);
+eval_const_guard({unop, _, '+', E}, St) -> +eval_const_guard(E, St);
+eval_const_guard({binop, _, 'andalso', A, B}, St) ->
+    eval_const_guard(A, St) andalso eval_const_guard(B, St);
+eval_const_guard({binop, _, 'orelse', A, B}, St) ->
+    eval_const_guard(A, St) orelse eval_const_guard(B, St);
+eval_const_guard({binop, _, 'and', A, B}, St) ->
+    eval_const_guard(A, St) and eval_const_guard(B, St);
+eval_const_guard({binop, _, 'or', A, B}, St) ->
+    eval_const_guard(A, St) or eval_const_guard(B, St);
+eval_const_guard({binop, _, Op, A, B}, St) ->
+    erlang:Op(eval_const_guard(A, St), eval_const_guard(B, St));
+eval_const_guard({call, _, {local, defined}, [{var, _, Name}]}, St) ->
+    is_macro_defined(Name, St);
+eval_const_guard({call, _, {local, defined}, [{atom, _, Name}]}, St) ->
+    is_macro_defined(Name, St);
+eval_const_guard(_, _) -> false.
+
+%% ===================================================================
+%% 3. Parser (Recursive Descent + Pratt Expression Parser)
+%% ===================================================================
+
+parse_module(Forms, File, Opts) ->
+    Mod0 = #{
+        file => File,
+        module => undefined,
+        exports => [],
+        imports => [],
+        records => #{},
+        native_records => [],
+        export_records => [],
+        attrs => [],
+        raw_attrs => [],
+        compile_opts => Opts,
+        on_load => undefined,
+        nifs => [],
+        unsafe => [],
+        functions => []
+    },
+    try
+        Mod1 = lists:foldl(fun parse_form/2, Mod0, Forms),
+        Mod2 = finalize_module(Mod1),
+        Mod3 = apply_parse_transforms(Mod2, Opts),
+        {ok, Mod3}
+    catch
+        throw:{parse_error, Err} -> {error, Err}
+    end.
+
+finalize_module(Mod) ->
+    ExpRecs = maps:get(export_records, Mod),
+    NRecs = [{N, lists:member(N, ExpRecs), Fs}
+             || {N, _, Fs} <- lists:reverse(maps:get(native_records, Mod))],
+    Mod#{
+        exports => lists:reverse(maps:get(exports, Mod)),
+        imports => lists:reverse(maps:get(imports, Mod)),
+        native_records => NRecs,
+        attrs => lists:reverse(maps:get(attrs, Mod)),
+        raw_attrs => lists:reverse(maps:get(raw_attrs, Mod)),
+        functions => lists:reverse(maps:get(functions, Mod))
+    }.
+
+parse_error(L, Reason) ->
+    throw({parse_error, {parse, L, Reason}}).
+
+parse_form([], Mod) -> Mod;
+%% Module attributes
+parse_form([{'-', _}, {atom, _, module}, {'(', _}, {atom, _, Name}, {')', _}, {dot, _}], Mod) ->
+    Mod#{module => Name};
+parse_form([{'-', _}, {atom, _, export}, {'(', _} | Rest], Mod) ->
+    {FAs, _} = parse_fa_list(Rest),
+    Mod#{exports => lists:reverse(FAs) ++ maps:get(exports, Mod)};
+parse_form([{'-', _}, {atom, _, import}, {'(', _}, {atom, _, FromMod}, {',', _} | Rest], Mod) ->
+    {FAs, _} = parse_fa_list(Rest),
+    Mod#{imports => [{FromMod, FAs} | maps:get(imports, Mod)]};
+parse_form([{'-', _}, {atom, _, compile}, {'(', _} | Rest], Mod) ->
+    {Expr, _} = parse_expr(Rest),
+    Val = ast_to_term(Expr),
+    COpts = case is_list(Val) of true -> Val; false -> [Val] end,
+    Mod#{compile_opts => maps:get(compile_opts, Mod) ++ COpts};
+parse_form([{'-', _}, {atom, _, on_load}, {'(', _}, {atom, _, F}, {'/', _}, {int, _, 0}, {')', _}, {dot, _}], Mod) ->
+    Mod#{on_load => {F, 0}};
+parse_form([{'-', _}, {atom, _, nifs}, {'(', _} | Rest], Mod) ->
+    {FAs, _} = parse_fa_list(Rest),
+    Mod#{nifs => maps:get(nifs, Mod) ++ FAs};
+parse_form([{'-', _}, {atom, _, unsafe}, {'(', _} | Rest], Mod) ->
+    {FAs, _} = parse_fa_list(Rest),
+    Mod#{unsafe => maps:get(unsafe, Mod) ++ FAs};
+%% OTP 29 Native Record: -record #name{f1 = def1, f2}.
+parse_form([{'-', _}, {atom, _, record}, {'#', _}, {atom, _, Name}, {'{', _} | Rest], Mod) ->
+    {Fields, _} = parse_record_fields(Rest, []),
+    NRecs = maps:get(native_records, Mod),
+    Mod#{native_records => [{Name, false, Fields} | NRecs]};
+parse_form([{'-', _}, {atom, _, export_record}, {'(', _} | Rest], Mod) ->
+    {Expr, _} = parse_expr(Rest),
+    Names = ast_to_term(Expr),
+    Mod#{export_records => maps:get(export_records, Mod) ++ Names};
+%% Traditional Record: -record(name, {f1 = def1, f2}).
+parse_form([{'-', _}, {atom, _, record}, {'(', _}, {atom, _, Name}, {',', _}, {'{', _} | Rest], Mod) ->
+    {Fields, _} = parse_record_fields(Rest, []),
+    Recs = maps:get(records, Mod),
+    Mod#{records => Recs#{Name => Fields}};
+%% Type/Spec/Callback/Doc attributes (ignore syntax details, valid Erlang 29)
+parse_form([{'-', _}, {atom, _, Attr} | _], Mod)
+  when Attr =:= type; Attr =:= opaque; Attr =:= nominal; Attr =:= spec;
+       Attr =:= callback; Attr =:= optional_callbacks; Attr =:= export_type;
+       Attr =:= dialyzer; Attr =:= doc; Attr =:= moduledoc; Attr =:= feature;
+       Attr =:= deprecated; Attr =:= removed; Attr =:= nowarn_unused_function ->
+    Mod;
+%% Generic attribute -attr(Term).
+parse_form([{'-', _}, {atom, _, Attr}, {'(', _} | Rest], Mod) ->
+    {Expr, _} = parse_expr(Rest),
+    Val = ast_to_term(Expr),
+    VList = case Attr of
+        vsn -> if is_list(Val) -> Val; true -> [Val] end;
+        behaviour -> [Val];
+        behavior -> [Val];
+        _ -> [Val]
+    end,
+    Key = case Attr of behavior -> behaviour; _ -> Attr end,
+    Mod#{
+        attrs => [{Key, VList} | maps:get(attrs, Mod)],
+        raw_attrs => [{Key, Val} | maps:get(raw_attrs, Mod)]
+    };
+%% Function definition
+parse_form([{atom, L, Name} | _] = Toks, Mod) ->
+    {Clauses, Arity} = parse_func_clauses(Toks, Name, none, []),
+    Fns = maps:get(functions, Mod),
+    Mod#{functions => [{func, L, Name, Arity, Clauses} | Fns]};
+parse_form([Tok | _], _Mod) ->
+    parse_error(element(2, Tok), {unexpected_form_start, Tok}).
+
+parse_fa_list([{'[', _} | Rest]) ->
+    parse_fa_elems(Rest, []).
+
+parse_fa_elems([{']', _} | Rest], Acc) ->
+    {lists:reverse(Acc), Rest};
+parse_fa_elems([{atom, _, F}, {'/', _}, {int, _, A}, {',', _} | Rest], Acc) ->
+    parse_fa_elems(Rest, [{F, A} | Acc]);
+parse_fa_elems([{atom, _, F}, {'/', _}, {int, _, A}, {']', _} | Rest], Acc) ->
+    {lists:reverse([{F, A} | Acc]), Rest};
+parse_fa_elems([Tok | _], _) ->
+    parse_error(element(2, Tok), {bad_fa_list, Tok}).
+
+parse_record_fields([{'}', _} | Rest], Acc) ->
+    {lists:reverse(Acc), Rest};
+parse_record_fields([{atom, L, Field} | Rest], Acc) ->
+    {Def, Rest2} = case Rest of
+        [{'=', _} | R1] ->
+            {E, R2} = parse_expr(R1),
+            {E, skip_type_ann(R2)};
+        [{'::', _} | R1] ->
+            {none, skip_type_ann([{'::', L} | R1])};
+        _ ->
+            {none, Rest}
+    end,
+    case Rest2 of
+        [{',', _} | R3] -> parse_record_fields(R3, [{Field, Def} | Acc]);
+        [{'}', _} | R3] -> {lists:reverse([{Field, Def} | Acc]), R3};
+        [Tok | _] -> parse_error(element(2, Tok), {bad_record_field, Tok})
+    end;
+parse_record_fields([Tok | _], _) ->
+    parse_error(element(2, Tok), {expected_record_field, Tok}).
+
+skip_type_ann([{'::', _} | Rest]) ->
+    skip_type_tokens(Rest, 0);
+skip_type_ann(Rest) -> Rest.
+
+skip_type_tokens([{',', _} | _] = R, 0) -> R;
+skip_type_tokens([{'}', _} | _] = R, 0) -> R;
+skip_type_tokens([{Open, _} | T], D) when Open =:= '('; Open =:= '['; Open =:= '{'; Open =:= '<<' ->
+    skip_type_tokens(T, D + 1);
+skip_type_tokens([{Close, _} | T], D)
+  when (Close =:= ')' orelse Close =:= ']' orelse Close =:= '}' orelse Close =:= '>>'), D > 0 ->
+    skip_type_tokens(T, D - 1);
+skip_type_tokens([_ | T], D) ->
+    skip_type_tokens(T, D);
+skip_type_tokens([], _) -> [].
+
+%% Function clauses: name(P1, P2) [when G] -> Body ; name(...) -> ... .
+parse_func_clauses([{atom, L, Name}, {'(', _} | Rest], Name, Arity0, Acc) ->
+    {Pats, Rest1} = parse_paren_exprs(Rest),
+    Arity = length(Pats),
+    case Arity0 of
+        none -> ok;
+        Arity -> ok;
+        _ -> parse_error(L, {arity_mismatch, Name, Arity0, Arity})
+    end,
+    {Guards, Rest2} = parse_opt_guards(Rest1),
+    Rest3 = expect('->', Rest2),
+    {Body, Rest4} = parse_expr_seq(Rest3),
+    Clause = {clause, L, Pats, Guards, Body},
+    case Rest4 of
+        [{';', _} | Rest5] -> parse_func_clauses(Rest5, Name, Arity, [Clause | Acc]);
+        [{dot, _}] -> {lists:reverse([Clause | Acc]), Arity};
+        [Tok | _] -> parse_error(element(2, Tok), {expected_semi_or_dot, Tok})
+    end;
+parse_func_clauses([Tok | _], Name, _, _) ->
+    parse_error(element(2, Tok), {expected_clause_for, Name, Tok}).
+
+parse_paren_exprs([{')', _} | Rest]) ->
+    {[], Rest};
+parse_paren_exprs(Toks) ->
+    parse_comma_list(Toks, ')', []).
+
+parse_comma_list(Toks, EndSym, Acc) ->
+    {E, Rest} = parse_expr(Toks),
+    case Rest of
+        [{',', _} | Rest2] -> parse_comma_list(Rest2, EndSym, [E | Acc]);
+        [{EndSym, _} | Rest2] -> {lists:reverse([E | Acc]), Rest2};
+        [Tok | _] -> parse_error(element(2, Tok), {expected, EndSym, Tok})
+    end.
+
+parse_opt_guards([{'when', _} | Rest]) ->
+    parse_guard_seq(Rest, []);
+parse_opt_guards(Rest) ->
+    {[], Rest}.
+
+parse_guard_seq(Toks, Acc) ->
+    {Conj, Rest} = parse_guard_conj(Toks, []),
+    case Rest of
+        [{';', _} | Rest2] -> parse_guard_seq(Rest2, [Conj | Acc]);
+        _ -> {lists:reverse([Conj | Acc]), Rest}
+    end.
+
+parse_guard_conj(Toks, Acc) ->
+    {E, Rest} = parse_expr(Toks),
+    case Rest of
+        [{',', _} | Rest2] -> parse_guard_conj(Rest2, [E | Acc]);
+        _ -> {lists:reverse([E | Acc]), Rest}
+    end.
+
+parse_expr_seq(Toks) ->
+    parse_expr_seq(Toks, []).
+
+parse_expr_seq(Toks, Acc) ->
+    {E, Rest} = parse_expr(Toks),
+    case Rest of
+        [{',', _} | Rest2] -> parse_expr_seq(Rest2, [E | Acc]);
+        _ -> {lists:reverse([E | Acc]), Rest}
+    end.
+
+expect(Sym, [{Sym, _} | Rest]) -> Rest;
+expect(Sym, [Tok | _]) -> parse_error(element(2, Tok), {expected, Sym, got, Tok});
+expect(Sym, []) -> parse_error(0, {expected, Sym, got, eof}).
+
+%% ===================================================================
+%% Expression Parser (Pratt Precedence Climbing)
+%% Exact Erlang/OTP 29 operator precedence & associativity
+%% ===================================================================
+%% Precedence levels (lowest to highest):
+%%   10: catch (prefix)
+%%   20: =, !, ?= (right-assoc)
+%%   30: orelse (left)
+%%   40: andalso (left)
+%%   50: == /= =< < >= > =:= =/= (non-assoc/left)
+%%   60: ++ -- (right-assoc)
+%%   70: + - bor bxor bsl bsr or xor (left)
+%%   80: * / div rem band and (left)
+%%   90: unary + - bnot not
+%%  100: postfix: #rec{...}, #rec.field, (Args) [OTP 29 left-assoc!], : (remote)
+
+parse_expr(Toks) ->
+    parse_prec(Toks, 10).
+
+parse_prec([{'catch', L} | Rest], MinPrec) when MinPrec =< 10 ->
+    {E, Rest2} = parse_prec(Rest, 10),
+    {{catch_e, L, E}, Rest2};
+parse_prec(Toks, MinPrec) ->
+    {LHS, Rest} = parse_prefix(Toks),
+    parse_infix(LHS, Rest, MinPrec).
+
+parse_prefix([{Op, L} | Rest]) when Op =:= '+'; Op =:= '-'; Op =:= 'bnot'; Op =:= 'not' ->
+    {E, Rest2} = parse_prec(Rest, 90),
+    {{unop, L, Op, E}, Rest2};
+parse_prefix(Toks) ->
+    {Atom, Rest} = parse_primary(Toks),
+    parse_postfix(Atom, Rest).
+
+parse_infix(LHS, [{Op, L} | Rest] = All, MinPrec) ->
+    case infix_info(Op) of
+        {Prec, Assoc} when Prec >= MinPrec ->
+            NextMin = case Assoc of left -> Prec + 1; right -> Prec end,
+            {RHS, Rest2} = parse_prec(Rest, NextMin),
+            Node = case Op of
+                '=' -> {match, L, LHS, RHS};
+                '?=' -> {maybe_match, L, LHS, RHS};
+                _ -> {binop, L, Op, LHS, RHS}
+            end,
+            parse_infix(Node, Rest2, MinPrec);
+        _ ->
+            {LHS, All}
+    end;
+parse_infix(LHS, Rest, _MinPrec) ->
+    {LHS, Rest}.
+
+infix_info('?=')      -> {18, right};
+infix_info('=')       -> {20, right};
+infix_info('!')       -> {20, right};
+infix_info('orelse')  -> {30, left};
+infix_info('andalso') -> {40, left};
+infix_info('==')      -> {50, left};
+infix_info('/=')      -> {50, left};
+infix_info('=<')      -> {50, left};
+infix_info('<')       -> {50, left};
+infix_info('>=')      -> {50, left};
+infix_info('>')       -> {50, left};
+infix_info('=:=')     -> {50, left};
+infix_info('=/=')     -> {50, left};
+infix_info('++')      -> {60, right};
+infix_info('--')      -> {60, right};
+infix_info('+')       -> {70, left};
+infix_info('-')       -> {70, left};
+infix_info('bor')     -> {70, left};
+infix_info('bxor')    -> {70, left};
+infix_info('bsl')     -> {70, left};
+infix_info('bsr')     -> {70, left};
+infix_info('or')      -> {70, left};
+infix_info('xor')     -> {70, left};
+infix_info('*')       -> {80, left};
+infix_info('/')       -> {80, left};
+infix_info('div')     -> {80, left};
+infix_info('rem')     -> {80, left};
+infix_info('band')    -> {80, left};
+infix_info('and')     -> {80, left};
+infix_info(_)         -> none.
+
+%% Postfix: M:F(Args), F(Args), f(X)(Y) (OTP 29!), M#{...}, R#r{...}, R#r.f
+parse_postfix(LHS, [{':', L} | Rest] = All) ->
+    case try_remote_call(Rest) of
+        {ok, FunE, Args, Rest3} ->
+            parse_postfix({call, L, {remote, LHS, FunE}, Args}, Rest3);
+        no ->
+            {LHS, All}
+    end;
+parse_postfix(LHS, [{'(', L} | Rest]) ->
+    {Args, Rest1} = parse_paren_exprs(Rest),
+    Callee = case LHS of
+        {atom, _, F} -> {local, F};
+        _ -> {expr, LHS}
+    end,
+    parse_postfix({call, L, Callee, Args}, Rest1);
+parse_postfix(LHS, [{'#', L}, {'{', _} | Rest]) ->
+    %% Map update: M#{k => v, k2 := v2}
+    {Assocs, Rest1} = parse_map_fields(Rest, []),
+    parse_postfix({map, L, LHS, Assocs}, Rest1);
+parse_postfix(LHS, [{'#', L} | Rest]) ->
+    %% Record update or field access: R#r{...}, R#m:r{...}, R#r.f, R#m:r.f, R#_{...}
+    {ModOrLoc, Name, Rest1} = parse_rec_name(Rest, L),
+    case Rest1 of
+        [{'{', _} | Rest2] ->
+            {Fields, Rest3} = parse_rec_expr_fields(Rest2, []),
+            parse_postfix({rec_upd, L, LHS, ModOrLoc, Name, Fields}, Rest3);
+        [{'.', _}, {atom, _, Field} | Rest2] ->
+            parse_postfix({rec_get, L, LHS, ModOrLoc, Name, Field}, Rest2);
+        [Tok | _] ->
+            parse_error(element(2, Tok), {bad_record_postfix, Tok})
+    end;
+parse_postfix(LHS, Rest) ->
+    {LHS, Rest}.
+
+try_remote_call([{atom, L, F}, {'(', _} | Rest]) ->
+    {Args, Rest2} = parse_paren_exprs(Rest),
+    {ok, {atom, L, F}, Args, Rest2};
+try_remote_call([{var, L, V}, {'(', _} | Rest]) ->
+    {Args, Rest2} = parse_paren_exprs(Rest),
+    {ok, {var, L, V}, Args, Rest2};
+try_remote_call([{'(', _} | _] = Toks) ->
+    try
+        {FunE, Rest1} = parse_primary(Toks),
+        case Rest1 of
+            [{'(', _} | Rest2] ->
+                {Args, Rest3} = parse_paren_exprs(Rest2),
+                {ok, FunE, Args, Rest3};
+            _ -> no
+        end
+    catch throw:{parse_error, _} -> no
+    end;
+try_remote_call(_) -> no.
+
+parse_rec_name([{atom, _, Mod}, {':', _}, {atom, _, Name} | Rest], _L) ->
+    {{remote, Mod}, Name, Rest};
+parse_rec_name([{atom, _, Name} | Rest], _L) ->
+    {local, Name, Rest};
+parse_rec_name([{var, _, '_'} | Rest], _L) ->
+    {wildcard, '_', Rest};
+parse_rec_name([Tok | _], L) ->
+    parse_error(L, {expected_record_name, Tok}).
+
+parse_rec_expr_fields([{'}', _} | Rest], Acc) ->
+    {lists:reverse(Acc), Rest};
+parse_rec_expr_fields([FieldTok, {'=', _} | Rest], Acc) ->
+    Field = case FieldTok of
+        {atom, _, F} -> F;
+        {var, _, '_'} -> '_';
+        _ -> parse_error(element(2, FieldTok), {bad_rec_field, FieldTok})
+    end,
+    {Val, Rest1} = parse_expr(Rest),
+    case Rest1 of
+        [{',', _} | Rest2] -> parse_rec_expr_fields(Rest2, [{Field, Val} | Acc]);
+        [{'}', _} | Rest2] -> {lists:reverse([{Field, Val} | Acc]), Rest2};
+        [Tok | _] -> parse_error(element(2, Tok), {expected_comma_or_rbrace, Tok})
+    end;
+parse_rec_expr_fields([Tok | _], _) ->
+    parse_error(element(2, Tok), {bad_rec_expr_field, Tok}).
+
+%% Primary expressions
+parse_primary([{int, L, N} | Rest]) -> {{int, L, N}, Rest};
+parse_primary([{float, L, F} | Rest]) -> {{float, L, F}, Rest};
+parse_primary([{atom, L, A} | Rest]) -> {{atom, L, A}, Rest};
+parse_primary([{var, L, V} | Rest]) -> {{var, L, V}, Rest};
+parse_primary([{bin_lit, L, B} | Rest]) -> {{bin_lit, L, B}, Rest};
+parse_primary([{str, L, S} | Rest]) ->
+    %% Adjacent string literal concatenation: "a" "b" -> "ab"
+    {S2, Rest2} = concat_strings(Rest, S),
+    {{str, L, S2}, Rest2};
+parse_primary([{'(', _} | Rest]) ->
+    {E, Rest1} = parse_expr(Rest),
+    Rest2 = expect(')', Rest1),
+    {E, Rest2};
+parse_primary([{'{', L} | Rest]) ->
+    case Rest of
+        [{'}', _} | Rest1] -> {{tuple, L, []}, Rest1};
+        _ ->
+            {Elems, Rest1} = parse_comma_list(Rest, '}', []),
+            {{tuple, L, Elems}, Rest1}
+    end;
+parse_primary([{'[', L} | Rest]) ->
+    parse_list_or_comp(Rest, L);
+parse_primary([{'<<', L} | Rest]) ->
+    parse_bin_or_comp(Rest, L);
+parse_primary([{'#', L}, {'{', _} | Rest]) ->
+    parse_map_or_comp(Rest, L);
+parse_primary([{'#', L} | Rest]) ->
+    {ModOrLoc, Name, Rest1} = parse_rec_name(Rest, L),
+    case Rest1 of
+        [{'{', _} | Rest2] ->
+            {Fields, Rest3} = parse_rec_expr_fields(Rest2, []),
+            {{rec_make, L, ModOrLoc, Name, Fields}, Rest3};
+        [{'.', _}, {atom, _, Field} | Rest2] ->
+            {{rec_idx, L, Name, Field}, Rest2};
+        [Tok | _] ->
+            parse_error(element(2, Tok), {bad_record_expr, Tok})
+    end;
+parse_primary([{'begin', L} | Rest]) ->
+    {Body, Rest1} = parse_expr_seq(Rest),
+    Rest2 = expect('end', Rest1),
+    {{block, L, Body}, Rest2};
+parse_primary([{'case', L} | Rest]) ->
+    {E, Rest1} = parse_expr(Rest),
+    Rest2 = expect('of', Rest1),
+    {Clauses, Rest3} = parse_case_clauses(Rest2, []),
+    Rest4 = expect('end', Rest3),
+    {{case_e, L, E, Clauses}, Rest4};
+parse_primary([{'if', L} | Rest]) ->
+    {Clauses, Rest1} = parse_if_clauses(Rest, []),
+    Rest2 = expect('end', Rest1),
+    {{if_e, L, Clauses}, Rest2};
+parse_primary([{'receive', L} | Rest]) ->
+    case Rest of
+        [{'after', _} | Rest1] ->
+            {TimeoutE, Rest2} = parse_expr(Rest1),
+            Rest3 = expect('->', Rest2),
+            {AfterBody, Rest4} = parse_expr_seq(Rest3),
+            Rest5 = expect('end', Rest4),
+            {{receive_e, L, [], {TimeoutE, AfterBody}}, Rest5};
+        _ ->
+            {Clauses, Rest1} = parse_case_clauses(Rest, []),
+            case Rest1 of
+                [{'after', _} | Rest2] ->
+                    {TimeoutE, Rest3} = parse_expr(Rest2),
+                    Rest4 = expect('->', Rest3),
+                    {AfterBody, Rest5} = parse_expr_seq(Rest4),
+                    Rest6 = expect('end', Rest5),
+                    {{receive_e, L, Clauses, {TimeoutE, AfterBody}}, Rest6};
+                _ ->
+                    Rest2 = expect('end', Rest1),
+                    {{receive_e, L, Clauses, none}, Rest2}
+            end
+    end;
+parse_primary([{'try', L} | Rest]) ->
+    {Body, Rest1} = parse_expr_seq(Rest),
+    {OfClauses, Rest2} = case Rest1 of
+        [{'of', _} | R1] -> parse_case_clauses(R1, []);
+        _ -> {[], Rest1}
+    end,
+    {CatchClauses, Rest3} = case Rest2 of
+        [{'catch', _} | R2] -> parse_catch_clauses(R2, []);
+        _ -> {[], Rest2}
+    end,
+    {AfterBody, Rest4} = case Rest3 of
+        [{'after', _} | R3] -> parse_expr_seq(R3);
+        _ -> {[], Rest3}
+    end,
+    Rest5 = expect('end', Rest4),
+    {{try_e, L, Body, OfClauses, CatchClauses, AfterBody}, Rest5};
+parse_primary([{'maybe', L} | Rest]) ->
+    {Body, Rest1} = parse_expr_seq(Rest),
+    {ElseClauses, Rest2} = case Rest1 of
+        [{'else', _} | R1] -> parse_case_clauses(R1, []);
+        _ -> {[], Rest1}
+    end,
+    Rest3 = expect('end', Rest2),
+    {{maybe_e, L, Body, ElseClauses}, Rest3};
+parse_primary([{'fun', L} | Rest]) ->
+    parse_fun(Rest, L);
+parse_primary([Tok | _]) ->
+    parse_error(element(2, Tok), {unexpected_token, Tok});
+parse_primary([]) ->
+    parse_error(0, unexpected_eof).
+
+concat_strings([{str, _, S2} | Rest], Acc) ->
+    concat_strings(Rest, Acc ++ S2);
+concat_strings(Rest, Acc) ->
+    {Acc, Rest}.
+
+%% Lists and List Comprehensions (including OTP 29 multi-valued [E1, E2 || Qs])
+parse_list_or_comp([{']', _} | Rest], L) ->
+    {{nil, L}, Rest};
+parse_list_or_comp(Toks, L) ->
+    {First, Rest} = parse_expr(Toks),
+    case Rest of
+        [{'||', _} | QRest] ->
+            {Quals, Rest2} = parse_comp_quals(QRest, ']'),
+            {{comp, L, list, [First], Quals}, Rest2};
+        [{']', _} | Rest2] ->
+            {{cons, L, First, {nil, L}}, Rest2};
+        [{'|', _} | TailRest] ->
+            {Tail, Rest2} = parse_expr(TailRest),
+            Rest3 = expect(']', Rest2),
+            {{cons, L, First, Tail}, Rest3};
+        [{',', _} | MoreRest] ->
+            parse_list_more(MoreRest, L, [First]);
+        [Tok | _] ->
+            parse_error(element(2, Tok), {bad_list, Tok})
+    end.
+
+parse_list_more(Toks, L, Acc) ->
+    {E, Rest} = parse_expr(Toks),
+    Acc2 = [E | Acc],
+    case Rest of
+        [{'||', _} | QRest] ->
+            %% OTP 29 EEP-78 multi-valued list comprehension!
+            {Quals, Rest2} = parse_comp_quals(QRest, ']'),
+            {{comp, L, list, lists:reverse(Acc2), Quals}, Rest2};
+        [{',', _} | Rest2] ->
+            parse_list_more(Rest2, L, Acc2);
+        [{'|', _} | TailRest] ->
+            {Tail, Rest2} = parse_expr(TailRest),
+            Rest3 = expect(']', Rest2),
+            {build_cons_list(lists:reverse(Acc2), Tail, L), Rest3};
+        [{']', _} | Rest2] ->
+            {build_cons_list(lists:reverse(Acc2), {nil, L}, L), Rest2};
+        [Tok | _] ->
+            parse_error(element(2, Tok), {bad_list_elem, Tok})
+    end.
+
+build_cons_list([], Tail, _L) -> Tail;
+build_cons_list([H | T], Tail, L) -> {cons, L, H, build_cons_list(T, Tail, L)}.
+
+%% Maps and Map Comprehensions (including multi-valued #{K1 => V1, K2 => V2 || Qs})
+parse_map_or_comp([{'}', _} | Rest], L) ->
+    {{map, L, none, []}, Rest};
+parse_map_or_comp(Toks, L) ->
+    {K, Rest1} = parse_expr(Toks),
+    {Op, Rest2} = case Rest1 of
+        [{'=>', _} | R] -> {assoc, R};
+        [{':=', _} | R] -> {exact, R};
+        [Tok | _] -> parse_error(element(2, Tok), {expected_map_arrow, Tok})
+    end,
+    {V, Rest3} = parse_expr(Rest2),
+    First = {Op, K, V},
+    case Rest3 of
+        [{'||', _} | QRest] ->
+            {Quals, Rest4} = parse_comp_quals(QRest, '}'),
+            {{comp, L, map, [First], Quals}, Rest4};
+        [{'}', _} | Rest4] ->
+            {{map, L, none, [First]}, Rest4};
+        [{',', _} | Rest4] ->
+            parse_map_or_comp_more(Rest4, L, [First]);
+        [Tok2 | _] ->
+            parse_error(element(2, Tok2), {bad_map, Tok2})
+    end.
+
+parse_map_or_comp_more(Toks, L, Acc) ->
+    {K, Rest1} = parse_expr(Toks),
+    {Op, Rest2} = case Rest1 of
+        [{'=>', _} | R] -> {assoc, R};
+        [{':=', _} | R] -> {exact, R};
+        [Tok | _] -> parse_error(element(2, Tok), {expected_map_arrow, Tok})
+    end,
+    {V, Rest3} = parse_expr(Rest2),
+    Acc2 = [{Op, K, V} | Acc],
+    case Rest3 of
+        [{'||', _} | QRest] ->
+            {Quals, Rest4} = parse_comp_quals(QRest, '}'),
+            {{comp, L, map, lists:reverse(Acc2), Quals}, Rest4};
+        [{',', _} | Rest4] ->
+            parse_map_or_comp_more(Rest4, L, Acc2);
+        [{'}', _} | Rest4] ->
+            {{map, L, none, lists:reverse(Acc2)}, Rest4};
+        [Tok2 | _] ->
+            parse_error(element(2, Tok2), {bad_map_more, Tok2})
+    end.
+
+parse_map_fields([{'}', _} | Rest], Acc) ->
+    {lists:reverse(Acc), Rest};
+parse_map_fields(Toks, Acc) ->
+    {K, Rest1} = parse_expr(Toks),
+    {Op, Rest2} = case Rest1 of
+        [{'=>', _} | R] -> {assoc, R};
+        [{':=', _} | R] -> {exact, R};
+        [Tok | _] -> parse_error(element(2, Tok), {expected_map_arrow, Tok})
+    end,
+    {V, Rest3} = parse_expr(Rest2),
+    case Rest3 of
+        [{',', _} | Rest4] -> parse_map_fields(Rest4, [{Op, K, V} | Acc]);
+        [{'}', _} | Rest4] -> {lists:reverse([{Op, K, V} | Acc]), Rest4};
+        [Tok2 | _] -> parse_error(element(2, Tok2), {bad_map_field, Tok2})
+    end.
+
+%% Binaries / Bitstrings and Binary Comprehensions
+parse_bin_or_comp([{'>>', _} | Rest], L) ->
+    {{bin, L, []}, Rest};
+parse_bin_or_comp(Toks, L) ->
+    %% Check if first expression is followed by '||' (binary comprehension)
+    case try_parse_bin_comp(Toks, L) of
+        {ok, Node, Rest} -> {Node, Rest};
+        no ->
+            {Elems, Rest} = parse_bin_elems(Toks, []),
+            {{bin, L, Elems}, Rest}
+    end.
+
+try_parse_bin_comp(Toks, L) ->
+    case has_top_level_comp_bar(Toks, 0) of
+        true ->
+            {Exprs, QRest} = parse_bin_comp_heads(Toks, []),
+            {Quals, Rest} = parse_comp_quals(QRest, '>>'),
+            {ok, {comp, L, bin, Exprs, Quals}, Rest};
+        false -> no
+    end.
+
+has_top_level_comp_bar([], _) -> false;
+has_top_level_comp_bar([{'||', _} | _], 0) -> true;
+has_top_level_comp_bar([{'>>', _} | _], 0) -> false;
+has_top_level_comp_bar([{Open, _} | T], D) when Open =:= '('; Open =:= '['; Open =:= '{'; Open =:= '<<' ->
+    has_top_level_comp_bar(T, D + 1);
+has_top_level_comp_bar([{Close, _} | T], D)
+  when (Close =:= ')' orelse Close =:= ']' orelse Close =:= '}' orelse Close =:= '>>'), D > 0 ->
+    has_top_level_comp_bar(T, D - 1);
+has_top_level_comp_bar([_ | T], D) ->
+    has_top_level_comp_bar(T, D).
+
+parse_bin_comp_heads(Toks, Acc) ->
+    {E, Rest} = parse_expr(Toks),
+    case Rest of
+        [{'||', _} | QRest] -> {lists:reverse([E | Acc]), QRest};
+        [{',', _} | More] -> parse_bin_comp_heads(More, [E | Acc]);
+        [Tok | _] -> parse_error(element(2, Tok), {bad_bin_comp_head, Tok})
+    end.
+
+parse_bin_elems(Toks, Acc) ->
+    {Elem, Rest} = parse_bin_elem(Toks),
+    case Rest of
+        [{',', _} | Rest2] -> parse_bin_elems(Rest2, [Elem | Acc]);
+        [{'>>', _} | Rest2] -> {lists:reverse([Elem | Acc]), Rest2};
+        [Tok | _] -> parse_error(element(2, Tok), {bad_bin_elem, Tok})
+    end.
+
+parse_bin_elem(Toks) ->
+    L = element(2, hd(Toks)),
+    {Val, Rest1} = parse_prec(Toks, 81), % stop before '/' and ':'
+    %% Wait: allow full arithmetic expressions as binary element value except top-level '/'!
+    %% Actually in Erlang, binary value can be any expr except '/' unless parenthesized,
+    %% because '/' starts type specifiers. Let's parse_bin_val cleanly!
+    {Val2, Rest2} = finish_bin_val(Val, Rest1),
+    {Size, Rest3} = case Rest2 of
+        [{':', _} | R1] -> parse_prec(R1, 90);
+        _ -> {default, Rest2}
+    end,
+    {Types, Rest4} = case Rest3 of
+        [{'/', _} | R2] -> parse_bin_types(R2, []);
+        _ -> {default, Rest3}
+    end,
+    {{bin_elem, L, Val2, Size, Types}, Rest4}.
+
+finish_bin_val(LHS, [{Op, L} | Rest] = All) when Op =/= '/' ->
+    case infix_info(Op) of
+        {Prec, Assoc} when Prec >= 20 ->
+            NextMin = case Assoc of left -> Prec + 1; right -> Prec end,
+            {RHS, Rest2} = parse_bin_val_prec(Rest, NextMin),
+            Node = case Op of
+                '=' -> {match, L, LHS, RHS};
+                _ -> {binop, L, Op, LHS, RHS}
+            end,
+            finish_bin_val(Node, Rest2);
+        _ -> {LHS, All}
+    end;
+finish_bin_val(LHS, Rest) -> {LHS, Rest}.
+
+parse_bin_val_prec(Toks, MinPrec) ->
+    {LHS, Rest} = parse_prefix(Toks),
+    parse_bin_val_infix(LHS, Rest, MinPrec).
+
+parse_bin_val_infix(LHS, [{Op, L} | Rest] = All, MinPrec) when Op =/= '/' ->
+    case infix_info(Op) of
+        {Prec, Assoc} when Prec >= MinPrec ->
+            NextMin = case Assoc of left -> Prec + 1; right -> Prec end,
+            {RHS, Rest2} = parse_bin_val_prec(Rest, NextMin),
+            Node = case Op of
+                '=' -> {match, L, LHS, RHS};
+                _ -> {binop, L, Op, LHS, RHS}
+            end,
+            parse_bin_val_infix(Node, Rest2, MinPrec);
+        _ -> {LHS, All}
+    end;
+parse_bin_val_infix(LHS, Rest, _) -> {LHS, Rest}.
+
+parse_bin_types([{atom, _, T}, {':', _}, {int, _, N} | Rest], Acc) ->
+    parse_bin_types_more(Rest, [{T, N} | Acc]);
+parse_bin_types([{atom, _, T} | Rest], Acc) ->
+    parse_bin_types_more(Rest, [T | Acc]);
+parse_bin_types([Tok | _], _) ->
+    parse_error(element(2, Tok), {bad_bin_type, Tok}).
+
+parse_bin_types_more([{'-', _} | Rest], Acc) ->
+    parse_bin_types(Rest, Acc);
+parse_bin_types_more(Rest, Acc) ->
+    {lists:reverse(Acc), Rest}.
+
+%% Comprehension qualifiers (including zip &&, strict <:- / <=:-, map K := V <- M, compr_assign P = E)
+parse_comp_quals(Toks, EndSym) ->
+    parse_comp_quals(Toks, EndSym, []).
+
+parse_comp_quals(Toks, EndSym, Acc) ->
+    {Q, Rest} = parse_comp_qual(Toks),
+    case Rest of
+        [{',', _} | Rest2] -> parse_comp_quals(Rest2, EndSym, [Q | Acc]);
+        [{EndSym, _} | Rest2] -> {lists:reverse([Q | Acc]), Rest2};
+        [Tok | _] -> parse_error(element(2, Tok), {bad_comp_qual, Tok})
+    end.
+
+parse_comp_qual(Toks) ->
+    {Q1, Rest} = parse_single_qual(Toks),
+    case Rest of
+        [{'&&', _} | Rest2] ->
+            {Qs, Rest3} = parse_zip_quals(Rest2, [Q1]),
+            {{zip, Qs}, Rest3};
+        _ -> {Q1, Rest}
+    end.
+
+parse_zip_quals(Toks, Acc) ->
+    {Q, Rest} = parse_single_qual(Toks),
+    case Rest of
+        [{'&&', _} | Rest2] -> parse_zip_quals(Rest2, [Q | Acc]);
+        _ -> {lists:reverse([Q | Acc]), Rest}
+    end.
+
+parse_single_qual(Toks) ->
+    {E1, Rest} = parse_expr(Toks),
+    case Rest of
+        [{'<-', _} | R] ->
+            {Src, Rest2} = parse_expr(R),
+            {{gen, list, relaxed, E1, Src}, Rest2};
+        [{'<:-', _} | R] ->
+            {Src, Rest2} = parse_expr(R),
+            {{gen, list, strict, E1, Src}, Rest2};
+        [{'<=', _} | R] ->
+            {Src, Rest2} = parse_expr(R),
+            {{gen, bin, relaxed, E1, Src}, Rest2};
+        [{Op, _} | R] when Op =:= '<:='; Op =:= '<=:-' ->
+            {Src, Rest2} = parse_expr(R),
+            {{gen, bin, strict, E1, Src}, Rest2};
+        [{':=', _} | R] ->
+            {VPat, R2} = parse_expr(R),
+            case R2 of
+                [{'<-', _} | R3] ->
+                    {Src, Rest2} = parse_expr(R3),
+                    {{gen, map, relaxed, {map_kv, E1, VPat}, Src}, Rest2};
+                [{'<:-', _} | R3] ->
+                    {Src, Rest2} = parse_expr(R3),
+                    {{gen, map, strict, {map_kv, E1, VPat}, Src}, Rest2};
+                [Tok | _] -> parse_error(element(2, Tok), {expected_map_gen_arrow, Tok})
+            end;
+        _ ->
+            {{filter, E1}, Rest}
+    end.
+
+%% Case / Receive / Try-of / Maybe-else clauses
+parse_case_clauses(Toks, Acc) ->
+    L = element(2, hd(Toks)),
+    {Pat, Rest1} = parse_expr(Toks),
+    {Guards, Rest2} = parse_opt_guards(Rest1),
+    Rest3 = expect('->', Rest2),
+    {Body, Rest4} = parse_expr_seq(Rest3),
+    Clause = {clause, L, [Pat], Guards, Body},
+    case Rest4 of
+        [{';', _} | Rest5] -> parse_case_clauses(Rest5, [Clause | Acc]);
+        _ -> {lists:reverse([Clause | Acc]), Rest4}
+    end.
+
+parse_if_clauses(Toks, Acc) ->
+    L = element(2, hd(Toks)),
+    {Guards, Rest1} = parse_guard_seq(Toks, []),
+    Rest2 = expect('->', Rest1),
+    {Body, Rest3} = parse_expr_seq(Rest2),
+    Clause = {clause, L, [], Guards, Body},
+    case Rest3 of
+        [{';', _} | Rest4] -> parse_if_clauses(Rest4, [Clause | Acc]);
+        _ -> {lists:reverse([Clause | Acc]), Rest3}
+    end.
+
+parse_catch_clauses(Toks, Acc) ->
+    L = element(2, hd(Toks)),
+    {P1, Rest1} = parse_expr(Toks),
+    {ClassPat, ReasonPat, StackPat, Rest2} = case Rest1 of
+        [{':', _} | R1] ->
+            {P2, R2} = parse_expr(R1),
+            case R2 of
+                [{':', _} | R3] ->
+                    {P3, R4} = parse_expr(R3),
+                    {P1, P2, P3, R4};
+                _ ->
+                    {P1, P2, {var, L, '_'}, R2}
+            end;
+        _ ->
+            {{atom, L, throw}, P1, {var, L, '_'}, Rest1}
+    end,
+    {Guards, Rest3} = parse_opt_guards(Rest2),
+    Rest4 = expect('->', Rest3),
+    {Body, Rest5} = parse_expr_seq(Rest4),
+    Clause = {clause, L, [{catch_pat, L, ClassPat, ReasonPat, StackPat}], Guards, Body},
+    case Rest5 of
+        [{';', _} | Rest6] -> parse_catch_clauses(Rest6, [Clause | Acc]);
+        _ -> {lists:reverse([Clause | Acc]), Rest5}
+    end.
+
+%% Funs: fun f/2, fun M:F/A, fun(...) -> ... end, fun Name(...) -> ... end
+parse_fun([{atom, _, F}, {'/', _}, {int, _, A} | Rest], L) ->
+    {{fun_ref, L, F, A}, Rest};
+parse_fun([{'(', _} | _] = Toks, L) ->
+    {Clauses, Rest} = parse_fun_clauses(Toks, none, []),
+    Rest2 = expect('end', Rest),
+    {{fun_e, L, none, Clauses}, Rest2};
+parse_fun([{var, _, Name}, {'(', _} | _] = Toks, L) ->
+    {Clauses, Rest} = parse_fun_clauses(Toks, Name, []),
+    Rest2 = expect('end', Rest),
+    {{fun_e, L, Name, Clauses}, Rest2};
+parse_fun(Toks, L) ->
+    %% fun Mod:Fun/Arity
+    {ModE, Rest1} = parse_primary(Toks),
+    Rest2 = expect(':', Rest1),
+    {FunE, Rest3} = parse_primary(Rest2),
+    Rest4 = expect('/', Rest3),
+    {ArityE, Rest5} = parse_primary(Rest4),
+    {{fun_ext, L, ModE, FunE, ArityE}, Rest5}.
+
+parse_fun_clauses(Toks, ExpectedName, Acc) ->
+    L = element(2, hd(Toks)),
+    Rest0 = case ExpectedName of
+        none -> expect('(', Toks);
+        Name ->
+            case Toks of
+                [{var, _, Name}, {'(', _} | R] -> R;
+                [Tok | _] -> parse_error(element(2, Tok), {expected_fun_name, Name, Tok})
+            end
+    end,
+    {Pats, Rest1} = parse_paren_exprs(Rest0),
+    {Guards, Rest2} = parse_opt_guards(Rest1),
+    Rest3 = expect('->', Rest2),
+    {Body, Rest4} = parse_expr_seq(Rest3),
+    Clause = {clause, L, Pats, Guards, Body},
+    case Rest4 of
+        [{';', _} | Rest5] -> parse_fun_clauses(Rest5, ExpectedName, [Clause | Acc]);
+        _ -> {lists:reverse([Clause | Acc]), Rest4}
+    end.
+
+%% Convert constant AST expression to Erlang term (for module attributes)
+ast_to_term({atom, _, A}) -> A;
+ast_to_term({int, _, N}) -> N;
+ast_to_term({float, _, F}) -> F;
+ast_to_term({str, _, S}) -> S;
+ast_to_term({bin_lit, _, B}) -> B;
+ast_to_term({nil, _}) -> [];
+ast_to_term({unop, _, '-', E}) -> -ast_to_term(E);
+ast_to_term({unop, _, '+', E}) -> +ast_to_term(E);
+ast_to_term({tuple, _, Es}) -> list_to_tuple([ast_to_term(E) || E <- Es]);
+ast_to_term({cons, _, H, T}) -> [ast_to_term(H) | ast_to_term(T)];
+ast_to_term({map, _, none, Fs}) ->
+    maps:from_list([{ast_to_term(K), ast_to_term(V)} || {_, K, V} <- Fs]);
+ast_to_term({binop, _, '/', {atom, _, F}, {int, _, A}}) -> {F, A};
+ast_to_term(Other) -> Other.
+
+%% ===================================================================
+%% 4. Standard Erlang Parse Transform Bridge (ast_to_abs / abs_to_ast)
+%% Supports exprecs, qlc_pt, ms_transform, eunit, etc.
+%% ===================================================================
+
+apply_parse_transforms(ModAST, Opts) ->
+    AllOpts = maps:get(compile_opts, ModAST) ++ Opts,
+    PTs = [PT || {parse_transform, PT} <- AllOpts],
+    case PTs of
+        [] -> ModAST;
+        _ ->
+            PTOpts = [O || O <- AllOpts, not (is_tuple(O) andalso tuple_size(O) =:= 2 andalso element(1, O) =:= parse_transform)],
+            Abs0 = mod_to_abs(ModAST),
+            Abs1 = lists:foldl(fun(PT, Forms) ->
+                case code:ensure_loaded(PT) of
+                    {module, PT} -> PT:parse_transform(Forms, PTOpts);
+                    _ -> Forms
+                end
+            end, Abs0, PTs),
+            abs_to_mod(Abs1, ModAST)
+    end.
+
+mod_to_abs(ModAST) ->
+    File = maps:get(file, ModAST),
+    Mod = maps:get(module, ModAST),
+    Exps = maps:get(exports, ModAST),
+    Imps = maps:get(imports, ModAST),
+    Recs = maps:get(records, ModAST),
+    RawAttrs = maps:get(raw_attrs, ModAST),
+    Fns = maps:get(functions, ModAST),
+    RecForms = [{attribute, 1, record, {RName, [rec_field_to_abs(F, D) || {F, D} <- Fs]}}
+                || {RName, Fs} <- lists:sort(maps:to_list(Recs))],
+    AttrForms = [{attribute, 1, K, V} || {K, V} <- RawAttrs],
+    ExpForm = case Exps of [] -> []; _ -> [{attribute, 1, export, Exps}] end,
+    ImpForms = [{attribute, 1, import, {M, FAs}} || {M, FAs} <- Imps],
+    FnForms = [{function, L, N, A, [clause_to_abs(C) || C <- Cs]} || {func, L, N, A, Cs} <- Fns],
+    [{attribute, 1, file, {File, 1}}, {attribute, 1, module, Mod}]
+        ++ ExpForm ++ ImpForms ++ RecForms ++ AttrForms ++ FnForms ++ [{eof, 1}].
+
+rec_field_to_abs(F, none) -> {record_field, 1, {atom, 1, F}};
+rec_field_to_abs(F, Def) -> {record_field, 1, {atom, 1, F}, expr_to_abs(Def)}.
+
+clause_to_abs({clause, L, Pats, Guards, Body}) ->
+    {clause, L,
+     [expr_to_abs(P) || P <- Pats],
+     [[expr_to_abs(G) || G <- Conj] || Conj <- Guards],
+     [expr_to_abs(E) || E <- Body]}.
+
+expr_to_abs({atom, L, A}) -> {atom, L, A};
+expr_to_abs({int, L, N}) -> {integer, L, N};
+expr_to_abs({float, L, F}) -> {float, L, F};
+expr_to_abs({str, L, S}) -> {string, L, S};
+expr_to_abs({bin_lit, L, B}) ->
+    {bin, L, [{bin_element, L, {string, L, binary_to_list(B)}, default, default}]};
+expr_to_abs({nil, L}) -> {nil, L};
+expr_to_abs({var, L, V}) -> {var, L, V};
+expr_to_abs({tuple, L, Es}) -> {tuple, L, [expr_to_abs(E) || E <- Es]};
+expr_to_abs({cons, L, H, T}) -> {cons, L, expr_to_abs(H), expr_to_abs(T)};
+expr_to_abs({map, L, none, Fs}) -> {map, L, [map_field_to_abs(L, F) || F <- Fs]};
+expr_to_abs({map, L, Base, Fs}) -> {map, L, expr_to_abs(Base), [map_field_to_abs(L, F) || F <- Fs]};
+expr_to_abs({bin, L, Elems}) ->
+    {bin, L, [{bin_element, BL, expr_to_abs(V),
+               case Sz of default -> default; _ -> expr_to_abs(Sz) end,
+               Ts} || {bin_elem, BL, V, Sz, Ts} <- Elems]};
+expr_to_abs({rec_make, L, local, Name, Fs}) ->
+    {record, L, Name, [{record_field, L, rec_fname_abs(L, F), expr_to_abs(V)} || {F, V} <- Fs]};
+expr_to_abs({rec_upd, L, E, local, Name, Fs}) ->
+    {record, L, expr_to_abs(E), Name, [{record_field, L, rec_fname_abs(L, F), expr_to_abs(V)} || {F, V} <- Fs]};
+expr_to_abs({rec_get, L, E, local, Name, Field}) ->
+    {record_field, L, expr_to_abs(E), Name, {atom, L, Field}};
+expr_to_abs({rec_idx, L, Name, Field}) ->
+    {record_index, L, Name, {atom, L, Field}};
+expr_to_abs({unop, L, Op, E}) -> {op, L, Op, expr_to_abs(E)};
+expr_to_abs({binop, L, Op, A, B}) -> {op, L, Op, expr_to_abs(A), expr_to_abs(B)};
+expr_to_abs({match, L, P, E}) -> {match, L, expr_to_abs(P), expr_to_abs(E)};
+expr_to_abs({maybe_match, L, P, E}) -> {maybe_match, L, expr_to_abs(P), expr_to_abs(E)};
+expr_to_abs({call, L, {local, F}, Args}) -> {call, L, {atom, L, F}, [expr_to_abs(A) || A <- Args]};
+expr_to_abs({call, L, {remote, M, F}, Args}) ->
+    {call, L, {remote, L, expr_to_abs(M), expr_to_abs(F)}, [expr_to_abs(A) || A <- Args]};
+expr_to_abs({call, L, {expr, E}, Args}) -> {call, L, expr_to_abs(E), [expr_to_abs(A) || A <- Args]};
+expr_to_abs({block, L, Es}) -> {block, L, [expr_to_abs(E) || E <- Es]};
+expr_to_abs({case_e, L, E, Cs}) -> {'case', L, expr_to_abs(E), [clause_to_abs(C) || C <- Cs]};
+expr_to_abs({if_e, L, Cs}) -> {'if', L, [clause_to_abs(C) || C <- Cs]};
+expr_to_abs({receive_e, L, Cs, none}) -> {'receive', L, [clause_to_abs(C) || C <- Cs]};
+expr_to_abs({receive_e, L, Cs, {T, AB}}) ->
+    {'receive', L, [clause_to_abs(C) || C <- Cs], expr_to_abs(T), [expr_to_abs(E) || E <- AB]};
+expr_to_abs({try_e, L, B, Of, Ca, Af}) ->
+    {'try', L, [expr_to_abs(E) || E <- B], [clause_to_abs(C) || C <- Of],
+     [catch_clause_to_abs(C) || C <- Ca], [expr_to_abs(E) || E <- Af]};
+expr_to_abs({catch_e, L, E}) -> {'catch', L, expr_to_abs(E)};
+expr_to_abs({maybe_e, L, B, []}) -> {'maybe', L, [expr_to_abs(E) || E <- B]};
+expr_to_abs({maybe_e, L, B, El}) ->
+    {'maybe', L, [expr_to_abs(E) || E <- B], {'else', L, [clause_to_abs(C) || C <- El]}};
+expr_to_abs({fun_ref, L, F, A}) -> {'fun', L, {function, F, A}};
+expr_to_abs({fun_ext, L, {atom, _, M}, {atom, _, F}, {int, _, A}}) -> {'fun', L, {function, M, F, A}};
+expr_to_abs({fun_ext, L, M, F, A}) ->
+    {'fun', L, {function, expr_to_abs(M), expr_to_abs(F), expr_to_abs(A)}};
+expr_to_abs({fun_e, L, none, Cs}) -> {'fun', L, {clauses, [clause_to_abs(C) || C <- Cs]}};
+expr_to_abs({fun_e, L, Name, Cs}) -> {named_fun, L, Name, [clause_to_abs(C) || C <- Cs]};
+expr_to_abs({comp, L, list, [E], Qs}) -> {lc, L, expr_to_abs(E), [qual_to_abs(L, Q) || Q <- Qs]};
+expr_to_abs({comp, L, bin, [E], Qs}) -> {bc, L, expr_to_abs(E), [qual_to_abs(L, Q) || Q <- Qs]};
+expr_to_abs({comp, L, map, [F], Qs}) -> {mc, L, map_field_to_abs(L, F), [qual_to_abs(L, Q) || Q <- Qs]};
+expr_to_abs({catch_pat, L, C, R, S}) -> {tuple, L, [expr_to_abs(C), expr_to_abs(R), expr_to_abs(S)]};
+expr_to_abs(Other) -> Other.
+
+rec_fname_abs(L, '_') -> {var, L, '_'};
+rec_fname_abs(L, F) -> {atom, L, F}.
+
+map_field_to_abs(L, {assoc, K, V}) -> {map_field_assoc, L, expr_to_abs(K), expr_to_abs(V)};
+map_field_to_abs(L, {exact, K, V}) -> {map_field_exact, L, expr_to_abs(K), expr_to_abs(V)}.
+
+catch_clause_to_abs({clause, L, [{catch_pat, PL, C, R, S}], Guards, Body}) ->
+    {clause, L,
+     [{tuple, PL, [expr_to_abs(C), expr_to_abs(R), expr_to_abs(S)]}],
+     [[expr_to_abs(G) || G <- Conj] || Conj <- Guards],
+     [expr_to_abs(E) || E <- Body]}.
+
+qual_to_abs(L, {gen, list, relaxed, P, E}) -> {generate, L, expr_to_abs(P), expr_to_abs(E)};
+qual_to_abs(L, {gen, list, strict, P, E}) -> {generate_strict, L, expr_to_abs(P), expr_to_abs(E)};
+qual_to_abs(L, {gen, bin, relaxed, P, E}) -> {b_generate, L, expr_to_abs(P), expr_to_abs(E)};
+qual_to_abs(L, {gen, bin, strict, P, E}) -> {b_generate_strict, L, expr_to_abs(P), expr_to_abs(E)};
+qual_to_abs(L, {gen, map, relaxed, {map_kv, K, V}, E}) ->
+    {m_generate, L, {map_field_exact, L, expr_to_abs(K), expr_to_abs(V)}, expr_to_abs(E)};
+qual_to_abs(L, {gen, map, strict, {map_kv, K, V}, E}) ->
+    {m_generate_strict, L, {map_field_exact, L, expr_to_abs(K), expr_to_abs(V)}, expr_to_abs(E)};
+qual_to_abs(L, {zip, Qs}) -> {zip, L, [qual_to_abs(L, Q) || Q <- Qs]};
+qual_to_abs(_L, {filter, E}) -> expr_to_abs(E).
+
+abs_to_mod(Forms, BaseMod) ->
+    Mod0 = BaseMod#{exports => [], imports => [], records => #{}, functions => []},
+    Mod1 = lists:foldl(fun abs_form_to_mod/2, Mod0, Forms),
+    Mod1#{
+        exports => lists:reverse(maps:get(exports, Mod1)),
+        imports => lists:reverse(maps:get(imports, Mod1)),
+        functions => lists:reverse(maps:get(functions, Mod1))
+    }.
+
+abs_form_to_mod({attribute, _, module, M}, Mod) -> Mod#{module => M};
+abs_form_to_mod({attribute, _, export, FAs}, Mod) ->
+    Mod#{exports => lists:reverse(FAs) ++ maps:get(exports, Mod)};
+abs_form_to_mod({attribute, _, import, {M, FAs}}, Mod) ->
+    Mod#{imports => [{M, FAs} | maps:get(imports, Mod)]};
+abs_form_to_mod({attribute, _, record, {Name, Fields}}, Mod) ->
+    Fs = [abs_rec_field(F) || F <- Fields],
+    Recs = maps:get(records, Mod),
+    Mod#{records => Recs#{Name => Fs}};
+abs_form_to_mod({attribute, _, compile, Val}, Mod) ->
+    COpts = case is_list(Val) of true -> Val; false -> [Val] end,
+    Mod#{compile_opts => maps:get(compile_opts, Mod) ++ COpts};
+abs_form_to_mod({function, L, Name, Arity, Clauses}, Mod) ->
+    Cs = [abs_to_clause(C) || C <- Clauses],
+    Mod#{functions => [{func, abs_line(L), Name, Arity, Cs} | maps:get(functions, Mod)]};
+abs_form_to_mod(_, Mod) -> Mod.
+
+abs_line(L) when is_integer(L) -> L;
+abs_line({L, _}) when is_integer(L) -> L;
+abs_line(_) -> 1.
+
+abs_rec_field({record_field, _, {atom, _, F}}) -> {F, none};
+abs_rec_field({record_field, _, {atom, _, F}, Def}) -> {F, abs_to_expr(Def)};
+abs_rec_field({typed_record_field, RF, _}) -> abs_rec_field(RF).
+
+abs_to_clause({clause, L, Pats, Guards, Body}) ->
+    {clause, abs_line(L),
+     [abs_to_expr(P) || P <- Pats],
+     [[abs_to_expr(G) || G <- Conj] || Conj <- Guards],
+     [abs_to_expr(E) || E <- Body]}.
+
+abs_to_catch_clause({clause, L, [{tuple, PL, [C, R, S]}], Guards, Body}) ->
+    {clause, abs_line(L),
+     [{catch_pat, abs_line(PL), abs_to_expr(C), abs_to_expr(R), abs_to_expr(S)}],
+     [[abs_to_expr(G) || G <- Conj] || Conj <- Guards],
+     [abs_to_expr(E) || E <- Body]};
+abs_to_catch_clause(C) -> abs_to_clause(C).
+
+abs_to_expr({atom, L, A}) -> {atom, abs_line(L), A};
+abs_to_expr({integer, L, N}) -> {int, abs_line(L), N};
+abs_to_expr({char, L, C}) -> {int, abs_line(L), C};
+abs_to_expr({float, L, F}) -> {float, abs_line(L), F};
+abs_to_expr({string, L, S}) -> {str, abs_line(L), S};
+abs_to_expr({nil, L}) -> {nil, abs_line(L)};
+abs_to_expr({var, L, V}) -> {var, abs_line(L), V};
+abs_to_expr({tuple, L, Es}) -> {tuple, abs_line(L), [abs_to_expr(E) || E <- Es]};
+abs_to_expr({cons, L, H, T}) -> {cons, abs_line(L), abs_to_expr(H), abs_to_expr(T)};
+abs_to_expr({map, L, Fs}) -> {map, abs_line(L), none, [abs_to_map_field(F) || F <- Fs]};
+abs_to_expr({map, L, Base, Fs}) -> {map, abs_line(L), abs_to_expr(Base), [abs_to_map_field(F) || F <- Fs]};
+abs_to_expr({bin, L, Elems}) ->
+    {bin, abs_line(L), [{bin_elem, abs_line(BL), abs_to_expr(V),
+                         case Sz of default -> default; _ -> abs_to_expr(Sz) end,
+                         Ts} || {bin_element, BL, V, Sz, Ts} <- Elems]};
+abs_to_expr({record, L, Name, Fs}) ->
+    {rec_make, abs_line(L), local, Name, [abs_to_rec_kv(F) || F <- Fs]};
+abs_to_expr({record, L, E, Name, Fs}) ->
+    {rec_upd, abs_line(L), abs_to_expr(E), local, Name, [abs_to_rec_kv(F) || F <- Fs]};
+abs_to_expr({record_field, L, E, Name, {atom, _, Field}}) ->
+    {rec_get, abs_line(L), abs_to_expr(E), local, Name, Field};
+abs_to_expr({record_index, L, Name, {atom, _, Field}}) ->
+    {rec_idx, abs_line(L), Name, Field};
+abs_to_expr({op, L, Op, E}) -> {unop, abs_line(L), Op, abs_to_expr(E)};
+abs_to_expr({op, L, Op, A, B}) -> {binop, abs_line(L), Op, abs_to_expr(A), abs_to_expr(B)};
+abs_to_expr({match, L, P, E}) -> {match, abs_line(L), abs_to_expr(P), abs_to_expr(E)};
+abs_to_expr({maybe_match, L, P, E}) -> {maybe_match, abs_line(L), abs_to_expr(P), abs_to_expr(E)};
+abs_to_expr({call, L, {atom, _, F}, Args}) ->
+    {call, abs_line(L), {local, F}, [abs_to_expr(A) || A <- Args]};
+abs_to_expr({call, L, {remote, _, M, F}, Args}) ->
+    {call, abs_line(L), {remote, abs_to_expr(M), abs_to_expr(F)}, [abs_to_expr(A) || A <- Args]};
+abs_to_expr({call, L, E, Args}) ->
+    {call, abs_line(L), {expr, abs_to_expr(E)}, [abs_to_expr(A) || A <- Args]};
+abs_to_expr({block, L, Es}) -> {block, abs_line(L), [abs_to_expr(E) || E <- Es]};
+abs_to_expr({'case', L, E, Cs}) -> {case_e, abs_line(L), abs_to_expr(E), [abs_to_clause(C) || C <- Cs]};
+abs_to_expr({'if', L, Cs}) -> {if_e, abs_line(L), [abs_to_clause(C) || C <- Cs]};
+abs_to_expr({'receive', L, Cs}) -> {receive_e, abs_line(L), [abs_to_clause(C) || C <- Cs], none};
+abs_to_expr({'receive', L, Cs, T, AB}) ->
+    {receive_e, abs_line(L), [abs_to_clause(C) || C <- Cs], {abs_to_expr(T), [abs_to_expr(E) || E <- AB]}};
+abs_to_expr({'try', L, B, Of, Ca, Af}) ->
+    {try_e, abs_line(L), [abs_to_expr(E) || E <- B], [abs_to_clause(C) || C <- Of],
+     [abs_to_catch_clause(C) || C <- Ca], [abs_to_expr(E) || E <- Af]};
+abs_to_expr({'catch', L, E}) -> {catch_e, abs_line(L), abs_to_expr(E)};
+abs_to_expr({'maybe', L, B}) -> {maybe_e, abs_line(L), [abs_to_expr(E) || E <- B], []};
+abs_to_expr({'maybe', L, B, {'else', _, Cs}}) ->
+    {maybe_e, abs_line(L), [abs_to_expr(E) || E <- B], [abs_to_clause(C) || C <- Cs]};
+abs_to_expr({'fun', L, {function, F, A}}) -> {fun_ref, abs_line(L), F, A};
+abs_to_expr({'fun', L, {function, M, F, A}}) when is_atom(M), is_atom(F), is_integer(A) ->
+    {fun_ext, abs_line(L), {atom, abs_line(L), M}, {atom, abs_line(L), F}, {int, abs_line(L), A}};
+abs_to_expr({'fun', L, {function, M, F, A}}) ->
+    {fun_ext, abs_line(L), abs_to_expr(M), abs_to_expr(F), abs_to_expr(A)};
+abs_to_expr({'fun', L, {clauses, Cs}}) -> {fun_e, abs_line(L), none, [abs_to_clause(C) || C <- Cs]};
+abs_to_expr({named_fun, L, Name, Cs}) -> {fun_e, abs_line(L), Name, [abs_to_clause(C) || C <- Cs]};
+abs_to_expr({lc, L, E, Qs}) -> {comp, abs_line(L), list, [abs_to_expr(E)], [abs_to_qual(Q) || Q <- Qs]};
+abs_to_expr({bc, L, E, Qs}) -> {comp, abs_line(L), bin, [abs_to_expr(E)], [abs_to_qual(Q) || Q <- Qs]};
+abs_to_expr({mc, L, F, Qs}) -> {comp, abs_line(L), map, [abs_to_map_field(F)], [abs_to_qual(Q) || Q <- Qs]};
+abs_to_expr(Other) -> Other.
+
+abs_to_map_field({map_field_assoc, _, K, V}) -> {assoc, abs_to_expr(K), abs_to_expr(V)};
+abs_to_map_field({map_field_exact, _, K, V}) -> {exact, abs_to_expr(K), abs_to_expr(V)}.
+
+abs_to_rec_kv({record_field, _, {atom, _, F}, V}) -> {F, abs_to_expr(V)};
+abs_to_rec_kv({record_field, _, {var, _, '_'}, V}) -> {'_', abs_to_expr(V)}.
+
+abs_to_qual({generate, _, P, E}) -> {gen, list, relaxed, abs_to_expr(P), abs_to_expr(E)};
+abs_to_qual({generate_strict, _, P, E}) -> {gen, list, strict, abs_to_expr(P), abs_to_expr(E)};
+abs_to_qual({b_generate, _, P, E}) -> {gen, bin, relaxed, abs_to_expr(P), abs_to_expr(E)};
+abs_to_qual({b_generate_strict, _, P, E}) -> {gen, bin, strict, abs_to_expr(P), abs_to_expr(E)};
+abs_to_qual({m_generate, _, {map_field_exact, _, K, V}, E}) ->
+    {gen, map, relaxed, {map_kv, abs_to_expr(K), abs_to_expr(V)}, abs_to_expr(E)};
+abs_to_qual({m_generate_strict, _, {map_field_exact, _, K, V}, E}) ->
+    {gen, map, strict, {map_kv, abs_to_expr(K), abs_to_expr(V)}, abs_to_expr(E)};
+abs_to_qual({zip, _, Qs}) -> {zip, [abs_to_qual(Q) || Q <- Qs]};
+abs_to_qual(E) -> {filter, abs_to_expr(E)}.

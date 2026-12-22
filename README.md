@@ -1,0 +1,40 @@
+# Kylix
+
+Um compilador minimalista, *self-hosting*, escrito em Erlang em **apenas 3 arquivos**, sem módulos próprios de runtime/stdlib e compatível com o ecossistema **Erlang/OTP 29**.
+
+## Arquitetura (3 arquivos)
+
+| Arquivo | Responsabilidade |
+| :--- | :--- |
+| `src/kylix_front.erl` | Lexer (OTP 29, EEP-64 triple-quoted strings, EEP-66 sigils, EEP-75 based floats), Pré-processador (`-define`, `-ifdef`/`-if`, `-include`, `-include_lib`), Parser Recursive Descent + Pratt (EEP-78, EEP-79, `maybe`, `f(X)(Y)`) e ponte de `parse_transform` (`AST ↔ Abstract Format`). |
+| `src/kylix_mid.erl` | Middle-end / Core IR: renomeação única de variáveis, exportação de variáveis em branches, *lowering* de records tradicionais e Native Records (EEP-79), `maybe`, closures (anônimas e nomeadas), comprehensions (listas, mapas, binários, multi-valued, strict, zip, `compr_assign`) e `module_info/0,1`. |
+| `src/kylix_beam.erl` | Back-end BEAM (TCO, frame em 3 zonas com reuso de temporários, `try/catch/after`, `receive`, mapas, bitstrings, guards, Native Records), assembler IFF `.beam` determinístico e driver CLI. |
+
+## Requisitos
+
+- Erlang/OTP 29+ (`erl`, `erlc`)
+- `git` e `make`
+
+## Como usar
+
+```bash
+# Bootstrap completo em 3 estágios (erlc -> stage0 -> stage1 -> stage2)
+# e verificação de fixpoint byte a byte (stage1 == stage2)
+make bootstrap
+
+# Suíte diferencial kylix vs erlc + compilação/validação de toda a stdlib OTP 29
+make test-compat
+
+# Build e execução real do erlangMS/ems-bus (+ 9 dependências) compilado pelo Kylix Stage 2
+make test-emsbus
+
+# Executar tudo (bootstrap + compatibilidade + ems-bus)
+make test
+```
+
+### Compilar arquivos diretamente com o Kylix Stage 2
+
+```bash
+erl -pa build/stage2 -noshell \
+  -eval 'kylix_beam:main(["-o", "ebin", "meu_modulo.erl"]), halt(0).'
+```
