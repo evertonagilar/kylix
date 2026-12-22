@@ -3394,9 +3394,34 @@ pub fn format_term(t: &Term, atoms: &AtomTable) -> String {
             format!("{{{}}}", inner.join(","))
         }
         Term::Bin(b) => {
-            let bytes = b.to_bytes_aligned();
-            let parts: Vec<String> = bytes.iter().map(|x| x.to_string()).collect();
-            format!("<<{}>>", parts.join(","))
+            if b.bit_len == 0 {
+                "<<>>".into()
+            } else if b.bit_len % 8 == 0 {
+                let bytes = b.to_bytes_aligned();
+                let printable = bytes.iter().all(|&x| (32..=126).contains(&x) || matches!(x, b'\n' | b'\r' | b'\t'));
+                if printable {
+                    let mut out = String::from("<<\"");
+                    for &x in &bytes {
+                        match x {
+                            b'"' => out.push_str("\\\""),
+                            b'\\' => out.push_str("\\\\"),
+                            b'\n' => out.push_str("\\n"),
+                            b'\r' => out.push_str("\\r"),
+                            b'\t' => out.push_str("\\t"),
+                            _ => out.push(x as char),
+                        }
+                    }
+                    out.push_str("\">>");
+                    out
+                } else {
+                    let parts: Vec<String> = bytes.iter().map(|x| x.to_string()).collect();
+                    format!("<<{}>>", parts.join(","))
+                }
+            } else {
+                let bytes = b.to_bytes_aligned();
+                let parts: Vec<String> = bytes.iter().map(|x| x.to_string()).collect();
+                format!("<<{}>>", parts.join(","))
+            }
         }
         Term::Map(m) => {
             let parts: Vec<String> = m.iter()
