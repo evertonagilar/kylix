@@ -1275,6 +1275,27 @@ fn bif_lists(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Res
             Some(v) if !v.is_empty() => Ok(v.into_iter().last().unwrap()),
             _ => Err(vm.make_error("function_clause")),
         },
+        ("zipwith", 3) => match (args[1].to_vec(), args[2].to_vec()) {
+            (Some(v1), Some(v2)) if v1.len() == v2.len() => {
+                let mut out = Vec::with_capacity(v1.len());
+                for (a, b) in v1.into_iter().zip(v2.into_iter()) {
+                    match vm.call_fun_sync(proc_idx, &args[0], &[a, b]) {
+                        Ok(v) => out.push(v),
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                Ok(Term::list(out))
+            }
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("suffix", 2) => match (args[0].to_vec(), args[1].to_vec()) {
+            (Some(suf), Some(lst)) => {
+                let ok = suf.len() <= lst.len()
+                    && lst[lst.len() - suf.len()..].iter().zip(suf.iter()).all(|(a, b)| term_eq_exact(a, b));
+                Ok(b_atom(vm, ok))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
         ("nth", 2) => match (&args[0], args[1].to_vec()) {
             (Term::Int(n), Some(v)) if *n >= 1 && (*n as usize) <= v.len() => Ok(v[*n as usize - 1].clone()),
             _ => Err(vm.make_error("function_clause")),
@@ -2055,13 +2076,25 @@ fn bif_string(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("to_lower", 1) | ("lowercase", 1) => match term_to_utf8_string(&args[0]) {
-            Ok(s) => Ok(wrap_like(&args[0], s.to_lowercase())),
-            Err(()) => Err(vm.make_error("badarg")),
+        ("to_lower", 1) | ("lowercase", 1) => match &args[0] {
+            Term::Int(c) => {
+                let ch = char::from_u32(*c as u32).map(|ch| ch.to_lowercase().next().unwrap_or(ch) as i128).unwrap_or(*c);
+                Ok(Term::Int(ch))
+            }
+            _ => match term_to_utf8_string(&args[0]) {
+                Ok(s) => Ok(wrap_like(&args[0], s.to_lowercase())),
+                Err(()) => Err(vm.make_error("badarg")),
+            },
         },
-        ("to_upper", 1) | ("uppercase", 1) => match term_to_utf8_string(&args[0]) {
-            Ok(s) => Ok(wrap_like(&args[0], s.to_uppercase())),
-            Err(()) => Err(vm.make_error("badarg")),
+        ("to_upper", 1) | ("uppercase", 1) => match &args[0] {
+            Term::Int(c) => {
+                let ch = char::from_u32(*c as u32).map(|ch| ch.to_uppercase().next().unwrap_or(ch) as i128).unwrap_or(*c);
+                Ok(Term::Int(ch))
+            }
+            _ => match term_to_utf8_string(&args[0]) {
+                Ok(s) => Ok(wrap_like(&args[0], s.to_uppercase())),
+                Err(()) => Err(vm.make_error("badarg")),
+            },
         },
         ("strip", 1) | ("trim", 1) => match term_to_utf8_string(&args[0]) {
             Ok(s) => Ok(wrap_like(&args[0], s.trim().to_string())),
@@ -2648,7 +2681,7 @@ fn bif_io(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
 fn bif_io_lib(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("format", 2) | ("fwrite", 2) => match (term_to_utf8_string(&args[0]), args[1].to_vec()) {
-            (Ok(fmt), Some(fargs)) => Ok(Term::string(&format_io(&fmt, &fargs, &vm.atoms))),
+            (Ok(fmt), Some(fargs)) => Ok(Term::list(format_io_parts(&fmt, &fargs, &vm.atoms))),
             _ => Err(vm.make_error("badarg")),
         },
         ("write", 1) => Ok(Term::string(&format_term(&args[0], &vm.atoms))),
@@ -3577,41 +3610,132 @@ pub fn format_term(t: &Term, atoms: &AtomTable) -> String {
     }
 }
 
-fn format_io(fmt: &str, args: &[Term], atoms: &AtomTable) -> String {
-    let mut out = String::new();
+fn format_int_base(n: i128, base: u32, upper: bool) -> String {
+    let neg = n < 0;
+    let mut v = n.unsigned_abs();
+    if v == 0 { return "0".to_string(); }
+    let digits = if upper { b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" } else { b"0123456789abcdefghijklmnopqrstuvwxyz" };
+    let mut buf = Vec::new();
+    while v > 0 {
+        buf.push(digits[(v % base as u128) as usize] as char);
+        v /= base as u128;
+    }
+    if neg { buf.push('-'); }
+    buf.into_iter().rev().collect()
+}
+
+fn pad_formatted(s: String, width: Option<i32>, pad: char) -> String {
+    if let Some(w) = width {
+        let aw = w.unsigned_abs() as usize;
+        let len = s.chars().count();
+        if len < aw {
+            let p: String = std::iter::repeat(pad).take(aw - len).collect();
+            return if w < 0 { format!("{}{}", s, p) } else { format!("{}{}", p, s) };
+        }
+    }
+    s
+}
+
+fn format_io_parts(fmt: &str, args: &[Term], atoms: &AtomTable) -> Vec<Term> {
+    let mut parts: Vec<Term> = Vec::new();
     let chars: Vec<char> = fmt.chars().collect();
     let mut i = 0;
     let mut ai = 0;
     while i < chars.len() {
         if chars[i] == '~' && i + 1 < chars.len() {
             i += 1;
-            // Skip optional width/precision/modifiers (-0-9.)
-            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '-' || chars[i] == '.') {
+            // Optional field width: -?[0-9]+
+            let neg_w = if i < chars.len() && chars[i] == '-' { i += 1; true } else { false };
+            let w_start = i;
+            while i < chars.len() && chars[i].is_ascii_digit() { i += 1; }
+            let width: Option<i32> = if i > w_start {
+                let n: i32 = chars[w_start..i].iter().collect::<String>().parse().unwrap_or(0);
+                Some(if neg_w { -n } else { n })
+            } else { None };
+            // Optional .Precision and .PadChar
+            let mut prec: Option<usize> = None;
+            let mut pad: char = ' ';
+            if i < chars.len() && chars[i] == '.' {
                 i += 1;
+                let p_start = i;
+                while i < chars.len() && chars[i].is_ascii_digit() { i += 1; }
+                if i > p_start {
+                    prec = chars[p_start..i].iter().collect::<String>().parse().ok();
+                }
+                if i < chars.len() && chars[i] == '.' && i + 1 < chars.len() {
+                    i += 1;
+                    pad = chars[i];
+                    i += 1;
+                }
             }
             if i < chars.len() {
                 match chars[i] {
-                    'n' => out.push('\n'),
-                    '~' => out.push('~'),
+                    'n' => parts.push(Term::Int('\n' as i128)),
+                    '~' => parts.push(Term::Int('~' as i128)),
                     'p' | 'w' | 'P' | 'W' => {
-                        if ai < args.len() { out.push_str(&format_term(&args[ai], atoms)); ai += 1; }
+                        if ai < args.len() {
+                            let s = pad_formatted(format_term(&args[ai], atoms), width, pad);
+                            parts.push(Term::string(&s));
+                            ai += 1;
+                        }
                     }
                     's' => {
                         if ai < args.len() {
-                            match term_to_utf8_string(&args[ai]) {
-                                Ok(s) => out.push_str(&s),
-                                Err(()) => out.push_str(&format_term(&args[ai], atoms)),
+                            let raw = match term_to_utf8_string(&args[ai]) {
+                                Ok(s) => s,
+                                Err(()) => format_term(&args[ai], atoms),
+                            };
+                            let s = pad_formatted(raw, width, pad);
+                            parts.push(Term::string(&s));
+                            ai += 1;
+                        }
+                    }
+                    'B' | 'b' => {
+                        let upper = chars[i] == 'B';
+                        if ai < args.len() {
+                            let base = prec.unwrap_or(10).clamp(2, 36) as u32;
+                            let raw = match &args[ai] {
+                                Term::Int(n) => format_int_base(*n, base, upper),
+                                other => format_term(other, atoms),
+                            };
+                            let s = pad_formatted(raw, width, pad);
+                            parts.push(Term::string(&s));
+                            ai += 1;
+                        }
+                    }
+                    'c' => {
+                        if ai < args.len() {
+                            if let Term::Int(n) = &args[ai] {
+                                let ch = char::from_u32(*n as u32).unwrap_or('?');
+                                let cnt = prec.unwrap_or(1);
+                                let raw: String = std::iter::repeat(ch).take(cnt).collect();
+                                parts.push(Term::string(&pad_formatted(raw, width, pad)));
                             }
                             ai += 1;
                         }
                     }
-                    other => { out.push('~'); out.push(other); }
+                    other => {
+                        parts.push(Term::Int('~' as i128));
+                        parts.push(Term::Int(other as i128));
+                    }
                 }
                 i += 1;
             }
         } else {
-            out.push(chars[i]);
+            parts.push(Term::Int(chars[i] as i128));
             i += 1;
+        }
+    }
+    parts
+}
+
+fn format_io(fmt: &str, args: &[Term], atoms: &AtomTable) -> String {
+    let parts = format_io_parts(fmt, args, atoms);
+    let mut out = String::new();
+    for p in parts {
+        match p {
+            Term::Int(c) => if let Some(ch) = char::from_u32(c as u32) { out.push(ch); },
+            other => if let Ok(s) = term_to_utf8_string(&other) { out.push_str(&s); },
         }
     }
     out

@@ -60,7 +60,10 @@ make test-emsbus
 # Executar o erlangMS/ems-bus 100% DENTRO da Kylix VM (ZERO erl/beam.smp) — interativo na porta 2301
 make run-emsbus-vm
 
-# Teste automatizado HTTP ao vivo do erlangMS/ems-bus dentro da Kylix VM (200 OK + 404)
+# Teste diferencial de conformidade usando `ems_util.erl` e `sha1.erl` do ems-bus (erlc+erl vs kylix+BEAM vs kylix+kylix_vm)
+make test-emsutil
+
+# Teste automatizado HTTP + OAuth2 + LDAPv3 ao vivo do erlangMS/ems-bus dentro da Kylix VM (10/10 checks)
 make test-emsbus-vm
 
 # Executar toda a suíte (compatibilidade + Kylix VM + ems-bus na BEAM + ems-bus na Kylix VM)

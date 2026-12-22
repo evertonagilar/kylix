@@ -1,4 +1,4 @@
-.PHONY: all stage0 stage1 stage2 stage3 bootstrap vm shim env unenv release test test-compat test-vm test-bifs test-otp test-fuzz test-emsbus test-emsbus-vm run-emsbus-vm fetch-emsbus fetch-otp-tests clean
+.PHONY: all stage0 stage1 stage2 stage3 bootstrap vm shim env unenv release test test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm run-emsbus-vm fetch-emsbus fetch-otp-tests clean
 
 VERSION := 1.0.0
 KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
@@ -181,7 +181,12 @@ test-bifs: bootstrap vm
 	erlc -o build/test test/kylix_bif_test.erl
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_bif_test:run().'
 
-test: test-compat test-vm test-bifs test-otp test-fuzz test-emsbus test-emsbus-vm
+test-emsutil: bootstrap vm fetch-emsbus
+	@mkdir -p build/test build/emsutil_test
+	erlc -o build/test test/kylix_emsutil_test.erl
+	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_emsutil_test:run().'
+
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm
 
 clean:
 	rm -rf build erl_crash.dump test/projects/ems-bus/priv/db
