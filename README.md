@@ -34,8 +34,21 @@ make test
 
 ### Usar o Kylix como compilador drop-in em qualquer projeto `rebar3` / `erlc` (sem alterar `build.sh` nem `start.sh`)
 
+**Opção A — Ativar na sessão atual do terminal:**
 ```bash
-# Exemplo com o erlangMS/ems-bus sem modificar nada no projeto:
+eval "$(make env)"
+
+# A partir daqui, ./build.sh, rebar3 e erlc usam o Kylix automaticamente:
+cd test/projects/ems-bus
+./build.sh
+./start.sh
+
+# Para desativar e voltar ao compilador oficial do OTP:
+eval "$(make -C /home/evertonagilar/devops/IA/kylix unenv)"
+```
+
+**Opção B — Por comando:**
+```bash
 cd test/projects/ems-bus
 ../../../bin/kylix-run ./build.sh
 ./start.sh

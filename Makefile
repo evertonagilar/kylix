@@ -1,5 +1,6 @@
-.PHONY: all stage0 stage1 stage2 bootstrap shim test test-compat test-emsbus fetch-emsbus clean
+.PHONY: all stage0 stage1 stage2 bootstrap shim env unenv test test-compat test-emsbus fetch-emsbus clean
 
+KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 SRCS = src/kylix_front.erl src/kylix_mid.erl src/kylix_beam.erl
 
 all: bootstrap shim test
@@ -26,6 +27,20 @@ shim: bootstrap
 	@chmod +x bin/kylix-run bin/erlc
 	erl -pa build/stage2 -noshell -eval 'kylix_beam:main(["-o", "build/shim", "shim/compile.erl"]), halt(0).'
 	@echo "SHIM OK: build/shim/compile.beam compiled by Stage-2 Kylix"
+
+env:
+	@if [ ! -f "$(KYLIX_ROOT)/build/shim/compile.beam" ] || [ ! -f "$(KYLIX_ROOT)/build/stage2/kylix_beam.beam" ]; then \
+		$(MAKE) --no-print-directory shim >&2; \
+	fi
+	@echo 'export KYLIX_ROOT="$(KYLIX_ROOT)"'
+	@echo 'export PATH="$(KYLIX_ROOT)/bin:$$PATH"'
+	@echo 'export ERL_AFLAGS="-pa $(KYLIX_ROOT)/build/shim -pa $(KYLIX_ROOT)/build/stage2"'
+	@echo '# Para ativar neste terminal: eval "$$(make env)"'
+
+unenv:
+	@echo 'unset ERL_AFLAGS KYLIX_ROOT'
+	@echo 'export PATH="$$(echo "$$PATH" | tr ":" "\n" | grep -vx "$(KYLIX_ROOT)/bin" | paste -sd: -)"'
+	@echo '# Para desativar neste terminal: eval "$$(make unenv)"'
 
 test-compat: bootstrap
 	@mkdir -p build/test
