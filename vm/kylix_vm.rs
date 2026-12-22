@@ -11,7 +11,9 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -529,6 +531,7 @@ pub enum Term {
     Fun(Rc<FunVal>),
     NativeRec(Rc<NativeRecVal>),
     Pid(u64),
+    Port(u64),
     Ref(u64),
     CatchTag { is_try: bool, mod_id: usize, fail_pc: usize },
     MatchCtx(Rc<RefCell<BinMatchCtx>>),
@@ -572,6 +575,7 @@ impl Term {
             Term::Atom(_) => 1,
             Term::Ref(_) => 2,
             Term::Fun(_) => 3,
+            Term::Port(_) => 4,
             Term::Pid(_) => 5,
             Term::Tuple(_) => 6,
             Term::Map(_) => 7,
@@ -742,6 +746,7 @@ pub fn term_cmp(a: &Term, b: &Term, exact: bool) -> Ordering {
             if x == y { Ordering::Equal } else { atom_name_tl(*x).cmp(&atom_name_tl(*y)) }
         }
         (Term::Ref(x), Term::Ref(y)) => x.cmp(y),
+        (Term::Port(x), Term::Port(y)) => x.cmp(y),
         (Term::Pid(x), Term::Pid(y)) => x.cmp(y),
         (Term::Nil, Term::Nil) => Ordering::Equal,
         (Term::Cons(x), Term::Cons(y)) => {
@@ -800,6 +805,7 @@ pub fn term_eq_exact(a: &Term, b: &Term) -> bool {
         (Term::Atom(x), Term::Atom(y)) => x == y,
         (Term::Nil, Term::Nil) => true,
         (Term::Pid(x), Term::Pid(y)) => x == y,
+        (Term::Port(x), Term::Port(y)) => x == y,
         (Term::Ref(x), Term::Ref(y)) => x == y,
         (Term::Cons(x), Term::Cons(y)) => term_eq_exact(&x.0, &y.0) && term_eq_exact(&x.1, &y.1),
         (Term::Tuple(x), Term::Tuple(y)) => {
@@ -1394,10 +1400,43 @@ pub struct Frame {
 }
 
 #[derive(Clone, Debug)]
+pub enum IoWait {
+    Accept { port_id: u64, deadline: Option<Instant> },
+    Recv { port_id: u64, length: usize, deadline: Option<Instant> },
+    Sleep(Instant),
+}
+
+#[derive(Clone, Debug)]
 pub enum ProcState {
     Runnable,
     Waiting(Option<Instant>),
+    WaitingIo(IoWait),
     Exited(Term),
+}
+
+#[derive(Clone, Debug)]
+pub struct SupChild {
+    pub id: Term,
+    pub start_mfa: (AtomId, AtomId, Vec<Term>),
+    pub restart: AtomId,
+    pub child_type: AtomId,
+    pub modules: Term,
+    pub pid: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub enum NativeProc {
+    GenServer {
+        module: AtomId,
+        state: Term,
+        timeout: Option<Instant>,
+    },
+    Supervisor {
+        module: AtomId,
+        strategy: AtomId,
+        template: Option<SupChild>,
+        children: Vec<SupChild>,
+    },
 }
 
 pub struct Process {
@@ -1413,9 +1452,19 @@ pub struct Process {
     pub cp: Option<(usize, usize)>,
     pub mailbox: VecDeque<Term>,
     pub recv_pos: usize,
+    pub recv_deadline: Option<Instant>,
     pub dict: BTreeMap<OrdTerm, Term>,
     pub state: ProcState,
     pub last_exc: Option<(AtomId, Term, Term)>,
+    pub links: Vec<u64>,
+    pub monitors: Vec<(u64, u64)>,
+    pub monitored_by: Vec<(u64, u64)>,
+    pub trap_exit: bool,
+    pub name: Option<AtomId>,
+    pub pending_call: Option<(u64, u64, Option<Instant>)>,
+    pub io_timed_out: bool,
+    pub in_sync_call: bool,
+    pub native: Option<NativeProc>,
 }
 
 impl Process {
@@ -1433,11 +1482,73 @@ impl Process {
             cp: None,
             mailbox: VecDeque::new(),
             recv_pos: 0,
+            recv_deadline: None,
             dict: BTreeMap::new(),
             state: ProcState::Runnable,
             last_exc: None,
+            links: Vec::new(),
+            monitors: Vec::new(),
+            monitored_by: Vec::new(),
+            trap_exit: false,
+            name: None,
+            pending_call: None,
+            io_timed_out: false,
+            in_sync_call: false,
+            native: None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActiveMode {
+    False,
+    True,
+    Once,
+    Count(i64),
+}
+
+pub enum SocketKind {
+    Listener {
+        listener: TcpListener,
+        pending: VecDeque<u64>,
+    },
+    Stream {
+        stream: TcpStream,
+        recv_buf: Vec<u8>,
+        eof: bool,
+    },
+}
+
+pub struct SocketState {
+    pub id: u64,
+    pub owner: u64,
+    pub active: ActiveMode,
+    pub binary_mode: bool,
+    pub packet_mode: String, // "raw", "http", "http_bin", "line"
+    pub send_timeout: Option<u64>,
+    pub local_addr: Option<SocketAddr>,
+    pub peer_addr: Option<SocketAddr>,
+    pub recv_oct: u64,
+    pub send_oct: u64,
+    pub kind: SocketKind,
+}
+
+pub struct VmTimer {
+    pub ref_id: u64,
+    pub dest: Term,
+    pub msg: Term,
+    pub deadline: Instant,
+    pub interval: Option<Duration>,
+    pub is_timer_msg: bool, // true for start_timer ({timeout, Ref, Msg}), false for send_after (Msg)
+}
+
+pub struct MnesiaTable {
+    pub name: AtomId,
+    pub record_name: AtomId,
+    pub attributes: Vec<AtomId>,
+    pub indices: Vec<usize>, // 1-based tuple positions
+    pub is_bag: bool,
+    pub rows: Vec<Term>,
 }
 
 pub struct EtsTable {
@@ -1457,11 +1568,25 @@ pub struct Vm {
     pub pid_to_idx: HashMap<u64, usize>,
     pub run_queue: VecDeque<usize>,
     pub next_pid: u64,
+    pub next_port: u64,
     pub next_ref: u64,
     pub next_ets: u64,
     pub ets_tables: HashMap<u64, EtsTable>,
     pub ets_by_name: HashMap<AtomId, u64>,
     pub registered: HashMap<AtomId, u64>,
+    pub sockets: HashMap<u64, SocketState>,
+    pub file_handles: HashMap<u64, File>,
+    pub timers: Vec<VmTimer>,
+    pub app_env: HashMap<(AtomId, AtomId), Term>,
+    pub started_apps: Vec<AtomId>,
+    pub persistent_terms: BTreeMap<OrdTerm, Term>,
+    pub mnesia_tables: HashMap<AtomId, MnesiaTable>,
+    pub atomics: HashMap<u64, Vec<i64>>,
+    pub counters: HashMap<u64, Vec<i64>>,
+    pub node_name: String,
+    pub cookie: String,
+    pub keepalive: bool,
+    pub last_undef: Option<String>,
     pub start_time: Instant,
     pub halted: Option<i32>,
 }
@@ -1485,14 +1610,156 @@ impl Vm {
             pid_to_idx: HashMap::new(),
             run_queue: VecDeque::new(),
             next_pid: 1,
+            next_port: 1,
             next_ref: 1,
             next_ets: 1,
             ets_tables: HashMap::new(),
             ets_by_name: HashMap::new(),
             registered: HashMap::new(),
+            sockets: HashMap::new(),
+            file_handles: HashMap::new(),
+            timers: Vec::new(),
+            app_env: HashMap::new(),
+            started_apps: Vec::new(),
+            persistent_terms: BTreeMap::new(),
+            mnesia_tables: HashMap::new(),
+            atomics: HashMap::new(),
+            counters: HashMap::new(),
+            node_name: "nonode@nohost".to_string(),
+            cookie: "nocookie".to_string(),
+            keepalive: false,
+            last_undef: None,
             start_time: Instant::now(),
             halted: None,
         }
+    }
+
+    pub fn link_procs(&mut self, pid1: u64, pid2: u64) {
+        if pid1 == pid2 { return; }
+        if let (Some(&i1), Some(&i2)) = (self.pid_to_idx.get(&pid1), self.pid_to_idx.get(&pid2)) {
+            if matches!(self.procs[i2].state, ProcState::Exited(_)) {
+                let reason = match &self.procs[i2].state {
+                    ProcState::Exited(r) => r.clone(),
+                    _ => Term::Atom(self.intern("noproc")),
+                };
+                self.deliver_exit_signal(pid2, pid1, reason);
+                return;
+            }
+            if !self.procs[i1].links.contains(&pid2) { self.procs[i1].links.push(pid2); }
+            if !self.procs[i2].links.contains(&pid1) { self.procs[i2].links.push(pid1); }
+        }
+    }
+
+    pub fn unlink_procs(&mut self, pid1: u64, pid2: u64) {
+        if let Some(&i1) = self.pid_to_idx.get(&pid1) {
+            self.procs[i1].links.retain(|&p| p != pid2);
+        }
+        if let Some(&i2) = self.pid_to_idx.get(&pid2) {
+            self.procs[i2].links.retain(|&p| p != pid1);
+        }
+    }
+
+    pub fn monitor_proc(&mut self, watcher_pid: u64, target_pid: u64) -> u64 {
+        let r = self.next_ref;
+        self.next_ref += 1;
+        if let Some(&ti) = self.pid_to_idx.get(&target_pid) {
+            if matches!(self.procs[ti].state, ProcState::Exited(_)) {
+                let down = Term::Atom(self.intern("DOWN"));
+                let proc_a = Term::Atom(self.intern("process"));
+                let noproc = Term::Atom(self.intern("noproc"));
+                let msg = Term::tuple(vec![down, Term::Ref(r), proc_a, Term::Pid(target_pid), noproc]);
+                let _ = self.send_msg(&Term::Pid(watcher_pid), msg);
+                return r;
+            }
+            self.procs[ti].monitored_by.push((r, watcher_pid));
+        } else {
+            let down = Term::Atom(self.intern("DOWN"));
+            let proc_a = Term::Atom(self.intern("process"));
+            let noproc = Term::Atom(self.intern("noproc"));
+            let msg = Term::tuple(vec![down, Term::Ref(r), proc_a, Term::Pid(target_pid), noproc]);
+            let _ = self.send_msg(&Term::Pid(watcher_pid), msg);
+            return r;
+        }
+        if let Some(&wi) = self.pid_to_idx.get(&watcher_pid) {
+            self.procs[wi].monitors.push((r, target_pid));
+        }
+        r
+    }
+
+    pub fn demonitor_proc(&mut self, watcher_pid: u64, ref_id: u64) {
+        let mut target_opt = None;
+        if let Some(&wi) = self.pid_to_idx.get(&watcher_pid) {
+            if let Some(pos) = self.procs[wi].monitors.iter().position(|(r, _)| *r == ref_id) {
+                target_opt = Some(self.procs[wi].monitors.remove(pos).1);
+            }
+        }
+        if let Some(target_pid) = target_opt {
+            if let Some(&ti) = self.pid_to_idx.get(&target_pid) {
+                self.procs[ti].monitored_by.retain(|(r, _)| *r != ref_id);
+            }
+        }
+    }
+
+    pub fn deliver_exit_signal(&mut self, from_pid: u64, to_pid: u64, reason: Term) {
+        let normal_a = self.intern("normal");
+        let kill_a = self.intern("kill");
+        let killed_a = self.intern("killed");
+        let big_exit_a = self.intern("EXIT");
+        let is_kill = matches!(reason, Term::Atom(a) if a == kill_a);
+        let is_normal = matches!(reason, Term::Atom(a) if a == normal_a);
+        let idx = match self.pid_to_idx.get(&to_pid) {
+            Some(&i) => i,
+            None => return,
+        };
+        if matches!(self.procs[idx].state, ProcState::Exited(_)) { return; }
+        if is_kill {
+            self.exit_process_idx(idx, Term::Atom(killed_a));
+        } else if self.procs[idx].trap_exit {
+            let msg = Term::tuple(vec![Term::Atom(big_exit_a), Term::Pid(from_pid), reason]);
+            let _ = self.send_msg(&Term::Pid(to_pid), msg);
+        } else if !is_normal {
+            self.exit_process_idx(idx, reason);
+        }
+    }
+
+    pub fn exit_process_idx(&mut self, idx: usize, reason: Term) {
+        if matches!(self.procs[idx].state, ProcState::Exited(_)) { return; }
+        let pid = self.procs[idx].pid;
+        self.procs[idx].state = ProcState::Exited(reason.clone());
+        if let Some(name) = self.procs[idx].name.take() {
+            if self.registered.get(&name) == Some(&pid) {
+                self.registered.remove(&name);
+            }
+        }
+        let links = std::mem::take(&mut self.procs[idx].links);
+        let monitored_by = std::mem::take(&mut self.procs[idx].monitored_by);
+        let down_a = self.intern("DOWN");
+        let proc_a = self.intern("process");
+        for (ref_id, watcher_pid) in monitored_by {
+            let msg = Term::tuple(vec![
+                Term::Atom(down_a),
+                Term::Ref(ref_id),
+                Term::Atom(proc_a),
+                Term::Pid(pid),
+                reason.clone(),
+            ]);
+            let _ = self.send_msg(&Term::Pid(watcher_pid), msg);
+        }
+        for linked_pid in links {
+            if let Some(&li) = self.pid_to_idx.get(&linked_pid) {
+                self.procs[li].links.retain(|&p| p != pid);
+            }
+            self.deliver_exit_signal(pid, linked_pid, reason.clone());
+        }
+    }
+
+    pub fn make_undef(&mut self, mod_atom: AtomId, fun_atom: AtomId, arity: usize) -> Exc {
+        let info = format!("{}:{}/{}", self.atoms.get(mod_atom), self.atoms.get(fun_atom), arity);
+        if std::env::var_os("KYLIX_TRACE_UNDEF").is_some() {
+            eprintln!("[KYLIX_UNDEF] {}", info);
+        }
+        self.last_undef = Some(info);
+        self.make_error("undef")
     }
 
     pub fn intern(&mut self, s: &str) -> AtomId {
@@ -1618,7 +1885,21 @@ impl Vm {
     }
 
     // Re-entrant synchronous call into a BEAM fun or MFA (used by lists:map/foldl/etc.)
+    pub fn call_mfa_sync(&mut self, proc_idx: usize, mod_atom: AtomId, fun_atom: AtomId, args: &[Term]) -> Result<Term, Exc> {
+        if let Some(res) = kylix_bif::try_bif(self, proc_idx, mod_atom, fun_atom, args) {
+            return res;
+        }
+        let fun = Term::Fun(Rc::new(FunVal::Export {
+            module: mod_atom,
+            func: fun_atom,
+            arity: args.len(),
+        }));
+        self.call_fun_sync(proc_idx, &fun, args)
+    }
+
     pub fn call_fun_sync(&mut self, proc_idx: usize, fun_term: &Term, args: &[Term]) -> Result<Term, Exc> {
+        let prev_in_sync = self.procs[proc_idx].in_sync_call;
+        self.procs[proc_idx].in_sync_call = true;
         let saved_mod = self.procs[proc_idx].mod_id;
         let saved_pc = self.procs[proc_idx].pc;
         let saved_cp = self.procs[proc_idx].cp;
@@ -1702,6 +1983,7 @@ impl Vm {
         for (i, v) in saved_x.into_iter().enumerate() {
             self.procs[proc_idx].x[i] = v;
         }
+        self.procs[proc_idx].in_sync_call = prev_in_sync;
         result
     }
 
@@ -1723,24 +2005,224 @@ impl Vm {
     fn tick_other_procs(&mut self, skip_idx: usize) {
         self.wake_timers();
         let n = self.run_queue.len();
+        let mut ran_any = false;
         for _ in 0..n {
             if let Some(idx) = self.run_queue.pop_front() {
-                if idx == skip_idx {
+                if idx == skip_idx || self.procs[idx].in_sync_call {
                     self.run_queue.push_back(idx);
                     continue;
                 }
                 if matches!(self.procs[idx].state, ProcState::Runnable) {
-                    match self.step_proc(idx, 2000, None) {
-                        StepOutcome::Yield => self.run_queue.push_back(idx),
+                    ran_any = true;
+                    let out = if self.procs[idx].native.is_some() {
+                        self.step_native_proc(idx)
+                    } else {
+                        self.step_proc(idx, 2000, None)
+                    };
+                    match out {
+                        StepOutcome::Yield => {
+                            if matches!(self.procs[idx].state, ProcState::Runnable) {
+                                self.run_queue.push_back(idx);
+                            }
+                        }
+                        StepOutcome::Done(v) => {
+                            let normal_a = self.intern("normal");
+                            self.exit_process_idx(idx, Term::Atom(normal_a));
+                            let _ = v;
+                        }
+                        StepOutcome::UncaughtExc(e) => {
+                            self.exit_process_idx(idx, e.reason);
+                        }
                         _ => {}
                     }
                 }
             }
         }
+        if !ran_any {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
-    fn wake_timers(&mut self) {
+    pub fn poll_sockets(&mut self) {
         let now = Instant::now();
+        let mut to_deliver: Vec<(u64, Term)> = Vec::new();
+        let mut new_streams: Vec<(u64, SocketState)> = Vec::new();
+        let mut accepted_on_listener: Vec<(u64, u64)> = Vec::new();
+        let tcp_a = self.intern("tcp");
+        let tcp_closed_a = self.intern("tcp_closed");
+        let tcp_passive_a = self.intern("tcp_passive");
+        let tcp_error_a = self.intern("tcp_error");
+        let econn_a = self.intern("econnreset");
+
+        let sock_ids: Vec<u64> = self.sockets.keys().copied().collect();
+        for sid in sock_ids {
+            if let Some(sock) = self.sockets.get_mut(&sid) {
+                match &mut sock.kind {
+                    SocketKind::Listener { listener, pending } => {
+                        loop {
+                            match listener.accept() {
+                                Ok((stream, peer)) => {
+                                    let _ = stream.set_nonblocking(true);
+                                    let _ = stream.set_nodelay(true);
+                                    let local = stream.local_addr().ok();
+                                    let cid = self.next_port;
+                                    self.next_port += 1;
+                                    let cstate = SocketState {
+                                        id: cid,
+                                        owner: sock.owner,
+                                        active: sock.active.clone(),
+                                        binary_mode: sock.binary_mode,
+                                        packet_mode: sock.packet_mode.clone(),
+                                        send_timeout: sock.send_timeout,
+                                        local_addr: local,
+                                        peer_addr: Some(peer),
+                                        recv_oct: 0,
+                                        send_oct: 0,
+                                        kind: SocketKind::Stream {
+                                            stream,
+                                            recv_buf: Vec::new(),
+                                            eof: false,
+                                        },
+                                    };
+                                    pending.push_back(cid);
+                                    new_streams.push((cid, cstate));
+                                    accepted_on_listener.push((sid, cid));
+                                }
+                                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    SocketKind::Stream { stream, recv_buf, eof } => {
+                        if !*eof {
+                            let mut buf = [0u8; 65536];
+                            match stream.read(&mut buf) {
+                                Ok(0) => {
+                                    *eof = true;
+                                }
+                                Ok(n) => {
+                                    recv_buf.extend_from_slice(&buf[..n]);
+                                    sock.recv_oct += n as u64;
+                                }
+                                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                                Err(_) => {
+                                    *eof = true;
+                                    if sock.active != ActiveMode::False {
+                                        sock.active = ActiveMode::False;
+                                        to_deliver.push((sock.owner, Term::tuple(vec![Term::Atom(tcp_error_a), Term::Port(sid), Term::Atom(econn_a)])));
+                                    }
+                                }
+                            }
+                        }
+                        if sock.active != ActiveMode::False {
+                            if !recv_buf.is_empty() {
+                                let bytes = std::mem::take(recv_buf);
+                                let data = if sock.binary_mode {
+                                    Term::Bin(BinVal::from_bytes(bytes))
+                                } else {
+                                    Term::list(bytes.into_iter().map(|b| Term::Int(b as i128)).collect())
+                                };
+                                to_deliver.push((sock.owner, Term::tuple(vec![Term::Atom(tcp_a), Term::Port(sid), data])));
+                                match sock.active {
+                                    ActiveMode::Once => { sock.active = ActiveMode::False; }
+                                    ActiveMode::Count(k) => {
+                                        if k <= 1 {
+                                            sock.active = ActiveMode::False;
+                                            to_deliver.push((sock.owner, Term::tuple(vec![Term::Atom(tcp_passive_a), Term::Port(sid)])));
+                                        } else {
+                                            sock.active = ActiveMode::Count(k - 1);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            } else if *eof {
+                                sock.active = ActiveMode::False;
+                                to_deliver.push((sock.owner, Term::tuple(vec![Term::Atom(tcp_closed_a), Term::Port(sid)])));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (cid, st) in new_streams {
+            self.sockets.insert(cid, st);
+        }
+        for (owner, msg) in to_deliver {
+            let _ = self.send_msg(&Term::Pid(owner), msg);
+        }
+
+        // Wake WaitingIo processes
+        for idx in 0..self.procs.len() {
+            let wake_reason = match &self.procs[idx].state {
+                ProcState::WaitingIo(IoWait::Sleep(d)) => {
+                    if now >= *d { Some(true) } else { None }
+                }
+                ProcState::WaitingIo(IoWait::Accept { port_id, deadline }) => {
+                    let has_conn = match self.sockets.get(port_id) {
+                        Some(SocketState { kind: SocketKind::Listener { pending, .. }, .. }) => !pending.is_empty(),
+                        _ => true, // closed -> wake so accept returns {error, closed}
+                    };
+                    if has_conn {
+                        Some(false)
+                    } else if let Some(d) = deadline {
+                        if now >= *d { Some(true) } else { None }
+                    } else { None }
+                }
+                ProcState::WaitingIo(IoWait::Recv { port_id, length, deadline }) => {
+                    let ready = match self.sockets.get(port_id) {
+                        Some(SocketState { kind: SocketKind::Stream { recv_buf, eof, .. }, .. }) => {
+                            *eof || (*length == 0 && !recv_buf.is_empty()) || (*length > 0 && recv_buf.len() >= *length)
+                        }
+                        _ => true,
+                    };
+                    if ready {
+                        Some(false)
+                    } else if let Some(d) = deadline {
+                        if now >= *d { Some(true) } else { None }
+                    } else { None }
+                }
+                _ => None,
+            };
+            if let Some(timed_out) = wake_reason {
+                self.procs[idx].io_timed_out = timed_out;
+                self.procs[idx].state = ProcState::Runnable;
+                self.run_queue.push_back(idx);
+            }
+        }
+    }
+
+    pub fn wake_timers(&mut self) {
+        let now = Instant::now();
+        // 1. Fire VM timers (send_after / start_timer / send_interval)
+        let mut fired: Vec<(Term, Term)> = Vec::new();
+        let timeout_a = self.intern("timeout");
+        let mut i = 0;
+        while i < self.timers.len() {
+            if now >= self.timers[i].deadline {
+                let msg = if self.timers[i].is_timer_msg {
+                    Term::tuple(vec![Term::Atom(timeout_a), Term::Ref(self.timers[i].ref_id), self.timers[i].msg.clone()])
+                } else {
+                    self.timers[i].msg.clone()
+                };
+                fired.push((self.timers[i].dest.clone(), msg));
+                if let Some(interval) = self.timers[i].interval {
+                    self.timers[i].deadline = now + interval;
+                    i += 1;
+                } else {
+                    self.timers.remove(i);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        for (dest, msg) in fired {
+            let _ = self.send_msg(&dest, msg);
+        }
+
+        // 2. Poll non-blocking TCP sockets
+        self.poll_sockets();
+
+        // 3. Wake processes sleeping on receive/gen_server timeout
         for idx in 0..self.procs.len() {
             if let ProcState::Waiting(Some(deadline)) = self.procs[idx].state {
                 if now >= deadline {
@@ -1751,8 +2233,299 @@ impl Vm {
         }
     }
 
+    fn parse_timeout_opt(&self, t: &Term) -> Option<Instant> {
+        match t {
+            Term::Int(ms) if *ms >= 0 => Some(Instant::now() + Duration::from_millis(*ms as u64)),
+            _ => None,
+        }
+    }
+
+    pub fn start_sup_child(&mut self, sup_idx: usize, child: &mut SupChild, extra_args: &[Term]) -> Result<u64, Term> {
+        let (m, f, mut args) = child.start_mfa.clone();
+        args.extend_from_slice(extra_args);
+        match self.call_mfa_sync(sup_idx, m, f, &args) {
+            Ok(Term::Tuple(v)) if v.len() >= 2 => {
+                let ok_a = self.intern("ok");
+                if matches!(v[0], Term::Atom(a) if a == ok_a) {
+                    if let Term::Pid(cpid) = v[1] {
+                        let sup_pid = self.procs[sup_idx].pid;
+                        self.link_procs(sup_pid, cpid);
+                        child.pid = Some(cpid);
+                        return Ok(cpid);
+                    }
+                }
+                Err(Term::Tuple(v))
+            }
+            Ok(other) => {
+                let ignore_a = self.intern("ignore");
+                if matches!(other, Term::Atom(a) if a == ignore_a) {
+                    child.pid = None;
+                    return Ok(0);
+                }
+                Err(other)
+            }
+            Err(e) => {
+                if std::env::var_os("KYLIX_TRACE_EXC").is_some() {
+                    eprintln!("[KYLIX_SUP_CHILD_ERR] {}:{} -> {}:{}", self.atoms.get(m), self.atoms.get(f), self.atoms.get(e.class), kylix_bif::format_term(&e.reason, &self.atoms));
+                }
+                Err(e.reason)
+            }
+        }
+    }
+
+    fn step_native_proc(&mut self, idx: usize) -> StepOutcome {
+        let native = match self.procs[idx].native.take() {
+            Some(n) => n,
+            None => return StepOutcome::Waiting,
+        };
+        match native {
+            NativeProc::GenServer { module, mut state, mut timeout } => {
+                let msg_opt = self.procs[idx].mailbox.pop_front();
+                let (call_from, res) = if let Some(msg) = msg_opt {
+                    let gcall = self.intern("$gen_call");
+                    let gcast = self.intern("$gen_cast");
+                    let hcall = self.intern("handle_call");
+                    let hcast = self.intern("handle_cast");
+                    let hinfo = self.intern("handle_info");
+                    match &msg {
+                        Term::Tuple(v) if v.len() == 3 && matches!(v[0], Term::Atom(a) if a == gcall) => {
+                            let from = v[1].clone();
+                            let req = v[2].clone();
+                            (Some(from.clone()), self.call_mfa_sync(idx, module, hcall, &[req, from, state.clone()]))
+                        }
+                        Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if a == gcast) => {
+                            let req = v[1].clone();
+                            (None, self.call_mfa_sync(idx, module, hcast, &[req, state.clone()]))
+                        }
+                        _ => (None, self.call_mfa_sync(idx, module, hinfo, &[msg, state.clone()])),
+                    }
+                } else if let Some(dl) = timeout {
+                    if Instant::now() >= dl {
+                        timeout = None;
+                        let hinfo = self.intern("handle_info");
+                        let timeout_a = Term::Atom(self.intern("timeout"));
+                        (None, self.call_mfa_sync(idx, module, hinfo, &[timeout_a, state.clone()]))
+                    } else {
+                        self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
+                        self.procs[idx].state = ProcState::Waiting(timeout);
+                        return StepOutcome::Waiting;
+                    }
+                } else {
+                    self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
+                    self.procs[idx].state = ProcState::Waiting(None);
+                    return StepOutcome::Waiting;
+                };
+
+                let reply_a = self.intern("reply");
+                let noreply_a = self.intern("noreply");
+                let stop_a = self.intern("stop");
+                let term_a = self.intern("terminate");
+                match res {
+                    Ok(Term::Tuple(v)) if !v.is_empty() => {
+                        match v[0] {
+                            Term::Atom(a) if a == reply_a && v.len() >= 3 => {
+                                if let Some(Term::Tuple(fv)) = call_from {
+                                    if fv.len() == 2 {
+                                        let _ = self.send_msg(&fv[0], Term::tuple(vec![fv[1].clone(), v[1].clone()]));
+                                    }
+                                }
+                                state = v[2].clone();
+                                timeout = if v.len() >= 4 { self.parse_timeout_opt(&v[3]) } else { None };
+                                self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
+                                if !self.procs[idx].mailbox.is_empty() {
+                                    StepOutcome::Yield
+                                } else {
+                                    self.procs[idx].state = ProcState::Waiting(timeout);
+                                    StepOutcome::Waiting
+                                }
+                            }
+                            Term::Atom(a) if a == noreply_a && v.len() >= 2 => {
+                                state = v[1].clone();
+                                timeout = if v.len() >= 3 { self.parse_timeout_opt(&v[2]) } else { None };
+                                self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
+                                if !self.procs[idx].mailbox.is_empty() {
+                                    StepOutcome::Yield
+                                } else {
+                                    self.procs[idx].state = ProcState::Waiting(timeout);
+                                    StepOutcome::Waiting
+                                }
+                            }
+                            Term::Atom(a) if a == stop_a && v.len() >= 3 => {
+                                let reason = v[1].clone();
+                                let new_state = if v.len() >= 4 {
+                                    if let Some(Term::Tuple(fv)) = call_from {
+                                        if fv.len() == 2 {
+                                            let _ = self.send_msg(&fv[0], Term::tuple(vec![fv[1].clone(), v[2].clone()]));
+                                        }
+                                    }
+                                    v[3].clone()
+                                } else {
+                                    v[2].clone()
+                                };
+                                let _ = self.call_mfa_sync(idx, module, term_a, &[reason.clone(), new_state]);
+                                StepOutcome::Done(reason)
+                            }
+                            _ => {
+                                self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
+                                StepOutcome::Yield
+                            }
+                        }
+                    }
+                    Ok(_) => {
+                        self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
+                        StepOutcome::Yield
+                    }
+                    Err(e) => {
+                        let _ = self.call_mfa_sync(idx, module, term_a, &[e.reason.clone(), state]);
+                        StepOutcome::UncaughtExc(e)
+                    }
+                }
+            }
+            NativeProc::Supervisor { module, strategy, template, mut children } => {
+                if let Some(msg) = self.procs[idx].mailbox.pop_front() {
+                    let gcall = self.intern("$gen_call");
+                    let exit_a = self.intern("EXIT");
+                    let which_a = self.intern("which_children");
+                    let count_a = self.intern("count_children");
+                    let start_child_a = self.intern("start_child");
+                    let term_child_a = self.intern("terminate_child");
+                    let del_child_a = self.intern("delete_child");
+                    let rest_child_a = self.intern("restart_child");
+                    let ok_a = self.intern("ok");
+                    let err_a = self.intern("error");
+                    let undef_a = self.intern("undefined");
+                    let simple_a = self.intern("simple_one_for_one");
+
+                    if let Term::Tuple(v) = &msg {
+                        if v.len() == 3 && matches!(v[0], Term::Atom(a) if a == gcall) {
+                            let from = v[1].clone();
+                            let req = v[2].clone();
+                            let reply = match &req {
+                                Term::Atom(a) if *a == which_a => {
+                                    let items: Vec<Term> = children.iter().map(|c| {
+                                        let pt = match c.pid {
+                                            Some(p) if p > 0 => Term::Pid(p),
+                                            _ => Term::Atom(undef_a),
+                                        };
+                                        Term::tuple(vec![c.id.clone(), pt, Term::Atom(c.child_type), c.modules.clone()])
+                                    }).collect();
+                                    Term::list(items)
+                                }
+                                Term::Atom(a) if *a == count_a => {
+                                    let specs = children.len() as i128;
+                                    let active = children.iter().filter(|c| c.pid.unwrap_or(0) > 0).count() as i128;
+                                    let sup_a = self.intern("supervisor");
+                                    let sups = children.iter().filter(|c| c.child_type == sup_a).count() as i128;
+                                    let workers = specs - sups;
+                                    Term::list(vec![
+                                        Term::tuple(vec![Term::Atom(self.intern("specs")), Term::Int(specs)]),
+                                        Term::tuple(vec![Term::Atom(self.intern("active")), Term::Int(active)]),
+                                        Term::tuple(vec![Term::Atom(self.intern("supervisors")), Term::Int(sups)]),
+                                        Term::tuple(vec![Term::Atom(self.intern("workers")), Term::Int(workers)]),
+                                    ])
+                                }
+                                Term::Tuple(rv) if rv.len() == 2 && matches!(rv[0], Term::Atom(a) if a == start_child_a) => {
+                                    if strategy == simple_a {
+                                        if let Some(mut child) = template.clone() {
+                                            let extra = rv[1].to_vec().unwrap_or_default();
+                                            match self.start_sup_child(idx, &mut child, &extra) {
+                                                Ok(cpid) => {
+                                                    children.push(child);
+                                                    Term::tuple(vec![Term::Atom(ok_a), Term::Pid(cpid)])
+                                                }
+                                                Err(reason) => Term::tuple(vec![Term::Atom(err_a), reason]),
+                                            }
+                                        } else {
+                                            Term::tuple(vec![Term::Atom(err_a), Term::Atom(self.intern("bad_spec"))])
+                                        }
+                                    } else if let Some(mut child) = kylix_bif::parse_child_spec(self, &rv[1]) {
+                                        match self.start_sup_child(idx, &mut child, &[]) {
+                                            Ok(cpid) => {
+                                                children.push(child);
+                                                Term::tuple(vec![Term::Atom(ok_a), Term::Pid(cpid)])
+                                            }
+                                            Err(reason) => Term::tuple(vec![Term::Atom(err_a), reason]),
+                                        }
+                                    } else {
+                                        Term::tuple(vec![Term::Atom(err_a), Term::Atom(self.intern("bad_spec"))])
+                                    }
+                                }
+                                Term::Tuple(rv) if rv.len() == 2 && matches!(rv[0], Term::Atom(a) if a == term_child_a) => {
+                                    let target = &rv[1];
+                                    let mut found = false;
+                                    for c in &mut children {
+                                        let m = term_eq_exact(&c.id, target) || matches!(target, Term::Pid(p) if c.pid == Some(*p));
+                                        if m {
+                                            found = true;
+                                            if let Some(cpid) = c.pid.take() {
+                                                if cpid > 0 {
+                                                    let shut = Term::Atom(self.intern("shutdown"));
+                                                    let my_pid = self.procs[idx].pid;
+                                                    self.deliver_exit_signal(my_pid, cpid, shut);
+                                                }
+                                            }
+                                            break;
+                                        }
+                                    }
+                                    if found { Term::Atom(ok_a) } else { Term::tuple(vec![Term::Atom(err_a), Term::Atom(self.intern("not_found"))]) }
+                                }
+                                Term::Tuple(rv) if rv.len() == 2 && matches!(rv[0], Term::Atom(a) if a == del_child_a) => {
+                                    children.retain(|c| !term_eq_exact(&c.id, &rv[1]));
+                                    Term::Atom(ok_a)
+                                }
+                                Term::Tuple(rv) if rv.len() == 2 && matches!(rv[0], Term::Atom(a) if a == rest_child_a) => {
+                                    let mut reply_t = Term::tuple(vec![Term::Atom(err_a), Term::Atom(self.intern("not_found"))]);
+                                    for i in 0..children.len() {
+                                        if term_eq_exact(&children[i].id, &rv[1]) {
+                                            let mut c = children[i].clone();
+                                            match self.start_sup_child(idx, &mut c, &[]) {
+                                                Ok(cpid) => {
+                                                    children[i] = c;
+                                                    reply_t = Term::tuple(vec![Term::Atom(ok_a), Term::Pid(cpid)]);
+                                                }
+                                                Err(r) => { reply_t = Term::tuple(vec![Term::Atom(err_a), r]); }
+                                            }
+                                            break;
+                                        }
+                                    }
+                                    reply_t
+                                }
+                                _ => Term::Atom(ok_a),
+                            };
+                            if let Term::Tuple(fv) = from {
+                                if fv.len() == 2 {
+                                    let _ = self.send_msg(&fv[0], Term::tuple(vec![fv[1].clone(), reply]));
+                                }
+                            }
+                        } else if v.len() == 3 && matches!(v[0], Term::Atom(a) if a == exit_a) {
+                            if let Term::Pid(dead_pid) = v[1] {
+                                for c in &mut children {
+                                    if c.pid == Some(dead_pid) {
+                                        c.pid = None;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.procs[idx].native = Some(NativeProc::Supervisor { module, strategy, template, children });
+                    if !self.procs[idx].mailbox.is_empty() {
+                        StepOutcome::Yield
+                    } else {
+                        self.procs[idx].state = ProcState::Waiting(None);
+                        StepOutcome::Waiting
+                    }
+                } else {
+                    self.procs[idx].native = Some(NativeProc::Supervisor { module, strategy, template, children });
+                    self.procs[idx].state = ProcState::Waiting(None);
+                    StepOutcome::Waiting
+                }
+            }
+        }
+    }
+
     pub fn run_scheduler(&mut self, root_pid: u64) -> Result<Term, Exc> {
         let root_idx = *self.pid_to_idx.get(&root_pid).unwrap();
+        let mut root_result: Option<Term> = None;
         loop {
             if let Some(_code) = self.halted {
                 return Ok(Term::Atom(self.intern("ok")));
@@ -1760,20 +2533,34 @@ impl Vm {
             self.wake_timers();
             if let Some(idx) = self.run_queue.pop_front() {
                 if !matches!(self.procs[idx].state, ProcState::Runnable) { continue; }
-                match self.step_proc(idx, 2000, None) {
+                let out = if self.procs[idx].native.is_some() {
+                    self.step_native_proc(idx)
+                } else {
+                    self.step_proc(idx, 2000, None)
+                };
+                match out {
                     StepOutcome::Yield => {
                         if matches!(self.procs[idx].state, ProcState::Runnable) {
                             self.run_queue.push_back(idx);
                         }
                     }
                     StepOutcome::Done(v) => {
-                        self.procs[idx].state = ProcState::Exited(v.clone());
+                        let normal_a = self.intern("normal");
+                        self.exit_process_idx(idx, Term::Atom(normal_a));
                         if idx == root_idx {
-                            return Ok(v);
+                            if self.keepalive {
+                                root_result = Some(v);
+                            } else {
+                                return Ok(v);
+                            }
                         }
                     }
                     StepOutcome::UncaughtExc(e) => {
-                        self.procs[idx].state = ProcState::Exited(e.reason.clone());
+                        if std::env::var_os("KYLIX_TRACE_EXC").is_some() {
+                            let mname = self.modules.get(self.procs[idx].mod_id).map(|m| self.atoms.get(m.name)).unwrap_or("?");
+                            eprintln!("[KYLIX_EXC] pid={} mod={} {}:{}", self.procs[idx].pid, mname, self.atoms.get(e.class), kylix_bif::format_term(&e.reason, &self.atoms));
+                        }
+                        self.exit_process_idx(idx, e.reason.clone());
                         if idx == root_idx {
                             return Err(e);
                         }
@@ -1785,23 +2572,42 @@ impl Vm {
                 }
             } else {
                 // Check if root exited
-                if let ProcState::Exited(ref v) = self.procs[root_idx].state {
-                    return Ok(v.clone());
+                if matches!(self.procs[root_idx].state, ProcState::Exited(_)) && !self.keepalive {
+                    return Ok(root_result.unwrap_or_else(|| Term::Atom(self.intern("ok"))));
                 }
                 // Find earliest timer deadline
                 let mut earliest: Option<Instant> = None;
+                let mut has_io = !self.sockets.is_empty();
+                for t in &self.timers {
+                    earliest = Some(match earliest { Some(e) => e.min(t.deadline), None => t.deadline });
+                }
                 for p in &self.procs {
-                    if let ProcState::Waiting(Some(d)) = p.state {
-                        earliest = Some(match earliest {
-                            Some(e) => e.min(d),
-                            None => d,
-                        });
+                    match &p.state {
+                        ProcState::Waiting(Some(d)) | ProcState::WaitingIo(IoWait::Sleep(d)) => {
+                            earliest = Some(match earliest { Some(e) => e.min(*d), None => *d });
+                        }
+                        ProcState::WaitingIo(IoWait::Accept { deadline, .. })
+                        | ProcState::WaitingIo(IoWait::Recv { deadline, .. }) => {
+                            has_io = true;
+                            if let Some(d) = deadline {
+                                earliest = Some(match earliest { Some(e) => e.min(*d), None => *d });
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                if let Some(d) = earliest {
+                if has_io || self.keepalive {
+                    let sleep_d = if let Some(d) = earliest {
+                        let now = Instant::now();
+                        if d > now { (d - now).min(Duration::from_millis(2)) } else { Duration::from_millis(0) }
+                    } else {
+                        Duration::from_millis(2)
+                    };
+                    if !sleep_d.is_zero() { std::thread::sleep(sleep_d); }
+                } else if let Some(d) = earliest {
                     let now = Instant::now();
                     if d > now {
-                        std::thread::sleep((d - now).min(Duration::from_millis(5)));
+                        std::thread::sleep((d - now).min(Duration::from_millis(2)));
                     }
                 } else {
                     return Err(self.make_error("deadlock"));
@@ -1992,6 +2798,10 @@ impl Vm {
                     let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
                     let args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
                     if let Some(res) = kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &args) {
+                        if matches!(self.procs[proc_idx].state, ProcState::Waiting(_) | ProcState::WaitingIo(_)) {
+                            self.procs[proc_idx].pc = pc;
+                            return StepOutcome::Waiting;
+                        }
                         match res {
                             Ok(val) => { self.procs[proc_idx].x[0] = val; }
                             Err(e) => raise_now!(e),
@@ -2003,10 +2813,10 @@ impl Vm {
                             self.procs[proc_idx].mod_id = target_mod;
                             self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
                         } else {
-                            raise_now!(self.make_error("undef"));
+                            raise_now!(self.make_undef(m_atom, f_atom, arity));
                         }
                     } else {
-                        raise_now!(self.make_error("undef"));
+                        raise_now!(self.make_undef(m_atom, f_atom, arity));
                     }
                 }
                 // call_ext_last Arity ExtFunc Deallocate
@@ -2018,6 +2828,10 @@ impl Vm {
                     let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
                     let args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
                     if let Some(res) = kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &args) {
+                        if matches!(self.procs[proc_idx].state, ProcState::Waiting(_) | ProcState::WaitingIo(_)) {
+                            self.procs[proc_idx].pc = pc;
+                            return StepOutcome::Waiting;
+                        }
                         match res {
                             Ok(val) => {
                                 self.procs[proc_idx].x[0] = val;
@@ -2034,10 +2848,10 @@ impl Vm {
                             self.procs[proc_idx].mod_id = target_mod;
                             self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
                         } else {
-                            raise_now!(self.make_error("undef"));
+                            raise_now!(self.make_undef(m_atom, f_atom, arity));
                         }
                     } else {
-                        raise_now!(self.make_error("undef"));
+                        raise_now!(self.make_undef(m_atom, f_atom, arity));
                     }
                 }
                 // call_ext_only Arity ExtFunc
@@ -2048,6 +2862,10 @@ impl Vm {
                     let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
                     let args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
                     if let Some(res) = kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &args) {
+                        if matches!(self.procs[proc_idx].state, ProcState::Waiting(_) | ProcState::WaitingIo(_)) {
+                            self.procs[proc_idx].pc = pc;
+                            return StepOutcome::Waiting;
+                        }
                         match res {
                             Ok(val) => {
                                 self.procs[proc_idx].x[0] = val;
@@ -2062,10 +2880,10 @@ impl Vm {
                             self.procs[proc_idx].mod_id = target_mod;
                             self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
                         } else {
-                            raise_now!(self.make_error("undef"));
+                            raise_now!(self.make_undef(m_atom, f_atom, arity));
                         }
                     } else {
-                        raise_now!(self.make_error("undef"));
+                        raise_now!(self.make_undef(m_atom, f_atom, arity));
                     }
                 }
                 // bif0 Bif Dst
@@ -2242,6 +3060,7 @@ impl Vm {
                         p.mailbox.remove(p.recv_pos);
                     }
                     p.recv_pos = 0;
+                    p.recv_deadline = None;
                 }
                 // loop_rec_end Label
                 24 => {
@@ -2265,41 +3084,24 @@ impl Vm {
                             return StepOutcome::Waiting;
                         }
                         Term::Int(0) => {
-                            // Immediate timeout -> fall through to `timeout` instruction!
+                            self.procs[proc_idx].recv_deadline = None;
                         }
                         Term::Int(ms) if ms > 0 => {
-                            if let ProcState::Waiting(Some(d)) = self.procs[proc_idx].state {
-                                if Instant::now() >= d {
-                                    // Timed out!
-                                } else {
-                                    jump_lbl!(instr.args[0]);
-                                    return StepOutcome::Waiting;
+                            let now = Instant::now();
+                            let dl = match self.procs[proc_idx].recv_deadline {
+                                Some(d) => d,
+                                None => {
+                                    let d = now + Duration::from_millis(ms as u64);
+                                    self.procs[proc_idx].recv_deadline = Some(d);
+                                    d
                                 }
+                            };
+                            if now >= dl {
+                                self.procs[proc_idx].recv_deadline = None;
                             } else {
-                                // First time hitting wait_timeout: check if we already waited?
-                                // Use a simple marker: if we just woke up from timer, fall through; else sleep
-                                let deadline = Instant::now() + Duration::from_millis(ms as u64);
-                                self.procs[proc_idx].pc = pc; // re-check on wakeup? Wait: better sleep & fall through when woken by timer!
-                                // Check: if woken by message, jump to Label; if woken by timeout, fall through!
-                                let mb_len = self.procs[proc_idx].mailbox.len();
-                                if self.procs[proc_idx].recv_pos < mb_len {
-                                    jump_lbl!(instr.args[0]);
-                                } else {
-                                    // Set pc to next instruction on timeout; store deadline!
-                                    // Wait: if a message arrives before deadline, loop_rec needs to run!
-                                    // Simple accurate way: jump back to Label on message, or check deadline
-                                    self.procs[proc_idx].state = ProcState::Waiting(Some(deadline));
-                                    // Actually, let's check deadline cleanly: if woken early by message, recv_pos < mailbox.len(),
-                                    // so re-entering `loop_rec` at Label will inspect the new message!
-                                    // If woken by timer, recv_pos == mailbox.len(), so we should fall through.
-                                    // We can do that by keeping pc = pc + 1 if woken by timer:
-                                    // Let's keep it ultra-clean: yield once with deadline, and on wakeup check mailbox!
-                                    if self.run_queue.is_empty() {
-                                        std::thread::sleep(Duration::from_millis(ms as u64));
-                                    } else {
-                                        return StepOutcome::Waiting;
-                                    }
-                                }
+                                jump_lbl!(instr.args[0]);
+                                self.procs[proc_idx].state = ProcState::Waiting(Some(dl));
+                                return StepOutcome::Waiting;
                             }
                         }
                         _ => raise_now!(self.make_error("timeout_value")),
@@ -2308,6 +3110,7 @@ impl Vm {
                 // timeout
                 22 => {
                     self.procs[proc_idx].recv_pos = 0;
+                    self.procs[proc_idx].recv_deadline = None;
                     self.procs[proc_idx].state = ProcState::Runnable;
                 }
                 // Comparisons: is_lt(39), is_ge(40), is_eq(41), is_ne(42), is_eq_exact(43), is_ne_exact(44)
@@ -2541,20 +3344,42 @@ impl Vm {
                         (Term::Atom(m), Term::Atom(f)) => (m, f),
                         _ => raise_now!(self.make_error("badarg")),
                     };
-                    let fun_t = Term::Fun(Rc::new(FunVal::Export { module: m_a, func: f_a, arity }));
-                    match self.call_fun_sync(proc_idx, &fun_t, &args) {
-                        Ok(v) => {
-                            self.procs[proc_idx].x[0] = v;
+                    if let Some(res) = kylix_bif::try_bif(self, proc_idx, m_a, f_a, &args) {
+                        if matches!(self.procs[proc_idx].state, ProcState::Waiting(_) | ProcState::WaitingIo(_)) {
+                            self.procs[proc_idx].pc = pc;
+                            return StepOutcome::Waiting;
+                        }
+                        match res {
+                            Ok(v) => {
+                                self.procs[proc_idx].x[0] = v;
+                                if instr.op == 113 {
+                                    if let Arg::U(dealloc) = instr.args[1] {
+                                        self.do_deallocate(proc_idx, dealloc);
+                                    }
+                                    if let Some(out) = self.do_return(proc_idx, barrier_depth) {
+                                        return out;
+                                    }
+                                }
+                            }
+                            Err(e) => raise_now!(e),
+                        }
+                    } else if let Some(target_mod) = self.ensure_module(m_a) {
+                        if let Some(&lbl) = self.modules[target_mod].exports.get(&(f_a, arity)) {
                             if instr.op == 113 {
                                 if let Arg::U(dealloc) = instr.args[1] {
                                     self.do_deallocate(proc_idx, dealloc);
                                 }
-                                if let Some(out) = self.do_return(proc_idx, barrier_depth) {
-                                    return out;
-                                }
+                            } else {
+                                let ret_pc = self.procs[proc_idx].pc;
+                                self.procs[proc_idx].cp = Some((mod_id, ret_pc));
                             }
+                            self.procs[proc_idx].mod_id = target_mod;
+                            self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
+                        } else {
+                            raise_now!(self.make_undef(m_a, f_a, arity));
                         }
-                        Err(e) => raise_now!(e),
+                    } else {
+                        raise_now!(self.make_undef(m_a, f_a, arity));
                     }
                 }
                 // Maps: put_map_assoc(154), put_map_exact(155), is_map(156), has_map_fields(157), get_map_elements(158)
@@ -3511,6 +4336,9 @@ fn main() {
     let mut run_fun: Option<String> = None;
     let mut run_args: Vec<String> = Vec::new();
     let mut print_res = false;
+    let mut keepalive = false;
+    let mut sname: Option<String> = None;
+    let mut cookie: Option<String> = None;
     let mut i = 0;
 
     while i < args.len() {
@@ -3525,14 +4353,21 @@ fn main() {
                     i += 2;
                 } else { i += 1; }
             }
-            "-noshell" => { i += 1; }
+            "-noshell" | "-noinput" => { i += 1; }
+            "-keepalive" => { keepalive = true; i += 1; }
+            "-sname" | "-name" => {
+                if i + 1 < args.len() { sname = Some(args[i + 1].clone()); i += 2; } else { i += 1; }
+            }
+            "-setcookie" => {
+                if i + 1 < args.len() { cookie = Some(args[i + 1].clone()); i += 2; } else { i += 1; }
+            }
             "-print" => { print_res = true; i += 1; }
             "-run" => {
                 if i + 2 < args.len() {
                     run_mod = Some(args[i + 1].clone());
                     run_fun = Some(args[i + 2].clone());
                     i += 3;
-                    while i < args.len() && !args[i].starts_with("-s") {
+                    while i < args.len() && !args[i].starts_with('-') {
                         run_args.push(args[i].clone());
                         i += 1;
                     }
@@ -3568,6 +4403,11 @@ fn main() {
     };
 
     let mut vm = Vm::new(paths);
+    vm.keepalive = keepalive;
+    if let Some(sn) = sname {
+        vm.node_name = if sn.contains('@') { sn } else { format!("{}@localhost", sn) };
+    }
+    if let Some(ck) = cookie { vm.cookie = ck; }
     let m_atom = vm.intern(&m_name);
     let f_atom = vm.intern(&f_name);
 
@@ -3597,7 +4437,11 @@ fn main() {
             }
         }
         Err(e) => {
-            eprintln!("kylix_vm runtime error: {}:{}", vm.atoms.get(e.class), kylix_bif::format_term(&e.reason, &vm.atoms));
+            if let Some(ref u) = vm.last_undef {
+                eprintln!("kylix_vm runtime error: {}:{} (undef: {})", vm.atoms.get(e.class), kylix_bif::format_term(&e.reason, &vm.atoms), u);
+            } else {
+                eprintln!("kylix_vm runtime error: {}:{}", vm.atoms.get(e.class), kylix_bif::format_term(&e.reason, &vm.atoms));
+            }
             std::process::exit(1);
         }
     }

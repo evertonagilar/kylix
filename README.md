@@ -48,7 +48,13 @@ make test-compat
 # Build e execução real do erlangMS/ems-bus (+ 9 dependências) compilado pelo Kylix Stage 2
 make test-emsbus
 
-# Executar toda a suíte (compatibilidade + Kylix VM + ems-bus via rebar3)
+# Executar o erlangMS/ems-bus 100% DENTRO da Kylix VM (ZERO erl/beam.smp) — interativo na porta 2301
+make run-emsbus-vm
+
+# Teste automatizado HTTP ao vivo do erlangMS/ems-bus dentro da Kylix VM (200 OK + 404)
+make test-emsbus-vm
+
+# Executar toda a suíte (compatibilidade + Kylix VM + ems-bus na BEAM + ems-bus na Kylix VM)
 make test
 ```
 

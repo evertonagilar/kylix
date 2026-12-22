@@ -1,4 +1,4 @@
-.PHONY: all stage0 stage1 stage2 stage3 bootstrap vm shim env unenv release test test-compat test-vm test-emsbus fetch-emsbus clean
+.PHONY: all stage0 stage1 stage2 stage3 bootstrap vm shim env unenv release test test-compat test-vm test-emsbus test-emsbus-vm run-emsbus-vm fetch-emsbus clean
 
 VERSION := 1.0.0
 KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
@@ -92,7 +92,41 @@ test-emsbus: shim fetch-emsbus
 	erlc -o build/test test/kylix_emsbus_test.erl
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_emsbus_test:run().'
 
-test: test-compat test-vm test-emsbus
+run-emsbus-vm: vm fetch-emsbus
+	@if [ ! -d /tmp/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
+		$(MAKE) --no-print-directory shim && (cd test/projects/ems-bus && "$(KYLIX_ROOT)/bin/kylix-run" ./build.sh); \
+	fi
+	@cd test/projects/ems-bus && "$(KYLIX_ROOT)/build/kylix_vm" -sname emsbus -setcookie erlangms \
+		$$(for d in /tmp/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
+		-run ems_bus start -keepalive
+
+test-emsbus-vm: vm fetch-emsbus
+	@if [ ! -d /tmp/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
+		$(MAKE) --no-print-directory shim && (cd test/projects/ems-bus && "$(KYLIX_ROOT)/bin/kylix-run" ./build.sh); \
+	fi
+	@echo "=== Kylix VM Live Test: erlangMS/ems-bus (ZERO erl/beam.smp) ==="
+	@cd test/projects/ems-bus && ( \
+		"$(KYLIX_ROOT)/build/kylix_vm" -sname emsbus_vm_test -setcookie erlangms \
+			$$(for d in /tmp/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
+			-run ems_bus start -keepalive > /tmp/emsbus_kylix_vm_test.log 2>&1 & \
+		VMPID=$$!; \
+		trap 'kill $$VMPID 2>/dev/null || true; wait $$VMPID 2>/dev/null || true' EXIT; \
+		for i in $$(seq 1 40); do \
+			if grep -q "listener http in" /tmp/emsbus_kylix_vm_test.log 2>/dev/null; then sleep 0.3; break; fi; \
+			sleep 0.5; \
+		done; \
+		R200=$$(curl -i -s -m 5 http://127.0.0.1:2301/); \
+		echo "$$R200" | grep -q "200 OK" || { echo "FAIL: expected 200 OK on /"; echo "$$R200"; exit 1; }; \
+		echo "$$R200" | grep -q "It works" || { echo "FAIL: expected It works on /"; echo "$$R200"; exit 1; }; \
+		echo "  [1/2] GET http://127.0.0.1:2301/ -> HTTP 200 OK: $$(echo "$$R200" | tail -n 1)"; \
+		R404=$$(curl -i -s -m 5 http://127.0.0.1:2301/unknown_route); \
+		echo "$$R404" | grep -q "404 Not Found" || { echo "FAIL: expected 404 on /unknown_route"; echo "$$R404"; exit 1; }; \
+		echo "$$R404" | grep -q "enoent_service_contract" || { echo "FAIL: expected enoent_service_contract"; echo "$$R404"; exit 1; }; \
+		echo "  [2/2] GET http://127.0.0.1:2301/unknown_route -> HTTP 404: $$(echo "$$R404" | tail -n 1)"; \
+		echo "=== Kylix VM Live Test (ems-bus): PASSED ==="; \
+	)
+
+test: test-compat test-vm test-emsbus test-emsbus-vm
 
 clean:
 	rm -rf build erl_crash.dump test/projects/ems-bus/priv/db
