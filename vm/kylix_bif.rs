@@ -900,7 +900,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             for b in bytes { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
             Ok(Term::Int((h % range) as i128))
         }
-        ("binary_to_existing_atom", 2) => match &args[0] {
+        ("binary_to_existing_atom", 1) | ("binary_to_existing_atom", 2) => match &args[0] {
             Term::Bin(b) if b.bit_len % 8 == 0 => {
                 let s = String::from_utf8_lossy(&b.to_bytes_aligned()).to_string();
                 if let Some(&id) = vm.atoms.by_name.get(&s) {
@@ -909,6 +909,16 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             _ => Err(vm.make_error("badarg")),
         },
+        ("get_keys", 0) => {
+            let ks: Vec<Term> = vm.procs[proc_idx].dict.keys().map(|k| k.0.clone()).collect();
+            Ok(Term::list(ks))
+        }
+        ("get_keys", 1) => {
+            let ks: Vec<Term> = vm.procs[proc_idx].dict.iter()
+                .filter(|(_, v)| term_eq_exact(v, &args[0]))
+                .map(|(k, _)| k.0.clone()).collect();
+            Ok(Term::list(ks))
+        }
         ("float_to_list", 2) => match args[0] {
             Term::Float(x) => Ok(Term::string(&format!("{}", x))),
             _ => Err(vm.make_error("badarg")),
@@ -1592,6 +1602,15 @@ fn bif_maps(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resu
             }
             other => Err(vm.make_error_tuple("badmap", other.clone())),
         },
+        ("is_iterator_valid", 1) => {
+            let valid = match &args[0] {
+                Term::Atom(a) if vm.atoms.get(*a) == "none" => true,
+                Term::Nil => true,
+                Term::Cons(c) => matches!(&c.0, Term::Tuple(kv) if kv.len() == 2),
+                _ => false,
+            };
+            Ok(b_atom(vm, valid))
+        }
         ("next", 1) => match &args[0] {
             Term::Nil => Ok(Term::Atom(vm.intern("none"))),
             Term::Cons(p) => match &p.0 {
@@ -3999,9 +4018,14 @@ fn bif_gen_server(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Optio
         }
         ("stop", 1) | ("stop", 3) => {
             if let Some(pid) = resolve_server_pid(vm, &args[0]) {
-                let me = vm.procs[proc_idx].pid;
-                let shut = Term::Atom(vm.intern("shutdown"));
-                vm.deliver_exit_signal(me, pid, shut);
+                let reason = if args.len() == 3 { args[1].clone() } else { Term::Atom(vm.intern("normal")) };
+                if let Some(&idx) = vm.pid_to_idx.get(&pid) {
+                    if let Some(NativeProc::GenServer { module, state, .. }) = vm.procs[idx].native.take() {
+                        let term_a = vm.intern("terminate");
+                        let _ = vm.call_mfa_sync(idx, module, term_a, &[reason.clone(), state]);
+                    }
+                    vm.exit_process_idx(idx, reason);
+                }
             }
             Ok(Term::Atom(vm.intern("ok")))
         }

@@ -897,14 +897,18 @@ lower_comp_loop(L, Kind, BodyEs, [{gen, map, Strict, {map_kv, KPat, VPat}, SrcE}
         body => {case_e, L, [NextCall], Clauses, case_clause}
     },
     St13 = add_lifted(LiftFn, St12#{next_var => SavedNV}),
-    %% Check Src is map or iterator; call maps:iterator(Src) if map
+    %% Check Src is map or valid map iterator; call maps:iterator(Src) if map
     {SrcV, St14} = fresh_var(St13),
     InitIter = {bind, SrcV, SrcIR,
         {case_e, L, [{call_ext, L, erlang, is_map, [{var, SrcV}]}], [
             {ir_clause, L, [{p_lit, true}], [],
              {call_ext, L, maps, iterator, [{var, SrcV}]}},
             {ir_clause, L, [{p_lit, false}], [],
-             {call_ext, L, erlang, error, [{tuple, [{lit, bad_generator}, {var, SrcV}]}]}}
+             {case_e, L, [{call_ext, L, maps, is_iterator_valid, [{var, SrcV}]}], [
+                 {ir_clause, L, [{p_lit, true}], [], {var, SrcV}},
+                 {ir_clause, L, [{p_lit, false}], [],
+                  {call_ext, L, erlang, error, [{tuple, [{lit, bad_generator}, {var, SrcV}]}]}}
+             ], case_clause}}
         ], case_clause}},
     {{call_local, L, LiftName, 2 + length(FreeVals), [InitIter, AccIR | FreeVals]}, St14};
 
@@ -1295,6 +1299,32 @@ lower_guard_expr({bin, _, Elems}, Env, St0) ->
         {{g_bin_seg, L, V1, Sz1, Spec}, S2}
     end, St0, Elems),
     {{g_bin, Segs}, St1};
+lower_guard_expr({rec_make, L, local, Name, Fields}, Env, St) ->
+    case maps:find(Name, maps:get(records, St)) of
+        {ok, Defs} ->
+            DefVal = case proplists:get_value('_', Fields, undefined) of
+                undefined -> none;
+                V -> {some, V}
+            end,
+            FMap = maps:from_list([{K, V} || {K, V} <- Fields, K =/= '_']),
+            Elems = lists:map(fun({FName, FDef}) ->
+                case maps:find(FName, FMap) of
+                    {ok, Expr} -> Expr;
+                    error ->
+                        case DefVal of
+                            {some, D} -> D;
+                            none ->
+                                case FDef of
+                                    none -> {atom, L, undefined};
+                                    _ -> FDef
+                                end
+                        end
+                end
+            end, Defs),
+            lower_guard_expr({tuple, L, [{atom, L, Name} | Elems]}, Env, St);
+        error ->
+            throw({compile_error, {undefined_record, L, Name}})
+    end;
 lower_guard_expr(Other, _Env, _St) ->
     throw({compile_error, {illegal_guard_expr, Other}}).
 

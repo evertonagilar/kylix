@@ -821,6 +821,10 @@ take_macro_args([{')', _} | Rest], 0, Cur, Acc) ->
     {ok, lists:reverse([lists:reverse(Cur) | Acc]), Rest};
 take_macro_args([{',', _} | Rest], 0, Cur, Acc) ->
     take_macro_args(Rest, 0, [], [lists:reverse(Cur) | Acc]);
+take_macro_args([{'fun', _} = Tok, {'(', _} = Tok2 | Rest], D, Cur, Acc) ->
+    take_macro_args(Rest, D + 2, [Tok2, Tok | Cur], Acc);
+take_macro_args([{'fun', _} = Tok, {var, _, _} = V, {'(', _} = Tok2 | Rest], D, Cur, Acc) ->
+    take_macro_args(Rest, D + 2, [Tok2, V, Tok | Cur], Acc);
 take_macro_args([{Open, _} = Tok | Rest], D, Cur, Acc)
   when Open =:= '('; Open =:= '['; Open =:= '{'; Open =:= '<<';
        Open =:= 'begin'; Open =:= 'case'; Open =:= 'if'; Open =:= 'try';
@@ -1138,7 +1142,7 @@ expect(Sym, []) -> parse_error(0, {expected, Sym, got, eof}).
 parse_expr(Toks) ->
     parse_prec(Toks, 10).
 
-parse_prec([{'catch', L} | Rest], MinPrec) when MinPrec =< 10 ->
+parse_prec([{'catch', L} | Rest], MinPrec) when MinPrec =< 20 ->
     {E, Rest2} = parse_prec(Rest, 10),
     {{catch_e, L, E}, Rest2};
 parse_prec(Toks, MinPrec) ->
@@ -1237,6 +1241,9 @@ parse_postfix(LHS, Rest) ->
 try_remote_call([{atom, L, F}, {'(', _} | Rest]) ->
     {Args, Rest2} = parse_paren_exprs(Rest),
     {ok, {atom, L, F}, Args, Rest2};
+try_remote_call([{'[', L}, {']', _}, {'(', _} | Rest]) ->
+    {Args, Rest2} = parse_paren_exprs(Rest),
+    {ok, {nil, L}, Args, Rest2};
 try_remote_call([{var, L, V}, {'(', _} | Rest]) ->
     {Args, Rest2} = parse_paren_exprs(Rest),
     {ok, {var, L, V}, Args, Rest2};

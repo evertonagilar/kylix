@@ -1,4 +1,4 @@
-.PHONY: all stage0 stage1 stage2 stage3 bootstrap vm shim env unenv release test test-compat test-vm test-emsbus test-emsbus-vm run-emsbus-vm fetch-emsbus clean
+.PHONY: all stage0 stage1 stage2 stage3 bootstrap vm shim env unenv release test test-compat test-vm test-otp test-emsbus test-emsbus-vm run-emsbus-vm fetch-emsbus fetch-otp-tests clean
 
 VERSION := 1.0.0
 KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
@@ -44,7 +44,7 @@ test-vm: stage3 shim
 	./build/kylix_vm -pa build/vm_test -main kylix_vm_test
 	./build/kylix_vm -pa build/stage3 -main kylix_beam -o build/stage3_shim shim/compile.erl
 	@diff -q build/shim/compile.beam build/stage3_shim/compile.beam
-	@echo "KYLIX VM TEST OK: 13/13 runtime suites + Stage-3 compiler & shim fixpoint verified!"
+	@echo "KYLIX VM TEST OK: 20/20 runtime suites + Stage-3 compiler & shim fixpoint verified!"
 
 release: shim vm
 	@mkdir -p build/release/kylix-$(VERSION)/ebin build/release/kylix-$(VERSION)/shim build/release/kylix-$(VERSION)/bin build/release/kylix-$(VERSION)/src build/release/kylix-$(VERSION)/vm
@@ -127,7 +127,24 @@ test-emsbus-vm: vm fetch-emsbus
 		echo "=== Kylix VM Live Test (ems-bus): PASSED ==="; \
 	)
 
-test: test-compat test-vm test-emsbus test-emsbus-vm
+fetch-otp-tests:
+	@if [ ! -f test/projects/otp_compiler_test/test_lib.erl ]; then \
+		mkdir -p test/projects/otp_compiler_test; \
+		BASE="https://raw.githubusercontent.com/erlang/otp/OTP-28.0/lib/compiler/test"; \
+		for f in test_lib.erl andor_SUITE.erl apply_SUITE.erl bif_SUITE.erl bs_construct_SUITE.erl \
+		         bs_match_SUITE.erl float_SUITE.erl fun_SUITE.erl lc_SUITE.erl map_SUITE.erl \
+		         match_SUITE.erl maybe_SUITE.erl mc_SUITE.erl receive_SUITE.erl record_SUITE.erl \
+		         trycatch_SUITE.erl; do \
+			curl -fsSL "$$BASE/$$f" -o "test/projects/otp_compiler_test/$$f"; \
+		done; \
+	fi
+
+test-otp: bootstrap vm fetch-otp-tests
+	@mkdir -p build/test build/otp_test
+	erlc -o build/test test/kylix_otp_test.erl
+	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_otp_test:run().'
+
+test: test-compat test-vm test-otp test-emsbus test-emsbus-vm
 
 clean:
 	rm -rf build erl_crash.dump test/projects/ems-bus/priv/db

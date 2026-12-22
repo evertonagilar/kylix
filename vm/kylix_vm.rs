@@ -1989,13 +1989,18 @@ impl Vm {
 
     fn run_until_barrier(&mut self, proc_idx: usize, barrier_depth: usize) -> Result<Term, Exc> {
         loop {
+            if let ProcState::Exited(reason) = self.procs[proc_idx].state.clone() {
+                return Err(Exc { class: self.intern("exit"), reason });
+            }
             match self.step_proc(proc_idx, 100_000, Some(barrier_depth)) {
                 StepOutcome::BarrierReturn(v) => return Ok(v),
                 StepOutcome::UncaughtExc(e) => return Err(e),
                 StepOutcome::Yield => continue,
                 StepOutcome::Waiting => {
-                    // Run other processes to unblock
-                    self.tick_other_procs(proc_idx);
+                    // Run other processes until this process is woken up (Runnable or Exited)
+                    while !matches!(self.procs[proc_idx].state, ProcState::Runnable | ProcState::Exited(_)) {
+                        self.tick_other_procs(proc_idx);
+                    }
                 }
                 StepOutcome::Done(v) => return Ok(v),
             }

@@ -39,11 +39,14 @@ make vm
 # e comprovar que os .beam gerados têm SHA-256 100% idênticos ao Stage 2
 make stage3
 
-# Rodar os 13 testes de runtime da Kylix VM + Stage-3 (compilador e shim)
+# Rodar os 20 testes de runtime da Kylix VM (OTP, Mnesia, TCP, regex, crypto) + Stage-3
 make test-vm
 
 # Suíte diferencial kylix vs erlc + compilação/validação de toda a stdlib OTP 29
 make test-compat
+
+# Suítes oficiais do compilador Erlang/OTP (lib/compiler/test/*_SUITE.erl) no Kylix + Kylix VM
+make test-otp
 
 # Build e execução real do erlangMS/ems-bus (+ 9 dependências) compilado pelo Kylix Stage 2
 make test-emsbus

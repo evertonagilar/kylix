@@ -697,8 +697,9 @@ eval_bin_build_segs([{bin_seg, _L, {lit, Str}, {lit, 8}, #{type := integer, is_s
             Ops = [[{atom, integer}, Idx, 1, nil, {integer, C}, {integer, 8}] || C <- Str],
             eval_bin_build_segs(Rest, Idx + 1, St, [lists:append(Ops) | Acc])
     end;
-eval_bin_build_segs([{bin_seg, _L, {lit, Str}, _, #{type := T, is_str := true, endian := End}} | Rest], Idx, St, Acc)
+eval_bin_build_segs([{bin_seg, _L, {lit, Str}, _, #{type := T, is_str := true, endian := End0}} | Rest], Idx, St, Acc)
   when is_list(Str), (T =:= utf8 orelse T =:= utf16 orelse T =:= utf32) ->
+    End = case End0 of native -> little; _ -> End0 end,
     Enc = case T of
         utf8 -> utf8;
         utf16 -> {utf16, End};
@@ -1464,9 +1465,11 @@ encode_instr({line, Loc}, D0) ->
     enc_op(line, [Idx], D1);
 encode_instr({bif, Bif, _Fail, [], Dst}, D) ->
     enc_op(bif0, [{extfunc, erlang, Bif, 0}, Dst], D);
+encode_instr({bif, Bif, Fail, [A1, A2, A3], Dst}, D) ->
+    enc_op(gc_bif3, [Fail, 0, {extfunc, erlang, Bif, 3}, A1, A2, A3, Dst], D);
 encode_instr({bif, Bif, Fail, Args, Dst}, D) ->
     Arity = length(Args),
-    Op = case Arity of 1 -> bif1; 2 -> bif2; 3 -> bif3 end,
+    Op = case Arity of 1 -> bif1; 2 -> bif2 end,
     enc_op(Op, [Fail, {extfunc, erlang, Bif, Arity} | Args ++ [Dst]], D);
 encode_instr({gc_bif, Bif, Fail, Live, Args, Dst}, D) ->
     Arity = length(Args),
