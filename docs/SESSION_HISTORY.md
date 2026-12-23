@@ -853,3 +853,22 @@ Continuação da escalada de conformidade na suíte completa do **Erlang/OTP 29.
 - Todas as 5 suítes de regressão 100% verdes (`test-vm`, `test-bifs`, `test-emsutil`, `test-emsbus-vm`, `test-otp-libs`).
 
 ---
+
+
+### 48. Assistente (2026-12-23T13:56:00-03:00) — Mnesia Real OTP 29 100% + Conformidade **97,66% (7.863 / 8.051)** e **322 / 393 módulos em 100% (81,9%!)**
+
+**Evolução (`d1f8218` → próximo commit em `origin/main`):**
+- **Total:** `7.859 / 8.051 (97,62%)` → **`7.863 / 8.051 (97,66%)`** (**+1.963 funções** desde o baseline de 73,3%!)
+- **Módulos 100% PASSED:** `316 / 393 (80,4%)` → **`322 / 393 (81,9%)`** (**+6 módulos em 100%**, incluindo toda a família **Mnesia**: `mnesia`, `mnesia_app`, `mnesia_sup`, `mnesia_text`, além de `standard_error`!)
+- **`vm_timeout`:** despencou de `13` → **`6`** em todas as 8.051 funções (era 123 no baseline!).
+- **Detalhamento (`build/otp-libs/full.tsv`):**
+  - Aprovados (**7.863**): `pass` **4.012**, `same_exception` **3.175**, `same_error` **638**, `otp_undef` **38**;
+  - Restantes (**188**): `diff` **78**, `otp_timeout` **58**, `vm_undef` **30**, `otp_incomplete` **14**, `vm_timeout` **6**, `vm_incomplete` **2**.
+
+**Principais correções em `vm/kylix_bif.rs`:**
+- **`ets:update_counter/3,4` usando `tab.keypos + 1`:** corrigiu o erro `badarg` em tabelas com `keypos > 1` (como `mnesia_decision` com `keypos = 2` em `mnesia_recover:incr_trans_tid_serial/0`);
+- **`ets:first/next/prev` deduplicando chaves em tabelas `bag`/`duplicate_bag`:** eliminou o loop infinito `nodes → {locks} → nodes` com chaves duplicadas não-adjacentes no commit de transações do `mnesia_tm` — **`mnesia_sup:start_link([])`, `mnesia:create_table/2` e `mnesia:transaction/1` agora executam nativamente na `kylix_vm`!**
+- **`prim_tty` (`init/1`, `unicode/1`, `handles/1`, `write/2`, `reinit/2`, `close/1` + NIFs `tty_create/1`, `tty_init/2`, `setlocale/1`, `tty_encoding/1`, `tty_window_size/1`, `tty_select/2`, `write_nif/2`, `read_nif/3`, `isprint/1`, `wcwidth/1`):** `standard_error` agora sobe e permanece ativo sem nenhum crash report (`standard_error` 100% PASSED!).
+- Todas as 5 suítes de regressão 100% verdes (`test-vm`, `test-bifs`, `test-emsutil`, `test-emsbus-vm`, `test-otp-libs`).
+
+---

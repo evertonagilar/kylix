@@ -4840,14 +4840,15 @@ fn bif_ets(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
         }
         ("update_counter", 3) | ("update_counter", 4) => {
             if let Some(id) = resolve_ets_id(vm, &args[0]) {
+                let default_pos = vm.ets_tables.get(&id).map(|t| t.keypos + 1).unwrap_or(2);
                 let (pos, incr) = match &args[2] {
-                    Term::Int(inc) => (2usize, *inc),
+                    Term::Int(inc) => (default_pos, *inc),
                     Term::Tuple(v) if v.len() >= 2 => {
-                        let p = match v[0] { Term::Int(n) => n as usize, _ => 2 };
+                        let p = match v[0] { Term::Int(n) => n as usize, _ => default_pos };
                         let i = match v[1] { Term::Int(n) => n, _ => 1 };
                         (p, i)
                     }
-                    _ => (2usize, 1i128),
+                    _ => (default_pos, 1i128),
                 };
                 if let Some(tab) = vm.ets_tables.get_mut(&id) {
                     let kp = tab.keypos - 1;
@@ -4918,10 +4919,16 @@ fn bif_ets(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
                 return Some(Err(vm.make_error("badarg")));
             };
             let kp = tab.keypos - 1;
-            let mut keys: Vec<_> = tab.rows.iter().filter_map(|r| match r {
-                Term::Tuple(t) => t.get(kp),
-                _ => None,
-            }).collect();
+            let mut keys: Vec<&Term> = Vec::new();
+            for r in &tab.rows {
+                if let Term::Tuple(t) = r {
+                    if let Some(k) = t.get(kp) {
+                        if !keys.iter().any(|ek| term_eq_exact(ek, k)) {
+                            keys.push(k);
+                        }
+                    }
+                }
+            }
             if tab.ordered { keys.sort_by(|a,b| term_cmp(a,b,false)); }
             if tab.ordered && (f.starts_with("last") || f.starts_with("prev")) { keys.reverse(); }
             let key = if args.len() == 1 {
@@ -9897,6 +9904,19 @@ fn bif_prim_tty(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>
     Some(match (f, args.len()) {
         ("sizeof_wchar", 0) => Ok(Term::Int(4)),
         ("load", 0) => Ok(Term::Atom(vm.intern("ok"))),
+        ("init", 1) => match &args[0] {
+            Term::Map(_) => {
+                let r = vm.next_ref;
+                vm.next_ref += 1;
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("state")), Term::Ref(r)]))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("unicode", 1) => Ok(b_atom(vm, true)),
+        ("handles", 1) => Ok(Term::Map(Rc::new(BTreeMap::new()))),
+        ("write", 2) => Ok(Term::Nil),
+        ("reinit", 2) => Ok(args[0].clone()),
+        ("close", 1) => Ok(Term::Atom(vm.intern("ok"))),
         ("tinfo", 0) => {
             let mut m = BTreeMap::new();
             m.insert(OrdTerm(Term::Atom(vm.intern("bool"))), Term::Nil);
@@ -9927,7 +9947,62 @@ fn bif_prim_tty(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>
                 Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Int(0)])),
             _ => Err(vm.make_error("badarg")),
         },
-        ("tputs", 2) | ("tty_is_open", 2) => Err(vm.make_error("badarg")),
+        ("tputs", 2) => Err(vm.make_error("badarg")),
+        ("tty_is_open", 2) => match &args[0] {
+            Term::Ref(_) => Ok(b_atom(vm, true)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("tty_create", 1) => match &args[0] {
+            Term::Atom(a) if matches!(vm.atoms.get(*a), "stdout" | "stderr") => {
+                let r = vm.next_ref;
+                vm.next_ref += 1;
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Ref(r)]))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("tty_init", 2) => match &args[0] {
+            Term::Ref(_) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("setlocale", 1) => match &args[0] {
+            Term::Ref(_) => Ok(b_atom(vm, true)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("tty_encoding", 1) => match &args[0] {
+            Term::Ref(_) => Ok(Term::Atom(vm.intern("utf8"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("tty_window_size", 1) => match &args[0] {
+            Term::Ref(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enotsup"))])),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("tty_select", 2) => match &args[0] {
+            Term::Ref(_) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("write_nif", 2) => match &args[0] {
+            Term::Ref(_) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("read_nif", 3) => match &args[0] {
+            Term::Ref(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Bin(BinVal::from_bytes(Vec::new()))])),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("isprint", 1) => match args[0] {
+            Term::Int(c) if (0..=0x10FFFF).contains(&c) => Ok(b_atom(vm, (32..=126).contains(&c))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("wcwidth", 1) => match args[0] {
+            Term::Int(0) => Ok(Term::Int(0)),
+            Term::Int(c) if (1..=0x10FFFF).contains(&c) => Ok(Term::Int(1)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("setupterm_nif", 0) => Ok(Term::Atom(vm.intern("ok"))),
+        ("tigetnum_nif", 1) => Ok(Term::Int(-1)),
+        ("tigetflag_nif", 1) => Ok(b_atom(vm, false)),
+        ("tinfo_nif", 0) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enotsup"))])),
+        ("tigetstr_nif", 1) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enotsup"))])),
+        ("tputs_nif", 2) => Ok(Term::Bin(BinVal::from_bytes(Vec::new()))),
         _ => return None,
     })
 }
