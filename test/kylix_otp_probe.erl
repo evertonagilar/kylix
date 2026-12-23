@@ -40,6 +40,32 @@ invoke(M,F,Args) ->
             {ok,lists:sort(L)};
         Bytes when M =:= crypto, F =:= strong_rand_bytes, is_binary(Bytes) ->
             {ok,byte_size(Bytes)};
+        Bytes when M =:= rand, F =:= bytes, is_binary(Bytes) ->
+            {ok,byte_size(Bytes)};
+        X when M =:= rand, F =:= uniform, Args =:= [], is_float(X) ->
+            {ok, X >= 0.0 andalso X < 1.0};
+        X when M =:= rand, F =:= uniform_real, is_float(X) ->
+            {ok, X > 0.0 andalso X < 1.0};
+        X when M =:= rand, F =:= normal, is_float(X) ->
+            {ok, is_float(X)};
+        X when M =:= rand, F =:= mwc59_seed, is_integer(X) ->
+            {ok, X > 0};
+        L when M =:= rand, F =:= shuffle, is_list(L) ->
+            {ok, lists:sort(L)};
+        T when M =:= rand, F =:= jump, is_tuple(T) ->
+            {ok, tuple_size(T)};
+        {ok, Pid} when is_pid(Pid) ->
+            {ok, pid};
+        {ok, {Pid, Ref}} when is_pid(Pid), is_reference(Ref) ->
+            {ok, {pid, ref}};
+        {ok, {Tref, _}} when M =:= timer, is_reference(Tref) ->
+            {ok, tref};
+        Info when M =:= digraph, F =:= info, is_list(Info) ->
+            {ok, proplists:get_value(cyclicity, Info), proplists:get_value(protection, Info)};
+        Info when M =:= ets, F =:= info, length(Args) =:= 1, is_list(Info) ->
+            {ok, proplists:get_value(name, Info), proplists:get_value(size, Info)};
+        L when M =:= ets, F =:= all, is_list(L) ->
+            {ok, is_list(L)};
         Tab when M =:= ets, (F =:= new orelse F =:= rename) ->
             {ok,ets:info(Tab,name),ets:info(Tab,size)};
         G when M =:= digraph, F =:= new ->

@@ -2994,7 +2994,32 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             _ => Err(vm.make_error("badarg")),
         },
         ("sync", 1) | ("truncate", 1) | ("write_file_info", 2) => Ok(Term::Atom(vm.intern("ok"))),
-        ("position", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Int(0)])),
+        ("position", 2) => match &args[0] {
+            Term::Port(id) => {
+                if let Some(fh) = vm.file_handles.get_mut(id) {
+                    let seek_res = match &args[1] {
+                        Term::Atom(a) if vm.atoms.get(*a) == "cur" => fh.seek(SeekFrom::Current(0)),
+                        Term::Atom(a) if vm.atoms.get(*a) == "bof" => fh.seek(SeekFrom::Start(0)),
+                        Term::Atom(a) if vm.atoms.get(*a) == "eof" => fh.seek(SeekFrom::End(0)),
+                        Term::Int(n) if *n >= 0 => fh.seek(SeekFrom::Start(*n as u64)),
+                        Term::Tuple(t) if t.len() == 2 => match (&t[0], &t[1]) {
+                            (Term::Atom(a), Term::Int(n)) if vm.atoms.get(*a) == "bof" && *n >= 0 => fh.seek(SeekFrom::Start(*n as u64)),
+                            (Term::Atom(a), Term::Int(n)) if vm.atoms.get(*a) == "cur" => fh.seek(SeekFrom::Current(*n as i64)),
+                            (Term::Atom(a), Term::Int(n)) if vm.atoms.get(*a) == "eof" => fh.seek(SeekFrom::End(*n as i64)),
+                            _ => return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))]))),
+                        },
+                        _ => return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))]))),
+                    };
+                    match seek_res {
+                        Ok(pos) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Int(pos as i128)])),
+                        Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))])),
+                    }
+                } else {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("ebadf"))]))
+                }
+            }
+            _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+        },
         _ => return None,
     })
 }
@@ -3144,9 +3169,56 @@ fn bif_io(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             ];
             Ok(Term::list(opts))
         }
+        ("getopts", 1) => match &args[0] {
+            Term::Port(_) | Term::Pid(_) => {
+                let kv = |vm: &mut Vm, k: &str, v: &str| Term::tuple(vec![Term::Atom(vm.intern(k)), Term::Atom(vm.intern(v))]);
+                Ok(Term::list(vec![kv(vm, "binary", "false"), kv(vm, "encoding", "latin1")]))
+            }
+            Term::Atom(a) if matches!(vm.atoms.get(*a), "standard_io" | "standard_error" | "user") => {
+                let kv = |vm: &mut Vm, k: &str, v: &str| Term::tuple(vec![Term::Atom(vm.intern(k)), Term::Atom(vm.intern(v))]);
+                Ok(Term::list(vec![kv(vm, "binary", "false"), kv(vm, "encoding", "unicode")]))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
         ("setopts", 1) => match args[0].to_vec() {
             Some(_) => Ok(Term::Atom(vm.intern("ok"))),
             None => Err(vm.make_error("badarg")),
+        },
+        ("setopts", 2) => {
+            let valid_dev = match &args[0] {
+                Term::Port(_) | Term::Pid(_) => true,
+                Term::Atom(a) if matches!(vm.atoms.get(*a), "standard_io" | "standard_error" | "user") => true,
+                _ => false,
+            };
+            if valid_dev && args[1].to_vec().is_some() {
+                Ok(Term::Atom(vm.intern("ok")))
+            } else { Err(vm.make_error("badarg")) }
+        }
+        ("get_line", 2) => match &args[0] {
+            Term::Port(id) => {
+                if let Some(fh) = vm.file_handles.get_mut(id) {
+                    let mut line = Vec::new();
+                    let mut b = [0u8; 1];
+                    loop {
+                        match fh.read(&mut b) {
+                            Ok(0) => break,
+                            Ok(_) => {
+                                line.push(b[0]);
+                                if b[0] == b'\n' { break; }
+                            }
+                            Err(_) => return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("eio"))]))),
+                        }
+                    }
+                    if line.is_empty() {
+                        Ok(Term::Atom(vm.intern("eof")))
+                    } else {
+                        Ok(Term::string(&String::from_utf8_lossy(&line)))
+                    }
+                } else {
+                    Ok(Term::Atom(vm.intern("eof")))
+                }
+            }
+            _ => Ok(Term::Atom(vm.intern("eof"))),
         },
         ("get_line", 1) | ("get_chars", 2) | ("fread", 2) | ("read", 1) =>
             Ok(Term::Atom(vm.intern("eof"))),
