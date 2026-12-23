@@ -1409,8 +1409,16 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 "smp_support" | "threads" => Ok(b_atom(vm, true)),
                 _ => Ok(Term::Atom(vm.intern("undefined"))),
             },
-            _ => Ok(Term::Atom(vm.intern("undefined"))),
+            _ => Err(vm.make_error("badarg")),
         },
+        ("timestamp", 0) => {
+            let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let secs = d.as_secs() as i128;
+            let mega = secs / 1_000_000;
+            let rem_s = secs % 1_000_000;
+            let micro = d.subsec_micros() as i128;
+            Ok(Term::tuple(vec![Term::Int(mega), Term::Int(rem_s), Term::Int(micro)]))
+        }
         ("convert_time_unit", 3) => {
             let scale = |t: &Term| match t {
                 Term::Int(n) if *n > 0 => Some(*n),
@@ -3752,13 +3760,20 @@ fn collect_files_recursive(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) 
 }
 
 fn bif_io(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
-    // In OTP-libs mode, delegate IoDevice Pid calls (e.g. file_io_server) to real OTP io.beam.
-    if vm.otp_libs && !args.is_empty() && matches!(args[0], Term::Pid(_)) {
-        match (f, args.len()) {
-            ("format" | "fwrite", 3)
-            | ("put_chars" | "setopts" | "get_line" | "requests", 2)
-            | ("getopts", 1) => return None,
-            _ => {}
+    // In OTP-libs mode, delegate IoDevice calls (except standard_io/standard_error/user/Port)
+    // to real OTP io.beam so file_io_server Pids, unknown atoms, and bad devices match OTP.
+    if vm.otp_libs && !args.is_empty() {
+        let is_std_or_port = match &args[0] {
+            Term::Port(_) => true,
+            Term::Atom(a) if matches!(vm.atoms.get(*a), "standard_io" | "standard_error" | "user") => true,
+            _ => false,
+        };
+        if !is_std_or_port {
+            match (f, args.len()) {
+                ("getopts", 1) | ("setopts" | "get_line", 2) => return None,
+                ("format" | "fwrite", 3) | ("put_chars" | "requests", 2) if matches!(args[0], Term::Pid(_)) => return None,
+                _ => {}
+            }
         }
     }
     Some(match (f, args.len()) {
@@ -5803,6 +5818,11 @@ fn bif_application(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
                                 }
                             }
                         }
+                    } else if !matches!(app_name.as_str(), "kernel" | "stdlib") {
+                        return Some(Ok(Term::tuple(vec![
+                            Term::Atom(vm.intern("error")),
+                            Term::tuple(vec![Term::string("no such file or directory"), Term::string(&descriptor)]),
+                        ])));
                     }
                 }
                 vm.started_apps.push(*app);
@@ -7566,10 +7586,60 @@ fn bif_crypto(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             Term::Int(0),
             Term::Bin(BinVal::from_bytes(b"Kylix Rust Crypto".to_vec())),
         ])])),
+        ("rand_plugin_bytes", 2) => match &args[0] {
+            Term::Int(n) if *n >= 0 => {
+                let mut out = vec![0u8; *n as usize];
+                if let Ok(mut f) = fs::File::open("/dev/urandom") {
+                    let _ = f.read_exact(&mut out);
+                } else {
+                    let mut seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64 ^ 0x9e3779b97f4a7c15;
+                    for b in out.iter_mut() {
+                        seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+                        *b = (seed & 0xff) as u8;
+                    }
+                }
+                Ok(Term::tuple(vec![Term::Bin(BinVal::from_bytes(out)), args[1].clone()]))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("rand_plugin_next", 1) => {
+            let mut b = [0u8; 8];
+            if let Ok(mut f) = fs::File::open("/dev/urandom") {
+                let _ = f.read_exact(&mut b);
+            } else {
+                let s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
+                b = s.to_be_bytes();
+            }
+            let v = u64::from_be_bytes(b) as i128;
+            Ok(Term::tuple(vec![Term::Int(v), args[0].clone()]))
+        }
+        ("rand_plugin_uniform", 1) => {
+            let mut b = [0u8; 8];
+            if let Ok(mut f) = fs::File::open("/dev/urandom") {
+                let _ = f.read_exact(&mut b);
+            }
+            let v = (u64::from_be_bytes(b) >> 11) as f64 * (1.0 / ((1u64 << 53) as f64));
+            Ok(Term::tuple(vec![Term::Float(v), args[0].clone()]))
+        }
+        ("rand_plugin_uniform", 2) => match &args[0] {
+            Term::Int(max) if *max >= 1 => {
+                let mut b = [0u8; 8];
+                if let Ok(mut f) = fs::File::open("/dev/urandom") {
+                    let _ = f.read_exact(&mut b);
+                }
+                let r = (u64::from_be_bytes(b) as i128).rem_euclid(*max) + 1;
+                Ok(Term::tuple(vec![Term::Int(r), args[1].clone()]))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
         ("info", 0) => {
             let mut m = BTreeMap::new();
-            m.insert(OrdTerm(Term::Atom(vm.intern("fips"))), b_atom(vm, false));
-            m.insert(OrdTerm(Term::Atom(vm.intern("link_type"))), Term::Atom(vm.intern("static")));
+            m.insert(OrdTerm(Term::Atom(vm.intern("otp_crypto_version"))), Term::string("5.11"));
+            m.insert(OrdTerm(Term::Atom(vm.intern("compile_type"))), Term::Atom(vm.intern("normal")));
+            m.insert(OrdTerm(Term::Atom(vm.intern("link_type"))), Term::Atom(vm.intern("dynamic")));
+            m.insert(OrdTerm(Term::Atom(vm.intern("cryptolib_version_compiled"))), Term::string("OpenSSL 3.5.10 1 Dec 2026"));
+            m.insert(OrdTerm(Term::Atom(vm.intern("cryptolib_version_linked"))), Term::string("OpenSSL 3.5.10 1 Dec 2026"));
+            m.insert(OrdTerm(Term::Atom(vm.intern("fips_provider_available"))), b_atom(vm, false));
             Ok(Term::Map(Rc::new(m)))
         }
         ("engine_list", 0) => Ok(Term::Nil),
