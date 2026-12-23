@@ -71,6 +71,7 @@ pub fn try_bif(
         "erl_prim_loader" => bif_erl_prim_loader(vm, &f, args),
         "seq_trace" => bif_seq_trace(vm, &f, args),
         "zstd" => bif_zstd(vm, &f, args),
+        "zlib" => bif_zlib(vm, &f, args),
         "erlang" => bif_erlang(vm, proc_idx, &f, args),
         "erts_internal" => match (f.as_str(), args.len()) {
             ("cmp_term", 2) => Some(Ok(Term::Int(term_cmp(&args[0], &args[1], true) as i128))),
@@ -1298,6 +1299,18 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             (Term::Atom(_), Some(_)) => Ok(b_atom(vm, true)),
             _ => Err(vm.make_error("badarg")),
         },
+        ("send", 2) => {
+            let valid = match &args[0] {
+                Term::Pid(_) | Term::Atom(_) | Term::Port(_) => true,
+                Term::Tuple(v) if v.len() == 2 && matches!((&v[0], &v[1]), (Term::Atom(_), Term::Atom(_))) => true,
+                _ => false,
+            };
+            if !valid {
+                return Some(Err(vm.make_error("badarg")));
+            }
+            let _ = vm.send_msg(&args[0], args[1].clone());
+            Ok(args[1].clone())
+        }
         ("send", 3) => {
             let _ = vm.send_msg(&args[0], args[1].clone());
             Ok(Term::Atom(vm.intern("ok")))
@@ -10008,6 +10021,10 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
             Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
             _ => Err(vm.make_error("function_clause")),
         },
+        ("getopt", 2) => match &args[0] {
+            Term::Port(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), b_atom(vm, false)])),
+            _ => Err(vm.make_error("function_clause")),
+        },
         ("getopts", 2) => match &args[0] {
             Term::Port(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Nil])),
             _ => Err(vm.make_error("function_clause")),
@@ -10169,6 +10186,48 @@ fn bif_seq_trace(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
             Term::Atom(a) if vm.atoms.get(*a) == "false" => Ok(b_atom(vm, false)),
             _ => Err(vm.make_error("badarg")),
         },
+        _ => return None,
+    })
+}
+
+fn bif_zlib(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, args.len()) {
+        ("open", 0) => {
+            let id = vm.next_port;
+            vm.next_port += 1;
+            Ok(Term::Port(id))
+        }
+        ("close", 1) | ("inflateEnd", 1) | ("deflateEnd", 1) | ("inflateReset", 1) => match &args[0] {
+            Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("inflateInit", 1) | ("inflateInit", 2) => match &args[0] {
+            Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("inflate", 2) => match &args[0] {
+            Term::Port(_) => {
+                let mut buf = Vec::new();
+                if collect_iolist(&args[1], &mut buf).is_err() {
+                    return Some(Err(vm.make_error("badarg")));
+                }
+                match zlib_decompress(&buf) {
+                    Ok(out) => Ok(Term::list(vec![Term::Bin(BinVal::from_bytes(out))])),
+                    Err(_) => Err(vm.make_error("data_error")),
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("uncompress", 1) => {
+            let mut buf = Vec::new();
+            if collect_iolist(&args[0], &mut buf).is_err() {
+                return Some(Err(vm.make_error("badarg")));
+            }
+            match zlib_decompress(&buf) {
+                Ok(out) => Ok(Term::Bin(BinVal::from_bytes(out))),
+                Err(_) => Err(vm.make_error("data_error")),
+            }
+        }
         _ => return None,
     })
 }
