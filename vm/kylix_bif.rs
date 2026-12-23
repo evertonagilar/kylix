@@ -35,7 +35,8 @@ pub fn try_bif(
         || (m == "file" && f != "native_name_encoding")
         || (m == "binary" && f == "replace")
         || (m == "string" && matches!(f.as_str(), "slice" | "split"))
-        || (m == "lists" && f == "seq")
+        || (m == "lists" && !matches!((f.as_str(), args.len()),
+            ("member", 2) | ("reverse", 2) | ("keymember", 3) | ("keysearch", 3) | ("keyfind", 3)))
         || (m == "maps" && matches!(f.as_str(), "iterator" | "next" | "is_iterator_valid")))
         && vm.ensure_module(mod_atom).is_some() {
         return None;
@@ -5905,6 +5906,15 @@ fn bif_application(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
     Some(match (f, args.len()) {
         ("start", 1) | ("start", 2) => match &args[0] {
             Term::Atom(app) => {
+                if args.len() == 2 {
+                    let valid_type = matches!(&args[1], Term::Atom(t) if matches!(vm.atoms.get(*t), "permanent" | "transient" | "temporary"));
+                    if !valid_type {
+                        return Some(Ok(Term::tuple(vec![
+                            Term::Atom(vm.intern("error")),
+                            Term::tuple(vec![Term::Atom(vm.intern("invalid_restart_type")), args[1].clone()]),
+                        ])));
+                    }
+                }
                 if vm.started_apps.contains(app) {
                     return Some(Ok(Term::tuple(vec![
                         Term::Atom(vm.intern("error")),
@@ -7902,11 +7912,16 @@ fn bif_trace(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Term::Atom(name) => {
                 let r = vm.next_ref;
                 vm.next_ref += 1;
-                Ok(Term::tuple(vec![Term::Atom(*name), Term::Ref(r)]))
+                Ok(Term::tuple(vec![
+                    Term::Ref(r),
+                    Term::tuple(vec![Term::Atom(*name), Term::Int(0)]),
+                ]))
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("session_info", 1) => Ok(Term::Nil),
+        ("session_info", 1) => Ok(Term::list(vec![
+            Term::tuple(vec![Term::Atom(vm.intern("legacy")), Term::Atom(vm.intern("default"))]),
+        ])),
         ("delivered", 2) | ("function", 4) | ("info", 3) | ("recv", 3) | ("send", 3)
         | ("session_destroy", 1) | ("system", 3) => Err(vm.make_error("badarg")),
         _ => return None,
@@ -9571,7 +9586,11 @@ fn bif_zstd(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("compress", 1) | ("decompress", 1) | ("get_dict_id", 1) | ("get_frame_header", 1) =>
             Err(vm.make_error("badarg")),
-        ("context", 2) | ("dict", 3) => Err(vm.make_error("function_clause")),
+        ("context", 2) => match &args[1] {
+            Term::Map(_) => Err(vm.make_error("badarg")),
+            other => Err(vm.make_error_tuple("bad_generator", other.clone())),
+        },
+        ("dict", 3) => Err(vm.make_error("badarg")),
         _ => return None,
     })
 }
