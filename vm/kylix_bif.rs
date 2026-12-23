@@ -1145,6 +1145,9 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
         }
         ("port_info", 2) => match (&args[0], &args[1]) {
+            (Term::Port(_), Term::Atom(a)) if vm.atoms.get(*a) == "connected" => {
+                Ok(Term::tuple(vec![Term::Atom(*a), Term::Pid(vm.procs[proc_idx].pid)]))
+            }
             (Term::Port(_), Term::Atom(_)) => Ok(Term::Atom(vm.intern("undefined"))),
             _ => Err(vm.make_error("badarg")),
         },
@@ -9600,7 +9603,21 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
             _ => Err(vm.make_error("function_clause")),
         },
         ("connect", 3 | 4) => match &args[0] {
-            Term::Port(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("econnrefused"))])),
+            Term::Port(_) => {
+                let is_lo = match &args[1] {
+                    Term::Tuple(t) if t.len() == 4 =>
+                        matches!((&t[0], &t[1], &t[2], &t[3]), (Term::Int(127), Term::Int(0), Term::Int(0), Term::Int(1))),
+                    Term::Tuple(t) if t.len() == 8 =>
+                        t[0..7].iter().all(|x| matches!(x, Term::Int(0))) && matches!(t[7], Term::Int(1)),
+                    _ => true,
+                };
+                let err = if is_lo { "econnrefused" } else { "enetunreach" };
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(err))]))
+            }
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("sendto", 3 | 4) => match &args[0] {
+            Term::Port(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enetunreach"))])),
             _ => Err(vm.make_error("function_clause")),
         },
         ("unrecv", 2) => match &args[0] {
@@ -9628,7 +9645,7 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
         | ("getstatus", 1) | ("gettype", 1)
         | ("ignorefd", 2) | ("peername", 1)
         | ("peernames", 1 | 2) | ("recv", 2 | 3) | ("recvfrom", 2 | 3)
-        | ("send", 2 | 3) | ("sendmsg", 3) | ("sendto", 3 | 4)
+        | ("send", 2 | 3) | ("sendmsg", 3)
         | ("shutdown", 2) | ("socknames", 1 | 2)
         | ("attach", 1) | ("detach", 1) => {
             if !matches!(args[0], Term::Port(_)) {
@@ -9648,7 +9665,42 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
             }
             _ => Err(vm.make_error("function_clause")),
         },
-        ("is_sockopt_val", 2) => Ok(b_atom(vm, false)),
+        ("is_sockopt_val", 2) => {
+            let valid = match &args[0] {
+                Term::Atom(k) => match vm.atoms.get(*k) {
+                    "active" => match &args[1] {
+                        Term::Atom(v) => matches!(vm.atoms.get(*v), "true" | "false" | "once"),
+                        Term::Int(n) => (-32768..=32767).contains(n),
+                        _ => false,
+                    },
+                    "mode" => matches!(&args[1], Term::Atom(v) if matches!(vm.atoms.get(*v), "list" | "binary")),
+                    "packet" => match &args[1] {
+                        Term::Int(n) => matches!(n, 0 | 1 | 2 | 4),
+                        Term::Atom(v) => matches!(
+                            vm.atoms.get(*v),
+                            "raw" | "sunrm" | "asn1" | "cdr" | "fcgi" | "line" | "tpkt"
+                            | "http" | "httph" | "http_bin" | "httph_bin"
+                        ),
+                        _ => false,
+                    },
+                    "nodelay" | "reuseaddr" | "reuseport" | "keepalive" | "broadcast"
+                    | "dontroute" | "ipv6_v6only" | "exit_on_close" | "send_timeout_close"
+                    | "delay_send" | "deliver" | "show_econnreset" | "exclusiveaddruse"
+                    | "bind_to_device" | "recvtos" | "recvtclass" | "recvttl" => {
+                        is_true(&vm.atoms, &args[1]).is_some()
+                    }
+                    "buffer" | "recbuf" | "sndbuf" | "header" | "packet_size" | "priority"
+                    | "tos" | "tclass" | "ttl" | "high_watermark" | "low_watermark"
+                    | "high_msgq_watermark" | "low_msgq_watermark" | "read_packets"
+                    | "send_timeout" | "backlog" | "line_delimiter" => {
+                        matches!(&args[1], Term::Int(n) if *n >= 0)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            Ok(b_atom(vm, valid))
+        }
         _ => return None,
     })
 }

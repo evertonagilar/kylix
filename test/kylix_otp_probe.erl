@@ -154,6 +154,8 @@ scrub(P) when is_port(P) -> '$port';
 scrub(F) when is_function(F) -> {'$fun', element(2, erlang:fun_info(F, arity))};
 scrub({alert, Level, Desc, #{file := F} = Info, Where, Role}) when is_list(F) ->
     {alert, Level, Desc, scrub(Info#{file := filename:basename(F)}), scrub(Where), scrub(Role)};
+scrub({register, Name, Port, Fam}) when is_atom(Name), is_integer(Port), is_atom(Fam) ->
+    {register, Name, '$port_num', Fam};
 scrub({Reason, [{M, F, A, Info} | _]})
   when is_atom(M), is_atom(F), (is_integer(A) orelse is_list(A)), is_list(Info) ->
     {scrub(Reason), '$stacktrace'};
