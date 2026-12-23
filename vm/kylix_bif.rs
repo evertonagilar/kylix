@@ -2471,7 +2471,7 @@ fn bif_maps(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resu
                 for (k, v) in b.iter() { nm.insert(k.clone(), v.clone()); }
                 Ok(Term::Map(Rc::new(nm)))
             }
-            _ => Err(vm.make_error("badmap")),
+            (Term::Map(_), bad) | (bad, _) => Err(vm.make_error_tuple("badmap", bad.clone())),
         },
         ("take", 2) => match &args[1] {
             Term::Map(m) => {
@@ -8009,11 +8009,11 @@ fn bif_erl_ddll(vm: &mut Vm, f: &str, _args: &[Term]) -> Option<Result<Term, Exc
                 Term::string("ram_file_drv"),
             ]),
         ])),
-        ("load", 2) | ("load_driver", 2) | ("reload", 2) | ("reload_driver", 2) => Ok(Term::tuple(vec![
+        ("load", 2) | ("load_driver", 2) => Ok(Term::tuple(vec![
             Term::Atom(vm.intern("error")),
             Term::tuple(vec![Term::Atom(vm.intern("open_error")), Term::Int(-10)]),
         ])),
-        ("unload", 1) | ("unload_driver", 1) =>
+        ("reload", 2) | ("reload_driver", 2) | ("unload", 1) | ("unload_driver", 1) =>
             Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("not_loaded"))])),
         ("demonitor", 1) | ("format_error", 1) | ("format_error_int", 1) | ("info", 1 | 2)
         | ("monitor", 2) | ("try_load", 3) | ("try_unload", 2) => Err(vm.make_error("badarg")),
@@ -9617,11 +9617,16 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
             ])),
             _ => Err(vm.make_error("function_clause")),
         },
+        ("peeloff", 2) => match (&args[0], &args[1]) {
+            (Term::Port(_), Term::Int(_)) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("closed"))])),
+            (_, Term::Int(_)) => Err(vm.make_error("function_clause")),
+            _ => Err(vm.make_error("badarith")),
+        },
         ("accept", 1 | 2 | 3) | ("async_accept", 2) | ("async_connect", 4) | ("async_recv", 3)
         | ("connectx", 2 | 3) | ("ctl_cmd", 3)
         | ("getfd", 1) | ("getindex", 1) | ("getstat", 2)
         | ("getstatus", 1) | ("gettype", 1)
-        | ("ignorefd", 2) | ("peeloff", 2) | ("peername", 1)
+        | ("ignorefd", 2) | ("peername", 1)
         | ("peernames", 1 | 2) | ("recv", 2 | 3) | ("recvfrom", 2 | 3)
         | ("send", 2 | 3) | ("sendmsg", 3) | ("sendto", 3 | 4)
         | ("shutdown", 2) | ("socknames", 1 | 2)
@@ -9658,7 +9663,11 @@ fn bif_seq_trace(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
             _ => Err(vm.make_error("function_clause")),
         },
         ("set_token", 2) => Err(vm.make_error("badarg")),
-        ("print", 1) | ("print", 2) => Ok(Term::Atom(vm.intern("ok"))),
+        ("print", 1) => Ok(Term::Atom(vm.intern("ok"))),
+        ("print", 2) => match &args[0] {
+            Term::Int(_) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("badarg")),
+        },
         ("get_system_tracer", 0) => Ok(b_atom(vm, false)),
         ("set_system_tracer", 1) => match &args[0] {
             Term::Atom(a) if vm.atoms.get(*a) == "false" => Ok(b_atom(vm, false)),

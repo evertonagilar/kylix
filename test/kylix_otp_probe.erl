@@ -64,7 +64,22 @@ invoke(M,F,Args) ->
             {ok, byte_size(B)};
         N when M =:= dtls_v1, F =:= cookie_timeout, is_integer(N) ->
             {ok, N >= 10000 andalso N =< 15000};
-        {error, {combine_error, {N, Node}, Rest}} when M =:= mnesia, is_integer(N) ->
+        N when M =:= http_util, F =:= timestamp, is_integer(N) ->
+            {ok, N > 0};
+        S when M =:= inets_lib, F =:= formated_timestamp, is_list(S) ->
+            {ok, length(S) >= 19};
+        B when M =:= ssl_cipher, F =:= random_bytes, is_binary(B) ->
+            {ok, byte_size(B)};
+        B when M =:= ssl_server_session_cache, F =:= new_session_id, is_binary(B) ->
+            {ok, byte_size(B)};
+        N when M =:= ssl_config, F =:= get_internal_active_n, is_integer(N) ->
+            {ok, N >= 1 andalso N =< 100};
+        L when M =:= edlin_expand, F =:= get_exports, is_list(L) ->
+            {ok, lists:sort(L)};
+        L when M =:= shell_default, F =:= memory, is_list(L) ->
+            {ok, [K || {K, V} <- L, is_atom(K), is_integer(V)]};
+        {error, {combine_error, {N, Node}, Rest}}
+          when (M =:= mnesia orelse M =:= mnesia_checkpoint), is_integer(N) ->
             {ok, {error, {combine_error, {'$id', Node}, Rest}}};
         Bytes when M =:= rand, F =:= bytes, is_binary(Bytes) ->
             {ok,byte_size(Bytes)};
@@ -165,6 +180,8 @@ boot_kernel_services() ->
     boot_one(logger_handler_watcher, fun() -> logger_handler_watcher:start_link() end),
     boot_one(kernel_refc, fun() -> kernel_refc:start_link() end),
     boot_one(error_logger, fun() -> gen_event:start_link({local, error_logger}) end),
+    boot_one(erl_signal_server, fun() -> gen_event:start_link({local, erl_signal_server}) end),
+    boot_one(standard_error, fun() -> standard_error:start_link() end),
     boot_one(global_name_server, fun() -> global:start_link() end),
     boot_one(global_group, fun() -> global_group:start_link() end),
     boot_one(dets_server, fun() -> dets_server:start_link() end),
