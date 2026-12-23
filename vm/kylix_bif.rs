@@ -9597,8 +9597,8 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
         }
         ("open", 2 | 3 | 4) => match (&args[0], &args[1]) {
             (Term::Atom(proto), Term::Atom(fam))
-                if matches!(vm.atoms.get(*proto), "udp" | "tcp")
-                && matches!(vm.atoms.get(*fam), "inet" | "inet6") =>
+                if matches!(vm.atoms.get(*proto), "udp" | "tcp" | "sctp")
+                && matches!(vm.atoms.get(*fam), "inet" | "inet6" | "local") =>
             {
                 let id = vm.next_port;
                 vm.next_port += 1;
