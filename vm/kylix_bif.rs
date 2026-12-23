@@ -8658,22 +8658,68 @@ fn bif_re(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             let opts = if args.len() == 3 {
                 match args[2].to_vec() { Some(v) => v, None => return Some(Err(vm.make_error("badarg"))) }
             } else { Vec::new() };
-            if simple_regex_match(&pat, &subj) {
-                let mut capture_none = false;
-                for o in opts {
-                    if let Term::Tuple(v) = o {
-                        if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "capture") && matches!(v[1], Term::Atom(a) if vm.atoms.get(a) == "none") {
+            let mut is_global = false;
+            let mut cap_type = "index";
+            let mut capture_none = false;
+            for o in &opts {
+                match o {
+                    Term::Atom(a) if vm.atoms.get(*a) == "global" => is_global = true,
+                    Term::Tuple(v) if v.len() >= 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "capture") => {
+                        if matches!(v[1], Term::Atom(a) if vm.atoms.get(a) == "none") {
                             capture_none = true;
                         }
+                        if v.len() == 3 {
+                            if let Term::Atom(t) = v[2] {
+                                match vm.atoms.get(t) {
+                                    "binary" => cap_type = "binary",
+                                    "list" => cap_type = "list",
+                                    _ => cap_type = "index",
+                                }
+                            }
+                        }
                     }
+                    _ => {}
                 }
-                if capture_none {
-                    Ok(Term::Atom(vm.intern("match")))
+            }
+            let ast = parse_regex(&pat);
+            let tchars: Vec<char> = subj.chars().collect();
+            let anchored_start = pat.starts_with('^');
+            let mut matches: Vec<(usize, usize)> = Vec::new();
+            let mut pos = 0usize;
+            while pos <= tchars.len() {
+                let mut steps = 0usize;
+                let ends = re_match_positions(&ast, &tchars, pos, &mut steps);
+                if let Some(&end) = ends.iter().max() {
+                    matches.push((pos, end));
+                    if !is_global { break; }
+                    pos = if end > pos { end } else { pos + 1 };
                 } else {
-                    Ok(Term::tuple(vec![Term::Atom(vm.intern("match")), Term::list(vec![Term::tuple(vec![Term::Int(0), Term::Int(subj.len() as i128)])])]))
+                    if anchored_start { break; }
+                    pos += 1;
                 }
-            } else {
+            }
+            if matches.is_empty() {
                 Ok(Term::Atom(vm.intern("nomatch")))
+            } else if capture_none {
+                Ok(Term::Atom(vm.intern("match")))
+            } else {
+                let fmt_cap = |(s, e): (usize, usize)| -> Term {
+                    let slice: String = tchars[s..e].iter().collect();
+                    match cap_type {
+                        "binary" => Term::Bin(BinVal::from_bytes(slice.into_bytes())),
+                        "list" => Term::string(&slice),
+                        _ => {
+                            let byte_s: usize = tchars[..s].iter().map(|c| c.len_utf8()).sum();
+                            Term::tuple(vec![Term::Int(byte_s as i128), Term::Int(slice.len() as i128)])
+                        }
+                    }
+                };
+                if is_global {
+                    let list: Vec<Term> = matches.into_iter().map(|m| Term::list(vec![fmt_cap(m)])).collect();
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("match")), Term::list(list)]))
+                } else {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("match")), Term::list(vec![fmt_cap(matches[0])])]))
+                }
             }
         }
         ("replace", 4) => {
