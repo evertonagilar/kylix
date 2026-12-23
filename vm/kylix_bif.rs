@@ -39,14 +39,10 @@ pub fn try_bif(
         return None;
     }
     match m.as_str() {
-        // No terminfo database is initialized in the headless runtime.
-        // io_ansi uses its OTP-provided ANSI fallback in this case.
-        "prim_tty" if args.len() == 1 => match f.as_str() {
-            "tigetstr" => Some(Err(vm.make_error("badarg"))),
-            "tigetnum" => Some(Ok(Term::Int(-1))),
-            "tigetflag" => Some(Ok(b_atom(vm, false))),
-            _ => None,
-        },
+        "prim_tty" => bif_prim_tty(vm, &f, args),
+        "prim_inet" => bif_prim_inet(vm, &f, args),
+        "seq_trace" => bif_seq_trace(vm, &f, args),
+        "zstd" => bif_zstd(vm, &f, args),
         "erlang" => bif_erlang(vm, proc_idx, &f, args),
         "erts_internal" if f == "cmp_term" && args.len() == 2 =>
             Some(Ok(Term::Int(term_cmp(&args[0], &args[1], true) as i128))),
@@ -6844,17 +6840,83 @@ fn bif_crypto(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
         },
         ("hash_info", 1) => match &args[0] {
             Term::Atom(a) => {
-                let (sz, blk) = match vm.atoms.get(*a) {
-                    "md5" => (16, 64),
-                    "sha" | "sha1" => (20, 64),
-                    "sha256" => (32, 64),
+                let (sz, blk, nid) = match vm.atoms.get(*a) {
+                    "md5" => (16, 64, 4),
+                    "sha" | "sha1" => (20, 64, 64),
+                    "sha224" => (28, 64, 675),
+                    "sha256" => (32, 64, 672),
+                    "sha384" => (48, 128, 673),
+                    "sha512" => (64, 128, 674),
                     _ => return Some(Err(vm.make_error("badarg"))),
                 };
                 let mut m = BTreeMap::new();
                 m.insert(OrdTerm(Term::Atom(vm.intern("size"))), Term::Int(sz));
                 m.insert(OrdTerm(Term::Atom(vm.intern("block_size"))), Term::Int(blk));
-                m.insert(OrdTerm(Term::Atom(vm.intern("type"))), Term::Int(0));
+                m.insert(OrdTerm(Term::Atom(vm.intern("type"))), Term::Int(nid));
                 Ok(Term::Map(Rc::new(m)))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("cipher_info", 1) => match &args[0] {
+            Term::Atom(a) => {
+                let (nid, mode, aead, klen, ivlen, blk) = match vm.atoms.get(*a) {
+                    "aes_128_cbc" => (419, "cbc_mode", false, 16, 16, 16),
+                    "aes_192_cbc" => (423, "cbc_mode", false, 24, 16, 16),
+                    "aes_256_cbc" => (427, "cbc_mode", false, 32, 16, 16),
+                    "aes_128_ctr" => (904, "ctr_mode", false, 16, 16, 1),
+                    "aes_256_ctr" => (906, "ctr_mode", false, 32, 16, 1),
+                    "aes_128_gcm" => (895, "gcm_mode", true, 16, 12, 1),
+                    "aes_256_gcm" => (901, "gcm_mode", true, 32, 12, 1),
+                    _ => return Some(Err(vm.make_error("badarg"))),
+                };
+                let mut m = BTreeMap::new();
+                m.insert(OrdTerm(Term::Atom(vm.intern("type"))), Term::Int(nid));
+                m.insert(OrdTerm(Term::Atom(vm.intern("mode"))), Term::Atom(vm.intern(mode)));
+                m.insert(OrdTerm(Term::Atom(vm.intern("prop_aead"))), b_atom(vm, aead));
+                m.insert(OrdTerm(Term::Atom(vm.intern("key_length"))), Term::Int(klen));
+                m.insert(OrdTerm(Term::Atom(vm.intern("iv_length"))), Term::Int(ivlen));
+                m.insert(OrdTerm(Term::Atom(vm.intern("block_size"))), Term::Int(blk));
+                Ok(Term::Map(Rc::new(m)))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("hash_init", 1) => match &args[0] {
+            Term::Atom(a) if matches!(vm.atoms.get(*a), "md5" | "sha" | "sha1" | "sha256") => {
+                Ok(Term::tuple(vec![
+                    Term::Atom(vm.intern("crypto_hash_state")),
+                    Term::Atom(*a),
+                    Term::Bin(BinVal::from_bytes(Vec::new())),
+                ]))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("hash_update", 2) => match &args[0] {
+            Term::Tuple(v) if v.len() == 3 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "crypto_hash_state") => {
+                if let Term::Bin(ref prev) = v[2] {
+                    let mut buf = prev.to_bytes_aligned();
+                    if collect_iolist(&args[1], &mut buf).is_err() {
+                        return Some(Err(vm.make_error("badarg")));
+                    }
+                    Ok(Term::tuple(vec![v[0].clone(), v[1].clone(), Term::Bin(BinVal::from_bytes(buf))]))
+                } else {
+                    Err(vm.make_error("badarg"))
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("hash_final", 1) => match &args[0] {
+            Term::Tuple(v) if v.len() == 3 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "crypto_hash_state") => {
+                let (Term::Atom(alg_id), Term::Bin(ref buf)) = (&v[1], &v[2]) else {
+                    return Some(Err(vm.make_error("badarg")));
+                };
+                let bytes = buf.to_bytes_aligned();
+                let out: Vec<u8> = match vm.atoms.get(*alg_id) {
+                    "md5" => md5_bytes(&bytes).to_vec(),
+                    "sha" | "sha1" => sha1_digest(&bytes).to_vec(),
+                    "sha256" => sha256_digest(&bytes).to_vec(),
+                    _ => return Some(Err(vm.make_error("badarg"))),
+                };
+                Ok(Term::Bin(BinVal::from_bytes(out)))
             }
             _ => Err(vm.make_error("badarg")),
         },
@@ -6903,7 +6965,7 @@ fn bif_crypto(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             dk.truncate(*dk_len as usize);
             Ok(Term::Bin(BinVal::from_bytes(dk)))
         }
-        ("info_fips", 0) => Ok(Term::Atom(vm.intern("not_enabled"))),
+        ("info_fips", 0) => Ok(Term::Atom(vm.intern("not_supported"))),
         ("info_lib", 0) => Ok(Term::list(vec![Term::tuple(vec![
             Term::Bin(BinVal::from_bytes(b"OpenSSL".to_vec())),
             Term::Int(0),
@@ -6915,7 +6977,18 @@ fn bif_crypto(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             m.insert(OrdTerm(Term::Atom(vm.intern("link_type"))), Term::Atom(vm.intern("static")));
             Ok(Term::Map(Rc::new(m)))
         }
-        ("engine_list", 0) | ("engine_get_all_methods", 0) => Ok(Term::Nil),
+        ("engine_list", 0) => Ok(Term::Nil),
+        ("engine_get_all_methods", 0) => Ok(Term::list(vec![
+            Term::Atom(vm.intern("engine_method_rsa")),
+            Term::Atom(vm.intern("engine_method_dsa")),
+            Term::Atom(vm.intern("engine_method_dh")),
+            Term::Atom(vm.intern("engine_method_rand")),
+            Term::Atom(vm.intern("engine_method_ciphers")),
+            Term::Atom(vm.intern("engine_method_digests")),
+            Term::Atom(vm.intern("engine_method_pkey_meths")),
+            Term::Atom(vm.intern("engine_method_pkey_asn1_meths")),
+            Term::Atom(vm.intern("engine_method_ec")),
+        ])),
         ("enable_fips_mode", 1) | ("engine_add", 1) | ("engine_get_id", 1) | ("engine_get_name", 1)
         | ("engine_load", 3 | 4) | ("engine_remove", 1) | ("engine_unload", 1 | 2)
         | ("ensure_engine_unloaded", 1 | 2) | ("mod_pow", 3) => Err(vm.make_error("badarg")),
@@ -8164,22 +8237,130 @@ fn bif_asn1rt_nif(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Ex
     })
 }
 
+fn bif_prim_tty(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, args.len()) {
+        ("sizeof_wchar", 0) => Ok(Term::Int(4)),
+        ("load", 0) => Ok(Term::Atom(vm.intern("ok"))),
+        ("tinfo", 0) => {
+            let mut m = BTreeMap::new();
+            m.insert(OrdTerm(Term::Atom(vm.intern("bool"))), Term::Nil);
+            m.insert(OrdTerm(Term::Atom(vm.intern("num"))), Term::Nil);
+            m.insert(OrdTerm(Term::Atom(vm.intern("str"))), Term::Nil);
+            Ok(Term::Map(Rc::new(m)))
+        }
+        ("isatty", 1) => match &args[0] {
+            Term::Atom(a) if matches!(vm.atoms.get(*a), "stdin" | "stdout" | "stderr") => Ok(b_atom(vm, false)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("tigetstr", 1) => Err(vm.make_error("badarg")),
+        ("tigetnum", 1) => match &args[0] {
+            Term::Bin(_) | Term::Int(_) | Term::Nil | Term::Cons(_) => Ok(Term::Int(-1)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("tigetflag", 1) => match &args[0] {
+            Term::Bin(_) | Term::Int(_) | Term::Nil | Term::Cons(_) => Ok(b_atom(vm, false)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("npwcwidth", 1) | ("npwcwidth", 2) => match args[0] {
+            Term::Int(0) => Ok(Term::Int(0)),
+            Term::Int(c) if (1..=0x10FFFF).contains(&c) => Ok(Term::Int(1)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("wcswidth", 1) => match args[0].to_vec() {
+            Some(v) if v.iter().all(|t| matches!(t, Term::Int(c) if (0..=0x10FFFF).contains(c))) =>
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Int(0)])),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("tputs", 2) | ("tty_is_open", 2) => Err(vm.make_error("badarg")),
+        _ => return None,
+    })
+}
+
+fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, args.len()) {
+        ("accept", 1 | 2) | ("async_accept", 2) | ("async_connect", 4) | ("async_recv", 3)
+        | ("bind", 3) | ("chgopt", 3) | ("chgopts", 2) | ("close", 1)
+        | ("connect", 3 | 4) | ("connectx", 2 | 3) | ("ctl_cmd", 3)
+        | ("getfd", 1) | ("gethostname", 1) | ("getif", 1) | ("getifaddrs", 1)
+        | ("getiflist", 1) | ("getindex", 1) | ("getopts", 2) | ("getstat", 2)
+        | ("getstatus", 1) | ("gettype", 1) | ("ifget", 3) | ("ifset", 3)
+        | ("ignorefd", 2) | ("listen", 1 | 2) | ("peeloff", 2) | ("peername", 1)
+        | ("peernames", 1 | 2) | ("recv", 2 | 3) | ("recvfrom", 2 | 3)
+        | ("send", 2 | 3) | ("sendto", 3 | 4) | ("setopt", 3) | ("setopts", 2)
+        | ("shutdown", 2) | ("sockname", 1) | ("socknames", 1 | 2) | ("unrecv", 2)
+        | ("attach", 1) | ("detach", 1) => {
+            if !matches!(args[0], Term::Port(_)) {
+                Err(vm.make_error("function_clause"))
+            } else {
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("closed"))]))
+            }
+        }
+        ("open", 2 | 3 | 4) => Ok(Term::tuple(vec![
+            Term::Atom(vm.intern("error")),
+            Term::Atom(vm.intern("eafnosupport")),
+        ])),
+        ("is_sockopt_val", 2) => Ok(b_atom(vm, false)),
+        _ => return None,
+    })
+}
+
+fn bif_seq_trace(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, args.len()) {
+        ("reset_trace", 0) => Ok(b_atom(vm, true)),
+        ("get_token", 0) => Ok(Term::Nil),
+        ("get_token", 1) => Err(vm.make_error("badarg")),
+        ("set_token", 1) => match &args[0] {
+            Term::Nil => Ok(Term::Nil),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("set_token", 2) => Err(vm.make_error("badarg")),
+        ("print", 1) | ("print", 2) => Ok(Term::Atom(vm.intern("ok"))),
+        ("get_system_tracer", 0) => Ok(b_atom(vm, false)),
+        ("set_system_tracer", 1) => match &args[0] {
+            Term::Atom(a) if vm.atoms.get(*a) == "false" => Ok(b_atom(vm, false)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        _ => return None,
+    })
+}
+
+fn bif_zstd(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, args.len()) {
+        ("compress", 1) | ("decompress", 1) | ("get_dict_id", 1) | ("get_frame_header", 1) =>
+            Err(vm.make_error("badarg")),
+        ("context", 2) | ("dict", 3) => Err(vm.make_error("function_clause")),
+        _ => return None,
+    })
+}
+
 fn bif_erts_debug(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("size" | "flat_size", 1) => {
             let sz = encode_etf(&args[0], &vm.atoms).len() as i128;
             Ok(Term::Int((sz / 8).max(1)))
         }
+        ("size_shared", 1) => Ok(Term::Int(0)),
+        ("same", 2) => Ok(b_atom(vm, term_cmp(&args[0], &args[1], true) == std::cmp::Ordering::Equal)),
+        ("map_info", 1) => match &args[0] {
+            Term::Map(_) => Err(vm.make_error("badarg")),
+            other => Err(vm.make_error_tuple("badmap", other.clone())),
+        },
         ("copy_shared", 1) => Ok(args[0].clone()),
         ("copy_shared", 2) => match is_true(&vm.atoms, &args[1]) {
             Some(_) => Ok(args[0].clone()),
             None => Err(vm.make_error("badarg")),
         },
         ("disassemble", 1) => Ok(b_atom(vm, false)),
-        ("lcnt_clear", 0) | ("lc_graph", 0) => Ok(Term::Atom(vm.intern("ok"))),
+        ("lcnt_clear", 0) | ("lcnt_collect", 0) => Ok(Term::Atom(vm.intern("error"))),
+        ("lc_graph", 0) => Ok(Term::Atom(vm.intern("notsup"))),
+        ("lc_graph_to_dot", 2) => {
+            let reason = Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))]);
+            Err(vm.make_error_tuple("badmatch", reason))
+        }
         ("interpreter_size", 0) => Ok(Term::Int(65536)),
         ("instructions", 0) => Ok(Term::list(vec![Term::Atom(vm.intern("move")), Term::Atom(vm.intern("return"))])),
-        ("breakpoint", 2) | ("dirty", 3) | ("dirty_cpu", 2) | ("dirty_io", 2) | ("dist_ext_to_term", 2) =>
+        ("breakpoint", 2) | ("dirty", 3) | ("dirty_cpu", 2) | ("dirty_io", 2)
+        | ("dist_ext_to_term", 2) | ("lcnt_control", 1 | 2) | ("unaligned_bitstring", 2) =>
             Err(vm.make_error("badarg")),
         _ => return None,
     })
