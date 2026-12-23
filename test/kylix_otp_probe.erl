@@ -65,6 +65,8 @@ invoke(M,F,Args) ->
             {ok, {pid, ref}};
         {ok, {Tref, _}} when M =:= timer, is_reference(Tref) ->
             {ok, tref};
+        {ok, {Kind, Tref}} when M =:= timer, is_atom(Kind), is_reference(Tref) ->
+            {ok, {Kind, tref}};
         Info when M =:= digraph, F =:= info, is_list(Info) ->
             {ok, proplists:get_value(cyclicity, Info), proplists:get_value(protection, Info)};
         Info when M =:= ets, F =:= info, length(Args) =:= 1, is_list(Info) ->
@@ -103,6 +105,10 @@ invoke(M,F,Args) ->
                (F =:= vertices orelse F =:= edges orelse F =:= vertices_with_labels
                 orelse F =:= fold_vertices orelse F =:= sink_vertices orelse F =:= source_vertices) ->
             {ok,lists:sort(L)};
+        P when is_pid(P) -> {ok, pid};
+        R when is_reference(R) -> {ok, ref};
+        P when is_port(P) -> {ok, port};
+        F when is_function(F) -> {ok, {function, element(2, erlang:fun_info(F, arity))}};
         Value -> {ok,Value}
     catch
         error:{badarg, {_, _}, _} when M =:= crypto -> {error, badarg};
@@ -118,6 +124,7 @@ boot_kernel_services() ->
     boot_one(dets_server, fun() -> dets_server:start_link() end),
     boot_one(disk_log_server, fun() -> disk_log_server:start_link() end),
     boot_one(file_server_2, fun() -> file_server:start_link() end),
+    boot_one(timer_server, fun() -> timer:start() end),
     boot_one(application_controller, fun() ->
         application_controller:start(
             {application, kernel, [

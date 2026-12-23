@@ -4729,6 +4729,37 @@ fn encode_etf_inner(term: &Term, atoms: &AtomTable, out: &mut Vec<u8>) {
                 encode_etf_inner(v, atoms, out);
             }
         }
+        Term::Pid(id) => {
+            out.push(88); // NEW_PID_EXT
+            out.push(119); // SMALL_ATOM_UTF8_EXT
+            let node = b"nonode@nohost";
+            out.push(node.len() as u8);
+            out.extend_from_slice(node);
+            out.extend_from_slice(&(*id as u32).to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+        }
+        Term::Ref(id) => {
+            out.push(90); // NEWER_REFERENCE_EXT
+            out.extend_from_slice(&3u16.to_be_bytes());
+            out.push(119); // SMALL_ATOM_UTF8_EXT
+            let node = b"nonode@nohost";
+            out.push(node.len() as u8);
+            out.extend_from_slice(node);
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&(*id as u32).to_be_bytes());
+            out.extend_from_slice(&((*id >> 32) as u32).to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+        }
+        Term::Port(id) => {
+            out.push(120); // V4_PORT_EXT
+            out.push(119); // SMALL_ATOM_UTF8_EXT
+            let node = b"nonode@nohost";
+            out.push(node.len() as u8);
+            out.extend_from_slice(node);
+            out.extend_from_slice(&(*id as u64).to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+        }
         _ => out.push(106),
     }
 }
@@ -4850,6 +4881,28 @@ fn decode_etf_inner(d: &[u8], p: &mut usize, atoms: &mut AtomTable) -> Result<Te
             let bi = BigInt::from_le_unsigned(neg, &d[*p..*p+n]);
             *p += n;
             Ok(Term::from_bigint(bi))
+        }
+        88 => {
+            let _node = decode_etf_inner(d, p, atoms)?;
+            let id = u32::from_be_bytes([d[*p], d[*p+1], d[*p+2], d[*p+3]]) as u64;
+            *p += 12; // id (4) + serial (4) + creation (4)
+            Ok(Term::Pid(id))
+        }
+        90 => {
+            let len = u16::from_be_bytes([d[*p], d[*p+1]]) as usize;
+            *p += 2;
+            let _node = decode_etf_inner(d, p, atoms)?;
+            *p += 4; // creation
+            let lo = if len >= 1 { u32::from_be_bytes([d[*p], d[*p+1], d[*p+2], d[*p+3]]) as u64 } else { 0 };
+            let hi = if len >= 2 { u32::from_be_bytes([d[*p+4], d[*p+5], d[*p+6], d[*p+7]]) as u64 } else { 0 };
+            *p += len * 4;
+            Ok(Term::Ref(lo | (hi << 32)))
+        }
+        120 => {
+            let _node = decode_etf_inner(d, p, atoms)?;
+            let id = u64::from_be_bytes([d[*p], d[*p+1], d[*p+2], d[*p+3], d[*p+4], d[*p+5], d[*p+6], d[*p+7]]);
+            *p += 12; // id (8) + creation (4)
+            Ok(Term::Port(id))
         }
         116 => {
             let n = u32::from_be_bytes([d[*p], d[*p+1], d[*p+2], d[*p+3]]) as usize;
