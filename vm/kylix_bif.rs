@@ -3764,7 +3764,33 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Term::Atom(_) => Ok(Term::Atom(vm.intern("none"))),
             _ => Err(vm.make_error("badarg")),
         },
-        ("reset_coverage", 1) | ("module_md5", 1) | ("get_coverage", 2) | ("get_chunk", 2) => Err(vm.make_error("badarg")),
+        ("reset_coverage", 1) | ("get_coverage", 2) | ("get_chunk", 2) => Err(vm.make_error("badarg")),
+        ("module_md5", 1) => match &args[0] {
+            Term::Atom(_) => Ok(Term::Atom(vm.intern("undefined"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("soft_purge", 1) | ("stick_mod", 1) | ("unstick_mod", 1) => match &args[0] {
+            Term::Atom(_) => Ok(b_atom(vm, true)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("stick_dir", 1) | ("unstick_dir", 1) => match term_to_utf8_string(&args[0]) {
+            Ok(p) if Path::new(&p).is_dir() => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Ok(Term::Atom(vm.intern("error"))),
+        },
+        ("set_path", 1) => match args[0].to_vec() {
+            Some(ps) => {
+                let mut new_paths = Vec::new();
+                for pt in ps {
+                    match term_to_utf8_string(&pt) {
+                        Ok(p) => new_paths.push(PathBuf::from(p)),
+                        Err(()) => return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("bad_path"))]))),
+                    }
+                }
+                vm.code_paths = new_paths;
+                Ok(b_atom(vm, true))
+            }
+            None => Err(vm.make_error("badarg")),
+        },
         ("get_debug_info", 1) => Ok(Term::Atom(vm.intern("none"))),
         ("atomic_load", 1) => match args[0].to_vec() {
             Some(v) if v.is_empty() => Ok(Term::Atom(vm.intern("ok"))),
@@ -6340,7 +6366,7 @@ fn bif_inet(vm: &mut Vm, _proc_idx: usize, f: &str, args: &[Term]) -> Option<Res
                     Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))]))
                 }
             }
-            _ => Err(vm.make_error("badarg")),
+            _ => Err(vm.make_error("function_clause")),
         },
         ("getopts", 2) => match (&args[0], args[1].to_vec()) {
             (Term::Port(sid), Some(names)) => {
@@ -6408,7 +6434,7 @@ fn bif_inet(vm: &mut Vm, _proc_idx: usize, f: &str, args: &[Term]) -> Option<Res
                     Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enotconn"))]))
                 }
             }
-            _ => Err(vm.make_error("badarg")),
+            _ => Err(vm.make_error("function_clause")),
         },
         ("port", 1) => match &args[0] {
             Term::Port(sid) => {
@@ -6418,8 +6444,13 @@ fn bif_inet(vm: &mut Vm, _proc_idx: usize, f: &str, args: &[Term]) -> Option<Res
                     Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))]))
                 }
             }
-            _ => Err(vm.make_error("badarg")),
+            _ => Err(vm.make_error("function_clause")),
         },
+        ("ensure_sockaddr", 1) => {
+            let sa = Term::tuple(vec![Term::Atom(vm.intern("sockaddr")), args[0].clone()]);
+            Err(vm.make_error_tuple("invalid", sa))
+        }
+        ("open", 8) | ("open_bind", 8) => Err(vm.make_error("function_clause")),
         ("gethostname", 0) => {
             let h = fs::read_to_string("/etc/hostname").unwrap_or_else(|_| "localhost".into()).trim().to_string();
             Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::string(&h)]))
@@ -6467,7 +6498,7 @@ fn bif_inet(vm: &mut Vm, _proc_idx: usize, f: &str, args: &[Term]) -> Option<Res
         ("getstat", 1) | ("getstat", 2) => {
             let (ro, so) = match &args[0] {
                 Term::Port(sid) => vm.sockets.get(sid).map(|s| (s.recv_oct, s.send_oct)).unwrap_or((0, 0)),
-                _ => (0, 0),
+                _ => return Some(Err(vm.make_error("function_clause"))),
             };
             Ok(Term::tuple(vec![
                 Term::Atom(vm.intern("ok")),
@@ -7136,7 +7167,15 @@ fn bif_crypto(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
         ])),
         ("enable_fips_mode", 1) | ("engine_add", 1) | ("engine_get_id", 1) | ("engine_get_name", 1)
         | ("engine_load", 3 | 4) | ("engine_remove", 1) | ("engine_unload", 1 | 2)
-        | ("ensure_engine_unloaded", 1 | 2) | ("mod_pow", 3) => Err(vm.make_error("badarg")),
+        | ("ensure_engine_unloaded", 1 | 2) | ("mod_pow", 3)
+        | ("compute_key", 4) | ("crypto_final", 1) | ("crypto_get_data", 1)
+        | ("crypto_init", 3 | 4) | ("crypto_one_time", 4 | 5) | ("crypto_one_time_aead", 4 | 7)
+        | ("crypto_update", 2) | ("decapsulate_key", 3) | ("encapsulate_key", 2)
+        | ("generate_key", 2) | ("hash_final_xof", 2)
+        | ("mac_final", 1) | ("mac_finalN", 2) | ("mac_update", 2)
+        | ("private_decrypt", 4) | ("private_encrypt", 4) | ("public_decrypt", 4)
+        | ("public_encrypt", 4) | ("sign", 4 | 5) | ("verify", 5 | 6) => Err(vm.make_error("badarg")),
+        ("mac_init", 2 | 3) => Err(vm.make_error("function_clause")),
         _ => return None,
     })
 }

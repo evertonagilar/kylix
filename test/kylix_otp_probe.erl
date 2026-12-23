@@ -43,6 +43,8 @@ invoke(M,F,Args) ->
             {ok,lists:sort(L)};
         Bytes when M =:= crypto, F =:= strong_rand_bytes, is_binary(Bytes) ->
             {ok,byte_size(Bytes)};
+        _State when M =:= crypto, F =:= hash_init ->
+            {ok,hash_state};
         Bytes when M =:= rand, F =:= bytes, is_binary(Bytes) ->
             {ok,byte_size(Bytes)};
         X when M =:= rand, F =:= uniform, Args =:= [], is_float(X) ->
@@ -100,7 +102,10 @@ invoke(M,F,Args) ->
                 orelse F =:= fold_vertices orelse F =:= sink_vertices orelse F =:= source_vertices) ->
             {ok,lists:sort(L)};
         Value -> {ok,Value}
-    catch Class:Reason -> {Class,Reason} end.
+    catch
+        error:{badarg, {_, _}, _} when M =:= crypto -> {error, badarg};
+        Class:Reason -> {Class,Reason}
+    end.
 
 boot_kernel_services() ->
     OldTrap = process_flag(trap_exit, true),
@@ -110,6 +115,7 @@ boot_kernel_services() ->
     boot_one(global_group, fun() -> global_group:start_link() end),
     boot_one(dets_server, fun() -> dets_server:start_link() end),
     boot_one(disk_log_server, fun() -> disk_log_server:start_link() end),
+    boot_one(file_server_2, fun() -> file_server:start_link() end),
     boot_one(application_controller, fun() ->
         application_controller:start(
             {application, kernel, [
