@@ -1577,6 +1577,7 @@ pub struct Vm {
     pub ets_tables: HashMap<u64, EtsTable>,
     pub ets_by_name: HashMap<AtomId, u64>,
     pub registered: HashMap<AtomId, u64>,
+    pub aliases: HashMap<u64, u64>, // alias ref_id -> owner pid
     pub sockets: HashMap<u64, SocketState>,
     pub file_handles: HashMap<u64, File>,
     pub timers: Vec<VmTimer>,
@@ -1621,6 +1622,7 @@ impl Vm {
             ets_tables: HashMap::new(),
             ets_by_name: HashMap::new(),
             registered: HashMap::new(),
+            aliases: HashMap::new(),
             sockets: HashMap::new(),
             file_handles: HashMap::new(),
             timers: Vec::new(),
@@ -1871,9 +1873,23 @@ impl Vm {
     pub fn send_msg(&mut self, dest: &Term, msg: Term) -> Result<Term, Exc> {
         let pid = match dest {
             Term::Pid(p) => *p,
+            Term::Ref(r) => match self.aliases.get(r) {
+                Some(&p) => p,
+                None => return Ok(msg), // inactive/unaliased ref silently drops per OTP spec
+            },
             Term::Atom(name) => match self.registered.get(name) {
                 Some(&p) => p,
                 None => return Err(self.make_error("badarg")),
+            },
+            Term::Tuple(v) if v.len() == 2 => match (&v[0], &v[1]) {
+                (Term::Atom(name), Term::Atom(node)) if self.atoms.get(*node) == self.node_name => {
+                    match self.registered.get(name) {
+                        Some(&p) => p,
+                        None => return Ok(msg), // {Name, Node} ! Msg silently drops if unregistered
+                    }
+                }
+                (Term::Atom(_), Term::Atom(_)) => return Ok(msg),
+                _ => return Err(self.make_error("badarg")),
             },
             _ => return Err(self.make_error("badarg")),
         };
@@ -2005,6 +2021,9 @@ impl Vm {
                 StepOutcome::Waiting => {
                     // Run other processes until this process is woken up (Runnable or Exited)
                     while !matches!(self.procs[proc_idx].state, ProcState::Runnable | ProcState::Exited(_)) {
+                        if self.halted.is_some() || (!self.keepalive && proc_idx != 0 && matches!(self.procs[0].state, ProcState::Exited(_))) {
+                            return Ok(Term::Atom(self.intern("ok")));
+                        }
                         self.tick_other_procs(proc_idx);
                     }
                 }
@@ -2804,10 +2823,20 @@ impl Vm {
                 // call_ext Arity ExtFunc
                 7 => {
                     budget = budget.saturating_sub(1);
-                    let arity = match instr.args[0] { Arg::U(a) => a, _ => 0 };
+                    let mut arity = match instr.args[0] { Arg::U(a) => a, _ => 0 };
                     let imp_idx = match instr.args[1] { Arg::U(i) => i, _ => 0 };
-                    let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
+                    let (mut m_atom, mut f_atom, _) = self.modules[mod_id].imports[imp_idx];
+                    let mut args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
+                    if self.atoms.get(m_atom) == "erlang" && self.atoms.get(f_atom) == "apply" && arity == 3 {
+                        match (&args[0], &args[1], args[2].to_vec()) {
+                            (Term::Atom(tm), Term::Atom(tf), Some(al)) => {
+                                m_atom = *tm; f_atom = *tf; arity = al.len();
+                                for (i, v) in al.iter().enumerate() { self.procs[proc_idx].x[i] = v.clone(); }
+                                args = al;
+                            }
+                            _ => raise_now!(self.make_error("badarg")),
+                        }
+                    }
                     if let Some(res) = kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &args) {
                         if matches!(self.procs[proc_idx].state, ProcState::Waiting(_) | ProcState::WaitingIo(_)) {
                             self.procs[proc_idx].pc = pc;
@@ -2833,11 +2862,21 @@ impl Vm {
                 // call_ext_last Arity ExtFunc Deallocate
                 8 => {
                     budget = budget.saturating_sub(1);
-                    let arity = match instr.args[0] { Arg::U(a) => a, _ => 0 };
+                    let mut arity = match instr.args[0] { Arg::U(a) => a, _ => 0 };
                     let imp_idx = match instr.args[1] { Arg::U(i) => i, _ => 0 };
                     let dealloc = match instr.args[2] { Arg::U(d) => d, _ => 0 };
-                    let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
+                    let (mut m_atom, mut f_atom, _) = self.modules[mod_id].imports[imp_idx];
+                    let mut args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
+                    if self.atoms.get(m_atom) == "erlang" && self.atoms.get(f_atom) == "apply" && arity == 3 {
+                        match (&args[0], &args[1], args[2].to_vec()) {
+                            (Term::Atom(tm), Term::Atom(tf), Some(al)) => {
+                                m_atom = *tm; f_atom = *tf; arity = al.len();
+                                for (i, v) in al.iter().enumerate() { self.procs[proc_idx].x[i] = v.clone(); }
+                                args = al;
+                            }
+                            _ => raise_now!(self.make_error("badarg")),
+                        }
+                    }
                     if let Some(res) = kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &args) {
                         if matches!(self.procs[proc_idx].state, ProcState::Waiting(_) | ProcState::WaitingIo(_)) {
                             self.procs[proc_idx].pc = pc;
@@ -2868,10 +2907,20 @@ impl Vm {
                 // call_ext_only Arity ExtFunc
                 78 => {
                     budget = budget.saturating_sub(1);
-                    let arity = match instr.args[0] { Arg::U(a) => a, _ => 0 };
+                    let mut arity = match instr.args[0] { Arg::U(a) => a, _ => 0 };
                     let imp_idx = match instr.args[1] { Arg::U(i) => i, _ => 0 };
-                    let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
+                    let (mut m_atom, mut f_atom, _) = self.modules[mod_id].imports[imp_idx];
+                    let mut args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
+                    if self.atoms.get(m_atom) == "erlang" && self.atoms.get(f_atom) == "apply" && arity == 3 {
+                        match (&args[0], &args[1], args[2].to_vec()) {
+                            (Term::Atom(tm), Term::Atom(tf), Some(al)) => {
+                                m_atom = *tm; f_atom = *tf; arity = al.len();
+                                for (i, v) in al.iter().enumerate() { self.procs[proc_idx].x[i] = v.clone(); }
+                                args = al;
+                            }
+                            _ => raise_now!(self.make_error("badarg")),
+                        }
+                    }
                     if let Some(res) = kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &args) {
                         if matches!(self.procs[proc_idx].state, ProcState::Waiting(_) | ProcState::WaitingIo(_)) {
                             self.procs[proc_idx].pc = pc;

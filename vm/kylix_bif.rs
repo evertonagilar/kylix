@@ -29,7 +29,8 @@ pub fn try_bif(
     // VM still works without any installed libraries.
     if vm.otp_libs && (matches!(m.as_str(),
             "queue" | "orddict" | "gb_trees" | "proplists" | "base64" | "calendar" | "uri_string"
-            | "json" | "io_lib" | "rand" | "sets" | "filename" | "httpd_util")
+            | "json" | "io_lib" | "rand" | "sets" | "filename" | "filelib" | "httpd_util"
+            | "sys" | "qlc" | "proc_lib" | "timer" | "gen_server" | "supervisor")
         || (m == "binary" && f == "replace")
         || (m == "string" && matches!(f.as_str(), "slice" | "split"))
         || (m == "lists" && f == "seq")
@@ -104,6 +105,7 @@ pub fn try_bif(
         "sys" => bif_sys(vm, &f, args),
         "erts_debug" => bif_erts_debug(vm, &f, args),
         "asn1rt_nif" => bif_asn1rt_nif(vm, &f, args),
+        "records" => bif_records(vm, &f, args),
         _ => None,
     }
 }
@@ -756,8 +758,11 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Term::Port(_) => Ok(b_atom(vm, true)),
             _ => Err(vm.make_error("badarg")),
         },
-        ("monitor", 2) => {
+        ("monitor", 2 | 3) => {
             let watcher = vm.procs[proc_idx].pid;
+            let is_alias = args.len() == 3 && args[2].to_vec().map_or(false, |opts| {
+                opts.iter().any(|o| matches!(o, Term::Tuple(t) if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "alias")))
+            });
             let target_pid = match &args[1] {
                 Term::Pid(p) => Some(*p),
                 Term::Atom(name) => vm.registered.get(name).copied(),
@@ -779,8 +784,25 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     r
                 }
             };
+            if is_alias {
+                vm.aliases.insert(r, watcher);
+            }
             Ok(Term::Ref(r))
         }
+        ("alias", 0) | ("alias", 1) => {
+            let r = vm.next_ref;
+            vm.next_ref += 1;
+            let me = vm.procs[proc_idx].pid;
+            vm.aliases.insert(r, me);
+            Ok(Term::Ref(r))
+        }
+        ("unalias", 1) => match args[0] {
+            Term::Ref(r) => {
+                let ok = vm.aliases.remove(&r).is_some();
+                Ok(b_atom(vm, ok))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
         ("demonitor", 1) | ("demonitor", 2) => match &args[0] {
             Term::Ref(r) => {
                 let watcher = vm.procs[proc_idx].pid;
@@ -813,6 +835,73 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             _ => Err(vm.make_error("badarg")),
         },
+        ("spawn_opt", 2) => match args[1].to_vec() {
+            Some(opts) => {
+                let me = vm.procs[proc_idx].pid;
+                let link = opts.iter().any(|o| matches!(o, Term::Atom(a) if vm.atoms.get(*a) == "link"));
+                let mut mon = false;
+                let mut mon_alias = false;
+                for o in &opts {
+                    if matches!(o, Term::Atom(a) if vm.atoms.get(*a) == "monitor") { mon = true; }
+                    if let Term::Tuple(t) = o {
+                        if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "monitor") {
+                            mon = true;
+                            if t[1].to_vec().map_or(false, |mo| mo.iter().any(|x| matches!(x, Term::Tuple(at) if at.len() == 2 && matches!(at[0], Term::Atom(a) if vm.atoms.get(a) == "alias")))) {
+                                mon_alias = true;
+                            }
+                        }
+                    }
+                }
+                match vm.spawn_fun(&args[0]) {
+                    Ok(cpid) => {
+                        if link { vm.link_procs(me, cpid); }
+                        if mon {
+                            let r = vm.monitor_proc(me, cpid);
+                            if mon_alias { vm.aliases.insert(r, me); }
+                            Ok(Term::tuple(vec![Term::Pid(cpid), Term::Ref(r)]))
+                        } else {
+                            Ok(Term::Pid(cpid))
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            None => Err(vm.make_error("badarg")),
+        },
+        ("spawn_opt", 4) => match (&args[0], &args[1], args[2].to_vec(), args[3].to_vec()) {
+            (Term::Atom(m), Term::Atom(fun), Some(a), Some(opts)) => {
+                let me = vm.procs[proc_idx].pid;
+                let link = opts.iter().any(|o| matches!(o, Term::Atom(a) if vm.atoms.get(*a) == "link"));
+                let mut mon = false;
+                let mut mon_alias = false;
+                for o in &opts {
+                    if matches!(o, Term::Atom(a) if vm.atoms.get(*a) == "monitor") { mon = true; }
+                    if let Term::Tuple(t) = o {
+                        if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "monitor") {
+                            mon = true;
+                            if t[1].to_vec().map_or(false, |mo| mo.iter().any(|x| matches!(x, Term::Tuple(at) if at.len() == 2 && matches!(at[0], Term::Atom(a) if vm.atoms.get(a) == "alias")))) {
+                                mon_alias = true;
+                            }
+                        }
+                    }
+                }
+                match vm.spawn_mfa(*m, *fun, &a) {
+                    Ok(cpid) => {
+                        if link { vm.link_procs(me, cpid); }
+                        if mon {
+                            let r = vm.monitor_proc(me, cpid);
+                            if mon_alias { vm.aliases.insert(r, me); }
+                            Ok(Term::tuple(vec![Term::Pid(cpid), Term::Ref(r)]))
+                        } else {
+                            Ok(Term::Pid(cpid))
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("hibernate", 0) => Ok(Term::Atom(vm.intern("ok"))),
         ("exit", 2) => match &args[0] {
             Term::Pid(target) => {
                 let me = vm.procs[proc_idx].pid;
@@ -873,7 +962,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("send_after", 3) | ("start_timer", 3) => match &args[0] {
+        ("send_after", 3 | 4) | ("start_timer", 3 | 4) => match &args[0] {
             Term::Int(ms) if *ms >= 0 => {
                 let ref_id = vm.next_ref;
                 vm.next_ref += 1;
@@ -914,6 +1003,14 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Ok(Term::Atom(vm.intern(&s)))
         }
         ("nodes", 0) => Ok(Term::Nil),
+        ("nodes", 1) => match &args[0] {
+            Term::Atom(a) if vm.atoms.get(*a) == "this" => {
+                let n = vm.node_name.clone();
+                Ok(Term::list(vec![Term::Atom(vm.intern(&n))]))
+            }
+            Term::Atom(_) => Ok(Term::Nil),
+            _ => Err(vm.make_error("badarg")),
+        },
         ("get_cookie", 0) => {
             let s = vm.cookie.clone();
             Ok(Term::Atom(vm.intern(&s)))
@@ -1024,7 +1121,17 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 }
                 Ok(Term::Int(1 + (h as i128) % n))
             }
-            _ => return None,
+            (Term::Int(v), Term::Int(n)) if (1..=4_294_967_296).contains(n) => {
+                let h = (v.unsigned_abs() as u32).wrapping_mul(2788898427u32);
+                Ok(Term::Int(1 + (h as i128) % n))
+            }
+            (_, Term::Int(n)) if (1..=4_294_967_296).contains(n) => {
+                let bytes = encode_etf(&args[0], &vm.atoms);
+                let mut h: u32 = 0;
+                for b in bytes { h = h.wrapping_mul(268435459).wrapping_add(b as u32); }
+                Ok(Term::Int(1 + ((h & 0x7ffffff) as i128) % n))
+            }
+            _ => Err(vm.make_error("badarg")),
         },
         ("phash2", 1) | ("phash2", 2) => {
             let range = if args.len() == 2 {
@@ -2711,16 +2818,41 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             },
             Err(()) => Err(vm.make_error("badarg")),
         },
-        ("make_dir", 1) => match term_to_utf8_string(&args[0]) {
-            Ok(p) => match fs::create_dir(&p) {
-                Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
-                Err(e) => {
-                    let err_a = if e.kind() == std::io::ErrorKind::AlreadyExists { "eexist" } else { "enoent" };
-                    Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(err_a))]))
-                }
-            },
-            Err(()) => Err(vm.make_error("badarg")),
-        },
+        ("make_dir", 1) => {
+            let p_res = match &args[0] {
+                Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()),
+                other => term_to_utf8_string(other),
+            };
+            match p_res {
+                Ok(p) => match fs::create_dir(&p) {
+                    Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
+                    Err(e) => {
+                        let err_a = if e.kind() == std::io::ErrorKind::AlreadyExists { "eexist" } else { "enoent" };
+                        Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(err_a))]))
+                    }
+                },
+                Err(()) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+            }
+        }
+        ("read_link" | "read_link_all", 1) => {
+            let p_res = match &args[0] {
+                Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()),
+                other => term_to_utf8_string(other),
+            };
+            match p_res {
+                Ok(p) => match fs::read_link(&p) {
+                    Ok(target) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::string(&target.to_string_lossy())])),
+                    Err(e) => {
+                        let err_a = match e.kind() {
+                            std::io::ErrorKind::NotFound => "enoent",
+                            _ => "einval",
+                        };
+                        Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(err_a))]))
+                    }
+                },
+                Err(()) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+            }
+        }
         ("del_dir", 1) => match term_to_utf8_string(&args[0]) {
             Ok(p) => match fs::remove_dir(&p) {
                 Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
@@ -2742,36 +2874,45 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             },
             _ => Err(vm.make_error("badarg")),
         },
-        ("read_file_info", 1) | ("read_file_info", 2) => match term_to_utf8_string(&args[0]) {
-            Ok(p) => match fs::metadata(&p) {
-                Ok(meta) => {
-                    let ftype = if meta.is_dir() { "directory" } else if meta.is_file() { "regular" } else { "other" };
-                    let mtime = meta.modified().ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| epoch_secs_to_datetime(d.as_secs() as i64))
-                        .unwrap_or_else(current_datetime_tuple);
-                    let rec = Term::tuple(vec![
-                        Term::Atom(vm.intern("file_info")),
-                        Term::Int(meta.len() as i128),
-                        Term::Atom(vm.intern(ftype)),
-                        Term::Atom(vm.intern("read_write")),
-                        mtime.clone(),
-                        mtime.clone(),
-                        mtime,
-                        Term::Int(0o644),
-                        Term::Int(1),
-                        Term::Int(0),
-                        Term::Int(0),
-                        Term::Int(0),
-                        Term::Int(0),
-                        Term::Int(0),
-                    ]);
-                    Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), rec]))
+        ("read_file_info" | "read_link_info", 1 | 2) => {
+            let p_res = match &args[0] {
+                Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()),
+                other => term_to_utf8_string(other),
+            };
+            match p_res {
+            Ok(p) => {
+                let meta_res = if f == "read_link_info" { fs::symlink_metadata(&p) } else { fs::metadata(&p) };
+                match meta_res {
+                    Ok(meta) => {
+                        let ftype = if meta.file_type().is_symlink() { "symlink" } else if meta.is_dir() { "directory" } else if meta.is_file() { "regular" } else { "other" };
+                        let mtime = meta.modified().ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| epoch_secs_to_datetime(d.as_secs() as i64))
+                            .unwrap_or_else(current_datetime_tuple);
+                        let rec = Term::tuple(vec![
+                            Term::Atom(vm.intern("file_info")),
+                            Term::Int(meta.len() as i128),
+                            Term::Atom(vm.intern(ftype)),
+                            Term::Atom(vm.intern("read_write")),
+                            mtime.clone(),
+                            mtime.clone(),
+                            mtime,
+                            Term::Int(0o644),
+                            Term::Int(1),
+                            Term::Int(0),
+                            Term::Int(0),
+                            Term::Int(0),
+                            Term::Int(0),
+                            Term::Int(0),
+                        ]);
+                        Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), rec]))
+                    }
+                    Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
                 }
-                Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
-            },
-            Err(()) => Err(vm.make_error("badarg")),
-        },
+            }
+            Err(()) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+        }
+        }
         ("open", 2) => match (term_to_utf8_string(&args[0]), args[1].to_vec()) {
             (Ok(path), Some(modes)) => {
                 let mut read = false;
@@ -6239,24 +6380,37 @@ fn simple_regex_match(pat: &str, text: &str) -> bool {
 
 fn bif_re(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
+        ("version", 0) => Ok(Term::Bin(BinVal::from_bytes(b"10.48 2026-08-31".to_vec()))),
         ("compile", 1) => match term_to_utf8_string(&args[0]) {
             Ok(p) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::tuple(vec![Term::Atom(vm.intern("re_pattern")), Term::string(&p)])])),
             Err(()) => Err(vm.make_error("badarg")),
         },
+        ("compile", 2) => match (term_to_utf8_string(&args[0]), args[1].to_vec()) {
+            (Ok(p), Some(_)) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::tuple(vec![Term::Atom(vm.intern("re_pattern")), Term::string(&p)])])),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("import", 1) => match &args[0] {
+            Term::Tuple(v) if v.len() >= 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "re_exported_pattern") =>
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("re_pattern")), v[1].clone()])),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("internal_run", 4) => Err(vm.make_error("badarg")),
         ("run", 2) | ("run", 3) => {
-            let subj = term_to_utf8_string(&args[0]).unwrap_or_default();
+            let Ok(subj) = term_to_utf8_string(&args[0]) else { return Some(Err(vm.make_error("badarg"))); };
             let pat = match &args[1] {
-                Term::Tuple(v) if v.len() == 2 => term_to_utf8_string(&v[1]).unwrap_or_default(),
-                t => term_to_utf8_string(t).unwrap_or_default(),
+                Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "re_pattern") =>
+                    match term_to_utf8_string(&v[1]) { Ok(p) => p, Err(()) => return Some(Err(vm.make_error("badarg"))) },
+                t => match term_to_utf8_string(t) { Ok(p) => p, Err(()) => return Some(Err(vm.make_error("badarg"))) },
             };
+            let opts = if args.len() == 3 {
+                match args[2].to_vec() { Some(v) => v, None => return Some(Err(vm.make_error("badarg"))) }
+            } else { Vec::new() };
             if simple_regex_match(&pat, &subj) {
                 let mut capture_none = false;
-                if args.len() == 3 {
-                    for o in args[2].to_vec().unwrap_or_default() {
-                        if let Term::Tuple(v) = o {
-                            if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "capture") && matches!(v[1], Term::Atom(a) if vm.atoms.get(a) == "none") {
-                                capture_none = true;
-                            }
+                for o in opts {
+                    if let Term::Tuple(v) = o {
+                        if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "capture") && matches!(v[1], Term::Atom(a) if vm.atoms.get(a) == "none") {
+                            capture_none = true;
                         }
                     }
                 }
@@ -6270,13 +6424,14 @@ fn bif_re(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             }
         }
         ("replace", 4) => {
-            let subj = term_to_utf8_string(&args[0]).unwrap_or_default();
+            let Ok(subj) = term_to_utf8_string(&args[0]) else { return Some(Err(vm.make_error("badarg"))); };
             let pat = match &args[1] {
-                Term::Tuple(v) if v.len() == 2 => term_to_utf8_string(&v[1]).unwrap_or_default(),
-                t => term_to_utf8_string(t).unwrap_or_default(),
+                Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "re_pattern") =>
+                    match term_to_utf8_string(&v[1]) { Ok(p) => p, Err(()) => return Some(Err(vm.make_error("badarg"))) },
+                t => match term_to_utf8_string(t) { Ok(p) => p, Err(()) => return Some(Err(vm.make_error("badarg"))) },
             };
-            let repl = term_to_utf8_string(&args[2]).unwrap_or_default();
-            let opts = args[3].to_vec().unwrap_or_default();
+            let Ok(repl) = term_to_utf8_string(&args[2]) else { return Some(Err(vm.make_error("badarg"))); };
+            let Some(opts) = args[3].to_vec() else { return Some(Err(vm.make_error("badarg"))); };
             let global = opts.iter().any(|o| matches!(o, Term::Atom(a) if vm.atoms.get(*a) == "global"));
             let is_bin = opts.iter().any(|o| matches!(o, Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "return") && matches!(v[1], Term::Atom(a) if vm.atoms.get(a) == "binary")));
             let ast = parse_regex(&pat);
@@ -6303,16 +6458,92 @@ fn bif_re(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             if is_bin { Ok(Term::Bin(BinVal::from_bytes(out.into_bytes()))) } else { Ok(Term::string(&out)) }
         }
         ("split", 2) | ("split", 3) => {
-            let subj = term_to_utf8_string(&args[0]).unwrap_or_default();
-            let pat = term_to_utf8_string(&args[1]).unwrap_or_default();
-            let opts = if args.len() == 3 { args[2].to_vec().unwrap_or_default() } else { vec![] };
+            let Ok(subj) = term_to_utf8_string(&args[0]) else { return Some(Err(vm.make_error("badarg"))); };
+            let Ok(pat) = term_to_utf8_string(&args[1]) else { return Some(Err(vm.make_error("badarg"))); };
+            let opts = if args.len() == 3 {
+                match args[2].to_vec() { Some(v) => v, None => return Some(Err(vm.make_error("badarg"))) }
+            } else { vec![] };
             let is_list = opts.iter().any(|o| matches!(o, Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "return") && matches!(v[1], Term::Atom(a) if vm.atoms.get(a) == "list")));
             let parts: Vec<Term> = subj.split(&pat).map(|s| {
                 if is_list { Term::string(s) } else { Term::Bin(BinVal::from_bytes(s.as_bytes().to_vec())) }
             }).collect();
             Ok(Term::list(parts))
         }
-        ("inspect", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("namelist")), Term::Nil])),
+        ("inspect", 2) => match (&args[0], &args[1]) {
+            (Term::Tuple(v), Term::Atom(a)) if v.len() >= 2 && matches!(v[0], Term::Atom(p) if vm.atoms.get(p) == "re_pattern") && vm.atoms.get(*a) == "namelist" =>
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("namelist")), Term::Nil])),
+            _ => Err(vm.make_error("badarg")),
+        },
+        _ => return None,
+    })
+}
+
+fn bif_records(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, args.len()) {
+        ("get_module", 1) => match &args[0] {
+            Term::NativeRec(r) => Ok(Term::Atom(r.module)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("get_name", 1) => match &args[0] {
+            Term::NativeRec(r) => Ok(Term::Atom(r.name)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("get_field_names", 1) => match &args[0] {
+            Term::NativeRec(r) => Ok(Term::list(r.fields.keys().map(|&k| Term::Atom(k)).collect())),
+            other => Err(Exc { class: vm.intern("error"), reason: Term::tuple(vec![Term::Atom(vm.intern("badrecord")), other.clone()]) }),
+        },
+        ("is_exported", 1) => match &args[0] {
+            Term::NativeRec(r) => Ok(b_atom(vm, r.exported)),
+            other => Err(Exc { class: vm.intern("error"), reason: Term::tuple(vec![Term::Atom(vm.intern("badrecord")), other.clone()]) }),
+        },
+        ("get", 2) => match (&args[0], &args[1]) {
+            (Term::Atom(k), Term::NativeRec(r)) => match r.fields.get(k) {
+                Some(v) => Ok(v.clone()),
+                None => Err(Exc { class: vm.intern("error"), reason: Term::tuple(vec![Term::Atom(vm.intern("badkey")), Term::Atom(*k)]) }),
+            },
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("get_definition", 2) => Err(vm.make_error("badarg")),
+        ("create", 4) => {
+            if !matches!(args[3], Term::Map(_)) {
+                return Some(Err(Exc { class: vm.intern("error"), reason: Term::tuple(vec![Term::Atom(vm.intern("badmap")), args[3].clone()]) }));
+            }
+            if !matches!(args[2], Term::Map(_)) {
+                return Some(Err(Exc { class: vm.intern("error"), reason: Term::tuple(vec![Term::Atom(vm.intern("badmap")), args[2].clone()]) }));
+            }
+            match (&args[0], &args[1], &args[2]) {
+                (Term::Atom(m), Term::Atom(n), Term::Map(fs)) => {
+                    let mut fields = BTreeMap::new();
+                    for (k, v) in fs.iter() {
+                        match k.0 {
+                            Term::Atom(ka) => { fields.insert(ka, v.clone()); }
+                            _ => return Some(Err(vm.make_error("badarg"))),
+                        }
+                    }
+                    Ok(Term::NativeRec(Rc::new(NativeRecVal { module: *m, name: *n, exported: false, fields })))
+                }
+                _ => Err(vm.make_error("badarg")),
+            }
+        }
+        ("update", 4) => match &args[0] {
+            Term::NativeRec(r) => {
+                if !matches!(args[3], Term::Map(_)) {
+                    return Some(Err(Exc { class: vm.intern("error"), reason: Term::tuple(vec![Term::Atom(vm.intern("badmap")), args[3].clone()]) }));
+                }
+                let mut fields = r.fields.clone();
+                if let Term::Map(fs) = &args[3] {
+                    for (k, v) in fs.iter() {
+                        match k.0 {
+                            Term::Atom(ka) if fields.contains_key(&ka) => { fields.insert(ka, v.clone()); }
+                            Term::Atom(ka) => return Some(Err(Exc { class: vm.intern("error"), reason: Term::tuple(vec![Term::Atom(vm.intern("badkey")), Term::Atom(ka)]) })),
+                            _ => return Some(Err(vm.make_error("badarg"))),
+                        }
+                    }
+                }
+                Ok(Term::NativeRec(Rc::new(NativeRecVal { module: r.module, name: r.name, exported: r.exported, fields })))
+            }
+            other => Err(Exc { class: vm.intern("error"), reason: Term::tuple(vec![Term::Atom(vm.intern("badrecord")), other.clone()]) }),
+        },
         _ => return None,
     })
 }
@@ -6599,10 +6830,16 @@ fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     match (f, args.len()) {
         ("get_arguments", 0) => {
             let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-            let mut out = vec![Term::tuple(vec![
-                Term::Atom(vm.intern("home")),
-                Term::list(vec![Term::string(&home)]),
-            ])];
+            let mut out = vec![
+                Term::tuple(vec![
+                    Term::Atom(vm.intern("progname")),
+                    Term::list(vec![Term::string("erl")]),
+                ]),
+                Term::tuple(vec![
+                    Term::Atom(vm.intern("home")),
+                    Term::list(vec![Term::string(&home)]),
+                ]),
+            ];
             for (k, vals) in vm.cli_args.clone() {
                 let ka = vm.intern(&k);
                 let vlist: Vec<Term> = vals.into_iter().map(|s| Term::string(&s)).collect();
@@ -6618,6 +6855,12 @@ fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         ("get_argument", 1) => {
             if let Term::Atom(a) = args[0] {
                 let key = vm.atoms.get(a).to_string();
+                if key == "progname" {
+                    return Some(Ok(Term::tuple(vec![
+                        Term::Atom(vm.intern("ok")),
+                        Term::list(vec![Term::list(vec![Term::string("erl")])]),
+                    ])));
+                }
                 if key == "home" {
                     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
                     return Some(Ok(Term::tuple(vec![
