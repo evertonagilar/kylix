@@ -1103,7 +1103,11 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     Ok(b_atom(vm, false))
                 }
             }
-            _ => Ok(b_atom(vm, false)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("monitor_node", 2 | 3) => match (&args[0], is_true(&vm.atoms, &args[1])) {
+            (Term::Atom(_), Some(_)) => Ok(b_atom(vm, true)),
+            _ => Err(vm.make_error("badarg")),
         },
         ("send", 3) => {
             let _ = vm.send_msg(&args[0], args[1].clone());
@@ -3034,36 +3038,42 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Err(()) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
         }
         }
-        ("open", 2) => match (term_to_utf8_string(&args[0]), args[1].to_vec()) {
-            (Ok(path), Some(modes)) => {
-                let mut read = false;
-                let mut write = false;
-                let mut append = false;
-                for m in modes {
-                    if let Term::Atom(a) = m {
-                        match vm.atoms.get(a) {
-                            "read" => read = true,
-                            "write" => write = true,
-                            "append" => { write = true; append = true; }
-                            _ => {}
+        ("open", 2) => {
+            let p_res = match &args[0] {
+                Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()),
+                other => term_to_utf8_string(other),
+            };
+            match (p_res, args[1].to_vec()) {
+                (Ok(path), Some(modes)) => {
+                    let mut read = false;
+                    let mut write = false;
+                    let mut append = false;
+                    for m in modes {
+                        if let Term::Atom(a) = m {
+                            match vm.atoms.get(a) {
+                                "read" => read = true,
+                                "write" => write = true,
+                                "append" => { write = true; append = true; }
+                                _ => {}
+                            }
                         }
                     }
-                }
-                if !read && !write { read = true; }
-                let mut oo = OpenOptions::new();
-                oo.read(read).write(write).create(write).append(append).truncate(write && !append);
-                match oo.open(&path) {
-                    Ok(file) => {
-                        let id = vm.next_port;
-                        vm.next_port += 1;
-                        vm.file_handles.insert(id, file);
-                        Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Port(id)]))
+                    if !read && !write { read = true; }
+                    let mut oo = OpenOptions::new();
+                    oo.read(read).write(write).create(write).append(append).truncate(write && !append);
+                    match oo.open(&path) {
+                        Ok(file) => {
+                            let id = vm.next_port;
+                            vm.next_port += 1;
+                            vm.file_handles.insert(id, file);
+                            Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Port(id)]))
+                        }
+                        Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
                     }
-                    Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
                 }
+                _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
             }
-            _ => Err(vm.make_error("badarg")),
-        },
+        }
         ("close", 1) => {
             if let Term::Port(id) = args[0] { vm.file_handles.remove(&id); }
             Ok(Term::Atom(vm.intern("ok")))
