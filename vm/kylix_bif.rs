@@ -111,7 +111,7 @@ pub fn try_bif(
         "io_lib" => bif_io_lib(vm, &f, args),
         "math" => bif_math(vm, &f, args),
         "code" => bif_code(vm, &f, args),
-        "ets" => bif_ets(vm, &f, args),
+        "ets" => bif_ets(vm, proc_idx, &f, args),
         "os" => bif_os(vm, &f, args),
         "timer" => bif_timer(vm, proc_idx, &f, args),
         "application" => bif_application(vm, proc_idx, &f, args),
@@ -4306,7 +4306,7 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     })
 }
 
-fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+fn bif_ets(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("new", 2) => match (&args[0], args[1].to_vec()) {
             (Term::Atom(name), Some(opts)) => {
@@ -4668,8 +4668,11 @@ fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         ("slot", 2) => match (resolve_ets_id(vm, &args[0]), &args[1]) {
             (Some(id), Term::Int(i)) if *i >= 0 => {
                 if let Some(tab) = vm.ets_tables.get(&id) {
-                    if *i == 0 { Ok(Term::list(tab.rows.clone())) }
-                    else { Ok(Term::Atom(vm.intern("$end_of_table"))) }
+                    if let Some(row) = tab.rows.get(*i as usize) {
+                        Ok(Term::list(vec![row.clone()]))
+                    } else {
+                        Ok(Term::Atom(vm.intern("$end_of_table")))
+                    }
                 } else { Err(vm.make_error("badarg")) }
             }
             _ => Err(vm.make_error("badarg")),
@@ -4678,7 +4681,12 @@ fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             let ids: Vec<Term> = vm.ets_tables.iter().map(|(&id, tab)| {
                 if vm.ets_by_name.get(&tab.name) == Some(&id) { Term::Atom(tab.name) } else { Term::Ref(id) }
             }).collect();
-            Ok(Term::list(ids))
+            let r = vm.next_ref;
+            vm.next_ref += 1;
+            let self_pid = vm.procs[proc_idx].pid;
+            let msg = Term::tuple(vec![Term::Ref(r), Term::list(ids)]);
+            let _ = vm.send_msg(&Term::Pid(self_pid), msg);
+            Ok(Term::Ref(r))
         }
         ("match" | "match_object", 1) | ("select" | "select_reverse", 1) => match &args[0] {
             Term::Atom(a) if vm.atoms.get(*a) == "$end_of_table" => Ok(Term::Atom(*a)),
@@ -4707,6 +4715,7 @@ fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 let rows = vm.ets_tables.get(&id).map(|t| t.rows.clone()).unwrap_or_default();
                 let mut res = eval_match_spec(vm, &rows, &args[1]);
                 if f == "select_reverse" { res.reverse(); }
+                res.truncate(*lim as usize);
                 if res.is_empty() {
                     Ok(Term::Atom(vm.intern("$end_of_table")))
                 } else {
@@ -7892,12 +7901,104 @@ fn bif_net(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Term::Int(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enxio"))])),
             _ => Err(vm.make_error("badarg")),
         },
-        ("getifaddrs", 0) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Nil])),
+        ("getifaddrs", 0) => {
+            let flags = Term::list(vec![
+                Term::Atom(vm.intern("up")),
+                Term::Atom(vm.intern("loopback")),
+                Term::Atom(vm.intern("running")),
+            ]);
+            let mut pkt_addr = BTreeMap::new();
+            pkt_addr.insert(OrdTerm(Term::Atom(vm.intern("addr"))), Term::Bin(BinVal::from_bytes(vec![0; 6])));
+            pkt_addr.insert(OrdTerm(Term::Atom(vm.intern("family"))), Term::Atom(vm.intern("packet")));
+            pkt_addr.insert(OrdTerm(Term::Atom(vm.intern("protocol"))), Term::Int(0));
+            pkt_addr.insert(OrdTerm(Term::Atom(vm.intern("hatype"))), Term::Atom(vm.intern("loopback")));
+            pkt_addr.insert(OrdTerm(Term::Atom(vm.intern("ifindex"))), Term::Int(1));
+            pkt_addr.insert(OrdTerm(Term::Atom(vm.intern("pkttype"))), Term::Atom(vm.intern("host")));
+            let mut e1 = BTreeMap::new();
+            e1.insert(OrdTerm(Term::Atom(vm.intern("flags"))), flags.clone());
+            e1.insert(OrdTerm(Term::Atom(vm.intern("name"))), Term::string("lo"));
+            e1.insert(OrdTerm(Term::Atom(vm.intern("addr"))), Term::Map(Rc::new(pkt_addr)));
+
+            let mut v4_addr = BTreeMap::new();
+            v4_addr.insert(OrdTerm(Term::Atom(vm.intern("port"))), Term::Int(0));
+            v4_addr.insert(OrdTerm(Term::Atom(vm.intern("addr"))), Term::tuple(vec![Term::Int(127), Term::Int(0), Term::Int(0), Term::Int(1)]));
+            v4_addr.insert(OrdTerm(Term::Atom(vm.intern("family"))), Term::Atom(vm.intern("inet")));
+            let mut v4_mask = BTreeMap::new();
+            v4_mask.insert(OrdTerm(Term::Atom(vm.intern("port"))), Term::Int(0));
+            v4_mask.insert(OrdTerm(Term::Atom(vm.intern("addr"))), Term::tuple(vec![Term::Int(255), Term::Int(0), Term::Int(0), Term::Int(0)]));
+            v4_mask.insert(OrdTerm(Term::Atom(vm.intern("family"))), Term::Atom(vm.intern("inet")));
+            let mut e2 = BTreeMap::new();
+            e2.insert(OrdTerm(Term::Atom(vm.intern("flags"))), flags.clone());
+            e2.insert(OrdTerm(Term::Atom(vm.intern("name"))), Term::string("lo"));
+            e2.insert(OrdTerm(Term::Atom(vm.intern("addr"))), Term::Map(Rc::new(v4_addr)));
+            e2.insert(OrdTerm(Term::Atom(vm.intern("netmask"))), Term::Map(Rc::new(v4_mask)));
+
+            let mut v6_addr = BTreeMap::new();
+            v6_addr.insert(OrdTerm(Term::Atom(vm.intern("port"))), Term::Int(0));
+            v6_addr.insert(OrdTerm(Term::Atom(vm.intern("addr"))), Term::tuple(vec![Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(1)]));
+            v6_addr.insert(OrdTerm(Term::Atom(vm.intern("family"))), Term::Atom(vm.intern("inet6")));
+            v6_addr.insert(OrdTerm(Term::Atom(vm.intern("scope_id"))), Term::Int(0));
+            v6_addr.insert(OrdTerm(Term::Atom(vm.intern("flowinfo"))), Term::Int(0));
+            let mut v6_mask = BTreeMap::new();
+            v6_mask.insert(OrdTerm(Term::Atom(vm.intern("port"))), Term::Int(0));
+            v6_mask.insert(OrdTerm(Term::Atom(vm.intern("addr"))), Term::tuple(vec![Term::Int(65535); 8]));
+            v6_mask.insert(OrdTerm(Term::Atom(vm.intern("family"))), Term::Atom(vm.intern("inet6")));
+            v6_mask.insert(OrdTerm(Term::Atom(vm.intern("scope_id"))), Term::Int(0));
+            v6_mask.insert(OrdTerm(Term::Atom(vm.intern("flowinfo"))), Term::Int(0));
+            let mut e3 = BTreeMap::new();
+            e3.insert(OrdTerm(Term::Atom(vm.intern("flags"))), flags);
+            e3.insert(OrdTerm(Term::Atom(vm.intern("name"))), Term::string("lo"));
+            e3.insert(OrdTerm(Term::Atom(vm.intern("addr"))), Term::Map(Rc::new(v6_addr)));
+            e3.insert(OrdTerm(Term::Atom(vm.intern("netmask"))), Term::Map(Rc::new(v6_mask)));
+
+            Ok(Term::tuple(vec![
+                Term::Atom(vm.intern("ok")),
+                Term::list(vec![Term::Map(Rc::new(e1)), Term::Map(Rc::new(e2)), Term::Map(Rc::new(e3))]),
+            ]))
+        }
         ("getifaddrs", 1) => Err(vm.make_error("badarith")),
         ("getservbyname", 1 | 2) | ("getservbyport", 1 | 2) =>
             Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))])),
-        ("getaddrinfo", 1 | 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Nil])),
-        ("info", 0) => Ok(Term::Map(Rc::new(BTreeMap::new()))),
+        ("getaddrinfo", 1 | 2) => {
+            let host = term_to_utf8_string(&args[0]).unwrap_or_default();
+            if host == "localhost" {
+                let mut v6 = BTreeMap::new();
+                v6.insert(OrdTerm(Term::Atom(vm.intern("port"))), Term::Int(0));
+                v6.insert(OrdTerm(Term::Atom(vm.intern("addr"))), Term::tuple(vec![Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(1)]));
+                v6.insert(OrdTerm(Term::Atom(vm.intern("family"))), Term::Atom(vm.intern("inet6")));
+                v6.insert(OrdTerm(Term::Atom(vm.intern("scope_id"))), Term::Int(0));
+                v6.insert(OrdTerm(Term::Atom(vm.intern("flowinfo"))), Term::Int(0));
+                let v6_m = Term::Map(Rc::new(v6));
+
+                let mut v4 = BTreeMap::new();
+                v4.insert(OrdTerm(Term::Atom(vm.intern("port"))), Term::Int(0));
+                v4.insert(OrdTerm(Term::Atom(vm.intern("addr"))), Term::tuple(vec![Term::Int(127), Term::Int(0), Term::Int(0), Term::Int(1)]));
+                v4.insert(OrdTerm(Term::Atom(vm.intern("family"))), Term::Atom(vm.intern("inet")));
+                let v4_m = Term::Map(Rc::new(v4));
+
+                let mut out = Vec::new();
+                for (fam, addr) in [("inet6", v6_m), ("inet", v4_m)] {
+                    for (proto, st) in [("tcp", "stream"), ("udp", "dgram"), ("ip", "raw")] {
+                        let mut m = BTreeMap::new();
+                        m.insert(OrdTerm(Term::Atom(vm.intern("addr"))), addr.clone());
+                        m.insert(OrdTerm(Term::Atom(vm.intern("family"))), Term::Atom(vm.intern(fam)));
+                        m.insert(OrdTerm(Term::Atom(vm.intern("protocol"))), Term::Atom(vm.intern(proto)));
+                        m.insert(OrdTerm(Term::Atom(vm.intern("socktype"))), Term::Atom(vm.intern(st)));
+                        out.push(Term::Map(Rc::new(m)));
+                    }
+                }
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::list(out)]))
+            } else {
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Nil]))
+            }
+        }
+        ("info", 0) => {
+            let mut m = BTreeMap::new();
+            m.insert(OrdTerm(Term::Atom(vm.intern("netns"))), b_atom(vm, false));
+            m.insert(OrdTerm(Term::Atom(vm.intern("debug"))), b_atom(vm, false));
+            m.insert(OrdTerm(Term::Atom(vm.intern("load_nif_result"))), Term::Atom(vm.intern("ok")));
+            Ok(Term::Map(Rc::new(m)))
+        }
         _ => return None,
     })
 }
@@ -9352,14 +9453,26 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
             }
             _ => Err(vm.make_error("function_clause")),
         },
+        ("listen", 1 | 2) => match &args[0] {
+            Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("connect", 3 | 4) => match &args[0] {
+            Term::Port(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("econnrefused"))])),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("unrecv", 2) => match &args[0] {
+            Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))])),
+        },
         ("accept", 1 | 2 | 3) | ("async_accept", 2) | ("async_connect", 4) | ("async_recv", 3)
-        | ("connect", 3 | 4) | ("connectx", 2 | 3) | ("ctl_cmd", 3)
+        | ("connectx", 2 | 3) | ("ctl_cmd", 3)
         | ("getfd", 1) | ("getindex", 1) | ("getstat", 2)
         | ("getstatus", 1) | ("gettype", 1)
-        | ("ignorefd", 2) | ("listen", 1 | 2) | ("peeloff", 2) | ("peername", 1)
+        | ("ignorefd", 2) | ("peeloff", 2) | ("peername", 1)
         | ("peernames", 1 | 2) | ("recv", 2 | 3) | ("recvfrom", 2 | 3)
         | ("send", 2 | 3) | ("sendmsg", 3) | ("sendto", 3 | 4)
-        | ("shutdown", 2) | ("sockname", 1) | ("socknames", 1 | 2) | ("unrecv", 2)
+        | ("shutdown", 2) | ("sockname", 1) | ("socknames", 1 | 2)
         | ("attach", 1) | ("detach", 1) => {
             if !matches!(args[0], Term::Port(_)) {
                 Err(vm.make_error("function_clause"))

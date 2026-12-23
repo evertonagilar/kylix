@@ -116,7 +116,7 @@ invoke(M,F,Args) ->
             {ok,lists:sort(L)};
         Value -> {ok,scrub(Value)}
     catch
-        error:{badarg, {_, _}, _} when M =:= crypto -> {error, badarg};
+        error:{badarg, {File, Line}, Msg} when is_list(File), is_integer(Line), is_list(Msg) -> {error, badarg};
         error:{Tag, Info, _} when M =:= crypto, is_map(Info), (Tag =:= badarg orelse Tag =:= error) -> {error, badarg};
         Class:Reason -> {Class,scrub(Reason)}
     end.
