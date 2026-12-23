@@ -8876,7 +8876,9 @@ fn bif_re(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 match o {
                     Term::Atom(a) if vm.atoms.get(*a) == "global" => is_global = true,
                     Term::Tuple(v) if v.len() >= 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "capture") => {
-                        if matches!(v[1], Term::Atom(a) if vm.atoms.get(a) == "none") {
+                        if matches!(v[1], Term::Atom(a) if vm.atoms.get(a) == "none"
+                            || (vm.atoms.get(a) == "all_names" && !pat.contains("(?<") && !pat.contains("(?P<")))
+                        {
                             capture_none = true;
                         }
                         if v.len() == 3 {
@@ -9472,9 +9474,41 @@ fn bif_httpd_util(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Ex
     })
 }
 
+fn uri_percent_decode(s: &str, plus_as_space: bool) -> Vec<u8> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h1), Some(h2)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16)) {
+                out.push(((h1 << 4) | h2) as u8);
+                i += 3;
+                continue;
+            }
+        } else if plus_as_space && bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
 fn bif_uri_string(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("normalize", 1) | ("normalize", 2) => Ok(args[0].clone()),
+        ("percent_decode", 1) => {
+            let is_bin = matches!(args[0], Term::Bin(_));
+            let s = term_to_utf8_string(&args[0]).unwrap_or_default();
+            let decoded = uri_percent_decode(&s, false);
+            if is_bin {
+                Ok(Term::Bin(BinVal::from_bytes(decoded)))
+            } else {
+                Ok(Term::string(&String::from_utf8_lossy(&decoded)))
+            }
+        }
         ("dissect_query", 1) => {
             let is_bin = matches!(args[0], Term::Bin(_));
             let s = term_to_utf8_string(&args[0]).unwrap_or_default();
@@ -9485,9 +9519,13 @@ fn bif_uri_string(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Ex
                     Some((a, b)) => (a, Some(b)),
                     None => (part, None),
                 };
-                let kt = if is_bin { Term::Bin(BinVal::from_bytes(k.as_bytes().to_vec())) } else { Term::string(k) };
+                let kb = uri_percent_decode(k, true);
+                let kt = if is_bin { Term::Bin(BinVal::from_bytes(kb)) } else { Term::string(&String::from_utf8_lossy(&kb)) };
                 let vt = match v {
-                    Some(vs) => if is_bin { Term::Bin(BinVal::from_bytes(vs.as_bytes().to_vec())) } else { Term::string(vs) },
+                    Some(vs) => {
+                        let vb = uri_percent_decode(vs, true);
+                        if is_bin { Term::Bin(BinVal::from_bytes(vb)) } else { Term::string(&String::from_utf8_lossy(&vb)) }
+                    }
                     None => b_atom(vm, true),
                 };
                 pairs.push(Term::tuple(vec![kt, vt]));

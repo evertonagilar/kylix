@@ -839,3 +839,17 @@ Continuação da escalada de conformidade na suíte completa do **Erlang/OTP 29.
 - Todas as 5 suítes de regressão 100% verdes (`test-vm`, `test-bifs`, `test-emsutil`, `test-emsbus-vm`, `test-otp-libs`).
 
 ---
+
+
+### 47. Assistente (2026-12-23T13:47:00-03:00) — Teste Ao Vivo no Chrome (Dashboard Python + OAuth2 + `ldapsearch`) na `kylix_vm`
+
+**Validação end-to-end ao vivo (zero `erl`/`beam.smp`):**
+- **`ldapsearch` (OpenLDAP) contra `ems-bus` LDAPv3 (`127.0.0.1:2389` na `kylix_vm`):** `ldap_bind: Success (0)` + busca `(uid=kylix_user)` retornando registro LDIF completo (`result: 0 Success`, `numEntries: 1`).
+- **Dashboard Python (Flask/Authlib na porta `5000`) + Chrome contra `ems-bus` OAuth2 (`localhost:2301` na `kylix_vm`):**
+  - Fluxo 100% automático sem intervenção manual: `localhost:5000/` → descoberta RFC 8414 (`/.well-known/oauth-authorization-server`) → `localhost:2301/authorize` → `localhost:2301/login/index.html` (`Login Integrado | UnB`, `libs.js`, `login.js` `200 OK`) → submissão `kylix_user`/`kylix_pass` → `/code_request` → redirecionamento automático para `/callback` → troca de token → `Dashboard - ErlangMS` autenticado (`Kylix Test User`, `"Sucesso! Login realizado com sucesso!"`, catálogo `catalog.json`) com **0 erros de rede em 34 requisições**.
+- **2 bugs reais da `kylix_vm` descobertos pelo teste no Chrome e corrigidos em `vm/kylix_bif.rs`:**
+  1. `re:run/3` com `{capture, all_names, ...}` agora retorna `match` quando o padrão não possui grupos nomeados (`(?<` / `(?P<`), igual ao OTP 29 — corrigiu o roteamento regex de `/login/index.html` em `ems_catalog_lookup`;
+  2. `uri_string:dissect_query/1` e `uri_string:percent_decode/1` agora decodificam `%XX` e `+` conforme RFC 3986 — corrigiu o `redirect_uri` no `/code_request` para redirecionamento automático no navegador.
+- Todas as 5 suítes de regressão 100% verdes (`test-vm`, `test-bifs`, `test-emsutil`, `test-emsbus-vm`, `test-otp-libs`).
+
+---
