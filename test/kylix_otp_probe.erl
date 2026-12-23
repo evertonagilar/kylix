@@ -147,12 +147,13 @@ boot_kernel_services() ->
     boot_one(dets_server, fun() -> dets_server:start_link() end),
     boot_one(disk_log_server, fun() -> disk_log_server:start_link() end),
     boot_one(file_server_2, fun() -> file_server:start_link() end),
-    boot_one(timer_server, fun() -> timer:start() end),
+    boot_one(timer_server, fun() -> timer:start_link() end),
+    boot_one(rex, fun() -> rpc:start_link() end),
     boot_one(application_controller, fun() ->
         application_controller:start(
             {application, kernel, [
-                {description, "ERTS"},
-                {vsn, "10.0"},
+                {description, "ERTS  CXC 138 10"},
+                {vsn, "11.0.6"},
                 {modules, []},
                 {registered, []},
                 {applications, []},

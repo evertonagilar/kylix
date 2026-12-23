@@ -1025,6 +1025,12 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     Ok(b_atom(vm, old))
                 } else { Err(vm.make_error("badarg")) }
             }
+            Term::Atom(k) if vm.atoms.get(*k) == "monitor_nodes" => {
+                match is_true(&vm.atoms, &args[1]) {
+                    Some(_) => Ok(Term::Int(0)),
+                    None => Err(vm.make_error("badarg")),
+                }
+            }
             Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "monitor_nodes") => {
                 match is_true(&vm.atoms, &args[1]) {
                     Some(_) => Ok(Term::Int(0)),
@@ -1627,6 +1633,26 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             _ => Err(vm.make_error("badarg")),
         },
+        ("open_port", 2) => {
+            if args[1].to_vec().is_none() {
+                return Some(Err(vm.make_error("badarg")));
+            }
+            match &args[0] {
+                Term::Tuple(v) if v.len() == 2 => match &v[0] {
+                    Term::Atom(a) if matches!(vm.atoms.get(*a), "spawn" | "spawn_driver" | "spawn_executable") => {
+                        match term_to_utf8_string(&v[1]) {
+                            Ok(_) => Err(vm.make_error("enoent")),
+                            Err(()) => Err(vm.make_error("badarg")),
+                        }
+                    }
+                    _ => Err(vm.make_error("badarg")),
+                },
+                Term::Tuple(v) if v.len() == 3 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "fd") => {
+                    Err(vm.make_error("badarg"))
+                }
+                _ => Err(vm.make_error("badarg")),
+            }
+        }
         ("port_close", 1) => match &args[0] {
             Term::Port(id) => { vm.sockets.remove(id); vm.file_handles.remove(id); Ok(b_atom(vm, true)) }
             _ => Ok(b_atom(vm, true)),
@@ -3217,13 +3243,34 @@ fn bif_filename(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>
     })
 }
 
+fn io_err_to_posix_atom(e: &std::io::Error) -> &'static str {
+    match e.raw_os_error() {
+        Some(1) => "eperm",
+        Some(2) => "enoent",
+        Some(13) => "eacces",
+        Some(17) => "eexist",
+        Some(20) => "enotdir",
+        Some(21) => "eisdir",
+        Some(22) => "einval",
+        Some(28) => "enospc",
+        Some(30) => "erofs",
+        Some(39) => "eexist",
+        _ => match e.kind() {
+            std::io::ErrorKind::NotFound => "enoent",
+            std::io::ErrorKind::PermissionDenied => "eacces",
+            std::io::ErrorKind::AlreadyExists => "eexist",
+            _ => "enoent",
+        },
+    }
+}
+
 fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("native_name_encoding", 0) => Ok(Term::Atom(vm.intern("utf8"))),
         ("read_file", 1) => match term_to_utf8_string(&args[0]) {
             Ok(path) => match fs::read(&path) {
                 Ok(bytes) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Bin(BinVal::from_bytes(bytes))])),
-                Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
+                Err(e) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(io_err_to_posix_atom(&e)))])),
             },
             Err(()) => Err(vm.make_error("badarg")),
         },
@@ -3233,7 +3280,7 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 match collect_iolist(&args[1], &mut buf) {
                     Ok(()) => match fs::write(&path, &buf) {
                         Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
-                        Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("eacces"))])),
+                        Err(e) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(io_err_to_posix_atom(&e)))])),
                     },
                     Err(()) => Err(vm.make_error("badarg")),
                 }
@@ -3272,7 +3319,7 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 Ok(p) => match fs::create_dir(&p) {
                     Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
                     Err(e) => {
-                        let err_a = if e.kind() == std::io::ErrorKind::AlreadyExists { "eexist" } else { "enoent" };
+                        let err_a = io_err_to_posix_atom(&e);
                         Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(err_a))]))
                     }
                 },
@@ -3388,7 +3435,7 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                             vm.file_handles.insert(id, file);
                             Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Port(id)]))
                         }
-                        Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
+                        Err(e) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(io_err_to_posix_atom(&e)))])),
                     }
                 }
                 _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
@@ -3569,7 +3616,7 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         ("rename", 2) => match (term_to_utf8_string(&args[0]), term_to_utf8_string(&args[1])) {
             (Ok(src), Ok(dst)) => match fs::rename(&src, &dst) {
                 Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
-                Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
+                Err(e) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(io_err_to_posix_atom(&e)))])),
             },
             _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
         },
@@ -7809,9 +7856,19 @@ fn bif_trace(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
 fn bif_erl_ddll(vm: &mut Vm, f: &str, _args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, _args.len()) {
         ("info", 0) => Ok(Term::Nil),
-        ("loaded_drivers", 0) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Nil])),
-        ("load", 2) | ("load_driver", 2) | ("reload", 2) | ("reload_driver", 2) =>
-            Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("permanent"))])),
+        ("loaded_drivers", 0) => Ok(Term::tuple(vec![
+            Term::Atom(vm.intern("ok")),
+            Term::list(vec![
+                Term::string("tcp_inet"),
+                Term::string("udp_inet"),
+                Term::string("sctp_inet"),
+                Term::string("ram_file_drv"),
+            ]),
+        ])),
+        ("load", 2) | ("load_driver", 2) | ("reload", 2) | ("reload_driver", 2) => Ok(Term::tuple(vec![
+            Term::Atom(vm.intern("error")),
+            Term::tuple(vec![Term::Atom(vm.intern("open_error")), Term::Int(-10)]),
+        ])),
         ("unload", 1) | ("unload_driver", 1) =>
             Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("not_loaded"))])),
         ("demonitor", 1) | ("format_error", 1) | ("format_error_int", 1) | ("info", 1 | 2)
@@ -9375,13 +9432,14 @@ fn bif_erts_debug(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Ex
             Some(_) => Ok(args[0].clone()),
             None => Err(vm.make_error("badarg")),
         },
+        ("alloc_blocks_size", 1) => Ok(Term::Atom(vm.intern("undefined"))),
+        ("df", 1 | 2 | 3) | ("dis_to_file", 2) => match &args[0] {
+            Term::Atom(m) if vm.ensure_module(*m).is_some() => Ok(Term::Atom(vm.intern("ok"))),
+            _ => return None,
+        },
         ("disassemble", 1) => Ok(b_atom(vm, false)),
         ("lcnt_clear", 0) | ("lcnt_collect", 0) => Ok(Term::Atom(vm.intern("error"))),
         ("lc_graph", 0) => Ok(Term::Atom(vm.intern("notsup"))),
-        ("lc_graph_to_dot", 2) => {
-            let reason = Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))]);
-            Err(vm.make_error_tuple("badmatch", reason))
-        }
         ("interpreter_size", 0) => Ok(Term::Int(65536)),
         ("instructions", 0) => Ok(Term::list(vec![Term::Atom(vm.intern("move")), Term::Atom(vm.intern("return"))])),
         ("breakpoint", 2) | ("dirty", 3) | ("dirty_cpu", 2) | ("dirty_io", 2)
