@@ -447,7 +447,20 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("iolist_to_binary", 1) | ("list_to_binary", 1) => {
+        ("iolist_to_binary", 1) => {
+            if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
+                return Some(Err(vm.make_error("badarg")));
+            }
+            let mut buf = Vec::new();
+            match collect_iolist(&args[0], &mut buf) {
+                Ok(()) => Ok(Term::Bin(BinVal::from_bytes(buf))),
+                Err(()) => Err(vm.make_error("badarg")),
+            }
+        }
+        ("list_to_binary", 1) => {
+            if !matches!(args[0], Term::Nil | Term::Cons(_)) {
+                return Some(Err(vm.make_error("badarg")));
+            }
             let mut buf = Vec::new();
             match collect_iolist(&args[0], &mut buf) {
                 Ok(()) => Ok(Term::Bin(BinVal::from_bytes(buf))),
@@ -455,6 +468,9 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
         }
         ("iolist_size", 1) => {
+            if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
+                return Some(Err(vm.make_error("badarg")));
+            }
             let mut buf = Vec::new();
             match collect_iolist(&args[0], &mut buf) {
                 Ok(()) => Ok(Term::Int(buf.len() as i128)),
@@ -1280,6 +1296,17 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Ok(b_atom(vm, true))
         }
         ("setnode", 2) | ("dflag_unicode_io", 1) => Err(vm.make_error("badarg")),
+        ("port_set_data", 2) => match &args[0] {
+            Term::Port(id) => {
+                vm.port_data.insert(*id, args[1].clone());
+                Ok(b_atom(vm, true))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("port_get_data", 1) => match &args[0] {
+            Term::Port(id) => Ok(vm.port_data.get(id).cloned().unwrap_or_else(|| Term::Atom(vm.intern("undefined")))),
+            _ => Err(vm.make_error("badarg")),
+        },
         ("yield", 0) => Ok(b_atom(vm, true)),
         ("module_loaded", 1) => match &args[0] {
             Term::Atom(m) => Ok(b_atom(vm, vm.mod_by_name.contains_key(m))),
@@ -2644,15 +2671,29 @@ fn bif_unicode(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>>
             Term::Bin(b) if b.bit_len % 8 == 0 => Ok(b_atom(vm, b.to_bytes_aligned().is_ascii())),
             _ => Err(vm.make_error("badarg")),
         },
-        ("characters_to_list", 1) | ("characters_to_list", 2) => match term_to_utf8_string(&args[0]) {
-            Ok(s) => Ok(Term::string(&s)),
-            Err(()) => Err(vm.make_error("badarg")),
-        },
-        ("characters_to_binary", 1) | ("characters_to_binary", 2) => match term_to_utf8_string(&args[0]) {
-            Ok(s) => Ok(Term::Bin(BinVal::from_bytes(s.into_bytes()))),
-            Err(()) => Err(vm.make_error("badarg")),
-        },
-        ("characters_to_binary", 3) => match term_to_utf8_string(&args[0]) {
+        ("characters_to_list", 1) | ("characters_to_list", 2) => {
+            if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
+                return Some(Err(vm.make_error("badarg")));
+            }
+            match term_to_utf8_string(&args[0]) {
+                Ok(s) => Ok(Term::string(&s)),
+                Err(()) => Err(vm.make_error("badarg")),
+            }
+        }
+        ("characters_to_binary", 1) | ("characters_to_binary", 2) => {
+            if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
+                return Some(Err(vm.make_error("badarg")));
+            }
+            match term_to_utf8_string(&args[0]) {
+                Ok(s) => Ok(Term::Bin(BinVal::from_bytes(s.into_bytes()))),
+                Err(()) => Err(vm.make_error("badarg")),
+            }
+        }
+        ("characters_to_binary", 3) => {
+            if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
+                return Some(Err(vm.make_error("badarg")));
+            }
+            match term_to_utf8_string(&args[0]) {
             Ok(s) => {
                 let bytes = match &args[2] {
                     Term::Atom(a) if vm.atoms.get(*a) == "utf8" => s.into_bytes(),
@@ -2681,7 +2722,8 @@ fn bif_unicode(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>>
                 Ok(Term::Bin(BinVal::from_bytes(bytes)))
             }
             Err(()) => Err(vm.make_error("badarg")),
-        },
+        }
+        }
         _ => return None,
     })
 }
@@ -8757,15 +8799,116 @@ fn bif_erl_prim_loader(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Ter
 
 fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
+        ("close", 1) => match &args[0] {
+            Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("gethostname", 1) => match &args[0] {
+            Term::Port(_) => {
+                let h = fs::read_to_string("/etc/hostname").unwrap_or_else(|_| "localhost".into());
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::string(h.trim())]))
+            }
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("getiflist", 1) => match &args[0] {
+            Term::Port(_) => Ok(Term::tuple(vec![
+                Term::Atom(vm.intern("ok")),
+                Term::list(vec![Term::string("lo")]),
+            ])),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("getif", 1) => match &args[0] {
+            Term::Port(_) => Ok(Term::tuple(vec![
+                Term::Atom(vm.intern("ok")),
+                Term::list(vec![Term::tuple(vec![
+                    Term::tuple(vec![Term::Int(127), Term::Int(0), Term::Int(0), Term::Int(1)]),
+                    Term::tuple(vec![Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0)]),
+                    Term::tuple(vec![Term::Int(255), Term::Int(0), Term::Int(0), Term::Int(0)]),
+                ])]),
+            ])),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("getifaddrs", 1) => match &args[0] {
+            Term::Port(_) => {
+                let lo = Term::tuple(vec![
+                    Term::string("lo"),
+                    Term::list(vec![
+                        Term::tuple(vec![
+                            Term::Atom(vm.intern("flags")),
+                            Term::list(vec![
+                                Term::Atom(vm.intern("up")),
+                                Term::Atom(vm.intern("loopback")),
+                                Term::Atom(vm.intern("running")),
+                            ]),
+                        ]),
+                        Term::tuple(vec![
+                            Term::Atom(vm.intern("addr")),
+                            Term::tuple(vec![Term::Int(127), Term::Int(0), Term::Int(0), Term::Int(1)]),
+                        ]),
+                        Term::tuple(vec![
+                            Term::Atom(vm.intern("netmask")),
+                            Term::tuple(vec![Term::Int(255), Term::Int(0), Term::Int(0), Term::Int(0)]),
+                        ]),
+                        Term::tuple(vec![
+                            Term::Atom(vm.intern("addr")),
+                            Term::tuple(vec![Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(1)]),
+                        ]),
+                        Term::tuple(vec![
+                            Term::Atom(vm.intern("netmask")),
+                            Term::tuple(vec![Term::Int(65535), Term::Int(65535), Term::Int(65535), Term::Int(65535), Term::Int(65535), Term::Int(65535), Term::Int(65535), Term::Int(65535)]),
+                        ]),
+                        Term::tuple(vec![
+                            Term::Atom(vm.intern("hwaddr")),
+                            Term::list(vec![Term::Int(0); 6]),
+                        ]),
+                    ]),
+                ]);
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::list(vec![lo])]))
+            }
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("setopts", 2) | ("setopt", 3) | ("chgopt", 3) | ("chgopts", 2) | ("ifset", 3) => match &args[0] {
+            Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("getopts", 2) => match &args[0] {
+            Term::Port(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Nil])),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("ifget", 3) => match &args[0] {
+            Term::Port(_) => {
+                let mut out = Vec::new();
+                if let Some(opts) = args[2].to_vec() {
+                    for o in opts {
+                        if let Term::Atom(a) = o {
+                            match vm.atoms.get(a) {
+                                "addr" => out.push(Term::tuple(vec![Term::Atom(a), Term::tuple(vec![Term::Int(127), Term::Int(0), Term::Int(0), Term::Int(1)])])),
+                                "broadaddr" => out.push(Term::tuple(vec![Term::Atom(a), Term::tuple(vec![Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0)])])),
+                                "netmask" => out.push(Term::tuple(vec![Term::Atom(a), Term::tuple(vec![Term::Int(255), Term::Int(0), Term::Int(0), Term::Int(0)])])),
+                                "flags" => out.push(Term::tuple(vec![Term::Atom(a), Term::list(vec![Term::Atom(vm.intern("up")), Term::Atom(vm.intern("loopback")), Term::Atom(vm.intern("running"))])])),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::list(out)]))
+            }
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("bind", 3) => match &args[0] {
+            Term::Port(_) => {
+                let pnum = match args[2] { Term::Int(n) => n, _ => 0 };
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Int(pnum)]))
+            }
+            _ => Err(vm.make_error("function_clause")),
+        },
         ("accept", 1 | 2 | 3) | ("async_accept", 2) | ("async_connect", 4) | ("async_recv", 3)
-        | ("bind", 3) | ("chgopt", 3) | ("chgopts", 2) | ("close", 1)
         | ("connect", 3 | 4) | ("connectx", 2 | 3) | ("ctl_cmd", 3)
-        | ("getfd", 1) | ("gethostname", 1) | ("getif", 1) | ("getifaddrs", 1)
-        | ("getiflist", 1) | ("getindex", 1) | ("getopts", 2) | ("getstat", 2)
-        | ("getstatus", 1) | ("gettype", 1) | ("ifget", 3) | ("ifset", 3)
+        | ("getfd", 1) | ("getindex", 1) | ("getstat", 2)
+        | ("getstatus", 1) | ("gettype", 1)
         | ("ignorefd", 2) | ("listen", 1 | 2) | ("peeloff", 2) | ("peername", 1)
         | ("peernames", 1 | 2) | ("recv", 2 | 3) | ("recvfrom", 2 | 3)
-        | ("send", 2 | 3) | ("sendmsg", 3) | ("sendto", 3 | 4) | ("setopt", 3) | ("setopts", 2)
+        | ("send", 2 | 3) | ("sendmsg", 3) | ("sendto", 3 | 4)
         | ("shutdown", 2) | ("sockname", 1) | ("socknames", 1 | 2) | ("unrecv", 2)
         | ("attach", 1) | ("detach", 1) => {
             if !matches!(args[0], Term::Port(_)) {
@@ -8774,10 +8917,20 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
                 Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("closed"))]))
             }
         }
-        ("open", 2 | 3 | 4) => Ok(Term::tuple(vec![
-            Term::Atom(vm.intern("error")),
-            Term::Atom(vm.intern("eafnosupport")),
-        ])),
+        ("open", 2 | 3 | 4) => match (&args[0], &args[1]) {
+            (Term::Atom(proto), Term::Atom(fam))
+                if matches!(vm.atoms.get(*proto), "udp" | "tcp")
+                && matches!(vm.atoms.get(*fam), "inet" | "inet6") =>
+            {
+                let id = vm.next_port;
+                vm.next_port += 1;
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Port(id)]))
+            }
+            _ => Ok(Term::tuple(vec![
+                Term::Atom(vm.intern("error")),
+                Term::Atom(vm.intern("eafnosupport")),
+            ])),
+        },
         ("is_sockopt_val", 2) => Ok(b_atom(vm, false)),
         _ => return None,
     })
