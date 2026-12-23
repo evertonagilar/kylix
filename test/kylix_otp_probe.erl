@@ -38,6 +38,8 @@ invoke(M,F,Args) ->
             {ok,iterator_items(Next)};
         L when M =:= maps, (F =:= keys orelse F =:= values orelse F =:= to_list) ->
             {ok,lists:sort(L)};
+        L when M =:= proplists, F =:= get_keys, is_list(L) ->
+            {ok,lists:sort(L)};
         Bytes when M =:= crypto, F =:= strong_rand_bytes, is_binary(Bytes) ->
             {ok,byte_size(Bytes)};
         Bytes when M =:= rand, F =:= bytes, is_binary(Bytes) ->

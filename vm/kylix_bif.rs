@@ -30,7 +30,8 @@ pub fn try_bif(
     if vm.otp_libs && (matches!(m.as_str(),
             "queue" | "orddict" | "gb_trees" | "proplists" | "base64" | "calendar" | "uri_string"
             | "json" | "io_lib" | "rand" | "sets" | "filename" | "filelib" | "httpd_util"
-            | "sys" | "qlc" | "proc_lib" | "timer" | "gen_server" | "supervisor")
+            | "sys" | "qlc" | "proc_lib" | "timer" | "gen_server" | "supervisor"
+            | "mnesia" | "gen_tcp" | "error_logger" | "net_adm" | "inet_parse")
         || (m == "binary" && f == "replace")
         || (m == "string" && matches!(f.as_str(), "slice" | "split"))
         || (m == "lists" && f == "seq")
