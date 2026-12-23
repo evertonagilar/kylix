@@ -787,3 +787,33 @@ Continuação da escalada de conformidade na suíte completa do **Erlang/OTP 29.
 - `otp_timeout`: **58**, `otp_incomplete`: **14**, `vm_timeout`: **13**, `vm_incomplete`: **2**.
 
 ---
+
+
+### 45. Assistente (2026-12-23T09:20:00-03:00) — Benchmark em 6 Projetos Reais + Conformidade OTP 29.2.1 (96,40% → 97,03%!)
+
+**1. Benchmark em 6 projetos reais do ecossistema Erlang (`erlc` vs `Kylix (BEAM)` vs `Kylix (kylix_vm)`):**
+- **Ranch (17/17):** `Kylix (BEAM)` **2,8× mais rápido** (0,14s vs 0,39s); `kylix_vm` **2,8× menos RAM** (35,5 MB vs 100,1 MB).
+- **Cowlib (25/25):** `Kylix (BEAM)` **8,5× mais rápido** (0,74s vs 6,33s) e **39% menos RAM** (278 MB vs 453 MB); `kylix_vm` 25/25 OK (390 MB).
+- **Cowboy (28/28):** `Kylix (BEAM)` **4,8× mais rápido** (0,22s vs 1,05s) e **-20% RAM**; `kylix_vm` **2,2× menos RAM** (63,8 MB vs 137,6 MB).
+- **JSX (9/9):** `Kylix (BEAM)` **3,5× mais rápido** (0,13s vs 0,46s); `kylix_vm` **2,2× menos RAM** (54,1 MB vs 120,1 MB).
+- **RabbitMQ `rabbit_common` (63/63):** `Kylix (BEAM)` **4,3× mais rápido** (0,29s vs 1,26s); `kylix_vm` **2,0× menos RAM** (59,4 MB vs 117,9 MB). (Core `rabbit`: 105/237 compilados sem deps externas Bazel, 105/105 OK no `beam_validator`.)
+- **Apache CouchDB (6 core apps, 200/201):** `Kylix (BEAM)` **4,9× mais rápido** (0,99s vs 4,85s) e **-8% RAM**; `kylix_vm` **36% menos RAM** (94,2 MB vs 147,5 MB) — **0 falhas no `beam_validator`**.
+- **Runtime (2.000 roundtrips JSX + 5.000 parses HTTP/1.1 Cowlib):** `kylix_vm` executou com **10,9 MB RAM** contra **73,5 MB** da BEAM (**6,7× menos RAM**).
+
+**2. Conformidade OTP 29.2.1 (`8d4a469` → `09b82c5` em `origin/main`):**
+- **Total:** `7.761 / 8.051 (96,40%)` → **`7.812 / 8.051 (97,03%)`** (**+1.912 funções** desde o baseline de 73,3%!)
+- **Módulos 100% PASSED:** `291 / 393` → **`304 / 393`** (**77,4% de todos os módulos do OTP 29.2.1 em 100%!**)
+  - Novos módulos 100% PASSED: `crypto` (105/105!), `inet` (101/101!), `code_server`, `net_adm`, `erl_epmd`, `inet_epmd_dist`, `local_tcp`, `escript`, `erpc`, `dtls_v1`, `ssl_session`, `ssl_trace`, `mnesia_lib`, `mnesia_schema`, `raw_file_io_delayed`, `logger_sup`, `logger_proxy`.
+- **`diff`:** `135` → **`84`** (**apenas 84 diffs em todas as 8.051 funções!**)
+- **`vm_undef`:** `68`, **`otp_timeout`:** `58`, **`otp_incomplete`:** `14`, **`vm_timeout`:** `13`, **`vm_incomplete`:** `2`.
+
+**Principais avanços técnicos:**
+- **DEFLATE / zlib inflate puro em Rust** (RFC 1950/1951, zero crates externos) + tag ETF `80` (`COMPRESSED_EXT`) + leitura real de chunks `Docs` (EEP-48) em `code:get_doc/1`;
+- `code:lib_dir/1,2` com suporte a `ERL_LIBS` e `code:priv_dir/1` com fallback para `<otp_lib>/<app>-*/priv`;
+- Módulo NIF `prim_buffer` (`new/0`, `size/1`, `write/2`, `read/2`, `copying_read/2`, `skip/2`, `wipe/1`, `peek_head/1`);
+- `re:run/2,3` com `global` e `{capture, ..., binary | list | index}` + escapes PCRE `\v`, `\V`, `\h`, `\H`, `\n`, `\r`, `\t`, `\f`;
+- `io:format/1,2,3` aceitando `Atom` e rejeitando inteiros soltos; `io:put_chars/1,2` aceitando `unicode:chardata()`;
+- `init:get_plain_arguments/0` real via `vm.plain_args`, `socket` (`info/0`, `protocols/0`, `open/2,3`), `prim_inet:bind/3` validando `undefined`, `crypto:info_lib/0`, `application:start/2` ordem de validação.
+- Todas as 5 suítes de regressão 100% verdes (`test-vm`, `test-bifs`, `test-emsutil`, `test-emsbus-vm`, `test-otp-libs`).
+
+---
