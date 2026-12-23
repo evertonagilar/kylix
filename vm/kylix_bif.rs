@@ -669,6 +669,20 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             },
             _ => Err(vm.make_error("badarg")),
         },
+        ("unregister", 1) => match &args[0] {
+            Term::Atom(name) => {
+                if vm.registered.remove(name).is_some() {
+                    Ok(b_atom(vm, true))
+                } else {
+                    Err(vm.make_error("badarg"))
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("registered", 0) => {
+            let names: Vec<Term> = vm.registered.keys().map(|&a| Term::Atom(a)).collect();
+            Ok(Term::list(names))
+        }
         ("put", 2) => {
             let prev = vm.procs[proc_idx].dict.insert(OrdTerm(args[0].clone()), args[1].clone());
             Ok(prev.unwrap_or_else(|| Term::Atom(vm.intern("undefined"))))
@@ -932,6 +946,12 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     Ok(b_atom(vm, old))
                 } else { Err(vm.make_error("badarg")) }
             }
+            Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "monitor_nodes") => {
+                match is_true(&vm.atoms, &args[1]) {
+                    Some(_) => Ok(Term::Int(0)),
+                    None => Err(vm.make_error("badarg")),
+                }
+            }
             _ => Ok(Term::Atom(vm.intern("normal"))),
         },
         ("is_process_alive", 1) => match &args[0] {
@@ -1141,9 +1161,17 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 let n = vm.node_name.clone();
                 Ok(Term::list(vec![Term::Atom(vm.intern(&n))]))
             }
-            Term::Atom(_) => Ok(Term::Nil),
+            Term::Atom(_) | Term::Nil | Term::Cons(_) => Ok(Term::Nil),
             _ => Err(vm.make_error("badarg")),
         },
+        ("nodes", 2) => match (&args[0], &args[1]) {
+            (Term::Atom(_) | Term::Nil | Term::Cons(_), Term::Map(_)) => Ok(Term::Nil),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("term_to_iovec", 1) | ("term_to_iovec", 2) => {
+            let bytes = encode_etf(&args[0], &vm.atoms);
+            Ok(Term::list(vec![Term::Bin(BinVal::from_bytes(bytes))]))
+        }
         ("get_cookie", 0) => {
             let s = vm.cookie.clone();
             Ok(Term::Atom(vm.intern(&s)))

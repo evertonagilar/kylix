@@ -103,22 +103,27 @@ invoke(M,F,Args) ->
     catch Class:Reason -> {Class,Reason} end.
 
 boot_kernel_services() ->
-    case whereis(inet_db) of
+    OldTrap = process_flag(trap_exit, true),
+    boot_one(inet_db, fun() -> inet_db:start_link() end),
+    boot_one(logger, fun() -> logger_server:start_link() end),
+    boot_one(global_name_server, fun() -> global:start_link() end),
+    boot_one(global_group, fun() -> global_group:start_link() end),
+    flush_exits(),
+    process_flag(trap_exit, OldTrap),
+    ok.
+
+boot_one(Name, StartFun) ->
+    case whereis(Name) of
         undefined ->
-            try inet_db:start_link() of
-                {ok, P1} -> unlink(P1);
-                _ -> ok
-            catch _:_ -> ok end;
-        _ -> ok
-    end,
-    case whereis(logger) of
-        undefined ->
-            try logger_server:start_link() of
-                {ok, P2} -> unlink(P2);
+            try StartFun() of
+                {ok, P} -> unlink(P);
                 _ -> ok
             catch _:_ -> ok end;
         _ -> ok
     end.
+
+flush_exits() ->
+    receive {'EXIT', _, _} -> flush_exits() after 0 -> ok end.
 
 iterator_items(none) -> [];
 iterator_items({K,V,Iter}) -> [{K,V}|iterator_items(maps:next(Iter))].
