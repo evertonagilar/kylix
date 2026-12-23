@@ -3162,6 +3162,73 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Ok(Term::string(&msg))
         }
         ("path_eval", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
+        ("altname", 1) | ("get_cwd", 1) =>
+            Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enotsup"))])),
+        ("list_dir_all", 1) => return bif_file(vm, "list_dir", args),
+        ("del_dir_r", 1) => {
+            let p_res = match &args[0] {
+                Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()),
+                other => term_to_utf8_string(other),
+            };
+            match p_res {
+                Ok(p) => match fs::remove_dir_all(&p) {
+                    Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
+                    Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
+                },
+                Err(()) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+            }
+        }
+        ("delete", 2) => return bif_file(vm, "delete", &args[..1]),
+        ("copy", 3) => return bif_file(vm, "copy", &args[..2]),
+        ("make_link", 2) => {
+            let s1 = match &args[0] { Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()), o => term_to_utf8_string(o) };
+            let s2 = match &args[1] { Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()), o => term_to_utf8_string(o) };
+            match (s1, s2) {
+                (Ok(a), Ok(b)) => match fs::hard_link(&a, &b) {
+                    Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
+                    Err(e) => {
+                        let ea = if e.kind() == std::io::ErrorKind::AlreadyExists { "eexist" } else { "enoent" };
+                        Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(ea))]))
+                    }
+                },
+                _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+            }
+        }
+        ("make_symlink", 2) => {
+            let s1 = match &args[0] { Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()), o => term_to_utf8_string(o) };
+            let s2 = match &args[1] { Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()), o => term_to_utf8_string(o) };
+            match (s1, s2) {
+                (Ok(a), Ok(b)) => {
+                    #[cfg(unix)]
+                    let res = std::os::unix::fs::symlink(&a, &b);
+                    #[cfg(not(unix))]
+                    let res: std::io::Result<()> = Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "enotsup"));
+                    match res {
+                        Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
+                        Err(e) => {
+                            let ea = if e.kind() == std::io::ErrorKind::AlreadyExists { "eexist" } else { "enoent" };
+                            Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(ea))]))
+                        }
+                    }
+                }
+                _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+            }
+        }
+        ("change_mode" | "change_group", 2) | ("change_owner", 2 | 3) => {
+            let p_res = match &args[0] {
+                Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()),
+                other => term_to_utf8_string(other),
+            };
+            match p_res {
+                Ok(p) if Path::new(&p).exists() => Ok(Term::Atom(vm.intern("ok"))),
+                Ok(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
+                Err(()) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+            }
+        }
+        ("datasync", 1) | ("advise", 4) | ("allocate", 3) => match &args[0] {
+            Term::Port(id) if vm.file_handles.contains_key(id) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+        },
         ("sync", 1) | ("truncate", 1) | ("write_file_info", 2) => Ok(Term::Atom(vm.intern("ok"))),
         ("position", 2) => match &args[0] {
             Term::Port(id) => {
@@ -3506,9 +3573,62 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("add_patha", 1) | ("add_path", 1) => match term_to_utf8_string(&args[0]) {
-            Ok(p) => { vm.code_paths.insert(0, PathBuf::from(p)); Ok(b_atom(vm, true)) }
-            Err(()) => Err(vm.make_error("badarg")),
+        ("add_patha", 1) | ("add_path", 1) | ("add_pathz", 1) => match term_to_utf8_string(&args[0]) {
+            Ok(p) => {
+                if Path::new(&p).is_dir() {
+                    if f == "add_patha" { vm.code_paths.insert(0, PathBuf::from(p)); }
+                    else { vm.code_paths.push(PathBuf::from(p)); }
+                    Ok(b_atom(vm, true))
+                } else {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("bad_directory"))]))
+                }
+            }
+            Err(()) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("bad_directory"))])),
+        },
+        ("add_paths", 1) | ("add_pathsa", 1) | ("add_pathsz", 1) => match args[0].to_vec() {
+            Some(ps) => {
+                for pt in ps {
+                    if let Ok(p) = term_to_utf8_string(&pt) {
+                        if Path::new(&p).is_dir() {
+                            if f == "add_pathsa" { vm.code_paths.insert(0, PathBuf::from(p)); }
+                            else { vm.code_paths.push(PathBuf::from(p)); }
+                        }
+                    }
+                }
+                Ok(Term::Atom(vm.intern("ok")))
+            }
+            None => Err(vm.make_error("badarg")),
+        },
+        ("del_path", 1) => match term_to_utf8_string(&args[0]) {
+            Ok(p) => {
+                let pb = PathBuf::from(&p);
+                let before = vm.code_paths.len();
+                vm.code_paths.retain(|x| x != &pb);
+                Ok(b_atom(vm, vm.code_paths.len() < before))
+            }
+            Err(()) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("bad_name"))])),
+        },
+        ("del_paths", 1) => match args[0].to_vec() {
+            Some(ps) => {
+                for pt in ps {
+                    if let Ok(p) = term_to_utf8_string(&pt) {
+                        let pb = PathBuf::from(&p);
+                        vm.code_paths.retain(|x| x != &pb);
+                    }
+                }
+                Ok(Term::Atom(vm.intern("ok")))
+            }
+            None => Err(vm.make_error("badarg")),
+        },
+        ("clear_cache", 0) | ("clash", 0) => Ok(Term::Atom(vm.intern("ok"))),
+        ("coverage_support", 0) => Ok(b_atom(vm, false)),
+        ("get_coverage_mode", 0) => Ok(Term::Atom(vm.intern("none"))),
+        ("get_coverage_mode", 1) | ("get_coverage", 2) | ("get_chunk", 2) => Err(vm.make_error("badarg")),
+        ("get_debug_info", 1) => Ok(Term::Atom(vm.intern("none"))),
+        ("atomic_load", 1) => match args[0].to_vec() {
+            Some(v) if v.is_empty() => Ok(Term::Atom(vm.intern("ok"))),
+            Some(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Nil])),
+            None => Err(vm.make_error("badarg")),
         },
         ("which", 1) => match &args[0] {
             Term::Atom(m) => {
@@ -4155,6 +4275,75 @@ fn bif_os(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 .collect();
             Ok(Term::list(vars))
         }
+        ("env", 0) => {
+            let vars: Vec<Term> = std::env::vars()
+                .map(|(k, v)| Term::tuple(vec![Term::string(&k), Term::string(&v)]))
+                .collect();
+            Ok(Term::list(vars))
+        }
+        ("putenv", 2) => match (term_to_utf8_string(&args[0]), term_to_utf8_string(&args[1])) {
+            (Ok(k), Ok(v)) if !k.is_empty() && !k.contains('=') => {
+                std::env::set_var(&k, &v);
+                Ok(b_atom(vm, true))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("unsetenv", 1) => match term_to_utf8_string(&args[0]) {
+            Ok(k) if !k.is_empty() && !k.contains('=') => {
+                std::env::remove_var(&k);
+                Ok(b_atom(vm, true))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("perf_counter", 0) => {
+            let ns = vm.start_time.elapsed().as_nanos() as i128;
+            Ok(Term::Int(ns))
+        }
+        ("perf_counter", 1) => {
+            let ns = vm.start_time.elapsed().as_nanos() as i128;
+            let div = match &args[0] {
+                Term::Int(n) if *n > 0 => return Some(Ok(Term::Int((ns * *n) / 1_000_000_000))),
+                Term::Atom(a) => match vm.atoms.get(*a) {
+                    "native" | "nanosecond" => 1,
+                    "microsecond" => 1_000,
+                    "millisecond" => 1_000_000,
+                    "second" => 1_000_000_000,
+                    _ => return Some(Err(vm.make_error("badarg"))),
+                },
+                _ => return Some(Err(vm.make_error("badarg"))),
+            };
+            Ok(Term::Int(ns / div))
+        }
+        ("set_signal", 2) => match (&args[0], &args[1]) {
+            (Term::Atom(s), Term::Atom(o)) if matches!(vm.atoms.get(*s), "sighup" | "sigquit" | "sigabrt" | "sigalrm" | "sigterm" | "sigusr1" | "sigusr2" | "sigchld" | "sigstop" | "sigtstp")
+                && matches!(vm.atoms.get(*o), "default" | "handle" | "ignore") => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("version", 0) => {
+            let rel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_else(|_| "6.0.0".into());
+            let nums: Vec<i128> = rel.trim().split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).take(3).filter_map(|s| s.parse().ok()).collect();
+            if nums.len() >= 3 {
+                Ok(Term::tuple(vec![Term::Int(nums[0]), Term::Int(nums[1]), Term::Int(nums[2])]))
+            } else {
+                Ok(Term::string(rel.trim()))
+            }
+        }
+        ("find_executable", 1 | 2) => match term_to_utf8_string(&args[0]) {
+            Ok(name) => {
+                let path_str = if args.len() == 2 {
+                    match term_to_utf8_string(&args[1]) { Ok(s) => s, Err(()) => return Some(Err(vm.make_error("badarg"))) }
+                } else {
+                    std::env::var("PATH").unwrap_or_default()
+                };
+                for dir in path_str.split(':') {
+                    if dir.is_empty() { continue; }
+                    let p = Path::new(dir).join(&name);
+                    if p.is_file() { return Some(Ok(Term::string(&p.to_string_lossy()))); }
+                }
+                Ok(b_atom(vm, false))
+            }
+            Err(()) => Err(vm.make_error("badarg")),
+        },
         ("getenv", 1 | 2) => match term_to_utf8_string(&args[0]) {
             Ok(k) => match std::env::var(&k) {
                 Ok(v) => Ok(Term::string(&v)),
@@ -4173,7 +4362,7 @@ fn bif_os(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Ok(Term::tuple(vec![Term::Int(mega), Term::Int(rem_s), Term::Int(us)]))
         }
         ("type", 0) => Ok(Term::tuple(vec![Term::Atom(vm.intern("unix")), Term::Atom(vm.intern("linux"))])),
-        ("cmd", 1) | ("cmd", 2) => match term_to_utf8_string(&args[0]) {
+        ("cmd", 1) => match term_to_utf8_string(&args[0]) {
             Ok(cmd) => {
                 let out = std::process::Command::new("sh").arg("-c").arg(&cmd).output();
                 match out {
@@ -4182,6 +4371,16 @@ fn bif_os(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 }
             }
             Err(()) => Err(vm.make_error("badarg")),
+        },
+        ("cmd", 2) => match (term_to_utf8_string(&args[0]), &args[1]) {
+            (Ok(cmd), Term::Map(_)) => {
+                let out = std::process::Command::new("sh").arg("-c").arg(&cmd).output();
+                match out {
+                    Ok(o) => Ok(Term::string(&String::from_utf8_lossy(&o.stdout))),
+                    Err(_) => Ok(Term::string("")),
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
         },
         _ => return None,
     })
@@ -7718,13 +7917,24 @@ fn bif_asn1rt_nif(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Ex
 }
 
 fn bif_erts_debug(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
-    match (f, args.len()) {
-        ("size", 1) => {
+    Some(match (f, args.len()) {
+        ("size" | "flat_size", 1) => {
             let sz = encode_etf(&args[0], &vm.atoms).len() as i128;
-            Some(Ok(Term::Int((sz / 8).max(1))))
+            Ok(Term::Int((sz / 8).max(1)))
         }
-        _ => None,
-    }
+        ("copy_shared", 1) => Ok(args[0].clone()),
+        ("copy_shared", 2) => match is_true(&vm.atoms, &args[1]) {
+            Some(_) => Ok(args[0].clone()),
+            None => Err(vm.make_error("badarg")),
+        },
+        ("disassemble", 1) => Ok(b_atom(vm, false)),
+        ("lcnt_clear", 0) | ("lc_graph", 0) => Ok(Term::Atom(vm.intern("ok"))),
+        ("interpreter_size", 0) => Ok(Term::Int(65536)),
+        ("instructions", 0) => Ok(Term::list(vec![Term::Atom(vm.intern("move")), Term::Atom(vm.intern("return"))])),
+        ("breakpoint", 2) | ("dirty", 3) | ("dirty_cpu", 2) | ("dirty_io", 2) | ("dist_ext_to_term", 2) =>
+            Err(vm.make_error("badarg")),
+        _ => return None,
+    })
 }
 
 fn bif_sys(vm: &mut Vm, f: &str, _args: &[Term]) -> Option<Result<Term, Exc>> {

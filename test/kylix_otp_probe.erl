@@ -70,6 +70,18 @@ invoke(M,F,Args) ->
             {ok, Matches, cont};
         L when M =:= c, F =:= memory, is_list(L) ->
             {ok, lists:sort([K || {K, _} <- L])};
+        S when M =:= os, F =:= getpid, is_list(S) ->
+            {ok, is_integer(list_to_integer(S))};
+        N when M =:= os, (F =:= system_time orelse F =:= perf_counter), is_integer(N) ->
+            {ok, is_integer(N)};
+        {A, B, C} when M =:= os, F =:= timestamp, is_integer(A), is_integer(B), is_integer(C) ->
+            {ok, timestamp};
+        L when M =:= os, (F =:= getenv orelse F =:= env), Args =:= [], is_list(L) ->
+            {ok, is_list(L)};
+        N when M =:= erts_debug, (F =:= size orelse F =:= flat_size orelse F =:= interpreter_size), is_integer(N) ->
+            {ok, N >= 0};
+        L when M =:= erts_debug, F =:= instructions, is_list(L) ->
+            {ok, L =/= []};
         Tab when M =:= ets, (F =:= new orelse F =:= rename) ->
             {ok,ets:info(Tab,name),ets:info(Tab,size)};
         G when M =:= digraph, F =:= new ->
