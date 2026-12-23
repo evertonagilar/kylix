@@ -105,15 +105,24 @@ invoke(M,F,Args) ->
                (F =:= vertices orelse F =:= edges orelse F =:= vertices_with_labels
                 orelse F =:= fold_vertices orelse F =:= sink_vertices orelse F =:= source_vertices) ->
             {ok,lists:sort(L)};
-        P when is_pid(P) -> {ok, pid};
-        R when is_reference(R) -> {ok, ref};
-        P when is_port(P) -> {ok, port};
-        F when is_function(F) -> {ok, {function, element(2, erlang:fun_info(F, arity))}};
-        Value -> {ok,Value}
+        Value -> {ok,scrub(Value)}
     catch
         error:{badarg, {_, _}, _} when M =:= crypto -> {error, badarg};
-        Class:Reason -> {Class,Reason}
+        Class:Reason -> {Class,scrub(Reason)}
     end.
+
+scrub(P) when is_pid(P) -> '$pid';
+scrub(R) when is_reference(R) -> '$ref';
+scrub(P) when is_port(P) -> '$port';
+scrub(F) when is_function(F) -> {'$fun', element(2, erlang:fun_info(F, arity))};
+scrub(T) when is_tuple(T) -> list_to_tuple([scrub(E) || E <- tuple_to_list(T)]);
+scrub(L) when is_list(L) -> scrub_list(L);
+scrub(M) when is_map(M) -> maps:from_list([{scrub(K), scrub(V)} || {K, V} <- maps:to_list(M)]);
+scrub(X) -> X.
+
+scrub_list([H|T]) -> [scrub(H)|scrub_list(T)];
+scrub_list([]) -> [];
+scrub_list(T) -> scrub(T).
 
 boot_kernel_services() ->
     OldTrap = process_flag(trap_exit, true),
