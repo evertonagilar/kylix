@@ -3267,8 +3267,10 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Ok(Term::string(&msg))
         }
         ("path_eval", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
-        ("altname", 1) | ("get_cwd", 1) =>
+        ("altname", 1) =>
             Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enotsup"))])),
+        ("get_cwd", 1) =>
+            Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))])),
         ("list_dir_all", 1) => return bif_file(vm, "list_dir", args),
         ("del_dir_r", 1) => {
             let p_res = match &args[0] {
@@ -7035,7 +7037,7 @@ fn bif_crypto(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             opad.extend_from_slice(&inner);
             Ok(Term::Bin(BinVal::from_bytes(hash_fn(&opad))))
         }
-        ("strong_rand_bytes", 1) => match args[0] {
+        ("strong_rand_bytes", 1) | ("strong_rand_bytes_nif", 1) => match args[0] {
             Term::Int(n) if n >= 0 => {
                 let mut out = vec![0u8; n as usize];
                 if let Ok(mut f) = fs::File::open("/dev/urandom") {
@@ -7195,6 +7197,7 @@ fn bif_crypto(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             Ok(Term::Bin(BinVal::from_bytes(dk)))
         }
         ("info_fips", 0) => Ok(Term::Atom(vm.intern("not_supported"))),
+        ("version", 0) => Ok(Term::string("5.11")),
         ("info_lib", 0) => Ok(Term::list(vec![Term::tuple(vec![
             Term::Bin(BinVal::from_bytes(b"OpenSSL".to_vec())),
             Term::Int(0),

@@ -43,8 +43,16 @@ invoke(M,F,Args) ->
             {ok,lists:sort(L)};
         Bytes when M =:= crypto, F =:= strong_rand_bytes, is_binary(Bytes) ->
             {ok,byte_size(Bytes)};
+        {N, S} when M =:= crypto, F =:= rand_plugin_next, is_integer(N) ->
+            {ok,{int,scrub(S)}};
+        {B, S} when M =:= crypto, F =:= rand_plugin_bytes, is_binary(B) ->
+            {ok,{byte_size(B),scrub(S)}};
+        {N, S} when M =:= crypto, F =:= rand_plugin_uniform, is_number(N) ->
+            {ok,{num,scrub(S)}};
         _State when M =:= crypto, F =:= hash_init ->
             {ok,hash_state};
+        {ok, {file_info, Size, Type, Access, _, _, _, _, _, _, _, _, _, _}} when M =:= file ->
+            {ok, {file_info, Size, Type, Access}};
         Bytes when M =:= rand, F =:= bytes, is_binary(Bytes) ->
             {ok,byte_size(Bytes)};
         X when M =:= rand, F =:= uniform, Args =:= [], is_float(X) ->
@@ -108,6 +116,7 @@ invoke(M,F,Args) ->
         Value -> {ok,scrub(Value)}
     catch
         error:{badarg, {_, _}, _} when M =:= crypto -> {error, badarg};
+        error:{Tag, Info, _} when M =:= crypto, is_map(Info), (Tag =:= badarg orelse Tag =:= error) -> {error, badarg};
         Class:Reason -> {Class,scrub(Reason)}
     end.
 
