@@ -32,6 +32,7 @@ pub fn try_bif(
             | "json" | "io_lib" | "rand" | "sets" | "filename" | "filelib" | "httpd_util"
             | "sys" | "qlc" | "proc_lib" | "timer" | "gen_server" | "supervisor"
             | "mnesia" | "gen_tcp" | "error_logger" | "net_adm" | "inet_parse" | "inet")
+        || (m == "file" && f != "native_name_encoding")
         || (m == "binary" && f == "replace")
         || (m == "string" && matches!(f.as_str(), "slice" | "split"))
         || (m == "lists" && f == "seq")
@@ -57,6 +58,10 @@ pub fn try_bif(
         "erl_debugger" => match (f.as_str(), args.len()) {
             ("supported", 0) => Some(Ok(b_atom(vm, false))),
             _ => None,
+        },
+        "net_kernel" if f == "dflag_unicode_io" && args.len() == 1 => match &args[0] {
+            Term::Pid(_) => Some(Ok(b_atom(vm, true))),
+            _ => Some(Err(vm.make_error("badarg"))),
         },
         "erl_prim_loader" => bif_erl_prim_loader(vm, &f, args),
         "seq_trace" => bif_seq_trace(vm, &f, args),
@@ -3371,6 +3376,115 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                         Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("eio"))])),
                     }
                 } else { Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("ebadf"))])) }
+            }
+            _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+        },
+        ("read_line", 1) => match &args[0] {
+            Term::Port(id) => {
+                if let Some(fh) = vm.file_handles.get_mut(id) {
+                    let mut buf = Vec::new();
+                    let mut byte = [0u8; 1];
+                    loop {
+                        match fh.read(&mut byte) {
+                            Ok(0) => break,
+                            Ok(_) => {
+                                buf.push(byte[0]);
+                                if byte[0] == b'\n' { break; }
+                            }
+                            Err(_) => return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("eio"))]))),
+                        }
+                    }
+                    if buf.is_empty() {
+                        Ok(Term::Atom(vm.intern("eof")))
+                    } else {
+                        Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Bin(BinVal::from_bytes(buf))]))
+                    }
+                } else {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("ebadf"))]))
+                }
+            }
+            _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+        },
+        ("pwrite", 3) => match (&args[0], &args[1]) {
+            (Term::Port(id), Term::Int(pos)) if *pos >= 0 => {
+                let mut buf = Vec::new();
+                if collect_iolist(&args[2], &mut buf).is_err() {
+                    return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])));
+                }
+                if let Some(fh) = vm.file_handles.get_mut(id) {
+                    let _ = fh.seek(SeekFrom::Start(*pos as u64));
+                    match fh.write_all(&buf) {
+                        Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
+                        Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("eio"))])),
+                    }
+                } else {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("ebadf"))]))
+                }
+            }
+            _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+        },
+        ("pread", 2) => match (&args[0], args[1].to_vec()) {
+            (Term::Port(id), Some(locs)) => {
+                let eof_a = vm.intern("eof");
+                if let Some(fh) = vm.file_handles.get_mut(id) {
+                    let mut out = Vec::new();
+                    for loc in locs {
+                        let Term::Tuple(t) = loc else {
+                            return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])));
+                        };
+                        if t.len() != 2 {
+                            return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])));
+                        }
+                        let (Term::Int(pos), Term::Int(len)) = (&t[0], &t[1]) else {
+                            return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])));
+                        };
+                        if *pos < 0 || *len < 0 {
+                            return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])));
+                        }
+                        let _ = fh.seek(SeekFrom::Start(*pos as u64));
+                        let mut buf = vec![0u8; *len as usize];
+                        match fh.read(&mut buf) {
+                            Ok(0) => out.push(Term::Atom(eof_a)),
+                            Ok(k) => { buf.truncate(k); out.push(Term::Bin(BinVal::from_bytes(buf))); }
+                            Err(_) => return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("eio"))]))),
+                        }
+                    }
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::list(out)]))
+                } else {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("ebadf"))]))
+                }
+            }
+            _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+        },
+        ("pwrite", 2) => match (&args[0], args[1].to_vec()) {
+            (Term::Port(id), Some(locs)) => {
+                if let Some(fh) = vm.file_handles.get_mut(id) {
+                    for loc in locs {
+                        let Term::Tuple(t) = loc else {
+                            return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])));
+                        };
+                        if t.len() != 2 {
+                            return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])));
+                        }
+                        let Term::Int(pos) = t[0] else {
+                            return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])));
+                        };
+                        if pos < 0 {
+                            return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])));
+                        }
+                        let mut buf = Vec::new();
+                        if collect_iolist(&t[1], &mut buf).is_err() {
+                            return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])));
+                        }
+                        let _ = fh.seek(SeekFrom::Start(pos as u64));
+                        if fh.write_all(&buf).is_err() {
+                            return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("eio"))])));
+                        }
+                    }
+                    Ok(Term::Atom(vm.intern("ok")))
+                } else {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("ebadf"))]))
+                }
             }
             _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
         },
@@ -8767,8 +8881,38 @@ fn bif_prim_tty(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>
     })
 }
 
+fn unwrap_file_desc(t: &Term, atoms: &AtomTable) -> Term {
+    if let Term::Tuple(v) = t {
+        if v.len() == 3 && matches!(v[0], Term::Atom(a) if atoms.get(a) == "file_descriptor") {
+            return v[2].clone();
+        }
+    }
+    t.clone()
+}
+
 fn bif_prim_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     match (f, args.len()) {
+        ("open", 2) => match bif_file(vm, "open", args) {
+            Some(Ok(Term::Tuple(ref v)))
+                if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "ok") =>
+            {
+                let fd = Term::tuple(vec![
+                    Term::Atom(vm.intern("file_descriptor")),
+                    Term::Atom(vm.intern("prim_file")),
+                    v[1].clone(),
+                ]);
+                Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), fd])))
+            }
+            other => other,
+        },
+        ("close", 1) | ("read", 2) | ("read_line", 1) | ("write", 2)
+        | ("pread", 2) | ("pread", 3) | ("pwrite", 2) | ("pwrite", 3)
+        | ("position", 2) | ("sync", 1) | ("datasync", 1) | ("truncate", 1)
+        | ("advise", 4) | ("allocate", 3) => {
+            let mut unwrapped = args.to_vec();
+            unwrapped[0] = unwrap_file_desc(&args[0], &vm.atoms);
+            bif_file(vm, f, &unwrapped)
+        }
         ("write_file_info", 2) | ("write_file_info", 3) => match term_to_utf8_string(&args[0]) {
             Ok(p) => {
                 if Path::new(&p).exists() {

@@ -9,6 +9,7 @@ main([Input,Output]) ->
     Result = outcome(M,F,Args),
     ok = file:write_file(Output,term_to_binary(Result));
 main([]) ->
+    boot_one(file_server_2, fun() -> file_server:start_link() end),
     ok = application:start(crypto),
     {error,{not_started,public_key}} = application:start(ssl),
     {error,{not_started,public_key}} = application:start(ssl),
