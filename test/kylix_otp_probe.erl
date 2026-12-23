@@ -66,6 +66,8 @@ invoke(M,F,Args) ->
             {ok, proplists:get_value(name, Info), proplists:get_value(size, Info)};
         L when M =:= ets, F =:= all, is_list(L) ->
             {ok, is_list(L)};
+        L when M =:= c, F =:= memory, is_list(L) ->
+            {ok, lists:sort([K || {K, _} <- L])};
         Tab when M =:= ets, (F =:= new orelse F =:= rename) ->
             {ok,ets:info(Tab,name),ets:info(Tab,size)};
         G when M =:= digraph, F =:= new ->

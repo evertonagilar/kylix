@@ -929,6 +929,111 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             _ => Err(vm.make_error("badarg")),
         },
+        ("is_alive", 0) => Ok(b_atom(vm, false)),
+        ("processes", 0) => {
+            let pids: Vec<Term> = vm.procs.iter()
+                .filter(|p| !matches!(p.state, ProcState::Exited(_)))
+                .map(|p| Term::Pid(p.pid))
+                .collect();
+            Ok(Term::list(pids))
+        }
+        ("list_to_pid", 1) => match term_to_utf8_string(&args[0]) {
+            Ok(s) => {
+                let inner = s.strip_prefix('<').and_then(|x| x.strip_suffix('>'));
+                let parts: Vec<&str> = inner.map(|x| x.split('.').collect()).unwrap_or_default();
+                if parts.len() == 3 {
+                    if let (Ok(0u64), Ok(n), Ok(0u64)) = (parts[0].parse::<u64>(), parts[1].parse::<u64>(), parts[2].parse::<u64>()) {
+                        return Some(Ok(Term::Pid(n)));
+                    }
+                }
+                Err(vm.make_error("badarg"))
+            }
+            Err(()) => Err(vm.make_error("badarg")),
+        },
+        ("memory", 0) => {
+            let kv = |vm: &mut Vm, k: &str, v: i128| Term::tuple(vec![Term::Atom(vm.intern(k)), Term::Int(v)]);
+            let lst = vec![
+                kv(vm, "total", 1048576),
+                kv(vm, "processes", 262144),
+                kv(vm, "processes_used", 262144),
+                kv(vm, "system", 786432),
+                kv(vm, "atom", 65536),
+                kv(vm, "atom_used", 32768),
+                kv(vm, "binary", 16384),
+                kv(vm, "code", 131072),
+                kv(vm, "ets", 16384),
+            ];
+            Ok(Term::list(lst))
+        }
+        ("memory", 1) => {
+            let lookup_mem = |k: &str| -> Option<i128> {
+                match k {
+                    "total" => Some(1048576),
+                    "processes" | "processes_used" => Some(262144),
+                    "system" => Some(786432),
+                    "atom" => Some(65536),
+                    "atom_used" => Some(32768),
+                    "binary" | "ets" => Some(16384),
+                    "code" => Some(131072),
+                    _ => None,
+                }
+            };
+            match &args[0] {
+                Term::Atom(a) => match lookup_mem(vm.atoms.get(*a)) {
+                    Some(v) => Ok(Term::Int(v)),
+                    None => Err(vm.make_error("badarg")),
+                },
+                other => match other.to_vec() {
+                    Some(ks) => {
+                        let mut out = Vec::new();
+                        for kt in ks {
+                            match kt {
+                                Term::Atom(a) => match lookup_mem(vm.atoms.get(a)) {
+                                    Some(v) => out.push(Term::tuple(vec![Term::Atom(a), Term::Int(v)])),
+                                    None => return Some(Err(vm.make_error("badarg"))),
+                                },
+                                _ => return Some(Err(vm.make_error("badarg"))),
+                            }
+                        }
+                        Ok(Term::list(out))
+                    }
+                    None => Err(vm.make_error("badarg")),
+                },
+            }
+        }
+        ("port_info", 2) => match (&args[0], &args[1]) {
+            (Term::Port(_), Term::Atom(_)) => Ok(Term::Atom(vm.intern("undefined"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("process_display", 2) => match (&args[0], &args[1]) {
+            (Term::Pid(p), Term::Atom(a)) if vm.pid_to_idx.contains_key(p) && vm.atoms.get(*a) == "backtrace" =>
+                Ok(b_atom(vm, true)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("process_info", 1) => match &args[0] {
+            Term::Pid(p) => match vm.pid_to_idx.get(p).copied() {
+                Some(i) if !matches!(vm.procs[i].state, ProcState::Exited(_)) => {
+                    let mq = vm.procs[i].mailbox.len() as i128;
+                    let te = vm.procs[i].trap_exit;
+                    let links: Vec<Term> = vm.procs[i].links.iter().map(|&x| Term::Pid(x)).collect();
+                    let name_opt = vm.procs[i].name;
+                    let mut out = Vec::new();
+                    if let Some(nm) = name_opt {
+                        out.push(Term::tuple(vec![Term::Atom(vm.intern("registered_name")), Term::Atom(nm)]));
+                    }
+                    out.push(Term::tuple(vec![Term::Atom(vm.intern("status")), Term::Atom(vm.intern("running"))]));
+                    out.push(Term::tuple(vec![Term::Atom(vm.intern("message_queue_len")), Term::Int(mq)]));
+                    out.push(Term::tuple(vec![Term::Atom(vm.intern("links")), Term::list(links)]));
+                    out.push(Term::tuple(vec![Term::Atom(vm.intern("trap_exit")), b_atom(vm, te)]));
+                    out.push(Term::tuple(vec![Term::Atom(vm.intern("heap_size")), Term::Int(4096)]));
+                    out.push(Term::tuple(vec![Term::Atom(vm.intern("stack_size")), Term::Int(64)]));
+                    out.push(Term::tuple(vec![Term::Atom(vm.intern("reductions")), Term::Int(100)]));
+                    Ok(Term::list(out))
+                }
+                _ => Ok(Term::Atom(vm.intern("undefined"))),
+            },
+            _ => Err(vm.make_error("badarg")),
+        },
         ("process_info", 2) => match (&args[0], &args[1]) {
             (Term::Pid(p), Term::Atom(item)) => {
                 let idx_opt = vm.pid_to_idx.get(p).copied();
@@ -952,6 +1057,16 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                             }
                             "memory" | "total_heap_size" | "heap_size" | "stack_size" => {
                                 Ok(Term::tuple(vec![Term::Atom(*item), Term::Int(4096)]))
+                            }
+                            "reductions" => Ok(Term::tuple(vec![Term::Atom(*item), Term::Int(100)])),
+                            "initial_call" | "current_function" => {
+                                let m = vm.modules.get(vm.procs[i].mod_id).map(|md| md.name).unwrap_or_else(|| vm.intern("erlang"));
+                                let f_a = vm.intern("apply");
+                                Ok(Term::tuple(vec![Term::Atom(*item), Term::tuple(vec![Term::Atom(m), Term::Atom(f_a), Term::Int(0)])]))
+                            }
+                            "dictionary" => {
+                                let d: Vec<Term> = vm.procs[i].dict.iter().map(|(k, v)| Term::tuple(vec![k.0.clone(), v.clone()])).collect();
+                                Ok(Term::tuple(vec![Term::Atom(*item), Term::list(d)]))
                             }
                             "status" => Ok(Term::tuple(vec![Term::Atom(*item), Term::Atom(vm.intern("running"))])),
                             _ => Ok(Term::Atom(vm.intern("undefined"))),
@@ -2805,19 +2920,25 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Ok(p) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::string(&p.to_string_lossy())])),
             Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
         },
-        ("list_dir", 1) => match term_to_utf8_string(&args[0]) {
-            Ok(path) => match fs::read_dir(&path) {
-                Ok(rd) => {
-                    let mut names = Vec::new();
-                    for e in rd.flatten() {
-                        names.push(Term::string(&e.file_name().to_string_lossy()));
+        ("list_dir", 1) => {
+            let p_res = match &args[0] {
+                Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()),
+                other => term_to_utf8_string(other),
+            };
+            match p_res {
+                Ok(path) => match fs::read_dir(&path) {
+                    Ok(rd) => {
+                        let mut names = Vec::new();
+                        for e in rd.flatten() {
+                            names.push(Term::string(&e.file_name().to_string_lossy()));
+                        }
+                        Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::list(names)]))
                     }
-                    Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::list(names)]))
-                }
-                Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
-            },
-            Err(()) => Err(vm.make_error("badarg")),
-        },
+                    Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
+                },
+                Err(()) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+            }
+        }
         ("make_dir", 1) => {
             let p_res = match &args[0] {
                 Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()),
@@ -2974,7 +3095,7 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                     }
                 } else { Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("ebadf"))])) }
             }
-            _ => Err(vm.make_error("badarg")),
+            _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
         },
         ("pread", 3) => match (&args[0], &args[1], &args[2]) {
             (Term::Port(id), Term::Int(pos), Term::Int(len)) if *pos >= 0 && *len >= 0 => {
@@ -2991,8 +3112,46 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                     }
                 } else { Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("ebadf"))])) }
             }
-            _ => Err(vm.make_error("badarg")),
+            _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
         },
+        ("set_cwd", 1) => {
+            let p_res = match &args[0] {
+                Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()),
+                other => term_to_utf8_string(other),
+            };
+            match p_res {
+                Ok(p) => match std::env::set_current_dir(&p) {
+                    Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
+                    Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
+                },
+                Err(()) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+            }
+        }
+        ("rename", 2) => match (term_to_utf8_string(&args[0]), term_to_utf8_string(&args[1])) {
+            (Ok(src), Ok(dst)) => match fs::rename(&src, &dst) {
+                Ok(()) => Ok(Term::Atom(vm.intern("ok"))),
+                Err(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
+            },
+            _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))])),
+        },
+        ("format_error", 1) => {
+            let msg = match &args[0] {
+                Term::Atom(a) => match vm.atoms.get(*a) {
+                    "enoent" => "no such file or directory".to_string(),
+                    "eexist" => "file already exists".to_string(),
+                    "eacces" => "permission denied".to_string(),
+                    "enotdir" => "not a directory".to_string(),
+                    "eisdir" => "illegal operation on a directory".to_string(),
+                    "einval" => "invalid argument".to_string(),
+                    "badarg" => "bad argument".to_string(),
+                    "enotsup" => "operation not supported".to_string(),
+                    other => format!("unknown POSIX error: {}", other),
+                },
+                other => format!("unknown POSIX error: {}", format_term(other, &vm.atoms)),
+            };
+            Ok(Term::string(&msg))
+        }
+        ("path_eval", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
         ("sync", 1) | ("truncate", 1) | ("write_file_info", 2) => Ok(Term::Atom(vm.intern("ok"))),
         ("position", 2) => match &args[0] {
             Term::Port(id) => {
@@ -3351,6 +3510,39 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 Ok(Term::Atom(vm.intern("non_existing")))
             }
             _ => Err(vm.make_error("badarg")),
+        },
+        ("where_is_file", 1) => match term_to_utf8_string(&args[0]) {
+            Ok(fname) => {
+                for dir in &vm.code_paths {
+                    let p = dir.join(&fname);
+                    if p.is_file() { return Some(Ok(Term::string(&p.to_string_lossy()))); }
+                }
+                Ok(Term::Atom(vm.intern("non_existing")))
+            }
+            Err(()) => Err(vm.make_error("badarg")),
+        },
+        ("get_object_code", 1) => match &args[0] {
+            Term::Atom(m) => {
+                let fname = format!("{}.beam", vm.atoms.get(*m));
+                for dir in &vm.code_paths {
+                    let p = dir.join(&fname);
+                    if let Ok(bytes) = fs::read(&p) {
+                        return Some(Ok(Term::tuple(vec![
+                            Term::Atom(*m),
+                            Term::Bin(BinVal::from_bytes(bytes)),
+                            Term::string(&p.to_string_lossy()),
+                        ])));
+                    }
+                }
+                Ok(Term::Atom(vm.intern("error")))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("modified_modules", 0) => Ok(Term::Nil),
+        ("load_abs", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("nofile"))])),
+        ("get_doc", 1) => match &args[0] {
+            Term::Atom(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("missing"))])),
+            _ => Err(vm.make_error("function_clause")),
         },
         ("priv_dir", 1) => match &args[0] {
             Term::Atom(app) => {
@@ -7050,6 +7242,10 @@ fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Some(Ok(Term::list(out)))
         }
         ("get_plain_arguments", 0) => Some(Ok(Term::Nil)),
+        ("stop", 0) => {
+            vm.halted = Some(0);
+            Some(Ok(Term::Atom(vm.intern("ok"))))
+        }
         ("get_status", 0) => Some(Ok(Term::tuple(vec![
             Term::Atom(vm.intern("started")),
             Term::Atom(vm.intern("started")),
