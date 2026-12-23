@@ -32,12 +32,15 @@ pub fn try_bif(
             | "json" | "io_lib" | "rand" | "sets" | "filename" | "filelib" | "httpd_util"
             | "sys" | "qlc" | "proc_lib" | "timer" | "gen_server" | "supervisor"
             | "mnesia" | "gen_tcp" | "error_logger" | "net_adm" | "inet_parse" | "inet")
+        || (m == "string" && f != "list_to_float")
         || (m == "file" && f != "native_name_encoding")
         || (m == "binary" && f == "replace")
-        || (m == "string" && matches!(f.as_str(), "slice" | "split"))
         || (m == "lists" && !matches!((f.as_str(), args.len()),
             ("member", 2) | ("reverse", 2) | ("keymember", 3) | ("keysearch", 3) | ("keyfind", 3)))
-        || (m == "maps" && matches!(f.as_str(), "iterator" | "next" | "is_iterator_valid")))
+        || (m == "maps" && !matches!((f.as_str(), args.len()),
+            ("find", 2) | ("from_list", 1) | ("from_keys", 2) | ("get", 2) | ("is_key", 2)
+            | ("keys", 1) | ("merge", 2) | ("put", 3) | ("remove", 2) | ("take", 2)
+            | ("to_list", 1) | ("update", 3) | ("values", 1))))
         && vm.ensure_module(mod_atom).is_some() {
         return None;
     }
@@ -729,11 +732,19 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("register", 2) => match (&args[0], &args[1]) {
             (Term::Atom(name), Term::Pid(pid)) => {
-                vm.registered.insert(*name, *pid);
-                if let Some(&idx) = vm.pid_to_idx.get(pid) {
-                    vm.procs[idx].name = Some(*name);
+                if vm.atoms.get(*name) == "undefined" || vm.registered.contains_key(name) {
+                    return Some(Err(vm.make_error("badarg")));
                 }
-                Ok(b_atom(vm, true))
+                if let Some(&idx) = vm.pid_to_idx.get(pid) {
+                    if matches!(vm.procs[idx].state, ProcState::Exited(_)) || vm.procs[idx].name.is_some() {
+                        return Some(Err(vm.make_error("badarg")));
+                    }
+                    vm.registered.insert(*name, *pid);
+                    vm.procs[idx].name = Some(*name);
+                    Ok(b_atom(vm, true))
+                } else {
+                    Err(vm.make_error("badarg"))
+                }
             }
             _ => Err(vm.make_error("badarg")),
         },

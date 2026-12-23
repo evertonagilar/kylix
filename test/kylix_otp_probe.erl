@@ -58,6 +58,10 @@ invoke(M,F,Args) ->
           when M =:= mnesia_log, is_integer(M1), is_integer(S1), is_integer(U1),
                is_integer(M2), is_integer(S2), is_integer(U2) ->
             {ok, {log_header, Kind, Vsn, {Tag, Node1, '$ts'}, Node2, '$ts'}};
+        S when M =:= peer, F =:= random_name, is_list(S) ->
+            {ok, peer_random_name};
+        {error, {combine_error, {N, Node}, Rest}} when M =:= mnesia, is_integer(N) ->
+            {ok, {error, {combine_error, {'$id', Node}, Rest}}};
         Bytes when M =:= rand, F =:= bytes, is_binary(Bytes) ->
             {ok,byte_size(Bytes)};
         X when M =:= rand, F =:= uniform, Args =:= [], is_float(X) ->
@@ -145,6 +149,7 @@ boot_kernel_services() ->
     %% Match erl -s (init process), which runs with trap_exit = true.
     process_flag(trap_exit, true),
     boot_one(inet_db, fun() -> inet_db:start_link() end),
+    catch inet_config:init(),
     boot_one(logger, fun() -> logger_server:start_link() end),
     boot_one(global_name_server, fun() -> global:start_link() end),
     boot_one(global_group, fun() -> global_group:start_link() end),
