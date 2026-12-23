@@ -7174,10 +7174,114 @@ fn bif_crypto(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
         | ("generate_key", 2) | ("hash_final_xof", 2)
         | ("mac_final", 1) | ("mac_finalN", 2) | ("mac_update", 2)
         | ("private_decrypt", 4) | ("private_encrypt", 4) | ("public_decrypt", 4)
-        | ("public_encrypt", 4) | ("sign", 4 | 5) | ("verify", 5 | 6) => Err(vm.make_error("badarg")),
-        ("mac_init", 2 | 3) => Err(vm.make_error("function_clause")),
+        | ("public_encrypt", 4) | ("sign", 4 | 5) | ("verify", 5 | 6)
+        | ("mac_init", 2 | 3) => Err(vm.make_error("badarg")),
+        ("supports", 0) => {
+            let categories = ["hashs", "ciphers", "kems", "public_keys", "macs", "curves", "rsa_opts"];
+            let mut out = Vec::new();
+            for cat in categories {
+                let items: Vec<Term> = crypto_supports_list(cat).iter().map(|s| Term::Atom(vm.intern(s))).collect();
+                out.push(Term::tuple(vec![Term::Atom(vm.intern(cat)), Term::list(items)]));
+            }
+            Ok(Term::list(out))
+        }
+        ("supports", 1) => match &args[0] {
+            Term::Atom(a) => {
+                let name = vm.atoms.get(*a);
+                let items = crypto_supports_list(name);
+                if items.is_empty() {
+                    Err(vm.make_error("badarg"))
+                } else {
+                    Ok(Term::list(items.iter().map(|s| Term::Atom(vm.intern(s))).collect()))
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("ec_curves", 0) => {
+            let items = crypto_supports_list("ec_curves");
+            Ok(Term::list(items.iter().map(|s| Term::Atom(vm.intern(s))).collect()))
+        }
         _ => return None,
     })
+}
+
+fn crypto_supports_list(cat: &str) -> &'static [&'static str] {
+    match cat {
+        "hashs" => &[
+            "blake2s", "blake2b", "sm3", "shake256", "shake128", "sha3_512", "sha3_384",
+            "sha3_256", "sha3_224", "sha512_256", "sha512_224", "sha512", "sha384",
+            "sha256", "sha224", "sha", "ripemd160", "md5", "md4",
+        ],
+        "ciphers" => &[
+            "chacha20", "aes_256_ofb", "aes_192_ofb", "aes_128_ofb", "sm4_ctr",
+            "sm4_ofb", "sm4_cfb", "sm4_ecb", "sm4_cbc", "blowfish_ecb",
+            "blowfish_ofb64", "blowfish_cfb64", "blowfish_cbc", "des_ede3_cfb",
+            "des_ecb", "des_cfb", "des_cbc", "rc4", "rc2_cbc", "aes_128_cbc",
+            "aes_192_cbc", "aes_256_cbc", "aes_128_cfb128", "aes_192_cfb128",
+            "aes_256_cfb128", "aes_128_cfb8", "aes_192_cfb8", "aes_256_cfb8",
+            "aes_128_ecb", "aes_192_ecb", "aes_256_ecb", "sm4_gcm", "sm4_ccm",
+            "chacha20_poly1305", "aes_256_gcm", "aes_256_ccm", "aes_192_gcm",
+            "aes_192_ccm", "aes_128_gcm", "aes_128_ccm", "aes_256_ctr",
+            "aes_192_ctr", "aes_128_ctr", "des_ede3_cbc", "aes_cbc", "aes_ccm",
+            "aes_cfb128", "aes_cfb8", "aes_ctr", "aes_ecb", "aes_gcm",
+        ],
+        "kems" => &["mlkem512", "mlkem768", "mlkem1024"],
+        "public_keys" => &[
+            "slh_dsa_sha2_256f", "slh_dsa_sha2_256s", "slh_dsa_shake_256f", "slh_dsa_shake_256s",
+            "slh_dsa_sha2_192f", "slh_dsa_sha2_192s", "slh_dsa_shake_192f", "slh_dsa_shake_192s",
+            "slh_dsa_sha2_128f", "slh_dsa_sha2_128s", "slh_dsa_shake_128f", "slh_dsa_shake_128s",
+            "mldsa87", "mldsa65", "mldsa44", "rsa", "dss", "dh", "ec_gf2m", "ecdsa", "ecdh",
+            "eddsa", "eddh", "srp",
+        ],
+        "macs" => &["cmac", "hmac", "poly1305"],
+        "curves" => &[
+            "secp160k1", "secp160r1", "secp160r2", "secp192k1", "secp224k1",
+            "secp224r1", "secp256k1", "secp384r1", "secp521r1", "secp192r1",
+            "prime192v1", "prime192v2", "prime192v3", "prime239v1", "prime239v2",
+            "prime239v3", "secp256r1", "prime256v1", "wtls7", "wtls9", "wtls12",
+            "brainpoolP160r1", "brainpoolP160t1", "brainpoolP192r1",
+            "brainpoolP192t1", "brainpoolP224r1", "brainpoolP224t1",
+            "brainpoolP256r1", "brainpoolP256t1", "brainpoolP320r1",
+            "brainpoolP320t1", "brainpoolP384r1", "brainpoolP384t1",
+            "brainpoolP512r1", "brainpoolP512t1", "sect163k1", "sect163r1",
+            "sect163r2", "sect193r1", "sect193r2", "sect233k1", "sect233r1",
+            "sect239k1", "sect283k1", "sect283r1", "sect409k1", "sect409r1",
+            "sect571k1", "sect571r1", "c2pnb163v1", "c2pnb163v2", "c2pnb163v3",
+            "c2pnb176v1", "c2tnb191v1", "c2tnb191v2", "c2tnb191v3", "c2pnb208w1",
+            "c2tnb239v1", "c2tnb239v2", "c2tnb239v3", "c2pnb272w1", "c2pnb304w1",
+            "c2tnb359v1", "c2pnb368w1", "c2tnb431r1", "wtls3", "wtls5", "wtls10", "wtls11",
+            "secp112r1", "secp112r2", "secp128r1", "secp128r2", "wtls6", "wtls8",
+            "sect113r1", "sect113r2", "sect131r1", "sect131r2", "wtls1", "wtls4", "ipsec3",
+            "ipsec4", "ed25519", "ed448", "x25519", "x448",
+        ],
+        "ec_curves" => &[
+            "secp160k1", "secp160r1", "secp160r2", "secp192k1", "secp224k1",
+            "secp224r1", "secp256k1", "secp384r1", "secp521r1", "secp192r1",
+            "prime192v1", "prime192v2", "prime192v3", "prime239v1", "prime239v2",
+            "prime239v3", "secp256r1", "prime256v1", "wtls7", "wtls9", "wtls12",
+            "brainpoolP160r1", "brainpoolP160t1", "brainpoolP192r1",
+            "brainpoolP192t1", "brainpoolP224r1", "brainpoolP224t1",
+            "brainpoolP256r1", "brainpoolP256t1", "brainpoolP320r1",
+            "brainpoolP320t1", "brainpoolP384r1", "brainpoolP384t1",
+            "brainpoolP512r1", "brainpoolP512t1", "sect163k1", "sect163r1",
+            "sect163r2", "sect193r1", "sect193r2", "sect233k1", "sect233r1",
+            "sect239k1", "sect283k1", "sect283r1", "sect409k1", "sect409r1",
+            "sect571k1", "sect571r1", "c2pnb163v1", "c2pnb163v2", "c2pnb163v3",
+            "c2pnb176v1", "c2tnb191v1", "c2tnb191v2", "c2tnb191v3", "c2pnb208w1",
+            "c2tnb239v1", "c2tnb239v2", "c2tnb239v3", "c2pnb272w1", "c2pnb304w1",
+            "c2tnb359v1", "c2pnb368w1", "c2tnb431r1", "wtls3", "wtls5", "wtls10", "wtls11",
+            "secp112r1", "secp112r2", "secp128r1", "secp128r2", "wtls6", "wtls8",
+            "sect113r1", "sect113r2", "sect131r1", "sect131r2", "wtls1", "wtls4", "ipsec3",
+            "ipsec4", "ed25519", "ed448",
+        ],
+        "rsa_opts" => &[
+            "rsa_pkcs1_pss_padding", "rsa_pss_saltlen", "rsa_mgf1_md",
+            "rsa_pkcs1_oaep_padding", "rsa_oaep_label", "rsa_oaep_md",
+            "signature_md", "rsa_pkcs1_padding", "rsa_x931_padding",
+            "rsa_no_padding",
+        ],
+        _ => &[],
+    }
 }
 
 fn bif_socket(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {

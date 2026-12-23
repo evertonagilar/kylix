@@ -79,6 +79,8 @@ invoke(M,F,Args) ->
             {ok, is_integer(list_to_integer(S))};
         N when M =:= os, (F =:= system_time orelse F =:= perf_counter), is_integer(N) ->
             {ok, is_integer(N)};
+        N when M =:= logger, F =:= timestamp, is_integer(N) ->
+            {ok, is_integer(N)};
         {A, B, C} when M =:= os, F =:= timestamp, is_integer(A), is_integer(B), is_integer(C) ->
             {ok, timestamp};
         L when M =:= os, (F =:= getenv orelse F =:= env), Args =:= [], is_list(L) ->
