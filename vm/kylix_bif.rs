@@ -2973,8 +2973,101 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             }
             _ => Err(vm.make_error("badarg")),
         },
+        ("encode_hex", 1) | ("encode_hex", 2) => match &args[0] {
+            Term::Bin(b) if b.bit_len % 8 == 0 => {
+                let lower = if args.len() == 2 {
+                    match &args[1] {
+                        Term::Atom(a) if vm.atoms.get(*a) == "lowercase" => true,
+                        Term::Atom(a) if vm.atoms.get(*a) == "uppercase" => false,
+                        _ => return Some(Err(vm.make_error("badarg"))),
+                    }
+                } else {
+                    false
+                };
+                let hex_chars: &[u8; 16] = if lower { b"0123456789abcdef" } else { b"0123456789ABCDEF" };
+                let raw = b.to_bytes_aligned();
+                let mut out = Vec::with_capacity(raw.len() * 2);
+                for byte in raw {
+                    out.push(hex_chars[(byte >> 4) as usize]);
+                    out.push(hex_chars[(byte & 0x0f) as usize]);
+                }
+                Ok(Term::Bin(BinVal::from_bytes(out)))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("decode_hex", 1) => match &args[0] {
+            Term::Bin(b) if b.bit_len % 8 == 0 => {
+                let raw = b.to_bytes_aligned();
+                if raw.len() % 2 != 0 {
+                    return Some(Err(vm.make_error("badarg")));
+                }
+                let mut out = Vec::with_capacity(raw.len() / 2);
+                for pair in raw.chunks_exact(2) {
+                    let hi = (pair[0] as char).to_digit(16);
+                    let lo = (pair[1] as char).to_digit(16);
+                    match (hi, lo) {
+                        (Some(h), Some(l)) => out.push(((h << 4) | l) as u8),
+                        _ => return Some(Err(vm.make_error("badarg"))),
+                    }
+                }
+                Ok(Term::Bin(BinVal::from_bytes(out)))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
         _ => return None,
     })
+}
+
+fn decode_unicode_input(term: &Term, in_latin1: bool, out: &mut String) -> Result<(), (bool, Term)> {
+    match term {
+        Term::Nil => Ok(()),
+        Term::Int(cp) if *cp >= 0 && *cp <= 0x10FFFF => {
+            if let Some(ch) = char::from_u32(*cp as u32) {
+                out.push(ch);
+                Ok(())
+            } else {
+                Err((false, Term::list(vec![term.clone()])))
+            }
+        }
+        Term::Bin(b) if b.bit_len % 8 == 0 => {
+            let bytes = b.to_bytes_aligned();
+            if in_latin1 {
+                for byte in bytes {
+                    out.push(char::from(byte));
+                }
+                Ok(())
+            } else {
+                match std::str::from_utf8(&bytes) {
+                    Ok(s) => out.push_str(s),
+                    Err(e) => {
+                        let valid = e.valid_up_to();
+                        if valid > 0 {
+                            if let Ok(s) = std::str::from_utf8(&bytes[..valid]) {
+                                out.push_str(s);
+                            }
+                        }
+                        let rest = Term::Bin(BinVal::from_bytes(bytes[valid..].to_vec()));
+                        return Err((e.error_len().is_none(), rest));
+                    }
+                }
+                Ok(())
+            }
+        }
+        Term::Cons(_) => {
+            let mut cur = term;
+            loop {
+                match cur {
+                    Term::Nil => return Ok(()),
+                    Term::Cons(cell) => {
+                        decode_unicode_input(&cell.0, in_latin1, out)?;
+                        cur = &cell.1;
+                    }
+                    other => return decode_unicode_input(other, in_latin1, out),
+                }
+            }
+        }
+        _ => Err((false, term.clone())),
+    }
 }
 
 fn bif_unicode(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
@@ -2987,54 +3080,80 @@ fn bif_unicode(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>>
             if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
                 return Some(Err(vm.make_error("badarg")));
             }
-            match term_to_utf8_string(&args[0]) {
-                Ok(s) => Ok(Term::string(&s)),
-                Err(()) => Err(vm.make_error("badarg")),
+            let in_latin1 = args.len() == 2 && matches!(&args[1], Term::Atom(a) if vm.atoms.get(*a) == "latin1");
+            let mut s = String::new();
+            match decode_unicode_input(&args[0], in_latin1, &mut s) {
+                Ok(()) => Ok(Term::string(&s)),
+                Err((incomplete, rest)) => {
+                    let tag = if incomplete { "incomplete" } else { "error" };
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern(tag)), Term::string(&s), rest]))
+                }
             }
         }
-        ("characters_to_binary", 1) | ("characters_to_binary", 2) => {
+        ("characters_to_binary", 1) | ("characters_to_binary", 2) | ("characters_to_binary", 3) => {
             if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
                 return Some(Err(vm.make_error("badarg")));
             }
-            match term_to_utf8_string(&args[0]) {
-                Ok(s) => Ok(Term::Bin(BinVal::from_bytes(s.into_bytes()))),
-                Err(()) => Err(vm.make_error("badarg")),
-            }
-        }
-        ("characters_to_binary", 3) => {
-            if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
-                return Some(Err(vm.make_error("badarg")));
-            }
-            match term_to_utf8_string(&args[0]) {
-            Ok(s) => {
-                let bytes = match &args[2] {
-                    Term::Atom(a) if vm.atoms.get(*a) == "utf8" => s.into_bytes(),
-                    Term::Tuple(t) if t.len() == 2 => {
-                        let enc = match &t[0] { Term::Atom(a) => vm.atoms.get(*a), _ => "utf8" };
-                        let little = matches!(&t[1], Term::Atom(a) if vm.atoms.get(*a) == "little");
-                        let mut out = Vec::new();
-                        match enc {
-                            "utf16" => {
-                                for u in s.encode_utf16() {
-                                    out.extend_from_slice(&if little { u.to_le_bytes() } else { u.to_be_bytes() });
-                                }
+            let in_latin1 = args.len() >= 2 && matches!(&args[1], Term::Atom(a) if vm.atoms.get(*a) == "latin1");
+            let mut s = String::new();
+            match decode_unicode_input(&args[0], in_latin1, &mut s) {
+                Ok(()) => {
+                    if args.len() < 3 {
+                        Ok(Term::Bin(BinVal::from_bytes(s.into_bytes())))
+                    } else {
+                        match &args[2] {
+                            Term::Atom(a) if matches!(vm.atoms.get(*a), "utf8" | "unicode") => {
+                                Ok(Term::Bin(BinVal::from_bytes(s.into_bytes())))
                             }
-                            "utf32" => {
-                                for ch in s.chars() {
-                                    let cp = ch as u32;
-                                    out.extend_from_slice(&if little { cp.to_le_bytes() } else { cp.to_be_bytes() });
+                            Term::Atom(a) if vm.atoms.get(*a) == "latin1" => {
+                                let mut out = Vec::with_capacity(s.len());
+                                for (idx, ch) in s.char_indices() {
+                                    if (ch as u32) <= 255 {
+                                        out.push(ch as u8);
+                                    } else {
+                                        let rest = Term::Bin(BinVal::from_bytes(s[idx..].as_bytes().to_vec()));
+                                        return Some(Ok(Term::tuple(vec![
+                                            Term::Atom(vm.intern("error")),
+                                            Term::Bin(BinVal::from_bytes(out)),
+                                            rest,
+                                        ])));
+                                    }
                                 }
+                                Ok(Term::Bin(BinVal::from_bytes(out)))
                             }
-                            _ => out.extend_from_slice(s.as_bytes()),
+                            Term::Tuple(t) if t.len() == 2 => {
+                                let enc = match &t[0] { Term::Atom(a) => vm.atoms.get(*a), _ => "utf8" };
+                                let little = matches!(&t[1], Term::Atom(a) if vm.atoms.get(*a) == "little");
+                                let mut out = Vec::new();
+                                match enc {
+                                    "utf16" => {
+                                        for u in s.encode_utf16() {
+                                            out.extend_from_slice(&if little { u.to_le_bytes() } else { u.to_be_bytes() });
+                                        }
+                                    }
+                                    "utf32" => {
+                                        for ch in s.chars() {
+                                            let cp = ch as u32;
+                                            out.extend_from_slice(&if little { cp.to_le_bytes() } else { cp.to_be_bytes() });
+                                        }
+                                    }
+                                    _ => out.extend_from_slice(s.as_bytes()),
+                                }
+                                Ok(Term::Bin(BinVal::from_bytes(out)))
+                            }
+                            _ => Err(vm.make_error("badarg")),
                         }
-                        out
                     }
-                    _ => s.into_bytes(),
-                };
-                Ok(Term::Bin(BinVal::from_bytes(bytes)))
+                }
+                Err((incomplete, rest)) => {
+                    let tag = if incomplete { "incomplete" } else { "error" };
+                    Ok(Term::tuple(vec![
+                        Term::Atom(vm.intern(tag)),
+                        Term::Bin(BinVal::from_bytes(s.into_bytes())),
+                        rest,
+                    ]))
+                }
             }
-            Err(()) => Err(vm.make_error("badarg")),
-        }
         }
         _ => return None,
     })
@@ -4688,6 +4807,11 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     })
 }
 
+thread_local! {
+    static ETS_DUP_BAGS: std::cell::RefCell<std::collections::HashSet<u64>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
 fn bif_ets(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("new", 2) => match (&args[0], args[1].to_vec()) {
@@ -4695,13 +4819,16 @@ fn bif_ets(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
                 let mut named = false;
                 let mut keypos = 1usize;
                 let mut is_bag = false;
+                let mut is_dup_bag = false;
                 let mut ordered = false;
                 let mut protection = vm.intern("protected");
                 for o in opts {
                     match o {
                         Term::Atom(a) if vm.atoms.get(a) == "named_table" => named = true,
-                        Term::Atom(a) if vm.atoms.get(a) == "ordered_set" => ordered = true,
-                        Term::Atom(a) if vm.atoms.get(a) == "bag" || vm.atoms.get(a) == "duplicate_bag" => is_bag = true,
+                        Term::Atom(a) if vm.atoms.get(a) == "ordered_set" => { ordered = true; is_bag = false; is_dup_bag = false; }
+                        Term::Atom(a) if vm.atoms.get(a) == "bag" => { is_bag = true; is_dup_bag = false; ordered = false; }
+                        Term::Atom(a) if vm.atoms.get(a) == "duplicate_bag" => { is_bag = true; is_dup_bag = true; ordered = false; }
+                        Term::Atom(a) if vm.atoms.get(a) == "set" => { is_bag = false; is_dup_bag = false; ordered = false; }
                         Term::Atom(a) if matches!(vm.atoms.get(a), "public" | "protected" | "private") => protection = a,
                         Term::Tuple(t) if t.len() == 2 => {
                             if let (Term::Atom(k), Term::Int(p)) = (&t[0], &t[1]) {
@@ -4719,6 +4846,9 @@ fn bif_ets(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
                 }
                 let id = vm.next_ets;
                 vm.next_ets += 1;
+                if is_dup_bag {
+                    ETS_DUP_BAGS.with(|s| { s.borrow_mut().insert(id); });
+                }
                 let owner = vm.procs[proc_idx].pid;
                 vm.ets_tables.insert(id, EtsTable { id, name: *name, owner, keypos, is_bag, ordered, protection, rows: Vec::new() });
                 if named {
@@ -4738,6 +4868,7 @@ fn bif_ets(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
                 };
                 if let Some(tab) = vm.ets_tables.get_mut(&id) {
                     let kp = tab.keypos - 1;
+                    let dup_bag = ETS_DUP_BAGS.with(|s| s.borrow().contains(&id));
                     for row in items {
                         if !tab.is_bag {
                             if let Term::Tuple(rt) = &row {
@@ -4745,6 +4876,10 @@ fn bif_ets(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
                                     let k = &rt[kp];
                                     tab.rows.retain(|r| !matches!(r, Term::Tuple(t) if t.len() > kp && term_eq_exact(&t[kp], k)));
                                 }
+                            }
+                        } else if !dup_bag {
+                            if tab.rows.iter().any(|r| term_eq_exact(r, &row)) {
+                                continue;
                             }
                         }
                         tab.rows.push(row);
@@ -8836,18 +8971,38 @@ fn parse_re_atom(cs: &[char], i: &mut usize) -> Option<ReNode> {
 }
 
 fn re_match_positions(node: &ReNode, text: &[char], pos: usize, steps: &mut usize) -> Vec<usize> {
+    re_match_positions_opts(node, text, pos, steps, false, false)
+}
+
+fn re_match_positions_opts(node: &ReNode, text: &[char], pos: usize, steps: &mut usize, caseless: bool, dotall: bool) -> Vec<usize> {
     if *steps > 50_000 { return vec![]; }
     *steps += 1;
     match node {
         ReNode::Empty => vec![pos],
         ReNode::Start => if pos == 0 { vec![pos] } else { vec![] },
         ReNode::End => if pos == text.len() { vec![pos] } else { vec![] },
-        ReNode::Any => if pos < text.len() && text[pos] != '\n' { vec![pos + 1] } else { vec![] },
-        ReNode::Lit(c) => if pos < text.len() && text[pos] == *c { vec![pos + 1] } else { vec![] },
+        ReNode::Any => if pos < text.len() && (dotall || text[pos] != '\n') { vec![pos + 1] } else { vec![] },
+        ReNode::Lit(c) => {
+            if pos < text.len() && (text[pos] == *c || (caseless && text[pos].to_ascii_lowercase() == c.to_ascii_lowercase())) {
+                vec![pos + 1]
+            } else {
+                vec![]
+            }
+        }
         ReNode::Class { neg, ranges, singles } => {
             if pos >= text.len() { return vec![]; }
             let ch = text[pos];
-            let m = singles.contains(&ch) || ranges.iter().any(|(a, b)| ch >= *a && ch <= *b);
+            let m = if caseless {
+                let cl = ch.to_ascii_lowercase();
+                singles.iter().any(|s| s.to_ascii_lowercase() == cl)
+                    || ranges.iter().any(|(a, b)| {
+                        let al = a.to_ascii_lowercase();
+                        let bl = b.to_ascii_lowercase();
+                        (ch >= *a && ch <= *b) || (cl >= al && cl <= bl)
+                    })
+            } else {
+                singles.contains(&ch) || ranges.iter().any(|(a, b)| ch >= *a && ch <= *b)
+            };
             if if *neg { !m } else { m } { vec![pos + 1] } else { vec![] }
         }
         ReNode::Seq(items) => {
@@ -8855,7 +9010,7 @@ fn re_match_positions(node: &ReNode, text: &[char], pos: usize, steps: &mut usiz
             for item in items {
                 let mut next = Vec::new();
                 for p in cur {
-                    for np in re_match_positions(item, text, p, steps) {
+                    for np in re_match_positions_opts(item, text, p, steps, caseless, dotall) {
                         if !next.contains(&np) { next.push(np); }
                     }
                 }
@@ -8867,7 +9022,7 @@ fn re_match_positions(node: &ReNode, text: &[char], pos: usize, steps: &mut usiz
         ReNode::Alt(alts) => {
             let mut out = Vec::new();
             for a in alts {
-                for np in re_match_positions(a, text, pos, steps) {
+                for np in re_match_positions_opts(a, text, pos, steps, caseless, dotall) {
                     if !out.contains(&np) { out.push(np); }
                 }
             }
@@ -8881,7 +9036,7 @@ fn re_match_positions(node: &ReNode, text: &[char], pos: usize, steps: &mut usiz
             for k in 1..=cap {
                 let mut next = Vec::new();
                 for p in &frontier {
-                    for np in re_match_positions(inner, text, *p, steps) {
+                    for np in re_match_positions_opts(inner, text, *p, steps, caseless, dotall) {
                         if np != *p && !next.contains(&np) { next.push(np); }
                     }
                 }
@@ -8941,11 +9096,15 @@ fn bif_re(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 match args[2].to_vec() { Some(v) => v, None => return Some(Err(vm.make_error("badarg"))) }
             } else { Vec::new() };
             let mut is_global = false;
+            let mut caseless = false;
+            let mut dotall = false;
             let mut cap_type = "index";
             let mut capture_none = false;
             for o in &opts {
                 match o {
                     Term::Atom(a) if vm.atoms.get(*a) == "global" => is_global = true,
+                    Term::Atom(a) if vm.atoms.get(*a) == "caseless" => caseless = true,
+                    Term::Atom(a) if vm.atoms.get(*a) == "dotall" => dotall = true,
                     Term::Tuple(v) if v.len() >= 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "capture") => {
                         if matches!(v[1], Term::Atom(a) if vm.atoms.get(a) == "none"
                             || (vm.atoms.get(a) == "all_names" && !pat.contains("(?<") && !pat.contains("(?P<")))
@@ -8972,7 +9131,7 @@ fn bif_re(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             let mut pos = 0usize;
             while pos <= tchars.len() {
                 let mut steps = 0usize;
-                let ends = re_match_positions(&ast, &tchars, pos, &mut steps);
+                let ends = re_match_positions_opts(&ast, &tchars, pos, &mut steps, caseless, dotall);
                 if let Some(&end) = ends.iter().max() {
                     matches.push((pos, end));
                     if !is_global { break; }
@@ -9047,7 +9206,14 @@ fn bif_re(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 match args[2].to_vec() { Some(v) => v, None => return Some(Err(vm.make_error("badarg"))) }
             } else { vec![] };
             let is_list = opts.iter().any(|o| matches!(o, Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "return") && matches!(v[1], Term::Atom(a) if vm.atoms.get(a) == "list")));
-            let parts: Vec<Term> = subj.split(&pat).map(|s| {
+            let trim = opts.iter().any(|o| matches!(o, Term::Atom(a) if vm.atoms.get(*a) == "trim"));
+            let mut raw_parts: Vec<&str> = subj.split(&pat).collect();
+            if trim {
+                while raw_parts.last().map_or(false, |s| s.is_empty()) {
+                    raw_parts.pop();
+                }
+            }
+            let parts: Vec<Term> = raw_parts.into_iter().map(|s| {
                 if is_list { Term::string(s) } else { Term::Bin(BinVal::from_bytes(s.as_bytes().to_vec())) }
             }).collect();
             Ok(Term::list(parts))

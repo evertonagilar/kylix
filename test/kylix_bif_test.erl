@@ -94,7 +94,8 @@ run_all_groups() ->
         {re, grp_re()},
         {data_structs, grp_data_structs()},
         {web_inet_misc, grp_web_inet_misc()},
-        {c_bif_edge_cases, grp_c_bif_edge_cases()}
+        {c_bif_edge_cases, grp_c_bif_edge_cases()},
+        {c_bif_otp_suite_edges, grp_c_bif_otp_suite_edges()}
     ].
 
 grp_erlang_arith() ->
@@ -567,4 +568,75 @@ grp_c_bif_edge_cases() ->
             W = prim_buffer:read(B, 5),
             {Sz, H, W, prim_buffer:size(B)}
         end)
+    ].
+
+grp_c_bif_otp_suite_edges() ->
+    %% ETS ordered_set, bag vs duplicate_bag, insert_new atomicity, update_element, lookup_element/4
+    Ord = ets:new(kylix_ord_edge, [ordered_set, public]),
+    true = ets:insert(Ord, [{3, c}, {1, a}, {2, b}]),
+    OrdWalk = {ets:first(Ord), ets:next(Ord, 1), ets:prev(Ord, 3), ets:last(Ord)},
+    OrdNumEq = {ets:lookup(Ord, 1.0), ets:insert_new(Ord, [{4, d}, {2, dup}]), ets:lookup(Ord, 4)},
+    OrdUpd = {ets:update_element(Ord, 2, [{2, bb}]), ets:lookup_element(Ord, 2, 2), ets:lookup_element(Ord, 99, 2, fallback)},
+    true = ets:delete(Ord),
+
+    BagT = ets:new(kylix_bag_dedup, [bag, public]),
+    true = ets:insert(BagT, [{k, 1}, {k, 1}, {k, 2}]),
+    BagRes = lists:sort(ets:lookup(BagT, k)),
+    true = ets:delete(BagT),
+
+    DupT = ets:new(kylix_dupbag_edge, [duplicate_bag, public]),
+    true = ets:insert(DupT, [{k, 1}, {k, 1}, {k, 2}]),
+    DupRes = lists:sort(ets:lookup(DupT, k)),
+    true = ets:delete(DupT),
+
+    BigPos = 1 bsl 130,
+    BigNeg = -(1 bsl 100),
+    [
+        %% binary C-BIF edge cases
+        safe(fun() -> binary:match(<<"abcdef">>, <<"cd">>, [{scope, {1, 4}}]) end),
+        safe(fun() -> binary:match(<<"abcdef">>, <<"cd">>, [{scope, {0, 3}}]) end),
+        safe(fun() -> binary:match(<<"abcdef">>, <<"cd">>, [{scope, {10, 1}}]) end),
+        safe(fun() -> binary:matches(<<"ababa">>, <<"aba">>) end),
+        safe(fun() -> binary:matches(<<"abcdef">>, [<<"cd">>, <<"bc">>]) end),
+        safe(fun() -> binary:split(<<",a,,b,">>, <<",">>, [global, trim]) end),
+        safe(fun() -> binary:split(<<",a,,b,">>, <<",">>, [global, trim_all]) end),
+        safe(fun() -> binary:longest_common_prefix([<<"erlang">>, <<"erl">>, <<"erts">>]) end),
+        safe(fun() -> binary:longest_common_suffix([<<"testing">>, <<"running">>, <<"sing">>]) end),
+        safe(fun() -> binary:part(<<"abcdef">>, 2, 3) end),
+        safe(fun() -> binary:part(<<"abcdef">>, 5, -2) end),
+        safe(fun() -> binary:part(<<"abcdef">>, 5, 5) end),
+        safe(fun() -> binary:copy(<<"ab">>, 0) end),
+        safe(fun() -> binary:copy(<<"ab">>, 3) end),
+        safe(fun() -> {binary:encode_unsigned(0), binary:encode_unsigned(256, big), binary:encode_unsigned(256, little)} end),
+        safe(fun() -> {binary:decode_unsigned(<<>>), binary:decode_unsigned(<<1, 0>>, big), binary:decode_unsigned(<<1, 0>>, little)} end),
+        safe(fun() -> {binary:encode_hex(<<16#DE, 16#AD, 16#BE, 16#EF>>), binary:encode_hex(<<16#DE, 16#AD>>, lowercase)} end),
+        safe(fun() -> binary:decode_hex(<<"deadBEEF">>) end),
+        %% unicode C-BIF edge cases
+        safe(fun() -> unicode:characters_to_binary(["olá ", <<"🚀"/utf8>>, 16#1F680]) end),
+        safe(fun() -> unicode:characters_to_list(<<"olá 🚀"/utf8>>) end),
+        safe(fun() -> unicode:characters_to_binary(<<16#FF, 16#FE>>, utf8) end),
+        safe(fun() -> unicode:characters_to_binary(<<16#C3>>, utf8) end),
+        safe(fun() -> unicode:characters_to_binary(<<"café"/utf8>>, utf8, latin1) end),
+        safe(fun() -> unicode:characters_to_binary(<<233>>, latin1, utf8) end),
+        %% ETS C-BIF edge cases
+        {ok, OrdWalk},
+        {ok, OrdNumEq},
+        {ok, OrdUpd},
+        {ok, BagRes},
+        {ok, DupRes},
+        %% ETF + BigInt + improper list + bitstring + compressed roundtrip
+        safe(fun() -> binary_to_term(term_to_binary({BigPos, BigNeg, [1 | 2], <<5:3>>, #{<<"k">> => -0.5}})) end),
+        safe(fun() -> binary_to_term(term_to_binary(lists:duplicate(50, <<"kylix_beam">>), [compressed])) end),
+        %% integer base conversions + iolist edge cases
+        safe(fun() -> {integer_to_list(255, 16), integer_to_list(-255, 16), integer_to_list(35, 36)} end),
+        safe(fun() -> {list_to_integer("ff", 16), list_to_integer("-FF", 16), list_to_integer("Z", 36)} end),
+        safe(fun() -> list_to_integer("10", 37) end),
+        safe(fun() -> {iolist_size([<<"a">>, [$b, []] | <<"cd">>]), iolist_to_binary([<<"a">>, [$b, []] | <<"cd">>])} end),
+        safe(fun() -> iolist_to_binary([bad_atom]) end),
+        %% re PCRE C-BIF edge cases
+        safe(fun() -> re:run(<<"Hello World">>, "hello", [caseless, {capture, first, binary}]) end),
+        safe(fun() -> re:run(<<"a\nb">>, "a.b", [dotall, {capture, first, list}]) end),
+        safe(fun() -> re:run(<<"a\nb">>, "a.b", [{capture, first, list}]) end),
+        safe(fun() -> re:run(<<"cat dog">>, "cat|bird", [{capture, first, binary}]) end),
+        safe(fun() -> re:split(<<"a,b,c,">>, ",", [trim, {return, binary}]) end)
     ].

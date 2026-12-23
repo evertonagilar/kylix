@@ -925,3 +925,17 @@ Continuação da escalada de conformidade na suíte completa do **Erlang/OTP 29.
 - Todas as 5 suítes de regressão 100% verdes (`test-vm` 20/20, `test-bifs` 303/303, `test-emsutil` 305/305, `test-emsbus-vm` 10/10, `test-otp-libs` 0 falhas).
 
 ---
+
+
+### 52. Assistente (2026-12-23T20:38:00-03:00) — Blindagem da Camada C-BIF (`binary`/`unicode`/`ets`/`re`/ETF): **344/344 `=:=`** e 10 bugs sutis corrigidos
+
+**Novo grupo diferencial `bif:c_bif_otp_suite_edges` em `test/kylix_bif_test.erl` (41 casos inspirados em `binary_SUITE`, `unicode_SUITE`, `ets_SUITE`, `re_SUITE` e ETF do OTP 29):**
+- Revelou e corrigiu **10 bugs sutis reais** na camada C/Rust (`vm/kylix_bif.rs`):
+  1. `binary:encode_hex/1,2` (`uppercase` / `lowercase`) e `binary:decode_hex/1`;
+  2. `unicode:characters_to_binary/1,2,3` e `characters_to_list/1,2`: retorno exato de `{error, Prefix, Rest}` (UTF-8 inválido) e `{incomplete, Prefix, Rest}` (UTF-8 truncado) + conversão real `utf8 ↔ latin1`;
+  3. `ets:insert/2` distinguindo `bag` (deduplica tuplas idênticas) de `duplicate_bag` (preserva duplicatas exatas);
+  4. `re:run/3` com suporte real às opções `caseless` e `dotall`;
+  5. `re:split/3` com suporte real à opção `trim`.
+- **Todas as 5 suítes de regressão 100% verdes:** `test-bifs` (**344/344 `=:=`**, 0 falhas), `test-vm` (20/20), `test-emsutil` (305/305), `test-emsbus-vm` (10/10) e `test-otp-libs` (0 falhas).
+
+---
