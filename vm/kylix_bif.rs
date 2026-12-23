@@ -106,6 +106,7 @@ pub fn try_bif(
         "erts_debug" => bif_erts_debug(vm, &f, args),
         "asn1rt_nif" => bif_asn1rt_nif(vm, &f, args),
         "records" => bif_records(vm, &f, args),
+        "socket" => bif_socket(vm, &f, args),
         _ => None,
     }
 }
@@ -5287,10 +5288,50 @@ fn bif_application(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
         }
         ("stop", 1) => match &args[0] {
             Term::Atom(app) => {
-                vm.started_apps.retain(|a| a != app);
+                if vm.started_apps.contains(app) {
+                    vm.started_apps.retain(|a| a != app);
+                    Ok(Term::Atom(vm.intern("ok")))
+                } else {
+                    Ok(Term::tuple(vec![
+                        Term::Atom(vm.intern("error")),
+                        Term::tuple(vec![Term::Atom(vm.intern("not_started")), Term::Atom(*app)]),
+                    ]))
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("unload", 1) => match &args[0] {
+            Term::Atom(app) => Ok(Term::tuple(vec![
+                Term::Atom(vm.intern("error")),
+                Term::tuple(vec![Term::Atom(vm.intern("not_loaded")), Term::Atom(*app)]),
+            ])),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("get_all_env", 0) => Ok(Term::Nil),
+        ("get_all_env", 1) => match &args[0] {
+            Term::Atom(app) => {
+                let items: Vec<Term> = vm.app_env.iter()
+                    .filter(|((a, _), _)| a == app)
+                    .map(|((_, k), v)| Term::tuple(vec![Term::Atom(*k), v.clone()]))
+                    .collect();
+                Ok(Term::list(items))
+            }
+            _ => Ok(Term::Nil),
+        },
+        ("get_all_key", 0) | ("get_all_key", 1) | ("get_key", 1)
+        | ("get_application", 0) | ("get_application", 1)
+        | ("get_supervisor", 1) | ("start_type", 0) => Ok(Term::Atom(vm.intern("undefined"))),
+        ("loaded_applications", 0) | ("which_applications", 0) | ("which_applications", 1) => Ok(Term::Nil),
+        ("set_env", 1) | ("set_env", 2) => match args[0].to_vec() {
+            Some(_) => Ok(Term::Atom(vm.intern("ok"))),
+            None => Err(vm.make_error("badarg")),
+        },
+        ("unset_env", 2) | ("unset_env", 3) => match (&args[0], &args[1]) {
+            (Term::Atom(app), Term::Atom(key)) => {
+                vm.app_env.remove(&(*app, *key));
                 Ok(Term::Atom(vm.intern("ok")))
             }
-            _ => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("badarg")),
         },
         ("get_env", 1) => {
             if let Term::Atom(key) = args[0] {
@@ -6760,6 +6801,118 @@ fn bif_crypto(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             }
             _ => Err(vm.make_error("badarg")),
         },
+        ("exor", 2) => {
+            let mut b1 = Vec::new();
+            let mut b2 = Vec::new();
+            if collect_iolist(&args[0], &mut b1).is_err() || collect_iolist(&args[1], &mut b2).is_err() || b1.len() != b2.len() {
+                return Some(Err(vm.make_error("badarg")));
+            }
+            let out: Vec<u8> = b1.iter().zip(b2.iter()).map(|(&x, &y)| x ^ y).collect();
+            Ok(Term::Bin(BinVal::from_bytes(out)))
+        }
+        ("hash_equals", 2) => match (&args[0], &args[1]) {
+            (Term::Bin(a), Term::Bin(b)) if a.bit_len % 8 == 0 && b.bit_len % 8 == 0 && a.bit_len == b.bit_len => {
+                let x = a.to_bytes_aligned();
+                let y = b.to_bytes_aligned();
+                let mut diff = 0u8;
+                for (&u, &v) in x.iter().zip(y.iter()) { diff |= u ^ v; }
+                Ok(b_atom(vm, diff == 0))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("hash_info", 1) => match &args[0] {
+            Term::Atom(a) => {
+                let (sz, blk) = match vm.atoms.get(*a) {
+                    "md5" => (16, 64),
+                    "sha" | "sha1" => (20, 64),
+                    "sha256" => (32, 64),
+                    _ => return Some(Err(vm.make_error("badarg"))),
+                };
+                let mut m = BTreeMap::new();
+                m.insert(OrdTerm(Term::Atom(vm.intern("size"))), Term::Int(sz));
+                m.insert(OrdTerm(Term::Atom(vm.intern("block_size"))), Term::Int(blk));
+                m.insert(OrdTerm(Term::Atom(vm.intern("type"))), Term::Int(0));
+                Ok(Term::Map(Rc::new(m)))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("pbkdf2_hmac", 5) => {
+            let alg = match &args[0] { Term::Atom(a) => vm.atoms.get(*a), _ => return Some(Err(vm.make_error("badarg"))) };
+            let mut pass = Vec::new();
+            let mut salt = Vec::new();
+            if collect_iolist(&args[1], &mut pass).is_err() || collect_iolist(&args[2], &mut salt).is_err() {
+                return Some(Err(vm.make_error("badarg")));
+            }
+            let (Term::Int(iters), Term::Int(dk_len)) = (&args[3], &args[4]) else {
+                return Some(Err(vm.make_error("badarg")));
+            };
+            if *iters < 1 || *dk_len < 1 { return Some(Err(vm.make_error("badarg"))); }
+            let hash_fn: fn(&[u8]) -> Vec<u8> = match alg {
+                "sha256" => |d| sha256_digest(d).to_vec(),
+                "sha" | "sha1" => |d| sha1_digest(d).to_vec(),
+                "md5" => |d| md5_bytes(d).to_vec(),
+                _ => return Some(Err(vm.make_error("badarg"))),
+            };
+            let hmac = |key: &[u8], data: &[u8]| -> Vec<u8> {
+                let mut k = if key.len() > 64 { hash_fn(key) } else { key.to_vec() };
+                k.resize(64, 0);
+                let mut ipad = Vec::with_capacity(64 + data.len());
+                let mut opad = Vec::with_capacity(64 + 32);
+                for &b in &k { ipad.push(b ^ 0x36); opad.push(b ^ 0x5c); }
+                ipad.extend_from_slice(data);
+                let inner = hash_fn(&ipad);
+                opad.extend_from_slice(&inner);
+                hash_fn(&opad)
+            };
+            let mut dk = Vec::new();
+            let mut block_idx = 1u32;
+            while dk.len() < *dk_len as usize {
+                let mut s_i = salt.clone();
+                s_i.extend_from_slice(&block_idx.to_be_bytes());
+                let mut u = hmac(&pass, &s_i);
+                let mut t = u.clone();
+                for _ in 1..*iters {
+                    u = hmac(&pass, &u);
+                    for (tb, &ub) in t.iter_mut().zip(u.iter()) { *tb ^= ub; }
+                }
+                dk.extend_from_slice(&t);
+                block_idx += 1;
+            }
+            dk.truncate(*dk_len as usize);
+            Ok(Term::Bin(BinVal::from_bytes(dk)))
+        }
+        ("info_fips", 0) => Ok(Term::Atom(vm.intern("not_enabled"))),
+        ("info_lib", 0) => Ok(Term::list(vec![Term::tuple(vec![
+            Term::Bin(BinVal::from_bytes(b"OpenSSL".to_vec())),
+            Term::Int(0),
+            Term::Bin(BinVal::from_bytes(b"Kylix Rust Crypto".to_vec())),
+        ])])),
+        ("info", 0) => {
+            let mut m = BTreeMap::new();
+            m.insert(OrdTerm(Term::Atom(vm.intern("fips"))), b_atom(vm, false));
+            m.insert(OrdTerm(Term::Atom(vm.intern("link_type"))), Term::Atom(vm.intern("static")));
+            Ok(Term::Map(Rc::new(m)))
+        }
+        ("engine_list", 0) | ("engine_get_all_methods", 0) => Ok(Term::Nil),
+        ("enable_fips_mode", 1) | ("engine_add", 1) | ("engine_get_id", 1) | ("engine_get_name", 1)
+        | ("engine_load", 3 | 4) | ("engine_remove", 1) | ("engine_unload", 1 | 2)
+        | ("ensure_engine_unloaded", 1 | 2) | ("mod_pow", 3) => Err(vm.make_error("badarg")),
+        _ => return None,
+    })
+}
+
+fn bif_socket(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, args.len()) {
+        ("number_of", 0) | ("number_of_monitors", 0) => Ok(Term::Int(0)),
+        ("which_sockets", 0) | ("protocols", 0) | ("options", 0 | 1 | 2) | ("supports", 0 | 1 | 2) => Ok(Term::Nil),
+        ("is_supported", 1 | 2) => Ok(b_atom(vm, false)),
+        ("protocol", 1) | ("option", 2) => Ok(b_atom(vm, false)),
+        ("info", 0) | ("tables", 0) => Ok(Term::Map(Rc::new(BTreeMap::new()))),
+        ("i", 0 | 1) => Ok(Term::Atom(vm.intern("ok"))),
+        ("table", 1) => Err(vm.make_error("badarg")),
+        ("open", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))])),
+        ("open", 3) => Err(vm.make_error("badarg")),
+        ("rest_iov", 2) => Err(vm.make_error("function_clause")),
         _ => return None,
     })
 }
