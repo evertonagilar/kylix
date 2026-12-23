@@ -72,7 +72,7 @@ pub fn try_bif(
             },
             ("dynamic_node_name", 0) => Some(Ok(b_atom(vm, false))),
             ("dynamic_node_name", 1) | ("new_connection", 1) | ("dflag_unicode_io", 1) => Some(Err(vm.make_error("badarg"))),
-            ("abort_pending_connection", 2) | ("is_system_process", 1) => Some(Ok(b_atom(vm, false))),
+            ("abort_pending_connection", 2) | ("is_system_process", 1) | ("scheduler_wall_time", 1) => Some(Ok(b_atom(vm, false))),
             ("get_dflags", 0) => Some(Ok(Term::tuple(vec![
                 Term::Atom(vm.intern("erts_dflags")),
                 Term::Int(468283523004),
@@ -671,6 +671,29 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Ok(pid) => Ok(Term::Pid(pid)),
             Err(e) => Err(e),
         },
+        ("spawn_monitor", 1) => {
+            let me = vm.procs[proc_idx].pid;
+            match vm.spawn_fun(&args[0]) {
+                Ok(cpid) => {
+                    let r = vm.monitor_proc(me, cpid);
+                    Ok(Term::tuple(vec![Term::Pid(cpid), Term::Ref(r)]))
+                }
+                Err(e) => Err(e),
+            }
+        }
+        ("spawn_monitor", 3) => match (&args[0], &args[1], args[2].to_vec()) {
+            (Term::Atom(m), Term::Atom(fun), Some(a)) => {
+                let me = vm.procs[proc_idx].pid;
+                match vm.spawn_mfa(*m, *fun, &a) {
+                    Ok(cpid) => {
+                        let r = vm.monitor_proc(me, cpid);
+                        Ok(Term::tuple(vec![Term::Pid(cpid), Term::Ref(r)]))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
         ("spawn", 3) => match (&args[0], &args[1], args[2].to_vec()) {
             (Term::Atom(m), Term::Atom(fn_a), Some(al)) => match vm.spawn_mfa(*m, *fn_a, &al) {
                 Ok(pid) => Ok(Term::Pid(pid)),
@@ -1233,6 +1256,18 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         ("term_to_iovec", 1) | ("term_to_iovec", 2) => {
             let bytes = encode_etf(&args[0], &vm.atoms);
             Ok(Term::list(vec![Term::Bin(BinVal::from_bytes(bytes))]))
+        }
+        ("iolist_to_iovec", 1) => {
+            let mut buf = Vec::new();
+            if collect_iolist(&args[0], &mut buf).is_ok() {
+                if buf.is_empty() {
+                    Ok(Term::Nil)
+                } else {
+                    Ok(Term::list(vec![Term::Bin(BinVal::from_bytes(buf))]))
+                }
+            } else {
+                Err(vm.make_error("badarg"))
+            }
         }
         ("get_cookie", 0) => {
             let s = vm.cookie.clone();
@@ -8185,6 +8220,7 @@ fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         }
         ("get_plain_arguments", 0) => Some(Ok(Term::Nil)),
         ("objfile_extension", 0) => Some(Ok(Term::string(".beam"))),
+        ("ensure_loaded", 1) => bif_code(vm, "ensure_loaded", args),
         ("stop", 0) => {
             vm.halted = Some(0);
             Some(Ok(Term::Atom(vm.intern("ok"))))
@@ -8710,6 +8746,7 @@ fn bif_erl_prim_loader(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Ter
         ("list_dir", 1) => bif_file(vm, "list_dir", args),
         ("read_file", 1) => bif_file(vm, "read_file", args),
         ("read_file_info", 1) => bif_file(vm, "read_file_info", args),
+        ("get_cwd", 0) => bif_file(vm, "get_cwd", &[]),
         ("get_path", 0) => Some(Ok(Term::tuple(vec![
             Term::Atom(vm.intern("ok")),
             Term::list(vm.code_paths.iter().map(|p| Term::string(&p.to_string_lossy())).collect()),
