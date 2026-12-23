@@ -107,6 +107,9 @@ pub fn try_bif(
         "asn1rt_nif" => bif_asn1rt_nif(vm, &f, args),
         "records" => bif_records(vm, &f, args),
         "socket" => bif_socket(vm, &f, args),
+        "trace" => bif_trace(vm, &f, args),
+        "erl_ddll" => bif_erl_ddll(vm, &f, args),
+        "net" => bif_net(vm, &f, args),
         _ => None,
     }
 }
@@ -6225,8 +6228,27 @@ fn bif_inet(vm: &mut Vm, _proc_idx: usize, f: &str, args: &[Term]) -> Option<Res
                     Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))]))
                 }
             }
-            _ => Err(vm.make_error("badarg")),
+            _ => Err(vm.make_error("function_clause")),
         },
+        ("close", 1) => match &args[0] {
+            Term::Port(sid) => { vm.sockets.remove(sid); Ok(Term::Atom(vm.intern("ok"))) }
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("getfd", 1) => match &args[0] {
+            Term::Port(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))])),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("gethostname", 1) => match &args[0] {
+            Term::Port(_) => {
+                let h = std::fs::read_to_string("/etc/hostname").unwrap_or_else(|_| "localhost".into());
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::string(h.trim())]))
+            }
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("get_rc", 0) => Ok(Term::Nil),
+        ("getiflist", 0 | 1) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::list(vec![Term::string("lo")])])),
+        ("getif", 0 | 1) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Nil])),
+        ("getifaddrs", 1) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Nil])),
         ("sockname", 1) => match &args[0] {
             Term::Port(sid) => {
                 if let Some(Some(addr)) = vm.sockets.get(sid).map(|s| s.local_addr) {
@@ -6917,6 +6939,62 @@ fn bif_socket(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
     })
 }
 
+fn bif_trace(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, args.len()) {
+        ("session_create", 3) => match &args[0] {
+            Term::Atom(name) => {
+                let r = vm.next_ref;
+                vm.next_ref += 1;
+                Ok(Term::tuple(vec![Term::Atom(*name), Term::Ref(r)]))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("session_info", 1) => Ok(Term::Nil),
+        ("delivered", 2) | ("function", 4) | ("info", 3) | ("recv", 3) | ("send", 3)
+        | ("session_destroy", 1) | ("system", 3) => Err(vm.make_error("badarg")),
+        _ => return None,
+    })
+}
+
+fn bif_erl_ddll(vm: &mut Vm, f: &str, _args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, _args.len()) {
+        ("info", 0) => Ok(Term::Nil),
+        ("loaded_drivers", 0) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Nil])),
+        ("load", 2) | ("load_driver", 2) | ("reload", 2) | ("reload_driver", 2) =>
+            Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("permanent"))])),
+        ("unload", 1) | ("unload_driver", 1) =>
+            Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("not_loaded"))])),
+        ("demonitor", 1) | ("format_error", 1) | ("format_error_int", 1) | ("info", 1 | 2)
+        | ("monitor", 2) | ("try_load", 3) | ("try_unload", 2) => Err(vm.make_error("badarg")),
+        _ => return None,
+    })
+}
+
+fn bif_net(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, args.len()) {
+        ("gethostname", 0) => {
+            let h = std::fs::read_to_string("/etc/hostname").unwrap_or_else(|_| "localhost".into());
+            Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::string(h.trim())]))
+        }
+        ("if_names", 0) => Ok(Term::tuple(vec![
+            Term::Atom(vm.intern("ok")),
+            Term::list(vec![Term::tuple(vec![Term::Int(1), Term::string("lo")])]),
+        ])),
+        ("if_index2name", 1) => match args[0] {
+            Term::Int(1) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::string("lo")])),
+            Term::Int(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enxio"))])),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("getifaddrs", 0) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Nil])),
+        ("getifaddrs", 1) => Err(vm.make_error("badarith")),
+        ("getservbyname", 1 | 2) | ("getservbyport", 1 | 2) =>
+            Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))])),
+        ("getaddrinfo", 1 | 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Nil])),
+        ("info", 0) => Ok(Term::Map(Rc::new(BTreeMap::new()))),
+        _ => return None,
+    })
+}
+
 // Recursive-descent regex engine supporting ^, $, ., [...], \d/\w/\s/\X, (...), (?:...), |, *, +, ?, {m,n}
 #[derive(Clone, Debug)]
 enum ReNode {
@@ -7310,12 +7388,29 @@ fn bif_persistent_term(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Ter
             vm.persistent_terms.insert(OrdTerm(args[0].clone()), args[1].clone());
             Ok(Term::Atom(vm.intern("ok")))
         }
+        ("get", 0) => {
+            let items: Vec<Term> = vm.persistent_terms.iter()
+                .map(|(k, v)| Term::tuple(vec![k.0.clone(), v.clone()]))
+                .collect();
+            Ok(Term::list(items))
+        }
         ("get", 1) => match vm.persistent_terms.get(&OrdTerm(args[0].clone())).cloned() {
             Some(v) => Ok(v),
             None => Err(vm.make_error("badarg")),
         },
         ("get", 2) => {
             Ok(vm.persistent_terms.get(&OrdTerm(args[0].clone())).cloned().unwrap_or_else(|| args[1].clone()))
+        }
+        ("erase", 1) => {
+            let removed = vm.persistent_terms.remove(&OrdTerm(args[0].clone())).is_some();
+            Ok(b_atom(vm, removed))
+        }
+        ("info", 0) => {
+            let cnt = vm.persistent_terms.len() as i128;
+            let mut m = BTreeMap::new();
+            m.insert(OrdTerm(Term::Atom(vm.intern("count"))), Term::Int(cnt));
+            m.insert(OrdTerm(Term::Atom(vm.intern("memory"))), Term::Int(cnt * 64));
+            Ok(Term::Map(Rc::new(m)))
         }
         _ => return None,
     })
