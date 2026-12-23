@@ -222,6 +222,7 @@ boot_kernel_services() ->
     boot_one(logger_sup, fun() -> logger_sup:start_link() end),
     catch logger:internal_init_logger(),
     catch logger:add_handlers(kernel),
+    catch logger:set_primary_config(level, notice),
     boot_one(logger_handler_watcher, fun() -> logger_handler_watcher:start_link() end),
     boot_one(kernel_refc, fun() -> kernel_refc:start_link() end),
     boot_one(error_logger, fun() -> gen_event:start_link({local, error_logger}) end),

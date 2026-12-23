@@ -1554,6 +1554,7 @@ pub struct MnesiaTable {
 pub struct EtsTable {
     pub id: u64,
     pub name: AtomId,
+    pub owner: u64,
     pub keypos: usize, // 1-based
     pub is_bag: bool,
     pub ordered: bool,
@@ -4449,6 +4450,8 @@ fn main() {
             }
             "-pa" | "-pz" => {
                 if i + 1 < args.len() {
+                    let flag = args[i].trim_start_matches('-').to_string();
+                    cli_args.entry(flag).or_default().push(args[i + 1].clone());
                     paths.push(PathBuf::from(&args[i + 1]));
                     i += 2;
                 } else { i += 1; }

@@ -82,7 +82,11 @@ pub fn try_bif(
                 _ => Some(Err(vm.make_error("badarg"))),
             },
             ("dynamic_node_name", 0) => Some(Ok(b_atom(vm, false))),
-            ("dynamic_node_name", 1) | ("new_connection", 1) | ("dflag_unicode_io", 1) => Some(Err(vm.make_error("badarg"))),
+            ("dynamic_node_name", 1) => match is_true(&vm.atoms, &args[0]) {
+                Some(_) => Some(Ok(b_atom(vm, false))),
+                None => Some(Err(vm.make_error("badarg"))),
+            },
+            ("new_connection", 1) | ("dflag_unicode_io", 1) => Some(Err(vm.make_error("badarg"))),
             ("abort_pending_connection", 2) | ("is_system_process", 1) | ("scheduler_wall_time", 1) => Some(Ok(b_atom(vm, false))),
             ("get_dflags", 0) => Some(Ok(Term::tuple(vec![
                 Term::Atom(vm.intern("erts_dflags")),
@@ -4667,7 +4671,8 @@ fn bif_ets(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
                 }
                 let id = vm.next_ets;
                 vm.next_ets += 1;
-                vm.ets_tables.insert(id, EtsTable { id, name: *name, keypos, is_bag, ordered, protection, rows: Vec::new() });
+                let owner = vm.procs[proc_idx].pid;
+                vm.ets_tables.insert(id, EtsTable { id, name: *name, owner, keypos, is_bag, ordered, protection, rows: Vec::new() });
                 if named {
                     vm.ets_by_name.insert(*name, id);
                     Ok(Term::Atom(*name))
@@ -4878,6 +4883,12 @@ fn bif_ets(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
         }
         ("delete", 1) => {
             if let Some(id) = resolve_ets_id(vm, &args[0]) {
+                let caller = vm.procs[proc_idx].pid;
+                if let Some(tab) = vm.ets_tables.get(&id) {
+                    if tab.owner != 0 && tab.owner != caller && vm.atoms.get(tab.protection) != "public" {
+                        return Some(Err(vm.make_error("badarg")));
+                    }
+                }
                 if let Some(tab) = vm.ets_tables.remove(&id) {
                     vm.ets_by_name.remove(&tab.name);
                 }
@@ -9396,6 +9407,10 @@ fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             }
             _ => Some(Ok(Term::Atom(vm.intern("error")))),
         },
+        ("script_id", 0) => Some(Ok(Term::tuple(vec![
+            Term::string("OTP  APN 181 01"),
+            Term::string("29.2.1"),
+        ]))),
         ("get_plain_arguments", 0) => Some(Ok(Term::list(
             vm.plain_args.iter().map(|s| Term::string(s)).collect(),
         ))),
@@ -9698,7 +9713,7 @@ fn bif_qlc(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
             let nm = vm.intern("qlc_cursor");
             let rows = items.to_vec().unwrap_or_default();
             let prot = vm.intern("public");
-            vm.ets_tables.insert(id, EtsTable { id, name: nm, keypos: 1, is_bag: true, ordered: false, protection: prot, rows });
+            vm.ets_tables.insert(id, EtsTable { id, name: nm, owner: 0, keypos: 1, is_bag: true, ordered: false, protection: prot, rows });
             Ok(Term::Ref(id))
         }
         ("next_answers", 2) => match (&args[0], &args[1]) {

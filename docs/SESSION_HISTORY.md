@@ -817,3 +817,25 @@ Continuação da escalada de conformidade na suíte completa do **Erlang/OTP 29.
 - Todas as 5 suítes de regressão 100% verdes (`test-vm`, `test-bifs`, `test-emsutil`, `test-emsbus-vm`, `test-otp-libs`).
 
 ---
+
+
+### 46. Assistente (2026-12-23T13:34:00-03:00) — Conformidade OTP 29.2.1: **97,62% (7.859 / 8.051)** e **316 / 393 módulos em 100% (>80%!)**
+
+**Evolução (`09b82c5` → `c2023cc` + próximo commit em `origin/main`):**
+- **Total:** `7.812 / 8.051 (97,03%)` → **`7.859 / 8.051 (97,62%)`** (**+47 funções** nesta rodada, **+1.959 funções** desde o baseline de 73,3%!)
+- **Módulos 100% PASSED:** `304 / 393 (77,4%)` → **`316 / 393 (80,4%)`** — ultrapassamos **80% de todos os módulos do OTP 29.2.1 em 100%!**
+  - Novos módulos 100% PASSED: `gen_server`, `logger`, `logger_proxy`, `error_logger`, `sasl`, `release_handler`, `global`, `epp`, `file_sorter`, `erl_error`, `erl_compile_server`, `erl_boot_server`, `local_tcp`, `ram_file`, `raw_file_io`, `inet_tls_dist`, `inet6_tls_dist`.
+- **Detalhamento (`build/otp-libs/full.tsv`):**
+  - Aprovados (**7.859**): `pass` **4.006** (passou de 4.000!), `same_exception` **3.180**, `same_error` **635**, `otp_undef` **38**;
+  - Restantes (**192**): `diff` **75** (caiu de 84, sendo 20 de `shell_default` chamando `debugger` fora do bundle), `otp_timeout` **58**, `vm_undef` **30** (caiu de 68 → 30!), `otp_incomplete` **14**, `vm_timeout` **13**, `vm_incomplete` **2**.
+
+**Principais avanços técnicos:**
+- **Stacktrace real de `undef` (`vm/kylix_vm.rs`):** `make_undef_args` agora inclui o frame `{Mod, Fun, ArgsList, []}` no topo da stacktrace em `unwind_exc`, destravando o idioma OTP `try apply(M, F, Args) catch error:undef:[{M, F, Args, _}|_] -> ...` em `logger_server` e em todo o OTP (`vm_undef` despencou de 68 → 30!);
+- **`erlang:cancel_timer/2` com opções `{async, true}` e `{info, false}` (`vm/kylix_bif.rs`):** corrigiu o crash `{badmatch, TimeLeft}` em todos os `supervisor`s do OTP 29 (que usam `default_hibernate_after = 1000` e cancelam o timer com `ok = erlang:cancel_timer(TRef, [{async, true}, {info, false}])`), destravando `logger_sup`, `sasl_sup`, `logger:add_handlers/1` e `logger:reconfigure/0`;
+- **`erlang:monitor/3` com `{tag, CustomTag}` (`vm/kylix_vm.rs`, `vm/kylix_bif.rs`):** entrega `{CustomTag, Ref, process, Pid, Reason}` em `noproc` e na saída de processos (`gen_server:multi_call/2` → `gen_server` 100% PASSED!);
+- **`erlang:system_info/1` (`machine` = `"BEAM"`, `system_version`):** destravou `epp` 100% (`parse_file/2,3`, `scan_file/2`, `shell:read_and_add_records/5`) e `inets:sys_info/0`;
+- **`erlang:fun_info/1,2` completo** (`name`, `env`, `pid`, `index`, `new_index`, `uniq`, `new_uniq`, `module`, `arity`, `type`);
+- **`zlib:inflateInit/3`** (`file_sorter` 100%), **`erlang:open_port({spawn, "ram_file_drv"}, _)`** (`ram_file` 100%), **`prim_inet` sockets `local` não-bindados + sockopt `read_ahead`** (`local_tcp`, `inet_tls_dist`, `inet6_tls_dist` 100%), **`code:compiler_dir/0`** via `lib_dir(compiler)`, **`init:script_id/0`** + **`-pa`/`-pz` em `init:get_argument/1`** (`release_handler`, `sasl`, `erl_compile_server` 100%), **`ets:delete/1` checando `owner`/proteção** (`global` 100%), **`erts_internal:dynamic_node_name/1`**, e macro **`VSN`** para `ssl` em `test/kylix_otp_lib.erl` (`ssl:versions/0` OK);
+- Todas as 5 suítes de regressão 100% verdes (`test-vm`, `test-bifs`, `test-emsutil`, `test-emsbus-vm`, `test-otp-libs`).
+
+---
