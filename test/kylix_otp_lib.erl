@@ -48,7 +48,12 @@ build_app(App) ->
     Dependencies = proplists:get_value(applications,Props,[]) --
                    proplists:get_value(optional_applications,Props,[]),
     ok = file:write_file(AppFile ++ ".deps", [[atom_to_list(A),"\n"] || A <- Dependencies]),
-    Opts = [binary | [{i,D} || D <- [Dir ++ "/include", Dir ++ "/src", Dir ++ "/src/http_lib",
+    Vsn = proplists:get_value(vsn, Props, "0"),
+    ExtraDefs = case App of
+        ssl -> [{d, 'VSN', Vsn}];
+        _ -> []
+    end,
+    Opts = [binary | ExtraDefs ++ [{i,D} || D <- [Dir ++ "/include", Dir ++ "/src", Dir ++ "/src/http_lib",
             Dir ++ "/src/inets_app", code:lib_dir(stdlib) ++ "/include", code:lib_dir(kernel) ++ "/include"]]],
     [begin
         {ok,M,Bin} = kylix_beam:compile_file(F, Opts),

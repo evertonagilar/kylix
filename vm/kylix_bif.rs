@@ -893,9 +893,28 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 return Some(Ok(Term::Ref(r)));
             }
             let watcher = vm.procs[proc_idx].pid;
-            let is_alias = args.len() == 3 && args[2].to_vec().map_or(false, |opts| {
-                opts.iter().any(|o| matches!(o, Term::Tuple(t) if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "alias")))
-            });
+            let mut is_alias = false;
+            let mut custom_tag: Option<Term> = None;
+            if args.len() == 3 {
+                match args[2].to_vec() {
+                    Some(opts) => {
+                        for o in &opts {
+                            if let Term::Tuple(t) = o {
+                                if t.len() == 2 {
+                                    if let Term::Atom(a) = t[0] {
+                                        match vm.atoms.get(a) {
+                                            "alias" => is_alias = true,
+                                            "tag" => custom_tag = Some(t[1].clone()),
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    None => return Some(Err(vm.make_error("badarg"))),
+                }
+            }
             let target_pid = match &args[1] {
                 Term::Pid(p) => Some(*p),
                 Term::Atom(name) => vm.registered.get(name).copied(),
@@ -905,11 +924,11 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 _ => return Some(Err(vm.make_error("badarg"))),
             };
             let r = match target_pid {
-                Some(tp) => vm.monitor_proc(watcher, tp),
+                Some(tp) => vm.monitor_proc_with_tag(watcher, tp, custom_tag),
                 None => {
                     let r = vm.next_ref;
                     vm.next_ref += 1;
-                    let down = Term::Atom(vm.intern("DOWN"));
+                    let down = custom_tag.unwrap_or_else(|| Term::Atom(vm.intern("DOWN")));
                     let proc_a = Term::Atom(vm.intern("process"));
                     let noproc = Term::Atom(vm.intern("noproc"));
                     let msg = Term::tuple(vec![down, Term::Ref(r), proc_a, args[1].clone(), noproc]);
@@ -1285,12 +1304,44 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("cancel_timer", 1) | ("cancel_timer", 2) => match &args[0] {
             Term::Ref(r) => {
-                if let Some(pos) = vm.timers.iter().position(|t| t.ref_id == *r) {
+                let mut async_opt = false;
+                let mut info_opt = true;
+                if args.len() == 2 {
+                    match args[1].to_vec() {
+                        Some(opts) => {
+                            for o in &opts {
+                                if let Term::Tuple(t) = o {
+                                    if t.len() == 2 {
+                                        if let Term::Atom(a) = t[0] {
+                                            match (vm.atoms.get(a), is_true(&vm.atoms, &t[1])) {
+                                                ("async", Some(b)) => async_opt = b,
+                                                ("info", Some(b)) => info_opt = b,
+                                                _ => return Some(Err(vm.make_error("badarg"))),
+                                            }
+                                        } else { return Some(Err(vm.make_error("badarg"))); }
+                                    } else { return Some(Err(vm.make_error("badarg"))); }
+                                } else { return Some(Err(vm.make_error("badarg"))); }
+                            }
+                        }
+                        None => return Some(Err(vm.make_error("badarg"))),
+                    }
+                }
+                let result = if let Some(pos) = vm.timers.iter().position(|t| t.ref_id == *r) {
                     let t = vm.timers.remove(pos);
                     let rem = t.deadline.saturating_duration_since(Instant::now()).as_millis() as i128;
-                    Ok(Term::Int(rem))
+                    Term::Int(rem)
                 } else {
-                    Ok(b_atom(vm, false))
+                    b_atom(vm, false)
+                };
+                if !info_opt {
+                    Ok(Term::Atom(vm.intern("ok")))
+                } else if async_opt {
+                    let me = vm.procs[proc_idx].pid;
+                    let msg = Term::tuple(vec![Term::Atom(vm.intern("cancel_timer")), Term::Ref(*r), result]);
+                    let _ = vm.send_msg(&Term::Pid(me), msg);
+                    Ok(Term::Atom(vm.intern("ok")))
+                } else {
+                    Ok(result)
                 }
             }
             _ => Err(vm.make_error("badarg")),
@@ -1446,6 +1497,8 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Term::Atom(k) => match vm.atoms.get(*k) {
                 "otp_release" => Ok(Term::string("29")),
                 "version" => Ok(Term::string("17.1.4")),
+                "machine" => Ok(Term::string("BEAM")),
+                "system_version" => Ok(Term::string("Erlang/OTP 29 [erts-17.1.4] [64-bit] [smp:4:4]\n")),
                 "schedulers" | "schedulers_online" | "logical_processors" | "logical_processors_available" => Ok(Term::Int(4)),
                 "process_count" => Ok(Term::Int(vm.procs.iter().filter(|p| !matches!(p.state, ProcState::Exited(_))).count() as i128)),
                 "process_limit" => Ok(Term::Int(262144)),
@@ -1664,6 +1717,39 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             ids.dedup();
             Ok(Term::list(ids.into_iter().map(Term::Port).collect()))
         }
+        ("fun_info", 1) => match &args[0] {
+            Term::Fun(fv) => {
+                let pid = vm.procs[proc_idx].pid;
+                let items = match &**fv {
+                    FunVal::Local { module, arity, entry_label, env } => {
+                        let name = vm.intern(&format!("-fun/{}-", entry_label));
+                        vec![
+                            Term::tuple(vec![Term::Atom(vm.intern("pid")), Term::Pid(pid)]),
+                            Term::tuple(vec![Term::Atom(vm.intern("module")), Term::Atom(*module)]),
+                            Term::tuple(vec![Term::Atom(vm.intern("new_index")), Term::Int(*entry_label as i128)]),
+                            Term::tuple(vec![Term::Atom(vm.intern("new_uniq")), Term::Bin(BinVal::from_bytes(vec![0; 16]))]),
+                            Term::tuple(vec![Term::Atom(vm.intern("index")), Term::Int(*entry_label as i128)]),
+                            Term::tuple(vec![Term::Atom(vm.intern("uniq")), Term::Int(*entry_label as i128)]),
+                            Term::tuple(vec![Term::Atom(vm.intern("name")), Term::Atom(name)]),
+                            Term::tuple(vec![Term::Atom(vm.intern("arity")), Term::Int(*arity as i128)]),
+                            Term::tuple(vec![Term::Atom(vm.intern("env")), Term::list(env.clone())]),
+                            Term::tuple(vec![Term::Atom(vm.intern("type")), Term::Atom(vm.intern("local"))]),
+                        ]
+                    }
+                    FunVal::Export { module, func, arity } => {
+                        vec![
+                            Term::tuple(vec![Term::Atom(vm.intern("module")), Term::Atom(*module)]),
+                            Term::tuple(vec![Term::Atom(vm.intern("name")), Term::Atom(*func)]),
+                            Term::tuple(vec![Term::Atom(vm.intern("arity")), Term::Int(*arity as i128)]),
+                            Term::tuple(vec![Term::Atom(vm.intern("env")), Term::Nil]),
+                            Term::tuple(vec![Term::Atom(vm.intern("type")), Term::Atom(vm.intern("external"))]),
+                        ]
+                    }
+                };
+                Ok(Term::list(items))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
         ("fun_info", 2) => match (&args[0], &args[1]) {
             (Term::Fun(fv), Term::Atom(k)) => {
                 let (m, ar) = match &**fv {
@@ -1673,11 +1759,46 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 match vm.atoms.get(*k) {
                     "arity" => Ok(Term::tuple(vec![Term::Atom(*k), Term::Int(ar as i128)])),
                     "module" => Ok(Term::tuple(vec![Term::Atom(*k), Term::Atom(m)])),
+                    "name" => {
+                        let n = match &**fv {
+                            FunVal::Local { entry_label, .. } => vm.intern(&format!("-fun/{}-", entry_label)),
+                            FunVal::Export { func, .. } => *func,
+                        };
+                        Ok(Term::tuple(vec![Term::Atom(*k), Term::Atom(n)]))
+                    }
+                    "env" => {
+                        let e = match &**fv {
+                            FunVal::Local { env, .. } => Term::list(env.clone()),
+                            FunVal::Export { .. } => Term::Nil,
+                        };
+                        Ok(Term::tuple(vec![Term::Atom(*k), e]))
+                    }
+                    "pid" => {
+                        let v = match &**fv {
+                            FunVal::Local { .. } => Term::Pid(vm.procs[proc_idx].pid),
+                            FunVal::Export { .. } => Term::Atom(vm.intern("undefined")),
+                        };
+                        Ok(Term::tuple(vec![Term::Atom(*k), v]))
+                    }
                     "type" => {
                         let t = if matches!(&**fv, FunVal::Local { .. }) { "local" } else { "external" };
                         Ok(Term::tuple(vec![Term::Atom(*k), Term::Atom(vm.intern(t))]))
                     }
-                    _ => Ok(Term::tuple(vec![Term::Atom(*k), Term::Atom(vm.intern("undefined"))])),
+                    "index" | "new_index" | "uniq" => {
+                        let v = match &**fv {
+                            FunVal::Local { entry_label, .. } => Term::Int(*entry_label as i128),
+                            FunVal::Export { .. } => Term::Atom(vm.intern("undefined")),
+                        };
+                        Ok(Term::tuple(vec![Term::Atom(*k), v]))
+                    }
+                    "new_uniq" => {
+                        let v = match &**fv {
+                            FunVal::Local { .. } => Term::Bin(BinVal::from_bytes(vec![0; 16])),
+                            FunVal::Export { .. } => Term::Atom(vm.intern("undefined")),
+                        };
+                        Ok(Term::tuple(vec![Term::Atom(*k), v]))
+                    }
+                    _ => Err(vm.make_error("badarg")),
                 }
             }
             _ => Err(vm.make_error("badarg")),
@@ -1690,6 +1811,11 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 Term::Tuple(v) if v.len() == 2 => match &v[0] {
                     Term::Atom(a) if matches!(vm.atoms.get(*a), "spawn" | "spawn_driver" | "spawn_executable") => {
                         match term_to_utf8_string(&v[1]) {
+                            Ok(name) if name == "ram_file_drv" => {
+                                let id = vm.next_port;
+                                vm.next_port += 1;
+                                Ok(Term::Port(id))
+                            }
                             Ok(_) => Err(vm.make_error("enoent")),
                             Err(()) => Err(vm.make_error("badarg")),
                         }
@@ -4258,7 +4384,14 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             },
             _ => Err(vm.make_error("badarg")),
         },
-        ("compiler_dir", 0) => Ok(Term::string("/usr/local/lib/erlang/lib/compiler")),
+        ("compiler_dir", 0) => {
+            let comp = Term::Atom(vm.intern("compiler"));
+            match bif_code(vm, "lib_dir", &[comp]) {
+                Some(Ok(Term::Tuple(_))) => Ok(Term::string("/usr/local/lib/erlang/lib/compiler")),
+                Some(res) => res,
+                None => Ok(Term::string("/usr/local/lib/erlang/lib/compiler")),
+            }
+        }
         ("all_available", 0) | ("module_status", 0) => Ok(Term::Nil),
         ("module_status", 1) => match &args[0] {
             Term::Atom(_) => Ok(Term::Atom(vm.intern("not_loaded"))),
@@ -10050,17 +10183,24 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
             _ => Err(vm.make_error("function_clause")),
         },
         ("bind", 3) => match &args[0] {
-            Term::Port(_) => {
+            Term::Port(id) => {
                 if matches!(&args[1], Term::Atom(a) if vm.atoms.get(*a) == "undefined") {
                     return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))])));
                 }
+                vm.unbound_local_ports.remove(id);
                 let pnum = match args[2] { Term::Int(n) => n, _ => 0 };
                 Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Int(pnum)]))
             }
             _ => Err(vm.make_error("function_clause")),
         },
         ("listen", 1 | 2) => match &args[0] {
-            Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
+            Term::Port(id) => {
+                if vm.unbound_local_ports.contains(id) {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))]))
+                } else {
+                    Ok(Term::Atom(vm.intern("ok")))
+                }
+            }
             _ => Err(vm.make_error("function_clause")),
         },
         ("connect", 3 | 4) => match &args[0] {
@@ -10122,6 +10262,9 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
             {
                 let id = vm.next_port;
                 vm.next_port += 1;
+                if vm.atoms.get(*fam) == "local" {
+                    vm.unbound_local_ports.insert(id);
+                }
                 Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Port(id)]))
             }
             _ => Err(vm.make_error("function_clause")),
@@ -10147,7 +10290,7 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
                     "nodelay" | "reuseaddr" | "reuseport" | "keepalive" | "broadcast"
                     | "dontroute" | "ipv6_v6only" | "exit_on_close" | "send_timeout_close"
                     | "delay_send" | "deliver" | "show_econnreset" | "exclusiveaddruse"
-                    | "bind_to_device" | "recvtos" | "recvtclass" | "recvttl" => {
+                    | "bind_to_device" | "recvtos" | "recvtclass" | "recvttl" | "read_ahead" => {
                         is_true(&vm.atoms, &args[1]).is_some()
                     }
                     "buffer" | "recbuf" | "sndbuf" | "header" | "packet_size" | "priority"
@@ -10201,7 +10344,7 @@ fn bif_zlib(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
             _ => Err(vm.make_error("badarg")),
         },
-        ("inflateInit", 1) | ("inflateInit", 2) => match &args[0] {
+        ("inflateInit", 1) | ("inflateInit", 2) | ("inflateInit", 3) => match &args[0] {
             Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
             _ => Err(vm.make_error("badarg")),
         },

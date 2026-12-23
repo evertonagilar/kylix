@@ -1458,7 +1458,7 @@ pub struct Process {
     pub last_exc: Option<(AtomId, Term, Term)>,
     pub links: Vec<u64>,
     pub monitors: Vec<(u64, u64)>,
-    pub monitored_by: Vec<(u64, u64)>,
+    pub monitored_by: Vec<(u64, u64, Option<Term>)>,
     pub trap_exit: bool,
     pub name: Option<AtomId>,
     pub pending_call: Option<(u64, u64, Option<Instant>)>,
@@ -1589,12 +1589,14 @@ pub struct Vm {
     pub atomics: HashMap<u64, Vec<i64>>,
     pub counters: HashMap<u64, Vec<i64>>,
     pub prim_buffers: HashMap<u64, Vec<u8>>,
+    pub unbound_local_ports: std::collections::HashSet<u64>,
     pub plain_args: Vec<String>,
     pub node_name: String,
     pub cookie: String,
     pub keepalive: bool,
     pub cli_args: HashMap<String, Vec<String>>,
     pub last_undef: Option<String>,
+    pub pending_undef_frame: Option<Term>,
     pub start_time: Instant,
     pub halted: Option<i32>,
 }
@@ -1637,12 +1639,14 @@ impl Vm {
             atomics: HashMap::new(),
             counters: HashMap::new(),
             prim_buffers: HashMap::new(),
+            unbound_local_ports: std::collections::HashSet::new(),
             plain_args: Vec::new(),
             node_name: "nonode@nohost".to_string(),
             cookie: "nocookie".to_string(),
             keepalive: false,
             cli_args: HashMap::new(),
             last_undef: None,
+            pending_undef_frame: None,
             start_time: Instant::now(),
             halted: None,
         }
@@ -1674,20 +1678,24 @@ impl Vm {
     }
 
     pub fn monitor_proc(&mut self, watcher_pid: u64, target_pid: u64) -> u64 {
+        self.monitor_proc_with_tag(watcher_pid, target_pid, None)
+    }
+
+    pub fn monitor_proc_with_tag(&mut self, watcher_pid: u64, target_pid: u64, custom_tag: Option<Term>) -> u64 {
         let r = self.next_ref;
         self.next_ref += 1;
         if let Some(&ti) = self.pid_to_idx.get(&target_pid) {
             if matches!(self.procs[ti].state, ProcState::Exited(_)) {
-                let down = Term::Atom(self.intern("DOWN"));
+                let down = custom_tag.unwrap_or_else(|| Term::Atom(self.intern("DOWN")));
                 let proc_a = Term::Atom(self.intern("process"));
                 let noproc = Term::Atom(self.intern("noproc"));
                 let msg = Term::tuple(vec![down, Term::Ref(r), proc_a, Term::Pid(target_pid), noproc]);
                 let _ = self.send_msg(&Term::Pid(watcher_pid), msg);
                 return r;
             }
-            self.procs[ti].monitored_by.push((r, watcher_pid));
+            self.procs[ti].monitored_by.push((r, watcher_pid, custom_tag));
         } else {
-            let down = Term::Atom(self.intern("DOWN"));
+            let down = custom_tag.unwrap_or_else(|| Term::Atom(self.intern("DOWN")));
             let proc_a = Term::Atom(self.intern("process"));
             let noproc = Term::Atom(self.intern("noproc"));
             let msg = Term::tuple(vec![down, Term::Ref(r), proc_a, Term::Pid(target_pid), noproc]);
@@ -1709,7 +1717,7 @@ impl Vm {
         }
         if let Some(target_pid) = target_opt {
             if let Some(&ti) = self.pid_to_idx.get(&target_pid) {
-                self.procs[ti].monitored_by.retain(|(r, _)| *r != ref_id);
+                self.procs[ti].monitored_by.retain(|(r, _, _)| *r != ref_id);
             }
         }
     }
@@ -1749,9 +1757,10 @@ impl Vm {
         let monitored_by = std::mem::take(&mut self.procs[idx].monitored_by);
         let down_a = self.intern("DOWN");
         let proc_a = self.intern("process");
-        for (ref_id, watcher_pid) in monitored_by {
+        for (ref_id, watcher_pid, custom_tag) in monitored_by {
+            let tag = custom_tag.unwrap_or(Term::Atom(down_a));
             let msg = Term::tuple(vec![
-                Term::Atom(down_a),
+                tag,
                 Term::Ref(ref_id),
                 Term::Atom(proc_a),
                 Term::Pid(pid),
@@ -1773,6 +1782,27 @@ impl Vm {
             eprintln!("[KYLIX_UNDEF] {}", info);
         }
         self.last_undef = Some(info);
+        self.pending_undef_frame = Some(Term::tuple(vec![
+            Term::Atom(mod_atom),
+            Term::Atom(fun_atom),
+            Term::Int(arity as i128),
+            Term::Nil,
+        ]));
+        self.make_error("undef")
+    }
+
+    pub fn make_undef_args(&mut self, mod_atom: AtomId, fun_atom: AtomId, args: &[Term]) -> Exc {
+        let info = format!("{}:{}/{}", self.atoms.get(mod_atom), self.atoms.get(fun_atom), args.len());
+        if std::env::var_os("KYLIX_TRACE_UNDEF").is_some() {
+            eprintln!("[KYLIX_UNDEF] {}", info);
+        }
+        self.last_undef = Some(info);
+        self.pending_undef_frame = Some(Term::tuple(vec![
+            Term::Atom(mod_atom),
+            Term::Atom(fun_atom),
+            Term::list(args.to_vec()),
+            Term::Nil,
+        ]));
         self.make_error("undef")
     }
 
@@ -2698,7 +2728,10 @@ impl Vm {
                 }
             }
             if let Some((slot, is_try, cmod, cpc)) = found {
-                let stack_term = self.build_raw_stack(proc_idx);
+                let mut stack_term = self.build_raw_stack(proc_idx);
+                if let Some(frame) = self.pending_undef_frame.take() {
+                    stack_term = Term::cons(frame, stack_term);
+                }
                 if is_try {
                     self.procs[proc_idx].x[0] = Term::Atom(exc.class);
                     self.procs[proc_idx].x[1] = exc.reason;
@@ -2859,10 +2892,10 @@ impl Vm {
                             self.procs[proc_idx].mod_id = target_mod;
                             self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
                         } else {
-                            raise_now!(self.make_undef(m_atom, f_atom, arity));
+                            raise_now!(self.make_undef_args(m_atom, f_atom, &args));
                         }
                     } else {
-                        raise_now!(self.make_undef(m_atom, f_atom, arity));
+                        raise_now!(self.make_undef_args(m_atom, f_atom, &args));
                     }
                 }
                 // call_ext_last Arity ExtFunc Deallocate
@@ -2904,10 +2937,10 @@ impl Vm {
                             self.procs[proc_idx].mod_id = target_mod;
                             self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
                         } else {
-                            raise_now!(self.make_undef(m_atom, f_atom, arity));
+                            raise_now!(self.make_undef_args(m_atom, f_atom, &args));
                         }
                     } else {
-                        raise_now!(self.make_undef(m_atom, f_atom, arity));
+                        raise_now!(self.make_undef_args(m_atom, f_atom, &args));
                     }
                 }
                 // call_ext_only Arity ExtFunc
@@ -2946,10 +2979,10 @@ impl Vm {
                             self.procs[proc_idx].mod_id = target_mod;
                             self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
                         } else {
-                            raise_now!(self.make_undef(m_atom, f_atom, arity));
+                            raise_now!(self.make_undef_args(m_atom, f_atom, &args));
                         }
                     } else {
-                        raise_now!(self.make_undef(m_atom, f_atom, arity));
+                        raise_now!(self.make_undef_args(m_atom, f_atom, &args));
                     }
                 }
                 // bif0 Bif Dst
@@ -3442,10 +3475,10 @@ impl Vm {
                             self.procs[proc_idx].mod_id = target_mod;
                             self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
                         } else {
-                            raise_now!(self.make_undef(m_a, f_a, arity));
+                            raise_now!(self.make_undef_args(m_a, f_a, &args));
                         }
                     } else {
-                        raise_now!(self.make_undef(m_a, f_a, arity));
+                        raise_now!(self.make_undef_args(m_a, f_a, &args));
                     }
                 }
                 // Maps: put_map_assoc(154), put_map_exact(155), is_map(156), has_map_fields(157), get_map_elements(158)

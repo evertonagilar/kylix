@@ -119,6 +119,9 @@ invoke(M,F,Args) ->
             {ok, Matches, cont};
         L when M =:= c, F =:= memory, is_list(L) ->
             {ok, lists:sort([K || {K, _} <- L])};
+        [[Mod, $:, Name], $/, Arity] when M =:= erl_error, F =:= format_fun,
+                                          is_list(Mod), is_list(Name), is_list(Arity) ->
+            {ok, {Mod, Arity}};
         S when M =:= os, F =:= getpid, is_list(S) ->
             {ok, is_integer(list_to_integer(S))};
         N when M =:= os, (F =:= system_time orelse F =:= perf_counter), is_integer(N) ->
@@ -188,6 +191,28 @@ scrub_list(T) -> scrub(T).
 boot_kernel_services() ->
     %% Match erl -s (init process), which runs with trap_exit = true.
     process_flag(trap_exit, true),
+    boot_one(application_controller, fun() ->
+        application_controller:start(
+            {application, kernel, [
+                {description, "ERTS  CXC 138 10"},
+                {vsn, "11.0.6"},
+                {modules, []},
+                {registered, []},
+                {applications, []},
+                {env, []}
+            ]})
+    end),
+    catch application_controller:start_application(kernel, permanent),
+    catch application_controller:load_application(
+        {application, stdlib, [
+            {description, "ERTS  CXC 138 10"},
+            {vsn, "8.1.3"},
+            {modules, [lists]},
+            {registered, []},
+            {applications, [kernel]},
+            {env, []}
+        ]}),
+    catch application_controller:start_application(stdlib, permanent),
     boot_one(inet_db, fun() -> inet_db:start_link() end),
     catch inet_config:init(),
     catch inet_db:add_host({127,0,0,1}, ["localhost"]),
@@ -195,6 +220,8 @@ boot_kernel_services() ->
     boot_one(inet_gethost_native, fun() -> inet_gethost_native:start_link() end),
     boot_one(logger, fun() -> logger_server:start_link() end),
     boot_one(logger_sup, fun() -> logger_sup:start_link() end),
+    catch logger:internal_init_logger(),
+    catch logger:add_handlers(kernel),
     boot_one(logger_handler_watcher, fun() -> logger_handler_watcher:start_link() end),
     boot_one(kernel_refc, fun() -> kernel_refc:start_link() end),
     boot_one(error_logger, fun() -> gen_event:start_link({local, error_logger}) end),
@@ -217,27 +244,6 @@ boot_kernel_services() ->
             ]);
         _ -> ok
     end,
-    boot_one(application_controller, fun() ->
-        application_controller:start(
-            {application, kernel, [
-                {description, "ERTS  CXC 138 10"},
-                {vsn, "11.0.6"},
-                {modules, []},
-                {registered, []},
-                {applications, []},
-                {env, []}
-            ]})
-    end),
-    catch application_controller:load_application(
-        {application, stdlib, [
-            {description, "ERTS  CXC 138 10"},
-            {vsn, "8.1.3"},
-            {modules, [lists]},
-            {registered, []},
-            {applications, [kernel]},
-            {env, []}
-        ]}),
-    catch application_controller:start_application(stdlib, permanent),
     flush_exits(),
     ok.
 
