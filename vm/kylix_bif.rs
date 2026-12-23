@@ -3925,6 +3925,11 @@ fn bif_io(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             if collect_iolist(&args[0], &mut buf).is_ok() {
                 print!("{}", String::from_utf8_lossy(&buf));
                 Ok(Term::Atom(vm.intern("ok")))
+            } else if matches!(&args[0], Term::Nil | Term::Cons(_) | Term::Bin(_)) {
+                match term_to_utf8_string(&args[0]) {
+                    Ok(s) => { print!("{}", s); Ok(Term::Atom(vm.intern("ok"))) }
+                    Err(()) => Err(vm.make_error("badarg")),
+                }
             } else { Err(vm.make_error("badarg")) }
         }
         ("put_chars", 2) => {
@@ -3935,7 +3940,15 @@ fn bif_io(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             };
             if !valid_dev { return Some(Err(vm.make_error("badarg"))); }
             let mut buf = Vec::new();
-            if collect_iolist(&args[1], &mut buf).is_ok() {
+            let ok = if collect_iolist(&args[1], &mut buf).is_ok() {
+                true
+            } else if matches!(&args[1], Term::Nil | Term::Cons(_) | Term::Bin(_)) {
+                if let Ok(s) = term_to_utf8_string(&args[1]) {
+                    buf = s.into_bytes();
+                    true
+                } else { false }
+            } else { false };
+            if ok {
                 match &args[0] {
                     Term::Port(id) => {
                         if let Some(fh) = vm.file_handles.get_mut(id) { let _ = fh.write_all(&buf); }
@@ -4340,7 +4353,41 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             _ => Err(vm.make_error("function_clause")),
         },
         ("get_doc", 1) => match &args[0] {
-            Term::Atom(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("missing"))])),
+            Term::Atom(m) => {
+                fn find_docs_chunk(bytes: &[u8]) -> Option<&[u8]> {
+                    if bytes.len() < 12 || &bytes[0..4] != b"FOR1" || &bytes[8..12] != b"BEAM" {
+                        return None;
+                    }
+                    let mut pos = 12usize;
+                    while pos + 8 <= bytes.len() {
+                        let tag = &bytes[pos..pos + 4];
+                        let sz = u32::from_be_bytes([bytes[pos+4], bytes[pos+5], bytes[pos+6], bytes[pos+7]]) as usize;
+                        pos += 8;
+                        if pos + sz > bytes.len() { break; }
+                        if tag == b"Docs" { return Some(&bytes[pos..pos + sz]); }
+                        pos += (sz + 3) & !3;
+                    }
+                    None
+                }
+                let fname = format!("{}.beam", vm.atoms.get(*m));
+                let mut cand_paths: Vec<PathBuf> = vm.code_paths.iter().map(|d| d.join(&fname)).collect();
+                if let Ok(rd) = fs::read_dir("/usr/local/lib/erlang/lib") {
+                    for e in rd.flatten() {
+                        let p = e.path().join("ebin").join(&fname);
+                        if p.is_file() { cand_paths.push(p); }
+                    }
+                }
+                for p in cand_paths {
+                    if let Ok(bytes) = fs::read(&p) {
+                        if let Some(chunk) = find_docs_chunk(&bytes) {
+                            if let Ok(doc_term) = decode_etf(chunk, &mut vm.atoms) {
+                                return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), doc_term])));
+                            }
+                        }
+                    }
+                }
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("missing"))]))
+            }
             _ => Err(vm.make_error("function_clause")),
         },
         ("priv_dir", 1) => match &args[0] {
@@ -5318,6 +5365,14 @@ fn decode_etf_inner(d: &[u8], p: &mut usize, atoms: &mut AtomTable) -> Result<Te
     let tag = d[*p];
     *p += 1;
     match tag {
+        80 => {
+            if *p + 4 > d.len() { return Err("ETF EOF".into()); }
+            *p += 4; // uncompressed size
+            let raw = zlib_decompress(&d[*p..])?;
+            *p = d.len();
+            let mut inner_p = 0usize;
+            decode_etf_inner(&raw, &mut inner_p, atoms)
+        }
         97 => { let v = d[*p] as i128; *p += 1; Ok(Term::Int(v)) }
         98 => {
             let v = i32::from_be_bytes([d[*p], d[*p+1], d[*p+2], d[*p+3]]) as i128;
@@ -5509,8 +5564,180 @@ pub fn md5_bytes(input: &[u8]) -> [u8; 16] {
 }
 
 // Minimal stub for legacy OTP 27 compressed LitT (OTP 28/29 uses uncompressed LitT)
-pub fn zlib_decompress(_data: &[u8]) -> Result<Vec<u8>, String> {
-    Err("compressed LitT (OTP <=27) not supported; use OTP 28/29 uncompressed LitT".into())
+pub fn zlib_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
+    if data.len() < 2 { return Err("zlib too short".into()); }
+    let cmf = data[0] as u16;
+    let flg = data[1] as u16;
+    if (cmf & 0x0f) != 8 || (cmf * 256 + flg) % 31 != 0 {
+        return Err("invalid zlib header".into());
+    }
+    let start = if (flg & 0x20) != 0 { 6 } else { 2 };
+    if start > data.len() { return Err("zlib truncated".into()); }
+    deflate_inflate(&data[start..])
+}
+
+fn deflate_inflate(src: &[u8]) -> Result<Vec<u8>, String> {
+    struct Bits<'a> { src: &'a [u8], pos: usize, buf: u64, nbits: u32 }
+    impl<'a> Bits<'a> {
+        fn fill(&mut self) {
+            while self.nbits <= 56 && self.pos < self.src.len() {
+                self.buf |= (self.src[self.pos] as u64) << self.nbits;
+                self.pos += 1;
+                self.nbits += 8;
+            }
+        }
+        fn read(&mut self, n: u32) -> Result<u32, String> {
+            if n == 0 { return Ok(0); }
+            if self.nbits < n { self.fill(); }
+            if self.nbits < n { return Err("deflate eof".into()); }
+            let v = (self.buf & ((1u64 << n) - 1)) as u32;
+            self.buf >>= n;
+            self.nbits -= n;
+            Ok(v)
+        }
+        fn align(&mut self) {
+            let rem = self.nbits & 7;
+            self.buf >>= rem;
+            self.nbits -= rem;
+        }
+        fn read_u16_aligned(&mut self) -> Result<u16, String> {
+            let lo = self.read(8)? as u16;
+            let hi = self.read(8)? as u16;
+            Ok(lo | (hi << 8))
+        }
+    }
+    struct Huff { counts: [u16; 16], syms: Vec<u16> }
+    impl Huff {
+        fn build(lens: &[u8]) -> Result<Self, String> {
+            let mut counts = [0u16; 16];
+            for &l in lens {
+                if l > 15 { return Err("bad huff len".into()); }
+                if l > 0 { counts[l as usize] += 1; }
+            }
+            let mut offs = [0usize; 16];
+            let mut total = 0usize;
+            for bits in 1..=15 {
+                offs[bits] = total;
+                total += counts[bits] as usize;
+            }
+            let mut syms = vec![0u16; total];
+            for (sym, &l) in lens.iter().enumerate() {
+                if l > 0 {
+                    syms[offs[l as usize]] = sym as u16;
+                    offs[l as usize] += 1;
+                }
+            }
+            Ok(Huff { counts, syms })
+        }
+        fn decode(&self, br: &mut Bits) -> Result<u16, String> {
+            let mut code = 0i32;
+            let mut first = 0i32;
+            let mut index = 0usize;
+            for len in 1..=15 {
+                code |= br.read(1)? as i32;
+                let count = self.counts[len] as i32;
+                if code - count < first {
+                    return Ok(self.syms[index + (code - first) as usize]);
+                }
+                index += count as usize;
+                first = (first + count) << 1;
+                code <<= 1;
+            }
+            Err("invalid huffman code".into())
+        }
+    }
+    const LEN_BASE: [u16; 29] = [
+        3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258,
+    ];
+    const LEN_EXTRA: [u8; 29] = [
+        0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0,
+    ];
+    const DIST_BASE: [u16; 30] = [
+        1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,
+        1025,1537,2049,3073,4097,6145,8193,12289,16385,24577,
+    ];
+    const DIST_EXTRA: [u8; 30] = [
+        0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13,
+    ];
+    const CL_ORDER: [usize; 19] = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+
+    let mut br = Bits { src, pos: 0, buf: 0, nbits: 0 };
+    let mut out = Vec::new();
+    loop {
+        let bfinal = br.read(1)?;
+        let btype = br.read(2)?;
+        if btype == 0 {
+            br.align();
+            let len = br.read_u16_aligned()?;
+            let nlen = br.read_u16_aligned()?;
+            if len != !nlen { return Err("deflate stored len mismatch".into()); }
+            for _ in 0..len { out.push(br.read(8)? as u8); }
+        } else if btype == 1 || btype == 2 {
+            let (lit_h, dist_h) = if btype == 1 {
+                let mut ll = [0u8; 288];
+                for i in 0..=143 { ll[i] = 8; }
+                for i in 144..=255 { ll[i] = 9; }
+                for i in 256..=279 { ll[i] = 7; }
+                for i in 280..=287 { ll[i] = 8; }
+                let dl = [5u8; 32];
+                (Huff::build(&ll)?, Huff::build(&dl)?)
+            } else {
+                let hlit = br.read(5)? as usize + 257;
+                let hdist = br.read(5)? as usize + 1;
+                let hclen = br.read(4)? as usize + 4;
+                let mut cl = [0u8; 19];
+                for i in 0..hclen { cl[CL_ORDER[i]] = br.read(3)? as u8; }
+                let cl_h = Huff::build(&cl)?;
+                let mut lens = Vec::with_capacity(hlit + hdist);
+                while lens.len() < hlit + hdist {
+                    let sym = cl_h.decode(&mut br)?;
+                    match sym {
+                        0..=15 => lens.push(sym as u8),
+                        16 => {
+                            let prev = *lens.last().ok_or("deflate rle 16 empty")?;
+                            let rep = br.read(2)? as usize + 3;
+                            for _ in 0..rep { lens.push(prev); }
+                        }
+                        17 => {
+                            let rep = br.read(3)? as usize + 3;
+                            for _ in 0..rep { lens.push(0); }
+                        }
+                        18 => {
+                            let rep = br.read(7)? as usize + 11;
+                            for _ in 0..rep { lens.push(0); }
+                        }
+                        _ => return Err("deflate bad cl sym".into()),
+                    }
+                }
+                (Huff::build(&lens[..hlit])?, Huff::build(&lens[hlit..hlit + hdist])?)
+            };
+            loop {
+                let sym = lit_h.decode(&mut br)?;
+                if sym < 256 {
+                    out.push(sym as u8);
+                } else if sym == 256 {
+                    break;
+                } else if sym <= 285 {
+                    let li = (sym - 257) as usize;
+                    let length = LEN_BASE[li] as usize + br.read(LEN_EXTRA[li] as u32)? as usize;
+                    let dsym = dist_h.decode(&mut br)? as usize;
+                    if dsym >= 30 { return Err("deflate bad dist".into()); }
+                    let dist = DIST_BASE[dsym] as usize + br.read(DIST_EXTRA[dsym] as u32)? as usize;
+                    if dist == 0 || dist > out.len() { return Err("deflate dist oob".into()); }
+                    for _ in 0..length {
+                        let b = out[out.len() - dist];
+                        out.push(b);
+                    }
+                } else {
+                    return Err("deflate bad sym".into());
+                }
+            }
+        } else {
+            return Err("deflate invalid btype".into());
+        }
+        if bfinal != 0 { break; }
+    }
+    Ok(out)
 }
 
 // ============================================================================
@@ -8268,7 +8495,14 @@ fn parse_re_atom(cs: &[char], i: &mut usize) -> Option<ReNode> {
             while *i < cs.len() && cs[*i] != ']' {
                 let ch = if cs[*i] == '\\' && *i + 1 < cs.len() {
                     *i += 2;
-                    cs[*i - 1]
+                    match cs[*i - 1] {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        'f' => '\x0c',
+                        'v' => '\x0b',
+                        other => other,
+                    }
                 } else {
                     let x = cs[*i];
                     *i += 1;
@@ -8301,8 +8535,16 @@ fn parse_re_atom(cs: &[char], i: &mut usize) -> Option<ReNode> {
                     'D' => Some(ReNode::Class { neg: true, ranges: vec![('0', '9')], singles: vec![] }),
                     'w' => Some(ReNode::Class { neg: false, ranges: vec![('a', 'z'), ('A', 'Z'), ('0', '9')], singles: vec!['_'] }),
                     'W' => Some(ReNode::Class { neg: true, ranges: vec![('a', 'z'), ('A', 'Z'), ('0', '9')], singles: vec!['_'] }),
-                    's' => Some(ReNode::Class { neg: false, ranges: vec![], singles: vec![' ', '\t', '\n', '\r'] }),
-                    'S' => Some(ReNode::Class { neg: true, ranges: vec![], singles: vec![' ', '\t', '\n', '\r'] }),
+                    's' => Some(ReNode::Class { neg: false, ranges: vec![], singles: vec![' ', '\t', '\n', '\r', '\x0b', '\x0c'] }),
+                    'S' => Some(ReNode::Class { neg: true, ranges: vec![], singles: vec![' ', '\t', '\n', '\r', '\x0b', '\x0c'] }),
+                    'v' => Some(ReNode::Class { neg: false, ranges: vec![], singles: vec!['\n', '\x0b', '\x0c', '\r', '\u{0085}', '\u{2028}', '\u{2029}'] }),
+                    'V' => Some(ReNode::Class { neg: true, ranges: vec![], singles: vec!['\n', '\x0b', '\x0c', '\r', '\u{0085}', '\u{2028}', '\u{2029}'] }),
+                    'h' => Some(ReNode::Class { neg: false, ranges: vec![], singles: vec![' ', '\t', '\u{00a0}'] }),
+                    'H' => Some(ReNode::Class { neg: true, ranges: vec![], singles: vec![' ', '\t', '\u{00a0}'] }),
+                    'n' => Some(ReNode::Lit('\n')),
+                    'r' => Some(ReNode::Lit('\r')),
+                    't' => Some(ReNode::Lit('\t')),
+                    'f' => Some(ReNode::Lit('\x0c')),
                     other => Some(ReNode::Lit(other)),
                 }
             } else { Some(ReNode::Lit('\\')) }
