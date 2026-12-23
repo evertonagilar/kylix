@@ -658,6 +658,9 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         ("register", 2) => match (&args[0], &args[1]) {
             (Term::Atom(name), Term::Pid(pid)) => {
                 vm.registered.insert(*name, *pid);
+                if let Some(&idx) = vm.pid_to_idx.get(pid) {
+                    vm.procs[idx].name = Some(*name);
+                }
                 Ok(b_atom(vm, true))
             }
             _ => Err(vm.make_error("badarg")),
@@ -671,7 +674,12 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("unregister", 1) => match &args[0] {
             Term::Atom(name) => {
-                if vm.registered.remove(name).is_some() {
+                if let Some(pid) = vm.registered.remove(name) {
+                    if let Some(&idx) = vm.pid_to_idx.get(&pid) {
+                        if vm.procs[idx].name == Some(*name) {
+                            vm.procs[idx].name = None;
+                        }
+                    }
                     Ok(b_atom(vm, true))
                 } else {
                     Err(vm.make_error("badarg"))

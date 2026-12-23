@@ -108,6 +108,19 @@ boot_kernel_services() ->
     boot_one(logger, fun() -> logger_server:start_link() end),
     boot_one(global_name_server, fun() -> global:start_link() end),
     boot_one(global_group, fun() -> global_group:start_link() end),
+    boot_one(dets_server, fun() -> dets_server:start_link() end),
+    boot_one(disk_log_server, fun() -> disk_log_server:start_link() end),
+    boot_one(application_controller, fun() ->
+        application_controller:start(
+            {application, kernel, [
+                {description, "ERTS"},
+                {vsn, "10.0"},
+                {modules, []},
+                {registered, []},
+                {applications, []},
+                {env, []}
+            ]})
+    end),
     flush_exits(),
     process_flag(trap_exit, OldTrap),
     ok.
