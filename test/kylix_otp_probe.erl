@@ -133,11 +133,17 @@ scrub(P) when is_pid(P) -> '$pid';
 scrub(R) when is_reference(R) -> '$ref';
 scrub(P) when is_port(P) -> '$port';
 scrub(F) when is_function(F) -> {'$fun', element(2, erlang:fun_info(F, arity))};
+scrub({alert, Level, Desc, #{file := F} = Info, Where, Role}) when is_list(F) ->
+    {alert, Level, Desc, scrub(Info#{file := filename:basename(F)}), scrub(Where), scrub(Role)};
 scrub({Reason, [{M, F, A, Info} | _]})
   when is_atom(M), is_atom(F), (is_integer(A) orelse is_list(A)), is_list(Info) ->
     {scrub(Reason), '$stacktrace'};
 scrub(T) when is_tuple(T) -> list_to_tuple([scrub(E) || E <- tuple_to_list(T)]);
-scrub(L) when is_list(L) -> scrub_list(L);
+scrub(L) when is_list(L) ->
+    case (try lists:suffix(".BUPTMP", L) catch _:_ -> false end) of
+        true -> "$buptmp";
+        false -> scrub_list(L)
+    end;
 scrub(M) when is_map(M) -> maps:from_list([{scrub(K), scrub(V)} || {K, V} <- maps:to_list(M)]);
 scrub(X) -> X.
 

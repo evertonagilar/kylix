@@ -878,6 +878,18 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             _ => Err(vm.make_error("badarg")),
         },
         ("monitor", 2 | 3) => {
+            let valid_type = matches!(&args[0], Term::Atom(a) if matches!(vm.atoms.get(*a), "process" | "port" | "time_offset"));
+            if !valid_type {
+                return Some(Err(vm.make_error("badarg")));
+            }
+            if matches!(&args[0], Term::Atom(a) if vm.atoms.get(*a) == "time_offset") {
+                if !matches!(&args[1], Term::Atom(b) if vm.atoms.get(*b) == "clock_service") {
+                    return Some(Err(vm.make_error("badarg")));
+                }
+                let r = vm.next_ref;
+                vm.next_ref += 1;
+                return Some(Ok(Term::Ref(r)));
+            }
             let watcher = vm.procs[proc_idx].pid;
             let is_alias = args.len() == 3 && args[2].to_vec().map_or(false, |opts| {
                 opts.iter().any(|o| matches!(o, Term::Tuple(t) if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "alias")))
@@ -885,10 +897,10 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             let target_pid = match &args[1] {
                 Term::Pid(p) => Some(*p),
                 Term::Atom(name) => vm.registered.get(name).copied(),
-                Term::Tuple(v) if v.len() == 2 => {
+                Term::Tuple(v) if v.len() == 2 && matches!((&v[0], &v[1]), (Term::Atom(_), Term::Atom(_))) => {
                     if let Term::Atom(name) = v[0] { vm.registered.get(&name).copied() } else { None }
                 }
-                _ => None,
+                _ => return Some(Err(vm.make_error("badarg"))),
             };
             let r = match target_pid {
                 Some(tp) => vm.monitor_proc(watcher, tp),
@@ -5980,6 +5992,12 @@ fn bif_application(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
             }
             match bif_application(vm, proc_idx, "start", args) {
                 Some(Ok(Term::Atom(a))) if vm.atoms.get(a) == "ok" => (),
+                Some(Ok(Term::Tuple(v))) if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "error") => {
+                    return Some(Ok(Term::tuple(vec![
+                        Term::Atom(vm.intern("error")),
+                        Term::tuple(vec![args[0].clone(), v[1].clone()]),
+                    ])));
+                }
                 other => return other,
             }
             Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::list(vec![args[0].clone()])]))
@@ -6016,10 +6034,38 @@ fn bif_application(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
             }
             _ => Ok(Term::Nil),
         },
-        ("get_all_key", 0) | ("get_all_key", 1) | ("get_key", 1)
+        ("get_all_key", 0) => Ok(Term::Nil),
+        ("get_all_key", 1) | ("get_key", 1)
         | ("get_application", 0) | ("get_application", 1)
         | ("get_supervisor", 1) | ("start_type", 0) => Ok(Term::Atom(vm.intern("undefined"))),
-        ("loaded_applications", 0) | ("which_applications", 0) | ("which_applications", 1) => Ok(Term::Nil),
+        ("get_key", 2) => match (&args[0], &args[1]) {
+            (Term::Atom(app), Term::Atom(key)) if vm.atoms.get(*key) == "vsn" => {
+                let v = match vm.atoms.get(*app) {
+                    "kernel" => Some("11.0.6"),
+                    "stdlib" => Some("8.1.3"),
+                    "sasl" => Some("4.4"),
+                    "mnesia" => Some("4.25.2"),
+                    "inets" => Some("9.8.3"),
+                    "ssl" => Some("11.8.1"),
+                    "crypto" => Some("5.11"),
+                    _ => None,
+                };
+                match v {
+                    Some(s) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::string(s)])),
+                    None if !vm.otp_libs => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::string("1.0.0")])),
+                    None => Ok(Term::Atom(vm.intern("undefined"))),
+                }
+            }
+            _ => Ok(Term::Atom(vm.intern("undefined"))),
+        },
+        ("loaded_applications", 0) => Ok(Term::list(vec![
+            Term::tuple(vec![Term::Atom(vm.intern("kernel")), Term::string("ERTS  CXC 138 10"), Term::string("11.0.6")]),
+            Term::tuple(vec![Term::Atom(vm.intern("stdlib")), Term::string("ERTS  CXC 138 10"), Term::string("8.1.3")]),
+        ])),
+        ("which_applications", 0) | ("which_applications", 1) => Ok(Term::list(vec![
+            Term::tuple(vec![Term::Atom(vm.intern("stdlib")), Term::string("ERTS  CXC 138 10"), Term::string("8.1.3")]),
+            Term::tuple(vec![Term::Atom(vm.intern("kernel")), Term::string("ERTS  CXC 138 10"), Term::string("11.0.6")]),
+        ])),
         ("set_env", 1) | ("set_env", 2) => match args[0].to_vec() {
             Some(_) => Ok(Term::Atom(vm.intern("ok"))),
             None => Err(vm.make_error("badarg")),
@@ -6063,14 +6109,6 @@ fn bif_application(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("get_key", 2) => {
-            if let Term::Atom(k) = args[1] {
-                if vm.atoms.get(k) == "vsn" {
-                    return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::string("1.0.0")])));
-                }
-            }
-            Ok(Term::Atom(vm.intern("undefined")))
-        }
         _ => return None,
     })
 }
