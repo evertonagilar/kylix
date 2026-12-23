@@ -1076,49 +1076,80 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             },
             _ => Err(vm.make_error("badarg")),
         },
-        ("process_info", 2) => match (&args[0], &args[1]) {
-            (Term::Pid(p), Term::Atom(item)) => {
-                let idx_opt = vm.pid_to_idx.get(p).copied();
-                match idx_opt {
-                    Some(i) if !matches!(vm.procs[i].state, ProcState::Exited(_)) => {
-                        match vm.atoms.get(*item) {
-                            "message_queue_len" => {
-                                let n = vm.procs[i].mailbox.len() as i128;
-                                Ok(Term::tuple(vec![Term::Atom(*item), Term::Int(n)]))
-                            }
-                            "registered_name" => {
-                                match vm.procs[i].name {
-                                    Some(nm) => Ok(Term::tuple(vec![Term::Atom(*item), Term::Atom(nm)])),
-                                    None => Ok(Term::Nil),
-                                }
-                            }
-                            "trap_exit" => Ok(Term::tuple(vec![Term::Atom(*item), b_atom(vm, vm.procs[i].trap_exit)])),
-                            "links" => {
-                                let ls: Vec<Term> = vm.procs[i].links.iter().map(|&x| Term::Pid(x)).collect();
-                                Ok(Term::tuple(vec![Term::Atom(*item), Term::list(ls)]))
-                            }
-                            "memory" | "total_heap_size" | "heap_size" | "stack_size" => {
-                                Ok(Term::tuple(vec![Term::Atom(*item), Term::Int(4096)]))
-                            }
-                            "reductions" => Ok(Term::tuple(vec![Term::Atom(*item), Term::Int(100)])),
-                            "initial_call" | "current_function" => {
-                                let m = vm.modules.get(vm.procs[i].mod_id).map(|md| md.name).unwrap_or_else(|| vm.intern("erlang"));
-                                let f_a = vm.intern("apply");
-                                Ok(Term::tuple(vec![Term::Atom(*item), Term::tuple(vec![Term::Atom(m), Term::Atom(f_a), Term::Int(0)])]))
-                            }
-                            "dictionary" => {
-                                let d: Vec<Term> = vm.procs[i].dict.iter().map(|(k, v)| Term::tuple(vec![k.0.clone(), v.clone()])).collect();
-                                Ok(Term::tuple(vec![Term::Atom(*item), Term::list(d)]))
-                            }
-                            "status" => Ok(Term::tuple(vec![Term::Atom(*item), Term::Atom(vm.intern("running"))])),
-                            _ => Ok(Term::Atom(vm.intern("undefined"))),
-                        }
+        ("process_info", 2) => {
+            let pid = match &args[0] {
+                Term::Pid(p) => *p,
+                _ => return Some(Err(vm.make_error("badarg"))),
+            };
+            let idx_opt = vm.pid_to_idx.get(&pid).copied()
+                .filter(|&i| !matches!(vm.procs[i].state, ProcState::Exited(_)));
+            let get_item = |vm: &mut Vm, i: usize, item: AtomId, in_list: bool| -> Term {
+                match vm.atoms.get(item) {
+                    "message_queue_len" => {
+                        let n = vm.procs[i].mailbox.len() as i128;
+                        Term::tuple(vec![Term::Atom(item), Term::Int(n)])
                     }
-                    _ => Ok(Term::Atom(vm.intern("undefined"))),
+                    "messages" => {
+                        let ms: Vec<Term> = vm.procs[i].mailbox.iter().cloned().collect();
+                        Term::tuple(vec![Term::Atom(item), Term::list(ms)])
+                    }
+                    "registered_name" => match vm.procs[i].name {
+                        Some(nm) => Term::tuple(vec![Term::Atom(item), Term::Atom(nm)]),
+                        None if in_list => Term::tuple(vec![Term::Atom(item), Term::Nil]),
+                        None => Term::Nil,
+                    },
+                    "trap_exit" => Term::tuple(vec![Term::Atom(item), b_atom(vm, vm.procs[i].trap_exit)]),
+                    "links" => {
+                        let ls: Vec<Term> = vm.procs[i].links.iter().map(|&x| Term::Pid(x)).collect();
+                        Term::tuple(vec![Term::Atom(item), Term::list(ls)])
+                    }
+                    "memory" | "total_heap_size" | "heap_size" | "stack_size" => {
+                        Term::tuple(vec![Term::Atom(item), Term::Int(4096)])
+                    }
+                    "reductions" => Term::tuple(vec![Term::Atom(item), Term::Int(100)]),
+                    "initial_call" | "current_function" => {
+                        let m = vm.modules.get(vm.procs[i].mod_id).map(|md| md.name).unwrap_or_else(|| vm.intern("erlang"));
+                        let f_a = vm.intern("apply");
+                        Term::tuple(vec![Term::Atom(item), Term::tuple(vec![Term::Atom(m), Term::Atom(f_a), Term::Int(0)])])
+                    }
+                    "dictionary" => {
+                        let d: Vec<Term> = vm.procs[i].dict.iter().map(|(k, v)| Term::tuple(vec![k.0.clone(), v.clone()])).collect();
+                        Term::tuple(vec![Term::Atom(item), Term::list(d)])
+                    }
+                    "status" => Term::tuple(vec![Term::Atom(item), Term::Atom(vm.intern("running"))]),
+                    "group_leader" => Term::tuple(vec![Term::Atom(item), Term::Pid(vm.procs[i].pid)]),
+                    "priority" => Term::tuple(vec![Term::Atom(item), Term::Atom(vm.intern("normal"))]),
+                    "error_handler" => Term::tuple(vec![Term::Atom(item), Term::Atom(vm.intern("error_handler"))]),
+                    "current_stacktrace" | "monitors" | "monitored_by" => {
+                        Term::tuple(vec![Term::Atom(item), Term::Nil])
+                    }
+                    _ => Term::tuple(vec![Term::Atom(item), Term::Atom(vm.intern("undefined"))]),
                 }
+            };
+            match &args[1] {
+                Term::Atom(item) => match idx_opt {
+                    Some(i) => Ok(get_item(vm, i, *item, false)),
+                    None => Ok(Term::Atom(vm.intern("undefined"))),
+                },
+                Term::Nil | Term::Cons(_) => {
+                    let Some(items) = args[1].to_vec() else { return Some(Err(vm.make_error("badarg"))); };
+                    let mut atom_items = Vec::with_capacity(items.len());
+                    for it in items {
+                        if let Term::Atom(a) = it { atom_items.push(a); }
+                        else { return Some(Err(vm.make_error("badarg"))); }
+                    }
+                    match idx_opt {
+                        Some(i) => {
+                            let mut out = Vec::with_capacity(atom_items.len());
+                            for a in atom_items { out.push(get_item(vm, i, a, true)); }
+                            Ok(Term::list(out))
+                        }
+                        None => Ok(Term::Atom(vm.intern("undefined"))),
+                    }
+                }
+                _ => Err(vm.make_error("badarg")),
             }
-            _ => Err(vm.make_error("badarg")),
-        },
+        }
         ("send_after", 3 | 4) | ("start_timer", 3 | 4) => match &args[0] {
             Term::Int(ms) if *ms >= 0 => {
                 let ref_id = vm.next_ref;
