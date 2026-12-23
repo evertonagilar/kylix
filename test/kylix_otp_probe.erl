@@ -3,6 +3,7 @@
 -export([main/1,outcome/3,check_exports/2]).
 
 main([Input,Output]) ->
+    boot_kernel_services(),
     {ok,Bin} = file:read_file(Input),
     {M,F,Args} = binary_to_term(Bin),
     Result = outcome(M,F,Args),
@@ -100,6 +101,24 @@ invoke(M,F,Args) ->
             {ok,lists:sort(L)};
         Value -> {ok,Value}
     catch Class:Reason -> {Class,Reason} end.
+
+boot_kernel_services() ->
+    case whereis(inet_db) of
+        undefined ->
+            try inet_db:start_link() of
+                {ok, P1} -> unlink(P1);
+                _ -> ok
+            catch _:_ -> ok end;
+        _ -> ok
+    end,
+    case whereis(logger) of
+        undefined ->
+            try logger_server:start_link() of
+                {ok, P2} -> unlink(P2);
+                _ -> ok
+            catch _:_ -> ok end;
+        _ -> ok
+    end.
 
 iterator_items(none) -> [];
 iterator_items({K,V,Iter}) -> [{K,V}|iterator_items(maps:next(Iter))].
