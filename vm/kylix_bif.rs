@@ -4212,7 +4212,18 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         )),
         ("root_dir", 0) => Ok(Term::string("/usr/local/lib/erlang")),
         ("lib_dir", 0) => Ok(Term::string("/usr/local/lib/erlang/lib")),
-        ("lib_dir", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("bad_name"))])),
+        ("lib_dir", 2) => match (&args[0], &args[1]) {
+            (Term::Atom(_), Term::Atom(sub)) => match bif_code(vm, "lib_dir", &args[0..1]) {
+                Some(Ok(Term::Tuple(v))) if !v.is_empty() && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "error") =>
+                    Ok(Term::Tuple(v)),
+                Some(Ok(dir_t)) => match term_to_utf8_string(&dir_t) {
+                    Ok(dir) => Ok(Term::string(&PathBuf::from(dir).join(vm.atoms.get(*sub)).to_string_lossy())),
+                    Err(()) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("bad_name"))])),
+                },
+                _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("bad_name"))])),
+            },
+            _ => Err(vm.make_error("badarg")),
+        },
         ("compiler_dir", 0) => Ok(Term::string("/usr/local/lib/erlang/lib/compiler")),
         ("all_available", 0) | ("module_status", 0) => Ok(Term::Nil),
         ("module_status", 1) => match &args[0] {
@@ -4382,14 +4393,26 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         ("lib_dir", 1) => match &args[0] {
             Term::Atom(app) => {
                 let app_name = vm.atoms.get(*app).to_string();
-                let root = std::env::var_os("KYLIX_OTP_LIB")
-                    .unwrap_or_else(|| "/usr/local/lib/erlang/lib".into());
-                if let Ok(rd) = fs::read_dir(root) {
-                    let prefix = format!("{}-", app_name);
-                    for entry in rd.flatten() {
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if name == app_name || name.starts_with(&prefix) {
-                            return Some(Ok(Term::string(&entry.path().to_string_lossy())));
+                let prefix = format!("{}-", app_name);
+                let mut roots: Vec<PathBuf> = Vec::new();
+                if let Ok(erl_libs) = std::env::var("ERL_LIBS") {
+                    for part in erl_libs.split(':').filter(|s| !s.is_empty()) {
+                        roots.push(PathBuf::from(part));
+                    }
+                }
+                if let Some(otp_lib) = std::env::var_os("KYLIX_OTP_LIB") {
+                    roots.push(PathBuf::from(otp_lib));
+                }
+                roots.push(PathBuf::from("/usr/local/lib/erlang/lib"));
+                for root in roots {
+                    if let Ok(rd) = fs::read_dir(&root) {
+                        for entry in rd.flatten() {
+                            let path = entry.path();
+                            if !path.is_dir() { continue; }
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            if name == app_name || name.starts_with(&prefix) {
+                                return Some(Ok(Term::string(&path.to_string_lossy())));
+                            }
                         }
                     }
                 }
