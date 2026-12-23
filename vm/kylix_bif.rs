@@ -31,7 +31,7 @@ pub fn try_bif(
             "queue" | "orddict" | "gb_trees" | "proplists" | "base64" | "calendar" | "uri_string"
             | "json" | "io_lib" | "rand" | "sets" | "filename" | "filelib" | "httpd_util"
             | "sys" | "qlc" | "proc_lib" | "timer" | "gen_server" | "supervisor"
-            | "mnesia" | "gen_tcp" | "error_logger" | "net_adm" | "inet_parse")
+            | "mnesia" | "gen_tcp" | "error_logger" | "net_adm" | "inet_parse" | "inet")
         || (m == "binary" && f == "replace")
         || (m == "string" && matches!(f.as_str(), "slice" | "split"))
         || (m == "lists" && f == "seq")
