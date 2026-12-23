@@ -134,7 +134,8 @@ scrub_list([]) -> [];
 scrub_list(T) -> scrub(T).
 
 boot_kernel_services() ->
-    OldTrap = process_flag(trap_exit, true),
+    %% Match erl -s (init process), which runs with trap_exit = true.
+    process_flag(trap_exit, true),
     boot_one(inet_db, fun() -> inet_db:start_link() end),
     boot_one(logger, fun() -> logger_server:start_link() end),
     boot_one(global_name_server, fun() -> global:start_link() end),
@@ -155,7 +156,6 @@ boot_kernel_services() ->
             ]})
     end),
     flush_exits(),
-    process_flag(trap_exit, OldTrap),
     ok.
 
 boot_one(Name, StartFun) ->
