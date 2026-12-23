@@ -3070,16 +3070,22 @@ fn collect_files_recursive(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) 
 fn bif_io(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("format", 1) | ("fwrite", 1) => {
-            if let Ok(s) = term_to_utf8_string(&args[0]) { print!("{}", s); }
-            Ok(Term::Atom(vm.intern("ok")))
+            if let Ok(s) = term_to_utf8_string(&args[0]) { print!("{}", s); Ok(Term::Atom(vm.intern("ok"))) }
+            else { Err(vm.make_error("badarg")) }
         }
         ("format", 2) | ("fwrite", 2) => {
             if let (Ok(fmt), Some(fargs)) = (term_to_utf8_string(&args[0]), args[1].to_vec()) {
                 print!("{}", format_io(&fmt, &fargs, &vm.atoms));
-            }
-            Ok(Term::Atom(vm.intern("ok")))
+                Ok(Term::Atom(vm.intern("ok")))
+            } else { Err(vm.make_error("badarg")) }
         }
         ("format", 3) | ("fwrite", 3) => {
+            let valid_dev = match &args[0] {
+                Term::Port(_) | Term::Pid(_) => true,
+                Term::Atom(a) if matches!(vm.atoms.get(*a), "standard_io" | "standard_error" | "user") => true,
+                _ => false,
+            };
+            if !valid_dev { return Some(Err(vm.make_error("badarg"))); }
             if let (Ok(fmt), Some(fargs)) = (term_to_utf8_string(&args[1]), args[2].to_vec()) {
                 let s = format_io(&fmt, &fargs, &vm.atoms);
                 match &args[0] {
@@ -3089,15 +3095,23 @@ fn bif_io(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                     }
                     _ => print!("{}", s),
                 }
-            }
-            Ok(Term::Atom(vm.intern("ok")))
+                Ok(Term::Atom(vm.intern("ok")))
+            } else { Err(vm.make_error("badarg")) }
         }
         ("put_chars", 1) => {
             let mut buf = Vec::new();
-            if collect_iolist(&args[0], &mut buf).is_ok() { print!("{}", String::from_utf8_lossy(&buf)); }
-            Ok(Term::Atom(vm.intern("ok")))
+            if collect_iolist(&args[0], &mut buf).is_ok() {
+                print!("{}", String::from_utf8_lossy(&buf));
+                Ok(Term::Atom(vm.intern("ok")))
+            } else { Err(vm.make_error("badarg")) }
         }
         ("put_chars", 2) => {
+            let valid_dev = match &args[0] {
+                Term::Port(_) | Term::Pid(_) => true,
+                Term::Atom(a) if matches!(vm.atoms.get(*a), "standard_io" | "standard_error" | "user") => true,
+                _ => false,
+            };
+            if !valid_dev { return Some(Err(vm.make_error("badarg"))); }
             let mut buf = Vec::new();
             if collect_iolist(&args[1], &mut buf).is_ok() {
                 match &args[0] {
@@ -3106,11 +3120,50 @@ fn bif_io(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                     }
                     _ => print!("{}", String::from_utf8_lossy(&buf)),
                 }
-            }
-            Ok(Term::Atom(vm.intern("ok")))
+                Ok(Term::Atom(vm.intern("ok")))
+            } else { Err(vm.make_error("badarg")) }
         }
-        ("columns", 0) => Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Int(120)])),
-        ("printable_range", 0) => Ok(Term::Atom(vm.intern("unicode"))),
+        ("nl", 0) => { println!(); Ok(Term::Atom(vm.intern("ok"))) }
+        ("write", 1) => { print!("{}", format_term(&args[0], &vm.atoms)); Ok(Term::Atom(vm.intern("ok"))) }
+        ("columns", 0) | ("rows", 0) | ("get_password", 0) =>
+            Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enotsup"))])),
+        ("printable_range", 0) => Ok(Term::Atom(vm.intern("latin1"))),
+        ("getopts", 0) => {
+            let kv = |vm: &mut Vm, k: &str, v: &str| Term::tuple(vec![Term::Atom(vm.intern(k)), Term::Atom(vm.intern(v))]);
+            let opts = vec![
+                kv(vm, "expand_fun", "false"),
+                kv(vm, "echo", "false"),
+                kv(vm, "line_history", "false"),
+                kv(vm, "log", "none"),
+                kv(vm, "binary", "false"),
+                kv(vm, "encoding", "unicode"),
+                kv(vm, "terminal", "false"),
+                kv(vm, "stdout", "false"),
+                kv(vm, "stderr", "false"),
+                kv(vm, "stdin", "false"),
+            ];
+            Ok(Term::list(opts))
+        }
+        ("setopts", 1) => match args[0].to_vec() {
+            Some(_) => Ok(Term::Atom(vm.intern("ok"))),
+            None => Err(vm.make_error("badarg")),
+        },
+        ("get_line", 1) | ("get_chars", 2) | ("fread", 2) | ("read", 1) =>
+            Ok(Term::Atom(vm.intern("eof"))),
+        ("parse_erl_exprs", 1) | ("parse_erl_form", 1) | ("scan_erl_exprs", 1) | ("scan_erl_form", 1) =>
+            Ok(Term::tuple(vec![Term::Atom(vm.intern("eof")), Term::Int(1)])),
+        ("request", 1) => match &args[0] {
+            Term::Atom(a) if vm.atoms.get(*a) == "nl" => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("request"))])),
+        },
+        ("requests", 1) => match args[0].to_vec() {
+            Some(_) => Ok(Term::Atom(vm.intern("ok"))),
+            None => Err(vm.make_error("badarg")),
+        },
+        ("requests", 2) => match args[1].to_vec() {
+            Some(_) => Ok(Term::Atom(vm.intern("ok"))),
+            None => Err(vm.make_error("badarg")),
+        },
         _ => return None,
     })
 }
@@ -3673,6 +3726,83 @@ fn bif_ets(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             }).collect();
             Ok(Term::list(ids))
         }
+        ("match" | "match_object", 1) | ("select" | "select_reverse", 1) => match &args[0] {
+            Term::Atom(a) if vm.atoms.get(*a) == "$end_of_table" => Ok(Term::Atom(*a)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("match" | "match_object", 3) => match (resolve_ets_id(vm, &args[0]), &args[2]) {
+            (Some(id), Term::Int(lim)) if *lim > 0 => {
+                let rows = vm.ets_tables.get(&id).map(|t| t.rows.clone()).unwrap_or_default();
+                let mut out = Vec::new();
+                for r in &rows {
+                    let mut binds = BTreeMap::new();
+                    if ets_match_pat(vm, &args[1], r, &mut binds) {
+                        out.push(if f == "match_object" { r.clone() } else { Term::list(binds.into_values().collect()) });
+                    }
+                }
+                if out.is_empty() {
+                    Ok(Term::Atom(vm.intern("$end_of_table")))
+                } else {
+                    Ok(Term::tuple(vec![Term::list(out), Term::Atom(vm.intern("$end_of_table"))]))
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("select" | "select_reverse", 3) => match (resolve_ets_id(vm, &args[0]), &args[2]) {
+            (Some(id), Term::Int(lim)) if *lim > 0 => {
+                let rows = vm.ets_tables.get(&id).map(|t| t.rows.clone()).unwrap_or_default();
+                let mut res = eval_match_spec(vm, &rows, &args[1]);
+                if f == "select_reverse" { res.reverse(); }
+                if res.is_empty() {
+                    Ok(Term::Atom(vm.intern("$end_of_table")))
+                } else {
+                    Ok(Term::tuple(vec![Term::list(res), Term::Atom(vm.intern("$end_of_table"))]))
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("match_spec_compile", 1) => match args[0].to_vec() {
+            Some(clauses) if clauses.iter().all(|c| matches!(c, Term::Tuple(t) if t.len() == 3)) =>
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("$compiled_ms")), args[0].clone()])),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("match_spec_run", 2) => match (args[0].to_vec(), &args[1]) {
+            (Some(items), Term::Tuple(t)) if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "$compiled_ms") => {
+                Ok(Term::list(eval_match_spec(vm, &items, &t[1])))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("match_spec_run_r", 3) => match (args[0].to_vec(), &args[1], args[2].to_vec()) {
+            (Some(items), Term::Tuple(t), Some(mut acc)) if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "$compiled_ms") => {
+                let mut res = eval_match_spec(vm, &items, &t[1]);
+                res.reverse();
+                res.append(&mut acc);
+                Ok(Term::list(res))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("select_replace", 2) => match (resolve_ets_id(vm, &args[0]), args[1].to_vec()) {
+            (Some(_), Some(_)) => Ok(Term::Int(0)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("internal_delete_all" | "internal_select_delete", 2) => match resolve_ets_id(vm, &args[0]) {
+            Some(_) => Ok(Term::Int(0)),
+            None => Err(vm.make_error("badarg")),
+        },
+        ("test_ms", 2) => match (&args[0], args[1].to_vec()) {
+            (Term::Tuple(_), Some(clauses)) if !clauses.is_empty() && clauses.iter().all(|c| matches!(c, Term::Tuple(t) if t.len() == 3)) => {
+                let res = eval_match_spec(vm, std::slice::from_ref(&args[0]), &args[1]);
+                let v = res.into_iter().next().unwrap_or_else(|| b_atom(vm, false));
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), v]))
+            }
+            _ => Ok(Term::tuple(vec![
+                Term::Atom(vm.intern("error")),
+                Term::list(vec![Term::tuple(vec![
+                    Term::Atom(vm.intern("error")),
+                    Term::string("Match programs are not in a list."),
+                ])]),
+            ])),
+        },
         ("match" | "match_object", 2) => {
             if let Some(id) = resolve_ets_id(vm, &args[0]) {
                 let rows = vm.ets_tables.get(&id).map(|t| t.rows.clone()).unwrap_or_default();
