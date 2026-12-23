@@ -526,6 +526,7 @@ grp_c_bif_edge_cases() ->
     [
         {ok, BagKeys},
         {ok, {C1, C2}},
+        {ok, {$\^?, $\^A, $\^Z}},
         DelNonOwner,
         {ok, {CT1, CT2}},
         {ok, MonMsg},

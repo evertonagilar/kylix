@@ -1,6 +1,9 @@
 %% Same test calls compiled independently for OTP and Kylix.
 -module(kylix_otp_probe).
--export([main/1,outcome/3,check_exports/2]).
+-export([main/1,outcome/3,check_exports/2,init/1]).
+
+init([]) ->
+    {ok, {#{strategy => one_for_one, intensity => 1, period => 5}, []}}.
 
 main([Input,Output]) ->
     boot_kernel_services(),
@@ -215,6 +218,8 @@ boot_kernel_services() ->
             {env, []}
         ]}),
     catch application_controller:start_application(stdlib, permanent),
+    boot_one(kernel_sup, fun() -> supervisor:start_link({local, kernel_sup}, ?MODULE, []) end),
+    boot_one(kernel_safe_sup, fun() -> supervisor:start_link({local, kernel_safe_sup}, ?MODULE, []) end),
     boot_one(inet_db, fun() -> inet_db:start_link() end),
     catch inet_config:init(),
     catch inet_db:add_host({127,0,0,1}, ["localhost"]),

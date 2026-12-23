@@ -894,3 +894,18 @@ Continuação da escalada de conformidade na suíte completa do **Erlang/OTP 29.
 - Todas as 5 suítes de regressão 100% verdes (`test-vm`, `test-bifs`, `test-emsutil`, `test-emsbus-vm`, `test-otp-libs`).
 
 ---
+
+
+### 50. Assistente (2026-12-23T19:59:00-03:00) — Fix de Lexer `$\^?` + `kernel_sup`/`kernel_safe_sup` → **97,84% (7.877 / 8.051)** e **327 / 393 módulos em 100% (83,2%!)**
+
+**Evolução (`37baab6` → próximo commit em `origin/main`):**
+- **Total:** `7.873 / 8.051 (97,79%)` → **`7.877 / 8.051 (97,84%)`** — faltam apenas **13 funções** para **98,00%**!
+- **Módulos 100% PASSED:** `324 / 393 (82,4%)` → **`327 / 393 (83,2%)`** (`edlin_key`, `erl_distribution` e `kernel:start/2` passaram; `timer` e `net_kernel` agora têm **0 `diff`s**!).
+- **`vm_timeout`:** caiu de `4` → **apenas `3`** em todas as 8.051 funções (`dist_ac:start_link/0`, `group_history:load/0`, `httpd:start/1`).
+- **`diff`:** caiu de `70` → **`67`** (apenas 47 fora de `shell_default`!).
+- **Correções:**
+  - `src/kylix_front.erl`: escape de caractere `$\^?` agora avalia para `127` (`DEL`) em vez de `31` (fixpoint Stage 1 == Stage 2 == Stage 3 SHA-256 reverificado + caso adicionado em `test/kylix_bif_test.erl`, **303/303** `=:=`);
+  - `test/kylix_otp_probe.erl`: boot de `kernel_sup` e `kernel_safe_sup` (destravou `timer:start/0`, `erl_distribution:stop/0`, `net_kernel:stop/0`, `kernel:start/2`).
+- Todas as 5 suítes de regressão 100% verdes.
+
+---

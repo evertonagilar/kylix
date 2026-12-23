@@ -262,6 +262,7 @@ scan_escape([$v | T], Line) -> {ok, $\v, T, Line};
 scan_escape([$\\ | T], Line) -> {ok, $\\, T, Line};
 scan_escape([$' | T], Line) -> {ok, $', T, Line};
 scan_escape([$" | T], Line) -> {ok, $", T, Line};
+scan_escape([$^, $? | T], Line) -> {ok, 127, T, Line};
 scan_escape([$^, C | T], Line) -> {ok, C band 31, T, Line};
 scan_escape([$x, ${ | T], Line) ->
     {Hex, Rest} = take_hex(T, []),
