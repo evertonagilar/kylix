@@ -720,3 +720,34 @@ Kylix VM em Rust concluída em exatamente 2 arquivos (`vm/kylix_vm.rs` e `vm/kyl
 
 ---
 
+
+### 43. Assistente (2026-12-23T01:17:00-03:00) — Conformidade OTP 29.2.1 (73,3% → 92,82%)
+
+Sessão focada em elevar a conformidade da biblioteca padrão do **Erlang/OTP 29.2.1** (393 módulos / 8.051 funções exportadas em 7 aplicações: `stdlib`, `kernel`, `sasl`, `mnesia`, `inets`, `ssl`, `crypto`) rodando os `.beam` oficiais do OTP 29.2.1 compilados pelo próprio Kylix (`KYLIX_OTP_LIB`) dentro da Kylix VM em Rust, implementando na VM apenas BIFs/NIFs reais do ERTS.
+
+**Evolução da conformidade (`make test-otp-full`):**
+- **Total:** `5.900 / 8.051 (73,3%)` → **`7.473 / 8.051 (92,82%)`** (**+1.573 funções**)
+- **Módulos 100% PASSED:** **`236 / 393`** (incluindo `io`, `io_lib`, `io_lib_pretty`, `erl_scan`, `erl_pp`, `digraph`, `digraph_utils`, `json`, `sets`, `filename`, `filelib`, `rand`, `re`, `dict`, `qlc`, `records`, `epp`, `os`, `beam_lib`, `dist_util`, `erl_debugger`, `raw_file_io_compressed`, entre outros)
+- **`vm_undef`:** `745` → **`84`** (**-661**)
+- **`vm_incomplete`:** `37` → **`2`** (`c:q/0` e `shell_default:q/0`)
+- **`vm_timeout`:** `123` → **`9`**
+- **`fixture_error`:** `52` → **`0`**
+
+**Principais avanços técnicos (commits até `e304056` em `origin/main`):**
+1. **Compilador (`src/kylix_mid.erl`):** sincronizados **100% dos 182 BIFs auto-importados** do OTP 29.2.1 (`alias/0,1`, `unalias/1`, `nodes/2`, `spawn_request/1..5`, `spawn_request_abandon/1`, `exit/3`, `exit_signal/2,3`, `link/2`, `port_to_list/1`, `ref_to_list/1`, `term_to_iovec/1,2`), mantendo fixpoint bit-a-bit Stage 1 === Stage 2 === Stage 3.
+2. **Kylix VM (`vm/kylix_vm.rs` e `vm/kylix_bif.rs` — estritamente 2 arquivos Rust, zero crates externos):**
+   - `erlang:apply/3` não-bloqueante com TCO e aliases de processo OTP 24–29 (`alias/0,1`, `unalias/1`, `monitor/3`, `spawn_opt/2,4`);
+   - Codec ETF BEAM completo com `NEW_PID_EXT` (88), `NEWER_REFERENCE_EXT` (90) e `V4_PORT_EXT` (120);
+   - `erlang:register/2` + `unregister/1` + `registered/0` mantendo `proc.name` e `process_info/2` completo com suporte a lista de itens;
+   - `erlang:process_flag({monitor_nodes, Opts}, Flag)`, `spawn_monitor/1,3`, `iolist_to_iovec/1`, `term_to_iovec/1,2`, `nodes/2`, `yield/0`, `module_loaded/1`, `disconnect_node/1`, `system_flag/2`, `group_leader/0,2`, `date/0`, `time/0`, `display/1`, `display_nl/0`, `display_string/1,2`, `dt_spread_tag/1`, `dt_restore_tag/1`, `dt_get_tag/0`, `dt_put_tag/1`;
+   - BIFs/NIFs ERTS: `erts_internal` (`get_dflags/0`, `dynamic_node_name/0,1`, `scheduler_wall_time/1`, `beamfile_module_md5/1`, `beamfile_chunk/2`), `prim_inet`, `prim_file`, `prim_tty`, `prim_socket`, `erl_prim_loader`, `socket`, `socket_registry`, `net`, `trace`, `seq_trace`, `erl_ddll`, `erl_debugger`, `erts_debug`, `zstd`, `os`, `ets`, `persistent_term`, `crypto` (`pbkdf2_hmac/5`, `hash_init/update/final`, `hash_info/1`, `cipher_info/1`, `supports/0,1`, `ec_curves/0`, `strong_rand_bytes_nif/1`, `version/0`).
+   - Módulos Erlang puros delegados aos `.beam` oficiais do OTP 29.2.1 quando `KYLIX_OTP_LIB` está ativo: `mnesia`, `gen_tcp`, `inet`, `inet_parse`, `error_logger`, `net_adm`, `gen_server`, `supervisor`, `proc_lib`, `timer`, `sys`, `qlc`, etc.
+3. **Harness (`test/kylix_otp_probe.erl`):** boot nativo dos serviços oficiais do `kernel` (`inet_db`, `logger_server`, `global`, `global_group`, `dets_server`, `disk_log_server`, `file_server`, `timer_server`, `application_controller`) com `trap_exit = true` (espelhando `erl -s`) e normalização recursiva de identidades efêmeras (`Pid`/`Ref`/`Port`/`Fun`/stacktrace).
+4. **Regressões 100% verdes:** `make test-vm`, `make test-bifs` (282/282), `make test-emsutil` (305/305 em 15 módulos reais do `ems-bus`), `make test-emsbus-vm` (10/10 HTTP + OAuth2 + LDAPv3) e `make test-otp-libs`.
+
+**O que resta dos 578 casos não aprovados (para a próxima sessão):**
+- `diff`: **415** (maiores alvos: `file` 21, `inet` 20, `code` 18, `mnesia_log` 18, `logger` 9, `httpd_manager` 9, `io_ansi` 8, `application` 8, `release_handler` 8);
+- `vm_undef`: **84** (maioria em módulos de apps OTP externas não incluídas nas 7 apps: `shell_default`/`int` 38, `c`/`compile` 9, `ssl_trace`/`dbg` 6, `public_key` 8);
+- `otp_timeout`: **54**, `otp_incomplete`: **14**, `vm_timeout`: **9**, `vm_incomplete`: **2**.
+
+---
