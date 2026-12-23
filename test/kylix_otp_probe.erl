@@ -193,8 +193,18 @@ boot_kernel_services() ->
     boot_one(file_server_2, fun() -> file_server:start_link() end),
     boot_one(timer_server, fun() -> timer:start_link() end),
     boot_one(rex, fun() -> rpc:start_link() end),
+    persistent_term:put(code_server, interactive),
+    case ets:whereis(code_server) of
+        undefined ->
+            ets:new(code_server, [named_table, public, set]),
+            ets:insert(code_server, [
+                {lists, "/usr/local/lib/erlang/lib/stdlib-8.1.3/ebin/lists.beam"},
+                {{sticky, lists}, true}
+            ]);
+        _ -> ok
+    end,
     boot_one(application_controller, fun() ->
-        Res = application_controller:start(
+        application_controller:start(
             {application, kernel, [
                 {description, "ERTS  CXC 138 10"},
                 {vsn, "11.0.6"},
@@ -202,18 +212,18 @@ boot_kernel_services() ->
                 {registered, []},
                 {applications, []},
                 {env, []}
-            ]}),
-        catch application_controller:load_application(
-            {application, stdlib, [
-                {description, "ERTS  CXC 138 10"},
-                {vsn, "8.1.3"},
-                {modules, [lists]},
-                {registered, []},
-                {applications, [kernel]},
-                {env, []}
-            ]}),
-        Res
+            ]})
     end),
+    catch application_controller:load_application(
+        {application, stdlib, [
+            {description, "ERTS  CXC 138 10"},
+            {vsn, "8.1.3"},
+            {modules, [lists]},
+            {registered, []},
+            {applications, [kernel]},
+            {env, []}
+        ]}),
+    catch application_controller:start_application(stdlib, permanent),
     flush_exits(),
     ok.
 

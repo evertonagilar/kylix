@@ -8223,14 +8223,57 @@ fn crypto_supports_list(cat: &str) -> &'static [&'static str] {
 fn bif_socket(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("number_of", 0) | ("number_of_monitors", 0) => Ok(Term::Int(0)),
-        ("which_sockets", 0) | ("protocols", 0) | ("options", 0 | 1 | 2) | ("supports", 0 | 1 | 2) => Ok(Term::Nil),
+        ("which_sockets", 0) | ("options", 0 | 1 | 2) | ("supports", 0 | 1 | 2) => Ok(Term::Nil),
+        ("protocols", 0) => Ok(Term::list(vec![
+            Term::tuple(vec![Term::Atom(vm.intern("igmp")), b_atom(vm, true)]),
+            Term::tuple(vec![Term::Atom(vm.intern("ip")), b_atom(vm, true)]),
+            Term::tuple(vec![Term::Atom(vm.intern("ipv6")), b_atom(vm, true)]),
+            Term::tuple(vec![Term::Atom(vm.intern("mptcp")), b_atom(vm, true)]),
+            Term::tuple(vec![Term::Atom(vm.intern("sctp")), b_atom(vm, true)]),
+            Term::tuple(vec![Term::Atom(vm.intern("tcp")), b_atom(vm, true)]),
+            Term::tuple(vec![Term::Atom(vm.intern("udp")), b_atom(vm, true)]),
+        ])),
         ("is_supported", 1 | 2) => Ok(b_atom(vm, false)),
         ("protocol", 1) | ("option", 2) => Ok(b_atom(vm, false)),
-        ("info", 0) | ("tables", 0) => Ok(Term::Map(Rc::new(BTreeMap::new()))),
+        ("tables", 0) => Ok(Term::Map(Rc::new(BTreeMap::new()))),
+        ("info", 0) => {
+            let mut cnt = BTreeMap::new();
+            cnt.insert(OrdTerm(Term::Atom(vm.intern("num_cnt_bits"))), Term::Int(64));
+            for k in ["num_dinet","num_dinet6","num_dlocal","num_pip","num_psctp","num_ptcp","num_pudp","num_sockets","num_tdgrams","num_tseqpkgs","num_tstreams"] {
+                cnt.insert(OrdTerm(Term::Atom(vm.intern(k))), Term::Int(0));
+            }
+            let mut sctp = BTreeMap::new();
+            for k in ["bindx","connectx","peeloff","getladdrs","freeladdrs","getpaddrs","freepaddrs"] {
+                sctp.insert(OrdTerm(Term::Atom(vm.intern(k))), b_atom(vm, true));
+            }
+            let mut backend = BTreeMap::new();
+            backend.insert(OrdTerm(Term::Atom(vm.intern("name"))), Term::Atom(vm.intern("unix_essio")));
+            backend.insert(OrdTerm(Term::Atom(vm.intern("sctp"))), Term::Map(Rc::new(sctp)));
+            let mut m = BTreeMap::new();
+            m.insert(OrdTerm(Term::Atom(vm.intern("counters"))), Term::Map(Rc::new(cnt)));
+            m.insert(OrdTerm(Term::Atom(vm.intern("debug"))), b_atom(vm, false));
+            m.insert(OrdTerm(Term::Atom(vm.intern("use_registry"))), b_atom(vm, true));
+            m.insert(OrdTerm(Term::Atom(vm.intern("socket_debug"))), b_atom(vm, false));
+            m.insert(OrdTerm(Term::Atom(vm.intern("load_nif_result"))), Term::Atom(vm.intern("ok")));
+            m.insert(OrdTerm(Term::Atom(vm.intern("iow"))), b_atom(vm, false));
+            m.insert(OrdTerm(Term::Atom(vm.intern("eei"))), b_atom(vm, true));
+            m.insert(OrdTerm(Term::Atom(vm.intern("iov_max"))), Term::Int(1024));
+            m.insert(OrdTerm(Term::Atom(vm.intern("io_backend"))), Term::Map(Rc::new(backend)));
+            Ok(Term::Map(Rc::new(m)))
+        }
         ("i", 0 | 1) => Ok(Term::Atom(vm.intern("ok"))),
         ("table", 1) => Err(vm.make_error("badarg")),
-        ("open", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))])),
-        ("open", 3) => Err(vm.make_error("badarg")),
+        ("open", 2) => Ok(Term::tuple(vec![
+            Term::Atom(vm.intern("error")),
+            Term::tuple(vec![
+                Term::Atom(vm.intern("invalid")),
+                Term::tuple(vec![Term::Atom(vm.intern("domain")), args[0].clone()]),
+            ]),
+        ])),
+        ("open", 3) => {
+            let detail = Term::tuple(vec![Term::Atom(vm.intern("protocol")), args[2].clone()]);
+            Err(vm.make_error_tuple("invalid", detail))
+        }
         ("rest_iov", 2) => Err(vm.make_error("function_clause")),
         _ => return None,
     })
