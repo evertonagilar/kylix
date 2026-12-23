@@ -186,7 +186,7 @@ make test
 eval "$(make env)"
 
 # A partir daqui, ./build.sh, rebar3 e erlc usam o Kylix automaticamente:
-cd test/projects/ems-bus
+cd test/projects/erlangms/ems-bus
 ./build.sh
 ./start.sh
 
@@ -196,8 +196,8 @@ eval "$(make -C /home/evertonagilar/devops/IA/kylix unenv)"
 
 **Opção B — Por comando:**
 ```bash
-cd test/projects/ems-bus
-../../../bin/kylix-run ./build.sh
+cd test/projects/erlangms/ems-bus
+../../../../bin/kylix-run ./build.sh
 ./start.sh
 ```
 
@@ -206,3 +206,31 @@ cd test/projects/ems-bus
 ## Histórico da Sessão
 
 Veja [`docs/SESSION_HISTORY.md`](docs/SESSION_HISTORY.md) para o registro completo da conversa, decisões arquiteturais e contexto de continuidade do projeto.
+
+### JInterface local e EMS Bus
+
+Os checkouts do laboratório ficam em `test/projects/erlangms/{ems-bus,sdk}`.
+Use `make fetch-emsbus jinterface` para baixar os projetos ausentes e compilar o
+adaptador com JDK 11 ou superior. O SDK v2026v13 fornece o JInterface 1.13.2.
+O adaptador usa a API de entrega interna dessa versão.
+
+Para ativar o transporte, inicie o epmd do Erlang em loopback, indique
+`-name nome@127.0.0.1 -setcookie COOKIE` e defina o classpath somente no
+processo da VM que vai participar da distribuição.
+
+```sh
+KYLIX_JINTERFACE="$PWD/build/jinterface:$PWD/test/projects/erlangms/sdk/java/ems_java/lib/OtpErlang-1.13.2.jar" \
+  ./build/kylix_vm -name exemplo@127.0.0.1 -setcookie "$COOKIE" -pa ebin -main exemplo
+```
+
+O processo Java auxiliar registra o nó e executa o protocolo do JInterface.
+A VM usa ETF para enviar mensagens a `{Nome, No}` e entregar respostas aos
+PIDs locais indicados na mensagem. Há suporte a `net_adm:ping/1` e
+`nodes/0`. O escopo é o tráfego local do SDK, com mensagens de até 32 MiB.
+Links, monitores distribuídos, referências remotas e mudanças de cookie
+durante a execução permanecem fora deste teste. Um ping aguarda a resposta
+no escalonador da VM. Sem a variável, o adaptador fica desativado.
+
+Com o laboratório local do unb-servicos em execução, `make test-jinterface`
+usa o WAR implantado no contêiner kylix-k3s para conferir a resposta do SDK
+a um método ausente e a um método de exemplo que devolve uma lista.

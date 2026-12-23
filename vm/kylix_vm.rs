@@ -6,6 +6,7 @@
 #![allow(dead_code, unused_variables, unused_assignments)]
 
 mod kylix_bif;
+mod kylix_dist;
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -1594,6 +1595,7 @@ pub struct Vm {
     pub plain_args: Vec<String>,
     pub node_name: String,
     pub cookie: String,
+    dist: Option<kylix_dist::Dist>,
     pub keepalive: bool,
     pub cli_args: HashMap<String, Vec<String>>,
     pub last_undef: Option<String>,
@@ -1643,6 +1645,7 @@ impl Vm {
             unbound_local_ports: std::collections::HashSet::new(),
             plain_args: Vec::new(),
             node_name: "nonode@nohost".to_string(),
+            dist: None,
             cookie: "nocookie".to_string(),
             keepalive: false,
             cli_args: HashMap::new(),
@@ -1748,6 +1751,7 @@ impl Vm {
     pub fn exit_process_idx(&mut self, idx: usize, reason: Term) {
         if matches!(self.procs[idx].state, ProcState::Exited(_)) { return; }
         let pid = self.procs[idx].pid;
+        if let Some(dist) = &mut self.dist { dist.close_pid(pid); }
         self.procs[idx].state = ProcState::Exited(reason.clone());
         if let Some(name) = self.procs[idx].name.take() {
             if self.registered.get(&name) == Some(&pid) {
@@ -1925,7 +1929,15 @@ impl Vm {
                         None => return Ok(msg), // {Name, Node} ! Msg silently drops if unregistered
                     }
                 }
-                (Term::Atom(_), Term::Atom(_)) => return Ok(msg),
+                (Term::Atom(name), Term::Atom(node)) => {
+                    if let Some(dist) = &mut self.dist {
+                        let etf = kylix_bif::encode_etf(&msg, &self.atoms);
+                        if let Err(e) = dist.send(self.atoms.get(*node), self.atoms.get(*name), &etf) {
+                            eprintln!("JInterface send failed: {e}");
+                        }
+                    }
+                    return Ok(msg);
+                }
                 _ => return Err(self.make_error("badarg")),
             },
             _ => return Err(self.make_error("badarg")),
@@ -2258,7 +2270,18 @@ impl Vm {
         }
     }
 
+    fn poll_dist(&mut self) {
+        for _ in 0..256 {
+            let Some((pid, bytes)) = self.dist.as_mut().and_then(kylix_dist::Dist::poll) else { break };
+            match kylix_bif::decode_etf(&bytes, &mut self.atoms) {
+                Ok(msg) => { let _ = self.send_msg(&Term::Pid(pid), msg); }
+                Err(e) => eprintln!("JInterface ETF: {e}"),
+            }
+        }
+    }
+
     pub fn wake_timers(&mut self) {
+        self.poll_dist();
         let now = Instant::now();
         // 1. Fire VM timers (send_after / start_timer / send_interval)
         let mut fired: Vec<(Term, Term)> = Vec::new();
@@ -2644,7 +2667,7 @@ impl Vm {
                 }
                 // Find earliest timer deadline
                 let mut earliest: Option<Instant> = None;
-                let mut has_io = !self.sockets.is_empty();
+                let mut has_io = self.dist.is_some() || !self.sockets.is_empty();
                 for t in &self.timers {
                     earliest = Some(match earliest { Some(e) => e.min(t.deadline), None => t.deadline });
                 }
@@ -4524,6 +4547,10 @@ fn main() {
         vm.node_name = if sn.contains('@') { sn } else { format!("{}@localhost", sn) };
     }
     if let Some(ck) = cookie { vm.cookie = ck; }
+    if let Some(cp) = env::var_os("KYLIX_JINTERFACE") {
+        vm.dist = Some(kylix_dist::Dist::start(&vm.node_name, &vm.cookie, cp)
+            .unwrap_or_else(|err| { eprintln!("JInterface startup: {err}"); std::process::exit(1) }));
+    }
     let m_atom = vm.intern(&m_name);
     let f_atom = vm.intern(&f_name);
 

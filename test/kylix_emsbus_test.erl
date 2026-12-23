@@ -2,9 +2,9 @@
 %%% Kylix Real-World Project Integration Test: erlangMS/ems-bus
 %%% 1. Runs the UNMODIFIED `./build.sh` (rebar3) of erlangMS/ems-bus
 %%%    through `bin/kylix-run` (drop-in compile shim backed by Kylix Stage 2).
-%%% 2. Audits EVERY generated .beam in /tmp/ems-bus/_build to prove
+%%% 2. Audits EVERY generated .beam in test/projects/erlangms/ems-bus/_build to prove
 %%%    100% have compile_info {version, "kylix-1.0.0"} (zero erlc usage).
-%%% 3. Boots ems-bus from /tmp/ems-bus/_build/default/lib/*/ebin (exact
+%%% 3. Boots ems-bus from test/projects/erlangms/ems-bus/_build/default/lib/*/ebin (exact
 %%%    same paths as start.sh) and verifies live HTTP 200 OK & 404 JSON.
 %%%-------------------------------------------------------------------
 -module(kylix_emsbus_test).
@@ -12,13 +12,13 @@
 
 run() ->
     io:format("~n=== Kylix Real-World Project Test: erlangMS/ems-bus (via rebar3 ./build.sh) ===~n~n"),
-    Root = filename:absname("test/projects/ems-bus"),
+    Root = filename:absname("test/projects/erlangms/ems-bus"),
     KylixRun = filename:absname("bin/kylix-run"),
-    BuildBase = "/tmp/ems-bus/_build",
+    BuildBase = filename:join(Root, "_build"),
 
     %% [1/3] Run unmodified ./build.sh through bin/kylix-run
     io:format("  [1/3] Running unmodified ems-bus ./build.sh (rebar3) via Kylix... "),
-    os:cmd("rm -rf " ++ BuildBase),
+    file:del_dir_r(BuildBase),
     T0 = erlang:monotonic_time(millisecond),
     BuildCmd = lists:flatten(io_lib:format(
         "cd \"~s\" && \"~s\" ./build.sh 2>&1; echo \"EXIT_CODE=$?\"",
@@ -33,7 +33,7 @@ run() ->
             io:format("PASS (~p ms)~n", [ElapsedMs])
     end,
 
-    %% [2/3] Forensic CInf audit: every .beam in /tmp/ems-bus/_build MUST be compiled by Kylix
+    %% [2/3] Forensic CInf audit: every .beam in test/projects/erlangms/ems-bus/_build MUST be compiled by Kylix
     io:format("  [2/3] Auditing CInf version stamp on all rebar3-generated .beam files... "),
     Beams = lists:sort(filelib:wildcard(BuildBase ++ "/default/lib/*/ebin/*.beam")),
     true = length(Beams) >= 200,
@@ -54,7 +54,7 @@ run() ->
             halt(1)
     end,
 
-    %% [3/3] Boot ems-bus using /tmp/ems-bus/_build/default/lib/*/ebin (exact start.sh layout)
+    %% [3/3] Boot ems-bus using test/projects/erlangms/ems-bus/_build/default/lib/*/ebin (exact start.sh layout)
     io:format("  [3/3] Booting Kylix-built ems-bus and executing live HTTP checks... "),
     TestEbin = filename:absname("build/test"),
     DbDir = filename:join([Root, "priv", "db"]),

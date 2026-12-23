@@ -54,13 +54,13 @@ FROM compiler AS ems-build
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY test/projects/ems-bus/rebar.config test/projects/ems-bus/rebar.lock ./
+COPY test/projects/erlangms/ems-bus/rebar.config test/projects/erlangms/ems-bus/rebar.lock ./
 RUN rebar3 get-deps
-COPY test/projects/ems-bus/include/ include/
-COPY test/projects/ems-bus/src/ src/
+COPY test/projects/erlangms/ems-bus/include/ include/
+COPY test/projects/erlangms/ems-bus/src/ src/
 RUN /kylix/bin/kylix-run rebar3 compile \
-    && mkdir /ebin && cp /tmp/ems-bus/_build/default/lib/*/ebin/*.beam /ebin/ \
-    && cp /tmp/ems-bus/_build/default/lib/*/ebin/*.app /ebin/ \
+    && mkdir /ebin && cp /app/_build/default/lib/*/ebin/*.beam /ebin/ \
+    && cp /app/_build/default/lib/*/ebin/*.app /ebin/ \
     && test -f /ebin/ems_bus.beam \
     && erl -noshell -eval 'lists:foreach(fun(F) -> {ok, {_, [{compile_info, Info}]}} = beam_lib:chunks(F, [compile_info]), "kylix-1.0.0" = proplists:get_value(version, Info) end, filelib:wildcard("/ebin/*.beam")), halt().'
 

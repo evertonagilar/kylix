@@ -9,9 +9,9 @@
 -module(kylix_emsutil_test).
 -export([run/0, main/1, run_all_groups/0]).
 
--include("test/projects/ems-bus/include/ems_config.hrl").
--include("test/projects/ems-bus/include/ems_schema.hrl").
--include("test/projects/ems-bus/include/LDAP.hrl").
+-include("test/projects/erlangms/ems-bus/include/ems_config.hrl").
+-include("test/projects/erlangms/ems-bus/include/ems_schema.hrl").
+-include("test/projects/erlangms/ems-bus/include/LDAP.hrl").
 
 run() ->
     io:format("~n=== Kylix Conformance Test: ems-bus 15 Modules (erlc+erl vs kylix+BEAM vs kylix+kylix_vm) ===~n~n"),
@@ -21,7 +21,7 @@ run() ->
     ok = filelib:ensure_dir(filename:join(ErlcDir, "x")),
     ok = filelib:ensure_dir(filename:join(KylixDir, "x")),
 
-    EmsRoot = "test/projects/ems-bus",
+    EmsRoot = "test/projects/erlangms/ems-bus",
     IncDir = filename:join(EmsRoot, "include"),
     Sources = [
         "src/util/sha1.erl",

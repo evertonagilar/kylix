@@ -4,7 +4,7 @@ VERSION := 1.0.0
 KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 RUSTC := $(shell command -v rustc 2>/dev/null || echo $(HOME)/.cargo/bin/rustc)
 SRCS = src/kylix_front.erl src/kylix_mid.erl src/kylix_beam.erl
-VM_SRCS = vm/kylix_vm.rs vm/kylix_bif.rs
+VM_SRCS = vm/kylix_vm.rs vm/kylix_bif.rs vm/kylix_dist.rs
 
 all: bootstrap shim vm test
 
@@ -52,7 +52,7 @@ release: shim vm
 	@cp build/shim/compile.beam build/release/kylix-$(VERSION)/shim/
 	@cp build/kylix_vm bin/kylix-run bin/erlc build/release/kylix-$(VERSION)/bin/
 	@cp src/*.erl build/release/kylix-$(VERSION)/src/
-	@cp vm/*.rs build/release/kylix-$(VERSION)/vm/
+	@cp vm/*.rs vm/KylixNode.java build/release/kylix-$(VERSION)/vm/
 	@cp Makefile README.md build/release/kylix-$(VERSION)/
 	@(cd build/release/kylix-$(VERSION) && sha256sum ebin/*.beam shim/*.beam bin/kylix_vm > SHA256SUMS)
 	@tar -czf build/release/kylix-$(VERSION).tar.gz -C build/release kylix-$(VERSION)
@@ -84,8 +84,8 @@ test-compat: bootstrap
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_compat_test:run().'
 
 fetch-emsbus:
-	@if [ ! -d test/projects/ems-bus ]; then \
-		mkdir -p test/projects && git clone --depth 1 https://github.com/erlangMS/ems-bus.git test/projects/ems-bus; \
+	@if [ ! -d test/projects/erlangms/ems-bus ]; then \
+		mkdir -p test/projects/erlangms && git clone --depth 1 https://github.com/erlangMS/ems-bus.git test/projects/erlangms/ems-bus; \
 	fi
 
 test-emsbus: shim fetch-emsbus
@@ -94,19 +94,19 @@ test-emsbus: shim fetch-emsbus
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_emsbus_test:run().'
 
 run-emsbus-vm: vm fetch-emsbus
-	@if [ ! -d /tmp/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
-		$(MAKE) --no-print-directory shim && (cd test/projects/ems-bus && "$(KYLIX_ROOT)/bin/kylix-run" ./build.sh); \
+	@if [ ! -d $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
+		$(MAKE) --no-print-directory shim && (cd test/projects/erlangms/ems-bus && "$(KYLIX_ROOT)/bin/kylix-run" ./build.sh); \
 	fi
-	@cd test/projects/ems-bus && "$(KYLIX_ROOT)/build/kylix_vm" -sname emsbus -setcookie erlangms \
-		$$(for d in /tmp/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
+	@cd test/projects/erlangms/ems-bus && "$(KYLIX_ROOT)/build/kylix_vm" -sname emsbus -setcookie erlangms \
+		$$(for d in $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
 		-run ems_bus start -keepalive
 
 test-emsbus-vm: vm fetch-emsbus
-	@if [ ! -d /tmp/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
-		$(MAKE) --no-print-directory shim && (cd test/projects/ems-bus && "$(KYLIX_ROOT)/bin/kylix-run" ./build.sh); \
+	@if [ ! -d $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
+		$(MAKE) --no-print-directory shim && (cd test/projects/erlangms/ems-bus && "$(KYLIX_ROOT)/bin/kylix-run" ./build.sh); \
 	fi
 	@echo "=== Kylix VM Live Test: erlangMS/ems-bus HTTP + OAuth2 + LDAP (ZERO erl/beam.smp) ==="
-	@cd test/projects/ems-bus && ( \
+	@cd test/projects/erlangms/ems-bus && ( \
 		CONF_DIR="/tmp/emsbus_vm_test_conf"; \
 		rm -rf "$$CONF_DIR" && mkdir -p "$$CONF_DIR"; \
 		printf '[{"id":1,"name":"kylix_app","description":"Kylix Test Client","secret":"kylix_secret","redirect_uri":"http://127.0.0.1:2301/","active":true}]\n' > "$$CONF_DIR/clients.json"; \
@@ -114,7 +114,7 @@ test-emsbus-vm: vm fetch-emsbus
 		printf '{"enable_services":["ems_ldap_server"],"disable_services":[],"client_path_search":"%s/clients.json","user_path_search":"%s/users.json","tcp_listen_address":["0.0.0.0"],"tcp_allowed_address":["*.*.*.*"],"ldap_admin":"uid=admin,dc=unb,dc=br","ldap_password_admin":"kylix_ldap_pass","authorization":"oauth2","oauth2_with_check_constraint":false,"oauth2_refresh_token":7200,"auth_default_scope":["user_fs"],"auth_default_scope_ldap":["user_fs"],"auth_password_check_between_scope":true,"sufixo_email_institucional":"@unb.br","force_https":false,"debug":false}\n' "$$CONF_DIR" "$$CONF_DIR" > "$$CONF_DIR/emsbus.conf"; \
 		"$(KYLIX_ROOT)/build/kylix_vm" -sname emsbus_vm_test -setcookie erlangms \
 			-conf "$$CONF_DIR/emsbus.conf" \
-			$$(for d in /tmp/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
+			$$(for d in $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
 			-run ems_bus start -keepalive > /tmp/emsbus_kylix_vm_test.log 2>&1 & \
 		VMPID=$$!; \
 		trap 'kill $$VMPID 2>/dev/null || true; wait $$VMPID 2>/dev/null || true' EXIT; \
@@ -189,7 +189,7 @@ test-emsutil: bootstrap vm fetch-emsbus
 test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm
 
 clean:
-	rm -rf build erl_crash.dump test/projects/ems-bus/priv/db
+	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
 
 .PHONY: docker-image docker-emsbus docker-up docker-down
 
@@ -222,3 +222,24 @@ test-otp-full:
 		kylix-otp-suite:$(VERSION) > $(REPORT).tmp
 	@mv $(REPORT).tmp $(REPORT)
 	@awk -F '\t' 'NR>1 {n[$$6]++} END {for (s in n) print s, n[s]; exit (NR<2 || n["pass"] + n["same_error"] + n["same_exception"] != NR-1)}' $(REPORT)
+
+.PHONY: fetch-ems-sdk jinterface test-jinterface
+SDK_JAR = test/projects/erlangms/sdk/java/ems_java/lib/OtpErlang-1.13.2.jar
+fetch-ems-sdk:
+	@if [ ! -d test/projects/erlangms/sdk ]; then \
+		mkdir -p test/projects/erlangms && git clone --depth 1 --branch v2026v13 https://github.com/erlangMS/sdk.git test/projects/erlangms/sdk; \
+	fi
+
+jinterface: fetch-ems-sdk
+	@mkdir -p build/jinterface
+	javac --release 11 -cp "$(SDK_JAR)" -d build/jinterface vm/KylixNode.java
+
+# Uses only the isolated local laboratory. Never consult the host kubeconfig.
+test-jinterface: jinterface
+	@mkdir -p build/test
+	./build/kylix_vm -pa build/stage3 -main kylix_beam -o build/test test/kylix_jinterface_test.erl
+	@test "$$(docker network inspect -f '{{.Internal}}' kylix-unb)" = true
+	@test "$$(docker inspect -f '{{.HostConfig.NetworkMode}}' kylix-k3s)" = kylix-unb
+	docker exec kylix-k3s kubectl -n d-unb-servicos rollout status deploy/unb-servicos --timeout=210s
+	docker exec -i kylix-k3s kubectl -n d-unb-servicos exec -i deploy/unb-servicos -c unb-servicos -- \
+		sh -ec 'cat >/tmp/kylix_jinterface_test.beam; KYLIX_JINTERFACE=/opt/jinterface:/opt/jinterface/otp.jar timeout 18 kylix_vm -name kylix_probe@127.0.0.1 -setcookie erlangms -pa /tmp -main kylix_jinterface_test' < build/test/kylix_jinterface_test.beam

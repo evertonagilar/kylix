@@ -9,10 +9,10 @@
 !shim/compile.erl
 !vm/
 !vm/*.rs
-!test/projects/ems-bus/rebar.config
-!test/projects/ems-bus/rebar.lock
-!test/projects/ems-bus/src/**
-!test/projects/ems-bus/include/**
+!test/projects/erlangms/ems-bus/rebar.config
+!test/projects/erlangms/ems-bus/rebar.lock
+!test/projects/erlangms/ems-bus/src/**
+!test/projects/erlangms/ems-bus/include/**
 
 !test/kylix_otp_lib.erl
 !test/kylix_otp_probe.erl
