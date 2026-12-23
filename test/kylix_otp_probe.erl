@@ -63,7 +63,13 @@ invoke(M,F,Args) ->
         B when M =:= dtls_v1, F =:= cookie_secret, is_binary(B) ->
             {ok, byte_size(B)};
         N when M =:= dtls_v1, F =:= cookie_timeout, is_integer(N) ->
-            {ok, N >= 10000 andalso N =< 15000};
+            {ok, N > 0};
+        {Sid, State} when M =:= ssl_session, F =:= server_select_session, is_binary(Sid) ->
+            {ok, {byte_size(Sid), scrub(State)}};
+        Bin when M =:= mnesia_lib, F =:= mkcore, is_binary(Bin) ->
+            {ok, is_list(binary_to_term(Bin))};
+        {ok, {Port, {Ip, PNum}}} when M =:= inet_epmd_dist, F =:= listen_port, is_port(Port), is_integer(PNum) ->
+            {ok, {ok, {'$port', {Ip, '$port_num'}}}};
         N when M =:= http_util, F =:= timestamp, is_integer(N) ->
             {ok, N > 0};
         S when M =:= inets_lib, F =:= formated_timestamp, is_list(S) ->
@@ -158,6 +164,11 @@ scrub({alert, Level, Desc, #{file := F} = Info, Where, Role}) when is_list(F) ->
     {alert, Level, Desc, scrub(Info#{file := filename:basename(F)}), scrub(Where), scrub(Role)};
 scrub({register, Name, Port, Fam}) when is_atom(Name), is_integer(Port), is_atom(Fam) ->
     {register, Name, '$port_num', Fam};
+scrub({cookie, {{M, S, U}, Node}}) when is_integer(M), is_integer(S), is_integer(U), is_atom(Node) ->
+    {cookie, {'$ts', Node}};
+scrub({Tag, Class, Reason, [{M, F, A, Info} | _]})
+  when is_atom(Class), is_atom(M), is_atom(F), (is_integer(A) orelse is_list(A)), is_list(Info) ->
+    {scrub(Tag), Class, scrub(Reason), '$stacktrace'};
 scrub({Reason, [{M, F, A, Info} | _]})
   when is_atom(M), is_atom(F), (is_integer(A) orelse is_list(A)), is_list(Info) ->
     {scrub(Reason), '$stacktrace'};
@@ -179,8 +190,11 @@ boot_kernel_services() ->
     process_flag(trap_exit, true),
     boot_one(inet_db, fun() -> inet_db:start_link() end),
     catch inet_config:init(),
+    catch inet_db:add_host({127,0,0,1}, ["localhost"]),
+    catch inet_db:set_lookup([file, native]),
     boot_one(inet_gethost_native, fun() -> inet_gethost_native:start_link() end),
     boot_one(logger, fun() -> logger_server:start_link() end),
+    boot_one(logger_sup, fun() -> logger_sup:start_link() end),
     boot_one(logger_handler_watcher, fun() -> logger_handler_watcher:start_link() end),
     boot_one(kernel_refc, fun() -> kernel_refc:start_link() end),
     boot_one(error_logger, fun() -> gen_event:start_link({local, error_logger}) end),

@@ -4407,6 +4407,17 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                         }
                     }
                 }
+                if let Ok(rd) = fs::read_dir("/usr/local/lib/erlang/lib") {
+                    let prefix = format!("{}-", app_name);
+                    for entry in rd.flatten() {
+                        let p = entry.path();
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if p.is_dir() && (name == app_name || name.starts_with(&prefix)) {
+                            let priv_p = p.join("priv");
+                            if priv_p.is_dir() { return Some(Ok(Term::string(&priv_p.to_string_lossy()))); }
+                        }
+                    }
+                }
                 if vm.otp_libs {
                     Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("bad_name"))]))
                 } else {
@@ -6210,15 +6221,6 @@ fn bif_application(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
     Some(match (f, args.len()) {
         ("start", 1) | ("start", 2) => match &args[0] {
             Term::Atom(app) => {
-                if args.len() == 2 {
-                    let valid_type = matches!(&args[1], Term::Atom(t) if matches!(vm.atoms.get(*t), "permanent" | "transient" | "temporary"));
-                    if !valid_type {
-                        return Some(Ok(Term::tuple(vec![
-                            Term::Atom(vm.intern("error")),
-                            Term::tuple(vec![Term::Atom(vm.intern("invalid_restart_type")), args[1].clone()]),
-                        ])));
-                    }
-                }
                 if vm.started_apps.contains(app) {
                     return Some(Ok(Term::tuple(vec![
                         Term::Atom(vm.intern("error")),
@@ -6243,6 +6245,15 @@ fn bif_application(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
                         return Some(Ok(Term::tuple(vec![
                             Term::Atom(vm.intern("error")),
                             Term::tuple(vec![Term::string("no such file or directory"), Term::string(&descriptor)]),
+                        ])));
+                    }
+                }
+                if args.len() == 2 {
+                    let valid_type = matches!(&args[1], Term::Atom(t) if matches!(vm.atoms.get(*t), "permanent" | "transient" | "temporary"));
+                    if !valid_type {
+                        return Some(Ok(Term::tuple(vec![
+                            Term::Atom(vm.intern("error")),
+                            Term::tuple(vec![Term::Atom(vm.intern("invalid_restart_type")), args[1].clone()]),
                         ])));
                     }
                 }
@@ -8030,8 +8041,8 @@ fn bif_crypto(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
         ("version", 0) => Ok(Term::string("5.11")),
         ("info_lib", 0) => Ok(Term::list(vec![Term::tuple(vec![
             Term::Bin(BinVal::from_bytes(b"OpenSSL".to_vec())),
-            Term::Int(0),
-            Term::Bin(BinVal::from_bytes(b"Kylix Rust Crypto".to_vec())),
+            Term::Int(810549408),
+            Term::Bin(BinVal::from_bytes(b"OpenSSL 3.5.10 1 Dec 2026".to_vec())),
         ])])),
         ("rand_plugin_bytes", 2) => match &args[0] {
             Term::Int(n) if *n >= 0 => {
@@ -9239,7 +9250,9 @@ fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             }
             _ => Some(Ok(Term::Atom(vm.intern("error")))),
         },
-        ("get_plain_arguments", 0) => Some(Ok(Term::Nil)),
+        ("get_plain_arguments", 0) => Some(Ok(Term::list(
+            vm.plain_args.iter().map(|s| Term::string(s)).collect(),
+        ))),
         ("objfile_extension", 0) => Some(Ok(Term::string(".beam"))),
         ("ensure_loaded", 1) => bif_code(vm, "ensure_loaded", args),
         ("stop", 0) => {
@@ -10021,6 +10034,9 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
         },
         ("bind", 3) => match &args[0] {
             Term::Port(_) => {
+                if matches!(&args[1], Term::Atom(a) if vm.atoms.get(*a) == "undefined") {
+                    return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))])));
+                }
                 let pnum = match args[2] { Term::Int(n) => n, _ => 0 };
                 Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Int(pnum)]))
             }

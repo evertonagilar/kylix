@@ -1589,6 +1589,7 @@ pub struct Vm {
     pub atomics: HashMap<u64, Vec<i64>>,
     pub counters: HashMap<u64, Vec<i64>>,
     pub prim_buffers: HashMap<u64, Vec<u8>>,
+    pub plain_args: Vec<String>,
     pub node_name: String,
     pub cookie: String,
     pub keepalive: bool,
@@ -1636,6 +1637,7 @@ impl Vm {
             atomics: HashMap::new(),
             counters: HashMap::new(),
             prim_buffers: HashMap::new(),
+            plain_args: Vec::new(),
             node_name: "nonode@nohost".to_string(),
             cookie: "nocookie".to_string(),
             keepalive: false,
@@ -4481,6 +4483,7 @@ fn main() {
     let mut vm = Vm::new(paths);
     vm.keepalive = keepalive;
     vm.cli_args = cli_args;
+    vm.plain_args = run_args.clone();
     if let Some(sn) = sname {
         vm.node_name = if sn.contains('@') { sn } else { format!("{}@localhost", sn) };
     }
