@@ -46,6 +46,7 @@ pub fn try_bif(
     }
     match m.as_str() {
         "prim_tty" => bif_prim_tty(vm, &f, args),
+        "prim_buffer" => bif_prim_buffer(vm, &f, args),
         "prim_inet" => bif_prim_inet(vm, &f, args),
         "prim_file" => bif_prim_file(vm, &f, args),
         "prim_socket" => match (f.as_str(), args.len()) {
@@ -3882,13 +3883,20 @@ fn bif_io(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             }
         }
     }
+    let io_fmt_str = |vm: &Vm, t: &Term| -> Result<String, ()> {
+        match t {
+            Term::Atom(a) => Ok(vm.atoms.get(*a).to_string()),
+            Term::Nil | Term::Cons(_) | Term::Bin(_) => term_to_utf8_string(t),
+            _ => Err(()),
+        }
+    };
     Some(match (f, args.len()) {
         ("format", 1) | ("fwrite", 1) => {
-            if let Ok(s) = term_to_utf8_string(&args[0]) { print!("{}", s); Ok(Term::Atom(vm.intern("ok"))) }
+            if let Ok(s) = io_fmt_str(vm, &args[0]) { print!("{}", s); Ok(Term::Atom(vm.intern("ok"))) }
             else { Err(vm.make_error("badarg")) }
         }
         ("format", 2) | ("fwrite", 2) => {
-            if let (Ok(fmt), Some(fargs)) = (term_to_utf8_string(&args[0]), args[1].to_vec()) {
+            if let (Ok(fmt), Some(fargs)) = (io_fmt_str(vm, &args[0]), args[1].to_vec()) {
                 print!("{}", format_io(&fmt, &fargs, &vm.atoms));
                 Ok(Term::Atom(vm.intern("ok")))
             } else { Err(vm.make_error("badarg")) }
@@ -3900,7 +3908,7 @@ fn bif_io(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 _ => false,
             };
             if !valid_dev { return Some(Err(vm.make_error("badarg"))); }
-            if let (Ok(fmt), Some(fargs)) = (term_to_utf8_string(&args[1]), args[2].to_vec()) {
+            if let (Ok(fmt), Some(fargs)) = (io_fmt_str(vm, &args[1]), args[2].to_vec()) {
                 let s = format_io(&fmt, &fargs, &vm.atoms);
                 match &args[0] {
                     Term::Atom(a) if vm.atoms.get(*a) == "standard_error" => eprint!("{}", s),
@@ -9388,6 +9396,72 @@ fn unwrap_file_desc(t: &Term, atoms: &AtomTable) -> Term {
         }
     }
     t.clone()
+}
+
+fn bif_prim_buffer(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match (f, args.len()) {
+        ("new", 0) => {
+            let id = vm.next_ref;
+            vm.next_ref += 1;
+            vm.prim_buffers.insert(id, Vec::new());
+            Ok(Term::Ref(id))
+        }
+        ("size", 1) => match &args[0] {
+            Term::Ref(id) => match vm.prim_buffers.get(id) {
+                Some(b) => Ok(Term::Int(b.len() as i128)),
+                None => Err(vm.make_error("badarg")),
+            },
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("write", 2) => match &args[0] {
+            Term::Ref(id) => {
+                let mut data = Vec::new();
+                if collect_iolist(&args[1], &mut data).is_err() {
+                    return Some(Err(vm.make_error("badarg")));
+                }
+                match vm.prim_buffers.get_mut(id) {
+                    Some(b) => { b.extend_from_slice(&data); Ok(Term::Atom(vm.intern("ok"))) }
+                    None => Err(vm.make_error("badarg")),
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("read", 2) | ("copying_read", 2) => match (&args[0], &args[1]) {
+            (Term::Ref(id), Term::Int(n)) if *n >= 0 => match vm.prim_buffers.get_mut(id) {
+                Some(b) if (*n as usize) <= b.len() => {
+                    let take = b.drain(..(*n as usize)).collect::<Vec<u8>>();
+                    Ok(Term::Bin(BinVal::from_bytes(take)))
+                }
+                _ => Err(vm.make_error("badarg")),
+            },
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("skip", 2) => match (&args[0], &args[1]) {
+            (Term::Ref(id), Term::Int(n)) if *n >= 0 => match vm.prim_buffers.get_mut(id) {
+                Some(b) if (*n as usize) <= b.len() => {
+                    b.drain(..(*n as usize));
+                    Ok(Term::Atom(vm.intern("ok")))
+                }
+                _ => Err(vm.make_error("badarg")),
+            },
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("wipe", 1) => match &args[0] {
+            Term::Ref(id) => match vm.prim_buffers.get_mut(id) {
+                Some(b) => { b.clear(); Ok(Term::Atom(vm.intern("ok"))) }
+                None => Err(vm.make_error("badarg")),
+            },
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("peek_head", 1) => match &args[0] {
+            Term::Ref(id) => match vm.prim_buffers.get(id) {
+                Some(b) => Ok(Term::Bin(BinVal::from_bytes(b.clone()))),
+                None => Err(vm.make_error("badarg")),
+            },
+            _ => Err(vm.make_error("badarg")),
+        },
+        _ => return None,
+    })
 }
 
 fn bif_prim_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {

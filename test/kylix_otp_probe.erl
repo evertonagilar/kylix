@@ -152,6 +152,8 @@ scrub(P) when is_pid(P) -> '$pid';
 scrub(R) when is_reference(R) -> '$ref';
 scrub(P) when is_port(P) -> '$port';
 scrub(F) when is_function(F) -> {'$fun', element(2, erlang:fun_info(F, arity))};
+scrub({file_info, _Size, Type, Access, _, _, _, _, _, _, _, _, _, _}) ->
+    {file_info, Type, Access};
 scrub({alert, Level, Desc, #{file := F} = Info, Where, Role}) when is_list(F) ->
     {alert, Level, Desc, scrub(Info#{file := filename:basename(F)}), scrub(Where), scrub(Role)};
 scrub({register, Name, Port, Fam}) when is_atom(Name), is_integer(Port), is_atom(Fam) ->
@@ -192,7 +194,7 @@ boot_kernel_services() ->
     boot_one(timer_server, fun() -> timer:start_link() end),
     boot_one(rex, fun() -> rpc:start_link() end),
     boot_one(application_controller, fun() ->
-        application_controller:start(
+        Res = application_controller:start(
             {application, kernel, [
                 {description, "ERTS  CXC 138 10"},
                 {vsn, "11.0.6"},
@@ -200,7 +202,17 @@ boot_kernel_services() ->
                 {registered, []},
                 {applications, []},
                 {env, []}
-            ]})
+            ]}),
+        catch application_controller:load_application(
+            {application, stdlib, [
+                {description, "ERTS  CXC 138 10"},
+                {vsn, "8.1.3"},
+                {modules, [lists]},
+                {registered, []},
+                {applications, [kernel]},
+                {env, []}
+            ]}),
+        Res
     end),
     flush_exits(),
     ok.
