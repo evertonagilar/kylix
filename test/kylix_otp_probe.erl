@@ -122,6 +122,8 @@ invoke(M,F,Args) ->
         [[Mod, $:, Name], $/, Arity] when M =:= erl_error, F =:= format_fun,
                                           is_list(Mod), is_list(Name), is_list(Arity) ->
             {ok, {Mod, Arity}};
+        N when M =:= release_handler_1, F =:= get_current_vsn, is_integer(N) ->
+            {ok, N > 0};
         S when M =:= os, F =:= getpid, is_list(S) ->
             {ok, is_integer(list_to_integer(S))};
         N when M =:= os, (F =:= system_time orelse F =:= perf_counter), is_integer(N) ->
@@ -228,6 +230,11 @@ boot_kernel_services() ->
     boot_one(error_logger, fun() -> gen_event:start_link({local, error_logger}) end),
     boot_one(erl_signal_server, fun() -> gen_event:start_link({local, erl_signal_server}) end),
     boot_one(standard_error, fun() -> standard_error:start_link() end),
+    boot_one(user, fun() ->
+        P = spawn(fun user_stub_loop/0),
+        register(user, P),
+        {ok, P}
+    end),
     boot_one(global_name_server, fun() -> global:start_link() end),
     boot_one(global_group, fun() -> global_group:start_link() end),
     boot_one(dets_server, fun() -> dets_server:start_link() end),
@@ -260,6 +267,9 @@ boot_one(Name, StartFun) ->
 
 flush_exits() ->
     receive {'EXIT', _, _} -> flush_exits() after 0 -> ok end.
+
+user_stub_loop() ->
+    receive _ -> user_stub_loop() end.
 
 iterator_items(none) -> [];
 iterator_items({K,V,Iter}) -> [{K,V}|iterator_items(maps:next(Iter))].

@@ -25,6 +25,9 @@ pub fn try_bif(
 ) -> Option<Result<Term, Exc>> {
     let m = vm.atoms.get(mod_atom).to_string();
     let f = vm.atoms.get(fun_atom).to_string();
+    if vm.dist.is_some() && m == "net_adm" && f == "ping" {
+        return bif_net_adm(vm, &f, args);
+    }
     // Use the original pure Erlang implementations when supplied. The bootstrap
     // VM still works without any installed libraries.
     if vm.otp_libs && (matches!(m.as_str(),
@@ -1097,7 +1100,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("is_alive", 0) => Ok(b_atom(vm, false)),
+        ("is_alive", 0) => Ok(b_atom(vm, vm.dist.is_some())),
         ("processes", 0) => {
             let pids: Vec<Term> = vm.procs.iter()
                 .filter(|p| !matches!(p.state, ProcState::Exited(_)))
@@ -1351,7 +1354,13 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             _ => Err(vm.make_error("badarg")),
         },
         ("monitor_node", 2 | 3) => match (&args[0], is_true(&vm.atoms, &args[1])) {
-            (Term::Atom(_), Some(_)) => Ok(b_atom(vm, true)),
+            (Term::Atom(n), Some(_)) => {
+                if vm.node_name == "nonode@nohost" && vm.atoms.get(*n) != "nonode@nohost" {
+                    Err(vm.make_error("notalive"))
+                } else {
+                    Ok(b_atom(vm, true))
+                }
+            }
             _ => Err(vm.make_error("badarg")),
         },
         ("send", 2) => {
@@ -1378,7 +1387,11 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             let s = vm.node_name.clone();
             Ok(Term::Atom(vm.intern(&s)))
         }
-        ("nodes", 0) => Ok(Term::Nil),
+        ("nodes", 0) => {
+            vm.poll_dist();
+            let peers = vm.dist.as_ref().map(|d| d.peers.clone()).unwrap_or_default();
+            Ok(Term::list(peers.iter().map(|n| Term::Atom(vm.intern(n))).collect()))
+        },
         ("nodes", 1) => match &args[0] {
             Term::Atom(a) if vm.atoms.get(*a) == "this" => {
                 let n = vm.node_name.clone();
@@ -3584,6 +3597,15 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                             .map(|d| epoch_secs_to_datetime(d.as_secs() as i64))
                             .unwrap_or_else(current_datetime_tuple);
+                        let mode_val: i128 = {
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::fs::PermissionsExt;
+                                meta.permissions().mode() as i128
+                            }
+                            #[cfg(not(unix))]
+                            { 0o644 }
+                        };
                         let rec = Term::tuple(vec![
                             Term::Atom(vm.intern("file_info")),
                             Term::Int(meta.len() as i128),
@@ -3592,7 +3614,7 @@ fn bif_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                             mtime.clone(),
                             mtime.clone(),
                             mtime,
-                            Term::Int(0o644),
+                            Term::Int(mode_val),
                             Term::Int(1),
                             Term::Int(0),
                             Term::Int(0),
@@ -5747,8 +5769,24 @@ pub fn zlib_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
         return Err("invalid zlib header".into());
     }
     let start = if (flg & 0x20) != 0 { 6 } else { 2 };
-    if start > data.len() { return Err("zlib truncated".into()); }
-    deflate_inflate(&data[start..])
+    if start + 4 > data.len() { return Err("zlib truncated".into()); }
+    let out = deflate_inflate(&data[start..data.len() - 4])?;
+    let mut s1: u32 = 1;
+    let mut s2: u32 = 0;
+    for &b in &out {
+        s1 = (s1 + b as u32) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    let expected = u32::from_be_bytes([
+        data[data.len() - 4],
+        data[data.len() - 3],
+        data[data.len() - 2],
+        data[data.len() - 1],
+    ]);
+    if ((s2 << 16) | s1) != expected {
+        return Err("zlib adler32 mismatch".into());
+    }
+    Ok(out)
 }
 
 fn deflate_inflate(src: &[u8]) -> Result<Vec<u8>, String> {
@@ -9437,10 +9475,16 @@ fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     }
 }
 
-fn bif_net_adm(vm: &mut Vm, f: &str, _args: &[Term]) -> Option<Result<Term, Exc>> {
+fn bif_net_adm(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match f {
         "localhost" => Ok(Term::string("localhost")),
-        "ping" => Ok(Term::Atom(vm.intern("pang"))),
+        "ping" => {
+            let pong = match (args, &mut vm.dist) {
+                ([Term::Atom(node)], Some(dist)) => dist.ping(vm.atoms.get(*node)),
+                _ => false,
+            };
+            Ok(Term::Atom(vm.intern(if pong { "pong" } else { "pang" })))
+        },
         "host_file" => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])),
         _ => return None,
     })
@@ -9910,12 +9954,31 @@ fn bif_prim_tty(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>
                 vm.next_ref += 1;
                 Ok(Term::tuple(vec![Term::Atom(vm.intern("state")), Term::Ref(r)]))
             }
-            _ => Err(vm.make_error("badarg")),
+            _ => Err(vm.make_error("function_clause")),
         },
-        ("unicode", 1) => Ok(b_atom(vm, true)),
-        ("handles", 1) => Ok(Term::Map(Rc::new(BTreeMap::new()))),
-        ("write", 2) => Ok(Term::Nil),
-        ("reinit", 2) => Ok(args[0].clone()),
+        ("unicode", 1) => match &args[0] {
+            Term::Tuple(v) if v.len() >= 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "state") => Ok(b_atom(vm, true)),
+            _ => {
+                let st = Term::Atom(vm.intern("state"));
+                Err(vm.make_error_tuple("badrecord", st))
+            }
+        },
+        ("handles", 1) => match &args[0] {
+            Term::Tuple(v) if v.len() >= 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "state") => {
+                Ok(Term::Map(Rc::new(BTreeMap::new())))
+            }
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("write", 2) => match &args[0] {
+            Term::Tuple(v) if v.len() >= 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "state") => Ok(Term::Nil),
+            _ => Err(vm.make_error("function_clause")),
+        },
+        ("reinit", 2) => match (&args[0], &args[1]) {
+            (Term::Tuple(v), Term::Map(_)) if v.len() >= 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "state") => {
+                Ok(args[0].clone())
+            }
+            _ => Err(vm.make_error("function_clause")),
+        },
         ("close", 1) => Ok(Term::Atom(vm.intern("ok"))),
         ("tinfo", 0) => {
             let mut m = BTreeMap::new();
@@ -10145,6 +10208,15 @@ fn bif_prim_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
         ("write_file_info", 2) | ("write_file_info", 3) => match term_to_utf8_string(&args[0]) {
             Ok(p) => {
                 if Path::new(&p).exists() {
+                    #[cfg(unix)]
+                    if let Term::Tuple(t) = &args[1] {
+                        if t.len() > 7 {
+                            if let Term::Int(mode) = t[7] {
+                                use std::os::unix::fs::PermissionsExt;
+                                let _ = fs::set_permissions(&p, fs::Permissions::from_mode(mode as u32));
+                            }
+                        }
+                    }
                     Some(Ok(Term::Atom(vm.intern("ok"))))
                 } else {
                     Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])))
@@ -10472,8 +10544,15 @@ fn bif_zlib(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
             _ => Err(vm.make_error("badarg")),
         },
-        ("inflateInit", 1) | ("inflateInit", 2) | ("inflateInit", 3) => match &args[0] {
+        ("inflateInit", 1) | ("inflateInit", 2) => match &args[0] {
             Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("inflateInit", 3) => match (&args[0], &args[2]) {
+            (Term::Port(_), Term::Atom(a)) if matches!(vm.atoms.get(*a), "reset" | "cut" | "error") => {
+                Ok(Term::Atom(vm.intern("ok")))
+            }
+            (Term::Port(_), _) => Err(vm.make_error("bad_eos_behavior")),
             _ => Err(vm.make_error("badarg")),
         },
         ("inflate", 2) => match &args[0] {

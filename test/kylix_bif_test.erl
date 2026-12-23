@@ -93,7 +93,8 @@ run_all_groups() ->
         {base64_crypto, grp_base64_crypto()},
         {re, grp_re()},
         {data_structs, grp_data_structs()},
-        {web_inet_misc, grp_web_inet_misc()}
+        {web_inet_misc, grp_web_inet_misc()},
+        {c_bif_edge_cases, grp_c_bif_edge_cases()}
     ].
 
 grp_erlang_arith() ->
@@ -471,5 +472,98 @@ grp_web_inet_misc() ->
             Pkt = <<48,42, 2,1,1, 96,37, 2,1,3, 4,22,"uid=admin,dc=unb,dc=br", 128,8,"password">>,
             {Tlv, <<>>} = asn1rt_nif:decode_ber_tlv(Pkt),
             {Tlv, iolist_to_binary(asn1rt_nif:encode_ber_tlv(Tlv)) =:= Pkt}
+        end)
+    ].
+
+ets_collect_keys(_T, '$end_of_table', Acc) -> lists:reverse(Acc);
+ets_collect_keys(T, K, Acc) -> ets_collect_keys(T, ets:next(T, K), [K | Acc]).
+
+grp_c_bif_edge_cases() ->
+    %% 1. ETS bag with non-adjacent duplicate keys (Mnesia commit regression)
+    Bag = ets:new(kylix_bag_edge, [bag, public]),
+    true = ets:insert(Bag, {nodes, a}),
+    true = ets:insert(Bag, {{locks, schema}, write}),
+    true = ets:insert(Bag, {nodes, b}),
+    BagKeys = lists:sort(ets_collect_keys(Bag, ets:first(Bag), [])),
+    true = ets:delete(Bag),
+    %% 2. ETS update_counter with keypos > 1 (Mnesia mnesia_decision regression)
+    Kp2 = ets:new(kylix_kp2_edge, [set, public, {keypos, 2}]),
+    true = ets:insert(Kp2, {trans_tid, serial, 0}),
+    C1 = ets:update_counter(Kp2, serial, 1),
+    C2 = ets:update_counter(Kp2, serial, 5),
+    true = ets:delete(Kp2),
+    %% 3. ETS delete/1 ownership check on protected table
+    Self = self(),
+    Owner = spawn(fun() ->
+        Prot = ets:new(kylix_prot_edge, [set, protected]),
+        Self ! {prot_tab, Prot},
+        receive stop -> ok end
+    end),
+    ProtTab = receive {prot_tab, PT} -> PT end,
+    DelNonOwner = safe(fun() -> ets:delete(ProtTab) end),
+    Owner ! stop,
+    %% 4. cancel_timer/2 with {async, true}, {info, false} (OTP 29 supervisor regression)
+    TRef1 = erlang:start_timer(5000, self(), t1),
+    CT1 = erlang:cancel_timer(TRef1, [{async, true}, {info, false}]),
+    TRef2 = erlang:start_timer(5000, self(), t2),
+    CT2 = erlang:cancel_timer(TRef2, [{info, false}]),
+    %% 5. monitor/3 with custom {tag, Tag} (gen_server:multi_call regression)
+    MRef = erlang:monitor(process, nonexistent_kylix_proc_xyz, [{tag, custom_down}]),
+    MonMsg = receive {custom_down, MRef, process, _, noproc} -> got_custom_down after 200 -> timeout end,
+    %% 6. undef stacktrace top-frame (logger_server regression)
+    UndefFrame = try apply(nonexistent_kylix_mod_xyz, foo, [1, 2])
+                 catch
+                     error:undef:S ->
+                         case S of
+                             [{nonexistent_kylix_mod_xyz, foo, [1, 2], _} | _] -> matched;
+                             _ -> mismatch
+                         end;
+                     C:R -> {other, C, R}
+                 end,
+    %% 7. zlib inflate on real RFC 1950 stream ("hello kylix") + Adler-32 & EOS checks
+    ZBin = <<120,156,203,72,205,201,201,87,200,174,204,201,172,0,0,25,243,4,102>>,
+    ZBad = <<120,156,203,72,205,201,201,87,200,174,204,201,172,0,0,26,155,4,107>>,
+    [
+        {ok, BagKeys},
+        {ok, {C1, C2}},
+        DelNonOwner,
+        {ok, {CT1, CT2}},
+        {ok, MonMsg},
+        {ok, UndefFrame},
+        safe(fun() -> re:run(<<"GET:/login/index.html">>, <<"/login/">>, [{capture, all_names, binary}]) end),
+        safe(fun() -> re:run(<<"GET:/other">>, <<"/login/">>, [{capture, all_names, binary}]) end),
+        safe(fun() -> re:run(<<"abc 123 def 456">>, "[0-9]+", [global, {capture, all, binary}]) end),
+        safe(fun() -> re:run(<<"Whenever">>, "\\v", [global]) end),
+        safe(fun() -> uri_string:dissect_query(<<"redirect_uri=http%3A%2F%2Flocalhost%3A5000%2Fcallback&name=Kylix+VM">>) end),
+        safe(fun() -> uri_string:percent_decode(<<"http%3A%2F%2Flocalhost%3A2301%2Flogin">>) end),
+        safe(fun() -> erlang:monitor_node(undefined, true) end),
+        safe(fun() -> erlang:system_info(machine) end),
+        safe(fun() -> {arity, 2} = erlang:fun_info(fun lists:append/2, arity),
+                      {type, external} = erlang:fun_info(fun lists:append/2, type),
+                      {name, append} = erlang:fun_info(fun lists:append/2, name),
+                      ok end),
+        safe(fun() -> zlib:uncompress(ZBin) end),
+        safe(fun() -> zlib:uncompress(ZBad) end),
+        safe(fun() ->
+            Z = zlib:open(),
+            ok = zlib:inflateInit(Z, 15, reset),
+            Out = iolist_to_binary(zlib:inflate(Z, ZBin)),
+            ok = zlib:inflateEnd(Z),
+            ok = zlib:close(Z),
+            Out
+        end),
+        safe(fun() ->
+            Z = zlib:open(),
+            try zlib:inflateInit(Z, 15, bad_mode)
+            after zlib:close(Z) end
+        end),
+        safe(fun() ->
+            B = prim_buffer:new(),
+            ok = prim_buffer:write(B, [<<"hello ">>, <<"world">>]),
+            Sz = prim_buffer:size(B),
+            H = prim_buffer:read(B, 5),
+            ok = prim_buffer:skip(B, 1),
+            W = prim_buffer:read(B, 5),
+            {Sz, H, W, prim_buffer:size(B)}
         end)
     ].

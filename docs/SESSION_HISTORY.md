@@ -872,3 +872,25 @@ Continuação da escalada de conformidade na suíte completa do **Erlang/OTP 29.
 - Todas as 5 suítes de regressão 100% verdes (`test-vm`, `test-bifs`, `test-emsutil`, `test-emsbus-vm`, `test-otp-libs`).
 
 ---
+
+
+### 49. Assistente (2026-12-23T19:51:00-03:00) — Conformidade **97,79% (7.873 / 8.051)**, **324 / 393 módulos em 100% (82,4%)**, apenas **4 `vm_timeout`s** + Suíte Diferencial C-BIF Edge Cases (**302/302**)
+
+**Evolução (`b5e3b4e` → próximo commit em `origin/main`):**
+- **Total:** `7.863 / 8.051 (97,66%)` → **`7.873 / 8.051 (97,79%)`** (**+1.973 funções** desde o baseline de 73,3%!)
+- **Módulos 100% PASSED:** `322 / 393 (81,9%)` → **`324 / 393 (82,4%)`** (`slave`, `user_sup` e `auth` passaram para **100% PASSED!**)
+- **`vm_timeout`:** caiu de `6` → **apenas `4`** em todas as 8.051 funções (`dist_ac:start_link/0`, `group_history:load/0`, `kernel:start/2`, `httpd:start/1`).
+- **`diff`:** caiu de `78` → **`70`** (sendo 20 de `shell_default` chamando `debugger` fora do bundle).
+- **Detalhamento (`build/otp-libs/full.tsv`):**
+  - Aprovados (**7.873**): `pass` **4.015**, `same_exception` **3.181**, `same_error` **639**, `otp_undef` **38**;
+  - Restantes (**178**): `diff` **70**, `otp_timeout` **58**, `vm_undef` **30**, `otp_incomplete` **14**, `vm_timeout` **4**, `vm_incomplete` **2**.
+
+**Principais avanços técnicos:**
+- **`erlang:monitor_node/2,3` (`vm/kylix_bif.rs`):** agora lança `error:notalive` quando `node() =:= nonode@nohost` e o nó alvo não é local (`slave` 100% PASSED!);
+- **Permissões POSIX reais em `read_file_info` + `write_file_info` (`vm/kylix_bif.rs`):** lê `meta.permissions().mode()` real e aplica `fs::set_permissions(from_mode)` no `chmod` (`auth` 100% PASSED — criação e validação `0400` de `.erlang.cookie` idêntica ao OTP!);
+- **Guards estritos em `prim_tty` (`init/1`, `unicode/1`, `handles/1`, `write/2`, `reinit/2`):** +5 funções restauradas;
+- **Validação Adler-32 em `zlib_decompress` + validação de `reset|cut|error` (`bad_eos_behavior`) em `zlib:inflateInit/3` (`vm/kylix_bif.rs`)**;
+- **Novo grupo diferencial `bif:c_bif_edge_cases` em `test/kylix_bif_test.erl` (20/20 `=:=` contra o `erl`):** cobre regressões críticas da camada C/Rust (`ets` `bag` com chaves duplicadas não-adjacentes, `update_counter` com `keypos=2`, `delete/1` verificando dono em tabela `protected`, `cancel_timer/2` `{async,true}`/`{info,false}`, `monitor/3` `{tag, Tag}`, stacktrace `undef`, `re:run/3` `all_names`/`global`/`\v`, `uri_string` percent-decoding, `monitor_node` `notalive`, `fun_info/2`, `zlib` Adler-32 + `inflateInit/3`, `prim_buffer`) — elevando `make test-bifs` para **302/302 (0 falhas)**;
+- Todas as 5 suítes de regressão 100% verdes (`test-vm`, `test-bifs`, `test-emsutil`, `test-emsbus-vm`, `test-otp-libs`).
+
+---
