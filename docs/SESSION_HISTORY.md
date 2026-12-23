@@ -751,3 +751,39 @@ Sessão focada em elevar a conformidade da biblioteca padrão do **Erlang/OTP 29
 - `otp_timeout`: **54**, `otp_incomplete`: **14**, `vm_timeout`: **9**, `vm_incomplete`: **2**.
 
 ---
+
+
+### 44. Assistente (2026-12-23T03:10:00-03:00) — Conformidade OTP 29.2.1 (92,82% → 96,40%!)
+
+Continuação da escalada de conformidade na suíte completa do **Erlang/OTP 29.2.1** (`make test-otp-full`, 393 módulos / 8.051 funções exportadas).
+
+**Evolução da conformidade nesta rodada (`e304056` → `8d4a469` em `origin/main`):**
+- **Total:** `7.473 / 8.051 (92,82%)` → **`7.761 / 8.051 (96,40%)`** (**+288 funções**, total **+1.861** desde o baseline de 73,3%!)
+- **Módulos 100% PASSED:** `236 / 393` → **`291 / 393`** (**+55 módulos em 100%**, quase 3/4 de toda a stdlib OTP 29.2.1!)
+  - Novos módulos 100% PASSED: `file` (71/71), `io` (55/55), `ets`, `net`, `gen_server`, `gen_statem`, `gen_fsm`, `gen_event`, `supervisor`, `supervisor_bridge`, `proc_lib`, `httpd_manager`, `erl_lint`, `mod_security`, `erl_ddll`, `erts_debug`, `trace`, `seq_trace`, `zstd`, `tls_v1`, `dtls_v1`, `ssl_cipher`, `ssl_config`, `ssl_server_session_cache`, `inet_tcp`, `inet6_tcp`, `inet_udp`, `inet6_udp`, `gen_udp`, `inet_sctp`, `inet6_sctp`, `local_udp`, `inet_tcp_dist`, `inet6_tcp_dist`, `inet_res`, `pg`, `peer`, `data_publisher`, `kernel_refc`, `logger_handler_watcher`, `logger_std_h`, `error_logger`, `erl_signal_handler`, `standard_error`, `mnesia_checkpoint`, `mnesia_bup`, `http_util`, `inets_lib`, `edlin_expand`, `rpc`, `release_handler`, entre outros.
+- **`diff`:** `415` → **`135`** (**-280 diffs!**)
+- **`vm_undef`:** `84` → **`68`** (44 deles são chamadas de `shell_default`/`c` para apps fora do bundle de 7 apps: `debugger`/`tools`/`parsetools`, mais `dbg` e `public_key`)
+- **`vm_incomplete`:** **`2`** (zero crashes de VM — apenas `c:q/0` e `shell_default:q/0`)
+- **`otp_timeout`:** `58`, **`otp_incomplete`:** `14`, **`vm_timeout`:** `13`, **`fixture_error`:** `0`.
+
+**Principais avanços técnicos:**
+1. **Delegação para `.beam` reais do OTP 29.2.1 (princípio arquitetural):**
+   - `file` (exceto BIF C `file:native_name_encoding/0`), `lists` (exceto as 5 BIFs C reais do ERTS: `member/2`, `reverse/2`, `keymember/3`, `keysearch/3`, `keyfind/3`), `string` (exceto `list_to_float/1`) e `maps` (exceto as 13 BIFs C reais do ERTS) agora executam diretamente os `.beam` oficiais do OTP 29.2.1 compilados pelo Kylix.
+   - `io:getopts/1`, `setopts/2`, `get_line/2` e chamadas em `Pid` (`file_io_server`) delegam para o `io.beam` real.
+2. **Correções reais de semântica ERTS/BEAM em `vm/kylix_bif.rs` e `vm/kylix_vm.rs`:**
+   - `maps:merge/2` lançando `{badmap, BadTerm}` (destravou todos os 6 behaviours OTP + `logger_std_h`);
+   - `erlang:register/2` enforçando invariantes ERTS (`undefined`, nome já registrado, processo já nomeado/morto → `badarg`);
+   - `erlang:monitor/2,3` com validação estrita de tipo/alvo (`badarg`);
+   - `ets:new/2` rejeitando colisão de `named_table` (`badarg`), `ets:slot/2`, `ets:internal_request_all/0`, limite em `ets:select/3` e `ets:select_reverse/3`;
+   - `lists:flatten/1` exigindo lista própria (`function_clause` em não-listas);
+   - `file:open/2` preservando conteúdo em `[read, write]` (`!read && write && !append`) e mapeamento real de `errno` POSIX (`erofs`, `eacces`, `eexist`, `enotdir`, `eisdir`, etc.);
+   - Novas BIFs/NIFs ERTS: `erlang:pid_to_list/1`, `fun_info_mfa/1`, `read_timer/1,2`, `ports/0`, `time_offset/0,1`, `timestamp/0`, `posixtime_to_universaltime/1`, `universaltime_to_posixtime/1`, `open_port/2`, `port_connect/2`, `port_info(Port, connected)`, `port_set_data/2`, `port_get_data/1`, `process_flag(monitor_nodes, Flag)`, `net_kernel:dflag_unicode_io/1`, `prim_file:copy/3`, `prim_inet:is_sockopt_val/2`, `sockname/1`, `listen/1,2`, `connect/3,4`, `sendto/3,4`, `unrecv/2`, `peeloff/2`, `getservbyname/3`, `getservbyport/3`, `crypto:rand_plugin_*` & `info/0`, `net:info/0`/`getaddrinfo/1,2`/`getifaddrs/0`, `init:get_argument/1` (`root`/`boot`/`progname`/`home`).
+3. **Harness (`test/kylix_otp_probe.erl`):** boot adicional de `timer_server` (`timer:start_link/0`), `rex` (`rpc:start_link/0`), `inet_config:init/0`, `inet_gethost_native`, `logger_handler_watcher`, `kernel_refc`, `error_logger`, `erl_signal_server`, `standard_error`; normalização de campos efêmeros (basename `?FILE` em alertas SSL, timestamps `mnesia_log`/`http_util`/`inets_lib`, aleatórios `dtls_v1`/`ssl_cipher`/`ssl_server_session_cache`/`ssl_config`/`peer`, portas efêmeras `erl_epmd` e `.BUPTMP`).
+4. **Todas as 5 suítes de regressão 100% verdes:** `make test-vm`, `make test-bifs`, `make test-emsutil`, `make test-emsbus-vm` e `make test-otp-libs`.
+
+**O que resta dos 290 casos não aprovados (para a próxima sessão):**
+- `diff`: **135** (maiores alvos: `c` 15, `code` 9, `socket` 7, `shell_docs` 6, `logger` 6, `application_controller` 6, `inet_gethost_native` 5, `user_drv` 4, `epp` 3, `mnesia_lib` 3, `inet` 3, `ssl` 3, `shell` 3, `logger_proxy` 3, `code_server` 3);
+- `vm_undef`: **68** (quase todos de apps OTP fora do bundle de 7 apps: `debugger`/`tools`/`parsetools`/`runtime_tools`/`public_key`);
+- `otp_timeout`: **58**, `otp_incomplete`: **14**, `vm_timeout`: **13**, `vm_incomplete`: **2**.
+
+---
