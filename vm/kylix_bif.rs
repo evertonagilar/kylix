@@ -1155,6 +1155,60 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Ok(b_atom(vm, true))
         }
         ("setnode", 2) | ("dflag_unicode_io", 1) => Err(vm.make_error("badarg")),
+        ("group_leader", 0) => Ok(Term::Pid(vm.procs[proc_idx].pid)),
+        ("group_leader", 2) => match (&args[0], &args[1]) {
+            (Term::Pid(_), Term::Pid(_)) => Ok(b_atom(vm, true)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("date", 0) => match current_datetime_tuple() {
+            Term::Tuple(v) if v.len() == 2 => Ok(v[0].clone()),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("time", 0) => match current_datetime_tuple() {
+            Term::Tuple(v) if v.len() == 2 => Ok(v[1].clone()),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("dt_spread_tag", 1) => Ok(b_atom(vm, true)),
+        ("dt_restore_tag", 1) => match &args[0] {
+            Term::Atom(a) if vm.atoms.get(*a) == "true" => Ok(b_atom(vm, true)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("dt_get_tag", 0) | ("dt_put_tag", 1) => Ok(Term::Atom(vm.intern("undefined"))),
+        ("display", 1) => {
+            let s = format_term(&args[0], &vm.atoms);
+            println!("{}", s);
+            Ok(b_atom(vm, true))
+        }
+        ("display_nl", 0) => {
+            println!();
+            Ok(b_atom(vm, true))
+        }
+        ("display_string", 1) => {
+            let mut buf = Vec::new();
+            if collect_iolist(&args[0], &mut buf).is_ok() {
+                print!("{}", String::from_utf8_lossy(&buf));
+                Ok(b_atom(vm, true))
+            } else {
+                Err(vm.make_error("badarg"))
+            }
+        }
+        ("display_string", 2) => {
+            let dev = match &args[0] {
+                Term::Atom(a) if matches!(vm.atoms.get(*a), "stdout" | "stderr") => vm.atoms.get(*a),
+                _ => return Some(Err(vm.make_error("badarg"))),
+            };
+            let mut buf = Vec::new();
+            if collect_iolist(&args[1], &mut buf).is_ok() {
+                if dev == "stderr" {
+                    eprint!("{}", String::from_utf8_lossy(&buf));
+                } else {
+                    print!("{}", String::from_utf8_lossy(&buf));
+                }
+                Ok(b_atom(vm, true))
+            } else {
+                Err(vm.make_error("badarg"))
+            }
+        }
         ("system_info", 1) => match &args[0] {
             Term::Atom(k) => match vm.atoms.get(*k) {
                 "otp_release" => Ok(Term::string("29")),

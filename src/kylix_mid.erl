@@ -1354,6 +1354,8 @@ is_auto_imported(F, A, NoAuto) ->
     end.
 
 is_erlang_auto_bif(abs, 1) -> true;
+is_erlang_auto_bif(alias, 0) -> true;
+is_erlang_auto_bif(alias, 1) -> true;
 is_erlang_auto_bif(apply, 2) -> true;
 is_erlang_auto_bif(apply, 3) -> true;
 is_erlang_auto_bif(atom_to_binary, 1) -> true;
@@ -1504,6 +1506,12 @@ is_erlang_auto_bif(spawn_opt, 2) -> true;
 is_erlang_auto_bif(spawn_opt, 3) -> true;
 is_erlang_auto_bif(spawn_opt, 4) -> true;
 is_erlang_auto_bif(spawn_opt, 5) -> true;
+is_erlang_auto_bif(spawn_request, 1) -> true;
+is_erlang_auto_bif(spawn_request, 2) -> true;
+is_erlang_auto_bif(spawn_request, 3) -> true;
+is_erlang_auto_bif(spawn_request, 4) -> true;
+is_erlang_auto_bif(spawn_request, 5) -> true;
+is_erlang_auto_bif(spawn_request_abandon, 1) -> true;
 is_erlang_auto_bif(split_binary, 2) -> true;
 is_erlang_auto_bif(statistics, 1) -> true;
 is_erlang_auto_bif(term_to_binary, 1) -> true;
@@ -1514,6 +1522,7 @@ is_erlang_auto_bif(tl, 1) -> true;
 is_erlang_auto_bif(trunc, 1) -> true;
 is_erlang_auto_bif(tuple_size, 1) -> true;
 is_erlang_auto_bif(tuple_to_list, 1) -> true;
+is_erlang_auto_bif(unalias, 1) -> true;
 is_erlang_auto_bif(unlink, 1) -> true;
 is_erlang_auto_bif(unregister, 1) -> true;
 is_erlang_auto_bif(whereis, 1) -> true;
