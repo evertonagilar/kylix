@@ -41,20 +41,33 @@ pub fn try_bif(
     match m.as_str() {
         "prim_tty" => bif_prim_tty(vm, &f, args),
         "prim_inet" => bif_prim_inet(vm, &f, args),
+        "prim_file" => bif_prim_file(vm, &f, args),
+        "erl_prim_loader" => bif_erl_prim_loader(vm, &f, args),
         "seq_trace" => bif_seq_trace(vm, &f, args),
         "zstd" => bif_zstd(vm, &f, args),
         "erlang" => bif_erlang(vm, proc_idx, &f, args),
-        "erts_internal" if f == "cmp_term" && args.len() == 2 =>
-            Some(Ok(Term::Int(term_cmp(&args[0], &args[1], true) as i128))),
-        "erts_internal" if f == "map_next" && args.len() == 3 =>
-            Some(map_next(vm, &args[0], &args[1], &args[2])),
-        "erts_internal" if f == "list_to_integer" && args.len() == 2 => {
-            match args[1] {
+        "erts_internal" => match (f.as_str(), args.len()) {
+            ("cmp_term", 2) => Some(Ok(Term::Int(term_cmp(&args[0], &args[1], true) as i128))),
+            ("map_next", 3) => Some(map_next(vm, &args[0], &args[1], &args[2])),
+            ("list_to_integer", 2) => match args[1] {
                 Term::Int(base) if (2..=36).contains(&base) =>
                     Some(Ok(number_prefix(vm, &args[0], Some(base as u32)))),
                 _ => Some(Err(vm.make_error("badarg"))),
-            }
-        }
+            },
+            ("dynamic_node_name", 0) => Some(Ok(b_atom(vm, false))),
+            ("dynamic_node_name", 1) | ("new_connection", 1) => Some(Err(vm.make_error("badarg"))),
+            ("abort_pending_connection", 2) | ("is_system_process", 1) => Some(Ok(b_atom(vm, false))),
+            ("beamfile_module_md5", 1) => match &args[0] {
+                Term::Bin(b) if b.bit_len % 8 == 0 =>
+                    Some(Ok(Term::Bin(BinVal::from_bytes(md5_bytes(&b.to_bytes_aligned()).to_vec())))),
+                _ => Some(Err(vm.make_error("badarg"))),
+            },
+            ("beamfile_chunk", 2) => match &args[0] {
+                Term::Bin(_) => Some(Ok(Term::Atom(vm.intern("undefined")))),
+                _ => Some(Err(vm.make_error("badarg"))),
+            },
+            _ => None,
+        },
         "lists" => bif_lists(vm, proc_idx, &f, args),
         "maps" => bif_maps(vm, proc_idx, &f, args),
         "sets" => bif_sets(vm, proc_idx, &f, args),
@@ -1140,6 +1153,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             Ok(b_atom(vm, true))
         }
+        ("setnode", 2) | ("dflag_unicode_io", 1) => Err(vm.make_error("badarg")),
         ("system_info", 1) => match &args[0] {
             Term::Atom(k) => match vm.atoms.get(*k) {
                 "otp_release" => Ok(Term::string("29")),
@@ -3622,8 +3636,44 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         },
         ("clear_cache", 0) | ("clash", 0) => Ok(Term::Atom(vm.intern("ok"))),
         ("coverage_support", 0) => Ok(b_atom(vm, false)),
+        ("get_mode", 0) => Ok(Term::Atom(vm.intern("interactive"))),
+        ("get_path", 0) => Ok(Term::list(
+            vm.code_paths.iter().map(|p| Term::string(&p.to_string_lossy())).collect(),
+        )),
+        ("root_dir", 0) => Ok(Term::string("/usr/local/lib/erlang")),
+        ("lib_dir", 0) => Ok(Term::string("/usr/local/lib/erlang/lib")),
+        ("lib_dir", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("bad_name"))])),
+        ("compiler_dir", 0) => Ok(Term::string("/usr/local/lib/erlang/lib/compiler")),
+        ("all_available", 0) | ("module_status", 0) => Ok(Term::Nil),
+        ("module_status", 1) => match &args[0] {
+            Term::Atom(_) => Ok(Term::Atom(vm.intern("not_loaded"))),
+            Term::Nil => Ok(Term::Nil),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("is_sticky", 1) => match &args[0] {
+            Term::Atom(m) => Ok(b_atom(vm, matches!(
+                vm.atoms.get(*m),
+                "lists" | "erlang" | "maps" | "io" | "file" | "code" | "ets" | "os" | "string" | "binary" | "math"
+            ))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("is_loaded", 1) => match &args[0] {
+            Term::Atom(m) => {
+                if vm.mod_by_name.contains_key(m) {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("file")), Term::Atom(vm.intern("preloaded"))]))
+                } else {
+                    Ok(b_atom(vm, false))
+                }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("replace_path", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("bad_name"))])),
         ("get_coverage_mode", 0) => Ok(Term::Atom(vm.intern("none"))),
-        ("get_coverage_mode", 1) | ("get_coverage", 2) | ("get_chunk", 2) => Err(vm.make_error("badarg")),
+        ("get_coverage_mode", 1) => match &args[0] {
+            Term::Atom(_) => Ok(Term::Atom(vm.intern("none"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("reset_coverage", 1) | ("module_md5", 1) | ("get_coverage", 2) | ("get_chunk", 2) => Err(vm.make_error("badarg")),
         ("get_debug_info", 1) => Ok(Term::Atom(vm.intern("none"))),
         ("atomic_load", 1) => match args[0].to_vec() {
             Some(v) if v.is_empty() => Ok(Term::Atom(vm.intern("ok"))),
@@ -3669,7 +3719,11 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             _ => Err(vm.make_error("badarg")),
         },
         ("modified_modules", 0) => Ok(Term::Nil),
-        ("load_abs", 2) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("nofile"))])),
+        ("load_abs", 1) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("nofile"))])),
+        ("load_abs", 2) => match &args[1] {
+            Term::Atom(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("nofile"))])),
+            _ => Err(vm.make_error("function_clause")),
+        },
         ("get_doc", 1) => match &args[0] {
             Term::Atom(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("missing"))])),
             _ => Err(vm.make_error("function_clause")),
@@ -7772,6 +7826,7 @@ fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Some(Ok(Term::list(out)))
         }
         ("get_plain_arguments", 0) => Some(Ok(Term::Nil)),
+        ("objfile_extension", 0) => Some(Ok(Term::string(".beam"))),
         ("stop", 0) => {
             vm.halted = Some(0);
             Some(Ok(Term::Atom(vm.intern("ok"))))
@@ -8274,6 +8329,35 @@ fn bif_prim_tty(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>
         ("tputs", 2) | ("tty_is_open", 2) => Err(vm.make_error("badarg")),
         _ => return None,
     })
+}
+
+fn bif_prim_file(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    match (f, args.len()) {
+        ("write_file_info", 2) | ("write_file_info", 3) => match term_to_utf8_string(&args[0]) {
+            Ok(p) => {
+                if Path::new(&p).exists() {
+                    Some(Ok(Term::Atom(vm.intern("ok"))))
+                } else {
+                    Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("enoent"))])))
+                }
+            }
+            Err(()) => Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badarg"))]))),
+        },
+        _ => bif_file(vm, f, args),
+    }
+}
+
+fn bif_erl_prim_loader(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+    match (f, args.len()) {
+        ("list_dir", 1) => bif_file(vm, "list_dir", args),
+        ("read_file", 1) => bif_file(vm, "read_file", args),
+        ("read_file_info", 1) => bif_file(vm, "read_file_info", args),
+        ("get_path", 0) => Some(Ok(Term::tuple(vec![
+            Term::Atom(vm.intern("ok")),
+            Term::list(vm.code_paths.iter().map(|p| Term::string(&p.to_string_lossy())).collect()),
+        ]))),
+        _ => None,
+    }
 }
 
 fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
