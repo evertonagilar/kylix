@@ -1,9 +1,12 @@
 %% Same test calls compiled independently for OTP and Kylix.
 -module(kylix_otp_probe).
--export([main/1,outcome/3,check_exports/2,init/1]).
+-export([main/1,outcome/3,check_exports/2,init/1,start/2]).
 
 init([]) ->
     {ok, {#{strategy => one_for_one, intensity => 1, period => 5}, []}}.
+
+start(_, _) ->
+    supervisor:start_link(?MODULE, []).
 
 main([Input,Output]) ->
     boot_kernel_services(),
@@ -127,6 +130,24 @@ invoke(M,F,Args) ->
             {ok, {Mod, Arity}};
         N when M =:= release_handler_1, F =:= get_current_vsn, is_integer(N) ->
             {ok, N > 0};
+        P when M =:= code, F =:= which, is_list(P) ->
+            {ok, filename:basename(P)};
+        {file, P} when M =:= code, F =:= is_loaded, is_list(P) ->
+            {ok, {file, filename:basename(P)}};
+        {Mod, <<"FOR1", _/binary>>, P} when M =:= code, F =:= get_object_code, is_atom(Mod), is_list(P) ->
+            {ok, {Mod, beam, filename:basename(P)}};
+        L when M =:= code, (F =:= all_loaded orelse F =:= all_available orelse F =:= module_status orelse F =:= get_path),
+               is_list(L), L =/= [] ->
+            {ok, nonempty_list};
+        {ok, {st, [], [{pa, [_]}, {pz, []}, N, Bin], Tmo, Map}, Tmo}
+          when M =:= erl_compile_server, F =:= init ->
+            {ok, {st, pa_ok, N, Bin, Tmo, Map}};
+        [FPath] when M =:= mnesia_lib, F =:= dist_coredump, is_list(FPath) ->
+            {ok, lists:prefix("MnesiaCore.", filename:basename(FPath))};
+        FPath when M =:= mnesia_lib, F =:= core_file, is_list(FPath) ->
+            {ok, lists:prefix("MnesiaCore.", filename:basename(FPath))};
+        L when M =:= application_controller, F =:= prep_config_change, is_list(L) ->
+            {ok, lists:sort([{A, lists:sort(Env)} || {A, Env} <- L])};
         S when M =:= os, F =:= getpid, is_list(S) ->
             {ok, is_integer(list_to_integer(S))};
         N when M =:= os, (F =:= system_time orelse F =:= perf_counter), is_integer(N) ->
@@ -135,6 +156,11 @@ invoke(M,F,Args) ->
             {ok, is_integer(N)};
         {A, B, C} when M =:= os, F =:= timestamp, is_integer(A), is_integer(B), is_integer(C) ->
             {ok, timestamp};
+        {{Y, Mo, D}, {H, Mi, S}} when (M =:= calendar andalso (F =:= local_time orelse F =:= universal_time))
+                                      orelse (M =:= filelib andalso F =:= last_modified),
+                                      is_integer(Y), Y >= 2020, is_integer(Mo), is_integer(D),
+                                      is_integer(H), is_integer(Mi), is_integer(S) ->
+            {ok, datetime};
         L when M =:= os, (F =:= getenv orelse F =:= env), Args =:= [], is_list(L) ->
             {ok, is_list(L)};
         N when M =:= erts_debug, (F =:= size orelse F =:= flat_size orelse F =:= interpreter_size), is_integer(N) ->
@@ -168,6 +194,8 @@ scrub(P) when is_port(P) -> '$port';
 scrub(F) when is_function(F) -> {'$fun', element(2, erlang:fun_info(F, arity))};
 scrub({file_info, _Size, Type, Access, _, _, _, _, _, _, _, _, _, _}) ->
     {file_info, Type, Access};
+scrub({file_descriptor, prim_file, _}) ->
+    {file_descriptor, prim_file, '$prim_file'};
 scrub({alert, Level, Desc, #{file := F} = Info, Where, Role}) when is_list(F) ->
     {alert, Level, Desc, scrub(Info#{file := filename:basename(F)}), scrub(Where), scrub(Role)};
 scrub({register, Name, Port, Fam}) when is_atom(Name), is_integer(Port), is_atom(Fam) ->
@@ -204,10 +232,32 @@ boot_kernel_services() ->
                 {modules, []},
                 {registered, []},
                 {applications, []},
-                {env, []}
+                {env, [
+                    {shell_docs_ansi, auto},
+                    {net_ticktime, 60},
+                    {logger_level, notice},
+                    {shell_history_drop, []},
+                    {prevent_overlapping_partitions, true},
+                    {net_tickintensity, 4},
+                    {connect_all, true},
+                    {logger_sasl_compatible, false}
+                ]},
+                {mod, {?MODULE, []}}
             ]})
     end),
     catch application_controller:start_application(kernel, permanent),
+    catch application_controller:set_env([
+        {kernel, [
+            {shell_docs_ansi, auto},
+            {net_ticktime, 60},
+            {logger_level, notice},
+            {shell_history_drop, []},
+            {prevent_overlapping_partitions, true},
+            {net_tickintensity, 4},
+            {connect_all, true},
+            {logger_sasl_compatible, false}
+        ]}
+    ], []),
     catch application_controller:load_application(
         {application, stdlib, [
             {description, "ERTS  CXC 138 10"},

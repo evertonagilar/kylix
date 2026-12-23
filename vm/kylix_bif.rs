@@ -4418,9 +4418,31 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
                 None => Ok(Term::string("/usr/local/lib/erlang/lib/compiler")),
             }
         }
-        ("all_available", 0) | ("module_status", 0) => Ok(Term::Nil),
+        ("all_available", 0) => {
+            let mods: Vec<AtomId> = vm.mod_by_name.keys().copied().collect();
+            let mut out = Vec::with_capacity(mods.len());
+            for m in mods {
+                let name = vm.atoms.get(m).to_string();
+                let path = match bif_code(vm, "which", &[Term::Atom(m)]) {
+                    Some(Ok(Term::Cons(c))) => Term::Cons(c),
+                    _ => Term::string("preloaded"),
+                };
+                out.push(Term::tuple(vec![Term::string(&name), path, b_atom(vm, true)]));
+            }
+            Ok(Term::list(out))
+        }
+        ("module_status", 0) => {
+            let loaded_a = vm.intern("loaded");
+            let items: Vec<Term> = vm.mod_by_name.keys()
+                .map(|&m| Term::tuple(vec![Term::Atom(m), Term::Atom(loaded_a)]))
+                .collect();
+            Ok(Term::list(items))
+        }
         ("module_status", 1) => match &args[0] {
-            Term::Atom(_) => Ok(Term::Atom(vm.intern("not_loaded"))),
+            Term::Atom(m) => {
+                let st = if vm.mod_by_name.contains_key(m) { "loaded" } else { "not_loaded" };
+                Ok(Term::Atom(vm.intern(st)))
+            }
             Term::Nil => Ok(Term::Nil),
             _ => Err(vm.make_error("badarg")),
         },
@@ -4434,7 +4456,11 @@ fn bif_code(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         ("is_loaded", 1) => match &args[0] {
             Term::Atom(m) => {
                 if vm.mod_by_name.contains_key(m) {
-                    Ok(Term::tuple(vec![Term::Atom(vm.intern("file")), Term::Atom(vm.intern("preloaded"))]))
+                    let loc = match bif_code(vm, "which", &[Term::Atom(*m)]) {
+                        Some(Ok(p @ Term::Cons(_))) => p,
+                        _ => Term::Atom(vm.intern("preloaded")),
+                    };
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("file")), loc]))
                 } else {
                     Ok(b_atom(vm, false))
                 }
@@ -9958,10 +9984,7 @@ fn bif_prim_tty(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>
         },
         ("unicode", 1) => match &args[0] {
             Term::Tuple(v) if v.len() >= 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "state") => Ok(b_atom(vm, true)),
-            _ => {
-                let st = Term::Atom(vm.intern("state"));
-                Err(vm.make_error_tuple("badrecord", st))
-            }
+            other => Err(vm.make_error_tuple("badrecord", other.clone())),
         },
         ("handles", 1) => match &args[0] {
             Term::Tuple(v) if v.len() >= 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "state") => {

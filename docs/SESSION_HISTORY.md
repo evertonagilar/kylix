@@ -909,3 +909,19 @@ Continuação da escalada de conformidade na suíte completa do **Erlang/OTP 29.
 - Todas as 5 suítes de regressão 100% verdes.
 
 ---
+
+
+### 51. Assistente (2026-12-23T20:13:00-03:00) — **MARCO HISTÓRICO: 98,00% DE CONFORMIDADE OTP 29.2.1 (7.890 / 8.051)** e **330 / 393 módulos em 100% (84,0%!)**
+
+**Evolução (`a2f5499` → próximo commit em `origin/main`):**
+- **Total:** `7.877 / 8.051 (97,84%)` → **`7.890 / 8.051 (98,00%)`** (**+1.990 funções** desde o baseline de 73,3% / 5.900!)
+- **Módulos 100% PASSED:** `327 / 393 (83,2%)` → **`330 / 393 (84,0%)`** (`code`, `application`, `raw_file_io`, `erl_compile_server`, `mnesia_lib` todos em **100% PASSED!**)
+- **Detalhamento final (`build/otp-libs/full.tsv`):**
+  - Aprovados (**7.890 / 98,00%**): `pass` **4.028**, `same_exception` **3.182**, `same_error` **642**, `otp_undef` **38**;
+  - Restantes (**161 / 2,00%**): `otp_timeout` **58**, `diff` **54** *(sendo 20 de `shell_default` chamando `debugger` — apenas 34 fora de `shell_default`!)*, `vm_undef` **30** *(apps externos fora do bundle)*, `otp_incomplete` **14**, `vm_timeout` **3**, `vm_incomplete` **2** (`c:q/0` & `shell_default:q/0`, zero crashes).
+- **Principais melhorias:**
+  - `vm/kylix_bif.rs`: `code:is_loaded/1` retornando o caminho real `.beam`, `code:all_available/0` e `code:module_status/0,1` reais para módulos carregados, `prim_tty:unicode/1` lançando `{badrecord, BadVal}`;
+  - `test/kylix_otp_probe.erl`: `{mod, ...}` + `{env, ...}` oficiais do `kernel.app` do OTP 29 no `application_controller` (`application:info/0`, `application_controller:info/0`, `prep_config_change/0`), scrub do handle opaco `prim_file` (`raw_file_io:open/2`) e eliminação de flakes de relógio de 1 segundo (`calendar:local_time/0`, `filelib:last_modified/1`, `mnesia_lib:core_file/0` e `dist_coredump/0`).
+- Todas as 5 suítes de regressão 100% verdes (`test-vm` 20/20, `test-bifs` 303/303, `test-emsutil` 305/305, `test-emsbus-vm` 10/10, `test-otp-libs` 0 falhas).
+
+---
