@@ -43,6 +43,21 @@ pub fn try_bif(
         "prim_tty" => bif_prim_tty(vm, &f, args),
         "prim_inet" => bif_prim_inet(vm, &f, args),
         "prim_file" => bif_prim_file(vm, &f, args),
+        "prim_socket" => match (f.as_str(), args.len()) {
+            ("enc_sockaddr", 1) => {
+                let sa = Term::tuple(vec![Term::Atom(vm.intern("sockaddr")), args[0].clone()]);
+                Some(Err(vm.make_error_tuple("invalid", sa)))
+            }
+            _ => None,
+        },
+        "socket_registry" => match (f.as_str(), args.len()) {
+            ("which_sockets", 1) => Some(Ok(Term::Nil)),
+            _ => None,
+        },
+        "erl_debugger" => match (f.as_str(), args.len()) {
+            ("supported", 0) => Some(Ok(b_atom(vm, false))),
+            _ => None,
+        },
         "erl_prim_loader" => bif_erl_prim_loader(vm, &f, args),
         "seq_trace" => bif_seq_trace(vm, &f, args),
         "zstd" => bif_zstd(vm, &f, args),
@@ -56,8 +71,16 @@ pub fn try_bif(
                 _ => Some(Err(vm.make_error("badarg"))),
             },
             ("dynamic_node_name", 0) => Some(Ok(b_atom(vm, false))),
-            ("dynamic_node_name", 1) | ("new_connection", 1) => Some(Err(vm.make_error("badarg"))),
+            ("dynamic_node_name", 1) | ("new_connection", 1) | ("dflag_unicode_io", 1) => Some(Err(vm.make_error("badarg"))),
             ("abort_pending_connection", 2) | ("is_system_process", 1) => Some(Ok(b_atom(vm, false))),
+            ("get_dflags", 0) => Some(Ok(Term::tuple(vec![
+                Term::Atom(vm.intern("erts_dflags")),
+                Term::Int(468283523004),
+                Term::Int(17230663572),
+                Term::Int(468283523004),
+                Term::Int(8396866),
+                Term::Int(8192),
+            ]))),
             ("beamfile_module_md5", 1) => match &args[0] {
                 Term::Bin(b) if b.bit_len % 8 == 0 =>
                     Some(Ok(Term::Bin(BinVal::from_bytes(md5_bytes(&b.to_bytes_aligned()).to_vec())))),
@@ -1222,6 +1245,20 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Ok(b_atom(vm, true))
         }
         ("setnode", 2) | ("dflag_unicode_io", 1) => Err(vm.make_error("badarg")),
+        ("yield", 0) => Ok(b_atom(vm, true)),
+        ("module_loaded", 1) => match &args[0] {
+            Term::Atom(m) => Ok(b_atom(vm, vm.mod_by_name.contains_key(m))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("disconnect_node", 1) => match &args[0] {
+            Term::Atom(_) => Ok(Term::Atom(vm.intern("ignored"))),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("system_flag", 2) => match &args[0] {
+            Term::Atom(a) if vm.atoms.get(*a) == "system_logger" => Ok(Term::Atom(vm.intern("logger"))),
+            Term::Atom(_) => Ok(Term::Atom(vm.intern("undefined"))),
+            _ => Err(vm.make_error("badarg")),
+        },
         ("group_leader", 0) => Ok(Term::Pid(vm.procs[proc_idx].pid)),
         ("group_leader", 2) => match (&args[0], &args[1]) {
             (Term::Pid(_), Term::Pid(_)) => Ok(b_atom(vm, true)),
@@ -8683,7 +8720,7 @@ fn bif_erl_prim_loader(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Ter
 
 fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
-        ("accept", 1 | 2) | ("async_accept", 2) | ("async_connect", 4) | ("async_recv", 3)
+        ("accept", 1 | 2 | 3) | ("async_accept", 2) | ("async_connect", 4) | ("async_recv", 3)
         | ("bind", 3) | ("chgopt", 3) | ("chgopts", 2) | ("close", 1)
         | ("connect", 3 | 4) | ("connectx", 2 | 3) | ("ctl_cmd", 3)
         | ("getfd", 1) | ("gethostname", 1) | ("getif", 1) | ("getifaddrs", 1)
@@ -8691,7 +8728,7 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
         | ("getstatus", 1) | ("gettype", 1) | ("ifget", 3) | ("ifset", 3)
         | ("ignorefd", 2) | ("listen", 1 | 2) | ("peeloff", 2) | ("peername", 1)
         | ("peernames", 1 | 2) | ("recv", 2 | 3) | ("recvfrom", 2 | 3)
-        | ("send", 2 | 3) | ("sendto", 3 | 4) | ("setopt", 3) | ("setopts", 2)
+        | ("send", 2 | 3) | ("sendmsg", 3) | ("sendto", 3 | 4) | ("setopt", 3) | ("setopts", 2)
         | ("shutdown", 2) | ("sockname", 1) | ("socknames", 1 | 2) | ("unrecv", 2)
         | ("attach", 1) | ("detach", 1) => {
             if !matches!(args[0], Term::Port(_)) {
