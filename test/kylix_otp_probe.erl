@@ -60,6 +60,10 @@ invoke(M,F,Args) ->
             {ok, {log_header, Kind, Vsn, {Tag, Node1, '$ts'}, Node2, '$ts'}};
         S when M =:= peer, F =:= random_name, is_list(S) ->
             {ok, peer_random_name};
+        B when M =:= dtls_v1, F =:= cookie_secret, is_binary(B) ->
+            {ok, byte_size(B)};
+        N when M =:= dtls_v1, F =:= cookie_timeout, is_integer(N) ->
+            {ok, N >= 10000 andalso N =< 15000};
         {error, {combine_error, {N, Node}, Rest}} when M =:= mnesia, is_integer(N) ->
             {ok, {error, {combine_error, {'$id', Node}, Rest}}};
         Bytes when M =:= rand, F =:= bytes, is_binary(Bytes) ->

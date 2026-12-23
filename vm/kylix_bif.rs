@@ -1532,6 +1532,14 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
         }
         ("localtime", 0) | ("universaltime", 0) => Ok(current_datetime_tuple()),
+        ("posixtime_to_universaltime", 1) => match &args[0] {
+            Term::Int(s) => Ok(epoch_secs_to_datetime(*s as i64)),
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("universaltime_to_posixtime", 1) => match datetime_to_gregorian_secs(&args[0]) {
+            Some(g) => Ok(Term::Int(g - 62167219200)),
+            None => Err(vm.make_error("badarg")),
+        },
         ("statistics", 1) => {
             let ms = vm.start_time.elapsed().as_millis() as i128;
             Ok(Term::tuple(vec![Term::Int(ms), Term::Int(0)]))
@@ -1677,6 +1685,15 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 _ => Err(vm.make_error("badarg")),
             }
         }
+        ("port_connect", 2) => match (&args[0], &args[1]) {
+            (Term::Port(_), Term::Pid(pid)) => {
+                let alive = vm.pid_to_idx.get(pid)
+                    .map(|&i| !matches!(vm.procs[i].state, ProcState::Exited(_)))
+                    .unwrap_or(false);
+                if alive { Ok(b_atom(vm, true)) } else { Err(vm.make_error("badarg")) }
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
         ("port_close", 1) => match &args[0] {
             Term::Port(id) => { vm.sockets.remove(id); vm.file_handles.remove(id); Ok(b_atom(vm, true)) }
             _ => Ok(b_atom(vm, true)),
@@ -4406,6 +4423,9 @@ fn bif_ets(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Resul
                         }
                         _ => {}
                     }
+                }
+                if named && vm.ets_by_name.contains_key(name) {
+                    return Some(Err(vm.make_error("badarg")));
                 }
                 let id = vm.next_ets;
                 vm.next_ets += 1;
@@ -8821,6 +8841,39 @@ fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             }
             Some(Ok(Term::list(out)))
         }
+        ("get_argument", 1) => match &args[0] {
+            Term::Atom(k) => {
+                let ks = vm.atoms.get(*k);
+                if let Some(vals) = vm.cli_args.get(ks) {
+                    let vlist: Vec<Term> = vals.iter().map(|s| Term::string(s)).collect();
+                    Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::list(vec![Term::list(vlist)])])))
+                } else {
+                    match ks {
+                        "root" => Some(Ok(Term::tuple(vec![
+                            Term::Atom(vm.intern("ok")),
+                            Term::list(vec![Term::list(vec![Term::string("/usr/local/lib/erlang")])]),
+                        ]))),
+                        "boot" => Some(Ok(Term::tuple(vec![
+                            Term::Atom(vm.intern("ok")),
+                            Term::list(vec![Term::list(vec![Term::string("/usr/local/lib/erlang/bin/start")])]),
+                        ]))),
+                        "progname" => Some(Ok(Term::tuple(vec![
+                            Term::Atom(vm.intern("ok")),
+                            Term::list(vec![Term::list(vec![Term::string("erl")])]),
+                        ]))),
+                        "home" => {
+                            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+                            Some(Ok(Term::tuple(vec![
+                                Term::Atom(vm.intern("ok")),
+                                Term::list(vec![Term::list(vec![Term::string(&home)])]),
+                            ])))
+                        }
+                        _ => Some(Ok(Term::Atom(vm.intern("error")))),
+                    }
+                }
+            }
+            _ => Some(Ok(Term::Atom(vm.intern("error")))),
+        },
         ("get_plain_arguments", 0) => Some(Ok(Term::Nil)),
         ("objfile_extension", 0) => Some(Ok(Term::string(".beam"))),
         ("ensure_loaded", 1) => bif_code(vm, "ensure_loaded", args),
@@ -8832,32 +8885,6 @@ fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Term::Atom(vm.intern("started")),
             Term::Atom(vm.intern("started")),
         ]))),
-        ("get_argument", 1) => {
-            if let Term::Atom(a) = args[0] {
-                let key = vm.atoms.get(a).to_string();
-                if key == "progname" {
-                    return Some(Ok(Term::tuple(vec![
-                        Term::Atom(vm.intern("ok")),
-                        Term::list(vec![Term::list(vec![Term::string("erl")])]),
-                    ])));
-                }
-                if key == "home" {
-                    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-                    return Some(Ok(Term::tuple(vec![
-                        Term::Atom(vm.intern("ok")),
-                        Term::list(vec![Term::list(vec![Term::string(&home)])]),
-                    ])));
-                }
-                if let Some(vals) = vm.cli_args.get(&key).cloned() {
-                    let vlist: Vec<Term> = vals.into_iter().map(|s| Term::list(vec![Term::string(&s)])).collect();
-                    return Some(Ok(Term::tuple(vec![
-                        Term::Atom(vm.intern("ok")),
-                        Term::list(vlist),
-                    ])));
-                }
-            }
-            Some(Ok(Term::Atom(vm.intern("error"))))
-        }
         _ => None,
     }
 }
@@ -9580,6 +9607,16 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
             Term::Port(_) => Ok(Term::Atom(vm.intern("ok"))),
             _ => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("einval"))])),
         },
+        ("sockname", 1) => match &args[0] {
+            Term::Port(_) => Ok(Term::tuple(vec![
+                Term::Atom(vm.intern("ok")),
+                Term::tuple(vec![
+                    Term::tuple(vec![Term::Int(0), Term::Int(0), Term::Int(0), Term::Int(0)]),
+                    Term::Int(0),
+                ]),
+            ])),
+            _ => Err(vm.make_error("function_clause")),
+        },
         ("accept", 1 | 2 | 3) | ("async_accept", 2) | ("async_connect", 4) | ("async_recv", 3)
         | ("connectx", 2 | 3) | ("ctl_cmd", 3)
         | ("getfd", 1) | ("getindex", 1) | ("getstat", 2)
@@ -9587,7 +9624,7 @@ fn bif_prim_inet(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc
         | ("ignorefd", 2) | ("peeloff", 2) | ("peername", 1)
         | ("peernames", 1 | 2) | ("recv", 2 | 3) | ("recvfrom", 2 | 3)
         | ("send", 2 | 3) | ("sendmsg", 3) | ("sendto", 3 | 4)
-        | ("shutdown", 2) | ("sockname", 1) | ("socknames", 1 | 2)
+        | ("shutdown", 2) | ("socknames", 1 | 2)
         | ("attach", 1) | ("detach", 1) => {
             if !matches!(args[0], Term::Port(_)) {
                 Err(vm.make_error("function_clause"))
