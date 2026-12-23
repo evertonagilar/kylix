@@ -54,6 +54,10 @@ invoke(M,F,Args) ->
             {ok,hash_state};
         {ok, {file_info, Size, Type, Access, _, _, _, _, _, _, _, _, _, _}} when M =:= file ->
             {ok, {file_info, Size, Type, Access}};
+        {log_header, Kind, Vsn, {Tag, Node1, {M1, S1, U1}}, Node2, {M2, S2, U2}}
+          when M =:= mnesia_log, is_integer(M1), is_integer(S1), is_integer(U1),
+               is_integer(M2), is_integer(S2), is_integer(U2) ->
+            {ok, {log_header, Kind, Vsn, {Tag, Node1, '$ts'}, Node2, '$ts'}};
         Bytes when M =:= rand, F =:= bytes, is_binary(Bytes) ->
             {ok,byte_size(Bytes)};
         X when M =:= rand, F =:= uniform, Args =:= [], is_float(X) ->
