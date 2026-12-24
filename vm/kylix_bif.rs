@@ -464,9 +464,9 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
             Some(old.unwrap_or_else(|| Term::Atom(vm.intern("undefined"))))
         },
         ("erlang", "make_ref", 0) => |vm, _, _| { vm.next_ref += 1; Some(Term::Ref(vm.next_ref - 1)) },
-        ("erlang", "make_fun", 3) => |_, _, a| match a {
+        ("erlang", "make_fun", 3) => |vm, _, a| match a {
             [Term::Atom(m), Term::Atom(f), Term::Int(n @ 0..=255)] =>
-                Some(Term::Fun(Rc::new(FunVal::Export { module: *m, func: *f, arity: *n as usize }))),
+                Some(vm.export_fun(*m, *f, *n as usize)),
             _ => None,
         },
         ("erlang", "setelement", 3) => |_, _, a| {
@@ -1214,7 +1214,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         // Funs & Apply
         ("make_fun", 3) => match (&args[0], &args[1], &args[2]) {
             (Term::Atom(m), Term::Atom(fn_a), Term::Int(a)) if *a >= 0 => {
-                Ok(Term::Fun(Rc::new(FunVal::Export { module: *m, func: *fn_a, arity: *a as usize })))
+                Ok(vm.export_fun(*m, *fn_a, *a as usize))
             }
             _ => Err(vm.make_error("badarg")),
         },
@@ -1330,7 +1330,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         }
         ("erase", 0) => {
             let old = std::mem::take(&mut vm.procs[proc_idx].dict);
-            let items: Vec<Term> = old.into_iter().map(|(k, v)| Term::tuple(vec![k.0, v])).collect();
+            let items: Vec<Term> = old.iter().map(|(k, v)| Term::tuple(vec![k.0.clone(), v.clone()])).collect();
             Ok(Term::list(items))
         }
         ("erase", 1) => {
@@ -1485,7 +1485,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Term::Atom(flag) => match process_flag_default(vm.atoms.get(*flag)) {
                 Some(default) => {
                     let default = match default { Ok(n) => Term::int(n), Err(name) => Term::Atom(vm.intern(name)) };
-                    Ok(vm.procs[proc_idx].flags.insert(*flag, args[1].clone()).unwrap_or(default))
+                    Ok(vm.procs[proc_idx].rare.flags.insert(*flag, args[1].clone()).unwrap_or(default))
                 }
                 None => Err(vm.make_error("badarg")),
             },
@@ -2031,7 +2031,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             _ => Err(vm.make_error("badarg")),
         },
         ("get_keys", 0) => {
-            let ks: Vec<Term> = vm.procs[proc_idx].dict.keys().map(|k| k.0.clone()).collect();
+            let ks: Vec<Term> = vm.procs[proc_idx].dict.iter().map(|(k, _)| k.0.clone()).collect();
             Ok(Term::list(ks))
         }
         ("get_keys", 1) => {
@@ -4462,16 +4462,16 @@ fn bif_erlang_rest(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
             match (alive(vm, t).filter(|i| *i != proc_idx), known) {
                 (Some(i), Some(o)) => {
                     let p = &mut vm.procs[i];
-                    let again = p.suspended > 0 && o.iter().any(|o| o == "unless_suspending");
-                    if !again { p.suspended += 1; }
+                    let again = p.rare.suspended > 0 && o.iter().any(|o| o == "unless_suspending");
+                    if !again { p.rare.suspended += 1; }
                     Some(b_atom(vm, !again))
                 }
                 _ => None,
             }
         }
-        ("resume_process", [t]) => alive(vm, t).filter(|i| vm.procs[*i].suspended > 0).map(|i| {
-            vm.procs[i].suspended -= 1;
-            if vm.procs[i].suspended == 0 && matches!(vm.procs[i].state, ProcState::Runnable) { vm.resume(i); }
+        ("resume_process", [t]) => alive(vm, t).filter(|i| vm.procs[*i].rare.suspended > 0).map(|i| {
+            vm.procs[i].rare.suspended -= 1;
+            if vm.procs[i].rare.suspended == 0 && matches!(vm.procs[i].state, ProcState::Runnable) { vm.resume(i); }
             yes
         }),
         // Tokens cannot be set, so there is never one.
@@ -4641,10 +4641,10 @@ fn process_item(vm: &mut Vm, i: usize, item: &Term) -> Option<Term> {
             Term::list(links)
         }
         "monitors" => {
-            let targets: Vec<u64> = p.monitors.values().copied().collect();
+            let targets: Vec<u64> = p.rare.monitors.values().copied().collect();
             Term::list(targets.into_iter().map(|t| pair(vm, "process", Term::Pid(t))).collect())
         }
-        "monitored_by" => Term::list(p.monitored_by.values().map(|m| Term::Pid(m.watcher)).collect()),
+        "monitored_by" => Term::list(p.rare.monitored_by.values().map(|m| Term::Pid(m.watcher)).collect()),
         "dictionary" => Term::list(p.dict.iter().map(|(k, v)| Term::tuple(vec![k.0.clone(), v.clone()])).collect()),
         "initial_call" => mfa(p.initial_call),
         "current_function" => { let at = vm.code_addresses(i)[0]; vm.code_location(at.0, at.1).map(|l| mfa(l.0))? }
@@ -4658,7 +4658,7 @@ fn process_item(vm: &mut Vm, i: usize, item: &Term) -> Option<Term> {
             if name == "current_location" { trace.swap_remove(0) } else { Term::list(trace) }
         }
         "sequential_trace_token" => Term::Nil,
-        "status" if p.suspended > 0 => Term::Atom(vm.intern("suspended")),
+        "status" if p.rare.suspended > 0 => Term::Atom(vm.intern("suspended")),
         "status" => {
             let status = if vm.current == Some(i) { "running" } else if matches!(p.state, ProcState::Runnable) { "runnable" } else { "waiting" };
             Term::Atom(vm.intern(status))
@@ -4684,7 +4684,7 @@ fn process_item(vm: &mut Vm, i: usize, item: &Term) -> Option<Term> {
         flag => {
             let default = process_flag_default(flag)?;
             let Term::Atom(key) = item else { return None };
-            match (p.flags.get(key).cloned(), default) {
+            match (p.rare.flags.get(key).cloned(), default) {
                 (Some(v), _) => v,
                 (None, Ok(n)) => Term::int(n),
                 (None, Err(a)) => Term::Atom(vm.intern(a)),
@@ -13476,8 +13476,10 @@ pub mod dist {
             for i in 0..self.procs.len() {
                 if matches!(self.procs[i].state, ProcState::Exited(_)) { continue; }
                 let lost: Vec<u64> = self.procs[i].links.iter().copied().filter(|p| there(self, *p)).collect();
-                let watched = std::mem::take(&mut self.procs[i].monitored_by);
-                self.procs[i].monitored_by = watched.into_iter().filter(|(_, m)| !there(self, m.watcher)).collect();
+                if !self.procs[i].rare.monitored_by.is_empty() {
+                    let watched = std::mem::take(&mut self.procs[i].rare.monitored_by);
+                    self.procs[i].rare.monitored_by = watched.into_iter().filter(|(_, m)| !there(self, m.watcher)).collect();
+                }
                 let pid = self.procs[i].pid;
                 for other in lost {
                     self.procs[i].links.remove(&other);
@@ -13622,7 +13624,7 @@ pub mod dist {
             let monitor = Monitor { reference, watcher, tag, object };
             if self.signal(node, tuple(MONITOR, &[Term::Pid(watcher), target, Term::Ref(reference)]), None) {
                 // No process has pid 0: the monitor is in `remote_monitors`.
-                if let Some(&w) = self.pid_to_idx.get(&watcher) { self.procs[w].monitors.insert(reference, 0); }
+                if let Some(&w) = self.pid_to_idx.get(&watcher) { self.procs[w].rare.monitors.insert(reference, 0); }
                 self.remote_monitors.insert(reference, (node, monitor));
             } else {
                 let reason = Term::Atom(self.intern("noconnection"));
@@ -13715,15 +13717,15 @@ pub mod dist {
                     let pid = match target { Term::Pid(p) => Some(*p), Term::Atom(name) => self.registered.get(name).copied(), _ => None };
                     let monitor = Monitor { reference: reference.ref_id().unwrap_or(0), watcher: *watcher, tag: reference.clone(), object: target.clone() };
                     match pid.and_then(|p| alive(self, p)) {
-                        Some(i) => { self.procs[i].monitored_by.insert(monitor.reference, Box::new(monitor)); }
+                        Some(i) => { self.procs[i].rare.monitored_by.insert(monitor.reference, Box::new(monitor)); }
                         None => { let noproc = Term::Atom(self.intern("noproc")); self.down_remote(monitor, noproc); }
                     }
                 }
                 [Term::Int(DEMONITOR), _, _, reference] => {
                     // The name may be of another process by now.
                     let Some(id) = reference.ref_id() else { return };
-                    let target = match c[2] { Term::Pid(p) => alive(self, p), _ => self.procs.iter().position(|p| p.monitored_by.contains_key(&id)) };
-                    if let Some(i) = target { self.procs[i].monitored_by.remove(&id); }
+                    let target = match c[2] { Term::Pid(p) => alive(self, p), _ => self.procs.iter().position(|p| p.rare.monitored_by.contains_key(&id)) };
+                    if let Some(i) = target { self.procs[i].rare.monitored_by.remove(&id); }
                 }
                 [Term::Int(MONITOR_EXIT | MONITOR_EXIT_WITH), _, _, Term::Ref(reference), ..] => {
                     if let Some((_, monitor)) = self.remote_monitors.remove(reference) { self.send_down(monitor, last); }
@@ -13742,7 +13744,7 @@ pub mod dist {
                                     flags |= 2;
                                     let id = reference.ref_id().unwrap_or(0);
                                     let monitor = Monitor { reference: id, watcher: *from, tag: reference.clone(), object: Term::Pid(pid) };
-                                    self.procs[i].monitored_by.insert(id, Box::new(monitor));
+                                    self.procs[i].rare.monitored_by.insert(id, Box::new(monitor));
                                 }
                                 Term::Pid(pid)
                             }
@@ -13763,7 +13765,7 @@ pub mod dist {
                     let Some(i) = alive(self, s.pid) else { return };
                     if s.link && flags & 1 != 0 { self.procs[i].links.insert(*pid); }
                     if let (Some(tag), true) = (s.monitor, flags & 2 != 0) {
-                        self.procs[i].monitors.insert(*reference, 0);
+                        self.procs[i].rare.monitors.insert(*reference, 0);
                         self.remote_monitors.insert(*reference, (node, Monitor { reference: *reference, watcher: s.pid, tag, object: result.clone() }));
                     }
                     s.options.reply(self, s.pid, *reference, Ok(*pid));

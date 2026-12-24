@@ -84,6 +84,7 @@ run_all_groups() ->
         {binary, grp_binary()},
         {binary_parts, grp_binary_parts()},
         {binary_building, grp_binary_building()},
+        {process_state, grp_process_state()},
         {unicode, grp_unicode()},
         {string, grp_string()},
         {proplists, grp_proplists()},
@@ -339,6 +340,37 @@ grp_binary_building() ->
      case Id(<<"abc">>) of <<"abd">> -> 1; <<"abc">> -> 2; _ -> 3 end, << <<X>> || <<X>> <= A, X > 90 >>]
     ++ [safe(fun() -> binary:F(Text, P) end) || P <- [Many, [<<"-">>, <<"=">>], [<<"-A">>, <<"-">>, <<"x">>], [<<0>>], [<<"q">>, <<"0">>]], F <- [match, matches, split]]
     ++ [safe(fun() -> binary:F(Text, binary:compile_pattern(P)) end) || P <- [Many, [<<"-A">>, <<"-">>, <<"x">>], <<"=">>], F <- [match, matches, split]].
+
+%% The dictionary with few and many keys, and processes whose places are used again.
+grp_process_state() ->
+    Dict = fun(N) ->
+        {P, M} = spawn_monitor(fun() ->
+            New = [put({k, I rem 7, I}, I) || I <- lists:seq(1, N)], Old = [put({k, I rem 7, I}, -I) || I <- lists:seq(1, N, 3)],
+            put(1, int), put(1.0, float),
+            Erased = [erase({k, I rem 7, I}) || I <- lists:seq(1, N, 2)],
+            exit({New, Old, Erased, get({k, 2, 2}), get(1), get(1.0), get(none), erase(none), lists:sort(get()), lists:sort([{is_float(K), K} || K <- get_keys()]), get_keys(int), lists:sort(erase()), get()})
+        end),
+        receive {'DOWN', M, process, P, R} -> R end
+    end,
+    Before = erlang:system_info(process_count),
+    Wait = fun() -> receive {From, X} -> From ! {self(), X, get(x)}; stop -> ok end end,
+    Round = fun(N) ->
+        Ps = [spawn(fun() -> put(x, I), Wait() end) || I <- lists:seq(1, N)],
+        {Some, Rest} = lists:partition(fun(P) -> erlang:phash2(P) rem 3 =:= 0 end, Ps),
+        Ms = [monitor(process, P) || P <- Some], [P ! stop || P <- Some], [receive {'DOWN', M, _, _, W} -> W end || M <- Ms],
+        New = [spawn(fun() -> put(x, I), Wait() end) || I <- lists:seq(1, N)],
+        Sum = lists:sum([begin P ! {self(), 1}, receive {P, 1, X} -> X end end || P <- New]),
+        Alive = [is_process_alive(P) || P <- Some, is_process_alive(P)], [P ! stop || P <- Rest],
+        {Sum, Alive}
+    end,
+    Flags = [process_flag(min_heap_size, 500), process_flag(min_heap_size, 233) =:= 0],
+    Alias = alias(), Alias ! hello, Got = receive hello -> yes after 0 -> no end,
+    Unalias = [unalias(Alias), unalias(Alias)], Alias ! again, None = receive again -> yes after 0 -> no end,
+    Rounds = [Round(N) || N <- [10, 3000, 100]],
+    [Dict(N) || N <- [0, 5, 32, 33, 200]] ++ Rounds ++ [tl(Flags), Got, Unalias, None, wait_count(Before + 50, 100)].
+
+wait_count(_, 0) -> many;
+wait_count(Max, N) -> case erlang:system_info(process_count) < Max of true -> few; false -> timer:sleep(20), wait_count(Max, N - 1) end.
 
 grp_binary() ->
     [

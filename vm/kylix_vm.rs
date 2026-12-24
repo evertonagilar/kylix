@@ -2313,72 +2313,128 @@ pub struct BeamModule {
     pub lambdas: Vec<FunEntry>,
     pub literals: Vec<Term>,
     pub strings: Vec<u8>,
-    /// The Code, LitT and Line chunks, until something runs in the module.
-    /// Most modules of a release are loaded and never called.
-    packed: Option<[Box<[u8]>; 3]>,
+    /// The Code, LitT and Line chunks. Most modules of a release are loaded and never called, and
+    /// most functions of the others too: each one is decoded when it is called the first time.
+    packed: [Box<[u8]>; 3],
     pub on_load: bool,
-    pub code: Rc<Vec<Instr>>,
+    /// What was decoded, in the order it was. Addresses (pc) count the instructions of all of it.
+    pub code: Vec<Piece>,
     pub compact: Option<Box<Compact>>,
-    pub labels: Vec<usize>, // label -> pc in `code`
-    pub functions: Vec<(usize, AtomId, usize)>, // func_info pc, name, arity
-    pub lines: Vec<(usize, i128)>, // Line chunk: (index in `files`, line)
-    pub files: Vec<String>,
+    /// label -> pc, or LATER and the index of its function. Empty until something runs in the module.
+    labels: Vec<u32>,
+    functions: Vec<Function>,
+    /// Lines and files of the Line chunk, decoded for the first stack trace.
+    lines: std::cell::OnceCell<(Vec<(u32, u32)>, Vec<String>)>,
     pub attrs: Term,
     pub compile_info: Term,
     pub md5: Vec<u8>,
     pub native_records: HashMap<AtomId, NativeRecDef>,
 }
 
-impl BeamModule {
-    /// Replace the bodies of NIF stubs, which erlang:load_nif/2 does in ERTS.
-    fn link_nifs(&mut self, lib: usize, atoms: &AtomTable) {
-        let stubs = NIF_LIBS[lib].1;
-        for pc in 0..self.code.len().saturating_sub(2) {
-            // func_info M F A, label L, body
-            if self.code[pc].op != 2 || self.code[pc + 1].op != 1 { continue; }
-            let (Arg::A(f), Arg::U(arity)) = (&self.code[pc].args[1], &self.code[pc].args[2]) else { continue };
-            let name = atoms.get(self.atoms[*f as usize]);
-            if let Some(i) = stubs.iter().position(|(n, a)| *n == name && a == arity) {
-                Rc::make_mut(&mut self.code)[pc + 2] = Instr { op: OP_NIF, args: [Arg::U(lib), Arg::U(i), Arg::U(*arity)].into() };
-            }
-        }
-    }
+/// A function in the Code chunk, where it begins at the byte `at`; `entry` is the label to call.
+#[derive(Clone, Copy)]
+struct Function { name: AtomId, arity: u32, at: u32, entry: u32 }
 
-    /// Decode the code when the module is first entered. `load_beam_bytes` checked it.
-    fn unpack(&mut self, atoms: &mut AtomTable) {
-        let Some([code_chunk, literals, line]) = self.packed.take() else { return };
-        self.literals = decode_literals(&literals, atoms).unwrap();
-        let (mut code, mut functions) = (vec![], vec![]);
-        let mut labels = vec![0; read_u32_be(&code_chunk, 12) as usize + 2];
-        decode_code(&code_chunk, |op, args| {
+/// The instructions of a function, from the label before its func_info, and one more to end them.
+/// Once translated to operations they are dropped, and decoded again if `step_proc` or a stack
+/// trace needs them. Not the `fixed` ones, that differ from the Code chunk.
+pub struct Piece { start: u32, len: u32, function: u32, fixed: bool, code: std::cell::OnceCell<Rc<[Instr]>> }
+
+/// Of a label whose function was not decoded.
+const LATER: u32 = 1 << 31;
+
+impl BeamModule {
+    /// Find the functions, when something first runs in the module. `load_beam_bytes` checked the code.
+    fn prepare(&mut self, atoms: &mut AtomTable) {
+        self.literals = decode_literals(&std::mem::take(&mut self.packed[1]), atoms).unwrap();
+        self.labels = vec![0; read_u32_be(&self.packed[0], 12) as usize + 2];
+        let (labels, functions, names) = (&mut self.labels, &mut self.functions, &self.atoms);
+        let mut last = (0, 0);
+        decode_code(&self.packed[0], None, |at, op, args| {
             match (op, &args[..]) {
                 (1, [Arg::U(label)]) => {
                     if *label >= labels.len() { labels.resize(label + 1, 0); }
-                    labels[*label] = code.len();
+                    labels[*label] = LATER | functions.len().saturating_sub(1) as u32;
+                    if let Some(f @ Function { entry: 0, .. }) = functions.last_mut() { f.entry = *label as u32; }
+                    last = (*label, at);
                 }
-                (2, [_, Arg::A(f), Arg::U(arity)]) => functions.push((code.len(), self.atoms[*f as usize], *arity)),
+                (2, [_, Arg::A(f), Arg::U(arity)]) => {
+                    labels[last.0] = LATER | functions.len() as u32;
+                    functions.push(Function { name: names[*f as usize], arity: *arity as u32, at: last.1 as u32, entry: 0 });
+                }
                 _ => {}
             }
+        }).unwrap();
+        labels.shrink_to_fit();
+        functions.shrink_to_fit();
+    }
+
+    fn end(&self) -> u32 { self.code.last().map_or(0, |p| p.start + p.len) }
+
+    /// Where a function is in the Code chunk.
+    fn range(&self, function: usize) -> (usize, usize) {
+        (self.functions[function].at as usize, self.functions.get(function + 1).map_or(usize::MAX, |f| f.at as usize))
+    }
+
+
+    fn decode(&mut self, function: usize, atoms: &AtomTable) {
+        let start = self.end();
+        let (Function { name, arity, .. }, range) = (self.functions[function], self.range(function));
+        let mut code = vec![];
+        let labels = &mut self.labels;
+        decode_code(&self.packed[0], Some(range), |_, op, args| {
+            if let (1, [Arg::U(label)]) = (op, &args[..]) { labels[*label] = start + code.len() as u32; }
             code.push(Instr { op, args: args.into() });
         }).unwrap();
-        code.shrink_to_fit();
-        (self.code, self.labels, self.functions) = (Rc::new(code), labels, functions);
-        let (lines, files) = decode_lines(&line).unwrap();
-        self.lines = lines;
-        self.files = std::iter::once(format!("{}.erl", atoms.get(self.name))).chain(files).collect();
-        if let Some(lib) = NIF_LIBS.iter().position(|l| l.0 == atoms.get(self.name)) { self.link_nifs(lib, atoms); }
-        self.link_bifs(atoms);
+        // After func_info M F A and its label, the body: here goes what is not in Erlang.
+        let body = code.iter().position(|i| i.op == 2).unwrap() + 2;
+        let (module, text) = (atoms.get(self.name), atoms.get(name));
+        // Replacing the stubs of NIFs is what erlang:load_nif/2 does in ERTS.
+        let nif = NIF_LIBS.iter().position(|l| l.0 == module)
+            .and_then(|lib| Some((lib, NIF_LIBS[lib].1.iter().position(|(n, a)| *n == text && *a == arity as usize)?)));
+        let native = if kylix_bif::otp_native::is_native(module, text, arity as usize) {
+            self.imports.push((self.name, name, arity as usize));
+            Some(Instr { op: OP_BIF, args: [Arg::U(self.imports.len() - 1)].into() })
+        } else { nif.map(|(lib, i)| Instr { op: OP_NIF, args: [Arg::U(lib), Arg::U(i), Arg::U(arity as usize)].into() }) };
+        if let (Some(native), Some(Instr { op: 1, .. })) = (native, code.get(body - 1)) {
+            code.truncate(body);
+            code.push(native);
+            return self.add(function, code, true);
+        }
+        self.add(function, code, false);
     }
+
+    fn add(&mut self, function: usize, mut code: Vec<Instr>, fixed: bool) {
+        code.push(Instr { op: 3, args: [].into() });
+        self.code.push(Piece { start: self.end(), len: code.len() as u32, function: function as u32, fixed, code: Rc::<[Instr]>::from(code).into() });
+    }
+
+    fn instructions<'a>(&self, piece: &'a Piece) -> &'a Rc<[Instr]> {
+        piece.code.get_or_init(|| {
+            let mut code = Vec::with_capacity(piece.len as usize);
+            decode_code(&self.packed[0], Some(self.range(piece.function as usize)), |_, op, args| code.push(Instr { op, args: args.into() })).unwrap();
+            code.push(Instr { op: 3, args: [].into() });
+            code.into()
+        })
+    }
+
+    /// The piece that has an address.
+    fn piece(&self, pc: usize) -> &Piece { &self.code[self.code.partition_point(|p| p.start as usize <= pc) - 1] }
+
+    fn instr(&self, pc: usize) -> &Instr { let p = self.piece(pc); &self.instructions(p)[pc - p.start as usize] }
+
+    fn find(&self, f: AtomId, arity: usize) -> Option<usize> { self.functions.iter().position(|x| (x.name, x.arity as usize) == (f, arity)) }
 
     /// Make every call of a function go to the one of the same name in the module `to`, or back to
     /// its own code. That code stays, exported under the name `inherited`. Code is only added, so
     /// processes in the middle of the function go on.
-    fn redirect(&mut self, f: AtomId, arity: usize, inherited: AtomId, to: Option<AtomId>) {
-        let Some(i) = self.functions.iter().position(|x| (x.1, x.2) == (f, arity)) else { return };
-        let pc = self.functions[i].0;
-        let Some(&Arg::U(entry)) = self.code[pc + 1].args.first() else { return };
-        let end = self.functions.get(i + 1).map_or(self.code.len(), |x| x.0);
-        let code = Rc::make_mut(&mut self.code);
+    fn redirect(&mut self, f: AtomId, arity: usize, inherited: AtomId, to: Option<AtomId>, atoms: &AtomTable) {
+        let Some(function) = self.find(f, arity) else { return };
+        if !self.code.iter().any(|p| p.function as usize == function) { self.decode(function, atoms); }
+        let piece = self.code.iter().position(|p| p.function as usize == function).unwrap();
+        let mut code = self.instructions(&self.code[piece]).to_vec();
+        let info = code.iter().position(|i| i.op == 2).unwrap();
+        let Some(&Arg::U(entry)) = code[info + 1].args.first() else { return };
         let labels = &mut self.labels;
         let own = *self.exports.entry((inherited, arity)).or_insert_with(|| {
             fn replace(args: &mut [Arg], from: usize, to: usize) {
@@ -2388,31 +2444,24 @@ impl BeamModule {
             }
             labels.push(labels[entry]);
             // A receive loop may go back to the entry, which is not a call.
-            for instr in &mut code[pc + 2..end] {
+            for instr in &mut code[info + 2..] {
                 if !matches!(instr.op, 4..=6) { replace(&mut instr.args, entry, labels.len() - 1); }
             }
             labels.len() - 1
         });
+        let stub = [code[info].clone(), code[info + 1].clone()];
+        (self.code[piece].code, self.code[piece].fixed) = (Rc::<[Instr]>::from(code).into(), true);
         self.labels[entry] = match to {
             None => self.labels[own],
             Some(to) => {
                 self.imports.push((to, f, arity));
                 let jump = Instr { op: 78, args: [Arg::U(arity), Arg::U(self.imports.len() - 1)].into() };
-                self.functions.push((code.len(), f, arity));
-                code.extend([code[pc].clone(), code[pc + 1].clone(), jump]);
-                code.len() - 2
+                let entry = self.end() + 1;
+                self.add(function, [&stub[..], &[jump]].concat(), true);
+                entry
             }
         };
         self.compact = None;
-    }
-
-    /// The same for BIFs, which a module can also call as local functions.
-    fn link_bifs(&mut self, atoms: &AtomTable) {
-        for &(pc, name, arity) in &self.functions {
-            if self.code[pc + 1].op != 1 || !kylix_bif::otp_native::is_native(atoms.get(self.name), atoms.get(name), arity) { continue; }
-            self.imports.push((self.name, name, arity));
-            Rc::make_mut(&mut self.code)[pc + 2] = Instr { op: OP_BIF, args: [Arg::U(self.imports.len() - 1)].into() };
-        }
     }
 }
 
@@ -2665,30 +2714,31 @@ fn decode_literals(chunk: &[u8], atoms: &mut AtomTable) -> Result<Vec<Term>, Str
     }).collect()
 }
 
-fn decode_code(chunk: &[u8], mut each: impl FnMut(u8, Vec<Arg>)) -> Result<(), String> {
+/// Each instruction with the byte where it begins: all, or those from a byte to another.
+fn decode_code(chunk: &[u8], range: Option<(usize, usize)>, mut each: impl FnMut(usize, u8, Vec<Arg>)) -> Result<(), String> {
     if chunk.is_empty() { return Err("missing Code chunk".into()); }
-    let mut p = 4 + read_u32_be(chunk, 0) as usize;
-    while p < chunk.len() {
-        let op = chunk[p];
+    let (mut p, end) = range.unwrap_or((4 + read_u32_be(chunk, 0) as usize, usize::MAX));
+    while p < chunk.len().min(end) {
+        let (at, op) = (p, chunk[p]);
         p += 1;
         let args = (0..op_arity(op)?).map(|_| decode_compact_arg(chunk, &mut p)).collect::<Result<_, _>>()?;
-        each(op, args);
+        each(at, op, args);
         if op == 3 { break; } // int_code_end
     }
     Ok(())
 }
 
 /// The Line chunk: (file, line) of each location and the files after file 0, the module itself.
-fn decode_lines(l: &[u8]) -> Result<(Vec<(usize, i128)>, Vec<String>), String> {
+fn decode_lines(l: &[u8]) -> Result<(Vec<(u32, u32)>, Vec<String>), String> {
     let (mut lines, mut files) = (vec![], vec![]);
     if l.is_empty() { return Ok((lines, files)); }
     let (num_lines, num_files) = (read_u32_be(l, 12) as usize, read_u32_be(l, 16) as usize);
     let (mut p, mut file) = (20, 0);
     while lines.len() < num_lines {
         match decode_compact_arg(l, &mut p)? {
-            Arg::A(f) => file = f as usize,
-            Arg::I(n) => lines.push((file, n as i128)),
-            Arg::U(n) => lines.push((file, n as i128)),
+            Arg::A(f) => file = f,
+            Arg::I(n) => lines.push((file, n as u32)),
+            Arg::U(n) => lines.push((file, n as u32)),
             _ => return Err("bad Line chunk".into()),
         }
     }
@@ -2866,7 +2916,7 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
 
     // 10. Code: also checked now and decoded when it runs.
     let mut on_load = false;
-    decode_code(&packed[0], |op, _| on_load |= op == 149)?;
+    decode_code(&packed[0], None, |_, op, _| on_load |= op == 149)?;
     decode_lines(&packed[2])?;
     let md5 = kylix_bif::module_md5(|tag| chunks.get(tag).map(|c| &c[..]));
 
@@ -2879,14 +2929,13 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
         lambdas,
         literals: vec![],
         strings,
-        packed: Some(packed),
+        packed,
         on_load,
-        code: Rc::default(),
+        code: vec![],
         labels: vec![],
         compact: None,
         functions: vec![],
-        lines: vec![],
-        files: vec![],
+        lines: Default::default(),
         attrs,
         compile_info,
         md5,
@@ -2921,7 +2970,7 @@ impl Process {
                 return;
             }
         }
-        self.frames.reserve(1);
+        if self.frames.len() == self.frames.capacity() { self.frames.reserve_exact(self.frames.len().max(1)); }
         // SAFETY: there is room for one more, and all of it is written.
         unsafe {
             let f = self.frames.as_mut_ptr().add(self.frames.len());
@@ -2958,7 +3007,6 @@ pub struct Process {
     /// The registers: a full set while the process has live values in them,
     /// only the arguments before its first run and nothing in a receive.
     pub x: Vec<Term>,
-    pub f: Vec<f64>,
     pub y_stack: Vec<Term>,
     pub frames: Vec<Frame>,
     pub cur_base: usize,
@@ -2969,15 +3017,10 @@ pub struct Process {
     pub mailbox: VecDeque<Term>,
     pub recv_pos: usize,
     pub recv_deadline: Option<Instant>,
-    pub dict: BTreeMap<OrdTerm, Term>,
+    pub dict: Dict,
     pub state: ProcState,
-    pub last_exc: Option<(AtomId, Term, Term)>,
     pub links: BTreeSet<u64>,
-    /// Monitored processes and those monitoring this one, by reference.
-    pub monitors: BTreeMap<u64, u64>,
-    pub monitored_by: BTreeMap<u64, Box<Monitor>>,
-    /// Active aliases of this process.
-    pub aliases: Vec<u64>,
+    pub rare: Rare,
     /// Whether it may own tables, ports, files or zlib streams, to be looked for when it exits.
     pub owner: bool,
     /// Whether it is in the run queue.
@@ -2986,14 +3029,140 @@ pub struct Process {
     alarm: Option<Instant>,
     pub trap_exit: bool,
     pub name: Option<AtomId>,
-    pub pending_call: Option<(u64, u64, Option<Instant>)>,
     pub group_leader: u64,
     pub parent: Option<u64>,
+    pub initial_call: (AtomId, AtomId, usize),
+}
+
+/// A process dictionary, sorted by key. Most have a few keys, that take less memory in a vector.
+pub enum Dict { Few(Vec<(OrdTerm, Term)>), Many(BTreeMap<OrdTerm, Term>) }
+
+impl Default for Dict { fn default() -> Self { Dict::Few(vec![]) } }
+
+impl Dict {
+    const FEW: usize = 32;
+
+    pub fn get(&self, key: &OrdTerm) -> Option<&Term> {
+        match self {
+            Dict::Few(v) => v.binary_search_by(|(k, _)| k.cmp(key)).ok().map(|i| &v[i].1),
+            Dict::Many(m) => m.get(key),
+        }
+    }
+
+    pub fn insert(&mut self, key: OrdTerm, value: Term) -> Option<Term> {
+        let v = match self { Dict::Few(v) => v, Dict::Many(m) => return m.insert(key, value) };
+        match v.binary_search_by(|(k, _)| k.cmp(&key)) {
+            Ok(i) => return Some(std::mem::replace(&mut v[i].1, value)),
+            Err(_) if v.len() == Dict::FEW => {
+                let mut m: BTreeMap<_, _> = std::mem::take(v).into_iter().collect();
+                m.insert(key, value);
+                *self = Dict::Many(m);
+            }
+            Err(i) => {
+                if v.len() == v.capacity() { v.reserve_exact(v.len().max(2)); }
+                v.insert(i, (key, value));
+            }
+        }
+        None
+    }
+
+    pub fn remove(&mut self, key: &OrdTerm) -> Option<Term> {
+        match self {
+            Dict::Few(v) => v.binary_search_by(|(k, _)| k.cmp(key)).ok().map(|i| v.remove(i).1),
+            Dict::Many(m) => m.remove(key),
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&OrdTerm, &Term)> {
+        let (few, many) = match self { Dict::Few(v) => (Some(v), None), Dict::Many(m) => (None, Some(m)) };
+        few.into_iter().flatten().map(|(k, v)| (k, v)).chain(many.into_iter().flatten())
+    }
+}
+
+/// What most processes never have. It takes memory only while something
+/// is in it.
+#[derive(Default)]
+pub struct Rare(Option<Box<RareFields>>);
+
+pub struct RareFields {
+    /// Monitored processes and those monitoring this one, by reference.
+    pub monitors: BTreeMap<u64, u64>,
+    pub monitored_by: BTreeMap<u64, Box<Monitor>>,
+    /// Active aliases of this process.
+    pub aliases: Vec<u64>,
     /// How many times suspend_process/1 applies.
     pub suspended: usize,
-    pub initial_call: (AtomId, AtomId, usize),
     /// process_flag/2 settings that differ from the defaults.
-    pub flags: HashMap<AtomId, Term>,
+    pub flags: BTreeMap<AtomId, Term>,
+}
+
+struct Unset(RareFields);
+// SAFETY: it is empty and never changes.
+unsafe impl Sync for Unset {}
+static UNSET: Unset = Unset(RareFields { monitors: BTreeMap::new(), monitored_by: BTreeMap::new(), aliases: Vec::new(), suspended: 0, flags: BTreeMap::new() });
+
+impl Rare {
+    /// Give the memory back if nothing is left.
+    fn trim(&mut self) {
+        let Some(r) = &self.0 else { return };
+        if r.monitors.is_empty() && r.monitored_by.is_empty() && r.aliases.is_empty() && r.suspended == 0 && r.flags.is_empty() { self.0 = None; }
+    }
+}
+
+impl std::ops::Deref for Rare {
+    type Target = RareFields;
+    #[inline(always)]
+    fn deref(&self) -> &RareFields { self.0.as_deref().unwrap_or(&UNSET.0) }
+}
+
+impl std::ops::DerefMut for Rare {
+    fn deref_mut(&mut self) -> &mut RareFields {
+        self.0.get_or_insert_with(|| Box::new(RareFields { monitors: BTreeMap::new(), monitored_by: BTreeMap::new(), aliases: Vec::new(), suspended: 0, flags: BTreeMap::new() }))
+    }
+}
+
+/// The process table. An empty place reads as an exited process.
+pub struct Procs {
+    places: Vec<Option<Box<Process>>>,
+    /// The empty ones.
+    free: BinaryHeap<Reverse<usize>>,
+    nobody: Box<Process>,
+}
+
+impl Procs {
+    fn new() -> Self { Procs { places: vec![], nobody: Box::new(Process { state: ProcState::Exited(Term::Nil), ..Process::new(0, 0, 0) }), free: BinaryHeap::new() } }
+    pub fn len(&self) -> usize { self.places.len() }
+    pub fn iter(&self) -> impl Iterator<Item = &Process> { (0..self.len()).map(|i| &self[i]) }
+
+    /// Take the first empty place, for the table to shrink from its end.
+    fn add(&mut self, p: Process) -> usize {
+        let p = Some(Box::new(p));
+        match self.free.pop() {
+            Some(Reverse(i)) if i < self.places.len() => { self.places[i] = p; i }
+            _ => {
+                self.free.clear();
+                self.places.push(p);
+                self.places.len() - 1
+            }
+        }
+    }
+
+    fn remove(&mut self, idx: usize) {
+        self.places[idx] = None;
+        self.free.push(Reverse(idx));
+        while let Some(None) = self.places.last() { self.places.pop(); }
+    }
+}
+
+impl std::ops::Index<usize> for Procs {
+    type Output = Process;
+    #[inline(always)]
+    fn index(&self, i: usize) -> &Process { match self.places.get(i) { Some(Some(p)) => p, _ => &self.nobody } }
+}
+
+impl std::ops::IndexMut<usize> for Procs {
+    #[inline(always)]
+    fn index_mut(&mut self, i: usize) -> &mut Process { match self.places.get_mut(i) { Some(Some(p)) => p, _ => &mut self.nobody } }
 }
 
 impl Process {
@@ -3001,7 +3170,6 @@ impl Process {
         Self {
             pid,
             x: Vec::new(),
-            f: Vec::new(),
             y_stack: Vec::new(),
             frames: Vec::new(),
             cur_base: 0,
@@ -3012,24 +3180,18 @@ impl Process {
             mailbox: VecDeque::new(),
             recv_pos: 0,
             recv_deadline: None,
-            dict: BTreeMap::new(),
+            dict: Dict::default(),
             state: ProcState::Runnable,
-            suspended: 0,
-            last_exc: None,
             links: BTreeSet::new(),
-            monitors: BTreeMap::new(),
-            monitored_by: BTreeMap::new(),
-            aliases: Vec::new(),
+            rare: Rare::default(),
             owner: false,
             queued: false,
             alarm: None,
             trap_exit: false,
             name: None,
-            pending_call: None,
             group_leader: pid,
             parent: None,
             initial_call: (0, 0, 0),
-            flags: HashMap::new(),
         }
     }
 }
@@ -3061,13 +3223,13 @@ pub struct Vm {
     /// Recently compiled regular expressions.
     pub regex_cache: HashMap<(Vec<u8>, kylix_bif::regex::Options), Rc<kylix_bif::regex::Regex>>,
     ttys: tty_nif::Ttys,
-    /// The process table. The places of exited processes are used again.
-    pub procs: Vec<Process>,
-    free: Vec<usize>,
+    pub procs: Procs,
     /// Exited processes whose place is not free yet.
     dead: Vec<usize>,
     /// Register sets of nobody. Their old values are garbage, dropped when the VM goes idle.
-    registers: Vec<(Vec<Term>, Vec<f64>)>,
+    registers: Vec<Vec<Term>>,
+    /// The float registers. Nothing stays in them across calls, so one set is enough.
+    floats: [f64; 16],
     /// Whether M:F/A is served by `try_bif`.
     pub native: IdMap<(AtomId, AtomId, usize), bool>,
     pub pid_to_idx: IdMap<u64, usize>,
@@ -3079,6 +3241,8 @@ pub struct Vm {
     pub ets_tables: HashMap<u64, kylix_bif::ets::Table>,
     pub ets_by_name: HashMap<AtomId, u64>,
     pub registered: HashMap<AtomId, u64>,
+    /// The functions made by name, each one once.
+    exported: IdMap<(AtomId, AtomId, usize), Term>,
     pub aliases: HashMap<u64, (u64, AliasMode)>, // alias ref_id -> owner pid
     inet: inet_drv::Driver,
     pub sockets: HashMap<u64, inet_drv::Sock>,
@@ -3149,10 +3313,10 @@ impl Vm {
             prepared: HashMap::new(),
             regex_cache: HashMap::new(),
             ttys: Default::default(),
-            procs: Vec::new(),
-            free: Vec::new(),
+            procs: Procs::new(),
             dead: Vec::new(),
             registers: Vec::new(),
+            floats: [0.0; 16],
             native: IdMap::default(),
             pid_to_idx: IdMap::default(),
             run_queue: VecDeque::new(),
@@ -3163,6 +3327,7 @@ impl Vm {
             ets_tables: HashMap::new(),
             ets_by_name: HashMap::new(),
             registered: HashMap::new(),
+            exported: IdMap::default(),
             aliases: HashMap::new(),
             inet: Default::default(),
             sockets: HashMap::new(),
@@ -3223,8 +3388,8 @@ impl Vm {
             .filter(|&i| !matches!(self.procs[i].state, ProcState::Exited(_)));
         match alive {
             Some(i) => {
-                self.procs[i].monitored_by.insert(reference, Box::new(monitor));
-                if let Some(&w) = self.pid_to_idx.get(&watcher) { self.procs[w].monitors.insert(reference, target.unwrap()); }
+                self.procs[i].rare.monitored_by.insert(reference, Box::new(monitor));
+                if let Some(&w) = self.pid_to_idx.get(&watcher) { self.procs[w].rare.monitors.insert(reference, target.unwrap()); }
             }
             None => { let noproc = Term::Atom(self.intern("noproc")); self.send_down(monitor, noproc); }
         }
@@ -3234,7 +3399,7 @@ impl Vm {
     pub fn send_down(&mut self, m: Monitor, reason: Term) {
         if dist::is_external(m.watcher) { return self.down_remote(m, reason); }
         self.end_monitor_alias(m.reference);
-        if let Some(&w) = self.pid_to_idx.get(&m.watcher) { self.procs[w].monitors.remove(&m.reference); }
+        if let Some(&w) = self.pid_to_idx.get(&m.watcher) { self.procs[w].rare.monitors.remove(&m.reference); }
         let process = Term::Atom(self.intern("process"));
         let msg = Term::tuple(vec![m.tag, Term::Ref(m.reference), process, m.object, reason]);
         let _ = self.send_msg(&Term::Pid(m.watcher), msg);
@@ -3249,13 +3414,13 @@ impl Vm {
 
     pub fn add_alias(&mut self, reference: u64, owner: u64, mode: AliasMode) {
         self.aliases.insert(reference, (owner, mode));
-        if let Some(&i) = self.pid_to_idx.get(&owner) { self.procs[i].aliases.push(reference); }
+        if let Some(&i) = self.pid_to_idx.get(&owner) { self.procs[i].rare.aliases.push(reference); }
     }
 
     pub fn remove_alias(&mut self, reference: u64) {
         let Some((owner, _)) = self.aliases.remove(&reference) else { return };
         if let Some(&i) = self.pid_to_idx.get(&owner) {
-            let list = &mut self.procs[i].aliases;
+            let list = &mut self.procs[i].rare.aliases;
             // The newest ones usually end first.
             if let Some(at) = list.iter().rposition(|r| *r == reference) { list.swap_remove(at); }
         }
@@ -3267,7 +3432,7 @@ impl Vm {
     }
 
     fn forget_monitor(&mut self, reference: u64, target: u64) {
-        if let Some(&t) = self.pid_to_idx.get(&target) { self.procs[t].monitored_by.remove(&reference); }
+        if let Some(&t) = self.pid_to_idx.get(&target) { self.procs[t].rare.monitored_by.remove(&reference); }
         else { self.demonitor_remote(reference); }
     }
 
@@ -3275,7 +3440,7 @@ impl Vm {
     pub fn demonitor_proc(&mut self, watcher_pid: u64, ref_id: u64) -> bool {
         let mut found = self.demonitor_port(ref_id);
         let Some(&wi) = self.pid_to_idx.get(&watcher_pid) else { return found };
-        if let Some(target) = self.procs[wi].monitors.remove(&ref_id) {
+        if let Some(target) = self.procs[wi].rare.monitors.remove(&ref_id) {
             self.forget_monitor(ref_id, target);
             found = true;
         }
@@ -3322,11 +3487,12 @@ impl Vm {
             self.zlib.retain(|_, z| !z.owned_by(pid));
         }
         let links = std::mem::take(&mut self.procs[idx].links);
-        let monitored_by = std::mem::take(&mut self.procs[idx].monitored_by);
-        for (reference, target) in std::mem::take(&mut self.procs[idx].monitors) {
-            self.forget_monitor(reference, target);
+        let mut monitored_by = BTreeMap::new();
+        if let Some(rare) = std::mem::take(&mut self.procs[idx].rare).0 {
+            for (reference, target) in rare.monitors { self.forget_monitor(reference, target); }
+            for reference in rare.aliases { self.aliases.remove(&reference); }
+            monitored_by = rare.monitored_by;
         }
-        for reference in std::mem::take(&mut self.procs[idx].aliases) { self.aliases.remove(&reference); }
         for linked_pid in links {
             if dist::is_external(linked_pid) { self.exit_remote(pid, linked_pid, reason.clone(), true); continue; }
             if let Some(&li) = self.pid_to_idx.get(&linked_pid) {
@@ -3342,9 +3508,12 @@ impl Vm {
     fn bury(&mut self, idx: usize) {
         self.park(idx);
         self.pid_to_idx.remove(&self.procs[idx].pid);
-        self.procs[idx] = Process::new(0, 0, 0);
-        self.procs[idx].state = ProcState::Exited(Term::Nil);
-        self.free.push(idx);
+        self.procs.remove(idx);
+    }
+
+    /// fun M:F/A
+    pub fn export_fun(&mut self, module: AtomId, func: AtomId, arity: usize) -> Term {
+        self.exported.entry((module, func, arity)).or_insert_with(|| Term::Fun(Rc::new(FunVal::Export { module, func, arity }))).clone()
     }
 
     pub fn make_handle(&mut self, resource: Resource) -> Term {
@@ -3366,21 +3535,22 @@ impl Vm {
     /// Give a full register set to a process about to run.
     fn unpark(&mut self, idx: usize) {
         if self.procs[idx].x.len() == REGISTERS { return; }
-        let (mut x, f) = self.registers.pop().unwrap_or_else(|| (vec![Term::Nil; REGISTERS], vec![0.0; 16]));
+        let mut x = self.registers.pop().unwrap_or_else(|| vec![Term::Nil; REGISTERS]);
         let p = &mut self.procs[idx];
         for (slot, arg) in x.iter_mut().zip(p.x.drain(..)) { *slot = arg; }
-        (p.x, p.f) = (x, f);
+        p.x = x;
     }
 
     /// Take the registers of a process without live values in them, and the
     /// memory left over from a deeper stack or a longer message queue.
     fn park(&mut self, idx: usize) {
         let p = &mut self.procs[idx];
-        let (x, f) = (std::mem::take(&mut p.x), std::mem::take(&mut p.f));
+        let x = std::mem::take(&mut p.x);
+        p.rare.trim();
         if p.y_stack.capacity() > 64 && p.y_stack.len() < p.y_stack.capacity() / 4 { p.y_stack.shrink_to(p.y_stack.len() * 2); }
         if p.frames.capacity() > 64 && p.frames.len() < p.frames.capacity() / 4 { p.frames.shrink_to(p.frames.len() * 2); }
         if p.mailbox.capacity() > 64 && p.mailbox.len() < p.mailbox.capacity() / 4 { p.mailbox.shrink_to(p.mailbox.len() * 2); }
-        if x.len() == REGISTERS && self.registers.len() < 64 { self.registers.push((x, f)); }
+        if x.len() == REGISTERS && self.registers.len() < 64 { self.registers.push(x); }
     }
 
     /// Wait in a receive until a message or the deadline.
@@ -3575,7 +3745,7 @@ impl Vm {
             flatten(version, &mut wanted);
             if wanted.len() != found.len() || wanted.iter().zip(&found).any(|(a, b)| term_cmp(a, b, true) != Ordering::Equal) { return Some("other_version"); }
         }
-        let exists = self.module(id).functions.iter().any(|x| (x.1, x.2) == (f, arity));
+        let exists = self.module(id).find(f, arity).is_some();
         match (replace, exists) {
             (true, false) => Some("no_such_function"),
             (false, true) => Some("not_in_replace"),
@@ -3621,7 +3791,8 @@ impl Vm {
         let inherited = self.intern(&format!("{INHERITED}{}", self.atoms.get(f)));
         if let Some(&id) = self.mod_by_name.get(&m) {
             self.module(id);
-            self.modules[id].redirect(f, arity, inherited, to);
+            self.modules[id].redirect(f, arity, inherited, to, &self.atoms);
+            self.code_version += 1;
         }
     }
 
@@ -3670,7 +3841,7 @@ impl Vm {
     fn find_export(&mut self, m: AtomId, f: AtomId, arity: usize) -> Option<(usize, usize)> {
         self.ensure_module(m)?;
         let (id, label) = self.resolve_export(m, f, arity)?;
-        Some((id, self.module(id).labels[label]))
+        Some((id, self.entry(id, label)))
     }
 
     /// A loaded module. Those that ERTS has from the start are loaded when first used.
@@ -3690,10 +3861,7 @@ impl Vm {
         let parent = self.current.filter(|&i| !matches!(self.procs[i].state, ProcState::Exited(_)));
         p.parent = parent.map(|i| self.procs[i].pid);
         p.group_leader = parent.map_or(pid, |i| self.procs[i].group_leader);
-        let idx = match self.free.pop() {
-            Some(i) => { self.procs[i] = p; i }
-            None => { self.procs.push(p); self.procs.len() - 1 }
-        };
+        let idx = self.procs.add(p);
         self.pid_to_idx.insert(pid, idx);
         self.enqueue(idx);
         pid
@@ -3707,8 +3875,7 @@ impl Vm {
         // A BIF, a module still to be loaded, or undef inside the new process.
         let (boot, apply) = (self.intern("kylix_boot"), self.intern("apply"));
         let mod_id = self.ensure_module(boot).ok_or_else(|| self.make_error("undef"))?;
-        let start = self.module(mod_id);
-        let pc = start.labels[start.exports[&(apply, 3)]];
+        let pc = self.entry(mod_id, self.modules[mod_id].exports[&(apply, 3)]);
         let call = [Term::Atom(module), Term::Atom(function), Term::list(args.to_vec())];
         Ok(self.spawn_at(mod_id, pc, call.into_iter(), initial))
     }
@@ -3717,7 +3884,7 @@ impl Vm {
         match fun_term {
             Term::Fun(fv) => match &**fv {
                 FunVal::Local { code, entry_label, arity: 0, env, .. } => {
-                    let pc = self.module(*code).labels[*entry_label];
+                    let pc = self.entry(*code, *entry_label);
                     let initial = (self.intern("erlang"), self.intern("apply"), 2);
                     Ok(self.spawn_at(*code, pc, env.iter().cloned(), initial))
                 }
@@ -3816,7 +3983,13 @@ impl Vm {
             if let Some(_code) = self.halted {
                 return Ok(Term::Atom(self.intern("ok")));
             }
-            if memory::tick(Instant::now()) { kylix_bif::ets::cool(self); list::cool(); }
+            if memory::tick(Instant::now()) {
+                kylix_bif::ets::cool(self);
+                list::cool();
+                // Room left over from when there were many processes.
+                macro_rules! shrink { ($($v:expr),*) => { $(if $v.capacity() > 1024 && $v.len() < $v.capacity() / 4 { $v.shrink_to($v.len() * 2); })* }; }
+                shrink!(self.procs.places, self.procs.free, self.pid_to_idx, self.run_queue, self.dead, self.sleepers);
+            }
             self.wake_timers();
             self.deliver_signals();
             while let Some(idx) = self.dead.pop() {
@@ -3826,7 +3999,7 @@ impl Vm {
             if let Some(idx) = self.run_queue.pop_front() {
                 self.procs[idx].queued = false;
                 if matches!(self.procs[idx].state, ProcState::Exited(_)) { self.dead.push(idx); continue; }
-                if !matches!(self.procs[idx].state, ProcState::Runnable) || self.procs[idx].suspended > 0 { continue; }
+                if !matches!(self.procs[idx].state, ProcState::Runnable) || self.procs[idx].rare.suspended > 0 { continue; }
                 self.unpark(idx);
                 list::turn();
                 let out = self.step_proc(idx, 2000);
@@ -3862,7 +4035,7 @@ impl Vm {
                 let sleeper = self.wake_sleepers(Instant::now());
                 if !self.run_queue.is_empty() { continue; }
                 let timer = self.timers.keys().next().map(|k| k.0);
-                for (x, _) in &mut self.registers { x.fill(Term::Nil); }
+                for x in &mut self.registers { x.fill(Term::Nil); }
                 let earliest = timer.into_iter().chain(sleeper).chain(self.inet_deadline()).min();
                 // Resolver threads and child exits have no descriptor to poll.
                 let limit = Duration::from_millis(if self.awaiting_child() { 10 } else { 1000 });
@@ -3884,7 +4057,7 @@ impl Vm {
             Arg::BigI(b) => Term::BigInt(b.clone()),
             Arg::U(n) => Term::int(*n as i128),
             Arg::Lit(idx) => m.literals[*idx].clone(),
-            Arg::Fr(i) => Term::Float(p.f[*i]),
+            Arg::Fr(i) => Term::Float(self.floats[*i]),
             _ => Term::Nil,
         }
     }
@@ -3911,7 +4084,7 @@ impl Vm {
                 p.y_stack[slot] = val;
             }
             Arg::Fr(i) => {
-                if let Some(f) = val.as_f64() { p.f[*i] = f; }
+                if let Some(f) = val.as_f64() { self.floats[*i] = f; }
             }
             _ => {}
         }
@@ -3970,15 +4143,18 @@ impl Vm {
     /// The function holding the instruction at `pc` and its source location.
     pub fn code_location(&mut self, mod_id: usize, pc: usize) -> Option<((AtomId, AtomId, usize), Term)> {
         let m = &self.modules[mod_id];
-        let (start, function, arity) = *m.functions[..m.functions.partition_point(|f| f.0 <= pc)].last()?;
+        let piece = m.piece(pc);
+        let f = &m.functions[piece.function as usize];
         // Each line instruction covers what follows it; one precedes func_info.
-        let line = m.code[start.saturating_sub(1)..=pc].iter().rev().find(|i| i.op == 153);
-        let line = match line.map(|i| &i.args[0]) { Some(Arg::U(n @ 1..)) => m.lines.get(n - 1).copied(), _ => None };
-        let mfa = (m.name, function, arity);
+        let line = m.instructions(piece)[..=pc - piece.start as usize].iter().rev().find(|i| i.op == 153);
+        let (lines, files) = m.lines.get_or_init(|| decode_lines(&m.packed[2]).unwrap());
+        let line = match line.map(|i| &i.args[0]) { Some(Arg::U(n @ 1..)) => lines.get(n - 1).copied(), _ => None };
+        let mfa = (m.name, f.name, f.arity as usize);
         let Some((file, line)) = line else { return Some((mfa, Term::Nil)) };
-        let file = Term::string(m.files.get(file).map_or("", |f| f));
+        // File 0 is the module itself.
+        let file = if file == 0 { Term::string(&format!("{}.erl", self.atoms.get(m.name))) } else { Term::string(files.get(file as usize - 1).map_or("", |f| f)) };
         let file = Term::tuple(vec![Term::Atom(self.intern("file")), file]);
-        let line = Term::tuple(vec![Term::Atom(self.intern("line")), Term::int(line)]);
+        let line = Term::tuple(vec![Term::Atom(self.intern("line")), Term::int(line.into())]);
         Some((mfa, Term::list(vec![file, line])))
     }
 
@@ -4003,7 +4179,7 @@ impl Vm {
             Trace::Here | Trace::Cause(_) => {
                 // function_clause shows the arguments that did not match.
                 let p = &self.procs[proc_idx];
-                let i = &self.modules[p.mod_id].code[p.pc.saturating_sub(1)];
+                let i = self.modules[p.mod_id].instr(p.pc.saturating_sub(1));
                 let args = match (i.op, i.args.get(2)) { (2, Some(Arg::U(arity))) => Some(Term::list(p.x[..*arity].to_vec())), _ => None };
                 (Trace::Args(args, None), self.code_addresses(proc_idx))
             }
@@ -4011,7 +4187,7 @@ impl Vm {
                 let mut addresses = self.code_addresses(proc_idx);
                 // What was called last has taken the place of its caller.
                 if let (Trace::Frame(_), [(m, pc), _, ..]) = (&other, &addresses[..]) {
-                    if matches!(self.modules[*m].code[*pc].op, 8 | 78) { addresses.remove(0); }
+                    if matches!(self.modules[*m].instr(*pc).op, 8 | 78) { addresses.remove(0); }
                 }
                 (other, addresses)
             }
@@ -4082,8 +4258,8 @@ impl Vm {
     // ========================================================================
 
     fn step_proc(&mut self, proc_idx: usize, mut budget: usize) -> StepOutcome {
-        let mut mod_id = self.procs[proc_idx].mod_id;
-        let mut code = self.modules[mod_id].code.clone();
+        // The function of the last instruction done here.
+        let (mut mod_id, mut start, mut code): (usize, usize, Rc<[Instr]>) = (usize::MAX, 0, [].into());
         while budget > 0 {
             if self.halted.is_some() {
                 return StepOutcome::Done(Term::Atom(self.intern("ok")));
@@ -4093,19 +4269,21 @@ impl Vm {
                 Stop::Yield => break,
                 Stop::Done => return StepOutcome::Done(self.procs[proc_idx].x[0].clone()),
             }
-            if self.procs[proc_idx].mod_id != mod_id {
-                mod_id = self.procs[proc_idx].mod_id;
-                code = self.modules[mod_id].code.clone();
-            }
             let pc = self.procs[proc_idx].pc;
-            let instr = &code[pc];
+            if self.procs[proc_idx].mod_id != mod_id || pc.wrapping_sub(start) >= code.len() {
+                mod_id = self.procs[proc_idx].mod_id;
+                let module = &self.modules[mod_id];
+                let piece = module.piece(pc);
+                (start, code) = (piece.start as usize, module.instructions(piece).clone());
+            }
+            let instr = &code[pc - start];
             self.procs[proc_idx].pc = pc + 1;
 
             macro_rules! jump_lbl {
                 ($lbl_arg:expr) => {{
                     if let Arg::F(lbl) = $lbl_arg {
                         if lbl > 0 {
-                            self.procs[proc_idx].pc = self.modules[mod_id].labels[lbl];
+                            self.procs[proc_idx].pc = self.entry(mod_id, lbl);
                         }
                     }
                 }};
@@ -4197,7 +4375,7 @@ impl Vm {
                     if !kylix_bif::is_native(self, m, f, *arity) {
                         // The arguments are already in place.
                         if let Some((id, label)) = self.resolve_export(m, f, *arity) {
-                            let entry = self.module(id).labels[label];
+                            let entry = self.entry(id, label);
                             self.enter(proc_idx, id, entry, vec![], tail);
                             continue;
                         }
@@ -4415,7 +4593,7 @@ impl Vm {
                 // catch Reg Fail
                 62 => {
                     let fail_pc = match instr.args[1] {
-                        Arg::F(lbl) => self.modules[mod_id].labels[lbl],
+                        Arg::F(lbl) => self.entry(mod_id, lbl),
                         _ => 0,
                     };
                     self.store_val(proc_idx, &instr.args[0], Term::CatchTag { is_try: false, mod_id: mod_id as u32, fail_pc: fail_pc as u32 });
@@ -4479,9 +4657,9 @@ impl Vm {
                     let args = self.procs[proc_idx].x[..arity].to_vec();
                     let fun = if instr.op == 178 { self.resolve_val(proc_idx, mod_id, &instr.args[2]) } else { self.procs[proc_idx].x[arity].clone() };
                     // As in the OTP loader, a call right before returning is a tail call.
-                    let tail = match (code[pc + 1].op, &code[pc + 1].args[..]) {
+                    let tail = match (code[pc - start + 1].op, &code[pc - start + 1].args[..]) {
                         (19, _) => Tail::Only,
-                        (18, [Arg::U(n)]) if code[pc + 2].op == 19 => Tail::Last(*n),
+                        (18, [Arg::U(n)]) if code[pc - start + 2].op == 19 => Tail::Last(*n),
                         _ => Tail::No,
                     };
                     call!(self.call_fun(proc_idx, &fun, args, tail));
@@ -4527,7 +4705,7 @@ impl Vm {
                 // try Reg Fail
                 104 => {
                     let fail_pc = match instr.args[1] {
-                        Arg::F(lbl) => self.modules[mod_id].labels[lbl],
+                        Arg::F(lbl) => self.entry(mod_id, lbl),
                         _ => 0,
                     };
                     self.store_val(proc_idx, &instr.args[0], Term::CatchTag { is_try: true, mod_id: mod_id as u32, fail_pc: fail_pc as u32 });
@@ -5131,9 +5309,12 @@ impl Vm {
                     if let Some(&mod_id) = self.mod_by_name.get(m) {
                         // The function that holds the on_load instruction.
                         let module = self.module(mod_id);
-                        let on_load = module.code.iter().position(|i| i.op == 149);
-                        if let Some(f) = on_load.and_then(|pc| module.functions[..module.functions.partition_point(|f| f.0 <= pc)].last()) {
-                            let pc = f.0 + 1;
+                        let (mut functions, mut found) = (0, None);
+                        decode_code(&module.packed[0], None, |_, op, _| match op { 2 => functions += 1, 149 => found = Some(functions - 1), _ => {} }).unwrap();
+                        if let Some(f) = found {
+                            let f = &self.modules[mod_id].functions[f];
+                            let label = f.entry as usize;
+                            let pc = self.entry(mod_id, label);
                             self.enter(proc_idx, mod_id, pc, vec![], tail);
                             return Ok(None);
                         }
@@ -5193,7 +5374,7 @@ impl Vm {
         match &**value {
             FunVal::Local { code, entry_label, env, .. } => {
                 args.extend(env.iter().cloned());
-                let pc = self.module(*code).labels[*entry_label];
+                let pc = self.entry(*code, *entry_label);
                 self.enter(proc_idx, *code, pc, args, tail);
                 Ok(None)
             }
@@ -5416,7 +5597,7 @@ const IN_Y: Operand = 1;
 const IN_K: Operand = 2;
 const LAST: Operand = 4;
 /// Jump target of operations that raise instead of jumping: leave it to step_proc.
-const RAISES: u32 = u32::MAX;
+const RAISES: u32 = 0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
@@ -5436,7 +5617,7 @@ struct Op {
     a: u32,
     b: u32,
     c: u32,
-    /// Operation to jump to.
+    /// Operation to jump to, counted from this one.
     to: u32,
     /// The instruction it comes from.
     pc: u32,
@@ -5447,15 +5628,20 @@ struct Select { atoms: bool, keys: Vec<i64>, to: Vec<u32> }
 
 /// Where a call to another module leads, while `Vm::code_version` does not change.
 #[derive(Clone, Copy)]
-struct Link { version: u32, module: u32, op: u32, bif: Option<kylix_bif::Direct> }
+struct Link { version: u32, module: u32, op: *const Op, bif: Option<kylix_bif::Direct> }
 
 pub struct Compact {
-    ops: Vec<Op>,
+    /// One for each `Piece` of the module. They never move.
+    pieces: Vec<Box<[Op]>>,
     /// Instruction -> operation.
-    at: Vec<u32>,
+    at: Vec<*const Op>,
     constants: Vec<Term>,
+    /// The simple ones, to use them again.
+    known: HashMap<Constant, Operand>,
     lists: Vec<Operand>,
     selects: Vec<Select>,
+    /// Of the binaries to build.
+    segments: Vec<Arg>,
     links: Vec<std::cell::Cell<Link>>,
 }
 
@@ -5547,11 +5733,11 @@ fn written(op: u8) -> &'static [usize] {
 }
 
 /// Registers live after each instruction of a function, or None if it is not worth knowing.
-fn liveness(m: &BeamModule, start: usize, end: usize) -> Option<Vec<Live>> {
+fn liveness(m: &BeamModule, code: &[Instr], start: usize) -> Option<Vec<Live>> {
     fn targets(a: &Arg, f: &mut impl FnMut(usize)) {
         match a { Arg::F(l) if *l > 0 => f(*l), Arg::List(items) => items.iter().for_each(|a| targets(a, f)), _ => {} }
     }
-    let code = &m.code[start..end];
+    let end = start + code.len();
     let (mut before, mut after) = (vec![Live::default(); code.len() + 1], vec![Live::default(); code.len()]);
     // What the exception handlers of the function need is live everywhere.
     let mut handlers = Live::default();
@@ -5590,7 +5776,7 @@ fn liveness(m: &BeamModule, start: usize, end: usize) -> Option<Vec<Live>> {
             // The label of a call is another function.
             for a in if matches!(instr.op, 4..=6) { &[] } else { &instr.args[..] } {
                 targets(a, &mut |l| {
-                    let pc = m.labels[l];
+                    let pc = m.labels[l] as usize;
                     let l = if pc >= start && pc < end { before[pc - start] } else if pc + 1 >= start && pc < end { before[0] } else { all };
                     if matches!(instr.op, 62 | 104) { handlers.add(l.without(Live::first_x(3))); } else { jumps.add(l); }
                 });
@@ -5614,8 +5800,8 @@ enum Constant { Int(i64), Atom(AtomId), Nil }
 struct Translator<'a> {
     m: &'a BeamModule,
     mod_id: usize,
-    out: Compact,
-    known: HashMap<Constant, Operand>,
+    code: &'a [Instr],
+    out: &'a mut Compact,
     /// Registers live after the current instruction, but for those it writes.
     keep: Live,
 }
@@ -5623,10 +5809,10 @@ struct Translator<'a> {
 impl Translator<'_> {
     fn constant(&mut self, t: Term) -> Operand {
         let key = match t { Term::Int(n) => Some(Constant::Int(n)), Term::Atom(a) => Some(Constant::Atom(a)), Term::Nil => Some(Constant::Nil), _ => None };
-        if let Some(o) = key.as_ref().and_then(|k| self.known.get(k)) { return *o; }
+        if let Some(o) = key.as_ref().and_then(|k| self.out.known.get(k)) { return *o; }
         self.out.constants.push(t);
         let o = ((self.out.constants.len() - 1) as u32) << 3 | IN_K;
-        if let Some(k) = key { self.known.insert(k, o); }
+        if let Some(k) = key { self.out.known.insert(k, o); }
         o
     }
 
@@ -5688,7 +5874,7 @@ impl Translator<'_> {
 
     fn translate(&mut self, pc: usize) -> Option<Vec<Op>> {
         let m = self.m;
-        let instr = &m.code[pc];
+        let instr = &self.code[pc];
         let args = &instr.args[..];
         let label = |n: usize| match args.get(n) { Some(Arg::F(l)) => *l, _ => 0 };
         let num = |n: usize| match args.get(n) { Some(Arg::U(n)) => *n, _ => 0 };
@@ -5696,9 +5882,9 @@ impl Translator<'_> {
         use kind::*;
         Some(match instr.op {
             1 | 16 | 149 | 153 | 173..=176 | 179 | 183 | 184 => vec![],
-            4 => vec![self.op(Do::Call, 0, 0, 0, label(1))],
-            5 => vec![self.op(Do::CallLast, 0, 0, 0, label(1))],
-            6 => vec![self.op(Do::CallOnly, 0, 0, 0, label(1))],
+            4 => vec![self.op(Do::Call, label(1) as u32, 0, 0, 0)],
+            5 => vec![self.op(Do::CallLast, label(1) as u32, 0, 0, 0)],
+            6 => vec![self.op(Do::CallOnly, label(1) as u32, 0, 0, 0)],
             7 | 8 | 78 => {
                 let (module, f, arity) = m.imports[num(1)];
                 let mut ends = vec![];
@@ -5712,7 +5898,7 @@ impl Translator<'_> {
                         return Some(ends);
                     }
                 }
-                self.out.links.push(std::cell::Cell::new(Link { version: 0, module: 0, op: 0, bif: None }));
+                self.out.links.push(std::cell::Cell::new(Link { version: 0, module: 0, op: std::ptr::null(), bif: None }));
                 let mut o = self.op(Do::CallExt, (self.out.links.len() - 1) as u32, num(1) as u32, 0, 0);
                 (o.flag, o.n) = (match instr.op { 7 => 0, 78 => 1, _ => 2 }, arity as u16);
                 // A BIF called last returns to its caller by itself.
@@ -5734,7 +5920,7 @@ impl Translator<'_> {
                 let Arg::List(regs) = &args[0] else { return None };
                 // Nothing to do right after allocate, which clears them all.
                 let mut fresh = false;
-                for i in m.code[..pc].iter().rev().take(260) {
+                for i in self.code[..pc].iter().rev().take(260) {
                     match i.op {
                         12 | 13 => { fresh = true; break; }
                         153 => {}
@@ -5809,7 +5995,7 @@ impl Translator<'_> {
             }
             61 => vec![self.op(Do::Jump, 0, 0, 0, label(0))],
             62 | 104 => {
-                let tag = Term::CatchTag { is_try: instr.op == 104, mod_id: self.mod_id as u32, fail_pc: m.labels[label(1)] as u32 };
+                let tag = Term::CatchTag { is_try: instr.op == 104, mod_id: self.mod_id as u32, fail_pc: m.labels[label(1)] };
                 let (a, c) = (self.constant(tag), self.reg(&args[0])?);
                 vec![self.op(Do::Move, a, 0, c, 0)]
             }
@@ -5827,7 +6013,7 @@ impl Translator<'_> {
                 vec![self.op(if instr.op == 162 { Do::GetHead } else { Do::GetTail }, a, 0, c, 0)]
             }
             66 => { let (c, a) = (self.reg(&args[2])?, self.take(&args[0])?); vec![self.op(Do::Element, a, num(1) as u32, c, 0)] }
-            69 if matches!((&args[0], &args[1], &args[2], &m.code[pc + 1..]), (Arg::Y(_), Arg::X(0), Arg::X(0), [d, r, ..]) if d.op == 18 && r.op == 19) => {
+            69 if matches!((&args[0], &args[1], &args[2], &self.code[pc + 1..]), (Arg::Y(_), Arg::X(0), Arg::X(0), [d, r, ..]) if d.op == 18 && r.op == 19) => {
                 let a = self.take(&args[0])?;
                 vec![self.op(Do::PutLists, a, 0, 0, 0)]
             }
@@ -5879,14 +6065,18 @@ impl Translator<'_> {
             }
             75 | 178 => {
                 // As in the OTP loader, a call right before returning is a tail call.
-                let flag = match (m.code[pc + 1].op, m.code.get(pc + 2).map(|i| i.op)) { (19, _) => 1, (18, Some(19)) => 2, _ => 0 };
+                let flag = match (self.code[pc + 1].op, self.code.get(pc + 2).map(|i| i.op)) { (19, _) => 1, (18, Some(19)) => 2, _ => 0 };
                 let arity = if instr.op == 75 { num(0) } else { num(1) };
                 let a = if instr.op == 75 { (arity as u32) << 3 | IN_X } else { self.reg(&args[2])? };
                 let mut o = self.op(Do::CallFun, a, arity as u32, 0, 0);
                 o.flag = flag;
                 vec![o]
             }
-            177 => { let c = self.reg(&args[4])?; vec![self.op(Do::MakeBin, 0, 0, c, 0)] }
+            177 => {
+                let c = self.reg(&args[4])?;
+                self.out.segments.push(args[5].clone());
+                vec![self.op(Do::MakeBin, self.out.segments.len() as u32 - 1, 0, c, 0)]
+            }
             166 | 170 => { let (c, a) = (self.reg(&args[3])?, self.take(&args[1])?); vec![self.op(Do::BinStart, a, 0, c, label(0))] }
             117 | 119 | 120 => {
                 let skip = instr.op == 120;
@@ -5911,35 +6101,41 @@ impl Translator<'_> {
 }
 
 impl Compact {
-    fn new(m: &BeamModule, mod_id: usize) -> Compact {
-        let out = Compact { ops: Vec::with_capacity(m.code.len()), at: Vec::with_capacity(m.code.len()), constants: m.literals.clone(),
-            lists: vec![], selects: vec![], links: vec![] };
-        let mut t = Translator { m, mod_id, out, known: HashMap::new(), keep: Live::default() };
-        let mut pc = 0;
-        for i in 0..=m.functions.len() {
-            let (start, end) = (pc, m.functions.get(i + 1).map_or(m.code.len(), |f| if i == m.functions.len() { m.code.len() } else { f.0 }));
-            let end = end.max(start);
-            let live = liveness(m, start, end);
-            while pc < end {
-                t.keep = live.as_ref().map_or(Live { x: u128::MAX, y: u128::MAX }, |l| l[pc - start]);
+    /// Translate the pieces of the module that are still to be.
+    fn grow(&mut self, m: &BeamModule, mod_id: usize) {
+        let new = &m.code[self.pieces.len()..];
+        self.at.reserve_exact(new.iter().map(|p| p.len as usize).sum::<usize>().max(self.at.len() / 8));
+        for piece in new {
+            let (code, start) = (&m.instructions(piece)[..], piece.start as usize);
+            let (mut ops, mut at) = (Vec::with_capacity(code.len()), Vec::with_capacity(code.len()));
+            let live = liveness(m, code, start);
+            let selects = self.selects.len();
+            let mut t = Translator { m, mod_id, code, out: self, keep: Live::default() };
+            for (pc, instr) in code.iter().enumerate() {
+                t.keep = live.as_ref().map_or(Live { x: u128::MAX, y: u128::MAX }, |l| l[pc]);
                 // A register it writes does not keep its old value.
                 let mut defs = Live::default();
-                for n in written(m.code[pc].op) { if let Some(a) = m.code[pc].args.get(*n) { defs.mark(a); } }
+                for n in written(instr.op) { if let Some(a) = instr.args.get(*n) { defs.mark(a); } }
                 if live.is_some() { t.keep = t.keep.without(defs); }
-                t.out.at.push(t.out.ops.len() as u32);
-                let ops = t.translate(pc).unwrap_or_else(|| vec![t.op(Do::Slow, 0, 0, 0, 0)]);
-                for mut o in ops { o.pc = pc as u32; t.out.ops.push(o); }
-                pc += 1;
+                at.push(ops.len());
+                let done = t.translate(pc).unwrap_or_else(|| vec![t.op(Do::Slow, 0, 0, 0, 0)]);
+                ops.extend(done.into_iter().map(|o| Op { pc: (start + pc) as u32, ..o }));
             }
+            // Labels become distances. A jump to itself would be RAISES: it is left to step_proc.
+            let distance = |from: usize, label: u32| match label {
+                0 => RAISES,
+                l => at.get((m.labels[l as usize] as usize).wrapping_sub(start)).map_or(RAISES, |to| (*to as i32 - from as i32) as u32),
+            };
+            for (i, o) in ops.iter_mut().enumerate() {
+                o.to = distance(i, o.to);
+                if let (Do::Select | Do::SelectArity, true) = (o.code, o.b as usize >= selects) {
+                    for to in &mut self.selects[o.b as usize].to { *to = distance(i, *to); }
+                }
+            }
+            let ops = ops.into_boxed_slice();
+            self.at.extend(at.iter().map(|i| &ops[*i] as *const Op));
+            self.pieces.push(ops);
         }
-        let mut out = t.out;
-        let last = Op { code: Do::Slow, flag: 0, n: 0, a: 0, b: 0, c: 0, to: 0, pc: m.code.len().saturating_sub(1) as u32 };
-        out.ops.push(last);
-        // Labels become operations.
-        let target = |at: &[u32], l: u32| if l == 0 { RAISES } else { at[m.labels[l as usize]] };
-        for o in &mut out.ops { o.to = target(&out.at, o.to); }
-        for s in &mut out.selects { for to in &mut s.to { *to = target(&out.at, *to); } }
-        out
     }
 }
 
@@ -5947,19 +6143,38 @@ impl Compact {
 enum Stop { Slow, Yield, Done }
 
 impl Vm {
-    /// The module, ready to run.
+    /// The module, with its functions known.
     fn module(&mut self, mod_id: usize) -> &BeamModule {
-        if self.modules[mod_id].packed.is_some() { self.modules[mod_id].unpack(&mut self.atoms); }
+        if self.modules[mod_id].labels.is_empty() { self.modules[mod_id].prepare(&mut self.atoms); }
         &self.modules[mod_id]
     }
 
+    /// The address of a label, with its function ready to run.
+    fn entry(&mut self, mod_id: usize, label: usize) -> usize {
+        let pc = self.module(mod_id).labels[label];
+        if pc & LATER == 0 { return pc as usize; }
+        self.modules[mod_id].decode((pc & !LATER) as usize, &self.atoms);
+        if self.modules[mod_id].compact.is_some() { self.compact(mod_id); }
+        self.modules[mod_id].labels[label] as usize
+    }
+
     fn compact(&mut self, mod_id: usize) -> *const Compact {
-        if self.modules[mod_id].compact.is_none() {
-            self.module(mod_id);
-            let c = Box::new(Compact::new(&self.modules[mod_id], mod_id));
-            self.modules[mod_id].compact = Some(c);
+        let m = &mut self.modules[mod_id];
+        if m.compact.as_ref().is_none_or(|c| c.pieces.len() < m.code.len()) {
+            let mut c = m.compact.take().unwrap_or_else(|| Box::new(Compact { pieces: vec![], at: vec![], constants: m.literals.clone(), known: HashMap::new(),
+                lists: vec![], selects: vec![], segments: vec![], links: vec![] }));
+            let done = c.pieces.len();
+            c.grow(m, mod_id);
+            for p in &mut m.code[done..] { if !p.fixed { p.code.take(); } }
+            m.compact = Some(c);
         }
-        &**self.modules[mod_id].compact.as_ref().unwrap()
+        &**m.compact.as_ref().unwrap()
+    }
+
+    /// The operation where a function begins.
+    fn function(&mut self, mod_id: usize, label: usize) -> *const Op {
+        let pc = self.entry(mod_id, label);
+        unsafe { (&(*self.compact(mod_id)).at)[pc] }
     }
 
     /// Run compact code from the current instruction of a process. It stops
@@ -5971,11 +6186,10 @@ impl Vm {
         // `allocate` says. Nothing below moves the process or its registers,
         // but for `allocate`, which updates the base.
         unsafe {
-            let mut p: *mut Process = self.procs.as_mut_ptr().add(idx);
+            let mut p: *mut Process = &mut self.procs[idx];
             let mut mod_id = (*p).mod_id;
             let mut code = self.compact(mod_id);
-            let mut ops = (*code).ops.as_ptr();
-            let mut ip = ops.add(*(&(*code).at).get_unchecked((*p).pc) as usize);
+            let mut ip = *(&(*code).at).get_unchecked((*p).pc);
             let mut bases: [*mut Term; 4] = [
                 (*p).x.as_mut_ptr(),
                 (*p).y_stack.as_mut_ptr().add((*p).cur_base),
@@ -6002,7 +6216,7 @@ impl Vm {
             macro_rules! stop { ($why:expr) => {{ (*p).mod_id = mod_id; (*p).pc = (*ip).pc as usize; return $why; }}; }
             macro_rules! slow { () => { stop!(Stop::Slow) }; }
             macro_rules! next { () => {{ ip = ip.add(1); continue; }}; }
-            macro_rules! jump { () => {{ let to = (*ip).to; if to == RAISES { slow!(); } ip = ops.add(to as usize); continue; }}; }
+            macro_rules! jump { () => {{ let to = (*ip).to; if to == RAISES { slow!(); } ip = ip.offset(to as i32 as isize); continue; }}; }
             macro_rules! test { ($ok:expr) => { if $ok { next!() } else { jump!() } }; }
             // These have no other cases, others may need step_proc.
             macro_rules! fails { ($f:expr) => {{ if matches!($f as AtomId, atom::HD..=atom::MAP_GET) { jump!() } slow!() }}; }
@@ -6012,9 +6226,23 @@ impl Vm {
                 if m != mod_id {
                     mod_id = m;
                     code = self.compact(m);
-                    ops = (*code).ops.as_ptr();
                     bases[2] = (*code).constants.as_ptr() as *mut Term;
                 }
+            }}; }
+            // What makes a function ready to run may move the constants of this module.
+            macro_rules! constants { () => { bases[2] = (*code).constants.as_ptr() as *mut Term; }; }
+            // A call finds its function the first time, and remembers it in b and c.
+            macro_rules! function { () => {{
+                let o = &*ip;
+                let mut to = (o.b as u64 | (o.c as u64) << 32) as *const Op;
+                if to.is_null() {
+                    to = self.function(mod_id, o.a as usize);
+                    constants!();
+                    let o = ip as *mut Op;
+                    (&raw mut (*o).b).write_volatile(to as u64 as u32);
+                    (&raw mut (*o).c).write_volatile((to as u64 >> 32) as u32);
+                }
+                to
             }}; }
             macro_rules! deallocate { () => {{
                 let stack = &mut (*p).y_stack;
@@ -6036,7 +6264,8 @@ impl Vm {
                 for i in 0..n { std::mem::swap(&mut args[i], &mut *bases[0].add(i)); }
                 let result = $bif(self, idx, &mut args[..n]);
                 // The table of processes may have moved.
-                p = self.procs.as_mut_ptr().add(idx);
+                p = &mut self.procs[idx];
+                constants!();
                 match result {
                     Some(v) => { put!(IN_X, v); }
                     None => {
@@ -6077,39 +6306,38 @@ impl Vm {
                             _ => jump!(),
                         };
                         let at = if s.keys.len() <= 8 { s.keys.iter().position(|k| *k == key) } else { s.keys.binary_search(&key).ok() };
-                        match at { Some(i) => { ip = ops.add(*s.to.get_unchecked(i) as usize); continue; } None => jump!() }
+                        match at { Some(i) => { let to = *s.to.get_unchecked(i); if to == RAISES { slow!() } ip = ip.offset(to as i32 as isize); continue; } None => jump!() }
                     }
-                    Do::Call => { (*p).cp = Some((mod_id, o.pc as usize + 1)); ip = ops.add(o.to as usize); count!() }
-                    Do::CallOnly => { ip = ops.add(o.to as usize); count!() }
-                    Do::CallLast => { deallocate!(); ip = ops.add(o.to as usize); count!() }
+                    Do::Call => { (*p).cp = Some((mod_id, o.pc as usize + 1)); ip = function!(); count!() }
+                    Do::CallOnly => { ip = function!(); count!() }
+                    Do::CallLast => { deallocate!(); ip = function!(); count!() }
                     Do::CallExt => {
-                        let link = (&(*code).links).get_unchecked(o.a as usize);
-                        let mut l = link.get();
+                        let mut l = (&(*code).links).get_unchecked(o.a as usize).get();
                         if l.version != self.code_version {
                             let (m, f, arity) = self.modules[mod_id].imports[o.b as usize];
-                            l = Link { version: self.code_version, module: 0, op: RAISES, bif: None };
+                            l = Link { version: self.code_version, module: 0, op: std::ptr::null(), bif: None };
                             let native = kylix_bif::is_native(self, m, f, arity);
                             if native { l.bif = kylix_bif::direct(self.atoms.get(m), self.atoms.get(f), arity); }
                             let found = if native { None } else { self.resolve_export(m, f, arity) };
                             if let Some((id, label)) = found {
-                                let entry = self.module(id).labels[label];
                                 l.module = id as u32;
-                                l.op = (&(*self.compact(id)).at)[entry];
+                                l.op = self.function(id, label);
+                                constants!();
                             } else if !native && self.mod_by_name.get(&m).is_none() {
                                 // It may be loaded later.
                                 l.version = 0;
                             }
-                            link.set(l);
+                            (&(*code).links).get_unchecked(o.a as usize).set(l);
                         }
                         if let Some(bif) = l.bif {
                             direct!(bif, o.n as usize);
                             if o.flag == 2 { deallocate!(); }
                             next!()
                         }
-                        if l.op == RAISES { slow!(); }
+                        if l.op.is_null() { slow!(); }
                         match o.flag { 0 => (*p).cp = Some((mod_id, o.pc as usize + 1)), 1 => {} _ => deallocate!() }
                         module!(l.module as usize);
-                        ip = ops.add(l.op as usize);
+                        ip = l.op;
                         count!()
                     }
                     Do::Send => { direct!(kylix_bif::send as kylix_bif::Direct, 2); next!() }
@@ -6120,10 +6348,11 @@ impl Vm {
                             FunVal::Export { module, func, arity } => {
                                 if *arity != o.b as usize || kylix_bif::is_native(self, *module, *func, *arity) { slow!(); }
                                 let Some((to, label)) = self.resolve_export(*module, *func, *arity) else { slow!() };
-                                let entry = self.module(to).labels[label];
+                                let entry = self.function(to, label);
+                                constants!();
                                 match o.flag { 0 => (*p).cp = Some((mod_id, o.pc as usize + 1)), 1 => {} _ => deallocate!() }
                                 module!(to);
-                                ip = ops.add((&(*code).at)[entry] as usize);
+                                ip = entry;
                                 count!()
                             }
                             FunVal::Unknown { .. } => slow!(),
@@ -6131,17 +6360,18 @@ impl Vm {
                         if *arity != o.b as usize { slow!(); }
                         let f = f.clone();
                         for (i, v) in env.iter().enumerate() { put!(((arity + i) as u32) << 3 | IN_X, v.clone()); }
-                        let entry = self.module(*to).labels[*entry_label];
+                        let entry = self.function(*to, *entry_label);
+                        constants!();
                         match o.flag { 0 => (*p).cp = Some((mod_id, o.pc as usize + 1)), 1 => {} _ => deallocate!() }
                         module!(*to);
                         drop(f);
-                        ip = ops.add((&(*code).at)[entry] as usize);
+                        ip = entry;
                         count!()
                     }
                     Do::Return => {
                         let Some((m, pc)) = (*p).cp.take() else { stop!(Stop::Done) };
                         module!(m);
-                        ip = ops.add(*(&(*code).at).get_unchecked(pc) as usize);
+                        ip = *(&(*code).at).get_unchecked(pc);
                         continue;
                     }
                     Do::Allocate => {
@@ -6202,13 +6432,12 @@ impl Vm {
                     // the stack of a function such as map becomes its list.
                     Do::PutLists => {
                         let mut l = take_raw!(IN_X | LAST);
-                        let here = ip.offset_from(ops) as u32;
                         let to = loop {
                             let h = take_raw!(o.a);
                             l = list::cons(h, l).raw();
                             deallocate!();
                             match (*p).cp {
-                                Some((m, pc)) if m == mod_id && *(&(*code).at).get_unchecked(pc) == here && *budget > 1 => *budget -= 1,
+                                Some((m, pc)) if m == mod_id && *(&(*code).at).get_unchecked(pc) == ip && *budget > 1 => *budget -= 1,
                                 to => break to,
                             }
                         };
@@ -6216,7 +6445,7 @@ impl Vm {
                         (*p).cp = None;
                         let Some((m, pc)) = to else { stop!(Stop::Done) };
                         module!(m);
-                        ip = ops.add(*(&(*code).at).get_unchecked(pc) as usize);
+                        ip = *(&(*code).at).get_unchecked(pc);
                         if *budget <= 1 { count!() }
                         continue;
                     }
@@ -6309,9 +6538,8 @@ impl Vm {
                         next!()
                     }
                     Do::MakeBin => {
-                        // The code of a module does not move while it runs.
-                        let list: *const Arg = &self.modules[mod_id].code[o.pc as usize].args[5];
-                        let Ok(bin) = self.exec_bs_create_bin(idx, mod_id, &*list) else { slow!() };
+                        let list = (&(*code).segments).get_unchecked(o.a as usize);
+                        let Ok(bin) = self.exec_bs_create_bin(idx, mod_id, list) else { slow!() };
                         put!(o.c, Term::Bin(bin));
                         next!()
                     }

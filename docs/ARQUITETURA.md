@@ -302,9 +302,9 @@ No modo `packed`, o uso decide a forma da linha:
 
 ### 6.2 Carga de módulos
 
-`load_beam_bytes` lê os chunks e valida o arquivo. As instruções são verificadas, mas **não são guardadas decodificadas**: ficam os bytes originais. A decodificação ocorre em `BeamModule::unpack`, quando alguma função do módulo é chamada pela primeira vez.
+`load_beam_bytes` lê os chunks e valida o arquivo. As instruções são verificadas, mas **não são guardadas decodificadas**: ficam os bytes originais. Quando algo é chamado no módulo pela primeira vez, `BeamModule::prepare` anota onde cada função começa. Cada função é decodificada só quando ela mesma é chamada, por `Vm::entry`, e vira um `Piece`. Depois de traduzida para operações compactas (seção 7.1), as instruções decodificadas são descartadas. Se `step_proc` ou um stack trace precisar delas, `BeamModule::instructions` as decodifica de novo.
 
-Isso existe porque uma aplicação carrega centenas de módulos e usa poucos. Medindo 309 módulos do OTP, a memória ocupada caiu de 188 MB para 35 MB.
+Isso existe porque uma aplicação carrega centenas de módulos e usa poucos. Medindo 309 módulos do OTP, a memória ocupada caiu de 188 MB para 35 MB quando a decodificação passou a ser por módulo. Ao iniciar o Erlang, só 1.302 das 8.799 funções dos módulos em uso são decodificadas. Decodificar por função e guardar uma forma só levou o kproxy de 34 MB para 14,5 MB ao iniciar.
 
 Carregar uma nova versão de um módulo não apaga a anterior. Processos e funções criados com o código antigo continuam nele, como o Erlang exige.
 
@@ -330,6 +330,8 @@ flowchart TD
 - **Turnos.** Um processo executa até 2000 chamadas de função e cede a vez. Um laço infinito não trava os outros processos. A contagem é por chamada porque todo laço em Erlang é uma chamada.
 - **Mensagens.** Enviar é pôr o termo no fim da caixa do destino. Como tudo roda numa thread, o termo é compartilhado e **não copiado**, ao contrário da BEAM. As tabelas ETS são outro caso: veja a seção 6.1.
 - **Processos parados custam pouco.** Um processo esperando em `receive` devolve seu conjunto de registradores para uso dos demais (`park` e `unpark`).
+- **Campos raros à parte.** Monitores, aliases e opções de `process_flag/2` ficam em `Rare`, que só ocupa memória enquanto tem algo. O dicionário é um vetor ordenado até 32 chaves e uma árvore acima disso. Um processo parado ocupa cerca de 440 bytes.
+- **A tabela encolhe.** `Procs` guarda um ponteiro para cada processo, e a memória dele volta quando ele termina. O primeiro lugar vazio é usado antes, para o fim da tabela esvaziar e ser cortado.
 - **Índices reaproveitados.** O lugar de um processo encerrado na tabela é usado pelos próximos. O pid nunca se repete, e `pid_to_idx` faz a ligação entre os dois.
 
 ### 6.4 Quadros com contador
@@ -376,7 +378,7 @@ Esse contrato é o que mantém a VM simples de evoluir. O caminho rápido nunca 
 
 ### 7.1 Código compacto
 
-Na primeira execução do módulo, `Compact::new` traduz suas instruções em operações `Op` de 24 bytes, todas do mesmo tamanho, em sequência na memória. Os operandos já estão resolvidos em números:
+Na primeira chamada de uma função, `Compact::grow` traduz suas instruções em operações `Op` de 24 bytes, todas do mesmo tamanho, em sequência na memória. As operações de uma função nunca mudam de lugar, os saltos são distâncias dentro dela, e uma chamada a outra função do módulo guarda o endereço do destino na primeira vez. Os operandos já estão resolvidos em números:
 
 ```text
 bits 0-1   de onde vem: registrador X, registrador Y ou constante do módulo
@@ -411,7 +413,7 @@ Uma função de `direct` devolve `None` quando não pode atender. Nesse caso os 
 
 | Técnica | Onde está | Inspiração |
 | :--- | :--- | :--- |
-| Decodificação sob demanda | `BeamModule::unpack` | Compilação preguiçosa do V8 |
+| Decodificação por função, sob demanda | `Vm::entry`, `Piece` | Compilação preguiçosa do V8 |
 | Operações de tamanho fixo com operandos resolvidos | `Compact`, `Translator` | [Wasmi](https://wasmi-labs.github.io/blog/posts/wasmi-v2.0/) |
 | Último uso e alteração no lugar | `liveness`, `LAST` | Contagem de referências de Koka e Lean |
 | Destino guardado no ponto de chamada | `Link`, `direct` | *Inline caches* de JavaScript |
