@@ -1,0 +1,698 @@
+# Manual de arquitetura do Kylix
+
+Este manual explica o que é o Kylix, como ele transforma código Erlang em bytecode, como a máquina virtual executa esse bytecode e por que as coisas foram feitas assim. Ele foi escrito para quem vai mexer no projeto pela primeira vez. É preciso saber programar e ler um pouco de Erlang. Não é preciso conhecer a BEAM nem Rust a fundo.
+
+**Conteúdo**
+
+1. [O que é o Kylix](#1-o-que-é-o-kylix)
+2. [Conceitos necessários](#2-conceitos-necessários)
+3. [Visão geral](#3-visão-geral)
+4. [O compilador](#4-o-compilador)
+5. [Um exemplo do início ao fim](#5-um-exemplo-do-início-ao-fim)
+6. [A máquina virtual](#6-a-máquina-virtual)
+7. [O interpretador e suas otimizações](#7-o-interpretador-e-suas-otimizações)
+8. [BIFs, NIFs e as bibliotecas do OTP](#8-bifs-nifs-e-as-bibliotecas-do-otp)
+9. [Como o projeto se constrói](#9-como-o-projeto-se-constrói)
+10. [Testes](#10-testes)
+11. [Tarefas comuns](#11-tarefas-comuns)
+12. [Decisões e limites](#12-decisões-e-limites)
+13. [Por onde começar a leitura](#13-por-onde-começar-a-leitura)
+
+## 1. O que é o Kylix
+
+O Kylix tem duas partes que funcionam juntas ou separadas:
+
+- **Um compilador de Erlang**, escrito em Erlang. Ele lê arquivos `.erl` e gera arquivos `.beam`, o mesmo formato do compilador oficial. Os `.beam` rodam tanto no Erlang oficial quanto na VM do Kylix.
+- **Uma máquina virtual**, a Kylix VM, escrita em Rust sem nenhuma dependência externa. Ela executa arquivos `.beam`, inclusive os gerados pelo `erlc` oficial.
+
+O alvo de compatibilidade é o Erlang/OTP 29. O Kylix não cria uma linguagem nova nem bibliotecas próprias: a sintaxe é a do Erlang, e as bibliotecas são os módulos originais do OTP recompilados pelo próprio Kylix.
+
+Três regras orientam o projeto:
+
+| Regra | O que significa na prática |
+| :--- | :--- |
+| **Poucos arquivos** | O compilador tem 3 arquivos em `src/` e a VM tem 2 em `vm/`. Código novo entra nos arquivos existentes. |
+| **Código original do OTP** | Se uma função do OTP é escrita em Erlang, a VM roda essa função. Só o que no OTP é escrito em C é reescrito em Rust. |
+| **Comparar com o oficial** | O comportamento correto é o do Erlang oficial. Quase todos os testes rodam o mesmo código nos dois lados e comparam. |
+
+## 2. Conceitos necessários
+
+Quem já conhece a BEAM pode pular esta seção.
+
+| Termo | Significado |
+| :--- | :--- |
+| **OTP** | A distribuição oficial do Erlang: compilador, máquina virtual e bibliotecas (`stdlib`, `kernel` e outras). |
+| **BEAM** | A máquina virtual oficial do Erlang, e também o nome do seu bytecode. |
+| **ERTS** | A parte do OTP escrita em C que executa os programas. É o que a Kylix VM substitui. |
+| **Termo** | Qualquer valor em Erlang: inteiro, átomo, tupla, lista, mapa, binário, função. Termos nunca mudam depois de criados. |
+| **Átomo** | Um nome constante, como `ok` ou `error`. Internamente é um número que aponta para uma tabela de nomes. |
+| **Processo** | Uma linha de execução leve do Erlang, com pilha e caixa de mensagens próprias. Não é um processo do sistema operacional. |
+| **BIF** | Função embutida na máquina virtual, como `erlang:length/1`. |
+| **NIF** | Função nativa que pertence a uma biblioteca, como as de `crypto`. |
+| **ETS** | Tabelas em memória compartilhadas entre processos. |
+| **ETF** | Formato binário para serializar termos, usado por `term_to_binary/1`. |
+| **Chamada de cauda** | Chamada que é a última ação de uma função. Reaproveita o espaço da pilha, e por isso laços em Erlang são funções recursivas. |
+
+### Os registradores da BEAM
+
+O bytecode da BEAM usa registradores, e entender dois grupos basta para ler o resto do manual:
+
+- **Registradores X** (`{x,0}`, `{x,1}`, ...) passam argumentos e devolvem resultados. O resultado de uma função fica sempre em `{x,0}`. Uma chamada pode sobrescrever todos eles.
+- **Registradores Y** (`{y,0}`, `{y,1}`, ...) ficam na pilha e sobrevivem às chamadas. A função os reserva com `allocate` e os libera com `deallocate`.
+
+Outros dois detalhes aparecem em qualquer listagem. `{f,8}` é um rótulo, o destino de um desvio. `{f,0}` numa operação quer dizer que não há desvio: se ela falhar, gera uma exceção.
+
+## 3. Visão geral
+
+```mermaid
+flowchart TD
+    ERL["arquivo .erl"] --> FRONT["kylix_front.erl<br/>lexer, pré-processador, parser"]
+    FRONT -->|AST| MID["kylix_mid.erl<br/>simplificação para IR"]
+    MID -->|IR| BEAMGEN["kylix_beam.erl<br/>gerador de código e assembler"]
+    BEAMGEN --> BEAM["arquivo .beam"]
+    BEAM --> OFICIAL["Erlang oficial"]
+    BEAM --> LOADER["Kylix VM: loader"]
+    LOADER --> INTERP["interpretador"]
+    INTERP --> SCHED["escalonador de processos"]
+    INTERP --> BIF["BIFs e NIFs em Rust"]
+    OTP["módulos originais do OTP<br/>compilados pelo Kylix"] --> LOADER
+```
+
+| Caminho | Conteúdo |
+| :--- | :--- |
+| [`src/kylix_front.erl`](../src/kylix_front.erl) | Lexer, pré-processador, parser e ponte para `parse_transform` |
+| [`src/kylix_mid.erl`](../src/kylix_mid.erl) | Transformação da árvore sintática em representação intermediária |
+| [`src/kylix_beam.erl`](../src/kylix_beam.erl) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
+| [`src/kylix_boot.erl`](../src/kylix_boot.erl) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
+| [`src/kylix_helper.erl`](../src/kylix_helper.erl) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
+| [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
+| [`vm/kylix_bif.rs`](../vm/kylix_bif.rs) | Tudo o que no OTP é código C: BIFs, ETS, arquivos, rede, regex |
+| [`lib/`](../lib) | Gramáticas e templates, a aplicação `kylix` ([GRAMATICA.md](GRAMATICA.md)) |
+| [`wrapper/`](../wrapper) | Complemento do Compose usado por `make wrapper-ems-bus` |
+| [`shim/compile.erl`](../shim/compile.erl) | Substituto do módulo `compile` do OTP, para usar o Kylix com `rebar3` |
+| [`bin/`](../bin) | `erlc` e `kylix-run`, que põem o Kylix no lugar do compilador oficial |
+| [`test/`](../test) | Suítes de teste. `test/otp/` guarda um arquivo de casos por módulo do OTP |
+
+## 4. O compilador
+
+A compilação é uma sequência de três etapas. Cada arquivo recebe o resultado do anterior e não conhece os demais. O ponto de entrada é `kylix_beam:compile_file/2`, que chama as três em ordem.
+
+### 4.1 Front-end: de texto a árvore
+
+O `kylix_front.erl` faz quatro trabalhos:
+
+1. **Lexer.** Separa o texto em tokens. Trata as novidades recentes da linguagem, como strings de aspas triplas (EEP-64), sigilos (EEP-66) e floats em outras bases (EEP-75).
+2. **Pré-processador.** Resolve `-define`, `-include`, `-include_lib`, `-ifdef` e `-if`. Trabalha sobre tokens, não sobre texto.
+3. **Parser.** Monta a árvore sintática (AST). As declarações usam descida recursiva, em que cada construção tem uma função que a reconhece. As expressões usam o método de Pratt, em que cada operador tem um número de precedência. A tabela de precedências está comentada junto de `parse_expr`.
+4. **Ponte para `parse_transform`.** Algumas bibliotecas alteram a árvore durante a compilação, mas esperam o formato oficial. Quando o módulo pede isso, a AST do Kylix é convertida para o formato oficial, transformada e convertida de volta.
+
+O resultado é um mapa com o nome do módulo, as exportações, os records e a lista de funções. Cada nó da árvore é uma tupla com o tipo e a linha, como `{var, 4, 'Acc'}`.
+
+### 4.2 Middle-end: de árvore a IR
+
+A linguagem tem muitas construções parecidas. O `kylix_mid.erl` reduz todas a um conjunto pequeno de formas, a representação intermediária (IR). Assim o gerador de código só precisa lidar com cerca de vinte casos.
+
+| No código Erlang | Na IR |
+| :--- | :--- |
+| Várias cláusulas de uma função, `case`, `if` | Um único `case_e` com lista de cláusulas |
+| `maybe ... else ... end` | `case_e` aninhados |
+| Records tradicionais | Tuplas |
+| `fun(X) -> ... end` | Uma função comum do módulo, mais `make_fun` com as variáveis capturadas |
+| `[F(X) || X <- L]` | Uma função auxiliar recursiva que acumula o resultado |
+| Operador `A + B` | Chamada a `erlang:'+'` |
+
+Duas transformações merecem atenção:
+
+- **Variáveis viram números.** Cada variável recebe um número único dentro da função, em ordem de criação. Dois `X` em cláusulas diferentes passam a ser números diferentes, e o gerador não precisa mais pensar em escopo.
+- **Funções anônimas são extraídas.** Uma `fun` dentro de `sum/2` vira uma função do módulo com nome como `'-sum/2-fun-0-'`. As variáveis externas que ela usa entram como parâmetros extras, no fim da lista. É o mesmo esquema de nomes do OTP, e por isso esses nomes aparecem em stack traces.
+
+### 4.3 Back-end: de IR a bytecode
+
+O `kylix_beam.erl` percorre a IR e emite instruções BEAM. A convenção central é simples: **o resultado de qualquer expressão fica em `{x,0}`**. As funções `gen_expr` têm uma cláusula para cada forma da IR.
+
+#### Registradores e quadro na pilha
+
+O gerador dá a cada valor um registrador próprio, sem se preocupar com quantos são nem com a pilha. Depois, `allocate_registers` transforma isso no código final, em passagens curtas:
+
+| Passagem | O que faz |
+| :--- | :--- |
+| `known_facts` | Lembra o que os testes já descobriram. Se `X` já foi testado como tupla, a cláusula seguinte não pergunta de novo, e um desvio vai direto à primeira cláusula que ainda pode servir |
+| `place_frames` | Decide onde o quadro nasce: só nos caminhos que chamam alguém, e o mais tarde possível. Uma função que não chama ninguém não tem quadro |
+| `liveness` | De trás para frente, descobre que valores ainda serão lidos após cada instrução e quais atravessam uma chamada |
+| `conflicts`, `color` | Valores necessários ao mesmo tempo não dividem registrador. Uma cópia tenta usar o mesmo da origem, e assim deixa de existir |
+| `rewrite`, `clean` | Escrevem as instruções finais, sem cópias inúteis e sem saltos para a linha seguinte |
+| `make_selects` | Troca quatro ou mais comparações seguidas por um `select_val` |
+
+Um valor que atravessa uma chamada vai para a pilha (`{y,N}`). Os outros ficam em `{x,N}`. As marcas de `try` ocupam o fim do quadro, com a mais interna primeiro: ao procurar quem trata uma exceção, a VM percorre os registradores Y em ordem e encontra o tratador certo.
+
+Os `.beam` também rodam no Erlang oficial, que tem coletor de lixo. Por isso as instruções que alocam informam quantos registradores X têm valor, e `fill` preenche os que estiverem vazios. O `beam_validator` do OTP confere essas regras e é a melhor ferramenta para testar mudanças aqui.
+
+#### Técnicas de geração de código
+
+- **Chamadas de cauda.** O parâmetro `IsTail` acompanha toda a geração e diz se a expressão é a última da função. Nesse caso a chamada vira `call_last`, que libera a pilha antes de saltar.
+- **Resultado direto no destino.** Se o próximo passo só guardaria `{x,0}` em `{y,3}`, `move_result` altera a instrução anterior para escrever logo em `{y,3}`.
+- **Operadores como instruções.** `A + B` vira `gc_bif '+'`, e não uma chamada de função. A lista está em `is_inline_bif`.
+- **Guards como testes.** `when X > 0` vira uma instrução de comparação com desvio, sem criar `true` ou `false`.
+
+#### O arquivo `.beam`
+
+O assembler converte as instruções em bytes. O arquivo é um contêiner IFF: uma sequência de blocos (*chunks*), cada um com nome de quatro letras.
+
+| Chunk | Conteúdo |
+| :--- | :--- |
+| `AtU8` | Nomes dos átomos |
+| `Code` | As instruções |
+| `ImpT`, `ExpT`, `LocT` | Funções importadas, exportadas e locais |
+| `FunT` | Funções anônimas |
+| `LitT` | Constantes, como listas e tuplas fixas |
+| `StrT` | Bytes usados na construção de binários |
+| `Line` | Arquivo e linha de cada ponto do código |
+| `Attr`, `CInf` | Atributos do módulo e informações de compilação |
+| `Recs` | Definições de records nativos (EEP-79) |
+
+A saída é **determinística**: o mesmo fonte sempre gera os mesmos bytes. Os testes de bootstrap dependem disso. O campo `CInf` registra `{version, "kylix-1.0.0"}`, útil para conferir quem compilou um arquivo.
+
+O compilador também aceita arquivos `.S`, com instruções BEAM escritas à mão, usados para o módulo `prim_eval` do OTP.
+
+## 5. Um exemplo do início ao fim
+
+As saídas abaixo são reais, do próprio projeto. O programa soma os elementos de uma lista:
+
+```erlang
+-module(demo).
+-export([sum/2]).
+
+sum([H | T], Acc) -> sum(T, Acc + H);
+sum([], Acc) -> Acc.
+```
+
+**1. AST** (saída do front-end). É a estrutura do texto, com nomes e linhas:
+
+```erlang
+{func,4,sum,2,
+ [{clause,4,
+   [{cons,4,{var,4,'H'},{var,4,'T'}},{var,4,'Acc'}],
+   [],
+   [{call,4,{local,sum},
+     [{var,4,'T'},{binop,4,'+',{var,4,'Acc'},{var,4,'H'}}]}]},
+  {clause,5,[{nil,5},{var,5,'Acc'}],[],[{var,5,'Acc'}]}]}
+```
+
+**2. IR** (saída do middle-end). As duas cláusulas viraram um `case_e` sobre os parâmetros 1 e 2. Os nomes viraram números: `H` é 3, `T` é 4 e `Acc` é 5 na primeira cláusula e 6 na segunda. O operador virou uma chamada:
+
+```erlang
+{case_e,4,
+ [{var,1},{var,2}],
+ [{ir_clause,4,
+   [{p_cons,{p_var,3},{p_var,4}},{p_var,5}],
+   [],
+   {call_local,4,sum,2,
+    [{var,4},{call_ext,4,erlang,'+',[{var,5},{var,3}]}]}},
+  {ir_clause,5,[{p_lit,[]},{p_var,6}],[],{var,6}}],
+ function_clause}
+```
+
+**3. Bytecode** (saída do back-end). Os comentários foram acrescentados aqui:
+
+```erlang
+{label,1}
+{func_info,{atom,demo},{atom,sum},2}    % erro function_clause
+{label,2}                               % entrada da função
+{test,is_nonempty_list,{f,8},[{x,0}]}   % senão, vai para a 2ª cláusula
+{get_list,{x,0},{x,2},{x,0}}            % x2 = H, x0 = T
+{gc_bif,'+',{f,0},3,[{x,1},{x,2}],{x,1}}% x1 = Acc + H
+{call_only,2,{demo,sum,2}}              % repete
+{label,8}
+{test,is_nil,{f,1},[{x,0}]}             % senão, nenhuma cláusula serviu
+{move,{x,1},{x,0}}                      % devolve Acc
+return
+```
+
+A função não chama outra, então não usa a pilha. `T` e a soma já nascem nos registradores em que a próxima volta os espera, e nenhuma cópia sobra no laço.
+
+**4. Operações compactas** (dentro da VM, na primeira execução). O `*` marca o último uso de um registrador:
+
+```text
+ 1  IsType    x0 é lista?    senão vai para 5
+ 2  GetList   x0*      -> x2, x0
+ 3  Add       x1, x2   -> x1
+ 4  CallOnly  vai para 1
+ 5  IsType    x0 é []?       senão, erro
+ 6  Move      x1*      -> x0
+ 7  Return
+```
+
+Em `GetList x0*`, a VM sabe que ninguém mais lerá aquela lista por `x0`: se o pedaço da lista não tiver outro dono, o elemento sai dele sem mexer em contador. A [seção 7](#7-o-interpretador-e-suas-otimizações) explica essas técnicas.
+
+## 6. A máquina virtual
+
+A VM é um programa que carrega módulos `.beam`, cria processos Erlang e os executa em turnos, **num único núcleo do processador**. Quase tudo depende de uma estrutura, `Vm`, em `kylix_vm.rs`. Ela guarda a tabela de átomos, os módulos, os processos, as tabelas ETS, os temporizadores e os sockets.
+
+### 6.1 Termos
+
+Todo valor Erlang é um `Term`, um `enum` de Rust com 16 bytes:
+
+- **Valores imediatos** cabem no próprio termo: inteiros de 64 bits, floats, átomos, pids, `[]`. Copiá-los é copiar 16 bytes.
+- **Valores compostos** guardam um ponteiro com contagem de referências (`Rc`): tuplas, mapas, binários, funções e inteiros grandes. Copiar um deles só aumenta o contador. Uma lista guarda o número de uma linha da tabela, que tem o contador.
+
+| Tipo | Representação |
+| :--- | :--- |
+| Lista | Corrente de pedaços de até 256 bytes, achados por uma tabela. Ver [LISTAS.md](LISTAS.md) |
+| Tupla | Vetor de termos |
+| Mapa | Árvore balanceada que compartilha nós entre versões. Alterar uma chave num mapa grande cria poucos nós novos |
+| Binário de até 64 bytes | Um só bloco: contador e tamanho (8 bytes) e depois os bytes. Um pedaço é uma cópia |
+| Binário maior | Referência aos bytes, com posição e tamanho em bits. Um pedaço com mais de 64 bytes aponta para os mesmos bytes. Acrescentar ao fim, como em `<<Acc/binary, X>>`, escreve depois dos bytes que já estão lá, sem copiá-los: quem tinha o valor antigo não vê os novos |
+| Inteiro grande | `BigInt` próprio, usado quando não cabe em 64 bits |
+
+A memória é liberada quando o contador chega a zero. **Não há coletor de lixo nem pausas de coleta.** Contagem de referências costuma falhar com ciclos, mas termos Erlang são imutáveis e nunca formam ciclos.
+
+O módulo `memory`, no início do arquivo, define a interface `Allocator` e os alocadores que a implementam. A variável `KYLIX_ALLOC` escolhe um deles para uma execução:
+
+| Nome | O que é |
+|---|---|
+| `pages` | O padrão, descrito abaixo |
+| `malloc` | O do sistema, para comparar |
+| `check` | Para achar erros no código `unsafe`. Para a VM se um bloco é liberado duas vezes ou escrito depois de liberado |
+
+A interface tem cinco funções: `start`, `alloc`, `free`, `tick`, chamada uma vez por segundo, e `sparse`, que diz se vale a pena tirar um bloco de onde está. **Para testar um algoritmo novo**, implemente a interface e acrescente uma linha na lista `allocators!`. O que é comum fica fora dela: blocos com mais de 1024 bytes, outras threads e a reserva de endereços. A escolha não usa ponteiros de função e não mudou os tempos medidos.
+
+O alocador `pages` segue a ideia do mimalloc:
+
+- **Páginas.** Blocos de até 1024 bytes vêm de páginas de 64 KB, cada uma com blocos de um só tamanho, múltiplo de 16. Os maiores ficam com o `malloc`.
+- **Alocar e liberar** é retirar e devolver um bloco na lista da página. O endereço do bloco, arredondado para 64 KB, dá a página.
+- **Devolução.** A página conta os blocos em uso, então a VM sabe quando ela fica vazia. A cada segundo, `memory::tick` devolve ao sistema as páginas vazias que não fizeram falta desde a vez anterior, até 128 MB por vez para não causar pausa.
+- **Threads.** Só a thread da VM usa as páginas. Um bloco liberado por outra entra numa fila que o `tick` recolhe.
+- **Limite.** Só os blocos das listas mudam de lugar. Uma página com um só bloco de outro tipo continua ocupada.
+
+**Tabelas ETS.** O módulo `ets` separa as operações de uma tabela do modo de guardar as linhas, que é a interface `Rows`. A variável `KYLIX_ETS` escolhe um modo para uma execução:
+
+| Nome | O que é |
+|---|---|
+| `packed` | O padrão: linhas compactadas em bytes |
+| `terms` | Linhas como termos, para comparar |
+
+No modo `packed`, o uso decide a forma da linha:
+
+- **Linha nova** entra compactada em um só bloco, sem ponteiros. Inteiros pequenos, átomos comuns e tamanhos ocupam 1 byte.
+- **Linha em uso.** Lida duas vezes em pouco tempo ou alterada, volta a ser termo. As leituras seguintes não remontam nada.
+- **Linha parada.** Depois de um segundo sem uso, é compactada de novo. São no máximo 256 linhas prontas por tabela.
+- **Partes grandes.** Uma parte com mais de 16 KB, ou com mais de 256 bytes e usada também por outros, fica como termo dentro da linha.
+- **Busca.** `select` e `match` comparam o padrão com os bytes e só remontam as colunas usadas das linhas que podem servir.
+- **Chaves.** A árvore guarda 8 bytes por chave na mesma ordem dos termos. Quase sempre eles bastam para comparar, sem abrir a linha.
+
+### 6.2 Carga de módulos
+
+`load_beam_bytes` lê os chunks e valida o arquivo. As instruções são verificadas, mas **não são guardadas decodificadas**: ficam os bytes originais. A decodificação ocorre em `BeamModule::unpack`, quando alguma função do módulo é chamada pela primeira vez.
+
+Isso existe porque uma aplicação carrega centenas de módulos e usa poucos. Medindo 309 módulos do OTP, a memória ocupada caiu de 188 MB para 35 MB.
+
+Carregar uma nova versão de um módulo não apaga a anterior. Processos e funções criados com o código antigo continuam nele, como o Erlang exige.
+
+### 6.3 Processos e escalonador
+
+Cada `Process` tem registradores, pilha, caixa de mensagens, dicionário, links e monitores. O laço principal é `run_scheduler`:
+
+```mermaid
+flowchart TD
+    A["Acordar temporizadores e entregar sinais"] --> B{"Há processo pronto?"}
+    B -->|sim| C["Executar o primeiro da fila"]
+    C --> D{"Como parou?"}
+    D -->|"Yield: fim do turno"| E["Volta ao fim da fila"]
+    D -->|"Waiting: receive vazio"| F["Fica fora da fila até chegar mensagem ou prazo"]
+    D -->|"Done ou exceção sem tratador"| G["Encerra e avisa links e monitores"]
+    E --> A
+    F --> A
+    G --> A
+    B -->|não| H["Dormir até E/S ou próximo prazo"]
+    H --> A
+```
+
+- **Turnos.** Um processo executa até 2000 chamadas de função e cede a vez. Um laço infinito não trava os outros processos. A contagem é por chamada porque todo laço em Erlang é uma chamada.
+- **Mensagens.** Enviar é pôr o termo no fim da caixa do destino. Como tudo roda numa thread, o termo é compartilhado e **não copiado**, ao contrário da BEAM. As tabelas ETS são outro caso: veja a seção 6.1.
+- **Processos parados custam pouco.** Um processo esperando em `receive` devolve seu conjunto de registradores para uso dos demais (`park` e `unpark`).
+- **Índices reaproveitados.** O lugar de um processo encerrado na tabela é usado pelos próximos. O pid nunca se repete, e `pid_to_idx` faz a ligação entre os dois.
+
+### 6.4 Quadros com contador
+
+Uma função como `m([H | T]) -> [H + 1 | m(T)]` chama a si mesma antes de terminar, e cada elemento da lista deixa um quadro na pilha. Esses quadros são todos iguais: mesmo endereço de retorno e mesmo tamanho. Por isso `push_frame` não cria outro: soma 1 ao contador do último (`Frame::again`). Só os registradores Y de cada volta ocupam espaço, lado a lado.
+
+`pop_frame` desfaz uma volta por vez, e o resto da VM não percebe a diferença. As exceções funcionam sem nenhum caso especial.
+
+Na volta, `[y | x0]`, `deallocate` e `return` viram uma única operação, `PutLists`. Enquanto o retorno levar ao mesmo lugar, ela segue montando a lista, sem voltar ao laço do interpretador. Os pedaços de lista são gravados do último elemento para o primeiro, que é justamente a ordem da volta. Um `map` de 3 milhões de elementos gasta na pilha uns 15 bytes por elemento, contra 117 antes.
+
+### 6.5 Exceções
+
+`unwind_exc` procura uma marca de `try` ou `catch` nos registradores Y da função atual. Se não acha, descarta a função da pilha e tenta na que a chamou. Sem nenhum tratador, o processo termina com o motivo da exceção.
+
+Montar um stack trace é caro, e a maioria dos tratadores o ignora. Por isso `raw_stack` guarda só os endereços de retorno. A lista que o programa vê é feita por `cook`, quando o código a pede.
+
+### 6.6 Início do sistema
+
+O executável é um só, com vários nomes, como o BusyBox. `main` olha o nome com que foi chamado: `erl`, `erlc`, `escript`, `epmd` ou `kylix_vm`. Como `erl`, faz o papel do `erlexec`: monta os argumentos e cria o primeiro processo em `erl_init:start/2`. Daí em diante é tudo código do OTP: o `init` lê o arquivo `.boot`, sobe o carregador de código, o logger, o `kernel` e a `stdlib`. Releases feitas com `relx` começam do mesmo jeito.
+
+Os módulos do ERTS (`erlang`, `init`, `prim_file` e outros) vão embutidos no executável. A opção `-main` é executada por `kylix_boot:main/0`.
+
+| Opção | Efeito |
+| :--- | :--- |
+| `-pa DIR` | Acrescenta uma pasta de `.beam`. Os módulos do OTP têm prioridade sobre ela |
+| `-main M [args]` | Chama `M:main([args])` |
+| `-run M F [args]` | Chama `M:F()`, ou `M:F([args])` se houver argumentos |
+| `-eval "EXPR"` | Avalia uma expressão |
+| `-print` | Imprime o resultado |
+
+## 7. O interpretador e suas otimizações
+
+A VM tem **dois interpretadores** que cooperam:
+
+| | `run_compact` | `step_proc` |
+| :--- | :--- | :--- |
+| Papel | Caminho rápido | Caminho completo |
+| Lê | Operações compactas (`Op`) | Instruções BEAM decodificadas (`Instr`) |
+| Cobre | As instruções mais usadas, nos casos comuns | Todas as instruções suportadas, inclusive erros |
+
+A execução começa sempre em `run_compact`. Diante de algo que não sabe fazer, ele para **antes** de alterar qualquer coisa e devolve `Stop::Slow`. O `step_proc` executa aquela mesma instrução e o controle volta ao caminho rápido.
+
+Esse contrato é o que mantém a VM simples de evoluir. O caminho rápido nunca precisa tratar erros: na dúvida, desiste. Só existe uma implementação de cada mensagem de erro.
+
+### 7.1 Código compacto
+
+Na primeira execução do módulo, `Compact::new` traduz suas instruções em operações `Op` de 24 bytes, todas do mesmo tamanho, em sequência na memória. Os operandos já estão resolvidos em números:
+
+```text
+bits 0-1   de onde vem: registrador X, registrador Y ou constante do módulo
+bit  2     este é o último uso do registrador
+demais     índice
+```
+
+Ler um operando é escolher um endereço base e somar um índice, sem testar o tipo do operando. Os rótulos viram a posição da operação de destino.
+
+### 7.2 Análise de último uso
+
+A função `liveness` percorre cada função de trás para frente e descobre quais registradores ainda serão lidos após cada instrução. Se um registrador não será mais lido, sua leitura recebe a marca `LAST`.
+
+Com a marca, o valor é **movido** em vez de copiado, e o contador de referências não muda. A consequência maior vem depois: se um mapa, uma tupla ou uma lista chega a uma operação com um único dono, ninguém mais pode observá-lo. A VM então **altera o valor no lugar**, e o programa vê o mesmo resultado de uma cópia.
+
+```erlang
+%% Se M não é usado depois daqui, o mapa é alterado sem copiar nada
+M#{contador := N + 1}
+```
+
+É a mesma ideia das linguagens Koka e Lean. Nenhuma anotação no código Erlang é necessária.
+
+### 7.3 Chamadas ligadas
+
+Chamar `lists:map/2` exige descobrir o módulo pelo nome e a função pela tabela de exportações. Cada ponto de chamada guarda o destino que encontrou (`Link`), junto da versão do código. A versão, `code_version`, muda sempre que algum módulo é carregado, e então os destinos são procurados de novo.
+
+Para as BIFs mais usadas, o ponto de chamada guarda um ponteiro para a função Rust. A lista está em `direct`, em `kylix_bif.rs`. Essas funções recebem **a posse** dos argumentos, e assim `lists:reverse/2`, por exemplo, muda os elementos de um pedaço para outro sem mexer em contadores.
+
+Uma função de `direct` devolve `None` quando não pode atender. Nesse caso os argumentos precisam estar intactos, porque a versão completa da BIF será chamada com eles.
+
+### 7.4 Resumo das técnicas
+
+| Técnica | Onde está | Inspiração |
+| :--- | :--- | :--- |
+| Decodificação sob demanda | `BeamModule::unpack` | Compilação preguiçosa do V8 |
+| Operações de tamanho fixo com operandos resolvidos | `Compact`, `Translator` | [Wasmi](https://wasmi-labs.github.io/blog/posts/wasmi-v2.0/) |
+| Último uso e alteração no lugar | `liveness`, `LAST` | Contagem de referências de Koka e Lean |
+| Destino guardado no ponto de chamada | `Link`, `direct` | *Inline caches* de JavaScript |
+| Páginas por tamanho de bloco | `memory` | mimalloc |
+| Quadros iguais com um contador | `push_frame`, `PutLists` | |
+| Stack trace sob demanda | `raw_stack`, `cook` | A própria BEAM |
+| Comparação de átomos pelos 8 primeiros bytes | `cmp_atoms` | |
+
+### 7.5 Desempenho
+
+Medições de 23/12/2026 contra o OTP 29, em microssegundos por operação. Valores menores são melhores. Elas servem de ordem de grandeza e variam com a máquina.
+
+| Operação | OTP 29 | Kylix |
+| :--- | ---: | ---: |
+| Criar e encerrar um processo | 0,82 | 0,34 |
+| Mensagem de ida e volta | 0,38 | 0,19 |
+| Operação em ETS | 0,85 | 0,35 |
+| Lançar e capturar exceção | 0,026 | 0,076 |
+| Chamada recursiva simples (`fib`) | 0,0028 | 0,044 |
+| Ordenação | 0,031 | 0,65 |
+| JSON | 0,36 | 10,5 |
+
+O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte o bytecode em código de máquina (JIT) e o Kylix o interpreta.
+
+## 8. BIFs, NIFs e as bibliotecas do OTP
+
+### 8.1 O que é nativo
+
+As bibliotecas têm código Erlang e código C. A VM usa o Erlang original e fornece em Rust só a parte C. A função `is_native` decide, para cada `Módulo:Função/Aridade`, se a implementação está em `kylix_bif.rs`:
+
+- todo o módulo `erlang` e os outros módulos embutidos no ERTS, listados em `PRELOADED`;
+- funções específicas de módulos mistos, listadas em `otp_native::is_native`. De `lists`, por exemplo, `reverse/2` e `keyfind/3` são nativas, enquanto `map/2` roda o código Erlang.
+
+### 8.2 Caminho de uma chamada
+
+```mermaid
+flowchart TD
+    A["chamada M:F(Args)"] --> B{"is_native?"}
+    B -->|não| C["entra no código BEAM do módulo"]
+    B -->|sim| D{"está em direct?"}
+    D -->|sim| E["função Rust ligada ao ponto de chamada"]
+    E -->|None| F["try_bif"]
+    D -->|não| F
+    F --> G["bif_erlang, bif_lists, bif_maps, ets::call..."]
+    C -->|"módulo ausente"| H["error_handler do OTP tenta carregar"]
+```
+
+Uma BIF devolve `Ok(termo)` ou `Err(Exc)`. O `bif_error` completa o erro com o nome da função e os argumentos, para que o stack trace seja igual ao do OTP.
+
+As NIFs seguem outro caminho. Ao decodificar um módulo listado em `NIF_LIBS`, como `prim_file`, a VM troca o corpo de cada função nativa por uma instrução interna, `OP_NIF`, que chama a implementação em Rust. Quando o módulo chama `erlang:load_nif/2`, a ligação já está feita, e a BIF só confirma que a biblioteca é conhecida.
+
+### 8.3 Principais submódulos de `kylix_bif.rs`
+
+| Submódulo | Responsabilidade |
+| :--- | :--- |
+| `ets` | Tabelas ETS e *match specs* |
+| `file_nif` | Arquivos (`prim_file`) e buffers |
+| `inet_drv` | TCP, UDP e opções de socket |
+| `packet_parser` | Separação de pacotes, inclusive HTTP |
+| `port_program` | Programas externos com `open_port` |
+| `regex` | Motor de expressões regulares do módulo `re` |
+| `zlib_nif` | Compressão |
+| `crypto_nif` | O NIF de `crypto`: hashes, MAC, cifras, chaves públicas e números aleatórios, pela `libcrypto` do sistema |
+| `tty_nif` | Terminal interativo |
+
+### 8.4 Distribuição
+
+O submódulo `dist` faz o que o `dist.c` faz no OTP: leva os sinais entre nós já conectados, como mensagens, links, monitores, `spawn` remoto e saídas. O aperto de mão, a conversa com o epmd, os *ticks* e a escolha das conexões são o código Erlang original do `kernel`. O outro nó pode ser Kylix, Erlang ou Java.
+
+- **Pacotes.** Cada sinal é um pacote com uma tupla de controle e, às vezes, um segundo termo. A VM não pede cache de átomos nem fragmentos, então nenhum pacote depende do anterior.
+- **Pids de outros nós.** Continuam sendo um `u64`: o bit 63 marca que é externo e o resto guarda o nó, o serial e o número. Os que não cabem vão para uma tabela.
+- **Ordem.** Pids e portas são comparados primeiro pelo número e só depois pelo nó, para que todos os nós ordenem igual. O `global` depende disso para suas travas.
+- **Funs desconhecidas.** Uma fun de uma versão de módulo que não existe aqui vira `FunVal::Unknown`: pode ser guardada, comparada e reenviada, mas não chamada.
+
+### 8.5 O compilador dentro da árvore do OTP
+
+`erlc` e `rebar3` chamam o `compile.erl` do OTP. Na geração da árvore, `kylix_otp_lib:patch/1` altera só o ponto em que esse módulo passaria ao gerador de código oficial: ali ele chama `kylix_beam:erl_module/4`. Avisos, erros, `parse_transform` e documentação continuam sendo os do OTP.
+
+### 8.6 Helpers: trocar funções de um módulo compilado
+
+Um helper é um módulo que troca ou acrescenta funções em outro, que já está compilado e não sabe de nada. O uso principal é um `.beam` do OTP ou de terceiros em que uma só função depende de algo que a VM não tem: troca-se essa função, em vez de implementar o módulo em Rust.
+
+```erlang
+-module(foo_helper).
+-helper(foo).                  % o módulo que recebe as funções
+-replace([calc/1]).            % trocada de propósito
+-export([calc/1, dobro/1]).    % dobro/1 é nova em foo
+
+calc(X) when X < 0 -> 0;
+calc(X) -> inherited(X).       % a versão original
+dobro(X) -> X * 2.
+```
+
+**Como ativar.** Carregar o módulo de um helper não troca nada. A ativação é um pedido explícito, para que uma dependência não altere o sistema sem ninguém saber. Há duas formas:
+
+- **Na partida.** `KYLIX_HELPERS` recebe arquivos `.beam` ou pastas, separados por `:`. A VM os ativa antes de qualquer programa. Um erro neles impede a partida.
+- **Com o sistema no ar.** O módulo `kylix_helper` ativa, desativa e lista.
+
+```bash
+erlc -o helpers foo_helper.erl
+KYLIX_HELPERS=helpers erl
+```
+
+```erlang
+kylix_helper:load(foo_helper).     % ok | {error, {{foo, calc, 1}, Motivo}} | {error, Motivo}
+kylix_helper:unload(foo_helper).   % ok: volta o original, e o módulo continua carregado
+kylix_helper:list().               % [{{foo, calc, 1}, foo_helper, replaced}, ...]
+```
+
+A ativação é tudo ou nada: se uma função não puder ser trocada, nenhuma é. O alvo pode ser carregado depois do helper, ou recarregado, e recebe as trocas nesse momento. Recarregar o módulo de um helper ativo mantém a ativação, com o código novo.
+
+O estado na lista é `replaced`, `added`, `waiting` (o módulo ainda não foi carregado) ou `{ignored, Motivo}`.
+
+**Como funciona.** `BeamModule::redirect` acrescenta no fim do código do módulo uma entrada nova, que salta para o helper, e aponta para ela o rótulo da função. Nada muda de lugar, então os processos que estavam no meio da função continuam. Chamadas de fora, chamadas internas, funs e `apply` usam esse rótulo e chegam ao helper. As outras funções não pagam nada. O corpo original fica exportado com o nome `'inherited calc'`, que o compilador usa no lugar de `inherited(...)`. Com o `erlc` oficial, escreva `foo:'inherited calc'(X)`.
+
+Nas funções nativas, `is_native` responde que não quando há um helper, e a chamada segue para o código do módulo. A função em Rust continua ao alcance de `inherited`.
+
+**Regras:**
+
+| Situação | Resultado |
+|---|---|
+| O módulo já tem a função e ela não está em `-replace` | erro `not_in_replace` |
+| `-replace` cita uma função que o módulo não tem | erro `no_such_function` |
+| `-replace` cita uma função que o helper não exporta | erro `not_exported` |
+| Outro helper já cuida da mesma função | erro `in_another_helper` |
+| A função de `erlang` é uma instrução (`+`, `hd/1`, `length/1`, `apply/3`…) | erro `is_an_instruction` |
+| `-helper({foo, Vsn})` e o `-vsn` do módulo é outro | erro `other_version`; na partida, aviso, e o helper é ignorado |
+
+Se o módulo só for carregado depois do helper, os erros que dependem dele viram aviso na saída de erro, e o helper inteiro é ignorado.
+
+**Cuidados:**
+
+- A função nova deve devolver o mesmo tipo de valor que a original. O compilador pode ter tirado testes de quem a chama dentro do módulo, contando com esse tipo.
+- Uma função que o compilador embutiu em outra (`-compile(inline)`) não é trocada nesses lugares.
+- Uma função não exportada é trocada só dentro do módulo dela, e continua invisível de fora.
+- Trocar uma função que o próprio sistema usa afeta o sistema inteiro, inclusive o compilador. Um helper de `erlang:md5/1` que mude o resultado, por exemplo, faz o `erlc` falhar.
+- Só o Kylix entende helpers. No Erlang oficial, eles são módulos comuns, sem efeito em outros.
+
+## 9. Como o projeto se constrói
+
+O compilador é escrito em Erlang e compila a si mesmo. O processo, chamado de *bootstrap*, prova que o resultado é estável:
+
+```mermaid
+flowchart LR
+    S["src/*.erl"] --> S0["stage0<br/>feito pelo erlc oficial"]
+    S0 -->|compila src| S1["stage1<br/>feito pelo stage0"]
+    S1 -->|compila src| S2["stage2<br/>feito pelo stage1"]
+    S2 -->|"compila src, dentro da Kylix VM"| S3["stage3"]
+    S1 -.->|"bytes iguais"| S2
+    S2 -.->|"bytes iguais"| S3
+```
+
+- **stage1 igual a stage2** mostra que o compilador gerado pelo Kylix se comporta como o gerado pelo `erlc`.
+- **stage2 igual a stage3** mostra que a Kylix VM executa um programa grande, o próprio compilador, com o mesmo resultado do Erlang oficial.
+
+| Comando | O que faz |
+| :--- | :--- |
+| `make bootstrap` | Gera e compara os stages 1 e 2 |
+| `make otp` | Recompila as bibliotecas do OTP com o Kylix, usando Docker |
+| `make vm` | Compila a VM com `rustc` em `build/kylix_vm` |
+| `make stage3` | Faz tudo isso e compara o stage 3 |
+
+São necessários Rust, um `erl` (o do Kylix serve, com `make wrapper`), Docker com BuildKit, `git` e `make`. Os requisitos completos estão no [README](../README.md#requisitos).
+
+Primeiro programa:
+
+```sh
+make stage3
+./build/kylix_vm -pa build/stage3 -main kylix_beam -o /tmp demo.erl
+./build/kylix_vm -pa /tmp -print -eval 'demo:sum([1,2,3], 0).'
+```
+
+## 10. Testes
+
+| Comando | O que verifica |
+| :--- | :--- |
+| `make test-compat` | Programas compilados por `erlc` e por Kylix dão o mesmo resultado no Erlang oficial |
+| `make test-vm` | Recursos da VM: processos, memória, exceções, ETS, rede, entre outros |
+| `make test-bifs` | 350 chamadas a BIFs comparadas com o Erlang oficial |
+| `make test-fuzz` | 300 funções aleatórias executadas nas três combinações de compilador e VM |
+| `make test-otp` | Suítes oficiais do compilador do OTP |
+| `make test-emsutil` | Módulos reais do ems-bus nas três combinações |
+| `make test-emsbus` | O ems-bus compilado com `rebar3` e Kylix, no Erlang oficial |
+| `make test-emsbus-vm` | O ems-bus dentro da Kylix VM: HTTP, OAuth2 e LDAP |
+| `make test-java` | Mensagens e `ping` com um nó Java (JInterface). Precisa de JDK |
+| `make test-otp-libs` | Módulos do OTP: exportações e casos rápidos. Roda no build da imagem |
+| `make test-otp-full` | Cerca de 8 mil casos isolados do OTP. Leva alguns minutos |
+| `make test-dist` | Dois nós: mensagens, links, monitores, `global`, `rpc` e reconexão. `OTHER=` troca o segundo nó por um Erlang oficial |
+| `make test-crypto` | 2881 chamadas a `crypto` comparadas com o Erlang oficial, e cada lado aceita as chaves, assinaturas e cifras do outro |
+| `make test-tls` | TLS 1.2 e 1.3 entre Kylix e Erlang oficial, nos dois sentidos |
+| `make test-helper` | Troca e acréscimo de funções em módulos compilados (seção 8.6) |
+| `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
+| `make test-kproxy` | O [kproxy](https://github.com/evertonagilar/kproxy), um proxy reverso em repositório próprio (`git submodule update --init`), no Kylix e no Erlang oficial |
+
+`make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper` e o `test-grammar`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
+
+O `test-otp-full` **termina com erro mesmo em estado normal**, porque ainda há diferenças conhecidas. O que importa é comparar o relatório `build/otp-libs/full.tsv` com o de antes da sua mudança. Em 24/12/2026 eram 7795 casos iguais de 8032. Funções que dependem da hora atual, como `httpd_util:rfc1123_date/0`, às vezes mudam de resultado entre execuções.
+
+## 11. Tarefas comuns
+
+### Investigar uma falha na VM
+
+- `KYLIX_TRACE_EXC=1` imprime toda exceção que encerra um processo.
+- `KYLIX_TRACE_UNDEF=1` imprime chamadas a funções inexistentes. É o primeiro lugar a olhar quando falta uma BIF.
+- Uma compilação com `-C overflow-checks=on -C debug-assertions=on` acusa estouro de inteiros.
+- Rode o mesmo `.beam` no Erlang oficial. Se ele falhar lá também, o problema está no compilador. Se só falhar aqui, está na VM.
+
+### Contornar uma função que a VM não tem
+
+Se só uma função de um módulo depende de algo que falta, escreva um helper (seção 8.6). Uma BIF nova só compensa quando muitos programas precisam dela ou quando ela tem de ser rápida.
+
+### Acrescentar uma BIF
+
+1. Confirme que ela é escrita em C no OTP. Se for Erlang, o módulo original deve funcionar, e o que falta é outra coisa.
+2. Implemente-a na função do módulo em `kylix_bif.rs`, como `bif_erlang` ou `bif_maps`, casando nome e aridade.
+3. Se o módulo não for `erlang` nem estiver em `PRELOADED`, declare-a em `otp_native::is_native`.
+4. Produza os mesmos erros do OTP. `vm.make_error("badarg")` cobre o caso mais comum.
+5. Acrescente casos em `test/kylix_bif_test.erl`.
+6. Só a inclua em `direct` se uma medição mostrar que ela é muito chamada.
+
+### Acrescentar uma instrução BEAM
+
+1. Declare o número de operandos em `op_arity`.
+2. Implemente-a em `step_proc`. Isso já basta para funcionar.
+3. Se ela escreve em registradores, inclua os operandos de destino em `written`. Se lê registradores X que não aparecem nos operandos, trate isso em `liveness`. **Um erro aqui faz a VM apagar valores ainda em uso.**
+4. Se for frequente, acrescente uma operação em `Do`, a tradução em `translate` e a execução em `run_compact`.
+
+### Acrescentar sintaxe ao compilador
+
+1. Reconheça a construção em `kylix_front.erl` e crie um nó de AST.
+2. Reduza-a em `kylix_mid.erl` às formas que a IR já tem. Só crie uma forma nova se não houver como.
+3. Se criou uma forma, gere código para ela em `gen_expr`.
+4. Trate o nó novo em `collect_vars`, que descobre as variáveis usadas por funções anônimas, e na ponte de `parse_transform`.
+5. Acrescente um caso em `test/kylix_compat_test.erl` e rode `make bootstrap`.
+
+### Cuidados com o código `unsafe`
+
+O `run_compact` usa ponteiros sem verificação de limites. Ele depende de três garantias: o loader e o tradutor só geram operandos válidos, a pilha tem o tamanho que `allocate` pediu e os endereços base são atualizados quando algo se move. Uma BIF pode criar processos e mover a tabela deles, e por isso o ponteiro do processo é recalculado após cada chamada direta. Preserve isso ao alterar a função.
+
+## 12. Decisões e limites
+
+| Decisão | Motivo | Custo |
+| :--- | :--- | :--- |
+| VM em uma única thread | Permite `Rc` sem sincronização, mensagens sem cópia e alteração no lugar. O código fica bem mais simples | Usa um só núcleo |
+| Contagem de referências | Sem pausas, blocos livres para reuso na hora | Atualizar contadores custa tempo em cálculo intenso |
+| Interpretador em vez de JIT | Portável e verificável, sem gerar código de máquina | Cálculo puro bem mais lento que na BEAM |
+| Sem crates externos | Compila só com `rustc` e não há dependências a auditar | Regex, zlib e outros foram escritos à mão. A `libcrypto` é aberta em tempo de execução, com `dlopen`: criptografia própria seria um risco |
+| Registradores decididos depois de gerar o código | O gerador continua simples | Compilar leva cerca do dobro do tempo |
+| Módulos originais do OTP | Compatibilidade real, sem manter cópias | A inicialização roda todo o `kernel` |
+
+Limites que convém conhecer:
+
+- `crypto`, `ssl` e `https` precisam da `libcrypto.so.3` no sistema.
+- `socket`, `net`, `zstd` e SCTP não são suportados. `gen_tcp` e `gen_udp` funcionam.
+- A distribuição sobre TLS não foi testada.
+- `trace` e `seq_trace` não são suportados.
+- A memória de versões antigas de módulos e a de átomos não é devolvida. Átomos também não são devolvidos no Erlang oficial.
+- A ordem de iteração de mapas e de tabelas `set` pode diferir da do OTP. Programas corretos não dependem dela.
+- A VM só roda em Linux.
+
+A lista mantida em dia está no [README](../README.md#limites-conhecidos).
+
+## 13. Por onde começar a leitura
+
+Uma ordem que funciona bem:
+
+1. `run_erl`, em `kylix_vm.rs`, mostra o que acontece ao iniciar.
+2. `compile_file` e `compile_ast`, em `kylix_beam.erl`, mostram a sequência das etapas.
+3. `lower_func` e `lower_clause`, em `kylix_mid.erl`, mostram a forma da IR.
+4. `gen_function` e as primeiras cláusulas de `gen_expr` mostram como a IR vira bytecode.
+5. `enum Term`, `struct Process` e `run_scheduler`, em `kylix_vm.rs`, são o núcleo da VM.
+6. O comentário da seção 6 de `kylix_vm.rs` e depois `run_compact` mostram o caminho rápido.
+7. `try_bif` e `direct`, em `kylix_bif.rs`, mostram como as BIFs são chamadas.
+
+Para acompanhar um programa seu pelas etapas, repita o exemplo da [seção 5](#5-um-exemplo-do-início-ao-fim). No shell do Erlang, com `erl -pa build/stage2`:
+
+```erlang
+{ok, AST} = kylix_front:parse_file("demo.erl", []).
+{ok, IR} = kylix_mid:lower(AST, []).
+{ok, demo} = kylix_beam:compile_file("demo.erl", []).
+beam_disasm:file("demo.beam").
+```
+
+O histórico das decisões tomadas durante o desenvolvimento está em [SESSION_HISTORY.md](SESSION_HISTORY.md).

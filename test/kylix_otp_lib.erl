@@ -10,16 +10,42 @@ runtime() ->
     ok = file:write_file("exports.etf", term_to_binary(Modules)),
     %% Applications that programs depend on. The module cases do not cover them.
     ok = asn1_headers(),
-    [build_app(A) || A <- [asn1, public_key, os_mon, xmerl, syntax_tools, compiler, odbc]],
-    %% The Erlang code of ERTS; the VM implements its C functions.
-    [{ok,M} = kylix_beam:compile_file(filename:join([code:lib_dir(erts), "src", atom_to_list(M) ++ ".erl"]),
-        [{outdir,"otp"}] ++ [{i,code:lib_dir(kernel) ++ D} || D <- ["/include","/src"]]) || M <- [erlang, erts_internal, atomics, counters, persistent_term, prim_inet, erl_prim_loader, prim_file, prim_buffer, zlib]],
-    {ok,kylix_boot} = kylix_beam:compile_file("../src/kylix_boot.erl", [{outdir,"otp"}]),
-    Boot = [begin
-        {ok,[App]} = file:consult("otp/lib/" ++ A ++ "/ebin/" ++ A ++ ".app"),
-        App
-    end || A <- ["kernel","stdlib"]],
-    ok = file:write_file("otp/boot.etf", term_to_binary(Boot)).
+    %% Some include files of other applications by the paths of the source tree.
+    [ok = file:make_symlink(filename:basename(code:lib_dir(A)), code:lib_dir() ++ "/" ++ atom_to_list(A)) || A <- [kernel, stdlib]],
+    [build_app(A) || A <- [asn1, public_key, os_mon, xmerl, syntax_tools, compiler, odbc, parsetools, tools,
+                           runtime_tools, eunit, tftp, reltool, edoc, ssh]],
+    build_erts(),
+    build_tree().
+
+%% The Erlang code of ERTS, which the VM carries inside; it implements the C functions.
+build_erts() ->
+    Dir = "otp/lib/" ++ filename:basename(code:lib_dir(erts)) ++ "/ebin",
+    ok = filelib:ensure_dir(Dir ++ "/x"),
+    Opts = [{outdir,Dir}] ++ [{i,code:lib_dir(kernel) ++ D} || D <- ["/include","/src"]],
+    [{ok,M} = kylix_beam:compile_file(erts_source(M), Opts) || M <- erlang:pre_loaded()],
+    [{ok,M} = kylix_beam:compile_file("../src/" ++ atom_to_list(M) ++ ".erl", Opts) || M <- [kylix_boot,kylix_helper]],
+    {ok,_} = file:copy(code:lib_dir(erts) ++ "/ebin/erts.app", Dir ++ "/erts.app").
+
+erts_source(M) ->
+    Base = filename:join([code:lib_dir(erts), "src", atom_to_list(M)]),
+    hd([F || E <- [".S",".erl"], F <- [Base ++ E], filelib:is_regular(F)]).
+
+%% The rest of an installation: boot files, version files and Kylix as the compiler.
+build_tree() ->
+    Root = code:root_dir(),
+    Compiler = "otp/lib/" ++ filename:basename(code:lib_dir(compiler)) ++ "/ebin/",
+    Copies = [{F, "otp" ++ string:slice(F, length(Root))} || F <- filelib:wildcard(Root ++ "/bin/*.boot")
+                  ++ filelib:wildcard(Root ++ "/releases/29/*"), not filelib:is_dir(F)]
+        ++ [{F, Compiler ++ filename:basename(F)} || F <- filelib:wildcard("stage2/*.beam")],
+    lists:foreach(fun({From,To}) -> ok = filelib:ensure_dir(To), {ok,_} = file:copy(From, To) end, Copies),
+    %% A release only takes the modules that the descriptor lists.
+    {ok,[{application,compiler,Props}]} = file:consult(Compiler ++ "compiler.app"),
+    Kylix = [list_to_atom(filename:basename(F, ".beam")) || F <- filelib:wildcard("stage2/*.beam")],
+    {value,{modules,Modules},Rest} = lists:keytake(modules, 1, Props),
+    ok = file:write_file(Compiler ++ "compiler.app",
+                         io_lib:format("~p.~n", [{application,compiler,[{modules,Modules ++ Kylix} | Rest]}])),
+    Versions = [[filename:basename(D),"\n"] || D <- filelib:wildcard("otp/lib/*")],
+    ok = file:write_file("otp/releases/29/installed_application_versions", Versions).
 
 %% The distribution has the modules generated from ASN.1 but not their headers.
 asn1_headers() ->
@@ -55,7 +81,7 @@ build() ->
 
 build_app(App) ->
     Dir = code:lib_dir(App),
-    Dest = "otp/lib/" ++ atom_to_list(App),
+    Dest = "otp/lib/" ++ filename:basename(Dir),
     Ebin = Dest ++ "/ebin",
     ok = filelib:ensure_dir(Ebin ++ "/x"),
     Src = filelib:wildcard(Dir ++ "/src/**/*.erl"),
@@ -85,9 +111,9 @@ build_app(App) ->
         _ -> []
     end,
     Opts = [binary | ExtraDefs ++ [{i,D} || D <- [Dir ++ "/include", Dir ++ "/src", Dir ++ "/src/http_lib",
-            Dir ++ "/src/inets_app", "asn1", code:lib_dir(stdlib) ++ "/include", code:lib_dir(kernel) ++ "/include"]]],
+            Dir ++ "/src/inets_app", "asn1" | filelib:wildcard(code:lib_dir() ++ "/*/include")]]],
     [begin
-        {ok,M,Bin} = kylix_beam:compile_file(F, Opts),
+        {ok,M,Bin} = kylix_beam:compile_file(patch(F), Opts),
         Original = Dir ++ "/ebin/" ++ atom_to_list(M) ++ ".beam",
         {ok,{M,[{exports,Expected}]}} = beam_lib:chunks(Original,[exports]),
         {ok,{M,[{exports,Actual},{compile_info,Info}]}} = beam_lib:chunks(Bin,[exports,compile_info]),
@@ -99,6 +125,43 @@ build_app(App) ->
         ok = file:write_file(Ebin ++ "/" ++ atom_to_list(M) ++ ".beam", Bin),
         {M,App,Expected}
     end || F <- Src].
+
+%% OTP's compile module with Kylix in the place of the passes that generate code. It goes on
+%% using the original ones to list their results, as in erlc -S.
+patch(F) ->
+    case filename:basename(F) of
+        "compile.erl" ->
+            {ok,Source} = file:read_file(F),
+            Patched = lists:foldl(fun({Old,New}, Text) ->
+                [Before,After] = string:split(Text, Old, all),
+                [Before,New,After]
+            end, Source, [
+                {<<"         ?pass(expand_records),\n">>,
+                 <<"         {iff,kylix,[?pass(kylix) | binary_passes()]},\n         {iff,kylix,done},\n         ?pass(expand_records),\n">>},
+                {<<"    foldr(fun expand_opt/2, [], Opts1).\n">>,
+                 <<"    Opts2 = foldr(fun expand_opt/2, [], Opts1),\n"
+                   "    Listings = ['E','S',dexp,to_exp,dcore,to_core0,to_core,to_asm],\n"
+                   "    [kylix || not lists:any(fun(O) -> member(O, Listings) end, Opts2)] ++ Opts2.\n">>},
+                {<<"effects_code_generation(Option) ->\n    case Option of\n">>,
+                 <<"effects_code_generation(Option) ->\n    case Option of\n\tkylix -> false;\n">>},
+                {<<"erl_lint:module(Code, St#compile.ifile">>, <<"erl_lint:module(kylix_front:lint_forms(Code), St#compile.ifile">>},
+                {<<"\nbeam_strip_types(Beam0, ">>,
+                 <<"\nkylix(Code, #compile{ifile=File,extra_chunks=ExtraChunks,options=CompilerOpts}=St0) ->\n"
+                   "    {attribute,_,module,Module} = lists:keyfind(module, 3, Code),\n"
+                   "    St = St0#compile{module=Module},\n"
+                   "    maybe\n"
+                   "        {ok,DebugInfo,Opts0} ?= debug_info(St),\n"
+                   "        CompileInfo = compile_info(File, CompilerOpts, [O || O <- Opts0, effects_code_generation(O)]),\n"
+                   "        {ok,Beam} ?= kylix_beam:erl_module(Code, [{<<\"Dbgi\">>,DebugInfo} | ExtraChunks], CompileInfo, CompilerOpts),\n"
+                   "        {ok,Beam,St#compile{abstract_code=[]}}\n"
+                   "    else\n"
+                   "        {error,[_|_]=Es} -> {error,St#compile{errors=St#compile.errors ++ [{File,Es}]}};\n"
+                   "        {error,Reason} -> {error,St#compile{errors=St#compile.errors ++ [{File,[{none,kylix_beam,Reason}]}]}}\n"
+                   "    end.\n\nbeam_strip_types(Beam0, ">>}]),
+            ok = file:write_file("compile.erl", Patched),
+            "compile.erl";
+        _ -> F
+    end.
 
 case_file(M,App) ->
     "cases/" ++ atom_to_list(App) ++ "/" ++ atom_to_list(M) ++ ".terms".

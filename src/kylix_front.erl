@@ -3,7 +3,7 @@
 %%% Full Erlang/OTP 29 syntax support, self-contained.
 %%%-------------------------------------------------------------------
 -module(kylix_front).
--export([parse_file/2, parse_string/3, parse_abs_forms/2, scan/1]).
+-export([parse_file/2, parse_string/3, parse_abs_forms/2, lint_forms/1, scan/1]).
 
 %% ===================================================================
 %% Public API
@@ -1020,18 +1020,7 @@ parse_form([{'-', _}, {atom, _, Attr} | _], Mod)
 %% Generic attribute -attr(Term).
 parse_form([{'-', _}, {atom, _, Attr}, {'(', _} | Rest], Mod) ->
     {Expr, _} = parse_expr(Rest),
-    Val = ast_to_term(Expr),
-    VList = case Attr of
-        vsn -> if is_list(Val) -> Val; true -> [Val] end;
-        behaviour -> [Val];
-        behavior -> [Val];
-        _ -> [Val]
-    end,
-    Key = case Attr of behavior -> behaviour; _ -> Attr end,
-    Mod#{
-        attrs => [{Key, VList} | maps:get(attrs, Mod)],
-        raw_attrs => [{Key, Val} | maps:get(raw_attrs, Mod)]
-    };
+    add_attribute(Attr, ast_to_term(Expr), Mod);
 %% Function definition
 parse_form([{atom, L, Name} | _] = Toks, Mod) ->
     {Clauses, Arity} = parse_func_clauses(Toks, Name, none, []),
@@ -1819,7 +1808,13 @@ apply_parse_transforms(ModAST, Opts) ->
             Abs0 = mod_to_abs(ModAST),
             Abs1 = lists:foldl(fun(PT, Forms) ->
                 case code:ensure_loaded(PT) of
-                    {module, PT} -> PT:parse_transform(Forms, PTOpts);
+                    {module, PT} ->
+                        case PT:parse_transform(Forms, PTOpts) of
+                            {error, [{_, [{L, M, Why} | _]} | _], _} ->
+                                throw({parse_error, {parse, abs_line(L), lists:flatten(M:format_error(Why))}});
+                            {warning, Changed, _} -> Changed;
+                            Changed -> Changed
+                        end;
                     _ -> Forms
                 end
             end, Abs0, PTs),
@@ -1932,13 +1927,11 @@ qual_to_abs(L, {zip, Qs}) -> {zip, L, [qual_to_abs(L, Q) || Q <- Qs]};
 qual_to_abs(_L, {filter, E}) -> expr_to_abs(E).
 
 abs_to_mod(Forms, BaseMod) ->
-    Mod0 = BaseMod#{exports => [], imports => [], records => #{}, functions => []},
-    Mod1 = lists:foldl(fun abs_form_to_mod/2, Mod0, Forms),
-    Mod1#{
-        exports => lists:reverse(maps:get(exports, Mod1)),
-        imports => lists:reverse(maps:get(imports, Mod1)),
-        functions => lists:reverse(maps:get(functions, Mod1))
-    }.
+    %% mod_to_abs gives no native records, and behaviour_info/1 as a function.
+    Mod0 = (maps:without([callbacks, optional_callbacks], BaseMod))#{
+        exports => [], imports => [], records => #{}, functions => [], attrs => [], raw_attrs => [],
+        native_records => lists:reverse(maps:get(native_records, BaseMod))},
+    finalize_module(lists:foldl(fun abs_form_to_mod/2, Mod0, Forms)).
 
 abs_form_to_mod({attribute, _, module, M}, Mod) -> Mod#{module => M};
 abs_form_to_mod({attribute, _, export, FAs}, Mod) ->
@@ -1955,7 +1948,42 @@ abs_form_to_mod({attribute, _, compile, Val}, Mod) ->
 abs_form_to_mod({function, L, Name, Arity, Clauses}, Mod) ->
     Cs = [abs_to_clause(C) || C <- Clauses],
     Mod#{functions => [{func, abs_line(L), Name, Arity, Cs} | maps:get(functions, Mod)]};
+abs_form_to_mod({attribute, _, on_load, FA}, Mod) -> Mod#{on_load => FA};
+abs_form_to_mod({attribute, _, nifs, FAs}, Mod) ->
+    Mod#{nifs => maps:get(nifs, Mod) ++ FAs};
+abs_form_to_mod({attribute, _, callback, {FA, _}}, Mod) ->
+    Mod#{callbacks => [FA | maps:get(callbacks, Mod, [])]};
+abs_form_to_mod({attribute, _, optional_callbacks, FAs}, Mod) ->
+    Mod#{optional_callbacks => maps:get(optional_callbacks, Mod, []) ++ FAs};
+abs_form_to_mod({attribute, _, native_record, {Name, Fields}}, Mod) ->
+    Mod#{native_records => [{Name, false, [abs_rec_field(F) || F <- Fields]} | maps:get(native_records, Mod)]};
+abs_form_to_mod({attribute, _, export_record, Names}, Mod) ->
+    Mod#{export_records => maps:get(export_records, Mod) ++ Names};
+abs_form_to_mod({attribute, _, Attr, _}, Mod)
+  when Attr =:= file; Attr =:= type; Attr =:= opaque; Attr =:= nominal; Attr =:= spec; Attr =:= export_type;
+       Attr =:= doc; Attr =:= moduledoc; Attr =:= feature; Attr =:= import_type; Attr =:= import_record ->
+    Mod;
+abs_form_to_mod({attribute, _, Attr, Val}, Mod) -> add_attribute(Attr, Val, Mod);
 abs_form_to_mod(_, Mod) -> Mod.
+
+%% An attribute of the user, for module_info(attributes).
+add_attribute(behavior, Val, Mod) -> add_attribute(behaviour, Val, Mod);
+add_attribute(Attr, Val, Mod) ->
+    Vals = if is_list(Val) -> Val; true -> [Val] end,
+    Mod#{attrs => [{Attr, Vals} | maps:get(attrs, Mod)], raw_attrs => [{Attr, Val} | maps:get(raw_attrs, Mod)]}.
+
+%% erl_lint does not know the calls that a helper makes to what it replaces.
+lint_forms(Forms) ->
+    case lists:keymember(helper, 3, [F || F <- Forms, tuple_size(F) =:= 4]) of
+        true -> hide_inherited(Forms);
+        false -> Forms
+    end.
+
+hide_inherited({call, L, {atom, A, inherited}, Args}) ->
+    {call, L, {remote, A, {atom, A, inherited}, {atom, A, inherited}}, hide_inherited(Args)};
+hide_inherited(T) when is_tuple(T) -> list_to_tuple(hide_inherited(tuple_to_list(T)));
+hide_inherited([H | T]) -> [hide_inherited(H) | hide_inherited(T)];
+hide_inherited(T) -> T.
 
 abs_line(L) when is_integer(L) -> L;
 abs_line({L, _}) when is_integer(L) -> L;

@@ -30,7 +30,19 @@ run() ->
         {mnesia_matchspec, fun test_mnesia_matchspec/0},
         {gen_tcp_loopback, fun test_gen_tcp_loopback/0},
         {regex_crypto_base64, fun test_regex_crypto_base64/0},
-        {format_term_json, fun test_format_term_json/0}
+        {format_term_json, fun test_format_term_json/0},
+        {map_update_aliasing, fun test_map_update_aliasing/0},
+        {memory_reclaimed, fun test_memory_reclaimed/0},
+        {reuse_aliasing, fun test_reuse_aliasing/0},
+        {raise_class, fun test_raise_class/0},
+        {huge_terms, fun test_huge_terms/0},
+        {memory_returned, fun test_memory_returned/0},
+        {binary_parts, fun test_binary_parts/0},
+        {table_rows, fun test_table_rows/0},
+        {list_pieces, fun test_list_pieces/0},
+        {counted_frames, fun test_counted_frames/0},
+        {registers, fun test_registers/0},
+        {shadowed_names, fun test_shadowed_names/0}
     ],
     lists:foreach(
         fun({Name, F}) ->
@@ -388,3 +400,386 @@ test_format_term_json() ->
     ok = counters:add(C, 1, 10),
     10 = counters:get(C, 1),
     ok.
+
+%% --- 21. A map update must not change the variable it reads ---
+test_map_update_aliasing() ->
+    M = #{a => id(1)},
+    M1 = M#{a := 2, b => 3},
+    M2 = M#{},
+    F = fun(X) -> {X#{a => 9}, X} end,
+    {#{a := 9}, M} = F(M),
+    {#{a => 1}, #{a => 2, b => 3}, #{a => 1}} = {M, M1, M2},
+    {'EXIT', {{badkey, z}, _}} = (catch M#{a := 5, z := 1}),
+    {'EXIT', {{badmap, oops}, _}} = (catch (id(oops))#{a => 1}),
+    1 = maps:get(a, M),
+    ok.
+
+id(X) -> X.
+
+%% --- 22. Dead processes, receive loops, regexes and atomics give memory back ---
+test_memory_reclaimed() ->
+    Echo = spawn(fun echo/0),
+    Jobs = [
+        fun() -> churn(50000) end,
+        fun() -> ping(Echo, 100000) end,
+        fun() -> [_ = re:compile(["a", integer_to_list(N), "(b|c)*d"]) || N <- lists:seq(1, 5000)], ok end,
+        fun() -> new_atomics(50000) end
+    ],
+    [ok = J() || J <- Jobs],
+    lists:foreach(fun(J) ->
+        Before = rss_kb(),
+        ok = J(),
+        true = rss_kb() - Before < 4096
+    end, Jobs),
+    exit(Echo, kill),
+    ok.
+
+%% --- 23. BIFs that reuse their arguments leave the values others hold alone ---
+test_reuse_aliasing() ->
+    L = lists:seq(id(1), 5),
+    [5, 4, 3, 2, 1] = lists:reverse(L),
+    [3, 2, 1, z] = lists:reverse([1, 2 | T = [id(3)]], [z]),
+    {[3], [1, 2, 3, 4, 5]} = {T, L},
+    Half = [0 | tl(L)],
+    {[5, 4, 3, 2, 0], [2, 3, 4, 5]} = {lists:reverse(Half), tl(L)},
+    M = #{k => id(1)},
+    {#{k := 2}, #{k := 3, j := 1}, M1} = {maps:put(k, 2, M), maps:merge(M, #{k => 3, j => 1}), maps:remove(k, M)},
+    {0, #{k := 1}, 1} = {map_size(M1), M, map_size(M)},
+    Tup = {id(a), b},
+    {{a, c}, {a, b}} = {setelement(2, Tup, c), Tup},
+    {[1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5]} = {L ++ [6], L},
+    %% What fails still gets the arguments it was called with.
+    {'EXIT', {badarg, [{lists, reverse, [[1 | 2], []], _} | _]}} = (catch lists:reverse(id([1 | 2]), [])),
+    {'EXIT', {{badkey, x}, [{maps, update, [x, 1, M], _} | _]}} = (catch maps:update(x, 1, M)),
+    {'EXIT', {badarg, [{erlang, setelement, [3, Tup, c], _} | _]}} = (catch setelement(id(3), Tup, c)),
+    ok.
+
+%% --- 24. A try without a clause for it raises the same class again, also in the code of erlc ---
+test_raise_class() ->
+    File = "build/vm_test/kylix_raise.S",
+    ok = file:write_file(File, [io_lib:format("~p.~n", [I]) || I <- [
+        {module, kylix_raise}, {exports, [{t, 1}]}, {attributes, []}, {labels, 5},
+        {function, t, 1, 2},
+        {label, 1}, {func_info, {atom, kylix_raise}, {atom, t}, 1},
+        {label, 2}, {allocate, 1, 1}, {'try', {y, 0}, {f, 3}}, {call_fun, 0}, {try_end, {y, 0}}, {deallocate, 1}, return,
+        {label, 3}, {try_case, {y, 0}}, {test, is_eq_exact, {f, 4}, [{x, 1}, {atom, foo}]},
+        {move, {atom, foo}, {x, 0}}, {deallocate, 1}, return,
+        {label, 4}, {bif, raise, {f, 0}, [{x, 2}, {x, 1}], {x, 0}}]]),
+    {ok, kylix_raise} = kylix_beam:compile_file(File, [{outdir, "build/vm_test"}]),
+    foo = kylix_raise:t(fun() -> throw(foo) end),
+    [begin
+        F = fun() -> erlang:Class(bar) end,
+        {Class, bar, [_ | _] = Trace} = try kylix_raise:t(F) catch C:R:Stack -> {C, R, Stack} end,
+        true = lists:keymember(kylix_raise, 1, Trace)
+    end || Class <- [throw, exit, error]],
+    ok.
+
+%% Terms with a million items or levels: nothing may use the stack of the system without limit.
+test_huge_terms() ->
+    N = 1000000,
+    List = lists:seq(1, N),
+    N = length(List),
+    true = List =:= lists:seq(1, N),
+    List = binary_to_term(term_to_binary(List)),
+    [begin
+        A = nest(N, F),
+        true = A =:= nest(N, F),
+        true = erlang:phash2(A) =:= erlang:phash2(nest(N, F)),
+        self() ! A,
+        receive A -> ok end
+    end || F <- [fun(T) -> {T} end, fun(T) -> [T] end, fun(T) -> #{a => T} end]],
+    true = is_function(nest(N, fun(T) -> fun() -> T end end)),
+    ok.
+
+%% The memory of a peak goes back to the system some seconds after it.
+test_memory_returned() ->
+    {Pid, Ref} = spawn_monitor(fun() -> L = [{I, I} || I <- lists:seq(1, 1000000)], exit({peak, rss_kb(), length(L)}) end),
+    receive {'DOWN', Ref, process, Pid, {peak, Peak, 1000000}} -> returned(Peak - 80000, 20) end.
+
+returned(Limit, N) when N > 0 ->
+    timer:sleep(500),
+    case rss_kb() < Limit of true -> ok; false -> returned(Limit, N - 1) end.
+
+%% Parts at any bit of binaries around 64 bytes, where the way to keep them changes.
+test_binary_parts() ->
+    [begin
+        Bytes = [(I * 37 + Size) rem 256 || I <- lists:seq(1, Size)],
+        Bin = list_to_binary(Bytes),
+        Bits = [B || <<B:1>> <= Bin],
+        [begin
+            <<_:From, Part:Len/bitstring, _/bitstring>> = Bin,
+            Want = lists:sublist(Bits, From + 1, Len),
+            Want = [B || <<B:1>> <= Part],
+            Copy = << <<B:1>> || B <- Want >>,
+            true = Copy =:= Part,
+            true = erlang:phash2(Copy) =:= erlang:phash2(Part),
+            Part = binary_to_term(term_to_binary(Part)),
+            Len = bit_size(Part)
+        end || From <- [0, 1, 7, 8, 13], Len <- [0, 1, 8, 9, 511, 512, 513, 520, Size * 8 - From], Len >= 0, From + Len =< Size * 8]
+    end || Size <- [0, 1, 2, 63, 64, 65, 66, 130]],
+    ok.
+
+%% Random operations on tables of each type and on a list that does the same. Rows are packed as
+%% bytes or are terms depending on their use, which the pauses change.
+test_table_rows() ->
+    rand:seed(exsss, {1, 2, 3}),
+    Tables = [{Type, Pos, ets:new(rows, [Type, {keypos, Pos}]), []} || Type <- [set, ordered_set, bag, duplicate_bag], Pos <- [1, 3]],
+    lists:foldl(fun(N, Ts) ->
+        timer:sleep(if N rem 4 =:= 0 -> 1100; true -> 0 end),
+        New = [lists:foldl(fun(_, T) -> table_step(T) end, T, lists:seq(1, 250)) || T <- Ts],
+        [same_rows(T) || T <- New],
+        New
+    end, Tables, lists:seq(1, 12)),
+    [ets:delete(Tab) || {_, _, Tab, _} <- Tables],
+    ok.
+
+%% Random operations on lists and on tuples that do the same. Lists share parts of each other, and the
+%% pauses let the VM give their blocks the exact size.
+%% A function that calls itself from one place has one frame with a count.
+test_counted_frames() ->
+    L = lists:seq(1, 100000),
+    [2, 3, 4 | _] = Up = deep(L, none, 0),
+    100000 = length(Up),
+    100001 = lists:last(Up),
+    %% It fails with all the frames there, and in the middle, with a catch every 1000.
+    {caught, bad_end} = try deep(L ++ bad, none, 0) catch throw:R -> {caught, R} end,
+    Mid = deep(L, 50000, 1000),
+    true = lists:sublist(Mid, 48999) =:= lists:seq(2, 49000),
+    [stopped] = lists:nthtail(length(Mid) - 1, Mid),
+    try deep([1, 2, 3 | x], none, 0) catch throw:bad_end:St ->
+        [{?MODULE, deep, [x, none, 0], _}, {?MODULE, deep, 3, _}, {?MODULE, test_counted_frames, 0, _} | _] =
+            [case T of {M, deep, 3, I} when I =:= [] -> {M, deep, [x, none, 0], I}; _ -> T end || T <- fix_top(St)]
+    end,
+    %% Two places, two sizes, other values on the stack
+    [{1, [a]}, {2, [a]}, {3, [a]}, 0, {5, [a]}] = two([1, 2, 3, 40, 5], [a]),
+    %% Others run in the meantime, and a process ends with the frames it has.
+    Me = self(),
+    Pids = [spawn_monitor(fun() -> Me ! {self(), lists:sum(deep(lists:seq(1, 20000 + N), none, 0))} end) || N <- lists:seq(1, 8)],
+    [receive {P, Sum} -> N1 = 20000 + N, Sum = N1 * (N1 + 1) div 2 + N1 end || {N, {P, _}} <- lists:enumerate(Pids)],
+    [receive {'DOWN', M, process, _, normal} -> ok end || {_, M} <- Pids],
+    ok.
+
+fix_top([{M, deep, 3, _} | T]) -> [{M, deep, [x, none, 0], []} | T];
+fix_top(St) -> St.
+
+deep([N | _], N, _) -> throw(stop);
+deep([H | T], Stop, Each) when Each > 0, H rem Each =:= 0 ->
+    try [H + 1 | deep(T, Stop, Each)] catch throw:stop -> [stopped] end;
+deep([H | T], Stop, Each) -> [H + 1 | deep(T, Stop, Each)];
+deep([], _, _) -> [];
+deep(_, _, _) -> throw(bad_end).
+
+two([H | T], X) when H < 10 -> [{H, X} | two(T, X)];
+two([_ | T], X) -> Y = two(T, X), [0 | Y];
+two([], _) -> [].
+
+%% Values that change places, that live over calls, and tests done only once
+test_registers() ->
+    {c, a, b} = rotate(1, a, b, c),
+    {b, c, a} = rotate(2, a, b, c),
+    {a, b, c} = rotate(300, a, b, c),
+    [one, two, three, four, five, other, pair, triple, tagged, other] =
+        [kind(X) || X <- [1, 2, 3, 4, 5, 6, {x, 1}, {x, 1, 2}, {t, 1}, <<>>]],
+    [zero, a1, a2, a3, a4, none, none] = [name(X) || X <- [0, a, b, c, d, e, "a"]],
+    {'EXIT', {function_clause, [{?MODULE, only, [x, 2, [y]], _} | _]}} = catch only(id(x), 2, [y]),
+    {ok, 7, [1, 2]} = kept(3, [1, 2]),
+    {error, badarith, 3} = kept(x, 3),
+    self() ! {skip, 1}, self() ! {take, 2},
+    {2, here} = wait(here),
+    {skip, 1} = receive M -> M end,
+    ok.
+
+rotate(0, A, B, C) -> {A, B, C};
+rotate(N, A, B, C) -> rotate(N - 1, C, A, B).
+
+kind(1) -> one;
+kind({t, 1}) -> tagged;
+kind({_, 1}) -> pair;
+kind(2) -> two;
+kind({_, _, 2}) -> triple;
+kind(3) -> three;
+kind(4) -> four;
+kind({_, _}) -> pair;
+kind(5) -> five;
+kind(_) -> other.
+
+name(0) -> zero;
+name(a) -> a1;
+name(b) -> a2;
+name(c) -> a3;
+name(d) -> a4;
+name(_) -> none.
+
+only(a, N, [_]) when N > 1 -> N.
+
+kept(X, L) ->
+    try id(X) + 1 of
+        Y -> Z = id(L), {ok, Y + id(3), Z}
+    catch
+        error:E -> {error, E, L}
+    end.
+
+wait(X) -> receive {take, N} when N > 1 -> {N, id(X)} end.
+
+test_list_pieces() ->
+    rand:seed(exsss, {4, 5, 6}),
+    lists:foldl(fun(N, Pool) ->
+        timer:sleep(if N rem 10 =:= 0 -> 1100; true -> 0 end),
+        New = lists:foldl(fun(_, P) -> P#{rand:uniform(24) => list_step(P)} end, Pool, lists:seq(1, 100)),
+        [ok = same_list(L, T, 1) || _ := {L, T} <- New],
+        New
+    end, #{I => {[], {}} || I <- lists:seq(1, 24)}, lists:seq(1, 40)),
+    list_garbage(400),
+    Before = rss_kb(),
+    list_garbage(400),
+    true = rss_kb() - Before < 8000,
+    ok.
+
+%% Lists that share parts, all of them left behind.
+list_garbage(0) -> ok;
+list_garbage(N) ->
+    L = [{I, integer_to_list(I), I / 3, [I | x]} || I <- lists:seq(1, 500)],
+    [_, _ | D] = lists:sort(lists:reverse(L ++ [N])),
+    E = D ++ L ++ D,
+    F = lists:foldl(fun(X, Acc) -> put(shared, Acc), Acc ++ [X | "text"] end, tl(E), lists:sublist(E, 20)),
+    put(shared, {hd(F), tl(F), lists:flatten([F, [F]])}),
+    list_garbage(N - 1).
+
+list_step(Pool) ->
+    {L, T} = maps:get(rand:uniform(24), Pool),
+    {M, U} = maps:get(rand:uniform(24), Pool),
+    Size = tuple_size(T),
+    case rand:uniform(8) of
+        N when N =< 2 -> cons_some(rand:uniform(70), rand:uniform(3), L, T);
+        3 -> tail_some(rand:uniform(Size + 1) - 1, L, T);
+        4 when Size + tuple_size(U) < 600 -> {L ++ M, append_some(U, 1, T)};
+        5 -> snoc_some(rand:uniform(40), rand:uniform(3), L, T);
+        6 -> {lists:reverse(L), reverse_some(T, Size, {})};
+        7 -> E = list_element(3), {tuple_to_list(T) ++ [E], erlang:append_element(T, E)};
+        _ -> E = list_element(rand:uniform(3)), {[E], {E}}
+    end.
+
+list_element(1) -> rand:uniform(256) - 1;
+list_element(2) -> 1000 + rand:uniform(1000);
+list_element(3) ->
+    N = rand:uniform(1000),
+    element(rand:uniform(14), {N, -N, N / 7, N bsl 50, -(N bsl 52), N bsl 70, true, [], [N | tail], "texto", {N, [x]}, <<N:16>>, #{N => a}, fun() -> N end}).
+
+cons_some(0, _, L, T) -> {L, T};
+cons_some(N, Kind, L, T) -> E = list_element(if N rem 30 =:= 0 -> 3; true -> Kind end), cons_some(N - 1, Kind, [E | L], erlang:insert_element(1, T, E)).
+
+snoc_some(0, _, L, T) -> {L, T};
+snoc_some(N, Kind, L, T) -> E = list_element(Kind), snoc_some(N - 1, Kind, L ++ [E], erlang:append_element(T, E)).
+
+tail_some(0, L, T) -> {L, T};
+tail_some(N, [H | L], T) when H =:= element(1, T) -> tail_some(N - 1, L, erlang:delete_element(1, T)).
+
+append_some(U, I, T) when I > tuple_size(U) -> T;
+append_some(U, I, T) -> append_some(U, I + 1, erlang:append_element(T, element(I, U))).
+
+reverse_some(_, 0, New) -> New;
+reverse_some(T, I, New) -> reverse_some(T, I - 1, erlang:append_element(New, element(I, T))).
+
+same_list([H | L], T, I) when H =:= element(I, T) -> same_list(L, T, I + 1);
+same_list([], T, I) when I =:= tuple_size(T) + 1 -> ok.
+
+%% The names in the head of a fun and in the pattern of a generator are new variables.
+test_shadowed_names() ->
+    [T, K, V, N, A, X] = [1, 2, 3, 4, 5, 6],
+    7 = (fun(_, T) -> T end)(0, 7),
+    [4, 5] = [lists:foldl(fun(E, T) -> T + E end, T, [1, 2]) || T <- [1, 2]],
+    [[1, 5], [2, 5]] = [[T || T <- [T, 5]] || T <- [1, 2]],
+    3 = ((fun(T) -> fun(T) -> T end end)(2))(3),
+    11 = (fun({T, Y}) when T > 1 -> T + Y + X end)({2, 3}),
+    0 = (fun G(T) when T > 0 -> G(T - 1); G(T) -> T end)(3),
+    <<1, 2>> = << <<T>> || <<T>> <= <<1, 2>> >>,
+    [{5, 6}] = [{K, V} || K := V <- #{5 => 6}],
+    [{3, 5}, {4, 6}] = [{A, B} || A <- [3, 4] && B <- [5, 6]],
+    [1, 2] = [X || <<X:N>> <= <<16#12>>],
+    8 = (fun(#{K := V}) -> V end)(#{2 => 8}),
+    {5, 9} = (fun(<<N:N, A:N, _/bits>>) -> {N, A} end)(<<5:4, 9:5, 0:7>>),
+    8 = (fun(K, #{K := V}) -> V + K - K end)(1, #{2 => 8}),
+    {same, other} = begin F = fun(E) -> case E of T -> same; _ -> other end end, {F(1), F(2)} end,
+    [1, 2, 3, 4, 5, 6] = [T, K, V, N, A, X],
+    ok.
+
+table_key() ->
+    N = rand:uniform(12),
+    element(rand:uniform(14), {N, N * 1.0, -N, N * 1000000007, N bsl 70, -(N bsl 70), list_to_atom("k" ++ integer_to_list(N)), <<N>>, <<N:5>>,
+        binary:copy(<<N>>, 60 + N), {N, a}, {}, [N, b], #{N => N}}).
+
+table_value() ->
+    N = rand:uniform(1000),
+    element(rand:uniform(16), {N, -N, N / 7, true, [], "texto", [a, N | tail], lists:seq(N, N + 20), <<"abc">>, <<N:13>>, binary:copy(<<N>>, 50 * (N rem 9)),
+        #{a => N, <<"b">> => [N]}, {N, {x, [y]}}, fun() -> N end, self(), lists:duplicate(6000, {N, "grande"})}).
+
+table_row(1, K) -> {K, table_value(), table_value()};
+table_row(3, K) -> {table_value(), table_value(), K, table_value()}.
+
+table_equal(ordered_set, A, B) -> A == B;
+table_equal(_, A, B) -> A =:= B.
+
+table_step({Type, Pos, Tab, Rows}) ->
+    K = table_key(),
+    Here = [R || R <- Rows, table_equal(Type, element(Pos, R), K)],
+    Rest = Rows -- Here,
+    Set = Type =:= set orelse Type =:= ordered_set,
+    New = case rand:uniform(12) of
+        N when N =< 4 ->
+            Row = table_row(Pos, K),
+            true = ets:insert(Tab, Row),
+            if Set -> [Row | Rest]; Type =:= bag -> case lists:member(Row, Rows) of true -> Rows; false -> Rows ++ [Row] end; true -> Rows ++ [Row] end;
+        5 -> ets:delete(Tab, K), Rest;
+        6 -> Here = ets:take(Tab, K), Rest;
+        7 when Here =/= [] -> ets:delete_object(Tab, hd(Here)), [R || R <- Rows, R =/= hd(Here)];
+        8 when Set, Here =/= [] ->
+            V = table_value(),
+            true = ets:update_element(Tab, K, {2, V}),
+            [setelement(2, hd(Here), V) | Rest];
+        9 when Here =/= [] ->
+            Want = [element(2, R) || R <- Here],
+            Want = case ets:lookup_element(Tab, K, 2) of V when Set -> [V]; Vs -> Vs end,
+            Rows;
+        10 ->
+            Pattern = setelement(Pos, erlang:make_tuple(if Pos =:= 1 -> 3; true -> 4 end, '_'), K),
+            true = lists:sort(ets:match_object(Tab, Pattern)) =:= lists:sort([R || R <- Rows, element(Pos, R) =:= K]),
+            Any = setelement(2, erlang:make_tuple(if Pos =:= 1 -> 3; true -> 4 end, '_'), {'_', {x, '_'}}),
+            true = lists:sort(ets:match_object(Tab, Any)) =:= lists:sort([R || R <- Rows, {_, {x, _}} <- [element(2, R)]]),
+            Rows;
+        _ ->
+            Here = ets:lookup(Tab, K),
+            Here = ets:lookup(Tab, K),
+            true = ets:member(Tab, K) =:= (Here =/= []),
+            Rows
+    end,
+    {Type, Pos, Tab, New}.
+
+same_rows({Type, Pos, Tab, Rows}) ->
+    true = ets:info(Tab, size) =:= length(Rows),
+    All = ets:tab2list(Tab),
+    true = lists:sort(All) =:= lists:sort(Rows),
+    Keys = table_keys(Tab, ets:first(Tab)),
+    true = Type =/= ordered_set orelse lists:sort(Keys) == [element(Pos, R) || R <- All].
+
+table_keys(_, '$end_of_table') -> [];
+table_keys(Tab, K) -> [K | table_keys(Tab, ets:next(Tab, K))].
+
+nest(N, F) -> lists:foldl(fun(_, T) -> F(T) end, x, lists:seq(1, N)).
+
+echo() -> receive {From, ping} -> From ! pong, echo() end.
+
+ping(_, 0) -> ok;
+ping(Echo, N) -> Echo ! {self(), ping}, receive pong -> ping(Echo, N - 1) end.
+
+churn(0) -> ok;
+churn(N) ->
+    {Pid, Ref} = spawn_monitor(fun() -> ok end),
+    receive {'DOWN', Ref, process, Pid, normal} -> churn(N - 1) end.
+
+new_atomics(0) -> ok;
+new_atomics(N) -> _ = atomics:new(100, []), new_atomics(N - 1).
+
+rss_kb() ->
+    {ok, Status} = file:read_file("/proc/self/status"),
+    {match, [Kb]} = re:run(Status, "VmRSS:\\s+(\\d+)", [{capture, [1], list}]),
+    list_to_integer(Kb).

@@ -5,6 +5,10 @@ KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 RUSTC := $(shell command -v rustc 2>/dev/null || echo $(HOME)/.cargo/bin/rustc)
 SRCS = src/kylix_front.erl src/kylix_mid.erl src/kylix_beam.erl
 VM_SRCS = vm/kylix_vm.rs vm/kylix_bif.rs
+ERTS = erts-17.1.4
+ERTS_LIB = lib/$(ERTS)
+OS_MON = os_mon-2.12.2
+PROGRAMS = erl erlexec dyn_erl erlc escript epmd
 
 all: bootstrap shim vm test
 
@@ -29,15 +33,27 @@ bootstrap: stage2
 .PHONY: otp
 otp: build/otp/.ready
 
-build/otp/.ready: Dockerfile Makefile $(SRCS) src/kylix_boot.erl test/kylix_otp_lib.erl
-	docker build --target otp-runtime --output type=local,dest=build/otp .
-	@test -s build/otp/kylix_boot.beam && test -s build/otp/boot.etf
+build/otp/.ready: Dockerfile $(SRCS) shim/compile.erl src/kylix_boot.erl src/kylix_helper.erl test/kylix_otp_lib.erl $(wildcard lib/*)
+	rm -rf build/otp.new
+	docker build --target otp-runtime --output type=local,dest=build/otp.new .
+	@test -s build/otp.new/lib/$(ERTS)/ebin/init.beam && test -s build/otp.new/bin/start.boot
+	rm -rf build/otp && mv build/otp.new build/otp
 	@touch $@
 
-vm: otp $(VM_SRCS)
-	@mkdir -p build
-	$(RUSTC) --edition 2021 -O vm/kylix_vm.rs -o build/kylix_vm
+vm: otp build/kylix_vm programs
 	@./build/kylix_vm --version
+
+build/kylix_vm: build/otp/.ready $(VM_SRCS)
+	$(RUSTC) --edition 2021 -O vm/kylix_vm.rs -o $@
+
+# One executable with the names of the programs of ERTS, as busybox does.
+.PHONY: programs
+programs: build/kylix_vm
+	@mkdir -p build/otp/$(ERTS)/bin
+	@ln -f build/kylix_vm build/otp/$(ERTS)/bin/beam.smp 2>/dev/null || cp build/kylix_vm build/otp/$(ERTS)/bin/beam.smp
+	@for p in $(PROGRAMS); do ln -sfn beam.smp build/otp/$(ERTS)/bin/$$p; ln -sfn ../$(ERTS)/bin/$$p build/otp/bin/$$p; done
+	@mkdir -p build/otp/lib/$(OS_MON)/priv/bin
+	@for p in memsup cpu_sup; do ln -sfn ../../../../$(ERTS)/bin/beam.smp build/otp/lib/$(OS_MON)/priv/bin/$$p; done
 
 stage3: bootstrap vm
 	@rm -rf build/stage3 && mkdir -p build/stage3
@@ -49,10 +65,10 @@ stage3: bootstrap vm
 test-vm: stage3 shim
 	@mkdir -p build/vm_test build/stage3_shim
 	./build/kylix_vm -pa build/stage3 -main kylix_beam -o build/vm_test test/kylix_vm_test.erl
-	./build/kylix_vm -pa build/vm_test -main kylix_vm_test
+	./build/kylix_vm -pa build/vm_test -pa build/stage3 -main kylix_vm_test
 	./build/kylix_vm -pa build/stage3 -main kylix_beam -o build/stage3_shim shim/compile.erl
 	@diff -q build/shim/compile.beam build/stage3_shim/compile.beam
-	@echo "KYLIX VM TEST OK: 20/20 runtime suites + Stage-3 compiler & shim fixpoint verified!"
+	@echo "KYLIX VM TEST OK: 32/32 runtime suites + Stage-3 compiler & shim fixpoint verified!"
 
 release: shim vm
 	@mkdir -p build/release/kylix-$(VERSION)/ebin build/release/kylix-$(VERSION)/shim build/release/kylix-$(VERSION)/bin build/release/kylix-$(VERSION)/src build/release/kylix-$(VERSION)/vm
@@ -61,7 +77,7 @@ release: shim vm
 	@cp build/kylix_vm bin/kylix-run bin/erlc build/release/kylix-$(VERSION)/bin/
 	@cp -R build/otp build/release/kylix-$(VERSION)/
 	@cp src/*.erl build/release/kylix-$(VERSION)/src/
-	@cp vm/*.rs vm/KylixNode.java build/release/kylix-$(VERSION)/vm/
+	@cp vm/*.rs build/release/kylix-$(VERSION)/vm/
 	@cp Makefile README.md build/release/kylix-$(VERSION)/
 	@(cd build/release/kylix-$(VERSION) && sha256sum ebin/*.beam shim/*.beam bin/kylix_vm otp/*.beam otp/*.etf otp/lib/*/ebin/* > SHA256SUMS)
 	@tar -czf build/release/kylix-$(VERSION).tar.gz -C build/release kylix-$(VERSION)
@@ -108,7 +124,7 @@ run-emsbus-vm: vm fetch-emsbus
 	fi
 	@cd test/projects/erlangms/ems-bus && "$(KYLIX_ROOT)/build/kylix_vm" -sname emsbus -setcookie erlangms \
 		$$(for d in $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
-		-eval 'application:ensure_all_started(os_mon), ems_bus:start()' -keepalive
+		-noinput -eval 'application:ensure_all_started(os_mon), ems_bus:start()'
 
 test-emsbus-vm: vm fetch-emsbus
 	@if [ ! -d $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
@@ -124,7 +140,7 @@ test-emsbus-vm: vm fetch-emsbus
 		"$(KYLIX_ROOT)/build/kylix_vm" -sname emsbus_vm_test -setcookie erlangms \
 			-conf "$$CONF_DIR/emsbus.conf" \
 			$$(for d in $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
-			-eval 'application:ensure_all_started(os_mon), ems_bus:start()' -keepalive > /tmp/emsbus_kylix_vm_test.log 2>&1 & \
+			-noinput -eval 'application:ensure_all_started(os_mon), ems_bus:start()' > /tmp/emsbus_kylix_vm_test.log 2>&1 & \
 		VMPID=$$!; \
 		trap 'kill $$VMPID 2>/dev/null || true; wait $$VMPID 2>/dev/null || true' EXIT; \
 		for i in $$(seq 1 40); do \
@@ -195,7 +211,60 @@ test-emsutil: bootstrap vm fetch-emsbus
 	erlc -o build/test test/kylix_emsutil_test.erl
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_emsutil_test:run().'
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm
+# A epmd of its own, so as not to depend on the one of the computer. OTHER may be the erl of an
+# official installation: the two have to understand each other.
+.PHONY: test-dist
+OTHER ?= $(KYLIX_ROOT)/build/otp/bin/erl
+test-dist: vm
+	@mkdir -p build/test
+	./build/otp/bin/erlc -o build/test test/kylix_dist_test.erl
+	@cd build/test && export ERL_EPMD_PORT=4398 && \
+		{ timeout 60 $(OTHER) -noinput -name b@127.0.0.1 -setcookie kylix & } && sleep 1 && \
+		timeout 60 ../otp/bin/erl -noinput -name a@127.0.0.1 -setcookie kylix -eval "kylix_dist_test:run('b@127.0.0.1')"
+
+# Helpers: replacing and adding functions of modules already compiled.
+.PHONY: test-helper
+test-helper: vm
+	@mkdir -p build/test
+	./build/otp/bin/erlc -o build/test test/kylix_helper_test.erl
+	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_helper_test:run()."
+
+# The libraries of lib/, on Kylix and on the official Erlang (OTHER).
+.PHONY: test-grammar
+test-grammar: vm
+	@mkdir -p build/test build/test/other
+	./build/otp/bin/erlc -o build/test test/kylix_grammar_test.erl
+	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_grammar_test:run()."
+	@cd build/test && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../../lib/kylix_grammar.erl\"]], code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../../lib/kylix_template.erl\", \"../../test/kylix_grammar_test.erl\"]], halt()."
+	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_grammar_test:run()."
+
+# The reverse proxy, a repository of its own: its tests on Kylix and on OTHER.
+.PHONY: test-kproxy
+test-kproxy: vm
+	$(MAKE) -C test/projects/kproxy test
+	$(MAKE) -C test/projects/kproxy test BUILD=build/other ERL_BIN=$(dir $(OTHER))
+
+# The crypto module and TLS against OTHER, each one in both roles.
+.PHONY: test-crypto test-tls
+KYLIX_ERL = $(KYLIX_ROOT)/build/otp/bin/erl
+test-crypto: vm
+	@mkdir -p build/test
+	./build/otp/bin/erlc -o build/test test/kylix_crypto_test.erl
+	@cd build/test && run() { timeout 100 $$1 -noinput -eval "kylix_crypto_test:$$2."; } && \
+		run $(OTHER) 'main([first,"crypto.other"])' && \
+		run $(KYLIX_ERL) 'main([second,"crypto.other","crypto.kylix"])' && \
+		run $(OTHER) 'main([second,"crypto.kylix","crypto.again"])' && \
+		run $(OTHER) 'compare(["crypto.other","crypto.kylix"])'
+
+test-tls: vm
+	@mkdir -p build/test
+	./build/otp/bin/erlc -o build/test test/kylix_tls_test.erl
+	@cd build/test && run() { d=$$(mktemp -d) && \
+		{ timeout 100 $$1 -noinput -eval "kylix_tls_test:main([server,\"$$d\"])" & } && \
+		timeout 90 $$2 -noinput -eval "kylix_tls_test:main([client,\"$$d\"])"; } && \
+		run $(KYLIX_ERL) $(OTHER) && run $(OTHER) $(KYLIX_ERL)
+
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-kproxy
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
@@ -215,6 +284,120 @@ docker-up: docker-image docker-emsbus
 docker-down:
 	docker compose down
 
+# The Erlang of this computer: links in PREFIX to the tree of Kylix, with the layout and the
+# names of an official installation. Projects build without knowing about it.
+.PHONY: wrapper unb-servicos
+PREFIX ?= $(HOME)/.local
+WRAPPED = erl erlc escript epmd
+wrapper: vm
+	@mkdir -p "$(PREFIX)/bin" "$(PREFIX)/lib"
+	@for f in lib/erlang $(WRAPPED:%=bin/%); do \
+		l="$(PREFIX)/$$f"; \
+		if [ -e "$$l" ] || [ -L "$$l" ]; then case "$$(readlink -m "$$l")" in \
+			"$(KYLIX_ROOT)"/build/otp*) ;; \
+			*) echo "$$l exists and is not from Kylix: remove it or choose another PREFIX"; exit 1;; \
+		esac; fi; \
+	done
+	@ln -sfn "$(KYLIX_ROOT)/build/otp" "$(PREFIX)/lib/erlang"
+	@for p in $(WRAPPED); do ln -sfn ../lib/erlang/bin/$$p "$(PREFIX)/bin/$$p"; done
+	@for p in $(WRAPPED); do \
+		w="$$(command -v $$p)"; \
+		case "$$(readlink -f "$$w")" in \
+			"$(KYLIX_ROOT)"/build/otp/*) ;; \
+			*) echo "$$p in the PATH is '$$w', not Kylix: put $(PREFIX)/bin first"; exit 1;; \
+		esac; \
+	done
+	@erl -noshell -eval 'io:format("WRAPPER OK: Erlang/OTP ~s (ERTS ~s) in ~s is Kylix~n", [erlang:system_info(otp_release), erlang:system_info(version), code:root_dir()]), halt().'
+
+# The Dockerfile of ems-bus installs an Erlang in the image, out of reach of the links above.
+# Compose reads docker-compose.override.yml by itself: a link there, which git ignores, changes
+# that stage and no file of the project. From then on its own `make up` uses Kylix.
+UNB ?= $(HOME)/desenvolvimento/unb/barramento/unb_servicos
+EMS_BUS ?= $(UNB)/../erlangms/ems-bus
+OVERRIDE = $(EMS_BUS)/docker-compose.override.yml
+.PHONY: wrapper-ems-bus
+wrapper-ems-bus: wrapper
+	@test -f "$(EMS_BUS)/docker-compose.yml" || { echo "ems-bus not found in $(EMS_BUS): use EMS_BUS="; exit 1; }
+	@if [ -e "$(OVERRIDE)" ] && [ "$$(readlink -f "$(OVERRIDE)")" != "$(KYLIX_ROOT)/wrapper/ems-bus.compose.yml" ]; then \
+		echo "$(OVERRIDE) exists and is not from Kylix"; exit 1; fi
+	@ln -sfn "$(KYLIX_ROOT)/wrapper/ems-bus.compose.yml" "$(OVERRIDE)"
+	@e="$$(cd "$(EMS_BUS)" && realpath "$$(git rev-parse --git-path info/exclude)")" && \
+		{ grep -qx docker-compose.override.yml "$$e" || echo docker-compose.override.yml >> "$$e"; }
+	@echo "WRAPPER OK: the image of $$(realpath "$(EMS_BUS)") is built with Kylix"
+
+unb-servicos: wrapper-ems-bus
+	$(MAKE) -C "$(UNB)" build-barramento
+	@$(MAKE) --no-print-directory kylix-alias-image
+	$(MAKE) -C "$(UNB)" build-image
+	@$(MAKE) --no-print-directory check-image IMAGE="$$(cd "$(UNB)" && docker compose config --images | grep unb-servicos)"
+
+# Makes the name that the Dockerfile of unb-servicos uses in FROM be the image of Kylix, in this
+# computer only: it never pushes. A `docker pull` of that name brings the official one, which is
+# kept as erlangms-oficial when this undoes it.
+.PHONY: kylix-alias-image
+kylix-alias-image:
+	@name="$$(cd "$(EMS_BUS)" && docker compose config --images | grep /erlangms:)" && test -n "$$name" || exit 1; \
+	version="$${name##*:}"; ours="kylix-erlangms:$$version"; \
+	check() { $(MAKE) -s --no-print-directory check-image IMAGE="$$1" >/dev/null 2>&1; }; \
+	if check "$$name"; then docker tag "$$name" "$$ours"; \
+	elif check "$$ours"; then \
+		if docker image inspect "$$name" >/dev/null 2>&1; then docker tag "$$name" "erlangms-oficial:$$version"; fi; \
+		docker tag "$$ours" "$$name"; \
+	else echo "there is no image of Kylix for $$name yet: run make unb-servicos"; exit 1; fi; \
+	$(MAKE) -s --no-print-directory check-image IMAGE="$$name" && echo "ALIAS OK: $$name is $$ours"
+
+# Whether the Erlang and the modules of ems-bus in an image are of Kylix.
+.PHONY: check-image
+IMAGE ?= hub.sti.unb.br/sas/unb-servicos:1.36.14
+check-image:
+	@docker run --rm --network none --entrypoint sh "$(IMAGE)" -c ' \
+		v="$$(/app/erts-*/bin/erl -version 2>&1)"; cd /app/lib; \
+		all=$$(ls */ebin/*.beam | wc -l); ours=$$(grep -la "kylix-$(VERSION)" */ebin/*.beam | wc -l); \
+		echo "$(IMAGE): $$v; $$ours of $$all modules compiled by Kylix"; \
+		case "$$v" in *Kylix*) [ $$all -gt 0 ] && [ $$ours = $$all ];; *) false;; esac' \
+		&& echo "IMAGE OK: Kylix" || { echo "IMAGE NOT OK: it has modules or a VM that are not of Kylix"; exit 1; }
+
+# The domain of the bus in /etc/hosts; sudo asks for the password. hosts-off brings back what was there.
+.PHONY: hosts hosts-off hosts-show portal portal-off
+DOMAIN ?= servicos.desenv.unb.br
+IP ?= 127.0.0.1
+HOSTS ?= /etc/hosts
+HOSTS_SCRIPT = build/otp/bin/escript wrapper/hosts.escript $(HOSTS)
+HOSTS_SUDO = $(shell [ -w $(HOSTS) ] || echo sudo)
+hosts:
+	@$(HOSTS_SUDO) $(HOSTS_SCRIPT) on $(DOMAIN) $(IP)
+
+hosts-off:
+	@$(HOSTS_SUDO) $(HOSTS_SCRIPT) off
+
+hosts-show:
+	@$(HOSTS_SCRIPT) show
+	@echo "$(DOMAIN) -> $$(getent hosts $(DOMAIN) | cut -d' ' -f1)"
+
+# The portals live in the real server, under the domain of the bus. This gateway, with an address of
+# its own, takes the pages of PORTALS from the real server and all the rest from the bus of `make up`.
+PORTALS ?= sipesweb
+REAL_SERVER ?= 10.223.16.1
+BUS ?= unb-servicos:2344
+PORTAL_IP = 172.31.254.2
+# With 1280 bytes a packet also goes through a VPN on the way to the real server.
+portal:
+	@docker network inspect barramento >/dev/null 2>&1 || { echo "start the bus first: make up in $(UNB)"; exit 1; }
+	@docker network inspect kylix-portal >/dev/null 2>&1 || docker network create --subnet 172.31.254.0/24 \
+		--opt com.docker.network.driver.mtu=1280 kylix-portal >/dev/null
+	@if docker container inspect kylix-portal >/dev/null 2>&1; then echo "the gateway is already running: make portal-off first"; exit 1; fi
+	@docker run -d --rm --name kylix-portal --network name=kylix-portal,ip=$(PORTAL_IP),gw-priority=1 \
+		-e PORTALS="$$(echo $(PORTALS) | tr ' ' '|')" -e REAL_SERVER=$(REAL_SERVER) -e BUS=$(BUS) \
+		-v "$(KYLIX_ROOT)/wrapper/portal.conf.template:/etc/nginx/templates/default.conf.template:ro" \
+		-v "$(UNB)/barramento/cert:/cert:ro" nginx:1-alpine >/dev/null
+	@docker network connect barramento kylix-portal
+	@$(MAKE) --no-print-directory hosts IP=$(PORTAL_IP)
+	@for p in $(PORTALS); do echo "https://$(DOMAIN)/$$p"; done
+
+portal-off:
+	-@docker stop kylix-portal
+	@$(MAKE) --no-print-directory hosts-off
+
 .PHONY: test-otp-libs
 test-otp-libs:
 	docker build --target otp-report --output type=local,dest=build/otp-libs .
@@ -226,29 +409,33 @@ test-otp-full: REPORT := build/otp-libs/$(if $(MODULE),module,full).tsv
 test-otp-full:
 	@mkdir -p build/otp-libs
 	docker build --target otp-suite --quiet -t kylix-otp-suite:$(VERSION) .
-	docker run --rm --env OTP_MODULE --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=256m,mode=1777 \
-		--cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g \
+	docker run --rm --init --env OTP_MODULE --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=256m,mode=1777 \
+		--cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g --ulimit core=0 \
 		kylix-otp-suite:$(VERSION) > $(REPORT).tmp
 	@mv $(REPORT).tmp $(REPORT)
 	@awk -F '\t' 'NR>1 {n[$$6]++} END {for (s in n) print s, n[s]; exit (NR<2 || n["pass"] + n["same_error"] + n["same_exception"] != NR-1)}' $(REPORT)
 
-.PHONY: fetch-ems-sdk jinterface test-jinterface
-SDK_JAR = test/projects/erlangms/sdk/java/ems_java/lib/OtpErlang-1.13.2.jar
+# Needs a JDK. The jar is the one of the SDK of ErlangMS.
+.PHONY: fetch-ems-sdk test-java
+SDK_JAR = $(KYLIX_ROOT)/test/projects/erlangms/sdk/java/ems_java/lib/OtpErlang-1.13.2.jar
 fetch-ems-sdk:
 	@if [ ! -d test/projects/erlangms/sdk ]; then \
 		mkdir -p test/projects/erlangms && git clone --depth 1 --branch v2026v13 https://github.com/erlangMS/sdk.git test/projects/erlangms/sdk; \
 	fi
 
-jinterface: fetch-ems-sdk
-	@mkdir -p build/jinterface
-	javac --release 11 -cp "$(SDK_JAR)" -d build/jinterface vm/KylixNode.java
-
-# Uses only the isolated local laboratory. Never consult the host kubeconfig.
-test-jinterface: jinterface
+test-java: vm fetch-ems-sdk
 	@mkdir -p build/test
-	./build/kylix_vm -pa build/stage3 -main kylix_beam -o build/test test/kylix_jinterface_test.erl
-	@test "$$(docker network inspect -f '{{.Internal}}' kylix-unb)" = true
-	@test "$$(docker inspect -f '{{.HostConfig.NetworkMode}}' kylix-k3s)" = kylix-unb
-	docker exec kylix-k3s kubectl -n d-unb-servicos rollout status deploy/unb-servicos --timeout=210s
-	docker exec -i kylix-k3s kubectl -n d-unb-servicos exec -i deploy/unb-servicos -c unb-servicos -- \
-		sh -ec 'cat >/tmp/kylix_jinterface_test.beam; KYLIX_JINTERFACE=/opt/jinterface:/opt/jinterface/otp.jar timeout 18 kylix_vm -name kylix_probe@127.0.0.1 -setcookie erlangms -pa /tmp -main kylix_jinterface_test' < build/test/kylix_jinterface_test.beam
+	javac -cp "$(SDK_JAR)" -d build/test test/java/Echo.java
+	./build/otp/bin/erlc -o build/test test/kylix_java_test.erl
+	@cd build/test && export ERL_EPMD_PORT=4398 && ../otp/bin/epmd -daemon && \
+		{ timeout 20 java -cp "$(SDK_JAR):." Echo & } && sleep 2 && \
+		timeout 15 ../otp/bin/erl -noinput -name a@127.0.0.1 -setcookie kylix -s kylix_java_test run
+
+# The suites compare Kylix with the official Erlang, which this computer may not have (the
+# wrapper would compare Kylix with itself): this runs them with the one of a container.
+.PHONY: test-docker
+TESTS ?= test
+test-docker: vm fetch-emsbus fetch-otp-tests
+	docker build -q --target test-env -t kylix-test:$(VERSION) .
+	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(KYLIX_ROOT):/kylix" -w /kylix kylix-test:$(VERSION) \
+		make -o otp -o vm -o fetch-emsbus -o fetch-otp-tests OTHER=/usr/local/bin/erl $(TESTS)

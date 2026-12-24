@@ -41,7 +41,12 @@ lower_module(ModAST, Opts) ->
         native_rec_names => NativeRecNames,
         next_var => 1,
         next_lift => 0,
-        lifted => []
+        lifted => [],
+        helper => case lists:keyfind(helper, 1, maps:get(attrs, ModAST)) of
+            {_, [{Target, _}]} -> Target;
+            {_, [Target]} -> Target;
+            false -> none
+        end
     },
     {IRFns0, St1} = lists:mapfoldl(fun lower_func/2, St0, Fns0),
     LiftedFns = lists:reverse(maps:get(lifted, St1)),
@@ -84,8 +89,18 @@ eval_const({tuple, _, Es}) -> list_to_tuple([eval_const(E) || E <- Es]);
 eval_const({cons, _, H, T}) -> [eval_const(H) | eval_const(T)];
 eval_const({map, _, none, Fs}) ->
     maps:from_list([{eval_const(K), eval_const(V)} || {_, K, V} <- Fs]);
-eval_const({bin, _, []}) -> <<>>;
+eval_const({bin, _, Elems} = E) ->
+    case const_bin(Elems) of none -> throw({compile_error, {non_const_expr, E}}); B -> B end;
 eval_const(Other) -> throw({compile_error, {non_const_expr, Other}}).
+
+%% The value of a binary made only of text and numbers of one byte: a constant of the module, not
+%% something to build each time.
+const_bin(Elems) -> const_bin(Elems, []).
+
+const_bin([], Acc) -> list_to_binary(lists:reverse(Acc));
+const_bin([{bin_elem, _, {str, _, S}, default, default} | Es], Acc) -> const_bin(Es, [[C band 255 || C <- S] | Acc]);
+const_bin([{bin_elem, _, {int, _, N}, default, default} | Es], Acc) -> const_bin(Es, [N band 255 | Acc]);
+const_bin(_, _) -> none.
 
 build_import_map(Imports) ->
     lists:foldl(fun({Mod, FAs}, Acc) ->
@@ -143,7 +158,8 @@ lower_clauses(Clauses, Env, St) ->
     lists:mapfoldl(fun(C, S) -> lower_clause(C, Env, S) end, St, Clauses).
 
 lower_clause({clause, Line, Pats, Guards, Body}, Env0, St0) ->
-    {IRPats, Env1, St1} = lower_pats(Pats, Env0, St0),
+    {IRPats, EnvPats, St1} = lower_pats(Pats, Env0, St0),
+    Env1 = visible(EnvPats),
     {IRGuards, St2} = lower_guard_seq(Guards, Env1, St1),
     {IRBody, _Env2, St3} = lower_seq(Body, Env1, St2),
     {{ir_clause, Line, IRPats, IRGuards, IRBody}, St3}.
@@ -272,12 +288,21 @@ lower_expr({map, L, Base, Fields}, Env0, St0) ->
     end,
     {FieldsIR, Env2, St2} = lower_map_fields(Fields, Env1, St1),
     case BaseIR of
-        none -> {{map_new, L, FieldsIR}, Env2, St2};
+        none ->
+            Constant = lists:all(fun({_, K, V}) -> all_lit([K, V]) end, FieldsIR),
+            {case Constant of
+                 true -> {lit, maps:from_list([{K, V} || {_, {lit, K}, {lit, V}} <- FieldsIR])};
+                 false -> {map_new, L, FieldsIR}
+             end, Env2, St2};
         _ -> {{map_put, L, BaseIR, FieldsIR}, Env2, St2}
     end;
 lower_expr({bin, L, Elems}, Env0, St0) ->
-    {SegsIR, Env1, St1} = lower_bin_elems(Elems, Env0, St0),
-    {{bin_build, L, SegsIR}, Env1, St1};
+    case const_bin(Elems) of
+        none ->
+            {SegsIR, Env1, St1} = lower_bin_elems(Elems, Env0, St0),
+            {{bin_build, L, SegsIR}, Env1, St1};
+        B -> {{lit, B}, Env0, St0}
+    end;
 %% Records (traditional & OTP 29 native)
 lower_expr({rec_idx, L, Name, Field}, Env, St) ->
     Idx = record_field_index(Name, Field, L, St),
@@ -329,6 +354,11 @@ lower_expr({call, L, {local, record_info}, [{atom, _, size}, {atom, _, Name}]}, 
 lower_expr({call, L, {local, record_info}, [{atom, _, fields}, {atom, _, Name}]}, Env, St) ->
     DefFields = get_trad_record(Name, L, St),
     {{lit, [F || {F, _} <- DefFields]}, Env, St};
+%% In a helper, inherited(...) calls the function that this one replaces.
+lower_expr({call, L, {local, inherited}, Args}, Env0, #{helper := Mod, function := {F, A}} = St) when Mod =/= none ->
+    length(Args) =:= A orelse throw({compile_error, {inherited_arity, L, {F, A}}}),
+    Name = list_to_atom("inherited " ++ atom_to_list(F)),
+    lower_expr({call, L, {remote, {atom, L, Mod}, {atom, L, Name}}, Args}, Env0, St);
 lower_expr({call, L, {local, F}, Args}, Env0, St0) ->
     {ArgsIR, Env1, St1} = lower_expr_list(Args, Env0, St0),
     Arity = length(Args),
@@ -664,7 +694,9 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
             {LiftEnv0#{SelfName => SelfId},
              {SelfId, {make_fun, L, LiftName, Arity, FreeParams}}, Sa}
     end,
-    {IRClauses, St6} = lower_clauses(Clauses, LiftEnv1, St5),
+    {IRClauses, St6} = lists:mapfoldl(fun({clause, _, Pats, _, _} = C, S) ->
+        lower_clause(C, shadow(Pats, LiftEnv1), S)
+    end, St5, Clauses),
     CaseBody = {case_e, L, [{var, P} || P <- ArgParams], IRClauses, function_clause},
     FullBody = case SelfBind of
         none -> CaseBody;
@@ -679,6 +711,34 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
     },
     St7 = add_lifted(LiftFn, St6#{next_var => SavedNextVar}),
     {{make_fun, L, LiftName, Arity, FreeVarIds}, Env0, St7}.
+
+%% The variables in the head of a fun or in the pattern of a generator are new ones, even if
+%% there are others with the same names around. Those remain as {outer, Name}, as the sizes of
+%% binaries and the keys of maps in the patterns are from outside.
+shadow(Pats, Env) ->
+    lists:foldl(fun(Name, E) ->
+        case maps:take(Name, E) of
+            {Id, E1} -> E1#{{outer, Name} => Id};
+            error -> E
+        end
+    end, Env, lists:foldl(fun pattern_names/2, [], Pats)).
+
+%% What the expressions in a pattern see.
+outside(Env) -> maps:fold(fun({outer, Name}, Id, E) -> E#{Name => Id}; (_, _, E) -> E end, Env, Env).
+
+%% What the guards and the body see.
+visible(Env) -> maps:filter(fun({outer, _}, _) -> false; (_, _) -> true end, Env).
+
+pattern_names({var, _, Name}, Acc) -> [Name | Acc];
+pattern_names({tuple, _, Ps}, Acc) -> lists:foldl(fun pattern_names/2, Acc, Ps);
+pattern_names({cons, _, H, T}, Acc) -> pattern_names(T, pattern_names(H, Acc));
+pattern_names({match, _, A, B}, Acc) -> pattern_names(B, pattern_names(A, Acc));
+pattern_names({binop, _, '++', _, T}, Acc) -> pattern_names(T, Acc);
+pattern_names({map, _, none, Fields}, Acc) -> lists:foldl(fun({_, _, V}, A) -> pattern_names(V, A) end, Acc, Fields);
+pattern_names({map_kv, K, V}, Acc) -> pattern_names(V, pattern_names(K, Acc));
+pattern_names({bin, _, Elems}, Acc) -> lists:foldl(fun({bin_elem, _, V, _, _}, A) -> pattern_names(V, A) end, Acc, Elems);
+pattern_names({rec_make, _, _, _, Fields}, Acc) -> lists:foldl(fun({_, V}, A) -> pattern_names(V, A) end, Acc, Fields);
+pattern_names(_, Acc) -> Acc.
 
 %% Conservative free-variable collector on AST
 collect_used_vars_clauses(Clauses) ->
@@ -768,10 +828,10 @@ collect_vars_quals([{filter, E} | T], Acc) ->
 
 lower_comp(L, list, BodyEs, Quals, Env0, St0) ->
     {ResIR, St1} = lower_comp_loop(L, list, BodyEs, Quals, Env0, {lit, []}, St0),
-    {{call_ext, L, lists, reverse, [ResIR]}, Env0, St1};
+    {{call_ext, L, lists, reverse, [ResIR, {lit, []}]}, Env0, St1};
 lower_comp(L, bin, BodyEs, Quals, Env0, St0) ->
     {ResIR, St1} = lower_comp_loop(L, bin, BodyEs, Quals, Env0, {lit, []}, St0),
-    {{call_ext, L, erlang, list_to_bitstring, [{call_ext, L, lists, reverse, [ResIR]}]}, Env0, St1};
+    {{call_ext, L, erlang, list_to_bitstring, [{call_ext, L, lists, reverse, [ResIR, {lit, []}]}]}, Env0, St1};
 lower_comp(L, map, BodyEs, Quals, Env0, St0) ->
     {ResIR, St1} = lower_comp_loop(L, map, BodyEs, Quals, Env0, {map_new, L, []}, St0),
     {ResIR, Env0, St1}.
@@ -836,7 +896,8 @@ lower_comp_loop(L, Kind, BodyEs, [{gen, list, Strict, Pat, SrcE} | RestQ], Env0,
     LiftEnv0 = maps:from_list(lists:zip(FreeNames, FreePs)),
     {TailP, St7} = fresh_var(St6),
     {HeadP, St8} = fresh_var(St7),
-    {PatIR, LiftEnv1, St9} = lower_pat(Pat, LiftEnv0, St8),
+    {PatIR, PatEnv, St9} = lower_pat(Pat, shadow([Pat], LiftEnv0), St8),
+    LiftEnv1 = visible(PatEnv),
     {NextAccIR, St10} = lower_comp_loop(L, Kind, BodyEs, RestQ, LiftEnv1, {var, AccP}, St9),
     RecArgs = fun(AExpr) -> [{var, TailP}, AExpr | [{var, FP} || FP <- FreePs]] end,
     RecCall = {call_local, L, LiftName, 2 + length(FreePs), RecArgs(NextAccIR)},
@@ -877,8 +938,9 @@ lower_comp_loop(L, Kind, BodyEs, [{gen, map, Strict, {map_kv, KPat, VPat}, SrcE}
     {NextIterV, St7} = fresh_var(St6),
     {KRawV, St8} = fresh_var(St7),
     {VRawV, St9} = fresh_var(St8),
-    {KPatIR, LiftEnv1, St10} = lower_pat(KPat, LiftEnv0, St9),
-    {VPatIR, LiftEnv2, St11} = lower_pat(VPat, LiftEnv1, St10),
+    {KPatIR, LiftEnv1, St10} = lower_pat(KPat, shadow([KPat, VPat], LiftEnv0), St9),
+    {VPatIR, PatEnv, St11} = lower_pat(VPat, LiftEnv1, St10),
+    LiftEnv2 = visible(PatEnv),
     {NextAccIR, St12} = lower_comp_loop(L, Kind, BodyEs, RestQ, LiftEnv2, {var, AccP}, St11),
     RecArgs = fun(AExpr) -> [{var, NextIterV}, AExpr | [{var, FP} || FP <- FreePs]] end,
     RecCall = {call_local, L, LiftName, 2 + length(FreePs), RecArgs(NextAccIR)},
@@ -930,7 +992,8 @@ lower_comp_loop(L, Kind, BodyEs, [{gen, bin, Strict, {bin, BL, Segs}, SrcE} | Re
     {RestBinV, St7} = fresh_var(St6),
     RestSeg = {bin_elem, BL, {var, BL, '__kylix_brest'}, default, [bitstring]},
     FullPatAST = {bin, BL, Segs ++ [RestSeg]},
-    {PatIR, LiftEnv1, St8} = lower_pat(FullPatAST, LiftEnv0, St7),
+    {PatIR, PatEnv, St8} = lower_pat(FullPatAST, shadow([FullPatAST], LiftEnv0), St7),
+    LiftEnv1 = visible(PatEnv),
     RestId = maps:get('__kylix_brest', LiftEnv1),
     {NextAccIR, St9} = lower_comp_loop(L, Kind, BodyEs, RestQ, maps:remove('__kylix_brest', LiftEnv1), {var, AccP}, St8),
     RecCall = {call_local, L, LiftName, 2 + length(FreePs), [{var, RestId}, NextAccIR | [{var, FP} || FP <- FreePs]]},
@@ -979,7 +1042,7 @@ lower_comp_loop(L, Kind, BodyEs, [{zip, ZipQs} | RestQ], Env0, AccIR, St0) ->
     {SrcPs, St4} = fresh_vars(NumZ, St3),
     {AccP, St5} = fresh_var(St4),
     {FreePs, St6} = fresh_vars(length(FreeNames), St5),
-    LiftEnv0 = maps:from_list(lists:zip(FreeNames, FreePs)),
+    LiftEnv0 = shadow([P || {gen, _, _, P, _} <- ZipQs], maps:from_list(lists:zip(FreeNames, FreePs))),
     {StepInfo, LiftEnv1, St7} = lists:foldl(fun({gen, GKind, Strict, Pat, _}, {AccL, E0, S0}) ->
         {TailV, S1} = fresh_var(S0),
         {HeadV, S2} = fresh_var(S1),
@@ -1004,7 +1067,7 @@ lower_comp_loop(L, Kind, BodyEs, [{zip, ZipQs} | RestQ], Env0, AccIR, St0) ->
         end
     end, {[], LiftEnv0, St6}, ZipQs),
     Steps = lists:reverse(StepInfo),
-    {NextAccIR, St8} = lower_comp_loop(L, Kind, BodyEs, RestQ, LiftEnv1, {var, AccP}, St7),
+    {NextAccIR, St8} = lower_comp_loop(L, Kind, BodyEs, RestQ, visible(LiftEnv1), {var, AccP}, St7),
     NextSrcArgs = [{var, TV} || {_, _, _, _, TV, _} <- Steps],
     RecCall = {call_local, L, LiftName, NumZ + 1 + length(FreePs),
                NextSrcArgs ++ [NextAccIR | [{var, FP} || FP <- FreePs]]},
@@ -1045,6 +1108,7 @@ is_guard_filter({int, _, _}, _) -> true;
 is_guard_filter({float, _, _}, _) -> true;
 is_guard_filter({str, _, _}, _) -> true;
 is_guard_filter({bin_lit, _, _}, _) -> true;
+is_guard_filter({bin, _, Elems}, _) -> const_bin(Elems) =/= none;
 is_guard_filter({nil, _}, _) -> true;
 is_guard_filter({var, _, _}, _) -> true;
 is_guard_filter({tuple, _, Es}, St) -> lists:all(fun(E) -> is_guard_filter(E, St) end, Es);
@@ -1160,14 +1224,18 @@ lower_pat({match, _, P1, P2}, Env0, St0) ->
     {{p_alias, P1IR, P2IR}, Env2, St2};
 lower_pat({map, _, none, Fields}, Env0, St0) ->
     {FsIR, Env1, St1} = lists:foldl(fun({_, K, V}, {Acc, E0, S0}) ->
-        {KIR, E1, S1} = lower_expr(K, E0, S0),
-        {VPIR, E2, S2} = lower_pat(V, E1, S1),
+        {KIR, _, S1} = lower_expr(K, outside(E0), S0),
+        {VPIR, E2, S2} = lower_pat(V, E0, S1),
         {[{KIR, VPIR} | Acc], E2, S2}
     end, {[], Env0, St0}, Fields),
     {{p_map, lists:reverse(FsIR)}, Env1, St1};
 lower_pat({bin, _, Elems}, Env0, St0) ->
-    {SegsIR, Env1, St1} = lower_bin_pat_elems(Elems, Env0, St0),
-    {{p_bin, SegsIR}, Env1, St1};
+    case const_bin(Elems) of
+        none ->
+            {SegsIR, Env1, St1} = lower_bin_pat_elems(Elems, outside(Env0), Env0, St0),
+            {{p_bin, SegsIR}, Env1, St1};
+        B -> {{p_lit, B}, Env0, St0}
+    end;
 lower_pat({rec_idx, L, Name, Field}, Env, St) ->
     {{p_lit, record_field_index(Name, Field, L, St)}, Env, St};
 lower_pat({rec_make, L, ModOrLoc, Name, Fields}, Env0, St0) ->
@@ -1192,16 +1260,18 @@ lower_pat({rec_make, L, ModOrLoc, Name, Fields}, Env0, St0) ->
 lower_pat(Other, _Env, _St) ->
     throw({compile_error, {unsupported_pattern, Other}}).
 
-lower_bin_pat_elems([], Env, St) -> {[], Env, St};
-lower_bin_pat_elems([{bin_elem, L, Val, Size, Types} | Rest], Env0, St0) ->
+%% The size of a segment sees the segments before it, and then what is outside the pattern.
+lower_bin_pat_elems([], _, Env, St) -> {[], Env, St};
+lower_bin_pat_elems([{bin_elem, L, Val, Size, Types} | Rest], SizeEnv, Env0, St0) ->
     {Spec, DefSize} = normalize_bin_spec(Types, Val),
-    {SizeIR, Env1, St1} = case Size of
-        default -> {DefSize, Env0, St0};
-        _ -> lower_expr(Size, Env0, St0)
+    {SizeIR, St1} = case Size of
+        default -> {DefSize, St0};
+        _ -> {IR, _, Sa} = lower_expr(Size, SizeEnv, St0), {IR, Sa}
     end,
-    {ValPat, Env2, St2} = lower_pat(Val, Env1, St1),
-    {Rest1, Env3, St3} = lower_bin_pat_elems(Rest, Env2, St2),
-    {[{p_bin_seg, L, ValPat, SizeIR, Spec} | Rest1], Env3, St3}.
+    {ValPat, Env1, St2} = lower_pat(Val, Env0, St1),
+    SizeEnv1 = maps:merge(SizeEnv, maps:with(pattern_names(Val, []), Env1)),
+    {Rest1, Env2, St3} = lower_bin_pat_elems(Rest, SizeEnv1, Env1, St2),
+    {[{p_bin_seg, L, ValPat, SizeIR, Spec} | Rest1], Env2, St3}.
 
 %% ===================================================================
 %% Guard Lowering
@@ -1291,17 +1361,20 @@ lower_guard_expr({call, _, {remote, {atom, _, erlang}, {atom, _, F}}, Args}, Env
     {Gs, St1} = lists:mapfoldl(fun(A, S) -> lower_guard_expr(A, Env, S) end, St0, Args),
     {{g_bif, F, Gs}, St1};
 lower_guard_expr({bin, _, Elems}, Env, St0) ->
-    %% Constant or guard binary
-    {Segs, St1} = lists:mapfoldl(fun({bin_elem, L, Val, Size, Types}, S0) ->
-        {Spec, DefSize} = normalize_bin_spec(Types, Val),
-        {V1, S1} = lower_guard_expr(Val, Env, S0),
-        {Sz1, S2} = case Size of
-            default -> {{g_lit, element(2, DefSize)}, S1};
-            _ -> lower_guard_expr(Size, Env, S1)
-        end,
-        {{g_bin_seg, L, V1, Sz1, Spec}, S2}
-    end, St0, Elems),
-    {{g_bin, Segs}, St1};
+    case const_bin(Elems) of
+        none ->
+            {Segs, St1} = lists:mapfoldl(fun({bin_elem, L, Val, Size, Types}, S0) ->
+                {Spec, DefSize} = normalize_bin_spec(Types, Val),
+                {V1, S1} = lower_guard_expr(Val, Env, S0),
+                {Sz1, S2} = case Size of
+                    default -> {{g_lit, element(2, DefSize)}, S1};
+                    _ -> lower_guard_expr(Size, Env, S1)
+                end,
+                {{g_bin_seg, L, V1, Sz1, Spec}, S2}
+            end, St0, Elems),
+            {{g_bin, Segs}, St1};
+        B -> {{g_lit, B}, St0}
+    end;
 lower_guard_expr({rec_make, L, local, Name, Fields}, Env, St) ->
     case maps:find(Name, maps:get(records, St)) of
         {ok, Defs} ->

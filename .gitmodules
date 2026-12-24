@@ -1,0 +1,3 @@
+[submodule "test/projects/kproxy"]
+	path = test/projects/kproxy
+	url = git@github.com:evertonagilar/kproxy.git

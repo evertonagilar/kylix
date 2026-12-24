@@ -5,6 +5,8 @@
 !bin/kylix-run
 !src/
 !src/*.erl
+!lib/
+!lib/*
 !shim/
 !shim/compile.erl
 !vm/

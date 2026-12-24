@@ -82,6 +82,8 @@ run_all_groups() ->
         {maps, grp_maps()},
         {sets, grp_sets()},
         {binary, grp_binary()},
+        {binary_parts, grp_binary_parts()},
+        {binary_building, grp_binary_building()},
         {unicode, grp_unicode()},
         {string, grp_string()},
         {proplists, grp_proplists()},
@@ -98,8 +100,24 @@ run_all_groups() ->
         {c_bif_otp_suite_edges, grp_c_bif_otp_suite_edges()}
     ].
 
+%% What the process linked to a port gets when another one sends it an exit signal.
+port_exit(Reason) ->
+    Old = process_flag(trap_exit, true),
+    {ok, P} = gen_tcp:listen(0, []),
+    {_, M} = spawn_monitor(fun() -> true = exit(P, Reason) end),
+    receive {'DOWN', M, _, _, X} -> ok end,
+    R = receive {'EXIT', P, Y} -> Y after 200 -> none end,
+    catch gen_tcp:close(P),
+    receive {'EXIT', P, _} -> ok after 50 -> ok end,
+    process_flag(trap_exit, Old),
+    {X, R}.
+
 grp_erlang_arith() ->
     [
+        safe(fun() -> port_exit(normal) end), safe(fun() -> port_exit(kill) end), safe(fun() -> port_exit(other) end),
+        safe(fun() -> [unicode:bin_is_7bit(X) || X <- ["abc", <<"abc">>, <<200>>, <<1:3>>, a]] end),
+        safe(fun() -> erlang:localtime_to_universaltime({{2018,2,30},{12,0,0}}) end),
+        safe(fun() -> erlang:localtime_to_universaltime(erlang:universaltime_to_localtime({{2018,7,10},{12,0,0}})) end),
         safe(fun() -> +42 end),
         safe(fun() -> -42 end),
         safe(fun() -> bnot 0 end),
@@ -292,6 +310,35 @@ grp_sets() ->
         safe(fun() -> lists:sort(sets:to_list(sets:intersection(S1, S2))) end),
         safe(fun() -> lists:sort(sets:to_list(sets:subtract(S1, S2))) end)
     ].
+
+%% Every form of the functions that give a part of a binary, also of one that starts in the middle of a byte.
+grp_binary_parts() ->
+    S = <<"aXbXXcdX", 0, 255, "z">>,
+    <<_:3, W:(byte_size(S))/binary, _/bitstring>> = <<1:3, S/binary, 0:5>>,
+    X = <<"X">>,
+    Calls = [{at, [0]}, {at, [3]}, {at, [99]}, {at, [-1]}, {at, [a]}, {first, []}, {last, []},
+        {part, [0, 2]}, {part, [3, -2]}, {part, [99, 1]}, {part, [{1, 2}]}, {part, [a, 1]}, {part, [1 bsl 70, 1]}, {copy, []}, {copy, [2]},
+        {split, [X]}, {split, [X, [global]]}, {split, [X, [global, trim]]}, {split, [X, [global, trim_all]]}, {split, [[X, <<"Xb">>], [global]]},
+        {split, [X, [{scope, {2, 5}}, global]]}, {split, [<<"q">>]}, {match, [<<"XX">>]}, {match, [<<"q">>]}, {matches, [X]},
+        {matches, [X, [{scope, {3, 3}}]]}, {matches, [[<<"XX">>, <<"cd">>]]}],
+    [safe(fun() -> apply(binary, F, [B | A]) end) || B <- [S, W, <<>>, <<1:3>>, foo], {F, A} <- Calls]
+        ++ [safe(fun() -> binary:referenced_byte_size(binary:copy(binary:part(binary:copy(<<"a">>, 1000), 0, 100))) end)].
+
+%% Adding to the end of a binary does not change those that had it before, and constants are what they say.
+grp_binary_building() ->
+    A = lists:foldl(fun(N, B) -> <<B/binary, N>> end, <<>>, lists:seq(1, 100)),
+    <<_, Tail/binary>> = A,
+    B = <<A/binary, 1>>, C = <<A/binary, 2>>, D = <<B/binary, 3:4>>,
+    Id = fun(X) -> X end,
+    Many = [binary:list_to_bin([N]) || N <- lists:seq($a, $z)],
+    Text = <<"0123-ABC=x\0y">>,
+    [A, B, C, D, <<D/bitstring, 5>>, <<D/bitstring, 5:4, 6>>, <<B/binary, A/binary, B/binary>>, <<Tail/binary, 7>>, Tail,
+     safe(fun() -> <<B/binary, 9, (Id(a))>> end), B, <<A/binary, (Id(-2)):16, (Id(300)), (Id(1 bsl 70)):80, (Id(5)):32/little, (Id(1.5))/float, (Id(1.5)):32/float-little, 8364/utf8, 8364/utf16, 8364/utf32-little>>,
+     safe(fun() -> <<A/binary, (Id(55296))/utf8>> end), safe(fun() -> <<A/binary, (Id(D))/binary>> end), <<(Id(A)):3/binary, 1>>, A,
+     #{<<"k">> => {<<"v">>, [<<"w">>]}, 2 => <<1, 2, 300>>, <<"k">> => <<"last">>}, [N || {N, X} <- [{1, <<"a">>}, {2, <<"b">>}, {3, a}], X =:= <<"b">>],
+     case Id(<<"abc">>) of <<"abd">> -> 1; <<"abc">> -> 2; _ -> 3 end, << <<X>> || <<X>> <= A, X > 90 >>]
+    ++ [safe(fun() -> binary:F(Text, P) end) || P <- [Many, [<<"-">>, <<"=">>], [<<"-A">>, <<"-">>, <<"x">>], [<<0>>], [<<"q">>, <<"0">>]], F <- [match, matches, split]]
+    ++ [safe(fun() -> binary:F(Text, binary:compile_pattern(P)) end) || P <- [Many, [<<"-A">>, <<"-">>, <<"x">>], <<"=">>], F <- [match, matches, split]].
 
 grp_binary() ->
     [

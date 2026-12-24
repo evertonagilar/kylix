@@ -4,42 +4,131 @@ Um compilador **Erlang/OTP 29** minimalista e *self-hosting* em **apenas 3 arqui
 
 ## Arquitetura (3 arquivos de compilador + 2 arquivos de VM)
 
+O [manual de arquitetura](docs/ARQUITETURA.md) explica o projeto para quem está chegando: como o código é gerado, como a VM funciona e como alterar cada parte.
+
 ### Compilador (3 arquivos Erlang)
 
 | Arquivo | Responsabilidade |
 | :--- | :--- |
 | `src/kylix_front.erl` | Lexer (OTP 29, EEP-64 triple-quoted strings, EEP-66 sigils, EEP-75 based floats), Pré-processador (`-define`, `-ifdef`/`-if`, `-include`, `-include_lib`), Parser Recursive Descent + Pratt (EEP-78, EEP-79, `maybe`, `f(X)(Y)`) e ponte de `parse_transform` (`AST ↔ Abstract Format`). |
 | `src/kylix_mid.erl` | Middle-end / Core IR: renomeação única de variáveis, exportação de variáveis em branches, *lowering* de records tradicionais e Native Records (EEP-79), `maybe`, closures (anônimas e nomeadas), comprehensions (listas, mapas, binários, multi-valued, strict, zip, `compr_assign`) e `module_info/0,1`. |
-| `src/kylix_beam.erl` | Back-end BEAM (TCO, frame em 3 zonas com reuso de temporários, `try/catch/after`, `receive`, mapas, bitstrings, guards, Native Records), assembler IFF `.beam` determinístico e driver CLI. |
+| `src/kylix_beam.erl` | Back-end BEAM (TCO, alocação de registradores, quadro na pilha só nos caminhos que chamam, testes repetidos eliminados, `try/catch/after`, `receive`, mapas, bitstrings, guards, Native Records), assembler IFF `.beam` determinístico e driver CLI. |
 
 ### Kylix VM (2 arquivos Rust, zero crates externos)
 
 | Arquivo | Responsabilidade |
 | :--- | :--- |
-| `vm/kylix_vm.rs` | Átomos, `BigInt` e termos com a ordenação do Erlang, loader IFF `.beam` do OTP 29, processos, sinais e escalonador, interpretador BEAM, ligação dos NIFs e CLI (`-pa`, `-main`, `-run`, `-eval`, `-print`, `-keepalive`, `--version`). |
-| `vm/kylix_bif.rs` | O que no OTP é código C: BIFs do ERTS, ETS, formato externo de termos, `re`, drivers `tcp_inet`, `udp_inet` e `ram_file_drv`, programas externos (`open_port`) e os NIFs de `prim_file`, `prim_buffer`, `zlib`, `prim_tty`, `crypto` (parcial) e `asn1rt_nif` (BER). |
+| `vm/kylix_vm.rs` | Átomos, `BigInt` e termos com a ordenação do Erlang, loader IFF `.beam` do OTP 29, processos, sinais e escalonador, interpretador BEAM, ligação dos NIFs e CLI (`-pa`, `-main`, `-run`, `-eval`, `-print`, `--version` e as opções do `erl`). |
+| `vm/kylix_bif.rs` | O que no OTP é código C: BIFs do ERTS, ETS, formato externo de termos, `re`, drivers `tcp_inet`, `udp_inet` e `ram_file_drv`, programas externos (`open_port`) e os NIFs de `prim_file`, `prim_buffer`, `zlib`, `prim_tty`, `crypto` e `asn1rt_nif` (BER). |
 
 A regra é usar sempre o código Erlang original do OTP. Só há implementação em Rust
-quando o original é em C. `src/kylix_boot.erl` é o único módulo Erlang da própria VM:
-inicia o `kernel` e a `stdlib` e chama o programa.
+quando o original é em C. A própria VM só tem dois módulos Erlang:
+`src/kylix_boot.erl` inicia o programa, e `src/kylix_helper.erl` ativa os helpers.
 
-A VM roda somente em Linux.
+#### Como a VM executa
+
+- **Carga preguiçosa.** O loader verifica o módulo e guarda os chunks. As instruções só são decodificadas na primeira chamada, porque uma release carrega muitos módulos que nunca executa.
+- **Código compacto.** Na primeira execução, o módulo vira uma sequência de operações de 24 bytes com operandos já resolvidos. O que essa forma não cobre, erros inclusive, volta ao interpretador completo na mesma instrução.
+- **Ligação direta.** Cada chamada externa guarda o destino, seja função ou BIF, até que algum módulo seja carregado.
+- **Último uso.** Uma análise feita na carga marca a última leitura de cada registrador. Um valor sem outro dono é movido, e tuplas, mapas e listas são alterados no lugar.
+- **Listas.** Pedaços de até 256 bytes no lugar de uma célula por elemento, com 1 byte por letra. O ritmo de uso decide o tamanho de cada pedaço. Ver [LISTAS.md](docs/LISTAS.md).
+- **Quadros.** Uma função que chama a si mesma do mesmo ponto usa um só quadro com um contador, e a volta monta a lista em uma única operação.
+- **Memória.** Contagem de referências, sem pausas de coleta, e um alocador com páginas por tamanho de bloco, que devolve ao sistema as que ficam vazias. `KYLIX_ALLOC` troca o alocador (`pages`, `malloc` ou `check`). Os termos têm 16 bytes, e um texto de até 64 bytes é um só bloco com 8 de cabeçalho.
+- **Stack traces.** A exceção guarda só os endereços. A lista é montada quando alguém a pede.
+- **Tabelas ETS.** As linhas ficam compactadas em bytes, e as que estão em uso voltam a ser termos. `KYLIX_ETS=terms` desliga a compactação.
+- **Helpers.** Um módulo com `-helper(foo)` e `-replace([calc/1])` troca funções de `foo.beam` sem recompilá-lo, e `inherited(...)` chama a original. `KYLIX_HELPERS=pasta` os ativa na partida, e `kylix_helper:load/1`, com o sistema no ar. Regras e cuidados no [manual, seção 8.6](docs/ARQUITETURA.md).
+- **Bibliotecas.** A pasta `lib/` ajuda a criar outras linguagens: `kylix_grammar` gera leitores a partir de uma gramática, com mensagens de erro que apontam o lugar, e `kylix_template` monta textos. Ver [GRAMATICA.md](docs/GRAMATICA.md).
+- **Pilha.** Percorrer termos muito aninhados é recursivo, então a VM roda em uma pilha de 16 GB virtuais. Só a parte usada ocupa memória.
+
+A VM usa um único núcleo e roda somente em Linux.
 
 ### Limites conhecidos
 
-- `crypto` tem hashes, HMAC e números aleatórios, mas não cifras nem chaves públicas. TLS (`ssl`, `https`) não funciona.
+- `crypto` e TLS (`ssl`, `https`) usam a biblioteca do sistema, `libcrypto.so.3` (OpenSSL 3), como o Erlang oficial. Sem ela, o `crypto` não carrega. As *engines* do OpenSSL, obsoletas, respondem `notsup`.
 - `socket`, `net` e `zstd` não funcionam, pois faltam as bibliotecas nativas `prim_socket`, `prim_net` e `zstd`. `gen_tcp`, `gen_udp` e `inet` funcionam. SCTP não é suportado.
-- Não há distribuição entre nós, exceto a ponte do JInterface descrita no fim deste arquivo.
+- A distribuição entre nós funciona com Kylix, Erlang/OTP 29 e Java (JInterface). Sobre TLS, não foi testada.
+- A VM não move dados na memória. Uma página de 64 KB só volta ao sistema quando todos os seus blocos são liberados.
 - `trace`, `seq_trace` e os eventos de `system_monitor` não são suportados. ASN.1 PER também não.
 - Os módulos não trazem o chunk de documentação, então `h/1` do shell não mostra ajuda.
-- Processos encerrados e expressões regulares compiladas não liberam toda a memória, o que importa em serviços de longa duração.
 - A ordem de iteração de mapas e tabelas `set` pode diferir da do OTP.
 
 ## Requisitos
 
-- **Erlang/OTP 29+** (`erl`, `erlc`) — para o bootstrap inicial (Stage 0) e testes diferenciais
+- **Docker com BuildKit** — para gerar as bibliotecas e rodar os testes com o Erlang oficial (`make test-docker`)
+- **Erlang/OTP 29+** no computador é opcional: o próprio Kylix, com `make wrapper`, faz o bootstrap
 - **Rust** (`rustc`, edition 2021) — para compilar a `kylix_vm` (zero crates externos)
 - `git` e `make`
+
+## Usar o Kylix como o Erlang do computador
+
+`make wrapper` cria links em `~/.local` (ou em `PREFIX`) para a árvore do Kylix, que tem a
+mesma organização e os mesmos nomes de uma instalação do OTP 29: `erl`, `erlc`, `escript` e
+`epmd`. O `rebar3` e os projetos usam o Kylix sem saber. Nenhum outro Erlang pode vir antes
+no `PATH`, e o alvo confere isso.
+
+```bash
+make wrapper
+erl -version              # Erlang (SMP,ASYNC_THREADS) (Kylix) emulator version 17.1.4
+```
+
+Todos esses nomes são links para um só executável, que age conforme o nome com que é chamado.
+Para desfazer, apague esses quatro links de `~/.local/bin` e o link `~/.local/lib/erlang`.
+
+### Imagens do ems-bus e do unb-servicos
+
+O `Dockerfile` do ems-bus instala um Erlang dentro da imagem, fora do alcance desses links.
+`make wrapper-ems-bus` resolve isso com um link `docker-compose.override.yml` na pasta do
+ems-bus, que o Compose lê sozinho e o git local ignora. Ele troca a etapa de instalação pelo
+`ems-bus.tar.gz` que o `build.sh` acabou de gerar com o Kylix. Os arquivos do projeto não mudam.
+
+```bash
+make wrapper-ems-bus      # uma vez, na raiz do Kylix. Aceita EMS_BUS=pasta
+(cd ~/desenvolvimento/unb/barramento/unb_servicos && make up)
+make check-image          # confere se a imagem gerada é toda do Kylix
+```
+
+O `Dockerfile` do unb-servicos parte de `hub.sti.unb.br/sas/erlangms:<versão>`. O build grava a
+imagem do Kylix com esse nome. Se um `docker pull` trouxer a oficial de volta,
+`make kylix-alias-image` aponta o nome de novo para a do Kylix e guarda a outra como
+`erlangms-oficial:<versão>`. Tudo só neste computador.
+
+As imagens locais ficam com os mesmos nomes das oficiais do Harbor. **Não faça `docker push` delas.**
+Para voltar ao Erlang oficial, apague o link e gere a imagem de novo.
+
+### HTTPS, OAuth2 e LDAP no unb-servicos
+
+O barramento atende em `https://servicos.desenv.unb.br` (porta 443), com LDAP na 2389. Usuários e
+clientes de teste ficam em `users.json` e `clients.json`, na pasta `barramento/config` do
+unb-servicos. O barramento os lê quando sobe.
+
+```bash
+make hosts          # aponta servicos.desenv.unb.br para este computador (sudo pede a senha)
+make hosts-show     # mostra o que está valendo
+make hosts-off      # devolve o /etc/hosts ao que era
+```
+
+`make hosts` guarda como comentário as linhas que já citavam o domínio. Use `DOMAIN` e `IP` para
+outros valores.
+
+Os portais, como o `/sipesweb`, são páginas do servidor real, no mesmo domínio do barramento. Para
+abrir um portal que faz login no barramento local, use este alvo no lugar do `make hosts`:
+
+```bash
+make portal                          # depois do make up; PORTALS="sipesweb outro" para mais de um
+make portal-off
+```
+
+Ele sobe um nginx que busca as páginas do portal no servidor real e manda todo o resto
+(`/authorize`, `/login`, `/dados`) ao barramento local.
+
+Para testar sem navegador:
+
+```bash
+curl -sk -X POST https://servicos.desenv.unb.br/authorize \
+  -d "grant_type=password&username=USUARIO&password=SENHA&client_id=ID&client_secret=SEGREDO"
+ldapsearch -x -H ldap://localhost:2389 -D "uid=USUARIO,dc=unb,dc=br" -w SENHA \
+  -b "dc=unb,dc=br" uid=LOGIN
+```
 
 ## Docker e Compose
 
@@ -159,7 +248,7 @@ make vm
 # e comprovar que os .beam gerados têm SHA-256 100% idênticos ao Stage 2
 make stage3
 
-# Rodar os 20 testes de runtime da Kylix VM (OTP, Mnesia, TCP, regex, crypto) + Stage-3
+# Rodar os 32 testes de runtime da Kylix VM (OTP, Mnesia, TCP, regex, crypto) + Stage-3
 make test-vm
 
 # Suíte diferencial rigorosa de BIFs (344 verificações exatas =:= kylix_vm vs erl)
@@ -225,30 +314,3 @@ cd test/projects/erlangms/ems-bus
 
 Veja [`docs/SESSION_HISTORY.md`](docs/SESSION_HISTORY.md) para o registro completo da conversa, decisões arquiteturais e contexto de continuidade do projeto.
 
-### JInterface local e EMS Bus
-
-Os checkouts do laboratório ficam em `test/projects/erlangms/{ems-bus,sdk}`.
-Use `make fetch-emsbus jinterface` para baixar os projetos ausentes e compilar o
-adaptador com JDK 11 ou superior. O SDK v2026v13 fornece o JInterface 1.13.2.
-O adaptador usa a API de entrega interna dessa versão.
-
-Para ativar o transporte, inicie o epmd do Erlang em loopback, indique
-`-name nome@127.0.0.1 -setcookie COOKIE` e defina o classpath somente no
-processo da VM que vai participar da distribuição.
-
-```sh
-KYLIX_JINTERFACE="$PWD/build/jinterface:$PWD/test/projects/erlangms/sdk/java/ems_java/lib/OtpErlang-1.13.2.jar" \
-  ./build/kylix_vm -name exemplo@127.0.0.1 -setcookie "$COOKIE" -pa ebin -main exemplo
-```
-
-O processo Java auxiliar registra o nó e executa o protocolo do JInterface.
-A VM usa ETF para enviar mensagens a `{Nome, No}` e entregar respostas aos
-PIDs locais indicados na mensagem. Há suporte a `net_adm:ping/1` e
-`nodes/0`. O escopo é o tráfego local do SDK, com mensagens de até 32 MiB.
-Links, monitores distribuídos, referências remotas e mudanças de cookie
-durante a execução permanecem fora deste teste. Um ping aguarda a resposta
-no escalonador da VM. Sem a variável, o adaptador fica desativado.
-
-Com o laboratório local do unb-servicos em execução, `make test-jinterface`
-usa o WAR implantado no contêiner kylix-k3s para conferir a resposta do SDK
-a um método ausente e a um método de exemplo que devolve uma lista.

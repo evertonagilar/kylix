@@ -1,5 +1,6 @@
 build/
-test/projects/
+test/projects/*
+!test/projects/kproxy
 erl_crash.dump
 *.beam
 *.dump

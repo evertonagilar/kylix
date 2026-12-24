@@ -100,16 +100,16 @@ public final class KylixNode extends OtpNode {
             }
             String peer = text(in);
             if (!peer.matches("[^@]+@(127[.]0[.]0[.]1|localhost)")) throw new IOException("Non-local peer");
-            if (op == 'P') {
-                // OtpNode.ping waits for a reply even when a mailbox send
-                // cannot connect. Avoid serial timeouts during catalog sweeps.
-                boolean reachable = false;
+            if (op == 'K') {
+                // Look in the EPMD first: a connection attempt to a node that
+                // is not there may take long during catalog sweeps.
+                boolean up = false;
                 try {
-                    reachable = OtpEpmd.lookupPort(new OtpPeer(peer)) > 0 && ping(peer, 500);
+                    up = OtpEpmd.lookupPort(new OtpPeer(peer)) > 0 && getConnection(peer) != null;
                 } catch (IOException unavailable) {
-                    // A missing local EPMD is also a negative ping.
+                    // Without a local EPMD there are no peers.
                 }
-                frame('P', reachable ? 1 : 0, new byte[0]);
+                if (!up) frame('D', 0, peer.getBytes(StandardCharsets.UTF_8));
             } else if (op == 'S') {
                 sender.send(text(in), peer, decode(field(in)));
             } else {

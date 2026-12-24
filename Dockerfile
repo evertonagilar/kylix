@@ -1,8 +1,3 @@
-FROM rust:1-slim-trixie AS vm
-WORKDIR /kylix
-COPY vm/ vm/
-RUN rustc --edition 2021 -O vm/kylix_vm.rs -o /usr/local/bin/kylix_vm
-
 FROM erlang:29-slim@sha256:750997bf21a2fd5d619fc739c7ef4655d6294754da862793b802715dbddc566d AS otp-base
 RUN apt-get update && apt-get install -y --no-install-recommends make \
     && rm -rf /var/lib/apt/lists/*
@@ -13,7 +8,8 @@ COPY shim/ shim/
 COPY bin/ bin/
 RUN make bootstrap shim
 WORKDIR /kylix/build
-# The slim distribution omits the private header used by gen_{tcp,udp}_socket.
+# The slim distribution omits the private headers used by prim_zip and gen_{tcp,udp}_socket.
+ADD --checksum=sha256:e0122ccd27cc1c826a658584187ee388e576315e9a3698c85f1f23ec2d845dbb https://raw.githubusercontent.com/erlang/otp/OTP-29.2.1/erts/preloaded/src/zip_internal.hrl /usr/local/lib/erlang/lib/erts-17.1.4/src/zip_internal.hrl
 ADD --checksum=sha256:ce9f94f706f2a8b5e34e4af8267b35be55f09f13e141ece4971c98098fc27acf https://raw.githubusercontent.com/erlang/otp/OTP-29.2.1/lib/kernel/src/socket_int.hrl /usr/local/lib/erlang/lib/kernel-11.0.6/src/socket_int.hrl
 ADD --checksum=sha256:809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0 https://raw.githubusercontent.com/erlang/otp/OTP-29.2.1/LICENSE.txt otp/licenses/OTP/LICENSE.txt
 ADD --checksum=sha256:2c7c46406b84c73c756d3024d23b175466c43eafc4354e1e8c485d97c4040ddb https://raw.githubusercontent.com/erlang/otp/OTP-29.2.1/LICENSES/Unicode-3.0.txt otp/licenses/OTP/Unicode-3.0.txt
@@ -25,18 +21,52 @@ RUN set -e; { \
       echo "Erlang/OTP 29.2.1 compiled from source by Kylix. https://github.com/erlang/otp/tree/OTP-29.2.1"; \
       echo "Unicode data copyright © 1991-2026 Unicode, Inc."; \
       for app in otp/lib/*; do \
-        find /usr/local/lib/erlang/lib/"${app##*/}"-*/ -type f '(' -name '*.erl' -o -name '*.hrl' ')' \
+        find /usr/local/lib/erlang/lib/"${app##*/}"/ -type f '(' -name '*.erl' -o -name '*.hrl' ')' \
           -exec sed -n '/%CopyrightBegin%/,/%CopyrightEnd%/p' {} +; \
       done; \
     } > otp/licenses/OTP/NOTICES && chmod 644 otp/licenses/OTP/*
 
+FROM otp-base AS otp-tree
+# What tools like relx also look for in an installation.
+RUN set -e; cd /usr/local/lib/erlang; T=/kylix/build/otp; \
+    for app in $T/lib/*; do \
+      find "lib/${app##*/}/" -type f '(' -path '*/src/*.[eh]rl' -o -name '*.appup' ')' -exec cp --parents '{}' $T/ ';'; \
+    done; \
+    cp -r --parents erts-*/src $T/
+# The libraries of Kylix.
+COPY lib/ libs/
+RUN set -e; L=otp/lib/kylix-1.0.0; mkdir -p $L/ebin $L/src; cp libs/*.erl $L/src; cp libs/kylix.app $L/ebin; \
+    for m in kylix_grammar kylix_template; do erl -pa stage2 -pa $L/ebin -noshell -eval "{ok,_} = kylix_beam:compile_file(\"libs/$m.erl\", [{outdir,\"$L/ebin\"}]), halt()."; done; \
+    echo kylix-1.0.0 >> otp/releases/29/installed_application_versions
+
+# The official Erlang, for the suites that compare with it.
+FROM otp-base AS test-env
+RUN apt-get update && apt-get install -y --no-install-recommends git curl python3 procps ca-certificates
+
+# The C program of the odbc application. Built on the oldest C library that has to run it.
+FROM ubuntu:24.04 AS odbc
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev unixodbc-dev
+COPY --from=otp-base /usr/local/lib/erlang/usr/ /ei/
+ADD --checksum=sha256:b60df15e8c61bb4f625d6cc03d366cd909c89aa18875f042589c48b88478ff52 https://raw.githubusercontent.com/erlang/otp/OTP-29.2.1/lib/odbc/c_src/odbcserver.c /src/
+ADD --checksum=sha256:19850dec5188e6deeca4d9eb024485b4d363e4a46d60c2f61e1b6966e699c66d https://raw.githubusercontent.com/erlang/otp/OTP-29.2.1/lib/odbc/c_src/odbcserver.h /src/
+RUN gcc -O2 -D_GNU_SOURCE -DUNIX -D_REENTRANT -DHAVE_STRUCT_SOCKADDR_IN6_SIN6_ADDR -I/ei/include \
+    -o /odbcserver /src/odbcserver.c -L/ei/lib -lei -lodbc -lpthread
+
 FROM scratch AS otp-runtime
-COPY --from=otp-base /kylix/build/otp/ /
+COPY --from=otp-tree /kylix/build/otp/ /
+COPY --from=odbc /odbcserver /lib/odbc-2.17.3/priv/bin/odbcserver
+
+FROM rust:1-slim-trixie AS vm
+WORKDIR /kylix
+COPY vm/ vm/
+COPY --from=otp-runtime /lib/erts-17.1.4/ebin/ build/otp/lib/erts-17.1.4/ebin/
+RUN rustc --edition 2021 -O vm/kylix_vm.rs -o /usr/local/bin/kylix_vm
 
 FROM otp-base AS compiler
 WORKDIR /kylix
+COPY --from=odbc /odbcserver build/otp/lib/odbc-2.17.3/priv/bin/odbcserver
 COPY --from=vm /usr/local/bin/kylix_vm build/kylix_vm
-RUN make -o vm -o bootstrap stage3
+RUN make -o otp -o build/kylix_vm -o bootstrap programs stage3
 
 FROM compiler AS otp-libs
 WORKDIR /kylix/build
@@ -54,10 +84,11 @@ COPY --from=otp-libs /kylix/build/coverage.tsv /kylix/build/failures /
 FROM otp-libs AS otp-verified
 RUN test "$(cat failures)" = 0
 FROM otp-verified AS otp-suite
-COPY test/kylix_otp_suite.erl test/otp_suite.sh ./
-RUN erlc -o oracle kylix_otp_suite.erl
+COPY test/kylix_otp_suite.erl ./
+RUN erlc -o oracle kylix_otp_suite.erl && ./kylix_vm -pa stage3 -main kylix_beam -o . kylix_otp_suite.erl
+ENV ERL_CRASH_DUMP=/dev/null HOME=/tmp LANG=C.UTF-8
 USER 65534:65534
-ENTRYPOINT ["sh", "/kylix/build/otp_suite.sh"]
+ENTRYPOINT ["./kylix_vm", "-pa", "/kylix/build", "-main", "kylix_otp_suite"]
 
 
 FROM compiler AS ems-build
@@ -84,6 +115,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 COPY --from=compiler /kylix/build/kylix_vm /opt/kylix/bin/kylix_vm
 COPY --from=compiler /kylix/build/stage3/ /opt/kylix/ebin/
 COPY --from=otp-verified /kylix/build/otp/ /opt/kylix/otp/
+COPY --from=otp-runtime /lib/kylix-1.0.0/ /opt/kylix/otp/lib/kylix-1.0.0/
 ENV PATH="/opt/kylix/bin:${PATH}"
 USER kylix
 WORKDIR /app

@@ -1,0 +1,40 @@
+# The gateway of "make portal": the pages of the portals come from the real server, everything else
+# (/authorize, /dados, /userinfo...) goes to the bus that runs in this computer.
+resolver 127.0.0.11 valid=10s ipv6=off;
+proxy_ssl_server_name on;
+proxy_ssl_name $host;
+proxy_ssl_verify off;
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_http_version 1.1;
+proxy_buffer_size 64k;
+proxy_buffers 8 64k;
+client_max_body_size 0;
+
+server {
+    listen 443 ssl;
+    ssl_certificate /cert/tls.crt;
+    ssl_certificate_key /cert/tls.key;
+
+    location ~ ^/(${PORTALS})(/|$) {
+        add_header X-Kylix-Gateway "real-server" always;
+        proxy_pass https://${REAL_SERVER};
+    }
+    location / {
+        add_header X-Kylix-Gateway "local-bus" always;
+        set $bus ${BUS};
+        proxy_pass https://$bus;
+    }
+}
+
+# The dashboard uses the same domain in another port.
+server {
+    listen 5000 ssl;
+    ssl_certificate /cert/tls.crt;
+    ssl_certificate_key /cert/tls.key;
+
+    location / {
+        set $dashboard ems-dashboard:5000;
+        proxy_pass https://$dashboard;
+    }
+}

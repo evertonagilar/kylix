@@ -1,9 +1,85 @@
-%% Each isolated case gets two fresh runtime instances. Only the coordinator
-%% reads results, and never prints raw application or environment data.
+%% Each isolated case gets two fresh runtime instances with independent scratch directories.
+%% Kylix starts them (main), and the official VM compares the results (report), so that a
+%% defect of Kylix cannot hide itself. Raw application or environment data is never printed.
 -module(kylix_otp_suite).
--export([oracle/0, select/0, report/0]).
+-export([main/1, oracle/0, report/0]).
+-define(ROOT, "/kylix/build").
+-define(WORKERS, 12).
+
+main(_) ->
+    {ok,Bin} = file:read_file("exports.etf"),
+    case lists:any(fun({M,_,_}) -> selected(M) end, binary_to_term(Bin)) of
+        true -> ok;
+        false ->
+            io:format(standard_error, "Unknown OTP_MODULE~n", []),
+            halt(1)
+    end,
+    Ids = [integer_to_list(N) || {N,_} <- calls()],
+    Workers = [spawn_monitor(fun worker/0) || _ <- lists:seq(1, ?WORKERS)],
+    serve(Ids, length(Workers)),
+    Report = open_port({spawn_executable,os:find_executable("erl", path())}, [binary, exit_status, {env,env()},
+        {args,["+S","2","-noshell","-pa",?ROOT "/oracle","-s","kylix_otp_suite","report"]}]),
+    halt(copy(Report)).
+
+%% A VM puts its own programs first in the PATH, so "erl" would be Kylix again.
+path() ->
+    lists:append(lists:join(":", [D || D <- string:lexemes(os:getenv("PATH"), ":"), not lists:prefix(?ROOT, D)])).
+
+env() ->
+    [{"PATH",path()} | [{V,false} || V <- ["ROOTDIR","BINDIR","EMU","PROGNAME"]]].
+
+official() ->
+    false = lists:prefix(?ROOT, code:root_dir()).
+
+%% One case at a time to each worker that asks.
+serve(_, 0) -> ok;
+serve(Ids, Running) ->
+    receive
+        {next,Pid} when Ids =:= [] -> Pid ! stop, serve([], Running);
+        {next,Pid} -> Pid ! {run,hd(Ids)}, serve(tl(Ids), Running);
+        {'DOWN',_,process,_,normal} -> serve(Ids, Running - 1);
+        {'DOWN',_,process,_,Reason} -> error({worker,Reason})
+    end.
+
+worker() ->
+    {parent,Coordinator} = process_info(self(), parent),
+    worker(Coordinator).
+
+worker(Coordinator) ->
+    Coordinator ! {next,self()},
+    receive
+        stop -> ok;
+        {run,Id} ->
+            Out = "/tmp/" ++ Id,
+            ok = file:make_dir(Out),
+            run(Out, "otp", Id, ["erl","+S","1:1","+A","1","+SDio","1","+SDcpu","1","-noshell",
+                                 "-pa",?ROOT "/oracle","-s","kylix_otp_suite","oracle","-extra"]),
+            run(Out, "vm", Id, [?ROOT "/kylix_vm","-pa",?ROOT,"-main","kylix_otp_probe"]),
+            worker(Coordinator)
+    end.
+
+%% Both sides see the same path, renamed when they end.
+run(Out, Side, Id, Command) ->
+    Work = Out ++ "/work",
+    ok = file:make_dir(Work),
+    ok = file:write_file(Work ++ "/sample.txt", "fixture.\n"),
+    ok = file:make_dir(Work ++ "/empty"),
+    %% The shell is only for the redirections, which ports do not have.
+    Port = open_port({spawn_executable,"/bin/sh"}, [exit_status, {cd,Work}, {env,env()},
+        {args,["-c","exec timeout -k 1s 3s \"$@\" </dev/null >/dev/null 2>&1","sh"
+               | Command ++ [?ROOT "/vectors/" ++ Id, Out ++ "/" ++ Side ++ ".etf"]]}]),
+    Status = receive {Port,{exit_status,S}} -> S end,
+    ok = file:rename(Work, Out ++ "/" ++ Side),
+    ok = file:write_file(Out ++ "/" ++ Side ++ ".exit", integer_to_list(Status)).
+
+copy(Port) ->
+    receive
+        {Port,{data,Data}} -> io:put_chars(Data), copy(Port);
+        {Port,{exit_status,Status}} -> Status
+    end.
 
 oracle() ->
+    official(),
     [Input,Output] = init:get_plain_arguments(),
     kylix_otp_probe:main([Input,Output]),
     halt(0).
@@ -18,18 +94,8 @@ calls() ->
     {ok,Bin} = file:read_file("isolated.etf"),
     [{N,Call} || {N,{M,_,_}=Call} <- lists:enumerate(binary_to_term(Bin)), selected(M)].
 
-select() ->
-    {ok,Bin} = file:read_file("exports.etf"),
-    case lists:any(fun({M,_,_}) -> selected(M) end,binary_to_term(Bin)) of
-        true ->
-            io:put_chars([[integer_to_list(N),"\n"] || {N,_} <- calls()]),
-            halt(0);
-        false ->
-            io:format(standard_error,"Unknown OTP_MODULE~n",[]),
-            halt(1)
-    end.
-
 report() ->
+    official(),
     {ok,Base} = file:read_file("coverage.tsv"),
     Outcomes = lists:foldl(fun({N,{M,F,Args}},Acc) ->
         Key = {M,F,length(Args)},

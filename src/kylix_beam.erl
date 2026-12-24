@@ -4,7 +4,7 @@
 %%%-------------------------------------------------------------------
 -module(kylix_beam).
 -export([compile_file/1, compile_file/2, compile_string/3, compile_forms/2,
-         erl_file/2, erl_forms/2, format_error/1, emit/2, main/1]).
+         erl_file/2, erl_forms/2, erl_module/4, format_error/1, emit/2, main/1]).
 
 %% ===================================================================
 %% Public Driver API & CLI
@@ -15,10 +15,33 @@ compile_file(File) ->
 
 compile_file(File, Opts) ->
     FilePath = resolve_erl_file(File),
-    case kylix_front:parse_file(FilePath, Opts) of
-        {ok, ModAST} -> compile_ast(ModAST, Opts);
-        Err -> Err
+    case filename:extension(FilePath) of
+        ".S" -> assemble_file(FilePath, Opts);
+        _ ->
+            case kylix_front:parse_file(FilePath, Opts) of
+                {ok, ModAST} -> compile_ast(ModAST, Opts);
+                Err -> Err
+            end
     end.
+
+%% BEAM assembly, as in erlc +from_asm.
+assemble_file(File, Opts) ->
+    case file:consult(File) of
+        {ok, [{module, Mod}, {exports, Exports}, {attributes, Attrs}, {labels, NumLabels} | Code]} ->
+            Bin = assemble_module(Mod, File, Exports, Attrs, [], asm_functions(Code), NumLabels, Opts),
+            write_beam(Mod, Bin, Opts);
+        {ok, _} -> {error, {bad_assembly, File}};
+        {error, Reason} -> {error, {File, Reason}}
+    end.
+
+asm_functions([]) -> [];
+asm_functions([{function, Name, Arity, Entry} | Rest]) ->
+    {Is, Next} = lists:splitwith(fun(I) -> element(1, I) =/= function end, [as_tuple(I) || I <- Rest]),
+    [{function, Name, Arity, Entry, [I || I <- Is, element(1, I) =/= '%']} | asm_functions(Next)].
+
+as_tuple(I) when is_atom(I) -> {I};
+as_tuple({bif, raise, _Fail, [Stack, Reason], _Dst}) -> {raise, Stack, Reason};
+as_tuple(I) -> I.
 
 compile_string(Src, File, Opts) ->
     case kylix_front:parse_string(Src, File, Opts) of
@@ -40,9 +63,18 @@ erl_file(File, Opts0) ->
     format_compile_res(Res, FilePath, Opts).
 
 erl_forms(AbsForms, Opts0) ->
-    Opts = normalize_opts(Opts0),
+    Opts = [binary | normalize_opts(Opts0)],
     Res = compile_forms(AbsForms, Opts),
     format_compile_res(Res, "nofile", Opts).
+
+%% The code generator behind OTP's own compile module, which has done the rest:
+%% options, preprocessor, parse transforms, lint and the additional chunks.
+erl_module(Forms, Chunks, CompileInfo, Opts0) ->
+    Opts = [binary, {kylix_chunks, Chunks, CompileInfo} | [O || O <- Opts0, not is_tuple(O) orelse element(1, O) =/= parse_transform]],
+    case compile_forms(Forms, Opts) of
+        {ok, _, Bin} -> {ok, Bin};
+        {error, _} = Err -> Err
+    end.
 
 format_error(Reason) ->
     io_lib:format("~p", [Reason]).
@@ -94,22 +126,24 @@ compile_ast(ModAST, Opts) ->
                 true -> {ok, Mod};
                 false ->
                     case emit(IRMod, Opts) of
-                        {ok, BeamBin} ->
-                            case lists:member(binary, Opts) of
-                                true -> {ok, Mod, BeamBin};
-                                false ->
-                                    OutDir = proplists:get_value(outdir, Opts, "."),
-                                    OutFile = filename:join(OutDir, atom_to_list(Mod) ++ ".beam"),
-                                    ok = filelib:ensure_dir(OutFile),
-                                    case file:write_file(OutFile, BeamBin) of
-                                        ok -> {ok, Mod};
-                                        {error, R} -> {error, {write_beam, OutFile, R}}
-                                    end
-                            end;
+                        {ok, BeamBin} -> write_beam(Mod, BeamBin, Opts);
                         Err -> Err
                     end
             end;
         Err -> Err
+    end.
+
+write_beam(Mod, BeamBin, Opts) ->
+    case lists:member(binary, Opts) of
+        true -> {ok, Mod, BeamBin};
+        false ->
+            OutDir = proplists:get_value(outdir, Opts, "."),
+            OutFile = filename:join(OutDir, atom_to_list(Mod) ++ ".beam"),
+            ok = filelib:ensure_dir(OutFile),
+            case file:write_file(OutFile, BeamBin) of
+                ok -> {ok, Mod};
+                {error, R} -> {error, {write_beam, OutFile, R}}
+            end
     end.
 
 main(["--version"]) ->
@@ -166,39 +200,23 @@ emit(IRMod, Opts) ->
 gen_function(#{name := Name, arity := Arity, line := Line, params := Params, body := Body},
              Mod, File, FuncLabels, OnLoad, Nifs, NextLbl0) ->
     {FailLbl, EntryLbl} = maps:get({Name, Arity}, FuncLabels),
-    %% Map param VarIds to y(0)..y(Arity-1)
-    {VarMap0, NextY0} = lists:foldl(fun(PId, {VM, Y}) ->
-        {VM#{PId => Y}, Y + 1}
-    end, {#{}, 0}, Params),
+    {ParamYs, VarMap} = lists:mapfoldl(fun({Y, PId}, VM) -> {Y, VM#{PId => Y}} end, #{}, lists:enumerate(0, Params)),
     St0 = #{
         mod => Mod,
         file => File,
         func_labels => FuncLabels,
         fail_lbl => FailLbl,
         arity => Arity,
-        param_ys => [maps:get(P, VarMap0) || P <- Params],
-        var_map => VarMap0,
-        next_y => NextY0,
-        max_y => NextY0,
-        next_tmp => 0,
-        max_tmp => 0,
+        param_ys => ParamYs,
+        var_map => VarMap,
+        next_y => Arity,
         try_depth => 0,
         max_try => 0,
         next_lbl => NextLbl0,
         code => []
     },
     St1 = gen_expr(Body, true, St0),
-    MaxVar = maps:get(max_y, St1),
-    MaxTmp = maps:get(max_tmp, St1),
-    MaxTry = maps:get(max_try, St1),
-    FrameSize = MaxVar + MaxTmp + MaxTry,
-    BodyCode0 = lists:reverse(maps:get(code, St1)),
-    BodyCode = patch_frame(BodyCode0, FrameSize, MaxVar, MaxTmp, MaxTry),
-    ParamMoves = [{move, {x, I}, {y, I}} || I <- lists:seq(0, Arity - 1)],
-    InitY = case FrameSize > Arity of
-        true -> [{init_yregs, {list, [{y, I} || I <- lists:seq(Arity, FrameSize - 1)]}}];
-        false -> []
-    end,
+    {BodyCode, NextLbl} = allocate_registers(lists:reverse(maps:get(code, St1)), Arity, maps:get(max_try, St1), maps:get(next_lbl, St1)),
     OnLoadInstr = case OnLoad of
         {Name, 0} -> [on_load];
         _ -> []
@@ -212,26 +230,8 @@ gen_function(#{name := Name, arity := Arity, line := Line, params := Params, bod
         {line, line_loc(File, Line)},
         {func_info, {atom, Mod}, {atom, Name}, Arity},
         {label, EntryLbl}
-    ] ++ OnLoadInstr ++ NifInstr ++ [
-        {allocate, FrameSize, Arity}
-    ] ++ ParamMoves ++ InitY,
-    {{function, Name, Arity, EntryLbl, Header ++ BodyCode}, maps:get(next_lbl, St1)}.
-
-patch_frame([], _F, _MV, _MTmp, _MTry) -> [];
-patch_frame([deallocate_f | T], F, MV, MTmp, MTry) -> [{deallocate, F} | patch_frame(T, F, MV, MTmp, MTry)];
-patch_frame([{call_last_f, A, Lbl} | T], F, MV, MTmp, MTry) -> [{call_last, A, Lbl, F} | patch_frame(T, F, MV, MTmp, MTry)];
-patch_frame([{call_ext_last_f, A, MFA} | T], F, MV, MTmp, MTry) -> [{call_ext_last, A, MFA, F} | patch_frame(T, F, MV, MTmp, MTry)];
-patch_frame([{apply_last_f, A} | T], F, MV, MTmp, MTry) -> [{apply_last, A, F} | patch_frame(T, F, MV, MTmp, MTry)];
-patch_frame([I | T], F, MV, MTmp, MTry) -> [patch_reg(I, MV, MTmp, MTry) | patch_frame(T, F, MV, MTmp, MTry)].
-
-patch_reg({y, {tmp_y, T}}, MV, _MTmp, _MTry) -> {y, MV + T};
-patch_reg({try_y, D}, MV, MTmp, MTry) -> {y, MV + MTmp + MTry - 1 - D};
-patch_reg({literal, _} = Lit, _MV, _MTmp, _MTry) -> Lit;
-patch_reg(T, MV, MTmp, MTry) when is_tuple(T) ->
-    list_to_tuple([patch_reg(E, MV, MTmp, MTry) || E <- tuple_to_list(T)]);
-patch_reg(L, MV, MTmp, MTry) when is_list(L) ->
-    [patch_reg(E, MV, MTmp, MTry) || E <- L];
-patch_reg(X, _MV, _MTmp, _MTry) -> X.
+    ] ++ OnLoadInstr ++ NifInstr,
+    {{function, Name, Arity, EntryLbl, Header ++ BodyCode}, NextLbl}.
 
 push_try(St) ->
     D = maps:get(try_depth, St),
@@ -255,11 +255,11 @@ new_lbl(St) ->
     L = maps:get(next_lbl, St),
     {L, St#{next_lbl => L + 1}}.
 
+%% The code uses as many Y registers as it likes, one for each value:
+%% allocate_registers/4 finds the real ones.
 alloc_y(St) ->
-    T = maps:get(next_tmp, St),
-    NT = T + 1,
-    MT = max(maps:get(max_tmp, St), NT),
-    {{tmp_y, T}, St#{next_tmp => NT, max_tmp => MT}}.
+    Y = maps:get(next_y, St),
+    {{tmp_y, Y}, St#{next_y => Y + 1}}.
 
 var_y(VarId, St) ->
     VM = maps:get(var_map, St),
@@ -267,9 +267,7 @@ var_y(VarId, St) ->
         {ok, Y} -> {Y, St};
         error ->
             Y = maps:get(next_y, St),
-            NY = Y + 1,
-            MY = max(maps:get(max_y, St), NY),
-            {Y, St#{var_map => VM#{VarId => Y}, next_y => NY, max_y => MY}}
+            {Y, St#{var_map => VM#{VarId => Y}, next_y => Y + 1}}
     end.
 
 lit_op([]) -> nil;
@@ -285,32 +283,44 @@ finish_tail(false, St) -> St.
 %% Expression Code Generation (Result always lands in {x, 0})
 %% ===================================================================
 
-gen_expr(Expr, IsTail, St0) ->
-    BaseTmp = maps:get(next_tmp, St0),
-    St1 = gen_expr_1(Expr, IsTail, St0),
-    St1#{next_tmp => BaseTmp}.
-
-gen_expr_1({lit, Val}, IsTail, St0) ->
+gen_expr({lit, Val}, IsTail, St0) ->
     St1 = emit_i({move, lit_op(Val), {x, 0}}, St0),
     finish_tail(IsTail, St1);
-gen_expr_1({var, Id}, IsTail, St0) ->
+gen_expr({var, Id}, IsTail, St0) ->
     {Y, St1} = var_y(Id, St0),
     St2 = emit_i({move, {y, Y}, {x, 0}}, St1),
     finish_tail(IsTail, St2);
-gen_expr_1({assign, Id, Expr}, IsTail, St0) ->
+gen_expr({assign, Id, Expr}, IsTail, St0) ->
     St1 = gen_expr(Expr, false, St0),
     {Y, St2} = var_y(Id, St1),
     St3 = emit_i({move, {x, 0}, {y, Y}}, St2),
     finish_tail(IsTail, St3);
-gen_expr_1({seq, E1, E2}, IsTail, St0) ->
+gen_expr({seq, {assign, Id, Expr}, E2}, IsTail, St0) ->
+    {Y, St1} = var_y(Id, gen_expr(Expr, false, St0)),
+    gen_expr(E2, IsTail, move_result(Y, St1));
+gen_expr({seq, {match, _, {p_var, Id}, Expr}, E2}, IsTail, St0) ->
+    {Y, St1} = var_y(Id, gen_expr(Expr, false, St0)),
+    gen_expr(E2, IsTail, move_result(Y, St1));
+gen_expr({seq, E1, E2}, IsTail, St0) ->
     St1 = gen_expr(E1, false, St0),
     gen_expr(E2, IsTail, St1);
-gen_expr_1({bind, Id, E1, E2}, IsTail, St0) ->
-    St1 = gen_expr(E1, false, St0),
+gen_expr({bind, Id, E1, E2}, IsTail, St0) ->
+    %% Nothing reads the variables a clause exports after the end of the
+    %% function. Without them its last call is a tail call.
+    case IsTail andalso only_exports(E2, Id) of
+        true -> gen_expr(E1, true, St0);
+        false ->
+            St1 = gen_expr(E1, false, St0),
+            {Y, St2} = var_y(Id, St1),
+            gen_expr(E2, IsTail, move_result(Y, St2))
+    end;
+gen_expr({match, _L, {p_var, _}, Expr}, true, St) ->
+    gen_expr(Expr, true, St);
+gen_expr({match, _L, {p_var, Id}, Expr}, false, St0) ->
+    St1 = gen_expr(Expr, false, St0),
     {Y, St2} = var_y(Id, St1),
-    St3 = emit_i({move, {x, 0}, {y, Y}}, St2),
-    gen_expr(E2, IsTail, St3);
-gen_expr_1({match, L, Pat, Expr}, IsTail, St0) ->
+    emit_i({move, {x, 0}, {y, Y}}, St2);
+gen_expr({match, L, Pat, Expr}, IsTail, St0) ->
     St1 = gen_expr(Expr, false, St0),
     {ValY, St2} = alloc_y(St1),
     St3 = emit_i({move, {x, 0}, {y, ValY}}, St2),
@@ -326,29 +336,29 @@ gen_expr_1({match, L, Pat, Expr}, IsTail, St0) ->
         {label, OkLbl}
     ], St6),
     finish_tail(IsTail, St7);
-gen_expr_1({tuple, []}, IsTail, St0) ->
+gen_expr({tuple, []}, IsTail, St0) ->
     St1 = emit_i({move, {literal, {}}, {x, 0}}, St0),
     finish_tail(IsTail, St1);
-gen_expr_1({tuple, Es}, IsTail, St0) ->
-    {Ys, St1} = eval_to_ys(Es, St0),
-    N = length(Ys),
+gen_expr({tuple, Es}, IsTail, St0) ->
+    {Ops, St1} = eval_to_ops(Es, St0),
+    N = length(Ops),
     St2 = emit_is([
         {test_heap, N + 1, 0},
-        {put_tuple2, {x, 0}, {list, [{y, Y} || Y <- Ys]}}
+        {put_tuple2, {x, 0}, {list, Ops}}
     ], St1),
     finish_tail(IsTail, St2);
-gen_expr_1({cons, H, T}, IsTail, St0) ->
-    {HY, St1} = eval_to_y(H, St0),
-    {TY, St2} = eval_to_y(T, St1),
+gen_expr({cons, H, T}, IsTail, St0) ->
+    {HOp, St1} = eval_to_op(H, St0),
+    {TOp, St2} = eval_to_op(T, St1),
     St3 = emit_is([
         {test_heap, 2, 0},
-        {put_list, {y, HY}, {y, TY}, {x, 0}}
+        {put_list, HOp, TOp, {x, 0}}
     ], St2),
     finish_tail(IsTail, St3);
-gen_expr_1({map_new, _L, []}, IsTail, St0) ->
+gen_expr({map_new, _L, []}, IsTail, St0) ->
     St1 = emit_i({move, {literal, #{}}, {x, 0}}, St0),
     finish_tail(IsTail, St1);
-gen_expr_1({map_new, _L, Fields}, IsTail, St0) ->
+gen_expr({map_new, _L, Fields}, IsTail, St0) ->
     {KVs, St1} = eval_map_kvs(Fields, St0),
     {MapY, St2} = alloc_y(St1),
     St3 = emit_i({move, {literal, #{}}, {y, MapY}}, St2),
@@ -357,21 +367,26 @@ gen_expr_1({map_new, _L, Fields}, IsTail, St0) ->
     end, St3, KVs),
     St5 = emit_i({move, {y, MapY}, {x, 0}}, St4),
     finish_tail(IsTail, St5);
-gen_expr_1({map_put, L, Base, Fields}, IsTail, St0) ->
+gen_expr({map_put, L, Base, Fields}, IsTail, St0) ->
     {BaseY, St1} = eval_to_y(Base, St0),
     {KVs, St2} = eval_map_kvs(Fields, St1),
     {BadMapLbl, St3} = new_lbl(St2),
     {OkLbl, St4} = new_lbl(St3),
     St5 = emit_i({test, is_map, {f, BadMapLbl}, [{y, BaseY}]}, St4),
-    St6 = lists:foldl(fun({Op, KY, VY}, S) ->
-        Instr = case Op of
-            assoc -> {put_map_assoc, {f, 0}, {y, BaseY}, {y, BaseY}, 0, {list, [{y, KY}, {y, VY}]}};
-            exact -> {put_map_exact, {f, 0}, {y, BaseY}, {y, BaseY}, 0, {list, [{y, KY}, {y, VY}]}}
+    %% BaseY may be the register of a variable: the result needs its own.
+    {MapY, St5a} = alloc_y(St5),
+    {ResY, St6} = lists:foldl(fun({Op, KY, VY}, {SrcY, S}) ->
+        Name = case Op of
+            assoc -> put_map_assoc;
+            exact -> put_map_exact
         end,
-        emit_is([{line, line_loc(maps:get(file, S), L)}, Instr], S)
-    end, St5, KVs),
+        {MapY, emit_is([
+            {line, line_loc(maps:get(file, S), L)},
+            {Name, {f, 0}, {y, SrcY}, {y, MapY}, 0, {list, [{y, KY}, {y, VY}]}}
+        ], S)}
+    end, {BaseY, St5a}, KVs),
     St7 = emit_is([
-        {move, {y, BaseY}, {x, 0}},
+        {move, {y, ResY}, {x, 0}},
         {jump, {f, OkLbl}},
         {label, BadMapLbl},
         {line, line_loc(maps:get(file, St6), L)},
@@ -381,10 +396,10 @@ gen_expr_1({map_put, L, Base, Fields}, IsTail, St0) ->
         {label, OkLbl}
     ], St6),
     finish_tail(IsTail, St7);
-gen_expr_1({bin_build, _L, []}, IsTail, St0) ->
+gen_expr({bin_build, _L, []}, IsTail, St0) ->
     St1 = emit_i({move, {literal, <<>>}, {x, 0}}, St0),
     finish_tail(IsTail, St1);
-gen_expr_1({bin_build, L, Segs}, IsTail, St0) ->
+gen_expr({bin_build, L, Segs}, IsTail, St0) ->
     {SegOps, St1} = eval_bin_build_segs(Segs, 1, St0, []),
     St2 = emit_is([
         {line, line_loc(maps:get(file, St1), L)},
@@ -392,7 +407,7 @@ gen_expr_1({bin_build, L, Segs}, IsTail, St0) ->
     ], St1),
     finish_tail(IsTail, St2);
 %% OTP 29 Native Records
-gen_expr_1({rec_new, L, Id, Fields}, IsTail, St0) ->
+gen_expr({rec_new, L, Id, Fields}, IsTail, St0) ->
     {FVs, St1} = eval_rec_kvs(Fields, St0),
     Flat = lists:append([[{atom, F}, {y, VY}] || {F, VY} <- FVs]),
     St2 = emit_is([
@@ -400,7 +415,7 @@ gen_expr_1({rec_new, L, Id, Fields}, IsTail, St0) ->
         {put_record, {f, 0}, rec_id_op(Id), nil, {x, 0}, 0, {list, Flat}}
     ], St1),
     finish_tail(IsTail, St2);
-gen_expr_1({rec_upd, L, RecE, Id, Fields}, IsTail, St0) ->
+gen_expr({rec_upd, L, RecE, Id, Fields}, IsTail, St0) ->
     {RecY, St1} = eval_to_y(RecE, St0),
     {FVs, St2} = eval_rec_kvs(Fields, St1),
     Flat = lists:append([[{atom, F}, {y, VY}] || {F, VY} <- FVs]),
@@ -409,7 +424,7 @@ gen_expr_1({rec_upd, L, RecE, Id, Fields}, IsTail, St0) ->
         {put_record, {f, 0}, rec_id_op(Id), {y, RecY}, {x, 0}, 0, {list, Flat}}
     ], St2),
     finish_tail(IsTail, St3);
-gen_expr_1({rec_get, L, RecE, Id, Field}, IsTail, St0) ->
+gen_expr({rec_get, L, RecE, Id, Field}, IsTail, St0) ->
     {RecY, St1} = eval_to_y(RecE, St0),
     St2 = emit_is([
         {line, line_loc(maps:get(file, St1), L)},
@@ -417,19 +432,18 @@ gen_expr_1({rec_get, L, RecE, Id, Field}, IsTail, St0) ->
     ], St1),
     finish_tail(IsTail, St2);
 %% Calls & Send
-gen_expr_1({send, L, Dest, Msg}, IsTail, St0) ->
-    {DY, St1} = eval_to_y(Dest, St0),
-    {MY, St2} = eval_to_y(Msg, St1),
+gen_expr({send, L, Dest, Msg}, IsTail, St0) ->
+    {DOp, St1} = eval_to_op(Dest, St0),
+    {MOp, St2} = eval_to_op(Msg, St1),
     St3 = emit_is([
-        {move, {y, DY}, {x, 0}},
-        {move, {y, MY}, {x, 1}},
+        {moves, [{DOp, {x, 0}}, {MOp, {x, 1}}]},
         {line, line_loc(maps:get(file, St2), L)},
         send
     ], St2),
     finish_tail(IsTail, St3);
-gen_expr_1({call_local, L, Name, Arity, Args}, IsTail, St0) ->
-    {Ys, St1} = eval_to_ys(Args, St0),
-    Moves = [{move, {y, Y}, {x, I}} || {I, Y} <- lists:zip(lists:seq(0, Arity - 1), Ys)],
+gen_expr({call_local, L, Name, Arity, Args}, IsTail, St0) ->
+    {Ops, St1} = eval_to_ops(Args, St0),
+    Moves = arg_moves(Ops),
     case maps:find({Name, Arity}, maps:get(func_labels, St1)) of
         {ok, {_, TargetLbl}} ->
             CallI = case IsTail of
@@ -446,43 +460,41 @@ gen_expr_1({call_local, L, Name, Arity, Args}, IsTail, St0) ->
             end,
             emit_is(Moves ++ CallI, St1)
     end;
-gen_expr_1({call_ext, L, M, F, Args}, IsTail, St0) ->
-    Arity = length(Args),
-    {Ys, St1} = eval_to_ys(Args, St0),
-    Moves = [{move, {y, Y}, {x, I}} || {I, Y} <- lists:zip(lists:seq(0, Arity - 1), Ys)],
-    CallI = case IsTail of
+gen_expr({call_ext, L, erlang, F, [_ | _] = Args}, IsTail, St0) ->
+    case is_inline_bif(F, length(Args)) of
         true ->
-            [{line, line_loc(maps:get(file, St1), L)},
-             {call_ext_last_f, Arity, {extfunc, M, F, Arity}}];
-        false ->
-            [{line, line_loc(maps:get(file, St1), L)},
-             {call_ext, Arity, {extfunc, M, F, Arity}}]
-    end,
-    emit_is(Moves ++ CallI, St1);
-gen_expr_1({apply_dyn, L, ModE, FunE, Args}, IsTail, St0) ->
+            {Ops, St1} = eval_bif_ops(Args, St0),
+            St2 = emit_is([
+                {line, line_loc(maps:get(file, St1), L)},
+                bif_instr(F, 0, Ops, {x, 0})
+            ], St1),
+            finish_tail(IsTail, St2);
+        false -> gen_call_ext(L, erlang, F, Args, IsTail, St0)
+    end;
+gen_expr({call_ext, L, M, F, Args}, IsTail, St0) ->
+    gen_call_ext(L, M, F, Args, IsTail, St0);
+gen_expr({apply_dyn, L, ModE, FunE, Args}, IsTail, St0) ->
     Arity = length(Args),
-    {MY, St1} = eval_to_y(ModE, St0),
-    {FY, St2} = eval_to_y(FunE, St1),
-    {ArgYs, St3} = eval_to_ys(Args, St2),
-    Moves = [{move, {y, Y}, {x, I}} || {I, Y} <- lists:zip(lists:seq(0, Arity - 1), ArgYs)]
-            ++ [{move, {y, MY}, {x, Arity}}, {move, {y, FY}, {x, Arity + 1}}],
+    {MOp, St1} = eval_to_op(ModE, St0),
+    {FOp, St2} = eval_to_op(FunE, St1),
+    {ArgOps, St3} = eval_to_ops(Args, St2),
+    Moves = arg_moves(ArgOps ++ [MOp, FOp]),
     CallI = case IsTail of
         true -> [{line, line_loc(maps:get(file, St3), L)}, {apply_last_f, Arity}];
         false -> [{line, line_loc(maps:get(file, St3), L)}, {apply, Arity}]
     end,
     emit_is(Moves ++ CallI, St3);
-gen_expr_1({call_fun, L, FunE, Args}, IsTail, St0) ->
+gen_expr({call_fun, L, FunE, Args}, IsTail, St0) ->
     Arity = length(Args),
-    {FY, St1} = eval_to_y(FunE, St0),
-    {ArgYs, St2} = eval_to_ys(Args, St1),
-    Moves = [{move, {y, Y}, {x, I}} || {I, Y} <- lists:zip(lists:seq(0, Arity - 1), ArgYs)]
-            ++ [{move, {y, FY}, {x, Arity}}],
+    {FOp, St1} = eval_to_op(FunE, St0),
+    {ArgOps, St2} = eval_to_ops(Args, St1),
+    Moves = arg_moves(ArgOps ++ [FOp]),
     St3 = emit_is(Moves ++ [
         {line, line_loc(maps:get(file, St2), L)},
         {call_fun, Arity}
     ], St2),
     finish_tail(IsTail, St3);
-gen_expr_1({make_fun, _L, LiftName, Arity, FreeVarIds}, IsTail, St0) ->
+gen_expr({make_fun, _L, LiftName, Arity, FreeVarIds}, IsTail, St0) ->
     NumFree = length(FreeVarIds),
     {_, TargetLbl} = maps:get({LiftName, Arity + NumFree}, maps:get(func_labels, St0)),
     {FreeYs, St1} = lists:mapfoldl(fun(VId, S) -> var_y(VId, S) end, St0, FreeVarIds),
@@ -492,7 +504,7 @@ gen_expr_1({make_fun, _L, LiftName, Arity, FreeVarIds}, IsTail, St0) ->
     ], St1),
     finish_tail(IsTail, St2);
 %% Generalized Case (function_clause, case_clause, if_clause, try_clause, else_clause)
-gen_expr_1({case_e, L, Scrutinees, Clauses, FailKind}, IsTail, St0) ->
+gen_expr({case_e, L, Scrutinees, Clauses, FailKind}, IsTail, St0) ->
     {ScrutYs, St1} = eval_to_ys(Scrutinees, St0),
     {EndLbl, St2} = new_lbl(St1),
     St3 = gen_case_clauses(Clauses, ScrutYs, EndLbl, IsTail, St2),
@@ -502,7 +514,7 @@ gen_expr_1({case_e, L, Scrutinees, Clauses, FailKind}, IsTail, St0) ->
         false -> emit_i({label, EndLbl}, St4)
     end;
 %% Receive
-gen_expr_1({receive_e, _L, Clauses, Timeout}, IsTail, St0) ->
+gen_expr({receive_e, _L, Clauses, Timeout}, IsTail, St0) ->
     {TimeoutYOpt, St1} = case Timeout of
         none -> {none, St0};
         {TE, _} ->
@@ -514,6 +526,7 @@ gen_expr_1({receive_e, _L, Clauses, Timeout}, IsTail, St0) ->
     {EndLbl, St4} = new_lbl(St3),
     {MsgY, St5} = alloc_y(St4),
     St6 = emit_is([
+        frame,
         {label, LoopLbl},
         {loop_rec, {f, WaitLbl}, {x, 0}},
         {move, {x, 0}, {y, MsgY}}
@@ -539,18 +552,19 @@ gen_expr_1({receive_e, _L, Clauses, Timeout}, IsTail, St0) ->
         false -> emit_i({label, EndLbl}, St9)
     end;
 %% Legacy catch Expr
-gen_expr_1({old_catch, _L, Expr}, IsTail, St0) ->
+gen_expr({old_catch, _L, Expr}, IsTail, St0) ->
     {TagY, St1} = push_try(St0),
     {CatchLbl, St2} = new_lbl(St1),
-    St3 = emit_i({'catch', TagY, {f, CatchLbl}}, St2),
+    St3 = emit_is([{protect, CatchLbl}, {'catch', TagY, {f, CatchLbl}}], St2),
     St4 = gen_expr(Expr, false, St3),
     St5 = pop_try(emit_is([
+        {unprotect, CatchLbl},
         {label, CatchLbl},
         {catch_end, TagY}
     ], St4)),
     finish_tail(IsTail, St5);
 %% Try ... [of ...] [catch ...] [after ...] end
-gen_expr_1({try_e, L, Body, OfClauses, CatchClauses, AfterIR}, IsTail, St0) ->
+gen_expr({try_e, L, Body, OfClauses, CatchClauses, AfterIR}, IsTail, St0) ->
     case AfterIR of
         none ->
             gen_try_no_after(L, Body, OfClauses, CatchClauses, IsTail, St0);
@@ -562,7 +576,7 @@ gen_expr_1({try_e, L, Body, OfClauses, CatchClauses, AfterIR}, IsTail, St0) ->
             {ClassY, St4} = alloc_y(St3),
             {ReasonY, St5} = alloc_y(St4),
             {StackY, St6} = alloc_y(St5),
-            St7 = emit_i({'try', OuterTagY, {f, OuterCatchLbl}}, St6),
+            St7 = emit_is([{protect, OuterCatchLbl}, {'try', OuterTagY, {f, OuterCatchLbl}}], St6),
             St8 = case CatchClauses of
                 [] ->
                     Sa = gen_expr(Body, false, St7),
@@ -581,6 +595,7 @@ gen_expr_1({try_e, L, Body, OfClauses, CatchClauses, AfterIR}, IsTail, St0) ->
             end,
             St9 = pop_try(emit_is([
                 {try_end, OuterTagY},
+                {unprotect, OuterCatchLbl},
                 {move, {x, 0}, {y, ResY}}
             ], St8)),
             St10 = gen_expr(AfterIR, false, St9),
@@ -590,15 +605,11 @@ gen_expr_1({try_e, L, Body, OfClauses, CatchClauses, AfterIR}, IsTail, St0) ->
                 {jump, {f, DoneLbl}},
                 {label, OuterCatchLbl},
                 {try_case, OuterTagY},
-                {move, {x, 0}, {y, ClassY}},
-                {move, {x, 1}, {y, ReasonY}},
-                {move, {x, 2}, {y, StackY}}
+                {moves, [{{x, 0}, {y, ClassY}}, {{x, 1}, {y, ReasonY}}, {{x, 2}, {y, StackY}}]}
             ], St11),
             St13 = gen_expr(AfterIR, false, St12),
             St14 = emit_is([
-                {move, {y, ClassY}, {x, 0}},
-                {move, {y, ReasonY}, {x, 1}},
-                {move, {y, StackY}, {x, 2}},
+                {moves, [{{y, ClassY}, {x, 0}}, {{y, ReasonY}, {x, 1}}, {{y, StackY}, {x, 2}}]},
                 raw_raise,
                 {case_end, {x, 0}},
                 {label, DoneLbl}
@@ -614,9 +625,9 @@ gen_try_no_after(L, Body, OfClauses, CatchClauses, IsTail, St0) ->
     {ReasonY, St5} = alloc_y(St4),
     {RawStackY, St6} = alloc_y(St5),
     {CookedStackY, St7} = alloc_y(St6),
-    St8 = emit_i({'try', TagY, {f, CatchLbl}}, St7),
+    St8 = emit_is([{protect, CatchLbl}, {'try', TagY, {f, CatchLbl}}], St7),
     St9 = gen_expr(Body, false, St8),
-    St10 = pop_try(emit_i({try_end, TagY}, St9)),
+    St10 = pop_try(emit_is([{try_end, TagY}, {unprotect, CatchLbl}], St9)),
     St11 = case OfClauses of
         [] ->
             case IsTail of
@@ -637,16 +648,12 @@ gen_try_no_after(L, Body, OfClauses, CatchClauses, IsTail, St0) ->
     St12 = emit_is([
         {label, CatchLbl},
         {try_case, TagY},
-        {move, {x, 0}, {y, ClassY}},
-        {move, {x, 1}, {y, ReasonY}},
-        {move, {x, 2}, {y, RawStackY}}
+        {moves, [{{x, 0}, {y, ClassY}}, {{x, 1}, {y, ReasonY}}, {{x, 2}, {y, RawStackY}}]}
     ] ++ BuildStack, St11),
     St13 = gen_case_clauses(CatchClauses, [ClassY, ReasonY, CookedStackY], EndLbl, IsTail, St12),
     %% Uncaught -> re-raise with raw_raise
     St14 = emit_is([
-        {move, {y, ClassY}, {x, 0}},
-        {move, {y, ReasonY}, {x, 1}},
-        {move, {y, RawStackY}, {x, 2}},
+        {moves, [{{y, ClassY}, {x, 0}}, {{y, ReasonY}, {x, 1}}, {{y, RawStackY}, {x, 2}}]},
         raw_raise,
         {case_end, {x, 0}}
     ], St13),
@@ -655,10 +662,108 @@ gen_try_no_after(L, Body, OfClauses, CatchClauses, IsTail, St0) ->
         false -> emit_i({label, EndLbl}, St14)
     end.
 
+gen_call_ext(L, M, F, Args, IsTail, St0) ->
+    Arity = length(Args),
+    {Ops, St1} = eval_to_ops(Args, St0),
+    Moves = arg_moves(Ops),
+    CallI = case IsTail of
+        true ->
+            [{line, line_loc(maps:get(file, St1), L)},
+             {call_ext_last_f, Arity, {extfunc, M, F, Arity}}];
+        false ->
+            [{line, line_loc(maps:get(file, St1), L)},
+             {call_ext, Arity, {extfunc, M, F, Arity}}]
+    end,
+    emit_is(Moves ++ CallI, St1).
+
+%% Variables never change, so their own register serves.
+eval_to_y({var, Id}, St) ->
+    var_y(Id, St);
 eval_to_y(Expr, St0) ->
     {Y, St1} = alloc_y(St0),
-    St2 = gen_expr(Expr, false, St1),
-    {Y, emit_i({move, {x, 0}, {y, Y}}, St2)}.
+    {Y, move_result(Y, gen_expr(Expr, false, St1))}.
+
+%% Store the result of an expression that nothing else needs in {x, 0}
+move_result(Y, St) ->
+    [I | Code] = maps:get(code, St),
+    case I of
+        {move, Src, {x, 0}} -> St#{code => [{move, Src, {y, Y}} | Code]};
+        {gc_bif, F, Fail, Live, Ops, {x, 0}} -> St#{code => [{gc_bif, F, Fail, Live, Ops, {y, Y}} | Code]};
+        {bif, F, Fail, Ops, {x, 0}} -> St#{code => [{bif, F, Fail, Ops, {y, Y}} | Code]};
+        {put_tuple2, {x, 0}, Es} -> St#{code => [{put_tuple2, {y, Y}, Es} | Code]};
+        {put_list, H, T, {x, 0}} -> St#{code => [{put_list, H, T, {y, Y}} | Code]};
+        {make_fun3, L, N, U, {x, 0}, Env} -> St#{code => [{make_fun3, L, N, U, {y, Y}, Env} | Code]};
+        {bs_create_bin, F, A, L, U, {x, 0}, Es} -> St#{code => [{bs_create_bin, F, A, L, U, {y, Y}, Es} | Code]};
+        {put_record, F, Id, Src, {x, 0}, L, Es} -> St#{code => [{put_record, F, Id, Src, {y, Y}, L, Es} | Code]};
+        {get_record_field, F, Src, Id, Field, {x, 0}} -> St#{code => [{get_record_field, F, Src, Id, Field, {y, Y}} | Code]};
+        _ -> emit_i({move, {x, 0}, {y, Y}}, St)
+    end.
+
+eval_to_op({lit, Val}, St) -> {lit_op(Val), St};
+eval_to_op(Expr, St0) ->
+    {Y, St1} = eval_to_y(Expr, St0),
+    {{y, Y}, St1}.
+
+%% Operands of an instruction, not all of them constants
+eval_bif_ops([{lit, _} = Lit], St0) ->
+    {Y, St1} = eval_to_y(Lit, St0),
+    {[{y, Y}], St1};
+eval_bif_ops([{lit, _} = Lit, {lit, Val}], St0) ->
+    {Y, St1} = eval_to_y(Lit, St0),
+    {[{y, Y}, lit_op(Val)], St1};
+eval_bif_ops(Es, St) -> eval_to_ops(Es, St).
+
+bif_instr(F, Fail, Ops, Dst) ->
+    %% With three operands there is no other instruction.
+    case length(Ops) =:= 3 orelse is_gc_guard_bif(F, length(Ops)) of
+        true -> {gc_bif, F, {f, Fail}, 0, Ops, Dst};
+        false -> {bif, F, {f, Fail}, Ops, Dst}
+    end.
+
+%% BIFs with an instruction of their own outside guards too
+is_inline_bif(F, 2) ->
+    lists:member(F, ['+', '-', '*', '/', 'div', 'rem', 'band', 'bor', 'bxor', 'bsl', 'bsr',
+                     '==', '/=', '=<', '<', '>=', '>', '=:=', '=/=', 'and', 'or', 'xor',
+                     element, map_get, is_map_key]);
+is_inline_bif(F, 1) ->
+    lists:member(F, ['+', '-', 'bnot', 'not', hd, tl, length, tuple_size, map_size, byte_size, bit_size,
+                     abs, float, round, trunc]) orelse is_type_test(F) =/= false;
+is_inline_bif(_, _) -> false.
+
+is_type_test(is_atom) -> is_atom;
+is_type_test(is_binary) -> is_binary;
+is_type_test(is_bitstring) -> is_bitstr;
+is_type_test(is_boolean) -> is_boolean;
+is_type_test(is_float) -> is_float;
+is_type_test(is_function) -> is_function;
+is_type_test(is_integer) -> is_integer;
+is_type_test(is_list) -> is_list;
+is_type_test(is_map) -> is_map;
+is_type_test(is_number) -> is_number;
+is_type_test(is_pid) -> is_pid;
+is_type_test(is_port) -> is_port;
+is_type_test(is_reference) -> is_reference;
+is_type_test(is_tuple) -> is_tuple;
+is_type_test(_) -> false.
+
+%% The test instruction of a comparison
+compare_test('<', A, B) -> {is_lt, [A, B]};
+compare_test('>', A, B) -> {is_lt, [B, A]};
+compare_test('>=', A, B) -> {is_ge, [A, B]};
+compare_test('=<', A, B) -> {is_ge, [B, A]};
+compare_test('=:=', A, B) -> {is_eq_exact, [A, B]};
+compare_test('=/=', A, B) -> {is_ne_exact, [A, B]};
+compare_test('==', A, B) -> {is_eq, [A, B]};
+compare_test('/=', A, B) -> {is_ne, [A, B]};
+compare_test(_, _, _) -> false.
+
+eval_to_ops(Es, St) -> lists:mapfoldl(fun eval_to_op/2, St, Es).
+
+arg_moves(Ops) -> [{moves, [{Op, {x, I}} || {I, Op} <- lists:enumerate(0, Ops)]}].
+
+%% Whether an expression only copies variables bound by a clause, giving Id
+only_exports({seq, {assign, _, {var, _}}, Rest}, Id) -> only_exports(Rest, Id);
+only_exports(E, Id) -> E =:= {var, Id}.
 
 eval_to_ys([], St) -> {[], St};
 eval_to_ys([E | Rest], St0) ->
@@ -767,48 +872,44 @@ bin_field_flags(Spec) ->
 
 gen_case_clauses(Clauses, ScrutYs, EndLbl, IsTail, St0) ->
     St1 = prealloc_clause_assigns(Clauses, St0),
-    BaseY = maps:get(next_y, St1),
-    BaseTmp = maps:get(next_tmp, St1),
     BaseVM = maps:get(var_map, St1),
-    St2 = gen_case_clauses_1(Clauses, ScrutYs, EndLbl, IsTail, BaseY, BaseTmp, BaseVM, St1),
-    St2#{next_y => BaseY, next_tmp => BaseTmp, var_map => BaseVM}.
+    St2 = gen_case_clauses_1(Clauses, ScrutYs, EndLbl, IsTail, BaseVM, St1),
+    St2#{var_map => BaseVM}.
 
-gen_case_clauses_1([], _ScrutYs, _EndLbl, _IsTail, _BaseY, _BaseTmp, _BaseVM, St) -> St;
-gen_case_clauses_1([{ir_clause, _L, Pats, Guards, Body} | Rest], ScrutYs, EndLbl, IsTail, BaseY, BaseTmp, BaseVM, St0) ->
-    St1 = St0#{next_y => BaseY, next_tmp => BaseTmp, var_map => BaseVM},
+gen_case_clauses_1([], _ScrutYs, _EndLbl, _IsTail, _BaseVM, St) -> St;
+gen_case_clauses_1([{ir_clause, _L, Pats, Guards, Body} | Rest], ScrutYs, EndLbl, IsTail, BaseVM, St0) ->
+    St1 = St0#{var_map => BaseVM},
     {NextLbl, St2} = new_lbl(St1),
     St3 = gen_pats_match(Pats, ScrutYs, NextLbl, St2),
-    St4 = gen_guard_seq(Guards, NextLbl, St3#{next_tmp => BaseTmp}),
-    St5 = gen_expr(Body, IsTail, St4#{next_tmp => BaseTmp}),
+    St4 = gen_guard_seq(Guards, NextLbl, St3),
+    St5 = gen_expr(Body, IsTail, St4),
     St6 = case IsTail of
         true -> St5;
         false -> emit_i({jump, {f, EndLbl}}, St5)
     end,
     St7 = emit_i({label, NextLbl}, St6),
-    gen_case_clauses_1(Rest, ScrutYs, EndLbl, IsTail, BaseY, BaseTmp, BaseVM, St7).
+    gen_case_clauses_1(Rest, ScrutYs, EndLbl, IsTail, BaseVM, St7).
 
 gen_recv_clauses(Clauses, MsgY, EndLbl, IsTail, St0) ->
     St1 = prealloc_clause_assigns(Clauses, St0),
-    BaseY = maps:get(next_y, St1),
-    BaseTmp = maps:get(next_tmp, St1),
     BaseVM = maps:get(var_map, St1),
-    St2 = gen_recv_clauses_1(Clauses, MsgY, EndLbl, IsTail, BaseY, BaseTmp, BaseVM, St1),
-    St2#{next_y => BaseY, next_tmp => BaseTmp, var_map => BaseVM}.
+    St2 = gen_recv_clauses_1(Clauses, MsgY, EndLbl, IsTail, BaseVM, St1),
+    St2#{var_map => BaseVM}.
 
-gen_recv_clauses_1([], _MsgY, _EndLbl, _IsTail, _BaseY, _BaseTmp, _BaseVM, St) -> St;
-gen_recv_clauses_1([{ir_clause, _L, [Pat], Guards, Body} | Rest], MsgY, EndLbl, IsTail, BaseY, BaseTmp, BaseVM, St0) ->
-    St1 = St0#{next_y => BaseY, next_tmp => BaseTmp, var_map => BaseVM},
+gen_recv_clauses_1([], _MsgY, _EndLbl, _IsTail, _BaseVM, St) -> St;
+gen_recv_clauses_1([{ir_clause, _L, [Pat], Guards, Body} | Rest], MsgY, EndLbl, IsTail, BaseVM, St0) ->
+    St1 = St0#{var_map => BaseVM},
     {NextLbl, St2} = new_lbl(St1),
     St3 = gen_pat_match(Pat, MsgY, NextLbl, St2),
-    St4 = gen_guard_seq(Guards, NextLbl, St3#{next_tmp => BaseTmp}),
+    St4 = gen_guard_seq(Guards, NextLbl, St3),
     St5 = emit_i(remove_message, St4),
-    St6 = gen_expr(Body, IsTail, St5#{next_tmp => BaseTmp}),
+    St6 = gen_expr(Body, IsTail, St5),
     St7 = case IsTail of
         true -> St6;
         false -> emit_i({jump, {f, EndLbl}}, St6)
     end,
     St8 = emit_i({label, NextLbl}, St7),
-    gen_recv_clauses_1(Rest, MsgY, EndLbl, IsTail, BaseY, BaseTmp, BaseVM, St8).
+    gen_recv_clauses_1(Rest, MsgY, EndLbl, IsTail, BaseVM, St8).
 
 prealloc_clause_assigns([], St) -> St;
 prealloc_clause_assigns([{ir_clause, _, _, _, Body} | Rest], St0) ->
@@ -828,8 +929,7 @@ gen_case_fail(function_clause, _L, _ScrutYs, St) ->
     ParamYs = maps:get(param_ys, St),
     Arity = maps:get(arity, St),
     FailLbl = maps:get(fail_lbl, St),
-    Moves = [{move, {y, Y}, {x, I}} || {I, Y} <- lists:zip(lists:seq(0, Arity - 1), ParamYs)],
-    emit_is(Moves ++ [deallocate_f, {jump, {f, FailLbl}}], St);
+    emit_is(arg_moves([{y, Y} || Y <- ParamYs]) ++ [{no_clause, Arity, {f, FailLbl}}], St);
 gen_case_fail(case_clause, L, [SY], St) ->
     emit_is([{line, line_loc(maps:get(file, St), L)}, {case_end, {y, SY}}], St);
 gen_case_fail(case_clause, L, SYs, St) ->
@@ -859,8 +959,14 @@ gen_pats_match([P | Ps], [Y | Ys], Fail, St0) ->
 
 gen_pat_match({p_wild}, _ValY, _Fail, St) -> St;
 gen_pat_match({p_var, Id}, ValY, _Fail, St0) ->
-    {Y, St1} = var_y(Id, St0),
-    emit_i({move, {y, ValY}, {y, Y}}, St1);
+    VM = maps:get(var_map, St0),
+    case is_integer(ValY) andalso not is_map_key(Id, VM) of
+        %% Another name for a variable
+        true -> St0#{var_map => VM#{Id => ValY}};
+        false ->
+            {Y, St1} = var_y(Id, St0),
+            emit_i({move, {y, ValY}, {y, Y}}, St1)
+    end;
 gen_pat_match({p_bound, Id}, ValY, Fail, St0) ->
     {Y, St1} = var_y(Id, St0),
     emit_i({test, is_eq_exact, {f, Fail}, [{y, ValY}, {y, Y}]}, St1);
@@ -872,14 +978,17 @@ gen_pat_match({p_alias, P1, P2}, ValY, Fail, St0) ->
     St1 = gen_pat_match(P1, ValY, Fail, St0),
     gen_pat_match(P2, ValY, Fail, St1);
 gen_pat_match({p_cons, HP, TP}, ValY, Fail, St0) ->
-    {HY, St1} = alloc_y(St0),
-    {TY, St2} = alloc_y(St1),
-    St3 = emit_is([
-        {test, is_nonempty_list, {f, Fail}, [{y, ValY}]},
-        {get_list, {y, ValY}, {y, HY}, {y, TY}}
-    ], St2),
-    St4 = gen_pat_match(HP, HY, Fail, St3),
-    gen_pat_match(TP, TY, Fail, St4);
+    {HY, HP1, St1} = pat_y(HP, St0),
+    {TY, TP1, St2} = pat_y(TP, St1),
+    Get = case {HP, TP} of
+        {{p_wild}, {p_wild}} -> [];
+        {{p_wild}, _} -> [{get_tl, {y, ValY}, {y, TY}}];
+        {_, {p_wild}} -> [{get_hd, {y, ValY}, {y, HY}}];
+        _ -> [{get_list, {y, ValY}, {y, HY}, {y, TY}}]
+    end,
+    St3 = emit_is([{test, is_nonempty_list, {f, Fail}, [{y, ValY}]} | Get], St2),
+    St4 = gen_pat_match(HP1, HY, Fail, St3),
+    gen_pat_match(TP1, TY, Fail, St4);
 gen_pat_match({p_tuple, Ps}, ValY, Fail, St0) ->
     N = length(Ps),
     St1 = emit_is([
@@ -892,18 +1001,15 @@ gen_pat_match({p_map, []}, ValY, Fail, St) ->
 gen_pat_match({p_map, Fields}, ValY, Fail, St0) ->
     %% Evaluate all key expressions first into y regs
     {KeyPairs, St1} = lists:mapfoldl(fun({KExpr, VPat}, S0) ->
-        {KY, S1} = eval_to_y(KExpr, S0),
-        {{KY, VPat}, S1}
+        {KOp, S1} = eval_to_op(KExpr, S0),
+        {{KOp, VPat}, S1}
     end, St0, Fields),
     %% Check is_map, then extract each key (repeating is_map before get_map_elements is validator-safe)
     St2 = emit_i({test, is_map, {f, Fail}, [{y, ValY}]}, St1),
-    {ValPairs, St3} = lists:mapfoldl(fun({KY, VPat}, S0) ->
-        {VY, S1} = alloc_y(S0),
-        S2 = emit_is([
-            {get_map_elements, {f, Fail}, {y, ValY}, {list, [{y, KY}, {x, 0}]}},
-            {move, {x, 0}, {y, VY}}
-        ], S1),
-        {{VPat, VY}, S2}
+    {ValPairs, St3} = lists:mapfoldl(fun({KOp, VPat}, S0) ->
+        {VY, VPat1, S1} = pat_y(VPat, S0),
+        S2 = emit_i({get_map_elements, {f, Fail}, {y, ValY}, {list, [KOp, {y, VY}]}}, S1),
+        {{VPat1, VY}, S2}
     end, St2, KeyPairs),
     lists:foldl(fun({VPat, VY}, S) -> gen_pat_match(VPat, VY, Fail, S) end, St3, ValPairs);
 gen_pat_match({p_nrec, Id, Fields}, ValY, Fail, St0) ->
@@ -938,44 +1044,51 @@ gen_pat_match({p_nrec, Id, Fields}, ValY, Fail, St0) ->
             lists:foldl(fun({_, VY, P}, S) -> gen_pat_match(P, VY, Fail, S) end, St3, Pairs)
     end;
 gen_pat_match({p_bin, Segs}, ValY, Fail, St0) ->
-    %% Keep match context strictly in {x, 0} while scanning segments; extract into y regs!
-    %% First pre-evaluate any constant/outer-var sizes? Wait: sizes might reference earlier
-    %% segments in the same binary! Handle simple {lit, N} and {var, Id} inline!
-    St1 = emit_i({test, bs_start_match3, {f, Fail}, 0, [{y, ValY}], {x, 0}}, St0),
-    {PostMatches, NeedTailCheck, St2} = gen_bin_pat_segs(Segs, Fail, St1, []),
+    {CtxY, Sa} = alloc_y(St0),
+    Ctx = {y, CtxY},
+    St1 = emit_i({test, bs_start_match3, {f, Fail}, 0, [{y, ValY}], Ctx}, Sa),
+    {PostMatches, NeedTailCheck, St2} = gen_bin_pat_segs(Segs, Ctx, Fail, St1, []),
     St3 = case NeedTailCheck of
-        true -> emit_i({test, bs_test_tail2, {f, Fail}, [{x, 0}, 0]}, St2);
+        true -> emit_i({test, bs_test_tail2, {f, Fail}, [Ctx, 0]}, St2);
         false -> St2
     end,
-    %% Match context in {x, 0} is now dead; run any non-trivial sub-pattern matches safely
+    %% The other patterns inside the segments, once the context is no longer needed
     lists:foldl(fun({SubPat, SegY}, S) -> gen_pat_match(SubPat, SegY, Fail, S) end, St3, PostMatches).
+
+%% Where to put a part of a value, and what is left to match
+pat_y({p_var, Id}, St0) ->
+    {Y, St1} = var_y(Id, St0),
+    {Y, {p_wild}, St1};
+pat_y(P, St0) ->
+    {Y, St1} = alloc_y(St0),
+    {Y, P, St1}.
 
 gen_tuple_elems([], _Idx, _ValY, _Fail, St) -> St;
 gen_tuple_elems([{p_wild} | Rest], Idx, ValY, Fail, St) ->
     gen_tuple_elems(Rest, Idx + 1, ValY, Fail, St);
 gen_tuple_elems([P | Rest], Idx, ValY, Fail, St0) ->
-    {EY, St1} = alloc_y(St0),
+    {EY, P1, St1} = pat_y(P, St0),
     St2 = emit_i({get_tuple_element, {y, ValY}, Idx, {y, EY}}, St1),
-    St3 = gen_pat_match(P, EY, Fail, St2),
+    St3 = gen_pat_match(P1, EY, Fail, St2),
     gen_tuple_elems(Rest, Idx + 1, ValY, Fail, St3).
 
-gen_bin_pat_segs([], _Fail, St, Acc) ->
+gen_bin_pat_segs([], _Ctx, _Fail, St, Acc) ->
     {lists:reverse(Acc), true, St};
 %% Literal string inside binary pattern: <<"abc", Rest/binary>>
-gen_bin_pat_segs([{p_bin_seg, _L, {p_lit, Str}, {lit, 8}, #{type := integer, is_str := true}} | Rest], Fail, St0, Acc)
+gen_bin_pat_segs([{p_bin_seg, _L, {p_lit, Str}, {lit, 8}, #{type := integer, is_str := true}} | Rest], Ctx, Fail, St0, Acc)
   when is_list(Str) ->
     Bin = list_to_binary(Str),
     Bits = byte_size(Bin) * 8,
-    St1 = emit_i({test, bs_match_string, {f, Fail}, [{x, 0}, Bits, {string, Bin}]}, St0),
-    gen_bin_pat_segs(Rest, Fail, St1, Acc);
-gen_bin_pat_segs([{p_bin_seg, _L, {p_lit, Str}, _, #{type := T, is_str := true, endian := End}} | Rest], Fail, St0, Acc)
+    St1 = emit_i({test, bs_match_string, {f, Fail}, [Ctx, Bits, {string, Bin}]}, St0),
+    gen_bin_pat_segs(Rest, Ctx, Fail, St1, Acc);
+gen_bin_pat_segs([{p_bin_seg, _L, {p_lit, Str}, _, #{type := T, is_str := true, endian := End}} | Rest], Ctx, Fail, St0, Acc)
   when is_list(Str), (T =:= utf8 orelse T =:= utf16 orelse T =:= utf32) ->
     Enc = case T of utf8 -> utf8; utf16 -> {utf16, End}; utf32 -> {utf32, End} end,
     Bin = unicode:characters_to_binary(Str, unicode, Enc),
     Bits = byte_size(Bin) * 8,
-    St1 = emit_i({test, bs_match_string, {f, Fail}, [{x, 0}, Bits, {string, Bin}]}, St0),
-    gen_bin_pat_segs(Rest, Fail, St1, Acc);
-gen_bin_pat_segs([{p_bin_seg, _L, Pat, SizeIR, Spec} | Rest], Fail, St0, Acc) ->
+    St1 = emit_i({test, bs_match_string, {f, Fail}, [Ctx, Bits, {string, Bin}]}, St0),
+    gen_bin_pat_segs(Rest, Ctx, Fail, St1, Acc);
+gen_bin_pat_segs([{p_bin_seg, _L, Pat, SizeIR, Spec} | Rest], Ctx, Fail, St0, Acc) ->
     Type = maps:get(type, Spec),
     Unit = maps:get(unit, Spec),
     Flags = bin_field_flags(Spec),
@@ -983,23 +1096,27 @@ gen_bin_pat_segs([{p_bin_seg, _L, Pat, SizeIR, Spec} | Rest], Fail, St0, Acc) ->
         {T, {lit, all}, {p_wild}} when T =:= binary; T =:= bitstring ->
             St1 = case Unit of
                 1 -> St0;
-                U -> emit_i({test, bs_get_binary2, {f, Fail}, 1, [{x, 0}, {atom, all}, U, Flags], {x, 1}}, St0)
+                U ->
+                    {AllY, Sa} = alloc_y(St0),
+                    emit_i({test, bs_get_binary2, {f, Fail}, 1, [Ctx, {atom, all}, U, Flags], {y, AllY}}, Sa)
             end,
             {lists:reverse(Acc), false, St1};
         {T, _, {p_wild}} when T =:= integer; T =:= float; T =:= binary; T =:= bitstring ->
-            {SzOp, St1} = bin_pat_size_op(SizeIR, St0),
+            {SzOp, Sa} = bin_pat_size_op(SizeIR, St0),
+            {PartY, St1} = alloc_y(Sa),
             OpName = bin_get_op(T),
-            St2 = emit_i({test, OpName, {f, Fail}, 1, [{x, 0}, SzOp, Unit, Flags], {x, 1}}, St1),
-            gen_bin_pat_segs(Rest, Fail, St2, Acc);
+            St2 = emit_i({test, OpName, {f, Fail}, 1, [Ctx, SzOp, Unit, Flags], {y, PartY}}, St1),
+            gen_bin_pat_segs(Rest, Ctx, Fail, St2, Acc);
         {T, _, {p_lit, LitV}} when (T =:= integer orelse T =:= float orelse T =:= binary orelse T =:= bitstring),
                                    (is_integer(LitV) orelse is_float(LitV) orelse is_binary(LitV)) ->
-            {SzOp, St1} = bin_pat_size_op(SizeIR, St0),
+            {SzOp, Sa} = bin_pat_size_op(SizeIR, St0),
+            {PartY, St1} = alloc_y(Sa),
             OpName = bin_get_op(T),
             St2 = emit_is([
-                {test, OpName, {f, Fail}, 1, [{x, 0}, SzOp, Unit, Flags], {x, 1}},
-                {test, is_eq_exact, {f, Fail}, [{x, 1}, lit_op(LitV)]}
+                {test, OpName, {f, Fail}, 1, [Ctx, SzOp, Unit, Flags], {y, PartY}},
+                {test, is_eq_exact, {f, Fail}, [{y, PartY}, lit_op(LitV)]}
             ], St1),
-            gen_bin_pat_segs(Rest, Fail, St2, Acc);
+            gen_bin_pat_segs(Rest, Ctx, Fail, St2, Acc);
         _ ->
             {DstY, Post, St1} = case Pat of
                 {p_var, Id} ->
@@ -1013,39 +1130,34 @@ gen_bin_pat_segs([{p_bin_seg, _L, Pat, SizeIR, Spec} | Rest], Fail, St0, Acc) ->
             case {Type, SizeIR} of
                 {T, {lit, all}} when T =:= binary; T =:= bitstring ->
                     St2 = case Unit of
-                        1 -> emit_is([{bs_get_tail, {x, 0}, {x, 1}, 1}, {move, {x, 1}, {y, DstY}}], St1);
+                        1 -> emit_is([{bs_get_tail, Ctx, {y, DstY}, 1}], St1);
                         U -> emit_is([
-                                {test, bs_get_binary2, {f, Fail}, 1, [{x, 0}, {atom, all}, U, Flags], {x, 1}},
-                                {move, {x, 1}, {y, DstY}}
+                                {test, bs_get_binary2, {f, Fail}, 1, [Ctx, {atom, all}, U, Flags], {y, DstY}}
                              ], St1)
                     end,
                     {lists:reverse(Acc2), false, St2};
                 {utf8, _} ->
                     St2 = emit_is([
-                        {test, bs_get_utf8, {f, Fail}, 1, [{x, 0}, Flags], {x, 1}},
-                        {move, {x, 1}, {y, DstY}}
+                        {test, bs_get_utf8, {f, Fail}, 1, [Ctx, Flags], {y, DstY}}
                     ], St1),
-                    gen_bin_pat_segs(Rest, Fail, St2, Acc2);
+                    gen_bin_pat_segs(Rest, Ctx, Fail, St2, Acc2);
                 {utf16, _} ->
                     St2 = emit_is([
-                        {test, bs_get_utf16, {f, Fail}, 1, [{x, 0}, Flags], {x, 1}},
-                        {move, {x, 1}, {y, DstY}}
+                        {test, bs_get_utf16, {f, Fail}, 1, [Ctx, Flags], {y, DstY}}
                     ], St1),
-                    gen_bin_pat_segs(Rest, Fail, St2, Acc2);
+                    gen_bin_pat_segs(Rest, Ctx, Fail, St2, Acc2);
                 {utf32, _} ->
                     St2 = emit_is([
-                        {test, bs_get_utf32, {f, Fail}, 1, [{x, 0}, Flags], {x, 1}},
-                        {move, {x, 1}, {y, DstY}}
+                        {test, bs_get_utf32, {f, Fail}, 1, [Ctx, Flags], {y, DstY}}
                     ], St1),
-                    gen_bin_pat_segs(Rest, Fail, St2, Acc2);
+                    gen_bin_pat_segs(Rest, Ctx, Fail, St2, Acc2);
                 _ ->
                     {SzOp, St2} = bin_pat_size_op(SizeIR, St1),
                     OpName = bin_get_op(Type),
                     St3 = emit_is([
-                        {test, OpName, {f, Fail}, 1, [{x, 0}, SzOp, Unit, Flags], {x, 1}},
-                        {move, {x, 1}, {y, DstY}}
+                        {test, OpName, {f, Fail}, 1, [Ctx, SzOp, Unit, Flags], {y, DstY}}
                     ], St2),
-                    gen_bin_pat_segs(Rest, Fail, St3, Acc2)
+                    gen_bin_pat_segs(Rest, Ctx, Fail, St3, Acc2)
             end
     end.
 
@@ -1058,11 +1170,9 @@ bin_pat_size_op({lit, N}, St) when is_integer(N) -> {{integer, N}, St};
 bin_pat_size_op({var, Id}, St) ->
     {Y, St1} = var_y(Id, St),
     {{y, Y}, St1};
-bin_pat_size_op(Other, St) ->
-    %% Size expressions may clobber x0, which holds the match context.
-    {Ctx, St0} = alloc_y(St),
-    {Y, St1} = eval_to_y(Other, emit_i({move, {x, 0}, {y, Ctx}}, St0)),
-    {{y, Y}, emit_i({move, {y, Ctx}, {x, 0}}, St1)}.
+bin_pat_size_op(Other, St0) ->
+    {Y, St1} = eval_to_y(Other, St0),
+    {{y, Y}, St1}.
 
 %% ===================================================================
 %% Guard Code Generation (Non-crashing BIFs/Tests with {f, FailLbl})
@@ -1086,29 +1196,59 @@ gen_guard_or([Conj | Rest], PassLbl, Fail, St0) ->
 
 gen_guard_conj([], _Fail, St) -> St;
 gen_guard_conj([G | Rest], Fail, St0) ->
-    BaseTmp = maps:get(next_tmp, St0),
     St1 = gen_guard_test(G, Fail, St0),
-    gen_guard_conj(Rest, Fail, St1#{next_tmp => BaseTmp}).
+    gen_guard_conj(Rest, Fail, St1).
 
 gen_guard_test({g_lit, true}, _Fail, St) -> St;
 gen_guard_test({g_lit, _}, Fail, St) -> emit_i({jump, {f, Fail}}, St);
 gen_guard_test({g_andalso, A, B}, Fail, St0) ->
-    BaseTmp = maps:get(next_tmp, St0),
     St1 = gen_guard_test(A, Fail, St0),
-    gen_guard_test(B, Fail, St1#{next_tmp => BaseTmp});
+    gen_guard_test(B, Fail, St1);
 gen_guard_test({g_orelse, A, B}, Fail, St0) ->
-    BaseTmp = maps:get(next_tmp, St0),
     {PassLbl, St1} = new_lbl(St0),
     {TryB, St2} = new_lbl(St1),
     St3 = gen_guard_test(A, TryB, St2),
-    St4 = emit_is([{jump, {f, PassLbl}}, {label, TryB}], St3#{next_tmp => BaseTmp}),
+    St4 = emit_is([{jump, {f, PassLbl}}, {label, TryB}], St3),
     St5 = gen_guard_test(B, Fail, St4),
-    emit_i({label, PassLbl}, St5#{next_tmp => BaseTmp});
+    emit_i({label, PassLbl}, St5);
+gen_guard_test({g_bif, F, [A]} = G, Fail, St0) ->
+    case is_type_test(F) of
+        false -> gen_guard_value_test(G, Fail, St0);
+        Test ->
+            {Y, St1} = gen_guard_val(A, Fail, St0),
+            emit_i({test, Test, {f, Fail}, [{y, Y}]}, St1)
+    end;
+gen_guard_test({g_bif, is_function, [_, _] = As}, Fail, St0) ->
+    {Ops, St1} = gen_guard_ops(As, Fail, St0),
+    emit_i({test, is_function2, {f, Fail}, Ops}, St1);
+gen_guard_test({g_bif, F, [A, B]} = G, Fail, St0) ->
+    case compare_test(F, a, b) of
+        false -> gen_guard_value_test(G, Fail, St0);
+        _ ->
+            {[OpA, OpB], St1} = gen_guard_ops([A, B], Fail, St0),
+            {Test, Ops} = compare_test(F, OpA, OpB),
+            emit_i({test, Test, {f, Fail}, Ops}, St1)
+    end;
 gen_guard_test(G, Fail, St0) ->
-    BaseTmp = maps:get(next_tmp, St0),
+    gen_guard_value_test(G, Fail, St0).
+
+gen_guard_value_test(G, Fail, St0) ->
     {ResY, St1} = gen_guard_val(G, Fail, St0),
     St2 = emit_i({test, is_eq_exact, {f, Fail}, [{y, ResY}, {atom, true}]}, St1),
-    St2#{next_tmp => BaseTmp}.
+    St2.
+
+%% Operands of an instruction, not all of them constants
+gen_guard_ops([{g_lit, _} = A], Fail, St) -> gen_guard_ops_1([A], [], Fail, St);
+gen_guard_ops([{g_lit, _} = A, {g_lit, V}], Fail, St) -> gen_guard_ops_1([A], [lit_op(V)], Fail, St);
+gen_guard_ops(Gs, Fail, St) ->
+    lists:mapfoldl(fun
+        ({g_lit, V}, S) -> {lit_op(V), S};
+        (G, S0) -> {Y, S1} = gen_guard_val(G, Fail, S0), {{y, Y}, S1}
+    end, St, Gs).
+
+gen_guard_ops_1(Gs, More, Fail, St0) ->
+    {Ys, St1} = gen_guard_vals(Gs, Fail, St0),
+    {[{y, Y} || Y <- Ys] ++ More, St1}.
 
 gen_guard_val({g_lit, V}, _Fail, St0) ->
     {Y, St1} = alloc_y(St0),
@@ -1124,8 +1264,7 @@ gen_guard_val({g_tuple, Gs}, Fail, St0) ->
     N = length(Ys),
     St3 = emit_is([
         {test_heap, N + 1, 0},
-        {put_tuple2, {x, 0}, {list, [{y, Y} || Y <- Ys]}},
-        {move, {x, 0}, {y, DstY}}
+        {put_tuple2, {y, DstY}, {list, [{y, Y} || Y <- Ys]}}
     ], St2),
     {DstY, St3};
 gen_guard_val({g_cons, H, T}, Fail, St0) ->
@@ -1134,8 +1273,7 @@ gen_guard_val({g_cons, H, T}, Fail, St0) ->
     {DstY, St3} = alloc_y(St2),
     St4 = emit_is([
         {test_heap, 2, 0},
-        {put_list, {y, HY}, {y, TY}, {x, 0}},
-        {move, {x, 0}, {y, DstY}}
+        {put_list, {y, HY}, {y, TY}, {y, DstY}}
     ], St3),
     {DstY, St4};
 gen_guard_val({g_map, none, []}, _Fail, St0) ->
@@ -1147,8 +1285,10 @@ gen_guard_val({g_map, Base, Fs}, Fail, St0) ->
             {BY, Sa} = alloc_y(St0),
             {BY, emit_i({move, {literal, #{}}, {y, BY}}, Sa)};
         _ ->
-            {BY, Sa} = gen_guard_val(Base, Fail, St0),
-            {BY, emit_i({test, is_map, {f, Fail}, [{y, BY}]}, Sa)}
+            %% The updates below write into a copy, never into a variable.
+            {SrcY, Sa} = gen_guard_val(Base, Fail, St0),
+            {BY, Sb} = alloc_y(Sa),
+            {BY, emit_is([{test, is_map, {f, Fail}, [{y, SrcY}]}, {move, {y, SrcY}, {y, BY}}], Sb)}
     end,
     {KVs, St2} = lists:mapfoldl(fun({Op, K, V}, S0) ->
         {KY, S1} = gen_guard_val(K, Fail, S0),
@@ -1179,12 +1319,11 @@ gen_guard_val({g_nrec_get, E, Id, Field}, Fail, St0) ->
     {DstY, St3};
 gen_guard_val({g_andalso, A, B}, Fail, St0) ->
     {DstY, St1} = alloc_y(St0),
-    BaseTmp = maps:get(next_tmp, St1),
     {AY, St2} = gen_guard_val(A, Fail, St1),
     {IsFalse, St3} = new_lbl(St2),
     {Done, St4} = new_lbl(St3),
     St5 = emit_i({test, is_eq_exact, {f, IsFalse}, [{y, AY}, {atom, true}]}, St4),
-    {BY, St6} = gen_guard_val(B, Fail, St5#{next_tmp => BaseTmp}),
+    {BY, St6} = gen_guard_val(B, Fail, St5),
     St7 = emit_is([
         {move, {y, BY}, {y, DstY}},
         {jump, {f, Done}},
@@ -1193,15 +1332,14 @@ gen_guard_val({g_andalso, A, B}, Fail, St0) ->
         {move, {atom, false}, {y, DstY}},
         {label, Done}
     ], St6),
-    {DstY, St7#{next_tmp => BaseTmp}};
+    {DstY, St7};
 gen_guard_val({g_orelse, A, B}, Fail, St0) ->
     {DstY, St1} = alloc_y(St0),
-    BaseTmp = maps:get(next_tmp, St1),
     {AY, St2} = gen_guard_val(A, Fail, St1),
     {IsTrue, St3} = new_lbl(St2),
     {Done, St4} = new_lbl(St3),
     St5 = emit_i({test, is_eq_exact, {f, IsTrue}, [{y, AY}, {atom, false}]}, St4),
-    {BY, St6} = gen_guard_val(B, Fail, St5#{next_tmp => BaseTmp}),
+    {BY, St6} = gen_guard_val(B, Fail, St5),
     St7 = emit_is([
         {move, {y, BY}, {y, DstY}},
         {jump, {f, Done}},
@@ -1210,29 +1348,21 @@ gen_guard_val({g_orelse, A, B}, Fail, St0) ->
         {move, {atom, true}, {y, DstY}},
         {label, Done}
     ], St6),
-    {DstY, St7#{next_tmp => BaseTmp}};
+    {DstY, St7};
 gen_guard_val({g_bif, Bif, Args}, Fail, St0) ->
     {DstY, St1} = alloc_y(St0),
-    BaseTmp = maps:get(next_tmp, St1),
-    {ArgYs, St2} = gen_guard_vals(Args, Fail, St1),
-    ArgOps = [{y, Y} || Y <- ArgYs],
-    Arity = length(ArgOps),
-    Instr = case is_gc_guard_bif(Bif, Arity) of
-        true -> {gc_bif, Bif, {f, Fail}, 0, ArgOps, {y, DstY}};
-        false -> {bif, Bif, {f, Fail}, ArgOps, {y, DstY}}
+    {ArgOps, St2} = case length(Args) =< 2 of
+        true -> gen_guard_ops(Args, Fail, St1);
+        false -> gen_guard_ops_1(Args, [], Fail, St1)
     end,
-    {DstY, (emit_i(Instr, St2))#{next_tmp => BaseTmp}};
+    {DstY, emit_i(bif_instr(Bif, Fail, ArgOps, {y, DstY}), St2)};
 gen_guard_val({g_bin, []}, _Fail, St0) ->
     {Y, St1} = alloc_y(St0),
     {Y, emit_i({move, {literal, <<>>}, {y, Y}}, St1)};
 gen_guard_val({g_bin, Segs}, Fail, St0) ->
     {SegOps, St1} = eval_guard_bin_segs(Segs, 1, Fail, St0, []),
     {DstY, St2} = alloc_y(St1),
-    St3 = emit_is([
-        {bs_create_bin, {f, Fail}, 0, 0, 1, {x, 0}, {list, SegOps}},
-        {move, {x, 0}, {y, DstY}}
-    ], St2),
-    {DstY, St3}.
+    {DstY, emit_i({bs_create_bin, {f, Fail}, 0, 0, 1, {y, DstY}, {list, SegOps}}, St2)}.
 
 gen_guard_vals([], _Fail, St) -> {[], St};
 gen_guard_vals([G | Rest], Fail, St0) ->
@@ -1299,10 +1429,798 @@ is_gc_guard_bif(is_record, 3) -> false;
 is_gc_guard_bif(_, _) -> true.
 
 %% ===================================================================
+%% What the tests before have found out
+%% ===================================================================
+
+%% Each clause tests its patterns from the start. This leaves out the tests
+%% whose answer is known and the parts of a value that a register has already.
+%% A state is {Depth, Facts, State before the last fact}. Where paths join, what
+%% holds is the state they have in common: values do not change, so that a fact
+%% is true from there on. The only jumps back are to the loop of a receive, whose
+%% message no fact before it is about.
+known_facts(Code) -> known_facts(Code, {0, #{}, none}, #{}, code_at(Code, #{})).
+
+code_at([{label, L} | T], At) -> code_at(T, At#{L => T});
+code_at([_ | T], At) -> code_at(T, At);
+code_at([], At) -> At.
+
+known_facts([], _, _, _) -> [];
+known_facts([{label, L} = I | T], S0, Ls, At) ->
+    case Ls of
+        #{L := S1} when S0 =:= dead -> [I | known_facts(T, S1, Ls, At)];
+        #{L := S1} -> [I | known_facts(T, common(S0, S1), Ls, At)];
+        _ when S0 =:= dead -> known_facts(T, dead, Ls, At);
+        _ -> [I | known_facts(T, S0, Ls, At)]
+    end;
+known_facts([{Op, _} = I | T], S, Ls, At) when Op =:= protect; Op =:= unprotect -> [I | known_facts(T, S, Ls, At)];
+known_facts([_ | T], dead, Ls, At) -> known_facts(T, dead, Ls, At);
+known_facts([{test, Op, {f, L}, [{y, Y} | More]} | T], {_, Facts, _} = S, Ls, At) when L > 0 ->
+    V = alias(Y, Facts),
+    case answer(Op, V, More, Facts) of
+        true -> known_facts(T, S, Ls, At);
+        false ->
+            L1 = follow(L, S, At),
+            [{jump, {f, L1}} | known_facts(T, dead, reach(L1, S, Ls), At)];
+        unknown ->
+            Failed = learn({Op, V, More}, false, S),
+            L1 = follow(L, Failed, At),
+            Ls1 = reach(L1, Failed, Ls),
+            [{test, Op, {f, L1}, [{y, V} | More]} | known_facts(T, passed(Op, V, More, S), Ls1, At)]
+    end;
+known_facts([{get_tuple_element, {y, Y}, N, {y, D}} | T], S, Ls, At) ->
+    part({get_tuple_element, {y, alias(Y, element(2, S))}, N, {y, D}}, {N, alias(Y, element(2, S))}, D, T, S, Ls, At);
+known_facts([{get_hd, {y, Y}, {y, D}} | T], S, Ls, At) ->
+    part({get_hd, {y, alias(Y, element(2, S))}, {y, D}}, {hd, alias(Y, element(2, S))}, D, T, S, Ls, At);
+known_facts([{get_tl, {y, Y}, {y, D}} | T], S, Ls, At) ->
+    part({get_tl, {y, alias(Y, element(2, S))}, {y, D}}, {tl, alias(Y, element(2, S))}, D, T, S, Ls, At);
+known_facts([{get_list, {y, Y}, {y, H}, {y, Tl}} | T], {_, Facts, _} = S, Ls, At) ->
+    V = alias(Y, Facts),
+    case is_map_key({hd, V}, Facts) orelse is_map_key({tl, V}, Facts) of
+        true -> known_facts([{get_hd, {y, V}, {y, H}}, {get_tl, {y, V}, {y, Tl}} | T], S, Ls, At);
+        false -> [{get_list, {y, V}, {y, H}, {y, Tl}} | known_facts(T, learn({hd, V}, H, learn({tl, V}, Tl, S)), Ls, At)]
+    end;
+known_facts([I | T], S, Ls0, At) ->
+    Ls = lists:foldl(fun(L, Acc) -> reach(L, S, Acc) end, Ls0, jumps(I)),
+    [I | known_facts(T, case falls(I) of true -> S; false -> dead end, Ls, At)].
+
+part(I, Key, D, T, {_, Facts, _} = S, Ls, At) ->
+    case Facts of
+        #{Key := R} -> [{move, {y, R}, {y, D}} | known_facts(T, learn({alias, D}, R, S), Ls, At)];
+        _ -> [I | known_facts(T, learn(Key, D, S), Ls, At)]
+    end.
+
+%% Where to go instead of L: past the clauses that cannot match, given the facts.
+follow(L, S, At) -> follow(maps:get(L, At), L, S, At, 40).
+
+follow([{label, L} | T], _, S, At, N) -> follow(T, L, S, At, N);
+follow([{jump, {f, L}} | _], _, S, At, N) when N > 0 -> follow(maps:get(L, At), L, S, At, N - 1);
+follow([{test, Op, {f, L1}, [{y, Y} | More]} | T], L, {_, Facts, _} = S, At, N) when N > 0, L1 > 0 ->
+    case answer(Op, alias(Y, Facts), More, Facts) of
+        true -> follow(T, L, S, At, N - 1);
+        false -> follow(maps:get(L1, At), L1, S, At, N - 1);
+        unknown -> L
+    end;
+follow([{get_tuple_element, {y, Y}, I, {y, D}} | T], L, {_, Facts, _} = S, At, N) when N > 0 ->
+    V = alias(Y, Facts),
+    case Facts of
+        #{{I, V} := R} -> follow(T, L, learn({alias, D}, R, S), At, N - 1);
+        _ -> L
+    end;
+follow(_, L, _, _, _) -> L.
+
+alias(Y, Facts) ->
+    case Facts of
+        #{{alias, Y} := V} -> V;
+        _ -> Y
+    end.
+
+learn(Key, Value, {Depth, Facts, _} = S) when map_size(Facts) < 64 -> {Depth + 1, Facts#{Key => Value}, S};
+learn(_, _, S) -> S.
+
+reach(L, S, Ls) ->
+    case Ls of
+        #{L := S1} -> Ls#{L := common(S, S1)};
+        _ -> Ls#{L => S}
+    end.
+
+common({D, Facts, _} = S, {D, Facts, _}) -> S;
+common({D1, _, Up}, {D2, _, _} = S2) when D1 > D2 -> common(Up, S2);
+common({D1, _, _} = S1, {D2, _, Up}) when D1 < D2 -> common(S1, Up);
+common({_, _, Up1}, {_, _, Up2}) -> common(Up1, Up2).
+
+%% After a test that did not jump
+passed(test_arity, V, [N], S) -> learn({arity, V}, N, S);
+passed(is_eq_exact, V, [Lit], S) ->
+    case class(Lit) of
+        unknown -> S;
+        C -> learn({value, V}, Lit, learn({class, V}, C, S))
+    end;
+passed(is_function2, _, _, S) -> S;
+passed(Op, V, [], S) ->
+    case Op of
+        is_tuple -> learn({class, V}, Op, S);
+        is_nonempty_list -> learn({class, V}, Op, S);
+        is_nil -> learn({class, V}, Op, S);
+        is_atom -> learn({class, V}, Op, S);
+        is_integer -> learn({class, V}, Op, S);
+        is_map -> learn({class, V}, Op, S);
+        is_binary -> learn({class, V}, Op, S);
+        _ -> learn({Op, V, []}, true, S)
+    end;
+passed(_, _, _, S) -> S.
+
+class({atom, _}) -> is_atom;
+class({integer, _}) -> is_integer;
+class(nil) -> is_nil;
+class(_) -> unknown.
+
+answer(Op, V, More, Facts) ->
+    case Facts of
+        #{{Op, V, More} := Known} -> Known;
+        #{{arity, V} := N} when Op =:= test_arity -> [N] =:= More;
+        #{{value, V} := Lit} when Op =:= is_eq_exact ->
+            case class(hd(More)) of
+                unknown -> unknown;
+                _ -> [Lit] =:= More
+            end;
+        #{{class, V} := C} ->
+            case Op of
+                C -> true;
+                is_eq_exact -> case class(hd(More)) of unknown -> unknown; C -> unknown; _ -> false end;
+                is_list -> C =:= is_nonempty_list orelse C =:= is_nil;
+                is_number -> C =:= is_integer;
+                is_bitstr when C =:= is_binary -> true;
+                is_boolean when C =:= is_atom -> unknown;
+                is_tuple -> false;
+                is_nonempty_list -> false;
+                is_nil -> false;
+                is_atom -> false;
+                is_integer -> false;
+                is_float -> false;
+                is_map -> false;
+                is_binary -> false;
+                is_bitstr -> false;
+                is_boolean -> false;
+                _ -> unknown
+            end;
+        _ -> unknown
+    end.
+
+%% ===================================================================
+%% Registers and stack frame
+%% ===================================================================
+
+%% The generator gives each value a Y register of its own and says nothing
+%% about the frame. Here a value goes to an X register, or to the stack when
+%% something is called while it is needed, and the frame starts only in the
+%% paths that call. A function that calls nothing has none.
+allocate_registers(Code0, Arity, Tags, NextLbl0) ->
+    Params = {moves, [{{x, I}, {y, I}} || I <- lists:seq(0, Arity - 1)]},
+    Code = mark_calls(known_facts(Code0)),
+    {Is, NextLbl} = place_frames([Params | Code], NextLbl0),
+    try assign_registers(Is, #{}, Arity, Tags) of
+        Res -> make_selects(Res, NextLbl)
+    catch
+        throw:too_many_registers ->
+            {Is1, NextLbl1} = place_frames([frame, Params | Code], NextLbl0),
+            make_selects(assign_registers(Is1, all, Arity, Tags), NextLbl1)
+    end.
+
+%% `frame` goes where the frame is needed at the latest, before the arguments.
+mark_calls([{moves, _} = M, {line, _} = L, I | T]) ->
+    case needs_frame(I) of
+        true -> [frame, M, L, I | mark_calls(T)];
+        false -> [M, L | mark_calls([I | T])]
+    end;
+mark_calls([{moves, _} = M, I | T]) ->
+    case needs_frame(I) of
+        true -> [frame, M, I | mark_calls(T)];
+        false -> [M | mark_calls([I | T])]
+    end;
+mark_calls([I | T]) ->
+    case needs_frame(I) of
+        true -> [frame, I | mark_calls(T)];
+        false -> [I | mark_calls(T)]
+    end;
+mark_calls([]) -> [].
+
+needs_frame({call_ext, _, _} = I) -> not is_exit(I);
+needs_frame(send) -> true;
+needs_frame({call, _, _}) -> true;
+needs_frame({call_fun, _}) -> true;
+needs_frame({apply, _}) -> true;
+needs_frame({apply_last_f, _}) -> true;
+needs_frame({'catch', _, _}) -> true;
+needs_frame({'try', _, _}) -> true;
+needs_frame(_) -> false.
+
+%% Calls that never return, as the OTP compiler sees them
+is_exit({call_ext, A, {extfunc, erlang, F, A}}) ->
+    (F =:= error andalso (A =:= 1 orelse A =:= 2)) orelse (A =:= 1 andalso (F =:= exit orelse F =:= throw));
+is_exit(_) -> false.
+
+%% Gives [{Instruction, whether there is a frame before it}] without the code
+%% that nothing reaches. But for the loop of a receive, which has a frame
+%% already, every jump is forward: one pass knows the state at each label.
+place_frames(Code, NextLbl) ->
+    {States, Late} = label_frames(Code, false, #{}, #{}),
+    {Entries, NextLbl1} = lists:mapfoldl(fun(L, N) -> {{L, N}, N + 1} end, NextLbl, lists:sort(maps:keys(Late))),
+    {place_frames(Code, false, States, maps:from_list(Entries), []), NextLbl1}.
+
+%% States: labels reached => whether with a frame. Late: those with a frame
+%% that some path reaches without one.
+label_frames([], _, States, Without) ->
+    {States, maps:filter(fun(L, _) -> maps:get(L, States) end, Without)};
+label_frames([I | T], State0, States0, Without0) ->
+    State = case I of
+        {label, L} ->
+            case {State0, States0} of
+                {dead, #{L := F}} -> F;
+                {dead, _} -> dead;
+                {_, #{L := F}} -> F orelse State0;
+                _ -> State0
+            end;
+        frame when State0 =/= dead -> true;
+        _ -> State0
+    end,
+    case State of
+        dead -> label_frames(T, dead, States0, Without0);
+        _ ->
+            Ls = case I of {label, L1} -> [L1]; _ -> jumps(I) end,
+            From = case I of {label, _} when State0 =/= dead -> State0; {label, _} -> true; _ -> State end,
+            States = lists:foldl(fun(L2, S) ->
+                case S of
+                    #{L2 := true} -> S;
+                    _ -> S#{L2 => State}
+                end
+            end, States0, Ls),
+            Without = case From of
+                true -> Without0;
+                false -> lists:foldl(fun(L2, S) -> S#{L2 => true} end, Without0, Ls)
+            end,
+            label_frames(T, case falls(I) of true -> State; false -> dead end, States, Without)
+    end.
+
+place_frames([], _, _, _, Acc) -> lists:reverse(Acc);
+place_frames([{label, L} = I | T], State0, States, Entries, Acc) ->
+    case {States, Entries} of
+        {#{L := State}, #{L := Entry}} ->
+            %% Paths without a frame get theirs here.
+            Skip = case State0 of true -> [{{jump, {f, L}}, true}]; _ -> [] end,
+            place_frames(T, State, States, Entries, [{I, true}, {allocate, false}, {{label, Entry}, false} | Skip ++ Acc]);
+        {#{L := State}, _} -> place_frames(T, State, States, Entries, [{I, State} | Acc]);
+        _ -> place_frames(T, dead, States, Entries, Acc)
+    end;
+place_frames([I | T], State, States, Entries, Acc) when element(1, I) =:= protect; element(1, I) =:= unprotect ->
+    place_frames(T, State, States, Entries, [{I, State} | Acc]);
+place_frames([_ | T], dead, States, Entries, Acc) ->
+    place_frames(T, dead, States, Entries, Acc);
+place_frames([frame | T], State, States, Entries, Acc) ->
+    place_frames(T, true, States, Entries, case State of true -> Acc; false -> [{allocate, false} | Acc] end);
+place_frames([I0 | T], State, States, Entries, Acc) ->
+    I = case State of true -> I0; false -> map_labels(fun(L) -> maps:get(L, Entries, L) end, I0) end,
+    place_frames(T, case falls(I) of true -> State; false -> dead end, States, Entries, [{I, State} | Acc]).
+
+falls({call_ext, _, _} = I) -> not is_exit(I);
+falls(I) when is_tuple(I) -> falls(element(1, I));
+falls(jump) -> false;
+falls(no_clause) -> false;
+falls(call_last_f) -> false;
+falls(call_ext_last_f) -> false;
+falls(apply_last_f) -> false;
+falls(badmatch) -> false;
+falls(case_end) -> false;
+falls(try_case_end) -> false;
+falls(select_val) -> false;
+falls(loop_rec_end) -> false;
+falls(wait) -> false;
+falls(return) -> false;
+falls(call_only) -> false;
+falls(call_last) -> false;
+falls(call_ext_only) -> false;
+falls(call_ext_last) -> false;
+falls(apply_last) -> false;
+falls(if_end) -> false;
+falls(_) -> true.
+
+%% Labels of the function an instruction may go to
+jumps({jump, {f, L}}) -> [L];
+jumps({test, _, {f, L}, _}) -> [L];
+jumps({test, _, {f, L}, _, _, _}) -> [L];
+jumps({select_val, _, {f, L}, {list, Cases}}) -> [L | [C || {f, C} <- Cases]];
+jumps({Op, _, {f, L}}) when Op =:= 'try'; Op =:= 'catch' -> [L];
+jumps({Op, {f, L}, _}) when Op =:= loop_rec; Op =:= wait_timeout -> [L];
+jumps({Op, {f, L}}) when Op =:= loop_rec_end; Op =:= wait -> [L];
+jumps({bif, _, {f, L}, _, _}) when L > 0 -> [L];
+jumps({gc_bif, _, {f, L}, _, _, _}) when L > 0 -> [L];
+jumps(I) when is_tuple(I), tuple_size(I) >= 3 ->
+    case lists:member(element(1, I), [put_map_assoc, put_map_exact, get_map_elements, bs_create_bin, put_record,
+                                      get_record_field, get_record_elements]) andalso element(2, I) of
+        {f, L} when L > 0 -> [L];
+        _ -> []
+    end;
+jumps(_) -> [].
+
+map_labels(F, {select_val, S, {f, L}, {list, Cases}}) ->
+    {select_val, S, {f, F(L)}, {list, [case C of {f, C1} -> {f, F(C1)}; _ -> C end || C <- Cases]}};
+map_labels(F, I) ->
+    case jumps(I) of
+        [L] -> list_to_tuple([case E of {f, L} -> {f, F(L)}; _ -> E end || E <- tuple_to_list(I)]);
+        [] -> I
+    end.
+
+%% What an instruction reads and writes
+uses_defs({moves, Ms}) -> lists:unzip(Ms);
+uses_defs({move, S, D}) -> {[S], [D]};
+uses_defs({get_list, S, H, T}) -> {[S], [H, T]};
+uses_defs({get_hd, S, D}) -> {[S], [D]};
+uses_defs({get_tl, S, D}) -> {[S], [D]};
+uses_defs({get_tuple_element, S, _, D}) -> {[S], [D]};
+uses_defs({put_list, H, T, D}) -> {[H, T], [D]};
+uses_defs({put_tuple2, D, {list, Es}}) -> {Es, [D]};
+uses_defs({gc_bif, _, _, _, Es, D}) -> {Es, [D]};
+uses_defs({bif, _, _, Es, D}) -> {Es, [D]};
+uses_defs({test, _, _, Es}) -> {Es, []};
+uses_defs({test, _, _, _, Es, D}) -> {Es, [D]};
+uses_defs({Op, _, S, D, _, {list, Es}}) when Op =:= put_map_assoc; Op =:= put_map_exact -> {[S | Es], [D]};
+uses_defs({put_record, _, _, S, D, _, {list, Es}}) -> {[S | Es], [D]};
+uses_defs({get_record_field, _, S, _, _, D}) -> {[S], [D]};
+uses_defs({get_record_elements, _, S, {list, Es}}) -> {[S], [E || {y, _} = E <- Es]};
+uses_defs({get_map_elements, _, S, {list, [K, D]}}) -> {[S, K], [D]};
+uses_defs({bs_create_bin, _, _, _, _, D, {list, Es}}) -> {Es, [D]};
+uses_defs({bs_get_tail, S, D, _}) -> {[S], [D]};
+uses_defs({make_fun3, _, _, _, D, {list, Es}}) -> {Es, [D]};
+uses_defs({select_val, S, _, _}) -> {[S], []};
+uses_defs({wait_timeout, _, S}) -> {[S], []};
+uses_defs({loop_rec, _, D}) -> {[], [D]};
+uses_defs({Op, S}) when Op =:= badmatch; Op =:= case_end; Op =:= try_case_end -> {[S], []};
+uses_defs({Op, A, _}) when Op =:= call; Op =:= call_ext -> {first_x(A), [{x, 0}]};
+uses_defs({Op, A, _}) when Op =:= call_last_f; Op =:= call_ext_last_f; Op =:= no_clause -> {first_x(A), []};
+uses_defs({call_fun, A}) -> {first_x(A + 1), [{x, 0}]};
+uses_defs({apply, A}) -> {first_x(A + 2), [{x, 0}]};
+uses_defs({apply_last_f, A}) -> {first_x(A + 2), []};
+uses_defs({try_case, _}) -> {[], first_x(3)};
+uses_defs({catch_end, _}) -> {[{x, 0}], [{x, 0}]};
+uses_defs(send) -> {first_x(2), [{x, 0}]};
+uses_defs(return) -> {[{x, 0}], []};
+uses_defs(build_stacktrace) -> {[{x, 0}], [{x, 0}]};
+uses_defs(raw_raise) -> {first_x(3), [{x, 0}]};
+uses_defs(_) -> {[], []}.
+
+first_x(N) -> [{x, I} || I <- lists:seq(0, N - 1)].
+
+%% Instructions after which X registers have no value but what they write
+kills_x(I) when is_tuple(I) -> kills_x(element(1, I));
+kills_x(call) -> true;
+kills_x(call_ext) -> true;
+kills_x(call_fun) -> true;
+kills_x(apply) -> true;
+kills_x(send) -> true;
+kills_x(loop_rec) -> true;
+kills_x(loop_rec_end) -> true;
+kills_x(wait) -> true;
+kills_x(wait_timeout) -> true;
+kills_x(timeout) -> true;
+kills_x(try_case) -> true;
+kills_x(catch_end) -> true;
+kills_x(build_stacktrace) -> true;
+kills_x(raw_raise) -> true;
+kills_x(_) -> false.
+
+%% The registers of a list of operands, as numbers for Y and {x, N} for X
+regs([{x, _} = X | T]) -> [X | regs(T)];
+regs([{y, {try_y, _}} | T]) -> regs(T);
+regs([{y, Y} | T]) -> [reg_id(Y) | regs(T)];
+regs([_ | T]) -> regs(T);
+regs([]) -> [].
+
+reg_id({tmp_y, Y}) -> Y;
+reg_id(Y) -> Y.
+
+%% Stack: the values that something is called over, or `all` to put them all there
+assign_registers(Is0, Stack0, Arity, Tags) ->
+    {Is1, Stack} = liveness(lists:reverse(Is0), Stack0, #{}),
+    Is = case Is1 of
+        [{_, _, _, In} | _] ->
+            %% A value that some path does not set
+            case [{nil, {y, V}} || V <- lists:sort(maps:keys(In)), is_integer(V)] of
+                [] -> Is1;
+                Unset when Stack =/= all -> [{{moves, Unset}, false, In, In} | Is1];
+                _ -> Is1
+            end;
+        [] -> []
+    end,
+    {Conflicts, Hints} = lists:foldl(fun(I, Acc) -> conflicts(I, Stack, Acc) end, {#{}, #{}}, Is),
+    {Xs, Ys} = color(Is, Stack, Conflicts, Hints),
+    NumY = lists:foldl(fun(Y, M) -> max(Y + 1, M) end, 0, maps:values(Ys)),
+    Valid = maps:from_list([{X, true} || {x, X} <- first_x(Arity)]),
+    thread_jumps(clean(rewrite(Is, #{x => Xs, y => Ys, stack => Stack, slots => NumY, tags => Tags}, Valid, []), [])).
+
+on_stack(_, all) -> true;
+on_stack(V, Stack) -> is_map_key(V, Stack).
+
+%% Gives [{Instruction, Frame, Live, Kept}]: the registers needed after it (at a
+%% label, from it on), and those that it must keep for any way it may go.
+liveness(Rev, Stack0, Loops0) ->
+    {Is, Stack, Loops} = liveness(Rev, #{}, #{}, [], Stack0, Loops0, #{}, []),
+    %% The start of a receive comes before the jumps to it only the second time.
+    case Loops =:= Loops0 of
+        true -> {Is, Stack};
+        false -> liveness(Rev, Stack0, Loops)
+    end.
+
+liveness([], _Live, _Labels, _Handlers, Stack, _Loops, Back, Is) -> {Is, Stack, Back};
+liveness([{{unprotect, L}, _} | T], Live, Labels, Handlers, Stack0, Loops, Back, Is) ->
+    %% Whatever fails until `protect` goes to L, where only the stack is left.
+    Outer = case Handlers of [H | _] -> H; [] -> #{} end,
+    Handler = maps:merge(Outer, maps:filter(fun(V, _) -> is_integer(V) end, maps:get(L, Labels, #{}))),
+    Stack = case Stack0 of all -> all; _ -> maps:merge(Stack0, Handler) end,
+    liveness(T, maps:merge(Live, Handler), Labels, [Handler | Handlers], Stack, Loops, Back, Is);
+liveness([{{protect, _}, _} | T], Live, Labels, [_ | Handlers], Stack, Loops, Back, Is) ->
+    liveness(T, Live, Labels, Handlers, Stack, Loops, Back, Is);
+liveness([{{label, L} = I, F} | T], Live, Labels, Handlers, Stack, Loops, Back0, Is) ->
+    Back = case Back0 of #{L := _} -> Back0#{L => Live}; _ -> Back0 end,
+    liveness(T, Live, Labels#{L => Live}, Handlers, Stack, Loops, Back, [{I, F, Live, Live} | Is]);
+liveness([{I0, F} | T], Live0, Labels, Handlers, Stack0, Loops, Back0, Is) ->
+    After = case falls(I0) of
+        true -> Live0;
+        false -> case Handlers of [H | _] -> H; [] -> #{} end
+    end,
+    case unused(I0, After) of
+        none -> liveness(T, After, Labels, Handlers, Stack0, Loops, Back0, Is);
+        I ->
+            {Failed, Back} = lists:foldl(fun(L, {Acc, B}) ->
+                case Labels of
+                    #{L := At} -> {join(At, Acc), B};
+                    _ -> {join(maps:get(L, Loops, #{}), Acc), B#{L => #{}}}
+                end
+            end, {#{}, Back0}, jumps(I)),
+            {Uses, Defs} = uses_defs(I),
+            Rest = maps:without(regs(Defs), After),
+            Stack = case Stack0 =/= all andalso kills_x(I) of
+                true -> maps:merge(Stack0, maps:filter(fun(V, _) -> is_integer(V) end, join(Rest, Failed)));
+                false -> Stack0
+            end,
+            Kept = lists:foldl(fun(R, M) -> M#{R => true} end, join(Rest, Failed), regs(Uses)),
+            liveness(T, Kept, Labels, Handlers, Stack, Loops, Back, [{I, F, After, Kept} | Is])
+    end.
+
+join(A, B) when map_size(B) =:= 0 -> A;
+join(A, B) when map_size(A) =:= 0 -> B;
+join(A, B) -> maps:merge(A, B).
+
+%% An instruction without the results that nothing needs
+unused({moves, Ms}, Live) ->
+    case [M || {_, D} = M <- Ms, needed(D, Live)] of
+        [] -> none;
+        Ms1 -> {moves, Ms1}
+    end;
+unused({get_list, S, H, T} = I, Live) ->
+    case {needed(H, Live), needed(T, Live)} of
+        {true, true} -> I;
+        {true, false} -> {get_hd, S, H};
+        {false, true} -> {get_tl, S, T};
+        _ -> none
+    end;
+unused(I, Live) when element(1, I) =:= move; element(1, I) =:= get_hd; element(1, I) =:= get_tl; element(1, I) =:= get_tuple_element ->
+    case needed(element(tuple_size(I), I), Live) of
+        true -> I;
+        false -> none
+    end;
+unused(I, _) -> I.
+
+needed({y, {try_y, _}}, _) -> true;
+needed(R, Live) -> [Id] = regs([R]), is_map_key(Id, Live).
+
+%% Values needed at the same time cannot share a register. A value on the
+%% stack has two of them, {v, V} until the frame starts and {s, V} after it.
+conflicts({allocate, _, Live, _}, Stack, {Cs, Hints}) ->
+    Vs = [{s, V} || V <- maps:keys(Live), is_integer(V), on_stack(V, Stack)],
+    {add_conflicts(Vs, Vs, Cs), Hints};
+conflicts({I, F, Live, Kept}, Stack, {Cs, Hints0}) ->
+    {_, Defs} = uses_defs(I),
+    case regs(Defs) of
+        [] -> {Cs, Hints0};
+        Ds0 ->
+            Ds = places(Ds0, F, Stack),
+            %% These may write some results before they fail.
+            Alive0 = case I of
+                {get_record_elements, _, _, _} -> maps:merge(Live, Kept);
+                {get_map_elements, _, _, _} -> maps:merge(Live, Kept);
+                _ -> Live
+            end,
+            Alive1 = places(maps:keys(Alive0), F, Stack),
+            Alive = case Ds of [_] -> Alive1; _ -> Ds ++ Alive1 end,
+            Copies = case I of
+                {moves, Ms} -> Ms;
+                {move, S, D} -> [{S, D}];
+                _ -> []
+            end,
+            case [{A, B} || {S1, D1} <- Copies, [A] <- [places(regs([S1]), F, Stack)], [B] <- [places(regs([D1]), F, Stack)]] of
+                [] -> {add_conflicts(Ds, Alive, Cs), Hints0};
+                Pairs ->
+                    Hints = lists:foldl(fun({A, B}, Hs) -> add_hint(A, B, add_hint(B, A, Hs)) end, Hints0, Pairs),
+                    %% A copy may share the register of its source, and of its other copies.
+                    {lists:foldl(fun(D, Acc) ->
+                        Same = case lists:keyfind(D, 2, Pairs) of
+                            {S2, _} -> [S2 | [B || {A, B} <- Pairs, A =:= S2]];
+                            false -> []
+                        end,
+                        add_conflicts([D], Alive -- Same, Acc)
+                    end, Cs, Ds), Hints}
+            end
+    end.
+
+places([R | T], true, Stack) when is_integer(R) ->
+    [case on_stack(R, Stack) of true -> {s, R}; false -> {v, R} end | places(T, true, Stack)];
+places([R | T], F, Stack) when is_integer(R) -> [{v, R} | places(T, F, Stack)];
+places([R | T], F, Stack) -> [R | places(T, F, Stack)];
+places([], _, _) -> [].
+
+add_hint({x, _}, _, Hs) -> Hs;
+add_hint(A, B, Hs) -> Hs#{A => [B | maps:get(A, Hs, [])]}.
+
+%% The values that each one is defined next to, as a list of lists. Those have a
+%% register before it has, so they need not know, unless it is set again.
+add_conflicts([], _, Cs) -> Cs;
+add_conflicts([D | Ds], Alive, Cs) ->
+    add_conflicts(Ds, Alive, case Cs of
+        #{D := Lists} -> tell(D, Alive, Cs#{D := [Alive | Lists]});
+        _ when element(1, D) =:= x -> tell(D, Alive, Cs);
+        _ -> Cs#{D => [Alive]}
+    end).
+
+tell(_, [], Cs) -> Cs;
+tell(D, [A | T], Cs) when A =:= D; element(1, A) =:= x -> tell(D, T, Cs);
+tell(D, [A | T], Cs) -> tell(D, T, Cs#{A => [[D] | maps:get(A, Cs, [])]}).
+
+%% In the order of the code, the register of a copy or the first one free
+color(Is, Stack, Conflicts, Hints) ->
+    Colors = lists:foldl(fun
+        ({allocate, _, Live, _}, Acc) ->
+            lists:foldl(fun(V, A) -> color_one({s, V}, Conflicts, Hints, A) end, Acc,
+                        [V || V <- lists:sort(maps:keys(Live)), is_integer(V), on_stack(V, Stack)]);
+        ({I, F, _, _}, Acc) ->
+            {_, Defs} = uses_defs(I),
+            %% First those that a copy wants somewhere
+            {Wanted, Others} = lists:partition(fun(P) -> is_map_key(P, Hints) end, places(regs(Defs), F, Stack)),
+            lists:foldl(fun({x, _}, A) -> A; (P, A) -> color_one(P, Conflicts, Hints, A) end, Acc, Wanted ++ Others)
+    end, #{}, Is),
+    maps:fold(fun({v, V}, N, {Xs, Ys}) -> {Xs#{V => N}, Ys}; ({s, V}, N, {Xs, Ys}) -> {Xs, Ys#{V => N}} end, {#{}, #{}}, Colors).
+
+color_one(P, _, _, Colors) when is_map_key(P, Colors) -> Colors;
+color_one(P, Conflicts, Hints, Colors) ->
+    Taken = taken(maps:get(P, Conflicts, []), P, Colors, #{}),
+    Wanted = [N || H <- lists:reverse(maps:get(P, Hints, [])), (element(1, H) =:= s) =:= (element(1, P) =:= s),
+                   N <- [color_of(H, Colors)], N =/= none, not is_map_key(N, Taken)],
+    N1 = case Wanted of
+        [W | _] -> W;
+        [] -> first_free(0, Taken)
+    end,
+    %% The VM follows the use of the first 128 registers.
+    element(1, P) =:= v andalso N1 >= 120 andalso throw(too_many_registers),
+    Colors#{P => N1}.
+
+%% The registers of the same kind that others have
+taken([], _, _, Taken) -> Taken;
+taken([[] | Ls], P, Colors, Taken) -> taken(Ls, P, Colors, Taken);
+taken([[A | T] | Ls], P, Colors, Taken) ->
+    case (element(1, A) =:= s) =:= (element(1, P) =:= s) andalso A =/= P andalso color_of(A, Colors) of
+        N when is_integer(N) -> taken([T | Ls], P, Colors, Taken#{N => true});
+        _ -> taken([T | Ls], P, Colors, Taken)
+    end.
+
+color_of({x, N}, _) -> N;
+color_of(P, Colors) -> maps:get(P, Colors, none).
+
+first_free(N, Taken) when is_map_key(N, Taken) -> first_free(N + 1, Taken);
+first_free(N, _) -> N.
+
+%% The instructions with their registers. Valid: X registers that hold a term
+%% if there is a garbage collection now.
+rewrite([], _, _, Acc) -> lists:reverse(Acc);
+rewrite([{{label, L}, F, Live, _} | T], R, _, Acc) ->
+    rewrite(T, R, live_x(Live, F, R), [{label, L} | Acc]);
+rewrite([{allocate, _, Live, _} | T], R, Valid0, Acc0) ->
+    #{x := Xs, y := Ys, stack := Stack, slots := Slots, tags := Tags} = R,
+    {N, Valid, Acc} = fill(live_x(Live, false, R), Valid0, Acc0),
+    Saved = [{maps:get(V, Xs), maps:get(V, Ys)} || V <- lists:sort(maps:keys(Live)), is_integer(V), on_stack(V, Stack)],
+    Init = case [{y, Y} || Y <- lists:seq(0, Slots + Tags - 1), not lists:keymember(Y, 2, Saved)] of
+        [] -> [];
+        Rest -> [{init_yregs, {list, Rest}}]
+    end,
+    rewrite(T, R, Valid, Init ++ [{move, {x, X}, {y, Y}} || {X, Y} <- Saved] ++ [{allocate, Slots + Tags, N} | Acc]);
+rewrite([{{loop_rec_end, _} = I, F, _, Kept} | T], #{y := Ys, slots := Slots, stack := Stack} = R, _, Acc) ->
+    %% The message stays in the queue: nothing on the stack may refer to it.
+    Used = [maps:get(V, Ys) || V <- maps:keys(Kept), is_integer(V), on_stack(V, Stack)],
+    Init = case [{y, Y} || F, Y <- lists:seq(0, Slots - 1), not lists:member(Y, Used)] of
+        [] -> [];
+        Rest -> [{init_yregs, {list, Rest}}]
+    end,
+    rewrite(T, R, #{}, [I | Init ++ Acc]);
+rewrite([{I0, F, _Live, Kept} | T], R, Valid0, Acc0) ->
+    I = real_registers(I0, F, R),
+    {_, Defs} = uses_defs(I),
+    New = maps:from_list([{X, true} || {x, X} <- Defs]),
+    case live_position(I) of
+        none ->
+            Valid = case kills_x(I) of true -> New; false -> maps:merge(Valid0, New) end,
+            rewrite(T, R, Valid, finish(I, F, R) ++ Acc0);
+        Pos ->
+            {N, Valid, Acc} = fill(live_x(Kept, F, R), Valid0, Acc0),
+            rewrite(T, R, maps:merge(Valid, New), [setelement(Pos, I, N) | Acc])
+    end.
+
+%% Every register below the highest one in use has to hold a term.
+fill(Live, Valid, Acc) ->
+    N = maps:fold(fun(X, _, M) -> max(X + 1, M) end, 0, Live),
+    First = lists:seq(0, N - 1),
+    {N, maps:from_list([{X, true} || X <- First]), [{move, nil, {x, X}} || X <- First, not is_map_key(X, Valid)] ++ Acc}.
+
+live_x(Live, F, #{x := Xs, stack := Stack}) ->
+    maps:from_list([{case V of {x, N} -> N; _ -> maps:get(V, Xs) end, true} ||
+        V <- maps:keys(Live), not is_integer(V) orelse not (F andalso on_stack(V, Stack))]).
+
+live_position({gc_bif, _, _, _, _, _}) -> 4;
+live_position({test, _, _, _, _, _}) -> 4;
+live_position({test_heap, _, _}) -> 3;
+live_position({bs_create_bin, _, _, _, _, _, _}) -> 4;
+live_position({Op, _, _, _, _, _}) when Op =:= put_map_assoc; Op =:= put_map_exact -> 5;
+live_position({put_record, _, _, _, _, _, _}) -> 6;
+live_position({bs_get_tail, _, _, _}) -> 4;
+live_position(_) -> none.
+
+%% In reverse order
+finish({moves, Ms}, _, _) -> lists:reverse(order_moves(Ms));
+finish({move, S, S}, _, _) -> [];
+finish(deallocate_f, true, R) -> [{deallocate, frame_size(R)}];
+finish(deallocate_f, false, _) -> [];
+finish({no_clause, _, Fail}, F, R) -> [{jump, Fail} | finish(deallocate_f, F, R)];
+finish({call_last_f, A, L}, true, R) -> [{call_last, A, L, frame_size(R)}];
+finish({call_last_f, A, L}, false, _) -> [{call_only, A, L}];
+finish({call_ext_last_f, A, E}, true, R) -> [{call_ext_last, A, E, frame_size(R)}];
+finish({call_ext_last_f, A, E}, false, _) -> [{call_ext_only, A, E}];
+finish({call_ext, A, E}, false, _) -> [{call_ext_only, A, E}];
+finish({apply_last_f, A}, true, R) -> [{apply_last, A, frame_size(R)}];
+finish(I, _, _) -> [I].
+
+frame_size(#{slots := Slots, tags := Tags}) -> Slots + Tags.
+
+real_registers(I, F, R) when is_tuple(I) -> list_to_tuple([real_register(E, F, R) || E <- tuple_to_list(I)]);
+real_registers(I, _, _) -> I.
+
+real_register({y, {try_y, D}}, _, #{slots := Slots, tags := Tags}) -> {y, Slots + Tags - 1 - D};
+real_register({try_y, _} = Tag, F, R) -> real_register({y, Tag}, F, R);
+real_register({y, Y}, F, #{x := Xs, y := Ys, stack := Stack}) ->
+    V = reg_id(Y),
+    case F andalso on_stack(V, Stack) of
+        true -> {y, maps:get(V, Ys)};
+        false -> {x, maps:get(V, Xs)}
+    end;
+real_register({literal, _} = L, _, _) -> L;
+real_register({list, Es}, F, R) -> {list, [real_register(E, F, R) || E <- Es]};
+real_register({S, D}, F, R) when is_tuple(D) -> {real_register(S, F, R), real_register(D, F, R)};
+real_register(Es, F, R) when is_list(Es) -> [real_register(E, F, R) || E <- Es];
+real_register(E, _, _) -> E.
+
+%% Moves that happen at the same time, one after the other
+order_moves(Ms) -> order_moves([M || {S, D} = M <- Ms, S =/= D], []).
+
+order_moves([], Acc) -> lists:reverse(Acc);
+order_moves(Ms, Acc) ->
+    case lists:splitwith(fun({_, D}) -> lists:keymember(D, 1, Ms) end, Ms) of
+        {Before, [{S, D} | After]} -> order_moves(Before ++ After, [{move, S, D} | Acc]);
+        {[{S, D} | Rest], []} ->
+            %% A cycle
+            Rest1 = [{case S1 of S -> D; D -> S; _ -> S1 end, D1} || {S1, D1} <- Rest],
+            order_moves([M || {S2, D2} = M <- Rest1, S2 =/= D2], [{swap, S, D} | Acc])
+    end.
+
+%% A jump to a jump goes where that goes.
+thread_jumps(Is) ->
+    case jump_labels(Is, #{}) of
+        To when map_size(To) =:= 0 -> Is;
+        To -> [map_labels(fun(L) -> last_label(L, To) end, I) || I <- Is]
+    end.
+
+jump_labels([{label, L}, {jump, {f, L1}} | T], To) -> jump_labels(T, To#{L => L1});
+jump_labels([_ | T], To) -> jump_labels(T, To);
+jump_labels([], To) -> To.
+
+last_label(L, To) ->
+    case To of
+        #{L := L1} -> last_label(L1, To);
+        _ -> L
+    end.
+
+%% Without jumps to the next instruction, nor reading from the stack what
+%% an X register still has. Copies: [{Y register, X register}] of the last moves.
+clean([], _) -> [];
+clean([{jump, {f, L}}, {label, L} = I | T], _) -> [I | clean(T, [])];
+clean([{move, S0, D} | T], Copies0) ->
+    S = case lists:keyfind(S0, 1, Copies0) of {_, X} -> X; false -> S0 end,
+    Copies = [C || {Y, X1} = C <- Copies0, Y =/= D, X1 =/= D],
+    case {S, D} of
+        {D, _} -> clean(T, Copies0);
+        {{x, _}, {y, _}} -> [{move, S, D} | clean(T, [{D, S} | Copies])];
+        _ -> [{move, S, D} | clean(T, Copies)]
+    end;
+clean([{Op, _} = I | T], Copies) when Op =:= line; Op =:= init_yregs -> [I | clean(T, Copies)];
+clean([I | T], _) -> [I | clean(T, [])].
+
+%% When one value is compared with four atoms or integers, or more, one after
+%% the other, a select_val jumps right to the one that is equal.
+make_selects(Is, NextLbl) ->
+    case compares(Is, #{}) of
+        At when map_size(At) < 3 -> {Is, NextLbl};
+        At -> make_selects(Is, true, At, label_uses(Is, #{}), #{}, NextLbl, [])
+    end.
+
+%% The labels where a comparison starts
+compares([{label, L}, {test, is_eq_exact, _, [_, Lit]} = I | T], At) ->
+    case select_class(Lit) of
+        none -> compares(T, At);
+        _ -> compares(T, At#{L => I})
+    end;
+compares([_ | T], At) -> compares(T, At);
+compares([], At) -> At.
+
+select_class({atom, _}) -> atom;
+select_class({integer, N}) when abs(N) < 1 bsl 27 -> integer;
+select_class(_) -> none.
+
+label_uses(Is, Uses) ->
+    lists:foldl(fun(I, Acc) ->
+        lists:foldl(fun(L, A) -> A#{L => maps:get(L, A, 0) + 1} end, Acc, jumps(I))
+    end, Uses, Is).
+
+%% Equal: labels of the comparisons that a select does => where to go when equal.
+make_selects([], _, _, _, _, NextLbl, Acc) -> {lists:reverse(Acc), NextLbl};
+make_selects([{label, L} = I, {test, _, {f, Else}, _} = Test | T], Falls, At, Uses, Equal, Next, Acc) when is_map_key(L, Equal) ->
+    To = {label, maps:get(L, Equal)},
+    case Falls orelse maps:get(L, Uses) > 0 of
+        true -> make_selects(T, true, At, Uses, Equal, Next, [To, Test, I | Acc]);
+        false -> make_selects(T, true, At, Uses#{Else := maps:get(Else, Uses) - 1}, Equal, Next, [To | Acc])
+    end;
+make_selects([{test, is_eq_exact, {f, Else}, [R, Lit]} = I | T], _, At, Uses, Equal0, Next0, Acc) ->
+    Class = select_class(Lit),
+    case Class =/= none andalso chain(Else, R, Class, At, [Lit]) of
+        {[_, _, _ | _] = Cases, Last} ->
+            {Equal, Next} = lists:foldl(fun
+                ({L, _}, {E, N}) when is_map_key(L, E) -> {E, N};
+                ({L, _}, {E, N}) -> {E#{L => N}, N + 1}
+            end, {Equal0, Next0 + 1}, Cases),
+            List = [Lit, {f, Next0} | lists:append([[Lit1, {f, maps:get(L, Equal)}] || {L, Lit1} <- Cases])],
+            Uses1 = Uses#{Else := maps:get(Else, Uses) - 1},
+            make_selects(T, true, At, Uses1#{Last := maps:get(Last, Uses1) + 1}, Equal, Next,
+                         [{label, Next0}, {select_val, R, {f, Last}, {list, List}} | Acc]);
+        _ -> make_selects(T, true, At, Uses, Equal0, Next0, [I | Acc])
+    end;
+make_selects([I | T], _, At, Uses, Equal, Next, Acc) ->
+    make_selects(T, falls(I), At, Uses, Equal, Next, [I | Acc]).
+
+%% The comparisons of the same register from a label on, and the label after them
+chain(L, R, Class, At, Seen) ->
+    case At of
+        #{L := {test, _, {f, Else}, [R, Lit]}} ->
+            case select_class(Lit) =:= Class andalso not lists:member(Lit, Seen) of
+                true ->
+                    {Cases, Last} = chain(Else, R, Class, At, [Lit | Seen]),
+                    {[{L, Lit} | Cases], Last};
+                false -> {[], L}
+            end;
+        _ -> {[], L}
+    end.
+
+%% ===================================================================
 %% 2. BEAM Bytecode Encoder & IFF File Assembler (OTP 29 Format)
 %% ===================================================================
 
-assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, NumLabels, _Opts) ->
+assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, NumLabels, Opts) ->
+    {Chunks, CompileInfo} = case lists:keyfind(kylix_chunks, 1, Opts) of
+        {_, Chunks0, CompileInfo0} -> {[iff_chunk(Id, Data) || {Id, Data} <- Chunks0], CompileInfo0};
+        false -> {[], []}
+    end,
     Dict0 = new_dict(),
     {1, Dict1} = dict_atom(Mod, Dict0),
     {0, Dict2} = dict_fname(File, Dict1),
@@ -1334,9 +2252,9 @@ assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, NumLabels, _Opts)
             [{vsn, [VsnNum]} | Attrs]
     end,
     AttrChunk = iff_chunk(<<"Attr">>, term_to_binary(AttrList, [{minor_version, 2}, deterministic])),
-    CInfChunk = iff_chunk(<<"CInf">>, term_to_binary([{version, "kylix-1.0.0"}], [{minor_version, 2}, deterministic])),
+    CInfChunk = iff_chunk(<<"CInf">>, term_to_binary([{version, "kylix-1.0.0"} | CompileInfo], [{minor_version, 2}, deterministic])),
 
-    AllChunks = iolist_to_binary([Essentials, LocChunk, AttrChunk, CInfChunk, LineChunk]),
+    AllChunks = iolist_to_binary([Essentials, LocChunk, AttrChunk, CInfChunk, LineChunk, Chunks]),
     Size = byte_size(AllChunks),
     <<"FOR1", (Size + 4):32, "BEAM", AllChunks/binary>>.
 
@@ -1356,7 +2274,9 @@ new_dict() ->
         fnames => #{},
         lines => #{},
         num_lines => 0,
-        highest_op => 0
+        %% Like beam_asm, mark the code with update_record/5 (OTP 26): the loader
+        %% refuses a module whose highest opcode is too low as an old version.
+        highest_op => 181
     }.
 
 dict_op(Op, D) ->
@@ -1466,8 +2386,6 @@ encode_instr({line, Loc}, D0) ->
     enc_op(line, [Idx], D1);
 encode_instr({bif, Bif, _Fail, [], Dst}, D) ->
     enc_op(bif0, [{extfunc, erlang, Bif, 0}, Dst], D);
-encode_instr({bif, Bif, Fail, [A1, A2, A3], Dst}, D) ->
-    enc_op(gc_bif3, [Fail, 0, {extfunc, erlang, Bif, 3}, A1, A2, A3, Dst], D);
 encode_instr({bif, Bif, Fail, Args, Dst}, D) ->
     Arity = length(Args),
     Op = case Arity of 1 -> bif1; 2 -> bif2 end,

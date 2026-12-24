@@ -14,32 +14,83 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // 1. Main BIF Dispatch
 // ============================================================================
 
+/// Processor time used by this program, in microseconds.
+fn cpu_time() -> i128 {
+    extern "C" { fn clock() -> std::ffi::c_long; }
+    unsafe { clock() as i128 }
+}
+
 /// What system_info/1 reports.
 const SCHEDULERS: usize = 4;
 
-/// The modules that ERTS loads before anything else.
-pub const ERTS_MODULES: &[&str] = &[
-    "atomics", "counters", "erl_init", "erl_prim_loader", "erl_tracer", "erlang", "erts_code_purger",
-    "erts_dirty_process_signal_handler", "erts_internal", "erts_literal_area_collector", "erts_trace_cleaner", "init",
-    "persistent_term", "prim_buffer", "prim_eval", "prim_file", "prim_inet", "prim_net", "prim_socket", "prim_zip",
-    "socket_registry", "zlib",
-];
+macro_rules! erts_modules {
+    ($($name:literal)*) => { &[$(($name, include_bytes!(concat!("../build/otp/lib/erts-17.1.4/ebin/", $name, ".beam")))),*] };
+}
+
+/// The modules that ERTS has before anything else, and the one of this VM.
+pub const ERTS_MODULES: &[(&str, &[u8])] = erts_modules! {
+    "atomics" "counters" "erl_init" "erl_prim_loader" "erl_tracer" "erlang" "erts_code_purger"
+    "erts_dirty_process_signal_handler" "erts_internal" "erts_literal_area_collector" "erts_trace_cleaner" "init"
+    "persistent_term" "prim_buffer" "prim_eval" "prim_file" "prim_inet" "prim_net" "prim_socket" "prim_zip"
+    "socket_registry" "zlib" "kylix_boot" "kylix_helper"
+};
 
 /// Those of them, and other NIF modules, whose C functions are here. The rest is their Erlang code.
 const PRELOADED: &[&str] = &[
-    "erlang", "erts_internal", "erts_code_purger", "prim_socket", "socket_registry", "init", "atomics", "counters", "persistent_term",
+    "erlang", "erts_internal", "erts_code_purger", "prim_socket", "socket_registry", "atomics", "counters", "persistent_term",
 ];
 
 /// Whether M:F/A is implemented here: an ERTS preload or C code of OTP.
 pub fn is_native(vm: &mut Vm, m: AtomId, f: AtomId, arity: usize) -> bool {
+    if vm.replaced(m, f, arity) { return false; }
     if m == atom::ERLANG { return true; }
     let atoms = &vm.atoms;
     *vm.native.entry((m, f, arity)).or_insert_with(|| {
-        PRELOADED.contains(&atoms.get(m)) || otp_native::is_native(atoms.get(m), atoms.get(f), arity)
+        PRELOADED.contains(&atoms.get(m)) || otp_native::is_native(atoms.get(m), original(atoms.get(f)), arity)
     })
 }
 
-fn guard_int(n: usize) -> Option<Term> { Some(Term::Int(n as i128)) }
+/// The name of a function that a helper calls as inherited.
+fn original(f: &str) -> &str { f.strip_prefix(INHERITED).unwrap_or(f) }
+
+/// Functions of erlang that are instructions, or that the interpreter does itself: no helper can replace them.
+pub fn is_instruction(f: &str, arity: usize) -> bool {
+    !f.starts_with(|c: char| c.is_ascii_lowercase())
+        || f.starts_with("is_") && !matches!(f, "is_process_alive" | "is_builtin")
+        || matches!((f, arity), ("exit" | "throw" | "get", 1))
+        || matches!(f, "abs" | "and" | "apply" | "band" | "binary_part" | "bit_size" | "bnot" | "bor" | "bsl" | "bsr" | "bxor" | "byte_size"
+            | "call_on_load_function" | "ceil" | "div" | "element" | "error" | "float" | "floor" | "hd" | "hibernate" | "length" | "map_get"
+            | "map_size" | "max" | "min" | "node" | "not" | "or" | "rem" | "round" | "self" | "size" | "tl" | "trunc" | "tuple_size" | "xor")
+}
+
+/// The functions that a loaded module exports, with those that helpers add.
+fn exported(vm: &Vm, m: AtomId, id: usize) -> Term {
+    let own = vm.modules[id].exports.keys().copied().filter(|(f, _)| !vm.atoms.get(*f).starts_with(INHERITED));
+    let added = vm.helpers.iter().filter(|(k, h)| k.0 == m && !h.replace && h.state == HelperState::Active).map(|(k, _)| (k.1, k.2));
+    Term::list(own.chain(added).map(|(f, a)| Term::tuple(vec![Term::Atom(f), Term::int(a as i128)])).collect())
+}
+
+fn helper_error(vm: &mut Vm, (mfa, why): HelperError) -> Term {
+    let mut reason = Term::Atom(vm.intern(why));
+    if let Some((m, f, a)) = mfa { reason = Term::tuple(vec![Term::tuple(vec![Term::Atom(m), Term::Atom(f), Term::int(a as i128)]), reason]); }
+    Term::tuple(vec![Term::Atom(vm.intern("error")), reason])
+}
+
+/// kylix_helper:list/0
+fn helpers(vm: &mut Vm) -> Term {
+    let mut all: Vec<_> = vm.helpers.iter().map(|(k, h)| (*k, h.by, h.replace, h.state)).collect();
+    all.sort_by_key(|(k, ..)| (vm.atoms.get(k.0).to_string(), vm.atoms.get(k.1).to_string(), k.2));
+    Term::list(all.into_iter().map(|((m, f, a), by, replace, state)| {
+        let state = match state {
+            HelperState::Active => Term::Atom(vm.intern(if replace { "replaced" } else { "added" })),
+            HelperState::Waiting => Term::Atom(vm.intern("waiting")),
+            HelperState::Ignored(why) => Term::tuple(vec![Term::Atom(vm.intern("ignored")), Term::Atom(vm.intern(why))]),
+        };
+        Term::tuple(vec![Term::tuple(vec![Term::Atom(m), Term::Atom(f), Term::int(a as i128)]), Term::Atom(by), state])
+    }).collect())
+}
+
+fn guard_int(n: usize) -> Option<Term> { Some(Term::int(n as i128)) }
 fn guard_bool(b: bool) -> Option<Term> { Some(Term::Atom(if b { atom::TRUE } else { atom::FALSE })) }
 
 /// Guard BIFs with one argument. None: another BIF, or an argument for which it fails.
@@ -53,24 +104,22 @@ pub fn guard_bif1(f: AtomId, a: &Term) -> Option<Term> {
         (atom::IS_LIST, _) => guard_bool(matches!(a, Term::Nil | Term::Cons(_))),
         (atom::IS_TUPLE, _) => guard_bool(matches!(a, Term::Tuple(_))),
         (atom::IS_MAP, _) => guard_bool(matches!(a, Term::Map(_))),
-        (atom::IS_BINARY, _) => guard_bool(matches!(a, Term::Bin(b) if b.bit_len % 8 == 0)),
+        (atom::IS_BINARY, _) => guard_bool(matches!(a, Term::Bin(b) if b.bit_len() % 8 == 0)),
         (atom::IS_BITSTRING, _) => guard_bool(matches!(a, Term::Bin(_))),
         (atom::IS_PID, _) => guard_bool(matches!(a, Term::Pid(_))),
-        (atom::IS_REFERENCE, _) => guard_bool(matches!(a, Term::Ref(_))),
+        (atom::IS_REFERENCE, _) => guard_bool(matches!(a, Term::Ref(_) | Term::Handle(_))),
         (atom::IS_PORT, _) => guard_bool(matches!(a, Term::Port(_))),
         (atom::IS_FUNCTION, _) => guard_bool(matches!(a, Term::Fun(_))),
+        (atom::IS_RECORD, _) => guard_bool(matches!(a, Term::NativeRec(_))),
+        (atom::SUB, Term::Int(n)) => n.checked_neg().map(Term::Int),
         (atom::NOT, Term::Atom(b @ (atom::TRUE | atom::FALSE))) => guard_bool(*b == atom::FALSE),
-        (atom::HD, Term::Cons(c)) => Some(c.0.clone()),
-        (atom::TL, Term::Cons(c)) => Some(c.1.clone()),
-        (atom::LENGTH, _) => {
-            let (mut n, mut l) = (0, a);
-            while let Term::Cons(c) = l { (n, l) = (n + 1, &c.1); }
-            if matches!(l, Term::Nil) { guard_int(n) } else { None }
-        }
+        (atom::HD, Term::Cons(c)) => Some(c.head()),
+        (atom::TL, Term::Cons(c)) => Some(c.tail()),
+        (atom::LENGTH, _) => guard_int(list::length(a)?),
         (atom::TUPLE_SIZE, Term::Tuple(t)) => guard_int(t.len()),
         (atom::MAP_SIZE, Term::Map(m)) => guard_int(m.len()),
-        (atom::BYTE_SIZE, Term::Bin(b)) => guard_int(b.bit_len.div_ceil(8)),
-        (atom::BIT_SIZE, Term::Bin(b)) => guard_int(b.bit_len),
+        (atom::BYTE_SIZE, Term::Bin(b)) => guard_int(b.bit_len().div_ceil(8)),
+        (atom::BIT_SIZE, Term::Bin(b)) => guard_int(b.bit_len()),
         _ => None,
     }
 }
@@ -95,8 +144,18 @@ pub fn guard_bif2(f: AtomId, a: &Term, b: &Term) -> Option<Term> {
             atom::BAND => Some(x & y),
             atom::BOR => Some(x | y),
             atom::BXOR => Some(x ^ y),
+            atom::DIVIDE if *y != 0 => return Some(Term::Float(*x as f64 / *y as f64)),
             _ => None,
         }.map(Term::Int),
+        (atom::ADD | atom::SUB | atom::MUL | atom::DIVIDE, Term::Int(_) | Term::Float(_), Term::Int(_) | Term::Float(_)) => {
+            let (x, y) = (a.as_f64()?, b.as_f64()?);
+            let r = match f { atom::ADD => x + y, atom::SUB => x - y, atom::MUL => x * y, _ => x / y };
+            if r.is_finite() { Some(Term::Float(r)) } else { None }
+        }
+        (atom::IS_FUNCTION, _, Term::Int(n @ 0..)) => guard_bool(match a {
+            Term::Fun(f) => f.arity() == *n as usize,
+            _ => false,
+        }),
         (atom::ELEMENT, Term::Int(i), Term::Tuple(t)) => usize::try_from(*i).ok().and_then(|i| t.get(i.wrapping_sub(1))).cloned(),
         (atom::IS_MAP_KEY, _, Term::Map(m)) => guard_bool(m.contains_key(&OrdTerm(a.clone()))),
         (atom::MAP_GET, _, Term::Map(m)) => m.get(&OrdTerm(a.clone())).cloned(),
@@ -123,7 +182,7 @@ pub fn try_bif(
     } else if !is_native(vm, mod_atom, fun_atom, args.len()) {
         return None;
     }
-    let (m, f) = (vm.atoms.get(mod_atom), vm.atoms.get(fun_atom));
+    let (m, f) = (vm.atoms.get(mod_atom), original(vm.atoms.get(fun_atom)));
     vm.current = Some(proc_idx);
     match m {
         "prim_socket" => match (f, args.len()) {
@@ -147,7 +206,7 @@ pub fn try_bif(
         },
         "erlang" => bif_erlang(vm, proc_idx, f, args),
         "erts_internal" => match (f, args.len()) {
-            ("cmp_term", 2) => Some(Ok(Term::Int(term_cmp(&args[0], &args[1], true) as i128))),
+            ("cmp_term", 2) => Some(Ok(Term::int(term_cmp(&args[0], &args[1], true) as i128))),
             ("map_next", 3) => Some(map_next(vm, &args[0], &args[1], &args[2])),
             ("list_to_integer", 2) => match args[1] {
                 Term::Int(base) if (2..=36).contains(&base) =>
@@ -156,7 +215,8 @@ pub fn try_bif(
             },
             ("term_type", 1) => Some(Ok(Term::Atom(vm.intern(term_type(&args[0]))))),
             ("perf_counter_unit" | "time_unit", 0) => Some(Ok(Term::Int(1_000_000_000))),
-            ("get_creation", 0) => Some(Ok(Term::Atom(vm.intern("undefined")))),
+            ("get_creation", 0) | ("get_dflags", 0) | ("new_connection", 1) | ("abort_pending_connection", 2) | ("create_dist_channel", 3) =>
+                dist::bif(vm, proc_idx, f, args).or_else(|| Some(Err(vm.make_error("badarg")))),
             ("term_to_string", 2) => { let s = format_term(&args[0], &vm.atoms); Some(Ok(Term::string(&s))) }
             ("map_to_tuple_keys", 1) => Some(match &args[0] {
                 Term::Map(m) => Ok(Term::tuple(m.keys().map(|k| k.0.clone()).collect())),
@@ -167,18 +227,10 @@ pub fn try_bif(
                 Some(_) => Some(Ok(b_atom(vm, false))),
                 None => Some(Err(vm.make_error("badarg"))),
             },
-            ("new_connection", 1) | ("dflag_unicode_io", 1) => Some(Err(vm.make_error("badarg"))),
-            ("abort_pending_connection", 2) | ("is_system_process", 1) | ("scheduler_wall_time", 1) => Some(Ok(b_atom(vm, false))),
-            ("get_dflags", 0) => Some(Ok(Term::tuple(vec![
-                Term::Atom(vm.intern("erts_dflags")),
-                Term::Int(468283523004),
-                Term::Int(17230663572),
-                Term::Int(468283523004),
-                Term::Int(8396866),
-                Term::Int(8192),
-            ]))),
+            ("dflag_unicode_io", 1) => Some(Err(vm.make_error("badarg"))),
+            ("is_system_process", 1) | ("scheduler_wall_time", 1) => Some(Ok(b_atom(vm, false))),
             ("beamfile_module_md5", 1) => match &args[0] {
-                Term::Bin(b) if b.bit_len % 8 == 0 => {
+                Term::Bin(b) if b.bit_len() % 8 == 0 => {
                     let bytes = b.to_bytes_aligned();
                     let valid = beam_chunk(&bytes, b"Code").is_some();
                     Some(Ok(if valid { Term::Bin(BinVal::from_bytes(module_md5(|tag| beam_chunk(&bytes, tag)))) } else { Term::Atom(vm.intern("undefined")) }))
@@ -186,7 +238,7 @@ pub fn try_bif(
                 _ => Some(Err(vm.make_error("badarg"))),
             },
             ("beamfile_chunk", 2) => match (&args[0], args[1].to_vec()) {
-                (Term::Bin(b), Some(name)) if b.bit_len % 8 == 0 => {
+                (Term::Bin(b), Some(name)) if b.bit_len() % 8 == 0 => {
                     let name: Vec<u8> = name.iter().filter_map(|c| if let Term::Int(c) = c { u8::try_from(*c).ok() } else { None }).collect();
                     let bytes = b.to_bytes_aligned();
                     Some(Ok(match beam_chunk(&bytes, &name) {
@@ -197,6 +249,7 @@ pub fn try_bif(
                 _ => Some(Err(vm.make_error("badarg"))),
             },
             ("purge_module", 2) => Some(Ok(b_atom(vm, true))),
+            ("spawn_system_process", 3) => bif_erlang(vm, proc_idx, f, args),
             ("spawn_request", 4) => Some(Ok(spawn_request(vm, proc_idx, None, &args[..3], &args[3], true))),
             ("dist_spawn_request", 4) => {
                 let Term::Tuple(mfa) = &args[1] else { return Some(Err(vm.make_error("badarg"))) };
@@ -213,6 +266,17 @@ pub fn try_bif(
             _ => None,
         },
         "lists" => bif_lists(vm, f, args),
+        "kylix_helper" => match (f, args) {
+            ("list", []) => Some(Ok(helpers(vm))),
+            ("use", [Term::Atom(m)]) => {
+                let ok = Term::Atom(vm.intern("ok"));
+                Some(Ok(vm.use_helper(*m).map_or_else(|e| helper_error(vm, e), |_| ok)))
+            }
+            ("drop", [Term::Atom(m)]) => {
+                Some(Ok(if vm.drop_helper(*m) { Term::Atom(vm.intern("ok")) } else { helper_error(vm, (None, "not_in_use")) }))
+            }
+            _ => Some(Err(vm.make_error("badarg"))),
+        },
         "maps" => bif_maps(vm, f, args),
         "binary" => bif_binary(vm, f, args),
         "unicode" => bif_unicode(vm, f, args),
@@ -227,7 +291,6 @@ pub fn try_bif(
         "persistent_term" => bif_persistent_term(vm, f, args),
         "atomics" | "counters" => bif_atomics(vm, m, f, args),
         "error_logger" => bif_error_logger(vm, f, args),
-        "init" => bif_init(vm, f, args),
         "erts_debug" => bif_erts_debug(vm, f, args),
         "records" => bif_records(vm, f, args),
         "erl_ddll" => bif_erl_ddll(vm, f, args),
@@ -245,6 +308,284 @@ fn is_true(_: &AtomTable, t: &Term) -> Option<bool> {
         Term::Atom(atom::FALSE) => Some(false),
         _ => None,
     }
+}
+
+fn monitor(vm: &mut Vm, proc_idx: usize, args: &[Term]) -> Option<Result<Term, Exc>> {
+    let valid_type = matches!(&args[0], Term::Atom(a) if matches!(vm.atoms.get(*a), "process" | "port" | "time_offset"));
+    if !valid_type {
+        return Some(Err(vm.make_error("badarg")));
+    }
+    if matches!(&args[0], Term::Atom(a) if vm.atoms.get(*a) == "time_offset") {
+        if !matches!(&args[1], Term::Atom(b) if vm.atoms.get(*b) == "clock_service") {
+            return Some(Err(vm.make_error("badarg")));
+        }
+        let r = vm.next_ref;
+        vm.next_ref += 1;
+        return Some(Ok(Term::Ref(r)));
+    }
+    let watcher = vm.procs[proc_idx].pid;
+    if let (Term::Port(id), Term::Atom(a)) = (&args[1], &args[0]) {
+        if vm.atoms.get(*a) == "port" { return Some(Ok(vm.monitor_port(*id, watcher))); }
+    }
+    let (mut alias, mut tag) = (None, None);
+    if args.len() == 3 {
+        match monitor_options(vm, &args[2]) { Some(o) => (alias, tag) = o, None => return Some(Err(vm.make_error("badarg"))) }
+    }
+    let (target, object) = match &args[1] {
+        Term::Pid(p) if dist::is_external(*p) => {
+            let node = vm.atoms.nodes.parts(*p).0;
+            return Some(Ok(Term::Ref(vm.monitor_remote(watcher, node, args[1].clone(), tag, alias))));
+        }
+        Term::Pid(p) => (Some(*p), args[1].clone()),
+        Term::Atom(name) => {
+            let object = Term::tuple(vec![args[1].clone(), Term::Atom(vm.atoms.nodes.this)]);
+            (vm.registered.get(name).copied(), object)
+        }
+        Term::Tuple(v) if v.len() == 2 && matches!((&v[0], &v[1]), (Term::Atom(_), Term::Atom(_))) => {
+            let (Term::Atom(name), Term::Atom(node)) = (&v[0], &v[1]) else { unreachable!() };
+            if *node != vm.atoms.nodes.this {
+                if !vm.is_alive() { return Some(Err(vm.make_error("badarg"))); }
+                return Some(Ok(Term::Ref(vm.monitor_remote(watcher, *node, args[1].clone(), tag, alias))));
+            }
+            (vm.registered.get(name).copied(), args[1].clone())
+        }
+        _ => return Some(Err(vm.make_error("badarg"))),
+    };
+    Some(Ok(Term::Ref(vm.monitor_proc(watcher, target, object, tag, alias))))
+}
+
+fn monitor_nodes(vm: &mut Vm, proc_idx: usize, options: Option<Term>, on: &Term) -> Result<Term, Exc> {
+    let Some(on) = is_true(&vm.atoms, on) else { return Err(vm.make_error("badarg")) };
+    let me = vm.procs[proc_idx].pid;
+    vm.mark_owner(me);
+    Ok(Term::int(vm.monitor_nodes(me, options, on) as i128))
+}
+
+fn demonitor(vm: &mut Vm, proc_idx: usize, args: &[Term]) -> Option<Result<Term, Exc>> {
+    Some(match &args[0] {
+        Term::Ref(r) => {
+            let (mut flush, mut info) = (false, false);
+            if let Some(opts) = args.get(1) {
+                let Some(opts) = opts.to_vec() else { return Some(Err(vm.make_error("badarg"))) };
+                for o in opts {
+                    match &o {
+                        Term::Atom(a) if vm.atoms.get(*a) == "flush" => flush = true,
+                        Term::Atom(a) if vm.atoms.get(*a) == "info" => info = true,
+                        _ => return Some(Err(vm.make_error("badarg"))),
+                    }
+                }
+            }
+            let watcher = vm.procs[proc_idx].pid;
+            let found = vm.demonitor_proc(watcher, *r);
+            if flush && !found {
+                // Remove one {_, Ref, _, _, _} message, whatever its tag.
+                let down = |m: &Term| matches!(m, Term::Tuple(v) if v.len() == 5 && matches!(v[1], Term::Ref(rr) if rr == *r));
+                let mailbox = &mut vm.procs[proc_idx].mailbox;
+                if let Some(i) = mailbox.iter().position(down) { mailbox.remove(i); }
+            }
+            Ok(b_atom(vm, !info || found))
+        }
+        _ => Err(vm.make_error("badarg")),
+    })
+}
+
+// ============================================================================
+// Direct calls: the BIFs programs use most, linked to the code that calls them
+// ============================================================================
+
+/// A BIF that owns its arguments, so that it can reuse what nobody else refers to.
+/// None: it fails or has something else to do. The arguments are then as they
+/// were, and `try_bif` gets them.
+pub type Direct = fn(&mut Vm, usize, &mut [Term]) -> Option<Term>;
+
+fn take(t: &mut Term) -> Term { std::mem::replace(t, Term::Nil) }
+
+/// The items of a proper list, or None.
+fn items(list: &Term) -> Option<list::Cells<'_>> { list::length(list).map(|_| list.cells()) }
+
+/// Reverse a proper list. What belongs to it alone changes hands without counting.
+fn reverse(mut list: Term, mut acc: Term) -> Term {
+    while let Term::Cons(l) = list {
+        let (h, t) = l.take();
+        (acc, list) = (Term::cons(h, acc), t);
+    }
+    acc
+}
+
+fn iolist_len(t: &Term) -> Option<usize> {
+    let (mut n, mut l) = (0, t.cells());
+    for x in &mut l {
+        n += match &*x {
+            Term::Int(0..=255) => 1,
+            Term::Int(_) => return None,
+            other => iolist_len(other)?,
+        };
+    }
+    match l.rest() {
+        Term::Nil => Some(n),
+        Term::Bin(b) if b.bit_len() % 8 == 0 => Some(n + b.bit_len() / 8),
+        _ => None,
+    }
+}
+
+/// The digits of a number.
+fn decimal(n: i64, buf: &mut [u8; 20]) -> &[u8] {
+    let (mut at, mut rest) = (buf.len(), n.unsigned_abs());
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 { break; }
+    }
+    if n < 0 { at -= 1; buf[at] = b'-'; }
+    &buf[at..]
+}
+
+pub fn send(vm: &mut Vm, _: usize, a: &mut [Term]) -> Option<Term> {
+    vm.send_msg(&a[0], a[1].clone()).ok()
+}
+
+pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
+    // One that does not need its arguments.
+    macro_rules! same { ($f:expr) => { |vm, idx, a| { vm.current = Some(idx); $f(vm, idx, a)?.ok() } }; }
+    macro_rules! named { ($group:ident, $f:literal) => { |vm, idx, a| { vm.current = Some(idx); $group(vm, $f, a)?.ok() } }; }
+    macro_rules! table { ($f:literal) => { |vm, idx, a| { vm.current = Some(idx); ets::call(vm, idx, $f, a)?.ok() } }; }
+    let bif: Direct = match (module, function, arity) {
+        ("erlang", "send" | "!", 2) => send,
+        ("erlang", "send", 3) => |vm, _, a| { vm.send_msg(&a[0], a[1].clone()).ok()?; Some(Term::Atom(vm.intern("ok"))) },
+        ("erlang", "monitor", 2 | 3) => same!(monitor),
+        ("erlang", "demonitor", 1 | 2) => same!(demonitor),
+        ("erlang", "get", 1) => |vm, idx, a| Some(match vm.procs[idx].dict.get(OrdTerm::of(&a[0])) {
+            Some(v) => v.clone(),
+            None => Term::Atom(vm.intern("undefined")),
+        }),
+        ("erlang", "put", 2) => |vm, idx, a| {
+            let old = vm.procs[idx].dict.insert(OrdTerm(take(&mut a[0])), take(&mut a[1]));
+            Some(old.unwrap_or_else(|| Term::Atom(vm.intern("undefined"))))
+        },
+        ("erlang", "make_ref", 0) => |vm, _, _| { vm.next_ref += 1; Some(Term::Ref(vm.next_ref - 1)) },
+        ("erlang", "make_fun", 3) => |_, _, a| match a {
+            [Term::Atom(m), Term::Atom(f), Term::Int(n @ 0..=255)] =>
+                Some(Term::Fun(Rc::new(FunVal::Export { module: *m, func: *f, arity: *n as usize }))),
+            _ => None,
+        },
+        ("erlang", "setelement", 3) => |_, _, a| {
+            let (Term::Int(i), Term::Tuple(t)) = (&a[0], &a[1]) else { return None };
+            let i = usize::try_from(*i).ok()?.checked_sub(1).filter(|i| *i < t.len())?;
+            let (mut tuple, v) = (take(&mut a[1]), take(&mut a[2]));
+            if let Term::Tuple(t) = &mut tuple { Rc::make_mut(t)[i] = v; }
+            Some(tuple)
+        },
+        ("erlang", "tuple_to_list", 1) => |_, _, a| if let Term::Tuple(t) = &a[0] {
+            Some(Term::list(t.to_vec()))
+        } else { None },
+        ("erlang", "list_to_tuple", 1) => |_, _, a| a[0].to_vec().map(Term::tuple),
+        ("erlang", "++", 2) => |_, _, a| {
+            list::length(&a[0])?;
+            Some(list::append(take(&mut a[0]), take(&mut a[1])))
+        },
+        ("erlang", "binary_part", 3) => |_, _, a| match a {
+            [Term::Bin(b), Term::Int(at @ 0..), Term::Int(n @ 0..)] => {
+                let (at, n) = (*at as usize, *n as usize);
+                if b.bit_len() % 8 != 0 || at.checked_add(n)? > b.bit_len() / 8 { return None; }
+                Some(Term::Bin(b.part(at * 8, n * 8)))
+            }
+            _ => None,
+        },
+        ("erlang", "iolist_size", 1) => |_, _, a| if matches!(a[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
+            Some(Term::Int(iolist_len(&a[0])? as i64))
+        } else { None },
+        ("erlang", "iolist_to_binary" | "list_to_binary", 1) => |_, _, a| match &a[0] {
+            Term::Nil | Term::Cons(_) => {
+                let mut bytes = Vec::with_capacity(iolist_len(&a[0])?);
+                collect_iolist(&a[0], &mut bytes).ok()?;
+                Some(Term::Bin(BinVal::from_bytes(bytes)))
+            }
+            _ => None,
+        },
+        ("erlang", "integer_to_list", 1) => |_, _, a| if let Term::Int(n) = a[0] {
+            Some(Term::text(decimal(n, &mut [0; 20]), Term::Nil))
+        } else { None },
+        ("erlang", "integer_to_binary", 1) => |_, _, a| if let Term::Int(n) = a[0] {
+            Some(Term::Bin(BinVal::from_bytes(decimal(n, &mut [0; 20]).to_vec())))
+        } else { None },
+        ("erlang", "atom_to_list", 1) => |vm, _, a| if let Term::Atom(n) = a[0] { Some(Term::string(vm.atoms.get(n))) } else { None },
+        ("erlang", "atom_to_binary", 1) => |vm, _, a| if let Term::Atom(n) = a[0] {
+            Some(Term::Bin(BinVal::from_bytes(vm.atoms.get(n).as_bytes().to_vec())))
+        } else { None },
+        ("erts_internal", "map_next", 3) => |vm, _, a| map_next(vm, &a[0], &a[1], &a[2]).ok(),
+        ("lists", "reverse", 2) => |_, _, a| {
+            list::length(&a[0])?;
+            Some(reverse(take(&mut a[0]), take(&mut a[1])))
+        },
+        ("lists", "member", 2) => |_, _, a| guard_bool(items(&a[1])?.any(|x| term_eq_exact(&x, &a[0]))),
+        ("lists", "keyfind", 3) => |_, _, a| {
+            let Term::Int(at @ 1..) = a[1] else { return None };
+            let found = items(&a[2])?.find(|x| matches!(&**x, Term::Tuple(t) if t.get(at as usize - 1).is_some_and(|k| term_eq_arith(k, &a[0]))));
+            found.map(|x| (*x).clone()).or(guard_bool(false))
+        },
+        ("lists", "keymember", 3) => named!(bif_lists, "keymember"),
+        ("lists", "keysearch", 3) => named!(bif_lists, "keysearch"),
+        ("maps", "get", 2) => |_, _, a| if let Term::Map(m) = &a[1] { m.get(OrdTerm::of(&a[0])).cloned() } else { None },
+        ("maps", "is_key", 2) => |_, _, a| if let Term::Map(m) = &a[1] { guard_bool(m.contains_key(OrdTerm::of(&a[0]))) } else { None },
+        ("maps", "find", 2) => |vm, _, a| {
+            let Term::Map(m) = &a[1] else { return None };
+            Some(match m.get(OrdTerm::of(&a[0])) {
+                Some(v) => Term::tuple(vec![Term::Atom(vm.intern("ok")), v.clone()]),
+                None => Term::Atom(atom::ERROR),
+            })
+        },
+        ("maps", "put" | "update", 3) => {
+            fn insert(a: &mut [Term]) -> Option<Term> {
+                let mut map = take(&mut a[2]);
+                if let Term::Map(m) = &mut map { Rc::make_mut(m).insert(OrdTerm(take(&mut a[0])), take(&mut a[1])); }
+                Some(map)
+            }
+            if function == "put" { |_, _, a| if matches!(a[2], Term::Map(_)) { insert(a) } else { None } }
+            else { |_, _, a| if matches!(&a[2], Term::Map(m) if m.contains_key(OrdTerm::of(&a[0]))) { insert(a) } else { None } }
+        }
+        ("maps", "remove", 2) => |_, _, a| {
+            if !matches!(a[1], Term::Map(_)) { return None; }
+            let mut map = take(&mut a[1]);
+            if let Term::Map(m) = &mut map { Rc::make_mut(m).remove(OrdTerm::of(&a[0])); }
+            Some(map)
+        },
+        ("maps", "from_list", 1) => |_, _, a| {
+            let mut m = TermMap::new();
+            for item in items(&a[0])? {
+                let Term::Tuple(t) = &*item else { return None };
+                let [k, v] = &t[..] else { return None };
+                m.insert(OrdTerm(k.clone()), v.clone());
+            }
+            Some(Term::Map(Rc::new(m)))
+        },
+        ("maps", "keys", 1) => named!(bif_maps, "keys"),
+        ("maps", "values", 1) => named!(bif_maps, "values"),
+        ("maps", "merge", 2) => |_, _, a| {
+            if !matches!(a, [Term::Map(_), Term::Map(_)]) { return None; }
+            let mut map = take(&mut a[0]);
+            if let (Term::Map(m), Term::Map(other)) = (&mut map, &a[1]) {
+                let m = Rc::make_mut(m);
+                for (k, v) in other.iter() { m.insert(k.clone(), v.clone()); }
+            }
+            Some(map)
+        },
+        ("persistent_term", "get", 1) => |vm, _, a| vm.persistent_terms.get(OrdTerm::of(&a[0])).cloned(),
+        ("persistent_term", "get", 2) => |vm, _, a| match vm.persistent_terms.get(OrdTerm::of(&a[0])) {
+            Some(v) => Some(v.clone()),
+            None => Some(take(&mut a[1])),
+        },
+        ("ets", "lookup", 2) => table!("lookup"),
+        ("ets", "member", 2) => table!("member"),
+        ("ets", "insert", 2) => table!("insert"),
+        ("ets", "lookup_element", 3) => table!("lookup_element"),
+        ("atomics", "get", 2) | ("counters", "get", 2) => |vm, _, a| bif_atomics(vm, "atomics", "get", a)?.ok(),
+        ("atomics", "add", 3) | ("counters", "add", 3) => |vm, _, a| bif_atomics(vm, "atomics", "add", a)?.ok(),
+        ("atomics", "add_get", 3) => |vm, _, a| bif_atomics(vm, "atomics", "add_get", a)?.ok(),
+        ("atomics", "put", 3) | ("counters", "put", 3) => |vm, _, a| bif_atomics(vm, "atomics", "put", a)?.ok(),
+        _ => return None,
+    };
+    Some(bif)
 }
 
 // ============================================================================
@@ -330,22 +671,23 @@ fn spawned(pid: u64, reference: Option<u64>) -> Term {
     }
 }
 
-/// erts_internal:spawn_request/4 and dist_spawn_request/4. There are no connections to other nodes.
-fn spawn_request(vm: &mut Vm, proc_idx: usize, node: Option<&Term>, what: &[Term], opts: &Term, request: bool) -> Term {
+/// erts_internal:spawn_request/4 and dist_spawn_request/4.
+fn spawn_request(vm: &mut Vm, proc_idx: usize, node: Option<&Term>, what: &[Term], options: &Term, request: bool) -> Term {
     let me = vm.procs[proc_idx].pid;
-    let valid = matches!(what, [Term::Atom(_), Term::Atom(_), args] if args.to_vec().is_some()) && opts.to_vec().is_some()
+    let valid = matches!(what, [Term::Atom(_), Term::Atom(_), args] if args.to_vec().is_some()) && options.to_vec().is_some()
         && node.is_none_or(|n| matches!(n, Term::Atom(_)));
     if !valid { return Term::Atom(vm.intern("badarg")); }
     let new_ref = |vm: &mut Vm| { vm.next_ref += 1; vm.next_ref - 1 };
-    let Some(mut opts) = SpawnOptions::parse(vm, opts, request) else {
+    let Some(mut opts) = SpawnOptions::parse(vm, options, request) else {
         let r = new_ref(vm);
         SpawnOptions::default().reply(vm, me, r, Err("badopt"));
         return if request { Term::Ref(r) } else { Term::tuple(vec![Term::Ref(r), b_atom(vm, false)]) };
     };
-    if node.is_some() {
+    if let Some(Term::Atom(node)) = node {
         let r = new_ref(vm);
-        opts.reply(vm, me, r, Err("noconnection"));
-        return if request { Term::Ref(r) } else { Term::tuple(vec![Term::Ref(r), b_atom(vm, opts.monitor.is_some())]) };
+        let monitored = opts.monitor.is_some();
+        vm.spawn_remote(*node, me, r, what, options, opts);
+        return if request { Term::Ref(r) } else { Term::tuple(vec![Term::Ref(r), b_atom(vm, monitored)]) };
     }
     let start = SpawnOptions { link: opts.link, monitor: opts.monitor.take(), ..Default::default() };
     match spawn(vm, proc_idx, what, start) {
@@ -360,8 +702,8 @@ fn spawn_request(vm: &mut Vm, proc_idx: usize, node: Option<&Term>, what: &[Term
 
 /// The items of erlang:fun_info/1.
 fn fun_items(vm: &mut Vm, proc_idx: usize, fun: &FunVal) -> Vec<(&'static str, Term)> {
-    let int = |n: usize| Term::Int(n as i128);
-    let kind = Term::Atom(vm.intern(if matches!(fun, FunVal::Local { .. }) { "local" } else { "external" }));
+    let int = |n: usize| Term::int(n as i128);
+    let kind = Term::Atom(vm.intern(if matches!(fun, FunVal::Export { .. }) { "external" } else { "local" }));
     match fun {
         FunVal::Export { module, func, arity } =>
             vec![("module", Term::Atom(*module)), ("name", Term::Atom(*func)), ("arity", int(*arity)), ("env", Term::Nil), ("type", kind)],
@@ -371,22 +713,27 @@ fn fun_items(vm: &mut Vm, proc_idx: usize, fun: &FunVal) -> Vec<(&'static str, T
             let (name, index, uniq) = entry.map_or((*module, 0, 0), |l| (l.func, l.index, l.uniq));
             vec![
                 ("pid", Term::Pid(vm.procs[proc_idx].pid)), ("module", Term::Atom(*module)), ("new_index", int(index)),
-                ("new_uniq", Term::Bin(BinVal::from_bytes(code.md5.clone()))), ("index", int(index)), ("uniq", Term::Int(uniq as i128)),
+                ("new_uniq", Term::Bin(BinVal::from_bytes(code.md5.clone()))), ("index", int(index)), ("uniq", Term::int(uniq as i128)),
                 ("name", Term::Atom(name)), ("arity", int(*arity)), ("env", Term::list(env.clone())), ("type", kind),
             ]
         }
+        FunVal::Unknown { module, arity, index, uniq, md5, env } => vec![
+            ("pid", Term::Pid(vm.procs[proc_idx].pid)), ("module", Term::Atom(*module)), ("new_index", int(*index)),
+            ("new_uniq", Term::Bin(BinVal::from_bytes(md5.clone()))), ("index", int(*index)), ("uniq", Term::Int(*uniq as _)),
+            ("name", Term::Nil), ("arity", int(*arity)), ("env", Term::list(env.clone())), ("type", kind),
+        ],
     }
 }
 
 fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
-        ("pre_loaded", 0) => Ok(Term::list(ERTS_MODULES.iter().map(|m| Term::Atom(vm.intern(m))).collect())),
+        ("pre_loaded", 0) => Ok(Term::list(ERTS_MODULES.iter().filter(|m| !m.0.starts_with("kylix_")).map(|m| Term::Atom(vm.intern(m.0))).collect())),
         // Unary arithmetic & logic
         ("+", 1) => {
             if args[0].is_number() { Ok(args[0].clone()) } else { Err(vm.make_error("badarith")) }
         }
         ("-", 1) => match &args[0] {
-            Term::Int(n) => Ok(n.checked_neg().map(Term::Int).unwrap_or_else(|| Term::from_bigint(BigInt::from_i128(*n).neg()))),
+            Term::Int(n) => Ok(n.checked_neg().map(Term::Int).unwrap_or_else(|| Term::from_bigint(BigInt::from_i128(*n as i128).neg()))),
             Term::BigInt(b) => Ok(Term::from_bigint(b.neg())),
             Term::Float(x) => Ok(Term::Float(-x)),
             _ => Err(vm.make_error("badarith")),
@@ -449,12 +796,8 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         // Comparisons
 
         // List operators ++ and --
-        ("++", 2) => match args[0].to_vec() {
-            Some(mut lhs) => {
-                let mut acc = args[1].clone();
-                while let Some(v) = lhs.pop() { acc = Term::cons(v, acc); }
-                Ok(acc)
-            }
+        ("++", 2) => match list::length(&args[0]) {
+            Some(_) => Ok(list::append(args[0].clone(), args[1].clone())),
             None => Err(vm.make_error("badarg")),
         },
         ("--", 2) => match (args[0].to_vec(), args[1].to_vec()) {
@@ -483,8 +826,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         }
         ("is_function", 2) => match (&args[0], &args[1]) {
             (Term::Fun(fv), Term::Int(n)) if *n >= 0 => {
-                let ar = match &**fv { FunVal::Local { arity, .. } => *arity, FunVal::Export { arity, .. } => *arity };
-                Ok(b_atom(vm, ar == *n as usize))
+                Ok(b_atom(vm, fv.arity() == *n as usize))
             }
             (_, Term::Int(n)) if *n >= 0 => Ok(b_atom(vm, false)),
             _ => Err(vm.make_error("badarg")),
@@ -510,7 +852,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
 
         // Numeric BIFs
         ("abs", 1) => match &args[0] {
-            Term::Int(n) => Ok(n.checked_abs().map(Term::Int).unwrap_or_else(|| Term::from_bigint(BigInt::from_i128(*n).abs()))),
+            Term::Int(n) => Ok(n.checked_abs().map(Term::Int).unwrap_or_else(|| Term::from_bigint(BigInt::from_i128(*n as i128).abs()))),
             Term::BigInt(b) => Ok(Term::from_bigint(b.abs())),
             Term::Float(x) => Ok(Term::Float(x.abs())),
             _ => Err(vm.make_error("badarg")),
@@ -521,22 +863,22 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("round", 1) => match &args[0] {
             Term::Int(_) | Term::BigInt(_) => Ok(args[0].clone()),
-            Term::Float(x) => Ok(Term::Int(x.round() as i128)),
+            Term::Float(x) => Ok(Term::int(x.round() as i128)),
             _ => Err(vm.make_error("badarg")),
         },
         ("trunc", 1) => match &args[0] {
             Term::Int(_) | Term::BigInt(_) => Ok(args[0].clone()),
-            Term::Float(x) => Ok(Term::Int(x.trunc() as i128)),
+            Term::Float(x) => Ok(Term::int(x.trunc() as i128)),
             _ => Err(vm.make_error("badarg")),
         },
         ("ceil", 1) => match &args[0] {
             Term::Int(_) | Term::BigInt(_) => Ok(args[0].clone()),
-            Term::Float(x) => Ok(Term::Int(x.ceil() as i128)),
+            Term::Float(x) => Ok(Term::int(x.ceil() as i128)),
             _ => Err(vm.make_error("badarg")),
         },
         ("floor", 1) => match &args[0] {
             Term::Int(_) | Term::BigInt(_) => Ok(args[0].clone()),
-            Term::Float(x) => Ok(Term::Int(x.floor() as i128)),
+            Term::Float(x) => Ok(Term::int(x.floor() as i128)),
             _ => Err(vm.make_error("badarg")),
         },
         ("min", 2) => {
@@ -548,26 +890,16 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
 
         // List / Tuple / Map / Binary structural BIFs
         ("hd", 1) => match &args[0] {
-            Term::Cons(p) => Ok(p.0.clone()),
+            Term::Cons(p) => Ok(p.head()),
             _ => Err(vm.make_error("badarg")),
         },
         ("tl", 1) => match &args[0] {
-            Term::Cons(p) => Ok(p.1.clone()),
+            Term::Cons(p) => Ok(p.tail()),
             _ => Err(vm.make_error("badarg")),
         },
-        ("length", 1) => {
-            let mut n = 0i128;
-            let mut cur = &args[0];
-            loop {
-                match cur {
-                    Term::Nil => break Ok(Term::Int(n)),
-                    Term::Cons(p) => { n += 1; cur = &p.1; }
-                    _ => break Err(vm.make_error("badarg")),
-                }
-            }
-        }
+        ("length", 1) => list::length(&args[0]).map(|n| Term::Int(n as i64)).ok_or_else(|| vm.make_error("badarg")),
         ("tuple_size", 1) => match &args[0] {
-            Term::Tuple(v) => Ok(Term::Int(v.len() as i128)),
+            Term::Tuple(v) => Ok(Term::int(v.len() as i128)),
             _ => Err(vm.make_error("badarg")),
         },
         ("element", 2) => match (&args[0], &args[1]) {
@@ -593,7 +925,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             None => Err(vm.make_error("badarg")),
         },
         ("map_size", 1) => match &args[0] {
-            Term::Map(m) => Ok(Term::Int(m.len() as i128)),
+            Term::Map(m) => Ok(Term::int(m.len() as i128)),
             other => Err(vm.make_error_tuple("badmap", other.clone())),
         },
         ("is_map_key", 2) => match &args[1] {
@@ -608,16 +940,16 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             other => Err(vm.make_error_tuple("badmap", other.clone())),
         },
         ("byte_size", 1) => match &args[0] {
-            Term::Bin(b) => Ok(Term::Int(((b.bit_len + 7) / 8) as i128)),
+            Term::Bin(b) => Ok(Term::int(((b.bit_len() + 7) / 8) as i128)),
             _ => Err(vm.make_error("badarg")),
         },
         ("bit_size", 1) => match &args[0] {
-            Term::Bin(b) => Ok(Term::Int(b.bit_len as i128)),
+            Term::Bin(b) => Ok(Term::int(b.bit_len() as i128)),
             _ => Err(vm.make_error("badarg")),
         },
         ("size", 1) => match &args[0] {
-            Term::Tuple(v) => Ok(Term::Int(v.len() as i128)),
-            Term::Bin(b) => Ok(Term::Int((b.bit_len / 8) as i128)),
+            Term::Tuple(v) => Ok(Term::int(v.len() as i128)),
+            Term::Bin(b) => Ok(Term::int((b.bit_len() / 8) as i128)),
             _ => Err(vm.make_error("badarg")),
         },
         ("binary_part", 2) => match (&args[0], &args[1]) {
@@ -631,10 +963,10 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             _ => Err(vm.make_error("badarg")),
         },
         ("split_binary", 2) => match (&args[0], &args[1]) {
-            (Term::Bin(b), Term::Int(n)) if b.bit_len % 8 == 0 && *n >= 0 && (*n as usize) * 8 <= b.bit_len => {
+            (Term::Bin(b), Term::Int(n)) if b.bit_len() % 8 == 0 && *n >= 0 && (*n as usize) * 8 <= b.bit_len() => {
                 let split_bits = (*n as usize) * 8;
-                let left = BinVal { bytes: b.bytes.clone(), bit_offset: b.bit_offset, bit_len: split_bits };
-                let right = BinVal { bytes: b.bytes.clone(), bit_offset: b.bit_offset + split_bits, bit_len: b.bit_len - split_bits };
+                let left = b.part(0, split_bits);
+                let right = b.part(split_bits, b.bit_len() - split_bits);
                 Ok(Term::tuple(vec![Term::Bin(left), Term::Bin(right)]))
             }
             _ => Err(vm.make_error("badarg")),
@@ -665,7 +997,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             let mut buf = Vec::new();
             match collect_iolist(&args[0], &mut buf) {
-                Ok(()) => Ok(Term::Int(buf.len() as i128)),
+                Ok(()) => Ok(Term::int(buf.len() as i128)),
                 Err(()) => Err(vm.make_error("badarg")),
             }
         }
@@ -680,17 +1012,17 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             _ => Err(vm.make_error("badarg")),
         },
         ("binary_to_list", 3) => match (&args[0], &args[1], &args[2]) {
-            (Term::Bin(b), Term::Int(i), Term::Int(j)) if b.bit_len % 8 == 0
-                && *i > 0 && *j >= *i && *j <= (b.bit_len / 8) as i128 => {
+            (Term::Bin(b), Term::Int(i), Term::Int(j)) if b.bit_len() % 8 == 0
+                && *i > 0 && *j >= *i && *j <= (b.bit_len() / 8) as i64 => {
                 let bytes = b.to_bytes_aligned();
-                Ok(Term::list(bytes[*i as usize - 1..*j as usize].iter().map(|&c| Term::Int(c as i128)).collect()))
+                Ok(Term::list(bytes[*i as usize - 1..*j as usize].iter().map(|&c| Term::int(c as i128)).collect()))
             }
             _ => Err(vm.make_error("badarg")),
         },
         ("binary_to_list", 1) => match &args[0] {
-            Term::Bin(b) if b.bit_len % 8 == 0 => {
+            Term::Bin(b) if b.bit_len() % 8 == 0 => {
                 let bytes = b.to_bytes_aligned();
-                Ok(Term::list(bytes.into_iter().map(|x| Term::Int(x as i128)).collect()))
+                Ok(Term::list(bytes.into_iter().map(|x| Term::int(x as i128)).collect()))
             }
             _ => Err(vm.make_error("badarg")),
         },
@@ -714,7 +1046,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             _ => Err(vm.make_error("badarg")),
         },
         ("binary_to_atom", 1) | ("binary_to_atom", 2) => match &args[0] {
-            Term::Bin(b) if b.bit_len % 8 == 0 => {
+            Term::Bin(b) if b.bit_len() % 8 == 0 => {
                 match String::from_utf8(b.to_bytes_aligned()) {
                     Ok(s) => Ok(Term::Atom(vm.intern(&s))),
                     Err(_) => Err(vm.make_error("badarg")),
@@ -759,7 +1091,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             _ => Err(vm.make_error("badarg")),
         },
         ("binary_to_integer", 1) => match &args[0] {
-            Term::Bin(b) if b.bit_len % 8 == 0 => {
+            Term::Bin(b) if b.bit_len() % 8 == 0 => {
                 match String::from_utf8(b.to_bytes_aligned()).ok().and_then(|s| BigInt::from_radix_str(&s, 10)) {
                     Some(bi) => Ok(Term::from_bigint(bi)),
                     None => Err(vm.make_error("badarg")),
@@ -768,7 +1100,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             _ => Err(vm.make_error("badarg")),
         },
         ("binary_to_integer", 2) => match (&args[0], &args[1]) {
-            (Term::Bin(b), Term::Int(base)) if b.bit_len % 8 == 0 && (2..=36).contains(base) => {
+            (Term::Bin(b), Term::Int(base)) if b.bit_len() % 8 == 0 && (2..=36).contains(base) => {
                 match String::from_utf8(b.to_bytes_aligned()).ok().and_then(|s| BigInt::from_radix_str(&s, *base as u32)) {
                     Some(bi) => Ok(Term::from_bigint(bi)),
                     None => Err(vm.make_error("badarg")),
@@ -779,7 +1111,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         ("unique_integer", 0) => {
             let n = vm.next_ref as i128;
             vm.next_ref += 1;
-            Ok(Term::Int(n))
+            Ok(Term::int(n))
         }
         ("unique_integer", 1) => match args[0].to_vec() {
             Some(opts) => {
@@ -791,12 +1123,12 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 }
                 let n = vm.next_ref as i128;
                 vm.next_ref += 1;
-                Ok(Term::Int(n))
+                Ok(Term::int(n))
             }
             None => Err(vm.make_error("badarg")),
         },
         ("pid_to_list", 1) => match &args[0] {
-            Term::Pid(p) => Ok(Term::string(&format!("<0.{}.0>", p))),
+            Term::Pid(p) => Ok(Term::string(&vm.atoms.nodes.pid_text(*p))),
             _ => Err(vm.make_error("badarg")),
         },
         ("fun_to_list", 1) => match &args[0] {
@@ -808,17 +1140,18 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                         let (index, uniq) = entry.map_or((0, 0), |l| (l.index, l.uniq));
                         format!("#Fun<{}.{index}.{uniq}>", vm.atoms.get(*module))
                     }
+                    FunVal::Unknown { module, index, uniq, .. } => format!("#Fun<{}.{index}.{uniq}>", vm.atoms.get(*module)),
                 };
                 Ok(Term::string(&text))
             }
             _ => Err(vm.make_error("badarg")),
         },
         ("port_to_list", 1) => match &args[0] {
-            Term::Port(p) => Ok(Term::string(&format!("#Port<0.{}>", p))),
+            Term::Port(p) => Ok(Term::string(&format!("#Port<{}>", vm.atoms.nodes.text(*p)))),
             _ => Err(vm.make_error("badarg")),
         },
         ("ref_to_list", 1) => match &args[0] {
-            Term::Ref(r) => Ok(Term::string(&format!("#Ref<0.0.0.{}>", r))),
+            t @ (Term::Ref(_) | Term::Handle(_)) => Ok(Term::string(&format_term(t, &vm.atoms))),
             _ => Err(vm.make_error("badarg")),
         },
         ("float_to_list" | "float_to_binary", 1 | 2) => {
@@ -852,7 +1185,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             if f == "external_size" { options.level = 0; }
             let bytes = encode_etf_with(&args[0], vm, options);
             Ok(match f {
-                "external_size" => Term::Int(bytes.len() as i128),
+                "external_size" => Term::int(bytes.len() as i128),
                 "term_to_iovec" => Term::list(vec![Term::Bin(BinVal::from_bytes(bytes))]),
                 _ => Term::Bin(BinVal::from_bytes(bytes)),
             })
@@ -867,12 +1200,12 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 }
             }
             let term = match &args[0] {
-                Term::Bin(b) if valid && b.bit_len % 8 == 0 =>
+                Term::Bin(b) if valid && b.bit_len() % 8 == 0 =>
                     EtfReader { data: &b.to_bytes_aligned(), at: 0, atoms: &mut vm.atoms, modules: &vm.modules, safe }.read_all(),
                 _ => None,
             };
             match term {
-                Some((t, n)) if used => Ok(Term::tuple(vec![t, Term::Int(n as i128)])),
+                Some((t, n)) if used => Ok(Term::tuple(vec![t, Term::int(n as i128)])),
                 Some((t, _)) => Ok(t),
                 None => Err(vm.make_error("badarg")),
             }
@@ -928,7 +1261,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Ok(Term::Ref(r))
         }
         ("spawn", 1) if !matches!(&args[0], Term::Fun(f) if matches!(**f, FunVal::Local { arity: 0, .. } | FunVal::Export { arity: 0, .. })) => return None,
-        ("spawn" | "spawn_link" | "spawn_monitor", 1 | 3) => spawn(vm, proc_idx, args, SpawnOptions {
+        ("spawn" | "spawn_link" | "spawn_monitor", 1 | 3) | ("spawn_system_process", 3) => spawn(vm, proc_idx, args, SpawnOptions {
             link: f == "spawn_link",
             monitor: (f == "spawn_monitor").then_some((None, None)),
             ..Default::default()
@@ -1005,9 +1338,15 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Ok(prev.unwrap_or_else(|| Term::Atom(vm.intern("undefined"))))
         }
         ("halt", 0) => { vm.halted = Some(0); Ok(Term::Atom(vm.intern("ok"))) }
-        ("halt", 1) => {
-            let code = match &args[0] { Term::Int(n) => *n as i32, _ => 0 };
-            vm.halted = Some(code);
+        ("halt", 1 | 2) => {
+            vm.halted = Some(match &args[0] {
+                Term::Int(n) if *n >= 0 => *n as i32 & 255,
+                Term::Atom(a) if vm.atoms.get(*a) == "abort" => std::process::abort(),
+                slogan => match term_to_utf8_string(slogan) {
+                    Ok(text) => { eprintln!("{text}"); 1 }
+                    Err(_) => return Some(Err(vm.make_error("badarg"))),
+                }
+            });
             Ok(Term::Atom(vm.intern("ok")))
         }
 
@@ -1020,14 +1359,13 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     let attr_a = vm.intern("attributes");
                     let comp_a = vm.intern("compile");
                     let md5_a = vm.intern("md5");
-                    let exps: Vec<Term> = vm.modules[mid].exports.keys()
-                        .map(|(f, a)| Term::tuple(vec![Term::Atom(*f), Term::Int(*a as i128)])).collect();
+                    let exps = exported(vm, *m, mid);
                     let attrs = vm.modules[mid].attrs.clone();
                     let cinf = vm.modules[mid].compile_info.clone();
                     let md5 = Term::Bin(BinVal::from_bytes(vm.modules[mid].md5.clone()));
                     Ok(Term::list(vec![
                         Term::tuple(vec![Term::Atom(mod_a), Term::Atom(*m)]),
-                        Term::tuple(vec![Term::Atom(exp_a), Term::list(exps)]),
+                        Term::tuple(vec![Term::Atom(exp_a), exps]),
                         Term::tuple(vec![Term::Atom(attr_a), attrs]),
                         Term::tuple(vec![Term::Atom(comp_a), cinf]),
                         Term::tuple(vec![Term::Atom(md5_a), md5]),
@@ -1041,11 +1379,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 if let Some(mid) = vm.mod_by_name.get(m).copied() {
                     match vm.atoms.get(*key) {
                         "module" => Ok(Term::Atom(*m)),
-                        "exports" => {
-                            let exps: Vec<Term> = vm.modules[mid].exports.keys()
-                                .map(|(f, a)| Term::tuple(vec![Term::Atom(*f), Term::Int(*a as i128)])).collect();
-                            Ok(Term::list(exps))
-                        }
+                        "exports" => Ok(exported(vm, *m, mid)),
                         "attributes" => Ok(vm.modules[mid].attrs.clone()),
                         "compile" => Ok(vm.modules[mid].compile_info.clone()),
                         "md5" => Ok(Term::Bin(BinVal::from_bytes(vm.modules[mid].md5.clone()))),
@@ -1057,11 +1391,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("function_exported", 3) => match (&args[0], &args[1], &args[2]) {
             (Term::Atom(m), Term::Atom(fun), Term::Int(ar)) if *ar >= 0 => {
-                let exported = if let Some(mid) = vm.mod_by_name.get(m).copied() {
-                    vm.modules[mid].exports.contains_key(&(*fun, *ar as usize))
-                } else {
-                    false
-                };
+                let exported = vm.resolve_export(*m, *fun, *ar as usize).is_some();
                 Ok(b_atom(vm, exported))
             }
             _ => Err(vm.make_error("badarg")),
@@ -1092,42 +1422,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Term::Port(id) => { let me = vm.procs[proc_idx].pid; vm.unlink_port(*id, me); Ok(b_atom(vm, true)) }
             _ => Err(vm.make_error("badarg")),
         },
-        ("monitor", 2 | 3) => {
-            let valid_type = matches!(&args[0], Term::Atom(a) if matches!(vm.atoms.get(*a), "process" | "port" | "time_offset"));
-            if !valid_type {
-                return Some(Err(vm.make_error("badarg")));
-            }
-            if matches!(&args[0], Term::Atom(a) if vm.atoms.get(*a) == "time_offset") {
-                if !matches!(&args[1], Term::Atom(b) if vm.atoms.get(*b) == "clock_service") {
-                    return Some(Err(vm.make_error("badarg")));
-                }
-                let r = vm.next_ref;
-                vm.next_ref += 1;
-                return Some(Ok(Term::Ref(r)));
-            }
-            let watcher = vm.procs[proc_idx].pid;
-            if let (Term::Port(id), Term::Atom(a)) = (&args[1], &args[0]) {
-                if vm.atoms.get(*a) == "port" { return Some(Ok(vm.monitor_port(*id, watcher))); }
-            }
-            let (mut alias, mut tag) = (None, None);
-            if args.len() == 3 {
-                match monitor_options(vm, &args[2]) { Some(o) => (alias, tag) = o, None => return Some(Err(vm.make_error("badarg"))) }
-            }
-            let (target, object) = match &args[1] {
-                Term::Pid(p) => (Some(*p), args[1].clone()),
-                Term::Atom(name) => {
-                    let node = vm.node_name.clone();
-                    let object = Term::tuple(vec![args[1].clone(), Term::Atom(vm.intern(&node))]);
-                    (vm.registered.get(name).copied(), object)
-                }
-                Term::Tuple(v) if v.len() == 2 && matches!((&v[0], &v[1]), (Term::Atom(_), Term::Atom(_))) => {
-                    let Term::Atom(name) = v[0] else { unreachable!() };
-                    (vm.registered.get(&name).copied(), args[1].clone())
-                }
-                _ => return Some(Err(vm.make_error("badarg"))),
-            };
-            Ok(Term::Ref(vm.monitor_proc(watcher, target, object, tag, alias)))
-        }
+        ("monitor", 2 | 3) => return monitor(vm, proc_idx, args),
         ("alias", 0) | ("alias", 1) => {
             let mut mode = AliasMode::Explicit;
             if args.len() == 1 {
@@ -1144,43 +1439,19 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             let r = vm.next_ref;
             vm.next_ref += 1;
             let me = vm.procs[proc_idx].pid;
-            vm.aliases.insert(r, (me, mode));
+            vm.add_alias(r, me, mode);
             Ok(Term::Ref(r))
         }
         ("unalias", 1) => match args[0] {
             Term::Ref(r) => {
                 let me = vm.procs[proc_idx].pid;
                 let mine = vm.aliases.get(&r).is_some_and(|(owner, _)| *owner == me);
-                if mine { vm.aliases.remove(&r); }
+                if mine { vm.remove_alias(r); }
                 Ok(b_atom(vm, mine))
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("demonitor", 1) | ("demonitor", 2) => match &args[0] {
-            Term::Ref(r) => {
-                let (mut flush, mut info) = (false, false);
-                if let Some(opts) = args.get(1) {
-                    let Some(opts) = opts.to_vec() else { return Some(Err(vm.make_error("badarg"))) };
-                    for o in opts {
-                        match &o {
-                            Term::Atom(a) if vm.atoms.get(*a) == "flush" => flush = true,
-                            Term::Atom(a) if vm.atoms.get(*a) == "info" => info = true,
-                            _ => return Some(Err(vm.make_error("badarg"))),
-                        }
-                    }
-                }
-                let watcher = vm.procs[proc_idx].pid;
-                let found = vm.demonitor_proc(watcher, *r);
-                if flush && !found {
-                    // Remove one {_, Ref, _, _, _} message, whatever its tag.
-                    let down = |m: &Term| matches!(m, Term::Tuple(v) if v.len() == 5 && matches!(v[1], Term::Ref(rr) if rr == *r));
-                    let mailbox = &mut vm.procs[proc_idx].mailbox;
-                    if let Some(i) = mailbox.iter().position(down) { mailbox.remove(i); }
-                }
-                Ok(b_atom(vm, !info || found))
-            }
-            _ => Err(vm.make_error("badarg")),
-        },
+        ("demonitor", 1 | 2) => return demonitor(vm, proc_idx, args),
         ("hibernate", 0) => {
             if vm.procs[proc_idx].mailbox.is_empty() { vm.procs[proc_idx].state = ProcState::Waiting(None); }
             Ok(Term::Atom(vm.intern("ok")))
@@ -1188,7 +1459,14 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         ("exit", 2) => match &args[0] {
             Term::Pid(target) => {
                 let me = vm.procs[proc_idx].pid;
+                if dist::is_external(*target) { vm.exit_remote(me, *target, args[1].clone(), false); return Some(Ok(b_atom(vm, true))); }
                 vm.deliver_exit_signal(Term::Pid(me), *target, args[1].clone());
+                Ok(b_atom(vm, true))
+            }
+            Term::Port(id) if !dist::is_external(*id) => {
+                let kill = matches!(args[1], Term::Atom(a) if vm.atoms.get(a) == "kill");
+                let reason = if kill { Term::Atom(vm.intern("killed")) } else { args[1].clone() };
+                vm.close_port(*id, reason);
                 Ok(b_atom(vm, true))
             }
             _ => Err(vm.make_error("badarg")),
@@ -1201,21 +1479,12 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     Ok(b_atom(vm, old))
                 } else { Err(vm.make_error("badarg")) }
             }
-            Term::Atom(k) if vm.atoms.get(*k) == "monitor_nodes" => {
-                match is_true(&vm.atoms, &args[1]) {
-                    Some(_) => Ok(Term::Int(0)),
-                    None => Err(vm.make_error("badarg")),
-                }
-            }
-            Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "monitor_nodes") => {
-                match is_true(&vm.atoms, &args[1]) {
-                    Some(_) => Ok(Term::Int(0)),
-                    None => Err(vm.make_error("badarg")),
-                }
-            }
+            Term::Atom(k) if vm.atoms.get(*k) == "monitor_nodes" => monitor_nodes(vm, proc_idx, None, &args[1]),
+            Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if vm.atoms.get(a) == "monitor_nodes") =>
+                monitor_nodes(vm, proc_idx, Some(v[1].clone()), &args[1]),
             Term::Atom(flag) => match process_flag_default(vm.atoms.get(*flag)) {
                 Some(default) => {
-                    let default = match default { Ok(n) => Term::Int(n), Err(name) => Term::Atom(vm.intern(name)) };
+                    let default = match default { Ok(n) => Term::int(n), Err(name) => Term::Atom(vm.intern(name)) };
                     Ok(vm.procs[proc_idx].flags.insert(*flag, args[1].clone()).unwrap_or(default))
                 }
                 None => Err(vm.make_error("badarg")),
@@ -1231,21 +1500,23 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("is_alive", 0) => Ok(b_atom(vm, vm.dist.is_some())),
+        ("is_alive" | "node" | "nodes" | "setnode" | "monitor_node", 0..=3) => match dist::bif(vm, proc_idx, f, args) {
+            Some(r) => r,
+            None if f == "setnode" => return None,
+            None => Err(vm.make_error("badarg")),
+        },
         ("processes", 0) => {
-            let pids: Vec<Term> = vm.procs.iter()
-                .filter(|p| !matches!(p.state, ProcState::Exited(_)))
-                .map(|p| Term::Pid(p.pid))
-                .collect();
-            Ok(Term::list(pids))
+            let mut pids: Vec<u64> = vm.procs.iter().filter(|p| !matches!(p.state, ProcState::Exited(_))).map(|p| p.pid).collect();
+            pids.sort_unstable();
+            Ok(Term::list(pids.into_iter().map(Term::Pid).collect()))
         }
         ("list_to_pid", 1) => match term_to_utf8_string(&args[0]) {
             Ok(s) => {
                 let inner = s.strip_prefix('<').and_then(|x| x.strip_suffix('>'));
                 let parts: Vec<&str> = inner.map(|x| x.split('.').collect()).unwrap_or_default();
                 if parts.len() == 3 {
-                    if let (Ok(0u64), Ok(n), Ok(0u64)) = (parts[0].parse::<u64>(), parts[1].parse::<u64>(), parts[2].parse::<u64>()) {
-                        return Some(Ok(Term::Pid(n)));
+                    if let (Ok(node), Ok(n), Ok(serial)) = (parts[0].parse(), parts[1].parse(), parts[2].parse()) {
+                        if let Some(pid) = vm.atoms.nodes.pid_from_text(node, n, serial) { return Some(Ok(Term::Pid(pid))); }
                     }
                 }
                 Err(vm.make_error("badarg"))
@@ -1253,7 +1524,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Err(()) => Err(vm.make_error("badarg")),
         },
         ("memory", 0) => {
-            let kv = |vm: &mut Vm, k: &str, v: i128| Term::tuple(vec![Term::Atom(vm.intern(k)), Term::Int(v)]);
+            let kv = |vm: &mut Vm, k: &str, v: i128| Term::tuple(vec![Term::Atom(vm.intern(k)), Term::int(v)]);
             let lst = vec![
                 kv(vm, "total", 1048576),
                 kv(vm, "processes", 262144),
@@ -1282,7 +1553,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             };
             match &args[0] {
                 Term::Atom(a) => match lookup_mem(vm.atoms.get(*a)) {
-                    Some(v) => Ok(Term::Int(v)),
+                    Some(v) => Ok(Term::int(v)),
                     None => Err(vm.make_error("badarg")),
                 },
                 other => match other.to_vec() {
@@ -1291,7 +1562,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                         for kt in ks {
                             match kt {
                                 Term::Atom(a) => match lookup_mem(vm.atoms.get(a)) {
-                                    Some(v) => out.push(Term::tuple(vec![Term::Atom(a), Term::Int(v)])),
+                                    Some(v) => out.push(Term::tuple(vec![Term::Atom(a), Term::int(v)])),
                                     None => return Some(Err(vm.make_error("badarg"))),
                                 },
                                 _ => return Some(Err(vm.make_error("badarg"))),
@@ -1348,25 +1619,17 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         }
         ("send_after", 3 | 4) | ("start_timer", 3 | 4) => match &args[0] {
             Term::Int(ms) if *ms >= 0 => {
-                let ref_id = vm.next_ref;
-                vm.next_ref += 1;
-                vm.timers.push(VmTimer {
-                    ref_id,
-                    dest: args[1].clone(),
-                    msg: args[2].clone(),
-                    deadline: Instant::now() + Duration::from_millis(*ms as u64),
-                    interval: None,
-                    is_timer_msg: f == "start_timer",
-                });
-                Ok(Term::Ref(ref_id))
+                let deadline = Instant::now() + Duration::from_millis(*ms as u64);
+                let timer = VmTimer { dest: args[1].clone(), msg: args[2].clone(), is_timer_msg: f == "start_timer" };
+                Ok(Term::Ref(vm.add_timer(deadline, timer)))
             }
             _ => Err(vm.make_error("badarg")),
         },
         ("read_timer", 1) | ("read_timer", 2) => match &args[0] {
             Term::Ref(r) => {
-                if let Some(t) = vm.timers.iter().find(|t| t.ref_id == *r) {
-                    let rem = t.deadline.saturating_duration_since(Instant::now()).as_millis() as i128;
-                    Ok(Term::Int(rem))
+                if let Some(deadline) = vm.timer_time.get(r) {
+                    let rem = deadline.saturating_duration_since(Instant::now()).as_millis() as i128;
+                    Ok(Term::int(rem))
                 } else {
                     Ok(b_atom(vm, false))
                 }
@@ -1397,10 +1660,9 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                         None => return Some(Err(vm.make_error("badarg"))),
                     }
                 }
-                let result = if let Some(pos) = vm.timers.iter().position(|t| t.ref_id == *r) {
-                    let t = vm.timers.remove(pos);
-                    let rem = t.deadline.saturating_duration_since(Instant::now()).as_millis() as i128;
-                    Term::Int(rem)
+                let result = if let Some(deadline) = vm.cancel_timer(*r) {
+                    let rem = deadline.saturating_duration_since(Instant::now()).as_millis() as i128;
+                    Term::int(rem)
                 } else {
                     b_atom(vm, false)
                 };
@@ -1417,57 +1679,22 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("monitor_node", 2 | 3) => match (&args[0], is_true(&vm.atoms, &args[1])) {
-            (Term::Atom(n), Some(_)) => {
-                if vm.node_name == "nonode@nohost" && vm.atoms.get(*n) != "nonode@nohost" {
-                    Err(vm.make_error("notalive"))
-                } else {
-                    Ok(b_atom(vm, true))
-                }
-            }
-            _ => Err(vm.make_error("badarg")),
-        },
-        ("send", 2) => {
-            let valid = match &args[0] {
-                Term::Pid(_) | Term::Atom(_) | Term::Port(_) => true,
-                Term::Tuple(v) if v.len() == 2 && matches!((&v[0], &v[1]), (Term::Atom(_), Term::Atom(_))) => true,
-                _ => false,
-            };
-            if !valid {
-                return Some(Err(vm.make_error("badarg")));
-            }
-            let _ = vm.send_msg(&args[0], args[1].clone());
+        ("send" | "!", 2) => {
+            if let Err(e) = vm.send_msg(&args[0], args[1].clone()) { return Some(Err(e)); }
             Ok(args[1].clone())
         }
         ("send", 3) => {
-            let _ = vm.send_msg(&args[0], args[1].clone());
+            let node = match &args[0] {
+                Term::Tuple(v) => match v.get(1) { Some(Term::Atom(n)) => Some(*n), _ => None },
+                to => vm.atoms.nodes.node(to),
+            };
+            let noconnect = Term::Atom(vm.intern("noconnect"));
+            if node.is_some_and(|n| n != vm.atoms.nodes.this && !vm.is_connected(n)) && args[2].to_vec().is_some_and(|o| o.iter().any(|o| term_eq_exact(o, &noconnect))) {
+                return Some(Ok(noconnect));
+            }
+            if let Err(e) = vm.send_msg(&args[0], args[1].clone()) { return Some(Err(e)); }
             Ok(Term::Atom(vm.intern("ok")))
         }
-        ("node", 0) => {
-            let s = vm.node_name.clone();
-            Ok(Term::Atom(vm.intern(&s)))
-        }
-        ("node", 1) => {
-            let s = vm.node_name.clone();
-            Ok(Term::Atom(vm.intern(&s)))
-        }
-        ("nodes", 0) => {
-            vm.poll_dist();
-            let peers = vm.dist.as_ref().map(|d| d.peers.clone()).unwrap_or_default();
-            Ok(Term::list(peers.iter().map(|n| Term::Atom(vm.intern(n))).collect()))
-        },
-        ("nodes", 1) => match &args[0] {
-            Term::Atom(a) if vm.atoms.get(*a) == "this" => {
-                let n = vm.node_name.clone();
-                Ok(Term::list(vec![Term::Atom(vm.intern(&n))]))
-            }
-            Term::Atom(_) | Term::Nil | Term::Cons(_) => Ok(Term::Nil),
-            _ => Err(vm.make_error("badarg")),
-        },
-        ("nodes", 2) => match (&args[0], &args[1]) {
-            (Term::Atom(_) | Term::Nil | Term::Cons(_), Term::Map(_)) => Ok(Term::Nil),
-            _ => Err(vm.make_error("badarg")),
-        },
         ("iolist_to_iovec", 1) => {
             let mut buf = Vec::new();
             if collect_iolist(&args[0], &mut buf).is_ok() {
@@ -1480,17 +1707,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 Err(vm.make_error("badarg"))
             }
         }
-        ("get_cookie", 0) => {
-            let s = vm.cookie.clone();
-            Ok(Term::Atom(vm.intern(&s)))
-        }
-        ("set_cookie", 2) => {
-            if let Term::Atom(a) = args[1] {
-                vm.cookie = vm.atoms.get(a).to_string();
-            }
-            Ok(b_atom(vm, true))
-        }
-        ("setnode", 2) | ("dflag_unicode_io", 1) => Err(vm.make_error("badarg")),
+        ("dflag_unicode_io", 1) => Err(vm.make_error("badarg")),
         ("port_set_data", 2) => match &args[0] {
             Term::Port(id) if vm.sockets.contains_key(id) => {
                 vm.port_data.insert(*id, args[1].clone());
@@ -1505,7 +1722,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         ("yield", 0) => Ok(b_atom(vm, true)),
         ("prepare_loading", 2) => prepare_loading(vm, &args[0], &args[1]),
         ("has_prepared_code_on_load", 1) => match &args[0] {
-            Term::Ref(r) if vm.prepared.contains_key(r) => { let b = has_on_load(vm, *r); Ok(b_atom(vm, b)) }
+            Term::Ref(r) if vm.prepared.contains_key(r) => { let b = vm.prepared[r].on_load; Ok(b_atom(vm, b)) }
             _ => Err(vm.make_error("badarg")),
         },
         ("finish_loading", 1) => {
@@ -1513,36 +1730,31 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             let Some(Some(refs)) = refs else { return Some(Err(vm.make_error("badarg"))) };
             let mut on_load = vec![];
             for r in refs {
-                if has_on_load(vm, r) { on_load.push(Term::Atom(vm.prepared[&r].0)); }
-                let (_, bytes) = vm.prepared.remove(&r).unwrap();
-                if vm.load_module_bytes(&bytes).is_err() { return Some(Err(vm.make_error("badarg"))); }
+                let Some(module) = vm.prepared.remove(&r) else { return Some(Err(vm.make_error("badarg"))) };
+                if module.on_load { on_load.push(Term::Atom(module.name)); }
+                vm.install(module);
             }
             if on_load.is_empty() { return Some(Ok(Term::Atom(vm.intern("ok")))); }
             Ok(Term::tuple(vec![Term::Atom(vm.intern("on_load")), Term::list(on_load)]))
         }
         ("load_module", 2) => match prepare_loading(vm, &args[0], &args[1]) {
             Ok(Term::Ref(r)) => {
-                let (_, bytes) = vm.prepared.remove(&r).unwrap();
-                match vm.load_module_bytes(&bytes) {
-                    Ok(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("module")), args[0].clone()])),
-                    Err(_) => Err(vm.make_error("badarg")),
-                }
+                let module = vm.prepared.remove(&r).unwrap();
+                vm.install(module);
+                Ok(Term::tuple(vec![Term::Atom(vm.intern("module")), args[0].clone()]))
             }
             other => other,
         },
         // A module whose on_load function failed is not kept.
         ("finish_after_on_load", 2) => match (&args[0], is_true(&vm.atoms, &args[1])) {
             (Term::Atom(m), Some(keep)) => {
-                if !keep { vm.mod_by_name.remove(m); }
+                if !keep { vm.uninstall(*m); }
                 Ok(b_atom(vm, true))
             }
             _ => Err(vm.make_error("badarg")),
         },
         ("delete_module", 1) => match &args[0] {
-            Term::Atom(m) => match vm.mod_by_name.remove(m) {
-                Some(_) => Ok(b_atom(vm, true)),
-                None => Ok(Term::Atom(vm.intern("undefined"))),
-            },
+            Term::Atom(m) => Ok(Term::Atom(if vm.uninstall(*m) { atom::TRUE } else { vm.intern("undefined") })),
             _ => Err(vm.make_error("badarg")),
         },
         ("check_process_code", 3) if args[2].to_vec().is_none_or(|o| !o.iter().all(|o| matches!(o, Term::Tuple(v) if v.len() == 2))) => Err(vm.make_error("badarg")),
@@ -1553,15 +1765,11 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("loaded", 0) => {
             let mut all: Vec<AtomId> = vm.mod_by_name.keys().copied().collect();
-            for m in ERTS_MODULES { let a = vm.intern(m); if !all.contains(&a) { all.push(a); } }
+            for m in ERTS_MODULES { let a = vm.intern(m.0); if !all.contains(&a) { all.push(a); } }
             Ok(Term::list(all.into_iter().map(Term::Atom).collect()))
         }
         ("module_loaded", 1) => match &args[0] {
-            Term::Atom(m) => Ok(b_atom(vm, vm.mod_by_name.contains_key(m) || ERTS_MODULES.contains(&vm.atoms.get(*m)))),
-            _ => Err(vm.make_error("badarg")),
-        },
-        ("disconnect_node", 1) => match &args[0] {
-            Term::Atom(_) => Ok(Term::Atom(vm.intern("ignored"))),
+            Term::Atom(m) => Ok(b_atom(vm, vm.mod_by_name.contains_key(m) || ERTS_MODULES.iter().any(|e| e.0 == vm.atoms.get(*m)))),
             _ => Err(vm.make_error("badarg")),
         },
         ("system_flag", 2) => match &args[0] {
@@ -1576,17 +1784,18 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("group_leader", 0) => Ok(Term::Pid(vm.procs[proc_idx].group_leader)),
         ("group_leader", 2) => match (&args[0], &args[1]) {
+            (Term::Pid(leader), Term::Pid(pid)) if dist::is_external(*pid) => { vm.group_leader_remote(*leader, *pid); Ok(b_atom(vm, true)) }
             (Term::Pid(leader), Term::Pid(pid)) => match vm.pid_to_idx.get(pid) {
                 Some(&i) => { vm.procs[i].group_leader = *leader; Ok(b_atom(vm, true)) }
                 None => Err(vm.make_error("badarg")),
             },
             _ => Err(vm.make_error("badarg")),
         },
-        ("date", 0) => match current_datetime_tuple() {
+        ("date", 0) => match local_datetime(now_secs()) {
             Term::Tuple(v) if v.len() == 2 => Ok(v[0].clone()),
             _ => Err(vm.make_error("badarg")),
         },
-        ("time", 0) => match current_datetime_tuple() {
+        ("time", 0) => match local_datetime(now_secs()) {
             Term::Tuple(v) if v.len() == 2 => Ok(v[1].clone()),
             _ => Err(vm.make_error("badarg")),
         },
@@ -1608,7 +1817,13 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         ("load_nif", 2) => {
             // The Rust versions were linked when the module was loaded.
             let Ok(path) = term_to_utf8_string(&args[0]) else { return Some(Err(vm.make_error("badarg"))) };
-            if NIF_LIBS.iter().any(|l| Path::new(&path).file_name().is_some_and(|n| n == l.0)) {
+            let name = Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name == "crypto" && !crypto_nif::available() {
+                let text = Term::string("Failed to load NIF library: libcrypto.so.3 (OpenSSL 3) not found");
+                let reason = Term::tuple(vec![Term::Atom(vm.intern("load_failed")), text]);
+                return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), reason])));
+            }
+            if matches!(name, "erl_tracer" | "prim_socket" | "net") || NIF_LIBS.iter().any(|l| name == l.0) {
                 return Some(Ok(Term::Atom(vm.intern("ok"))));
             }
             let text = Term::string(&format!("Failed to load NIF library {path}: the Kylix VM has no C interface"));
@@ -1654,15 +1869,30 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 "version" => Ok(Term::string("17.1.4")),
                 "machine" => Ok(Term::string("BEAM")),
                 "alloc_util_allocators" => Ok(Term::Nil),
-                "system_version" => Ok(Term::string("Erlang/OTP 29 [erts-17.1.4] [64-bit] [smp:4:4]\n")),
-                "schedulers" | "schedulers_online" | "logical_processors" | "logical_processors_available" => Ok(Term::Int(SCHEDULERS as i128)),
-                "process_count" => Ok(Term::Int(vm.procs.iter().filter(|p| !matches!(p.state, ProcState::Exited(_))).count() as i128)),
+                "system_version" => Ok(Term::string("Erlang/OTP 29 [erts-17.1.4] [64-bit] [smp:4:4] [kylix]\n")),
+                "schedulers" | "schedulers_online" | "logical_processors" | "logical_processors_available" => Ok(Term::int(SCHEDULERS as i128)),
+                "process_count" => Ok(Term::int(vm.procs.iter().filter(|p| !matches!(p.state, ProcState::Exited(_))).count() as i128)),
                 "process_limit" => Ok(Term::Int(262144)),
-                "port_count" => Ok(Term::Int(vm.sockets.len() as i128)),
+                "port_count" => Ok(Term::int(vm.sockets.len() as i128)),
                 "port_limit" => Ok(Term::Int(65536)),
                 "wordsize" => Ok(Term::Int(8)),
                 "system_architecture" => Ok(Term::string("x86_64-pc-linux-gnu")),
-                "smp_support" | "threads" => Ok(b_atom(vm, true)),
+                "smp_support" | "threads" | "break_ignored" => Ok(b_atom(vm, true)),
+                "debug_compiled" | "lock_checking" | "lock_counting" | "check_io_debug" => Ok(b_atom(vm, false)),
+                "dirty_cpu_schedulers" | "dirty_cpu_schedulers_online" => Ok(Term::int(SCHEDULERS as i128)),
+                "dirty_io_schedulers" => Ok(Term::Int(10)),
+                "thread_pool_size" | "scheduler_id" => Ok(Term::Int(1)),
+                "multi_scheduling" => Ok(Term::Atom(vm.intern("enabled"))),
+                "scheduler_bind_type" => Ok(Term::Atom(vm.intern("unbound"))),
+                "build_type" | "emu_type" => Ok(Term::Atom(vm.intern("opt"))),
+                "emu_flavor" => Ok(Term::Atom(vm.intern("emu"))),
+                "outstanding_system_requests_limit" => Ok(Term::Int(134217727)),
+                "start_time" => Ok(Term::Int(0)),
+                "creation" => Ok(Term::int(vm.atoms.nodes.creation as i128)),
+                "atom_limit" => Ok(Term::Int(1048576)),
+                "ets_limit" => Ok(Term::Int(8192)),
+                "driver_version" => Ok(Term::string("3.3")),
+                "nif_version" => Ok(Term::string("2.18")),
                 _ => Ok(Term::Atom(vm.intern("undefined"))),
             },
             // Rust's allocator keeps no statistics.
@@ -1675,11 +1905,11 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             let mega = secs / 1_000_000;
             let rem_s = secs % 1_000_000;
             let micro = d.subsec_micros() as i128;
-            Ok(Term::tuple(vec![Term::Int(mega), Term::Int(rem_s), Term::Int(micro)]))
+            Ok(Term::tuple(vec![Term::int(mega), Term::int(rem_s), Term::int(micro)]))
         }
         ("system_time", 0) => {
             let ns = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as i128;
-            Ok(Term::Int(ns))
+            Ok(Term::int(ns))
         }
         ("system_time", 1) => {
             let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -1690,15 +1920,15 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     "microsecond" | "micro_seconds" => d.as_micros() as i128,
                     _ => d.as_nanos() as i128,
                 },
-                Term::Int(n) if *n > 0 => (d.as_nanos() as i128 * *n) / 1_000_000_000,
+                Term::Int(n) if *n > 0 => (d.as_nanos() as i128 * (*n as i128)) / 1_000_000_000,
                 _ => d.as_nanos() as i128,
             };
-            Ok(Term::Int(v))
+            Ok(Term::int(v))
         }
         ("time_offset", 0) => {
             let sys = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as i128;
             let mono = vm.start_time.elapsed().as_nanos() as i128;
-            Ok(Term::Int(sys - mono))
+            Ok(Term::int(sys - mono))
         }
         ("time_offset", 1) => {
             let sys = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as i128;
@@ -1712,13 +1942,13 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     "nanosecond" | "nano_seconds" | "native" | "perf_counter" => diff,
                     _ => return Some(Err(vm.make_error("badarg"))),
                 },
-                Term::Int(n) if *n > 0 => (diff * *n) / 1_000_000_000,
+                Term::Int(n) if *n > 0 => (diff * (*n as i128)) / 1_000_000_000,
                 _ => return Some(Err(vm.make_error("badarg"))),
             };
-            Ok(Term::Int(v))
+            Ok(Term::int(v))
         }
         ("monotonic_time", 0) => {
-            Ok(Term::Int(vm.start_time.elapsed().as_nanos() as i128))
+            Ok(Term::int(vm.start_time.elapsed().as_nanos() as i128))
         }
         ("monotonic_time", 1) => {
             let d = vm.start_time.elapsed();
@@ -1729,30 +1959,58 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     "microsecond" | "micro_seconds" => d.as_micros() as i128,
                     _ => d.as_nanos() as i128,
                 },
-                Term::Int(n) if *n > 0 => (d.as_nanos() as i128 * *n) / 1_000_000_000,
+                Term::Int(n) if *n > 0 => (d.as_nanos() as i128 * (*n as i128)) / 1_000_000_000,
                 _ => d.as_nanos() as i128,
             };
-            Ok(Term::Int(v))
+            Ok(Term::int(v))
         }
-        // The VM uses UTC for both local and universal clocks.
         ("localtime_to_universaltime", 1 | 2) | ("universaltime_to_localtime", 1) => {
-            match datetime_to_gregorian_secs(&args[0]) {
-                Some(_) => Ok(args[0].clone()),
+            let dst = match args.get(1).map(|t| if let Term::Atom(a) = t { vm.atoms.get(*a) } else { "" }) {
+                Some("true") => 1,
+                Some("false") => 0,
+                None | Some("undefined") => -1,
+                _ => return Some(Err(vm.make_error("badarg"))),
+            };
+            let secs = datetime_to_gregorian_secs(&args[0]).map(|g| (g - 62167219200) as i64);
+            // A date that does not exist comes back as another.
+            match secs.filter(|s| term_eq_exact(&epoch_secs_to_datetime(*s), &args[0])) {
+                Some(s) if f == "universaltime_to_localtime" => Ok(local_datetime(s)),
+                Some(s) => Ok(epoch_secs_to_datetime(local_to_epoch(s, dst))),
                 None => Err(vm.make_error("badarg")),
             }
         }
-        ("localtime", 0) | ("universaltime", 0) => Ok(current_datetime_tuple()),
+        ("localtime", 0) => Ok(local_datetime(now_secs())),
+        ("universaltime", 0) => Ok(epoch_secs_to_datetime(now_secs())),
         ("posixtime_to_universaltime", 1) => match &args[0] {
             Term::Int(s) => Ok(epoch_secs_to_datetime(*s as i64)),
             _ => Err(vm.make_error("badarg")),
         },
         ("universaltime_to_posixtime", 1) => match datetime_to_gregorian_secs(&args[0]) {
-            Some(g) => Ok(Term::Int(g - 62167219200)),
+            Some(g) => Ok(Term::int(g - 62167219200)),
             None => Err(vm.make_error("badarg")),
         },
         ("statistics", 1) => {
-            let ms = vm.start_time.elapsed().as_millis() as i128;
-            Ok(Term::tuple(vec![Term::Int(ms), Term::Int(0)]))
+            let kind = if let Term::Atom(a) = args[0] { vm.atoms.get(a) } else { "" };
+            let ms = |us: i128| us / 1000;
+            // Time or count so far, and since the previous call.
+            let total = match kind {
+                "wall_clock" => ms(vm.start_time.elapsed().as_micros() as i128),
+                "runtime" => ms(cpu_time()),
+                "reductions" | "exact_reductions" => cpu_time() * 100,
+                "context_switches" => return Some(Ok(Term::tuple(vec![Term::int(cpu_time()), Term::Int(0)]))),
+                "garbage_collection" => return Some(Ok(Term::tuple(vec![Term::Int(0), Term::Int(0), Term::Int(0)]))),
+                "run_queue" | "total_run_queue_lengths" | "total_active_tasks" => return Some(Ok(Term::int(vm.run_queue.len() as i128))),
+                "io" => {
+                    let (input, output) = vm.traffic();
+                    let mut item = |name: &str, n: u64| Term::tuple(vec![Term::Atom(vm.intern(name)), Term::int(n as i128)]);
+                    return Some(Ok(Term::tuple(vec![item("input", input), item("output", output)])));
+                }
+                "run_queue_lengths" | "active_tasks" => return Some(Ok(Term::list(vec![Term::int(vm.run_queue.len() as i128)]))),
+                "scheduler_wall_time" | "scheduler_wall_time_all" | "microstate_accounting" => return Some(Ok(Term::Atom(vm.intern("undefined")))),
+                _ => return Some(Err(vm.make_error("badarg"))),
+            };
+            let since = total - vm.statistics.insert(kind, total).unwrap_or(0);
+            Ok(Term::tuple(vec![Term::int(total), Term::int(since)]))
         }
         ("garbage_collect", 0) | ("garbage_collect", 2) => Ok(b_atom(vm, true)),
         ("phash", 2) | ("phash2", 1 | 2) => {
@@ -1761,10 +2019,10 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 Some(Term::Int(n)) if (1..=1 << 32).contains(n) => *n,
                 _ => return Some(Err(vm.make_error("badarg"))),
             };
-            Ok(Term::Int(if f == "phash" { 1 + phash(&vm.atoms, &args[0]) as i128 % range } else { phash2(&vm.atoms, &args[0]) as i128 % range }))
+            Ok(Term::int(if f == "phash" { 1 + phash(&vm.atoms, &args[0]) as i128 % (range as i128) } else { phash2(&vm.atoms, &args[0]) as i128 % (range as i128) }))
         }
         ("binary_to_existing_atom", 1) | ("binary_to_existing_atom", 2) => match &args[0] {
-            Term::Bin(b) if b.bit_len % 8 == 0 => {
+            Term::Bin(b) if b.bit_len() % 8 == 0 => {
                 let s = String::from_utf8_lossy(&b.to_bytes_aligned()).to_string();
                 if let Some(&id) = vm.atoms.by_name.get(s.as_str()) {
                     Ok(Term::Atom(id))
@@ -1807,8 +2065,9 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                         vm.intern(&format!("-fun/{}-", entry_label)),
                         *arity,
                     ),
+                    FunVal::Unknown { module, index, arity, .. } => (*module, vm.intern(&format!("-fun/{index}-")), *arity),
                 };
-                Ok(Term::tuple(vec![Term::Atom(m), Term::Atom(f_atom), Term::Int(ar as i128)]))
+                Ok(Term::tuple(vec![Term::Atom(m), Term::Atom(f_atom), Term::int(ar as i128)]))
             }
             _ => Err(vm.make_error("badarg")),
         },
@@ -1851,7 +2110,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     Err(e) => Err(e),
                 }
             } else if let Term::Int(cmd) = args[1] {
-                vm.inet_control(pid, id, cmd, &bytes)
+                vm.inet_control(pid, id, cmd as i128, &bytes)
             } else {
                 Err(vm.make_error("badarg"))
             }
@@ -1906,14 +2165,11 @@ fn arith_bin(vm: &mut Vm, a: &Term, b: &Term, op: char) -> Result<Term, Exc> {
             '*' => x.checked_mul(*y),
             _ => None,
         };
-        if let Some(r) = opt {
-            Ok(Term::Int(r))
-        } else {
-            let bx = BigInt::from_i128(*x);
-            let by = BigInt::from_i128(*y);
-            let r = match op { '+' => bx.add(&by), '-' => bx.sub(&by), _ => bx.mul(&by) };
-            Ok(Term::from_bigint(r))
-        }
+        // The result of two 64-bit integers fits in 128 bits.
+        Ok(opt.map(Term::Int).unwrap_or_else(|| {
+            let (x, y) = (*x as i128, *y as i128);
+            Term::int(match op { '+' => x + y, '-' => x - y, _ => x * y })
+        }))
     } else if let (Some(bx), Some(by)) = (a.as_bigint(), b.as_bigint()) {
         let r = match op { '+' => bx.add(&by), '-' => bx.sub(&by), _ => bx.mul(&by) };
         Ok(Term::from_bigint(r))
@@ -1925,6 +2181,8 @@ fn arith_bin(vm: &mut Vm, a: &Term, b: &Term, op: char) -> Result<Term, Exc> {
 fn bitwise_bin(vm: &mut Vm, a: &Term, b: &Term, op: char) -> Result<Term, Exc> {
     if let (Term::Int(x), Term::Int(y)) = (a, b) {
         Ok(Term::Int(match op { '&' => x & y, '|' => x | y, _ => x ^ y }))
+    } else if let (Some(x), Some(y)) = (a.as_i128(), b.as_i128()) {
+        Ok(Term::int(match op { '&' => x & y, '|' => x | y, _ => x ^ y }))
     } else if let (Some(bx), Some(by)) = (a.as_bigint(), b.as_bigint()) {
         // BigInt bitwise via two's complement
         let nbits = bx.bit_len().max(by.bit_len()) + 2;
@@ -1953,15 +2211,17 @@ fn bitwise_bin(vm: &mut Vm, a: &Term, b: &Term, op: char) -> Result<Term, Exc> {
 }
 
 fn bitshift(vm: &mut Vm, a: &Term, b: &Term, left: bool) -> Result<Term, Exc> {
-    let (bi, shift) = match (a.as_bigint(), b) {
-        (Some(bi), Term::Int(s)) => (bi, *s),
-        _ => return Err(vm.make_error("badarith")),
-    };
-    let s = if left { shift } else { -shift };
+    let (Term::Int(shift), true) = (b, a.is_integer()) else { return Err(vm.make_error("badarith")) };
+    let s = if left { *shift } else { shift.saturating_neg() };
+    if let Term::Int(n) = a {
+        if s <= 0 { return Ok(Term::Int(n >> s.unsigned_abs().min(63))); }
+        if s < 64 { return Ok(Term::int((*n as i128) << s)); }
+    }
+    let bi = a.as_bigint().unwrap();
     if s >= 0 {
         Ok(Term::from_bigint(bi.shl(s as usize)))
     } else {
-        let rsh = (-s) as usize;
+        let rsh = s.unsigned_abs() as usize;
         if bi.neg {
             // Arithmetic right shift for negative integers: floor(bi / 2^rsh)
             let mut q = bi.shr_trunc(rsh);
@@ -1979,28 +2239,24 @@ fn bitshift(vm: &mut Vm, a: &Term, b: &Term, left: bool) -> Result<Term, Exc> {
 }
 
 fn binary_part_impl(vm: &mut Vm, b: &BinVal, pos_t: &Term, len_t: &Term) -> Result<Term, Exc> {
-    if b.bit_len % 8 != 0 { return Err(vm.make_error("badarg")); }
-    let byte_len = (b.bit_len / 8) as i128;
+    if b.bit_len() % 8 != 0 { return Err(vm.make_error("badarg")); }
+    let byte_len = (b.bit_len() / 8) as i128;
     let (pos, len) = match (pos_t, len_t) {
-        (Term::Int(p), Term::Int(l)) => (*p, *l),
+        (Term::Int(p), Term::Int(l)) => (*p as i128, *l as i128),
         _ => return Err(vm.make_error("badarg")),
     };
     let (start, size) = if len < 0 { (pos + len, -len) } else { (pos, len) };
     if start < 0 || start + size > byte_len {
         return Err(vm.make_error("badarg"));
     }
-    Ok(Term::Bin(BinVal {
-        bytes: b.bytes.clone(),
-        bit_offset: b.bit_offset + (start as usize) * 8,
-        bit_len: (size as usize) * 8,
-    }))
+    Ok(Term::Bin(b.part((start as usize) * 8, (size as usize) * 8)))
 }
 
 pub fn collect_iolist(t: &Term, out: &mut Vec<u8>) -> Result<(), ()> {
     match t {
         Term::Nil => Ok(()),
         Term::Bin(b) => {
-            if b.bit_len % 8 != 0 { return Err(()); }
+            if b.bit_len() % 8 != 0 { return Err(()); }
             out.extend_from_slice(&b.to_bytes_aligned());
             Ok(())
         }
@@ -2008,9 +2264,12 @@ pub fn collect_iolist(t: &Term, out: &mut Vec<u8>) -> Result<(), ()> {
             out.push(*n as u8);
             Ok(())
         }
-        Term::Cons(p) => {
-            collect_iolist(&p.0, out)?;
-            collect_iolist(&p.1, out)
+        Term::Cons(_) => {
+            let mut l = t.cells();
+            for x in &mut l { collect_iolist(&x, out)?; }
+            // The last tail can only be a binary.
+            if matches!(l.rest(), Term::Int(_)) { return Err(()); }
+            collect_iolist(l.rest(), out)
         }
         _ => Err(()),
     }
@@ -2039,21 +2298,21 @@ fn collect_bitlist(t: &Term) -> Result<BinVal, ()> {
                 Ok(())
             }
             Term::Bin(b) => {
-                if *bl % 8 == 0 && b.bit_offset % 8 == 0 && b.bit_len % 8 == 0 {
-                    let s = b.bit_offset / 8;
-                    bytes.extend_from_slice(&b.bytes[s..s + b.bit_len / 8]);
-                    *bl += b.bit_len;
+                if *bl % 8 == 0 && b.bit_offset() % 8 == 0 && b.bit_len() % 8 == 0 {
+                    let s = b.bit_offset() / 8;
+                    bytes.extend_from_slice(&b.bytes()[s..s + b.bit_len() / 8]);
+                    *bl += b.bit_len();
                 } else {
-                    for i in 0..b.bit_len { push_bit(bytes, bl, b.get_bit(i)); }
+                    for i in 0..b.bit_len() { push_bit(bytes, bl, b.get_bit(i)); }
                 }
                 Ok(())
             }
-            Term::Cons(p) => { walk(&p.0, bytes, bl)?; walk(&p.1, bytes, bl) }
+            Term::Cons(_) => { let mut l = t.cells(); for x in &mut l { walk(&x, bytes, bl)?; } walk(l.rest(), bytes, bl) }
             _ => Err(()),
         }
     }
     walk(t, &mut bw_bytes, &mut bit_len)?;
-    Ok(BinVal { bytes: Rc::new(bw_bytes), bit_offset: 0, bit_len })
+    Ok(BinVal::new(bw_bytes, bit_len))
 }
 
 // ============================================================================
@@ -2109,9 +2368,9 @@ fn map_next(vm: &mut Vm, path: &Term, map: &Term, mode: &Term) -> Result<Term, E
     let Term::Map(entries) = map else { return Err(vm.make_error("badarg")); };
     if matches!(mode, Term::Nil | Term::Cons(_)) {
         let Term::Int(i) = path else { return Err(vm.make_error("badarg")); };
-        if *i < 0 || *i > entries.len() as i128 { return Err(vm.make_error("badarg")); }
+        if *i < 0 || *i > entries.len() as i64 { return Err(vm.make_error("badarg")); }
         let pairs: Vec<Term> = entries.iter_from(*i as usize).map(|(k, v)| Term::tuple(vec![k.0.clone(), v.clone()])).collect();
-        return Ok(pairs.into_iter().rev().fold(mode.clone(), |acc, pair| Term::cons(pair, acc)));
+        return Ok(Term::list_with(pairs, mode.clone()));
     }
     if !matches!(mode, Term::Atom(a) if vm.atoms.get(*a) == "iterator") {
         return Err(vm.make_error("badarg"));
@@ -2120,24 +2379,20 @@ fn map_next(vm: &mut Vm, path: &Term, map: &Term, mode: &Term) -> Result<Term, E
     let mut tail = Term::Atom(vm.intern("none"));
     const BATCH: usize = 32;
     if let Term::Int(i) = path {
-        if *i < 0 || *i > entries.len() as i128 { return Err(vm.make_error("badarg")); }
+        if *i < 0 || *i > entries.len() as i64 { return Err(vm.make_error("badarg")); }
         for (k,v) in entries.iter_from(*i as usize).take(BATCH) {
             items.push((k.0.clone(),v.clone()));
         }
         let next = *i as usize + items.len();
-        if next < entries.len() { tail = Term::cons(Term::Int(next as i128),map.clone()); }
+        if next < entries.len() { tail = Term::cons(Term::int(next as i128),map.clone()); }
     } else {
-        let mut rest = path;
-        while let Term::Cons(cell) = rest {
-            if items.len() == BATCH {
-                tail = Term::cons(rest.clone(), map.clone());
-                break;
-            }
-            let Some(v) = entries.get(&OrdTerm(cell.0.clone())) else { return Err(vm.make_error("badarg")); };
-            items.push((cell.0.clone(), v.clone()));
-            rest = &cell.1;
+        let mut keys = path.cells();
+        for key in keys.by_ref().take(BATCH) {
+            let Some(v) = entries.get(OrdTerm::of(&key)) else { return Err(vm.make_error("badarg")); };
+            items.push(((*key).clone(), v.clone()));
         }
-        if !matches!(rest, Term::Nil | Term::Cons(_)) { return Err(vm.make_error("badarg")); }
+        if !keys.rest().is_list() { return Err(vm.make_error("badarg")); }
+        if !keys.at_end() { tail = Term::cons(keys.rest().clone(), map.clone()); }
     }
     for (k,v) in items.into_iter().rev() { tail = Term::tuple(vec![k,v,tail]); }
     Ok(tail)
@@ -2231,30 +2486,43 @@ fn bif_maps(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
 
 // Shared binary search primitives used by the OTP binary and string modules.
 fn binary_search_bif(vm: &mut Vm, f: &str, args: &[Term]) -> Result<Term, Exc> {
+    let compiled = |t: &Term, name: &str| match t {
+        Term::Tuple(t) if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == name) => Some(t[1].clone()),
+        _ => None,
+    };
     let pattern = &args[if f == "compile_pattern" { 0 } else { 1 }];
-    let raw = match pattern {
-        Term::Tuple(t) if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "kylix_pattern") => &t[1],
-        other => other,
-    };
-    let items = match raw {
-        Term::Bin(_) => vec![raw.clone()],
-        _ => raw.to_vec().ok_or_else(|| vm.make_error("badarg"))?,
-    };
-    if items.is_empty() { return Err(vm.make_error("badarg")); }
-    let mut patterns = Vec::new();
-    for item in items {
+    // The bytes that begin a pattern. Patterns of one byte each are only this, and compile to it.
+    let mut first = [0u8; 32];
+    let has = |first: &[u8; 32], b: u8| first[b as usize / 8] >> (b % 8) & 1 != 0;
+    let mut items = vec![];
+    if let Some(Term::Bin(set)) = compiled(pattern, "kylix_bytes") { first.copy_from_slice(set.as_slice()); } else {
+        let raw = compiled(pattern, "kylix_pattern").unwrap_or_else(|| pattern.clone());
+        items = match raw {
+            Term::Bin(_) => vec![raw],
+            _ => raw.to_vec().filter(|l| !l.is_empty()).ok_or_else(|| vm.make_error("badarg"))?,
+        };
+    }
+    let mut patterns = Vec::with_capacity(items.len());
+    for item in &items {
         match item {
-            Term::Bin(b) if b.bit_len > 0 && b.bit_len % 8 == 0 => patterns.push(b.to_bytes_aligned()),
+            Term::Bin(b) if b.bit_len() > 0 && b.bit_len() % 8 == 0 => {
+                let b = b.aligned();
+                first[b[0] as usize / 8] |= 1 << (b[0] % 8);
+                patterns.push(b);
+            }
             _ => return Err(vm.make_error("badarg")),
         }
     }
+    let single = patterns.iter().all(|p| p.len() == 1);
     if f == "compile_pattern" {
-        return Ok(Term::tuple(vec![Term::Atom(vm.intern("kylix_pattern")),raw.clone()]));
+        let (name, value) = if single { ("kylix_bytes", Term::Bin(BinVal::copy(&first))) } else { ("kylix_pattern", Term::list(items.clone())) };
+        return Ok(Term::tuple(vec![Term::Atom(vm.intern(name)), value]));
     }
-    let data = match &args[0] {
-        Term::Bin(b) if b.bit_len % 8 == 0 => b.to_bytes_aligned(),
+    let whole = match &args[0] {
+        Term::Bin(b) if b.bit_len() % 8 == 0 => b,
         _ => return Err(vm.make_error("badarg")),
     };
+    let data = whole.aligned();
     let (mut start, mut end) = (0, data.len());
     let mut global = f == "matches";
     let (mut trim,mut trim_all) = (false,false);
@@ -2272,7 +2540,7 @@ fn binary_search_bif(vm: &mut Vm, f: &str, args: &[Term]) -> Result<Term, Exc> {
                         if let [Term::Int(pos), Term::Int(len)] = range.as_slice() {
                             if let Some(last) = pos.checked_add(*len) {
                                 let (a,b) = ((*pos).min(last),(*pos).max(last));
-                                if a >= 0 && b <= data.len() as i128 {
+                                if a >= 0 && b <= data.len() as i64 {
                                     (start,end) = (a as usize,b as usize);
                                     continue;
                                 }
@@ -2287,15 +2555,19 @@ fn binary_search_bif(vm: &mut Vm, f: &str, args: &[Term]) -> Result<Term, Exc> {
     }
     let mut out = Vec::new();
     let mut prev = 0;
-    let bin = |s: &[u8]| Term::Bin(BinVal::from_bytes(s.to_vec()));
+    let bin = |from: usize, to: usize| Term::Bin(whole.part(from * 8, (to - from) * 8));
     while start < end {
-        let size = patterns.iter().filter(|pat| data[start..end].starts_with(pat))
-            .map(Vec::len).max().unwrap_or(0);
+        let next = match &patterns[..] {
+            [pat] => data[start..end].iter().position(|b| *b == pat[0]),
+            _ => data[start..end].iter().position(|b| has(&first, *b)),
+        };
+        match next { Some(n) => start += n, None => break }
+        let size = if single { 1 } else { patterns.iter().filter(|pat| data[start..end].starts_with(pat)).map(|p| p.len()).max().unwrap_or(0) };
         if size == 0 { start += 1; continue; }
         if f == "split" {
-            if !trim_all || start > prev { out.push(bin(&data[prev..start])); }
+            if !trim_all || start > prev { out.push(bin(prev, start)); }
         } else {
-            let position = Term::tuple(vec![Term::Int(start as i128), Term::Int(size as i128)]);
+            let position = Term::tuple(vec![Term::int(start as i128), Term::int(size as i128)]);
             if f == "match" { return Ok(position); }
             out.push(position);
         }
@@ -2305,9 +2577,9 @@ fn binary_search_bif(vm: &mut Vm, f: &str, args: &[Term]) -> Result<Term, Exc> {
     }
     if f == "match" { return Ok(Term::Atom(vm.intern("nomatch"))); }
     if f == "split" {
-        if !trim_all || prev < data.len() { out.push(bin(&data[prev..])); }
+        if !trim_all || prev < data.len() { out.push(bin(prev, data.len())); }
         if trim {
-            while matches!(out.last(),Some(Term::Bin(b)) if b.bit_len == 0) { out.pop(); }
+            while matches!(out.last(),Some(Term::Bin(b)) if b.bit_len() == 0) { out.pop(); }
         }
     }
     Ok(Term::list(out))
@@ -2323,7 +2595,7 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             }
         }
         ("referenced_byte_size", 1) => match &args[0] {
-            Term::Bin(b) => Ok(Term::Int(b.bytes.len() as i128)),
+            Term::Bin(b) => Ok(Term::int(b.bytes().len() as i128)),
             _ => Err(vm.make_error("badarg")),
         },
         ("encode_unsigned" | "decode_unsigned", 1 | 2) => {
@@ -2341,7 +2613,7 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
                 }
             } else {
                 match &args[0] {
-                    Term::Bin(b) if b.bit_len % 8 == 0 => {
+                    Term::Bin(b) if b.bit_len() % 8 == 0 => {
                         let mut bytes = b.to_bytes_aligned();
                         if little { bytes.reverse(); }
                         Ok(Term::from_bigint(BigInt::from_be_unsigned(&bytes)))
@@ -2352,7 +2624,7 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
         }
         ("longest_common_prefix" | "longest_common_suffix", 1) => {
             let bins = args[0].to_vec().and_then(|items| items.iter().map(|v| match v {
-                Term::Bin(b) if b.bit_len % 8 == 0 => Some(b.to_bytes_aligned()),
+                Term::Bin(b) if b.bit_len() % 8 == 0 => Some(b.to_bytes_aligned()),
                 _ => None,
             }).collect::<Option<Vec<_>>>());
             match bins {
@@ -2360,14 +2632,18 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
                     if f == "longest_common_suffix" { for b in &mut bins { b.reverse(); } }
                     let n = bins[1..].iter().fold(bins[0].len(), |n,b|
                         bins[0][..n].iter().zip(b).take_while(|(x,y)| x == y).count());
-                    Ok(Term::Int(n as i128))
+                    Ok(Term::int(n as i128))
                 }
                 _ => Err(vm.make_error("badarg")),
             }
         }
-        ("copy", 1) => Ok(args[0].clone()),
+        // It serves to let go of a big binary of which this one is a part.
+        ("copy", 1) => match &args[0] {
+            Term::Bin(b) if b.bit_len() % 8 == 0 => Ok(Term::Bin(BinVal::from_bytes(b.to_bytes_aligned()))),
+            _ => Err(vm.make_error("badarg")),
+        },
         ("copy", 2) => match (&args[0], &args[1]) {
-            (Term::Bin(b), Term::Int(n)) if b.bit_len % 8 == 0 && *n >= 0 => {
+            (Term::Bin(b), Term::Int(n)) if b.bit_len() % 8 == 0 && *n >= 0 => {
                 let src = b.to_bytes_aligned();
                 let mut out = Vec::with_capacity(src.len() * (*n as usize));
                 for _ in 0..(*n as usize) { out.extend_from_slice(&src); }
@@ -2376,20 +2652,20 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             _ => Err(vm.make_error("badarg")),
         },
         ("at", 2) => match (&args[0], &args[1]) {
-            (Term::Bin(b), Term::Int(i)) if b.bit_len % 8 == 0 && *i >= 0 => {
-                let bytes = b.to_bytes_aligned();
-                if (*i as usize) < bytes.len() { Ok(Term::Int(bytes[*i as usize] as i128)) } else { Err(vm.make_error("badarg")) }
+            (Term::Bin(b), Term::Int(i)) if b.bit_len() % 8 == 0 && *i >= 0 => {
+                let bytes = b.aligned();
+                if (*i as usize) < bytes.len() { Ok(Term::int(bytes[*i as usize] as i128)) } else { Err(vm.make_error("badarg")) }
             }
             _ => Err(vm.make_error("badarg")),
         },
         ("first", 1) => match &args[0] {
-            Term::Bin(b) if b.bit_len >= 8 => Ok(Term::Int(b.to_bytes_aligned()[0] as i128)),
+            Term::Bin(b) if b.bit_len() >= 8 => Ok(Term::int(b.aligned()[0] as i128)),
             _ => Err(vm.make_error("badarg")),
         },
         ("last", 1) => match &args[0] {
-            Term::Bin(b) if b.bit_len >= 8 && b.bit_len % 8 == 0 => {
-                let bytes = b.to_bytes_aligned();
-                Ok(Term::Int(*bytes.last().unwrap() as i128))
+            Term::Bin(b) if b.bit_len() >= 8 && b.bit_len() % 8 == 0 => {
+                let bytes = b.aligned();
+                Ok(Term::int(*bytes.last().unwrap() as i128))
             }
             _ => Err(vm.make_error("badarg")),
         },
@@ -2398,13 +2674,7 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
             _ => Err(vm.make_error("badarg")),
         },
         ("part", 3) => match (&args[0], &args[1], &args[2]) {
-            (Term::Bin(b), Term::Int(pos), Term::Int(len)) if b.bit_len % 8 == 0 => {
-                let bytes = b.to_bytes_aligned();
-                let (s, e) = if *len >= 0 { (*pos, *pos + *len) } else { (*pos + *len, *pos) };
-                if s >= 0 && e >= s && (e as usize) <= bytes.len() {
-                    Ok(Term::Bin(BinVal::from_bytes(bytes[s as usize..e as usize].to_vec())))
-                } else { Err(vm.make_error("badarg")) }
-            }
+            (Term::Bin(b), pos, len) => binary_part_impl(vm, b, pos, len),
             _ => Err(vm.make_error("badarg")),
         },
         ("compile_pattern", 1) | ("match" | "matches" | "split", 2 | 3) =>
@@ -2424,7 +2694,7 @@ fn decode_unicode_input(term: &Term, in_latin1: bool, out: &mut String) -> Resul
                 Err((false, Term::list(vec![term.clone()])))
             }
         }
-        Term::Bin(b) if b.bit_len % 8 == 0 => {
+        Term::Bin(b) if b.bit_len() % 8 == 0 => {
             let bytes = b.to_bytes_aligned();
             if in_latin1 {
                 for byte in bytes {
@@ -2449,17 +2719,9 @@ fn decode_unicode_input(term: &Term, in_latin1: bool, out: &mut String) -> Resul
             }
         }
         Term::Cons(_) => {
-            let mut cur = term;
-            loop {
-                match cur {
-                    Term::Nil => return Ok(()),
-                    Term::Cons(cell) => {
-                        decode_unicode_input(&cell.0, in_latin1, out)?;
-                        cur = &cell.1;
-                    }
-                    other => return decode_unicode_input(other, in_latin1, out),
-                }
-            }
+            let mut l = term.cells();
+            for x in &mut l { decode_unicode_input(&x, in_latin1, out)?; }
+            if l.at_end() { Ok(()) } else { decode_unicode_input(l.rest(), in_latin1, out) }
         }
         _ => Err((false, term.clone())),
     }
@@ -2468,8 +2730,8 @@ fn decode_unicode_input(term: &Term, in_latin1: bool, out: &mut String) -> Resul
 fn bif_unicode(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("bin_is_7bit", 1) => match &args[0] {
-            Term::Bin(b) if b.bit_len % 8 == 0 => Ok(b_atom(vm, b.to_bytes_aligned().is_ascii())),
-            _ => Err(vm.make_error("badarg")),
+            Term::Bin(b) if b.bit_len() % 8 == 0 => Ok(b_atom(vm, b.to_bytes_aligned().is_ascii())),
+            _ => Ok(b_atom(vm, false)),
         },
         ("characters_to_list", 1) | ("characters_to_list", 2) => {
             if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
@@ -2565,12 +2827,12 @@ pub fn term_to_utf8_string(t: &Term) -> Result<String, ()> {
                 Ok(())
             }
             Term::Bin(b) => {
-                if b.bit_len % 8 != 0 { return Err(()); }
+                if b.bit_len() % 8 != 0 { return Err(()); }
                 let st = String::from_utf8(b.to_bytes_aligned()).map_err(|_| ())?;
                 out.push_str(&st);
                 Ok(())
             }
-            Term::Cons(p) => { walk(&p.0, out)?; walk(&p.1, out) }
+            Term::Cons(_) => { let mut l = t.cells(); for x in &mut l { walk(&x, out)?; } walk(l.rest(), out) }
             _ => Err(()),
         }
     }
@@ -2717,7 +2979,7 @@ fn bif_os(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         },
         ("perf_counter", 0) => {
             let ns = vm.start_time.elapsed().as_nanos() as i128;
-            Ok(Term::Int(ns))
+            Ok(Term::int(ns))
         }
         ("set_signal", 2) => match (&args[0], &args[1]) {
             (Term::Atom(s), Term::Atom(o)) if signals::set_signal(vm.atoms.get(*s), vm.atoms.get(*o)) => Ok(Term::Atom(vm.intern("ok"))),
@@ -2738,7 +3000,7 @@ fn bif_os(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             let mega = secs / 1_000_000;
             let rem_s = secs % 1_000_000;
             let us = d.subsec_micros() as i128;
-            Ok(Term::tuple(vec![Term::Int(mega), Term::Int(rem_s), Term::Int(us)]))
+            Ok(Term::tuple(vec![Term::int(mega), Term::int(rem_s), Term::int(us)]))
         }
         _ => return None,
     })
@@ -2805,13 +3067,12 @@ fn encode_etf_atom(a: AtomId, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
 }
 
 fn encode_etf_inner(term: &Term, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
-    const NODE: &[u8] = b"\x77\x0dnonode@nohost";
     let size = |out: &mut Vec<u8>, tag: u8, n: usize| { out.push(tag); out.extend((n as u32).to_be_bytes()); };
     match term {
         Term::Int(n) => match (u8::try_from(*n), i32::try_from(*n)) {
             (Ok(n), _) => out.extend([97, n]), // SMALL_INTEGER_EXT
             (_, Ok(n)) => size(out, 98, n as usize), // INTEGER_EXT
-            _ => encode_etf_bigint(&BigInt::from_i128(*n), out),
+            _ => encode_etf_bigint(&BigInt::from_i128(*n as i128), out),
         },
         Term::BigInt(n) => encode_etf_bigint(n, out),
         Term::Float(f) if o.minor == 0 => {
@@ -2828,20 +3089,15 @@ fn encode_etf_inner(term: &Term, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
         Term::Atom(a) => encode_etf_atom(*a, vm, o, out),
         Term::Nil => out.push(106), // NIL_EXT
         Term::Cons(_) => {
-            let (mut n, mut text, mut tail) = (0usize, true, term);
-            while let Term::Cons(c) = tail {
+            let (mut n, mut text, mut l) = (0usize, true, term.cells());
+            for x in &mut l {
                 n += 1;
-                text &= matches!(c.0, Term::Int(0..=255));
-                tail = &c.1;
+                text &= matches!(*x, Term::Int(0..=255));
             }
-            let text = text && n <= 65535 && matches!(tail, Term::Nil);
+            let text = text && n <= 65535 && l.at_end();
             if text { out.push(107); out.extend((n as u16).to_be_bytes()); } else { size(out, 108, n); } // STRING_EXT, LIST_EXT
-            let mut at = term;
-            while let Term::Cons(c) = at {
-                match c.0 { Term::Int(b) if text => out.push(b as u8), _ => encode_etf_inner(&c.0, vm, o, out) }
-                at = &c.1;
-            }
-            if !text { encode_etf_inner(tail, vm, o, out); }
+            for x in term.cells() { match *x { Term::Int(b) if text => out.push(b as u8), _ => encode_etf_inner(&x, vm, o, out) } }
+            if !text { encode_etf_inner(l.rest(), vm, o, out); }
         }
         Term::Tuple(v) => {
             if v.len() <= 255 { out.extend([104, v.len() as u8]); } else { size(out, 105, v.len()); } // SMALL_, LARGE_TUPLE_EXT
@@ -2849,7 +3105,7 @@ fn encode_etf_inner(term: &Term, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
         }
         Term::Bin(b) => {
             let bytes = b.to_bytes_aligned();
-            if b.bit_len % 8 == 0 { size(out, 109, bytes.len()); } else { size(out, 77, bytes.len()); out.push((b.bit_len % 8) as u8); } // (BIT_)BINARY_EXT
+            if b.bit_len() % 8 == 0 { size(out, 109, bytes.len()); } else { size(out, 77, bytes.len()); out.push((b.bit_len() % 8) as u8); } // (BIT_)BINARY_EXT
             out.extend(bytes);
         }
         Term::Map(m) => {
@@ -2857,20 +3113,30 @@ fn encode_etf_inner(term: &Term, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
             for (k, v) in m.iter() { encode_etf_inner(&k.0, vm, o, out); encode_etf_inner(v, vm, o, out); }
         }
         Term::Pid(id) => {
+            let (node, creation, id, serial) = vm.atoms.nodes.parts(*id);
             out.push(88); // NEW_PID_EXT
-            out.extend(NODE);
-            for word in [*id as u32, 0, 0] { out.extend(word.to_be_bytes()); }
+            encode_etf_atom(node, vm, o, out);
+            for word in [id as u32, serial, creation] { out.extend(word.to_be_bytes()); }
         }
-        Term::Ref(id) => {
+        Term::Handle(h) if matches!(h.resource, Resource::Remote(..)) => {
+            let Resource::Remote(node, words) = &h.resource else { unreachable!() };
+            let (node, creation) = vm.atoms.nodes.node_at(*node);
+            out.extend([90, 0, words.len() as u8]);
+            encode_etf_atom(node, vm, o, out);
+            for word in std::iter::once(&creation).chain(words) { out.extend(word.to_be_bytes()); }
+        }
+        Term::Ref(_) | Term::Handle(_) => {
+            let id = &term.ref_id().unwrap();
             out.extend([90, 0, 3]); // NEWER_REFERENCE_EXT
-            out.extend(NODE);
-            for word in [0, *id as u32, (*id >> 32) as u32, 0] { out.extend(word.to_be_bytes()); }
+            encode_etf_atom(vm.atoms.nodes.this, vm, o, out);
+            for word in [vm.atoms.nodes.creation, *id as u32, (*id >> 32) as u32, 0] { out.extend(word.to_be_bytes()); }
         }
         Term::Port(id) => {
+            let (node, creation, number, serial) = vm.atoms.nodes.parts(*id);
             out.push(120); // V4_PORT_EXT
-            out.extend(NODE);
-            out.extend(id.to_be_bytes());
-            out.extend([0; 4]);
+            encode_etf_atom(node, vm, o, out);
+            out.extend((number | (serial as u64) << 32).to_be_bytes());
+            out.extend(creation.to_be_bytes());
         }
         Term::Fun(f) => match &**f {
             FunVal::Export { module, func, arity } => {
@@ -2879,17 +3145,24 @@ fn encode_etf_inner(term: &Term, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
                 encode_etf_atom(*func, vm, o, out);
                 out.extend([97, *arity as u8]);
             }
-            FunVal::Local { module, code, entry_label, arity, env } => {
-                let code = &vm.modules[*code];
-                let (index, uniq) = code.lambdas.iter().find(|l| l.label == *entry_label).map_or((0, 0), |l| (l.index, l.uniq));
+            FunVal::Local { module, arity, env, .. } | FunVal::Unknown { module, arity, env, .. } => {
+                let (md5, index, uniq) = match &**f {
+                    FunVal::Local { code, entry_label, .. } => {
+                        let code = &vm.modules[*code];
+                        let (index, uniq) = code.lambdas.iter().find(|l| l.label == *entry_label).map_or((0, 0), |l| (l.index, l.uniq as i64));
+                        (&code.md5, index, uniq)
+                    }
+                    FunVal::Unknown { md5, index, uniq, .. } => (md5, *index, *uniq),
+                    FunVal::Export { .. } => unreachable!(),
+                };
                 let start = out.len();
                 size(out, 112, 0); // NEW_FUN_EXT, its size is filled in below
                 out.push(*arity as u8);
-                out.extend(code.md5.iter().copied().chain(std::iter::repeat(0)).take(16));
+                out.extend(md5.iter().copied().chain(std::iter::repeat(0)).take(16));
                 out.extend((index as u32).to_be_bytes());
                 out.extend((env.len() as u32).to_be_bytes());
                 encode_etf_atom(*module, vm, o, out);
-                for n in [index as i128, uniq.into()] { encode_etf_inner(&Term::Int(n), vm, o, out); }
+                for n in [index as i128, uniq.into()] { encode_etf_inner(&Term::int(n), vm, o, out); }
                 encode_etf_inner(&Term::Pid(vm.current.map_or(0, |i| vm.procs[i].pid)), vm, o, out);
                 for t in env { encode_etf_inner(t, vm, o, out); }
                 let len = (out.len() - start - 1) as u32;
@@ -2910,6 +3183,11 @@ fn encode_etf_bigint(bi: &BigInt, out: &mut Vec<u8>) {
 /// Decode a term. Also returns the number of bytes used.
 pub fn decode_etf(data: &[u8], atoms: &mut AtomTable) -> Result<(Term, usize), String> {
     EtfReader { data, at: 0, atoms, modules: &[], safe: false }.read_all().ok_or_else(|| "invalid external term".into())
+}
+
+/// The same, with the modules of the funs in it.
+fn decode_etf_with(data: &[u8], vm: &mut Vm) -> Option<(Term, usize)> {
+    EtfReader { data, at: 0, atoms: &mut vm.atoms, modules: &vm.modules, safe: false }.read_all()
 }
 
 struct EtfReader<'a> { data: &'a [u8], at: usize, atoms: &'a mut AtomTable, modules: &'a [BeamModule], safe: bool }
@@ -2963,12 +3241,12 @@ impl EtfReader<'_> {
                 Term::Atom(if self.safe { self.atoms.lookup(&name)? } else { self.atoms.intern(&name) })
             }
             106 => Term::Nil,
-            107 => { let n = self.short()?; Term::list(self.bytes(n)?.iter().map(|b| Term::Int((*b).into())).collect()) }
+            107 => { let n = self.short()?; Term::text(self.bytes(n)?, Term::Nil) }
             108 => {
                 let n = self.int()?;
                 let items = self.terms(n)?;
                 let tail = self.term()?;
-                items.into_iter().rev().fold(tail, |t, e| Term::cons(e, t))
+                Term::list_with(items, tail)
             }
             104 => { let n = self.byte()? as usize; Term::tuple(self.terms(n)?) }
             105 => { let n = self.int()?; Term::tuple(self.terms(n)?) }
@@ -2976,7 +3254,7 @@ impl EtfReader<'_> {
             77 => {
                 let (n, bits) = (self.int()?, self.byte()? as usize);
                 if n == 0 && bits > 0 || n > 0 && !(1..=8).contains(&bits) || n == 0 { return None; }
-                Term::Bin(BinVal { bytes: Rc::new(self.bytes(n)?.to_vec()), bit_offset: 0, bit_len: (n - 1) * 8 + bits })
+                Term::Bin(BinVal::new(self.bytes(n)?.to_vec(), (n - 1) * 8 + bits))
             }
             tag @ (110 | 111) => {
                 let n = if tag == 110 { self.byte()? as usize } else { self.int()? };
@@ -2984,25 +3262,25 @@ impl EtfReader<'_> {
                 Term::from_bigint(BigInt::from_le_unsigned(negative, self.bytes(n)?))
             }
             tag @ (88 | 103) => {
-                self.atom()?;
-                let id = self.int()?;
-                self.bytes(if tag == 88 { 8 } else { 5 })?; // serial, creation
-                Term::Pid(id as u64)
+                let node = self.atom()?;
+                let (id, serial) = (self.int()? as u32, self.int()? as u32);
+                let creation = if tag == 88 { self.int()? as u32 } else { self.byte()?.into() };
+                Term::Pid(self.atoms.nodes.pid(node, creation, id, serial))
             }
             tag @ (90 | 114) => {
                 let n = self.short()?;
-                self.atom()?;
-                self.bytes(if tag == 90 { 4 } else { 1 })?;
+                let node = self.atom()?;
+                let creation = if tag == 90 { self.int()? as u32 } else { self.byte()?.into() };
                 if n == 0 || n > 5 { return None; }
-                let words = (0..n).map(|_| self.int()).collect::<Option<Vec<_>>>()?;
-                Term::Ref(words[0] as u64 | (*words.get(1).unwrap_or(&0) as u64) << 32)
+                let words = (0..n).map(|_| self.int().map(|w| w as u32)).collect::<Option<Vec<_>>>()?;
+                self.atoms.nodes.reference(node, creation, words)
             }
             tag @ (120 | 89 | 102) => {
-                self.atom()?;
+                let node = self.atom()?;
                 let high = if tag == 120 { self.int()? } else { 0 };
                 let id = (high as u64) << 32 | self.int()? as u64;
-                self.bytes(if tag == 102 { 1 } else { 4 })?;
-                Term::Port(id)
+                let creation = if tag == 102 { self.byte()?.into() } else { self.int()? as u32 };
+                Term::Port(self.atoms.nodes.port(node, creation, id))
             }
             116 => {
                 let n = self.int()?;
@@ -3025,12 +3303,14 @@ impl EtfReader<'_> {
                 let md5 = self.bytes(16)?.to_vec();
                 let (index, free) = (self.int()?, self.int()?);
                 let module = self.atom()?;
-                self.terms(3)?; // old index, old uniq, creator
+                let old = self.terms(3)?; // index, uniq and creator
                 let env = self.terms(free)?;
-                // The version of the module that made it must be here.
-                let code = self.modules.iter().rposition(|m| m.name == module && m.md5 == md5)?;
-                let entry_label = self.modules[code].lambdas.iter().find(|l| l.index == index)?.label;
-                Term::Fun(Rc::new(FunVal::Local { module, code, entry_label, arity, env }))
+                let here = self.modules.iter().rposition(|m| m.name == module && m.md5 == md5)
+                    .and_then(|code| Some((code, self.modules[code].lambdas.iter().find(|l| l.index == index)?.label)));
+                Term::Fun(Rc::new(match here {
+                    Some((code, entry_label)) => FunVal::Local { module, code, entry_label, arity, env },
+                    None => FunVal::Unknown { module, arity, index, uniq: if let Term::Int(n) = old[1] { n as i64 } else { 0 }, md5, env },
+                }))
             }
             121 => { self.int()?; self.term()? }
             _ => return None,
@@ -3138,17 +3418,11 @@ pub fn format_term(t: &Term, atoms: &AtomTable) -> String {
                 }
             }
             let mut out = String::from("[");
-            let mut cur = t;
-            let mut first = true;
-            while let Term::Cons(p) = cur {
-                if !first { out.push(','); }
-                first = false;
-                out.push_str(&format_term(&p.0, atoms));
-                cur = &p.1;
-            }
-            if !matches!(cur, Term::Nil) {
+            let mut l = t.cells();
+            out.push_str(&l.by_ref().map(|x| format_term(&x, atoms)).collect::<Vec<_>>().join(","));
+            if !l.at_end() {
                 out.push('|');
-                out.push_str(&format_term(cur, atoms));
+                out.push_str(&format_term(l.rest(), atoms));
             }
             out.push(']');
             out
@@ -3158,9 +3432,9 @@ pub fn format_term(t: &Term, atoms: &AtomTable) -> String {
             format!("{{{}}}", inner.join(","))
         }
         Term::Bin(b) => {
-            if b.bit_len == 0 {
+            if b.bit_len() == 0 {
                 "<<>>".into()
-            } else if b.bit_len % 8 == 0 {
+            } else if b.bit_len() % 8 == 0 {
                 let bytes = b.to_bytes_aligned();
                 let printable = bytes.iter().all(|&x| (32..=126).contains(&x) || matches!(x, b'\n' | b'\r' | b'\t'));
                 if printable {
@@ -3199,11 +3473,15 @@ pub fn format_term(t: &Term, atoms: &AtomTable) -> String {
                 .collect();
             format!("#{}:{}{{{}}}", atoms.get(r.module), atoms.get(r.name), parts.join(","))
         }
-        Term::Pid(p) => format!("<0.{}.0>", p),
-        Term::Port(p) => format!("#Port<0.{}>", p),
-        Term::Ref(r) => format!("#Ref<0.0.0.{}>", r),
+        Term::Pid(p) => atoms.nodes.pid_text(*p),
+        Term::Port(p) => format!("#Port<{}>", atoms.nodes.text(*p)),
+        Term::Handle(h) if matches!(h.resource, Resource::Remote(..)) => {
+            let Resource::Remote(node, words) = &h.resource else { unreachable!() };
+            words.iter().rev().fold(format!("#Ref<{}", node + 1), |s, w| format!("{s}.{w}")) + ">"
+        }
+        Term::Ref(_) | Term::Handle(_) => format!("#Ref<0.0.0.{}>", t.ref_id().unwrap()),
         Term::Fun(f) => match &**f {
-            FunVal::Local { module, .. } => format!("#Fun<{}>", atoms.get(*module)),
+            FunVal::Local { module, .. } | FunVal::Unknown { module, .. } => format!("#Fun<{}>", atoms.get(*module)),
             FunVal::Export { module, func, arity } =>
                 format!("fun {}:{}/{arity}", format_term(&Term::Atom(*module), atoms), format_term(&Term::Atom(*func), atoms)),
         },
@@ -3233,14 +3511,38 @@ fn epoch_secs_to_datetime(secs: i64) -> Term {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
     Term::tuple(vec![
-        Term::tuple(vec![Term::Int(year as i128), Term::Int(m as i128), Term::Int(d as i128)]),
-        Term::tuple(vec![Term::Int(hour as i128), Term::Int(min as i128), Term::Int(sec as i128)]),
+        Term::tuple(vec![Term::int(year as i128), Term::int(m as i128), Term::int(d as i128)]),
+        Term::tuple(vec![Term::int(hour as i128), Term::int(min as i128), Term::int(sec as i128)]),
     ])
 }
 
-fn current_datetime_tuple() -> Term {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-    epoch_secs_to_datetime(secs)
+fn now_secs() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64 }
+
+/// `struct tm`: seconds, minutes, hours, day, month, year, week day, year day and summer time.
+#[repr(C)]
+struct Tm { fields: [i32; 9], offset: std::ffi::c_long, zone: *const u8 }
+
+// The time zone is the one of the C library: TZ or /etc/localtime.
+extern "C" {
+    fn localtime_r(time: *const i64, tm: *mut Tm) -> *mut Tm;
+    fn mktime(tm: *mut Tm) -> i64;
+    fn tzset();
+}
+
+fn local_datetime(secs: i64) -> Term {
+    let mut tm = Tm { fields: [0; 9], offset: 0, zone: std::ptr::null() };
+    // SAFETY: both pointers are to live values of the types the C library expects.
+    unsafe { tzset(); localtime_r(&secs, &mut tm); }
+    epoch_secs_to_datetime(secs + tm.offset as i64)
+}
+
+/// The instant of a local time, given as if it were universal.
+fn local_to_epoch(local: i64, dst: i32) -> i64 {
+    // Days and seconds out of their range are valid for mktime: 1970-01-01 plus the rest.
+    let (days, rest) = (local.div_euclid(86400) as i32, local.rem_euclid(86400) as i32);
+    let mut tm = Tm { fields: [rest % 60, rest / 60 % 60, rest / 3600, 1 + days, 0, 70, 0, 0, dst], offset: 0, zone: std::ptr::null() };
+    // SAFETY: as above.
+    unsafe { mktime(&mut tm) }
 }
 
 fn datetime_to_gregorian_secs(dt: &Term) -> Option<i128> {
@@ -3257,7 +3559,7 @@ fn datetime_to_gregorian_secs(dt: &Term) -> Option<i128> {
                         let doy = (153 * (if *mo > 2 { *mo - 3 } else { *mo + 9 }) + 2) / 5 + *da - 1;
                         let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
                         let days = era * 146097 + doe - 719468 + 719528; // from year 0
-                        return Some(days * 86400 + *h * 3600 + *mi * 60 + *s);
+                        return Some((days * 86400 + *h * 3600 + *mi * 60 + *s) as i128);
                     }
                 }
             }
@@ -3281,79 +3583,6 @@ fn datetime_to_gregorian_secs(dt: &Term) -> Option<i128> {
 // ============================================================================
 // 11. Additional Stdlib & OTP Modules (calendar, base64, crypto, re, etc.)
 // ============================================================================
-
-pub fn sha1_digest(data: &[u8]) -> [u8; 20] {
-    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 { msg.push(0); }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 80];
-        for i in 0..16 { w[i] = u32::from_be_bytes([chunk[4*i], chunk[4*i+1], chunk[4*i+2], chunk[4*i+3]]); }
-        for i in 16..80 { w[i] = (w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16]).rotate_left(1); }
-        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
-        for i in 0..80 {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
-                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
-                _ => (b ^ c ^ d, 0xCA62C1D6u32),
-            };
-            let temp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[i]);
-            e = d; d = c; c = b.rotate_left(30); b = a; a = temp;
-        }
-        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b); h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d); h[4] = h[4].wrapping_add(e);
-    }
-    let mut out = [0u8; 20];
-    for i in 0..5 { out[4*i..4*i+4].copy_from_slice(&h[i].to_be_bytes()); }
-    out
-}
-
-pub fn sha256_digest(data: &[u8], mut h: [u32; 8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
-    ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 { msg.push(0); }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 { w[i] = u32::from_be_bytes([chunk[4*i], chunk[4*i+1], chunk[4*i+2], chunk[4*i+3]]); }
-        for i in 16..64 {
-            let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
-            let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
-            w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g; g = f; f = e; e = d.wrapping_add(t1);
-            d = c; c = b; b = a; a = t1.wrapping_add(t2);
-        }
-        let vals = [a, b, c, d, e, f, g, hh];
-        for i in 0..8 { h[i] = h[i].wrapping_add(vals[i]); }
-    }
-    let mut out = [0u8; 32];
-    for i in 0..8 { out[4*i..4*i+4].copy_from_slice(&h[i].to_be_bytes()); }
-    out
-}
 
 /// Drivers are part of the VM: none can be loaded or unloaded.
 fn bif_erl_ddll(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
@@ -3434,7 +3663,7 @@ fn re_options(vm: &Vm, t: &Term) -> Option<ReOptions> {
     let name = |t: &Term| if let Term::Atom(a) = t { Some(vm.atoms.get(*a).to_string()) } else { None };
     for option in t.to_vec()? {
         if let Term::Tuple(v) = &option {
-            let number = |t: &Term| if let Term::Int(n) = t { u64::try_from(*n).ok() } else { None };
+            let number = |t: &Term| t.as_i128().and_then(|n| u64::try_from(n).ok());
             match (name(&v[0])?.as_str(), &v[1..]) {
                 ("newline", [nl]) => {
                     o.compile.newline = match name(nl)?.as_str() {
@@ -3500,23 +3729,20 @@ fn re_compile(vm: &mut Vm, pattern: Vec<u8>, options: &regex::Options) -> Result
             vm.regex_cache.insert(key, re.clone());
             Ok(re)
         }
-        Err((text, at)) => Err(Term::tuple(vec![Term::string(&text), Term::Int(at as i128)])),
+        Err((text, at)) => Err(Term::tuple(vec![Term::string(&text), Term::int(at as i128)])),
     }
 }
 
 fn re_pattern(vm: &mut Vm, re: &Rc<regex::Regex>) -> Term {
-    let reference = match vm.regexes.iter().find(|(_, r)| Rc::ptr_eq(r, re)) {
-        Some((id, _)) => *id,
-        None => { let id = vm.next_ref; vm.next_ref += 1; vm.regexes.insert(id, re.clone()); id }
-    };
+    let reference = vm.make_handle(Resource::Regex(re.clone()));
     let crlf = matches!(re.options.newline, regex::Newline::CrLf | regex::Newline::Any | regex::Newline::AnyCrLf);
-    Term::tuple(vec![Term::Atom(vm.intern("re_pattern")), Term::Int(re.groups as i128), Term::Int(re.unicode as i128), Term::Int(crlf as i128), Term::Ref(reference)])
+    Term::tuple(vec![Term::Atom(vm.intern("re_pattern")), Term::int(re.groups as i128), Term::int(re.unicode as i128), Term::int(crlf as i128), reference])
 }
 
 fn re_compiled(vm: &Vm, t: &Term) -> Option<Rc<regex::Regex>> {
     let Term::Tuple(v) = t else { return None };
     match (&v[..], v.len()) {
-        ([Term::Atom(a), _, _, _, Term::Ref(id)], 5) if vm.atoms.get(*a) == "re_pattern" => vm.regexes.get(id).cloned(),
+        ([Term::Atom(a), _, _, _, Term::Handle(h)], 5) if vm.atoms.get(*a) == "re_pattern" => match &h.resource { Resource::Regex(re) => Some(re.clone()), _ => None },
         _ => None,
     }
 }
@@ -3640,13 +3866,13 @@ fn re_run(vm: &mut Vm, args: &[Term]) -> Result<Term, Exc> {
         picked
     };
     let captured = picked.into_iter().map(|c| match (o.kind, c) {
-        (ReCapture::Index, Some((from, to))) => Term::tuple(vec![Term::Int(from as i128), Term::Int(to as i128 - from as i128)]),
+        (ReCapture::Index, Some((from, to))) => Term::tuple(vec![Term::int(from as i128), Term::int(to as i128 - from as i128)]),
         (ReCapture::Index, None) => Term::tuple(vec![Term::Int(-1), Term::Int(0)]),
         (kind, c) => {
             let text = c.map_or(&[][..], |(from, to)| &subject[from.min(to)..to]);
             if kind == ReCapture::Binary { Term::Bin(BinVal::from_bytes(text.to_vec())) }
             else if utf { Term::string(&String::from_utf8_lossy(text)) }
-            else { Term::list(text.iter().map(|b| Term::Int(*b as i128)).collect()) }
+            else { Term::text(text, Term::Nil) }
         }
     }).collect();
     Ok(Term::tuple(vec![Term::Atom(vm.intern("match")), Term::list(captured)]))
@@ -3752,8 +3978,8 @@ fn bif_persistent_term(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Ter
         ("info", 0) => {
             let cnt = vm.persistent_terms.len() as i128;
             let mut m = TermMap::new();
-            m.insert(OrdTerm(Term::Atom(vm.intern("count"))), Term::Int(cnt));
-            m.insert(OrdTerm(Term::Atom(vm.intern("memory"))), Term::Int(cnt * 64));
+            m.insert(OrdTerm(Term::Atom(vm.intern("count"))), Term::int(cnt));
+            m.insert(OrdTerm(Term::Atom(vm.intern("memory"))), Term::int(cnt * 64));
             Ok(Term::Map(Rc::new(m)))
         }
         _ => return None,
@@ -3875,57 +4101,62 @@ fn hash_digits(t: &Term) -> (bool, Vec<u64>) {
 
 /// The bytes of a bitstring and the value and size of the bits after them.
 fn hash_bits(b: &BinVal) -> (Vec<u8>, u32, u32) {
-    let (mut bytes, bits) = (b.to_bytes_aligned(), b.bit_len as u32 % 8);
+    let (mut bytes, bits) = (b.to_bytes_aligned(), b.bit_len() as u32 % 8);
     let last = if bits > 0 { bytes.pop().unwrap() as u32 >> (8 - bits) } else { 0 };
     (bytes, last, bits)
 }
 
 /// erlang:phash2/1 (make_hash2): files of dets and mnesia depend on it.
 fn phash2(atoms: &AtomTable, t: &Term) -> u32 {
-    enum Todo<'a> { Term(&'a Term), Pair, MapEnd(u32, u32) }
-    let (mut hash, mut pairs, mut todo) = (0u32, 0u32, vec![Todo::Term(t)]);
+    // The terms are parts of `t`, without a reference of their own.
+    enum Todo { Term(std::mem::ManuallyDrop<Term>), Pair, MapEnd(u32, u32) }
+    let (mut hash, mut pairs, mut todo) = (0u32, 0u32, vec![Todo::Term(t.shallow())]);
     while let Some(next) = todo.pop() {
         let t = match next {
             Todo::Term(t) => t,
             Todo::Pair => { pairs ^= std::mem::take(&mut hash); continue; }
             Todo::MapEnd(outer, outer_pairs) => { (hash, pairs) = (hash_words(outer, pairs, 0, hconst(19)), outer_pairs); continue; }
         };
+        let t = &*t;
         match t {
             Term::Cons(_) => {
                 // Bytes are taken four at a time.
-                let (mut t, mut word, mut count) = (t, 0u32, 0);
-                while let Term::Cons(c) = t {
-                    let Term::Int(b @ 0..=255) = c.0 else { break };
+                let (mut l, mut word, mut count) = (t.cells(), 0u32, 0);
+                let other = loop {
+                    let Some(x) = l.next() else { break None };
+                    let Term::Int(b @ 0..=255) = *x else { break Some(x) };
                     (word, count) = (word << 8 | b as u32, count + 1);
                     if count == 4 { hash = hash_words(hash, word, 0, hconst(4)); (word, count) = (0, 0); }
-                    t = &c.1;
-                }
+                };
                 if count > 0 { hash = hash_words(hash, word, 0, hconst(4)); }
-                match t {
-                    Term::Cons(c) => todo.extend([Todo::Term(&c.1), Todo::Term(&c.0)]),
-                    _ => todo.push(Todo::Term(t)),
-                }
+                todo.push(Todo::Term(l.rest().shallow()));
+                todo.extend(other.map(|x| Todo::Term(x.shallow())));
             }
             Term::Tuple(v) => {
                 hash = hash_words(hash, v.len() as u32, 0, hconst(9));
-                todo.extend(v.iter().rev().map(Todo::Term));
+                todo.extend(v.iter().rev().map(|t| Todo::Term(t.shallow())));
             }
             Term::NativeRec(r) => {
                 hash = hash_words(hash, r.fields.len() as u32, hash_atom(atoms, r.name), hconst(23));
-                todo.extend(r.fields.values().rev().map(Todo::Term));
+                todo.extend(r.fields.values().rev().map(|t| Todo::Term(t.shallow())));
             }
             Term::Map(m) => {
                 hash = hash_words(hash, m.len() as u32, 0, hconst(16));
                 if m.is_empty() { continue; }
                 todo.push(Todo::MapEnd(hash, pairs));
                 (hash, pairs) = (0, 0);
-                for (k, v) in m.iter() { todo.extend([Todo::Pair, Todo::Term(v), Todo::Term(&k.0)]); }
+                for (k, v) in m.iter() { todo.extend([Todo::Pair, Todo::Term(v.shallow()), Todo::Term(k.0.shallow())]); }
             }
             Term::Fun(f) => match &**f {
                 FunVal::Local { module, entry_label, env, .. } => {
                     hash = hash_words(hash, env.len() as u32, hash_atom(atoms, *module), hconst(1));
                     hash = hash_words(hash, *entry_label as u32, 0, hconst(1));
-                    todo.extend(env.iter().rev().map(Todo::Term));
+                    todo.extend(env.iter().rev().map(|t| Todo::Term(t.shallow())));
+                }
+                FunVal::Unknown { module, index, env, .. } => {
+                    hash = hash_words(hash, env.len() as u32, hash_atom(atoms, *module), hconst(1));
+                    hash = hash_words(hash, *index as u32, 0, hconst(1));
+                    todo.extend(env.iter().rev().map(|t| Todo::Term(t.shallow())));
                 }
                 FunVal::Export { module, func, arity } => {
                     hash = hash_words(hash, *arity as u32, hash_atom(atoms, *module), hconst(1));
@@ -3935,7 +4166,7 @@ fn phash2(atoms: &AtomTable, t: &Term) -> u32 {
             Term::Bin(b) => {
                 let (bytes, last, bits) = hash_bits(b);
                 hash = hash.wrapping_add(hconst(13));
-                if b.bit_len > 0 { hash = hash_block(&bytes, hash); }
+                if b.bit_len() > 0 { hash = hash_block(&bytes, hash); }
                 if bits > 0 { hash = hash_words(hash, bits, last, hconst(15)); }
             }
             Term::Int(n) if (-(1 << 27)..1 << 27).contains(n) => {
@@ -3955,7 +4186,7 @@ fn phash2(atoms: &AtomTable, t: &Term) -> u32 {
                 hash = if hash == 0 { h } else { hash_words(hash, h, 0, hconst(3)) };
             }
             Term::Nil => hash = if hash == 0 { 3_468_870_702 } else { hash_words(hash, 2, 0, hconst(2)) },
-            Term::Ref(n) => hash = hash_words(hash, *n as u32, 0, hconst(7)),
+            Term::Ref(_) | Term::Handle(_) => hash = hash_words(hash, t.ref_id().unwrap() as u32, 0, hconst(7)),
             Term::Pid(n) => hash = hash_words(hash, *n as u32, 0, hconst(5)),
             Term::Port(n) => hash = hash_words(hash, *n as u32, (*n >> 32) as u32, hconst(6)),
             Term::CatchTag { .. } | Term::MatchCtx(_) => {}
@@ -3968,17 +4199,18 @@ fn phash2(atoms: &AtomTable, t: &Term) -> u32 {
 fn phash(atoms: &AtomTable, t: &Term) -> u32 {
     const P: [u32; 15] = [268440163, 268439161, 268435459, 268436141, 268438633, 268437017, 268438039, 268437511,
         268439627, 268440479, 268440577, 268440581, 268440593, 268440611, 268440629];
-    enum Todo<'a> { Term(&'a Term), Tail(&'a Term), End(u32, u32) }
-    let (mut hash, mut todo) = (0u32, vec![Todo::Term(t)]);
+    enum Todo { Term(std::mem::ManuallyDrop<Term>), Tail(std::mem::ManuallyDrop<Term>), End(u32, u32) }
+    let (mut hash, mut todo) = (0u32, vec![Todo::Term(t.shallow())]);
     let step = |hash: u32, prime: usize, add: u32| hash.wrapping_mul(P[prime - 1]).wrapping_add(add);
     let bytes = |hash: u32, prime: usize, n: u32| n.to_le_bytes().iter().fold(hash, |h, b| step(h, prime, *b as u32));
     while let Some(next) = todo.pop() {
         let t = match next {
             Todo::Term(t) => t,
-            Todo::Tail(t) if matches!(t, Term::Cons(_)) => t,
+            Todo::Tail(t) if matches!(*t, Term::Cons(_)) => t,
             Todo::Tail(t) => { todo.push(Todo::End(P[7], 0)); t }
             Todo::End(prime, add) => { hash = hash.wrapping_mul(prime).wrapping_add(add); continue; }
         };
+        let t = &*t;
         match t {
             Term::Nil => hash = step(hash, 3, 1),
             Term::Atom(a) => hash = step(hash, 1, hash_atom(atoms, *a)),
@@ -4001,36 +4233,40 @@ fn phash(atoms: &AtomTable, t: &Term) -> u32 {
                 hash = step(hash, 6, b as u32 ^ (b >> 32) as u32);
             }
             Term::Cons(_) => {
-                let mut t = t;
-                while let Term::Cons(c) = t {
-                    let Term::Int(b @ 0..=255) = c.0 else { break };
+                let mut l = t.cells();
+                let other = loop {
+                    let Some(x) = l.next() else { break None };
+                    let Term::Int(b @ 0..=255) = *x else { break Some(x) };
                     hash = step(hash, 2, b as u32);
-                    t = &c.1;
-                }
-                match t {
-                    Term::Cons(c) => todo.extend([Todo::Tail(&c.1), Todo::Term(&c.0)]),
-                    _ => todo.push(Todo::Tail(t)),
-                }
+                };
+                todo.push(Todo::Tail(l.rest().shallow()));
+                todo.extend(other.map(|x| Todo::Term(x.shallow())));
             }
             Term::Tuple(v) => {
                 todo.push(Todo::End(P[8], v.len() as u32));
-                todo.extend(v.iter().rev().map(Todo::Term));
+                todo.extend(v.iter().rev().map(|t| Todo::Term(t.shallow())));
             }
             Term::NativeRec(r) => {
                 todo.push(Todo::End(P[14], r.fields.len() as u32));
-                todo.extend(r.fields.values().rev().map(Todo::Term));
+                todo.extend(r.fields.values().rev().map(|t| Todo::Term(t.shallow())));
             }
             Term::Map(_) => hash = step(hash, 13, P[13]).wrapping_add(phash2(atoms, t)),
             Term::Fun(f) => match &**f {
                 FunVal::Local { module, entry_label, env, .. } => {
                     hash = step(step(hash, 10, env.len() as u32), 1, hash_atom(atoms, *module));
                     hash = step(step(hash, 2, *entry_label as u32), 2, 0);
-                    todo.extend(env.iter().rev().map(Todo::Term));
+                    todo.extend(env.iter().rev().map(|t| Todo::Term(t.shallow())));
+                }
+                FunVal::Unknown { module, index, env, .. } => {
+                    hash = step(step(hash, 10, env.len() as u32), 1, hash_atom(atoms, *module));
+                    hash = step(step(hash, 2, *index as u32), 2, 0);
+                    todo.extend(env.iter().rev().map(|t| Todo::Term(t.shallow())));
                 }
                 FunVal::Export { module, func, arity } =>
                     hash = step(step(step(hash, 11, *arity as u32), 1, hash_atom(atoms, *module)), 1, hash_atom(atoms, *func)),
             },
             Term::Pid(n) => hash = step(bytes(hash, 5, *n as u32), 6, 0),
+            Term::Handle(h) => hash = step(bytes(hash, 9, h.id as u32), 10, 0),
             Term::Port(n) | Term::Ref(n) => hash = step(bytes(hash, 9, *n as u32), 10, 0),
             Term::CatchTag { .. } | Term::MatchCtx(_) => {}
         }
@@ -4089,18 +4325,23 @@ fn term_words(t: &Term) -> usize {
     let mut pending = vec![t.clone()];
     while let Some(t) = pending.pop() {
         words += match &t {
-            Term::Int(n) if (-(1i128 << 59)..1 << 59).contains(n) => 0,
-            Term::Int(n) => if n.unsigned_abs() >> 64 == 0 { 2 } else { 3 },
+            Term::Int(n) if (-(1i128 << 59)..1 << 59).contains(&(*n as i128)) => 0,
+            Term::Int(_) => 2,
             Term::Float(_) => 2,
-            Term::Cons(c) => { pending.push(c.0.clone()); pending.push(c.1.clone()); 2 }
+            Term::Cons(_) => {
+                let (mut n, mut l) = (0, t.cells());
+                for x in &mut l { n += 2; if !x.is_plain() { pending.push((*x).clone()); } }
+                pending.push(l.rest().clone());
+                n
+            }
             Term::Tuple(v) => { pending.extend(v.iter().cloned()); if v.is_empty() { 0 } else { v.len() + 1 } }
             Term::Map(m) => {
                 for (k, v) in m.iter() { pending.push(k.0.clone()); pending.push(v.clone()); }
                 // Small maps have a tuple of keys and an array of values.
                 if m.len() <= 32 { 4 + 2 * m.len() - (m.is_empty() as usize) } else { 2 + 3 * m.len() }
             }
-            Term::Bin(b) => if b.bit_len <= 512 { 2 + b.bit_len.div_ceil(64) } else { 8 },
-            Term::Ref(_) => 3,
+            Term::Bin(b) => if b.bit_len() <= 512 { 2 + b.bit_len().div_ceil(64) } else { 8 },
+            Term::Ref(_) | Term::Handle(_) => 3,
             Term::Fun(_) => 3,
             Term::BigInt(_) => 4,
             _ => 0,
@@ -4111,18 +4352,18 @@ fn term_words(t: &Term) -> usize {
 
 fn term_type(t: &Term) -> &'static str {
     match t {
-        Term::Int(n) if (-(1i128 << 59)..1 << 59).contains(n) => "fixnum",
+        Term::Int(n) if (-(1i128 << 59)..1 << 59).contains(&(*n as i128)) => "fixnum",
         Term::Int(_) | Term::BigInt(_) => "bignum",
         Term::Float(_) => "hfloat",
         Term::Atom(_) => "atom",
         Term::Nil => "nil",
         Term::Cons(_) => "list",
         Term::Tuple(_) => "tuple",
-        Term::Bin(b) => if b.bit_len <= 512 { "heap_binary" } else { "sub_binary" },
+        Term::Bin(b) => if b.bit_len() <= 512 { "heap_binary" } else { "sub_binary" },
         Term::Map(m) => if m.len() <= 32 { "flatmap" } else { "hashmap" },
         Term::Pid(_) => "pid",
         Term::Port(_) => "port",
-        Term::Ref(_) => "reference",
+        Term::Ref(_) | Term::Handle(_) => "reference",
         Term::Fun(f) => if matches!(**f, FunVal::Export { .. }) { "export" } else { "fun" },
         #[allow(unreachable_patterns)]
         _ => "tuple",
@@ -4134,7 +4375,7 @@ fn bif_erlang_rest(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
     let me = vm.procs[proc_idx].pid;
     let bytes = |t: &Term| { let mut out = vec![]; collect_iolist(t, &mut out).ok().map(|_| out) };
     let word = |t: &Term| if let Term::Int(n) = t { u32::try_from(*n).ok() } else { None };
-    let number = |t: &Term| if let Term::Int(n) = t { u64::try_from(*n).ok() } else { None };
+    let number = |t: &Term| t.as_i128().and_then(|n| u64::try_from(n).ok());
     let text = |t: &Term| term_to_utf8_string(t).ok();
     // Badarg unless every option is known.
     let options = |vm: &Vm, t: &Term, known: &[&str]| t.to_vec()?.iter().map(|o| match o {
@@ -4146,7 +4387,7 @@ fn bif_erlang_rest(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
         Term::Pid(p) => vm.pid_to_idx.get(p).copied().filter(|i| !matches!(vm.procs[*i].state, ProcState::Exited(_))),
         _ => None,
     };
-    let int = |n: u32| Term::Int(n as i128);
+    let int = |n: u32| Term::int(n as i128);
     let yes = b_atom(vm, true);
     let answer: Option<Term> = match (f, args) {
         ("adler32", [t]) => bytes(t).map(|b| int(adler32(1, &b))),
@@ -4163,21 +4404,19 @@ fn bif_erlang_rest(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
         ("crc32_combine", [a, b, n]) => word(a).zip(word(b)).zip(number(n)).map(|((a, b), n)| int(crc32_shift(a, n) ^ b)),
         ("append", [_, _]) => return bif_erlang(vm, proc_idx, "++", args),
         ("subtract", [_, _]) => return bif_erlang(vm, proc_idx, "--", args),
-        ("binary_to_float", [Term::Bin(b)]) if b.bit_len % 8 == 0 =>
+        ("binary_to_float", [Term::Bin(b)]) if b.bit_len() % 8 == 0 =>
             std::str::from_utf8(&b.to_bytes_aligned()).ok().and_then(strict_float).map(Term::Float),
         ("bitstring_to_list", [Term::Bin(b)]) => {
-            let whole = b.bit_len / 8;
+            let whole = b.bit_len() / 8;
             let data = b.to_bytes_aligned();
-            let mut items: Vec<Term> = data[..whole].iter().map(|b| Term::Int(*b as i128)).collect();
-            if b.bit_len % 8 > 0 {
-                let mut rest = BinVal::from_bytes(vec![data[whole]]);
-                rest.bit_len = b.bit_len % 8;
-                items.push(Term::Bin(rest));
+            let mut items: Vec<Term> = data[..whole].iter().map(|b| Term::int(*b as i128)).collect();
+            if b.bit_len() % 8 > 0 {
+                items.push(Term::Bin(BinVal::new(vec![data[whole]], b.bit_len() % 8)));
             }
             Some(Term::list(items))
         }
         ("bump_reductions", [Term::Int(n)]) if *n > 0 => Some(yes),
-        ("insert_element", [Term::Int(i), Term::Tuple(v), t]) if (1..=v.len() as i128 + 1).contains(i) => {
+        ("insert_element", [Term::Int(i), Term::Tuple(v), t]) if (1..=v.len() as i128 + 1).contains(&(*i as i128)) => {
             let mut v = v.to_vec();
             v.insert(*i as usize - 1, t.clone());
             Some(Term::tuple(v))
@@ -4232,7 +4471,7 @@ fn bif_erlang_rest(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
         }
         ("resume_process", [t]) => alive(vm, t).filter(|i| vm.procs[*i].suspended > 0).map(|i| {
             vm.procs[i].suspended -= 1;
-            if vm.procs[i].suspended == 0 && matches!(vm.procs[i].state, ProcState::Runnable) { vm.run_queue.push_back(i); }
+            if vm.procs[i].suspended == 0 && matches!(vm.procs[i].state, ProcState::Runnable) { vm.resume(i); }
             yes
         }),
         // Tokens cannot be set, so there is never one.
@@ -4277,7 +4516,7 @@ fn bif_erlang_rest(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
                 return Some(all.and_then(|all| bif_erlang_rest(vm, proc_idx, f, &[Term::tuple(vec![Term::Int(1), all])]).unwrap()));
             }
             (Term::Int(_), Term::Nil) => Some(Term::Atom(vm.intern("none"))),
-            (Term::Int(n), Term::Cons(c)) => Some(Term::tuple(vec![c.0.clone(), Term::tuple(vec![Term::Int(*n), c.1.clone()])])),
+            (Term::Int(n), Term::Cons(c)) => Some(Term::tuple(vec![c.head(), Term::tuple(vec![Term::Int(*n), c.tail()])])),
             _ => None,
         },
         ("process_flag", [t, Term::Atom(a), Term::Int(n)]) if vm.atoms.get(*a) == "save_calls" && (0..=10000).contains(n) => alive(vm, t).map(|_| Term::Int(0)),
@@ -4286,7 +4525,7 @@ fn bif_erlang_rest(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros());
             vm.last_now = now.max(vm.last_now + 1);
             let us = vm.last_now as i128;
-            Some(Term::tuple(vec![Term::Int(us / 1_000_000_000_000), Term::Int(us / 1_000_000 % 1_000_000), Term::Int(us % 1_000_000)]))
+            Some(Term::tuple(vec![Term::int(us / 1_000_000_000_000), Term::int(us / 1_000_000 % 1_000_000), Term::int(us % 1_000_000)]))
         }
         ("binary_to_float" | "bitstring_to_list" | "garbage_collect" | "now" | "system_monitor" | "spawn_request_abandon" | "processes_next", [_])
         | ("bump_reductions", [_]) | ("insert_element" | "make_tuple" | "is_builtin" | "match_spec_test" | "hibernate" | "process_flag", [_, _, _]) => None,
@@ -4306,10 +4545,7 @@ fn bif_atomics(vm: &mut Vm, module: &str, f: &str, args: &[Term]) -> Option<Resu
         let signed = !options.iter().any(|o| matches!(o, Term::Tuple(v) if v.len() == 2 && is_true(&vm.atoms, &v[1]) == Some(false)));
         return Some(match args[0] {
             Term::Int(n) if (1..1 << 32).contains(&n) => {
-                let id = vm.next_ref;
-                vm.next_ref += 1;
-                vm.atomics.insert(id, (vec![0; n as usize], signed));
-                Ok(Term::Ref(id))
+                Ok(vm.make_handle(Resource::Atomics(RefCell::new(vec![0; n as usize]), signed)))
             }
             _ => Err(vm.make_error("badarg")),
         });
@@ -4322,16 +4558,16 @@ fn bif_atomics(vm: &mut Vm, module: &str, f: &str, args: &[Term]) -> Option<Resu
         _ => false,
     };
     if !known { return None; }
-    let array = if let Term::Ref(id) = &args[0] { vm.atomics.get_mut(id) } else { None };
-    let Some((array, signed)) = array else { return Some(Err(vm.make_error("badarg"))) };
-    let signed = *signed;
-    let show = |n: i64| Term::Int(if signed { n as i128 } else { n as u64 as i128 });
+    let Term::Handle(handle) = &args[0] else { return Some(Err(vm.make_error("badarg"))) };
+    let Resource::Atomics(array, signed) = &handle.resource else { return Some(Err(vm.make_error("badarg"))) };
+    let (mut array, signed) = (array.borrow_mut(), *signed);
+    let show = |n: i64| Term::int(if signed { n as i128 } else { n as u64 as i128 });
     if f == "info" {
         let size = array.len() as i128;
         let (max, min) = if signed { (i64::MAX as i128, i64::MIN as i128) } else { (u64::MAX as i128, 0) };
         let mut pairs = vec![("size", size), ("memory", size * 8 + 40)];
         if !counters { pairs.extend([("max", max), ("min", min)]); }
-        return Some(Ok(Term::Map(Rc::new(pairs.into_iter().map(|(k, v)| (OrdTerm(Term::Atom(vm.intern(k))), Term::Int(v))).collect()))));
+        return Some(Ok(Term::Map(Rc::new(pairs.into_iter().map(|(k, v)| (OrdTerm(Term::Atom(vm.intern(k))), Term::int(v))).collect()))));
     }
     let slot = if let Term::Int(i) = args[1] { usize::try_from(i).ok().and_then(|i| array.get_mut(i.checked_sub(1)?)) } else { None };
     let operands: Option<Vec<i64>> = args[2..].iter().map(value).collect();
@@ -4392,11 +4628,11 @@ fn process_item(vm: &mut Vm, i: usize, item: &Term) -> Option<Term> {
         }
         _ => return None,
     };
-    let mfa = |(m, f, a): (AtomId, AtomId, usize)| Term::tuple(vec![Term::Atom(m), Term::Atom(f), Term::Int(a as i128)]);
+    let mfa = |(m, f, a): (AtomId, AtomId, usize)| Term::tuple(vec![Term::Atom(m), Term::Atom(f), Term::int(a as i128)]);
     let p = &vm.procs[i];
     Some(match name.as_str() {
         "registered_name" => p.name.map_or(Term::Nil, Term::Atom),
-        "message_queue_len" => Term::Int(p.mailbox.len() as i128),
+        "message_queue_len" => Term::int(p.mailbox.len() as i128),
         "messages" => Term::list(p.mailbox.iter().cloned().collect()),
         "trap_exit" => { let t = p.trap_exit; b_atom(vm, t) }
         "links" => {
@@ -4405,10 +4641,10 @@ fn process_item(vm: &mut Vm, i: usize, item: &Term) -> Option<Term> {
             Term::list(links)
         }
         "monitors" => {
-            let targets: Vec<u64> = p.monitors.iter().map(|m| m.1).collect();
+            let targets: Vec<u64> = p.monitors.values().copied().collect();
             Term::list(targets.into_iter().map(|t| pair(vm, "process", Term::Pid(t))).collect())
         }
-        "monitored_by" => Term::list(p.monitored_by.iter().map(|m| Term::Pid(m.watcher)).collect()),
+        "monitored_by" => Term::list(p.monitored_by.values().map(|m| Term::Pid(m.watcher)).collect()),
         "dictionary" => Term::list(p.dict.iter().map(|(k, v)| Term::tuple(vec![k.0.clone(), v.clone()])).collect()),
         "initial_call" => mfa(p.initial_call),
         "current_function" => { let at = vm.code_addresses(i)[0]; vm.code_location(at.0, at.1).map(|l| mfa(l.0))? }
@@ -4416,7 +4652,7 @@ fn process_item(vm: &mut Vm, i: usize, item: &Term) -> Option<Term> {
             let mut trace = vec![];
             for (m, pc) in vm.code_addresses(i) {
                 if let Some(((m, f, a), location)) = vm.code_location(m, pc) {
-                    trace.push(Term::tuple(vec![Term::Atom(m), Term::Atom(f), Term::Int(a as i128), location]));
+                    trace.push(Term::tuple(vec![Term::Atom(m), Term::Atom(f), Term::int(a as i128), location]));
                 }
             }
             if name == "current_location" { trace.swap_remove(0) } else { Term::list(trace) }
@@ -4432,7 +4668,7 @@ fn process_item(vm: &mut Vm, i: usize, item: &Term) -> Option<Term> {
         "reductions" => Term::Int(100),
         "memory" => Term::Int(4096),
         "total_heap_size" | "heap_size" => Term::Int(233),
-        "stack_size" => Term::Int(p.y_stack.len() as i128),
+        "stack_size" => Term::int(p.y_stack.len() as i128),
         "garbage_collection" => {
             let mut v = vec![];
             for flag in ["max_heap_size", "min_bin_vheap_size", "min_heap_size", "fullsweep_after"] {
@@ -4450,7 +4686,7 @@ fn process_item(vm: &mut Vm, i: usize, item: &Term) -> Option<Term> {
             let Term::Atom(key) = item else { return None };
             match (p.flags.get(key).cloned(), default) {
                 (Some(v), _) => v,
-                (None, Ok(n)) => Term::Int(n),
+                (None, Ok(n)) => Term::int(n),
                 (None, Err(a)) => Term::Atom(vm.intern(a)),
             }
         }
@@ -4491,116 +4727,20 @@ fn beam_chunk<'a>(bytes: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     }
 }
 
-fn has_on_load(vm: &mut Vm, prepared: u64) -> bool {
-    let bytes = &vm.prepared[&prepared].1;
-    load_beam_bytes(bytes, &mut vm.atoms).is_ok_and(|m| m.code.iter().any(|i| i.op == 149))
-}
-
 /// erlang:prepare_loading/2: check the code and keep it until finish_loading/1.
 fn prepare_loading(vm: &mut Vm, module: &Term, code: &Term) -> Result<Term, Exc> {
     let (Term::Atom(name), Term::Bin(code)) = (module, code) else { return Err(vm.make_error("badarg")) };
     let mut bytes = code.to_bytes_aligned();
     if bytes.starts_with(&[0x1f, 0x8b]) { if let Ok((b, _)) = zlib_nif::uncompress(&bytes) { bytes = b; } }
-    let valid = beam_chunk(&bytes, b"Code").is_some()
-        && load_beam_bytes(&bytes, &mut vm.atoms).is_ok_and(|m| m.name == *name);
-    if !valid { return Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badfile"))])); }
+    let loaded = if beam_chunk(&bytes, b"Code").is_some() { load_beam_bytes(&bytes, &mut vm.atoms).ok() } else { None };
+    let Some(loaded) = loaded.filter(|m| m.name == *name) else {
+        return Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badfile"))]));
+    };
+    if let Err(e) = vm.check_new_helper(&loaded) { return Ok(helper_error(vm, e)); }
     let id = vm.next_ref;
     vm.next_ref += 1;
-    vm.prepared.insert(id, (*name, bytes));
+    vm.prepared.insert(id, loaded);
     Ok(Term::Ref(id))
-}
-
-fn bif_init(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
-    match (f, args.len()) {
-        ("code_path_choice", 0) => Some(Ok(Term::Atom(vm.intern("relaxed")))),
-        ("archive_extension", 0) => Some(Ok(Term::string(".ez"))),
-        ("fetch_loaded", 0) => Some(Ok(Term::list(vm.modules.iter().filter_map(|m| {
-            let file = format!("{}.beam",vm.atoms.get(m.name));
-            vm.code_paths.iter().map(|p|p.join(&file)).find(|p|p.is_file())
-                .map(|p|Term::tuple(vec![Term::Atom(m.name),Term::string(&p.to_string_lossy())]))
-        }).collect()))),
-        ("get_arguments", 0) => {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-            let mut out = vec![
-                Term::tuple(vec![
-                    Term::Atom(vm.intern("progname")),
-                    Term::list(vec![Term::string("erl")]),
-                ]),
-                Term::tuple(vec![
-                    Term::Atom(vm.intern("home")),
-                    Term::list(vec![Term::string(&home)]),
-                ]),
-                // Programs started with -main or -run have no interactive shell.
-                Term::tuple(vec![Term::Atom(vm.intern("noshell")), Term::Nil]),
-            ];
-            for (k, vals) in vm.cli_args.clone() {
-                let ka = vm.intern(&k);
-                let vlist: Vec<Term> = vals.into_iter().map(|s| Term::string(&s)).collect();
-                out.push(Term::tuple(vec![Term::Atom(ka), Term::list(vlist)]));
-            }
-            Some(Ok(Term::list(out)))
-        }
-        ("get_argument", 1) => match &args[0] {
-            Term::Atom(k) => {
-                let ks = vm.atoms.get(*k);
-                if let Some(vals) = vm.cli_args.get(ks) {
-                    let vlist: Vec<Term> = vals.iter().map(|s| Term::string(s)).collect();
-                    Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::list(vec![Term::list(vlist)])])))
-                } else {
-                    match ks {
-                        "root" | "boot" | "bindir" => {
-                            let mut path = vm.otp_root.clone();
-                            match ks {
-                                "boot" => path.push("bin/start"),
-                                "bindir" => path.push("bin"),
-                                _ => {}
-                            }
-                            Some(Ok(Term::tuple(vec![
-                                Term::Atom(vm.intern("ok")),
-                                Term::list(vec![Term::list(vec![Term::string(&path.to_string_lossy())])]),
-                            ])))
-                        }
-                        "progname" => Some(Ok(Term::tuple(vec![
-                            Term::Atom(vm.intern("ok")),
-                            Term::list(vec![Term::list(vec![Term::string("erl")])]),
-                        ]))),
-                        "home" => {
-                            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-                            Some(Ok(Term::tuple(vec![
-                                Term::Atom(vm.intern("ok")),
-                                Term::list(vec![Term::list(vec![Term::string(&home)])]),
-                            ])))
-                        }
-                        _ => Some(Ok(Term::Atom(vm.intern("error")))),
-                    }
-                }
-            }
-            _ => Some(Ok(Term::Atom(vm.intern("error")))),
-        },
-        ("script_id", 0) => Some(Ok(Term::tuple(vec![
-            Term::string("Erlang/OTP"),
-            Term::string("29"),
-        ]))),
-        ("get_plain_arguments", 0) => Some(Ok(Term::list(
-            vm.plain_args.iter().map(|s| Term::string(s)).collect(),
-        ))),
-        ("objfile_extension", 0) => Some(Ok(Term::string(".beam"))),
-        ("ensure_loaded", 1) => Some(match args[0] {
-            Term::Atom(m) if vm.ensure_module(m).is_some() => Ok(Term::tuple(vec![Term::Atom(vm.intern("module")), Term::Atom(m)])),
-            Term::Atom(_) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("nofile"))])),
-            _ => Err(vm.make_error("badarg")),
-        }),
-        ("run_on_load_handlers", 0) => Some(Ok(Term::Atom(vm.intern("ok")))),
-        ("stop", 0) => {
-            vm.halted = Some(0);
-            Some(Ok(Term::Atom(vm.intern("ok"))))
-        }
-        ("get_status", 0) => Some(Ok(Term::tuple(vec![
-            Term::Atom(vm.intern("started")),
-            Term::Atom(vm.intern("started")),
-        ]))),
-        _ => None,
-    }
 }
 
 /// NIFs of asn1rt_nif: the BER codec. A failed decode gives the reason and the
@@ -4612,11 +4752,11 @@ pub fn asn1_nif(vm: &mut Vm, _: u64, index: usize, args: &[Term]) -> Result<Term
     match ASN1_STUBS[index].0 {
         "decode_ber_tlv_raw" => {
             let Term::Bin(b) = &args[0] else { return Err(vm.make_error("badarg")) };
-            if b.bit_len % 8 != 0 { return Err(vm.make_error("badarg")); }
+            if b.bit_len() % 8 != 0 { return Err(vm.make_error("badarg")); }
             let (bytes, mut at) = (b.to_bytes_aligned(), 0);
             Ok(match ber_decode(&bytes, &mut at) {
                 Ok(tlv) => Term::tuple(vec![tlv, Term::Bin(BinVal::from_bytes(bytes[at..].to_vec()))]),
-                Err(reason) => Term::tuple(vec![error, Term::tuple(vec![Term::Atom(vm.intern(reason)), Term::Int(at as i128)])]),
+                Err(reason) => Term::tuple(vec![error, Term::tuple(vec![Term::Atom(vm.intern(reason)), Term::int(at as i128)])]),
             })
         }
         "encode_ber_tlv" => {
@@ -4644,7 +4784,7 @@ fn ber_decode(b: &[u8], at: &mut usize) -> Result<Term, &'static str> {
     }
     *at += 1;
     let mut items = vec![];
-    let done = |v: Term| Ok(Term::tuple(vec![Term::Int(tag), v]));
+    let done = |v: Term| Ok(Term::tuple(vec![Term::int(tag), v]));
     let Some(&short) = b.get(*at) else { return Err("invalid_length") };
     let mut len = short as usize;
     if short == 0x80 {
@@ -4684,7 +4824,7 @@ fn ber_encode(t: &Term, out: &mut Vec<u8>) -> Option<()> {
     let mut body = vec![];
     let constructed = match value {
         Term::Nil | Term::Cons(_) => { for item in value.to_vec()? { ber_encode(&item, &mut body)?; } 0x20 }
-        Term::Bin(b) if b.bit_len % 8 == 0 => { body = b.to_bytes_aligned().to_vec(); 0 }
+        Term::Bin(b) if b.bit_len() % 8 == 0 => { body = b.to_bytes_aligned().to_vec(); 0 }
         _ => return None,
     };
     let (first, number) = (((tag >> 16) as u8 & 3) << 6 | constructed, (tag & 0xffff) as usize);
@@ -4706,7 +4846,7 @@ fn ber_encode(t: &Term, out: &mut Vec<u8>) -> Option<()> {
 
 fn bif_erts_debug(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
-        ("flat_size" | "size_shared", 1) => Ok(Term::Int(term_words(&args[0]) as i128)),
+        ("flat_size" | "size_shared", 1) => Ok(Term::int(term_words(&args[0]) as i128)),
         ("same", 2) => Ok(b_atom(vm, term_cmp(&args[0], &args[1], true) == std::cmp::Ordering::Equal)),
         ("map_info", 1) => match &args[0] {
             Term::Map(_) => Err(vm.make_error("badarg")),
@@ -4821,12 +4961,12 @@ pub mod file_nif {
     }
     fn natural(t: &Term) -> Res<u64> { number(t)?.try_into().map_err(|_| Posix(EINVAL)) }
     fn exact<T: TryFrom<i128>>(t: &Term) -> Res<T> {
-        match t { Term::Int(n) => T::try_from(*n).map_err(|_| Badarg), _ => Err(Badarg) }
+        t.as_i128().and_then(|n| T::try_from(n).ok()).ok_or(Badarg)
     }
     fn iovec(t: &Term) -> Res<Vec<u8>> {
         let mut out = vec![];
         for part in t.to_vec().ok_or(Badarg)? {
-            match part { Term::Bin(b) if b.bit_len % 8 == 0 => out.extend(b.to_bytes_aligned()), _ => return Err(Badarg) }
+            match part { Term::Bin(b) if b.bit_len() % 8 == 0 => out.extend(b.to_bytes_aligned()), _ => return Err(Badarg) }
         }
         Ok(out)
     }
@@ -4875,9 +5015,9 @@ pub mod file_nif {
             else if t.is_file() { "regular" } else if t.is_symlink() { "symlink" } else { "other" };
         // Dates that calendar functions can represent.
         let time = |t: i64| t.clamp(-62_167_219_200, 253_402_300_799).into();
-        let mut v = vec![Term::Atom(vm.intern("file_info")), Term::Int(m.size().into()), Term::Atom(vm.intern(kind)), Term::Atom(vm.intern(access))];
+        let mut v = vec![Term::Atom(vm.intern("file_info")), Term::int(m.size().into()), Term::Atom(vm.intern(kind)), Term::Atom(vm.intern(access))];
         v.extend([time(m.atime()), time(m.mtime()), time(m.ctime()), m.mode().into(), m.nlink() as u32 as i128, m.dev() as u32 as i128,
-            m.rdev() as u32 as i128, m.ino() as u32 as i128, m.uid().into(), m.gid().into()].map(Term::Int));
+            m.rdev() as u32 as i128, m.ino() as u32 as i128, m.uid().into(), m.gid().into()].map(Term::int));
         Term::tuple(v)
     }
     fn access_name(read: bool, write: bool) -> &'static str {
@@ -4929,7 +5069,7 @@ pub mod file_nif {
                     if size as i64 > max { return Ok(atom(vm, "eof")); }
                     let data = read_block(size, |b, at| file.read_at(b, offset + at))?;
                     let data = if data.is_empty() { atom(vm, "eof") } else { binary(data) };
-                    ok(vm, Term::tuple(vec![Term::Int(size.into()), Term::Int(offset.into()), data]))
+                    ok(vm, Term::tuple(vec![Term::int(size.into()), Term::int(offset.into()), data]))
                 }
                 "write_nif" => { file.write_all(&iovec(&args[1])?)?; Ok(atom(vm, "ok")) }
                 "pwrite_nif" => {
@@ -4947,7 +5087,7 @@ pub mod file_nif {
                         _ => return Err(Badarg),
                     };
                     let at = file.seek(to)?;
-                    ok(vm, Term::Int(at.into()))
+                    ok(vm, Term::int(at.into()))
                 }
                 "sync_nif" => {
                     if exact::<i32>(&args[1])? != 0 { file.sync_data()?; } else { file.sync_all()?; }
@@ -4985,6 +5125,7 @@ pub mod file_nif {
                 let file = open(&path(&args[0])?, &modes)?;
                 let id = new_ref(vm);
                 vm.files.open.insert(id, (file, pid));
+                vm.mark_owner(pid);
                 ok(vm, Term::Ref(id))
             }
             "file_desc_to_ref_nif" => {
@@ -4993,6 +5134,7 @@ pub mod file_nif {
                 let file = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
                 let id = new_ref(vm);
                 vm.files.open.insert(id, (file, pid));
+                vm.mark_owner(pid);
                 ok(vm, Term::Ref(id))
             }
             "close_nif" | "delayed_close_nif" => {
@@ -5074,7 +5216,7 @@ pub mod file_nif {
             "internal_name2native" => {
                 let mut out = vec![];
                 match &args[0] {
-                    Term::Bin(b) if b.bit_len % 8 == 0 => out = b.to_bytes_aligned(),
+                    Term::Bin(b) if b.bit_len() % 8 == 0 => out = b.to_bytes_aligned(),
                     t @ (Term::Nil | Term::Cons(_)) => name_bytes(t, &mut out)?,
                     _ => return Err(Badarg),
                 }
@@ -5084,7 +5226,7 @@ pub mod file_nif {
             }
             _ => { // internal_native2name, internal_normalize_utf8 and is_translatable
                 let Term::Bin(b) = &args[0] else { return Err(Badarg) };
-                if b.bit_len % 8 != 0 { return Err(Badarg); }
+                if b.bit_len() % 8 != 0 { return Err(Badarg); }
                 match String::from_utf8(b.to_bytes_aligned()) {
                     r if name == "is_translatable" => Ok(Term::Atom(if r.is_ok() { atom::TRUE } else { atom::FALSE })),
                     Ok(s) => Ok(Term::string(&s)),
@@ -5117,6 +5259,7 @@ pub mod file_nif {
     fn buffer_op(vm: &mut Vm, pid: u64, name: &str, args: &[Term]) -> Option<Term> {
         if name == "new" {
             let id = new_ref(vm);
+            vm.mark_owner(pid);
             vm.files.buffers.insert(id, Buffer { owner: pid, ..Default::default() });
             return Some(Term::Ref(id));
         }
@@ -5124,7 +5267,7 @@ pub mod file_nif {
         let b = vm.files.buffers.get_mut(&id)?;
         let count = |b: &Buffer| match args[1] { Term::Int(n) => usize::try_from(n).ok().filter(|n| *n <= b.size), _ => None };
         Some(match name {
-            "size" => Term::Int(b.size as i128),
+            "size" => Term::int(b.size as i128),
             "peek_head" => Term::Bin(b.parts.front()?.clone()),
             "copying_read" => { let n = count(b)?; binary(b.take(n)) }
             "skip" => { let n = count(b)?; b.skip(n, |_| {}); Term::Atom(vm.intern("ok")) }
@@ -5134,11 +5277,11 @@ pub mod file_nif {
                 let mut before = 0;
                 let found = b.parts.iter().find_map(|p| {
                     let i = p.as_slice().iter().position(|c| *c == needle as u8);
-                    if i.is_none() { before += p.bit_len / 8; }
+                    if i.is_none() { before += p.bit_len() / 8; }
                     i
                 });
                 match found {
-                    Some(i) => Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Int((before + i) as i128)]),
+                    Some(i) => Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::int((before + i) as i128)]),
                     None => Term::Atom(vm.intern("not_found")),
                 }
             }
@@ -5151,11 +5294,11 @@ pub mod file_nif {
         /// Add a list of binaries.
         pub fn write(&mut self, iovec: &Term) -> Option<()> {
             let parts = iovec.to_vec()?;
-            if !parts.iter().all(|p| matches!(p, Term::Bin(b) if b.bit_len % 8 == 0)) { return None; }
+            if !parts.iter().all(|p| matches!(p, Term::Bin(b) if b.bit_len() % 8 == 0)) { return None; }
             for part in parts {
                 let Term::Bin(part) = part else { continue };
-                if part.bit_len == 0 { continue; }
-                self.size += part.bit_len / 8;
+                if part.bit_len() == 0 { continue; }
+                self.size += part.bit_len() / 8;
                 self.parts.push_back(if part.is_byte_aligned() { part } else { BinVal::from_bytes(part.to_bytes_aligned()) });
             }
             Some(())
@@ -5165,11 +5308,10 @@ pub mod file_nif {
             self.size -= n;
             while n > 0 {
                 let head = &mut self.parts[0];
-                let k = n.min(head.bit_len / 8);
+                let k = n.min(head.bit_len() / 8);
                 see(&head.as_slice()[..k]);
-                head.bit_offset += k * 8;
-                head.bit_len -= k * 8;
-                if head.bit_len == 0 { self.parts.pop_front(); }
+                *head = head.part(k * 8, head.bit_len() - k * 8);
+                if head.bit_len() == 0 { self.parts.pop_front(); }
                 n -= k;
             }
         }
@@ -5214,6 +5356,7 @@ pub mod zlib_nif {
         if index == 1 {
             let id = vm.next_ref;
             vm.next_ref += 1;
+            vm.mark_owner(pid);
             vm.zlib.insert(id, Stream { owner: pid, codec: Codec::None, input: Buffer::default(), stash: None, eos_behavior: 2, eos_seen: false });
             return Ok(Term::Ref(id));
         }
@@ -5246,7 +5389,7 @@ pub mod zlib_nif {
         let ok = Term::Atom(vm.intern("ok"));
         match (name, &mut z.codec) {
             ("close_nif", _) => Ok(ok),
-            ("set_controller_nif", _) => { let Term::Pid(p) = args[1] else { return Err("badarg") }; z.owner = p; Ok(ok) }
+            ("set_controller_nif", _) => { let Term::Pid(p) = args[1] else { return Err("badarg") }; z.owner = p; vm.mark_owner(p); Ok(ok) }
             ("getStash_nif", _) => Ok(match &z.stash { Some(t) => Term::tuple(vec![ok, t.clone()]), None => Term::Atom(vm.intern("empty")) }),
             ("clearStash_nif", _) => z.stash.take().map(|_| ok).ok_or("error"),
             ("setStash_nif", _) => { if z.stash.is_some() { return Err("error"); } z.stash = Some(args[1].clone()); Ok(ok) }
@@ -6421,13 +6564,643 @@ pub mod ets {
     use super::*;
     use std::ops::Bound;
 
+    /// Where a table keeps its rows, by key. The rows of a key stay together, and the keys are in the
+    /// order of terms. To add a way: implement the trait and put it in `rows_for`. KYLIX_ETS=name
+    /// chooses it for a run.
+    trait Rows {
+        fn keys(&self) -> usize;
+        fn clear(&mut self);
+        fn has(&self, k: &Term) -> bool;
+        fn get(&self, k: &Term) -> Vec<Term>;
+        /// The element at `at` of the rows of a key.
+        fn element(&self, k: &Term, at: usize) -> Vec<Option<Term>> {
+            self.get(k).iter().map(|r| if let Term::Tuple(r) = r { r.get(at).cloned() } else { None }).collect()
+        }
+        /// The row becomes the only one of its key. Whether the key is new.
+        fn put(&mut self, key: &Term, row: Term) -> bool;
+        /// Change the rows of a key, none if it is new. A key left without rows disappears.
+        fn edit(&mut self, key: &Term, change: &mut dyn FnMut(&mut Vec<Term>));
+        fn remove(&mut self, k: &Term) -> Vec<Term>;
+        /// The rows of the first key after (or before) `from`; of the first (or last) without it.
+        fn step(&self, from: Option<&Term>, back: bool) -> Vec<Term>;
+        /// The rows of each key from `from` on, until `f` is false. Those that no pattern matches may be
+        /// left out, and the elements without their bit in `columns` may be [].
+        fn visit(&self, from: Option<&Term>, back: bool, patterns: &[&Pattern], columns: u64, f: &mut dyn FnMut(&[Term]) -> bool);
+        /// The size that ets:info/2 tells, in words.
+        fn words(&self) -> usize;
+        /// Called once a second.
+        fn cool(&mut self) {}
+    }
+
+    fn rows_for(keypos: usize, exact: bool) -> Box<dyn Rows> {
+        static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        match NAME.get_or_init(|| std::env::var("KYLIX_ETS").unwrap_or_default()).as_str() {
+            "" | "packed" => Box::new(packed::Packed::new(keypos, exact)),
+            "terms" => Box::new(Terms { exact, rows: BTreeMap::new() }),
+            name => { eprintln!("KYLIX_ETS: no tables {name:?}"); std::process::exit(1) }
+        }
+    }
+
+    pub fn cool(vm: &mut Vm) { for tab in vm.ets_tables.values_mut() { tab.rows.cool(); } }
+
+    fn row_words(row: &Term) -> usize { 8 + if let Term::Tuple(t) = row { t.len() } else { 0 } }
+
     /// Key of a table: ordered_set compares 1 and 1.0 as equal, the others do not.
     #[derive(Clone)]
-    pub struct Key(Term, bool);
+    struct Key(Term, bool);
     impl PartialEq for Key { fn eq(&self, other: &Self) -> bool { self.cmp(other) == Ordering::Equal } }
     impl Eq for Key {}
     impl PartialOrd for Key { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) } }
     impl Ord for Key { fn cmp(&self, other: &Self) -> Ordering { term_cmp(&self.0, &other.0, self.1) } }
+
+    /// The rows as terms, always ready to use.
+    struct Terms { exact: bool, rows: BTreeMap<Key, Vec<Term>> }
+
+    impl Terms { fn key(&self, k: &Term) -> Key { Key(k.clone(), self.exact) } }
+
+    impl Rows for Terms {
+        fn keys(&self) -> usize { self.rows.len() }
+        fn clear(&mut self) { self.rows.clear(); }
+        fn has(&self, k: &Term) -> bool { self.rows.contains_key(&self.key(k)) }
+        fn get(&self, k: &Term) -> Vec<Term> { self.rows.get(&self.key(k)).cloned().unwrap_or_default() }
+        fn put(&mut self, key: &Term, row: Term) -> bool {
+            let key = self.key(key);
+            // An equal key of an ordered_set may be another term.
+            let old = if self.exact { None } else { self.rows.remove(&key) };
+            self.rows.insert(key, vec![row]).or(old).is_none()
+        }
+        fn edit(&mut self, key: &Term, change: &mut dyn FnMut(&mut Vec<Term>)) {
+            let key = self.key(key);
+            let rows = self.rows.entry(key.clone()).or_default();
+            change(rows);
+            if rows.is_empty() { self.rows.remove(&key); }
+        }
+        fn remove(&mut self, k: &Term) -> Vec<Term> { self.rows.remove(&self.key(k)).unwrap_or_default() }
+        fn step(&self, from: Option<&Term>, back: bool) -> Vec<Term> {
+            let at = from.map_or(Bound::Unbounded, |k| Bound::Excluded(self.key(k)));
+            let found = if back { self.rows.range((Bound::Unbounded, at)).next_back() } else { self.rows.range((at, Bound::Unbounded)).next() };
+            found.map(|(_, rows)| rows.clone()).unwrap_or_default()
+        }
+        fn visit(&self, from: Option<&Term>, back: bool, _: &[&Pattern], _: u64, f: &mut dyn FnMut(&[Term]) -> bool) {
+            let at = from.map_or(Bound::Unbounded, |k| Bound::Included(self.key(k)));
+            if back { self.rows.range((Bound::Unbounded, at)).rev().all(|(_, r)| f(r)); } else { self.rows.range((at, Bound::Unbounded)).all(|(_, r)| f(r)); }
+        }
+        fn words(&self) -> usize { self.rows.values().flatten().map(row_words).sum() }
+    }
+
+    /// Rows as bytes, one block for those of a key. A row is packed when it enters the table. One that
+    /// is read twice or changed becomes a term again, and is packed when it goes a second without use.
+    mod packed {
+        use super::*;
+        use std::cell::{Cell, RefCell};
+        use std::collections::btree_map::Entry;
+
+        // First byte of a term. Small integers, tuples, binaries and atoms have their value in it.
+        const INT: u8 = 0x80;
+        const FLOAT: u8 = 0x81;
+        const ATOM: u8 = 0x82;
+        const NIL: u8 = 0x83;
+        const PID: u8 = 0x84;
+        const PORT: u8 = 0x85;
+        const REF: u8 = 0x86;
+        /// A term as it is, for what is big or has no other form.
+        const RAW: u8 = 0x87;
+        const MAP: u8 = 0x88;
+        const TUPLE: u8 = 0x89;
+        const LIST: u8 = 0x8a;
+        /// A list of bytes.
+        const TEXT: u8 = 0x8b;
+        const BITS: u8 = 0x8c;
+        const BIN: u8 = 0x8d;
+        const TUPLES: u8 = 0x90;
+        const BINS: u8 = 0xa0;
+        const ATOMS: u8 = 0xe0;
+
+        /// The most bytes of a part of a row: when others share it too, and when not. A bigger one
+        /// stays as a term, so that using the row costs little.
+        const SHARED: usize = 256;
+        const OWN: usize = 16 << 10;
+        const RAW_SIZE: usize = std::mem::size_of::<Term>();
+        /// The most rows ready to use, and the most of one key to pack.
+        const HOT: usize = 256;
+        const GROUP: usize = 32;
+
+        #[derive(Default)]
+        struct Writer { out: Vec<u8>, raws: Vec<(usize, *const Term)> }
+
+        impl Writer {
+            fn number(&mut self, mut n: u64) {
+                while n > 127 { self.out.push(n as u8 | 128); n >>= 7; }
+                self.out.push(n as u8);
+            }
+            fn tagged(&mut self, tag: u8, n: u64) { self.out.push(tag); self.number(n); }
+
+            fn raw(&mut self, t: &Term) {
+                self.out.push(RAW);
+                self.raws.push((self.out.len(), t));
+                self.out.extend([0; RAW_SIZE]);
+            }
+
+            /// Write something with parts. If it takes too many bytes it goes as it is.
+            fn parts(&mut self, t: &Term, owners: usize, write: impl FnOnce(&mut Self, usize) -> bool) {
+                let (start, raws) = (self.out.len(), self.raws.len());
+                if write(self, start + if owners > 1 { SHARED } else { OWN }) { return; }
+                self.out.truncate(start);
+                self.raws.truncate(raws);
+                self.raw(t);
+            }
+
+            fn tuple(&mut self, v: &[Term]) {
+                if v.len() < 16 { self.out.push(TUPLES + v.len() as u8); } else { self.tagged(TUPLE, v.len() as u64); }
+            }
+
+            fn term(&mut self, t: &Term) {
+                match t {
+                    Term::Int(n @ 0..=127) => self.out.push(*n as u8),
+                    Term::Int(n) => self.tagged(INT, ((n << 1) ^ (n >> 63)) as u64),
+                    Term::Float(f) => { self.out.push(FLOAT); self.out.extend(f.to_le_bytes()); }
+                    Term::Atom(a @ 0..=31) => self.out.push(ATOMS + *a as u8),
+                    Term::Atom(a) => self.tagged(ATOM, *a as u64),
+                    Term::Nil => self.out.push(NIL),
+                    Term::Pid(n) => self.tagged(PID, *n),
+                    Term::Port(n) => self.tagged(PORT, *n),
+                    Term::Ref(n) => self.tagged(REF, *n),
+                    Term::Bin(b) if b.bit_offset() % 8 == 0 && b.bit_len() <= SHARED * 8 => {
+                        let n = b.bit_len().div_ceil(8);
+                        if b.bit_len() % 8 != 0 { self.tagged(BITS, b.bit_len() as u64); }
+                        else if n < 64 { self.out.push(BINS + n as u8); }
+                        else { self.tagged(BIN, n as u64); }
+                        self.out.extend(&b.bytes()[b.bit_offset() / 8..][..n]);
+                    }
+                    Term::Tuple(v) => self.parts(t, Rc::strong_count(v), |w, end| {
+                        w.tuple(v);
+                        v.iter().all(|t| { w.term(t); w.out.len() <= end })
+                    }),
+                    Term::Map(m) => self.parts(t, Rc::strong_count(m), |w, end| {
+                        w.tagged(MAP, m.len() as u64);
+                        m.iter().all(|(k, v)| { w.term(&k.0); w.term(v); w.out.len() <= end })
+                    }),
+                    Term::Cons(c) => self.parts(t, c.owners(), |w, end| {
+                        let (mut n, mut text, mut l) = (0, true, t.cells());
+                        for x in &mut l {
+                            n += 1;
+                            text &= matches!(*x, Term::Int(0..=255));
+                            if w.out.len() + n > end { return false; }
+                        }
+                        text &= l.at_end();
+                        w.tagged(if text { TEXT } else { LIST }, n as u64);
+                        for x in t.cells() {
+                            match &*x { Term::Int(b) if text => w.out.push(*b as u8), h => w.term(h) }
+                            if w.out.len() > end { return false; }
+                        }
+                        if !text { w.term(l.rest()); }
+                        true
+                    }),
+                    _ => self.raw(t),
+                }
+            }
+        }
+
+        /// Reads what `Writer` wrote.
+        #[derive(Clone, Copy)]
+        struct Reader<'a>(&'a [u8]);
+
+        impl<'a> Reader<'a> {
+            fn byte(&mut self) -> u8 { let b = self.0[0]; self.0 = &self.0[1..]; b }
+            fn take(&mut self, n: usize) -> &'a [u8] { let (a, b) = self.0.split_at(n); self.0 = b; a }
+            fn number(&mut self) -> u64 {
+                let (mut n, mut shift) = (0, 0);
+                loop {
+                    let b = self.byte();
+                    n |= ((b & 127) as u64) << shift;
+                    if b < 128 { return n; }
+                    shift += 7;
+                }
+            }
+
+            /// The number of elements of the tuple here.
+            fn tuple(&mut self) -> usize { match self.byte() { TUPLE => self.number() as usize, b => (b - TUPLES) as usize } }
+
+            fn raw(&mut self) -> Term {
+                let at = self.take(RAW_SIZE).as_ptr() as *const Term;
+                // SAFETY: `block` put a term here, which the block owns: this makes a copy.
+                unsafe { (*std::mem::ManuallyDrop::new(at.read_unaligned())).clone() }
+            }
+
+            fn term(&mut self) -> Term {
+                let tag = self.byte();
+                match tag {
+                    0..=0x7f => Term::Int(tag as i64),
+                    INT => { let n = self.number(); Term::Int((n >> 1) as i64 ^ -((n & 1) as i64)) }
+                    FLOAT => Term::Float(f64::from_le_bytes(self.take(8).try_into().unwrap())),
+                    ATOM => Term::Atom(self.number() as AtomId),
+                    NIL => Term::Nil,
+                    PID => Term::Pid(self.number()),
+                    PORT => Term::Port(self.number()),
+                    REF => Term::Ref(self.number()),
+                    RAW => self.raw(),
+                    MAP => { let n = self.number(); Term::Map(Rc::new((0..n).map(|_| (OrdTerm(self.term()), self.term())).collect())) }
+                    TUPLE => { let n = self.number(); Term::tuple((0..n).map(|_| self.term()).collect()) }
+                    LIST => {
+                        let n = self.number();
+                        let items: Vec<Term> = (0..n).map(|_| self.term()).collect();
+                        let tail = self.term();
+                        Term::list_with(items, tail)
+                    }
+                    TEXT => { let n = self.number() as usize; Term::text(self.take(n), Term::Nil) }
+                    BITS => { let n = self.number() as usize; Term::Bin(BinVal::new(self.take(n.div_ceil(8)).to_vec(), n)) }
+                    BIN => { let n = self.number() as usize; Term::Bin(BinVal::copy(self.take(n))) }
+                    TUPLES..=0x9f => Term::tuple((TUPLES..tag).map(|_| self.term()).collect()),
+                    BINS..=0xdf => Term::Bin(BinVal::copy(self.take((tag - BINS) as usize))),
+                    ATOMS..=0xff => Term::Atom((tag - ATOMS) as AtomId),
+                    0x8e..=0x8f => unreachable!(),
+                }
+            }
+
+            /// A row with some of its elements, and [] for the others.
+            fn row(&mut self, columns: u64) -> Term {
+                if columns == u64::MAX { return self.term(); }
+                Term::tuple((0..self.tuple()).map(|i| {
+                    if i >= 64 || columns >> i & 1 != 0 { self.term() } else { self.skip(&mut |_| {}); Term::Nil }
+                }).collect())
+            }
+
+            /// Go past a term. `raw` gets the place of each one written as it is.
+            fn skip(&mut self, raw: &mut dyn FnMut(*const u8)) {
+                let tag = self.byte();
+                let parts = match tag {
+                    INT | ATOM | PID | PORT | REF => { self.number(); 0 }
+                    FLOAT => { self.take(8); 0 }
+                    RAW => { raw(self.take(RAW_SIZE).as_ptr()); 0 }
+                    MAP => 2 * self.number(),
+                    TUPLE => self.number(),
+                    LIST => self.number() + 1,
+                    TEXT | BIN => { let n = self.number() as usize; self.take(n); 0 }
+                    BITS => { let n = self.number() as usize; self.take(n.div_ceil(8)); 0 }
+                    TUPLES..=0x9f => (tag - TUPLES) as u64,
+                    BINS..=0xdf => { self.take((tag - BINS) as usize); 0 }
+                    _ => 0,
+                };
+                for _ in 0..parts { self.skip(raw); }
+            }
+
+            /// Compare a term with the one here. If they are equal, it goes past it.
+            fn cmp(&mut self, t: &Term, exact: bool) -> Ordering {
+                match (t, self.0[0]) {
+                    (Term::Int(a), b @ 0..=0x7f) => { self.byte(); a.cmp(&(b as i64)) }
+                    (Term::Bin(a), b @ BINS..=0xdf) if a.is_byte_aligned() => { self.byte(); a.as_slice().cmp(self.take((b - BINS) as usize)) }
+                    (Term::Tuple(a), TUPLE | TUPLES..=0x9f) => {
+                        let n = self.tuple();
+                        if a.len() != n { return a.len().cmp(&n); }
+                        a.iter().map(|t| self.cmp(t, exact)).find(|c| c.is_ne()).unwrap_or(Ordering::Equal)
+                    }
+                    _ => term_cmp(t, &self.term(), exact),
+                }
+            }
+
+            /// Whether the term here may match a pattern. It goes past it if so.
+            fn may_match(&mut self, p: &Pattern) -> bool {
+                match (p, self.0[0]) {
+                    (Pattern::Const(t), _) => return self.cmp(t, true).is_eq(),
+                    (Pattern::Tuple(v), TUPLE | TUPLES..=0x9f) => return self.tuple() == v.len() && v.iter().all(|p| self.may_match(p)),
+                    (Pattern::Tuple(_), tag) => if tag != RAW { return false; },
+                    (Pattern::Map(_), tag) => if !matches!(tag, MAP | RAW) { return false; },
+                    (Pattern::Cons(_), tag) => if !matches!(tag, LIST | TEXT | RAW) { return false; },
+                    _ => {}
+                }
+                self.skip(&mut |_| {});
+                true
+            }
+        }
+
+        // The rows of a key are behind a word whose low bits tell what it is: a block of bytes, a `Ready`
+        // or, only to look for a key, a `Probe`.
+        const READY: usize = 1;
+        const PROBE: usize = 2;
+        const WHAT: usize = 3;
+
+        struct Ready { keypos: usize, exact: bool, used: Cell<bool>, rows: Vec<Term> }
+        struct Probe<'a> { key: &'a Term, exact: bool }
+
+        /// A block has its size, the position of the key, flags, the number of rows and the rows.
+        const HEAD: usize = 6;
+        const EXACT: u8 = 1;
+        const HAS_RAW: u8 = 2;
+
+        /// A key in the tree: numbers in the order of the keys, which often are enough, and its rows.
+        struct Slot { order: u64, word: Cell<usize> }
+
+        /// If the order of two keys differs, so do the keys, in the same way.
+        fn order(t: &Term) -> u64 {
+            let first = |b: &[u8]| { let mut a = [0; 8]; let n = b.len().min(8); a[..n].copy_from_slice(&b[..n]); u64::from_be_bytes(a) };
+            let value = match t {
+                Term::Int(_) | Term::Float(_) | Term::BigInt(_) => {
+                    let most = (1u64 << 63) as f64;
+                    let f = match t { Term::Int(n) => *n as f64, Term::Float(f) => f.clamp(-most, most) + 0.0, _ => if cmp_numbers(t, &Term::Int(0)).is_lt() { -most } else { most } };
+                    let bits = f.to_bits();
+                    bits ^ ((bits as i64 >> 63) as u64 | 1 << 63)
+                }
+                Term::Atom(a) => atom_order(*a),
+                Term::Bin(b) if b.bit_offset() % 8 == 0 => {
+                    let n = b.bit_len().min(64);
+                    first(&b.bytes()[b.bit_offset() / 8..]) & if n == 0 { 0 } else { u64::MAX << (64 - n) }
+                }
+                Term::Tuple(v) => (v.len().min(0xffff) as u64) << 48 | if v.is_empty() || v.len() >= 0xffff { 0 } else { order(&v[0]) >> 16 },
+                Term::Cons(c) => order(&c.peek().0),
+                _ => 0,
+            };
+            (t.type_rank() as u64) << 60 | value >> 4
+        }
+
+        impl Slot {
+            fn what(&self) -> usize { self.word.get() & WHAT }
+            fn address(&self) -> *mut u8 { (self.word.get() & !WHAT) as *mut u8 }
+            fn probe(p: &Probe) -> Slot { Slot { order: order(p.key), word: Cell::new(p as *const Probe as usize | PROBE) } }
+
+            fn ready(&self) -> Option<&Ready> {
+                // SAFETY: the word says that it is a Ready, which only `clear` takes from here.
+                (self.what() == READY).then(|| unsafe { &*(self.address() as *const Ready) })
+            }
+
+            /// The bytes of a block.
+            fn bytes(&self) -> &[u8] {
+                // SAFETY: a block starts with its size.
+                unsafe { let at = self.address(); std::slice::from_raw_parts(at, *(at as *const u32) as usize) }
+            }
+
+            /// The number of rows of a block, and where they are.
+            fn packed_rows(&self) -> (usize, Reader<'_>) {
+                let mut r = Reader(&self.bytes()[HEAD..]);
+                (r.number() as usize, r)
+            }
+
+            fn rows(&self, to: &mut Vec<Term>) {
+                match self.ready() {
+                    Some(r) => to.extend_from_slice(&r.rows),
+                    None => { let (n, mut r) = self.packed_rows(); to.extend((0..n).map(|_| r.term())); }
+                }
+            }
+
+            /// The key as a term, or where it is in the block, and whether 1 and 1.0 are different.
+            fn key(&self) -> (Result<&Term, Reader<'_>>, bool) {
+                match self.what() {
+                    // SAFETY: a probe lives as long as the search.
+                    PROBE => unsafe { let p = &*(self.address() as *const Probe); (Ok(p.key), p.exact) },
+                    READY => {
+                        let r = self.ready().unwrap();
+                        let Term::Tuple(row) = &r.rows[0] else { unreachable!() };
+                        (Ok(&row[r.keypos - 1]), r.exact)
+                    }
+                    _ => {
+                        let mut r = self.packed_rows().1;
+                        r.tuple();
+                        for _ in 1..self.bytes()[4] { r.skip(&mut |_| {}); }
+                        (Err(r), self.bytes()[5] & EXACT != 0)
+                    }
+                }
+            }
+
+            fn clear(&self) {
+                match self.what() {
+                    // SAFETY: it was a Box, and the word that had it gets another value.
+                    READY => drop(unsafe { Box::from_raw(self.address() as *mut Ready) }),
+                    PROBE => {}
+                    _ => {
+                        let size = self.bytes().len();
+                        if self.bytes()[5] & HAS_RAW != 0 {
+                            let (n, mut r) = self.packed_rows();
+                            // SAFETY: each one is a term that the block owns.
+                            for _ in 0..n { r.skip(&mut |at| drop(unsafe { (at as *const Term).read_unaligned() })); }
+                        }
+                        // SAFETY: `pack` got it with this layout.
+                        unsafe { std::alloc::dealloc(self.address(), layout(size)); }
+                    }
+                }
+                self.word.set(PROBE);
+            }
+
+            fn set_ready(&self, r: Ready) { self.clear(); self.word.set(Box::into_raw(Box::new(r)) as usize | READY); }
+
+            fn pack(&self, rows: &[Term], keypos: usize, exact: bool) {
+                let mut w = Writer::default();
+                w.out.extend([0; HEAD]);
+                w.number(rows.len() as u64);
+                for row in rows {
+                    let Term::Tuple(row) = row else { unreachable!() };
+                    w.tuple(row);
+                    for t in row.iter() { w.term(t); }
+                }
+                let size = w.out.len();
+                w.out[..4].copy_from_slice(&(size as u32).to_ne_bytes());
+                w.out[4] = keypos as u8;
+                w.out[5] = if exact { EXACT } else { 0 } | if w.raws.is_empty() { 0 } else { HAS_RAW };
+                // SAFETY: the block has the size of what goes in, and each raw term has its place there.
+                unsafe {
+                    let block = std::alloc::alloc(layout(size));
+                    if block.is_null() { std::alloc::handle_alloc_error(layout(size)); }
+                    std::ptr::copy_nonoverlapping(w.out.as_ptr(), block, size);
+                    for (at, t) in w.raws { (block.add(at) as *mut Term).write_unaligned((*t).clone()); }
+                    self.clear();
+                    self.word.set(block as usize);
+                }
+            }
+        }
+
+        fn layout(size: usize) -> std::alloc::Layout { std::alloc::Layout::from_size_align(size, 8).unwrap() }
+
+        impl Drop for Slot { fn drop(&mut self) { self.clear(); } }
+        impl PartialEq for Slot { fn eq(&self, other: &Self) -> bool { self.cmp(other).is_eq() } }
+        impl Eq for Slot {}
+        impl PartialOrd for Slot { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) } }
+        impl Ord for Slot {
+            fn cmp(&self, other: &Self) -> Ordering {
+                self.order.cmp(&other.order).then_with(|| match (self.key(), other.key()) {
+                    ((Ok(a), exact), (Ok(b), _)) => term_cmp(a, b, exact),
+                    ((Ok(a), exact), (Err(mut b), _)) => b.cmp(a, exact),
+                    ((Err(mut a), exact), (Ok(b), _)) => a.cmp(b, exact).reverse(),
+                    ((Err(mut a), exact), (Err(mut b), _)) => b.cmp(&a.term(), exact),
+                })
+            }
+        }
+
+        pub struct Packed {
+            keypos: usize,
+            exact: bool,
+            rows: BTreeMap<Slot, ()>,
+            /// The keys of the rows that are ready to use, the oldest first.
+            hot: RefCell<VecDeque<Term>>,
+            /// Blocks read a short time ago.
+            recent: [Cell<usize>; 8],
+        }
+
+        impl Packed {
+            pub fn new(keypos: usize, exact: bool) -> Self {
+                Packed { keypos, exact, rows: BTreeMap::new(), hot: RefCell::default(), recent: Default::default() }
+            }
+
+            fn find(&self, key: &Term) -> Option<&Slot> {
+                self.rows.get_key_value(&Slot::probe(&Probe { key, exact: self.exact })).map(|(s, _)| s)
+            }
+
+            /// Whether it was read a short time ago, and from now on it was.
+            fn again(&self, slot: &Slot) -> bool {
+                let word = slot.word.get();
+                self.recent[word >> 4 & 7].replace(word) == word
+            }
+
+            fn warm(&self, slot: &Slot, key: &Term, rows: Vec<Term>) {
+                let was = slot.what() == READY;
+                slot.set_ready(Ready { keypos: self.keypos, exact: self.exact, used: Cell::new(false), rows });
+                if !was { self.hot.borrow_mut().push_back(key.clone()); }
+            }
+
+            /// Pack the ready rows without use, from the oldest, while there are more than `most`.
+            fn pack_idle(&self, most: usize) {
+                let count = self.hot.borrow().len();
+                for _ in 0..count {
+                    if self.hot.borrow().len() <= most { return; }
+                    let key = self.hot.borrow_mut().pop_front().unwrap();
+                    let Some(slot) = self.find(&key) else { continue };
+                    let Some(r) = slot.ready() else { continue };
+                    if r.used.replace(false) { self.hot.borrow_mut().push_back(key); continue; }
+                    // Many rows of a key stay as they are: a change to one would pack them all again.
+                    if r.rows.len() > GROUP || self.keypos > 255 { continue; }
+                    let rows = r.rows.clone();
+                    slot.pack(&rows, self.keypos, self.exact);
+                }
+            }
+
+            fn range(&self, from: Bound<&Term>, back: bool) -> Box<dyn Iterator<Item = &Slot> + '_> {
+                let side = |b: Bound<Slot>| if back { self.rows.range((Bound::Unbounded, b)) } else { self.rows.range((b, Bound::Unbounded)) };
+                let probe = |key| Probe { key, exact: self.exact };
+                let range = match from {
+                    Bound::Unbounded => side(Bound::Unbounded),
+                    Bound::Included(k) => side(Bound::Included(Slot::probe(&probe(k)))),
+                    Bound::Excluded(k) => side(Bound::Excluded(Slot::probe(&probe(k)))),
+                };
+                if back { Box::new(range.rev().map(|(s, _)| s)) } else { Box::new(range.map(|(s, _)| s)) }
+            }
+        }
+
+        impl Rows for Packed {
+            fn keys(&self) -> usize { self.rows.len() }
+            fn clear(&mut self) { self.rows.clear(); self.hot.borrow_mut().clear(); }
+            fn has(&self, k: &Term) -> bool { self.find(k).is_some() }
+
+            fn get(&self, k: &Term) -> Vec<Term> {
+                let mut rows = vec![];
+                let Some(slot) = self.find(k) else { return rows };
+                slot.rows(&mut rows);
+                if let Some(r) = slot.ready() { r.used.set(true); }
+                else if self.again(slot) {
+                    self.warm(slot, k, rows.clone());
+                    self.pack_idle(HOT);
+                }
+                rows
+            }
+
+            fn element(&self, k: &Term, at: usize) -> Vec<Option<Term>> {
+                let Some(slot) = self.find(k) else { return vec![] };
+                let pick = |r: &Term| if let Term::Tuple(r) = r { r.get(at).cloned() } else { None };
+                if let Some(r) = slot.ready() { r.used.set(true); return r.rows.iter().map(pick).collect(); }
+                if self.again(slot) { return self.get(k).iter().map(pick).collect(); }
+                let (n, mut r) = slot.packed_rows();
+                (0..n).map(|_| {
+                    let mut found = None;
+                    for i in 0..r.tuple() { if i == at { found = Some(r.term()); } else { r.skip(&mut |_| {}); } }
+                    found
+                }).collect()
+            }
+
+            fn put(&mut self, key: &Term, row: Term) -> bool {
+                let (keypos, exact) = (self.keypos, self.exact);
+                let probe = Probe { key, exact };
+                let again = match self.rows.entry(Slot::probe(&probe)) {
+                    Entry::Vacant(e) => {
+                        if keypos > 255 { e.key().set_ready(Ready { keypos, exact, used: Cell::new(false), rows: vec![row] }); }
+                        else { e.key().pack(&[row], keypos, exact); }
+                        e.insert(());
+                        return true;
+                    }
+                    Entry::Occupied(e) => {
+                        let slot = e.key();
+                        let ready = slot.what() == READY;
+                        slot.set_ready(Ready { keypos, exact, used: Cell::new(ready), rows: vec![row] });
+                        ready
+                    }
+                };
+                if !again { self.hot.borrow_mut().push_back(key.clone()); self.pack_idle(HOT); }
+                false
+            }
+
+            fn edit(&mut self, key: &Term, change: &mut dyn FnMut(&mut Vec<Term>)) {
+                let probe = Probe { key, exact: self.exact };
+                let Some(slot) = self.find(key) else {
+                    let mut rows = vec![];
+                    change(&mut rows);
+                    if rows.is_empty() { return; }
+                    let slot = Slot::probe(&probe);
+                    if self.keypos > 255 { self.warm(&slot, key, rows); } else { slot.pack(&rows, self.keypos, self.exact); }
+                    self.rows.insert(slot, ());
+                    return;
+                };
+                if slot.what() != READY {
+                    let mut rows = vec![];
+                    slot.rows(&mut rows);
+                    self.warm(slot, key, rows);
+                }
+                // SAFETY: nobody else has the rows: this has the table for itself, and `change` does not see it.
+                let ready = unsafe { &mut *(slot.address() as *mut Ready) };
+                ready.used.set(true);
+                let first = ready.rows[0].clone();
+                change(&mut ready.rows);
+                if ready.rows.is_empty() {
+                    // The key is in the first row, and the place in the tree is found by it.
+                    ready.rows.push(first);
+                    self.rows.remove(&Slot::probe(&probe));
+                }
+                self.pack_idle(HOT);
+            }
+
+            fn remove(&mut self, k: &Term) -> Vec<Term> {
+                let mut rows = vec![];
+                if let Some((slot, _)) = self.rows.remove_entry(&Slot::probe(&Probe { key: k, exact: self.exact })) { slot.rows(&mut rows); }
+                rows
+            }
+
+            fn step(&self, from: Option<&Term>, back: bool) -> Vec<Term> {
+                let mut rows = vec![];
+                if let Some(slot) = self.range(from.map_or(Bound::Unbounded, Bound::Excluded), back).next() { slot.rows(&mut rows); }
+                rows
+            }
+
+            fn visit(&self, from: Option<&Term>, back: bool, patterns: &[&Pattern], columns: u64, f: &mut dyn FnMut(&[Term]) -> bool) {
+                let mut rows = vec![];
+                for slot in self.range(from.map_or(Bound::Unbounded, Bound::Included), back) {
+                    let go = if let Some(r) = slot.ready() { f(&r.rows) } else {
+                        let (n, mut r) = slot.packed_rows();
+                        if n == 1 && !patterns.iter().any(|p| { let mut r = r; r.may_match(p) }) { continue; }
+                        rows.clear();
+                        rows.extend((0..n).map(|_| r.row(columns)));
+                        f(&rows)
+                    };
+                    if !go { return; }
+                }
+            }
+
+            fn words(&self) -> usize {
+                self.rows.keys().map(|s| match s.ready() {
+                    Some(r) => r.rows.iter().map(row_words).sum::<usize>(),
+                    None => {
+                        let (n, mut r) = s.packed_rows();
+                        (0..n).map(|_| { let n = r.tuple(); for _ in 0..n { r.skip(&mut |_| {}); } 8 + n }).sum()
+                    }
+                }).sum()
+            }
+
+            fn cool(&mut self) { self.pack_idle(0); }
+        }
+    }
 
     #[derive(Clone, Copy, PartialEq)]
     pub enum Kind { Set, OrderedSet, Bag, DuplicateBag }
@@ -6444,46 +7217,32 @@ pub mod ets {
         compressed: bool,
         read: bool,
         write: Term,
-        rows: BTreeMap<Key, Vec<Term>>,
+        rows: Box<dyn Rows>,
         size: usize,
         /// When it was first fixed, and by which processes.
         fixed: (Term, Vec<u64>),
     }
 
     impl Table {
-        fn key(&self, k: &Term) -> Key { Key(k.clone(), self.kind != Kind::OrderedSet) }
-        fn key_of(&self, row: &Term) -> Option<Key> {
-            if let Term::Tuple(t) = row { t.get(self.keypos - 1).map(|k| self.key(k)) } else { None }
-        }
-        fn get(&self, k: &Term) -> &[Term] { self.rows.get(&self.key(k)).map_or(&[], |r| r) }
+        fn key_of<'a>(&self, row: &'a Term) -> Option<&'a Term> { if let Term::Tuple(t) = row { t.get(self.keypos - 1) } else { None } }
         fn set(&self) -> bool { matches!(self.kind, Kind::Set | Kind::OrderedSet) }
-        fn insert(&mut self, key: Key, row: Term) {
-            if self.set() {
-                // An equal key of an ordered_set may be another term.
-                if self.kind == Kind::OrderedSet && self.rows.remove(&key).is_some() { self.size -= 1; }
-                if self.rows.insert(key, vec![row]).is_none() { self.size += 1; }
-                return;
-            }
-            let rows = self.rows.entry(key).or_default();
-            if self.kind == Kind::Bag && rows.iter().any(|r| term_eq_exact(r, &row)) { return; }
-            rows.push(row);
-            self.size += 1;
+        /// Insert a row, which has a key.
+        fn insert(&mut self, row: Term) {
+            let Term::Tuple(t) = &row else { unreachable!() };
+            let key = t[self.keypos - 1].clone();
+            if self.set() { self.size += self.rows.put(&key, row) as usize; return; }
+            let bag = self.kind == Kind::Bag;
+            self.edit(&key, &mut |rows| if !(bag && rows.iter().any(|r| term_eq_exact(r, &row))) { rows.push(row.clone()); });
+        }
+        fn edit(&mut self, key: &Term, change: &mut dyn FnMut(&mut Vec<Term>)) {
+            let (mut before, mut after) = (0, 0);
+            self.rows.edit(key, &mut |rows| { before = rows.len(); change(rows); after = rows.len(); });
+            self.size = self.size + after - before;
         }
         fn remove(&mut self, k: &Term) -> Vec<Term> {
-            let rows = self.rows.remove(&self.key(k)).unwrap_or_default();
+            let rows = self.rows.remove(k);
             self.size -= rows.len();
             rows
-        }
-        /// The first key after (or before) `from`; from the start (or the end) without it.
-        fn step(&self, from: Option<&Term>, back: bool) -> Option<&Vec<Term>> {
-            let at = from.map(|k| self.key(k));
-            let found = match (at, back) {
-                (None, false) => self.rows.iter().next(),
-                (None, true) => self.rows.iter().next_back(),
-                (Some(k), false) => self.rows.range((Bound::Excluded(k), Bound::Unbounded)).next(),
-                (Some(k), true) => self.rows.range(..k).next_back(),
-            };
-            found.map(|(_, rows)| rows)
         }
     }
 
@@ -6519,7 +7278,7 @@ pub mod ets {
                 None => return Pattern::Const(t.clone()),
             },
             Term::Tuple(v) => Pattern::Tuple(v.iter().map(|t| pattern(atoms, t, vars)).collect()),
-            Term::Cons(c) => Pattern::Cons(Box::new((pattern(atoms, &c.0, vars), pattern(atoms, &c.1, vars)))),
+            Term::Cons(c) => { let (h, t) = c.peek(); Pattern::Cons(Box::new((pattern(atoms, &h, vars), pattern(atoms, &t, vars)))) }
             Term::Map(m) => Pattern::Map(m.iter().map(|(k, v)| (k.0.clone(), pattern(atoms, v, vars))).collect()),
             _ => return Pattern::Const(t.clone()),
         };
@@ -6543,7 +7302,7 @@ pub mod ets {
                     None => Expr::Const(t.clone()),
                 },
             },
-            Term::Cons(c) => Expr::Cons(Box::new((expr(atoms, &c.0, vars)?, expr(atoms, &c.1, vars)?))),
+            Term::Cons(c) => { let (h, t) = c.peek(); Expr::Cons(Box::new((expr(atoms, &h, vars)?, expr(atoms, &t, vars)?))) }
             Term::Map(m) => Expr::Map(m.iter().map(|(k, v)| Some((expr(atoms, &k.0, vars)?, expr(atoms, v, vars)?))).collect::<Option<_>>()?),
             Term::Tuple(v) => match &v[..] {
                 [Term::Tuple(v)] => Expr::Tuple(all(v)?),
@@ -6589,7 +7348,7 @@ pub mod ets {
             },
             (Pattern::Const(c), _) => term_eq_exact(c, t),
             (Pattern::Tuple(p), Term::Tuple(t)) => p.len() == t.len() && p.iter().zip(t.iter()).all(|(p, t)| matches(p, t, binds)),
-            (Pattern::Cons(p), Term::Cons(t)) => matches(&p.0, &t.0, binds) && matches(&p.1, &t.1, binds),
+            (Pattern::Cons(p), Term::Cons(t)) => { let (h, t) = t.peek(); matches(&p.0, &h, binds) && matches(&p.1, &t, binds) }
             (Pattern::Map(p), Term::Map(m)) => p.iter().all(|(k, p)| m.get(&OrdTerm(k.clone())).is_some_and(|t| matches(p, t, binds))),
             _ => false,
         }
@@ -6654,34 +7413,53 @@ pub mod ets {
 
     fn end(vm: &mut Vm) -> Term { Term::Atom(vm.intern("$end_of_table")) }
 
+    /// A bit for each element of a row that a clause looks at. All if it uses the row itself.
+    fn columns(c: &Clause) -> u64 {
+        fn uses_row(e: &Expr) -> bool {
+            match e {
+                Expr::Row => true,
+                Expr::Tuple(v) | Expr::Call(_, v) => v.iter().any(uses_row),
+                Expr::Cons(c) => uses_row(&c.0) || uses_row(&c.1),
+                Expr::Map(m) => m.iter().any(|(k, v)| uses_row(k) || uses_row(v)),
+                Expr::Vars | Expr::Var(_) | Expr::Const(_) => false,
+            }
+        }
+        match &c.pattern {
+            Pattern::Tuple(v) if v.len() <= 63 && !c.guards.iter().chain(&c.body).any(uses_row) =>
+                v.iter().enumerate().filter(|(_, p)| !matches!(p, Pattern::Any)).fold(0, |c, (i, _)| c | 1 << i),
+            _ => u64::MAX,
+        }
+    }
+
     /// Traverse a table, from the row `from.1` of the key `from.0`, until `limit` results. `visit` gets each row with
     /// its result. Returns where to continue.
-    fn traverse(vm: &mut Vm, proc_idx: usize, tab: &Table, spec: &Spec, from: Option<(Term, usize)>, back: bool, limit: usize,
+    fn traverse(vm: &mut Vm, proc_idx: usize, tab: &Table, spec: &Spec, from: Option<(Term, usize)>, back: bool, limit: usize, whole: bool,
         visit: &mut dyn FnMut(&Term, Term)) -> Option<(Term, usize)>
     {
         let mut found = 0;
         // Only the rows of one key can match when every clause names it.
         if let ([Clause { pattern: Pattern::Tuple(p), .. }], None) = (&spec[..], &from) {
             if let Some(Pattern::Const(key)) = p.get(tab.keypos - 1) {
-                for row in tab.get(key) {
-                    if let Some(r) = run(vm, proc_idx, spec, row) { visit(row, r); }
+                for row in tab.rows.get(key) {
+                    if let Some(r) = run(vm, proc_idx, spec, &row) { visit(&row, r); }
                 }
                 return None;
             }
         }
         let mut skip = from.as_ref().map_or(0, |f| f.1);
-        let start = match from { Some((k, _)) => Bound::Included(tab.key(&k)), None => Bound::Unbounded };
-        let range = if back { tab.rows.range((Bound::Unbounded, start)) } else { tab.rows.range((start, Bound::Unbounded)) };
-        let groups: Box<dyn Iterator<Item = _>> = if back { Box::new(range.rev()) } else { Box::new(range) };
-        for (key, rows) in groups {
+        let patterns: Vec<&Pattern> = spec.iter().map(|c| &c.pattern).collect();
+        let mut next = None;
+        let columns = if whole { u64::MAX } else { spec.iter().fold(1 << (tab.keypos - 1).min(63), |c, clause| c | columns(clause)) };
+        tab.rows.visit(from.as_ref().map(|f| &f.0), back, &patterns, columns, &mut |rows| {
             for (i, row) in rows.iter().enumerate().skip(std::mem::take(&mut skip)) {
                 let Some(result) = run(vm, proc_idx, spec, row) else { continue };
                 visit(row, result);
                 found += 1;
-                if found == limit { return Some((key.0.clone(), i + 1)); }
+                if found == limit { next = Some((tab.key_of(row).unwrap().clone(), i + 1)); return false; }
             }
-        }
-        None
+            true
+        });
+        next
     }
 
     /// The table `t` when the process may do `access` (r, w or info) with it.
@@ -6715,6 +7493,7 @@ pub mod ets {
         let t = if tab.named { Term::Atom(tab.name) } else { Term::Ref(id) };
         let message = Term::tuple(vec![Term::Atom(vm.intern("ETS-TRANSFER")), t, Term::Pid(from), gift]);
         let _ = vm.send_msg(&Term::Pid(to), message);
+        vm.mark_owner(to);
     }
 
     fn alive(vm: &Vm, pid: u64) -> bool {
@@ -6746,7 +7525,7 @@ pub mod ets {
     fn create(vm: &mut Vm, proc_idx: usize, name: AtomId, opts: &Term) -> Option<Table> {
         let mut tab = Table {
             name, named: false, owner: vm.procs[proc_idx].pid, heir: None, keypos: 1, kind: Kind::Set, protection: "protected",
-            compressed: false, read: false, write: Term::Atom(atom::FALSE), rows: BTreeMap::new(), size: 0, fixed: (Term::Nil, vec![]),
+            compressed: false, read: false, write: Term::Atom(atom::FALSE), rows: rows_for(1, true), size: 0, fixed: (Term::Nil, vec![]),
         };
         for o in opts.to_vec()? {
             match &o {
@@ -6775,6 +7554,7 @@ pub mod ets {
                 _ => return None,
             }
         }
+        tab.rows = rows_for(tab.keypos, tab.kind != Kind::OrderedSet);
         Some(tab)
     }
 
@@ -6783,11 +7563,11 @@ pub mod ets {
         let word = match item {
             "id" => return Some(Term::Ref(id)),
             "size" => return guard_int(tab.size),
-            "memory" => return guard_int(300 + tab.rows.values().flatten().map(|r| 8 + if let Term::Tuple(t) = r { t.len() } else { 0 }).sum::<usize>()),
+            "memory" => return guard_int(300 + tab.rows.words()),
             "owner" => return Some(Term::Pid(tab.owner)),
             "heir" => match &tab.heir { Some((p, _)) => return Some(Term::Pid(*p)), None => "none" },
             "name" => return Some(Term::Atom(tab.name)),
-            "node" => &vm.node_name.clone(),
+            "node" => vm.atoms.get(vm.atoms.nodes.this),
             "keypos" => return guard_int(tab.keypos),
             "named_table" => return guard_bool(tab.named),
             "compressed" => return guard_bool(tab.compressed),
@@ -6800,7 +7580,7 @@ pub mod ets {
                 let mut pids = tab.fixed.1.clone();
                 pids.sort_unstable();
                 if pids.is_empty() { return guard_bool(false); }
-                let counts = pids.chunk_by(|a, b| a == b).map(|g| Term::tuple(vec![Term::Pid(g[0]), Term::Int(g.len() as i128)])).collect();
+                let counts = pids.chunk_by(|a, b| a == b).map(|g| Term::tuple(vec![Term::Pid(g[0]), Term::int(g.len() as i128)])).collect();
                 return Some(Term::tuple(vec![tab.fixed.0.clone(), Term::list(counts)]));
             }
             "protection" => tab.protection,
@@ -6820,8 +7600,8 @@ pub mod ets {
         let tab = &vm.ets_tables[&id];
         let keypos = tab.keypos;
         if !tab.set() { return Err(if counter { vm.error_cause("badarg", "table_type") } else { vm.make_error("badarg") }); }
-        let row = match (tab.get(key).first(), default) {
-            (Some(row), _) => row.clone(),
+        let row = match (tab.rows.get(key).pop(), default) {
+            (Some(row), _) => row,
             (None, Some(Term::Tuple(d))) if d.len() >= keypos => {
                 let mut d = d.to_vec();
                 d[keypos - 1] = key.clone();
@@ -6830,19 +7610,19 @@ pub mod ets {
             (None, Some(_)) => return Err(vm.make_error("badarg")),
             (None, None) if counter => return Err(vm.error_cause("badarg", "badkey")),
             (None, None) => {
-                let valid = operations(ops).is_some_and(|o| o.iter().all(|o| matches!(o[..], [Term::Int(p), _] if p > 0 && p != keypos as i128)));
+                let valid = operations(ops).is_some_and(|o| o.iter().all(|o| matches!(o[..], [Term::Int(p), _] if p > 0 && p != keypos as i64)));
                 return if valid { Ok(b_atom(vm, false)) } else { Err(vm.make_error("badarg")) };
             }
         };
         let Term::Tuple(row) = row else { unreachable!() };
         let mut row = row.to_vec();
         let single = counter && !matches!(ops, Term::Nil | Term::Cons(_));
-        let ops = if ops.is_integer() && counter { Some(vec![vec![Term::Int(keypos as i128 + 1), ops.clone()]]) } else { operations(ops) };
+        let ops = if ops.is_integer() && counter { Some(vec![vec![Term::int(keypos as i128 + 1), ops.clone()]]) } else { operations(ops) };
         let Some(ops) = ops else { return Err(vm.make_error("badarg")) };
         let mut results = vec![];
         for op in ops {
             let Some(Term::Int(pos)) = op.first() else { return Err(vm.make_error("badarg")) };
-            if *pos == keypos as i128 { return Err(vm.error_cause("badarg", "keypos")); }
+            if *pos == keypos as i64 { return Err(vm.error_cause("badarg", "keypos")); }
             let Some(at) = usize::try_from(*pos).ok().and_then(|p| p.checked_sub(1)).filter(|p| *p < row.len()) else {
                 return Err(vm.error_cause("badarg", "position"));
             };
@@ -6866,8 +7646,7 @@ pub mod ets {
             results.push(value);
         }
         let tab = vm.ets_tables.get_mut(&id).unwrap();
-        let row = Term::tuple(row);
-        tab.insert(tab.key_of(&row).unwrap(), row);
+        tab.insert(Term::tuple(row));
         Ok(if !counter { b_atom(vm, true) } else if single { results.remove(0) } else { Term::list(results) })
     }
 
@@ -6880,13 +7659,13 @@ pub mod ets {
         let mut results = vec![];
         let tab = vm.ets_tables.remove(&id).unwrap();
         let back = f == "select_reverse" && tab.kind == Kind::OrderedSet;
-        let next = traverse(vm, proc_idx, &tab, &spec, from, back, *max as usize, &mut |_, r| results.push(r));
+        let next = traverse(vm, proc_idx, &tab, &spec, from, back, *max as usize, false, &mut |_, r| results.push(r));
         vm.ets_tables.insert(id, tab);
         let next = match next {
             None if results.is_empty() => return Ok(end(vm)),
             None => end(vm),
             Some((key, n)) => {
-                let place = Term::tuple(vec![key, Term::Int(n as i128)]);
+                let place = Term::tuple(vec![key, Term::int(n as i128)]);
                 Term::tuple(vec![table.clone(), Term::Atom(vm.intern(f)), what.clone(), limit.clone(), place])
             }
         };
@@ -6916,6 +7695,7 @@ pub mod ets {
                 vm.next_ref += 1;
                 let t = if tab.named { vm.ets_by_name.insert(*name, id); Term::Atom(*name) } else { Term::Ref(id) };
                 vm.ets_tables.insert(id, tab);
+                vm.mark_owner(me);
                 return Ok(Some(t));
             }
             ("new", _) => return badarg(vm),
@@ -6985,23 +7765,21 @@ pub mod ets {
             ("insert" | "insert_new", [rows]) => {
                 let tab = table!();
                 let rows = if matches!(rows, Term::Tuple(_)) { Some(vec![rows.clone()]) } else { rows.to_vec() };
-                let rows = rows.and_then(|r| r.into_iter().map(|r| Some((tab.key_of(&r)?, r))).collect::<Option<Vec<_>>>());
-                let Some(rows) = rows else { return badarg(vm) };
-                if f == "insert_new" && rows.iter().any(|(k, _)| tab.rows.contains_key(k)) { return Ok(guard_bool(false)); }
-                for (key, row) in rows { tab.insert(key, row); }
+                let Some(rows) = rows.filter(|r| r.iter().all(|r| tab.key_of(r).is_some())) else { return badarg(vm) };
+                if f == "insert_new" && rows.iter().any(|r| tab.rows.has(tab.key_of(r).unwrap())) { return Ok(guard_bool(false)); }
+                for row in rows { tab.insert(row); }
                 yes
             }
-            ("lookup", [k]) => Term::list(table!().get(k).to_vec()),
-            ("member", [k]) => return Ok(guard_bool(!table!().get(k).is_empty())),
+            ("lookup", [k]) => Term::list(table!().rows.get(k)),
+            ("member", [k]) => return Ok(guard_bool(table!().rows.has(k))),
             ("lookup_element", [k, pos, default @ ..]) => {
                 let tab = table!();
-                let rows = tab.get(k);
                 let Some(at) = (if let Term::Int(p) = pos { usize::try_from(*p).ok().and_then(|p| p.checked_sub(1)) } else { None }) else { return badarg(vm) };
-                if rows.is_empty() {
+                let values = tab.rows.element(k, at);
+                if values.is_empty() {
                     return match default.first() { Some(d) => Ok(Some(d.clone())), None => Err(vm.error_cause("badarg", "badkey")) };
                 }
-                let values: Option<Vec<Term>> = rows.iter().map(|r| if let Term::Tuple(r) = r { r.get(at).cloned() } else { None }).collect();
-                match values {
+                match values.into_iter().collect::<Option<Vec<Term>>>() {
                     Some(mut v) if tab.set() => v.remove(0),
                     Some(v) => Term::list(v),
                     None => return badarg(vm),
@@ -7013,20 +7791,13 @@ pub mod ets {
             ("delete_object", [row]) => {
                 let tab = table!();
                 let Term::Tuple(_) = row else { return badarg(vm) };
-                if let Some(key) = tab.key_of(row) {
-                    if let Some(rows) = tab.rows.get_mut(&key) {
-                        let before = rows.len();
-                        rows.retain(|r| !term_eq_exact(r, row));
-                        tab.size -= before - rows.len();
-                        if rows.is_empty() { tab.rows.remove(&key); }
-                    }
-                }
+                if let Some(key) = tab.key_of(row) { tab.edit(key, &mut |rows| rows.retain(|r| !term_eq_exact(r, row))); }
                 yes
             }
             ("internal_delete_all", [_]) => {
                 let tab = table!();
                 tab.rows.clear();
-                Term::Int(std::mem::take(&mut tab.size) as i128)
+                Term::int(std::mem::take(&mut tab.size) as i128)
             }
             ("update_counter", [k, ops, default @ ..]) => update(vm, id, true, k, ops, default.first())?,
             ("update_element", [k, ops, default @ ..]) => update(vm, id, false, k, ops, default.first())?,
@@ -7034,14 +7805,14 @@ pub mod ets {
                 let tab = table!();
                 let ordered = tab.kind == Kind::OrderedSet;
                 if let ([k], false) = (from, ordered || !tab.fixed.1.is_empty()) {
-                    if tab.get(k).is_empty() { return badarg(vm); }
+                    if !tab.rows.has(k) { return badarg(vm); }
                 }
                 let back = ordered && (f.starts_with("last") || f.starts_with("prev"));
-                match tab.step(from.first(), back) {
-                    Some(rows) => {
-                        let Term::Tuple(row) = &rows[0] else { unreachable!() };
-                        let key = row[tab.keypos - 1].clone();
-                        if f.ends_with("_lookup") { Term::tuple(vec![key, Term::list(rows.clone())]) } else { key }
+                let rows = tab.rows.step(from.first(), back);
+                match rows.first() {
+                    Some(row) => {
+                        let key = tab.key_of(row).unwrap().clone();
+                        if f.ends_with("_lookup") { Term::tuple(vec![key, Term::list(rows)]) } else { key }
                     }
                     None => end(vm),
                 }
@@ -7049,8 +7820,12 @@ pub mod ets {
             ("slot", [Term::Int(n)]) => {
                 let tab = table!();
                 match usize::try_from(*n) {
-                    Ok(n) if n < tab.rows.len() => Term::list(tab.rows.values().nth(n).unwrap().clone()),
-                    Ok(n) if n == tab.rows.len() => end(vm),
+                    Ok(n) if n < tab.rows.keys() => {
+                        let (mut left, mut found) = (n, vec![]);
+                        tab.rows.visit(None, false, &[&Pattern::Any], u64::MAX, &mut |rows| { if left == 0 { found = rows.to_vec(); return false; } left -= 1; true });
+                        Term::list(found)
+                    }
+                    Ok(n) if n == tab.rows.keys() => end(vm),
                     _ => return badarg(vm),
                 }
             }
@@ -7062,7 +7837,7 @@ pub mod ets {
                 let back = f == "select_reverse" && tab.kind == Kind::OrderedSet;
                 let mut found = vec![];
                 let keep_row = f.starts_with("internal") || f == "select_replace";
-                traverse(vm, proc_idx, &tab, &spec, None, back, usize::MAX, &mut |row, r| {
+                traverse(vm, proc_idx, &tab, &spec, None, back, usize::MAX, keep_row, &mut |row, r| {
                     found.push((if keep_row { row.clone() } else { Term::Nil }, r));
                 });
                 let is_true = |t: &Term| matches!(t, Term::Atom(atom::TRUE));
@@ -7072,20 +7847,15 @@ pub mod ets {
                         found.retain(|(_, r)| is_true(r));
                         for (row, _) in &found {
                             let key = tab.key_of(row).unwrap();
-                            let rows = tab.rows.get_mut(&key).unwrap();
-                            rows.remove(rows.iter().position(|r| term_eq_exact(r, row)).unwrap());
-                            if rows.is_empty() { tab.rows.remove(&key); }
+                            if tab.set() { tab.remove(key); } else { tab.edit(key, &mut |rows| { rows.remove(rows.iter().position(|r| term_eq_exact(r, row)).unwrap()); }); }
                         }
-                        tab.size -= found.len();
                         guard_int(found.len())
                     }
                     "select_replace" => {
-                        let same = |(old, new): &(Term, Term)| tab.key_of(new).is_some_and(|k| Some(k) == tab.key_of(old));
+                        let same = |(old, new): &(Term, Term)| tab.key_of(new).is_some_and(|k| term_cmp(k, tab.key_of(old).unwrap(), tab.kind != Kind::OrderedSet).is_eq());
                         if found.iter().all(same) {
                             for (old, new) in &found {
-                                let rows = tab.rows.get_mut(&tab.key_of(old).unwrap()).unwrap();
-                                let at = rows.iter().position(|r| term_eq_exact(r, old)).unwrap();
-                                rows[at] = new.clone();
+                                tab.edit(tab.key_of(old).unwrap(), &mut |rows| { let at = rows.iter().position(|r| term_eq_exact(r, old)).unwrap(); rows[at] = new.clone(); });
                             }
                             guard_int(found.len())
                         } else { None }
@@ -7096,11 +7866,12 @@ pub mod ets {
                 match result { Some(r) => r, None => return badarg(vm) }
             }
             ("safe_fixtable", [Term::Atom(on @ (atom::TRUE | atom::FALSE))]) => {
-                let now = Term::Int(vm.start_time.elapsed().as_nanos() as i128);
+                let now = Term::int(vm.start_time.elapsed().as_nanos() as i128);
                 let tab = table!();
                 if *on == atom::TRUE {
                     if tab.fixed.1.is_empty() { tab.fixed.0 = now; }
                     tab.fixed.1.push(me);
+                    vm.mark_owner(me);
                 } else if let Some(i) = tab.fixed.1.iter().position(|p| *p == me) { tab.fixed.1.remove(i); }
                 yes
             }
@@ -7207,6 +7978,7 @@ pub mod otp_native {
                 | ("unregister", 2)
                 | ("whereis", 0)
                 | ("xregs_count", 1)),
+            "kylix_helper" => matches!((function, arity), ("list", 0) | ("use" | "drop", 1)),
             "error_logger" => matches!((function, arity),
                 ("warning_map", 0)),
             "erts_debug" => matches!((function, arity),
@@ -7528,6 +8300,8 @@ pub mod inet_drv {
     }
 
     pub struct Sock {
+        /// The node it leads to, when it carries the distribution.
+        node: Option<AtomId>,
         kind: Kind, program: Option<Program>, name: String, owner: u64, links: Vec<u64>, monitors: Vec<(u64, u64)>,
         fd: Option<OwnedFd>, family: u8, opts: Opts,
         bound: bool, listening: bool, connected: bool, read_closed: bool, write_failed: bool, shut: Option<c_int>,
@@ -7538,7 +8312,7 @@ pub mod inet_drv {
     impl Sock {
         fn new(kind: Kind, name: &str, owner: u64) -> Self {
                     Self {
-                kind, program: None, name: name.into(), owner, links: vec![owner], monitors: vec![], fd: None, family: 1,
+                node: None, kind, program: None, name: name.into(), owner, links: vec![owner], monitors: vec![], fd: None, family: 1,
                 opts: Opts {
                     active: Active::Always, binary: false, packet: Packet::Raw, header: 0, deliver: 1, exit_on_close: true,
                     high: 8192, low: 4096, msgq: (8192, 4096), send_timeout: u32::MAX, send_timeout_close: false,
@@ -7586,7 +8360,7 @@ pub mod inet_drv {
     fn with_header(b: &[u8], header: usize, binary: bool) -> Term {
         if !binary || header == 0 { return packet::data(b, binary); }
         let n = header.min(b.len());
-        b[..n].iter().rev().fold(packet::data(&b[n..], true), |t, c| Term::cons(Term::Int(*c as i128), t))
+        Term::text(&b[..n], packet::data(&b[n..], true))
     }
 
     fn flush(fd: c_int, out: &mut VecDeque<u8>) -> Result<(), i32> {
@@ -8033,6 +8807,7 @@ pub mod inet_drv {
                     let id = self.next_port;
                     self.next_port += 1;
                     self.sockets.insert(id, s);
+                    self.mark_owner(pid);
                     Ok(Term::Port(id))
                 }
                 Err(e) => Err(self.make_error(e)),
@@ -8173,13 +8948,30 @@ pub mod inet_drv {
                 if let (Some(fd), false) = (p.stdin, s.output.is_empty()) { self.inet.flushing.push((fd, s.output)); }
                 self.inet.children.extend(p.child);
             }
+            for pid in s.links { self.deliver_exit_signal(Term::Port(id), pid, reason.clone()); }
             let (down, port) = (self.atom("DOWN"), self.atom("port"));
             for (r, pid) in s.monitors {
                 let msg = Term::tuple(vec![down.clone(), Term::Ref(r), port.clone(), Term::Port(id), reason.clone()]);
                 let _ = self.send_msg(&Term::Pid(pid), msg);
             }
-            for pid in s.links { self.deliver_exit_signal(Term::Port(id), pid, reason.clone()); }
+            if let Some(node) = s.node { self.node_down(node); }
             true
+        }
+
+        /// Use a connected socket for the distribution.
+        pub fn set_dist_port(&mut self, id: u64, node: AtomId) -> bool {
+            let Some(s) = self.sockets.get_mut(&id).filter(|s| s.kind == Kind::Tcp && s.connected) else { return false };
+            s.node = Some(node);
+            true
+        }
+
+        /// Bytes received and sent by the open sockets.
+        pub fn traffic(&self) -> (u64, u64) {
+            self.sockets.values().fold((0, 0), |(i, o), s| (i + s.received.bytes, o + s.sent.bytes))
+        }
+
+        pub fn send_to_port(&mut self, id: u64, packet: &[u8]) {
+            if let Some(s) = self.sockets.get_mut(&id) { let _ = s.send_stream(packet); }
         }
 
         /// Ports receive exit signals from linked processes and die with their owner.
@@ -8199,6 +8991,7 @@ pub mod inet_drv {
         pub fn link_port(&mut self, id: u64, pid: u64) -> bool {
             let Some(s) = self.sockets.get_mut(&id) else { return false };
             if !s.links.contains(&pid) { s.links.push(pid); }
+            self.mark_owner(pid);
             true
         }
         pub fn unlink_port(&mut self, id: u64, pid: u64) {
@@ -8213,7 +9006,7 @@ pub mod inet_drv {
             let r = self.next_ref;
             self.next_ref += 1;
             match self.sockets.get_mut(&id) {
-                Some(s) => s.monitors.push((r, pid)),
+                Some(s) => { s.monitors.push((r, pid)); self.mark_owner(pid); }
                 None => {
                     let msg = Term::tuple(vec![self.atom("DOWN"), Term::Ref(r), self.atom("port"), Term::Port(id), self.atom("noproc")]);
                     let _ = self.send_msg(&Term::Pid(pid), msg);
@@ -8237,17 +9030,17 @@ pub mod inet_drv {
                 "name" => Term::string(&s.name),
                 "connected" => Term::Pid(s.owner),
                 "links" => Term::list(s.links.iter().map(|p| Term::Pid(*p)).collect()),
-                "id" => Term::Int(id as i128 * 8),
-                "input" => Term::Int(s.received.bytes as i128),
-                "output" => Term::Int(s.sent.bytes as i128),
-                "queue_size" => Term::Int(s.output.len() as i128),
+                "id" => Term::int(id as i128 * 8),
+                "input" => Term::int(s.received.bytes as i128),
+                "output" => Term::int(s.sent.bytes as i128),
+                "queue_size" => Term::int(s.output.len() as i128),
                 "monitors" | "monitored_by" => {
                     let pids = if item == "monitors" { vec![] } else { s.monitors.iter().map(|(_, p)| Term::Pid(*p)).collect() };
                     Term::list(pids)
                 }
                 "locking" => self.atom("false"),
                 "parallelism" => self.atom("false"),
-                "memory" => Term::Int((std::mem::size_of::<Sock>() + s.input.capacity() + s.output.capacity()) as i128),
+                "memory" => Term::int((std::mem::size_of::<Sock>() + s.input.capacity() + s.output.capacity()) as i128),
                 "os_pid" => match s.program.as_ref().and_then(|p| p.child.as_ref()) { Some(c) => Term::Int(c.id().into()), None => self.atom("undefined") },
                 "registered_name" => return Some(Term::Nil),
                 _ => return None,
@@ -8449,7 +9242,7 @@ pub mod inet_drv {
                     let data = match answer {
                         Some(Ok((header, data))) => {
                             let tail = data.map_or(Term::Nil, |d| packet::data(&d, s.opts.binary));
-                            header.iter().rev().fold(tail, |t, c| Term::cons(Term::Int((*c).into()), t))
+                            Term::text(&header, tail)
                         }
                         Some(Err(e)) => Term::cons(Term::Int(1), Term::string(e)),
                         None => return Ok(Some(())),
@@ -8505,7 +9298,7 @@ pub mod inet_drv {
             };
             let pid = s.sendfile.take().unwrap().pid;
             let result = match result {
-                Ok(n) => Term::tuple(vec![self.atom("ok"), Term::Int((n & 0xffff_ffff).into()), Term::Int((n >> 32).into())]),
+                Ok(n) => Term::tuple(vec![self.atom("ok"), Term::int((n & 0xffff_ffff).into()), Term::int((n >> 32).into())]),
                 Err(e) => self.error(e),
             };
             self.port_msg(pid, "sendfile", id, vec![result]);
@@ -8566,9 +9359,10 @@ pub mod inet_drv {
             if exit { self.driver_exit(id); }
         }
 
-        /// The driver closing its own port notifies monitors but not links.
+        /// The driver closing its own port tells monitors and links, but not its owner, which
+        /// has the message of the driver.
         fn driver_exit(&mut self, id: u64) {
-            if let Some(s) = self.sockets.get_mut(&id) { s.links.clear(); }
+            if let Some(s) = self.sockets.get_mut(&id) { let owner = s.owner; s.links.retain(|p| *p != owner); }
             let normal = self.atom("normal");
             self.close_port(id, normal);
         }
@@ -8593,6 +9387,7 @@ pub mod inet_drv {
                     let port = self.next_port;
                     self.next_port += 1;
                     self.sockets.insert(port, c);
+                    self.mark_owner(r.pid);
                     Term::tuple(vec![self.atom("ok"), Term::Port(port)])
                 };
                 self.inet_async(id, r.pid, r.seq, result);
@@ -8633,7 +9428,7 @@ pub mod inet_drv {
                     if passive { self.port_msg(owner, "udp_passive", id, vec![]); }
                 } else {
                     let r = s.requests.pop_front().unwrap();
-                    let list = from.iter().rev().fold(data, |t, c| Term::cons(Term::Int(*c as i128), t));
+                    let list = Term::text(&from, data);
                     let ok = Term::tuple(vec![self.atom("ok"), list]);
                     self.inet_async(id, r.pid, r.seq, ok);
                 }
@@ -8688,6 +9483,7 @@ pub mod inet_drv {
                 };
                 let bytes: Vec<u8> = s.input.drain(..n).collect();
                 s.received.add(n);
+                if let (Some(node), true) = (s.node, active) { self.dist_packet(node, kind.body(&bytes)); continue; }
                 let plain = s.data(if wanted > 0 { &bytes } else { kind.body(&bytes) });
                 let mut headers = s.headers;
                 let parsed = packet::parse(self, kind, &bytes, &mut headers);
@@ -8957,7 +9753,7 @@ pub mod packet_parser {
 
     fn atom(vm: &mut Vm, s: &str) -> Term { Term::Atom(vm.intern(s)) }
     pub fn data(b: &[u8], binary: bool) -> Term {
-        if binary { Term::Bin(BinVal::from_bytes(b.to_vec())) } else { Term::list(b.iter().map(|c| Term::Int(*c as i128)).collect()) }
+        if binary { Term::Bin(BinVal::from_bytes(b.to_vec())) } else { Term::text(b, Term::Nil) }
     }
 
     fn uri(vm: &mut Vm, b: &[u8], bin: bool) -> Term {
@@ -8971,7 +9767,7 @@ pub mod packet_parser {
             let path = if path.is_empty() { &b"/"[..] } else { path };
             let from = if authority.first() == Some(&b'[') { authority.iter().position(|c| *c == b']').unwrap_or(0) } else { 0 };
             let colon = authority[from..].iter().position(|c| *c == b':').map(|p| p + from);
-            let port = colon.and_then(|p| number(&authority[p + 1..])).filter(|(_, r)| r.is_empty()).map(|(n, _)| Term::Int(n));
+            let port = colon.and_then(|p| number(&authority[p + 1..])).filter(|(_, r)| r.is_empty()).map(|(n, _)| Term::int(n));
             let host = &authority[..colon.unwrap_or(authority.len())];
             let port = port.unwrap_or_else(|| atom(vm, "undefined"));
             return Term::tuple(vec![atom(vm, "absoluteURI"), atom(vm, scheme), data(host, bin), port, data(path, bin)]);
@@ -8989,8 +9785,8 @@ pub mod packet_parser {
             if !rest.first().is_some_and(is_space) { return None; }
             let (status, rest) = number(trim_start(rest))?;
             if !rest.is_empty() && !is_space(&rest[0]) { return None; }
-            let version = Term::tuple(vec![Term::Int(major), Term::Int(minor)]);
-            return Some(Term::tuple(vec![atom(vm, "http_response"), version, Term::Int(status), data(trim_start(rest), bin)]));
+            let version = Term::tuple(vec![Term::int(major), Term::int(minor)]);
+            return Some(Term::tuple(vec![atom(vm, "http_response"), version, Term::int(status), data(trim_start(rest), bin)]));
         }
         let n = b.iter().take_while(|c| !is_tspecial(**c)).count();
         let (method, rest) = b.split_at(n);
@@ -9006,7 +9802,7 @@ pub mod packet_parser {
         };
         let method = match METHODS.iter().find(|m| m.as_bytes() == method) { Some(m) => atom(vm, m), None => data(method, bin) };
         let target = uri(vm, target, bin);
-        Some(Term::tuple(vec![atom(vm, "http_request"), method, target, Term::tuple(vec![Term::Int(version.0), Term::Int(version.1)])]))
+        Some(Term::tuple(vec![atom(vm, "http_request"), method, target, Term::tuple(vec![Term::int(version.0), Term::int(version.1)])]))
     }
 
     fn header(vm: &mut Vm, b: &[u8], bin: bool) -> Option<Term> {
@@ -9026,7 +9822,7 @@ pub mod packet_parser {
                 (0, data(&camel, bin))
             }
         };
-        Some(Term::tuple(vec![atom(vm, "http_header"), Term::Int(bit), field, data(name, bin), data(value, bin)]))
+        Some(Term::tuple(vec![atom(vm, "http_header"), Term::int(bit), field, data(name, bin), data(value, bin)]))
     }
 
     /// Terms for the packet types that ERTS parses. None means a plain data packet.
@@ -9070,12 +9866,12 @@ pub mod packet_parser {
             _ => None,
         };
         let (Some(kind), Term::Bin(b), Some(opts)) = (kind, bin, opts.to_vec()) else { return Err(vm.make_error("badarg")) };
-        if b.bit_len % 8 != 0 { return Err(vm.make_error("badarg")); }
+        if b.bit_len() % 8 != 0 { return Err(vm.make_error("badarg")); }
         let (mut max, mut trunc, mut delim) = (0, 0, b'\n');
         for o in opts {
             let Term::Tuple(v) = &o else { return Err(vm.make_error("badarg")) };
             match &v[..] {
-                [Term::Atom(k), Term::Int(n)] if *n >= 0 && *n <= u32::MAX as i128 => match vm.atoms.get(*k) {
+                [Term::Atom(k), Term::Int(n)] if *n >= 0 && *n <= u32::MAX as i64 => match vm.atoms.get(*k) {
                     "packet_size" => max = *n as usize,
                     "line_length" => trunc = *n as usize,
                     "line_delimiter" if *n < 256 => delim = *n as u8,
@@ -9092,7 +9888,7 @@ pub mod packet_parser {
                 Ok(Term::tuple(vec![atom(vm, "ok"), term, data(&bytes[n..], true)]))
             }
             Length::More(n) => {
-                let n = n.map(|n| Term::Int(n as i128)).unwrap_or_else(|| atom(vm, "undefined"));
+                let n = n.map(|n| Term::int(n as i128)).unwrap_or_else(|| atom(vm, "undefined"));
                 Ok(Term::tuple(vec![atom(vm, "more"), n]))
             }
             Length::Invalid => Ok(Term::tuple(vec![atom(vm, "error"), atom(vm, "invalid")])),
@@ -9123,7 +9919,7 @@ pub mod port_program {
         let mut request = [0];
         while input.read_exact(&mut request).is_ok() {
             let mut reply: Vec<u8> = vec![];
-            if name == "--memsup" {
+            if name == "memsup" {
                 // Requests have a length byte. Sizes go in hexadecimal.
                 if request != [1] || input.read_exact(&mut request).is_err() || request == [3] { return; }
                 let info = read("/proc/meminfo");
@@ -9182,7 +9978,7 @@ pub mod port_program {
 
     fn text(t: &Term) -> Option<OsString> {
         let bytes = match t {
-            Term::Bin(b) if b.bit_len % 8 == 0 => b.to_bytes_aligned(),
+            Term::Bin(b) if b.bit_len() % 8 == 0 => b.to_bytes_aligned(),
             _ => kylix_bif::term_to_utf8_string(t).ok()?.into_bytes(),
         };
         (!bytes.contains(&0)).then(|| OsString::from_vec(bytes))
@@ -9195,7 +9991,7 @@ pub mod port_program {
         let helper = HELPERS.into_iter().find(|h| !executable && name.to_string_lossy().trim_matches('"').ends_with(h) && name.to_string_lossy().contains("/os_mon"));
         let mut cmd = if executable { Command::new(&name) } else if let Some(helper) = helper {
             let mut c = Command::new(std::env::current_exe().map_err(|_| "enoent")?);
-            c.arg(format!("--{}", &helper[1..]));
+            c.arg0(&helper[1..]);
             c
         } else {
             let mut line = OsString::from("exec ");
@@ -9380,12 +10176,14 @@ pub mod port_program {
     }
 }
 
-// The NIFs of OTP's crypto module that have a Rust implementation: digests,
-// HMAC, PBKDF2 and random numbers. crypto.erl itself is the original code.
-// Every other NIF answers notsup, as the C library does when OpenSSL lacks it.
+/// The C half of crypto.erl. As in the original, the algorithms are those of the libcrypto of the
+/// system, opened at run time; errors carry the place where the C code would raise them.
 pub mod crypto_nif {
-    use crate::kylix_bif::{collect_iolist, md5_bytes, sha1_digest, sha256_digest};
+    use crate::kylix_bif::collect_iolist;
     use crate::*;
+    use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+    use std::ptr::{null, null_mut};
+    use std::sync::OnceLock;
 
     /// Functions whose bodies are ?nif_stub in crypto.erl.
     pub const STUBS: &[(&str, usize)] = &[
@@ -9408,230 +10206,1289 @@ pub mod crypto_nif {
         ("engine_get_id_nif", 1), ("engine_get_name_nif", 1), ("engine_get_all_methods_nif", 0), ("ensure_engine_loaded_nif", 2),
     ];
 
-    const VERSION: &str = "OpenSSL 3.5.10 1 Dec 2026";
+    type P = *mut c_void;
+    type S = *const c_char;
+    type B = *const u8;
+    type Free = unsafe extern "C" fn(P);
 
-    #[derive(Clone, Copy)]
-    struct Digest { name: &'static str, size: usize, block: usize, nid: i128, run: fn(&[u8]) -> Vec<u8> }
+    extern "C" {
+        fn dlopen(file: S, mode: c_int) -> P;
+        fn dlsym(library: P, name: S) -> P;
+    }
+
+    macro_rules! library {
+        ($($name:ident($($a:ty),*) $(-> $r:ty)?;)*) => {
+            /// The functions of libcrypto 3 in use.
+            #[allow(non_snake_case)]
+            struct Lib { handle: P, $($name: unsafe extern "C" fn($($a),*) $(-> $r)?),* }
+            // Safety: only addresses of code, that never change.
+            unsafe impl Send for Lib {}
+            unsafe impl Sync for Lib {}
+            impl Lib {
+                #[allow(non_snake_case)]
+                fn open() -> Option<Lib> {
+                    // Safety: the types are those of the headers of OpenSSL 3.
+                    unsafe {
+                        let handle = dlopen(c"libcrypto.so.3".as_ptr(), 2);
+                        if handle.is_null() { return None; }
+                        $(let $name = dlsym(handle, concat!(stringify!($name), "\0").as_ptr().cast());
+                          if $name.is_null() { return None; }
+                          let $name = std::mem::transmute::<P, unsafe extern "C" fn($($a),*) $(-> $r)?>($name);)*
+                        let lib = Lib { handle, $($name),* };
+                        for provider in [c"default", c"base", c"legacy"] { (lib.OSSL_PROVIDER_load)(null_mut(), provider.as_ptr()); }
+                        Some(lib)
+                    }
+                }
+            }
+        };
+    }
+    library! {
+        OSSL_PROVIDER_load(P, S) -> P;
+        OSSL_PROVIDER_available(P, S) -> c_int;
+        OpenSSL_version(c_int) -> S;
+        OpenSSL_version_num() -> std::ffi::c_ulong;
+        OBJ_txt2nid(S) -> c_int;
+        CRYPTO_malloc(usize, S, c_int) -> P;
+        RAND_bytes(*mut u8, c_int) -> c_int;
+        RAND_seed(B, c_int);
+        BN_new() -> P;
+        BN_free(P);
+        BN_bin2bn(B, c_int, P) -> P;
+        BN_bn2bin(P, *mut u8) -> c_int;
+        BN_num_bits(P) -> c_int;
+        BN_CTX_new() -> P;
+        BN_CTX_free(P);
+        BN_mod_exp(P, P, P, P, P) -> c_int;
+        BN_mod_mul(P, P, P, P, P) -> c_int;
+        BN_mod_add(P, P, P, P, P) -> c_int;
+        BN_mod_sub(P, P, P, P, P) -> c_int;
+        BN_nnmod(P, P, P, P) -> c_int;
+        BN_mul(P, P, P, P) -> c_int;
+        BN_add(P, P, P) -> c_int;
+        BN_sub(P, P, P) -> c_int;
+        BN_rand_range(P, P) -> c_int;
+        BN_set_flags(P, c_int);
+        EVP_MD_fetch(P, S, S) -> P;
+        EVP_MD_free(P);
+        EVP_MD_get_type(P) -> c_int;
+        EVP_MD_get_size(P) -> c_int;
+        EVP_MD_get_block_size(P) -> c_int;
+        EVP_MD_CTX_new() -> P;
+        EVP_MD_CTX_free(P);
+        EVP_MD_CTX_copy(P, P) -> c_int;
+        EVP_DigestInit_ex(P, P, P) -> c_int;
+        EVP_DigestUpdate(P, B, usize) -> c_int;
+        EVP_DigestFinal_ex(P, *mut u8, *mut c_uint) -> c_int;
+        EVP_DigestFinalXOF(P, *mut u8, usize) -> c_int;
+        EVP_DigestSignInit(P, P, P, P, P) -> c_int;
+        EVP_DigestSign(P, *mut u8, *mut usize, B, usize) -> c_int;
+        EVP_DigestVerifyInit(P, P, P, P, P) -> c_int;
+        EVP_DigestVerify(P, B, usize, B, usize) -> c_int;
+        PKCS5_PBKDF2_HMAC(B, c_int, B, c_int, c_int, P, c_int, *mut u8) -> c_int;
+        EVP_Q_mac(P, S, S, S, *const Param, B, usize, B, usize, *mut u8, usize, *mut usize) -> P;
+        EVP_MAC_fetch(P, S, S) -> P;
+        EVP_MAC_free(P);
+        EVP_MAC_CTX_new(P) -> P;
+        EVP_MAC_CTX_free(P);
+        EVP_MAC_init(P, B, usize, *const Param) -> c_int;
+        EVP_MAC_update(P, B, usize) -> c_int;
+        EVP_MAC_final(P, *mut u8, *mut usize, usize) -> c_int;
+        EVP_CIPHER_fetch(P, S, S) -> P;
+        EVP_CIPHER_free(P);
+        EVP_CIPHER_get_type(P) -> c_int;
+        EVP_CIPHER_get_mode(P) -> c_int;
+        EVP_CIPHER_get_flags(P) -> std::ffi::c_ulong;
+        EVP_CIPHER_get_key_length(P) -> c_int;
+        EVP_CIPHER_get_iv_length(P) -> c_int;
+        EVP_CIPHER_get_block_size(P) -> c_int;
+        EVP_CIPHER_CTX_new() -> P;
+        EVP_CIPHER_CTX_free(P);
+        EVP_CIPHER_CTX_set_key_length(P, c_int) -> c_int;
+        EVP_CIPHER_CTX_set_padding(P, c_int) -> c_int;
+        EVP_CIPHER_CTX_ctrl(P, c_int, c_int, *mut u8) -> c_int;
+        EVP_CIPHER_CTX_get_block_size(P) -> c_int;
+        EVP_CipherInit_ex(P, P, P, B, B, c_int) -> c_int;
+        EVP_CipherUpdate(P, *mut u8, *mut c_int, B, c_int) -> c_int;
+        EVP_CipherFinal_ex(P, *mut u8, *mut c_int) -> c_int;
+        EVP_PKEY_free(P);
+        EVP_PKEY_new_raw_private_key_ex(P, S, S, B, usize) -> P;
+        EVP_PKEY_new_raw_public_key_ex(P, S, S, B, usize) -> P;
+        EVP_PKEY_get_raw_private_key(P, *mut u8, *mut usize) -> c_int;
+        EVP_PKEY_get_raw_public_key(P, *mut u8, *mut usize) -> c_int;
+        EVP_PKEY_get_bn_param(P, S, *mut P) -> c_int;
+        EVP_PKEY_get_octet_string_param(P, S, *mut u8, usize, *mut usize) -> c_int;
+        EVP_PKEY_get_utf8_string_param(P, S, *mut c_char, usize, *mut usize) -> c_int;
+        EVP_PKEY_CTX_new_from_name(P, S, S) -> P;
+        EVP_PKEY_CTX_new_from_pkey(P, P, S) -> P;
+        EVP_PKEY_CTX_free(P);
+        EVP_PKEY_CTX_set_params(P, *const Param) -> c_int;
+        EVP_PKEY_CTX_set_signature_md(P, P) -> c_int;
+        EVP_PKEY_CTX_set_rsa_padding(P, c_int) -> c_int;
+        EVP_PKEY_CTX_set_rsa_mgf1_md(P, P) -> c_int;
+        EVP_PKEY_CTX_set_rsa_pss_saltlen(P, c_int) -> c_int;
+        EVP_PKEY_CTX_set_rsa_oaep_md(P, P) -> c_int;
+        EVP_PKEY_CTX_set0_rsa_oaep_label(P, P, c_int) -> c_int;
+        EVP_PKEY_fromdata_init(P) -> c_int;
+        EVP_PKEY_fromdata(P, *mut P, c_int, *const Param) -> c_int;
+        EVP_PKEY_keygen_init(P) -> c_int;
+        EVP_PKEY_generate(P, *mut P) -> c_int;
+        EVP_PKEY_derive_init(P) -> c_int;
+        EVP_PKEY_derive_set_peer_ex(P, P, c_int) -> c_int;
+        EVP_PKEY_derive(P, *mut u8, *mut usize) -> c_int;
+        EVP_PKEY_sign_init(P) -> c_int;
+        EVP_PKEY_sign(P, *mut u8, *mut usize, B, usize) -> c_int;
+        EVP_PKEY_verify_init(P) -> c_int;
+        EVP_PKEY_verify(P, B, usize, B, usize) -> c_int;
+        EVP_PKEY_encrypt_init(P) -> c_int;
+        EVP_PKEY_encrypt(P, *mut u8, *mut usize, B, usize) -> c_int;
+        EVP_PKEY_decrypt_init(P) -> c_int;
+        EVP_PKEY_decrypt(P, *mut u8, *mut usize, B, usize) -> c_int;
+        EVP_PKEY_verify_recover_init(P) -> c_int;
+        EVP_PKEY_verify_recover(P, *mut u8, *mut usize, B, usize) -> c_int;
+        EVP_PKEY_encapsulate_init(P, *const Param) -> c_int;
+        EVP_PKEY_encapsulate(P, *mut u8, *mut usize, *mut u8, *mut usize) -> c_int;
+        EVP_PKEY_decapsulate_init(P, *const Param) -> c_int;
+        EVP_PKEY_decapsulate(P, *mut u8, *mut usize, B, usize) -> c_int;
+        EVP_SIGNATURE_fetch(P, S, S) -> P;
+        EVP_SIGNATURE_free(P);
+        EC_GROUP_new_by_curve_name(c_int) -> P;
+        EC_GROUP_free(P);
+        EC_POINT_new(P) -> P;
+        EC_POINT_free(P);
+        EC_POINT_mul(P, P, P, P, P, P) -> c_int;
+        EC_POINT_point2oct(P, P, c_int, *mut u8, usize, P) -> usize;
+    }
+
+    static LIB: OnceLock<Option<Lib>> = OnceLock::new();
+    fn lib() -> Option<&'static Lib> { LIB.get_or_init(Lib::open).as_ref() }
+    /// erlang:load_nif/2 fails without the library, as with the original.
+    pub fn available() -> bool { lib().is_some() }
+
+    /// An object of the library, released when dropped.
+    pub struct Own(P, Free);
+    impl Drop for Own { fn drop(&mut self) { unsafe { (self.1)(self.0) } } }
+    fn own(p: P, free: Free) -> Option<Own> { if p.is_null() { None } else { Some(Own(p, free)) } }
+
+    /// OSSL_PARAM.
+    #[repr(C)]
+    struct Param { key: S, kind: c_uint, data: B, size: usize, returned: usize }
+    /// Named arguments of the library: unsigned numbers (kind 2, in the order of the machine), text ended by a zero that does not count (4) and bytes (5).
+    #[derive(Default)]
+    struct Params(Vec<(&'static CStr, c_uint, Vec<u8>)>);
+    impl Params {
+        fn number(&mut self, key: &'static CStr, big_endian: &[u8]) {
+            let start = big_endian.iter().take_while(|b| **b == 0).count();
+            self.0.push((key, 2, big_endian[start..].iter().rev().copied().collect()));
+        }
+        fn uint(&mut self, key: &'static CStr, n: u64) { self.0.push((key, 2, n.to_ne_bytes().to_vec())); }
+        fn text(&mut self, key: &'static CStr, s: &str) { self.0.push((key, 4, format!("{s}\0").into())); }
+        fn bytes(&mut self, key: &'static CStr, v: Vec<u8>) { self.0.push((key, 5, v)); }
+        fn raw(&self) -> Vec<Param> {
+            let end = Param { key: null(), kind: 0, data: null(), size: 0, returned: 0 };
+            self.0.iter().map(|(k, kind, v)| Param { key: k.as_ptr(), kind: *kind, data: v.as_ptr(), size: v.len() - (*kind == 4) as usize, returned: usize::MAX }).chain([end]).collect()
+        }
+    }
+
+    /// Name, name in the library, output length of the extensible ones, fit for PBKDF2.
+    type Digest = (&'static str, &'static CStr, usize, bool);
     const DIGESTS: &[Digest] = &[
-        Digest { name: "sha512", size: 64, block: 128, nid: 674, run: |d| sha512(d, IV512) },
-        Digest { name: "sha384", size: 48, block: 128, nid: 673, run: |d| sha512(d, IV384)[..48].to_vec() },
-        Digest { name: "sha256", size: 32, block: 64, nid: 672, run: |d| sha256_digest(d, IV256).to_vec() },
-        Digest { name: "sha224", size: 28, block: 64, nid: 675, run: |d| sha256_digest(d, IV224)[..28].to_vec() },
-        Digest { name: "sha", size: 20, block: 64, nid: 64, run: |d| sha1_digest(d).to_vec() },
-        Digest { name: "md5", size: 16, block: 64, nid: 4, run: |d| md5_bytes(d).to_vec() },
-    ];
-    const IV256: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    const IV224: [u32; 8] = [0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4];
-    const IV512: [u64; 8] = [
-        0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
-        0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
-    ];
-    const IV384: [u64; 8] = [
-        0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
-        0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
-    ];
-    const K512: [u64; 80] = [
-        0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc, 0x3956c25bf348b538,
-        0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118, 0xd807aa98a3030242, 0x12835b0145706fbe,
-        0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2, 0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235,
-        0xc19bf174cf692694, 0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
-        0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5, 0x983e5152ee66dfab,
-        0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4, 0xc6e00bf33da88fc2, 0xd5a79147930aa725,
-        0x06ca6351e003826f, 0x142929670a0e6e70, 0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed,
-        0x53380d139d95b3df, 0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
-        0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30, 0xd192e819d6ef5218,
-        0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8, 0x19a4c116b8d2d0c8, 0x1e376c085141ab53,
-        0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8, 0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373,
-        0x682e6ff3d6b2b8a3, 0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
-        0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b, 0xca273eceea26619c,
-        0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178, 0x06f067aa72176fba, 0x0a637dc5a2c898a6,
-        0x113f9804bef90dae, 0x1b710b35131c471b, 0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc,
-        0x431d67c49c100d4c, 0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+        ("blake2s", c"BLAKE2s256", 0, false), ("blake2b", c"BLAKE2b512", 0, false), ("sm3", c"SM3", 0, false),
+        ("shake256", c"SHAKE-256", 32, false), ("shake128", c"SHAKE-128", 16, false),
+        ("sha3_512", c"SHA3-512", 0, false), ("sha3_384", c"SHA3-384", 0, false), ("sha3_256", c"SHA3-256", 0, false),
+        ("sha3_224", c"SHA3-224", 0, false), ("sha512_256", c"SHA2-512/256", 0, true), ("sha512_224", c"SHA2-512/224", 0, true),
+        ("sha512", c"SHA2-512", 0, true), ("sha384", c"SHA2-384", 0, true), ("sha256", c"SHA2-256", 0, true),
+        ("sha224", c"SHA2-224", 0, true), ("sha", c"SHA1", 0, true), ("ripemd160", c"RIPEMD160", 0, false),
+        ("md5", c"MD5", 0, false), ("md4", c"MD4", 0, false),
     ];
 
-    fn sha512(data: &[u8], mut h: [u64; 8]) -> Vec<u8> {
-        let mut msg = data.to_vec();
-        msg.push(0x80);
-        while msg.len() % 128 != 112 { msg.push(0); }
-        msg.extend((data.len() as u128 * 8).to_be_bytes());
-        for chunk in msg.chunks_exact(128) {
-            let mut w = [0u64; 80];
-            for (i, b) in chunk.chunks_exact(8).enumerate() { w[i] = u64::from_be_bytes(b.try_into().unwrap()); }
-            for i in 16..80 {
-                let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
-                let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
-                w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-            }
-            let mut v = h;
-            for i in 0..80 {
-                let [a, b, c, d, e, f, g, hh] = v;
-                let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
-                let t1 = hh.wrapping_add(s1).wrapping_add((e & f) ^ (!e & g)).wrapping_add(K512[i]).wrapping_add(w[i]);
-                let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
-                let t2 = s0.wrapping_add((a & b) ^ (a & c) ^ (b & c));
-                v = [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g];
-            }
-            for (x, y) in h.iter_mut().zip(v) { *x = x.wrapping_add(y); }
-        }
-        h.iter().flat_map(|x| x.to_be_bytes()).collect()
-    }
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum Kind { Plain, Aead, Ccm }
+    use Kind::{Aead, Ccm, Plain};
+    /// Name, name in the library, size of the key (0: any).
+    type Cipher = (&'static str, &'static CStr, usize, Kind);
+    const CIPHERS: &[Cipher] = &[
+        ("chacha20", c"chacha20", 32, Plain),
+        ("aes_256_ofb", c"aes-256-ofb", 32, Plain), ("aes_192_ofb", c"aes-192-ofb", 24, Plain), ("aes_128_ofb", c"aes-128-ofb", 16, Plain),
+        ("sm4_ctr", c"sm4-ctr", 16, Plain), ("sm4_ofb", c"sm4-ofb", 16, Plain), ("sm4_cfb", c"sm4-cfb", 16, Plain),
+        ("sm4_ecb", c"sm4-ecb", 16, Plain), ("sm4_cbc", c"sm4-cbc", 16, Plain),
+        ("blowfish_ecb", c"BF-ECB", 0, Plain), ("blowfish_ofb64", c"BF-OFB", 0, Plain),
+        ("blowfish_cfb64", c"BF-CFB", 0, Plain), ("blowfish_cbc", c"BF-CBC", 0, Plain),
+        ("des_ede3_cfb", c"des-ede3-cfb", 0, Plain), ("des_ecb", c"des-ecb", 0, Plain), ("des_cfb", c"des-cfb", 0, Plain),
+        ("des_cbc", c"des-cbc", 0, Plain), ("rc4", c"RC4", 0, Plain), ("rc2_cbc", c"RC2-CBC", 0, Plain),
+        ("aes_128_cbc", c"aes-128-cbc", 16, Plain), ("aes_192_cbc", c"aes-192-cbc", 24, Plain), ("aes_256_cbc", c"aes-256-cbc", 32, Plain),
+        ("aes_128_cfb128", c"aes-128-cfb", 16, Plain), ("aes_192_cfb128", c"aes-192-cfb", 24, Plain), ("aes_256_cfb128", c"aes-256-cfb", 32, Plain),
+        ("aes_128_cfb8", c"aes-128-cfb8", 16, Plain), ("aes_192_cfb8", c"aes-192-cfb8", 24, Plain), ("aes_256_cfb8", c"aes-256-cfb8", 32, Plain),
+        ("aes_128_ecb", c"aes-128-ecb", 16, Plain), ("aes_192_ecb", c"aes-192-ecb", 24, Plain), ("aes_256_ecb", c"aes-256-ecb", 32, Plain),
+        ("sm4_gcm", c"sm4-gcm", 16, Aead), ("sm4_ccm", c"sm4-ccm", 16, Ccm), ("chacha20_poly1305", c"chacha20-poly1305", 32, Aead),
+        ("aes_256_gcm", c"aes-256-gcm", 32, Aead), ("aes_256_ccm", c"aes-256-ccm", 32, Ccm), ("aes_192_gcm", c"aes-192-gcm", 24, Aead),
+        ("aes_192_ccm", c"aes-192-ccm", 24, Ccm), ("aes_128_gcm", c"aes-128-gcm", 16, Aead), ("aes_128_ccm", c"aes-128-ccm", 16, Ccm),
+        ("aes_256_ctr", c"aes-256-ctr", 32, Plain), ("aes_192_ctr", c"aes-192-ctr", 24, Plain), ("aes_128_ctr", c"aes-128-ctr", 16, Plain),
+        ("des_ede3_cbc", c"des-ede3-cbc", 0, Plain),
+    ];
 
-    fn hmac(d: Digest, key: &[u8], data: &[u8]) -> Vec<u8> {
-        let mut k = if key.len() > d.block { (d.run)(key) } else { key.to_vec() };
-        k.resize(d.block, 0);
-        let pad = |x: u8, tail: &[u8]| -> Vec<u8> { k.iter().map(|b| b ^ x).chain(tail.iter().copied()).collect() };
-        (d.run)(&pad(0x5c, &(d.run)(&pad(0x36, data))))
-    }
+    /// Keys that are plain bytes. The signatures come with OpenSSL 3.5 and may take a context string.
+    const KEY_TYPES: &[(&str, &CStr)] = &[
+        ("slh_dsa_sha2_256f", c"SLH-DSA-SHA2-256f"), ("slh_dsa_sha2_256s", c"SLH-DSA-SHA2-256s"),
+        ("slh_dsa_shake_256f", c"SLH-DSA-SHAKE-256f"), ("slh_dsa_shake_256s", c"SLH-DSA-SHAKE-256s"),
+        ("slh_dsa_sha2_192f", c"SLH-DSA-SHA2-192f"), ("slh_dsa_sha2_192s", c"SLH-DSA-SHA2-192s"),
+        ("slh_dsa_shake_192f", c"SLH-DSA-SHAKE-192f"), ("slh_dsa_shake_192s", c"SLH-DSA-SHAKE-192s"),
+        ("slh_dsa_sha2_128f", c"SLH-DSA-SHA2-128f"), ("slh_dsa_sha2_128s", c"SLH-DSA-SHA2-128s"),
+        ("slh_dsa_shake_128f", c"SLH-DSA-SHAKE-128f"), ("slh_dsa_shake_128s", c"SLH-DSA-SHAKE-128s"),
+        ("mldsa87", c"ML-DSA-87"), ("mldsa65", c"ML-DSA-65"), ("mldsa44", c"ML-DSA-44"),
+        ("mlkem512", c"ML-KEM-512"), ("mlkem768", c"ML-KEM-768"), ("mlkem1024", c"ML-KEM-1024"),
+        ("ed25519", c"ED25519"), ("ed448", c"ED448"), ("x25519", c"X25519"), ("x448", c"X448"),
+    ];
+    const SIGNATURES: usize = 15;
+    const KEMS: std::ops::Range<usize> = 15..18;
 
-    fn pbkdf2(d: Digest, pass: &[u8], salt: &[u8], rounds: u64, len: usize) -> Vec<u8> {
-        let mut out = vec![];
-        for block in 1u32.. {
-            if out.len() >= len { break; }
-            let mut u = hmac(d, pass, &[salt, &block.to_be_bytes()].concat());
-            let mut t = u.clone();
-            for _ in 1..rounds {
-                u = hmac(d, pass, &u);
-                for (x, y) in t.iter_mut().zip(&u) { *x ^= y; }
-            }
-            out.extend(t);
-        }
-        out.truncate(len);
-        out
-    }
+    const CURVES: &str = "secp160k1 secp160r1 secp160r2 secp192k1 secp224k1 secp224r1 secp256k1 secp384r1 secp521r1 secp192r1 \
+        prime192v1 prime192v2 prime192v3 prime239v1 prime239v2 prime239v3 secp256r1 prime256v1 wtls7 wtls9 wtls12 \
+        brainpoolP160r1 brainpoolP160t1 brainpoolP192r1 brainpoolP192t1 brainpoolP224r1 brainpoolP224t1 brainpoolP256r1 \
+        brainpoolP256t1 brainpoolP320r1 brainpoolP320t1 brainpoolP384r1 brainpoolP384t1 brainpoolP512r1 brainpoolP512t1 \
+        sect163k1 sect163r1 sect163r2 sect193r1 sect193r2 sect233k1 sect233r1 sect239k1 sect283k1 sect283r1 sect409k1 \
+        sect409r1 sect571k1 sect571r1 c2pnb163v1 c2pnb163v2 c2pnb163v3 c2pnb176v1 c2tnb191v1 c2tnb191v2 c2tnb191v3 \
+        c2pnb208w1 c2tnb239v1 c2tnb239v2 c2tnb239v3 c2pnb272w1 c2pnb304w1 c2tnb359v1 c2pnb368w1 c2tnb431r1 wtls3 wtls5 \
+        wtls10 wtls11 secp112r1 secp112r2 secp128r1 secp128r2 wtls6 wtls8 sect113r1 sect113r2 sect131r1 sect131r2 wtls1 \
+        wtls4 ipsec3 ipsec4";
+    const PUBLIC: c_int = 0x86;
+    const KEYPAIR: c_int = 0x87;
 
-    /// None when the system has no randomness to give; callers must not improvise.
-    fn random(n: usize) -> Option<Vec<u8>> {
-        use std::io::Read;
-        let mut out = vec![0u8; n];
-        File::open("/dev/urandom").ok()?.read_exact(&mut out).ok()?;
-        Some(out)
+    /// What a reference made by crypto stands for.
+    pub enum State {
+        /// The context and the size of the result when the digest is extensible.
+        Hash(Own, usize, usize),
+        Mac(Own),
+        Cipher(RefCell<Stream>),
+        Aead(Own, &'static Cipher, Vec<u8>, usize, bool),
     }
+    pub struct Stream { ctx: Own, encrypt: c_int, padding: String, size: usize, padded: i128 }
 
-    enum Fail { Badarg, Error(&'static str, &'static str, i128, i128, &'static str) }
-    use Fail::{Badarg, Error};
+    enum Fail { Badarg, Notsup, Raise(&'static str, &'static str, i128, i128, String) }
+    use Fail::{Badarg, Notsup};
+    fn raise(id: &'static str, file: &'static str, line: i128, arg: i128, text: &str) -> Fail { Fail::Raise(id, file, line, arg, text.into()) }
+    fn check(ok: bool, e: impl FnOnce() -> Fail) -> Result<(), Fail> { if ok { Ok(()) } else { Err(e()) } }
 
     fn iolist(t: &Term) -> Option<Vec<u8>> { let mut v = vec![]; collect_iolist(t, &mut v).ok()?; Some(v) }
-    fn binary(t: &Term) -> Option<Vec<u8>> { match t { Term::Bin(b) if b.bit_len % 8 == 0 => Some(b.to_bytes_aligned()), _ => None } }
+    fn binary(t: &Term) -> Option<Vec<u8>> { match t { Term::Bin(b) if b.bit_len() % 8 == 0 => Some(b.to_bytes_aligned()), _ => None } }
     fn bin(v: Vec<u8>) -> Term { Term::Bin(BinVal::from_bytes(v)) }
+    fn uint(t: &Term) -> Option<u32> { match t { Term::Int(n) => u32::try_from(*n).ok(), _ => None } }
+    fn name<'a>(vm: &'a Vm, t: &Term) -> &'a str { match t { Term::Atom(a) => vm.atoms.get(*a), _ => "" } }
+    fn elements(t: &Term) -> &[Term] { match t { Term::Tuple(v) => v, _ => &[] } }
+    /// The elements of a proper list.
+    fn items(t: &Term) -> Option<Vec<Term>> { t.to_vec() }
+    fn state(t: &Term) -> Option<&State> {
+        match t { Term::Handle(h) => match &h.resource { Resource::Crypto(s) => Some(s), _ => None }, _ => None }
+    }
+    fn map(vm: &mut Vm, pairs: Vec<(&str, Term)>) -> Term {
+        Term::Map(Rc::new(pairs.into_iter().map(|(k, v)| (OrdTerm(Term::Atom(vm.intern(k))), v)).collect()))
+    }
 
     pub fn call(vm: &mut Vm, index: usize, args: &[Term]) -> Result<Term, Exc> {
-        match run(vm, STUBS[index].0, args) {
+        let Some(l) = lib() else { return Err(vm.make_error("notsup")) };
+        // Safety: the calls below follow the manual of the library; pointers come from live vectors and from `Own`.
+        match unsafe { run(l, vm, STUBS[index].0, args) } {
             Ok(t) => Ok(t),
             Err(Badarg) => Err(vm.make_error("badarg")),
-            Err(Error(id, file, line, arg, text)) => {
+            Err(Notsup) => Err(vm.make_error("notsup")),
+            Err(Fail::Raise(id, file, line, arg, text)) => {
                 // crypto:nif_call turns this map into {Id, {File, Line}, Text}.
-                let pairs = [("c_file_name", Term::string(file)), ("c_file_line_num", Term::Int(line)), ("c_function_arg_num", Term::Int(arg))];
-                let map = pairs.into_iter().map(|(k, v)| (OrdTerm(Term::Atom(vm.intern(k))), v)).collect();
-                let reason = Term::tuple(vec![Term::Atom(vm.intern(id)), Term::Map(Rc::new(map)), Term::string(text)]);
+                let info = map(vm, vec![("c_file_name", Term::string(file)), ("c_file_line_num", Term::int(line)), ("c_function_arg_num", Term::int(arg))]);
+                let reason = Term::tuple(vec![Term::Atom(vm.intern(id)), info, Term::string(&text)]);
                 Err(Exc::new(vm.intern("error"), reason))
             }
         }
     }
 
-    fn run(vm: &mut Vm, name: &str, args: &[Term]) -> Result<Term, Fail> {
-        let digest = |vm: &Vm, t: &Term| match t { Term::Atom(a) => DIGESTS.iter().find(|d| d.name == vm.atoms.get(*a)).copied(), _ => None };
-        let is = |vm: &Vm, t: &Term, s: &str| matches!(t, Term::Atom(a) if vm.atoms.get(*a) == s);
-        // Incremental state: {Tag, Digest, Key, Data}.
-        let state = |vm: &Vm, t: &Term, tag: &str| match t {
-            Term::Tuple(v) if v.len() == 4 && is(vm, &v[0], tag) => Some((v.clone(), digest(vm, &v[1])?, binary(&v[2])?, binary(&v[3])?)),
-            _ => None,
+    impl Lib {
+        unsafe fn bn(&self, bytes: &[u8]) -> Own { Own((self.BN_bin2bn)(bytes.as_ptr(), bytes.len() as c_int, null_mut()), self.BN_free) }
+        unsafe fn bn_bytes(&self, n: P) -> Vec<u8> {
+            let mut out = vec![0; ((self.BN_num_bits)(n) as usize).div_ceil(8)];
+            (self.BN_bn2bin)(n, out.as_mut_ptr());
+            out
+        }
+        unsafe fn is_zero(&self, n: &Own) -> bool { (self.BN_num_bits)(n.0) == 0 }
+        unsafe fn random(&self, n: usize) -> Option<Vec<u8>> {
+            let mut out = vec![0; n];
+            ((self.RAND_bytes)(out.as_mut_ptr(), n as c_int) == 1).then_some(out)
+        }
+        unsafe fn md(&self, d: &Digest) -> Option<Own> { own((self.EVP_MD_fetch)(null_mut(), d.1.as_ptr(), c"".as_ptr()), self.EVP_MD_free) }
+        /// The digest called `t` in crypto.erl. None: no such name; Some((_, None)): the library lacks it.
+        unsafe fn digest(&self, vm: &Vm, t: &Term) -> Option<(&'static Digest, Option<Own>)> {
+            let d = DIGESTS.iter().find(|d| d.0 == name(vm, t))?;
+            Some((d, self.md(d)))
+        }
+        unsafe fn hash(&self, d: &Digest, md: &Own, data: &[u8]) -> Option<Vec<u8>> {
+            let ctx = own((self.EVP_MD_CTX_new)(), self.EVP_MD_CTX_free)?;
+            if (self.EVP_DigestInit_ex)(ctx.0, md.0, null_mut()) != 1 || (self.EVP_DigestUpdate)(ctx.0, data.as_ptr(), data.len()) != 1 { return None; }
+            let size = if d.2 > 0 { d.2 } else { (self.EVP_MD_get_size)(md.0) as usize };
+            self.hash_final(ctx, d.2, size)
+        }
+        unsafe fn hash_final(&self, ctx: Own, extensible: usize, size: usize) -> Option<Vec<u8>> {
+            let mut out = vec![0; size.max(64)];
+            let ok = if extensible > 0 { (self.EVP_DigestFinalXOF)(ctx.0, out.as_mut_ptr(), size) } else { (self.EVP_DigestFinal_ex)(ctx.0, out.as_mut_ptr(), null_mut()) };
+            out.truncate(size);
+            (ok == 1).then_some(out)
+        }
+        unsafe fn cipher(&self, c: &Cipher) -> Option<Own> { own((self.EVP_CIPHER_fetch)(null_mut(), c.1.as_ptr(), c"".as_ptr()), self.EVP_CIPHER_free) }
+
+        unsafe fn key_ctx(&self, kind: &CStr) -> Option<Own> { own((self.EVP_PKEY_CTX_new_from_name)(null_mut(), kind.as_ptr(), null()), self.EVP_PKEY_CTX_free) }
+        unsafe fn use_key(&self, key: &Own) -> Option<Own> { own((self.EVP_PKEY_CTX_new_from_pkey)(null_mut(), key.0, null()), self.EVP_PKEY_CTX_free) }
+        unsafe fn key_from(&self, kind: &CStr, selection: c_int, params: &Params) -> Option<Own> {
+            let ctx = self.key_ctx(kind)?;
+            let mut key = null_mut();
+            if (self.EVP_PKEY_fromdata_init)(ctx.0) <= 0 || (self.EVP_PKEY_fromdata)(ctx.0, &mut key, selection, params.raw().as_ptr()) <= 0 { return None; }
+            own(key, self.EVP_PKEY_free)
+        }
+        unsafe fn generate(&self, ctx: &Own, params: &Params) -> Option<Own> {
+            let mut key = null_mut();
+            if (self.EVP_PKEY_keygen_init)(ctx.0) <= 0 || !params.0.is_empty() && (self.EVP_PKEY_CTX_set_params)(ctx.0, params.raw().as_ptr()) <= 0
+                || (self.EVP_PKEY_generate)(ctx.0, &mut key) <= 0 { return None; }
+            own(key, self.EVP_PKEY_free)
+        }
+        unsafe fn number(&self, key: &Own, what: &CStr) -> Option<Vec<u8>> {
+            let mut n = null_mut();
+            if (self.EVP_PKEY_get_bn_param)(key.0, what.as_ptr(), &mut n) != 1 { return None; }
+            Some(self.bn_bytes(own(n, self.BN_free)?.0))
+        }
+        unsafe fn derive(&self, mine: &Own, peer: &Own, validate: c_int) -> Option<Vec<u8>> {
+            let ctx = self.use_key(mine)?;
+            if (self.EVP_PKEY_derive_init)(ctx.0) <= 0 || (self.EVP_PKEY_derive_set_peer_ex)(ctx.0, peer.0, validate) <= 0 { return None; }
+            sized(|out, len| (self.EVP_PKEY_derive)(ctx.0, out, len))
+        }
+        /// A key given as bytes; see KEY_TYPES.
+        unsafe fn raw_key(&self, kind: &CStr, public: bool, bytes: &[u8]) -> Option<Own> {
+            let new = if public { self.EVP_PKEY_new_raw_public_key_ex } else { self.EVP_PKEY_new_raw_private_key_ex };
+            own(new(null_mut(), kind.as_ptr(), null(), bytes.as_ptr(), bytes.len()), self.EVP_PKEY_free)
+        }
+    }
+
+    /// Runs a function that says the size of its result when it gets no buffer.
+    unsafe fn sized(mut f: impl FnMut(*mut u8, *mut usize) -> c_int) -> Option<Vec<u8>> {
+        let mut len = 0;
+        if f(null_mut(), &mut len) <= 0 { return None; }
+        let mut out = vec![0; len.max(1)];
+        if f(out.as_mut_ptr(), &mut len) <= 0 { return None; }
+        out.truncate(len);
+        Some(out)
+    }
+
+    /// The type of the algorithm in KEY_TYPES, when the library has it.
+    unsafe fn key_type(l: &Lib, algorithm: &str) -> Option<&'static CStr> {
+        let kind = KEY_TYPES[..SIGNATURES].iter().find(|k| k.0 == algorithm)?.1;
+        l.key_ctx(kind).map(|_| kind)
+    }
+
+    /// {{Field, {A, B, Seed}, Point, Order, CoFactor}, Name}: by name, or in full when `named` is false.
+    /// Gives also the size of the order and whether the name was used.
+    fn curve(vm: &Vm, t: &Term, named: bool) -> Result<(Params, usize, bool), Fail> {
+        let mut params = Params::default();
+        let [definition, curve_name] = elements(t) else { return Err(raise("error", "ec.c", 79, -1, "Tuple arity 2 expected.")) };
+        let [field, coefficients, point, order, cofactor] = elements(definition) else { return Err(raise("error", "ec.c", 84, 1, "Bad curve def. Expect 5-tuple.")) };
+        let bad = |line, text| raise("error", "ec.c", line, 1, text);
+        if named && matches!(curve_name, Term::Atom(_)) && name(vm, curve_name) != "undefined" {
+            params.text(c"group", name(vm, curve_name));
+            return Ok((params, binary(order).ok_or_else(|| bad(95, "Bad order"))?.len(), true));
+        }
+        params.bytes(c"generator", binary(point).ok_or_else(|| bad(104, "Bad Generator (Point)"))?);
+        let order = binary(order).ok_or_else(|| bad(107, "Bad order"))?;
+        params.number(c"order", &order);
+        if name(vm, cofactor) == "none" { return Err(bad(110, "Cofactor must be != none")); }
+        params.number(c"cofactor", &binary(cofactor).ok_or_else(|| bad(113, "Bad cofactor"))?);
+        let [a, b, seed] = elements(coefficients) else { return Err(bad(117, "Bad Prime")) };
+        params.number(c"a", &binary(a).ok_or_else(|| bad(120, "Bad a"))?);
+        params.number(c"b", &binary(b).ok_or_else(|| bad(123, "Bad b"))?);
+        if let Some(seed) = binary(seed) { params.bytes(c"seed", seed); }
+        match elements(field) {
+            [] => return Err(bad(131, "Bad Field")),
+            [kind, p] if name(vm, kind) == "prime_field" => {
+                params.text(c"field-type", "prime-field");
+                params.number(c"p", &binary(p).ok_or_else(|| bad(138, "Bad p (Prime)"))?);
+            }
+            [kind, m, basis] if name(vm, kind) == "characteristic_two_field" => {
+                params.text(c"field-type", "characteristic-two-field");
+                let m = uint(m).filter(|m| *m <= 661).ok_or_else(|| bad(158, "Bad field-bits (M)"))?;
+                if name(vm, basis) == "onbasis" { return Err(raise("notsup", "ec.c", 209, 1, "'onbasis' not supported")); }
+                let powers: Option<Vec<u32>> = elements(basis).iter().skip(1).map(uint).collect();
+                let powers = match (elements(basis).first().map(|a| name(vm, a)), powers) {
+                    (Some("tpbasis"), Some(k)) if k.len() == 1 => k,
+                    (Some("ppbasis"), Some(k)) if k.len() == 3 => k,
+                    _ => return Err(bad(211, "Bad last field")),
+                };
+                if !powers.windows(2).all(|w| w[0] < w[1]) || powers[0] == 0 || powers[powers.len() - 1] >= m { return Err(bad(193, "bad values (field_bits, k1, k2 or k3)")); }
+                let mut polynomial = vec![0u8; m as usize / 8 + 1];
+                let last = polynomial.len() - 1;
+                for bit in powers.into_iter().chain([0, m]) { polynomial[last - bit as usize / 8] |= 1 << (bit % 8); }
+                params.number(c"p", &polynomial);
+            }
+            _ => return Err(bad(218, "Bad field-type")),
+        }
+        Ok((params, order.len(), false))
+    }
+
+    /// A key of an elliptic curve and the size of the order. The library may not know the name of the curve.
+    unsafe fn ec_key(l: &Lib, vm: &Vm, t: &Term, key: &[u8], selection: c_int) -> Result<Option<(Own, usize)>, Fail> {
+        for named in [true, false] {
+            let (mut params, size, by_name) = curve(vm, t, named)?;
+            if selection == PUBLIC { params.bytes(c"pub", key.to_vec()) } else { params.number(c"priv", key) }
+            if let Some(key) = l.key_from(c"EC", selection, &params) { return Ok(Some((key, size))); }
+            if !by_name { break; }
+        }
+        Ok(None)
+    }
+
+    /// The numbers of `key` under the given names, or None if they are not that many.
+    fn numbers(names: &[&'static CStr], key: &Term) -> Option<Params> {
+        let (key, mut params) = (items(key)?, Params::default());
+        if key.len() != names.len() { return None; }
+        for (k, v) in names.iter().zip(&key) { params.number(k, &binary(v)?); }
+        Some(params)
+    }
+
+    const RSA: [&CStr; 8] = [c"e", c"n", c"d", c"rsa-factor1", c"rsa-factor2", c"rsa-exponent1", c"rsa-exponent2", c"rsa-coefficient1"];
+
+    /// The key of a signature or of RSA encryption. `arg` is the position of the key.
+    unsafe fn load_key(l: &Lib, vm: &Vm, algorithm: &str, key: &Term, public: bool, arg: i128) -> Result<Own, Fail> {
+        let fail = |private_line, public_line, private: &str| {
+            let text = if public { private.replace("private", "public") } else { private.into() };
+            Fail::Raise("badarg", "pkey.c", if public { public_line } else { private_line }, arg, text)
         };
+        if let Term::Map(_) = key { return Err(fail(526, 718, "Couldn't get engine and/or key id")); }
+        let selection = if public { PUBLIC } else { KEYPAIR };
+        match algorithm {
+            "rsa" => {
+                let params = if public { numbers(&RSA[..2], key) } else { numbers(&RSA[..3], key).or_else(|| numbers(&RSA, key)) };
+                params.and_then(|p| l.key_from(c"RSA", selection, &p))
+                    .ok_or_else(|| fail(538, 730, "Couldn't get RSA private key"))
+            }
+            "dss" => numbers(&[c"p", c"q", c"g", if public { c"pub" } else { c"priv" }], key).and_then(|p| l.key_from(c"DSA", selection, &p))
+                .ok_or_else(|| fail(562, 754, "Couldn't get DSA private key")),
+            "ecdsa" => {
+                let found = match elements(key) { [c, k] => binary(k).and_then(|k| ec_key(l, vm, c, &k, selection).ok().flatten()), _ => None };
+                found.map(|k| k.0).ok_or_else(|| fail(543, 735, "Couldn't get ECDSA private key"))
+            }
+            "eddsa" => {
+                let found = match items(key).as_deref() {
+                    Some([k, c]) => {
+                        let kind = match name(vm, c) { "ed25519" => Some(c"ED25519"), "ed448" => Some(c"ED448"), _ => None };
+                        binary(k).zip(kind).and_then(|(k, kind)| l.raw_key(kind, public, &k))
+                    }
+                    _ => None,
+                };
+                found.ok_or_else(|| fail(552, 744, "Couldn't get EDDSA private key"))
+            }
+            _ => {
+                let mut what = if public { c"pub" } else { c"priv" };
+                let mut bytes = key;
+                if let ([tag, k], false) = (elements(key), public) {
+                    match name(vm, tag) {
+                        "seed" if algorithm.starts_with("mldsa") && key_type(l, algorithm).is_some() => what = c"seed",
+                        "seed" => return Err(raise("badarg", "pkey.c", 584, arg, "Seed key not allowed")),
+                        "expandedkey" => {}
+                        _ => return Err(raise("badarg", "pkey.c", 588, arg, "Invalid key tuple format")),
+                    }
+                    bytes = k;
+                }
+                octet_key(l, algorithm, what, bytes)
+            }
+        }
+    }
+
+    unsafe fn octet_key(l: &Lib, algorithm: &str, what: &'static CStr, bytes: &Term) -> Result<Own, Fail> {
+        let kind = KEY_TYPES.iter().find(|k| k.0 == algorithm).map(|k| k.1).filter(|k| l.key_ctx(k).is_some())
+            .ok_or_else(|| raise("error", "pkey.c", 648, -1, "Can't create PKEY_CTX from name"))?;
+        let mut params = Params::default();
+        params.bytes(what, binary(bytes).ok_or_else(|| raise("error", "pkey.c", 653, 1, "Invalid public key"))?);
+        l.key_from(kind, if what == c"pub" { PUBLIC } else { KEYPAIR }, &params).ok_or_else(|| raise("error", "pkey.c", 681, -1, "Can't create PKEY fromdata"))
+    }
+
+    /// The digest of a signature or of one of its options: None for the algorithms that hash by themselves.
+    unsafe fn sign_digest(l: &Lib, vm: &Vm, algorithm: &str, t: &Term, arg: i128) -> Result<Option<(&'static Digest, Own)>, Fail> {
+        if algorithm == "eddsa" || name(vm, t) == "none" && (algorithm == "rsa" || key_type(l, algorithm).is_some()) { return Ok(None); }
+        let (d, md) = l.digest(vm, t).ok_or_else(|| raise("badarg", "pkey.c", 297, arg, "Bad digest type"))?;
+        Ok(Some((d, md.ok_or_else(|| raise("badarg", "pkey.c", 303, arg, "Digest type not supported"))?)))
+    }
+
+    /// pkey_sign_nif/5 and pkey_verify_nif/6: (Algorithm, Type, Data | {digest, Digest}, [Signature,] Key, Options).
+    unsafe fn sign_verify(l: &Lib, vm: &mut Vm, args: &[Term], verify: bool) -> Result<Term, Fail> {
+        let algorithm = name(vm, &args[0]).to_string();
+        let (key_arg, opt_arg) = if verify { (4, 5) } else { (3, 4) };
+        let md = sign_digest(l, vm, &algorithm, &args[1], 1)?;
+        let bad = |line, arg, text| raise("badarg", "pkey.c", line, arg, text);
+        let data = match elements(&args[2]) {
+            [] => {
+                let data = iolist(&args[2]).ok_or_else(|| bad(if md.is_none() { 365 } else { 372 }, 2, "Expected a binary or a list"))?;
+                match &md { Some((d, md)) => l.hash(d, md, &data).ok_or_else(|| raise("error", "pkey.c", 386, -1, "Can't create EVP_DigestFinal_ex"))?, None => data }
+            }
+            [tag, digest] => {
+                check(name(vm, tag) == "digest", || bad(350, 2, "Expected 'digest' as head"))?;
+                let digest = iolist(digest).ok_or_else(|| bad(352, 2, "Bad 2nd element in list"))?;
+                check(md.as_ref().is_none_or(|(_, md)| (l.EVP_MD_get_size)(md.0) as usize == digest.len()), || bad(357, 2, "Bad binary size for the algorithm"))?;
+                digest
+            }
+            _ => return Err(bad(348, 2, "Bad list")),
+        };
+
+        // Options
+        let (rsa, kind) = (algorithm == "rsa", key_type(l, &algorithm));
+        let (mut padding, mut salt, mut mgf1, mut context) = (1, -2, None, None);
+        let list = &args[opt_arg as usize];
+        check(matches!(list, Term::Nil | Term::Cons(_)), || bad(419, opt_arg, "Expected a list"))?;
+        check(matches!(list, Term::Nil) || rsa || kind.is_some(), || bad(438, opt_arg, "Only RSA, ML-DSA and SLH-DSA support Options"))?;
+        for option in items(list).unwrap_or_default() {
+            let [key, value] = elements(&option) else { return Err(bad(448, opt_arg, "Expects only two-tuples in the list")) };
+            match name(vm, key) {
+                "rsa_mgf1_md" if rsa => {
+                    check(matches!(value, Term::Atom(_)), || bad(452, opt_arg, "Atom expected as argument to option rsa_mgf1_md"))?;
+                    mgf1 = sign_digest(l, vm, &algorithm, value, opt_arg)?.map(|m| m.1);
+                }
+                "rsa_padding" if rsa => padding = match name(vm, value) {
+                    "rsa_pkcs1_padding" => 1,
+                    "rsa_pkcs1_pss_padding" => { if mgf1.is_none() { mgf1 = md.as_ref().and_then(|m| l.md(m.0)); } 6 }
+                    "rsa_x931_padding" => 5,
+                    "rsa_no_padding" => 3,
+                    _ => return Err(bad(482, opt_arg, "Bad value in option rsa_padding")),
+                },
+                "rsa_pss_saltlen" if rsa => match value {
+                    Term::Int(n) if (-2..=i32::MAX as i64).contains(n) => salt = *n as c_int,
+                    _ => return Err(bad(488, opt_arg, "Bad value in option rsa_pss_saltlen")),
+                },
+                "context_string" if kind.is_some() => {
+                    context = Some(binary(value).filter(|b| b.len() <= 255).ok_or_else(|| bad(493, opt_arg, "Bad value in option context_string"))?);
+                }
+                _ => return Err(bad(498, opt_arg, "Bad option")),
+            }
+        }
+        let signature = if verify { binary(&args[3]).ok_or_else(|| bad(1091, 3, "Expected a binary"))? } else { vec![] };
+        let key = load_key(l, vm, &algorithm, &args[key_arg as usize], verify, key_arg)?;
+
+        let error = |line, text| raise("error", "pkey.c", line, -1, text);
+        let answer = |vm: &mut Vm, ok: c_int| Term::Atom(vm.intern(if ok == 1 { "true" } else { "false" }));
+        if algorithm == "eddsa" {
+            let ctx = Own((l.EVP_MD_CTX_new)(), l.EVP_MD_CTX_free);
+            if verify {
+                check((l.EVP_DigestVerifyInit)(ctx.0, null_mut(), null_mut(), null_mut(), key.0) == 1, || error(1105, "Can't EVP_DigestVerifyInit"))?;
+                return Ok(answer(vm, (l.EVP_DigestVerify)(ctx.0, signature.as_ptr(), signature.len(), data.as_ptr(), data.len())));
+            }
+            check((l.EVP_DigestSignInit)(ctx.0, null_mut(), null_mut(), null_mut(), key.0) == 1, || error(848, "Can't EVP_DigestSignInit"))?;
+            return sized(|out, len| (l.EVP_DigestSign)(ctx.0, out, len, data.as_ptr(), data.len())).map(bin).ok_or_else(|| error(850, "Can't EVP_DigestSign"));
+        }
+        let ctx = l.use_key(&key).ok_or_else(|| error(if verify { 1117 } else { 869 }, "Can't allocate new EVP_PKEY_CTX"))?;
+        if let Some(kind) = kind {
+            // These sign the message itself: functions of OpenSSL 3.4, as the algorithms.
+            let symbol = if verify { c"EVP_PKEY_verify_message_init" } else { c"EVP_PKEY_sign_message_init" };
+            let init = dlsym(l.handle, symbol.as_ptr());
+            let algorithm = own((l.EVP_SIGNATURE_fetch)(null_mut(), kind.as_ptr(), null()), l.EVP_SIGNATURE_free);
+            let mut params = Params::default();
+            if let Some(c) = context { params.bytes(c"context-string", c); }
+            let ok = !init.is_null() && algorithm.is_some_and(|a| {
+                let init = std::mem::transmute::<P, unsafe extern "C" fn(P, P, *const Param) -> c_int>(init);
+                init(ctx.0, a.0, params.raw().as_ptr()) == 1
+            });
+            check(ok, || if verify { error(1127, "Can't EVP_PKEY_verify_message_init") } else { error(879, "Can't EVP_PKEY_sign_message_init") })?;
+        } else {
+            let init = if verify { (l.EVP_PKEY_verify_init)(ctx.0) } else { (l.EVP_PKEY_sign_init)(ctx.0) };
+            check(init == 1, || if verify { error(1136, "Can't EVP_PKEY_verify_init") } else { error(888, "Can't EVP_PKEY_sign_init") })?;
+        }
+        if let Some((_, md)) = &md {
+            check((l.EVP_PKEY_CTX_set_signature_md)(ctx.0, md.0) == 1, || error(if verify { 1141 } else { 894 }, "Can't EVP_PKEY_CTX_set_signature_md"))?;
+        }
+        if rsa {
+            check((l.EVP_PKEY_CTX_set_rsa_padding)(ctx.0, padding) == 1, || error(if verify { 1146 } else { 899 }, "Can't EVP_PKEY_CTX_set_rsa_padding"))?;
+            if padding == 6 {
+                if let Some(md) = &mgf1 {
+                    check((l.EVP_PKEY_CTX_set_rsa_mgf1_md)(ctx.0, md.0) == 1, || error(if verify { 1152 } else { 905 }, "Can't EVP_PKEY_CTX_set_rsa_mgf1_md"))?;
+                }
+                if salt > -2 {
+                    check((l.EVP_PKEY_CTX_set_rsa_pss_saltlen)(ctx.0, salt) == 1, || bad(if verify { 1159 } else { 912 }, opt_arg, "Bad rsa_pss_saltlen"))?;
+                }
+            }
+        }
+        if verify { return Ok(answer(vm, (l.EVP_PKEY_verify)(ctx.0, signature.as_ptr(), signature.len(), data.as_ptr(), data.len()))); }
+        // The size comes first and fails on its own line.
+        let mut len = 0;
+        check((l.EVP_PKEY_sign)(ctx.0, null_mut(), &mut len, data.as_ptr(), data.len()) == 1, || error(919, "Can't EVP_PKEY_sign"))?;
+        let mut out = vec![0; len];
+        check((l.EVP_PKEY_sign)(ctx.0, out.as_mut_ptr(), &mut len, data.as_ptr(), data.len()) == 1, || error(929, "Can't EVP_PKEY_sign"))?;
+        out.truncate(len);
+        Ok(bin(out))
+    }
+
+    /// pkey_crypt_nif(Algorithm, Data, Key, Options, IsPrivate, IsEncrypt)
+    unsafe fn pkey_crypt(l: &Lib, vm: &Vm, args: &[Term]) -> Result<Term, Fail> {
+        let bad = |line, arg, text| raise("badarg", "pkey.c", line, arg, text);
+        let error = |line, text| raise("error", "pkey.c", line, -1, text);
+        let algorithm = name(vm, &args[0]);
+        check(matches!(algorithm, "rsa" | "dss" | "ecdsa" | "eddsa"), || bad(263, 0, "Bad algorithm"))?;
+        let data = binary(&args[1]).ok_or_else(|| bad(1400, 1, "Binary expected"))?;
+        let (private, encrypt) = (name(vm, &args[4]) == "true", name(vm, &args[5]) == "true");
+        let key = load_key(l, vm, algorithm, &args[2], !private, 2)?;
+        let (mut padding, mut mgf1, mut oaep, mut signature, mut label) = (1, None, None, None, vec![]);
+        let options = &args[3];
+        check(matches!(options, Term::Nil | Term::Cons(_)), || bad(1243, 3, "Expected a list"))?;
+        check(matches!(options, Term::Nil) || algorithm == "rsa", || bad(440, 3, "Only RSA supports Options"))?;
+        for option in items(options).unwrap_or_default() {
+            let [key, value] = elements(&option) else { return Err(bad(1272, 3, "Expect only two-tuples in the list")) };
+            let md = |line, text| {
+                check(matches!(value, Term::Atom(_)), || bad(line, 3, text))?;
+                Ok::<_, Fail>(sign_digest(l, vm, algorithm, value, 3)?.map(|m| m.1))
+            };
+            match name(vm, key) {
+                "rsa_padding" | "rsa_pad" => padding = match name(vm, value) {
+                    "rsa_pkcs1_padding" => 1,
+                    "rsa_pkcs1_oaep_padding" => 4,
+                    "rsa_x931_padding" => 5,
+                    "rsa_no_padding" => 3,
+                    _ => return Err(bad(1297, 3, "Bad padding type in option rsa_padding")),
+                },
+                "signature_md" => signature = md(1301, "Atom expected as argument to option signature_md")?,
+                "rsa_mgf1_md" => mgf1 = md(1312, "Atom expected as argument to option rsa_mgf1_md")?,
+                "rsa_oaep_md" if !matches!(value, Term::Atom(_)) => return Err(raise("notsup", "pkey.c", 1334, 3, "Atom expected as argument to option rsa_oaep_md")),
+                "rsa_oaep_md" => oaep = md(0, "")?,
+                "rsa_oaep_label" => label = binary(value).ok_or_else(|| bad(1326, 3, "Binary expected for option rsa_oaep_label"))?,
+                _ => return Err(bad(1345, 3, "Unknown option")),
+            }
+        }
+        let ctx = l.use_key(&key).ok_or_else(|| error(1423, "Can't allocate new EVP_PKEY_CTX"))?;
+        let (init, work): (_, unsafe extern "C" fn(P, *mut u8, *mut usize, B, usize) -> c_int) = match (private, encrypt) {
+            (true, true) => ((l.EVP_PKEY_sign_init)(ctx.0), l.EVP_PKEY_sign),
+            (true, false) => ((l.EVP_PKEY_decrypt_init)(ctx.0), l.EVP_PKEY_decrypt),
+            (false, true) => ((l.EVP_PKEY_encrypt_init)(ctx.0), l.EVP_PKEY_encrypt),
+            (false, false) => ((l.EVP_PKEY_verify_recover_init)(ctx.0), l.EVP_PKEY_verify_recover),
+        };
+        check(init == 1, || raise("notsup", "pkey.c", 1439, -1, "Can't initiate encrypt/decrypt"))?;
+        if algorithm == "rsa" {
+            if let Some(md) = &signature { check((l.EVP_PKEY_CTX_set_signature_md)(ctx.0, md.0) == 1, || error(1445, "Can't EVP_PKEY_CTX_set_signature_md"))?; }
+            check((l.EVP_PKEY_CTX_set_rsa_padding)(ctx.0, padding) == 1, || error(1468, "Couldn't set rsa padding"))?;
+            if padding == 4 {
+                if let Some(md) = &oaep { check((l.EVP_PKEY_CTX_set_rsa_oaep_md)(ctx.0, md.0) == 1, || error(1474, "Couldn't EVP_PKEY_CTX_set_rsa_oaep_md"))?; }
+                if let Some(md) = &mgf1 { check((l.EVP_PKEY_CTX_set_rsa_mgf1_md)(ctx.0, md.0) == 1, || error(1479, "Couldn't EVP_PKEY_CTX_set_rsa_mgf1_md"))?; }
+                if !label.is_empty() {
+                    // The context keeps the label and frees it.
+                    let copy = (l.CRYPTO_malloc)(label.len(), c"".as_ptr(), 0);
+                    check(!copy.is_null(), || error(1493, "Couldn't set RSA oaep label"))?;
+                    std::ptr::copy_nonoverlapping(label.as_ptr(), copy.cast(), label.len());
+                    check((l.EVP_PKEY_CTX_set0_rsa_oaep_label)(ctx.0, copy, label.len() as c_int) == 1, || error(1493, "Couldn't set RSA oaep label"))?;
+                }
+            }
+        }
+        let mut len = 0;
+        check(work(ctx.0, null_mut(), &mut len, data.as_ptr(), data.len()) == 1, || error(1513, "Couldn't get size of result"))?;
+        let mut out = vec![0; len.max(1)];
+        check(work(ctx.0, out.as_mut_ptr(), &mut len, data.as_ptr(), data.len()) == 1, || error(1532, "Couldn't get the result"))?;
+        out.truncate(len);
+        Ok(bin(out))
+    }
+
+    /// true | false | undefined | [{encrypt, Flag}, {padding, Kind}]
+    fn stream_options(vm: &Vm, t: &Term, arg: i128) -> Result<(c_int, String), Fail> {
+        let bad = |line, text: &str| raise("badarg", "api_ng.c", line, arg, text);
+        let flag = |t: &Term| match name(vm, t) { "true" => Some(1), "false" => Some(0), "undefined" => Some(-1), _ => None };
+        if let Some(f) = flag(t) { return Ok((f, "undefined".into())); }
+        let (mut encrypt, mut padding) = (None, None);
+        for option in items(t).ok_or_else(|| bad(122, "Options are not a boolean or a proper list"))? {
+            let [key, value] = elements(&option) else { return Err(bad(141, "Options must be a property list!")) };
+            match name(vm, key) {
+                "encrypt" => {
+                    check(encrypt.is_none(), || bad(146, "'encrypt' option is present more than once!"))?;
+                    encrypt = Some(flag(value).ok_or_else(|| bad(154, "The 'encrypt' option must be a boolean!"))?);
+                }
+                "padding" => {
+                    check(padding.is_none(), || bad(159, "The 'padding' option is present more than once!"))?;
+                    let kind = name(vm, value);
+                    check(matches!(kind, "undefined" | "none" | "zero" | "random" | "pkcs_padding"), || bad(170, "Bad 'padding' option value"))?;
+                    padding = Some(kind.to_string());
+                }
+                other => {
+                    let text: String = format!("Bad tag in option: {}", if other.is_empty() { crate::kylix_bif::format_term(key, &vm.atoms) } else { other.into() }).chars().take(63).collect();
+                    return Err(bad(176, &text));
+                }
+            }
+        }
+        Ok((encrypt.unwrap_or(1), padding.unwrap_or("undefined".into())))
+    }
+
+    /// Finds the cipher for this size of key, or says what is wrong.
+    fn find_cipher(vm: &Vm, t: &Term, key: usize) -> Result<&'static Cipher, bool> {
+        let same = || CIPHERS.iter().filter(|c| c.0 == name(vm, t));
+        same().find(|c| c.2 == 0 || c.2 == key).ok_or(same().next().is_some())
+    }
+
+    unsafe fn stream_new(l: &Lib, vm: &Vm, cipher: &Term, key: &Term, iv: &Term, options: &Term, opt_arg: i128) -> Result<Stream, Fail> {
+        let bad = |line, arg, text| raise("badarg", "api_ng.c", line, arg, text);
+        let error = |line, arg, text| raise("error", "api_ng.c", line, arg, text);
+        let (encrypt, padding) = stream_options(vm, options, opt_arg)?;
+        let key = iolist(key).ok_or_else(|| bad(230, 1, "Bad key"))?;
+        check(matches!(cipher, Term::Atom(_)), || bad(237, 0, "Cipher id is not an atom"))?;
+        let c = find_cipher(vm, cipher, key.len()).map_err(|known| if known { bad(246, 1, "Bad key size") } else { bad(244, 0, "Unknown cipher") })?;
+        check(c.3 == Plain, || bad(252, 0, "Missing arguments for this cipher"))?;
+        let cipher = l.cipher(c).ok_or_else(|| raise("notsup", "api_ng.c", 286, 0, "Cipher not supported in this libcrypto version"))?;
+        check(name(vm, iv) != "undefined", || raise("notsup", "api_ng.c", 295, -1, "Dynamic IV is not supported since OTP 27.0"))?;
+        let size = (l.EVP_CIPHER_get_iv_length)(cipher.0) as usize;
+        let iv = if size > 0 { iolist(iv).ok_or_else(|| bad(303, 2, "Bad iv type"))? } else { vec![] };
+        check(iv.len() == size, || bad(309, 2, "Bad iv size"))?;
+        let ctx = own((l.EVP_CIPHER_CTX_new)(), l.EVP_CIPHER_CTX_free).ok_or_else(|| error(350, -1, "Can't allocate context"))?;
+        check((l.EVP_CipherInit_ex)(ctx.0, cipher.0, null_mut(), null(), null(), encrypt) == 1, || error(356, -1, "Can't initialize context, step 1"))?;
+        check((l.EVP_CIPHER_CTX_set_key_length)(ctx.0, key.len() as c_int) == 1, || error(362, 1, "Can't initialize context, key_length"))?;
+        if c.0 == "rc2_cbc" { check((l.EVP_CIPHER_CTX_ctrl)(ctx.0, 3, key.len() as c_int * 8, null_mut()) == 1, || bad(373, 1, "ctrl rc2_cbc key"))?; }
+        let vector = if size > 0 { iv.as_ptr() } else { null() };
+        check((l.EVP_CipherInit_ex)(ctx.0, null_mut(), null_mut(), key.as_ptr(), vector, -1) == 1,
+              || if size > 0 { error(389, -1, "Can't initialize key or iv") } else { bad(382, 1, "Can't initialize key") })?;
+        if padding != "pkcs_padding" { (l.EVP_CIPHER_CTX_set_padding)(ctx.0, 0); }
+        Ok(Stream { ctx, encrypt, padding, size: 0, padded: -1 })
+    }
+
+    unsafe fn stream_update(l: &Lib, s: &mut Stream, data: &[u8]) -> Result<Vec<u8>, Fail> {
+        s.size += data.len();
+        let mut out = vec![0; data.len() + (l.EVP_CIPHER_CTX_get_block_size)(s.ctx.0) as usize];
+        let mut len = 0;
+        check((l.EVP_CipherUpdate)(s.ctx.0, out.as_mut_ptr(), &mut len, data.as_ptr(), data.len() as c_int) == 1, || raise("error", "api_ng.c", 475, -1, "Can't update"))?;
+        out.truncate(len as usize);
+        Ok(out)
+    }
+
+    unsafe fn stream_final(l: &Lib, s: &mut Stream) -> Result<Vec<u8>, Fail> {
+        let block = (l.EVP_CIPHER_CTX_get_block_size)(s.ctx.0) as usize;
+        let missing = (block - s.size % block) % block;
+        let error = |line, text| raise("error", "api_ng.c", line, -1, text);
+        let mut out = vec![0; 2 * block];
+        let (mut offset, mut len) = (0, 0);
+        if s.encrypt != 0 {
+            s.padded = if s.padding == "pkcs_padding" && missing == 0 { block } else { missing } as i128;
+            if missing > 0 && matches!(&s.padding[..], "zero" | "random") {
+                let fill = if s.padding == "zero" { vec![0; missing] } else { l.random(missing).unwrap_or(vec![0; missing]) };
+                check((l.EVP_CipherUpdate)(s.ctx.0, out.as_mut_ptr(), &mut offset, fill.as_ptr(), missing as c_int) == 1, || error(576, "Can't pad"))?;
+            }
+        }
+        if s.padding != "undefined" {
+            let ok = (l.EVP_CipherFinal_ex)(s.ctx.0, out.as_mut_ptr().add(offset as usize), &mut len) == 1;
+            check(ok, || match &s.padding[..] {
+                _ if s.encrypt == 0 => error(636, "Can't finalize"),
+                "none" => error(608, "Padding 'none' but unfilled last block"),
+                "pkcs_padding" => error(610, "Can't finalize"),
+                _ => error(612, "Padding failed"),
+            })?;
+        }
+        out.truncate((offset + len) as usize);
+        Ok(out)
+    }
+
+    /// aead_cipher_nif/7, where the tag is apart, and aead_cipher_nif/4, where it ends the encrypted text.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn aead(l: &Lib, vm: &mut Vm, ctx: &Own, c: &Cipher, key: &[u8], iv: &[u8], data: &[u8], aad: &[u8], mut tag: Vec<u8>, encrypt: bool, apart: bool) -> Result<Term, Fail> {
+        let bad = |line, arg, text| raise("badarg", "aead.c", line, arg, text);
+        let error = |line, text| raise("error", "aead.c", line, -1, text);
+        let mut len = 0;
+        let tag_len = tag.len() as c_int;
+        check((l.EVP_CIPHER_CTX_ctrl)(ctx.0, 0x9, iv.len() as c_int, null_mut()) == 1, || bad(281, 2, "Bad IV length"))?;
+        if c.3 == Ccm {
+            check((l.EVP_CIPHER_CTX_ctrl)(ctx.0, 0x11, tag_len, if encrypt { null_mut() } else { tag.as_mut_ptr() }) == 1, || bad(286, 5, "Can't set tag"))?;
+            check((l.EVP_CipherInit_ex)(ctx.0, null_mut(), null_mut(), key.as_ptr(), iv.as_ptr(), -1) == 1, || error(288, "Can't set key or iv"))?;
+            check((l.EVP_CipherUpdate)(ctx.0, null_mut(), &mut len, null(), data.len() as c_int) == 1, || error(290, "Can't set text size"))?;
+        } else {
+            check((l.EVP_CipherInit_ex)(ctx.0, null_mut(), null_mut(), key.as_ptr(), iv.as_ptr(), -1) == 1, || error(296, "Can't set key and iv"))?;
+        }
+        check((l.EVP_CipherUpdate)(ctx.0, null_mut(), &mut len, aad.as_ptr(), aad.len() as c_int) == 1, || bad(301, 4, "Can't set AAD"))?;
+        // Room for the tag, and for what a block cipher may write at the end.
+        let mut out = vec![0; data.len() + tag.len() + 32];
+        let done = (l.EVP_CipherUpdate)(ctx.0, out.as_mut_ptr(), &mut len, data.as_ptr(), data.len() as c_int) == 1;
+        if !encrypt {
+            let mut rest = 0;
+            let good = done && (c.3 == Ccm || (l.EVP_CIPHER_CTX_ctrl)(ctx.0, 0x11, tag_len, tag.as_mut_ptr()) == 1
+                && (l.EVP_CipherFinal_ex)(ctx.0, out.as_mut_ptr().add(len as usize), &mut rest) == 1);
+            out.truncate(data.len());
+            return Ok(if good { bin(out) } else { Term::Atom(vm.intern("error")) });
+        }
+        check(done, || bad(315, 3, "Can't set in-text"))?;
+        check((l.EVP_CipherFinal_ex)(ctx.0, out.as_mut_ptr().add(len as usize), &mut len) == 1, || error(if apart { 326 } else { 338 }, "Encrypt error"))?;
+        check((l.EVP_CIPHER_CTX_ctrl)(ctx.0, 0x10, tag_len, tag.as_mut_ptr()) == 1, || error(if apart { 332 } else { 342 }, "Can't get Tag"))?;
+        out.truncate(data.len());
+        if apart { return Ok(Term::tuple(vec![bin(out), bin(tag)])); }
+        out.extend(tag);
+        Ok(bin(out))
+    }
+
+    unsafe fn aead_ctx(l: &Lib, c: &'static Cipher, key: &[u8], encrypt: c_int) -> Option<Own> {
+        let cipher = l.cipher(c)?;
+        let ctx = own((l.EVP_CIPHER_CTX_new)(), l.EVP_CIPHER_CTX_free)?;
+        let ok = (l.EVP_CipherInit_ex)(ctx.0, cipher.0, null_mut(), null(), null(), encrypt) == 1 && (l.EVP_CIPHER_CTX_set_key_length)(ctx.0, key.len() as c_int) == 1;
+        ok.then_some(ctx)
+    }
+
+    /// What mac_nif/4 and mac_init_nif/3 share: the name of the algorithm in the library and that of its digest or cipher.
+    unsafe fn mac_kind(l: &Lib, vm: &Vm, args: &[Term], key: &[u8], init: bool) -> Result<(&'static CStr, Option<&'static CStr>), Fail> {
+        let bad = |lines: (i128, i128), arg, text| raise("badarg", "mac.c", if init { lines.1 } else { lines.0 }, arg, text);
+        match name(vm, &args[0]) {
+            "hmac" => match l.digest(vm, &args[1]) {
+                Some((d, _)) => Ok((c"HMAC", Some(d.1))),
+                None => Err(bad((281, 633), 1, "Bad digest algorithm for HMAC")),
+            },
+            "cmac" => {
+                let c = find_cipher(vm, &args[1], key.len()).map_err(|known| if known { bad((334, 676), 2, "Bad key size") } else { bad((331, 673), 1, "Unknown cipher") })?;
+                check(l.cipher(c).is_some(), || raise("notsup", "mac.c", if init { 688 } else { 346 }, 1, "Unsupported cipher algorithm"))?;
+                Ok((c"CMAC", Some(c.1)))
+            }
+            "poly1305" => { check(key.len() == 32, || bad((253, 605), 2, "Bad key length"))?; Ok((c"POLY1305", None)) }
+            _ => Err(bad((251, 603), 0, "Unknown mac algorithm")),
+        }
+    }
+
+    unsafe fn run(l: &'static Lib, vm: &mut Vm, function: &str, args: &[Term]) -> Result<Term, Fail> {
         let atom = |vm: &mut Vm, s: &str| Term::Atom(vm.intern(s));
-        Ok(match name {
-            "hash_algorithms" => Term::list(DIGESTS.iter().map(|d| Term::Atom(vm.intern(d.name))).collect()),
-            "mac_algorithms" => Term::list(vec![atom(vm, "hmac")]),
-            "pubkey_algorithms" | "cipher_algorithms" | "kem_algorithms_nif" | "curve_algorithms" | "rsa_opts_algorithms" | "engine_get_all_methods_nif" => Term::Nil,
+        let atoms = |vm: &mut Vm, names: Vec<&str>| Term::list(names.into_iter().map(|n| Term::Atom(vm.intern(n))).collect());
+        let undefined = |vm: &Vm, t: &Term| name(vm, t) == "undefined";
+        let version = || CStr::from_ptr((l.OpenSSL_version)(0)).to_string_lossy().into_owned();
+        Ok(match function {
+            // What there is
+            "hash_algorithms" => atoms(vm, DIGESTS.iter().filter(|d| l.md(d).is_some()).map(|d| d.0).collect()),
+            "cipher_algorithms" => atoms(vm, CIPHERS.iter().filter(|c| l.cipher(c).is_some()).map(|c| c.0).collect()),
+            "mac_algorithms" => atoms(vm, vec!["cmac", "hmac", "poly1305"]),
+            "kem_algorithms_nif" => atoms(vm, KEY_TYPES[KEMS].iter().filter(|k| l.key_ctx(k.1).is_some()).map(|k| k.0).collect()),
+            "pubkey_algorithms" => {
+                let types = KEY_TYPES[..SIGNATURES].iter().filter(|k| l.key_ctx(k.1).is_some()).map(|k| k.0);
+                atoms(vm, types.chain(["rsa", "dss", "dh", "ec_gf2m", "ecdsa", "ecdh", "eddsa", "eddh", "srp"]).collect())
+            }
+            "curve_algorithms" => {
+                let known = |c: &&str| {
+                    let full = match *c {
+                        "secp192r1" => "prime192v1".into(),
+                        "secp256r1" => "prime256v1".into(),
+                        "ipsec3" => "Oakley-EC2N-3".into(),
+                        "ipsec4" => "Oakley-EC2N-4".into(),
+                        c if c.starts_with("wtls") => format!("wap-wsg-idm-ecid-{c}"),
+                        c => c.to_string(),
+                    };
+                    own((l.EC_GROUP_new_by_curve_name)((l.OBJ_txt2nid)(format!("{full}\0").as_ptr().cast())), l.EC_GROUP_free).is_some()
+                };
+                atoms(vm, CURVES.split_whitespace().filter(known).chain(["ed25519", "ed448", "x25519", "x448"]).collect())
+            }
+            "rsa_opts_algorithms" => atoms(vm, vec!["rsa_pkcs1_pss_padding", "rsa_pss_saltlen", "rsa_mgf1_md", "rsa_pkcs1_oaep_padding", "rsa_oaep_label",
+                                                    "rsa_oaep_md", "signature_md", "rsa_pkcs1_padding", "rsa_x931_padding", "rsa_no_padding"]),
+            "engine_get_all_methods_nif" => Term::Nil,
             "info_fips" => atom(vm, "not_supported"),
-            "enable_fips_mode_nif" => { let off = is(vm, &args[0], "false"); if !off && !is(vm, &args[0], "true") { return Err(Fail::Badarg); } atom(vm, if off { "true" } else { "false" }) }
-            "info_lib" => Term::list(vec![Term::tuple(vec![bin(b"OpenSSL".to_vec()), Term::Int(810549408), bin(VERSION.into())])]),
+            "enable_fips_mode_nif" => match name(vm, &args[0]) { "true" => atom(vm, "false"), "false" => atom(vm, "true"), _ => return Err(Badarg) },
+            "info_lib" => Term::list(vec![Term::tuple(vec![bin(b"OpenSSL".to_vec()), Term::int((l.OpenSSL_version_num)() as i128), bin(version().into())])]),
             "info_nif" => {
+                let fips = (l.OSSL_PROVIDER_available)(null_mut(), c"fips".as_ptr()) == 1;
                 let pairs = vec![
-                    ("compile_type", atom(vm, "normal")), ("link_type", atom(vm, "dynamic")), ("fips_provider_available", atom(vm, "false")),
-                    ("cryptolib_version_compiled", Term::string(VERSION)), ("cryptolib_version_linked", Term::string(VERSION)),
+                    ("compile_type", atom(vm, "normal")), ("link_type", atom(vm, "dynamic")), ("fips_provider_available", atom(vm, if fips { "true" } else { "false" })),
+                    ("cryptolib_version_compiled", Term::string(&version())), ("cryptolib_version_linked", Term::string(&version())),
                 ];
-                Term::Map(Rc::new(pairs.into_iter().map(|(k, v)| (OrdTerm(Term::Atom(vm.intern(k))), v)).collect()))
+                map(vm, pairs)
             }
             "hash_info_nif" => {
-                let d = digest(vm, &args[0]).ok_or(Badarg)?;
-                let pairs = [("size", d.size as i128), ("block_size", d.block as i128), ("type", d.nid)];
-                Term::Map(Rc::new(pairs.into_iter().map(|(k, v)| (OrdTerm(Term::Atom(vm.intern(k))), Term::Int(v))).collect()))
+                let md = l.digest(vm, &args[0]).ok_or(Badarg)?.1.ok_or(Notsup)?.0;
+                let n = |n| Term::int(n as i128);
+                map(vm, vec![("size", n((l.EVP_MD_get_size)(md))), ("block_size", n((l.EVP_MD_get_block_size)(md))), ("type", n((l.EVP_MD_get_type)(md)))])
             }
+            "cipher_info_nif" => {
+                let c = CIPHERS.iter().find(|c| c.0 == name(vm, &args[0])).ok_or(Badarg)?;
+                let cipher = l.cipher(c).ok_or(Notsup)?.0;
+                let mode = match (l.EVP_CIPHER_get_mode)(cipher) & 0xF0007 {
+                    0 => "stream_cipher", 1 => "ecb_mode", 2 => "cbc_mode", 3 => "cfb_mode", 4 => "ofb_mode", 5 => "ctr_mode", 6 => "gcm_mode", 7 => "ccm_mode", _ => "undefined",
+                };
+                let n = |n| Term::int(n as i128);
+                let kind = match (l.EVP_CIPHER_get_type)(cipher) { 0 => atom(vm, "undefined"), t => n(t) };
+                let aead = (l.EVP_CIPHER_get_flags)(cipher) & 0x200000 != 0;
+                let pairs = vec![
+                    ("type", kind), ("mode", atom(vm, mode)), ("prop_aead", atom(vm, if aead { "true" } else { "false" })), ("key_length", n((l.EVP_CIPHER_get_key_length)(cipher))),
+                    ("iv_length", n((l.EVP_CIPHER_get_iv_length)(cipher))), ("block_size", n((l.EVP_CIPHER_get_block_size)(cipher))),
+                ];
+                map(vm, pairs)
+            }
+
+            // Digests
             "hash_nif" => {
-                let d = digest(vm, &args[0]).ok_or(Error("badarg", "hash.c", 119, 0, "Bad digest type"))?;
-                bin((d.run)(&iolist(&args[1]).ok_or(Error("badarg", "hash.c", 123, 1, "Not iolist"))?))
+                let (d, md) = l.digest(vm, &args[0]).ok_or_else(|| raise("badarg", "hash.c", 119, 0, "Bad digest type"))?;
+                let md = md.ok_or_else(|| raise("notsup", "hash.c", 123, 0, "Digest type not supported in this cryptolib"))?;
+                let data = iolist(&args[1]).ok_or_else(|| raise("badarg", "hash.c", 126, 1, "Not iolist"))?;
+                bin(l.hash(d, &md, &data).ok_or_else(|| raise("error", "hash.c", 166, -1, "Low-level call failed"))?)
             }
             "hash_init_nif" => {
-                digest(vm, &args[0]).ok_or(Error("badarg", "hash.c", 183, 0, "Bad digest type"))?;
-                Term::tuple(vec![atom(vm, "crypto_hash_state"), args[0].clone(), bin(vec![]), bin(vec![])])
+                let (d, md) = l.digest(vm, &args[0]).ok_or_else(|| raise("badarg", "hash.c", 183, 0, "Bad digest type"))?;
+                let md = md.ok_or_else(|| raise("notsup", "hash.c", 188, 0, "Unsupported digest type"))?;
+                let ctx = Own((l.EVP_MD_CTX_new)(), l.EVP_MD_CTX_free);
+                check((l.EVP_DigestInit_ex)(ctx.0, md.0, null_mut()) == 1, || raise("error", "hash.c", 195, -1, "Low-level call EVP_DigestInit failed"))?;
+                let size = if d.2 > 0 { d.2 } else { (l.EVP_MD_get_size)(md.0) as usize };
+                vm.make_handle(Resource::Crypto(State::Hash(ctx, d.2, size)))
             }
-            "hash_update_nif" | "mac_update_nif" => {
-                let (tag, error) = if name == "hash_update_nif" { ("crypto_hash_state", Error("badarg", "hash.c", 227, 0, "Bad state")) } else { ("crypto_mac_state", Error("badarg", "mac.c", 830, 0, "Bad ref")) };
-                let (v, _, _, mut data) = state(vm, &args[0], tag).ok_or(error)?;
-                data.extend(iolist(&args[1]).ok_or(Badarg)?);
-                Term::tuple(vec![v[0].clone(), v[1].clone(), v[2].clone(), bin(data)])
-            }
-            "hash_final_nif" => {
-                let (_, d, _, data) = state(vm, &args[0], "crypto_hash_state").ok_or(Error("badarg", "hash.c", 261, 0, "Bad state"))?;
-                bin((d.run)(&data))
-            }
-            "mac_nif" | "mac_init_nif" => {
-                let init = name == "mac_init_nif";
-                if !is(vm, &args[0], "hmac") {
-                    let known = is(vm, &args[0], "cmac") || is(vm, &args[0], "poly1305");
-                    return Err(if known { Error("notsup", "mac.c", 251, 0, "Unsupported mac algorithm") } else { Error("badarg", "mac.c", 251, 0, "Unknown mac algorithm") });
+            // The old states stay valid.
+            "hash_update_nif" | "hash_final_nif" | "hash_final_xof_nif" => {
+                let bits = if function == "hash_final_xof_nif" { Some(uint(&args[1]).ok_or_else(|| raise("badarg", "hash.c", 604, 1, "Bad len"))?) } else { None };
+                let line = match function { "hash_update_nif" => 227, "hash_final_nif" => 261, _ => 579 };
+                let Some(State::Hash(old, extensible, size)) = state(&args[0]) else { return Err(raise("badarg", "hash.c", line, 0, "Bad state")) };
+                let ctx = Own((l.EVP_MD_CTX_new)(), l.EVP_MD_CTX_free);
+                check((l.EVP_MD_CTX_copy)(ctx.0, old.0) == 1, || raise("error", "hash.c", 237, -1, "Low-level call EVP_MD_CTX_copy failed"))?;
+                if function != "hash_update_nif" {
+                    let out = match bits { Some(n) => l.hash_final(ctx, 1, n as usize / 8), None => l.hash_final(ctx, *extensible, *size) };
+                    return out.map(bin).ok_or_else(|| raise("error", "hash.c", 591, -1, "Low-level call EVP_DigestFinalXOF failed"));
                 }
-                let d = digest(vm, &args[1]).ok_or(Error("badarg", "mac.c", if init { 633 } else { 281 }, 1, "Bad digest algorithm for HMAC"))?;
-                let key = iolist(&args[2]).ok_or(Error("badarg", "mac.c", 189, 2, "Bad key"))?;
-                if init { Term::tuple(vec![atom(vm, "crypto_mac_state"), args[1].clone(), bin(key), bin(vec![])]) } else {
-                    bin(hmac(d, &key, &iolist(&args[3]).ok_or(Error("badarg", "mac.c", 193, 3, "Bad text"))?))
-                }
-            }
-            "mac_final_nif" => {
-                let (_, d, key, data) = state(vm, &args[0], "crypto_mac_state").ok_or(Error("badarg", "mac.c", 860, 0, "Bad ref"))?;
-                bin(hmac(d, &key, &data))
+                let data = iolist(&args[1]).ok_or_else(|| raise("badarg", "hash.c", 230, 1, "Not iolist"))?;
+                check((l.EVP_DigestUpdate)(ctx.0, data.as_ptr(), data.len()) == 1, || raise("error", "hash.c", 239, -1, "Low-level call EVP_DigestUpdate failed"))?;
+                vm.make_handle(Resource::Crypto(State::Hash(ctx, *extensible, *size)))
             }
             "pbkdf2_hmac_nif" => {
-                let error = |line, arg, text| Error("badarg", "pbkdf2_hmac.c", line, arg, text);
-                let d = digest(vm, &args[0]).ok_or(error(36, 0, "Bad digest type"))?;
-                let pass = binary(&args[1]).ok_or(error(43, 1, "Not binary"))?;
-                let salt = binary(&args[2]).ok_or(error(48, 2, "Not binary"))?;
-                let positive = |t: &Term, line: i128, arg| match t {
-                    Term::Int(n) if *n > 0 && *n <= u32::MAX as i128 => Ok(*n as u64),
-                    Term::Int(0) => Err(error(line, arg, "Must be > 0")),
-                    _ => Err(error(line - 1, arg, "Not integer")),
+                let bad = |line, arg, text| raise("badarg", "pbkdf2_hmac.c", line, arg, text);
+                let number = |t: &Term, lines: (i128, i128), arg| match t {
+                    Term::Int(n) if (1..=i32::MAX as i64).contains(n) => Ok(*n as c_int),
+                    Term::Int(0) => Err(bad(lines.1, arg, "Must be > 0")),
+                    Term::Int(n) if *n > 0 => Err(bad(if arg == 3 { 56 } else { 61 }, arg, "Must be <= INT_MAX")),
+                    _ => Err(bad(lines.0, arg, "Not integer")),
                 };
-                bin(pbkdf2(d, &pass, &salt, positive(&args[3], 87, 3)?, positive(&args[4], 92, 4)? as usize))
+                let rounds = number(&args[3], (85, 87), 3)?;
+                let len = number(&args[4], (90, 92), 4)?;
+                let (d, md) = l.digest(vm, &args[0]).ok_or_else(|| bad(36, 0, "Bad digest type"))?;
+                let md = md.ok_or_else(|| bad(38, 0, "md.p is not NULL"))?;
+                check(d.3, || bad(40, 0, "Not eligible digest type"))?;
+                let pass = binary(&args[1]).ok_or_else(|| bad(43, 1, "Not binary"))?;
+                let salt = binary(&args[2]).ok_or_else(|| bad(48, 2, "Not binary"))?;
+                let mut out = vec![0; len as usize];
+                let ok = (l.PKCS5_PBKDF2_HMAC)(pass.as_ptr(), pass.len() as c_int, salt.as_ptr(), salt.len() as c_int, rounds, md.0, len, out.as_mut_ptr());
+                check(ok == 1, || raise("error", "pbkdf2_hmac.c", 71, -1, "Low-level call failed"))?;
+                bin(out)
             }
-            "strong_rand_bytes_nif" => match args[0] {
-                Term::Int(n) if (0..=u32::MAX as i128).contains(&n) => match random(n as usize) { Some(v) => bin(v), None => atom(vm, "false") },
+
+            // Message authentication
+            "mac_nif" => {
+                let text = iolist(&args[3]).ok_or_else(|| raise("badarg", "mac.c", 193, 3, "Bad text"))?;
+                let key = iolist(&args[2]).ok_or_else(|| raise("badarg", "mac.c", 238, 2, "Bad key"))?;
+                let (kind, sub) = mac_kind(l, vm, args, &key, false)?;
+                let (mut out, mut len) = (vec![0; 128], 0);
+                let done = (l.EVP_Q_mac)(null_mut(), kind.as_ptr(), null(), sub.map_or(null(), |s| s.as_ptr()), null(), key.as_ptr(), key.len(),
+                                         text.as_ptr(), text.len(), out.as_mut_ptr(), out.len(), &mut len);
+                check(!done.is_null(), || raise("error", "mac.c", 405, -1, "Couldn't get mac"))?;
+                out.truncate(len);
+                bin(out)
+            }
+            "mac_init_nif" => {
+                let key = iolist(&args[2]).ok_or_else(|| raise("badarg", "mac.c", 596, 2, "Bad key"))?;
+                let (kind, sub) = mac_kind(l, vm, args, &key, true)?;
+                let mut params = Params::default();
+                if let Some(s) = sub { params.text(if kind == c"CMAC" { c"cipher" } else { c"digest" }, s.to_str().unwrap()); }
+                let mac = own((l.EVP_MAC_fetch)(null_mut(), kind.as_ptr(), null()), l.EVP_MAC_free).ok_or_else(|| raise("notsup", "mac.c", 732, 0, "Unsupported mac algorithm"))?;
+                let ctx = own((l.EVP_MAC_CTX_new)(mac.0), l.EVP_MAC_CTX_free).ok_or_else(|| raise("error", "mac.c", 747, -1, "Can't create EVP_MAC_CTX"))?;
+                check((l.EVP_MAC_init)(ctx.0, key.as_ptr(), key.len(), params.raw().as_ptr()) == 1, || raise("error", "mac.c", 750, -1, "Can't initialize EVP_MAC_CTX"))?;
+                vm.make_handle(Resource::Crypto(State::Mac(ctx)))
+            }
+            "mac_update_nif" => {
+                let text = iolist(&args[1]).ok_or_else(|| raise("badarg", "mac.c", 807, 1, "Bad text"))?;
+                let Some(State::Mac(ctx)) = state(&args[0]) else { return Err(raise("badarg", "mac.c", 830, 0, "Bad ref")) };
+                check((l.EVP_MAC_update)(ctx.0, text.as_ptr(), text.len()) == 1, || raise("error", "mac.c", 840, -1, "mac update"))?;
+                args[0].clone()
+            }
+            "mac_final_nif" => {
+                let Some(State::Mac(ctx)) = state(&args[0]) else { return Err(raise("badarg", "mac.c", 860, 0, "Bad ref")) };
+                bin(sized(|out, len| (l.EVP_MAC_final)(ctx.0, out, len, if out.is_null() { 0 } else { *len })).ok_or_else(|| raise("error", "mac.c", 879, -1, "Signing"))?)
+            }
+
+            // Ciphers
+            "ng_crypto_init_nif" => match (&args[0], state(&args[0])) {
+                (Term::Atom(_), _) => {
+                    let stream = stream_new(l, vm, &args[0], &args[1], &args[2], &args[3], 3)?;
+                    vm.make_handle(Resource::Crypto(State::Cipher(RefCell::new(stream))))
+                }
+                (_, Some(State::Cipher(s))) => {
+                    let mut s = s.borrow_mut();
+                    s.encrypt = match name(vm, &args[3]) { "true" => 1, "false" => 0, _ => return Err(raise("badarg", "api_ng.c", 695, 3, "Expected true or false")) };
+                    check((l.EVP_CipherInit_ex)(s.ctx.0, null_mut(), null_mut(), null(), null(), s.encrypt) == 1, || raise("error", "api_ng.c", 701, -1, "Can't initialize encflag"))?;
+                    args[0].clone()
+                }
+                _ => return Err(raise("badarg", "api_ng.c", 707, 0, "Expected cipher name atom")),
+            },
+            "ng_crypto_update_nif" => {
+                let data = iolist(&args[1]).ok_or_else(|| raise("badarg", "api_ng.c", 745, 1, "expected binary"))?;
+                let Some(State::Cipher(s)) = state(&args[0]) else { return Err(raise("badarg", "api_ng.c", 729, 0, "Bad State")) };
+                bin(stream_update(l, &mut s.borrow_mut(), &data)?)
+            }
+            "ng_crypto_final_nif" => {
+                let Some(State::Cipher(s)) = state(&args[0]) else { return Err(raise("badarg", "api_ng.c", 771, 0, "Bad State")) };
+                bin(stream_final(l, &mut s.borrow_mut())?)
+            }
+            "ng_crypto_get_data_nif" => {
+                let Some(State::Cipher(s)) = state(&args[0]) else { return Err(raise("badarg", "api_ng.c", 882, 0, "Bad State")) };
+                let s = s.borrow();
+                let pairs = vec![
+                    ("size", Term::int(s.size as i128)), ("padding_size", Term::int(s.padded)), ("padding_type", atom(vm, &s.padding)),
+                    ("encrypt", atom(vm, if s.encrypt != 0 { "true" } else { "false" })),
+                ];
+                map(vm, pairs)
+            }
+            "ng_crypto_one_time_nif" => {
+                let data = iolist(&args[3]).ok_or_else(|| raise("badarg", "api_ng.c", 851, 3, "expected binary as data"))?;
+                let mut stream = stream_new(l, vm, &args[0], &args[1], &args[2], &args[4], 4)?;
+                let mut out = stream_update(l, &mut stream, &data)?;
+                out.extend(stream_final(l, &mut stream)?);
+                bin(out)
+            }
+            "aead_cipher_nif" if args.len() == 7 => {
+                let bad = |line, arg, text| raise("badarg", "aead.c", line, arg, text);
+                let encrypt = match name(vm, &args[6]) { "true" => true, "false" => false, _ => return Err(bad(180, 6, "Bad enc flag")) };
+                check(matches!(args[0], Term::Atom(_)), || bad(187, 0, "non-atom cipher type"))?;
+                let key = iolist(&args[1]).ok_or_else(|| bad(189, 1, "non-binary key"))?;
+                let iv = iolist(&args[2]).ok_or_else(|| bad(191, 2, "non-binary iv"))?;
+                let data = iolist(&args[3]).ok_or_else(|| bad(193, 3, "non-binary text"))?;
+                let aad = iolist(&args[4]).ok_or_else(|| bad(197, 4, "non-binary AAD"))?;
+                let tag = if encrypt {
+                    let len = uint(&args[5]).ok_or_else(|| bad(201, 5, "Bad Tag length"))?;
+                    check(len <= i32::MAX as u32, || bad(215, 5, "binary too long"))?;
+                    // No tag is longer: the library refuses the length.
+                    vec![0; len as usize]
+                } else { iolist(&args[5]).ok_or_else(|| bad(205, 5, "non-binary Tag"))? };
+                let c = find_cipher(vm, &args[0], key.len()).map_err(|_| bad(218, 0, "Unknown cipher or invalid key size"))?;
+                check(c.3 != Plain, || bad(222, 0, "Not aead cipher"))?;
+                let ctx = aead_ctx(l, c, &key, encrypt as c_int).ok_or_else(|| raise("notsup", "aead.c", 232, 0, "The cipher is not supported in this libcrypto version"))?;
+                aead(l, vm, &ctx, c, &key, &iv, &data, &aad, tag, encrypt, true)?
+            }
+            "aead_cipher_init_nif" => {
+                let bad = |line, arg, text| raise("badarg", "aead.c", line, arg, text);
+                let encrypt = match name(vm, &args[3]) { "true" => true, "false" => false, _ => return Err(bad(95, 3, "Bad enc flag")) };
+                check(matches!(args[0], Term::Atom(_)), || bad(102, 0, "non-atom cipher type"))?;
+                let key = binary(&args[1]).ok_or_else(|| bad(105, 1, "non-binary key"))?;
+                let tag = uint(&args[2]).ok_or_else(|| bad(109, 2, "Bad Tag length"))?;
+                check(tag <= i32::MAX as u32, || bad(113, 1, "key or tag too long"))?;
+                let c = find_cipher(vm, &args[0], key.len()).map_err(|_| bad(116, 0, "Unknown cipher or invalid key size"))?;
+                check(c.3 != Plain, || bad(120, 0, "Not aead cipher"))?;
+                let ctx = aead_ctx(l, c, &key, encrypt as c_int).ok_or_else(|| raise("notsup", "aead.c", 131, 0, "The cipher is not supported in this libcrypto version"))?;
+                vm.make_handle(Resource::Crypto(State::Aead(ctx, c, key, tag as usize, encrypt)))
+            }
+            "aead_cipher_nif" => {
+                let bad = |line, arg, text| raise("badarg", "aead.c", line, arg, text);
+                let Some(State::Aead(ctx, c, key, tag_len, encrypt)) = state(&args[0]) else { return Err(bad(244, 0, "Bad State")) };
+                let iv = iolist(&args[1]).ok_or_else(|| bad(249, 1, "non-binary iv"))?;
+                let mut data = iolist(&args[2]).ok_or_else(|| bad(251, 2, "non-binary text"))?;
+                let aad = iolist(&args[3]).ok_or_else(|| bad(256, 3, "non-binary AAD"))?;
+                let tag = if *encrypt { vec![0; *tag_len] } else {
+                    let end = data.len().checked_sub(*tag_len).ok_or_else(|| raise("error", "aead.c", 270, -1, "Bad in data"))?;
+                    data.split_off(end)
+                };
+                aead(l, vm, ctx, c, key, &iv, &data, &aad, tag, *encrypt, false)?
+            }
+
+            // Public keys
+            "pkey_sign_nif" | "pkey_sign_heavy_nif" => sign_verify(l, vm, args, false)?,
+            "pkey_verify_nif" => sign_verify(l, vm, args, true)?,
+            "pkey_crypt_nif" => pkey_crypt(l, vm, args)?,
+            "privkey_to_pubkey_nif" => {
+                let algorithm = name(vm, &args[0]).to_string();
+                check(matches!(&algorithm[..], "rsa" | "dss" | "ecdsa" | "eddsa"), || raise("badarg", "pkey.c", 263, 0, "Bad algorithm"))?;
+                let key = load_key(l, vm, &algorithm, &args[1], false, 1)?;
+                let parts: &[&CStr] = match &algorithm[..] {
+                    "rsa" => &RSA[..2],
+                    "dss" => &[c"p", c"q", c"g", c"pub"],
+                    "ecdsa" => return Err(raise("notsup", "pkey.c", 1698, 0, "ECDSA not implemented")),
+                    _ => return Err(raise("badarg", "pkey.c", 1700, 0, "Bad algorithm")),
+                };
+                let numbers: Option<Vec<Term>> = parts.iter().map(|p| l.number(&key, p).map(bin)).collect();
+                Term::list(numbers.ok_or_else(|| if algorithm == "rsa" { raise("badarg", "pkey.c", 1656, 1, "Couldn't get RSA public key from private key") }
+                                                 else { raise("badarg", "pkey.c", 1661, 1, "Couldn't get DSA public key from private key") })?)
+            }
+            "rsa_generate_key_nif" => {
+                let bits = uint(&args[0]).ok_or_else(|| raise("badarg", "rsa.c", 462, 0, "Can't get unsigned int"))?;
+                check(bits >= 256, || raise("badarg", "rsa.c", 466, 0, "Can't be < 256"))?;
+                let mut params = Params::default();
+                params.uint(c"bits", bits as u64);
+                params.number(c"e", &binary(&args[1]).ok_or_else(|| raise("badarg", "rsa.c", 480, 1, "Can't get public exponent"))?);
+                let key = l.key_ctx(c"RSA").and_then(|ctx| l.generate(&ctx, &params)).ok_or_else(|| raise("error", "rsa.c", 491, -1, "Can't generate RSA key-pair"))?;
+                let numbers: Option<Vec<Term>> = RSA.iter().map(|p| l.number(&key, p).map(bin)).collect();
+                Term::list(numbers.ok_or_else(|| raise("error", "rsa.c", 521, -1, "Can't get RSA keys"))?)
+            }
+            "dh_generate_key_nif" => {
+                let bad = |line, arg, text| raise("badarg", "dh.c", line, arg, text);
+                let error = |line, text| raise("error", "dh.c", line, -1, text);
+                let mut params = prime_and_generator(&args[1], 1, [72, 77, 83])?;
+                if !undefined(vm, &args[0]) { params.number(c"priv", &binary(&args[0]).ok_or_else(|| bad(63, 0, "PrivKeyIn"))?); }
+                let bits = match params.0[0].2.last() { Some(top) => params.0[0].2.len() as i64 * 8 - top.leading_zeros() as i64, None => 0 };
+                match &args[3] {
+                    Term::Int(0) => {}
+                    Term::Int(n) if *n > 0 => params.uint(c"priv_len", (*n).min(bits - 1) as u64),
+                    _ => return Err(bad(95, 3, "Bad value of length element")),
+                }
+                let key = l.key_from(c"DH", KEYPAIR, &params).ok_or_else(|| error(115, "Can't do fromdata"))?;
+                let key = l.use_key(&key).and_then(|ctx| l.generate(&ctx, &params)).ok_or_else(|| error(134, "Can't generate DH key pair"))?;
+                let public = l.number(&key, c"pub").ok_or_else(|| error(141, "Can't get public key"))?;
+                Term::tuple(vec![bin(public), bin(l.number(&key, c"priv").ok_or_else(|| error(153, "Can't get private key"))?)])
+            }
+            "dh_compute_key_nif" => {
+                let bad = |line, arg, text| raise("badarg", "dh.c", line, arg, text);
+                let error = |line, text| raise("error", "dh.c", line, -1, text);
+                let public = binary(&args[0]).ok_or_else(|| bad(198, 0, "Bad peer public key; binary expected"))?;
+                let mut params = prime_and_generator(&args[2], 2, [205, 208, 212])?;
+                params.number(c"pub", &public);
+                let peer = l.key_from(c"DH", KEYPAIR, &params).ok_or_else(|| error(222, "Can't do fromdata"))?;
+                params.0.pop();
+                params.number(c"priv", &binary(&args[1]).ok_or_else(|| bad(226, 0, "Bad peer public key; binary expected"))?);
+                let mine = l.key_from(c"DH", KEYPAIR, &params).ok_or_else(|| error(234, "Can't do fromdata"))?;
+                bin(l.derive(&mine, &peer, 1).ok_or_else(|| error(247, "Can't get result size"))?)
+            }
+            "ec_generate_key_nif" => {
+                let error = |line, text| raise("error", "ec.c", line, -1, text);
+                if undefined(vm, &args[1]) {
+                    for named in [true, false] {
+                        let (params, size, by_name) = curve(vm, &args[0], named).map_err(|_| raise("badarg", "ec.c", 391, 0, "Couldn't get Curve definition"))?;
+                        let ctx = l.key_ctx(c"EC").ok_or_else(|| error(383, "Can't EVP_PKEY_CTX_new_from_name"))?;
+                        if let Some(key) = l.generate(&ctx, &params) {
+                            let public = sized(|out, len| (l.EVP_PKEY_get_octet_string_param)(key.0, c"encoded-pub-key".as_ptr(), out, *len, len));
+                            let private = l.number(&key, c"priv").ok_or_else(|| raise("badarg", "ec.c", 425, 1, "Couldn't get priv key bytes"))?;
+                            return Ok(Term::tuple(vec![bin(public.ok_or_else(|| error(422, "Can't get pub octet string"))?), padded(private, size)?]));
+                        }
+                        if !by_name { break; }
+                    }
+                    return Err(error(407, "Couldn't generate EC key"));
+                }
+                let private = binary(&args[1]).ok_or_else(|| raise("badarg", "ec.c", 293, 0, "Bad private key"))?;
+                let (key, size) = ec_key(l, vm, &args[0], &private, KEYPAIR)?.ok_or_else(|| error(314, "Can't do fromdata"))?;
+                let mut group = [0u8; 80];
+                let named = (l.EVP_PKEY_get_utf8_string_param)(key.0, c"group".as_ptr(), group.as_mut_ptr().cast(), group.len(), null_mut()) == 1;
+                check(named, || error(467, "Couldn't get EC group name size"))?;
+                let group = own((l.EC_GROUP_new_by_curve_name)((l.OBJ_txt2nid)(group.as_ptr().cast())), l.EC_GROUP_free).ok_or_else(|| error(482, "Couldn't get EC_GROUP"))?;
+                let point = own((l.EC_POINT_new)(group.0), l.EC_POINT_free).ok_or_else(|| error(486, "Couldn't create POINT"))?;
+                let n = l.bn(&private);
+                check((l.EC_POINT_mul)(group.0, point.0, n.0, null_mut(), null_mut(), null_mut()) == 1, || error(492, "Couldn't multiply POINT"))?;
+                let public = sized(|out, len| { *len = (l.EC_POINT_point2oct)(group.0, point.0, 4, out, *len, null_mut()); (*len > 0) as c_int });
+                Term::tuple(vec![bin(public.ok_or_else(|| error(504, "Couldn't get pub key bytes"))?), padded(l.bn_bytes(n.0), size)?])
+            }
+            "ecdh_compute_key_nif" => {
+                let error = |line, text| raise("error", "ecdh.c", line, -1, text);
+                let bad = |line| raise("badarg", "ecdh.c", line, 0, "Bad peer public key; binary expected");
+                let public = binary(&args[0]).ok_or_else(|| bad(57))?;
+                let (peer, _) = ec_key(l, vm, &args[1], &public, PUBLIC)?.ok_or_else(|| error(80, "Can't do fromdata"))?;
+                let private = binary(&args[2]).ok_or_else(|| bad(92))?;
+                let (mine, _) = ec_key(l, vm, &args[1], &private, KEYPAIR)?.ok_or_else(|| error(100, "Can't do fromdata"))?;
+                bin(l.derive(&mine, &peer, 0).ok_or_else(|| error(114, "Can't derive secret or set peer"))?)
+            }
+            "evp_generate_key_nif" => {
+                let error = |line, arg, text| raise("error", "evp.c", line, arg, text);
+                let algorithm = name(vm, &args[0]).to_string();
+                let kind = KEY_TYPES.iter().find(|k| k.0 == algorithm).map(|k| k.1).filter(|k| l.key_ctx(k).is_some())
+                    .ok_or_else(|| raise("badarg", "evp.c", 264, 0, "Bad key type"))?;
+                let key = if undefined(vm, &args[1]) {
+                    l.key_ctx(kind).and_then(|ctx| l.generate(&ctx, &Params::default())).ok_or_else(|| error(273, -1, "Can't EVP_PKEY_keygen"))?
+                } else if let (true, [tag, seed]) = (algorithm.starts_with("mldsa"), elements(&args[1])) {
+                    check(name(vm, tag) == "seed", || raise("badarg", "evp.c", 283, 1, "Expected {seed, Seed}"))?;
+                    check(matches!(seed, Term::Bin(_)), || raise("badarg", "evp.c", 287, 1, "Seed must be a binary"))?;
+                    octet_key(l, &algorithm, c"seed", seed)?
+                } else {
+                    let private = binary(&args[1]).ok_or_else(|| error(297, 1, "Can't get max size"))?;
+                    l.raw_key(kind, false, &private).ok_or_else(|| error(299, 1, "Can't EVP_PKEY_new_raw_private_key"))?
+                };
+                let public = sized(|out, len| (l.EVP_PKEY_get_raw_public_key)(key.0, out, len)).ok_or_else(|| error(307, -1, "Can't EVP_PKEY_get_raw_public_key"))?;
+                let private = sized(|out, len| (l.EVP_PKEY_get_raw_private_key)(key.0, out, len)).ok_or_else(|| error(314, -1, "Can't EVP_PKEY_get_raw_private_key"))?;
+                Term::tuple(vec![bin(public), bin(private)])
+            }
+            "evp_compute_key_nif" => {
+                let bad = |line, arg, text| raise("badarg", "evp.c", line, arg, text);
+                let kind = match name(vm, &args[0]) { "x25519" => c"X25519", "x448" => c"X448", _ => return Err(bad(153, 0, "Bad curve")) };
+                let mine = binary(&args[2]).ok_or_else(|| bad(157, 2, "Binary expected"))?;
+                let mine = l.raw_key(kind, false, &mine).ok_or_else(|| bad(160, 2, "Not a valid raw private key"))?;
+                let peer = binary(&args[1]).ok_or_else(|| bad(170, 1, "Binary expected"))?;
+                let peer = l.raw_key(kind, true, &peer).ok_or_else(|| bad(173, 1, "Not a raw public peer key"))?;
+                bin(l.derive(&mine, &peer, 1).ok_or_else(|| raise("error", "evp.c", 189, -1, "Can't EVP_PKEY_derive"))?)
+            }
+            "encapsulate_key_nif" | "decapsulate_key_nif" => {
+                let error = |line, text| raise("error", "evp.c", line, -1, text);
+                check(KEY_TYPES[KEMS].iter().any(|k| l.key_ctx(k.1).is_some()), || Notsup)?;
+                if function == "encapsulate_key_nif" {
+                    let ctx = l.use_key(&octet_key(l, name(vm, &args[0]), c"pub", &args[1])?).ok_or_else(|| error(47, "Can't create PKEY_CTX from key"))?;
+                    check((l.EVP_PKEY_encapsulate_init)(ctx.0, null()) == 1, || error(52, "Can't encapsulate_init"))?;
+                    let (mut size, mut secret_size) = (0, 0);
+                    check((l.EVP_PKEY_encapsulate)(ctx.0, null_mut(), &mut size, null_mut(), &mut secret_size) == 1, || error(55, "Can't get encapsulate sizes"))?;
+                    let (mut out, mut secret) = (vec![0; size], vec![0; secret_size]);
+                    check((l.EVP_PKEY_encapsulate)(ctx.0, out.as_mut_ptr(), &mut size, secret.as_mut_ptr(), &mut secret_size) == 1, || error(60, "Can't encapsulate"))?;
+                    return Ok(Term::tuple(vec![bin(secret), bin(out)]));
+                }
+                let data = binary(&args[2]).ok_or_else(|| raise("error", "evp.c", 92, 2, "Invalid encapsulated secret"))?;
+                let ctx = l.use_key(&octet_key(l, name(vm, &args[0]), c"priv", &args[1])?).ok_or_else(|| error(101, "Can't create PKEY_CTX from key"))?;
+                check((l.EVP_PKEY_decapsulate_init)(ctx.0, null()) == 1, || error(106, "Can't decapsulate_init"))?;
+                bin(sized(|out, len| (l.EVP_PKEY_decapsulate)(ctx.0, out, len, data.as_ptr(), data.len())).ok_or_else(|| error(109, "Can't get encapsulate sizes"))?)
+            }
+
+            // Numbers
+            "mod_exp_nif" => {
+                let [base, exponent, modulo] = [0, 1, 2].map(|i| binary(&args[i]).map(|b| l.bn(&b)));
+                let (base, exponent, modulo) = (base.ok_or(Badarg)?, exponent.ok_or(Badarg)?, modulo.ok_or(Badarg)?);
+                let header = uint(&args[3]).filter(|h| matches!(h, 0 | 4)).ok_or(Badarg)?;
+                let (result, ctx) = (Own((l.BN_new)(), l.BN_free), Own((l.BN_CTX_new)(), l.BN_CTX_free));
+                check((l.BN_mod_exp)(result.0, base.0, exponent.0, modulo.0, ctx.0) == 1, || Badarg)?;
+                let mut out = l.bn_bytes(result.0);
+                if header == 4 {
+                    if out.first().is_some_and(|b| *b >= 128) { out.insert(0, 0); }
+                    out.splice(0..0, (out.len() as u32).to_be_bytes());
+                }
+                bin(out)
+            }
+            "srp_value_B_nif" | "srp_user_secret_nif" | "srp_host_secret_nif" => {
+                let numbers: Option<Vec<Own>> = args.iter().map(|a| binary(a).map(|b| l.bn(&b))).collect();
+                let numbers = numbers.ok_or(Badarg)?;
+                let n: Vec<P> = numbers.iter().map(|n| n.0).collect();
+                let (result, base, ctx) = (Own((l.BN_new)(), l.BN_free), Own((l.BN_new)(), l.BN_free), Own((l.BN_CTX_new)(), l.BN_CTX_free));
+                // The exponents are secret: BN_FLG_CONSTTIME.
+                let power = |r: P, b: P, e: P, m: P| { (l.BN_set_flags)(e, 4); (l.BN_mod_exp)(r, b, e, m, ctx.0) == 1 };
+                let not_zero = |x: P, m: P| (l.BN_nnmod)(result.0, x, m, ctx.0) == 1 && !l.is_zero(&result);
+                let ok = match (function, &n[..]) {
+                    // B = k*v + g^b % N
+                    ("srp_value_B_nif", &[k, v, g, b, m]) => (l.BN_mod_mul)(k, k, v, m, ctx.0) == 1 && power(base.0, g, b, m)
+                        && (l.BN_mod_add)(base.0, base.0, k, m, ctx.0) == 1 && not_zero(base.0, m),
+                    // (B - (k * g^x)) ^ (a + (u * x)) % N
+                    ("srp_user_secret_nif", &[a, u, b, k, g, x, m]) => not_zero(b, m) && power(result.0, g, x, m)
+                        && (l.BN_mod_mul)(result.0, k, result.0, m, ctx.0) == 1 && (l.BN_mod_sub)(base.0, b, result.0, m, ctx.0) == 1
+                        && (l.BN_mul)(result.0, u, x, ctx.0) == 1 && (l.BN_add)(k, a, result.0) == 1 && power(result.0, base.0, k, m),
+                    // (A * v^u) ^ b % N
+                    (_, &[v, b, u, a, m]) => not_zero(a, m) && power(base.0, v, u, m) && (l.BN_mod_mul)(base.0, a, base.0, m, ctx.0) == 1 && power(result.0, base.0, b, m),
+                    _ => false,
+                };
+                if ok { bin(l.bn_bytes(result.0)) } else { atom(vm, "error") }
+            }
+
+            // Random numbers
+            "strong_rand_bytes_nif" => match uint(&args[0]) {
+                Some(n) if n <= i32::MAX as u32 => match l.random(n as usize) { Some(v) => bin(v), None => atom(vm, "false") },
                 _ => return Err(Badarg),
             },
             "strong_rand_range_nif" => {
-                let top = binary(&args[0]).ok_or(Badarg)?;
-                let top = &top[top.iter().take_while(|b| **b == 0).count()..];
-                if top.is_empty() { return Ok(atom(vm, "false")); }
-                // Rejection sampling keeps the distribution uniform.
-                let mask = 0xffu8 >> top[0].leading_zeros();
-                loop {
-                    let Some(mut v) = random(top.len()) else { return Ok(atom(vm, "false")) };
-                    v[0] &= mask;
-                    if &v[..] < top { return Ok(bin(v)); }
-                }
+                let (range, out) = (l.bn(&binary(&args[0]).ok_or(Badarg)?), Own((l.BN_new)(), l.BN_free));
+                if (l.BN_rand_range)(out.0, range.0) == 1 { bin(l.bn_bytes(out.0)) } else { atom(vm, "false") }
             }
-            "rand_seed_nif" => { iolist(&args[0]).ok_or(Badarg)?; atom(vm, "ok") }
+            "rand_uniform_nif" => {
+                // Both are mpints: the size in 4 bytes and the number.
+                let mpint = |t: &Term| binary(t).filter(|b| b.len() >= 4 && b[..4] == (b.len() as u32 - 4).to_be_bytes()).map(|b| l.bn(&b[4..]));
+                let (from, to, out) = (mpint(&args[0]).ok_or(Badarg)?, mpint(&args[1]).ok_or(Badarg)?, Own((l.BN_new)(), l.BN_free));
+                let ok = (l.BN_sub)(to.0, to.0, from.0) == 1 && (l.BN_rand_range)(out.0, to.0) == 1 && (l.BN_add)(out.0, out.0, from.0) == 1;
+                check(ok, || Badarg)?;
+                let out = l.bn_bytes(out.0);
+                bin([&(out.len() as u32).to_be_bytes()[..], &out].concat())
+            }
+            "rand_seed_nif" => { let seed = binary(&args[0]).ok_or(Badarg)?; (l.RAND_seed)(seed.as_ptr(), seed.len() as c_int); atom(vm, "ok") }
+
             "do_exor" => {
                 let (a, b) = (iolist(&args[0]).ok_or(Badarg)?, iolist(&args[1]).ok_or(Badarg)?);
-                if a.len() != b.len() { return Err(Badarg); }
+                check(a.len() == b.len(), || Badarg)?;
                 bin(a.iter().zip(&b).map(|(x, y)| x ^ y).collect())
             }
             "hash_equals_nif" => {
                 let (a, b) = (binary(&args[0]).ok_or(Badarg)?, binary(&args[1]).ok_or(Badarg)?);
-                if a.len() != b.len() { return Err(Badarg); }
+                check(a.len() == b.len(), || Badarg)?;
                 let same = a.iter().zip(&b).fold(0, |d, (x, y)| d | (x ^ y)) == 0;
                 atom(vm, if same { "true" } else { "false" })
             }
-            _ => return Err(Error("notsup", "crypto_nif.rs", 0, 0, "Not implemented by the Kylix VM")),
+            _ => return Err(Notsup), // engines
         })
+    }
+
+    /// [P, G] of Diffie-Hellman; `lines` are those of the errors.
+    fn prime_and_generator(t: &Term, arg: i128, lines: [i128; 3]) -> Result<Params, Fail> {
+        let (mut list, mut params) = (t.cells(), Params::default());
+        for (key, line, text) in [(c"p", lines[0], "Bad value of 'p'"), (c"g", lines[1], "Bad value of 'g'")] {
+            let number = list.next().and_then(|x| binary(&x));
+            params.number(key, &number.ok_or_else(|| raise("badarg", "dh.c", line, arg, text))?);
+        }
+        check(list.at_end(), || raise("badarg", "dh.c", lines[2], arg, "Not a two-element list"))?;
+        Ok(params)
+    }
+
+    /// A number filled with zeros up to the size of the order of the curve.
+    fn padded(number: Vec<u8>, size: usize) -> Result<Term, Fail> {
+        let size = if size == 0 { number.len() } else { size };
+        let zeros = size.checked_sub(number.len()).ok_or(Badarg)?;
+        Ok(bin([vec![0; zeros], number].concat()))
     }
 }
 
@@ -11321,5 +13178,662 @@ k[tCd[18C4[9C7[2Ce[6C4a[6zY5[k8C4[hC3[dC3[3bC4[2nC6[cC4[Cf[cC4[1kC8[aC6[14C8[uC2
             }
             Some(end)
         }
+    }
+}
+
+// ============================================================================
+// Distribution: the signals between nodes (dist.c, external.c)
+// ============================================================================
+
+/// The handshake, the ticks and the choice of connections are the Erlang code of kernel. The
+/// VM carries the signals between connected nodes, one packet of {packet,4} for each: 112, the
+/// control tuple and, in some, a second term. It asks for no atom cache nor fragments, so
+/// nothing in a packet depends on the previous ones.
+pub mod dist {
+    use super::{decode_etf_with, encode_etf, is_true, SpawnOptions};
+    use crate::*;
+
+    /// Set in the number of a pid or port of another node.
+    const EXTERNAL: u64 = 1 << 63;
+    /// Set too when the number is an index in `Nodes::wide`.
+    const WIDE: u64 = 1 << 62;
+
+    /// The names of the nodes, by which the pids of others are known.
+    pub struct Nodes {
+        pub this: AtomId,
+        pub creation: u32,
+        list: Vec<(AtomId, u32)>,
+        /// Identifiers that do not fit: node, number and serial.
+        wide: Vec<(usize, u64, u32)>,
+    }
+
+    pub fn is_external(id: u64) -> bool { id & EXTERNAL != 0 }
+
+    thread_local! {
+        /// The table of this thread, to compare terms without it at hand.
+        static NODES: std::cell::Cell<*const Nodes> = const { std::cell::Cell::new(std::ptr::null()) };
+    }
+
+    // SAFETY: only for terms of other nodes, which come from the table: it sets this for each one,
+    // and the VM does not move after it starts to run.
+    fn nodes() -> &'static Nodes { unsafe { &*NODES.get() } }
+
+    fn cmp_nodes(a: (AtomId, u32), b: (AtomId, u32)) -> Ordering { cmp_atoms(a.0, b.0).then(a.1.cmp(&b.1)) }
+
+    /// The order of pids and ports is the same in every node, which `global` counts on: by serial
+    /// and number, and only then by node.
+    pub fn cmp_ids(a: u64, b: u64) -> Ordering {
+        if a == b || !is_external(a | b) { return a.cmp(&b); }
+        let ((n1, c1, i1, s1), (n2, c2, i2, s2)) = (nodes().parts(a), nodes().parts(b));
+        (s1, i1).cmp(&(s2, i2)).then_with(|| cmp_nodes((n1, c1), (n2, c2)))
+    }
+
+    /// References go by node first, then from their last word to the first.
+    pub fn cmp_refs(a: &Term, b: &Term) -> Ordering {
+        let remote = |t: &Term| matches!(t, Term::Handle(h) if matches!(h.resource, Resource::Remote(..)));
+        if !remote(a) && !remote(b) { return a.ref_id().cmp(&b.ref_id()); }
+        let parts = |t: &Term| match t {
+            Term::Handle(h) if remote(t) => {
+                let Resource::Remote(node, words) = &h.resource else { unreachable!() };
+                (nodes().list[*node], words.iter().rev().copied().skip_while(|w| *w == 0).collect::<Vec<u32>>())
+            }
+            _ => {
+                let id = t.ref_id().unwrap_or(0);
+                ((nodes().this, nodes().creation), [(id >> 32) as u32, id as u32].into_iter().skip_while(|w| *w == 0).collect())
+            }
+        };
+        let ((n1, w1), (n2, w2)) = (parts(a), parts(b));
+        cmp_nodes(n1, n2).then_with(|| w1.len().cmp(&w2.len())).then_with(|| w1.cmp(&w2))
+    }
+
+    impl Nodes {
+        pub fn new(this: AtomId) -> Self { Nodes { this, creation: 0, list: vec![], wide: vec![] } }
+
+        fn index(&mut self, node: AtomId, creation: u32) -> usize {
+            NODES.set(self);
+            self.list.iter().position(|n| *n == (node, creation)).unwrap_or_else(|| {
+                self.list.push((node, creation));
+                self.list.len() - 1
+            })
+        }
+
+        fn is_this(&self, node: AtomId, creation: u32) -> bool {
+            creation == 0 && node == atom::NONODE || node == self.this && (creation == self.creation || creation == 0)
+        }
+
+        fn pack(&mut self, node: AtomId, creation: u32, number: u64, serial: u32) -> u64 {
+            let index = self.index(node, creation);
+            if index < 1 << 14 && number < 1 << 32 && serial < 1 << 16 {
+                return EXTERNAL | (index as u64) << 48 | (serial as u64) << 32 | number;
+            }
+            let entry = (index, number, serial);
+            let at = self.wide.iter().position(|w| *w == entry).unwrap_or_else(|| { self.wide.push(entry); self.wide.len() - 1 });
+            EXTERNAL | WIDE | at as u64
+        }
+
+        fn unpack(&self, id: u64) -> (usize, u64, u32) {
+            if id & WIDE != 0 { return self.wide[(id & !(EXTERNAL | WIDE)) as usize]; }
+            ((id >> 48 & 0x3fff) as usize, id & 0xffff_ffff, (id >> 32) as u32 & 0xffff)
+        }
+
+        pub fn pid(&mut self, node: AtomId, creation: u32, id: u32, serial: u32) -> u64 {
+            if self.is_this(node, creation) { id as u64 | (serial as u64) << 32 } else { self.pack(node, creation, id.into(), serial) }
+        }
+
+        pub fn port(&mut self, node: AtomId, creation: u32, id: u64) -> u64 {
+            if self.is_this(node, creation) { id } else { self.pack(node, creation, id, 0) }
+        }
+
+        pub fn reference(&mut self, node: AtomId, creation: u32, words: Vec<u32>) -> Term {
+            if self.is_this(node, creation) { return Term::Ref(words[0] as u64 | (*words.get(1).unwrap_or(&0) as u64) << 32); }
+            let node = self.index(node, creation);
+            // References compare by their number: one from what identifies them.
+            let id = words.iter().fold(node as u64 ^ 0xcbf2_9ce4_8422_2325, |h, w| {
+                let h = (h ^ *w as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                h ^ h >> 29
+            });
+            Term::Handle(Rc::new(Handle { id: id | EXTERNAL, resource: Resource::Remote(node, words) }))
+        }
+
+        /// Node, creation, number and serial of a pid or port.
+        pub fn parts(&self, id: u64) -> (AtomId, u32, u64, u32) {
+            if !is_external(id) { return (self.this, self.creation, id & 0xffff_ffff, (id >> 32) as u32); }
+            let (node, number, serial) = self.unpack(id);
+            (self.list[node].0, self.list[node].1, number, serial)
+        }
+
+        pub fn node_at(&self, index: usize) -> (AtomId, u32) { self.list[index] }
+
+        pub fn node(&self, t: &Term) -> Option<AtomId> {
+            Some(match t {
+                Term::Pid(id) | Term::Port(id) if is_external(*id) => self.parts(*id).0,
+                Term::Handle(h) => match h.resource { Resource::Remote(n, _) => self.list[n].0, _ => self.this },
+                Term::Pid(_) | Term::Port(_) | Term::Ref(_) => self.this,
+                _ => return None,
+            })
+        }
+
+        /// The first number of the text of a pid, port or reference: 0 for those of this node.
+        pub fn text(&self, id: u64) -> String {
+            if !is_external(id) { return format!("0.{id}"); }
+            let (node, number, _) = self.unpack(id);
+            format!("{}.{number}", node + 1)
+        }
+
+        pub fn pid_text(&self, id: u64) -> String { format!("<{}.{}>", self.text(id), if is_external(id) { self.unpack(id).2 } else { 0 }) }
+
+        pub fn pid_from_text(&mut self, node: usize, number: u64, serial: u32) -> Option<u64> {
+            if node == 0 { return (serial == 0).then_some(number); }
+            let (node, creation) = *self.list.get(node - 1)?;
+            Some(self.pack(node, creation, number, serial))
+        }
+    }
+
+    // What peers can do, from erl_distribution_protocol.
+    const PUBLISHED: u64 = 1;
+    const DIST_MONITOR: u64 = 8;
+    const DIST_MONITOR_NAME: u64 = 0x20;
+    const SEND_SENDER: u64 = 0x80000;
+    const EXIT_PAYLOAD: u64 = 0x400000;
+    const UNLINK_ID: u64 = 0x2000000;
+    const SPAWN: u64 = 1 << 32;
+    const ALIAS: u64 = 1 << 35;
+    /// Of those of OTP 29, without the atom cache (0x2000), fragments (0x800000) and priority signals.
+    pub const FLAGS: i64 = 468283523004 & !(0x2000 | 0x800000 | 1 << 37);
+
+    // Control messages.
+    const LINK: i64 = 1;
+    const SEND: i64 = 2;
+    const EXIT: i64 = 3;
+    const UNLINK: i64 = 4;
+    const REG_SEND: i64 = 6;
+    const GROUP_LEADER: i64 = 7;
+    const EXIT2: i64 = 8;
+    const MONITOR: i64 = 19;
+    const DEMONITOR: i64 = 20;
+    const MONITOR_EXIT: i64 = 21;
+    const SEND_FROM: i64 = 22;
+    const EXIT_WITH: i64 = 24;
+    const EXIT2_WITH: i64 = 26;
+    const MONITOR_EXIT_WITH: i64 = 28;
+    const SPAWN_REQUEST: i64 = 29;
+    const SPAWN_REPLY: i64 = 31;
+    const ALIAS_SEND: i64 = 33;
+    const UNLINK_WITH_ID: i64 = 35;
+    const UNLINK_ACK: i64 = 36;
+
+    struct Conn {
+        /// The reference that net_kernel knows it by.
+        id: u64,
+        /// The socket. Before it, signals wait in `queue`.
+        port: Option<u64>,
+        flags: u64,
+        queue: Vec<(Vec<Term>, Option<Term>)>,
+    }
+
+    /// A subscription of net_kernel:monitor_nodes/2.
+    struct Subscriber { pid: u64, options: Option<Term> }
+
+    struct Spawning { node: AtomId, pid: u64, link: bool, monitor: Option<Term>, options: SpawnOptions }
+
+    #[derive(Default)]
+    pub struct Dist {
+        conns: BTreeMap<AtomId, Conn>,
+        subscribers: Vec<Subscriber>,
+        /// monitor_node/2: process and node.
+        watchers: Vec<(u64, AtomId)>,
+        spawning: BTreeMap<u64, Spawning>,
+    }
+
+    fn tuple(kind: i64, rest: &[Term]) -> Vec<Term> { std::iter::once(Term::Int(kind)).chain(rest.iter().cloned()).collect() }
+
+    /// The older form of a signal, for a peer without `flags`. None: it does not understand it.
+    fn adapt(flags: u64, mut control: Vec<Term>, mut payload: Option<Term>) -> Option<(Vec<Term>, Option<Term>)> {
+        let Term::Int(kind) = control[0] else { return None };
+        let has = |f| flags & f != 0;
+        let older = match kind {
+            SEND_FROM if !has(SEND_SENDER) => { control[1] = Term::Atom(atom::EMPTY); SEND }
+            EXIT_WITH | EXIT2_WITH | MONITOR_EXIT_WITH if !has(EXIT_PAYLOAD) => {
+                control.extend(payload.take());
+                match kind { EXIT_WITH => EXIT, EXIT2_WITH => EXIT2, _ => MONITOR_EXIT }
+            }
+            UNLINK_WITH_ID if !has(UNLINK_ID) => { control.remove(1); UNLINK }
+            ALIAS_SEND if !has(ALIAS) => return None,
+            SPAWN_REQUEST if !has(SPAWN) => return None,
+            _ => kind,
+        };
+        control[0] = Term::Int(older);
+        Some((control, payload))
+    }
+
+    impl Vm {
+        pub fn is_alive(&self) -> bool { self.atoms.nodes.this != atom::NONODE }
+
+        /// The connection to a node; when there is none, net_kernel starts to make it.
+        fn connection(&mut self, node: AtomId) -> Option<&mut Conn> {
+            if !self.is_alive() || node == self.atoms.nodes.this { return None; }
+            if !self.dist.conns.contains_key(&node) {
+                let kernel = *self.registered.get(&self.atoms.lookup("net_kernel")?)?;
+                let id = self.new_connection(node);
+                let message = Term::tuple(vec![Term::Atom(self.intern("auto_connect")), Term::Atom(node), Term::Ref(id)]);
+                let _ = self.send_msg(&Term::Pid(kernel), message);
+            }
+            self.dist.conns.get_mut(&node)
+        }
+
+        pub fn new_connection(&mut self, node: AtomId) -> u64 {
+            if let Some(c) = self.dist.conns.get(&node) { return c.id; }
+            let id = self.next_ref;
+            self.next_ref += 1;
+            self.dist.conns.insert(node, Conn { id, port: None, flags: 0, queue: vec![] });
+            id
+        }
+
+        pub fn abort_connection(&mut self, node: AtomId, id: u64) -> bool {
+            let pending = self.dist.conns.get(&node).is_some_and(|c| c.id == id && c.port.is_none());
+            if pending { self.node_down(node); }
+            pending
+        }
+
+        pub fn is_connected(&self, node: AtomId) -> bool { self.dist.conns.get(&node).is_some_and(|c| c.port.is_some()) }
+
+        /// The socket of net_kernel's connection becomes the channel to the node.
+        pub fn connect_node(&mut self, node: AtomId, port: u64, flags: u64) -> Option<u64> {
+            if self.is_connected(node) || !self.set_dist_port(port, node) { return None; }
+            let id = self.new_connection(node);
+            let conn = self.dist.conns.get_mut(&node).unwrap();
+            (conn.port, conn.flags) = (Some(port), flags);
+            for (control, payload) in std::mem::take(&mut conn.queue) { self.signal(node, control, payload); }
+            if let Some(&kernel) = self.atoms.lookup("net_kernel").and_then(|n| self.registered.get(&n)) {
+                let message = Term::tuple(vec![Term::Atom(self.intern("dist_ctrlr")), Term::Port(port), Term::Atom(node), self.me()]);
+                let _ = self.send_msg(&Term::Pid(kernel), message);
+            }
+            self.tell_subscribers("nodeup", node, flags, id);
+            Some(id)
+        }
+
+        /// Send a signal to a node. False: there will be no connection.
+        fn signal(&mut self, node: AtomId, control: Vec<Term>, payload: Option<Term>) -> bool {
+            let Some(conn) = self.connection(node) else { return false };
+            let Some(port) = conn.port else { conn.queue.push((control, payload)); return true };
+            // A node of Java ends the connection if it gets one of these. The monitor stays on this
+            // side, to know when the connection ends.
+            let monitor = matches!(control[0], Term::Int(MONITOR | DEMONITOR));
+            if monitor && conn.flags & (DIST_MONITOR | DIST_MONITOR_NAME) == 0 { return true; }
+            let Some((control, payload)) = adapt(conn.flags, control, payload) else { return false };
+            let mut packet = vec![112];
+            packet.extend(encode_etf(&Term::tuple(control), self));
+            if let Some(p) = payload { packet.extend(encode_etf(&p, self)); }
+            self.send_to_port(port, &packet);
+            true
+        }
+
+        /// The connection ended, or could not be made.
+        pub fn node_down(&mut self, node: AtomId) {
+            let Some(conn) = self.dist.conns.remove(&node) else { return };
+            let reason = Term::Atom(self.intern("noconnection"));
+            let there = |vm: &Vm, pid: u64| is_external(pid) && vm.atoms.nodes.parts(pid).0 == node;
+            for i in 0..self.procs.len() {
+                if matches!(self.procs[i].state, ProcState::Exited(_)) { continue; }
+                let lost: Vec<u64> = self.procs[i].links.iter().copied().filter(|p| there(self, *p)).collect();
+                let watched = std::mem::take(&mut self.procs[i].monitored_by);
+                self.procs[i].monitored_by = watched.into_iter().filter(|(_, m)| !there(self, m.watcher)).collect();
+                let pid = self.procs[i].pid;
+                for other in lost {
+                    self.procs[i].links.remove(&other);
+                    self.deliver_exit_signal(Term::Pid(other), pid, reason.clone());
+                }
+            }
+            let lost: Vec<u64> = self.remote_monitors.iter().filter(|(_, (n, _))| *n == node).map(|(r, _)| *r).collect();
+            for reference in lost {
+                let (_, monitor) = self.remote_monitors.remove(&reference).unwrap();
+                self.send_down(monitor, reason.clone());
+            }
+            let lost: Vec<u64> = self.dist.spawning.iter().filter(|(_, s)| s.node == node).map(|(r, _)| *r).collect();
+            for reference in lost {
+                let s = self.dist.spawning.remove(&reference).unwrap();
+                s.options.reply(self, s.pid, reference, Err("noconnection"));
+            }
+            let (gone, kept) = std::mem::take(&mut self.dist.watchers).into_iter().partition(|w| w.1 == node);
+            self.dist.watchers = kept;
+            let gone: Vec<(u64, AtomId)> = gone;
+            let nodedown = Term::Atom(self.intern("nodedown"));
+            for (pid, _) in gone { let _ = self.send_msg(&Term::Pid(pid), Term::tuple(vec![nodedown.clone(), Term::Atom(node)])); }
+            if conn.port.is_some() { self.tell_subscribers("nodedown", node, conn.flags, conn.id); }
+        }
+
+        fn tell_subscribers(&mut self, event: &str, node: AtomId, flags: u64, id: u64) {
+            let visible = flags & PUBLISHED != 0;
+            let kind = if visible { "visible" } else { "hidden" };
+            let base = vec![Term::Atom(self.intern(event)), Term::Atom(node)];
+            for i in 0..self.dist.subscribers.len() {
+                let Subscriber { pid, options } = &self.dist.subscribers[i];
+                let (pid, options) = (*pid, options.clone());
+                let mut message = base.clone();
+                if let Some(Term::Map(m)) = options {
+                    let option = |vm: &mut Vm, k: &str| m.get(&OrdTerm(Term::Atom(vm.intern(k)))).cloned();
+                    let wanted = match option(self, "node_type") { Some(Term::Atom(a)) => self.atoms.get(a), _ => "visible" };
+                    if wanted != "all" && wanted != kind { continue; }
+                    let mut info = vec![];
+                    if option(self, "node_type").is_some() { info.push(("node_type", Term::Atom(self.intern(kind)))); }
+                    if option(self, "connection_id").is_some() { info.push(("connection_id", Term::Int(id as i64))); }
+                    if event == "nodedown" && option(self, "nodedown_reason").is_some() {
+                        info.push(("nodedown_reason", Term::Atom(self.intern("connection_closed"))));
+                    }
+                    let info: Vec<(Term, Term)> = info.into_iter().map(|(k, v)| (Term::Atom(self.intern(k)), v)).collect();
+                    message.push(if option(self, "list").is_some() { Term::list(info.into_iter().map(|(k, v)| Term::tuple(vec![k, v])).collect()) }
+                        else { Term::Map(Rc::new(info.into_iter().map(|(k, v)| (OrdTerm(k), v)).collect())) });
+                } else if !visible { continue; }
+                let _ = self.send_msg(&Term::Pid(pid), Term::tuple(message));
+            }
+        }
+
+        /// process_flag({monitor_nodes, Options}, On). Gives how many subscriptions were there.
+        pub fn monitor_nodes(&mut self, pid: u64, options: Option<Term>, on: bool) -> usize {
+            let same = |s: &Subscriber| s.pid == pid && match (&s.options, &options) {
+                (Some(a), Some(b)) => term_eq_exact(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            let list = &mut self.dist.subscribers;
+            let before = list.iter().filter(|s| same(s)).count();
+            if on { list.push(Subscriber { pid, options }); } else { list.retain(|s| !same(s)); }
+            before
+        }
+
+        pub fn monitor_node(&mut self, pid: u64, node: AtomId, on: bool) {
+            if !on {
+                if let Some(i) = self.dist.watchers.iter().position(|w| *w == (pid, node)) { self.dist.watchers.remove(i); }
+                return;
+            }
+            if node == self.atoms.nodes.this { return; }
+            self.dist.watchers.push((pid, node));
+            if self.connection(node).is_none() {
+                self.dist.watchers.pop();
+                let down = Term::tuple(vec![Term::Atom(self.intern("nodedown")), Term::Atom(node)]);
+                let _ = self.send_msg(&Term::Pid(pid), down);
+            }
+        }
+
+        /// The nodes of some of the types visible, hidden, connected, this and known, with their connections.
+        pub fn nodes(&mut self, kinds: &[&str]) -> Vec<(AtomId, u64, &'static str)> {
+            let has = |k| kinds.contains(&k);
+            let mut out = vec![];
+            for (node, c) in &self.dist.conns {
+                let kind = if c.port.is_none() { "known" } else if c.flags & PUBLISHED != 0 { "visible" } else { "hidden" };
+                if has("known") || has(kind) || has("connected") && kind != "known" { out.push((*node, c.id, kind)); }
+            }
+            if has("this") || has("known") { out.push((self.atoms.nodes.this, 0, "this")); }
+            out
+        }
+
+        pub fn dist_owner_exited(&mut self, pid: u64) {
+            self.dist.subscribers.retain(|s| s.pid != pid);
+            self.dist.watchers.retain(|w| w.0 != pid);
+        }
+
+        fn me(&self) -> Term { Term::Pid(self.current.map_or(0, |i| self.procs[i].pid)) }
+
+        /// Send a message to a pid, an alias or a registered name of another node.
+        pub fn send_remote(&mut self, node: AtomId, to: Term, message: Term) {
+            let me = self.me();
+            let control = match to {
+                Term::Atom(_) => tuple(REG_SEND, &[me, Term::Atom(atom::EMPTY), to]),
+                Term::Pid(_) => tuple(SEND_FROM, &[me, to]),
+                _ => tuple(ALIAS_SEND, &[me, to]),
+            };
+            self.signal(node, control, Some(message));
+        }
+
+        fn node_of(&self, pid: u64) -> AtomId { self.atoms.nodes.parts(pid).0 }
+
+        pub fn link_remote(&mut self, pid: u64, to: u64) {
+            if let Some(&i) = self.pid_to_idx.get(&pid) { self.procs[i].links.insert(to); }
+            if !self.signal(self.node_of(to), tuple(LINK, &[Term::Pid(pid), Term::Pid(to)]), None) {
+                if let Some(&i) = self.pid_to_idx.get(&pid) { self.procs[i].links.remove(&to); }
+                let reason = Term::Atom(self.intern("noconnection"));
+                self.deliver_exit_signal(Term::Pid(to), pid, reason);
+            }
+        }
+
+        pub fn unlink_remote(&mut self, pid: u64, to: u64) {
+            if !self.pid_to_idx.get(&pid).is_some_and(|&i| self.procs[i].links.remove(&to)) { return; }
+            let id = self.next_ref;
+            self.next_ref += 1;
+            self.signal(self.node_of(to), tuple(UNLINK_WITH_ID, &[Term::Int(id as i64), Term::Pid(pid), Term::Pid(to)]), None);
+        }
+
+        /// The exit signal of exit/2, or the one of a linked process that ended.
+        pub fn exit_remote(&mut self, from: u64, to: u64, reason: Term, linked: bool) {
+            let kind = if linked { EXIT_WITH } else { EXIT2_WITH };
+            self.signal(self.node_of(to), tuple(kind, &[Term::Pid(from), Term::Pid(to)]), Some(reason));
+        }
+
+        pub fn group_leader_remote(&mut self, leader: u64, pid: u64) {
+            self.signal(self.node_of(pid), tuple(GROUP_LEADER, &[Term::Pid(leader), Term::Pid(pid)]), None);
+        }
+
+        /// Monitor a process of another node: a pid or {Name, Node}.
+        pub fn monitor_remote(&mut self, watcher: u64, node: AtomId, object: Term, tag: Option<Term>, alias: Option<AliasMode>) -> u64 {
+            let reference = self.next_ref;
+            self.next_ref += 1;
+            if let Some(mode) = alias { self.add_alias(reference, watcher, mode); }
+            let tag = tag.unwrap_or_else(|| Term::Atom(self.intern("DOWN")));
+            let target = Self::target(&object);
+            let monitor = Monitor { reference, watcher, tag, object };
+            if self.signal(node, tuple(MONITOR, &[Term::Pid(watcher), target, Term::Ref(reference)]), None) {
+                // No process has pid 0: the monitor is in `remote_monitors`.
+                if let Some(&w) = self.pid_to_idx.get(&watcher) { self.procs[w].monitors.insert(reference, 0); }
+                self.remote_monitors.insert(reference, (node, monitor));
+            } else {
+                let reason = Term::Atom(self.intern("noconnection"));
+                self.send_down(monitor, reason);
+            }
+            reference
+        }
+
+        fn target(object: &Term) -> Term { match object { Term::Tuple(v) => v[0].clone(), t => t.clone() } }
+
+        pub fn demonitor_remote(&mut self, reference: u64) {
+            let Some((node, m)) = self.remote_monitors.remove(&reference) else { return };
+            if self.dist.conns.contains_key(&node) {
+                self.signal(node, tuple(DEMONITOR, &[Term::Pid(m.watcher), Self::target(&m.object), Term::Ref(reference)]), None);
+            }
+        }
+
+        /// Tell a process of another node that the one it monitors ended. The tag of such a monitor is its reference.
+        pub fn down_remote(&mut self, m: Monitor, reason: Term) {
+            self.signal(self.node_of(m.watcher), tuple(MONITOR_EXIT_WITH, &[Self::target(&m.object), Term::Pid(m.watcher), m.tag]), Some(reason));
+        }
+
+        /// spawn_request/5 to another node. The reply comes as a message.
+        pub(super) fn spawn_remote(&mut self, node: AtomId, pid: u64, reference: u64, what: &[Term], list: &Term, mut options: SpawnOptions) {
+            let word = |vm: &mut Vm, w: &str| Term::Atom(vm.intern(w));
+            let mut sent = vec![];
+            if options.link { sent.push(word(self, "link")); }
+            let monitor = options.monitor.take();
+            if monitor.is_some() { sent.push(word(self, "monitor")); }
+            for o in list.to_vec().unwrap_or_default() {
+                if let Term::Tuple(t) = &o {
+                    if matches!(t[0], Term::Atom(k) if !matches!(self.atoms.get(k), "monitor" | "reply" | "reply_tag")) { sent.push(o); }
+                }
+            }
+            let arity = what[2].to_vec().map_or(0, |a| a.len());
+            let mfa = Term::tuple(vec![what[0].clone(), what[1].clone(), Term::int(arity as i128)]);
+            let leader = self.pid_to_idx.get(&pid).map_or(pid, |&i| self.procs[i].group_leader);
+            let control = tuple(SPAWN_REQUEST, &[Term::Ref(reference), Term::Pid(pid), Term::Pid(leader), mfa, Term::list(sent)]);
+            if !self.signal(node, control, Some(what[2].clone())) { return options.reply(self, pid, reference, Err("noconnection")); }
+            let link = options.link;
+            let monitor = monitor.map(|(alias, tag)| {
+                if let Some(mode) = alias { self.add_alias(reference, pid, mode); }
+                tag.unwrap_or_else(|| word(self, "DOWN"))
+            });
+            self.dist.spawning.insert(reference, Spawning { node, pid, link, monitor, options });
+        }
+
+        /// A packet from a node: a signal, or nothing in the ticks.
+        pub fn dist_packet(&mut self, node: AtomId, packet: &[u8]) {
+            if packet.is_empty() { return; }
+            let decoded = (packet[0] == 112).then(|| {
+                let (control, used) = decode_etf_with(&packet[1..], self)?;
+                let rest = &packet[1 + used..];
+                Some((control, if rest.is_empty() { None } else { Some(decode_etf_with(rest, self)?.0) }))
+            });
+            let Some(Some((Term::Tuple(control), payload))) = decoded else {
+                eprintln!("Invalid distribution packet from {}", self.atoms.get(node));
+                return self.driver_exit_of(node);
+            };
+            let running = self.current.take();
+            self.receive_signal(node, &control, payload);
+            self.current = running;
+        }
+
+        fn receive_signal(&mut self, node: AtomId, c: &[Term], payload: Option<Term>) {
+            let last = payload.clone().or_else(|| c.last().cloned()).unwrap_or(Term::Nil);
+            let alive = |vm: &Vm, pid: u64| vm.pid_to_idx.get(&pid).copied().filter(|&i| !matches!(vm.procs[i].state, ProcState::Exited(_)));
+            match c {
+                // The ones with a trace token (SEND_TT and so on) have it after the usual fields.
+                [Term::Int(SEND | 12 | SEND_FROM | 23), _, Term::Pid(to), ..] if !is_external(*to) => { let _ = self.send_msg(&c[2], last); }
+                [Term::Int(ALIAS_SEND | 34), _, to @ Term::Ref(_), ..] => { let _ = self.send_msg(to, last); }
+                [Term::Int(REG_SEND | 16), _, _, Term::Atom(name), ..] => {
+                    if let Some(&pid) = self.registered.get(name) { let _ = self.send_msg(&Term::Pid(pid), last); }
+                }
+                [Term::Int(LINK), Term::Pid(from), Term::Pid(to)] => match alive(self, *to) {
+                    Some(i) => { self.procs[i].links.insert(*from); }
+                    None => { let noproc = Term::Atom(self.intern("noproc")); self.exit_remote(*to, *from, noproc, true); }
+                },
+                [Term::Int(UNLINK), Term::Pid(from), Term::Pid(to)] | [Term::Int(UNLINK_WITH_ID), _, Term::Pid(from), Term::Pid(to)] => {
+                    if let Some(i) = alive(self, *to) { self.procs[i].links.remove(from); }
+                    if c.len() == 4 { self.signal(node, tuple(UNLINK_ACK, &[c[1].clone(), c[3].clone(), c[2].clone()]), None); }
+                }
+                [Term::Int(EXIT | 13 | EXIT_WITH | 25), Term::Pid(from), Term::Pid(to), ..] => {
+                    let Some(i) = alive(self, *to) else { return };
+                    if self.procs[i].links.remove(from) { self.deliver_exit_signal(c[1].clone(), *to, last); }
+                }
+                [Term::Int(EXIT2 | 18 | EXIT2_WITH | 27), _, Term::Pid(to), ..] => self.deliver_exit_signal(c[1].clone(), *to, last),
+                [Term::Int(GROUP_LEADER), Term::Pid(leader), Term::Pid(to)] => if let Some(i) = alive(self, *to) { self.procs[i].group_leader = *leader; },
+                [Term::Int(MONITOR), Term::Pid(watcher), target, reference] => {
+                    let pid = match target { Term::Pid(p) => Some(*p), Term::Atom(name) => self.registered.get(name).copied(), _ => None };
+                    let monitor = Monitor { reference: reference.ref_id().unwrap_or(0), watcher: *watcher, tag: reference.clone(), object: target.clone() };
+                    match pid.and_then(|p| alive(self, p)) {
+                        Some(i) => { self.procs[i].monitored_by.insert(monitor.reference, Box::new(monitor)); }
+                        None => { let noproc = Term::Atom(self.intern("noproc")); self.down_remote(monitor, noproc); }
+                    }
+                }
+                [Term::Int(DEMONITOR), _, _, reference] => {
+                    // The name may be of another process by now.
+                    let Some(id) = reference.ref_id() else { return };
+                    let target = match c[2] { Term::Pid(p) => alive(self, p), _ => self.procs.iter().position(|p| p.monitored_by.contains_key(&id)) };
+                    if let Some(i) = target { self.procs[i].monitored_by.remove(&id); }
+                }
+                [Term::Int(MONITOR_EXIT | MONITOR_EXIT_WITH), _, _, Term::Ref(reference), ..] => {
+                    if let Some((_, monitor)) = self.remote_monitors.remove(reference) { self.send_down(monitor, last); }
+                }
+                [Term::Int(SPAWN_REQUEST | 30), reference, Term::Pid(from), Term::Pid(leader), Term::Tuple(mfa), options, ..] => {
+                    let args = payload.as_ref().and_then(Term::to_vec);
+                    let options = SpawnOptions::parse(self, options, false);
+                    let (mut flags, error) = (0, |vm: &mut Vm, e: &str| Term::Atom(vm.intern(e)));
+                    let result = match (&mfa[..], args, options) {
+                        ([Term::Atom(m), Term::Atom(f), _], Some(args), Some(options)) => match self.spawn_mfa(*m, *f, &args) {
+                            Ok(pid) => {
+                                let i = self.pid_to_idx[&pid];
+                                self.procs[i].group_leader = *leader;
+                                if options.link { flags |= 1; self.procs[i].links.insert(*from); }
+                                if options.monitor.is_some() {
+                                    flags |= 2;
+                                    let id = reference.ref_id().unwrap_or(0);
+                                    let monitor = Monitor { reference: id, watcher: *from, tag: reference.clone(), object: Term::Pid(pid) };
+                                    self.procs[i].monitored_by.insert(id, Box::new(monitor));
+                                }
+                                Term::Pid(pid)
+                            }
+                            Err(_) => error(self, "badarg"),
+                        },
+                        (_, _, None) => error(self, "badopt"),
+                        _ => error(self, "badarg"),
+                    };
+                    self.signal(node, tuple(SPAWN_REPLY, &[reference.clone(), Term::Pid(*from), Term::Int(flags), result]), None);
+                }
+                [Term::Int(SPAWN_REPLY | 32), Term::Ref(reference), _, Term::Int(flags), result, ..] => {
+                    let Some(s) = self.dist.spawning.remove(reference) else { return };
+                    let Term::Pid(pid) = result else {
+                        self.end_monitor_alias(*reference);
+                        let error = if let Term::Atom(a) = result { self.atoms.get(*a) } else { "badarg" };
+                        return s.options.reply(self, s.pid, *reference, Err(error));
+                    };
+                    let Some(i) = alive(self, s.pid) else { return };
+                    if s.link && flags & 1 != 0 { self.procs[i].links.insert(*pid); }
+                    if let (Some(tag), true) = (s.monitor, flags & 2 != 0) {
+                        self.procs[i].monitors.insert(*reference, 0);
+                        self.remote_monitors.insert(*reference, (node, Monitor { reference: *reference, watcher: s.pid, tag, object: result.clone() }));
+                    }
+                    s.options.reply(self, s.pid, *reference, Ok(*pid));
+                }
+                _ => {}
+            }
+        }
+
+        fn driver_exit_of(&mut self, node: AtomId) {
+            if let Some(port) = self.dist.conns.get(&node).and_then(|c| c.port) { let reason = Term::Atom(self.intern("normal")); self.close_port(port, reason); }
+        }
+    }
+
+    /// Those BIFs of erlang and erts_internal.
+    pub(super) fn bif(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
+        let me = vm.procs[proc_idx].pid;
+        let word = |vm: &mut Vm, w: &str| Term::Atom(vm.intern(w));
+        Some(Ok(match (f, args) {
+            ("is_alive", []) => { let alive = vm.is_alive(); super::b_atom(vm, alive) }
+            ("node", []) => Term::Atom(vm.atoms.nodes.this),
+            ("node", [t]) => match vm.atoms.nodes.node(t) { Some(n) => Term::Atom(n), None => return Some(Err(vm.make_error("badarg"))) },
+            ("setnode", [Term::Atom(node), creation]) => {
+                let creation = match creation { Term::Int(n) => u32::try_from(*n).ok(), _ => None };
+                match creation {
+                    Some(c) if !vm.is_alive() && vm.atoms.get(*node).contains('@') => (vm.atoms.nodes.this, vm.atoms.nodes.creation) = (*node, c),
+                    _ => return Some(Err(vm.make_error("badarg"))),
+                }
+                Term::Atom(atom::TRUE)
+            }
+            ("get_creation", []) => if vm.is_alive() { Term::int(vm.atoms.nodes.creation as i128) } else { word(vm, "undefined") },
+            ("get_dflags", []) => {
+                let tag = word(vm, "erts_dflags");
+                Term::tuple(vec![tag, Term::Int(FLAGS), Term::Int(17230663572), Term::Int(FLAGS), Term::Int(8396866), Term::Int(8192)])
+            }
+            ("new_connection", [Term::Atom(node)]) => {
+                if !vm.is_alive() || *node == vm.atoms.nodes.this { return Some(Err(vm.make_error("badarg"))); }
+                Term::Ref(vm.new_connection(*node))
+            }
+            ("abort_pending_connection", [Term::Atom(node), id]) => { let done = vm.abort_connection(*node, id.ref_id().unwrap_or(0)); super::b_atom(vm, done) }
+            ("create_dist_channel", [Term::Atom(node), Term::Port(port), Term::Tuple(o)]) => {
+                let connected = match &o[..] { [Term::Int(flags), Term::Int(_)] => vm.connect_node(*node, *port, *flags as u64), _ => None };
+                match connected { Some(id) => { let ok = word(vm, "ok"); Term::tuple(vec![ok, Term::Ref(id)]) } None => word(vm, "badarg") }
+            }
+            // Only sockets carry a connection.
+            ("create_dist_channel", _) => word(vm, "badarg"),
+            ("monitor_node", [Term::Atom(node), on, ..]) => match is_true(&vm.atoms, on) {
+                Some(_) if !vm.is_alive() && *node != atom::NONODE => return Some(Err(vm.make_error("notalive"))),
+                Some(on) => { vm.monitor_node(me, *node, on); Term::Atom(atom::TRUE) }
+                None => return Some(Err(vm.make_error("badarg"))),
+            },
+            ("nodes", [] | [_] | [_, _]) => {
+                let kinds = match args.first() { None => vec![Term::Atom(vm.intern("visible"))], Some(l @ (Term::Nil | Term::Cons(_))) => l.to_vec()?, Some(k) => vec![k.clone()] };
+                let kinds: Option<Vec<&str>> = kinds.iter().map(|k| match k { Term::Atom(a) => Some(vm.atoms.get(*a)), _ => None }).collect();
+                let Some(kinds) = kinds.filter(|k| k.iter().all(|k| matches!(*k, "visible" | "hidden" | "connected" | "this" | "known"))) else {
+                    return Some(Err(vm.make_error("badarg")));
+                };
+                let nodes = vm.nodes(&kinds);
+                let Some(info) = args.get(1) else { return Some(Ok(Term::list(nodes.into_iter().map(|n| Term::Atom(n.0)).collect()))) };
+                let Term::Map(info) = info else { return Some(Err(vm.make_error("badarg"))) };
+                let keys = ["connection_id", "node_type"].map(|k| OrdTerm(Term::Atom(vm.intern(k))));
+                if info.keys().any(|k| !keys.contains(k)) || info.values().any(|v| !matches!(v, Term::Atom(atom::TRUE))) { return Some(Err(vm.make_error("badarg"))); }
+                let nodes = nodes.into_iter().map(|(n, id, kind)| {
+                    let id = if id == 0 { word(vm, "undefined") } else { Term::Int(id as i64) };
+                    let values = [id, word(vm, kind)];
+                    let map: TermMap = keys.iter().cloned().zip(values).filter(|(k, _)| info.contains_key(k)).collect();
+                    Term::tuple(vec![Term::Atom(n), Term::Map(Rc::new(map))])
+                });
+                Term::list(nodes.collect())
+            }
+            _ => return None,
+        }))
     }
 }

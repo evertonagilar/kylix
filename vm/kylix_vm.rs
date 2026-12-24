@@ -5,16 +5,930 @@
 
 
 mod kylix_bif;
-use kylix_bif::{crypto_nif, file_nif, inet_drv, packet_parser, port_program, tty_nif, zlib_nif};
+use kylix_bif::{crypto_nif, dist, file_nif, inet_drv, packet_parser, port_program, tty_nif, zlib_nif};
 
 use std::cell::RefCell;
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 use std::env;
 use std::fs::{self, File};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+// ============================================================================
+// Memory: allocators of small blocks, one of them chosen at the start
+// ============================================================================
+
+/// The thread of the VM takes its small blocks from an `Allocator`. The rest is of malloc: bigger
+/// blocks and other threads. To add one: implement the trait and put it in the list of `allocators!`.
+/// KYLIX_ALLOC=name chooses it for a run.
+mod memory {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::{Cell, UnsafeCell};
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// Gives blocks from a region of addresses of its own. Only the thread of the VM calls it.
+    trait Allocator {
+        /// The region has `REGION` bytes, all zero, and starts at a multiple of 64 KB.
+        unsafe fn start(&mut self, region: usize);
+        /// A block with this size, a multiple of 16 up to `LARGEST`, aligned to 16. Null if there is none.
+        unsafe fn alloc(&mut self, size: usize) -> *mut u8;
+        /// A block that `alloc` gave.
+        unsafe fn free(&mut self, block: *mut u8);
+        /// Whether memory goes back to the system sooner if the content of this block moves to a new one.
+        unsafe fn sparse(&self, _block: *mut u8) -> bool { false }
+        /// Called once a second, to give memory back to the system.
+        unsafe fn tick(&mut self) {}
+    }
+
+    struct Global<A>(UnsafeCell<A>);
+    // SAFETY: only the thread of the VM uses it; see `VM`.
+    unsafe impl<A> Sync for Global<A> {}
+
+    /// The allocators by name, the first one the default. Each call goes to the chosen one, without
+    /// function pointers. Zero is malloc, for the other threads too.
+    macro_rules! allocators {
+        ($($n:literal $name:literal $type:ident;)*) => {
+            fn number(name: &[u8]) -> Option<u8> { match name { b"malloc" => Some(0), $(x if x == $name => Some($n),)* _ => None } }
+            unsafe fn start(n: u8, region: usize) { match n { $($n => (*$type::the()).start(region),)* _ => {} } }
+            #[inline(always)]
+            unsafe fn alloc(n: u8, size: usize) -> *mut u8 { match n { $($n => (*$type::the()).alloc(size),)* _ => null_mut() } }
+            #[inline(always)]
+            unsafe fn free(n: u8, block: *mut u8) { match n { $($n => (*$type::the()).free(block),)* _ => {} } }
+            unsafe fn sparse_one(n: u8, block: *mut u8) -> bool { match n { $($n => (*$type::the()).sparse(block),)* _ => false } }
+            unsafe fn tick_one(n: u8) { match n { $($n => (*$type::the()).tick(),)* _ => {} } }
+        };
+    }
+    allocators! {
+        1 b"pages" Pages;
+        2 b"check" Check;
+    }
+
+    pub const LARGEST: usize = 1024;
+    /// Only addresses: the system gives memory to the parts that are used.
+    const REGION: usize = 256 << 30;
+    /// Where the region starts. No address is in it before `init`.
+    static BASE: AtomicUsize = AtomicUsize::new(1 << 63);
+    /// Blocks of the region that other threads freed, linked by their first word.
+    static REMOTE: AtomicPtr<u8> = AtomicPtr::new(null_mut());
+
+    thread_local! {
+        /// The allocator of this thread.
+        static VM: Cell<u8> = const { Cell::new(0) };
+        static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+
+    extern "C" {
+        fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
+        fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
+        fn malloc_trim(pad: usize) -> i32;
+        fn getenv(name: *const std::ffi::c_char) -> *const std::ffi::c_char;
+    }
+    const DONTNEED: i32 = 4;
+    const NOHUGEPAGE: i32 = 15;
+
+    /// Makes this thread the one of the region. Without a region, everything is of malloc.
+    pub fn init() {
+        // SAFETY: a new private mapping: readable, writable, anonymous and without reserve.
+        unsafe {
+            let name = getenv(c"KYLIX_ALLOC".as_ptr());
+            let n = if name.is_null() { 1 } else {
+                let name = std::ffi::CStr::from_ptr(name);
+                number(name.to_bytes()).unwrap_or_else(|| { eprintln!("KYLIX_ALLOC: no allocator {name:?}"); std::process::exit(1) })
+            };
+            if n == 0 { return; }
+            let at = mmap(null_mut(), REGION + (64 << 10), 3, 0x4022, -1, 0);
+            if at as isize == -1 { return; }
+            let base = (at as usize).next_multiple_of(64 << 10);
+            // A huge page would bring back the memory of the small ones.
+            madvise(base as *mut u8, REGION, NOHUGEPAGE);
+            start(n, base);
+            BASE.store(base, Ordering::Relaxed);
+            VM.set(n);
+        }
+    }
+
+    #[inline(always)]
+    fn small(l: &Layout) -> bool { l.size() <= LARGEST && l.align() <= 16 }
+    #[inline(always)]
+    fn round(size: usize) -> usize { (size + 15) & !15 }
+    #[inline(always)]
+    fn ours(block: *mut u8) -> bool { (block as usize).wrapping_sub(BASE.load(Ordering::Relaxed)) < REGION }
+
+    /// Does the work of each second. Whether it was time for it.
+    pub fn tick(now: Instant) -> bool {
+        if LAST.get().is_some_and(|t| now - t < Duration::from_secs(1)) { return false; }
+        LAST.set(Some(now));
+        // SAFETY: the blocks in the list are free and have the size of a pointer at least.
+        unsafe {
+            let mut block = REMOTE.swap(null_mut(), Ordering::Acquire);
+            while !block.is_null() {
+                let next = *(block as *mut *mut u8);
+                free(VM.get(), block);
+                block = next;
+            }
+            tick_one(VM.get());
+        }
+        true
+    }
+
+    /// See `Allocator::sparse`. For what can move a block that it owns.
+    pub fn sparse(block: *mut u8) -> bool { ours(block) && unsafe { sparse_one(VM.get(), block) } }
+
+    pub struct Memory;
+
+    // SAFETY: a block goes back to where its address says it came from.
+    unsafe impl GlobalAlloc for Memory {
+        #[inline]
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            let n = VM.get();
+            if n != 0 && small(&l) {
+                let block = alloc(n, round(l.size()));
+                if !block.is_null() { return block; }
+            }
+            System.alloc(l)
+        }
+
+        #[inline]
+        unsafe fn dealloc(&self, block: *mut u8, l: Layout) {
+            if !ours(block) { return System.dealloc(block, l); }
+            let n = VM.get();
+            if n != 0 { return free(n, block); }
+            let mut first = REMOTE.load(Ordering::Relaxed);
+            loop {
+                *(block as *mut *mut u8) = first;
+                match REMOTE.compare_exchange_weak(first, block, Ordering::Release, Ordering::Relaxed) {
+                    Ok(_) => return,
+                    Err(now) => first = now,
+                }
+            }
+        }
+
+        unsafe fn realloc(&self, block: *mut u8, l: Layout, size: usize) -> *mut u8 {
+            if !ours(block) { return System.realloc(block, l, size); }
+            if round(l.size()) == round(size) { return block; }
+            let to = self.alloc(Layout::from_size_align_unchecked(size, l.align()));
+            if !to.is_null() {
+                std::ptr::copy_nonoverlapping(block, to, l.size().min(size));
+                self.dealloc(block, l);
+            }
+            to
+        }
+    }
+
+    // ---- pages: pages of 64 KB with blocks of one size, as in mimalloc. A page counts its blocks in
+    // use, so an empty one is known at once and, if it stays unused for a while, its memory goes back.
+
+    /// Sizes go in steps of 16 bytes, up to 1024.
+    const CLASSES: usize = 65;
+    const PAGE: usize = 64 * 1024;
+    const HEADER: usize = 64;
+    /// Those at the end of the region keep the list of pages without memory.
+    const PAGES: usize = REGION / PAGE - REGION / PAGE * 4 / PAGE;
+    /// The most pages given back at a time, for a pause of a few milliseconds.
+    const RELEASE: usize = 2048;
+
+    /// The start of a page, before its blocks.
+    #[repr(C)]
+    struct Page {
+        free: *mut u8,
+        used: u32,
+        class: u32,
+        /// The part that never had blocks, up to `end`.
+        rest: usize,
+        end: usize,
+        /// Neighbours in the list of pages of its class with free blocks, or of empty ones.
+        next: *mut Page,
+        prev: *mut Page,
+        /// Whether it had no free block when it was left, and so is in no list.
+        full: bool,
+    }
+
+    struct Pages {
+        base: usize,
+        current: [*mut Page; CLASSES],
+        partial: [*mut Page; CLASSES],
+        /// Empty pages that still have memory, how many, and the fewest since the last `tick`.
+        empty: *mut Page,
+        warm: usize,
+        idle: usize,
+        /// The numbers of the pages without memory, and those never used.
+        cold: *mut u32,
+        cold_len: usize,
+        fresh: usize,
+    }
+
+    struct Sentinel(UnsafeCell<Page>);
+    // SAFETY: as above.
+    unsafe impl Sync for Sentinel {}
+
+    /// The current page of a class before the first one: it never has a block.
+    static NONE: Sentinel = Sentinel(UnsafeCell::new(Page { free: null_mut(), used: 1, class: 0, rest: 0, end: 0, next: null_mut(), prev: null_mut(), full: false }));
+    static HEAP: Global<Pages> = Global(UnsafeCell::new(Pages {
+        base: 0, current: [NONE.0.get(); CLASSES], partial: [null_mut(); CLASSES], empty: null_mut(), warm: 0, idle: 0,
+        cold: null_mut(), cold_len: 0, fresh: 0,
+    }));
+
+    impl Pages {
+        #[inline(always)]
+        fn the() -> *mut Self { HEAP.0.get() }
+
+        /// A block when the current page has none in its list.
+        #[cold]
+        #[inline(never)]
+        unsafe fn refill(&mut self, c: usize) -> *mut u8 {
+            loop {
+                let page = self.current[c];
+                if !(*page).free.is_null() { return self.take(c); }
+                let size = c * 16;
+                if (*page).rest < (*page).end {
+                    // A few at a time, so as not to touch memory before it is needed.
+                    let end = ((*page).rest + size.max(4096 / size * size)).min((*page).end);
+                    let mut at = end;
+                    while at > (*page).rest {
+                        at -= size;
+                        *(at as *mut *mut u8) = (*page).free;
+                        (*page).free = at as *mut u8;
+                    }
+                    (*page).rest = end;
+                    return self.take(c);
+                }
+                (*page).full = true;
+                let mut next = self.partial[c];
+                if next.is_null() { next = self.page(c); } else { self.unlink(next); }
+                if next.is_null() { return null_mut(); }
+                self.current[c] = next;
+            }
+        }
+
+        #[inline(always)]
+        unsafe fn take(&mut self, c: usize) -> *mut u8 {
+            let page = self.current[c];
+            let block = (*page).free;
+            if block.is_null() { return self.refill(c); }
+            (*page).free = *(block as *mut *mut u8);
+            (*page).used += 1;
+            block
+        }
+
+        /// A page for a class: with memory if possible.
+        unsafe fn page(&mut self, c: usize) -> *mut Page {
+            let base = self.base;
+            let page = if !self.empty.is_null() {
+                let page = self.empty;
+                self.empty = (*page).next;
+                self.warm -= 1;
+                self.idle = self.idle.min(self.warm);
+                if (*page).class as usize == c {
+                    // Its list of free blocks is still good.
+                    (*page).next = null_mut();
+                    return page;
+                }
+                page
+            } else if self.cold_len > 0 {
+                self.cold_len -= 1;
+                (base + *self.cold.add(self.cold_len) as usize * PAGE) as *mut Page
+            } else if self.fresh < PAGES {
+                self.fresh += 1;
+                (base + (self.fresh - 1) * PAGE) as *mut Page
+            } else { return null_mut() };
+            let (start, size) = (page as usize + HEADER, c * 16);
+            page.write(Page {
+                free: null_mut(), used: 0, class: c as u32, rest: start, end: start + (PAGE - HEADER) / size * size,
+                next: null_mut(), prev: null_mut(), full: false,
+            });
+            page
+        }
+
+        unsafe fn unlink(&mut self, page: *mut Page) {
+            let (next, prev) = ((*page).next, (*page).prev);
+            if prev.is_null() { self.partial[(*page).class as usize] = next; } else { (*prev).next = next; }
+            if !next.is_null() { (*next).prev = prev; }
+        }
+
+        /// A full page has a free block again, or a page became empty.
+        #[cold]
+        #[inline(never)]
+        unsafe fn changed(&mut self, page: *mut Page) {
+            let c = (*page).class as usize;
+            if (*page).full {
+                (*page).full = false;
+                let first = self.partial[c];
+                (*page).prev = null_mut();
+                (*page).next = first;
+                if !first.is_null() { (*first).prev = page; }
+                self.partial[c] = page;
+            }
+            if (*page).used == 0 && page != self.current[c] {
+                self.unlink(page);
+                (*page).next = self.empty;
+                self.empty = page;
+                self.warm += 1;
+            }
+        }
+    }
+
+    impl Allocator for Pages {
+        unsafe fn start(&mut self, region: usize) {
+            self.base = region;
+            self.cold = (region + PAGES * PAGE) as *mut u32;
+        }
+
+        #[inline(always)]
+        unsafe fn alloc(&mut self, size: usize) -> *mut u8 { self.take((size / 16).max(1)) }
+
+        #[inline(always)]
+        unsafe fn free(&mut self, block: *mut u8) {
+            let page = (block as usize & !(PAGE - 1)) as *mut Page;
+            *(block as *mut *mut u8) = (*page).free;
+            (*page).free = block;
+            (*page).used -= 1;
+            if (*page).used == 0 || (*page).full { self.changed(page); }
+        }
+
+        /// Whether less than half of its page is in use. New blocks come from the current page first.
+        unsafe fn sparse(&self, block: *mut u8) -> bool {
+            let page = (block as usize & !(PAGE - 1)) as *mut Page;
+            let class = (*page).class as usize;
+            page != self.current[class] && (*page).used as usize * class * 16 < (PAGE - HEADER) / 2
+        }
+
+        /// Gives back the empty pages that nobody needed since the last time, so that a program whose
+        /// use goes up and down does not ask the system for the same memory again.
+        unsafe fn tick(&mut self) {
+            let count = self.idle.min(RELEASE);
+            for _ in 0..count {
+                let page = self.empty;
+                self.empty = (*page).next;
+                madvise(page as *mut u8, PAGE, DONTNEED);
+                *self.cold.add(self.cold_len) = ((page as usize - self.base) / PAGE) as u32;
+                self.cold_len += 1;
+            }
+            self.warm -= count;
+            self.idle = self.warm;
+            // What was freed in the pages was probably freed in malloc too.
+            if count > 0 { malloc_trim(0); }
+        }
+    }
+
+    // ---- check: to find errors in the unsafe code of the VM. A freed block is filled and waits
+    // before it is used again. It stops the VM when a block is freed twice or written after that.
+
+    const WAIT: usize = 1 << 16;
+    const ALIVE: u64 = 0xA11FE;
+    const DEAD: u64 = 0xDEAD;
+    const FILL: u8 = 0xDD;
+
+    /// Before each block goes its state and its size. The free ones of a size are linked by `next`.
+    #[repr(C)]
+    struct Tag { state: u64, size: u32, next: u32 }
+
+    struct Check { base: usize, top: usize, free: [u32; LARGEST / 16 + 1], waiting: *mut u32, turn: usize }
+
+    static CHECK: Global<Check> = Global(UnsafeCell::new(Check { base: 0, top: 0, free: [0; LARGEST / 16 + 1], waiting: null_mut(), turn: 0 }));
+
+    impl Check {
+        fn the() -> *mut Self { CHECK.0.get() }
+        /// Blocks are known by their distance to the base, in units of 16 bytes: the first 64 GB.
+        unsafe fn tag(&self, n: u32) -> *mut Tag { (self.base as *mut Tag).add(n as usize) }
+    }
+
+    impl Allocator for Check {
+        unsafe fn start(&mut self, region: usize) {
+            self.base = region;
+            self.waiting = region as *mut u32;
+            self.top = WAIT * 4 / 16;
+        }
+
+        unsafe fn alloc(&mut self, size: usize) -> *mut u8 {
+            let size = size.max(16);
+            let mut n = self.free[size / 16];
+            if n != 0 {
+                self.free[size / 16] = (*self.tag(n)).next;
+                let block = std::slice::from_raw_parts(self.tag(n).add(1) as *const u8, size);
+                if block.iter().any(|b| *b != FILL) { eprintln!("Memory written after it was freed: block of {size} bytes"); std::process::abort(); }
+            } else {
+                if self.top + size / 16 + 1 > u32::MAX as usize { return null_mut(); }
+                n = self.top as u32;
+                self.top += size / 16 + 1;
+            }
+            let tag = self.tag(n);
+            *tag = Tag { state: ALIVE, size: size as u32, next: 0 };
+            tag.add(1) as *mut u8
+        }
+
+        unsafe fn free(&mut self, block: *mut u8) {
+            let tag = (block as *mut Tag).sub(1);
+            if (*tag).state != ALIVE { eprintln!("Memory freed twice, or never a block: state {:x}", (*tag).state); std::process::abort(); }
+            (*tag).state = DEAD;
+            std::ptr::write_bytes(block, FILL, (*tag).size as usize);
+            let place = self.waiting.add(self.turn % WAIT);
+            self.turn += 1;
+            let old = std::ptr::replace(place, ((tag as usize - self.base) / 16) as u32);
+            if old != 0 {
+                let tag = self.tag(old);
+                let class = (*tag).size as usize / 16;
+                (*tag).next = self.free[class];
+                self.free[class] = old;
+            }
+        }
+    }
+}
+
+#[global_allocator]
+static MEMORY: memory::Memory = memory::Memory;
+
+// ============================================================================
+// Lists: pieces of up to 256 bytes, found by a table
+// ============================================================================
+
+/// A list is a chain of pieces, each one with its count of references in a row of a table. A value
+/// says the row and how many elements of the piece are left, so `tl` is a subtraction. Only the row
+/// knows where the elements are: the VM can move them to give a piece the size it needs.
+/// The elements go from the last to the first: one more at the front goes to the next free place.
+mod list {
+    use super::{kind, Raw, Term};
+    use std::alloc::{alloc, dealloc, Layout};
+    use std::marker::PhantomData;
+    use std::mem::{forget, ManuallyDrop};
+
+    /// What a `Term::Cons` holds: the piece and its elements that are part of this list, one at least.
+    /// In one number, `left` above `row`, for the processor to move it at once.
+    #[repr(transparent)]
+    pub struct List(u64);
+
+    /// Without a block (`cap` 0), `data` is the only element, or up to 8 bytes of text, and the tail is
+    /// []. A block starts with the tail, and has `cap` words. A row in no use has the next one in `data`.
+    #[derive(Clone, Copy)]
+    #[repr(C)]
+    struct Row {
+        count: u32,
+        len: u8,
+        cap: u8,
+        /// Whether all are integers from 0 to 255, with a byte each. Otherwise they have a word.
+        text: bool,
+        /// When the block got its size, in the time of `CLOCK`.
+        time: u8,
+        data: u64,
+    }
+
+    /// The words of the biggest block: 256 bytes.
+    const FULL: usize = 32;
+    /// The rows that can exist. The system only gives memory to those in use.
+    const ROWS: usize = 1 << 32;
+
+    static mut TABLE: *mut Row = std::ptr::null_mut();
+    /// Rows never used start here. The first one stands for none.
+    static mut TOP: u32 = 1;
+    static mut FREE: u32 = 0;
+    /// Changes each time a process gets its turn.
+    static mut CLOCK: u8 = 0;
+    /// Where `cool` goes on.
+    static mut NEXT: u32 = 1;
+
+    // ---- words: a term in 8 bytes, with its kind in the first 4 bits
+
+    const VALUE: u64 = (1 << 60) - 1;
+    const NIL: u64 = (kind::NIL as u64) << 60;
+    /// What does not fit in 60 bits goes to a block of its own.
+    const BOXED: u8 = kind::FLOAT;
+
+    #[inline(always)]
+    fn tag(w: u64) -> u8 { (w >> 60) as u8 }
+    /// Whether the word counts as a reference to something.
+    #[inline(always)]
+    fn owns(w: u64) -> bool { tag(w) >= kind::CONS || tag(w) == BOXED }
+
+    fn word(t: Term) -> u64 { word_of(t.into_raw()) }
+
+    /// The word for a term, and the owner of what the term refers to.
+    #[inline(always)]
+    fn word_of([a, b]: Raw) -> u64 {
+        match a as u8 {
+            kind::INT if (b as i64) << 4 >> 4 == b as i64 => b & VALUE,
+            kind::ATOM => (kind::ATOM as u64) << 60 | a >> 32,
+            kind::NIL => NIL,
+            // A list or a pointer.
+            tag @ (kind::CONS..) => (tag as u64) << 60 | b,
+            tag @ (kind::PID | kind::PORT | kind::REF) if b <= VALUE => (tag as u64) << 60 | b,
+            // SAFETY: the term was given to this function.
+            _ => (BOXED as u64) << 60 | Box::into_raw(Box::new(unsafe { Term::from_raw([a, b]) })) as u64,
+        }
+    }
+
+    /// The term of a word, which still is the owner of what it refers to.
+    #[inline(always)]
+    unsafe fn raw(w: u64) -> Raw {
+        match tag(w) {
+            kind::INT => [kind::INT as u64, ((w << 4) as i64 >> 4) as u64],
+            kind::ATOM => [kind::ATOM as u64 | w << 32, 0],
+            BOXED => *((w & VALUE) as *const Raw),
+            tag => [tag as u64, w & VALUE],
+        }
+    }
+    #[inline(always)]
+    unsafe fn term(w: u64) -> ManuallyDrop<Term> { ManuallyDrop::new(Term::from_raw(raw(w))) }
+
+    /// The term of a word that ends here.
+    #[inline(always)]
+    unsafe fn take(w: u64) -> Raw {
+        let t = raw(w);
+        if tag(w) == BOXED { drop(Box::from_raw((w & VALUE) as *mut Raw)); }
+        t
+    }
+    #[inline(always)]
+    unsafe fn free(w: u64) { if owns(w) { drop(Term::from_raw(take(w))); } }
+    #[inline(always)]
+    unsafe fn copy(w: u64) -> Raw { let t = raw(w); if owns(w) { Term::retain(&t); } t }
+    #[inline(always)]
+    unsafe fn copy_word(w: u64) -> u64 { if owns(w) { word_of(copy(w)) } else { w } }
+
+    // ---- rows
+
+    fn layout(cap: usize) -> Layout { Layout::from_size_align(cap * 8, 8).unwrap() }
+    unsafe fn block(cap: usize) -> *mut u64 {
+        let p = alloc(layout(cap)) as *mut u64;
+        if p.is_null() { std::alloc::handle_alloc_error(layout(cap)) }
+        p
+    }
+
+    /// The words of a block for `n` elements: the allocator gives them in pairs.
+    fn needs(n: usize, text: bool) -> usize { ((if text { n.div_ceil(8) } else { n }) + 2) & !1 }
+
+    #[inline(always)]
+    unsafe fn at(row: u32) -> *mut Row { TABLE.add(row as usize) }
+
+    impl Row {
+        /// The elements that fit.
+        #[inline(always)]
+        fn room(&self) -> usize { (self.cap as usize).max(2) - 1 << if self.text { 3 } else { 0 } }
+        #[inline(always)]
+        unsafe fn slots(&mut self) -> *mut u64 { if self.cap == 0 { &mut self.data } else { (self.data as *mut u64).add(1) } }
+        #[inline(always)]
+        unsafe fn tail(&self) -> u64 { if self.cap == 0 { NIL } else { *(self.data as *const u64) } }
+        #[inline(always)]
+        unsafe fn get(&mut self, i: usize) -> u64 { let p = self.slots(); if self.text { *(p as *const u8).add(i) as u64 } else { *p.add(i) } }
+        #[inline(always)]
+        unsafe fn set(&mut self, i: usize, w: u64) { let p = self.slots(); if self.text { *(p as *mut u8).add(i) = w as u8; } else { *p.add(i) = w; } }
+        /// Whether it got its size a moment ago: a list that grows fast goes on growing.
+        unsafe fn recent(&self) -> bool { CLOCK.wrapping_sub(self.time) <= 1 }
+
+        /// Forget the elements that no list has any more. Only for the last owner.
+        #[inline(always)]
+        unsafe fn trim(&mut self, left: u32) { if self.len as u32 != left { self.cut(left) } }
+        #[cold]
+        unsafe fn cut(&mut self, left: u32) {
+            while self.len as u32 > left {
+                self.len -= 1;
+                free(self.get(self.len as usize));
+            }
+        }
+
+        /// Move to a block of this size.
+        unsafe fn resize(&mut self, cap: usize, text: bool) {
+            let (to, from, n) = (block(cap), self.slots(), self.len as usize);
+            *to = self.tail();
+            if text != self.text {
+                for i in 0..n { *to.add(1 + i) = self.get(i); }
+            } else {
+                std::ptr::copy_nonoverlapping(from as *const u8, to.add(1) as *mut u8, if text { n } else { n * 8 });
+            }
+            if self.cap > 0 { dealloc(self.data as *mut u8, layout(self.cap as usize)); }
+            (self.data, self.cap, self.text, self.time) = (to as u64, cap as u8, text, CLOCK);
+        }
+    }
+
+    unsafe fn new_row(r: Row) -> u32 {
+        let row = if FREE != 0 { let row = FREE; FREE = (*at(row)).data as u32; row } else {
+            if TOP as usize == ROWS - 1 { eprintln!("too many lists"); std::process::abort(); }
+            TOP += 1;
+            TOP - 1
+        };
+        *at(row) = r;
+        row
+    }
+
+    unsafe fn free_row(row: u32) {
+        (*at(row)).count = 0;
+        (*at(row)).data = FREE as u64;
+        FREE = row;
+    }
+
+    /// A piece with one element. `cap` is the size of its block if it needs one.
+    #[inline]
+    unsafe fn first(w: u64, tail: u64, cap: usize) -> List {
+        let (mut r, text) = (Row { count: 1, len: 1, cap: 0, text: w < 256, time: CLOCK, data: w }, w < 256);
+        if tail != NIL {
+            let p = block(cap);
+            *p = tail;
+            if text { *(p.add(1) as *mut u8) = w as u8; } else { *p.add(1) = w; }
+            (r.cap, r.data) = (cap as u8, p as u64);
+        }
+        List::new(new_row(r), 1)
+    }
+
+    #[inline(always)]
+    pub fn cons(h: Raw, t: Raw) -> List {
+        let w = word_of(h);
+        // SAFETY: the list was given to this function, and so is its reference to the row.
+        unsafe {
+            if t[0] as u8 != kind::CONS { return first(w, word_of(t), 2); }
+            let l = List(t[1]);
+            let x = &mut *at(l.row());
+            if x.count == 1 { x.trim(l.left()); }
+            // Others may have this piece too. They do not see what is after their elements, but would
+            // keep it alive: only what owns nothing goes there.
+            else if x.len as u32 != l.left() || owns(w) { return first(w, l.word(), 2); }
+            if (!x.text || w < 256) && (l.left() as usize) < x.room() {
+                x.set(l.left() as usize, w);
+                x.len += 1;
+                let up = List::new(l.row(), l.left() + 1);
+                forget(l);
+                return up;
+            }
+            grow(w, l)
+        }
+    }
+
+    /// Put an element in a piece without room for it.
+    #[inline(never)]
+    unsafe fn grow(w: u64, l: List) -> List {
+        let x = &mut *at(l.row());
+        let (n, text, fast) = (l.left() as usize, x.text && w < 256, x.recent());
+        let cap = needs(n + 1, text);
+        if cap > FULL || x.text && !text && n > 7 {
+            return first(w, l.word(), if fast && cap > FULL { FULL } else { 2 });
+        }
+        x.resize(if !fast { cap } else if cap <= 8 { 8 } else { FULL }, text);
+        x.set(n, w);
+        x.len += 1;
+        let up = List::new(l.row(), l.left() + 1);
+        forget(l);
+        up
+    }
+
+    impl Clone for List {
+        #[inline(always)]
+        fn clone(&self) -> Self {
+            // SAFETY: the row of a list that exists.
+            unsafe { let x = at(self.row()); (*x).count = (*x).count.checked_add(1).expect("too many references to a list"); }
+            List::new(self.row(), self.left())
+        }
+    }
+
+    impl Drop for List {
+        #[inline(always)]
+        fn drop(&mut self) {
+            // SAFETY: as above. This one does not use the row any more.
+            unsafe { let x = at(self.row()); if (*x).count > 1 { (*x).count -= 1; } else { bury(self.row()); } }
+        }
+    }
+
+    /// Free a piece and those after it, in a loop: a list can have millions.
+    #[inline(never)]
+    unsafe fn bury(mut row: u32) {
+        loop {
+            let mut x = *at(row);
+            free_row(row);
+            let tail = x.tail();
+            if !x.text { for i in 0..x.len as usize { free(x.get(i)); } }
+            if x.cap > 0 { dealloc(x.data as *mut u8, layout(x.cap as usize)); }
+            if tag(tail) != kind::CONS { return free(tail); }
+            row = tail as u32;
+            let next = at(row);
+            if (*next).count > 1 { (*next).count -= 1; return; }
+        }
+    }
+
+    impl std::fmt::Debug for List {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.debug_list().entries(Cells::of(self).map(|x| (*x).clone())).finish() }
+    }
+
+    /// A term read from a list, without a reference of its own.
+    pub struct Peek<'a>(ManuallyDrop<Term>, PhantomData<&'a Term>);
+    impl std::ops::Deref for Peek<'_> {
+        type Target = Term;
+        #[inline(always)]
+        fn deref(&self) -> &Term { &self.0 }
+    }
+
+    impl List {
+        #[inline(always)]
+        fn new(row: u32, left: u32) -> Self { List((left as u64) << 32 | row as u64) }
+        #[inline(always)]
+        fn row(&self) -> u32 { self.0 as u32 }
+        #[inline(always)]
+        fn left(&self) -> u32 { (self.0 >> 32) as u32 }
+        #[inline(always)]
+        fn word(self) -> u64 { let w = (kind::CONS as u64) << 60 | self.0; forget(self); w }
+        #[inline(always)]
+        pub fn raw(self) -> Raw { let b = self.0; forget(self); [kind::CONS as u64, b] }
+        #[inline(always)]
+        unsafe fn head_word(&self) -> u64 { (*at(self.row())).get(self.left() as usize - 1) }
+        /// The tail, as part of this list.
+        #[inline(always)]
+        unsafe fn rest(&self) -> u64 {
+            if self.left() > 1 { (kind::CONS as u64) << 60 | (self.0 - (1 << 32)) } else { (*at(self.row())).tail() }
+        }
+
+        // SAFETY of these: the list keeps its row, and `Peek` does not outlive the list.
+        #[inline(always)]
+        pub fn head(&self) -> Term { unsafe { Term::from_raw(copy(self.head_word())) } }
+        #[inline(always)]
+        pub fn tail(&self) -> Term { unsafe { Term::from_raw(copy(self.rest())) } }
+        #[inline(always)]
+        pub fn split(&self) -> (Raw, Raw) { unsafe { (copy(self.head_word()), copy(self.rest())) } }
+        #[inline(always)]
+        pub fn peek(&self) -> (Peek<'_>, Peek<'_>) { unsafe { (Peek(term(self.head_word()), PhantomData), Peek(term(self.rest()), PhantomData)) } }
+        /// The lists and pieces that use this piece.
+        pub fn owners(&self) -> usize { unsafe { (*at(self.row())).count as usize } }
+        /// Whether both are the same elements in the same place.
+        pub fn is(&self, other: &List) -> bool { self.row() == other.row() && self.left() == other.left() }
+
+        /// The head and the tail. The last owner takes them without counting.
+        #[inline(always)]
+        pub fn pop(self) -> (Raw, Raw) {
+            // SAFETY: the reference of this list goes to the tail, or ends here.
+            unsafe {
+                let x = &mut *at(self.row());
+                let (row, left) = (self.row(), self.left() - 1);
+                if x.count > 1 {
+                    let h = copy(x.get(left as usize));
+                    if left > 0 { forget(self); return (h, List::new(row, left).raw()); }
+                    return (h, copy(x.tail()));
+                }
+                x.trim(left + 1);
+                let h = take(x.get(left as usize));
+                x.len -= 1;
+                forget(self);
+                if left > 0 { return (h, List::new(row, left).raw()); }
+                let tail = take(x.tail());
+                if x.cap > 0 { dealloc(x.data as *mut u8, layout(x.cap as usize)); }
+                free_row(row);
+                (h, tail)
+            }
+        }
+        pub fn take(self) -> (Term, Term) { let (h, t) = self.pop(); unsafe { (Term::from_raw(h), Term::from_raw(t)) } }
+    }
+
+    /// Goes through the elements of a list. `rest` is what follows, in the end the term after the last one.
+    pub struct Cells<'a>(ManuallyDrop<Term>, PhantomData<&'a Term>);
+    impl<'a> Cells<'a> {
+        // SAFETY: these copy the bits of something that lives as long as 'a, and do not free it.
+        pub fn new(t: &'a Term) -> Self { Cells(t.shallow(), PhantomData) }
+        fn of(l: &'a List) -> Self { Cells(ManuallyDrop::new(Term::Cons(List(l.0))), PhantomData) }
+        pub fn rest(&self) -> &Term { &self.0 }
+        pub fn at_end(&self) -> bool { matches!(*self.0, Term::Nil) }
+    }
+    impl<'a> Iterator for Cells<'a> {
+        type Item = Peek<'a>;
+        #[inline(always)]
+        fn next(&mut self) -> Option<Peek<'a>> {
+            let Term::Cons(l) = &*self.0 else { return None };
+            // SAFETY: as in `List::peek`.
+            unsafe {
+                let h = Peek(term(l.head_word()), PhantomData);
+                self.0 = term(l.rest());
+                Some(h)
+            }
+        }
+    }
+
+    /// The number of elements, piece by piece. None: it does not end with [].
+    pub fn length(t: &Term) -> Option<usize> {
+        let (mut n, mut at_) = (0, t.shallow());
+        while let Term::Cons(l) = &*at_ {
+            n += l.left() as usize;
+            // SAFETY: as in `Cells`.
+            at_ = unsafe { term((*at(l.row())).tail()) };
+        }
+        matches!(*at_, Term::Nil).then_some(n)
+    }
+
+    /// A list with exactly the memory it needs.
+    pub fn build(items: Vec<Term>, tail: Term) -> Term {
+        let words: Vec<u64> = items.into_iter().map(word).collect();
+        if words.iter().all(|w| *w < 256) { text(&words.iter().map(|w| *w as u8).collect::<Vec<_>>(), tail) } else { pieces(&words, false, tail) }
+    }
+    pub fn text(bytes: &[u8], tail: Term) -> Term { pieces(bytes, true, tail) }
+
+    fn pieces<T: Copy>(items: &[T], text: bool, tail: Term) -> Term {
+        let mut tail = word(tail);
+        // SAFETY: the blocks have the size for what is put in them. T is a byte if it is text, or a word.
+        unsafe {
+            for part in items.rchunks((FULL - 1) * 8 / std::mem::size_of::<T>()) {
+                let mut r = Row { count: 1, len: part.len() as u8, cap: 0, text, time: CLOCK, data: 0 };
+                if tail != NIL || std::mem::size_of_val(part) > 8 {
+                    let cap = needs(part.len(), text);
+                    let p = block(cap);
+                    *p = tail;
+                    (r.cap, r.data) = (cap as u8, p as u64);
+                }
+                let to = r.slots() as *mut T;
+                for (i, x) in part.iter().rev().enumerate() { *to.add(i) = *x; }
+                tail = List::new(new_row(r), part.len() as u32).word();
+            }
+            Term::from_raw(take(tail))
+        }
+    }
+
+    /// `a ++ b`. The pieces of `a` that nobody else has stay where they are, and only the last one
+    /// changes: it gets the elements of a small `b`, or `b` as its tail. The others are copied.
+    /// `a` must end with [].
+    pub fn append(a: Term, b: Term) -> Term {
+        if matches!(b, Term::Nil) { return a; }
+        if matches!(a, Term::Nil) { return b; }
+        // SAFETY: `place` is `a` or the tail in a block that does not change until the next one is found.
+        unsafe {
+            let mut a = word(a);
+            let mut place: *mut u64 = &mut a;
+            loop {
+                let (row, left) = (*place as u32, (*place >> 32) as u32 & 0xff);
+                let x = &mut *at(row);
+                if x.count > 1 {
+                    *place = duplicate(x, left).word();
+                    x.count -= 1;
+                    continue;
+                }
+                x.trim(left);
+                if x.tail() != NIL { place = x.data as *mut u64; continue; }
+                if let Term::Cons(l) = &b {
+                    let y = &mut *at(l.row());
+                    let (n, m) = (left as usize, l.left() as usize);
+                    let text = x.text && y.text;
+                    if y.tail() == NIL && needs(n + m, text) <= FULL {
+                        if text != x.text || n + m > x.room() {
+                            let cap = needs(n + m, text);
+                            x.resize(if !x.recent() { cap } else if cap <= 8 { 8 } else { FULL }, text);
+                        }
+                        let (p, size) = (x.slots() as *mut u8, if text { 1 } else { 8 });
+                        std::ptr::copy(p, p.add(m * size), n * size);
+                        for i in 0..m { x.set(i, copy_word(y.get(i))); }
+                        x.len += m as u8;
+                        *place = (kind::CONS as u64) << 60 | ((n + m) as u64) << 32 | row as u64;
+                        return Term::from_raw(take(a));
+                    }
+                }
+                if x.cap == 0 { x.resize(needs(left as usize, x.text), x.text); }
+                *(x.data as *mut u64) = word(b);
+                return Term::from_raw(take(a));
+            }
+        }
+    }
+
+    /// A copy of a piece, with the same tail.
+    unsafe fn duplicate(x: &mut Row, left: u32) -> List {
+        let (n, tail) = (left as usize, copy_word(x.tail()));
+        let mut r = Row { count: 1, len: left as u8, cap: 0, text: x.text, time: CLOCK, data: 0 };
+        if tail != NIL || n > r.room() {
+            let cap = needs(n, x.text);
+            let p = block(cap);
+            *p = tail;
+            (r.cap, r.data) = (cap as u8, p as u64);
+        }
+        for i in 0..n { r.set(i, copy_word(x.get(i))); }
+        List::new(new_row(r), left)
+    }
+
+    // ---- the table
+
+    extern "C" { fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8; }
+
+    /// Before any list.
+    pub fn init() {
+        // SAFETY: a new private mapping: readable, writable, anonymous and without reserve.
+        unsafe {
+            let table = mmap(std::ptr::null_mut(), ROWS * std::mem::size_of::<Row>(), 3, 0x4022, -1, 0);
+            if table as isize == -1 { eprintln!("no addresses for the table of lists"); std::process::exit(1); }
+            TABLE = table as *mut Row;
+        }
+    }
+
+    /// A process gets its turn.
+    #[inline(always)]
+    pub fn turn() { unsafe { CLOCK = CLOCK.wrapping_add(1); } }
+
+    /// Once a second, for part of the blocks that stopped growing: give them the exact size, and
+    /// take them out of pages where few are left, so that the pages can go back to the system.
+    pub fn cool() {
+        // SAFETY: nobody is using a block between the turns of the processes.
+        unsafe {
+            // Also when no process runs, time goes on.
+            CLOCK = CLOCK.wrapping_add(2);
+            for _ in 1..TOP.min((TOP / 4).max(1 << 16)) {
+                if NEXT >= TOP { NEXT = 1; }
+                let x = &mut *at(NEXT);
+                NEXT += 1;
+                if x.count == 0 || x.cap == 0 || x.recent() { continue; }
+                let cap = needs(x.len as usize, x.text);
+                if cap < x.cap as usize || super::memory::sparse(x.data as *mut u8) { x.resize(cap, x.text); }
+            }
+        }
+    }
+}
 
 // ============================================================================
 // 1. Arbitrary-Precision Signed Integer (BigInt)
@@ -404,6 +1318,10 @@ fixed_atoms! {
     IS_PID "is_pid" IS_REFERENCE "is_reference" IS_PORT "is_port" IS_FUNCTION "is_function"
     HD "hd" TL "tl" LENGTH "length" ELEMENT "element" TUPLE_SIZE "tuple_size" MAP_SIZE "map_size"
     BYTE_SIZE "byte_size" BIT_SIZE "bit_size" IS_MAP_KEY "is_map_key" MAP_GET "map_get" SELF "self"
+    IS_RECORD "is_record" DIVIDE "/" ERROR "error" EXIT "exit" THROW "throw" EXITED "EXIT"
+    NONODE "nonode@nohost" EMPTY ""
+    STRING "string" INTEGER "integer" FLOAT "float" BINARY "binary" APPEND "append" PRIVATE_APPEND "private_append"
+    LITTLE "little" NATIVE "native" UTF8 "utf8" UTF16 "utf16" UTF32 "utf32"
 }
 
 /// Hasher for keys that are small numbers.
@@ -411,7 +1329,13 @@ fixed_atoms! {
 pub struct IdHasher(u64);
 impl std::hash::Hasher for IdHasher {
     fn finish(&self) -> u64 { self.0.rotate_left(26) }
-    fn write(&mut self, bytes: &[u8]) { for b in bytes { self.write_u64(*b as u64); } }
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..part.len()].copy_from_slice(part);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
     fn write_u64(&mut self, n: u64) { self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95); }
     fn write_u32(&mut self, n: u32) { self.write_u64(n as u64); }
     fn write_usize(&mut self, n: usize) { self.write_u64(n as u64); }
@@ -419,13 +1343,16 @@ impl std::hash::Hasher for IdHasher {
 pub type IdMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<IdHasher>>;
 
 pub struct AtomTable {
-    by_name: HashMap<&'static str, AtomId>,
-    by_id: Vec<&'static str>,
+    by_name: IdMap<&'static str, AtomId>,
+    /// With the first 8 bytes of each name, which nearly always decide a comparison.
+    by_id: Vec<(u64, &'static str)>,
+    /// The nodes whose pids are known.
+    pub nodes: dist::Nodes,
 }
 
 impl AtomTable {
     pub fn new() -> Self {
-        let mut t = Self { by_name: HashMap::new(), by_id: Vec::new() };
+        let mut t = Self { by_name: IdMap::default(), by_id: Vec::new(), nodes: dist::Nodes::new(atom::NONODE) };
         for name in FIXED_ATOMS { t.intern(name); }
         // Pre-intern common atoms
         for name in [
@@ -459,14 +1386,17 @@ impl AtomTable {
         let id = self.by_id.len() as AtomId;
         // Atoms are never collected.
         let name: &'static str = Box::leak(name.into());
-        self.by_id.push(name);
+        let mut start = [0; 8];
+        let n = name.len().min(8);
+        start[..n].copy_from_slice(&name.as_bytes()[..n]);
+        self.by_id.push((u64::from_be_bytes(start), name));
         self.by_name.insert(name, id);
-        ATOM_NAMES_TL.with(|names| names.borrow_mut().push(name));
+        ATOM_NAMES.set(self.by_id.as_ptr());
         id
     }
 
     pub fn get(&self, id: AtomId) -> &'static str {
-        self.by_id[id as usize]
+        self.by_id[id as usize].1
     }
 
     pub fn lookup(&self, name: &str) -> Option<AtomId> {
@@ -474,35 +1404,164 @@ impl AtomTable {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct BinVal {
-    pub bytes: Rc<Vec<u8>>,
-    pub bit_offset: usize,
-    pub bit_len: usize,
+/// A bitstring. A short one is a single block: this and then its bytes, which most texts need no
+/// more than. The others are a part of some shared bytes, a `Slice` after this.
+#[repr(C)]
+struct BinHead {
+    count: std::cell::Cell<u32>,
+    /// The bits of a short one, or `SLICE`.
+    bits: u32,
 }
 
+struct Slice { bytes: Rc<Vec<u8>>, bit_offset: usize, bit_len: usize }
+
+const SLICE: u32 = u32::MAX;
+/// The most bytes of a short one, as in ERTS.
+const SHORT: usize = 64;
+
+pub struct BinVal(std::ptr::NonNull<BinHead>);
+
 impl BinVal {
+    fn layout(bits: u32) -> std::alloc::Layout {
+        let size = if bits == SLICE { std::mem::size_of::<Slice>() } else { bits.div_ceil(8) as usize };
+        std::alloc::Layout::from_size_align(8 + size, 8).unwrap()
+    }
+
+    /// A block with its first owner and nothing after the head.
+    #[inline]
+    fn alloc(bits: u32) -> Self {
+        let layout = Self::layout(bits);
+        // SAFETY: the size is never zero, and the head is written before anything reads it.
+        unsafe {
+            let Some(head) = std::ptr::NonNull::new(std::alloc::alloc(layout) as *mut BinHead) else { std::alloc::handle_alloc_error(layout) };
+            head.write(BinHead { count: std::cell::Cell::new(1), bits });
+            Self(head)
+        }
+    }
+
+    #[inline(always)]
+    fn bits(&self) -> u32 { unsafe { self.0.as_ref().bits } }
+
+    /// What follows the head.
+    #[inline(always)]
+    fn body(&self) -> *mut u8 { unsafe { (self.0.as_ptr() as *mut u8).add(8) } }
+
+    /// None for a short one.
+    #[inline(always)]
+    fn slice(&self) -> Option<&Slice> {
+        // SAFETY: `bits` tells what the body is, from `alloc` until the last owner drops it.
+        if self.bits() == SLICE { Some(unsafe { &*(self.body() as *const Slice) }) } else { None }
+    }
+
+    fn short(bytes: &[u8], bits: usize) -> Self {
+        let new = Self::alloc(bits as u32);
+        // SAFETY: the body has room for the bytes of `bits`, and `bytes` has at least those.
+        unsafe { std::ptr::copy_nonoverlapping(bytes[..bits.div_ceil(8)].as_ptr(), new.body(), bits.div_ceil(8)); }
+        new
+    }
+
+    fn shared(bytes: Rc<Vec<u8>>, bit_offset: usize, bit_len: usize) -> Self {
+        let new = Self::alloc(SLICE);
+        // SAFETY: the body has the size and the alignment of a Slice.
+        unsafe { (new.body() as *mut Slice).write(Slice { bytes, bit_offset, bit_len }); }
+        new
+    }
+
+    pub fn copy(bytes: &[u8]) -> Self {
+        if bytes.len() <= SHORT { Self::short(bytes, bytes.len() * 8) } else { Self::from_bytes(bytes.to_vec()) }
+    }
+
+    /// The first bits of some bytes.
+    pub fn new(bytes: Vec<u8>, bit_len: usize) -> Self {
+        if bit_len <= SHORT * 8 { Self::short(&bytes, bit_len) } else { Self::shared(Rc::new(bytes), 0, bit_len) }
+    }
+
     pub fn from_bytes(v: Vec<u8>) -> Self {
         let bit_len = v.len() * 8;
-        Self { bytes: Rc::new(v), bit_offset: 0, bit_len }
+        Self::new(v, bit_len)
+    }
+
+    /// A part of this one, which shares the bytes unless it is short.
+    pub fn part(&self, from: usize, bit_len: usize) -> Self {
+        let start = self.bit_offset() + from;
+        if bit_len <= SHORT * 8 && start % 8 == 0 { return Self::short(&self.bytes()[start / 8..], bit_len); }
+        match self.slice() {
+            Some(s) => Self::shared(s.bytes.clone(), start, bit_len),
+            None => {
+                let mut out = [0u8; SHORT];
+                for i in 0..bit_len { if self.get_bit(from + i) { out[i / 8] |= 1 << (7 - i % 8); } }
+                Self::short(&out, bit_len)
+            }
+        }
+    }
+
+    /// The same for the last use of this one: it becomes the part, if no one else has it.
+    fn into_part(self, from: usize, bit_len: usize) -> Self {
+        // SAFETY: the count says that this is the only owner, and `bits` that the body is a Slice.
+        unsafe {
+            if self.bits() == SLICE && self.0.as_ref().count.get() == 1 {
+                let s = &mut *(self.body() as *mut Slice);
+                if bit_len > SHORT * 8 || (s.bit_offset + from) % 8 != 0 {
+                    s.bit_offset += from;
+                    s.bit_len = bit_len;
+                    return self;
+                }
+            }
+        }
+        self.part(from, bit_len)
+    }
+
+    /// The bytes that hold it, from `bit_offset` on.
+    #[inline(always)]
+    pub fn bytes(&self) -> &[u8] {
+        match self.slice() {
+            Some(s) => &s.bytes,
+            // SAFETY: a short one has these bytes after its head.
+            None => unsafe { std::slice::from_raw_parts(self.body(), self.bits().div_ceil(8) as usize) },
+        }
+    }
+
+    #[inline(always)]
+    pub fn bit_offset(&self) -> usize { self.slice().map_or(0, |s| s.bit_offset) }
+
+    #[inline(always)]
+    pub fn bit_len(&self) -> usize { self.slice().map_or(self.bits() as usize, |s| s.bit_len) }
+
+    /// Whether it has the first bytes of its block and nothing comes after it there. More bytes can
+    /// go after it, which no other binary sees: adding to the end does not copy what was there.
+    fn can_grow(&self) -> bool {
+        self.slice().is_some_and(|s| s.bit_offset == 0 && s.bit_len == s.bytes.len() * 8)
+    }
+
+    /// This one followed by some bits.
+    /// Safety: `can_grow`, and no reference to the bytes is in use.
+    unsafe fn grow(&self, more: &[u8], bits: usize) -> Self {
+        let s = self.slice().unwrap();
+        (*(Rc::as_ptr(&s.bytes) as *mut Vec<u8>)).extend_from_slice(more);
+        Self::shared(s.bytes.clone(), 0, s.bit_len + bits)
     }
 
     pub fn is_byte_aligned(&self) -> bool {
-        self.bit_offset % 8 == 0 && self.bit_len % 8 == 0
+        self.bit_offset() % 8 == 0 && self.bit_len() % 8 == 0
     }
 
     /// The bytes of a binary that starts at a byte boundary.
-    pub fn as_slice(&self) -> &[u8] { &self.bytes[self.bit_offset / 8..][..self.bit_len / 8] }
+    pub fn as_slice(&self) -> &[u8] { &self.bytes()[self.bit_offset() / 8..][..self.bit_len() / 8] }
+
+    /// Its bytes, copied only if they do not start at a byte boundary.
+    pub fn aligned(&self) -> std::borrow::Cow<'_, [u8]> {
+        if self.is_byte_aligned() { self.as_slice().into() } else { self.to_bytes_aligned().into() }
+    }
 
     pub fn to_bytes_aligned(&self) -> Vec<u8> {
-        if self.bit_offset % 8 == 0 && self.bit_len % 8 == 0 {
-            let start = self.bit_offset / 8;
-            let len = self.bit_len / 8;
-            return self.bytes[start..start + len].to_vec();
+        if self.bit_offset() % 8 == 0 && self.bit_len() % 8 == 0 {
+            let start = self.bit_offset() / 8;
+            let len = self.bit_len() / 8;
+            return self.bytes()[start..start + len].to_vec();
         }
-        let nbytes = (self.bit_len + 7) / 8;
+        let nbytes = (self.bit_len() + 7) / 8;
         let mut out = vec![0u8; nbytes];
-        for i in 0..self.bit_len {
+        for i in 0..self.bit_len() {
             if self.get_bit(i) {
                 out[i / 8] |= 1 << (7 - (i % 8));
             }
@@ -511,19 +1570,54 @@ impl BinVal {
     }
 
     pub fn get_bit(&self, idx: usize) -> bool {
-        let abs = self.bit_offset + idx;
-        ((self.bytes[abs / 8] >> (7 - (abs % 8))) & 1) != 0
+        let abs = self.bit_offset() + idx;
+        ((self.bytes()[abs / 8] >> (7 - (abs % 8))) & 1) != 0
     }
 
     pub fn cmp_bits(&self, o: &Self) -> Ordering {
-        let min_len = self.bit_len.min(o.bit_len);
-        for i in 0..min_len {
+        let min_len = self.bit_len().min(o.bit_len());
+        let mut start = 0;
+        if self.bit_offset() % 8 == 0 && o.bit_offset() % 8 == 0 {
+            let n = min_len / 8;
+            let c = self.bytes()[self.bit_offset() / 8..][..n].cmp(&o.bytes()[o.bit_offset() / 8..][..n]);
+            if c != Ordering::Equal { return c; }
+            start = n * 8;
+        }
+        for i in start..min_len {
             let a = self.get_bit(i);
             let b = o.get_bit(i);
             if a != b { return a.cmp(&b); }
         }
-        self.bit_len.cmp(&o.bit_len)
+        self.bit_len().cmp(&o.bit_len())
     }
+}
+
+impl Clone for BinVal {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        // SAFETY: the block lives while it has owners.
+        let count = unsafe { &self.0.as_ref().count };
+        count.set(count.get().checked_add(1).expect("too many references to a binary"));
+        Self(self.0)
+    }
+}
+
+impl Drop for BinVal {
+    #[inline(always)]
+    fn drop(&mut self) {
+        // SAFETY: as above; the last owner frees what `alloc` and `shared` made.
+        unsafe {
+            let count = &self.0.as_ref().count;
+            count.set(count.get() - 1);
+            if count.get() > 0 { return; }
+            if self.bits() == SLICE { std::ptr::drop_in_place(self.body() as *mut Slice); }
+            std::alloc::dealloc(self.0.as_ptr() as *mut u8, Self::layout(self.bits()));
+        }
+    }
+}
+
+impl std::fmt::Debug for BinVal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "Bin({:?}, {}, {})", self.bytes(), self.bit_offset(), self.bit_len()) }
 }
 
 #[derive(Clone, Debug)]
@@ -541,6 +1635,22 @@ pub enum FunVal {
         func: AtomId,
         arity: usize,
     },
+    /// Of a version of the module that is not here, as those from other nodes may be. It can be
+    /// kept, compared and sent, but not called.
+    Unknown {
+        module: AtomId,
+        arity: usize,
+        index: usize,
+        uniq: i64,
+        md5: Vec<u8>,
+        env: Vec<Term>,
+    },
+}
+
+impl FunVal {
+    pub fn arity(&self) -> usize {
+        match self { FunVal::Local { arity, .. } | FunVal::Export { arity, .. } | FunVal::Unknown { arity, .. } => *arity }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -557,29 +1667,61 @@ pub struct BinMatchCtx {
     pub bit_pos: usize, // relative to bin (0..=bin.bit_len)
 }
 
+/// Those from Cons on share data and count references; see `kind`.
 #[derive(Clone, Debug)]
+#[repr(u8)]
 pub enum Term {
-    Int(i128),
-    BigInt(Rc<BigInt>),
+    Int(i64),
     Float(f64),
     Atom(AtomId),
     Nil,
-    Cons(Rc<(Term, Term)>),
+    Pid(u64),
+    Port(u64),
+    Ref(u64),
+    CatchTag { is_try: bool, mod_id: u32, fail_pc: u32 },
+    Cons(list::List),
     Tuple(Rc<Vec<Term>>),
+    /// An integer that does not fit in `Int`.
+    BigInt(Rc<BigInt>),
     Bin(BinVal),
     Map(Rc<TermMap>),
     Fun(Rc<FunVal>),
     NativeRec(Rc<NativeRecVal>),
-    Pid(u64),
-    Port(u64),
-    Ref(u64),
-    CatchTag { is_try: bool, mod_id: usize, fail_pc: usize },
+    /// A reference that keeps something of the VM alive, freed with its last copy.
+    Handle(Rc<Handle>),
     MatchCtx(Rc<RefCell<BinMatchCtx>>),
+}
+
+pub struct Handle { pub id: u64, pub resource: Resource }
+
+pub enum Resource {
+    Regex(Rc<kylix_bif::regex::Regex>),
+    /// The values of atomics or counters, and whether they are signed.
+    Atomics(RefCell<Vec<i64>>, bool),
+    /// A caught exception: its class, how its stack trace starts and the return addresses.
+    /// Few handlers look at the trace: `Vm::cook` makes the list for those.
+    Stack(AtomId, Trace, Vec<(usize, usize)>),
+    /// A reference of another node: the node in `dist::Nodes` and its numbers.
+    Remote(usize, Vec<u32>),
+    /// A state of the crypto module.
+    Crypto(crypto_nif::State),
+}
+
+impl std::fmt::Debug for Handle {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "Handle({})", self.id) }
 }
 
 // Wrapper providing exact Erlang term ordering (for BTreeMap keys)
 #[derive(Clone, Debug)]
+#[repr(transparent)]
 pub struct OrdTerm(pub Term);
+
+impl OrdTerm {
+    pub fn of(t: &Term) -> &OrdTerm {
+        // SAFETY: OrdTerm is a transparent wrapper.
+        unsafe { &*(t as *const Term as *const OrdTerm) }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct MapNode { key: OrdTerm, value: Term, size: usize, left: MapTree, right: MapTree }
@@ -734,16 +1876,29 @@ impl FromIterator<(OrdTerm, Term)> for TermMap {
 
 impl Term {
     pub fn from_bigint(b: BigInt) -> Term {
-        if let Some(v) = b.to_i128() {
-            Term::Int(v)
-        } else {
-            Term::BigInt(Rc::new(b))
+        match b.to_i128().and_then(|v| i64::try_from(v).ok()) {
+            Some(v) => Term::Int(v),
+            None => Term::BigInt(Rc::new(b)),
         }
+    }
+
+    /// An integer of any size.
+    #[inline]
+    pub fn int(v: i128) -> Term {
+        match i64::try_from(v) {
+            Ok(v) => Term::Int(v),
+            Err(_) => Term::BigInt(Rc::new(BigInt::from_i128(v))),
+        }
+    }
+
+    /// The value of an integer below 2^127.
+    pub fn as_i128(&self) -> Option<i128> {
+        match self { Term::Int(v) => Some(*v as i128), Term::BigInt(b) => b.to_i128(), _ => None }
     }
 
     pub fn as_bigint(&self) -> Option<BigInt> {
         match self {
-            Term::Int(v) => Some(BigInt::from_i128(*v)),
+            Term::Int(v) => Some(BigInt::from_i128(*v as i128)),
             Term::BigInt(b) => Some((**b).clone()),
             _ => None,
         }
@@ -758,13 +1913,18 @@ impl Term {
         }
     }
 
+    /// The number of a reference.
+    pub fn ref_id(&self) -> Option<u64> {
+        match self { Term::Ref(id) => Some(*id), Term::Handle(h) => Some(h.id), _ => None }
+    }
+
     pub fn type_rank(&self) -> u8 {
         // Canonical Erlang term order:
         // number < atom < ref < fun < port < pid < tuple < map < nil < list < bitstring < native_record
         match self {
             Term::Int(_) | Term::BigInt(_) | Term::Float(_) => 0,
             Term::Atom(_) => 1,
-            Term::Ref(_) => 2,
+            Term::Ref(_) | Term::Handle(_) => 2,
             Term::Fun(_) => 3,
             Term::Port(_) => 4,
             Term::Pid(_) => 5,
@@ -781,74 +1941,64 @@ impl Term {
     pub fn is_integer(&self) -> bool { matches!(self, Term::Int(_) | Term::BigInt(_)) }
     pub fn is_number(&self) -> bool { matches!(self, Term::Int(_) | Term::BigInt(_) | Term::Float(_)) }
 
-    pub fn cons(h: Term, t: Term) -> Term { Term::Cons(Rc::new((h, t))) }
+    #[inline(always)]
+    pub fn cons(h: Term, t: Term) -> Term { Term::Cons(list::cons(h.into_raw(), t.into_raw())) }
     pub fn tuple(v: Vec<Term>) -> Term { Term::Tuple(Rc::new(v)) }
-    pub fn list(items: Vec<Term>) -> Term {
-        let mut acc = Term::Nil;
-        for item in items.into_iter().rev() {
-            acc = Term::cons(item, acc);
-        }
-        acc
-    }
+    pub fn list(items: Vec<Term>) -> Term { list::build(items, Term::Nil) }
+    /// A list of these elements and then `tail`.
+    pub fn list_with(items: Vec<Term>, tail: Term) -> Term { list::build(items, tail) }
+    /// A list of integers from 0 to 255 and then `tail`.
+    pub fn text(bytes: &[u8], tail: Term) -> Term { list::text(bytes, tail) }
     pub fn string(s: &str) -> Term {
-        let mut acc = Term::Nil;
-        for ch in s.chars().rev() {
-            acc = Term::cons(Term::Int(ch as i128), acc);
-        }
-        acc
+        if s.is_ascii() { Term::text(s.as_bytes(), Term::Nil) } else { Term::list(s.chars().map(|c| Term::Int(c as i64)).collect()) }
+    }
+
+    /// The elements of a list. None if this is not one.
+    pub fn cells(&self) -> list::Cells<'_> { list::Cells::new(self) }
+    pub fn is_list(&self) -> bool { matches!(self, Term::Nil | Term::Cons(_)) }
+
+    /// The bits of the term, which goes on being the owner of what they refer to.
+    #[inline(always)]
+    fn shallow(&self) -> std::mem::ManuallyDrop<Term> {
+        // SAFETY: the copy is never dropped.
+        unsafe { std::ptr::read(self as *const Term as *const std::mem::ManuallyDrop<Term>) }
     }
 
     pub fn to_vec(&self) -> Option<Vec<Term>> {
-        let mut out = Vec::new();
-        let mut cur = self;
-        loop {
-            match cur {
-                Term::Nil => return Some(out),
-                Term::Cons(pair) => {
-                    out.push(pair.0.clone());
-                    cur = &pair.1;
-                }
-                _ => return None,
-            }
-        }
+        let mut out = Vec::with_capacity(list::length(self)?);
+        out.extend(self.cells().map(|x| (*x).clone()));
+        Some(out)
     }
 
     pub fn to_string_lossy(&self) -> Option<String> {
-        let mut s = String::new();
-        let mut cur = self;
-        loop {
-            match cur {
-                Term::Nil => return Some(s),
-                Term::Cons(pair) => {
-                    if let Term::Int(c) = pair.0 {
-                        if let Some(ch) = char::from_u32(c as u32) {
-                            s.push(ch);
-                            cur = &pair.1;
-                            continue;
-                        }
-                    }
-                    return None;
-                }
-                _ => return None,
-            }
-        }
+        list::length(self)?;
+        self.cells().map(|x| match *x { Term::Int(c) => char::from_u32(c as u32), _ => None }).collect()
     }
 }
 
-// Global atom name comparison needs atom strings; we compare atoms by string in exact_cmp
 thread_local! {
-    static ATOM_NAMES_TL: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    /// The names of the atom table of this thread, to compare terms without it at hand.
+    static ATOM_NAMES: std::cell::Cell<*const (u64, &'static str)> = const { std::cell::Cell::new(std::ptr::null()) };
 }
 
-fn atom_name_tl(id: AtomId) -> &'static str {
-    ATOM_NAMES_TL.with(|names| names.borrow()[id as usize])
+pub fn cmp_atoms(a: AtomId, b: AtomId) -> Ordering {
+    if a == b { return Ordering::Equal; }
+    // SAFETY: atoms only come from the table, which sets this whenever it grows and lives as long as the VM.
+    let (a, b) = unsafe { let names = ATOM_NAMES.get(); (&*names.add(a as usize), &*names.add(b as usize)) };
+    a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1))
+}
+
+/// The first bytes of the name of an atom, as a number.
+pub fn atom_order(a: AtomId) -> u64 {
+    // SAFETY: as above.
+    unsafe { (*ATOM_NAMES.get().add(a as usize)).0 }
 }
 
 pub fn cmp_numbers(a: &Term, b: &Term) -> Ordering {
     match (a, b) {
         (Term::Int(x), Term::Int(y)) => x.cmp(y),
-        (Term::Int(x), Term::BigInt(y)) => BigInt::from_i128(*x).cmp(y),
-        (Term::BigInt(x), Term::Int(y)) => (**x).cmp(&BigInt::from_i128(*y)),
+        (Term::Int(x), Term::BigInt(y)) => BigInt::from_i128(*x as i128).cmp(y),
+        (Term::BigInt(x), Term::Int(y)) => (**x).cmp(&BigInt::from_i128(*y as i128)),
         (Term::BigInt(x), Term::BigInt(y)) => x.cmp(y),
         (Term::Float(x), Term::Float(y)) => {
             if *x == *y { Ordering::Equal } else if *x < *y { Ordering::Less } else { Ordering::Greater }
@@ -921,15 +2071,20 @@ pub fn term_cmp(a: &Term, b: &Term, exact: bool) -> Ordering {
             }
         }
         (Term::Atom(x), Term::Atom(y)) => {
-            if x == y { Ordering::Equal } else { atom_name_tl(*x).cmp(&atom_name_tl(*y)) }
+            cmp_atoms(*x, *y)
         }
-        (Term::Ref(x), Term::Ref(y)) => x.cmp(y),
-        (Term::Port(x), Term::Port(y)) => x.cmp(y),
-        (Term::Pid(x), Term::Pid(y)) => x.cmp(y),
+        (Term::Ref(_) | Term::Handle(_), Term::Ref(_) | Term::Handle(_)) => dist::cmp_refs(a, b),
+        (Term::Port(x), Term::Port(y)) | (Term::Pid(x), Term::Pid(y)) => dist::cmp_ids(*x, *y),
         (Term::Nil, Term::Nil) => Ordering::Equal,
         (Term::Cons(x), Term::Cons(y)) => {
-            let c = term_cmp(&x.0, &y.0, exact);
-            if c != Ordering::Equal { c } else { term_cmp(&x.1, &y.1, exact) }
+            if x.is(y) { return Ordering::Equal; }
+            let (mut x, mut y) = (a.cells(), b.cells());
+            while let (Term::Cons(_), Term::Cons(_)) = (x.rest(), y.rest()) {
+                let (Some(h), Some(k)) = (x.next(), y.next()) else { unreachable!() };
+                let c = term_cmp(&h, &k, exact);
+                if c != Ordering::Equal { return c; }
+            }
+            term_cmp(x.rest(), y.rest(), exact)
         }
         (Term::Tuple(x), Term::Tuple(y)) => {
             if x.len() != y.len() { return x.len().cmp(&y.len()); }
@@ -953,13 +2108,13 @@ pub fn term_cmp(a: &Term, b: &Term, exact: bool) -> Ordering {
         }
         (Term::Bin(x), Term::Bin(y)) => x.cmp_bits(y),
         (Term::NativeRec(x), Term::NativeRec(y)) => {
-            let c = atom_name_tl(x.module).cmp(&atom_name_tl(y.module));
+            let c = cmp_atoms(x.module, y.module);
             if c != Ordering::Equal { return c; }
-            let c2 = atom_name_tl(x.name).cmp(&atom_name_tl(y.name));
+            let c2 = cmp_atoms(x.name, y.name);
             if c2 != Ordering::Equal { return c2; }
             if x.fields.len() != y.fields.len() { return x.fields.len().cmp(&y.fields.len()); }
             for ((kx, vx), (ky, vy)) in x.fields.iter().zip(y.fields.iter()) {
-                let ck = atom_name_tl(*kx).cmp(&atom_name_tl(*ky));
+                let ck = cmp_atoms(*kx, *ky);
                 if ck != Ordering::Equal { return ck; }
                 let cv = term_cmp(vx, vy, exact);
                 if cv != Ordering::Equal { return cv; }
@@ -977,19 +2132,28 @@ pub fn term_eq_exact(a: &Term, b: &Term) -> bool {
     match (a, b) {
         (Term::Int(x), Term::Int(y)) => x == y,
         (Term::BigInt(x), Term::BigInt(y)) => x == y,
-        (Term::Int(x), Term::BigInt(y)) => BigInt::from_i128(*x) == **y,
-        (Term::BigInt(x), Term::Int(y)) => **x == BigInt::from_i128(*y),
+        (Term::Int(x), Term::BigInt(y)) => BigInt::from_i128(*x as i128) == **y,
+        (Term::BigInt(x), Term::Int(y)) => **x == BigInt::from_i128(*y as i128),
         (Term::Float(x), Term::Float(y)) => x.to_bits() == y.to_bits(),
         (Term::Atom(x), Term::Atom(y)) => x == y,
         (Term::Nil, Term::Nil) => true,
         (Term::Pid(x), Term::Pid(y)) => x == y,
         (Term::Port(x), Term::Port(y)) => x == y,
         (Term::Ref(x), Term::Ref(y)) => x == y,
-        (Term::Cons(x), Term::Cons(y)) => term_eq_exact(&x.0, &y.0) && term_eq_exact(&x.1, &y.1),
+        (Term::Ref(_) | Term::Handle(_), Term::Ref(_) | Term::Handle(_)) => a.ref_id() == b.ref_id(),
+        (Term::Cons(x), Term::Cons(y)) => {
+            if x.is(y) { return true; }
+            let (mut x, mut y) = (a.cells(), b.cells());
+            while let (Term::Cons(_), Term::Cons(_)) = (x.rest(), y.rest()) {
+                let (Some(h), Some(k)) = (x.next(), y.next()) else { unreachable!() };
+                if !term_eq_exact(&h, &k) { return false; }
+            }
+            term_eq_exact(x.rest(), y.rest())
+        }
         (Term::Tuple(x), Term::Tuple(y)) => {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| term_eq_exact(a, b))
         }
-        (Term::Bin(x), Term::Bin(y)) => x.cmp_bits(y) == Ordering::Equal,
+        (Term::Bin(x), Term::Bin(y)) => x.bit_len() == y.bit_len() && x.cmp_bits(y) == Ordering::Equal,
         (Term::Map(x), Term::Map(y)) => {
             x.len() == y.len()
                 && x.iter().zip(y.iter()).all(|((kx, vx), (ky, vy))| {
@@ -1012,6 +2176,11 @@ pub fn term_eq_exact(a: &Term, b: &Term) -> bool {
                 FunVal::Export { module: m1, func: f1, arity: a1 },
                 FunVal::Export { module: m2, func: f2, arity: a2 },
             ) => m1 == m2 && f1 == f2 && a1 == a2,
+            (
+                FunVal::Unknown { module: m1, index: i1, md5: d1, env: e1, .. },
+                FunVal::Unknown { module: m2, index: i2, md5: d2, env: e2, .. },
+            ) => m1 == m2 && i1 == i2 && d1 == d2 && e1.len() == e2.len()
+                && e1.iter().zip(e2.iter()).all(|(a, b)| term_eq_exact(a, b)),
             _ => false,
         },
         _ => false,
@@ -1040,7 +2209,8 @@ impl Ord for OrdTerm {
 #[derive(Clone, Debug)]
 pub enum Arg {
     U(usize),
-    I(i128),
+    I(i64),
+    /// An integer that does not fit in `I`.
     BigI(Rc<BigInt>),
     A(AtomId), // 0 means Nil
     X(usize),
@@ -1048,14 +2218,14 @@ pub enum Arg {
     F(usize),
     Fr(usize),
     Lit(usize),
-    List(Vec<Arg>),
-    Alloc(Vec<(usize, usize)>),
+    List(Box<Vec<Arg>>),
+    Alloc,
 }
 
 #[derive(Clone, Debug)]
 pub struct Instr {
     pub op: u8,
-    pub args: Vec<Arg>,
+    pub args: Box<[Arg]>,
 }
 
 #[derive(Clone, Debug)]
@@ -1107,6 +2277,33 @@ const OP_NIF: u8 = 254;
 /// Internal instruction: the same for a BIF that kylix_bif::try_bif implements.
 const OP_BIF: u8 = 253;
 
+/// Prefix of the name under which the original of a replaced function is called.
+pub const INHERITED: &str = "inherited ";
+
+/// What a module with `-helper(Module)` does to one function of that module.
+#[derive(Clone)]
+pub struct Helper {
+    pub by: AtomId,
+    /// Replace an existing function instead of adding one.
+    pub replace: bool,
+    /// The -vsn of the module it was made for.
+    version: Option<Term>,
+    pub state: HelperState,
+}
+
+/// Waiting for the module to be loaded, in use, or why not.
+#[derive(Clone, Copy, PartialEq)]
+pub enum HelperState { Waiting, Active, Ignored(&'static str) }
+
+/// The function that is wrong, if it is one, and why.
+pub type HelperError = (Option<(AtomId, AtomId, usize)>, &'static str);
+
+struct HelperSpec { target: AtomId, version: Option<Term>, replace: Vec<(AtomId, usize)>, functions: Vec<(AtomId, usize)> }
+
+fn flatten(t: &Term, out: &mut Vec<Term>) {
+    match t.to_vec() { Some(items) => items.iter().for_each(|i| flatten(i, out)), None => out.push(t.clone()) }
+}
+
 pub struct BeamModule {
     pub name: AtomId,
     pub atoms: Vec<AtomId>, // 1-indexed in BEAM; atoms[0] is dummy
@@ -1116,7 +2313,12 @@ pub struct BeamModule {
     pub lambdas: Vec<FunEntry>,
     pub literals: Vec<Term>,
     pub strings: Vec<u8>,
+    /// The Code, LitT and Line chunks, until something runs in the module.
+    /// Most modules of a release are loaded and never called.
+    packed: Option<[Box<[u8]>; 3]>,
+    pub on_load: bool,
     pub code: Rc<Vec<Instr>>,
+    pub compact: Option<Box<Compact>>,
     pub labels: Vec<usize>, // label -> pc in `code`
     pub functions: Vec<(usize, AtomId, usize)>, // func_info pc, name, arity
     pub lines: Vec<(usize, i128)>, // Line chunk: (index in `files`, line)
@@ -1137,9 +2339,71 @@ impl BeamModule {
             let (Arg::A(f), Arg::U(arity)) = (&self.code[pc].args[1], &self.code[pc].args[2]) else { continue };
             let name = atoms.get(self.atoms[*f as usize]);
             if let Some(i) = stubs.iter().position(|(n, a)| *n == name && a == arity) {
-                Rc::make_mut(&mut self.code)[pc + 2] = Instr { op: OP_NIF, args: vec![Arg::U(lib), Arg::U(i), Arg::U(*arity)] };
+                Rc::make_mut(&mut self.code)[pc + 2] = Instr { op: OP_NIF, args: [Arg::U(lib), Arg::U(i), Arg::U(*arity)].into() };
             }
         }
+    }
+
+    /// Decode the code when the module is first entered. `load_beam_bytes` checked it.
+    fn unpack(&mut self, atoms: &mut AtomTable) {
+        let Some([code_chunk, literals, line]) = self.packed.take() else { return };
+        self.literals = decode_literals(&literals, atoms).unwrap();
+        let (mut code, mut functions) = (vec![], vec![]);
+        let mut labels = vec![0; read_u32_be(&code_chunk, 12) as usize + 2];
+        decode_code(&code_chunk, |op, args| {
+            match (op, &args[..]) {
+                (1, [Arg::U(label)]) => {
+                    if *label >= labels.len() { labels.resize(label + 1, 0); }
+                    labels[*label] = code.len();
+                }
+                (2, [_, Arg::A(f), Arg::U(arity)]) => functions.push((code.len(), self.atoms[*f as usize], *arity)),
+                _ => {}
+            }
+            code.push(Instr { op, args: args.into() });
+        }).unwrap();
+        code.shrink_to_fit();
+        (self.code, self.labels, self.functions) = (Rc::new(code), labels, functions);
+        let (lines, files) = decode_lines(&line).unwrap();
+        self.lines = lines;
+        self.files = std::iter::once(format!("{}.erl", atoms.get(self.name))).chain(files).collect();
+        if let Some(lib) = NIF_LIBS.iter().position(|l| l.0 == atoms.get(self.name)) { self.link_nifs(lib, atoms); }
+        self.link_bifs(atoms);
+    }
+
+    /// Make every call of a function go to the one of the same name in the module `to`, or back to
+    /// its own code. That code stays, exported under the name `inherited`. Code is only added, so
+    /// processes in the middle of the function go on.
+    fn redirect(&mut self, f: AtomId, arity: usize, inherited: AtomId, to: Option<AtomId>) {
+        let Some(i) = self.functions.iter().position(|x| (x.1, x.2) == (f, arity)) else { return };
+        let pc = self.functions[i].0;
+        let Some(&Arg::U(entry)) = self.code[pc + 1].args.first() else { return };
+        let end = self.functions.get(i + 1).map_or(self.code.len(), |x| x.0);
+        let code = Rc::make_mut(&mut self.code);
+        let labels = &mut self.labels;
+        let own = *self.exports.entry((inherited, arity)).or_insert_with(|| {
+            fn replace(args: &mut [Arg], from: usize, to: usize) {
+                for a in args {
+                    match a { Arg::F(l) if *l == from => *l = to, Arg::List(items) => replace(items, from, to), _ => {} }
+                }
+            }
+            labels.push(labels[entry]);
+            // A receive loop may go back to the entry, which is not a call.
+            for instr in &mut code[pc + 2..end] {
+                if !matches!(instr.op, 4..=6) { replace(&mut instr.args, entry, labels.len() - 1); }
+            }
+            labels.len() - 1
+        });
+        self.labels[entry] = match to {
+            None => self.labels[own],
+            Some(to) => {
+                self.imports.push((to, f, arity));
+                let jump = Instr { op: 78, args: [Arg::U(arity), Arg::U(self.imports.len() - 1)].into() };
+                self.functions.push((code.len(), f, arity));
+                code.extend([code[pc].clone(), code[pc + 1].clone(), jump]);
+                code.len() - 2
+            }
+        };
+        self.compact = None;
     }
 
     /// The same for BIFs, which a module can also call as local functions.
@@ -1147,7 +2411,7 @@ impl BeamModule {
         for &(pc, name, arity) in &self.functions {
             if self.code[pc + 1].op != 1 || !kylix_bif::otp_native::is_native(atoms.get(self.name), atoms.get(name), arity) { continue; }
             self.imports.push((self.name, name, arity));
-            Rc::make_mut(&mut self.code)[pc + 2] = Instr { op: OP_BIF, args: vec![Arg::U(self.imports.len() - 1)] };
+            Rc::make_mut(&mut self.code)[pc + 2] = Instr { op: OP_BIF, args: [Arg::U(self.imports.len() - 1)].into() };
         }
     }
 }
@@ -1185,7 +2449,7 @@ fn decode_compact_arg(data: &[u8], pos: &mut usize) -> Result<Arg, String> {
                 for _ in 0..len {
                     items.push(decode_compact_arg(data, pos)?);
                 }
-                Ok(Arg::List(items))
+                Ok(Arg::List(Box::new(items)))
             }
             2 => {
                 let r = match decode_compact_arg(data, pos)? {
@@ -1199,13 +2463,8 @@ fn decode_compact_arg(data: &[u8], pos: &mut usize) -> Result<Arg, String> {
                     Arg::U(n) => n,
                     other => return Err(format!("expected U len for alloc, got {:?}", other)),
                 };
-                let mut items = Vec::with_capacity(len);
-                for _ in 0..len {
-                    let k = match decode_compact_arg(data, pos)? { Arg::U(n) => n, _ => 0 };
-                    let v = match decode_compact_arg(data, pos)? { Arg::U(n) => n, _ => 0 };
-                    items.push((k, v));
-                }
-                Ok(Arg::Alloc(items))
+                for _ in 0..2 * len { decode_compact_arg(data, pos)?; }
+                Ok(Arg::Alloc)
             }
             4 => {
                 let idx = match decode_compact_arg(data, pos)? {
@@ -1263,12 +2522,15 @@ fn decode_compact_arg(data: &[u8], pos: &mut usize) -> Result<Arg, String> {
 
     Ok(match tag {
         0 => Arg::U(val_i128 as usize),
-        1 => if is_big { Arg::BigI(Rc::new(big_opt.unwrap())) } else { Arg::I(val_i128) },
+        1 => match i64::try_from(val_i128) {
+            Ok(n) if !is_big => Arg::I(n),
+            _ => Arg::BigI(Rc::new(big_opt.unwrap_or_else(|| BigInt::from_i128(val_i128)))),
+        },
         2 => Arg::A(val_i128 as u32),
         3 => Arg::X(val_i128 as usize),
         4 => Arg::Y(val_i128 as usize),
         5 => Arg::F(val_i128 as usize),
-        6 => Arg::I(val_i128),
+        6 => Arg::I(val_i128 as i64),
         _ => return Err(format!("unknown tag {}", tag)),
     })
 }
@@ -1336,6 +2598,7 @@ fn op_arity(op: u8) -> Result<usize, String> {
         124 => 5, // gc_bif1
         125 => 6, // gc_bif2
         129 => 2, // is_bitstr
+        131 => 3, // bs_test_unit
         132 => 4, // bs_match_string
         133 => 0, // bs_init_writable
         136 => 2, // trim
@@ -1388,6 +2651,53 @@ fn op_arity(op: u8) -> Result<usize, String> {
         191 => 5, // get_record_field
         _ => return Err(format!("unsupported BEAM opcode {}", op)),
     })
+}
+
+fn decode_literals(chunk: &[u8], atoms: &mut AtomTable) -> Result<Vec<Term>, String> {
+    if chunk.is_empty() { return Ok(vec![]); }
+    let raw;
+    let data = if read_u32_be(chunk, 0) == 0 { &chunk[4..] } else { raw = zlib_nif::uncompress(&chunk[4..])?.0; &raw[..] };
+    let mut p = 4;
+    (0..read_u32_be(data, 0)).map(|_| {
+        let size = read_u32_be(data, p) as usize;
+        p += 4 + size;
+        Ok(kylix_bif::decode_etf(&data[p - size..p], atoms)?.0)
+    }).collect()
+}
+
+fn decode_code(chunk: &[u8], mut each: impl FnMut(u8, Vec<Arg>)) -> Result<(), String> {
+    if chunk.is_empty() { return Err("missing Code chunk".into()); }
+    let mut p = 4 + read_u32_be(chunk, 0) as usize;
+    while p < chunk.len() {
+        let op = chunk[p];
+        p += 1;
+        let args = (0..op_arity(op)?).map(|_| decode_compact_arg(chunk, &mut p)).collect::<Result<_, _>>()?;
+        each(op, args);
+        if op == 3 { break; } // int_code_end
+    }
+    Ok(())
+}
+
+/// The Line chunk: (file, line) of each location and the files after file 0, the module itself.
+fn decode_lines(l: &[u8]) -> Result<(Vec<(usize, i128)>, Vec<String>), String> {
+    let (mut lines, mut files) = (vec![], vec![]);
+    if l.is_empty() { return Ok((lines, files)); }
+    let (num_lines, num_files) = (read_u32_be(l, 12) as usize, read_u32_be(l, 16) as usize);
+    let (mut p, mut file) = (20, 0);
+    while lines.len() < num_lines {
+        match decode_compact_arg(l, &mut p)? {
+            Arg::A(f) => file = f as usize,
+            Arg::I(n) => lines.push((file, n as i128)),
+            Arg::U(n) => lines.push((file, n as i128)),
+            _ => return Err("bad Line chunk".into()),
+        }
+    }
+    for _ in 0..num_files {
+        let n = u16::from_be_bytes([l[p], l[p + 1]]) as usize;
+        files.push(String::from_utf8_lossy(&l[p + 2..p + 2 + n]).into_owned());
+        p += 2 + n;
+    }
+    Ok((lines, files))
 }
 
 pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule, String> {
@@ -1496,27 +2806,9 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
     // 6. String table (StrT)
     let strings = chunks.get(b"StrT").map(|s| s.to_vec()).unwrap_or_default();
 
-    // 7. Literal table (LitT)
-    let mut literals = Vec::new();
-    if let Some(lt) = chunks.get(b"LitT") {
-        let uncomp_sz = read_u32_be(lt, 0);
-        let raw_buf: Vec<u8>;
-        let lit_data: &[u8] = if uncomp_sz == 0 {
-            &lt[4..]
-        } else {
-            raw_buf = zlib_nif::uncompress(&lt[4..])?.0;
-            &raw_buf
-        };
-        let n = read_u32_be(lit_data, 0) as usize;
-        let mut p = 4usize;
-        for _ in 0..n {
-            let sz = read_u32_be(lit_data, p) as usize;
-            p += 4;
-            let term = kylix_bif::decode_etf(&lit_data[p..p + sz], atoms)?.0;
-            p += sz;
-            literals.push(term);
-        }
-    }
+    // 7. Literals: decoded now to check them and to create their atoms.
+    let packed: [Box<[u8]>; 3] = [b"Code", b"LitT", b"Line"].map(|tag| chunks.get(tag).map(|c| c[..].into()).unwrap_or_default());
+    let literals = decode_literals(&packed[1], atoms)?;
 
     // 8. Attr & CInf
     let attrs = if let Some(a) = chunks.get(b"Attr") {
@@ -1572,56 +2864,10 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
         }
     }
 
-    // 10. Code chunk
-    let code_chunk = chunks.get(b"Code").ok_or("missing Code chunk")?;
-    let sub_size = read_u32_be(code_chunk, 0) as usize;
-    let num_labels = read_u32_be(code_chunk, 12) as usize;
-    let mut labels = vec![0usize; num_labels + 2];
-    let mut code = Vec::new();
-    let mut p = 4 + sub_size;
-    while p < code_chunk.len() {
-        let op = code_chunk[p];
-        p += 1;
-        let arity = op_arity(op)?;
-        let mut args = Vec::with_capacity(arity);
-        for _ in 0..arity {
-            args.push(decode_compact_arg(code_chunk, &mut p)?);
-        }
-        if op == 1 {
-            if let Arg::U(lbl) = args[0] {
-                if lbl >= labels.len() { labels.resize(lbl + 1, 0); }
-                labels[lbl] = code.len();
-            }
-        }
-        code.push(Instr { op, args });
-        if op == 3 { break; } // int_code_end
-    }
-
-    let functions = code.iter().enumerate().filter(|(_, i)| i.op == 2).filter_map(|(pc, i)| match (&i.args[1], &i.args[2]) {
-        (Arg::A(f), Arg::U(arity)) => Some((pc, mod_atoms[*f as usize], *arity)),
-        _ => None,
-    }).collect();
-
-    // 11. Line table (Line): file 0 is the module itself
-    let (mut lines, mut files) = (Vec::new(), vec![format!("{}.erl", atoms.get(mod_name))]);
-    if let Some(l) = chunks.get(b"Line") {
-        let (num_lines, num_files) = (read_u32_be(l, 12) as usize, read_u32_be(l, 16) as usize);
-        let (mut p, mut file) = (20, 0);
-        while lines.len() < num_lines {
-            match decode_compact_arg(l, &mut p)? {
-                Arg::A(f) => file = f as usize,
-                Arg::I(n) => lines.push((file, n)),
-                Arg::U(n) => lines.push((file, n as i128)),
-                _ => return Err("bad Line chunk".into()),
-            }
-        }
-        for _ in 0..num_files {
-            let n = u16::from_be_bytes([l[p], l[p + 1]]) as usize;
-            files.push(String::from_utf8_lossy(&l[p + 2..p + 2 + n]).into_owned());
-            p += 2 + n;
-        }
-    }
-
+    // 10. Code: also checked now and decoded when it runs.
+    let mut on_load = false;
+    decode_code(&packed[0], |op, _| on_load |= op == 149)?;
+    decode_lines(&packed[2])?;
     let md5 = kylix_bif::module_md5(|tag| chunks.get(tag).map(|c| &c[..]));
 
     Ok(BeamModule {
@@ -1631,13 +2877,16 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
         exports,
         locals,
         lambdas,
-        literals,
+        literals: vec![],
         strings,
-        code: Rc::new(code),
-        labels,
-        functions,
-        lines,
-        files,
+        packed: Some(packed),
+        on_load,
+        code: Rc::default(),
+        labels: vec![],
+        compact: None,
+        functions: vec![],
+        lines: vec![],
+        files: vec![],
         attrs,
         compile_info,
         md5,
@@ -1653,7 +2902,48 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
 pub struct Frame {
     pub saved_cp: Option<(usize, usize)>,
     pub base: usize, // previous cur_base into proc.y_stack
-    pub size: usize, // previous cur_size
+    pub size: u32, // previous cur_size
+    /// How many more frames are below that differ only in the base, `size` less each time.
+    pub again: u32,
+}
+
+impl Process {
+    /// A new frame. A function that calls itself from one place adds one to a count.
+    #[inline(always)]
+    fn push_frame(&mut self, size: usize) {
+        let (base, old) = (self.cur_base, self.cur_size);
+        (self.cur_base, self.cur_size) = (self.y_stack.len(), size);
+        if let Some(f) = self.frames.last_mut() {
+            if f.base + old == base && f.size as usize == old && f.again < u32::MAX
+                && matches!((&f.saved_cp, &self.cp), (Some(a), Some(b)) if a.1 == b.1 && a.0 == b.0) {
+                (f.base, f.again) = (base, f.again + 1);
+                self.cp = None;
+                return;
+            }
+        }
+        self.frames.reserve(1);
+        // SAFETY: there is room for one more, and all of it is written.
+        unsafe {
+            let f = self.frames.as_mut_ptr().add(self.frames.len());
+            copy_words(&self.cp, &raw mut (*f).saved_cp);
+            (&raw mut (*f).base).write(base);
+            (&raw mut (*f).size).write(old as u32);
+            (&raw mut (*f).again).write(0);
+            self.frames.set_len(self.frames.len() + 1);
+        }
+        self.cp = None;
+    }
+
+    /// Back to the frame before and its return address, but for the registers of this one.
+    #[inline(always)]
+    fn pop_frame(&mut self) -> bool {
+        let Some(f) = self.frames.last_mut() else { return false };
+        // SAFETY: both are return addresses.
+        unsafe { copy_words(&f.saved_cp, &mut self.cp); }
+        (self.cur_base, self.cur_size) = (f.base, f.size as usize);
+        if f.again > 0 { (f.base, f.again) = (f.base - f.size as usize, f.again - 1); } else { self.frames.pop(); }
+        true
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1665,6 +2955,8 @@ pub enum ProcState {
 
 pub struct Process {
     pub pid: u64,
+    /// The registers: a full set while the process has live values in them,
+    /// only the arguments before its first run and nothing in a receive.
     pub x: Vec<Term>,
     pub f: Vec<f64>,
     pub y_stack: Vec<Term>,
@@ -1680,9 +2972,18 @@ pub struct Process {
     pub dict: BTreeMap<OrdTerm, Term>,
     pub state: ProcState,
     pub last_exc: Option<(AtomId, Term, Term)>,
-    pub links: Vec<u64>,
-    pub monitors: Vec<(u64, u64)>,
-    pub monitored_by: Vec<Monitor>,
+    pub links: BTreeSet<u64>,
+    /// Monitored processes and those monitoring this one, by reference.
+    pub monitors: BTreeMap<u64, u64>,
+    pub monitored_by: BTreeMap<u64, Box<Monitor>>,
+    /// Active aliases of this process.
+    pub aliases: Vec<u64>,
+    /// Whether it may own tables, ports, files or zlib streams, to be looked for when it exits.
+    pub owner: bool,
+    /// Whether it is in the run queue.
+    queued: bool,
+    /// Its earliest entry in `Vm::sleepers`.
+    alarm: Option<Instant>,
     pub trap_exit: bool,
     pub name: Option<AtomId>,
     pub pending_call: Option<(u64, u64, Option<Instant>)>,
@@ -1699,10 +3000,10 @@ impl Process {
     pub fn new(pid: u64, mod_id: usize, pc: usize) -> Self {
         Self {
             pid,
-            x: vec![Term::Nil; 256],
-            f: vec![0.0; 16],
-            y_stack: Vec::with_capacity(256),
-            frames: Vec::with_capacity(64),
+            x: Vec::new(),
+            f: Vec::new(),
+            y_stack: Vec::new(),
+            frames: Vec::new(),
             cur_base: 0,
             cur_size: 0,
             mod_id,
@@ -1715,9 +3016,13 @@ impl Process {
             state: ProcState::Runnable,
             suspended: 0,
             last_exc: None,
-            links: Vec::new(),
-            monitors: Vec::new(),
-            monitored_by: Vec::new(),
+            links: BTreeSet::new(),
+            monitors: BTreeMap::new(),
+            monitored_by: BTreeMap::new(),
+            aliases: Vec::new(),
+            owner: false,
+            queued: false,
+            alarm: None,
             trap_exit: false,
             name: None,
             pending_call: None,
@@ -1729,12 +3034,12 @@ impl Process {
     }
 }
 
+/// Size of a set of X registers.
+const REGISTERS: usize = 256;
+
 pub struct VmTimer {
-    pub ref_id: u64,
     pub dest: Term,
     pub msg: Term,
-    pub deadline: Instant,
-    pub interval: Option<Duration>,
     pub is_timer_msg: bool, // true for start_timer ({timeout, Ref, Msg}), false for send_after (Msg)
 }
 
@@ -1742,19 +3047,27 @@ pub struct Vm {
     pub atoms: AtomTable,
     pub modules: Vec<BeamModule>,
     pub mod_by_name: IdMap<AtomId, usize>,
-    pub code_paths: Vec<PathBuf>,
-    /// OTP root directory (holds `lib`), as given by `init:get_argument(root)`.
-    pub otp_root: PathBuf,
+    /// Memory for the binary being built.
+    building: Vec<u8>,
+    /// The functions that helpers replace, or add to other modules.
+    pub helpers: HashMap<(AtomId, AtomId, usize), Helper>,
+    /// Changes with `mod_by_name` and `helpers`.
+    pub code_version: u32,
     /// Index of the process running a BIF, the parent of what it spawns.
     pub current: Option<usize>,
     pub system_logger: Option<Term>,
     /// Code accepted by prepare_loading/2, by reference.
-    pub prepared: HashMap<u64, (AtomId, Vec<u8>)>,
-    /// Compiled regular expressions by reference, and by pattern and options.
-    pub regexes: HashMap<u64, Rc<kylix_bif::regex::Regex>>,
+    pub prepared: HashMap<u64, BeamModule>,
+    /// Recently compiled regular expressions.
     pub regex_cache: HashMap<(Vec<u8>, kylix_bif::regex::Options), Rc<kylix_bif::regex::Regex>>,
     ttys: tty_nif::Ttys,
+    /// The process table. The places of exited processes are used again.
     pub procs: Vec<Process>,
+    free: Vec<usize>,
+    /// Exited processes whose place is not free yet.
+    dead: Vec<usize>,
+    /// Register sets of nobody. Their old values are garbage, dropped when the VM goes idle.
+    registers: Vec<(Vec<Term>, Vec<f64>)>,
     /// Whether M:F/A is served by `try_bif`.
     pub native: IdMap<(AtomId, AtomId, usize), bool>,
     pub pid_to_idx: IdMap<u64, usize>,
@@ -1769,23 +3082,27 @@ pub struct Vm {
     pub aliases: HashMap<u64, (u64, AliasMode)>, // alias ref_id -> owner pid
     inet: inet_drv::Driver,
     pub sockets: HashMap<u64, inet_drv::Sock>,
-    pub timers: Vec<VmTimer>,
+    /// Timers by time and reference, and the time of each reference.
+    pub timers: BTreeMap<(Instant, u64), VmTimer>,
+    pub timer_time: HashMap<u64, Instant>,
+    /// Processes to wake: time, index and pid. An entry may be outdated, as a
+    /// process that keeps receiving with a timeout moves its entry only when it is due.
+    sleepers: BinaryHeap<Reverse<(Instant, usize, u64)>>,
+    /// While there is work, when to look at the sockets again.
+    next_poll: Instant,
     pub app_env: HashMap<(AtomId, AtomId), Term>,
     pub started_apps: Vec<AtomId>,
     pub persistent_terms: BTreeMap<OrdTerm, Term>,
-    /// The values of atomics and counters, and whether they are signed.
-    pub atomics: HashMap<u64, (Vec<i64>, bool)>,
     pub system_monitor: Option<Term>,
     pub last_now: u128,
     pub files: file_nif::Files,
     pub zlib: HashMap<u64, zlib_nif::Stream>,
     pub unbound_local_ports: std::collections::HashSet<u64>,
-    pub plain_args: Vec<String>,
-    pub node_name: String,
-    pub cookie: String,
-    dist: Option<kylix_dist::Dist>,
-    pub keepalive: bool,
-    pub cli_args: HashMap<String, Vec<String>>,
+    /// What statistics/1 gave last.
+    pub statistics: HashMap<&'static str, i128>,
+    pub dist: dist::Dist,
+    /// Monitors of processes in other nodes, by reference: they end with the connection.
+    pub remote_monitors: BTreeMap<u64, (AtomId, Monitor)>,
     pub last_undef: Option<String>,
     pub start_time: Instant,
     pub halted: Option<i32>,
@@ -1818,21 +3135,24 @@ impl Exc {
 }
 
 impl Vm {
-    pub fn new(code_paths: Vec<PathBuf>) -> Self {
+    pub fn new() -> Self {
         let atoms = AtomTable::new();
         Self {
             atoms,
             modules: Vec::new(),
             mod_by_name: IdMap::default(),
-            code_paths,
-            otp_root: PathBuf::new(),
+            building: Vec::new(),
+            helpers: HashMap::new(),
+            code_version: 1,
             current: None,
             system_logger: None,
             prepared: HashMap::new(),
-            regexes: HashMap::new(),
             regex_cache: HashMap::new(),
             ttys: Default::default(),
             procs: Vec::new(),
+            free: Vec::new(),
+            dead: Vec::new(),
+            registers: Vec::new(),
             native: IdMap::default(),
             pid_to_idx: IdMap::default(),
             run_queue: VecDeque::new(),
@@ -1846,22 +3166,21 @@ impl Vm {
             aliases: HashMap::new(),
             inet: Default::default(),
             sockets: HashMap::new(),
-            timers: Vec::new(),
+            timers: BTreeMap::new(),
+            timer_time: HashMap::new(),
+            sleepers: BinaryHeap::new(),
+            next_poll: Instant::now(),
             app_env: HashMap::new(),
             started_apps: Vec::new(),
             persistent_terms: BTreeMap::new(),
-            atomics: HashMap::new(),
             system_monitor: None,
             last_now: 0,
             files: Default::default(),
             zlib: HashMap::new(),
             unbound_local_ports: std::collections::HashSet::new(),
-            plain_args: Vec::new(),
-            node_name: "nonode@nohost".to_string(),
-            dist: None,
-            cookie: "nocookie".to_string(),
-            keepalive: false,
-            cli_args: HashMap::new(),
+            statistics: HashMap::new(),
+            dist: Default::default(),
+            remote_monitors: BTreeMap::new(),
             last_undef: None,
             start_time: Instant::now(),
             halted: None,
@@ -1870,50 +3189,52 @@ impl Vm {
 
     pub fn link_procs(&mut self, pid1: u64, pid2: u64) {
         if pid1 == pid2 { return; }
-        if let (Some(&i1), Some(&i2)) = (self.pid_to_idx.get(&pid1), self.pid_to_idx.get(&pid2)) {
-            if matches!(self.procs[i2].state, ProcState::Exited(_)) {
-                let reason = match &self.procs[i2].state {
-                    ProcState::Exited(r) => r.clone(),
-                    _ => Term::Atom(self.intern("noproc")),
-                };
-                self.deliver_exit_signal(Term::Pid(pid2), pid1, reason);
-                return;
+        if dist::is_external(pid2) { return self.link_remote(pid1, pid2); }
+        let alive = |vm: &Self, pid| vm.pid_to_idx.get(&pid).copied().filter(|&i| !matches!(vm.procs[i].state, ProcState::Exited(_)));
+        match (alive(self, pid1), alive(self, pid2)) {
+            (Some(i1), Some(i2)) => {
+                self.procs[i1].links.insert(pid2);
+                self.procs[i2].links.insert(pid1);
             }
-            if !self.procs[i1].links.contains(&pid2) { self.procs[i1].links.push(pid2); }
-            if !self.procs[i2].links.contains(&pid1) { self.procs[i2].links.push(pid1); }
+            _ => {
+                let noproc = Term::Atom(self.intern("noproc"));
+                self.deliver_exit_signal(Term::Pid(pid2), pid1, noproc);
+            }
         }
     }
 
     pub fn unlink_procs(&mut self, pid1: u64, pid2: u64) {
+        if dist::is_external(pid2) { return self.unlink_remote(pid1, pid2); }
         if let Some(&i1) = self.pid_to_idx.get(&pid1) {
-            self.procs[i1].links.retain(|&p| p != pid2);
+            self.procs[i1].links.remove(&pid2);
         }
         if let Some(&i2) = self.pid_to_idx.get(&pid2) {
-            self.procs[i2].links.retain(|&p| p != pid1);
+            self.procs[i2].links.remove(&pid1);
         }
     }
 
     pub fn monitor_proc(&mut self, watcher: u64, target: Option<u64>, object: Term, tag: Option<Term>, alias: Option<AliasMode>) -> u64 {
         let reference = self.next_ref;
         self.next_ref += 1;
-        if let Some(mode) = alias { self.aliases.insert(reference, (watcher, mode)); }
+        if let Some(mode) = alias { self.add_alias(reference, watcher, mode); }
         let tag = tag.unwrap_or_else(|| Term::Atom(self.intern("DOWN")));
         let monitor = Monitor { reference, watcher, tag, object };
         let alive = target.and_then(|t| self.pid_to_idx.get(&t).copied())
             .filter(|&i| !matches!(self.procs[i].state, ProcState::Exited(_)));
         match alive {
             Some(i) => {
-                self.procs[i].monitored_by.push(monitor);
-                if let Some(&w) = self.pid_to_idx.get(&watcher) { self.procs[w].monitors.push((reference, target.unwrap())); }
+                self.procs[i].monitored_by.insert(reference, Box::new(monitor));
+                if let Some(&w) = self.pid_to_idx.get(&watcher) { self.procs[w].monitors.insert(reference, target.unwrap()); }
             }
             None => { let noproc = Term::Atom(self.intern("noproc")); self.send_down(monitor, noproc); }
         }
         reference
     }
 
-    fn send_down(&mut self, m: Monitor, reason: Term) {
+    pub fn send_down(&mut self, m: Monitor, reason: Term) {
+        if dist::is_external(m.watcher) { return self.down_remote(m, reason); }
         self.end_monitor_alias(m.reference);
-        if let Some(&w) = self.pid_to_idx.get(&m.watcher) { self.procs[w].monitors.retain(|(r, _)| *r != m.reference); }
+        if let Some(&w) = self.pid_to_idx.get(&m.watcher) { self.procs[w].monitors.remove(&m.reference); }
         let process = Term::Atom(self.intern("process"));
         let msg = Term::tuple(vec![m.tag, Term::Ref(m.reference), process, m.object, reason]);
         let _ = self.send_msg(&Term::Pid(m.watcher), msg);
@@ -1922,17 +3243,40 @@ impl Vm {
     /// Aliases made with `demonitor` or `reply_demonitor` end with their monitor.
     pub fn end_monitor_alias(&mut self, reference: u64) {
         if matches!(self.aliases.get(&reference), Some((_, AliasMode::Demonitor | AliasMode::ReplyDemonitor))) {
-            self.aliases.remove(&reference);
+            self.remove_alias(reference);
         }
+    }
+
+    pub fn add_alias(&mut self, reference: u64, owner: u64, mode: AliasMode) {
+        self.aliases.insert(reference, (owner, mode));
+        if let Some(&i) = self.pid_to_idx.get(&owner) { self.procs[i].aliases.push(reference); }
+    }
+
+    pub fn remove_alias(&mut self, reference: u64) {
+        let Some((owner, _)) = self.aliases.remove(&reference) else { return };
+        if let Some(&i) = self.pid_to_idx.get(&owner) {
+            let list = &mut self.procs[i].aliases;
+            // The newest ones usually end first.
+            if let Some(at) = list.iter().rposition(|r| *r == reference) { list.swap_remove(at); }
+        }
+    }
+
+    /// Note that a process owns something that ends with it.
+    pub fn mark_owner(&mut self, pid: u64) {
+        if let Some(&i) = self.pid_to_idx.get(&pid) { self.procs[i].owner = true; }
+    }
+
+    fn forget_monitor(&mut self, reference: u64, target: u64) {
+        if let Some(&t) = self.pid_to_idx.get(&target) { self.procs[t].monitored_by.remove(&reference); }
+        else { self.demonitor_remote(reference); }
     }
 
     /// Returns whether the monitor was still active.
     pub fn demonitor_proc(&mut self, watcher_pid: u64, ref_id: u64) -> bool {
         let mut found = self.demonitor_port(ref_id);
         let Some(&wi) = self.pid_to_idx.get(&watcher_pid) else { return found };
-        if let Some(pos) = self.procs[wi].monitors.iter().position(|(r, _)| *r == ref_id) {
-            let target = self.procs[wi].monitors.remove(pos).1;
-            if let Some(&ti) = self.pid_to_idx.get(&target) { self.procs[ti].monitored_by.retain(|m| m.reference != ref_id); }
+        if let Some(target) = self.procs[wi].monitors.remove(&ref_id) {
+            self.forget_monitor(ref_id, target);
             found = true;
         }
         self.end_monitor_alias(ref_id);
@@ -1964,30 +3308,131 @@ impl Vm {
     pub fn exit_process_idx(&mut self, idx: usize, reason: Term) {
         if matches!(self.procs[idx].state, ProcState::Exited(_)) { return; }
         let pid = self.procs[idx].pid;
-        if let Some(dist) = &mut self.dist { dist.close_pid(pid); }
         self.procs[idx].state = ProcState::Exited(reason.clone());
         if let Some(name) = self.procs[idx].name.take() {
             if self.registered.get(&name) == Some(&pid) {
                 self.registered.remove(&name);
             }
         }
-        self.release_ports(pid, &reason);
-        kylix_bif::ets::owner_exited(self, pid);
-        self.files.owner_exited(pid);
-        self.zlib.retain(|_, z| !z.owned_by(pid));
+        if self.procs[idx].owner {
+            self.dist_owner_exited(pid);
+            self.release_ports(pid, &reason);
+            kylix_bif::ets::owner_exited(self, pid);
+            self.files.owner_exited(pid);
+            self.zlib.retain(|_, z| !z.owned_by(pid));
+        }
         let links = std::mem::take(&mut self.procs[idx].links);
         let monitored_by = std::mem::take(&mut self.procs[idx].monitored_by);
         for (reference, target) in std::mem::take(&mut self.procs[idx].monitors) {
-            if let Some(&ti) = self.pid_to_idx.get(&target) { self.procs[ti].monitored_by.retain(|m| m.reference != reference); }
+            self.forget_monitor(reference, target);
         }
-        self.aliases.retain(|_, (owner, _)| *owner != pid);
+        for reference in std::mem::take(&mut self.procs[idx].aliases) { self.aliases.remove(&reference); }
         for linked_pid in links {
+            if dist::is_external(linked_pid) { self.exit_remote(pid, linked_pid, reason.clone(), true); continue; }
             if let Some(&li) = self.pid_to_idx.get(&linked_pid) {
-                self.procs[li].links.retain(|&p| p != pid);
+                self.procs[li].links.remove(&pid);
             }
             self.deliver_exit_signal(Term::Pid(pid), linked_pid, reason.clone());
         }
-        for monitor in monitored_by { self.send_down(monitor, reason.clone()); }
+        for monitor in monitored_by.into_values() { self.send_down(*monitor, reason.clone()); }
+        self.dead.push(idx);
+    }
+
+    /// Free the place of an exited process, once nothing refers to its index.
+    fn bury(&mut self, idx: usize) {
+        self.park(idx);
+        self.pid_to_idx.remove(&self.procs[idx].pid);
+        self.procs[idx] = Process::new(0, 0, 0);
+        self.procs[idx].state = ProcState::Exited(Term::Nil);
+        self.free.push(idx);
+    }
+
+    pub fn make_handle(&mut self, resource: Resource) -> Term {
+        let id = self.next_ref;
+        self.next_ref += 1;
+        Term::Handle(Rc::new(Handle { id, resource }))
+    }
+
+    fn enqueue(&mut self, idx: usize) {
+        if !std::mem::replace(&mut self.procs[idx].queued, true) { self.run_queue.push_back(idx); }
+    }
+
+    /// Mark a process as runnable again.
+    pub fn resume(&mut self, idx: usize) {
+        self.procs[idx].state = ProcState::Runnable;
+        self.enqueue(idx);
+    }
+
+    /// Give a full register set to a process about to run.
+    fn unpark(&mut self, idx: usize) {
+        if self.procs[idx].x.len() == REGISTERS { return; }
+        let (mut x, f) = self.registers.pop().unwrap_or_else(|| (vec![Term::Nil; REGISTERS], vec![0.0; 16]));
+        let p = &mut self.procs[idx];
+        for (slot, arg) in x.iter_mut().zip(p.x.drain(..)) { *slot = arg; }
+        (p.x, p.f) = (x, f);
+    }
+
+    /// Take the registers of a process without live values in them, and the
+    /// memory left over from a deeper stack or a longer message queue.
+    fn park(&mut self, idx: usize) {
+        let p = &mut self.procs[idx];
+        let (x, f) = (std::mem::take(&mut p.x), std::mem::take(&mut p.f));
+        if p.y_stack.capacity() > 64 && p.y_stack.len() < p.y_stack.capacity() / 4 { p.y_stack.shrink_to(p.y_stack.len() * 2); }
+        if p.frames.capacity() > 64 && p.frames.len() < p.frames.capacity() / 4 { p.frames.shrink_to(p.frames.len() * 2); }
+        if p.mailbox.capacity() > 64 && p.mailbox.len() < p.mailbox.capacity() / 4 { p.mailbox.shrink_to(p.mailbox.len() * 2); }
+        if x.len() == REGISTERS && self.registers.len() < 64 { self.registers.push((x, f)); }
+    }
+
+    /// Wait in a receive until a message or the deadline.
+    fn sleep(&mut self, idx: usize, deadline: Option<Instant>) -> StepOutcome {
+        self.park(idx);
+        let p = &mut self.procs[idx];
+        p.state = ProcState::Waiting(deadline);
+        if let Some(d) = deadline {
+            if p.alarm.is_none_or(|a| d < a) {
+                p.alarm = Some(d);
+                self.sleepers.push(Reverse((d, idx, p.pid)));
+                if self.sleepers.len() > 2 * self.procs.len() + 1024 {
+                    let procs = &self.procs;
+                    self.sleepers.retain(|Reverse((at, idx, pid))| procs[*idx].pid == *pid && procs[*idx].alarm == Some(*at));
+                }
+            }
+        }
+        StepOutcome::Waiting
+    }
+
+    /// Wake the processes whose receive timed out. Gives the time of the next one.
+    fn wake_sleepers(&mut self, now: Instant) -> Option<Instant> {
+        while let Some(&Reverse((at, idx, pid))) = self.sleepers.peek() {
+            let p = &mut self.procs[idx];
+            let current = p.pid == pid && p.alarm == Some(at);
+            if current && at > now && !matches!(p.state, ProcState::Waiting(None)) { return Some(at); }
+            self.sleepers.pop();
+            if !current { continue; }
+            p.alarm = None;
+            match p.state {
+                ProcState::Waiting(Some(d)) if d <= now => self.resume(idx),
+                // It has received something and sleeps again, until later.
+                ProcState::Waiting(Some(d)) => { p.alarm = Some(d); self.sleepers.push(Reverse((d, idx, pid))); }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    pub fn add_timer(&mut self, deadline: Instant, timer: VmTimer) -> u64 {
+        let reference = self.next_ref;
+        self.next_ref += 1;
+        self.timers.insert((deadline, reference), timer);
+        self.timer_time.insert(reference, deadline);
+        reference
+    }
+
+    /// Remove a timer. Gives the time it was set to.
+    pub fn cancel_timer(&mut self, reference: u64) -> Option<Instant> {
+        let deadline = self.timer_time.remove(&reference)?;
+        self.timers.remove(&(deadline, reference));
+        Some(deadline)
     }
 
     pub fn make_undef(&mut self, module: AtomId, function: AtomId, args: &[Term]) -> Exc {
@@ -2027,52 +3472,212 @@ impl Vm {
     }
 
     pub fn load_module_bytes(&mut self, bytes: &[u8]) -> Result<usize, String> {
-        let mut m = load_beam_bytes(bytes, &mut self.atoms)?;
-        let name = m.name;
-        if let Some(lib) = NIF_LIBS.iter().position(|l| l.0 == self.atoms.get(name)) { m.link_nifs(lib, &self.atoms); }
-        m.link_bifs(&self.atoms);
+        let module = load_beam_bytes(bytes, &mut self.atoms)?;
+        Ok(self.install(module))
+    }
+
+    pub fn install(&mut self, m: BeamModule) -> usize {
         // Processes and funs keep using the version they started with.
-        let idx = self.modules.len();
-        self.modules.push(m);
+        let (name, idx) = (m.name, self.modules.len());
+        let in_use = self.remove_helper(name);
+        self.forget_target(name);
         self.mod_by_name.insert(name, idx);
-        Ok(idx)
+        self.modules.push(m);
+        // The new version of a helper in use takes its place.
+        if in_use { if let Some(spec) = self.helper_spec(&self.modules[idx]) { self.insert_helper(name, spec); } }
+        self.apply_helpers(name);
+        self.code_version += 1;
+        idx
     }
 
-    /// Whether missing modules are the business of code_server. The VM loads
-    /// them itself during the boot and for code_server and its file loader.
-    fn code_server_running(&self, proc_idx: usize) -> bool {
-        let is = |name: &str| self.atoms.lookup(name).and_then(|a| self.registered.get(&a).copied());
-        let me = self.procs[proc_idx].pid;
-        is("code_server").is_some_and(|pid| pid != me) && is("erl_prim_loader") != Some(me)
+    /// Forget a module. False if it is not loaded.
+    pub fn uninstall(&mut self, m: AtomId) -> bool {
+        self.code_version += 1;
+        self.remove_helper(m);
+        self.forget_target(m);
+        self.mod_by_name.remove(&m).is_some()
     }
 
-    /// Address of an exported BEAM function.
-    fn find_export(&mut self, proc_idx: Option<usize>, m: AtomId, f: AtomId, arity: usize) -> Option<(usize, usize)> {
-        let mod_id = match self.mod_by_name.get(&m) {
-            Some(i) => *i,
-            None if self.atoms.get(m) != "error_handler" && !kylix_bif::ERTS_MODULES.contains(&self.atoms.get(m)) && proc_idx.is_some_and(|p| self.code_server_running(p)) => return None,
-            None => self.ensure_module(m)?,
+    /// What `-helper(Module)` or `-helper({Module, Vsn})` and `-replace([F/A])` say.
+    fn helper_spec(&self, m: &BeamModule) -> Option<HelperSpec> {
+        let (target, version) = match self.attribute(m, "helper").first()? {
+            Term::Atom(t) => (*t, None),
+            Term::Tuple(t) => match &t[..] { [Term::Atom(m), v] => (*m, Some(v.clone())), _ => return None },
+            _ => return None,
         };
-        let module = &self.modules[mod_id];
-        module.exports.get(&(f, arity)).map(|l| (mod_id, module.labels[*l]))
+        let replace = self.attribute(m, "replace").iter().filter_map(|t| match t {
+            Term::Tuple(t) => match t[..] { [Term::Atom(f), Term::Int(a)] => Some((f, a as usize)), _ => None },
+            _ => None,
+        }).collect();
+        let functions = m.exports.keys().copied().filter(|(f, _)| self.atoms.get(*f) != "module_info").collect();
+        Some(HelperSpec { target, version, replace, functions })
     }
 
-    pub fn ensure_module(&mut self, mod_atom: AtomId) -> Option<usize> {
-        if let Some(&idx) = self.mod_by_name.get(&mod_atom) {
-            return Some(idx);
+    /// The values of an attribute, without the lists around them.
+    fn attribute(&self, m: &BeamModule, name: &str) -> Vec<Term> {
+        let mut out = vec![];
+        for item in m.attrs.to_vec().unwrap_or_default() {
+            if let Term::Tuple(t) = &item {
+                if let [Term::Atom(key), value] = &t[..] { if self.atoms.get(*key) == name { flatten(value, &mut out); } }
+            }
         }
-        let fname = format!("{}.beam", self.atoms.get(mod_atom));
-        for dir in self.code_paths.clone() {
-            let p = dir.join(&fname);
-            if p.is_file() {
-                if let Ok(bytes) = fs::read(&p) {
-                    if let Ok(idx) = self.load_module_bytes(&bytes) {
-                        return Some(idx);
-                    }
+        out
+    }
+
+    /// Put a loaded module in use as a helper: all of its functions or none.
+    pub fn use_helper(&mut self, name: AtomId) -> Result<(), HelperError> {
+        let module = self.mod_by_name.get(&name).map(|&id| &self.modules[id]);
+        let spec = module.and_then(|m| self.helper_spec(m)).ok_or((None, "not_a_helper"))?;
+        self.check_helper(name, &spec)?;
+        self.remove_helper(name);
+        self.insert_helper(name, spec);
+        self.code_version += 1;
+        Ok(())
+    }
+
+    /// Give back the original functions. False if the module is not in use as a helper.
+    pub fn drop_helper(&mut self, name: AtomId) -> bool {
+        self.code_version += 1;
+        self.remove_helper(name)
+    }
+
+    /// Whether a new version of a module can take the place of the one in use as a helper.
+    pub fn check_new_helper(&mut self, m: &BeamModule) -> Result<(), HelperError> {
+        if !self.helpers.values().any(|h| h.by == m.name) { return Ok(()); }
+        let Some(spec) = self.helper_spec(m) else { return Ok(()) };
+        self.check_helper(m.name, &spec)
+    }
+
+    fn check_helper(&mut self, name: AtomId, spec: &HelperSpec) -> Result<(), HelperError> {
+        let key = |&(f, arity): &(AtomId, usize)| (spec.target, f, arity);
+        if let Some(r) = spec.replace.iter().find(|r| !spec.functions.contains(r)) { return Err((Some(key(r)), "not_exported")); }
+        for function in &spec.functions {
+            let key = key(function);
+            if self.helpers.get(&key).is_some_and(|h| h.by != name) { return Err((Some(key), "in_another_helper")); }
+            let Some(&id) = self.mod_by_name.get(&spec.target) else { continue };
+            if let Some(why) = self.helper_problem(id, key, spec.replace.contains(function), &spec.version) { return Err((Some(key), why)); }
+        }
+        Ok(())
+    }
+
+    fn insert_helper(&mut self, name: AtomId, spec: HelperSpec) {
+        for (f, arity) in spec.functions {
+            let helper = Helper { by: name, replace: spec.replace.contains(&(f, arity)), version: spec.version.clone(), state: HelperState::Waiting };
+            self.helpers.entry((spec.target, f, arity)).or_insert(helper);
+        }
+        self.apply_helpers(spec.target);
+    }
+
+    /// Why a helper can not add or replace a function of a loaded module.
+    fn helper_problem(&mut self, id: usize, (m, f, arity): (AtomId, AtomId, usize), replace: bool, version: &Option<Term>) -> Option<&'static str> {
+        if let Some(version) = version {
+            let (mut wanted, found) = (vec![], self.attribute(&self.modules[id], "vsn"));
+            flatten(version, &mut wanted);
+            if wanted.len() != found.len() || wanted.iter().zip(&found).any(|(a, b)| term_cmp(a, b, true) != Ordering::Equal) { return Some("other_version"); }
+        }
+        let exists = self.module(id).functions.iter().any(|x| (x.1, x.2) == (f, arity));
+        match (replace, exists) {
+            (true, false) => Some("no_such_function"),
+            (false, true) => Some("not_in_replace"),
+            (true, true) if m == atom::ERLANG && kylix_bif::is_instruction(self.atoms.get(f), arity) => Some("is_an_instruction"),
+            _ => None,
+        }
+    }
+
+    /// Apply to a loaded module what its helpers say.
+    fn apply_helpers(&mut self, m: AtomId) {
+        let Some(&id) = self.mod_by_name.get(&m) else { return };
+        let waiting: Vec<_> = self.helpers.iter().filter(|(k, h)| k.0 == m && h.state == HelperState::Waiting).map(|(k, h)| (*k, h.clone())).collect();
+        let mut bad = HashMap::new();
+        for (key, h) in &waiting {
+            if let Some(why) = self.helper_problem(id, *key, h.replace, &h.version) { bad.insert(h.by, (*key, why)); }
+        }
+        for (by, (key, why)) in &bad { eprintln!("Helper {} ignored. {}: {why}", self.atoms.get(*by), self.mfa_text(*key)); }
+        for (key, h) in waiting {
+            let state = match bad.get(&h.by) {
+                Some((_, why)) => HelperState::Ignored(why),
+                None => { if h.replace { self.redirect(key, Some(h.by)); } HelperState::Active }
+            };
+            self.helpers.get_mut(&key).unwrap().state = state;
+        }
+    }
+
+    /// Undo what a module did as a helper. False if it did nothing.
+    fn remove_helper(&mut self, by: AtomId) -> bool {
+        let keys: Vec<_> = self.helpers.iter().filter(|(_, h)| h.by == by).map(|(k, _)| *k).collect();
+        for key in &keys {
+            if self.replaced(key.0, key.1, key.2) { self.redirect(*key, None); }
+            self.helpers.remove(key);
+        }
+        !keys.is_empty()
+    }
+
+    /// The helpers of a module that goes away wait for the next version.
+    fn forget_target(&mut self, m: AtomId) {
+        for (_, h) in self.helpers.iter_mut().filter(|(k, _)| k.0 == m) { h.state = HelperState::Waiting; }
+    }
+
+    fn redirect(&mut self, (m, f, arity): (AtomId, AtomId, usize), to: Option<AtomId>) {
+        let inherited = self.intern(&format!("{INHERITED}{}", self.atoms.get(f)));
+        if let Some(&id) = self.mod_by_name.get(&m) {
+            self.module(id);
+            self.modules[id].redirect(f, arity, inherited, to);
+        }
+    }
+
+    /// Whether a helper replaces M:F/A.
+    pub fn replaced(&self, m: AtomId, f: AtomId, arity: usize) -> bool {
+        !self.helpers.is_empty() && self.helpers.get(&(m, f, arity)).is_some_and(|h| h.replace && h.state == HelperState::Active)
+    }
+
+    fn mfa_text(&self, (m, f, arity): (AtomId, AtomId, usize)) -> String { format!("{}:{}/{arity}", self.atoms.get(m), self.atoms.get(f)) }
+
+    /// Load the helpers of KYLIX_HELPERS: .beam files, or directories with them.
+    fn load_helpers(&mut self, list: &str) -> Result<(), String> {
+        for path in list.split(':').filter(|p| !p.is_empty()) {
+            let fail = |e: std::io::Error| format!("{path}: {e}");
+            let mut files = vec![std::path::PathBuf::from(path)];
+            if files[0].is_dir() {
+                files = fs::read_dir(path).map_err(fail)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "beam")).collect();
+                files.sort();
+            }
+            for file in files {
+                let name = file.display();
+                let module = load_beam_bytes(&fs::read(&file).map_err(|e| format!("{name}: {e}"))?, &mut self.atoms).map_err(|e| format!("{name}: {e}"))?;
+                let helper = module.name;
+                self.install(module);
+                if let Err((mfa, why)) = self.use_helper(helper) {
+                    let text = format!("{name}: {}{why}", mfa.map_or(String::new(), |mfa| self.mfa_text(mfa) + ": "));
+                    if why != "other_version" { return Err(text); }
+                    eprintln!("Helper ignored. {text}");
                 }
             }
         }
-        None
+        Ok(())
+    }
+
+    /// An exported function of a loaded module, or one that a helper adds to it: module and label.
+    pub fn resolve_export(&self, m: AtomId, f: AtomId, arity: usize) -> Option<(usize, usize)> {
+        let &id = self.mod_by_name.get(&m)?;
+        if let Some(&label) = self.modules[id].exports.get(&(f, arity)) { return Some((id, label)); }
+        if self.helpers.is_empty() { return None; }
+        let by = self.helpers.get(&(m, f, arity)).filter(|h| !h.replace && h.state == HelperState::Active)?.by;
+        let &id = self.mod_by_name.get(&by)?;
+        Some((id, *self.modules[id].exports.get(&(f, arity))?))
+    }
+
+    /// Address of an exported BEAM function.
+    fn find_export(&mut self, m: AtomId, f: AtomId, arity: usize) -> Option<(usize, usize)> {
+        self.ensure_module(m)?;
+        let (id, label) = self.resolve_export(m, f, arity)?;
+        Some((id, self.module(id).labels[label]))
+    }
+
+    /// A loaded module. Those that ERTS has from the start are loaded when first used.
+    pub fn ensure_module(&mut self, mod_atom: AtomId) -> Option<usize> {
+        if let Some(&idx) = self.mod_by_name.get(&mod_atom) { return Some(idx); }
+        let (_, bytes) = kylix_bif::ERTS_MODULES.iter().find(|m| m.0 == self.atoms.get(mod_atom))?;
+        self.load_module_bytes(bytes).ok()
     }
 
     /// Start a process at a loaded function. `initial` is what process_info shows.
@@ -2080,27 +3685,30 @@ impl Vm {
         let pid = self.next_pid;
         self.next_pid += 1;
         let mut p = Process::new(pid, mod_id, pc);
-        for (i, a) in args.enumerate() { p.x[i] = a; }
+        p.x = args.collect();
         p.initial_call = initial;
         let parent = self.current.filter(|&i| !matches!(self.procs[i].state, ProcState::Exited(_)));
         p.parent = parent.map(|i| self.procs[i].pid);
         p.group_leader = parent.map_or(pid, |i| self.procs[i].group_leader);
-        let idx = self.procs.len();
-        self.procs.push(p);
+        let idx = match self.free.pop() {
+            Some(i) => { self.procs[i] = p; i }
+            None => { self.procs.push(p); self.procs.len() - 1 }
+        };
         self.pid_to_idx.insert(pid, idx);
-        self.run_queue.push_back(idx);
+        self.enqueue(idx);
         pid
     }
 
     pub fn spawn_mfa(&mut self, module: AtomId, function: AtomId, args: &[Term]) -> Result<u64, Exc> {
         let initial = (module, function, args.len());
-        if let Some((mod_id, pc)) = self.find_export(self.current, module, function, args.len()) {
+        if let Some((mod_id, pc)) = self.find_export(module, function, args.len()) {
             return Ok(self.spawn_at(mod_id, pc, args.iter().cloned(), initial));
         }
         // A BIF, a module still to be loaded, or undef inside the new process.
         let (boot, apply) = (self.intern("kylix_boot"), self.intern("apply"));
         let mod_id = self.ensure_module(boot).ok_or_else(|| self.make_error("undef"))?;
-        let pc = self.modules[mod_id].labels[self.modules[mod_id].exports[&(apply, 3)]];
+        let start = self.module(mod_id);
+        let pc = start.labels[start.exports[&(apply, 3)]];
         let call = [Term::Atom(module), Term::Atom(function), Term::list(args.to_vec())];
         Ok(self.spawn_at(mod_id, pc, call.into_iter(), initial))
     }
@@ -2109,7 +3717,7 @@ impl Vm {
         match fun_term {
             Term::Fun(fv) => match &**fv {
                 FunVal::Local { code, entry_label, arity: 0, env, .. } => {
-                    let pc = self.modules[*code].labels[*entry_label];
+                    let pc = self.module(*code).labels[*entry_label];
                     let initial = (self.intern("erlang"), self.intern("apply"), 2);
                     Ok(self.spawn_at(*code, pc, env.iter().cloned(), initial))
                 }
@@ -2137,13 +3745,18 @@ impl Vm {
 
     pub fn send_msg(&mut self, dest: &Term, msg: Term) -> Result<Term, Exc> {
         let pid = match dest {
-            Term::Pid(p) => *p,
+            Term::Pid(p) if !dist::is_external(*p) => *p,
+            Term::Pid(_) | Term::Handle(_) => {
+                let node = self.atoms.nodes.node(dest).unwrap();
+                self.send_remote(node, dest.clone(), msg.clone());
+                return Ok(msg);
+            }
             Term::Port(id) => { self.port_message(*id, &msg); return Ok(msg); }
             Term::Ref(r) => match self.aliases.get(r).copied() {
                 Some((p, mode)) => {
                     match mode {
                         AliasMode::ReplyDemonitor => { self.demonitor_proc(p, *r); }
-                        AliasMode::Reply => { self.aliases.remove(r); }
+                        AliasMode::Reply => self.remove_alias(*r),
                         _ => {}
                     }
                     p
@@ -2155,21 +3768,13 @@ impl Vm {
                 None => return Err(self.make_error("badarg")),
             },
             Term::Tuple(v) if v.len() == 2 => match (&v[0], &v[1]) {
-                (Term::Atom(name), Term::Atom(node)) if self.atoms.get(*node) == self.node_name => {
+                (Term::Atom(name), Term::Atom(node)) if *node == self.atoms.nodes.this => {
                     match self.registered.get(name) {
                         Some(&p) => p,
                         None => return Ok(msg), // {Name, Node} ! Msg silently drops if unregistered
                     }
                 }
-                (Term::Atom(name), Term::Atom(node)) => {
-                    let etf = if self.dist.is_some() { kylix_bif::encode_etf(&msg, self) } else { vec![] };
-                    if let Some(dist) = &mut self.dist {
-                        if let Err(e) = dist.send(self.atoms.get(*node), self.atoms.get(*name), &etf) {
-                            eprintln!("JInterface send failed: {e}");
-                        }
-                    }
-                    return Ok(msg);
-                }
+                (Term::Atom(_), Term::Atom(node)) => { self.send_remote(*node, v[0].clone(), msg.clone()); return Ok(msg); }
                 _ => return Err(self.make_error("badarg")),
             },
             _ => return Err(self.make_error("badarg")),
@@ -2178,95 +3783,62 @@ impl Vm {
             let proc = &mut self.procs[idx];
             if !matches!(proc.state, ProcState::Exited(_)) {
                 proc.mailbox.push_back(msg.clone());
-                if matches!(proc.state, ProcState::Waiting(_)) {
-                    proc.state = ProcState::Runnable;
-                    self.run_queue.push_back(idx);
-                }
+                if matches!(proc.state, ProcState::Waiting(_)) { self.resume(idx); }
             }
         }
         Ok(msg)
     }
 
-    fn poll_dist(&mut self) {
-        for _ in 0..256 {
-            let Some((pid, bytes)) = self.dist.as_mut().and_then(kylix_dist::Dist::poll) else { break };
-            match kylix_bif::decode_etf(&bytes, &mut self.atoms) {
-                Ok((msg, _)) => { let _ = self.send_msg(&Term::Pid(pid), msg); }
-                Err(e) => eprintln!("JInterface ETF: {e}"),
-            }
-        }
-    }
-
-    pub fn wake_timers(&mut self) {
-        self.poll_dist();
+    /// Run what is due. While there is work, looking at the sockets takes at most a tenth of the time.
+    fn wake_timers(&mut self) {
         let now = Instant::now();
-        // 1. Fire VM timers (send_after / start_timer / send_interval)
-        let mut fired: Vec<(Term, Term)> = Vec::new();
-        let timeout_a = self.intern("timeout");
-        let mut i = 0;
-        while i < self.timers.len() {
-            if now >= self.timers[i].deadline {
-                let msg = if self.timers[i].is_timer_msg {
-                    Term::tuple(vec![Term::Atom(timeout_a), Term::Ref(self.timers[i].ref_id), self.timers[i].msg.clone()])
-                } else {
-                    self.timers[i].msg.clone()
-                };
-                fired.push((self.timers[i].dest.clone(), msg));
-                if let Some(interval) = self.timers[i].interval {
-                    self.timers[i].deadline = now + interval;
-                    i += 1;
-                } else {
-                    self.timers.remove(i);
-                }
-            } else {
-                i += 1;
-            }
+        while let Some(entry) = self.timers.first_entry() {
+            let (deadline, reference) = *entry.key();
+            if deadline > now { break; }
+            let t = entry.remove();
+            self.timer_time.remove(&reference);
+            let msg = if t.is_timer_msg {
+                Term::tuple(vec![Term::Atom(self.intern("timeout")), Term::Ref(reference), t.msg])
+            } else { t.msg };
+            let _ = self.send_msg(&t.dest, msg);
         }
-        for (dest, msg) in fired {
-            let _ = self.send_msg(&dest, msg);
-        }
-
-        // 2. Poll non-blocking TCP sockets
-        self.poll_sockets(Duration::ZERO);
-
-        // 3. Wake processes sleeping on receive/gen_server timeout
-        for idx in 0..self.procs.len() {
-            if let ProcState::Waiting(Some(deadline)) = self.procs[idx].state {
-                if now >= deadline {
-                    self.procs[idx].state = ProcState::Runnable;
-                    self.run_queue.push_back(idx);
-                }
-            }
+        self.wake_sleepers(now);
+        if now >= self.next_poll {
+            self.poll_sockets(Duration::ZERO);
+            let end = Instant::now();
+            self.next_poll = end + (10 * (end - now)).max(Duration::from_micros(50));
         }
     }
 
     pub fn run_scheduler(&mut self, root_pid: u64) -> Result<Term, Exc> {
         let root_idx = *self.pid_to_idx.get(&root_pid).unwrap();
-        let mut root_result: Option<Term> = None;
         loop {
             if let Some(_code) = self.halted {
                 return Ok(Term::Atom(self.intern("ok")));
             }
+            if memory::tick(Instant::now()) { kylix_bif::ets::cool(self); list::cool(); }
             self.wake_timers();
             self.deliver_signals();
+            while let Some(idx) = self.dead.pop() {
+                // One in the run queue is buried when its turn comes.
+                if idx != root_idx && !self.procs[idx].queued { self.bury(idx); }
+            }
             if let Some(idx) = self.run_queue.pop_front() {
+                self.procs[idx].queued = false;
+                if matches!(self.procs[idx].state, ProcState::Exited(_)) { self.dead.push(idx); continue; }
                 if !matches!(self.procs[idx].state, ProcState::Runnable) || self.procs[idx].suspended > 0 { continue; }
+                self.unpark(idx);
+                list::turn();
                 let out = self.step_proc(idx, 2000);
                 match out {
                     StepOutcome::Yield => {
-                        if matches!(self.procs[idx].state, ProcState::Runnable) {
-                            self.run_queue.push_back(idx);
-                        }
+                        if matches!(self.procs[idx].state, ProcState::Runnable) { self.enqueue(idx); }
                     }
                     StepOutcome::Done(v) => {
                         let normal_a = self.intern("normal");
                         self.exit_process_idx(idx, Term::Atom(normal_a));
                         if idx == root_idx {
-                            if self.keepalive {
-                                root_result = Some(v);
-                            } else {
-                                return Ok(v);
-                            }
+                            return Ok(v);
                         }
                     }
                     StepOutcome::UncaughtExc(e) => {
@@ -2285,32 +3857,17 @@ impl Vm {
                 }
             } else {
                 // Check if root exited
-                if matches!(self.procs[root_idx].state, ProcState::Exited(_)) && !self.keepalive {
-                    return Ok(root_result.unwrap_or_else(|| Term::Atom(self.intern("ok"))));
-                }
+                if matches!(self.procs[root_idx].state, ProcState::Exited(_)) { return Ok(Term::Atom(self.intern("ok"))); }
                 // Find earliest timer deadline
-                let mut earliest: Option<Instant> = None;
-                let has_io = self.dist.is_some() || !self.sockets.is_empty() || !self.ttys.selects.is_empty();
-                for t in &self.timers {
-                    earliest = Some(match earliest { Some(e) => e.min(t.deadline), None => t.deadline });
-                }
-                for p in &self.procs {
-                    match &p.state {
-                        ProcState::Waiting(Some(d)) => {
-                            earliest = Some(match earliest { Some(e) => e.min(*d), None => *d });
-                        }
-                        _ => {}
-                    }
-                }
-                earliest = earliest.into_iter().chain(self.inet_deadline()).min();
-                if has_io || self.keepalive || earliest.is_some() {
-                    // The JInterface bridge, resolver threads and child exits have no descriptor to poll.
-                    let limit = Duration::from_millis(if self.dist.is_some() { 2 } else if self.awaiting_child() { 10 } else { 1000 });
-                    let wait = earliest.map_or(limit, |d| d.saturating_duration_since(Instant::now()).min(limit));
-                    self.poll_sockets(wait);
-                } else {
-                    return Err(self.make_error("deadlock"));
-                }
+                let sleeper = self.wake_sleepers(Instant::now());
+                if !self.run_queue.is_empty() { continue; }
+                let timer = self.timers.keys().next().map(|k| k.0);
+                for (x, _) in &mut self.registers { x.fill(Term::Nil); }
+                let earliest = timer.into_iter().chain(sleeper).chain(self.inet_deadline()).min();
+                // Resolver threads and child exits have no descriptor to poll.
+                let limit = Duration::from_millis(if self.awaiting_child() { 10 } else { 1000 });
+                let wait = earliest.map_or(limit, |d| d.saturating_duration_since(Instant::now()).min(limit));
+                self.poll_sockets(wait);
             }
         }
     }
@@ -2325,7 +3882,7 @@ impl Vm {
             Arg::A(idx) => Term::Atom(m.atoms[*idx as usize]),
             Arg::I(n) => Term::Int(*n),
             Arg::BigI(b) => Term::BigInt(b.clone()),
-            Arg::U(n) => Term::Int(*n as i128),
+            Arg::U(n) => Term::int(*n as i128),
             Arg::Lit(idx) => m.literals[*idx].clone(),
             Arg::Fr(i) => Term::Float(p.f[*i]),
             _ => Term::Nil,
@@ -2361,7 +3918,7 @@ impl Vm {
     }
 
     fn unwind_exc(&mut self, proc_idx: usize, mut exc: Exc) -> Option<Exc> {
-        let stack_term = self.stacktrace(proc_idx, exc.trace);
+        let stack_term = self.raw_stack(proc_idx, exc.class, exc.trace);
         exc.trace = Trace::Full(stack_term.clone());
         loop {
             let base = self.procs[proc_idx].cur_base;
@@ -2370,7 +3927,7 @@ impl Vm {
             let mut found: Option<(usize, bool, usize, usize)> = None;
             for i in 0..size {
                 if let Term::CatchTag { is_try, mod_id, fail_pc } = self.procs[proc_idx].y_stack[base + i] {
-                    found = Some((i, is_try, mod_id, fail_pc));
+                    found = Some((i, is_try, mod_id as usize, fail_pc as usize));
                     break;
                 }
             }
@@ -2381,37 +3938,30 @@ impl Vm {
                     self.procs[proc_idx].x[2] = stack_term;
                 } else {
                     // Legacy catch formatting
-                    let throw_a = self.intern("throw");
-                    let exit_a = self.intern("exit");
-                    let big_exit = self.intern("EXIT");
-                    let val = if exc.class == throw_a {
-                        exc.reason
-                    } else if exc.class == exit_a {
-                        Term::tuple(vec![Term::Atom(big_exit), exc.reason])
-                    } else {
-                        Term::tuple(vec![
-                            Term::Atom(big_exit),
-                            Term::tuple(vec![exc.reason, stack_term]),
-                        ])
+                    let exited = |reason| Term::tuple(vec![Term::Atom(atom::EXITED), reason]);
+                    let val = match exc.class {
+                        atom::THROW => exc.reason,
+                        atom::EXIT => exited(exc.reason),
+                        _ => exited(Term::tuple(vec![exc.reason, self.cook(&stack_term)])),
                     };
                     self.procs[proc_idx].x[0] = val;
                     self.procs[proc_idx].y_stack[base + slot] = Term::Nil;
                 }
                 self.procs[proc_idx].mod_id = cmod;
                 self.procs[proc_idx].pc = cpc;
+                // The interrupted call does not return here any more.
+                self.procs[proc_idx].cp = None;
                 return None;
             }
             // Pop frame
-            if let Some(fr) = self.procs[proc_idx].frames.pop() {
+            if self.procs[proc_idx].pop_frame() {
                 self.procs[proc_idx].y_stack.truncate(base);
-                self.procs[proc_idx].cur_base = fr.base;
-                self.procs[proc_idx].cur_size = fr.size;
-                self.procs[proc_idx].cp = fr.saved_cp;
-                if let Some((rmod, rpc)) = fr.saved_cp {
+                if let Some((rmod, rpc)) = self.procs[proc_idx].cp {
                     self.procs[proc_idx].mod_id = rmod;
                     self.procs[proc_idx].pc = rpc;
                 }
             } else {
+                if exc.class != atom::EXIT { exc.trace = Trace::Full(self.cook(&stack_term)); }
                 return Some(exc);
             }
         }
@@ -2428,7 +3978,7 @@ impl Vm {
         let Some((file, line)) = line else { return Some((mfa, Term::Nil)) };
         let file = Term::string(m.files.get(file).map_or("", |f| f));
         let file = Term::tuple(vec![Term::Atom(self.intern("file")), file]);
-        let line = Term::tuple(vec![Term::Atom(self.intern("line")), Term::Int(line)]);
+        let line = Term::tuple(vec![Term::Atom(self.intern("line")), Term::int(line)]);
         Some((mfa, Term::list(vec![file, line])))
     }
 
@@ -2436,23 +3986,51 @@ impl Vm {
     pub fn code_addresses(&self, proc_idx: usize) -> Vec<(usize, usize)> {
         let p = &self.procs[proc_idx];
         let returns = p.cp.into_iter().chain(p.frames.iter().rev().filter_map(|f| f.saved_cp));
-        std::iter::once((p.mod_id, p.pc)).chain(returns).take(8).map(|(m, pc)| (m, pc.saturating_sub(1))).collect()
+        // Of a function that calls itself from the same place, only the last call.
+        let mut last = (usize::MAX, 0);
+        std::iter::once((p.mod_id, p.pc)).chain(returns).filter(|r| std::mem::replace(&mut last, *r) != *r)
+            .take(8).map(|(m, pc)| (m, pc.saturating_sub(1))).collect()
     }
 
-    fn stacktrace(&mut self, proc_idx: usize, start: Trace) -> Term {
-        let (mut trace, mut args, mut info) = (vec![], None, None);
-        match start {
-            Trace::Full(t) => return t,
+    /// What a handler gets for the stack trace, to be raised again or cooked.
+    fn raw_stack(&mut self, proc_idx: usize, class: AtomId, start: Trace) -> Term {
+        let (start, addresses) = match start {
+            Trace::Full(Term::Handle(h)) => match &h.resource {
+                Resource::Stack(c, ..) if *c == class => return Term::Handle(h),
+                _ => (Trace::Full(self.cook(&Term::Handle(h))), vec![]),
+            },
+            Trace::Full(t) => (Trace::Full(t), vec![]),
             Trace::Here | Trace::Cause(_) => {
                 // function_clause shows the arguments that did not match.
                 let p = &self.procs[proc_idx];
                 let i = &self.modules[p.mod_id].code[p.pc.saturating_sub(1)];
-                if let (2, Some(Arg::U(arity))) = (i.op, i.args.get(2)) { args = Some(Term::list(p.x[..*arity].to_vec())); }
+                let args = match (i.op, i.args.get(2)) { (2, Some(Arg::U(arity))) => Some(Term::list(p.x[..*arity].to_vec())), _ => None };
+                (Trace::Args(args, None), self.code_addresses(proc_idx))
             }
+            other => {
+                let mut addresses = self.code_addresses(proc_idx);
+                // What was called last has taken the place of its caller.
+                if let (Trace::Frame(_), [(m, pc), _, ..]) = (&other, &addresses[..]) {
+                    if matches!(self.modules[*m].code[*pc].op, 8 | 78) { addresses.remove(0); }
+                }
+                (other, addresses)
+            }
+        };
+        self.make_handle(Resource::Stack(class, start, addresses))
+    }
+
+    /// The stack trace as programs see it.
+    fn cook(&mut self, raw: &Term) -> Term {
+        let Term::Handle(h) = raw else { return raw.clone() };
+        let Resource::Stack(_, start, addresses) = &h.resource else { return raw.clone() };
+        let (mut trace, mut args, mut info) = (vec![], None, None);
+        match start.clone() {
+            Trace::Full(t) => return t,
             Trace::Args(a, i) => { args = a; info = i; }
             Trace::Frame(f) => trace.push(f),
+            Trace::Here | Trace::Cause(_) => {}
         }
-        for (mod_id, pc) in self.code_addresses(proc_idx) {
+        for &(mod_id, pc) in addresses {
             let Some(((m, f, arity), mut location)) = self.code_location(mod_id, pc) else { continue };
             // The VM's own entry point for spawned BIFs is not part of the program.
             if self.atoms.get(m) == "kylix_boot" && self.atoms.get(f) == "apply" { continue; }
@@ -2461,7 +4039,7 @@ impl Vm {
                 items.push(i);
                 location = Term::list(items);
             }
-            let arity = args.take().unwrap_or(Term::Int(arity as i128));
+            let arity = args.take().unwrap_or(Term::int(arity as i128));
             trace.push(Term::tuple(vec![Term::Atom(m), Term::Atom(f), arity, location]));
         }
         trace.truncate(8);
@@ -2488,7 +4066,7 @@ impl Vm {
         let meta = map(vec![
             (atom(self, "gl"), Term::Pid(self.procs[proc_idx].group_leader)),
             (atom(self, "pid"), pid.clone()),
-            (atom(self, "time"), Term::Int(time)),
+            (atom(self, "time"), Term::int(time)),
             (atom(self, "error_logger"), map(error_logger.into())),
         ]);
         let event = vec![
@@ -2509,6 +4087,11 @@ impl Vm {
         while budget > 0 {
             if self.halted.is_some() {
                 return StepOutcome::Done(Term::Atom(self.intern("ok")));
+            }
+            match self.run_compact(proc_idx, &mut budget) {
+                Stop::Slow => {}
+                Stop::Yield => break,
+                Stop::Done => return StepOutcome::Done(self.procs[proc_idx].x[0].clone()),
             }
             if self.procs[proc_idx].mod_id != mod_id {
                 mod_id = self.procs[proc_idx].mod_id;
@@ -2613,9 +4196,8 @@ impl Vm {
                     let tail = match instr.args.get(2) { Some(Arg::U(n)) => Tail::Last(*n), _ if instr.op == 78 => Tail::Only, _ => Tail::No };
                     if !kylix_bif::is_native(self, m, f, *arity) {
                         // The arguments are already in place.
-                        let module = self.mod_by_name.get(&m).copied();
-                        if let Some((id, label)) = module.and_then(|id| self.modules[id].exports.get(&(f, *arity)).map(|l| (id, *l))) {
-                            let entry = self.modules[id].labels[label];
+                        if let Some((id, label)) = self.resolve_export(m, f, *arity) {
+                            let entry = self.module(id).labels[label];
                             self.enter(proc_idx, id, entry, vec![], tail);
                             continue;
                         }
@@ -2649,23 +4231,13 @@ impl Vm {
                 12 | 13 => {
                     let need = match instr.args[0] { Arg::U(n) => n, _ => 0 };
                     let p = &mut self.procs[proc_idx];
-                    let old_base = p.cur_base;
-                    let old_size = p.cur_size;
-                    let new_base = p.y_stack.len();
-                    p.y_stack.resize(new_base + need, Term::Nil);
-                    p.frames.push(Frame {
-                        saved_cp: p.cp,
-                        base: old_base,
-                        size: old_size,
-                    });
-                    p.cp = None;
-                    p.cur_base = new_base;
-                    p.cur_size = need;
+                    p.push_frame(need);
+                    p.y_stack.resize(p.cur_base + need, Term::Nil);
                 }
                 // init_yregs List
                 172 => {
                     if let Arg::List(ys) = &instr.args[0] {
-                        for y in ys {
+                        for y in ys.iter() {
                             self.store_val(proc_idx, y, Term::Nil);
                         }
                     }
@@ -2728,8 +4300,7 @@ impl Vm {
                 // wait Label
                 25 => {
                     jump_lbl!(instr.args[0]);
-                    self.procs[proc_idx].state = ProcState::Waiting(None);
-                    return StepOutcome::Waiting;
+                    return self.sleep(proc_idx, None);
                 }
                 // wait_timeout Label Time
                 26 => {
@@ -2737,8 +4308,7 @@ impl Vm {
                                         match t_val {
                         Term::Atom(atom::INFINITY) => {
                             jump_lbl!(instr.args[0]);
-                            self.procs[proc_idx].state = ProcState::Waiting(None);
-                            return StepOutcome::Waiting;
+                            return self.sleep(proc_idx, None);
                         }
                         Term::Int(0) => {
                             self.procs[proc_idx].recv_deadline = None;
@@ -2757,8 +4327,7 @@ impl Vm {
                                 self.procs[proc_idx].recv_deadline = None;
                             } else {
                                 jump_lbl!(instr.args[0]);
-                                self.procs[proc_idx].state = ProcState::Waiting(Some(dl));
-                                return StepOutcome::Waiting;
+                                return self.sleep(proc_idx, Some(dl));
                             }
                         }
                         _ => raise_now!(self.make_error("timeout_value")),
@@ -2791,10 +4360,10 @@ impl Vm {
                 47 => test!(Term::Int(_) | Term::BigInt(_) | Term::Float(_)),
                 48 => test!(Term::Atom(_)),
                 49 => test!(Term::Pid(_)),
-                50 => test!(Term::Ref(_)),
+                50 => test!(Term::Ref(_) | Term::Handle(_)),
                 51 => test!(Term::Port(_)),
                 52 => test!(Term::Nil),
-                53 => test!(Term::Bin(b) if b.bit_len % 8 == 0),
+                53 => test!(Term::Bin(b) if b.bit_len() % 8 == 0),
                 55 => test!(Term::Nil | Term::Cons(_)),
                 56 => test!(Term::Cons(_)),
                 57 => test!(Term::Tuple(_)),
@@ -2849,7 +4418,7 @@ impl Vm {
                         Arg::F(lbl) => self.modules[mod_id].labels[lbl],
                         _ => 0,
                     };
-                    self.store_val(proc_idx, &instr.args[0], Term::CatchTag { is_try: false, mod_id, fail_pc });
+                    self.store_val(proc_idx, &instr.args[0], Term::CatchTag { is_try: false, mod_id: mod_id as u32, fail_pc: fail_pc as u32 });
                 }
                 // catch_end Reg
                 63 => {
@@ -2863,7 +4432,7 @@ impl Vm {
                 // get_list Src Head Tail
                 65 => {
                     if let Term::Cons(pair) = self.peek(proc_idx, mod_id, &instr.args[0], &mut Term::Nil) {
-                        let (h, t) = (pair.0.clone(), pair.1.clone());
+                        let (h, t) = (pair.head(), pair.tail());
                         self.store_val(proc_idx, &instr.args[1], h);
                         self.store_val(proc_idx, &instr.args[2], t);
                     }
@@ -2875,6 +4444,15 @@ impl Vm {
                         let v = v[idx].clone();
                         self.store_val(proc_idx, &instr.args[2], v);
                     }
+                }
+                // set_tuple_element Val Tuple Idx: only on the tuple that setelement/3 just made
+                67 => {
+                    let v = self.resolve_val(proc_idx, mod_id, &instr.args[0]);
+                    let Arg::U(idx) = instr.args[2] else { unreachable!() };
+                    let Term::Tuple(t) = self.resolve_val(proc_idx, mod_id, &instr.args[1]) else { unreachable!() };
+                    let mut t = t.to_vec();
+                    t[idx] = v;
+                    self.store_val(proc_idx, &instr.args[1], Term::tuple(t));
                 }
                 // put_list H T Dst
                 69 => {
@@ -2900,7 +4478,13 @@ impl Vm {
                     let Arg::U(arity) = instr.args[(instr.op == 178) as usize] else { unreachable!() };
                     let args = self.procs[proc_idx].x[..arity].to_vec();
                     let fun = if instr.op == 178 { self.resolve_val(proc_idx, mod_id, &instr.args[2]) } else { self.procs[proc_idx].x[arity].clone() };
-                    call!(self.call_fun(proc_idx, &fun, args, Tail::No));
+                    // As in the OTP loader, a call right before returning is a tail call.
+                    let tail = match (code[pc + 1].op, &code[pc + 1].args[..]) {
+                        (19, _) => Tail::Only,
+                        (18, [Arg::U(n)]) if code[pc + 2].op == 19 => Tail::Last(*n),
+                        _ => Tail::No,
+                    };
+                    call!(self.call_fun(proc_idx, &fun, args, tail));
                 }
                 // is_function Fail Reg
                 77 => test!(Term::Fun(_)),
@@ -2913,8 +4497,7 @@ impl Vm {
                     let want = match self.resolve_val(proc_idx, mod_id, &instr.args[2]) { Term::Int(n) => n as usize, _ => usize::MAX };
                     match self.resolve_val(proc_idx, mod_id, &instr.args[1]) {
                         Term::Fun(fv) => {
-                            let ar = match fv.as_ref() { FunVal::Local { arity, .. } => *arity, FunVal::Export { arity, .. } => *arity };
-                            if ar != want { jump_lbl!(instr.args[0]); }
+                            if fv.arity() != want { jump_lbl!(instr.args[0]); }
                         }
                         _ => jump_lbl!(instr.args[0]),
                     }
@@ -2947,7 +4530,7 @@ impl Vm {
                         Arg::F(lbl) => self.modules[mod_id].labels[lbl],
                         _ => 0,
                     };
-                    self.store_val(proc_idx, &instr.args[0], Term::CatchTag { is_try: true, mod_id, fail_pc });
+                    self.store_val(proc_idx, &instr.args[0], Term::CatchTag { is_try: true, mod_id: mod_id as u32, fail_pc: fail_pc as u32 });
                 }
                 // try_end / try_case Reg
                 105 | 106 => {
@@ -2961,7 +4544,12 @@ impl Vm {
                 // raise Stack Reason
                 108 => {
                     let reason = self.resolve_val(proc_idx, mod_id, &instr.args[1]);
-                    raise_now!(Exc::new(self.intern("error"), reason));
+                    let stack = self.resolve_val(proc_idx, mod_id, &instr.args[0]);
+                    let class = match &stack {
+                        Term::Handle(h) => match h.resource { Resource::Stack(class, ..) => class, _ => atom::ERROR },
+                        _ => atom::ERROR,
+                    };
+                    raise_now!(Exc { class, reason, trace: Trace::Full(stack) });
                 }
                 // apply Arity / apply_last Arity Dealloc
                 112 | 113 => {
@@ -3023,7 +4611,7 @@ impl Vm {
                     if let Term::Map(map) = src {
                         ok = true;
                         if let Arg::List(keys) = &instr.args[2] {
-                            for ka in keys {
+                            for ka in keys.iter() {
                                 let k = self.resolve_val(proc_idx, mod_id, ka);
                                 if !map.contains_key(&OrdTerm(k)) { ok = false; break; }
                             }
@@ -3070,7 +4658,8 @@ impl Vm {
                 }
                 // build_stacktrace
                 160 => {
-                    // x[0] already holds cooked stacktrace list
+                    let raw = std::mem::replace(&mut self.procs[proc_idx].x[0], Term::Nil);
+                    self.procs[proc_idx].x[0] = self.cook(&raw);
                 }
                 // raw_raise
                 161 => {
@@ -3085,19 +4674,19 @@ impl Vm {
                 // get_hd / get_tl
                 162 => {
                     if let Term::Cons(pair) = self.resolve_val(proc_idx, mod_id, &instr.args[0]) {
-                        self.store_val(proc_idx, &instr.args[1], pair.0.clone());
+                        self.store_val(proc_idx, &instr.args[1], pair.head());
                     }
                 }
                 163 => {
                     if let Term::Cons(pair) = self.resolve_val(proc_idx, mod_id, &instr.args[0]) {
-                        self.store_val(proc_idx, &instr.args[1], pair.1.clone());
+                        self.store_val(proc_idx, &instr.args[1], pair.tail());
                     }
                 }
                 // put_tuple2 Dst List
                 164 => {
                     let mut elems = Vec::new();
                     if let Arg::List(items) = &instr.args[1] {
-                        for item in items {
+                        for item in items.iter() {
                             elems.push(self.resolve_val(proc_idx, mod_id, item));
                         }
                     }
@@ -3116,7 +4705,7 @@ impl Vm {
                     let fe = self.modules[mod_id].lambdas[fun_idx].clone();
                     let mut env = Vec::new();
                     if let Arg::List(items) = &instr.args[2] {
-                        for item in items {
+                        for item in items.iter() {
                             env.push(self.resolve_val(proc_idx, mod_id, item));
                         }
                     }
@@ -3181,7 +4770,7 @@ impl Vm {
                 167 => {
                     if let Term::MatchCtx(c) = self.resolve_val(proc_idx, mod_id, &instr.args[0]) {
                         let pos = c.borrow().bit_pos as i128;
-                        self.store_val(proc_idx, &instr.args[1], Term::Int(pos));
+                        self.store_val(proc_idx, &instr.args[1], Term::int(pos));
                     }
                 }
                 // bs_set_position Ctx Pos
@@ -3195,12 +4784,8 @@ impl Vm {
                 165 => {
                     if let Term::MatchCtx(c) = self.resolve_val(proc_idx, mod_id, &instr.args[0]) {
                         let b = c.borrow();
-                        let rem = b.bin.bit_len.saturating_sub(b.bit_pos);
-                        let sub = BinVal {
-                            bytes: b.bin.bytes.clone(),
-                            bit_offset: b.bin.bit_offset + b.bit_pos,
-                            bit_len: rem,
-                        };
+                        let rem = b.bin.bit_len().saturating_sub(b.bit_pos);
+                        let sub = b.bin.part(b.bit_pos, rem);
                         drop(b);
                         self.store_val(proc_idx, &instr.args[1], Term::Bin(sub));
                     }
@@ -3210,17 +4795,28 @@ impl Vm {
                     let want = match instr.args[2] { Arg::U(n) => n, _ => 0 };
                     let ok = if let Term::MatchCtx(c) = self.resolve_val(proc_idx, mod_id, &instr.args[1]) {
                         let b = c.borrow();
-                        b.bin.bit_len.saturating_sub(b.bit_pos) == want
+                        b.bin.bit_len().saturating_sub(b.bit_pos) == want
                     } else { false };
                     if !ok { jump_lbl!(instr.args[0]); }
                 }
+                // bs_test_unit Fail Ctx Unit
+                131 => {
+                    let Arg::U(unit) = instr.args[2] else { unreachable!() };
+                    let ok = matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::MatchCtx(c) if {
+                        let b = c.borrow();
+                        (b.bin.bit_len() - b.bit_pos) % unit == 0
+                    });
+                    if !ok { jump_lbl!(instr.args[0]); }
+                }
+                // bs_init_writable: the size in x0 is a hint
+                133 => self.procs[proc_idx].x[0] = Term::Bin(BinVal::from_bytes(vec![])),
                 // bs_match_string Fail Ctx Bits StrOffset
                 132 => {
                     let bits = match instr.args[2] { Arg::U(n) => n, _ => 0 };
                     let off = match instr.args[3] { Arg::U(n) => n, _ => 0 };
                     let ok = if let Term::MatchCtx(c) = self.resolve_val(proc_idx, mod_id, &instr.args[1]) {
                         let mut b = c.borrow_mut();
-                        if b.bit_pos + bits <= b.bin.bit_len {
+                        if b.bit_pos + bits <= b.bin.bit_len() {
                             let str_bytes = &self.modules[mod_id].strings[off..];
                             let mut eq = true;
                             for i in 0..bits {
@@ -3247,22 +4843,18 @@ impl Vm {
                         let mut b = c.borrow_mut();
                         let total_bits = match sz_term {
                             Term::Atom(a) if a == all_a => {
-                                let rem = b.bin.bit_len - b.bit_pos;
+                                let rem = b.bin.bit_len() - b.bit_pos;
                                 if unit > 0 && rem % unit == 0 { Some(rem) } else { None }
                             }
                             Term::Int(n) if n >= 0 => Some((n as usize) * unit),
                             _ => None,
                         };
                         match total_bits {
-                            Some(nbits) if b.bit_pos + nbits <= b.bin.bit_len => {
+                            Some(nbits) if b.bit_pos + nbits <= b.bin.bit_len() => {
                                 let out = match instr.op {
                                     117 => bs_read_int(&b.bin, b.bit_pos, nbits, little, signed),
                                     118 => bs_read_float(&b.bin, b.bit_pos, nbits, little),
-                                    _ => Some(Term::Bin(BinVal {
-                                        bytes: b.bin.bytes.clone(),
-                                        bit_offset: b.bin.bit_offset + b.bit_pos,
-                                        bit_len: nbits,
-                                    })),
+                                    _ => Some(Term::Bin(b.bin.part(b.bit_pos, nbits))),
                                 };
                                 if out.is_some() { b.bit_pos += nbits; }
                                 out
@@ -3284,25 +4876,25 @@ impl Vm {
                         if n >= 0 {
                             let nbits = (n as usize) * unit;
                             let mut b = c.borrow_mut();
-                            if b.bit_pos + nbits <= b.bin.bit_len { b.bit_pos += nbits; true } else { false }
+                            if b.bit_pos + nbits <= b.bin.bit_len() { b.bit_pos += nbits; true } else { false }
                         } else { false }
                     } else { false };
                     if !ok { jump_lbl!(instr.args[0]); }
                 }
-                // bs_get_utf8(138) / bs_get_utf16(140) / bs_get_utf32(142): Fail Ctx Live Flags Dst
-                138 | 140 | 142 => {
+                // bs_get_utf8(138) / bs_get_utf16(140) / bs_get_utf32(142): Fail Ctx Live Flags Dst; bs_skip_*, the next ones, have no Dst
+                138..=143 => {
                     let flags = match instr.args[3] { Arg::U(f) => f, _ => 0 };
                     let little = (flags & 0x02) != 0 || (flags & 0x10) != 0;
                     let res = if let Term::MatchCtx(c) = self.resolve_val(proc_idx, mod_id, &instr.args[1]) {
                         let mut b = c.borrow_mut();
                         match instr.op {
-                            138 => bs_read_utf8(&mut b),
-                            140 => bs_read_utf16(&mut b, little),
+                            138 | 139 => bs_read_utf8(&mut b),
+                            140 | 141 => bs_read_utf16(&mut b, little),
                             _ => bs_read_utf32(&mut b, little),
                         }
                     } else { None };
                     if let Some(cp) = res {
-                        self.store_val(proc_idx, &instr.args[4], Term::Int(cp as i128));
+                        if let Some(dst) = instr.args.get(4) { self.store_val(proc_idx, dst, Term::int(cp as i128)); }
                     } else {
                         jump_lbl!(instr.args[0]);
                     }
@@ -3496,11 +5088,7 @@ impl Vm {
     fn do_deallocate(&mut self, proc_idx: usize, _n: usize) {
         let p = &mut self.procs[proc_idx];
         p.y_stack.truncate(p.cur_base);
-        if let Some(fr) = p.frames.pop() {
-            p.cp = fr.saved_cp;
-            p.cur_base = fr.base;
-            p.cur_size = fr.size;
-        }
+        p.pop_frame();
     }
 
     /// Finish a call whose value is in x0.
@@ -3522,6 +5110,15 @@ impl Vm {
     fn call_export(&mut self, proc_idx: usize, m: AtomId, f: AtomId, args: Vec<Term>, tail: Tail)
         -> Result<Option<StepOutcome>, Exc>
     {
+        if self.replaced(m, f, args.len()) {
+            if let Some((mod_id, pc)) = self.find_export(m, f, args.len()) {
+                self.enter(proc_idx, mod_id, pc, args, tail);
+                return Ok(None);
+            }
+        }
+        if m == atom::ERLANG && args.len() == 1 && matches!(f, atom::ERROR | atom::EXIT | atom::THROW) {
+            return Err(Exc::new(f, args[0].clone()));
+        }
         if m == atom::ERLANG {
             match (self.atoms.get(f), &args[..]) {
                 ("apply", [Term::Atom(m), Term::Atom(f), list]) => {
@@ -3533,10 +5130,11 @@ impl Vm {
                 ("call_on_load_function", [Term::Atom(m)]) => {
                     if let Some(&mod_id) = self.mod_by_name.get(m) {
                         // The function that holds the on_load instruction.
-                        let module = &self.modules[mod_id];
+                        let module = self.module(mod_id);
                         let on_load = module.code.iter().position(|i| i.op == 149);
                         if let Some(f) = on_load.and_then(|pc| module.functions[..module.functions.partition_point(|f| f.0 <= pc)].last()) {
-                            self.enter(proc_idx, mod_id, f.0 + 1, vec![], tail);
+                            let pc = f.0 + 1;
+                            self.enter(proc_idx, mod_id, pc, vec![], tail);
                             return Ok(None);
                         }
                     }
@@ -3573,13 +5171,13 @@ impl Vm {
             self.procs[proc_idx].x[0] = result.map_err(|e| self.bif_error(m, f, &args, e))?;
             return Ok(self.end_call(proc_idx, tail));
         }
-        if let Some((mod_id, pc)) = self.find_export(Some(proc_idx), m, f, args.len()) {
+        if let Some((mod_id, pc)) = self.find_export(m, f, args.len()) {
             self.enter(proc_idx, mod_id, pc, args, tail);
             return Ok(None);
         }
         // As in ERTS, error_handler loads the module or raises undef.
         let (handler, undefined) = (self.intern("error_handler"), self.intern("undefined_function"));
-        if m == handler || !self.code_server_running(proc_idx) { return Err(self.make_undef(m, f, &args)); }
+        if m == handler || !self.mod_by_name.contains_key(&handler) { return Err(self.make_undef(m, f, &args)); }
         self.last_undef = Some(format!("{}:{}/{}", self.atoms.get(m), self.atoms.get(f), args.len()));
         let call = vec![Term::Atom(m), Term::Atom(f), Term::list(args)];
         self.call_export(proc_idx, handler, undefined, call, tail)
@@ -3589,17 +5187,18 @@ impl Vm {
         -> Result<Option<StepOutcome>, Exc>
     {
         let Term::Fun(value) = fun else { return Err(self.make_error_tuple("badfun", fun.clone())) };
-        let arity = match &**value { FunVal::Local { arity, .. } | FunVal::Export { arity, .. } => *arity };
-        if args.len() != arity {
+        if args.len() != value.arity() {
             return Err(self.make_error_tuple("badarity", Term::tuple(vec![fun.clone(), Term::list(args)])));
         }
         match &**value {
             FunVal::Local { code, entry_label, env, .. } => {
                 args.extend(env.iter().cloned());
-                self.enter(proc_idx, *code, self.modules[*code].labels[*entry_label], args, tail);
+                let pc = self.module(*code).labels[*entry_label];
+                self.enter(proc_idx, *code, pc, args, tail);
                 Ok(None)
             }
             FunVal::Export { module, func, .. } => self.call_export(proc_idx, *module, *func, args, tail),
+            FunVal::Unknown { .. } => Err(self.make_error_tuple("badfun", fun.clone())),
         }
     }
 
@@ -3616,102 +5215,88 @@ impl Vm {
     }
 
     fn exec_bs_create_bin(&mut self, proc_idx: usize, mod_id: usize, op_list: &Arg) -> Result<BinVal, Exc> {
-        let items = match op_list {
-            Arg::List(v) => v,
-            _ => return Err(self.make_error("badarg")),
+        let mut out = std::mem::take(&mut self.building);
+        out.clear();
+        let made = self.build_bin(proc_idx, mod_id, op_list, &mut out);
+        // The memory of a long one goes with it, unless it is much more than it needs.
+        let result = match made {
+            Some((None, bits)) if out.len() > 4096 => Ok(BinVal::new(std::mem::take(&mut out), bits)),
+            Some((None, bits)) if out.len() > SHORT => Ok(BinVal::new(out.to_vec(), bits)),
+            Some((None, bits)) => Ok(BinVal::short(&out, bits)),
+            Some((Some(whole), _)) => Ok(whole),
+            None => Err(self.make_error("badarg")),
         };
-        let mut bw = BitWriter::new();
-        let mut i = 0;
-        let all_a = self.intern("all");
-        let lit_a = self.intern("little");
-        let nat_a = self.intern("native");
-        while i + 5 < items.len() {
-            let kind = match self.resolve_val(proc_idx, mod_id, &items[i]) {
-                Term::Atom(a) => self.atoms.get(a).to_string(),
-                _ => return Err(self.make_error("badarg")),
-            };
-            let unit = match items[i + 2] { Arg::U(u) => u, _ => 1 };
-            let flags_t = self.resolve_val(proc_idx, mod_id, &items[i + 3]);
+        if out.capacity() <= 65536 { self.building = out; }
+        result
+    }
+
+    /// The segments go to `out`; or, after a binary that can grow, right after it, and then the
+    /// result comes ready.
+    fn build_bin(&mut self, proc_idx: usize, mod_id: usize, op_list: &Arg, out: &mut Vec<u8>) -> Option<(Option<BinVal>, usize)> {
+        let Arg::List(items) = op_list else { return None };
+        let mut bw = BitWriter { bytes: std::mem::take(out), bit_len: 0 };
+        let mut grows = None;
+        for (i, seg) in items.chunks_exact(6).enumerate() {
+            let Term::Atom(kind) = self.resolve_val(proc_idx, mod_id, &seg[0]) else { return None };
+            let unit = match seg[2] { Arg::U(u) => u, _ => 1 };
             let mut little = false;
-            if let Some(fl) = flags_t.to_vec() {
-                for f in fl {
-                    if let Term::Atom(a) = f {
-                        if a == lit_a || a == nat_a { little = true; }
-                    }
-                }
+            if let flags @ Term::Cons(_) = self.resolve_val(proc_idx, mod_id, &seg[3]) {
+                little = flags.cells().any(|f| matches!(*f, Term::Atom(atom::LITTLE | atom::NATIVE)));
             }
-            let val = self.resolve_val(proc_idx, mod_id, &items[i + 4]);
-            let sz = self.resolve_val(proc_idx, mod_id, &items[i + 5]);
-            match kind.as_str() {
-                "string" => {
-                    let off = match items[i + 4] { Arg::U(o) => o, _ => 0 };
-                    let len = match sz { Term::Int(n) => n as usize, _ => 0 };
-                    let slice = &self.modules[mod_id].strings[off..off + len];
-                    bw.push_bytes(slice);
-                }
-                "integer" => {
-                    let nbits = match sz { Term::Int(n) if n >= 0 => (n as usize) * unit, _ => return Err(self.make_error("badarg")) };
-                    let bi = val.as_bigint().ok_or_else(|| self.make_error("badarg"))?;
-                    bw.push_int(&bi, nbits, little);
-                }
-                "float" => {
-                    let nbits = match sz { Term::Int(n) if n >= 0 => (n as usize) * unit, _ => return Err(self.make_error("badarg")) };
-                    let fv = val.as_f64().ok_or_else(|| self.make_error("badarg"))?;
-                    match nbits {
-                        64 => {
-                            let bytes = if little { fv.to_le_bytes() } else { fv.to_be_bytes() };
-                            bw.push_bytes(&bytes);
+            let sz = self.resolve_val(proc_idx, mod_id, &seg[5]);
+            if kind == atom::STRING {
+                let off = match seg[4] { Arg::U(o) => o, _ => 0 };
+                let len = match sz { Term::Int(n) => n as usize, _ => 0 };
+                bw.push_bytes(&self.modules[mod_id].strings[off..off + len]);
+                continue;
+            }
+            let mut tmp = Term::Nil;
+            let val = self.peek(proc_idx, mod_id, &seg[4], &mut tmp);
+            let bits = || match sz { Term::Int(n) if n >= 0 => (n as usize).checked_mul(unit), _ => None };
+            match kind {
+                atom::INTEGER => {
+                    let nbits = bits()?;
+                    match val {
+                        Term::Int(n) if nbits % 8 == 0 && nbits <= 64 => {
+                            let b = n.to_be_bytes();
+                            if little { bw.push_bytes(&n.to_le_bytes()[..nbits / 8]) } else { bw.push_bytes(&b[8 - nbits / 8..]) }
                         }
-                        32 => {
-                            let f32v = fv as f32;
-                            let bytes = if little { f32v.to_le_bytes() } else { f32v.to_be_bytes() };
-                            bw.push_bytes(&bytes);
-                        }
-                        _ => return Err(self.make_error("badarg")),
+                        _ => bw.push_int(&val.as_bigint()?, nbits, little),
                     }
                 }
-                "binary" | "append" | "private_append" => {
-                    let b = match val { Term::Bin(b) => b, _ => return Err(self.make_error("badarg")) };
+                atom::FLOAT => {
+                    let f = val.as_f64()?;
+                    match (bits()?, little) {
+                        (64, false) => bw.push_bytes(&f.to_be_bytes()),
+                        (64, true) => bw.push_bytes(&f.to_le_bytes()),
+                        (32, false) => bw.push_bytes(&(f as f32).to_be_bytes()),
+                        (32, true) => bw.push_bytes(&(f as f32).to_le_bytes()),
+                        _ => return None,
+                    }
+                }
+                atom::BINARY | atom::APPEND | atom::PRIVATE_APPEND => {
+                    let Term::Bin(b) = val else { return None };
                     let nbits = match sz {
-                        Term::Atom(a) if a == all_a => {
-                            if unit > 0 && b.bit_len % unit != 0 { return Err(self.make_error("badarg")); }
-                            b.bit_len
-                        }
-                        Term::Int(n) if n >= 0 => {
-                            let nb = (n as usize) * unit;
-                            if nb > b.bit_len { return Err(self.make_error("badarg")); }
-                            nb
-                        }
-                        _ => return Err(self.make_error("badarg")),
+                        Term::Atom(atom::ALL) if unit == 0 || b.bit_len() % unit == 0 => b.bit_len(),
+                        _ => bits().filter(|n| *n <= b.bit_len())?,
                     };
-                    bw.push_bin(&b, nbits);
+                    if i == 0 && items.len() > 6 && nbits == b.bit_len() && b.can_grow() { grows = Some(b.clone()); } else { bw.push_bin(b, nbits); }
                 }
-                "utf8" => {
-                    let cp = match val { Term::Int(n) if n >= 0 => n as u32, _ => return Err(self.make_error("badarg")) };
-                    let ch = char::from_u32(cp).ok_or_else(|| self.make_error("badarg"))?;
-                    let mut buf = [0u8; 4];
-                    bw.push_bytes(ch.encode_utf8(&mut buf).as_bytes());
-                }
-                "utf16" => {
-                    let cp = match val { Term::Int(n) if n >= 0 => n as u32, _ => return Err(self.make_error("badarg")) };
-                    let ch = char::from_u32(cp).ok_or_else(|| self.make_error("badarg"))?;
-                    let mut buf = [0u16; 2];
-                    for &mut u in ch.encode_utf16(&mut buf) {
-                        let bytes = if little { u.to_le_bytes() } else { u.to_be_bytes() };
-                        bw.push_bytes(&bytes);
+                atom::UTF8 | atom::UTF16 | atom::UTF32 => {
+                    let Term::Int(n) = val else { return None };
+                    let c = u32::try_from(*n).ok().and_then(char::from_u32)?;
+                    match kind {
+                        atom::UTF8 => bw.push_bytes(c.encode_utf8(&mut [0; 4]).as_bytes()),
+                        atom::UTF16 => for u in c.encode_utf16(&mut [0; 2]) { bw.push_bytes(&if little { u.to_le_bytes() } else { u.to_be_bytes() }) },
+                        _ => bw.push_bytes(&if little { (c as u32).to_le_bytes() } else { (c as u32).to_be_bytes() }),
                     }
                 }
-                "utf32" => {
-                    let cp = match val { Term::Int(n) if n >= 0 => n as u32, _ => return Err(self.make_error("badarg")) };
-                    let _ = char::from_u32(cp).ok_or_else(|| self.make_error("badarg"))?;
-                    let bytes = if little { cp.to_le_bytes() } else { cp.to_be_bytes() };
-                    bw.push_bytes(&bytes);
-                }
-                _ => return Err(self.make_error("badarg")),
+                _ => return None,
             }
-            i += 6;
         }
-        Ok(bw.finish())
+        *out = bw.bytes;
+        // SAFETY: `can_grow`, and only this thread has it.
+        Some((grows.map(|b| unsafe { b.grow(out, bw.bit_len) }), bw.bit_len))
     }
 
     fn exec_bs_match(&mut self, proc_idx: usize, mod_id: usize, ctx_arg: &Arg, cmds_arg: &Arg) -> bool {
@@ -3734,20 +5319,20 @@ impl Vm {
                     let unit = match items[i + 1] { Arg::U(n) => n, _ => 1 };
                     i += 2;
                     let b = c.borrow();
-                    let rem = b.bin.bit_len.saturating_sub(b.bit_pos);
+                    let rem = b.bin.bit_len().saturating_sub(b.bit_pos);
                     if rem < stride || (unit > 0 && (rem - stride) % unit != 0) { return false; }
                 }
                 "ensure_exactly" => {
                     let stride = match items[i] { Arg::U(n) => n, _ => 0 };
                     i += 1;
                     let b = c.borrow();
-                    if b.bin.bit_len.saturating_sub(b.bit_pos) != stride { return false; }
+                    if b.bin.bit_len().saturating_sub(b.bit_pos) != stride { return false; }
                 }
                 "skip" => {
                     let stride = match items[i] { Arg::U(n) => n, _ => 0 };
                     i += 1;
                     let mut b = c.borrow_mut();
-                    if b.bit_pos + stride > b.bin.bit_len { return false; }
+                    if b.bit_pos + stride > b.bin.bit_len() { return false; }
                     b.bit_pos += stride;
                 }
                 "integer" | "binary" => {
@@ -3770,15 +5355,11 @@ impl Vm {
                     let nbits = sz * unit;
                     let val = {
                         let mut b = c.borrow_mut();
-                        if b.bit_pos + nbits > b.bin.bit_len { return false; }
+                        if b.bit_pos + nbits > b.bin.bit_len() { return false; }
                         let v = if cmd == "integer" {
                             bs_read_int(&b.bin, b.bit_pos, nbits, little, signed)
                         } else {
-                            Some(Term::Bin(BinVal {
-                                bytes: b.bin.bytes.clone(),
-                                bit_offset: b.bin.bit_offset + b.bit_pos,
-                                bit_len: nbits,
-                            }))
+                            Some(Term::Bin(b.bin.part(b.bit_pos, nbits)))
                         };
                         if v.is_some() { b.bit_pos += nbits; }
                         v
@@ -3792,8 +5373,8 @@ impl Vm {
                     i += 3;
                     let sub = {
                         let b = c.borrow();
-                        let rem = b.bin.bit_len.saturating_sub(b.bit_pos);
-                        BinVal { bytes: b.bin.bytes.clone(), bit_offset: b.bin.bit_offset + b.bit_pos, bit_len: rem }
+                        let rem = b.bin.bit_len().saturating_sub(b.bit_pos);
+                        b.bin.part(b.bit_pos, rem)
                     };
                     self.store_val(proc_idx, &dst, Term::Bin(sub));
                 }
@@ -3803,7 +5384,7 @@ impl Vm {
                     let want = self.resolve_val(proc_idx, mod_id, &items[i + 2]);
                     i += 3;
                     let mut b = c.borrow_mut();
-                    if b.bit_pos + nbits > b.bin.bit_len { return false; }
+                    if b.bit_pos + nbits > b.bin.bit_len() { return false; }
                     let got = bs_read_int(&b.bin, b.bit_pos, nbits, false, false);
                     if let Some(g) = got {
                         if term_eq_exact(&g, &want) { b.bit_pos += nbits; } else { return false; }
@@ -3813,6 +5394,1003 @@ impl Vm {
             }
         }
         true
+    }
+}
+
+// ============================================================================
+// 6. Compact Code: what the interpreter runs most of the time
+// ============================================================================
+//
+// When a module first runs, its instructions become fixed-size operations.
+// - An operand is a number whose low bits choose a base address (X registers,
+//   Y registers or the module's constants), so reading one needs no branches.
+// - An analysis of the last use of each register lets a value be moved instead
+//   of copied. A tuple or map without other owners is then changed in place.
+// - A call to another module remembers its destination.
+// Anything else, and every error, is left to step_proc at the same instruction.
+
+/// Bits 0-1: base. Bit 2: this is the last use of the register. The rest: index.
+type Operand = u32;
+const IN_X: Operand = 0;
+const IN_Y: Operand = 1;
+const IN_K: Operand = 2;
+const LAST: Operand = 4;
+/// Jump target of operations that raise instead of jumping: leave it to step_proc.
+const RAISES: u32 = u32::MAX;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(u8)]
+enum Do {
+    Slow, Move, Swap, IsType, IsBool, IsBinary, Arity, Tagged, EqAtom, NeAtom, EqInt, NeInt, Eq, Ne, Lt, Ge, EqNum, NeNum,
+    Jump, Select, SelectArity, Call, CallOnly, CallLast, CallExt, CallFun, Send, Return, Allocate, Deallocate, Trim,
+    GetList, GetHead, GetTail, Element, PutList, PutLists, PutTuple, SetElements, MakeFun, PutMap, GetMap, GetMaps,
+    Add, Sub, Bif1, Bif2, This, Peek, PeekNext, Accept,
+    MakeBin, BinStart, BinInt, BinPart, BinSkip, BinString, BinEnd, BinRest, BinUtf8, BinPosition, BinSeek,
+}
+
+#[derive(Clone, Copy)]
+struct Op {
+    code: Do,
+    flag: u8,
+    n: u16,
+    a: u32,
+    b: u32,
+    c: u32,
+    /// Operation to jump to.
+    to: u32,
+    /// The instruction it comes from.
+    pc: u32,
+}
+
+/// select_val with integers or atoms only: sorted keys and where they lead.
+struct Select { atoms: bool, keys: Vec<i64>, to: Vec<u32> }
+
+/// Where a call to another module leads, while `Vm::code_version` does not change.
+#[derive(Clone, Copy)]
+struct Link { version: u32, module: u32, op: u32, bif: Option<kylix_bif::Direct> }
+
+pub struct Compact {
+    ops: Vec<Op>,
+    /// Instruction -> operation.
+    at: Vec<u32>,
+    constants: Vec<Term>,
+    lists: Vec<Operand>,
+    selects: Vec<Select>,
+    links: Vec<std::cell::Cell<Link>>,
+}
+
+const fn kinds(list: &[u8]) -> u32 {
+    let (mut mask, mut i) = (0, 0);
+    while i < list.len() { mask |= 1 << list[i]; i += 1; }
+    mask
+}
+
+/// A term as two numbers: its kind, and what it holds (an atom is above its kind). The interpreter
+/// moves terms like this. In pieces, the processor would wait at each move: it can not read at once
+/// what was written in parts a moment before.
+type Raw = [u64; 2];
+
+/// Copy something word by word, for the same reason.
+#[inline(always)]
+unsafe fn copy_words<T: Copy>(from: *const T, to: *mut T) {
+    type Word = std::mem::MaybeUninit<u64>;
+    for i in 0..std::mem::size_of::<T>() / 8 { (to as *mut Word).add(i).write_volatile((from as *const Word).add(i).read_volatile()); }
+}
+
+impl Term {
+    #[inline(always)]
+    fn kind(&self) -> u8 {
+        // SAFETY: a repr(u8) enum starts with its discriminant.
+        unsafe { *(self as *const Term as *const u8) }
+    }
+    /// The halves of a term, that go to whoever calls.
+    #[inline(always)]
+    fn into_raw(self) -> Raw { let t = std::mem::ManuallyDrop::new(self); unsafe { Term::load(&*t) } }
+    #[inline(always)]
+    unsafe fn from_raw(raw: Raw) -> Term { std::mem::transmute(raw) }
+    /// Volatile keeps the compiler from joining the halves.
+    #[inline(always)]
+    unsafe fn load(from: *const Term) -> Raw { let p = from as *const u64; [p.read_volatile(), p.add(1).read_volatile()] }
+    #[inline(always)]
+    unsafe fn store(to: *mut Term, raw: Raw) { let p = to as *mut u64; p.write_volatile(raw[0]); p.add(1).write_volatile(raw[1]); }
+    /// Count one more reference to what a term refers to. All its copies have the same halves, but
+    /// for the padding.
+    #[inline(always)]
+    unsafe fn retain(raw: &Raw) { std::mem::forget((*(raw as *const Raw as *const Term)).clone()); }
+
+    /// Whether copying it needs no reference counting.
+    #[inline(always)]
+    fn is_plain(&self) -> bool { self.kind() < kind::CONS }
+}
+
+/// Discriminants of `Term`; from CONS on, they are references to shared data.
+mod kind {
+    pub const INT: u8 = 0; pub const FLOAT: u8 = 1; pub const ATOM: u8 = 2; pub const NIL: u8 = 3; pub const PID: u8 = 4;
+    pub const PORT: u8 = 5; pub const REF: u8 = 6; pub const CONS: u8 = 8; pub const TUPLE: u8 = 9; pub const BIGINT: u8 = 10;
+    pub const BIN: u8 = 11; pub const MAP: u8 = 12; pub const FUN: u8 = 13; pub const HANDLE: u8 = 15;
+}
+
+/// Sets of X and Y registers.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Live { x: u128, y: u128 }
+
+impl Live {
+    fn add(&mut self, o: Live) { self.x |= o.x; self.y |= o.y; }
+    fn without(self, o: Live) -> Live { Live { x: self.x & !o.x, y: self.y & !o.y } }
+    fn first_x(n: usize) -> Live { Live { x: if n >= 128 { u128::MAX } else { (1 << n) - 1 }, y: 0 } }
+    /// Add the registers of an operand. False if one is out of range.
+    fn mark(&mut self, a: &Arg) -> bool {
+        match a {
+            Arg::X(i) if *i < 128 => self.x |= 1 << i,
+            Arg::Y(i) if *i < 128 => self.y |= 1 << i,
+            Arg::X(_) | Arg::Y(_) => return false,
+            Arg::List(l) => return l.iter().all(|a| self.mark(a)),
+            _ => {}
+        }
+        true
+    }
+}
+
+/// Which operands an instruction writes.
+fn written(op: u8) -> &'static [usize] {
+    match op {
+        164 | 172 => &[0],
+        9 | 23 | 64 | 162 | 163 | 165 | 167 | 171 => &[1],
+        65 => &[1, 2],
+        66 | 69 | 154 | 155 => &[2],
+        10 | 98..=101 | 166 | 170 | 181 => &[3],
+        11 | 124 | 138 | 140 | 142 | 177 => &[4],
+        125 | 185 => &[5],
+        117..=119 | 152 => &[6],
+        _ => &[],
+    }
+}
+
+/// Registers live after each instruction of a function, or None if it is not worth knowing.
+fn liveness(m: &BeamModule, start: usize, end: usize) -> Option<Vec<Live>> {
+    fn targets(a: &Arg, f: &mut impl FnMut(usize)) {
+        match a { Arg::F(l) if *l > 0 => f(*l), Arg::List(items) => items.iter().for_each(|a| targets(a, f)), _ => {} }
+    }
+    let code = &m.code[start..end];
+    let (mut before, mut after) = (vec![Live::default(); code.len() + 1], vec![Live::default(); code.len()]);
+    // What the exception handlers of the function need is live everywhere.
+    let mut handlers = Live::default();
+    for _round in 0..12 {
+        let mut changed = false;
+        for (i, instr) in code.iter().enumerate().rev() {
+            let arity = |n: usize| match instr.args.get(n) { Some(Arg::U(n)) => *n, _ => 0 };
+            let (mut uses, mut defs) = (Live::default(), Live::default());
+            for (n, a) in instr.args.iter().enumerate() {
+                let ok = if written(instr.op).contains(&n) { defs.mark(a) } else { uses.mark(a) };
+                if !ok { return None; }
+            }
+            let all = Live { x: u128::MAX, y: 0 };
+            match instr.op {
+                4..=8 | 78 => { uses.add(Live::first_x(arity(0))); defs = all; }
+                75 => { uses.add(Live::first_x(arity(0) + 1)); defs = all; }
+                178 => { uses.add(Live::first_x(arity(1))); defs = all; }
+                112 | 113 => { uses.add(Live::first_x(arity(0) + 2)); defs = all; }
+                2 => uses.add(Live::first_x(arity(2))),
+                3 | 19 | 133 | 160 => uses.add(Live::first_x(1)),
+                20 => uses.add(Live::first_x(2)),
+                161 => uses.add(Live::first_x(3)),
+                OP_NIF | OP_BIF => uses.add(all),
+                _ => {}
+            }
+            let mut live = Live::default();
+            let falls = !matches!(instr.op, 2 | 3 | 5 | 6 | 8 | 19 | 25 | 59..=61 | 72..=74 | 78 | 107 | 108 | 113 | 161 | 180);
+            if falls { live = before[i + 1]; }
+            match instr.op {
+                12 | 13 | 18 => live.y = 0,
+                136 => live.y = live.y.checked_shl(arity(0) as u32).unwrap_or(0),
+                _ => {}
+            }
+            let mut out = live;
+            let mut jumps = Live::default();
+            // The label of a call is another function.
+            for a in if matches!(instr.op, 4..=6) { &[] } else { &instr.args[..] } {
+                targets(a, &mut |l| {
+                    let pc = m.labels[l];
+                    let l = if pc >= start && pc < end { before[pc - start] } else if pc + 1 >= start && pc < end { before[0] } else { all };
+                    if matches!(instr.op, 62 | 104) { handlers.add(l.without(Live::first_x(3))); } else { jumps.add(l); }
+                });
+            }
+            out.add(jumps);
+            out.add(handlers);
+            let mut inn = live.without(defs);
+            for l in [jumps, uses, handlers] { inn.add(l); }
+            if matches!(instr.op, 12 | 13) { inn.y = 0; }
+            changed |= inn != before[i] || out != after[i];
+            (before[i], after[i]) = (inn, out);
+        }
+        if !changed { return Some(after); }
+    }
+    None
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum Constant { Int(i64), Atom(AtomId), Nil }
+
+struct Translator<'a> {
+    m: &'a BeamModule,
+    mod_id: usize,
+    out: Compact,
+    known: HashMap<Constant, Operand>,
+    /// Registers live after the current instruction, but for those it writes.
+    keep: Live,
+}
+
+impl Translator<'_> {
+    fn constant(&mut self, t: Term) -> Operand {
+        let key = match t { Term::Int(n) => Some(Constant::Int(n)), Term::Atom(a) => Some(Constant::Atom(a)), Term::Nil => Some(Constant::Nil), _ => None };
+        if let Some(o) = key.as_ref().and_then(|k| self.known.get(k)) { return *o; }
+        self.out.constants.push(t);
+        let o = ((self.out.constants.len() - 1) as u32) << 3 | IN_K;
+        if let Some(k) = key { self.known.insert(k, o); }
+        o
+    }
+
+    /// An operand to look at, or to write to.
+    fn reg(&mut self, a: &Arg) -> Option<Operand> {
+        Some(match a {
+            Arg::X(i) => (*i as u32) << 3 | IN_X,
+            Arg::Y(i) => (*i as u32) << 3 | IN_Y,
+            Arg::Lit(i) => (*i as u32) << 3 | IN_K,
+            Arg::A(0) => self.constant(Term::Nil),
+            Arg::A(i) => self.constant(Term::Atom(self.m.atoms[*i as usize])),
+            Arg::I(n) => self.constant(Term::Int(*n)),
+            Arg::U(n) => self.constant(Term::int(*n as i128)),
+            Arg::BigI(b) => self.constant(Term::BigInt(b.clone())),
+            _ => return None,
+        })
+    }
+
+    /// An operand whose value is taken: marked when nothing needs the register afterwards.
+    fn take(&mut self, a: &Arg) -> Option<Operand> {
+        let o = self.reg(a)?;
+        let needed = match a {
+            Arg::X(i) => *i >= 128 || self.keep.x >> i & 1 != 0,
+            Arg::Y(i) => *i >= 128 || self.keep.y >> i & 1 != 0,
+            _ => true,
+        };
+        // Only once in each instruction: operands are translated from the last to the first.
+        self.keep.mark(a);
+        Some(if needed { o } else { o | LAST })
+    }
+
+    fn list(&mut self, items: &[Arg]) -> Option<u32> {
+        let mut l = items.iter().rev().map(|a| self.take(a)).collect::<Option<Vec<_>>>()?;
+        l.reverse();
+        self.out.lists.extend(l);
+        Some((self.out.lists.len() - items.len()) as u32)
+    }
+
+    /// `to` is a label until the end.
+    fn op(&self, code: Do, a: u32, b: u32, c: u32, to: usize) -> Op { Op { code, flag: 0, n: 0, a, b, c, to: to as u32, pc: 0 } }
+
+    /// A guard BIF or arithmetic with the result in `dst`.
+    fn bif(&mut self, f: AtomId, args: &[Arg], dst: &Arg, fail: usize) -> Option<Op> {
+        let c = self.reg(dst)?;
+        let mut o = match args {
+            [x] if matches!(f, atom::IS_ATOM..=atom::LENGTH | atom::TUPLE_SIZE..=atom::BIT_SIZE | atom::NOT | atom::SUB | atom::IS_RECORD) => {
+                let a = self.reg(x)?;
+                self.op(Do::Bif1, a, 0, c, fail)
+            }
+            [x, y] if matches!(f, atom::ADD..=atom::GE | atom::AND | atom::OR | atom::ELEMENT | atom::IS_MAP_KEY | atom::MAP_GET | atom::DIVIDE | atom::IS_FUNCTION) => {
+                let (a, b) = (self.reg(x)?, self.reg(y)?);
+                self.op(match f { atom::ADD => Do::Add, atom::SUB => Do::Sub, _ => Do::Bif2 }, a, b, c, fail)
+            }
+            _ => return None,
+        };
+        o.n = f as u16;
+        Some(o)
+    }
+
+    fn translate(&mut self, pc: usize) -> Option<Vec<Op>> {
+        let m = self.m;
+        let instr = &m.code[pc];
+        let args = &instr.args[..];
+        let label = |n: usize| match args.get(n) { Some(Arg::F(l)) => *l, _ => 0 };
+        let num = |n: usize| match args.get(n) { Some(Arg::U(n)) => *n, _ => 0 };
+        let is_type = |t: &mut Self, k: &[u8]| { let a = t.reg(&args[1])?; Some(vec![t.op(Do::IsType, a, kinds(k), 0, label(0))]) };
+        use kind::*;
+        Some(match instr.op {
+            1 | 16 | 149 | 153 | 173..=176 | 179 | 183 | 184 => vec![],
+            4 => vec![self.op(Do::Call, 0, 0, 0, label(1))],
+            5 => vec![self.op(Do::CallLast, 0, 0, 0, label(1))],
+            6 => vec![self.op(Do::CallOnly, 0, 0, 0, label(1))],
+            7 | 8 | 78 => {
+                let (module, f, arity) = m.imports[num(1)];
+                let mut ends = vec![];
+                if instr.op == 8 { ends.push(self.op(Do::Deallocate, 0, 0, 0, 0)); }
+                if instr.op != 7 { ends.push(self.op(Do::Return, 0, 0, 0, 0)); }
+                if module == atom::ERLANG {
+                    if arity == 0 && f == atom::SELF { ends.insert(0, self.op(Do::This, 0, 0, IN_X, 0)); return Some(ends); }
+                    let regs: Vec<Arg> = (0..arity).map(Arg::X).collect();
+                    if let Some(bif) = self.bif(f, &regs, &Arg::X(0), 0) {
+                        ends.insert(0, bif);
+                        return Some(ends);
+                    }
+                }
+                self.out.links.push(std::cell::Cell::new(Link { version: 0, module: 0, op: 0, bif: None }));
+                let mut o = self.op(Do::CallExt, (self.out.links.len() - 1) as u32, num(1) as u32, 0, 0);
+                (o.flag, o.n) = (match instr.op { 7 => 0, 78 => 1, _ => 2 }, arity as u16);
+                // A BIF called last returns to its caller by itself.
+                if instr.op == 7 { vec![o] } else { vec![o, self.op(Do::Return, 0, 0, 0, 0)] }
+            }
+            20 => vec![self.op(Do::Send, 0, 0, 0, 0)],
+            9 if m.imports[num(0)].0 == atom::ERLANG && m.imports[num(0)].1 == atom::SELF => { let c = self.reg(&args[1])?; vec![self.op(Do::This, 0, 0, c, 0)] }
+            10 | 11 | 124 | 125 => {
+                let at = if instr.op <= 11 { 1 } else { 2 };
+                let (module, f, arity) = m.imports[num(at)];
+                if module != atom::ERLANG { return None; }
+                vec![self.bif(f, &args[at + 1..at + 1 + arity], &args[at + 1 + arity], label(0))?]
+            }
+            12 | 13 => vec![self.op(Do::Allocate, num(0) as u32, 0, 0, 0)],
+            136 => vec![self.op(Do::Trim, num(0) as u32, 0, 0, 0)],
+            18 => vec![self.op(Do::Deallocate, 0, 0, 0, 0)],
+            19 => vec![self.op(Do::Return, 0, 0, 0, 0)],
+            172 => {
+                let Arg::List(regs) = &args[0] else { return None };
+                // Nothing to do right after allocate, which clears them all.
+                let mut fresh = false;
+                for i in m.code[..pc].iter().rev().take(260) {
+                    match i.op {
+                        12 | 13 => { fresh = true; break; }
+                        153 => {}
+                        64 if !regs.iter().any(|r| matches!((r, &i.args[1]), (Arg::Y(a), Arg::Y(b)) if a == b)) => {}
+                        _ => break,
+                    }
+                }
+                if fresh { return Some(vec![]); }
+                let nil = self.constant(Term::Nil);
+                regs.iter().map(|r| { let c = self.reg(r)?; Some(self.op(Do::Move, nil, 0, c, 0)) }).collect::<Option<_>>()?
+            }
+            23 => { let c = self.reg(&args[1])?; vec![self.op(Do::Peek, 0, 0, c, label(0))] }
+            24 => vec![self.op(Do::PeekNext, 0, 0, 0, label(0))],
+            21 => vec![self.op(Do::Accept, 0, 0, 0, 0)],
+            39..=44 => {
+                let (a, b) = (self.reg(&args[1])?, self.reg(&args[2])?);
+                let code = [Do::Lt, Do::Ge, Do::EqNum, Do::NeNum, Do::Eq, Do::Ne][instr.op as usize - 39];
+                if instr.op >= 43 {
+                    let (a, b, k) = if a & 3 == IN_K { (b, a, &args[1]) } else { (a, b, &args[2]) };
+                    if b & 3 == IN_K && a & 3 != IN_K {
+                        let eq = instr.op == 43;
+                        match (k, &self.out.constants[(b >> 3) as usize]) {
+                            (Arg::A(_), Term::Atom(id)) => return Some(vec![self.op(if eq { Do::EqAtom } else { Do::NeAtom }, a, *id, 0, label(0))]),
+                            (Arg::I(_) | Arg::U(_), Term::Int(n)) if i32::try_from(*n).is_ok() =>
+                                return Some(vec![self.op(if eq { Do::EqInt } else { Do::NeInt }, a, *n as i32 as u32, 0, label(0))]),
+                            _ => {}
+                        }
+                    }
+                }
+                vec![self.op(code, a, b, 0, label(0))]
+            }
+            45 => is_type(self, &[INT, BIGINT])?,
+            46 => is_type(self, &[FLOAT])?,
+            47 => is_type(self, &[INT, BIGINT, FLOAT])?,
+            48 => is_type(self, &[ATOM])?,
+            49 => is_type(self, &[PID])?,
+            50 => is_type(self, &[REF, HANDLE])?,
+            51 => is_type(self, &[PORT])?,
+            52 => is_type(self, &[NIL])?,
+            53 => { let a = self.reg(&args[1])?; vec![self.op(Do::IsBinary, a, 0, 0, label(0))] }
+            55 => is_type(self, &[NIL, CONS])?,
+            56 => is_type(self, &[CONS])?,
+            57 => is_type(self, &[TUPLE])?,
+            77 => is_type(self, &[FUN])?,
+            129 => is_type(self, &[BIN])?,
+            156 => is_type(self, &[MAP])?,
+            114 => { let a = self.reg(&args[1])?; vec![self.op(Do::IsBool, a, 0, 0, label(0))] }
+            58 => { let a = self.reg(&args[1])?; vec![self.op(Do::Arity, a, num(2) as u32, 0, label(0))] }
+            159 => {
+                let Arg::A(tag @ 1..) = &args[3] else { return None };
+                let a = self.reg(&args[1])?;
+                vec![self.op(Do::Tagged, a, num(2) as u32, m.atoms[*tag as usize], label(0))]
+            }
+            59 | 60 => {
+                let Arg::List(items) = &args[2] else { return None };
+                let mut cases = vec![];
+                let atoms = matches!(items.first(), Some(Arg::A(_)));
+                for pair in items.chunks(2) {
+                    let key = match (&pair[0], atoms) {
+                        (Arg::U(n), false) => *n as i64,
+                        (Arg::I(n), false) => *n,
+                        (Arg::A(a @ 1..), true) => m.atoms[*a as usize] as i64,
+                        _ => return None,
+                    };
+                    let Arg::F(l) = pair[1] else { return None };
+                    cases.push((key, l as u32));
+                }
+                cases.sort();
+                self.out.selects.push(Select { atoms, keys: cases.iter().map(|c| c.0).collect(), to: cases.iter().map(|c| c.1).collect() });
+                let a = self.reg(&args[0])?;
+                vec![self.op(if instr.op == 59 { Do::Select } else { Do::SelectArity }, a, (self.out.selects.len() - 1) as u32, 0, label(1))]
+            }
+            61 => vec![self.op(Do::Jump, 0, 0, 0, label(0))],
+            62 | 104 => {
+                let tag = Term::CatchTag { is_try: instr.op == 104, mod_id: self.mod_id as u32, fail_pc: m.labels[label(1)] as u32 };
+                let (a, c) = (self.constant(tag), self.reg(&args[0])?);
+                vec![self.op(Do::Move, a, 0, c, 0)]
+            }
+            63 | 105 | 106 => { let (a, c) = (self.constant(Term::Nil), self.reg(&args[0])?); vec![self.op(Do::Move, a, 0, c, 0)] }
+            64 => {
+                let c = self.reg(&args[1])?;
+                let a = self.take(&args[0])?;
+                if a & !LAST == c { return Some(vec![]); }
+                vec![self.op(Do::Move, a, 0, c, 0)]
+            }
+            169 => { let (a, c) = (self.reg(&args[0])?, self.reg(&args[1])?); vec![self.op(Do::Swap, a, 0, c, 0)] }
+            65 => { let (b, c, a) = (self.reg(&args[1])?, self.reg(&args[2])?, self.take(&args[0])?); vec![self.op(Do::GetList, a, b, c, 0)] }
+            162 | 163 => {
+                let (c, a) = (self.reg(&args[1])?, self.take(&args[0])?);
+                vec![self.op(if instr.op == 162 { Do::GetHead } else { Do::GetTail }, a, 0, c, 0)]
+            }
+            66 => { let (c, a) = (self.reg(&args[2])?, self.take(&args[0])?); vec![self.op(Do::Element, a, num(1) as u32, c, 0)] }
+            69 if matches!((&args[0], &args[1], &args[2], &m.code[pc + 1..]), (Arg::Y(_), Arg::X(0), Arg::X(0), [d, r, ..]) if d.op == 18 && r.op == 19) => {
+                let a = self.take(&args[0])?;
+                vec![self.op(Do::PutLists, a, 0, 0, 0)]
+            }
+            69 => { let (c, b, a) = (self.reg(&args[2])?, self.take(&args[1])?, self.take(&args[0])?); vec![self.op(Do::PutList, a, b, c, 0)] }
+            164 => {
+                let Arg::List(items) = &args[1] else { return None };
+                let (c, b) = (self.reg(&args[0])?, self.list(items)?);
+                let mut o = self.op(Do::PutTuple, 0, b, c, 0);
+                o.n = u16::try_from(items.len()).ok()?;
+                vec![o]
+            }
+            181 => {
+                let Arg::List(items) = &args[4] else { return None };
+                let c = self.reg(&args[3])?;
+                let b = self.list(items)?;
+                let a = self.take(&args[2])?;
+                let mut o = self.op(Do::SetElements, a, b, c, 0);
+                o.n = u16::try_from(items.len()).ok()?;
+                vec![o]
+            }
+            171 => {
+                let Arg::List(items) = &args[2] else { return None };
+                let (c, b) = (self.reg(&args[1])?, self.list(items)?);
+                let mut o = self.op(Do::MakeFun, num(0) as u32, b, c, 0);
+                o.n = u16::try_from(items.len()).ok()?;
+                vec![o]
+            }
+            154 | 155 => {
+                let Arg::List(items) = &args[4] else { return None };
+                let c = self.reg(&args[2])?;
+                let b = self.list(items)?;
+                let a = self.take(&args[1])?;
+                let mut o = self.op(Do::PutMap, a, b, c, label(0));
+                (o.flag, o.n) = (instr.op - 154, u16::try_from(items.len()).ok()?);
+                vec![o]
+            }
+            158 => {
+                let Arg::List(items) = &args[2] else { return None };
+                let a = self.reg(&args[1])?;
+                if let [k, d] = &items[..] {
+                    let (b, c) = (self.reg(k)?, self.reg(d)?);
+                    return Some(vec![self.op(Do::GetMap, a, b, c, label(0))]);
+                }
+                let l = items.iter().map(|i| self.reg(i)).collect::<Option<Vec<_>>>()?;
+                self.out.lists.extend(l);
+                let mut o = self.op(Do::GetMaps, a, (self.out.lists.len() - items.len()) as u32, 0, label(0));
+                o.n = items.len() as u16;
+                vec![o]
+            }
+            75 | 178 => {
+                // As in the OTP loader, a call right before returning is a tail call.
+                let flag = match (m.code[pc + 1].op, m.code.get(pc + 2).map(|i| i.op)) { (19, _) => 1, (18, Some(19)) => 2, _ => 0 };
+                let arity = if instr.op == 75 { num(0) } else { num(1) };
+                let a = if instr.op == 75 { (arity as u32) << 3 | IN_X } else { self.reg(&args[2])? };
+                let mut o = self.op(Do::CallFun, a, arity as u32, 0, 0);
+                o.flag = flag;
+                vec![o]
+            }
+            177 => { let c = self.reg(&args[4])?; vec![self.op(Do::MakeBin, 0, 0, c, 0)] }
+            166 | 170 => { let (c, a) = (self.reg(&args[3])?, self.take(&args[1])?); vec![self.op(Do::BinStart, a, 0, c, label(0))] }
+            117 | 119 | 120 => {
+                let skip = instr.op == 120;
+                let (size, unit) = if skip { (&args[2], num(3)) } else { (&args[3], num(4)) };
+                let flags = if skip { 0 } else { num(5) };
+                let b = self.reg(size)?;
+                let a = if instr.op == 119 { self.take(&args[1])? } else { self.reg(&args[1])? };
+                let c = if skip { 0 } else { self.reg(&args[6])? };
+                let mut o = self.op(match instr.op { 117 => Do::BinInt, 119 => Do::BinPart, _ => Do::BinSkip }, a, b, c, label(0));
+                (o.flag, o.n) = (flags as u8, u16::try_from(unit).ok()?);
+                vec![o]
+            }
+            132 if num(2) % 8 == 0 => { let a = self.reg(&args[1])?; vec![self.op(Do::BinString, a, num(2) as u32, num(3) as u32, label(0))] }
+            121 => { let a = self.reg(&args[1])?; vec![self.op(Do::BinEnd, a, num(2) as u32, 0, label(0))] }
+            165 => { let (c, a) = (self.reg(&args[1])?, self.take(&args[0])?); vec![self.op(Do::BinRest, a, 0, c, 0)] }
+            138 => { let (c, a) = (self.reg(&args[4])?, self.reg(&args[1])?); vec![self.op(Do::BinUtf8, a, 0, c, label(0))] }
+            167 => { let (c, a) = (self.reg(&args[1])?, self.reg(&args[0])?); vec![self.op(Do::BinPosition, a, 0, c, 0)] }
+            168 => { let (a, b) = (self.reg(&args[0])?, self.reg(&args[1])?); vec![self.op(Do::BinSeek, a, b, 0, 0)] }
+            _ => return None,
+        })
+    }
+}
+
+impl Compact {
+    fn new(m: &BeamModule, mod_id: usize) -> Compact {
+        let out = Compact { ops: Vec::with_capacity(m.code.len()), at: Vec::with_capacity(m.code.len()), constants: m.literals.clone(),
+            lists: vec![], selects: vec![], links: vec![] };
+        let mut t = Translator { m, mod_id, out, known: HashMap::new(), keep: Live::default() };
+        let mut pc = 0;
+        for i in 0..=m.functions.len() {
+            let (start, end) = (pc, m.functions.get(i + 1).map_or(m.code.len(), |f| if i == m.functions.len() { m.code.len() } else { f.0 }));
+            let end = end.max(start);
+            let live = liveness(m, start, end);
+            while pc < end {
+                t.keep = live.as_ref().map_or(Live { x: u128::MAX, y: u128::MAX }, |l| l[pc - start]);
+                // A register it writes does not keep its old value.
+                let mut defs = Live::default();
+                for n in written(m.code[pc].op) { if let Some(a) = m.code[pc].args.get(*n) { defs.mark(a); } }
+                if live.is_some() { t.keep = t.keep.without(defs); }
+                t.out.at.push(t.out.ops.len() as u32);
+                let ops = t.translate(pc).unwrap_or_else(|| vec![t.op(Do::Slow, 0, 0, 0, 0)]);
+                for mut o in ops { o.pc = pc as u32; t.out.ops.push(o); }
+                pc += 1;
+            }
+        }
+        let mut out = t.out;
+        let last = Op { code: Do::Slow, flag: 0, n: 0, a: 0, b: 0, c: 0, to: 0, pc: m.code.len().saturating_sub(1) as u32 };
+        out.ops.push(last);
+        // Labels become operations.
+        let target = |at: &[u32], l: u32| if l == 0 { RAISES } else { at[m.labels[l as usize]] };
+        for o in &mut out.ops { o.to = target(&out.at, o.to); }
+        for s in &mut out.selects { for to in &mut s.to { *to = target(&out.at, *to); } }
+        out
+    }
+}
+
+/// Why the compact code stopped.
+enum Stop { Slow, Yield, Done }
+
+impl Vm {
+    /// The module, ready to run.
+    fn module(&mut self, mod_id: usize) -> &BeamModule {
+        if self.modules[mod_id].packed.is_some() { self.modules[mod_id].unpack(&mut self.atoms); }
+        &self.modules[mod_id]
+    }
+
+    fn compact(&mut self, mod_id: usize) -> *const Compact {
+        if self.modules[mod_id].compact.is_none() {
+            self.module(mod_id);
+            let c = Box::new(Compact::new(&self.modules[mod_id], mod_id));
+            self.modules[mod_id].compact = Some(c);
+        }
+        &**self.modules[mod_id].compact.as_ref().unwrap()
+    }
+
+    /// Run compact code from the current instruction of a process. It stops
+    /// before an instruction that step_proc has to do, with nothing of it done.
+    #[inline(never)]
+    fn run_compact(&mut self, idx: usize, budget: &mut usize) -> Stop {
+        // SAFETY: the loader and the translator give operands within the
+        // registers, constants and lists; the frame has as many Y registers as
+        // `allocate` says. Nothing below moves the process or its registers,
+        // but for `allocate`, which updates the base.
+        unsafe {
+            let mut p: *mut Process = self.procs.as_mut_ptr().add(idx);
+            let mut mod_id = (*p).mod_id;
+            let mut code = self.compact(mod_id);
+            let mut ops = (*code).ops.as_ptr();
+            let mut ip = ops.add(*(&(*code).at).get_unchecked((*p).pc) as usize);
+            let mut bases: [*mut Term; 4] = [
+                (*p).x.as_mut_ptr(),
+                (*p).y_stack.as_mut_ptr().add((*p).cur_base),
+                (*code).constants.as_ptr() as *mut Term,
+                std::ptr::null_mut(),
+            ];
+
+            macro_rules! at { ($o:expr) => {{ let o: Operand = $o; (*bases.get_unchecked((o & 3) as usize)).add((o >> 3) as usize) }}; }
+            macro_rules! get { ($o:expr) => { &*at!($o) }; }
+            macro_rules! take_raw { ($o:expr) => {{
+                let o: Operand = $o;
+                let from = at!(o);
+                let v = Term::load(from);
+                if (*from).is_plain() {} else if o & LAST != 0 { Term::store(from, [kind::NIL as u64, 0]); } else { Term::retain(&v); }
+                v
+            }}; }
+            macro_rules! put_raw { ($o:expr, $v:expr) => {{
+                let v: Raw = $v;
+                let to = at!($o);
+                if (*to).is_plain() { Term::store(to, v); } else { let old = Term::load(to); Term::store(to, v); drop(Term::from_raw(old)); }
+            }}; }
+            macro_rules! take { ($o:expr) => { Term::from_raw(take_raw!($o)) }; }
+            macro_rules! put { ($o:expr, $v:expr) => {{ let v: Term = $v; put_raw!($o, v.into_raw()) }}; }
+            macro_rules! stop { ($why:expr) => {{ (*p).mod_id = mod_id; (*p).pc = (*ip).pc as usize; return $why; }}; }
+            macro_rules! slow { () => { stop!(Stop::Slow) }; }
+            macro_rules! next { () => {{ ip = ip.add(1); continue; }}; }
+            macro_rules! jump { () => {{ let to = (*ip).to; if to == RAISES { slow!(); } ip = ops.add(to as usize); continue; }}; }
+            macro_rules! test { ($ok:expr) => { if $ok { next!() } else { jump!() } }; }
+            // These have no other cases, others may need step_proc.
+            macro_rules! fails { ($f:expr) => {{ if matches!($f as AtomId, atom::HD..=atom::MAP_GET) { jump!() } slow!() }}; }
+            macro_rules! count { () => {{ *budget -= 1; if *budget == 0 { stop!(Stop::Yield); } continue; }}; }
+            macro_rules! module { ($m:expr) => {{
+                let m: usize = $m;
+                if m != mod_id {
+                    mod_id = m;
+                    code = self.compact(m);
+                    ops = (*code).ops.as_ptr();
+                    bases[2] = (*code).constants.as_ptr() as *mut Term;
+                }
+            }}; }
+            macro_rules! deallocate { () => {{
+                let stack = &mut (*p).y_stack;
+                let (from, to) = ((*p).cur_base, stack.len());
+                stack.set_len(from);
+                let start = stack.as_mut_ptr();
+                for i in from..to {
+                    let slot = start.add(i);
+                    if !(*slot).is_plain() { std::ptr::drop_in_place(slot); }
+                }
+                (*p).pop_frame();
+                bases[1] = start.add((*p).cur_base);
+            }}; }
+
+            // The BIF owns its arguments. Without a result it gives them back, for step_proc to call it.
+            macro_rules! direct { ($bif:expr, $arity:expr) => {{
+                let n: usize = $arity;
+                let mut args = [Term::Nil, Term::Nil, Term::Nil];
+                for i in 0..n { std::mem::swap(&mut args[i], &mut *bases[0].add(i)); }
+                let result = $bif(self, idx, &mut args[..n]);
+                // The table of processes may have moved.
+                p = self.procs.as_mut_ptr().add(idx);
+                match result {
+                    Some(v) => { put!(IN_X, v); }
+                    None => {
+                        for i in 0..n { std::mem::swap(&mut args[i], &mut *bases[0].add(i)); }
+                        slow!()
+                    }
+                }
+            }}; }
+
+            loop {
+                let o = &*ip;
+                match o.code {
+                    Do::Slow => slow!(),
+                    Do::Move => { let v = take_raw!(o.a); put_raw!(o.c, v); next!() }
+                    Do::Swap => { std::ptr::swap(at!(o.a), at!(o.c)); next!() }
+                    Do::IsType => test!(o.b >> get!(o.a).kind() & 1 != 0),
+                    Do::IsBool => test!(matches!(get!(o.a), Term::Atom(atom::TRUE | atom::FALSE))),
+                    Do::IsBinary => test!(matches!(get!(o.a), Term::Bin(b) if b.bit_len() % 8 == 0)),
+                    Do::Arity => test!(matches!(get!(o.a), Term::Tuple(t) if t.len() == o.b as usize)),
+                    Do::Tagged => test!(matches!(get!(o.a), Term::Tuple(t) if t.len() == o.b as usize && matches!(t.first(), Some(Term::Atom(a)) if *a == o.c))),
+                    Do::EqAtom => test!(matches!(get!(o.a), Term::Atom(a) if *a == o.b)),
+                    Do::NeAtom => test!(!matches!(get!(o.a), Term::Atom(a) if *a == o.b)),
+                    Do::EqInt => test!(matches!(get!(o.a), Term::Int(n) if *n == o.b as i32 as i64)),
+                    Do::NeInt => test!(!matches!(get!(o.a), Term::Int(n) if *n == o.b as i32 as i64)),
+                    Do::Eq => test!(term_eq_exact(get!(o.a), get!(o.b))),
+                    Do::Ne => test!(!term_eq_exact(get!(o.a), get!(o.b))),
+                    Do::Lt => test!(match (get!(o.a), get!(o.b)) { (Term::Int(a), Term::Int(b)) => a < b, (a, b) => term_cmp(a, b, false) == Ordering::Less }),
+                    Do::Ge => test!(match (get!(o.a), get!(o.b)) { (Term::Int(a), Term::Int(b)) => a >= b, (a, b) => term_cmp(a, b, false) != Ordering::Less }),
+                    Do::EqNum => test!(term_eq_arith(get!(o.a), get!(o.b))),
+                    Do::NeNum => test!(!term_eq_arith(get!(o.a), get!(o.b))),
+                    Do::Jump => jump!(),
+                    Do::Select | Do::SelectArity => {
+                        let s = (&(*code).selects).get_unchecked(o.b as usize);
+                        let key = match get!(o.a) {
+                            Term::Int(n) if !s.atoms && o.code == Do::Select => *n,
+                            Term::Atom(a) if s.atoms => *a as i64,
+                            Term::Tuple(t) if o.code == Do::SelectArity => t.len() as i64,
+                            _ => jump!(),
+                        };
+                        let at = if s.keys.len() <= 8 { s.keys.iter().position(|k| *k == key) } else { s.keys.binary_search(&key).ok() };
+                        match at { Some(i) => { ip = ops.add(*s.to.get_unchecked(i) as usize); continue; } None => jump!() }
+                    }
+                    Do::Call => { (*p).cp = Some((mod_id, o.pc as usize + 1)); ip = ops.add(o.to as usize); count!() }
+                    Do::CallOnly => { ip = ops.add(o.to as usize); count!() }
+                    Do::CallLast => { deallocate!(); ip = ops.add(o.to as usize); count!() }
+                    Do::CallExt => {
+                        let link = (&(*code).links).get_unchecked(o.a as usize);
+                        let mut l = link.get();
+                        if l.version != self.code_version {
+                            let (m, f, arity) = self.modules[mod_id].imports[o.b as usize];
+                            l = Link { version: self.code_version, module: 0, op: RAISES, bif: None };
+                            let native = kylix_bif::is_native(self, m, f, arity);
+                            if native { l.bif = kylix_bif::direct(self.atoms.get(m), self.atoms.get(f), arity); }
+                            let found = if native { None } else { self.resolve_export(m, f, arity) };
+                            if let Some((id, label)) = found {
+                                let entry = self.module(id).labels[label];
+                                l.module = id as u32;
+                                l.op = (&(*self.compact(id)).at)[entry];
+                            } else if !native && self.mod_by_name.get(&m).is_none() {
+                                // It may be loaded later.
+                                l.version = 0;
+                            }
+                            link.set(l);
+                        }
+                        if let Some(bif) = l.bif {
+                            direct!(bif, o.n as usize);
+                            if o.flag == 2 { deallocate!(); }
+                            next!()
+                        }
+                        if l.op == RAISES { slow!(); }
+                        match o.flag { 0 => (*p).cp = Some((mod_id, o.pc as usize + 1)), 1 => {} _ => deallocate!() }
+                        module!(l.module as usize);
+                        ip = ops.add(l.op as usize);
+                        count!()
+                    }
+                    Do::Send => { direct!(kylix_bif::send as kylix_bif::Direct, 2); next!() }
+                    Do::CallFun => {
+                        let Term::Fun(f) = get!(o.a) else { slow!() };
+                        let (to, entry_label, arity, env) = match &**f {
+                            FunVal::Local { code: to, entry_label, arity, env, .. } => (to, entry_label, arity, &env[..]),
+                            FunVal::Export { module, func, arity } => {
+                                if *arity != o.b as usize || kylix_bif::is_native(self, *module, *func, *arity) { slow!(); }
+                                let Some((to, label)) = self.resolve_export(*module, *func, *arity) else { slow!() };
+                                let entry = self.module(to).labels[label];
+                                match o.flag { 0 => (*p).cp = Some((mod_id, o.pc as usize + 1)), 1 => {} _ => deallocate!() }
+                                module!(to);
+                                ip = ops.add((&(*code).at)[entry] as usize);
+                                count!()
+                            }
+                            FunVal::Unknown { .. } => slow!(),
+                        };
+                        if *arity != o.b as usize { slow!(); }
+                        let f = f.clone();
+                        for (i, v) in env.iter().enumerate() { put!(((arity + i) as u32) << 3 | IN_X, v.clone()); }
+                        let entry = self.module(*to).labels[*entry_label];
+                        match o.flag { 0 => (*p).cp = Some((mod_id, o.pc as usize + 1)), 1 => {} _ => deallocate!() }
+                        module!(*to);
+                        drop(f);
+                        ip = ops.add((&(*code).at)[entry] as usize);
+                        count!()
+                    }
+                    Do::Return => {
+                        let Some((m, pc)) = (*p).cp.take() else { stop!(Stop::Done) };
+                        module!(m);
+                        ip = ops.add(*(&(*code).at).get_unchecked(pc) as usize);
+                        continue;
+                    }
+                    Do::Allocate => {
+                        let n = o.a as usize;
+                        (*p).push_frame(n);
+                        let stack = &mut (*p).y_stack;
+                        let base = stack.len();
+                        if stack.capacity() - base < n { stack.reserve(n.max(8)); }
+                        let start = stack.as_mut_ptr().add(base);
+                        for i in 0..n { std::ptr::write(start.add(i), Term::Nil); }
+                        stack.set_len(base + n);
+                        bases[1] = start;
+                        next!()
+                    }
+                    Do::Deallocate => { deallocate!(); next!() }
+                    Do::Trim => {
+                        let n = o.a as usize;
+                        let stack = &mut (*p).y_stack;
+                        stack.drain((*p).cur_base..(*p).cur_base + n);
+                        (*p).cur_size -= n;
+                        next!()
+                    }
+                    Do::GetList => {
+                        let Term::Cons(c) = get!(o.a) else { slow!() };
+                        if o.a & LAST != 0 {
+                            // The last owner of the cell takes what is in it.
+                            let Term::Cons(c) = take!(o.a) else { unreachable!() };
+                            let (h, t) = c.pop();
+                            put_raw!(o.b, h);
+                            put_raw!(o.c, t);
+                        } else {
+                            let (h, t) = c.split();
+                            put_raw!(o.b, h);
+                            put_raw!(o.c, t);
+                        }
+                        next!()
+                    }
+                    Do::GetHead | Do::GetTail => {
+                        let Term::Cons(c) = get!(o.a) else { slow!() };
+                        let v = if o.code == Do::GetHead { c.head() } else { c.tail() };
+                        if o.a & LAST != 0 { put!(o.a, Term::Nil); }
+                        put!(o.c, v);
+                        next!()
+                    }
+                    Do::Element => {
+                        let Term::Tuple(t) = &mut *at!(o.a) else { slow!() };
+                        let i = o.b as usize;
+                        if i >= t.len() { slow!(); }
+                        let v = if o.a & LAST == 0 { t[i].clone() } else {
+                            let v = match Rc::get_mut(t) { Some(t) => std::mem::replace(&mut t[i], Term::Nil), None => t[i].clone() };
+                            put!(o.a, Term::Nil);
+                            v
+                        };
+                        put!(o.c, v);
+                        next!()
+                    }
+                    // [Y | X0], deallocate and return, for as long as it returns to this same place:
+                    // the stack of a function such as map becomes its list.
+                    Do::PutLists => {
+                        let mut l = take_raw!(IN_X | LAST);
+                        let here = ip.offset_from(ops) as u32;
+                        let to = loop {
+                            let h = take_raw!(o.a);
+                            l = list::cons(h, l).raw();
+                            deallocate!();
+                            match (*p).cp {
+                                Some((m, pc)) if m == mod_id && *(&(*code).at).get_unchecked(pc) == here && *budget > 1 => *budget -= 1,
+                                to => break to,
+                            }
+                        };
+                        put_raw!(IN_X, l);
+                        (*p).cp = None;
+                        let Some((m, pc)) = to else { stop!(Stop::Done) };
+                        module!(m);
+                        ip = ops.add(*(&(*code).at).get_unchecked(pc) as usize);
+                        if *budget <= 1 { count!() }
+                        continue;
+                    }
+                    Do::PutList => { let (h, t) = (take_raw!(o.a), take_raw!(o.b)); put_raw!(o.c, list::cons(h, t).raw()); next!() }
+                    Do::PutTuple => {
+                        let n = o.n as usize;
+                        let items = (*code).lists.as_ptr().add(o.b as usize);
+                        let mut v = Vec::with_capacity(n);
+                        for i in 0..n { v.push(take!(*items.add(i))); }
+                        put!(o.c, Term::tuple(v));
+                        next!()
+                    }
+                    Do::SetElements => {
+                        if !matches!(get!(o.a), Term::Tuple(_)) { slow!(); }
+                        let items = (*code).lists.as_ptr().add(o.b as usize);
+                        let Term::Tuple(mut t) = take!(o.a) else { unreachable!() };
+                        let elements = Rc::make_mut(&mut t);
+                        for i in (0..o.n as usize).step_by(2) {
+                            let Term::Int(at) = get!(*items.add(i)) else { unreachable!() };
+                            elements[*at as usize - 1] = take!(*items.add(i + 1));
+                        }
+                        put!(o.c, Term::Tuple(t));
+                        next!()
+                    }
+                    Do::MakeFun => {
+                        let m = &self.modules[mod_id];
+                        let f = &m.lambdas[o.a as usize];
+                        let items = (*code).lists.as_ptr().add(o.b as usize);
+                        let env = (0..o.n as usize).map(|i| take!(*items.add(i))).collect();
+                        let fun = FunVal::Local { module: m.name, code: mod_id, entry_label: f.label, arity: f.arity.saturating_sub(f.num_free), env };
+                        put!(o.c, Term::Fun(Rc::new(fun)));
+                        next!()
+                    }
+                    Do::PutMap => {
+                        let Term::Map(m) = get!(o.a) else { slow!() };
+                        let items = (*code).lists.as_ptr().add(o.b as usize);
+                        let n = o.n as usize;
+                        if o.flag != 0 && !(0..n).step_by(2).all(|i| m.contains_key(OrdTerm::of(get!(*items.add(i))))) { slow!(); }
+                        let Term::Map(mut m) = take!(o.a) else { unreachable!() };
+                        let map = Rc::make_mut(&mut m);
+                        for i in (0..n).step_by(2) {
+                            let (k, v) = (take!(*items.add(i)), take!(*items.add(i + 1)));
+                            map.insert(OrdTerm(k), v);
+                        }
+                        put!(o.c, Term::Map(m));
+                        next!()
+                    }
+                    Do::GetMap => {
+                        let Term::Map(m) = get!(o.a) else { jump!() };
+                        let Some(v) = m.get(OrdTerm::of(get!(o.b))) else { jump!() };
+                        let v = v.clone();
+                        put!(o.c, v);
+                        next!()
+                    }
+                    Do::GetMaps => {
+                        let Term::Map(m) = get!(o.a) else { jump!() };
+                        let items = (*code).lists.as_ptr().add(o.b as usize);
+                        let values: Option<Vec<Term>> = (0..o.n as usize).step_by(2).map(|i| m.get(OrdTerm::of(get!(*items.add(i)))).cloned()).collect();
+                        let Some(values) = values else { jump!() };
+                        for (i, v) in values.into_iter().enumerate() { put!(*items.add(2 * i + 1), v); }
+                        next!()
+                    }
+                    Do::Add | Do::Sub => {
+                        let v = match (get!(o.a), get!(o.b)) {
+                            (Term::Int(a), Term::Int(b)) => match if o.code == Do::Add { a.checked_add(*b) } else { a.checked_sub(*b) } { Some(v) => [kind::INT as u64, v as u64], None => slow!() },
+                            (Term::Float(a), Term::Float(b)) => {
+                                let v = if o.code == Do::Add { a + b } else { a - b };
+                                if !v.is_finite() { slow!(); }
+                                [kind::FLOAT as u64, v.to_bits()]
+                            }
+                            _ => slow!(),
+                        };
+                        put_raw!(o.c, v);
+                        next!()
+                    }
+                    Do::Bif1 => { let Some(v) = kylix_bif::guard_bif1(o.n as AtomId, get!(o.a)) else { fails!(o.n) }; put!(o.c, v); next!() }
+                    Do::Bif2 => { let Some(v) = kylix_bif::guard_bif2(o.n as AtomId, get!(o.a), get!(o.b)) else { fails!(o.n) }; put!(o.c, v); next!() }
+                    Do::This => { put!(o.c, Term::Pid((*p).pid)); next!() }
+                    Do::Peek => {
+                        let Some(msg) = (&(*p).mailbox).get((*p).recv_pos) else { jump!() };
+                        let msg = msg.clone();
+                        put!(o.c, msg);
+                        next!()
+                    }
+                    Do::PeekNext => { (*p).recv_pos += 1; jump!() }
+                    Do::Accept => {
+                        let at = std::mem::take(&mut (*p).recv_pos);
+                        if at == 0 { (*p).mailbox.pop_front(); } else if at < (&(*p).mailbox).len() { (*p).mailbox.remove(at); }
+                        (*p).recv_deadline = None;
+                        next!()
+                    }
+                    Do::MakeBin => {
+                        // The code of a module does not move while it runs.
+                        let list: *const Arg = &self.modules[mod_id].code[o.pc as usize].args[5];
+                        let Ok(bin) = self.exec_bs_create_bin(idx, mod_id, &*list) else { slow!() };
+                        put!(o.c, Term::Bin(bin));
+                        next!()
+                    }
+                    Do::BinStart => {
+                        match get!(o.a) {
+                            Term::MatchCtx(_) => { let v = take!(o.a); put!(o.c, v); next!() }
+                            Term::Bin(_) => {
+                                let Term::Bin(bin) = take!(o.a) else { unreachable!() };
+                                put!(o.c, Term::MatchCtx(Rc::new(RefCell::new(BinMatchCtx { bin, bit_pos: 0 }))));
+                                next!()
+                            }
+                            _ => jump!(),
+                        }
+                    }
+                    Do::BinInt | Do::BinPart | Do::BinSkip => {
+                        let Term::MatchCtx(c) = get!(o.a) else { slow!() };
+                        let mut c = c.borrow_mut();
+                        let left = c.bin.bit_len() - c.bit_pos;
+                        let bits = match get!(o.b) {
+                            Term::Int(n) if *n >= 0 => match (*n as usize).checked_mul(o.n as usize) { Some(bits) if bits <= left => bits, _ => jump!() },
+                            Term::Atom(atom::ALL) if o.code == Do::BinPart && left % (o.n as usize).max(1) == 0 => left,
+                            _ => jump!(),
+                        };
+                        let at = c.bit_pos;
+                        if o.code == Do::BinInt {
+                            let start = c.bin.bit_offset() + at;
+                            let v = if bits == 8 && start % 8 == 0 && o.flag & 4 == 0 { Term::Int((&c.bin.bytes())[start / 8] as i64) }
+                                else { match bs_read_int(&c.bin, at, bits, o.flag & 0x12 != 0, o.flag & 4 != 0) { Some(v) => v, None => jump!() } };
+                            c.bit_pos = at + bits;
+                            drop(c);
+                            put!(o.c, v);
+                        } else {
+                            c.bit_pos = at + bits;
+                            if o.code == Do::BinPart {
+                                let part = if o.a & LAST == 0 { c.bin.part(at, bits) } else {
+                                    drop(c);
+                                    let Term::MatchCtx(c) = take!(o.a) else { unreachable!() };
+                                    match Rc::try_unwrap(c) { Ok(c) => c.into_inner().bin.into_part(at, bits), Err(c) => c.borrow().bin.part(at, bits) }
+                                };
+                                put!(o.c, Term::Bin(part));
+                            }
+                        }
+                        next!()
+                    }
+                    Do::BinString => {
+                        let Term::MatchCtx(c) = get!(o.a) else { slow!() };
+                        let mut c = c.borrow_mut();
+                        let (n, start) = (o.b as usize, c.bin.bit_offset() + c.bit_pos);
+                        if c.bin.bit_len() - c.bit_pos < n { jump!() }
+                        if start % 8 != 0 { slow!(); }
+                        let text = &(&self.modules[mod_id].strings)[o.c as usize..o.c as usize + n / 8];
+                        if (&c.bin.bytes())[start / 8..(start + n) / 8] != *text { jump!() }
+                        c.bit_pos += n;
+                        next!()
+                    }
+                    Do::BinEnd => test!(matches!(get!(o.a), Term::MatchCtx(c) if { let c = c.borrow(); c.bin.bit_len() - c.bit_pos == o.b as usize })),
+                    Do::BinRest => {
+                        let Term::MatchCtx(c) = get!(o.a) else { slow!() };
+                        let c = c.borrow();
+                        let rest = c.bin.part(c.bit_pos, c.bin.bit_len() - c.bit_pos);
+                        drop(c);
+                        put!(o.c, Term::Bin(rest));
+                        next!()
+                    }
+                    Do::BinUtf8 => {
+                        let Term::MatchCtx(c) = get!(o.a) else { slow!() };
+                        let Some(v) = bs_read_utf8(&mut c.borrow_mut()) else { jump!() };
+                        put!(o.c, Term::Int(v as i64));
+                        next!()
+                    }
+                    Do::BinPosition => { let Term::MatchCtx(c) = get!(o.a) else { slow!() }; let at = c.borrow().bit_pos as i64; put!(o.c, Term::Int(at)); next!() }
+                    Do::BinSeek => {
+                        let (Term::MatchCtx(c), Term::Int(n)) = (get!(o.a), get!(o.b)) else { slow!() };
+                        c.borrow_mut().bit_pos = *n as usize;
+                        next!()
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3833,8 +6411,6 @@ struct BitWriter {
 }
 
 impl BitWriter {
-    fn new() -> Self { Self { bytes: Vec::new(), bit_len: 0 } }
-
     fn push_bit(&mut self, bit: bool) {
         let byte_idx = self.bit_len / 8;
         let bit_idx = 7 - (self.bit_len % 8);
@@ -3857,10 +6433,10 @@ impl BitWriter {
     }
 
     fn push_bin(&mut self, bin: &BinVal, nbits: usize) {
-        if self.bit_len % 8 == 0 && bin.bit_offset % 8 == 0 && nbits % 8 == 0 {
-            let start = bin.bit_offset / 8;
+        if self.bit_len % 8 == 0 && bin.bit_offset() % 8 == 0 && nbits % 8 == 0 {
+            let start = bin.bit_offset() / 8;
             let len = nbits / 8;
-            self.bytes.extend_from_slice(&bin.bytes[start..start + len]);
+            self.bytes.extend_from_slice(&bin.bytes()[start..start + len]);
             self.bit_len += nbits;
         } else {
             for i in 0..nbits {
@@ -3898,14 +6474,19 @@ impl BitWriter {
             }
         }
     }
-
-    fn finish(self) -> BinVal {
-        BinVal { bytes: Rc::new(self.bytes), bit_offset: 0, bit_len: self.bit_len }
-    }
 }
 
 fn bs_read_int(bin: &BinVal, bit_pos: usize, nbits: usize, little: bool, signed: bool) -> Option<Term> {
     if nbits == 0 { return Some(Term::Int(0)); }
+    if nbits <= 64 && (!little || nbits % 8 == 0) {
+        let start = bin.bit_offset() + bit_pos;
+        let (first, last) = (start / 8, (start + nbits - 1) / 8);
+        let wide = bin.bytes()[first..=last].iter().fold(0u128, |n, b| n << 8 | *b as u128);
+        let mut n = (wide >> (7 - (start + nbits - 1) % 8)) as u64 & (u64::MAX >> (64 - nbits));
+        if little { n = n.swap_bytes() >> (64 - nbits); }
+        if signed && n >> (nbits - 1) & 1 != 0 { return Some(Term::Int((n | !(u64::MAX >> (64 - nbits))) as i64)); }
+        return Some(Term::int(n as i128));
+    }
     let mut raw_bits = vec![false; nbits];
     if little && nbits % 8 == 0 {
         let nbytes = nbits / 8;
@@ -3962,7 +6543,7 @@ fn bs_read_float(bin: &BinVal, bit_pos: usize, nbits: usize, little: bool) -> Op
 
 fn bs_read_byte(b: &BinMatchCtx, byte_off: usize) -> Option<u8> {
     let bp = b.bit_pos + byte_off * 8;
-    if bp + 8 > b.bin.bit_len { return None; }
+    if bp + 8 > b.bin.bit_len() { return None; }
     let mut v = 0u8;
     for k in 0..8 {
         if b.bin.get_bit(bp + k) { v |= 1 << (7 - k); }
@@ -4022,164 +6603,368 @@ fn bs_read_utf32(b: &mut BinMatchCtx, little: bool) -> Option<u32> {
 }
 
 // ============================================================================
-// 8. CLI Entrypoint (`kylix_vm -pa <dir> -run <mod> <fun> [args...]`)
+// 8. Programs of an Erlang installation, chosen by the name of the executable
 // ============================================================================
 
-fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
-    if let Some(helper @ ("--memsup" | "--cpu_sup")) = args.first().map(String::as_str) { return port_program::run_helper(helper); }
-    let mut paths: Vec<PathBuf> = vec![PathBuf::from(".")];
-    let mut run_mod: Option<String> = None;
-    let mut run_fun: Option<String> = None;
-    let mut run_args: Vec<String> = Vec::new();
-    let mut print_res = false;
-    let mut keepalive = false;
-    let mut sname: Option<String> = None;
-    let mut cookie: Option<String> = None;
-    let mut cli_args: HashMap<String, Vec<String>> = HashMap::new();
-    let mut i = 0;
+const ERTS: &str = "erts-17.1.4";
 
-    while i < args.len() {
-        match args[i].as_str() {
-            "--version" | "-v" => {
-                println!("Kylix VM 1.0.0 (Rust BEAM OTP 29)");
-                return;
+/// Terms can be nested as deep as memory allows, and the code that goes through them is recursive.
+/// The system only gives memory to the part of this stack that is used.
+const STACK: usize = 16 << 30;
+
+fn main() {
+    let spawn = |size| std::thread::Builder::new().stack_size(size).spawn(start);
+    let vm = spawn(STACK).or_else(|_| spawn(256 << 20)).expect("no memory for the stack");
+    // Signals interrupt the wait of the VM, not this one.
+    signals::block();
+    if vm.join().is_err() { std::process::exit(101); }
+}
+
+fn start() {
+    memory::init();
+    list::init();
+    let mut args: Vec<String> = env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
+    let program = args.remove(0);
+    let name = program.rsplit('/').next().unwrap();
+    let flags = |list: &[&str], rest: Vec<String>| list.iter().map(|s| s.to_string()).chain(rest).collect();
+    let args = match name {
+        "epmd" => return epmd::main(&args),
+        "memsup" | "cpu_sup" => return port_program::run_helper(name),
+        "erlc" => {
+            // Code paths are for the emulator, the rest for erl_compile.
+            let (mut paths, mut rest) = (vec![], vec![]);
+            let mut it = args.into_iter();
+            while let Some(a) = it.next() {
+                if a == "-pa" || a == "-pz" { paths.push(a); paths.extend(it.next()); } else { rest.push(a); }
             }
-            "-pa" | "-pz" => {
-                if i + 1 < args.len() {
-                    let flag = args[i].trim_start_matches('-').to_string();
-                    cli_args.entry(flag).or_default().push(args[i + 1].clone());
-                    paths.push(PathBuf::from(&args[i + 1]));
-                    i += 2;
-                } else { i += 1; }
+            paths.extend(["-s", "erl_compile", "compile_cmdline", "-extra"].map(String::from));
+            paths.append(&mut rest);
+            flags(&["-noinput", "-mode", "minimal", "-boot", "start_clean"], paths)
+        }
+        "escript" => escript_args(args),
+        "kylix_vm" => match args.iter().position(|a| a == "-main") {
+            _ if args.iter().take_while(|a| *a != "-main").any(|a| a == "--version") => return println!("Kylix VM 1.0.0 (Rust BEAM OTP 29)"),
+            Some(at) => {
+                let rest = args.split_off(at + 1);
+                args.pop();
+                args.extend(["-noshell", "-boot", "no_dot_erlang", "-s", "kylix_boot", "main", "-extra"].map(String::from));
+                args.extend(rest);
+                args
             }
-            "-noshell" | "-noinput" => { i += 1; }
-            "-keepalive" => { keepalive = true; i += 1; }
-            "-sname" | "-name" => {
-                if i + 1 < args.len() { sname = Some(args[i + 1].clone()); i += 2; } else { i += 1; }
+            None => args,
+        },
+        _ => args,
+    };
+    run_erl(&program, name, args);
+}
+
+/// The installation that holds a program: found by its path, following one link at a time.
+fn find_root(program: &str) -> Option<PathBuf> {
+    let mut path = if program.contains('/') { PathBuf::from(program) } else {
+        env::split_paths(&env::var_os("PATH")?).map(|d| d.join(program)).find(|p| p.is_file())?
+    };
+    for _ in 0..32 {
+        let dir = path.parent()?.to_path_buf();
+        let near = [dir.join("otp"), dir.join("../otp"), dir.join(".."), dir.join("../..")];
+        if let Some(root) = near.iter().find(|d| d.join(ERTS).is_dir() && d.join("lib").is_dir()) { return root.canonicalize().ok(); }
+        path = dir.join(fs::read_link(&path).ok()?);
+    }
+    None
+}
+
+/// The arguments of escript.c: options before the script, then those in its `%%!` line.
+fn escript_args(args: Vec<String>) -> Vec<String> {
+    let mut args = args.into_iter().peekable();
+    let (mut emu, mut options): (Vec<String>, Vec<String>) = (vec![], vec![]);
+    while let Some(a) = args.next_if(|a| a.starts_with(['-', '+'])) {
+        if a.starts_with('+') { emu.push(a); } else { options.push(a); }
+    }
+    let script = args.next().map(|s| {
+        if s.contains('/') || Path::new(&s).is_file() { return s; }
+        let found = env::var_os("PATH").and_then(|p| env::split_paths(&p).map(|d| d.join(&s)).find(|f| f.is_file()));
+        found.map_or(s, |f| f.to_string_lossy().into_owned())
+    });
+    if let Some(script) = &script {
+        use std::io::BufRead;
+        if let Ok(file) = fs::File::open(script) {
+            let mut lines = std::io::BufReader::new(file).split(b'\n').take(3);
+            while let Some(Ok(line)) = lines.next() {
+                let line = String::from_utf8_lossy(&line).into_owned();
+                let line = line.trim_start_matches([' ', '\t']);
+                if let Some(extra) = line.strip_prefix("%%!") { emu.extend(split_args(extra)); break; }
+                if !line.starts_with(['%', '#']) { break; }
             }
-            "-setcookie" => {
-                if i + 1 < args.len() { cookie = Some(args[i + 1].clone()); i += 2; } else { i += 1; }
-            }
-            "-print" => { print_res = true; i += 1; }
-            "-run" => {
-                if i + 2 < args.len() {
-                    run_mod = Some(args[i + 1].clone());
-                    run_fun = Some(args[i + 2].clone());
-                    i += 3;
-                    while i < args.len() && !args[i].starts_with('-') {
-                        run_args.push(args[i].clone());
-                        i += 1;
-                    }
-                } else {
-                    eprintln!("kylix_vm: -run requires <module> <function>");
-                    std::process::exit(1);
-                }
-            }
-            "-eval" if i + 1 < args.len() => {
-                (run_mod, run_fun) = (Some("kylix_boot".into()), Some("eval".into()));
-                run_args = vec![args[i + 1].clone()];
-                i += 2;
-            }
-            "-main" => {
-                if i + 1 < args.len() {
-                    run_mod = Some(args[i + 1].clone());
-                    run_fun = Some("main".to_string());
-                    i += 2;
-                    while i < args.len() {
-                        run_args.push(args[i].clone());
-                        i += 1;
-                    }
-                } else {
-                    eprintln!("kylix_vm: -main requires <module>");
-                    std::process::exit(1);
-                }
-            }
-            arg if arg.starts_with('-') && i + 1 < args.len() && !args[i + 1].starts_with('-') => {
-                cli_args.entry(arg[1..].to_string()).or_default().push(args[i + 1].clone());
-                i += 2;
-            }
-            _ => { i += 1; }
         }
     }
+    let mut all: Vec<String> = ["+B", "-boot", "no_dot_erlang", "-noshell"].map(String::from).into();
+    all.append(&mut emu);
+    all.extend(["-run", "escript", "start", "-extra"].map(String::from));
+    all.append(&mut options);
+    all.extend(script);
+    all.extend(args);
+    all
+}
 
-    let (m_name, f_name) = match (run_mod, run_fun) {
-        (Some(m), Some(f)) => (m, f),
-        _ => {
-            eprintln!("Usage: kylix_vm [-pa <dir> ...] (-run <mod> <fun> [args...] | -main <mod> [args...] | -eval <expr>)");
-            std::process::exit(1);
+/// Split the text of ERL_FLAGS or of an -args_file as erlexec does.
+fn split_args(text: &str) -> Vec<String> {
+    let (mut out, mut word, mut quote): (Vec<String>, Option<String>, Option<char>) = (vec![], None, None);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('\''), c) => word.get_or_insert_default().push(c),
+            (_, '\\') => word.get_or_insert_default().extend(chars.next()),
+            (Some(_), c) => word.get_or_insert_default().push(c),
+            (None, '\'' | '"') => { quote = Some(c); word.get_or_insert_default(); }
+            (None, '#') if word.is_none() => { chars.by_ref().find(|c| *c == '\n'); }
+            (None, c) if c.is_whitespace() => out.extend(word.take()),
+            (None, c) => word.get_or_insert_default().push(c),
         }
-    };
+    }
+    out.extend(word);
+    out
+}
 
-    // The runtime is relocatable: build/{kylix_vm,otp} or prefix/{bin/kylix_vm,otp}.
-    let exe = env::current_exe().expect("cannot locate kylix_vm");
-    let dir = exe.parent().unwrap();
-    let root = if dir.ends_with("bin") { dir.parent().unwrap() } else { dir }.join("otp");
-    if !root.join("kylix_boot.beam").is_file() {
-        eprintln!("Missing OTP runtime in {}. Run make otp or install the full release.",root.display());
+fn expand_args(args: Vec<String>, depth: usize, out: &mut Vec<String>) {
+    let mut args = args.into_iter();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-extra" => { out.push(a); out.extend(args); return; }
+            "-args_file" => {
+                let file = args.next().unwrap_or_default();
+                let text = fs::read_to_string(&file).ok().filter(|_| depth < 32)
+                    .unwrap_or_else(|| { eprintln!("Cannot open arguments file \"{file}\""); std::process::exit(1) });
+                expand_args(split_args(&text), depth + 1, out);
+            }
+            _ => out.push(a),
+        }
+    }
+}
+
+/// erlexec and beam.smp: run `erl_init` with the arguments that `init` expects.
+fn run_erl(program: &str, name: &str, args: Vec<String>) {
+    let inherited = |var: &str| if matches!(name, "erlexec" | "beam.smp") { env::var(var).ok() } else { None };
+    let root = inherited("ROOTDIR").or_else(|| env::var("ERL_ROOTDIR").ok()).or_else(|| Some(find_root(program)?.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| { eprintln!("Missing OTP runtime for {program}. Run make otp or install the full release."); std::process::exit(1) });
+    let bindir = inherited("BINDIR").unwrap_or_else(|| format!("{root}/{ERTS}/bin"));
+    let progname = inherited("PROGNAME").unwrap_or_else(|| "erl".into());
+
+    let variable = |v: &str| split_args(&env::var(v).unwrap_or_default());
+    let mut all = variable("ERL_AFLAGS");
+    // What follows -extra belongs to the program.
+    let extra = args.iter().position(|a| a == "-extra").unwrap_or(args.len());
+    let (own, extra) = args.split_at(extra);
+    all.extend(own.iter().cloned());
+    for v in ["ERL_FLAGS", "ERL_OTP29_FLAGS", "ERL_ZFLAGS"] { all.extend(variable(v)); }
+    all.extend(extra.iter().cloned());
+    let mut args = vec![];
+    expand_args(all, 0, &mut args);
+
+    let mut boot: Vec<String> = ["-root", &root, "-bindir", &bindir, "-progname", &progname, "--", "-home",
+        &env::var("HOME").unwrap_or_else(|_| "/".into()), "--"].map(String::from).into();
+    let mut args = args.into_iter().peekable();
+    let (mut distributed, mut start_epmd, mut detached) = (false, true, false);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-extra" => { boot.push(a); boot.extend(args); break; }
+            "-version" => { eprintln!("Erlang (SMP,ASYNC_THREADS) (Kylix) emulator version {}", &ERTS[5..]); return; }
+            "-env" => if let (Some(k), Some(v)) = (args.next(), args.next()) { env::set_var(k, v); },
+            "-emu_type" | "-emu_flavor" => { args.next(); }
+            "-smp" => { args.next_if(|v| matches!(v.as_str(), "auto" | "enable" | "disable")); }
+            "-detached" => { detached = true; boot.extend(["-noshell".into(), "-noinput".into()]); }
+            // Tuning of the C emulator. Those without a value carry it, or need none.
+            _ if a.starts_with('+') => {
+                let alone = matches!(a.as_str(), "+c" | "+d" | "+l" | "+v" | "+V" | "+w" | "+sbtu") || a.starts_with("+B") || a.starts_with("+fn");
+                if !alone && !(a.len() > 2 && a[2..].starts_with(|c: char| c.is_ascii_digit())) { args.next_if(|v| !v.starts_with(['-', '+'])); }
+            }
+            _ => {
+                if a == "-name" || a == "-sname" { distributed = true; }
+                if a == "-start_epmd" { start_epmd = args.peek().is_none_or(|v| v != "false"); }
+                boot.push(a);
+            }
+        }
+    }
+    // For programs started by this one, as erlexec does.
+    env::set_var("ROOTDIR", &root);
+    env::set_var("BINDIR", &bindir);
+    env::set_var("PROGNAME", &progname);
+    env::set_var("EMU", "beam");
+    let path = env::var("PATH").unwrap_or_default();
+    if !path.split(':').any(|d| d == bindir) { env::set_var("PATH", format!("{bindir}:{root}/bin:{path}")); }
+    // Before the ones given: those after -extra belong to the program.
+    if let Ok(port) = env::var("ERL_EPMD_PORT") { boot.splice(0..0, ["-epmd_port".into(), port]); }
+    if detached && !epmd::detach() { return; }
+    if distributed && start_epmd { epmd::start(&bindir); }
+
+    let mut vm = Vm::new();
+    signals::init();
+    for (name, bytes) in kylix_bif::ERTS_MODULES {
+        if let Err(e) = vm.load_module_bytes(bytes) { eprintln!("Module {name} of the runtime is not valid: {e:?}"); std::process::exit(1); }
+    }
+    if let Err(e) = vm.load_helpers(&env::var("KYLIX_HELPERS").unwrap_or_default()) { eprintln!("KYLIX_HELPERS: {e}"); std::process::exit(1); }
+    let (init, start, boot_mod) = (vm.intern("erl_init"), vm.intern("start"), vm.intern("init"));
+    let boot = Term::list(boot.into_iter().map(|a| Term::Bin(BinVal::from_bytes(a.into_bytes()))).collect());
+    let root_pid = vm.spawn_mfa(init, start, &[Term::Atom(boot_mod), boot]).expect("the runtime has erl_init");
+    if let Err(e) = vm.run_scheduler(root_pid) {
+        let text = |t: &Term| kylix_bif::format_term(t, &vm.atoms);
+        eprintln!("kylix_vm runtime error: {}:{}", vm.atoms.get(e.class), text(&e.reason));
+        if let Trace::Full(trace) = &e.trace {
+            for entry in trace.to_vec().unwrap_or_default() { eprintln!("  {}", text(&entry)); }
+        }
         std::process::exit(1);
     }
-    let mut libs: Vec<_> = fs::read_dir(root.join("lib")).expect("missing OTP lib")
-        .flatten().map(|e| e.path().join("ebin")).filter(|p| p.is_dir()).collect();
-    libs.sort();
-    let boot_file = Term::string(&root.join("boot.etf").to_string_lossy());
-    libs.insert(0,root.clone());
-    libs.append(&mut paths);
-    let paths = libs;
-    let load_path = Term::list(paths.iter().map(|p| Term::string(&p.to_string_lossy())).collect());
-    let mut vm = Vm::new(paths);
-    vm.otp_root = root;
-    signals::init();
-    vm.keepalive = keepalive;
-    vm.cli_args = cli_args;
-    vm.plain_args = run_args.clone();
-    if let Some(sn) = sname {
-        vm.node_name = if sn.contains('@') { sn } else { format!("{}@localhost", sn) };
+    std::process::exit(vm.halted.unwrap_or(0));
+}
+
+/// The Erlang Port Mapper Daemon: the registry of the nodes in this host.
+pub mod epmd {
+    use std::collections::BTreeMap;
+    use std::ffi::c_int;
+    use std::io::{self, Read, Write};
+    use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
+    use std::process::{Command, Stdio};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    extern "C" {
+        fn fork() -> c_int;
+        fn setsid() -> c_int;
+        fn dup2(from: c_int, to: c_int) -> c_int;
     }
-    if let Some(ck) = cookie { vm.cookie = ck; }
-    if let Some(cp) = env::var_os("KYLIX_JINTERFACE") {
-        vm.dist = Some(kylix_dist::Dist::start(&vm.node_name, &vm.cookie, cp)
-            .unwrap_or_else(|err| { eprintln!("JInterface startup: {err}"); std::process::exit(1) }));
+
+    /// Port and the rest of the registration, as asked for later.
+    type Nodes = Arc<Mutex<BTreeMap<Vec<u8>, (u16, Vec<u8>)>>>;
+
+    fn port() -> u16 { std::env::var("ERL_EPMD_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4369) }
+
+    /// Continue in a background process. False in the one that must end.
+    pub fn detach() -> bool {
+        use std::os::fd::AsRawFd;
+        // Safety: no thread exists yet and the descriptors are valid.
+        unsafe {
+            if fork() != 0 { return false; }
+            setsid();
+            if let Ok(null) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null") {
+                for fd in 0..3 { dup2(null.as_raw_fd(), fd); }
+            }
+        }
+        true
     }
-    let m_atom = vm.intern(&m_name);
-    let f_atom = vm.intern(&f_name);
 
-    let call_args: Vec<Term> = if f_name == "main" {
-        vec![Term::list(run_args.iter().map(|s| Term::string(s)).collect())]
-    } else if run_args.is_empty() {
-        vec![]
-    } else {
-        vec![Term::list(run_args.iter().map(|s| Term::string(s)).collect())]
-    };
+    /// Start the daemon unless there is one.
+    pub fn start(bindir: &str) {
+        if TcpStream::connect(("127.0.0.1", port())).is_ok() { return; }
+        let _ = Command::new(format!("{bindir}/epmd")).arg("-daemon").stdin(Stdio::null()).status();
+    }
 
-    let boot = vm.intern("kylix_boot");
-    let start = vm.intern("start");
-    let keep = Term::Atom(vm.intern(if keepalive { "true" } else { "false" }));
-    let root_pid = match vm.spawn_mfa(boot, start, &[Term::Atom(m_atom), Term::Atom(f_atom), Term::list(call_args), Term::tuple(vec![boot_file, load_path, keep])]) {
-        Ok(pid) => pid,
-        Err(e) => {
-            eprintln!("kylix_vm boot error: {}:{}", vm.atoms.get(e.class), kylix_bif::format_term(&e.reason, &vm.atoms));
-            std::process::exit(1);
-        }
-    };
-
-    match vm.run_scheduler(root_pid) {
-        Ok(val) => {
-            if let Some(code) = vm.halted {
-                std::process::exit(code);
-            }
-            if print_res {
-                println!("{}", kylix_bif::format_term(&val, &vm.atoms));
+    pub fn main(args: &[String]) {
+        let (mut port, mut daemon, mut request) = (port(), false, None);
+        let mut addresses: Vec<IpAddr> = std::env::var("ERL_EPMD_ADDRESS").unwrap_or_default().split(',').filter_map(|a| a.parse().ok()).collect();
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "-daemon" => daemon = true,
+                "-port" => port = it.next().and_then(|p| p.parse().ok()).unwrap_or(port),
+                "-address" => addresses = it.next().map(|l| l.split(',').filter_map(|a| a.parse().ok()).collect()).unwrap_or_default(),
+                "-names" => request = Some(b'n'),
+                "-kill" => request = Some(b'k'),
+                "-d" | "-debug" | "-relaxed_command_check" => {}
+                _ => { eprintln!("usage: epmd [-daemon] [-port No] [-address List] [-names | -kill]"); std::process::exit(1) }
             }
         }
-        Err(e) => {
-            let text = |t: &Term| kylix_bif::format_term(t, &vm.atoms);
-            eprintln!("kylix_vm runtime error: {}:{}", vm.atoms.get(e.class), text(&e.reason));
-            if let Trace::Full(trace) = &e.trace {
-                for entry in trace.to_vec().unwrap_or_default() { eprintln!("  {}", text(&entry)); }
+        if let Some(request) = request {
+            let Ok(text) = ask(port, request) else {
+                println!("epmd: Cannot connect to local epmd");
+                std::process::exit(1)
+            };
+            match request {
+                b'k' => println!("{}", if text == b"OK" { "Killed" } else { "Killing not allowed - living nodes in database." }),
+                _ => print!("epmd: up and running on port {port} with data:\n{}", String::from_utf8_lossy(text.get(4..).unwrap_or_default())),
             }
-            std::process::exit(1);
+            return;
         }
+        if addresses.is_empty() { addresses.push("0.0.0.0".parse().unwrap()); }
+        else if !addresses.iter().any(|a| a.is_loopback()) { addresses.push("127.0.0.1".parse().unwrap()); }
+        let listeners: Vec<_> = addresses.iter().map(|a| TcpListener::bind((*a, port))).collect::<Result<_, _>>().unwrap_or_else(|e| {
+            // Another daemon won the race.
+            if daemon && e.kind() == io::ErrorKind::AddrInUse { std::process::exit(0) }
+            eprintln!("epmd: {e}");
+            std::process::exit(1)
+        });
+        if daemon && !detach() { return; }
+        let nodes = Nodes::default();
+        let threads: Vec<_> = listeners.into_iter().map(|listener| {
+            let nodes = nodes.clone();
+            std::thread::spawn(move || for stream in listener.incoming().flatten() {
+                let nodes = nodes.clone();
+                std::thread::spawn(move || { let _ = serve(stream, port, &nodes); });
+            })
+        }).collect();
+        for t in threads { let _ = t.join(); }
+    }
+
+    fn ask(port: u16, request: u8) -> io::Result<Vec<u8>> {
+        let mut s = TcpStream::connect(("127.0.0.1", port))?;
+        s.write_all(&[0, 1, request])?;
+        let mut reply = vec![];
+        s.read_to_end(&mut reply)?;
+        Ok(reply)
+    }
+
+    fn serve(mut s: TcpStream, port: u16, nodes: &Nodes) -> io::Result<()> {
+        s.set_read_timeout(Some(Duration::from_secs(60)))?;
+        let mut len = [0; 2];
+        s.read_exact(&mut len)?;
+        let mut request = vec![0; u16::from_be_bytes(len) as usize];
+        s.read_exact(&mut request)?;
+        let local = s.peer_addr()?.ip().to_canonical().is_loopback();
+        match request.split_first() {
+            // ALIVE2_REQ: port, type, protocol, versions, name and extra.
+            Some((b'x', body)) if body.len() >= 10 && local => {
+                let size = u16::from_be_bytes([body[8], body[9]]) as usize;
+                let Some(name) = body.get(10..10 + size) else { return Ok(()) };
+                let creation = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u32 | 4;
+                let new = {
+                    let mut nodes = nodes.lock().unwrap();
+                    let new = !nodes.contains_key(name);
+                    if new { nodes.insert(name.to_vec(), (u16::from_be_bytes([body[0], body[1]]), body.to_vec())); }
+                    new
+                };
+                // Nodes from OTP 23 on take a creation of 32 bits.
+                let new_reply = u16::from_be_bytes([body[4], body[5]]) >= 6;
+                let mut reply = vec![if new_reply { b'v' } else { b'y' }, !new as u8];
+                if new_reply { reply.extend(creation.to_be_bytes()); } else { reply.extend((creation as u16 % 3 + 1).to_be_bytes()); }
+                s.write_all(&reply)?;
+                if new {
+                    // The registration lasts as long as the connection.
+                    s.set_read_timeout(None)?;
+                    while matches!(s.read(&mut len), Ok(1..)) {}
+                    nodes.lock().unwrap().remove(name);
+                }
+            }
+            // PORT_PLEASE2_REQ
+            Some((b'z', name)) => {
+                let node = nodes.lock().unwrap().get(name).cloned();
+                match node {
+                    Some((_, data)) => { s.write_all(&[b'w', 0])?; s.write_all(&data)?; }
+                    None => s.write_all(&[b'w', 1])?,
+                }
+            }
+            Some((b'n', _)) => {
+                let mut reply = (port as u32).to_be_bytes().to_vec();
+                for (name, (port, _)) in nodes.lock().unwrap().iter() {
+                    reply.extend(format!("name {} at port {port}\n", String::from_utf8_lossy(name)).bytes());
+                }
+                s.write_all(&reply)?;
+            }
+            Some((b'k', _)) if local => {
+                let idle = nodes.lock().unwrap().is_empty();
+                s.write_all(if idle { b"OK" } else { b"NO" })?;
+                if idle { let _ = s.shutdown(Shutdown::Both); std::process::exit(0); }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 
@@ -4205,6 +6990,12 @@ pub mod signals {
     fn set(signum: c_int, option: &str) {
         let handler = match option { "handle" => received as extern "C" fn(c_int) as usize, "ignore" => IGNORE, _ => DEFAULT };
         unsafe { signal(signum, handler); }
+    }
+
+    /// Leaves all signals to the other threads.
+    pub fn block() {
+        extern "C" { fn pthread_sigmask(how: c_int, set: *const [u64; 16], old: *mut [u64; 16]) -> c_int; }
+        unsafe { pthread_sigmask(0, &[u64::MAX; 16], std::ptr::null_mut()); }
     }
 
     /// The signals ERTS itself handles from the start.
@@ -4233,147 +7024,3 @@ pub mod signals {
 }
 
 // Optional local JInterface transport. Only the scheduler touches Erlang terms.
-pub mod kylix_dist {
-    use std::collections::BTreeSet;
-    use std::io::{self, Read, Write};
-    use std::process::{Child, ChildStdin, Command, Stdio};
-    use std::sync::mpsc::{self, Receiver};
-    use std::time::Duration;
-
-    const LIMIT: usize = 32 * 1024 * 1024;
-    pub struct Dist {
-        child: Child,
-        input: ChildStdin,
-        events: Receiver<(u8, u32, Vec<u8>)>,
-        pong: Receiver<bool>,
-        pub peers: BTreeSet<String>,
-    }
-
-    fn field(out: &mut Vec<u8>, bytes: &[u8]) {
-        out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-        out.extend_from_slice(bytes);
-    }
-
-    fn local(name: &str) -> bool {
-        matches!(name.split_once('@'), Some((s,"127.0.0.1"|"localhost")) if !s.is_empty())
-    }
-
-    impl Dist {
-        pub fn start(name: &str, cookie: &str, cp: std::ffi::OsString) -> io::Result<Self> {
-            if !local(name) || cookie == "nocookie" || cookie.is_empty() {
-                return Err(io::Error::other(
-                    "JInterface requires a local node and -setcookie",
-                ));
-            }
-            let mut child = Command::new("java")
-                .arg("-cp")
-                .arg(cp)
-                .args(["com.ericsson.otp.erlang.KylixNode", name])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()?;
-            let mut output = child.stdout.take().unwrap();
-            let input = child.stdin.take().unwrap();
-            let (tx, events) = mpsc::sync_channel(1024);
-            let (ack, pong) = mpsc::channel();
-            std::thread::spawn(move || {
-                let mut header = [0; 9];
-                while output.read_exact(&mut header).is_ok() {
-                    let id = u32::from_be_bytes(header[1..5].try_into().unwrap());
-                    let len = u32::from_be_bytes(header[5..9].try_into().unwrap()) as usize;
-                    if len > LIMIT {
-                        break;
-                    }
-                    let mut data = vec![0; len];
-                    if output.read_exact(&mut data).is_err() {
-                        break;
-                    }
-                    match header[0] {
-                        b'R' | b'P' => {
-                            if ack.send(header[0] == b'R' || id == 1).is_err() {
-                                break;
-                            }
-                        }
-                        tag => {
-                            if tx.send((tag, id, data)).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
-            let mut dist = Self {
-                child,
-                input,
-                events,
-                pong,
-                peers: BTreeSet::new(),
-            };
-            let mut init = Vec::new();
-            field(&mut init, cookie.as_bytes());
-            dist.input.write_all(&init)?;
-            dist.pong
-                .recv_timeout(Duration::from_secs(5))
-                .map_err(io::Error::other)?;
-            Ok(dist)
-        }
-
-        pub fn ping(&mut self, peer: &str) -> bool {
-            if !local(peer) {
-                return false;
-            }
-            let mut packet = vec![b'P'];
-            field(&mut packet, peer.as_bytes());
-            if self.input.write_all(&packet).is_err() {
-                return false;
-            }
-            match self.pong.recv_timeout(Duration::from_secs(2)) {
-                Ok(result) => result,
-                Err(_) => {
-                    let _ = self.child.kill();
-                    false
-                }
-            }
-        }
-
-        pub fn send(&mut self, peer: &str, name: &str, etf: &[u8]) -> io::Result<()> {
-            if !local(peer) || etf.len() > LIMIT {
-                return Err(io::Error::other("invalid peer or payload"));
-            }
-            let mut packet = vec![b'S'];
-            field(&mut packet, peer.as_bytes());
-            field(&mut packet, name.as_bytes());
-            field(&mut packet, etf);
-            self.input.write_all(&packet)
-        }
-
-        pub fn close_pid(&mut self, pid: u64) {
-            let mut packet = [b'C'; 5];
-            packet[1..].copy_from_slice(&(pid as u32).to_be_bytes());
-            let _ = self.input.write_all(&packet);
-        }
-
-        pub fn poll(&mut self) -> Option<(u64, Vec<u8>)> {
-            while let Ok((tag, id, data)) = self.events.try_recv() {
-                if tag == b'M' {
-                    return Some((id as u64, data));
-                }
-                if let Ok(peer) = String::from_utf8(data) {
-                    if tag == b'U' {
-                        self.peers.insert(peer);
-                    } else if tag == b'D' {
-                        self.peers.remove(&peer);
-                    }
-                }
-            }
-            None
-        }
-    }
-
-    impl Drop for Dist {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-}

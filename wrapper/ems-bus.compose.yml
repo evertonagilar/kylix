@@ -1,0 +1,19 @@
+# Read by compose next to the docker-compose.yml of ems-bus, which stays as it is: `make
+# wrapper-ems-bus` links it there as docker-compose.override.yml.
+#
+# The Dockerfile of ems-bus installs the official Erlang in its `builder` stage to generate
+# ems-bus.tar.gz again. Here that stage is replaced by the file that build.sh has just
+# generated with Kylix. The rest of the image is built as always.
+services:
+  kylix-builder:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM scratch
+        COPY ems-bus.tar.gz /build/ems-bus.tar.gz
+    # Only a step of the build: `docker compose up` ignores it.
+    profiles: [build]
+  ems-bus:
+    build:
+      additional_contexts:
+        builder: "service:kylix-builder"
