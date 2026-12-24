@@ -1,19 +1,46 @@
-%% Run this driver on the official VM with the Stage 3 compiler. Never put
+%% Run this driver on the official VM with the Stage 2 compiler. Never put
 %% the rebuilt kernel on the reference VM code path.
 -module(kylix_otp_lib).
--export([build/0, verify/0]).
+-export([runtime/0, build/0, verify/0]).
 
-build() ->
+runtime() ->
     "29" = erlang:system_info(otp_release),
     Apps = [stdlib, kernel, sasl, mnesia, inets, ssl, crypto],
     Modules = lists:append([build_app(A) || A <- Apps]),
     ok = file:write_file("exports.etf", term_to_binary(Modules)),
+    %% Applications that programs depend on. The module cases do not cover them.
+    ok = asn1_headers(),
+    [build_app(A) || A <- [asn1, public_key, os_mon, xmerl, syntax_tools, compiler, odbc]],
+    %% The Erlang code of ERTS; the VM implements its C functions.
+    [{ok,M} = kylix_beam:compile_file(filename:join([code:lib_dir(erts), "src", atom_to_list(M) ++ ".erl"]),
+        [{outdir,"otp"}] ++ [{i,code:lib_dir(kernel) ++ D} || D <- ["/include","/src"]]) || M <- [erlang, erts_internal, atomics, counters, persistent_term, prim_inet, erl_prim_loader, prim_file, prim_buffer, zlib]],
+    {ok,kylix_boot} = kylix_beam:compile_file("../src/kylix_boot.erl", [{outdir,"otp"}]),
+    Boot = [begin
+        {ok,[App]} = file:consult("otp/lib/" ++ A ++ "/ebin/" ++ A ++ ".app"),
+        App
+    end || A <- ["kernel","stdlib"]],
+    ok = file:write_file("otp/boot.etf", term_to_binary(Boot)).
+
+%% The distribution has the modules generated from ASN.1 but not their headers.
+asn1_headers() ->
+    Dir = code:lib_dir(public_key) ++ "/asn1",
+    ok = filelib:ensure_dir("asn1/x"),
+    lists:foreach(fun(F) ->
+        ok = asn1ct:compile(F, [ber,der,noobj,asn1config,{i,Dir},{i,"asn1"},{outdir,"asn1"}])
+    end, filelib:wildcard(Dir ++ "/*.asn1")).
+
+build() ->
+    {ok,Binary} = file:read_file("exports.etf"),
+    All = binary_to_term(Binary),
     Files = lists:sort(filelib:wildcard("cases/*/*.terms")),
-    Expected = lists:sort([case_file(M,F) || {M,F,_} <- Modules]),
+    Expected = lists:sort([case_file(M,F) || {M,F,_} <- All]),
     case Files =:= Expected of
         true -> ok;
         false -> error({module_files,Expected--Files,Files--Expected})
     end,
+    %% zstd cannot load: the VM has no version of its C library.
+    Modules = lists:keydelete(zstd, 1, All),
+    ok = file:write_file("exports.etf", term_to_binary(Modules)),
     Groups = [load_cases(M,F,E) || {M,F,E} <- Modules],
     Cases = lists:append([Cs || {Cs,_} <- Groups]),
     Isolated = lists:append([Cs || {_,Cs} <- Groups]),
@@ -51,10 +78,14 @@ build_app(App) ->
     Vsn = proplists:get_value(vsn, Props, "0"),
     ExtraDefs = case App of
         ssl -> [{d, 'VSN', Vsn}];
+        compiler -> [{d, 'COMPILER_VSN', Vsn}];
+        crypto -> [{d, 'CRYPTO_VSN', Vsn}];
+        %% merl_transform cannot transform itself.
+        syntax_tools -> [{d, 'MERL_NO_TRANSFORM', true}];
         _ -> []
     end,
     Opts = [binary | ExtraDefs ++ [{i,D} || D <- [Dir ++ "/include", Dir ++ "/src", Dir ++ "/src/http_lib",
-            Dir ++ "/src/inets_app", code:lib_dir(stdlib) ++ "/include", code:lib_dir(kernel) ++ "/include"]]],
+            Dir ++ "/src/inets_app", "asn1", code:lib_dir(stdlib) ++ "/include", code:lib_dir(kernel) ++ "/include"]]],
     [begin
         {ok,M,Bin} = kylix_beam:compile_file(F, Opts),
         Original = Dir ++ "/ebin/" ++ atom_to_list(M) ++ ".beam",

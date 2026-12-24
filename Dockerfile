@@ -3,7 +3,7 @@ WORKDIR /kylix
 COPY vm/ vm/
 RUN rustc --edition 2021 -O vm/kylix_vm.rs -o /usr/local/bin/kylix_vm
 
-FROM erlang:29-slim@sha256:750997bf21a2fd5d619fc739c7ef4655d6294754da862793b802715dbddc566d AS compiler
+FROM erlang:29-slim@sha256:750997bf21a2fd5d619fc739c7ef4655d6294754da862793b802715dbddc566d AS otp-base
 RUN apt-get update && apt-get install -y --no-install-recommends make \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /kylix
@@ -11,22 +11,16 @@ COPY Makefile .
 COPY src/ src/
 COPY shim/ shim/
 COPY bin/ bin/
-COPY --from=vm /usr/local/bin/kylix_vm build/kylix_vm
-# Reuse the Rust binary and verify all three compiler stages.
-RUN make -o vm stage3 shim
-
-FROM compiler AS otp-libs
+RUN make bootstrap shim
 WORKDIR /kylix/build
 # The slim distribution omits the private header used by gen_{tcp,udp}_socket.
 ADD --checksum=sha256:ce9f94f706f2a8b5e34e4af8267b35be55f09f13e141ece4971c98098fc27acf https://raw.githubusercontent.com/erlang/otp/OTP-29.2.1/lib/kernel/src/socket_int.hrl /usr/local/lib/erlang/lib/kernel-11.0.6/src/socket_int.hrl
 ADD --checksum=sha256:809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0 https://raw.githubusercontent.com/erlang/otp/OTP-29.2.1/LICENSE.txt otp/licenses/OTP/LICENSE.txt
 ADD --checksum=sha256:2c7c46406b84c73c756d3024d23b175466c43eafc4354e1e8c485d97c4040ddb https://raw.githubusercontent.com/erlang/otp/OTP-29.2.1/LICENSES/Unicode-3.0.txt otp/licenses/OTP/Unicode-3.0.txt
-COPY test/otp/ cases/
-COPY test/kylix_otp_lib.erl test/kylix_otp_probe.erl ./
+COPY test/kylix_otp_lib.erl ./
 RUN test "$(cat /usr/local/lib/erlang/releases/29/OTP_VERSION)" = 29.2.1 \
-    && mkdir oracle && erlc -o oracle kylix_otp_lib.erl kylix_otp_probe.erl \
-    && erl -pa stage3 -pa oracle -noshell -s kylix_otp_lib build -s init stop \
-    && ./kylix_vm -pa stage3 -main kylix_beam -o . kylix_otp_probe.erl
+    && mkdir oracle && erlc -o oracle kylix_otp_lib.erl \
+    && erl -pa stage2 -pa oracle -noshell -s kylix_otp_lib runtime -s init stop
 RUN set -e; { \
       echo "Erlang/OTP 29.2.1 compiled from source by Kylix. https://github.com/erlang/otp/tree/OTP-29.2.1"; \
       echo "Unicode data copyright © 1991-2026 Unicode, Inc."; \
@@ -35,7 +29,23 @@ RUN set -e; { \
           -exec sed -n '/%CopyrightBegin%/,/%CopyrightEnd%/p' {} +; \
       done; \
     } > otp/licenses/OTP/NOTICES && chmod 644 otp/licenses/OTP/*
-RUN KYLIX_OTP_LIB=/kylix/build/otp/lib timeout 120 ./kylix_vm -main kylix_otp_probe \
+
+FROM scratch AS otp-runtime
+COPY --from=otp-base /kylix/build/otp/ /
+
+FROM otp-base AS compiler
+WORKDIR /kylix
+COPY --from=vm /usr/local/bin/kylix_vm build/kylix_vm
+RUN make -o vm -o bootstrap stage3
+
+FROM compiler AS otp-libs
+WORKDIR /kylix/build
+COPY test/otp/ cases/
+COPY test/kylix_otp_probe.erl ./
+RUN erlc -o oracle kylix_otp_probe.erl \
+    && erl -pa stage3 -pa oracle -noshell -s kylix_otp_lib build -s init stop \
+    && ./kylix_vm -pa stage3 -main kylix_beam -o . kylix_otp_probe.erl
+RUN timeout 120 ./kylix_vm -main kylix_otp_probe \
     && erl -pa oracle -noshell -s kylix_otp_lib verify -s init stop
 
 FROM scratch AS otp-report
@@ -71,10 +81,10 @@ FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --home-dir /app --uid 10001 kylix
-COPY --from=compiler /kylix/build/kylix_vm /usr/local/bin/kylix_vm
+COPY --from=compiler /kylix/build/kylix_vm /opt/kylix/bin/kylix_vm
 COPY --from=compiler /kylix/build/stage3/ /opt/kylix/ebin/
-COPY --from=otp-verified /kylix/build/otp/ /opt/kylix/
-ENV KYLIX_OTP_LIB=/opt/kylix/lib
+COPY --from=otp-verified /kylix/build/otp/ /opt/kylix/otp/
+ENV PATH="/opt/kylix/bin:${PATH}"
 USER kylix
 WORKDIR /app
 ENTRYPOINT ["kylix_vm", "-pa", "/opt/kylix/ebin"]

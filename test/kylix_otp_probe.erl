@@ -390,7 +390,7 @@ arg(X) -> X.
 
 %% Probe every exported function without running arbitrary side effects.
 check_exports(M,Expected) ->
-    Exports = erlang:get_module_info(M,exports),
+    Exports = M:module_info(exports),
     lists:foreach(fun({F,A}) ->
         true = erlang:function_exported(M,F,A),
         Fun = erlang:make_fun(M,F,A),

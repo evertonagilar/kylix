@@ -82,6 +82,8 @@ run() ->
 %% Executed inside the isolated ems-bus node
 verify_runtime() ->
     try
+        %% ems_bus:start/0 leaves os_mon to the release.
+        {ok,_} = application:ensure_all_started(os_mon),
         ok = ems_bus:start(),
         %% Verify exprecs-generated record constructor works
         ServiceRec = ems_schema:new(service),

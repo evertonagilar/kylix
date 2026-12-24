@@ -1,6 +1,6 @@
 # Kylix v1.0.0
 
-Um compilador **Erlang/OTP 29** minimalista e *self-hosting* em **apenas 3 arquivos** (`src/`), acompanhado de uma máquina virtual BEAM própria (**Kylix VM**) em **apenas 2 arquivos Rust** (`vm/`, sem crates externos) — **5 arquivos no total** capazes de compilar o próprio compilador sem depender de `erl`/`beam.smp`.
+Um compilador **Erlang/OTP 29** minimalista e *self-hosting* em **apenas 3 arquivos** (`src/`), acompanhado de uma máquina virtual BEAM própria (**Kylix VM**) em **apenas 2 arquivos Rust** (`vm/`, sem crates externos) capazes de compilar o próprio compilador sem depender de `erl`/`beam.smp`. As bibliotecas são os módulos originais do OTP 29.2.1, recompilados pelo Kylix.
 
 ## Arquitetura (3 arquivos de compilador + 2 arquivos de VM)
 
@@ -16,8 +16,24 @@ Um compilador **Erlang/OTP 29** minimalista e *self-hosting* em **apenas 3 arqui
 
 | Arquivo | Responsabilidade |
 | :--- | :--- |
-| `vm/kylix_vm.rs` | `BigInt`, tabela de átomos, termos Erlang com ordenação canônica, loader IFF `.beam` OTP 29 (`AtU8`, `ImpT`, `ExpT`, `LocT`, `FunT`, `StrT`, `LitT`, `Attr`, `CInf`, `Recs`, `Code`), processos leves + scheduler round-robin, interpretador BEAM completo (incluindo opcodes de Native Records 186–191 e `bs_create_bin`/`bs_match`) e CLI (`-pa`, `-main`, `-run`, `-print`, `--version`). |
-| `vm/kylix_bif.rs` | BIFs e módulos de runtime (`erlang`, `lists`, `maps`, `sets`, `binary`, `unicode`, `string`, `proplists`, `filename`, `file`, `filelib`, `io`, `io_lib`, `math`, `code`, `ets`, `os`, `timer`), codec ETF determinístico OTP 29 (`term_to_binary`/`binary_to_term`), MD5 puro (RFC 1321) e formatador de termos. |
+| `vm/kylix_vm.rs` | Átomos, `BigInt` e termos com a ordenação do Erlang, loader IFF `.beam` do OTP 29, processos, sinais e escalonador, interpretador BEAM, ligação dos NIFs e CLI (`-pa`, `-main`, `-run`, `-eval`, `-print`, `-keepalive`, `--version`). |
+| `vm/kylix_bif.rs` | O que no OTP é código C: BIFs do ERTS, ETS, formato externo de termos, `re`, drivers `tcp_inet`, `udp_inet` e `ram_file_drv`, programas externos (`open_port`) e os NIFs de `prim_file`, `prim_buffer`, `zlib`, `prim_tty`, `crypto` (parcial) e `asn1rt_nif` (BER). |
+
+A regra é usar sempre o código Erlang original do OTP. Só há implementação em Rust
+quando o original é em C. `src/kylix_boot.erl` é o único módulo Erlang da própria VM:
+inicia o `kernel` e a `stdlib` e chama o programa.
+
+A VM roda somente em Linux.
+
+### Limites conhecidos
+
+- `crypto` tem hashes, HMAC e números aleatórios, mas não cifras nem chaves públicas. TLS (`ssl`, `https`) não funciona.
+- `socket`, `net` e `zstd` não funcionam, pois faltam as bibliotecas nativas `prim_socket`, `prim_net` e `zstd`. `gen_tcp`, `gen_udp` e `inet` funcionam. SCTP não é suportado.
+- Não há distribuição entre nós, exceto a ponte do JInterface descrita no fim deste arquivo.
+- `trace`, `seq_trace` e os eventos de `system_monitor` não são suportados. ASN.1 PER também não.
+- Os módulos não trazem o chunk de documentação, então `h/1` do shell não mostra ajuda.
+- Processos encerrados e expressões regulares compiladas não liberam toda a memória, o que importa em serviços de longa duração.
+- A ordem de iteração de mapas e tabelas `set` pode diferir da do OTP.
 
 ## Requisitos
 
@@ -68,18 +84,20 @@ docker run --rm -v "$PWD:/app:ro" \
 
 ### Bibliotecas do OTP e testes de conformidade
 
-O Dockerfile fixa a imagem de origem pelo digest. O compilador Stage 3
+O Dockerfile fixa a imagem de origem pelo digest. O compilador Stage 2
 executado sobre a BEAM oficial compila os 393 módulos de `stdlib`, `kernel`,
 `sasl`, `mnesia`, `inets`, `ssl` e `crypto`. Os arquivos `.app` e os cabeçalhos
-públicos acompanham os módulos em `/opt/kylix/lib`. O build confere a versão
+públicos acompanham os módulos em `/opt/kylix/otp/lib`. O build confere a versão
 do compilador em cada `.beam` e compara as exportações com a distribuição oficial.
 
-A VM consulta os diretórios `ebin` de `KYLIX_OTP_LIB` depois dos caminhos
-explícitos. Quando as bibliotecas estão instaladas, a VM usa o código Erlang
-de `queue`, `orddict`, `gb_trees`, `proplists`, `base64`, `calendar` e `uri_string`,
-além de funções selecionadas de outros módulos. Ainda há chamadas atendidas
-em Rust. A presença de um módulo não garante acesso a NIFs, drivers ou
-serviços do ERTS. A imagem não inclui toda a cadeia de dependências do TLS.
+O alvo `make vm` inclui `make otp` e requer Docker com BuildKit para preparar
+a biblioteca. A VM localiza `build/otp` ao lado do executável ou `otp` na
+raiz da instalação quando o executável está em `bin`. Esses módulos têm
+prioridade sobre `-pa`. Também são recompilados `asn1`, `public_key`, `os_mon`,
+`xmerl`, `syntax_tools`, `compiler`, `odbc` e os módulos Erlang do ERTS (`erlang`,
+`prim_file`, `zlib` e outros), sem casos próprios na suíte de conformidade.
+A presença de um módulo não garante que suas funções nativas existam na VM.
+O módulo `zstd` acompanha a biblioteca, mas fica fora da suíte porque não carrega.
 
 Cada módulo tem um arquivo em `test/otp/<aplicação>/<módulo>.terms`.
 O build confere as assinaturas dos arquivos contra as exportações da versão
@@ -144,7 +162,7 @@ make stage3
 # Rodar os 20 testes de runtime da Kylix VM (OTP, Mnesia, TCP, regex, crypto) + Stage-3
 make test-vm
 
-# Suíte diferencial rigorosa de BIFs (282 verificações exatas =:= kylix_vm vs erl)
+# Suíte diferencial rigorosa de BIFs (344 verificações exatas =:= kylix_vm vs erl)
 make test-bifs
 
 # Suíte diferencial kylix vs erlc + compilação/validação de toda a stdlib OTP 29

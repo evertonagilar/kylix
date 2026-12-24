@@ -441,7 +441,7 @@ gen_expr_1({call_local, L, Name, Arity, Args}, IsTail, St0) ->
             %% Unresolved local call -> emit remote call to own module so undef is raised cleanly
             Mod = maps:get(mod, St1),
             CallI = case IsTail of
-                true -> [{call_ext_last_f, Arity, {extfunc, Mod, Name, Arity}}];
+                true -> [{line, line_loc(maps:get(file, St1), L)}, {call_ext_last_f, Arity, {extfunc, Mod, Name, Arity}}];
                 false -> [{line, line_loc(maps:get(file, St1), L)}, {call_ext, Arity, {extfunc, Mod, Name, Arity}}]
             end,
             emit_is(Moves ++ CallI, St1)

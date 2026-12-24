@@ -5,7 +5,7 @@ services:
       context: .
       target: runtime
     init: true
-    command: ["-pa", "/app/ebin", "-sname", "emsbus", "-conf", "/app/priv/conf/emsbus.conf", "-run", "ems_bus", "start", "-keepalive"]
+    command: ["-pa", "/app/ebin", "-sname", "emsbus", "-conf", "/app/priv/conf/emsbus.conf", "-eval", "application:ensure_all_started(os_mon), ems_bus:start()", "-keepalive"]
     ports:
       - "127.0.0.1:${EMS_HTTP_PORT:-2301}:2301"
     tmpfs:

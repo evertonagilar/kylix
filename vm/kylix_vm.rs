@@ -3,18 +3,15 @@
 // Pure Rust std, zero external crates, Erlang/OTP 29 .beam compatible.
 // ============================================================================
 
-#![allow(dead_code, unused_variables, unused_assignments)]
 
 mod kylix_bif;
-mod kylix_dist;
+use kylix_bif::{crypto_nif, file_nif, inet_drv, packet_parser, port_program, tty_nif, zlib_nif};
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::env;
 use std::fs::{self, File};
-use std::io::Read;
-use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -388,14 +385,48 @@ impl PartialOrd for BigInt {
 
 pub type AtomId = u32;
 
+/// Atoms with a constant id, for the BIFs that guards and hot code use.
+macro_rules! fixed_atoms {
+    ($($id:ident $name:literal)*) => {
+        #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+        enum Fixed { $($id),* }
+        pub mod atom { $(pub const $id: super::AtomId = super::Fixed::$id as super::AtomId;)* }
+        const FIXED_ATOMS: &[&str] = &[$($name),*];
+    };
+}
+fixed_atoms! {
+    FALSE "false" TRUE "true" ERLANG "erlang" ALL "all" INFINITY "infinity"
+    ADD "+" SUB "-" MUL "*" DIV "div" REM "rem" BAND "band" BOR "bor" BXOR "bxor"
+    EQ "==" NE "/=" EQ_EXACT "=:=" NE_EXACT "=/=" LT "<" LE "=<" GT ">" GE ">="
+    NOT "not" AND "and" OR "or"
+    IS_ATOM "is_atom" IS_BOOLEAN "is_boolean" IS_INTEGER "is_integer" IS_FLOAT "is_float" IS_NUMBER "is_number"
+    IS_LIST "is_list" IS_TUPLE "is_tuple" IS_MAP "is_map" IS_BINARY "is_binary" IS_BITSTRING "is_bitstring"
+    IS_PID "is_pid" IS_REFERENCE "is_reference" IS_PORT "is_port" IS_FUNCTION "is_function"
+    HD "hd" TL "tl" LENGTH "length" ELEMENT "element" TUPLE_SIZE "tuple_size" MAP_SIZE "map_size"
+    BYTE_SIZE "byte_size" BIT_SIZE "bit_size" IS_MAP_KEY "is_map_key" MAP_GET "map_get" SELF "self"
+}
+
+/// Hasher for keys that are small numbers.
+#[derive(Default, Clone, Copy)]
+pub struct IdHasher(u64);
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 { self.0.rotate_left(26) }
+    fn write(&mut self, bytes: &[u8]) { for b in bytes { self.write_u64(*b as u64); } }
+    fn write_u64(&mut self, n: u64) { self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95); }
+    fn write_u32(&mut self, n: u32) { self.write_u64(n as u64); }
+    fn write_usize(&mut self, n: usize) { self.write_u64(n as u64); }
+}
+pub type IdMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<IdHasher>>;
+
 pub struct AtomTable {
-    by_name: HashMap<String, AtomId>,
-    by_id: Vec<String>,
+    by_name: HashMap<&'static str, AtomId>,
+    by_id: Vec<&'static str>,
 }
 
 impl AtomTable {
     pub fn new() -> Self {
         let mut t = Self { by_name: HashMap::new(), by_id: Vec::new() };
+        for name in FIXED_ATOMS { t.intern(name); }
         // Pre-intern common atoms
         for name in [
             "false", "true", "ok", "error", "undefined", "throw", "exit",
@@ -426,13 +457,16 @@ impl AtomTable {
             return id;
         }
         let id = self.by_id.len() as AtomId;
-        self.by_id.push(name.to_string());
-        self.by_name.insert(name.to_string(), id);
+        // Atoms are never collected.
+        let name: &'static str = Box::leak(name.into());
+        self.by_id.push(name);
+        self.by_name.insert(name, id);
+        ATOM_NAMES_TL.with(|names| names.borrow_mut().push(name));
         id
     }
 
-    pub fn get(&self, id: AtomId) -> &str {
-        &self.by_id[id as usize]
+    pub fn get(&self, id: AtomId) -> &'static str {
+        self.by_id[id as usize]
     }
 
     pub fn lookup(&self, name: &str) -> Option<AtomId> {
@@ -456,6 +490,9 @@ impl BinVal {
     pub fn is_byte_aligned(&self) -> bool {
         self.bit_offset % 8 == 0 && self.bit_len % 8 == 0
     }
+
+    /// The bytes of a binary that starts at a byte boundary.
+    pub fn as_slice(&self) -> &[u8] { &self.bytes[self.bit_offset / 8..][..self.bit_len / 8] }
 
     pub fn to_bytes_aligned(&self) -> Vec<u8> {
         if self.bit_offset % 8 == 0 && self.bit_len % 8 == 0 {
@@ -493,6 +530,8 @@ impl BinVal {
 pub enum FunVal {
     Local {
         module: AtomId,
+        /// Index of the code that created it, which may no longer be the current version.
+        code: usize,
         entry_label: usize,
         arity: usize,
         env: Vec<Term>,
@@ -528,7 +567,7 @@ pub enum Term {
     Cons(Rc<(Term, Term)>),
     Tuple(Rc<Vec<Term>>),
     Bin(BinVal),
-    Map(Rc<BTreeMap<OrdTerm, Term>>),
+    Map(Rc<TermMap>),
     Fun(Rc<FunVal>),
     NativeRec(Rc<NativeRecVal>),
     Pid(u64),
@@ -541,6 +580,157 @@ pub enum Term {
 // Wrapper providing exact Erlang term ordering (for BTreeMap keys)
 #[derive(Clone, Debug)]
 pub struct OrdTerm(pub Term);
+
+#[derive(Clone, Debug)]
+struct MapNode { key: OrdTerm, value: Term, size: usize, left: MapTree, right: MapTree }
+type MapTree = Option<Rc<MapNode>>;
+
+/// An Erlang map: a weight-balanced tree that shares what a change leaves alone with its other versions.
+#[derive(Clone, Debug, Default)]
+pub struct TermMap(MapTree);
+
+fn map_size(t: &MapTree) -> usize { t.as_ref().map_or(0, |n| n.size) }
+
+impl MapNode {
+    fn update_size(&mut self) { self.size = 1 + map_size(&self.left) + map_size(&self.right); }
+}
+
+/// Move a node one level down, to the left or to the right; its child takes the place.
+fn map_rotate(t: &mut MapTree, left: bool) {
+    let mut top = t.take().unwrap();
+    let node = Rc::make_mut(&mut top);
+    let mut child = if left { node.right.take() } else { node.left.take() }.unwrap();
+    let c = Rc::make_mut(&mut child);
+    if left { node.right = c.left.take(); } else { node.left = c.right.take(); }
+    node.update_size();
+    if left { c.left = Some(top); } else { c.right = Some(top); }
+    c.update_size();
+    *t = Some(child);
+}
+
+fn map_balance(t: &mut MapTree) {
+    let node = Rc::make_mut(t.as_mut().unwrap());
+    node.update_size();
+    let (l, r) = (map_size(&node.left), map_size(&node.right));
+    if l + r < 2 || l <= 3 * r && r <= 3 * l { return; }
+    let left = r > l;
+    let heavy = if left { &mut node.right } else { &mut node.left };
+    let h = heavy.as_ref().unwrap();
+    let (inner, outer) = if left { (&h.left, &h.right) } else { (&h.right, &h.left) };
+    if map_size(inner) >= 2 * map_size(outer) { map_rotate(heavy, !left); }
+    map_rotate(t, left);
+}
+
+fn map_insert(t: &mut MapTree, key: OrdTerm, value: Term) -> Option<Term> {
+    let Some(node) = t else {
+        *t = Some(Rc::new(MapNode { key, value, size: 1, left: None, right: None }));
+        return None;
+    };
+    let node = Rc::make_mut(node);
+    let old = match key.cmp(&node.key) {
+        Ordering::Equal => return Some(std::mem::replace(&mut node.value, value)),
+        Ordering::Less => map_insert(&mut node.left, key, value),
+        Ordering::Greater => map_insert(&mut node.right, key, value),
+    };
+    if old.is_none() { map_balance(t); }
+    old
+}
+
+/// Remove the first node.
+fn map_pop(t: &mut MapTree) -> (OrdTerm, Term) {
+    let node = Rc::make_mut(t.as_mut().unwrap());
+    if node.left.is_some() {
+        let first = map_pop(&mut node.left);
+        map_balance(t);
+        return first;
+    }
+    let (first, right) = ((node.key.clone(), node.value.clone()), node.right.take());
+    *t = right;
+    first
+}
+
+/// Remove a key that is present.
+fn map_remove(t: &mut MapTree, key: &OrdTerm) -> Term {
+    let node = Rc::make_mut(t.as_mut().unwrap());
+    let value = match key.cmp(&node.key) {
+        Ordering::Less => map_remove(&mut node.left, key),
+        Ordering::Greater => map_remove(&mut node.right, key),
+        Ordering::Equal => {
+            let value = node.value.clone();
+            if node.right.is_none() {
+                let left = node.left.take();
+                *t = left;
+                return value;
+            }
+            (node.key, node.value) = map_pop(&mut node.right);
+            value
+        }
+    };
+    map_balance(t);
+    value
+}
+
+impl TermMap {
+    pub fn new() -> Self { TermMap(None) }
+    pub fn len(&self) -> usize { map_size(&self.0) }
+    pub fn is_empty(&self) -> bool { self.0.is_none() }
+    pub fn get(&self, key: &OrdTerm) -> Option<&Term> {
+        let mut t = &self.0;
+        while let Some(node) = t {
+            t = match key.cmp(&node.key) {
+                Ordering::Equal => return Some(&node.value),
+                Ordering::Less => &node.left,
+                Ordering::Greater => &node.right,
+            };
+        }
+        None
+    }
+    pub fn contains_key(&self, key: &OrdTerm) -> bool { self.get(key).is_some() }
+    pub fn insert(&mut self, key: OrdTerm, value: Term) -> Option<Term> { map_insert(&mut self.0, key, value) }
+    pub fn remove(&mut self, key: &OrdTerm) -> Option<Term> {
+        if self.contains_key(key) { Some(map_remove(&mut self.0, key)) } else { None }
+    }
+    pub fn iter(&self) -> MapIter<'_> { self.iter_from(0) }
+    /// Without the first `skip` entries.
+    pub fn iter_from(&self, mut skip: usize) -> MapIter<'_> {
+        let (mut iter, mut t) = (MapIter(vec![]), &self.0);
+        while let Some(node) = t {
+            let before = map_size(&node.left);
+            if skip <= before { iter.0.push(node); t = &node.left; } else { skip -= before + 1; t = &node.right; }
+        }
+        iter
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &OrdTerm> { self.iter().map(|e| e.0) }
+    pub fn values(&self) -> impl Iterator<Item = &Term> { self.iter().map(|e| e.1) }
+}
+
+/// The nodes still to visit whose left side is done.
+pub struct MapIter<'a>(Vec<&'a MapNode>);
+impl<'a> MapIter<'a> {
+    fn descend(&mut self, mut t: &'a MapTree) {
+        while let Some(node) = t { self.0.push(node); t = &node.left; }
+    }
+}
+impl<'a> Iterator for MapIter<'a> {
+    type Item = (&'a OrdTerm, &'a Term);
+    fn next(&mut self) -> Option<Self::Item> {
+        let node = self.0.pop()?;
+        self.descend(&node.right);
+        Some((&node.key, &node.value))
+    }
+}
+impl<'a> IntoIterator for &'a TermMap {
+    type Item = (&'a OrdTerm, &'a Term);
+    type IntoIter = MapIter<'a>;
+    fn into_iter(self) -> MapIter<'a> { self.iter() }
+}
+impl FromIterator<(OrdTerm, Term)> for TermMap {
+    fn from_iter<I: IntoIterator<Item = (OrdTerm, Term)>>(entries: I) -> Self {
+        let mut map = TermMap::new();
+        for (k, v) in entries { map.insert(k, v); }
+        map
+    }
+}
 
 impl Term {
     pub fn from_bigint(b: BigInt) -> Term {
@@ -647,24 +837,11 @@ impl Term {
 
 // Global atom name comparison needs atom strings; we compare atoms by string in exact_cmp
 thread_local! {
-    static ATOM_NAMES_TL: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static ATOM_NAMES_TL: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn sync_atom_names_tl(atoms: &AtomTable) {
-    ATOM_NAMES_TL.with(|cell| {
-        let mut v = cell.borrow_mut();
-        if v.len() < atoms.by_id.len() {
-            for s in &atoms.by_id[v.len()..] {
-                v.push(s.clone());
-            }
-        }
-    });
-}
-
-fn atom_name_tl(id: AtomId) -> String {
-    ATOM_NAMES_TL.with(|cell| {
-        cell.borrow().get(id as usize).cloned().unwrap_or_default()
-    })
+fn atom_name_tl(id: AtomId) -> &'static str {
+    ATOM_NAMES_TL.with(|names| names.borrow()[id as usize])
 }
 
 pub fn cmp_numbers(a: &Term, b: &Term) -> Ordering {
@@ -827,9 +1004,9 @@ pub fn term_eq_exact(a: &Term, b: &Term) -> bool {
         }
         (Term::Fun(x), Term::Fun(y)) => match (&**x, &**y) {
             (
-                FunVal::Local { module: m1, entry_label: l1, arity: a1, env: e1 },
-                FunVal::Local { module: m2, entry_label: l2, arity: a2, env: e2 },
-            ) => m1 == m2 && l1 == l2 && a1 == a2 && e1.len() == e2.len()
+                FunVal::Local { module: m1, code: c1, entry_label: l1, arity: a1, env: e1 },
+                FunVal::Local { module: m2, code: c2, entry_label: l2, arity: a2, env: e2 },
+            ) => m1 == m2 && c1 == c2 && l1 == l2 && a1 == a2 && e1.len() == e2.len()
                 && e1.iter().zip(e2.iter()).all(|(a, b)| term_eq_exact(a, b)),
             (
                 FunVal::Export { module: m1, func: f1, arity: a1 },
@@ -888,6 +1065,24 @@ pub struct FunEntry {
     pub label: usize,
     pub index: usize,
     pub num_free: usize,
+    pub uniq: u32,
+}
+
+/// Whether a call returns to its caller, and what it deallocates when it does not.
+#[derive(Clone, Copy, PartialEq)]
+enum Tail { No, Only, Last(usize) }
+
+/// What deactivates an alias, besides unalias/1.
+#[derive(Clone, Copy, PartialEq)]
+pub enum AliasMode { Explicit, Demonitor, ReplyDemonitor, Reply }
+
+pub struct Monitor {
+    pub reference: u64,
+    pub watcher: u64,
+    /// First element of the message, normally 'DOWN'.
+    pub tag: Term,
+    /// The pid, or {Name, Node} when monitored by name.
+    pub object: Term,
 }
 
 #[derive(Clone, Debug)]
@@ -897,21 +1092,64 @@ pub struct NativeRecDef {
     pub fields: Vec<(AtomId, Option<Term>)>,
 }
 
+/// Modules whose C NIF library has a Rust implementation.
+const NIF_LIBS: &[(&str, &[(&str, usize)], fn(&mut Vm, u64, usize, &[Term]) -> Result<Term, Exc>)] = &[
+    ("crypto", crypto_nif::STUBS, |vm, _, i, args| crypto_nif::call(vm, i, args)),
+    ("prim_tty", tty_nif::STUBS, tty_nif::call),
+    ("prim_file", file_nif::STUBS, file_nif::call),
+    ("zlib", zlib_nif::STUBS, zlib_nif::call),
+    ("prim_buffer", file_nif::BUFFER_STUBS, file_nif::buffer),
+    ("asn1rt_nif", kylix_bif::ASN1_STUBS, kylix_bif::asn1_nif),
+];
+
+/// Internal instruction: call the native implementation of a NIF and return.
+const OP_NIF: u8 = 254;
+/// Internal instruction: the same for a BIF that kylix_bif::try_bif implements.
+const OP_BIF: u8 = 253;
+
 pub struct BeamModule {
     pub name: AtomId,
     pub atoms: Vec<AtomId>, // 1-indexed in BEAM; atoms[0] is dummy
     pub imports: Vec<(AtomId, AtomId, usize)>,
-    pub exports: HashMap<(AtomId, usize), usize>, // (func, arity) -> label
-    pub locals: HashMap<(AtomId, usize), usize>,
+    pub exports: IdMap<(AtomId, usize), usize>, // (func, arity) -> label
+    pub locals: IdMap<(AtomId, usize), usize>,
     pub lambdas: Vec<FunEntry>,
     pub literals: Vec<Term>,
     pub strings: Vec<u8>,
-    pub code: Vec<Instr>,
+    pub code: Rc<Vec<Instr>>,
     pub labels: Vec<usize>, // label -> pc in `code`
+    pub functions: Vec<(usize, AtomId, usize)>, // func_info pc, name, arity
+    pub lines: Vec<(usize, i128)>, // Line chunk: (index in `files`, line)
+    pub files: Vec<String>,
     pub attrs: Term,
     pub compile_info: Term,
     pub md5: Vec<u8>,
     pub native_records: HashMap<AtomId, NativeRecDef>,
+}
+
+impl BeamModule {
+    /// Replace the bodies of NIF stubs, which erlang:load_nif/2 does in ERTS.
+    fn link_nifs(&mut self, lib: usize, atoms: &AtomTable) {
+        let stubs = NIF_LIBS[lib].1;
+        for pc in 0..self.code.len().saturating_sub(2) {
+            // func_info M F A, label L, body
+            if self.code[pc].op != 2 || self.code[pc + 1].op != 1 { continue; }
+            let (Arg::A(f), Arg::U(arity)) = (&self.code[pc].args[1], &self.code[pc].args[2]) else { continue };
+            let name = atoms.get(self.atoms[*f as usize]);
+            if let Some(i) = stubs.iter().position(|(n, a)| *n == name && a == arity) {
+                Rc::make_mut(&mut self.code)[pc + 2] = Instr { op: OP_NIF, args: vec![Arg::U(lib), Arg::U(i), Arg::U(*arity)] };
+            }
+        }
+    }
+
+    /// The same for BIFs, which a module can also call as local functions.
+    fn link_bifs(&mut self, atoms: &AtomTable) {
+        for &(pc, name, arity) in &self.functions {
+            if self.code[pc + 1].op != 1 || !kylix_bif::otp_native::is_native(atoms.get(self.name), atoms.get(name), arity) { continue; }
+            self.imports.push((self.name, name, arity));
+            Rc::make_mut(&mut self.code)[pc + 2] = Instr { op: OP_BIF, args: vec![Arg::U(self.imports.len() - 1)] };
+        }
+    }
 }
 
 // ============================================================================
@@ -1198,7 +1436,6 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
     } else {
         return Err("missing AtU8 chunk".into());
     }
-    sync_atom_names_tl(atoms);
     let mod_name = mod_atoms[1];
 
     // 2. Import table (ImpT)
@@ -1215,7 +1452,7 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
     }
 
     // 3. Export table (ExpT)
-    let mut exports = HashMap::new();
+    let mut exports = IdMap::default();
     if let Some(exp) = chunks.get(b"ExpT") {
         let n = read_u32_be(exp, 0) as usize;
         for i in 0..n {
@@ -1228,7 +1465,7 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
     }
 
     // 4. Local table (LocT)
-    let mut locals = HashMap::new();
+    let mut locals = IdMap::default();
     if let Some(loc) = chunks.get(b"LocT") {
         let n = read_u32_be(loc, 0) as usize;
         for i in 0..n {
@@ -1251,7 +1488,8 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
             let label = read_u32_be(ft, o + 8) as usize;
             let index = read_u32_be(ft, o + 12) as usize;
             let num_free = read_u32_be(ft, o + 16) as usize;
-            lambdas.push(FunEntry { func, arity, label, index, num_free });
+            let uniq = read_u32_be(ft, o + 20);
+            lambdas.push(FunEntry { func, arity, label, index, num_free, uniq });
         }
     }
 
@@ -1266,7 +1504,7 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
         let lit_data: &[u8] = if uncomp_sz == 0 {
             &lt[4..]
         } else {
-            raw_buf = kylix_bif::zlib_decompress(&lt[4..])?;
+            raw_buf = zlib_nif::uncompress(&lt[4..])?.0;
             &raw_buf
         };
         let n = read_u32_be(lit_data, 0) as usize;
@@ -1274,21 +1512,19 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
         for _ in 0..n {
             let sz = read_u32_be(lit_data, p) as usize;
             p += 4;
-            let term = kylix_bif::decode_etf(&lit_data[p..p + sz], atoms)?;
+            let term = kylix_bif::decode_etf(&lit_data[p..p + sz], atoms)?.0;
             p += sz;
             literals.push(term);
         }
-        sync_atom_names_tl(atoms);
     }
 
     // 8. Attr & CInf
     let attrs = if let Some(a) = chunks.get(b"Attr") {
-        kylix_bif::decode_etf(a, atoms).unwrap_or(Term::Nil)
+        kylix_bif::decode_etf(a, atoms).map_or(Term::Nil, |t| t.0)
     } else { Term::Nil };
     let compile_info = if let Some(c) = chunks.get(b"CInf") {
-        kylix_bif::decode_etf(c, atoms).unwrap_or(Term::Nil)
+        kylix_bif::decode_etf(c, atoms).map_or(Term::Nil, |t| t.0)
     } else { Term::Nil };
-    sync_atom_names_tl(atoms);
 
     // 9. Native Records (Recs chunk - OTP 29 EEP-79)
     let mut native_records = HashMap::new();
@@ -1361,14 +1597,32 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
         if op == 3 { break; } // int_code_end
     }
 
-    // Compute simple MD5 over essential chunks
-    let mut md5_input = Vec::new();
-    for tag in [b"AtU8", b"Code", b"StrT", b"ImpT", b"ExpT", b"FunT", b"LitT", b"Recs"] {
-        if let Some(d) = chunks.get(tag) {
-            md5_input.extend_from_slice(d);
+    let functions = code.iter().enumerate().filter(|(_, i)| i.op == 2).filter_map(|(pc, i)| match (&i.args[1], &i.args[2]) {
+        (Arg::A(f), Arg::U(arity)) => Some((pc, mod_atoms[*f as usize], *arity)),
+        _ => None,
+    }).collect();
+
+    // 11. Line table (Line): file 0 is the module itself
+    let (mut lines, mut files) = (Vec::new(), vec![format!("{}.erl", atoms.get(mod_name))]);
+    if let Some(l) = chunks.get(b"Line") {
+        let (num_lines, num_files) = (read_u32_be(l, 12) as usize, read_u32_be(l, 16) as usize);
+        let (mut p, mut file) = (20, 0);
+        while lines.len() < num_lines {
+            match decode_compact_arg(l, &mut p)? {
+                Arg::A(f) => file = f as usize,
+                Arg::I(n) => lines.push((file, n)),
+                Arg::U(n) => lines.push((file, n as i128)),
+                _ => return Err("bad Line chunk".into()),
+            }
+        }
+        for _ in 0..num_files {
+            let n = u16::from_be_bytes([l[p], l[p + 1]]) as usize;
+            files.push(String::from_utf8_lossy(&l[p + 2..p + 2 + n]).into_owned());
+            p += 2 + n;
         }
     }
-    let md5 = kylix_bif::md5_bytes(&md5_input).to_vec();
+
+    let md5 = kylix_bif::module_md5(|tag| chunks.get(tag).map(|c| &c[..]));
 
     Ok(BeamModule {
         name: mod_name,
@@ -1379,8 +1633,11 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
         lambdas,
         literals,
         strings,
-        code,
+        code: Rc::new(code),
         labels,
+        functions,
+        lines,
+        files,
         attrs,
         compile_info,
         md5,
@@ -1397,47 +1654,13 @@ pub struct Frame {
     pub saved_cp: Option<(usize, usize)>,
     pub base: usize, // previous cur_base into proc.y_stack
     pub size: usize, // previous cur_size
-    pub is_sync_barrier: bool,
-}
-
-#[derive(Clone, Debug)]
-pub enum IoWait {
-    Accept { port_id: u64, deadline: Option<Instant> },
-    Recv { port_id: u64, length: usize, deadline: Option<Instant> },
-    Sleep(Instant),
 }
 
 #[derive(Clone, Debug)]
 pub enum ProcState {
     Runnable,
     Waiting(Option<Instant>),
-    WaitingIo(IoWait),
     Exited(Term),
-}
-
-#[derive(Clone, Debug)]
-pub struct SupChild {
-    pub id: Term,
-    pub start_mfa: (AtomId, AtomId, Vec<Term>),
-    pub restart: AtomId,
-    pub child_type: AtomId,
-    pub modules: Term,
-    pub pid: Option<u64>,
-}
-
-#[derive(Clone, Debug)]
-pub enum NativeProc {
-    GenServer {
-        module: AtomId,
-        state: Term,
-        timeout: Option<Instant>,
-    },
-    Supervisor {
-        module: AtomId,
-        strategy: AtomId,
-        template: Option<SupChild>,
-        children: Vec<SupChild>,
-    },
 }
 
 pub struct Process {
@@ -1459,13 +1682,17 @@ pub struct Process {
     pub last_exc: Option<(AtomId, Term, Term)>,
     pub links: Vec<u64>,
     pub monitors: Vec<(u64, u64)>,
-    pub monitored_by: Vec<(u64, u64, Option<Term>)>,
+    pub monitored_by: Vec<Monitor>,
     pub trap_exit: bool,
     pub name: Option<AtomId>,
     pub pending_call: Option<(u64, u64, Option<Instant>)>,
-    pub io_timed_out: bool,
-    pub in_sync_call: bool,
-    pub native: Option<NativeProc>,
+    pub group_leader: u64,
+    pub parent: Option<u64>,
+    /// How many times suspend_process/1 applies.
+    pub suspended: usize,
+    pub initial_call: (AtomId, AtomId, usize),
+    /// process_flag/2 settings that differ from the defaults.
+    pub flags: HashMap<AtomId, Term>,
 }
 
 impl Process {
@@ -1486,6 +1713,7 @@ impl Process {
             recv_deadline: None,
             dict: BTreeMap::new(),
             state: ProcState::Runnable,
+            suspended: 0,
             last_exc: None,
             links: Vec::new(),
             monitors: Vec::new(),
@@ -1493,45 +1721,12 @@ impl Process {
             trap_exit: false,
             name: None,
             pending_call: None,
-            io_timed_out: false,
-            in_sync_call: false,
-            native: None,
+            group_leader: pid,
+            parent: None,
+            initial_call: (0, 0, 0),
+            flags: HashMap::new(),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ActiveMode {
-    False,
-    True,
-    Once,
-    Count(i64),
-}
-
-pub enum SocketKind {
-    Listener {
-        listener: TcpListener,
-        pending: VecDeque<u64>,
-    },
-    Stream {
-        stream: TcpStream,
-        recv_buf: Vec<u8>,
-        eof: bool,
-    },
-}
-
-pub struct SocketState {
-    pub id: u64,
-    pub owner: u64,
-    pub active: ActiveMode,
-    pub binary_mode: bool,
-    pub packet_mode: String, // "raw", "http", "http_bin", "line"
-    pub send_timeout: Option<u64>,
-    pub local_addr: Option<SocketAddr>,
-    pub peer_addr: Option<SocketAddr>,
-    pub recv_oct: u64,
-    pub send_oct: u64,
-    pub kind: SocketKind,
 }
 
 pub struct VmTimer {
@@ -1543,54 +1738,47 @@ pub struct VmTimer {
     pub is_timer_msg: bool, // true for start_timer ({timeout, Ref, Msg}), false for send_after (Msg)
 }
 
-pub struct MnesiaTable {
-    pub name: AtomId,
-    pub record_name: AtomId,
-    pub attributes: Vec<AtomId>,
-    pub indices: Vec<usize>, // 1-based tuple positions
-    pub is_bag: bool,
-    pub rows: Vec<Term>,
-}
-
-pub struct EtsTable {
-    pub id: u64,
-    pub name: AtomId,
-    pub owner: u64,
-    pub keypos: usize, // 1-based
-    pub is_bag: bool,
-    pub ordered: bool,
-    pub protection: AtomId,
-    pub rows: Vec<Term>,
-}
-
 pub struct Vm {
     pub atoms: AtomTable,
     pub modules: Vec<BeamModule>,
-    pub mod_by_name: HashMap<AtomId, usize>,
+    pub mod_by_name: IdMap<AtomId, usize>,
     pub code_paths: Vec<PathBuf>,
-    pub otp_libs: bool,
+    /// OTP root directory (holds `lib`), as given by `init:get_argument(root)`.
+    pub otp_root: PathBuf,
+    /// Index of the process running a BIF, the parent of what it spawns.
+    pub current: Option<usize>,
+    pub system_logger: Option<Term>,
+    /// Code accepted by prepare_loading/2, by reference.
+    pub prepared: HashMap<u64, (AtomId, Vec<u8>)>,
+    /// Compiled regular expressions by reference, and by pattern and options.
+    pub regexes: HashMap<u64, Rc<kylix_bif::regex::Regex>>,
+    pub regex_cache: HashMap<(Vec<u8>, kylix_bif::regex::Options), Rc<kylix_bif::regex::Regex>>,
+    ttys: tty_nif::Ttys,
     pub procs: Vec<Process>,
-    pub pid_to_idx: HashMap<u64, usize>,
+    /// Whether M:F/A is served by `try_bif`.
+    pub native: IdMap<(AtomId, AtomId, usize), bool>,
+    pub pid_to_idx: IdMap<u64, usize>,
     pub run_queue: VecDeque<usize>,
     pub next_pid: u64,
     pub next_port: u64,
     pub port_data: HashMap<u64, Term>,
     pub next_ref: u64,
-    pub next_ets: u64,
-    pub ets_tables: HashMap<u64, EtsTable>,
+    pub ets_tables: HashMap<u64, kylix_bif::ets::Table>,
     pub ets_by_name: HashMap<AtomId, u64>,
     pub registered: HashMap<AtomId, u64>,
-    pub aliases: HashMap<u64, u64>, // alias ref_id -> owner pid
-    pub sockets: HashMap<u64, SocketState>,
-    pub file_handles: HashMap<u64, File>,
+    pub aliases: HashMap<u64, (u64, AliasMode)>, // alias ref_id -> owner pid
+    inet: inet_drv::Driver,
+    pub sockets: HashMap<u64, inet_drv::Sock>,
     pub timers: Vec<VmTimer>,
     pub app_env: HashMap<(AtomId, AtomId), Term>,
     pub started_apps: Vec<AtomId>,
     pub persistent_terms: BTreeMap<OrdTerm, Term>,
-    pub mnesia_tables: HashMap<AtomId, MnesiaTable>,
-    pub atomics: HashMap<u64, Vec<i64>>,
-    pub counters: HashMap<u64, Vec<i64>>,
-    pub prim_buffers: HashMap<u64, Vec<u8>>,
+    /// The values of atomics and counters, and whether they are signed.
+    pub atomics: HashMap<u64, (Vec<i64>, bool)>,
+    pub system_monitor: Option<Term>,
+    pub last_now: u128,
+    pub files: file_nif::Files,
+    pub zlib: HashMap<u64, zlib_nif::Stream>,
     pub unbound_local_ports: std::collections::HashSet<u64>,
     pub plain_args: Vec<String>,
     pub node_name: String,
@@ -1599,7 +1787,6 @@ pub struct Vm {
     pub keepalive: bool,
     pub cli_args: HashMap<String, Vec<String>>,
     pub last_undef: Option<String>,
-    pub pending_undef_frame: Option<Term>,
     pub start_time: Instant,
     pub halted: Option<i32>,
 }
@@ -1608,40 +1795,66 @@ pub struct Vm {
 pub struct Exc {
     pub class: AtomId,
     pub reason: Term,
+    pub trace: Trace,
+}
+
+/// How the stack trace of an exception starts.
+#[derive(Clone, Debug)]
+pub enum Trace {
+    /// At the current function.
+    Here,
+    /// The same, in a BIF, with the cause for its error_info.
+    Cause(&'static str),
+    /// At the current function, optionally with its arguments and error_info.
+    Args(Option<Term>, Option<Term>),
+    /// At a BIF or an undefined function, called by the current function.
+    Frame(Term),
+    /// Already complete: raised again, or outside any handler.
+    Full(Term),
+}
+
+impl Exc {
+    pub fn new(class: AtomId, reason: Term) -> Self { Exc { class, reason, trace: Trace::Here } }
 }
 
 impl Vm {
     pub fn new(code_paths: Vec<PathBuf>) -> Self {
         let atoms = AtomTable::new();
-        sync_atom_names_tl(&atoms);
         Self {
             atoms,
             modules: Vec::new(),
-            mod_by_name: HashMap::new(),
+            mod_by_name: IdMap::default(),
             code_paths,
-            otp_libs: env::var_os("KYLIX_OTP_LIB").is_some(),
+            otp_root: PathBuf::new(),
+            current: None,
+            system_logger: None,
+            prepared: HashMap::new(),
+            regexes: HashMap::new(),
+            regex_cache: HashMap::new(),
+            ttys: Default::default(),
             procs: Vec::new(),
-            pid_to_idx: HashMap::new(),
+            native: IdMap::default(),
+            pid_to_idx: IdMap::default(),
             run_queue: VecDeque::new(),
             next_pid: 1,
             next_port: 1,
             port_data: HashMap::new(),
             next_ref: 1,
-            next_ets: 1,
             ets_tables: HashMap::new(),
             ets_by_name: HashMap::new(),
             registered: HashMap::new(),
             aliases: HashMap::new(),
+            inet: Default::default(),
             sockets: HashMap::new(),
-            file_handles: HashMap::new(),
             timers: Vec::new(),
             app_env: HashMap::new(),
             started_apps: Vec::new(),
             persistent_terms: BTreeMap::new(),
-            mnesia_tables: HashMap::new(),
             atomics: HashMap::new(),
-            counters: HashMap::new(),
-            prim_buffers: HashMap::new(),
+            system_monitor: None,
+            last_now: 0,
+            files: Default::default(),
+            zlib: HashMap::new(),
             unbound_local_ports: std::collections::HashSet::new(),
             plain_args: Vec::new(),
             node_name: "nonode@nohost".to_string(),
@@ -1650,7 +1863,6 @@ impl Vm {
             keepalive: false,
             cli_args: HashMap::new(),
             last_undef: None,
-            pending_undef_frame: None,
             start_time: Instant::now(),
             halted: None,
         }
@@ -1664,7 +1876,7 @@ impl Vm {
                     ProcState::Exited(r) => r.clone(),
                     _ => Term::Atom(self.intern("noproc")),
                 };
-                self.deliver_exit_signal(pid2, pid1, reason);
+                self.deliver_exit_signal(Term::Pid(pid2), pid1, reason);
                 return;
             }
             if !self.procs[i1].links.contains(&pid2) { self.procs[i1].links.push(pid2); }
@@ -1681,52 +1893,53 @@ impl Vm {
         }
     }
 
-    pub fn monitor_proc(&mut self, watcher_pid: u64, target_pid: u64) -> u64 {
-        self.monitor_proc_with_tag(watcher_pid, target_pid, None)
-    }
-
-    pub fn monitor_proc_with_tag(&mut self, watcher_pid: u64, target_pid: u64, custom_tag: Option<Term>) -> u64 {
-        let r = self.next_ref;
+    pub fn monitor_proc(&mut self, watcher: u64, target: Option<u64>, object: Term, tag: Option<Term>, alias: Option<AliasMode>) -> u64 {
+        let reference = self.next_ref;
         self.next_ref += 1;
-        if let Some(&ti) = self.pid_to_idx.get(&target_pid) {
-            if matches!(self.procs[ti].state, ProcState::Exited(_)) {
-                let down = custom_tag.unwrap_or_else(|| Term::Atom(self.intern("DOWN")));
-                let proc_a = Term::Atom(self.intern("process"));
-                let noproc = Term::Atom(self.intern("noproc"));
-                let msg = Term::tuple(vec![down, Term::Ref(r), proc_a, Term::Pid(target_pid), noproc]);
-                let _ = self.send_msg(&Term::Pid(watcher_pid), msg);
-                return r;
+        if let Some(mode) = alias { self.aliases.insert(reference, (watcher, mode)); }
+        let tag = tag.unwrap_or_else(|| Term::Atom(self.intern("DOWN")));
+        let monitor = Monitor { reference, watcher, tag, object };
+        let alive = target.and_then(|t| self.pid_to_idx.get(&t).copied())
+            .filter(|&i| !matches!(self.procs[i].state, ProcState::Exited(_)));
+        match alive {
+            Some(i) => {
+                self.procs[i].monitored_by.push(monitor);
+                if let Some(&w) = self.pid_to_idx.get(&watcher) { self.procs[w].monitors.push((reference, target.unwrap())); }
             }
-            self.procs[ti].monitored_by.push((r, watcher_pid, custom_tag));
-        } else {
-            let down = custom_tag.unwrap_or_else(|| Term::Atom(self.intern("DOWN")));
-            let proc_a = Term::Atom(self.intern("process"));
-            let noproc = Term::Atom(self.intern("noproc"));
-            let msg = Term::tuple(vec![down, Term::Ref(r), proc_a, Term::Pid(target_pid), noproc]);
-            let _ = self.send_msg(&Term::Pid(watcher_pid), msg);
-            return r;
+            None => { let noproc = Term::Atom(self.intern("noproc")); self.send_down(monitor, noproc); }
         }
-        if let Some(&wi) = self.pid_to_idx.get(&watcher_pid) {
-            self.procs[wi].monitors.push((r, target_pid));
-        }
-        r
+        reference
     }
 
-    pub fn demonitor_proc(&mut self, watcher_pid: u64, ref_id: u64) {
-        let mut target_opt = None;
-        if let Some(&wi) = self.pid_to_idx.get(&watcher_pid) {
-            if let Some(pos) = self.procs[wi].monitors.iter().position(|(r, _)| *r == ref_id) {
-                target_opt = Some(self.procs[wi].monitors.remove(pos).1);
-            }
-        }
-        if let Some(target_pid) = target_opt {
-            if let Some(&ti) = self.pid_to_idx.get(&target_pid) {
-                self.procs[ti].monitored_by.retain(|(r, _, _)| *r != ref_id);
-            }
+    fn send_down(&mut self, m: Monitor, reason: Term) {
+        self.end_monitor_alias(m.reference);
+        if let Some(&w) = self.pid_to_idx.get(&m.watcher) { self.procs[w].monitors.retain(|(r, _)| *r != m.reference); }
+        let process = Term::Atom(self.intern("process"));
+        let msg = Term::tuple(vec![m.tag, Term::Ref(m.reference), process, m.object, reason]);
+        let _ = self.send_msg(&Term::Pid(m.watcher), msg);
+    }
+
+    /// Aliases made with `demonitor` or `reply_demonitor` end with their monitor.
+    pub fn end_monitor_alias(&mut self, reference: u64) {
+        if matches!(self.aliases.get(&reference), Some((_, AliasMode::Demonitor | AliasMode::ReplyDemonitor))) {
+            self.aliases.remove(&reference);
         }
     }
 
-    pub fn deliver_exit_signal(&mut self, from_pid: u64, to_pid: u64, reason: Term) {
+    /// Returns whether the monitor was still active.
+    pub fn demonitor_proc(&mut self, watcher_pid: u64, ref_id: u64) -> bool {
+        let mut found = self.demonitor_port(ref_id);
+        let Some(&wi) = self.pid_to_idx.get(&watcher_pid) else { return found };
+        if let Some(pos) = self.procs[wi].monitors.iter().position(|(r, _)| *r == ref_id) {
+            let target = self.procs[wi].monitors.remove(pos).1;
+            if let Some(&ti) = self.pid_to_idx.get(&target) { self.procs[ti].monitored_by.retain(|m| m.reference != ref_id); }
+            found = true;
+        }
+        self.end_monitor_alias(ref_id);
+        found
+    }
+
+    pub fn deliver_exit_signal(&mut self, from: Term, to_pid: u64, reason: Term) {
         let normal_a = self.intern("normal");
         let kill_a = self.intern("kill");
         let killed_a = self.intern("killed");
@@ -1741,7 +1954,7 @@ impl Vm {
         if is_kill {
             self.exit_process_idx(idx, Term::Atom(killed_a));
         } else if self.procs[idx].trap_exit {
-            let msg = Term::tuple(vec![Term::Atom(big_exit_a), Term::Pid(from_pid), reason]);
+            let msg = Term::tuple(vec![Term::Atom(big_exit_a), from, reason]);
             let _ = self.send_msg(&Term::Pid(to_pid), msg);
         } else if !is_normal {
             self.exit_process_idx(idx, reason);
@@ -1758,77 +1971,90 @@ impl Vm {
                 self.registered.remove(&name);
             }
         }
+        self.release_ports(pid, &reason);
+        kylix_bif::ets::owner_exited(self, pid);
+        self.files.owner_exited(pid);
+        self.zlib.retain(|_, z| !z.owned_by(pid));
         let links = std::mem::take(&mut self.procs[idx].links);
         let monitored_by = std::mem::take(&mut self.procs[idx].monitored_by);
-        let down_a = self.intern("DOWN");
-        let proc_a = self.intern("process");
-        for (ref_id, watcher_pid, custom_tag) in monitored_by {
-            let tag = custom_tag.unwrap_or(Term::Atom(down_a));
-            let msg = Term::tuple(vec![
-                tag,
-                Term::Ref(ref_id),
-                Term::Atom(proc_a),
-                Term::Pid(pid),
-                reason.clone(),
-            ]);
-            let _ = self.send_msg(&Term::Pid(watcher_pid), msg);
+        for (reference, target) in std::mem::take(&mut self.procs[idx].monitors) {
+            if let Some(&ti) = self.pid_to_idx.get(&target) { self.procs[ti].monitored_by.retain(|m| m.reference != reference); }
         }
+        self.aliases.retain(|_, (owner, _)| *owner != pid);
         for linked_pid in links {
             if let Some(&li) = self.pid_to_idx.get(&linked_pid) {
                 self.procs[li].links.retain(|&p| p != pid);
             }
-            self.deliver_exit_signal(pid, linked_pid, reason.clone());
+            self.deliver_exit_signal(Term::Pid(pid), linked_pid, reason.clone());
         }
+        for monitor in monitored_by { self.send_down(monitor, reason.clone()); }
     }
 
-    pub fn make_undef(&mut self, mod_atom: AtomId, fun_atom: AtomId, arity: usize) -> Exc {
-        let info = format!("{}:{}/{}", self.atoms.get(mod_atom), self.atoms.get(fun_atom), arity);
-        if std::env::var_os("KYLIX_TRACE_UNDEF").is_some() {
-            eprintln!("[KYLIX_UNDEF] {}", info);
-        }
+    pub fn make_undef(&mut self, module: AtomId, function: AtomId, args: &[Term]) -> Exc {
+        let info = format!("{}:{}/{}", self.atoms.get(module), self.atoms.get(function), args.len());
+        if std::env::var_os("KYLIX_TRACE_UNDEF").is_some() { eprintln!("[KYLIX_UNDEF] {}", info); }
         self.last_undef = Some(info);
-        self.pending_undef_frame = Some(Term::tuple(vec![
-            Term::Atom(mod_atom),
-            Term::Atom(fun_atom),
-            Term::Int(arity as i128),
-            Term::Nil,
-        ]));
-        self.make_error("undef")
+        let mut e = self.make_error("undef");
+        e.trace = Trace::Frame(Term::tuple(vec![Term::Atom(module), Term::Atom(function), Term::list(args.to_vec()), Term::Nil]));
+        e
     }
 
-    pub fn make_undef_args(&mut self, mod_atom: AtomId, fun_atom: AtomId, args: &[Term]) -> Exc {
-        let info = format!("{}:{}/{}", self.atoms.get(mod_atom), self.atoms.get(fun_atom), args.len());
-        if std::env::var_os("KYLIX_TRACE_UNDEF").is_some() {
-            eprintln!("[KYLIX_UNDEF] {}", info);
+    /// Errors raised by a BIF show the BIF itself and where to find a description.
+    fn bif_error(&mut self, module: AtomId, function: AtomId, args: &[Term], mut e: Exc) -> Exc {
+        if matches!(e.trace, Trace::Here | Trace::Cause(_)) {
+            let (m, f) = (self.atoms.get(module).to_string(), self.atoms.get(function).to_string());
+            let (m, f) = (m.as_str(), f.as_str());
+            if m == "erlang" && matches!((f, args.len()), ("error", 1..=3) | ("exit" | "throw", 1)) { return e; }
+            let errors = match m {
+                "ets" | "lists" | "maps" | "binary" | "unicode" | "math" | "re" | "io" | "string" => "erl_stdlib_errors",
+                "os" | "code" | "file" | "erl_ddll" | "net_kernel" | "error_logger" => "erl_kernel_errors",
+                _ => "erl_erts_errors",
+            };
+            let keys = [self.intern("module"), self.intern(errors), self.intern("error_info")].map(Term::Atom);
+            let [key, errors, tag] = keys;
+            let mut info: TermMap = [(OrdTerm(key), errors)].into_iter().collect();
+            if let Trace::Cause(cause) = e.trace { info.insert(OrdTerm(Term::Atom(self.intern("cause"))), Term::Atom(self.intern(cause))); }
+            let info = Term::tuple(vec![tag, Term::Map(Rc::new(info))]);
+            let call = vec![Term::Atom(module), Term::Atom(function), Term::list(args.to_vec()), Term::list(vec![info])];
+            e.trace = Trace::Frame(Term::tuple(call));
         }
-        self.last_undef = Some(info);
-        self.pending_undef_frame = Some(Term::tuple(vec![
-            Term::Atom(mod_atom),
-            Term::Atom(fun_atom),
-            Term::list(args.to_vec()),
-            Term::Nil,
-        ]));
-        self.make_error("undef")
+        e
     }
 
     pub fn intern(&mut self, s: &str) -> AtomId {
         let id = self.atoms.intern(s);
-        sync_atom_names_tl(&self.atoms);
         id
     }
 
     pub fn load_module_bytes(&mut self, bytes: &[u8]) -> Result<usize, String> {
-        let m = load_beam_bytes(bytes, &mut self.atoms)?;
+        let mut m = load_beam_bytes(bytes, &mut self.atoms)?;
         let name = m.name;
-        if let Some(&idx) = self.mod_by_name.get(&name) {
-            self.modules[idx] = m;
-            Ok(idx)
-        } else {
-            let idx = self.modules.len();
-            self.modules.push(m);
-            self.mod_by_name.insert(name, idx);
-            Ok(idx)
-        }
+        if let Some(lib) = NIF_LIBS.iter().position(|l| l.0 == self.atoms.get(name)) { m.link_nifs(lib, &self.atoms); }
+        m.link_bifs(&self.atoms);
+        // Processes and funs keep using the version they started with.
+        let idx = self.modules.len();
+        self.modules.push(m);
+        self.mod_by_name.insert(name, idx);
+        Ok(idx)
+    }
+
+    /// Whether missing modules are the business of code_server. The VM loads
+    /// them itself during the boot and for code_server and its file loader.
+    fn code_server_running(&self, proc_idx: usize) -> bool {
+        let is = |name: &str| self.atoms.lookup(name).and_then(|a| self.registered.get(&a).copied());
+        let me = self.procs[proc_idx].pid;
+        is("code_server").is_some_and(|pid| pid != me) && is("erl_prim_loader") != Some(me)
+    }
+
+    /// Address of an exported BEAM function.
+    fn find_export(&mut self, proc_idx: Option<usize>, m: AtomId, f: AtomId, arity: usize) -> Option<(usize, usize)> {
+        let mod_id = match self.mod_by_name.get(&m) {
+            Some(i) => *i,
+            None if self.atoms.get(m) != "error_handler" && !kylix_bif::ERTS_MODULES.contains(&self.atoms.get(m)) && proc_idx.is_some_and(|p| self.code_server_running(p)) => return None,
+            None => self.ensure_module(m)?,
+        };
+        let module = &self.modules[mod_id];
+        module.exports.get(&(f, arity)).map(|l| (mod_id, module.labels[*l]))
     }
 
     pub fn ensure_module(&mut self, mod_atom: AtomId) -> Option<usize> {
@@ -1849,51 +2075,45 @@ impl Vm {
         None
     }
 
-    pub fn spawn_mfa(&mut self, mod_atom: AtomId, fun_atom: AtomId, args: &[Term]) -> Result<u64, Exc> {
-        let mod_id = match self.ensure_module(mod_atom) {
-            Some(id) => id,
-            None => return Err(self.make_error("undef")),
-        };
-        let arity = args.len();
-        let lbl = self.modules[mod_id].exports.get(&(fun_atom, arity))
-            .or_else(|| self.modules[mod_id].locals.get(&(fun_atom, arity)))
-            .copied()
-            .ok_or_else(|| self.make_error("undef"))?;
-        let pc = self.modules[mod_id].labels[lbl];
+    /// Start a process at a loaded function. `initial` is what process_info shows.
+    fn spawn_at(&mut self, mod_id: usize, pc: usize, args: impl Iterator<Item = Term>, initial: (AtomId, AtomId, usize)) -> u64 {
         let pid = self.next_pid;
         self.next_pid += 1;
         let mut p = Process::new(pid, mod_id, pc);
-        for (i, a) in args.iter().enumerate() {
-            p.x[i] = a.clone();
-        }
+        for (i, a) in args.enumerate() { p.x[i] = a; }
+        p.initial_call = initial;
+        let parent = self.current.filter(|&i| !matches!(self.procs[i].state, ProcState::Exited(_)));
+        p.parent = parent.map(|i| self.procs[i].pid);
+        p.group_leader = parent.map_or(pid, |i| self.procs[i].group_leader);
         let idx = self.procs.len();
         self.procs.push(p);
         self.pid_to_idx.insert(pid, idx);
         self.run_queue.push_back(idx);
-        Ok(pid)
+        pid
+    }
+
+    pub fn spawn_mfa(&mut self, module: AtomId, function: AtomId, args: &[Term]) -> Result<u64, Exc> {
+        let initial = (module, function, args.len());
+        if let Some((mod_id, pc)) = self.find_export(self.current, module, function, args.len()) {
+            return Ok(self.spawn_at(mod_id, pc, args.iter().cloned(), initial));
+        }
+        // A BIF, a module still to be loaded, or undef inside the new process.
+        let (boot, apply) = (self.intern("kylix_boot"), self.intern("apply"));
+        let mod_id = self.ensure_module(boot).ok_or_else(|| self.make_error("undef"))?;
+        let pc = self.modules[mod_id].labels[self.modules[mod_id].exports[&(apply, 3)]];
+        let call = [Term::Atom(module), Term::Atom(function), Term::list(args.to_vec())];
+        Ok(self.spawn_at(mod_id, pc, call.into_iter(), initial))
     }
 
     pub fn spawn_fun(&mut self, fun_term: &Term) -> Result<u64, Exc> {
         match fun_term {
             Term::Fun(fv) => match &**fv {
-                FunVal::Local { module, entry_label, arity: 0, env } => {
-                    let mod_id = self.ensure_module(*module).ok_or_else(|| self.make_error("undef"))?;
-                    let pc = self.modules[mod_id].labels[*entry_label];
-                    let pid = self.next_pid;
-                    self.next_pid += 1;
-                    let mut p = Process::new(pid, mod_id, pc);
-                    for (i, v) in env.iter().enumerate() {
-                        p.x[i] = v.clone();
-                    }
-                    let idx = self.procs.len();
-                    self.procs.push(p);
-                    self.pid_to_idx.insert(pid, idx);
-                    self.run_queue.push_back(idx);
-                    Ok(pid)
+                FunVal::Local { code, entry_label, arity: 0, env, .. } => {
+                    let pc = self.modules[*code].labels[*entry_label];
+                    let initial = (self.intern("erlang"), self.intern("apply"), 2);
+                    Ok(self.spawn_at(*code, pc, env.iter().cloned(), initial))
                 }
-                FunVal::Export { module, func, arity: 0 } => {
-                    self.spawn_mfa(*module, *func, &[])
-                }
+                FunVal::Export { module, func, arity: 0 } => self.spawn_mfa(*module, *func, &[]),
                 _ => Err(self.make_error("badarg")),
             },
             _ => Err(self.make_error("badarg")),
@@ -1901,21 +2121,33 @@ impl Vm {
     }
 
     pub fn make_error(&mut self, reason: &str) -> Exc {
-        Exc { class: self.intern("error"), reason: Term::Atom(self.intern(reason)) }
+        Exc::new(self.intern("error"), Term::Atom(self.intern(reason)))
+    }
+
+    /// An error whose description depends on a cause, for error_info.
+    pub fn error_cause(&mut self, reason: &str, cause: &'static str) -> Exc {
+        let mut e = self.make_error(reason);
+        e.trace = Trace::Cause(cause);
+        e
     }
 
     pub fn make_error_tuple(&mut self, tag: &str, val: Term) -> Exc {
-        Exc {
-            class: self.intern("error"),
-            reason: Term::tuple(vec![Term::Atom(self.intern(tag)), val]),
-        }
+        Exc::new(self.intern("error"), Term::tuple(vec![Term::Atom(self.intern(tag)), val]))
     }
 
     pub fn send_msg(&mut self, dest: &Term, msg: Term) -> Result<Term, Exc> {
         let pid = match dest {
             Term::Pid(p) => *p,
-            Term::Ref(r) => match self.aliases.get(r) {
-                Some(&p) => p,
+            Term::Port(id) => { self.port_message(*id, &msg); return Ok(msg); }
+            Term::Ref(r) => match self.aliases.get(r).copied() {
+                Some((p, mode)) => {
+                    match mode {
+                        AliasMode::ReplyDemonitor => { self.demonitor_proc(p, *r); }
+                        AliasMode::Reply => { self.aliases.remove(r); }
+                        _ => {}
+                    }
+                    p
+                }
                 None => return Ok(msg), // inactive/unaliased ref silently drops per OTP spec
             },
             Term::Atom(name) => match self.registered.get(name) {
@@ -1930,8 +2162,8 @@ impl Vm {
                     }
                 }
                 (Term::Atom(name), Term::Atom(node)) => {
+                    let etf = if self.dist.is_some() { kylix_bif::encode_etf(&msg, self) } else { vec![] };
                     if let Some(dist) = &mut self.dist {
-                        let etf = kylix_bif::encode_etf(&msg, &self.atoms);
                         if let Err(e) = dist.send(self.atoms.get(*node), self.atoms.get(*name), &etf) {
                             eprintln!("JInterface send failed: {e}");
                         }
@@ -1955,326 +2187,11 @@ impl Vm {
         Ok(msg)
     }
 
-    // Re-entrant synchronous call into a BEAM fun or MFA (used by lists:map/foldl/etc.)
-    pub fn call_mfa_sync(&mut self, proc_idx: usize, mod_atom: AtomId, fun_atom: AtomId, args: &[Term]) -> Result<Term, Exc> {
-        if let Some(res) = kylix_bif::try_bif(self, proc_idx, mod_atom, fun_atom, args) {
-            return res;
-        }
-        let fun = Term::Fun(Rc::new(FunVal::Export {
-            module: mod_atom,
-            func: fun_atom,
-            arity: args.len(),
-        }));
-        self.call_fun_sync(proc_idx, &fun, args)
-    }
-
-    pub fn call_fun_sync(&mut self, proc_idx: usize, fun_term: &Term, args: &[Term]) -> Result<Term, Exc> {
-        let prev_in_sync = self.procs[proc_idx].in_sync_call;
-        self.procs[proc_idx].in_sync_call = true;
-        let saved_mod = self.procs[proc_idx].mod_id;
-        let saved_pc = self.procs[proc_idx].pc;
-        let saved_cp = self.procs[proc_idx].cp;
-        let saved_base = self.procs[proc_idx].cur_base;
-        let saved_size = self.procs[proc_idx].cur_size;
-        let saved_x: Vec<Term> = self.procs[proc_idx].x[..32].to_vec();
-        let saved_frames_len = self.procs[proc_idx].frames.len();
-        let saved_y_len = self.procs[proc_idx].y_stack.len();
-
-        // Push a sync barrier frame and clear cp so callee returns hit the barrier
-        self.procs[proc_idx].frames.push(Frame {
-            saved_cp: None,
-            base: saved_base,
-            size: saved_size,
-            is_sync_barrier: true,
-        });
-        self.procs[proc_idx].cp = None;
-        self.procs[proc_idx].cur_base = saved_y_len;
-        self.procs[proc_idx].cur_size = 0;
-
-        let setup_res = match fun_term {
-            Term::Fun(fv) => match &**fv {
-                FunVal::Local { module, entry_label, arity, env } => {
-                    if args.len() != *arity {
-                        Err(self.make_error_tuple("badarity", Term::tuple(vec![fun_term.clone(), Term::list(args.to_vec())])))
-                    } else if let Some(mid) = self.ensure_module(*module) {
-                        let pc = self.modules[mid].labels[*entry_label];
-                        for (i, a) in args.iter().enumerate() { self.procs[proc_idx].x[i] = a.clone(); }
-                        for (i, v) in env.iter().enumerate() { self.procs[proc_idx].x[args.len() + i] = v.clone(); }
-                        self.procs[proc_idx].mod_id = mid;
-                        self.procs[proc_idx].pc = pc;
-                        Ok(None)
-                    } else {
-                        Err(self.make_error("undef"))
-                    }
-                }
-                FunVal::Export { module, func, arity } => {
-                    if args.len() != *arity {
-                        Err(self.make_error_tuple("badarity", Term::tuple(vec![fun_term.clone(), Term::list(args.to_vec())])))
-                    } else {
-                        let m = *module;
-                        let f = *func;
-                        match kylix_bif::try_bif(self, proc_idx, m, f, args) {
-                            Some(res) => Ok(Some(res)),
-                            None => {
-                                if let Some(mid) = self.ensure_module(m) {
-                                    if let Some(&lbl) = self.modules[mid].exports.get(&(f, *arity)) {
-                                        let pc = self.modules[mid].labels[lbl];
-                                        for (i, a) in args.iter().enumerate() { self.procs[proc_idx].x[i] = a.clone(); }
-                                        self.procs[proc_idx].mod_id = mid;
-                                        self.procs[proc_idx].pc = pc;
-                                        Ok(None)
-                                    } else {
-                                        Err(self.make_error("undef"))
-                                    }
-                                } else {
-                                    Err(self.make_error("undef"))
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            _ => Err(self.make_error_tuple("badfun", fun_term.clone())),
-        };
-
-        let result = match setup_res {
-            Err(e) => Err(e),
-            Ok(Some(res)) => res,
-            Ok(None) => self.run_until_barrier(proc_idx, saved_frames_len),
-        };
-
-        // Restore caller state
-        self.procs[proc_idx].frames.truncate(saved_frames_len);
-        self.procs[proc_idx].y_stack.truncate(saved_y_len);
-        self.procs[proc_idx].mod_id = saved_mod;
-        self.procs[proc_idx].pc = saved_pc;
-        self.procs[proc_idx].cp = saved_cp;
-        self.procs[proc_idx].cur_base = saved_base;
-        self.procs[proc_idx].cur_size = saved_size;
-        for (i, v) in saved_x.into_iter().enumerate() {
-            self.procs[proc_idx].x[i] = v;
-        }
-        self.procs[proc_idx].in_sync_call = prev_in_sync;
-        result
-    }
-
-    fn run_until_barrier(&mut self, proc_idx: usize, barrier_depth: usize) -> Result<Term, Exc> {
-        loop {
-            if let ProcState::Exited(reason) = self.procs[proc_idx].state.clone() {
-                return Err(Exc { class: self.intern("exit"), reason });
-            }
-            match self.step_proc(proc_idx, 100_000, Some(barrier_depth)) {
-                StepOutcome::BarrierReturn(v) => return Ok(v),
-                StepOutcome::UncaughtExc(e) => return Err(e),
-                StepOutcome::Yield => continue,
-                StepOutcome::Waiting => {
-                    // Run other processes until this process is woken up (Runnable or Exited)
-                    while !matches!(self.procs[proc_idx].state, ProcState::Runnable | ProcState::Exited(_)) {
-                        if self.halted.is_some() || (!self.keepalive && proc_idx != 0 && matches!(self.procs[0].state, ProcState::Exited(_))) {
-                            return Ok(Term::Atom(self.intern("ok")));
-                        }
-                        self.tick_other_procs(proc_idx);
-                    }
-                }
-                StepOutcome::Done(v) => return Ok(v),
-            }
-        }
-    }
-
-    fn tick_other_procs(&mut self, skip_idx: usize) {
-        self.wake_timers();
-        let n = self.run_queue.len();
-        let mut ran_any = false;
-        for _ in 0..n {
-            if let Some(idx) = self.run_queue.pop_front() {
-                if idx == skip_idx || self.procs[idx].in_sync_call {
-                    self.run_queue.push_back(idx);
-                    continue;
-                }
-                if matches!(self.procs[idx].state, ProcState::Runnable) {
-                    ran_any = true;
-                    let out = if self.procs[idx].native.is_some() {
-                        self.step_native_proc(idx)
-                    } else {
-                        self.step_proc(idx, 2000, None)
-                    };
-                    match out {
-                        StepOutcome::Yield => {
-                            if matches!(self.procs[idx].state, ProcState::Runnable) {
-                                self.run_queue.push_back(idx);
-                            }
-                        }
-                        StepOutcome::Done(v) => {
-                            let normal_a = self.intern("normal");
-                            self.exit_process_idx(idx, Term::Atom(normal_a));
-                            let _ = v;
-                        }
-                        StepOutcome::UncaughtExc(e) => {
-                            self.exit_process_idx(idx, e.reason);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        if !ran_any {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    pub fn poll_sockets(&mut self) {
-        let now = Instant::now();
-        let mut to_deliver: Vec<(u64, Term)> = Vec::new();
-        let mut new_streams: Vec<(u64, SocketState)> = Vec::new();
-        let mut accepted_on_listener: Vec<(u64, u64)> = Vec::new();
-        let tcp_a = self.intern("tcp");
-        let tcp_closed_a = self.intern("tcp_closed");
-        let tcp_passive_a = self.intern("tcp_passive");
-        let tcp_error_a = self.intern("tcp_error");
-        let econn_a = self.intern("econnreset");
-
-        let sock_ids: Vec<u64> = self.sockets.keys().copied().collect();
-        for sid in sock_ids {
-            if let Some(sock) = self.sockets.get_mut(&sid) {
-                match &mut sock.kind {
-                    SocketKind::Listener { listener, pending } => {
-                        loop {
-                            match listener.accept() {
-                                Ok((stream, peer)) => {
-                                    let _ = stream.set_nonblocking(true);
-                                    let _ = stream.set_nodelay(true);
-                                    let local = stream.local_addr().ok();
-                                    let cid = self.next_port;
-                                    self.next_port += 1;
-                                    let cstate = SocketState {
-                                        id: cid,
-                                        owner: sock.owner,
-                                        active: sock.active.clone(),
-                                        binary_mode: sock.binary_mode,
-                                        packet_mode: sock.packet_mode.clone(),
-                                        send_timeout: sock.send_timeout,
-                                        local_addr: local,
-                                        peer_addr: Some(peer),
-                                        recv_oct: 0,
-                                        send_oct: 0,
-                                        kind: SocketKind::Stream {
-                                            stream,
-                                            recv_buf: Vec::new(),
-                                            eof: false,
-                                        },
-                                    };
-                                    pending.push_back(cid);
-                                    new_streams.push((cid, cstate));
-                                    accepted_on_listener.push((sid, cid));
-                                }
-                                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                                Err(_) => break,
-                            }
-                        }
-                    }
-                    SocketKind::Stream { stream, recv_buf, eof } => {
-                        if !*eof {
-                            let mut buf = [0u8; 65536];
-                            match stream.read(&mut buf) {
-                                Ok(0) => {
-                                    *eof = true;
-                                }
-                                Ok(n) => {
-                                    recv_buf.extend_from_slice(&buf[..n]);
-                                    sock.recv_oct += n as u64;
-                                }
-                                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                                Err(_) => {
-                                    *eof = true;
-                                    if sock.active != ActiveMode::False {
-                                        sock.active = ActiveMode::False;
-                                        to_deliver.push((sock.owner, Term::tuple(vec![Term::Atom(tcp_error_a), Term::Port(sid), Term::Atom(econn_a)])));
-                                    }
-                                }
-                            }
-                        }
-                        if sock.active != ActiveMode::False {
-                            if !recv_buf.is_empty() {
-                                let bytes = std::mem::take(recv_buf);
-                                let data = if sock.binary_mode {
-                                    Term::Bin(BinVal::from_bytes(bytes))
-                                } else {
-                                    Term::list(bytes.into_iter().map(|b| Term::Int(b as i128)).collect())
-                                };
-                                to_deliver.push((sock.owner, Term::tuple(vec![Term::Atom(tcp_a), Term::Port(sid), data])));
-                                match sock.active {
-                                    ActiveMode::Once => { sock.active = ActiveMode::False; }
-                                    ActiveMode::Count(k) => {
-                                        if k <= 1 {
-                                            sock.active = ActiveMode::False;
-                                            to_deliver.push((sock.owner, Term::tuple(vec![Term::Atom(tcp_passive_a), Term::Port(sid)])));
-                                        } else {
-                                            sock.active = ActiveMode::Count(k - 1);
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            } else if *eof {
-                                sock.active = ActiveMode::False;
-                                to_deliver.push((sock.owner, Term::tuple(vec![Term::Atom(tcp_closed_a), Term::Port(sid)])));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        for (cid, st) in new_streams {
-            self.sockets.insert(cid, st);
-        }
-        for (owner, msg) in to_deliver {
-            let _ = self.send_msg(&Term::Pid(owner), msg);
-        }
-
-        // Wake WaitingIo processes
-        for idx in 0..self.procs.len() {
-            let wake_reason = match &self.procs[idx].state {
-                ProcState::WaitingIo(IoWait::Sleep(d)) => {
-                    if now >= *d { Some(true) } else { None }
-                }
-                ProcState::WaitingIo(IoWait::Accept { port_id, deadline }) => {
-                    let has_conn = match self.sockets.get(port_id) {
-                        Some(SocketState { kind: SocketKind::Listener { pending, .. }, .. }) => !pending.is_empty(),
-                        _ => true, // closed -> wake so accept returns {error, closed}
-                    };
-                    if has_conn {
-                        Some(false)
-                    } else if let Some(d) = deadline {
-                        if now >= *d { Some(true) } else { None }
-                    } else { None }
-                }
-                ProcState::WaitingIo(IoWait::Recv { port_id, length, deadline }) => {
-                    let ready = match self.sockets.get(port_id) {
-                        Some(SocketState { kind: SocketKind::Stream { recv_buf, eof, .. }, .. }) => {
-                            *eof || (*length == 0 && !recv_buf.is_empty()) || (*length > 0 && recv_buf.len() >= *length)
-                        }
-                        _ => true,
-                    };
-                    if ready {
-                        Some(false)
-                    } else if let Some(d) = deadline {
-                        if now >= *d { Some(true) } else { None }
-                    } else { None }
-                }
-                _ => None,
-            };
-            if let Some(timed_out) = wake_reason {
-                self.procs[idx].io_timed_out = timed_out;
-                self.procs[idx].state = ProcState::Runnable;
-                self.run_queue.push_back(idx);
-            }
-        }
-    }
-
     fn poll_dist(&mut self) {
         for _ in 0..256 {
             let Some((pid, bytes)) = self.dist.as_mut().and_then(kylix_dist::Dist::poll) else { break };
             match kylix_bif::decode_etf(&bytes, &mut self.atoms) {
-                Ok(msg) => { let _ = self.send_msg(&Term::Pid(pid), msg); }
+                Ok((msg, _)) => { let _ = self.send_msg(&Term::Pid(pid), msg); }
                 Err(e) => eprintln!("JInterface ETF: {e}"),
             }
         }
@@ -2310,7 +2227,7 @@ impl Vm {
         }
 
         // 2. Poll non-blocking TCP sockets
-        self.poll_sockets();
+        self.poll_sockets(Duration::ZERO);
 
         // 3. Wake processes sleeping on receive/gen_server timeout
         for idx in 0..self.procs.len() {
@@ -2318,296 +2235,6 @@ impl Vm {
                 if now >= deadline {
                     self.procs[idx].state = ProcState::Runnable;
                     self.run_queue.push_back(idx);
-                }
-            }
-        }
-    }
-
-    fn parse_timeout_opt(&self, t: &Term) -> Option<Instant> {
-        match t {
-            Term::Int(ms) if *ms >= 0 => Some(Instant::now() + Duration::from_millis(*ms as u64)),
-            _ => None,
-        }
-    }
-
-    pub fn start_sup_child(&mut self, sup_idx: usize, child: &mut SupChild, extra_args: &[Term]) -> Result<u64, Term> {
-        let (m, f, mut args) = child.start_mfa.clone();
-        args.extend_from_slice(extra_args);
-        match self.call_mfa_sync(sup_idx, m, f, &args) {
-            Ok(Term::Tuple(v)) if v.len() >= 2 => {
-                let ok_a = self.intern("ok");
-                if matches!(v[0], Term::Atom(a) if a == ok_a) {
-                    if let Term::Pid(cpid) = v[1] {
-                        let sup_pid = self.procs[sup_idx].pid;
-                        self.link_procs(sup_pid, cpid);
-                        child.pid = Some(cpid);
-                        return Ok(cpid);
-                    }
-                }
-                Err(Term::Tuple(v))
-            }
-            Ok(other) => {
-                let ignore_a = self.intern("ignore");
-                if matches!(other, Term::Atom(a) if a == ignore_a) {
-                    child.pid = None;
-                    return Ok(0);
-                }
-                Err(other)
-            }
-            Err(e) => {
-                if std::env::var_os("KYLIX_TRACE_EXC").is_some() {
-                    eprintln!("[KYLIX_SUP_CHILD_ERR] {}:{} -> {}:{}", self.atoms.get(m), self.atoms.get(f), self.atoms.get(e.class), kylix_bif::format_term(&e.reason, &self.atoms));
-                }
-                Err(e.reason)
-            }
-        }
-    }
-
-    fn step_native_proc(&mut self, idx: usize) -> StepOutcome {
-        let native = match self.procs[idx].native.take() {
-            Some(n) => n,
-            None => return StepOutcome::Waiting,
-        };
-        match native {
-            NativeProc::GenServer { module, mut state, mut timeout } => {
-                let msg_opt = self.procs[idx].mailbox.pop_front();
-                let (call_from, res) = if let Some(msg) = msg_opt {
-                    let gcall = self.intern("$gen_call");
-                    let gcast = self.intern("$gen_cast");
-                    let hcall = self.intern("handle_call");
-                    let hcast = self.intern("handle_cast");
-                    let hinfo = self.intern("handle_info");
-                    match &msg {
-                        Term::Tuple(v) if v.len() == 3 && matches!(v[0], Term::Atom(a) if a == gcall) => {
-                            let from = v[1].clone();
-                            let req = v[2].clone();
-                            (Some(from.clone()), self.call_mfa_sync(idx, module, hcall, &[req, from, state.clone()]))
-                        }
-                        Term::Tuple(v) if v.len() == 2 && matches!(v[0], Term::Atom(a) if a == gcast) => {
-                            let req = v[1].clone();
-                            (None, self.call_mfa_sync(idx, module, hcast, &[req, state.clone()]))
-                        }
-                        _ => (None, self.call_mfa_sync(idx, module, hinfo, &[msg, state.clone()])),
-                    }
-                } else if let Some(dl) = timeout {
-                    if Instant::now() >= dl {
-                        timeout = None;
-                        let hinfo = self.intern("handle_info");
-                        let timeout_a = Term::Atom(self.intern("timeout"));
-                        (None, self.call_mfa_sync(idx, module, hinfo, &[timeout_a, state.clone()]))
-                    } else {
-                        self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
-                        self.procs[idx].state = ProcState::Waiting(timeout);
-                        return StepOutcome::Waiting;
-                    }
-                } else {
-                    self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
-                    self.procs[idx].state = ProcState::Waiting(None);
-                    return StepOutcome::Waiting;
-                };
-
-                let reply_a = self.intern("reply");
-                let noreply_a = self.intern("noreply");
-                let stop_a = self.intern("stop");
-                let term_a = self.intern("terminate");
-                match res {
-                    Ok(Term::Tuple(v)) if !v.is_empty() => {
-                        match v[0] {
-                            Term::Atom(a) if a == reply_a && v.len() >= 3 => {
-                                if let Some(Term::Tuple(fv)) = call_from {
-                                    if fv.len() == 2 {
-                                        let _ = self.send_msg(&fv[0], Term::tuple(vec![fv[1].clone(), v[1].clone()]));
-                                    }
-                                }
-                                state = v[2].clone();
-                                timeout = if v.len() >= 4 { self.parse_timeout_opt(&v[3]) } else { None };
-                                self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
-                                if !self.procs[idx].mailbox.is_empty() {
-                                    StepOutcome::Yield
-                                } else {
-                                    self.procs[idx].state = ProcState::Waiting(timeout);
-                                    StepOutcome::Waiting
-                                }
-                            }
-                            Term::Atom(a) if a == noreply_a && v.len() >= 2 => {
-                                state = v[1].clone();
-                                timeout = if v.len() >= 3 { self.parse_timeout_opt(&v[2]) } else { None };
-                                self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
-                                if !self.procs[idx].mailbox.is_empty() {
-                                    StepOutcome::Yield
-                                } else {
-                                    self.procs[idx].state = ProcState::Waiting(timeout);
-                                    StepOutcome::Waiting
-                                }
-                            }
-                            Term::Atom(a) if a == stop_a && v.len() >= 3 => {
-                                let reason = v[1].clone();
-                                let new_state = if v.len() >= 4 {
-                                    if let Some(Term::Tuple(fv)) = call_from {
-                                        if fv.len() == 2 {
-                                            let _ = self.send_msg(&fv[0], Term::tuple(vec![fv[1].clone(), v[2].clone()]));
-                                        }
-                                    }
-                                    v[3].clone()
-                                } else {
-                                    v[2].clone()
-                                };
-                                let _ = self.call_mfa_sync(idx, module, term_a, &[reason.clone(), new_state]);
-                                StepOutcome::Done(reason)
-                            }
-                            _ => {
-                                self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
-                                StepOutcome::Yield
-                            }
-                        }
-                    }
-                    Ok(_) => {
-                        self.procs[idx].native = Some(NativeProc::GenServer { module, state, timeout });
-                        StepOutcome::Yield
-                    }
-                    Err(e) => {
-                        let _ = self.call_mfa_sync(idx, module, term_a, &[e.reason.clone(), state]);
-                        StepOutcome::UncaughtExc(e)
-                    }
-                }
-            }
-            NativeProc::Supervisor { module, strategy, template, mut children } => {
-                if let Some(msg) = self.procs[idx].mailbox.pop_front() {
-                    let gcall = self.intern("$gen_call");
-                    let exit_a = self.intern("EXIT");
-                    let which_a = self.intern("which_children");
-                    let count_a = self.intern("count_children");
-                    let start_child_a = self.intern("start_child");
-                    let term_child_a = self.intern("terminate_child");
-                    let del_child_a = self.intern("delete_child");
-                    let rest_child_a = self.intern("restart_child");
-                    let ok_a = self.intern("ok");
-                    let err_a = self.intern("error");
-                    let undef_a = self.intern("undefined");
-                    let simple_a = self.intern("simple_one_for_one");
-
-                    if let Term::Tuple(v) = &msg {
-                        if v.len() == 3 && matches!(v[0], Term::Atom(a) if a == gcall) {
-                            let from = v[1].clone();
-                            let req = v[2].clone();
-                            let reply = match &req {
-                                Term::Atom(a) if *a == which_a => {
-                                    let items: Vec<Term> = children.iter().map(|c| {
-                                        let pt = match c.pid {
-                                            Some(p) if p > 0 => Term::Pid(p),
-                                            _ => Term::Atom(undef_a),
-                                        };
-                                        Term::tuple(vec![c.id.clone(), pt, Term::Atom(c.child_type), c.modules.clone()])
-                                    }).collect();
-                                    Term::list(items)
-                                }
-                                Term::Atom(a) if *a == count_a => {
-                                    let specs = children.len() as i128;
-                                    let active = children.iter().filter(|c| c.pid.unwrap_or(0) > 0).count() as i128;
-                                    let sup_a = self.intern("supervisor");
-                                    let sups = children.iter().filter(|c| c.child_type == sup_a).count() as i128;
-                                    let workers = specs - sups;
-                                    Term::list(vec![
-                                        Term::tuple(vec![Term::Atom(self.intern("specs")), Term::Int(specs)]),
-                                        Term::tuple(vec![Term::Atom(self.intern("active")), Term::Int(active)]),
-                                        Term::tuple(vec![Term::Atom(self.intern("supervisors")), Term::Int(sups)]),
-                                        Term::tuple(vec![Term::Atom(self.intern("workers")), Term::Int(workers)]),
-                                    ])
-                                }
-                                Term::Tuple(rv) if rv.len() == 2 && matches!(rv[0], Term::Atom(a) if a == start_child_a) => {
-                                    if strategy == simple_a {
-                                        if let Some(mut child) = template.clone() {
-                                            let extra = rv[1].to_vec().unwrap_or_default();
-                                            match self.start_sup_child(idx, &mut child, &extra) {
-                                                Ok(cpid) => {
-                                                    children.push(child);
-                                                    Term::tuple(vec![Term::Atom(ok_a), Term::Pid(cpid)])
-                                                }
-                                                Err(reason) => Term::tuple(vec![Term::Atom(err_a), reason]),
-                                            }
-                                        } else {
-                                            Term::tuple(vec![Term::Atom(err_a), Term::Atom(self.intern("bad_spec"))])
-                                        }
-                                    } else if let Some(mut child) = kylix_bif::parse_child_spec(self, &rv[1]) {
-                                        match self.start_sup_child(idx, &mut child, &[]) {
-                                            Ok(cpid) => {
-                                                children.push(child);
-                                                Term::tuple(vec![Term::Atom(ok_a), Term::Pid(cpid)])
-                                            }
-                                            Err(reason) => Term::tuple(vec![Term::Atom(err_a), reason]),
-                                        }
-                                    } else {
-                                        Term::tuple(vec![Term::Atom(err_a), Term::Atom(self.intern("bad_spec"))])
-                                    }
-                                }
-                                Term::Tuple(rv) if rv.len() == 2 && matches!(rv[0], Term::Atom(a) if a == term_child_a) => {
-                                    let target = &rv[1];
-                                    let mut found = false;
-                                    for c in &mut children {
-                                        let m = term_eq_exact(&c.id, target) || matches!(target, Term::Pid(p) if c.pid == Some(*p));
-                                        if m {
-                                            found = true;
-                                            if let Some(cpid) = c.pid.take() {
-                                                if cpid > 0 {
-                                                    let shut = Term::Atom(self.intern("shutdown"));
-                                                    let my_pid = self.procs[idx].pid;
-                                                    self.deliver_exit_signal(my_pid, cpid, shut);
-                                                }
-                                            }
-                                            break;
-                                        }
-                                    }
-                                    if found { Term::Atom(ok_a) } else { Term::tuple(vec![Term::Atom(err_a), Term::Atom(self.intern("not_found"))]) }
-                                }
-                                Term::Tuple(rv) if rv.len() == 2 && matches!(rv[0], Term::Atom(a) if a == del_child_a) => {
-                                    children.retain(|c| !term_eq_exact(&c.id, &rv[1]));
-                                    Term::Atom(ok_a)
-                                }
-                                Term::Tuple(rv) if rv.len() == 2 && matches!(rv[0], Term::Atom(a) if a == rest_child_a) => {
-                                    let mut reply_t = Term::tuple(vec![Term::Atom(err_a), Term::Atom(self.intern("not_found"))]);
-                                    for i in 0..children.len() {
-                                        if term_eq_exact(&children[i].id, &rv[1]) {
-                                            let mut c = children[i].clone();
-                                            match self.start_sup_child(idx, &mut c, &[]) {
-                                                Ok(cpid) => {
-                                                    children[i] = c;
-                                                    reply_t = Term::tuple(vec![Term::Atom(ok_a), Term::Pid(cpid)]);
-                                                }
-                                                Err(r) => { reply_t = Term::tuple(vec![Term::Atom(err_a), r]); }
-                                            }
-                                            break;
-                                        }
-                                    }
-                                    reply_t
-                                }
-                                _ => Term::Atom(ok_a),
-                            };
-                            if let Term::Tuple(fv) = from {
-                                if fv.len() == 2 {
-                                    let _ = self.send_msg(&fv[0], Term::tuple(vec![fv[1].clone(), reply]));
-                                }
-                            }
-                        } else if v.len() == 3 && matches!(v[0], Term::Atom(a) if a == exit_a) {
-                            if let Term::Pid(dead_pid) = v[1] {
-                                for c in &mut children {
-                                    if c.pid == Some(dead_pid) {
-                                        c.pid = None;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    self.procs[idx].native = Some(NativeProc::Supervisor { module, strategy, template, children });
-                    if !self.procs[idx].mailbox.is_empty() {
-                        StepOutcome::Yield
-                    } else {
-                        self.procs[idx].state = ProcState::Waiting(None);
-                        StepOutcome::Waiting
-                    }
-                } else {
-                    self.procs[idx].native = Some(NativeProc::Supervisor { module, strategy, template, children });
-                    self.procs[idx].state = ProcState::Waiting(None);
-                    StepOutcome::Waiting
                 }
             }
         }
@@ -2621,13 +2248,10 @@ impl Vm {
                 return Ok(Term::Atom(self.intern("ok")));
             }
             self.wake_timers();
+            self.deliver_signals();
             if let Some(idx) = self.run_queue.pop_front() {
-                if !matches!(self.procs[idx].state, ProcState::Runnable) { continue; }
-                let out = if self.procs[idx].native.is_some() {
-                    self.step_native_proc(idx)
-                } else {
-                    self.step_proc(idx, 2000, None)
-                };
+                if !matches!(self.procs[idx].state, ProcState::Runnable) || self.procs[idx].suspended > 0 { continue; }
+                let out = self.step_proc(idx, 2000);
                 match out {
                     StepOutcome::Yield => {
                         if matches!(self.procs[idx].state, ProcState::Runnable) {
@@ -2650,15 +2274,14 @@ impl Vm {
                             let mname = self.modules.get(self.procs[idx].mod_id).map(|m| self.atoms.get(m.name)).unwrap_or("?");
                             eprintln!("[KYLIX_EXC] pid={} mod={} {}:{}", self.procs[idx].pid, mname, self.atoms.get(e.class), kylix_bif::format_term(&e.reason, &self.atoms));
                         }
-                        self.exit_process_idx(idx, e.reason.clone());
                         if idx == root_idx {
+                            self.exit_process_idx(idx, e.reason.clone());
                             return Err(e);
                         }
+                        let reason = self.crash(idx, e);
+                        self.exit_process_idx(idx, reason);
                     }
                     StepOutcome::Waiting => {}
-                    StepOutcome::BarrierReturn(v) => {
-                        if idx == root_idx { return Ok(v); }
-                    }
                 }
             } else {
                 // Check if root exited
@@ -2667,38 +2290,24 @@ impl Vm {
                 }
                 // Find earliest timer deadline
                 let mut earliest: Option<Instant> = None;
-                let mut has_io = self.dist.is_some() || !self.sockets.is_empty();
+                let has_io = self.dist.is_some() || !self.sockets.is_empty() || !self.ttys.selects.is_empty();
                 for t in &self.timers {
                     earliest = Some(match earliest { Some(e) => e.min(t.deadline), None => t.deadline });
                 }
                 for p in &self.procs {
                     match &p.state {
-                        ProcState::Waiting(Some(d)) | ProcState::WaitingIo(IoWait::Sleep(d)) => {
+                        ProcState::Waiting(Some(d)) => {
                             earliest = Some(match earliest { Some(e) => e.min(*d), None => *d });
-                        }
-                        ProcState::WaitingIo(IoWait::Accept { deadline, .. })
-                        | ProcState::WaitingIo(IoWait::Recv { deadline, .. }) => {
-                            has_io = true;
-                            if let Some(d) = deadline {
-                                earliest = Some(match earliest { Some(e) => e.min(*d), None => *d });
-                            }
                         }
                         _ => {}
                     }
                 }
-                if has_io || self.keepalive {
-                    let sleep_d = if let Some(d) = earliest {
-                        let now = Instant::now();
-                        if d > now { (d - now).min(Duration::from_millis(2)) } else { Duration::from_millis(0) }
-                    } else {
-                        Duration::from_millis(2)
-                    };
-                    if !sleep_d.is_zero() { std::thread::sleep(sleep_d); }
-                } else if let Some(d) = earliest {
-                    let now = Instant::now();
-                    if d > now {
-                        std::thread::sleep((d - now).min(Duration::from_millis(2)));
-                    }
+                earliest = earliest.into_iter().chain(self.inet_deadline()).min();
+                if has_io || self.keepalive || earliest.is_some() {
+                    // The JInterface bridge, resolver threads and child exits have no descriptor to poll.
+                    let limit = Duration::from_millis(if self.dist.is_some() { 2 } else if self.awaiting_child() { 10 } else { 1000 });
+                    let wait = earliest.map_or(limit, |d| d.saturating_duration_since(Instant::now()).min(limit));
+                    self.poll_sockets(wait);
                 } else {
                     return Err(self.make_error("deadlock"));
                 }
@@ -2723,6 +2332,19 @@ impl Vm {
         }
     }
 
+    /// The value of an operand without copying it; `tmp` holds the immediate ones.
+    #[inline(always)]
+    fn peek<'a>(&'a self, proc_idx: usize, mod_id: usize, arg: &Arg, tmp: &'a mut Term) -> &'a Term {
+        let p = &self.procs[proc_idx];
+        match arg {
+            Arg::X(i) => &p.x[*i],
+            Arg::Y(i) => &p.y_stack[p.cur_base + *i],
+            Arg::Lit(i) => &self.modules[mod_id].literals[*i],
+            _ => { *tmp = self.resolve_val(proc_idx, mod_id, arg); tmp }
+        }
+    }
+
+    #[inline(always)]
     fn store_val(&mut self, proc_idx: usize, dst: &Arg, val: Term) {
         let p = &mut self.procs[proc_idx];
         match dst {
@@ -2738,8 +2360,9 @@ impl Vm {
         }
     }
 
-    fn unwind_exc(&mut self, proc_idx: usize, exc: Exc, barrier_depth: Option<usize>) -> Option<Exc> {
-        let min_depth = barrier_depth.unwrap_or(0);
+    fn unwind_exc(&mut self, proc_idx: usize, mut exc: Exc) -> Option<Exc> {
+        let stack_term = self.stacktrace(proc_idx, exc.trace);
+        exc.trace = Trace::Full(stack_term.clone());
         loop {
             let base = self.procs[proc_idx].cur_base;
             let size = self.procs[proc_idx].cur_size;
@@ -2752,10 +2375,6 @@ impl Vm {
                 }
             }
             if let Some((slot, is_try, cmod, cpc)) = found {
-                let mut stack_term = self.build_raw_stack(proc_idx);
-                if let Some(frame) = self.pending_undef_frame.take() {
-                    stack_term = Term::cons(frame, stack_term);
-                }
                 if is_try {
                     self.procs[proc_idx].x[0] = Term::Atom(exc.class);
                     self.procs[proc_idx].x[1] = exc.reason;
@@ -2783,14 +2402,7 @@ impl Vm {
                 return None;
             }
             // Pop frame
-            if self.procs[proc_idx].frames.len() <= min_depth {
-                return Some(exc);
-            }
             if let Some(fr) = self.procs[proc_idx].frames.pop() {
-                if fr.is_sync_barrier {
-                    self.procs[proc_idx].frames.push(fr);
-                    return Some(exc);
-                }
                 self.procs[proc_idx].y_stack.truncate(base);
                 self.procs[proc_idx].cur_base = fr.base;
                 self.procs[proc_idx].cur_size = fr.size;
@@ -2805,31 +2417,105 @@ impl Vm {
         }
     }
 
-    fn build_raw_stack(&mut self, proc_idx: usize) -> Term {
-        let mod_name = self.modules[self.procs[proc_idx].mod_id].name;
-        let line_a = self.intern("line");
-        let loc = Term::list(vec![Term::tuple(vec![Term::Atom(line_a), Term::Int(1)])]);
-        let entry = Term::tuple(vec![
-            Term::Atom(mod_name),
-            Term::Atom(self.intern("unknown")),
-            Term::Int(0),
-            loc,
+    /// The function holding the instruction at `pc` and its source location.
+    pub fn code_location(&mut self, mod_id: usize, pc: usize) -> Option<((AtomId, AtomId, usize), Term)> {
+        let m = &self.modules[mod_id];
+        let (start, function, arity) = *m.functions[..m.functions.partition_point(|f| f.0 <= pc)].last()?;
+        // Each line instruction covers what follows it; one precedes func_info.
+        let line = m.code[start.saturating_sub(1)..=pc].iter().rev().find(|i| i.op == 153);
+        let line = match line.map(|i| &i.args[0]) { Some(Arg::U(n @ 1..)) => m.lines.get(n - 1).copied(), _ => None };
+        let mfa = (m.name, function, arity);
+        let Some((file, line)) = line else { return Some((mfa, Term::Nil)) };
+        let file = Term::string(m.files.get(file).map_or("", |f| f));
+        let file = Term::tuple(vec![Term::Atom(self.intern("file")), file]);
+        let line = Term::tuple(vec![Term::Atom(self.intern("line")), Term::Int(line)]);
+        Some((mfa, Term::list(vec![file, line])))
+    }
+
+    /// Return addresses of a process, innermost first, starting at the current instruction.
+    pub fn code_addresses(&self, proc_idx: usize) -> Vec<(usize, usize)> {
+        let p = &self.procs[proc_idx];
+        let returns = p.cp.into_iter().chain(p.frames.iter().rev().filter_map(|f| f.saved_cp));
+        std::iter::once((p.mod_id, p.pc)).chain(returns).take(8).map(|(m, pc)| (m, pc.saturating_sub(1))).collect()
+    }
+
+    fn stacktrace(&mut self, proc_idx: usize, start: Trace) -> Term {
+        let (mut trace, mut args, mut info) = (vec![], None, None);
+        match start {
+            Trace::Full(t) => return t,
+            Trace::Here | Trace::Cause(_) => {
+                // function_clause shows the arguments that did not match.
+                let p = &self.procs[proc_idx];
+                let i = &self.modules[p.mod_id].code[p.pc.saturating_sub(1)];
+                if let (2, Some(Arg::U(arity))) = (i.op, i.args.get(2)) { args = Some(Term::list(p.x[..*arity].to_vec())); }
+            }
+            Trace::Args(a, i) => { args = a; info = i; }
+            Trace::Frame(f) => trace.push(f),
+        }
+        for (mod_id, pc) in self.code_addresses(proc_idx) {
+            let Some(((m, f, arity), mut location)) = self.code_location(mod_id, pc) else { continue };
+            // The VM's own entry point for spawned BIFs is not part of the program.
+            if self.atoms.get(m) == "kylix_boot" && self.atoms.get(f) == "apply" { continue; }
+            if let Some(i) = info.take() {
+                let mut items = location.to_vec().unwrap_or_default();
+                items.push(i);
+                location = Term::list(items);
+            }
+            let arity = args.take().unwrap_or(Term::Int(arity as i128));
+            trace.push(Term::tuple(vec![Term::Atom(m), Term::Atom(f), arity, location]));
+        }
+        trace.truncate(8);
+        Term::list(trace)
+    }
+
+    /// The exit reason of a process that did not catch an exception. As in
+    /// ERTS, everything but exit/1 is also reported to the logger.
+    fn crash(&mut self, proc_idx: usize, e: Exc) -> Term {
+        let reason = match self.atoms.get(e.class) {
+            "exit" => return e.reason,
+            "throw" => Term::tuple(vec![Term::Atom(self.intern("nocatch")), e.reason]),
+            _ => e.reason,
+        };
+        let trace = if let Trace::Full(t) = e.trace { t } else { Term::Nil };
+        let reason = Term::tuple(vec![reason, trace]);
+        let atom = |vm: &mut Vm, name: &str| Term::Atom(vm.intern(name));
+        let logger = match self.system_logger.clone() { Some(Term::Atom(_)) | None => atom(self, "logger"), Some(pid) => pid };
+        if matches!(&self.system_logger, Some(Term::Atom(a)) if self.atoms.get(*a) == "undefined") { return reason; }
+        let pid = Term::Pid(self.procs[proc_idx].pid);
+        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i128);
+        let error_logger = [(atom(self, "emulator"), atom(self, "true")), (atom(self, "tag"), atom(self, "error"))];
+        let map = |items: Vec<(Term, Term)>| Term::Map(Rc::new(items.into_iter().map(|(k, v)| (OrdTerm(k), v)).collect()));
+        let meta = map(vec![
+            (atom(self, "gl"), Term::Pid(self.procs[proc_idx].group_leader)),
+            (atom(self, "pid"), pid.clone()),
+            (atom(self, "time"), Term::Int(time)),
+            (atom(self, "error_logger"), map(error_logger.into())),
         ]);
-        Term::list(vec![entry])
+        let event = vec![
+            atom(self, "log"), atom(self, "error"), Term::string("Error in process ~p with exit value:~n~p~n"),
+            Term::list(vec![pid, reason.clone()]), meta,
+        ];
+        let _ = self.send_msg(&logger, Term::tuple(event));
+        reason
     }
 
     // ========================================================================
     // 6. Core BEAM Bytecode Interpreter Loop
     // ========================================================================
 
-    fn step_proc(&mut self, proc_idx: usize, mut budget: usize, barrier_depth: Option<usize>) -> StepOutcome {
+    fn step_proc(&mut self, proc_idx: usize, mut budget: usize) -> StepOutcome {
+        let mut mod_id = self.procs[proc_idx].mod_id;
+        let mut code = self.modules[mod_id].code.clone();
         while budget > 0 {
             if self.halted.is_some() {
                 return StepOutcome::Done(Term::Atom(self.intern("ok")));
             }
-            let mod_id = self.procs[proc_idx].mod_id;
+            if self.procs[proc_idx].mod_id != mod_id {
+                mod_id = self.procs[proc_idx].mod_id;
+                code = self.modules[mod_id].code.clone();
+            }
             let pc = self.procs[proc_idx].pc;
-            let instr = self.modules[mod_id].code[pc].clone();
+            let instr = &code[pc];
             self.procs[proc_idx].pc = pc + 1;
 
             macro_rules! jump_lbl {
@@ -2842,14 +2528,31 @@ impl Vm {
                 }};
             }
 
+            // Jump to the fail label unless operand 1 matches.
+            macro_rules! test {
+                ($pat:pat $(if $guard:expr)?) => {
+                    if !matches!(self.peek(proc_idx, mod_id, &instr.args[1], &mut Term::Nil), $pat $(if $guard)?) { jump_lbl!(instr.args[0]); }
+                };
+            }
+
             macro_rules! raise_now {
                 ($exc:expr) => {{
                     let e = $exc;
-                    if let Some(uncaught) = self.unwind_exc(proc_idx, e, barrier_depth) {
+                    if let Some(uncaught) = self.unwind_exc(proc_idx, e) {
                         return StepOutcome::UncaughtExc(uncaught);
                     }
                     continue;
                 }};
+            }
+
+            macro_rules! call {
+                ($call:expr) => {
+                    match $call {
+                        Ok(None) => {}
+                        Ok(Some(out)) => return out,
+                        Err(e) => raise_now!(e),
+                    }
+                };
             }
 
             match instr.op {
@@ -2862,6 +2565,25 @@ impl Vm {
                 // int_code_end
                 3 => {
                     return StepOutcome::Done(self.procs[proc_idx].x[0].clone());
+                }
+                OP_NIF => {
+                    let (Arg::U(lib), Arg::U(i), Arg::U(arity)) = (&instr.args[0], &instr.args[1], &instr.args[2]) else { unreachable!() };
+                    let args = self.procs[proc_idx].x[..*arity].to_vec();
+                    match NIF_LIBS[*lib].2(self, self.procs[proc_idx].pid, *i, &args) {
+                        Ok(v) => self.procs[proc_idx].x[0] = v,
+                        Err(mut e) => { e.trace = Trace::Args(Some(Term::list(args)), None); raise_now!(e) }
+                    }
+                    if let Some(out) = self.do_return(proc_idx) { return out; }
+                }
+                OP_BIF => {
+                    let Arg::U(import) = instr.args[0] else { unreachable!() };
+                    let (m, f, arity) = self.modules[mod_id].imports[import];
+                    let args = self.procs[proc_idx].x[..arity].to_vec();
+                    match kylix_bif::try_bif(self, proc_idx, m, f, &args).unwrap_or_else(|| Err(self.make_error("undef"))) {
+                        Ok(v) => self.procs[proc_idx].x[0] = v,
+                        Err(e) => raise_now!(self.bif_error(m, f, &args, e)),
+                    }
+                    if let Some(out) = self.do_return(proc_idx) { return out; }
                 }
                 // call Arity Label
                 4 => {
@@ -2883,230 +2605,44 @@ impl Vm {
                     budget = budget.saturating_sub(1);
                     jump_lbl!(instr.args[1]);
                 }
-                // call_ext Arity ExtFunc
-                7 => {
+                // call_ext Arity ExtFunc / call_ext_last .. Deallocate / call_ext_only
+                7 | 8 | 78 => {
                     budget = budget.saturating_sub(1);
-                    let mut arity = match instr.args[0] { Arg::U(a) => a, _ => 0 };
-                    let imp_idx = match instr.args[1] { Arg::U(i) => i, _ => 0 };
-                    let (mut m_atom, mut f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let mut args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
-                    if self.atoms.get(m_atom) == "erlang" && self.atoms.get(f_atom) == "apply" && arity == 3 {
-                        match (&args[0], &args[1], args[2].to_vec()) {
-                            (Term::Atom(tm), Term::Atom(tf), Some(al)) => {
-                                m_atom = *tm; f_atom = *tf; arity = al.len();
-                                for (i, v) in al.iter().enumerate() { self.procs[proc_idx].x[i] = v.clone(); }
-                                args = al;
-                            }
-                            _ => raise_now!(self.make_error("badarg")),
+                    let (Arg::U(arity), Arg::U(import)) = (&instr.args[0], &instr.args[1]) else { unreachable!() };
+                    let (m, f, _) = self.modules[mod_id].imports[*import];
+                    let tail = match instr.args.get(2) { Some(Arg::U(n)) => Tail::Last(*n), _ if instr.op == 78 => Tail::Only, _ => Tail::No };
+                    if !kylix_bif::is_native(self, m, f, *arity) {
+                        // The arguments are already in place.
+                        let module = self.mod_by_name.get(&m).copied();
+                        if let Some((id, label)) = module.and_then(|id| self.modules[id].exports.get(&(f, *arity)).map(|l| (id, *l))) {
+                            let entry = self.modules[id].labels[label];
+                            self.enter(proc_idx, id, entry, vec![], tail);
+                            continue;
                         }
                     }
-                    if let Some(res) = kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &args) {
-                        if matches!(self.procs[proc_idx].state, ProcState::Waiting(_) | ProcState::WaitingIo(_)) {
-                            self.procs[proc_idx].pc = pc;
-                            return StepOutcome::Waiting;
-                        }
-                        match res {
-                            Ok(val) => { self.procs[proc_idx].x[0] = val; }
-                            Err(e) => raise_now!(e),
-                        }
-                    } else if let Some(target_mod) = self.ensure_module(m_atom) {
-                        if let Some(&lbl) = self.modules[target_mod].exports.get(&(f_atom, arity)) {
-                            let ret_pc = self.procs[proc_idx].pc;
-                            self.procs[proc_idx].cp = Some((mod_id, ret_pc));
-                            self.procs[proc_idx].mod_id = target_mod;
-                            self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
-                        } else {
-                            raise_now!(self.make_undef_args(m_atom, f_atom, &args));
-                        }
-                    } else {
-                        raise_now!(self.make_undef_args(m_atom, f_atom, &args));
-                    }
+                    let args = self.procs[proc_idx].x[..*arity].to_vec();
+                    call!(self.call_export(proc_idx, m, f, args, tail));
                 }
-                // call_ext_last Arity ExtFunc Deallocate
-                8 => {
-                    budget = budget.saturating_sub(1);
-                    let mut arity = match instr.args[0] { Arg::U(a) => a, _ => 0 };
-                    let imp_idx = match instr.args[1] { Arg::U(i) => i, _ => 0 };
-                    let dealloc = match instr.args[2] { Arg::U(d) => d, _ => 0 };
-                    let (mut m_atom, mut f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let mut args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
-                    if self.atoms.get(m_atom) == "erlang" && self.atoms.get(f_atom) == "apply" && arity == 3 {
-                        match (&args[0], &args[1], args[2].to_vec()) {
-                            (Term::Atom(tm), Term::Atom(tf), Some(al)) => {
-                                m_atom = *tm; f_atom = *tf; arity = al.len();
-                                for (i, v) in al.iter().enumerate() { self.procs[proc_idx].x[i] = v.clone(); }
-                                args = al;
-                            }
-                            _ => raise_now!(self.make_error("badarg")),
-                        }
-                    }
-                    if let Some(res) = kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &args) {
-                        if matches!(self.procs[proc_idx].state, ProcState::Waiting(_) | ProcState::WaitingIo(_)) {
-                            self.procs[proc_idx].pc = pc;
-                            return StepOutcome::Waiting;
-                        }
-                        match res {
-                            Ok(val) => {
-                                self.procs[proc_idx].x[0] = val;
-                                self.do_deallocate(proc_idx, dealloc);
-                                if let Some(out) = self.do_return(proc_idx, barrier_depth) {
-                                    return out;
-                                }
-                            }
-                            Err(e) => raise_now!(e),
-                        }
-                    } else if let Some(target_mod) = self.ensure_module(m_atom) {
-                        if let Some(&lbl) = self.modules[target_mod].exports.get(&(f_atom, arity)) {
-                            self.do_deallocate(proc_idx, dealloc);
-                            self.procs[proc_idx].mod_id = target_mod;
-                            self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
-                        } else {
-                            raise_now!(self.make_undef_args(m_atom, f_atom, &args));
-                        }
-                    } else {
-                        raise_now!(self.make_undef_args(m_atom, f_atom, &args));
-                    }
-                }
-                // call_ext_only Arity ExtFunc
-                78 => {
-                    budget = budget.saturating_sub(1);
-                    let mut arity = match instr.args[0] { Arg::U(a) => a, _ => 0 };
-                    let imp_idx = match instr.args[1] { Arg::U(i) => i, _ => 0 };
-                    let (mut m_atom, mut f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let mut args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
-                    if self.atoms.get(m_atom) == "erlang" && self.atoms.get(f_atom) == "apply" && arity == 3 {
-                        match (&args[0], &args[1], args[2].to_vec()) {
-                            (Term::Atom(tm), Term::Atom(tf), Some(al)) => {
-                                m_atom = *tm; f_atom = *tf; arity = al.len();
-                                for (i, v) in al.iter().enumerate() { self.procs[proc_idx].x[i] = v.clone(); }
-                                args = al;
-                            }
-                            _ => raise_now!(self.make_error("badarg")),
-                        }
-                    }
-                    if let Some(res) = kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &args) {
-                        if matches!(self.procs[proc_idx].state, ProcState::Waiting(_) | ProcState::WaitingIo(_)) {
-                            self.procs[proc_idx].pc = pc;
-                            return StepOutcome::Waiting;
-                        }
-                        match res {
-                            Ok(val) => {
-                                self.procs[proc_idx].x[0] = val;
-                                if let Some(out) = self.do_return(proc_idx, barrier_depth) {
-                                    return out;
-                                }
-                            }
-                            Err(e) => raise_now!(e),
-                        }
-                    } else if let Some(target_mod) = self.ensure_module(m_atom) {
-                        if let Some(&lbl) = self.modules[target_mod].exports.get(&(f_atom, arity)) {
-                            self.procs[proc_idx].mod_id = target_mod;
-                            self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
-                        } else {
-                            raise_now!(self.make_undef_args(m_atom, f_atom, &args));
-                        }
-                    } else {
-                        raise_now!(self.make_undef_args(m_atom, f_atom, &args));
-                    }
-                }
-                // bif0 Bif Dst
-                9 => {
-                    let imp_idx = match instr.args[0] { Arg::U(i) => i, _ => 0 };
-                    let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    match kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &[]) {
-                        Some(Ok(v)) => self.store_val(proc_idx, &instr.args[1], v),
-                        Some(Err(e)) => raise_now!(e),
-                        None => raise_now!(self.make_error("undef")),
-                    }
-                }
-                // bif1 Fail Bif A1 Dst
-                10 => {
-                    let imp_idx = match instr.args[1] { Arg::U(i) => i, _ => 0 };
-                    let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let a1 = self.resolve_val(proc_idx, mod_id, &instr.args[2]);
-                    match kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &[a1]) {
-                        Some(Ok(v)) => self.store_val(proc_idx, &instr.args[3], v),
-                        Some(Err(e)) => {
-                            if let Arg::F(0) = instr.args[0] { raise_now!(e); }
-                            jump_lbl!(instr.args[0]);
-                        }
-                        None => raise_now!(self.make_error("undef")),
-                    }
-                }
-                // bif2 Fail Bif A1 A2 Dst
-                11 => {
-                    let imp_idx = match instr.args[1] { Arg::U(i) => i, _ => 0 };
-                    let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let a1 = self.resolve_val(proc_idx, mod_id, &instr.args[2]);
-                    let a2 = self.resolve_val(proc_idx, mod_id, &instr.args[3]);
-                    match kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &[a1, a2]) {
-                        Some(Ok(v)) => self.store_val(proc_idx, &instr.args[4], v),
-                        Some(Err(e)) => {
-                            if let Arg::F(0) = instr.args[0] { raise_now!(e); }
-                            jump_lbl!(instr.args[0]);
-                        }
-                        None => raise_now!(self.make_error("undef")),
-                    }
-                }
-                // bif3 Fail Bif A1 A2 A3 Dst (OTP 29!)
-                185 => {
-                    let imp_idx = match instr.args[1] { Arg::U(i) => i, _ => 0 };
-                    let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let a1 = self.resolve_val(proc_idx, mod_id, &instr.args[2]);
-                    let a2 = self.resolve_val(proc_idx, mod_id, &instr.args[3]);
-                    let a3 = self.resolve_val(proc_idx, mod_id, &instr.args[4]);
-                    match kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &[a1, a2, a3]) {
-                        Some(Ok(v)) => self.store_val(proc_idx, &instr.args[5], v),
-                        Some(Err(e)) => {
-                            if let Arg::F(0) = instr.args[0] { raise_now!(e); }
-                            jump_lbl!(instr.args[0]);
-                        }
-                        None => raise_now!(self.make_error("undef")),
-                    }
-                }
-                // gc_bif1 Fail Live Bif A1 Dst
-                124 => {
-                    let imp_idx = match instr.args[2] { Arg::U(i) => i, _ => 0 };
-                    let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let a1 = self.resolve_val(proc_idx, mod_id, &instr.args[3]);
-                    match kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &[a1]) {
-                        Some(Ok(v)) => self.store_val(proc_idx, &instr.args[4], v),
-                        Some(Err(e)) => {
-                            if let Arg::F(0) = instr.args[0] { raise_now!(e); }
-                            jump_lbl!(instr.args[0]);
-                        }
-                        None => raise_now!(self.make_error("undef")),
-                    }
-                }
-                // gc_bif2 Fail Live Bif A1 A2 Dst
-                125 => {
-                    let imp_idx = match instr.args[2] { Arg::U(i) => i, _ => 0 };
-                    let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let a1 = self.resolve_val(proc_idx, mod_id, &instr.args[3]);
-                    let a2 = self.resolve_val(proc_idx, mod_id, &instr.args[4]);
-                    match kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &[a1, a2]) {
-                        Some(Ok(v)) => self.store_val(proc_idx, &instr.args[5], v),
-                        Some(Err(e)) => {
-                            if let Arg::F(0) = instr.args[0] { raise_now!(e); }
-                            jump_lbl!(instr.args[0]);
-                        }
-                        None => raise_now!(self.make_error("undef")),
-                    }
-                }
-                // gc_bif3 Fail Live Bif A1 A2 A3 Dst
-                152 => {
-                    let imp_idx = match instr.args[2] { Arg::U(i) => i, _ => 0 };
-                    let (m_atom, f_atom, _) = self.modules[mod_id].imports[imp_idx];
-                    let a1 = self.resolve_val(proc_idx, mod_id, &instr.args[3]);
-                    let a2 = self.resolve_val(proc_idx, mod_id, &instr.args[4]);
-                    let a3 = self.resolve_val(proc_idx, mod_id, &instr.args[5]);
-                    match kylix_bif::try_bif(self, proc_idx, m_atom, f_atom, &[a1, a2, a3]) {
-                        Some(Ok(v)) => self.store_val(proc_idx, &instr.args[6], v),
-                        Some(Err(e)) => {
-                            if let Arg::F(0) = instr.args[0] { raise_now!(e); }
-                            jump_lbl!(instr.args[0]);
-                        }
-                        None => raise_now!(self.make_error("undef")),
+                // bif0 Bif Dst / bif1..3 Fail Bif Args Dst / gc_bif1..3 Fail Live Bif Args Dst
+                9 | 10 | 11 | 185 | 124 | 125 | 152 => {
+                    let at = match instr.op { 9 => 0, 10 | 11 | 185 => 1, _ => 2 };
+                    let Arg::U(import) = instr.args[at] else { unreachable!() };
+                    let (m, f, arity) = self.modules[mod_id].imports[import];
+                    let (src, dst) = (&instr.args[at + 1..at + 1 + arity], &instr.args[at + 1 + arity]);
+                    let (mut a, mut b) = (Term::Nil, Term::Nil);
+                    let fast = match src {
+                        _ if m != atom::ERLANG => None,
+                        [x] => kylix_bif::guard_bif1(f, self.peek(proc_idx, mod_id, x, &mut a)),
+                        [x, y] => kylix_bif::guard_bif2(f, self.peek(proc_idx, mod_id, x, &mut a), self.peek(proc_idx, mod_id, y, &mut b)),
+                        _ => None,
+                    };
+                    if let Some(v) = fast { self.store_val(proc_idx, dst, v); continue; }
+                    let args: Vec<Term> = src.iter().map(|a| self.resolve_val(proc_idx, mod_id, a)).collect();
+                    let result = kylix_bif::try_bif(self, proc_idx, m, f, &args).unwrap_or_else(|| Err(self.make_error("undef")));
+                    match (result, &instr.args[0]) {
+                        (Ok(v), _) => self.store_val(proc_idx, dst, v),
+                        (Err(_), Arg::F(fail)) if *fail > 0 => jump_lbl!(Arg::F(*fail)),
+                        (Err(e), _) => raise_now!(self.bif_error(m, f, &args, e)),
                     }
                 }
                 // allocate / allocate_heap
@@ -3121,7 +2657,6 @@ impl Vm {
                         saved_cp: p.cp,
                         base: old_base,
                         size: old_size,
-                        is_sync_barrier: false,
                     });
                     p.cp = None;
                     p.cur_base = new_base;
@@ -3153,7 +2688,7 @@ impl Vm {
                 }
                 // return
                 19 => {
-                    if let Some(out) = self.do_return(proc_idx, barrier_depth) {
+                    if let Some(out) = self.do_return(proc_idx) {
                         return out;
                     }
                 }
@@ -3161,9 +2696,9 @@ impl Vm {
                 20 => {
                     let dest = self.procs[proc_idx].x[0].clone();
                     let msg = self.procs[proc_idx].x[1].clone();
-                    match self.send_msg(&dest, msg) {
+                    match self.send_msg(&dest, msg.clone()) {
                         Ok(v) => self.procs[proc_idx].x[0] = v,
-                        Err(e) => raise_now!(e),
+                        Err(e) => { let (m, f) = (self.intern("erlang"), self.intern("send")); raise_now!(self.bif_error(m, f, &[dest, msg], e)) }
                     }
                 }
                 // loop_rec Fail Dst
@@ -3199,9 +2734,8 @@ impl Vm {
                 // wait_timeout Label Time
                 26 => {
                     let t_val = self.resolve_val(proc_idx, mod_id, &instr.args[1]);
-                    let inf_a = self.intern("infinity");
-                    match t_val {
-                        Term::Atom(a) if a == inf_a => {
+                                        match t_val {
+                        Term::Atom(atom::INFINITY) => {
                             jump_lbl!(instr.args[0]);
                             self.procs[proc_idx].state = ProcState::Waiting(None);
                             return StepOutcome::Waiting;
@@ -3238,44 +2772,36 @@ impl Vm {
                 }
                 // Comparisons: is_lt(39), is_ge(40), is_eq(41), is_ne(42), is_eq_exact(43), is_ne_exact(44)
                 39..=44 => {
-                    let a = self.resolve_val(proc_idx, mod_id, &instr.args[1]);
-                    let b = self.resolve_val(proc_idx, mod_id, &instr.args[2]);
+                    let (mut a, mut b) = (Term::Nil, Term::Nil);
+                    let (a, b) = (self.peek(proc_idx, mod_id, &instr.args[1], &mut a), self.peek(proc_idx, mod_id, &instr.args[2], &mut b));
                     let pass = match instr.op {
-                        39 => term_cmp(&a, &b, false) == Ordering::Less,
-                        40 => term_cmp(&a, &b, false) != Ordering::Less,
-                        41 => term_eq_arith(&a, &b),
-                        42 => !term_eq_arith(&a, &b),
-                        43 => term_eq_exact(&a, &b),
-                        44 => !term_eq_exact(&a, &b),
+                        39 => term_cmp(a, b, false) == Ordering::Less,
+                        40 => term_cmp(a, b, false) != Ordering::Less,
+                        41 => term_eq_arith(a, b),
+                        42 => !term_eq_arith(a, b),
+                        43 => term_eq_exact(a, b),
+                        44 => !term_eq_exact(a, b),
                         _ => false,
                     };
                     if !pass { jump_lbl!(instr.args[0]); }
                 }
                 // Type tests 45..=57, 77, 114, 115, 129, 156
-                45 => { if !self.resolve_val(proc_idx, mod_id, &instr.args[1]).is_integer() { jump_lbl!(instr.args[0]); } }
-                46 => { if !matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::Float(_)) { jump_lbl!(instr.args[0]); } }
-                47 => { if !self.resolve_val(proc_idx, mod_id, &instr.args[1]).is_number() { jump_lbl!(instr.args[0]); } }
-                48 => { if !matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::Atom(_)) { jump_lbl!(instr.args[0]); } }
-                49 => { if !matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::Pid(_)) { jump_lbl!(instr.args[0]); } }
-                50 => { if !matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::Ref(_)) { jump_lbl!(instr.args[0]); } }
-                51 => { jump_lbl!(instr.args[0]); } // is_port
-                52 => { if !matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::Nil) { jump_lbl!(instr.args[0]); } }
-                53 => {
-                    match self.resolve_val(proc_idx, mod_id, &instr.args[1]) {
-                        Term::Bin(b) if b.bit_len % 8 == 0 => {}
-                        _ => jump_lbl!(instr.args[0]),
-                    }
-                }
-                55 => { if !matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::Nil | Term::Cons(_)) { jump_lbl!(instr.args[0]); } }
-                56 => { if !matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::Cons(_)) { jump_lbl!(instr.args[0]); } }
-                57 => { if !matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::Tuple(_)) { jump_lbl!(instr.args[0]); } }
+                45 => test!(Term::Int(_) | Term::BigInt(_)),
+                46 => test!(Term::Float(_)),
+                47 => test!(Term::Int(_) | Term::BigInt(_) | Term::Float(_)),
+                48 => test!(Term::Atom(_)),
+                49 => test!(Term::Pid(_)),
+                50 => test!(Term::Ref(_)),
+                51 => test!(Term::Port(_)),
+                52 => test!(Term::Nil),
+                53 => test!(Term::Bin(b) if b.bit_len % 8 == 0),
+                55 => test!(Term::Nil | Term::Cons(_)),
+                56 => test!(Term::Cons(_)),
+                57 => test!(Term::Tuple(_)),
                 // test_arity Fail Reg Arity
                 58 => {
                     let ar = match instr.args[2] { Arg::U(n) => n, _ => 0 };
-                    match self.resolve_val(proc_idx, mod_id, &instr.args[1]) {
-                        Term::Tuple(v) if v.len() == ar => {}
-                        _ => jump_lbl!(instr.args[0]),
-                    }
+                    test!(Term::Tuple(v) if v.len() == ar)
                 }
                 // select_val Arg Fail List
                 59 => {
@@ -3284,8 +2810,7 @@ impl Vm {
                     if let Arg::List(items) = &instr.args[2] {
                         let mut i = 0;
                         while i + 1 < items.len() {
-                            let cand = self.resolve_val(proc_idx, mod_id, &items[i]);
-                            if term_eq_exact(&v, &cand) {
+                            if term_eq_exact(&v, self.peek(proc_idx, mod_id, &items[i], &mut Term::Nil)) {
                                 jump_lbl!(items[i + 1]);
                                 matched = true;
                                 break;
@@ -3337,7 +2862,7 @@ impl Vm {
                 }
                 // get_list Src Head Tail
                 65 => {
-                    if let Term::Cons(pair) = self.resolve_val(proc_idx, mod_id, &instr.args[0]) {
+                    if let Term::Cons(pair) = self.peek(proc_idx, mod_id, &instr.args[0], &mut Term::Nil) {
                         let (h, t) = (pair.0.clone(), pair.1.clone());
                         self.store_val(proc_idx, &instr.args[1], h);
                         self.store_val(proc_idx, &instr.args[2], t);
@@ -3346,8 +2871,9 @@ impl Vm {
                 // get_tuple_element Src Idx Dst
                 66 => {
                     let idx = match instr.args[1] { Arg::U(i) => i, _ => 0 };
-                    if let Term::Tuple(v) = self.resolve_val(proc_idx, mod_id, &instr.args[0]) {
-                        self.store_val(proc_idx, &instr.args[2], v[idx].clone());
+                    if let Term::Tuple(v) = self.peek(proc_idx, mod_id, &instr.args[0], &mut Term::Nil) {
+                        let v = v[idx].clone();
+                        self.store_val(proc_idx, &instr.args[2], v);
                     }
                 }
                 // put_list H T Dst
@@ -3368,38 +2894,19 @@ impl Vm {
                     let v = self.resolve_val(proc_idx, mod_id, &instr.args[0]);
                     raise_now!(self.make_error_tuple("case_clause", v));
                 }
-                // call_fun Arity
-                75 => {
+                // call_fun Arity / call_fun2 Tag Arity Func
+                75 | 178 => {
                     budget = budget.saturating_sub(1);
-                    let arity = match instr.args[0] { Arg::U(a) => a, _ => 0 };
-                    let fun_term = self.procs[proc_idx].x[arity].clone();
-                    let args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
-                    match self.call_fun_sync(proc_idx, &fun_term, &args) {
-                        Ok(v) => self.procs[proc_idx].x[0] = v,
-                        Err(e) => raise_now!(e),
-                    }
-                }
-                // call_fun2 Tag Arity Func
-                178 => {
-                    budget = budget.saturating_sub(1);
-                    let arity = match instr.args[1] { Arg::U(a) => a, _ => 0 };
-                    let fun_term = self.resolve_val(proc_idx, mod_id, &instr.args[2]);
-                    let args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
-                    match self.call_fun_sync(proc_idx, &fun_term, &args) {
-                        Ok(v) => self.procs[proc_idx].x[0] = v,
-                        Err(e) => raise_now!(e),
-                    }
+                    let Arg::U(arity) = instr.args[(instr.op == 178) as usize] else { unreachable!() };
+                    let args = self.procs[proc_idx].x[..arity].to_vec();
+                    let fun = if instr.op == 178 { self.resolve_val(proc_idx, mod_id, &instr.args[2]) } else { self.procs[proc_idx].x[arity].clone() };
+                    call!(self.call_fun(proc_idx, &fun, args, Tail::No));
                 }
                 // is_function Fail Reg
-                77 => { if !matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::Fun(_)) { jump_lbl!(instr.args[0]); } }
+                77 => test!(Term::Fun(_)),
                 // is_boolean Fail Reg
                 114 => {
-                    let t_a = self.intern("true");
-                    let f_a = self.intern("false");
-                    match self.resolve_val(proc_idx, mod_id, &instr.args[1]) {
-                        Term::Atom(a) if a == t_a || a == f_a => {}
-                        _ => jump_lbl!(instr.args[0]),
-                    }
+                    test!(Term::Atom(atom::TRUE | atom::FALSE))
                 }
                 // is_function2 Fail Reg Arity
                 115 => {
@@ -3413,7 +2920,7 @@ impl Vm {
                     }
                 }
                 // is_bitstr Fail Reg
-                129 => { if !matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::Bin(_)) { jump_lbl!(instr.args[0]); } }
+                129 => test!(Term::Bin(_)),
                 // Floating point ops 96..=102
                 96 | 97 => {
                     let v = self.resolve_val(proc_idx, mod_id, &instr.args[0]);
@@ -3454,56 +2961,22 @@ impl Vm {
                 // raise Stack Reason
                 108 => {
                     let reason = self.resolve_val(proc_idx, mod_id, &instr.args[1]);
-                    raise_now!(Exc { class: self.intern("error"), reason });
+                    raise_now!(Exc::new(self.intern("error"), reason));
                 }
                 // apply Arity / apply_last Arity Dealloc
                 112 | 113 => {
                     budget = budget.saturating_sub(1);
-                    let arity = match instr.args[0] { Arg::U(a) => a, _ => 0 };
-                    let m_term = self.procs[proc_idx].x[arity].clone();
-                    let f_term = self.procs[proc_idx].x[arity + 1].clone();
-                    let args: Vec<Term> = self.procs[proc_idx].x[..arity].to_vec();
-                    let (m_a, f_a) = match (m_term, f_term) {
-                        (Term::Atom(m), Term::Atom(f)) => (m, f),
-                        _ => raise_now!(self.make_error("badarg")),
+                    let Arg::U(arity) = instr.args[0] else { unreachable!() };
+                    let args = self.procs[proc_idx].x[..arity].to_vec();
+                    let tail = match instr.args.get(1) { Some(Arg::U(n)) => Tail::Last(*n), _ => Tail::No };
+                    let p = &self.procs[proc_idx];
+                    let (Term::Atom(m), Term::Atom(f)) = (&p.x[arity], &p.x[arity + 1]) else {
+                        let call = [p.x[arity].clone(), p.x[arity + 1].clone(), Term::list(args)];
+                        let (e, m, f) = (self.make_error("badarg"), self.intern("erlang"), self.intern("apply"));
+                        raise_now!(self.bif_error(m, f, &call, e));
                     };
-                    if let Some(res) = kylix_bif::try_bif(self, proc_idx, m_a, f_a, &args) {
-                        if matches!(self.procs[proc_idx].state, ProcState::Waiting(_) | ProcState::WaitingIo(_)) {
-                            self.procs[proc_idx].pc = pc;
-                            return StepOutcome::Waiting;
-                        }
-                        match res {
-                            Ok(v) => {
-                                self.procs[proc_idx].x[0] = v;
-                                if instr.op == 113 {
-                                    if let Arg::U(dealloc) = instr.args[1] {
-                                        self.do_deallocate(proc_idx, dealloc);
-                                    }
-                                    if let Some(out) = self.do_return(proc_idx, barrier_depth) {
-                                        return out;
-                                    }
-                                }
-                            }
-                            Err(e) => raise_now!(e),
-                        }
-                    } else if let Some(target_mod) = self.ensure_module(m_a) {
-                        if let Some(&lbl) = self.modules[target_mod].exports.get(&(f_a, arity)) {
-                            if instr.op == 113 {
-                                if let Arg::U(dealloc) = instr.args[1] {
-                                    self.do_deallocate(proc_idx, dealloc);
-                                }
-                            } else {
-                                let ret_pc = self.procs[proc_idx].pc;
-                                self.procs[proc_idx].cp = Some((mod_id, ret_pc));
-                            }
-                            self.procs[proc_idx].mod_id = target_mod;
-                            self.procs[proc_idx].pc = self.modules[target_mod].labels[lbl];
-                        } else {
-                            raise_now!(self.make_undef_args(m_a, f_a, &args));
-                        }
-                    } else {
-                        raise_now!(self.make_undef_args(m_a, f_a, &args));
-                    }
+                    let (m, f) = (*m, *f);
+                    call!(self.call_export(proc_idx, m, f, args, tail));
                 }
                 // Maps: put_map_assoc(154), put_map_exact(155), is_map(156), has_map_fields(157), get_map_elements(158)
                 154 | 155 => {
@@ -3543,7 +3016,7 @@ impl Vm {
                         self.store_val(proc_idx, &instr.args[2], Term::Map(Rc::new(m)));
                     }
                 }
-                156 => { if !matches!(self.resolve_val(proc_idx, mod_id, &instr.args[1]), Term::Map(_)) { jump_lbl!(instr.args[0]); } }
+                156 => test!(Term::Map(_)),
                 157 => {
                     let src = self.resolve_val(proc_idx, mod_id, &instr.args[1]);
                     let mut ok = false;
@@ -3606,7 +3079,8 @@ impl Vm {
                         _ => self.intern("error"),
                     };
                     let reason = self.procs[proc_idx].x[1].clone();
-                    raise_now!(Exc { class, reason });
+                    let trace = Trace::Full(self.procs[proc_idx].x[2].clone());
+                    raise_now!(Exc { class, reason, trace });
                 }
                 // get_hd / get_tl
                 162 => {
@@ -3649,6 +3123,7 @@ impl Vm {
                     let user_arity = fe.arity.saturating_sub(fe.num_free);
                     let fv = FunVal::Local {
                         module: self.modules[mod_id].name,
+                        code: mod_id,
                         entry_label: fe.label,
                         arity: user_arity,
                         env,
@@ -4028,14 +3503,113 @@ impl Vm {
         }
     }
 
-    fn do_return(&mut self, proc_idx: usize, barrier_depth: Option<usize>) -> Option<StepOutcome> {
+    /// Finish a call whose value is in x0.
+    fn end_call(&mut self, proc_idx: usize, tail: Tail) -> Option<StepOutcome> {
+        if let Tail::Last(n) = tail { self.do_deallocate(proc_idx, n); }
+        if tail == Tail::No { None } else { self.do_return(proc_idx) }
+    }
+
+    /// Jump to an address with the arguments of the function there.
+    fn enter(&mut self, proc_idx: usize, mod_id: usize, pc: usize, args: Vec<Term>, tail: Tail) {
+        if let Tail::Last(n) = tail { self.do_deallocate(proc_idx, n); }
+        let p = &mut self.procs[proc_idx];
+        if tail == Tail::No { p.cp = Some((p.mod_id, p.pc)); }
+        for (x, a) in p.x.iter_mut().zip(args) { *x = a; }
+        (p.mod_id, p.pc) = (mod_id, pc);
+    }
+
+    /// Call an exported function: a BIF, erlang:apply/2,3 or BEAM code.
+    fn call_export(&mut self, proc_idx: usize, m: AtomId, f: AtomId, args: Vec<Term>, tail: Tail)
+        -> Result<Option<StepOutcome>, Exc>
+    {
+        if m == atom::ERLANG {
+            match (self.atoms.get(f), &args[..]) {
+                ("apply", [Term::Atom(m), Term::Atom(f), list]) => {
+                    if let Some(list) = list.to_vec() { return self.call_export(proc_idx, *m, *f, list, tail); }
+                }
+                ("apply", [fun, list]) => {
+                    if let Some(list) = list.to_vec() { return self.call_fun(proc_idx, fun, list, tail); }
+                }
+                ("call_on_load_function", [Term::Atom(m)]) => {
+                    if let Some(&mod_id) = self.mod_by_name.get(m) {
+                        // The function that holds the on_load instruction.
+                        let module = &self.modules[mod_id];
+                        let on_load = module.code.iter().position(|i| i.op == 149);
+                        if let Some(f) = on_load.and_then(|pc| module.functions[..module.functions.partition_point(|f| f.0 <= pc)].last()) {
+                            self.enter(proc_idx, mod_id, f.0 + 1, vec![], tail);
+                            return Ok(None);
+                        }
+                    }
+                }
+                ("hibernate", [Term::Atom(m), Term::Atom(f), list]) => {
+                    if let Some(list) = list.to_vec() {
+                        // The stack is dropped: M:F runs when a message arrives.
+                        let p = &mut self.procs[proc_idx];
+                        p.frames.clear();
+                        p.y_stack.clear();
+                        (p.cp, p.cur_base, p.cur_size, p.recv_pos) = (None, 0, 0, 0);
+                        if let Some(out) = self.call_export(proc_idx, *m, *f, list, Tail::Only)? { return Ok(Some(out)); }
+                        if !self.procs[proc_idx].mailbox.is_empty() { return Ok(None); }
+                        self.procs[proc_idx].state = ProcState::Waiting(None);
+                        return Ok(Some(StepOutcome::Waiting));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if args.len() == 3 && self.atoms.get(f) == "run" && self.atoms.get(m) == "re" {
+            if let Some(args) = kylix_bif::re_global(self, &args) {
+                let grun = self.intern("grun");
+                return self.call_export(proc_idx, m, grun, args, tail);
+            }
+        }
+        if let Some(result) = kylix_bif::try_bif(self, proc_idx, m, f, &args) {
+            match self.procs[proc_idx].state {
+                // The BIF runs again when the process wakes up.
+                ProcState::Waiting(_) => { self.procs[proc_idx].pc -= 1; return Ok(Some(StepOutcome::Waiting)); }
+                ProcState::Exited(_) => return Ok(Some(StepOutcome::Waiting)),
+                ProcState::Runnable => {}
+            }
+            self.procs[proc_idx].x[0] = result.map_err(|e| self.bif_error(m, f, &args, e))?;
+            return Ok(self.end_call(proc_idx, tail));
+        }
+        if let Some((mod_id, pc)) = self.find_export(Some(proc_idx), m, f, args.len()) {
+            self.enter(proc_idx, mod_id, pc, args, tail);
+            return Ok(None);
+        }
+        // As in ERTS, error_handler loads the module or raises undef.
+        let (handler, undefined) = (self.intern("error_handler"), self.intern("undefined_function"));
+        if m == handler || !self.code_server_running(proc_idx) { return Err(self.make_undef(m, f, &args)); }
+        self.last_undef = Some(format!("{}:{}/{}", self.atoms.get(m), self.atoms.get(f), args.len()));
+        let call = vec![Term::Atom(m), Term::Atom(f), Term::list(args)];
+        self.call_export(proc_idx, handler, undefined, call, tail)
+    }
+
+    fn call_fun(&mut self, proc_idx: usize, fun: &Term, mut args: Vec<Term>, tail: Tail)
+        -> Result<Option<StepOutcome>, Exc>
+    {
+        let Term::Fun(value) = fun else { return Err(self.make_error_tuple("badfun", fun.clone())) };
+        let arity = match &**value { FunVal::Local { arity, .. } | FunVal::Export { arity, .. } => *arity };
+        if args.len() != arity {
+            return Err(self.make_error_tuple("badarity", Term::tuple(vec![fun.clone(), Term::list(args)])));
+        }
+        match &**value {
+            FunVal::Local { code, entry_label, env, .. } => {
+                args.extend(env.iter().cloned());
+                self.enter(proc_idx, *code, self.modules[*code].labels[*entry_label], args, tail);
+                Ok(None)
+            }
+            FunVal::Export { module, func, .. } => self.call_export(proc_idx, *module, *func, args, tail),
+        }
+    }
+
+
+    fn do_return(&mut self, proc_idx: usize) -> Option<StepOutcome> {
         let p = &mut self.procs[proc_idx];
         if let Some((rmod, rpc)) = p.cp.take() {
             p.mod_id = rmod;
             p.pc = rpc;
             None
-        } else if barrier_depth.is_some() {
-            Some(StepOutcome::BarrierReturn(p.x[0].clone()))
         } else {
             Some(StepOutcome::Done(p.x[0].clone()))
         }
@@ -4246,7 +3820,6 @@ enum StepOutcome {
     Yield,
     Waiting,
     Done(Term),
-    BarrierReturn(Term),
     UncaughtExc(Exc),
 }
 
@@ -4454,6 +4027,7 @@ fn bs_read_utf32(b: &mut BinMatchCtx, little: bool) -> Option<u32> {
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(helper @ ("--memsup" | "--cpu_sup")) = args.first().map(String::as_str) { return port_program::run_helper(helper); }
     let mut paths: Vec<PathBuf> = vec![PathBuf::from(".")];
     let mut run_mod: Option<String> = None;
     let mut run_fun: Option<String> = None;
@@ -4502,6 +4076,11 @@ fn main() {
                     std::process::exit(1);
                 }
             }
+            "-eval" if i + 1 < args.len() => {
+                (run_mod, run_fun) = (Some("kylix_boot".into()), Some("eval".into()));
+                run_args = vec![args[i + 1].clone()];
+                i += 2;
+            }
             "-main" => {
                 if i + 1 < args.len() {
                     run_mod = Some(args[i + 1].clone());
@@ -4527,19 +4106,30 @@ fn main() {
     let (m_name, f_name) = match (run_mod, run_fun) {
         (Some(m), Some(f)) => (m, f),
         _ => {
-            eprintln!("Usage: kylix_vm [-pa <dir> ...] (-run <mod> <fun> [args...] | -main <mod> [args...])");
+            eprintln!("Usage: kylix_vm [-pa <dir> ...] (-run <mod> <fun> [args...] | -main <mod> [args...] | -eval <expr>)");
             std::process::exit(1);
         }
     };
 
-    // Installed OTP applications follow explicit user paths in a stable order.
-    if let Some(root) = env::var_os("KYLIX_OTP_LIB") {
-        let mut libs: Vec<_> = fs::read_dir(root).expect("invalid KYLIX_OTP_LIB")
-            .flatten().map(|e| e.path().join("ebin")).filter(|p| p.is_dir()).collect();
-        libs.sort();
-        paths.extend(libs);
+    // The runtime is relocatable: build/{kylix_vm,otp} or prefix/{bin/kylix_vm,otp}.
+    let exe = env::current_exe().expect("cannot locate kylix_vm");
+    let dir = exe.parent().unwrap();
+    let root = if dir.ends_with("bin") { dir.parent().unwrap() } else { dir }.join("otp");
+    if !root.join("kylix_boot.beam").is_file() {
+        eprintln!("Missing OTP runtime in {}. Run make otp or install the full release.",root.display());
+        std::process::exit(1);
     }
+    let mut libs: Vec<_> = fs::read_dir(root.join("lib")).expect("missing OTP lib")
+        .flatten().map(|e| e.path().join("ebin")).filter(|p| p.is_dir()).collect();
+    libs.sort();
+    let boot_file = Term::string(&root.join("boot.etf").to_string_lossy());
+    libs.insert(0,root.clone());
+    libs.append(&mut paths);
+    let paths = libs;
+    let load_path = Term::list(paths.iter().map(|p| Term::string(&p.to_string_lossy())).collect());
     let mut vm = Vm::new(paths);
+    vm.otp_root = root;
+    signals::init();
     vm.keepalive = keepalive;
     vm.cli_args = cli_args;
     vm.plain_args = run_args.clone();
@@ -4562,7 +4152,10 @@ fn main() {
         vec![Term::list(run_args.iter().map(|s| Term::string(s)).collect())]
     };
 
-    let root_pid = match vm.spawn_mfa(m_atom, f_atom, &call_args) {
+    let boot = vm.intern("kylix_boot");
+    let start = vm.intern("start");
+    let keep = Term::Atom(vm.intern(if keepalive { "true" } else { "false" }));
+    let root_pid = match vm.spawn_mfa(boot, start, &[Term::Atom(m_atom), Term::Atom(f_atom), Term::list(call_args), Term::tuple(vec![boot_file, load_path, keep])]) {
         Ok(pid) => pid,
         Err(e) => {
             eprintln!("kylix_vm boot error: {}:{}", vm.atoms.get(e.class), kylix_bif::format_term(&e.reason, &vm.atoms));
@@ -4580,12 +4173,207 @@ fn main() {
             }
         }
         Err(e) => {
-            if let Some(ref u) = vm.last_undef {
-                eprintln!("kylix_vm runtime error: {}:{} (undef: {})", vm.atoms.get(e.class), kylix_bif::format_term(&e.reason, &vm.atoms), u);
-            } else {
-                eprintln!("kylix_vm runtime error: {}:{}", vm.atoms.get(e.class), kylix_bif::format_term(&e.reason, &vm.atoms));
+            let text = |t: &Term| kylix_bif::format_term(t, &vm.atoms);
+            eprintln!("kylix_vm runtime error: {}:{}", vm.atoms.get(e.class), text(&e.reason));
+            if let Trace::Full(trace) = &e.trace {
+                for entry in trace.to_vec().unwrap_or_default() { eprintln!("  {}", text(&entry)); }
             }
             std::process::exit(1);
+        }
+    }
+}
+
+// os:set_signal/2 and the delivery of signals to erl_signal_server (sys.c).
+pub mod signals {
+    use crate::*;
+    use std::ffi::c_int;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    extern "C" { fn signal(signum: c_int, handler: usize) -> usize; }
+    const DEFAULT: usize = 0;
+    const IGNORE: usize = 1;
+
+    const SIGNALS: &[(&str, c_int)] = &[
+        ("sighup", 1), ("sigquit", 3), ("sigabrt", 6), ("sigusr1", 10), ("sigusr2", 12), ("sigalrm", 14), ("sigterm", 15),
+        ("sigchld", 17), ("sigcont", 18), ("sigstop", 19), ("sigtstp", 20), ("sigwinch", 28),
+    ];
+
+    /// One bit per signal received since the last poll.
+    static PENDING: AtomicU32 = AtomicU32::new(0);
+    extern "C" fn received(signum: c_int) { PENDING.fetch_or(1 << signum, Ordering::Relaxed); }
+
+    fn set(signum: c_int, option: &str) {
+        let handler = match option { "handle" => received as extern "C" fn(c_int) as usize, "ignore" => IGNORE, _ => DEFAULT };
+        unsafe { signal(signum, handler); }
+    }
+
+    /// The signals ERTS itself handles from the start.
+    pub fn init() { for signum in [3, 10, 15] { set(signum, "handle"); } }
+
+    /// False when the signal or the option is unknown.
+    pub fn set_signal(name: &str, option: &str) -> bool {
+        match SIGNALS.iter().find(|s| s.0 == name) {
+            Some((_, signum)) if matches!(option, "default" | "handle" | "ignore") => { set(*signum, option); true }
+            _ => false,
+        }
+    }
+
+    impl Vm {
+        pub fn deliver_signals(&mut self) {
+            if PENDING.load(Ordering::Relaxed) == 0 { return; }
+            let pending = PENDING.swap(0, Ordering::Relaxed);
+            let server = self.intern("erl_signal_server");
+            for (name, signum) in SIGNALS.iter().filter(|s| pending & 1 << s.1 != 0) {
+                let msg = Term::tuple(vec![Term::Atom(self.intern("notify")), Term::Atom(self.intern(name))]);
+                // Nobody can handle it before the kernel application is up.
+                if self.send_msg(&Term::Atom(server), msg).is_err() { std::process::exit(128 + signum); }
+            }
+        }
+    }
+}
+
+// Optional local JInterface transport. Only the scheduler touches Erlang terms.
+pub mod kylix_dist {
+    use std::collections::BTreeSet;
+    use std::io::{self, Read, Write};
+    use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::sync::mpsc::{self, Receiver};
+    use std::time::Duration;
+
+    const LIMIT: usize = 32 * 1024 * 1024;
+    pub struct Dist {
+        child: Child,
+        input: ChildStdin,
+        events: Receiver<(u8, u32, Vec<u8>)>,
+        pong: Receiver<bool>,
+        pub peers: BTreeSet<String>,
+    }
+
+    fn field(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        out.extend_from_slice(bytes);
+    }
+
+    fn local(name: &str) -> bool {
+        matches!(name.split_once('@'), Some((s,"127.0.0.1"|"localhost")) if !s.is_empty())
+    }
+
+    impl Dist {
+        pub fn start(name: &str, cookie: &str, cp: std::ffi::OsString) -> io::Result<Self> {
+            if !local(name) || cookie == "nocookie" || cookie.is_empty() {
+                return Err(io::Error::other(
+                    "JInterface requires a local node and -setcookie",
+                ));
+            }
+            let mut child = Command::new("java")
+                .arg("-cp")
+                .arg(cp)
+                .args(["com.ericsson.otp.erlang.KylixNode", name])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let mut output = child.stdout.take().unwrap();
+            let input = child.stdin.take().unwrap();
+            let (tx, events) = mpsc::sync_channel(1024);
+            let (ack, pong) = mpsc::channel();
+            std::thread::spawn(move || {
+                let mut header = [0; 9];
+                while output.read_exact(&mut header).is_ok() {
+                    let id = u32::from_be_bytes(header[1..5].try_into().unwrap());
+                    let len = u32::from_be_bytes(header[5..9].try_into().unwrap()) as usize;
+                    if len > LIMIT {
+                        break;
+                    }
+                    let mut data = vec![0; len];
+                    if output.read_exact(&mut data).is_err() {
+                        break;
+                    }
+                    match header[0] {
+                        b'R' | b'P' => {
+                            if ack.send(header[0] == b'R' || id == 1).is_err() {
+                                break;
+                            }
+                        }
+                        tag => {
+                            if tx.send((tag, id, data)).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            let mut dist = Self {
+                child,
+                input,
+                events,
+                pong,
+                peers: BTreeSet::new(),
+            };
+            let mut init = Vec::new();
+            field(&mut init, cookie.as_bytes());
+            dist.input.write_all(&init)?;
+            dist.pong
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(io::Error::other)?;
+            Ok(dist)
+        }
+
+        pub fn ping(&mut self, peer: &str) -> bool {
+            if !local(peer) {
+                return false;
+            }
+            let mut packet = vec![b'P'];
+            field(&mut packet, peer.as_bytes());
+            if self.input.write_all(&packet).is_err() {
+                return false;
+            }
+            match self.pong.recv_timeout(Duration::from_secs(2)) {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = self.child.kill();
+                    false
+                }
+            }
+        }
+
+        pub fn send(&mut self, peer: &str, name: &str, etf: &[u8]) -> io::Result<()> {
+            if !local(peer) || etf.len() > LIMIT {
+                return Err(io::Error::other("invalid peer or payload"));
+            }
+            let mut packet = vec![b'S'];
+            field(&mut packet, peer.as_bytes());
+            field(&mut packet, name.as_bytes());
+            field(&mut packet, etf);
+            self.input.write_all(&packet)
+        }
+
+        pub fn close_pid(&mut self, pid: u64) {
+            let mut packet = [b'C'; 5];
+            packet[1..].copy_from_slice(&(pid as u32).to_be_bytes());
+            let _ = self.input.write_all(&packet);
+        }
+
+        pub fn poll(&mut self) -> Option<(u64, Vec<u8>)> {
+            while let Ok((tag, id, data)) = self.events.try_recv() {
+                if tag == b'M' {
+                    return Some((id as u64, data));
+                }
+                if let Ok(peer) = String::from_utf8(data) {
+                    if tag == b'U' {
+                        self.peers.insert(peer);
+                    } else if tag == b'D' {
+                        self.peers.remove(&peer);
+                    }
+                }
+            }
+            None
+        }
+    }
+
+    impl Drop for Dist {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
     }
 }

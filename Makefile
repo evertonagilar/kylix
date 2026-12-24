@@ -4,7 +4,7 @@ VERSION := 1.0.0
 KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 RUSTC := $(shell command -v rustc 2>/dev/null || echo $(HOME)/.cargo/bin/rustc)
 SRCS = src/kylix_front.erl src/kylix_mid.erl src/kylix_beam.erl
-VM_SRCS = vm/kylix_vm.rs vm/kylix_bif.rs vm/kylix_dist.rs
+VM_SRCS = vm/kylix_vm.rs vm/kylix_bif.rs
 
 all: bootstrap shim vm test
 
@@ -26,7 +26,15 @@ bootstrap: stage2
 	@sha256sum build/stage1/*.beam build/stage2/*.beam
 	@echo "BOOTSTRAP FIXPOINT OK: Stage 1 and Stage 2 are byte-for-byte identical!"
 
-vm: $(VM_SRCS)
+.PHONY: otp
+otp: build/otp/.ready
+
+build/otp/.ready: Dockerfile Makefile $(SRCS) src/kylix_boot.erl test/kylix_otp_lib.erl
+	docker build --target otp-runtime --output type=local,dest=build/otp .
+	@test -s build/otp/kylix_boot.beam && test -s build/otp/boot.etf
+	@touch $@
+
+vm: otp $(VM_SRCS)
 	@mkdir -p build
 	$(RUSTC) --edition 2021 -O vm/kylix_vm.rs -o build/kylix_vm
 	@./build/kylix_vm --version
@@ -51,10 +59,11 @@ release: shim vm
 	@cp build/stage2/*.beam build/release/kylix-$(VERSION)/ebin/
 	@cp build/shim/compile.beam build/release/kylix-$(VERSION)/shim/
 	@cp build/kylix_vm bin/kylix-run bin/erlc build/release/kylix-$(VERSION)/bin/
+	@cp -R build/otp build/release/kylix-$(VERSION)/
 	@cp src/*.erl build/release/kylix-$(VERSION)/src/
 	@cp vm/*.rs vm/KylixNode.java build/release/kylix-$(VERSION)/vm/
 	@cp Makefile README.md build/release/kylix-$(VERSION)/
-	@(cd build/release/kylix-$(VERSION) && sha256sum ebin/*.beam shim/*.beam bin/kylix_vm > SHA256SUMS)
+	@(cd build/release/kylix-$(VERSION) && sha256sum ebin/*.beam shim/*.beam bin/kylix_vm otp/*.beam otp/*.etf otp/lib/*/ebin/* > SHA256SUMS)
 	@tar -czf build/release/kylix-$(VERSION).tar.gz -C build/release kylix-$(VERSION)
 	@echo "RELEASE OK: build/release/kylix-$(VERSION).tar.gz"
 
@@ -99,7 +108,7 @@ run-emsbus-vm: vm fetch-emsbus
 	fi
 	@cd test/projects/erlangms/ems-bus && "$(KYLIX_ROOT)/build/kylix_vm" -sname emsbus -setcookie erlangms \
 		$$(for d in $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
-		-run ems_bus start -keepalive
+		-eval 'application:ensure_all_started(os_mon), ems_bus:start()' -keepalive
 
 test-emsbus-vm: vm fetch-emsbus
 	@if [ ! -d $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
@@ -108,14 +117,14 @@ test-emsbus-vm: vm fetch-emsbus
 	@echo "=== Kylix VM Live Test: erlangMS/ems-bus HTTP + OAuth2 + LDAP (ZERO erl/beam.smp) ==="
 	@cd test/projects/erlangms/ems-bus && ( \
 		CONF_DIR="/tmp/emsbus_vm_test_conf"; \
-		rm -rf "$$CONF_DIR" && mkdir -p "$$CONF_DIR"; \
+		rm -rf "$$CONF_DIR" priv/db && mkdir -p "$$CONF_DIR"; \
 		printf '[{"id":1,"name":"kylix_app","description":"Kylix Test Client","secret":"kylix_secret","redirect_uri":"http://127.0.0.1:2301/","active":true}]\n' > "$$CONF_DIR/clients.json"; \
 		printf '[{"id":1,"name":"Kylix Test User","login":"kylix_user","password":"kylix_pass","passwd_crypto":"","active":true,"admin":true,"type":1,"email":"kylix@unb.br","type_email":1}]\n' > "$$CONF_DIR/users.json"; \
 		printf '{"enable_services":["ems_ldap_server"],"disable_services":[],"client_path_search":"%s/clients.json","user_path_search":"%s/users.json","tcp_listen_address":["0.0.0.0"],"tcp_allowed_address":["*.*.*.*"],"ldap_admin":"uid=admin,dc=unb,dc=br","ldap_password_admin":"kylix_ldap_pass","authorization":"oauth2","oauth2_with_check_constraint":false,"oauth2_refresh_token":7200,"auth_default_scope":["user_fs"],"auth_default_scope_ldap":["user_fs"],"auth_password_check_between_scope":true,"sufixo_email_institucional":"@unb.br","force_https":false,"debug":false}\n' "$$CONF_DIR" "$$CONF_DIR" > "$$CONF_DIR/emsbus.conf"; \
 		"$(KYLIX_ROOT)/build/kylix_vm" -sname emsbus_vm_test -setcookie erlangms \
 			-conf "$$CONF_DIR/emsbus.conf" \
 			$$(for d in $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
-			-run ems_bus start -keepalive > /tmp/emsbus_kylix_vm_test.log 2>&1 & \
+			-eval 'application:ensure_all_started(os_mon), ems_bus:start()' -keepalive > /tmp/emsbus_kylix_vm_test.log 2>&1 & \
 		VMPID=$$!; \
 		trap 'kill $$VMPID 2>/dev/null || true; wait $$VMPID 2>/dev/null || true' EXIT; \
 		for i in $$(seq 1 40); do \

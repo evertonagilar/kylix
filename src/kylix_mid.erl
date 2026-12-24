@@ -120,7 +120,8 @@ fresh_vars(K, St) ->
 
 fresh_lift_name(Prefix, St) ->
     N = maps:get(next_lift, St),
-    Name = list_to_atom("-" ++ Prefix ++ "-" ++ integer_to_list(N) ++ "-"),
+    {F, A} = maps:get(function, St),
+    Name = list_to_atom(lists:concat(["-", F, "/", A, "-", Prefix, "-", N, "-"])),
     {Name, St#{next_lift => N + 1}}.
 
 add_lifted(FnMap, St) ->
@@ -131,7 +132,7 @@ add_lifted(FnMap, St) ->
 %% ===================================================================
 
 lower_func({func, Line, Name, Arity, Clauses}, St0) ->
-    St1 = St0#{next_var => 1},
+    St1 = St0#{next_var => 1, function => {Name, Arity}},
     {Params, St2} = fresh_vars(Arity, St1),
     Scrutinees = [{var, P} || P <- Params],
     {IRClauses, St3} = lower_clauses(Clauses, #{}, St2),
@@ -775,20 +776,22 @@ lower_comp(L, map, BodyEs, Quals, Env0, St0) ->
     {ResIR, St1} = lower_comp_loop(L, map, BodyEs, Quals, Env0, {map_new, L, []}, St0),
     {ResIR, Env0, St1}.
 
+%% Push the elements onto the reversed accumulator, evaluating them left to right
+lower_comp_elems([E], Env, AccIR, St0) ->
+    {EIR, _, St1} = lower_expr(E, Env, St0),
+    {{cons, EIR, AccIR}, St1};
+lower_comp_elems([E | Es], Env, AccIR, St0) ->
+    {EIR, _, St1} = lower_expr(E, Env, St0),
+    {V, St2} = fresh_var(St1),
+    {Rest, St3} = lower_comp_elems(Es, Env, {cons, {var, V}, AccIR}, St2),
+    {{bind, V, EIR, Rest}, St3}.
+
 %% Base case: no more qualifiers -> add BodyEs into AccIR
-lower_comp_loop(_L, list, BodyEs, [], Env, AccIR, St0) ->
-    lists:foldl(fun(E, {Acc, S0}) ->
-        {EIR, _, S1} = lower_expr(E, Env, S0),
-        {{cons, EIR, Acc}, S1}
-    end, {AccIR, St0}, BodyEs);
-lower_comp_loop(_L, bin, BodyEs, [], Env, AccIR, St0) ->
-    lists:foldl(fun(E, {Acc, S0}) ->
-        {EIR, _, S1} = lower_expr(E, Env, S0),
-        {{cons, EIR, Acc}, S1}
-    end, {AccIR, St0}, BodyEs);
 lower_comp_loop(L, map, BodyEs, [], Env, AccIR, St0) ->
     {Pairs, _, St1} = lower_map_fields(BodyEs, Env, St0),
     {{map_put, L, AccIR, Pairs}, St1};
+lower_comp_loop(_L, _Kind, BodyEs, [], Env, AccIR, St0) ->
+    lower_comp_elems(BodyEs, Env, AccIR, St0);
 
 %% Filter or compr_assign (OTP 29: P = E inside qualifiers)
 lower_comp_loop(L, Kind, BodyEs, [{filter, {match, ML, Pat, Expr}} | RestQ], Env0, AccIR, St0) ->

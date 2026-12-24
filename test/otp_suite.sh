@@ -16,7 +16,6 @@ if [ "$#" = 1 ]; then
         if [ "$side" = otp ]; then
             set -- erl +S 1:1 +A 1 +SDio 1 +SDcpu 1 -noshell -pa "$ROOT/oracle" -s kylix_otp_suite oracle -extra
         else
-            export KYLIX_OTP_LIB="$ROOT/otp/lib"
             set -- "$ROOT/kylix_vm" -pa "$ROOT" -main kylix_otp_probe
         fi
         status=0

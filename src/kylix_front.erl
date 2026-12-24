@@ -121,7 +121,7 @@ scan_loop([C | _] = S, Line, Acc) when C >= $0, C =< $9 ->
         Err -> Err
     end;
 %% Unquoted atoms & keywords
-scan_loop([C | T], Line, Acc) when C >= $a, C =< $z ->
+scan_loop([C | T], Line, Acc) when C >= $a, C =< $z; C >= 223, C =< 255, C =/= 247 ->
     {Word, Rest} = take_ident(T, [C]),
     Tok = case is_keyword(Word) of
         true -> {list_to_atom(Word), Line};
@@ -129,7 +129,7 @@ scan_loop([C | T], Line, Acc) when C >= $a, C =< $z ->
     end,
     scan_loop(Rest, Line, [Tok | Acc]);
 %% Variables
-scan_loop([C | T], Line, Acc) when (C >= $A andalso C =< $Z) orelse C =:= $_ ->
+scan_loop([C | T], Line, Acc) when C >= $A, C =< $Z; C =:= $_; C >= 192, C =< 222, C =/= 215 ->
     {Word, Rest} = take_ident(T, [C]),
     scan_loop(Rest, Line, [{var, Line, list_to_atom(Word)} | Acc]);
 %% Multi-character operators & punctuation
@@ -236,7 +236,8 @@ skip_comment([_ | T], Line) -> skip_comment(T, Line).
 take_ident([C | T], Acc) when (C >= $a andalso C =< $z);
                                (C >= $A andalso C =< $Z);
                                (C >= $0 andalso C =< $9);
-                               C =:= $_; C =:= $@ ->
+                               C =:= $_; C =:= $@;
+                               C >= 192, C =< 255, C =/= 215, C =/= 247 ->
     take_ident(T, [C | Acc]);
 take_ident(Rest, Acc) ->
     {lists:reverse(Acc), Rest}.
@@ -1897,7 +1898,6 @@ expr_to_abs({maybe_e, L, B, []}) -> {'maybe', L, [expr_to_abs(E) || E <- B]};
 expr_to_abs({maybe_e, L, B, El}) ->
     {'maybe', L, [expr_to_abs(E) || E <- B], {'else', L, [clause_to_abs(C) || C <- El]}};
 expr_to_abs({fun_ref, L, F, A}) -> {'fun', L, {function, F, A}};
-expr_to_abs({fun_ext, L, {atom, _, M}, {atom, _, F}, {int, _, A}}) -> {'fun', L, {function, M, F, A}};
 expr_to_abs({fun_ext, L, M, F, A}) ->
     {'fun', L, {function, expr_to_abs(M), expr_to_abs(F), expr_to_abs(A)}};
 expr_to_abs({fun_e, L, none, Cs}) -> {'fun', L, {clauses, [clause_to_abs(C) || C <- Cs]}};
