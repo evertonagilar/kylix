@@ -1761,6 +1761,7 @@ is_erlang_auto_bif(_, _) -> false.
 %% ===================================================================
 
 -define(ANY, erl_types:t_any()).
+-define(TYPE_LIMIT, 5000).
 -define(NONE, none).
 -define(TESTS, #{is_atom => atom, is_binary => binary, is_bitstring => bitstring, is_boolean => boolean, is_float => float,
     is_function => function, is_integer => integer, is_list => list, is_map => map, is_number => number, is_pid => pid,
@@ -2532,7 +2533,7 @@ declared(Name, Fields, #{module := M, depth := D} = C) ->
     case get({types_record, M, Name, D}) of
         undefined ->
             Ts = [case F of
-                {typed_record_field, F1, T} -> {field_name(F1), type(T, C)};
+                {typed_record_field, F1, T} -> {field_name(F1), fit(type(T, C), 6)};
                 _ -> {field_name(F), ?ANY}
             end || F <- Fields],
             put({types_record, M, Name, D}, Ts),
@@ -2594,13 +2595,19 @@ named(M, Name, Args, #{depth := D}) ->
             T = case D > 0 andalso info(M) of
                 #{types := #{{Name, Arity} := {Vars, Form}}} ->
                     Bound = maps:from_list(lists:zip(Vars, [{type, A} || A <- Args])),
-                    erl_types:t_limit(type(Form, #{module => M, vars => Bound, depth => D - 1}), 6);
+                    fit(type(Form, #{module => M, vars => Bound, depth => D - 1}), 6);
                 _ -> ?ANY
             end,
             put(Key, T),
             T;
         T -> T
     end.
+
+%% A type that contains itself in many places, as that of a syntax tree, grows by all of them at each level: it keeps
+%% the levels that fit in LIMIT words. Every part of T went through here before, and so T is never huge.
+fit(T, Levels) ->
+    T1 = erl_types:t_limit(T, Levels),
+    case Levels > 1 andalso erts_debug:flat_size(T1) > ?TYPE_LIMIT of true -> fit(T1, Levels - 1); false -> T1 end.
 
 builtin(list, [T]) -> erl_types:t_list(T);
 builtin(nonempty_list, [T]) -> erl_types:t_nonempty_list(T);

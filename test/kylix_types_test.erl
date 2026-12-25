@@ -58,6 +58,9 @@ cases() -> [
     {"-spec f(fun((A) -> B), [A]) -> [B].\nf(F, L) -> [F(X) || X <- L].", []},
     %% What is not known is no error
     {"-type tree(T) :: leaf | {node, T, tree(T), tree(T)}.\n-spec f(tree(integer())) -> integer().\nf(leaf) -> 0;\nf({node, V, L, R}) -> V + f(L) + f(R).", []},
+    %% A type of many shapes that contain it, as a syntax tree: 40 to the 6th power of them, if all were opened
+    {["-type e() :: leaf", [io_lib:format(" | {s~w, e(), e(), [e()]}", [N]) || N <- lists:seq(1, 40)], ".\n-spec f(e()) -> integer().\nf({s1, A, _, L}) -> length(L) + A."],
+        [{3, 33, "the operator '+' expects number() on the right"}]},
     {"f(X) -> Y = if is_atom(X) -> atom_to_list(X); is_binary(X) -> binary_to_list(X); true -> X end, length(Y).", []},
     {"f(X) -> try {ok, list_to_integer(X)} catch _:_ -> error after erase(x) end.", []},
     {"f(X) -> receive {a, Y} -> X ! Y; stop -> exit(X) after 10 -> f(X) end.", []},

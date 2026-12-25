@@ -115,6 +115,8 @@ Quando o otimizador e os tipos encontram o mesmo erro na mesma linha, sai só o 
 
 **Funções de outros módulos.** Os `.beam` do OTP feitos pelo Kylix levam um bloco `KSpc`, com as `-spec` exportadas, os tipos e os records. Ele é lido só ao compilar e pode ser removido sem afetar a execução. Nos módulos do projeto, os tipos vêm do `debug_info` do `.beam`, se existir e não for mais antigo que o fonte. Sem isso, a chamada vale `any()`: a ordem de compilação não importa.
 
+**Tipos recursivos.** Um tipo que contém a si mesmo é aberto até 6 níveis. Só isso não basta: a árvore do próprio compilador tem dezenas de formas, várias com mais de uma expressão dentro, e a cada nível o tamanho se multiplica por todas elas. Por isso há também um limite de tamanho, de 5000 palavras por tipo (`fit/2`). O tipo que passa dele perde os níveis mais fundos, que viram `any()`. Isso pode esconder um erro muito fundo, mas não cria avisos falsos. Antes do limite, compilar `kylix_front.erl` com as suas `-spec` não terminava; com ele, a verificação custa 0,4 s.
+
 **Desempenho.** Esta parte não usa tipos: olha só a forma do código. `tails/2` lista as expressões que podem ser a última de cada cláusula, junto com o que é calculado antes delas. Se a última é uma chamada à própria função, cada argumento é comparado com o padrão que ocupa a mesma posição. Ela funciona sem o Dialyzer instalado. Ler e examinar os 562 arquivos do RabbitMQ leva cerca de 1 s, com seis processos no Erlang oficial.
 
 **Custo.** Em 10 módulos da `stdlib`, 2,9 s sem avisos, 3,3 s com os tipos e 5,1 s com tudo. Quem compila sem pedir avisos, como um programa que gera código durante a execução, não paga nada. Os blocos `KSpc` e o Dialyzer aumentaram a árvore do OTP de 56 para 59 MB.

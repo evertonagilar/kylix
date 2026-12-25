@@ -14,7 +14,7 @@ all: bootstrap shim vm test
 
 stage0:
 	@mkdir -p build/stage0
-	erlc -o build/stage0 $(SRCS)
+	erlc +nowarn_types -o build/stage0 $(SRCS)
 
 stage1: stage0
 	@mkdir -p build/stage1
