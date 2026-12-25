@@ -3,7 +3,7 @@
 `kylix build` transforma um programa em um único arquivo executável do Linux. Quem o recebe não precisa de Erlang, de Kylix nem de compilador.
 
 ```bash
-kylix build ola.erl                 # cria ./ola
+kylix build ola.ks                  # cria ./ola
 ./ola a "b c"                       # chama ola:main(["a", "b c"])
 ```
 
@@ -11,7 +11,7 @@ O executável é a Kylix VM seguida dos arquivos do programa. O código continua
 
 | Medido em 25/12/2026 | Tamanho | Partida |
 | :--- | ---: | ---: |
-| Programa de um módulo | 5,9 MB | 0,1 s |
+| Programa de um módulo | 5,6 MB | 0,1 s |
 | [kylix_voting_app](https://github.com/evertonagilar/kylix_voting_app): página de votos, resultado e worker, com Cowboy e cliente do RabbitMQ | 10,0 MB | |
 
 O segundo rodou em um Debian 12 sem Erlang. Com RabbitMQ e CouchDB em contêineres à parte, 1.000 votos foram contados sem erro, com 18 MB de memória em cada serviço.

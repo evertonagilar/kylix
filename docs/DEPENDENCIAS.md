@@ -16,7 +16,7 @@ No caso do [`kylix_flash`](FLASH.md), o próprio módulo declara o Cowboy:
 Para quem cria um site com ele, o build é um só comando:
 
 ```bash
-kylix build site.erl
+kylix build site.ks
 ./site
 ```
 
@@ -67,7 +67,7 @@ Uma tag do Git pode passar a apontar para outro conteúdo. Por isso o build cria
 
 ## Como funciona
 
-1. **Declarações do programa.** Os `.erl` são lidos com o `epp`, antes de compilar, para que um `-include_lib("cowboy/...")` já encontre os arquivos.
+1. **Declarações do programa.** Os fontes, com os `.ks` já traduzidos, são lidos com o `epp`, antes de compilar, para que um `-include_lib("cowboy/...")` já encontre os arquivos.
 2. **Download.** O `git fetch --depth 1` traz só um commit. O que cada dependência declara com `-depends` nos seus fontes entra na mesma busca.
 3. **Compilação.** Primeiro os `.hrl` de todas vão para o lugar. Depois cada uma é compilada, na ordem do campo `applications`.
 4. **Bibliotecas chamadas.** Com o programa compilado, o build segue os módulos que ele chama, como o `kylix_flash`, e lê o `Attr` de cada um. Os passos 2 e 3 se repetem para o que for novo.

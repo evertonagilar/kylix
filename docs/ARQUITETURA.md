@@ -1,6 +1,6 @@
 # Manual de arquitetura do Kylix
 
-Este manual explica o que é o Kylix, como ele transforma código Erlang em bytecode, como a máquina virtual executa esse bytecode e por que as coisas foram feitas assim. Ele foi escrito para quem vai mexer no projeto pela primeira vez. É preciso saber programar e ler um pouco de Erlang. Não é preciso conhecer a BEAM nem Rust a fundo.
+Este manual explica o que é o Kylix, como ele transforma fontes `.ks` e `.erl` em bytecode, como a máquina virtual executa esse bytecode e por que as coisas foram feitas assim. Ele foi escrito para quem vai mexer no projeto pela primeira vez. É preciso saber programar e ler um pouco de Erlang. Não é preciso conhecer a BEAM nem Rust a fundo.
 
 **Conteúdo**
 
@@ -20,19 +20,29 @@ Este manual explica o que é o Kylix, como ele transforma código Erlang em byte
 
 ## 1. O que é o Kylix
 
-O Kylix tem duas partes que funcionam juntas ou separadas:
+O Kylix tem três partes. As duas primeiras funcionam juntas ou separadas:
 
-- **Um compilador de Erlang**, escrito em Erlang. Ele lê arquivos `.erl` e gera arquivos `.beam`, o mesmo formato do compilador oficial. Os `.beam` rodam tanto no Erlang oficial quanto na VM do Kylix.
+- **Um compilador de Erlang**, escrito em Erlang. Ele gera arquivos `.beam`, o mesmo formato do compilador oficial. Os `.beam` rodam tanto no Erlang oficial quanto na VM do Kylix.
 - **Uma máquina virtual**, a Kylix VM, escrita em Rust sem nenhuma dependência externa. Ela executa arquivos `.beam`, inclusive os gerados pelo `erlc` oficial.
+- **Ferramentas e bibliotecas para escrever programas**, em `lib/`: o formato de fonte `.ks`, o comando `kylix`, que cria executáveis, o microframework web `kylix_flash` e os geradores de leitores e de textos.
 
-O alvo de compatibilidade é o Erlang/OTP 29. O Kylix não cria uma linguagem nova nem bibliotecas próprias: a sintaxe é a do Erlang, e as bibliotecas são os módulos originais do OTP recompilados pelo próprio Kylix.
+Um programa pode ser escrito em dois formatos, que convivem no mesmo projeto:
 
-Três regras orientam o projeto:
+| | `.erl` | `.ks` |
+| :--- | :--- | :--- |
+| O que é | Erlang puro, igual ao do OTP | Erlang com três facilidades: `~f"..."`, `~h"..."` e `Mapa.campo` |
+| Quem compila | `erlc`, `rebar3` e `kylix build`, no Kylix ou no Erlang oficial | `kylix build`. Para os outros, `kylix erl` o traduz para `.erl` |
+| Quem usa | O compilador, o OTP, o ems-bus, o unb-servicos e as bibliotecas de fora | Programas novos: o kproxy, o kutils e o sistema de votação |
+
+O `.ks` não é outra linguagem: a semântica é toda do Erlang, e a [seção 4.4](#44-fontes-ks-açúcares-que-viram-erlang) mostra a tradução. O alvo de compatibilidade é o Erlang/OTP 29, e a biblioteca padrão são os módulos originais do OTP, recompilados pelo próprio Kylix.
+
+Quatro regras orientam o projeto:
 
 | Regra | O que significa na prática |
 | :--- | :--- |
 | **Poucos arquivos** | O compilador tem 3 arquivos em `src/` e a VM tem 2 em `vm/`. Código novo entra nos arquivos existentes. |
-| **Código original do OTP** | Se uma função do OTP é escrita em Erlang, a VM roda essa função. Só o que no OTP é escrito em C é reescrito em Rust. |
+| **Código original do OTP** | Se uma função do OTP é escrita em Erlang, a VM a executa. Só o que no OTP é escrito em C é reescrito em Rust. |
+| **`.erl` é Erlang puro** | Nenhuma extensão entra no compilador. Os açúcares existem só em `.ks`, e o Erlang gerado compila em qualquer OTP 27 ou mais novo. |
 | **Comparar com o oficial** | O comportamento correto é o do Erlang oficial. Quase todos os testes rodam o mesmo código nos dois lados e comparam. |
 
 ## 2. Conceitos necessários
@@ -51,6 +61,7 @@ Quem já conhece a BEAM pode pular esta seção.
 | **NIF** | Função nativa que pertence a uma biblioteca, como as de `crypto`. |
 | **ETS** | Tabelas em memória compartilhadas entre processos. |
 | **ETF** | Formato binário para serializar termos, usado por `term_to_binary/1`. |
+| **Sigil** | Prefixo que muda o sentido de um texto. `~b"..."` é do Erlang e cria um binário. `~f` e `~h` são do `.ks`. |
 | **Chamada de cauda** | Chamada que é a última ação de uma função. Reaproveita o espaço da pilha, e por isso laços em Erlang são funções recursivas. |
 
 ### Os registradores da BEAM
@@ -66,6 +77,8 @@ Outros dois detalhes aparecem em qualquer listagem. `{f,8}` é um rótulo, o des
 
 ```mermaid
 flowchart TD
+    KS["arquivo .ks"] --> TRAD["kylix_ks.erl<br/>troca os açúcares por Erlang"]
+    TRAD -->|Erlang comum| FRONT
     ERL["arquivo .erl"] --> FRONT["kylix_front.erl<br/>lexer, pré-processador, parser"]
     FRONT -->|AST| MID["kylix_mid.erl<br/>simplificação para IR"]
     MID -->|IR| BEAMGEN["kylix_beam.erl<br/>gerador de código e assembler"]
@@ -83,19 +96,25 @@ flowchart TD
 | [`src/kylix_front.erl`](../src/kylix_front.erl) | Lexer, pré-processador, parser e ponte para `parse_transform` |
 | [`src/kylix_mid.erl`](../src/kylix_mid.erl) | Transformação da árvore sintática em representação intermediária |
 | [`src/kylix_beam.erl`](../src/kylix_beam.erl) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
+| [`lib/kylix_ks.erl`](../lib/kylix_ks.erl) | Tradução de `.ks` para Erlang (seção 4.4) |
+| [`lib/kylix_build.erl`](../lib/kylix_build.erl) | O comando `kylix`: `build` cria executáveis e `erl` traduz fontes ([EXECUTAVEL.md](EXECUTAVEL.md)) |
+| [`lib/`](../lib), os outros | `kylix_grammar`, `kylix_template` e `kylix_flash`: leitores, textos e sites ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md)) |
 | [`src/kylix_boot.erl`](../src/kylix_boot.erl) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
 | [`src/kylix_helper.erl`](../src/kylix_helper.erl) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
 | [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
 | [`vm/kylix_bif.rs`](../vm/kylix_bif.rs) | Tudo o que no OTP é código C: BIFs, ETS, arquivos, rede, regex |
-| [`lib/`](../lib) | Gramáticas, templates e o microframework web, a aplicação `kylix` ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md)) |
 | [`wrapper/`](../wrapper) | Complemento do Compose usado por `make wrapper-ems-bus` |
 | [`shim/compile.erl`](../shim/compile.erl) | Substituto do módulo `compile` do OTP, para usar o Kylix com `rebar3` |
 | [`bin/`](../bin) | `erlc` e `kylix-run`, que põem o Kylix no lugar do compilador oficial |
-| [`test/`](../test) | Suítes de teste. `test/otp/` guarda um arquivo de casos por módulo do OTP |
+| [`test/`](../test) | Suítes de teste. `test/otp/` guarda um arquivo de casos por módulo do OTP, e `test/projects/`, programas inteiros |
+
+Os fontes do próprio Kylix, em `src/` e `lib/`, são `.erl`. O compilador precisa ser compilado pelo `erlc` oficial no primeiro estágio do bootstrap, e não pode depender de um tradutor que ele mesmo compila.
 
 ## 4. O compilador
 
 A compilação é uma sequência de três etapas. Cada arquivo recebe o resultado do anterior e não conhece os demais. O ponto de entrada é `kylix_beam:compile_file/2`, que chama as três em ordem.
+
+Um arquivo `.ks` passa antes por uma tradução, de texto para texto, e chega ao front-end como Erlang comum. As três etapas não sabem que ele existe. A seção 4.4 trata dela.
 
 ### 4.1 Front-end: de texto a árvore
 
@@ -118,7 +137,7 @@ A linguagem tem muitas construções parecidas. O `kylix_mid.erl` reduz todas a 
 | `maybe ... else ... end` | `case_e` aninhados |
 | Records tradicionais | Tuplas |
 | `fun(X) -> ... end` | Uma função comum do módulo, mais `make_fun` com as variáveis capturadas |
-| `[F(X) || X <- L]` | Uma função auxiliar recursiva que acumula o resultado |
+| `[F(X) || X <- L]` | Uma função auxiliar recursiva que acumula o resultado. Como numa `fun`, só as variáveis de fora que ela usa entram como parâmetros: outra a mais ficaria viva até o fim do laço |
 | Operador `A + B` | Chamada a `erlang:'+'` |
 
 Duas transformações merecem atenção:
@@ -208,6 +227,8 @@ cartao(P)   -> ~h|<p class="nome">{{P.nome}}</p>|.                 %% {safe, Htm
 cidade(P) when P.idade >= 18 -> P.endereco.cidade.                 %% map_get(cidade, map_get(endereco, P))
 ```
 
+É o formato indicado para programas novos. O `.erl` serve para o que também é desenvolvido fora do Kylix, e os dois podem estar no mesmo programa.
+
 O compilador não conhece nada disso. O `lib/kylix_ks.erl` transforma o texto em Erlang comum **antes** de qualquer compilador o ler:
 
 ```text
@@ -274,7 +295,7 @@ Medido em 25/12/2026, com `~f"Olá, {{P.nome}}! {{P.idade + 1}} anos."`:
 
 ## 5. Um exemplo do início ao fim
 
-As saídas abaixo são reais, do próprio projeto. O programa soma os elementos de uma lista:
+As saídas abaixo são reais, do próprio projeto. O programa soma os elementos de uma lista. Ele não usa nenhum açúcar, então o texto seria o mesmo em `demo.erl` e em `demo.ks`:
 
 ```erlang
 -module(demo).
@@ -283,6 +304,20 @@ As saídas abaixo são reais, do próprio projeto. O programa soma os elementos 
 sum([H | T], Acc) -> sum(T, Acc + H);
 sum([], Acc) -> Acc.
 ```
+
+**0. Tradução** (só em `.ks`). Uma função com açúcares, como esta:
+
+```erlang
+total(P) -> ~f"{{P.nome}}: {{sum(P.itens, 0)}}".
+```
+
+chega ao front-end assim, com a função `'~f'/1` acrescentada no fim do módulo:
+
+```erlang
+total(P) -> <<('~f'(map_get(nome, P)))/binary, ": "/utf8, ('~f'(sum(map_get(itens, P), 0)))/binary>>.
+```
+
+Daqui em diante não há diferença entre os dois formatos. Os próximos passos seguem a função `sum/2`.
 
 **1. AST** (saída do front-end). É a estrutura do texto, com nomes e linhas:
 
@@ -501,7 +536,7 @@ Montar um stack trace é caro, e a maioria dos tratadores o ignora. Por isso `ra
 
 ### 6.6 Início do sistema
 
-O executável é um só, com vários nomes, como o BusyBox. `main` olha o nome com que foi chamado: `erl`, `erlc`, `escript`, `epmd` ou `kylix_vm`. Como `erl`, faz o papel do `erlexec`: monta os argumentos e cria o primeiro processo em `erl_init:start/2`. Daí em diante é tudo código do OTP: o `init` lê o arquivo `.boot`, sobe o carregador de código, o logger, o `kernel` e a `stdlib`. Releases feitas com `relx` começam do mesmo jeito.
+O executável é um só, com vários nomes, como o BusyBox. `main` olha o nome com que foi chamado: `erl`, `erlc`, `escript`, `epmd`, `kylix` ou `kylix_vm`. Como `kylix`, chama `kylix_build:main/0`. Em um executável criado por `kylix build`, inicia o programa que está dentro dele. Como `erl`, faz o papel do `erlexec`: monta os argumentos e cria o primeiro processo em `erl_init:start/2`. Daí em diante é tudo código do OTP: o `init` lê o arquivo `.boot`, sobe o carregador de código, o logger, o `kernel` e a `stdlib`. Releases feitas com `relx` começam do mesmo jeito.
 
 Os módulos do ERTS (`erlang`, `init`, `prim_file` e outros) vão embutidos no executável. A opção `-main` é executada por `kylix_boot:main/0`.
 
@@ -705,6 +740,8 @@ O submódulo `dist` faz o que o `dist.c` faz no OTP: leva os sinais entre nós j
 
 ### 8.5 O compilador dentro da árvore do OTP
 
+Esta seção vale para fontes `.erl`, também os que o `kylix erl` gera. O `erlc` não aceita `.ks`: o sufixo é tratado pelo comando `kylix`.
+
 `erlc` e `rebar3` chamam o `compile.erl` do OTP. Na geração da árvore, `kylix_otp_lib:patch/1` altera só o ponto em que esse módulo passaria ao gerador de código oficial: ali ele chama `kylix_beam:erl_module/4`. Avisos, erros, `parse_transform` e documentação continuam sendo os do OTP. No mesmo ponto, `kylix_beam:warnings/2` acrescenta os avisos do otimizador oficial, os erros de tipo e os avisos de desempenho ([TIPOS.md](TIPOS.md)).
 
 ### 8.6 Helpers: trocar funções de um módulo compilado
@@ -794,13 +831,26 @@ flowchart LR
 
 São necessários Rust, um `erl` (o do Kylix serve, com `make wrapper`), Docker com BuildKit, `git` e `make`. Os requisitos completos estão no [README](../README.md#requisitos).
 
-Primeiro programa:
+As bibliotecas de `lib/` ficam fora do bootstrap: o `make otp` as compila com o stage 2 e as põe na árvore como a aplicação `kylix`.
+
+**Um programa seu,** com o que o `make vm` deixa em `build/otp/bin`:
+
+```sh
+export PATH=$PWD/build/otp/bin:$PATH
+kylix build ola.ks          # traduz, compila e cria o executável ./ola
+kylix erl ola.ks            # só traduz: build/erl/ola.erl
+erlc build/erl/ola.erl      # e este compila com qualquer Erlang
+```
+
+**O compilador sem a árvore do OTP,** para investigar um defeito nele. Aceita só `.erl`:
 
 ```sh
 make stage3
 ./build/kylix_vm -pa build/stage3 -main kylix_beam -o /tmp demo.erl
 ./build/kylix_vm -pa /tmp -print -eval 'demo:sum([1,2,3], 0).'
 ```
+
+**Projetos com `.ks` que também rodam no Erlang oficial,** como o kproxy e o kutils, têm no Makefile um passo de tradução com `kylix erl`, e depois compilam o resultado com o `erlc` de cada lado. É assim que os testes deles comparam os dois.
 
 ## 10. Testes
 
@@ -830,9 +880,11 @@ make stage3
 | `make test-kutils` | O [kutils](https://github.com/evertonagilar/kutils), comandos como `cat`, `sort`, `less` e `jq` em repositório próprio, comparados com os originais no Kylix e no Erlang oficial |
 | `make test-kproxy` | O [kproxy](https://github.com/evertonagilar/kproxy), um proxy reverso em repositório próprio (`git submodule update --init`), no Kylix e no Erlang oficial |
 
-O [kylix_voting_app](https://github.com/evertonagilar/kylix_voting_app), também em repositório próprio (`test/projects/kylix_voting_app`), testa o Kylix com um sistema inteiro: RabbitMQ, CouchDB e Cowboy, no Docker Compose e no Kubernetes. Fica fora do `make test` porque cria imagens e sobe contêineres.
+O kproxy e o kutils são escritos em `.ks`, então os testes deles também exercitam a tradução em programas reais. O ems-bus e o unb-servicos continuam em Erlang original e provam o contrário: que o Kylix compila projetos feitos sem ele.
 
-`make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper`, o `test-grammar`, o `test-ks`, o `test-flash`, o `test-types`, o `test-valid` e o `test-build`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
+O [kylix_voting_app](https://github.com/evertonagilar/kylix_voting_app), também em `.ks` e em repositório próprio (`test/projects/kylix_voting_app`), testa o Kylix com um sistema inteiro: RabbitMQ, CouchDB e Cowboy, no Docker Compose e no Kubernetes. Fica fora do `make test` porque cria imagens e sobe contêineres.
+
+`make test` executa todos, menos o `test-java`, o `test-otp-libs` e o `test-otp-full`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
 
 O `test-otp-full` **termina com erro mesmo em estado normal**, porque ainda há diferenças conhecidas. O que importa é comparar o relatório `build/otp-libs/full.tsv` com o de antes da sua mudança. Em 24/12/2026 eram 7795 casos iguais de 8032. Funções que dependem da hora atual, como `httpd_util:rfc1123_date/0`, às vezes mudam de resultado entre execuções.
 
@@ -865,9 +917,16 @@ Se só uma função de um módulo depende de algo que falta, escreva um helper (
 3. Se ela escreve em registradores, inclua os operandos de destino em `written`. Se lê registradores X que não aparecem nos operandos, trate isso em `liveness`. **Um erro aqui faz a VM apagar valores ainda em uso.**
 4. Se for frequente, acrescente uma operação em `Do`, a tradução em `translate` e a execução em `run_compact`.
 
-### Acrescentar sintaxe ao compilador
+### Acrescentar um açúcar ao `.ks`
 
-Isto vale para a sintaxe do próprio Erlang, quando o OTP a muda. Um açúcar do Kylix entra em `lib/kylix_ks.erl`, com um caso em `test/kylix_ks_test.erl` (seção 4.4).
+1. Trate os tokens novos em `tokens/3`, de `lib/kylix_ks.erl`, e devolva o texto Erlang equivalente. O resultado precisa compilar no Erlang oficial, sem nada do Kylix.
+2. Não acrescente nem tire quebras de linha: os erros apontam para a linha do `.ks`.
+3. Se a tradução precisa de uma função auxiliar, ela vai no fim do módulo, só quando usada, com um nome que não possa ser o de outra, como `'~f'/1`.
+4. Acrescente casos em `test/kylix_ks_test.erl`, inclusive de erro, e rode `make test-ks`. Ele também confere que nenhum fonte do OTP muda ao passar pelo tradutor. Se mudar, a forma nova já significa algo em Erlang e não serve.
+
+### Acrescentar sintaxe do Erlang ao compilador
+
+Só quando o próprio OTP muda a linguagem. O que é do Kylix fica no `.ks`.
 
 1. Reconheça a construção em `kylix_front.erl` e crie um nó de AST.
 2. Reduza-a em `kylix_mid.erl` às formas que a IR já tem. Só crie uma forma nova se não houver como.
@@ -914,8 +973,9 @@ Uma ordem que funciona bem:
 5. `enum Term`, `struct Process` e `run_scheduler`, em `kylix_vm.rs`, são o núcleo da VM.
 6. O comentário da seção 6 de `kylix_vm.rs` e depois `run_compact` mostram o caminho rápido.
 7. `try_bif` e `direct`, em `kylix_bif.rs`, mostram como as BIFs são chamadas.
+8. `string/2` e `tokens/3`, em `lib/kylix_ks.erl`, mostram a tradução dos `.ks`. O arquivo é curto e não depende dos outros. Pode ser o primeiro, se o seu interesse são os programas e não a VM.
 
-Para acompanhar um programa seu pelas etapas, repita o exemplo da [seção 5](#5-um-exemplo-do-início-ao-fim). No shell do Erlang, com `erl -pa build/stage2`:
+Para acompanhar um programa seu pelas etapas, repita o exemplo da [seção 5](#5-um-exemplo-do-início-ao-fim). Se ele for um `.ks`, comece por `kylix erl`. No shell do Erlang, com `erl -pa build/stage2`:
 
 ```erlang
 {ok, AST} = kylix_front:parse_file("demo.erl", []).

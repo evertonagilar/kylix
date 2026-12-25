@@ -2,6 +2,8 @@
 
 Um compilador **Erlang/OTP 29** minimalista e *self-hosting* em **apenas 3 arquivos** (`src/`), acompanhado de uma máquina virtual BEAM própria (**Kylix VM**) em **apenas 2 arquivos Rust** (`vm/`, sem crates externos) capazes de compilar o próprio compilador sem depender de `erl`/`beam.smp`. As bibliotecas são os módulos originais do OTP 29.2.1, recompilados pelo Kylix.
 
+Os programas podem ser escritos em `.erl`, o Erlang de sempre, ou em `.ks`, que é Erlang com textos interpolados, HTML seguro e acesso direto aos campos de um mapa. Os exemplos abaixo usam `.ks`.
+
 ## Primeiros passos
 
 Compilar, gerar um executável e subir um site. Os comandos podem ser copiados na ordem.
@@ -31,47 +33,60 @@ erl -version     # Erlang (SMP,ASYNC_THREADS) (Kylix) emulator version 17.1.4
 
 ```bash
 mkdir -p /tmp/kylix-teste && cd /tmp/kylix-teste
-cat > ola.erl <<'FIM'
+cat > ola.ks <<'FIM'
 -module(ola).
--export([main/1]).
+-export([main/1, saudacao/1]).
 
--spec saudacao(string()) -> string().
-saudacao(Nome) -> "Olá, " ++ Nome ++ "!".
+-spec saudacao(unicode:chardata()) -> binary().
+saudacao(Nome) -> ~f"Olá, {{Nome}}! Seu nome tem {{string:length(Nome)}} letras.".
 
 main([]) -> io:format("uso: ola nome...~n"), halt(1);
-main(Nomes) -> [io:format("~ts~n", [saudacao(N)]) || N <- Nomes].
+main(Nomes) -> [io:put_chars(~f"{{saudacao(N)}}\n") || N <- Nomes].
 FIM
 
-erlc ola.erl                                        # cria ola.beam
-erl -noshell -eval 'ola:main(["Ana"]), halt().'     # Olá, Ana!
+kylix build ola.ks       # ola: 5.6 MB, with kernel stdlib
+./ola Ana João           # Olá, Ana! Seu nome tem 3 letras. ...
 ```
 
-### Gerar um executável
-
-```bash
-kylix build ola.erl      # ola: 5.9 MB, with kernel stdlib
-./ola Ana João
-```
-
-Para provar que ele não depende de nada do seu computador, execute-o em um Debian sem Erlang:
+O `ola` é um executável completo. Para provar que ele não depende de nada do seu computador, execute-o em um Debian sem Erlang:
 
 ```bash
 docker run --rm -e LANG=C.UTF-8 -v $PWD/ola:/ola:ro debian:bookworm-slim /ola Ana
 ```
 
+### O que há de novo em um `.ks`
+
+```erlang
+~f"Olá, {{Nome}}! Total: R$ {{Preco:.2f}}"     % um texto com valores dentro
+~h|<p class="x">{{Nome}}</p>|                  % HTML: um "<script>" em Nome não funciona
+Cliente.endereco.cidade                        % campos de um mapa, com chaves que são átomos
+```
+
+Todo o resto é Erlang. O `kylix build` aceita `.ks` e `.erl` no mesmo programa. Formatos, regras e limites no [manual, seção 4.4](docs/ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang).
+
+### Usar com `erl`, `erlc` e `rebar3`
+
+Esses comandos só conhecem o `.erl`. O `kylix erl` traduz o fonte para Erlang comum, que também compila no Erlang oficial:
+
+```bash
+kylix erl ola.ks                 # cria build/erl/ola.erl
+erlc build/erl/ola.erl           # cria ola.beam
+erl -noshell -eval 'io:put_chars(ola:saudacao("Ana")), halt().'
+```
+
 ### Ver um erro de tipo
 
 ```bash
-cat > erro.erl <<'FIM'
+cat > erro.ks <<'FIM'
 -module(erro).
 -export([main/1]).
-main(_) -> length({a, b}).
+main(_) -> io:put_chars(~f"{{length({a, b})}} itens\n").
 FIM
 
-erlc erro.erl                  # avisa e cria o erro.beam
-erlc +type_errors erro.erl     # avisa e falha
-kylix build erro.erl           # também falha: não cria o executável
+kylix build erro.ks              # erro.ks:3: ... length/1 expects [any()], but it is {'a','b'}
 ```
+
+O executável não é criado. Em um `.erl`, o `erlc` avisa e cria o `.beam` mesmo assim, e `erlc +type_errors` falha.
 
 ### Um site em um arquivo
 
@@ -80,16 +95,18 @@ O servidor HTTP é o Cowboy, que não vem com o Kylix. O `kylix build` o baixa e
 ```bash
 cat > site.ks <<'FIM'
 -module(site).
--export([main/1, index/1, soma/1]).
+-export([main/1, index/1, ola/1, soma/1]).
 -route({"/", [get], index}).
+-route({"/ola/<nome>", [get], ola}).
 -route({"/soma/<int:a>/<int:b>", [get], soma}).
 
 main(_) ->
     {ok, Porta} = kylix_flash:run(?MODULE, #{port => 8090}),
-    io:format("http://localhost:~w~n", [Porta]),
+    io:put_chars(~f"http://localhost:{{Porta}}\n"),
     timer:sleep(infinity).
 
-index(_) -> ~h"<h1>Kylix</h1>".
+index(_) -> ~h|<h1>Kylix</h1> <a href="/ola/Ana">Olá</a>|.
+ola(#{args := Args}) -> ~h"<p>Olá, <b>{{Args.nome}}</b>!</p>".
 soma(#{args := #{a := A, b := B}}) -> #{soma => A + B}.
 FIM
 
@@ -100,35 +117,30 @@ kylix build site.ks
 Em outro terminal:
 
 ```bash
+curl http://localhost:8090/ola/Ana       # <p>Olá, <b>Ana</b>!</p>
 curl http://localhost:8090/soma/2/3      # {"soma":5}
 ```
 
 `Ctrl+C` encerra o site.
 
-### Arquivos `.ks`
-
-O site acima está em um arquivo `.ks`: é Erlang, com três facilidades a mais.
-
-```erlang
-~f"Olá, {{Nome}}! Total: R$ {{Preco:.2f}}"     % um texto com valores dentro
-~h|<p class="x">{{Nome}}</p>|                  % HTML: um "<script>" em Nome não funciona
-Cliente.endereco.cidade                        % campos de um mapa, com chaves que são átomos
-```
-
-O `kylix build` aceita `.ks` e `.erl` no mesmo programa. Para compilar com o Erlang oficial ou com o `rebar3`, gere o Erlang comum:
-
-```bash
-kylix erl site.ks        # cria build/erl/site.erl
-```
-
-Formatos, regras e limites no [manual, seção 4.4](docs/ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang).
-
 ### Usar bibliotecas de outros projetos
 
 Declare no módulo o nome da aplicação, o endereço do repositório Git e a versão (tag, branch ou commit):
 
-```erlang
+```bash
+cat > venda.ks <<'FIM'
+-module(venda).
+-export([main/1]).
 -depends([{jsx, "https://github.com/talentdeficit/jsx", "v3.1.0"}]).
+
+main(_) ->
+    Cliente = #{nome => ~"Ana", endereco => #{cidade => ~"Brasília"}},
+    io:put_chars(~f"{{Cliente.nome}}, de {{Cliente.endereco.cidade}}: R$ {{1234.5:.2f}}\n"),
+    io:put_chars(~f"{{jsx:encode(Cliente)}}\n").
+FIM
+
+kylix build venda.ks
+./venda                  # Ana, de Brasília: R$ 1234.50, e o cliente em JSON
 ```
 
 O `kylix build` baixa, compila e inclui a biblioteca no executável. O arquivo `kylix.lock`, criado ao lado do programa, guarda o commit exato de cada uma: grave-o no Git junto com o programa. Regras, conflitos e limites em [DEPENDENCIAS.md](docs/DEPENDENCIAS.md).
@@ -136,7 +148,7 @@ O `kylix build` baixa, compila e inclui a biblioteca no executável. O arquivo `
 ### Opções do `kylix build`
 
 ```text
-kylix build [opções] programa.erl [outro.erl | outro.ks | outro.beam]...
+kylix build [opções] programa.ks [outro.ks | outro.erl | outro.beam]...
 kylix build [opções] --start aplicação
 ```
 
@@ -202,7 +214,8 @@ quando o original é em C. A própria VM só tem dois módulos Erlang:
 - **Helpers.** Um módulo com `-helper(foo)` e `-replace([calc/1])` troca funções de `foo.beam` sem recompilá-lo, e `inherited(...)` chama a original. `KYLIX_HELPERS=pasta` os ativa na partida, e `kylix_helper:load/1`, com o sistema no ar. Regras e cuidados no [manual, seção 8.6](docs/ARQUITETURA.md).
 - **Tipos.** O compilador aponta erros de tipo, padrões que nunca casam e funções inexistentes do OTP, sem precisar do Dialyzer. `erlc +type_errors` faz a compilação falhar. Ver [TIPOS.md](docs/TIPOS.md).
 - **Desempenho.** O compilador avisa quando um laço fica lento com muitos dados, como `Lista ++ [X]` a cada volta, e diz o que usar no lugar. `+nowarn_performance` desliga.
-- **Executáveis.** `kylix build programa.erl` cria um arquivo único, de cerca de 6 MB, que roda sem Erlang nem Kylix. Serve também para serviços completos. Uso em [Primeiros passos](#primeiros-passos), funcionamento em [EXECUTAVEL.md](docs/EXECUTAVEL.md).
+- **Executáveis.** `kylix build programa.ks` cria um arquivo único, de cerca de 6 MB, que roda sem Erlang nem Kylix. Serve também para serviços completos. Uso em [Primeiros passos](#primeiros-passos), funcionamento em [EXECUTAVEL.md](docs/EXECUTAVEL.md).
+- **Fontes `.ks`.** `lib/kylix_ks.erl` os traduz para Erlang comum antes da compilação. O compilador não muda, e o resultado compila em qualquer Erlang/OTP 27 ou mais novo.
 - **Bibliotecas.** A pasta `lib/` ajuda a criar outras linguagens: `kylix_grammar` gera leitores a partir de uma gramática, com mensagens de erro que apontam o lugar, e `kylix_template` monta textos. Ver [GRAMATICA.md](docs/GRAMATICA.md). Com `kylix_flash`, um módulo vira um site, no estilo do Flask. Ver [FLASH.md](docs/FLASH.md).
 - **Pilha.** Percorrer termos muito aninhados é recursivo, então a VM roda em uma pilha de 16 GB virtuais. Só a parte usada ocupa memória.
 
@@ -331,14 +344,13 @@ O exemplo publica apenas HTTP na interface local. Para trocar a porta, use
 `/app/priv/db` e perde os dados ao parar o container. O exemplo não inclui
 o dashboard nem os drivers ODBC.
 
-Para compilar e executar um módulo próprio com `main/1`, monte o diretório
-do código e use o UID do host para gravar o arquivo `.beam`.
+Para compilar um programa seu sem instalar nada além do Docker, monte a pasta do
+código e use o seu UID, para que o executável seja seu:
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/app" \
-  evertonagilar/kylix:1.0.0 -main kylix_beam -o . meu_modulo.erl
-docker run --rm -v "$PWD:/app:ro" \
-  evertonagilar/kylix:1.0.0 -pa /app -main meu_modulo
+  --entrypoint /opt/kylix/otp/bin/kylix evertonagilar/kylix:1.0.0 build ola.ks
+./ola Ana
 ```
 
 ### Bibliotecas do OTP e testes de conformidade
@@ -418,10 +430,10 @@ make vm
 # e comprovar que os .beam gerados têm SHA-256 100% idênticos ao Stage 2
 make stage3
 
-# Rodar os 32 testes de runtime da Kylix VM (OTP, Mnesia, TCP, regex, crypto) + Stage-3
+# Testes de runtime da Kylix VM (processos, memória, ETS, Mnesia, TCP, regex, crypto) + Stage-3
 make test-vm
 
-# Suíte diferencial rigorosa de BIFs (344 verificações exatas =:= kylix_vm vs erl)
+# Suíte diferencial rigorosa de BIFs (550 verificações exatas =:= kylix_vm vs erl)
 make test-bifs
 
 # Suíte diferencial kylix vs erlc + compilação/validação de toda a stdlib OTP 29
@@ -430,7 +442,7 @@ make test-compat
 # Suítes oficiais do compilador Erlang/OTP (lib/compiler/test/*_SUITE.erl) no Kylix + Kylix VM
 make test-otp
 
-# Fuzzing diferencial (300 funções aleatórias: erlc+erl == kylix+BEAM == kylix+kylix_vm)
+# Fuzzing diferencial (2 mil funções aleatórias: erlc+erl == kylix+BEAM == kylix+kylix_vm)
 make test-fuzz
 
 # Build e execução real do erlangMS/ems-bus (+ 9 dependências) compilado pelo Kylix Stage 2
@@ -445,11 +457,14 @@ make test-emsutil
 # Teste automatizado HTTP + OAuth2 + LDAPv3 ao vivo do erlangMS/ems-bus dentro da Kylix VM (10/10 checks)
 make test-emsbus-vm
 
-# Executar toda a suíte (compatibilidade + Kylix VM + ems-bus na BEAM + ems-bus na Kylix VM)
+# Fontes .ks: valores, erros e linhas, no Kylix e no Erlang oficial
+make test-ks
+
+# Executar todas as suítes
 make test
 ```
 
-### Compilar arquivos diretamente SEM `erl` usando a Kylix VM
+### Compilar arquivos `.erl` diretamente, só com a Kylix VM
 
 ```bash
 ./build/kylix_vm -pa build/stage3 -main kylix_beam -o ebin meu_modulo.erl
