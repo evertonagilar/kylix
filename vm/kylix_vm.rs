@@ -7915,19 +7915,14 @@ impl BitWriter {
             bits[i] = cur.get_bit(i);
         }
         let _ = &mut cur;
-        if little && nbits % 8 == 0 {
-            let nbytes = nbits / 8;
-            for b in 0..nbytes {
-                for k in (0..8).rev() {
-                    self.push_bit(bits[b * 8 + k]);
-                }
-            }
-        } else {
-            for i in (0..nbits).rev() {
-                self.push_bit(bits[i]);
-            }
-        }
+        for i in 0..nbits { self.push_bit(bits[bit_place(i, nbits, little)]); }
     }
+}
+
+/// The weight of the bit at `i`. In little endian, what is left of a size that is not a number of bytes goes
+/// in the last byte.
+fn bit_place(i: usize, nbits: usize, little: bool) -> usize {
+    if little { i / 8 * 8 + (nbits - i / 8 * 8).min(8) - 1 - i % 8 } else { nbits - 1 - i }
 }
 
 fn bs_read_int(bin: &BinVal, bit_pos: usize, nbits: usize, little: bool, signed: bool) -> Option<Term> {
@@ -7942,18 +7937,7 @@ fn bs_read_int(bin: &BinVal, bit_pos: usize, nbits: usize, little: bool, signed:
         return Some(Term::int(n as i128));
     }
     let mut raw_bits = vec![false; nbits];
-    if little && nbits % 8 == 0 {
-        let nbytes = nbits / 8;
-        for b in 0..nbytes {
-            for k in 0..8 {
-                raw_bits[b * 8 + (7 - k)] = bin.get_bit(bit_pos + b * 8 + k);
-            }
-        }
-    } else {
-        for i in 0..nbits {
-            raw_bits[nbits - 1 - i] = bin.get_bit(bit_pos + i);
-        }
-    }
+    for i in 0..nbits { raw_bits[bit_place(i, nbits, little)] = bin.get_bit(bit_pos + i); }
     // raw_bits[0] is LSB, raw_bits[nbits-1] is MSB
     let is_neg = signed && raw_bits[nbits - 1];
     let mut bi = BigInt::zero();
