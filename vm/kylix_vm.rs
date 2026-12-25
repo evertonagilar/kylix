@@ -2526,7 +2526,8 @@ fixed_atoms! {
     IS_RECORD "is_record" DIVIDE "/" ERROR "error" EXIT "exit" THROW "throw" EXITED "EXIT"
     NONODE "nonode@nohost" EMPTY ""
     STRING "string" INTEGER "integer" FLOAT "float" BINARY "binary" APPEND "append" PRIVATE_APPEND "private_append"
-    LITTLE "little" NATIVE "native" UTF8 "utf8" UTF16 "utf16" UTF32 "utf32"
+    LITTLE "little" NATIVE "native" UTF8 "utf8" UTF16 "utf16" UTF32 "utf32" SIGNED "signed"
+    ENSURE_AT_LEAST "ensure_at_least" ENSURE_EXACTLY "ensure_exactly" SKIP "skip" GET_TAIL "get_tail"
 }
 
 /// Hasher for keys that are small numbers.
@@ -6827,7 +6828,7 @@ enum Do {
     Jump, Select, SelectArity, Call, CallOnly, CallLast, CallExt, CallFun, Send, Return, Allocate, Deallocate, Trim,
     GetList, GetHead, GetTail, Element, PutList, PutLists, PutTuple, SetElements, MakeFun, PutMap, GetMap, GetMaps,
     Add, Sub, Bif1, Bif2, This, Peek, PeekNext, Accept,
-    MakeBin, BinStart, BinInt, BinPart, BinSkip, BinString, BinEnd, BinRest, BinUtf8, BinPosition, BinSeek,
+    MakeBin, BinStart, BinInt, BinPart, BinSkip, BinString, BinEnd, BinRest, BinUtf8, BinPosition, BinSeek, BinNeed, BinIs,
 }
 
 #[derive(Clone, Copy)]
@@ -7324,8 +7325,63 @@ impl Translator<'_> {
             138 => { let (c, a) = (self.reg(&args[4])?, self.reg(&args[1])?); vec![self.op(Do::BinUtf8, a, 0, c, label(0))] }
             167 => { let (c, a) = (self.reg(&args[1])?, self.reg(&args[0])?); vec![self.op(Do::BinPosition, a, 0, c, 0)] }
             168 => { let (a, b) = (self.reg(&args[0])?, self.reg(&args[1])?); vec![self.op(Do::BinSeek, a, b, 0, 0)] }
+            182 => self.bs_match(args, label(0))?,
             _ => return None,
         })
+    }
+
+    /// The commands of a bs_match, each one an operation.
+    fn bs_match(&mut self, args: &[Arg], fail: usize) -> Option<Vec<Op>> {
+        let (a, Arg::List(items)) = (self.reg(&args[1])?, &args[2]) else { return None };
+        let mut ops: Vec<Op> = vec![];
+        let mut items = &items[..];
+        while let [Arg::A(name), rest @ ..] = items {
+            let name = self.m.atoms[*name as usize];
+            let n = |i: usize| match rest.get(i) { Some(Arg::U(n)) => Some(*n), _ => None };
+            let used = match name {
+                atom::ENSURE_AT_LEAST => {
+                    // One read alone finds out by itself.
+                    let alone = n(1)? == 1 && rest.len() == 7 && matches!(rest[2], Arg::A(i) if self.m.atoms[i as usize] == atom::INTEGER) && n(5)? * n(6).unwrap_or(0) == n(0)?;
+                    if !alone {
+                        let mut o = self.op(Do::BinNeed, a, u32::try_from(n(0)?).ok()?, 0, fail);
+                        o.n = u16::try_from(n(1)?).ok()?;
+                        ops.push(o);
+                    }
+                    2
+                }
+                atom::ENSURE_EXACTLY => { ops.push(self.op(Do::BinEnd, a, u32::try_from(n(0)?).ok()?, 0, fail)); 1 }
+                atom::SKIP => {
+                    let b = self.constant(Term::Int(n(0)? as i64));
+                    let mut o = self.op(Do::BinSkip, a, b, 0, fail);
+                    o.n = 1;
+                    ops.push(o);
+                    1
+                }
+                atom::INTEGER | atom::BINARY => {
+                    let mut flags = 0;
+                    if let Arg::Lit(i) = &rest[1] {
+                        for f in self.m.literals[*i].cells() {
+                            match *f { Term::Atom(atom::LITTLE) => flags |= 2, Term::Atom(atom::SIGNED) => flags |= 4, Term::Atom(atom::NATIVE) => flags |= 16, _ => {} }
+                        }
+                    }
+                    let b = self.constant(Term::Int(n(2)? as i64));
+                    let c = self.reg(rest.get(4)?)?;
+                    let mut o = self.op(if name == atom::INTEGER { Do::BinInt } else { Do::BinPart }, a, b, c, fail);
+                    (o.flag, o.n) = (flags, u16::try_from(n(3)?).ok()?);
+                    ops.push(o);
+                    5
+                }
+                atom::GET_TAIL => { let c = self.reg(rest.get(2)?)?; ops.push(self.op(Do::BinRest, a, 0, c, 0)); 3 }
+                atom::EQ_EXACT => {
+                    let c = self.reg(rest.get(2)?)?;
+                    ops.push(self.op(Do::BinIs, a, u32::try_from(n(1)?).ok()?, c, fail));
+                    3
+                }
+                _ => return None,
+            };
+            items = rest.get(used..)?;
+        }
+        (items.is_empty() && !ops.is_empty()).then_some(ops)
     }
 }
 
@@ -7839,6 +7895,17 @@ impl Vm {
                         put!(o.c, Term::Int(v as i64));
                         next!()
                     }
+                    Do::BinNeed => test!(matches!(get!(o.a), Term::MatchCtx(c) if {
+                        let c = c.borrow();
+                        (c.bin.bit_len() - c.bit_pos).checked_sub(o.b as usize).is_some_and(|more| if o.n == 8 { more % 8 == 0 } else { more % (o.n as usize).max(1) == 0 })
+                    })),
+                    Do::BinIs => test!(matches!(get!(o.a), Term::MatchCtx(c) if {
+                        let mut c = c.borrow_mut();
+                        let n = o.b as usize;
+                        let same = n <= c.bin.bit_len() - c.bit_pos && bs_read_int(&c.bin, c.bit_pos, n, false, false).is_some_and(|v| term_eq_exact(&v, get!(o.c)));
+                        if same { c.bit_pos += n; }
+                        same
+                    })),
                     Do::BinPosition => { let Term::MatchCtx(c) = get!(o.a) else { slow!() }; let at = c.borrow().bit_pos as i64; put!(o.c, Term::Int(at)); next!() }
                     Do::BinSeek => {
                         let (Term::MatchCtx(c), Term::Int(n)) = (get!(o.a), get!(o.b)) else { slow!() };

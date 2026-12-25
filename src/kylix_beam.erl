@@ -219,15 +219,20 @@ emit(IRMod, Opts) ->
         {Map#{{N, A} => {L, L + 1}}, L + 2}
     end, {#{}, 1}, Fns),
 
-    {AsmFns, FinalLbl} = lists:mapfoldl(fun(Fn, Lbl0) ->
-        gen_function(Fn, Mod, File, FuncLabels, OnLoad, Nifs, Lbl0)
+    {Codes, NextLbl1} = lists:mapfoldl(fun(Fn, Lbl0) ->
+        St = gen_function(Fn, Mod, File, FuncLabels, Lbl0),
+        {St, maps:get(next_lbl, St)}
     end, NextLbl0, Fns),
+    Contexts = maps:from_list([{maps:get(entry_lbl, St), Vs} || St <- Codes, [_ | _] = Vs <- [context_params(St)]]),
+    {AsmFns, FinalLbl} = lists:mapfoldl(fun(St, Lbl0) ->
+        finish_function(St, Contexts, OnLoad, Nifs, Lbl0)
+    end, NextLbl1, Codes),
 
     BeamBin = assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, FinalLbl, Opts),
     {ok, BeamBin}.
 
-gen_function(#{name := Name, arity := Arity, line := Line, params := Params, body := Body},
-             Mod, File, FuncLabels, OnLoad, Nifs, NextLbl0) ->
+%% The code of a function in the order of its instructions, before registers
+gen_function(#{name := Name, arity := Arity, line := Line, params := Params, body := Body}, Mod, File, FuncLabels, NextLbl0) ->
     {FailLbl, EntryLbl} = maps:get({Name, Arity}, FuncLabels),
     {ParamYs, VarMap} = lists:mapfoldl(fun({Y, PId}, VM) -> {Y, VM#{PId => Y}} end, #{}, lists:enumerate(0, Params)),
     St0 = #{
@@ -235,6 +240,9 @@ gen_function(#{name := Name, arity := Arity, line := Line, params := Params, bod
         file => File,
         func_labels => FuncLabels,
         fail_lbl => FailLbl,
+        entry_lbl => EntryLbl,
+        name => Name,
+        line => Line,
         arity => Arity,
         param_ys => ParamYs,
         var_map => VarMap,
@@ -245,7 +253,12 @@ gen_function(#{name := Name, arity := Arity, line := Line, params := Params, bod
         code => []
     },
     St1 = gen_expr(Body, true, St0),
-    {BodyCode, NextLbl} = allocate_registers(lists:reverse(maps:get(code, St1)), Arity, maps:get(max_try, St1), maps:get(next_lbl, St1)),
+    St1#{code := lists:reverse(maps:get(code, St1))}.
+
+finish_function(#{name := Name, arity := Arity, line := Line, mod := Mod, file := File, code := Code, fail_lbl := FailLbl, entry_lbl := EntryLbl,
+                  max_try := Tags, next_y := NextY}, Contexts, OnLoad, Nifs, NextLbl0) ->
+    Known = known_facts(Code, #{contexts => Contexts, mine => maps:get(EntryLbl, Contexts, []), next_y => NextY}),
+    {BodyCode, NextLbl} = allocate_registers(Known, Arity, Tags, NextLbl0),
     OnLoadInstr = case OnLoad of
         {Name, 0} -> [on_load];
         _ -> []
@@ -1025,6 +1038,11 @@ gen_pat_match({p_bound, Id}, ValY, Fail, St0) ->
     emit_i({test, is_eq_exact, {f, Fail}, [{y, ValY}, {y, Y}]}, St1);
 gen_pat_match({p_lit, []}, ValY, Fail, St) ->
     emit_i({test, is_nil, {f, Fail}, [{y, ValY}]}, St);
+gen_pat_match({p_lit, <<>>}, ValY, Fail, St0) ->
+    {CtxY, St1} = alloc_y(St0),
+    {PosY, St2} = alloc_y(St1),
+    {Other, St3} = new_lbl(St2),
+    emit_i({test, empty_binary, {f, Fail}, [{y, ValY}], {y, CtxY}, {{y, PosY}, Other}}, St3);
 gen_pat_match({p_lit, Term}, ValY, Fail, St) ->
     emit_i({test, is_eq_exact, {f, Fail}, [{y, ValY}, lit_op(Term)]}, St);
 gen_pat_match({p_alias, P1, P2}, ValY, Fail, St0) ->
@@ -1099,7 +1117,8 @@ gen_pat_match({p_nrec, Id, Fields}, ValY, Fail, St0) ->
 gen_pat_match({p_bin, Segs}, ValY, Fail, St0) ->
     {CtxY, Sa} = alloc_y(St0),
     Ctx = {y, CtxY},
-    St1 = emit_i({test, bs_start_match3, {f, Fail}, 0, [{y, ValY}], Ctx}, Sa),
+    {Other, Sb} = new_lbl(Sa),
+    St1 = emit_position(Ctx, emit_i({test, bs_start_match3, {f, Fail}, {other, Other}, [{y, ValY}], Ctx}, Sb)),
     {PostMatches, NeedTailCheck, St2} = gen_bin_pat_segs(Segs, Ctx, Fail, St1, []),
     St3 = case NeedTailCheck of
         true -> emit_i({test, bs_test_tail2, {f, Fail}, [Ctx, 0]}, St2);
@@ -1137,91 +1156,61 @@ gen_tuple_elems([P | Rest], Idx, ValY, Fail, St0) ->
 gen_bin_pat_segs([], _Ctx, _Fail, St, Acc) ->
     {lists:reverse(Acc), true, St};
 %% Literal string inside binary pattern: <<"abc", Rest/binary>>
-gen_bin_pat_segs([{p_bin_seg, _L, {p_lit, Str}, {lit, 8}, #{type := integer, is_str := true}} | Rest], Ctx, Fail, St0, Acc)
-  when is_list(Str) ->
-    Bin = list_to_binary(Str),
-    Bits = byte_size(Bin) * 8,
-    St1 = emit_i({test, bs_match_string, {f, Fail}, [Ctx, Bits, {string, Bin}]}, St0),
+gen_bin_pat_segs([{p_bin_seg, L, {p_lit, [C]}, {lit, 8}, #{type := integer, is_str := true} = Spec} | Rest], Ctx, Fail, St, Acc) ->
+    %% One character is a number, which other clauses may share.
+    gen_bin_pat_segs([{p_bin_seg, L, {p_lit, C}, {lit, 8}, Spec#{is_str := false, unit := 1}} | Rest], Ctx, Fail, St, Acc);
+gen_bin_pat_segs([{p_bin_seg, _L, {p_lit, Str}, Size, #{type := T, is_str := true, endian := End}} | Rest], Ctx, Fail, St0, Acc)
+  when is_list(Str), (T =:= integer andalso Size =:= {lit, 8}) orelse T =:= utf8 orelse T =:= utf16 orelse T =:= utf32 ->
+    Bin = case T of
+        integer -> list_to_binary(Str);
+        utf8 -> unicode:characters_to_binary(Str);
+        _ -> unicode:characters_to_binary(Str, unicode, {T, End})
+    end,
+    St1 = emit_position(Ctx, emit_i({test, bs_match_string, {f, Fail}, [Ctx, bit_size(Bin), {string, Bin}]}, St0)),
     gen_bin_pat_segs(Rest, Ctx, Fail, St1, Acc);
-gen_bin_pat_segs([{p_bin_seg, _L, {p_lit, Str}, _, #{type := T, is_str := true, endian := End}} | Rest], Ctx, Fail, St0, Acc)
-  when is_list(Str), (T =:= utf8 orelse T =:= utf16 orelse T =:= utf32) ->
-    Enc = case T of utf8 -> utf8; utf16 -> {utf16, End}; utf32 -> {utf32, End} end,
-    Bin = unicode:characters_to_binary(Str, unicode, Enc),
-    Bits = byte_size(Bin) * 8,
-    St1 = emit_i({test, bs_match_string, {f, Fail}, [Ctx, Bits, {string, Bin}]}, St0),
-    gen_bin_pat_segs(Rest, Ctx, Fail, St1, Acc);
+gen_bin_pat_segs([{p_bin_seg, _L, Pat, {lit, all}, #{type := T, unit := Unit}}], Ctx, Fail, St0, Acc) when T =:= binary; T =:= bitstring ->
+    St1 = case Unit of
+        1 -> St0;
+        _ -> emit_i({test, bs_test_unit, {f, Fail}, [Ctx, Unit]}, St0)
+    end,
+    case Pat of
+        {p_wild} -> {lists:reverse(Acc), false, St1};
+        _ ->
+            {Y, Pat1, St2} = pat_y(Pat, St1),
+            {lists:reverse(post(Pat1, Y, Acc)), false, emit_i({bs_get_tail, Ctx, {y, Y}, 1}, St2)}
+    end;
 gen_bin_pat_segs([{p_bin_seg, _L, Pat, SizeIR, Spec} | Rest], Ctx, Fail, St0, Acc) ->
-    Type = maps:get(type, Spec),
-    Unit = maps:get(unit, Spec),
+    #{type := Type, unit := Unit} = Spec,
     Flags = bin_field_flags(Spec),
-    case {Type, SizeIR, Pat} of
-        {T, {lit, all}, {p_wild}} when T =:= binary; T =:= bitstring ->
-            St1 = case Unit of
-                1 -> St0;
-                U ->
-                    {AllY, Sa} = alloc_y(St0),
-                    emit_i({test, bs_get_binary2, {f, Fail}, 1, [Ctx, {atom, all}, U, Flags], {y, AllY}}, Sa)
-            end,
-            {lists:reverse(Acc), false, St1};
-        {T, _, {p_wild}} when T =:= integer; T =:= float; T =:= binary; T =:= bitstring ->
-            {SzOp, Sa} = bin_pat_size_op(SizeIR, St0),
-            {PartY, St1} = alloc_y(Sa),
-            OpName = bin_get_op(T),
-            St2 = emit_i({test, OpName, {f, Fail}, 1, [Ctx, SzOp, Unit, Flags], {y, PartY}}, St1),
-            gen_bin_pat_segs(Rest, Ctx, Fail, St2, Acc);
-        {T, _, {p_lit, LitV}} when (T =:= integer orelse T =:= float orelse T =:= binary orelse T =:= bitstring),
-                                   (is_integer(LitV) orelse is_float(LitV) orelse is_binary(LitV)) ->
-            {SzOp, Sa} = bin_pat_size_op(SizeIR, St0),
-            {PartY, St1} = alloc_y(Sa),
-            OpName = bin_get_op(T),
-            St2 = emit_is([
-                {test, OpName, {f, Fail}, 1, [Ctx, SzOp, Unit, Flags], {y, PartY}},
-                {test, is_eq_exact, {f, Fail}, [{y, PartY}, lit_op(LitV)]}
-            ], St1),
+    case {Type, Pat} of
+        {T, _} when T =:= utf8; T =:= utf16; T =:= utf32 ->
+            {Y, Pat1, St1} = pat_y(Pat, St0),
+            Op = case T of utf8 -> bs_get_utf8; utf16 -> bs_get_utf16; utf32 -> bs_get_utf32 end,
+            St2 = emit_position(Ctx, emit_i({test, Op, {f, Fail}, 1, [Ctx, Flags], {y, Y}}, St1)),
+            gen_bin_pat_segs(Rest, Ctx, Fail, St2, post(Pat1, Y, Acc));
+        {T, {p_wild}} when T =/= float ->
+            {SzOp, St1} = bin_pat_size_op(SizeIR, St0),
+            St2 = emit_position(Ctx, emit_i({test, bs_skip_bits2, {f, Fail}, [Ctx, SzOp, Unit, Flags]}, St1)),
             gen_bin_pat_segs(Rest, Ctx, Fail, St2, Acc);
         _ ->
-            {DstY, Post, St1} = case Pat of
-                {p_var, Id} ->
-                    {VY, Sa} = var_y(Id, St0),
-                    {VY, none, Sa};
-                _ ->
-                    {TY, Sa} = alloc_y(St0),
-                    {TY, {Pat, TY}, Sa}
-            end,
-            Acc2 = case Post of none -> Acc; _ -> [Post | Acc] end,
-            case {Type, SizeIR} of
-                {T, {lit, all}} when T =:= binary; T =:= bitstring ->
-                    St2 = case Unit of
-                        1 -> emit_is([{bs_get_tail, Ctx, {y, DstY}, 1}], St1);
-                        U -> emit_is([
-                                {test, bs_get_binary2, {f, Fail}, 1, [Ctx, {atom, all}, U, Flags], {y, DstY}}
-                             ], St1)
-                    end,
-                    {lists:reverse(Acc2), false, St2};
-                {utf8, _} ->
-                    St2 = emit_is([
-                        {test, bs_get_utf8, {f, Fail}, 1, [Ctx, Flags], {y, DstY}}
-                    ], St1),
-                    gen_bin_pat_segs(Rest, Ctx, Fail, St2, Acc2);
-                {utf16, _} ->
-                    St2 = emit_is([
-                        {test, bs_get_utf16, {f, Fail}, 1, [Ctx, Flags], {y, DstY}}
-                    ], St1),
-                    gen_bin_pat_segs(Rest, Ctx, Fail, St2, Acc2);
-                {utf32, _} ->
-                    St2 = emit_is([
-                        {test, bs_get_utf32, {f, Fail}, 1, [Ctx, Flags], {y, DstY}}
-                    ], St1),
-                    gen_bin_pat_segs(Rest, Ctx, Fail, St2, Acc2);
-                _ ->
-                    {SzOp, St2} = bin_pat_size_op(SizeIR, St1),
-                    OpName = bin_get_op(Type),
-                    St3 = emit_is([
-                        {test, OpName, {f, Fail}, 1, [Ctx, SzOp, Unit, Flags], {y, DstY}}
-                    ], St2),
-                    gen_bin_pat_segs(Rest, Ctx, Fail, St3, Acc2)
+            {SzOp, St1} = bin_pat_size_op(SizeIR, St0),
+            {Y, Pat1, St2} = pat_y(Pat, St1),
+            St3 = emit_position(Ctx, emit_i({test, bin_get_op(Type), {f, Fail}, 1, [Ctx, SzOp, Unit, Flags], {y, Y}}, St2)),
+            case Pat of
+                {p_lit, V} when is_integer(V); is_float(V); is_binary(V) ->
+                    gen_bin_pat_segs(Rest, Ctx, Fail, emit_i({test, is_eq_exact, {f, Fail}, [{y, Y}, lit_op(V)]}, St3), Acc);
+                _ -> gen_bin_pat_segs(Rest, Ctx, Fail, St3, post(Pat1, Y, Acc))
             end
     end.
+
+post({p_wild}, _, Acc) -> Acc;
+post(Pat, Y, Acc) -> [{Pat, Y} | Acc].
+
+%% Each step says where it ended, for the clauses that go on from there. What
+%% nobody reads is left out later.
+emit_position(Ctx, St0) ->
+    {Y, St1} = alloc_y(St0),
+    emit_i({bs_get_position, Ctx, {y, Y}, 1}, St1).
 
 bin_get_op(integer) -> bs_get_integer2;
 bin_get_op(float) -> bs_get_float2;
@@ -1495,7 +1484,28 @@ is_gc_guard_bif(_, _) -> true.
 %% holds is the state they have in common: values do not change, so that a fact
 %% is true from there on. The only jumps back are to the loop of a receive, whose
 %% message no fact before it is about.
-known_facts(Code) -> known_facts(Code, {0, #{}, none}, #{}, code_at(Code, none, #{})).
+%%
+%% The fourth part of a state is not a fact, for it changes: the pattern of a
+%% binary that is being matched, how far it is, and where each context is.
+known_facts(Code, Opts) ->
+    Started = maps:from_list([{{started, V}, true} || {test, bs_start_match3, _, _, [{y, V}], _} <- Code]),
+    known_facts(Code, {0, #{}, none, {none, [], #{}}}, #{}, code_at(Code, none, maps:merge(Opts, Started))).
+
+%% The parameters of a function that can be a match context instead of a binary:
+%% it starts to match them before anything else.
+context_params(#{code := Code, arity := Arity, next_y := NextY}) ->
+    context_params(Code, case lists:keymember(protect, 1, [I || I <- Code, is_tuple(I)]) of
+        true -> [];
+        false -> lists:usort([V || {test, bs_start_match3, _, _, [{y, V}], _} <- Code, is_integer(V), V < Arity])
+    end, NextY).
+
+context_params(_, [], _) -> [];
+context_params(Code, Vs, NextY) ->
+    try known_facts(Code, #{contexts => #{}, mine => Vs, next_y => NextY}) of
+        _ -> Vs
+    catch
+        throw:{not_a_context, V} -> context_params(Code, Vs -- [V], NextY)
+    end.
 
 %% The steps of the test of a record in one instruction
 tagged_tuples([{test, is_tuple, F, [R]}, {test, test_arity, F, [R, N]}, {get_tuple_element, R, 0, _} = Get,
@@ -1519,7 +1529,8 @@ code_at([I | T], L, At0) ->
     code_at(T, L, At);
 code_at([], _, At) -> At.
 
-known_facts([], _, _, _) -> [];
+known_facts([], _, Ls, At) ->
+    lists:append([[{label, L} | known_facts(Code, S, #{}, At)] || {{other, L}, {Code, S}} <- lists:sort(maps:to_list(Ls))]);
 known_facts([{label, L} = I | T], S0, Ls, At) ->
     case Ls of
         #{L := S1} when S0 =:= dead -> [I | known_facts(T, S1, Ls, At)];
@@ -1529,7 +1540,45 @@ known_facts([{label, L} = I | T], S0, Ls, At) ->
     end;
 known_facts([{Op, _} = I | T], S, Ls, At) when Op =:= protect; Op =:= unprotect -> [I | known_facts(T, S, Ls, At)];
 known_facts([_ | T], dead, Ls, At) -> known_facts(T, dead, Ls, At);
-known_facts([{test, Op, {f, L}, [{y, Y} | More]} | T], {_, Facts, _} = S, Ls, At) when L > 0 ->
+known_facts([{test, empty_binary, F, [{y, Y} = V], X, {Pos, Other}} | T], S, Ls, At) ->
+    case is_map_key({started, Y}, At) of
+        true -> known_facts([{test, bs_start_match3, F, {other, Other}, [V], X}, {bs_get_position, X, Pos, 1}, {test, bs_test_tail2, F, [X, 0]} | T], S, Ls, At);
+        false -> known_facts([{test, is_eq_exact, F, [V, {literal, <<>>}]} | T], S, Ls, At)
+    end;
+known_facts([{moves, Ms} | T], S0, Ls, #{contexts := Contexts} = At) ->
+    Takes = case T of
+        [{Op, _, {f, L}} | _] when Op =:= call; Op =:= call_last_f -> maps:get(L, Contexts, []);
+        [{line, _}, {call, _, {f, L}} | _] -> maps:get(L, Contexts, []);
+        _ -> []
+    end,
+    %% First make the binaries, then move the contexts to where they are to be read.
+    {Ms1, _, _} = pass_contexts(Ms, Takes, S0, At),
+    {Is, _, S1} = whole({moves, Ms1}, S0, At),
+    {Ms2, Seeks, S2} = pass_contexts(Ms, Takes, S1, At),
+    {[], {moves, Ms3}, _} = whole({moves, Ms2}, S2, At),
+    Is ++ Seeks ++ [{moves, Ms3} | known_facts(T, S2, Ls, At)];
+known_facts([I | T], S, Ls, At) ->
+    case bin_step(I, S) of
+        none ->
+            {Is, I1, S1} = whole(I, S, At),
+            Is ++ known_facts_1([I1 | T], S1, Ls, At);
+        {true, Is, S1} -> Is ++ known_facts(T, S1, Ls, At);
+        {false, L} ->
+            L1 = follow(L, S, At),
+            [{jump, {f, L1}} | known_facts(T, dead, reach(L1, S, Ls), At)];
+        {unknown, [], {test, bs_start_match3, _, {other, Other}, Vs, X}, L, Failed, Passed} ->
+            L1 = follow(L, Failed, At),
+            {L2, Ls1} = case is_param(Vs, At) andalso last_steps(maps:get(L1, At), 20, []) of
+                false -> {L1, reach(L1, Failed, Ls)};
+                Code -> {Other, Ls#{{other, Other} => {Code, Failed}}}
+            end,
+            [{test, bs_start_match3, {f, L2}, 0, Vs, X} | known_facts(T, Passed, Ls1, At)];
+        {unknown, Is, I1, L, Failed, Passed} ->
+            L1 = follow(L, Failed, At),
+            Is ++ [setelement(3, I1, {f, L1}) | known_facts(T, Passed, reach(L1, Failed, Ls), At)]
+    end.
+
+known_facts_1([{test, Op, {f, L}, [{y, Y} | More]} | T], {_, Facts, _, _} = S, Ls, At) when L > 0 ->
     V = alias(Y, Facts),
     case answer(Op, V, More, Facts) of
         true -> known_facts(T, S, Ls, At);
@@ -1542,36 +1591,237 @@ known_facts([{test, Op, {f, L}, [{y, Y} | More]} | T], {_, Facts, _} = S, Ls, At
             Ls1 = reach(L1, Failed, Ls),
             [{test, Op, {f, L1}, [{y, V} | More]} | known_facts(T, passed(Op, V, More, S), Ls1, At)]
     end;
-known_facts([{get_tuple_element, {y, Y}, N, {y, D}} | T], S, Ls, At) ->
+known_facts_1([{get_tuple_element, {y, Y}, N, {y, D}} | T], S, Ls, At) ->
     part({get_tuple_element, {y, alias(Y, element(2, S))}, N, {y, D}}, {N, alias(Y, element(2, S))}, D, T, S, Ls, At);
-known_facts([{get_hd, {y, Y}, {y, D}} | T], S, Ls, At) ->
+known_facts_1([{get_hd, {y, Y}, {y, D}} | T], S, Ls, At) ->
     part({get_hd, {y, alias(Y, element(2, S))}, {y, D}}, {hd, alias(Y, element(2, S))}, D, T, S, Ls, At);
-known_facts([{get_tl, {y, Y}, {y, D}} | T], S, Ls, At) ->
+known_facts_1([{get_tl, {y, Y}, {y, D}} | T], S, Ls, At) ->
     part({get_tl, {y, alias(Y, element(2, S))}, {y, D}}, {tl, alias(Y, element(2, S))}, D, T, S, Ls, At);
 %% A path sets each register once, but for the result of a map update.
-known_facts([{move, {y, Y}, {y, D}} = I | T], S, Ls, At) ->
+known_facts_1([{move, {y, Y}, {y, D}} = I | T], S, Ls, At) ->
     [I | known_facts(T, learn({alias, D}, alias(Y, element(2, S)), S), Ls, At)];
-known_facts([{move, Lit, {y, D}} = I | T], S, Ls, At) ->
+known_facts_1([{move, Lit, {y, D}} = I | T], S, Ls, At) ->
     [I | known_facts(T, passed(is_eq_exact, D, [Lit], S), Ls, At)];
-known_facts([{put_tuple2, {y, D}, {list, Es}} = I | T], S, Ls, At) ->
+known_facts_1([{put_tuple2, {y, D}, {list, Es}} = I | T], S, Ls, At) ->
     [I | known_facts(T, learn({arity, D}, length(Es), learn({class, D}, is_tuple, S)), Ls, At)];
-known_facts([{update_record, _, N, _, {y, D}, _} = I | T], S, Ls, At) ->
+known_facts_1([{update_record, _, N, _, {y, D}, _} = I | T], S, Ls, At) ->
     [I | known_facts(T, learn({arity, D}, N, learn({class, D}, is_tuple, S)), Ls, At)];
-known_facts([{get_list, {y, Y}, {y, H}, {y, Tl}} | T], {_, Facts, _} = S, Ls, At) ->
+known_facts_1([{get_list, {y, Y}, {y, H}, {y, Tl}} | T], {_, Facts, _, _} = S, Ls, At) ->
     V = alias(Y, Facts),
     case is_map_key({hd, V}, Facts) orelse is_map_key({tl, V}, Facts) of
         true -> known_facts([{get_hd, {y, V}, {y, H}}, {get_tl, {y, V}, {y, Tl}} | T], S, Ls, At);
         false -> [{get_list, {y, V}, {y, H}, {y, Tl}} | known_facts(T, learn({hd, V}, H, learn({tl, V}, Tl, S)), Ls, At)]
     end;
-known_facts([I | T], S, Ls0, At) ->
+known_facts_1([I | T], S0, Ls0, At) ->
+    %% A loop and an exception come from where contexts may have moved.
+    S = case I of
+        {Op, _, _} when Op =:= loop_rec; Op =:= 'try'; Op =:= 'catch' -> moved(S0);
+        _ -> S0
+    end,
     Ls = lists:foldl(fun(L, Acc) -> reach(L, S, Acc) end, Ls0, jumps(I)),
     [I | known_facts(T, case falls(I) of true -> S; false -> dead end, Ls, At)].
 
-part(I, Key, D, T, {_, Facts, _} = S, Ls, At) ->
+part(I, Key, D, T, {_, Facts, _, _} = S, Ls, At) ->
     case Facts of
         #{Key := R} -> [{move, {y, R}, {y, D}} | known_facts(T, learn({alias, D}, R, S), Ls, At)];
         _ -> [I | known_facts(T, learn(Key, D, S), Ls, At)]
     end.
+
+%% Without what may have changed
+moved({D, Facts, Up, _}) -> {D, Facts, Up, {none, [], #{}}}.
+
+%% ---- Binaries. A context C reads the value V: they are the facts {ctx, V} and
+%% {value_of, C}. A position is the list of the sizes before it, the last one first,
+%% and numbers of bits are added up. Facts, for a position P:
+%%   {at, V, P}          the register with it: something has read up to there
+%%   {seg, V, P, Read}   the register with what it read, or false if it failed
+%%   {nofit, V, P1}      the number of bits after P1 that V does not have
+%%   {tail, V, P}        whether V ends there
+%%   {rest, V, P}        the register with all that follows; {rest_of, R} is {V, P}
+%%   {unit, V, P1, N, U} whether what follows P1 and N bits is a multiple of U
+%%
+%% Gives none, if it is something else; {true, Instructions instead, State};
+%% {false, Label}; or {unknown, Instructions before, Instruction, Label, State if
+%% it fails, State if not}.
+bin_step({test, bs_start_match3, {f, L}, _, [{y, Y}], {y, X}} = I, {_, Facts, _, {_, _, At}} = S) ->
+    V = alias(Y, Facts),
+    case Facts of
+        #{{ctx, V} := C, {at, V, []} := _} -> {true, [], matching(X, [], At, add_fact({alias, X}, C, S))};
+        #{{ctx, V} := false} -> {false, L};
+        _ ->
+            case answer(is_bitstr, V, [], Facts) of
+                false -> {false, L};
+                _ -> {unknown, [], setelement(5, I, [{y, V}]), L, add_fact({ctx, V}, false, S),
+                      matching(X, [], At#{X => []}, add_fact({value_of, X}, V, add_fact({ctx, V}, X, S)))}
+            end
+    end;
+bin_step({bs_get_position, {y, X}, {y, D}, Live}, {_, Facts, _, {X, P, _}} = S) ->
+    {C, V} = context(X, S),
+    case Facts of
+        #{{at, V, P} := _} -> {true, [], S};
+        _ -> {true, [{bs_get_position, {y, C}, {y, D}, Live}], add_fact({at, V, P}, D, S)}
+    end;
+bin_step({bs_get_tail, {y, X}, {y, D}, Live}, {_, Facts, _, {X, P, _}} = S) ->
+    {C, V} = context(X, S),
+    case Facts of
+        #{{rest, V, P} := R} -> {true, [{move, {y, R}, {y, D}}], learn({alias, D}, R, S)};
+        _ ->
+            {Is, S1} = seek(C, V, P, S),
+            {true, Is ++ [{bs_get_tail, {y, C}, {y, D}, Live}], learn({rest, V, P}, D, learn({rest_of, D}, {V, P}, S1))}
+    end;
+bin_step({test, bs_test_tail2, {f, L}, [{y, X}, 0]}, {_, Facts, _, {X, P, _}} = S) ->
+    {C, V} = context(X, S),
+    {N, P1} = split(P),
+    case Facts of
+        #{{tail, V, P} := true} -> {true, [], S};
+        #{{tail, V, P} := false} -> {false, L};
+        _ ->
+            {Is, S1} = seek(C, V, P, S),
+            {unknown, Is, {test, bs_test_tail2, {f, L}, [{y, C}, 0]}, L, learn({tail, V, P}, false, S1),
+             learn({nofit, V, P1}, N + 1, learn({tail, V, P}, true, S1))}
+    end;
+bin_step({test, bs_test_unit, {f, L}, [{y, X}, U]}, {_, Facts, _, {X, P, _}} = S) ->
+    {C, V} = context(X, S),
+    {N, P1} = split(P),
+    Key = {unit, V, P1, N rem U, U},
+    case Facts of
+        #{Key := true} -> {true, [], S};
+        #{Key := false} -> {false, L};
+        _ ->
+            {Is, S1} = seek(C, V, P, S),
+            {unknown, Is, {test, bs_test_unit, {f, L}, [{y, C}, U]}, L, learn(Key, false, S1), learn(Key, true, S1)}
+    end;
+bin_step({test, Op, {f, L}, [{y, X} | Args]}, {_, _, _, {X, P, _}} = S) when Op =:= bs_skip_bits2; Op =:= bs_match_string ->
+    bin_read(Op, Args, none, fun(C) -> {test, Op, {f, L}, [{y, C} | Args]} end, L, X, P, S);
+bin_step({test, Op, {f, L}, Live, [{y, X} | Args], {y, D}}, {_, _, _, {X, P, _}} = S) ->
+    bin_read(Op, Args, D, fun(C) -> {test, Op, {f, L}, Live, [{y, C} | Args], {y, D}} end, L, X, P, S);
+bin_step(_, _) -> none.
+
+bin_read(Op, Args, D, Instr, L, X, P, {_, Facts, _, {_, _, At}} = S) ->
+    {C, V} = context(X, S),
+    {Size, P1} = after_read(Op, Args, P, Facts),
+    Key = {seg, V, P, {Op, case Args of [{y, Y} | More] -> [{y, alias(Y, Facts)} | More]; _ -> Args end}},
+    {N, Before} = split(P1),
+    Fits = case Facts of #{{nofit, V, Before} := M} -> N < M; _ -> true end,
+    case Facts of
+        #{Key := false} -> {false, L};
+        _ when not Fits, is_integer(Size) -> {false, L};
+        #{{at, V, P1} := _} when Op =:= bs_skip_bits2 -> {true, [], matching(X, P1, At, S)};
+        #{Key := true, {at, V, P1} := _} -> {true, [], matching(X, P1, At, S)};
+        #{Key := R, {at, V, P1} := _} -> {true, [{move, {y, R}, {y, D}}], matching(X, P1, At, learn({alias, D}, R, S))};
+        _ ->
+            {Is, S1} = seek(C, V, P, S),
+            Failed = learn(Key, false, moved(S1)),
+            %% These fail only for lack of bits.
+            Sized = is_integer(Size) andalso lists:member(Op, [bs_skip_bits2, bs_get_integer2, bs_get_binary2]),
+            Passed = learn(Key, case D of none -> true; _ -> D end, matching(X, P1, At#{C => P1}, S1)),
+            {unknown, Is, Instr(C), L,
+             case Sized of true -> learn({nofit, V, Before}, N, Failed); false -> Failed end,
+             case is_integer(Size) andalso Size > 0 of true -> learn({tail, V, P}, false, Passed); false -> Passed end}
+    end.
+
+%% The size of a read in bits, if it is known, and the position after it
+after_read(bs_match_string, [Bits, _], P, _) -> {Bits, add_bits(Bits, P)};
+after_read(_, [{integer, N}, Unit, _], P, _) when N >= 0 -> {N * Unit, add_bits(N * Unit, P)};
+after_read(_, [{y, Y}, Unit, _], P, Facts) -> {none, [{alias(Y, Facts), Unit} | P]};
+after_read(Op, Args, P, _) -> {none, [{Op, Args} | P]}.
+
+add_bits(0, P) -> P;
+add_bits(N, P) -> {N0, P1} = split(P), [N0 + N | P1].
+
+split([N | P]) when is_integer(N) -> {N, P};
+split(P) -> {0, P}.
+
+matching(X, P, At, S) -> setelement(4, S, {X, P, At}).
+
+context(X, {_, Facts, _, _}) ->
+    C = alias(X, Facts),
+    {C, maps:get({value_of, C}, Facts)}.
+
+%% Take the context there, if it is not.
+seek(C, V, P, {_, Facts, _, {X, P0, At}} = S) ->
+    case At of
+        #{C := P} -> {[], S};
+        _ -> {[{bs_set_position, {y, C}, {y, maps:get({at, V, P}, Facts)}}], setelement(4, S, {X, P0, At#{C => P}})}
+    end.
+
+%% Arguments that are the rest of what a context reads become the context, if
+%% the function takes it. The function moves it.
+pass_contexts(Ms, [], {_, Facts, _, _} = S, _) -> {[{known_as(A, Facts), X} || {A, X} <- Ms], [], S};
+pass_contexts(Ms, Takes, {_, Facts, _, _} = S0, #{mine := Mine}) ->
+    {Ms1, {Seeks, S, Cs}} = lists:mapfoldl(fun({A, {x, N} = X}, {Is, S, Cs}) ->
+        A1 = known_as(A, Facts),
+        case lists:member(N, Takes) andalso reader(A1, Mine, S) of
+            {C, V, P} ->
+                case lists:member(C, Cs) of
+                    true -> {{A1, X}, {Is, S, Cs}};
+                    false ->
+                        {Is1, S1} = seek(C, V, P, S),
+                        {{{y, C}, X}, {Is1 ++ Is, S1, [C | Cs]}}
+                end;
+            _ -> {{A1, X}, {Is, S, Cs}}
+        end
+    end, {[], S0, []}, Ms),
+    {X0, P0, At} = element(4, S),
+    {Ms1, Seeks, matching(X0, P0, maps:without(Cs, At), S)}.
+
+known_as({y, Y}, Facts) when is_integer(Y); element(1, Y) =:= tmp_y -> {y, alias(Y, Facts)};
+known_as(A, _) -> A.
+
+%% Where a parameter is no binary, the end of the function that others reach with
+%% a context has to be apart: only there its value is as it came.
+is_param([{y, V}], #{mine := Mine}) -> lists:member(V, Mine).
+
+last_steps([{Op, _} | _], _, _) when Op =:= label; Op =:= protect; Op =:= unprotect -> false;
+last_steps([I | T], N, Acc) when N > 0 ->
+    case {jumps(I), falls(I)} of
+        {[], true} -> last_steps(T, N - 1, [I | Acc]);
+        {[], false} -> lists:reverse(Acc, [I]);
+        _ -> false
+    end;
+last_steps(_, _, _) -> false.
+
+%% The context that has this value from a position on
+reader({y, R}, Mine, {_, Facts, _, {_, _, At}}) ->
+    Rest = case Facts of
+        #{{rest_of, R} := VP} -> VP;
+        _ -> case lists:member(R, Mine) of true -> {R, []}; false -> none end
+    end,
+    case Rest of
+        {V, P} ->
+            case Facts of
+                #{{ctx, V} := C, {at, V, P} := _} when C =/= false -> {C, V, P};
+                #{{ctx, V} := C} when C =/= false, map_get(C, At) =:= P -> {C, V, P};
+                _ -> none
+            end;
+        none -> none
+    end;
+reader(_, _, _) -> none.
+
+%% A parameter that may be a context is made a binary again where something else
+%% needs it.
+whole(I, S, #{mine := []}) -> {[], I, S};
+whole(I, {_, Facts, _, _} = S, #{mine := Mine, next_y := NextY}) ->
+    {Uses, _} = uses_defs(I),
+    lists:foldl(fun(V, {Is, I0, S0}) ->
+        case Facts of
+            #{{ctx, V} := false} -> {Is, I0, S0};
+            #{{ctx, V} := C, {at, V, []} := _} ->
+                {Is1, S1} = case element(2, S0) of
+                    #{{whole, V} := _} -> {[], S0};
+                    _ ->
+                        {Seek, Sa} = seek(C, V, [], S0),
+                        {Seek ++ [{bs_get_tail, {y, C}, {y, NextY + V}, 1}], add_fact({whole, V}, true, Sa)}
+                end,
+                {Is ++ Is1, replace({y, V}, {y, NextY + V}, I0), S1};
+            _ -> throw({not_a_context, V})
+        end
+    end, {[], I, S}, [V || V <- Mine, lists:member({y, V}, Uses)]).
+
+replace(A, B, A) -> B;
+replace(A, B, T) when is_tuple(T) -> list_to_tuple(replace(A, B, tuple_to_list(T)));
+replace(A, B, [H | T]) -> [replace(A, B, H) | replace(A, B, T)];
+replace(_, _, T) -> T.
 
 %% Where to go instead of L: past the clauses that cannot match, given the facts.
 %% A part of a value is passed over only if no other label needs its register.
@@ -1579,17 +1829,36 @@ follow(L, S, At) -> follow(maps:get(L, At), L, S, At, 40).
 
 follow([{label, L} | T], _, S, At, N) -> follow(T, L, S, At, N);
 follow([{jump, {f, L}} | _], _, S, At, N) when N > 0 -> follow(maps:get(L, At), L, S, At, N - 1);
-follow([{test, Op, {f, L1}, [{y, Y} | More]} | T], L, {_, Facts, _} = S, At, N) when N > 0, L1 > 0 ->
+follow([{test, Op, {f, L1}, [{y, Y} | More]} | T], L, {_, Facts, _, _} = S, At, N) when N > 0, L1 > 0 ->
     case answer(Op, alias(Y, Facts), More, Facts) of
         true -> follow(T, L, S, At, N - 1);
         false -> follow(maps:get(L1, At), L1, S, At, N - 1);
         unknown -> L
     end;
-follow([{get_tuple_element, {y, Y}, I, {y, D}} | T], L, {_, Facts, _} = S, At, N) when N > 0 ->
+follow([{get_tuple_element, {y, Y}, I, {y, D}} | T], L, {_, Facts, _, _} = S, At, N) when N > 0 ->
     V = alias(Y, Facts),
     Read = maps:get({read, reg_id(D)}, At, L),
     case Facts of
         #{{I, V} := R} when Read =:= L -> follow(T, L, learn({alias, D}, R, S), At, N - 1);
+        _ -> L
+    end;
+follow([{test, empty_binary, {f, L1}, [{y, Y}], _, _} | T], L, {_, Facts, _, _} = S, At, N) when N > 0 ->
+    V = alias(Y, Facts),
+    case Facts of
+        #{{ctx, V} := false} -> follow(maps:get(L1, At), L1, S, At, N - 1);
+        #{{tail, V, []} := false} -> follow(maps:get(L1, At), L1, S, At, N - 1);
+        #{{tail, V, []} := true} -> follow(T, L, S, At, N - 1);
+        _ -> L
+    end;
+follow([I | T], L, S, At, N) when N > 0 ->
+    case bin_step(I, S) of
+        {false, L1} -> follow(maps:get(L1, At), L1, S, At, N - 1);
+        {true, [], S1} -> follow(T, L, S1, At, N - 1);
+        {true, [{move, _, {y, D}}], S1} ->
+            case maps:get({read, reg_id(D)}, At, L) of
+                L -> follow(T, L, S1, At, N - 1);
+                _ -> L
+            end;
         _ -> L
     end;
 follow(_, L, _, _, _) -> L.
@@ -1600,8 +1869,10 @@ alias(Y, Facts) ->
         _ -> Y
     end.
 
-learn(Key, Value, {Depth, Facts, _} = S) when map_size(Facts) < 64 -> {Depth + 1, Facts#{Key => Value}, S};
+learn(Key, Value, {_, Facts, _, _} = S) when map_size(Facts) < 64 -> add_fact(Key, Value, S);
 learn(_, _, S) -> S.
+
+add_fact(Key, Value, {Depth, Facts, _, Match} = S) -> {Depth + 1, Facts#{Key => Value}, S, Match}.
 
 reach(L, S, Ls) ->
     case Ls of
@@ -1609,10 +1880,14 @@ reach(L, S, Ls) ->
         _ -> Ls#{L => S}
     end.
 
-common({D, Facts, _} = S, {D, Facts, _}) -> S;
-common({D1, _, Up}, {D2, _, _} = S2) when D1 > D2 -> common(Up, S2);
-common({D1, _, _} = S1, {D2, _, Up}) when D1 < D2 -> common(S1, Up);
-common({_, _, Up1}, {_, _, Up2}) -> common(Up1, Up2).
+common({_, _, _, {X1, P1, At1}} = S1, {_, _, _, {X2, P2, At2}} = S2) ->
+    {X, P} = case {X1, P1} of {X2, P2} -> {X1, P1}; _ -> {none, []} end,
+    setelement(4, common_facts(S1, S2), {X, P, maps:filter(fun(C, At) -> maps:get(C, At2, none) =:= At end, At1)}).
+
+common_facts({D, Facts, _, _} = S, {D, Facts, _, _}) -> S;
+common_facts({D1, _, Up, _}, {D2, _, _, _} = S2) when D1 > D2 -> common_facts(Up, S2);
+common_facts({D1, _, _, _} = S1, {D2, _, Up, _}) when D1 < D2 -> common_facts(S1, Up);
+common_facts({_, _, Up1, _}, {_, _, Up2, _}) -> common_facts(Up1, Up2).
 
 %% After a test that did not jump
 passed(test_arity, V, [N], S) -> learn({arity, V}, N, S);
@@ -1682,7 +1957,7 @@ answer(Op, V, More, Facts) ->
 %% paths that call. A function that calls nothing has none.
 allocate_registers(Code0, Arity, Tags, NextLbl0) ->
     Params = {moves, [{{x, I}, {y, I}} || I <- lists:seq(0, Arity - 1)]},
-    Code = mark_calls(tagged_tuples(known_facts(Code0))),
+    Code = mark_calls(tagged_tuples(Code0)),
     {Is, NextLbl} = place_frames([Params | Code], NextLbl0),
     try assign_registers(Is, #{}, Arity, Tags) of
         Res -> make_selects(Res, NextLbl)
@@ -1848,7 +2123,7 @@ uses_defs({put_tuple2, D, {list, Es}}) -> {Es, [D]};
 uses_defs({gc_bif, _, _, _, Es, D}) -> {Es, [D]};
 uses_defs({bif, _, _, Es, D}) -> {Es, [D]};
 uses_defs({test, _, _, Es}) -> {Es, []};
-uses_defs({test, _, _, _, Es, D}) -> {Es, [D]};
+
 uses_defs({Op, _, S, D, _, {list, Es}}) when Op =:= put_map_assoc; Op =:= put_map_exact -> {[S | Es], [D]};
 uses_defs({put_record, _, _, S, D, _, {list, Es}}) -> {[S | Es], [D]};
 uses_defs({update_record, _, _, S, D, {list, Es}}) -> {[S | Es], [D]};
@@ -1859,6 +2134,10 @@ uses_defs({get_map_elements, _, S, {list, Es}}) ->
     {[S | Ks], Ds};
 uses_defs({bs_create_bin, _, _, _, _, D, {list, Es}}) -> {Es, [D]};
 uses_defs({bs_get_tail, S, D, _}) -> {[S], [D]};
+uses_defs({bs_get_position, S, D, _}) -> {[S], [D]};
+uses_defs({bs_set_position, S, P}) -> {[S, P], []};
+uses_defs({test, empty_binary, _, Es, _, _}) -> {Es, []};
+uses_defs({test, _, _, _, Es, D}) -> {Es, [D]};
 uses_defs({make_fun3, _, _, _, D, {list, Es}}) -> {Es, [D]};
 uses_defs({select_val, S, _, _}) -> {[S], []};
 uses_defs({wait_timeout, _, S}) -> {[S], []};
@@ -1996,6 +2275,16 @@ unused(I, Live) when element(1, I) =:= move; element(1, I) =:= get_hd; element(1
     case needed(element(tuple_size(I), I), Live) of
         true -> I;
         false -> none
+    end;
+unused({Op, _, D, _} = I, Live) when Op =:= bs_get_tail; Op =:= bs_get_position ->
+    case needed(D, Live) of
+        true -> I;
+        false -> none
+    end;
+unused({test, Op, F, _, Args, D} = I, Live) when Op =:= bs_get_integer2; Op =:= bs_get_binary2 ->
+    case needed(D, Live) of
+        true -> I;
+        false -> {test, bs_skip_bits2, F, Args}
     end;
 unused(I, _) -> I.
 
@@ -2158,6 +2447,7 @@ live_position({bs_create_bin, _, _, _, _, _, _}) -> 4;
 live_position({Op, _, _, _, _, _}) when Op =:= put_map_assoc; Op =:= put_map_exact -> 5;
 live_position({put_record, _, _, _, _, _, _}) -> 6;
 live_position({bs_get_tail, _, _, _}) -> 4;
+live_position({bs_get_position, _, _, _}) -> 4;
 live_position(_) -> none.
 
 %% In reverse order
@@ -2486,6 +2776,9 @@ encode_instr({gc_bif, Bif, Fail, Live, Args, Dst}, D) ->
     enc_op(Op, [Fail, Live, {extfunc, erlang, Bif, Arity} | Args ++ [Dst]], D);
 encode_instr({test, Cond, Fail, Live, [Ctx | Ops], Dst}, D) ->
     enc_op(Cond, [Fail, Ctx, Live | Ops ++ [Dst]], D);
+%% The OTP 29 loader has no instruction of its own for this any more.
+encode_instr({test, bs_test_unit, Fail, [Ctx, U]}, D) ->
+    enc_op(bs_match, [Fail, Ctx, {list, [{atom, ensure_at_least}, 0, U]}], D);
 encode_instr({test, Cond, Fail, Ops}, D) ->
     enc_op(Cond, [Fail | Ops], D);
 encode_instr({make_fun3, {f, Lbl}, _, _, Dst, {list, Env}}, D0) ->
@@ -2812,6 +3105,7 @@ opcode(make_fun3, 3) -> 171;
 opcode(init_yregs, 1) -> 172;
 opcode(bs_create_bin, 6) -> 177;
 opcode(nif_start, 0) -> 179;
+opcode(bs_match, 3) -> 182;
 opcode(badrecord, 1) -> 180;
 opcode(update_record, 5) -> 181;
 opcode(bif3, 6) -> 185;
