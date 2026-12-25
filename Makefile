@@ -8,7 +8,7 @@ VM_SRCS = vm/kylix_vm.rs vm/kylix_bif.rs
 ERTS = erts-17.1.4
 ERTS_LIB = lib/$(ERTS)
 OS_MON = os_mon-2.12.2
-PROGRAMS = erl erlexec dyn_erl erlc escript epmd
+PROGRAMS = erl erlexec dyn_erl erlc escript epmd dialyzer typer
 
 all: bootstrap shim vm test
 
@@ -426,14 +426,15 @@ test-otp-libs:
 	@test "$$(cat build/otp-libs/failures)" = 0
 
 .PHONY: test-otp-full
+# LIBS=official: with the modules of OTP compiled by the official compiler.
 test-otp-full: export OTP_MODULE := $(MODULE)
-test-otp-full: REPORT := build/otp-libs/$(if $(MODULE),module,full).tsv
+test-otp-full: REPORT := build/otp-libs/$(if $(MODULE),module,full)$(addprefix -,$(LIBS)).tsv
 test-otp-full:
 	@mkdir -p build/otp-libs
-	docker build --target otp-suite --quiet -t kylix-otp-suite:$(VERSION) .
-	docker run --rm --init --env OTP_MODULE --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=256m,mode=1777 \
-		--cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g --ulimit core=0 \
-		kylix-otp-suite:$(VERSION) > $(REPORT).tmp
+	docker build --target otp-suite$(addprefix -,$(LIBS)) --quiet -t kylix-otp-suite$(addprefix -,$(LIBS)):$(VERSION) .
+	docker run --rm --init --env OTP_MODULE --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=1g,mode=1777 \
+		--cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 4g --ulimit core=0 \
+		kylix-otp-suite$(addprefix -,$(LIBS)):$(VERSION) > $(REPORT).tmp
 	@mv $(REPORT).tmp $(REPORT)
 	@awk -F '\t' 'NR>1 {n[$$6]++} END {for (s in n) print s, n[s]; exit (NR<2 || n["pass"] + n["same_error"] + n["same_exception"] != NR-1)}' $(REPORT)
 

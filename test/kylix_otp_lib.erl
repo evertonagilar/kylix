@@ -11,9 +11,9 @@ runtime() ->
     %% Applications that programs depend on. The module cases do not cover them.
     ok = asn1_headers(),
     %% Some include files of other applications by the paths of the source tree.
-    [ok = file:make_symlink(filename:basename(code:lib_dir(A)), code:lib_dir() ++ "/" ++ atom_to_list(A)) || A <- [kernel, stdlib]],
+    [ok = file:make_symlink(filename:basename(code:lib_dir(A)), code:lib_dir() ++ "/" ++ atom_to_list(A)) || A <- [kernel, stdlib, compiler]],
     [build_app(A) || A <- [asn1, public_key, os_mon, xmerl, syntax_tools, compiler, odbc, parsetools, tools,
-                           runtime_tools, eunit, tftp, reltool, edoc, ssh]],
+                           runtime_tools, eunit, tftp, reltool, edoc, ssh, dialyzer]],
     build_erts(),
     build_tree().
 
@@ -103,7 +103,7 @@ build_app(App) ->
     ok = file:write_file(AppFile ++ ".deps", [[atom_to_list(A),"\n"] || A <- Dependencies]),
     Vsn = proplists:get_value(vsn, Props, "0"),
     ExtraDefs = case App of
-        ssl -> [{d, 'VSN', Vsn}];
+        _ when App =:= ssl; App =:= dialyzer -> [{d, 'VSN', Vsn}];
         compiler -> [{d, 'COMPILER_VSN', Vsn}];
         crypto -> [{d, 'CRYPTO_VSN', Vsn}];
         %% merl_transform cannot transform itself.

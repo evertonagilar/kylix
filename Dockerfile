@@ -88,7 +88,17 @@ COPY test/kylix_otp_suite.erl ./
 RUN erlc -o oracle kylix_otp_suite.erl && ./kylix_vm -pa stage3 -main kylix_beam -o . kylix_otp_suite.erl
 ENV ERL_CRASH_DUMP=/dev/null HOME=/tmp LANG=C.UTF-8
 USER 65534:65534
+# Where the virtual machine leaves what does not fit in its memory.
+ENV KYLIX_SWAP=/tmp
 ENTRYPOINT ["./kylix_vm", "-pa", "/kylix/build", "-main", "kylix_otp_suite"]
+
+# The same cases with the modules of OTP that the official compiler made: it uses instructions that Kylix never emits.
+FROM otp-suite AS otp-suite-official
+USER root
+RUN for d in otp/lib/*/ebin; do a=${d#otp/lib/}; a=/usr/local/lib/erlang/lib/${a%/ebin}/ebin; \
+      case $a in */erts-*) continue;; esac; \
+      for f in $d/*.beam; do b=${f##*/}; test $b = compile.beam || test ! -f $a/$b || cp $a/$b $f; done; done
+USER 65534:65534
 
 
 FROM compiler AS ems-build
