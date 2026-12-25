@@ -4,6 +4,8 @@ Um compilador **Erlang/OTP 29** minimalista e *self-hosting* em **apenas 3 arqui
 
 ## Arquitetura (3 arquivos de compilador + 2 arquivos de VM)
 
+Para experimentar, siga os [primeiros passos](docs/COMECAR.md): compilar, gerar um executável e subir um site.
+
 O [manual de arquitetura](docs/ARQUITETURA.md) explica o projeto para quem está chegando: como o código é gerado, como a VM funciona e como alterar cada parte.
 
 ### Compilador (3 arquivos Erlang)
@@ -65,7 +67,7 @@ A VM usa um único núcleo e roda somente em Linux.
 ## Usar o Kylix como o Erlang do computador
 
 `make wrapper` cria links em `~/.local` (ou em `PREFIX`) para a árvore do Kylix, que tem a
-mesma organização e os mesmos nomes de uma instalação do OTP 29: `erl`, `erlc`, `escript` e
+mesma organização e os mesmos nomes de uma instalação do OTP 29: `erl`, `erlc`, `escript`, `kylix` e
 `epmd`. O `rebar3` e os projetos usam o Kylix sem saber. Nenhum outro Erlang pode vir antes
 no `PATH`, e o alvo confere isso.
 

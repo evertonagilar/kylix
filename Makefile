@@ -324,7 +324,7 @@ docker-down:
 # names of an official installation. Projects build without knowing about it.
 .PHONY: wrapper unb-servicos
 PREFIX ?= $(HOME)/.local
-WRAPPED = erl erlc escript epmd
+WRAPPED = erl erlc escript epmd kylix
 wrapper: vm
 	@mkdir -p "$(PREFIX)/bin" "$(PREFIX)/lib"
 	@for f in lib/erlang $(WRAPPED:%=bin/%); do \
