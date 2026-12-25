@@ -6671,7 +6671,8 @@ pub mod ets {
         /// The rows of each key from `from` on, until `f` is false. Those that no pattern matches may be
         /// left out, and the elements without their bit in `columns` may be [].
         fn visit(&self, from: Option<&Term>, back: bool, patterns: &[&Pattern], columns: u64, f: &mut dyn FnMut(&[Term]) -> bool);
-        /// The size that ets:info/2 tells, in words.
+        /// The size that ets:info/2 tells, in words. Programs limit their caches by it, some of them
+        /// asking before each row goes in: it is about what the table takes, and known without looking.
         fn words(&self) -> usize;
         /// Called once a second.
         fn cool(&mut self) {}
@@ -6687,8 +6688,6 @@ pub mod ets {
     }
 
     pub fn cool(vm: &mut Vm) { for tab in vm.ets_tables.values_mut() { tab.rows.cool(); } }
-
-    fn row_words(row: &Term) -> usize { 8 + if let Term::Tuple(t) = row { t.len() } else { 0 } }
 
     /// Key of a table: ordered_set compares 1 and 1.0 as equal, the others do not.
     #[derive(Clone)]
@@ -6730,7 +6729,7 @@ pub mod ets {
             let at = from.map_or(Bound::Unbounded, |k| Bound::Included(self.key(k)));
             if back { self.rows.range((Bound::Unbounded, at)).rev().all(|(_, r)| f(r)); } else { self.rows.range((at, Bound::Unbounded)).all(|(_, r)| f(r)); }
         }
-        fn words(&self) -> usize { self.rows.values().flatten().map(row_words).sum() }
+        fn words(&self) -> usize { self.rows.values().flatten().map(|r| 4 + term_words(r)).sum() }
     }
 
     /// Rows as bytes, one block for those of a key. A row is packed when it enters the table. One that
@@ -6966,10 +6965,13 @@ pub mod ets {
         const SMALL: usize = 3;
         const WHAT: usize = 3;
 
-        struct Ready { keypos: usize, exact: bool, used: Cell<bool>, rows: Vec<Term> }
+        /// `words` is what the rows took when they were packed, until they are again. `stale`: something
+        /// other than small integers and atoms changed since then.
+        struct Ready { keypos: usize, exact: bool, used: Cell<bool>, words: usize, stale: bool, rows: Vec<Term> }
         struct Probe<'a> { key: &'a Term, exact: bool }
 
-        /// A block has its size, the position of the key, flags, the number of rows and the rows.
+        /// A block has its size, the position of the key, flags, the number of rows and the rows. With
+        /// terms as they are, their size in words is at the end.
         const HEAD: usize = 6;
         const EXACT: u8 = 1;
         const HAS_RAW: u8 = 2;
@@ -7128,6 +7130,20 @@ pub mod ets {
                 }
             }
 
+            /// What it takes, in words.
+            fn words(&self) -> usize {
+                match self.what() {
+                    READY => self.ready().unwrap().words,
+                    SMALL => 4,
+                    PROBE => 0,
+                    _ => {
+                        let b = self.block();
+                        let raws = if b[5] & HAS_RAW != 0 { u64::from_ne_bytes(b[b.len() - 8..].try_into().unwrap()) } else { 0 };
+                        4 + b.len().div_ceil(8) + raws as usize
+                    }
+                }
+            }
+
             fn clear(&self) {
                 match self.what() {
                     // SAFETY: it was a Box, and the word that had it gets another value.
@@ -7149,7 +7165,8 @@ pub mod ets {
 
             fn set_ready(&self, r: Ready) { self.clear(); self.word.set(Box::into_raw(Box::new(r)) as usize | READY); }
 
-            fn pack(&self, rows: &[Term], keypos: usize, exact: bool) {
+            /// `known`: the words of these rows, if they were packed before.
+            fn pack(&self, rows: &[Term], keypos: usize, exact: bool, known: Option<usize>) {
                 let mut w = Writer::default();
                 w.out.extend([0; HEAD]);
                 w.number(rows.len() as u64);
@@ -7157,6 +7174,11 @@ pub mod ets {
                     let Term::Tuple(row) = row else { unreachable!() };
                     w.tuple(row);
                     for t in row.iter() { w.term(t); }
+                }
+                if !w.raws.is_empty() {
+                    let own = 4 + (w.out.len() + 8).div_ceil(8);
+                    let raws = known.map_or_else(|| w.raws.iter().map(|(_, t)| term_words(t)).sum(), |n| n.saturating_sub(own));
+                    w.out.extend((raws as u64).to_ne_bytes());
                 }
                 let size = w.out.len();
                 let exact = if exact { EXACT } else { 0 };
@@ -7209,11 +7231,20 @@ pub mod ets {
             hot: RefCell<VecDeque<Term>>,
             /// Blocks read a short time ago.
             recent: [Cell<usize>; 8],
+            words: Cell<usize>,
+        }
+
+        /// Whether the rows are the same, but for small integers and atoms.
+        fn alike(a: &Term, b: &Term) -> bool {
+            // SAFETY: only the bytes of the two terms are read: who they are, and not what they have.
+            let id = |t: &Term| unsafe { *(t as *const Term as *const [u64; 2]) };
+            let (Term::Tuple(a), Term::Tuple(b)) = (a, b) else { return false };
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.is_plain() && b.is_plain() || id(a) == id(b))
         }
 
         impl Packed {
             pub fn new(keypos: usize, exact: bool) -> Self {
-                Packed { keypos, exact, rows: BTreeMap::new(), hot: RefCell::default(), recent: Default::default() }
+                Packed { keypos, exact, rows: BTreeMap::new(), hot: RefCell::default(), recent: Default::default(), words: Cell::default() }
             }
 
             fn find(&self, key: &Term) -> Option<&Slot> {
@@ -7227,9 +7258,12 @@ pub mod ets {
                 self.recent[word >> 4 & 7].replace(word) == word
             }
 
+            /// The words of a slot were `before`.
+            fn count(&self, before: usize, slot: &Slot) { self.words.set((self.words.get() + slot.words()).saturating_sub(before)); }
+
             fn warm(&self, slot: &Slot, key: &Term, rows: Vec<Term>) {
                 let was = slot.what() == READY;
-                slot.set_ready(Ready { keypos: self.keypos, exact: self.exact, used: Cell::new(false), rows });
+                slot.set_ready(Ready { keypos: self.keypos, exact: self.exact, used: Cell::new(false), words: slot.words(), stale: false, rows });
                 if !was { self.hot.borrow_mut().push_back(key.clone()); }
             }
 
@@ -7244,8 +7278,9 @@ pub mod ets {
                     if r.used.replace(false) { self.hot.borrow_mut().push_back(key); continue; }
                     // Many rows of a key stay as they are: a change to one would pack them all again.
                     if r.rows.len() > GROUP || self.keypos > 255 { continue; }
-                    let rows = r.rows.clone();
-                    slot.pack(&rows, self.keypos, self.exact);
+                    let (rows, before) = (r.rows.clone(), r.words);
+                    slot.pack(&rows, self.keypos, self.exact, (!r.stale).then_some(before));
+                    self.count(before, slot);
                 }
             }
 
@@ -7263,7 +7298,7 @@ pub mod ets {
 
         impl Rows for Packed {
             fn keys(&self) -> usize { self.rows.len() }
-            fn clear(&mut self) { self.rows.clear(); self.hot.borrow_mut().clear(); }
+            fn clear(&mut self) { self.rows.clear(); self.hot.borrow_mut().clear(); self.words.set(0); }
             fn has(&self, k: &Term) -> bool { self.find(k).is_some() }
 
             fn get(&self, k: &Term) -> Vec<Term> {
@@ -7296,15 +7331,16 @@ pub mod ets {
                 let probe = Probe { key, exact };
                 let again = match self.rows.entry(Slot::probe(&probe)) {
                     Entry::Vacant(e) => {
-                        if keypos > 255 { e.key().set_ready(Ready { keypos, exact, used: Cell::new(false), rows: vec![row] }); }
-                        else { e.key().pack(&[row], keypos, exact); }
+                        if keypos > 255 { e.key().set_ready(Ready { keypos, exact, used: Cell::new(false), words: 4 + term_words(&row), stale: false, rows: vec![row] }); }
+                        else { e.key().pack(&[row], keypos, exact, None); }
+                        self.words.set(self.words.get() + e.key().words());
                         e.insert(());
                         return true;
                     }
                     Entry::Occupied(e) => {
                         let slot = e.key();
                         let ready = slot.what() == READY;
-                        slot.set_ready(Ready { keypos, exact, used: Cell::new(ready), rows: vec![row] });
+                        slot.set_ready(Ready { keypos, exact, used: Cell::new(ready), words: slot.words(), stale: true, rows: vec![row] });
                         ready
                     }
                 };
@@ -7319,7 +7355,8 @@ pub mod ets {
                     change(&mut rows);
                     if rows.is_empty() { return; }
                     let slot = Slot::probe(&probe);
-                    if self.keypos > 255 { self.warm(&slot, key, rows); } else { slot.pack(&rows, self.keypos, self.exact); }
+                    if self.keypos > 255 { self.warm(&slot, key, rows); } else { slot.pack(&rows, self.keypos, self.exact, None); }
+                    self.count(0, &slot);
                     self.rows.insert(slot, ());
                     return;
                 };
@@ -7331,8 +7368,14 @@ pub mod ets {
                 // SAFETY: nobody else has the rows: this has the table for itself, and `change` does not see it.
                 let ready = unsafe { &mut *(slot.address() as *mut Ready) };
                 ready.used.set(true);
-                let first = ready.rows[0].clone();
+                let (first, many) = (ready.rows[0].clone(), ready.rows.len());
                 change(&mut ready.rows);
+                let now = ready.rows.len();
+                if now != many || many > 1 || !alike(&first, &ready.rows[0]) { ready.stale = true; }
+                // Many rows are not packed again: the others say how much each one takes.
+                let words = ready.words * now / many;
+                self.words.set((self.words.get() + words).saturating_sub(ready.words));
+                ready.words = words;
                 if ready.rows.is_empty() {
                     // The key is in the first row, and the place in the tree is found by it.
                     ready.rows.push(first);
@@ -7343,7 +7386,10 @@ pub mod ets {
 
             fn remove(&mut self, k: &Term) -> Vec<Term> {
                 let mut rows = vec![];
-                if let Some((slot, _)) = self.rows.remove_entry(&Slot::probe(&Probe { key: k, exact: self.exact })) { slot.rows(&mut rows); }
+                if let Some((slot, _)) = self.rows.remove_entry(&Slot::probe(&Probe { key: k, exact: self.exact })) {
+                    self.words.set(self.words.get().saturating_sub(slot.words()));
+                    slot.rows(&mut rows);
+                }
                 rows
             }
 
@@ -7367,15 +7413,7 @@ pub mod ets {
                 }
             }
 
-            fn words(&self) -> usize {
-                self.rows.keys().map(|s| match s.ready() {
-                    Some(r) => r.rows.iter().map(row_words).sum::<usize>(),
-                    None => {
-                        let (n, mut r) = s.packed_rows();
-                        (0..n).map(|_| { let n = r.tuple(); for _ in 0..n { r.skip(&mut |_| {}); } 8 + n }).sum()
-                    }
-                }).sum()
-            }
+            fn words(&self) -> usize { self.words.get() }
 
             fn cool(&mut self) { self.pack_idle(0); }
         }

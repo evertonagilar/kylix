@@ -25,6 +25,7 @@ run() ->
         {comprehensions_otp29, fun test_comprehensions/0},
         {maybe_expr, fun test_maybe/0},
         {ets_pdict_etf_md5, fun test_ets_etf_md5/0},
+        {ets_memory, fun test_ets_memory/0},
         {links_monitors_timers, fun test_links_monitors_timers/0},
         {gen_server_otp, fun test_gen_server_otp/0},
         {supervisor_otp, fun test_supervisor_otp/0},
@@ -254,6 +255,26 @@ maybe_add(A, B) ->
     else
         {error, Reason} -> {error, Reason}
     end.
+
+%% Programs limit their caches by this size: it follows what goes in and out, and asking does not depend on the rows.
+test_ets_memory() ->
+    [begin
+        T = ets:new(t, [Kind]), Empty = ets:info(T, memory),
+        Row = fun(I) -> {I, 1, lists:duplicate(400, I * 1000), <<I:4000>>} end,
+        [ets:insert(T, Row(I)) || I <- lists:seq(1, 1000)],
+        Full = ets:info(T, memory),
+        true = Full - Empty > 100 * 1000 andalso Full - Empty < 1000 * 1000,
+        [begin ets:lookup(T, I), ets:lookup(T, I) end || I <- lists:seq(1, 1000)],
+        Kind =:= set andalso [ets:update_counter(T, I, {2, 1}) || I <- lists:seq(1, 1000)],
+        Full = ets:info(T, memory),
+        [ets:delete(T, I) || I <- lists:seq(1, 500)],
+        Half = ets:info(T, memory),
+        true = abs((Full - Empty) - 2 * (Half - Empty)) < 20000,
+        ets:match_delete(T, {'_', '_', '_', '_'}),
+        true = ets:info(T, memory) - Empty < 3000,
+        ets:delete(T)
+    end || Kind <- [set, ordered_set, bag]],
+    ok.
 
 test_ets_etf_md5() ->
     T = ets:new(vm_test_tab, [set, named_table]),

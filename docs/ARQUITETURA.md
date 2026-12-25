@@ -437,6 +437,8 @@ Pontos a conhecer ao mexer nesse código:
 | `packed` | O padrão: linhas compactadas em bytes |
 | `terms` | Linhas como termos, para comparar |
 
+**Tamanho de uma tabela.** `ets:info(T, memory)` é um contador, mantido quando uma linha é empacotada ou sai, e diz o que a tabela ocupa no Kylix. Há programas que limitam seus caches por ele e o consultam a cada inserção, como o CouchDB, então ele não pode percorrer as linhas nem dizer menos do que o real.
+
 No modo `packed`, o uso decide a forma da linha:
 
 - **Linha nova** entra compactada em um só bloco, sem ponteiros. Inteiros pequenos, átomos comuns e tamanhos ocupam 1 byte.
@@ -695,6 +697,7 @@ O submódulo `dist` faz o que o `dist.c` faz no OTP: leva os sinais entre nós j
 
 - **Pacotes.** Cada sinal é um pacote com uma tupla de controle e, às vezes, um segundo termo. A VM não pede cache de átomos nem fragmentos, então nenhum pacote depende do anterior.
 - **Pids de outros nós.** Continuam sendo um `u64`: o bit 63 marca que é externo e o resto guarda o nó, o serial e o número. Os que não cabem vão para uma tabela.
+- **Pids de uma execução anterior.** Um programa pode guardar um pid em disco e reiniciar com o mesmo nome de nó. A *creation*, que muda a cada início, mostra que aquele processo acabou: `monitor` e `link` respondem `noproc`. Com `noconnection` o programa esperaria a volta dele, e o RabbitMQ segurava até 200 mensagens assim.
 - **Ordem.** Pids e portas são comparados primeiro pelo número e só depois pelo nó, para que todos os nós ordenem igual. O `global` depende disso para suas travas.
 - **Funs desconhecidas.** Uma fun de uma versão de módulo que não existe aqui vira `FunVal::Unknown`: pode ser guardada, comparada e reenviada, mas não chamada.
 
