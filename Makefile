@@ -201,6 +201,13 @@ test-fuzz: bootstrap vm
 	erlc -o build/test test/kylix_fuzz_test.erl
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_fuzz_test:run().'
 
+# The code generated for the libraries of OTP, checked by its beam_validator.
+.PHONY: test-valid
+test-valid: bootstrap
+	@mkdir -p build/test
+	erlc -o build/test test/kylix_valid_test.erl
+	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_valid_test:run([stdlib, kernel, compiler, ssl, public_key, crypto, inets, mnesia, sasl, asn1, xmerl, ssh, parsetools, tools, syntax_tools]).'
+
 test-bifs: bootstrap vm
 	@mkdir -p build/test build/bif_test
 	erlc -o build/test test/kylix_bif_test.erl
@@ -300,7 +307,7 @@ test-tls: vm
 		timeout 90 $$2 -noinput -eval "kylix_tls_test:main([client,\"$$d\"])"; } && \
 		run $(KYLIX_ERL) $(OTHER) && run $(OTHER) $(KYLIX_ERL)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-flash test-types test-build test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-flash test-types test-valid test-build test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db

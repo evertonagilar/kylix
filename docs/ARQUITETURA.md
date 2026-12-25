@@ -145,12 +145,14 @@ O gerador dá a cada valor um registrador próprio, sem se preocupar com quantos
 
 Um valor que atravessa uma chamada vai para a pilha (`{y,N}`). Os outros ficam em `{x,N}`. As marcas de `try` ocupam o fim do quadro, com a mais interna primeiro: ao procurar quem trata uma exceção, a VM percorre os registradores Y em ordem e encontra o tratador certo.
 
-Os `.beam` também rodam no Erlang oficial, que tem coletor de lixo. Por isso as instruções que alocam informam quantos registradores X têm valor, e `fill` preenche os que estiverem vazios. O `beam_validator` do OTP confere essas regras e é a melhor ferramenta para testar mudanças aqui.
+Os `.beam` também rodam no Erlang oficial, que tem coletor de lixo. Por isso as instruções que alocam informam quantos registradores X têm valor, e `fill` preenche os que estiverem vazios. O `beam_validator` do OTP confere essas regras e é a melhor ferramenta para testar mudanças aqui (`make test-valid`). A opção `to_asm`, junto com `binary`, devolve o código no formato que ele lê. Um erro nessas regras não aparece na nossa VM, mas pode corromper a memória do Erlang oficial, e impede o `khepri` do RabbitMQ de extrair funções.
 
 #### Técnicas de geração de código
 
 - **Chamadas de cauda.** O parâmetro `IsTail` acompanha toda a geração e diz se a expressão é a última da função. Nesse caso a chamada vira `call_last`, que libera a pilha antes de saltar.
 - **Resultado direto no destino.** Se o próximo passo só guardaria `{x,0}` em `{y,3}`, `move_result` altera a instrução anterior para escrever logo em `{y,3}`.
+- **Leitura de binários compartilhada.** Se várias cláusulas começam pelos mesmos campos de um binário, eles são lidos uma vez só. Uma função recursiva que consome um binário recebe a posição de leitura (*match context*) em vez de um pedaço novo a cada volta. `context_params` descobre quais parâmetros aceitam isso.
+- **Um mapa, uma instrução.** Alterar vários campos de um mapa ou record gera uma instrução com todos eles, com as chaves na ordem do OTP: a primeira que falta é a que aparece no erro.
 - **Operadores como instruções.** `A + B` vira `gc_bif '+'`, e não uma chamada de função. A lista está em `is_inline_bif`.
 - **Guards como testes.** `when X > 0` vira uma instrução de comparação com desvio, sem criar `true` ou `false`.
 
@@ -258,7 +260,7 @@ Todo valor Erlang é um `Term`, um `enum` de Rust com 16 bytes:
 | Tipo | Representação |
 | :--- | :--- |
 | Lista | Corrente de pedaços de até 256 bytes, achados por uma tabela. Ver [LISTAS.md](LISTAS.md) |
-| Tupla | Vetor de termos |
+| Tupla | Um só bloco (`Tuple`): contador e tamanho (8 bytes) e depois os termos. Uma tupla de dois elementos ocupa 48 bytes |
 | Mapa | Árvore balanceada que compartilha nós entre versões. Alterar uma chave num mapa grande cria poucos nós novos |
 | Binário de até 64 bytes | Um só bloco: contador e tamanho (8 bytes) e depois os bytes. Um pedaço é uma cópia |
 | Binário maior | Referência aos bytes, com posição e tamanho em bits. Um pedaço com mais de 64 bytes aponta para os mesmos bytes. Acrescentar ao fim, como em `<<Acc/binary, X>>`, escreve depois dos bytes que já estão lá, sem copiá-los: quem tinha o valor antigo não vê os novos |
@@ -323,7 +325,7 @@ Pontos a conhecer ao mexer nesse código:
 
 - **O paginador não toca na memória que administra**, nem usa o alocador global. Por isso ele pode rodar dentro do tratador de sinal, em qualquer ponto do programa.
 - **O kernel não traz páginas de volta.** Uma chamada como `read` com um endereço de página ausente falharia com `EFAULT`. O módulo define `read`, `write`, `recvfrom`, `poll` e outras com os nomes da biblioteca C, e cada uma traz as páginas antes de chamar a original. Uma chamada nova que recebe um ponteiro para o heap, inclusive o nome de um arquivo, precisa entrar na lista `calls!`.
-- **Fork.** As páginas são compartilhadas com o processo filho até o `exec`, então o filho usa cópias próprias (`bring_in_child`). Dois processos que continuam vivos depois de um `fork` não podem ter os mesmos pools: `erl -detached` se separa antes de eles existirem (`detach`), e `epmd`, `memsup` e `cpu_sup` não usam pools.
+- **Sem `fork`.** Pai e filho teriam as mesmas páginas, e o filho não poderia trazer as que lhe faltam. Os programas externos começam por `posix_spawn`, e a trava do paginador fica presa até o `exec`, para que ninguém retire as páginas dos argumentos. Por isso não use `pre_exec` em um `Command`: ele obriga o Rust a usar `fork`. `erl -detached` se separa antes de os pools existirem (`detach`), e `epmd`, `memsup` e `cpu_sup` não usam pools.
 - **A pilha da VM também fica nos pools** (`with_stack`), porque um termo com muitos níveis a faz crescer. Três regras a protegem: os 64 KB de cada lado do topo atual nunca saem (`fixed`), o tratador de sinal usa outra pilha, e `locked` toca nos 64 KB seguintes antes de fechar a trava. Sem essa última, o primeiro uso de uma página com a trava fechada esperaria para sempre.
 - **Processos filhos** nascem de uma thread auxiliar (`port_program::launch`), que tem pilha própria: até o `exec`, o filho divide a memória com o pai e não pode usar a pilha dos pools.
 - **A memória da OpenSSL** vem dos pools (`for_library`), pedida com `CRYPTO_set_mem_functions` assim que a biblioteca é aberta.
@@ -437,6 +439,8 @@ demais     índice
 
 Ler um operando é escolher um endereço base e somar um índice, sem testar o tipo do operando. Os rótulos viram a posição da operação de destino.
 
+Depois da tradução, `join` junta grupos que aparecem sempre seguidos em uma só operação: várias cópias (`Moves`), cópias e uma chamada (`MovesCall`), os elementos de uma tupla (`Elements`). Antes disso, cópias eram 30% das operações executadas. As operações originais continuam no lugar, porque um salto pode chegar ao meio do grupo.
+
 ### 7.2 Análise de último uso
 
 A função `liveness` percorre cada função de trás para frente e descobre quais registradores ainda serão lidos após cada instrução. Se um registrador não será mais lido, sua leitura recebe a marca `LAST`.
@@ -468,25 +472,33 @@ Uma função de `direct` devolve `None` quando não pode atender. Nesse caso os 
 | Destino guardado no ponto de chamada | `Link`, `direct` | *Inline caches* de JavaScript |
 | Páginas por tamanho de bloco | `memory` | mimalloc |
 | Memória fixa, páginas compactadas e arquivo | `memory::pools` | A memória virtual do Linux, com zswap |
+| Operações vizinhas em uma só | `join` | *Superinstructions* de Forth |
 | Quadros iguais com um contador | `push_frame`, `PutLists` | |
 | Stack trace sob demanda | `raw_stack`, `cook` | A própria BEAM |
 | Comparação de átomos pelos 8 primeiros bytes | `cmp_atoms` | |
 
 ### 7.5 Desempenho
 
-Medições de 23/12/2026 contra o OTP 29, em microssegundos por operação. Valores menores são melhores. Elas servem de ordem de grandeza e variam com a máquina.
+Medições de 25/12/2026 contra o OTP 29.2.1 com JIT, em milissegundos por teste. Valores menores são melhores. Elas servem de ordem de grandeza e variam com a máquina.
 
-| Operação | OTP 29 | Kylix |
-| :--- | ---: | ---: |
-| Criar e encerrar um processo | 0,82 | 0,34 |
-| Mensagem de ida e volta | 0,38 | 0,19 |
-| Operação em ETS | 0,85 | 0,35 |
-| Lançar e capturar exceção | 0,026 | 0,076 |
-| Chamada recursiva simples (`fib`) | 0,0028 | 0,044 |
-| Ordenação | 0,031 | 0,65 |
-| JSON | 0,36 | 10,5 |
+| Teste | OTP 29 | Kylix | Kylix ÷ OTP |
+| :--- | ---: | ---: | ---: |
+| Criar e encerrar processos | 7,9 | 3,5 | 0,4 |
+| Trocar mensagens | 11,1 | 6,6 | 0,6 |
+| Mapas pequenos | 3,4 | 2,4 | 0,7 |
+| Contas com floats | 4,1 | 5,1 | 1,2 |
+| Chamar um `gen_event` | 2,8 | 3,5 | 1,2 |
+| Lançar e capturar exceção | 2,1 | 5,0 | 2,4 |
+| ETS | 0,9 | 4,6 | 5,1 |
+| Laço com inteiros | 1,0 | 5,3 | 5,3 |
+| Percorrer um binário | 0,1 | 0,7 | 7,0 |
+| `io_lib:format` | 1,4 | 11,2 | 8,0 |
+| JSON | 0,4 | 4,2 | 10,5 |
+| Listas de caracteres (`string`) | 0,3 | 4,5 | 15,0 |
 
-O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte o bytecode em código de máquina (JIT) e o Kylix o interpreta.
+Em 30 testes, a média geométrica é 4,0 vezes mais lento. O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte o bytecode em código de máquina (JIT) e o Kylix o interpreta.
+
+Diferenças de até 50% em um teste isolado podem não ser do código. A ordem das funções no executável muda com o nome do arquivo de saída do `rustc`, e isso já levou `maps:get` de 2,5 a 3,8 ms com a mesma fonte. Ao medir uma mudança, olhe a média.
 
 ## 8. BIFs, NIFs e as bibliotecas do OTP
 
@@ -658,13 +670,14 @@ make stage3
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-types` | Os erros de tipo e os avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)) |
+| `make test-valid` | O código gerado para 600 módulos do OTP passa pelo `beam_validator` oficial |
 | `make test-build` | Executáveis independentes: uma ferramenta e um serviço web ([EXECUTAVEL.md](EXECUTAVEL.md)) |
 | `make test-kutils` | O [kutils](https://github.com/evertonagilar/kutils), comandos como `cat`, `sort`, `less` e `jq` em repositório próprio, comparados com os originais no Kylix e no Erlang oficial |
 | `make test-kproxy` | O [kproxy](https://github.com/evertonagilar/kproxy), um proxy reverso em repositório próprio (`git submodule update --init`), no Kylix e no Erlang oficial |
 
 O [kylix_voting_app](https://github.com/evertonagilar/kylix_voting_app), também em repositório próprio (`test/projects/kylix_voting_app`), testa o Kylix com um sistema inteiro: RabbitMQ, CouchDB e Cowboy, no Docker Compose e no Kubernetes. Fica fora do `make test` porque cria imagens e sobe contêineres.
 
-`make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper`, o `test-grammar`, o `test-flash`, o `test-types` e o `test-build`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
+`make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper`, o `test-grammar`, o `test-flash`, o `test-types`, o `test-valid` e o `test-build`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
 
 O `test-otp-full` **termina com erro mesmo em estado normal**, porque ainda há diferenças conhecidas. O que importa é comparar o relatório `build/otp-libs/full.tsv` com o de antes da sua mudança. Em 24/12/2026 eram 7795 casos iguais de 8032. Funções que dependem da hora atual, como `httpd_util:rfc1123_date/0`, às vezes mudam de resultado entre execuções.
 

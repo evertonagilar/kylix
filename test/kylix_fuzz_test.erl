@@ -38,6 +38,8 @@ run(NumCases) ->
     %% 2. Compile with official erlc and with Kylix Stage 2
     {ok, fuzz_erlc} = compile:file(ErlcSrc, [{outdir, OutDir}]),
     {ok, fuzz_kylix} = kylix_beam:compile_file(KylixSrc, [{outdir, OutDir}]),
+    {ok, _, Asm} = kylix_beam:compile_file(KylixSrc, [to_asm, binary]),
+    ok = beam_validator:validate(Asm, strong),
     code:add_patha(OutDir),
     code:purge(fuzz_erlc), code:delete(fuzz_erlc),
     code:purge(fuzz_kylix), code:delete(fuzz_kylix),

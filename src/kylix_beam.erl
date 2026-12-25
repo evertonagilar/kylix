@@ -228,8 +228,24 @@ emit(IRMod, Opts) ->
         finish_function(St, Contexts, OnLoad, Nifs, Lbl0)
     end, NextLbl1, Codes),
 
-    BeamBin = assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, FinalLbl, Opts),
-    {ok, BeamBin}.
+    case lists:member(to_asm, Opts) of
+        %% With binary, as in compile(3): what beam_validator checks.
+        true ->
+            Records = [{N, E, [{F, V} || {F, V} <- Fs]} || {N, E, Fs} <- NativeRecs],
+            {ok, {Mod, Exports, Attrs, #{records => Records}, [as_asm(F, Contexts) || F <- AsmFns], FinalLbl}};
+        false -> {ok, assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, FinalLbl, Opts)}
+    end.
+
+%% As beam_asm expects it: it adds on_load, and parameters that may be match contexts are declared.
+as_asm({function, Name, Arity, Entry, Is}, Contexts) ->
+    Accept = [{'%', {var_info, {x, V}, [accepts_match_context]}} || V <- maps:get(Entry, Contexts, [])],
+    {function, Name, Arity, Entry, lists:append([case I of
+        {label, Entry} -> [I | Accept];
+        on_load -> [];
+        {get_record_field, Fail, Src, Id, Field, Dst} -> [{bif, get_record_field, Fail, [Src, Id, Field], Dst}];
+        {test, bs_test_unit, Fail, [Ctx, U]} -> [{bs_match, Fail, Ctx, {commands, [{ensure_at_least, 0, U}]}}];
+        _ -> [I]
+    end || I <- Is])}.
 
 %% The code of a function in the order of its instructions, before registers
 gen_function(#{name := Name, arity := Arity, line := Line, params := Params, body := Body}, Mod, File, FuncLabels, NextLbl0) ->
@@ -470,7 +486,8 @@ gen_expr({trad_rec_upd, L, Name, Size, {var, _} = RecE, Fields}, IsTail, St0) ->
         [] -> {move, {y, RecY}, {x, 0}};
         _ -> {update_record, {atom, copy}, Size, {y, RecY}, {x, 0}, {list, lists:append([[I, Op] || {I, Op} <- New])}}
     end,
-    St6 = finish_tail(IsTail, emit_i(Update, St5)),
+    Heap = [{test_heap, Size + 1, 0} || New =/= []],
+    St6 = finish_tail(IsTail, emit_is(Heap ++ [Update], St5)),
     St7 = emit_is(case IsTail of true -> []; false -> [{jump, {f, OkLbl}}] end ++ [
         {label, BadLbl},
         {line, line_loc(maps:get(file, St6), L)},
@@ -833,9 +850,9 @@ put_maps([], Src, _Fail, _Line, St) -> {Src, St};
 put_maps([{Op, _, _} | _] = KVs, Src, Fail, Line, St0) ->
     {Same, Rest} = same_put(KVs, Op, []),
     {ResY, St1} = alloc_y(St0),
-    Name = case Op of assoc -> put_map_assoc; exact -> put_map_exact end,
+    {Name, To} = case Op of assoc -> {put_map_assoc, 0}; exact -> {put_map_exact, Fail} end,
     Es = lists:append([[K, V] || {_, {K, V}} <- lists:keysort(1, [{const_value(K), {K, V}} || {_, K, V} <- lists:reverse(Same)])]),
-    put_maps(Rest, {y, ResY}, Fail, Line, emit_is(Line ++ [{Name, {f, Fail}, Src, {y, ResY}, 0, {list, Es}}], St1)).
+    put_maps(Rest, {y, ResY}, Fail, Line, emit_is(Line ++ [{Name, {f, To}, Src, {y, ResY}, 0, {list, Es}}], St1)).
 
 %% Different constants can go together. In order, as OTP: the first one missing
 %% is the one in the error.
