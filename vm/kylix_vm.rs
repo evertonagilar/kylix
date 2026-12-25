@@ -3107,6 +3107,21 @@ impl TermMap {
         None
     }
     pub fn contains_key(&self, key: &OrdTerm) -> bool { self.get(key).is_some() }
+    /// The value of a key that will soon get another one. It leaves the map if this is its only owner.
+    fn take(this: &mut Rc<Self>, key: &OrdTerm) -> Option<Term> {
+        fn alone<'a>(mut t: &'a mut MapTree, key: &OrdTerm) -> Option<&'a mut Term> {
+            loop {
+                let node = Rc::get_mut(t.as_mut()?)?;
+                t = match key.cmp(&node.key) {
+                    Ordering::Equal => return Some(&mut node.value),
+                    Ordering::Less => &mut node.left,
+                    Ordering::Greater => &mut node.right,
+                };
+            }
+        }
+        if let Some(v) = Rc::get_mut(this).and_then(|m| alone(&mut m.0, key)) { return Some(std::mem::replace(v, Term::Nil)); }
+        this.get(key).cloned()
+    }
     pub fn insert(&mut self, key: OrdTerm, value: Term) -> Option<Term> { map_insert(&mut self.0, key, value) }
     pub fn remove(&mut self, key: &OrdTerm) -> Option<Term> {
         if self.contains_key(key) { Some(map_remove(&mut self.0, key)) } else { None }
@@ -7123,59 +7138,105 @@ fn liveness(m: &BeamModule, code: &[Instr], start: usize) -> Option<Liveness> {
     None
 }
 
-/// Whether the instruction at `pc`, that reads a field of a tuple, can take it away: the tuple is still
-/// needed, but in all the paths this field gets another value before anyone reads it, as in
-/// `S#s{f = g(S#s.f)}`. The field then has one owner, and can be changed in place.
-fn takes(m: &BeamModule, code: &[Instr], start: usize, live: &Liveness, pc: usize) -> bool {
-    let Instr { op: 66, args, .. } = &code[pc] else { return false };
-    let Arg::U(field) = args[1] else { return false };
-    let is_new = |a: &Arg| matches!(a, Arg::List(l) if l.iter().step_by(2).any(|a| matches!(a, Arg::U(n) if *n == field + 1) || matches!(a, Arg::I(n) if *n == field as i64 + 1)));
-    // Most functions end here.
-    if field == 0 || !code.iter().any(|i| i.op == 181 && is_new(&i.args[4])) { return false; }
-    // Follow the registers with the tuple.
+/// A place in a tuple or in a map.
+enum Place<'a> { Field(usize), Key(&'a Arg) }
+
+impl Place<'_> {
+    /// Whether an operand is this same place, or None if it is not known. The key is also in some registers.
+    fn is(&self, a: &Arg, keys: Live) -> Option<bool> {
+        let mut l = Live::default();
+        l.mark(a);
+        match (self, a) {
+            // Tuples have a number: from 0 to read, and from 1 to change.
+            (Place::Field(f), Arg::U(n)) => Some(f == n),
+            (Place::Field(f), Arg::I(n)) => Some(*f as i64 == *n),
+            (Place::Key(_), _) if l.meets(keys) => Some(true),
+            (Place::Key(Arg::A(k)), Arg::A(n)) => Some(k == n),
+            (Place::Key(Arg::I(k)), Arg::I(n)) => Some(k == n),
+            (Place::Key(Arg::Lit(k)), Arg::Lit(n)) if k == n => Some(true),
+            (Place::Key(Arg::A(_)), Arg::I(_)) | (Place::Key(Arg::I(_)), Arg::A(_)) => Some(false),
+            _ => None,
+        }
+    }
+    /// Whether an update with these places and values gives this one a new value.
+    fn is_new(&self, items: &Arg, keys: Live) -> bool {
+        let next = match self { Place::Field(f) => &Place::Field(f + 1), key => key };
+        matches!(items, Arg::List(l) if l.iter().step_by(2).any(|a| next.is(a, keys) == Some(true)))
+    }
+}
+
+/// Whether the instruction at `pc`, that reads a place of what is in `of`, can take the value away: the
+/// tuple or map is still needed, but in all the paths this place gets another value before anyone reads
+/// it, as in `S#s{f = g(S#s.f)}`. The value then has one owner, and can be changed in place.
+fn takes(m: &BeamModule, code: &[Instr], start: usize, live: &Liveness, pc: usize, of: &Arg, place: Place) -> bool {
+    let update = |op: u8| if matches!(place, Place::Field(_)) { op == 181 } else { matches!(op, 154 | 155) };
+    let mut keys = Live::default();
+    if let Place::Key(k) = place { keys.mark(k); }
+    // Most functions end here. A register for the key may be another one there.
+    if !code[pc..].iter().any(|i| update(i.op) && (keys != Live::default() || place.is_new(&i.args[4], keys))) { return false; }
+    // Follow the registers with the tuple or map, and those with the key.
     let mut with = Live::default();
-    with.mark(&args[0]);
+    with.mark(of);
     // Not of a constant.
-    if with == Live::default() { return false; }
-    let mut seen: HashMap<usize, Live> = HashMap::new();
-    let mut to_do = vec![(pc + 1, with)];
-    while let Some((at, with)) = to_do.pop() {
+    let Some((_, defs)) = effects(&code[pc]) else { return false };
+    if with == Live::default() || with.meets(defs) { return false; }
+    let mut seen: HashMap<usize, (Live, Live)> = HashMap::new();
+    let mut to_do = vec![(pc + 1, with, keys.without(defs))];
+    while let Some((at, with, mut keys)) = to_do.pop() {
         let (Some(instr), Some(needed)) = (code.get(at), live.before.get(at)) else { return false };
         if with.meets(live.handlers) { return false; }
         let mut with = with.common(*needed);
-        let known = seen.entry(at).or_default();
-        if with.without(*known) == Live::default() { continue; }
-        with.add(*known);
-        *known = with;
+        if with == Live::default() { continue; }
+        // What is known of an instruction holds in all the paths to it.
+        if let Some((w, k)) = seen.get(&at) {
+            if with.without(*w) == Live::default() && k.without(keys) == Live::default() { continue; }
+            with.add(*w);
+            keys = keys.common(*k);
+        }
+        seen.insert(at, (with, keys));
         let args = &instr.args[..];
         let Some((mut uses, defs)) = effects(instr) else { return false };
         let has = |a: &Arg| { let mut l = Live::default(); l.mark(a) && l.meets(with) };
-        let mut copy = Live::default();
+        let (mut copy, mut copy_key) = (Live::default(), Live::default());
         match instr.op {
-            // Tests of its size and of its first element.
-            57 | 58 | 159 => uses = Live::default(),
-            64 => { if has(&args[0]) { copy.mark(&args[1]); } uses = Live::default(); }
-            66 if has(&args[0]) => { if matches!(args[1], Arg::U(n) if n == field) { return false; } uses = Live::default(); }
-            181 if has(&args[2]) => {
-                if !is_new(&args[4]) { return false; }
+            // Tests of its type, its size, its first element or its keys.
+            57 | 58 | 156 | 159 => uses = Live::default(),
+            157 if has(&args[1]) => { uses = Live::default(); uses.mark(&args[2]); }
+            64 => {
+                if has(&args[0]) { copy.mark(&args[1]); }
+                if uses.meets(keys) { copy_key.mark(&args[1]); }
+                uses = Live::default();
+            }
+            66 if has(&args[0]) => { if place.is(&args[1], keys) != Some(false) { return false; } uses = Live::default(); }
+            158 if has(&args[1]) => {
+                let Arg::List(items) = &args[2] else { return false };
+                if items.iter().step_by(2).any(|k| place.is(k, keys) != Some(false)) { return false; }
+                uses = Live::default();
+            }
+            op if update(op) && has(&args[if op == 181 { 2 } else { 1 }]) => {
+                if !place.is_new(&args[4], keys) { return false; }
                 uses = Live::default();
                 uses.mark(&args[4]);
             }
+            169 => keys = keys.without(uses),
             _ => {}
         }
         if uses.meets(with) { return false; }
         let mut inside = true;
-        targets(instr, |l| match (m.labels[l] as usize).checked_sub(start) { Some(to) if to < code.len() => to_do.push((to, with)), _ => inside = false });
+        targets(instr, |l| match (m.labels[l] as usize).checked_sub(start) { Some(to) if to < code.len() => to_do.push((to, with, keys.without(defs))), _ => inside = false });
         if !inside { return false; }
         if falls(instr.op) {
-            let mut next = with.without(defs);
-            match instr.op {
-                12 | 13 | 18 => next.y = 0,
-                136 => { let Arg::U(n) = args[0] else { return false }; next.y = next.y.checked_shr(n as u32).unwrap_or(0); }
-                _ => {}
+            let mut next = [with.without(defs), keys.without(defs)];
+            for l in &mut next {
+                match instr.op {
+                    12 | 13 | 18 => l.y = 0,
+                    136 => { let Arg::U(n) = args[0] else { return false }; l.y = l.y.checked_shr(n as u32).unwrap_or(0); }
+                    _ => {}
+                }
             }
-            next.add(copy);
-            to_do.push((at + 1, next));
+            next[0].add(copy);
+            next[1].add(copy_key);
+            to_do.push((at + 1, next[0], next[1]));
         }
     }
     true
@@ -7245,6 +7306,7 @@ impl Translator<'_> {
     fn bif(&mut self, f: AtomId, args: &[Arg], dst: &Arg, fail: usize) -> Option<Op> {
         let c = self.reg(dst)?;
         let mut o = match args {
+            [k, map] if f == atom::MAP_GET => { let (b, a) = (self.reg(k)?, self.reg(map)?); self.op(Do::GetMap, a, b, c, fail) }
             [x] if matches!(f, atom::IS_ATOM..=atom::LENGTH | atom::TUPLE_SIZE..=atom::BIT_SIZE | atom::NOT | atom::SUB | atom::IS_RECORD) => {
                 let a = self.reg(x)?;
                 self.op(Do::Bif1, a, 0, c, fail)
@@ -7569,7 +7631,21 @@ impl Compact {
                 if live.is_some() { t.keep = t.keep.without(defs); }
                 at.push(ops.len());
                 let mut done = t.translate(pc).unwrap_or_else(|| vec![t.op(Do::Slow, 0, 0, 0, 0)]);
-                if let ([o], Some(l)) = (&mut done[..], &live) { if o.code == Do::Element && o.a & LAST == 0 && takes(m, code, start, l, pc) { o.flag = 1; } }
+                // What another value will replace is taken away: a bit for each one.
+                if let ([o], Some(l)) = (&mut done[..], &live) {
+                    let args = &instr.args[..];
+                    let takes = |of: &Arg, place| takes(m, code, start, l, pc, of, place) as u8;
+                    match (o.code, &args[..]) {
+                        (Do::Element, [of, Arg::U(n), _]) if o.a & LAST == 0 && *n > 0 => o.flag = takes(of, Place::Field(*n)),
+                        (Do::GetMap | Do::GetMaps, [_, of, Arg::List(items)]) => for (i, k) in items.iter().step_by(2).take(8).enumerate() {
+                            // Two keys of the same instruction may be the same one.
+                            let alone = items.iter().step_by(2).enumerate().all(|(j, k1)| i == j || Place::Key(k).is(k1, Live::default()) == Some(false));
+                            if alone { o.flag |= takes(of, Place::Key(k)) << i; }
+                        },
+                        (Do::GetMap, [.., k, of, _]) => o.flag = takes(of, Place::Key(k)),
+                        _ => {}
+                    }
+                }
                 ops.extend(done.into_iter().map(|o| Op { pc: (start + pc) as u32, ..o }));
             }
             // Labels become distances. A jump to itself would be RAISES: it is left to step_proc.
@@ -8035,8 +8111,11 @@ impl Vm {
                     }
                     Do::GetMap => {
                         let Term::Map(m) = get!(o.a) else { jump!() };
-                        let Some(v) = m.get(OrdTerm::of(get!(o.b))) else { jump!() };
-                        let v = v.clone();
+                        let v = if o.flag == 0 { m.get(OrdTerm::of(get!(o.b))).cloned() } else {
+                            let Term::Map(m) = &mut *at!(o.a) else { unreachable!() };
+                            TermMap::take(m, OrdTerm::of(get!(o.b)))
+                        };
+                        let Some(v) = v else { jump!() };
                         put!(o.c, v);
                         next!()
                     }
@@ -8044,7 +8123,13 @@ impl Vm {
                         let Term::Map(m) = get!(o.a) else { jump!() };
                         let items = (*code).lists.as_ptr().add(o.b as usize);
                         let values: Option<Vec<Term>> = (0..o.n as usize).step_by(2).map(|i| m.get(OrdTerm::of(get!(*items.add(i)))).cloned()).collect();
-                        let Some(values) = values else { jump!() };
+                        let Some(mut values) = values else { jump!() };
+                        if o.flag != 0 {
+                            let Term::Map(m) = &mut *at!(o.a) else { unreachable!() };
+                            for (i, v) in values.iter_mut().enumerate().take(8) {
+                                if o.flag >> i & 1 != 0 { *v = Term::Nil; *v = TermMap::take(m, OrdTerm::of(get!(*items.add(2 * i)))).unwrap(); }
+                            }
+                        }
                         for (i, v) in values.into_iter().enumerate() { put!(*items.add(2 * i + 1), v); }
                         next!()
                     }

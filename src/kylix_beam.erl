@@ -288,7 +288,8 @@ no_copies(Code, Arity) ->
         Same -> [same(I, Same) || I <- Code, case I of {move, _, {y, D}} -> not is_map_key(reg_id(D), Same); _ -> true end]
     end.
 
-%% Without what comes after an instruction that never goes on.
+%% Without what comes after an instruction that never goes on. A copy by way of {x,0} is made direct.
+reached([{move, {y, _} = S, {x, 0} = X}, {move, X, D} | T], true) -> [{move, S, X} | reached([{move, S, D} | T], true)];
 reached([{label, _} = I | T], _) -> [I | reached(T, true)];
 reached([{Op, _} = I | T], Reached) when Op =:= protect; Op =:= unprotect -> [I | reached(T, Reached)];
 reached([I | T], true) -> [I | reached(T, falls(I))];
@@ -572,6 +573,17 @@ gen_expr({call_ext, L, maps, get, [_, _] = Args}, IsTail, St0) ->
     gen_expr({call_ext, L, erlang, map_get, Args}, IsTail, St0);
 gen_expr({call_ext, L, maps, is_key, [_, _] = Args}, IsTail, St0) ->
     gen_expr({call_ext, L, erlang, is_map_key, Args}, IsTail, St0);
+%% The call is only for its error.
+gen_expr({call_ext, L, maps, put, [KE, VE, ME]}, IsTail, St00) ->
+    {[K, V], St0} = eval_to_ops([KE, VE], St00),
+    {M, St1} = eval_to_y(ME, St0),
+    {BadLbl, St2} = new_lbl(St1),
+    {OkLbl, St3} = new_lbl(St2),
+    Loc = {line, line_loc(maps:get(file, St3), L)},
+    St4 = emit_is([{test, is_map, {f, BadLbl}, [{y, M}]}, Loc, {put_map_assoc, {f, 0}, {y, M}, {x, 0}, 0, {list, [K, V]}}], St3),
+    St5 = finish_tail(IsTail, St4),
+    emit_is([{jump, {f, OkLbl}} || not IsTail] ++ [{label, BadLbl} | arg_moves([K, V, {y, M}])] ++ [Loc, {call_ext, 3, {extfunc, maps, put, 3}}]
+        ++ [I || IsTail, I <- [deallocate_f, return]] ++ [{label, OkLbl} || not IsTail], St5);
 gen_expr({call_ext, L, M, F, Args}, IsTail, St0) ->
     gen_call_ext(L, M, F, Args, IsTail, St0);
 gen_expr({apply_dyn, L, ModE, FunE, Args}, IsTail, St0) ->
@@ -786,6 +798,7 @@ move_result(Y, St) ->
         {gc_bif, F, Fail, Live, Ops, {x, 0}} -> St#{code => [{gc_bif, F, Fail, Live, Ops, {y, Y}} | Code]};
         {bif, F, Fail, Ops, {x, 0}} -> St#{code => [{bif, F, Fail, Ops, {y, Y}} | Code]};
         {put_tuple2, {x, 0}, Es} -> St#{code => [{put_tuple2, {y, Y}, Es} | Code]};
+        {put_map_assoc, F, Src, {x, 0}, Live, Es} -> St#{code => [{put_map_assoc, F, Src, {y, Y}, Live, Es} | Code]};
         {put_list, H, T, {x, 0}} -> St#{code => [{put_list, H, T, {y, Y}} | Code]};
         {make_fun3, L, N, U, {x, 0}, Env} -> St#{code => [{make_fun3, L, N, U, {y, Y}, Env} | Code]};
         {bs_create_bin, F, A, L, U, {x, 0}, Es} -> St#{code => [{bs_create_bin, F, A, L, U, {y, Y}, Es} | Code]};
@@ -1660,6 +1673,13 @@ known_facts_1([{put_tuple2, {y, D}, {list, Es}} = I | T], S, Ls, At) ->
     [I | known_facts(T, learn({arity, D}, length(Es), learn({class, D}, is_tuple, S)), Ls, At)];
 known_facts_1([{update_record, _, N, _, {y, D}, _} = I | T], S, Ls, At) ->
     [I | known_facts(T, learn({arity, D}, N, learn({class, D}, is_tuple, S)), Ls, At)];
+known_facts_1([{put_map_assoc, _, _, {y, D}, _, _} = I | T], S, Ls, At) ->
+    [I | known_facts(T, learn({class, D}, is_map, S), Ls, At)];
+known_facts_1([{put_map_exact, {f, 0}, _, {y, D}, _, _} = I | T], S, Ls, At) ->
+    [I | known_facts(T, learn({class, D}, is_map, S), Ls, At)];
+%% It did not fail.
+known_facts_1([{bif, map_get, {f, 0}, [_, {y, M}], _} = I | T], S, Ls, At) ->
+    [I | known_facts(T, learn({class, alias(M, element(2, S))}, is_map, S), Ls, At)];
 known_facts_1([{get_list, {y, Y}, {y, H}, {y, Tl}} | T], {_, Facts, _, _} = S, Ls, At) ->
     V = alias(Y, Facts),
     case is_map_key({hd, V}, Facts) orelse is_map_key({tl, V}, Facts) of

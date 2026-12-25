@@ -455,7 +455,7 @@ M#{contador := N + 1}
 
 É a mesma ideia das linguagens Koka e Lean. Nenhuma anotação no código Erlang é necessária.
 
-#### Um valor dentro de um record
+#### Um valor dentro de um record ou de um mapa
 
 Só o último uso não basta quando o dado está dentro de outro:
 
@@ -463,20 +463,35 @@ Só o último uso não basta quando o dado está dentro de outro:
 S#st{itens = setelement(I, S#st.itens, V)}
 ```
 
-A leitura de `S#st.itens` cria um segundo dono: o record ainda tem a tupla. `setelement` teria de copiá-la inteira, e logo depois o record perderia a antiga. A função `takes` resolve isso. Para cada leitura de campo (`get_tuple_element`), ela segue todos os caminhos a partir dali e procura o que acontece com o record:
+A leitura de `S#st.itens` cria um segundo dono: o record ainda tem a tupla. `setelement` teria de copiá-la inteira, e logo depois o record perderia a antiga. A função `takes` resolve isso. Para cada leitura de um lugar (campo de tupla ou chave de mapa), ela segue todos os caminhos a partir dali e procura o que acontece com o record ou mapa:
 
 | No caminho | Resultado |
 | :--- | :--- |
-| `update_record` troca esse campo | O caminho está resolvido: ninguém viu o valor antigo |
-| O record é copiado para outro registrador | Os dois passam a ser seguidos |
-| Teste de tamanho ou da marca, ou leitura de **outro** campo | Não importa, segue adiante |
-| O record é devolvido, guardado, passado a uma função, ou o campo é lido de novo | A leitura continua sendo uma cópia |
-| Um tratador de exceções da função precisa do record | Idem |
-| O record não é mais necessário | O caminho está resolvido |
+| Uma alteração dá outro valor ao mesmo lugar | O caminho está resolvido: ninguém viu o valor antigo |
+| O record ou mapa é copiado para outro registrador | Os dois passam a ser seguidos |
+| Teste de tipo, tamanho, marca ou existência de chave, ou leitura de **outro** lugar | Não importa, segue adiante |
+| Ele é devolvido, guardado, passado a uma função, ou o lugar é lido de novo | A leitura continua sendo uma cópia |
+| Um tratador de exceções da função precisa dele | Idem |
+| Ele não é mais necessário | O caminho está resolvido |
 
-Se todos os caminhos se resolvem, a operação `Element` recebe `flag = 1` e **retira** o valor, deixando `[]` no lugar. Isso só acontece se, naquele momento, o record tiver um único dono. Se houver outro, a VM copia a referência, como antes. As duas verificações são necessárias: a análise cuida de quem lê o registrador, e o contador cuida de quem guardou o record em outro lugar.
+Se todos os caminhos se resolvem, a operação (`Element`, `GetMap` ou `GetMaps`) recebe uma marca em `flag` e **retira** o valor, deixando `[]` no lugar. Isso só acontece se, naquele momento, o record ou mapa tiver um único dono; num mapa, também cada nó da árvore até a chave (`TermMap::take`). Se houver outro dono, a VM copia a referência, como antes. As duas verificações são necessárias: a análise cuida de quem lê o registrador, e o contador cuida de quem guardou o dado em outro lugar.
 
-Alterar um elemento de uma tupla de 1.000 dentro de um record caiu de 11.600 para 30 ns. O OTP 29 leva 280 ns, pois sempre copia. O custo é pequeno: a busca só começa em funções que têm um `update_record` para aquele campo.
+**Chaves em variáveis.** Em `M#{K := f(map_get(K, M))}`, a análise segue também quais registradores contêm a chave. Os que contêm o mapa se somam quando dois caminhos se juntam (basta um deles o ter), e os que contêm a chave se cruzam (só valem se todos a têm). Duas chaves diferentes no texto podem ser iguais ao executar. Por isso `#{K1 := A, K2 := B} = M` não retira nada, e a leitura de uma chave que não se sabe ser outra conta como leitura da mesma.
+
+**O compilador ajuda.** `maps:put/3` vira `put_map_assoc`, e a chamada fica só para o caso de erro. Depois de `maps:get/2`, que falha se o argumento não for mapa, `known_facts` já sabe que ele é, e o caminho de erro some. É o que deixa `maps:put(K, f(maps:get(K, M)), M)` se resolver. `maps:update_with` ganha sem nenhum tratamento especial, por ser compilado pelo Kylix.
+
+Tempo para alterar um elemento do dado de dentro, com 1.000 elementos, em nanossegundos:
+
+| Dado | Antes | Agora | OTP 29 |
+| :--- | ---: | ---: | ---: |
+| Tupla em record | 11.600 | 30 | 280 |
+| Mapa em record | 155 | 43 | 31 |
+| Tupla em mapa | 11.700 | 45 | 120 |
+| Mapa em mapa | 170 | 55 | 155 |
+| Mapa em mapa, com `maps:get` e `maps:put` | 180 | 66 | 36 |
+| Mapa em mapa, com `maps:update_with` | 220 | 118 | 34 |
+
+O custo da análise é pequeno: ela só começa se houver adiante uma alteração que sirva.
 
 **Limite importante: `gen_server`.** O OTP guarda o estado antigo durante cada callback, para passá-lo a `terminate/2` em caso de falha. Então o estado que chega a `handle_call/3` tem sempre dois donos, e o primeiro nível é copiado. O ganho aparece em laços próprios, acumuladores, analisadores e compiladores.
 
@@ -495,7 +510,7 @@ Uma função de `direct` devolve `None` quando não pode atender. Nesse caso os 
 | Decodificação por função, sob demanda | `Vm::entry`, `Piece` | Compilação preguiçosa do V8 |
 | Operações de tamanho fixo com operandos resolvidos | `Compact`, `Translator` | [Wasmi](https://wasmi-labs.github.io/blog/posts/wasmi-v2.0/) |
 | Último uso e alteração no lugar | `liveness`, `LAST` | Contagem de referências de Koka e Lean |
-| Campo retirado do record antes de ser trocado | `takes` | *Reuse* e *borrowing* de Koka e Lean |
+| Valor retirado do record ou mapa antes de ser trocado | `takes` | *Reuse* e *borrowing* de Koka e Lean |
 | Destino guardado no ponto de chamada | `Link`, `direct` | *Inline caches* de JavaScript |
 | Páginas por tamanho de bloco | `memory` | mimalloc |
 | Memória fixa, páginas compactadas e arquivo | `memory::pools` | A memória virtual do Linux, com zswap |

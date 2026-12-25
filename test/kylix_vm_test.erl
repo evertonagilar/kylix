@@ -207,7 +207,15 @@ test_fields_in_place() ->
     {0, 4000} = {element(1, T), element(2, T)},
     #{1 := 4000, 2 := 2} = M,
     true = Time < 400000,
+    %% And in a map, with the key in a register.
+    {Time1, M1} = timer:tc(fun() -> in_place(#{x => 1, y => erlang:make_tuple(Size, 0)}, y, 4000) end),
+    1 = element(2, map_get(y, M1)),
+    true = Time1 < 400000,
     ok.
+
+in_place(M, _, 0) -> M;
+in_place(M, K, N) when N rem 2 =:= 0 -> in_place(maps:put(K, setelement(2, maps:get(K, M), N), M), K, N - 1);
+in_place(M, K, N) -> in_place(maps:update_with(K, fun(T) -> setelement(2, T, N) end, M), K, N - 1).
 
 in_place(P, 0) -> P;
 in_place(#person{age = M} = P, N) ->
