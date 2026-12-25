@@ -4,7 +4,7 @@
 %%%-------------------------------------------------------------------
 -module(kylix_beam).
 -export([compile_file/1, compile_file/2, compile_string/3, compile_forms/2,
-         erl_file/2, erl_forms/2, erl_module/4, format_error/1, emit/2, main/1]).
+         erl_file/2, erl_forms/2, erl_module/4, warnings/2, werror/2, format_error/1, emit/2, main/1]).
 
 %% ===================================================================
 %% Public Driver API & CLI
@@ -75,6 +75,35 @@ erl_module(Forms, Chunks, CompileInfo, Opts0) ->
         {ok, _, Bin} -> {ok, Bin};
         {error, _} = Err -> Err
     end.
+
+%% What the official compiler finds after erl_lint, with its own passes, and what the types say. Nobody pays for it
+%% when the warnings are not wanted, as when a program compiles something while it runs.
+warnings(Forms, Opts) ->
+    case lists:any(fun(O) -> lists:member(O, Opts) end, [report_warnings, return_warnings, warnings_as_errors, type_errors]) of
+        false -> [];
+        true ->
+            Core = case lists:member(nowarn_core, Opts) of true -> []; false -> core_warnings(Forms, Opts) end,
+            %% The two find some of the same errors. With type_errors those of types count, so they stay.
+            Seen = [{File, line(L)} || not lists:member(type_errors, Opts), {File, Ws} <- Core, {L, _, {Kind, _}} <- Ws, Kind =:= failed orelse Kind =:= nomatch],
+            Core ++ [{File, [W || {L, _, _} = W <- Ws, not lists:member({File, line(L)}, Seen)]} || {File, Ws} <- kylix_mid:type_warnings(Forms, Opts)]
+    end.
+
+core_warnings(Forms, Opts) ->
+    try
+        {ok, Core, Ws1} = v3_core:module(erl_expand_records:module(Forms, Opts), Opts),
+        {ok, Folded, Ws2} = sys_core_fold:module(Core, Opts),
+        {ok, _, Ws3} = beam_core_to_ssa:module(Folded, Opts),
+        Ws1 ++ Ws2 ++ Ws3
+    catch _:_ -> []
+    end.
+
+line({L, _}) -> L;
+line(L) -> L.
+
+%% A warning about types does not stop a build that warnings_as_errors watches: type_errors does.
+werror(Warnings, Opts) ->
+    {Types, Others} = lists:partition(fun({_, M, _}) -> M =:= kylix_mid end, lists:append([Ws || {_, Ws} <- Warnings])),
+    Types =/= [] andalso lists:member(type_errors, Opts) orelse Others =/= [] andalso lists:member(warnings_as_errors, Opts).
 
 format_error(Reason) ->
     io_lib:format("~p", [Reason]).

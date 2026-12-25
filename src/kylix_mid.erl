@@ -3,7 +3,7 @@
 %%% Transforms Erlang/OTP 29 AST into normalized Core IR.
 %%%-------------------------------------------------------------------
 -module(kylix_mid).
--export([lower/2]).
+-export([lower/2, type_warnings/2, format_error/1]).
 
 %% ===================================================================
 %% Public API
@@ -1642,3 +1642,899 @@ is_erlang_auto_bif(unlink, 1) -> true;
 is_erlang_auto_bif(unregister, 1) -> true;
 is_erlang_auto_bif(whereis, 1) -> true;
 is_erlang_auto_bif(_, _) -> false.
+
+%% ===================================================================
+%% Type Checking
+%%
+%% Gradual: a warning needs two types without a value in common, and what is
+%% not known is any(). The types of the arguments come from -spec, patterns and
+%% guards; those of other modules, from their .beam. The algebra of types and
+%% the types of the BIFs are the ones of Dialyzer (erl_types, erl_bif_types).
+%%
+%% A function is examined once: its warnings go to the process dictionary, and
+%% its result serves the functions that call it. The environment is a map from
+%% variables to types. An expression without a value has the type none.
+%% ===================================================================
+
+-define(ANY, erl_types:t_any()).
+-define(NONE, none).
+-define(TESTS, #{is_atom => atom, is_binary => binary, is_bitstring => bitstring, is_boolean => boolean, is_float => float,
+    is_function => function, is_integer => integer, is_list => list, is_map => map, is_number => number, is_pid => pid,
+    is_port => port, is_reference => reference, is_tuple => tuple}).
+
+%% [{File, [{Location, Module, Description}]}], as erl_lint does.
+type_warnings(Forms, Opts) ->
+    AllOpts = Opts ++ lists:flatten([O || {attribute, _, compile, O} <- Forms]),
+    case lists:member(nowarn_types, AllOpts) orelse code:ensure_loaded(erl_types) =/= {module, erl_types} of
+        true -> [];
+        false ->
+            %% In a process, so that nothing of it stays.
+            {Pid, Ref} = spawn_monitor(fun() -> exit({types, check_module(Forms)}) end),
+            receive
+                {'DOWN', Ref, process, Pid, {types, Ws}} -> Ws;
+                %% A defect here cannot stop a program from being compiled.
+                {'DOWN', Ref, process, Pid, Reason} ->
+                    case lists:member(type_debug, AllOpts) of true -> error({types, Reason}); false -> [] end
+            end
+    end.
+
+format_error({argument, F, N, Expected, Got}) ->
+    io_lib:format("argument ~w of ~ts expects ~ts, but it is ~ts", [N, call_text(F), type_text(Expected), type_text(Got)]);
+format_error({arguments, F, Got}) ->
+    io_lib:format("no clause of the specification of ~ts accepts (~ts)", [call_text(F), lists:join(", ", [type_text(T) || T <- Got])]);
+format_error({operator, Op, Side, Expected, Got}) ->
+    io_lib:format("the operator '~s' expects ~ts~s, but it is ~ts", [Op, type_text(Expected), Side, type_text(Got)]);
+format_error({return, {F, A}, Expected, Got}) ->
+    io_lib:format("~tw/~w returns ~ts here, but its specification says ~ts", [F, A, type_text(Got), type_text(Expected)]);
+format_error({field, Record, Field, Expected, Got}) ->
+    io_lib:format("field ~tw of the record ~tw is ~ts, but here it gets ~ts", [Field, Record, type_text(Expected), type_text(Got)]);
+format_error({pattern, Got}) ->
+    io_lib:format("this pattern never matches: the value is ~ts", [type_text(Got)]);
+format_error({expects, What, Expected, Got}) ->
+    io_lib:format("~s expects ~ts, but it is ~ts", [What, type_text(Expected), type_text(Got)]);
+format_error({undefined, M, F, A}) ->
+    io_lib:format("function ~tw:~tw/~w does not exist", [M, F, A]).
+
+call_text({erlang, F, A}) -> io_lib:format("~tw/~w", [F, A]);
+call_text({M, F, A}) -> io_lib:format("~tw:~tw/~w", [M, F, A]);
+call_text({F, A}) -> io_lib:format("~tw/~w", [F, A]).
+
+type_text(T) ->
+    Text = lists:flatten(string:replace(erl_types:t_to_string(T), "\n", "", all)),
+    case string:length(Text) > 200 of true -> string:slice(Text, 0, 197) ++ "..."; false -> Text end.
+
+check_module(Forms) ->
+    {attribute, _, module, Mod} = lists:keyfind(module, 3, Forms),
+    Functions = #{{F, A} => {L, Cs} || {function, L, F, A, Cs} <- Forms},
+    put(types_module, Mod),
+    put(types_functions, Functions),
+    put(types_imports, #{FA => M || {attribute, _, import, {M, FAs}} <- Forms, FA <- FAs}),
+    put({types_info, Mod}, info_of_forms(Forms)),
+    put(types_warnings, []),
+    put(types_asked, asked(Forms, [])),
+    %% The directives for Dialyzer about a function serve here too.
+    Silent = lists:flatten([FAs || {attribute, _, dialyzer, Ds} <- Forms, {_, FAs} <- lists:flatten([Ds])]),
+    lists:foldl(fun
+        ({attribute, _, file, {File, _}}, _) -> put(types_file, File);
+        ({function, _, F, A, _}, _) -> put({types_file, {F, A}}, get(types_file));
+        (_, File) -> File
+    end, undefined, Forms),
+    [result_of(FA) || {function, _, F, A, _} <- Forms, FA <- [{F, A}], not lists:member(FA, Silent)],
+    Ws = lists:usort(get(types_warnings)),
+    [{File, [W || {F, W} <- Ws, F =:= File]} || File <- lists:usort([F || {F, _} <- Ws])].
+
+%% The functions about which the module asks function_exported/3: it knows that they may not exist.
+asked({call, _, {remote, _, {atom, _, erlang}, {atom, _, function_exported}}, [{atom, _, M}, {atom, _, F}, {integer, _, A}]}, Acc) ->
+    [{M, F, A} | Acc];
+asked([H | T], Acc) -> asked(T, asked(H, Acc));
+asked(T, Acc) when is_tuple(T) -> asked(tuple_to_list(T), Acc);
+asked(_, Acc) -> Acc.
+
+warn(Anno, What) ->
+    case erl_anno:generated(Anno) orelse get(types_silent) =:= true of
+        true -> ok;
+        false -> put(types_warnings, [{get({types_file, get(types_function)}), {erl_anno:location(Anno), ?MODULE, What}} | get(types_warnings)])
+    end,
+    ?ANY.
+
+%% What the function returns: what its specification says, or else what its clauses do.
+result_of(FA) ->
+    case get({types_result, FA}) of
+        undefined ->
+            put({types_result, FA}, ?ANY),
+            Before = {get(types_function), get(types_silent)},
+            put(types_function, FA), put(types_silent, false),
+            Result = check_function(FA, map_get(FA, get(types_functions))),
+            {Function, Silent} = Before,
+            put(types_function, Function), put(types_silent, Silent),
+            put({types_result, FA}, Result),
+            Result;
+        Result -> Result
+    end.
+
+check_function({_, Arity} = FA, {_, Clauses}) ->
+    {Args, Result, Expected} = case spec_of(get(types_module), FA) of
+        none -> {lists:duplicate(Arity, ?ANY), none, none};
+        Spec ->
+            R = erl_types:t_sup([R || {_, R} <- Spec]),
+            {[erl_types:t_sup(Ts) || Ts <- transpose([As || {As, _} <- Spec], Arity)], {spec, R}, {FA, R}}
+    end,
+    {T, _} = check_clauses(Clauses, Args, #{}, Expected, none),
+    case Result of none -> erl_types:t_limit(T, 5); {spec, S} -> S end.
+
+transpose(Lists, Size) -> [[lists:nth(N, L) || L <- Lists] || N <- lists:seq(1, Size)].
+
+%% -------------------------------------------------------------------
+%% Clauses, Patterns and Guards
+%% -------------------------------------------------------------------
+
+%% The type of the result and the environment after the clauses. Tail is {FA, Type} when the value is what the function
+%% returns. Source is the expression whose value the clauses match: they say something about its variables too.
+check_clauses(Clauses, Types, Env, Tail, Source) ->
+    {Results, _} = lists:mapfoldl(fun({clause, _, Pats, Guards, Body}, Left) ->
+        %% What the clauses above take does not get here. When nothing is left the clause is a precaution.
+        Now = case lists:member(?NONE, Left) of true -> Types; false -> Left end,
+        Result = case bind_all(Pats, Now, assume(Source, Pats, Env)) of
+            none ->
+                case bind_all(Pats, Types, Env) of
+                    none -> warn_pattern(Pats, Types, Env);
+                    _ -> ok
+                end,
+                {?NONE, Env};
+            {Matched, Env1} ->
+                case guards(Guards, narrow(Source, Matched, Env1)) of
+                    none -> {?NONE, Env};
+                    Env2 -> check_body(Body, Env2, Tail)
+                end
+        end,
+        {Result, case Guards of [] -> rest_of(Pats, Now); _ -> Now end}
+    end, Types, Clauses),
+    join(Results, Env).
+
+%% In an `if`, a clause knows that the tests of those above failed.
+check_if([], Env, _) -> [{?NONE, Env}];
+check_if([{clause, _, [], Guards, Body} | Cs], Env, Tail) ->
+    First = case guards(Guards, Env) of none -> {?NONE, Env}; Env1 -> check_body(Body, Env1, Tail) end,
+    Others = case Guards of [[Test]] -> guard(Test, Env, false); _ -> Env end,
+    [First | case Others of none -> []; _ -> check_if(Cs, Others, Tail) end].
+
+warn_pattern(Pats, Types, Env) ->
+    case [{P, T} || {P, T} <- lists:zip(Pats, Types), bind(P, T, Env) =:= none] of
+        [{P, T} | _] -> warn(element(2, P), {pattern, T});
+        [] -> ok
+    end.
+
+%% After alternative paths: those that end do not matter.
+join(Results, Env0) ->
+    case [R || {T, _} = R <- Results, T =/= ?NONE] of
+        [] -> {?NONE, Env0};
+        [{T0, E0} | Rs] -> lists:foldl(fun({T, E}, {TA, EA}) -> {erl_types:t_sup(T, TA), join_env(E, EA)} end, {T0, E0}, Rs)
+    end.
+
+join_env(E, E) -> E;
+join_env(E1, E2) -> maps:intersect_with(fun(_, T, T) -> T; (_, T1, T2) -> erl_types:t_sup(T1, T2) end, E1, E2).
+
+check_body([E], Env, Tail) -> check_expr(E, Env, Tail);
+check_body([E | Es], Env, Tail) ->
+    case check_expr(E, Env, none) of
+        {?NONE, Env1} -> {?NONE, Env1};
+        {_, Env1} -> check_body(Es, Env1, Tail)
+    end.
+
+%% When `case is_atom(X) of true ->`, in the clause X is an atom.
+assume(none, _, Env) -> Env;
+assume(E, [{atom, _, Bool}], Env) when is_boolean(Bool) ->
+    case guard(E, Env, Bool) of none -> Env; Env1 -> Env1 end;
+assume(_, _, Env) -> Env.
+
+%% The variables of the expression have what the pattern found.
+narrow({var, _, V}, [T], Env) when is_map_key(V, Env) -> Env#{V := T};
+narrow({match, _, P, E}, Ts, Env) -> narrow(P, Ts, narrow(E, Ts, Env));
+narrow({tuple, _, Es}, [T], Env) ->
+    case erl_types:t_is_tuple(T) andalso erl_types:t_tuple_subtypes(T) of
+        [_ | _] = Subs ->
+            case [erl_types:t_tuple_args(S) || S <- Subs, erl_types:t_tuple_size(S) =:= length(Es)] of
+                [] -> Env;
+                Args -> lists:foldl(fun({E, As}, Acc) -> narrow(E, [erl_types:t_sup(As)], Acc) end, Env, lists:zip(Es, transpose(Args, length(Es))))
+            end;
+        _ -> Env
+    end;
+narrow(_, _, Env) -> Env.
+
+%% What is left of the types after a clause without guards. A pattern takes all of a type only when nothing in it can fail.
+rest_of([P], [T]) ->
+    case taken(P) of none -> [T]; Taken -> [erl_types:t_subtract(T, Taken)] end;
+rest_of(_, Ts) -> Ts.
+
+taken({var, _, '_'}) -> ?ANY;
+taken({atom, _, A}) -> erl_types:t_atom(A);
+taken({nil, _}) -> erl_types:t_nil();
+taken({tuple, _, Ps}) ->
+    %% A variable could be bound already, or be there twice: only `_` is certain.
+    Ts = [taken(P) || P <- Ps],
+    case lists:member(none, Ts) of true -> none; false -> erl_types:t_tuple(Ts) end;
+taken(_) -> none.
+
+bind_all([], _, Env) -> {[], Env};
+bind_all([P | Ps], [T | Ts], Env) ->
+    case bind(P, T, Env) of
+        none -> none;
+        {T1, Env1} -> case bind_all(Ps, Ts, Env1) of none -> none; {T2, Env2} -> {[T1 | T2], Env2} end
+    end.
+
+%% The part of the type that the pattern matches, and what its variables have then.
+bind(_, ?NONE, _) -> none;
+bind({var, _, '_'}, T, Env) -> {T, Env};
+bind({var, _, V}, T, Env) ->
+    case erl_types:t_inf(T, maps:get(V, Env, ?ANY)) of ?NONE -> none; T1 -> {T1, Env#{V => T1}} end;
+bind({match, _, P1, P2}, T, Env) ->
+    case bind(P1, T, Env) of none -> none; {T1, Env1} -> bind(P2, T1, Env1) end;
+bind({tuple, _, Ps}, T, Env) ->
+    Size = length(Ps),
+    case erl_types:t_inf(T, erl_types:t_tuple(Size)) of
+        ?NONE -> none;
+        T1 ->
+            Subs = case erl_types:t_tuple_subtypes(T1) of
+                unknown -> [T1];
+                Many when length(Many) > 24 -> [erl_types:t_tuple([erl_types:t_sup(Ts) || Ts <- transpose([erl_types:t_tuple_args(S) || S <- Many], Size)])];
+                Few -> Few
+            end,
+            case [{erl_types:t_tuple(Ts), E} || S <- Subs, {Ts, E} <- [bind_all(Ps, erl_types:t_tuple_args(S), Env)]] of
+                [] -> none;
+                Found -> join(Found, Env)
+            end
+    end;
+bind({cons, _, H, T}, Type, Env) ->
+    case erl_types:t_inf(Type, erl_types:t_cons()) of
+        ?NONE -> none;
+        T1 ->
+            case bind_all([H, T], [erl_types:t_cons_hd(T1), erl_types:t_cons_tl(T1)], Env) of
+                none -> none;
+                {_, Env1} -> {T1, Env1}
+            end
+    end;
+bind({map, _, Fields}, T, Env) ->
+    case erl_types:t_inf(T, erl_types:t_map()) of
+        ?NONE -> none;
+        T1 ->
+            lists:foldl(fun
+                (_, none) -> none;
+                ({_, _, K, V}, {_, Env1}) ->
+                    case erl_types:t_map_get(quiet_type(K, Env1), T1) of
+                        ?NONE -> none;
+                        VT -> case bind(V, VT, Env1) of none -> none; {_, Env2} -> {T1, Env2} end
+                    end
+            end, {T1, Env}, Fields)
+    end;
+bind({bin, _, Elements}, T, Env) ->
+    case erl_types:t_inf(T, erl_types:t_bitstr()) of
+        ?NONE -> none;
+        T1 -> {T1, lists:foldl(fun
+            ({bin_element, _, {var, _, V}, _, _}, Env1) when V =:= '_'; is_map_key(V, Env1) -> Env1;
+            ({bin_element, _, {var, _, V}, _, Types}, Env1) -> Env1#{V => segment_type(Types, value)};
+            (_, Env1) -> Env1
+        end, Env, Elements)}
+    end;
+bind({record, _, Name, Fields}, T, Env) ->
+    case record_fields(Name) of
+        none -> {T, Env};
+        Declared ->
+            case erl_types:t_inf(T, erl_types:t_tuple([erl_types:t_atom(Name) | [?ANY || _ <- Declared]])) of
+                ?NONE -> none;
+                T1 ->
+                    [_ | Ts] = erl_types:t_tuple_args(T1),
+                    Pats = [case [P || {record_field, _, {_, _, F1}, P} <- Fields, F1 =:= F] of
+                        [P] -> P;
+                        [] -> hd([P || {record_field, _, {var, _, '_'}, P} <- Fields] ++ [{var, 0, '_'}])
+                    end || {F, _} <- Declared],
+                    case bind_all(Pats, Ts, Env) of
+                        none -> none;
+                        {Ts1, Env1} -> {erl_types:t_tuple([erl_types:t_atom(Name) | Ts1]), Env1}
+                    end
+            end
+    end;
+bind({op, _, '++', {string, _, S}, P}, T, Env) ->
+    case erl_types:t_inf(T, case S of [] -> ?ANY; _ -> erl_types:t_cons() end) of
+        ?NONE -> none;
+        T1 -> case bind(P, case S of [] -> T1; _ -> erl_types:t_sup(T1, erl_types:t_cons_tl(T1)) end, Env) of none -> none; {_, Env1} -> {T1, Env1} end
+    end;
+bind(P, T, Env) ->
+    case erl_types:t_inf(T, quiet_type(P, Env)) of ?NONE -> none; T1 -> {T1, Env} end.
+
+%% A sequence of alternatives, each a list of tests. none: it never succeeds.
+guards([], Env) -> Env;
+guards(Alternatives, Env) ->
+    Found = [{?ANY, E} || Tests <- Alternatives, E <- [lists:foldl(fun(_, none) -> none; (G, E) -> guard(G, E, true) end, Env, Tests)], E =/= none],
+    case Found of [] -> none; _ -> element(2, join(Found, Env)) end.
+
+%% The environment when the test gives this answer.
+guard({op, _, And, A, B}, Env, true) when And =:= 'andalso'; And =:= 'and' ->
+    case guard(A, Env, true) of none -> none; Env1 -> guard(B, Env1, true) end;
+guard({op, _, Or, A, B}, Env, false) when Or =:= 'orelse'; Or =:= 'or' ->
+    case guard(A, Env, false) of none -> none; Env1 -> guard(B, Env1, false) end;
+guard({op, _, Op, A, B}, Env, Answer) when Op =:= 'andalso'; Op =:= 'and'; Op =:= 'orelse'; Op =:= 'or' ->
+    First = guard(A, Env, Answer),
+    Second = case guard(A, Env, not Answer) of none -> none; Env1 -> guard(B, Env1, Answer) end,
+    case [{?ANY, E} || E <- [First, Second], E =/= none] of [] -> none; Found -> element(2, join(Found, Env)) end;
+guard({op, _, 'not', A}, Env, Answer) -> guard(A, Env, not Answer);
+guard({op, _, Eq, A, B}, Env, Answer) when Eq =:= '=:='; Eq =:= '==' -> equal(A, B, Env, Answer, Eq);
+guard({op, _, Ne, A, B}, Env, Answer) when Ne =:= '=/=' -> equal(A, B, Env, not Answer, '=:=');
+guard({call, L, {remote, _, {atom, _, erlang}, F}, Args}, Env, Answer) -> guard({call, L, F, Args}, Env, Answer);
+guard({call, _, {atom, _, is_record}, [{var, _, V}, {atom, _, Name} | _]}, Env, true) when is_map_key(V, Env) ->
+    Ts = case record_fields(Name) of none -> []; Fs -> [?ANY || _ <- Fs] end,
+    Shape = case Ts of [] -> erl_types:t_tuple(); _ -> erl_types:t_tuple([erl_types:t_atom(Name) | Ts]) end,
+    refine(V, erl_types:t_inf(maps:get(V, Env), Shape), Env);
+guard({call, _, {atom, _, is_function}, [{var, _, V}, {integer, _, N}]}, Env, true) when is_map_key(V, Env) ->
+    refine(V, erl_types:t_inf(maps:get(V, Env), erl_types:t_fun(N, ?ANY)), Env);
+guard({call, _, {atom, _, Test}, [{var, _, V} | More]}, Env, Answer) when is_map_key(Test, ?TESTS), is_map_key(V, Env) ->
+    T = maps:get(V, Env),
+    Shape = builtin(map_get(Test, ?TESTS), []),
+    case Answer of
+        true -> refine(V, erl_types:t_inf(T, Shape), Env);
+        false when More =:= [] -> refine(V, erl_types:t_subtract(T, Shape), Env);
+        false -> Env
+    end;
+guard({atom, _, Bool}, _, Answer) when is_boolean(Bool), Bool =/= Answer -> none;
+guard({var, _, V}, Env, Answer) when is_map_key(V, Env) -> refine(V, erl_types:t_inf(maps:get(V, Env), erl_types:t_atom(Answer)), Env);
+guard(_, Env, _) -> Env.
+
+refine(_, ?NONE, _) -> none;
+refine(V, T, Env) -> Env#{V := T}.
+
+equal({var, _, V} = A, B, Env, true, Op) when is_map_key(V, Env) ->
+    case {quiet_type(B, Env), Op} of
+        {T, '=:='} ->
+            case refine(V, erl_types:t_inf(maps:get(V, Env), T), Env) of
+                Env1 when Env1 =/= none, element(1, B) =:= var, element(3, B) =/= element(3, A), is_map_key(element(3, B), Env1) ->
+                    Env1#{element(3, B) := maps:get(V, Env1)};
+                Env1 -> Env1
+            end;
+        %% 1 == 1.0
+        {T, '=='} -> case erl_types:t_is_atom(T) of true -> refine(V, erl_types:t_inf(maps:get(V, Env), T), Env); false -> Env end
+    end;
+equal({var, _, V}, {atom, _, A}, Env, false, _) when is_map_key(V, Env) ->
+    refine(V, erl_types:t_subtract(maps:get(V, Env), erl_types:t_atom(A)), Env);
+equal(A, {var, _, _} = B, Env, Answer, Op) when element(1, A) =/= var -> equal(B, A, Env, Answer, Op);
+equal(_, _, Env, _, _) -> Env.
+
+%% -------------------------------------------------------------------
+%% Expressions
+%% -------------------------------------------------------------------
+
+quiet_type(E, Env) ->
+    Before = put(types_silent, true),
+    {T, _} = check_expr(E, Env, none),
+    put(types_silent, Before),
+    case T of ?NONE -> ?ANY; _ -> T end.
+
+%% {Type, Environment}.
+check_expr({'case', _, E, Clauses}, Env, Tail) ->
+    case check_expr(E, Env, none) of
+        {?NONE, _} = None -> None;
+        {T, Env1} -> check_clauses(Clauses, [T], Env1, Tail, E)
+    end;
+check_expr({'if', _, Clauses}, Env, Tail) -> join(check_if(Clauses, Env, Tail), Env);
+check_expr({block, _, Es}, Env, Tail) -> check_body(Es, Env, Tail);
+check_expr({'receive', _, Clauses}, Env, Tail) -> check_clauses(Clauses, [?ANY], Env, Tail, none);
+check_expr({'receive', _, Clauses, After, Body}, Env, Tail) ->
+    {T, _} = check_expr(After, Env, none),
+    expects(After, "the time of receive", builtin(timeout, []), T),
+    join([check_clauses(Clauses, [?ANY], Env, Tail, none), check_body(Body, Env, Tail)], Env);
+check_expr({'try', _, Body, Clauses, Handlers, After}, Env, Tail) ->
+    First = case Clauses of
+        [] -> check_body(Body, Env, Tail);
+        _ ->
+            case check_body(Body, Env, none) of
+                {?NONE, _} = None -> None;
+                {T, Env1} -> check_clauses(Clauses, [T], Env1, Tail, lists:last(Body))
+            end
+    end,
+    Second = check_clauses(Handlers, [?ANY], Env, Tail, none),
+    After =:= [] orelse check_body(After, Env, none),
+    {Result, _} = join([First, Second], Env),
+    {Result, Env};
+check_expr({'maybe', _, Body}, Env, _) -> check_maybe(Body, Env), {?ANY, Env};
+check_expr({'maybe', _, Body, {'else', _, Clauses}}, Env, Tail) ->
+    check_maybe(Body, Env),
+    check_clauses(Clauses, [?ANY], Env, Tail, none),
+    {?ANY, Env};
+check_expr(E, Env, Tail) ->
+    {T, Env1} = expr(E, Env),
+    case Tail of
+        {FA, Expected} when T =/= ?NONE ->
+            case erl_types:t_inf(T, Expected) of
+                ?NONE when Expected =/= ?NONE -> warn(anno(E), {return, FA, Expected, T});
+                _ -> ok
+            end;
+        _ -> ok
+    end,
+    {T, Env1}.
+
+%% The first column of the expression, which for an operator is not the one of its form.
+anno({op, _, _, A, _}) -> anno(A);
+anno(E) -> element(2, E).
+
+check_maybe([], _) -> ok;
+check_maybe([{maybe_match, _, P, E} | Es], Env) ->
+    {T, Env1} = check_expr(E, Env, none),
+    case bind(P, T, Env1) of
+        none when T =/= ?NONE -> warn(anno(P), {pattern, T});
+        none -> ok;
+        {_, Env2} -> check_maybe(Es, Env2)
+    end;
+check_maybe([E | Es], Env) ->
+    case check_expr(E, Env, none) of {?NONE, _} -> ok; {_, Env1} -> check_maybe(Es, Env1) end.
+
+expr({var, _, V}, Env) -> {maps:get(V, Env, ?ANY), Env};
+expr({string, _, S}, Env) when length(S) > 40 -> {builtin(nonempty_string, []), Env};
+expr({Kind, _, Value}, Env) when Kind =:= atom; Kind =:= integer; Kind =:= char; Kind =:= float; Kind =:= string ->
+    {erl_types:t_from_term(Value), Env};
+expr({nil, _}, Env) -> {erl_types:t_nil(), Env};
+expr({tuple, _, Es}, Env) -> with(Es, Env, fun(Ts) -> erl_types:t_tuple([erl_types:t_limit(T, 5) || T <- Ts]) end);
+expr({cons, _, H, T}, Env) -> with([H, T], Env, fun([HT, TT]) -> erl_types:t_cons(erl_types:t_limit(HT, 5), TT) end);
+expr({map, _, Fields}, Env) -> map_fields(Fields, erl_types:t_from_term(#{}), Env);
+expr({map, _, E, Fields}, Env) ->
+    {T, Env1} = check_expr(E, Env, none),
+    case expects(E, "the update of a map", erl_types:t_map(), T) of
+        ?NONE -> {?NONE, Env1};
+        T1 -> map_fields(Fields, T1, Env1)
+    end;
+expr({bin, _, Elements}, Env) ->
+    Env1 = lists:foldl(fun({bin_element, _, E, Size, Types}, Acc) ->
+        {T, Acc1} = check_expr(E, Acc, none),
+        element(1, E) =:= string orelse expects(E, "this part of the binary", segment_type(Types, any), T),
+        case Size of
+            default -> Acc1;
+            _ ->
+                {ST, Acc2} = check_expr(Size, Acc1, none),
+                expects(Size, "the size of a part of a binary", erl_types:t_integer(), ST),
+                Acc2
+        end
+    end, Env, Elements),
+    Whole = lists:all(fun({bin_element, _, _, Size, Types}) ->
+        (Size =:= default orelse is_list(Types) andalso lists:member(binary, Types) andalso not lists:keymember(unit, 1, [T || T <- Types, is_tuple(T)]))
+            andalso not (is_list(Types) andalso (lists:member(bitstring, Types) orelse lists:member(bits, Types)))
+    end, Elements),
+    {case Whole of true -> erl_types:t_binary(); false -> erl_types:t_bitstr() end, Env1};
+expr({record, _, Name, Fields}, Env) ->
+    case record_fields(Name) of
+        none -> with([E || {record_field, _, _, E} <- Fields], Env, fun(_) -> ?ANY end);
+        Declared ->
+            {Given, Env1} = record_values(Name, Fields, Declared, Env),
+            Others = case Given of #{'_' := T} -> T; _ -> ?ANY end,
+            {erl_types:t_tuple([erl_types:t_atom(Name) | [maps:get(F, Given, Others) || {F, _} <- Declared]]), Env1}
+    end;
+expr({record, _, E, Name, Fields}, Env) ->
+    {T, Env1} = check_expr(E, Env, none),
+    case record_fields(Name) of
+        none -> with([V || {record_field, _, _, V} <- Fields], Env1, fun(_) -> ?ANY end);
+        Declared ->
+            Before = record_part(E, Name, Declared, T),
+            {Given, Env2} = record_values(Name, Fields, Declared, Env1),
+            {erl_types:t_tuple([erl_types:t_atom(Name) | [maps:get(F, Given, Old) || {{F, _}, Old} <- lists:zip(Declared, Before)]]), Env2}
+    end;
+expr({record_field, _, E, Name, {atom, _, Field}}, Env) ->
+    {T, Env1} = check_expr(E, Env, none),
+    case record_fields(Name) of
+        none -> {?ANY, Env1};
+        Declared ->
+            Types = lists:zip([F || {F, _} <- Declared], record_part(E, Name, Declared, T)),
+            {proplists:get_value(Field, Types, ?ANY), Env1}
+    end;
+expr({record_index, _, _, _}, Env) -> {builtin(pos_integer, []), Env};
+expr({op, _, Op, A, B}, Env) when Op =:= 'andalso'; Op =:= 'orelse' ->
+    {T, Env1} = check_expr(A, Env, none),
+    case expects(A, io_lib:format("the operator '~s'", [Op]), erl_types:t_boolean(), T) of
+        ?NONE -> {?NONE, Env1};
+        _ ->
+            %% On the right, the answer on the left is known.
+            case guard(A, Env1, Op =:= 'andalso') of
+                none -> {erl_types:t_boolean(), Env1};
+                Env2 ->
+                    Short = erl_types:t_atom(Op =:= 'orelse'),
+                    case check_expr(B, Env2, none) of
+                        {?NONE, _} -> {Short, Env1};
+                        {T2, _} -> {erl_types:t_sup(Short, T2), Env1}
+                    end
+            end
+    end;
+expr({op, _, Op, A, B}, Env) -> with([A, B], Env, fun(Ts) -> operator(Op, [A, B], Ts) end);
+expr({op, _, Op, A}, Env) -> with([A], Env, fun(Ts) -> operator(Op, [A], Ts) end);
+expr({match, _, P, E}, Env) ->
+    case check_expr(E, Env, none) of
+        {?NONE, _} = None -> None;
+        {T, Env1} ->
+            case bind(P, T, Env1) of
+                none -> {warn(anno(P), {pattern, T}), Env1};
+                {T1, Env2} -> {T1, narrow(E, [T1], Env2)}
+            end
+    end;
+expr({'catch', _, E}, Env) -> check_expr(E, Env, none), {?ANY, Env};
+expr({call, _, {remote, _, {atom, _, M}, {atom, _, F}}, Args} = Call, Env) ->
+    with(Args, Env, fun(Ts) -> call_type(M, F, Args, Ts, Call) end);
+expr({call, _, {remote, _, M, F}, Args}, Env) ->
+    with([M, F | Args], Env, fun(_) -> ?ANY end);
+expr({call, _, {atom, _, record_info}, [_, _]}, Env) -> {?ANY, Env};
+expr({call, _, {atom, _, F}, Args} = Call, Env) ->
+    FA = {F, length(Args)},
+    M = case get(types_functions) of
+        #{FA := _} -> get(types_module);
+        _ -> maps:get(FA, get(types_imports), erlang)
+    end,
+    with(Args, Env, fun(Ts) -> call_type(M, F, Args, Ts, Call) end);
+expr({call, _, F, Args}, Env) ->
+    with([F | Args], Env, fun([FT | _]) ->
+        case erl_types:t_inf(FT, erl_types:t_fun(length(Args), ?ANY)) of
+            ?NONE -> expects(F, "this call", erl_types:t_fun(length(Args), ?ANY), FT);
+            FT1 -> known(erl_types:t_fun_range(FT1))
+        end
+    end);
+expr({'fun', _, {clauses, [{clause, _, Pats, _, _} | _] = Clauses}}, Env) -> {closure(Clauses, length(Pats), Env), Env};
+expr({named_fun, _, Name, [{clause, _, Pats, _, _} | _] = Clauses}, Env) -> {closure(Clauses, length(Pats), Env#{Name => ?ANY}), Env};
+expr({'fun', _, {function, _, A}}, Env) -> {erl_types:t_fun(A, ?ANY), Env};
+expr({'fun', L, {function, {atom, _, M}, {atom, _, F}, {integer, _, A}}}, Env) ->
+    exists(M, F, A, L),
+    {erl_types:t_fun(A, ?ANY), Env};
+expr({'fun', _, _}, Env) -> {erl_types:t_fun(), Env};
+expr({lc, _, E, Qs}, Env) -> {builtin(list, [comprehension(E, Qs, Env)]), Env};
+expr({bc, _, E, Qs}, Env) ->
+    comprehension(E, Qs, Env),
+    {erl_types:t_bitstr(), Env};
+expr({mc, _, {map_field_assoc, L, K, V}, Qs}, Env) ->
+    comprehension({tuple, L, [K, V]}, Qs, Env),
+    {erl_types:t_map(), Env};
+expr(_, Env) -> {?ANY, Env}.
+
+%% The expressions, and then a function of their types.
+with(Es, Env, F) ->
+    {Ts, Env1} = lists:mapfoldl(fun(E, Acc) ->
+        {T, Acc1} = check_expr(E, Acc, none),
+        {T, maps:merge(Acc, Acc1)}
+    end, Env, Es),
+    case lists:member(?NONE, Ts) of true -> {?NONE, Env1}; false -> {F(Ts), Env1} end.
+
+%% The type of the value inside what is expected; a warning when there is nothing of it there.
+expects(_, _, _, ?NONE) -> ?NONE;
+expects(E, What, Expected, T) ->
+    case erl_types:t_inf(T, Expected) of
+        ?NONE -> warn(anno(E), {expects, What, Expected, T}), Expected;
+        T1 -> T1
+    end.
+
+map_fields(Fields, T0, Env0) ->
+    lists:foldl(fun({_, _, K, V}, {Map, Env}) ->
+        case with([K, V], Env, fun(Ts) -> Ts end) of
+            {?NONE, Env1} -> {?NONE, Env1};
+            {[KT, VT], Env1} when Map =/= ?NONE -> {erl_types:t_map_put({KT, erl_types:t_limit(VT, 5)}, Map), Env1};
+            {_, Env1} -> {?NONE, Env1}
+        end
+    end, {T0, Env0}, Fields).
+
+record_values(Name, Fields, Declared, Env) ->
+    lists:foldl(fun({record_field, _, {_, _, F}, E}, {Acc, Env1}) ->
+        {T, Env2} = check_expr(E, Env1, none),
+        Expected = proplists:get_value(F, Declared, ?ANY),
+        %% Many programs start a record with undefined and fill it later.
+        case T =/= ?NONE andalso erl_types:t_inf(T, erl_types:t_sup(Expected, erl_types:t_atom(undefined))) of
+            ?NONE -> warn(anno(E), {field, Name, F, Expected, T});
+            _ -> ok
+        end,
+        {Acc#{F => case T of ?NONE -> ?ANY; _ -> erl_types:t_limit(T, 5) end}, Env2}
+    end, {#{}, Env}, Fields).
+
+%% The types of the fields that the value has.
+record_part(E, Name, Declared, T) ->
+    Shape = erl_types:t_tuple([erl_types:t_atom(Name) | [?ANY || _ <- Declared]]),
+    case expects(E, io_lib:format("the record ~tw", [Name]), Shape, T) of
+        ?NONE -> [?ANY || _ <- Declared];
+        T1 -> tl(erl_types:t_tuple_args(T1))
+    end.
+
+closure(Clauses, Arity, Env0) ->
+    %% Its arguments are variables of its own.
+    Env = maps:without(variables([Pats || {clause, _, Pats, _, _} <- Clauses]), Env0),
+    {T, _} = check_clauses(Clauses, lists:duplicate(Arity, ?ANY), Env, none, none),
+    erl_types:t_fun(Arity, case T of ?NONE -> ?ANY; _ -> erl_types:t_limit(T, 4) end).
+
+variables({var, _, V}) -> [V];
+variables(T) when is_tuple(T) -> variables(tuple_to_list(T));
+variables([H | T]) -> variables(H) ++ variables(T);
+variables(_) -> [].
+
+comprehension(E, Qs, Env0) ->
+    case qualifiers(Qs, Env0) of
+        none -> ?ANY;
+        Env ->
+            Es = if is_list(E) -> E; true -> [E] end,
+            case check_body(Es, Env, none) of {?NONE, _} -> ?ANY; {T, _} -> erl_types:t_limit(T, 5) end
+    end.
+
+qualifiers([], Env) -> Env;
+qualifiers([{zip, _, Gs} | Qs], Env) -> qualifiers(Gs ++ Qs, Env);
+qualifiers([{G, _, P, E} | Qs], Env) when G =:= generate; G =:= generate_strict; G =:= b_generate; G =:= b_generate_strict; G =:= m_generate; G =:= m_generate_strict ->
+    {T, _} = check_expr(E, Env, none),
+    Own = maps:without(variables(P), Env),
+    {Pat, Item} = case G of
+        _ when G =:= generate; G =:= generate_strict ->
+            T1 = expects(E, "the generator of a list", builtin(maybe_improper_list, []), T),
+            {P, case T1 of ?NONE -> ?ANY; _ -> case erl_types:t_is_nil(T1) of true -> ?ANY; false -> erl_types:t_list_elements(T1) end end};
+        _ when G =:= b_generate; G =:= b_generate_strict -> expects(E, "the generator of a binary", erl_types:t_bitstr(), T), {P, ?ANY};
+        _ -> {map_field_exact, L, K, V} = P, {{tuple, L, [K, V]}, ?ANY}
+    end,
+    %% Without `strict`, an element that does not match is left out.
+    case bind(Pat, Item, Own) of
+        none -> none;
+        {_, Env1} -> qualifiers(Qs, Env1)
+    end;
+qualifiers([Filter | Qs], Env) ->
+    {T, Env1} = check_expr(Filter, Env, none),
+    expects(Filter, "a filter", erl_types:t_boolean(), T),
+    case guard(Filter, Env1, true) of none -> none; Env2 -> qualifiers(Qs, Env2) end.
+
+operator(Op, Es, Ts) ->
+    Arity = length(Ts),
+    case erl_bif_types:arg_types(erlang, Op, Arity) of
+        unknown -> ?ANY;
+        Expected ->
+            Bad = [{E, N, X, T} || {N, {E, X, T}} <- lists:enumerate(lists:zip3(Es, Expected, Ts)), erl_types:t_inf(X, T) =:= ?NONE],
+            case Bad of
+                [] -> known(erl_bif_types:type(erlang, Op, Arity, Ts));
+                [{E, N, X, T} | _] ->
+                    Side = if Arity =:= 1 -> ""; N =:= 1 -> " on the left"; true -> " on the right" end,
+                    warn(anno(E), {operator, Op, Side, X, T})
+            end
+    end.
+
+known(?NONE) -> ?ANY;
+known(T) -> T.
+
+call_type(M, F, Args, Ts, Call) ->
+    Arity = length(Ts),
+    Mfa = {M, F, Arity},
+    Own = M =:= get(types_module),
+    Known = not Own andalso exists(M, F, Arity, element(2, element(3, Call))),
+    Bif = case Own of true -> unknown; false -> erl_bif_types:arg_types(M, F, Arity) end,
+    if
+        Bif =/= unknown ->
+            case mismatch(Mfa, Args, Bif, Ts) of
+                ok ->
+                    case lists:member(Mfa, [{erlang, error, 1}, {erlang, error, 2}, {erlang, error, 3}, {erlang, exit, 1}, {erlang, throw, 1},
+                                            {erlang, halt, 0}, {erlang, halt, 1}, {erlang, halt, 2}, {erlang, raise, 3}]) of
+                        true -> ?NONE;
+                        false -> known(erl_bif_types:type(M, F, Arity, Ts))
+                    end;
+                warned -> ?ANY
+            end;
+        true ->
+            case spec_of(M, {F, Arity}) of
+                none when Own -> case is_map_key({F, Arity}, get(types_functions)) of true -> result_of({F, Arity}); false -> ?ANY end;
+                none -> ?ANY;
+                Spec ->
+                    Name = case Own of true -> {F, Arity}; false -> Mfa end,
+                    case [R || {As, R} <- Spec, lists:all(fun({A, T}) -> erl_types:t_inf(A, T) =/= ?NONE end, lists:zip(As, Ts))] of
+                        [] when Known; Own ->
+                            case Spec of
+                                [{As, _}] -> mismatch(Name, Args, As, Ts);
+                                _ -> warn(element(2, Call), {arguments, Name, Ts})
+                            end,
+                            ?ANY;
+                        [] -> ?ANY;
+                        Rs -> erl_types:t_sup(Rs)
+                    end
+            end
+    end.
+
+mismatch(F, Args, Expected, Ts) ->
+    case [{E, N, X, T} || {N, {E, X, T}} <- lists:enumerate(lists:zip3(Args, Expected, Ts)), erl_types:t_inf(X, T) =:= ?NONE] of
+        [] -> ok;
+        [{E, N, X, T} | _] -> warn(anno(E), {argument, F, N, X, T}), warned
+    end.
+
+%% -------------------------------------------------------------------
+%% Types Written in the Program
+%% -------------------------------------------------------------------
+
+%% What a module says about itself: #{types, records, specs, exports}, or none.
+info(Mod) ->
+    case get({types_info, Mod}) of
+        undefined ->
+            Info = try read_info(Mod) catch _:_ -> none end,
+            put({types_info, Mod}, Info),
+            Info;
+        Info -> Info
+    end.
+
+info_of_forms(Forms) ->
+    #{types => #{{Name, length(Vars)} => {[V || {var, _, V} <- Vars], T} || {attribute, _, Kind, {Name, T, Vars}} <- Forms, Kind =:= type orelse Kind =:= opaque orelse Kind =:= nominal},
+      records => #{Name => Fields || {attribute, _, record, {Name, Fields}} <- Forms},
+      specs => #{case FA of {_, F, A} -> {F, A}; _ -> FA end => Clauses || {attribute, _, spec, {FA, Clauses}} <- Forms},
+      exports => all}.
+
+%% The modules of the project are found when their .beam is there already. One older than its source says nothing.
+read_info(Mod) ->
+    Path = case code:which(Mod) of
+        preloaded -> filename:join([code:lib_dir(erts), "ebin", atom_to_list(Mod) ++ ".beam"]);
+        File when is_list(File), File =/= "" -> File
+    end,
+    {ok, {Mod, [{"KSpc", Specs}, {exports, Exports}, {compile_info, Compile}]}} =
+        beam_lib:chunks(Path, ["KSpc", exports, compile_info], [allow_missing_chunks]),
+    System = lists:prefix(code:root_dir(), filename:absname(Path)),
+    Info = case Specs of
+        missing_chunk ->
+            Source = proplists:get_value(source, Compile, ""),
+            true = System orelse filelib:last_modified(Source) =< filelib:last_modified(Path),
+            {ok, {Mod, [{abstract_code, Code}]}} = beam_lib:chunks(Path, [abstract_code]),
+            case Code of {_, Forms} -> info_of_forms(Forms); _ -> info_of_forms([]) end;
+        _ -> info_of_forms(binary_to_term(Specs))
+    end,
+    Info#{exports => case System of true -> Exports; false -> all end}.
+
+%% Only the installation is certain to be the one that the program will use.
+exists(M, F, A, Anno) ->
+    case M =/= get(types_module) andalso info(M) of
+        #{exports := Exports} when is_list(Exports) ->
+            case lists:member({F, A}, Exports) of
+                true -> true;
+                false ->
+                    lists:member({M, F, A}, get(types_asked)) orelse warn(Anno, {undefined, M, F, A}),
+                    false
+            end;
+        #{} -> true;
+        _ -> false
+    end.
+
+%% The clauses of a specification, [{ArgumentTypes, ResultType}], or none.
+spec_of(M, FA) ->
+    case get({types_spec, M, FA}) of
+        undefined ->
+            Spec = case info(M) of
+                #{specs := #{FA := Clauses}} -> [spec_clause(C, #{module => M, vars => #{}, depth => 6}) || C <- Clauses];
+                _ -> none
+            end,
+            put({types_spec, M, FA}, Spec),
+            Spec;
+        Spec -> Spec
+    end.
+
+spec_clause({type, _, bounded_fun, [Fun, Constraints]}, C) ->
+    Vars = #{V => {form, T} || {type, _, constraint, [{atom, _, is_subtype}, [{var, _, V}, T]]} <- Constraints},
+    spec_clause(Fun, C#{vars := Vars});
+spec_clause({type, _, 'fun', [{type, _, product, As}, R]}, C) -> {[type(A, C) || A <- As], type(R, C)}.
+
+record_fields(Name) ->
+    case info(get(types_module)) of
+        #{records := #{Name := Fields}} -> declared(Name, Fields, #{module => get(types_module), vars => #{}, depth => 5});
+        _ -> none
+    end.
+
+declared(Name, Fields, #{module := M, depth := D} = C) ->
+    case get({types_record, M, Name, D}) of
+        undefined ->
+            Ts = [case F of
+                {typed_record_field, F1, T} -> {field_name(F1), type(T, C)};
+                _ -> {field_name(F), ?ANY}
+            end || F <- Fields],
+            put({types_record, M, Name, D}, Ts),
+            Ts;
+        Ts -> Ts
+    end.
+
+field_name(F) -> element(3, element(3, F)).
+
+%% A type as written, into one of erl_types. What is not known, or too deep, is any().
+type({ann_type, _, [_, T]}, C) -> type(T, C);
+type({paren_type, _, [T]}, C) -> type(T, C);
+type({atom, _, A}, _) -> erl_types:t_atom(A);
+type({char, _, I}, _) -> erl_types:t_integer(I);
+type({integer, _, I}, _) -> erl_types:t_integer(I);
+type({op, _, _, _} = E, _) -> constant(E);
+type({op, _, _, _, _} = E, _) -> constant(E);
+type({var, _, V}, #{vars := Vars} = C) ->
+    case Vars of
+        #{V := {form, T}} -> type(T, C#{vars := maps:remove(V, Vars)});
+        #{V := {type, T}} -> T;
+        _ -> ?ANY
+    end;
+type({type, _, union, Ts}, C) -> erl_types:t_sup([type(T, C) || T <- Ts]);
+type({type, _, tuple, any}, _) -> erl_types:t_tuple();
+type({type, _, tuple, Ts}, C) -> erl_types:t_tuple([type(T, C) || T <- Ts]);
+type({type, _, record, [{atom, _, Name} | Given]}, #{module := M, depth := D} = C) ->
+    case D > 0 andalso info(M) of
+        #{records := #{Name := Fields}} ->
+            Own = #{F => type(T, C) || {type, _, field_type, [{atom, _, F}, T]} <- Given},
+            erl_types:t_tuple([erl_types:t_atom(Name) | [maps:get(F, Own, T) || {F, T} <- declared(Name, Fields, C#{vars := #{}, depth := D - 1})]]);
+        _ -> ?ANY
+    end;
+type({type, _, map, any}, _) -> erl_types:t_map();
+type({type, _, map, Fields}, C) ->
+    Pairs = [{case Kind of map_field_exact -> mandatory; _ -> optional end, type(K, C), type(V, C)} || {type, _, Kind, [K, V]} <- Fields],
+    case lists:all(fun({_, K, _}) -> erl_types:t_is_singleton(K) end, Pairs) of
+        true -> erl_types:t_map(lists:ukeysort(1, [{K, Kind, V} || {Kind, K, V} <- Pairs]), ?NONE, ?NONE);
+        false -> erl_types:t_map([], erl_types:t_sup([K || {_, K, _} <- Pairs]), erl_types:t_sup([V || {_, _, V} <- Pairs]))
+    end;
+type({type, _, F, []}, _) when F =:= 'fun'; F =:= function -> erl_types:t_fun();
+type({type, _, 'fun', [{type, _, any}, R]}, C) -> erl_types:t_fun(type(R, C));
+type({type, _, 'fun', [{type, _, product, As}, R]}, C) -> erl_types:t_fun([type(A, C) || A <- As], type(R, C));
+type({type, _, binary, [B, U]}, _) -> erl_types:t_bitstr(number(U), number(B));
+type({type, _, range, [A, B]}, _) -> erl_types:t_from_range(number(A), number(B));
+type({type, _, Name, Args}, C) -> builtin(Name, [type(A, C) || A <- Args]);
+type({user_type, _, Name, Args}, #{module := M} = C) -> named(M, Name, [type(A, C) || A <- Args], C);
+type({remote_type, _, [{atom, _, M}, {atom, _, Name}, Args]}, C) -> named(M, Name, [type(A, C) || A <- Args], C);
+type(_, _) -> ?ANY.
+
+number(E) -> {integer, _, N} = erl_eval:partial_eval(E), N.
+constant(E) -> erl_types:t_integer(number(E)).
+
+named(M, Name, Args, #{depth := D}) ->
+    Key = {types_named, M, Name, Args, D},
+    case get(Key) of
+        undefined ->
+            Arity = length(Args),
+            T = case D > 0 andalso info(M) of
+                #{types := #{{Name, Arity} := {Vars, Form}}} ->
+                    Bound = maps:from_list(lists:zip(Vars, [{type, A} || A <- Args])),
+                    erl_types:t_limit(type(Form, #{module => M, vars => Bound, depth => D - 1}), 6);
+                _ -> ?ANY
+            end,
+            put(Key, T),
+            T;
+        T -> T
+    end.
+
+builtin(list, [T]) -> erl_types:t_list(T);
+builtin(nonempty_list, [T]) -> erl_types:t_nonempty_list(T);
+builtin(maybe_improper_list, [_, _]) -> erl_types:t_maybe_improper_list();
+builtin(Name, [_, _]) when Name =:= nonempty_maybe_improper_list; Name =:= nonempty_improper_list -> erl_types:t_cons();
+builtin(Name, []) ->
+    case Name of
+        none -> ?NONE;
+        no_return -> ?NONE;
+        atom -> erl_types:t_atom();
+        binary -> erl_types:t_binary();
+        nonempty_binary -> erl_types:t_bitstr(8, 8);
+        bitstring -> erl_types:t_bitstr();
+        nonempty_bitstring -> erl_types:t_bitstr(1, 1);
+        boolean -> erl_types:t_boolean();
+        byte -> erl_types:t_byte();
+        char -> erl_types:t_char();
+        float -> erl_types:t_float();
+        function -> erl_types:t_fun();
+        identifier -> erl_types:t_identifier();
+        integer -> erl_types:t_integer();
+        iodata -> erl_types:t_iodata();
+        iolist -> erl_types:t_iolist();
+        list -> erl_types:t_list();
+        map -> erl_types:t_map();
+        maybe_improper_list -> erl_types:t_maybe_improper_list();
+        mfa -> erl_types:t_mfa();
+        module -> erl_types:t_atom();
+        neg_integer -> erl_types:t_neg_integer();
+        nil -> erl_types:t_nil();
+        node -> erl_types:t_atom();
+        non_neg_integer -> erl_types:t_non_neg_integer();
+        nonempty_list -> erl_types:t_nonempty_list();
+        nonempty_string -> erl_types:t_nonempty_string();
+        number -> erl_types:t_number();
+        pid -> erl_types:t_pid();
+        port -> erl_types:t_port();
+        pos_integer -> erl_types:t_pos_integer();
+        reference -> erl_types:t_reference();
+        string -> erl_types:t_string();
+        timeout -> erl_types:t_timeout();
+        tuple -> erl_types:t_tuple();
+        arity -> erl_types:t_byte();
+        _ -> ?ANY
+    end;
+builtin(_, _) -> ?ANY.
+
+%% A part of a binary: what it accepts (any), or what it gives in a pattern (value).
+segment_type(Types, Use) ->
+    Has = fun(Names) -> is_list(Types) andalso lists:any(fun(N) -> lists:member(N, Types) end, Names) end,
+    case {Has([binary, bytes]), Has([bitstring, bits]), Has([float]), Has([signed])} of
+        {true, _, _, _} -> erl_types:t_bitstr();
+        {_, true, _, _} -> erl_types:t_bitstr();
+        {_, _, true, _} when Use =:= any -> erl_types:t_number();
+        {_, _, true, _} -> erl_types:t_float();
+        {_, _, _, false} when Use =:= value -> erl_types:t_non_neg_integer();
+        _ -> erl_types:t_integer()
+    end.

@@ -22,7 +22,12 @@ build_erts() ->
     Dir = "otp/lib/" ++ filename:basename(code:lib_dir(erts)) ++ "/ebin",
     ok = filelib:ensure_dir(Dir ++ "/x"),
     Opts = [{outdir,Dir}] ++ [{i,code:lib_dir(kernel) ++ D} || D <- ["/include","/src"]],
-    [{ok,M} = kylix_beam:compile_file(erts_source(M), Opts) || M <- erlang:pre_loaded()],
+    [begin
+        {ok,M} = kylix_beam:compile_file(erts_source(M), Opts),
+        Beam = Dir ++ "/" ++ atom_to_list(M) ++ ".beam",
+        {ok,Bin} = file:read_file(Beam),
+        filename:extension(erts_source(M)) =:= ".S" orelse (ok = file:write_file(Beam, with_specs(erts_source(M), Bin, Opts)))
+     end || M <- erlang:pre_loaded()],
     [{ok,M} = kylix_beam:compile_file("../src/" ++ atom_to_list(M) ++ ".erl", Opts) || M <- [kylix_boot,kylix_helper]],
     {ok,_} = file:copy(code:lib_dir(erts) ++ "/ebin/erts.app", Dir ++ "/erts.app").
 
@@ -122,9 +127,22 @@ build_app(App) ->
             true -> ok;
             false -> error({exports,M,{missing,Expected--Actual},{extra,Actual--Expected}})
         end,
-        ok = file:write_file(Ebin ++ "/" ++ atom_to_list(M) ++ ".beam", Bin),
+        ok = file:write_file(Ebin ++ "/" ++ atom_to_list(M) ++ ".beam", with_specs(F, Bin, Opts)),
         {M,App,Expected}
     end || F <- Src].
+
+%% The types that a module declares go in a chunk of its own, for the compiler to check the calls (kylix_mid).
+with_specs(F, Bin, Opts) ->
+    {ok,Forms} = epp:parse_file(F, [{includes,[D || {i,D} <- Opts]}, {macros,[{K,V} || {d,K,V} <- Opts]}]),
+    {ok,{M,[{exports,Exports}]}} = beam_lib:chunks(Bin, [exports]),
+    Keep = [erl_parse:map_anno(fun(_) -> 0 end, A) || {attribute,_,Kind,Value}=A <- Forms, keep(Kind, Value, M, Exports)],
+    {ok,M,Chunks} = beam_lib:all_chunks(Bin),
+    {ok,New} = beam_lib:build_module([{"KSpc",term_to_binary(Keep, [compressed,deterministic])} | Chunks]),
+    New.
+
+keep(spec, {{F,A},_}, _, Exports) -> lists:member({F,A}, Exports);
+keep(spec, {{M,F,A},_}, M, Exports) -> lists:member({F,A}, Exports);
+keep(Kind, _, _, _) -> lists:member(Kind, [type,opaque,nominal,record]).
 
 %% OTP's compile module with Kylix in the place of the passes that generate code. It goes on
 %% using the original ones to list their results, as in erlc -S.
@@ -144,11 +162,12 @@ patch(F) ->
                    "    [kylix || not lists:any(fun(O) -> member(O, Listings) end, Opts2)] ++ Opts2.\n">>},
                 {<<"effects_code_generation(Option) ->\n    case Option of\n">>,
                  <<"effects_code_generation(Option) ->\n    case Option of\n\tkylix -> false;\n">>},
+                {<<"    Ws =/= [] andalso member(warnings_as_errors, Opts).">>, <<"    kylix_beam:werror(Ws, Opts).">>},
                 {<<"erl_lint:module(Code, St#compile.ifile">>, <<"erl_lint:module(kylix_front:lint_forms(Code), St#compile.ifile">>},
                 {<<"\nbeam_strip_types(Beam0, ">>,
                  <<"\nkylix(Code, #compile{ifile=File,extra_chunks=ExtraChunks,options=CompilerOpts}=St0) ->\n"
                    "    {attribute,_,module,Module} = lists:keyfind(module, 3, Code),\n"
-                   "    St = St0#compile{module=Module},\n"
+                   "    St = St0#compile{module=Module,warnings=St0#compile.warnings ++ kylix_beam:warnings(Code, CompilerOpts)},\n"
                    "    maybe\n"
                    "        {ok,DebugInfo,Opts0} ?= debug_info(St),\n"
                    "        CompileInfo = compile_info(File, CompilerOpts, [O || O <- Opts0, effects_code_generation(O)]),\n"

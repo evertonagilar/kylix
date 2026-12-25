@@ -38,6 +38,7 @@ quando o original é em C. A própria VM só tem dois módulos Erlang:
 - **Memória com alvo.** `KYLIX_TARGET=64MB` (ou `erl -target 64MB`) diz quanta memória a VM pode ter. O padrão é 8 MB. Ela começa com pouco e só cresce quando os processos esperam demais por memória, sem passar do alvo. O que não cabe é compactado e, por fim, vai para um arquivo. Para reservar uma quantidade fixa na partida, use `KYLIX_POOLS=N` (N pools de 2 MB) sem definir o alvo.
 - **Tabelas ETS.** As linhas ficam compactadas em bytes, e as que estão em uso voltam a ser termos. `KYLIX_ETS=terms` desliga a compactação.
 - **Helpers.** Um módulo com `-helper(foo)` e `-replace([calc/1])` troca funções de `foo.beam` sem recompilá-lo, e `inherited(...)` chama a original. `KYLIX_HELPERS=pasta` os ativa na partida, e `kylix_helper:load/1`, com o sistema no ar. Regras e cuidados no [manual, seção 8.6](docs/ARQUITETURA.md).
+- **Tipos.** O compilador aponta erros de tipo, padrões que nunca casam e funções inexistentes do OTP, sem precisar do Dialyzer. `erlc +type_errors` faz a compilação falhar. Ver [TIPOS.md](docs/TIPOS.md).
 - **Bibliotecas.** A pasta `lib/` ajuda a criar outras linguagens: `kylix_grammar` gera leitores a partir de uma gramática, com mensagens de erro que apontam o lugar, e `kylix_template` monta textos. Ver [GRAMATICA.md](docs/GRAMATICA.md). Com `kylix_flash`, um módulo vira um site, no estilo do Flask. Ver [FLASH.md](docs/FLASH.md).
 - **Pilha.** Percorrer termos muito aninhados é recursivo, então a VM roda em uma pilha de 16 GB virtuais. Só a parte usada ocupa memória.
 

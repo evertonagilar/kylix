@@ -540,7 +540,7 @@ O submódulo `dist` faz o que o `dist.c` faz no OTP: leva os sinais entre nós j
 
 ### 8.5 O compilador dentro da árvore do OTP
 
-`erlc` e `rebar3` chamam o `compile.erl` do OTP. Na geração da árvore, `kylix_otp_lib:patch/1` altera só o ponto em que esse módulo passaria ao gerador de código oficial: ali ele chama `kylix_beam:erl_module/4`. Avisos, erros, `parse_transform` e documentação continuam sendo os do OTP.
+`erlc` e `rebar3` chamam o `compile.erl` do OTP. Na geração da árvore, `kylix_otp_lib:patch/1` altera só o ponto em que esse módulo passaria ao gerador de código oficial: ali ele chama `kylix_beam:erl_module/4`. Avisos, erros, `parse_transform` e documentação continuam sendo os do OTP. No mesmo ponto, `kylix_beam:warnings/2` acrescenta os avisos do otimizador oficial e os erros de tipo ([TIPOS.md](TIPOS.md)).
 
 ### 8.6 Helpers: trocar funções de um módulo compilado
 
@@ -642,27 +642,28 @@ make stage3
 | :--- | :--- |
 | `make test-compat` | Programas compilados por `erlc` e por Kylix dão o mesmo resultado no Erlang oficial |
 | `make test-vm` | Recursos da VM: processos, memória, exceções, ETS, rede, entre outros |
-| `make test-bifs` | 350 chamadas a BIFs comparadas com o Erlang oficial |
-| `make test-fuzz` | 300 funções aleatórias executadas nas três combinações de compilador e VM |
+| `make test-bifs` | 550 chamadas a BIFs comparadas com o Erlang oficial |
+| `make test-fuzz` | 2 mil funções aleatórias executadas nas quatro combinações de compilador e VM |
 | `make test-otp` | Suítes oficiais do compilador do OTP |
 | `make test-emsutil` | Módulos reais do ems-bus nas três combinações |
 | `make test-emsbus` | O ems-bus compilado com `rebar3` e Kylix, no Erlang oficial |
 | `make test-emsbus-vm` | O ems-bus dentro da Kylix VM: HTTP, OAuth2 e LDAP |
 | `make test-java` | Mensagens e `ping` com um nó Java (JInterface). Precisa de JDK |
 | `make test-otp-libs` | Módulos do OTP: exportações e casos rápidos. Roda no build da imagem |
-| `make test-otp-full` | Cerca de 8 mil casos isolados do OTP. Leva alguns minutos |
+| `make test-otp-full` | Cerca de 8 mil casos isolados do OTP. Leva alguns minutos. `LIBS=official` usa os módulos feitos pelo compilador oficial |
 | `make test-dist` | Dois nós: mensagens, links, monitores, `global`, `rpc` e reconexão. `OTHER=` troca o segundo nó por um Erlang oficial |
 | `make test-crypto` | 2881 chamadas a `crypto` comparadas com o Erlang oficial, e cada lado aceita as chaves, assinaturas e cifras do outro |
 | `make test-tls` | TLS 1.2 e 1.3 entre Kylix e Erlang oficial, nos dois sentidos |
 | `make test-helper` | Troca e acréscimo de funções em módulos compilados (seção 8.6) |
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
+| `make test-types` | Os erros de tipo e os avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)) |
 | `make test-kutils` | O [kutils](https://github.com/evertonagilar/kutils), comandos como `cat`, `sort`, `less` e `jq` em repositório próprio, comparados com os originais no Kylix e no Erlang oficial |
 | `make test-kproxy` | O [kproxy](https://github.com/evertonagilar/kproxy), um proxy reverso em repositório próprio (`git submodule update --init`), no Kylix e no Erlang oficial |
 
 O [kylix_voting_app](https://github.com/evertonagilar/kylix_voting_app), também em repositório próprio (`test/projects/kylix_voting_app`), testa o Kylix com um sistema inteiro: RabbitMQ, CouchDB e Cowboy, no Docker Compose e no Kubernetes. Fica fora do `make test` porque cria imagens e sobe contêineres.
 
-`make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper`, o `test-grammar` e o `test-flash`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
+`make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper`, o `test-grammar`, o `test-flash` e o `test-types`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
 
 O `test-otp-full` **termina com erro mesmo em estado normal**, porque ainda há diferenças conhecidas. O que importa é comparar o relatório `build/otp-libs/full.tsv` com o de antes da sua mudança. Em 24/12/2026 eram 7795 casos iguais de 8032. Funções que dependem da hora atual, como `httpd_util:rfc1123_date/0`, às vezes mudam de resultado entre execuções.
 

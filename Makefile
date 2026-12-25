@@ -254,6 +254,13 @@ test-flash: vm build/deps/.cowboy
 	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../../lib/kylix_grammar.erl\", \"../../lib/kylix_template.erl\", \"../../lib/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 100 $(OTHER) -noinput -eval "kylix_flash_test:run()."
 
+# Errors found when compiling. With OTHER=<official erl>, warnings and Dialyzer are compared with it.
+.PHONY: test-types
+test-types: vm
+	@mkdir -p build/test
+	./build/otp/bin/erlc -o build/test test/kylix_types_test.erl
+	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_types_test:main(["$(OTHER)"]).'
+
 # The reverse proxy, a repository of its own: its tests on Kylix and on OTHER.
 .PHONY: test-kproxy
 test-kproxy: vm
@@ -286,7 +293,7 @@ test-tls: vm
 		timeout 90 $$2 -noinput -eval "kylix_tls_test:main([client,\"$$d\"])"; } && \
 		run $(KYLIX_ERL) $(OTHER) && run $(OTHER) $(KYLIX_ERL)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-flash test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-flash test-types test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
