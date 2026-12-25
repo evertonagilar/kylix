@@ -27,6 +27,11 @@ run(B) ->
     check(monitor_normal, normal, fun() -> R = monitor(process, P), P ! stop, down(R) end),
     check(monitor_noproc, noproc, fun() -> down(monitor(process, {nobody, B})) end),
     process_flag(trap_exit, true),
+    %% A pid that an earlier start of this node left in a file: that process ended, no matter who has its number now.
+    check(earlier_start, {noproc, noproc, false, hello, true, alive}, fun() ->
+        Q = spawn(?MODULE, echo, []), T = term_to_binary(Q), Size = byte_size(T) - 4, <<Same:Size/binary, C:32>> = T,
+        Old = binary_to_term(<<Same/binary, (C bxor 8):32>>), link(Old),
+        {down(monitor(process, Old)), exited(Old), is_process_alive(Old), Old ! hello, exit(Old, kill), case is_process_alive(Q) of true -> alive; _ -> dead end} end),
     check(link, linked, fun() -> Q = spawn_link(B, ?MODULE, die, [linked]), Q ! go, exited(Q) end),
     check(exit_signal, killed_by_me, fun() -> Q = spawn_link(B, ?MODULE, echo, []), exit(Q, killed_by_me), exited(Q) end),
     check(global, {ok, yes, self()}, fun() -> {global:sync(), global:register_name(x, self()), rpc:call(B, global, whereis_name, [x])} end),

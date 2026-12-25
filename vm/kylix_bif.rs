@@ -13873,11 +13873,19 @@ pub mod dist {
 
         fn node_of(&self, pid: u64) -> AtomId { self.atoms.nodes.parts(pid).0 }
 
+        /// Why there is no signal to a node. A pid of an earlier start of this one is of a process that
+        /// ended: with noconnection, who keeps pids in the disk would wait for it to come back.
+        fn unreachable(&mut self, node: AtomId) -> Term {
+            let why = if node == self.atoms.nodes.this { "noproc" } else { "noconnection" };
+            Term::Atom(self.intern(why))
+        }
+
         pub fn link_remote(&mut self, pid: u64, to: u64) {
             if let Some(&i) = self.pid_to_idx.get(&pid) { self.procs[i].links.insert(to); }
-            if !self.signal(self.node_of(to), tuple(LINK, &[Term::Pid(pid), Term::Pid(to)]), None) {
+            let node = self.node_of(to);
+            if !self.signal(node, tuple(LINK, &[Term::Pid(pid), Term::Pid(to)]), None) {
                 if let Some(&i) = self.pid_to_idx.get(&pid) { self.procs[i].links.remove(&to); }
-                let reason = Term::Atom(self.intern("noconnection"));
+                let reason = self.unreachable(node);
                 self.deliver_exit_signal(Term::Pid(to), pid, reason);
             }
         }
@@ -13912,7 +13920,7 @@ pub mod dist {
                 if let Some(&w) = self.pid_to_idx.get(&watcher) { self.procs[w].rare.monitors.insert(reference, 0); }
                 self.remote_monitors.insert(reference, (node, monitor));
             } else {
-                let reason = Term::Atom(self.intern("noconnection"));
+                let reason = self.unreachable(node);
                 self.send_down(monitor, reason);
             }
             reference
