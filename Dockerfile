@@ -60,7 +60,7 @@ FROM rust:1-slim-trixie AS vm
 WORKDIR /kylix
 COPY vm/ vm/
 COPY --from=otp-runtime /lib/erts-17.1.4/ebin/ build/otp/lib/erts-17.1.4/ebin/
-RUN rustc --edition 2021 -O vm/kylix_vm.rs -o /usr/local/bin/kylix_vm
+RUN rustc --edition 2021 -O -C codegen-units=1 -C lto=fat vm/kylix_vm.rs -o /usr/local/bin/kylix_vm
 
 FROM otp-base AS compiler
 WORKDIR /kylix

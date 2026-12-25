@@ -521,6 +521,10 @@ gen_expr({call_ext, L, erlang, F, [_ | _] = Args}, IsTail, St0) ->
             finish_tail(IsTail, St2);
         false -> gen_call_ext(L, erlang, F, Args, IsTail, St0)
     end;
+gen_expr({call_ext, L, maps, get, [_, _] = Args}, IsTail, St0) ->
+    gen_expr({call_ext, L, erlang, map_get, Args}, IsTail, St0);
+gen_expr({call_ext, L, maps, is_key, [_, _] = Args}, IsTail, St0) ->
+    gen_expr({call_ext, L, erlang, is_map_key, Args}, IsTail, St0);
 gen_expr({call_ext, L, M, F, Args}, IsTail, St0) ->
     gen_call_ext(L, M, F, Args, IsTail, St0);
 gen_expr({apply_dyn, L, ModE, FunE, Args}, IsTail, St0) ->

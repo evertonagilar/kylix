@@ -2456,8 +2456,6 @@ impl BigInt {
     }
 
     pub fn from_radix_str(s: &str, base: u32) -> Option<Self> {
-        let s = s.trim();
-        if s.is_empty() { return None; }
         let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
             (true, r)
         } else if let Some(r) = s.strip_prefix('+') {
@@ -2466,14 +2464,24 @@ impl BigInt {
             (false, s)
         };
         if rest.is_empty() { return None; }
-        let b = Self::from_i128(base as i128);
         let mut acc = Self::zero();
-        for ch in rest.chars() {
-            let d = ch.to_digit(base)?;
-            acc = acc.mul(&b).add(&Self::from_i128(d as i128));
+        // As many digits at a time as surely fit in 64 bits
+        for part in rest.as_bytes().chunks(12) {
+            let mut n = 0i128;
+            for ch in part { n = n * base as i128 + (*ch as char).to_digit(base)? as i128; }
+            acc = acc.mul(&Self::from_i128((base as i128).pow(part.len() as u32))).add(&Self::from_i128(n));
         }
         if neg && !acc.is_zero() { acc.neg = true; }
         Some(acc)
+    }
+
+    /// An integer in text, as list_to_integer and the like take it
+    pub fn parse(text: &[u8], base: u32) -> Option<Term> {
+        let text = std::str::from_utf8(text).ok()?;
+        match i64::from_str_radix(text, base) {
+            Ok(n) => Some(Term::Int(n)),
+            Err(_) => Self::from_radix_str(text, base).map(Term::from_bigint),
+        }
     }
 
     pub fn low_byte(&self) -> u8 {
@@ -2873,6 +2881,81 @@ pub struct BinMatchCtx {
     pub bit_pos: usize, // relative to bin (0..=bin.bit_len)
 }
 
+/// A tuple: one block with this and then its elements.
+pub struct Tuple(std::ptr::NonNull<TupleHead>);
+
+struct TupleHead { count: std::cell::Cell<u32>, len: u32 }
+
+impl Tuple {
+    fn layout(len: usize) -> std::alloc::Layout { std::alloc::Layout::from_size_align(8 + len * std::mem::size_of::<Term>(), 8).unwrap() }
+
+    /// With the elements that a function gives, which must not panic, in their order.
+    #[inline(always)]
+    fn with(len: usize, mut next: impl FnMut(usize) -> Term) -> Self {
+        // SAFETY: the size is never zero, and all is written before anything reads it.
+        unsafe {
+            let Some(head) = std::ptr::NonNull::new(std::alloc::alloc(Self::layout(len)) as *mut TupleHead) else { std::alloc::handle_alloc_error(Self::layout(len)) };
+            head.write(TupleHead { count: std::cell::Cell::new(1), len: len as u32 });
+            let first = head.add(1).as_ptr() as *mut Term;
+            for i in 0..len { Term::store(first.add(i), next(i).into_raw()); }
+            Self(head)
+        }
+    }
+
+    pub fn owners(&self) -> usize { unsafe { self.0.as_ref().count.get() as usize } }
+
+    /// To change it, if no one else has it.
+    #[inline(always)]
+    fn get_mut(&mut self) -> Option<&mut [Term]> {
+        // SAFETY: this is the only owner, and it is borrowed.
+        if self.owners() == 1 { Some(unsafe { std::slice::from_raw_parts_mut(self.0.add(1).as_ptr() as *mut Term, self.0.as_ref().len as usize) }) } else { None }
+    }
+
+    /// To change it, or a copy of its own if someone else has it.
+    pub fn make_mut(&mut self) -> &mut [Term] {
+        if self.owners() > 1 { *self = Self::with(self.len(), |i| self[i].clone()); }
+        self.get_mut().unwrap()
+    }
+}
+
+impl From<Vec<Term>> for Tuple {
+    fn from(v: Vec<Term>) -> Self { let mut v = v.into_iter(); Self::with(v.len(), |_| v.next().unwrap()) }
+}
+
+impl std::ops::Deref for Tuple {
+    type Target = [Term];
+    // SAFETY: the elements are there until the last owner drops it.
+    #[inline(always)]
+    fn deref(&self) -> &[Term] { unsafe { std::slice::from_raw_parts(self.0.add(1).as_ptr() as *const Term, self.0.as_ref().len as usize) } }
+}
+
+impl Clone for Tuple {
+    #[inline(always)]
+    fn clone(&self) -> Self { let c = unsafe { &self.0.as_ref().count }; c.set(c.get() + 1); Self(self.0) }
+}
+
+impl Drop for Tuple {
+    #[inline(always)]
+    fn drop(&mut self) {
+        #[inline(never)]
+        unsafe fn free(t: &mut Tuple) {
+            let (len, first) = (t.len(), t.0.add(1).as_ptr() as *mut Term);
+            for i in 0..len { if !(*first.add(i)).is_plain() { std::ptr::drop_in_place(first.add(i)); } }
+            std::alloc::dealloc(t.0.as_ptr() as *mut u8, Tuple::layout(len));
+        }
+        // SAFETY: the last owner frees it.
+        unsafe {
+            let c = &self.0.as_ref().count;
+            c.set(c.get() - 1);
+            if c.get() == 0 { free(self); }
+        }
+    }
+}
+
+impl std::fmt::Debug for Tuple {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { (**self).fmt(f) }
+}
+
 /// Those from Cons on share data and count references; see `kind`.
 #[derive(Clone, Debug)]
 #[repr(u8)]
@@ -2886,7 +2969,7 @@ pub enum Term {
     Ref(u64),
     CatchTag { is_try: bool, mod_id: u32, fail_pc: u32 },
     Cons(list::List),
-    Tuple(Rc<Vec<Term>>),
+    Tuple(Tuple),
     /// An integer that does not fit in `Int`.
     BigInt(Rc<BigInt>),
     Bin(BinVal),
@@ -3149,7 +3232,7 @@ impl Term {
 
     #[inline(always)]
     pub fn cons(h: Term, t: Term) -> Term { Term::Cons(list::cons(h.into_raw(), t.into_raw())) }
-    pub fn tuple(v: Vec<Term>) -> Term { Term::Tuple(Rc::new(v)) }
+    pub fn tuple(v: Vec<Term>) -> Term { Term::Tuple(v.into()) }
     pub fn list(items: Vec<Term>) -> Term { list::build(items, Term::Nil) }
     /// A list of these elements and then `tail`.
     pub fn list_with(items: Vec<Term>, tail: Term) -> Term { list::build(items, tail) }
@@ -3407,7 +3490,14 @@ impl PartialOrd for OrdTerm {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
 }
 impl Ord for OrdTerm {
-    fn cmp(&self, other: &Self) -> Ordering { term_cmp(&self.0, &other.0, true) }
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (&self.0, &other.0) {
+            (Term::Int(a), Term::Int(b)) => a.cmp(b),
+            (Term::Atom(a), Term::Atom(b)) if a == b => Ordering::Equal,
+            (a, b) => term_cmp(a, b, true),
+        }
+    }
 }
 
 // ============================================================================
@@ -6124,7 +6214,7 @@ impl Vm {
                 // update_record Hint Size Src Dst Updates=[Idx1Based, Val, ...]
                 181 => {
                     if let Term::Tuple(v) = self.resolve_val(proc_idx, mod_id, &instr.args[2]) {
-                        let mut nv = (*v).clone();
+                        let mut nv = v.to_vec();
                         if let Arg::List(items) = &instr.args[4] {
                             let mut i = 0;
                             while i + 1 < items.len() {
@@ -6827,8 +6917,10 @@ enum Do {
     Slow, Move, Swap, IsType, IsBool, IsBinary, Arity, Tagged, EqAtom, NeAtom, EqInt, NeInt, Eq, Ne, Lt, Ge, EqNum, NeNum,
     Jump, Select, SelectArity, Call, CallOnly, CallLast, CallExt, CallFun, Send, Return, Allocate, Deallocate, Trim,
     GetList, GetHead, GetTail, Element, PutList, PutLists, PutTuple, SetElements, MakeFun, PutMap, GetMap, GetMaps,
-    Add, Sub, Bif1, Bif2, This, Peek, PeekNext, Accept,
+    Add, Sub, AddInt, Mul, And, Or, Xor, Bif1, Bif2, This, Peek, PeekNext, Accept,
     MakeBin, BinStart, BinInt, BinPart, BinSkip, BinString, BinEnd, BinRest, BinUtf8, BinPosition, BinSeek, BinNeed, BinIs,
+    // Two or more of those above, one after the other: see `join`.
+    Moves, MovesCall, MovesCallOnly, MovesCallLast, MovesReturn, IsList, Elements,
 }
 
 #[derive(Clone, Copy)]
@@ -7041,7 +7133,7 @@ impl Translator<'_> {
         let key = match t { Term::Int(n) => Some(Constant::Int(n)), Term::Atom(a) => Some(Constant::Atom(a)), Term::Nil => Some(Constant::Nil), _ => None };
         if let Some(o) = key.as_ref().and_then(|k| self.out.known.get(k)) { return *o; }
         self.out.constants.push(t);
-        let o = ((self.out.constants.len() - 1) as u32) << 3 | IN_K;
+        let o = ((self.out.constants.len() - 1) as u32) << 4 | IN_K;
         if let Some(k) = key { self.out.known.insert(k, o); }
         o
     }
@@ -7049,9 +7141,9 @@ impl Translator<'_> {
     /// An operand to look at, or to write to.
     fn reg(&mut self, a: &Arg) -> Option<Operand> {
         Some(match a {
-            Arg::X(i) => (*i as u32) << 3 | IN_X,
-            Arg::Y(i) => (*i as u32) << 3 | IN_Y,
-            Arg::Lit(i) => (*i as u32) << 3 | IN_K,
+            Arg::X(i) => (*i as u32) << 4 | IN_X,
+            Arg::Y(i) => (*i as u32) << 4 | IN_Y,
+            Arg::Lit(i) => (*i as u32) << 4 | IN_K,
             Arg::A(0) => self.constant(Term::Nil),
             Arg::A(i) => self.constant(Term::Atom(self.m.atoms[*i as usize])),
             Arg::I(n) => self.constant(Term::Int(*n)),
@@ -7094,7 +7186,15 @@ impl Translator<'_> {
             }
             [x, y] if matches!(f, atom::ADD..=atom::GE | atom::AND | atom::OR | atom::ELEMENT | atom::IS_MAP_KEY | atom::MAP_GET | atom::DIVIDE | atom::IS_FUNCTION) => {
                 let (a, b) = (self.reg(x)?, self.reg(y)?);
-                self.op(match f { atom::ADD => Do::Add, atom::SUB => Do::Sub, _ => Do::Bif2 }, a, b, c, fail)
+                let small = match &self.out.constants[..] { k if b & 3 == IN_K => match k[(b >> 4) as usize] { Term::Int(n) if n.unsigned_abs() < 1 << 31 => Some(n as i32), _ => None }, _ => None };
+                match (f, small) {
+                    (atom::ADD, Some(n)) => self.op(Do::AddInt, a, n as u32, c, fail),
+                    (atom::SUB, Some(n)) => self.op(Do::AddInt, a, -n as u32, c, fail),
+                    _ => {
+                        let code = match f { atom::ADD => Do::Add, atom::SUB => Do::Sub, atom::MUL => Do::Mul, atom::BAND => Do::And, atom::BOR => Do::Or, atom::BXOR => Do::Xor, _ => Do::Bif2 };
+                        self.op(code, a, b, c, fail)
+                    }
+                }
             }
             _ => return None,
         };
@@ -7172,7 +7272,7 @@ impl Translator<'_> {
                     let (a, b, k) = if a & 3 == IN_K { (b, a, &args[1]) } else { (a, b, &args[2]) };
                     if b & 3 == IN_K && a & 3 != IN_K {
                         let eq = instr.op == 43;
-                        match (k, &self.out.constants[(b >> 3) as usize]) {
+                        match (k, &self.out.constants[(b >> 4) as usize]) {
                             (Arg::A(_), Term::Atom(id)) => return Some(vec![self.op(if eq { Do::EqAtom } else { Do::NeAtom }, a, *id, 0, label(0))]),
                             (Arg::I(_) | Arg::U(_), Term::Int(n)) if i32::try_from(*n).is_ok() =>
                                 return Some(vec![self.op(if eq { Do::EqInt } else { Do::NeInt }, a, *n as i32 as u32, 0, label(0))]),
@@ -7297,7 +7397,7 @@ impl Translator<'_> {
                 // As in the OTP loader, a call right before returning is a tail call.
                 let flag = match (self.code[pc + 1].op, self.code.get(pc + 2).map(|i| i.op)) { (19, _) => 1, (18, Some(19)) => 2, _ => 0 };
                 let arity = if instr.op == 75 { num(0) } else { num(1) };
-                let a = if instr.op == 75 { (arity as u32) << 3 | IN_X } else { self.reg(&args[2])? };
+                let a = if instr.op == 75 { (arity as u32) << 4 | IN_X } else { self.reg(&args[2])? };
                 let mut o = self.op(Do::CallFun, a, arity as u32, 0, 0);
                 o.flag = flag;
                 vec![o]
@@ -7417,10 +7517,51 @@ impl Compact {
                     for to in &mut self.selects[o.b as usize].to { *to = distance(i, *to); }
                 }
             }
+            join(&mut ops);
             let ops = ops.into_boxed_slice();
             self.at.extend(at.iter().map(|i| &ops[*i] as *const Op));
             self.pieces.push(ops);
         }
+    }
+}
+
+/// Make the first operation of a group that is common do the work of all of it.
+/// The others stay where they are, for who comes from somewhere else, and with
+/// their operands, for the first one to read.
+fn join(ops: &mut [Op]) {
+    for i in 0..ops.len() {
+        let mut o = ops[i];
+        // The ones after this are still as they were.
+        let run = |from: usize, ok: &dyn Fn(&Op) -> bool| ops[from.min(ops.len())..].iter().take(200).take_while(|o| ok(o)).count() as u16;
+        let moves = |from| run(from, &|m| m.code == Do::Move);
+        let elements = |from| run(from, &|e| e.code == Do::Element && e.a & !LAST == o.a & !LAST);
+        let next = ops.get(i + 1).copied();
+        match (o.code, next) {
+            (Do::Move, _) => {
+                let n = moves(i);
+                let code = match ops.get(i + n as usize).map(|o| o.code) {
+                    Some(Do::Call) => Do::MovesCall,
+                    Some(Do::CallOnly) => Do::MovesCallOnly,
+                    Some(Do::CallLast) => Do::MovesCallLast,
+                    Some(Do::Return) => Do::MovesReturn,
+                    _ if n > 1 => Do::Moves,
+                    _ => Do::Move,
+                };
+                (o.code, o.n) = (code, n);
+            }
+            (Do::Allocate, _) => o.n = moves(i + 1),
+            (Do::Element, _) => (o.code, o.n) = (Do::Elements, elements(i)),
+            (Do::Arity | Do::Tagged, _) => o.n = elements(i + 1),
+            (Do::IsType, Some(next)) if next.a & !LAST == o.a & !LAST => {
+                if o.b == 1 << kind::CONS && next.code == Do::GetList { o.code = Do::IsList; }
+                if o.b == 1 << kind::TUPLE && next.code == Do::Arity && next.to.wrapping_add(1) == o.to {
+                    let n = elements(i + 2);
+                    o = Op { code: Do::Arity, flag: 1, n, b: next.b, ..o };
+                }
+            }
+            _ => {}
+        }
+        ops[i] = o;
     }
 }
 
@@ -7457,7 +7598,18 @@ impl Vm {
     }
 
     /// The operation where a function begins.
+    #[inline]
     fn function(&mut self, mod_id: usize, label: usize) -> *const Op {
+        // Nearly always all is ready.
+        let m = &self.modules[mod_id];
+        if let (Some(c), Some(pc)) = (&m.compact, m.labels.get(label)) {
+            if pc & LATER == 0 && c.pieces.len() == m.code.len() { return c.at[*pc as usize]; }
+        }
+        self.first_call(mod_id, label)
+    }
+
+    #[cold]
+    fn first_call(&mut self, mod_id: usize, label: usize) -> *const Op {
         let pc = self.entry(mod_id, label);
         unsafe { (&(*self.compact(mod_id)).at)[pc] }
     }
@@ -7482,7 +7634,7 @@ impl Vm {
                 std::ptr::null_mut(),
             ];
 
-            macro_rules! at { ($o:expr) => {{ let o: Operand = $o; (*bases.get_unchecked((o & 3) as usize)).add((o >> 3) as usize) }}; }
+            macro_rules! at { ($o:expr) => {{ let o: Operand = $o; (*bases.get_unchecked((o & 3) as usize)).byte_add((o & !15) as usize) }}; }
             macro_rules! get { ($o:expr) => { &*at!($o) }; }
             macro_rules! take_raw { ($o:expr) => {{
                 let o: Operand = $o;
@@ -7510,7 +7662,7 @@ impl Vm {
                 let m: usize = $m;
                 if m != mod_id {
                     mod_id = m;
-                    code = self.compact(m);
+                    code = match &self.modules[m].compact { Some(c) if c.pieces.len() == self.modules[m].code.len() => &**c, _ => self.compact(m) };
                     bases[2] = (*code).constants.as_ptr() as *mut Term;
                 }
             }}; }
@@ -7542,6 +7694,52 @@ impl Vm {
                 bases[1] = start.add((*p).cur_base);
             }}; }
 
+            // These go on from the next operation.
+            macro_rules! moves { ($n:expr) => { for _ in 0..$n {
+                let m = &*ip;
+                let v = take_raw!(m.a);
+                put_raw!(m.c, v);
+                ip = ip.add(1);
+            } }; }
+            macro_rules! elements { ($n:expr) => { for _ in 0..$n {
+                let e = &*ip;
+                let Term::Tuple(t) = &mut *at!(e.a) else { slow!() };
+                let i = e.b as usize;
+                if i >= t.len() { slow!(); }
+                let v = if e.a & LAST == 0 { t[i].clone() } else {
+                    let v = match t.get_mut() { Some(t) => std::mem::replace(&mut t[i], Term::Nil), None => t[i].clone() };
+                    put!(e.a, Term::Nil);
+                    v
+                };
+                put!(e.c, v);
+                ip = ip.add(1);
+            } }; }
+            macro_rules! get_list { ($o:expr) => {{
+                let o: &Op = $o;
+                let Term::Cons(c) = get!(o.a) else { slow!() };
+                let (h, t) = if o.a & LAST != 0 {
+                    // The last owner of the cell takes what is in it.
+                    let Term::Cons(c) = take!(o.a) else { unreachable!() };
+                    c.pop()
+                } else { c.split() };
+                put_raw!(o.b, h);
+                put_raw!(o.c, t);
+                next!()
+            }}; }
+            macro_rules! call { () => {{ (*p).cp = Some((mod_id, (*ip).pc as usize + 1)); ip = function!(); count!() }}; }
+            macro_rules! ret { () => {{
+                let Some((m, pc)) = (*p).cp.take() else { stop!(Stop::Done) };
+                module!(m);
+                ip = *(&(*code).at).get_unchecked(pc);
+                continue;
+            }}; }
+            macro_rules! bif2 { () => {{ let o = &*ip; let Some(v) = kylix_bif::guard_bif2(o.n as AtomId, get!(o.a), get!(o.b)) else { fails!(o.n) }; put!(o.c, v); next!() }}; }
+            // Small integers; anything else is left to the BIF.
+            macro_rules! ints { ($o:expr, |$a:ident, $b:ident| $v:expr) => {{
+                if let (Term::Int($a), Term::Int($b)) = (get!($o.a), get!($o.b)) { if let Some(v) = $v { put_raw!($o.c, [kind::INT as u64, v as u64]); next!() } }
+                bif2!()
+            }}; }
+
             // The BIF owns its arguments. Without a result it gives them back, for step_proc to call it.
             macro_rules! direct { ($bif:expr, $arity:expr) => {{
                 let n: usize = $arity;
@@ -7565,12 +7763,33 @@ impl Vm {
                 match o.code {
                     Do::Slow => slow!(),
                     Do::Move => { let v = take_raw!(o.a); put_raw!(o.c, v); next!() }
+                    Do::Moves => { moves!(o.n); continue; }
+                    Do::MovesCall => { moves!(o.n); call!() }
+                    Do::MovesCallOnly => { moves!(o.n); ip = function!(); count!() }
+                    Do::MovesCallLast => { moves!(o.n); deallocate!(); ip = function!(); count!() }
+                    Do::MovesReturn => { moves!(o.n); ret!() }
+                    Do::Element | Do::Elements => { elements!(o.n.max(1)); continue; }
                     Do::Swap => { std::ptr::swap(at!(o.a), at!(o.c)); next!() }
                     Do::IsType => test!(o.b >> get!(o.a).kind() & 1 != 0),
                     Do::IsBool => test!(matches!(get!(o.a), Term::Atom(atom::TRUE | atom::FALSE))),
                     Do::IsBinary => test!(matches!(get!(o.a), Term::Bin(b) if b.bit_len() % 8 == 0)),
-                    Do::Arity => test!(matches!(get!(o.a), Term::Tuple(t) if t.len() == o.b as usize)),
-                    Do::Tagged => test!(matches!(get!(o.a), Term::Tuple(t) if t.len() == o.b as usize && matches!(t.first(), Some(Term::Atom(a)) if *a == o.c))),
+                    Do::Arity => {
+                        if !matches!(get!(o.a), Term::Tuple(t) if t.len() == o.b as usize) { jump!() }
+                        ip = ip.add(1 + o.flag as usize);
+                        elements!(o.n);
+                        continue;
+                    }
+                    Do::Tagged => {
+                        if !matches!(get!(o.a), Term::Tuple(t) if t.len() == o.b as usize && matches!(t.first(), Some(Term::Atom(a)) if *a == o.c)) { jump!() }
+                        ip = ip.add(1);
+                        elements!(o.n);
+                        continue;
+                    }
+                    Do::IsList => {
+                        if !matches!(get!(o.a), Term::Cons(_)) { jump!() }
+                        ip = ip.add(1);
+                        get_list!(&*ip)
+                    }
                     Do::EqAtom => test!(matches!(get!(o.a), Term::Atom(a) if *a == o.b)),
                     Do::NeAtom => test!(!matches!(get!(o.a), Term::Atom(a) if *a == o.b)),
                     Do::EqInt => test!(matches!(get!(o.a), Term::Int(n) if *n == o.b as i32 as i64)),
@@ -7593,7 +7812,7 @@ impl Vm {
                         let at = if s.keys.len() <= 8 { s.keys.iter().position(|k| *k == key) } else { s.keys.binary_search(&key).ok() };
                         match at { Some(i) => { let to = *s.to.get_unchecked(i); if to == RAISES { slow!() } ip = ip.offset(to as i32 as isize); continue; } None => jump!() }
                     }
-                    Do::Call => { (*p).cp = Some((mod_id, o.pc as usize + 1)); ip = function!(); count!() }
+                    Do::Call => call!(),
                     Do::CallOnly => { ip = function!(); count!() }
                     Do::CallLast => { deallocate!(); ip = function!(); count!() }
                     Do::CallExt => {
@@ -7644,7 +7863,7 @@ impl Vm {
                         };
                         if *arity != o.b as usize { slow!(); }
                         let f = f.clone();
-                        for (i, v) in env.iter().enumerate() { put!(((arity + i) as u32) << 3 | IN_X, v.clone()); }
+                        for (i, v) in env.iter().enumerate() { put!(((arity + i) as u32) << 4 | IN_X, v.clone()); }
                         let entry = self.function(*to, *entry_label);
                         constants!();
                         match o.flag { 0 => (*p).cp = Some((mod_id, o.pc as usize + 1)), 1 => {} _ => deallocate!() }
@@ -7653,12 +7872,7 @@ impl Vm {
                         ip = entry;
                         count!()
                     }
-                    Do::Return => {
-                        let Some((m, pc)) = (*p).cp.take() else { stop!(Stop::Done) };
-                        module!(m);
-                        ip = *(&(*code).at).get_unchecked(pc);
-                        continue;
-                    }
+                    Do::Return => ret!(),
                     Do::Allocate => {
                         let n = o.a as usize;
                         (*p).push_frame(n);
@@ -7669,7 +7883,9 @@ impl Vm {
                         for i in 0..n { std::ptr::write(start.add(i), Term::Nil); }
                         stack.set_len(base + n);
                         bases[1] = start;
-                        next!()
+                        ip = ip.add(1);
+                        moves!(o.n);
+                        continue;
                     }
                     Do::Deallocate => { deallocate!(); next!() }
                     Do::Trim => {
@@ -7679,37 +7895,11 @@ impl Vm {
                         (*p).cur_size -= n;
                         next!()
                     }
-                    Do::GetList => {
-                        let Term::Cons(c) = get!(o.a) else { slow!() };
-                        if o.a & LAST != 0 {
-                            // The last owner of the cell takes what is in it.
-                            let Term::Cons(c) = take!(o.a) else { unreachable!() };
-                            let (h, t) = c.pop();
-                            put_raw!(o.b, h);
-                            put_raw!(o.c, t);
-                        } else {
-                            let (h, t) = c.split();
-                            put_raw!(o.b, h);
-                            put_raw!(o.c, t);
-                        }
-                        next!()
-                    }
+                    Do::GetList => get_list!(o),
                     Do::GetHead | Do::GetTail => {
                         let Term::Cons(c) = get!(o.a) else { slow!() };
                         let v = if o.code == Do::GetHead { c.head() } else { c.tail() };
                         if o.a & LAST != 0 { put!(o.a, Term::Nil); }
-                        put!(o.c, v);
-                        next!()
-                    }
-                    Do::Element => {
-                        let Term::Tuple(t) = &mut *at!(o.a) else { slow!() };
-                        let i = o.b as usize;
-                        if i >= t.len() { slow!(); }
-                        let v = if o.a & LAST == 0 { t[i].clone() } else {
-                            let v = match Rc::get_mut(t) { Some(t) => std::mem::replace(&mut t[i], Term::Nil), None => t[i].clone() };
-                            put!(o.a, Term::Nil);
-                            v
-                        };
                         put!(o.c, v);
                         next!()
                     }
@@ -7736,18 +7926,16 @@ impl Vm {
                     }
                     Do::PutList => { let (h, t) = (take_raw!(o.a), take_raw!(o.b)); put_raw!(o.c, list::cons(h, t).raw()); next!() }
                     Do::PutTuple => {
-                        let n = o.n as usize;
                         let items = (*code).lists.as_ptr().add(o.b as usize);
-                        let mut v = Vec::with_capacity(n);
-                        for i in 0..n { v.push(take!(*items.add(i))); }
-                        put!(o.c, Term::tuple(v));
+                        let t = Tuple::with(o.n as usize, |i| take!(*items.add(i)));
+                        put!(o.c, Term::Tuple(t));
                         next!()
                     }
                     Do::SetElements => {
                         if !matches!(get!(o.a), Term::Tuple(_)) { slow!(); }
                         let items = (*code).lists.as_ptr().add(o.b as usize);
                         let Term::Tuple(mut t) = take!(o.a) else { unreachable!() };
-                        let elements = Rc::make_mut(&mut t);
+                        let elements = t.make_mut();
                         for i in (0..o.n as usize).step_by(2) {
                             let Term::Int(at) = get!(*items.add(i)) else { unreachable!() };
                             elements[*at as usize - 1] = take!(*items.add(i + 1));
@@ -7807,7 +7995,21 @@ impl Vm {
                         next!()
                     }
                     Do::Bif1 => { let Some(v) = kylix_bif::guard_bif1(o.n as AtomId, get!(o.a)) else { fails!(o.n) }; put!(o.c, v); next!() }
-                    Do::Bif2 => { let Some(v) = kylix_bif::guard_bif2(o.n as AtomId, get!(o.a), get!(o.b)) else { fails!(o.n) }; put!(o.c, v); next!() }
+                    Do::Bif2 => bif2!(),
+                    Do::Mul => ints!(o, |a, b| a.checked_mul(*b)),
+                    Do::And => ints!(o, |a, b| Some(a & b)),
+                    Do::Or => ints!(o, |a, b| Some(a | b)),
+                    Do::Xor => ints!(o, |a, b| Some(a ^ b)),
+                    Do::AddInt => {
+                        let n = o.b as i32;
+                        let v = match get!(o.a) {
+                            Term::Int(a) => match a.checked_add(n as i64) { Some(v) => [kind::INT as u64, v as u64], None => slow!() },
+                            Term::Float(a) => [kind::FLOAT as u64, (a + n as f64).to_bits()],
+                            _ => slow!(),
+                        };
+                        put_raw!(o.c, v);
+                        next!()
+                    }
                     Do::This => { put!(o.c, Term::Pid((*p).pid)); next!() }
                     Do::Peek => {
                         let Some(msg) = (&(*p).mailbox).get((*p).recv_pos) else { jump!() };

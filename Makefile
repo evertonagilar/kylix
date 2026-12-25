@@ -44,7 +44,7 @@ vm: otp build/kylix_vm programs
 	@./build/kylix_vm --version
 
 build/kylix_vm: build/otp/.ready $(VM_SRCS)
-	$(RUSTC) --edition 2021 -O vm/kylix_vm.rs -o $@
+	$(RUSTC) --edition 2021 -O -C codegen-units=1 -C lto=fat vm/kylix_vm.rs -o $@
 
 # One executable with the names of the programs of ERTS, as busybox does.
 .PHONY: programs

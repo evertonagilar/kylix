@@ -146,6 +146,8 @@ fixed_cases() ->
     "    [safe(fun() -> {<<V:S/float>>, <<V:S/float-little>>} end) || V <- [0, -0.0, 1.5, 65519.9, 65520, 1.0e40, 1 bsl 2000, 2.98e-8, 8.95e-8, 0.1,\n"
     "        1.00048828125, 1.00048828126, 1.00146484375, 6.1e-5], S <- [16, 32, 64, 24]] ++\n"
     "    [safe(fun() -> <<F:16/float>> = <<N:16>>, F end) || N <- [0, 1, 32768, 15360, 31743, 31744, 32256, 1024, 1023, 64511, 13653]] ++\n"
+    "    [safe(fun() -> {list_to_integer(T, N), binary_to_integer(list_to_binary(T), N)} end) || N <- [2, 10, 16, 36, 37], T <- [\"\", \"-\", \"--1\", \" 12\", \"12 \", \"+12\", \"-0\",\n"
+    "        \"9223372036854775807\", \"-9223372036854775809\", \"123456789012345678901234567890123456789012345\", \"10110\", \"fF\", \"zz\", \"1_0\"]] ++\n"
     "    [safe(fun() -> joined(X) end) || X <- [1, 2, 3, 4, 5, {a, 1}, {b, 2}, throw]].\n"
     "\n"
     "%% With the function and the arguments of a function_clause\n"
@@ -268,7 +270,8 @@ fixed_cases() ->
     "logged(R) -> R#r{b = note(1), a = note(2)}.\n"
     "note(X) -> put(log, [X | get(log)]), X.\n"
     "\n"
-    "map1(M) -> M#{b := 1, a := 2}.\n"
+    %% The keys have a fixed order: that of two atoms depends on which one the system had first.
+    "map1(M) -> M#{b := 1, 1 := 2}.\n"
     "map2(M) -> M#{a => 1, a := 2, c => 3, 1 => 4, 1.0 => 5, a => M}.\n"
     "map3(#{a := A, b := B}) -> {A, B};\n"
     "map3(#{a := A}) -> A;\n"

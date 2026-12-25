@@ -160,8 +160,8 @@ pub fn guard_bif2(f: AtomId, a: &Term, b: &Term) -> Option<Term> {
             _ => false,
         }),
         (atom::ELEMENT, Term::Int(i), Term::Tuple(t)) => usize::try_from(*i).ok().and_then(|i| t.get(i.wrapping_sub(1))).cloned(),
-        (atom::IS_MAP_KEY, _, Term::Map(m)) => guard_bool(m.contains_key(&OrdTerm(a.clone()))),
-        (atom::MAP_GET, _, Term::Map(m)) => m.get(&OrdTerm(a.clone())).cloned(),
+        (atom::IS_MAP_KEY, _, Term::Map(m)) => guard_bool(m.contains_key(OrdTerm::of(a))),
+        (atom::MAP_GET, _, Term::Map(m)) => m.get(OrdTerm::of(a)).cloned(),
         (atom::AND, Term::Atom(x @ (atom::TRUE | atom::FALSE)), Term::Atom(y @ (atom::TRUE | atom::FALSE))) => guard_bool(x & y == atom::TRUE),
         (atom::OR, Term::Atom(x @ (atom::TRUE | atom::FALSE)), Term::Atom(y @ (atom::TRUE | atom::FALSE))) => guard_bool(x | y == atom::TRUE),
         _ => None,
@@ -476,7 +476,7 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
             let (Term::Int(i), Term::Tuple(t)) = (&a[0], &a[1]) else { return None };
             let i = usize::try_from(*i).ok()?.checked_sub(1).filter(|i| *i < t.len())?;
             let (mut tuple, v) = (take(&mut a[1]), take(&mut a[2]));
-            if let Term::Tuple(t) = &mut tuple { Rc::make_mut(t)[i] = v; }
+            if let Term::Tuple(t) = &mut tuple { t.make_mut()[i] = v; }
             Some(tuple)
         },
         ("erlang", "tuple_to_list", 1) => |_, _, a| if let Term::Tuple(t) = &a[0] {
@@ -913,14 +913,14 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("setelement", 3) => match (&args[0], &args[1]) {
             (Term::Int(idx), Term::Tuple(v)) if *idx >= 1 && (*idx as usize) <= v.len() => {
-                let mut nv = (**v).clone();
+                let mut nv = v.to_vec();
                 nv[*idx as usize - 1] = args[2].clone();
                 Ok(Term::tuple(nv))
             }
             _ => Err(vm.make_error("badarg")),
         },
         ("tuple_to_list", 1) => match &args[0] {
-            Term::Tuple(v) => Ok(Term::list((**v).clone())),
+            Term::Tuple(v) => Ok(Term::list(v.to_vec())),
             _ => Err(vm.make_error("badarg")),
         },
         ("list_to_tuple", 1) => match args[0].to_vec() {
@@ -1077,37 +1077,15 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("list_to_integer", 1) => match args[0].to_string_lossy() {
-            Some(s) => match BigInt::from_radix_str(&s, 10) {
-                Some(bi) => Ok(Term::from_bigint(bi)),
-                None => Err(vm.make_error("badarg")),
-            },
-            None => Err(vm.make_error("badarg")),
-        },
-        ("list_to_integer", 2) => match (args[0].to_string_lossy(), &args[1]) {
-            (Some(s), Term::Int(base)) if *base >= 2 && *base <= 36 => {
-                match BigInt::from_radix_str(&s, *base as u32) {
-                    Some(bi) => Ok(Term::from_bigint(bi)),
-                    None => Err(vm.make_error("badarg")),
-                }
-            }
-            _ => Err(vm.make_error("badarg")),
-        },
-        ("binary_to_integer", 1) => match &args[0] {
-            Term::Bin(b) if b.bit_len() % 8 == 0 => {
-                match String::from_utf8(b.to_bytes_aligned()).ok().and_then(|s| BigInt::from_radix_str(&s, 10)) {
-                    Some(bi) => Ok(Term::from_bigint(bi)),
-                    None => Err(vm.make_error("badarg")),
-                }
-            }
-            _ => Err(vm.make_error("badarg")),
-        },
-        ("binary_to_integer", 2) => match (&args[0], &args[1]) {
+        ("list_to_integer", 1 | 2) => {
+            let base = match args.get(1) { None => 10, Some(Term::Int(b)) if (2..=36).contains(b) => *b as u32, _ => return Some(Err(vm.make_error("badarg"))) };
+            args[0].to_string_lossy().and_then(|s| BigInt::parse(s.as_bytes(), base)).ok_or_else(|| vm.make_error("badarg"))
+        }
+        ("binary_to_integer", 1 | 2) => match (&args[0], args.get(1).unwrap_or(&Term::Int(10))) {
             (Term::Bin(b), Term::Int(base)) if b.bit_len() % 8 == 0 && (2..=36).contains(base) => {
-                match String::from_utf8(b.to_bytes_aligned()).ok().and_then(|s| BigInt::from_radix_str(&s, *base as u32)) {
-                    Some(bi) => Ok(Term::from_bigint(bi)),
-                    None => Err(vm.make_error("badarg")),
-                }
+                let n = if b.bit_offset() % 8 == 0 { let at = b.bit_offset() / 8; BigInt::parse(&b.bytes()[at..at + b.bit_len() / 8], *base as u32) }
+                    else { BigInt::parse(&b.to_bytes_aligned(), *base as u32) };
+                n.ok_or_else(|| vm.make_error("badarg"))
             }
             _ => Err(vm.make_error("badarg")),
         },
@@ -2091,7 +2069,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         }
         ("append_element", 2) => match &args[0] {
             Term::Tuple(v) => {
-                let mut nv = (**v).clone();
+                let mut nv = v.to_vec();
                 nv.push(args[1].clone());
                 Ok(Term::tuple(nv))
             }
@@ -2099,7 +2077,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("delete_element", 2) => match (&args[0], &args[1]) {
             (Term::Int(i), Term::Tuple(v)) if *i >= 1 && (*i as usize) <= v.len() => {
-                let mut nv = (**v).clone();
+                let mut nv = v.to_vec();
                 nv.remove(*i as usize - 1);
                 Ok(Term::tuple(nv))
             }
@@ -2586,7 +2564,7 @@ fn binary_search_bif(vm: &mut Vm, f: &str, args: &[Term]) -> Result<Term, Exc> {
                 },
                 Term::Tuple(t) if t.len() == 2 && matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "scope") => {
                     if let Term::Tuple(range) = &t[1] {
-                        if let [Term::Int(pos), Term::Int(len)] = range.as_slice() {
+                        if let [Term::Int(pos), Term::Int(len)] = &range[..] {
                             if let Some(last) = pos.checked_add(*len) {
                                 let (a,b) = ((*pos).min(last),(*pos).max(last));
                                 if a >= 0 && b <= data.len() as i64 {
@@ -6829,7 +6807,7 @@ pub mod ets {
                         else { self.tagged(BIN, n as u64); }
                         self.out.extend(&b.bytes()[b.bit_offset() / 8..][..n]);
                     }
-                    Term::Tuple(v) => self.parts(t, Rc::strong_count(v), |w, end| {
+                    Term::Tuple(v) => self.parts(t, v.owners(), |w, end| {
                         w.tuple(v);
                         v.iter().all(|t| { w.term(t); w.out.len() <= end })
                     }),
