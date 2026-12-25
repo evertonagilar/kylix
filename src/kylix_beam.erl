@@ -269,7 +269,37 @@ gen_function(#{name := Name, arity := Arity, line := Line, params := Params, bod
         code => []
     },
     St1 = gen_expr(Body, true, St0),
-    St1#{code := lists:reverse(maps:get(code, St1))}.
+    St1#{code := no_copies(reached(lists:reverse(maps:get(code, St1)), true), Arity)}.
+
+%% A register that is only a copy of another one, when each gets its value in one place: all that reads
+%% it reads the other. Each copy would be one more owner of the value, that then cannot change in place.
+no_copies(Code, Arity) ->
+    Defs = lists:foldl(fun(I, Acc) ->
+        lists:foldl(fun(Y, A) -> A#{Y => maps:get(Y, A, 0) + 1} end, Acc, [reg_id(D) || {y, D} <- element(2, uses_defs(I))])
+    end, #{I => 1 || I <- lists:seq(0, Arity - 1)}, Code),
+    Once = fun(R) -> maps:get(R, Defs, 0) =:= 1 end,
+    case lists:foldl(fun
+        ({move, {y, S0}, {y, D0}}, Acc) ->
+            {S, D} = {reg_id(S0), reg_id(D0)},
+            case S =/= D andalso Once(S) andalso Once(D) of true -> Acc#{D => maps:get(S, Acc, {y, S})}; false -> Acc end;
+        (_, Acc) -> Acc
+    end, #{}, Code) of
+        Same when map_size(Same) =:= 0 -> Code;
+        Same -> [same(I, Same) || I <- Code, case I of {move, _, {y, D}} -> not is_map_key(reg_id(D), Same); _ -> true end]
+    end.
+
+%% Without what comes after an instruction that never goes on.
+reached([{label, _} = I | T], _) -> [I | reached(T, true)];
+reached([{Op, _} = I | T], Reached) when Op =:= protect; Op =:= unprotect -> [I | reached(T, Reached)];
+reached([I | T], true) -> [I | reached(T, falls(I))];
+reached([_ | T], false) -> reached(T, false);
+reached([], _) -> [].
+
+same({y, Y} = R, Same) -> maps:get(reg_id(Y), Same, R);
+same({literal, _} = L, _) -> L;
+same(T, Same) when is_tuple(T) -> list_to_tuple(same(tuple_to_list(T), Same));
+same([H | T], Same) -> [same(H, Same) | same(T, Same)];
+same(T, _) -> T.
 
 finish_function(#{name := Name, arity := Arity, line := Line, mod := Mod, file := File, code := Code, fail_lbl := FailLbl, entry_lbl := EntryLbl,
                   max_try := Tags, next_y := NextY}, Contexts, OnLoad, Nifs, NextLbl0) ->
@@ -2152,7 +2182,7 @@ uses_defs({Op, _, S, D, _, {list, Es}}) when Op =:= put_map_assoc; Op =:= put_ma
 uses_defs({put_record, _, _, S, D, _, {list, Es}}) -> {[S | Es], [D]};
 uses_defs({update_record, _, _, S, D, {list, Es}}) -> {[S | Es], [D]};
 uses_defs({get_record_field, _, S, _, _, D}) -> {[S], [D]};
-uses_defs({get_record_elements, _, S, {list, Es}}) -> {[S], [E || {y, _} = E <- Es]};
+uses_defs({get_record_elements, _, S, {list, Es}}) -> {[S], element(2, keys_values(Es))};
 uses_defs({get_map_elements, _, S, {list, Es}}) ->
     {Ks, Ds} = keys_values(Es),
     {[S | Ks], Ds};

@@ -136,6 +136,7 @@ O gerador dá a cada valor um registrador próprio, sem se preocupar com quantos
 
 | Passagem | O que faz |
 | :--- | :--- |
+| `reached`, `no_copies` | Tiram o código que nunca executa e os registradores que só repetem outro. Uma cópia não custa só uma instrução: é mais um dono do valor, que então não pode mudar no lugar (seção 7.2) |
 | `known_facts` | Lembra o que os testes já descobriram. Se `X` já foi testado como tupla, a cláusula seguinte não pergunta de novo, e um desvio vai direto à primeira cláusula que ainda pode servir |
 | `place_frames` | Decide onde o quadro nasce: só nos caminhos que chamam alguém, e o mais tarde possível. Uma função que não chama ninguém não tem quadro |
 | `liveness` | De trás para frente, descobre que valores ainda serão lidos após cada instrução e quais atravessam uma chamada |
@@ -454,6 +455,31 @@ M#{contador := N + 1}
 
 É a mesma ideia das linguagens Koka e Lean. Nenhuma anotação no código Erlang é necessária.
 
+#### Um valor dentro de um record
+
+Só o último uso não basta quando o dado está dentro de outro:
+
+```erlang
+S#st{itens = setelement(I, S#st.itens, V)}
+```
+
+A leitura de `S#st.itens` cria um segundo dono: o record ainda tem a tupla. `setelement` teria de copiá-la inteira, e logo depois o record perderia a antiga. A função `takes` resolve isso. Para cada leitura de campo (`get_tuple_element`), ela segue todos os caminhos a partir dali e procura o que acontece com o record:
+
+| No caminho | Resultado |
+| :--- | :--- |
+| `update_record` troca esse campo | O caminho está resolvido: ninguém viu o valor antigo |
+| O record é copiado para outro registrador | Os dois passam a ser seguidos |
+| Teste de tamanho ou da marca, ou leitura de **outro** campo | Não importa, segue adiante |
+| O record é devolvido, guardado, passado a uma função, ou o campo é lido de novo | A leitura continua sendo uma cópia |
+| Um tratador de exceções da função precisa do record | Idem |
+| O record não é mais necessário | O caminho está resolvido |
+
+Se todos os caminhos se resolvem, a operação `Element` recebe `flag = 1` e **retira** o valor, deixando `[]` no lugar. Isso só acontece se, naquele momento, o record tiver um único dono. Se houver outro, a VM copia a referência, como antes. As duas verificações são necessárias: a análise cuida de quem lê o registrador, e o contador cuida de quem guardou o record em outro lugar.
+
+Alterar um elemento de uma tupla de 1.000 dentro de um record caiu de 11.600 para 30 ns. O OTP 29 leva 280 ns, pois sempre copia. O custo é pequeno: a busca só começa em funções que têm um `update_record` para aquele campo.
+
+**Limite importante: `gen_server`.** O OTP guarda o estado antigo durante cada callback, para passá-lo a `terminate/2` em caso de falha. Então o estado que chega a `handle_call/3` tem sempre dois donos, e o primeiro nível é copiado. O ganho aparece em laços próprios, acumuladores, analisadores e compiladores.
+
 ### 7.3 Chamadas ligadas
 
 Chamar `lists:map/2` exige descobrir o módulo pelo nome e a função pela tabela de exportações. Cada ponto de chamada guarda o destino que encontrou (`Link`), junto da versão do código. A versão, `code_version`, muda sempre que algum módulo é carregado, e então os destinos são procurados de novo.
@@ -469,6 +495,7 @@ Uma função de `direct` devolve `None` quando não pode atender. Nesse caso os 
 | Decodificação por função, sob demanda | `Vm::entry`, `Piece` | Compilação preguiçosa do V8 |
 | Operações de tamanho fixo com operandos resolvidos | `Compact`, `Translator` | [Wasmi](https://wasmi-labs.github.io/blog/posts/wasmi-v2.0/) |
 | Último uso e alteração no lugar | `liveness`, `LAST` | Contagem de referências de Koka e Lean |
+| Campo retirado do record antes de ser trocado | `takes` | *Reuse* e *borrowing* de Koka e Lean |
 | Destino guardado no ponto de chamada | `Link`, `direct` | *Inline caches* de JavaScript |
 | Páginas por tamanho de bloco | `memory` | mimalloc |
 | Memória fixa, páginas compactadas e arquivo | `memory::pools` | A memória virtual do Linux, com zswap |

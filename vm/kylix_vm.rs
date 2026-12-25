@@ -7014,6 +7014,8 @@ struct Live { x: u128, y: u128 }
 
 impl Live {
     fn add(&mut self, o: Live) { self.x |= o.x; self.y |= o.y; }
+    fn common(self, o: Live) -> Live { Live { x: self.x & o.x, y: self.y & o.y } }
+    fn meets(self, o: Live) -> bool { self.common(o) != Live::default() }
     fn without(self, o: Live) -> Live { Live { x: self.x & !o.x, y: self.y & !o.y } }
     fn first_x(n: usize) -> Live { Live { x: if n >= 128 { u128::MAX } else { (1 << n) - 1 }, y: 0 } }
     /// Add the registers of an operand. False if one is out of range.
@@ -7044,11 +7046,47 @@ fn written(op: u8) -> &'static [usize] {
     }
 }
 
-/// Registers live after each instruction of a function, or None if it is not worth knowing.
-fn liveness(m: &BeamModule, code: &[Instr], start: usize) -> Option<Vec<Live>> {
-    fn targets(a: &Arg, f: &mut impl FnMut(usize)) {
-        match a { Arg::F(l) if *l > 0 => f(*l), Arg::List(items) => items.iter().for_each(|a| targets(a, f)), _ => {} }
+const ALL_X: Live = Live { x: u128::MAX, y: 0 };
+
+/// What an instruction reads and writes, or None if it has registers out of range.
+fn effects(instr: &Instr) -> Option<(Live, Live)> {
+    let arity = |n: usize| match instr.args.get(n) { Some(Arg::U(n)) => *n, _ => 0 };
+    let (mut uses, mut defs) = (Live::default(), Live::default());
+    for (n, a) in instr.args.iter().enumerate() {
+        if !(if written(instr.op).contains(&n) { defs.mark(a) } else { uses.mark(a) }) { return None; }
     }
+    match instr.op {
+        4..=8 | 78 => { uses.add(Live::first_x(arity(0))); defs = ALL_X; }
+        75 => { uses.add(Live::first_x(arity(0) + 1)); defs = ALL_X; }
+        178 => { uses.add(Live::first_x(arity(1))); defs = ALL_X; }
+        112 | 113 => { uses.add(Live::first_x(arity(0) + 2)); defs = ALL_X; }
+        2 => uses.add(Live::first_x(arity(2))),
+        3 | 19 | 133 | 160 => uses.add(Live::first_x(1)),
+        20 => uses.add(Live::first_x(2)),
+        161 => uses.add(Live::first_x(3)),
+        OP_NIF | OP_BIF => uses.add(ALL_X),
+        _ => {}
+    }
+    Some((uses, defs))
+}
+
+/// Whether the next instruction may come after this one.
+fn falls(op: u8) -> bool { !matches!(op, 2 | 3 | 5 | 6 | 8 | 19 | 25 | 59..=61 | 72..=74 | 78 | 107 | 108 | 113 | 161 | 180) }
+
+/// The labels where an instruction may go. That of a call is another function.
+fn targets(instr: &Instr, mut f: impl FnMut(usize)) {
+    fn each(a: &Arg, f: &mut impl FnMut(usize)) {
+        match a { Arg::F(l) if *l > 0 => f(*l), Arg::List(items) => items.iter().for_each(|a| each(a, f)), _ => {} }
+    }
+    if !matches!(instr.op, 4..=6) { instr.args.iter().for_each(|a| each(a, &mut f)); }
+}
+
+/// The registers with a value that is still needed, before and after each instruction of a function, and
+/// those that its exception handlers need.
+struct Liveness { before: Vec<Live>, after: Vec<Live>, handlers: Live }
+
+/// None if it is not worth knowing.
+fn liveness(m: &BeamModule, code: &[Instr], start: usize) -> Option<Liveness> {
     let end = start + code.len();
     let (mut before, mut after) = (vec![Live::default(); code.len() + 1], vec![Live::default(); code.len()]);
     // What the exception handlers of the function need is live everywhere.
@@ -7057,27 +7095,9 @@ fn liveness(m: &BeamModule, code: &[Instr], start: usize) -> Option<Vec<Live>> {
         let mut changed = false;
         for (i, instr) in code.iter().enumerate().rev() {
             let arity = |n: usize| match instr.args.get(n) { Some(Arg::U(n)) => *n, _ => 0 };
-            let (mut uses, mut defs) = (Live::default(), Live::default());
-            for (n, a) in instr.args.iter().enumerate() {
-                let ok = if written(instr.op).contains(&n) { defs.mark(a) } else { uses.mark(a) };
-                if !ok { return None; }
-            }
-            let all = Live { x: u128::MAX, y: 0 };
-            match instr.op {
-                4..=8 | 78 => { uses.add(Live::first_x(arity(0))); defs = all; }
-                75 => { uses.add(Live::first_x(arity(0) + 1)); defs = all; }
-                178 => { uses.add(Live::first_x(arity(1))); defs = all; }
-                112 | 113 => { uses.add(Live::first_x(arity(0) + 2)); defs = all; }
-                2 => uses.add(Live::first_x(arity(2))),
-                3 | 19 | 133 | 160 => uses.add(Live::first_x(1)),
-                20 => uses.add(Live::first_x(2)),
-                161 => uses.add(Live::first_x(3)),
-                OP_NIF | OP_BIF => uses.add(all),
-                _ => {}
-            }
+            let (uses, defs) = effects(instr)?;
             let mut live = Live::default();
-            let falls = !matches!(instr.op, 2 | 3 | 5 | 6 | 8 | 19 | 25 | 59..=61 | 72..=74 | 78 | 107 | 108 | 113 | 161 | 180);
-            if falls { live = before[i + 1]; }
+            if falls(instr.op) { live = before[i + 1]; }
             match instr.op {
                 12 | 13 | 18 => live.y = 0,
                 136 => live.y = live.y.checked_shl(arity(0) as u32).unwrap_or(0),
@@ -7085,14 +7105,11 @@ fn liveness(m: &BeamModule, code: &[Instr], start: usize) -> Option<Vec<Live>> {
             }
             let mut out = live;
             let mut jumps = Live::default();
-            // The label of a call is another function.
-            for a in if matches!(instr.op, 4..=6) { &[] } else { &instr.args[..] } {
-                targets(a, &mut |l| {
-                    let pc = m.labels[l] as usize;
-                    let l = if pc >= start && pc < end { before[pc - start] } else if pc + 1 >= start && pc < end { before[0] } else { all };
-                    if matches!(instr.op, 62 | 104) { handlers.add(l.without(Live::first_x(3))); } else { jumps.add(l); }
-                });
-            }
+            targets(instr, |l| {
+                let pc = m.labels[l] as usize;
+                let l = if pc >= start && pc < end { before[pc - start] } else if pc + 1 >= start && pc < end { before[0] } else { ALL_X };
+                if matches!(instr.op, 62 | 104) { handlers.add(l.without(Live::first_x(3))); } else { jumps.add(l); }
+            });
             out.add(jumps);
             out.add(handlers);
             let mut inn = live.without(defs);
@@ -7101,9 +7118,67 @@ fn liveness(m: &BeamModule, code: &[Instr], start: usize) -> Option<Vec<Live>> {
             changed |= inn != before[i] || out != after[i];
             (before[i], after[i]) = (inn, out);
         }
-        if !changed { return Some(after); }
+        if !changed { return Some(Liveness { before, after, handlers }); }
     }
     None
+}
+
+/// Whether the instruction at `pc`, that reads a field of a tuple, can take it away: the tuple is still
+/// needed, but in all the paths this field gets another value before anyone reads it, as in
+/// `S#s{f = g(S#s.f)}`. The field then has one owner, and can be changed in place.
+fn takes(m: &BeamModule, code: &[Instr], start: usize, live: &Liveness, pc: usize) -> bool {
+    let Instr { op: 66, args, .. } = &code[pc] else { return false };
+    let Arg::U(field) = args[1] else { return false };
+    let is_new = |a: &Arg| matches!(a, Arg::List(l) if l.iter().step_by(2).any(|a| matches!(a, Arg::U(n) if *n == field + 1) || matches!(a, Arg::I(n) if *n == field as i64 + 1)));
+    // Most functions end here.
+    if field == 0 || !code.iter().any(|i| i.op == 181 && is_new(&i.args[4])) { return false; }
+    // Follow the registers with the tuple.
+    let mut with = Live::default();
+    with.mark(&args[0]);
+    // Not of a constant.
+    if with == Live::default() { return false; }
+    let mut seen: HashMap<usize, Live> = HashMap::new();
+    let mut to_do = vec![(pc + 1, with)];
+    while let Some((at, with)) = to_do.pop() {
+        let (Some(instr), Some(needed)) = (code.get(at), live.before.get(at)) else { return false };
+        if with.meets(live.handlers) { return false; }
+        let mut with = with.common(*needed);
+        let known = seen.entry(at).or_default();
+        if with.without(*known) == Live::default() { continue; }
+        with.add(*known);
+        *known = with;
+        let args = &instr.args[..];
+        let Some((mut uses, defs)) = effects(instr) else { return false };
+        let has = |a: &Arg| { let mut l = Live::default(); l.mark(a) && l.meets(with) };
+        let mut copy = Live::default();
+        match instr.op {
+            // Tests of its size and of its first element.
+            57 | 58 | 159 => uses = Live::default(),
+            64 => { if has(&args[0]) { copy.mark(&args[1]); } uses = Live::default(); }
+            66 if has(&args[0]) => { if matches!(args[1], Arg::U(n) if n == field) { return false; } uses = Live::default(); }
+            181 if has(&args[2]) => {
+                if !is_new(&args[4]) { return false; }
+                uses = Live::default();
+                uses.mark(&args[4]);
+            }
+            _ => {}
+        }
+        if uses.meets(with) { return false; }
+        let mut inside = true;
+        targets(instr, |l| match (m.labels[l] as usize).checked_sub(start) { Some(to) if to < code.len() => to_do.push((to, with)), _ => inside = false });
+        if !inside { return false; }
+        if falls(instr.op) {
+            let mut next = with.without(defs);
+            match instr.op {
+                12 | 13 | 18 => next.y = 0,
+                136 => { let Arg::U(n) = args[0] else { return false }; next.y = next.y.checked_shr(n as u32).unwrap_or(0); }
+                _ => {}
+            }
+            next.add(copy);
+            to_do.push((at + 1, next));
+        }
+    }
+    true
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -7487,13 +7562,14 @@ impl Compact {
             let selects = self.selects.len();
             let mut t = Translator { m, mod_id, code, out: self, keep: Live::default() };
             for (pc, instr) in code.iter().enumerate() {
-                t.keep = live.as_ref().map_or(Live { x: u128::MAX, y: u128::MAX }, |l| l[pc]);
+                t.keep = live.as_ref().map_or(Live { x: u128::MAX, y: u128::MAX }, |l| l.after[pc]);
                 // A register it writes does not keep its old value.
                 let mut defs = Live::default();
                 for n in written(instr.op) { if let Some(a) = instr.args.get(*n) { defs.mark(a); } }
                 if live.is_some() { t.keep = t.keep.without(defs); }
                 at.push(ops.len());
-                let done = t.translate(pc).unwrap_or_else(|| vec![t.op(Do::Slow, 0, 0, 0, 0)]);
+                let mut done = t.translate(pc).unwrap_or_else(|| vec![t.op(Do::Slow, 0, 0, 0, 0)]);
+                if let ([o], Some(l)) = (&mut done[..], &live) { if o.code == Do::Element && o.a & LAST == 0 && takes(m, code, start, l, pc) { o.flag = 1; } }
                 ops.extend(done.into_iter().map(|o| Op { pc: (start + pc) as u32, ..o }));
             }
             // Labels become distances. A jump to itself would be RAISES: it is left to step_proc.
@@ -7696,9 +7772,10 @@ impl Vm {
                 let Term::Tuple(t) = &mut *at!(e.a) else { slow!() };
                 let i = e.b as usize;
                 if i >= t.len() { slow!(); }
-                let v = if e.a & LAST == 0 { t[i].clone() } else {
+                // The last one to use the tuple takes what is in it, or the last one to use the field.
+                let v = if e.a & LAST == 0 && e.flag == 0 { t[i].clone() } else {
                     let v = match t.get_mut() { Some(t) => std::mem::replace(&mut t[i], Term::Nil), None => t[i].clone() };
-                    put!(e.a, Term::Nil);
+                    if e.a & LAST != 0 { put!(e.a, Term::Nil); }
                     v
                 };
                 put!(e.c, v);

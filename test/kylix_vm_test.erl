@@ -20,6 +20,7 @@ run() ->
         {maps, fun test_maps/0},
         {binaries_utf, fun test_binaries/0},
         {records_trad, fun test_records/0},
+        {fields_in_place, fun test_fields_in_place/0},
         {native_records_eep79, fun test_native_records/0},
         {comprehensions_otp29, fun test_comprehensions/0},
         {maybe_expr, fun test_maybe/0},
@@ -197,6 +198,21 @@ test_records() ->
     "Ada" = P1#person.name,
     37 = P1#person.age,
     ok.
+
+%% What is in a record with one owner changes in place too. With a copy each time, it would be 6 GB.
+test_fields_in_place() ->
+    Size = 100000,
+    P = #person{name = erlang:make_tuple(Size, 0), age = maps:from_list([{I, I} || I <- lists:seq(1, 1000)])},
+    {Time, #person{name = T, age = M}} = timer:tc(fun() -> in_place(P, 4000) end),
+    {0, 4000} = {element(1, T), element(2, T)},
+    #{1 := 4000, 2 := 2} = M,
+    true = Time < 400000,
+    ok.
+
+in_place(P, 0) -> P;
+in_place(#person{age = M} = P, N) ->
+    P1 = P#person{age = M#{1 := map_get(1, M) - map_get(1, M) + 4001 - N}},
+    in_place(P1#person{name = setelement(2, P1#person.name, 4001 - N)}, N - 1).
 
 test_native_records() ->
     P0 = #pt{x = 10},

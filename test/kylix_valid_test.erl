@@ -26,7 +26,7 @@ check(File) ->
                 {error, [{_, Es}]} -> case [E || {_, _, E} <- Es, not allowed(E)] of [] -> ok; Bad -> {error, Bad} end
             end;
         _ -> skipped
-    catch _:_ -> skipped
+    catch C:R:St -> {error, [{C, R, lists:sublist(St, 3)}]}
     end.
 
 %% A guard that builds a term while the message is still in the queue, with another part of the message in
