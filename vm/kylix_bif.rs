@@ -1871,17 +1871,18 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 }
                 "version" => Ok(Term::string("17.1.4")),
                 "machine" => Ok(Term::string("BEAM")),
-                "alloc_util_allocators" => Ok(Term::Nil),
+                "alloc_util_allocators" | "allocated_areas" | "dist_ctrl" | "heap_sizes" | "multi_scheduling_blockers" | "normal_multi_scheduling_blockers"
+                    | "os_monotonic_time_source" | "os_system_time_source" => Ok(Term::Nil),
                 "system_version" => Ok(Term::string("Erlang/OTP 29 [erts-17.1.4] [64-bit] [smp:4:4] [kylix]\n")),
-                "schedulers" | "schedulers_online" | "logical_processors" | "logical_processors_available" => Ok(Term::int(SCHEDULERS as i128)),
+                "schedulers" | "schedulers_online" | "logical_processors" | "logical_processors_available" | "logical_processors_online" => Ok(Term::int(SCHEDULERS as i128)),
                 "process_count" => Ok(Term::int(vm.procs.iter().filter(|p| !matches!(p.state, ProcState::Exited(_))).count() as i128)),
-                "process_limit" => Ok(Term::Int(262144)),
+                "process_limit" => Ok(Term::Int(1048576)),
                 "port_count" => Ok(Term::int(vm.sockets.len() as i128)),
                 "port_limit" => Ok(Term::Int(65536)),
                 "wordsize" => Ok(Term::Int(8)),
                 "system_architecture" => Ok(Term::string("x86_64-pc-linux-gnu")),
-                "smp_support" | "threads" | "break_ignored" => Ok(b_atom(vm, true)),
-                "debug_compiled" | "lock_checking" | "lock_counting" | "check_io_debug" => Ok(b_atom(vm, false)),
+                "smp_support" | "threads" | "break_ignored" | "kernel_poll" | "eager_check_io" | "time_correction" => Ok(b_atom(vm, true)),
+                "debug_compiled" | "lock_checking" | "lock_counting" | "check_io_debug" | "async_dist" | "dynamic_trace_probes" | "port_parallelism" => Ok(b_atom(vm, false)),
                 "dirty_cpu_schedulers" | "dirty_cpu_schedulers_online" => Ok(Term::int(SCHEDULERS as i128)),
                 "dirty_io_schedulers" => Ok(Term::Int(10)),
                 "thread_pool_size" | "scheduler_id" => Ok(Term::Int(1)),
@@ -1889,15 +1890,57 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 "scheduler_bind_type" => Ok(Term::Atom(vm.intern("unbound"))),
                 "build_type" | "emu_type" => Ok(Term::Atom(vm.intern("opt"))),
                 "emu_flavor" => Ok(Term::Atom(vm.intern("emu"))),
-                "outstanding_system_requests_limit" => Ok(Term::Int(134217727)),
+                "outstanding_system_requests_limit" => Ok(Term::Int(32)),
+                "compat_rel" => Ok(Term::Int(29)),
+                // Programs look here for the limit of open files.
+                "check_io" => {
+                    extern "C" { fn sysconf(name: i32) -> i64; }
+                    let name = vm.intern("max_fds");
+                    let limit = Term::Int(unsafe { sysconf(4) });
+                    Ok(Term::list(vec![Term::list(vec![Term::tuple(vec![Term::Atom(name), limit])])]))
+                }
+                "atom_count" => Ok(Term::int(vm.atoms.by_id.len() as i128)),
+                "ets_count" => Ok(Term::int(vm.ets_tables.len() as i128)),
+                "dist_buf_busy_limit" => Ok(Term::Int(1048576)),
+                "delayed_node_table_gc" => Ok(Term::Int(60)),
+                "trace_control_word" => Ok(Term::Int(0)),
+                "end_time" => Ok(Term::Int(8646911283000000000)),
+                "message_queue_data" => Ok(Term::Atom(vm.intern("on_heap"))),
+                "heap_type" => Ok(Term::Atom(vm.intern("private"))),
+                "dynamic_trace" => Ok(Term::Atom(vm.intern("none"))),
+                "time_offset" => Ok(Term::Atom(vm.intern("volatile"))),
+                "time_warp_mode" => Ok(Term::Atom(vm.intern("multi_time_warp"))),
+                "tolerant_timeofday" => Ok(Term::Atom(vm.intern("disabled"))),
+                "update_cpu_info" => Ok(Term::Atom(vm.intern("unchanged"))),
+                "info" | "loaded" | "procs" | "dist" => Ok(Term::Bin(BinVal::from_bytes(vec![]))),
+                "scheduler_bindings" => { let unbound = Term::Atom(vm.intern("unbound")); Ok(Term::tuple(vec![unbound; SCHEDULERS])) }
+                "system_logger" => { let logger = vm.intern("logger"); Ok(vm.registered.get(&logger).map_or(Term::Atom(logger), |p| Term::Pid(*p))) }
+                "max_heap_size" => {
+                    let (yes, no) = (b_atom(vm, true), b_atom(vm, false));
+                    let mut m = TermMap::new();
+                    for (name, value) in [("size", Term::Int(0)), ("kill", yes.clone()), ("error_logger", yes), ("include_shared_binaries", no)] {
+                        m.insert(OrdTerm(Term::Atom(vm.intern(name))), value);
+                    }
+                    Ok(Term::Map(Rc::new(m)))
+                }
+                // What the garbage collector of the official one goes by: here there is none.
+                k @ ("fullsweep_after" | "min_heap_size" | "min_bin_vheap_size" | "garbage_collection") => {
+                    let values = [("max_heap_size", 0), ("min_bin_vheap_size", 46422), ("min_heap_size", 233), ("fullsweep_after", 65535)];
+                    let k = k.to_string();
+                    let mut all: Vec<Term> = values.iter().filter(|v| k == "garbage_collection" || k == v.0)
+                        .map(|(name, n)| Term::tuple(vec![Term::Atom(vm.intern(name)), Term::Int(*n)])).collect();
+                    Ok(if k == "garbage_collection" { Term::list(all) } else { all.remove(0) })
+                }
                 "start_time" => Ok(Term::Int(0)),
                 "creation" => Ok(Term::int(vm.atoms.nodes.creation as i128)),
                 "atom_limit" => Ok(Term::Int(1048576)),
                 "ets_limit" => Ok(Term::Int(8192)),
                 "driver_version" => Ok(Term::string("3.3")),
                 "nif_version" => Ok(Term::string("2.18")),
-                _ => Ok(Term::Atom(vm.intern("undefined"))),
+                "allocator" | "modified_timing_level" | "c_compiler_used" | "cpu_topology" | "cpu_quota" => Ok(Term::Atom(vm.intern("undefined"))),
+                _ => Err(vm.make_error("badarg")),
             },
+            Term::Tuple(v) if matches!(&v[..], [Term::Atom(a), Term::Atom(b)] if vm.atoms.get(*a) == "wordsize" && matches!(vm.atoms.get(*b), "internal" | "external")) => Ok(Term::Int(8)),
             // Rust's allocator keeps no statistics.
             Term::Tuple(v) if matches!(&v[..], [Term::Atom(a), Term::Nil] if vm.atoms.get(*a) == "allocator_sizes") => Ok(Term::Nil),
             _ => Err(vm.make_error("badarg")),
