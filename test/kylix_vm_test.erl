@@ -1,5 +1,5 @@
 -module(kylix_vm_test).
--export([main/1, run/0, pools_child/0, ring_node/2,
+-export([main/1, run/0, pools_child/0, target_child/0, ring_node/2,
          init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2,
          sup_init/1, worker_start/1]).
 
@@ -36,8 +36,10 @@ run() ->
         {reuse_aliasing, fun test_reuse_aliasing/0},
         {raise_class, fun test_raise_class/0},
         {huge_terms, fun test_huge_terms/0},
-        {memory_returned, fun test_memory_returned/0},
+        {memory_limit, fun test_memory_limit/0},
         {pools, fun test_pools/0},
+        {detached, fun test_detached/0},
+        {target, fun test_target/0},
         {binary_parts, fun test_binary_parts/0},
         {table_rows, fun test_table_rows/0},
         {list_pieces, fun test_list_pieces/0},
@@ -492,17 +494,19 @@ test_huge_terms() ->
     true = is_function(nest(N, fun(T) -> fun() -> T end end)),
     ok.
 
-%% The memory of a peak goes back to the system some seconds after it.
-test_memory_returned() ->
-    {Pid, Ref} = spawn_monitor(fun() -> L = [{I, I} || I <- lists:seq(1, 1000000)], exit({peak, rss_kb(), length(L)}) end),
-    receive {'DOWN', Ref, process, Pid, {peak, Peak, 1000000}} ->
-        %% With pools, the VM has the same memory all the time.
-        returned(case os:getenv("KYLIX_POOLS") of false -> Peak - 80000; Pools -> list_to_integer(Pools) * 2048 + 20000 end, 20)
-    end.
-
-returned(Limit, N) when N > 0 ->
-    timer:sleep(500),
-    case rss_kb() < Limit of true -> ok; false -> returned(Limit, N - 1) end.
+%% The memory of a peak is used again, and it is never more than that of the pools.
+test_memory_limit() ->
+    Limit = case {os:getenv("KYLIX_TARGET"), os:getenv("KYLIX_POOLS")} of
+        {false, false} -> 8;
+        {false, Pools} -> list_to_integer(Pools) * 2;
+        {Target, _} -> list_to_integer(string:trim(Target, trailing, "MB"))
+    end * 1024 + 25000,
+    [begin
+        {Pid, Ref} = spawn_monitor(fun() -> L = [{I, integer_to_binary(I)} || I <- lists:seq(1, 1000000)], exit({peak, rss_kb(), length(L)}) end),
+        receive {'DOWN', Ref, process, Pid, {peak, Peak, 1000000}} -> true = Peak < Limit end
+    end || _ <- [1, 2, 3]],
+    true = rss_kb() < Limit,
+    ok.
 
 %% Several times more data than memory, in a VM with 8 pools (16 MB): pages are compressed and go to
 %% a file, and what comes back is the same. Also what the system reads and writes.
@@ -512,6 +516,49 @@ test_pools() ->
     {match, [Written]} = re:run(Out, "the same\\n(?s).* (\\d+) written", [{capture, all_but_first, list}]),
     true = list_to_integer(Written) > 0,
     ok.
+
+%% A program in the background, asked for in the arguments or in ERL_FLAGS.
+test_detached() ->
+    Erl = filename:join([code:root_dir(), "bin", "erl"]),
+    File = "/tmp/kylix_detached_" ++ os:getpid(),
+    [begin
+        "" = os:cmd(Env ++ Erl ++ Flag ++ " -eval 'lists:sum(lists:seq(1, 100000)), ok = file:write_file(\"" ++ File ++ "\", os:getpid()), halt().'"),
+        wait_file(File, 50),
+        ok = file:delete(File)
+    end || {Env, Flag} <- [{"", " -detached"}, {"ERL_FLAGS=-detached ", ""}, {"", " -pools 8 -detached"}]],
+    ok.
+
+%% The number of pools comes from the memory that the VM may have, and it grows only as needed.
+test_target() ->
+    Erl = filename:join([code:root_dir(), "bin", "erl"]),
+    Run = fun(Env, Args) ->
+        Out = os:cmd("unset KYLIX_TARGET KYLIX_POOLS; " ++ Env ++ " KYLIX_POOLS_REPORT=1 " ++ Erl ++ Args ++ " -pa " ++ filename:dirname(code:which(?MODULE)) ++ " -noinput -run kylix_vm_test target_child 2>&1"),
+        {match, [Sum, Used, Now, Most, Times]} = re:run(Out, "sum (\\d+) used (\\d+)(?s).*pools: ([0-9.]+) of ([0-9.]+) MB, after growing (\\d+)", [{capture, all_but_first, list}]),
+        "20000100000" = Sum,
+        {list_to_integer(Used), list_to_float(Now), list_to_float(Most), list_to_integer(Times)}
+    end,
+    %% The default, and the same said in other ways. KYLIX_POOLS does not matter if there is a target.
+    [begin {Used, Now8, 7.1, N} = Run(Env, Args), true = Used =< 8192, true = N > 0 andalso Now8 > 6.0 end
+     || {Env, Args} <- [{"", ""}, {"KYLIX_TARGET=8", ""}, {"KYLIX_TARGET=8192kb KYLIX_POOLS=60", ""}, {"KYLIX_TARGET=1GB", " -target 8MB -pools 60"}]],
+    %% With more than it needs, it stops before.
+    {_, Now, 255.1, Times} = Run("", " -target 256MB"),
+    true = Now < 100 andalso Times > 0,
+    {_, 16.0, 16.0, 0} = Run("KYLIX_POOLS=8", ""),
+    {_, 1.0, 1.0, 0} = Run("", " -target 1MB"),
+    [{match, _} = re:run(os:cmd(Erl ++ " -target " ++ Bad ++ " -noinput -eval 'halt().' 2>&1"), "is a size as") || Bad <- ["x", "0", "8XB", "-8"]],
+    ok.
+
+target_child() ->
+    Sum = lists:sum(maps:values(maps:from_list([{I, I} || I <- lists:seq(1, 200000)]))),
+    %% The memory of the pools and of the rest, in KB.
+    Pools = os:cmd("for f in /proc/" ++ os:getpid() ++ "/fd/*; do case $(readlink $f) in *memfd:kylix*) stat -L -c %b $f;; esac; done"),
+    {ok, Status} = file:read_file("/proc/self/status"),
+    {match, [Rest]} = re:run(Status, "RssAnon:\\s+(\\d+)", [{capture, all_but_first, list}]),
+    io:format("sum ~p used ~p~n", [Sum, list_to_integer(string:trim(Pools)) div 2 + list_to_integer(Rest)]),
+    halt().
+
+wait_file(File, N) when N > 0 ->
+    case file:read_file(File) of {ok, <<_, _/binary>>} -> ok; _ -> timer:sleep(100), wait_file(File, N - 1) end.
 
 pools_child() ->
     %% New memory at each level of a deep recursion: the stack of the VM grows inside the pools too.
@@ -564,6 +611,24 @@ test_binary_parts() ->
 %% Random operations on tables of each type and on a list that does the same. Rows are packed as
 %% bytes or are terms depending on their use, which the pauses change.
 test_table_rows() ->
+    %% The same key, but in the middle of the bytes of another binary.
+    Text = binary:copy(<<"abcdefghij">>, 30),
+    <<_:3, Same:300/binary, _/bitstring>> = <<5:3, Text/binary, 0:5>>,
+    Bits = ets:new(bits, [set]),
+    ets:insert(Bits, {Text, 1}),
+    ets:insert(Bits, {Same, 2}),
+    [{Text, 2}] = ets:tab2list(Bits),
+    %% The order of keys that begin in the same way, as those of an index.
+    Parts = [0, 1, 1.0, 1.5, 252, 253.0, 300, 16383.5, 16384, 1 bsl 30, 1 bsl 70, -1, -0.5, a, ab, [], "a", "ab", [1 | a], [1, 2.5], [1, 300], <<>>, <<"a">>, <<"a", 0>>, {1}, {1, 2}],
+    Keys = Parts ++ [{A, B} || A <- Parts, B <- Parts] ++ [[A, B] || A <- Parts, B <- Parts],
+    Sorted = ets:new(sorted, [ordered_set]),
+    [ets:insert(Sorted, {K}) || K <- Keys],
+    Order = [K || {K} <- ets:tab2list(Sorted)],
+    true = Order == lists:usort(fun(A, B) -> A =< B end, Keys),
+    [true = ets:member(Sorted, K) || K <- Keys],
+    Exact = ets:new(exact, [set]),
+    [ets:insert(Exact, {K}) || K <- Keys],
+    true = lists:sort(ets:tab2list(Exact)) =:= lists:sort([{K} || K <- maps:keys(maps:from_keys(Keys, x))]),
     rand:seed(exsss, {1, 2, 3}),
     Tables = [{Type, Pos, ets:new(rows, [Type, {keypos, Pos}]), []} || Type <- [set, ordered_set, bag, duplicate_bag], Pos <- [1, 3]],
     lists:foldl(fun(N, Ts) ->

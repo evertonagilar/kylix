@@ -266,47 +266,68 @@ Todo valor Erlang é um `Term`, um `enum` de Rust com 16 bytes:
 
 A memória é liberada quando o contador chega a zero. **Não há coletor de lixo nem pausas de coleta.** Contagem de referências costuma falhar com ciclos, mas termos Erlang são imutáveis e nunca formam ciclos.
 
-O módulo `memory`, no início do arquivo, define a interface `Allocator` e os alocadores que a implementam. A variável `KYLIX_ALLOC` escolhe um deles para uma execução:
-
-| Nome | O que é |
-|---|---|
-| `pages` | O padrão, descrito abaixo |
-| `pools` | Memória fixa, reservada na partida. Descrito em "Pools de páginas" |
-| `malloc` | O do sistema, para comparar |
-| `check` | Para achar erros no código `unsafe`. Para a VM se um bloco é liberado duas vezes ou escrito depois de liberado |
-
-A interface tem seis funções: `start`, `alloc`, `free`, `tick`, chamada uma vez por segundo, `sparse`, que diz se vale a pena tirar um bloco de onde está, e `fits`, que diz se um bloco também serve para outro tamanho. **Para testar um algoritmo novo**, implemente a interface e acrescente uma linha na lista `allocators!`. O que é comum fica fora dela: blocos com mais de 1024 bytes, outras threads e a reserva de endereços. A escolha não usa ponteiros de função e não mudou os tempos medidos.
-
-O alocador `pages` segue a ideia do mimalloc:
-
-- **Páginas.** Blocos de até 1024 bytes vêm de páginas de 64 KB, cada uma com blocos de um só tamanho, múltiplo de 16. Os maiores ficam com o `malloc`.
-- **Alocar e liberar** é retirar e devolver um bloco na lista da página. O endereço do bloco, arredondado para 64 KB, dá a página.
-- **Devolução.** A página conta os blocos em uso, então a VM sabe quando ela fica vazia. A cada segundo, `memory::tick` devolve ao sistema as páginas vazias que não fizeram falta desde a vez anterior, até 128 MB por vez para não causar pausa.
-- **Threads.** Só a thread da VM usa as páginas. Um bloco liberado por outra entra numa fila que o `tick` recolhe.
-- **Limite.** Só os blocos das listas mudam de lugar. Uma página com um só bloco de outro tipo continua ocupada.
-
 #### Pools de páginas
 
-Com `KYLIX_POOLS=N`, ou `erl -pools N`, a VM reserva N pools de 2 MB na partida e **não pede mais memória ao sistema**. Cada pool tem 32 páginas de 64 KB. 70% dos pools são ativos, onde ficam os blocos, e 30% são de compactação. O mínimo é 4. Se a máquina ou o contêiner não tem essa memória disponível, a VM avisa e não inicia.
+O módulo `memory`, no início do arquivo, é o único dono da memória da VM. Ela tem **um limite definido na partida** e nunca pede mais do que isso ao sistema. A memória é dividida em páginas de 4 KB: 70% são ativas, onde ficam os blocos, e 30% guardam páginas compactadas.
+
+| Partida | O que acontece |
+|---|---|
+| `KYLIX_TARGET=64MB` ou `erl -target 64MB` | O alvo é o máximo que o processo ocupa, com as tabelas e bibliotecas. Ela começa com até 4 MB e cresce se precisar |
+| Sem informar nada | O mesmo, com alvo de 8 MB |
+| `KYLIX_POOLS=N` ou `erl -pools N` | N pools de 2 MB, no mínimo 4, tomados inteiros na partida. Se não houver tudo isso disponível, a VM avisa e não inicia |
+
+**O alvo é o parâmetro mestre.** Se ele foi informado, o número de pools é ignorado. Sem unidade, o valor é em MB. O alvo é reduzido a 3/4 da memória disponível na máquina ou no contêiner, e também para caber no limite de mapeamentos do Linux. A VM precisa de 1 MB de páginas para funcionar, então com um alvo de 1 MB ela não cresce e ocupa cerca de 1,7 MB.
+
+**O alvo é um limite do processo.** As tabelas do paginador e as bibliotecas crescem com o tempo, e não estão nas páginas. A cada segundo a VM mede quanto ocupa fora delas e, se o total passar do alvo, devolve páginas ao sistema (`Pager::fit`). Entre uma medida e outra pode haver um pequeno excesso.
+
+**Alvos grandes.** Cada página pode ser um mapeamento para o Linux, que aceita 65.530 por processo na configuração padrão. Isso limita a memória a cerca de 177 MB. Para mais, aumente `vm.max_map_count` na máquina. Um alvo maior que isso é reduzido, e um `KYLIX_POOLS` maior é recusado na partida.
+
+**Quando crescer** (`Pager::grow`). A VM tem um objetivo de serviço P99.9: em 99,9% das vezes em que um processo recebe a vez, ele espera menos de 100 µs por memória. Isso dá um orçamento de uma falha a cada 1.000 vezes:
+
+1. Cada 100 µs que um processo espera por uma página, na mesma vez, gasta uma unidade do orçamento (`wait`).
+2. Se falta uma página livre e o orçamento acabou, a VM abre mais páginas, 1/8 das ativas e no mínimo 512 KB, e um orçamento novo começa.
+3. Se ainda há orçamento, ou se o alvo foi atingido, ela compacta páginas pouco usadas, como descrito abaixo.
+
+Assim, um programa cujos dados parados podem ficar compactados não cresce, mesmo com um alvo grande. A VM não diminui depois de crescer.
+
+O primeiro uso de uma página pega do sistema só os pedaços de 4 KB que ela precisar. O que foi tomado fica com a VM, para ser usado de novo.
+
+**O tamanho da página** decide quanto se move sem necessidade. No ems-bus de teste com 8 MB, um login leva 132 ms com páginas de 16 KB e 13 ms com 4 KB.
+
+Os blocos seguem a ideia do mimalloc:
+
+- **Páginas por tamanho.** Cada página tem blocos de um só tamanho, até 2 KB. Um bloco maior ocupa páginas inteiras.
+- **Alocar e liberar** é retirar e devolver um bloco na lista da página. O endereço do bloco diz qual é a página.
+- **Página vazia.** A página conta os blocos em uso, então a VM sabe na hora quando ela fica livre para qualquer tamanho.
+- **Threads.** Só a thread da VM usa os pools. Um bloco liberado por outra entra numa fila que `memory::tick` recolhe a cada segundo.
+- **Só os blocos das listas mudam de lugar** (`sparse`). Uma página com um só bloco de outro tipo continua ocupada, mas pode ser compactada.
 
 Um bloco nunca muda de endereço, mas a página de RAM atrás do endereço muda. É o que um sistema operacional faz com a memória virtual, aqui dentro da VM (`mod pools`):
 
 1. **Enquanto há página livre**, nada mais acontece, e o custo é zero.
-2. **Quando restam menos de 1/8 das páginas ativas**, a VM passa a observar parte dos pools: ela protege as páginas, e o primeiro uso de cada uma gera uma falha (`SIGSEGV`), que é contada.
-3. **Quando não há página livre**, `evict` escolhe o pool observado com menos usos por tempo e compacta 4 páginas que ninguém tocou. A compressão usa o formato LZ4.
-4. **Quando os pools de compactação enchem**, as páginas compactadas mais antigas vão para um arquivo. A gravação começa antes de faltar espaço e corre em paralelo. Uma página sem uso há 30 segundos (`LONG`) não espera por isso: vai logo para o arquivo, para não ocupar os pools de compactação.
+2. **Quando restam menos de 1/8 das páginas ativas**, a VM passa a observar parte delas, em grupos de 16: ela protege as páginas, e o primeiro uso de cada uma gera uma falha (`SIGSEGV`), que é contada.
+3. **Quando não há página livre**, `evict` escolhe os grupos observados com menos usos por tempo e compacta até 32 páginas que ninguém tocou.
+4. **Quando o espaço das compactadas enche**, as mais antigas vão para um arquivo, em partes de 32 KB com várias páginas. A gravação corre em paralelo. Uma página sem uso há 30 segundos (`LONG`) vai logo para o arquivo.
 5. **Quando alguém usa uma página que saiu**, a falha chama `bring`, que a traz de volta, e a instrução continua como se nada tivesse acontecido.
 
-O arquivo fica em `/var/tmp`, ou na pasta de `KYLIX_SWAP`. Ele não tem nome e desaparece com o processo. A E/S usa `io_uring` com `O_DIRECT`. O Docker proíbe `io_uring` na configuração padrão, e nesse caso a VM usa `pwritev` e `preadv`.
+A compressão tem dois modos. O primeiro (`compress_words`) olha palavras de 8 bytes, porque quase tudo na VM são termos, ponteiros e código: um código de 4 bits diz em que cada palavra se parece com as anteriores. Se o resultado passa de 60% da página, o segundo, no estilo LZ4, também é tentado. Nas páginas do barramento, sobram em média 40% do tamanho.
+
+Duas regras poupam o disco:
+
+- **Uma página lida do arquivo não é gravada de novo enquanto não muda.** Ela volta protegida contra escrita, e a cópia no arquivo continua valendo (`Frame::copy`).
+- **A leitura começa pequena.** Primeiro são lidos só os setores da página pedida. Se outra página da mesma parte for pedida logo depois, a parte inteira é lida e fica em memória.
+
+O arquivo fica em `/var/tmp`, ou na pasta de `KYLIX_SWAP`. Ele não tem nome e desaparece com o processo. A E/S usa `io_uring` com `O_DIRECT`. O Docker proíbe `io_uring` na configuração padrão, e nesse caso a VM usa `pwrite` e `pread`.
 
 Pontos a conhecer ao mexer nesse código:
 
 - **O paginador não toca na memória que administra**, nem usa o alocador global. Por isso ele pode rodar dentro do tratador de sinal, em qualquer ponto do programa.
-- **O kernel não traz páginas de volta.** Uma chamada como `read` com um endereço de página ausente falharia com `EFAULT`. O módulo define `read`, `write`, `recvfrom`, `poll` e outras com os nomes da biblioteca C, e cada uma traz as páginas antes de chamar a original. Uma chamada nova que recebe um ponteiro para o heap precisa entrar na lista `calls!`.
-- **Fork.** As páginas são compartilhadas com o processo filho até o `exec`, então o filho usa cópias próprias (`bring_in_child`).
-- **A pilha da VM também fica nos pools** (`with_stack`), porque um termo com muitos níveis a faz crescer. Três regras a protegem: os 256 KB em torno do topo atual nunca saem (`fixed`), o tratador de sinal usa outra pilha, e `locked` toca nos 64 KB seguintes antes de fechar a trava. Sem essa última, o primeiro uso de uma página com a trava fechada esperaria para sempre.
+- **O kernel não traz páginas de volta.** Uma chamada como `read` com um endereço de página ausente falharia com `EFAULT`. O módulo define `read`, `write`, `recvfrom`, `poll` e outras com os nomes da biblioteca C, e cada uma traz as páginas antes de chamar a original. Uma chamada nova que recebe um ponteiro para o heap, inclusive o nome de um arquivo, precisa entrar na lista `calls!`.
+- **Fork.** As páginas são compartilhadas com o processo filho até o `exec`, então o filho usa cópias próprias (`bring_in_child`). Dois processos que continuam vivos depois de um `fork` não podem ter os mesmos pools: `erl -detached` se separa antes de eles existirem (`detach`), e `epmd`, `memsup` e `cpu_sup` não usam pools.
+- **A pilha da VM também fica nos pools** (`with_stack`), porque um termo com muitos níveis a faz crescer. Três regras a protegem: os 64 KB de cada lado do topo atual nunca saem (`fixed`), o tratador de sinal usa outra pilha, e `locked` toca nos 64 KB seguintes antes de fechar a trava. Sem essa última, o primeiro uso de uma página com a trava fechada esperaria para sempre.
 - **Processos filhos** nascem de uma thread auxiliar (`port_program::launch`), que tem pilha própria: até o `exec`, o filho divide a memória com o pai e não pode usar a pilha dos pools.
 - **A memória da OpenSSL** vem dos pools (`for_library`), pedida com `CRYPTO_set_mem_functions` assim que a biblioteca é aberta.
+- **Tarefas de arrumação não acordam páginas.** `memory::present` diz se um endereço está em memória. O que passa de tempos em tempos por todos os dados, como `list::cool`, pula o que não está.
 - **O que fica fora dos pools:** as tabelas do próprio paginador, a memória interna da biblioteca C e o código do executável e das bibliotecas. O código vem de um arquivo e não muda, então o kernel o descarta quando falta memória e o lê de novo se precisar. Compactá-lo gastaria RAM para guardar o que já está no disco.
 
 `KYLIX_POOLS_REPORT=1` mostra ao terminar quantas páginas foram compactadas, gravadas e lidas, e quanto tempo isso levou.
@@ -325,7 +346,8 @@ No modo `packed`, o uso decide a forma da linha:
 - **Linha parada.** Depois de um segundo sem uso, é compactada de novo. São no máximo 256 linhas prontas por tabela.
 - **Partes grandes.** Uma parte com mais de 16 KB, ou com mais de 256 bytes e usada também por outros, fica como termo dentro da linha.
 - **Busca.** `select` e `match` comparam o padrão com os bytes e só remontam as colunas usadas das linhas que podem servir.
-- **Chaves.** A árvore guarda 8 bytes por chave na mesma ordem dos termos. Quase sempre eles bastam para comparar, sem abrir a linha.
+- **Chaves.** A árvore guarda 8 bytes por chave na mesma ordem dos termos (`Order`). Eles são o começo da chave inteira, com todos os elementos de uma tupla ou lista, e quase sempre bastam para comparar sem abrir a linha. Isso importa nos índices do Mnesia, cujas chaves `{Valor, Id}` repetem muito o primeiro elemento.
+- **Linhas pequenas.** Uma linha de até 21 bytes, como as de um índice, fica dentro da própria árvore, sem um bloco.
 
 ### 6.2 Carga de módulos
 

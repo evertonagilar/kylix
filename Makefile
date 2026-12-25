@@ -68,7 +68,7 @@ test-vm: stage3 shim
 	./build/kylix_vm -pa build/vm_test -pa build/stage3 -main kylix_vm_test
 	./build/kylix_vm -pa build/stage3 -main kylix_beam -o build/stage3_shim shim/compile.erl
 	@diff -q build/shim/compile.beam build/stage3_shim/compile.beam
-	@echo "KYLIX VM TEST OK: 33/33 runtime suites + Stage-3 compiler & shim fixpoint verified!"
+	@echo "KYLIX VM TEST OK: 35/35 runtime suites + Stage-3 compiler & shim fixpoint verified!"
 
 release: shim vm
 	@mkdir -p build/release/kylix-$(VERSION)/ebin build/release/kylix-$(VERSION)/shim build/release/kylix-$(VERSION)/bin build/release/kylix-$(VERSION)/src build/release/kylix-$(VERSION)/vm

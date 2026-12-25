@@ -30,7 +30,7 @@ Uma lista é uma corrente de **pedaços** de até 256 bytes. Cada pedaço tem um
 
 - **Crescer.** Se o pedaço enche na mesma vez de um processo em que ganhou seu tamanho, ou na seguinte, recebe folga. Se demora mais, recebe o tamanho exato.
 - **Apertar.** Uma vez por segundo, a VM olha pelo menos um quarto da tabela. O pedaço que parou de crescer passa ao tamanho exato.
-- **Mover.** Na mesma passada, os blocos que restam em páginas com menos da metade em uso mudam de página, e as páginas vazias voltam ao sistema. O alocador diz quais são, pela função `sparse` da interface `Allocator`.
+- **Mover.** Na mesma passada, os blocos que restam em páginas com menos da metade em uso mudam de página, e as páginas vazias voltam aos pools. A função `memory::sparse` diz quais são.
 
 Isso não é um GC: nada é procurado para saber se está vivo. O contador já diz.
 
@@ -78,7 +78,7 @@ A outra parte vem do compilador, que deixou de criar um quadro na pilha para fun
 
 ## Limites
 
-1. **A tabela não encolhe.** As linhas livres são reaproveitadas, mas não mudam de lugar, porque os valores guardam o número delas.
+1. **A tabela não encolhe.** As linhas livres são reaproveitadas, mas não mudam de lugar, porque os valores guardam o número delas. Cada página de 4 KB da tabela tem a sua lista de linhas livres, e as novas saem de uma página até ela encher. Com uma só lista para a tabela toda, cada lista nova tocaria uma página qualquer.
 2. **Listas de 2 números** gastam mais que no Erlang.
 3. **Folga por alguns segundos.** Muitas listas de 6 a 20 números criadas de uma vez ocupam 256 bytes cada até a passada que as aperta.
 4. **Um núcleo.** Com várias threads, a tabela precisaria ser dividida entre elas.

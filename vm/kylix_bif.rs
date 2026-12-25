@@ -6874,9 +6874,11 @@ pub mod ets {
         }
 
         // The rows of a key are behind a word whose low bits tell what it is: a block of bytes, a `Ready`
-        // or, only to look for a key, a `Probe`.
+        // or, only to look for a key, a `Probe`. Rows with few bytes, as those of an index, have no
+        // block: they are in the word itself and in the next ones.
         const READY: usize = 1;
         const PROBE: usize = 2;
+        const SMALL: usize = 3;
         const WHAT: usize = 3;
 
         struct Ready { keypos: usize, exact: bool, used: Cell<bool>, rows: Vec<Term> }
@@ -6888,34 +6890,102 @@ pub mod ets {
         const HAS_RAW: u8 = 2;
 
         /// A key in the tree: numbers in the order of the keys, which often are enough, and its rows.
-        struct Slot { order: u64, word: Cell<usize> }
+        #[repr(C)]
+        struct Slot { order: u64, word: Cell<usize>, more: Cell<[usize; 2]> }
+        /// Of the bytes of a small one, the first has its size too, the next ones the position of the key
+        /// and the flags.
+        const FEW: usize = 21;
 
-        /// If the order of two keys differs, so do the keys, in the same way.
-        fn order(t: &Term) -> u64 {
-            let first = |b: &[u8]| { let mut a = [0; 8]; let n = b.len().min(8); a[..n].copy_from_slice(&b[..n]); u64::from_be_bytes(a) };
-            let value = match t {
-                Term::Int(_) | Term::Float(_) | Term::BigInt(_) => {
+        /// The first bits of a key, written so that they compare as the keys do. If they differ, nothing
+        /// else has to be read, and rows of other pages stay where they are.
+        struct Order { bits: u64, left: u32, exact: bool }
+
+        impl Order {
+            fn add(&mut self, value: u64, n: u32) {
+                if n >= self.left { return self.end(value, n); }
+                self.left -= n;
+                self.bits |= value << self.left;
+            }
+            /// The last ones: what follows can not be known from these.
+            fn end(&mut self, value: u64, n: u32) {
+                if self.left > 0 { self.bits |= if n > self.left { value >> (n - self.left) } else { value << (self.left - n) }; }
+                self.left = 0;
+            }
+            /// This is more than all that starts with the same bits.
+            fn most(&mut self) { if self.left > 0 { self.bits |= u64::MAX >> (64 - self.left); } self.left = 0; }
+
+            /// A float has the bits of the integer below. What goes after is `most` if it is more than it.
+            fn number(&mut self, t: &Term) {
+                let (n, f) = match t {
+                    Term::Int(n) => (*n, *n as f64),
+                    Term::Float(f) => (*f as i64, *f),
+                    _ => { let f = if cmp_numbers(t, &Term::Int(0)).is_lt() { f64::NEG_INFINITY } else { f64::INFINITY }; (0, f) }
+                };
+                if f < 0.0 || f >= (1 << 30) as f64 {
+                    self.add(if f < 0.0 { 0 } else { 3 }, 2);
+                    // Big integers are beyond these.
                     let most = (1u64 << 63) as f64;
-                    let f = match t { Term::Int(n) => *n as f64, Term::Float(f) => f.clamp(-most, most) + 0.0, _ => if cmp_numbers(t, &Term::Int(0)).is_lt() { -most } else { most } };
-                    let bits = f.to_bits();
-                    bits ^ ((bits as i64 >> 63) as u64 | 1 << 63)
+                    let f = f.clamp(-most, most);
+                    let bits = f.to_bits() ^ ((f.to_bits() as i64 >> 63) as u64 >> 1);
+                    return self.end(bits, 64);
                 }
-                Term::Atom(a) => atom_order(*a),
-                Term::Bin(b) if b.bit_offset() % 8 == 0 => {
-                    let n = b.bit_len().min(64);
-                    first(&b.bytes()[b.bit_offset() / 8..]) & if n == 0 { 0 } else { u64::MAX << (64 - n) }
+                if n < 1 << 14 { self.add(1 << 14 | n as u64, 16); } else { self.add(2 << 30 | n as u64, 32); }
+                if matches!(t, Term::Float(_)) && (self.exact || f.fract() != 0.0) { self.most(); }
+            }
+
+            fn term(&mut self, t: &Term) {
+                if self.left == 0 { return; }
+                self.add(t.type_rank() as u64, 4);
+                match t {
+                    Term::Int(_) | Term::Float(_) | Term::BigInt(_) => self.number(t),
+                    Term::Nil => {}
+                    Term::Tuple(v) => {
+                        self.add(v.len().min(15) as u64, 4);
+                        if v.len() >= 15 { self.left = 0; }
+                        for t in v.iter() { if self.left == 0 { return; } self.term(t); }
+                    }
+                    Term::Cons(_) => {
+                        // 0 is for the end, 1 for less than 0 and 255 for what is more than a byte.
+                        let mut cells = t.cells();
+                        for x in &mut cells {
+                            match &*x {
+                                Term::Int(n @ 0..=252) => self.add(*n as u64 + 2, 8),
+                                x => {
+                                    let low = x.is_number() && cmp_numbers(x, &Term::Int(253)).is_lt();
+                                    if !low { return self.end(255, 8); }
+                                    let Term::Float(f) = x else { return self.end(1, 8) };
+                                    if *f < 0.0 { return self.end(1, 8); }
+                                    self.add(*f as u64 + 2, 8);
+                                    if self.exact || f.fract() != 0.0 { return self.most(); }
+                                }
+                            }
+                            if self.left == 0 { return; }
+                        }
+                        match cells.rest() { Term::Nil => self.add(0, 8), Term::Bin(_) | Term::NativeRec(_) => self.most(), _ => self.left = 0 }
+                    }
+                    Term::Atom(a) => self.end(atom_order(*a), 64),
+                    Term::Bin(b) => {
+                        let (at, n) = (b.bit_offset(), b.bit_len().min(64));
+                        let mut first = 0u128;
+                        for i in 0..9 { first = first << 8 | b.bytes().get(at / 8 + i).filter(|_| i * 8 < n + at % 8).copied().unwrap_or(0) as u128; }
+                        let first = (first >> (8 - at % 8)) as u64;
+                        self.end(if n == 0 { 0 } else { first & u64::MAX << (64 - n) }, 64);
+                    }
+                    _ => self.left = 0,
                 }
-                Term::Tuple(v) => (v.len().min(0xffff) as u64) << 48 | if v.is_empty() || v.len() >= 0xffff { 0 } else { order(&v[0]) >> 16 },
-                Term::Cons(c) => order(&c.peek().0),
-                _ => 0,
-            };
-            (t.type_rank() as u64) << 60 | value >> 4
+            }
+        }
+
+        fn order(t: &Term, exact: bool) -> u64 {
+            let mut o = Order { bits: 0, left: 64, exact };
+            o.term(t);
+            o.bits
         }
 
         impl Slot {
             fn what(&self) -> usize { self.word.get() & WHAT }
             fn address(&self) -> *mut u8 { (self.word.get() & !WHAT) as *mut u8 }
-            fn probe(p: &Probe) -> Slot { Slot { order: order(p.key), word: Cell::new(p as *const Probe as usize | PROBE) } }
+            fn probe(p: &Probe) -> Slot { Slot { order: order(p.key, p.exact), word: Cell::new(p as *const Probe as usize | PROBE), more: Cell::default() } }
 
             fn ready(&self) -> Option<&Ready> {
                 // SAFETY: the word says that it is a Ready, which only `clear` takes from here.
@@ -6923,14 +6993,25 @@ pub mod ets {
             }
 
             /// The bytes of a block.
-            fn bytes(&self) -> &[u8] {
+            fn block(&self) -> &[u8] {
                 // SAFETY: a block starts with its size.
                 unsafe { let at = self.address(); std::slice::from_raw_parts(at, *(at as *const u32) as usize) }
             }
 
-            /// The number of rows of a block, and where they are.
+            /// The position of the key, the flags and the bytes with the rows.
+            fn packed(&self) -> (u8, u8, &[u8]) {
+                if self.what() == SMALL {
+                    // SAFETY: the words after `order` have these bytes, and do not change while they are read.
+                    let b = unsafe { &*(self as *const Slot as *const [u8; 32]) };
+                    return (b[9], b[10], &b[11..11 + (b[8] >> 2) as usize]);
+                }
+                let b = self.block();
+                (b[4], b[5], &b[HEAD..])
+            }
+
+            /// The number of packed rows, and where they are.
             fn packed_rows(&self) -> (usize, Reader<'_>) {
-                let mut r = Reader(&self.bytes()[HEAD..]);
+                let mut r = Reader(self.packed().2);
                 (r.number() as usize, r)
             }
 
@@ -6952,10 +7033,12 @@ pub mod ets {
                         (Ok(&row[r.keypos - 1]), r.exact)
                     }
                     _ => {
-                        let mut r = self.packed_rows().1;
+                        let (keypos, flags, b) = self.packed();
+                        let mut r = Reader(b);
+                        r.number();
                         r.tuple();
-                        for _ in 1..self.bytes()[4] { r.skip(&mut |_| {}); }
-                        (Err(r), self.bytes()[5] & EXACT != 0)
+                        for _ in 1..keypos { r.skip(&mut |_| {}); }
+                        (Err(r), flags & EXACT != 0)
                     }
                 }
             }
@@ -6964,10 +7047,10 @@ pub mod ets {
                 match self.what() {
                     // SAFETY: it was a Box, and the word that had it gets another value.
                     READY => drop(unsafe { Box::from_raw(self.address() as *mut Ready) }),
-                    PROBE => {}
+                    PROBE | SMALL => {}
                     _ => {
-                        let size = self.bytes().len();
-                        if self.bytes()[5] & HAS_RAW != 0 {
+                        let size = self.block().len();
+                        if self.block()[5] & HAS_RAW != 0 {
                             let (n, mut r) = self.packed_rows();
                             // SAFETY: each one is a term that the block owns.
                             for _ in 0..n { r.skip(&mut |at| drop(unsafe { (at as *const Term).read_unaligned() })); }
@@ -6991,9 +7074,19 @@ pub mod ets {
                     for t in row.iter() { w.term(t); }
                 }
                 let size = w.out.len();
+                let exact = if exact { EXACT } else { 0 };
+                if size <= HEAD + FEW && w.raws.is_empty() {
+                    let mut b = [0u8; 24];
+                    (b[0], b[1], b[2]) = (SMALL as u8 | ((size - HEAD) as u8) << 2, keypos as u8, exact);
+                    b[3..3 + size - HEAD].copy_from_slice(&w.out[HEAD..]);
+                    let word = |i: usize| usize::from_le_bytes(b[i * 8..][..8].try_into().unwrap());
+                    self.clear();
+                    self.word.set(word(0));
+                    return self.more.set([word(1), word(2)]);
+                }
                 w.out[..4].copy_from_slice(&(size as u32).to_ne_bytes());
                 w.out[4] = keypos as u8;
-                w.out[5] = if exact { EXACT } else { 0 } | if w.raws.is_empty() { 0 } else { HAS_RAW };
+                w.out[5] = exact | if w.raws.is_empty() { 0 } else { HAS_RAW };
                 // SAFETY: the block has the size of what goes in, and each raw term has its place there.
                 unsafe {
                     let block = std::alloc::alloc(layout(size));
@@ -7045,6 +7138,7 @@ pub mod ets {
             /// Whether it was read a short time ago, and from now on it was.
             fn again(&self, slot: &Slot) -> bool {
                 let word = slot.word.get();
+                if slot.what() == SMALL { return false; }
                 self.recent[word >> 4 & 7].replace(word) == word
             }
 
@@ -10236,10 +10330,9 @@ pub mod crypto_nif {
                         let handle = dlopen(c"libcrypto.so.3".as_ptr(), 2);
                         if handle.is_null() { return None; }
                         // Before it asks for any memory.
-                        if let Some([get, change, free]) = crate::memory::for_library() {
-                            let set = dlsym(handle, c"CRYPTO_set_mem_functions".as_ptr());
-                            if !set.is_null() { std::mem::transmute::<P, unsafe extern "C" fn(*const (), *const (), *const ()) -> c_int>(set)(get, change, free); }
-                        }
+                        let [get, change, free] = crate::memory::for_library();
+                        let set = dlsym(handle, c"CRYPTO_set_mem_functions".as_ptr());
+                        if !set.is_null() { std::mem::transmute::<P, unsafe extern "C" fn(*const (), *const (), *const ()) -> c_int>(set)(get, change, free); }
                         $(let $name = dlsym(handle, concat!(stringify!($name), "\0").as_ptr().cast());
                           if $name.is_null() { return None; }
                           let $name = std::mem::transmute::<P, unsafe extern "C" fn($($a),*) $(-> $r)?>($name);)*
@@ -13482,7 +13575,9 @@ pub mod dist {
             let Some(conn) = self.dist.conns.remove(&node) else { return };
             let reason = Term::Atom(self.intern("noconnection"));
             let there = |vm: &Vm, pid: u64| is_external(pid) && vm.atoms.nodes.parts(pid).0 == node;
-            for i in 0..self.procs.len() {
+            // Often nobody has a pid of a node that never answered.
+            let known = self.atoms.nodes.list.iter().any(|n| n.0 == node);
+            for i in 0..if known { self.procs.len() } else { 0 } {
                 if matches!(self.procs[i].state, ProcState::Exited(_)) { continue; }
                 let lost: Vec<u64> = self.procs[i].links.iter().copied().filter(|p| there(self, *p)).collect();
                 if !self.procs[i].rare.monitored_by.is_empty() {

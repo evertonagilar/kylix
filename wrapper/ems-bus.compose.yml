@@ -4,13 +4,21 @@
 # The Dockerfile of ems-bus installs the official Erlang in its `builder` stage to generate
 # ems-bus.tar.gz again. Here that stage is replaced by the file that build.sh has just
 # generated with Kylix. The rest of the image is built as always.
+#
+# The bus of this image does not save the tokens of each login in the database (see
+# persist_token_sgbd_enabled in its catalog): it is for tests in this computer.
 services:
   kylix-builder:
     build:
       context: .
       dockerfile_inline: |
+        FROM ubuntu:24.04 AS catalog
+        ADD ems-bus.tar.gz /bus/
+        RUN sed -i -E 's/("persist_token_sgbd_enabled": *)true/\1false/' /bus/lib/ems_bus-*/priv/catalog/emsbus/auth/ems_oauth2.json
+        RUN grep -q '"persist_token_sgbd_enabled": *false' /bus/lib/ems_bus-*/priv/catalog/emsbus/auth/ems_oauth2.json
+        RUN mkdir /build && tar -czf /build/ems-bus.tar.gz -C /bus .
         FROM scratch
-        COPY ems-bus.tar.gz /build/ems-bus.tar.gz
+        COPY --from=catalog /build/ems-bus.tar.gz /build/ems-bus.tar.gz
     # Only a step of the build: `docker compose up` ignores it.
     profiles: [build]
   ems-bus:

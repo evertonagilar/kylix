@@ -33,9 +33,9 @@ quando o original é em C. A própria VM só tem dois módulos Erlang:
 - **Último uso.** Uma análise feita na carga marca a última leitura de cada registrador. Um valor sem outro dono é movido, e tuplas, mapas e listas são alterados no lugar.
 - **Listas.** Pedaços de até 256 bytes no lugar de uma célula por elemento, com 1 byte por letra. O ritmo de uso decide o tamanho de cada pedaço. Ver [LISTAS.md](docs/LISTAS.md).
 - **Quadros.** Uma função que chama a si mesma do mesmo ponto usa um só quadro com um contador, e a volta monta a lista em uma única operação.
-- **Memória.** Contagem de referências, sem pausas de coleta, e um alocador com páginas por tamanho de bloco, que devolve ao sistema as que ficam vazias. `KYLIX_ALLOC` troca o alocador (`pages`, `malloc` ou `check`). Os termos têm 16 bytes, e um texto de até 64 bytes é um só bloco com 8 de cabeçalho.
+- **Memória.** Contagem de referências, sem pausas de coleta. Os termos têm 16 bytes, e um texto de até 64 bytes é um só bloco com 8 de cabeçalho.
 - **Stack traces.** A exceção guarda só os endereços. A lista é montada quando alguém a pede.
-- **Memória fixa.** `erl -pools 32` (ou `KYLIX_POOLS=32`) reserva 64 MB na partida e não pede mais nada ao sistema. Quando enchem, a VM compacta as páginas menos usadas, e depois as grava num arquivo. Uma página sem uso há 30 segundos vai direto para o arquivo.
+- **Memória com alvo.** `KYLIX_TARGET=64MB` (ou `erl -target 64MB`) diz quanta memória a VM pode ter. O padrão é 8 MB. Ela começa com pouco e só cresce quando os processos esperam demais por memória, sem passar do alvo. O que não cabe é compactado e, por fim, vai para um arquivo. Para reservar uma quantidade fixa na partida, use `KYLIX_POOLS=N` (N pools de 2 MB) sem definir o alvo.
 - **Tabelas ETS.** As linhas ficam compactadas em bytes, e as que estão em uso voltam a ser termos. `KYLIX_ETS=terms` desliga a compactação.
 - **Helpers.** Um módulo com `-helper(foo)` e `-replace([calc/1])` troca funções de `foo.beam` sem recompilá-lo, e `inherited(...)` chama a original. `KYLIX_HELPERS=pasta` os ativa na partida, e `kylix_helper:load/1`, com o sistema no ar. Regras e cuidados no [manual, seção 8.6](docs/ARQUITETURA.md).
 - **Bibliotecas.** A pasta `lib/` ajuda a criar outras linguagens: `kylix_grammar` gera leitores a partir de uma gramática, com mensagens de erro que apontam o lugar, e `kylix_template` monta textos. Ver [GRAMATICA.md](docs/GRAMATICA.md).
@@ -48,7 +48,7 @@ A VM usa um único núcleo e roda somente em Linux.
 - `crypto` e TLS (`ssl`, `https`) usam a biblioteca do sistema, `libcrypto.so.3` (OpenSSL 3), como o Erlang oficial. Sem ela, o `crypto` não carrega. As *engines* do OpenSSL, obsoletas, respondem `notsup`.
 - `socket`, `net` e `zstd` não funcionam, pois faltam as bibliotecas nativas `prim_socket`, `prim_net` e `zstd`. `gen_tcp`, `gen_udp` e `inet` funcionam. SCTP não é suportado.
 - A distribuição entre nós funciona com Kylix, Erlang/OTP 29 e Java (JInterface). Sobre TLS, não foi testada.
-- A VM não move dados na memória. Uma página de 64 KB só volta ao sistema quando todos os seus blocos são liberados.
+- A memória que a VM já usou não volta ao sistema: fica para ela usar de novo, até o alvo. Um programa com muito mais dados em uso do que esse limite funciona, mas fica lento, porque troca páginas com o disco. Nesse caso, aumente o `KYLIX_TARGET`.
 - `trace`, `seq_trace` e os eventos de `system_monitor` não são suportados. ASN.1 PER também não.
 - Os módulos não trazem o chunk de documentação, então `h/1` do shell não mostra ajuda.
 - A ordem de iteração de mapas e tabelas `set` pode diferir da do OTP.
@@ -92,6 +92,10 @@ O `Dockerfile` do unb-servicos parte de `hub.sti.unb.br/sas/erlangms:<versão>`.
 imagem do Kylix com esse nome. Se um `docker pull` trouxer a oficial de volta,
 `make kylix-alias-image` aponta o nome de novo para a do Kylix e guarda a outra como
 `erlangms-oficial:<versão>`. Tudo só neste computador.
+
+Nessa imagem, o barramento não grava no banco os tokens de cada login: o build muda
+`persist_token_sgbd_enabled` para `false` no catálogo que vai para dentro dela. Assim os testes não
+deixam linhas no banco, e os tokens só valem enquanto o barramento está no ar.
 
 As imagens locais ficam com os mesmos nomes das oficiais do Harbor. **Não faça `docker push` delas.**
 Para voltar ao Erlang oficial, apague o link e gere a imagem de novo.
