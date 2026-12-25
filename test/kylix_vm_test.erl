@@ -1,5 +1,5 @@
 -module(kylix_vm_test).
--export([main/1, run/0, pools_child/0, target_child/0, descriptor_child/0, undefined_function/3, ring_node/2,
+-export([main/1, run/0, pools_child/0, target_child/0, programs_child/0, descriptor_child/0, undefined_function/3, ring_node/2,
          init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2,
          sup_init/1, worker_start/1]).
 
@@ -547,6 +547,8 @@ test_target() ->
     true = Now < 100 andalso Times > 0,
     {_, 16.0, 16.0, 0} = Run("KYLIX_POOLS=8", ""),
     {_, 0.6, 0.6, 0} = Run("", " -target 1MB"),
+    %% Programs started while the pages of their arguments come and go. It could wait for ever.
+    "programs ok" ++ _ = os:cmd("timeout -s KILL 60 " ++ Erl ++ " -target 1MB -pa " ++ filename:dirname(code:which(?MODULE)) ++ " -noinput -run kylix_vm_test programs_child 2>&1"),
     [{match, _} = re:run(os:cmd(Erl ++ " -target " ++ Bad ++ " -noinput -eval 'halt().' 2>&1"), "is a size as") || Bad <- ["x", "0", "8XB", "-8"]],
     ok.
 
@@ -557,6 +559,15 @@ target_child() ->
     {ok, Status} = file:read_file("/proc/self/status"),
     {match, [Rest]} = re:run(Status, "RssAnon:\\s+(\\d+)", [{capture, all_but_first, list}]),
     io:format("sum ~p used ~p~n", [Sum, list_to_integer(string:trim(Pools)) div 2 + list_to_integer(Rest)]),
+    halt().
+
+programs_child() ->
+    [begin
+        N = lists:sum(maps:values(maps:from_list([{I, I + K} || I <- lists:seq(1, 3000)]))),
+        [A, B] = [integer_to_list(X) || X <- [N, K]],
+        true = A ++ "\n" ++ B ++ "\n" =:= os:cmd("echo " ++ A ++ "; echo " ++ B ++ " >&2")
+    end || K <- lists:seq(1, 150)],
+    io:format("programs ok~n"),
     halt().
 
 wait_file(File, N) when N > 0 ->

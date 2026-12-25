@@ -10124,7 +10124,7 @@ pub mod packet_parser {
 pub mod port_program {
     use crate::*;
     use std::ffi::{c_char, c_int, OsString};
-    use std::os::fd::OwnedFd;
+    use std::os::fd::{AsFd, OwnedFd};
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, Stdio};
@@ -10246,7 +10246,12 @@ pub mod port_program {
         let name = text(name).ok_or("badarg")?;
         let resolver = executable && PathBuf::from(&name).file_name().is_some_and(|f| f == "inet_gethost");
         let helper = HELPERS.into_iter().find(|h| !executable && name.to_string_lossy().trim_matches('"').ends_with(h) && name.to_string_lossy().contains("/os_mon"));
-        let mut cmd = if executable { Command::new(&name) } else if let Some(helper) = helper {
+        let mut cmd = if executable {
+            // Without a directory, it would be searched in the PATH.
+            let mut c = Command::new(PathBuf::from(".").join(&name));
+            c.arg0(&name);
+            c
+        } else if let Some(helper) = helper {
             let mut c = Command::new(std::env::current_exe().map_err(|_| "enoent")?);
             c.arg0(&helper[1..]);
             c
@@ -10303,16 +10308,19 @@ pub mod port_program {
         }
         cmd.stdin(if write { Stdio::piped() } else { Stdio::inherit() });
         cmd.stdout(if read { Stdio::piped() } else { Stdio::inherit() });
-        if merge {
-            extern "C" { fn dup2(from: c_int, to: c_int) -> c_int; }
-            // Safety: dup2 is async-signal-safe and runs after stdout is in place.
-            unsafe { cmd.pre_exec(|| if dup2(1, 2) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }); }
+        if merge && read {
+            let (from, to) = std::io::pipe().map_err(|_| "emfile")?;
+            cmd.stdout(to.try_clone().map_err(|_| "emfile")?).stderr(to);
+            p.stdout = Some(from.into());
+        } else if merge {
+            cmd.stderr(std::io::stdout().as_fd().try_clone_to_owned().map_err(|_| "emfile")?);
         }
         Ok(Spawn { command: Some(cmd), program: p, read, write })
     }
 
-    /// Start a program from another thread. A child has a copy of the stack of the thread, but that of
-    /// the VM may be in the memory pools, that parent and child share.
+    /// Start a program from another thread: a child uses its stack, and that of the VM may be in the
+    /// memory pools. There must not be a fork (as with `pre_exec`): both processes would have the same
+    /// pages, and the child could not bring those that it needs.
     pub fn launch(cmd: &mut Command) -> std::io::Result<Child> { std::thread::scope(|s| s.spawn(|| cmd.spawn()).join().unwrap()) }
 
     impl Spawn {
@@ -10320,7 +10328,7 @@ pub mod port_program {
             if let Some(mut cmd) = self.command {
                 let mut child = launch(&mut cmd).map_err(|e| match e.raw_os_error() { Some(13) => "eacces", Some(11) => "eagain", Some(24) => "emfile", _ => "enoent" })?;
                 self.program.stdin = child.stdin.take().map(|f| nonblocking(f.into()));
-                self.program.stdout = child.stdout.take().map(|f| nonblocking(f.into()));
+                self.program.stdout = child.stdout.take().map(OwnedFd::from).or(self.program.stdout).map(nonblocking);
                 self.program.child = Some(child);
             }
             Ok(self.program)

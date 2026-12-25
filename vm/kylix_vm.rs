@@ -224,7 +224,6 @@ mod memory {
             fn pread(fd: c_int, to: *mut u8, n: usize, offset: i64) -> isize;
             fn syscall(number: i64, ...) -> i64;
             fn sigaction(signal: c_int, new: *const Action, old: *mut Action) -> c_int;
-            fn getpid() -> c_int;
             fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
             fn __errno_location() -> *mut c_int;
         }
@@ -280,7 +279,6 @@ mod memory {
 
         struct Pager {
             base: usize,
-            pid: c_int,
             fd: c_int,
             places: *mut u64,
             frames: *mut Frame,
@@ -340,7 +338,7 @@ mod memory {
         struct Seen { touched: u64, packed: u64, bytes: u64, unpacked: u64, written: u64, direct: u64, read: u64, pauses: u64, longest: u64, total: u64 }
 
         static PAGER: Global<Pager> = Global(UnsafeCell::new(Pager {
-            base: 0, pid: 0, fd: -1, places: null_mut(), frames: null_mut(), pools: null_mut(), active: 0, free: NOBODY, free_len: 0, most: 0, most_blocks: 0, turn: 0, waited: 0, spent: 0, since: 0, grown: 0, ready: 0, target: 0, others: OTHERS, lost: 0, armed: 0,
+            base: 0, fd: -1, places: null_mut(), frames: null_mut(), pools: null_mut(), active: 0, free: NOBODY, free_len: 0, most: 0, most_blocks: 0, turn: 0, waited: 0, spent: 0, since: 0, grown: 0, ready: 0, target: 0, others: OTHERS, lost: 0, armed: 0,
             hand: 0, time: 0, seconds: 0, sp: 0, deepest: NOBODY, store: null_mut(), blocks: 0, next: null_mut(), owner: null_mut(), copy: null_mut(), used: null_mut(), spare: NOBODY, spare_len: 0,
             swap_hand: 0, scratch: null_mut(), table: null_mut(), window: null_mut(),
             disk: Disk { fd: -1, ring: -1, sq: null_mut(), cq: null_mut(), entries: null_mut(), off: [0; 18], buffers: null_mut(), has: [NOBODY; BUFFERS], going: [false; BUFFERS], missed: [NOBODY; QUEUE], last: [0; BUFFERS], time: 0, filling: 0, filled: PART, live: null_mut(), after: null_mut(), free: NOBODY, end: 0 },
@@ -425,7 +423,6 @@ mod memory {
                     Size::Pools(n) => (n * POOL, n * POOL),
                 };
                 self.base = region;
-                self.pid = getpid();
                 self.most = pages - pages * 3 / 10;
                 self.most_blocks = (pages - self.most) * PAGE / BLOCK;
                 self.fd = memfd_create(c"kylix".as_ptr(), 1);
@@ -808,19 +805,6 @@ mod memory {
                 self.set(place, NONE);
             }
 
-            /// In a child of a fork, the pages of memory are still those of the parent: use others.
-            unsafe fn bring_in_child(&mut self, place: u32) {
-                let e = self.entry(place);
-                let at = self.at(place);
-                match kind(e) {
-                    ACTIVE => { mprotect(at, PAGE, 1); }
-                    _ => {
-                        mmap(at, PAGE, 3, 0x32, -1, 0);
-                        self.scratch = room(4 * PAGE);
-                        if e != NONE { self.fill(e, at); }
-                    }
-                }
-            }
         }
 
         // ---- faults
@@ -846,7 +830,7 @@ mod memory {
                     // Of other processors it is not known here, and writing may be a second fault.
                     let write = cfg!(target_arch = "x86_64") && *(context as *const usize).add(24) & 2 != 0;
                     let sp = *(context as *const usize).add(if cfg!(target_arch = "aarch64") { 54 } else { 20 });
-                    locked(|p| { if on_stack(sp) { p.sp = sp; } if getpid() == p.pid { p.bring(place as u32, write) } else { p.bring_in_child(place as u32) } });
+                    locked(|p| { if on_stack(sp) { p.sp = sp; } p.bring(place as u32, write) });
                     *__errno_location() = errno;
                 } else if BEFORE.handler > 1 {
                     let before: extern "C" fn(c_int, *const c_void, *const c_void) = std::mem::transmute(BEFORE.handler);
@@ -905,7 +889,7 @@ mod memory {
                 if self.fd < 0 {
                     // The same in two steps, where the file system does not have it.
                     let mut name = [0u8; 512];
-                    let _ = std::io::Write::write_fmt(&mut &mut name[..511], format_args!("{}/kylix-{}", dir.to_str().unwrap_or("/var/tmp"), getpid()));
+                    let _ = std::io::Write::write_fmt(&mut &mut name[..511], format_args!("{}/kylix-{}", dir.to_str().unwrap_or("/var/tmp"), std::process::id()));
                     for flags in [direct, 0] {
                         self.fd = open(name.as_ptr().cast(), 0x800c2 | flags, 0o600);
                         unlink(name.as_ptr().cast());
@@ -1221,10 +1205,10 @@ mod memory {
         // ---- calls to the system: it does not bring the pages, so they have to be there before.
         // These names go before the ones of the C library, also for the standard library of Rust.
 
-        /// Bring all the memory that a call will use.
-        unsafe fn ready(parts: impl Fn(&dyn Fn(*const u8, usize))) {
+        /// Bring all the memory that a call will use. The result is the count of faults then.
+        unsafe fn ready(parts: impl Fn(&dyn Fn(*const u8, usize))) -> u32 {
             let region = REGION_AT.load(Relaxed);
-            if region == 1 << 63 { return; }
+            if region == 1 << 63 { return FAULTS.load(Relaxed); }
             let here = &raw const region as usize;
             for _ in 0..100 {
                 let faults = FAULTS.load(Relaxed);
@@ -1239,8 +1223,9 @@ mod memory {
                     while i < at as usize + len { self::touch(i.max(at as usize) as *mut u8); i += PAGE; }
                 });
                 // Bringing one may have taken another away.
-                if FAULTS.load(Relaxed) == faults { return; }
+                if FAULTS.load(Relaxed) == faults { return faults; }
             }
+            FAULTS.load(Relaxed)
         }
         unsafe fn text(touch: &dyn Fn(*const u8, usize), s: *const c_char) { if !s.is_null() { touch(s.cast(), 1); touch(s.cast(), CStr::from_ptr(s).count_bytes() + 1); } }
         unsafe fn texts(touch: &dyn Fn(*const u8, usize), mut list: *const *const c_char) {
@@ -1275,6 +1260,11 @@ mod memory {
                     calls!(@ real, $($body)*)
                 }
             )* };
+            // The new process uses the memory of this one until it has its own: nothing is taken away before.
+            (@ $real:ident, held |$touch:ident| $ready:expr; $($arg:expr),*) => { loop {
+                let faults = ready(|$touch| $ready);
+                if let Some(r) = locked(|_| (FAULTS.load(Relaxed) == faults).then(|| $real($($arg),*))) { return r; }
+            } };
             (@ $real:ident, |$touch:ident| $ready:expr; $($arg:expr),*) => {{ ready(|$touch| $ready); $real($($arg),*) }};
         }
         type B = *const u8;
@@ -1319,7 +1309,7 @@ mod memory {
             fn getrandom(b: B, n: usize, flags: u32) -> isize { |t| t(b, some(n)); b, some(n), flags }
             fn execvp(file: *const c_char, args: *const *const c_char) -> c_int { |t| { text(t, file); texts(t, args) }; file, args }
             fn posix_spawnp(pid: B, file: *const c_char, actions: B, attr: B, args: *const *const c_char, env: *const *const c_char) -> c_int
-                { |t| { text(t, file); texts(t, args); texts(t, env) }; pid, file, actions, attr, args, env }
+                { held |t| { text(t, file); texts(t, args); texts(t, env) }; pid, file, actions, attr, args, env }
         }
 
         // ---- the blocks. As in `pages`, but what is known of a page is not in it, so it can be far.
