@@ -105,21 +105,24 @@ unenv:
 	@echo 'export PATH="$$(echo "$$PATH" | tr ":" "\n" | grep -vx "$(KYLIX_ROOT)/bin" | paste -sd: -)"'
 	@echo '# Para desativar neste terminal: eval "$$(make unenv)"'
 
-# kubectl on the k3s-replica of this computer: eval "$(make kubeconfig)". The address of the container changes when it is
-# created again, and so the file is made from it each time. NS is the namespace that kubectl uses without -n.
+# kubectl on the k3s-replica of this computer. The address of the container changes when it is created again, and so the
+# file is made from it each time, in the same place: the terminals that use it need nothing else. The file that was there
+# the first time is kept as .bak. NS is the namespace that kubectl uses without -n.
 .PHONY: kubeconfig
 K3S ?= k3s-replica
 NS ?= d-unb-servicos
-KUBECONFIG_FILE = $(KYLIX_ROOT)/build/kubeconfig
+KUBECONFIG_FILE = $(HOME)/.kube/$(K3S).yaml
 kubeconfig:
-	@mkdir -p build
+	@mkdir -p "$(dir $(KUBECONFIG_FILE))"
 	@ip="$$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' $(K3S) 2>/dev/null | cut -d' ' -f1)"; \
 	test -n "$$ip" || { echo "the container $(K3S) is not running: docker start $(K3S)" >&2; exit 1; }; \
 	config="$$(docker exec $(K3S) cat /etc/rancher/k3s/k3s.yaml)" || exit 1; \
+	f="$(KUBECONFIG_FILE)"; if [ -e "$$f" ] && [ ! -e "$$f.bak" ]; then cp -p "$$f" "$$f.bak" || exit 1; fi; \
 	umask 077; echo "$$config" | sed -e "s|https://127.0.0.1:6443|https://$$ip:6443|" -e 's/: default$$/: $(K3S)/' \
-		-e 's/^    user: $(K3S)$$/&\n    namespace: $(NS)/' > "$(KUBECONFIG_FILE)"
+		-e 's/^    user: $(K3S)$$/&\n    namespace: $(NS)/' > "$$f"
 	@echo 'export KUBECONFIG="$(KUBECONFIG_FILE)"'
-	@echo '# Para ativar neste terminal: eval "$$(make kubeconfig)"'
+	@if [ "$$KUBECONFIG" = "$(KUBECONFIG_FILE)" ]; then echo '# Este terminal já usa o arquivo: o kubectl está pronto'; \
+	else echo '# Este terminal ainda não usa o arquivo. Para ativar: eval "$$(make kubeconfig)"'; fi
 
 test-compat: bootstrap
 	@mkdir -p build/test

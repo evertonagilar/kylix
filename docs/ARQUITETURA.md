@@ -911,11 +911,12 @@ O `test-otp-full` **termina com erro mesmo em estado normal**, porque ainda há 
 ### Usar o `kubectl` no `k3s-replica`
 
 ```bash
-eval "$(make kubeconfig)"                               # neste terminal; NS=vote muda o namespace padrão
+make kubeconfig                                         # NS=vote muda o namespace padrão
+export KUBECONFIG=~/.kube/k3s-replica.yaml              # uma vez por terminal, ou no ~/.zshrc
 kubectl port-forward svc/unb-servicos 8301:2301         # e acesse http://127.0.0.1:8301
 ```
 
-O arquivo fica em `build/kubeconfig` e é lido do contêiner a cada vez, porque o endereço dele muda quando é recriado. O `eval` é necessário: um `make` não consegue alterar as variáveis do terminal que o chamou.
+O endereço do contêiner muda quando ele é recriado. Rode `make kubeconfig` de novo: ele refaz o arquivo no mesmo lugar, e os terminais que já o usam voltam a funcionar. O `export` fica por sua conta, porque um `make` não consegue alterar as variáveis do terminal que o chamou.
 
 ### Contornar uma função que a VM não tem
 
