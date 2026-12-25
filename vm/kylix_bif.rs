@@ -4486,8 +4486,9 @@ fn bif_erlang_rest(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
             filled.map(|_| Term::tuple(v))
         }
         ("is_builtin", [Term::Atom(m), Term::Atom(f), Term::Int(a)]) => {
-            let (m, f) = (vm.atoms.get(*m).to_string(), vm.atoms.get(*f).to_string());
-            Some(b_atom(vm, m == "erlang" || otp_native::is_native(&m, &f, *a as usize)))
+            // Those of erlang are the ones that the module declares.
+            let own = matches!(vm.atoms.get(*m), "erlang" | "erts_internal" | "persistent_term" | "atomics") && vm.resolve_export(*m, *f, *a as usize).is_some();
+            Some(b_atom(vm, own || otp_native::is_native(vm.atoms.get(*m), vm.atoms.get(*f), *a as usize)))
         }
         ("list_to_ref", [t]) => text(t).and_then(|s| s.strip_prefix("#Ref<0.0.0.")?.strip_suffix('>')?.parse().ok()).map(Term::Ref),
         ("list_to_port", [t]) => text(t).and_then(|s| s.strip_prefix("#Port<0.")?.strip_suffix('>')?.parse().ok()).map(Term::Port),

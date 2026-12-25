@@ -712,6 +712,8 @@ grp_c_bif_otp_suite_edges() ->
         safe(fun() -> {binary:decode_unsigned(<<>>), binary:decode_unsigned(<<1, 0>>, big), binary:decode_unsigned(<<1, 0>>, little)} end),
         safe(fun() -> {binary:encode_hex(<<16#DE, 16#AD, 16#BE, 16#EF>>), binary:encode_hex(<<16#DE, 16#AD>>, lowercase)} end),
         safe(fun() -> binary:decode_hex(<<"deadBEEF">>) end),
+        safe(fun() -> [erlang:is_builtin(M, F, A) || {M, F, A} <- [{erlang, hash, 2}, {erlang, nothing, 0}, {erlang, self, 0}, {erlang, now, 1},
+                                                                     {persistent_term, get, 1}, {lists, reverse, 2}, {lists, map, 2}, {nothing, a, 0}]] end),
         %% unicode C-BIF edge cases
         safe(fun() -> unicode:characters_to_binary(["olá ", <<"🚀"/utf8>>, 16#1F680]) end),
         safe(fun() -> unicode:characters_to_list(<<"olá 🚀"/utf8>>) end),
