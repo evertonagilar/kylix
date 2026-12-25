@@ -7470,7 +7470,6 @@ pub mod ets {
             let [head, guards, body] = &c[..] else { return None };
             let mut vars = vec![];
             let pattern = pattern(atoms, head, &mut vars);
-            if !matches!((head, &pattern), (Term::Tuple(_), _) | (_, Pattern::Any | Pattern::Var(_))) { return None; }
             let list = |t: &Term| t.to_vec()?.iter().map(|t| expr(atoms, t, &vars)).collect::<Option<Vec<_>>>();
             let (guards, body) = (list(guards)?, list(body).filter(|b| !b.is_empty())?);
             Some(Clause { guards, body, vars, pattern })
@@ -13704,6 +13703,12 @@ pub mod dist {
             true
         }
 
+        /// Without net_kernel this is no longer a node: it may be one again, with another name.
+        pub fn leave_network(&mut self) {
+            for node in self.dist.conns.keys().copied().collect::<Vec<_>>() { self.node_down(node); }
+            (self.atoms.nodes.this, self.atoms.nodes.creation) = (atom::NONODE, 0);
+        }
+
         /// The connection ended, or could not be made.
         pub fn node_down(&mut self, node: AtomId) {
             let Some(conn) = self.dist.conns.remove(&node) else { return };
@@ -13746,12 +13751,6 @@ pub mod dist {
             let visible = flags & PUBLISHED != 0;
             let kind = if visible { "visible" } else { "hidden" };
             let base = vec![Term::Atom(self.intern(event)), Term::Atom(node)];
-        /// Without net_kernel this is no longer a node: it may be one again, with another name.
-        pub fn leave_network(&mut self) {
-            for node in self.dist.conns.keys().copied().collect::<Vec<_>>() { self.node_down(node); }
-            (self.atoms.nodes.this, self.atoms.nodes.creation) = (atom::NONODE, 0);
-        }
-
             for i in 0..self.dist.subscribers.len() {
                 let Subscriber { pid, options } = &self.dist.subscribers[i];
                 let (pid, options) = (*pid, options.clone());

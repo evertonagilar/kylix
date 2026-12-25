@@ -633,6 +633,9 @@ grp_c_bif_edge_cases() ->
         safe(fun() -> uri_string:percent_decode(<<"http%3A%2F%2Flocalhost%3A2301%2Flogin">>) end),
         safe(fun() -> erlang:monitor_node(undefined, true) end),
         safe(fun() -> erlang:system_info(machine) end),
+        %% The head of a match specification may be any term, not only a tuple.
+        [safe(fun() -> ets:match_spec_run([one, 1, "x", {}, {a, b}, #{a => 1}], ets:match_spec_compile([{Head, [], ['$_']}])) end)
+            || Head <- [one, 1, "x", '_', '$1', '$_', #{}, #{a => '$1'}, <<"a">>, {a, '_'}, ['$1' | '_'], 1.5]],
         [safe(fun() -> erlang:system_info(I) end) || I <- [kernel_poll, compat_rel, async_dist, dist_buf_busy_limit, dist_ctrl, dynamic_trace, eager_check_io,
             end_time, fullsweep_after, garbage_collection, heap_type, max_heap_size, message_queue_data, min_heap_size, min_bin_vheap_size, port_parallelism,
             time_correction, time_offset, time_warp_mode, tolerant_timeofday, {wordsize, internal}, {wordsize, external}, {wordsize, other}, allocator_sizes, no_such_item]],
