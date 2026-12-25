@@ -183,7 +183,13 @@ predefs() ->
 ",
     diff_test("t_pp", Src, [
         {macros, []}, {conds, []}, {inc_rec, []}, {predefs, []}
-    ]).
+    ]) + circular_macros().
+
+%% A macro that comes back to itself is an error, and not a compilation without end.
+circular_macros() ->
+    Defs = ["-define(A, ?B + 1).\n-define(B, ?A).\nf() -> ?A.\n", "-define(F(X), ?F(X + 1)).\nf() -> ?F(1).\n"],
+    [{error, {pp, _, {circular_macro, _}}} = kylix_beam:compile_string("-module(t_circular).\n-export([f/0]).\n" ++ D, "t_circular.erl", [binary]) || D <- Defs],
+    length(Defs).
 
 %% ===================================================================
 %% 3. Operators, Precedence, Associativity, Short-circuit

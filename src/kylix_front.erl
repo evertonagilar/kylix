@@ -653,7 +653,7 @@ pp_active_form([{'-', _}, {atom, _, file}, {'(', _}, {str, _, NewFile}, {',', _}
     Macros = maps:get(macros, St),
     pp_forms(Rest, St#{file => NewFile, macros => Macros#{{'FILE', none} => [{str, 1, NewFile}]}}, Acc);
 pp_active_form(Form, Rest, St, Acc) ->
-    case expand_macros(Form, St, 0) of
+    case expand_macros(Form, St) of
         {ok, ExpForm} ->
             St2 = maybe_update_module_macro(ExpForm, St),
             pp_forms(Rest, St2, [ExpForm | Acc]);
@@ -727,11 +727,8 @@ resolve_include_lib(LibPath, Includes) ->
         _ -> find_include(LibPath, Includes)
     end.
 
-expand_macros(_Toks, _St, Depth) when Depth > 64 ->
-    {error, {pp, macro_recursion_limit}};
-expand_macros(Toks, St, Depth) ->
-    FnInfo = detect_func_info(Toks),
-    expand_toks(Toks, St, FnInfo, Depth, []).
+expand_macros(Toks, St) ->
+    expand_toks(Toks, St, detect_func_info(Toks), 0, []).
 
 detect_func_info([{atom, _, Name}, {'(', _} | Rest]) ->
     case count_call_arity(Rest) of
@@ -756,6 +753,8 @@ count_call_arity([_ | T], D, N) ->
 
 expand_toks([], _St, _FnInfo, _Depth, Acc) ->
     {ok, lists:reverse(Acc)};
+expand_toks([{'?', L}, NameTok | _], _, _, Depth, _) when Depth > 200 ->
+    {error, {pp, L, {circular_macro, macro_name_tok(NameTok)}}};
 expand_toks([{'?', L}, NameTok | Rest], St, FnInfo, Depth, Acc) ->
     Name = macro_name_tok(NameTok),
     case Name of
@@ -865,7 +864,7 @@ tok_str({str, _, S}) -> "\"" ++ S ++ "\"";
 tok_str({Sym, _}) -> atom_to_list(Sym).
 
 eval_pp_cond(Toks, St) ->
-    case expand_macros(Toks, St, 0) of
+    case expand_macros(Toks, St) of
         {ok, Exp} ->
             try
                 {Expr, _} = parse_expr(Exp),
