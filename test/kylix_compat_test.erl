@@ -233,7 +233,7 @@ bad_logic(X) ->
 test_patterns() ->
     Src = "
 -module(__MOD__).
--export([match_all/1, prefix_pat/1, alias_pat/1, bound_pat/2, bad_match/1]).
+-export([match_all/1, prefix_pat/1, alias_pat/1, bound_pat/2, bad_match/1, outer_pat/1]).
 
 match_all({X, X}) -> {same, X};
 match_all({X, Y}) -> {diff, X, Y};
@@ -259,6 +259,18 @@ bound_pat(X, Y) ->
 bad_match(X) ->
     {ok, V} = X,
     V.
+
+%% The last clause inside needs Form, which the tests of the first clause also read.
+outer_pat({ok, {attribute, _, mode, native}}) -> native;
+outer_pat(Parsed) ->
+    case Parsed of
+        {ok, Form} ->
+            case Form of
+                {attribute, _, record, _} -> {record, Form};
+                _ -> {form, Form}
+            end;
+        {eof, L} -> L
+    end.
 ",
     diff_test("t_pat", Src, [
         {match_all, [{5, 5}]}, {match_all, [{5, 6}]}, {match_all, [[1, 2, 3]]},
@@ -266,7 +278,9 @@ bad_match(X) ->
         {prefix_pat, ["http://a.b"]}, {prefix_pat, ["https://x.y"]}, {prefix_pat, ["ftp://z"]},
         {alias_pat, [{10, 20}]}, {alias_pat, [[1, 2]]},
         {bound_pat, [7, {7, ok}]}, {bound_pat, [7, {8, ok}]},
-        {bad_match, [{ok, 123}]}, {bad_match, [{err, 123}]}
+        {bad_match, [{ok, 123}]}, {bad_match, [{err, 123}]},
+        {outer_pat, [{ok, {function, 1, main}}]}, {outer_pat, [{ok, {attribute, 1, export, []}}]},
+        {outer_pat, [{ok, {attribute, 1, record, r}}]}, {outer_pat, [{ok, {attribute, 1, mode, native}}]}, {outer_pat, [{eof, 9}]}
     ]).
 
 %% ===================================================================

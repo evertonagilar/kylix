@@ -1438,11 +1438,22 @@ is_gc_guard_bif(_, _) -> true.
 %% holds is the state they have in common: values do not change, so that a fact
 %% is true from there on. The only jumps back are to the loop of a receive, whose
 %% message no fact before it is about.
-known_facts(Code) -> known_facts(Code, {0, #{}, none}, #{}, code_at(Code, #{})).
+known_facts(Code) -> known_facts(Code, {0, #{}, none}, #{}, code_at(Code, none, #{})).
 
-code_at([{label, L} | T], At) -> code_at(T, At#{L => T});
-code_at([_ | T], At) -> code_at(T, At);
-code_at([], At) -> At.
+%% The code after each label, and for each register the only label after which it
+%% is read, or `many`.
+code_at([{label, L} | T], _, At) -> code_at(T, L, At#{L => T});
+code_at([I | T], L, At0) ->
+    At = lists:foldl(fun
+        ({x, _}, Acc) -> Acc;
+        (Y, Acc) ->
+            case Acc of
+                #{{read, Y} := L1} when L1 =/= L -> Acc#{{read, Y} := many};
+                _ -> Acc#{{read, Y} => L}
+            end
+    end, At0, regs(element(1, uses_defs(I)))),
+    code_at(T, L, At);
+code_at([], _, At) -> At.
 
 known_facts([], _, _, _) -> [];
 known_facts([{label, L} = I | T], S0, Ls, At) ->
@@ -1490,6 +1501,7 @@ part(I, Key, D, T, {_, Facts, _} = S, Ls, At) ->
     end.
 
 %% Where to go instead of L: past the clauses that cannot match, given the facts.
+%% A part of a value is passed over only if no other label needs its register.
 follow(L, S, At) -> follow(maps:get(L, At), L, S, At, 40).
 
 follow([{label, L} | T], _, S, At, N) -> follow(T, L, S, At, N);
@@ -1502,8 +1514,9 @@ follow([{test, Op, {f, L1}, [{y, Y} | More]} | T], L, {_, Facts, _} = S, At, N) 
     end;
 follow([{get_tuple_element, {y, Y}, I, {y, D}} | T], L, {_, Facts, _} = S, At, N) when N > 0 ->
     V = alias(Y, Facts),
+    Read = maps:get({read, reg_id(D)}, At, L),
     case Facts of
-        #{{I, V} := R} -> follow(T, L, learn({alias, D}, R, S), At, N - 1);
+        #{{I, V} := R} when Read =:= L -> follow(T, L, learn({alias, D}, R, S), At, N - 1);
         _ -> L
     end;
 follow(_, L, _, _, _) -> L.
@@ -1819,16 +1832,11 @@ reg_id(Y) -> Y.
 
 %% Stack: the values that something is called over, or `all` to put them all there
 assign_registers(Is0, Stack0, Arity, Tags) ->
-    {Is1, Stack} = liveness(lists:reverse(Is0), Stack0, #{}),
-    Is = case Is1 of
-        [{_, _, _, In} | _] ->
-            %% A value that some path does not set
-            case [{nil, {y, V}} || V <- lists:sort(maps:keys(In)), is_integer(V)] of
-                [] -> Is1;
-                Unset when Stack =/= all -> [{{moves, Unset}, false, In, In} | Is1];
-                _ -> Is1
-            end;
-        [] -> []
+    {Is, Stack} = liveness(lists:reverse(Is0), Stack0, #{}),
+    %% A value read on a path that does not set it: a defect of the passes before.
+    case Is of
+        [{_, _, _, In} | _] -> [] = [V || V <- maps:keys(In), is_integer(V)];
+        [] -> ok
     end,
     {Conflicts, Hints} = lists:foldl(fun(I, Acc) -> conflicts(I, Stack, Acc) end, {#{}, #{}}, Is),
     {Xs, Ys} = color(Is, Stack, Conflicts, Hints),

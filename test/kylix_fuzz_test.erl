@@ -2,7 +2,7 @@
 %%% Kylix Differential Fuzzer (`erlc+erl` vs `kylix+BEAM` vs `kylix+kylix_vm`)
 %%% Generates N random valid Erlang functions covering arithmetic/bignums,
 %%% bitwise ops, precedence, guards, case/if, try/catch/after, maps,
-%%% bitstrings, closures, comprehensions, and maybe expressions.
+%%% bitstrings, closures, comprehensions, maybe expressions and nested patterns.
 %%% Asserts exact =:= equality across:
 %%%   1. Official erlc on BEAM (oracle)
 %%%   2. Kylix Stage 2 on BEAM (compiler parity)
@@ -13,7 +13,7 @@
 
 run() ->
     N = case os:getenv("KYLIX_FUZZ_CASES") of
-        false -> 300;
+        false -> 2000;
         S -> list_to_integer(S)
     end,
     run(N).
@@ -129,7 +129,7 @@ gen_module(ModName, N, R0) ->
 gen_funs(I, N, R, Acc) when I > N ->
     {lists:reverse(Acc), R};
 gen_funs(I, N, R0, Acc) ->
-    {Kind, R1} = rand_int(7, R0),
+    {Kind, R1} = rand_int(9, R0),
     {Body, R2} = case Kind of
         1 -> gen_arith_case(R1);
         2 -> gen_logic_cmp_case(R1);
@@ -137,7 +137,8 @@ gen_funs(I, N, R0, Acc) ->
         4 -> gen_try_catch_case(R1);
         5 -> gen_map_case(R1);
         6 -> gen_bitstring_case(R1);
-        7 -> gen_hof_comp_maybe_case(R1)
+        7 -> gen_hof_comp_maybe_case(R1);
+        _ -> gen_pattern_case(I, R1)
     end,
     Fn = io_lib:format("f_~p() -> ~s.\n", [I, Body]),
     gen_funs(I + 1, N, R2, [Fn | Acc]).
@@ -255,3 +256,109 @@ gen_hof_comp_maybe_case(R0) ->
         "Mb = maybe {ok, Q} ?= {~s, ~p}, {ok, Q + length(C)} else {error, E} -> {err, E} end, "
         "{C, Z, Mb, lists:foldl(fun(X, Acc) -> Acc + X end, 0, C)} end",
         [Len, K, Tag, K * 10]), R3}.
+
+%% A function whose clauses have parts in common, with cases on what they bind.
+%% It gets values made from its own patterns and others at random.
+gen_pattern_case(I, R0) ->
+    {Clauses, Pats, R1} = gen_clauses("V", 3, [], R0),
+    {Values, R2} = lists:mapfoldl(fun(N, R) ->
+        case N rem 4 of
+            0 -> gen_term(3, R);
+            _ -> {Pat, Ra} = pick(Pats, R), gen_value(Pat, Ra)
+        end
+    end, R1, lists:seq(1, 40)),
+    P = io_lib:format("p_~p", [I]),
+    {[io_lib:format("[safe(fun() -> ~s(V) end) || V <- ~0p]", [P, Values]), ".\n",
+      lists:join(";\n", [[P, "(", Pat, ")", Rest] || {Pat, Rest} <- Clauses])], R2}.
+
+%% Pre: where the names of the variables come from. Bound: those of the clauses around.
+gen_clauses(Pre, Depth, Bound, R0) ->
+    {N, R1} = rand_int(5, R0),
+    {Cs, R2} = lists:mapfoldl(fun(C, R) ->
+        Pre1 = Pre ++ integer_to_list(C),
+        {Pat, Ra} = gen_pattern(Pre1, 3, R),
+        Vars = vars(Pat),
+        {Guard, Rb} = gen_pattern_guard(Vars, Ra),
+        {Body, Pats, Rc} = gen_pattern_body(Pre1 ++ "_", Depth - 1, Vars, Vars ++ Bound, Rb),
+        %% What the case inside looks for goes where its variable is.
+        {{{pattern(Pat), [Guard, " -> ", Body]}, [Pat | [put_var(Pat, V, P) || {V, P} <- Pats]]}, Rc}
+    end, R1, lists:seq(1, N)),
+    {[C || {C, _} <- Cs], lists:append([Ps || {_, Ps} <- Cs]), R2}.
+
+gen_pattern_guard([], R) -> {"", R};
+gen_pattern_guard(Vars, R0) ->
+    {Test, R1} = pick(["", "", "", "is_atom", "is_tuple", "is_list", "is_integer"], R0),
+    {V, R2} = pick(Vars, R1),
+    {case Test of "" -> ""; _ -> [" when ", Test, "(", V, ")"] end, R2}.
+
+gen_pattern_body(Pre, Depth, Vars, Bound, R0) ->
+    {K, R1} = rand_int(3, R0),
+    Result = ["{", lists:join(", ", [["c", string:lowercase(Pre)] | Bound]), "}"],
+    if
+        K =:= 1; Depth =:= 0; Vars =:= [] -> {Result, [], R1};
+        true ->
+            {V, R2} = pick(Vars, R1),
+            {Clauses, Pats, R3} = gen_clauses(Pre, Depth, Bound, R2),
+            {["case ", V, " of ", lists:join("; ", [[P, Rest] || {P, Rest} <- Clauses]), " end"],
+             [{V, P} || P <- Pats], R3}
+    end.
+
+%% A pattern: {var, Name}, {alias, Name, Pattern}, {tuple, Patterns}, {cons, H, T} or {lit, Term}
+gen_pattern(Name, Depth, R0) ->
+    {K, R1} = rand_int(case Depth of 0 -> 5; _ -> 11 end, R0),
+    if
+        K =< 2 -> {{var, Name}, R1};
+        K =< 5 -> {L, R2} = pick([a, b, 1, [], '_'], R1), {{lit, L}, R2};
+        K =< 9 ->
+            {N, R2} = rand_int(3, R1),
+            {Ps, R3} = lists:mapfoldl(fun(I, R) -> gen_pattern(Name ++ [$a + I], Depth - 1, R) end, R2, lists:seq(1, N)),
+            {{tuple, Ps}, R3};
+        K =:= 10 ->
+            {H, R2} = gen_pattern(Name ++ "h", Depth - 1, R1),
+            {T, R3} = gen_pattern(Name ++ "t", Depth - 1, R2),
+            {{cons, H, T}, R3};
+        true ->
+            {P, R2} = gen_pattern(Name ++ "z", Depth - 1, R1),
+            {{alias, Name, P}, R2}
+    end.
+
+pattern({var, V}) -> V;
+pattern({alias, V, P}) -> [pattern(P), " = ", V];
+pattern({lit, '_'}) -> "_";
+pattern({lit, L}) -> io_lib:format("~0p", [L]);
+pattern({tuple, Ps}) -> ["{", lists:join(", ", [pattern(P) || P <- Ps]), "}"];
+pattern({cons, H, T}) -> ["[", pattern(H), " | ", pattern(T), "]"].
+
+vars({var, V}) -> [V];
+vars({alias, V, P}) -> [V | vars(P)];
+vars({lit, _}) -> [];
+vars({tuple, Ps}) -> lists:append([vars(P) || P <- Ps]);
+vars({cons, H, T}) -> vars(H) ++ vars(T).
+
+put_var({var, V}, V, P) -> P;
+put_var({alias, V, _}, V, P) -> P;
+put_var({alias, _, P0}, V, P) -> put_var(P0, V, P);
+put_var({tuple, Ps}, V, P) -> {tuple, [put_var(P0, V, P) || P0 <- Ps]};
+put_var({cons, H, T}, V, P) -> {cons, put_var(H, V, P), put_var(T, V, P)};
+put_var(P0, _, _) -> P0.
+
+gen_value({alias, _, P}, R) -> gen_value(P, R);
+gen_value({tuple, Ps}, R0) ->
+    {Es, R1} = lists:mapfoldl(fun gen_value/2, R0, Ps),
+    {list_to_tuple(Es), R1};
+gen_value({cons, H, T}, R0) ->
+    {Hv, R1} = gen_value(H, R0),
+    {Tv, R2} = gen_value(T, R1),
+    {[Hv | Tv], R2};
+gen_value({lit, L}, R) when L =/= '_' -> {L, R};
+gen_value(_, R) -> gen_term(2, R).
+
+gen_term(Depth, R0) ->
+    {K, R1} = rand_int(case Depth of 0 -> 4; _ -> 8 end, R0),
+    if
+        K =< 4 -> pick([a, b, 1, []], R1);
+        K =:= 8 -> {H, R2} = gen_term(Depth - 1, R1), {[H], R2};
+        true ->
+            {Es, R2} = lists:mapfoldl(fun(_, R) -> gen_term(Depth - 1, R) end, R1, lists:seq(5, K)),
+            {list_to_tuple(Es), R2}
+    end.
