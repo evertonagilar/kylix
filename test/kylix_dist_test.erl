@@ -41,4 +41,9 @@ run(B) ->
     rpc:cast(B, erlang, halt, []),
     check(node_down, {noconnection, noconnection, ok}, fun() -> {exited(L), down(R), receive {nodedown, B} -> ok after 3000 -> timeout end} end),
     check(after_down, {[], pang, {badrpc, nodedown}}, fun() -> {nodes(), net_adm:ping(B), rpc:call(B, erlang, node, [])} end),
+    %% A node whose distribution is started and stopped by the program has no name afterwards, and may take another one.
+    check(restart, "one@127.0.0.1 nonode@nohost two@127.0.0.1", fun() ->
+        os:cmd(code:root_dir() ++ "/bin/erl -noinput -eval 'S = fun(N) -> {ok, _} = net_kernel:start([N, longnames]), node() end, "
+               "A = S(list_to_atom(\"one@127.0.0.1\")), ok = net_kernel:stop(), B = node(), "
+               "io:format(\"~s ~s ~s\", [A, B, S(list_to_atom(\"two@127.0.0.1\"))]), halt().'") end),
     halt(case get(failed) of true -> 1; _ -> io:format("=== Distribution: PASSED ===~n"), 0 end).

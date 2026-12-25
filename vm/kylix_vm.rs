@@ -4689,6 +4689,7 @@ impl Vm {
         if let Some(name) = self.procs[idx].name.take() {
             if self.registered.get(&name) == Some(&pid) {
                 self.registered.remove(&name);
+                if self.is_alive() && self.atoms.get(name) == "net_kernel" { self.leave_network(); }
             }
         }
         if self.procs[idx].owner {

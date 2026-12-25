@@ -13703,6 +13703,12 @@ pub mod dist {
             let visible = flags & PUBLISHED != 0;
             let kind = if visible { "visible" } else { "hidden" };
             let base = vec![Term::Atom(self.intern(event)), Term::Atom(node)];
+        /// Without net_kernel this is no longer a node: it may be one again, with another name.
+        pub fn leave_network(&mut self) {
+            for node in self.dist.conns.keys().copied().collect::<Vec<_>>() { self.node_down(node); }
+            (self.atoms.nodes.this, self.atoms.nodes.creation) = (atom::NONODE, 0);
+        }
+
             for i in 0..self.dist.subscribers.len() {
                 let Subscriber { pid, options } = &self.dist.subscribers[i];
                 let (pid, options) = (*pid, options.clone());
