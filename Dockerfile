@@ -36,7 +36,7 @@ RUN set -e; cd /usr/local/lib/erlang; T=/kylix/build/otp; \
 # The libraries of Kylix.
 COPY lib/ libs/
 RUN set -e; L=otp/lib/kylix-1.0.0; mkdir -p $L/ebin $L/src; cp libs/*.erl $L/src; cp libs/kylix.app $L/ebin; \
-    for m in kylix_grammar kylix_template kylix_flash; do erl -pa stage2 -pa $L/ebin -noshell -eval "{ok,_} = kylix_beam:compile_file(\"libs/$m.erl\", [{outdir,\"$L/ebin\"}]), halt()."; done; \
+    for m in kylix_grammar kylix_template kylix_flash kylix_build; do erl -pa stage2 -pa $L/ebin -noshell -eval "{ok,_} = kylix_beam:compile_file(\"libs/$m.erl\", [{outdir,\"$L/ebin\"}]), halt()."; done; \
     echo kylix-1.0.0 >> otp/releases/29/installed_application_versions
 
 # The official Erlang, for the suites that compare with it.

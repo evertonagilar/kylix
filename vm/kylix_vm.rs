@@ -53,17 +53,18 @@ mod memory {
 
     /// Makes this thread the one of the VM. How much memory it may have is in -target, in the
     /// arguments, or KYLIX_TARGET. If they are not there, -pools or KYLIX_POOLS is how many pools of
-    /// 2 MB to take at the start.
-    pub fn init() {
+    /// 2 MB to take at the start. The arguments of a program made by `kylix build` are its own: it
+    /// gives the target that it was built with.
+    pub fn init(built: Option<u64>) {
         let given = |option: &str, name: &str| {
-            let v = std::env::args_os().take_while(|a| a != "-extra" && a != "--").skip_while(|a| a != option).nth(1);
+            let v = std::env::args_os().filter(|_| built.is_none()).take_while(|a| a != "-extra" && a != "--").skip_while(|a| a != option).nth(1);
             v.or_else(|| std::env::var_os(name)).map(|v| v.to_string_lossy().into_owned())
         };
         let bad = |what: &str, v: &str| -> ! { eprintln!("{what}: {v:?}"); std::process::exit(1) };
         let size = match (given("-target", "KYLIX_TARGET"), given("-pools", "KYLIX_POOLS")) {
             (Some(v), _) => pools::Size::Target(bytes(&v).unwrap_or_else(|| bad("The memory of the VM is a size as 512KB, 8MB or 1GB", &v))),
             (None, Some(v)) => pools::Size::Pools(v.parse().ok().filter(|n| pools::RANGE.contains(n)).unwrap_or_else(|| bad("The number of memory pools is 4 or more, 2 MB each", &v))),
-            (None, None) => pools::Size::Target(pools::DEFAULT),
+            (None, None) => pools::Size::Target(built.filter(|t| *t > 0).map_or(pools::DEFAULT, |t| t as _)),
         };
         // SAFETY: a new private mapping: readable, writable, anonymous and without reserve.
         unsafe {
@@ -8054,6 +8055,7 @@ fn main() {
 }
 
 fn start() {
+    let built = bundle::Footer::read().map(|f| f.target);
     let mut args = env::args_os().map(|a| a.to_string_lossy().into_owned());
     let program = args.next().unwrap_or_default();
     match program.rsplit('/').next().unwrap() {
@@ -8061,10 +8063,11 @@ fn start() {
         "epmd" => return epmd::main(&args.collect::<Vec<_>>()),
         name @ ("memsup" | "cpu_sup") => return port_program::run_helper(name),
         // The two processes of a fork cannot have the same pools: it is before them.
+        _ if built.is_some() => {}
         _ => if args.take_while(|a| a != "-extra").any(|a| a == "-detached") && !detach() { return; }
     }
     drop(program);
-    memory::init();
+    memory::init(built);
     // Terms can be nested as deep as memory allows, and the code that goes through them is recursive.
     memory::with_stack(run);
 }
@@ -8096,6 +8099,11 @@ fn run_program() {
     list::init();
     let mut args: Vec<String> = env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
     let program = args.remove(0);
+    if bundle::Footer::read().is_some() {
+        let own = bundle::read(bundle::ARGS).unwrap_or_else(|e| { eprintln!("{program}: the files of the program are not valid: {e}"); std::process::exit(1) });
+        let own = String::from_utf8_lossy(&own).lines().map(String::from).collect::<Vec<_>>();
+        return run_erl(&program, "bundle", own.into_iter().chain(args).collect());
+    }
     let name = program.rsplit('/').next().unwrap();
     let flags = |list: &[&str], rest: Vec<String>| list.iter().map(|s| s.to_string()).chain(rest).collect();
     let args = match name {
@@ -8111,6 +8119,7 @@ fn run_program() {
             flags(&["-noinput", "-mode", "minimal", "-boot", "start_clean"], paths)
         }
         "escript" => escript_args(args),
+        "kylix" => flags(&["-noinput", "-boot", "no_dot_erlang", "-s", "kylix_build", "main", "-extra"], args),
         "dialyzer" => flags(&["+B", "-noinput", "-boot", "start_clean", "-run", "dialyzer", "plain_cl", "-extra"], args),
         "typer" => flags(&["+B", "-noinput", "-boot", "start_clean", "-run", "typer", "start", "-extra"], args),
         "kylix_vm" => match args.iter().position(|a| a == "-main") {
@@ -8127,6 +8136,92 @@ fn run_program() {
         _ => args,
     };
     run_erl(&program, name, args);
+}
+
+/// A program made by `kylix build`: this executable with the files of the program after it. They are
+/// the ones that Erlang code finds in the folder ROOT, and are only read.
+///
+/// Each file is compressed. Then comes the index, also compressed: for each file, in order, the
+/// size of its name (u16), the name, the place (u64) and the sizes compressed and original (u32).
+pub mod bundle {
+    use crate::kylix_bif::zlib_nif::uncompress;
+    use std::{collections::BTreeMap, fs::File, io, os::unix::fs::FileExt, sync::OnceLock};
+
+    pub const ROOT: &str = "/@kylix";
+    /// The arguments of the VM, one in each line.
+    pub const ARGS: &str = "args";
+    const MAGIC: &[u8; 8] = b"KYLIXBN1";
+
+    /// The last 32 bytes: place of the index, its size, memory for the VM (0: the usual) and MAGIC.
+    pub struct Footer { exe: File, index: u64, size: u64, pub target: u64 }
+    impl Footer {
+        pub fn read() -> Option<Footer> {
+            let exe = File::open("/proc/self/exe").ok()?;
+            let mut b = [0; 32];
+            exe.read_exact_at(&mut b, exe.metadata().ok()?.len().checked_sub(32)?).ok()?;
+            let n = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+            (b[24..] == *MAGIC).then(|| Footer { exe, index: n(0), size: n(8), target: n(16) })
+        }
+    }
+
+    struct Bundle { exe: File, files: BTreeMap<String, (u64, usize, usize)> }
+    static BUNDLE: OnceLock<Option<Bundle>> = OnceLock::new();
+
+    fn open() -> Option<Bundle> {
+        let Footer { exe, index, size, .. } = Footer::read()?;
+        let index = part(&exe, index, size as usize).ok()?;
+        let (mut files, mut at) = (BTreeMap::new(), &index[..]);
+        fn take<'a>(at: &mut &'a [u8], n: usize) -> Option<&'a [u8]> { let (a, b) = at.split_at_checked(n)?; *at = b; Some(a) }
+        while !at.is_empty() {
+            let n = u16::from_le_bytes(take(&mut at, 2)?.try_into().ok()?) as usize;
+            let name = String::from_utf8(take(&mut at, n)?.to_vec()).ok()?;
+            let place = u64::from_le_bytes(take(&mut at, 8)?.try_into().ok()?);
+            let mut size = || Some(u32::from_le_bytes(take(&mut at, 4)?.try_into().ok()?) as usize);
+            files.insert(name, (place, size()?, size()?));
+        }
+        Some(Bundle { exe, files })
+    }
+
+    fn part(exe: &File, at: u64, size: usize) -> io::Result<Vec<u8>> {
+        if size as u64 > exe.metadata()?.len() { return Err(io::ErrorKind::InvalidData.into()); }
+        let mut data = vec![0; size];
+        exe.read_exact_at(&mut data, at)?;
+        uncompress(&data).map(|d| d.0).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
+    fn missing() -> io::Error { io::Error::from_raw_os_error(2) }
+
+    /// The name inside the program, if the path is of it.
+    pub fn name(path: &[u8]) -> Option<String> {
+        let rest = path.strip_prefix(ROOT.as_bytes())?;
+        if !matches!(rest.first(), None | Some(b'/')) || BUNDLE.get_or_init(open).is_none() { return None; }
+        let mut parts = vec![];
+        for part in std::str::from_utf8(rest).ok()?.split('/') {
+            match part { "" | "." => {} ".." => { parts.pop(); } p => parts.push(p) }
+        }
+        Some(parts.join("/"))
+    }
+
+    pub fn read(name: &str) -> io::Result<Vec<u8>> {
+        let bundle = BUNDLE.get_or_init(open).as_ref().ok_or(io::ErrorKind::InvalidData)?;
+        let Some((at, size, _)) = bundle.files.get(name) else { return Err(if list(name).is_ok() { io::Error::from_raw_os_error(21) } else { missing() }) };
+        part(&bundle.exe, *at, *size)
+    }
+
+    /// The size, or None for a folder.
+    pub fn size(name: &str) -> io::Result<Option<usize>> {
+        let file = BUNDLE.get_or_init(open).as_ref().and_then(|b| b.files.get(name));
+        file.map_or_else(|| list(name).map(|_| None), |f| Ok(Some(f.2)))
+    }
+
+    pub fn list(name: &str) -> io::Result<Vec<String>> {
+        let bundle = BUNDLE.get_or_init(open).as_ref().ok_or_else(missing)?;
+        let dir = if name.is_empty() { String::new() } else { format!("{name}/") };
+        let mut names: Vec<String> = bundle.files.range(dir.clone()..).map_while(|(k, _)| k.strip_prefix(&dir))
+            .map(|k| k.split('/').next().unwrap().into()).collect();
+        names.dedup();
+        if names.is_empty() { Err(if bundle.files.contains_key(name) { io::Error::from_raw_os_error(20) } else { missing() }) } else { Ok(names) }
+    }
 }
 
 /// The installation that holds a program: found by its path, following one link at a time.
@@ -8215,12 +8310,14 @@ fn expand_args(args: Vec<String>, depth: usize, out: &mut Vec<String>) {
 /// erlexec and beam.smp: run `erl_init` with the arguments that `init` expects.
 fn run_erl(program: &str, name: &str, args: Vec<String>) {
     let inherited = |var: &str| if matches!(name, "erlexec" | "beam.smp") { env::var(var).ok() } else { None };
-    let root = inherited("ROOTDIR").or_else(|| env::var("ERL_ROOTDIR").ok()).or_else(|| Some(find_root(program)?.to_string_lossy().into_owned()))
+    // It does not depend on the Erlang of the computer, nor changes it for the programs that it starts.
+    let bundled = name == "bundle";
+    let root = inherited("ROOTDIR").or_else(|| bundled.then(|| bundle::ROOT.into())).or_else(|| env::var("ERL_ROOTDIR").ok()).or_else(|| Some(find_root(program)?.to_string_lossy().into_owned()))
         .unwrap_or_else(|| { eprintln!("Missing OTP runtime for {program}. Run make otp or install the full release."); std::process::exit(1) });
     let bindir = inherited("BINDIR").unwrap_or_else(|| format!("{root}/{ERTS}/bin"));
     let progname = inherited("PROGNAME").unwrap_or_else(|| "erl".into());
 
-    let variable = |v: &str| split_args(&env::var(v).unwrap_or_default());
+    let variable = |v: &str| if bundled { vec![] } else { split_args(&env::var(v).unwrap_or_default()) };
     let mut all = variable("ERL_AFLAGS");
     // What follows -extra belongs to the program.
     let extra = args.iter().position(|a| a == "-extra").unwrap_or(args.len());
@@ -8256,12 +8353,14 @@ fn run_erl(program: &str, name: &str, args: Vec<String>) {
         }
     }
     // For programs started by this one, as erlexec does.
-    env::set_var("ROOTDIR", &root);
-    env::set_var("BINDIR", &bindir);
-    env::set_var("PROGNAME", &progname);
-    env::set_var("EMU", "beam");
-    let path = env::var("PATH").unwrap_or_default();
-    if !path.split(':').any(|d| d == bindir) { env::set_var("PATH", format!("{bindir}:{root}/bin:{path}")); }
+    if !bundled {
+        env::set_var("ROOTDIR", &root);
+        env::set_var("BINDIR", &bindir);
+        env::set_var("PROGNAME", &progname);
+        env::set_var("EMU", "beam");
+        let path = env::var("PATH").unwrap_or_default();
+        if !path.split(':').any(|d| d == bindir) { env::set_var("PATH", format!("{bindir}:{root}/bin:{path}")); }
+    }
     // Before the ones given: those after -extra belong to the program.
     if let Ok(port) = env::var("ERL_EPMD_PORT") { boot.splice(0..0, ["-epmd_port".into(), port]); }
     if detached && !DETACHED.load(std::sync::atomic::Ordering::Relaxed) {
@@ -8272,7 +8371,7 @@ fn run_erl(program: &str, name: &str, args: Vec<String>) {
         eprintln!("erl: cannot start again: {e}");
         std::process::exit(1);
     }
-    if distributed && start_epmd { epmd::start(&bindir); }
+    if distributed && start_epmd { epmd::start(); }
 
     let mut vm = Vm::new();
     signals::init();
@@ -8311,9 +8410,10 @@ pub mod epmd {
     fn port() -> u16 { std::env::var("ERL_EPMD_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4369) }
 
     /// Start the daemon unless there is one.
-    pub fn start(bindir: &str) {
+    pub fn start() {
+        use std::os::unix::process::CommandExt;
         if TcpStream::connect(("127.0.0.1", port())).is_ok() { return; }
-        let _ = crate::port_program::launch(Command::new(format!("{bindir}/epmd")).arg("-daemon").stdin(Stdio::null())).map(|mut c| c.wait());
+        let _ = crate::port_program::launch(Command::new("/proc/self/exe").arg0("epmd").arg("-daemon").stdin(Stdio::null())).map(|mut c| c.wait());
     }
 
     pub fn main(args: &[String]) {

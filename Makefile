@@ -8,7 +8,7 @@ VM_SRCS = vm/kylix_vm.rs vm/kylix_bif.rs
 ERTS = erts-17.1.4
 ERTS_LIB = lib/$(ERTS)
 OS_MON = os_mon-2.12.2
-PROGRAMS = erl erlexec dyn_erl erlc escript epmd dialyzer typer
+PROGRAMS = erl erlexec dyn_erl erlc escript epmd dialyzer typer kylix
 
 all: bootstrap shim vm test
 
@@ -261,6 +261,13 @@ test-types: vm
 	./build/otp/bin/erlc -o build/test test/kylix_types_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_types_test:main(["$(OTHER)"]).'
 
+# Executables that run without Kylix, made by kylix build.
+.PHONY: test-build
+test-build: vm build/deps/.cowboy
+	@mkdir -p build/test
+	./build/otp/bin/erlc -o build/test test/kylix_build_test.erl
+	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_build_test:run()."
+
 # The reverse proxy, a repository of its own: its tests on Kylix and on OTHER.
 .PHONY: test-kproxy
 test-kproxy: vm
@@ -293,7 +300,7 @@ test-tls: vm
 		timeout 90 $$2 -noinput -eval "kylix_tls_test:main([client,\"$$d\"])"; } && \
 		run $(KYLIX_ERL) $(OTHER) && run $(OTHER) $(KYLIX_ERL)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-flash test-types test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-flash test-types test-build test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db

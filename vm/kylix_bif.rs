@@ -2937,6 +2937,19 @@ extern "C" {
     fn erfc(x: f64) -> f64;
 }
 
+// x % y would ask for a new version of the C library, and with it the executable would not start in the
+// distributions of a few years ago.
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+std::arch::global_asm!(".symver fmod, fmod@GLIBC_2.2.5");
+extern "C" { fn fmod(x: f64, y: f64) -> f64; }
+// For the same reason: the standard library looks for these two, only for programs started with a pidfd,
+// which the VM does not do.
+#[cfg(target_env = "gnu")]
+mod no_pidfd {
+    #[no_mangle] extern "C" fn pidfd_spawnp() -> i32 { 38 } // ENOSYS
+    #[no_mangle] extern "C" fn pidfd_getpid() -> i32 { -1 }
+}
+
 fn bif_math(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     let unary: fn(f64) -> f64 = match (f, args.len()) {
         ("pi", 0) => return Some(Ok(Term::Float(std::f64::consts::PI))),
@@ -2948,7 +2961,7 @@ fn bif_math(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             let result = match f {
                 "pow" => x.powf(y),
                 "atan2" => x.atan2(y),
-                _ => x % y,
+                _ => unsafe { fmod(x, y) },
             };
             return Some(if result.is_finite() { Ok(Term::Float(result)) } else { Err(vm.make_error("badarith")) });
         }
@@ -4956,6 +4969,7 @@ pub mod file_nif {
 
     extern "C" {
         fn access(path: *const c_char, mode: c_int) -> c_int;
+        fn memfd_create(name: *const c_char, flags: u32) -> c_int;
         fn utime(path: *const c_char, times: *const [i64; 2]) -> c_int;
         fn fallocate(fd: c_int, mode: c_int, offset: i64, len: i64) -> c_int;
         fn posix_fadvise(fd: c_int, offset: i64, len: i64, advice: c_int) -> c_int;
@@ -4963,6 +4977,7 @@ pub mod file_nif {
     const ENOMEM: i32 = 12;
     const EINVAL: i32 = 22;
     const EISDIR: i32 = 21;
+    const EROFS: i32 = 30;
     const ENOTEMPTY: i32 = 39;
     const ENOTSUP: i32 = 95;
     const O_CREAT: i32 = 0o100;
@@ -5052,6 +5067,17 @@ pub mod file_nif {
     fn open(path: &[u8], modes: &[&str]) -> Res<File> {
         let has = |m| modes.contains(&m);
         let write = has("write") || has("append") || has("exclusive");
+        if let Some(name) = bundle::name(path) {
+            if write { return Err(Posix(EROFS)); }
+            // A file in memory, so that everything works as in the others.
+            let data = bundle::read(&name)?;
+            let fd = unsafe { memfd_create(c"kylix".as_ptr(), 1) };
+            if fd < 0 { return Err(Error::last_os_error().into()); }
+            let mut file = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+            file.write_all(&data)?;
+            file.rewind()?;
+            return Ok(file);
+        }
         let read = has("read") || !write;
         let mut flags = if write { O_CREAT } else { 0 };
         if write && !read && !has("append") { flags |= O_TRUNC; }
@@ -5198,7 +5224,9 @@ pub mod file_nif {
                 Ok(atom(vm, "ok"))
             }
             "read_file_nif" => {
-                let mut file = open(&path(&args[0])?, &["read"])?;
+                let p = path(&args[0])?;
+                if let Some(name) = bundle::name(&p) { let data = bundle::read(&name)?; return ok(vm, binary(data)); }
+                let mut file = open(&p, &["read"])?;
                 let mut data = vec![];
                 file.read_to_end(&mut data)?;
                 ok(vm, binary(data))
@@ -5206,6 +5234,15 @@ pub mod file_nif {
             "read_info_nif" => {
                 let follow = exact::<i32>(&args[1])? != 0;
                 let p = path(&args[0])?;
+                if let Some(name) = bundle::name(&p) {
+                    // Of the date and owner of the executable.
+                    let size = bundle::size(&name)?;
+                    let Term::Tuple(info) = file_info(vm, &fs::metadata("/proc/self/exe")?, "read") else { return Err(Badarg) };
+                    let mut info = info.to_vec();
+                    (info[1], info[2]) = (Term::int(size.unwrap_or(0) as i128), Term::Atom(vm.intern(if size.is_some() { "regular" } else { "directory" })));
+                    info[7] = Term::int(if size.is_some() { 0o100444 } else { 0o40555 });
+                    return Ok(Term::tuple(info));
+                }
                 let m = if follow { fs::metadata(OsStr::from_bytes(&p)) } else { fs::symlink_metadata(OsStr::from_bytes(&p)) }?;
                 let p = CString::new(p).map_err(|_| Posix(EINVAL))?;
                 let can = |mode| unsafe { access(p.as_ptr(), mode) } == 0;
@@ -5231,7 +5268,12 @@ pub mod file_nif {
             }
             "read_link_nif" => { let to = fs::read_link(OsStr::from_bytes(&path(&args[0])?))?; ok(vm, binary(to.into_os_string().into_vec())) }
             "list_dir_nif" => {
-                let names = fs::read_dir(OsStr::from_bytes(&path(&args[0])?))?;
+                let p = path(&args[0])?;
+                if let Some(name) = bundle::name(&p) {
+                    let names = bundle::list(&name)?.into_iter().map(|n| binary(n.into_bytes())).collect();
+                    return ok(vm, Term::list(names));
+                }
+                let names = fs::read_dir(OsStr::from_bytes(&p))?;
                 let mut names: Vec<Term> = names.flatten().map(|e| binary(e.file_name().into_vec())).collect();
                 names.reverse();
                 ok(vm, Term::list(names))

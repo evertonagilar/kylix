@@ -116,4 +116,3 @@ Criar o PLT só do `erts` usa cerca de 80 MB. Com `KYLIX_TARGET=128MB` leva 9 s;
 
 - **Código mais rápido.** Onde o tipo é certo, a VM não precisaria testá-lo de novo. Ainda não foi medido quanto isso renderia.
 - **Avisos de desempenho.** Apontar construções lentas, como `Lista ++ [X]` dentro de um laço.
-- **Dependências dinâmicas.** Os átomos que chegam a parâmetros `module()` ajudariam a escolher os módulos de um [executável](EXECUTAVEL.md).
