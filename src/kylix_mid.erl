@@ -360,10 +360,21 @@ lower_expr({call, L, {local, inherited}, Args}, Env0, #{helper := Mod, function 
     Name = list_to_atom("inherited " ++ atom_to_list(F)),
     lower_expr({call, L, {remote, {atom, L, Mod}, {atom, L, Name}}, Args}, Env0, St);
 lower_expr({call, L, {local, F}, Args}, Env0, St0) ->
-    {ArgsIR, Env1, St1} = lower_expr_list(Args, Env0, St0),
     Arity = length(Args),
-    IR = resolve_local_call(L, F, Arity, ArgsIR, St1),
-    {IR, Env1, St1};
+    case F =:= apply andalso resolve_local_call(L, F, Arity, [], St0) of
+        {call_ext, _, erlang, apply, _} -> lower_expr({call, L, {remote, {atom, L, erlang}, {atom, L, apply}}, Args}, Env0, St0);
+        _ ->
+            {ArgsIR, Env1, St1} = lower_expr_list(Args, Env0, St0),
+            {resolve_local_call(L, F, Arity, ArgsIR, St1), Env1, St1}
+    end;
+%% apply(M, F, [A, B]) is M:F(A, B), as in OTP. Horus, for one, copies functions with these calls only.
+lower_expr({call, L, {remote, {atom, _, erlang}, {atom, _, apply}}, [M, F, List] = Args}, Env, St) ->
+    case elements(List) of
+        {ok, As} -> lower_expr({call, L, {remote, M, F}, As}, Env, St);
+        error ->
+            {ArgsIR, Env1, St1} = lower_expr_list(Args, Env, St),
+            {{call_ext, L, erlang, apply, ArgsIR}, Env1, St1}
+    end;
 lower_expr({call, L, {remote, {atom, _, M}, {atom, _, F}}, Args}, Env0, St0) ->
     {ArgsIR, Env1, St1} = lower_expr_list(Args, Env0, St0),
     {{call_ext, L, M, F, ArgsIR}, Env1, St1};
@@ -1407,6 +1418,10 @@ lower_guard_expr(Other, _Env, _St) ->
 %% ===================================================================
 %% Local Call & Auto-Imported Erlang BIF Resolution
 %% ===================================================================
+
+elements({nil, _}) -> {ok, []};
+elements({cons, _, H, T}) -> case elements(T) of {ok, Es} -> {ok, [H | Es]}; error -> error end;
+elements(_) -> error.
 
 resolve_local_call(L, F, A, ArgsIR, St) ->
     case sets:is_element({F, A}, maps:get(locals, St)) of

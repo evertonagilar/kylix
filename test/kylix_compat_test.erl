@@ -233,7 +233,7 @@ bad_logic(X) ->
 test_patterns() ->
     Src = "
 -module(__MOD__).
--export([match_all/1, prefix_pat/1, alias_pat/1, bound_pat/2, bad_match/1, outer_pat/1]).
+-export([match_all/1, prefix_pat/1, alias_pat/1, bound_pat/2, bad_match/1, outer_pat/1, applied/4]).
 
 match_all({X, X}) -> {same, X};
 match_all({X, Y}) -> {diff, X, Y};
@@ -260,6 +260,12 @@ bad_match(X) ->
     {ok, V} = X,
     V.
 
+applied(M, F, A, B) ->
+    T = [B],
+    Caught = fun(G) -> try G() catch C:R -> {C, R} end end,
+    [apply(M, F, [A, B]), Caught(fun() -> erlang:apply(M, F, [A | T]) end), Caught(fun() -> apply(M, F, []) end), Caught(fun() -> erlang:apply(lists, F, [A | 1]) end), apply(fun(X) -> X end, [A]),
+     erlang:apply(erlang, '-', [B, 1]), apply(erlang, self, []) =:= self()].
+
 %% The last clause inside needs Form, which the tests of the first clause also read.
 outer_pat({ok, {attribute, _, mode, native}}) -> native;
 outer_pat(Parsed) ->
@@ -278,7 +284,7 @@ outer_pat(Parsed) ->
         {prefix_pat, ["http://a.b"]}, {prefix_pat, ["https://x.y"]}, {prefix_pat, ["ftp://z"]},
         {alias_pat, [{10, 20}]}, {alias_pat, [[1, 2]]},
         {bound_pat, [7, {7, ok}]}, {bound_pat, [7, {8, ok}]},
-        {bad_match, [{ok, 123}]}, {bad_match, [{err, 123}]},
+        {applied, [erlang, '+', 1, 2]}, {applied, [1, '+', 1, 2]}, {applied, [erlang, "f", 1, 2]}, {bad_match, [{ok, 123}]}, {bad_match, [{err, 123}]},
         {outer_pat, [{ok, {function, 1, main}}]}, {outer_pat, [{ok, {attribute, 1, export, []}}]},
         {outer_pat, [{ok, {attribute, 1, record, r}}]}, {outer_pat, [{ok, {attribute, 1, mode, native}}]}, {outer_pat, [{eof, 9}]}
     ]).
