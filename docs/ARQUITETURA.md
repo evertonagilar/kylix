@@ -460,6 +460,8 @@ Duas regras poupam o disco:
 - **Uma página lida do arquivo não é gravada de novo enquanto não muda.** Ela volta protegida contra escrita, e a cópia no arquivo continua valendo (`Frame::copy`).
 - **A leitura começa pequena.** Primeiro são lidos só os setores da página pedida. Se outra página da mesma parte for pedida logo depois, a parte inteira é lida e fica em memória.
 
+**Por que não há leitura antecipada.** Um banco de dados lê os próximos blocos antes de serem pedidos, porque suas varreduras seguem a ordem do arquivo. Isso foi testado aqui: ao pedir uma parte vizinha de outra recente, a VM lia 4 partes de uma vez, com 24 partes em memória em vez de 6. Percorrer uma tabela de 200 mil linhas com 8 MB caiu de 535 para 354 ms, mas ler ao acaso ficou cerca de 5% mais lento, e a carga de usuários do ems-bus andou a metade no mesmo tempo. O arquivo tem as páginas na ordem em que saíram da memória, que só às vezes é a ordem de uso, e as partes trazidas à toa tiram o lugar de outras. Um login com 8 MB faz só umas 5 leituras de disco: o tempo dele está em compactar e descompactar.
+
 O arquivo fica em `/var/tmp`, ou na pasta de `KYLIX_SWAP`. Ele não tem nome e desaparece com o processo. A E/S usa `io_uring` com `O_DIRECT`. O Docker proíbe `io_uring` na configuração padrão, e nesse caso a VM usa `pwrite` e `pread`.
 
 Pontos a conhecer ao mexer nesse código:
@@ -494,6 +496,7 @@ No modo `packed`, o uso decide a forma da linha:
 - **Partes grandes.** Uma parte com mais de 16 KB, ou com mais de 256 bytes e usada também por outros, fica como termo dentro da linha.
 - **Busca.** `select` e `match` comparam o padrão com os bytes e só remontam as colunas usadas das linhas que podem servir.
 - **Chaves.** A árvore guarda 8 bytes por chave na mesma ordem dos termos (`Order`). Eles são o começo da chave inteira, com todos os elementos de uma tupla ou lista, e quase sempre bastam para comparar sem abrir a linha. Isso importa nos índices do Mnesia, cujas chaves `{Valor, Id}` repetem muito o primeiro elemento.
+- **Começo de chave conhecido.** Se o padrão de um `select` ou `match` fixa os primeiros elementos da chave, como `{{Valor, '$1'}}`, a busca vai direto ao trecho da árvore que começa assim (`Limits` e `edge`), nos dois sentidos. É a leitura por índice do Mnesia. Vale para toda tabela, porque todas são guardadas em ordem.
 - **Linhas pequenas.** Uma linha de até 21 bytes, como as de um índice, fica dentro da própria árvore, sem um bloco.
 
 ### 6.2 Carga de módulos
@@ -696,6 +699,20 @@ Medições de 25/12/2026 contra o OTP 29.2.1 com JIT, em milissegundos por teste
 Em 30 testes, a média geométrica é 3,9 vezes mais lento. O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte o bytecode em código de máquina (JIT) e o Kylix o interpreta.
 
 Diferenças de até 50% em um teste isolado podem não ser do código. A ordem das funções no executável muda com o nome do arquivo de saída do `rustc`, e isso já levou `maps:get` de 2,5 a 3,8 ms com a mesma fonte. Ao medir uma mudança, olhe a média.
+
+**Quanto custa um alvo pequeno.** O ems-bus com 100 mil usuários na memória, consultado por LDAP em uma conexão. São as medianas, em milissegundos:
+
+| `KYLIX_TARGET` | Memória do contêiner | Busca de um usuário novo | Login |
+| :--- | ---: | ---: | ---: |
+| 8 MB | 12 MB | 604 | 24 |
+| 12 MB | 16 MB | 127 | 6,1 |
+| 16 MB | 20 MB | 78 | 1,4 |
+| 24 MB | 29 MB | 36 | 1,1 |
+| 32 MB | 37 MB | 33 | 1,0 |
+| 64 MB | 71 MB | 29 | 0,8 |
+| OTP 29 | 306 a 707 MB | 8,6 | 0,16 |
+
+O custo depende do que uma operação usa, e não do tamanho dos dados. Quando esse conjunto cabe nas páginas ativas, aqui por volta de 24 MB, mais memória quase não ajuda. Quando não cabe, cada operação traz de volta o que a anterior expulsou.
 
 ## 8. BIFs, NIFs e as bibliotecas do OTP
 
