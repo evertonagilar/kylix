@@ -114,5 +114,5 @@ Criar o PLT só do `erts` usa cerca de 80 MB. Com `KYLIX_TARGET=128MB` leva 9 s;
 
 ## Próximos passos
 
-- **Código mais rápido.** Onde o tipo é certo, a VM não precisaria testá-lo de novo. Ainda não foi medido quanto isso renderia.
+- **Código mais rápido: medido, e não compensa hoje.** Onde o tipo é certo, a VM não precisaria testá-lo de novo. Em 25/12/2026, um laço que atualiza um record foi montado com e sem o teste do record: 16,6 ns por volta nos dois casos. Os testes de tipo são 1 de cada 7 operações nesse laço, e o processador os adianta sem custo visível. A ideia volta a valer se um dia o Kylix gerar código de máquina.
 - **Avisos de desempenho.** Apontar construções lentas, como `Lista ++ [X]` dentro de um laço.

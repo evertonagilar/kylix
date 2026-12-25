@@ -7032,10 +7032,17 @@ impl Term {
 
     /// A copy, with no call for what needs no counting
     #[inline(always)]
-    fn copy(&self) -> Term {
-        if !self.is_plain() { return self.clone(); }
-        // SAFETY: nothing refers to anything here.
-        unsafe { Term::from_raw(Term::load(self)) }
+    fn copy(&self) -> Term { unsafe { Term::from_raw(self.copy_raw()) } }
+    #[inline(always)]
+    fn copy_raw(&self) -> Raw {
+        // SAFETY: what is not plain is counted.
+        unsafe { let v = Term::load(self); if !self.is_plain() { Term::retain(&v); } v }
+    }
+    /// Take what is in a place that someone else will write or forget.
+    #[inline(always)]
+    fn take_raw(&mut self) -> Raw {
+        // SAFETY: only one of both keeps the reference.
+        unsafe { let v = Term::load(self); if !self.is_plain() { Term::store(self, [kind::NIL as u64, 0]); } v }
     }
 
     /// `=:=`, with no call where the kinds are enough to know
@@ -7897,12 +7904,12 @@ impl Vm {
                 let i = e.b as usize;
                 if i >= t.len() { slow!(); }
                 // The last one to use the tuple takes what is in it, or the last one to use the field.
-                let v = if e.a & LAST == 0 && e.flag == 0 { t[i].copy() } else {
-                    let v = match t.get_mut() { Some(t) => std::mem::replace(&mut t[i], Term::Nil), None => t[i].copy() };
+                let v = if e.a & LAST == 0 && e.flag == 0 { t[i].copy_raw() } else {
+                    let v = match t.get_mut() { Some(t) => t[i].take_raw(), None => t[i].copy_raw() };
                     if e.a & LAST != 0 { put!(e.a, Term::Nil); }
                     v
                 };
-                put!(e.c, v);
+                put_raw!(e.c, v);
                 ip = ip.add(1);
             } }; }
             macro_rules! get_list { ($o:expr) => {{
@@ -8066,13 +8073,16 @@ impl Vm {
                             FunVal::Unknown { .. } => slow!(),
                         };
                         if *arity != o.b as usize { slow!(); }
-                        let f = f.clone();
-                        for (i, v) in env.iter().enumerate() { put!(((arity + i) as u32) << 4 | IN_X, v.clone()); }
-                        let entry = self.function(*to, *entry_label);
+                        let (to, entry_label, arity) = (*to, *entry_label, *arity);
+                        if !env.is_empty() {
+                            // The environment may go where the fun was.
+                            let _keep = f.clone();
+                            for (i, v) in env.iter().enumerate() { put_raw!(((arity + i) as u32) << 4 | IN_X, v.copy_raw()); }
+                        }
+                        let entry = self.function(to, entry_label);
                         constants!();
                         match o.flag { 0 => (*p).cp = Some((mod_id, o.pc as usize + 1)), 1 => {} _ => deallocate!() }
-                        module!(*to);
-                        drop(f);
+                        module!(to);
                         ip = entry;
                         count!()
                     }
@@ -8138,13 +8148,18 @@ impl Vm {
                     Do::SetElements => {
                         if !matches!(get!(o.a), Term::Tuple(_)) { slow!(); }
                         let items = (*code).lists.as_ptr().add(o.b as usize);
-                        let Term::Tuple(mut t) = take!(o.a) else { unreachable!() };
+                        let mut tuple = take_raw!(o.a);
+                        let Term::Tuple(t) = &mut *(&raw mut tuple as *mut Term) else { unreachable!() };
                         let elements = t.make_mut();
-                        for i in (0..o.n as usize).step_by(2) {
+                        let mut i = 0;
+                        while i < o.n as usize {
                             let Term::Int(at) = get!(*items.add(i)) else { unreachable!() };
-                            elements[*at as usize - 1] = take!(*items.add(i + 1));
+                            let to: *mut Term = &mut elements[*at as usize - 1];
+                            let v = take_raw!(*items.add(i + 1));
+                            if (*to).is_plain() { Term::store(to, v); } else { let old = Term::load(to); Term::store(to, v); drop(Term::from_raw(old)); }
+                            i += 2;
                         }
-                        put!(o.c, Term::Tuple(t));
+                        put_raw!(o.c, tuple);
                         next!()
                     }
                     Do::MakeFun => {

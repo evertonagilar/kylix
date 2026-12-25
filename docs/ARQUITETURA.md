@@ -526,6 +526,10 @@ Uma chamada a `fun erlang:binary_to_integer/1`, ou outra fun de uma função exp
 
 Uma função de `direct` devolve `None` quando não pode atender. Nesse caso os argumentos precisam estar intactos, porque a versão completa da BIF será chamada com eles.
 
+#### Mover um termo em duas metades
+
+Um termo tem 16 bytes. Se ele for escrito em pedaços (o tipo, depois o valor) e lido inteiro logo em seguida, o processador precisa esperar a escrita terminar. Por isso as operações leem e escrevem sempre duas metades de 8 bytes (`Raw`, com `take_raw`, `copy_raw` e `put_raw`). Uma atribuição comum de Rust em `SetElements` escondia essa espera: trocá-la deixou a atualização de records 16% mais rápida.
+
 #### Mapas
 
 Um mapa é uma árvore balanceada. Criar um com várias chaves de uma vez (`#{a => 1, b => 2, ...}`, `maps:from_list/1`) não insere uma por uma: com as chaves em ordem, `map_of` monta a árvore pronta, sem procurar nem balancear. O compilador já emite as chaves constantes em ordem. Ler várias chaves (`GetMaps`) não pede memória quando são até oito.
