@@ -660,6 +660,8 @@ make stage3
 | `make test-kutils` | O [kutils](https://github.com/evertonagilar/kutils), comandos como `cat`, `sort`, `less` e `jq` em repositório próprio, comparados com os originais no Kylix e no Erlang oficial |
 | `make test-kproxy` | O [kproxy](https://github.com/evertonagilar/kproxy), um proxy reverso em repositório próprio (`git submodule update --init`), no Kylix e no Erlang oficial |
 
+O [kylix_voting_app](https://github.com/evertonagilar/kylix_voting_app), também em repositório próprio (`test/projects/kylix_voting_app`), testa o Kylix com um sistema inteiro: RabbitMQ, CouchDB e Cowboy, no Docker Compose e no Kubernetes. Fica fora do `make test` porque cria imagens e sobe contêineres.
+
 `make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper`, o `test-grammar` e o `test-flash`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
 
 O `test-otp-full` **termina com erro mesmo em estado normal**, porque ainda há diferenças conhecidas. O que importa é comparar o relatório `build/otp-libs/full.tsv` com o de antes da sua mudança. Em 24/12/2026 eram 7795 casos iguais de 8032. Funções que dependem da hora atual, como `httpd_util:rfc1123_date/0`, às vezes mudam de resultado entre execuções.
