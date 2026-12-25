@@ -3,19 +3,26 @@
 -module(kylix_helper).
 -export([load/1, unload/1, list/0]).
 
+-type reason() :: {mfa(), Why :: atom()} | term().
+
 %% ok | {error, {{Module, Function, Arity}, Why}} | {error, Why}. All of its functions, or none.
+-spec load(module()) -> ok | {error, reason()}.
 load(Helper) ->
     case code:ensure_loaded(Helper) of
         {module, Helper} -> use(Helper);
-        Error -> Error
+        {error, _} = Error -> Error
     end.
 
 %% The module stays loaded, and the original functions come back.
+-spec unload(module()) -> ok | {error, reason()}.
 unload(Helper) -> drop(Helper).
 
 %% [{{Module, Function, Arity}, Helper, replaced | added | waiting | {ignored, Why}}]
+-spec list() -> [{mfa(), module(), replaced | added | waiting | {ignored, term()}}].
 list() -> erlang:nif_error(undefined).
 
 %% In kylix_bif.rs.
+-spec use(module()) -> ok | {error, reason()}.
 use(_Helper) -> erlang:nif_error(undefined).
+-spec drop(module()) -> ok | {error, reason()}.
 drop(_Helper) -> erlang:nif_error(undefined).

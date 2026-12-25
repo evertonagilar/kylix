@@ -4,11 +4,80 @@
 %%%-------------------------------------------------------------------
 -module(kylix_mid).
 -export([lower/2, type_warnings/2, format_error/1]).
+-export_type([var_id/0, ir/0, ir_pattern/0, ir_guard/0, ir_clause/0, ir_function/0, ir_module/0, record_id/0, segment/0, fail_kind/0]).
+
+%% ===================================================================
+%% Types: the intermediate representation
+%% ===================================================================
+
+-type line() :: kylix_front:line().
+-type fa() :: kylix_front:fa().
+-type expr() :: kylix_front:expr().
+-type clause() :: kylix_front:clause().
+-type field_defs() :: kylix_front:field_defs().
+-type record_module() :: kylix_front:record_module().
+
+%% A variable of the program is a number, that no other variable of the function has.
+-type var_id() :: non_neg_integer().
+
+-type ir() :: {lit, term()} | {var, var_id()} | {tuple, [ir()]} | {cons, ir(), ir()} | {bin_build, line(), [segment()]}
+    | {map_new, line(), [{assoc | exact, ir(), ir()}]} | {map_put, line(), ir(), [{assoc | exact, ir(), ir()}]}
+    | {rec_new, line(), record_id(), [{atom(), ir()}]} | {rec_upd, line(), ir(), record_id(), [{atom(), ir()}]} | {rec_get, line(), ir(), record_id(), atom()}
+    | {trad_rec_upd, line(), atom(), Size :: pos_integer(), ir(), [{Index :: pos_integer(), ir()}]}
+    | {seq, ir(), ir()} | {bind, var_id(), Value :: ir(), Body :: ir()} | {assign, var_id(), ir()} | {match, line(), ir_pattern(), ir()}
+    | {call_local, line(), atom(), arity(), [ir()]} | {call_ext, line(), module(), atom(), [ir()]} | {call_fun, line(), ir(), [ir()]}
+    | {apply_dyn, line(), Module :: ir(), Function :: ir(), [ir()]} | {send, line(), ir(), ir()} | {make_fun, line(), atom(), arity(), Free :: [var_id()]}
+    | {case_e, line(), [ir()], [ir_clause()], fail_kind()} | {receive_e, line(), [ir_clause()], none | {Timeout :: ir(), ir()}}
+    | {try_e, line(), ir(), Of :: [ir_clause()], Catch :: [ir_clause()], After :: none | ir()} | {old_catch, line(), ir()}.
+-type ir_clause() :: {ir_clause, line(), [ir_pattern()], [[ir_guard()]], Body :: ir()}.
+%% The error when no clause matches.
+-type fail_kind() :: function_clause | case_clause | if_clause | else_clause | try_clause.
+%% p_var binds a variable, and p_bound compares with one that has a value.
+-type ir_pattern() :: {p_wild} | {p_var, var_id()} | {p_bound, var_id()} | {p_lit, term()} | {p_tuple, [ir_pattern()]} | {p_cons, ir_pattern(), ir_pattern()}
+    | {p_alias, ir_pattern(), ir_pattern()} | {p_map, [{Key :: ir(), ir_pattern()}]} | {p_nrec, record_id(), [{atom(), ir_pattern()}]}
+    | {p_bin, [{p_bin_seg, line(), ir_pattern(), Size :: ir(), bin_spec()}]}.
+-type ir_guard() :: {g_lit, term()} | {g_var, var_id()} | {g_tuple, [ir_guard()]} | {g_cons, ir_guard(), ir_guard()}
+    | {g_map, none | ir_guard(), [{assoc | exact, ir_guard(), ir_guard()}]} | {g_bin, [{g_bin_seg, line(), ir_guard(), Size :: ir_guard(), bin_spec()}]}
+    | {g_bif, atom(), [ir_guard()]} | {g_andalso, ir_guard(), ir_guard()} | {g_orelse, ir_guard(), ir_guard()}
+    | {g_trad_rec_get, ir_guard(), atom(), Size :: pos_integer(), Index :: pos_integer()} | {g_nrec_get, ir_guard(), record_id(), atom()}.
+-type segment() :: {bin_seg, line(), ir(), Size :: ir(), bin_spec()}.
+-type bin_spec() :: #{type := atom(), unit := pos_integer(), endian := big | little | native, signed := signed | unsigned, is_str := boolean()}.
+-type record_id() :: wildcard | {local, atom()} | {remote, module(), atom()}.
+-type ir_function() :: #{name := atom(), arity := arity(), line := line(), params := [var_id()], body := ir()}.
+-type ir_module() :: #{module := module(), file := file:filename(), exports := [fa()], attrs := [{atom(), term()}],
+    native_records := [{atom(), Exported :: boolean(), [{atom(), Default :: term()}]}], on_load := undefined | fa(), nifs := [fa()], inlined := [fa()],
+    functions := [ir_function()]}.
+
+%% The names in scope. {outer, Name} is a variable from outside with the name of a new one: see shadow/2.
+-type env() :: #{atom() | {outer, atom()} => var_id()}.
+-type state() :: #{module := module(), file := file:filename(), locals := sets:set(fa()), imports := #{fa() => module()}, no_auto := no_auto(),
+    tuple_calls := boolean(), records := #{atom() => field_defs()}, native_rec_names := sets:set(atom()), next_var := var_id(),
+    next_lift := non_neg_integer(), lifted := [ir_function()], helper := none | module(), function => fa()}.
+-type no_auto() :: all | sets:set(fa()).
+
+%% Copies of small functions: what each variable is in the place of the call, and the next free number.
+-type copy() :: {#{var_id() => ir()}, Next :: var_id()}.
+-type small() :: {#{fa() => {[var_id()], [ir_clause()], used | unused}}, Next :: var_id()}.
+
+%% In the checks of types and of slow constructions, the program is as the OTP gives it (erl_parse).
+-type form() :: tuple().
+%% One of erl_types, or none when there is no value.
+-type t() :: none | term().
+-type types() :: #{Variable :: atom() => t()}.
+%% The function whose result the expression is, with what its specification says.
+-type tail() :: none | {fa(), t()}.
+-type spec() :: none | [{Args :: [t()], Result :: t()}].
+%% How a type is read: the module of its names, the values of its variables, and how deep it may still go.
+-type context() :: #{module := module(), vars := #{atom() => {form, form()} | {type, t()}}, depth := integer()}.
+-type info() :: #{types := map(), records := map(), specs := map(), exports := all | [fa()]}.
+%% What was evaluated before an expression, the last one first.
+-type seen() :: [term()].
 
 %% ===================================================================
 %% Public API
 %% ===================================================================
 
+-spec lower(kylix_front:module_ast(), Opts :: [term()]) -> {ok, ir_module()} | {error, Reason :: term()}.
 lower(ModAST, Opts) ->
     Mod = maps:get(module, ModAST),
     case Mod of
@@ -21,6 +90,7 @@ lower(ModAST, Opts) ->
             end
     end.
 
+-spec lower_module(kylix_front:module_ast(), Opts :: [term()]) -> {ok, ir_module()}.
 lower_module(ModAST, Opts) ->
     Mod = maps:get(module, ModAST),
     File = maps:get(file, ModAST),
@@ -77,9 +147,11 @@ lower_module(ModAST, Opts) ->
         functions => AllFns
     }}.
 
+-spec eval_rec_def(none | expr()) -> term().
 eval_rec_def(none) -> none;
 eval_rec_def(AST) -> eval_const(AST).
 
+-spec eval_const(expr()) -> term().
 eval_const({atom, _, A}) -> A;
 eval_const({int, _, N}) -> N;
 eval_const({float, _, F}) -> F;
@@ -102,18 +174,22 @@ eval_const(Other) -> throw({compile_error, {non_const_expr, Other}}).
 
 %% The value of a binary made only of text and numbers of one byte: a constant of the module, not
 %% something to build each time.
+-spec const_bin([kylix_front:bin_elem()]) -> binary() | none.
 const_bin(Elems) -> const_bin(Elems, []).
 
+-spec const_bin([kylix_front:bin_elem()], iolist()) -> binary() | none.
 const_bin([], Acc) -> list_to_binary(lists:reverse(Acc));
 const_bin([{bin_elem, _, {str, _, S}, default, default} | Es], Acc) -> const_bin(Es, [[C band 255 || C <- S] | Acc]);
 const_bin([{bin_elem, _, {int, _, N}, default, default} | Es], Acc) -> const_bin(Es, [N band 255 | Acc]);
 const_bin(_, _) -> none.
 
+-spec build_import_map([{module(), [fa()]}]) -> #{fa() => module()}.
 build_import_map(Imports) ->
     lists:foldl(fun({Mod, FAs}, Acc) ->
         lists:foldl(fun(FA, M) -> M#{FA => Mod} end, Acc, FAs)
     end, #{}, Imports).
 
+-spec collect_no_auto_import(Opts :: [term()]) -> no_auto().
 collect_no_auto_import(Opts) ->
     lists:foldl(fun
         (no_auto_import, _) -> all;
@@ -122,6 +198,7 @@ collect_no_auto_import(Opts) ->
         (_, Acc) -> Acc
     end, sets:new(), Opts).
 
+-spec make_module_info_fns(module()) -> [ir_function()].
 make_module_info_fns(Mod) ->
     [
         #{name => module_info, arity => 0, line => 0, params => [],
@@ -130,22 +207,26 @@ make_module_info_fns(Mod) ->
           body => {call_ext, 0, erlang, get_module_info, [{lit, Mod}, {var, 1}]}}
     ].
 
+-spec fresh_var(state()) -> {var_id(), state()}.
 fresh_var(St) ->
     N = maps:get(next_var, St),
     {N, St#{next_var => N + 1}}.
 
+-spec fresh_vars(non_neg_integer(), state()) -> {[var_id()], state()}.
 fresh_vars(0, St) -> {[], St};
 fresh_vars(K, St) ->
     {V, St1} = fresh_var(St),
     {Vs, St2} = fresh_vars(K - 1, St1),
     {[V | Vs], St2}.
 
+-spec fresh_lift_name(string(), state()) -> {atom(), state()}.
 fresh_lift_name(Prefix, St) ->
     N = maps:get(next_lift, St),
     {F, A} = maps:get(function, St),
     Name = list_to_atom(lists:concat(["-", F, "/", A, "-", Prefix, "-", N, "-"])),
     {Name, St#{next_lift => N + 1}}.
 
+-spec add_lifted(ir_function(), state()) -> state().
 add_lifted(FnMap, St) ->
     St#{lifted => [FnMap | maps:get(lifted, St)]}.
 
@@ -153,6 +234,7 @@ add_lifted(FnMap, St) ->
 %% Function Lowering
 %% ===================================================================
 
+-spec lower_func({func, line(), atom(), arity(), [clause()]}, state()) -> {ir_function(), state()}.
 lower_func({func, Line, Name, Arity, Clauses}, St0) ->
     St1 = St0#{next_var => 1, function => {Name, Arity}},
     {Params, St2} = fresh_vars(Arity, St1),
@@ -161,9 +243,11 @@ lower_func({func, Line, Name, Arity, Clauses}, St0) ->
     Body = {case_e, Line, Scrutinees, IRClauses, function_clause},
     {#{name => Name, arity => Arity, line => Line, params => Params, body => Body}, St3}.
 
+-spec lower_clauses([clause()], env(), state()) -> {[ir_clause()], state()}.
 lower_clauses(Clauses, Env, St) ->
     lists:mapfoldl(fun(C, S) -> lower_clause(C, Env, S) end, St, Clauses).
 
+-spec lower_clause(clause(), env(), state()) -> {ir_clause(), state()}.
 lower_clause({clause, Line, Pats, Guards, Body}, Env0, St0) ->
     {IRPats, EnvPats, St1} = lower_pats(Pats, Env0, St0),
     Env1 = visible(EnvPats),
@@ -179,6 +263,7 @@ lower_clause({clause, Line, Pats, Guards, Body}, Env0, St0) ->
 %% Only what cannot fail comes: a clause that does anything else, and the case of no clause at all, is
 %% the call that was there. So errors and stack traces are the same as without this.
 %% Gives the names of these functions too: a helper cannot replace them.
+-spec small_calls([ir_function()], Exports :: [fa()], Wanted :: boolean()) -> {[ir_function()], Copied :: [fa()]}.
 small_calls(Fns, _, false) -> {Fns, []};
 small_calls(Fns, Exports, true) ->
     Small = maps:from_list([{{N, A}, {Ps, Cs, unused}} || #{name := N, arity := A, params := Ps, body := {case_e, _, _, Cs, function_clause}} <- Fns,
@@ -191,12 +276,14 @@ small_calls(Fns, Exports, true) ->
     end.
 
 %% It has no more than a few steps, and most of its clauses need no call to it.
+-spec is_small([ir_clause()], [var_id()]) -> boolean().
 is_small(Cs, Ps) ->
     erts_debug:flat_size(Cs) =< 280 andalso begin
         {Copies, _} = copy_clauses(Cs, 0, call, {maps:from_list([{P, {var, P}} || P <- Ps]), 0}),
         2 * length([1 || {ir_clause, _, _, _, B} <- Copies, B =/= call]) >= length(Cs)
     end.
 
+-spec small(T, small()) -> {T, small()} when T :: term().
 small({Lit, _} = E, S) when Lit =:= lit; Lit =:= g_lit; Lit =:= p_lit -> {E, S};
 small({call_local, L, F, A, Args0}, S0) ->
     {Args, {Small, Next} = S1} = small(Args0, S0),
@@ -217,6 +304,7 @@ small([H0 | T0], S0) -> {H, S1} = small(H0, S0), {T, S} = small(T0, S1), {[H | T
 small(E, S) -> {E, S}.
 
 %% The clauses with their variables renamed, until one whose test is too much for this
+-spec copy_clauses([ir_clause()], line(), Call :: call | ir(), copy()) -> {[{ir_clause, line(), [ir_pattern()], [[ir_guard()]], call | ir()}], Next :: var_id()}.
 copy_clauses([{ir_clause, _, Pats0, Guards0, Body0} | Cs], L, Call, {Env, Next} = S0) ->
     try
         {Pats, S1} = lists:mapfoldl(fun copy_pat/2, S0, Pats0),
@@ -231,6 +319,7 @@ copy_clauses([{ir_clause, _, Pats0, Guards0, Body0} | Cs], L, Call, {Env, Next} 
     end;
 copy_clauses([], _, _, {_, Next}) -> {[], Next}.
 
+-spec copy_pat(ir_pattern(), copy()) -> {ir_pattern(), copy()}.
 copy_pat({Op} = P, S) when Op =:= p_wild -> {P, S};
 copy_pat({p_lit, _} = P, S) -> {P, S};
 copy_pat({p_var, V}, {Env, N}) -> {{p_var, N}, {Env#{V => {var, N}}, N + 1}};
@@ -242,6 +331,7 @@ copy_pat({Op, A0, B0}, S0) when Op =:= p_cons; Op =:= p_alias ->
     {{Op, A, B}, S};
 copy_pat(_, _) -> throw(too_much).
 
+-spec copy_guard(ir_guard(), #{var_id() => ir()}) -> ir_guard().
 copy_guard({g_lit, _} = G, _) -> G;
 copy_guard({g_var, V}, Env) -> {Op, E} = map_get(V, Env), {case Op of var -> g_var; lit -> g_lit end, E};
 copy_guard({g_tuple, Gs}, Env) -> {g_tuple, [copy_guard(G, Env) || G <- Gs]};
@@ -251,6 +341,7 @@ copy_guard({g_trad_rec_get, G, Name, Size, I}, Env) -> {g_trad_rec_get, copy_gua
 copy_guard(_, _) -> throw(too_much).
 
 %% What ends the function: the call here takes the place of the one to the function, which is on no stack trace.
+-spec copy_body(ir(), line(), Call :: call | ir(), copy()) -> {ir(), copy()}.
 copy_body({call_local, _, F, A, Args}, L, _, {Env, _} = S) -> {{call_local, L, F, A, [copy_value(E, Env) || E <- Args]}, S};
 copy_body({seq, {match, ML, {p_var, V}, E0}, Rest0}, L, Call, {Env, N}) ->
     {Rest, S} = copy_body(Rest0, L, Call, {Env#{V => {var, N}}, N + 1}),
@@ -265,6 +356,7 @@ copy_body({case_e, _, Es, Cs, _}, L, Call, {Env, _} = S) ->
     {{case_e, L, Values, Copies ++ [{ir_clause, L, [{p_wild} || _ <- Es], [], Call}], case_clause}, {Env, N}};
 copy_body(E, _, _, {Env, _} = S) -> {copy_value(E, Env), S}.
 
+-spec copy_value(ir(), #{var_id() => ir()}) -> ir().
 copy_value({lit, _} = E, _) -> E;
 copy_value({var, V}, Env) when is_map_key(V, Env) -> map_get(V, Env);
 copy_value({tuple, Es}, Env) -> {tuple, [copy_value(E, Env) || E <- Es]};
@@ -277,6 +369,7 @@ copy_value(_, _) -> throw(too_much).
 %% Expression Sequence & Branch Variable Export
 %% ===================================================================
 
+-spec lower_seq([expr(), ...], env(), state()) -> {ir(), env(), state()}.
 lower_seq([E], Env, St) ->
     lower_expr(E, Env, St);
 lower_seq([E | Rest], Env0, St0) ->
@@ -285,6 +378,7 @@ lower_seq([E | Rest], Env0, St0) ->
     {{seq, E1, E2}, Env2, St2}.
 
 %% Lower clauses that may export variables bound in all clauses
+-spec lower_branch_clauses([clause()], env(), state()) -> {[ir_clause()], env(), state()}.
 lower_branch_clauses(Clauses, OuterEnv, St0) ->
     {RawList, St1} = lists:mapfoldl(fun({clause, Line, Pats, Guards, Body}, S0) ->
         {IRPats, Env1, S1} = lower_pats(Pats, OuterEnv, S0),
@@ -325,6 +419,7 @@ lower_branch_clauses(Clauses, OuterEnv, St0) ->
 %% Expression Lowering
 %% ===================================================================
 
+-spec lower_expr(expr(), env(), state()) -> {ir(), env(), state()}.
 lower_expr({atom, _, A}, Env, St) -> {{lit, A}, Env, St};
 lower_expr({int, _, N}, Env, St) -> {{lit, N}, Env, St};
 lower_expr({float, _, F}, Env, St) -> {{lit, F}, Env, St};
@@ -565,16 +660,19 @@ lower_expr({comp, L, Kind, BodyEs, Quals}, Env0, St0) ->
 lower_expr(Other, _Env, _St) ->
     throw({compile_error, {unsupported_expr, Other}}).
 
+-spec lower_expr_list([expr()], env(), state()) -> {[ir()], env(), state()}.
 lower_expr_list([], Env, St) -> {[], Env, St};
 lower_expr_list([E | Rest], Env0, St0) ->
     {E1, Env1, St1} = lower_expr(E, Env0, St0),
     {Rest1, Env2, St2} = lower_expr_list(Rest, Env1, St1),
     {[E1 | Rest1], Env2, St2}.
 
+-spec all_lit([ir()]) -> boolean().
 all_lit([]) -> true;
 all_lit([{lit, _} | T]) -> all_lit(T);
 all_lit(_) -> false.
 
+-spec lower_map_fields([kylix_front:map_field()], env(), state()) -> {[{assoc | exact, ir(), ir()}], env(), state()}.
 lower_map_fields([], Env, St) -> {[], Env, St};
 lower_map_fields([{Op, K, V} | Rest], Env0, St0) ->
     {K1, Env1, St1} = lower_expr(K, Env0, St0),
@@ -582,6 +680,7 @@ lower_map_fields([{Op, K, V} | Rest], Env0, St0) ->
     {Rest1, Env3, St3} = lower_map_fields(Rest, Env2, St2),
     {[{Op, K1, V1} | Rest1], Env3, St3}.
 
+-spec lower_bin_elems([kylix_front:bin_elem()], env(), state()) -> {[segment()], env(), state()}.
 lower_bin_elems([], Env, St) -> {[], Env, St};
 lower_bin_elems([{bin_elem, L, Val, Size, Types} | Rest], Env0, St0) ->
     {Spec, DefSize} = normalize_bin_spec(Types, Val),
@@ -593,6 +692,7 @@ lower_bin_elems([{bin_elem, L, Val, Size, Types} | Rest], Env0, St0) ->
     {Rest1, Env3, St3} = lower_bin_elems(Rest, Env2, St2),
     {[{bin_seg, L, ValIR, SizeIR, Spec} | Rest1], Env3, St3}.
 
+-spec normalize_bin_spec(Types :: default | [term()], expr()) -> {bin_spec(), DefaultSize :: ir()}.
 normalize_bin_spec(default, {str, _, _}) ->
     {#{type => integer, unit => 1, endian => big, signed => unsigned, is_str => true}, {lit, 8}};
 normalize_bin_spec(default, _) ->
@@ -622,6 +722,7 @@ normalize_bin_spec(Types, Val) ->
     DefSize = default_size(Type),
     {Spec0#{unit => Unit}, DefSize}.
 
+-spec default_unit(atom()) -> pos_integer().
 default_unit(binary) -> 8;
 default_unit(bitstring) -> 1;
 default_unit(utf8) -> 1;
@@ -629,6 +730,7 @@ default_unit(utf16) -> 1;
 default_unit(utf32) -> 1;
 default_unit(_) -> 1.
 
+-spec default_size(atom()) -> ir().
 default_size(integer) -> {lit, 8};
 default_size(float) -> {lit, 64};
 default_size(binary) -> {lit, all};
@@ -641,36 +743,43 @@ default_size(utf32) -> {lit, undefined}.
 %% Records (Traditional & Native)
 %% ===================================================================
 
+-spec is_native_record(record_module(), atom(), state()) -> boolean().
 is_native_record({remote, _}, _, _) -> true;
 is_native_record(wildcard, _, _) -> true;
 is_native_record(local, Name, St) ->
     sets:is_element(Name, maps:get(native_rec_names, St)).
 
+-spec native_rec_id(record_module(), atom()) -> record_id().
 native_rec_id({remote, Mod}, Name) -> {remote, Mod, Name};
 native_rec_id(wildcard, '_') -> wildcard;
 native_rec_id(local, Name) -> {local, Name}.
 
+-spec get_trad_record(atom(), line(), state()) -> field_defs().
 get_trad_record(Name, L, St) ->
     case maps:find(Name, maps:get(records, St)) of
         {ok, Fs} -> Fs;
         error -> throw({compile_error, {undefined_record, L, Name}})
     end.
 
+-spec record_field_index(Record :: atom(), Field :: atom(), line(), state()) -> pos_integer().
 record_field_index(Name, Field, L, St) ->
     Fs = get_trad_record(Name, L, St),
     find_field_idx(Fs, Field, 2, L, Name).
 
+-spec find_field_idx(field_defs(), Field :: atom(), pos_integer(), line(), Record :: atom()) -> pos_integer().
 find_field_idx([], Field, _, L, Name) ->
     throw({compile_error, {unknown_record_field, L, Name, Field}});
 find_field_idx([{Field, _} | _], Field, Idx, _, _) -> Idx;
 find_field_idx([_ | T], Field, Idx, L, Name) -> find_field_idx(T, Field, Idx + 1, L, Name).
 
+-spec lower_rec_fields_kv([{atom(), expr()}], env(), state()) -> {[{atom(), ir()}], env(), state()}.
 lower_rec_fields_kv([], Env, St) -> {[], Env, St};
 lower_rec_fields_kv([{F, V} | Rest], Env0, St0) ->
     {V1, Env1, St1} = lower_expr(V, Env0, St0),
     {Rest1, Env2, St2} = lower_rec_fields_kv(Rest, Env1, St1),
     {[{F, V1} | Rest1], Env2, St2}.
 
+-spec lower_trad_rec_make(line(), atom(), [{atom(), expr()}], env(), state()) -> {ir(), env(), state()}.
 lower_trad_rec_make(L, Name, Provided, Env0, St0) ->
     DefFields = get_trad_record(Name, L, St0),
     ProvMap = maps:from_list(Provided),
@@ -693,6 +802,7 @@ lower_trad_rec_make(L, Name, Provided, Env0, St0) ->
     end, {[], Env0, St0}, DefFields),
     {{tuple, [{lit, Name} | lists:reverse(ElemsIR)]}, Env1, St1}.
 
+-spec lower_trad_rec_get(line(), expr(), Record :: atom(), Field :: atom(), env(), state()) -> {ir(), env(), state()}.
 lower_trad_rec_get(L, Expr, Name, Field, Env0, St0) ->
     DefFields = get_trad_record(Name, L, St0),
     Size = length(DefFields) + 1,
@@ -709,6 +819,7 @@ lower_trad_rec_get(L, Expr, Name, Field, Env0, St0) ->
     ],
     {{bind, RV, E1, {case_e, L, [{var, RV}], Clauses, case_clause}}, Env1, St3}.
 
+-spec lower_trad_rec_upd(line(), expr(), atom(), [{atom(), expr()}], env(), state()) -> {ir(), env(), state()}.
 lower_trad_rec_upd(L, Expr, Name, Updates, Env0, St0) ->
     DefFields = get_trad_record(Name, L, St0),
     Size = length(DefFields) + 1,
@@ -725,6 +836,7 @@ lower_trad_rec_upd(L, Expr, Name, Updates, Env0, St0) ->
 %% Maybe ... Else ... End
 %% ===================================================================
 
+-spec lower_maybe(line(), [expr()], Else :: [clause()], env(), state()) -> {ir(), env(), state()}.
 lower_maybe(L, Exprs, ElseClauses, Env0, St0) ->
     {ElseIR, St1} = case ElseClauses of
         [] -> {none, St0};
@@ -733,6 +845,7 @@ lower_maybe(L, Exprs, ElseClauses, Env0, St0) ->
     {BodyIR, St2} = lower_maybe_seq(L, Exprs, ElseIR, Env0, St1),
     {BodyIR, Env0, St2}.
 
+-spec lower_maybe_seq(line(), [expr(), ...], Else :: none | [ir_clause()], env(), state()) -> {ir(), state()}.
 lower_maybe_seq(L, [{maybe_match, ML, Pat, Expr}], ElseIR, Env0, St0) ->
     {E1, Env1, St1} = lower_expr(Expr, Env0, St0),
     {P1, _Env2, St2} = lower_pat(Pat, Env1, St1),
@@ -763,6 +876,7 @@ lower_maybe_seq(L, [E | Rest], ElseIR, Env0, St0) ->
     {E2, St2} = lower_maybe_seq(L, Rest, ElseIR, Env1, St1),
     {{seq, E1, E2}, St2}.
 
+-spec make_maybe_fail(line(), var_id(), Else :: none | [ir_clause()]) -> ir().
 make_maybe_fail(_L, FailV, none) ->
     {var, FailV};
 make_maybe_fail(L, FailV, ElseClauses) ->
@@ -772,6 +886,7 @@ make_maybe_fail(L, FailV, ElseClauses) ->
 %% Catch Clauses for try ... catch
 %% ===================================================================
 
+-spec lower_catch_clauses([clause()], env(), state()) -> {[ir_clause()], state()}.
 lower_catch_clauses(Clauses, Env0, St0) ->
     lists:mapfoldl(fun({clause, Line, [{catch_pat, _, CP, RP, SP}], Guards, Body}, S0) ->
         {CP1, Env1, S1} = lower_pat(CP, Env0, S0),
@@ -786,6 +901,7 @@ lower_catch_clauses(Clauses, Env0, St0) ->
 %% Lambda / Closure Conversion
 %% ===================================================================
 
+-spec lower_lambda(line(), Name :: none | atom(), [clause(), ...], env(), state()) -> {ir(), env(), state()}.
 lower_lambda(L, SelfName, Clauses, Env0, St0) ->
     {clause, _, FirstPats, _, _} = hd(Clauses),
     Arity = length(FirstPats),
@@ -830,6 +946,7 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
 %% The variables in the head of a fun or in the pattern of a generator are new ones, even if
 %% there are others with the same names around. Those remain as {outer, Name}, as the sizes of
 %% binaries and the keys of maps in the patterns are from outside.
+-spec shadow([expr()], env()) -> env().
 shadow(Pats, Env) ->
     lists:foldl(fun(Name, E) ->
         case maps:take(Name, E) of
@@ -839,11 +956,14 @@ shadow(Pats, Env) ->
     end, Env, lists:foldl(fun pattern_names/2, [], Pats)).
 
 %% What the expressions in a pattern see.
+-spec outside(env()) -> env().
 outside(Env) -> maps:fold(fun({outer, Name}, Id, E) -> E#{Name => Id}; (_, _, E) -> E end, Env, Env).
 
 %% What the guards and the body see.
+-spec visible(env()) -> env().
 visible(Env) -> maps:filter(fun({outer, _}, _) -> false; (_, _) -> true end, Env).
 
+-spec pattern_names(expr() | {map_kv, expr(), expr()}, [atom()]) -> [atom()].
 pattern_names({var, _, Name}, Acc) -> [Name | Acc];
 pattern_names({tuple, _, Ps}, Acc) -> lists:foldl(fun pattern_names/2, Acc, Ps);
 pattern_names({cons, _, H, T}, Acc) -> pattern_names(T, pattern_names(H, Acc));
@@ -856,6 +976,7 @@ pattern_names({rec_make, _, _, _, Fields}, Acc) -> lists:foldl(fun({_, V}, A) ->
 pattern_names(_, Acc) -> Acc.
 
 %% Conservative free-variable collector on AST
+-spec collect_used_vars_clauses([clause()]) -> sets:set(atom()).
 collect_used_vars_clauses(Clauses) ->
     lists:foldl(fun({clause, _, Pats, Guards, Body}, Acc) ->
         S1 = collect_vars_list(Pats, Acc),
@@ -863,9 +984,11 @@ collect_used_vars_clauses(Clauses) ->
         collect_vars_list(Body, S2)
     end, sets:new(), Clauses).
 
+-spec collect_vars_list([expr()], sets:set(atom())) -> sets:set(atom()).
 collect_vars_list(Es, Acc) ->
     lists:foldl(fun collect_vars/2, Acc, Es).
 
+-spec collect_vars(expr(), sets:set(atom())) -> sets:set(atom()).
 collect_vars({var, _, '_'}, Acc) -> Acc;
 collect_vars({var, _, Name}, Acc) -> sets:add_element(Name, Acc);
 collect_vars({tuple, _, Es}, Acc) -> collect_vars_list(Es, Acc);
@@ -927,6 +1050,7 @@ collect_vars({comp, _, Kind, BodyEs, Quals}, Acc) ->
     collect_vars_quals(Quals, A1);
 collect_vars(_, Acc) -> Acc.
 
+-spec collect_vars_quals([kylix_front:qualifier()], sets:set(atom())) -> sets:set(atom()).
 collect_vars_quals([], Acc) -> Acc;
 collect_vars_quals([{gen, map, _, {map_kv, K, V}, Src} | T], Acc) ->
     collect_vars_quals(T, collect_vars(Src, collect_vars(V, collect_vars(K, Acc))));
@@ -941,6 +1065,7 @@ collect_vars_quals([{filter, E} | T], Acc) ->
 %% Comprehensions (List, Binary, Map, Multi-Valued, Strict, Zip, Assign)
 %% ===================================================================
 
+-spec lower_comp(line(), list | bin | map, [expr() | kylix_front:map_field()], [kylix_front:qualifier()], env(), state()) -> {ir(), env(), state()}.
 lower_comp(L, list, BodyEs, Quals, Env0, St0) ->
     {ResIR, St1} = lower_comp_loop(L, list, BodyEs, Quals, Env0, {lit, []}, St0),
     {{call_ext, L, lists, reverse, [ResIR, {lit, []}]}, Env0, St1};
@@ -953,11 +1078,13 @@ lower_comp(L, map, BodyEs, Quals, Env0, St0) ->
 
 %% The variables from outside that a generator needs in its function. Another one there would only cost
 %% a move, and keep a term that the program no longer has.
+-spec comp_free(list | bin | map, [expr() | kylix_front:map_field()], [kylix_front:qualifier()], env()) -> [atom()].
 comp_free(Kind, BodyEs, Quals, Env) ->
     Used = collect_vars({comp, 0, Kind, BodyEs, Quals}, sets:new()),
     lists:sort([Name || Name <- maps:keys(Env), sets:is_element(Name, Used)]).
 
 %% Push the elements onto the reversed accumulator, evaluating them left to right
+-spec lower_comp_elems([expr(), ...], env(), Acc :: ir(), state()) -> {ir(), state()}.
 lower_comp_elems([E], Env, AccIR, St0) ->
     {EIR, _, St1} = lower_expr(E, Env, St0),
     {{cons, EIR, AccIR}, St1};
@@ -968,6 +1095,7 @@ lower_comp_elems([E | Es], Env, AccIR, St0) ->
     {{bind, V, EIR, Rest}, St3}.
 
 %% Base case: no more qualifiers -> add BodyEs into AccIR
+-spec lower_comp_loop(line(), list | bin | map, [expr() | kylix_front:map_field()], [kylix_front:qualifier()], env(), Acc :: ir(), state()) -> {ir(), state()}.
 lower_comp_loop(L, map, BodyEs, [], Env, AccIR, St0) ->
     {Pairs, _, St1} = lower_map_fields(BodyEs, Env, St0),
     {{map_put, L, AccIR, Pairs}, St1};
@@ -1224,6 +1352,7 @@ lower_comp_loop(L, Kind, BodyEs, [{zip, ZipQs} | RestQ], Env0, AccIR, St0) ->
 %% Guard Filter Detection (Erlang treats guard-legal filters as guards)
 %% ===================================================================
 
+-spec is_guard_filter(expr(), state()) -> boolean().
 is_guard_filter({atom, _, _}, _) -> true;
 is_guard_filter({int, _, _}, _) -> true;
 is_guard_filter({float, _, _}, _) -> true;
@@ -1248,6 +1377,7 @@ is_guard_filter({call, _, {remote, {atom, _, erlang}, {atom, _, F}}, Args}, St) 
     is_guard_bif(F, length(Args)) andalso lists:all(fun(E) -> is_guard_filter(E, St) end, Args);
 is_guard_filter(_, _) -> false.
 
+-spec is_guard_bif(atom(), arity()) -> boolean().
 is_guard_bif(abs, 1) -> true;
 is_guard_bif(binary_part, 2) -> true;
 is_guard_bif(binary_part, 3) -> true;
@@ -1297,12 +1427,14 @@ is_guard_bif(_, _) -> false.
 %% Pattern Lowering
 %% ===================================================================
 
+-spec lower_pats([expr()], env(), state()) -> {[ir_pattern()], env(), state()}.
 lower_pats([], Env, St) -> {[], Env, St};
 lower_pats([P | Rest], Env0, St0) ->
     {P1, Env1, St1} = lower_pat(P, Env0, St0),
     {Rest1, Env2, St2} = lower_pats(Rest, Env1, St1),
     {[P1 | Rest1], Env2, St2}.
 
+-spec lower_pat(expr(), env(), state()) -> {ir_pattern(), env(), state()}.
 lower_pat({var, _, '_'}, Env, St) -> {{p_wild}, Env, St};
 lower_pat({var, _, Name}, Env, St) ->
     case maps:find(Name, Env) of
@@ -1382,6 +1514,7 @@ lower_pat(Other, _Env, _St) ->
     throw({compile_error, {unsupported_pattern, Other}}).
 
 %% The size of a segment sees the segments before it, and then what is outside the pattern.
+-spec lower_bin_pat_elems([kylix_front:bin_elem()], SizeEnv :: env(), env(), state()) -> {[{p_bin_seg, line(), ir_pattern(), ir(), bin_spec()}], env(), state()}.
 lower_bin_pat_elems([], _, Env, St) -> {[], Env, St};
 lower_bin_pat_elems([{bin_elem, L, Val, Size, Types} | Rest], SizeEnv, Env0, St0) ->
     {Spec, DefSize} = normalize_bin_spec(Types, Val),
@@ -1398,12 +1531,14 @@ lower_bin_pat_elems([{bin_elem, L, Val, Size, Types} | Rest], SizeEnv, Env0, St0
 %% Guard Lowering
 %% ===================================================================
 
+-spec lower_guard_seq([[expr()]], env(), state()) -> {[[ir_guard()]], state()}.
 lower_guard_seq([], _Env, St) -> {[], St};
 lower_guard_seq(GuardSeq, Env, St) ->
     lists:mapfoldl(fun(Conj, S0) ->
         lists:mapfoldl(fun(G, S1) -> lower_guard_expr(G, Env, S1) end, S0, Conj)
     end, St, GuardSeq).
 
+-spec lower_guard_expr(expr(), env(), state()) -> {ir_guard(), state()}.
 lower_guard_expr({atom, _, A}, _, St) -> {{g_lit, A}, St};
 lower_guard_expr({int, _, N}, _, St) -> {{g_lit, N}, St};
 lower_guard_expr({float, _, F}, _, St) -> {{g_lit, F}, St};
@@ -1530,6 +1665,7 @@ lower_guard_expr(Other, _Env, _St) ->
 %% ===================================================================
 
 %% With -compile(tuple_calls), M:F(A) with a tuple in M is (element(1, M)):F(A, M).
+-spec tuple_call(line(), Module :: ir(), Function :: ir(), [ir()], state()) -> {ir(), state()}.
 tuple_call(L, M, F, Args, St) ->
     {[MV, FV | AVs], St1} = fresh_vars(length(Args) + 2, St),
     Vars = [{var, V} || V <- AVs],
@@ -1538,10 +1674,12 @@ tuple_call(L, M, F, Args, St) ->
         [{ir_clause, L, [{p_lit, true}], [], Tuple}, {ir_clause, L, [{p_wild}], [], {apply_dyn, L, {var, MV}, {var, FV}, Vars}}], case_clause},
     {lists:foldr(fun({V, E}, Body) -> {bind, V, E, Body} end, Case, lists:zip([MV, FV | AVs], [M, F | Args])), St1}.
 
+-spec elements(expr()) -> {ok, [expr()]} | error.
 elements({nil, _}) -> {ok, []};
 elements({cons, _, H, T}) -> case elements(T) of {ok, Es} -> {ok, [H | Es]}; error -> error end;
 elements(_) -> error.
 
+-spec resolve_local_call(line(), atom(), arity(), [ir()], state()) -> ir().
 resolve_local_call(L, F, A, ArgsIR, St) ->
     case sets:is_element({F, A}, maps:get(locals, St)) of
         true -> {call_local, L, F, A, ArgsIR};
@@ -1556,6 +1694,7 @@ resolve_local_call(L, F, A, ArgsIR, St) ->
             end
     end.
 
+-spec is_auto_imported(atom(), arity(), no_auto()) -> boolean().
 is_auto_imported(_F, _A, all) -> false;
 is_auto_imported(F, A, NoAuto) ->
     case sets:is_element({F, A}, NoAuto) of
@@ -1563,6 +1702,7 @@ is_auto_imported(F, A, NoAuto) ->
         false -> is_erlang_auto_bif(F, A)
     end.
 
+-spec is_erlang_auto_bif(atom(), arity()) -> boolean().
 is_erlang_auto_bif(abs, 1) -> true;
 is_erlang_auto_bif(alias, 0) -> true;
 is_erlang_auto_bif(alias, 1) -> true;
@@ -1768,6 +1908,7 @@ is_erlang_auto_bif(_, _) -> false.
     is_port => port, is_reference => reference, is_tuple => tuple}).
 
 %% [{File, [{Location, Module, Description}]}], as erl_lint does. Those of slow constructions are {slow, What, Where}.
+-spec type_warnings([form()], Opts :: [term()]) -> [{file:filename(), [{erl_anno:location(), module(), term()}]}].
 type_warnings(Forms, Opts) ->
     AllOpts = Opts ++ lists:flatten([O || {attribute, _, compile, O} <- Forms]),
     Types = not lists:member(nowarn_types, AllOpts) andalso code:ensure_loaded(erl_types) =:= {module, erl_types},
@@ -1785,6 +1926,7 @@ type_warnings(Forms, Opts) ->
             end
     end.
 
+-spec format_error(term()) -> iolist().
 format_error({argument, F, N, Expected, Got}) ->
     io_lib:format("argument ~w of ~ts expects ~ts, but it is ~ts", [N, call_text(F), type_text(Expected), type_text(Got)]);
 format_error({arguments, F, Got}) ->
@@ -1814,14 +1956,17 @@ format_error({slow, last, V}) ->
 format_error({slow, nth, V}) ->
     io_lib:format("lists:nth/2 goes through ~ts from the start in each turn of the loop: go through the list itself, or use a tuple or a map", [V]).
 
+-spec call_text(mfa() | fa()) -> iolist().
 call_text({erlang, F, A}) -> io_lib:format("~tw/~w", [F, A]);
 call_text({M, F, A}) -> io_lib:format("~tw:~tw/~w", [M, F, A]);
 call_text({F, A}) -> io_lib:format("~tw/~w", [F, A]).
 
+-spec type_text(t()) -> string().
 type_text(T) ->
     Text = lists:flatten(string:replace(erl_types:t_to_string(T), "\n", "", all)),
     case string:length(Text) > 200 of true -> string:slice(Text, 0, 197) ++ "..."; false -> Text end.
 
+-spec check_module([form()], Types :: boolean(), Slow :: boolean()) -> [{file:filename(), [{erl_anno:location(), module(), term()}]}].
 check_module(Forms, Types, Slow) ->
     {attribute, _, module, Mod} = lists:keyfind(module, 3, Forms),
     Functions = #{{F, A} => {L, Cs} || {function, L, F, A, Cs} <- Forms},
@@ -1844,14 +1989,17 @@ check_module(Forms, Types, Slow) ->
     [{File, [W || {F, W} <- Ws, F =:= File]} || File <- lists:usort([F || {F, _} <- Ws])].
 
 %% The functions about which the module asks function_exported/3: it knows that they may not exist.
+-spec asked(term(), [mfa()]) -> [mfa()].
 asked({call, _, {remote, _, {atom, _, erlang}, {atom, _, function_exported}}, [{atom, _, M}, {atom, _, F}, {integer, _, A}]}, Acc) ->
     [{M, F, A} | Acc];
 asked([H | T], Acc) -> asked(T, asked(H, Acc));
 asked(T, Acc) when is_tuple(T) -> asked(tuple_to_list(T), Acc);
 asked(_, Acc) -> Acc.
 
+-spec warn(erl_anno:anno(), term()) -> t().
 warn(Anno, What) -> report(Anno, What), ?ANY.
 
+-spec report(erl_anno:anno(), term()) -> term().
 report(Anno, What) ->
     case erl_anno:generated(Anno) orelse get(types_silent) =:= true of
         true -> ok;
@@ -1859,6 +2007,7 @@ report(Anno, What) ->
     end.
 
 %% What the function returns: what its specification says, or else what its clauses do.
+-spec result_of(fa()) -> t().
 result_of(FA) ->
     case get({types_result, FA}) of
         undefined ->
@@ -1873,6 +2022,7 @@ result_of(FA) ->
         Result -> Result
     end.
 
+-spec check_function(fa(), {erl_anno:anno(), [form()]}) -> t().
 check_function({_, Arity} = FA, {_, Clauses}) ->
     {Args, Result, Expected} = case spec_of(get(types_module), FA) of
         none -> {lists:duplicate(Arity, ?ANY), none, none};
@@ -1883,6 +2033,7 @@ check_function({_, Arity} = FA, {_, Clauses}) ->
     {T, _} = check_clauses(Clauses, Args, #{}, Expected, none),
     case Result of none -> erl_types:t_limit(T, 5); {spec, S} -> S end.
 
+-spec transpose([[T]], Size :: non_neg_integer()) -> [[T]].
 transpose(Lists, Size) -> [[lists:nth(N, L) || L <- Lists] || N <- lists:seq(1, Size)].
 
 %% -------------------------------------------------------------------
@@ -1891,6 +2042,7 @@ transpose(Lists, Size) -> [[lists:nth(N, L) || L <- Lists] || N <- lists:seq(1, 
 
 %% The type of the result and the environment after the clauses. Tail is {FA, Type} when the value is what the function
 %% returns. Source is the expression whose value the clauses match: they say something about its variables too.
+-spec check_clauses([form()], [t()], types(), tail(), Source :: none | form()) -> {t(), types()}.
 check_clauses(Clauses, Types, Env, Tail, Source) ->
     {Results, _} = lists:mapfoldl(fun({clause, _, Pats, Guards, Body}, Left) ->
         %% What the clauses above take does not get here. When nothing is left the clause is a precaution.
@@ -1913,12 +2065,14 @@ check_clauses(Clauses, Types, Env, Tail, Source) ->
     join(Results, Env).
 
 %% In an `if`, a clause knows that the tests of those above failed.
+-spec check_if([form()], types(), tail()) -> [{t(), types()}].
 check_if([], Env, _) -> [{?NONE, Env}];
 check_if([{clause, _, [], Guards, Body} | Cs], Env, Tail) ->
     First = case guards(Guards, Env) of none -> {?NONE, Env}; Env1 -> check_body(Body, Env1, Tail) end,
     Others = case Guards of [[Test]] -> guard(Test, Env, false); _ -> Env end,
     [First | case Others of none -> []; _ -> check_if(Cs, Others, Tail) end].
 
+-spec warn_pattern([form()], [t()], types()) -> term().
 warn_pattern(Pats, Types, Env) ->
     case [{P, T} || {P, T} <- lists:zip(Pats, Types), bind(P, T, Env) =:= none] of
         [{P, T} | _] -> warn(element(2, P), {pattern, T});
@@ -1926,15 +2080,18 @@ warn_pattern(Pats, Types, Env) ->
     end.
 
 %% After alternative paths: those that end do not matter.
+-spec join([{t(), types()}], types()) -> {t(), types()}.
 join(Results, Env0) ->
     case [R || {T, _} = R <- Results, T =/= ?NONE] of
         [] -> {?NONE, Env0};
         [{T0, E0} | Rs] -> lists:foldl(fun({T, E}, {TA, EA}) -> {erl_types:t_sup(T, TA), join_env(E, EA)} end, {T0, E0}, Rs)
     end.
 
+-spec join_env(types(), types()) -> types().
 join_env(E, E) -> E;
 join_env(E1, E2) -> maps:intersect_with(fun(_, T, T) -> T; (_, T1, T2) -> erl_types:t_sup(T1, T2) end, E1, E2).
 
+-spec check_body([form(), ...], types(), tail()) -> {t(), types()}.
 check_body([E], Env, Tail) -> check_expr(E, Env, Tail);
 check_body([E | Es], Env, Tail) ->
     case check_expr(E, Env, none) of
@@ -1943,12 +2100,14 @@ check_body([E | Es], Env, Tail) ->
     end.
 
 %% When `case is_atom(X) of true ->`, in the clause X is an atom.
+-spec assume(Source :: none | form(), [form()], types()) -> types().
 assume(none, _, Env) -> Env;
 assume(E, [{atom, _, Bool}], Env) when is_boolean(Bool) ->
     case guard(E, Env, Bool) of none -> Env; Env1 -> Env1 end;
 assume(_, _, Env) -> Env.
 
 %% The variables of the expression have what the pattern found.
+-spec narrow(none | form(), [t()], types()) -> types().
 narrow({var, _, V}, [T], Env) when is_map_key(V, Env) -> Env#{V := T};
 narrow({match, _, P, E}, Ts, Env) -> narrow(P, Ts, narrow(E, Ts, Env));
 narrow({tuple, _, Es}, [T], Env) ->
@@ -1964,10 +2123,12 @@ narrow({tuple, _, Es}, [T], Env) ->
 narrow(_, _, Env) -> Env.
 
 %% What is left of the types after a clause without guards. A pattern takes all of a type only when nothing in it can fail.
+-spec rest_of([form()], [t()]) -> [t()].
 rest_of([P], [T]) ->
     case taken(P) of none -> [T]; Taken -> [erl_types:t_subtract(T, Taken)] end;
 rest_of(_, Ts) -> Ts.
 
+-spec taken(form()) -> t().
 taken({var, _, '_'}) -> ?ANY;
 taken({atom, _, A}) -> erl_types:t_atom(A);
 taken({nil, _}) -> erl_types:t_nil();
@@ -1977,6 +2138,7 @@ taken({tuple, _, Ps}) ->
     case lists:member(none, Ts) of true -> none; false -> erl_types:t_tuple(Ts) end;
 taken(_) -> none.
 
+-spec bind_all([form()], [t()], types()) -> {[t()], types()} | none.
 bind_all([], _, Env) -> {[], Env};
 bind_all([P | Ps], [T | Ts], Env) ->
     case bind(P, T, Env) of
@@ -1985,6 +2147,7 @@ bind_all([P | Ps], [T | Ts], Env) ->
     end.
 
 %% The part of the type that the pattern matches, and what its variables have then.
+-spec bind(form(), t(), types()) -> {t(), types()} | none.
 bind(_, ?NONE, _) -> none;
 bind({var, _, '_'}, T, Env) -> {T, Env};
 bind({var, _, V}, T, Env) ->
@@ -2064,12 +2227,14 @@ bind(P, T, Env) ->
     case erl_types:t_inf(T, quiet_type(P, Env)) of ?NONE -> none; T1 -> {T1, Env} end.
 
 %% A sequence of alternatives, each a list of tests. none: it never succeeds.
+-spec guards([[form()]], types()) -> types() | none.
 guards([], Env) -> Env;
 guards(Alternatives, Env) ->
     Found = [{?ANY, E} || Tests <- Alternatives, E <- [lists:foldl(fun(_, none) -> none; (G, E) -> guard(G, E, true) end, Env, Tests)], E =/= none],
     case Found of [] -> none; _ -> element(2, join(Found, Env)) end.
 
 %% The environment when the test gives this answer.
+-spec guard(form(), types(), Answer :: boolean()) -> types() | none.
 guard({op, _, And, A, B}, Env, true) when And =:= 'andalso'; And =:= 'and' ->
     case guard(A, Env, true) of none -> none; Env1 -> guard(B, Env1, true) end;
 guard({op, _, Or, A, B}, Env, false) when Or =:= 'orelse'; Or =:= 'or' ->
@@ -2100,9 +2265,11 @@ guard({atom, _, Bool}, _, Answer) when is_boolean(Bool), Bool =/= Answer -> none
 guard({var, _, V}, Env, Answer) when is_map_key(V, Env) -> refine(V, erl_types:t_inf(maps:get(V, Env), erl_types:t_atom(Answer)), Env);
 guard(_, Env, _) -> Env.
 
+-spec refine(atom(), t(), types()) -> types() | none.
 refine(_, ?NONE, _) -> none;
 refine(V, T, Env) -> Env#{V := T}.
 
+-spec equal(form(), form(), types(), Answer :: boolean(), '=:=' | '==') -> types() | none.
 equal({var, _, V} = A, B, Env, true, Op) when is_map_key(V, Env) ->
     case {quiet_type(B, Env), Op} of
         {T, '=:='} ->
@@ -2123,6 +2290,7 @@ equal(_, _, Env, _, _) -> Env.
 %% Expressions
 %% -------------------------------------------------------------------
 
+-spec quiet_type(form(), types()) -> t().
 quiet_type(E, Env) ->
     Before = put(types_silent, true),
     {T, _} = check_expr(E, Env, none),
@@ -2130,6 +2298,7 @@ quiet_type(E, Env) ->
     case T of ?NONE -> ?ANY; _ -> T end.
 
 %% {Type, Environment}.
+-spec check_expr(form(), types(), tail()) -> {t(), types()}.
 check_expr({'case', _, E, Clauses}, Env, Tail) ->
     case check_expr(E, Env, none) of
         {?NONE, _} = None -> None;
@@ -2173,9 +2342,11 @@ check_expr(E, Env, Tail) ->
     {T, Env1}.
 
 %% The first column of the expression, which for an operator is not the one of its form.
+-spec anno(form()) -> erl_anno:anno().
 anno({op, _, _, A, _}) -> anno(A);
 anno(E) -> element(2, E).
 
+-spec check_maybe([form()], types()) -> term().
 check_maybe([], _) -> ok;
 check_maybe([{maybe_match, _, P, E} | Es], Env) ->
     {T, Env1} = check_expr(E, Env, none),
@@ -2187,6 +2358,7 @@ check_maybe([{maybe_match, _, P, E} | Es], Env) ->
 check_maybe([E | Es], Env) ->
     case check_expr(E, Env, none) of {?NONE, _} -> ok; {_, Env1} -> check_maybe(Es, Env1) end.
 
+-spec expr(form(), types()) -> {t(), types()}.
 expr({var, _, V}, Env) -> {maps:get(V, Env, ?ANY), Env};
 expr({string, _, S}, Env) when length(S) > 40 -> {builtin(nonempty_string, []), Env};
 expr({Kind, _, Value}, Env) when Kind =:= atom; Kind =:= integer; Kind =:= char; Kind =:= float; Kind =:= string ->
@@ -2308,6 +2480,7 @@ expr({mc, _, {map_field_assoc, L, K, V}, Qs}, Env) ->
 expr(_, Env) -> {?ANY, Env}.
 
 %% The expressions, and then a function of their types.
+-spec with([form()], types(), fun(([t()]) -> R)) -> {none | R, types()}.
 with(Es, Env, F) ->
     {Ts, Env1} = lists:mapfoldl(fun(E, Acc) ->
         {T, Acc1} = check_expr(E, Acc, none),
@@ -2316,6 +2489,7 @@ with(Es, Env, F) ->
     case lists:member(?NONE, Ts) of true -> {?NONE, Env1}; false -> {F(Ts), Env1} end.
 
 %% The type of the value inside what is expected; a warning when there is nothing of it there.
+-spec expects(form(), What :: iodata(), Expected :: t(), t()) -> t().
 expects(_, _, _, ?NONE) -> ?NONE;
 expects(E, What, Expected, T) ->
     case erl_types:t_inf(T, Expected) of
@@ -2323,6 +2497,7 @@ expects(E, What, Expected, T) ->
         T1 -> T1
     end.
 
+-spec map_fields([form()], t(), types()) -> {t(), types()}.
 map_fields(Fields, T0, Env0) ->
     lists:foldl(fun({_, _, K, V}, {Map, Env}) ->
         case with([K, V], Env, fun(Ts) -> Ts end) of
@@ -2332,6 +2507,7 @@ map_fields(Fields, T0, Env0) ->
         end
     end, {T0, Env0}, Fields).
 
+-spec record_values(atom(), [form()], [{atom(), t()}], types()) -> {#{atom() => t()}, types()}.
 record_values(Name, Fields, Declared, Env) ->
     lists:foldl(fun({record_field, _, {_, _, F}, E}, {Acc, Env1}) ->
         {T, Env2} = check_expr(E, Env1, none),
@@ -2345,6 +2521,7 @@ record_values(Name, Fields, Declared, Env) ->
     end, {#{}, Env}, Fields).
 
 %% The types of the fields that the value has.
+-spec record_part(form(), atom(), [{atom(), t()}], t()) -> [t()].
 record_part(E, Name, Declared, T) ->
     Shape = erl_types:t_tuple([erl_types:t_atom(Name) | [?ANY || _ <- Declared]]),
     case expects(E, io_lib:format("the record ~tw", [Name]), Shape, T) of
@@ -2352,17 +2529,20 @@ record_part(E, Name, Declared, T) ->
         T1 -> tl(erl_types:t_tuple_args(T1))
     end.
 
+-spec closure([form()], arity(), types()) -> t().
 closure(Clauses, Arity, Env0) ->
     %% Its arguments are variables of its own.
     Env = maps:without(variables([Pats || {clause, _, Pats, _, _} <- Clauses]), Env0),
     {T, _} = check_clauses(Clauses, lists:duplicate(Arity, ?ANY), Env, none, none),
     erl_types:t_fun(Arity, case T of ?NONE -> ?ANY; _ -> erl_types:t_limit(T, 4) end).
 
+-spec variables(term()) -> [atom()].
 variables({var, _, V}) -> [V];
 variables(T) when is_tuple(T) -> variables(tuple_to_list(T));
 variables([H | T]) -> variables(H) ++ variables(T);
 variables(_) -> [].
 
+-spec comprehension(form() | [form()], [form()], types()) -> t().
 comprehension(E, Qs, Env0) ->
     case qualifiers(Qs, Env0) of
         none -> ?ANY;
@@ -2371,6 +2551,7 @@ comprehension(E, Qs, Env0) ->
             case check_body(Es, Env, none) of {?NONE, _} -> ?ANY; {T, _} -> erl_types:t_limit(T, 5) end
     end.
 
+-spec qualifiers([form()], types()) -> types() | none.
 qualifiers([], Env) -> Env;
 qualifiers([{zip, _, Gs} | Qs], Env) -> qualifiers(Gs ++ Qs, Env);
 qualifiers([{G, _, P, E} | Qs], Env) when G =:= generate; G =:= generate_strict; G =:= b_generate; G =:= b_generate_strict; G =:= m_generate; G =:= m_generate_strict ->
@@ -2393,6 +2574,7 @@ qualifiers([Filter | Qs], Env) ->
     expects(Filter, "a filter", erl_types:t_boolean(), T),
     case guard(Filter, Env1, true) of none -> none; Env2 -> qualifiers(Qs, Env2) end.
 
+-spec operator(atom(), [form()], [t()]) -> t().
 operator(Op, Es, Ts) ->
     Arity = length(Ts),
     case erl_bif_types:arg_types(erlang, Op, Arity) of
@@ -2407,9 +2589,11 @@ operator(Op, Es, Ts) ->
             end
     end.
 
+-spec known(t()) -> t().
 known(?NONE) -> ?ANY;
 known(T) -> T.
 
+-spec call_type(module(), atom(), [form()], [t()], Call :: form()) -> t().
 call_type(M, F, Args, Ts, Call) ->
     Arity = length(Ts),
     Mfa = {M, F, Arity},
@@ -2446,6 +2630,7 @@ call_type(M, F, Args, Ts, Call) ->
             end
     end.
 
+-spec mismatch(mfa() | fa(), [form()], Expected :: [t()], [t()]) -> ok | warned.
 mismatch(F, Args, Expected, Ts) ->
     case [{E, N, X, T} || {N, {E, X, T}} <- lists:enumerate(lists:zip3(Args, Expected, Ts)), erl_types:t_inf(X, T) =:= ?NONE] of
         [] -> ok;
@@ -2457,6 +2642,7 @@ mismatch(F, Args, Expected, Ts) ->
 %% -------------------------------------------------------------------
 
 %% What a module says about itself: #{types, records, specs, exports}, or none.
+-spec info(module()) -> info() | none.
 info(Mod) ->
     case get({types_info, Mod}) of
         undefined ->
@@ -2466,6 +2652,7 @@ info(Mod) ->
         Info -> Info
     end.
 
+-spec info_of_forms([form()]) -> info().
 info_of_forms(Forms) ->
     #{types => #{{Name, length(Vars)} => {[V || {var, _, V} <- Vars], T} || {attribute, _, Kind, {Name, T, Vars}} <- Forms, Kind =:= type orelse Kind =:= opaque orelse Kind =:= nominal},
       records => #{Name => Fields || {attribute, _, record, {Name, Fields}} <- Forms},
@@ -2473,6 +2660,7 @@ info_of_forms(Forms) ->
       exports => all}.
 
 %% The modules of the project are found when their .beam is there already. One older than its source says nothing.
+-spec read_info(module()) -> info().
 read_info(Mod) ->
     Path = case code:which(Mod) of
         preloaded -> filename:join([code:lib_dir(erts), "ebin", atom_to_list(Mod) ++ ".beam"]);
@@ -2492,6 +2680,7 @@ read_info(Mod) ->
     Info#{exports => case System of true -> Exports; false -> all end}.
 
 %% Only the installation is certain to be the one that the program will use.
+-spec exists(module(), atom(), arity(), erl_anno:anno()) -> boolean().
 exists(M, F, A, Anno) ->
     case M =/= get(types_module) andalso info(M) of
         #{exports := Exports} when is_list(Exports) ->
@@ -2506,6 +2695,7 @@ exists(M, F, A, Anno) ->
     end.
 
 %% The clauses of a specification, [{ArgumentTypes, ResultType}], or none.
+-spec spec_of(module(), fa()) -> spec().
 spec_of(M, FA) ->
     case get({types_spec, M, FA}) of
         undefined ->
@@ -2518,17 +2708,20 @@ spec_of(M, FA) ->
         Spec -> Spec
     end.
 
+-spec spec_clause(form(), context()) -> {[t()], t()}.
 spec_clause({type, _, bounded_fun, [Fun, Constraints]}, C) ->
     Vars = #{V => {form, T} || {type, _, constraint, [{atom, _, is_subtype}, [{var, _, V}, T]]} <- Constraints},
     spec_clause(Fun, C#{vars := Vars});
 spec_clause({type, _, 'fun', [{type, _, product, As}, R]}, C) -> {[type(A, C) || A <- As], type(R, C)}.
 
+-spec record_fields(atom()) -> [{atom(), t()}] | none.
 record_fields(Name) ->
     case info(get(types_module)) of
         #{records := #{Name := Fields}} -> declared(Name, Fields, #{module => get(types_module), vars => #{}, depth => 5});
         _ -> none
     end.
 
+-spec declared(atom(), [form()], context()) -> [{atom(), t()}].
 declared(Name, Fields, #{module := M, depth := D} = C) ->
     case get({types_record, M, Name, D}) of
         undefined ->
@@ -2541,9 +2734,11 @@ declared(Name, Fields, #{module := M, depth := D} = C) ->
         Ts -> Ts
     end.
 
+-spec field_name(form()) -> atom().
 field_name(F) -> element(3, element(3, F)).
 
 %% A type as written, into one of erl_types. What is not known, or too deep, is any().
+-spec type(form(), context()) -> t().
 type({ann_type, _, [_, T]}, C) -> type(T, C);
 type({paren_type, _, [T]}, C) -> type(T, C);
 type({atom, _, A}, _) -> erl_types:t_atom(A);
@@ -2584,9 +2779,12 @@ type({user_type, _, Name, Args}, #{module := M} = C) -> named(M, Name, [type(A, 
 type({remote_type, _, [{atom, _, M}, {atom, _, Name}, Args]}, C) -> named(M, Name, [type(A, C) || A <- Args], C);
 type(_, _) -> ?ANY.
 
+-spec number(form()) -> integer().
 number(E) -> {integer, _, N} = erl_eval:partial_eval(E), N.
+-spec constant(form()) -> t().
 constant(E) -> erl_types:t_integer(number(E)).
 
+-spec named(module(), atom(), [t()], context()) -> t().
 named(M, Name, Args, #{depth := D}) ->
     Key = {types_named, M, Name, Args, D},
     case get(Key) of
@@ -2605,10 +2803,12 @@ named(M, Name, Args, #{depth := D}) ->
 
 %% A type that contains itself in many places, as that of a syntax tree, grows by all of them at each level: it keeps
 %% the levels that fit in LIMIT words. Every part of T went through here before, and so T is never huge.
+-spec fit(t(), Levels :: pos_integer()) -> t().
 fit(T, Levels) ->
     T1 = erl_types:t_limit(T, Levels),
     case Levels > 1 andalso erts_debug:flat_size(T1) > ?TYPE_LIMIT of true -> fit(T1, Levels - 1); false -> T1 end.
 
+-spec builtin(atom(), [t()]) -> t().
 builtin(list, [T]) -> erl_types:t_list(T);
 builtin(nonempty_list, [T]) -> erl_types:t_nonempty_list(T);
 builtin(maybe_improper_list, [_, _]) -> erl_types:t_maybe_improper_list();
@@ -2656,6 +2856,7 @@ builtin(Name, []) ->
 builtin(_, _) -> ?ANY.
 
 %% A part of a binary: what it accepts (any), or what it gives in a pattern (value).
+-spec segment_type(default | [term()], any | value) -> t().
 segment_type(Types, Use) ->
     Has = fun(Names) -> is_list(Types) andalso lists:any(fun(N) -> lists:member(N, Types) end, Names) end,
     case {Has([binary, bytes]), Has([bitstring, bits]), Has([float]), Has([signed])} of
@@ -2681,12 +2882,14 @@ segment_type(Types, Use) ->
 -define(LOOPS, [{lists, Fn} || Fn <- [map, foreach, filter, filtermap, flatmap, any, all, partition, mapfoldl, mapfoldr, foldl, foldr]]
     ++ [{maps, Fn} || Fn <- [map, filter, filtermap, foreach, fold]]).
 
+-spec slow_function(fa(), [form()]) -> ok.
 slow_function({F, A}, Clauses) ->
     put(types_function, {F, A}), put(types_silent, false),
     slow_loop({atom, F}, A, Clauses),
     slow_inside(Clauses).
 
 %% The loops inside the function: funs and comprehensions.
+-spec slow_inside(term()) -> ok.
 slow_inside({named_fun, _, Name, [{clause, _, Ps, _, _} | _] = Cs}) ->
     slow_loop({var, Name}, length(Ps), Cs),
     slow_inside(Cs);
@@ -2707,21 +2910,25 @@ slow_inside([H | T]) -> slow_inside(H), slow_inside(T);
 slow_inside(T) when is_tuple(T) -> slow_inside(tuple_to_list(T));
 slow_inside(_) -> ok.
 
+-spec written(form()) -> boolean().
 written({nil, _}) -> true;
 written({cons, _, _, T}) -> written(T);
 written({string, _, _}) -> true;
 written(_) -> false.
 
 %% The accumulator is the last argument in all of the folds.
+-spec slow_fold(form()) -> [term()].
 slow_fold({clause, _, Ps, _, Body}) ->
     P = lists:last(Ps),
     [grows(P, E, Seen, true, 3) || {E, Seen} <- tails(Body, [])].
 
 %% What is repeated goes through a list that comes from outside, always the same.
+-spec slow_outer([form()]) -> [term()].
 slow_outer(Es) ->
     Inside = bound(Es, []),
     [report(L, {slow, Walk, V}) || {L, Walk, V} <- walks(Es, []), not lists:member(V, Inside)].
 
+-spec slow_loop({atom | var, atom()}, arity(), [form()]) -> ok.
 slow_loop(Name, Arity, Clauses) ->
     Loops = lists:append([[{Ps, Guards, E, Seen} || {E, Seen} <- tails(Body, [Gs])]
         || {clause, _, Ps, Gs, Body, Guards} <- with_guards(Clauses, [])]),
@@ -2737,6 +2944,7 @@ slow_loop(Name, Arity, Clauses) ->
         end
     end, Loops).
 
+-spec slow_turn([form()], [form()], Guards :: [{[form()], term()}], seen()) -> [ok].
 slow_turn(Ps, Args, Guards, Seen) ->
     Pairs = lists:zip(Ps, Args),
     Walking = lists:any(fun({P, Arg}) -> advances(P, Arg) end, Pairs),
@@ -2752,6 +2960,7 @@ slow_turn(Ps, Args, Guards, Seen) ->
     end, [{Ps, [Args | Seen]} | Guards]) || Walking, not lists:member('receive', Seen)].
 
 %% f([H | T]) -> f(T) ++ [H].
+-spec slow_result(form(), {atom | var, atom()}, arity(), [form()], seen()) -> term().
 slow_result(E, Name, Arity, Ps, Seen) ->
     maybe
         {L, Left, Right} ?= append_of(E),
@@ -2761,6 +2970,7 @@ slow_result(E, Name, Arity, Ps, Seen) ->
         report(L, {slow, result, get(types_function)})
     end.
 
+-spec calls_itself(term(), {atom | var, atom()}, arity()) -> boolean().
 calls_itself(E, Name, Arity) ->
     self_call(E, Name, Arity) =/= false orelse case E of
         [H | T] -> calls_itself(H, Name, Arity) orelse calls_itself(T, Name, Arity);
@@ -2768,20 +2978,24 @@ calls_itself(E, Name, Arity) ->
         _ -> false
     end.
 
+-spec self_call(term(), {atom | var, atom()}, arity()) -> {true, [form()]} | false.
 self_call({call, _, {Kind, _, Name}, Args}, {Kind, Name}, Arity) when length(Args) =:= Arity -> {true, Args};
 self_call(_, _, _) -> false.
 
 %% Each clause with the guards that were tried before it, each with its arguments.
+-spec with_guards([form()], [{[form()], term()}]) -> [{clause, erl_anno:anno(), [form()], term(), [form()], [{[form()], term()}]}].
 with_guards([{clause, L, Ps, Gs, Body} | Cs], Before) ->
     Tried = [G || {Ps1, _} = G <- Before, not lists:any(fun({P1, P}) -> clash(P1, P) end, lists:zip(Ps1, Ps))],
     [{clause, L, Ps, Gs, Body, Tried} | with_guards(Cs, [{Ps, Gs} | Before])];
 with_guards([], _) -> [].
 
 %% The expressions that can be the last one, each with what is evaluated before it.
+-spec tails([form()], seen()) -> [{form(), seen()}].
 tails([E], Seen) -> tail(E, Seen);
 tails([E | Es], Seen) -> tails(Es, [E | Seen]);
 tails([], _) -> [].
 
+-spec tail(form(), seen()) -> [{form(), seen()}].
 tail({'case', _, E, Cs}, Seen) -> tail_clauses(Cs, [E | Seen]);
 tail({'if', _, Cs}, Seen) -> tail_clauses(Cs, Seen);
 tail({block, _, Es}, Seen) -> tails(Es, Seen);
@@ -2791,9 +3005,11 @@ tail({'try', _, Es, Cs, Catches, _}, Seen) -> tail_clauses(Cs, lists:reverse(Es,
 tail({op, _, Op, A, B}, Seen) when Op =:= 'andalso'; Op =:= 'orelse' -> tail(B, [A | Seen]);
 tail(E, Seen) -> [{E, Seen}].
 
+-spec tail_clauses([form()], seen()) -> [{form(), seen()}].
 tail_clauses(Cs, Seen) -> lists:append([tails(Body, [Gs | Seen]) || {clause, _, _, Gs, Body} <- Cs]).
 
 %% A variable is what was matched with it.
+-spec resolve(form(), seen()) -> form().
 resolve({var, _, V} = E, Seen) ->
     case lists:partition(fun({match, _, {var, _, V1}, _}) -> V1 =:= V; (_) -> false end, Seen) of
         {[{match, _, _, X} | _], Others} -> resolve(X, Others);
@@ -2803,6 +3019,7 @@ resolve(E, _) -> E.
 
 %% Warns when the next value of an accumulator copies the one it has. Walking: the loop goes through something. Without
 %% that, what is added has to come from outside, and a binary may be the digits of a number.
+-spec grows(form(), form(), seen(), Walking :: boolean(), Depth :: non_neg_integer()) -> term().
 grows(_, _, _, _, 0) -> ok;
 grows({tuple, _, Ps}, {tuple, _, Es}, Seen, Walking, Depth) when length(Ps) =:= length(Es) ->
     [grows(P, E, Seen, Walking, Depth) || {P, E} <- lists:zip(Ps, Es)];
@@ -2827,23 +3044,27 @@ grows(P, E, Seen, Walking, Depth) ->
             end
     end.
 
+-spec leftmost(form(), seen()) -> atom().
 leftmost(E, Seen) ->
     case resolve(E, Seen) of
         {var, _, V} -> V;
         X -> case append_of(X) of {_, Left, _} -> leftmost(Left, Seen); false -> none end
     end.
 
+-spec append_of(form()) -> {erl_anno:anno(), form(), form()} | false.
 append_of({op, L, '++', A, B}) -> {L, A, B};
 append_of({call, L, {remote, _, {atom, _, lists}, {atom, _, append}}, [A, B]}) -> {L, A, B};
 append_of({call, L, {remote, _, {atom, _, lists}, {atom, _, append}}, [{cons, _, A, B}]}) -> {L, A, B};
 append_of(_) -> false.
 
+-spec calls(term()) -> boolean().
 calls({call, _, _, _}) -> true;
 calls([H | T]) -> calls(H) orelse calls(T);
 calls(T) when is_tuple(T) -> calls(tuple_to_list(T));
 calls(_) -> false.
 
 %% The calls that go through a list held by a variable.
+-spec walks(term(), [{erl_anno:anno(), length | last | nth, atom()}]) -> [{erl_anno:anno(), length | last | nth, atom()}].
 walks({call, L, F, Args} = Call, Acc) ->
     Acc1 = case {F, Args} of
         {{atom, _, length}, [{var, _, V}]} ->
@@ -2859,6 +3080,7 @@ walks(T, Acc) when is_tuple(T) -> walks(tuple_to_list(T), Acc);
 walks(_, Acc) -> Acc.
 
 %% The variables of all patterns.
+-spec bound(term(), [atom()]) -> [atom()].
 bound({match, _, P, E}, Acc) -> bound(E, variables(P, Acc));
 bound({clause, _, Ps, Gs, Body}, Acc) -> bound([Gs, Body], variables(Ps, Acc));
 bound({G, _, P, E}, Acc) when G =:= generate; G =:= b_generate; G =:= m_generate;
@@ -2867,37 +3089,44 @@ bound([H | T], Acc) -> bound(T, bound(H, Acc));
 bound(T, Acc) when is_tuple(T) -> bound(tuple_to_list(T), Acc);
 bound(_, Acc) -> Acc.
 
+-spec variables(term(), [atom()]) -> [atom()].
 variables({var, _, V}, Acc) -> [V | Acc];
 variables([H | T], Acc) -> variables(T, variables(H, Acc));
 variables(T, Acc) when is_tuple(T) -> variables(tuple_to_list(T), Acc);
 variables(_, Acc) -> Acc.
 
 %% The names that a pattern gives to all of the value, and those of the list or of what follows its first elements.
+-spec whole_names(form()) -> [atom()].
 whole_names({var, _, '_'}) -> [];
 whole_names({var, _, V}) -> [V];
 whole_names({match, _, A, B}) -> whole_names(A) ++ whole_names(B);
 whole_names(_) -> [].
 
+-spec list_names(form()) -> [atom()].
 list_names({match, _, A, B}) -> list_names(A) ++ list_names(B);
 list_names({cons, _, _, T}) -> list_names(T);
 list_names(P) -> whole_names(P).
 
+-spec same_list(form(), form()) -> boolean().
 same_list(P, {cons, _, _, T}) -> same_list(P, T);
 same_list(P, {var, _, V}) -> lists:member(V, list_names(P));
 same_list(_, _) -> false.
 
 %% The argument is what follows the first elements of the list or of the binary, or a counter.
+-spec advances(form(), form()) -> boolean().
 advances(P, {var, _, V}) -> lists:member(V, rest_names(P));
 advances(P, {op, _, Op, {var, _, V}, {integer, _, _}}) when Op =:= '+'; Op =:= '-' -> lists:member(V, whole_names(P));
 advances(P, {call, _, {atom, _, tl}, [{var, _, V}]}) -> lists:member(V, whole_names(P));
 advances(_, _) -> false.
 
+-spec rest_names(form()) -> [atom()].
 rest_names({match, _, A, B}) -> rest_names(A) ++ rest_names(B);
 rest_names({cons, _, _, T}) -> list_names(T);
 rest_names({bin, _, [_, _ | _] = Es}) -> case lists:last(Es) of {bin_element, _, E, _, _} -> whole_names(E); _ -> [] end;
 rest_names(_) -> [].
 
 %% Whether the two, patterns or expressions, certainly have different values.
+-spec clash(form(), form()) -> boolean().
 clash({match, _, A, B}, E) -> clash(A, E) orelse clash(B, E);
 clash(P, {match, _, A, B}) -> clash(P, A) orelse clash(P, B);
 clash(A, B) ->
@@ -2910,6 +3139,7 @@ clash(A, B) ->
         {S, S1} -> S =/= S1
     end.
 
+-spec shape(form()) -> any | binary | cons | map | nil | {atom, atom()} | {integer, any | integer()} | {tuple, arity()}.
 shape({atom, _, A}) -> {atom, A};
 shape({integer, _, I}) -> {integer, I};
 shape({op, _, '-', {integer, _, I}}) -> {integer, -I};

@@ -4,11 +4,66 @@
 %%%-------------------------------------------------------------------
 -module(kylix_front).
 -export([parse_file/2, parse_string/3, parse_abs_forms/2, lint_forms/1, scan/1]).
+-export_type([line/0, fa/0, expr/0, clause/0, map_field/0, bin_elem/0, qualifier/0, record_module/0, field_defs/0, module_ast/0]).
+
+%% ===================================================================
+%% Types: what goes from one step to the next
+%% ===================================================================
+
+-type line() :: non_neg_integer().
+-type fa() :: {Function :: atom(), arity()}.
+
+%% From the scanner. Those without a value are the symbols and the reserved words: {'(', 3}.
+-type token() :: {atom(), line()} | {atom | var | int | float | str | bin_lit, line(), term()}.
+-type tokens() :: [token()].
+-type scan_error() :: {error, {lex, line(), Reason :: term()}}.
+
+%% The syntax tree. A pattern is written as an expression, so it is one here too.
+-type expr() :: {atom, line(), atom()} | {int, line(), integer()} | {float, line(), float()} | {str, line(), string()}
+    | {bin_lit, line(), binary()} | {nil, line()} | {var, line(), atom()} | {tuple, line(), [expr()]} | {cons, line(), expr(), expr()}
+    | {map, line(), none | expr(), [map_field()]} | {bin, line(), [bin_elem()]}
+    | {rec_make, line(), record_module(), atom(), [{atom(), expr()}]} | {rec_upd, line(), expr(), record_module(), atom(), [{atom(), expr()}]}
+    | {rec_get, line(), expr(), record_module(), Record :: atom(), Field :: atom()} | {rec_idx, line(), Record :: atom(), Field :: atom()}
+    | {unop, line(), atom(), expr()} | {binop, line(), atom(), expr(), expr()} | {match, line(), expr(), expr()} | {maybe_match, line(), expr(), expr()}
+    | {call, line(), {local, atom()} | {remote, expr(), expr()} | {expr, expr()}, [expr()]}
+    | {block, line(), [expr()]} | {case_e, line(), expr(), [clause()]} | {if_e, line(), [clause()]}
+    | {receive_e, line(), [clause()], none | {Timeout :: expr(), [expr()]}}
+    | {try_e, line(), Body :: [expr()], Of :: [clause()], Catch :: [clause()], After :: [expr()]} | {catch_e, line(), expr()}
+    | {catch_pat, line(), Class :: expr(), Reason :: expr(), Stack :: expr()} | {maybe_e, line(), [expr()], Else :: [clause()]}
+    | {fun_ref, line(), atom(), arity()} | {fun_ext, line(), expr(), expr(), expr()} | {fun_e, line(), Name :: none | atom(), [clause()]}
+    | {comp, line(), list | bin, [expr()], [qualifier()]} | {comp, line(), map, [map_field()], [qualifier()]}.
+-type clause() :: {clause, line(), Patterns :: [expr()], guards(), Body :: [expr()]}.
+-type guards() :: [[expr()]].
+-type map_field() :: {assoc | exact, expr(), expr()}.
+-type bin_elem() :: {bin_elem, line(), expr(), Size :: default | expr(), Types :: default | [atom() | {unit, pos_integer()}]}.
+-type qualifier() :: {gen, list | bin, relaxed | strict, expr(), expr()} | {gen, map, relaxed | strict, {map_kv, expr(), expr()}, expr()}
+    | {filter, expr()} | {zip, [qualifier()]}.
+%% local: a record of this module, or a native one that it names without its module.
+-type record_module() :: local | wildcard | {remote, module()}.
+-type field_defs() :: [{Field :: atom(), Default :: none | expr()}].
+-type function_ast() :: {func, line(), atom(), arity(), [clause()]}.
+
+%% The module: what its attributes say and its functions.
+-type module_ast() :: #{file := file:filename(), module := undefined | module(), exports := [fa()], imports := [{module(), [fa()]}],
+    records := #{atom() => field_defs()}, native_records := [{atom(), Exported :: boolean(), field_defs()}], export_records := [atom()],
+    attrs := [{atom(), term()}], raw_attrs := [{atom(), term()}], compile_opts := [term()], on_load := undefined | fa(), nifs := [fa()], unsafe := [term()],
+    functions := [function_ast()], callbacks => [fa()], optional_callbacks => [fa()]}.
+-type parsed() :: {ok, module_ast()} | {error, Reason :: term()}.
+
+%% The preprocessor. A macro without parameters has the arity none, and only the tokens in its value.
+-type macros() :: #{{Name :: term(), none | arity()} => tokens() | {Params :: [atom()], tokens()}}.
+-type pp() :: #{macros := macros(), file := file:filename(), includes := [file:filename()], cond_stack := [{Active :: boolean(), Taken :: term()}],
+    module := undefined | module()}.
+-type pp_error() :: {error, {pp, Reason :: term()} | {pp, Reason :: term(), token()} | {lex, line(), Reason :: term()} | term()}.
+
+%% The format of the OTP, in erl_parse, for the parse transforms.
+-type abs() :: tuple().
 
 %% ===================================================================
 %% Public API
 %% ===================================================================
 
+-spec parse_file(file:filename(), Opts :: [term()]) -> parsed().
 parse_file(File, Opts) ->
     case file:read_file(File) of
         {ok, Bin} ->
@@ -18,6 +73,7 @@ parse_file(File, Opts) ->
             {error, {file_read, File, Reason}}
     end.
 
+-spec parse_string(string(), file:filename(), Opts :: [term()]) -> parsed().
 parse_string(Src, File, Opts) ->
     case scan(Src) of
         {ok, Tokens} ->
@@ -29,6 +85,7 @@ parse_string(Src, File, Opts) ->
         Err -> Err
     end.
 
+-spec parse_abs_forms([abs()], Opts :: [term()]) -> parsed().
 parse_abs_forms(AbsForms, Opts) ->
     File = case [F || {attribute, _, file, {F, _}} <- AbsForms] of
         [F0 | _] -> F0;
@@ -62,9 +119,11 @@ parse_abs_forms(AbsForms, Opts) ->
 %% 1. Lexer / Scanner
 %% ===================================================================
 
+-spec scan(string()) -> {ok, tokens()} | scan_error().
 scan(Src) ->
     scan_loop(Src, 1, []).
 
+-spec scan_loop(string(), line(), tokens()) -> {ok, tokens()} | scan_error().
 scan_loop([], Line, Acc) ->
     {ok, lists:reverse([{eof, Line} | Acc])};
 scan_loop([$\n | T], Line, Acc) ->
@@ -171,10 +230,12 @@ scan_loop([C | T], Line, Acc) ->
         error -> {error, {lex, Line, {unexpected_char, C}}}
     end.
 
+-spec is_dot_end(string()) -> boolean().
 is_dot_end([]) -> true;
 is_dot_end([C | _]) when C =:= $\s; C =:= $\t; C =:= $\n; C =:= $\r; C =:= $\v; C =:= $\f; C =:= 160; C =:= $% -> true;
 is_dot_end(_) -> false.
 
+-spec single_tok(char()) -> {ok, atom()} | error.
 single_tok($() -> {ok, '('};
 single_tok($)) -> {ok, ')'};
 single_tok($[) -> {ok, '['};
@@ -197,6 +258,7 @@ single_tok($*) -> {ok, '*'};
 single_tok($/) -> {ok, '/'};
 single_tok(_) -> error.
 
+-spec is_keyword(string()) -> boolean().
 is_keyword("after") -> true;
 is_keyword("and") -> true;
 is_keyword("andalso") -> true;
@@ -228,11 +290,13 @@ is_keyword("when") -> true;
 is_keyword("xor") -> true;
 is_keyword(_) -> false.
 
+-spec skip_comment(string(), line()) -> {string(), line()}.
 skip_comment([], Line) -> {[], Line};
 skip_comment([$\n | T], Line) -> {T, Line + 1};
 skip_comment([$\r, $\n | T], Line) -> {T, Line + 1};
 skip_comment([_ | T], Line) -> skip_comment(T, Line).
 
+-spec take_ident(string(), string()) -> {string(), Rest :: string()}.
 take_ident([C | T], Acc) when (C >= $a andalso C =< $z);
                                (C >= $A andalso C =< $Z);
                                (C >= $0 andalso C =< $9);
@@ -242,6 +306,7 @@ take_ident([C | T], Acc) when (C >= $a andalso C =< $z);
 take_ident(Rest, Acc) ->
     {lists:reverse(Acc), Rest}.
 
+-spec scan_char(string(), line()) -> {ok, char(), Rest :: string(), line()} | scan_error().
 scan_char([$\\ | T], Line) ->
     scan_escape(T, Line);
 scan_char([$\n | T], Line) ->
@@ -251,6 +316,7 @@ scan_char([C | T], Line) ->
 scan_char([], Line) ->
     {error, {lex, Line, eof_in_char}}.
 
+-spec scan_escape(string(), line()) -> {ok, char(), Rest :: string(), line()} | scan_error().
 scan_escape([$b | T], Line) -> {ok, $\b, T, Line};
 scan_escape([$d | T], Line) -> {ok, $\d, T, Line};
 scan_escape([$e | T], Line) -> {ok, $\e, T, Line};
@@ -281,6 +347,7 @@ scan_escape([$\n | T], Line) -> {ok, $\n, T, Line + 1};
 scan_escape([C | T], Line) -> {ok, C, T, Line};
 scan_escape([], Line) -> {error, {lex, Line, eof_in_escape}}.
 
+-spec take_hex(string(), string()) -> {string(), Rest :: string()}.
 take_hex([C | T], Acc) when (C >= $0 andalso C =< $9);
                              (C >= $a andalso C =< $f);
                              (C >= $A andalso C =< $F) ->
@@ -288,11 +355,13 @@ take_hex([C | T], Acc) when (C >= $0 andalso C =< $9);
 take_hex(Rest, Acc) ->
     {lists:reverse(Acc), Rest}.
 
+-spec take_octal(string(), string(), Left :: 0..2) -> {string(), Rest :: string()}.
 take_octal([C | T], Acc, N) when N > 0, C >= $0, C =< $7 ->
     take_octal(T, [C | Acc], N - 1);
 take_octal(Rest, Acc, _) ->
     {lists:reverse(Acc), Rest}.
 
+-spec scan_string(string(), Quote :: char(), line(), string()) -> {ok, string(), Rest :: string(), line()} | scan_error().
 scan_string([], _Quote, Line, _Acc) ->
     {error, {lex, Line, unterminated_string}};
 scan_string([Q | T], Q, Line, Acc) ->
@@ -309,6 +378,7 @@ scan_string([$\r, $\n | T], Q, Line, Acc) ->
 scan_string([C | T], Q, Line, Acc) ->
     scan_string(T, Q, Line, [C | Acc]).
 
+-spec scan_raw_string(string(), Quote :: char(), line(), string()) -> {ok, string(), Rest :: string(), line()} | scan_error().
 scan_raw_string([], _EndQ, Line, _Acc) ->
     {error, {lex, Line, unterminated_sigil}};
 scan_raw_string([Q | T], Q, Line, Acc) ->
@@ -321,18 +391,21 @@ scan_raw_string([C | T], Q, Line, Acc) ->
     scan_raw_string(T, Q, Line, [C | Acc]).
 
 %% Triple-quoted strings (EEP-64)
+-spec scan_tq_string(string(), Quotes :: pos_integer(), line()) -> {ok, string(), Rest :: string(), line()} | scan_error().
 scan_tq_string([$" | T], N, Line) ->
     scan_tq_string(T, N + 1, Line);
 scan_tq_string(T, N, Line) ->
     {T2, Line2} = skip_ws_to_nl(T, Line),
     scan_tq_lines(T2, N, Line2, [], []).
 
+-spec skip_ws_to_nl(string(), line()) -> {string(), line()}.
 skip_ws_to_nl([C | T], Line) when C =:= $\s; C =:= $\t ->
     skip_ws_to_nl(T, Line);
 skip_ws_to_nl([$\r, $\n | T], Line) -> {T, Line + 1};
 skip_ws_to_nl([$\n | T], Line) -> {T, Line + 1};
 skip_ws_to_nl(T, Line) -> {T, Line}.
 
+-spec scan_tq_lines(string(), Quotes :: pos_integer(), line(), Current :: string(), Lines :: [string()]) -> {ok, string(), Rest :: string(), line()} | scan_error().
 scan_tq_lines([], _N, Line, _Cur, _Lines) ->
     {error, {lex, Line, unterminated_triple_quoted}};
 scan_tq_lines([$\r, $\n | T], N, Line, Cur, Lines) ->
@@ -350,6 +423,7 @@ scan_tq_lines([C | T] = All, N, Line, Cur, Lines) ->
             scan_tq_lines(T, N, Line, [C | Cur], Lines)
     end.
 
+-spec check_tq_close(string(), Quotes :: pos_integer(), Current :: string()) -> {closed, Indent :: non_neg_integer(), Rest :: string()} | no.
 check_tq_close(All, N, Cur) ->
     case all_ws(Cur) of
         true ->
@@ -360,24 +434,29 @@ check_tq_close(All, N, Cur) ->
         false -> no
     end.
 
+-spec all_ws(string()) -> boolean().
 all_ws([]) -> true;
 all_ws([C | T]) when C =:= $\s; C =:= $\t -> all_ws(T);
 all_ws(_) -> false.
 
+-spec take_n_quotes(string(), non_neg_integer()) -> {ok, Rest :: string()} | no.
 take_n_quotes(Rest, 0) -> {ok, Rest};
 take_n_quotes([$" | T], N) when N > 0 -> take_n_quotes(T, N - 1);
 take_n_quotes(_, _) -> no.
 
+-spec strip_indent(string(), non_neg_integer()) -> string().
 strip_indent([], _) -> [];
 strip_indent(L, 0) -> L;
 strip_indent([C | T], N) when C =:= $\s; C =:= $\t -> strip_indent(T, N - 1);
 strip_indent(L, _) -> L.
 
+-spec join_lines([string()]) -> string().
 join_lines([]) -> [];
 join_lines([L]) -> L;
 join_lines([H | T]) -> H ++ [$\n | join_lines(T)].
 
 %% Sigils (EEP-66): ~"...", ~b"...", ~B"...", ~s"...", ~S"..."
+-spec scan_sigil(string(), line()) -> {ok, token(), Rest :: string(), line()} | scan_error().
 scan_sigil(T, Line) ->
     {Type, Rest1} = case T of
         [$b | R] -> {bin_esc, R};
@@ -408,18 +487,21 @@ scan_sigil(T, Line) ->
         [] -> {error, {lex, Line, eof_in_sigil}}
     end.
 
+-spec sigil_close(char()) -> char().
 sigil_close($() -> $);
 sigil_close($[) -> $];
 sigil_close(${) -> $};
 sigil_close($<) -> $>;
 sigil_close(C) -> C.
 
+-spec make_sigil_tok(Kind :: atom(), string(), line(), Rest :: string(), line()) -> {ok, token(), Rest :: string(), line()}.
 make_sigil_tok(str_esc, Str, Line, Rest, Line2) -> {ok, {str, Line, Str}, Rest, Line2};
 make_sigil_tok(str_raw, Str, Line, Rest, Line2) -> {ok, {str, Line, Str}, Rest, Line2};
 make_sigil_tok(_, Str, Line, Rest, Line2) ->
     {ok, {bin_lit, Line, unicode:characters_to_binary(Str)}, Rest, Line2}.
 
 %% Numbers: int, Base#Digits, float
+-spec scan_number(string(), line()) -> {ok, token(), Rest :: string()} | scan_error().
 scan_number(S, Line) ->
     {IntPart, Rest1} = take_digits(S, []),
     case Rest1 of
@@ -455,6 +537,7 @@ scan_number(S, Line) ->
             {ok, {int, Line, list_to_integer(IntPart)}, Rest1}
     end.
 
+-spec take_digits(string(), string()) -> {string(), Rest :: string()}.
 take_digits([C | T], Acc) when C >= $0, C =< $9 ->
     take_digits(T, [C | Acc]);
 take_digits([$_, C | T], Acc) when C >= $0, C =< $9 ->
@@ -462,6 +545,7 @@ take_digits([$_, C | T], Acc) when C >= $0, C =< $9 ->
 take_digits(Rest, Acc) ->
     {lists:reverse(Acc), Rest}.
 
+-spec take_base_digits(string(), Base :: integer(), string()) -> {string(), Rest :: string()}.
 take_base_digits([C | T], Base, Acc) ->
     case is_base_digit(C, Base) of
         true -> take_base_digits(T, Base, [C | Acc]);
@@ -478,11 +562,13 @@ take_base_digits([C | T], Base, Acc) ->
 take_base_digits([], _Base, Acc) ->
     {lists:reverse(Acc), []}.
 
+-spec is_base_digit(char(), Base :: integer()) -> boolean().
 is_base_digit(C, Base) when C >= $0, C =< $9 -> (C - $0) < Base;
 is_base_digit(C, Base) when C >= $a, C =< $z -> (C - $a + 10) < Base;
 is_base_digit(C, Base) when C >= $A, C =< $Z -> (C - $A + 10) < Base;
 is_base_digit(_, _) -> false.
 
+-spec take_exponent(string()) -> {string(), Rest :: string()}.
 take_exponent([E | T]) when E =:= $e; E =:= $E ->
     {Sign, T2} = case T of
         [$+ | R] -> {"+", R};
@@ -494,6 +580,7 @@ take_exponent([E | T]) when E =:= $e; E =:= $E ->
 take_exponent(Rest) ->
     {"", Rest}.
 
+-spec take_based_exp(string()) -> {integer(), Rest :: string()}.
 take_based_exp([$#, E | T]) when E =:= $e; E =:= $E ->
     {Sign, T2} = case T of
         [$+ | R] -> {1, R};
@@ -509,6 +596,7 @@ take_based_exp(Rest) ->
 %% 2. Preprocessor (Macros, Includes, Conditionals)
 %% ===================================================================
 
+-spec preprocess(tokens(), file:filename(), Opts :: [term()]) -> {ok, [tokens()]} | pp_error().
 preprocess(Tokens, File, Opts) ->
     Includes = [P || {i, P} <- Opts],
     PreDefs = init_macros(File, Opts),
@@ -522,6 +610,7 @@ preprocess(Tokens, File, Opts) ->
     RawForms = split_forms(Tokens, [], []),
     pp_forms(RawForms, State, []).
 
+-spec init_macros(file:filename(), Opts :: [term()]) -> macros().
 init_macros(File, Opts) ->
     OtpRel = try list_to_integer(erlang:system_info(otp_release)) catch _:_ -> 29 end,
     Base = #{
@@ -535,12 +624,14 @@ init_macros(File, Opts) ->
         (_, M) -> M
     end, Base, Opts).
 
+-spec term_to_tokens(term(), line()) -> tokens().
 term_to_tokens(A, L) when is_atom(A) -> [{atom, L, A}];
 term_to_tokens(N, L) when is_integer(N) -> [{int, L, N}];
 term_to_tokens(F, L) when is_float(F) -> [{float, L, F}];
 term_to_tokens(S, L) when is_list(S) -> [{str, L, S}];
 term_to_tokens(_, L) -> [{atom, L, true}].
 
+-spec split_forms(tokens(), Current :: tokens(), [tokens()]) -> [tokens()].
 split_forms([{eof, _}], [], Acc) ->
     lists:reverse(Acc);
 split_forms([{eof, _}], Cur, Acc) ->
@@ -554,9 +645,11 @@ split_forms([], [], Acc) ->
 split_forms([], Cur, Acc) ->
     lists:reverse([lists:reverse(Cur) | Acc]).
 
+-spec is_active(pp()) -> boolean().
 is_active(#{cond_stack := Stack}) ->
     lists:all(fun({Active, _}) -> Active end, Stack).
 
+-spec pp_forms([tokens()], pp(), [tokens()]) -> {ok, [tokens()]} | pp_error().
 pp_forms([], _St, Acc) ->
     {ok, lists:reverse(Acc)};
 pp_forms([Form | Rest], St, Acc) ->
@@ -607,6 +700,7 @@ pp_forms([Form | Rest], St, Acc) ->
             end
     end.
 
+-spec pp_active_form(tokens(), Rest :: [tokens()], pp(), [tokens()]) -> {ok, [tokens()]} | pp_error().
 pp_active_form([{'-', _}, {atom, _, define}, {'(', _} | BodyRest], Rest, St, Acc) ->
     BodyToks = strip_closing_paren_dot(BodyRest),
     case parse_define(BodyToks) of
@@ -660,6 +754,7 @@ pp_active_form(Form, Rest, St, Acc) ->
         Err -> Err
     end.
 
+-spec maybe_update_module_macro(tokens(), pp()) -> pp().
 maybe_update_module_macro([{'-', _}, {atom, _, module}, {'(', _}, {atom, L, Mod}, {')', _}, {dot, _}], St) ->
     Macros = maps:get(macros, St),
     M2 = Macros#{{'MODULE', none} => [{atom, L, Mod}],
@@ -667,13 +762,16 @@ maybe_update_module_macro([{'-', _}, {atom, _, module}, {'(', _}, {atom, L, Mod}
     St#{module => Mod, macros => M2};
 maybe_update_module_macro(_, St) -> St.
 
+-spec macro_name_tok(token()) -> term().
 macro_name_tok({atom, _, A}) -> A;
 macro_name_tok({var, _, V}) -> V;
 macro_name_tok({Kw, _}) when is_atom(Kw) -> Kw.
 
+-spec is_macro_defined(Name :: term(), pp()) -> boolean().
 is_macro_defined(Name, #{macros := Macros}) ->
     lists:any(fun({N, _}) -> N =:= Name end, maps:keys(Macros)).
 
+-spec strip_closing_paren_dot(tokens()) -> tokens().
 strip_closing_paren_dot(Toks) ->
     case lists:reverse(Toks) of
         [{dot, _}, {')', _} | Rev] -> lists:reverse(Rev);
@@ -681,6 +779,7 @@ strip_closing_paren_dot(Toks) ->
         _ -> Toks
     end.
 
+-spec parse_define(tokens()) -> {ok, {Name :: term(), none | arity()}, tokens() | {[atom()], tokens()}} | pp_error().
 parse_define([NameTok, {',', _} | Repl]) ->
     {ok, {macro_name_tok(NameTok), none}, Repl};
 parse_define([NameTok, {'(', _} | Rest]) ->
@@ -693,6 +792,7 @@ parse_define([NameTok, {'(', _} | Rest]) ->
 parse_define(_) ->
     {error, {pp, bad_define}}.
 
+-spec take_macro_params(tokens(), [atom()]) -> {[atom()], Rest :: tokens()}.
 take_macro_params([{')', _} | Rest], Acc) ->
     {lists:reverse(Acc), Rest};
 take_macro_params([{var, _, V}, {',', _} | Rest], Acc) ->
@@ -700,6 +800,7 @@ take_macro_params([{var, _, V}, {',', _} | Rest], Acc) ->
 take_macro_params([{var, _, V}, {')', _} | Rest], Acc) ->
     {lists:reverse([V | Acc]), Rest}.
 
+-spec find_include(file:filename(), [file:filename()]) -> {ok, file:filename()} | error.
 find_include(File, []) ->
     case filelib:is_regular(File) of
         true -> {ok, File};
@@ -712,6 +813,7 @@ find_include(File, [Dir | Rest]) ->
         false -> find_include(File, Rest)
     end.
 
+-spec resolve_include_lib(file:filename(), [file:filename()]) -> {ok, file:filename()} | error.
 resolve_include_lib(LibPath, Includes) ->
     case string:split(LibPath, "/") of
         [AppStr, RelPath] ->
@@ -727,9 +829,11 @@ resolve_include_lib(LibPath, Includes) ->
         _ -> find_include(LibPath, Includes)
     end.
 
+-spec expand_macros(tokens(), pp()) -> {ok, tokens()} | pp_error().
 expand_macros(Toks, St) ->
     expand_toks(Toks, St, detect_func_info(Toks), 0, []).
 
+-spec detect_func_info(tokens()) -> fa() | undefined.
 detect_func_info([{atom, _, Name}, {'(', _} | Rest]) ->
     case count_call_arity(Rest) of
         {ok, Arity} -> {Name, Arity};
@@ -737,9 +841,11 @@ detect_func_info([{atom, _, Name}, {'(', _} | Rest]) ->
     end;
 detect_func_info(_) -> undefined.
 
+-spec count_call_arity(tokens()) -> {ok, arity()} | error.
 count_call_arity([{')', _} | _]) -> {ok, 0};
 count_call_arity(Toks) -> count_call_arity(Toks, 0, 1).
 
+-spec count_call_arity(tokens(), Depth :: non_neg_integer(), pos_integer()) -> {ok, arity()} | error.
 count_call_arity([], _, _) -> error;
 count_call_arity([{')', _} | _], 0, N) -> {ok, N};
 count_call_arity([{',', _} | T], 0, N) -> count_call_arity(T, 0, N + 1);
@@ -751,6 +857,7 @@ count_call_arity([{Close, _} | T], D, N)
 count_call_arity([_ | T], D, N) ->
     count_call_arity(T, D, N).
 
+-spec expand_toks(tokens(), pp(), Function :: undefined | fa(), Depth :: non_neg_integer(), tokens()) -> {ok, tokens()} | pp_error().
 expand_toks([], _St, _FnInfo, _Depth, Acc) ->
     {ok, lists:reverse(Acc)};
 expand_toks([{'?', L}, NameTok | _], _, _, Depth, _) when Depth > 200 ->
@@ -809,14 +916,17 @@ expand_toks([{'?', L}, NameTok | Rest], St, FnInfo, Depth, Acc) ->
 expand_toks([Tok | Rest], St, FnInfo, Depth, Acc) ->
     expand_toks(Rest, St, FnInfo, Depth, [Tok | Acc]).
 
+-spec reline_toks(tokens(), line()) -> tokens().
 reline_toks([], _L) -> [];
 reline_toks([Tok | T], L) -> [setelement(2, Tok, L) | reline_toks(T, L)].
 
+-spec take_macro_args(tokens()) -> {ok, [tokens()], Rest :: tokens()} | error.
 take_macro_args([{')', _} | Rest]) ->
     {ok, [], Rest};
 take_macro_args(Toks) ->
     take_macro_args(Toks, 0, [], []).
 
+-spec take_macro_args(tokens(), Depth :: non_neg_integer(), Current :: tokens(), [tokens()]) -> {ok, [tokens()], Rest :: tokens()} | error.
 take_macro_args([], _, _, _) -> error;
 take_macro_args([{')', _} | Rest], 0, Cur, Acc) ->
     {ok, lists:reverse([lists:reverse(Cur) | Acc]), Rest};
@@ -837,6 +947,7 @@ take_macro_args([{Close, _} = Tok | Rest], D, Cur, Acc)
 take_macro_args([Tok | Rest], D, Cur, Acc) ->
     take_macro_args(Rest, D, [Tok | Cur], Acc).
 
+-spec subst_macro(tokens(), #{atom() => tokens()}, line()) -> tokens().
 subst_macro([], _Map, _L) -> [];
 subst_macro([{'??', _}, {var, _, V} | T], Map, L) ->
     case maps:find(V, Map) of
@@ -853,9 +964,11 @@ subst_macro([{var, _, V} | T], Map, L) ->
 subst_macro([Tok | T], Map, L) ->
     [setelement(2, Tok, L) | subst_macro(T, Map, L)].
 
+-spec tokens_to_string(tokens()) -> string().
 tokens_to_string(Toks) ->
     lists:flatten(lists:join(" ", [tok_str(T) || T <- Toks])).
 
+-spec tok_str(token()) -> string().
 tok_str({atom, _, A}) -> atom_to_list(A);
 tok_str({var, _, V}) -> atom_to_list(V);
 tok_str({int, _, N}) -> integer_to_list(N);
@@ -863,6 +976,7 @@ tok_str({float, _, F}) -> float_to_list(F);
 tok_str({str, _, S}) -> "\"" ++ S ++ "\"";
 tok_str({Sym, _}) -> atom_to_list(Sym).
 
+-spec eval_pp_cond(tokens(), pp()) -> boolean().
 eval_pp_cond(Toks, St) ->
     case expand_macros(Toks, St) of
         {ok, Exp} ->
@@ -874,6 +988,7 @@ eval_pp_cond(Toks, St) ->
         _ -> false
     end.
 
+-spec eval_const_guard(expr(), pp()) -> term().
 eval_const_guard({atom, _, A}, _) -> A;
 eval_const_guard({int, _, N}, _) -> N;
 eval_const_guard({float, _, F}, _) -> F;
@@ -901,6 +1016,7 @@ eval_const_guard(_, _) -> false.
 %% 3. Parser (Recursive Descent + Pratt Expression Parser)
 %% ===================================================================
 
+-spec parse_module([tokens()], file:filename(), Opts :: [term()]) -> parsed().
 parse_module(Forms, File, Opts) ->
     Mod0 = #{
         file => File,
@@ -927,6 +1043,7 @@ parse_module(Forms, File, Opts) ->
         throw:{parse_error, Err} -> {error, Err}
     end.
 
+-spec finalize_module(module_ast()) -> module_ast().
 finalize_module(Mod0) ->
     Mod = add_behaviour_info(Mod0),
     ExpRecs = maps:get(export_records, Mod),
@@ -942,6 +1059,7 @@ finalize_module(Mod0) ->
     }.
 
 %% The compiler generates this API for behaviours that declare callbacks.
+-spec add_behaviour_info(module_ast()) -> module_ast().
 add_behaviour_info(#{callbacks := Callbacks} = Mod) ->
     Optional = maps:get(optional_callbacks, Mod, []),
     Clauses = [{clause, 0, [{atom, 0, Key}], [],
@@ -953,6 +1071,7 @@ add_behaviour_info(#{callbacks := Callbacks} = Mod) ->
 add_behaviour_info(Mod) -> Mod.
 
 %% Count only commas at the outer level of the callback's argument types.
+-spec callback_arity(tokens(), Depth :: non_neg_integer(), arity()) -> arity().
 callback_arity([{')', _} | _], 0, N) -> N;
 callback_arity([{',', _} | T], 0, N) -> callback_arity(T, 0, N + 1);
 callback_arity([{K, _} | T], D, N) when K =:= '('; K =:= '{'; K =:= '['; K =:= '<<' ->
@@ -962,9 +1081,11 @@ callback_arity([{K, _} | T], D, N) when K =:= ')'; K =:= '}'; K =:= ']'; K =:= '
 callback_arity([_ | T], D, N) -> callback_arity(T, D, N);
 callback_arity([], _, _) -> parse_error(0, bad_callback).
 
+-spec parse_error(line(), Reason :: term()) -> no_return().
 parse_error(L, Reason) ->
     throw({parse_error, {parse, L, Reason}}).
 
+-spec parse_form(tokens(), module_ast()) -> module_ast().
 parse_form([], Mod) -> Mod;
 %% Module attributes
 parse_form([{'-', _}, {atom, _, module}, {'(', _}, {atom, _, Name}, {')', _}, {dot, _}], Mod) ->
@@ -1028,9 +1149,11 @@ parse_form([{atom, L, Name} | _] = Toks, Mod) ->
 parse_form([Tok | _], _Mod) ->
     parse_error(element(2, Tok), {unexpected_form_start, Tok}).
 
+-spec parse_fa_list(tokens()) -> {[fa()], Rest :: tokens()}.
 parse_fa_list([{'[', _} | Rest]) ->
     parse_fa_elems(Rest, []).
 
+-spec parse_fa_elems(tokens(), [fa()]) -> {[fa()], Rest :: tokens()}.
 parse_fa_elems([{']', _} | Rest], Acc) ->
     {lists:reverse(Acc), Rest};
 parse_fa_elems([{atom, _, F}, {'/', _}, {int, _, A}, {',', _} | Rest], Acc) ->
@@ -1040,6 +1163,7 @@ parse_fa_elems([{atom, _, F}, {'/', _}, {int, _, A}, {']', _} | Rest], Acc) ->
 parse_fa_elems([Tok | _], _) ->
     parse_error(element(2, Tok), {bad_fa_list, Tok}).
 
+-spec parse_record_fields(tokens(), field_defs()) -> {field_defs(), Rest :: tokens()}.
 parse_record_fields([{'}', _} | Rest], Acc) ->
     {lists:reverse(Acc), Rest};
 parse_record_fields([{atom, L, Field} | Rest], Acc) ->
@@ -1060,10 +1184,12 @@ parse_record_fields([{atom, L, Field} | Rest], Acc) ->
 parse_record_fields([Tok | _], _) ->
     parse_error(element(2, Tok), {expected_record_field, Tok}).
 
+-spec skip_type_ann(tokens()) -> tokens().
 skip_type_ann([{'::', _} | Rest]) ->
     skip_type_tokens(Rest, 0);
 skip_type_ann(Rest) -> Rest.
 
+-spec skip_type_tokens(tokens(), Depth :: non_neg_integer()) -> tokens().
 skip_type_tokens([{',', _} | _] = R, 0) -> R;
 skip_type_tokens([{'}', _} | _] = R, 0) -> R;
 skip_type_tokens([{Open, _} | T], D) when Open =:= '('; Open =:= '['; Open =:= '{'; Open =:= '<<' ->
@@ -1076,6 +1202,7 @@ skip_type_tokens([_ | T], D) ->
 skip_type_tokens([], _) -> [].
 
 %% Function clauses: name(P1, P2) [when G] -> Body ; name(...) -> ... .
+-spec parse_func_clauses(tokens(), Name :: atom(), Arity :: none | arity(), [clause()]) -> {[clause()], arity()}.
 parse_func_clauses([{atom, L, Name}, {'(', _} | Rest], Name, Arity0, Acc) ->
     {Pats, Rest1} = parse_paren_exprs(Rest),
     Arity = length(Pats),
@@ -1096,11 +1223,13 @@ parse_func_clauses([{atom, L, Name}, {'(', _} | Rest], Name, Arity0, Acc) ->
 parse_func_clauses([Tok | _], Name, _, _) ->
     parse_error(element(2, Tok), {expected_clause_for, Name, Tok}).
 
+-spec parse_paren_exprs(tokens()) -> {[expr()], Rest :: tokens()}.
 parse_paren_exprs([{')', _} | Rest]) ->
     {[], Rest};
 parse_paren_exprs(Toks) ->
     parse_comma_list(Toks, ')', []).
 
+-spec parse_comma_list(tokens(), Close :: atom(), [expr()]) -> {[expr()], Rest :: tokens()}.
 parse_comma_list(Toks, EndSym, Acc) ->
     {E, Rest} = parse_expr(Toks),
     case Rest of
@@ -1109,11 +1238,13 @@ parse_comma_list(Toks, EndSym, Acc) ->
         [Tok | _] -> parse_error(element(2, Tok), {expected, EndSym, Tok})
     end.
 
+-spec parse_opt_guards(tokens()) -> {guards(), Rest :: tokens()}.
 parse_opt_guards([{'when', _} | Rest]) ->
     parse_guard_seq(Rest, []);
 parse_opt_guards(Rest) ->
     {[], Rest}.
 
+-spec parse_guard_seq(tokens(), guards()) -> {guards(), Rest :: tokens()}.
 parse_guard_seq(Toks, Acc) ->
     {Conj, Rest} = parse_guard_conj(Toks, []),
     case Rest of
@@ -1121,6 +1252,7 @@ parse_guard_seq(Toks, Acc) ->
         _ -> {lists:reverse([Conj | Acc]), Rest}
     end.
 
+-spec parse_guard_conj(tokens(), [expr()]) -> {[expr()], Rest :: tokens()}.
 parse_guard_conj(Toks, Acc) ->
     {E, Rest} = parse_expr(Toks),
     case Rest of
@@ -1128,9 +1260,11 @@ parse_guard_conj(Toks, Acc) ->
         _ -> {lists:reverse([E | Acc]), Rest}
     end.
 
+-spec parse_expr_seq(tokens()) -> {[expr()], Rest :: tokens()}.
 parse_expr_seq(Toks) ->
     parse_expr_seq(Toks, []).
 
+-spec parse_expr_seq(tokens(), [expr()]) -> {[expr()], Rest :: tokens()}.
 parse_expr_seq(Toks, Acc) ->
     {E, Rest} = parse_expr(Toks),
     case Rest of
@@ -1138,6 +1272,7 @@ parse_expr_seq(Toks, Acc) ->
         _ -> {lists:reverse([E | Acc]), Rest}
     end.
 
+-spec expect(Symbol :: atom(), tokens()) -> tokens().
 expect(Sym, [{Sym, _} | Rest]) -> Rest;
 expect(Sym, [Tok | _]) -> parse_error(element(2, Tok), {expected, Sym, got, Tok});
 expect(Sym, []) -> parse_error(0, {expected, Sym, got, eof}).
@@ -1158,9 +1293,11 @@ expect(Sym, []) -> parse_error(0, {expected, Sym, got, eof}).
 %%   90: unary + - bnot not
 %%  100: postfix: #rec{...}, #rec.field, (Args) [OTP 29 left-assoc!], : (remote)
 
+-spec parse_expr(tokens()) -> {expr(), Rest :: tokens()}.
 parse_expr(Toks) ->
     parse_prec(Toks, 10).
 
+-spec parse_prec(tokens(), Lowest :: non_neg_integer()) -> {expr(), Rest :: tokens()}.
 parse_prec([{'catch', L} | Rest], MinPrec) when MinPrec =< 20 ->
     {E, Rest2} = parse_prec(Rest, 10),
     {{catch_e, L, E}, Rest2};
@@ -1168,6 +1305,7 @@ parse_prec(Toks, MinPrec) ->
     {LHS, Rest} = parse_prefix(Toks),
     parse_infix(LHS, Rest, MinPrec).
 
+-spec parse_prefix(tokens()) -> {expr(), Rest :: tokens()}.
 parse_prefix([{Op, L} | Rest]) when Op =:= '+'; Op =:= '-'; Op =:= 'bnot'; Op =:= 'not' ->
     {E, Rest2} = parse_prec(Rest, 90),
     {{unop, L, Op, E}, Rest2};
@@ -1175,6 +1313,7 @@ parse_prefix(Toks) ->
     {Atom, Rest} = parse_primary(Toks),
     parse_postfix(Atom, Rest).
 
+-spec parse_infix(Left :: expr(), tokens(), Lowest :: non_neg_integer()) -> {expr(), Rest :: tokens()}.
 parse_infix(LHS, [{Op, L} | Rest] = All, MinPrec) ->
     case infix_info(Op) of
         {Prec, Assoc} when Prec >= MinPrec ->
@@ -1192,6 +1331,7 @@ parse_infix(LHS, [{Op, L} | Rest] = All, MinPrec) ->
 parse_infix(LHS, Rest, _MinPrec) ->
     {LHS, Rest}.
 
+-spec infix_info(atom()) -> {Precedence :: pos_integer(), left | right} | none.
 infix_info('?=')      -> {18, right};
 infix_info('=')       -> {20, right};
 infix_info('!')       -> {20, right};
@@ -1224,6 +1364,7 @@ infix_info('and')     -> {80, left};
 infix_info(_)         -> none.
 
 %% Postfix: M:F(Args), F(Args), f(X)(Y) (OTP 29!), M#{...}, R#r{...}, R#r.f
+-spec parse_postfix(expr(), tokens()) -> {expr(), Rest :: tokens()}.
 parse_postfix(LHS, [{':', L} | Rest] = All) ->
     case try_remote_call(Rest) of
         {ok, FunE, Args, Rest3} ->
@@ -1257,6 +1398,7 @@ parse_postfix(LHS, [{'#', L} | Rest]) ->
 parse_postfix(LHS, Rest) ->
     {LHS, Rest}.
 
+-spec try_remote_call(tokens()) -> {ok, expr(), Args :: [expr()], Rest :: tokens()} | no.
 try_remote_call([{atom, L, F}, {'(', _} | Rest]) ->
     {Args, Rest2} = parse_paren_exprs(Rest),
     {ok, {atom, L, F}, Args, Rest2};
@@ -1279,6 +1421,7 @@ try_remote_call([{'(', _} | _] = Toks) ->
     end;
 try_remote_call(_) -> no.
 
+-spec parse_rec_name(tokens(), line()) -> {record_module(), atom(), Rest :: tokens()}.
 parse_rec_name([{atom, _, Mod}, {':', _}, {atom, _, Name} | Rest], _L) ->
     {{remote, Mod}, Name, Rest};
 parse_rec_name([{atom, _, Name} | Rest], _L) ->
@@ -1288,6 +1431,7 @@ parse_rec_name([{var, _, '_'} | Rest], _L) ->
 parse_rec_name([Tok | _], L) ->
     parse_error(L, {expected_record_name, Tok}).
 
+-spec parse_rec_expr_fields(tokens(), [{atom(), expr()}]) -> {[{atom(), expr()}], Rest :: tokens()}.
 parse_rec_expr_fields([{'}', _} | Rest], Acc) ->
     {lists:reverse(Acc), Rest};
 parse_rec_expr_fields([FieldTok, {'=', _} | Rest], Acc) ->
@@ -1306,6 +1450,7 @@ parse_rec_expr_fields([Tok | _], _) ->
     parse_error(element(2, Tok), {bad_rec_expr_field, Tok}).
 
 %% Primary expressions
+-spec parse_primary(tokens()) -> {expr(), Rest :: tokens()}.
 parse_primary([{int, L, N} | Rest]) -> {{int, L, N}, Rest};
 parse_primary([{float, L, F} | Rest]) -> {{float, L, F}, Rest};
 parse_primary([{atom, L, A} | Rest]) -> {{atom, L, A}, Rest};
@@ -1410,6 +1555,7 @@ parse_primary([Tok | _]) ->
 parse_primary([]) ->
     parse_error(0, unexpected_eof).
 
+-spec concat_strings(tokens(), string()) -> {string(), Rest :: tokens()}.
 concat_strings([{str, _, S2} | Rest], S) ->
     {S3, Rest1} = concat_strings(Rest, S2),
     {S ++ S3, Rest1};
@@ -1417,6 +1563,7 @@ concat_strings(Rest, S) ->
     {S, Rest}.
 
 %% Lists and List Comprehensions (including OTP 29 multi-valued [E1, E2 || Qs])
+-spec parse_list_or_comp(tokens(), line()) -> {expr(), Rest :: tokens()}.
 parse_list_or_comp([{']', _} | Rest], L) ->
     {{nil, L}, Rest};
 parse_list_or_comp(Toks, L) ->
@@ -1437,6 +1584,7 @@ parse_list_or_comp(Toks, L) ->
             parse_error(element(2, Tok), {bad_list, Tok})
     end.
 
+-spec parse_list_more(tokens(), line(), [expr()]) -> {expr(), Rest :: tokens()}.
 parse_list_more(Toks, L, Acc) ->
     {E, Rest} = parse_expr(Toks),
     Acc2 = [E | Acc],
@@ -1457,10 +1605,12 @@ parse_list_more(Toks, L, Acc) ->
             parse_error(element(2, Tok), {bad_list_elem, Tok})
     end.
 
+-spec build_cons_list([expr()], Tail :: expr(), line()) -> expr().
 build_cons_list([], Tail, _L) -> Tail;
 build_cons_list([H | T], Tail, L) -> {cons, L, H, build_cons_list(T, Tail, L)}.
 
 %% Maps and Map Comprehensions (including multi-valued #{K1 => V1, K2 => V2 || Qs})
+-spec parse_map_or_comp(tokens(), line()) -> {expr(), Rest :: tokens()}.
 parse_map_or_comp([{'}', _} | Rest], L) ->
     {{map, L, none, []}, Rest};
 parse_map_or_comp(Toks, L) ->
@@ -1484,6 +1634,7 @@ parse_map_or_comp(Toks, L) ->
             parse_error(element(2, Tok2), {bad_map, Tok2})
     end.
 
+-spec parse_map_or_comp_more(tokens(), line(), [map_field()]) -> {expr(), Rest :: tokens()}.
 parse_map_or_comp_more(Toks, L, Acc) ->
     {K, Rest1} = parse_expr(Toks),
     {Op, Rest2} = case Rest1 of
@@ -1505,6 +1656,7 @@ parse_map_or_comp_more(Toks, L, Acc) ->
             parse_error(element(2, Tok2), {bad_map_more, Tok2})
     end.
 
+-spec parse_map_fields(tokens(), [map_field()]) -> {[map_field()], Rest :: tokens()}.
 parse_map_fields([{'}', _} | Rest], Acc) ->
     {lists:reverse(Acc), Rest};
 parse_map_fields(Toks, Acc) ->
@@ -1522,6 +1674,7 @@ parse_map_fields(Toks, Acc) ->
     end.
 
 %% Binaries / Bitstrings and Binary Comprehensions
+-spec parse_bin_or_comp(tokens(), line()) -> {expr(), Rest :: tokens()}.
 parse_bin_or_comp([{'>>', _} | Rest], L) ->
     {{bin, L, []}, Rest};
 parse_bin_or_comp(Toks, L) ->
@@ -1533,6 +1686,7 @@ parse_bin_or_comp(Toks, L) ->
             {{bin, L, Elems}, Rest}
     end.
 
+-spec try_parse_bin_comp(tokens(), line()) -> {ok, expr(), Rest :: tokens()} | no.
 try_parse_bin_comp(Toks, L) ->
     case has_top_level_comp_bar(Toks, 0) of
         true ->
@@ -1542,6 +1696,7 @@ try_parse_bin_comp(Toks, L) ->
         false -> no
     end.
 
+-spec has_top_level_comp_bar(tokens(), Depth :: non_neg_integer()) -> boolean().
 has_top_level_comp_bar([], _) -> false;
 has_top_level_comp_bar([{'||', _} | _], 0) -> true;
 has_top_level_comp_bar([{'>>', _} | _], 0) -> false;
@@ -1553,6 +1708,7 @@ has_top_level_comp_bar([{Close, _} | T], D)
 has_top_level_comp_bar([_ | T], D) ->
     has_top_level_comp_bar(T, D).
 
+-spec parse_bin_comp_heads(tokens(), [expr()]) -> {[expr()], Rest :: tokens()}.
 parse_bin_comp_heads(Toks, Acc) ->
     {E, Rest} = parse_expr(Toks),
     case Rest of
@@ -1561,6 +1717,7 @@ parse_bin_comp_heads(Toks, Acc) ->
         [Tok | _] -> parse_error(element(2, Tok), {bad_bin_comp_head, Tok})
     end.
 
+-spec parse_bin_elems(tokens(), [bin_elem()]) -> {[bin_elem()], Rest :: tokens()}.
 parse_bin_elems(Toks, Acc) ->
     {Elem, Rest} = parse_bin_elem(Toks),
     case Rest of
@@ -1569,6 +1726,7 @@ parse_bin_elems(Toks, Acc) ->
         [Tok | _] -> parse_error(element(2, Tok), {bad_bin_elem, Tok})
     end.
 
+-spec parse_bin_elem(tokens()) -> {bin_elem(), Rest :: tokens()}.
 parse_bin_elem(Toks) ->
     L = element(2, hd(Toks)),
     {Val, Rest1} = parse_prec(Toks, 81), % stop before '/' and ':'
@@ -1586,6 +1744,7 @@ parse_bin_elem(Toks) ->
     end,
     {{bin_elem, L, Val2, Size, Types}, Rest4}.
 
+-spec finish_bin_val(expr(), tokens()) -> {expr(), Rest :: tokens()}.
 finish_bin_val(LHS, [{Op, L} | Rest] = All) when Op =/= '/' ->
     case infix_info(Op) of
         {Prec, Assoc} when Prec >= 20 ->
@@ -1600,10 +1759,12 @@ finish_bin_val(LHS, [{Op, L} | Rest] = All) when Op =/= '/' ->
     end;
 finish_bin_val(LHS, Rest) -> {LHS, Rest}.
 
+-spec parse_bin_val_prec(tokens(), Lowest :: non_neg_integer()) -> {expr(), Rest :: tokens()}.
 parse_bin_val_prec(Toks, MinPrec) ->
     {LHS, Rest} = parse_prefix(Toks),
     parse_bin_val_infix(LHS, Rest, MinPrec).
 
+-spec parse_bin_val_infix(Left :: expr(), tokens(), Lowest :: non_neg_integer()) -> {expr(), Rest :: tokens()}.
 parse_bin_val_infix(LHS, [{Op, L} | Rest] = All, MinPrec) when Op =/= '/' ->
     case infix_info(Op) of
         {Prec, Assoc} when Prec >= MinPrec ->
@@ -1618,6 +1779,7 @@ parse_bin_val_infix(LHS, [{Op, L} | Rest] = All, MinPrec) when Op =/= '/' ->
     end;
 parse_bin_val_infix(LHS, Rest, _) -> {LHS, Rest}.
 
+-spec parse_bin_types(tokens(), [term()]) -> {[atom() | {unit, pos_integer()}], Rest :: tokens()}.
 parse_bin_types([{atom, _, T}, {':', _}, {int, _, N} | Rest], Acc) ->
     parse_bin_types_more(Rest, [{T, N} | Acc]);
 parse_bin_types([{atom, _, T} | Rest], Acc) ->
@@ -1625,15 +1787,18 @@ parse_bin_types([{atom, _, T} | Rest], Acc) ->
 parse_bin_types([Tok | _], _) ->
     parse_error(element(2, Tok), {bad_bin_type, Tok}).
 
+-spec parse_bin_types_more(tokens(), [term()]) -> {[atom() | {unit, pos_integer()}], Rest :: tokens()}.
 parse_bin_types_more([{'-', _} | Rest], Acc) ->
     parse_bin_types(Rest, Acc);
 parse_bin_types_more(Rest, Acc) ->
     {lists:reverse(Acc), Rest}.
 
 %% Comprehension qualifiers (including zip &&, strict <:- / <=:-, map K := V <- M, compr_assign P = E)
+-spec parse_comp_quals(tokens(), Close :: atom()) -> {[qualifier()], Rest :: tokens()}.
 parse_comp_quals(Toks, EndSym) ->
     parse_comp_quals(Toks, EndSym, []).
 
+-spec parse_comp_quals(tokens(), Close :: atom(), [qualifier()]) -> {[qualifier()], Rest :: tokens()}.
 parse_comp_quals(Toks, EndSym, Acc) ->
     {Q, Rest} = parse_comp_qual(Toks),
     case Rest of
@@ -1642,6 +1807,7 @@ parse_comp_quals(Toks, EndSym, Acc) ->
         [Tok | _] -> parse_error(element(2, Tok), {bad_comp_qual, Tok})
     end.
 
+-spec parse_comp_qual(tokens()) -> {qualifier(), Rest :: tokens()}.
 parse_comp_qual(Toks) ->
     {Q1, Rest} = parse_single_qual(Toks),
     case Rest of
@@ -1651,6 +1817,7 @@ parse_comp_qual(Toks) ->
         _ -> {Q1, Rest}
     end.
 
+-spec parse_zip_quals(tokens(), [qualifier()]) -> {[qualifier()], Rest :: tokens()}.
 parse_zip_quals(Toks, Acc) ->
     {Q, Rest} = parse_single_qual(Toks),
     case Rest of
@@ -1658,6 +1825,7 @@ parse_zip_quals(Toks, Acc) ->
         _ -> {lists:reverse([Q | Acc]), Rest}
     end.
 
+-spec parse_single_qual(tokens()) -> {qualifier(), Rest :: tokens()}.
 parse_single_qual(Toks) ->
     {E1, Rest} = parse_expr(Toks),
     case Rest of
@@ -1689,6 +1857,7 @@ parse_single_qual(Toks) ->
     end.
 
 %% Case / Receive / Try-of / Maybe-else clauses
+-spec parse_case_clauses(tokens(), [clause()]) -> {[clause()], Rest :: tokens()}.
 parse_case_clauses(Toks, Acc) ->
     L = element(2, hd(Toks)),
     {Pat, Rest1} = parse_expr(Toks),
@@ -1701,6 +1870,7 @@ parse_case_clauses(Toks, Acc) ->
         _ -> {lists:reverse([Clause | Acc]), Rest4}
     end.
 
+-spec parse_if_clauses(tokens(), [clause()]) -> {[clause()], Rest :: tokens()}.
 parse_if_clauses(Toks, Acc) ->
     L = element(2, hd(Toks)),
     {Guards, Rest1} = parse_guard_seq(Toks, []),
@@ -1712,6 +1882,7 @@ parse_if_clauses(Toks, Acc) ->
         _ -> {lists:reverse([Clause | Acc]), Rest3}
     end.
 
+-spec parse_catch_clauses(tokens(), [clause()]) -> {[clause()], Rest :: tokens()}.
 parse_catch_clauses(Toks, Acc) ->
     L = element(2, hd(Toks)),
     {P1, Rest1} = parse_expr(Toks),
@@ -1738,6 +1909,7 @@ parse_catch_clauses(Toks, Acc) ->
     end.
 
 %% Funs: fun f/2, fun M:F/A, fun(...) -> ... end, fun Name(...) -> ... end
+-spec parse_fun(tokens(), line()) -> {expr(), Rest :: tokens()}.
 parse_fun([{atom, _, F}, {'/', _}, {int, _, A} | Rest], L) ->
     {{fun_ref, L, F, A}, Rest};
 parse_fun([{'(', _} | _] = Toks, L) ->
@@ -1757,6 +1929,7 @@ parse_fun(Toks, L) ->
     {ArityE, Rest5} = parse_primary(Rest4),
     {{fun_ext, L, ModE, FunE, ArityE}, Rest5}.
 
+-spec parse_fun_clauses(tokens(), Name :: none | atom(), [clause()]) -> {[clause()], Rest :: tokens()}.
 parse_fun_clauses(Toks, ExpectedName, Acc) ->
     L = element(2, hd(Toks)),
     Rest0 = case ExpectedName of
@@ -1778,6 +1951,7 @@ parse_fun_clauses(Toks, ExpectedName, Acc) ->
     end.
 
 %% Convert constant AST expression to Erlang term (for module attributes)
+-spec ast_to_term(expr()) -> term().
 ast_to_term({atom, _, A}) -> A;
 ast_to_term({int, _, N}) -> N;
 ast_to_term({float, _, F}) -> F;
@@ -1798,6 +1972,7 @@ ast_to_term(Other) -> Other.
 %% Supports exprecs, qlc_pt, ms_transform, eunit, etc.
 %% ===================================================================
 
+-spec apply_parse_transforms(module_ast(), Opts :: [term()]) -> module_ast().
 apply_parse_transforms(ModAST, Opts) ->
     AllOpts = maps:get(compile_opts, ModAST) ++ Opts,
     PTs = [PT || {parse_transform, PT} <- AllOpts],
@@ -1821,6 +1996,7 @@ apply_parse_transforms(ModAST, Opts) ->
             abs_to_mod(Abs1, ModAST)
     end.
 
+-spec mod_to_abs(module_ast()) -> [abs()].
 mod_to_abs(ModAST) ->
     File = maps:get(file, ModAST),
     Mod = maps:get(module, ModAST),
@@ -1838,15 +2014,18 @@ mod_to_abs(ModAST) ->
     [{attribute, 1, file, {File, 1}}, {attribute, 1, module, Mod}]
         ++ ExpForm ++ ImpForms ++ RecForms ++ AttrForms ++ FnForms ++ [{eof, 1}].
 
+-spec rec_field_to_abs(atom(), none | expr()) -> abs().
 rec_field_to_abs(F, none) -> {record_field, 1, {atom, 1, F}};
 rec_field_to_abs(F, Def) -> {record_field, 1, {atom, 1, F}, expr_to_abs(Def)}.
 
+-spec clause_to_abs(clause()) -> abs().
 clause_to_abs({clause, L, Pats, Guards, Body}) ->
     {clause, L,
      [expr_to_abs(P) || P <- Pats],
      [[expr_to_abs(G) || G <- Conj] || Conj <- Guards],
      [expr_to_abs(E) || E <- Body]}.
 
+-spec expr_to_abs(expr()) -> abs().
 expr_to_abs({atom, L, A}) -> {atom, L, A};
 expr_to_abs({int, L, N}) -> {integer, L, N};
 expr_to_abs({float, L, F}) -> {float, L, F};
@@ -1903,18 +2082,22 @@ expr_to_abs({comp, L, map, [F], Qs}) -> {mc, L, map_field_to_abs(L, F), [qual_to
 expr_to_abs({catch_pat, L, C, R, S}) -> {tuple, L, [expr_to_abs(C), expr_to_abs(R), expr_to_abs(S)]};
 expr_to_abs(Other) -> Other.
 
+-spec rec_fname_abs(line(), atom()) -> abs().
 rec_fname_abs(L, '_') -> {var, L, '_'};
 rec_fname_abs(L, F) -> {atom, L, F}.
 
+-spec map_field_to_abs(line(), map_field()) -> abs().
 map_field_to_abs(L, {assoc, K, V}) -> {map_field_assoc, L, expr_to_abs(K), expr_to_abs(V)};
 map_field_to_abs(L, {exact, K, V}) -> {map_field_exact, L, expr_to_abs(K), expr_to_abs(V)}.
 
+-spec catch_clause_to_abs(clause()) -> abs().
 catch_clause_to_abs({clause, L, [{catch_pat, PL, C, R, S}], Guards, Body}) ->
     {clause, L,
      [{tuple, PL, [expr_to_abs(C), expr_to_abs(R), expr_to_abs(S)]}],
      [[expr_to_abs(G) || G <- Conj] || Conj <- Guards],
      [expr_to_abs(E) || E <- Body]}.
 
+-spec qual_to_abs(line(), qualifier()) -> abs().
 qual_to_abs(L, {gen, list, relaxed, P, E}) -> {generate, L, expr_to_abs(P), expr_to_abs(E)};
 qual_to_abs(L, {gen, list, strict, P, E}) -> {generate_strict, L, expr_to_abs(P), expr_to_abs(E)};
 qual_to_abs(L, {gen, bin, relaxed, P, E}) -> {b_generate, L, expr_to_abs(P), expr_to_abs(E)};
@@ -1926,6 +2109,7 @@ qual_to_abs(L, {gen, map, strict, {map_kv, K, V}, E}) ->
 qual_to_abs(L, {zip, Qs}) -> {zip, L, [qual_to_abs(L, Q) || Q <- Qs]};
 qual_to_abs(_L, {filter, E}) -> expr_to_abs(E).
 
+-spec abs_to_mod([abs()], module_ast()) -> module_ast().
 abs_to_mod(Forms, BaseMod) ->
     %% mod_to_abs gives no native records, and behaviour_info/1 as a function.
     Mod0 = (maps:without([callbacks, optional_callbacks], BaseMod))#{
@@ -1933,6 +2117,7 @@ abs_to_mod(Forms, BaseMod) ->
         native_records => lists:reverse(maps:get(native_records, BaseMod))},
     finalize_module(lists:foldl(fun abs_form_to_mod/2, Mod0, Forms)).
 
+-spec abs_form_to_mod(abs(), module_ast()) -> module_ast().
 abs_form_to_mod({attribute, _, module, M}, Mod) -> Mod#{module => M};
 abs_form_to_mod({attribute, _, export, FAs}, Mod) ->
     Mod#{exports => lists:reverse(FAs) ++ maps:get(exports, Mod)};
@@ -1967,38 +2152,45 @@ abs_form_to_mod({attribute, _, Attr, Val}, Mod) -> add_attribute(Attr, Val, Mod)
 abs_form_to_mod(_, Mod) -> Mod.
 
 %% An attribute of the user, for module_info(attributes).
+-spec add_attribute(atom(), term(), module_ast()) -> module_ast().
 add_attribute(behavior, Val, Mod) -> add_attribute(behaviour, Val, Mod);
 add_attribute(Attr, Val, Mod) ->
     Vals = if is_list(Val) -> Val; true -> [Val] end,
     Mod#{attrs => [{Attr, Vals} | maps:get(attrs, Mod)], raw_attrs => [{Attr, Val} | maps:get(raw_attrs, Mod)]}.
 
 %% erl_lint does not know the calls that a helper makes to what it replaces.
+-spec lint_forms([abs()]) -> [abs()].
 lint_forms(Forms) ->
     case lists:keymember(helper, 3, [F || F <- Forms, tuple_size(F) =:= 4]) of
         true -> hide_inherited(Forms);
         false -> Forms
     end.
 
+-spec hide_inherited(term()) -> term().
 hide_inherited({call, L, {atom, A, inherited}, Args}) ->
     {call, L, {remote, A, {atom, A, inherited}, {atom, A, inherited}}, hide_inherited(Args)};
 hide_inherited(T) when is_tuple(T) -> list_to_tuple(hide_inherited(tuple_to_list(T)));
 hide_inherited([H | T]) -> [hide_inherited(H) | hide_inherited(T)];
 hide_inherited(T) -> T.
 
+-spec abs_line(erl_anno:anno() | term()) -> line().
 abs_line(L) when is_integer(L) -> L;
 abs_line({L, _}) when is_integer(L) -> L;
 abs_line(_) -> 1.
 
+-spec abs_rec_field(abs()) -> {atom(), none | expr()}.
 abs_rec_field({record_field, _, {atom, _, F}}) -> {F, none};
 abs_rec_field({record_field, _, {atom, _, F}, Def}) -> {F, abs_to_expr(Def)};
 abs_rec_field({typed_record_field, RF, _}) -> abs_rec_field(RF).
 
+-spec abs_to_clause(abs()) -> clause().
 abs_to_clause({clause, L, Pats, Guards, Body}) ->
     {clause, abs_line(L),
      [abs_to_expr(P) || P <- Pats],
      [[abs_to_expr(G) || G <- Conj] || Conj <- Guards],
      [abs_to_expr(E) || E <- Body]}.
 
+-spec abs_to_catch_clause(abs()) -> clause().
 abs_to_catch_clause({clause, L, [{tuple, PL, [C, R, S]}], Guards, Body}) ->
     {clause, abs_line(L),
      [{catch_pat, abs_line(PL), abs_to_expr(C), abs_to_expr(R), abs_to_expr(S)}],
@@ -2006,6 +2198,7 @@ abs_to_catch_clause({clause, L, [{tuple, PL, [C, R, S]}], Guards, Body}) ->
      [abs_to_expr(E) || E <- Body]};
 abs_to_catch_clause(C) -> abs_to_clause(C).
 
+-spec abs_to_expr(abs()) -> expr().
 abs_to_expr({atom, L, A}) -> {atom, abs_line(L), A};
 abs_to_expr({integer, L, N}) -> {int, abs_line(L), N};
 abs_to_expr({char, L, C}) -> {int, abs_line(L), C};
@@ -2064,12 +2257,15 @@ abs_to_expr({bc, L, E, Qs}) -> {comp, abs_line(L), bin, [abs_to_expr(E)], [abs_t
 abs_to_expr({mc, L, F, Qs}) -> {comp, abs_line(L), map, [abs_to_map_field(F)], [abs_to_qual(Q) || Q <- Qs]};
 abs_to_expr(Other) -> Other.
 
+-spec abs_to_map_field(abs()) -> map_field().
 abs_to_map_field({map_field_assoc, _, K, V}) -> {assoc, abs_to_expr(K), abs_to_expr(V)};
 abs_to_map_field({map_field_exact, _, K, V}) -> {exact, abs_to_expr(K), abs_to_expr(V)}.
 
+-spec abs_to_rec_kv(abs()) -> {atom(), expr()}.
 abs_to_rec_kv({record_field, _, {atom, _, F}, V}) -> {F, abs_to_expr(V)};
 abs_to_rec_kv({record_field, _, {var, _, '_'}, V}) -> {'_', abs_to_expr(V)}.
 
+-spec abs_to_qual(abs()) -> qualifier().
 abs_to_qual({generate, _, P, E}) -> {gen, list, relaxed, abs_to_expr(P), abs_to_expr(E)};
 abs_to_qual({generate_strict, _, P, E}) -> {gen, list, strict, abs_to_expr(P), abs_to_expr(E)};
 abs_to_qual({b_generate, _, P, E}) -> {gen, bin, relaxed, abs_to_expr(P), abs_to_expr(E)};

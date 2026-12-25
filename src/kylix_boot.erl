@@ -3,8 +3,10 @@
 -export([main/0, start/1, apply/3]).
 -compile({no_auto_import,[apply/3]}).
 
+
 %% The -main option: run a program and stop, with its error in stderr. In a process of its own:
 %% the one of init that calls this traps exits.
+-spec main() -> pid().
 main() ->
     [M | Args] = init:get_plain_arguments(),
     spawn(fun() ->
@@ -18,6 +20,7 @@ main() ->
     end).
 
 %% A program made by kylix build --start: it ends if the application does.
+-spec start([atom()]) -> ok.
 start([App]) ->
     case application:ensure_all_started(App, permanent) of
         {ok, _} -> ok;
@@ -25,4 +28,5 @@ start([App]) ->
     end.
 
 %% Where the VM starts a process whose initial function is a BIF or undefined.
+-spec apply(module(), atom(), [term()]) -> term().
 apply(M, F, Args) -> erlang:apply(M, F, Args).

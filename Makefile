@@ -279,6 +279,14 @@ test-types: vm
 	./build/otp/bin/erlc -o build/test test/kylix_types_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_types_test:main(["$(OTHER)"]).'
 
+# The sources of the compiler checked by the official Dialyzer. The first time it reads all of the OTP, in a minute or two.
+.PHONY: dialyzer
+dialyzer:
+	docker build -q --target test-env -t kylix-test:$(VERSION) .
+	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(KYLIX_ROOT):/kylix" -w /kylix --entrypoint sh kylix-test:$(VERSION) -c \
+		'test -s build/otp.plt || dialyzer --build_plt --output_plt build/otp.plt --apps erts kernel stdlib crypto compiler dialyzer syntax_tools; \
+		dialyzer --plt build/otp.plt -Wmissing_return --src src/*.erl lib/kylix_ks.erl'
+
 # Executables that run without Kylix, made by kylix build.
 .PHONY: test-build
 test-build: vm build/deps/.cowboy

@@ -15,7 +15,9 @@
 -define(MADE, "%% Made by kylix erl. Change the .ks instead.").
 -define(FORMAT, "^(.*):([<>]\\d+)?(p|\\.\\d+f|0\\d+[dxXb]|[dxXb])?$").
 
-%% {ok, Erlang} | {error, {Line, Column, Text}}
+-type result() :: {ok, Erlang :: binary()} | {error, {Line :: pos_integer(), Column :: pos_integer(), string()}}.
+
+-spec file(file:filename()) -> result().
 file(File) ->
     case file:read_file(File) of
         {ok, B} ->
@@ -26,6 +28,7 @@ file(File) ->
         {error, E} -> {error, {1, 1, file:format_error(E)}}
     end.
 
+-spec string(string(), file:filename()) -> result().
 string(Text, File) ->
     case scan(Text) of
         {ok, Tokens} ->
@@ -39,6 +42,7 @@ string(Text, File) ->
     end.
 
 %% Whether a file was made here, and may be made again.
+-spec is_made(file:filename()) -> boolean().
 is_made(File) ->
     case file:read_file(File) of {ok, B} -> string:prefix(B, ?MADE) =/= nomatch; _ -> false end.
 

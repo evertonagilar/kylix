@@ -114,6 +114,16 @@ Os fontes do próprio Kylix, em `src/` e `lib/`, são `.erl`. O compilador preci
 
 A compilação é uma sequência de três etapas. Cada arquivo recebe o resultado do anterior e não conhece os demais. O ponto de entrada é `kylix_beam:compile_file/2`, que chama as três em ordem.
 
+O formato de cada resultado está escrito em `-type`, no início do arquivo que o produz, e toda função dos fontes em `src/` tem a sua `-spec`:
+
+| Tipo | O que descreve |
+| :--- | :--- |
+| `kylix_front:module_ast()`, `expr()`, `clause()` | A árvore que o front-end entrega |
+| `kylix_mid:ir_module()`, `ir()`, `ir_pattern()`, `ir_guard()` | A IR. É a lista completa das formas que o gerador precisa tratar |
+| `gen()`, `instr()`, `known()`, `registers()` em `kylix_beam.erl` | O estado do gerador, o bytecode antes dos registradores, o que os testes anteriores já provaram e a alocação |
+
+Para entender ou mudar uma etapa, comece por esses tipos. Quem os confere é a seção 10.
+
 Um arquivo `.ks` passa antes por uma tradução, de texto para texto, e chega ao front-end como Erlang comum. As três etapas não sabem que ele existe. A seção 4.4 trata dela.
 
 ### 4.1 Front-end: de texto a árvore
@@ -874,7 +884,8 @@ make stage3
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
 | `make test-ks` | Os fontes `.ks` (seção 4.4), no Kylix e no Erlang oficial |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
-| `make test-types` | Os erros de tipo, os avisos de desempenho e os demais avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)) |
+| `make test-types` | Os erros de tipo, os avisos de desempenho e os demais avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)). Também exige que toda função de `src/` tenha `-spec` e a cumpra |
+| `make dialyzer` | Os fontes do compilador no Dialyzer oficial, que vai mais fundo do que a verificação do Kylix. Precisa do Docker e fica fora do `make test`. Rode ao mudar um tipo ou uma `-spec` |
 | `make test-valid` | O código gerado para 600 módulos do OTP passa pelo `beam_validator` oficial |
 | `make test-build` | Executáveis independentes: uma ferramenta e um serviço web ([EXECUTAVEL.md](EXECUTAVEL.md)), e as dependências declaradas com `-depends` ([DEPENDENCIAS.md](DEPENDENCIAS.md)) |
 | `make test-kutils` | O [kutils](https://github.com/evertonagilar/kutils), comandos como `cat`, `sort`, `less` e `jq` em repositório próprio, comparados com os originais no Kylix e no Erlang oficial |
@@ -928,8 +939,8 @@ Se só uma função de um módulo depende de algo que falta, escreva um helper (
 
 Só quando o próprio OTP muda a linguagem. O que é do Kylix fica no `.ks`.
 
-1. Reconheça a construção em `kylix_front.erl` e crie um nó de AST.
-2. Reduza-a em `kylix_mid.erl` às formas que a IR já tem. Só crie uma forma nova se não houver como.
+1. Reconheça a construção em `kylix_front.erl` e crie um nó de AST, também no tipo `expr()`.
+2. Reduza-a em `kylix_mid.erl` às formas que a IR já tem. Só crie uma forma nova se não houver como, e acrescente-a ao tipo `ir()`.
 3. Se criou uma forma, gere código para ela em `gen_expr`.
 4. Trate o nó novo em `collect_vars`, que descobre as variáveis usadas por funções anônimas, e na ponte de `parse_transform`.
 5. Acrescente um caso em `test/kylix_compat_test.erl` e rode `make bootstrap`.

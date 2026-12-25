@@ -10,7 +10,7 @@
 
 main([Other]) ->
     ok = filelib:ensure_dir("types/x"),
-    Wrong = lists:append([check(C) || C <- cases()]) ++ options() ++ official(Other) ++ dialyzer(Other),
+    Wrong = lists:append([check(C) || C <- cases()]) ++ options() ++ sources() ++ official(Other) ++ dialyzer(Other),
     [io:format("FAIL ~tp~n", [W]) || W <- Wrong],
     Wrong =:= [] andalso io:format("types: all equal, ~w cases~n", [length(cases())]),
     halt(min(1, length(Wrong))).
@@ -104,6 +104,14 @@ check({Source, Expected}) ->
         true -> [];
         false -> [{Source, expected, Expected, found, Found}]
     end.
+
+%% The compiler itself: every function has a specification, and does what it says.
+sources() ->
+    [_, _ | _] = Files = filelib:wildcard("../../src/*.erl"),
+    lists:append([case compile:file(F, [binary, return, type_errors, nowarn_core, warn_missing_spec_all]) of
+        {ok, _, _, Ws} -> [{F, W} || {_, L} <- Ws, {_, erl_lint, _} = W <- L];
+        Error -> [{F, Error}]
+    end || F <- Files]).
 
 warnings(Text, Opts) ->
     {ok, _, _, Ws} = compile(Text, [return_warnings | Opts]),
