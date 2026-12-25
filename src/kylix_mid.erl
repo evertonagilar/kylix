@@ -611,17 +611,7 @@ lower_trad_rec_upd(L, Expr, Name, Updates, Env0, St0) ->
         {[{Idx, VIR} | Acc], Eb, Sb}
     end, {[], Env1, St1}, Updates),
     {RV, St3} = fresh_var(St2),
-    %% Check record tag/size then apply setelement chain
-    Pats = [{p_lit, Name} | [{p_wild} || _ <- lists:seq(2, Size)]],
-    Updated = lists:foldr(fun({Idx, VIR}, AccExpr) ->
-        {call_ext, L, erlang, setelement, [{lit, Idx}, AccExpr, VIR]}
-    end, {var, RV}, lists:reverse(UpdPairs)),
-    Clauses = [
-        {ir_clause, L, [{p_tuple, Pats}], [], Updated},
-        {ir_clause, L, [{p_wild}], [],
-         {call_ext, L, erlang, error, [{tuple, [{lit, badrecord}, {var, RV}]}]}}
-    ],
-    {{bind, RV, E1, {case_e, L, [{var, RV}], Clauses, case_clause}}, Env2, St3}.
+    {{bind, RV, E1, {trad_rec_upd, L, Name, Size, {var, RV}, lists:reverse(UpdPairs)}}, Env2, St3}.
 
 %% ===================================================================
 %% Maybe ... Else ... End
