@@ -834,7 +834,7 @@ put_maps([{Op, _, _} | _] = KVs, Src, Fail, Line, St0) ->
     {Same, Rest} = same_put(KVs, Op, []),
     {ResY, St1} = alloc_y(St0),
     Name = case Op of assoc -> put_map_assoc; exact -> put_map_exact end,
-    Es = lists:append([[K, V] || {_, K, V} <- lists:sort(Same)]),
+    Es = lists:append([[K, V] || {_, {K, V}} <- lists:keysort(1, [{const_value(K), {K, V}} || {_, K, V} <- lists:reverse(Same)])]),
     put_maps(Rest, {y, ResY}, Fail, Line, emit_is(Line ++ [{Name, {f, Fail}, Src, {y, ResY}, 0, {list, Es}}], St1)).
 
 %% Different constants can go together. In order, as OTP: the first one missing
@@ -853,6 +853,9 @@ same_put(Rest, _, Acc) -> {Acc, Rest}.
 
 is_const({y, _}) -> false;
 is_const(_) -> true.
+
+const_value({_, V}) -> V;
+const_value(nil) -> [].
 
 eval_rec_kvs([], St) -> {[], St};
 eval_rec_kvs([{F, V} | Rest], St0) ->

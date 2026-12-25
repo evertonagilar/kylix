@@ -270,7 +270,7 @@ fixed_cases() ->
     "logged(R) -> R#r{b = note(1), a = note(2)}.\n"
     "note(X) -> put(log, [X | get(log)]), X.\n"
     "\n"
-    %% The keys have a fixed order: that of two atoms depends on which one the system had first.
+    %% Not two atoms: their order depends on which one the system had first.
     "map1(M) -> M#{b := 1, 1 := 2}.\n"
     "map2(M) -> M#{a => 1, a := 2, c => 3, 1 => 4, 1.0 => 5, a => M}.\n"
     "map3(#{a := A, b := B}) -> {A, B};\n"
