@@ -1355,6 +1355,8 @@ mod memory {
             fresh: usize,
             top: usize,
             spans: [*mut Info; SPANS],
+            /// How many pages have blocks, in memory or not.
+            pages: usize,
         }
 
         struct Sentinel(UnsafeCell<Info>);
@@ -1363,7 +1365,7 @@ mod memory {
         static NO_PAGE: Sentinel = Sentinel(UnsafeCell::new(Info { free: null_mut(), used: 1, class: 0, full: false, rest: 0, end: 0, next: null_mut(), prev: null_mut() }));
         static POOLS: Global<Pools> = Global(UnsafeCell::new(Pools {
             base: 0, info: null_mut(), current: [NO_PAGE.0.get(); CLASSES], partial: [null_mut(); CLASSES], empty: null_mut(), fresh: 0, top: HEAP,
-            spans: [null_mut(); SPANS],
+            spans: [null_mut(); SPANS], pages: 0,
         }));
 
         const _: () = { let mut i = 1; while i <= 64 { let c = STEPS[i] as usize; assert!(class_size(c) >= i * 16 && class_size(c - 1) < i * 16); i += 1; } };
@@ -1430,6 +1432,7 @@ mod memory {
                     else if self.fresh < self.top { self.fresh += 1; self.info.add(self.fresh - 1) }
                     else { return null_mut() };
                 let place = self.number(page);
+                self.pages += 1;
                 locked(|p| p.bring(place as u32, true));
                 let (start, size) = (self.base + place * PAGE, class_size(c));
                 page.write(Info { free: null_mut(), used: 0, class: c as u16, full: false, rest: start, end: start + PAGE / size * size, next: null_mut(), prev: null_mut() });
@@ -1458,6 +1461,7 @@ mod memory {
                     self.unlink(page);
                     (*page).next = self.empty;
                     self.empty = page;
+                    self.pages -= 1;
                     let place = self.number(page) as u32;
                     locked(|p| p.release(place, true));
                 }
@@ -1476,6 +1480,7 @@ mod memory {
                 }
                 (*first).class = WHOLE;
                 (*first).end = size;
+                self.pages += size.div_ceil(PAGE);
                 (self.base + self.number(first) * PAGE) as *mut u8
             }
 
@@ -1488,6 +1493,7 @@ mod memory {
                 });
                 (*first).next = self.spans[class];
                 self.spans[class] = first;
+                self.pages -= n;
             }
         }
 
@@ -1572,6 +1578,9 @@ mod memory {
             if (*page).class == WHOLE { (*page).end } else { class_size((*page).class as usize) }
         }
 
+        /// The bytes of the pages with blocks, also of those that are compressed or in the file.
+        pub fn taken() -> usize { unsafe { (*Pools::the()).pages * PAGE } }
+
         /// What happened, for KYLIX_POOLS_REPORT.
         pub fn report() {
             // SAFETY: with the lock.
@@ -1587,7 +1596,7 @@ mod memory {
             }
         }
     }
-    pub use pools::{report, table, turn, with_stack, TABLE};
+    pub use pools::{report, table, taken, turn, with_stack, TABLE};
 
     /// For a C library that lets the program choose where its memory comes from.
     pub fn for_library() -> [*const (); 3] {
@@ -2555,13 +2564,15 @@ pub struct AtomTable {
     by_name: IdMap<&'static str, AtomId>,
     /// With the first 8 bytes of each name, which nearly always decide a comparison.
     by_id: Vec<(u64, &'static str)>,
+    /// The bytes of the names.
+    names: usize,
     /// The nodes whose pids are known.
     pub nodes: dist::Nodes,
 }
 
 impl AtomTable {
     pub fn new() -> Self {
-        let mut t = Self { by_name: IdMap::default(), by_id: Vec::new(), nodes: dist::Nodes::new(atom::NONODE) };
+        let mut t = Self { by_name: IdMap::default(), by_id: Vec::new(), names: 0, nodes: dist::Nodes::new(atom::NONODE) };
         for name in FIXED_ATOMS { t.intern(name); }
         // Pre-intern common atoms
         for name in [
@@ -2595,6 +2606,7 @@ impl AtomTable {
         let id = self.by_id.len() as AtomId;
         // Atoms are never collected.
         let name: &'static str = Box::leak(name.into());
+        self.names += name.len();
         let mut start = [0; 8];
         let n = name.len().min(8);
         start[..n].copy_from_slice(&name.as_bytes()[..n]);
@@ -2606,6 +2618,12 @@ impl AtomTable {
 
     pub fn get(&self, id: AtomId) -> &'static str {
         self.by_id[id as usize].1
+    }
+
+    /// The memory of the table: all it has, and what is used.
+    pub fn memory(&self) -> (usize, usize) {
+        let entry = std::mem::size_of::<(u64, &str)>() + std::mem::size_of::<(&str, AtomId)>();
+        (self.names + self.by_id.capacity() * entry, self.names + self.by_id.len() * entry)
     }
 
     pub fn lookup(&self, name: &str) -> Option<AtomId> {
@@ -2622,7 +2640,18 @@ struct BinHead {
     bits: u32,
 }
 
-struct Slice { bytes: Rc<Vec<u8>>, bit_offset: usize, bit_len: usize }
+struct Slice { bytes: Rc<Bytes>, bit_offset: usize, bit_len: usize }
+
+/// The bytes that binaries share. How many there are in all is what erlang:memory(binary) tells.
+struct Bytes(Vec<u8>);
+
+thread_local! { pub static SHARED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+impl Bytes {
+    fn new(v: Vec<u8>) -> Rc<Self> { SHARED_BYTES.set(SHARED_BYTES.get() + v.capacity()); Rc::new(Bytes(v)) }
+}
+
+impl Drop for Bytes { fn drop(&mut self) { SHARED_BYTES.set(SHARED_BYTES.get().saturating_sub(self.0.capacity())); } }
 
 const SLICE: u32 = u32::MAX;
 /// The most bytes of a short one, as in ERTS.
@@ -2669,7 +2698,7 @@ impl BinVal {
         new
     }
 
-    fn shared(bytes: Rc<Vec<u8>>, bit_offset: usize, bit_len: usize) -> Self {
+    fn shared(bytes: Rc<Bytes>, bit_offset: usize, bit_len: usize) -> Self {
         let new = Self::alloc(SLICE);
         // SAFETY: the body has the size and the alignment of a Slice.
         unsafe { (new.body() as *mut Slice).write(Slice { bytes, bit_offset, bit_len }); }
@@ -2682,7 +2711,7 @@ impl BinVal {
 
     /// The first bits of some bytes.
     pub fn new(bytes: Vec<u8>, bit_len: usize) -> Self {
-        if bit_len <= SHORT * 8 { Self::short(&bytes, bit_len) } else { Self::shared(Rc::new(bytes), 0, bit_len) }
+        if bit_len <= SHORT * 8 { Self::short(&bytes, bit_len) } else { Self::shared(Bytes::new(bytes), 0, bit_len) }
     }
 
     pub fn from_bytes(v: Vec<u8>) -> Self {
@@ -2724,7 +2753,7 @@ impl BinVal {
     #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         match self.slice() {
-            Some(s) => &s.bytes,
+            Some(s) => &s.bytes.0,
             // SAFETY: a short one has these bytes after its head.
             None => unsafe { std::slice::from_raw_parts(self.body(), self.bits().div_ceil(8) as usize) },
         }
@@ -2739,14 +2768,17 @@ impl BinVal {
     /// Whether it has the first bytes of its block and nothing comes after it there. More bytes can
     /// go after it, which no other binary sees: adding to the end does not copy what was there.
     fn can_grow(&self) -> bool {
-        self.slice().is_some_and(|s| s.bit_offset == 0 && s.bit_len == s.bytes.len() * 8)
+        self.slice().is_some_and(|s| s.bit_offset == 0 && s.bit_len == s.bytes.0.len() * 8)
     }
 
     /// This one followed by some bits.
     /// Safety: `can_grow`, and no reference to the bytes is in use.
     unsafe fn grow(&self, more: &[u8], bits: usize) -> Self {
         let s = self.slice().unwrap();
-        (*(Rc::as_ptr(&s.bytes) as *mut Vec<u8>)).extend_from_slice(more);
+        let bytes = &mut (*(Rc::as_ptr(&s.bytes) as *mut Bytes)).0;
+        let before = bytes.capacity();
+        bytes.extend_from_slice(more);
+        SHARED_BYTES.set(SHARED_BYTES.get() + bytes.capacity() - before);
         Self::shared(s.bytes.clone(), 0, s.bit_len + bits)
     }
 
@@ -3670,6 +3702,15 @@ pub struct Piece { start: u32, len: u32, function: u32, fixed: bool, code: std::
 const LATER: u32 = 1 << 31;
 
 impl BeamModule {
+    /// About what it takes, in bytes.
+    pub fn memory(&self) -> usize {
+        use std::mem::{size_of, size_of_val};
+        let decoded: usize = self.code.iter().map(|p| size_of::<Piece>() + p.code.get().map_or(0, |c| size_of_val(&**c))).sum();
+        size_of::<Self>() + self.packed.iter().map(|b| b.len()).sum::<usize>() + decoded + self.compact.as_ref().map_or(0, |c| c.memory())
+            + self.strings.len() + size_of_val(&self.atoms[..]) + size_of_val(&self.imports[..]) + size_of_val(&self.labels[..]) + size_of_val(&self.functions[..])
+            + size_of_val(&self.lambdas[..]) + size_of_val(&self.literals[..]) + (self.exports.len() + self.locals.len()) * size_of::<((AtomId, usize), usize)>()
+    }
+
     /// Find the functions, when something first runs in the module. `load_beam_bytes` checked the code.
     fn prepare(&mut self, atoms: &mut AtomTable) {
         self.literals = decode_literals(&std::mem::take(&mut self.packed[1]), atoms).unwrap();
@@ -6994,6 +7035,14 @@ pub struct Compact {
     /// Of the binaries to build.
     segments: Vec<Arg>,
     links: Vec<std::cell::Cell<Link>>,
+}
+
+impl Compact {
+    fn memory(&self) -> usize {
+        use std::mem::{size_of, size_of_val};
+        self.pieces.iter().map(|p| size_of_val(&**p)).sum::<usize>() + size_of_val(&self.at[..]) + size_of_val(&self.constants[..]) + size_of_val(&self.lists[..])
+            + size_of_val(&self.selects[..]) + size_of_val(&self.segments[..]) + size_of_val(&self.links[..]) + self.known.capacity() * size_of::<(Constant, Operand)>()
+    }
 }
 
 const fn kinds(list: &[u8]) -> u32 {

@@ -65,7 +65,9 @@ stage3: bootstrap vm
 test-vm: stage3 shim
 	@mkdir -p build/vm_test build/stage3_shim
 	./build/kylix_vm -pa build/stage3 -main kylix_beam -o build/vm_test test/kylix_vm_test.erl
-	./build/kylix_vm -pa build/vm_test -pa build/stage3 -main kylix_vm_test
+	@# The case of the huge terms takes as long as all the others together.
+	./build/kylix_vm -pa build/vm_test -pa build/stage3 -main kylix_vm_test huge_terms & slow=$$!; \
+	./build/kylix_vm -pa build/vm_test -pa build/stage3 -main kylix_vm_test except huge_terms && wait $$slow
 	./build/kylix_vm -pa build/stage3 -main kylix_beam -o build/stage3_shim shim/compile.erl
 	@diff -q build/shim/compile.beam build/stage3_shim/compile.beam
 	@echo "KYLIX VM TEST OK: all runtime suites + Stage-3 compiler & shim fixpoint verified!"

@@ -439,6 +439,8 @@ Pontos a conhecer ao mexer nesse código:
 
 **Tamanho de uma tabela.** `ets:info(T, memory)` é um contador, mantido quando uma linha é empacotada ou sai, e diz o que a tabela ocupa no Kylix. Há programas que limitam seus caches por ele e o consultam a cada inserção, como o CouchDB, então ele não pode percorrer as linhas nem dizer menos do que o real.
 
+**O que `erlang:memory()` responde.** Os números são reais e custam cerca de 2 µs, porque quase tudo já está contado. `total` são as páginas em uso nos pools (`pools::taken`), inclusive as comprimidas ou em disco. `binary` soma os binários compartilhados (`Bytes`), e `atom`, `code` e `ets` vêm das próprias tabelas. `system` é a soma desses quatro, e `processes` é o resto do total. `process_info(P, memory)` percorre os termos do processo e para em 2 MB, já que uma estrutura com partes em comum pode ser enorme quando vista como árvore. Quem usa esses valores são o Prometheus, o `recon`, o `observer_cli` e o `_system` do CouchDB. O RabbitMQ, por padrão, olha a memória que o sistema operacional informa.
+
 No modo `packed`, o uso decide a forma da linha:
 
 - **Linha nova** entra compactada em um só bloco, sem ponteiros. Inteiros pequenos, átomos comuns e tamanhos ocupam 1 byte.

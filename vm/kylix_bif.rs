@@ -1529,55 +1529,17 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Err(()) => Err(vm.make_error("badarg")),
         },
         ("memory", 0) => {
-            let kv = |vm: &mut Vm, k: &str, v: i128| Term::tuple(vec![Term::Atom(vm.intern(k)), Term::int(v)]);
-            let lst = vec![
-                kv(vm, "total", 1048576),
-                kv(vm, "processes", 262144),
-                kv(vm, "processes_used", 262144),
-                kv(vm, "system", 786432),
-                kv(vm, "atom", 65536),
-                kv(vm, "atom_used", 32768),
-                kv(vm, "binary", 16384),
-                kv(vm, "code", 131072),
-                kv(vm, "ets", 16384),
-            ];
-            Ok(Term::list(lst))
+            let all = memory(vm).map(|(k, n)| Term::tuple(vec![Term::Atom(vm.intern(k)), Term::int(n as i128)]));
+            Ok(Term::list(all.to_vec()))
         }
         ("memory", 1) => {
-            let lookup_mem = |k: &str| -> Option<i128> {
-                match k {
-                    "total" => Some(1048576),
-                    "processes" | "processes_used" => Some(262144),
-                    "system" => Some(786432),
-                    "atom" => Some(65536),
-                    "atom_used" => Some(32768),
-                    "binary" | "ets" => Some(16384),
-                    "code" => Some(131072),
-                    _ => None,
-                }
+            let all = memory(vm);
+            let find = |vm: &Vm, t: &Term| if let Term::Atom(a) = t { all.iter().find(|m| m.0 == vm.atoms.get(*a)).map(|m| Term::int(m.1 as i128)) } else { None };
+            let answer = match args[0].to_vec() {
+                Some(names) => names.into_iter().map(|k| find(vm, &k).map(|n| Term::tuple(vec![k, n]))).collect::<Option<Vec<_>>>().map(Term::list),
+                None => find(vm, &args[0]),
             };
-            match &args[0] {
-                Term::Atom(a) => match lookup_mem(vm.atoms.get(*a)) {
-                    Some(v) => Ok(Term::int(v)),
-                    None => Err(vm.make_error("badarg")),
-                },
-                other => match other.to_vec() {
-                    Some(ks) => {
-                        let mut out = Vec::new();
-                        for kt in ks {
-                            match kt {
-                                Term::Atom(a) => match lookup_mem(vm.atoms.get(a)) {
-                                    Some(v) => out.push(Term::tuple(vec![Term::Atom(a), Term::int(v)])),
-                                    None => return Some(Err(vm.make_error("badarg"))),
-                                },
-                                _ => return Some(Err(vm.make_error("badarg"))),
-                            }
-                        }
-                        Ok(Term::list(out))
-                    }
-                    None => Err(vm.make_error("badarg")),
-                },
-            }
+            answer.ok_or_else(|| vm.make_error("badarg"))
         }
         ("port_info", 1) => match &args[0] {
             Term::Port(id) => {
@@ -4385,18 +4347,42 @@ fn adler32(adler: u32, bytes: &[u8]) -> u32 {
     b << 16 | a
 }
 
+/// What erlang:memory/0 tells. The parts of `system` are known, and the rest is of the processes: they
+/// share terms, so there is no exact number for each one.
+fn memory(vm: &Vm) -> [(&'static str, usize); 9] {
+    let (atom, atom_used) = vm.atoms.memory();
+    let code = vm.modules.iter().map(|m| m.memory()).sum::<usize>();
+    let (binary, ets) = (SHARED_BYTES.get(), ets::memory(vm));
+    let system = atom + code + binary + ets;
+    let total = crate::memory::taken().max(system);
+    [("total", total), ("processes", total - system), ("processes_used", total - system), ("system", system),
+     ("atom", atom), ("atom_used", atom_used), ("binary", binary), ("code", code), ("ets", ets)]
+}
+
+/// The words that a process has. Terms with parts in common may be seen many times, so it ends after some.
+fn process_words(p: &Process) -> usize {
+    const MOST: usize = 1 << 18;
+    let roots = p.x.iter().chain(&p.y_stack).chain(&p.mailbox).chain(p.dict.iter().flat_map(|(k, v)| [&k.0, v]));
+    let own = std::mem::size_of::<Process>() + p.frames.capacity() * std::mem::size_of::<Frame>()
+        + (p.x.capacity() + p.y_stack.capacity() + p.mailbox.capacity()) * std::mem::size_of::<Term>();
+    own / 8 + words_within(roots.filter(|t| !t.is_plain()).cloned().collect(), MOST)
+}
+
 /// Heap words of a term.
-fn term_words(t: &Term) -> usize {
+fn term_words(t: &Term) -> usize { words_within(vec![t.clone()], usize::MAX) }
+
+/// Heap words of some terms, until there are `most`.
+fn words_within(mut pending: Vec<Term>, most: usize) -> usize {
     let mut words = 0;
-    let mut pending = vec![t.clone()];
     while let Some(t) = pending.pop() {
+        if words >= most { break; }
         words += match &t {
             Term::Int(n) if (-(1i128 << 59)..1 << 59).contains(&(*n as i128)) => 0,
             Term::Int(_) => 2,
             Term::Float(_) => 2,
             Term::Cons(_) => {
                 let (mut n, mut l) = (0, t.cells());
-                for x in &mut l { n += 2; if !x.is_plain() { pending.push((*x).clone()); } }
+                for x in &mut l { n += 2; if words + n >= most { return most; } if !x.is_plain() { pending.push((*x).clone()); } }
                 pending.push(l.rest().clone());
                 n
             }
@@ -4733,7 +4719,7 @@ fn process_item(vm: &mut Vm, i: usize, item: &Term) -> Option<Term> {
         "group_leader" => Term::Pid(p.group_leader),
         "parent" => match p.parent { Some(pid) => Term::Pid(pid), None => Term::Atom(vm.intern("undefined")) },
         "reductions" => Term::Int(100),
-        "memory" => Term::Int(4096),
+        "memory" => Term::int(process_words(p) as i128 * 8),
         "total_heap_size" | "heap_size" => Term::Int(233),
         "stack_size" => Term::int(p.y_stack.len() as i128),
         "garbage_collection" => {
@@ -6697,6 +6683,9 @@ pub mod ets {
             name => { eprintln!("KYLIX_ETS: no tables {name:?}"); std::process::exit(1) }
         }
     }
+
+    /// The bytes of all the tables.
+    pub fn memory(vm: &Vm) -> usize { vm.ets_tables.values().map(|t| (300 + t.rows.words()) * 8).sum() }
 
     pub fn cool(vm: &mut Vm) { for tab in vm.ets_tables.values_mut() { tab.rows.cool(); } }
 

@@ -6,11 +6,15 @@
 -record(person, {name = "anon", age = 0}).
 -record #pt{x = 0, y = 0}.
 
-main(_) ->
-    run().
+%% With names, only those cases; with "except" before them, all the others.
+main(["except" | Names]) -> run(fun(Name) -> not lists:member(Name, Names) end);
+main([]) -> run();
+main(Names) -> run(fun(Name) -> lists:member(Name, Names) end).
 
-run() ->
-    Tests = [
+run() -> run(fun(_) -> true end).
+
+run(Wanted) ->
+    All = [
         {arith_bigint, fun test_arith_bigint/0},
         {tco_100k, fun test_tco/0},
         {guards_patterns, fun test_guards_patterns/0},
@@ -26,6 +30,7 @@ run() ->
         {maybe_expr, fun test_maybe/0},
         {ets_pdict_etf_md5, fun test_ets_etf_md5/0},
         {ets_memory, fun test_ets_memory/0},
+        {memory, fun test_memory/0},
         {links_monitors_timers, fun test_links_monitors_timers/0},
         {gen_server_otp, fun test_gen_server_otp/0},
         {supervisor_otp, fun test_supervisor_otp/0},
@@ -52,6 +57,7 @@ run() ->
         {descriptors, fun test_descriptors/0},
         {error_handler, fun test_error_handler/0}
     ],
+    Tests = [Test || {Name, _} = Test <- All, Wanted(atom_to_list(Name))],
     lists:foreach(
         fun({Name, F}) ->
             ok = F(),
@@ -268,6 +274,40 @@ scope(L, Unused, N) ->
          [{X + N, Y + N} || X <- [3] && Y <- [3]], #{X => X + N || X <- [3]}},
     true = Unused =:= unused,
     R.
+
+%% What takes memory is in the number of its kind, and leaves it afterwards.
+test_memory() ->
+    All = erlang:memory(),
+    [total, processes, processes_used, system, atom, atom_used, binary, code, ets] = [K || {K, _} <- All],
+    true = lists:all(fun({_, N}) -> is_integer(N) andalso N > 0 end, All),
+    [{ets, _}, {total, _}] = erlang:memory([ets, total]),
+    [] = erlang:memory([]),
+    [{'EXIT', {badarg, _}} = (catch erlang:memory(X)) || X <- [none, [total, none], 1]],
+    true = proplists:get_value(total, All) >= proplists:get_value(system, All),
+    MB = 1 bsl 20,
+    Grows = fun(Kind, Make) ->
+        [T0, K0] = [erlang:memory(K) || K <- [total, Kind]],
+        Free = Make(),
+        [T1, K1] = [erlang:memory(K) || K <- [total, Kind]],
+        Free(),
+        [T2, K2] = [erlang:memory(K) || K <- [total, Kind]],
+        true = T1 - T0 > 3 * MB, true = K1 - K0 > 3 * MB,
+        true = T2 - T0 < MB, true = K2 - K0 < MB
+    end,
+    Grows(binary, fun() -> B = binary:copy(<<"x">>, 4 * MB), fun() -> 4194304 = byte_size(B) end end),
+    Grows(ets, fun() -> T = ets:new(t, []), [ets:insert(T, {I, lists:seq(I * 1000, I * 1000 + 300)}) || I <- lists:seq(1, 6000)], fun() -> ets:delete(T) end end),
+    Me = self(),
+    Holder = fun(N) -> P = spawn(fun() -> L = lists:seq(1000, 1000 + N), Me ! ready, receive stop -> length(L) end end), receive ready -> P end end,
+    [Small, Big] = [Holder(N) || N <- [10, 100000]],
+    [{memory, M1}, {memory, M2}] = [process_info(P, memory) || P <- [Small, Big]],
+    true = M1 > 0 andalso M1 < 20000, true = M2 > 1000000,
+    [P ! stop || P <- [Small, Big]],
+    %% Each level has the one before it twice: only the start of such a term is counted.
+    Twice = fun(F, 0, T) -> F, T; (F, N, T) -> F(F, N - 1, {T, T}) end,
+    put(twice, Twice(Twice, 200, {})),
+    {memory, M3} = process_info(self(), memory), true = M3 > 1000000,
+    erase(twice),
+    ok.
 
 %% Programs limit their caches by this size: it follows what goes in and out, and asking does not depend on the rows.
 test_ets_memory() ->
