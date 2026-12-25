@@ -37,6 +37,7 @@ lower_module(ModAST, Opts) ->
         locals => LocalSet,
         imports => ImportMap,
         no_auto => NoAuto,
+        tuple_calls => lists:member(tuple_calls, AllOpts),
         records => maps:get(records, ModAST),
         native_rec_names => NativeRecNames,
         next_var => 1,
@@ -382,7 +383,12 @@ lower_expr({call, L, {remote, ModE, FunE}, Args}, Env0, St0) ->
     {M1, Env1, St1} = lower_expr(ModE, Env0, St0),
     {F1, Env2, St2} = lower_expr(FunE, Env1, St1),
     {ArgsIR, Env3, St3} = lower_expr_list(Args, Env2, St2),
-    {{apply_dyn, L, M1, F1, ArgsIR}, Env3, St3};
+    case St3 of
+        #{tuple_calls := true} when element(1, M1) =/= lit ->
+            {IR, St4} = tuple_call(L, M1, F1, ArgsIR, St3),
+            {IR, Env3, St4};
+        _ -> {{apply_dyn, L, M1, F1, ArgsIR}, Env3, St3}
+    end;
 lower_expr({call, L, {expr, FunE}, Args}, Env0, St0) ->
     {F1, Env1, St1} = lower_expr(FunE, Env0, St0),
     {ArgsIR, Env2, St2} = lower_expr_list(Args, Env1, St1),
@@ -1418,6 +1424,15 @@ lower_guard_expr(Other, _Env, _St) ->
 %% ===================================================================
 %% Local Call & Auto-Imported Erlang BIF Resolution
 %% ===================================================================
+
+%% With -compile(tuple_calls), M:F(A) with a tuple in M is (element(1, M)):F(A, M).
+tuple_call(L, M, F, Args, St) ->
+    {[MV, FV | AVs], St1} = fresh_vars(length(Args) + 2, St),
+    Vars = [{var, V} || V <- AVs],
+    Tuple = {apply_dyn, L, {call_ext, L, erlang, element, [{lit, 1}, {var, MV}]}, {var, FV}, Vars ++ [{var, MV}]},
+    Case = {case_e, L, [{call_ext, L, erlang, is_tuple, [{var, MV}]}],
+        [{ir_clause, L, [{p_lit, true}], [], Tuple}, {ir_clause, L, [{p_wild}], [], {apply_dyn, L, {var, MV}, {var, FV}, Vars}}], case_clause},
+    {lists:foldr(fun({V, E}, Body) -> {bind, V, E, Body} end, Case, lists:zip([MV, FV | AVs], [M, F | Args])), St1}.
 
 elements({nil, _}) -> {ok, []};
 elements({cons, _, H, T}) -> case elements(T) of {ok, Es} -> {ok, [H | Es]}; error -> error end;

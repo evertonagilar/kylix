@@ -863,11 +863,17 @@ test_ecosystem() ->
     Src = "
 -module(__MOD__).
 -import(lists, [reverse/1, sort/1]).
--compile(export_all).
+-compile([export_all, tuple_calls]).
 -vsn(\"1.2.3\").
 -custom_attr({hello, 29}).
 
 use_imports(L) -> {reverse(L), sort(L)}.
+plus(X, {_, Y}) -> X + Y;
+plus(X, Y) -> [X, Y].
+sum(X, Y, {_, Z}) -> {X, Y, Z}.
+on_tuple(F, A) ->
+    M = {__MOD__, 5},
+    try {M:F(A), M:F(begin B = A, B + 1 end), M:sum(A, 7), __MOD__:F(A, 2), (element(1, M)):F(A, 3)} catch C:R -> {C, R} end.
 check_info() ->
     Mod = __MOD__:module_info(module),
     Attrs = __MOD__:module_info(attributes),
@@ -875,7 +881,7 @@ check_info() ->
     {is_atom(Mod), lists:keyfind(vsn, 1, Attrs), lists:keyfind(custom_attr, 1, Attrs),
      lists:member({use_imports, 1}, Exps)}.
 ",
-    N = diff_test("t_eco", Src, [{use_imports, [[3, 1, 2]]}, {check_info, []}]),
+    N = diff_test("t_eco", Src, [{use_imports, [[3, 1, 2]]}, {check_info, []}, {on_tuple, [plus, 1]}, {on_tuple, [none, 1]}]),
     %% Also verify beam_lib:chunks works cleanly on Kylix-generated .beam
     {ok, {kylix_beam, Chunks}} = beam_lib:chunks("build/stage2/kylix_beam.beam", [atoms, exports, imports, attributes]),
     true = length(Chunks) =:= 4,
