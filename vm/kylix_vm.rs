@@ -3161,11 +3161,29 @@ impl<'a> IntoIterator for &'a TermMap {
     fn into_iter(self) -> MapIter<'a> { self.iter() }
 }
 impl FromIterator<(OrdTerm, Term)> for TermMap {
-    fn from_iter<I: IntoIterator<Item = (OrdTerm, Term)>>(entries: I) -> Self {
-        let mut map = TermMap::new();
-        for (k, v) in entries { map.insert(k, v); }
+    /// The last one with the same key stays. In order they need no search and no balancing.
+    fn from_iter<I: IntoIterator<Item = (OrdTerm, Term)>>(items: I) -> Self {
+        let mut rest = items.into_iter();
+        let mut first: Vec<_> = rest.by_ref().take(4096).collect();
+        if !first.is_sorted_by(|a, b| a.0 < b.0) {
+            first.sort_by(|a, b| a.0.cmp(&b.0));
+            first.reverse();
+            first.dedup_by(|a, b| a.0 == b.0);
+            first.reverse();
+        }
+        let mut map = TermMap(map_of(first.len(), &mut first.into_iter()));
+        for (k, v) in rest { map.insert(k, v); }
         map
     }
+}
+
+/// The tree of the next `n` entries, which come in order
+fn map_of(n: usize, items: &mut impl Iterator<Item = (OrdTerm, Term)>) -> MapTree {
+    if n == 0 { return None; }
+    let left = map_of(n / 2, items);
+    let (key, value) = items.next()?;
+    let right = map_of(n - 1 - n / 2, items);
+    Some(Rc::new(MapNode { key, value, size: n, left, right }))
 }
 
 impl Term {
@@ -3499,7 +3517,7 @@ impl Ord for OrdTerm {
     fn cmp(&self, other: &Self) -> Ordering {
         match (&self.0, &other.0) {
             (Term::Int(a), Term::Int(b)) => a.cmp(b),
-            (Term::Atom(a), Term::Atom(b)) if a == b => Ordering::Equal,
+            (Term::Atom(a), Term::Atom(b)) => cmp_atoms(*a, *b),
             (a, b) => term_cmp(a, b, true),
         }
     }
@@ -5050,6 +5068,13 @@ impl Vm {
         self.apply_helpers(spec.target);
     }
 
+    /// Whether the compiler put copies of a function where it is called.
+    fn is_inlined(&self, id: usize, f: AtomId, arity: usize) -> bool {
+        let name = format!("{}/{arity}", self.atoms.get(f));
+        self.modules[id].compile_info.to_vec().unwrap_or_default().iter().any(|item| matches!(item, Term::Tuple(t) if matches!(&t[..],
+            [Term::Atom(key), Term::Bin(names)] if self.atoms.get(*key) == "inlined" && names.to_bytes_aligned().split(|c| *c == b' ').any(|n| n == name.as_bytes()))))
+    }
+
     /// Why a helper can not add or replace a function of a loaded module.
     fn helper_problem(&mut self, id: usize, (m, f, arity): (AtomId, AtomId, usize), replace: bool, version: &Option<Term>) -> Option<&'static str> {
         if let Some(version) = version {
@@ -5062,6 +5087,7 @@ impl Vm {
             (true, false) => Some("no_such_function"),
             (false, true) => Some("not_in_replace"),
             (true, true) if m == atom::ERLANG && kylix_bif::is_instruction(self.atoms.get(f), arity) => Some("is_an_instruction"),
+            (true, true) if self.is_inlined(id, f, arity) => Some("is_inlined"),
             _ => None,
         }
     }
@@ -6945,7 +6971,8 @@ struct Op {
 /// select_val with integers or atoms only: sorted keys and where they lead.
 struct Select { atoms: bool, keys: Vec<i64>, to: Vec<u32> }
 
-/// Where a call to another module leads, while `Vm::code_version` does not change.
+/// Where a call to another module leads, while `Vm::code_version` does not change. In a call to a fun, `op`
+/// is the name of the function, and `module` tells whether it is native.
 #[derive(Clone, Copy)]
 struct Link { version: u32, module: u32, op: *const Op, bif: Option<kylix_bif::Direct> }
 
@@ -7002,6 +7029,26 @@ impl Term {
     /// for the padding.
     #[inline(always)]
     unsafe fn retain(raw: &Raw) { std::mem::forget((*(raw as *const Raw as *const Term)).clone()); }
+
+    /// A copy, with no call for what needs no counting
+    #[inline(always)]
+    fn copy(&self) -> Term {
+        if !self.is_plain() { return self.clone(); }
+        // SAFETY: nothing refers to anything here.
+        unsafe { Term::from_raw(Term::load(self)) }
+    }
+
+    /// `=:=`, with no call where the kinds are enough to know
+    #[inline(always)]
+    fn equals(&self, other: &Term) -> bool {
+        const SEVERAL_KINDS: u32 = kinds(&[kind::INT, kind::BIGINT, kind::REF, kind::HANDLE]);
+        match (self, other) {
+            (Term::Int(a), Term::Int(b)) => a == b,
+            (Term::Atom(a), Term::Atom(b)) => a == b,
+            _ if self.kind() != other.kind() && SEVERAL_KINDS >> self.kind() & 1 == 0 => false,
+            _ => term_eq_exact(self, other),
+        }
+    }
 
     /// Whether both are the same tuple, map or function in memory, and so equal without a look inside.
     #[inline(always)]
@@ -7525,7 +7572,8 @@ impl Translator<'_> {
                 let flag = match (self.code[pc + 1].op, self.code.get(pc + 2).map(|i| i.op)) { (19, _) => 1, (18, Some(19)) => 2, _ => 0 };
                 let arity = if instr.op == 75 { num(0) } else { num(1) };
                 let a = if instr.op == 75 { (arity as u32) << 4 | IN_X } else { self.reg(&args[2])? };
-                let mut o = self.op(Do::CallFun, a, arity as u32, 0, 0);
+                self.out.links.push(std::cell::Cell::new(Link { version: 0, module: 0, op: std::ptr::null(), bif: None }));
+                let mut o = self.op(Do::CallFun, a, arity as u32, (self.out.links.len() - 1) as u32, 0);
                 o.flag = flag;
                 vec![o]
             }
@@ -7849,8 +7897,8 @@ impl Vm {
                 let i = e.b as usize;
                 if i >= t.len() { slow!(); }
                 // The last one to use the tuple takes what is in it, or the last one to use the field.
-                let v = if e.a & LAST == 0 && e.flag == 0 { t[i].clone() } else {
-                    let v = match t.get_mut() { Some(t) => std::mem::replace(&mut t[i], Term::Nil), None => t[i].clone() };
+                let v = if e.a & LAST == 0 && e.flag == 0 { t[i].copy() } else {
+                    let v = match t.get_mut() { Some(t) => std::mem::replace(&mut t[i], Term::Nil), None => t[i].copy() };
                     if e.a & LAST != 0 { put!(e.a, Term::Nil); }
                     v
                 };
@@ -7937,8 +7985,8 @@ impl Vm {
                     Do::NeAtom => test!(!matches!(get!(o.a), Term::Atom(a) if *a == o.b)),
                     Do::EqInt => test!(matches!(get!(o.a), Term::Int(n) if *n == o.b as i32 as i64)),
                     Do::NeInt => test!(!matches!(get!(o.a), Term::Int(n) if *n == o.b as i32 as i64)),
-                    Do::Eq => test!(term_eq_exact(get!(o.a), get!(o.b))),
-                    Do::Ne => test!(!term_eq_exact(get!(o.a), get!(o.b))),
+                    Do::Eq => test!(get!(o.a).equals(get!(o.b))),
+                    Do::Ne => test!(!get!(o.a).equals(get!(o.b))),
                     Do::Lt => test!(match (get!(o.a), get!(o.b)) { (Term::Int(a), Term::Int(b)) => a < b, (a, b) => term_cmp(a, b, false) == Ordering::Less }),
                     Do::Ge => test!(match (get!(o.a), get!(o.b)) { (Term::Int(a), Term::Int(b)) => a >= b, (a, b) => term_cmp(a, b, false) != Ordering::Less }),
                     Do::EqNum => test!(term_eq_arith(get!(o.a), get!(o.b))),
@@ -7993,7 +8041,20 @@ impl Vm {
                         let (to, entry_label, arity, env) = match &**f {
                             FunVal::Local { code: to, entry_label, arity, env, .. } => (to, entry_label, arity, &env[..]),
                             FunVal::Export { module, func, arity } => {
-                                if *arity != o.b as usize || kylix_bif::is_native(self, *module, *func, *arity) { slow!(); }
+                                if *arity != o.b as usize { slow!(); }
+                                // The link remembers the last fun of this kind that was called here, and its BIF.
+                                let (m, f, arity) = (*module, *func, *arity);
+                                let which = (m as u64) << 32 | f as u64;
+                                let mut l = (&(*code).links).get_unchecked(o.c as usize).get();
+                                if l.version != self.code_version || l.op as u64 != which {
+                                    let native = kylix_bif::is_native(self, m, f, arity);
+                                    l = Link { version: self.code_version, module: native as u32, op: which as *const Op, bif: None };
+                                    if native { l.bif = kylix_bif::direct(self.atoms.get(m), self.atoms.get(f), arity); }
+                                    (&(*code).links).get_unchecked(o.c as usize).set(l);
+                                }
+                                if let Some(bif) = l.bif { direct!(bif, arity); next!() }
+                                if l.module != 0 { slow!(); }
+                                let (module, func, arity) = (&m, &f, &arity);
                                 let Some((to, label)) = self.resolve_export(*module, *func, *arity) else { slow!() };
                                 let entry = self.function(to, label);
                                 constants!();
@@ -8101,17 +8162,17 @@ impl Vm {
                         let n = o.n as usize;
                         if o.flag != 0 && !(0..n).step_by(2).all(|i| m.contains_key(OrdTerm::of(get!(*items.add(i))))) { slow!(); }
                         let Term::Map(mut m) = take!(o.a) else { unreachable!() };
-                        let map = Rc::make_mut(&mut m);
-                        for i in (0..n).step_by(2) {
-                            let (k, v) = (take!(*items.add(i)), take!(*items.add(i + 1)));
-                            map.insert(OrdTerm(k), v);
+                        let mut pairs = (0..n).step_by(2).map(|i| (OrdTerm(take!(*items.add(i))), take!(*items.add(i + 1))));
+                        if m.is_empty() && n > 2 { m = Rc::new(pairs.collect()); } else {
+                            let map = Rc::make_mut(&mut m);
+                            for (k, v) in pairs.by_ref() { map.insert(k, v); }
                         }
                         put!(o.c, Term::Map(m));
                         next!()
                     }
                     Do::GetMap => {
                         let Term::Map(m) = get!(o.a) else { jump!() };
-                        let v = if o.flag == 0 { m.get(OrdTerm::of(get!(o.b))).cloned() } else {
+                        let v = if o.flag == 0 { m.get(OrdTerm::of(get!(o.b))).map(Term::copy) } else {
                             let Term::Map(m) = &mut *at!(o.a) else { unreachable!() };
                             TermMap::take(m, OrdTerm::of(get!(o.b)))
                         };
@@ -8122,15 +8183,24 @@ impl Vm {
                     Do::GetMaps => {
                         let Term::Map(m) = get!(o.a) else { jump!() };
                         let items = (*code).lists.as_ptr().add(o.b as usize);
-                        let values: Option<Vec<Term>> = (0..o.n as usize).step_by(2).map(|i| m.get(OrdTerm::of(get!(*items.add(i)))).cloned()).collect();
-                        let Some(mut values) = values else { jump!() };
+                        // Nearly always there are few: these need no memory of their own.
+                        let n = o.n as usize / 2;
+                        let (mut few, mut many) = ([const { Term::Nil }; 8], vec![]);
+                        let values = if n <= 8 { &mut few[..n] } else { many.resize(n, Term::Nil); &mut many[..] };
+                        let mut found = 0;
+                        while found < n {
+                            let Some(v) = m.get(OrdTerm::of(get!(*items.add(2 * found)))) else { break };
+                            values[found] = v.copy();
+                            found += 1;
+                        }
+                        if found < n { jump!() }
                         if o.flag != 0 {
                             let Term::Map(m) = &mut *at!(o.a) else { unreachable!() };
                             for (i, v) in values.iter_mut().enumerate().take(8) {
                                 if o.flag >> i & 1 != 0 { *v = Term::Nil; *v = TermMap::take(m, OrdTerm::of(get!(*items.add(2 * i)))).unwrap(); }
                             }
                         }
-                        for (i, v) in values.into_iter().enumerate() { put!(*items.add(2 * i + 1), v); }
+                        for (i, v) in values.iter_mut().enumerate() { put!(*items.add(2 * i + 1), std::mem::replace(v, Term::Nil)); }
                         next!()
                     }
                     Do::Add | Do::Sub => {

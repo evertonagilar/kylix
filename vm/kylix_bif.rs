@@ -448,6 +448,14 @@ pub fn send(vm: &mut Vm, _: usize, a: &mut [Term]) -> Option<Term> {
     vm.send_msg(&a[0], a[1].clone()).ok()
 }
 
+/// A decimal number that certainly fits
+fn short_integer(text: &[u8]) -> Option<Term> {
+    let (minus, digits) = match text { [b'-', rest @ ..] => (true, rest), _ => (false, text) };
+    if !(1..=18).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_digit) { return None; }
+    let n = digits.iter().fold(0, |n, d| n * 10 + (d - b'0') as i64);
+    Some(Term::Int(if minus { -n } else { n }))
+}
+
 pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
     // One that does not need its arguments.
     macro_rules! same { ($f:expr) => { |vm, idx, a| { vm.current = Some(idx); $f(vm, idx, a)?.ok() } }; }
@@ -512,6 +520,13 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
         ("erlang", "integer_to_binary", 1) => |_, _, a| if let Term::Int(n) = a[0] {
             Some(Term::Bin(BinVal::from_bytes(decimal(n, &mut [0; 20]).to_vec())))
         } else { None },
+        ("erlang", "binary_to_integer", 1) => |_, _, a| match &a[0] {
+            Term::Bin(b) if b.bit_len() % 8 == 0 && b.bit_offset() % 8 == 0 => {
+                let at = b.bit_offset() / 8;
+                short_integer(&b.bytes()[at..at + b.bit_len() / 8])
+            }
+            _ => None,
+        },
         ("erlang", "atom_to_list", 1) => |vm, _, a| if let Term::Atom(n) = a[0] { Some(Term::string(vm.atoms.get(n))) } else { None },
         ("erlang", "atom_to_binary", 1) => |vm, _, a| if let Term::Atom(n) = a[0] {
             Some(Term::Bin(BinVal::from_bytes(vm.atoms.get(n).as_bytes().to_vec())))
@@ -554,13 +569,8 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
             Some(map)
         },
         ("maps", "from_list", 1) => |_, _, a| {
-            let mut m = TermMap::new();
-            for item in items(&a[0])? {
-                let Term::Tuple(t) = &*item else { return None };
-                let [k, v] = &t[..] else { return None };
-                m.insert(OrdTerm(k.clone()), v.clone());
-            }
-            Some(Term::Map(Rc::new(m)))
+            let pair = |t: &Term| if let Term::Tuple(t) = t { if let [k, v] = &t[..] { return Some((OrdTerm(k.clone()), v.clone())); } None } else { None };
+            Some(Term::Map(Rc::new(items(&a[0])?.map(|item| pair(&item)).collect::<Option<TermMap>>()?)))
         },
         ("maps", "keys", 1) => named!(bif_maps, "keys"),
         ("maps", "values", 1) => named!(bif_maps, "values"),
