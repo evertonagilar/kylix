@@ -75,12 +75,9 @@ kylix build erro.erl           # também falha: não cria o executável
 
 ### Um site em um arquivo
 
-O servidor HTTP é o Cowboy, que não vem com o Kylix. Um comando do projeto o baixa e compila:
+O servidor HTTP é o Cowboy, que não vem com o Kylix. O `kylix build` o baixa e compila na primeira vez, o que pede `git` e internet:
 
 ```bash
-make -C /dados/devops/IA/kylix build/deps/.cowboy     # a pasta do Kylix
-DEPS=/dados/devops/IA/kylix/build/deps
-
 cat > site.erl <<'FIM'
 -module(site).
 -export([main/1, index/1, soma/1]).
@@ -96,7 +93,7 @@ index(_) -> <<"<h1>Kylix</h1>">>.
 soma(#{args := #{a := A, b := B}}) -> #{soma => A + B}.
 FIM
 
-kylix build -pa $DEPS/cowboy/ebin -pa $DEPS/cowlib/ebin -pa $DEPS/ranch/ebin site.erl
+kylix build site.erl
 ./site
 ```
 
@@ -107,6 +104,16 @@ curl http://localhost:8090/soma/2/3      # {"soma":5}
 ```
 
 `Ctrl+C` encerra o site.
+
+### Usar bibliotecas de outros projetos
+
+Declare no módulo o nome da aplicação, o endereço do repositório Git e a versão (tag, branch ou commit):
+
+```erlang
+-depends([{jsx, "https://github.com/talentdeficit/jsx", "v3.1.0"}]).
+```
+
+O `kylix build` baixa, compila e inclui a biblioteca no executável. O arquivo `kylix.lock`, criado ao lado do programa, guarda o commit exato de cada uma: grave-o no Git junto com o programa. Regras, conflitos e limites em [DEPENDENCIAS.md](docs/DEPENDENCIAS.md).
 
 ### Opções do `kylix build`
 
@@ -123,6 +130,7 @@ kylix build [opções] --start aplicação
 | `--start Nome` | Serviço: inicia a aplicação, em vez de chamar `main/1`. Se ela terminar, o programa termina |
 | `--config Arquivo` | O `sys.config` do programa |
 | `--app Nome` | Inclui mais uma aplicação, quando ela só é chamada por um nome montado durante a execução |
+| `--update` | Procura de novo as versões do `-depends`, em vez de usar as do `kylix.lock` |
 | `--target Tamanho` | Memória do programa, como `16MB`. O padrão é o da VM, 8 MB |
 
 Com `--start`, `code:priv_dir/1` funciona dentro do executável e `SIGTERM` encerra as aplicações em ordem.

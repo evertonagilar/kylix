@@ -746,7 +746,7 @@ make stage3
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-types` | Os erros de tipo, os avisos de desempenho e os demais avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)) |
 | `make test-valid` | O código gerado para 600 módulos do OTP passa pelo `beam_validator` oficial |
-| `make test-build` | Executáveis independentes: uma ferramenta e um serviço web ([EXECUTAVEL.md](EXECUTAVEL.md)) |
+| `make test-build` | Executáveis independentes: uma ferramenta e um serviço web ([EXECUTAVEL.md](EXECUTAVEL.md)), e as dependências declaradas com `-depends` ([DEPENDENCIAS.md](DEPENDENCIAS.md)) |
 | `make test-kutils` | O [kutils](https://github.com/evertonagilar/kutils), comandos como `cat`, `sort`, `less` e `jq` em repositório próprio, comparados com os originais no Kylix e no Erlang oficial |
 | `make test-kproxy` | O [kproxy](https://github.com/evertonagilar/kproxy), um proxy reverso em repositório próprio (`git submodule update --init`), no Kylix e no Erlang oficial |
 

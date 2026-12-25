@@ -6,6 +6,12 @@
 %%   StartResponse = fun(Status, Headers, ExcInfo) -> fun(Data) -> ok       ExcInfo: undefined | {Class, Reason, Stack}
 %%   Body = [binary()] | {Next, Close}       Next = fun() -> {binary(), Next} | done       Close = fun()
 -module(kylix_flash).
+%% For kylix build: docs/DEPENDENCIAS.md. The versions that RabbitMQ 4.4.2 uses, for programs with both.
+-depends([
+    {ranch, "https://github.com/ninenines/ranch", "2.5.0"},
+    {cowlib, "https://github.com/ninenines/cowlib", "2.23.0"},
+    {cowboy, "https://github.com/ninenines/cowboy", "2.22.0"}
+]).
 -export([wsgi/1, wsgi/2, run/2, stop/1, validator/1, request/5, environ/4, input/1, init/2]).
 -export([render/2, compile_templates/2, url_for/1, url_for/2, redirect/1, redirect/2, abort/1, abort/2, json/1, events/2, stream/1]).
 -export([header/2, cookie/2, body/1, form/1, json_body/1, session/1]).

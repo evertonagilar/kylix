@@ -64,7 +64,11 @@ mod memory {
         let size = match (given("-target", "KYLIX_TARGET"), given("-pools", "KYLIX_POOLS")) {
             (Some(v), _) => pools::Size::Target(bytes(&v).unwrap_or_else(|| bad("The memory of the VM is a size as 512KB, 8MB or 1GB", &v))),
             (None, Some(v)) => pools::Size::Pools(v.parse().ok().filter(|n| pools::RANGE.contains(n)).unwrap_or_else(|| bad("The number of memory pools is 4 or more, 2 MB each", &v))),
-            (None, None) => pools::Size::Target(built.filter(|t| *t > 0).map_or(pools::DEFAULT, |t| t as _)),
+            (None, None) => {
+                // The command kylix compiles whole applications: with 8 MB it does, in six times the time.
+                let tool = built.is_none() && std::env::args_os().next().is_some_and(|a| std::path::Path::new(&a).file_name().is_some_and(|n| n == "kylix"));
+                pools::Size::Target(built.filter(|t| *t > 0).map_or(if tool { pools::TOOL } else { pools::DEFAULT }, |t| t as _))
+            }
         };
         // SAFETY: a new private mapping: readable, writable, anonymous and without reserve.
         unsafe {
@@ -182,6 +186,7 @@ mod memory {
         /// The memory that the VM may have.
         pub enum Size { Target(usize), Pools(usize) }
         pub const DEFAULT: usize = 8 << 20;
+        pub const TOOL: usize = 64 << 20;
         /// Of a target, what the libraries and the tables of the pager need at the start, and of a small one
         /// no more than 40%. After that it is measured each second.
         const OTHERS: usize = 900 << 10;

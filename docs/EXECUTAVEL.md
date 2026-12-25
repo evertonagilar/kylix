@@ -33,6 +33,10 @@ kylix build --start site --config sys.config --target 16MB -o site \
 
 `code:priv_dir(site)` funciona dentro do executável. `SIGTERM` encerra as aplicações em ordem.
 
+**Dependências.** O que os módulos declaram em `-depends` é baixado e compilado antes ([DEPENDENCIAS.md](DEPENDENCIAS.md)). O `kylix_flash` declara o Cowboy, então `kylix build site.erl` basta para um site. As pastas dadas com `-pa` valem primeiro.
+
+**Memória do comando.** O `kylix` usa até 64 MB, e não os 8 MB dos programas, porque compila aplicações inteiras. O Cowboy leva 6,5 s com 64 MB e 38 s com 8 MB. `KYLIX_TARGET` muda esse valor.
+
 **Verificações.** Os fontes são compilados com `type_errors`: um [erro de tipo](TIPOS.md) impede a criação do executável. Módulos chamados e não encontrados são listados em um aviso.
 
 ## O que vai dentro

@@ -8,7 +8,7 @@
 
 run() ->
     ok = filelib:ensure_dir("exe/x"),
-    Tests = tool() ++ service() ++ mistakes(),
+    Tests = tool() ++ service() ++ mistakes() ++ dependencies(),
     [io:format("FAIL ~ts~n  expected ~tp~n  got      ~tp~n", [N, E, G]) || {N, E, G} <- Tests, E =/= G],
     Failed = length([N || {N, E, G} <- Tests, E =/= G]),
     io:format("build: ~w of ~w passed~n", [length(Tests) - Failed, length(Tests)]),
@@ -131,3 +131,100 @@ mistakes() ->
         {"without arguments", [], Is(sh(filename:join([code:root_dir(), "bin", "kylix"])), ["usage:", "rc=1"])},
         {"damaged", [], Is(sh("{ head -c 5000000 tool; tail -c 32 tool; } > cut; chmod +x cut; ./cut args"), ["the files of the program are not valid", "rc=1"])}
     ].
+
+%% -------------------------------------------------------------------
+%% -depends: repositories in this computer, and nothing from the network
+%% -------------------------------------------------------------------
+
+dependencies() ->
+    _ = os:cmd("rm -rf exe/deps exe/kylix.lock"),
+    Here = filename:absname("exe/deps"),
+    Url = fun(N) -> Here ++ "/repo/" ++ N end,
+    Use = fun(Ds) -> ["-depends([", lists:join(", ", [io_lib:format("{~s, ~p, ~p}", [N, Url(N), R]) || {N, R} <- Ds]), "]).\n"] end,
+    %% As rebar3 does it: a behaviour, a parse transform, a grammar, an include file, options and a file in priv.
+    Shape = fun(V) -> [
+        {"src/shape.app.src", "{application, shape, [{vsn, git}, {registered, []}, {applications, [kernel, stdlib, base]}]}."},
+        {"rebar.config", "{erl_opts, [debug_info, warnings_as_errors, {d, 'SIDES', 4}, {platform_define, \"^[0-9]+\", 'MODERN'}]}."},
+        {"include/shape.hrl", "-define(SHAPE, " ++ V ++ ").\n"},
+        {"priv/data.txt", "data " ++ V},
+        {"src/a_square.erl", "-module(a_square).\n-behaviour(shape_kind).\n-compile({parse_transform, shape_transform}).\n-include_lib(\"base/include/base.hrl\").\n-export([sides/0]).\n-ifdef(MODERN).\nsides() -> {?SIDES, ?BASE, base:name(), zero}.\n-endif.\n"},
+        {"src/shape_kind.erl", "-module(shape_kind).\n-callback sides() -> term().\n"},
+        {"src/shape_transform.erl", "-module(shape_transform).\n-export([parse_transform/2]).\nparse_transform(F, _) -> t(F).\nt({atom, L, zero}) -> {integer, L, 0};\nt(T) when is_tuple(T) -> list_to_tuple(t(tuple_to_list(T)));\nt([H | T]) -> [t(H) | t(T)];\nt(X) -> X.\n"},
+        {"src/shape_parser.yrl", "Nonterminals s.\nTerminals a.\nRootsymbol s.\ns -> a : ok.\n"},
+        {"src/shape.erl", ["-module(shape).\n", Use([{"base", "1.0"}]), "-export([all/0]).\nall() ->\n    {ok, D} = file:read_file(filename:join(code:priv_dir(shape), \"data.txt\")),\n    {a_square:sides(), shape_parser:parse([{a, 1}, {'$end', 1}]), D}.\n"]}] end,
+    %% As erlang.mk does it.
+    Base = fun(V) -> [
+        {"Makefile", "PROJECT = base\nPROJECT_DESCRIPTION = Base \\\n  of all\nPROJECT_VERSION = " ++ V ++ "\nLOCAL_DEPS = crypto\ndefine PROJECT_ENV\n[{x, 1}]\nendef\ninclude erlang.mk\n"},
+        {"include/base.hrl", "-define(BASE, \"" ++ V ++ "\").\n"},
+        {"src/base.erl", "-module(base).\n-export([name/0]).\nname() -> \"base " ++ V ++ "\".\n"}] end,
+    repository("shape", "v1", Shape("1")), repository("shape", "v2", Shape("2")),
+    repository("base", "1.0", Base("1.0")), repository("base", "2.0", Base("2.0")),
+    repository("other", "1", [{"src/other.app.src", "{application, other, [{vsn, \"1\"}, {applications, [kernel, stdlib]}]}."},
+        {"src/other.erl", ["-module(other).\n", Use([{"base", "2.0"}]), "-export([f/0]).\nf() -> base:name().\n"]}]),
+    repository("native", "1", [{"src/native.app.src", "{application, native, [{vsn, \"1\"}, {applications, [kernel, stdlib]}]}."}, {"c_src/native.c", ""}]),
+    repository("broken", "1", [{"src/broken.app.src", "{application, broken, [{vsn, \"1\"}, {applications, [kernel, stdlib]}]}."}, {"src/broken.erl", "-module(broken).\nf( ->.\n"}]),
+    Program = fun(Ds, Body) -> file("dep.erl", ["-module(dep).\n", Use(Ds), "-export([main/1]).\n", Body]) end,
+    Build = fun(Args) -> sh("KYLIX_DEPS=deps/cache " ++ filename:join([code:root_dir(), "bin", "kylix"]) ++ " build " ++ Args ++ " dep.erl") end,
+    Main = "-include_lib(\"shape/include/shape.hrl\").\nmain(_) -> io:format(\"~0p~n\", [{?SHAPE, shape:all()}]).\n",
+    Is = fun(Text, Parts) -> [P || P <- Parts, not has(Text, P)] end,
+    One = "{1,{{4,\"1.0\",\"base 1.0\",0},{ok,ok},<<\"data 1\">>}}\nrc=0\n",
+
+    Program([{"shape", "v1"}], Main),
+    First = Build(""), Ran = alone("./dep"),
+    {ok, Lock} = file:read_file("exe/kylix.lock"),
+    %% The tag goes to other content, and the repositories are not there: the same program is built.
+    _ = os:cmd("cd exe/deps/repo/shape && git tag -f v1 v2; cd .. && mv shape hidden_shape; mv base hidden_base"),
+    Again = Build(""), RanAgain = alone("./dep"),
+    _ = os:cmd("cd exe/deps/repo && mv hidden_shape shape; mv hidden_base base; rm -rf ../cache"),
+    Locked = Build(""), RanLocked = alone("./dep"),
+    {ok, Lock1} = file:read_file("exe/kylix.lock"),
+    Updated = Build("--update"), RanUpdated = alone("./dep"),
+    {ok, Lock2} = file:read_file("exe/kylix.lock"),
+
+    Program([{"shape", "v2"}, {"base", "2.0"}], Main),
+    Chosen = Build(""), RanChosen = alone("./dep"),
+    Program([{"shape", "v2"}, {"other", "1"}], "main(_) -> {shape:all(), other:f()}.\n"),
+    Two = Build(""),
+    Program([{"base", "2.0"}], "main(_) -> io:format(\"~s~n\", [base:name()]).\n"),
+    file("local/base/ebin/base.app", "{application, base, [{vsn, \"0\"}, {modules, [base]}, {applications, [kernel, stdlib]}]}."),
+    file("local/base/src/base.erl", "-module(base).\n-export([name/0]).\nname() -> local.\n"),
+    _ = sh(filename:join([code:root_dir(), "bin", "erlc"]) ++ " -o local/base/ebin local/base/src/base.erl"),
+    Local = Build("-pa local/base/ebin"), RanLocal = alone("./dep"),
+    Fails = fun(Ds) -> Program(Ds, "main(_) -> ok.\n"), Build("") end,
+    Wrong = fun(D) -> file("dep.erl", ["-module(dep).\n-depends([", D, "]).\n-export([main/1]).\nmain(_) -> ok.\n"]), Build("") end,
+    NoRef = Fails([{"base", "9.9"}]), Native = Fails([{"native", "1"}]), Broken = Fails([{"broken", "1"}]),
+    Entries = [Is(Wrong(D), ["dep.erl: -depends has", "rc=1"]) || D <- ["base", "{base, \"1.0\"}", "{'../base', \"/x\", \"1\"}", "{base, \"--upload-pack=x\", \"1\"}",
+        "{base, \"ext::sh -c x\", \"1\"}", "{base, \"http://x/base\", \"1\"}", "{base, \"/x\", \"--force\"}"]],
+    Program([{"base", "1.0"}], "main(_) -> ok.\n"),
+    NoGit = sh("env -u KYLIX_DEPS PATH=/none HOME=" ++ Here ++ "/home " ++ filename:join([code:root_dir(), "bin", "kylix"]) ++ " build dep.erl"),
+
+    %% A site in one file: what kylix_flash declares, from the copies that the Makefile made.
+    file("page.erl", "-module(page).\n-export([main/1, index/1]).\n-route({\"/\", [get], index}).\nindex(_) -> <<\"from cowboy\">>.\n"
+        "main(_) ->\n    {ok, P} = kylix_flash:run(?MODULE, #{port => 0}), {ok, S} = gen_tcp:connect(\"localhost\", P, [{active, false}]),\n"
+        "    ok = gen_tcp:send(S, \"GET / HTTP/1.0\\r\\n\\r\\n\"), io:format(\"~p~n\", [gen_tcp:recv(S, 0, 5000)]).\n"),
+    Site = sh("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url." ++ filename:absname("../deps") ++ "/.insteadOf GIT_CONFIG_VALUE_0=https://github.com/ninenines/ KYLIX_DEPS=deps/cache "
+        ++ filename:join([code:root_dir(), "bin", "kylix"]) ++ " build page.erl"),
+    [
+        {"dependencies: build", [], Is(First, ["Downloading shape v1", "Downloading base 1.0", "Compiling base 1.0\nCompiling shape v1", "with kernel stdlib base shape crypto", "rc=0"])},
+        {"dependencies: run", One, Ran},
+        {"lock", {true, true}, {has(binary_to_list(Lock), "{base,"), has(binary_to_list(Lock), "\"v1\"")}},
+        {"without the repositories", {[], false, false, One}, {Is(Again, ["rc=0"]), has(Again, "Downloading"), has(Again, "Compiling"), RanAgain}},
+        {"the tag changed, not the lock", {[], One, Lock}, {Is(Locked, ["Downloading shape v1", "rc=0"]), RanLocked, Lock1}},
+        {"--update", {[], true, true}, {Is(Updated, ["rc=0"]), has(RanUpdated, "data 2"), Lock2 =/= Lock}},
+        {"the program decides", {[], true}, {Is(Chosen, ["Warning: base 2.0 (dep.erl) is used, but", "asks for 1.0", "rc=0"]), has(RanChosen, "\"base 2.0\"")}},
+        {"two libraries do not agree", [], Is(Two, ["two versions of base: ", "Choose one in the program: -depends([{base, \"", "rc=1"])},
+        {"-pa before -depends", {[], false, "local\nrc=0\n"}, {Is(Local, ["rc=0"]), has(Local, "Downloading"), RanLocal}},
+        {"no such version", [], Is(NoRef, ["base was not downloaded", "9.9", "rc=1"])},
+        {"with a part in C", [], Is(Native, ["native has a part in C", "-pa", "rc=1"])},
+        {"does not compile", [], Is(Broken, ["broken.erl:2", "broken 1 was not compiled", "rc=1"])},
+        {"wrong entries", [], lists:append(Entries)},
+        {"without git", [], Is(NoGit, ["git is needed to download base", "rc=1"])},
+        {"a site in one file", {[], true}, {Is(Site, ["Compiling cowboy 2.22.0", "rc=0"]), has(alone("./page"), "from cowboy")}}
+    ].
+
+%% A commit with a tag.
+repository(Name, Tag, Files) ->
+    [file("deps/repo/" ++ Name ++ "/" ++ F, Text) || {F, Text} <- Files],
+    Git = "git -c user.name=t -c user.email=t@localhost ",
+    _ = os:cmd("cd exe/deps/repo/" ++ Name ++ " && git init -q . 2>&1; git add -A && " ++ Git ++ "commit -qm " ++ Tag ++ " && " ++ Git ++ "tag -a -m x " ++ Tag),
+    ok.
