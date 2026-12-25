@@ -2,9 +2,143 @@
 
 Um compilador **Erlang/OTP 29** minimalista e *self-hosting* em **apenas 3 arquivos** (`src/`), acompanhado de uma máquina virtual BEAM própria (**Kylix VM**) em **apenas 2 arquivos Rust** (`vm/`, sem crates externos) capazes de compilar o próprio compilador sem depender de `erl`/`beam.smp`. As bibliotecas são os módulos originais do OTP 29.2.1, recompilados pelo Kylix.
 
-## Arquitetura (3 arquivos de compilador + 2 arquivos de VM)
+## Primeiros passos
 
-Para experimentar, siga os [primeiros passos](docs/COMECAR.md): compilar, gerar um executável e subir um site.
+Compilar, gerar um executável e subir um site. Os comandos podem ser copiados na ordem.
+
+### Preparar
+
+Na pasta do Kylix, uma vez:
+
+```bash
+make vm          # compila a VM e as bibliotecas; precisa de Docker e Rust
+make wrapper     # cria os comandos erl, erlc, escript, epmd e kylix em ~/.local/bin
+```
+
+Se você não quer trocar o `erl` do computador, pule o `make wrapper` e use este comando no terminal do teste:
+
+```bash
+export PATH=$PWD/build/otp/bin:$PATH
+```
+
+Para conferir se é o Kylix que responde:
+
+```bash
+erl -version     # Erlang (SMP,ASYNC_THREADS) (Kylix) emulator version 17.1.4
+```
+
+### Compilar e executar
+
+```bash
+mkdir -p /tmp/kylix-teste && cd /tmp/kylix-teste
+cat > ola.erl <<'FIM'
+-module(ola).
+-export([main/1]).
+
+-spec saudacao(string()) -> string().
+saudacao(Nome) -> "Olá, " ++ Nome ++ "!".
+
+main([]) -> io:format("uso: ola nome...~n"), halt(1);
+main(Nomes) -> [io:format("~ts~n", [saudacao(N)]) || N <- Nomes].
+FIM
+
+erlc ola.erl                                        # cria ola.beam
+erl -noshell -eval 'ola:main(["Ana"]), halt().'     # Olá, Ana!
+```
+
+### Gerar um executável
+
+```bash
+kylix build ola.erl      # ola: 5.9 MB, with kernel stdlib
+./ola Ana João
+```
+
+Para provar que ele não depende de nada do seu computador, execute-o em um Debian sem Erlang:
+
+```bash
+docker run --rm -e LANG=C.UTF-8 -v $PWD/ola:/ola:ro debian:bookworm-slim /ola Ana
+```
+
+### Ver um erro de tipo
+
+```bash
+cat > erro.erl <<'FIM'
+-module(erro).
+-export([main/1]).
+main(_) -> length({a, b}).
+FIM
+
+erlc erro.erl                  # avisa e cria o erro.beam
+erlc +type_errors erro.erl     # avisa e falha
+kylix build erro.erl           # também falha: não cria o executável
+```
+
+### Um site em um arquivo
+
+O servidor HTTP é o Cowboy, que não vem com o Kylix. Um comando do projeto o baixa e compila:
+
+```bash
+make -C /dados/devops/IA/kylix build/deps/.cowboy     # a pasta do Kylix
+DEPS=/dados/devops/IA/kylix/build/deps
+
+cat > site.erl <<'FIM'
+-module(site).
+-export([main/1, index/1, soma/1]).
+-route({"/", [get], index}).
+-route({"/soma/<int:a>/<int:b>", [get], soma}).
+
+main(_) ->
+    {ok, Porta} = kylix_flash:run(?MODULE, #{port => 8090}),
+    io:format("http://localhost:~w~n", [Porta]),
+    timer:sleep(infinity).
+
+index(_) -> <<"<h1>Kylix</h1>">>.
+soma(#{args := #{a := A, b := B}}) -> #{soma => A + B}.
+FIM
+
+kylix build -pa $DEPS/cowboy/ebin -pa $DEPS/cowlib/ebin -pa $DEPS/ranch/ebin site.erl
+./site
+```
+
+Em outro terminal:
+
+```bash
+curl http://localhost:8090/soma/2/3      # {"soma":5}
+```
+
+`Ctrl+C` encerra o site.
+
+### Opções do `kylix build`
+
+```text
+kylix build [opções] programa.erl [outro.erl | outro.beam]...
+kylix build [opções] --start aplicação
+```
+
+| Opção | Efeito |
+| :--- | :--- |
+| `-o Arquivo` | Nome do executável. O padrão é o do programa |
+| `-pa Pasta` | Inclui os módulos da pasta. Se houver um `.app`, entra a aplicação inteira, com `priv/` |
+| `-I Pasta` | Pasta de arquivos `.hrl` |
+| `--start Nome` | Serviço: inicia a aplicação, em vez de chamar `main/1`. Se ela terminar, o programa termina |
+| `--config Arquivo` | O `sys.config` do programa |
+| `--app Nome` | Inclui mais uma aplicação, quando ela só é chamada por um nome montado durante a execução |
+| `--target Tamanho` | Memória do programa, como `16MB`. O padrão é o da VM, 8 MB |
+
+Com `--start`, `code:priv_dir/1` funciona dentro do executável e `SIGTERM` encerra as aplicações em ordem.
+
+**A máquina de destino precisa de** Linux x86-64 com glibc 2.34 ou mais nova (Debian 12, Ubuntu 22.04, RHEL 9). O Alpine não serve. Programas com `crypto` ou `ssl` pedem `libssl3`, e os que usam `httpc`, `ca-certificates`.
+
+### Se algo falhar
+
+| Mensagem | O que fazer |
+| :--- | :--- |
+| `kylix: command not found` | Repita o `make wrapper`, ou o `export PATH` de *Preparar* |
+| `Warning: modules called and not found` | Inclua a pasta desses módulos com `-pa` |
+| `does not export main/1` | O primeiro arquivo do comando precisa ter `main/1` |
+| `all of them are full, and there is no file for the rest` | Aponte `KYLIX_SWAP` para uma pasta em que se possa gravar, ou aumente `KYLIX_TARGET` |
+
+## Arquitetura (3 arquivos de compilador + 2 arquivos de VM)
 
 O [manual de arquitetura](docs/ARQUITETURA.md) explica o projeto para quem está chegando: como o código é gerado, como a VM funciona e como alterar cada parte.
 
@@ -41,7 +175,7 @@ quando o original é em C. A própria VM só tem dois módulos Erlang:
 - **Tabelas ETS.** As linhas ficam compactadas em bytes, e as que estão em uso voltam a ser termos. `KYLIX_ETS=terms` desliga a compactação.
 - **Helpers.** Um módulo com `-helper(foo)` e `-replace([calc/1])` troca funções de `foo.beam` sem recompilá-lo, e `inherited(...)` chama a original. `KYLIX_HELPERS=pasta` os ativa na partida, e `kylix_helper:load/1`, com o sistema no ar. Regras e cuidados no [manual, seção 8.6](docs/ARQUITETURA.md).
 - **Tipos.** O compilador aponta erros de tipo, padrões que nunca casam e funções inexistentes do OTP, sem precisar do Dialyzer. `erlc +type_errors` faz a compilação falhar. Ver [TIPOS.md](docs/TIPOS.md).
-- **Executáveis.** `kylix build programa.erl` cria um arquivo único, de cerca de 6 MB, que roda sem Erlang nem Kylix. Serve também para serviços completos. Ver [EXECUTAVEL.md](docs/EXECUTAVEL.md).
+- **Executáveis.** `kylix build programa.erl` cria um arquivo único, de cerca de 6 MB, que roda sem Erlang nem Kylix. Serve também para serviços completos. Uso em [Primeiros passos](#primeiros-passos), funcionamento em [EXECUTAVEL.md](docs/EXECUTAVEL.md).
 - **Bibliotecas.** A pasta `lib/` ajuda a criar outras linguagens: `kylix_grammar` gera leitores a partir de uma gramática, com mensagens de erro que apontam o lugar, e `kylix_template` monta textos. Ver [GRAMATICA.md](docs/GRAMATICA.md). Com `kylix_flash`, um módulo vira um site, no estilo do Flask. Ver [FLASH.md](docs/FLASH.md).
 - **Pilha.** Percorrer termos muito aninhados é recursivo, então a VM roda em uma pilha de 16 GB virtuais. Só a parte usada ocupa memória.
 

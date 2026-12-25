@@ -18,20 +18,7 @@ O segundo rodou em um Debian 12 sem Erlang. Com RabbitMQ e CouchDB em contêiner
 
 ## Uso
 
-```text
-kylix build [opções] programa.erl [outro.erl | outro.beam]...
-kylix build [opções] --start aplicação
-```
-
-| Opção | Efeito |
-| :--- | :--- |
-| `-o Arquivo` | Nome do executável. O padrão é o do programa |
-| `-pa Pasta` | Inclui os módulos da pasta. Se houver um `.app`, entra a aplicação inteira, com `priv/` |
-| `-I Pasta` | Pasta de arquivos `.hrl` |
-| `--start Nome` | Serviço: inicia a aplicação, em vez de chamar `main/1`. Se ela terminar, o programa termina |
-| `--config Arquivo` | O `sys.config` do programa |
-| `--app Nome` | Inclui mais uma aplicação, quando ela só é chamada por um nome montado durante a execução |
-| `--target Tamanho` | Memória do programa, como `16MB`. O padrão é o da VM, 8 MB |
+As opções e exemplos estão no [README](../README.md#primeiros-passos). Aqui ficam o comportamento e o funcionamento.
 
 O comando fica em `build/otp/bin/kylix` e, na imagem Docker, em `/opt/kylix/otp/bin/kylix`.
 
