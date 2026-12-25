@@ -39,7 +39,7 @@ kylix build --start site --config sys.config --target 16MB -o site \
 
 Entram aplicações inteiras: `kernel`, `stdlib`, as dos módulos que o programa chama e as que elas declaram no `.app`. A proposta inicial era escolher módulo a módulo. A medição mostrou que não compensa: só o módulo `io` depende de outros 180, e `kernel` com `stdlib` ocupam 2,2 MB comprimidos. Escolher menos economizaria cerca de 1,3 MB, com o risco de um módulo faltar em produção.
 
-De cada `.beam` ficam só as partes usadas na execução. Saem o código-fonte guardado, a documentação e os tipos. `Attr` fica, porque `kylix_flash` e os helpers o leem. Da VM saem os símbolos, o que a leva de 8,4 para 3,6 MB sem recompilar.
+De cada `.beam` ficam só as partes usadas na execução. Saem o código-fonte guardado, a documentação e os tipos. `Attr` e `CInf` ficam, porque `kylix_flash` e os helpers os leem. Da VM saem os símbolos, o que a leva de 8,4 para 3,6 MB sem recompilar.
 
 ## Como funciona
 

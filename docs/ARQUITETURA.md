@@ -126,6 +126,25 @@ Duas transformações merecem atenção:
 - **Variáveis viram números.** Cada variável recebe um número único dentro da função, em ordem de criação. Dois `X` em cláusulas diferentes passam a ser números diferentes, e o gerador não precisa mais pensar em escopo.
 - **Funções anônimas são extraídas.** Uma `fun` dentro de `sum/2` vira uma função do módulo com nome como `'-sum/2-fun-0-'`. As variáveis externas que ela usa entram como parâmetros extras, no fim da lista. É o mesmo esquema de nomes do OTP, e por isso esses nomes aparecem em stack traces.
 
+#### Funções pequenas no lugar das chamadas
+
+Bibliotecas como `string` chamam a cada caractere uma função de poucas linhas. Montar a chamada custa mais do que o trabalho dela. `small_calls` copia as cláusulas dessas funções para o lugar da chamada, sem que nada mude para quem observa.
+
+```erlang
+append(C, S) when is_integer(C) -> [C | S];     % não falha: a cláusula é copiada
+append(G, S) when is_list(G)    -> G ++ S.      % pode falhar: aqui continua a chamada
+```
+
+A regra que torna isso seguro: **só é copiado o que não pode falhar.** Uma cláusula que faz qualquer outra coisa, e o caso em que nenhuma cláusula serve, são a chamada original, com os mesmos argumentos. É ela que gera o erro. Mensagens, rastros de pilha e números de linha ficam iguais aos do OTP, e os testes comparam isso.
+
+| Condição | Motivo |
+| :--- | :--- |
+| A função não é exportada | Um helper (seção 8.6) pode trocar as exportadas |
+| Tem até 6 cláusulas e cerca de 280 palavras de IR, e pelo menos metade das cláusulas pode ser copiada | O código cresce: 6% nas bibliotecas do OTP |
+| O módulo não tem `-on_load` nem `-nifs` | Uma biblioteca em C troca funções ao ser carregada |
+
+A cópia de uma chamada de cauda também está certa: quem chama por último já não aparece no rastro. Os nomes das funções copiadas ficam em `Módulo:module_info(compile)`, no item `inlined`. A opção `-compile(no_inline)` desliga tudo isso em um módulo.
+
 ### 4.3 Back-end: de IR a bytecode
 
 O `kylix_beam.erl` percorre a IR e emite instruções BEAM. A convenção central é simples: **o resultado de qualquer expressão fica em `{x,0}`**. As funções `gen_expr` têm uma cláusula para cada forma da IR.
@@ -146,13 +165,15 @@ O gerador dá a cada valor um registrador próprio, sem se preocupar com quantos
 
 Um valor que atravessa uma chamada vai para a pilha (`{y,N}`). Os outros ficam em `{x,N}`. As marcas de `try` ocupam o fim do quadro, com a mais interna primeiro: ao procurar quem trata uma exceção, a VM percorre os registradores Y em ordem e encontra o tratador certo.
 
-Os `.beam` também rodam no Erlang oficial, que tem coletor de lixo. Por isso as instruções que alocam informam quantos registradores X têm valor, e `fill` preenche os que estiverem vazios. O `beam_validator` do OTP confere essas regras e é a melhor ferramenta para testar mudanças aqui (`make test-valid`). A opção `to_asm`, junto com `binary`, devolve o código no formato que ele lê. Um erro nessas regras não aparece na nossa VM, mas pode corromper a memória do Erlang oficial, e impede o `khepri` do RabbitMQ de extrair funções.
+Os `.beam` também rodam no Erlang oficial, que tem coletor de lixo. Por isso as instruções que alocam informam quantos registradores X têm valor, e `fill` preenche os que estiverem vazios. Para não preencher à toa, `rewrite` leva a cada rótulo o que tem valor em todos os caminhos até ele. O `beam_validator` do OTP confere essas regras e é a melhor ferramenta para testar mudanças aqui (`make test-valid`). A opção `to_asm`, junto com `binary`, devolve o código no formato que ele lê. Um erro nessas regras não aparece na nossa VM, mas pode corromper a memória do Erlang oficial, e impede o `khepri` do RabbitMQ de extrair funções.
 
 #### Técnicas de geração de código
 
 - **Chamadas de cauda.** O parâmetro `IsTail` acompanha toda a geração e diz se a expressão é a última da função. Nesse caso a chamada vira `call_last`, que libera a pilha antes de saltar.
 - **Resultado direto no destino.** Se o próximo passo só guardaria `{x,0}` em `{y,3}`, `move_result` altera a instrução anterior para escrever logo em `{y,3}`.
 - **Leitura de binários compartilhada.** Se várias cláusulas começam pelos mesmos campos de um binário, eles são lidos uma vez só. Uma função recursiva que consome um binário recebe a posição de leitura (*match context*) em vez de um pedaço novo a cada volta. `context_params` descobre quais parâmetros aceitam isso.
+- **Parâmetros que são sempre binários.** Em `f(<<D, R/bits>>, ...)`, o último caso da função costuma usar o binário inteiro. Se ele pudesse não ser um binário, os dois casos teriam de se juntar ali, e a posição de leitura se perderia. `binary_params` olha todas as chamadas a uma função não exportada. Começa supondo que os parâmetros são binários e retira os que alguma chamada desmente, até nada mudar. No `json` do OTP, isso tirou a criação de um pedaço de binário a cada dígito lido.
+- **Comparação com uma cláusula para cada resposta.** `case A =:= B of true -> X; false -> Y end` vira um teste com desvio, como em um guard. Ninguém precisa do `true` nem do `false`.
 - **Um mapa, uma instrução.** Alterar vários campos de um mapa ou record gera uma instrução com todos eles, com as chaves na ordem do OTP: a primeira que falta é a que aparece no erro.
 - **Operadores como instruções.** `A + B` vira `gc_bif '+'`, e não uma chamada de função. A lista está em `is_inline_bif`.
 - **Guards como testes.** `when X > 0` vira uma instrução de comparação com desvio, sem criar `true` ou `false`.
@@ -501,7 +522,13 @@ Chamar `lists:map/2` exige descobrir o módulo pelo nome e a função pela tabel
 
 Para as BIFs mais usadas, o ponto de chamada guarda um ponteiro para a função Rust. A lista está em `direct`, em `kylix_bif.rs`. Essas funções recebem **a posse** dos argumentos, e assim `lists:reverse/2`, por exemplo, muda os elementos de um pedaço para outro sem mexer em contadores.
 
+Uma chamada a `fun erlang:binary_to_integer/1`, ou outra fun de uma função exportada, também usa um `Link`: ele lembra a última que passou por ali e a sua BIF. É como o `json` converte cada número.
+
 Uma função de `direct` devolve `None` quando não pode atender. Nesse caso os argumentos precisam estar intactos, porque a versão completa da BIF será chamada com eles.
+
+#### Mapas
+
+Um mapa é uma árvore balanceada. Criar um com várias chaves de uma vez (`#{a => 1, b => 2, ...}`, `maps:from_list/1`) não insere uma por uma: com as chaves em ordem, `map_of` monta a árvore pronta, sem procurar nem balancear. O compilador já emite as chaves constantes em ordem. Ler várias chaves (`GetMaps`) não pede memória quando são até oito.
 
 ### 7.4 Resumo das técnicas
 
@@ -511,6 +538,7 @@ Uma função de `direct` devolve `None` quando não pode atender. Nesse caso os 
 | Operações de tamanho fixo com operandos resolvidos | `Compact`, `Translator` | [Wasmi](https://wasmi-labs.github.io/blog/posts/wasmi-v2.0/) |
 | Último uso e alteração no lugar | `liveness`, `LAST` | Contagem de referências de Koka e Lean |
 | Valor retirado do record ou mapa antes de ser trocado | `takes` | *Reuse* e *borrowing* de Koka e Lean |
+| Funções pequenas copiadas, com a chamada só para o erro | `small_calls` | *Partial inlining* do GCC e do LLVM |
 | Destino guardado no ponto de chamada | `Link`, `direct` | *Inline caches* de JavaScript |
 | Páginas por tamanho de bloco | `memory` | mimalloc |
 | Memória fixa, páginas compactadas e arquivo | `memory::pools` | A memória virtual do Linux, com zswap |
@@ -527,18 +555,18 @@ Medições de 25/12/2026 contra o OTP 29.2.1 com JIT, em milissegundos por teste
 | :--- | ---: | ---: | ---: |
 | Criar e encerrar processos | 7,9 | 3,5 | 0,4 |
 | Trocar mensagens | 11,1 | 6,6 | 0,6 |
-| Mapas pequenos | 3,4 | 2,4 | 0,7 |
+| Mapas pequenos | 3,4 | 2,1 | 0,6 |
 | Contas com floats | 4,1 | 5,1 | 1,2 |
 | Chamar um `gen_event` | 2,8 | 3,5 | 1,2 |
 | Lançar e capturar exceção | 2,1 | 5,0 | 2,4 |
 | ETS | 0,9 | 4,6 | 5,1 |
 | Laço com inteiros | 1,0 | 5,3 | 5,3 |
 | Percorrer um binário | 0,1 | 0,7 | 7,0 |
-| `io_lib:format` | 1,4 | 11,2 | 8,0 |
-| JSON | 0,4 | 4,2 | 10,5 |
-| Listas de caracteres (`string`) | 0,3 | 4,5 | 15,0 |
+| `io_lib:format` | 1,4 | 9,9 | 7,1 |
+| JSON | 0,4 | 2,8 | 7,0 |
+| Listas de caracteres (`string`) | 0,3 | 2,6 | 8,7 |
 
-Em 30 testes, a média geométrica é 4,0 vezes mais lento. O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte o bytecode em código de máquina (JIT) e o Kylix o interpreta.
+Em 30 testes, a média geométrica é 3,9 vezes mais lento. O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte o bytecode em código de máquina (JIT) e o Kylix o interpreta.
 
 Diferenças de até 50% em um teste isolado podem não ser do código. A ordem das funções no executável muda com o nome do arquivo de saída do `rustc`, e isso já levou `maps:get` de 2,5 a 3,8 ms com a mesma fonte. Ao medir uma mudança, olhe a média.
 
@@ -644,6 +672,7 @@ Nas funções nativas, `is_native` responde que não quando há um helper, e a c
 | `-replace` cita uma função que o helper não exporta | erro `not_exported` |
 | Outro helper já cuida da mesma função | erro `in_another_helper` |
 | A função de `erlang` é uma instrução (`+`, `hd/1`, `length/1`, `apply/3`…) | erro `is_an_instruction` |
+| O compilador copiou a função para onde ela é chamada (seção 4.2) | erro `is_inlined`: troque a função que a chama, ou compile o módulo com `-compile(no_inline)` |
 | `-helper({foo, Vsn})` e o `-vsn` do módulo é outro | erro `other_version`; na partida, aviso, e o helper é ignorado |
 
 Se o módulo só for carregado depois do helper, os erros que dependem dele viram aviso na saída de erro, e o helper inteiro é ignorado.
@@ -651,8 +680,8 @@ Se o módulo só for carregado depois do helper, os erros que dependem dele vira
 **Cuidados:**
 
 - A função nova deve devolver o mesmo tipo de valor que a original. O compilador pode ter tirado testes de quem a chama dentro do módulo, contando com esse tipo.
-- Uma função que o compilador embutiu em outra (`-compile(inline)`) não é trocada nesses lugares.
-- Uma função não exportada é trocada só dentro do módulo dela, e continua invisível de fora.
+- Uma função que o `erlc` oficial embutiu em outra (`-compile(inline)`) não é trocada nesses lugares, e a VM não tem como saber.
+- Uma função não exportada é trocada só dentro do módulo dela, e continua invisível de fora. As pequenas podem estar copiadas: veja `is_inlined`.
 - Trocar uma função que o próprio sistema usa afeta o sistema inteiro, inclusive o compilador. Um helper de `erlang:md5/1` que mude o resultado, por exemplo, faz o `erlc` falhar.
 - Só o Kylix entende helpers. No Erlang oficial, eles são módulos comuns, sem efeito em outros.
 

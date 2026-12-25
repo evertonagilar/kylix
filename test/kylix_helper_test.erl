@@ -4,7 +4,7 @@
 -export([run/0]).
 -compile(nowarn_deprecated_catch).
 
--define(FOO, "-module(foo). -vsn(\"7\"). -export([calc/1, twice/1, funs/0, wait/1, loop/1, up/1, new/0, crash/1, secret/1]).
+-define(FOO, "-module(foo). -compile(no_inline). -vsn(\"7\"). -export([calc/1, twice/1, funs/0, wait/1, loop/1, up/1, new/0, crash/1, secret/1]).
     calc(X) -> X + 1.
     twice(X) -> calc(calc(X)).
     funs() -> [fun calc/1, fun foo:calc/1, fun(X) -> calc(X) end].
@@ -154,6 +154,9 @@ test(conflicts) ->
     {{foo, calc, 1}, in_another_helper} = Helper("two", "-replace([calc/1])."),
     {one, 1} = foo:calc(1),
     {{foo, none, 0}, no_such_function} = load("-module(two). -helper(foo). -replace([none/0]). -export([none/0]). none() -> 1."),
+    %% The compiler put a copy of it in secret/1.
+    ok = load("-module(bar). -export([secret/1]). hidden(X) -> {hidden, X}. secret(X) -> hidden(X)."),
+    {{bar, hidden, 1}, is_inlined} = load("-module(two). -helper(bar). -replace([hidden/1]). -export([hidden/1]). hidden(_) -> 1."),
     {{foo, hidden, 1}, not_in_replace} = load("-module(two). -helper(foo). -export([hidden/1]). hidden(_) -> 1."),
     [{{erlang, F, A}, is_an_instruction} = load(lists:flatten(io_lib:format(
         "-module(two). -helper(erlang). -compile({no_auto_import, [~p/~p]}). -replace([~p/~p]). -export([~p/~p]). ~p(~s) -> 1.", [F, A, F, A, F, A, F, V])))

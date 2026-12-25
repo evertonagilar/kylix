@@ -52,12 +52,17 @@ lower_module(ModAST, Opts) ->
     {IRFns0, St1} = lists:mapfoldl(fun lower_func/2, St0, Fns0),
     LiftedFns = lists:reverse(maps:get(lifted, St1)),
     ModInfoFns = make_module_info_fns(Mod),
-    AllFns = IRFns0 ++ LiftedFns ++ ModInfoFns,
     Exp0 = case lists:member(export_all, AllOpts) of
         true -> [{N, A} || {func, _, N, A, _} <- Fns0];
         false -> maps:get(exports, ModAST)
     end,
     Exports = lists:usort([{module_info, 0}, {module_info, 1} | Exp0]),
+    %% The functions of a library in C take the place of these when it is loaded.
+    {Fns1, Inlined} = case ModAST of
+        #{on_load := undefined, nifs := []} -> small_calls(IRFns0 ++ LiftedFns, Exports, not lists:member(no_inline, AllOpts));
+        _ -> {IRFns0 ++ LiftedFns, []}
+    end,
+    AllFns = Fns1 ++ ModInfoFns,
     NativeRecsIR = [{N, IsExp, [{F, eval_rec_def(D)} || {F, D} <- Fs]}
                     || {N, IsExp, Fs} <- NativeRecs],
     {ok, #{
@@ -68,6 +73,7 @@ lower_module(ModAST, Opts) ->
         native_records => NativeRecsIR,
         on_load => maps:get(on_load, ModAST),
         nifs => maps:get(nifs, ModAST),
+        inlined => Inlined,
         functions => AllFns
     }}.
 
@@ -164,6 +170,108 @@ lower_clause({clause, Line, Pats, Guards, Body}, Env0, St0) ->
     {IRGuards, St2} = lower_guard_seq(Guards, Env1, St1),
     {IRBody, _Env2, St3} = lower_seq(Body, Env1, St2),
     {{ir_clause, Line, IRPats, IRGuards, IRBody}, St3}.
+
+%% ===================================================================
+%% Small functions in the place of their calls
+%% ===================================================================
+
+%% A call to a small function of the module that is not exported becomes the clauses of the function.
+%% Only what cannot fail comes: a clause that does anything else, and the case of no clause at all, is
+%% the call that was there. So errors and stack traces are the same as without this.
+%% Gives the names of these functions too: a helper cannot replace them.
+small_calls(Fns, _, false) -> {Fns, []};
+small_calls(Fns, Exports, true) ->
+    Small = maps:from_list([{{N, A}, {Ps, Cs, unused}} || #{name := N, arity := A, params := Ps, body := {case_e, _, _, Cs, function_clause}} <- Fns,
+        not lists:member({N, A}, Exports), length(Cs) =< 6, is_small(Cs, Ps)]),
+    case map_size(Small) of
+        0 -> {Fns, []};
+        _ ->
+            {Fns1, {Left, _}} = lists:mapfoldl(fun(#{body := Body0} = F, S0) -> {Body, S} = small(Body0, S0), {F#{body := Body}, S} end, {Small, 1 bsl 20}, Fns),
+            {Fns1, lists:sort([FA || {FA, {_, _, used}} <- maps:to_list(Left)])}
+    end.
+
+%% It has no more than a few steps, and most of its clauses need no call to it.
+is_small(Cs, Ps) ->
+    erts_debug:flat_size(Cs) =< 280 andalso begin
+        {Copies, _} = copy_clauses(Cs, 0, call, {maps:from_list([{P, {var, P}} || P <- Ps]), 0}),
+        2 * length([1 || {ir_clause, _, _, _, B} <- Copies, B =/= call]) >= length(Cs)
+    end.
+
+small({Lit, _} = E, S) when Lit =:= lit; Lit =:= g_lit; Lit =:= p_lit -> {E, S};
+small({call_local, L, F, A, Args0}, S0) ->
+    {Args, {Small, Next} = S1} = small(Args0, S0),
+    case Small of
+        #{{F, A} := {Ps, Cs, _}} ->
+            {Values, {Binds, Next1}} = lists:mapfoldl(fun
+                ({Op, _} = Arg, Acc) when Op =:= var; Op =:= lit -> {Arg, Acc};
+                (Arg, {Bs, N}) -> {{var, N}, {[{N, Arg} | Bs], N + 1}}
+            end, {[], Next}, Args),
+            Call = {call_local, L, F, A, Values},
+            {Copies, Next2} = copy_clauses(Cs, L, Call, {maps:from_list(lists:zip(Ps, Values)), Next1}),
+            Case = {case_e, L, Values, Copies ++ [{ir_clause, L, [{p_wild} || _ <- Ps], [], Call}], case_clause},
+            {lists:foldl(fun({V, E}, Body) -> {bind, V, E, Body} end, Case, Binds), {Small#{{F, A} := {Ps, Cs, used}}, Next2}};
+        _ -> {{call_local, L, F, A, Args}, S1}
+    end;
+small(T, S0) when is_tuple(T) -> {Es, S} = small(tuple_to_list(T), S0), {list_to_tuple(Es), S};
+small([H0 | T0], S0) -> {H, S1} = small(H0, S0), {T, S} = small(T0, S1), {[H | T], S};
+small(E, S) -> {E, S}.
+
+%% The clauses with their variables renamed, until one whose test is too much for this
+copy_clauses([{ir_clause, _, Pats0, Guards0, Body0} | Cs], L, Call, {Env, Next} = S0) ->
+    try
+        {Pats, S1} = lists:mapfoldl(fun copy_pat/2, S0, Pats0),
+        {Pats, [[copy_guard(G, element(1, S1)) || G <- Gs] || Gs <- Guards0], S1}
+    of
+        {Pats1, Guards, S2} ->
+            {Body, {_, Next1}} = try copy_body(Body0, L, Call, S2) catch throw:too_much -> {Call, S2} end,
+            {Copies, Next2} = copy_clauses(Cs, L, Call, {Env, Next1}),
+            {[{ir_clause, L, Pats1, Guards, Body} | Copies], Next2}
+    catch
+        throw:too_much -> {[], Next}
+    end;
+copy_clauses([], _, _, {_, Next}) -> {[], Next}.
+
+copy_pat({Op} = P, S) when Op =:= p_wild -> {P, S};
+copy_pat({p_lit, _} = P, S) -> {P, S};
+copy_pat({p_var, V}, {Env, N}) -> {{p_var, N}, {Env#{V => {var, N}}, N + 1}};
+copy_pat({p_bound, V}, {Env, _} = S) -> {{p_bound, element(2, map_get(V, Env))}, S};
+copy_pat({p_tuple, Ps0}, S0) -> {Ps, S} = lists:mapfoldl(fun copy_pat/2, S0, Ps0), {{p_tuple, Ps}, S};
+copy_pat({Op, A0, B0}, S0) when Op =:= p_cons; Op =:= p_alias ->
+    {A, S1} = copy_pat(A0, S0),
+    {B, S} = copy_pat(B0, S1),
+    {{Op, A, B}, S};
+copy_pat(_, _) -> throw(too_much).
+
+copy_guard({g_lit, _} = G, _) -> G;
+copy_guard({g_var, V}, Env) -> {Op, E} = map_get(V, Env), {case Op of var -> g_var; lit -> g_lit end, E};
+copy_guard({g_tuple, Gs}, Env) -> {g_tuple, [copy_guard(G, Env) || G <- Gs]};
+copy_guard({g_bif, F, Gs}, Env) -> {g_bif, F, [copy_guard(G, Env) || G <- Gs]};
+copy_guard({Op, A, B}, Env) when Op =:= g_cons; Op =:= g_andalso; Op =:= g_orelse -> {Op, copy_guard(A, Env), copy_guard(B, Env)};
+copy_guard({g_trad_rec_get, G, Name, Size, I}, Env) -> {g_trad_rec_get, copy_guard(G, Env), Name, Size, I};
+copy_guard(_, _) -> throw(too_much).
+
+%% What ends the function: the call here takes the place of the one to the function, which is on no stack trace.
+copy_body({call_local, _, F, A, Args}, L, _, {Env, _} = S) -> {{call_local, L, F, A, [copy_value(E, Env) || E <- Args]}, S};
+copy_body({seq, {match, ML, {p_var, V}, E0}, Rest0}, L, Call, {Env, N}) ->
+    {Rest, S} = copy_body(Rest0, L, Call, {Env#{V => {var, N}}, N + 1}),
+    {{seq, {match, ML, {p_var, N}, copy_value(E0, Env)}, Rest}, S};
+copy_body({bind, V, E0, Rest0}, L, Call, {Env, N}) ->
+    {Rest, S} = copy_body(Rest0, L, Call, {Env#{V => {var, N}}, N + 1}),
+    {{bind, N, copy_value(E0, Env), Rest}, S};
+copy_body({case_e, _, Es, Cs, _}, L, Call, {Env, _} = S) ->
+    Values = [copy_value(E, Env) || E <- Es],
+    {Copies, N} = copy_clauses(Cs, L, Call, S),
+    lists:any(fun({ir_clause, _, _, _, B}) -> B =/= Call end, Copies) orelse throw(too_much),
+    {{case_e, L, Values, Copies ++ [{ir_clause, L, [{p_wild} || _ <- Es], [], Call}], case_clause}, {Env, N}};
+copy_body(E, _, _, {Env, _} = S) -> {copy_value(E, Env), S}.
+
+copy_value({lit, _} = E, _) -> E;
+copy_value({var, V}, Env) when is_map_key(V, Env) -> map_get(V, Env);
+copy_value({tuple, Es}, Env) -> {tuple, [copy_value(E, Env) || E <- Es]};
+copy_value({cons, H, T}, Env) -> {cons, copy_value(H, Env), copy_value(T, Env)};
+copy_value({call_ext, L, erlang, F, [_, _] = Es}, Env) when F =:= '=:='; F =:= '=/='; F =:= '=='; F =:= '/='; F =:= '<'; F =:= '>'; F =:= '=<'; F =:= '>=' ->
+    {call_ext, L, erlang, F, [copy_value(E, Env) || E <- Es]};
+copy_value(_, _) -> throw(too_much).
 
 %% ===================================================================
 %% Expression Sequence & Branch Variable Export

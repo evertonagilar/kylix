@@ -223,9 +223,13 @@ emit(IRMod, Opts) ->
         St = gen_function(Fn, Mod, File, FuncLabels, Lbl0),
         {St, maps:get(next_lbl, St)}
     end, NextLbl0, Fns),
-    Contexts = maps:from_list([{maps:get(entry_lbl, St), Vs} || St <- Codes, [_ | _] = Vs <- [context_params(St)]]),
+    Always = case OnLoad =:= undefined andalso Nifs =:= [] of
+        true -> binary_params(Codes, Exports);
+        false -> #{}
+    end,
+    Contexts = maps:from_list([{maps:get(entry_lbl, St), Vs} || St <- Codes, [_ | _] = Vs <- [context_params(St, Always)]]),
     {AsmFns, FinalLbl} = lists:mapfoldl(fun(St, Lbl0) ->
-        finish_function(St, Contexts, OnLoad, Nifs, Lbl0)
+        finish_function(St, Contexts, Always, OnLoad, Nifs, Lbl0)
     end, NextLbl1, Codes),
 
     case lists:member(to_asm, Opts) of
@@ -233,7 +237,7 @@ emit(IRMod, Opts) ->
         true ->
             Records = [{N, E, [{F, V} || {F, V} <- Fs]} || {N, E, Fs} <- NativeRecs],
             {ok, {Mod, Exports, Attrs, #{records => Records}, [as_asm(F, Contexts) || F <- AsmFns], FinalLbl}};
-        false -> {ok, assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, FinalLbl, Opts)}
+        false -> {ok, assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, FinalLbl, [{inlined, maps:get(inlined, IRMod)} | Opts])}
     end.
 
 %% As beam_asm expects it: it adds on_load, and parameters that may be match contexts are declared.
@@ -303,8 +307,8 @@ same([H | T], Same) -> [same(H, Same) | same(T, Same)];
 same(T, _) -> T.
 
 finish_function(#{name := Name, arity := Arity, line := Line, mod := Mod, file := File, code := Code, fail_lbl := FailLbl, entry_lbl := EntryLbl,
-                  max_try := Tags, next_y := NextY}, Contexts, OnLoad, Nifs, NextLbl0) ->
-    Known = known_facts(Code, #{contexts => Contexts, mine => maps:get(EntryLbl, Contexts, []), next_y => NextY}),
+                  max_try := Tags, next_y := NextY}, Contexts, Always, OnLoad, Nifs, NextLbl0) ->
+    Known = known_facts(Code, #{contexts => Contexts, mine => maps:get(EntryLbl, Contexts, []), always => maps:get(EntryLbl, Always, []), next_y => NextY}),
     {BodyCode, NextLbl} = allocate_registers(Known, Arity, Tags, NextLbl0),
     OnLoadInstr = case OnLoad of
         {Name, 0} -> [on_load];
@@ -616,12 +620,27 @@ gen_expr({make_fun, _L, LiftName, Arity, FreeVarIds}, IsTail, St0) ->
         {make_fun3, {f, TargetLbl}, 0, 0, {x, 0}, {list, [{y, Y} || Y <- FreeYs]}}
     ], St1),
     finish_tail(IsTail, St2);
+%% A comparison with a clause for each answer is a test: nobody needs true or false.
+gen_expr({case_e, L, [{call_ext, _, erlang, F, Args}], [{ir_clause, L1, [{p_lit, A}], [], BodyA}, {ir_clause, L2, [{p_lit, B}], [], BodyB} | _], _} = E, IsTail, St0)
+  when is_boolean(A), is_boolean(B), A =/= B ->
+    Test = case Args of
+        [_] -> is_type_test(F);
+        [_, _] -> compare_test(F, a, b);
+        _ -> false
+    end,
+    case Test of
+        false -> gen_case(E, IsTail, St0);
+        _ ->
+            {Ops, St1} = eval_bif_ops(Args, St0),
+            G = case {Ops, Test} of
+                {[X, Y], _} -> {I, Os} = compare_test(F, X, Y), {g_test, I, Os};
+                {_, I} -> {g_test, I, Ops}
+            end,
+            {Yes, No} = case A of true -> {BodyA, BodyB}; false -> {BodyB, BodyA} end,
+            gen_case({case_e, L, [], [{ir_clause, L1, [], [[G]], Yes}, {ir_clause, L2, [], [], No}], if_clause}, IsTail, St1)
+    end;
 %% Generalized Case (function_clause, case_clause, if_clause, try_clause, else_clause)
-gen_expr({case_e, L, Scrutinees, Clauses, FailKind}, IsTail, St0) ->
-    {ScrutYs, St1} = eval_to_ys(Scrutinees, St0),
-    {End, St2} = new_end(St1),
-    St3 = gen_case_clauses(Clauses, ScrutYs, End, IsTail, St2),
-    at_end(IsTail, End, gen_case_fail(FailKind, L, ScrutYs, St3));
+gen_expr({case_e, _, _, _, _} = E, IsTail, St) -> gen_case(E, IsTail, St);
 %% Receive
 gen_expr({receive_e, _L, Clauses, Timeout}, IsTail, St0) ->
     {TimeoutYOpt, St1} = case Timeout of
@@ -717,6 +736,12 @@ gen_expr({try_e, L, Body, OfClauses, CatchClauses, AfterIR}, IsTail, St0) ->
             ], St13),
             finish_tail(IsTail, St14)
     end.
+
+gen_case({case_e, L, Scrutinees, Clauses, FailKind}, IsTail, St0) ->
+    {ScrutYs, St1} = eval_to_ys(Scrutinees, St0),
+    {End, St2} = new_end(St1),
+    St3 = gen_case_clauses(Clauses, ScrutYs, End, IsTail, St2),
+    at_end(IsTail, End, gen_case_fail(FailKind, L, ScrutYs, St3)).
 
 gen_try_no_after(L, Body, OfClauses, CatchClauses, IsTail, St0) ->
     {TagY, St1} = push_try(St0),
@@ -1318,6 +1343,7 @@ gen_guard_conj([G | Rest], Fail, St0) ->
     gen_guard_conj(Rest, Fail, St1).
 
 gen_guard_test({g_lit, true}, _Fail, St) -> St;
+gen_guard_test({g_test, Test, Ops}, Fail, St) -> emit_i({test, Test, {f, Fail}, Ops}, St);
 gen_guard_test({g_lit, _}, Fail, St) -> emit_i({jump, {f, Fail}}, St);
 gen_guard_test({g_andalso, A, B}, Fail, St0) ->
     St1 = gen_guard_test(A, Fail, St0),
@@ -1560,19 +1586,80 @@ known_facts(Code, Opts) ->
 
 %% The parameters of a function that can be a match context instead of a binary:
 %% it starts to match them before anything else.
-context_params(#{code := Code, arity := Arity, next_y := NextY}) ->
+context_params(#{code := Code, arity := Arity, next_y := NextY, entry_lbl := L}, Always) ->
     context_params(Code, case lists:keymember(protect, 1, [I || I <- Code, is_tuple(I)]) of
         true -> [];
         false -> lists:usort([V || {test, bs_start_match3, _, _, [{y, V}], _} <- Code, is_integer(V), V < Arity])
-    end, NextY).
+    end, NextY, maps:get(L, Always, [])).
 
-context_params(_, [], _) -> [];
-context_params(Code, Vs, NextY) ->
-    try known_facts(Code, #{contexts => #{}, mine => Vs, next_y => NextY}) of
+context_params(_, [], _, _) -> [];
+context_params(Code, Vs, NextY, Always) ->
+    try known_facts(Code, #{contexts => #{}, mine => Vs, always => Always, next_y => NextY}) of
         _ -> Vs
     catch
-        throw:{not_a_context, V} -> context_params(Code, Vs -- [V], NextY)
+        throw:{not_a_context, V} -> context_params(Code, Vs -- [V], NextY, Always)
     end.
+
+%% The parameters that are a binary, or a match context, in every call: #{Entry label => [Parameter]}. Only
+%% for functions that nothing outside of the module calls. All of them are, until a call shows otherwise.
+binary_params(Codes, Exports) ->
+    Funs = maps:from_list([{L, true} || #{code := Code} <- Codes, {make_fun3, {f, L}, _, _, _, _} <- Code]),
+    Inner = maps:from_list([{L, lists:seq(0, A - 1)} || #{name := N, arity := A, entry_lbl := L} <- Codes,
+        A > 0, not is_map_key(L, Funs), not lists:member({N, A}, Exports)]),
+    Read = [L || #{code := Code, arity := A, entry_lbl := L} <- Codes, is_map_key(L, Inner),
+        lists:any(fun({test, bs_start_match3, _, _, [{y, V}], _}) -> is_integer(V) andalso V < A; (_) -> false end, Code)],
+    {Called, Calls} = calls_to(Read, Codes, Inner, #{}, []),
+    only_binaries(maps:with(maps:keys(Called), Inner), Calls).
+
+%% The calls to these functions, and to those that give them a parameter of their own
+calls_to([], _, _, Done, Calls) -> {Done, Calls};
+calls_to(Ls, Codes, Inner, Done0, Calls0) ->
+    Now = maps:from_keys(Ls, true),
+    Done = maps:merge(Done0, Now),
+    Calls = lists:append([calls(St, Now) || St <- Codes]),
+    More = lists:usort([From || {From, _, Kinds} <- Calls, is_map_key(From, Inner), not is_map_key(From, Done), {param, _} <- maps:values(Kinds)]),
+    calls_to(More, Codes, Inner, Done, Calls ++ Calls0).
+
+only_binaries(Params, Calls) ->
+    Left = lists:foldl(fun({From, To, Kinds}, Acc) ->
+        Mine = maps:get(From, Acc, []),
+        Acc#{To := [N || N <- map_get(To, Acc), case maps:get(N, Kinds, false) of {param, V} -> lists:member(V, Mine); Is -> Is end]}
+    end, Params, Calls),
+    case Left of
+        Params -> Params;
+        _ -> only_binaries(Left, Calls)
+    end.
+
+%% The calls to these functions: {Caller, Function, #{Argument => true, if it is a binary, or false or {param, N}}}
+calls(#{code := Code, arity := Arity, next_y := NextY, entry_lbl := From}, Inner) ->
+    case [L || {Op, _, {f, L}} <- Code, Op =:= call orelse Op =:= call_last_f, is_map_key(L, Inner)] of
+        [] -> [];
+        _ ->
+            Made = lists:foldl(fun(I, Acc) ->
+                IsBin = case I of {bs_create_bin, _, _, _, _, _, _} -> true; {test, bs_get_binary2, _, _, _, _} -> true; _ -> false end,
+                lists:foldl(fun(Y, A) -> A#{Y => IsBin andalso not is_map_key(Y, A)} end, Acc, [reg_id(D) || {y, D} <- element(2, uses_defs(I))])
+            end, #{}, Code),
+            calls(known_facts(Code, #{contexts => #{}, mine => [], always => [], next_y => NextY, arguments => {Arity, Made}}), From, Inner, #{})
+    end.
+
+calls([{arguments, Kinds} | T], From, Inner, _) -> calls(T, From, Inner, Kinds);
+calls([{Op, _, {f, L}} | T], From, Inner, Kinds) when Op =:= call orelse Op =:= call_last_f, is_map_key(L, Inner) ->
+    [{From, L, Kinds} | calls(T, From, Inner, #{})];
+calls([_ | T], From, Inner, Kinds) -> calls(T, From, Inner, Kinds);
+calls([], _, _, _) -> [].
+
+is_bin({literal, B}, _, _) -> is_bitstring(B);
+is_bin({y, Y0}, {Arity, Made}, {_, Facts, _, _}) ->
+    Y = alias(reg_id(Y0), Facts),
+    case Facts of
+        #{{rest_of, Y} := _} -> true;
+        #{{ctx, Y} := C} -> C =/= false;
+        #{{class, Y} := C} -> C =:= is_binary orelse C =:= is_bitstr;
+        _ when map_get(Y, Made) -> true;
+        _ when is_integer(Y), Y < Arity -> {param, Y};
+        _ -> false
+    end;
+is_bin(_, _, _) -> false.
 
 %% The steps of the test of a record in one instruction
 tagged_tuples([{test, is_tuple, F, [R]}, {test, test_arity, F, [R, N]}, {get_tuple_element, R, 0, _} = Get,
@@ -1612,6 +1699,8 @@ known_facts([{test, empty_binary, F, [{y, Y} = V], X, {Pos, Other}} | T], S, Ls,
         true -> known_facts([{test, bs_start_match3, F, {other, Other}, [V], X}, {bs_get_position, X, Pos, 1}, {test, bs_test_tail2, F, [X, 0]} | T], S, Ls, At);
         false -> known_facts([{test, is_eq_exact, F, [V, {literal, <<>>}]} | T], S, Ls, At)
     end;
+known_facts([{moves, Ms} = I | T], S, Ls, #{arguments := Which} = At) ->
+    [{arguments, maps:from_list([{N, is_bin(A, Which, S)} || {A, {x, N}} <- Ms])}, I | known_facts(T, S, Ls, At)];
 known_facts([{moves, Ms} | T], S0, Ls, #{contexts := Contexts} = At) ->
     Takes = case T of
         [{Op, _, {f, L}} | _] when Op =:= call; Op =:= call_last_f -> maps:get(L, Contexts, []);
@@ -1635,7 +1724,11 @@ known_facts([I | T], S, Ls, At) ->
             [{jump, {f, L1}} | known_facts(T, dead, reach(L1, S, Ls), At)];
         {unknown, [], {test, bs_start_match3, _, {other, Other}, Vs, X}, L, Failed, Passed} ->
             L1 = follow(L, Failed, At),
-            {L2, Ls1} = case is_param(Vs, At) andalso last_steps(maps:get(L1, At), 20, []) of
+            Apart = case is_always(Vs, At) of
+                true -> [if_end];
+                false -> is_param(Vs, At) andalso last_steps(maps:get(L1, At), 20, [])
+            end,
+            {L2, Ls1} = case Apart of
                 false -> {L1, reach(L1, Failed, Ls)};
                 Code -> {Other, Ls#{{other, Other} => {Code, Failed}}}
             end,
@@ -1845,6 +1938,8 @@ known_as(A, _) -> A.
 %% Where a parameter is no binary, the end of the function that others reach with
 %% a context has to be apart: only there its value is as it came.
 is_param([{y, V}], #{mine := Mine}) -> lists:member(V, Mine).
+
+is_always([{y, V}], #{always := Always}) -> lists:member(V, Always).
 
 last_steps([{Op, _} | _], _, _) when Op =:= label; Op =:= protect; Op =:= unprotect -> false;
 last_steps([I | T], N, Acc) when N > 0 ->
@@ -2277,7 +2372,10 @@ assign_registers(Is0, Stack0, Arity, Tags) ->
     {Xs, Ys} = color(Is, Stack, Conflicts, Hints),
     NumY = lists:foldl(fun(Y, M) -> max(Y + 1, M) end, 0, maps:values(Ys)),
     Valid = maps:from_list([{X, true} || {x, X} <- first_x(Arity)]),
-    thread_jumps(clean(rewrite(Is, #{x => Xs, y => Ys, stack => Stack, slots => NumY, tags => Tags}, Valid, []), [])).
+    %% Where there is no telling from the code before which registers hold a term
+    Unknown = maps:from_list([{L, #{}} || {{Op, _, _} = I, _, _, _} <- Is, Op =:= 'try' orelse Op =:= 'catch' orelse Op =:= wait_timeout, L <- jumps(I)]
+        ++ [{L, #{}} || {{Op, _} = I, _, _, _} <- Is, Op =:= loop_rec_end orelse Op =:= wait, L <- jumps(I)]),
+    thread_jumps(clean(rewrite(Is, #{x => Xs, y => Ys, stack => Stack, slots => NumY, tags => Tags, at => Unknown}, Valid, []), [])).
 
 on_stack(_, all) -> true;
 on_stack(V, Stack) -> is_map_key(V, Stack).
@@ -2470,10 +2568,17 @@ first_free(N, Taken) when is_map_key(N, Taken) -> first_free(N + 1, Taken);
 first_free(N, _) -> N.
 
 %% The instructions with their registers. Valid: X registers that hold a term
-%% if there is a garbage collection now.
+%% if there is a garbage collection now, or dead after what never goes on.
+%% `at` has the same for the labels ahead.
 rewrite([], _, _, Acc) -> lists:reverse(Acc);
-rewrite([{{label, L}, F, Live, _} | T], R, _, Acc) ->
-    rewrite(T, R, live_x(Live, F, R), [{label, L} | Acc]);
+rewrite([{{label, L}, F, Live, _} | T], #{at := At} = R, Valid0, Acc) ->
+    Valid = case {Valid0, At} of
+        {dead, #{L := V}} -> V;
+        {dead, _} -> #{};
+        {_, #{L := V}} -> maps:intersect(Valid0, V);
+        _ -> Valid0
+    end,
+    rewrite(T, R, maps:merge(Valid, live_x(Live, F, R)), [{label, L} | Acc]);
 rewrite([{allocate, _, Live, _} | T], R, Valid0, Acc0) ->
     #{x := Xs, y := Ys, stack := Stack, slots := Slots, tags := Tags} = R,
     {N, Valid, Acc} = fill(live_x(Live, false, R), Valid0, Acc0),
@@ -2490,19 +2595,21 @@ rewrite([{{loop_rec_end, _} = I, F, _, Kept} | T], #{y := Ys, slots := Slots, st
         [] -> [];
         Rest -> [{init_yregs, {list, Rest}}]
     end,
-    rewrite(T, R, #{}, [I | Init ++ Acc]);
-rewrite([{I0, F, _Live, Kept} | T], R, Valid0, Acc0) ->
-    I = real_registers(I0, F, R),
+    rewrite(T, R, dead, [I | Init ++ Acc]);
+rewrite([{I0, F, _Live, Kept} | T], R0, Valid0, Acc0) ->
+    I = real_registers(I0, F, R0),
     {_, Defs} = uses_defs(I),
     New = maps:from_list([{X, true} || {x, X} <- Defs]),
-    case live_position(I) of
-        none ->
-            Valid = case kills_x(I) of true -> New; false -> maps:merge(Valid0, New) end,
-            rewrite(T, R, Valid, finish(I, F, R) ++ Acc0);
+    {I1, Valid, Acc} = case live_position(I) of
+        none -> {I, case kills_x(I) of true -> #{}; false -> Valid0 end, Acc0};
         Pos ->
-            {N, Valid, Acc} = fill(live_x(Kept, F, R), Valid0, Acc0),
-            rewrite(T, R, maps:merge(Valid, New), [setelement(Pos, I, N) | Acc])
-    end.
+            {N, Valid1, Acc1} = fill(live_x(Kept, F, R0), Valid0, Acc0),
+            {setelement(Pos, I, N), Valid1, Acc1}
+    end,
+    R = R0#{at := lists:foldl(fun(L, At) ->
+        case At of #{L := V} -> At#{L := maps:intersect(Valid, V)}; _ -> At#{L => Valid} end
+    end, map_get(at, R0), jumps(I))},
+    rewrite(T, R, case falls(I) of true -> maps:merge(Valid, New); false -> dead end, finish(I1, F, R) ++ Acc).
 
 %% Every register below the highest one in use has to hold a term.
 fill(Live, Valid, Acc) ->
@@ -2706,7 +2813,9 @@ assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, NumLabels, Opts) 
             [{vsn, [VsnNum]} | Attrs]
     end,
     AttrChunk = iff_chunk(<<"Attr">>, term_to_binary(AttrList, [{minor_version, 2}, deterministic])),
-    CInfChunk = iff_chunk(<<"CInf">>, term_to_binary([{version, "kylix-1.0.0"} | CompileInfo], [{minor_version, 2}, deterministic])),
+    %% As text, because the VM keeps this in memory: <<"append/2 rev/1">>
+    Inlined = [{inlined, iolist_to_binary(lists:join(" ", [[atom_to_binary(F), $/, integer_to_list(A)] || {F, A} <- L]))} || {inlined, [_ | _] = L} <- Opts],
+    CInfChunk = iff_chunk(<<"CInf">>, term_to_binary([{version, "kylix-1.0.0"} | CompileInfo ++ Inlined], [{minor_version, 2}, deterministic])),
 
     AllChunks = iolist_to_binary([Essentials, LocChunk, AttrChunk, CInfChunk, LineChunk, Chunks]),
     Size = byte_size(AllChunks),

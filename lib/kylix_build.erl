@@ -11,7 +11,7 @@
 
 -define(MAGIC, "KYLIXBN1").
 %% What a module needs to run. Attr is read by programs, as the routes of kylix_flash.
--define(CHUNKS, ["AtU8", "Code", "StrT", "ImpT", "ExpT", "FunT", "LitT", "Line", "Attr"]).
+-define(CHUNKS, ["AtU8", "Code", "StrT", "ImpT", "ExpT", "FunT", "LitT", "Line", "Attr", "CInf"]).
 
 usage() ->
     "usage: kylix build [options] program.erl [other.erl | other.beam]...\n"
