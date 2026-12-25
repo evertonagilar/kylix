@@ -76,7 +76,7 @@ Uma tag do Git pode passar a apontar para outro conteúdo. Por isso o build cria
 A compilação não usa `rebar3` nem `make`. Ela entende:
 
 - `src/**/*.erl`, com os comportamentos e as `parse_transform` antes de quem os usa;
-- gramáticas `.yrl` e `.xrl`;
+- gramáticas `.yrl` e `.xrl`, e [fontes `.ks`](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang);
 - do `rebar.config`, as opções `d`, `platform_define`, `i`, `parse_transform` e `export_all`; do `Makefile`, as macros de `ERLC_OPTS`;
 - o `.app` de `ebin/`, de `src/*.app.src` ou das variáveis `PROJECT_*` do `erlang.mk`.
 

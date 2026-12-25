@@ -245,6 +245,15 @@ test-grammar: vm
 	@cd build/test && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../../lib/kylix_grammar.erl\"]], code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../../lib/kylix_template.erl\", \"../../test/kylix_grammar_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_grammar_test:run()."
 
+# The sources of Kylix, .ks, on Kylix and on OTHER. All the .erl of the compiler, the libraries and OTP stay as they are.
+.PHONY: test-ks
+test-ks: vm
+	@mkdir -p build/test build/test/other
+	./build/otp/bin/erlc -o build/test test/kylix_ks_test.erl
+	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
+	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}]) || F <- ["../../lib/kylix_ks.erl", "../../test/kylix_ks_test.erl"]], halt().'
+	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
+
 # The web framework of lib/, with Cowboy: the versions that RabbitMQ 4.4.2 uses.
 build/deps/.cowboy: | vm
 	@mkdir -p build/deps
@@ -307,7 +316,7 @@ test-tls: vm
 		timeout 90 $$2 -noinput -eval "kylix_tls_test:main([client,\"$$d\"])"; } && \
 		run $(KYLIX_ERL) $(OTHER) && run $(OTHER) $(KYLIX_ERL)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-flash test-types test-valid test-build test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-ks test-flash test-types test-valid test-build test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db

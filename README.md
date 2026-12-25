@@ -78,7 +78,7 @@ kylix build erro.erl           # também falha: não cria o executável
 O servidor HTTP é o Cowboy, que não vem com o Kylix. O `kylix build` o baixa e compila na primeira vez, o que pede `git` e internet:
 
 ```bash
-cat > site.erl <<'FIM'
+cat > site.ks <<'FIM'
 -module(site).
 -export([main/1, index/1, soma/1]).
 -route({"/", [get], index}).
@@ -89,11 +89,11 @@ main(_) ->
     io:format("http://localhost:~w~n", [Porta]),
     timer:sleep(infinity).
 
-index(_) -> <<"<h1>Kylix</h1>">>.
+index(_) -> ~h"<h1>Kylix</h1>".
 soma(#{args := #{a := A, b := B}}) -> #{soma => A + B}.
 FIM
 
-kylix build site.erl
+kylix build site.ks
 ./site
 ```
 
@@ -104,6 +104,24 @@ curl http://localhost:8090/soma/2/3      # {"soma":5}
 ```
 
 `Ctrl+C` encerra o site.
+
+### Arquivos `.ks`
+
+O site acima está em um arquivo `.ks`: é Erlang, com três facilidades a mais.
+
+```erlang
+~f"Olá, {{Nome}}! Total: R$ {{Preco:.2f}}"     % um texto com valores dentro
+~h|<p class="x">{{Nome}}</p>|                  % HTML: um "<script>" em Nome não funciona
+Cliente.endereco.cidade                        % campos de um mapa, com chaves que são átomos
+```
+
+O `kylix build` aceita `.ks` e `.erl` no mesmo programa. Para compilar com o Erlang oficial ou com o `rebar3`, gere o Erlang comum:
+
+```bash
+kylix erl site.ks        # cria build/erl/site.erl
+```
+
+Formatos, regras e limites no [manual, seção 4.4](docs/ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang).
 
 ### Usar bibliotecas de outros projetos
 
@@ -118,7 +136,7 @@ O `kylix build` baixa, compila e inclui a biblioteca no executável. O arquivo `
 ### Opções do `kylix build`
 
 ```text
-kylix build [opções] programa.erl [outro.erl | outro.beam]...
+kylix build [opções] programa.erl [outro.erl | outro.ks | outro.beam]...
 kylix build [opções] --start aplicação
 ```
 

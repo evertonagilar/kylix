@@ -51,12 +51,13 @@ Um corpo maior que `max_content_length` (1 MB) dá 413; um tipo errado, 415; um 
 
 | A função devolve | Resposta |
 |---|---|
-| texto (binário ou lista) | HTML |
+| `{safe, Html}`, como o de `~h"..."` em um [arquivo `.ks`](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang) | HTML |
+| texto (binário ou lista) | texto puro (`text/plain`). O navegador não o lê como HTML, então um valor do usuário não vira `<script>` |
 | `render(Nome, Valores)` | o template `Nome.html` |
 | mapa, ou `json(Valor)` | JSON |
 | `{Status, Resposta}`, `{Status, Cabeçalhos, Resposta}` | a mesma, com esse status |
 | `redirect(Endereço)` | 302 |
-| `stream(Next)` | em partes: `Next()` devolve `{Dados, Next}` ou `done` |
+| `stream(Next)` | em partes: `Next()` devolve `{Dados, Next}` ou `done`. É texto puro, a não ser que os cabeçalhos digam outra coisa |
 | `events(Passo, Estado)` | *server-sent events*: `Passo(Estado)` devolve `{Dados, Estado}` ou `stop` |
 
 `abort(Status)` sai da função na hora. `add_header`, `set_cookie`, `delete_cookie` e `set_session` recebem uma resposta e devolvem outra. Um erro no programa vira 500, sem detalhes para o cliente, e vai para o log.

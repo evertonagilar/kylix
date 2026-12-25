@@ -198,6 +198,80 @@ A saída é **determinística**: o mesmo fonte sempre gera os mesmos bytes. Os t
 
 O compilador também aceita arquivos `.S`, com instruções BEAM escritas à mão, usados para o módulo `prim_eval` do OTP.
 
+### 4.4 Fontes `.ks`: açúcares que viram Erlang
+
+Um arquivo `.ks` é Erlang com três formas a mais de escrever:
+
+```erlang
+saudacao(P) -> ~f"Olá, {{P.nome}}! Saldo: R$ {{P.saldo:.2f}}".     %% texto, em binário UTF-8
+cartao(P)   -> ~h|<p class="nome">{{P.nome}}</p>|.                 %% {safe, Html}, com os valores escapados
+cidade(P) when P.idade >= 18 -> P.endereco.cidade.                 %% map_get(cidade, map_get(endereco, P))
+```
+
+O compilador não conhece nada disso. O `lib/kylix_ks.erl` transforma o texto em Erlang comum **antes** de qualquer compilador o ler:
+
+```text
+ola.ks ──kylix_ks──▶ ola.erl ──▶ kylix_beam (kylix build)
+                             └─▶ qualquer Erlang/OTP 27 ou mais novo
+```
+
+| Decisão | Motivo |
+| :--- | :--- |
+| Extensão própria | O `.erl` continua Erlang puro: o OTP, o `rebar3`, o `erlc` e os editores não veem diferença |
+| Traduzir texto em texto, e não a árvore | Comentários, macros e linhas ficam iguais. O Erlang oficial compila o mesmo arquivo, e os dois podem ser comparados |
+| Só o fonte tem extensão nova | Um `.hrl` serve aos dois tipos de fonte, e as bibliotecas de fora já trazem os seus. Macros em um `.hrl` não podem usar os açúcares; as de um `.ks` podem |
+| As funções de conversão vão dentro do módulo | O `.erl` gerado não precisa de nada do Kylix para rodar. Elas se chamam `'~f'/1`, `'~h'/1`, `'~d'/3` e `'~a'/3`, e só entram as usadas |
+
+`kylix build` aceita `.ks` junto com `.erl`. `kylix erl [-o pasta] arquivo.ks` grava o Erlang, por padrão em `build/erl/`. A primeira linha do arquivo gerado é uma marca, e sem ela o comando não grava por cima. `nome.ks` ao lado de um `nome.erl` escrito à mão é erro, porque seriam o mesmo módulo.
+
+#### Como a tradução funciona
+
+1. O `erl_scan` do OTP separa o texto em tokens, guardando o texto de cada um. Ele lê um sigil desconhecido como texto cru, e um `\"` o encerraria. Por isso `hide/3` põe um `~b`, do mesmo tamanho, no lugar de cada `~f` e `~h`, e `show/2` devolve os nomes.
+2. `tokens/3` copia todos os tokens, menos os dos açúcares.
+3. Um texto vira um único binário, como `<<"Olá, "/utf8, ('~f'(map_get(nome, P)))/binary>>`. Ele é alocado uma vez, no tamanho certo.
+4. As quebras de linha do texto original são mantidas, e o arquivo começa com `-file("ola.ks", 0)`. Assim os erros e o rastro de pilha apontam para a linha certa do `.ks`. A coluna não vale em linhas com açúcar, e o `kylix build` não a mostra.
+
+#### `~f` e `~h`
+
+- **Os escapes são os do `~b`:** `\n`, `\"`, `\x{E9}`. Valem os mesmos delimitadores: `~h|...|` evita escapar as aspas do HTML, e `~h"""` serve para várias linhas.
+- **A expressão termina no primeiro `}}` em que está completa.** `{{map_size(#{a => #{b => 1}})}}` funciona.
+- **Para escrever `{{`,** use `{{\"{{\"}}`. Um `}}` solto é texto comum.
+- **Valores aceitos:** binários, textos em lista, inteiros, floats e átomos. Uma lista de números é tratada como texto. Mapa, tupla, pid e UTF-8 inválido em lista geram erro, em vez de um texto errado.
+- **`~h` escapa** `&`, `<`, `>`, `"` e `'`. `{safe, Html}` entra como está, e uma lista deles também: `{{[~h(<li>{{I}}</li>) || I <- Itens]}}`.
+
+**O que o `~h` não protege:** o endereço em `href="{{Url}}"`, que pode ser `javascript:...`; atributos sem aspas; e o conteúdo de `<script>` e `<style>`. O `~f` não serve para HTML nem SQL. Como segunda proteção, o [`kylix_flash`](FLASH.md) só responde `text/html` para `{safe, Html}`: um texto comum vai como `text/plain`.
+
+#### Formatos: `{{Valor:formato}}`
+
+| Formato | Resultado | Exemplo |
+| :--- | :--- | :--- |
+| `.2f` | Casas decimais, também para inteiros | `{{19.9:.2f}}` → `19.90` |
+| `05d` | Zeros à esquerda, contando o sinal | `{{-42:05d}}` → `-0042` |
+| `X`, `x`, `b`, `04X` | Bases 16 e 2 | `{{255:04X}}` → `00FF` |
+| `<10`, `>10` | Largura mínima, com o texto à esquerda ou à direita | `{{Nome:<10}}` |
+| `>10.2f` | Largura e formato juntos | `{{Preco:>10.2f}}` |
+| `p` | Qualquer termo, como o `~tp` | `{{Mapa:p}}` |
+
+Não há confusão com `modulo:funcao()`: `a:b` sem parênteses não é uma expressão em Erlang. A ordem das chaves de um mapa em `:p` pode diferir entre o Kylix e o OTP.
+
+#### `Mapa.campo`
+
+Vale depois de uma variável ou macro, em expressões e guardas. Não vale em padrões nem depois de uma chamada, como `f(X).nome`. `R#pessoa.nome` continua sendo de records.
+
+**A chave é sempre um átomo.** O `json:decode/1` do OTP cria chaves em binário, e com elas `P.nome` falha com `{badkey, nome}`: use `maps:get(~"nome", P)`.
+
+#### Custo
+
+Medido em 25/12/2026, com `~f"Olá, {{P.nome}}! {{P.idade + 1}} anos."`:
+
+| | Kylix | Erlang oficial |
+| :--- | ---: | ---: |
+| `~f` | 150 ns | 34 ns |
+| `~h`, com dois valores | 285 ns | 601 ns |
+| `io_lib:format` e `unicode:characters_to_binary` | 4.551 ns | 856 ns |
+
+`make test-ks` confere os valores, os erros e as linhas nos dois Erlangs. Também passa fontes do OTP pelo tradutor, que não pode mudar nenhum caractere deles (`KS_ALL=1` usa todos, 690).
+
 ## 5. Um exemplo do início ao fim
 
 As saídas abaixo são reais, do próprio projeto. O programa soma os elementos de uma lista:
@@ -743,6 +817,7 @@ make stage3
 | `make test-tls` | TLS 1.2 e 1.3 entre Kylix e Erlang oficial, nos dois sentidos |
 | `make test-helper` | Troca e acréscimo de funções em módulos compilados (seção 8.6) |
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
+| `make test-ks` | Os fontes `.ks` (seção 4.4), no Kylix e no Erlang oficial |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-types` | Os erros de tipo, os avisos de desempenho e os demais avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)) |
 | `make test-valid` | O código gerado para 600 módulos do OTP passa pelo `beam_validator` oficial |
@@ -752,7 +827,7 @@ make stage3
 
 O [kylix_voting_app](https://github.com/evertonagilar/kylix_voting_app), também em repositório próprio (`test/projects/kylix_voting_app`), testa o Kylix com um sistema inteiro: RabbitMQ, CouchDB e Cowboy, no Docker Compose e no Kubernetes. Fica fora do `make test` porque cria imagens e sobe contêineres.
 
-`make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper`, o `test-grammar`, o `test-flash`, o `test-types`, o `test-valid` e o `test-build`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
+`make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper`, o `test-grammar`, o `test-ks`, o `test-flash`, o `test-types`, o `test-valid` e o `test-build`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
 
 O `test-otp-full` **termina com erro mesmo em estado normal**, porque ainda há diferenças conhecidas. O que importa é comparar o relatório `build/otp-libs/full.tsv` com o de antes da sua mudança. Em 24/12/2026 eram 7795 casos iguais de 8032. Funções que dependem da hora atual, como `httpd_util:rfc1123_date/0`, às vezes mudam de resultado entre execuções.
 
@@ -787,6 +862,8 @@ Se só uma função de um módulo depende de algo que falta, escreva um helper (
 
 ### Acrescentar sintaxe ao compilador
 
+Isto vale para a sintaxe do próprio Erlang, quando o OTP a muda. Um açúcar do Kylix entra em `lib/kylix_ks.erl`, com um caso em `test/kylix_ks_test.erl` (seção 4.4).
+
 1. Reconheça a construção em `kylix_front.erl` e crie um nó de AST.
 2. Reduza-a em `kylix_mid.erl` às formas que a IR já tem. Só crie uma forma nova se não houver como.
 3. Se criou uma forma, gere código para ela em `gen_expr`.
@@ -807,6 +884,7 @@ O `run_compact` usa ponteiros sem verificação de limites. Ele depende de três
 | Sem crates externos | Compila só com `rustc` e não há dependências a auditar | Regex, zlib e outros foram escritos à mão. A `libcrypto` é aberta em tempo de execução, com `dlopen`: criptografia própria seria um risco |
 | Registradores decididos depois de gerar o código | O gerador continua simples | Compilar leva cerca do dobro do tempo |
 | Módulos originais do OTP | Compatibilidade real, sem manter cópias | A inicialização roda todo o `kernel` |
+| Açúcares só em `.ks`, traduzidos para Erlang | O `.erl` continua igual ao do OTP, e o programa compila nos dois Erlangs | Um passo a mais, e os editores ainda não conhecem a extensão |
 
 Limites que convém conhecer:
 

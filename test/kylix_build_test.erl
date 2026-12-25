@@ -8,7 +8,7 @@
 
 run() ->
     ok = filelib:ensure_dir("exe/x"),
-    Tests = tool() ++ service() ++ mistakes() ++ dependencies(),
+    Tests = tool() ++ service() ++ mistakes() ++ sources() ++ dependencies(),
     [io:format("FAIL ~ts~n  expected ~tp~n  got      ~tp~n", [N, E, G]) || {N, E, G} <- Tests, E =/= G],
     Failed = length([N || {N, E, G} <- Tests, E =/= G]),
     io:format("build: ~w of ~w passed~n", [length(Tests) - Failed, length(Tests)]),
@@ -133,6 +133,39 @@ mistakes() ->
     ].
 
 %% -------------------------------------------------------------------
+%% Sources of Kylix, .ks
+%% -------------------------------------------------------------------
+
+sources() ->
+    _ = os:cmd("rm -rf exe/ks exe/made"),
+    file("ks/hi.hrl", "-record(hi, {name}).\n"),
+    file("ks/hi.ks", "-module(hi).\n-include(\"hi.hrl\").\n-export([main/1]).\nmain([N]) ->\n    H = #hi{name = N},\n    io:format(\"~ts~n\", [~f\"Olá, {{H#hi.name:>5}}! {{hi_other:map().a.b}}\"]);\nmain([]) ->\n    error(none).\n"),
+    file("ks/hi_other.ks", "-module(hi_other).\n-export([map/0]).\nmap() -> #{a => 7}.\n"),
+    file("ks/two.ks", "-module(two).\n"), file("ks/two.erl", "-module(two).\n"),
+    file("ks/wrong.ks", "-module(wrong).\n-export([main/1]).\nmain(_) ->\n    ~f\"{{X}}\".\n"),
+    file("ks/open.ks", "-module(open).\nf() ->\n    ~f\"{{X\".\n"),
+    K = filename:join([code:root_dir(), "bin", "kylix"]),
+    Is = fun(Text, Parts) -> [P || P <- Parts, not has(Text, P)] end,
+    Wrong1 = build("-o hi ks/hi.ks ks/hi_other.ks"),
+    file("ks/hi.ks", "-module(hi).\n-include(\"hi.hrl\").\n-export([main/1]).\nmain([N]) ->\n    H = #hi{name = N}, M = hi_other:map(),\n    io:format(\"~ts~n\", [~f\"Olá, {{H#hi.name:>5}}! {{M.a}}\"]);\nmain([]) ->\n    error(none).\n"),
+    Built = build("-o hi ks/hi.ks ks/hi_other.ks"),
+    Failed = alone("./hi"),
+    Made = sh(K ++ " erl -o made ks/hi.ks ks/hi_other.ks"), Again = sh(K ++ " erl -o made ks/hi.ks"),
+    Compiled = sh("cp ks/hi.hrl made; cd made && " ++ filename:join([code:root_dir(), "bin", "erlc"]) ++ " hi.erl hi_other.erl"),
+    file("made/hi.erl", "-module(hi).\n"),
+    [
+        {"ks: a field of a call", [], Is(Wrong1, ["ks/hi.ks:6:", "rc=1"])},
+        {"ks: build", {[], "Olá,   Ana! 7\nrc=0\n"}, {Is(Built, ["rc=0"]), unicode(alone("./hi Ana"))}},
+        {"ks: lines of an error", [], Is(Failed, ["{line,8}", "rc=1"])},
+        {"kylix erl", {"made/hi.erl\nmade/hi_other.erl\nrc=0\n", "made/hi.erl\nrc=0\n", "rc=0\n"}, {Made, Again, Compiled}},
+        {"kylix erl: a file of the user", {[], "-module(hi).\n"}, {Is(sh(K ++ " erl -o made ks/hi.ks"), ["made/hi.erl was not made by kylix erl", "rc=1"]), binary_to_list(element(2, file:read_file("exe/made/hi.erl")))}},
+        {"kylix erl: not a .ks", [], Is(sh(K ++ " erl tool.erl"), ["tool.erl: not a .ks", "rc=1"])},
+        {"ks: two sources of a module", [], Is(build("ks/two.ks"), ["ks/two.ks and ks/two.erl are the same module", "rc=1"])},
+        {"ks: error", [], Is(build("ks/wrong.ks"), ["ks/wrong.ks:4: variable 'X' is unbound", "rc=1"])},
+        {"ks: error of a text", [], Is(build("ks/open.ks"), ["ks/open.ks:3:7: \"{{\" without an expression", "rc=1"])}
+    ].
+
+%% -------------------------------------------------------------------
 %% -depends: repositories in this computer, and nothing from the network
 %% -------------------------------------------------------------------
 
@@ -156,7 +189,7 @@ dependencies() ->
     Base = fun(V) -> [
         {"Makefile", "PROJECT = base\nPROJECT_DESCRIPTION = Base \\\n  of all\nPROJECT_VERSION = " ++ V ++ "\nLOCAL_DEPS = crypto\ndefine PROJECT_ENV\n[{x, 1}]\nendef\ninclude erlang.mk\n"},
         {"include/base.hrl", "-define(BASE, \"" ++ V ++ "\").\n"},
-        {"src/base.erl", "-module(base).\n-export([name/0]).\nname() -> \"base " ++ V ++ "\".\n"}] end,
+        {"src/base.ks", "-module(base).\n-export([name/0]).\nname() -> binary_to_list(~f\"base {{" ++ V ++ "}}\").\n"}] end,
     repository("shape", "v1", Shape("1")), repository("shape", "v2", Shape("2")),
     repository("base", "1.0", Base("1.0")), repository("base", "2.0", Base("2.0")),
     repository("other", "1", [{"src/other.app.src", "{application, other, [{vsn, \"1\"}, {applications, [kernel, stdlib]}]}."},

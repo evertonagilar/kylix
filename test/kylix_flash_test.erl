@@ -95,7 +95,10 @@ t(answers) ->
     <<"1">> = value(<<"X-A">>, H), <<"application/json">> = value(<<"Content-Type">>, H), <<"11">> = value(<<"Content-Length">>, H),
     {<<"410 Gone">>, _, _} = get(A, "/gone"),
     {<<"500 Internal Server Error">>, _, E} = get(A, "/crash"), nomatch = binary:match(E, <<"oops">>),
-    {<<"400 Bad Request">>, _, _} = get(A, "/?a=%zz");
+    {<<"400 Bad Request">>, _, _} = get(A, "/?a=%zz"),
+    %% A text is no HTML, what the user sent neither.
+    {<<"200 OK">>, T, _} = get(A, "/?q=%3Cscript%3E"), <<"text/plain; charset=utf-8">> = value(<<"Content-Type">>, T), <<"nosniff">> = value(<<"X-Content-Type-Options">>, T),
+    {<<"200 OK">>, P, _} = get(app(#{templates => "flash"}), "/page"), <<"text/html; charset=utf-8">> = value(<<"Content-Type">>, P);
 
 t(bodies) ->
     A = app(#{max_content_length => 100}),

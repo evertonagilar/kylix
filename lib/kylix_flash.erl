@@ -125,8 +125,8 @@ failed(#{error_handlers := Handlers, module := Module}, Req, Code, Headers) ->
 
 plain(Code) -> response(html([<<"<!doctype html>\n<title>">>, status(Code), <<"</title>\n<h1>">>, status(Code), <<"</h1>\n">>]), Code).
 
-%% What a function of a route may give: a text (HTML), {safe, Html}, a map (JSON), {Next, Close}, or
-%% {Status, Any} and {Status, Headers, Any} with one of them.
+%% What a function of a route may give: {safe, Html}, a text, a map (JSON), {Next, Close}, or
+%% {Status, Any} and {Status, Headers, Any} with one of them. A text is no HTML: a value of the user in it would be read as such.
 response({S, {_, Hs, B}}, _) when is_integer(S) -> response({S, Hs, B}, S);
 response({S, B}, _) when is_integer(S) -> response(B, S);
 response({S, Hs, B}, _) when is_integer(S) ->
@@ -134,11 +134,16 @@ response({S, Hs, B}, _) when is_integer(S) ->
     Given = [string:lowercase(N) || {N, _} <- Hs],
     {S, Hs ++ [H || {N, _} = H <- Hs1, not lists:member(string:lowercase(N), Given)], Body};
 response(Map, S) when is_map(Map) -> response({S, json(Map)}, S);
-response({safe, Html}, S) -> response(Html, S);
-response({Next, Close}, S) when is_function(Next) -> {S, [{<<"Content-Type">>, <<"text/html; charset=utf-8">>}], {Next, Close}};
-response(Text, S) ->
+response({safe, Html}, S) -> response(Html, <<"text/html; charset=utf-8">>, S);
+response({Next, Close}, S) when is_function(Next) -> {S, content(<<"text/plain; charset=utf-8">>), {Next, Close}};
+response(Text, S) -> response(Text, <<"text/plain; charset=utf-8">>, S).
+
+%% Without the second, a browser may look at the text and take it for HTML.
+content(Type) -> [{<<"Content-Type">>, Type}, {<<"X-Content-Type-Options">>, <<"nosniff">>}].
+
+response(Text, Type, S) ->
     B = bytes(Text),
-    {S, case no_body(S) of true -> []; false -> [{<<"Content-Type">>, <<"text/html; charset=utf-8">>}, {<<"Content-Length">>, integer_to_binary(byte_size(B))}] end,
+    {S, case no_body(S) of true -> []; false -> content(Type) ++ [{<<"Content-Length">>, integer_to_binary(byte_size(B))}] end,
      case B of <<>> -> []; _ -> [B] end}.
 
 bytes(B) when is_binary(B) -> B;

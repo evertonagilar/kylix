@@ -15,8 +15,9 @@
 -define(CHUNKS, ["AtU8", "Code", "StrT", "ImpT", "ExpT", "FunT", "LitT", "Line", "Attr", "CInf"]).
 
 usage() ->
-    "usage: kylix build [options] program.erl [other.erl | other.beam]...\n"
+    "usage: kylix build [options] program.erl [other.erl | other.ks | other.beam]...\n"
     "       kylix build [options] --start application\n"
+    "       kylix erl [-o folder] file.ks...      the Erlang of these files (default: build/erl)\n"
     "  -o File        the executable (default: the name of the program)\n"
     "  -pa Folder     modules to include; with a .app file, also the priv folder of the application\n"
     "  -I Folder      include files\n"
@@ -30,11 +31,13 @@ usage() ->
 main() ->
     Result = try
         case init:get_plain_arguments() of
+            ["erl" | Args] when Args =/= [] -> translate(Args, "build/erl");
             ["build" | Args] when Args =/= [] -> build(options(Args, #{files => [], paths => [], apps => [], include => []}));
             _ -> {error, usage()}
         end
     catch throw:Why -> {error, Why} end,
     case Result of
+        {made, Files} -> [io:format("~ts~n", [F]) || F <- Files], halt(0);
         {ok, #{file := File, size := Size, apps := Apps, unknown := Unknown}} ->
             Unknown =:= [] orelse io:format(standard_error, "Warning: modules called and not found: ~ts~n", [names(Unknown)]),
             io:format("~ts: ~.1f MB, with ~ts~n", [File, Size / 1.0e6, names(Apps)]),
@@ -75,6 +78,7 @@ read(File) ->
 build(O = #{files := Files, paths := Paths, apps := Named, include := Include}) ->
     [filelib:is_dir(D) orelse fail("~ts: not a folder", [D]) || D <- Paths],
     Files =:= [] andalso not is_map_key(start, O) andalso fail("nothing to start: give a module with main/1, or --start", []),
+    [conflict(F) || F <- Files],
     [case code:add_pathz(filename:absname(D)) of true -> ok; _ -> fail("~ts: not a folder of modules", [D]) end || D <- Paths],
     LockFile = filename:join(case Files of [F1 | _] -> filename:dirname(F1); [] -> "." end, "kylix.lock"),
     Lock = case O of #{update := true} -> update; _ -> read_lock(LockFile) end,
@@ -120,8 +124,10 @@ build(O = #{files := Files, paths := Paths, apps := Named, include := Include}) 
 %% A module, compiled here if it is source. An error of types does not become an executable.
 module(File, Include) ->
     Beam = case filename:extension(File) of
-        ".erl" ->
-            case compile:file(File, [binary, report, type_errors | [{i, D} || D <- Include]]) of
+        Source when Source =:= ".erl"; Source =:= ".ks" ->
+            %% In a .ks the lines are the ones of the file, but not the columns.
+            Options = [binary, report, type_errors | [{error_location, line} || Source =:= ".ks"]],
+            case with_erlang(File, fun(F, Is) -> compile:file(F, Options ++ [{i, D} || D <- Is ++ Include]) end) of
                 {ok, _, B} -> B;
                 _ -> fail("~ts was not compiled", [File])
             end;
@@ -131,6 +137,47 @@ module(File, Include) ->
         [{binary, _} | _] = Info -> {proplists:get_value(module, Info), Beam};
         _ -> fail("~ts is not a module", [File])
     end.
+
+%% A .ks becomes Erlang in a temporary file. F has it, and where the include files of the source are.
+with_erlang(File, F) ->
+    case filename:extension(File) of
+        ".ks" ->
+            Dir = filename:join(case os:getenv("TMPDIR") of T when is_list(T), T =/= "" -> T; _ -> "/tmp" end, "kylix-" ++ os:getpid()),
+            To = filename:join(Dir, filename:basename(File, ".ks") ++ ".erl"),
+            try
+                ok = filelib:ensure_dir(To),
+                ok = file:write_file(To, erlang_of(File)),
+                F(To, [filename:dirname(File)])
+            after file:del_dir_r(Dir) end;
+        _ -> F(File, [])
+    end.
+
+erlang_of(File) ->
+    case kylix_ks:file(File) of
+        {ok, Text} -> Text;
+        {error, {L, C, Why}} -> fail("~ts:~w:~w: ~ts", [File, L, C, Why])
+    end.
+
+%% name.ks and name.erl would be the same module.
+conflict(File) ->
+    Other = filename:rootname(File) ++ ".erl",
+    filename:extension(File) =:= ".ks" andalso filelib:is_regular(Other) andalso not kylix_ks:is_made(Other) andalso
+        fail("~ts and ~ts are the same module: keep one of them", [File, Other]).
+
+%% The command kylix erl.
+translate(["-o", Dir | Files], _) when Files =/= [] -> translate(Files, Dir);
+translate(Files, Dir) ->
+    [filename:extension(F) =:= ".ks" orelse fail("~ts: not a .ks\n~ts", [F, usage()]) || F <- Files],
+    [conflict(F) || F <- Files],
+    Made = [{filename:join(Dir, filename:basename(F, ".ks") ++ ".erl"), erlang_of(F)} || F <- Files],
+    {made, [begin
+        filelib:is_regular(To) andalso not kylix_ks:is_made(To) andalso fail("~ts was not made by kylix erl: it stays as it is", [To]),
+        maybe
+            ok ?= filelib:ensure_dir(To),
+            ok ?= file:write_file(To, Text)
+        else {error, E} -> fail("~ts: ~ts", [To, file:format_error(E)]) end,
+        To
+    end || {To, Text} <- Made]}.
 
 imports(Beam) ->
     {ok, {_, [{imports, Is}]}} = beam_lib:chunks(Beam, [imports]),
@@ -222,7 +269,7 @@ choose([{Level, File, {Name, Url, Ref} = D} | T], Chosen, Lock, New) ->
                     {Commit, Source} = source(Name, Url, Ref, Lock),
                     Out = filename:join([filename:dirname(Source), "otp" ++ erlang:system_info(otp_release), atom_to_list(Name)]),
                     %% What it declares itself.
-                    More = [{3, F, D1} || F <- filelib:wildcard(filename:join(Source, "src/**/*.erl")), D1 <- declared(F, [])],
+                    More = [{3, F, D1} || F <- filelib:wildcard(filename:join(Source, "src/**/*.{erl,ks}")), D1 <- declared(F, [])],
                     choose(T ++ More, Chosen#{Name => {Level, File, Url, Ref, Commit}}, Lock, [{Name, Ref, Source, Out} | New]);
                 _ -> choose(T, Chosen#{Name => {Level, File, Url, Ref, local}}, Lock, New)
             end
@@ -243,12 +290,12 @@ is_dependency({Name, Url, Ref}) ->
 %% The attribute in a source, that may not compile yet, or in a module.
 declared(File, Include) ->
     case filename:extension(File) of
-        ".erl" ->
+        Source when Source =:= ".erl"; Source =:= ".ks" ->
             Text = read(File),
             case binary:match(Text, <<"-depends">>) of
                 nomatch -> [];
                 _ ->
-                    {ok, Forms} = epp:parse_file(File, [{includes, Include}]),
+                    {ok, Forms} = with_erlang(File, fun(F, Is) -> epp:parse_file(F, [{includes, Is ++ Include}]) end),
                     lists:append([list(D) || {attribute, _, depends, D} <- Forms])
             end;
         _ -> attribute(read(File))
@@ -393,7 +440,13 @@ compile_app({Name, Ref, Source, Out}, {application, _, Keys}) ->
                 Result = case filename:extension(F) of ".yrl" -> yecc:file(F, [{parserfile, To}, report_errors]); ".xrl" -> leex:file(F, [{scannerfile, To}, report_errors]) end,
                 is_tuple(Result) andalso element(1, Result) =:= ok orelse Bad(),
                 To
-            end || F <- filelib:wildcard(filename:join(Source, "src/**/*.{yrl,xrl}"))],
+            end || F <- filelib:wildcard(filename:join(Source, "src/**/*.{yrl,xrl}"))]
+                ++ [begin
+                    To = filename:join([Out, "src", filename:basename(F, ".ks") ++ ".erl"]),
+                    ok = filelib:ensure_dir(To),
+                    ok = file:write_file(To, erlang_of(F)),
+                    To
+                end || F <- filelib:wildcard(filename:join(Source, "src/**/*.ks"))],
             Written = [F || F <- filelib:wildcard(filename:join(Source, "src/**/*.erl")), not lists:member(filename:basename(F), [filename:basename(G) || G <- Generated])],
             Options = [{outdir, Ebin}, report_errors, debug_info | compile_options(Source)] ++ [{i, D} || D <- [filename:join(Source, "include"), filename:join(Source, "src"), Source]],
             Modules = [case compile:file(F, Options) of {ok, M} -> M; _ -> Bad() end || F <- compile_order(Generated ++ Written)],
