@@ -6686,7 +6686,7 @@ pub mod ets {
         const GROUP: usize = 32;
 
         #[derive(Default)]
-        struct Writer { out: Vec<u8>, raws: Vec<(usize, *const Term)> }
+        struct Writer { out: Vec<u8>, raws: Vec<(usize, Term)> }
 
         impl Writer {
             fn number(&mut self, mut n: u64) {
@@ -6697,7 +6697,7 @@ pub mod ets {
 
             fn raw(&mut self, t: &Term) {
                 self.out.push(RAW);
-                self.raws.push((self.out.len(), t));
+                self.raws.push((self.out.len(), t.clone()));
                 self.out.extend([0; RAW_SIZE]);
             }
 
@@ -6999,7 +6999,7 @@ pub mod ets {
                     let block = std::alloc::alloc(layout(size));
                     if block.is_null() { std::alloc::handle_alloc_error(layout(size)); }
                     std::ptr::copy_nonoverlapping(w.out.as_ptr(), block, size);
-                    for (at, t) in w.raws { (block.add(at) as *mut Term).write_unaligned((*t).clone()); }
+                    for (at, t) in w.raws { (block.add(at) as *mut Term).write_unaligned(t); }
                     self.clear();
                     self.word.set(block as usize);
                 }

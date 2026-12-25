@@ -85,6 +85,7 @@ run_all_groups() ->
         {binary_parts, grp_binary_parts()},
         {binary_building, grp_binary_building()},
         {process_state, grp_process_state()},
+        {big_rows, grp_big_rows()},
         {unicode, grp_unicode()},
         {string, grp_string()},
         {proplists, grp_proplists()},
@@ -340,6 +341,19 @@ grp_binary_building() ->
      case Id(<<"abc">>) of <<"abd">> -> 1; <<"abc">> -> 2; _ -> 3 end, << <<X>> || <<X>> <= A, X > 90 >>]
     ++ [safe(fun() -> binary:F(Text, P) end) || P <- [Many, [<<"-">>, <<"=">>], [<<"-A">>, <<"-">>, <<"x">>], [<<0>>], [<<"q">>, <<"0">>]], F <- [match, matches, split]]
     ++ [safe(fun() -> binary:F(Text, binary:compile_pattern(P)) end) || P <- [Many, [<<"-A">>, <<"-">>, <<"x">>], <<"=">>], F <- [match, matches, split]].
+
+%% Rows with parts that are kept as terms (big, or functions), in all the places of a row.
+grp_big_rows() ->
+    A = binary:copy(<<"a">>, 300), B = binary:copy(<<"b">>, 400), N = 1 bsl 90, F = fun() -> A end,
+    Rows = [{1, [A, B]}, {2, [B, 1.5, N, A | B]}, {3, {A, [B, [A, 2, [B]], A]}}, {4, #{A => [B, N], k => [N, A]}}, {5, [[A], [B], [N]], A},
+        {6, [F, A, F]}, {7, lists:duplicate(20, N) ++ [N + 1]}, {8, <<A/binary, 1:3>>, [<<B/binary, 1:1>>, A]}],
+    [begin
+        T = ets:new(t, [Type]), [ets:insert(T, R) || R <- Rows],
+        Read = [ets:lookup(T, I) =:= [R] || {I, R} <- lists:zip(lists:seq(1, 8), Rows)],
+        ets:insert(T, {1, [B, A, B]}),
+        {Read, [erlang:md5(term_to_binary(X)) || X <- [ets:lookup(T, 1), ets:lookup(T, 1), ets:lookup(T, 5)]], ets:lookup_element(T, 3, 2) =:= {A, [B, [A, 2, [B]], A]},
+         length(ets:match_object(T, {'_', [A, '_', A]})), length(ets:select(T, [{{'$1', [B | '_']}, [], ['$_']}])), lists:sort(ets:tab2list(T)) =:= lists:sort(lists:keyreplace(1, 1, Rows, {1, [B, A, B]}))}
+    end || Type <- [set, ordered_set]].
 
 %% The dictionary with few and many keys, and processes whose places are used again.
 grp_process_state() ->
