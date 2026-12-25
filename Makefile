@@ -238,6 +238,22 @@ test-grammar: vm
 	@cd build/test && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../../lib/kylix_grammar.erl\"]], code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../../lib/kylix_template.erl\", \"../../test/kylix_grammar_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_grammar_test:run()."
 
+# The web framework of lib/, with Cowboy: the versions that RabbitMQ 4.4.2 uses.
+build/deps/.cowboy: | vm
+	@mkdir -p build/deps
+	for d in ranch-2.5.0 cowlib-2.23.0 cowboy-2.22.0; do n=$${d%-*}; \
+		[ -d build/deps/$$n ] || git -c advice.detachedHead=false clone -q --depth 1 -b $${d#*-} https://github.com/ninenines/$$n build/deps/$$n || exit 1; \
+		ERL_LIBS=build/deps ./build/otp/bin/erlc +nowarn_deprecated_catch -I build/deps/$$n/include -pa build/deps/$$n/ebin -o build/deps/$$n/ebin build/deps/$$n/src/*.erl || exit 1; done
+	touch $@
+
+.PHONY: test-flash
+test-flash: vm build/deps/.cowboy
+	@mkdir -p build/test build/test/other
+	./build/otp/bin/erlc -o build/test test/kylix_flash_test.erl
+	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -eval "kylix_flash_test:run()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../../lib/kylix_grammar.erl\", \"../../lib/kylix_template.erl\", \"../../lib/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
+	@cd build/test/other && ERL_LIBS=../../deps timeout 100 $(OTHER) -noinput -eval "kylix_flash_test:run()."
+
 # The reverse proxy, a repository of its own: its tests on Kylix and on OTHER.
 .PHONY: test-kproxy
 test-kproxy: vm
@@ -270,7 +286,7 @@ test-tls: vm
 		timeout 90 $$2 -noinput -eval "kylix_tls_test:main([client,\"$$d\"])"; } && \
 		run $(KYLIX_ERL) $(OTHER) && run $(OTHER) $(KYLIX_ERL)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-flash test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db

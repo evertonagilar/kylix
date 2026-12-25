@@ -108,7 +108,7 @@ ok = kylix_grammar:load(calc, "soma <- A:num \"+\" B:num => A + B ; num <- N:<[0
 - **`render/2`** serve para um texto usado uma vez. Não cria módulo.
 - **`prepare(Texto)`** lê o texto uma vez e devolve `{ok, Fun}`. `Fun(Valores)` devolve o mesmo que `render/2`. Não cria módulo nem precisa do compilador, o que serve a programas pequenos.
 - **`load(Módulo, Texto)`** cria um módulo com `render(Valores)`, para um texto usado muitas vezes.
-- O resultado é `iodata`, e nada é escapado para HTML.
+- O resultado é `iodata`, e nada é escapado para HTML. Para escapar cada valor, passe `html` como último argumento: `render(Texto, Valores, html)`, e o mesmo em `prepare`, `compile` e `load`. `{safe, Valor}` entra como está.
 
 Para textos com `$nome` ou `${nome}`, como os do nginx:
 

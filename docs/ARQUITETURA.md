@@ -87,7 +87,7 @@ flowchart TD
 | [`src/kylix_helper.erl`](../src/kylix_helper.erl) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
 | [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
 | [`vm/kylix_bif.rs`](../vm/kylix_bif.rs) | Tudo o que no OTP é código C: BIFs, ETS, arquivos, rede, regex |
-| [`lib/`](../lib) | Gramáticas e templates, a aplicação `kylix` ([GRAMATICA.md](GRAMATICA.md)) |
+| [`lib/`](../lib) | Gramáticas, templates e o microframework web, a aplicação `kylix` ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md)) |
 | [`wrapper/`](../wrapper) | Complemento do Compose usado por `make wrapper-ems-bus` |
 | [`shim/compile.erl`](../shim/compile.erl) | Substituto do módulo `compile` do OTP, para usar o Kylix com `rebar3` |
 | [`bin/`](../bin) | `erlc` e `kylix-run`, que põem o Kylix no lugar do compilador oficial |
@@ -656,10 +656,11 @@ make stage3
 | `make test-tls` | TLS 1.2 e 1.3 entre Kylix e Erlang oficial, nos dois sentidos |
 | `make test-helper` | Troca e acréscimo de funções em módulos compilados (seção 8.6) |
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
+| `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-kutils` | O [kutils](https://github.com/evertonagilar/kutils), comandos como `cat`, `sort`, `less` e `jq` em repositório próprio, comparados com os originais no Kylix e no Erlang oficial |
 | `make test-kproxy` | O [kproxy](https://github.com/evertonagilar/kproxy), um proxy reverso em repositório próprio (`git submodule update --init`), no Kylix e no Erlang oficial |
 
-`make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper` e o `test-grammar`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
+`make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper`, o `test-grammar` e o `test-flash`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.
 
 O `test-otp-full` **termina com erro mesmo em estado normal**, porque ainda há diferenças conhecidas. O que importa é comparar o relatório `build/otp-libs/full.tsv` com o de antes da sua mudança. Em 24/12/2026 eram 7795 casos iguais de 8032. Funções que dependem da hora atual, como `httpd_util:rfc1123_date/0`, às vezes mudam de resultado entre execuções.
 

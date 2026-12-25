@@ -4,7 +4,7 @@
 %% See docs/GRAMATICA.md.
 -module(kylix_template).
 -compile({parse_transform, kylix_grammar}).
--export([render/2, prepare/1, compile/2, load/2, vars/2, io/1]).
+-export([render/2, render/3, prepare/1, prepare/2, compile/2, compile/3, load/2, load/3, vars/2, io/1, html/1]).
 
 -grammar("""
 template <- (hole / <(!"{{" .)+>)* ;
@@ -18,15 +18,20 @@ name "a name" <- <[a-zA-Z_] [a-zA-Z0-9_]*> ;
 
 %% The text, as iodata, with the values of a map: {{Name}} is the value of the key name.
 %% {ok, Iodata} | {error, Error}, with Error as in kylix_grammar:format/2. For a text used only once.
-render(Text, Values) ->
+%%
+%% The last argument of these functions says what is done with each value: io, the default, puts it in
+%% the text as it is, and html escapes it, unless it is {safe, Value}.
+render(Text, Values) -> render(Text, Values, io).
+render(Text, Values, How) ->
     maybe
-        {ok, Render} ?= prepare(Text),
+        {ok, Render} ?= prepare(Text, How),
         Render(Values)
     end.
 
 %% {ok, fun(Values) -> {ok, Iodata} | {error, Error}}: the text is read once, and there is no module
 %% nor need of the compiler. That of load/2 is faster.
-prepare(Text) ->
+prepare(Text) -> prepare(Text, io).
+prepare(Text, How) ->
     maybe
         {ok, Parts0} ?= parts(Text),
         Parts = [case P of
@@ -37,8 +42,8 @@ prepare(Text) ->
         {ok, fun(Values) ->
             case [{At, K} || P <- Parts, is_tuple(P), {At, K} <- case P of {value, At, K} -> [{At, K}]; {hole, At, _, Ks} -> [{At, K} || K <- Ks] end, not is_map_key(K, Values)] of
                 [] -> {ok, [case P of
-                    {value, _, K} -> io(map_get(K, Values));
-                    {hole, _, Es, Ks} -> {value, V, _} = erl_eval:exprs(Es, #{variable(K) => map_get(K, Values) || K <- Ks}), io(V);
+                    {value, _, K} -> ?MODULE:How(map_get(K, Values));
+                    {hole, _, Es, Ks} -> {value, V, _} = erl_eval:exprs(Es, #{variable(K) => map_get(K, Values) || K <- Ks}), ?MODULE:How(V);
                     _ -> P
                 end || P <- Parts]};
                 [{At, K} | _] -> no_value(Text, At, variable(K))
@@ -47,12 +52,13 @@ prepare(Text) ->
     end.
 
 %% {ok, Module, Beam}: a module with render(Values) -> Iodata, for a text used many times.
-compile(Module, Text) ->
+compile(Module, Text) -> compile(Module, Text, io).
+compile(Module, Text, How) ->
     maybe
         {ok, Parts} ?= parts(Text),
         Names = lists:usort([N || {hole, _, Es} <- Parts, N <- names(Es)]),
         Pattern = {map, 1, [{map_field_exact, 1, {atom, 1, key(N)}, {var, 1, N}} || N <- Names]},
-        Io = fun(Es) -> {call, 1, {remote, 1, {atom, 1, ?MODULE}, {atom, 1, io}}, [{block, 1, Es}]} end,
+        Io = fun(Es) -> {call, 1, {remote, 1, {atom, 1, ?MODULE}, {atom, 1, How}}, [{block, 1, Es}]} end,
         Body = lists:foldr(fun(P, T) -> {cons, 1, case P of {hole, _, Es} -> Io(Es); _ -> erl_parse:abstract(P, 1) end, T} end, {nil, 1}, Parts),
         {ok, Module, Beam} ?= compiled(compile:forms([{attribute, 1, module, Module}, {attribute, 1, export, [{render, 1}]},
             {function, 1, render, 1, [{clause, 1, [Pattern], [], [Body]}]}], [return_errors])),
@@ -63,9 +69,10 @@ compiled({error, [{_, [{_, M, E} | _]} | _], _}) -> {error, #{line => 1, column 
 compiled(Ok) -> Ok.
 
 %% ok | {error, Error}
-load(Module, Text) ->
+load(Module, Text) -> load(Module, Text, io).
+load(Module, Text, How) ->
     maybe
-        {ok, Module, Beam} ?= compile(Module, Text),
+        {ok, Module, Beam} ?= compile(Module, Text, How),
         code:purge(Module),
         {module, Module} = code:load_binary(Module, atom_to_list(Module), Beam),
         ok
@@ -134,3 +141,12 @@ io(V) when is_binary(V); is_list(V) -> V;
 io(V) when is_integer(V) -> integer_to_binary(V);
 io(V) when is_float(V) -> float_to_binary(V, [short]);
 io(V) when is_atom(V) -> atom_to_binary(V).
+
+%% The same, with the characters that mean something in HTML escaped.
+html({safe, V}) -> io(V);
+html(V) ->
+    B = case io(V) of T when is_binary(T) -> T; T -> case unicode:characters_to_binary(T) of U when is_binary(U) -> U; _ -> iolist_to_binary(T) end end,
+    case binary:match(B, [<<"&">>, <<"<">>, <<">">>, <<"\"">>, <<"'">>]) of
+        nomatch -> B;
+        _ -> << <<(case C of $& -> <<"&amp;">>; $< -> <<"&lt;">>; $> -> <<"&gt;">>; $" -> <<"&quot;">>; $' -> <<"&#39;">>; _ -> <<C>> end)/binary>> || <<C>> <= B >>
+    end.
