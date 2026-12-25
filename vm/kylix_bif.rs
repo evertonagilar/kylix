@@ -10054,10 +10054,14 @@ pub mod port_program {
         Ok(Spawn { command: Some(cmd), program: p })
     }
 
+    /// Start a program from another thread. A child has a copy of the stack of the thread, but that of
+    /// the VM may be in the memory pools, that parent and child share.
+    pub fn launch(cmd: &mut Command) -> std::io::Result<Child> { std::thread::scope(|s| s.spawn(|| cmd.spawn()).join().unwrap()) }
+
     impl Spawn {
         pub fn start(mut self) -> Result<Program, &'static str> {
             if let Some(mut cmd) = self.command {
-                let mut child = cmd.spawn().map_err(|e| match e.raw_os_error() { Some(13) => "eacces", Some(11) => "eagain", Some(24) => "emfile", _ => "enoent" })?;
+                let mut child = launch(&mut cmd).map_err(|e| match e.raw_os_error() { Some(13) => "eacces", Some(11) => "eagain", Some(24) => "emfile", _ => "enoent" })?;
                 extern "C" { fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int; }
                 let nonblocking = |fd: OwnedFd| {
                     use std::os::fd::AsRawFd;
@@ -10231,6 +10235,11 @@ pub mod crypto_nif {
                     unsafe {
                         let handle = dlopen(c"libcrypto.so.3".as_ptr(), 2);
                         if handle.is_null() { return None; }
+                        // Before it asks for any memory.
+                        if let Some([get, change, free]) = crate::memory::for_library() {
+                            let set = dlsym(handle, c"CRYPTO_set_mem_functions".as_ptr());
+                            if !set.is_null() { std::mem::transmute::<P, unsafe extern "C" fn(*const (), *const (), *const ()) -> c_int>(set)(get, change, free); }
+                        }
                         $(let $name = dlsym(handle, concat!(stringify!($name), "\0").as_ptr().cast());
                           if $name.is_null() { return None; }
                           let $name = std::mem::transmute::<P, unsafe extern "C" fn($($a),*) $(-> $r)?>($name);)*

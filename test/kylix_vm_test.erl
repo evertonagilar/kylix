@@ -514,6 +514,11 @@ test_pools() ->
     ok.
 
 pools_child() ->
+    %% New memory at each level of a deep recursion: the stack of the VM grows inside the pools too.
+    [begin
+        Deep = lists:foldl(fun(I, T) -> {erlang:make_tuple(Size, I), T, I} end, [], lists:seq(1, 2500)),
+        true = Deep =:= binary_to_term(term_to_binary(Deep))
+    end || Size <- [90, 300, 500, 1000, 1500]],
     Data = fun(I) ->
         {[{J, I * J, J * 1.5, integer_to_binary(I * J)} || J <- lists:seq(1, 3000)], maps:from_list([{J * I, [J, a, <<J:64, I:64>>]} || J <- lists:seq(1, 1500)]),
          << <<(erlang:phash2({I, J})):32>> || J <- lists:seq(1, 50000) >>}

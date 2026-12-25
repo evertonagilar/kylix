@@ -287,14 +287,14 @@ O alocador `pages` segue a ideia do mimalloc:
 
 #### Pools de páginas
 
-Com `KYLIX_POOLS=N`, ou `erl -pools N`, a VM reserva N pools de 2 MB na partida e **não pede mais memória ao sistema**. Cada pool tem 16 páginas de 128 KB. 70% dos pools são ativos, onde ficam os blocos, e 30% são de compactação. O mínimo é 4. Se a máquina ou o contêiner não tem essa memória disponível, a VM avisa e não inicia.
+Com `KYLIX_POOLS=N`, ou `erl -pools N`, a VM reserva N pools de 2 MB na partida e **não pede mais memória ao sistema**. Cada pool tem 32 páginas de 64 KB. 70% dos pools são ativos, onde ficam os blocos, e 30% são de compactação. O mínimo é 4. Se a máquina ou o contêiner não tem essa memória disponível, a VM avisa e não inicia.
 
 Um bloco nunca muda de endereço, mas a página de RAM atrás do endereço muda. É o que um sistema operacional faz com a memória virtual, aqui dentro da VM (`mod pools`):
 
 1. **Enquanto há página livre**, nada mais acontece, e o custo é zero.
 2. **Quando restam menos de 1/8 das páginas ativas**, a VM passa a observar parte dos pools: ela protege as páginas, e o primeiro uso de cada uma gera uma falha (`SIGSEGV`), que é contada.
 3. **Quando não há página livre**, `evict` escolhe o pool observado com menos usos por tempo e compacta 4 páginas que ninguém tocou. A compressão usa o formato LZ4.
-4. **Quando os pools de compactação enchem**, as páginas compactadas mais antigas vão para um arquivo. A gravação começa antes de faltar espaço e corre em paralelo.
+4. **Quando os pools de compactação enchem**, as páginas compactadas mais antigas vão para um arquivo. A gravação começa antes de faltar espaço e corre em paralelo. Uma página sem uso há 30 segundos (`LONG`) não espera por isso: vai logo para o arquivo, para não ocupar os pools de compactação.
 5. **Quando alguém usa uma página que saiu**, a falha chama `bring`, que a traz de volta, e a instrução continua como se nada tivesse acontecido.
 
 O arquivo fica em `/var/tmp`, ou na pasta de `KYLIX_SWAP`. Ele não tem nome e desaparece com o processo. A E/S usa `io_uring` com `O_DIRECT`. O Docker proíbe `io_uring` na configuração padrão, e nesse caso a VM usa `pwritev` e `preadv`.
@@ -304,7 +304,10 @@ Pontos a conhecer ao mexer nesse código:
 - **O paginador não toca na memória que administra**, nem usa o alocador global. Por isso ele pode rodar dentro do tratador de sinal, em qualquer ponto do programa.
 - **O kernel não traz páginas de volta.** Uma chamada como `read` com um endereço de página ausente falharia com `EFAULT`. O módulo define `read`, `write`, `recvfrom`, `poll` e outras com os nomes da biblioteca C, e cada uma traz as páginas antes de chamar a original. Uma chamada nova que recebe um ponteiro para o heap precisa entrar na lista `calls!`.
 - **Fork.** As páginas são compartilhadas com o processo filho até o `exec`, então o filho usa cópias próprias (`bring_in_child`).
-- **O que fica fora dos pools:** o executável, a pilha da VM, usada por termos com muitos níveis e devolvida a cada segundo, bibliotecas como a OpenSSL e as tabelas do próprio paginador.
+- **A pilha da VM também fica nos pools** (`with_stack`), porque um termo com muitos níveis a faz crescer. Três regras a protegem: os 256 KB em torno do topo atual nunca saem (`fixed`), o tratador de sinal usa outra pilha, e `locked` toca nos 64 KB seguintes antes de fechar a trava. Sem essa última, o primeiro uso de uma página com a trava fechada esperaria para sempre.
+- **Processos filhos** nascem de uma thread auxiliar (`port_program::launch`), que tem pilha própria: até o `exec`, o filho divide a memória com o pai e não pode usar a pilha dos pools.
+- **A memória da OpenSSL** vem dos pools (`for_library`), pedida com `CRYPTO_set_mem_functions` assim que a biblioteca é aberta.
+- **O que fica fora dos pools:** as tabelas do próprio paginador, a memória interna da biblioteca C e o código do executável e das bibliotecas. O código vem de um arquivo e não muda, então o kernel o descarta quando falta memória e o lê de novo se precisar. Compactá-lo gastaria RAM para guardar o que já está no disco.
 
 `KYLIX_POOLS_REPORT=1` mostra ao terminar quantas páginas foram compactadas, gravadas e lidas, e quanto tempo isso levou.
 

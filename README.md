@@ -35,7 +35,7 @@ quando o original é em C. A própria VM só tem dois módulos Erlang:
 - **Quadros.** Uma função que chama a si mesma do mesmo ponto usa um só quadro com um contador, e a volta monta a lista em uma única operação.
 - **Memória.** Contagem de referências, sem pausas de coleta, e um alocador com páginas por tamanho de bloco, que devolve ao sistema as que ficam vazias. `KYLIX_ALLOC` troca o alocador (`pages`, `malloc` ou `check`). Os termos têm 16 bytes, e um texto de até 64 bytes é um só bloco com 8 de cabeçalho.
 - **Stack traces.** A exceção guarda só os endereços. A lista é montada quando alguém a pede.
-- **Memória fixa.** `erl -pools 32` (ou `KYLIX_POOLS=32`) reserva 64 MB na partida e não pede mais nada ao sistema. Quando enchem, a VM compacta as páginas menos usadas, e depois as grava num arquivo.
+- **Memória fixa.** `erl -pools 32` (ou `KYLIX_POOLS=32`) reserva 64 MB na partida e não pede mais nada ao sistema. Quando enchem, a VM compacta as páginas menos usadas, e depois as grava num arquivo. Uma página sem uso há 30 segundos vai direto para o arquivo.
 - **Tabelas ETS.** As linhas ficam compactadas em bytes, e as que estão em uso voltam a ser termos. `KYLIX_ETS=terms` desliga a compactação.
 - **Helpers.** Um módulo com `-helper(foo)` e `-replace([calc/1])` troca funções de `foo.beam` sem recompilá-lo, e `inherited(...)` chama a original. `KYLIX_HELPERS=pasta` os ativa na partida, e `kylix_helper:load/1`, com o sistema no ar. Regras e cuidados no [manual, seção 8.6](docs/ARQUITETURA.md).
 - **Bibliotecas.** A pasta `lib/` ajuda a criar outras linguagens: `kylix_grammar` gera leitores a partir de uma gramática, com mensagens de erro que apontam o lugar, e `kylix_template` monta textos. Ver [GRAMATICA.md](docs/GRAMATICA.md).
