@@ -1760,14 +1760,16 @@ is_erlang_auto_bif(_, _) -> false.
     is_function => function, is_integer => integer, is_list => list, is_map => map, is_number => number, is_pid => pid,
     is_port => port, is_reference => reference, is_tuple => tuple}).
 
-%% [{File, [{Location, Module, Description}]}], as erl_lint does.
+%% [{File, [{Location, Module, Description}]}], as erl_lint does. Those of slow constructions are {slow, What, Where}.
 type_warnings(Forms, Opts) ->
     AllOpts = Opts ++ lists:flatten([O || {attribute, _, compile, O} <- Forms]),
-    case lists:member(nowarn_types, AllOpts) orelse code:ensure_loaded(erl_types) =/= {module, erl_types} of
-        true -> [];
-        false ->
+    Types = not lists:member(nowarn_types, AllOpts) andalso code:ensure_loaded(erl_types) =:= {module, erl_types},
+    Slow = not lists:member(nowarn_performance, AllOpts),
+    case Types orelse Slow of
+        false -> [];
+        true ->
             %% In a process, so that nothing of it stays.
-            {Pid, Ref} = spawn_monitor(fun() -> exit({types, check_module(Forms)}) end),
+            {Pid, Ref} = spawn_monitor(fun() -> exit({types, check_module(Forms, Types, Slow)}) end),
             receive
                 {'DOWN', Ref, process, Pid, {types, Ws}} -> Ws;
                 %% A defect here cannot stop a program from being compiled.
@@ -1791,7 +1793,19 @@ format_error({pattern, Got}) ->
 format_error({expects, What, Expected, Got}) ->
     io_lib:format("~s expects ~ts, but it is ~ts", [What, type_text(Expected), type_text(Got)]);
 format_error({undefined, M, F, A}) ->
-    io_lib:format("function ~tw:~tw/~w does not exist", [M, F, A]).
+    io_lib:format("function ~tw:~tw/~w does not exist", [M, F, A]);
+format_error({slow, append, V}) ->
+    io_lib:format("this '++' copies all of ~ts in each turn of the loop: use [X | ~ts], and lists:reverse/1 at the end", [V, V]);
+format_error({slow, prepend, V}) ->
+    io_lib:format("this binary copies all of ~ts in each turn of the loop: keep the parts in a list, and call iolist_to_binary/1 at the end", [V]);
+format_error({slow, result, {F, A}}) ->
+    io_lib:format("this '++' copies all of the result of ~tw/~w in each turn of the loop: use an accumulator", [F, A]);
+format_error({slow, length, V}) ->
+    io_lib:format("length/1 goes through all of ~ts in each turn of the loop: compute it once before, keep a counter or use a pattern", [V]);
+format_error({slow, last, V}) ->
+    io_lib:format("lists:last/1 goes through all of ~ts in each turn of the loop: compute it once before", [V]);
+format_error({slow, nth, V}) ->
+    io_lib:format("lists:nth/2 goes through ~ts from the start in each turn of the loop: go through the list itself, or use a tuple or a map", [V]).
 
 call_text({erlang, F, A}) -> io_lib:format("~tw/~w", [F, A]);
 call_text({M, F, A}) -> io_lib:format("~tw:~tw/~w", [M, F, A]);
@@ -1801,7 +1815,7 @@ type_text(T) ->
     Text = lists:flatten(string:replace(erl_types:t_to_string(T), "\n", "", all)),
     case string:length(Text) > 200 of true -> string:slice(Text, 0, 197) ++ "..."; false -> Text end.
 
-check_module(Forms) ->
+check_module(Forms, Types, Slow) ->
     {attribute, _, module, Mod} = lists:keyfind(module, 3, Forms),
     Functions = #{{F, A} => {L, Cs} || {function, L, F, A, Cs} <- Forms},
     put(types_module, Mod),
@@ -1817,7 +1831,8 @@ check_module(Forms) ->
         ({function, _, F, A, _}, _) -> put({types_file, {F, A}}, get(types_file));
         (_, File) -> File
     end, undefined, Forms),
-    [result_of(FA) || {function, _, F, A, _} <- Forms, FA <- [{F, A}], not lists:member(FA, Silent)],
+    [result_of(FA) || Types, {function, _, F, A, _} <- Forms, FA <- [{F, A}], not lists:member(FA, Silent)],
+    [slow_function({F, A}, Cs) || Slow, {function, _, F, A, Cs} <- Forms, not lists:member({F, A}, Silent)],
     Ws = lists:usort(get(types_warnings)),
     [{File, [W || {F, W} <- Ws, F =:= File]} || File <- lists:usort([F || {F, _} <- Ws])].
 
@@ -1828,12 +1843,13 @@ asked([H | T], Acc) -> asked(T, asked(H, Acc));
 asked(T, Acc) when is_tuple(T) -> asked(tuple_to_list(T), Acc);
 asked(_, Acc) -> Acc.
 
-warn(Anno, What) ->
+warn(Anno, What) -> report(Anno, What), ?ANY.
+
+report(Anno, What) ->
     case erl_anno:generated(Anno) orelse get(types_silent) =:= true of
         true -> ok;
         false -> put(types_warnings, [{get({types_file, get(types_function)}), {erl_anno:location(Anno), ?MODULE, What}} | get(types_warnings)])
-    end,
-    ?ANY.
+    end.
 
 %% What the function returns: what its specification says, or else what its clauses do.
 result_of(FA) ->
@@ -1929,9 +1945,10 @@ assume(_, _, Env) -> Env.
 narrow({var, _, V}, [T], Env) when is_map_key(V, Env) -> Env#{V := T};
 narrow({match, _, P, E}, Ts, Env) -> narrow(P, Ts, narrow(E, Ts, Env));
 narrow({tuple, _, Es}, [T], Env) ->
+    Size = length(Es),
     case erl_types:t_is_tuple(T) andalso erl_types:t_tuple_subtypes(T) of
         [_ | _] = Subs ->
-            case [erl_types:t_tuple_args(S) || S <- Subs, erl_types:t_tuple_size(S) =:= length(Es)] of
+            case [erl_types:t_tuple_args(S) || S <- Subs, erl_types:t_tuple_size(S) =:= Size] of
                 [] -> Env;
                 Args -> lists:foldl(fun({E, As}, Acc) -> narrow(E, [erl_types:t_sup(As)], Acc) end, Env, lists:zip(Es, transpose(Args, length(Es))))
             end;
@@ -2636,3 +2653,259 @@ segment_type(Types, Use) ->
         {_, _, _, false} when Use =:= value -> erl_types:t_non_neg_integer();
         _ -> erl_types:t_integer()
     end.
+
+%% -------------------------------------------------------------------
+%% Slow Constructions
+%%
+%% What makes a loop cost the square of its size. Only the shape of the
+%% program is seen, and a warning needs all of it: the loop (a function that
+%% ends by calling itself, the fun of a fold, a comprehension) and the
+%% expression that goes through everything again in each turn. Works without Dialyzer: nothing here uses erl_types.
+%% -------------------------------------------------------------------
+
+-define(FOLDS, [{lists, foldl}, {lists, foldr}, {maps, fold}, {dict, fold}, {sets, fold}, {ordsets, fold}, {gb_sets, fold},
+    {ets, foldl}, {ets, foldr}, {array, foldl}, {array, foldr}, {queue, fold}]).
+-define(LOOPS, [{lists, Fn} || Fn <- [map, foreach, filter, filtermap, flatmap, any, all, partition, mapfoldl, mapfoldr, foldl, foldr]]
+    ++ [{maps, Fn} || Fn <- [map, filter, filtermap, foreach, fold]]).
+
+slow_function({F, A}, Clauses) ->
+    put(types_function, {F, A}), put(types_silent, false),
+    slow_loop({atom, F}, A, Clauses),
+    slow_inside(Clauses).
+
+%% The loops inside the function: funs and comprehensions.
+slow_inside({named_fun, _, Name, [{clause, _, Ps, _, _} | _] = Cs}) ->
+    slow_loop({var, Name}, length(Ps), Cs),
+    slow_inside(Cs);
+slow_inside({call, _, {remote, _, {atom, _, M}, {atom, _, F}}, [{'fun', _, {clauses, Cs}} | Args]} = Call) ->
+    %% A list written in the program is short.
+    Short = Args =/= [] andalso written(lists:last(Args)),
+    [slow_fold(C) || not Short, lists:member({M, F}, ?FOLDS), C <- Cs],
+    [slow_outer(Cs) || not Short, lists:member({M, F}, ?LOOPS)],
+    slow_inside(tuple_to_list(Call));
+slow_inside({C, _, Template, [First | Qs]} = E) when C =:= lc; C =:= bc; C =:= mc ->
+    %% What the first generator goes through is computed only once.
+    case First of
+        {_, _, Pattern, From} -> [slow_outer([{match, 0, Pattern, {nil, 0}}, Template | Qs]) || not written(From)];
+        _ -> ok
+    end,
+    slow_inside(tuple_to_list(E));
+slow_inside([H | T]) -> slow_inside(H), slow_inside(T);
+slow_inside(T) when is_tuple(T) -> slow_inside(tuple_to_list(T));
+slow_inside(_) -> ok.
+
+written({nil, _}) -> true;
+written({cons, _, _, T}) -> written(T);
+written({string, _, _}) -> true;
+written(_) -> false.
+
+%% The accumulator is the last argument in all of the folds.
+slow_fold({clause, _, Ps, _, Body}) ->
+    P = lists:last(Ps),
+    [grows(P, E, Seen, true, 3) || {E, Seen} <- tails(Body, [])].
+
+%% What is repeated goes through a list that comes from outside, always the same.
+slow_outer(Es) ->
+    Inside = bound(Es, []),
+    [report(L, {slow, Walk, V}) || {L, Walk, V} <- walks(Es, []), not lists:member(V, Inside)].
+
+slow_loop(Name, Arity, Clauses) ->
+    Loops = lists:append([[{Ps, Guards, E, Seen} || {E, Seen} <- tails(Body, [Gs])]
+        || {clause, _, Ps, Gs, Body, Guards} <- with_guards(Clauses, [])]),
+    lists:foreach(fun({Ps, Guards, E, Seen}) ->
+        case self_call(E, Name, Arity) of
+            {true, Args} ->
+                %% A call that this clause does not take, as one that fills in a default, is no loop.
+                case lists:any(fun({P, Arg}) -> clash(P, resolve(Arg, Seen)) end, lists:zip(Ps, Args)) of
+                    true -> ok;
+                    false -> slow_turn(Ps, Args, Guards, Seen)
+                end;
+            false -> slow_result(E, Name, Arity, Ps, Seen)
+        end
+    end, Loops).
+
+slow_turn(Ps, Args, Guards, Seen) ->
+    Pairs = lists:zip(Ps, Args),
+    Walking = lists:any(fun({P, Arg}) -> advances(P, Arg) end, Pairs),
+    %% An atom where the clause takes anything is another way to go on, and not one more turn.
+    Changes = not Walking andalso lists:any(fun({{var, _, _}, {atom, _, _}}) -> true; (_) -> false end, Pairs),
+    [grows(P, Arg, Seen, Walking, 3) || not Changes, {P, Arg} <- Pairs],
+    %% The lists that go on to the next turn, by position.
+    Goes = [same_list(P, Arg) || {P, Arg} <- Pairs],
+    %% Who waits for a message in each turn does not turn that often, and a call that does not advance may be the only one.
+    [lists:foreach(fun({Ps1, Es}) ->
+        Names = lists:append([list_names(P) || {P, true} <- lists:zip(Ps1, Goes)]),
+        [report(L, {slow, Walk, V}) || {L, Walk, V} <- walks(Es, []), lists:member(V, Names)]
+    end, [{Ps, [Args | Seen]} | Guards]) || Walking, not lists:member('receive', Seen)].
+
+%% f([H | T]) -> f(T) ++ [H].
+slow_result(E, Name, Arity, Ps, Seen) ->
+    maybe
+        {L, Left, Right} ?= append_of(E),
+        {true, Args} ?= self_call(resolve(Left, Seen), Name, Arity),
+        true ?= lists:any(fun({P, Arg}) -> advances(P, Arg) end, lists:zip(Ps, Args)),
+        false ?= calls_itself(Right, Name, Arity),
+        report(L, {slow, result, get(types_function)})
+    end.
+
+calls_itself(E, Name, Arity) ->
+    self_call(E, Name, Arity) =/= false orelse case E of
+        [H | T] -> calls_itself(H, Name, Arity) orelse calls_itself(T, Name, Arity);
+        _ when is_tuple(E) -> calls_itself(tuple_to_list(E), Name, Arity);
+        _ -> false
+    end.
+
+self_call({call, _, {Kind, _, Name}, Args}, {Kind, Name}, Arity) when length(Args) =:= Arity -> {true, Args};
+self_call(_, _, _) -> false.
+
+%% Each clause with the guards that were tried before it, each with its arguments.
+with_guards([{clause, L, Ps, Gs, Body} | Cs], Before) ->
+    Tried = [G || {Ps1, _} = G <- Before, not lists:any(fun({P1, P}) -> clash(P1, P) end, lists:zip(Ps1, Ps))],
+    [{clause, L, Ps, Gs, Body, Tried} | with_guards(Cs, [{Ps, Gs} | Before])];
+with_guards([], _) -> [].
+
+%% The expressions that can be the last one, each with what is evaluated before it.
+tails([E], Seen) -> tail(E, Seen);
+tails([E | Es], Seen) -> tails(Es, [E | Seen]);
+tails([], _) -> [].
+
+tail({'case', _, E, Cs}, Seen) -> tail_clauses(Cs, [E | Seen]);
+tail({'if', _, Cs}, Seen) -> tail_clauses(Cs, Seen);
+tail({block, _, Es}, Seen) -> tails(Es, Seen);
+tail({'receive', _, Cs}, Seen) -> tail_clauses(Cs, ['receive' | Seen]);
+tail({'receive', _, Cs, _, After}, Seen) -> tail_clauses(Cs, ['receive' | Seen]) ++ tails(After, ['receive' | Seen]);
+tail({'try', _, Es, Cs, Catches, _}, Seen) -> tail_clauses(Cs, lists:reverse(Es, Seen)) ++ tail_clauses(Catches, Seen);
+tail({op, _, Op, A, B}, Seen) when Op =:= 'andalso'; Op =:= 'orelse' -> tail(B, [A | Seen]);
+tail(E, Seen) -> [{E, Seen}].
+
+tail_clauses(Cs, Seen) -> lists:append([tails(Body, [Gs | Seen]) || {clause, _, _, Gs, Body} <- Cs]).
+
+%% A variable is what was matched with it.
+resolve({var, _, V} = E, Seen) ->
+    case lists:partition(fun({match, _, {var, _, V1}, _}) -> V1 =:= V; (_) -> false end, Seen) of
+        {[{match, _, _, X} | _], Others} -> resolve(X, Others);
+        {[], _} -> E
+    end;
+resolve(E, _) -> E.
+
+%% Warns when the next value of an accumulator copies the one it has. Walking: the loop goes through something. Without
+%% that, what is added has to come from outside, and a binary may be the digits of a number.
+grows(_, _, _, _, 0) -> ok;
+grows({tuple, _, Ps}, {tuple, _, Es}, Seen, Walking, Depth) when length(Ps) =:= length(Es) ->
+    [grows(P, E, Seen, Walking, Depth) || {P, E} <- lists:zip(Ps, Es)];
+grows(P, E, Seen, Walking, Depth) ->
+    case {resolve(E, Seen), whole_names(P)} of
+        {{tuple, _, _} = T, _} when element(1, P) =:= tuple -> grows(P, T, Seen, Walking, Depth - 1);
+        {_, []} -> ok;
+        {{Kind, _, _, _} = C, _} when Kind =:= 'case' -> [grows(P, E1, Seen1, Walking, Depth - 1) || {E1, Seen1} <- tail(C, Seen)];
+        {{'if', _, _} = C, _} -> [grows(P, E1, Seen1, Walking, Depth - 1) || {E1, Seen1} <- tail(C, Seen)];
+        {{bin, L, [_ | Parts]}, Names} when Walking, Parts =/= [] ->
+            case lists:last(Parts) of
+                {bin_element, _, {var, _, V}, default, [Type | _]} when Type =:= binary; Type =:= bytes; Type =:= bitstring; Type =:= bits ->
+                    [report(L, {slow, prepend, V}) || lists:member(V, Names)];
+                _ -> ok
+            end;
+        {X, Names} ->
+            case append_of(X) of
+                {L, Left, Right} ->
+                    [report(L, {slow, append, V}) || Walking orelse bound([{match, 0, Right, 0}], []) =/= [] orelse calls(Right),
+                        V <- [leftmost(Left, Seen)], lists:member(V, Names)];
+                false -> ok
+            end
+    end.
+
+leftmost(E, Seen) ->
+    case resolve(E, Seen) of
+        {var, _, V} -> V;
+        X -> case append_of(X) of {_, Left, _} -> leftmost(Left, Seen); false -> none end
+    end.
+
+append_of({op, L, '++', A, B}) -> {L, A, B};
+append_of({call, L, {remote, _, {atom, _, lists}, {atom, _, append}}, [A, B]}) -> {L, A, B};
+append_of({call, L, {remote, _, {atom, _, lists}, {atom, _, append}}, [{cons, _, A, B}]}) -> {L, A, B};
+append_of(_) -> false.
+
+calls({call, _, _, _}) -> true;
+calls([H | T]) -> calls(H) orelse calls(T);
+calls(T) when is_tuple(T) -> calls(tuple_to_list(T));
+calls(_) -> false.
+
+%% The calls that go through a list held by a variable.
+walks({call, L, F, Args} = Call, Acc) ->
+    Acc1 = case {F, Args} of
+        {{atom, _, length}, [{var, _, V}]} ->
+            case is_map_key({length, 1}, get(types_functions)) of true -> Acc; false -> [{L, length, V} | Acc] end;
+        {{remote, _, {atom, _, erlang}, {atom, _, length}}, [{var, _, V}]} -> [{L, length, V} | Acc];
+        {{remote, _, {atom, _, lists}, {atom, _, last}}, [{var, _, V}]} -> [{L, last, V} | Acc];
+        {{remote, _, {atom, _, lists}, {atom, _, nth}}, [N, {var, _, V}]} when element(1, N) =/= integer -> [{L, nth, V} | Acc];
+        _ -> Acc
+    end,
+    walks(tuple_to_list(Call), Acc1);
+walks([H | T], Acc) -> walks(T, walks(H, Acc));
+walks(T, Acc) when is_tuple(T) -> walks(tuple_to_list(T), Acc);
+walks(_, Acc) -> Acc.
+
+%% The variables of all patterns.
+bound({match, _, P, E}, Acc) -> bound(E, variables(P, Acc));
+bound({clause, _, Ps, Gs, Body}, Acc) -> bound([Gs, Body], variables(Ps, Acc));
+bound({G, _, P, E}, Acc) when G =:= generate; G =:= b_generate; G =:= m_generate;
+        G =:= generate_strict; G =:= b_generate_strict; G =:= m_generate_strict -> bound(E, variables(P, Acc));
+bound([H | T], Acc) -> bound(T, bound(H, Acc));
+bound(T, Acc) when is_tuple(T) -> bound(tuple_to_list(T), Acc);
+bound(_, Acc) -> Acc.
+
+variables({var, _, V}, Acc) -> [V | Acc];
+variables([H | T], Acc) -> variables(T, variables(H, Acc));
+variables(T, Acc) when is_tuple(T) -> variables(tuple_to_list(T), Acc);
+variables(_, Acc) -> Acc.
+
+%% The names that a pattern gives to all of the value, and those of the list or of what follows its first elements.
+whole_names({var, _, '_'}) -> [];
+whole_names({var, _, V}) -> [V];
+whole_names({match, _, A, B}) -> whole_names(A) ++ whole_names(B);
+whole_names(_) -> [].
+
+list_names({match, _, A, B}) -> list_names(A) ++ list_names(B);
+list_names({cons, _, _, T}) -> list_names(T);
+list_names(P) -> whole_names(P).
+
+same_list(P, {cons, _, _, T}) -> same_list(P, T);
+same_list(P, {var, _, V}) -> lists:member(V, list_names(P));
+same_list(_, _) -> false.
+
+%% The argument is what follows the first elements of the list or of the binary, or a counter.
+advances(P, {var, _, V}) -> lists:member(V, rest_names(P));
+advances(P, {op, _, Op, {var, _, V}, {integer, _, _}}) when Op =:= '+'; Op =:= '-' -> lists:member(V, whole_names(P));
+advances(P, {call, _, {atom, _, tl}, [{var, _, V}]}) -> lists:member(V, whole_names(P));
+advances(_, _) -> false.
+
+rest_names({match, _, A, B}) -> rest_names(A) ++ rest_names(B);
+rest_names({cons, _, _, T}) -> list_names(T);
+rest_names({bin, _, [_, _ | _] = Es}) -> case lists:last(Es) of {bin_element, _, E, _, _} -> whole_names(E); _ -> [] end;
+rest_names(_) -> [].
+
+%% Whether the two, patterns or expressions, certainly have different values.
+clash({match, _, A, B}, E) -> clash(A, E) orelse clash(B, E);
+clash(P, {match, _, A, B}) -> clash(P, A) orelse clash(P, B);
+clash(A, B) ->
+    case {shape(A), shape(B)} of
+        {any, _} -> false;
+        {_, any} -> false;
+        {{integer, I}, {integer, any}} when I < 0 -> true;
+        {{K, any}, {K, _}} -> false;
+        {{K, _}, {K, any}} -> false;
+        {S, S1} -> S =/= S1
+    end.
+
+shape({atom, _, A}) -> {atom, A};
+shape({integer, _, I}) -> {integer, I};
+shape({op, _, '-', {integer, _, I}}) -> {integer, -I};
+shape({call, _, {atom, _, length}, [_]}) -> {integer, any};
+shape({nil, _}) -> nil;
+shape({string, _, []}) -> nil;
+shape({string, _, _}) -> cons;
+shape({cons, _, _, _}) -> cons;
+shape({tuple, _, Es}) -> {tuple, length(Es)};
+shape({bin, _, _}) -> binary;
+shape({map, _, _}) -> map;
+shape(_) -> any.

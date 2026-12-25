@@ -1411,10 +1411,11 @@ parse_primary([Tok | _]) ->
 parse_primary([]) ->
     parse_error(0, unexpected_eof).
 
-concat_strings([{str, _, S2} | Rest], Acc) ->
-    concat_strings(Rest, Acc ++ S2);
-concat_strings(Rest, Acc) ->
-    {Acc, Rest}.
+concat_strings([{str, _, S2} | Rest], S) ->
+    {S3, Rest1} = concat_strings(Rest, S2),
+    {S ++ S3, Rest1};
+concat_strings(Rest, S) ->
+    {S, Rest}.
 
 %% Lists and List Comprehensions (including OTP 29 multi-valued [E1, E2 || Qs])
 parse_list_or_comp([{']', _} | Rest], L) ->

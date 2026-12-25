@@ -100,10 +100,11 @@ core_warnings(Forms, Opts) ->
 line({L, _}) -> L;
 line(L) -> L.
 
-%% A warning about types does not stop a build that warnings_as_errors watches: type_errors does.
+%% A warning about types does not stop a build that warnings_as_errors watches: type_errors does. One about a slow
+%% construction never stops it: the program is right.
 werror(Warnings, Opts) ->
     {Types, Others} = lists:partition(fun({_, M, _}) -> M =:= kylix_mid end, lists:append([Ws || {_, Ws} <- Warnings])),
-    Types =/= [] andalso lists:member(type_errors, Opts) orelse Others =/= [] andalso lists:member(warnings_as_errors, Opts).
+    [W || {_, _, D} = W <- Types, element(1, D) =/= slow] =/= [] andalso lists:member(type_errors, Opts) orelse Others =/= [] andalso lists:member(warnings_as_errors, Opts).
 
 format_error(Reason) ->
     io_lib:format("~p", [Reason]).

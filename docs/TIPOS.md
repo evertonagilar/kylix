@@ -1,6 +1,6 @@
 # Verificação de tipos ao compilar
 
-O compilador do Kylix encontra erros de tipo enquanto compila, sem uma ferramenta à parte. Funciona com `erlc`, `rebar3` e `compile:file/2`, e não muda a sintaxe do Erlang nem o código gerado.
+O compilador do Kylix encontra erros de tipo e laços lentos enquanto compila, sem uma ferramenta à parte. Funciona com `erlc`, `rebar3` e `compile:file/2`, e não muda a sintaxe do Erlang nem o código gerado.
 
 ```erlang
 -spec somar(integer(), integer()) -> integer().
@@ -22,6 +22,7 @@ As mensagens são em inglês, como as do `erlc`.
 | Leitura e `erl_lint` | Sintaxe, variável ou função local inexistente, `-spec` malformada, variável não usada | O próprio OTP |
 | Avisos do otimizador | Cláusula que nunca é alcançada, valor construído e não usado, conta que sempre falha | O próprio OTP. O Kylix executa essas etapas só pelos avisos |
 | Tipos | A tabela abaixo | `src/kylix_mid.erl`, seção *Type Checking* |
+| Desempenho | Laços que ficam lentos quando os dados crescem ([seção própria](#avisos-de-desempenho)) | `src/kylix_mid.erl`, seção *Slow Constructions* |
 
 A etapa de tipos encontra:
 
@@ -43,6 +44,46 @@ A etapa de tipos encontra:
 
 Uma `-spec` errada também gera aviso, mesmo que o programa funcione. Nesse caso a correção é na `-spec`.
 
+## Avisos de desempenho
+
+O compilador também aponta construções corretas, mas cujo tempo cresce com o quadrado dos dados: com o dobro dos elementos, o laço leva quatro vezes mais.
+
+```erlang
+copiar([H | T], Acc) -> copiar(T, Acc ++ [H]);
+copiar([], Acc) -> Acc.
+```
+
+```text
+loja.erl:4:39: Warning: this '++' copies all of Acc in each turn of the loop: use [X | Acc], and lists:reverse/1 at the end
+```
+
+Medido em 25/12/2026, no mesmo computador:
+
+| Elementos | `Acc ++ [H]`, Kylix | `Acc ++ [H]`, Erlang oficial | `[H \| Acc]` e `lists:reverse/1`, Kylix |
+| ---: | ---: | ---: | ---: |
+| 1.000 | 0,07 ms | 0,77 ms | 0,01 ms |
+| 10.000 | 6,8 ms | 74 ms | 0,15 ms |
+| 20.000 | 26,7 ms | 346 ms | 0,29 ms |
+
+| O que é apontado | Em vez disso |
+| :--- | :--- |
+| `Acc ++ X` ou `lists:append(Acc, X)`, em que `Acc` é o acumulador | `[X \| Acc]`, e `lists:reverse/1` no fim. Se `X` é uma lista, `lists:reverse(X, Acc)` |
+| `f(T) ++ [H]`, sobre o resultado da própria função | Um acumulador |
+| `<<X/binary, Acc/binary>>`, com o acumulador no fim | Guardar as partes em uma lista e chamar `iolist_to_binary/1` no fim. `<<Acc/binary, X/binary>>` é rápido e não gera aviso |
+| `length(L)` ou `lists:last(L)`, de uma lista que segue para a próxima volta ou vem de fora do laço | Calcular uma vez antes do laço, manter um contador, ou usar um padrão: `[_ \| _]` em vez de `length(L) > 0` |
+| `lists:nth(I, L)`, com `I` variável, nas mesmas condições | Percorrer a própria lista, ou usar uma tupla ou um mapa |
+
+**O que conta como laço:** uma função, ou `fun` com nome, que termina chamando a si mesma; a `fun` passada a `lists:foldl/3`, `lists:map/2`, `maps:fold/3` e semelhantes; e uma *comprehension*.
+
+**O que não gera aviso**, para que cada um mereça atenção:
+
+- Percorrer uma lista escrita no próprio código, que é curta.
+- `length/1` em um laço que espera mensagens.
+- Uma chamada que só preenche um valor padrão, como `f(L, undefined) -> f(L, length(L))`.
+- `lists:member/2`, `lists:keyfind/3` e `--` dentro de um laço. Também percorrem a lista, mas costumam ser usados com listas curtas de propósito.
+
+O compilador não sabe o tamanho dos dados. Em uma lista que nunca passa de dez elementos, a construção apontada é aceitável. Para desligar, use `nowarn_performance` no módulo ou no projeto, ou `-dialyzer({nowarn_function, f/1})` na função.
+
 ## Opções
 
 Valem na linha de comando (`erlc +type_errors`), no `erl_opts` do `rebar3` e em `-compile(...)`.
@@ -52,9 +93,12 @@ Valem na linha de comando (`erlc +type_errors`), no `erl_opts` do `rebar3` e em 
 | *(nenhuma)* | Erros de tipo saem como avisos |
 | `type_errors` | Erros de tipo fazem a compilação falhar. É a recomendada para projetos novos |
 | `nowarn_types` | Desliga a etapa de tipos |
+| `nowarn_performance` | Desliga os avisos de desempenho |
 | `nowarn_core` | Desliga os avisos do otimizador |
-| `warnings_as_errors` | Igual ao oficial. **Não conta os avisos de tipo**, para que um projeto que já a usa não deixe de compilar por causa do Kylix |
+| `warnings_as_errors` | Igual ao oficial. **Não conta os avisos de tipo nem os de desempenho**, para que um projeto que já a usa não deixe de compilar por causa do Kylix |
 | `type_debug` | Um defeito do verificador interrompe a compilação, em vez de ser ignorado. Para quem trabalha nele |
+
+Um aviso de desempenho nunca faz a compilação falhar, nem com `type_errors`: o programa está certo.
 
 `-dialyzer({nowarn_function, f/1})` silencia a função aqui também. Chamadas protegidas por `erlang:function_exported/3` não geram o aviso de função inexistente.
 
@@ -71,27 +115,39 @@ Quando o otimizador e os tipos encontram o mesmo erro na mesma linha, sai só o 
 
 **Funções de outros módulos.** Os `.beam` do OTP feitos pelo Kylix levam um bloco `KSpc`, com as `-spec` exportadas, os tipos e os records. Ele é lido só ao compilar e pode ser removido sem afetar a execução. Nos módulos do projeto, os tipos vêm do `debug_info` do `.beam`, se existir e não for mais antigo que o fonte. Sem isso, a chamada vale `any()`: a ordem de compilação não importa.
 
+**Desempenho.** Esta parte não usa tipos: olha só a forma do código. `tails/2` lista as expressões que podem ser a última de cada cláusula, junto com o que é calculado antes delas. Se a última é uma chamada à própria função, cada argumento é comparado com o padrão que ocupa a mesma posição. Ela funciona sem o Dialyzer instalado. Ler e examinar os 562 arquivos do RabbitMQ leva cerca de 1 s, com seis processos no Erlang oficial.
+
 **Custo.** Em 10 módulos da `stdlib`, 2,9 s sem avisos, 3,3 s com os tipos e 5,1 s com tudo. Quem compila sem pedir avisos, como um programa que gera código durante a execução, não paga nada. Os blocos `KSpc` e o Dialyzer aumentaram a árvore do OTP de 56 para 59 MB.
 
 ## O que já encontrou
 
 Medido em 25/12/2026, sobre código que não foi escrito para o Kylix:
 
-| Código | Arquivos | Avisos |
-| :--- | ---: | ---: |
-| OTP 29 | 931 | cerca de 270 |
-| RabbitMQ 4.4.2 e dependências | 562 | 92 |
-| CouchDB 3.5.4 e dependências | 547 | 82 |
+| Código | Arquivos | Tipos | Desempenho |
+| :--- | ---: | ---: | ---: |
+| OTP 29 | 931 | cerca de 270 | 125 |
+| RabbitMQ 4.4.2 e dependências | 562 | 92 | 61 |
+| CouchDB 3.5.4 e dependências | 547 | 82 | 14 |
 
-A maior parte são `-spec` que não descrevem o que a função faz. Alguns são defeitos do programa:
+A maior parte dos avisos de tipo são `-spec` que não descrevem o que a função faz. Alguns são defeitos do programa:
 
 - **CouchDB, `mem3_util.erl`:** quando a espera por uma réplica vence, chama `demonitor(Pid, [flush])` com o pid, e não com a referência. A chamada falha, e o processo não é encerrado.
 - **RabbitMQ, `rabbit_file.erl`:** `filename_as_a_directory/1` compara a última letra do nome com o texto `"/"`. Nunca é igual, e uma barra a mais é sempre acrescentada.
 
 O único aviso indevido que a revisão encontrou, o de `function_exported/3`, foi corrigido. A revisão do OTP foi por amostra.
 
+Os avisos de desempenho foram lidos um a um, e quase todos apontam uma repetição real, em geral sobre listas curtas. Alguns podem pesar com muitos dados:
+
+- **OTP, `ssh_sftp.erl`:** a listagem de um diretório remoto copia tudo o que já recebeu a cada resposta do servidor.
+- **CouchDB, `couch_httpd_multipart.erl`:** para cada réplica que espera um anexo, percorre a lista de partes duas vezes.
+- **RabbitMQ, `rabbit_fifo.erl`:** quando um nó cai, as ações de cada processo dele são somadas com `Acc ++ X`.
+- **Kylix, `kylix_front.erl`:** textos escritos em sequência (`"a" "b"`) eram juntados assim. Foi corrigido.
+
+Um aviso indevido conhecido ficou: em `snmpa_mib_data_tttn.erl`, a função completa a lista e chama a si mesma uma única vez.
+
 ## Limites
 
+- **Desempenho.** Só laços dentro de uma função. Duas funções que se chamam em círculo, ou um acumulador dentro de um record, não são examinados.
 - **Mensagens.** O que chega em um `receive` é `any()`.
 - **Chamadas dinâmicas.** `apply/3` e `M:F()` com nomes variáveis não são verificadas.
 - **Recursão.** Uma função sem `-spec` que chama a si mesma vale `any()` nessa chamada. O Dialyzer repete a análise até o tipo estabilizar, e por isso encontra erros que dependem de várias funções sem `-spec`.
@@ -115,4 +171,3 @@ Criar o PLT só do `erts` usa cerca de 80 MB. Com `KYLIX_TARGET=128MB` leva 9 s;
 ## Próximos passos
 
 - **Código mais rápido: medido, e não compensa hoje.** Onde o tipo é certo, a VM não precisaria testá-lo de novo. Em 25/12/2026, um laço que atualiza um record foi montado com e sem o teste do record: 16,6 ns por volta nos dois casos. Os testes de tipo são 1 de cada 7 operações nesse laço, e o processador os adianta sem custo visível. A ideia volta a valer se um dia o Kylix gerar código de máquina.
-- **Avisos de desempenho.** Apontar construções lentas, como `Lista ++ [X]` dentro de um laço.

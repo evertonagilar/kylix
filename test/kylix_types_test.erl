@@ -1,5 +1,5 @@
 %%%-------------------------------------------------------------------
-%%% The errors that the compiler finds: types (kylix_mid), the warnings
+%%% The errors that the compiler finds: types and slow constructions (kylix_mid), the warnings
 %%% of the official compiler and Dialyzer. Runs on the Kylix VM.
 %%%
 %%% main([Other]): Other is the erl of the official Erlang; the warnings
@@ -61,7 +61,35 @@ cases() -> [
     {"f(X) -> Y = if is_atom(X) -> atom_to_list(X); is_binary(X) -> binary_to_list(X); true -> X end, length(Y).", []},
     {"f(X) -> try {ok, list_to_integer(X)} catch _:_ -> error after erase(x) end.", []},
     {"f(X) -> receive {a, Y} -> X ! Y; stop -> exit(X) after 10 -> f(X) end.", []},
-    {"-dialyzer({nowarn_function, f/0}).\nf() -> length({a, b}).", []}
+    {"-dialyzer({nowarn_function, f/0}).\nf() -> length({a, b}).", []},
+    %% Slow constructions: what copies the accumulator
+    {"f(L) -> g(L, []).\ng([H | T], Acc) -> g(T, Acc ++ [H]);\ng([], Acc) -> Acc.", [{2, 29, "this '++' copies all of Acc in each turn of the loop: use [X | Acc]"}]},
+    {"f([H | T], Acc) -> New = case H of a -> Acc; _ -> lists:append(Acc, [H]) end, f(T, New);\nf([], Acc) -> Acc.", [{1, 51, "this '++' copies all of Acc"}]},
+    {"f(S, Acc) -> case g(S) of {ok, D} -> f(S, Acc ++ D); eof -> Acc end.\ng(S) -> get(S).", [{1, 47, "this '++' copies all of Acc"}]},
+    {"f([H | T]) -> f(T) ++ [H];\nf([]) -> [].", [{1, 20, "this '++' copies all of the result of f/1"}]},
+    {"f(L) -> lists:foldl(fun(X, {N, Acc}) -> {N + 1, Acc ++ [X]} end, {0, []}, L).", [{1, 53, "this '++' copies all of Acc"}]},
+    {"f(L) -> (fun G([H | T], A) -> G(T, A ++ [H]); G([], A) -> A end)(L, []).", [{1, 38, "this '++' copies all of A "}]},
+    {"f([H | T], Acc) -> f(T, <<H/binary, Acc/binary>>);\nf([], Acc) -> Acc.", [{1, 25, "this binary copies all of Acc"}]},
+    %% What goes through a list again
+    {"f([_ | T] = L, N) when length(L) > N -> f(T, N);\nf(L, _) -> L.", [{1, 24, "length/1 goes through all of L"}]},
+    {"f(L) when length(L) < 3 -> L;\nf([_ | T]) -> f(T).", [{1, 11, "length/1 goes through all of L"}]},
+    {"f(L) -> [X / length(L) || X <- L].", [{1, 14, "length/1 goes through all of L"}]},
+    {"f(L) -> [lists:nth(I, L) || I <- lists:seq(1, 9)].", [{1, 10, "lists:nth/2 goes through L from the start"}]},
+    {"f(L, M) -> lists:map(fun(X) -> X + lists:last(M) end, L).", [{1, 36, "lists:last/1 goes through all of M"}]},
+    %% The same things where they do not repeat
+    {"f([H | T], Acc) -> f(T, H ++ Acc);\nf([], Acc) -> Acc ++ [z].", []},
+    {"f([H | T], Acc) -> f(T, <<Acc/binary, H/binary>>);\nf([], Acc) -> Acc.", []},
+    {"f(0, Acc) -> Acc;\nf(N, Acc) -> f(N div 256, <<(N rem 256), Acc/binary>>).", []},
+    {"f({L, X, R}) -> f(L) ++ [X] ++ f(R);\nf(nil) -> [].", []},
+    {"f([_ | _] = L, X) when length(L) > 9 -> X;\nf(L, X) -> [length(L), X].", []},
+    {"f(L, undefined) -> f(L, length(L));\nf([_ | T], N) -> f(T, N - 1);\nf([], N) -> N.", []},
+    {"f([_ | T], -1, Acc) -> N = length(Acc), f(T, N, Acc);\nf([H | T], N, Acc) -> f(T, N, [H | Acc]);\nf([], N, _) -> N.", []},
+    {"f(P, D, N) when is_list(N) -> f(P, D ++ N, false);\nf(P, D, false) -> P ! D.", []},
+    {"f(L) -> lists:foldl(fun(X, Acc) -> Acc ++ [X, L] end, [], [a, b]).", []},
+    {"f(L) -> [length(X) || X <- L] ++ [N || X <- L, N <- [length(X)]].", []},
+    {"f(L) -> [X || X <- lists:seq(1, length(L))].", []},
+    {"f(L) -> receive X -> [length(L)], f([X | L]) end.", []},
+    {"f(X) -> X = X, f(X).", []}
 ].
 
 check({Source, Expected}) ->
@@ -84,10 +112,16 @@ compile(Text, Opts) ->
 
 options() ->
     Bad = "f() -> length({a, b}).\n",
+    Slow = "f([H | T]) -> f(T) ++ [H];\nf([]) -> [].\n",
     Checks = [
         {default, length(warnings(Bad, [])) > 0},
         {nowarn_types, [] =:= [W || {_, kylix_mid, _} = W <- warnings(Bad, [nowarn_types])]},
         {nowarn_types_in_the_module, [] =:= [W || {_, kylix_mid, _} = W <- warnings(["-compile(nowarn_types).\n", Bad], [])]},
+        {nowarn_performance, [] =:= warnings(Slow, [nowarn_performance])},
+        {nowarn_performance_in_the_module, [] =:= warnings(["-compile(nowarn_performance).\n", Slow], [])},
+        {nowarn_types_keeps_performance, 1 =:= length(warnings(Slow, [nowarn_types]))},
+        {performance_without_dialyzer, 1 =:= length(without_dialyzer(fun() -> warnings(Slow, [type_debug]) end))},
+        {performance_is_no_error, ok =:= element(1, compile(Slow, [type_errors, warnings_as_errors, return_warnings]))},
         {type_errors, error =:= element(1, compile(Bad, [type_errors, return_warnings]))},
         {type_errors_without_errors, ok =:= element(1, compile("f() -> 1.\n", [type_errors, return_warnings]))},
         %% A build that fails with warnings does not start to fail because of the types.
@@ -95,6 +129,14 @@ options() ->
         {official_as_errors, error =:= element(1, compile("f() -> {a, b}, ok.\n", [warnings_as_errors, return_warnings]))}
     ],
     [{option, Name} || {Name, false} <- Checks].
+
+%% An Erlang without the application that has the algebra of types.
+without_dialyzer(F) ->
+    Path = code:get_path(),
+    [code:del_path(P) || P <- Path, string:find(P, "dialyzer") =/= nomatch],
+    [begin code:purge(M), code:delete(M), code:purge(M) end || M <- [erl_types, erl_bif_types]],
+    {error, _} = code:ensure_loaded(erl_types),
+    try F() after code:set_path(Path) end.
 
 %% -------------------------------------------------------------------
 %% The Same Output as the Official Programs
