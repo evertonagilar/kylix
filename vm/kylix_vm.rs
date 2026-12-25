@@ -3927,7 +3927,9 @@ fn decode_code(chunk: &[u8], range: Option<(usize, usize)>, mut each: impl FnMut
     while p < chunk.len().min(end) {
         let (at, op) = (p, chunk[p]);
         p += 1;
-        let args = (0..op_arity(op)?).map(|_| decode_compact_arg(chunk, &mut p)).collect::<Result<_, _>>()?;
+        let mut args: Vec<Arg> = (0..op_arity(op)?).map(|_| decode_compact_arg(chunk, &mut p)).collect::<Result<_, _>>()?;
+        // bs_start_match4 has Live before the binary: here it gets the order of bs_start_match3.
+        if op == 170 { args.swap(1, 2); }
         each(at, op, args);
         if op == 3 { break; } // int_code_end
     }
