@@ -6665,8 +6665,10 @@ impl Vm {
                     }
                 }
                 atom::FLOAT => {
-                    let f = val.as_f64()?;
+                    let f = val.as_f64().filter(|f| f.is_finite())?;
                     match (bits()?, little) {
+                        (16, false) => bw.push_bytes(&f16_bits(f).to_be_bytes()),
+                        (16, true) => bw.push_bytes(&f16_bits(f).to_le_bytes()),
                         (64, false) => bw.push_bytes(&f.to_be_bytes()),
                         (64, true) => bw.push_bytes(&f.to_le_bytes()),
                         (32, false) => bw.push_bytes(&(f as f32).to_be_bytes()),
@@ -7953,31 +7955,36 @@ fn bs_read_int(bin: &BinVal, bit_pos: usize, nbits: usize, little: bool, signed:
 }
 
 fn bs_read_float(bin: &BinVal, bit_pos: usize, nbits: usize, little: bool) -> Option<Term> {
-    if nbits == 64 {
-        let mut arr = [0u8; 8];
-        for i in 0..8 {
-            let mut b = 0u8;
-            for k in 0..8 {
-                if bin.get_bit(bit_pos + i * 8 + k) { b |= 1 << (7 - k); }
-            }
-            arr[i] = b;
-        }
-        let f = if little { f64::from_le_bytes(arr) } else { f64::from_be_bytes(arr) };
-        if f.is_finite() { Some(Term::Float(f)) } else { None }
-    } else if nbits == 32 {
-        let mut arr = [0u8; 4];
-        for i in 0..4 {
-            let mut b = 0u8;
-            for k in 0..8 {
-                if bin.get_bit(bit_pos + i * 8 + k) { b |= 1 << (7 - k); }
-            }
-            arr[i] = b;
-        }
-        let f = if little { f32::from_le_bytes(arr) as f64 } else { f32::from_be_bytes(arr) as f64 };
-        if f.is_finite() { Some(Term::Float(f)) } else { None }
-    } else {
-        None
-    }
+    if !matches!(nbits, 16 | 32 | 64) { return None; }
+    let bits = (0..nbits).fold(0u64, |v, i| v << 1 | bin.get_bit(bit_pos + i) as u64) << (64 - nbits);
+    let bits = if little { bits.swap_bytes() } else { bits >> (64 - nbits) };
+    let f = match nbits {
+        16 => f16_value(bits as u16),
+        32 => f32::from_bits(bits as u32) as f64,
+        _ => f64::from_bits(bits),
+    };
+    f.is_finite().then_some(Term::Float(f))
+}
+
+/// A float of 16 bits: 1 of sign, 5 of exponent, 10 of fraction.
+fn f16_value(h: u16) -> f64 {
+    let (e, m) = ((h >> 10 & 31) as i32, (h & 1023) as f64);
+    let v = match e {
+        0 => m * 2f64.powi(-24),
+        31 => f64::INFINITY,
+        _ => (1024.0 + m) * 2f64.powi(e - 25),
+    };
+    if h >> 15 == 1 { -v } else { v }
+}
+
+/// The nearest one, and of two as near the even one
+fn f16_bits(f: f64) -> u16 {
+    let a = f.abs();
+    let e = if a < 2f64.powi(-14) { 1 } else { (((a.to_bits() >> 52) as i32) - 1023 + 15).min(31) };
+    // The carry of the fraction into the exponent is right.
+    let m = (a * 2f64.powi(25 - e)).round_ties_even();
+    let h = if a >= 65520.0 { 0x7c00 } else { ((e - 1) << 10) as u16 + m as u16 };
+    h | if f.is_sign_negative() { 0x8000 } else { 0 }
 }
 
 fn bs_read_byte(b: &BinMatchCtx, byte_off: usize) -> Option<u8> {
