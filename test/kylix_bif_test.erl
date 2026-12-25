@@ -93,6 +93,7 @@ run_all_groups() ->
         {io_lib, grp_io_lib()},
         {math, grp_math()},
         {ets, grp_ets()},
+        {ets_ranges, grp_ets_ranges()},
         {calendar, grp_calendar()},
         {base64_crypto, grp_base64_crypto()},
         {re, grp_re()},
@@ -499,6 +500,32 @@ grp_ets() ->
         safe(fun() -> ets:info(T, size) end),
         safe(fun() -> ets:delete(T) end)
     ].
+
+%% Patterns that know only how the key starts, as those of the indexes of Mnesia: the same rows in the same order,
+%% from both sides and in parts, without going through all the table.
+grp_ets_ranges() ->
+    Vs = [0, 1, 1.0, -5, 2.5, -(1 bsl 70), 1 bsl 70, 1 bsl 40, a, abcdefghijkl, {}, {a}, {1, b}, #{}, #{a => 1}, [], "ab", "abc", [a | b], [300], [-1.5],
+        <<>>, <<"ab">>, <<"abcdefghij">>, <<"abcdefghijk">>, <<1:3>>],
+    Keys = Vs ++ [{X, Y} || X <- Vs, Y <- Vs] ++ [[X | Y] || X <- Vs, Y <- Vs] ++ [{{X, Y}, z} || X <- Vs, Y <- [1, a, "ab"]],
+    Rows = lists:enumerate(Keys),
+    Heads = lists:append([[{'$1', {X, '_'}}, {'$1', [X | '_']}, {'$1', {{X, '_'}, '_'}}, {'$1', {'_', X}}, {'$1', ['_' | X]}, {'$1', {X, {'_', b}}}, {'$1', [X, $b | '_']}] || X <- Vs]),
+    [begin
+        T = ets:new(t, [Type, {keypos, 2}]),
+        ets:insert(T, Rows),
+        Order = case Type of ordered_set -> fun(L) -> L end; _ -> fun lists:sort/1 end,
+        Parts = fun Go('$end_of_table', _) -> []; Go({L, C}, F) -> L ++ Go(F(C), F) end,
+        [begin
+            Spec = [{H, [], ['$1']}],
+            {H, Order(ets:select(T, Spec)), Order(ets:select_reverse(T, Spec)), Order(Parts(ets:select(T, Spec, 3), fun ets:select/1)),
+                Order(Parts(ets:select_reverse(T, Spec, 3), fun ets:select_reverse/1)), ets:select_count(T, [{H, [], [true]}]), Order(ets:match(T, H))}
+        end || H <- Heads]
+    end || Type <- [set, ordered_set, bag]]
+    ++ [begin
+        Big = ets:new(t, [ordered_set]),
+        ets:insert(Big, [{{<<"user", (integer_to_binary(I))/binary>>, I}} || I <- lists:seq(1, 20000)]),
+        Time = fun(N, Head) -> element(1, timer:tc(fun() -> [ets:select(Big, [{Head, [], ['$1']}]) || _ <- lists:seq(1, N)] end)) end,
+        {ets:select(Big, [{{{<<"user777">>, '$1'}}, [], ['$1']}]), Time(200, {{<<"user777">>, '$1'}}) < Time(20, {{'$1', nothing}})}
+    end].
 
 grp_calendar() ->
     DT = {{2026, 12, 22}, {18, 30, 0}},

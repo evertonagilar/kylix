@@ -6646,6 +6646,9 @@ pub mod ets {
     use super::*;
     use std::ops::Bound;
 
+    /// The first key and the last one, if they are known.
+    type Limits<'a> = (Option<&'a Term>, Option<&'a Term>);
+
     /// Where a table keeps its rows, by key. The rows of a key stay together, and the keys are in the
     /// order of terms. To add a way: implement the trait and put it in `rows_for`. KYLIX_ETS=name
     /// chooses it for a run.
@@ -6665,9 +6668,9 @@ pub mod ets {
         fn remove(&mut self, k: &Term) -> Vec<Term>;
         /// The rows of the first key after (or before) `from`; of the first (or last) without it.
         fn step(&self, from: Option<&Term>, back: bool) -> Vec<Term>;
-        /// The rows of each key from `from` on, until `f` is false. Those that no pattern matches may be
+        /// The rows of each key within the limits, until `f` is false. Those that no pattern matches may be
         /// left out, and the elements without their bit in `columns` may be [].
-        fn visit(&self, from: Option<&Term>, back: bool, patterns: &[&Pattern], columns: u64, f: &mut dyn FnMut(&[Term]) -> bool);
+        fn visit(&self, limits: Limits, back: bool, patterns: &[&Pattern], columns: u64, f: &mut dyn FnMut(&[Term]) -> bool);
         /// The size that ets:info/2 tells, in words. Programs limit their caches by it, some of them
         /// asking before each row goes in: it is about what the table takes, and known without looking.
         fn words(&self) -> usize;
@@ -6725,9 +6728,10 @@ pub mod ets {
             let found = if back { self.rows.range((Bound::Unbounded, at)).next_back() } else { self.rows.range((at, Bound::Unbounded)).next() };
             found.map(|(_, rows)| rows.clone()).unwrap_or_default()
         }
-        fn visit(&self, from: Option<&Term>, back: bool, _: &[&Pattern], _: u64, f: &mut dyn FnMut(&[Term]) -> bool) {
-            let at = from.map_or(Bound::Unbounded, |k| Bound::Included(self.key(k)));
-            if back { self.rows.range((Bound::Unbounded, at)).rev().all(|(_, r)| f(r)); } else { self.rows.range((at, Bound::Unbounded)).all(|(_, r)| f(r)); }
+        fn visit(&self, limits: Limits, back: bool, _: &[&Pattern], _: u64, f: &mut dyn FnMut(&[Term]) -> bool) {
+            let at = |k: Option<&Term>| k.map_or(Bound::Unbounded, |k| Bound::Included(self.key(k)));
+            let mut range = self.rows.range((at(limits.0), at(limits.1)));
+            if back { range.rev().all(|(_, r)| f(r)); } else { range.all(|(_, r)| f(r)); }
         }
         fn words(&self) -> usize { self.rows.values().flatten().map(|r| 4 + term_words(r)).sum() }
     }
@@ -7048,7 +7052,7 @@ pub mod ets {
                             }
                             if self.left == 0 { return; }
                         }
-                        match cells.rest() { Term::Nil => self.add(0, 8), Term::Bin(_) | Term::NativeRec(_) => self.most(), _ => self.left = 0 }
+                        match cells.rest() { Term::Nil => self.add(0, 8), Term::Bin(_) | Term::NativeRec(_) | Term::CatchTag { .. } => self.most(), _ => self.left = 0 }
                     }
                     Term::Atom(a) => self.end(atom_order(*a), 64),
                     Term::Bin(b) => {
@@ -7284,14 +7288,11 @@ pub mod ets {
                 }
             }
 
-            fn range(&self, from: Bound<&Term>, back: bool) -> Box<dyn Iterator<Item = &Slot> + '_> {
-                let side = |b: Bound<Slot>| if back { self.rows.range((Bound::Unbounded, b)) } else { self.rows.range((b, Bound::Unbounded)) };
+            fn range(&self, first: Bound<&Term>, last: Bound<&Term>, back: bool) -> Box<dyn Iterator<Item = &Slot> + '_> {
+                // The slots point to these, and are needed only to find where the range starts and ends.
                 let probe = |key| Probe { key, exact: self.exact };
-                let range = match from {
-                    Bound::Unbounded => side(Bound::Unbounded),
-                    Bound::Included(k) => side(Bound::Included(Slot::probe(&probe(k)))),
-                    Bound::Excluded(k) => side(Bound::Excluded(Slot::probe(&probe(k)))),
-                };
+                let (first, last) = (first.map(probe), last.map(probe));
+                let range = self.rows.range((first.as_ref().map(Slot::probe), last.as_ref().map(Slot::probe)));
                 if back { Box::new(range.rev().map(|(s, _)| s)) } else { Box::new(range.map(|(s, _)| s)) }
             }
         }
@@ -7395,13 +7396,16 @@ pub mod ets {
 
             fn step(&self, from: Option<&Term>, back: bool) -> Vec<Term> {
                 let mut rows = vec![];
-                if let Some(slot) = self.range(from.map_or(Bound::Unbounded, Bound::Excluded), back).next() { slot.rows(&mut rows); }
+                let from = from.map_or(Bound::Unbounded, Bound::Excluded);
+                let (first, last) = if back { (Bound::Unbounded, from) } else { (from, Bound::Unbounded) };
+                if let Some(slot) = self.range(first, last, back).next() { slot.rows(&mut rows); }
                 rows
             }
 
-            fn visit(&self, from: Option<&Term>, back: bool, patterns: &[&Pattern], columns: u64, f: &mut dyn FnMut(&[Term]) -> bool) {
+            fn visit(&self, limits: Limits, back: bool, patterns: &[&Pattern], columns: u64, f: &mut dyn FnMut(&[Term]) -> bool) {
                 let mut rows = vec![];
-                for slot in self.range(from.map_or(Bound::Unbounded, Bound::Included), back) {
+                let (first, last) = (limits.0.map_or(Bound::Unbounded, Bound::Included), limits.1.map_or(Bound::Unbounded, Bound::Included));
+                for slot in self.range(first, last, back) {
                     let go = if let Some(r) = slot.ready() { f(&r.rows) } else {
                         let (n, mut r) = slot.packed_rows();
                         if n == 1 && !patterns.iter().any(|p| { let mut r = r; r.may_match(p) }) { continue; }
@@ -7647,26 +7651,54 @@ pub mod ets {
         }
     }
 
+    /// Before and after all the terms that a table may have.
+    const FIRST: Term = Term::Float(f64::NEG_INFINITY);
+    const LAST: Term = Term::CatchTag { is_try: false, mod_id: 0, fail_pc: 0 };
+
+    /// The first term that a pattern may match, or the last one if `limit` is LAST. After the first part that is not
+    /// known, the others do not matter.
+    fn edge(p: &Pattern, limit: &Term, open: &mut bool) -> Term {
+        match p {
+            _ if *open => limit.clone(),
+            Pattern::Const(t) => t.clone(),
+            Pattern::Tuple(v) => Term::tuple(v.iter().map(|p| edge(p, limit, open)).collect()),
+            Pattern::Cons(c) => { let h = edge(&c.0, limit, open); Term::cons(h, edge(&c.1, limit, open)) }
+            _ => { *open = true; limit.clone() }
+        }
+    }
+
     /// Traverse a table, from the row `from.1` of the key `from.0`, until `limit` results. `visit` gets each row with
     /// its result. Returns where to continue.
     fn traverse(vm: &mut Vm, proc_idx: usize, tab: &Table, spec: &Spec, from: Option<(Term, usize)>, back: bool, limit: usize, whole: bool,
         visit: &mut dyn FnMut(&Term, Term)) -> Option<(Term, usize)>
     {
         let mut found = 0;
-        // Only the rows of one key can match when every clause names it.
-        if let ([Clause { pattern: Pattern::Tuple(p), .. }], None) = (&spec[..], &from) {
-            if let Some(Pattern::Const(key)) = p.get(tab.keypos - 1) {
-                for row in tab.rows.get(key) {
-                    if let Some(r) = run(vm, proc_idx, spec, &row) { visit(&row, r); }
+        let (mut first, mut last) = (None, None);
+        // Only the rows of one key can match when every clause names it. If it tells how the key starts, as the
+        // indexes of Mnesia do with {Value, '_'}, they are together.
+        if let [Clause { pattern: Pattern::Tuple(p), .. }] = &spec[..] {
+            match (p.get(tab.keypos - 1), &from) {
+                (Some(Pattern::Const(key)), None) => {
+                    for row in tab.rows.get(key) {
+                        if let Some(r) = run(vm, proc_idx, spec, &row) { visit(&row, r); }
+                    }
+                    return None;
                 }
-                return None;
+                (Some(key @ (Pattern::Tuple(_) | Pattern::Cons(_))), _) => {
+                    first = Some(edge(key, &FIRST, &mut false));
+                    last = Some(edge(key, &LAST, &mut false));
+                }
+                _ => {}
             }
         }
+        if let Some((key, _)) = &from { *(if back { &mut last } else { &mut first }) = Some(key.clone()); }
+        // The key of a continuation may be any term.
+        if let (Some(a), Some(b)) = (&first, &last) { if term_cmp(a, b, tab.kind != Kind::OrderedSet).is_gt() { return None; } }
         let mut skip = from.as_ref().map_or(0, |f| f.1);
         let patterns: Vec<&Pattern> = spec.iter().map(|c| &c.pattern).collect();
         let mut next = None;
         let columns = if whole { u64::MAX } else { spec.iter().fold(1 << (tab.keypos - 1).min(63), |c, clause| c | columns(clause)) };
-        tab.rows.visit(from.as_ref().map(|f| &f.0), back, &patterns, columns, &mut |rows| {
+        tab.rows.visit((first.as_ref(), last.as_ref()), back, &patterns, columns, &mut |rows| {
             for (i, row) in rows.iter().enumerate().skip(std::mem::take(&mut skip)) {
                 let Some(result) = run(vm, proc_idx, spec, row) else { continue };
                 visit(row, result);
@@ -8038,7 +8070,7 @@ pub mod ets {
                 match usize::try_from(*n) {
                     Ok(n) if n < tab.rows.keys() => {
                         let (mut left, mut found) = (n, vec![]);
-                        tab.rows.visit(None, false, &[&Pattern::Any], u64::MAX, &mut |rows| { if left == 0 { found = rows.to_vec(); return false; } left -= 1; true });
+                        tab.rows.visit((None, None), false, &[&Pattern::Any], u64::MAX, &mut |rows| { if left == 0 { found = rows.to_vec(); return false; } left -= 1; true });
                         Term::list(found)
                     }
                     Ok(n) if n == tab.rows.keys() => end(vm),
