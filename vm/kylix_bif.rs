@@ -120,6 +120,9 @@ pub fn guard_bif1(f: AtomId, a: &Term) -> Option<Term> {
         (atom::MAP_SIZE, Term::Map(m)) => guard_int(m.len()),
         (atom::BYTE_SIZE, Term::Bin(b)) => guard_int(b.bit_len().div_ceil(8)),
         (atom::BIT_SIZE, Term::Bin(b)) => guard_int(b.bit_len()),
+        // Of a binary that is being read: what is left. The official compiler uses it to avoid making the rest.
+        (atom::BYTE_SIZE, Term::MatchCtx(c)) => { let c = c.borrow(); guard_int((c.bin.bit_len() - c.bit_pos).div_ceil(8)) }
+        (atom::BIT_SIZE, Term::MatchCtx(c)) => { let c = c.borrow(); guard_int(c.bin.bit_len() - c.bit_pos) }
         _ => None,
     }
 }

@@ -7,6 +7,7 @@
 %%%   1. Official erlc on BEAM (oracle)
 %%%   2. Kylix Stage 2 on BEAM (compiler parity)
 %%%   3. Kylix Stage 2 on ./build/kylix_vm (VM runtime parity)
+%%%   4. Official erlc on ./build/kylix_vm: it uses instructions that Kylix never emits
 %%%-------------------------------------------------------------------
 -module(kylix_fuzz_test).
 -export([run/0, run/1]).
@@ -49,10 +50,10 @@ run(NumCases) ->
     CompMismatches = diff_results(1, OracleRes, KylixBeamRes, []),
     case CompMismatches of
         [] ->
-            io:format("  [1/2] Compiler differential (kylix vs erlc on BEAM): PASS (~p/~p exact =:=)~n",
+            io:format("  [1/3] Compiler differential (kylix vs erlc on BEAM): PASS (~p/~p exact =:=)~n",
                       [NumCases, NumCases]);
         _ ->
-            io:format("  [1/2] Compiler differential FAIL (~p mismatches):~n", [length(CompMismatches)]),
+            io:format("  [1/3] Compiler differential FAIL (~p mismatches):~n", [length(CompMismatches)]),
             lists:foreach(fun({I, O, K}) ->
                 io:format("        case f_~p: erlc=~p  kylix=~p~n", [I, O, K])
             end, lists:sublist(CompMismatches, 10)),
@@ -60,34 +61,30 @@ run(NumCases) ->
     end,
 
     %% 4. Run all N cases inside ./build/kylix_vm and compare exact =:= via ETF
+    vm_differential("[2/3] VM differential (kylix on kylix_vm)", fuzz_kylix, OutDir, OracleRes),
+    vm_differential("[3/3] VM differential (erlc on kylix_vm)", fuzz_erlc, OutDir, OracleRes),
+    io:format("~n=== Differential Fuzzer: ALL ~p CASES EXACTLY EQUAL (erlc == kylix == kylix_vm) ===~n", [NumCases]),
+    halt(0).
+
+vm_differential(Title, Module, OutDir, OracleRes) ->
     VmOutFile = filename:absname(filename:join(OutDir, "vm_results.etf")),
-    VmBin = filename:absname("build/kylix_vm"),
-    OutAbs = filename:absname(OutDir),
     Cmd = lists:flatten(io_lib:format(
-        "timeout 20 \"~s\" -pa \"~s\" -main fuzz_kylix \"~s\" 2>&1; echo \"EXIT=$?\"",
-        [VmBin, OutAbs, VmOutFile])),
+        "timeout 20 \"~s\" -pa \"~s\" -main ~s \"~s\" 2>&1; echo \"EXIT=$?\"",
+        [filename:absname("build/kylix_vm"), filename:absname(OutDir), Module, VmOutFile])),
     VmLog = os:cmd(Cmd),
     case string:find(VmLog, "EXIT=0") of
         nomatch ->
-            io:format("  [2/2] Kylix VM differential FAIL (VM execution error):~n~s~n", [VmLog]),
+            io:format("  ~s: FAIL (VM execution error):~n~s~n", [Title, VmLog]),
             halt(1);
         _ -> ok
     end,
     {ok, EtfBin} = file:read_file(VmOutFile),
-    KylixVmRes = binary_to_term(EtfBin),
-    VmMismatches = diff_results(1, OracleRes, KylixVmRes, []),
-    case VmMismatches of
+    case diff_results(1, OracleRes, binary_to_term(EtfBin), []) of
         [] ->
-            io:format("  [2/2] VM differential (kylix_vm vs erl):             PASS (~p/~p exact =:=)~n",
-                      [NumCases, NumCases]),
-            io:format("~n=== Differential Fuzzer: ALL ~p CASES EXACTLY EQUAL (erlc == kylix == kylix_vm) ===~n",
-                      [NumCases]),
-            halt(0);
-        _ ->
-            io:format("  [2/2] VM differential FAIL (~p mismatches):~n", [length(VmMismatches)]),
-            lists:foreach(fun({I, O, V}) ->
-                io:format("        case f_~p: erl=~p  kylix_vm=~p~n", [I, O, V])
-            end, lists:sublist(VmMismatches, 10)),
+            io:format("  ~s: PASS (~p exact =:=)~n", [Title, length(OracleRes)]);
+        Mismatches ->
+            io:format("  ~s: FAIL (~p mismatches):~n", [Title, length(Mismatches)]),
+            [io:format("        case f_~p: erl=~p  kylix_vm=~p~n", [I, O, V]) || {I, O, V} <- lists:sublist(Mismatches, 10)],
             halt(1)
     end.
 
@@ -113,7 +110,8 @@ gen_module(ModName, N, R0) ->
         "    ok = file:write_file(OutFile, term_to_binary(Res, [{minor_version, 2}, deterministic])),\n",
         "    ok.\n\n",
         "run_all() ->\n",
-        "    [safe(fun() -> apply(?MODULE, list_to_atom(\"f_\" ++ integer_to_list(I)), []) end) || I <- lists:seq(1, ", integer_to_list(N), ")].\n\n",
+        "    [safe(fun() -> apply(?MODULE, list_to_atom(\"f_\" ++ integer_to_list(I)), []) end) || I <- lists:seq(1, ", integer_to_list(N), ")] ++ fixed().\n\n",
+        fixed_cases(),
         "safe(F) ->\n",
         "    try {ok, F()}\n",
         "    catch C:R -> {exc, C, norm_exc(R)}\n",
@@ -125,6 +123,20 @@ gen_module(ModName, N, R0) ->
         Funs
     ]),
     {Src, R1}.
+
+%% Written by hand: what the generator does not reach, or did not when it failed.
+fixed_cases() ->
+    "fixed() ->\n"
+    "    B = binary:copy(<<1, 2, 3, 200>>, 20),\n"
+    "    [safe(fun() -> little(N, V) end) || N <- [1, 3, 7, 9, 12, 15, 17, 20, 31, 33, 63, 65, 70], V <- [1, -2, 300, 123456789]] ++\n"
+    "    [safe(fun() -> sized(N, B) end) || N <- [0, 1, 8, 13, 64, 100, 9999, -1, a]] ++\n"
+    "    [safe(fun() -> left(<<1, 2, 3, 4, 5>>) end), safe(fun() -> left_bits(<<1:3, 2:9, 5:7>>) end)].\n\n"
+    "little(N, V) -> B = <<V:N/little, 5:3>>, <<U:N/little, _/bits>> = B, <<S:N/little-signed, _/bits>> = B, {B, U, S}.\n"
+    "sized(N, B) -> <<I:N, R/bits>> = B, {I, bit_size(R)}.\n"
+    "left(<<A, R/binary>>) when byte_size(R) > 1 -> [{A, byte_size(R)} | left(R)];\n"
+    "left(R) -> [byte_size(R)].\n"
+    "left_bits(<<A:3, R/bits>>) when bit_size(R) > 5, byte_size(R) > 0 -> [{A, bit_size(R), byte_size(R)} | left_bits(R)];\n"
+    "left_bits(R) -> [bit_size(R)].\n\n".
 
 gen_funs(I, N, R, Acc) when I > N ->
     {lists:reverse(Acc), R};
