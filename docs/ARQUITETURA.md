@@ -276,7 +276,7 @@ O módulo `memory`, no início do arquivo, é o único dono da memória da VM. E
 | Sem informar nada | O mesmo, com alvo de 8 MB |
 | `KYLIX_POOLS=N` ou `erl -pools N` | N pools de 2 MB, no mínimo 4, tomados inteiros na partida. Se não houver tudo isso disponível, a VM avisa e não inicia |
 
-**O alvo é o parâmetro mestre.** Se ele foi informado, o número de pools é ignorado. Sem unidade, o valor é em MB. O alvo é reduzido a 3/4 da memória disponível na máquina ou no contêiner, e também para caber no limite de mapeamentos do Linux. A VM precisa de 1 MB de páginas para funcionar, então com um alvo de 1 MB ela não cresce e ocupa cerca de 1,7 MB.
+**O alvo é o parâmetro mestre.** Se ele foi informado, o número de pools é ignorado. Sem unidade, o valor é em MB. O alvo é reduzido a 3/4 da memória disponível na máquina ou no contêiner, e também para caber no limite de mapeamentos do Linux. O mínimo são 512 KB de páginas. Com um alvo de 1 MB, um programa pequeno como o `kcat` do kutils ocupa cerca de 0,9 MB, sem contar o código do executável, que os processos dividem. Abaixo disso não compensa: com 256 KB de páginas, só iniciar leva 0,5 s, porque as mesmas páginas são comprimidas e lidas de volta o tempo todo.
 
 **O alvo é um limite do processo.** As tabelas do paginador e as bibliotecas crescem com o tempo, e não estão nas páginas. A cada segundo a VM mede quanto ocupa fora delas e, se o total passar do alvo, devolve páginas ao sistema (`Pager::fit`). Entre uma medida e outra pode haver um pequeno excesso.
 
@@ -656,6 +656,7 @@ make stage3
 | `make test-tls` | TLS 1.2 e 1.3 entre Kylix e Erlang oficial, nos dois sentidos |
 | `make test-helper` | Troca e acréscimo de funções em módulos compilados (seção 8.6) |
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
+| `make test-kutils` | O [kutils](https://github.com/evertonagilar/kutils), comandos como `cat`, `sort`, `less` e `jq` em repositório próprio, comparados com os originais no Kylix e no Erlang oficial |
 | `make test-kproxy` | O [kproxy](https://github.com/evertonagilar/kproxy), um proxy reverso em repositório próprio (`git submodule update --init`), no Kylix e no Erlang oficial |
 
 `make test` executa os oito primeiros, o `test-dist`, o `test-crypto`, o `test-tls`, o `test-helper` e o `test-grammar`. Vários comparam o Kylix com o Erlang oficial. Sem ele no computador, use `make test-docker`, que roda tudo num contêiner (`TESTS=test-bifs` escolhe a suíte). Com o `erl` do `make wrapper`, o Kylix seria comparado com ele mesmo.

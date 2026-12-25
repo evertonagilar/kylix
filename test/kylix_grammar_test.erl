@@ -138,6 +138,9 @@ test(templates) ->
     <<>> = R(""),
     <<"there is no value for Foo">> = R("a {{Foo}}"),
     <<"the expression is not complete">> = R("a {{1 +}}"),
+    {ok, F} = kylix_template:prepare("{{Name}}: {{length(Items)}}"),
+    <<"Ana: 2">> = iolist_to_binary(element(2, F(V))),
+    {error, #{message := _}} = F(#{name => 1}),
     {error, #{line := 2, column := 9}} = kylix_template:render("\nx {{Name", V);
 test(vars) ->
     Names = [<<"host">>, <<"uri">>],

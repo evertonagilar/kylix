@@ -1339,6 +1339,9 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         }
         ("halt", 0) => { vm.halted = Some(0); Ok(Term::Atom(vm.intern("ok"))) }
         ("halt", 1 | 2) => {
+            let kept = args.get(1).and_then(Term::to_vec).unwrap_or_default().iter().any(|o| matches!(o, Term::Tuple(v)
+                if matches!(v[..], [Term::Atom(k), Term::Atom(b)] if vm.atoms.get(k) == "flush" && vm.atoms.get(b) == "false")));
+            vm.flush_at_end = !kept;
             vm.halted = Some(match &args[0] {
                 Term::Int(n) if *n >= 0 => *n as i32 & 255,
                 Term::Atom(a) if vm.atoms.get(*a) == "abort" => std::process::abort(),
@@ -3826,7 +3829,12 @@ fn re_run(vm: &mut Vm, args: &[Term]) -> Result<Term, Exc> {
         }
     };
     let utf = re.options.utf;
-    let Some(subject) = re_text(&args[0], utf) else { return Err(vm.make_error("badarg")) };
+    // A binary is read where it is: to look for many matches in one costs no copies.
+    let subject: std::borrow::Cow<[u8]> = match &args[0] {
+        Term::Bin(b) if b.bit_len() % 8 == 0 && (!utf || std::str::from_utf8(&b.aligned()).is_ok()) => b.aligned(),
+        Term::Bin(_) => return Err(vm.make_error("badarg")),
+        text => match re_text(text, utf) { Some(bytes) => bytes.into(), None => return Err(vm.make_error("badarg")) },
+    };
     if o.offset > subject.len() || utf && subject.get(o.offset).is_some_and(|b| b & 0xc0 == 0x80) { return Err(vm.make_error("badarg")); }
     let caps = match re.run(&subject, o.offset, o.run) {
         Ok(Some(caps)) => caps,
@@ -8843,6 +8851,9 @@ pub mod inet_drv {
         "locking", "parallelism", "memory", "os_pid", "registered_name",
     ];
 
+    /// Bytes in the queue of a program or a descriptor from which its writers wait, as in the official VM.
+    const BUSY: usize = 1 << 13;
+
     #[derive(Default)]
     pub struct Driver {
         /// Closed ports whose queued output is still being written.
@@ -8871,7 +8882,7 @@ pub mod inet_drv {
         pub fn open_port(&mut self, pid: u64, spec: &Term, opts: &[Term]) -> Result<Term, Exc> {
             let badarg = "badarg";
             let Term::Tuple(v) = spec else { return Err(self.make_error(badarg)) };
-            let [Term::Atom(how), what] = &v[..] else { return Err(self.make_error(badarg)) };
+            let [Term::Atom(how), what, ..] = &v[..] else { return Err(self.make_error(badarg)) };
             let how = self.atoms.get(*how).to_string();
             let driver = match kylix_bif::term_to_utf8_string(what).as_deref() {
                 Ok("tcp_inet") => Some(Kind::Tcp),
@@ -8880,7 +8891,7 @@ pub mod inet_drv {
                 _ => None,
             };
             let sock = match (how.as_str(), driver) {
-                ("spawn" | "spawn_driver", Some(kind)) => {
+                ("spawn" | "spawn_driver", Some(kind)) if v.len() == 2 => {
                     let name = match kind { Kind::Tcp => "tcp_inet", Kind::Udp => "udp_inet", _ => "ram_file_drv" };
                     let mut s = Sock::new(kind, name, pid);
                     if s.kind == Kind::Other {
@@ -8889,8 +8900,13 @@ pub mod inet_drv {
                     }
                     Ok(s)
                 }
-                ("spawn" | "spawn_executable", _) => port_program::prepare(self, how == "spawn_executable", what, opts).and_then(|p| p.start()).map(|p| {
+                ("spawn" | "spawn_executable", _) if v.len() == 2 => port_program::prepare(self, how == "spawn_executable", what, opts).and_then(|p| p.start()).map(|p| {
                     let mut s = Sock::new(Kind::Program, &kylix_bif::term_to_utf8_string(what).unwrap_or_default(), pid);
+                    s.program = Some(p);
+                    s
+                }),
+                ("fd", _) => port_program::descriptors(self, &v[1..], opts).map(|(name, p)| {
+                    let mut s = Sock::new(Kind::Program, &name, pid);
                     s.program = Some(p);
                     s
                 }),
@@ -8937,43 +8953,82 @@ pub mod inet_drv {
             }
         }
 
-        fn program_send(&mut self, id: u64, b: &[u8]) -> Result<Option<()>, Exc> {
+        fn program_send(&mut self, pid: u64, id: u64, b: &[u8], nosuspend: bool) -> Result<Option<()>, Exc> {
             let s = self.sockets.get_mut(&id).unwrap();
             let p = s.program.as_ref().unwrap();
             if p.resolver { self.inet.resolver.request(id, b); return Ok(Some(())); }
             let Some(data) = p.frame(b) else { return Err(self.make_error("einval")) };
             if p.stdin.is_none() { return Ok(Some(())); }
+            if nosuspend && s.output.len() >= BUSY { return Ok(None); }
             s.sent.add(b.len());
             s.output.extend(data);
             self.program_ready(id, false, true);
+            // The caller waits while the queue is long, or for the signal of a port that failed.
+            if let Some(s) = self.sockets.get_mut(&id).filter(|s| s.output.len() >= BUSY) {
+                if let Some(&idx) = self.pid_to_idx.get(&pid) {
+                    s.program.as_mut().unwrap().waiting.push(pid);
+                    self.procs[idx].rare.suspended += 1;
+                    self.pause = true;
+                }
+            }
+            self.pause |= !self.sockets.contains_key(&id);
             Ok(Some(()))
+        }
+
+        fn wake_writers(&mut self, pids: Vec<u64>) {
+            for pid in pids {
+                let Some(&idx) = self.pid_to_idx.get(&pid) else { continue };
+                if self.procs[idx].rare.suspended == 0 { continue; }
+                self.procs[idx].rare.suspended -= 1;
+                if self.procs[idx].rare.suspended == 0 && matches!(self.procs[idx].state, ProcState::Runnable) { self.resume(idx); }
+            }
+        }
+
+        /// Before the VM ends: what programs and descriptors have not taken yet.
+        pub fn flush_ports(&mut self) {
+            let mut left = std::mem::take(&mut self.inet.flushing);
+            for s in self.sockets.values_mut() {
+                if let Some(fd) = s.program.as_mut().and_then(|p| p.stdin.take()) { left.push((fd, std::mem::take(&mut s.output))); }
+            }
+            for (fd, mut out) in left {
+                while flush(fd.as_raw_fd(), &mut out).is_ok() && !out.is_empty() {
+                    unsafe { poll(&mut PollFd { fd: fd.as_raw_fd(), events: POLLOUT, revents: 0 }, 1, 1000) };
+                }
+            }
         }
 
         fn program_ready(&mut self, id: u64, readable: bool, writable: bool) {
             let Some(s) = self.sockets.get_mut(&id) else { return };
             let p = s.program.as_mut().unwrap();
             if writable {
-                if let Some(mut f) = p.stdin.as_ref().and_then(|f| f.try_clone().ok()).map(File::from) {
-                    while !s.output.is_empty() {
-                        match std::io::Write::write(&mut f, s.output.as_slices().0) {
-                            Ok(n) => { s.output.drain(..n); }
-                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                            Err(_) => { s.output.clear(); p.stdin = None; break; }
-                        }
-                    }
+                let failed = p.stdin.as_ref().and_then(|f| flush(f.as_raw_fd(), &mut s.output).err());
+                let waiting = if failed.is_some() || s.output.len() < BUSY / 2 { std::mem::take(&mut p.waiting) } else { vec![] };
+                if failed.is_some() { s.output.clear(); p.stdin = None; }
+                let descriptor = p.descriptor;
+                self.wake_writers(waiting);
+                if let (Some(e), true) = (failed, descriptor) {
+                    let reason = self.atom(posix(e));
+                    self.close_port(id, reason);
+                    return;
                 }
             }
             if !readable { return; }
+            let Some(p) = self.sockets.get_mut(&id).and_then(|s| s.program.as_mut()) else { return };
             let Some(mut f) = p.stdout.as_ref().and_then(|f| f.try_clone().ok()).map(File::from) else { return };
             let mut buf = [0u8; READ_CHUNK];
             let ended = match std::io::Read::read(&mut f, &mut buf) {
                 Ok(0) => true,
-                Ok(n) => { s.received.add(n); s.input.extend(&buf[..n]); false }
+                Ok(n) => {
+                    let s = self.sockets.get_mut(&id).unwrap();
+                    s.received.add(n);
+                    s.input.extend(&buf[..n]);
+                    false
+                }
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => false,
                 Err(_) => true,
             };
-            if ended { p.stdout = None; }
+            let s = self.sockets.get_mut(&id).unwrap();
+            if ended { s.program.as_mut().unwrap().stdout = None; }
             let (owner, mut input, program) = (s.owner, std::mem::take(&mut s.input), s.program.take().unwrap());
             while let Some(d) = program.unframe(self, &mut input, ended) {
                 let msg = Term::tuple(vec![Term::Port(id), Term::tuple(vec![self.atom("data"), d])]);
@@ -9041,6 +9096,7 @@ pub mod inet_drv {
             if let Some(p) = s.program {
                 if let (Some(fd), false) = (p.stdin, s.output.is_empty()) { self.inet.flushing.push((fd, s.output)); }
                 self.inet.children.extend(p.child);
+                self.wake_writers(p.waiting);
             }
             for pid in s.links { self.deliver_exit_signal(Term::Port(id), pid, reason.clone()); }
             let (down, port) = (self.atom("DOWN"), self.atom("port"));
@@ -9329,7 +9385,7 @@ pub mod inet_drv {
         /// erlang:port_command/2,3. None is a busy port with nosuspend.
         pub fn inet_send(&mut self, pid: u64, id: u64, b: &[u8], nosuspend: bool) -> Result<Option<()>, Exc> {
             match self.sockets.get(&id).map(|s| &s.kind) {
-                Some(Kind::Program) => return self.program_send(id, b),
+                Some(Kind::Program) => return self.program_send(pid, id, b, nosuspend),
                 Some(Kind::Other) => {
                     let s = self.sockets.get_mut(&id).unwrap();
                     let (owner, answer) = (s.owner, s.ram_file.as_mut().and_then(|f| f.command(b)));
@@ -9608,12 +9664,18 @@ pub mod inet_drv {
             }).min()
         }
 
+        /// Whether a process has much to read already and is not waiting for a message. The program or the
+        /// descriptor that sends to it then waits, instead of what it says filling the memory.
+        fn behind(&self, pid: u64) -> bool {
+            self.pid_to_idx.get(&pid).is_some_and(|&i| matches!(self.procs[i].state, ProcState::Runnable) && self.procs[i].mailbox.len() >= 32)
+        }
+
         /// Wait up to `wait` for socket events and process them and any timeouts.
         pub fn poll_sockets(&mut self, wait: Duration) {
             let (mut fds, mut ids) = (vec![], vec![]);
             for (id, s) in &self.sockets {
                 if let Some(p) = &s.program {
-                    let ends = [(p.stdin.as_ref().filter(|_| !s.output.is_empty()), POLLOUT), (p.stdout.as_ref(), POLLIN)];
+                    let ends = [(p.stdin.as_ref().filter(|_| !s.output.is_empty()), POLLOUT), (p.stdout.as_ref().filter(|_| !self.behind(s.owner)), POLLIN)];
                     for (fd, events) in ends { if let Some(fd) = fd { fds.push(PollFd { fd: fd.as_raw_fd(), events, revents: 0 }); ids.push(*id); } }
                 }
                 let Some(fd) = &s.fd else { continue };
@@ -10066,9 +10128,44 @@ pub mod port_program {
         pub exit_status: bool,
         pub eof: bool,
         pub resolver: bool,
+        /// Descriptors of the VM, that open_port({fd,In,Out}, ...) gave.
+        pub descriptor: bool,
+        /// Processes that wait for room in the queue.
+        pub waiting: Vec<u64>,
     }
 
-    pub struct Spawn { command: Option<Command>, program: Program }
+    pub struct Spawn { command: Option<Command>, program: Program, read: bool, write: bool }
+
+    /// The port of {fd,In,Out} and its name.
+    pub fn descriptors(vm: &Vm, fds: &[Term], opts: &[Term]) -> Result<(String, Program), &'static str> {
+        let [Term::Int(input), Term::Int(output)] = fds[..] else { return Err("badarg") };
+        let Spawn { mut program, read, write, .. } = prepare(vm, false, &Term::string("fd"), opts)?;
+        program.descriptor = true;
+        program.stdout = if read { Some(descriptor(input as c_int, false)?) } else { None };
+        program.stdin = if write { Some(descriptor(output as c_int, true)?) } else { None };
+        Ok((format!("{input}/{output}"), program))
+    }
+
+    /// A copy of a descriptor that never blocks. Other programs may have the same open file, so that
+    /// a pipe or a terminal is opened again instead of changing the mode of theirs.
+    fn descriptor(n: c_int, write: bool) -> Result<OwnedFd, &'static str> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = format!("/proc/self/fd/{n}");
+        let file = fs::metadata(&path).map_err(|_| "badarg")?.is_file();
+        if !file {
+            if let Ok(f) = fs::OpenOptions::new().read(!write).write(write).custom_flags(0o4400).open(&path) { return Ok(f.into()); }
+        }
+        // Safety: the descriptor is open, as its metadata says.
+        let copy = unsafe { std::os::fd::BorrowedFd::borrow_raw(n) }.try_clone_to_owned().map_err(|_| "emfile")?;
+        Ok(if file { copy } else { nonblocking(copy) })
+    }
+
+    fn nonblocking(fd: OwnedFd) -> OwnedFd {
+        use std::os::fd::AsRawFd;
+        extern "C" { fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int; }
+        unsafe { let flags = fcntl(fd.as_raw_fd(), 3, 0); fcntl(fd.as_raw_fd(), 4, flags | 0o4000); }
+        fd
+    }
 
     fn text(t: &Term) -> Option<OsString> {
         let bytes = match t {
@@ -10094,7 +10191,7 @@ pub mod port_program {
             c.arg0("sh").arg("-c").arg(line);
             c
         };
-        let mut p = Program { stdin: None, stdout: None, child: None, framing: Framing::Stream, binary: false, exit_status: false, eof: false, resolver };
+        let mut p = Program { stdin: None, stdout: None, child: None, framing: Framing::Stream, binary: false, exit_status: false, eof: false, resolver, descriptor: false, waiting: vec![] };
         let (mut read, mut write, mut merge) = (true, true, false);
         for o in opts {
             match o {
@@ -10132,7 +10229,7 @@ pub mod port_program {
         }
         // in and out together mean both directions.
         if !read && !write { read = true; write = true; }
-        if resolver { return Ok(Spawn { command: None, program: p }); }
+        if resolver { return Ok(Spawn { command: None, program: p, read, write }); }
         if executable {
             use std::os::unix::fs::PermissionsExt;
             let meta = fs::metadata(&name).map_err(|e| if e.kind() == std::io::ErrorKind::PermissionDenied { "eacces" } else { "enoent" })?;
@@ -10145,7 +10242,7 @@ pub mod port_program {
             // Safety: dup2 is async-signal-safe and runs after stdout is in place.
             unsafe { cmd.pre_exec(|| if dup2(1, 2) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }); }
         }
-        Ok(Spawn { command: Some(cmd), program: p })
+        Ok(Spawn { command: Some(cmd), program: p, read, write })
     }
 
     /// Start a program from another thread. A child has a copy of the stack of the thread, but that of
@@ -10156,12 +10253,6 @@ pub mod port_program {
         pub fn start(mut self) -> Result<Program, &'static str> {
             if let Some(mut cmd) = self.command {
                 let mut child = launch(&mut cmd).map_err(|e| match e.raw_os_error() { Some(13) => "eacces", Some(11) => "eagain", Some(24) => "emfile", _ => "enoent" })?;
-                extern "C" { fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int; }
-                let nonblocking = |fd: OwnedFd| {
-                    use std::os::fd::AsRawFd;
-                    unsafe { let flags = fcntl(fd.as_raw_fd(), 3, 0); fcntl(fd.as_raw_fd(), 4, flags | 0o4000); }
-                    fd
-                };
                 self.program.stdin = child.stdin.take().map(|f| nonblocking(f.into()));
                 self.program.stdout = child.stdout.take().map(|f| nonblocking(f.into()));
                 self.program.child = Some(child);

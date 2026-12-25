@@ -1,3 +1,6 @@
 [submodule "test/projects/kproxy"]
 	path = test/projects/kproxy
 	url = git@github.com:evertonagilar/kproxy.git
+[submodule "test/projects/kutils"]
+	path = test/projects/kutils
+	url = git@github.com:evertonagilar/kutils.git

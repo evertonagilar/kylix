@@ -68,7 +68,7 @@ test-vm: stage3 shim
 	./build/kylix_vm -pa build/vm_test -pa build/stage3 -main kylix_vm_test
 	./build/kylix_vm -pa build/stage3 -main kylix_beam -o build/stage3_shim shim/compile.erl
 	@diff -q build/shim/compile.beam build/stage3_shim/compile.beam
-	@echo "KYLIX VM TEST OK: 35/35 runtime suites + Stage-3 compiler & shim fixpoint verified!"
+	@echo "KYLIX VM TEST OK: all runtime suites + Stage-3 compiler & shim fixpoint verified!"
 
 release: shim vm
 	@mkdir -p build/release/kylix-$(VERSION)/ebin build/release/kylix-$(VERSION)/shim build/release/kylix-$(VERSION)/bin build/release/kylix-$(VERSION)/src build/release/kylix-$(VERSION)/vm
@@ -244,6 +244,12 @@ test-kproxy: vm
 	$(MAKE) -C test/projects/kproxy test
 	$(MAKE) -C test/projects/kproxy test BUILD=build/other ERL_BIN=$(dir $(OTHER))
 
+# Commands like cat, sort and jq, a repository of its own: the same.
+.PHONY: test-kutils
+test-kutils: vm
+	$(MAKE) -C test/projects/kutils test
+	$(MAKE) -C test/projects/kutils test BUILD=build/other ERL_BIN=$(dir $(OTHER))
+
 # The crypto module and TLS against OTHER, each one in both roles.
 .PHONY: test-crypto test-tls
 KYLIX_ERL = $(KYLIX_ROOT)/build/otp/bin/erl
@@ -264,7 +270,7 @@ test-tls: vm
 		timeout 90 $$2 -noinput -eval "kylix_tls_test:main([client,\"$$d\"])"; } && \
 		run $(KYLIX_ERL) $(OTHER) && run $(OTHER) $(KYLIX_ERL)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-kproxy
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db

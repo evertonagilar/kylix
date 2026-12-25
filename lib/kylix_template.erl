@@ -4,7 +4,7 @@
 %% See docs/GRAMATICA.md.
 -module(kylix_template).
 -compile({parse_transform, kylix_grammar}).
--export([render/2, compile/2, load/2, vars/2, io/1]).
+-export([render/2, prepare/1, compile/2, load/2, vars/2, io/1]).
 
 -grammar("""
 template <- (hole / <(!"{{" .)+>)* ;
@@ -20,13 +20,30 @@ name "a name" <- <[a-zA-Z_] [a-zA-Z0-9_]*> ;
 %% {ok, Iodata} | {error, Error}, with Error as in kylix_grammar:format/2. For a text used only once.
 render(Text, Values) ->
     maybe
-        {ok, Parts} ?= parts(Text),
-        ok ?= missing(Text, Parts, Values),
-        Bound = #{variable(K) => V || K := V <- Values},
-        {ok, [case P of
-            {hole, _, Es} -> {value, V, _} = erl_eval:exprs(Es, Bound), io(V);
+        {ok, Render} ?= prepare(Text),
+        Render(Values)
+    end.
+
+%% {ok, fun(Values) -> {ok, Iodata} | {error, Error}}: the text is read once, and there is no module
+%% nor need of the compiler. That of load/2 is faster.
+prepare(Text) ->
+    maybe
+        {ok, Parts0} ?= parts(Text),
+        Parts = [case P of
+            {hole, At, [{var, _, N}]} -> {value, At, key(N)};
+            {hole, At, Es} -> {hole, At, Es, [key(N) || N <- names(Es)]};
             _ -> P
-        end || P <- Parts]}
+        end || P <- Parts0],
+        {ok, fun(Values) ->
+            case [{At, K} || P <- Parts, is_tuple(P), {At, K} <- case P of {value, At, K} -> [{At, K}]; {hole, At, _, Ks} -> [{At, K} || K <- Ks] end, not is_map_key(K, Values)] of
+                [] -> {ok, [case P of
+                    {value, _, K} -> io(map_get(K, Values));
+                    {hole, _, Es, Ks} -> {value, V, _} = erl_eval:exprs(Es, #{variable(K) => map_get(K, Values) || K <- Ks}), io(V);
+                    _ -> P
+                end || P <- Parts]};
+                [{At, K} | _] -> no_value(Text, At, variable(K))
+            end
+        end}
     end.
 
 %% {ok, Module, Beam}: a module with render(Values) -> Iodata, for a text used many times.
@@ -89,11 +106,7 @@ expressions(Code) ->
         {error, _, Why} -> {error, Why}
     end.
 
-missing(Text, Parts, Values) ->
-    case [{At, N} || {hole, At, Es} <- Parts, N <- names(Es), not is_map_key(key(N), Values)] of
-        [] -> ok;
-        [{At, N} | _] -> {error, kylix_grammar:error_at(Text, At, ["there is no value for ", atom_to_list(N)])}
-    end.
+no_value(Text, At, N) -> {error, kylix_grammar:error_at(Text, At, ["there is no value for ", atom_to_list(N)])}.
 
 %% The variables that the expressions use and do not bind.
 names(Es) ->

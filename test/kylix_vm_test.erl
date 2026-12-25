@@ -1,5 +1,5 @@
 -module(kylix_vm_test).
--export([main/1, run/0, pools_child/0, target_child/0, ring_node/2,
+-export([main/1, run/0, pools_child/0, target_child/0, descriptor_child/0, undefined_function/3, ring_node/2,
          init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2,
          sup_init/1, worker_start/1]).
 
@@ -45,7 +45,9 @@ run() ->
         {list_pieces, fun test_list_pieces/0},
         {counted_frames, fun test_counted_frames/0},
         {registers, fun test_registers/0},
-        {shadowed_names, fun test_shadowed_names/0}
+        {shadowed_names, fun test_shadowed_names/0},
+        {descriptors, fun test_descriptors/0},
+        {error_handler, fun test_error_handler/0}
     ],
     lists:foreach(
         fun({Name, F}) ->
@@ -544,7 +546,7 @@ test_target() ->
     {_, Now, 255.1, Times} = Run("", " -target 256MB"),
     true = Now < 100 andalso Times > 0,
     {_, 16.0, 16.0, 0} = Run("KYLIX_POOLS=8", ""),
-    {_, 1.0, 1.0, 0} = Run("", " -target 1MB"),
+    {_, 0.6, 0.6, 0} = Run("", " -target 1MB"),
     [{match, _} = re:run(os:cmd(Erl ++ " -target " ++ Bad ++ " -noinput -eval 'halt().' 2>&1"), "is a size as") || Bad <- ["x", "0", "8XB", "-8"]],
     ok.
 
@@ -890,3 +892,39 @@ rss_kb() ->
     {ok, Status} = file:read_file("/proc/self/status"),
     {match, [Kb]} = re:run(Status, "VmRSS:\\s+(\\d+)", [{capture, [1], list}]),
     list_to_integer(Kb).
+
+%% open_port({fd,In,Out}, ...): all that is written gets to a slow reader, also what is in the queue
+%% when the VM halts, and the writer waits for it. Input ends with eof, or closes the port.
+test_descriptors() ->
+    Erl = filename:join([code:root_dir(), "bin", "erl"]) ++ " -pa " ++ filename:dirname(code:which(?MODULE)) ++ " -noinput -run kylix_vm_test descriptor_child",
+    %% The child echoes its input, writes 5 MB, and halts with a part in the queue.
+    "5000003 waited" = string:trim(os:cmd("printf abc | " ++ Erl ++ " 2>build/vm_test/descriptors | (sleep 0.5; wc -c) | tr -d '\\n '; cat build/vm_test/descriptors")),
+    %% Whoever read is gone: the port exits with epipe.
+    "epipe" = string:trim(os:cmd("printf abc | " ++ Erl ++ " 2>build/vm_test/descriptors | head -c 10 >/dev/null; cat build/vm_test/descriptors")),
+    [{'EXIT', {badarg, _}} = (catch open_port(Bad, [out])) || Bad <- [{fd, 0, 999}, {fd, 0}, {fd, a, 1}]],
+    ok.
+
+descriptor_child() ->
+    process_flag(trap_exit, true),
+    Say = fun(Text) -> E = open_port({fd, 0, 2}, [out]), port_command(E, Text) end,
+    In = open_port({fd, 0, 1}, [in, out, binary, eof]),
+    (fun Echo() -> receive {In, {data, D}} -> port_command(In, D), Echo(); {In, eof} -> ok end end)(),
+    T = erlang:monotonic_time(millisecond),
+    Sent = try [port_command(In, binary:copy(<<"x">>, 50000)) || _ <- lists:seq(1, 100)], true catch error:badarg -> false end,
+    receive {'EXIT', In, Why} -> Say(atom_to_list(Why))
+    after 0 -> true = Sent, Say(case erlang:monotonic_time(millisecond) - T > 100 of true -> " waited"; false -> " did not wait" end) end,
+    halt().
+
+%% A process may have a module of its own for the functions that do not exist.
+test_error_handler() ->
+    Parent = self(),
+    spawn_link(fun() ->
+        process_flag(error_handler, ?MODULE),
+        M = no_such_module_here,
+        Parent ! {got, M:f(1, 2)}
+    end),
+    {no_such_module_here, f, [1, 2]} = receive {got, X} -> X after 5000 -> timeout end,
+    {'EXIT', {undef, _}} = (catch no_such_module_here:f(1, 2)),
+    ok.
+
+undefined_function(M, F, As) -> {M, F, As}.

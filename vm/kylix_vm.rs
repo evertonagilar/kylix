@@ -181,11 +181,11 @@ mod memory {
         /// The memory that the VM may have.
         pub enum Size { Target(usize), Pools(usize) }
         pub const DEFAULT: usize = 8 << 20;
-        /// Of a target, what the libraries and the tables of the pager need at the start. After that it is
-        /// measured each second.
+        /// Of a target, what the libraries and the tables of the pager need at the start, and of a small one
+        /// no more than 40%. After that it is measured each second.
         const OTHERS: usize = 900 << 10;
         /// The VM needs so many pages to work, and with a target it starts with so many at most.
-        const LEAST: usize = (1 << 20) / PAGE;
+        const LEAST: usize = (512 << 10) / PAGE;
         const FIRST: usize = (4 << 20) / PAGE;
         /// The objective: 99.9% of the turns of the processes wait for memory less than 100 us. So there
         /// is a budget of one turn in 1000, and each 100 us that a turn waits takes one from it. When
@@ -406,8 +406,10 @@ mod memory {
                 let (pages, now) = match size {
                     // Of a small container, some is left for the rest.
                     Size::Target(n) => {
-                        let n = (n.min(most / 4 * 3).saturating_sub(OTHERS) / PAGE).min(parts).max(LEAST);
-                        self.target = n * PAGE + OTHERS;
+                        let n = n.min(most / 4 * 3);
+                        let others = OTHERS.min(n / 5 * 2);
+                        let n = ((n - others) / PAGE).min(parts).max(LEAST);
+                        self.target = n * PAGE + others;
                         (n, n.min(FIRST))
                     }
                     // The system would not refuse: it would end processes, of anybody, to have the memory.
@@ -4440,6 +4442,10 @@ pub struct Vm {
     pub run_queue: VecDeque<usize>,
     pub next_pid: u64,
     pub next_port: u64,
+    /// The process that runs stops here, by a port.
+    pub pause: bool,
+    /// Whether to write what the ports have queued when the VM ends.
+    pub flush_at_end: bool,
     pub port_data: HashMap<u64, Term>,
     pub next_ref: u64,
     pub ets_tables: HashMap<u64, kylix_bif::ets::Table>,
@@ -4526,6 +4532,8 @@ impl Vm {
             run_queue: VecDeque::new(),
             next_pid: 1,
             next_port: 1,
+            pause: false,
+            flush_at_end: true,
             port_data: HashMap::new(),
             next_ref: 1,
             ets_tables: HashMap::new(),
@@ -5469,6 +5477,7 @@ impl Vm {
             if self.halted.is_some() {
                 return StepOutcome::Done(Term::Atom(self.intern("ok")));
             }
+            if std::mem::take(&mut self.pause) { return StepOutcome::Yield; }
             match self.run_compact(proc_idx, &mut budget) {
                 Stop::Slow => {}
                 Stop::Yield => break,
@@ -6561,8 +6570,9 @@ impl Vm {
             self.enter(proc_idx, mod_id, pc, args, tail);
             return Ok(None);
         }
-        // As in ERTS, error_handler loads the module or raises undef.
-        let (handler, undefined) = (self.intern("error_handler"), self.intern("undefined_function"));
+        // As in ERTS, error_handler loads the module or raises undef, or the module of the process flag.
+        let (mut handler, undefined) = (self.intern("error_handler"), self.intern("undefined_function"));
+        if let Some(Term::Atom(own)) = self.procs[proc_idx].rare.flags.get(&handler) { handler = *own; }
         if m == handler || !self.mod_by_name.contains_key(&handler) { return Err(self.make_undef(m, f, &args)); }
         self.last_undef = Some(format!("{}:{}/{}", self.atoms.get(m), self.atoms.get(f), args.len()));
         let call = vec![Term::Atom(m), Term::Atom(f), Term::list(args)];
@@ -8292,6 +8302,7 @@ fn run_erl(program: &str, name: &str, args: Vec<String>) {
         }
         std::process::exit(1);
     }
+    if vm.flush_at_end { vm.flush_ports(); }
     if env::var_os("KYLIX_POOLS_REPORT").is_some() { memory::report(); }
     std::process::exit(vm.halted.unwrap_or(0));
 }
