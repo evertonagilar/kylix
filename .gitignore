@@ -2,6 +2,7 @@ build/
 test/projects/*
 !test/projects/kproxy
 !test/projects/kutils
+!test/projects/kylix_voting_app
 erl_crash.dump
 *.beam
 *.dump

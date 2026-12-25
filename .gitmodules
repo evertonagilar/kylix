@@ -4,3 +4,6 @@
 [submodule "test/projects/kutils"]
 	path = test/projects/kutils
 	url = git@github.com:evertonagilar/kutils.git
+[submodule "test/projects/kylix_voting_app"]
+	path = test/projects/kylix_voting_app
+	url = git@github.com:evertonagilar/kylix_voting_app.git
