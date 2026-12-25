@@ -47,6 +47,7 @@ run() ->
         {list_pieces, fun test_list_pieces/0},
         {counted_frames, fun test_counted_frames/0},
         {registers, fun test_registers/0},
+        {comprehension_scope, fun test_comprehension_scope/0},
         {shadowed_names, fun test_shadowed_names/0},
         {descriptors, fun test_descriptors/0},
         {error_handler, fun test_error_handler/0}
@@ -255,6 +256,18 @@ maybe_add(A, B) ->
     else
         {error, Reason} -> {error, Reason}
     end.
+
+%% The function of a generator gets from around only what it uses: anything else would remain alive.
+test_comprehension_scope() ->
+    {[13, 14], [13], <<13, 14>>, [{13, 13}], #{3 := 13}} = scope([3, 4], unused, 10),
+    [3, 3, 3, 3, 4] = lists:sort([A || {F, A} <- ?MODULE:module_info(functions), lists:prefix("-scope/3-", atom_to_list(F))]),
+    ok.
+
+scope(L, Unused, N) ->
+    R = {[X + N || X <- L], [K + N || K := _ <- #{3 => 4}], << <<(X + N)>> || <<X>> <= <<3, 4>> >>,
+         [{X + N, Y + N} || X <- [3] && Y <- [3]], #{X => X + N || X <- [3]}},
+    true = Unused =:= unused,
+    R.
 
 %% Programs limit their caches by this size: it follows what goes in and out, and asking does not depend on the rows.
 test_ets_memory() ->

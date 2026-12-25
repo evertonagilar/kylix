@@ -70,6 +70,14 @@ fn exported(vm: &Vm, m: AtomId, id: usize) -> Term {
     Term::list(own.chain(added).map(|(f, a)| Term::tuple(vec![Term::Atom(f), Term::int(a as i128)])).collect())
 }
 
+/// The functions of a module, exported or not.
+fn functions(vm: &Vm, m: AtomId, id: usize) -> Term {
+    let mut all: Vec<Term> = exported(vm, m, id).cells().map(|x| (*x).clone()).collect();
+    let locals = vm.modules[id].locals.keys().filter(|(f, _)| !vm.atoms.get(*f).starts_with(INHERITED));
+    all.extend(locals.map(|(f, a)| Term::tuple(vec![Term::Atom(*f), Term::int(*a as i128)])));
+    Term::list(all)
+}
+
 fn helper_error(vm: &mut Vm, (mfa, why): HelperError) -> Term {
     let mut reason = Term::Atom(vm.intern(why));
     if let Some((m, f, a)) = mfa { reason = Term::tuple(vec![Term::tuple(vec![Term::Atom(m), Term::Atom(f), Term::int(a as i128)]), reason]); }
@@ -1374,6 +1382,9 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     match vm.atoms.get(*key) {
                         "module" => Ok(Term::Atom(*m)),
                         "exports" => Ok(exported(vm, *m, mid)),
+                        "functions" => Ok(functions(vm, *m, mid)),
+                        // What is native is in the VM, not in a library that the module loaded.
+                        "nifs" => Ok(Term::Nil),
                         "attributes" => Ok(vm.modules[mid].attrs.clone()),
                         "compile" => Ok(vm.modules[mid].compile_info.clone()),
                         "md5" => Ok(Term::Bin(BinVal::from_bytes(vm.modules[mid].md5.clone()))),

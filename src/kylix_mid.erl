@@ -951,6 +951,12 @@ lower_comp(L, map, BodyEs, Quals, Env0, St0) ->
     {ResIR, St1} = lower_comp_loop(L, map, BodyEs, Quals, Env0, {map_new, L, []}, St0),
     {ResIR, Env0, St1}.
 
+%% The variables from outside that a generator needs in its function. Another one there would only cost
+%% a move, and keep a term that the program no longer has.
+comp_free(Kind, BodyEs, Quals, Env) ->
+    Used = collect_vars({comp, 0, Kind, BodyEs, Quals}, sets:new()),
+    lists:sort([Name || Name <- maps:keys(Env), sets:is_element(Name, Used)]).
+
 %% Push the elements onto the reversed accumulator, evaluating them left to right
 lower_comp_elems([E], Env, AccIR, St0) ->
     {EIR, _, St1} = lower_expr(E, Env, St0),
@@ -1000,7 +1006,7 @@ lower_comp_loop(L, Kind, BodyEs, [{filter, FilterE} | RestQ], Env0, AccIR, St0) 
 %% List generator: P <- Src / P <:- Src
 lower_comp_loop(L, Kind, BodyEs, [{gen, list, Strict, Pat, SrcE} | RestQ], Env0, AccIR, St0) ->
     {SrcIR, _, St1} = lower_expr(SrcE, Env0, St0),
-    FreeNames = lists:sort(maps:keys(Env0)),
+    FreeNames = comp_free(Kind, BodyEs, [{gen, list, Strict, Pat, {nil, L}} | RestQ], Env0),
     FreeVals = [{var, maps:get(N, Env0)} || N <- FreeNames],
     {LiftName, St2} = fresh_lift_name("lc", St1),
     SavedNV = maps:get(next_var, St2),
@@ -1041,7 +1047,7 @@ lower_comp_loop(L, Kind, BodyEs, [{gen, list, Strict, Pat, SrcE} | RestQ], Env0,
 %% Map generator: K := V <- Map / K := V <:- Map
 lower_comp_loop(L, Kind, BodyEs, [{gen, map, Strict, {map_kv, KPat, VPat}, SrcE} | RestQ], Env0, AccIR, St0) ->
     {SrcIR, _, St1} = lower_expr(SrcE, Env0, St0),
-    FreeNames = lists:sort(maps:keys(Env0)),
+    FreeNames = comp_free(Kind, BodyEs, [{gen, map, Strict, {map_kv, KPat, VPat}, {nil, L}} | RestQ], Env0),
     FreeVals = [{var, maps:get(N, Env0)} || N <- FreeNames],
     {LiftName, St2} = fresh_lift_name("mc", St1),
     SavedNV = maps:get(next_var, St2),
@@ -1095,7 +1101,7 @@ lower_comp_loop(L, Kind, BodyEs, [{gen, map, Strict, {map_kv, KPat, VPat}, SrcE}
 %% Binary generator: <<Segs>> <= Bin / <<Segs>> <=:- Bin
 lower_comp_loop(L, Kind, BodyEs, [{gen, bin, Strict, {bin, BL, Segs}, SrcE} | RestQ], Env0, AccIR, St0) ->
     {SrcIR, _, St1} = lower_expr(SrcE, Env0, St0),
-    FreeNames = lists:sort(maps:keys(Env0)),
+    FreeNames = comp_free(Kind, BodyEs, [{gen, bin, Strict, {bin, BL, Segs}, {nil, L}} | RestQ], Env0),
     FreeVals = [{var, maps:get(N, Env0)} || N <- FreeNames],
     {LiftName, St2} = fresh_lift_name("bc", St1),
     SavedNV = maps:get(next_var, St2),
@@ -1148,7 +1154,7 @@ lower_comp_loop(L, Kind, BodyEs, [{zip, ZipQs} | RestQ], Env0, AccIR, St0) ->
         end,
         {Conv, S1}
     end, St0, ZipQs),
-    FreeNames = lists:sort(maps:keys(Env0)),
+    FreeNames = comp_free(Kind, BodyEs, [{zip, [setelement(5, Q, {nil, L}) || Q <- ZipQs]} | RestQ], Env0),
     FreeVals = [{var, maps:get(N, Env0)} || N <- FreeNames],
     {LiftName, St2} = fresh_lift_name("zc", St1),
     SavedNV = maps:get(next_var, St2),

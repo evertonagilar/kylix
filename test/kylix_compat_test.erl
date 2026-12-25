@@ -880,8 +880,14 @@ check_info() ->
     Exps = lists:sort(__MOD__:module_info(exports)),
     {is_atom(Mod), lists:keyfind(vsn, 1, Attrs), lists:keyfind(custom_attr, 1, Attrs),
      lists:member({use_imports, 1}, Exps)}.
+is_local(N) -> N > 1.
+check_functions() ->
+    Local = [N || N <- [1, 2], is_local(N)],
+    All = __MOD__:module_info(functions),
+    {Local, lists:all(fun(F) -> lists:member(F, All) end, [{is_local, 1}, {sum, 3}, {module_info, 1}]),
+     __MOD__:module_info(nifs), __MOD__:module_info(exports) -- All, try __MOD__:module_info(none) catch C:R -> {C, R} end}.
 ",
-    N = diff_test("t_eco", Src, [{use_imports, [[3, 1, 2]]}, {check_info, []}, {on_tuple, [plus, 1]}, {on_tuple, [none, 1]}]),
+    N = diff_test("t_eco", Src, [{use_imports, [[3, 1, 2]]}, {check_info, []}, {check_functions, []}, {on_tuple, [plus, 1]}, {on_tuple, [none, 1]}]),
     %% Also verify beam_lib:chunks works cleanly on Kylix-generated .beam
     {ok, {kylix_beam, Chunks}} = beam_lib:chunks("build/stage2/kylix_beam.beam", [atoms, exports, imports, attributes]),
     true = length(Chunks) =:= 4,
