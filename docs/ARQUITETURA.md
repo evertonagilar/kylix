@@ -908,6 +908,15 @@ O `test-otp-full` **termina com erro mesmo em estado normal**, porque ainda há 
 - Uma compilação com `-C overflow-checks=on -C debug-assertions=on` acusa estouro de inteiros.
 - Rode o mesmo `.beam` no Erlang oficial. Se ele falhar lá também, o problema está no compilador. Se só falhar aqui, está na VM.
 
+### Usar o `kubectl` no `k3s-replica`
+
+```bash
+eval "$(make kubeconfig)"                               # neste terminal; NS=vote muda o namespace padrão
+kubectl port-forward svc/unb-servicos 8301:2301         # e acesse http://127.0.0.1:8301
+```
+
+O arquivo fica em `build/kubeconfig` e é lido do contêiner a cada vez, porque o endereço dele muda quando é recriado. O `eval` é necessário: um `make` não consegue alterar as variáveis do terminal que o chamou.
+
 ### Contornar uma função que a VM não tem
 
 Se só uma função de um módulo depende de algo que falta, escreva um helper (seção 8.6). Uma BIF nova só compensa quando muitos programas precisam dela ou quando ela tem de ser rápida.

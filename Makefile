@@ -105,6 +105,22 @@ unenv:
 	@echo 'export PATH="$$(echo "$$PATH" | tr ":" "\n" | grep -vx "$(KYLIX_ROOT)/bin" | paste -sd: -)"'
 	@echo '# Para desativar neste terminal: eval "$$(make unenv)"'
 
+# kubectl on the k3s-replica of this computer: eval "$(make kubeconfig)". The address of the container changes when it is
+# created again, and so the file is made from it each time. NS is the namespace that kubectl uses without -n.
+.PHONY: kubeconfig
+K3S ?= k3s-replica
+NS ?= d-unb-servicos
+KUBECONFIG_FILE = $(KYLIX_ROOT)/build/kubeconfig
+kubeconfig:
+	@mkdir -p build
+	@ip="$$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' $(K3S) 2>/dev/null | cut -d' ' -f1)"; \
+	test -n "$$ip" || { echo "the container $(K3S) is not running: docker start $(K3S)" >&2; exit 1; }; \
+	config="$$(docker exec $(K3S) cat /etc/rancher/k3s/k3s.yaml)" || exit 1; \
+	umask 077; echo "$$config" | sed -e "s|https://127.0.0.1:6443|https://$$ip:6443|" -e 's/: default$$/: $(K3S)/' \
+		-e 's/^    user: $(K3S)$$/&\n    namespace: $(NS)/' > "$(KUBECONFIG_FILE)"
+	@echo 'export KUBECONFIG="$(KUBECONFIG_FILE)"'
+	@echo '# Para ativar neste terminal: eval "$$(make kubeconfig)"'
+
 test-compat: bootstrap
 	@mkdir -p build/test
 	erlc -o build/test test/kylix_compat_test.erl
