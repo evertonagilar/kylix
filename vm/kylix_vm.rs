@@ -32,12 +32,14 @@ mod memory {
 
     /// Gives blocks from a region of addresses of its own. Only the thread of the VM calls it.
     trait Allocator {
-        /// The region has `REGION` bytes, all zero, and starts at a multiple of 64 KB.
+        /// The region has `REGION` bytes, all zero, and starts at a multiple of 128 KB.
         unsafe fn start(&mut self, region: usize);
-        /// A block with this size, a multiple of 16 up to `LARGEST`, aligned to 16. Null if there is none.
+        /// A block with this size, a multiple of 16 up to `LARGEST` (any size for `pools`), aligned to 16. Null if there is none.
         unsafe fn alloc(&mut self, size: usize) -> *mut u8;
         /// A block that `alloc` gave.
         unsafe fn free(&mut self, block: *mut u8);
+        /// Whether a block is good for another size too.
+        unsafe fn fits(&self, _block: *mut u8, _size: usize) -> bool { false }
         /// Whether memory goes back to the system sooner if the content of this block moves to a new one.
         unsafe fn sparse(&self, _block: *mut u8) -> bool { false }
         /// Called once a second, to give memory back to the system.
@@ -58,6 +60,7 @@ mod memory {
             unsafe fn alloc(n: u8, size: usize) -> *mut u8 { match n { $($n => (*$type::the()).alloc(size),)* _ => null_mut() } }
             #[inline(always)]
             unsafe fn free(n: u8, block: *mut u8) { match n { $($n => (*$type::the()).free(block),)* _ => {} } }
+            unsafe fn fits_one(n: u8, block: *mut u8, size: usize) -> bool { match n { $($n => (*$type::the()).fits(block, size),)* _ => false } }
             unsafe fn sparse_one(n: u8, block: *mut u8) -> bool { match n { $($n => (*$type::the()).sparse(block),)* _ => false } }
             unsafe fn tick_one(n: u8) { match n { $($n => (*$type::the()).tick(),)* _ => {} } }
         };
@@ -65,6 +68,7 @@ mod memory {
     allocators! {
         1 b"pages" Pages;
         2 b"check" Check;
+        3 b"pools" Pools;
     }
 
     pub const LARGEST: usize = 1024;
@@ -72,12 +76,16 @@ mod memory {
     const REGION: usize = 256 << 30;
     /// Where the region starts. No address is in it before `init`.
     static BASE: AtomicUsize = AtomicUsize::new(1 << 63);
+    /// The biggest block that the chosen allocator gives.
+    static LIMIT: AtomicUsize = AtomicUsize::new(LARGEST);
     /// Blocks of the region that other threads freed, linked by their first word.
     static REMOTE: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 
     thread_local! {
         /// The allocator of this thread.
         static VM: Cell<u8> = const { Cell::new(0) };
+        /// The lowest address of its stack that can be given back.
+        static STACK_END: Cell<usize> = const { Cell::new(0) };
         static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
     }
 
@@ -91,18 +99,30 @@ mod memory {
     const NOHUGEPAGE: i32 = 15;
 
     /// Makes this thread the one of the region. Without a region, everything is of malloc.
-    pub fn init() {
+    /// KYLIX_POOLS=number, or -pools in the arguments of a VM, is how many pools of 2 MB there are.
+    pub fn init(vm: bool, stack: usize) {
+        // Aligned, and with some room for what the system has at both ends.
+        STACK_END.set((&raw const vm as usize - stack + (1 << 20)) & !0xffff);
         // SAFETY: a new private mapping: readable, writable, anonymous and without reserve.
         unsafe {
-            let name = getenv(c"KYLIX_ALLOC".as_ptr());
-            let n = if name.is_null() { 1 } else {
-                let name = std::ffi::CStr::from_ptr(name);
+            let text = |name: &std::ffi::CStr| { let v = getenv(name.as_ptr()); (!v.is_null()).then(|| std::ffi::CStr::from_ptr(v)) };
+            let mut n = text(c"KYLIX_ALLOC").map_or(1, |name| {
                 number(name.to_bytes()).unwrap_or_else(|| { eprintln!("KYLIX_ALLOC: no allocator {name:?}"); std::process::exit(1) })
-            };
+            });
+            let given = std::env::args_os().take_while(|a| a != "-extra" && a != "--").skip_while(|a| a != "-pools").nth(1);
+            let pools = given.map(|a| a.to_string_lossy().into_owned()).or(text(c"KYLIX_POOLS").map(|v| v.to_string_lossy().into_owned())).filter(|_| vm);
+            if pools.is_some() { n = 3; }
+            // A helper program has little to keep.
+            if n == 3 && !vm { n = 1; }
+            if n == 3 {
+                let pools = pools.unwrap_or("64".into());
+                if !pools.parse().is_ok_and(pools::want) { eprintln!("The number of memory pools is 4 or more, 2 MB each: {pools}"); std::process::exit(1); }
+                LIMIT.store(1 << 40, Ordering::Relaxed);
+            }
             if n == 0 { return; }
-            let at = mmap(null_mut(), REGION + (64 << 10), 3, 0x4022, -1, 0);
+            let at = mmap(null_mut(), REGION + (128 << 10), 3, 0x4022, -1, 0);
             if at as isize == -1 { return; }
-            let base = (at as usize).next_multiple_of(64 << 10);
+            let base = (at as usize).next_multiple_of(128 << 10);
             // A huge page would bring back the memory of the small ones.
             madvise(base as *mut u8, REGION, NOHUGEPAGE);
             start(n, base);
@@ -112,7 +132,7 @@ mod memory {
     }
 
     #[inline(always)]
-    fn small(l: &Layout) -> bool { l.size() <= LARGEST && l.align() <= 16 }
+    fn small(l: &Layout) -> bool { l.size() <= LIMIT.load(Ordering::Relaxed) && l.align() <= 16 }
     #[inline(always)]
     fn round(size: usize) -> usize { (size + 15) & !15 }
     #[inline(always)]
@@ -122,6 +142,10 @@ mod memory {
     pub fn tick(now: Instant) -> bool {
         if LAST.get().is_some_and(|t| now - t < Duration::from_secs(1)) { return false; }
         LAST.set(Some(now));
+        // What a deep recursion used of the stack, from 1 MB below this function to its end.
+        let (here, end) = ((&raw const now as usize - (1 << 20)) & !0xffff, STACK_END.get());
+        // SAFETY: nothing is there while this function runs.
+        if end != 0 && here > end { unsafe { madvise(end as *mut u8, here - end, DONTNEED); } }
         // SAFETY: the blocks in the list are free and have the size of a pointer at least.
         unsafe {
             let mut block = REMOTE.swap(null_mut(), Ordering::Acquire);
@@ -169,7 +193,7 @@ mod memory {
 
         unsafe fn realloc(&self, block: *mut u8, l: Layout, size: usize) -> *mut u8 {
             if !ours(block) { return System.realloc(block, l, size); }
-            if round(l.size()) == round(size) { return block; }
+            if round(l.size()) == round(size) || VM.get() != 0 && fits_one(VM.get(), block, round(size)) { return block; }
             let to = self.alloc(Layout::from_size_align_unchecked(size, l.align()));
             if !to.is_null() {
                 std::ptr::copy_nonoverlapping(block, to, l.size().min(size));
@@ -436,6 +460,1040 @@ mod memory {
             }
         }
     }
+
+    // ---- pools: all the memory is taken from the system at the start, and it is never asked for more.
+    // It is a number of pools, each one with 16 pages of 128 KB. Most are active, with the blocks;
+    // 30% are for compressed pages. An address keeps its block, but the page of memory behind it
+    // changes: this module is a pager, as those of operating systems. Nothing of this has a cost while
+    // there are free pages. When there are none, pages of the pool with the least use are compressed,
+    // and when there is no place for them the oldest compressed ones go to a file.
+
+    mod pools {
+        use super::{getenv, mmap, Allocator, Global, REGION};
+        use std::cell::UnsafeCell;
+        use std::ffi::{c_char, c_int, c_void, CStr};
+        use std::ptr::{copy_nonoverlapping, null, null_mut};
+        use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+        use std::time::Instant;
+
+        pub const PAGE: usize = 128 << 10;
+        /// Pages in a pool.
+        const POOL: usize = 16;
+        /// Compressed pages are chains of these, in memory and in the file.
+        const BLOCK: usize = 4096;
+        /// Pages compressed at a time.
+        const BATCH: usize = 4;
+        /// The places for pages in the region: first those with blocks, then the table of lists.
+        const HEAP: usize = (160 << 30) / PAGE;
+        const PLACES: usize = REGION / PAGE;
+        pub const TABLE: usize = REGION - HEAP * PAGE;
+        const NOBODY: u32 = u32::MAX;
+
+        extern "C" {
+            fn memfd_create(name: *const c_char, flags: u32) -> c_int;
+            fn fallocate(fd: c_int, mode: c_int, offset: i64, len: i64) -> c_int;
+            fn mprotect(addr: *mut u8, len: usize, prot: c_int) -> c_int;
+            fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+            fn unlink(path: *const c_char) -> c_int;
+            fn pwritev(fd: c_int, parts: *const Part, n: c_int, offset: i64) -> isize;
+            fn syscall(number: i64, ...) -> i64;
+            fn sigaction(signal: c_int, new: *const Action, old: *mut Action) -> c_int;
+            fn getpid() -> c_int;
+            fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+            fn __errno_location() -> *mut c_int;
+        }
+
+        fn die(why: &str) -> ! {
+            eprintln!("Kylix, memory pools: {why}: {}", std::io::Error::last_os_error());
+            std::process::abort();
+        }
+
+        /// The memory that can be taken now: of the machine, and of the container if it has a limit.
+        fn available() -> Option<usize> {
+            let read = |name: &str| std::fs::read_to_string(name).ok();
+            let number = |name: &str| read(name)?.trim().parse::<usize>().ok();
+            let machine = read("/proc/meminfo")?.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().strip_suffix(" kB")?.parse::<usize>().ok())? << 10;
+            let group = |limit: &str, used: &str| Some(number(limit)?.saturating_sub(number(used)?));
+            let container = group("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current")
+                .or_else(|| group("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"));
+            Some(machine.min(container.unwrap_or(usize::MAX)))
+        }
+
+        // ---- the pager
+
+        /// Where the page of a place is, in the highest bits, with its size if it is compressed and a
+        /// number: of the page of memory, of the first block, or of the first block in the file.
+        const NONE: u64 = 0;
+        const ACTIVE: u64 = 1 << 60;
+        /// Free, but still there: the next one to use the place finds it ready.
+        const KEPT: u64 = 2 << 60;
+        const PACKED: u64 = 3 << 60;
+        const DISK: u64 = 4 << 60;
+        fn kind(e: u64) -> u64 { e & 15 << 60 }
+        fn size(e: u64) -> usize { (e >> 32) as usize & 0xfff_ffff }
+
+        /// A page of memory of an active pool.
+        #[derive(Clone, Copy)]
+        struct Frame { place: u32, next: u32, prev: u32, used: bool, armed: bool }
+
+        /// To know what is in use, the pages of some pools are protected ("armed") while memory is
+        /// short: the first use of each one is a fault, that is counted.
+        #[derive(Clone, Copy)]
+        struct Pool { armed: u32, touches: u32, since: u32 }
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Part { base: *const u8, len: usize }
+
+        struct Pager {
+            base: usize,
+            pid: c_int,
+            fd: c_int,
+            places: *mut u64,
+            frames: *mut Frame,
+            pools: *mut Pool,
+            /// How many active pages there are, the first free one and how many are.
+            active: usize,
+            free: u32,
+            free_len: usize,
+            armed_pools: usize,
+            hand: usize,
+            /// Counts the pages that were needed.
+            time: u32,
+            /// The compressed pages. Each block has the next one of its page, and the first one its place.
+            store: *mut u8,
+            blocks: usize,
+            next: *mut u32,
+            owner: *mut u32,
+            busy: *mut bool,
+            spare: u32,
+            spare_len: usize,
+            swap_hand: usize,
+            /// Room to compress to and read to, the table of the compressor, and where a page is
+            /// filled before it is in its place.
+            scratch: *mut u8,
+            table: *mut u32,
+            window: *mut u8,
+            disk: Disk,
+            seen: Seen,
+        }
+
+        #[derive(Clone, Copy)]
+        struct Seen { touched: u64, packed: u64, bytes: u64, unpacked: u64, written: u64, read: u64, pauses: u64, longest: u64, total: u64 }
+
+        static PAGER: Global<Pager> = Global(UnsafeCell::new(Pager {
+            base: 0, pid: 0, fd: -1, places: null_mut(), frames: null_mut(), pools: null_mut(), active: 0, free: NOBODY, free_len: 0, armed_pools: 0,
+            hand: 0, time: 0, store: null_mut(), blocks: 0, next: null_mut(), owner: null_mut(), busy: null_mut(), spare: NOBODY, spare_len: 0,
+            swap_hand: 0, scratch: null_mut(), table: null_mut(), window: null_mut(),
+            disk: Disk { fd: -1, ring: -1, sq: null_mut(), cq: null_mut(), entries: null_mut(), off: [0; 18], parts: null_mut(), waiting: 0, slots: [NOBODY; 33], after: null_mut(), end: 0, ahead: 0 },
+            seen: Seen { touched: 0, packed: 0, bytes: 0, unpacked: 0, written: 0, read: 0, pauses: 0, longest: 0, total: 0 },
+        }));
+        /// The pager never touches the memory that it manages, so who has the lock does not fault.
+        static LOCK: AtomicBool = AtomicBool::new(false);
+        /// How many times a page had to be brought.
+        static FAULTS: AtomicU32 = AtomicU32::new(0);
+        /// Where the region starts, once there are pools.
+        static REGION_AT: AtomicUsize = AtomicUsize::new(1 << 63);
+
+        unsafe fn locked<R>(f: impl FnOnce(&mut Pager) -> R) -> R {
+            while LOCK.swap(true, Acquire) { std::hint::spin_loop(); }
+            let r = f(&mut *PAGER.0.get());
+            LOCK.store(false, Release);
+            r
+        }
+
+        /// Memory for the pager itself. The system gives it when it is used.
+        unsafe fn room<T>(n: usize) -> *mut T {
+            let at = mmap(null_mut(), n * std::mem::size_of::<T>(), 3, 0x4022, -1, 0);
+            if at as isize == -1 { die("no addresses"); }
+            at as *mut T
+        }
+
+        impl Pager {
+            unsafe fn start(&mut self, region: usize, pools: usize) {
+                // The system would not refuse: it would end processes, of anybody, to have the memory.
+                if let Some(most) = available() {
+                    if pools * POOL * PAGE > most {
+                        eprintln!("{pools} memory pools are {} MB, and the system has {} MB available", pools * POOL * PAGE >> 20, most >> 20);
+                        std::process::exit(1);
+                    }
+                }
+                let packed = (pools * 3 / 10).max(1);
+                self.base = region;
+                self.pid = getpid();
+                self.active = (pools - packed) * POOL;
+                self.blocks = packed * POOL * PAGE / BLOCK;
+                self.fd = memfd_create(c"kylix".as_ptr(), 1);
+                if self.fd < 0 || fallocate(self.fd, 0, 0, (pools * POOL * PAGE) as i64) < 0 { die("the system does not have that much"); }
+                (self.places, self.frames, self.pools) = (room(PLACES), room(self.active), room(self.active / POOL));
+                (self.next, self.owner, self.busy) = (room(self.blocks), room(self.blocks), room(self.blocks));
+                (self.scratch, self.table, self.window) = (room(2 * PAGE), room(1 << HASH), room(PAGE));
+                self.store = mmap(null_mut(), self.blocks * BLOCK, 3, 1, self.fd, (self.active * PAGE) as i64);
+                if self.store as isize == -1 { die("no addresses"); }
+                for f in (0..self.active).rev() {
+                    *self.frames.add(f) = Frame { place: NOBODY, next: NOBODY, prev: NOBODY, used: false, armed: false };
+                    self.give_back(f as u32);
+                }
+                for b in (0..self.blocks).rev() { *self.owner.add(b) = NOBODY; self.put_block(b as u32); }
+                if mprotect(region as *mut u8, REGION, 0) < 0 { die("cannot protect the region"); }
+                catch_faults();
+                REGION_AT.store(region, Relaxed);
+            }
+
+            fn at(&self, place: u32) -> *mut u8 { (self.base + place as usize * PAGE) as *mut u8 }
+            unsafe fn entry(&self, place: u32) -> u64 { *self.places.add(place as usize) }
+            unsafe fn set(&mut self, place: u32, e: u64) { *self.places.add(place as usize) = e; }
+
+            /// Put a page of memory at an address, with what it has.
+            unsafe fn show(&self, f: u32, at: *mut u8) {
+                if mmap(at, PAGE, 3, 0x8011, self.fd, (f as usize * PAGE) as i64) != at { die("cannot map a page (see vm.max_map_count)"); }
+            }
+            /// Leave no memory in some places.
+            unsafe fn hide(&self, place: u32, n: usize) {
+                if mmap(self.at(place), n * PAGE, 0, 0x4032, -1, 0) != self.at(place) { die("cannot unmap a page"); }
+            }
+
+            unsafe fn give_back(&mut self, f: u32) {
+                let x = &mut *self.frames.add(f as usize);
+                (x.used, x.next, x.prev) = (false, self.free, NOBODY);
+                if self.free != NOBODY { (*self.frames.add(self.free as usize)).prev = f; }
+                self.free = f;
+                self.free_len += 1;
+            }
+            unsafe fn unlink(&mut self, f: u32) {
+                let x = *self.frames.add(f as usize);
+                if x.prev == NOBODY { self.free = x.next; } else { (*self.frames.add(x.prev as usize)).next = x.next; }
+                if x.next != NOBODY { (*self.frames.add(x.next as usize)).prev = x.prev; }
+                self.free_len -= 1;
+            }
+
+            /// A free page of memory. If there is none, some are compressed.
+            unsafe fn frame(&mut self) -> u32 {
+                self.time += 1;
+                if self.free_len < self.active / 8 && self.armed_pools < (self.active / POOL / 4).max(1) { self.arm(); }
+                if self.free == NOBODY { self.evict(); }
+                let f = self.free;
+                self.unlink(f);
+                let old = std::mem::replace(&mut (*self.frames.add(f as usize)).place, NOBODY);
+                if old != NOBODY { self.hide(old, 1); self.set(old, NONE); }
+                f
+            }
+
+            /// The use of the next pool will be known from now on.
+            unsafe fn arm(&mut self) {
+                let pool = self.hand;
+                self.hand = (pool + 1) % (self.active / POOL);
+                let p = &mut *self.pools.add(pool);
+                if p.armed > 0 { return; }
+                (p.touches, p.since) = (0, self.time);
+                for f in pool * POOL..(pool + 1) * POOL {
+                    let x = &mut *self.frames.add(f);
+                    if !x.used { continue; }
+                    if mprotect((self.base + x.place as usize * PAGE) as *mut u8, PAGE, 0) < 0 { die("cannot protect a page"); }
+                    x.armed = true;
+                    p.armed += 1;
+                }
+                if p.armed > 0 { self.armed_pools += 1; }
+            }
+            unsafe fn disarm(&mut self, f: u32) {
+                (*self.frames.add(f as usize)).armed = false;
+                let p = &mut *self.pools.add(f as usize / POOL);
+                p.armed -= 1;
+                if p.armed == 0 { self.armed_pools -= 1; }
+            }
+
+            /// Compress pages of the pool with the least use, for the time that it was watched.
+            unsafe fn evict(&mut self) {
+                let now = self.time;
+                let rate = |p: &Pool| (p.touches as u64 + 1, now.wrapping_sub(p.since) as u64 + 1);
+                let best = loop {
+                    let watched = (0..self.active / POOL).map(|i| (i, *self.pools.add(i))).filter(|(_, p)| p.armed > 0);
+                    match watched.min_by(|(_, a), (_, b)| { let ((a, x), (b, y)) = (rate(a), rate(b)); (a * y).cmp(&(b * x)) }) {
+                        Some((i, _)) => break i,
+                        None => self.arm(),
+                    }
+                };
+                let mut n = 0;
+                for f in best * POOL..(best + 1) * POOL {
+                    if n < BATCH && (*self.frames.add(f)).armed { self.pack(f as u32); n += 1; }
+                }
+            }
+
+            unsafe fn pack(&mut self, f: u32) {
+                let place = (*self.frames.add(f as usize)).place;
+                let at = self.at(place);
+                self.disarm(f);
+                // Another thread could still be writing.
+                if mprotect(at, PAGE, 1) < 0 { die("cannot protect a page"); }
+                let mut n = compress(at, self.scratch, PAGE - BLOCK, self.table);
+                let from = if n == 0 { n = PAGE; at } else { self.scratch };
+                let count = n.div_ceil(BLOCK);
+                self.make_room(count);
+                let (mut first, mut done) = (NOBODY, 0);
+                // From the last to the first, to link them.
+                for i in (0..count).rev() {
+                    let b = self.spare;
+                    self.spare = *self.next.add(b as usize);
+                    *self.next.add(b as usize) = first;
+                    let len = (n - i * BLOCK).min(BLOCK);
+                    copy_nonoverlapping(from.add(i * BLOCK), self.block(b), len);
+                    (first, done) = (b, done + len);
+                }
+                debug_assert_eq!(done, n);
+                self.spare_len -= count;
+                *self.owner.add(first as usize) = place;
+                self.hide(place, 1);
+                self.set(place, PACKED | (n as u64) << 32 | first as u64);
+                (*self.frames.add(f as usize)).place = NOBODY;
+                self.give_back(f);
+                self.seen.packed += 1;
+                self.seen.bytes += n as u64;
+            }
+
+            fn block(&self, b: u32) -> *mut u8 { unsafe { self.store.add(b as usize * BLOCK) } }
+            unsafe fn put_block(&mut self, b: u32) {
+                *self.next.add(b as usize) = self.spare;
+                self.spare = b;
+                self.spare_len += 1;
+            }
+            unsafe fn drop_chain(&mut self, first: u32) {
+                *self.owner.add(first as usize) = NOBODY;
+                let mut b = first;
+                while b != NOBODY { let next = *self.next.add(b as usize); self.put_block(b); b = next; }
+            }
+
+            /// Free blocks for one more compressed page. Before they end, the oldest pages start to go
+            /// to the file, so that it is ready when it is needed.
+            unsafe fn make_room(&mut self, count: usize) {
+                let reserve = (self.blocks / 8).max(BATCH * PAGE / BLOCK);
+                if self.disk.waiting > 0 { self.finished(false); }
+                while self.spare_len + self.disk.ahead < reserve && self.write_one() {}
+                self.disk.submit(0);
+                while self.spare_len < count {
+                    if self.disk.waiting > 0 { self.finished(true); } else if !self.write_one() { die("all of them are full"); }
+                }
+            }
+
+            /// Start to write the compressed page that is next. False: no more can be waiting.
+            unsafe fn write_one(&mut self) -> bool {
+                if self.disk.waiting == QUEUE { return false; }
+                let mut b = self.swap_hand;
+                for _ in 0..self.blocks {
+                    if *self.owner.add(b) != NOBODY && !*self.busy.add(b) { break; }
+                    b = (b + 1) % self.blocks;
+                }
+                if *self.owner.add(b) == NOBODY || *self.busy.add(b) { return false; }
+                self.swap_hand = (b + 1) % self.blocks;
+                let count = size(self.entry(*self.owner.add(b))).div_ceil(BLOCK);
+                self.disk.open();
+                let slot = self.disk.slot(count);
+                let parts = self.disk.parts.add(self.disk.free_parts() * 32);
+                let (mut n, mut at) = (0, b as u32);
+                while at != NOBODY {
+                    let from = self.block(at);
+                    if n > 0 && (*parts.add(n - 1)).base.add((*parts.add(n - 1)).len) == from as *const u8 { (*parts.add(n - 1)).len += BLOCK; }
+                    else { *parts.add(n) = Part { base: from, len: BLOCK }; n += 1; }
+                    at = *self.next.add(at as usize);
+                }
+                self.seen.written += 1;
+                if self.disk.ring < 0 {
+                    if pwritev(self.disk.fd, parts, n as c_int, slot as i64 * BLOCK as i64) != (count * BLOCK) as isize { die("cannot write to the file"); }
+                    self.on_disk(b as u32, slot);
+                    return true;
+                }
+                *self.busy.add(b) = true;
+                self.disk.ahead += count;
+                self.disk.request(2, parts as u64, n as u32, slot, (b as u64) << 32 | slot as u64);
+                true
+            }
+
+            unsafe fn on_disk(&mut self, first: u32, slot: u32) {
+                let place = *self.owner.add(first as usize);
+                let n = size(self.entry(place));
+                self.set(place, DISK | (n as u64) << 32 | slot as u64);
+                self.drop_chain(first);
+            }
+
+            /// Take note of the pages that are in the file by now, or wait for one.
+            unsafe fn finished(&mut self, wait: bool) {
+                if wait { self.disk.submit(1); }
+                while let Some((id, result)) = self.disk.done() {
+                    let (first, slot) = ((id >> 32) as u32, id as u32);
+                    let count = size(self.entry(*self.owner.add(first as usize))).div_ceil(BLOCK);
+                    if result != (count * BLOCK) as i32 {
+                        *__errno_location() = if result < 0 { -result } else { 28 };
+                        die("cannot write to the file");
+                    }
+                    *self.busy.add(first as usize) = false;
+                    self.disk.ahead -= count;
+                    self.on_disk(first, slot);
+                }
+            }
+
+            /// The compressed page of a place, once it is not being written.
+            unsafe fn settled(&mut self, place: u32) -> u64 {
+                loop {
+                    let e = self.entry(place);
+                    if kind(e) != PACKED || !*self.busy.add(e as u32 as usize) { return e; }
+                    self.finished(true);
+                }
+            }
+
+            /// Uncompress the page of an entry.
+            unsafe fn fill(&mut self, e: u64, to: *mut u8, ring: bool) {
+                let (n, input) = (size(e), self.scratch);
+                if kind(e) == PACKED {
+                    let (mut b, mut at) = (e as u32, 0);
+                    while at < n { copy_nonoverlapping(self.block(b), input.add(at), BLOCK.min(n - at)); at += BLOCK; b = *self.next.add(b as usize); }
+                } else {
+                    self.seen.read += 1;
+                    let len = n.div_ceil(BLOCK) * BLOCK;
+                    if !ring || self.disk.ring < 0 { self.disk.read(e as u32, input, len); } else {
+                        let part = self.disk.parts.add(QUEUE * 32);
+                        *part = Part { base: input, len };
+                        if self.disk.waiting == QUEUE { self.finished(true); }
+                        self.disk.request(1, part as u64, 1, e as u32, u64::MAX);
+                        self.disk.submit(1);
+                        loop {
+                            // The writes that end meanwhile are noted later: this page is not one of them.
+                            if let Some(result) = self.disk.reading() {
+                                if result != len as i32 { *__errno_location() = -result.min(0); die("cannot read the file"); }
+                                break;
+                            }
+                            self.disk.submit(1);
+                        }
+                    }
+                }
+                if n == PAGE { copy_nonoverlapping(input, to, PAGE); } else { uncompress(input, n, to); }
+            }
+
+            /// Make a place ready to use, with its content.
+            unsafe fn bring(&mut self, place: u32) {
+                FAULTS.fetch_add(1, Relaxed);
+                let mut e = self.entry(place);
+                let f = match kind(e) {
+                    ACTIVE => {
+                        let f = e as u32;
+                        // If it is not armed, another thread was here before.
+                        if (*self.frames.add(f as usize)).armed {
+                            if mprotect(self.at(place), PAGE, 3) < 0 { die("cannot protect a page"); }
+                            (*self.pools.add(f as usize / POOL)).touches += 1;
+                            self.disarm(f);
+                            self.seen.touched += 1;
+                        }
+                        return;
+                    }
+                    KEPT => { let f = e as u32; self.unlink(f); f }
+                    _ => {
+                        let start = Instant::now();
+                        let f = self.frame();
+                        e = self.settled(place);
+                        if e == NONE { self.show(f, self.at(place)); } else {
+                            self.show(f, self.window);
+                            self.fill(e, self.window, true);
+                            self.discard(e);
+                            self.show(f, self.at(place));
+                            self.seen.unpacked += 1;
+                        }
+                        let ns = start.elapsed().as_nanos() as u64;
+                        let seen = &mut self.seen;
+                        (seen.pauses, seen.longest, seen.total) = (seen.pauses + 1, seen.longest.max(ns), seen.total + ns);
+                        f
+                    }
+                };
+                let x = &mut *self.frames.add(f as usize);
+                (x.place, x.used) = (place, true);
+                self.set(place, ACTIVE | f as u64);
+            }
+
+            /// Nobody needs the compressed page of an entry.
+            unsafe fn discard(&mut self, e: u64) {
+                match kind(e) {
+                    PACKED => self.drop_chain(e as u32),
+                    DISK => self.disk.free(e as u32, size(e).div_ceil(BLOCK)),
+                    _ => {}
+                }
+            }
+
+            /// The page of a place is empty.
+            unsafe fn release(&mut self, place: u32, keep: bool) {
+                let e = self.settled(place);
+                if kind(e) == ACTIVE {
+                    let f = e as u32;
+                    let armed = (*self.frames.add(f as usize)).armed;
+                    if armed { self.disarm(f); }
+                    self.give_back(f);
+                    if keep && !armed { return self.set(place, KEPT | f as u64); }
+                    (*self.frames.add(f as usize)).place = NOBODY;
+                    if keep { self.hide(place, 1); }
+                } else { self.discard(e); }
+                self.set(place, NONE);
+            }
+
+            /// In a child of a fork, the pages of memory are still those of the parent: use others.
+            unsafe fn bring_in_child(&mut self, place: u32) {
+                let e = self.entry(place);
+                let at = self.at(place);
+                match kind(e) {
+                    ACTIVE => { mprotect(at, PAGE, 1); }
+                    _ => {
+                        mmap(at, PAGE, 3, 0x32, -1, 0);
+                        self.scratch = room(PAGE);
+                        if e != NONE { self.fill(e, at, false); }
+                    }
+                }
+            }
+        }
+
+        // ---- faults
+
+        /// As the system has it.
+        #[repr(C)]
+        struct Action { handler: usize, mask: [u64; 16], flags: c_int, restorer: usize }
+        static mut BEFORE: Action = Action { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
+
+        unsafe fn catch_faults() {
+            let new = Action { handler: fault as extern "C" fn(c_int, *const c_void, *const c_void) as usize, mask: [0; 16], flags: 0x0800_0004, restorer: 0 };
+            sigaction(11, &new, &raw mut BEFORE);
+        }
+
+        extern "C" fn fault(signal: c_int, info: *const c_void, context: *const c_void) {
+            // SAFETY: the address of the fault is at the byte 16. What is not ours goes to the handler
+            // of Rust, that explains a stack overflow, or to the system.
+            unsafe {
+                let address = *(info.byte_add(16) as *const usize);
+                let errno = *__errno_location();
+                let place = address.wrapping_sub(REGION_AT.load(Relaxed)) / PAGE;
+                if place < PLACES {
+                    locked(|p| if getpid() == p.pid { p.bring(place as u32) } else { p.bring_in_child(place as u32) });
+                    *__errno_location() = errno;
+                } else if BEFORE.handler > 1 {
+                    let before: extern "C" fn(c_int, *const c_void, *const c_void) = std::mem::transmute(BEFORE.handler);
+                    before(signal, info, context);
+                } else { sigaction(11, &raw const BEFORE, null_mut()); }
+            }
+        }
+
+        // ---- the file, with io_uring if the system lets us
+
+        /// The most writes at a time.
+        const QUEUE: usize = 32;
+        const SQES: i64 = 0x1000_0000;
+
+        struct Disk {
+            fd: c_int,
+            ring: c_int,
+            sq: *mut u8,
+            cq: *mut u8,
+            entries: *mut u64,
+            /// Where the fields of the rings are.
+            off: [u32; 18],
+            /// 32 for each request, and one more for reading.
+            parts: *mut Part,
+            waiting: usize,
+            /// The free places in the file by size, linked by `after`.
+            slots: [u32; 33],
+            after: *mut u32,
+            end: u32,
+            /// Blocks of memory that will be free when what is waiting ends.
+            ahead: usize,
+        }
+
+        impl Disk {
+            unsafe fn open(&mut self) {
+                if self.fd >= 0 { return; }
+                let dir = getenv(c"KYLIX_SWAP".as_ptr());
+                let dir = if dir.is_null() { c"/var/tmp" } else { CStr::from_ptr(dir) };
+                // O_TMPFILE | O_RDWR | O_CLOEXEC: a file without a name, that ends with the process.
+                let direct = if cfg!(target_arch = "aarch64") { 0x10000 } else { 0x4000 };
+                let nameless = if cfg!(target_arch = "aarch64") { 0x404000 } else { 0x410000 } | 0x80002;
+                for flags in [nameless | direct, nameless] {
+                    self.fd = open(dir.as_ptr(), flags, 0o600);
+                    if self.fd >= 0 { break; }
+                }
+                if self.fd < 0 {
+                    // The same in two steps, where the file system does not have it.
+                    let mut name = [0u8; 512];
+                    let _ = std::io::Write::write_fmt(&mut &mut name[..511], format_args!("{}/kylix-{}", dir.to_str().unwrap_or("/var/tmp"), getpid()));
+                    for flags in [direct, 0] {
+                        self.fd = open(name.as_ptr().cast(), 0x800c2 | flags, 0o600);
+                        unlink(name.as_ptr().cast());
+                        if self.fd >= 0 { break; }
+                    }
+                }
+                if self.fd < 0 { die("all of them are full, and there is no file for the rest (KYLIX_SWAP=directory)"); }
+                (self.parts, self.after) = (room((QUEUE + 1) * 32), room(1 << 28));
+                self.start_ring();
+            }
+
+            unsafe fn start_ring(&mut self) {
+                let mut p = [0u32; 30];
+                let ring = syscall(425, 2 * QUEUE, p.as_mut_ptr()) as c_int;
+                // Containers often forbid it. The first feature is one mapping for both rings.
+                if ring < 0 || p[5] & 1 == 0 { return; }
+                self.off.copy_from_slice(&[&p[10..19], &p[20..29]].concat_array());
+                let len = (p[10 + 6] as usize + p[0] as usize * 4).max(p[20 + 5] as usize + p[1] as usize * 16);
+                self.sq = mmap(null_mut(), len, 3, 0x8001, ring, 0);
+                self.entries = mmap(null_mut(), p[0] as usize * 64, 3, 0x8001, ring, SQES) as *mut u64;
+                if self.sq as isize == -1 || self.entries as isize == -1 { return; }
+                self.cq = self.sq;
+                self.ring = ring;
+            }
+
+            unsafe fn sq(&self, field: usize) -> *mut u32 { self.sq.add(self.off[field] as usize) as *mut u32 }
+            unsafe fn cq(&self, field: usize) -> *mut u32 { self.cq.add(self.off[9 + field] as usize) as *mut u32 }
+
+            /// The parts of a request are read by the system when it is submitted, which is soon.
+            unsafe fn free_parts(&self) -> usize { if self.ring < 0 { 0 } else { *self.sq(1) as usize % QUEUE } }
+
+            /// Add a request (1 is readv and 2 writev), to be submitted.
+            unsafe fn request(&mut self, op: u64, parts: u64, n: u32, slot: u32, id: u64) {
+                let tail = *self.sq(1);
+                let i = tail & *self.sq(2);
+                let e = self.entries.add(i as usize * 8);
+                e.write_bytes(0, 8);
+                *e = op | (self.fd as u64) << 32;
+                *e.add(1) = slot as u64 * BLOCK as u64;
+                *e.add(2) = parts;
+                *e.add(3) = n as u64;
+                *e.add(4) = id;
+                *self.sq(6).add(i as usize) = i;
+                AtomicU32::from_ptr(self.sq(1)).store(tail.wrapping_add(1), Release);
+                self.waiting += 1;
+            }
+
+            /// Submit what was added, and wait for `min` answers.
+            unsafe fn submit(&mut self, min: u32) {
+                if self.ring < 0 { return; }
+                loop {
+                    let new = (*self.sq(1)).wrapping_sub(AtomicU32::from_ptr(self.sq(0)).load(Acquire));
+                    if new == 0 && (min == 0 || self.answers() > 0) { return; }
+                    if syscall(426, self.ring, new, min, (min > 0) as c_int, null::<u8>(), 0usize) >= 0 { return; }
+                    if !matches!(*__errno_location(), 4 | 11 | 16) { die("io_uring"); }
+                }
+            }
+
+            unsafe fn answers(&self) -> u32 { AtomicU32::from_ptr(self.cq(1)).load(Acquire).wrapping_sub(*self.cq(0)) }
+
+            /// The next answer: its number and its result.
+            unsafe fn done(&mut self) -> Option<(u64, i32)> {
+                if self.answers() == 0 { return None; }
+                let head = *self.cq(0);
+                let e = (self.cq(5) as *const u64).add(((head & *self.cq(2)) * 2) as usize);
+                let answer = (*e, *e.add(1) as i32);
+                AtomicU32::from_ptr(self.cq(0)).store(head.wrapping_add(1), Release);
+                self.waiting -= 1;
+                Some(answer)
+            }
+
+            /// The answer of the read, if it is there. It takes the place of the first one, that waits.
+            unsafe fn reading(&mut self) -> Option<i32> {
+                let (head, mask, n) = (*self.cq(0), *self.cq(2), self.answers());
+                let at = |i: u32| (self.cq(5) as *mut u64).add((((head.wrapping_add(i)) & mask) * 2) as usize);
+                let i = (0..n).find(|i| *at(*i) == u64::MAX)?;
+                if i > 0 { let (a, b) = (at(0), at(i)); std::ptr::swap(a, b); std::ptr::swap(a.add(1), b.add(1)); }
+                self.done().map(|d| d.1)
+            }
+
+            unsafe fn read(&self, slot: u32, to: *mut u8, len: usize) {
+                extern "C" { fn preadv(fd: c_int, parts: *const Part, n: c_int, offset: i64) -> isize; }
+                if preadv(self.fd, &Part { base: to, len }, 1, slot as i64 * BLOCK as i64) != len as isize { die("cannot read the file"); }
+            }
+
+            /// A place in the file for some blocks.
+            unsafe fn slot(&mut self, count: usize) -> u32 {
+                let slot = self.slots[count];
+                if slot != NOBODY { self.slots[count] = *self.after.add(slot as usize); return slot; }
+                self.end += count as u32;
+                if self.end >= 1 << 28 { die("the file is too big"); }
+                self.end - count as u32
+            }
+            unsafe fn free(&mut self, slot: u32, count: usize) {
+                *self.after.add(slot as usize) = self.slots[count];
+                self.slots[count] = slot;
+            }
+        }
+
+        trait ConcatArray { fn concat_array(&self) -> [u32; 18]; }
+        impl ConcatArray for [&[u32]; 2] {
+            fn concat_array(&self) -> [u32; 18] { std::array::from_fn(|i| self[i / 9][i % 9]) }
+        }
+
+        // ---- compression: the format of LZ4 blocks, with matches up to 64 KB before
+
+        const HASH: usize = 13;
+
+        /// The size of a page compressed, or 0 if it is more than `limit`.
+        unsafe fn compress(from: *const u8, to: *mut u8, limit: usize, table: *mut u32) -> usize {
+            let word = |i: usize| (from.add(i) as *const u64).read_unaligned();
+            table.write_bytes(0, 1 << HASH);
+            let (mut i, mut start, mut out) = (1, 0, 0);
+            let mut emit = |start: usize, end: usize, matched: usize, distance: usize| {
+                let n = end - start;
+                if out + n + n / 255 + matched / 255 + 8 > limit { return None; }
+                let token = out;
+                out += 1;
+                let mut long = |mut n: usize| if n >= 15 { n -= 15; while n >= 255 { *to.add(out) = 255; out += 1; n -= 255; } *to.add(out) = n as u8; out += 1; };
+                long(n);
+                copy_nonoverlapping(from.add(start), to.add(out), n);
+                out += n;
+                if matched == 0 { *to.add(token) = (n.min(15) << 4) as u8; return Some(out); }
+                (to.add(out) as *mut u16).write_unaligned((distance as u16).to_le());
+                out += 2;
+                let mut long = |mut n: usize| if n >= 15 { n -= 15; while n >= 255 { *to.add(out) = 255; out += 1; n -= 255; } *to.add(out) = n as u8; out += 1; };
+                long(matched - 4);
+                *to.add(token) = (n.min(15) << 4 | (matched - 4).min(15)) as u8;
+                Some(out)
+            };
+            while i + 12 < PAGE {
+                let x = word(i);
+                let slot = table.add(((x << 24).wrapping_mul(889_523_592_379) >> (64 - HASH)) as usize);
+                let mut old = std::mem::replace(&mut *slot, i as u32) as usize;
+                if i - old > 0xffff || word(old) as u32 != x as u32 { i += 1 + ((i - start) >> 6); continue; }
+                while i > start && old > 0 && *from.add(i - 1) == *from.add(old - 1) { i -= 1; old -= 1; }
+                let mut n = 4;
+                while i + n + 8 <= PAGE {
+                    let diff = word(i + n) ^ word(old + n);
+                    if diff != 0 { n += diff.trailing_zeros() as usize / 8; break; }
+                    n += 8;
+                }
+                if emit(start, i, n, i - old).is_none() { return 0; }
+                i += n;
+                start = i;
+            }
+            emit(start, PAGE, 0, 0).unwrap_or(0)
+        }
+
+        unsafe fn uncompress(from: *const u8, len: usize, to: *mut u8) {
+            let (mut i, mut out) = (0, 0);
+            loop {
+                let token = *from.add(i);
+                i += 1;
+                let mut length = |n: u8| {
+                    let mut n = n as usize;
+                    if n == 15 { loop { let b = *from.add(i); i += 1; n += b as usize; if b < 255 { break; } } }
+                    n
+                };
+                let n = length(token >> 4);
+                copy_nonoverlapping(from.add(i), to.add(out), n);
+                i += n;
+                out += n;
+                if i >= len { return; }
+                let old = to.add(out - u16::from_le((from.add(i) as *const u16).read_unaligned()) as usize);
+                i += 2;
+                let mut length = |n: u8| {
+                    let mut n = n as usize;
+                    if n == 15 { loop { let b = *from.add(i); i += 1; n += b as usize; if b < 255 { break; } } }
+                    n
+                };
+                let n = length(token & 15) + 4;
+                let end = to.add(out + n);
+                // What is repeated gets longer with each copy.
+                while to.add(out) < end {
+                    let part = (to.add(out).offset_from(old) as usize).min(end.offset_from(to.add(out)) as usize);
+                    copy_nonoverlapping(old, to.add(out), part);
+                    out += part;
+                }
+            }
+        }
+
+        // ---- calls to the system: it does not bring the pages, so they have to be there before.
+        // These names go before the ones of the C library, also for the standard library of Rust.
+
+        /// Bring all the memory that a call will use.
+        unsafe fn ready(parts: impl Fn(&dyn Fn(*const u8, usize))) {
+            let region = REGION_AT.load(Relaxed);
+            if region == 1 << 63 { return; }
+            for _ in 0..100 {
+                let faults = FAULTS.load(Relaxed);
+                parts(&|at, len| {
+                    if len == 0 || (at as usize).wrapping_sub(region) >= REGION { return; }
+                    let mut i = at as usize & !(PAGE - 1);
+                    while i < at as usize + len { (i.max(at as usize) as *const u8).read_volatile(); i += PAGE; }
+                });
+                // Bringing one may have taken another away.
+                if FAULTS.load(Relaxed) == faults { return; }
+            }
+        }
+        unsafe fn text(touch: &dyn Fn(*const u8, usize), s: *const c_char) { if !s.is_null() { touch(s.cast(), 1); touch(s.cast(), CStr::from_ptr(s).count_bytes() + 1); } }
+        unsafe fn texts(touch: &dyn Fn(*const u8, usize), mut list: *const *const c_char) {
+            while !list.is_null() && !(*list).is_null() { text(touch, *list); touch(list.cast(), 16); list = list.add(1); }
+        }
+        /// More than this at a time could be more than there is.
+        const MOST: usize = 1 << 20;
+
+        macro_rules! calls {
+            ($(fn $name:ident($($a:ident: $t:ty),*) -> $r:ty { $($body:tt)* })*) => { $(
+                #[no_mangle]
+                #[allow(suspicious_runtime_symbol_definitions)]
+                unsafe extern "C" fn $name($($a: $t),*) -> $r {
+                    static REAL: AtomicUsize = AtomicUsize::new(0);
+                    let mut real = REAL.load(Relaxed);
+                    if real == 0 {
+                        real = dlsym(-1isize as *mut c_void, concat!(stringify!($name), "\0").as_ptr().cast()) as usize;
+                        REAL.store(real, Relaxed);
+                    }
+                    let real: unsafe extern "C" fn($($t),*) -> $r = std::mem::transmute(real);
+                    calls!(@ real, $($body)*)
+                }
+            )* };
+            (@ $real:ident, |$touch:ident| $ready:expr; $($arg:expr),*) => {{ ready(|$touch| $ready); $real($($arg),*) }};
+        }
+        type B = *const u8;
+        calls! {
+            fn read(fd: c_int, b: B, n: usize) -> isize { |t| t(b, n.min(MOST)); fd, b, n.min(MOST) }
+            fn write(fd: c_int, b: B, n: usize) -> isize { |t| t(b, n.min(MOST)); fd, b, n.min(MOST) }
+            fn pread64(fd: c_int, b: B, n: usize, at: i64) -> isize { |t| t(b, n.min(MOST)); fd, b, n.min(MOST), at }
+            fn pwrite64(fd: c_int, b: B, n: usize, at: i64) -> isize { |t| t(b, n.min(MOST)); fd, b, n.min(MOST), at }
+            fn recv(fd: c_int, b: B, n: usize, flags: c_int) -> isize { |t| t(b, n.min(MOST)); fd, b, n.min(MOST), flags }
+            fn send(fd: c_int, b: B, n: usize, flags: c_int) -> isize { |t| t(b, n.min(MOST)); fd, b, n.min(MOST), flags }
+            fn recvfrom(fd: c_int, b: B, n: usize, flags: c_int, a: B, l: B) -> isize { |t| { t(b, n.min(MOST)); t(a, 1); t(l, 4) }; fd, b, n.min(MOST), flags, a, l }
+            fn sendto(fd: c_int, b: B, n: usize, flags: c_int, a: B, l: u32) -> isize { |t| { t(b, n.min(MOST)); t(a, l as usize) }; fd, b, n.min(MOST), flags, a, l }
+            fn readv(fd: c_int, v: *const Part, n: c_int) -> isize { |t| { t(v.cast(), n as usize * 16); for i in 0..n as usize { let p = &*v.add(i); t(p.base, p.len); } }; fd, v, n }
+            fn writev(fd: c_int, v: *const Part, n: c_int) -> isize { |t| { t(v.cast(), n as usize * 16); for i in 0..n as usize { let p = &*v.add(i); t(p.base, p.len); } }; fd, v, n }
+            fn poll(v: B, n: usize, ms: c_int) -> c_int { |t| t(v, n * 8); v, n, ms }
+            fn getsockopt(fd: c_int, level: c_int, name: c_int, b: B, l: *const u32) -> c_int { |t| { t(l.cast(), 4); t(b, *l as usize) }; fd, level, name, b, l }
+            fn setsockopt(fd: c_int, level: c_int, name: c_int, b: B, l: u32) -> c_int { |t| t(b, l as usize); fd, level, name, b, l }
+            fn getrandom(b: B, n: usize, flags: u32) -> isize { |t| t(b, n.min(MOST)); b, n.min(MOST), flags }
+            fn execvp(file: *const c_char, args: *const *const c_char) -> c_int { |t| { text(t, file); texts(t, args) }; file, args }
+            fn posix_spawnp(pid: B, file: *const c_char, actions: B, attr: B, args: *const *const c_char, env: *const *const c_char) -> c_int
+                { |t| { text(t, file); texts(t, args); texts(t, env) }; pid, file, actions, attr, args, env }
+        }
+
+        // ---- the blocks. As in `pages`, but what is known of a page is not in it, so it can be far.
+
+        /// The blocks of more than 1024 bytes in a page: how many there are of each size.
+        const PARTS: [usize; 22] = [112, 96, 80, 64, 56, 48, 40, 32, 28, 24, 20, 16, 14, 12, 10, 8, 7, 6, 5, 4, 3, 2];
+        const SIZES: [usize; 22] = { let (mut s, mut i) = ([0; 22], 0); while i < 22 { s[i] = PAGE / PARTS[i] & !15; i += 1; } s };
+        /// The small sizes: in steps of 16 up to 256, 32 up to 512 and 64 up to 1024. Each size has a page
+        /// that is not full, and these are big.
+        const SMALL: usize = 33;
+        const STEPS: [u8; 65] = { let (mut t, mut i) = ([1; 65], 1); while i <= 64 { t[i] = if i <= 16 { i } else if i <= 32 { 16 + (i - 15) / 2 } else { 24 + (i - 29) / 4 } as u8; i += 1; } t };
+        const CLASSES: usize = SMALL + SIZES.len();
+        /// The class of what needs whole pages, and the sizes for that: 4 for each power of two.
+        const WHOLE: u16 = 255;
+        const SPANS: usize = 80;
+
+        struct Info {
+            free: *mut u8,
+            used: u32,
+            class: u16,
+            full: bool,
+            /// The part that never had blocks, up to `end`. Of whole pages, `end` is the size.
+            rest: usize,
+            end: usize,
+            next: *mut Info,
+            prev: *mut Info,
+        }
+
+        pub struct Pools {
+            base: usize,
+            info: *mut Info,
+            current: [*mut Info; CLASSES],
+            partial: [*mut Info; CLASSES],
+            /// Places without a page.
+            empty: *mut Info,
+            /// The places never used are between these.
+            fresh: usize,
+            top: usize,
+            spans: [*mut Info; SPANS],
+        }
+
+        struct Sentinel(UnsafeCell<Info>);
+        // SAFETY: only the thread of the VM uses it.
+        unsafe impl Sync for Sentinel {}
+        static NO_PAGE: Sentinel = Sentinel(UnsafeCell::new(Info { free: null_mut(), used: 1, class: 0, full: false, rest: 0, end: 0, next: null_mut(), prev: null_mut() }));
+        static POOLS: Global<Pools> = Global(UnsafeCell::new(Pools {
+            base: 0, info: null_mut(), current: [NO_PAGE.0.get(); CLASSES], partial: [null_mut(); CLASSES], empty: null_mut(), fresh: 0, top: HEAP,
+            spans: [null_mut(); SPANS],
+        }));
+
+        const _: () = { let mut i = 1; while i <= 64 { let c = STEPS[i] as usize; assert!(class_size(c) >= i * 16 && class_size(c - 1) < i * 16); i += 1; } };
+        fn class(size: usize) -> usize { if size <= 1024 { STEPS[size / 16] as usize } else { SMALL + SIZES.partition_point(|s| *s < size) } }
+        const fn class_size(c: usize) -> usize { match c { 0..=16 => c * 16, 17..=24 => (c - 8) * 32, 25..SMALL => (c - 16) * 64, _ => SIZES[c - SMALL] } }
+        /// The class of a number of pages, and how many it has.
+        fn span(n: usize) -> (usize, usize) {
+            if n <= 8 { return (n, n); }
+            let shift = n.ilog2() as usize - 2;
+            let quarters = (n - 1 >> shift) + 1;
+            (shift * 4 + quarters, quarters << shift)
+        }
+
+        impl Pools {
+            #[inline(always)]
+            pub fn the() -> *mut Self { POOLS.0.get() }
+            unsafe fn number(&self, i: *mut Info) -> usize { i.offset_from(self.info) as usize }
+
+            #[inline(always)]
+            unsafe fn take(&mut self, c: usize) -> *mut u8 {
+                let page = self.current[c];
+                let block = (*page).free;
+                if block.is_null() { return self.refill(c); }
+                (*page).free = *(block as *mut *mut u8);
+                (*page).used += 1;
+                block
+            }
+
+            #[cold]
+            #[inline(never)]
+            unsafe fn refill(&mut self, c: usize) -> *mut u8 {
+                loop {
+                    let page = self.current[c];
+                    if !(*page).free.is_null() { return self.take(c); }
+                    let size = class_size(c);
+                    if (*page).rest < (*page).end {
+                        let end = ((*page).rest + size.max(4096 / size * size)).min((*page).end);
+                        let mut at = end;
+                        while at > (*page).rest {
+                            at -= size;
+                            *(at as *mut *mut u8) = (*page).free;
+                            (*page).free = at as *mut u8;
+                        }
+                        (*page).rest = end;
+                        return self.take(c);
+                    }
+                    (*page).full = true;
+                    // Better one that is not compressed, if it is easy to find.
+                    let mut next = self.partial[c];
+                    let mut other = next;
+                    for _ in 0..8 {
+                        if other.is_null() { break; }
+                        if kind((*PAGER.0.get()).entry(self.number(other) as u32)) == ACTIVE { next = other; break; }
+                        other = (*other).next;
+                    }
+                    if next.is_null() { next = self.page(c); } else { self.unlink(next); }
+                    if next.is_null() { return null_mut(); }
+                    self.current[c] = next;
+                }
+            }
+
+            unsafe fn page(&mut self, c: usize) -> *mut Info {
+                let page = if !self.empty.is_null() { let p = self.empty; self.empty = (*p).next; p }
+                    else if self.fresh < self.top { self.fresh += 1; self.info.add(self.fresh - 1) }
+                    else { return null_mut() };
+                let place = self.number(page);
+                locked(|p| p.bring(place as u32));
+                let (start, size) = (self.base + place * PAGE, class_size(c));
+                page.write(Info { free: null_mut(), used: 0, class: c as u16, full: false, rest: start, end: start + PAGE / size * size, next: null_mut(), prev: null_mut() });
+                page
+            }
+
+            unsafe fn unlink(&mut self, page: *mut Info) {
+                let (next, prev) = ((*page).next, (*page).prev);
+                if prev.is_null() { self.partial[(*page).class as usize] = next; } else { (*prev).next = next; }
+                if !next.is_null() { (*next).prev = prev; }
+            }
+
+            #[cold]
+            #[inline(never)]
+            unsafe fn changed(&mut self, page: *mut Info) {
+                let c = (*page).class as usize;
+                if (*page).full {
+                    (*page).full = false;
+                    let first = self.partial[c];
+                    (*page).prev = null_mut();
+                    (*page).next = first;
+                    if !first.is_null() { (*first).prev = page; }
+                    self.partial[c] = page;
+                }
+                if (*page).used == 0 && page != self.current[c] {
+                    self.unlink(page);
+                    (*page).next = self.empty;
+                    self.empty = page;
+                    let place = self.number(page) as u32;
+                    locked(|p| p.release(place, true));
+                }
+            }
+
+            /// Whole pages. They get their memory when they are used.
+            #[cold]
+            unsafe fn whole(&mut self, size: usize) -> *mut u8 {
+                let (class, pages) = span(size.div_ceil(PAGE));
+                if class >= SPANS { return null_mut(); }
+                let mut first = self.spans[class];
+                if !first.is_null() { self.spans[class] = (*first).next; } else {
+                    if self.top - self.fresh < pages { return null_mut(); }
+                    self.top -= pages;
+                    first = self.info.add(self.top);
+                }
+                (*first).class = WHOLE;
+                (*first).end = size;
+                (self.base + self.number(first) * PAGE) as *mut u8
+            }
+
+            #[cold]
+            unsafe fn free_whole(&mut self, first: *mut Info) {
+                let ((class, _), place, n) = (span((*first).end.div_ceil(PAGE)), self.number(first) as u32, (*first).end.div_ceil(PAGE));
+                locked(|p| {
+                    for i in 0..n as u32 { if p.entry(place + i) != NONE { p.release(place + i, false); } }
+                    p.hide(place, n);
+                });
+                (*first).next = self.spans[class];
+                self.spans[class] = first;
+            }
+        }
+
+        impl Allocator for Pools {
+            unsafe fn start(&mut self, region: usize) {
+                self.base = region;
+                self.info = room(HEAP);
+                (*PAGER.0.get()).start(region, WANTED.load(Relaxed));
+            }
+
+            #[inline(always)]
+            unsafe fn alloc(&mut self, size: usize) -> *mut u8 {
+                if size <= 1024 { self.take(STEPS[size / 16] as usize) } else if size <= PAGE / 2 { self.take(class(size)) } else { self.whole(size) }
+            }
+
+            #[inline(always)]
+            unsafe fn free(&mut self, block: *mut u8) {
+                let page = self.info.add((block as usize - self.base) / PAGE);
+                if (*page).class == WHOLE { return self.free_whole(page); }
+                *(block as *mut *mut u8) = (*page).free;
+                (*page).free = block;
+                (*page).used -= 1;
+                if (*page).used == 0 || (*page).full { self.changed(page); }
+            }
+
+            unsafe fn fits(&self, block: *mut u8, size: usize) -> bool {
+                let page = self.info.add((block as usize - self.base) / PAGE);
+                if (*page).class == WHOLE { size > PAGE / 2 && size.div_ceil(PAGE) == (*page).end.div_ceil(PAGE) }
+                else { size <= PAGE / 2 && class(size) == (*page).class as usize }
+            }
+
+            unsafe fn sparse(&self, block: *mut u8) -> bool {
+                let page = self.info.add((block as usize - self.base) / PAGE);
+                let c = (*page).class as usize;
+                c != WHOLE as usize && page != self.current[c] && (*page).used as usize * class_size(c) < PAGE / 2
+                    && kind((*PAGER.0.get()).entry(self.number(page) as u32)) == ACTIVE
+            }
+        }
+
+        /// The number of pools to start with.
+        static WANTED: AtomicUsize = AtomicUsize::new(0);
+        /// Whether the number of pools can be.
+        pub fn want(pools: usize) -> bool { WANTED.store(pools, Relaxed); (4..=REGION / PAGE / POOL).contains(&pools) }
+
+        /// Addresses for the table of lists, whose pages come from the pools too. Null: there are no pools.
+        pub fn table() -> *mut u8 { match REGION_AT.load(Relaxed) { r if r == 1 << 63 => null_mut(), r => (r + HEAP * PAGE) as *mut u8 } }
+
+        /// What happened, for KYLIX_POOLS_REPORT.
+        pub fn report() {
+            if REGION_AT.load(Relaxed) == 1 << 63 { return; }
+            // SAFETY: with the lock.
+            unsafe {
+                let (s, active, free, blocks, spare, end, ring) = locked(|p| (p.seen, p.active, p.free_len, p.blocks, p.spare_len, p.disk.end, p.disk.ring >= 0));
+                let mb = |n: usize| n as f64 / (1 << 20) as f64;
+                eprintln!("pools: active {:.0} MB ({:.0} free), compressed {:.0} MB ({:.0} free), file {:.0} MB{}", mb(active * PAGE), mb(free * PAGE),
+                    mb(blocks * BLOCK), mb(spare * BLOCK), mb(end as usize * BLOCK), if ring { " with io_uring" } else { "" });
+                eprintln!("pools: {} pages compressed to {:.0}%, {} uncompressed, {} written, {} read, {} watched and used", s.packed,
+                    s.bytes as f64 * 100.0 / (s.packed.max(1) * PAGE as u64) as f64, s.unpacked, s.written, s.read, s.touched);
+                eprintln!("pools: {} pages needed, {:.0} us each, the longest {:.0} us", s.pauses, s.total as f64 / 1e3 / s.pauses.max(1) as f64, s.longest as f64 / 1e3);
+            }
+        }
+    }
+    pub use pools::{report, table, TABLE};
+    use pools::Pools;
 }
 
 #[global_allocator]
@@ -901,7 +1959,9 @@ mod list {
     pub fn init() {
         // SAFETY: a new private mapping: readable, writable, anonymous and without reserve.
         unsafe {
-            let table = mmap(std::ptr::null_mut(), ROWS * std::mem::size_of::<Row>(), 3, 0x4022, -1, 0);
+            const _: () = assert!(ROWS * std::mem::size_of::<Row>() <= super::memory::TABLE);
+            let mut table = super::memory::table();
+            if table.is_null() { table = mmap(std::ptr::null_mut(), ROWS * std::mem::size_of::<Row>(), 3, 0x4022, -1, 0); }
             if table as isize == -1 { eprintln!("no addresses for the table of lists"); std::process::exit(1); }
             TABLE = table as *mut Row;
         }
@@ -6841,15 +7901,17 @@ const ERTS: &str = "erts-17.1.4";
 const STACK: usize = 16 << 30;
 
 fn main() {
-    let spawn = |size| std::thread::Builder::new().stack_size(size).spawn(start);
+    let spawn = |size| std::thread::Builder::new().stack_size(size).spawn(move || start(size));
     let vm = spawn(STACK).or_else(|_| spawn(256 << 20)).expect("no memory for the stack");
     // Signals interrupt the wait of the VM, not this one.
     signals::block();
     if vm.join().is_err() { std::process::exit(101); }
 }
 
-fn start() {
-    memory::init();
+fn start(stack: usize) {
+    let role = env::args_os().next().map(|a| Path::new(&a).file_name().unwrap_or_default().to_owned()).unwrap_or_default();
+    memory::init(!["epmd", "memsup", "cpu_sup"].iter().any(|n| role == *n), stack);
+    drop(role);
     list::init();
     let mut args: Vec<String> = env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
     let program = args.remove(0);
@@ -7041,6 +8103,7 @@ fn run_erl(program: &str, name: &str, args: Vec<String>) {
         }
         std::process::exit(1);
     }
+    if env::var_os("KYLIX_POOLS_REPORT").is_some() { memory::report(); }
     std::process::exit(vm.halted.unwrap_or(0));
 }
 

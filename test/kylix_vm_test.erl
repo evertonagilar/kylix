@@ -1,5 +1,5 @@
 -module(kylix_vm_test).
--export([main/1, run/0, ring_node/2,
+-export([main/1, run/0, pools_child/0, ring_node/2,
          init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2,
          sup_init/1, worker_start/1]).
 
@@ -37,6 +37,7 @@ run() ->
         {raise_class, fun test_raise_class/0},
         {huge_terms, fun test_huge_terms/0},
         {memory_returned, fun test_memory_returned/0},
+        {pools, fun test_pools/0},
         {binary_parts, fun test_binary_parts/0},
         {table_rows, fun test_table_rows/0},
         {list_pieces, fun test_list_pieces/0},
@@ -494,11 +495,47 @@ test_huge_terms() ->
 %% The memory of a peak goes back to the system some seconds after it.
 test_memory_returned() ->
     {Pid, Ref} = spawn_monitor(fun() -> L = [{I, I} || I <- lists:seq(1, 1000000)], exit({peak, rss_kb(), length(L)}) end),
-    receive {'DOWN', Ref, process, Pid, {peak, Peak, 1000000}} -> returned(Peak - 80000, 20) end.
+    receive {'DOWN', Ref, process, Pid, {peak, Peak, 1000000}} ->
+        %% With pools, the VM has the same memory all the time.
+        returned(case os:getenv("KYLIX_POOLS") of false -> Peak - 80000; Pools -> list_to_integer(Pools) * 2048 + 20000 end, 20)
+    end.
 
 returned(Limit, N) when N > 0 ->
     timer:sleep(500),
     case rss_kb() < Limit of true -> ok; false -> returned(Limit, N - 1) end.
+
+%% Several times more data than memory, in a VM with 8 pools (16 MB): pages are compressed and go to
+%% a file, and what comes back is the same. Also what the system reads and writes.
+test_pools() ->
+    Erl = filename:join([code:root_dir(), "bin", "erl"]),
+    Out = os:cmd("KYLIX_POOLS_REPORT=1 " ++ Erl ++ " -pools 8 -pa " ++ filename:dirname(code:which(?MODULE)) ++ " -noinput -run kylix_vm_test pools_child 2>&1"),
+    {match, [Written]} = re:run(Out, "the same\\n(?s).* (\\d+) written", [{capture, all_but_first, list}]),
+    true = list_to_integer(Written) > 0,
+    ok.
+
+pools_child() ->
+    Data = fun(I) ->
+        {[{J, I * J, J * 1.5, integer_to_binary(I * J)} || J <- lists:seq(1, 3000)], maps:from_list([{J * I, [J, a, <<J:64, I:64>>]} || J <- lists:seq(1, 1500)]),
+         << <<(erlang:phash2({I, J})):32>> || J <- lists:seq(1, 50000) >>}
+    end,
+    Loop = fun Loop(I, D) -> receive
+        {check, P} -> D = Data(I), P ! {self(), ok}, Loop(I, D);
+        {file, P, Name} -> B = element(3, D), ok = file:write_file(Name, [B, <<I:32>>, B]), {ok, <<B:200000/binary, I:32, B/binary>>} = file:read_file(Name), P ! {self(), ok}, Loop(I, D);
+        stop -> ok
+    end end,
+    T = ets:new(t, []),
+    Ps = [begin ets:insert(T, {I, Data(-I)}), spawn(fun() -> Loop(I, Data(I)) end) end || I <- lists:seq(1, 25)],
+    Ask = fun(P, M) -> P ! M, receive {P, ok} -> ok end end,
+    File = "/tmp/kylix_pools_" ++ os:getpid(),
+    [begin
+        [Ask(P, {check, self()}) || P <- Ps], [Ask(P, {file, self(), File}) || P <- Ps],
+        true = lists:all(fun(I) -> ets:lookup(T, I) =:= [{I, Data(-I)}] end, lists:seq(1, 25)),
+        "a b\n" = os:cmd("echo a b")
+    end || _ <- [1, 2]],
+    ok = file:delete(File),
+    [P ! stop || P <- Ps], ets:delete(T),
+    io:format("the same~n"),
+    halt().
 
 %% Parts at any bit of binaries around 64 bytes, where the way to keep them changes.
 test_binary_parts() ->

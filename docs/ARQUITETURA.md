@@ -271,10 +271,11 @@ O módulo `memory`, no início do arquivo, define a interface `Allocator` e os a
 | Nome | O que é |
 |---|---|
 | `pages` | O padrão, descrito abaixo |
+| `pools` | Memória fixa, reservada na partida. Descrito em "Pools de páginas" |
 | `malloc` | O do sistema, para comparar |
 | `check` | Para achar erros no código `unsafe`. Para a VM se um bloco é liberado duas vezes ou escrito depois de liberado |
 
-A interface tem cinco funções: `start`, `alloc`, `free`, `tick`, chamada uma vez por segundo, e `sparse`, que diz se vale a pena tirar um bloco de onde está. **Para testar um algoritmo novo**, implemente a interface e acrescente uma linha na lista `allocators!`. O que é comum fica fora dela: blocos com mais de 1024 bytes, outras threads e a reserva de endereços. A escolha não usa ponteiros de função e não mudou os tempos medidos.
+A interface tem seis funções: `start`, `alloc`, `free`, `tick`, chamada uma vez por segundo, `sparse`, que diz se vale a pena tirar um bloco de onde está, e `fits`, que diz se um bloco também serve para outro tamanho. **Para testar um algoritmo novo**, implemente a interface e acrescente uma linha na lista `allocators!`. O que é comum fica fora dela: blocos com mais de 1024 bytes, outras threads e a reserva de endereços. A escolha não usa ponteiros de função e não mudou os tempos medidos.
 
 O alocador `pages` segue a ideia do mimalloc:
 
@@ -283,6 +284,29 @@ O alocador `pages` segue a ideia do mimalloc:
 - **Devolução.** A página conta os blocos em uso, então a VM sabe quando ela fica vazia. A cada segundo, `memory::tick` devolve ao sistema as páginas vazias que não fizeram falta desde a vez anterior, até 128 MB por vez para não causar pausa.
 - **Threads.** Só a thread da VM usa as páginas. Um bloco liberado por outra entra numa fila que o `tick` recolhe.
 - **Limite.** Só os blocos das listas mudam de lugar. Uma página com um só bloco de outro tipo continua ocupada.
+
+#### Pools de páginas
+
+Com `KYLIX_POOLS=N`, ou `erl -pools N`, a VM reserva N pools de 2 MB na partida e **não pede mais memória ao sistema**. Cada pool tem 16 páginas de 128 KB. 70% dos pools são ativos, onde ficam os blocos, e 30% são de compactação. O mínimo é 4. Se a máquina ou o contêiner não tem essa memória disponível, a VM avisa e não inicia.
+
+Um bloco nunca muda de endereço, mas a página de RAM atrás do endereço muda. É o que um sistema operacional faz com a memória virtual, aqui dentro da VM (`mod pools`):
+
+1. **Enquanto há página livre**, nada mais acontece, e o custo é zero.
+2. **Quando restam menos de 1/8 das páginas ativas**, a VM passa a observar parte dos pools: ela protege as páginas, e o primeiro uso de cada uma gera uma falha (`SIGSEGV`), que é contada.
+3. **Quando não há página livre**, `evict` escolhe o pool observado com menos usos por tempo e compacta 4 páginas que ninguém tocou. A compressão usa o formato LZ4.
+4. **Quando os pools de compactação enchem**, as páginas compactadas mais antigas vão para um arquivo. A gravação começa antes de faltar espaço e corre em paralelo.
+5. **Quando alguém usa uma página que saiu**, a falha chama `bring`, que a traz de volta, e a instrução continua como se nada tivesse acontecido.
+
+O arquivo fica em `/var/tmp`, ou na pasta de `KYLIX_SWAP`. Ele não tem nome e desaparece com o processo. A E/S usa `io_uring` com `O_DIRECT`. O Docker proíbe `io_uring` na configuração padrão, e nesse caso a VM usa `pwritev` e `preadv`.
+
+Pontos a conhecer ao mexer nesse código:
+
+- **O paginador não toca na memória que administra**, nem usa o alocador global. Por isso ele pode rodar dentro do tratador de sinal, em qualquer ponto do programa.
+- **O kernel não traz páginas de volta.** Uma chamada como `read` com um endereço de página ausente falharia com `EFAULT`. O módulo define `read`, `write`, `recvfrom`, `poll` e outras com os nomes da biblioteca C, e cada uma traz as páginas antes de chamar a original. Uma chamada nova que recebe um ponteiro para o heap precisa entrar na lista `calls!`.
+- **Fork.** As páginas são compartilhadas com o processo filho até o `exec`, então o filho usa cópias próprias (`bring_in_child`).
+- **O que fica fora dos pools:** o executável, a pilha da VM, usada por termos com muitos níveis e devolvida a cada segundo, bibliotecas como a OpenSSL e as tabelas do próprio paginador.
+
+`KYLIX_POOLS_REPORT=1` mostra ao terminar quantas páginas foram compactadas, gravadas e lidas, e quanto tempo isso levou.
 
 **Tabelas ETS.** O módulo `ets` separa as operações de uma tabela do modo de guardar as linhas, que é a interface `Rows`. A variável `KYLIX_ETS` escolhe um modo para uma execução:
 
@@ -418,6 +442,7 @@ Uma função de `direct` devolve `None` quando não pode atender. Nesse caso os 
 | Último uso e alteração no lugar | `liveness`, `LAST` | Contagem de referências de Koka e Lean |
 | Destino guardado no ponto de chamada | `Link`, `direct` | *Inline caches* de JavaScript |
 | Páginas por tamanho de bloco | `memory` | mimalloc |
+| Memória fixa, páginas compactadas e arquivo | `memory::pools` | A memória virtual do Linux, com zswap |
 | Quadros iguais com um contador | `push_frame`, `PutLists` | |
 | Stack trace sob demanda | `raw_stack`, `cook` | A própria BEAM |
 | Comparação de átomos pelos 8 primeiros bytes | `cmp_atoms` | |
