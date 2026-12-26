@@ -416,15 +416,6 @@ fn take(t: &mut Term) -> Term { std::mem::replace(t, Term::Nil) }
 /// The items of a proper list, or None.
 fn items(list: &Term) -> Option<list::Cells<'_>> { list::length(list).map(|_| list.cells()) }
 
-/// Reverse a proper list. What belongs to it alone changes hands without counting.
-fn reverse(mut list: Term, mut acc: Term) -> Term {
-    while let Term::Cons(l) = list {
-        let (h, t) = l.take();
-        (acc, list) = (Term::cons(h, acc), t);
-    }
-    acc
-}
-
 fn iolist_len(t: &Term) -> Option<usize> {
     let (mut n, mut l) = (0, t.cells());
     for x in &mut l {
@@ -500,7 +491,10 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
         ("erlang", "tuple_to_list", 1) => |_, _, a| if let Term::Tuple(t) = &a[0] {
             Some(Term::list(t.to_vec()))
         } else { None },
-        ("erlang", "list_to_tuple", 1) => |_, _, a| a[0].to_vec().map(Term::tuple),
+        ("erlang", "list_to_tuple", 1) => |_, _, a| {
+            let (n, mut cells) = (list::length(&a[0])?, a[0].cells());
+            Some(Term::Tuple(Tuple::with(n, |_| cells.next().map_or(Term::Nil, |x| (*x).clone()))))
+        },
         ("erlang", "++", 2) => |_, _, a| {
             list::length(&a[0])?;
             Some(list::append(take(&mut a[0]), take(&mut a[1])))
@@ -544,9 +538,12 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
         ("erts_internal", "map_next", 3) => |vm, _, a| map_next(vm, &a[0], &a[1], &a[2]).ok(),
         ("lists", "reverse", 2) => |_, _, a| {
             list::length(&a[0])?;
-            Some(reverse(take(&mut a[0]), take(&mut a[1])))
+            Some(list::reverse(take(&mut a[0]), take(&mut a[1])))
         },
-        ("lists", "member", 2) => |_, _, a| guard_bool(items(&a[1])?.any(|x| term_eq_exact(&x, &a[0]))),
+        ("lists", "member", 2) => |_, _, a| {
+            if let Some(is) = list::has(&a[1], &a[0]) { return guard_bool(is); }
+            guard_bool(items(&a[1])?.any(|x| term_eq_exact(&x, &a[0])))
+        },
         ("lists", "keyfind", 3) => |_, _, a| {
             let Term::Int(at @ 1..) = a[1] else { return None };
             // Most keys are known to be equal or not with no more than a look.
@@ -633,6 +630,10 @@ pub fn quick(module: &str, function: &str, arity: usize) -> Option<Direct> {
         Some(Term::list(v))
     }
     let bif: Direct = match (module, function, arity) {
+        ("lists", "reverse", 1) => |_, _, a| {
+            list::length(&a[0])?;
+            Some(list::reverse(take(&mut a[0]), Term::Nil))
+        },
         ("lists", "sort", 1) => |_, _, a| { let v = list(&a[0])?; sorted(&mut a[0], v, false, cmp) },
         ("lists", "usort", 1) => |_, _, a| { let v = list(&a[0])?; sorted(&mut a[0], v, true, cmp) },
         ("lists", "keysort", 2) => |_, _, a| { let v = list(&a[1])?; let k = key(&a[0], &v)?; sorted(&mut a[1], v, false, |a, b| cmp(of(a, k), of(b, k))) },

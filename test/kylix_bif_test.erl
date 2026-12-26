@@ -243,9 +243,28 @@ grp_lists_order() ->
             || F <- [keysort, ukeysort], At <- [0, 1, 2, 3], L <- Cases]
         ++ [safe(fun() -> lists:sort([{K, I} || {I, K} <- lists:enumerate(L)]) end) || L <- Cases]
         ++ [safe(fun() -> lists:keyfind(K, 1, [{E} || E <- L]) end) || L <- Cases, K <- [1, 1.0, a, {1, 1}]]
+        ++ [safe(fun() -> turned(N, Kind) end) || N <- [0, 1, 2, 3, 4, 5, 8, 9, 30, 31, 32, 33, 62, 247, 248, 249, 256, 1000], Kind <- [text, any, both, none]]
         ++ [safe(fun() -> length(lists:usort(lists:seq(20000, 1, -1))) end),
             safe(fun() -> lists:keysort(1, [{1}, b]) end),
             safe(fun() -> lists:flatten([1 | improper([[2]])]) end)].
+
+%% Lists that only the function has, those that others have too, and those with parts of others: turned, joined and
+%% searched, and that the ones they came from are still the same.
+turned(N, Kind) ->
+    New = fun() -> [turned_value(Kind, I, N) || I <- lists:seq(1, N)] end,
+    [A, B, C] = [New(), New(), New()],
+    D = [first | A], E = lists:reverse(B, C), F = lists:nthtail(N div 3, C), G = B ++ F, H = [I + 1 || I <- C, is_integer(I)],
+    [lists:reverse(New()), lists:reverse(New(), [x]), lists:reverse(New(), D), lists:reverse(D), lists:reverse(A, A), lists:reverse(E),
+        lists:reverse(F, G), lists:reverse(G, F), New() ++ New(), A ++ [N], A ++ F, F ++ A ++ tail, G ++ H, lists:reverse(lists:reverse(H)),
+        lists:reverse(lists:reverse(New()) ++ F), [lists:member(X, L) || X <- [N, 1, 1.5, {7}, an_atom, first, 300, -1], L <- [A, D, E, F, G]],
+        list_to_tuple(E), tuple_to_list(list_to_tuple(G)), A, B, C, D, E, F, G, H].
+
+turned_value(text, I, _) -> I rem 256;
+turned_value(any, I, _) when I rem 7 =:= 0 -> {I};
+turned_value(any, I, _) when I rem 7 =:= 1 -> I * 1.5;
+turned_value(both, I, N) when I > N div 2 -> {I};
+turned_value(none, _, _) -> an_atom;
+turned_value(_, I, _) -> I.
 
 improper(L) -> lists:foldl(fun(X, Rest) -> [X | Rest] end, binary_to_atom(<<"end">>), L).
 

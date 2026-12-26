@@ -2029,30 +2029,91 @@ mod list {
     }
 
     /// A list with exactly the memory it needs.
-    pub fn build(items: Vec<Term>, tail: Term) -> Term {
-        let words: Vec<u64> = items.into_iter().map(word).collect();
-        if words.iter().all(|w| *w < 256) { text(&words.iter().map(|w| *w as u8).collect::<Vec<_>>(), tail) } else { pieces(&words, false, tail) }
-    }
-    pub fn text(bytes: &[u8], tail: Term) -> Term { pieces(bytes, true, tail) }
-
-    fn pieces<T: Copy>(items: &[T], text: bool, tail: Term) -> Term {
-        let mut tail = word(tail);
-        // SAFETY: the blocks have the size for what is put in them. T is a byte if it is text, or a word.
+    pub fn build(mut items: Vec<Term>, tail: Term) -> Term {
+        let text = items.iter().all(|t| matches!(t, Term::Int(0..=255)));
+        // SAFETY: each element is read once, and the vector does not have them any more.
         unsafe {
-            for part in items.rchunks((FULL - 1) * 8 / std::mem::size_of::<T>()) {
-                let mut r = Row { count: 1, len: part.len() as u8, cap: 0, text, time: CLOCK, data: 0 };
-                if tail != NIL || std::mem::size_of_val(part) > 8 {
-                    let cap = needs(part.len(), text);
+            let n = items.len();
+            items.set_len(0);
+            pieces(n, text, tail, |i| word(std::ptr::read(items.as_ptr().add(i))))
+        }
+    }
+    pub fn text(bytes: &[u8], tail: Term) -> Term { pieces(bytes.len(), true, tail, |i| bytes[i] as u64) }
+
+    #[inline(always)]
+    fn pieces(n: usize, text: bool, tail: Term, item: impl Fn(usize) -> u64) -> Term {
+        let (mut tail, mut end) = (word(tail), n);
+        // SAFETY: the blocks have the size for what is put in them.
+        unsafe {
+            while end > 0 {
+                let n = end.min(if text { (FULL - 1) * 8 } else { FULL - 1 });
+                let mut r = Row { count: 1, len: n as u8, cap: 0, text, time: CLOCK, data: 0 };
+                if tail != NIL || n > if text { 8 } else { 1 } {
+                    let cap = needs(n, text);
                     let p = block(cap);
                     *p = tail;
                     (r.cap, r.data) = (cap as u8, p as u64);
                 }
-                let to = r.slots() as *mut T;
-                for (i, x) in part.iter().rev().enumerate() { *to.add(i) = *x; }
-                tail = List::new(new_row(r), part.len() as u32).word();
+                for i in 0..n { r.set(i, item(end - 1 - i)); }
+                end -= n;
+                tail = List::new(new_row(r), n as u32).word();
             }
             Term::from_raw(take(tail))
         }
+    }
+
+    /// `lists:reverse(a, b)`. `a` must end with []. The pieces that nobody else has are turned where they are.
+    pub fn reverse(a: Term, b: Term) -> Term {
+        // SAFETY: `from` and `to` own their references, and each one that is copied is counted.
+        unsafe {
+            let (mut from, mut to) = (word(a), word(b));
+            while tag(from) == kind::CONS {
+                let (row, left) = (from as u32, (from >> 32) as u32 & 0xff);
+                let x = &mut *at(row);
+                if left <= 4 && tag(to) == kind::CONS {
+                    // Few: better with the others than in a piece of their own.
+                    let (h, t) = List(from & VALUE).pop();
+                    (from, to) = (word_of(t), cons(h, raw(to)).word());
+                } else if x.count > 1 {
+                    let (n, text) = (left as usize, x.text);
+                    let mut r = Row { count: 1, len: left as u8, cap: 0, text, time: CLOCK, data: 0 };
+                    if to != NIL || n > if text { 8 } else { 1 } {
+                        let cap = needs(n, text);
+                        let p = block(cap);
+                        *p = to;
+                        (r.cap, r.data) = (cap as u8, p as u64);
+                    }
+                    for i in 0..n { r.set(i, copy_word(x.get(n - 1 - i))); }
+                    from = copy_word(x.tail());
+                    x.count -= 1;
+                    to = List::new(new_row(r), left).word();
+                } else {
+                    x.trim(left);
+                    let (rest, n) = (x.tail(), left as usize);
+                    if x.cap == 0 && to != NIL { x.resize(needs(n, x.text), x.text); }
+                    if x.text { std::slice::from_raw_parts_mut(x.slots() as *mut u8, n).reverse(); } else { std::slice::from_raw_parts_mut(x.slots(), n).reverse(); }
+                    if x.cap > 0 { *(x.data as *mut u64) = to; }
+                    (from, to) = (rest, from);
+                }
+            }
+            Term::from_raw(take(to))
+        }
+    }
+
+    /// Whether a list has an atom or an integer. None if they have to be compared one by one.
+    pub fn has(t: &Term, key: &Term) -> Option<bool> {
+        let key = match key { Term::Int(n) if *n << 4 >> 4 == *n => *n as u64 & VALUE, Term::Atom(a) => (kind::ATOM as u64) << 60 | *a as u64, _ => return None };
+        let mut rest = t.shallow();
+        while let Term::Cons(l) = &*rest {
+            // SAFETY: as in `Cells`.
+            unsafe {
+                let (x, n) = (&mut *at(l.row()), l.left() as usize);
+                let found = if x.text { key < 256 && std::slice::from_raw_parts(x.slots() as *const u8, n).contains(&(key as u8)) } else { std::slice::from_raw_parts(x.slots(), n).contains(&key) };
+                if found { return Some(true); }
+                rest = term(x.tail());
+            }
+        }
+        matches!(*rest, Term::Nil).then_some(false)
     }
 
     /// `a ++ b`. The pieces of `a` that nobody else has stay where they are, and only the last one
@@ -2069,7 +2130,9 @@ mod list {
                 let (row, left) = (*place as u32, (*place >> 32) as u32 & 0xff);
                 let x = &mut *at(row);
                 if x.count > 1 {
-                    *place = duplicate(x, left).word();
+                    // With room for what will come.
+                    let more = match &b { Term::Cons(l) => { let y = &*at(l.row()); if y.tail() == NIL && (y.text || !x.text) { l.left() as usize } else { 0 } } _ => 0 };
+                    *place = duplicate(x, left, more).word();
                     x.count -= 1;
                     continue;
                 }
@@ -2100,11 +2163,12 @@ mod list {
     }
 
     /// A copy of a piece, with the same tail.
-    unsafe fn duplicate(x: &mut Row, left: u32) -> List {
+    unsafe fn duplicate(x: &mut Row, left: u32, more: usize) -> List {
         let (n, tail) = (left as usize, copy_word(x.tail()));
         let mut r = Row { count: 1, len: left as u8, cap: 0, text: x.text, time: CLOCK, data: 0 };
-        if tail != NIL || n > r.room() {
-            let cap = needs(n, x.text);
+        let more = if tail == NIL && needs(n + more, x.text) <= FULL { more } else { 0 };
+        if tail != NIL || n + more > r.room() {
+            let cap = needs(n + more, x.text);
             let p = block(cap);
             *p = tail;
             (r.cap, r.data) = (cap as u8, p as u64);
@@ -4397,7 +4461,7 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
 pub struct Return(std::num::NonZeroU64);
 
 /// The instructions that a module can have, and the modules that there can be: 22 and 20 bits. The other 22 are the
-/// machine code, in units of 16 bytes from the start of its region.
+/// machine code, from the start of its region.
 const MOST_CODE: usize = 1 << 22;
 const MOST_MODULES: usize = (1 << 20) - 1;
 
@@ -7308,7 +7372,18 @@ impl Term {
     }
     /// The halves of a term, that go to whoever calls.
     #[inline(always)]
-    fn into_raw(self) -> Raw { let t = std::mem::ManuallyDrop::new(self); unsafe { Term::load(&*t) } }
+    fn into_raw(self) -> Raw {
+        let t = std::mem::ManuallyDrop::new(self);
+        // Not as `load`: the compiler has just written the kind, which is a byte, and the processor would wait for that
+        // write to end before a read of the 8 bytes where it is. This one may not even need the memory.
+        match &*t {
+            Term::Atom(a) => [kind::ATOM as u64 | (*a as u64) << 32, 0],
+            Term::Nil => [kind::NIL as u64, 0],
+            Term::CatchTag { .. } => unsafe { Term::load(&*t) },
+            // SAFETY: all the others have a number of 8 bytes or a pointer in the second half.
+            _ => [t.kind() as u64, unsafe { *(&*t as *const Term as *const u64).add(1) }],
+        }
+    }
     #[inline(always)]
     unsafe fn from_raw(raw: Raw) -> Term { std::mem::transmute(raw) }
     /// Volatile keeps the compiler from joining the halves.
@@ -7316,6 +7391,14 @@ impl Term {
     unsafe fn load(from: *const Term) -> Raw { let p = from as *const u64; [p.read_volatile(), p.add(1).read_volatile()] }
     #[inline(always)]
     unsafe fn store(to: *mut Term, raw: Raw) { let p = to as *mut u64; p.write_volatile(raw[0]); p.add(1).write_volatile(raw[1]); }
+    /// The same in one write, for who reads the 16 bytes at once.
+    #[inline(always)]
+    unsafe fn store_whole(to: *mut Term, raw: Raw) {
+        #[cfg(target_arch = "x86_64")]
+        { use std::arch::x86_64::*; _mm_storeu_si128(to as *mut __m128i, _mm_set_epi64x(raw[1] as i64, raw[0] as i64)); }
+        #[cfg(not(target_arch = "x86_64"))]
+        Term::store(to, raw);
+    }
     /// Count one more reference to what a term refers to. All its copies have the same halves, but
     /// for the padding.
     #[inline(always)]
@@ -8278,16 +8361,24 @@ impl Vm {
             // The BIF owns its arguments. Without a result it gives them back, for step_proc to call it.
             macro_rules! direct { ($bif:expr, $arity:expr) => {{
                 let n: usize = $arity;
-                let mut args = [Term::Nil, Term::Nil, Term::Nil];
-                for i in 0..n { std::mem::swap(&mut args[i], &mut *bases[0].add(i)); }
-                let result = $bif(self, idx, &mut args[..n]);
+                let mut args = [const { std::mem::MaybeUninit::<Term>::uninit() }; 3];
+                for i in 0..n {
+                    let from = bases[0].add(i);
+                    Term::store_whole(args[i].as_mut_ptr(), Term::load(from));
+                    Term::store(from, [kind::NIL as u64, 0]);
+                }
+                let args = std::slice::from_raw_parts_mut(args.as_mut_ptr() as *mut Term, n);
+                let result = $bif(self, idx, args);
                 // The table of processes may have moved.
                 p = &mut self.procs[idx];
                 constants!();
                 match result {
-                    Some(v) => { put!(IN_X, v); }
+                    Some(v) => {
+                        for a in args { std::ptr::drop_in_place(a); }
+                        put!(IN_X, v);
+                    }
                     None => {
-                        for i in 0..n { std::mem::swap(&mut args[i], &mut *bases[0].add(i)); }
+                        for i in 0..n { Term::store(bases[0].add(i), Term::load(&args[i])); }
                         slow!()
                     }
                 }
@@ -8770,7 +8861,7 @@ mod jit {
 
     /// A function with machine code. Its operations are a copy: in the others, those where it starts and where a call
     /// returns to it are now `Do::Native`.
-    pub struct Piece { pub ops: Box<[Op]>, pub mod_id: usize, at: Box<[u32]>, base: usize, _constants: Vec<Box<Term>> }
+    pub struct Piece { pub ops: Box<[Op]>, pub mod_id: usize, at: Box<[u32]>, base: usize, _constants: Vec<Term> }
 
     #[derive(Clone, Copy, PartialEq)]
     enum Hole { Number(u8), Wide(u8), Rows, Next, Fail, Slow, Address(usize) }
@@ -8925,7 +9016,7 @@ mod jit {
     /// The small ones that all use: back to the interpreter for one operation or for good, and where a piece that was
     /// called goes when it ends, when its test fails, and for these two.
     #[derive(Default, Clone, Copy)]
-    struct Ends { leave: usize, one: usize, out: usize, next: usize, fail: usize, back_one: usize, back_out: usize }
+    struct Ends { leave: usize, one: usize, out: usize, next: usize, fail: usize, back_one: usize, back_out: usize, retain: usize, release: usize }
 
     impl Maker<'_> {
         /// Copy a piece and fill its holes.
@@ -8956,6 +9047,51 @@ mod jit {
         fn slow(&mut self, other: Other) { self.buf.push(0xe9); self.slow.push((self.buf.len(), self.op, other)); self.buf.extend([0; 4]); }
         /// The operation goes in r9, for who does not have it in its holes.
         fn this(&mut self, op: u32) { self.buf.extend([0x49, 0xb9]); self.buf.extend((self.ops + op as u64 * std::mem::size_of::<Op>() as u64).to_le_bytes()); }
+        // The operations that take most of the code are written here in few bytes, with rax and r9 for a value, r10 and
+        // r11 for what else is needed. The registers of a piece are x in rdi, y in rsi and the process in rdx.
+
+        /// An instruction with a register, or a number that is part of it, and a place in memory.
+        fn mem(&mut self, wide: bool, code: &[u8], reg: u8, base: u8, at: i64) {
+            let rex = 0x40 | (wide as u8) << 3 | (reg >> 3) << 2 | base >> 3;
+            if rex != 0x40 { self.buf.push(rex); }
+            self.buf.extend(code);
+            let short = i8::try_from(at).is_ok();
+            self.buf.push(if at == 0 { 0 } else if short { 0x40 } else { 0x80 } | (reg & 7) << 3 | base & 7);
+            if at != 0 { if short { self.buf.push(at as u8); } else { self.buf.extend((at as i32).to_le_bytes()); } }
+        }
+        fn load(&mut self, reg: u8, base: u8, at: i64) { self.mem(true, &[0x8b], reg, base, at); }
+        fn save(&mut self, reg: u8, base: u8, at: i64) { self.mem(true, &[0x89], reg, base, at); }
+        fn wide(&mut self, reg: u8, v: u64) {
+            // Without the half that is zero, if it is.
+            if v >> 32 == 0 { if reg > 7 { self.buf.push(0x41); } self.buf.push(0xb8 | reg & 7); self.buf.extend((v as u32).to_le_bytes()); }
+            else { self.buf.extend([0x48 | reg >> 3, 0xb8 | reg & 7]); self.buf.extend(v.to_le_bytes()); }
+        }
+        /// Compare the kind of a term.
+        fn kind(&mut self, base: u8, at: i64, kind: u8) { self.mem(false, &[0x80], 7, base, at); self.buf.push(kind); }
+        /// Compare 4 or 8 bytes with a number.
+        fn compare(&mut self, wide: bool, base: u8, at: i64, v: i32) {
+            if let Ok(v) = i8::try_from(v) { self.mem(wide, &[0x83], 7, base, at); self.buf.push(v as u8); } else { self.mem(wide, &[0x81], 7, base, at); self.buf.extend(v.to_le_bytes()); }
+        }
+        /// Jump if the condition is true: to where the test of this operation fails, or to who does it instead.
+        fn fails(&mut self, condition: u8, f: &Fill) { self.buf.extend([0x0f, 0x80 | condition]); self.fails.push((self.buf.len(), f.fail)); self.buf.extend([0; 4]); }
+        fn leaves(&mut self, condition: u8, f: &Fill) { self.buf.extend([0x0f, 0x80 | condition]); self.slow.push((self.buf.len(), self.op, f.other)); self.buf.extend([0; 4]); }
+        fn call(&mut self, to: usize) { self.buf.push(0xe8); let d = to as i64 - (self.base + self.buf.len()) as i64 - 4; self.buf.extend((d as i32).to_le_bytes()); }
+        /// Count one more owner for the value in rax and r9, if it is of a kind that has them.
+        fn retain(&mut self) { self.buf.extend([0x3c, kind::CONS, 0x72, 5]); self.call(self.ends.retain); }
+        /// The value in rax and r9 goes to a register. If it may have something, that ends.
+        fn result(&mut self, to: Operand, plain: bool) {
+            let (base, at) = Self::place(to);
+            if !plain {
+                self.kind(base, at, kind::CONS);
+                self.buf.extend([0x72, if at == 0 { 8 } else if at < 128 { 9 } else { 12 }]);
+                self.mem(true, &[0x8d], 11, base, at);
+                self.call(self.ends.release);
+            }
+            self.save(0, base, at);
+            self.save(9, base, at + 8);
+        }
+        fn place(o: Operand) -> (u8, i64) { (if o & 3 == IN_Y { 6 } else { 7 }, (o & !15) as i64) }
+
         /// Put in the process where the call that comes now returns to: mov r10, word; mov [rdx + cp], r10.
         fn back(&mut self, op: usize, mod_id: usize, pc: usize) {
             self.buf.extend([0x49, 0xba]);
@@ -9055,7 +9191,8 @@ mod jit {
             if set.is_some_and(|v| v == "0") || !counts_first() { return; }
             let symbols = [("kx_one", kx_one as *const () as usize), ("kx_release", kx_release as *const () as usize), ("kx_cons", kx_cons as *const () as usize)];
             let Some(t) = Tables::read(&symbols) else { return };
-            let size = if self.eager { 64 << 20 } else { limit / 16 }.clamp(256 << 10, if self.eager { 64 << 20 } else { 4 << 20 }) & !4095;
+            // `Return` has 22 bits for a place in it.
+            let size = if self.eager { 4 << 20 } else { limit / 16 }.clamp(256 << 10, 4 << 20) & !4095;
             // SAFETY: new memory, near the program for its calls to have 32 bits.
             unsafe {
                 let near = one as *const () as usize;
@@ -9075,6 +9212,15 @@ mod jit {
                 m.buf.extend([0x48, 0x83, 0xc4, 8, 0xe9]);
                 m.buf.extend(((from as i64 - (m.base + m.buf.len()) as i64 - 4) as i32).to_le_bytes());
             }
+            // cmp al, CONS; jne; mov r10d, r9d; shl r10, 4; mov r11, TABLE; inc dword [r10 + r11]; ret; inc dword [r9]; ret.
+            e.retain = m.base + m.buf.len();
+            m.buf.extend([0x3c, kind::CONS, 0x75, 22, 0x45, 0x89, 0xca, 0x49, 0xc1, 0xe2, 4, 0x49, 0xbb]);
+            m.buf.extend((list::table() as u64).to_le_bytes());
+            m.buf.extend([0x43, 0xff, 0x04, 0x1a, 0xc3, 0x41, 0xff, 0x01, 0xc3]);
+            // The value at r11: mov r10, [r11]; mov r11, [r11 + 8]; jmp kx_release.
+            e.release = m.base + m.buf.len();
+            m.buf.extend([0x4d, 0x8b, 0x13, 0x4d, 0x8b, 0x5b, 8]);
+            m.go(kx_release as *const () as usize);
             self.ends = e;
             let code = m.buf;
             if !self.write(&code) { return; }
@@ -9157,16 +9303,17 @@ mod jit {
             entry[first] = true;
             let number = (j.pieces.len() as u64) << 48;
             let mut m = Maker { t, base: j.region + j.used, buf: vec![], fails: vec![], slow: vec![], op: 0, ends: j.ends, shared: vec![], ops: ops.as_ptr() as u64 | number, backs: vec![], region: j.region };
-            let (mut at, mut kept): (Vec<u32>, Vec<Box<Term>>) = (vec![NONE; n], vec![]);
+            let (mut at, mut kept): (Vec<u32>, Vec<Term>) = (vec![NONE; n], vec![]);
             // The registers known to have what needs no counting.
             let mut plain = Live::default();
+            // Those known to have a tuple, and its length.
+            let mut tuples: Vec<(Operand, u32)> = vec![];
             let mut i = 0;
             while i < n {
                 let o = ops[i];
                 if !(entry[i] || target[i] || i > 0 && reached[i - 1]) { i += 1; continue; }
-                if entry[i] || target[i] { plain = Live::default(); }
-                // Where a call returns to is in units of 16 bytes.
-                if entry[i] { while m.buf.len() % 16 != 0 { m.buf.push(0x90); } }
+                if entry[i] || target[i] { plain = Live::default(); tuples.clear(); }
+                if !matches!(o.code, Do::Element | Do::Elements | Do::Arity | Do::Tagged | Do::IsType | Do::EqAtom | Do::NeAtom | Do::EqInt | Do::NeInt) { tuples.clear(); }
                 at[i] = m.buf.len() as u32;
                 m.op = i as u32;
                 // Whether the next one follows, and what an operand is.
@@ -9181,21 +9328,7 @@ mod jit {
                 let off = |o: Operand| (o & !15) as i64;
                 let to = |plain: &Live, o: Operand| y(o) + if is_plain(plain, o) { 2 } else { 0 };
                 let mut f = Fill { other: if helper(o.code as u8).is_some() { Other::Help(o.code as u8, o.jump() != RAISES) } else { Other::One }, fail: if o.jump() != RAISES { index(i, o.jump()) as u32 } else { NONE }, ..Fill::default() };
-                // An operand that is read: its kind, and whether what it has is plain. The holes of the second one are others.
                 let constant = |o: Operand| &c.constants[(o >> 4) as usize];
-                let mut from = |plain: &Live, f: &mut Fill, o: Operand, second: usize| -> (usize, bool) {
-                    if o & 3 == IN_K {
-                        let t = constant(o);
-                        // SAFETY: a plain term is only its halves.
-                        if t.is_plain() { let v = unsafe { Term::load(t) }; (f.q[2 * second], f.q[2 * second + 1]) = (v[0], v[1]); return (loc::I as usize, true); }
-                        kept.push(Box::new(t.clone()));
-                        f.q[2 * second] = &**kept.last().unwrap() as *const Term as u64;
-                        return (loc::K as usize, false);
-                    }
-                    f.n[second] = off(o);
-                    let known = is_plain(plain, o);
-                    (y(o) + if known { 2 } else if o & LAST != 0 { 4 } else { 0 }, known)
-                };
                 let register = |o: Operand| o & 3 != IN_K;
                 let int = |o: Operand| match (o & 3 == IN_K).then(|| constant(o)) { Some(Term::Int(v)) => Some(*v), _ => None };
                 // A test with no place to go raises an error, in the interpreter.
@@ -9205,25 +9338,53 @@ mod jit {
                 match o.code {
                     Do::Slow | Do::Native => { m.slow(Other::Leave); follows = false; }
                     Do::Move | Do::Moves | Do::MovesCall | Do::MovesCallOnly | Do::MovesCallLast | Do::MovesReturn | Do::MovesLeave => {
-                        let (s, known) = from(&plain, &mut f, o.b, 0);
-                        f.n[2] = off(o.c);
-                        m.put("mov", s * 4 + to(&plain, o.c), f);
+                        let known = if o.b & 3 == IN_K { constant(o.b).is_plain() } else { is_plain(&plain, o.b) };
+                        if o.b & 3 == IN_K {
+                            if !known { kept.push(constant(o.b).clone()); }
+                            // SAFETY: what is counted has an owner of its own.
+                            let v = unsafe { Term::load(constant(o.b)) };
+                            if v[0] as u8 == kind::ATOM { m.wide(0, kind::ATOM as u64 | v[0] >> 32 << 32); } else if constant(o.b).is_plain() { m.wide(0, v[0]); } else { m.wide(0, v[0] as u8 as u64); }
+                            m.wide(9, if matches!(v[0] as u8, kind::ATOM | kind::NIL) { 0 } else { v[1] });
+                            if !known { m.call(m.ends.retain); }
+                        } else {
+                            let (base, at) = Maker::place(o.b);
+                            m.load(0, base, at);
+                            m.load(9, base, at + 8);
+                            // The last use: nothing is left there.
+                            if known {} else if o.b & LAST != 0 { m.mem(false, &[0xc6], 0, base, at); m.buf.push(kind::NIL); } else { m.retain(); }
+                        }
+                        m.result(o.c, is_plain(&plain, o.c));
                         set(&mut plain, o.c, known);
                     }
                     Do::IsType | Do::IsList if branches && register(o.a()) => {
-                        (f.n[0], f.n[1]) = (off(o.a()), o.b as i64);
-                        m.put("kind", y(o.a()), f);
+                        let (base, at) = Maker::place(o.a());
+                        if o.b.is_power_of_two() { m.kind(base, at, o.b.trailing_zeros() as u8); m.fails(5, &f); } else {
+                            (f.n[0], f.n[1]) = (off(o.a()), o.b as i64);
+                            m.put("kind", y(o.a()), f);
+                        }
                         // Those kinds are the plain ones.
                         if o.b >> kind::CONS == 0 { set(&mut plain, o.a(), true); }
                     }
                     Do::EqAtom | Do::NeAtom if branches && register(o.a()) => {
-                        (f.n[0], f.n[1]) = (off(o.a()), o.b as i32 as i64);
-                        m.put(if o.code == Do::EqAtom { "eq_atom" } else { "ne_atom" }, y(o.a()), f);
+                        let (base, at) = Maker::place(o.a());
+                        m.kind(base, at, kind::ATOM);
+                        if o.code == Do::EqAtom { m.fails(5, &f); }
+                        let skip = m.buf.len();
+                        if o.code == Do::NeAtom { m.buf.extend([0x75, 0]); }
+                        m.compare(false, base, at + 4, o.b as i32);
+                        m.fails(if o.code == Do::EqAtom { 5 } else { 4 }, &f);
+                        if o.code == Do::NeAtom { m.buf[skip + 1] = (m.buf.len() - skip - 2) as u8; }
                         if o.code == Do::EqAtom { set(&mut plain, o.a(), true); }
                     }
                     Do::EqInt | Do::NeInt if branches && register(o.a()) => {
-                        (f.n[0], f.n[1]) = (off(o.a()), o.b as i32 as i64);
-                        m.put(if o.code == Do::EqInt { "eq_int" } else { "ne_int" }, y(o.a()), f);
+                        let (base, at) = Maker::place(o.a());
+                        m.kind(base, at, kind::INT);
+                        if o.code == Do::EqInt { m.fails(5, &f); }
+                        let skip = m.buf.len();
+                        if o.code == Do::NeInt { m.buf.extend([0x75, 0]); }
+                        m.compare(true, base, at + 8, o.b as i32);
+                        m.fails(if o.code == Do::EqInt { 5 } else { 4 }, &f);
+                        if o.code == Do::NeInt { m.buf[skip + 1] = (m.buf.len() - skip - 2) as u8; }
                         if o.code == Do::EqInt { set(&mut plain, o.a(), true); }
                     }
                     Do::Lt | Do::Ge | Do::Eq | Do::Ne if branches && register(o.a()) && (register(o.b) || int(o.b).is_some()) => {
@@ -9237,22 +9398,47 @@ mod jit {
                     }
                     Do::Jump if branches => { m.jump(f.fail); follows = false; }
                     Do::Arity if branches && register(o.a()) => {
-                        (f.n[0], f.n[1]) = (off(o.a()), o.b as i64);
-                        m.put("arity", y(o.a()), f);
+                        let (base, at) = Maker::place(o.a());
+                        m.kind(base, at, kind::TUPLE);
+                        m.fails(5, &f);
+                        m.load(11, base, at + 8);
+                        m.compare(false, 11, 4, o.b as i32);
+                        m.fails(5, &f);
+                        tuples.push((o.a() & !LAST, o.b));
                         // This one did the work of the next, too.
                         if o.flag == 1 && i + 2 < n && !target[i + 1] { reached[i] = true; reached[i + 1] = true; i += 2; continue; }
                     }
                     Do::Tagged if branches && register(o.a()) => {
-                        (f.n[0], f.n[1], f.n[2]) = (off(o.a()), o.b as i64, o.c as i32 as i64);
-                        m.put("tagged", y(o.a()), f);
+                        let (base, at) = Maker::place(o.a());
+                        m.kind(base, at, kind::TUPLE);
+                        m.fails(5, &f);
+                        m.load(11, base, at + 8);
+                        m.compare(false, 11, 4, o.b as i32);
+                        m.fails(5, &f);
+                        m.kind(11, 8, kind::ATOM);
+                        m.fails(5, &f);
+                        m.compare(false, 11, 12, o.c as i32);
+                        m.fails(5, &f);
+                        tuples.push((o.a() & !LAST, o.b));
                     }
                     Do::Element | Do::Elements if register(o.a()) => {
                         (f.n[0], f.n[1], f.n[2], f.n[3]) = (off(o.a()), o.b as i64 * 16 + 8, off(o.c), o.b as i64);
                         let a = y(o.a()) + if o.a() & LAST != 0 { 2 } else { 0 };
-                        if a < 2 { m.put(if o.flag != 0 { "take_element" } else { "element" }, a * 4 + to(&plain, o.c), f); }
+                        if a < 2 && o.flag == 0 {
+                            let (base, at) = Maker::place(o.a());
+                            let known = tuples.iter().any(|t| t.0 == o.a() && t.1 > o.b);
+                            if !known { m.kind(base, at, kind::TUPLE); m.leaves(5, &f); }
+                            m.load(11, base, at + 8);
+                            if !known { m.compare(false, 11, 4, o.b as i32); m.leaves(6, &f); }
+                            m.load(0, 11, o.b as i64 * 16 + 8);
+                            m.load(9, 11, o.b as i64 * 16 + 16);
+                            m.retain();
+                            m.result(o.c, is_plain(&plain, o.c));
+                        } else if a < 2 { m.put("take_element", a * 4 + to(&plain, o.c), f); }
                         else { m.share("last_element", (a - 2) * 4 + to(&plain, o.c), 0, Other::One, true); }
                         if o.a() & LAST != 0 { set(&mut plain, o.a(), true); }
                         set(&mut plain, o.c, false);
+                        tuples.retain(|t| t.0 != o.c & !LAST && t.0 | LAST != o.a());
                     }
                     Do::GetList if register(o.a()) => {
                         let a = y(o.a()) + if o.a() & LAST != 0 { 2 } else { 0 };
@@ -9459,7 +9645,7 @@ mod jit {
             for (from, to) in std::mem::take(&mut m.backs) {
                 let to = at[to as usize];
                 if to == NONE { continue; }
-                let native = ((m.base + to as usize - m.region) / 16) as u64;
+                let native = (m.base + to as usize - m.region) as u64;
                 let word = u64::from_le_bytes(m.buf[from..from + 8].try_into().unwrap()) | native << 42;
                 m.buf[from..from + 8].copy_from_slice(&word.to_le_bytes());
             }
@@ -9527,7 +9713,7 @@ mod jit {
 
         // The holes: numbers, wide numbers and where to go. For the compiler a number is an address, and so never 0:
         // it has to be right when it is only added or compared with what is not known.
-        extern "C" { static KX_N0: u8; static KX_N1: u8; static KX_N2: u8; static KX_N3: u8; static KX_N4: u8; }
+        extern "C" { static KX_N0: u8; static KX_N1: u8; static KX_N2: u8; static KX_N3: u8; }
         extern "C" { static KX_Q0: u8; static KX_Q1: u8; static KX_Q2: u8; static KX_Q3: u8; }
         extern "sysv64" {
             fn kx_next(x: *mut Term, y: *mut Term, p: *mut Process, budget: u64, vm: *mut Vm, z: u64) -> *const Op;
@@ -9585,12 +9771,6 @@ mod jit {
         }
         /// The value of the operand, for who will keep it.
         #[inline(always)]
-        unsafe fn get<const L: u8>(x: *mut Term, y: *mut Term) -> Raw {
-            if L == I { return [q!(KX_Q0), q!(KX_Q1)]; }
-            if L == K { let v = Term::load(q!(KX_Q0) as *const Term); retain(v); return v; }
-            take::<L>(place::<L>(x, y, n!(KX_N0)))
-        }
-        #[inline(always)]
         unsafe fn take<const L: u8>(from: *mut Term) -> Raw {
             let v = Term::load(from);
             if L < XP && v[0] as u8 >= kind::CONS { retain(v); }
@@ -9603,31 +9783,12 @@ mod jit {
             if L >= 2 { [if L == 2 { kind::INT } else { kind::FLOAT } as u64, q!(KX_Q3)] } else { Term::load(place::<L>(x, y, n!(KX_N1))) }
         }
 
-        piece!(op_mov [S, D] |x, y, p, budget, vm, z| {
-            let v = get::<S>(x, y);
-            put::<D>(place::<D>(x, y, n!(KX_N2)), v);
-            next!()
-        });
         macro_rules! d4 { ($f:ident; $($a:tt),*) => { [$f::<$($a,)* 0>, $f::<$($a,)* 1>, $f::<$($a,)* 2>, $f::<$($a,)* 3>] }; }
-        #[no_mangle] pub static kx_f_mov: [[Code; 4]; 8] = [d4!(op_mov; 0), d4!(op_mov; 1), d4!(op_mov; 2), d4!(op_mov; 3), d4!(op_mov; 4), d4!(op_mov; 5), d4!(op_mov; 6), d4!(op_mov; 7)];
 
         #[inline(always)]
         unsafe fn kind_at(t: *const Term) -> u32 { *(t as *const u8) as u32 }
         piece!(op_kind [A] |x, y, p, budget, vm, z| { test!(n!(KX_N1) as u32 >> kind_at(place::<A>(x, y, n!(KX_N0))) & 1 != 0) });
         family!(kx_f_kind, 2, [op_kind::<0>, op_kind::<1>]);
-        /// The atom of a term, above its kind, in one number that no other term gives.
-        piece!(op_eq_atom [A, NOT] |x, y, p, budget, vm, z| {
-            let a = place::<A>(x, y, n!(KX_N0));
-            if (kind_at(a) == kind::ATOM as u32 && *(a as *const u32).add(1) == n!(KX_N1) as u32) == (NOT == 0) { next!() } else { fail!() }
-        });
-        family!(kx_f_eq_atom, 2, [op_eq_atom::<0, 0>, op_eq_atom::<1, 0>]);
-        family!(kx_f_ne_atom, 2, [op_eq_atom::<0, 1>, op_eq_atom::<1, 1>]);
-        piece!(op_eq_int [A, NOT] |x, y, p, budget, vm, z| {
-            let v = Term::load(place::<A>(x, y, n!(KX_N0)));
-            if (v[0] as u8 == kind::INT && v[1] as i64 == n!(KX_N1) as i32 as i64) == (NOT == 0) { next!() } else { fail!() }
-        });
-        family!(kx_f_eq_int, 2, [op_eq_int::<0, 0>, op_eq_int::<1, 0>]);
-        family!(kx_f_ne_int, 2, [op_eq_int::<0, 1>, op_eq_int::<1, 1>]);
         // Of a select: jump if it is this one.
         piece!(op_is_kind [A] |x, y, p, budget, vm, z| { test!(kind_at(place::<A>(x, y, n!(KX_N0))) == n!(KX_N1) as u32) });
         family!(kx_f_is_kind, 2, [op_is_kind::<0>, op_is_kind::<1>]);
@@ -9684,18 +9845,6 @@ mod jit {
         family!(kx_f_le_than, 2, [op_than::<0, 1>, op_than::<1, 1>]);
 
         // A tuple is its count, its length and its elements.
-        piece!(op_arity [A] |x, y, p, budget, vm, z| {
-            let v = Term::load(place::<A>(x, y, n!(KX_N0)));
-            test!(v[0] as u8 == kind::TUPLE && *(v[1] as *const u32).add(1) == n!(KX_N1) as u32)
-        });
-        family!(kx_f_arity, 2, [op_arity::<0>, op_arity::<1>]);
-        piece!(op_tagged [A] |x, y, p, budget, vm, z| {
-            let v = Term::load(place::<A>(x, y, n!(KX_N0)));
-            if v[0] as u8 != kind::TUPLE || *(v[1] as *const u32).add(1) != n!(KX_N1) as u32 { fail!() }
-            let tag = (v[1] as *const Term).byte_add(8);
-            test!(kind_at(tag) == kind::ATOM as u32 && *(tag as *const u32).add(1) == n!(KX_N2) as u32)
-        });
-        family!(kx_f_tagged, 2, [op_tagged::<0>, op_tagged::<1>]);
         piece!(op_element [A, TAKE, D] |x, y, p, budget, vm, z| {
             let o = this(z);
             let from = if TAKE == 2 { at::<A>(x, y, o.a()) } else { place::<A>(x, y, n!(KX_N0)) };
@@ -10007,7 +10156,7 @@ mod jit {
         }}; }
         /// The machine code where a call returns to, from the start of the region, or 0.
         #[inline(always)]
-        unsafe fn native(cp: Option<Return>) -> usize { (std::mem::transmute::<Option<Return>, u64>(cp) >> 42 << 4) as usize }
+        unsafe fn native(cp: Option<Return>) -> usize { (std::mem::transmute::<Option<Return>, u64>(cp) >> 42) as usize }
         piece!(op_return [LEAVE] |x, y, p, budget, vm, z| {
             // The last function of all has nowhere to return to, and code that was replaced has to be prepared again.
             let frames = &(*p).frames;
