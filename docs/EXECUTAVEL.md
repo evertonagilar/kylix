@@ -59,7 +59,7 @@ O rodapé tem a posição e o tamanho do índice, a memória do programa e a mar
 2. Com a marca, os arquivos aparecem na pasta `/@kylix`, que tem o formato de uma instalação do OTP e só pode ser lida. As funções de `prim_file` a atendem, então `code`, `application` e `file` não sabem da diferença.
 3. Cada arquivo é descomprimido quando é lido. Um arquivo aberto com `file:open/2` vira um arquivo temporário na memória.
 
-O código está no módulo `bundle` de [`kylix_vm.rs`](../vm/kylix_vm.rs), em `file_nif` de [`kylix_bif.rs`](../vm/kylix_bif.rs) e em [`lib/kylix_build.erl`](../lib/kylix_build.erl).
+O código está no módulo `bundle` de [`kylix_vm.rs`](../vm/kylix_vm.rs), em `file_nif` de [`kylix_bif.rs`](../vm/kylix_bif.rs) e em [`lib/kylix_build.ks`](../lib/kylix_build.ks).
 
 **Ambiente.** `ERL_FLAGS`, `ERL_AFLAGS`, `ERL_LIBS` e `ROOTDIR` são ignorados, para que um Erlang instalado não mude o programa. `KYLIX_TARGET` e `KYLIX_SWAP` continuam valendo.
 

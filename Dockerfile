@@ -33,10 +33,18 @@ RUN set -e; cd /usr/local/lib/erlang; T=/kylix/build/otp; \
       find "lib/${app##*/}/" -type f '(' -path '*/src/*.[eh]rl' -o -name '*.appup' ')' -exec cp --parents '{}' $T/ ';'; \
     done; \
     cp -r --parents erts-*/src $T/
-# The libraries of Kylix.
+# The libraries of Kylix. The one that reads .ks is plain Erlang, and makes that of the others.
+# compile_file/2 only makes code: that they are right is checked by the official compiler.
 COPY lib/ libs/
-RUN set -e; L=otp/lib/kylix-1.0.0; mkdir -p $L/ebin $L/src; cp libs/*.erl $L/src; cp libs/kylix.app $L/ebin; \
-    for m in kylix_grammar kylix_template kylix_flash kylix_ks kylix_build; do erl -pa stage2 -pa $L/ebin -noshell -eval "{ok,_} = kylix_beam:compile_file(\"libs/$m.erl\", [{outdir,\"$L/ebin\"}]), halt()."; done; \
+RUN set -e; L=otp/lib/kylix-1.0.0; mkdir -p $L/ebin $L/src; cp libs/*.erl libs/*.ks $L/src; cp libs/kylix.app $L/ebin; \
+    for m in kylix_ks kylix_grammar kylix_template kylix_flash kylix_build; do erl -pa stage2 -pa $L/ebin -noshell -eval " \
+      Ks = \"$L/src/$m.ks\", Erl = \"$L/src/$m.erl\", \
+      filelib:is_regular(Ks) andalso case kylix_ks:file(Ks) of \
+        {ok, Text} -> ok = file:write_file(Erl, Text); \
+        {error, {Line, _, Why}} -> io:format(\"~ts:~p: ~ts~n\", [Ks, Line, Why]), halt(1) \
+      end, \
+      {ok,_} = compile:file(Erl, [strong_validation, report_errors]), \
+      {ok,_} = kylix_beam:compile_file(Erl, [{outdir,\"$L/ebin\"}]), halt()."; done; \
     echo kylix-1.0.0 >> otp/releases/29/installed_application_versions
 
 # The official Erlang, for the suites that compare with it.

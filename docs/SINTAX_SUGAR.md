@@ -378,7 +378,7 @@ Tempo por elemento, medido em 25/12/2026:
 | `\|>` com `_` | `Valor.funcao()` já dá a mesma ordem de leitura |
 | `#{nome:, idade:}` | Esconde a ligação entre a chave `nome` e a variável `Nome` |
 | Nomes com `?` e `!` no fim | São as macros e o envio de mensagens do Erlang |
-| `endscope`, em que a função que abre um recurso diz quem o fecha | Quem lê a chamada não vê que algo será fechado. E o tradutor não tem como saber se o recurso ainda será usado, guardado em um processo ou devolvido. O `defer` faz o mesmo à vista |
+| `endscope`, em que a função que abre um recurso diz quem o fecha | Quem lê a chamada não vê que algo será fechado. E o tradutor não tem como saber se o recurso ainda será usado, guardado em um processo ou devolvido. O `defer` faz o mesmo à vista. Para arquivos `raw`, a VM do Kylix já fecha sozinha o que ninguém mais usa, mas o Erlang oficial não: o `defer` continua sendo a forma certa |
 | Operadores com outro sentido, modelos e apelidos de módulos | Escondem o que é chamado |
 | `0 =< X < 10` | `X in 0..<10` |
 | `7...9`, sem o último | Um ponto a mais passa despercebido. Use `7..<9` |

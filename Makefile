@@ -263,7 +263,7 @@ test-grammar: vm
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_grammar_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_grammar_test:run()."
-	@cd build/test && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../../lib/kylix_grammar.erl\"]], code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../../lib/kylix_template.erl\", \"../../test/kylix_grammar_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-1.0.0/src/kylix_grammar.erl\"]], code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-1.0.0/src/kylix_template.erl\", \"../../test/kylix_grammar_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_grammar_test:run()."
 
 # The sources of Kylix, .ks, on Kylix and on OTHER. All the .erl of the compiler, the libraries and OTP stay as they are.
@@ -288,7 +288,7 @@ test-flash: vm build/deps/.cowboy
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_flash_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -eval "kylix_flash_test:run()."
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../../lib/kylix_grammar.erl\", \"../../lib/kylix_template.erl\", \"../../lib/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-1.0.0/src/kylix_grammar.erl\", \"../otp/lib/kylix-1.0.0/src/kylix_template.erl\", \"../otp/lib/kylix-1.0.0/src/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 100 $(OTHER) -noinput -eval "kylix_flash_test:run()."
 
 # Errors found when compiling. With OTHER=<official erl>, warnings and Dialyzer are compared with it.
@@ -298,13 +298,14 @@ test-types: vm
 	./build/otp/bin/erlc -o build/test test/kylix_types_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_types_test:main(["$(OTHER)"]).'
 
-# The sources of the compiler checked by the official Dialyzer. The first time it reads all of the OTP, in a minute or two.
+# The sources of the compiler and of lib/ checked by the official Dialyzer. The first time it reads all of the OTP, in a minute or two.
 .PHONY: dialyzer
 dialyzer:
 	docker build -q --target test-env -t kylix-test:$(VERSION) .
 	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(KYLIX_ROOT):/kylix" -w /kylix --entrypoint sh kylix-test:$(VERSION) -c \
 		'test -s build/otp.plt || dialyzer --build_plt --output_plt build/otp.plt --apps erts kernel stdlib crypto compiler dialyzer syntax_tools; \
-		dialyzer --plt build/otp.plt -Wmissing_return --src src/*.erl lib/kylix_ks.erl'
+		dialyzer --plt build/otp.plt -Wmissing_return --src src/*.erl lib/kylix_ks.erl && \
+		dialyzer --plt build/otp.plt -Wno_unknown -pa build/otp/lib/kylix-1.0.0/ebin --src build/otp/lib/kylix-1.0.0/src/*.erl'
 
 # Executables that run without Kylix, made by kylix build.
 .PHONY: test-build

@@ -97,8 +97,8 @@ flowchart TD
 | [`src/kylix_mid.erl`](../src/kylix_mid.erl) | Transformação da árvore sintática em representação intermediária |
 | [`src/kylix_beam.erl`](../src/kylix_beam.erl) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
 | [`lib/kylix_ks.erl`](../lib/kylix_ks.erl) | Tradução de `.ks` para Erlang (seção 4.4) |
-| [`lib/kylix_build.erl`](../lib/kylix_build.erl) | O comando `kylix`: `build` cria executáveis e `erl` traduz fontes ([EXECUTAVEL.md](EXECUTAVEL.md)) |
-| [`lib/`](../lib), os outros | `kylix_grammar`, `kylix_template` e `kylix_flash`: leitores, textos e sites ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md)) |
+| [`lib/kylix_build.ks`](../lib/kylix_build.ks) | O comando `kylix`: `build` cria executáveis e `erl` traduz fontes ([EXECUTAVEL.md](EXECUTAVEL.md)) |
+| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template` e `kylix_flash`: leitores, textos e sites ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md)) |
 | [`src/kylix_boot.erl`](../src/kylix_boot.erl) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
 | [`src/kylix_helper.erl`](../src/kylix_helper.erl) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
 | [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
@@ -108,7 +108,10 @@ flowchart TD
 | [`bin/`](../bin) | `erlc` e `kylix-run`, que põem o Kylix no lugar do compilador oficial |
 | [`test/`](../test) | Suítes de teste. `test/otp/` guarda um arquivo de casos por módulo do OTP, e `test/projects/`, programas inteiros |
 
-Os fontes do próprio Kylix, em `src/` e `lib/`, são `.erl`. O compilador precisa ser compilado pelo `erlc` oficial no primeiro estágio do bootstrap, e não pode depender de um tradutor que ele mesmo compila.
+As bibliotecas de `lib/` são escritas em `.ks`, como os programas de quem usa o Kylix. Duas partes continuam em `.erl`:
+
+- **O compilador, em `src/`.** O primeiro estágio do bootstrap é feito pelo `erlc` oficial, que não lê `.ks`. Se o compilador fosse `.ks`, precisaria de um tradutor já pronto para ser compilado, e uma cópia do Kylix não bastaria mais para gerar o Kylix.
+- **O tradutor, `lib/kylix_ks.erl`.** Ele teria de traduzir a si mesmo.
 
 ## 4. O compilador
 
@@ -907,7 +910,12 @@ flowchart LR
 
 São necessários Rust, um `erl` (o do Kylix serve, com `make wrapper`), Docker com BuildKit, `git` e `make`. Os requisitos completos e os comandos estão em [DESENVOLVIMENTO.md](DESENVOLVIMENTO.md).
 
-As bibliotecas de `lib/` ficam fora do bootstrap: o `make otp` as compila com o stage 2 e as põe na árvore como a aplicação `kylix`.
+As bibliotecas de `lib/` ficam fora do bootstrap. O `make otp` as põe na árvore como a aplicação `kylix`, nesta ordem:
+
+1. Compila `kylix_ks.erl` com o stage 2.
+2. Com ele, traduz cada `.ks` para Erlang. Os dois ficam em `build/otp/lib/kylix-1.0.0/src`, e os testes no Erlang oficial usam o `.erl` de lá.
+3. Confere o Erlang com o compilador oficial. O `kylix_beam:compile_file/2` só gera código e não aponta, por exemplo, uma variável insegura.
+4. Compila com o stage 2, primeiro `kylix_grammar`, que o `kylix_template` usa ao ser compilado.
 
 **Um programa seu,** com o que o `make vm` deixa em `build/otp/bin`:
 
@@ -951,7 +959,7 @@ make stage3
 | `make test-ks` | Os fontes `.ks` (seção 4.4), no Kylix e no Erlang oficial |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-types` | Os erros de tipo, os avisos de desempenho e os demais avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)). Também exige que toda função de `src/` tenha `-spec` e a cumpra |
-| `make dialyzer` | Os fontes do compilador no Dialyzer oficial, que vai mais fundo do que a verificação do Kylix. Precisa do Docker e fica fora do `make test`. Rode ao mudar um tipo ou uma `-spec` |
+| `make dialyzer` | O compilador e as bibliotecas de `lib/` no Dialyzer oficial, que vai mais fundo do que a verificação do Kylix. Precisa do Docker e fica fora do `make test`. Rode ao mudar um tipo ou uma `-spec` |
 | `make test-valid` | O código gerado para 600 módulos do OTP passa pelo `beam_validator` oficial |
 | `make test-build` | Executáveis independentes: uma ferramenta e um serviço web ([EXECUTAVEL.md](EXECUTAVEL.md)), e as dependências declaradas com `-depends` ([DEPENDENCIAS.md](DEPENDENCIAS.md)) |
 | `make test-kutils` | O [kutils](https://github.com/evertonagilar/kutils), comandos como `cat`, `sort`, `less` e `jq` em repositório próprio, comparados com os originais no Kylix e no Erlang oficial |

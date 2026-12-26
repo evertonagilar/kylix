@@ -80,7 +80,7 @@ A compilação não usa `rebar3` nem `make`. Ela entende:
 - do `rebar.config`, as opções `d`, `platform_define`, `i`, `parse_transform` e `export_all`; do `Makefile`, as macros de `ERLC_OPTS`;
 - o `.app` de `ebin/`, de `src/*.app.src` ou das variáveis `PROJECT_*` do `erlang.mk`.
 
-O código está em [`lib/kylix_build.erl`](../lib/kylix_build.erl).
+O código está em [`lib/kylix_build.ks`](../lib/kylix_build.ks).
 
 ### Cache
 

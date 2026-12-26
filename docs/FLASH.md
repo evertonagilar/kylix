@@ -1,6 +1,6 @@
 # kylix_flash
 
-O `kylix_flash` é um microframework web no estilo do Flask. Fica em [`lib/kylix_flash.erl`](../lib/kylix_flash.erl), na aplicação `kylix`, e também funciona no Erlang oficial. O servidor HTTP é o Cowboy. O Kylix não o inclui: o `kylix build` o baixa e compila sozinho ([DEPENDENCIAS.md](DEPENDENCIAS.md)), e nos outros casos o seu projeto precisa trazê-lo. O [kylix_voting_app](https://github.com/evertonagilar/kylix_voting_app) é um exemplo completo.
+O `kylix_flash` é um microframework web no estilo do Flask. Fica em [`lib/kylix_flash.ks`](../lib/kylix_flash.ks), na aplicação `kylix`, e também funciona no Erlang oficial. O servidor HTTP é o Cowboy. O Kylix não o inclui: o `kylix build` o baixa e compila sozinho ([DEPENDENCIAS.md](DEPENDENCIAS.md)), e nos outros casos o seu projeto precisa trazê-lo. O [kylix_voting_app](https://github.com/evertonagilar/kylix_voting_app) é um exemplo completo.
 
 ```erlang
 -module(hello).

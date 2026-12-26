@@ -1,6 +1,6 @@
 # Gramáticas e templates
 
-O Kylix traz dois módulos para quem precisa ler uma linguagem ou montar textos: `kylix_grammar` e `kylix_template`. Eles ficam em [`lib/`](../lib), fora do compilador e da VM, e formam a aplicação `kylix`, que já vem instalada. São Erlang comum e também funcionam no Erlang oficial.
+O Kylix traz dois módulos para quem precisa ler uma linguagem ou montar textos: `kylix_grammar` e `kylix_template`. Eles ficam em [`lib/`](../lib), fora do compilador e da VM, e formam a aplicação `kylix`, que já vem instalada. Os fontes são `.ks`, que viram Erlang comum, e por isso também funcionam no Erlang oficial.
 
 ## Uma gramática em um módulo
 

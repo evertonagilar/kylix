@@ -13,12 +13,39 @@
 %% same module from a text at run time. -grammar_file("conf.kg") reads it from a file, next to the source.
 %% See docs/GRAMATICA.md.
 -module(kylix_grammar).
+-export_type([rule/0, expr/0, table/0, mark/0, error/0]).
 -export([parse_transform/2, compile/2, load/2, check/1, try_it/3, format/2, error_at/3, explain/3, read_expressions/2, format_error/1]).
+
+%% The label is what errors call it, instead of naming its parts.
+-type rule() :: {Name :: atom(), Line :: pos_integer(), Label :: none | string(), expr()}.
+-type expr() :: {lit, binary()} | {class, Negated :: boolean(), [range()], Text :: string()} | any | mark | {text | 'not' | 'and' | opt | star | plus, expr()}
+    | {ref, atom(), Line :: non_neg_integer()} | {alt, [expr()]} | {seq, [{Variable :: none | atom(), expr()}], Action :: none | [code()]}
+    | {own, expr()} | {part, atom()}.                 % only while the code is made
+-type range() :: {From :: char(), To :: char()}.
+%% The rules, as explain/3 needs them.
+-type table() :: #{atom() => {none | string(), expr()}}.
+%% The value of a @ in a grammar: how many bytes there are from there to the end of the text.
+-type mark() :: non_neg_integer().
+%% An error of a parser: expected and found are only in those of parse/2.
+-type error() :: #{line := pos_integer(), column := pos_integer(), message := binary(), source := string(), expected => [binary()], found => binary()}.
+%% An error of a grammar.
+-type wrong() :: {Line :: pos_integer(), Message :: binary()}.
+%% Forms and expressions, as erl_parse gives them. With the types of that module Dialyzer takes minutes here.
+-type form() :: tuple().
+-type code() :: tuple().
+-type line() :: erl_anno:anno() | non_neg_integer().
+%% What was expected at the farthest place, with the bytes left there. quiet: failing is no news.
+-type noted() :: quiet | {non_neg_integer(), [iodata()]}.
+%% Whether the value of an expression is wanted.
+-type mode() :: value | skip.
+%% Makes the code that follows a match, from the value and the rest of the text.
+-type next() :: fun((Value :: code(), Rest :: code()) -> [code()]).
 
 %% ===================================================================
 %% Interface
 %% ===================================================================
 
+-spec parse_transform([form()], [compile:option()]) -> [form()] | {error, list(), list()}.
 parse_transform(Forms, _Opts) ->
     case grammars(Forms, "nofile") of
         [] -> Forms;
@@ -32,12 +59,12 @@ parse_transform(Forms, _Opts) ->
                 {From, generate(rules_of(case Text of none -> read(From); _ -> Text end, Line), Line)}
             of
                 {Place, Functions} ->
-                    Made = [{attribute, 1, file, {Place, 1}} || Place =/= File] ++ Functions,
-                    {Before, [Module | After]} = lists:splitwith(fun(F) -> element(3, F) =/= module end, Forms),
-                    {Own, Eof} = lists:splitwith(fun(F) -> element(1, F) =/= eof end, After),
-                    Before ++ [Module, exports() | [F || F <- Own, element(3, F) =/= Name]] ++ Made ++ Eof
+                    Made = [{attribute, 1, file, {Place, 1}} || Place !== File] ++ Functions,
+                    {Before, [Module | After]} = lists:splitwith(F -> element(3, F) !== module, Forms),
+                    {Own, Eof} = lists:splitwith(F -> element(1, F) !== eof, After),
+                    Before ++ [Module, exports() | [F || F <- Own, element(3, F) !== Name]] ++ Made ++ Eof
             catch
-                throw:{At, Why} when Name =:= grammar -> {error, [{File, [{At, ?MODULE, Why}]}], []};
+                throw:{At, Why} when Name === grammar -> {error, [{File, [{At, ?MODULE, Why}]}], []};
                 throw:{unread, Why} -> {error, [{File, [{erl_anno:line(L), ?MODULE, Why}]}], []};
                 throw:{At, Why} -> {error, [{filename:join(filename:dirname(File), Given), [{At, ?MODULE, Why}]}], []}
             end;
@@ -45,26 +72,30 @@ parse_transform(Forms, _Opts) ->
     end.
 
 %% With the file where each one is: it changes with -include and -file.
+-spec grammars([form()], file:filename()) -> [{file:filename(), erl_anno:anno(), grammar | grammar_file, Given :: string() | binary()}].
 grammars([{attribute, _, file, {File, _}} | T], _) -> grammars(T, File);
-grammars([{attribute, L, Name, Given} | T], File) when Name =:= grammar; Name =:= grammar_file -> [{File, L, Name, Given} | grammars(T, File)];
+grammars([{attribute, L, Name, Given} | T], File) when Name in [grammar, grammar_file] -> [{File, L, Name, Given} | grammars(T, File)];
 grammars([_ | T], File) -> grammars(T, File);
 grammars([], _) -> [].
 
+-spec read(file:filename()) -> binary().
 read(File) ->
     case file:read_file(File) of
         {ok, B} -> B;
         {error, E} -> throw({unread, [File, ": ", file:format_error(E)]})
     end.
 
-%% Whether a grammar is well written, without the functions that it calls: ok | {error, [{Line, Message}]}
+%% Whether a grammar is well written, without the functions that it calls
+-spec check(unicode:chardata()) -> ok | {error, [wrong()]}.
 check(Text) ->
     try generate(rules_of(Text, 1), 1) of _ -> ok catch throw:{Line, Why} -> {error, [{Line, text(Why)}]} end.
 
 %% What a grammar reads from a text, without its actions. Rule: where it begins, or first.
+-spec try_it(unicode:chardata(), first | atom(), unicode:chardata()) -> {ok, term()} | {error, [wrong()] | error()}.
 try_it(Grammar, Rule, Text) ->
     try
         Rules = [{N, L, Label, without_actions(E)} || {N, L, Label, E} <- rules_of(Grammar, 1)],
-        Start = case Rule of first -> element(1, hd(Rules)); _ -> Rule end,
+        Start = Rule === first ? element(1, hd(Rules)) : Rule,
         lists:keymember(Start, 1, Rules) orelse throw({1, ["there is no rule ", atom_to_list(Start)]}),
         {ok, M, Beam} = compile:forms([{attribute, 1, module, kylix_grammar_try}, exports() | generate(Rules, 1)], []),
         {module, M} = code:load_binary(M, "", Beam),
@@ -72,7 +103,7 @@ try_it(Grammar, Rule, Text) ->
     catch throw:{Line, Why} -> {error, [{Line, text(Why)}]}
     end.
 
-%% {ok, Module, Beam} | {error, [{Line, Message}]}
+-spec compile(module(), unicode:chardata()) -> {ok, module(), Beam :: binary()} | {error, [wrong()]}.
 compile(Module, Text) ->
     try generate(rules_of(Text, 1), 1) of
         Functions ->
@@ -86,7 +117,7 @@ compile(Module, Text) ->
         throw:{Line, Why} -> {error, [{Line, text(Why)}]}
     end.
 
-%% ok | {error, [{Line, Message}]}
+-spec load(module(), unicode:chardata()) -> ok | {error, [wrong()]}.
 load(Module, Text) ->
     case compile(Module, Text) of
         {ok, Module, Beam} ->
@@ -97,32 +128,39 @@ load(Module, Text) ->
     end.
 
 %% An error of a parser, for people: file, line, column, and the line with a mark under the place.
+-spec format(file:filename() | string(), error()) -> binary().
 format(File, #{line := Line, column := Column, message := Message, source := Source}) ->
-    Under = [case C of $\t -> $\t; _ -> $\s end || C <- string:slice(Source, 0, Column - 1)],
-    text(io_lib:format("~ts:~w:~w: ~ts~n    ~ts~n    ~ts^~n", [File, Line, Column, Message, Source, Under])).
+    Under = string:slice(Source, 0, Column - 1).map(C -> (C === $\t ? $\t : $\s)),
+    ~f"{{File}}:{{Line}}:{{Column}}: {{Message}}\n    {{Source}}\n    {{Under}}^\n".
 
 %% The same kind of error, for what a program finds later. Mark is the value of a @ in the grammar.
+-spec error_at(unicode:chardata(), mark(), unicode:chardata()) -> error().
 error_at(Text, Mark, Message) ->
     Bin = to_binary(Text),
     At = byte_size(Bin) - Mark,
     <<Before:At/binary, Rest/binary>> = Bin,
-    LineStart = case binary:matches(Before, <<"\n">>) of [] -> 0; Ms -> element(1, lists:last(Ms)) + 1 end,
+    LineStart = case binary:matches(Before, ~"\n") of [] -> 0; Ms -> element(1, lists:last(Ms)) + 1 end,
     <<_:LineStart/binary, Own/binary>> = Before,
-    [Tail | _] = binary:split(Rest, [<<"\n">>, <<"\r">>]),
-    #{line => 1 + length(binary:matches(Before, <<"\n">>)), column => 1 + length(chars(Own)),
+    [Tail | _] = binary:split(Rest, [~"\n", ~"\r"]),
+    #{line => 1 + length(binary:matches(Before, ~"\n")), column => 1 + length(chars(Own)),
       message => text(Message), source => chars(<<Own/binary, Tail/binary>>)}.
 
+-spec format_error(iodata()) -> iodata().
 format_error(Why) -> Why.
 
+-spec line(erl_anno:location()) -> erl_anno:line().
 line({L, _}) -> L;
 line(L) -> L.
 
+-spec text(unicode:chardata()) -> binary().
 text(T) -> unicode:characters_to_binary(T).
 
+-spec to_binary(unicode:chardata()) -> binary().
 to_binary(T) when is_binary(T) -> T;
 to_binary(T) -> text(T).
 
 %% The characters of a text, or its bytes if it is not UTF-8.
+-spec chars(binary()) -> string().
 chars(Bin) -> case unicode:characters_to_list(Bin) of L when is_list(L) -> L; _ -> binary_to_list(Bin) end.
 
 %% ===================================================================
@@ -131,6 +169,7 @@ chars(Bin) -> case unicode:characters_to_list(Bin) of L when is_list(L) -> L; _ 
 %% The generated functions only say that it is. Here the grammar runs again over the text, noting what was
 %% expected at the farthest place reached: that is almost always where the mistake is.
 
+-spec explain(table(), Start :: atom(), binary()) -> error().
 explain(Rules, Start, Bin) ->
     {Result, Noted} = follow({ref, Start, 0}, Bin, Rules, {byte_size(Bin), []}),
     {Left, Expected} = case Result of
@@ -138,13 +177,14 @@ explain(Rules, Start, Bin) ->
         Rest -> note(Rest, "end of input", Noted)
     end,
     Rest1 = binary:part(Bin, byte_size(Bin), -Left),
-    Names = unique(lists:reverse(Expected)),
+    Names = Expected.reverse().unique(),
     Found = found(Rest1),
-    Message = case Names of [] -> ["unexpected ", Found]; _ -> ["expected ", list(Names), ", found ", Found] end,
+    Message = Names === [] ? ["unexpected ", Found] : ["expected ", list(Names), ", found ", Found],
     (error_at(Bin, Left, Message))#{expected => [text(N) || N <- Names], found => text(Found)}.
 
 %% {Rest | false, {Bytes left at the farthest failure, What was expected there}}. The latter is `quiet`
 %% where failing is no news.
+-spec follow(expr(), binary(), table(), noted()) -> {false | binary(), noted()}.
 follow({lit, B}, In, _, N) ->
     Size = byte_size(B),
     case In of
@@ -154,7 +194,7 @@ follow({lit, B}, In, _, N) ->
 follow({class, Neg, _, Text} = Class, In, _, N) ->
     case next(Class, In) of
         %% What goes on until something is not worth naming: that something is.
-        false when Neg, N =/= quiet -> {false, farthest({byte_size(In), []}, N)};
+        false when Neg, N !== quiet -> {false, farthest({byte_size(In), []}, N)};
         false -> {false, note(In, Text, N)};
         R -> {R, N}
     end;
@@ -182,25 +222,28 @@ follow({ref, Name, _}, In, Rules, N) ->
     #{Name := {Label, E}} = Rules,
     case is_quiet(Name) of
         true -> {R, _} = follow(E, In, Rules, quiet), {R, N};
-        false when Label =:= none; N =:= quiet -> follow(E, In, Rules, N);
+        false when Label === none; N === quiet -> follow(E, In, Rules, N);
         false ->
             {R, {Left, _} = Inside} = follow(E, In, Rules, {byte_size(In), []}),
             {R, if
                 %% It did not even begin: the name of the rule says more than its parts.
-                R =:= false, Left =:= byte_size(In) -> note(In, Label, N);
+                R === false, Left === byte_size(In) -> note(In, Label, N);
                 %% It ended. That it could go on is not interesting.
-                R =/= false, Left >= byte_size(R) -> N;
+                R !== false, Left >= byte_size(R) -> N;
                 true -> farthest(Inside, N)
             end}
     end.
 
+-spec note(binary(), iodata(), noted()) -> noted().
 note(_, _, quiet) -> quiet;
 note(In, What, N) -> farthest({byte_size(In), [What]}, N).
 
+-spec farthest({non_neg_integer(), [iodata()]}, noted()) -> noted().
 farthest({L, New}, {L, Old}) -> {L, New ++ Old};
 farthest({L1, _} = New, {L2, _}) when L1 < L2 -> New;
 farthest(_, Old) -> Old.
 
+-spec next({class, boolean(), [range()], string()}, binary()) -> false | binary().
 next({class, Neg, Items, _}, In) ->
     Char = case is_wide(Items) of
         true -> case In of <<C/utf8, R/binary>> -> {C, R}; _ -> false end;
@@ -208,43 +251,46 @@ next({class, Neg, Items, _}, In) ->
     end,
     case Char of
         false -> false;
-        {C1, R1} -> case lists:any(fun({A, B}) -> C1 >= A andalso C1 =< B end, Items) =/= Neg of true -> R1; false -> false end
+        {C1, R1} -> Items.any(({A, B}) -> C1 in A..B) !== Neg ? R1 : false
     end.
 
-unique([]) -> [];
-unique([H | T]) -> [H | unique([X || X <- T, X =/= H])].
-
+-spec list([iodata(), ...]) -> iolist().
 list([A]) -> A;
 list([A, B]) -> [A, " or ", B];
 list([A | T]) -> [A, ", " | list(T)].
 
 %% The word, or the character, where the mistake is.
+-spec found(binary()) -> iodata().
 found(<<>>) -> "end of input";
 found(Bin) ->
     Chars = chars(case Bin of <<Some:60/binary, _/binary>> -> Some; _ -> Bin end),
-    case lists:takewhile(fun(C) -> C >= $a andalso C =< $z orelse C >= $A andalso C =< $Z orelse C >= $0 andalso C =< $9 orelse C =:= $_ end, Chars) of
-        [] when hd(Chars) =:= $\n; hd(Chars) =:= $\r -> "end of line";
+    case lists:takewhile(C -> is_word(C), Chars) of
+        [] when hd(Chars) in "\n\r" -> "end of line";
         [] -> quote([hd(Chars)]);
         Word -> quote(lists:sublist(Word, 30))
     end.
 
-quote(T) -> io_lib:format("~tp", [case T of _ when is_binary(T) -> chars(T); _ -> T end]).
+-spec quote(binary() | string()) -> iolist().
+quote(T) -> io_lib:format("~tp", [is_binary(T) ? chars(T) : T]).
+
+-spec is_word(char()) -> boolean().
+is_word(C) -> C in $a..$z orelse C in $A..$Z orelse C in $0..$9 orelse C === $_.
 
 %% ===================================================================
 %% The text of a grammar
 %% ===================================================================
-%% Rule: {Name, Line, Label | none, Expression}. Expressions: {lit, Bin}, {class, Negated, [{From, To}], Text},
-%% any, mark, {text, E}, {'not', E}, {'and', E}, {opt, E}, {star, E}, {plus, E}, {ref, Name, Line}, {alt, Es}
-%% and {seq, [{Variable | none, E}], Action | none}.
+%% The functions of this part take the text that remains and its line, and give what they read, and what
+%% remains after it.
 
-rules(S0, L0, Acc) ->
+-spec rules(string(), pos_integer(), [rule()]) -> [rule()].
+rules(S0, L0, Acc ?= []) ->
     case space(S0, L0) of
-        {[], _} -> lists:reverse(Acc);
+        {[], _} -> Acc.reverse();
         {S1, L} ->
             {Name, S2} = name(S1, L, "the name of a rule"),
             {S3, L3} = space(S2, L),
             {Label, S4, L4} = case S3 of
-                [$" | T] -> {Str, T1, _} = string(T, $", L3, []), {T2, L5} = space(T1, L3), {Str, T2, L5};
+                [$" | T] -> {Str, T1, _} = string(T, $", L3), {T2, L5} = space(T1, L3), {Str, T2, L5};
                 _ -> {none, S3, L3}
             end,
             S5 = expect("<-", S4, L4),
@@ -252,8 +298,9 @@ rules(S0, L0, Acc) ->
             rules(expect(";", S6, L6), L6, [{Name, L, Label, E} | Acc])
     end.
 
+-spec alternatives(string(), pos_integer()) -> {expr(), string(), pos_integer()}.
 alternatives(S0, L0) ->
-    {E, S1, L1} = sequence(S0, L0, []),
+    {E, S1, L1} = sequence(S0, L0),
     case S1 of
         [$/ | S2] ->
             {More, S3, L3} = alternatives(S2, L1),
@@ -261,49 +308,53 @@ alternatives(S0, L0) ->
         _ -> {E, S1, L1}
     end.
 
-sequence(S0, L0, Acc) ->
+-spec sequence(string(), pos_integer(), [{none | atom(), expr()}]) -> {expr(), string(), pos_integer()}.
+sequence(S0, L0, Acc ?= []) ->
     case space(S0, L0) of
         {"=>" ++ S1, L} ->
-            Acc =/= [] orelse throw({L, "there is nothing before =>"}),
+            Acc !== [] orelse throw({L, "there is nothing before =>"}),
             case re:run(S1, "^([ \t\r\n]*)([a-z][A-Za-z0-9_]*)/([0-9]+)(?=[ \t\r\n]*[;/)])", [{capture, all, list}, unicode]) of
                 {match, [All, Space, Name, Count]} ->
                     L1 = L + newlines(Space),
                     {S2, L2} = space(lists:nthtail(length(All), S1), L1),
-                    {applied(lists:reverse(Acc), list_to_atom(Name), list_to_integer(Count), L1), S2, L2};
+                    {applied(Acc.reverse(), list_to_atom(Name), list_to_integer(Count), L1), S2, L2};
                 nomatch ->
-                    {Action, S2, L2} = action(S1, L, []),
-                    {{seq, lists:reverse(Acc), Action}, S2, L2}
+                    {Action, S2, L2} = action(S1, L),
+                    {{seq, Acc.reverse(), Action}, S2, L2}
             end;
-        {[C | _] = S1, L} when C =/= $/, C =/= $;, C =/= $), C =/= $> ->
+        {[C | _] = S1, L} when C not in "/;)>" ->
             {Var, S2} = variable(S1),
             {E, S3, L3} = prefix(S2, L),
             sequence(S3, L3, [{Var, E} | Acc]);
         {S1, L} ->
-            case lists:reverse(Acc) of
+            case Acc.reverse() of
                 [] -> throw({L, ["expected an expression, found ", case S1 of [] -> "the end"; [C | _] -> [C] end]});
                 [{none, E}] -> {E, S1, L};
                 Items ->
-                    [throw({L, [atom_to_list(V), " is not used: this alternative has no action"]}) || {V, _} <- Items, V =/= none],
+                    [throw({L, [atom_to_list(V), " is not used: this alternative has no action"]}) || {V, _} <- Items, V !== none],
                     {{seq, Items, none}, S1, L}
             end
     end.
 
 %% => name/2: the function gets the parts that have a value, in their order.
+-spec applied([{none | atom(), expr()}], Function :: atom(), arity(), pos_integer()) -> expr().
 applied(Items, Name, Count, L) ->
-    Named = [case Var of none -> case has_value(E) of true -> {list_to_atom("Arg@" ++ integer_to_list(I)), E}; false -> {none, E} end; _ -> {Var, E} end
+    Named = [case Var of none -> has_value(E) ? {list_to_atom("Arg@" ++ integer_to_list(I)), E} : {none, E}; _ -> {Var, E} end
         || {I, {Var, E}} <- lists:enumerate(Items)],
-    Args = [{var, L, V} || {V, _} <- Named, V =/= none],
-    length(Args) =:= Count orelse throw({L, io_lib:format("~ts/~w: this alternative has ~w values", [Name, Count, length(Args)])}),
+    Args = [{var, L, V} || {V, _} <- Named, V !== none],
+    length(Args) === Count orelse throw({L, io_lib:format("~ts/~w: this alternative has ~w values", [Name, Count, length(Args)])}),
     {seq, Named, [{call, L, {atom, L, Name}, Args}]}.
 
 %% Variable:expression
-variable([C | _] = S) when C >= $A, C =< $Z ->
+-spec variable(string()) -> {none | atom(), string()}.
+variable([C | _] = S) when C in $A..$Z ->
     case identifier(S) of
         {Name, [$: | T]} -> {list_to_atom(Name), T};
         _ -> {none, S}
     end;
 variable(S) -> {none, S}.
 
+-spec prefix(string(), pos_integer()) -> {expr(), string(), pos_integer()}.
 prefix(S0, L0) ->
     case space(S0, L0) of
         {[$! | S], L} -> {E, S1, L1} = postfix(S, L), {{'not', E}, S1, L1};
@@ -311,6 +362,7 @@ prefix(S0, L0) ->
         {S, L} -> postfix(S, L)
     end.
 
+-spec postfix(string(), pos_integer()) -> {expr(), string(), pos_integer()}.
 postfix(S0, L0) ->
     {S1, L1} = space(S0, L0),
     {E, S2, L2} = primary(S1, L1),
@@ -321,13 +373,14 @@ postfix(S0, L0) ->
         _ -> {E, S2, L2}
     end.
 
+-spec primary(string(), pos_integer()) -> {expr(), string(), pos_integer()}.
 primary([$( | S], L) -> {E, S1, L1} = alternatives(S, L), {E, expect(")", S1, L1), L1};
 primary([$< | S], L) -> {E, S1, L1} = alternatives(S, L), {{text, E}, expect(">", S1, L1), L1};
-primary([Q | S], L) when Q =:= $"; Q =:= $' -> {Str, S1, L1} = string(S, Q, L, []), {{lit, text(Str)}, S1, L1};
+primary([Q | S], L) when Q in "\"'" -> {Str, S1, L1} = string(S, Q, L), {{lit, text(Str)}, S1, L1};
 primary([$. | S], L) -> {any, S, L};
 primary([$@ | S], L) -> {mark, S, L};
-primary([$[, $^ | S], L) -> {Items, S1} = class(S, L, []), {{class, true, Items, consumed([$[, $^ | S], S1)}, S1, L};
-primary([$[ | S], L) -> {Items, S1} = class(S, L, []), {{class, false, Items, consumed([$[ | S], S1)}, S1, L};
+primary([$[, $^ | S], L) -> {Items, S1} = class(S, L), {{class, true, Items, consumed([$[, $^ | S], S1)}, S1, L};
+primary([$[ | S], L) -> {Items, S1} = class(S, L), {{class, false, Items, consumed([$[ | S], S1)}, S1, L};
 primary(S, L) ->
     {Name, S1} = name(S, L, "an expression"),
     case space(S1, L) of
@@ -335,26 +388,30 @@ primary(S, L) ->
         _ -> {{ref, Name, L}, S1, L}
     end.
 
+-spec consumed(string(), string()) -> string().
 consumed(S, Rest) -> lists:sublist(S, length(S) - length(Rest)).
 
-class([], L, _) -> throw({L, "[ without ]"});
+-spec class(string(), pos_integer(), [range()]) -> {[range()], string()}.
+class([], L, _Acc ?= []) -> throw({L, "[ without ]"});
 class([$\n | _], L, _) -> throw({L, "[ without ]"});
-class([$] | S], L, Acc) -> Acc =/= [] orelse throw({L, "[] has no characters"}), {lists:reverse(Acc), S};
+class([$] | S], L, Acc) -> Acc !== [] orelse throw({L, "[] has no characters"}), {Acc.reverse(), S};
 class(S, L, Acc) ->
     {A, S1} = char(S),
     case S1 of
-        [$-, C | _] when C =/= $] ->
+        [$-, C | _] when C !== $] ->
             {B, S2} = char(tl(S1)),
             A =< B orelse throw({L, ["the range ", [A], "-", [B], " is backwards"]}),
             class(S2, L, [{A, B} | Acc]);
         _ -> class(S1, L, [{A, A} | Acc])
     end.
 
+-spec string(string(), Quote :: char(), pos_integer(), string()) -> {string(), string(), pos_integer()}.
+string([Q | S], Q, L, Acc ?= []) -> {Acc.reverse(), S, L};
 string([], _, L, _) -> throw({L, "a string has no end"});
-string([Q | S], Q, L, Acc) -> {lists:reverse(Acc), S, L};
 string([$\n | _], _, L, _) -> throw({L, "a string has no end"});
 string(S, Q, L, Acc) -> {C, S1} = char(S), string(S1, Q, L, [C | Acc]).
 
+-spec char(string()) -> {char(), string()}.
 char("\\n" ++ S) -> {$\n, S};
 char("\\r" ++ S) -> {$\r, S};
 char("\\t" ++ S) -> {$\t, S};
@@ -364,12 +421,13 @@ char([$\\, C | S]) -> {C, S};
 char([C | S]) -> {C, S}.
 
 %% Erlang expressions, up to the first ; / or ) where they are complete: a division needs parentheses.
-action(S, L, Before) ->
-    {Text, Rest} = lists:splitwith(fun(C) -> C =/= $; andalso C =/= $/ andalso C =/= $) end, S),
+-spec action(string(), pos_integer(), string()) -> {[code()], string(), pos_integer()}.
+action(S, L, Before ?= []) ->
+    {Text, Rest} = lists:splitwith(C -> C not in ";/)", S),
     Whole = Before ++ Text,
     Parsed = case Rest of
         "/=" ++ _ -> incomplete;
-        _ -> case lists:suffix("$", Whole) of true -> incomplete; false -> read_expressions(Whole, L) end
+        _ -> lists:suffix("$", Whole) ? incomplete : read_expressions(Whole, L)
     end,
     case {Parsed, Rest} of
         {{ok, Es}, [_ | _]} -> {Es, Rest, L + newlines(Whole)};
@@ -379,6 +437,7 @@ action(S, L, Before) ->
     end.
 
 %% {ok, Expressions} | incomplete | {error, Line, Message}
+-spec read_expressions(string(), pos_integer()) -> {ok, [code()]} | incomplete | {error, erl_anno:line(), string()}.
 read_expressions(Text, L) ->
     case erl_scan:string(Text ++ "\n.", L) of
         {ok, Tokens, _} ->
@@ -386,88 +445,97 @@ read_expressions(Text, L) ->
                 {ok, Es} -> {ok, Es};
                 {error, {At, M, Why}} ->
                     Message = lists:flatten(M:format_error(Why)),
-                    case lists:suffix("before: '.'", Message) of true -> incomplete; false -> {error, line(At), Message} end
+                    lists:suffix("before: '.'", Message) ? incomplete : {error, line(At), Message}
             end;
         {error, _, _} -> incomplete
     end.
 
-newlines(S) -> length([C || C <- S, C =:= $\n]).
+-spec newlines(string()) -> non_neg_integer().
+newlines(S) -> length([C || C <- S, C === $\n]).
 
+-spec space(string(), pos_integer()) -> {string(), pos_integer()}.
 space([$\n | S], L) -> space(S, L + 1);
-space([C | S], L) when C =:= $\s; C =:= $\t; C =:= $\r -> space(S, L);
-space([$% | S], L) -> space(lists:dropwhile(fun(C) -> C =/= $\n end, S), L);
+space([C | S], L) when C in " \t\r" -> space(S, L);
+space([$% | S], L) -> space(lists:dropwhile(C -> C !== $\n, S), L);
 space(S, L) -> {S, L}.
 
-name([C | _] = S, _, _) when C >= $a, C =< $z; C =:= $_ -> {Name, S1} = identifier(S), {list_to_atom(Name), S1};
-name([C | _] = S, L, _) when C >= $A, C =< $Z ->
+-spec name(string(), pos_integer(), What :: string()) -> {atom(), string()}.
+name([C | _] = S, _, _) when C in $a..$z; C === $_ -> {Name, S1} = identifier(S), {list_to_atom(Name), S1};
+name([C | _] = S, L, _) when C in $A..$Z ->
     {Name, _} = identifier(S),
     throw({L, ["the name of a rule begins with a small letter: ", Name]});
 name([], L, What) -> throw({L, ["expected ", What, ", found the end"]});
 name([C | _], L, What) -> throw({L, ["expected ", What, ", found ", [C]]}).
 
+-spec identifier(string()) -> {string(), string()}.
 identifier(S) ->
-    lists:splitwith(fun(C) -> C >= $a andalso C =< $z orelse C >= $A andalso C =< $Z orelse C >= $0 andalso C =< $9 orelse C =:= $_ end, S).
+    lists:splitwith(C -> is_word(C), S).
 
+-spec expect(string(), string(), pos_integer()) -> string().
 expect(What, S, L) ->
-    case lists:prefix(What, S) of
-        true -> lists:nthtail(length(What), S);
-        false -> throw({L, ["expected ", What, ", found ", case S of [] -> "the end"; [C | _] -> [C] end]})
-    end.
+    lists:prefix(What, S) orelse throw({L, ["expected ", What, ", found ", S === [] ? "the end" : [hd(S)]]}),
+    lists:nthtail(length(What), S).
 
 %% ===================================================================
 %% What can not work
 %% ===================================================================
 
+-spec possible([rule()]) -> ok.
 possible([]) -> throw({1, "the grammar has no rules"});
 possible(Rules) ->
     Map = #{N => E || {N, _, _, E} <- Rules},
-    [throw({L, ["the rule ", atom_to_list(N), " is there twice"]}) || {{N, L, _, _}, I} <- lists:zip(Rules, lists:seq(1, length(Rules))),
-        lists:keymember(N, 1, lists:sublist(Rules, I - 1))],
+    Rules.enumerate().foreach(({I, {N, L, _, _}}) ->
+        lists:keymember(N, 1, Rules.take(I - 1)) andalso throw({L, ["the rule ", atom_to_list(N), " is there twice"]})),
     [throw({L, ["there is no rule ", atom_to_list(N)]}) || {_, _, _, E} <- Rules, {ref, N, L} <- parts(E), not is_map_key(N, Map)],
     Empty = empty_rules(Map, #{}),
     [throw({L, ["in ", atom_to_list(N), ", what repeats can match nothing, and would never end"]})
-     || {N, L, _, E} <- Rules, {Op, X} <- parts(E), Op =:= star orelse Op =:= plus, is_empty(X, Empty)],
+     || {N, L, _, E} <- Rules, {Op, X} <- parts(E), Op in [star, plus], is_empty(X, Empty)],
     First = #{N => first(E, Empty) || N := E <- Map},
     [left_recursion([N], L, First) || {N, L, _, _} <- Rules],
     ok.
 
+-spec parts(expr()) -> [expr()].
 parts(E) -> [E | case E of
     {seq, Items, _} -> [P || {_, X} <- Items, P <- parts(X)];
     {alt, Es} -> [P || X <- Es, P <- parts(X)];
-    {Op, X} when Op =/= lit -> parts(X);
+    {Op, X} when Op !== lit -> parts(X);
     _ -> []
 end].
 
 %% The rules that can match nothing.
+-spec empty_rules(#{atom() => expr()}, #{atom() => true}) -> #{atom() => true}.
 empty_rules(Map, Known) ->
     case #{N => true || N := E <- Map, is_empty(E, Known)} of
         Known -> Known;
         More -> empty_rules(Map, More)
     end.
 
-is_empty({lit, B}, _) -> B =:= <<>>;
+-spec is_empty(expr(), #{atom() => true}) -> boolean().
+is_empty({lit, B}, _) -> B === <<>>;
 is_empty({class, _, _, _}, _) -> false;
 is_empty(any, _) -> false;
 is_empty({ref, N, _}, Known) -> is_map_key(N, Known);
-is_empty({seq, Items, _}, Known) -> lists:all(fun({_, E}) -> is_empty(E, Known) end, Items);
-is_empty({alt, Es}, Known) -> lists:any(fun(E) -> is_empty(E, Known) end, Es);
-is_empty({Op, E}, Known) when Op =:= text; Op =:= plus -> is_empty(E, Known);
+is_empty({seq, Items, _}, Known) -> Items.all(({_, E}) -> is_empty(E, Known));
+is_empty({alt, Es}, Known) -> Es.any(E -> is_empty(E, Known));
+is_empty({Op, E}, Known) when Op in [text, plus] -> is_empty(E, Known);
 is_empty(_, _) -> true.
 
 %% The rules that an expression calls before consuming anything.
+-spec first(expr(), #{atom() => true}) -> [atom()].
 first({ref, N, _}, _) -> [N];
-first({alt, Es}, Known) -> lists:flatmap(fun(E) -> first(E, Known) end, Es);
+first({alt, Es}, Known) -> Es.flatmap(E -> first(E, Known));
 first({seq, [], _}, _) -> [];
 first({seq, [{_, E} | T], A}, Known) ->
-    first(E, Known) ++ case is_empty(E, Known) of true -> first({seq, T, A}, Known); false -> [] end;
-first({Op, E}, Known) when Op =/= lit -> first(E, Known);
+    first(E, Known) ++ (is_empty(E, Known) ? first({seq, T, A}, Known) : []);
+first({Op, E}, Known) when Op !== lit -> first(E, Known);
 first(_, _) -> [].
 
+-spec left_recursion([atom(), ...], pos_integer(), #{atom() => [atom()]}) -> term().
 left_recursion([N | _] = Path, L, First) ->
     [case lists:last(Path) of
         M -> throw({L, ["the rule ", atom_to_list(M), " calls itself before reading anything: ",
                         lists:join(" -> ", [atom_to_list(X) || X <- lists:reverse([M | Path])])]});
-        _ -> lists:member(M, Path) orelse left_recursion([M | Path], L, First)
+        _ -> M in Path orelse left_recursion([M | Path], L, First)
      end || M <- lists:usort(maps:get(N, First))].
 
 %% ===================================================================
@@ -476,11 +544,13 @@ left_recursion([N | _] = Path, L, First) ->
 %% A function takes the rest of the text. When a value is wanted it gives {Value, Rest}, otherwise only Rest,
 %% and false when it does not match. K makes the code that follows a match, once.
 
+-spec rules_of(unicode:chardata(), pos_integer()) -> [rule()].
 rules_of(Text, Line) ->
-    Rules = rules(chars(to_binary(Text)), Line, []),
+    Rules = rules(chars(to_binary(Text)), Line),
     possible(Rules),
     Rules.
 
+-spec generate([rule()], pos_integer()) -> [form()].
 generate(Rules, Line) ->
     put(kylix_grammar, {1, []}),
     try
@@ -493,8 +563,10 @@ generate(Rules, Line) ->
         erase(kylix_grammar)
     end.
 
+-spec exports() -> form().
 exports() -> {attribute, 1, export, [{parse, 1}, {parse, 2}]}.
 
+-spec entry(atom(), [atom()], table(), pos_integer()) -> [form()].
 entry(First, Names, Table, L) ->
     V = fun(N) -> {var, L, N} end,
     Bin = call(L, unicode, characters_to_binary, [V('Text')]),
@@ -508,35 +580,43 @@ entry(First, Names, Table, L) ->
                     call(L, ?MODULE, explain, [erl_parse:abstract(Table, L), V('Rule'), V('Text')])]}]}]}]}]}].
 
 %% Only the functions that something calls.
+-spec used([form()], [atom()]) -> [form()].
 used(Functions, Start) ->
     Map = #{N => F || {function, _, N, _, _} = F <- Functions},
     Reach = fun Reach(N, Seen) when is_map_key(N, Seen); not is_map_key(N, Map) -> Seen;
                 Reach(N, Seen) -> lists:foldl(Reach, Seen#{N => true}, called(maps:get(N, Map)))
             end,
-    Seen = lists:foldl(Reach, #{}, Start),
-    [F || {function, _, N, _, _} = F <- lists:reverse(Functions), is_map_key(N, Seen)].
+    Seen = Start.fold(#{}, Reach),
+    [F || {function, _, N, _, _} = F <- Functions.reverse(), is_map_key(N, Seen)].
 
+-spec called(term()) -> [atom()].
 called({call, _, {atom, _, N}, Args}) -> [N | called(Args)];
 called(T) when is_tuple(T) -> called(tuple_to_list(T));
 called([H | T]) -> called(H) ++ called(T);
 called(_) -> [].
 
+-spec without_actions(expr()) -> expr().
 without_actions({seq, Items, _}) -> {seq, [{none, without_actions(E)} || {_, E} <- Items], none};
 without_actions({alt, Es}) -> {alt, [without_actions(E) || E <- Es]};
-without_actions({Op, E}) when Op =/= lit -> {Op, without_actions(E)};
+without_actions({Op, E}) when Op !== lit -> {Op, without_actions(E)};
 without_actions(E) -> E.
 
+-spec rule(rule(), mode()) -> term().
 rule({Name, L, _, E}, Mode) ->
     In = new(L),
     add({function, L, function(Name, Mode), 1, [{clause, L, [In], [], whole(E, Mode, In, L)}]}).
 
-function(Name, value) -> list_to_atom(atom_to_list(Name) ++ "@");
-function(Name, skip) -> list_to_atom(atom_to_list(Name) ++ "@skip").
+-spec function(atom(), mode()) -> atom().
+function(Name, Mode) -> list_to_atom(atom_to_list(Name) ++ (Mode === value ? "@" : "@skip")).
 
+-spec new(line()) -> code().
 new(L) -> {N, Fs} = get(kylix_grammar), put(kylix_grammar, {N + 1, Fs}), {var, L, list_to_atom("_@" ++ integer_to_list(N))}.
+
+-spec add(form()) -> form().
 add(F) -> {N, Fs} = get(kylix_grammar), put(kylix_grammar, {N, [F | Fs]}), F.
 
 %% A function of its own for an expression. Gives its name.
+-spec helper(expr(), mode(), line()) -> atom().
 helper(E, Mode, L) ->
     In = {var, _, V} = new(L),
     Name = list_to_atom("part" ++ atom_to_list(V)),
@@ -544,6 +624,7 @@ helper(E, Mode, L) ->
     Name.
 
 %% The code for an expression that is all that remains to do.
+-spec whole(expr(), mode(), code(), line()) -> [code()].
 whole({ref, N, _}, Mode, In, L) -> [{call, L, {atom, L, function(N, Mode)}, [In]}];
 whole({alt, [E]}, Mode, In, L) -> whole(E, Mode, In, L);
 whole({alt, [E | Es]}, Mode, In, L) ->
@@ -555,13 +636,15 @@ whole({own, E}, Mode, In, L) -> [{call, L, {atom, L, helper(E, Mode, L)}, [In]}]
 whole({star, E}, value, In, L) -> [{call, L, {atom, L, loop(E, value, L)}, [In, {nil, L}]}];
 whole({star, E}, skip, In, L) -> [{call, L, {atom, L, loop(E, skip, L)}, [In]}];
 whole({part, Name}, _, In, L) -> [{call, L, {atom, L, Name}, [In]}];
-whole(E, value, In, L) -> code(E, value, In, L, fun(V, R) -> [{tuple, L, [V, R]}] end);
-whole(E, skip, In, L) -> code(E, skip, In, L, fun(_, R) -> [R] end).
+whole(E, value, In, L) -> code(E, value, In, L, (V, R) -> [{tuple, L, [V, R]}]);
+whole(E, skip, In, L) -> code(E, skip, In, L, (_, R) -> [R]).
 
 %% The variables of an action can not meet those of another.
-own({seq, _, Action} = E, value) when Action =/= none -> {own, E};
+-spec own(expr(), mode()) -> expr().
+own({seq, _, Action} = E, value) when Action !== none -> {own, E};
 own(E, _) -> E.
 
+-spec code(expr(), mode(), code(), line(), next()) -> [code()].
 code({lit, <<>>}, _, In, L, K) -> K({bin, L, []}, In);
 code({lit, B}, _, In, L, K) ->
     R = new(L),
@@ -596,7 +679,7 @@ code({star, E}, skip, In, L, K) ->
     [{match, L, R, hd(whole({star, E}, skip, In, L))} | K(R, R)];
 code({plus, E}, Mode, In, L, K) ->
     %% Written once if it is not short.
-    E1 = case simple(E) of true -> E; false -> {part, helper(E, Mode, L)} end,
+    E1 = simple(E) ? E : {part, helper(E, Mode, L)},
     code(E1, Mode, In, L, fun(V, R) ->
         {Vs, R1} = {new(L), new(L)},
         Loop = {atom, L, loop(E1, Mode, L)},
@@ -614,39 +697,46 @@ code(E, Mode, In, L, K) ->
     Pattern = case Mode of value -> {tuple, L, [V, R]}; skip -> R end,
     [{'case', L, block(L, whole(E, Mode, In, L)), [{clause, L, [{atom, L, false}], [], [{atom, L, false}]}, {clause, L, [Pattern], [], K(V, R)}]}].
 
+-spec skip_all([{none | atom(), expr()}], code(), line(), next()) -> [code()].
 skip_all([], In, L, K) -> K({nil, L}, In);
-skip_all([{_, E} | T], In, L, K) -> code(E, skip, In, L, fun(_, R) -> skip_all(T, R, L, K) end).
+skip_all([{_, E} | T], In, L, K) -> code(E, skip, In, L, (_, R) -> skip_all(T, R, L, K)).
 
 %% Without an action: the value of the only part that has one, or a list of them.
+-spec collect([{none | atom(), expr()}], code(), line(), [code()], next()) -> [code()].
 collect([], In, _, [V], K) -> K(V, In);
-collect([], In, L, Vs, K) -> K(lists:foldl(fun(V, T) -> {cons, L, V, T} end, {nil, L}, Vs), In);
+collect([], In, L, Vs, K) -> K(Vs.fold({nil, L}, (V, T) -> {cons, L, V, T}), In);
 collect([{_, E} | T], In, L, Vs, K) ->
     case has_value(E) of
-        true -> code(own(E, value), value, In, L, fun(V, R) -> collect(T, R, L, [V | Vs], K) end);
-        false -> code(E, skip, In, L, fun(_, R) -> collect(T, R, L, Vs, K) end)
+        true -> code(own(E, value), value, In, L, (V, R) -> collect(T, R, L, [V | Vs], K));
+        false -> code(E, skip, In, L, (_, R) -> collect(T, R, L, Vs, K))
     end.
 
+-spec has_value(expr()) -> boolean().
 has_value({lit, _}) -> false;
 has_value({'not', _}) -> false;
 has_value({'and', _}) -> false;
 has_value({ref, N, _}) -> not is_quiet(N);
 has_value(_) -> true.
 
-is_quiet(Name) -> hd(atom_to_list(Name)) =:= $_.
+-spec is_quiet(atom()) -> boolean().
+is_quiet(Name) -> hd(atom_to_list(Name)) === $_.
 
 %% With an action: the parts that have a variable.
+-spec bind([{none | atom(), expr()}], [code()], code(), line(), next()) -> [code()].
 bind([], [Action], In, _, K) -> K(Action, In);
 bind([], Actions, In, L, K) -> K({block, L, Actions}, In);
-bind([{none, E} | T], Action, In, L, K) -> code(E, skip, In, L, fun(_, R) -> bind(T, Action, R, L, K) end);
+bind([{none, E} | T], Action, In, L, K) -> code(E, skip, In, L, (_, R) -> bind(T, Action, R, L, K));
 bind([{Var, E} | T], Action, In, L, K) ->
-    code(own(E, value), value, In, L, fun(V, R) -> [{match, L, {var, L, Var}, V} | bind(T, Action, R, L, K)] end).
+    code(own(E, value), value, In, L, (V, R) -> [{match, L, {var, L, Var}, V} | bind(T, Action, R, L, K)]).
 
-simple({Kind, _}) -> Kind =:= lit orelse Kind =:= part;
+-spec simple(expr()) -> boolean().
+simple({Kind, _}) -> Kind in [lit, part];
 simple({class, _, _, _}) -> true;
 simple({ref, _, _}) -> true;
-simple(E) -> E =:= any.
+simple(E) -> E === any.
 
 %% A function that repeats an expression.
+-spec loop(expr(), mode(), line()) -> atom().
 loop(E, Mode, L) ->
     {In, Acc} = {new(L), new(L)},
     {var, _, V} = In,
@@ -654,7 +744,7 @@ loop(E, Mode, L) ->
     Again = fun(X, R) -> [{call, L, Name, case Mode of value -> [R, {cons, L, X, Acc}]; skip -> [R] end}] end,
     End = case Mode of value -> [{tuple, L, [call(L, lists, reverse, [Acc]), In]}]; skip -> [In] end,
     Head = fun(P) -> case Mode of value -> [P, Acc]; skip -> [P] end end,
-    Clauses = case E =/= {lit, <<>>} andalso (E =:= any orelse element(1, E) =:= class orelse element(1, E) =:= lit) of
+    Clauses = case E !== {lit, <<>>} andalso (E === any orelse element(1, E) === class orelse element(1, E) === lit) of
         true ->
             %% One character, or a fixed text: match it in the head.
             [{'case', _, In, [{clause, _, [Pattern], Guard, Body}, _]}] = code(E, Mode, In, L, Again),
@@ -668,27 +758,38 @@ loop(E, Mode, L) ->
     add({function, L, F, length(Head(In)), Clauses}),
     F.
 
+-spec one(Negated :: boolean(), [range()], code(), line(), next()) -> [code()].
 one(Neg, Items, In, L, K) ->
     {C, R} = {new(L), new(L)},
-    Type = case is_wide(Items) of true -> [utf8]; false -> default end,
+    Type = is_wide(Items) ? [utf8] : default,
     match(In, {bin, L, [{bin_element, L, C, default, Type}, rest(R)]}, guard(Neg, Items, C, L), K(C, R), L).
 
-is_wide(Items) -> lists:any(fun({_, B}) -> B > 127 end, Items).
+-spec is_wide([range()]) -> boolean().
+is_wide(Items) -> Items.any(({_, B}) -> B > 127).
 
+-spec guard(Negated :: boolean(), [range()], code(), line()) -> [[code()]].
 guard(_, [], _, _) -> [];
 guard(false, Items, C, L) -> [[T || T <- in_range(I, C, L)] || I <- Items];
 guard(true, Items, C, L) -> [[outside(I, C, L) || I <- Items]].
 
+-spec in_range(range(), code(), line()) -> [code()].
 in_range({A, A}, C, L) -> [{op, L, '=:=', C, {integer, L, A}}];
 in_range({A, B}, C, L) -> [{op, L, '>=', C, {integer, L, A}}, {op, L, '=<', C, {integer, L, B}}].
 
+-spec outside(range(), code(), line()) -> code().
 outside({A, A}, C, L) -> {op, L, '=/=', C, {integer, L, A}};
 outside({A, B}, C, L) -> {op, L, 'orelse', {op, L, '<', C, {integer, L, A}}, {op, L, '>', C, {integer, L, B}}}.
 
+-spec match(code(), Pattern :: code(), Guard :: [[code()]], Body :: [code()], line()) -> [code()].
 match(In, Pattern, Guard, Body, L) ->
     [{'case', L, In, [{clause, L, [Pattern], Guard, Body}, {clause, L, [{var, L, '_'}], [], [{atom, L, false}]}]}].
 
+-spec rest(code()) -> tuple().
 rest({var, L, _} = R) -> {bin_element, L, R, default, [binary]}.
+
+-spec call(line(), module(), atom(), [code()]) -> code().
 call(L, M, F, Args) -> {call, L, {remote, L, {atom, L, M}, {atom, L, F}}, Args}.
+
+-spec block(line(), [code()]) -> code().
 block(_, [E]) -> E;
 block(L, Es) -> {block, L, Es}.
