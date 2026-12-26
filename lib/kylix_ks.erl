@@ -909,11 +909,12 @@ methods(tally, 0) -> [{[list], "lists:foldl(fun(V, M) -> M#{V => maps:get(V, M, 
 methods(chunk, 1) -> [{[list], "'~chunk'(A, A, S, [])"}];
 methods(tap, 1) -> [{[any], "A(S), S"}];
 methods(then, 1) -> [{[any], "A(S)"}];
-methods(union, 1) -> [{[map], "sets:union(S, A)"}];
-methods(intersect, 1) -> [{[map], "sets:intersection(S, A)"}];
-methods(diff, 1) -> [{[map], "sets:subtract(S, A)"}];
-methods(add, 1) -> [{[map], "sets:add_element(A, S)"}];
-methods(is_subset, 1) -> [{[map], "sets:is_subset(S, A)"}];
+%% Not sets:union/2 and the like, whose type is opaque for Dialyzer.
+methods(union, 1) -> [{[map], "maps:merge(S, A)"}];
+methods(intersect, 1) -> [{[map], "maps:intersect(A, S)"}];
+methods(diff, 1) -> [{[map], "maps:without(maps:keys(A), S)"}];
+methods(add, 1) -> [{[map], "S#{A => []}"}];
+methods(is_subset, 1) -> [{[map], "map_size(maps:without(maps:keys(A), S)) =:= 0"}];
 methods(uppercase, 0) -> [{[binary, list], "string:uppercase(S)"}];
 methods(lowercase, 0) -> [{[binary, list], "string:lowercase(S)"}];
 %% In a binary these look at the bytes, as binary:match/2 of `in` does: a text that came from outside may not be UTF-8.
@@ -1313,7 +1314,17 @@ align([Side | Width], Code, S) -> {["'~a'(", Code, ", ", case Side of $< -> "tra
 helpers(Used) ->
     Texts = [helper(U) || U <- lists:usort(Used), U =/= f],
     Text = lists:flatten(Texts),
-    [[helper(f) || lists:member(f, Used) orelse string:find(Text, "'~f'(") =/= nomatch], [helper(chunk) || string:find(Text, "'~chunk'(") =/= nomatch] | Texts].
+    case lists:flatten([[helper(f) || lists:member(f, Used) orelse string:find(Text, "'~f'(") =/= nomatch], [helper(chunk) || string:find(Text, "'~chunk'(") =/= nomatch], Text]) of
+        "" -> "";
+        All -> [quiet(All), All]
+    end.
+
+%% They take every type: that a module uses one with lists only is not something for Dialyzer to tell.
+quiet(Text) ->
+    {ok, Ts, _} = erl_scan:string(Text),
+    Heads = lists:usort([io_lib:format("~tp/~p", [N, A]) || F <- forms(Ts, []), {ok, {function, _, N, A, _}} <- [erl_parse:parse_form(F)]]),
+    ["-dialyzer({nowarn_function, [", lists:join(", ", Heads), "]}).\n"].
+
 
 helper({method, F, N, Ours}) -> method_function(F, N, Ours);
 helper({explicit, M, F, N}) ->
