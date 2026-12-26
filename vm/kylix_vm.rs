@@ -8606,7 +8606,9 @@ mod jit {
         log: bool,
         /// For the tests: the turns are short and all that is seen gets machine code.
         pub eager: bool,
-        /// Functions seen when a process ended its turn, and how many times.
+        /// Functions seen when a process ended its turn, and how many times. After so many it gets machine code, which
+        /// takes the place of something else: with little memory, only what runs a lot is worth it.
+        after: u8,
         seen: HashMap<(usize, u32), u8>,
         pub pieces: Vec<Piece>,
         region: usize, used: usize, size: usize,
@@ -8625,7 +8627,7 @@ mod jit {
 
     impl Default for Jit {
         fn default() -> Self {
-            Jit { tables: None, tried: false, log: false, eager: false, seen: HashMap::new(), pieces: vec![], region: 0, used: 0, size: 0, ends: Ends::default(), shared: HashMap::new(),
+            Jit { tables: None, tried: false, log: false, eager: false, seen: HashMap::new(), pieces: vec![], region: 0, used: 0, size: 0, ends: Ends::default(), shared: HashMap::new(), after: 2,
                 idx: 0, process: std::ptr::null_mut(), mod_id: 0, budget: 0, y: std::ptr::null_mut(), at: std::ptr::null(), stop: None }
         }
     }
@@ -8637,6 +8639,7 @@ mod jit {
         fn kx_cons();
         fn kx_one();
     }
+    #[allow(improper_ctypes)]
     extern "sysv64" { pub fn kx_enter(x: *mut Term, y: *mut Term, p: *mut Process, budget: u64, vm: *mut Vm, z: u64, code: usize) -> *const Op; }
 
     // Called by the pieces with a term in r10 and r11, or the two words of a cell. They keep every other register, so
@@ -8834,10 +8837,13 @@ mod jit {
             let set = env::var_os("KYLIX_JIT");
             self.log = set.as_ref().is_some_and(|v| v == "log");
             self.eager = set.as_ref().is_some_and(|v| v == "all");
+            // Without pools there is no limit.
+            let limit = match memory::limit() { 0 => usize::MAX, n => n };
+            self.after = if self.eager { 1 } else { ((128 << 20) / limit).clamp(2, 16) as u8 };
             if set.is_some_and(|v| v == "0") || !counts_first() { return; }
             let symbols = [("kx_one", kx_one as *const () as usize), ("kx_release", kx_release as *const () as usize), ("kx_cons", kx_cons as *const () as usize)];
             let Some(t) = Tables::read(&symbols) else { return };
-            let size = if self.eager { 64 << 20 } else { memory::limit() / 16 }.clamp(256 << 10, if self.eager { 64 << 20 } else { 4 << 20 }) & !4095;
+            let size = if self.eager { 64 << 20 } else { limit / 16 }.clamp(256 << 10, if self.eager { 64 << 20 } else { 4 << 20 }) & !4095;
             // SAFETY: new memory, near the program for its calls to have 32 bits.
             unsafe {
                 let near = one as *const () as usize;
@@ -8899,7 +8905,7 @@ mod jit {
             let i = m.code.partition_point(|p| p.start as usize <= pc) - 1;
             let n = self.jit.seen.entry((mod_id, i as u32)).or_insert(0);
             *n = n.saturating_add(1);
-            if *n != if self.jit.eager { 1 } else { 2 } { return; }
+            if *n != self.jit.after { return; }
             let (made, used) = (self.make(mod_id, i).is_some(), self.jit.used);
             if self.jit.log {
                 let m = &self.modules[mod_id];
@@ -9039,11 +9045,13 @@ mod jit {
                         for r in [o.a, o.b] { if register(r) && r & LAST != 0 { set(&mut plain, r, true); } }
                         set(&mut plain, o.c, false);
                     }
-                    Do::Add | Do::Sub | Do::Mul | Do::And | Do::Or | Do::Xor if register(o.a) && (register(o.b) || int(o.b).is_some()) => {
+                    Do::Add | Do::Sub | Do::Mul | Do::And | Do::Or | Do::Xor if register(o.a) && (register(o.b) || matches!(constant(o.b), Term::Int(_) | Term::Float(_))) => {
                         (f.n[0], f.n[2]) = (off(o.a), off(o.c));
-                        let b = if let Some(v) = int(o.b) { f.q[3] = v as u64; 2 } else { f.n[1] = off(o.b); y(o.b) };
+                        let b = if register(o.b) { f.n[1] = off(o.b); y(o.b) } else {
+                            match constant(o.b) { Term::Float(v) => { f.q[3] = v.to_bits(); 3 } _ => { f.q[3] = int(o.b).unwrap() as u64; 2 } }
+                        };
                         let name = match o.code { Do::Add => "add", Do::Sub => "sub", Do::Mul => "mul", Do::And => "and", Do::Or => "or", _ => "xor" };
-                        m.put(name, (y(o.a) * 3 + b) * 4 + to(&plain, o.c), f);
+                        m.put(name, (y(o.a) * 4 + b) * 4 + to(&plain, o.c), f);
                         set(&mut plain, o.c, true);
                     }
                     Do::AddInt if register(o.a) => {
@@ -9141,7 +9149,7 @@ mod jit {
                 i += 1;
             }
             // Where there is no code, the interpreter goes on.
-            let mut goes = |m: &mut Maker, from: usize, to: u32| if to == NONE { false } else {
+            let goes = |m: &mut Maker, from: usize, to: u32| if to == NONE { false } else {
                 if at[to as usize] != NONE { m.patch(from, at[to as usize] as usize); } else { m.slow.push((from, to, Other::Leave)); }
                 true
             };
@@ -9155,7 +9163,6 @@ mod jit {
                     if let Other::Help(code, test) = other {
                         // What it does not know either goes to the interpreter, and what comes next supposes the result
                         // that it gives.
-                        let code = ops[op as usize].code as u8 | code & 0;
                         let to = if test { index(op as usize, ops[op as usize].to) as u32 } else { NONE };
                         m.share("help", test as usize, code, Other::Leave, true);
                         if test { m.buf.extend([0x0f, 0x82]); let from = m.buf.len(); m.buf.extend([0; 4]); goes(&mut m, from, to); }
@@ -9279,10 +9286,10 @@ mod jit {
             if L >= XL && v[0] as u8 >= kind::CONS { clear(from); }
             v
         }
-        /// An operand that is a small integer: a register or a constant.
+        /// An operand that is a number: a register, a small integer or a float.
         #[inline(always)]
         unsafe fn number<const L: u8>(x: *mut Term, y: *mut Term) -> Raw {
-            if L == 2 { [kind::INT as u64, q!(KX_Q3)] } else { Term::load(place::<L>(x, y, n!(KX_N1))) }
+            if L >= 2 { [if L == 2 { kind::INT } else { kind::FLOAT } as u64, q!(KX_Q3)] } else { Term::load(place::<L>(x, y, n!(KX_N1))) }
         }
 
         piece!(op_mov [S, D] |x, y, p, budget, vm, z| {
@@ -9498,7 +9505,7 @@ mod jit {
                 put::<D>(to, [kind::INT as u64, v as u64]);
                 next!()
             }
-            if OP < 3 && B < 2 && a[0] as u8 == kind::FLOAT && b[0] as u8 == kind::FLOAT {
+            if OP < 3 && B != 2 && a[0] as u8 == kind::FLOAT && b[0] as u8 == kind::FLOAT {
                 let (a, b) = (f64::from_bits(a[1]), f64::from_bits(b[1]));
                 let v = (match OP { 0 => a + b, 1 => a - b, _ => a * b }).to_bits();
                 // Not finite: all the bits of the exponent.
@@ -9508,8 +9515,9 @@ mod jit {
             }
             slow!()
         });
-        macro_rules! math { ($name:ident, $op:literal) => { #[no_mangle] pub static $name: [[Code; 4]; 6] =
-            [d4!(op_math; 0, 0, $op), d4!(op_math; 0, 1, $op), d4!(op_math; 0, 2, $op), d4!(op_math; 1, 0, $op), d4!(op_math; 1, 1, $op), d4!(op_math; 1, 2, $op)]; }; }
+        macro_rules! math { ($name:ident, $op:literal) => { #[no_mangle] pub static $name: [[Code; 4]; 8] = [
+            d4!(op_math; 0, 0, $op), d4!(op_math; 0, 1, $op), d4!(op_math; 0, 2, $op), d4!(op_math; 0, 3, $op),
+            d4!(op_math; 1, 0, $op), d4!(op_math; 1, 1, $op), d4!(op_math; 1, 2, $op), d4!(op_math; 1, 3, $op)]; }; }
         math!(kx_f_add, 0); math!(kx_f_sub, 1); math!(kx_f_mul, 2); math!(kx_f_and, 3); math!(kx_f_or, 4); math!(kx_f_xor, 5);
         piece!(op_add_int [A, D] |x, y, p, budget, vm, z| {
             let a = Term::load(place::<A>(x, y, n!(KX_N0)));

@@ -739,6 +739,7 @@ Um mapa é uma árvore balanceada. Criar um com várias chaves de uma vez (`#{a 
 | Quadros iguais com um contador | `push_frame`, `PutLists` | |
 | Stack trace sob demanda | `raw_stack`, `cook` | A própria BEAM |
 | Comparação de átomos pelos 8 primeiros bytes | `cmp_atoms` | |
+| Código de máquina a partir de peças copiadas | `jit`, `stencils` | *Copy-and-patch* de Xu e Kjolstad, e o CPython |
 
 ### 7.5 Desempenho
 
@@ -746,23 +747,23 @@ Medições de 26/12/2026, com `make bench`, contra o OTP 29.2.1 com JIT, em mili
 
 | Teste | OTP 29 | Kylix | Kylix ÷ OTP |
 | :--- | ---: | ---: | ---: |
-| Criar e encerrar processos | 8,4 | 3,2 | 0,4 |
-| Trocar mensagens | 11,1 | 5,8 | 0,5 |
-| Mapas pequenos | 2,5 | 1,8 | 0,7 |
-| Contas com floats | 3,9 | 3,5 | 0,9 |
-| Chamar um `gen_event` | 2,9 | 3,0 | 1,0 |
-| Lançar e capturar exceção | 2,2 | 4,7 | 2,1 |
-| Construir um binário byte a byte | 0,5 | 1,8 | 3,8 |
-| ETS | 0,9 | 4,1 | 4,6 |
-| `term_to_binary` e a volta | 1,7 | 8,9 | 5,2 |
-| Laço com inteiros | 0,9 | 5,3 | 5,6 |
-| JSON | 0,4 | 2,7 | 6,0 |
-| `io_lib:format` | 1,3 | 8,7 | 6,5 |
-| Listas de caracteres (`string`) | 0,3 | 2,4 | 7,6 |
-| Percorrer um binário | 0,1 | 0,8 | 7,7 |
-| Somar uma lista com `lists:foldl` | 0,4 | 3,9 | 10,7 |
+| Criar e encerrar processos | 8,3 | 3,3 | 0,4 |
+| Trocar mensagens | 11,0 | 5,7 | 0,5 |
+| Contas com floats | 3,9 | 2,3 | 0,6 |
+| Mapas pequenos | 2,5 | 2,0 | 0,8 |
+| Chamar um `gen_event` | 2,8 | 3,1 | 1,1 |
+| Laço com inteiros | 0,9 | 1,6 | 1,7 |
+| Lançar e capturar exceção | 2,2 | 5,0 | 2,3 |
+| Percorrer um binário | 0,1 | 0,3 | 3,0 |
+| Construir um binário byte a byte | 0,5 | 1,5 | 3,2 |
+| JSON | 0,4 | 1,9 | 4,3 |
+| ETS | 0,9 | 4,1 | 4,7 |
+| `term_to_binary` e a volta | 1,7 | 8,8 | 5,1 |
+| Somar uma lista com `lists:foldl` | 0,4 | 2,8 | 6,6 |
+| `io_lib:format` | 1,3 | 9,1 | 6,8 |
+| Listas de caracteres (`string`) | 0,3 | 2,6 | 9,0 |
 
-Em 30 testes, a média geométrica é 3,4 vezes mais lento (3,9 na versão 1.0.1). O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte o bytecode em código de máquina (JIT) e o Kylix o interpreta.
+Em 30 testes, a média geométrica é 2,8 vezes mais lento (3,4 na versão 1.0.2 e 3,9 na 1.0.1). O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte todo o bytecode em código de máquina, e o Kylix só o que mais executa, com peças que tratam o caso comum (seção 7.6).
 
 Diferenças de até 50% em um teste isolado podem não ser do código. A posição das funções no executável muda com qualquer alteração, e isso já levou `maps:get` de 2,5 a 3,8 ms com a mesma fonte. O perfil da seção 9 diminui esse efeito, mas `FAST=1` continua sujeito a ele. Ao medir uma mudança, olhe a média.
 
@@ -779,6 +780,48 @@ Diferenças de até 50% em um teste isolado podem não ser do código. A posiç�
 | OTP 29 | 306 a 707 MB | 8,6 | 0,16 |
 
 O custo depende do que uma operação usa, e não do tamanho dos dados. Quando esse conjunto cabe nas páginas ativas, aqui por volta de 24 MB, mais memória quase não ajuda. Quando não cabe, cada operação traz de volta o que a anterior expulsou.
+
+### 7.6 Código de máquina: o JIT
+
+A versão 1.0.3 traz um JIT do tipo [copy-and-patch](https://arxiv.org/abs/2011.13127), a técnica que o CPython 3.13 também usa. A VM não sabe montar instruções do processador. Ela copia peças prontas, uma por operação, e preenche os números que faltam.
+
+```mermaid
+flowchart LR
+    V["kylix_vm.rs<br/>módulo stencils"] -->|"rustc --cfg stencils"| O["stencils.o"]
+    O -->|"boot/kylix_stencils.erl"| B["stencils.bin<br/>462 peças, 124 KB"]
+    B -->|"include_bytes!"| K["kylix_vm"]
+```
+
+**As peças** são funções Rust no módulo `stencils`, no fim de `kylix_vm.rs`. O que muda de uma cópia para outra (o registrador, a constante, para onde ir) aparece como um símbolo que não existe, e o `rustc` deixa anotado onde ele ficaria. O `kylix_stencils.erl` lê essas anotações no arquivo objeto e recusa uma peça que não possa ser copiada. As peças vêm de `rustc`, já otimizadas, e não há montador na VM.
+
+**Quem ganha código de máquina.** Quando um processo termina sua vez (2.000 chamadas), `sample` anota a função em que ele estava. Depois de 2 vezes com 64 MB ou mais, e de até 16 vezes com 8 MB, `make` traduz a função. As operações onde ela começa e onde uma chamada retorna viram `Do::Native`, e é por elas que o interpretador entra no código. O código fica em uma região de 1/16 do alvo de memória, entre 256 KB e 4 MB, que nunca é gravável e executável ao mesmo tempo. Quando ela enche, o que falta segue interpretado.
+
+**O interpretador continua completo.** Cada peça trata só o caso comum. No resto, há dois caminhos, e nenhum repete a lógica das operações:
+
+| Caminho | O que é |
+| :--- | :--- |
+| `help::<DO>` | O próprio `run`, compilado só para uma operação. Não há escolha a fazer, e o custo é de uma chamada |
+| `one` | O interpretador executa uma operação, com todos os seus casos, e devolve o ponto em que o código continua |
+
+**Peças grandes não são copiadas.** Separar uma lista ocupa cerca de 700 bytes. Na primeira versão, cada função levava a sua cópia: 12 KB por função, que não cabiam no cache do processador, e o ganho no compilador era zero. Hoje essas peças existem uma vez na região, e quem precisa delas põe o endereço da operação em um registrador e chama (`Maker::share`). O código ficou com menos da metade do tamanho.
+
+**O que se ganha,** com o alvo em 64 MB, contra a versão 1.0.2:
+
+| Programa | Sem JIT | Com JIT |
+| :--- | ---: | ---: |
+| Laço com inteiros | 5,3 ms | 1,6 ms |
+| Escolher por átomo (`case`) | 2,2 ms | 0,5 ms |
+| Percorrer um binário | 0,8 ms | 0,3 ms |
+| `lists:foldl` | 3,9 ms | 2,8 ms |
+| JSON | 2,7 ms | 1,9 ms |
+| Média de 30 testes, contra o OTP 29 | 3,4× | 2,8× |
+| Compilar `lists` repetidas vezes na mesma VM | 187 ms | 172 ms |
+| Compilar `lists` uma vez | 482 ms | 480 ms |
+| O mesmo, com 8 MB | 927 ms | 932 ms |
+
+Cálculo puro fica de 2 a 4 vezes mais rápido. Programas reais mudam pouco: o compilador ganha 8% depois de aquecido e nada em uma compilação avulsa. O perfil explica: lá o tempo está em ler listas e tuplas, contar referências, reservar memória e em BIFs, e esse trabalho é o mesmo nos dois modos. O JIT só elimina a escolha da próxima operação, que o processador já prevê bem. Para esses programas, o próximo ganho está em fazer menos contagens e menos cópias, e não em mais código de máquina.
+
+**Para investigar:** `KYLIX_JIT=0` desliga, `KYLIX_JIT=log` mostra cada função traduzida e `KYLIX_JIT=all` traduz tudo à primeira vista, com vezes de 97 chamadas. O `make test-jit` roda as suítes nesse último modo. Em outros processadores que não o x86-64, a VM só interpreta.
 
 ## 8. BIFs, NIFs e as bibliotecas do OTP
 
@@ -930,6 +973,8 @@ São necessários um `erl` (o do Kylix serve, com `make wrapper`), Docker com Bu
 
 **A VM é compilada duas vezes** (*profile-guided optimization*, no estágio `vm` do `Dockerfile`). A primeira conta o que executa enquanto o Kylix compila quatro módulos do OTP: três com 64 MB e um com 8 MB, para passar também pela compactação de páginas. Com essas contagens, o `rustc` põe junto o que roda junto e escolhe o que expandir no lugar da chamada. São cerca de 8% a menos de tempo nos 30 testes da seção 7.5, que não entram no perfil, e o mesmo ao compilar. O binário testado no computador é o mesmo que vai para a imagem e para o pacote.
 
+Antes dela, o mesmo `rustc` compila só as peças do JIT (estágio `rust`), e o estágio `stencils` as tira do arquivo objeto com o Erlang (seção 7.6).
+
 As bibliotecas de `lib/` ficam fora do bootstrap. O `make otp` as põe na árvore como a aplicação `kylix`, nesta ordem:
 
 1. Compila com o stage 2 o tradutor que o bootstrap deixou em `build/erl/kylix_ks.erl`.
@@ -979,6 +1024,7 @@ make stage3
 | `make test-ks` | Os fontes `.ks` (seção 4.4), no Kylix e no Erlang oficial |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-types` | Os erros de tipo, os avisos de desempenho e os demais avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)). Também exige que toda função de `src/` tenha `-spec` e a cumpra |
+| `make test-jit` | As suítes de compatibilidade, BIFs, fuzz, rede e projetos com código de máquina para tudo (seção 7.6). Fica fora do `make test`, que já usa o JIT no modo normal |
 | `make bench` | O tempo de 30 programas pequenos (seção 7.5), contra o Erlang de `OTHER=` e, com `BEFORE=pasta/otp`, contra outro Kylix, como o de um pacote. Não é uma suíte: rode com o computador parado |
 | `make dialyzer` | O compilador e as bibliotecas de `lib/` no Dialyzer oficial, que vai mais fundo do que a verificação do Kylix. Precisa do Docker e fica fora do `make test`. Rode ao mudar um tipo ou uma `-spec` |
 | `make test-valid` | O código gerado para 600 módulos do OTP passa pelo `beam_validator` oficial |
@@ -1060,7 +1106,7 @@ O `run_compact` usa ponteiros sem verificação de limites. Ele depende de três
 | :--- | :--- | :--- |
 | VM em uma única thread | Permite `Rc` sem sincronização, mensagens sem cópia e alteração no lugar. O código fica bem mais simples | Usa um só núcleo |
 | Contagem de referências | Sem pausas, blocos livres para reuso na hora | Atualizar contadores custa tempo em cálculo intenso |
-| Interpretador em vez de JIT | Portável e verificável, sem gerar código de máquina | Cálculo puro bem mais lento que na BEAM |
+| O JIT só trata o caso comum, e o interpretador faz o resto | Uma só implementação de cada operação, e a VM funciona igual sem ele | Cálculo puro ainda mais lento que na BEAM |
 | Sem crates externos | Compila só com `rustc` e não há dependências a auditar | Regex, zlib e outros foram escritos à mão. A `libcrypto` é aberta em tempo de execução, com `dlopen`: criptografia própria seria um risco |
 | Registradores decididos depois de gerar o código | O gerador continua simples | Compilar leva cerca do dobro do tempo |
 | Módulos originais do OTP | Compatibilidade real, sem manter cópias | A inicialização roda todo o `kernel` |
