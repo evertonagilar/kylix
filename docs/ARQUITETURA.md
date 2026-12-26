@@ -1005,7 +1005,7 @@ Maior espera de outro processo enquanto um deles faz a operação:
 | Cem gravações com `sync` | 88 ms | 1,8 ms |
 | Ler um arquivo de 256 MB | 382 ms | 35 ms |
 
-O custo é de cerca de 0,1 µs em uma leitura ou gravação pequena (de 0,62 para 0,72 µs) e 0,7 µs para abrir um arquivo. **Ainda param os outros** as BIFs que só calculam, com dados muito grandes: expressões regulares, `term_to_binary`, `binary:split`, `binary:copy`, compressão e apagar uma tabela ETS grande.
+O custo é de cerca de 0,1 µs em uma leitura ou gravação pequena (de 0,62 para 0,72 µs) e 0,7 µs para abrir um arquivo. **Ainda param os outros** as BIFs que só calculam, com dados muito grandes: expressões regulares, `term_to_binary`, `binary:split`, `binary:copy`, compressão e operações de ETS sobre centenas de milhares de linhas.
 
 ### 8.3 Principais submódulos de `kylix_bif.rs`
 
