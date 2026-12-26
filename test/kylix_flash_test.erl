@@ -141,7 +141,9 @@ t(session) ->
 t(cookies) ->
     {_, H, _} = get(app(), "/old"),
     [<<"a=1; Path=/; Domain=h; Max-Age=5; Secure; SameSite=Strict">>, <<"b=; Path=/; Max-Age=0">>] = [V || {<<"Set-Cookie">>, V} <- H],
-    [{'EXIT', _} = catch_(fun() -> ?F:set_cookie(<<>>, "a", V) end) || V <- ["a;b", "a\r\nb", "a b", <<"é"/utf8>>]];
+    [{'EXIT', _} = catch_(fun() -> ?F:set_cookie(<<>>, "a", V) end) || V <- ["a;b", "a\r\nb", "a b", <<"é"/utf8>>]],
+    [{'EXIT', _} = catch_(fun() -> ?F:set_cookie(<<>>, N, "v", O) end) || {N, O} <- [{"a=b", #{}}, {"a", #{path => "/; HttpOnly"}}, {"a", #{domain => "h\r\nX: 1"}}]],
+    {200, _, {Next, _}} = ?F:events(fun(1) -> stop; (0) -> {<<"a\rdata: b\r\nc\n">>, 1} end, 0), {<<"data: a\ndata: data: b\ndata: c\ndata: \n\n">>, _} = Next();
 
 t(static) ->
     A = app(),

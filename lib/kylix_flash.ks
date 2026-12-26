@@ -272,7 +272,7 @@ stream(Next) -> {Next, () -> ok}.
 events(Step, State) ->
     Next = fun Next(S) -> fun() ->
         case Step(S) of
-            {Data, S1} -> {iolist_to_binary([[["data: ", L, $\n] || L <- binary:split(bytes(Data), ~"\n", [global])], $\n]), Next(S1)};
+            {Data, S1} -> {iolist_to_binary([[["data: ", L, $\n] || L <- binary:split(bytes(Data), [~"\r\n", ~"\n", ~"\r"], [global])], $\n]), Next(S1)};
             stop -> done
         end
     end end,
@@ -298,7 +298,10 @@ cookie(Name, #{environ := E}) ->
 body(#{environ := E}) ->
     get({?MODULE, body}) ?? begin
         Max = get(?MODULE)?.max_content_length ?? (1 bsl 20),
-        binary_to_integer(E?."CONTENT_LENGTH" ?? ~"0") > Max andalso abort(413),
+        %% PEP 3333: it may be absent or empty.
+        Length = case E?."CONTENT_LENGTH" ?? ~"" of ~"" -> ~"0"; L -> L end,
+        is_number_text(Length) orelse abort(400),
+        binary_to_integer(Length) > Max andalso abort(413),
         #{~"wsgi.input" := #{read := Read}} = E,
         Body = Read(Max + 1),
         byte_size(Body) > Max andalso abort(413),
@@ -347,7 +350,8 @@ add_header(Response, Name, Value) ->
 
 -spec set_cookie(response(), iodata(), iodata(), cookie_options()) -> complete().
 set_cookie(Response, Name, Value, Options ?= #{}) ->
-    [C || <<C>> <= iolist_to_binary([Name, Value]), C not in 33..126 orelse C in "\",;\\"] === [] orelse error({bad_cookie, Name}),
+    Free = fun(Text, Not) -> [C || <<C>> <= iolist_to_binary(Text), C not in 32..126 orelse C in Not] === [] end,
+    Free(Name, " \",;\\=") andalso Free(Value, " \",;\\") andalso Free([Options?.path ?? "", Options?.domain ?? ""], ";") orelse error({bad_cookie, Name}),
     add_header(Response, ~"Set-Cookie", [Name, $=, Value, "; Path=", Options?.path ?? "/",
         case Options of #{domain := D} -> ["; Domain=", D]; _ -> [] end,
         case Options of #{max_age := A} -> ["; Max-Age=", integer_to_binary(A)]; _ -> [] end,
