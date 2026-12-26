@@ -1347,7 +1347,7 @@ test_closed_socket() ->
     end || If <- [{127, 0, 0, 1}, {local, "build/vm_test/closed.sock"}]],
     ok.
 
-%% With +Bi the interrupt of the terminal does nothing (#92).
+%% With +Bi the interrupt of the terminal does nothing (#93).
 test_ignore_break() ->
     Erl = filename:join([code:root_dir(), "bin", "erl"]),
     "alive" = os:cmd(Erl ++ " +Bi -noinput -eval '[os:cmd(\"kill -\" ++ S ++ \" \" ++ os:getpid()) || S <- [\"INT\", \"QUIT\", \"TSTP\"]], timer:sleep(100), io:put_chars(\"alive\"), halt().'"),
