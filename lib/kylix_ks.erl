@@ -466,16 +466,16 @@ token(K, At) ->
     case erl_scan:reserved_word(K) orelse not lists:member(hd(atom_to_list(K)), lists:seq($a, $z)) of true -> {K, Anno}; false -> {atom, Anno, K} end.
 space() -> {white_space, erl_anno:set_text(" ", erl_anno:new({1, 1})), " "}.
 
-%% f(X, Y ?= 1) -> ... has before it f(X) -> f(X, 1). Each one calls the next, so a default may use what is before it.
+%% f(X, Y ?= 1) -> ... has before it f(X) -> f(X, 1). It is in the first clause, and for all of them. Each one calls the next, so a default may use what is before it.
 defaults(Form) ->
     {Space, Rest} = lists:splitwith(fun is_space/1, Form),
     case Rest of
         [{atom, _, _} = Name, {group, {'(', _} = Open, Args, Close} | T] ->
+            Later = [G || {{';', _}, Next} <- lists:zip(T, tails(T)), [{atom, _, N}, {group, {'(', _}, Inside, _} = G | _] <- [skip(Next)], N =:= element(3, Name), lists:keymember('?=', 1, Inside)],
+            Later =:= [] orelse fail(place(hd(Later)), "?= goes only in the first clause, and is for all of them", []),
             case lists:keymember('?=', 1, Args) of
                 true ->
                     At = place(Open),
-                    Again = [1 || {{';', _}, Next} <- lists:zip(T, tails(T)), [{atom, _, N}, G | _] <- [skip(Next)], N =:= element(3, Name), is_group(G, '(')],
-                    Again =:= [] orelse fail(At, "?= is for a function of one clause", []),
                     Params = [case lists:splitwith(fun(E) -> element(1, E) =/= '?=' end, P) of {A, [_ | V]} -> {A, V}; {A, []} -> {A, none} end || P <- commas(Args, [])],
                     {Needed, Optional} = lists:splitwith(fun({_, V}) -> V =:= none end, Params),
                     [V =/= none andalso skip(V) =/= [] andalso skip(A) =/= [] orelse fail(At, "the arguments with ?= Value are the last ones", []) || {A, V} <- Optional],

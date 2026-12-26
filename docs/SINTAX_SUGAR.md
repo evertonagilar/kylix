@@ -120,7 +120,13 @@ conectar(Host, Porta ?= 5432, Limite ?= 5000) ->
 
 `conectar(Host)` usa os dois padrões, e `conectar(Host, 5433)`, só o último. São funções comuns, e por isso cada uma que for usada de fora entra no `-export`.
 
-- Os argumentos com padrão são os últimos, e a função tem uma cláusula só.
+- Os argumentos com padrão são os últimos. Em uma função de várias cláusulas, os padrões ficam na primeira e valem para todas, como em um acumulador:
+
+  ```erlang
+  contar([], N ?= 0)  -> N;
+  contar([_ | T], N) -> contar(T, N + 1).      %% contar(Lista) começa de 0
+  ```
+
 - O padrão é calculado a cada chamada, e pode usar um argumento anterior: `f(Inicio, Fim ?= Inicio + 10)`.
 - Se `conectar/1` já existir no módulo, é um erro de compilação.
 
