@@ -823,6 +823,33 @@ Cálculo puro fica de 2 a 4 vezes mais rápido. Programas reais mudam pouco: o c
 
 **Para investigar:** `KYLIX_JIT=0` desliga, `KYLIX_JIT=log` mostra cada função traduzida e `KYLIX_JIT=all` traduz tudo à primeira vista, com vezes de 97 chamadas. O `make test-jit` roda as suítes nesse último modo. Em outros processadores que não o x86-64, a VM só interpreta.
 
+### 7.7 Onde está o resto do tempo
+
+Medições de 26/12/2026, com a VM instrumentada e sem JIT, para escolher o próximo trabalho. O compilador aqui é o próprio Kylix compilando `lists` e `erl_scan`; o ems-bus é o teste `test-emsbus-vm`, com pouca carga.
+
+**A distância em um programa real.** O mesmo compilador leva cerca de 31 ms por módulo no Erlang oficial e 165 ms no Kylix com JIT: 5,3 vezes. É mais do que a média dos 30 testes (2,8), que inclui os casos em que o Kylix ganha.
+
+**Contagens evitáveis.** Uma referência contada ao copiar um registrador ou ler um campo, e que morre sem ser guardada enquanto ainda há outro dono, poderia ter sido só emprestada:
+
+| | Compilador | ems-bus |
+| :--- | ---: | ---: |
+| Referências contadas | 33,7 milhões | 8,7 milhões |
+| Morrem na mesma função | 43% | 54% |
+| Morrem em outra função | 27% | 22% |
+
+São muitas, mas copiar e largar termos são só cerca de 12% das instruções executadas no compilador. O empréstimo perfeito daria por volta de 8%.
+
+**Memória em uso,** com o alvo em 64 MB:
+
+| | Compilador | ems-bus |
+| :--- | ---: | ---: |
+| Total | 21,2 MB | 38,2 MB |
+| Operações (`Op`, 24 bytes) | 3,4 MB | 7,6 MB |
+| Tabela de instrução para operação (`Compact::at`) | 1,6 MB | 3,6 MB |
+| Tuplas (16 bytes por elemento) | 3,4 MB | 2,7 MB |
+
+O código traduzido ocupa de 24% a 29% da memória, mais do que as tuplas.
+
 ## 8. BIFs, NIFs e as bibliotecas do OTP
 
 ### 8.1 O que é nativo
