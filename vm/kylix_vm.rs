@@ -65,8 +65,8 @@ mod memory {
             (Some(v), _) => pools::Size::Target(bytes(&v).unwrap_or_else(|| bad("The memory of the VM is a size as 512KB, 8MB or 1GB", &v))),
             (None, Some(v)) => pools::Size::Pools(v.parse().ok().filter(|n| pools::RANGE.contains(n)).unwrap_or_else(|| bad("The number of memory pools is 4 or more, 2 MB each", &v))),
             (None, None) => {
-                // The command kylix compiles whole applications: with 8 MB it does, in six times the time.
-                let tool = built.is_none() && std::env::args_os().next().is_some_and(|a| std::path::Path::new(&a).file_name().is_some_and(|n| n == "kylix"));
+                // These compile whole applications: with 8 MB they do, in up to six times the time.
+                let tool = built.is_none() && std::env::args_os().next().is_some_and(|a| std::path::Path::new(&a).file_name().and_then(|n| n.to_str()).is_some_and(|n| matches!(n, "kylix" | "erlc" | "dialyzer" | "typer")));
                 pools::Size::Target(built.filter(|t| *t > 0).map_or(if tool { pools::TOOL } else { pools::DEFAULT }, |t| t as _))
             }
         };

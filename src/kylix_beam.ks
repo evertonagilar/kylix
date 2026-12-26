@@ -393,6 +393,7 @@ reached([], _) -> [].
 -spec same(T, #{value() => tuple()}) -> T when T :: term().
 same({y, Y} = R, Same) -> maps:get(reg_id(Y), Same, R);
 same({literal, _} = L, _) -> L;
+same({_, V} = T, _) when is_integer(V); is_atom(V) -> T;
 same(T, Same) when is_tuple(T) -> list_to_tuple(same(tuple_to_list(T), Same));
 same([H | T], Same) -> [same(H, Same) | same(T, Same)];
 same(T, _) -> T.

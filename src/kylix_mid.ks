@@ -288,6 +288,7 @@ is_small(Cs, Ps) ->
 
 -spec small(T, small()) -> {T, small()} when T :: term().
 small({Lit, _} = E, S) when Lit in [lit, g_lit, p_lit] -> {E, S};
+small({_, V} = E, S) when is_integer(V); is_atom(V) -> {E, S};
 small({call_local, L, F, A, Args0}, S0) ->
     {Args, {Small, Next} = S1} = small(Args0, S0),
     case Small of
