@@ -24,7 +24,7 @@ O Kylix tem três partes. As duas primeiras funcionam juntas ou separadas:
 
 - **Um compilador de Erlang**, escrito em Erlang. Ele gera arquivos `.beam`, o mesmo formato do compilador oficial. Os `.beam` rodam tanto no Erlang oficial quanto na VM do Kylix.
 - **Uma máquina virtual**, a Kylix VM, escrita em Rust sem nenhuma dependência externa. Ela executa arquivos `.beam`, inclusive os gerados pelo `erlc` oficial.
-- **Ferramentas e bibliotecas para escrever programas**, em `lib/`: o formato de fonte `.ks`, o comando `kylix`, que cria executáveis, o microframework web `kylix_flash`, a biblioteca de controladores `kylix_reconcile` e os geradores de leitores e de textos.
+- **Ferramentas e bibliotecas para escrever programas**, em `lib/`: o formato de fonte `.ks`, o comando `kylix`, que cria executáveis, o microframework web `kylix_flash`, a biblioteca de controladores `kylix_reconcile`, a de programas isolados `kylix_plan` e os geradores de leitores e de textos.
 
 Um programa pode ser escrito em dois formatos, que convivem no mesmo projeto:
 
@@ -98,7 +98,7 @@ flowchart TD
 | [`src/kylix_beam.ks`](../src/kylix_beam.ks) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
 | [`lib/kylix_ks.ks`](../lib/kylix_ks.ks) | Tradução de `.ks` para Erlang (seção 4.4) |
 | [`lib/kylix_build.ks`](../lib/kylix_build.ks) | O comando `kylix`: `build` cria executáveis e `erl` traduz fontes ([EXECUTAVEL.md](EXECUTAVEL.md)) |
-| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash` e `kylix_reconcile`: leitores, textos, sites e controladores ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md)) |
+| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash`, `kylix_reconcile` e `kylix_plan`: leitores, textos, sites, controladores e programas isolados ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md), [PLANO.md](PLANO.md)) |
 | [`src/kylix_boot.ks`](../src/kylix_boot.ks) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
 | [`src/kylix_helper.ks`](../src/kylix_helper.ks) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
 | [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
@@ -1064,6 +1064,14 @@ Se o módulo só for carregado depois do helper, os erros que dependem dele vira
 - Uma função não exportada é trocada só dentro do módulo dela, e continua invisível de fora. As pequenas podem estar copiadas: veja `is_inlined`.
 - Trocar uma função que o próprio sistema usa afeta o sistema inteiro, inclusive o compilador. Um helper de `erlang:md5/1` que mude o resultado, por exemplo, faz o `erlc` falhar.
 - Só o Kylix entende helpers. No Erlang oficial, eles são módulos comuns, sem efeito em outros.
+
+### 8.7 Programas externos
+
+`port_program` inicia os programas de `open_port` com `posix_spawn`, cada um em sua própria sessão, como o `erl_child_setup` do Erlang oficial: um Ctrl+C no terminal não chega a eles.
+
+**O fim de um programa** chega por um `pidfd`, um descritor que entra no mesmo `poll` dos sockets. A VM dorme até ele. Antes ela acordava cem vezes por segundo enquanto houvesse um programa com `exit_status`. Sem `pidfd`, em kernels anteriores ao 5.3, volta a ser assim.
+
+**Planos.** `open_port({plan, Passos}, Opções)`, que só existe no Kylix, faz chamadas ao kernel entre a criação do processo e o programa, sem `fork` na VM. O executável começa de novo como `kylix-plan` e trata disso em `main`, antes de criar threads e pools. A biblioteca `kylix_plan` dá nomes às chamadas. Ver [PLANO.md](PLANO.md).
 
 ## 9. Como o projeto se constrói
 

@@ -1,0 +1,112 @@
+%% Programs started by a plan: a list of calls to the Linux kernel that a new process makes before
+%% it becomes the program. This is how a program gets its own view of the system: another root,
+%% namespaces, limits, fewer rights. The VM only makes the calls; which ones is decided here.
+%%
+%%     P = kylix_plan:open([
+%%         kylix_plan:call(unshare, [NewUts]),
+%%         fork,                                       the rest is done by a child
+%%         kylix_plan:call(sethostname, [~"box", 3]),
+%%         kylix_plan:exec(~"/bin/sh", [~"-c", ~"hostname"], [])
+%%     ], [binary, exit_status]).
+%%
+%% P is a port like the ones of open_port/2. A call that fails ends the plan, and open/2 raises
+%% {plan, What, Errno}, where What is the name of the call and its arguments.
+%% docs/PLANO.md has the rest.
+-module(kylix_plan).
+
+-export([open/2, run/1, call/2, attempt/2, named/2, exec/3, write/2, file/3, strings/1]).
+-export_type([plan/0, step/0, argument/0, option/0]).
+
+-type argument() :: integer() | binary() | {result, term()} | {struct, [binary() | {at, binary()}]}.
+-type step() :: fork | {call | attempt, atom(), [argument()]} | {named, term(), step()}.
+-type plan() :: [step() | plan()].
+-type option() :: binary | stream | exit_status | eof | in | out | stderr_to_stdout | {packet, 1 | 2 | 4} | {line, pos_integer()}.
+
+%% --- Steps ---
+
+%% A call that has to go well. A binary argument is the address of its bytes, and a zero follows them.
+-spec call(atom(), [argument()]) -> step().
+call(Name, Args) -> {call, Name, Args}.
+
+%% A call that may fail.
+-spec attempt(atom(), [argument()]) -> step().
+attempt(Name, Args) -> {attempt, Name, Args}.
+
+%% The result of the step is {result, Name} for the ones after it.
+-spec named(term(), step()) -> step().
+named(Name, Step) -> {named, Name, Step}.
+
+%% The process becomes this program. It gets the arguments and the environment ("NAME=value") given here
+%% and nothing else. It is the last step.
+-spec exec(binary(), [binary()], [binary()]) -> step().
+exec(File, Args, Env) -> call(execve, [File, strings([File | Args]), strings(Env)]).
+
+%% The list of strings of C.
+-spec strings([binary()]) -> argument().
+strings(L) -> {struct, [{at, B} || B <- L] ++ [<<0:64>>]}.
+
+%% Writes to a file that exists, in one call, as the files of /proc and /sys want.
+-spec write(binary(), binary()) -> plan().
+write(Path, Data) -> put(Path, 8#1, 0, Data).
+
+%% Makes a file, or replaces what it has.
+-spec file(binary(), non_neg_integer(), binary()) -> plan().
+file(Path, Mode, Data) -> put(Path, 8#1101, Mode, Data).
+
+put(Path, Flags, Mode, Data) ->
+    Fd = make_ref(),
+    [named(Fd, call(openat, [-100, Path, Flags bor 8#2000000, Mode])),
+     call(write, [{result, Fd}, Data, byte_size(Data)]),
+     call(close, [{result, Fd}])].
+
+%% --- Starting ---
+
+-spec open(plan(), [option()]) -> port().
+open(Plan, Options) ->
+    Steps = lists:flatten(Plan),
+    Numbers = names(Steps, 1, #{}),
+    Table = numbers(),
+    Ready = [ready(Step, Table, Numbers) || Step <- Steps],
+    %% The official type of open_port/2 does not have {plan, _}, that is only of Kylix.
+    try apply(erlang, open_port, [{plan, Ready}, Options])
+    catch error:{plan, N, Why} -> error({plan, lists:nth(N, Steps), Why})
+    end.
+
+%% Does the plan and waits for its end, for the ones that do not become a program that stays.
+-spec run(plan()) -> {non_neg_integer(), Output :: binary()}.
+run(Plan) ->
+    Port = open(Plan, [binary, exit_status, stderr_to_stdout]),
+    (fun Loop(Out) ->
+        receive
+            {Port, {data, Data}} -> Loop([Out | Data]);
+            {Port, {exit_status, Code}} -> {Code, iolist_to_binary(Out)}
+        end
+    end)([]).
+
+names([], _, Acc) -> Acc;
+names([{named, Name, _} | Rest], N, Acc) -> names(Rest, N + 1, Acc#{Name => N});
+names([_ | Rest], N, Acc) -> names(Rest, N + 1, Acc).
+
+ready(fork, _, _) -> fork;
+ready({named, _, Step}, Table, Names) -> ready(Step, Table, Names);
+ready({Kind, Name, Args}, Table, Names) ->
+    {Kind === call ? syscall : 'try', maps:get(Name, Table), [argument(A, Names) || A <- Args]}.
+
+argument({result, Name}, Names) -> {result, maps:get(Name, Names)};
+argument(A, _) -> A.
+
+%% The numbers of the calls, that are not the same in all the processors.
+numbers() ->
+    Column = case erlang:system_info(system_architecture) of
+        "x86_64" ++ _ -> 2;
+        "aarch64" ++ _ -> 3
+    end,
+    #{element(1, Row) => element(Column, Row) || Row <- [
+        {read, 0, 63}, {write, 1, 64}, {close, 3, 57}, {openat, 257, 56}, {dup3, 292, 24}, {fcntl, 72, 25}, {ioctl, 16, 29},
+        {chdir, 80, 49}, {fchdir, 81, 50}, {chroot, 161, 51}, {pivot_root, 155, 41}, {mount, 165, 40}, {umount2, 166, 39},
+        {mkdirat, 258, 34}, {mknodat, 259, 33}, {symlinkat, 266, 36}, {unlinkat, 263, 35}, {fchmodat, 268, 53}, {fchownat, 260, 54}, {umask, 95, 166},
+        {unshare, 272, 97}, {setns, 308, 268}, {sethostname, 170, 161}, {setsid, 112, 157}, {prctl, 157, 167}, {prlimit64, 302, 261},
+        {capset, 126, 91}, {setgroups, 116, 159}, {setresgid, 119, 149}, {setresuid, 117, 147}, {seccomp, 317, 277},
+        {socket, 41, 198}, {bind, 49, 200}, {listen, 50, 201}, {connect, 42, 203}, {sendto, 44, 206}, {recvfrom, 45, 207}, {setsockopt, 54, 208},
+        {kill, 62, 129}, {open_tree, 428, 428}, {move_mount, 429, 429}, {mount_setattr, 442, 442}, {pidfd_open, 434, 434}, {pidfd_getfd, 438, 438}, {pidfd_send_signal, 424, 424},
+        {nanosleep, 35, 101}, {execve, 59, 221}]}.

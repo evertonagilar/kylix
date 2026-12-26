@@ -57,6 +57,8 @@ run(Wanted) ->
         {comprehension_scope, fun test_comprehension_scope/0},
         {shadowed_names, fun test_shadowed_names/0},
         {closed_socket, fun test_closed_socket/0},
+        {plan, fun test_plan/0},
+        {quiet_program, fun test_quiet_program/0},
         {ignore_break, fun test_ignore_break/0},
         {processors, fun test_processors/0},
         {descriptors, fun test_descriptors/0},
@@ -1361,6 +1363,71 @@ test_processors() ->
     true = erlang:system_info(logical_processors_online) >= Nproc,
     Erl = filename:join([code:root_dir(), "bin", "erl"]),
     "1" = os:cmd("taskset -c 0 " ++ Erl ++ " -noinput -eval 'io:write(erlang:system_info(logical_processors_available)), halt().'"),
+    ok.
+
+%% open_port({plan, Steps}, ...): the calls to the kernel that a new process makes before it is the program.
+%% The numbers are the ones of x86-64.
+test_plan() ->
+    Strings = fun(L) -> {struct, [{at, B} || B <- L] ++ [<<0:64>>]} end,
+    Exec = fun(File, Args) -> {syscall, 59, [File, Strings([File | Args]), Strings([<<"A=1">>, <<"B=x y">>])]} end,
+    Sh = fun(Text) -> Exec(<<"/bin/sh">>, [<<"-c">>, Text]) end,
+    Open = fun(Steps) -> apply(erlang, open_port, [{plan, Steps}, [binary, exit_status, stderr_to_stdout]]) end,
+    Fails = fun(Steps) -> try Open(Steps) catch error:E -> E end end,
+    %% Only what is given: no environment, and the port is the program itself or its child
+    {3, <<"1 x y\n">>} = program_end(Open([Sh(<<"echo $A $B; exit 3">>)])),
+    Forked = Open([fork, Sh(<<"echo $$ $PPID">>)]),
+    {os_pid, Pid} = erlang:port_info(Forked, os_pid),
+    Both = iolist_to_binary([integer_to_list(Pid), " ", os:getpid(), "\n"]),
+    {0, Both} = program_end(Forked),
+    {137, <<>>} = program_end(Open([fork, Sh(<<"kill -9 $$">>)])),
+    %% A plan without a program, the result of a step, and a step that may fail
+    {0, <<"hello\n">>} = program_end(Open([{syscall, 1, [1, <<"hello\n">>, 6]}])),
+    {ok, Version} = file:read_file("/proc/version"),
+    {0, Version} = program_end(Open([{'try', 80, [<<"/nothing">>]}, {syscall, 257, [-100, <<"/proc/version">>, 0, 0]},
+                                     {syscall, 33, [{result, 2}, 0]}, Exec(<<"/bin/cat">>, [])])),
+    {plan, 1, enoent} = Fails([{syscall, 80, [<<"/nothing">>]}, Sh(<<>>)]),
+    {plan, 3, enoent} = Fails([fork, {'try', 80, [<<"/nothing">>]}, Exec(<<"/nothing">>, [])]),
+    [badarg = Fails(Bad) || Bad <- [x, [x], [{syscall, a, []}], [{syscall, 1, [1, 2, 3, 4, 5, 6, 7]}], [{syscall, 1, [{struct, [x]}]}],
+                                    [{syscall, 1, ["x"]}], [{syscall, 1, [<<1:1>>]}], [fork | x]]],
+    badarg = try apply(erlang, open_port, [{plan, []}, [{env, []}]]) catch error:E -> E end,
+    %% The ones that failed leave neither processes nor descriptors
+    Descriptors = fun() -> {ok, L} = file:list_dir("/proc/self/fd"), length(L) end,
+    Before = Descriptors(),
+    _ = [{plan, 2, enoent} = Fails([fork, Exec(<<"/nothing">>, [])]) || _ <- lists:seq(1, 50)],
+    Before = Descriptors(),
+    {match, [Children]} = re:run(os:cmd("grep -l '^PPid:.*[^0-9]" ++ os:getpid() ++ "$' /proc/[0-9]*/status 2>/dev/null | wc -l"), "\\d+", [{capture, first, list}]),
+    true = list_to_integer(Children) =< 1,
+    ok.
+
+program_end(P) -> program_end(P, []).
+program_end(P, Out) ->
+    receive
+        {P, {data, D}} -> program_end(P, [Out, D]);
+        {P, {exit_status, N}} -> {N, iolist_to_binary(Out)}
+    after 10000 -> {timeout, Out}
+    end.
+
+%% To wait for the end of a program is no work: the VM sleeps. And each program has its own session.
+test_quiet_program() ->
+    Turns = fun() ->
+        lists:sum([begin
+            {match, [N]} = re:run(element(2, file:read_file(F)), "\nvoluntary_ctxt_switches:\\s+(\\d+)", [{capture, all_but_first, list}]),
+            list_to_integer(N)
+        end || F <- filelib:wildcard("/proc/self/task/*/status")])
+    end,
+    P = open_port({spawn, "sh -c 'sleep 1; exit 4'"}, [exit_status, binary]),
+    timer:sleep(100),
+    Before = Turns(),
+    timer:sleep(600),
+    true = Turns() - Before < 30,
+    {4, <<>>} = program_end(P),
+    Session = fun(Pid) -> {ok, B} = file:read_file("/proc/" ++ Pid ++ "/stat"), lists:nth(4, string:lexemes(lists:last(binary:split(B, <<") ">>)), " ")) end,
+    Q = open_port({spawn, "sleep 5"}, []),
+    {os_pid, Other} = erlang:port_info(Q, os_pid),
+    Own = integer_to_binary(Other),
+    Own = Session(integer_to_list(Other)),
+    true = Own =/= Session("self"),
+    true = port_close(Q),
     ok.
 
 %% open_port({fd,In,Out}, ...): all that is written gets to a slow reader, also what is in the queue

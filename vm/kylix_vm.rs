@@ -1369,6 +1369,13 @@ mod memory {
         }
         type B = *const u8;
         type C = *const c_char;
+        extern "C" { fn posix_spawnattr_getflags(attr: B, flags: *mut i16) -> c_int; fn posix_spawnattr_setflags(attr: B, flags: i16) -> c_int; }
+        /// Each program has its own session, as with erl_child_setup: a Ctrl+C in the terminal is not for it.
+        unsafe fn session(attr: B) -> B {
+            let mut flags = 0;
+            if !attr.is_null() && posix_spawnattr_getflags(attr, &mut flags) == 0 { posix_spawnattr_setflags(attr, flags | 0x80); }
+            attr
+        }
         calls! {
             fn read(fd: c_int, b: B, n: usize) -> isize { |t| t(b, some(n)); fd, b, some(n) }
             fn write(fd: c_int, b: B, n: usize) -> isize { |t| t(b, some(n)); fd, b, some(n) }
@@ -1409,7 +1416,7 @@ mod memory {
             fn getrandom(b: B, n: usize, flags: u32) -> isize { |t| t(b, some(n)); b, some(n), flags }
             fn execvp(file: *const c_char, args: *const *const c_char) -> c_int { |t| { text(t, file); texts(t, args) }; file, args }
             fn posix_spawnp(pid: B, file: *const c_char, actions: B, attr: B, args: *const *const c_char, env: *const *const c_char) -> c_int
-                { held |t| { text(t, file); texts(t, args); texts(t, env) }; pid, file, actions, attr, args, env }
+                { held |t| { text(t, file); texts(t, args); texts(t, env) }; pid, file, actions, session(attr), args, env }
         }
 
         // ---- the blocks. As in `pages`, but what is known of a page is not in it, so it can be far.
@@ -11644,6 +11651,8 @@ fn bs_read_utf32(b: &mut BinMatchCtx, little: bool) -> Option<u32> {
 const ERTS: &str = "erts-17.1.4";
 
 fn main() {
+    // Before there is another thread: some of the calls of a plan ask for that.
+    if env::args_os().next().is_some_and(|a| a == port_program::PLAN) { port_program::run_plan(); }
     let vm = std::thread::spawn(start);
     // Signals interrupt the wait of the VM, not this one.
     signals::block();

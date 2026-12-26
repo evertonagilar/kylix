@@ -8458,7 +8458,7 @@ pub mod otp_native {
 // Socket constants and address layouts are those of Linux.
 pub mod inet_drv {
     use crate::packet_parser::{self as packet, Length, Packet};
-    use crate::port_program::{self, Program, Resolver};
+    use crate::port_program::{self, How, Program, Resolver};
     use crate::*;
     use std::collections::HashSet;
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -9068,7 +9068,7 @@ pub mod inet_drv {
         /// Closed ports whose queued output is still being written.
         flushing: Vec<(OwnedFd, VecDeque<u8>)>,
         /// Programs of closed ports, kept until they can be reaped.
-        children: Vec<std::process::Child>,
+        children: Vec<port_program::Child>,
         resolver: Resolver,
     }
 
@@ -9109,7 +9109,19 @@ pub mod inet_drv {
                     }
                     Ok(s)
                 }
-                ("spawn" | "spawn_executable", _) if v.len() == 2 => port_program::prepare(self, how == "spawn_executable", what, opts).and_then(|p| p.start()).map(|p| {
+                ("plan", _) if v.len() == 2 => match port_program::plan(self, what, opts) {
+                    Ok(p) => {
+                        let mut s = Sock::new(Kind::Program, "plan", pid);
+                        s.program = Some(p);
+                        Ok(s)
+                    }
+                    Err((_, 0)) => Err(badarg),
+                    Err((step, e)) => {
+                        let reason = Term::tuple(vec![self.atom("plan"), Term::Int(step.into()), self.atom(posix(e))]);
+                        return Err(Exc::new(self.intern("error"), reason));
+                    }
+                },
+                ("spawn" | "spawn_executable", _) if v.len() == 2 => port_program::prepare(self, if how == "spawn_executable" { How::File } else { How::Line }, what, opts).and_then(|p| p.start()).map(|p| {
                     let mut s = Sock::new(Kind::Program, &kylix_bif::term_to_utf8_string(what).unwrap_or_default(), pid);
                     s.program = Some(p);
                     s
@@ -9257,9 +9269,7 @@ pub mod inet_drv {
             let p = s.program.as_mut().unwrap();
             let (owner, eof) = (s.owner, p.eof);
             if p.exit_status {
-                let Some(status) = p.child.as_mut().and_then(|c| c.try_wait().ok().flatten()) else { return };
-                use std::os::unix::process::ExitStatusExt;
-                let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+                let Some(code) = p.child.as_mut().and_then(|c| c.ended()) else { return };
                 (p.exit_status, p.child, p.stdout) = (false, None, None);
                 let msg = Term::tuple(vec![Term::Port(id), Term::tuple(vec![self.atom("exit_status"), Term::Int(code.into())])]);
                 let _ = self.send_msg(&Term::Pid(owner), msg);
@@ -9275,7 +9285,7 @@ pub mod inet_drv {
 
         /// True while something without a descriptor may finish.
         pub fn awaiting_child(&self) -> bool {
-            self.inet.resolver.waiting > 0 || self.sockets.values().any(|s| s.program.as_ref().is_some_and(|p| p.exit_status))
+            self.inet.resolver.waiting > 0 || self.sockets.values().any(|s| s.program.as_ref().is_some_and(|p| p.exit_status && p.child.as_ref().is_some_and(|c| c.end.is_none())))
         }
 
         fn poll_programs(&mut self) {
@@ -9288,7 +9298,7 @@ pub mod inet_drv {
             let ended: Vec<u64> = self.sockets.iter()
                 .filter(|(_, s)| s.program.as_ref().is_some_and(|p| p.exit_status && p.stdout.is_none())).map(|(id, _)| *id).collect();
             for id in ended { self.program_ended(id); }
-            self.inet.children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+            self.inet.children.retain_mut(|c| c.ended().is_none());
         }
 
         /// Close a port, answer whoever waits on it and signal links and monitors.
@@ -9402,7 +9412,7 @@ pub mod inet_drv {
                 "locking" => self.atom("false"),
                 "parallelism" => self.atom("false"),
                 "memory" => Term::int((std::mem::size_of::<Sock>() + s.input.capacity() + s.output.capacity()) as i128),
-                "os_pid" => match s.program.as_ref().and_then(|p| p.child.as_ref()) { Some(c) => Term::Int(c.id().into()), None => self.atom("undefined") },
+                "os_pid" => match s.program.as_ref().and_then(|p| p.child.as_ref()) { Some(c) => Term::Int(c.pid.into()), None => self.atom("undefined") },
                 "registered_name" => return Some(Term::Nil),
                 _ => return None,
             };
@@ -9887,8 +9897,10 @@ pub mod inet_drv {
             let (mut fds, mut ids) = (vec![], vec![]);
             for (id, s) in &self.sockets {
                 if let Some(p) = &s.program {
-                    let ends = [(p.stdin.as_ref().filter(|_| !s.output.is_empty()), POLLOUT), (p.stdout.as_ref().filter(|_| !self.behind(s.owner)), POLLIN)];
-                    for (fd, events) in ends { if let Some(fd) = fd { fds.push(PollFd { fd: fd.as_raw_fd(), events, revents: 0 }); ids.push(*id); } }
+                    // The end of a program matters after the end of its output.
+                    let end = p.child.as_ref().filter(|_| p.exit_status && p.stdout.is_none()).and_then(|c| c.end.as_ref());
+                    let ends = [(end, 0), (p.stdin.as_ref().filter(|_| !s.output.is_empty()), POLLOUT), (p.stdout.as_ref().filter(|_| !self.behind(s.owner)), POLLIN)];
+                    for (fd, events) in ends { if let Some(fd) = fd { fds.push(PollFd { fd: fd.as_raw_fd(), events: if events == 0 { POLLIN } else { events }, revents: 0 }); ids.push(*id); } }
                 }
                 let Some(fd) = &s.fd else { continue };
                 let events = if s.wants_input() { POLLIN } else { 0 } | if s.connect.is_some() || !s.output.is_empty() || s.sendfile.is_some() { POLLOUT } else { 0 };
@@ -10273,7 +10285,7 @@ pub mod port_program {
     use std::os::fd::{AsFd, OwnedFd};
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::process::CommandExt;
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use std::sync::{mpsc, Arc, Mutex};
 
@@ -10347,12 +10359,38 @@ pub mod port_program {
         pub waiting: Vec<u64>,
     }
 
+    extern "C" { fn waitpid(pid: c_int, status: *mut c_int, flags: c_int) -> c_int; fn syscall(number: i64, ...) -> i64; }
+
+    /// A program that this process has to wait for.
+    pub struct Child {
+        pub pid: c_int,
+        /// Has something to read when the program ends (Linux 5.3).
+        pub end: Option<OwnedFd>,
+    }
+    impl Child {
+        fn new(pid: c_int) -> Self {
+            // SAFETY: pidfd_open only reads its arguments, and the descriptor is a new one.
+            let end = unsafe { let fd = syscall(434, pid, 0); (fd >= 0).then(|| std::os::fd::FromRawFd::from_raw_fd(fd as c_int)) };
+            Self { pid, end }
+        }
+        /// The exit status, once it ended. A signal is 128 and its number.
+        pub fn ended(&mut self) -> Option<c_int> {
+            let mut status = 0;
+            match unsafe { waitpid(self.pid, &mut status, 1) } {
+                0 => None,
+                n if n < 0 => Some(255),
+                _ if status & 127 != 0 => Some(128 + (status & 127)),
+                _ => Some(status >> 8 & 255),
+            }
+        }
+    }
+
     pub struct Spawn { command: Option<Command>, program: Program, read: bool, write: bool }
 
     /// The port of {fd,In,Out} and its name.
     pub fn descriptors(vm: &Vm, fds: &[Term], opts: &[Term]) -> Result<(String, Program), &'static str> {
         let [Term::Int(input), Term::Int(output)] = fds[..] else { return Err("badarg") };
-        let Spawn { mut program, read, write, .. } = prepare(vm, false, &Term::string("fd"), opts)?;
+        let Spawn { mut program, read, write, .. } = prepare(vm, How::Line, &Term::string("fd"), opts)?;
         program.descriptor = true;
         let number = |n| c_int::try_from(n).map_err(|_| "einval");
         program.stdout = if read { Some(descriptor(number(input)?, false)?) } else { None };
@@ -10389,12 +10427,21 @@ pub mod port_program {
         (!bytes.contains(&0)).then(|| OsString::from_vec(bytes))
     }
 
+    /// A line for the shell, a file, or a plan (the name is the descriptor that has it).
+    #[derive(PartialEq)]
+    pub enum How { Line, File, Plan }
+
     /// Parse open_port/2 arguments. Err carries the error reason.
-    pub fn prepare(vm: &Vm, executable: bool, name: &Term, opts: &[Term]) -> Result<Spawn, &'static str> {
+    pub fn prepare(vm: &Vm, how: How, name: &Term, opts: &[Term]) -> Result<Spawn, &'static str> {
+        let (executable, plan) = (how == How::File, how == How::Plan);
         let name = text(name).ok_or("badarg")?;
         let resolver = executable && PathBuf::from(&name).file_name().is_some_and(|f| f == "inet_gethost");
         let helper = HELPERS.into_iter().find(|h| !executable && name.to_string_lossy().trim_matches('"').ends_with(h) && name.to_string_lossy().contains("/os_mon"));
-        let mut cmd = if executable {
+        let mut cmd = if plan {
+            let mut c = Command::new("/proc/self/exe");
+            c.arg0(PLAN).arg(&name);
+            c
+        } else if executable {
             // Without a directory, it would be searched in the PATH.
             let mut c = Command::new(PathBuf::from(".").join(&name));
             c.arg0(&name);
@@ -10410,7 +10457,8 @@ pub mod port_program {
             c.arg0("sh").arg("-c").arg(line);
             c
         };
-        cmd.env_clear().envs(&vm.env);
+        cmd.env_clear();
+        if !plan { cmd.envs(&vm.env); }
         let mut p = Program { stdin: None, stdout: None, child: None, framing: Framing::Stream, binary: false, exit_status: false, eof: false, resolver, descriptor: false, waiting: vec![] };
         let (mut read, mut write, mut merge) = (true, true, false);
         for o in opts {
@@ -10431,10 +10479,10 @@ pub mod port_program {
                     match (vm.atoms.get(k), &v[1]) {
                         ("packet", Term::Int(n @ (1 | 2 | 4))) => p.framing = Framing::Packet(*n as usize),
                         ("line", Term::Int(n)) if *n > 0 => p.framing = Framing::Line(*n as usize),
-                        ("cd", d) => { cmd.current_dir(text(d).ok_or("badarg")?); }
+                        ("cd", d) if !plan => { cmd.current_dir(text(d).ok_or("badarg")?); }
                         ("args", l) if executable => for a in l.to_vec().ok_or("badarg")? { cmd.arg(text(&a).ok_or("badarg")?); },
                         ("arg0", a) if executable => { cmd.arg0(text(a).ok_or("badarg")?); }
-                        ("env", l) => for e in l.to_vec().ok_or("badarg")? {
+                        ("env", l) if !plan => for e in l.to_vec().ok_or("badarg")? {
                             let Term::Tuple(e) = &e else { return Err("badarg") };
                             if e.len() != 2 { return Err("badarg"); }
                             let key = text(&e[0]).ok_or("badarg")?;
@@ -10470,7 +10518,7 @@ pub mod port_program {
     /// Start a program from another thread: a child uses its stack, and that of the VM may be in the
     /// memory pools. There must not be a fork (as with `pre_exec`): both processes would have the same
     /// pages, and the child could not bring those that it needs.
-    pub fn launch(cmd: &mut Command) -> std::io::Result<Child> { std::thread::scope(|s| s.spawn(|| cmd.spawn()).join().unwrap()) }
+    pub fn launch(cmd: &mut Command) -> std::io::Result<std::process::Child> { std::thread::scope(|s| s.spawn(|| cmd.spawn()).join().unwrap()) }
 
     impl Spawn {
         pub fn start(mut self) -> Result<Program, &'static str> {
@@ -10478,11 +10526,178 @@ pub mod port_program {
                 let mut child = launch(&mut cmd).map_err(|e| match e.raw_os_error() { Some(13) => "eacces", Some(11) => "eagain", Some(24) => "emfile", _ => "enoent" })?;
                 self.program.stdin = child.stdin.take().map(|f| nonblocking(f.into()));
                 self.program.stdout = child.stdout.take().map(OwnedFd::from).or(self.program.stdout).map(nonblocking);
-                self.program.child = Some(child);
+                self.program.child = Some(Child::new(child.id() as c_int));
             }
             Ok(self.program)
         }
     }
+
+    // ---- plans ----------------------------------------------------------------
+    //
+    // open_port({plan, Steps}, Options) starts this executable again, that does the steps before it has any
+    // thread or pool. A step is one call to the kernel, so what a program gets to see (its namespaces, its
+    // root, its limits) is decided in Erlang, and not here.
+    //
+    //   {syscall, Number, [Argument]}   if it fails, the plan ends and open_port/2 fails
+    //   {'try', Number, [Argument]}     if it fails, the plan goes on
+    //   fork                            the rest is done by a new process, whose parent is the VM
+    //
+    // An argument is an integer, a binary (its address; a zero follows it), {result, N} (what step N gave) or
+    // {struct, [Part]}: the address of the parts one after the other, where {at, Binary} is an address.
+
+    pub const PLAN: &str = "kylix-plan";
+
+    /// The plan as bytes. A length goes before each list and binary.
+    fn encode(vm: &Vm, steps: &Term) -> Option<Vec<u8>> {
+        fn list(t: &Term, out: &mut Vec<u8>, each: impl Fn(&Term, &mut Vec<u8>) -> Option<()>) -> Option<()> {
+            let l = t.to_vec()?;
+            out.extend((l.len() as u64).to_ne_bytes());
+            l.iter().try_for_each(|t| each(t, out))
+        }
+        let bytes = |t: &Term, out: &mut Vec<u8>| {
+            let Term::Bin(b) = t else { return None };
+            if b.bit_len() % 8 != 0 { return None; }
+            out.extend((b.bit_len() as u64 / 8).to_ne_bytes());
+            out.extend(b.to_bytes_aligned());
+            Some(())
+        };
+        let number = |t: &Term| match t { Term::Int(n) => i64::try_from(*n).or_else(|_| u64::try_from(*n).map(|n| n as i64)).ok(), _ => None };
+        let tag = |t: &Term| match t { Term::Tuple(v) => match &v[..] { [Term::Atom(a), rest @ ..] => Some((vm.atoms.get(*a).to_string(), rest.to_vec())), _ => None }, _ => None };
+        let argument = |t: &Term, out: &mut Vec<u8>| {
+            if let Some(n) = number(t) { out.push(b'i'); out.extend(n.to_ne_bytes()); return Some(()); }
+            let Some((name, v)) = tag(t) else { out.push(b'b'); return bytes(t, out) };
+            match (&name[..], &v[..]) {
+                ("result", [n]) => { out.push(b'r'); out.extend(number(n)?.to_ne_bytes()); Some(()) }
+                ("struct", [parts]) => {
+                    out.push(b's');
+                    list(parts, out, |p, out| match tag(p) {
+                        None => { out.push(b'b'); bytes(p, out) }
+                        Some((at, v)) if at == "at" && v.len() == 1 => { out.push(b'a'); bytes(&v[0], out) }
+                        _ => None,
+                    })
+                }
+                _ => None,
+            }
+        };
+        let mut out = vec![];
+        list(steps, &mut out, |t, out| {
+            if matches!(t, Term::Atom(a) if vm.atoms.get(*a) == "fork") { out.push(b'f'); return Some(()); }
+            let (kind, v) = tag(t)?;
+            let [n, arguments] = &v[..] else { return None };
+            out.push(match &kind[..] { "syscall" => b'c', "try" => b't', _ => return None });
+            out.extend(number(n)?.to_ne_bytes());
+            if arguments.to_vec()?.len() > 6 { return None; }
+            list(arguments, out, argument)
+        })?;
+        Some(out)
+    }
+
+    /// The program of a plan. The error is the step that failed and its number, or 0 for a wrong argument.
+    pub fn plan(vm: &Vm, steps: &Term, opts: &[Term]) -> Result<Program, (u32, c_int)> {
+        use std::io::{Read, Write};
+        use std::os::fd::{AsRawFd, FromRawFd};
+        extern "C" { fn memfd_create(name: *const c_char, flags: u32) -> c_int; fn dup(fd: c_int) -> c_int; }
+        let bad = (0, 0);
+        let own = |fd| if fd < 0 { Err((0, 24)) } else { Ok(unsafe { OwnedFd::from_raw_fd(fd) }) };
+        let bytes = encode(vm, steps).ok_or(bad)?;
+        // The two descriptors that the new process gets: no other program starts before they are closed.
+        let mut file = fs::File::from(own(unsafe { memfd_create(c"plan".as_ptr(), 0) })?);
+        file.write_all(&bytes).map_err(|_| (0, 12))?;
+        let (mut from, to) = std::io::pipe().map_err(|_| (0, 24))?;
+        let told = own(unsafe { dup(to.as_raw_fd()) })?;
+        drop(to);
+        let name = Term::string(&format!("{},{}", file.as_raw_fd(), told.as_raw_fd()));
+        let mut p = prepare(vm, How::Plan, &name, opts).and_then(|p| p.start()).map_err(|e| if e == "badarg" { bad } else { (0, 11) })?;
+        drop((file, told));
+        // It says something only if there was a fork or a failure. The end comes with the exec, or at the end.
+        let mut said = vec![];
+        let _ = from.read_to_end(&mut said);
+        let mut said: Vec<[c_int; 2]> = said.chunks_exact(8).map(|m| [&m[..4], &m[4..]].map(|b| c_int::from_ne_bytes(b.try_into().unwrap()))).collect();
+        // The new process may fail before the first one says that it exists.
+        said.sort();
+        for [step, value] in said {
+            unsafe { waitpid(p.child.as_ref().unwrap().pid, &mut 0, 0) };
+            if step > 0 { return Err((step as u32, value)); }
+            p.child = Some(Child::new(value));
+        }
+        Ok(p)
+    }
+
+    /// Do the steps of the plan. The process has only this thread, as some of the calls ask for.
+    pub fn run_plan() -> ! {
+        use std::io::{Read, Seek};
+        use std::os::fd::FromRawFd;
+        extern "C" { fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int; fn _exit(code: c_int) -> !; }
+        let fds: Vec<c_int> = std::env::args().nth(1).unwrap_or_default().split(',').filter_map(|n| n.parse().ok()).collect();
+        let &[plan, told] = &fds[..] else { eprintln!("{PLAN}: only for the VM"); std::process::exit(1) };
+        let mut data = vec![];
+        // Out of the way of the numbers that the plan gives to its own files.
+        let high = unsafe { fcntl(told, 1030, 512) }; // F_DUPFD_CLOEXEC
+        let told = if high >= 0 { unsafe { drop(OwnedFd::from_raw_fd(told)); } high } else { unsafe { fcntl(told, 2, 1); } told };
+        let mut file = unsafe { fs::File::from_raw_fd(plan) };
+        let _ = file.rewind().and_then(|_| file.read_to_end(&mut data));
+        drop(file);
+
+        struct Reader<'a>(&'a [u8]);
+        impl Reader<'_> {
+            fn take(&mut self, n: usize) -> &[u8] { let (a, b) = self.0.split_at(n); self.0 = b; a }
+            fn int(&mut self) -> i64 { i64::from_ne_bytes(self.take(8).try_into().unwrap()) }
+            fn tag(&mut self) -> u8 { self.take(1)[0] }
+            /// The address of a copy that stays, with a zero after it.
+            fn bytes(&mut self) -> i64 { let n = self.int() as usize; let b = [self.take(n), &[0]].concat(); b.leak().as_ptr() as i64 }
+        }
+        let mut r = Reader(&data);
+        let mut results: Vec<i64> = vec![];
+        let tell = |step: usize, value: c_int| {
+            let m = [(step as c_int).to_ne_bytes(), value.to_ne_bytes()].concat();
+            unsafe { syscall(WRITE, told, m.as_ptr(), m.len()); }
+        };
+        for step in 1..=r.int() as usize {
+            let kind = r.tag();
+            let (number, count) = if kind == b'f' { (0, 0) } else { (r.int(), r.int()) };
+            let mut a = [0i64; 6];
+            for a in &mut a[..count as usize] {
+                *a = match r.tag() {
+                    b'i' => r.int(),
+                    b'b' => r.bytes(),
+                    b'r' => { let n = r.int(); *usize::try_from(n - 1).ok().and_then(|n| results.get(n)).unwrap_or(&-1) }
+                    _ => {
+                        let mut all = vec![];
+                        for _ in 0..r.int() {
+                            if r.tag() == b'a' { all.extend(r.bytes().to_ne_bytes()); } else { let n = r.int() as usize; all.extend(r.take(n)); }
+                        }
+                        // Aligned, as the kernel wants for what has numbers in it.
+                        let mut words = vec![0u64; all.len() / 8 + 1];
+                        for (w, b) in words.iter_mut().zip(all.chunks(8)) { let mut x = [0; 8]; x[..b.len()].copy_from_slice(b); *w = u64::from_ne_bytes(x); }
+                        words.leak().as_ptr() as i64
+                    }
+                };
+            }
+            // SAFETY: the addresses are of memory that is never freed. What the call does is for the plan to know.
+            let result = unsafe {
+                if kind == b'f' {
+                    match syscall(CLONE, 0x8000 | 17, 0, 0, 0, 0) { // CLONE_PARENT | SIGCHLD
+                        n if n > 0 => { tell(0, n as c_int); _exit(0) }
+                        n => n,
+                    }
+                } else { syscall(number, a[0], a[1], a[2], a[3], a[4], a[5]) }
+            };
+            if result == -1 && kind != b't' {
+                tell(step, std::io::Error::last_os_error().raw_os_error().unwrap_or(5));
+                unsafe { _exit(127) }
+            }
+            results.push(result);
+        }
+        unsafe { _exit(0) }
+    }
+    #[cfg(target_arch = "x86_64")]
+    const WRITE: i64 = 1;
+    #[cfg(target_arch = "x86_64")]
+    const CLONE: i64 = 56;
+    #[cfg(not(target_arch = "x86_64"))]
+    const WRITE: i64 = 64;
+    #[cfg(not(target_arch = "x86_64"))]
+    const CLONE: i64 = 220;
 
     impl Program {
         pub fn frame(&self, body: &[u8]) -> Option<Vec<u8>> {
