@@ -217,6 +217,9 @@ dependencies() ->
     {ok, Lock1} = file:read_file("exe/kylix.lock"),
     Updated = Build("--update"), RanUpdated = alone("./dep"),
     {ok, Lock2} = file:read_file("exe/kylix.lock"),
+    %% A commit that git would take as an option.
+    ok = file:write_file("exe/kylix.lock", re:replace(Lock, "\"[0-9a-f]{40}\"", "\"--upload-pack=touch taken;\"", [global])),
+    BadLock = Build(""), ok = file:write_file("exe/kylix.lock", Lock2),
 
     Program([{"shape", "v2"}, {"base", "2.0"}], Main),
     Chosen = Build(""), RanChosen = alone("./dep"),
@@ -247,6 +250,7 @@ dependencies() ->
         {"lock", {true, true}, {has(binary_to_list(Lock), "{base,"), has(binary_to_list(Lock), "\"v1\"")}},
         {"without the repositories", {[], false, false, One}, {Is(Again, ["rc=0"]), has(Again, "Downloading"), has(Again, "Compiling"), RanAgain}},
         {"the tag changed, not the lock", {[], One, Lock}, {Is(Locked, ["Downloading shape v1", "rc=0"]), RanLocked, Lock1}},
+        {"a lock with something else", [], Is(BadLock, ["is not a commit", "rc=1"])},
         {"--update", {[], true, true}, {Is(Updated, ["rc=0"]), has(RanUpdated, "data 2"), Lock2 =/= Lock}},
         {"the program decides", {[], true}, {Is(Chosen, ["Warning: base 2.0 (dep.erl) is used, but", "asks for 1.0", "rc=0"]), has(RanChosen, "\"base 2.0\"")}},
         {"two libraries do not agree", [], Is(Two, ["two versions of base: ", "Choose one in the program: -depends([{base, \"", "rc=1"])},

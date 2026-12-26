@@ -398,7 +398,7 @@ source(Name, Url, Ref, Lock) ->
             ok = filelib:ensure_path(New),
             defer file:del_dir_r(New),
             git(New, ["init", "-q"], Name),
-            git(New, ["fetch", "-q", "--depth", "1", Url, Known === none ? Ref : Known], Name),
+            git(New, ["fetch", "-q", "--depth", "1", "--", Url, Known === none ? Ref : Known], Name),
             git(New, ["-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"], Name),
             Commit = string:trim(git(New, ["rev-parse", "HEAD"], Name)),
             To = Dir(Commit),
@@ -443,9 +443,16 @@ output(Port, Name, Acc ?= []) ->
 -spec read_lock(file()) -> lock().
 read_lock(File) ->
     case file:consult(File) of
-        {ok, Ts} -> #{{N, U, R} => C || {N, U, R, C} <- Ts};
+        {ok, Ts} -> #{{N, U, R} => commit(C, File) || {N, U, R, C} <- Ts};
         {error, enoent} -> #{};
         {error, E} -> fail(~f"{{File}}: {{file:format_error(E)}}")
+    end.
+
+%% Git would take another thing for an option of its own, that may run a program.
+-spec commit(term(), file()) -> string().
+commit(C, File) ->
+    try true = lists:all(fun(X) -> X in $0..$9 orelse X in $a..$f end, C) andalso length(C) in [40, 64], C
+    catch error:_ -> fail(~f"{{File}}: {{C:p}} is not a commit")
     end.
 
 -spec write_lock(file(), chosen()) -> ok.
