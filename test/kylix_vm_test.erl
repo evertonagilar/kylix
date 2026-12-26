@@ -61,7 +61,9 @@ run(Wanted) ->
         {binary_growth, fun test_binary_growth/0},
         {fun_targets, fun test_fun_targets/0},
         {machine_code, fun test_machine_code/0},
-        {bits_and_calls, fun test_bits_and_calls/0}
+        {bits_and_calls, fun test_bits_and_calls/0},
+        {packets, fun test_packets/0},
+        {constants, fun test_constants/0}
     ],
     Tests = [Test || {Name, _} = Test <- All, Wanted(atom_to_list(Name))],
     lists:foreach(
@@ -287,6 +289,44 @@ test_official_registers() ->
 
 %% Bits from any place, texts, tables, ranges, equality and calls whose fun changes: the same answers as by other
 %% means, and many times, so that it is machine code.
+%% The rest of what was read is a part of the same binary: a copy for each packet takes a time that grows with its square.
+test_packets() ->
+    N = 20000,
+    B = binary:copy(<<"a line of a file\n">>, N),
+    {T, N} = timer:tc(fun() -> count_lines(B, 0) end),
+    true = T < 2000000,
+    {ok, <<"ab">>, <<"cd">>} = erlang:decode_packet(1, <<2, "abcd">>, []),
+    <<_:3, Odd:5/binary, _/bits>> = <<0:3, 1, "xyzt", 0:5>>,
+    {ok, <<"x">>, <<"yzt">>} = erlang:decode_packet(1, Odd, []),
+    %% The size written before compressed data is all that it may have.
+    Z = iolist_to_binary(zlib:compress([97, binary:copy(<<1>>, 5)])),
+    1 = binary_to_term(<<131, 80, 2:32, (iolist_to_binary(zlib:compress(<<97, 1>>)))/binary>>),
+    [{badarg, S} = {try binary_to_term(<<131, 80, S:32, Z/binary>>) catch error:E -> E end, S} || S <- [0, 2, 5, 7, 1000]],
+    Table = ets:new(t, []),
+    true = ets:insert(Table, [{I, I rem 3} || I <- lists:seq(1, 100)]),
+    33 = ets:select_count(Table, [{{'_', 0}, [], [true]}, {{'_', 1}, [], [false]}]),
+    true = ets:delete(Table),
+    ok.
+
+count_lines(B, N) -> case erlang:decode_packet(line, B, []) of {ok, _, R} -> count_lines(R, N + 1); {more, _} -> N end.
+
+-record(constant, {a = -1, b = [60 * 1000], c = 1 bsl 70}).
+
+%% What the compiler does has the result of what the VM does.
+test_constants() ->
+    [Id, Zero] = [fun(X) -> X end || _ <- [1, 2]],
+    [true = X =:= Y || {X, Y} <- [{-1, -Id(1)}, {60 * 1000, Id(60) * 1000}, {-7 div 2, Id(-7) div 2}, {-7 rem 2, Id(-7) rem 2}, {bnot 5, bnot Id(5)},
+        {1 bsl 64, Id(1) bsl 64}, {-1 bsr 3, Id(-1) bsr 3}, {5 bxor -3, Id(5) bxor -3}, {-0.0, -Id(0.0)}, {+3, Id(3)}, {1 bsl 130, Id(1) bsl 130}, {1 bsl -1, Id(1) bsl -1}]],
+    badarith = try 1 div 0 catch error:E1 -> E1 end,
+    badarith = try 1 rem (1 - 1) catch error:E2 -> E2 end,
+    badarith = try -a catch error:E3 -> E3 end,
+    #constant{a = -1, b = [60000], c = 1180591620717411303424} = R = #constant{},
+    {constant, 2, [60000], _} = R#constant{a = 2},
+    -1 = (#constant{})#constant.a,
+    small = if 2 * 3 > 5, 1 bsl 3 =:= 8 -> small; true -> big end,
+    other = case Zero(1) of X when X =:= 1 div 0 -> wrong; X when X > -1 + 3 -> wrong; _ -> other end,
+    ok.
+
 test_bits_and_calls() ->
     Bytes = << <<(X * 37 band 255)>> || <<X>> <= list_to_binary(lists:seq(0, 199)) >>,
     Number = binary:decode_unsigned(Bytes),

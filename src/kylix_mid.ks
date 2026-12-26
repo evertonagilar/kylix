@@ -448,11 +448,7 @@ lower_expr({var, L, Name}, Env, St) ->
     end;
 lower_expr({tuple, _, Es}, Env0, St0) ->
     {IREs, Env1, St1} = lower_expr_list(Es, Env0, St0),
-    Node = case all_lit(IREs) of
-        true -> {lit, list_to_tuple([V || {lit, V} <- IREs])};
-        false -> {tuple, IREs}
-    end,
-    {Node, Env1, St1};
+    {tuple_of(IREs), Env1, St1};
 lower_expr({cons, _, H, T}, Env0, St0) ->
     {H1, Env1, St1} = lower_expr(H, Env0, St0),
     {T1, Env2, St2} = lower_expr(T, Env1, St1),
@@ -469,7 +465,7 @@ lower_expr({match, L, Pat, Expr}, Env0, St0) ->
     {{match, L, P1, E1}, Env2, St2};
 lower_expr({unop, L, Op, E}, Env0, St0) ->
     {E1, Env1, St1} = lower_expr(E, Env0, St0),
-    {{call_ext, L, erlang, Op, [E1]}, Env1, St1};
+    {operation(L, Op, [E1]), Env1, St1};
 lower_expr({binop, L, '!', Dest, Msg}, Env0, St0) ->
     {D1, Env1, St1} = lower_expr(Dest, Env0, St0),
     {M1, Env2, St2} = lower_expr(Msg, Env1, St1),
@@ -499,7 +495,7 @@ lower_expr({binop, L, 'orelse', A, B}, Env0, St0) ->
 lower_expr({binop, L, Op, A, B}, Env0, St0) ->
     {A1, Env1, St1} = lower_expr(A, Env0, St0),
     {B1, Env2, St2} = lower_expr(B, Env1, St1),
-    {{call_ext, L, erlang, Op, [A1, B1]}, Env2, St2};
+    {operation(L, Op, [A1, B1]), Env2, St2};
 lower_expr({map, L, Base, Fields}, Env0, St0) ->
     {BaseIR, Env1, St1} = case Base of
         none -> {none, Env0, St0};
@@ -682,6 +678,43 @@ lower_expr_list([E | Rest], Env0, St0) ->
     {Rest1, Env2, St2} = lower_expr_list(Rest, Env1, St1),
     {[E1 | Rest1], Env2, St2}.
 
+%% A tuple with nothing to compute is a constant of the module.
+-spec tuple_of([ir()]) -> ir().
+tuple_of(Es) ->
+    case all_lit(Es) of
+        true -> {lit, list_to_tuple([V || {lit, V} <- Es])};
+        false -> {tuple, Es}
+    end.
+
+-spec operation(line(), atom(), [ir()]) -> ir().
+operation(L, Op, Args) ->
+    case all_lit(Args) andalso computed(Op, [V || {lit, V} <- Args]) of
+        {ok, V} -> {lit, V};
+        _ -> {call_ext, L, erlang, Op, Args}
+    end.
+
+-spec guard_operation(atom(), [ir_guard()]) -> ir_guard().
+guard_operation(Op, Args) ->
+    Values = [V || {g_lit, V} <- Args],
+    case length(Values) =:= length(Args) andalso computed(Op, Values) of
+        {ok, V} -> {g_lit, V};
+        _ -> {g_bif, Op, Args}
+    end.
+
+%% -1 or 60 * 1000. What fails does it when the program runs, and a number that takes much space is not kept.
+-spec computed(atom(), [term()]) -> {ok, number()} | false.
+computed(Op, [A]) when Op in ['-', '+'], is_number(A) -> {ok, erlang:Op(A)};
+computed('bnot', [A]) when is_integer(A) -> {ok, bnot A};
+computed(Op, [A, B]) when Op in ['+', '-', '*'], is_integer(A), is_integer(B) -> small(erlang:Op(A, B));
+computed(Op, [A, B]) when Op in ['div', 'rem'], is_integer(A), is_integer(B), B =/= 0 -> {ok, erlang:Op(A, B)};
+computed(Op, [A, B]) when Op in ['band', 'bor', 'bxor'], is_integer(A), is_integer(B) -> {ok, erlang:Op(A, B)};
+computed(Op, [A, B]) when Op in ['bsl', 'bsr'], is_integer(A), is_integer(B), abs(B) =< 64 -> small(erlang:Op(A, B));
+computed(_, _) -> false.
+
+-spec small(integer()) -> {ok, integer()} | false.
+small(N) when abs(N) < 1 bsl 128 -> {ok, N};
+small(_) -> false.
+
 -spec all_lit([ir()]) -> boolean().
 all_lit([]) -> true;
 all_lit([{lit, _} | T]) -> all_lit(T);
@@ -815,7 +848,7 @@ lower_trad_rec_make(L, Name, Provided, Env0, St0) ->
         {VIR, E1, S1} = lower_expr(ValAST, E0, S0),
         {[VIR | Acc], E1, S1}
     end, {[], Env0, St0}, DefFields),
-    {{tuple, [{lit, Name} | ElemsIR.reverse()]}, Env1, St1}.
+    {tuple_of([{lit, Name} | ElemsIR.reverse()]), Env1, St1}.
 
 -spec lower_trad_rec_get(line(), expr(), Record :: atom(), Field :: atom(), env(), state()) -> {ir(), env(), state()}.
 lower_trad_rec_get(L, Expr, Name, Field, Env0, St0) ->
@@ -1624,7 +1657,7 @@ lower_guard_expr({rec_get, L, Expr, ModOrLoc, Name, Field}, Env, St0) ->
     end;
 lower_guard_expr({unop, _, Op, E}, Env, St0) ->
     {E1, St1} = lower_guard_expr(E, Env, St0),
-    {{g_bif, Op, [E1]}, St1};
+    {guard_operation(Op, [E1]), St1};
 lower_guard_expr({binop, _, 'andalso', A, B}, Env, St0) ->
     {A1, St1} = lower_guard_expr(A, Env, St0),
     {B1, St2} = lower_guard_expr(B, Env, St1),
@@ -1636,7 +1669,7 @@ lower_guard_expr({binop, _, 'orelse', A, B}, Env, St0) ->
 lower_guard_expr({binop, _, Op, A, B}, Env, St0) ->
     {A1, St1} = lower_guard_expr(A, Env, St0),
     {B1, St2} = lower_guard_expr(B, Env, St1),
-    {{g_bif, Op, [A1, B1]}, St2};
+    {guard_operation(Op, [A1, B1]), St2};
 lower_guard_expr({call, _, {local, is_record}, [E, {atom, _, Name}]}, Env, St0) ->
     {E1, St1} = lower_guard_expr(E, Env, St0),
     case maps:find(Name, St1.records) of
