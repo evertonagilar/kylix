@@ -57,6 +57,7 @@ run(Wanted) ->
         {comprehension_scope, fun test_comprehension_scope/0},
         {shadowed_names, fun test_shadowed_names/0},
         {closed_socket, fun test_closed_socket/0},
+        {ignore_break, fun test_ignore_break/0},
         {descriptors, fun test_descriptors/0},
         {error_handler, fun test_error_handler/0},
         {old_code, fun test_old_code/0},
@@ -1344,6 +1345,12 @@ test_closed_socket() ->
         {ok, [{active, false}, {packet, 0}]} = inet:getopts(A, [active, nodelay, recbuf, packet]),
         ok = gen_tcp:close(L)
     end || If <- [{127, 0, 0, 1}, {local, "build/vm_test/closed.sock"}]],
+    ok.
+
+%% With +Bi the interrupt of the terminal does nothing (#92).
+test_ignore_break() ->
+    Erl = filename:join([code:root_dir(), "bin", "erl"]),
+    "alive" = os:cmd(Erl ++ " +Bi -noinput -eval '[os:cmd(\"kill -\" ++ S ++ \" \" ++ os:getpid()) || S <- [\"INT\", \"QUIT\", \"TSTP\"]], timer:sleep(100), io:put_chars(\"alive\"), halt().'"),
     ok.
 
 %% open_port({fd,In,Out}, ...): all that is written gets to a slow reader, also what is in the queue

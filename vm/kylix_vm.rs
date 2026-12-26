@@ -11927,7 +11927,7 @@ fn run_erl(program: &str, name: &str, args: Vec<String>) {
     let mut boot: Vec<String> = ["-root", &root, "-bindir", &bindir, "-progname", &progname, "--", "-home",
         &env::var("HOME").unwrap_or_else(|_| "/".into()), "--"].map(String::from).into();
     let mut args = args.into_iter().peekable();
-    let (mut distributed, mut start_epmd, mut detached) = (false, true, false);
+    let (mut distributed, mut start_epmd, mut detached, mut ignore_break) = (false, true, false, false);
     while let Some(a) = args.next() {
         match a.as_str() {
             "-extra" => { boot.push(a); boot.extend(args); break; }
@@ -11936,6 +11936,7 @@ fn run_erl(program: &str, name: &str, args: Vec<String>) {
             "-emu_type" | "-emu_flavor" => { args.next(); }
             "-smp" => { args.next_if(|v| matches!(v.as_str(), "auto" | "enable" | "disable")); }
             "-detached" => { detached = true; boot.extend(["-noshell".into(), "-noinput".into()]); }
+            "+Bi" => ignore_break = true,
             // Tuning of the C emulator. Those without a value carry it, or need none.
             _ if a.starts_with('+') => {
                 let alone = matches!(a.as_str(), "+c" | "+d" | "+l" | "+v" | "+V" | "+w" | "+sbtu") || a.starts_with("+B") || a.starts_with("+fn");
@@ -11971,6 +11972,7 @@ fn run_erl(program: &str, name: &str, args: Vec<String>) {
 
     let mut vm = Vm::new();
     signals::init();
+    if ignore_break { signals::ignore_break(); }
     for (name, bytes) in kylix_bif::ERTS_MODULES {
         if let Err(e) = vm.load_module_bytes(bytes) { eprintln!("Module {name} of the runtime is not valid: {e:?}"); std::process::exit(1); }
     }
@@ -12160,6 +12162,9 @@ pub mod signals {
 
     /// The signals ERTS itself handles from the start.
     pub fn init() { for signum in [3, 10, 15] { set(signum, "handle"); } }
+
+    /// +Bi: Ctrl+C and the other keys of the terminal do nothing, not even to the programs started here.
+    pub fn ignore_break() { for signum in [2, 3, 20] { set(signum, "ignore"); } }
 
     /// False when the signal or the option is unknown.
     pub fn set_signal(name: &str, option: &str) -> bool {
