@@ -1,9 +1,15 @@
 %%%-------------------------------------------------------------------
-%%% The source of Kylix, .ks: Erlang with three more ways of writing.
+%%% The source of Kylix, .ks: Erlang with more ways of writing.
 %%%
 %%%   ~f"Olá, {{Name}}! {{Price:.2f}}"    a text, as a binary in UTF-8
 %%%   ~h|<p class="x">{{Name}}</p>|       {safe, Html}, with the values escaped
-%%%   User.city.name                      map_get(name, map_get(city, User))
+%%%   User.city.name   Json."name"        map_get(name, map_get(city, User))
+%%%   User?.city   Port ?? 8080           undefined instead of an error, and a value for it
+%%%   A === B   A !== B   A != B          A =:= B   A =/= B   A =/= B
+%%%   f(X -> X * 2)   f((X, Y) -> X + Y)  fun(X) -> X * 2 end
+%%%   List.map(F).sum()                   functions by the type of the value: methods, below
+%%%   [from X in L where X > 0 select X]  comprehensions in the order of reading, with orderby and more
+%%%   grammar ... end.                    -grammar(...) of kylix_grammar
 %%%
 %%% It becomes Erlang, that any Erlang/OTP 27 or later compiles. Only these
 %%% places change: the rest of the text is the same, comments and macros
@@ -30,12 +36,16 @@ file(File) ->
 
 -spec string(string(), file:filename()) -> result().
 string(Text, File) ->
-    case scan(Text) of
+    case scan(grammar(Text)) of
         {ok, Tokens} ->
-            try tokens(Tokens, []) of
-                {Code, Used} ->
-                    First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, File]),
-                    {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
+            Forms = [tree(F) || F <- forms(Tokens, [])],
+            try
+                {Type, Exports} = own_type(Forms),
+                S0 = #{used => [], next => 1, params => [], functions => maps:without(Exports, functions(Forms)),
+                    helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms])},
+                {Code, #{used := Used}} = lists:mapfoldl(fun form/2, S0, grammar_transform(Forms)),
+                First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, File]),
+                {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
             catch throw:{?MODULE, {L, C}, Why} -> {error, {L, C, lists:flatten(Why)}}
             end;
         {error, {{L, C}, M, Why}} -> {error, {L, C, lists:flatten(M:format_error(Why))}}
@@ -102,77 +112,764 @@ inside([C | T], End, Escapes, Acc, Names) -> inside(T, End, Escapes, [C | Acc], 
 inside([], _, _, Acc, Names) -> hide([], Acc, Names).
 
 %% -------------------------------------------------------------------
-%% The Tokens, with Their Text. Used: the functions that the module needs
+%% A Tree of the Tokens: {group, Open, Inside, Close} is what is between ( ),
+%% [ ], { }, << >>, and a word and its end. What has no pair, as in a part of
+%% an expression in a macro, stays as a token.
+%%
+%% The state is a map. used: the functions that the module needs; next: the
+%% number of the next variable; params: the arguments of the macro being
+%% defined; functions: the ones of the module; helpers: {Type, Module,
+%% Functions} of -use_helper.
 %% -------------------------------------------------------------------
 
-tokens(Tokens, Used) -> tokens(Tokens, [], Used).
+forms([], []) -> [];
+forms([], Acc) -> [lists:reverse(Acc)];
+forms([{dot, _} = D | T], Acc) -> [lists:reverse(Acc, [D]) | forms(T, [])];
+forms([H | T], Acc) -> forms(T, [H | Acc]).
 
-tokens([{sigil_prefix, _, S}, {string, _, Value} = Text, {sigil_suffix, _, Suffix} | T], Acc, Used) when S =:= f; S =:= h ->
-    At = erl_scan:location(Text),
-    Suffix =:= [] orelse fail(At, "~~~s takes nothing after the text: ~ts", [S, Suffix]),
-    {Code, Used1} = interpolate(S, Value, erl_scan:text(Text), At, Used),
-    tokens(T, [Code | Acc], Used1);
-%% R#?NAME.field and R#Name.field, in a macro, are fields of records.
-tokens([{'#', _} = H, {'?', _} = Q, N, {'.', _} = Dot | T], Acc, Used) -> tokens(T, [text(X) || X <- [Dot, N, Q, H]] ++ Acc, Used);
-tokens([{'#', _} = H, {var, _, _} = N, {'.', _} = Dot | T], Acc, Used) -> tokens(T, [text(X) || X <- [Dot, N, H]] ++ Acc, Used);
-tokens([{'?', _}, N, {'.', _}, K | T], Acc, Used) when element(1, N) =:= var; element(1, N) =:= atom ->
-    case key(K) of none -> tokens([N, {'.', element(2, K)}, K | T], ["?" | Acc], Used); Key -> fields(["?", text(N)], Key, T, Acc, Used) end;
-tokens([{var, _, _} = V, {'.', _} = Dot, K | T], Acc, Used) ->
-    case key(K) of none -> tokens([K | T], [text(Dot), text(V) | Acc], Used); Key -> fields(text(V), Key, T, Acc, Used) end;
-tokens([H | T], Acc, Used) -> tokens(T, [text(H) | Acc], Used);
-tokens([], Acc, Used) -> {lists:reverse(Acc), Used}.
+tree(Tokens) -> tree(Tokens, [], []).
+
+tree([{'.', _} = D, K | T], Acc, Stack) when element(1, K) =/= '(' -> tree(T, [K, D | Acc], Stack);
+tree([H | T], Acc, Stack) ->
+    case kind(H, T) of
+        open -> tree(T, [], [{H, Acc} | Stack]);
+        {close, Openers} ->
+            case close(Openers, Acc, Stack) of
+                {Open, Inside, Acc1, Stack1} -> tree(T, [{group, Open, lists:reverse(Inside), H} | Acc1], Stack1);
+                none -> tree(T, [H | Acc], Stack)
+            end;
+        other -> tree(T, [H | Acc], Stack)
+    end;
+tree([], Acc, [{Open, Before} | Stack]) -> tree([], unpaired(Acc, Open, Before), Stack);
+tree([], Acc, []) -> lists:reverse(Acc).
+
+close(_, _, []) -> none;
+close(Openers, Acc, [{Open, Before} | Stack]) ->
+    case lists:member(word(Open), Openers) of
+        true -> {Open, Acc, Before, Stack};
+        false -> close(Openers, unpaired(Acc, Open, Before), Stack)
+    end.
+
+unpaired(Inside, Open, Before) -> Inside ++ [Open | Before].
+
+kind({O, _}, _) when O =:= '('; O =:= '['; O =:= '{'; O =:= '<<'; O =:= 'begin'; O =:= 'case'; O =:= 'if'; O =:= 'receive'; O =:= 'try' -> open;
+kind({')', _}, _) -> {close, ['(']};
+kind({']', _}, _) -> {close, ['[']};
+kind({'}', _}, _) -> {close, ['{']};
+kind({'>>', _}, _) -> {close, ['<<']};
+kind({'end', _}, _) -> {close, ['begin', 'case', 'if', 'receive', 'try', 'fun', 'maybe']};
+%% Not fun name/1 nor fun((A) -> B), a type: that one finds no end.
+kind({'fun', _}, T) ->
+    case skip(T) of
+        [{'(', _} | _] -> open;
+        [{var, _, _} | T1] -> case skip(T1) of [{'(', _} | _] -> open; _ -> other end;
+        _ -> other
+    end;
+%% A word only in some versions of Erlang, and an atom in the others.
+kind(H, T) ->
+    case text(H) =:= "maybe" andalso skip(T) of
+        [N | _] when element(1, N) =:= var; element(1, N) =:= atom; element(1, N) =:= '{'; element(1, N) =:= '['; element(1, N) =:= '?'; element(1, N) =:= '('; element(1, N) =:= '#' -> open;
+        _ -> other
+    end.
+
+word(T) -> case text(T) of "maybe" -> 'maybe'; _ -> element(1, T) end.
+
+is_space(E) -> element(1, E) =:= white_space orelse element(1, E) =:= comment.
+skip(Es) -> lists:dropwhile(fun is_space/1, Es).
+strip(Es) -> lists:reverse(skip(lists:reverse(skip(Es)))).
 
 %% The end of a sigil without letters after it has none.
+text({group, Open, Inside, Close}) -> [text(Open), [text(E) || E <- Inside], text(Close)];
 text(Token) -> case erl_scan:text(Token) of undefined -> ""; Text -> Text end.
 
-%% M.a.b
-fields(Map, Key, T, Acc, Used) ->
-    Code = ["map_get(", Key, ", ", Map, ")"],
+place({group, Open, _, _}) -> erl_scan:location(Open);
+place(Token) -> erl_scan:location(Token).
+
+use(Function, S = #{used := Used}) -> S#{used := [Function | Used]}.
+variable(S = #{next := N}) -> {["V@", integer_to_list(N)], S#{next := N + 1}}.
+
+%% -------------------------------------------------------------------
+%% Forms
+%% -------------------------------------------------------------------
+
+%% In the macro of a clause, -define(OTHER, _ -> none), the arrow is of Erlang; and ??X is the text of an argument X.
+form(Form, S) ->
+    case attribute(Form) of
+        {define, Before, {group, Open, Inside, Close}, After} ->
+            Params = case skip(Inside) of [_, {group, {'(', _}, Ps, _} | _] -> [N || {var, _, N} <- Ps]; _ -> [] end,
+            {Code, S1} = walk(Inside, S#{params := Params}),
+            {[[text(E) || E <- Before], text(Open), Code, text(Close), [text(E) || E <- After]], S1#{params := []}};
+        _ -> walk(Form, S)
+    end.
+
+%% {Name, Before, Group, After} of -name(...).
+attribute(Form) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, Form),
+    case Rest of
+        [{'-', _} = M, {atom, _, Name} = A, {group, {'(', _}, _, _} = G | After] -> {Name, Space ++ [M, A], G, After};
+        _ -> none
+    end.
+
+%% The value of an attribute.
+value({group, _, Inside, _} = G) ->
+    case erl_parse:parse_term(plain(Inside) ++ [{dot, place(G)}]) of
+        {ok, V} -> V;
+        {error, {_, M, Why}} -> fail(place(G), "~ts", [M:format_error(Why)])
+    end.
+
+plain(Es) -> lists:flatmap(fun({group, O, I, C}) -> [O | plain(I)] ++ [C]; (E) -> [E || not is_space(E)] end, Es).
+
+functions(Forms) -> #{{N, count(Args)} => true || F <- Forms, [{atom, _, N}, {group, {'(', _}, Args, _} | _] <- [skip(F)]}.
+
+%% How many expressions there are between commas.
+count(Es) -> case skip(Es) of [] -> 0; _ -> 1 + length([1 || {',', _} <- Es]) end.
+
+%% The text of a grammar needs three quotes. The lines are the same ones.
+grammar(Text) ->
+    case re:run(Text, "^grammar[ \t]*\r?$", [multiline, unicode, {capture, none}]) of
+        match -> re:replace(Text, "^grammar[ \t]*(\r?\n.*?\n)end\\.", "-grammar(\"\"\"\\1\"\"\").", [multiline, dotall, unicode, global, {return, list}]);
+        nomatch -> Text
+    end.
+
+%% -grammar and -grammar_file need the module that compiles them.
+grammar_transform(Forms) ->
+    Names = [N || F <- Forms, {N, _, _, _} <- [attribute(F)]],
+    Has = [1 || F <- Forms, {compile, _, G, _} <- [attribute(F)], string:find(text(G), "kylix_grammar") =/= nomatch],
+    case Has =:= [] andalso (lists:member(grammar, Names) orelse lists:member(grammar_file, Names)) of
+        true -> [case attribute(F) of {module, _, _, _} -> lists:droplast(F) ++ [{raw, ". -compile({parse_transform, kylix_grammar})"}, lists:last(F)]; _ -> F end || F <- Forms];
+        false -> Forms
+    end.
+
+%% -------------------------------------------------------------------
+%% Expressions
+%% -------------------------------------------------------------------
+
+walk(Es, S) -> walk(Es, false, [], S).
+
+%% Start: here may begin a function, X -> Expression. That is only so for a part of ( ), [ ] or { }, where Erlang
+%% has no arrows.
+walk([], _, Acc, S) -> {lists:reverse(Acc), S};
+walk([{raw, Text} | T], Start, Acc, S) -> walk(T, Start, [Text | Acc], S);
+walk([E | T] = Es, Start, Acc, S) ->
+    case is_space(E) of
+        true -> walk(T, Start, [text(E) | Acc], S);
+        false when Start =:= true ->
+            case arrow(Es) of
+                {Params, Body, Rest} -> {Code, S1} = lambda(Params, Body, S), walk(Rest, false, [Code | Acc], S1);
+                no -> walk(Es, inside, Acc, S)
+            end;
+        false ->
+            case Es of
+                [{'!', _}, {'==', _} | T1] -> walk(T1, Start, ["=/=" | Acc], S);
+                [{'!', _}, {'=', _} | T1] -> walk(T1, Start, ["=/=" | Acc], S);
+                [{'==', _}, {'=', _} | T1] -> walk(T1, Start, ["=:=" | Acc], S);
+                [{'?', _}, {'?', _}, X | T1] -> walk(T1, Start, [["??", text(X)] | Acc], S);
+                %% A type, or fun name/1.
+                [{'fun', _} | _] ->
+                    {Space, T1} = lists:splitwith(fun is_space/1, T),
+                    case T1 of
+                        [{group, {'(', _}, Inside, _} | T2] -> {Code, S1} = walk(Inside, S), walk(T2, Start, [["fun", [text(X) || X <- Space], "(", Code, ")"] | Acc], S1);
+                        _ -> walk(T, Start, ["fun" | Acc], S)
+                    end;
+                _ ->
+                    case operand(Es, S) of
+                        {Code, T1, S1} -> walk(T1, Start, [Code | Acc], S1);
+                        none -> walk(T, Start =/= false andalso (starts(E) orelse inside), [text(E) | Acc], S)
+                    end
+            end
+    end.
+
+starts({O, _}) -> O =:= ',' orelse O =:= '=>' orelse O =:= '=';
+starts(_) -> false.
+
+arrow([P | T]) ->
+    IsParams = case P of
+        {var, _, _} -> true;
+        {group, {O, _}, _, _} -> lists:member(O, ['(', '[', '{']);
+        _ -> false
+    end,
+    case IsParams andalso skip(T) of
+        [{'->', _} = A | T1] ->
+            {Body, Rest} = lists:splitwith(fun(E) -> not lists:member(element(1, E), [',', '|', '||', '&&']) end, T1),
+            skip(Body) =/= [] orelse fail(place(A), "there is nothing after ->", []),
+            Params = case is_group(P, '(') of true -> text(P); false -> ["(", text(P), ")"] end,
+            {[Params, [text(E) || E <- lists:takewhile(fun is_space/1, T)]], Body, Rest};
+        _ -> no
+    end.
+
+%% The end goes before the spaces and comments after the body.
+lambda(Params, Body, S) ->
+    {After, Rest} = lists:splitwith(fun is_space/1, lists:reverse(Body)),
+    {Code, S1} = walk(lists:reverse(Rest), true, [], S),
+    {["fun", Params, "->", Code, " end", [text(E) || E <- lists:reverse(After)]], S1}.
+
+inside(Es, S) -> walk(Es, true, [], S).
+
+%% A value, with everything that is after it as part of it: {Code, Rest, S}, or none.
+operand(Es, S) ->
+    case base(Es, S) of
+        {Code, Rest, S1} -> after_it(Code, plain, Rest, S1);
+        none -> none
+    end.
+
+base([{sigil_prefix, _, X}, {string, _, Value} = Text, {sigil_suffix, _, Suffix} | T], S) when X =:= f; X =:= h ->
+    At = place(Text),
+    Suffix =:= [] orelse fail(At, "~~~s takes nothing after the text: ~ts", [X, Suffix]),
+    {Code, S1} = interpolate(X, Value, lists:flatten(text(Text)), At, S),
+    {Code, T, S1};
+base([{sigil_prefix, _, _} = A, B, C | T], S) -> {[text(A), text(B), text(C)], T, S};
+base([{'?', _}, N | T], S) when element(1, N) =:= var; element(1, N) =:= atom -> {["?", text(N)], T, S};
+base([{'#', _} | _] = Es, S) -> record(Es, S);
+base([{group, _, _, _} = G | T], S) -> {Code, S1} = group(G, S), {Code, T, S1};
+base([{K, _, _} = V | T], S) when K =:= var; K =:= atom; K =:= integer; K =:= float; K =:= char; K =:= string -> {text(V), T, S};
+base(_, _) -> none.
+
+%% #{...}, #name{...} and #name.field; the name may be a macro, and the one of another module.
+record([{'#', _}, {group, {'{', _}, Inside, _} = G | T], S) ->
+    case query(Inside) of
+        true -> {Code, S1} = query(map, G, S), {Code, T, S1};
+        false -> {Code, S1} = group(G, S), {["#", Code], T, S1}
+    end;
+record([{'#', _} = H | T], S) ->
+    {Name, T1} = lists:splitwith(fun(E) -> lists:member(element(1, E), ['?', atom, var, ':', white_space]) orelse is_group(E, '(') end, T),
+    case T1 of
+        [{group, {'{', _}, _, _} = G | T2] -> {Code, S1} = group(G, S), {[text(H), [text(E) || E <- Name], Code], T2, S1};
+        [{'.', _}, K | T2] -> {[text(H), [text(E) || E <- Name], ".", text(K)], T2, S};
+        _ -> {text(H), T, S}
+    end.
+
+is_group({group, {O, _}, _, _}, O) -> true;
+is_group(_, _) -> false.
+
+group({group, Open, Inside, Close} = G, S) ->
+    case {element(1, Open), query(Inside)} of
+        {'[', true} -> query(list, G, S);
+        {'<<', true} -> query(binary, G, S);
+        {O, _} ->
+            {Code, S1} = case lists:member(O, ['(', '[', '{']) of true -> inside(Inside, S); false -> walk(Inside, S) end,
+            {[text(Open), Code, text(Close)], S1}
+    end.
+
+%% Kind: plain, sugar, or {field, Key, Map}, that is a sugar too.
+after_it(Code, Kind, Es, S = #{params := Params}) ->
+    {Space, T} = lists:splitwith(fun is_space/1, Es),
+    Value = [Code | [text(E) || E <- Space]],
+    %% A call can not be followed by these without parentheses.
+    Whole = if Kind =:= plain -> Value; true -> ["(", Code, ")" | [text(E) || E <- Space]] end,
     case T of
+        [{'.', _}, {atom, _, M}, {':', _}, {atom, _, F}, {group, {'(', _}, Args, _} | T1] ->
+            {Call, S1} = explicit(M, F, Value, Args, S), after_it(Call, sugar, T1, S1);
+        [{'.', _}, {atom, _, F} = At, {group, {'(', _}, Args, _} | T1] ->
+            {Call, S1} = method(F, Value, Args, place(At), S), after_it(Call, sugar, T1, S1);
         [{'.', _}, K | T1] ->
-            case key(K) of none -> tokens(T, [Code | Acc], Used); Key1 -> fields(Code, Key1, T1, Acc, Used) end;
-        %% A call can not be followed by these without parentheses.
-        [{P, _} | _] when P =:= '('; P =:= '#'; P =:= ':' -> tokens(T, [["(", Code, ")"] | Acc], Used);
-        _ -> tokens(T, [Code | Acc], Used)
+            case key(K) of none -> {Code, Es, S}; Key -> after_it(["map_get(", Key, ", ", Value, ")"], {field, Key, Value}, T1, S) end;
+        [{'?', _}, {'.', _}, K | T1] ->
+            case {key(K), T1} of
+                {none, _} -> {Code, Es, S};
+                {_, [{group, {'(', _}, _, _} | _]} -> fail(place(K), "?. is for fields: a function needs a value", []);
+                {Key, _} -> after_it(["'~get'(", Key, ", ", Value, ")"], sugar, T1, use(get, S))
+            end;
+        [{'?', _}, {'?', _}, {var, _, X} | _] when Params =/= [] ->
+            case lists:member(X, Params) of true -> {Code, Es, S}; false -> default(Kind, Value, tl(tl(T)), S) end;
+        [{'?', _}, {'?', _} | T1] -> default(Kind, Value, T1, S);
+        [{group, {'(', _}, _, _} = G | T1] -> {Args, S1} = group(G, S), after_it([Whole, Args], plain, T1, S1);
+        [{'#', _} | _] -> {Fields, T1, S1} = record(T, S), after_it([Whole, Fields], plain, T1, S1);
+        [{':', _} | T1] ->
+            {Space1, T2} = lists:splitwith(fun is_space/1, T1),
+            case base(T2, S) of
+                {Name, T3, S1} -> after_it([Whole, ":", [text(E) || E <- Space1], Name], plain, T3, S1);
+                none -> {[Whole], T, S}
+            end;
+        _ -> {Code, Es, S}
     end.
 
 key({atom, _, _} = K) -> text(K);
+key({string, _, _} = K) -> ["<<", text(K), "/utf8>>"];
 key({Word, _} = K) -> case erl_scan:reserved_word(Word) of true -> ["'", text(K), "'"]; false -> none end;
 key(_) -> none.
+
+%% Value ?? Default, only with the values at its sides. What is not simple is only evaluated when it is needed.
+default(Kind, Value, Es, S) ->
+    {Space, T} = lists:splitwith(fun is_space/1, Es),
+    {Minus, T1} = case T of [{'-', _} | T0] -> {"-", T0}; _ -> {"", T} end,
+    case operand(T1, S) of
+        none -> fail(place(hd(T ++ Es ++ [{'??', {1, 1}}])), "there is no value after ??", []);
+        {Code, Rest, S1} ->
+            Value1 = case Kind of {field, Key, Map} -> ["maps:get(", Key, ", ", Map, ", undefined)" | tl(Value)]; _ -> Value end,
+            Code1 = [[text(E) || E <- Space], Minus, Code],
+            case is_simple(lists:sublist(T1, length(T1) - length(Rest))) of
+                true -> {["'~or'(", Value1, ", ", Code1, ")"], Rest, use('or', S1)};
+                false -> {["'~else'(", Value1, ", fun() -> ", Code1, " end)"], Rest, use('else', S1)}
+            end
+    end.
+
+is_simple([{K, _, _}]) -> K =/= group;
+is_simple([{sigil_prefix, _, X}, _, _]) -> X =/= f andalso X =/= h;
+is_simple([{group, {O, _}, Inside, _}]) -> skip(Inside) =:= [] andalso (O =:= '[' orelse O =:= '{');
+is_simple([{'#', _}, G]) -> is_group(G, '{') andalso skip(element(3, G)) =:= [];
+is_simple(_) -> false.
+
+%% -------------------------------------------------------------------
+%% Value.function(Arguments)
+%%
+%% In order: a function of this module; one for the type of the value, of the
+%% modules of -use_helper or of methods/2. The value is always the first
+%% argument, so what is written is evaluated in the same order, and the lines
+%% do not move.
+%% -------------------------------------------------------------------
+
+method(F, Value, Args, At, S = #{functions := Functions, helpers := Helpers}) ->
+    N = count(Args),
+    {Code, S1} = inside(Args, S),
+    Call = fun(Name) -> [Name, "(", Value, [", " || N > 0], Code, ")"] end,
+    Ours = [{Type, M} || {Type, M, Fs} <- Helpers, lists:member({F, N + 1}, Fs)],
+    case {is_map_key({F, N + 1}, Functions), Ours, methods(F, N)} of
+        {true, _, _} -> {Call(atom(F)), S1};
+        {_, [], []} ->
+            Known = [Ar || Ar <- lists:seq(0, 3), methods(F, Ar) =/= [] orelse lists:any(fun({_, _, Fs}) -> lists:member({F, Ar + 1}, Fs) end, Helpers)],
+            case Known of
+                [] -> fail(At, "no function ~ts/~w here, and no type has .~ts()", [atom(F), N + 1, atom(F)]);
+                _ -> fail(At, ".~ts() does not take ~w argument~ts, but ~ts", [atom(F), N, [$s || N =/= 1], lists:join(" or ", [integer_to_list(K) || K <- Known])])
+            end;
+        {_, [{_, M}], []} -> {Call(remote(M, F)), S1};
+        {_, _, _} -> {Call(dispatch(F)), use({method, F, N, Ours}, S1)}
+    end.
+
+remote(self, F) -> atom(F);
+remote(M, F) -> [atom(M), ":", atom(F)].
+
+atom(A) -> io_lib:write_atom(A).
+dispatch(F) -> ["'.", atom_to_list(F), "'"].
+
+%% Value.module:function(Arguments). In these the value is the last argument, or the one in that place.
+explicit(M, F, Value, Args, S) ->
+    N = count(Args),
+    {Code, S1} = inside(Args, S),
+    Sep = [", " || N > 0],
+    case N > 0 andalso subject(M, F, N + 1) of
+        false -> {[atom(M), ":", atom(F), "(", Value, Sep, Code, ")"], S1};
+        true -> {["'.", atom_to_list(M), ":", atom_to_list(F), "'(", Value, Sep, Code, ")"], use({explicit, M, F, N}, S1)}
+    end.
+
+subject(lists, F, _) -> not lists:member(F, [append, nthtail, sublist, sum, zip, zip3, zipwith, subtract, duplicate, seq, max, min, last, reverse, merge, ukeymerge, umerge, prefix, suffix, concat, flatten]);
+subject(maps, F, 2) -> lists:member(F, [filter, filtermap, find, foreach, get, groups_from_list, is_key, map, remove, take, with, without, fold]);
+subject(maps, F, N) -> N =:= 3 andalso F =:= fold;
+subject(M, F, 2) when M =:= sets; M =:= ordsets; M =:= gb_sets -> lists:member(F, [add_element, del_element, is_element, filter, map, add, delete, insert, is_member]);
+subject(proplists, F, 2) -> lists:member(F, [get_value, get_all_values, get_bool, lookup, lookup_all, delete, is_defined]);
+subject(queue, F, 2) -> lists:member(F, [in, in_r, member, filter]);
+subject(_, _, _) -> false.
+
+%% The types and functions of the modules of -use_helper([a, b]), the last one first: it may change what others do.
+type_helpers(Form, File) ->
+    case attribute(Form) of
+        {use_helper, _, G, _} ->
+            Modules = case value(G) of L when is_list(L) -> L; M -> [M] end,
+            [type_helper(M, filename:dirname(File), place(G)) || M <- lists:reverse(Modules)];
+        _ -> []
+    end.
+
+type_helper(M, Dir, At) ->
+    is_atom(M) orelse fail(At, "-use_helper takes names of modules: ~tp", [M]),
+    Sources = [F || E <- [".ks", ".erl"], F <- [filename:join(Dir, atom_to_list(M) ++ E)], filelib:is_regular(F)],
+    {Types, Exports} = case Sources of
+        [Source | _] ->
+            {ok, B} = file:read_file(Source),
+            Forms = case scan(grammar(unicode:characters_to_list(B))) of {ok, Tokens} -> [tree(F) || F <- forms(Tokens, [])]; _ -> [] end,
+            own_type(Forms);
+        [] ->
+            case code:ensure_loaded(M) of
+                {module, _} -> {lists:append([T || {type_helper, T} <- M:module_info(attributes)]), M:module_info(exports)};
+                _ -> fail(At, "there is no ~ts.ks nor ~ts.erl in ~ts, and no module with this name", [M, M, Dir])
+            end
+    end,
+    case Types of
+        [Type] when is_atom(Type) -> {Type, M, Exports};
+        _ -> fail(At, "~ts has no -type_helper(type)", [M])
+    end.
+
+%% In such a module, what it exports is for the values of its type, and not for any value.
+own_type(Forms) ->
+    Groups = [{N, G} || F <- Forms, {N, _, G, _} <- [attribute(F)]],
+    case [value(G) || {type_helper, G} <- Groups] of
+        [] -> {[], []};
+        Types -> {Types, lists:append([names(plain([G])) || {export, G} <- Groups])}
+    end.
+
+names([{atom, _, F}, {'/', _}, {integer, _, N} | T]) -> [{F, N} | names(T)];
+names([_ | T]) -> names(T);
+names([]) -> [].
+
+%% One clause for each type. The types of the program come first: they are maps or tuples too.
+method_function(F, N, Ours) ->
+    Args = lists:sublist(["A", "B", "C"], N),
+    Head = fun(P) -> [dispatch(F), "(", lists:join(", ", [P | Args]), ")"] end,
+    Call = fun(M) -> [" -> ", remote(M, F), "(", lists:join(", ", ["S" | Args]), ")"] end,
+    Own = lists:uniq(fun({T, _}) -> T end, Ours),
+    {Native, Tagged} = lists:partition(fun({T, _}) -> test(T) =/= none end, Own),
+    Clauses = lists:append([[[Head(["#{'__type__' := ", atom(T), "} = S"]), Call(M)], [Head("S"), " when element(1, S) =:= ", atom(T), Call(M)]] || {T, M} <- Tagged])
+        ++ [[Head("S"), " when ", test(T), Call(M)] || {T, M} <- Native]
+        ++ [[Head("S"), " when ", lists:join("; ", [test(T) || T <- Left]), " -> ", Body] || {Ts, Body} <- methods(F, N), Left <- [Ts -- [T || {T, _} <- Native]], Left =/= []],
+    [lists:join(";\n", Clauses), ".\n"].
+
+test(T) ->
+    case lists:member(T, [list, binary, bitstring, integer, float, number, boolean, atom, map, tuple, pid, reference, port, function]) of
+        true -> ["is_", atom_to_list(T), "(S)"];
+        false -> none
+    end.
+
+%% What the types of Erlang have, by name and number of arguments: S is the value, and A and B the arguments.
+methods(map, 1) -> [{[list], "lists:map(A, S)"}, {[map], "maps:map(A, S)"}];
+methods(filter, 1) -> [{[list], "lists:filter(A, S)"}, {[map], "maps:filter(A, S)"}];
+methods(foreach, 1) -> [{[list], "lists:foreach(A, S)"}, {[map], "maps:foreach(A, S)"}];
+methods(fold, 2) -> [{[list], "lists:foldl(B, A, S)"}, {[map], "maps:fold(B, A, S)"}];
+methods(flatmap, 1) -> [{[list], "lists:flatmap(A, S)"}];
+methods(any, 1) -> [{[list], "lists:any(A, S)"}];
+methods(all, 1) -> [{[list], "lists:all(A, S)"}];
+methods(find, 1) -> [{[list], "case lists:search(A, S) of {value, V} -> V; false -> undefined end"}];
+methods(partition, 1) -> [{[list], "lists:partition(A, S)"}];
+methods(sort, 0) -> [{[list], "lists:sort(S)"}];
+methods(sort, 1) -> [{[list], "lists:sort(A, S)"}];
+methods(sort_by, 1) -> [{[list], "[V || {_, V} <- lists:keysort(1, [{A(V), V} || V <- S])]"}];
+methods(group_by, 1) -> [{[list], "maps:groups_from_list(A, S)"}];
+methods(unique, 0) -> [{[list], "lists:uniq(S)"}];
+methods(reverse, 0) -> [{[list], "lists:reverse(S)"}];
+methods(sum, 0) -> [{[list], "lists:sum(S)"}];
+methods(max, 0) -> [{[list], "lists:max(S)"}];
+methods(min, 0) -> [{[list], "lists:min(S)"}];
+methods(first, 0) -> [{[list], "case S of [V | _] -> V; [] -> undefined end"}];
+methods(last, 0) -> [{[list], "case S of [] -> undefined; _ -> lists:last(S) end"}];
+methods(nth, 1) -> [{[list], "lists:nth(A, S)"}];
+methods(take, 1) -> [{[list], "lists:sublist(S, A)"}];
+methods(drop, 1) -> [{[list], "lists:nthtail(min(A, length(S)), S)"}];
+methods(append, 1) -> [{[list], "S ++ A"}];
+methods(zip, 1) -> [{[list], "lists:zip(S, A)"}];
+methods(enumerate, 0) -> [{[list], "lists:enumerate(S)"}];
+methods(join, 1) -> [{[list], "iolist_to_binary(lists:join('~f'(A), ['~f'(V) || V <- S]))"}];
+methods(contains, 1) -> [{[list], "lists:member(A, S)"}, {[binary], "binary:match(S, A) =/= nomatch"}];
+methods(size, 0) -> [{[list], "length(S)"}, {[map], "map_size(S)"}, {[binary], "byte_size(S)"}, {[tuple], "tuple_size(S)"}];
+methods(length, 0) -> [{[list], "length(S)"}, {[binary], "string:length(S)"}];
+methods(is_empty, 0) -> [{[list], "S =:= []"}, {[map], "map_size(S) =:= 0"}, {[binary], "S =:= <<>>"}];
+methods(trim, 0) -> [{[binary, list], "string:trim(S)"}];
+methods(uppercase, 0) -> [{[binary, list], "string:uppercase(S)"}];
+methods(lowercase, 0) -> [{[binary, list], "string:lowercase(S)"}];
+methods(split, 1) -> [{[binary, list], "string:split(S, A, all)"}];
+methods(replace, 2) -> [{[binary], "unicode:characters_to_binary(string:replace(S, A, B, all))"}, {[list], "unicode:characters_to_list(string:replace(S, A, B, all))"}];
+methods(starts_with, 1) -> [{[binary, list], "string:prefix(S, A) =/= nomatch"}];
+methods(ends_with, 1) -> [{[binary], "binary:longest_common_suffix([S, A]) =:= byte_size(A)"}, {[list], "lists:suffix(A, S)"}];
+methods(slice, 1) -> [{[binary, list], "string:slice(S, A)"}];
+methods(slice, 2) -> [{[binary, list], "string:slice(S, A, B)"}];
+methods(to_integer, 0) -> [{[binary], "binary_to_integer(S)"}, {[list], "list_to_integer(S)"}];
+methods(to_float, 0) -> [{[binary], "case string:to_integer(S) of {V, <<>>} -> float(V); _ -> binary_to_float(S) end"}, {[number], "float(S)"}];
+methods(to_binary, 0) -> [{[binary, number, atom, list], "'~f'(S)"}];
+methods(to_list, 0) -> [{[map], "maps:to_list(S)"}, {[binary], "unicode:characters_to_list(S)"}, {[tuple], "tuple_to_list(S)"}];
+methods(to_map, 0) -> [{[list], "maps:from_list(S)"}];
+methods(is_even, 0) -> [{[integer], "S rem 2 =:= 0"}];
+methods(is_odd, 0) -> [{[integer], "S rem 2 =/= 0"}];
+methods(abs, 0) -> [{[number], "abs(S)"}];
+methods(round, 0) -> [{[number], "round(S)"}];
+methods(clamp, 2) -> [{[number], "min(max(S, A), B)"}];
+methods(times, 1) -> [{[integer], "[A(V) || V <- lists:seq(1, S)]"}];
+methods(keys, 0) -> [{[map], "maps:keys(S)"}];
+methods(values, 0) -> [{[map], "maps:values(S)"}];
+methods(merge, 1) -> [{[map], "maps:merge(S, A)"}];
+methods(with, 1) -> [{[map], "maps:with(A, S)"}];
+methods(without, 1) -> [{[map], "maps:without(A, S)"}];
+methods(has_key, 1) -> [{[map], "is_map_key(A, S)"}];
+methods(get, 1) -> [{[map], "map_get(A, S)"}];
+methods(get, 2) -> [{[map], "maps:get(A, S, B)"}];
+methods(put, 2) -> [{[map], "S#{A => B}"}];
+methods(remove, 1) -> [{[map], "maps:remove(A, S)"}];
+methods(_, _) -> [].
+
+%% -------------------------------------------------------------------
+%% Queries: [from X in L where C let Y = E orderby K desc limit N select V]
+%%
+%%   [V@1 || X <- L, C, Y <- [E], V@1 <- [V]]
+%%
+%% The parts stay in the order in which they are written, and so in their
+%% lines. In one line, V goes to the front, as anyone would write it.
+%% -------------------------------------------------------------------
+
+-define(WORDS, [from, in, where, 'let', orderby, groupby, limit, offset, select]).
+
+%% Two values together mean nothing in Erlang.
+query(Inside) ->
+    case skip(Inside) of
+        [{atom, _, from}, {white_space, _, _} | T] ->
+            case skip(T) of
+                [{O, _} | _] -> O =:= '#';
+                [{K, _, _} | _] -> K =:= var orelse K =:= atom orelse K =:= integer;
+                [{group, {O, _}, _, _} | _] -> O =/= '(';
+                _ -> false
+            end;
+        _ -> false
+    end.
+
+query(Kind, {group, Open, Inside, _}, S0) ->
+    At = place(Open),
+    {Space, [_ | T]} = lists:splitwith(fun is_space/1, Inside),
+    Clauses = sources(clauses(T, from, place(hd(skip(Inside))), [], false)),
+    Lines = lines(lists:flatten(text({group, {'[', []}, Inside, {']', []}}))),
+    {Parts, Q, S2} = qualifiers(Clauses, #{order => none, group => none, take => none, select => none}, [], S0),
+    #{order := Order, group := Group, take := Take, select := Select} = Q,
+    {SelectAt, Selected} = case Select of none -> fail(At, "the query has no select", []); _ -> Select end,
+    Kind =/= map andalso Group =/= none andalso fail(At, "groupby makes a map: #{from ... groupby ... select ...}", []),
+    Kind =:= binary andalso Group =/= none andalso fail(At, "groupby makes a map", []),
+    {Wrap, S3} = lists:foldl(fun
+        ({_, none}, Acc) -> Acc;
+        ({group, _}, {W, X}) -> {["'~group'(" | W], use(group, X)};
+        ({order, {_, Dirs}}, {W, X}) -> {["'~order'([", lists:join(", ", Dirs), "], " | W], use(order, X)};
+        ({take, {Offset, Limit}}, {W, X}) -> {["'~take'(", Offset, ", ", Limit, ", " | W], use(take, X)}
+    end, {"", S2}, [{order, Order}, {take, Take}, {group, Group}]),
+    Closing = [")" || X <- [Order, Take, Group], X =/= none],
+    Short = Lines =:= 0 andalso Wrap =:= "",
+    Pre = [text(E) || E <- Space],
+    Quals = lists:join(",", Parts),
+    case split_pair(Selected) of
+        {Key, Value} when Kind =:= map, Group =:= none ->
+            {K, Sa} = inside(Key, S3), {V, Sb} = inside(Value, Sa),
+            case Short of
+                true -> {["#{", string:trim(lists:flatten(K)), " => ", string:trim(lists:flatten(V)), " || ", Pre, Quals, "}"], Sb};
+                false ->
+                    {V1, Sc} = variable(Sb), {V2, Sd} = variable(Sc),
+                    Last = [", ", V1, " <- [", K, "], ", V2, " <- [", V, "]"],
+                    case Wrap of
+                        "" -> {["#{", V1, " => ", V2, " || ", Pre, Quals, Last, "}"], Sd};
+                        _ -> {["maps:from_list(", Wrap, "[", item(Order, Group, [${, V1, ", ", V2, $}]), " || ", Pre, Quals, Last, "]", Closing, ")"], Sd}
+                    end
+            end;
+        {_, _} -> fail(SelectAt, "only #{from ...} without groupby selects Key => Value", []);
+        none when Kind =:= map, Group =:= none -> fail(SelectAt, "a map needs select Key => Value, or a groupby", []);
+        none ->
+            {V, Sa} = inside(Selected, S3),
+            Plain = string:trim(lists:flatten(V)),
+            Bits = Kind =:= binary andalso Wrap =:= "",
+            IsBits = case strip(Selected) of [G] -> is_group(G, '<<'); _ -> false end,
+            if
+                Short, Bits, IsBits -> {["<< ", Plain, " || ", Pre, Quals, " >>"], Sa};
+                Short, not Bits, Kind =/= binary -> {["[", Plain, " || ", Pre, Quals, "]"], Sa};
+                true ->
+                    {V1, Sb} = variable(Sa),
+                    Last = [", ", V1, " <- [", V, "]"],
+                    case Bits of
+                        true -> {["<< <<", V1, "/bitstring>> || ", Pre, Quals, Last, " >>"], Sb};
+                        false ->
+                            List = [Wrap, "[", item(Order, Group, V1), " || ", Pre, Quals, Last, "]", Closing],
+                            {case Kind of binary -> ["list_to_bitstring(", List, ")"]; _ -> List end, Sb}
+                    end
+            end
+    end.
+
+item(Order, Group, V) ->
+    V1 = case Group of none -> V; _ -> [${, Group, ", ", V, $}] end,
+    case Order of none -> V1; {K, _} -> [${, K, ", ", V1, $}] end.
+
+%% [{Word, Place, Elements}]. A word is one of the query only after a value: P.select and {select, 1} are not.
+clauses([E | T], Word, At, Acc, Ended) ->
+    Name = case E of {atom, _, A} -> A; {'let', _} -> 'let'; _ -> none end,
+    case Ended andalso lists:member(Name, ?WORDS) of
+        true -> [{Word, At, lists:reverse(Acc)} | clauses(T, Name, place(E), [], false)];
+        false -> clauses(T, Word, At, [E | Acc], case is_space(E) of true -> Ended; false -> ends(E) end)
+    end;
+clauses([], Word, At, Acc, _) -> [{Word, At, lists:reverse(Acc)}].
+
+ends({group, _, _, _}) -> true;
+ends({K, _, _}) -> lists:member(K, [var, atom, integer, float, char, string, sigil_suffix]);
+ends({Word, _}) -> erl_scan:reserved_word(Word) andalso not lists:member(Word, ['andalso', 'orelse', 'and', 'or', 'not', 'xor', 'div', 'rem', 'band', 'bor', 'bxor', 'bnot', 'bsl', 'bsr', 'catch', 'of', 'when', 'let']);
+ends(_) -> false.
+
+%% from A in X, B in Y: a from and its in are {source, Place, Pattern, List}.
+sources([{from, At, Pattern}, {in, _, Es} | T]) ->
+    case T of
+        [{in, At1, _} | _] ->
+            {After, Before} = lists:splitwith(fun(E) -> element(1, E) =/= ',' end, lists:reverse(Es)),
+            Before =/= [] orelse fail(At1, "there is an in without its from", []),
+            Next = case lists:splitwith(fun is_space/1, lists:reverse(After)) of {Sp, [{atom, _, from} | N]} -> Sp ++ N; {Sp, N} -> Sp ++ N end,
+            [{source, At, Pattern, lists:reverse(tl(Before))} | sources([{from, At1, Next} | T])];
+        _ -> [{source, At, Pattern, Es} | sources(T)]
+    end;
+sources([{from, At, _} | _]) -> fail(At, "from needs its in: from X in List", []);
+sources([{in, At, _} | _]) -> fail(At, "there is an in without its from", []);
+sources([H | T]) -> [H | sources(T)];
+sources([]) -> [].
+
+qualifiers([], Q, Acc, S) -> {lists:reverse(Acc), Q, S};
+qualifiers([{source, At, Pattern, From} | T], Q, Acc, S) ->
+    (skip(Pattern) =/= [] andalso skip(From) =/= []) orelse fail(At, "from needs its in: from X in List", []),
+    {Code, S1} = case split_pair(Pattern) of
+        {K, V} -> {P1, Sa} = walk(K, S), {P2, Sb} = walk(V, Sa), {[P1, ":=", P2], Sb};
+        none -> walk(Pattern, S)
+    end,
+    Arrow = case strip(Pattern) of [G] -> case is_group(G, '<<') of true -> "<="; false -> "<-" end; _ -> "<-" end,
+    {Code1, S2} = case {strip(From), S} of
+        {[{atom, _, ets}, {group, {'(', _}, Tab, _}], #{functions := Fs}} when not is_map_key({ets, 1}, Fs) ->
+            {TabCode, Sc} = inside(Tab, S1),
+            Before = [text(E) || E <- lists:takewhile(fun is_space/1, From)],
+            After = [text(E) || E <- lists:reverse(lists:takewhile(fun is_space/1, lists:reverse(From)))],
+            {[Before, "ets:select(", TabCode, ", ", match_spec(Pattern, T), ")", After], Sc};
+        _ -> inside(From, S1)
+    end,
+    qualifiers(T, Q, [[Code, Arrow, Code1] | Acc], S2);
+qualifiers([{where, At, Es} | T], Q, Acc, S) -> something(Es, where, At), {Code, S1} = walk(Es, S), qualifiers(T, Q, [Code | Acc], S1);
+qualifiers([{'let', At, Es} | T], Q, Acc, S) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, Es),
+    case Rest of
+        [{var, _, _} = V | T1] ->
+            case lists:splitwith(fun is_space/1, T1) of
+                {Space1, [{'=', _} | Value]} ->
+                    something(Value, 'let', At),
+                    {Code, S1} = walk(Value, S),
+                    qualifiers(T, Q, [[[text(E) || E <- Space], text(V), [text(E) || E <- Space1], "<- [", Code, "]"] | Acc], S1);
+                _ -> fail(At, "let is written as let Name = Value", [])
+            end;
+        _ -> fail(At, "let is written as let Name = Value", [])
+    end;
+qualifiers([{orderby, At, Es} | T], Q, Acc, S) ->
+    once(order, orderby, At, Q),
+    something(Es, orderby, At),
+    {Keys, Dirs} = lists:unzip([direction(K) || K <- commas(Es, [])]),
+    {Codes, S1} = lists:mapfoldl(fun walk/2, S, Keys),
+    {V, S2} = variable(S1),
+    qualifiers(T, Q#{order := {V, Dirs}}, [[" ", V, " <- [[", lists:join(",", Codes), "]]"] | Acc], S2);
+qualifiers([{groupby, At, Es} | T], Q, Acc, S) ->
+    once(group, groupby, At, Q),
+    something(Es, groupby, At),
+    {Code, S1} = walk(Es, S),
+    {V, S2} = variable(S1),
+    qualifiers(T, Q#{group := V}, [[" ", V, " <- [", Code, "]"] | Acc], S2);
+%% These are for the whole list, so they go before it. Their lines stay.
+qualifiers([{Word, At, Es} | T], Q = #{take := Take}, Acc, S) when Word =:= limit; Word =:= offset ->
+    something(Es, Word, At),
+    {Code, S1} = walk(strip(Es), S),
+    Text = lists:flatten(Code),
+    lines(Text) =:= 0 orelse fail(At, "~s has to be in one line", [Word]),
+    {Offset, Limit} = case Take of none -> {"0", "infinity"}; _ -> Take end,
+    Take1 = case Word of
+        limit when Limit =:= "infinity" -> {Offset, Text};
+        offset when Offset =:= "0" -> {Text, Limit};
+        _ -> fail(At, "there are two ~s", [Word])
+    end,
+    [Last | Acc1] = Acc,
+    qualifiers(T, Q#{take := Take1}, [[Last | [text(E) || E <- Es, is_space(E)]] | Acc1], S1);
+qualifiers([{select, At, Es}], Q, Acc, S) -> something(Es, select, At), qualifiers([], Q#{select := {At, Es}}, Acc, S);
+qualifiers([{select, _, _}, {_, At, _} | _], _, _, _) -> fail(At, "select is the last part of a query", []).
+
+something(Es, Word, At) -> skip(Es) =/= [] orelse fail(At, "there is nothing after ~s", [Word]).
+once(Field, Word, At, Q) -> map_get(Field, Q) =:= none orelse fail(At, "there are two ~s", [Word]).
+
+%% Key => Value
+split_pair(Es) ->
+    case lists:splitwith(fun(E) -> element(1, E) =/= '=>' end, Es) of {K, [_ | V]} -> {K, V}; _ -> none end.
+
+commas(Es, Acc) ->
+    case lists:splitwith(fun(E) -> element(1, E) =/= ',' end, Es) of
+        {L, [_ | T]} -> commas(T, [L | Acc]);
+        {L, []} -> lists:reverse([L | Acc])
+    end.
+
+direction(Es) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, lists:reverse(Es)),
+    case Rest of
+        [{atom, _, D}, B | T] when D =:= asc; D =:= desc ->
+            case is_space(B) of true -> {lists:reverse(T, lists:reverse(Space)), atom_to_list(D)}; false -> {Es, "asc"} end;
+        _ -> {Es, "asc"}
+    end.
+
+%% -------------------------------------------------------------------
+%% from {Id, P} in ets(Table) where Id === Key
+%%
+%% The table is asked only for the rows that the pattern and the simplest
+%% conditions allow, by its key when it is known. The conditions stay in the
+%% query too, so here it is enough never to leave out a row that serves.
+%% -------------------------------------------------------------------
+
+match_spec(Pattern, Next) ->
+    Bound = [N || {var, _, N} <- plain(Pattern)] ++ lists:append([bound(C) || C <- Next]),
+    Conditions = lists:append([conditions(Es) || {where, _, Es} <- Next]),
+    Known = [C || {N, _, V} = C <- Conditions, lists:member(N, Bound), case V of {var, _, X} -> not lists:member(X, Bound) andalso X =/= '_'; _ -> true end],
+    Equal = #{N => text(V) || {N, '=:=', V} <- Known},
+    Names = lists:uniq([N || {var, _, N} <- plain(Pattern), N =/= '_', not is_map_key(N, Equal)]),
+    Numbers = #{N => ["'$", integer_to_list(I), "'"] || {I, N} <- lists:enumerate(Names)},
+    try pattern(strip(Pattern), Equal, Numbers) of
+        Head -> ["[{", Head, ", [", lists:join(", ", [["{'", atom_to_list(Op), "', ", map_get(N, Numbers), ", {const, ", text(V), "}}"] || {N, Op, V} <- Known, is_map_key(N, Numbers)]), "], ['$_']}]"]
+    catch throw:any -> "[{'_', [], ['$_']}]"
+    end.
+
+bound({source, _, P, _}) -> [N || {var, _, N} <- plain(P)];
+bound({'let', _, Es}) -> [N || {var, _, N} <- lists:sublist(skip(Es), 1)];
+bound(_) -> [].
+
+%% Variable Operator Value, of what is joined only by andalso.
+conditions(Es) ->
+    Flat = [E || E <- Es, not is_space(E)],
+    case lists:any(fun(E) -> lists:member(element(1, E), ['orelse', 'or', 'xor', 'not', '=', 'catch', '->']) andalso not follows(E, Flat) end, Flat) of
+        true -> [];
+        false -> conditions(Flat, [], [])
+    end.
+
+%% The = of ===.
+follows({'=', _} = E, Flat) -> [1 || {A, B} <- pairs(Flat), B =:= E, element(1, A) =:= '==' orelse element(1, A) =:= '!'] =/= [];
+follows(_, _) -> false.
+pairs([A, B | T]) -> [{A, B} | pairs([B | T])];
+pairs(_) -> [].
+
+conditions([E | T], Acc, All) when element(1, E) =:= 'andalso'; element(1, E) =:= ',' -> conditions(T, [], condition(lists:reverse(Acc)) ++ All);
+conditions([E | T], Acc, All) -> conditions(T, [E | Acc], All);
+conditions([], Acc, All) -> condition(lists:reverse(Acc)) ++ All.
+
+condition([{var, _, N}, {'==', _}, {'=', _}, V]) -> condition(N, '=:=', V);
+condition([{var, _, N}, {'!', _}, _, V]) -> condition(N, '=/=', V);
+condition([{var, _, N}, {Op, _}, V]) when Op =:= '=:='; Op =:= '=/='; Op =:= '=='; Op =:= '/='; Op =:= '<'; Op =:= '>'; Op =:= '>='; Op =:= '=<' -> condition(N, Op, V);
+condition(_) -> [].
+condition(N, Op, {K, _, _} = V) when K =:= var; K =:= atom; K =:= integer; K =:= float; K =:= char; K =:= string -> [{N, Op, V}];
+condition(_, _, _) -> [].
+
+%% The pattern as a term. What a term can not say accepts everything.
+pattern([], _, _) -> [];
+pattern([E | T], Equal, Numbers) ->
+    Code = case E of
+        {var, _, N} -> case Equal of #{N := V} -> V; _ -> maps:get(N, Numbers, "'_'") end;
+        {group, {O, _}, Inside, _} when O =:= '{'; O =:= '[' -> [atom_to_list(O), pattern(Inside, Equal, Numbers), case O of '{' -> "}"; _ -> "]" end];
+        {K, _, _} when K =:= atom; K =:= integer; K =:= float; K =:= char; K =:= string -> text(E);
+        {white_space, _, _} -> " ";
+        {comment, _, _} -> "";
+        {':=', _} -> "=>";
+        {O, _} when O =:= ','; O =:= '|' -> text(E);
+        {'#', _} -> case T of [G | _] -> case is_group(G, '{') of true -> "#"; false -> throw(any) end; _ -> throw(any) end;
+        _ -> throw(any)
+    end,
+    [Code | pattern(T, Equal, Numbers)].
 
 %% -------------------------------------------------------------------
 %% Texts with Values
 %% -------------------------------------------------------------------
 
 %% One binary, made at once. Source is how the text is written, that may have more lines than Value: """.
-interpolate(Sigil, Value, Source, At, Used) ->
+interpolate(Sigil, Value, Source, At, S) ->
     Lines = lines(Source),
     Before = case Source of "\"\"\"" ++ _ -> 1; _ -> 0 end,
     %% A new line of the value may also be \n, in the same line of the file.
     Same = Lines =:= lines(Value) + 2 * Before,
-    {Parts, Used1} = parts(Value, Sigil, Same, At, [], Used),
+    {Parts, S1} = parts(Value, Sigil, Same, At, [], S),
     Code = ["<<", [$\n || Same, Before =:= 1], lists:join(", ", Parts), ">>"],
     Code1 = [Code, lists:duplicate(max(0, Lines - lines(lists:flatten(Code))), $\n)],
-    case Sigil of f -> {Code1, Used1}; h -> {["{safe, ", Code1, "}"], Used1} end.
+    case Sigil of f -> {Code1, S1}; h -> {["{safe, ", Code1, "}"], S1} end.
 
 lines(Text) -> length([1 || $\n <- Text]).
 
-parts(Text, Sigil, Same, At, Acc, Used) ->
+parts(Text, Sigil, Same, At, Acc, S) ->
     case string:split(Text, "{{") of
-        [Rest] -> {lists:reverse([literal(Rest, Same) || Rest =/= ""] ++ Acc), Used};
+        [Rest] -> {lists:reverse([literal(Rest, Same) || Rest =/= ""] ++ Acc), S};
         [Before, Inside] ->
-            {Tokens, Align, Format, Rest} = expression(Inside, "", At),
-            {Code, Used1} = tokens(Tokens, Used),
-            {Code1, Used2} = format(Format, Code, Used1),
-            {Code2, Used3} = align(Align, Code1, Used2),
+            {Code, Align, Format, Rest, S1} = expression(Inside, "", At, S),
+            {Code1, S2} = format(Format, Code, S1),
+            {Code2, S3} = align(Align, Code1, S2),
             %% What is formatted is a binary already, but may have what means something in HTML.
-            {Code3, Used4} = if
-                Sigil =:= f, Format =:= "", Align =/= "" -> {Code2, Used3};
-                Sigil =:= f, Format =/= "" -> {Code2, Used3};
-                Sigil =:= f -> {["'~f'(", Code2, ")"], [f | Used3]};
-                true -> {["'~h'(", Code2, ")"], [h | Used3]}
+            {Code3, S4} = case Sigil of
+                f when Format =/= ""; Align =/= "" -> {Code2, S3};
+                _ -> {["'~", atom_to_list(Sigil), "'(", Code2, ")"], use(Sigil, S3)}
             end,
-            parts(Rest, Sigil, Same, At, [["(", Code3, ")/binary"] | [literal(Before, Same) || Before =/= ""] ++ Acc], Used4)
+            parts(Rest, Sigil, Same, At, [["(", Code3, ")/binary"] | [literal(Before, Same) || Before =/= ""] ++ Acc], S4)
     end.
 
 literal(Text, true) ->
@@ -185,74 +882,93 @@ keep_lines(Text) ->
     case string:split(Text, "\n") of [Last] -> [Last]; [L, Rest] -> [L ++ "\n" | keep_lines(Rest)] end.
 
 %% It ends in the first "}}" with which it is complete: {{#{a => #{b => 1}}}}.
-expression(Text, Before, At) ->
+expression(Text, Before, At, S) ->
     case string:split(Text, "}}") of
         [_] ->
             [Shown | _] = string:split(Before ++ Text, "}}"),
-            fail(At, "\"{{\" without an expression and its \"}}\": ~ts~ts", [string:slice(Shown, 0, 60), why(Shown)]);
+            fail(At, "\"{{\" without an expression and its \"}}\": ~ts~ts", [string:slice(Shown, 0, 60), why(Shown, At, S)]);
         [Part, Rest] ->
             All = Before ++ Part,
-            case complete(All) of
-                {ok, Tokens} -> {Tokens, "", "", Rest};
-                no ->
-                    case re:run(All, ?FORMAT, [dotall, unicode, {capture, all_but_first, list}]) of
-                        {match, [E | Formats]} when hd(Formats) =/= "" ->
-                            [Align | Format] = Formats,
-                            case complete(E) of
-                                {ok, Tokens} -> {Tokens, Align, lists:append(Format), Rest};
-                                no -> expression("}" ++ Rest, All ++ "}", At)
-                            end;
-                        {match, [E, "", Format]} ->
-                            case complete(E) of
-                                {ok, Tokens} -> {Tokens, "", Format, Rest};
-                                no -> expression("}" ++ Rest, All ++ "}", At)
-                            end;
-                        _ -> expression("}" ++ Rest, All ++ "}", At)
-                    end
+            Formats = case re:run(All, ?FORMAT, [dotall, unicode, {capture, all_but_first, list}]) of
+                {match, [E, Align, Format]} -> [{E, Align, Format}];
+                {match, [E, Align]} -> [{E, Align, ""}];
+                _ -> []
+            end,
+            case [{Code, A, F, S1} || {E, A, F} <- [{All, "", ""} | Formats], {ok, Code, S1} <- [complete(E, At, S)]] of
+                [{Code, A, F, S1} | _] -> {Code, A, F, Rest, S1};
+                [] -> expression("}" ++ Rest, All ++ "}", At, S)
             end
     end.
 
 %% a:b alone means nothing in Erlang: it is a value and its format.
-complete(Text) ->
-    case parse(Text) of
-        {ok, _, [{remote, _, _, _}]} -> no;
-        {ok, Tokens, [_]} -> {ok, Tokens};
+complete(Text, At, S) ->
+    case parse(Text, At, S) of
+        {ok, _, [{remote, _, _, _}], _} -> no;
+        {ok, Code, [_], S1} -> {ok, Code, S1};
         _ -> no
     end.
 
-parse(Text) ->
+parse(Text, At, S) ->
     case scan(Text) of
         {ok, Tokens} ->
-            {Code, _} = tokens(Tokens, []),
+            {Code, S1} = try walk(tree(Tokens), S) catch throw:{?MODULE, _, Reason} -> throw({?MODULE, At, Reason}) end,
             {ok, Plain, End} = erl_scan:string(lists:flatten(io_lib:format("~ts", [Code])), 1),
             %% ?NAME is an expression as NAME is.
             case erl_parse:parse_exprs([T || T <- Plain, element(1, T) =/= '?'] ++ [{dot, End}]) of
-                {ok, Es} -> {ok, Tokens, Es};
+                {ok, Es} -> {ok, Code, Es, S1};
                 {error, {_, M, Why}} -> {error, M:format_error(Why)}
             end;
         {error, {_, M, Why}} -> {error, M:format_error(Why)}
     end.
 
-why(Text) -> case parse(Text) of {error, Why} -> [" (", Why, ")"]; _ -> "" end.
+why(Text, At, S) -> case parse(Text, At, S) of {error, Why} -> [" (", Why, ")"]; _ -> "" end.
 
 %% -------------------------------------------------------------------
 %% Formats: {{Value:Format}}
 %% -------------------------------------------------------------------
 
-format("", Code, Used) -> {Code, Used};
-format("p", Code, Used) -> {["'~f'(io_lib:format(\"~tp\", [", Code, "]))"], [f | Used]};
-format("." ++ Digits, Code, Used) -> {["float_to_binary(float(", Code, "), [{decimals, ", lists:droplast(Digits), "}])"], Used};
-format(Format, Code, Used) ->
+format("", Code, S) -> {Code, S};
+format("p", Code, S) -> {["'~f'(io_lib:format(\"~tp\", [", Code, "]))"], use(f, S)};
+format("." ++ Digits, Code, S) -> {["float_to_binary(float(", Code, "), [{decimals, ", lists:droplast(Digits), "}])"], S};
+format(Format, Code, S) ->
     {Width, Base} = case Format of "0" ++ W -> {lists:droplast(W), lists:last(W)}; [B] -> {"0", B} end,
-    {["'~d'(", Code, ", ", case Base of $d -> "10"; $b -> "2"; $X -> "16"; $x -> "-16" end, ", ", Width, ")"], [d | Used]}.
+    {["'~d'(", Code, ", ", case Base of $d -> "10"; $b -> "2"; $X -> "16"; $x -> "-16" end, ", ", Width, ")"], use(d, S)}.
 
-align("", Code, Used) -> {Code, Used};
-align([Side | Width], Code, Used) ->
-    {["'~a'(", Code, ", ", case Side of $< -> "trailing"; $> -> "leading" end, ", ", Width, ")"], [a, f | Used]}.
+align("", Code, S) -> {Code, S};
+align([Side | Width], Code, S) -> {["'~a'(", Code, ", ", case Side of $< -> "trailing"; $> -> "leading" end, ", ", Width, ")"], use(a, S)}.
 
-%% The functions go inside the module: what is made needs nothing of Kylix.
-helpers(Used) -> [helper(U) || U <- [f, h, d, a], lists:member(U, Used)].
+%% The functions go inside the module: what is made needs nothing of Kylix. ~f is used by others.
+helpers(Used) ->
+    Texts = [helper(U) || U <- lists:usort(Used), U =/= f],
+    [[helper(f) || lists:member(f, Used) orelse string:find(Texts, "'~f'(") =/= nomatch] | Texts].
 
+helper({method, F, N, Ours}) -> method_function(F, N, Ours);
+helper({explicit, M, F, N}) ->
+    Args = lists:sublist(["A", "B", "C"], N),
+    ["'.", atom_to_list(M), ":", atom_to_list(F), "'(", lists:join(", ", ["S" | Args]), ") -> ", atom(M), ":", atom(F), "(", lists:join(", ", Args ++ ["S"]), ").\n"];
+helper(get) ->
+    "'~get'(_, undefined) -> undefined;\n"
+    "'~get'(_, null) -> undefined;\n"
+    "'~get'(K, M) -> maps:get(K, M, undefined).\n";
+helper('or') ->
+    "'~or'(undefined, D) -> D;\n"
+    "'~or'(null, D) -> D;\n"
+    "'~or'(V, _) -> V.\n";
+helper('else') ->
+    "'~else'(undefined, F) -> F();\n"
+    "'~else'(null, F) -> F();\n"
+    "'~else'(V, _) -> V.\n";
+helper(order) ->
+    "'~order'([asc], L) -> [V || {_, V} <- lists:keysort(1, L)];\n"
+    "'~order'(Dirs, L) -> [V || {_, V} <- lists:sort(fun({A, _}, {B, _}) -> '~before'(Dirs, A, B) end, L)].\n"
+    "'~before'([D | T], [A | As], [B | Bs]) -> if A == B -> '~before'(T, As, Bs); D =:= asc -> A < B; true -> A > B end;\n"
+    "'~before'([], [], []) -> true.\n";
+helper(take) ->
+    "'~take'(0, infinity, L) -> L;\n"
+    "'~take'(0, N, L) -> lists:sublist(L, N);\n"
+    "'~take'(O, N, L) -> '~take'(0, N, lists:nthtail(min(O, length(L)), L)).\n";
+helper(group) ->
+    "'~group'(L) -> maps:groups_from_list(fun({K, _}) -> K end, fun({_, V}) -> V end, L).\n";
 helper(f) ->
     "'~f'(V) when is_binary(V) -> V;\n"
     "'~f'(V) when is_integer(V) -> integer_to_binary(V);\n"

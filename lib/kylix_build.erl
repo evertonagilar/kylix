@@ -18,6 +18,8 @@ usage() ->
     "usage: kylix build [options] program.erl [other.erl | other.ks | other.beam]...\n"
     "       kylix build [options] --start application\n"
     "       kylix erl [-o folder] file.ks...      the Erlang of these files (default: build/erl)\n"
+    "       kylix grammar check file.kg           whether a grammar is well written\n"
+    "       kylix grammar test file.kg text [rule]    what it reads from a text, without its actions\n"
     "  -o File        the executable (default: the name of the program)\n"
     "  -pa Folder     modules to include; with a .app file, also the priv folder of the application\n"
     "  -I Folder      include files\n"
@@ -32,6 +34,14 @@ main() ->
     Result = try
         case init:get_plain_arguments() of
             ["erl" | Args] when Args =/= [] -> translate(Args, "build/erl");
+            ["grammar", "check", File] ->
+                case kylix_grammar:check(read(File)) of ok -> {made, [File ++ ": ok"]}; {error, Es} -> {error, wrong(File, Es)} end;
+            ["grammar", "test", File, Text | Rule] when length(Rule) =< 1 ->
+                case kylix_grammar:try_it(read(File), case Rule of [] -> first; [R] -> list_to_atom(R) end, Text) of
+                    {ok, Value} -> {made, [io_lib:format("~tp", [Value])]};
+                    {error, Es} when is_list(Es) -> {error, wrong(File, Es)};
+                    {error, E} -> {error, kylix_grammar:format("text", E)}
+                end;
             ["build" | Args] when Args =/= [] -> build(options(Args, #{files => [], paths => [], apps => [], include => []}));
             _ -> {error, usage()}
         end
@@ -44,6 +54,8 @@ main() ->
             halt(0);
         {error, Text} -> io:format(standard_error, "~ts~n", [string:trim(Text)]), halt(1)
     end.
+
+wrong(File, Errors) -> [io_lib:format("~ts:~w: ~ts~n", [File, L, Why]) || {L, Why} <- Errors].
 
 names(L) -> lists:join(" ", [atom_to_list(A) || A <- L]).
 

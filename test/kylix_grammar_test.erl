@@ -41,7 +41,7 @@ text(C) when C >= 16#D800, C =< 16#DFFF -> throw(surrogate);
 text(C) -> <<C/utf8>>.
 
 run() ->
-    Tests = [json, broken_json, nginx, values, errors, bad_grammars, own_module, loaded, templates, vars],
+    Tests = [json, broken_json, nginx, values, errors, bad_grammars, own_module, own_file, functions, loaded, templates, vars],
     Failed = [T || T <- Tests, not try test(T), io:format("  ok ~p~n", [T]), true
                                    catch C:R:St -> io:format("  FAILED ~p: ~p~n", [T, {C, R, St}]), false end],
     io:format("grammar: ~p of ~p passed~n", [length(Tests) - length(Failed), length(Tests)]),
@@ -125,6 +125,29 @@ test(own_module) ->
     {module, g_own} = code:load_binary(g_own, File, Beam),
     ok = file:delete(File),
     {ok, 2} = g_own:parse("x"), ok;
+test(own_file) ->
+    %% The grammar in a file next to the source. Its errors have its own name and lines.
+    ok = filelib:ensure_dir("g/x"),
+    ok = file:write_file("g/g_file.erl", "-module(g_file).\n-compile({parse_transform, kylix_grammar}).\n-grammar_file(\"some.kg\").\npair(K, V) -> {K, V}.\n"),
+    Compile = fun(Grammar) -> ok = file:write_file("g/some.kg", Grammar), compile:file("g/g_file.erl", [return_errors, binary]) end,
+    {ok, g_file, Beam} = Compile("% pairs\nall <- pair* ;\npair <- word \"=\" word _ => pair/2 ;\nword <- <[a-z]+> ;\n_ <- \";\"? ;\n"),
+    {module, g_file} = code:load_binary(g_file, "g_file.erl", Beam),
+    {ok, [{<<"a">>, <<"b">>}, {<<"c">>, <<"d">>}]} = g_file:parse("a=b;c=d"),
+    {error, [{"g/some.kg", [{2, kylix_grammar, _}]}], _} = Compile("a <- \"x\" ;\nb <- c ;\n"),
+    {error, [{"g/some.kg", [{2, _, {undefined_function, _}}]}], _} = Compile("a <- b ;\nb <- \"x\" => no(1) ;\n"),
+    ok = file:delete("g/some.kg"),
+    {error, [{"g/g_file.erl", [{3, kylix_grammar, _}]}], _} = compile:file("g/g_file.erl", [return_errors, binary]),
+    ok = kylix_grammar:check("a <- [0-9] => nobody(1) ;"),
+    {error, [{1, <<"there is no rule b">>}]} = kylix_grammar:check("a <- b ;"),
+    {ok, [<<"1">>, <<"2">>]} = kylix_grammar:try_it("a <- A:n \"+\" B:n => A + B ; n <- <[0-9]> ;", first, "1+2"),
+    {ok, <<"1">>} = kylix_grammar:try_it("a <- A:n \"+\" B:n => A + B ; n <- <[0-9]> ;", n, "1"),
+    {error, #{column := 2}} = kylix_grammar:try_it("a <- \"x\" ;", first, "xy"), ok;
+test(functions) ->
+    %% => name/2: with the parts that have a value.
+    M = fun(G) -> kylix_grammar:compile(g_functions, G) end,
+    ok = kylix_grammar:load(g_functions, "a <- n \"-\" B:n !. => max/2 / n => abs/1 / \"x\" => date/0 ; n <- N:<[0-9]> => binary_to_integer(N) ;"),
+    {{ok, 7}, {ok, 3}, {ok, {_, _, _}}} = {g_functions:parse("2-7"), g_functions:parse("3"), g_functions:parse("x")},
+    {error, [{2, <<"max/3: this alternative has 2 values">>}]} = M("a <- n n\n => max/3 ; n <- [0-9] ;"), ok;
 test(loaded) ->
     %% Loading again replaces it.
     [begin ok = kylix_grammar:load(g_loaded, ["a <- \"x\" => ", integer_to_list(N), " ;"]), {ok, N} = g_loaded:parse("x") end || N <- lists:seq(1, 10)], ok;

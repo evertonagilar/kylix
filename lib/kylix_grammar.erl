@@ -10,34 +10,71 @@
 %%     """).
 %%
 %% gives conf:parse(Text) -> {ok, Value} | {error, Error}, and conf:parse(Rule, Text). load/2 makes the
-%% same module from a text at run time. See docs/GRAMATICA.md.
+%% same module from a text at run time. -grammar_file("conf.kg") reads it from a file, next to the source.
+%% See docs/GRAMATICA.md.
 -module(kylix_grammar).
--export([parse_transform/2, compile/2, load/2, format/2, error_at/3, explain/3, read_expressions/2, format_error/1]).
+-export([parse_transform/2, compile/2, load/2, check/1, try_it/3, format/2, error_at/3, explain/3, read_expressions/2, format_error/1]).
 
 %% ===================================================================
 %% Interface
 %% ===================================================================
 
 parse_transform(Forms, _Opts) ->
-    File = hd([F || {attribute, _, file, {F, _}} <- Forms] ++ ["nofile"]),
-    case [{L, Text} || {attribute, L, grammar, Text} <- Forms] of
+    case grammars(Forms, "nofile") of
         [] -> Forms;
-        [{L, Text}] ->
-            %% The text begins in the line after the three quotes.
-            try generate(Text, erl_anno:line(L) + 1) of
-                Made ->
+        [{File, L, Name, Given}] ->
+            try
+                %% The text begins in the line after the three quotes.
+                {From, Text, Line} = case Name of
+                    grammar -> {File, Given, erl_anno:line(L) + 1};
+                    grammar_file -> {filename:join(filename:dirname(File), Given), none, 1}
+                end,
+                {From, generate(rules_of(case Text of none -> read(From); _ -> Text end, Line), Line)}
+            of
+                {Place, Functions} ->
+                    Made = [{attribute, 1, file, {Place, 1}} || Place =/= File] ++ Functions,
                     {Before, [Module | After]} = lists:splitwith(fun(F) -> element(3, F) =/= module end, Forms),
                     {Own, Eof} = lists:splitwith(fun(F) -> element(1, F) =/= eof end, After),
-                    Before ++ [Module, exports() | [F || F <- Own, element(3, F) =/= grammar]] ++ Made ++ Eof
+                    Before ++ [Module, exports() | [F || F <- Own, element(3, F) =/= Name]] ++ Made ++ Eof
             catch
-                throw:{Line, Why} -> {error, [{File, [{Line, ?MODULE, Why}]}], []}
+                throw:{At, Why} when Name =:= grammar -> {error, [{File, [{At, ?MODULE, Why}]}], []};
+                throw:{unread, Why} -> {error, [{File, [{erl_anno:line(L), ?MODULE, Why}]}], []};
+                throw:{At, Why} -> {error, [{filename:join(filename:dirname(File), Given), [{At, ?MODULE, Why}]}], []}
             end;
-        [_, {L, _} | _] -> {error, [{File, [{erl_anno:line(L), ?MODULE, "a module can have only one grammar"}]}], []}
+        [_, {File, L, _, _} | _] -> {error, [{File, [{erl_anno:line(L), ?MODULE, "a module can have only one grammar"}]}], []}
+    end.
+
+%% With the file where each one is: it changes with -include and -file.
+grammars([{attribute, _, file, {File, _}} | T], _) -> grammars(T, File);
+grammars([{attribute, L, Name, Given} | T], File) when Name =:= grammar; Name =:= grammar_file -> [{File, L, Name, Given} | grammars(T, File)];
+grammars([_ | T], File) -> grammars(T, File);
+grammars([], _) -> [].
+
+read(File) ->
+    case file:read_file(File) of
+        {ok, B} -> B;
+        {error, E} -> throw({unread, [File, ": ", file:format_error(E)]})
+    end.
+
+%% Whether a grammar is well written, without the functions that it calls: ok | {error, [{Line, Message}]}
+check(Text) ->
+    try generate(rules_of(Text, 1), 1) of _ -> ok catch throw:{Line, Why} -> {error, [{Line, text(Why)}]} end.
+
+%% What a grammar reads from a text, without its actions. Rule: where it begins, or first.
+try_it(Grammar, Rule, Text) ->
+    try
+        Rules = [{N, L, Label, without_actions(E)} || {N, L, Label, E} <- rules_of(Grammar, 1)],
+        Start = case Rule of first -> element(1, hd(Rules)); _ -> Rule end,
+        lists:keymember(Start, 1, Rules) orelse throw({1, ["there is no rule ", atom_to_list(Start)]}),
+        {ok, M, Beam} = compile:forms([{attribute, 1, module, kylix_grammar_try}, exports() | generate(Rules, 1)], []),
+        {module, M} = code:load_binary(M, "", Beam),
+        M:parse(Start, Text)
+    catch throw:{Line, Why} -> {error, [{Line, text(Why)}]}
     end.
 
 %% {ok, Module, Beam} | {error, [{Line, Message}]}
 compile(Module, Text) ->
-    try generate(Text, 1) of
+    try generate(rules_of(Text, 1), 1) of
         Functions ->
             Forms = [{attribute, 1, file, {atom_to_list(Module), 1}}, {attribute, 1, module, Module}, exports() | Functions],
             case compile:forms(Forms, [return_errors]) of
@@ -228,8 +265,15 @@ sequence(S0, L0, Acc) ->
     case space(S0, L0) of
         {"=>" ++ S1, L} ->
             Acc =/= [] orelse throw({L, "there is nothing before =>"}),
-            {Action, S2, L2} = action(S1, L, []),
-            {{seq, lists:reverse(Acc), Action}, S2, L2};
+            case re:run(S1, "^([ \t\r\n]*)([a-z][A-Za-z0-9_]*)/([0-9]+)(?=[ \t\r\n]*[;/)])", [{capture, all, list}, unicode]) of
+                {match, [All, Space, Name, Count]} ->
+                    L1 = L + newlines(Space),
+                    {S2, L2} = space(lists:nthtail(length(All), S1), L1),
+                    {applied(lists:reverse(Acc), list_to_atom(Name), list_to_integer(Count), L1), S2, L2};
+                nomatch ->
+                    {Action, S2, L2} = action(S1, L, []),
+                    {{seq, lists:reverse(Acc), Action}, S2, L2}
+            end;
         {[C | _] = S1, L} when C =/= $/, C =/= $;, C =/= $), C =/= $> ->
             {Var, S2} = variable(S1),
             {E, S3, L3} = prefix(S2, L),
@@ -243,6 +287,14 @@ sequence(S0, L0, Acc) ->
                     {{seq, Items, none}, S1, L}
             end
     end.
+
+%% => name/2: the function gets the parts that have a value, in their order.
+applied(Items, Name, Count, L) ->
+    Named = [case Var of none -> case has_value(E) of true -> {list_to_atom("Arg@" ++ integer_to_list(I)), E}; false -> {none, E} end; _ -> {Var, E} end
+        || {I, {Var, E}} <- lists:enumerate(Items)],
+    Args = [{var, L, V} || {V, _} <- Named, V =/= none],
+    length(Args) =:= Count orelse throw({L, io_lib:format("~ts/~w: this alternative has ~w values", [Name, Count, length(Args)])}),
+    {seq, Named, [{call, L, {atom, L, Name}, Args}]}.
 
 %% Variable:expression
 variable([C | _] = S) when C >= $A, C =< $Z ->
@@ -366,8 +418,8 @@ expect(What, S, L) ->
 %% What can not work
 %% ===================================================================
 
-check([]) -> throw({1, "the grammar has no rules"});
-check(Rules) ->
+possible([]) -> throw({1, "the grammar has no rules"});
+possible(Rules) ->
     Map = #{N => E || {N, _, _, E} <- Rules},
     [throw({L, ["the rule ", atom_to_list(N), " is there twice"]}) || {{N, L, _, _}, I} <- lists:zip(Rules, lists:seq(1, length(Rules))),
         lists:keymember(N, 1, lists:sublist(Rules, I - 1))],
@@ -424,9 +476,12 @@ left_recursion([N | _] = Path, L, First) ->
 %% A function takes the rest of the text. When a value is wanted it gives {Value, Rest}, otherwise only Rest,
 %% and false when it does not match. K makes the code that follows a match, once.
 
-generate(Text, Line) ->
+rules_of(Text, Line) ->
     Rules = rules(chars(to_binary(Text)), Line, []),
-    check(Rules),
+    possible(Rules),
+    Rules.
+
+generate(Rules, Line) ->
     put(kylix_grammar, {1, []}),
     try
         [begin rule(R, value), rule(R, skip) end || R <- Rules],
