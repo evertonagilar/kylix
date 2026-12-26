@@ -552,10 +552,10 @@ rules_of(Text, Line) ->
 
 -spec generate([rule()], pos_integer()) -> [form()].
 generate(Rules, Line) ->
-    put(kylix_grammar, {1, []}),
+    put(kylix_grammar, {1, [], #{N => E || {N, _, _, E} <- Rules}}),
     try
         [begin rule(R, value), rule(R, skip) end || R <- Rules],
-        {_, Functions} = get(kylix_grammar),
+        {_, Functions, _} = get(kylix_grammar),
         Table = #{N => {Label, without_actions(E)} || {N, _, Label, E} <- Rules},
         [{First, _, _, _} | _] = Rules,
         entry(First, [N || {N, _, _, _} <- Rules], Table, Line) ++ used(Functions, [function(N, value) || {N, _, _, _} <- Rules])
@@ -610,10 +610,10 @@ rule({Name, L, _, E}, Mode) ->
 function(Name, Mode) -> list_to_atom(atom_to_list(Name) ++ (Mode === value ? "@" : "@skip")).
 
 -spec new(line()) -> code().
-new(L) -> {N, Fs} = get(kylix_grammar), put(kylix_grammar, {N + 1, Fs}), {var, L, list_to_atom("_@" ++ integer_to_list(N))}.
+new(L) -> {N, Fs, Rules} = get(kylix_grammar), put(kylix_grammar, {N + 1, Fs, Rules}), {var, L, list_to_atom("_@" ++ integer_to_list(N))}.
 
 -spec add(form()) -> form().
-add(F) -> {N, Fs} = get(kylix_grammar), put(kylix_grammar, {N, [F | Fs]}), F.
+add(F) -> {N, Fs, Rules} = get(kylix_grammar), put(kylix_grammar, {N, [F | Fs], Rules}), F.
 
 %% A function of its own for an expression. Gives its name.
 -spec helper(expr(), mode(), line()) -> atom().
@@ -627,17 +627,40 @@ helper(E, Mode, L) ->
 -spec whole(expr(), mode(), code(), line()) -> [code()].
 whole({ref, N, _}, Mode, In, L) -> [{call, L, {atom, L, function(N, Mode)}, [In]}];
 whole({alt, [E]}, Mode, In, L) -> whole(E, Mode, In, L);
-whole({alt, [E | Es]}, Mode, In, L) ->
-    Ok = new(L),
-    [{'case', L, block(L, whole(own(E, Mode), Mode, In, L)), [
-        {clause, L, [{atom, L, false}], [], whole({alt, Es}, Mode, In, L)},
-        {clause, L, [Ok], [], [Ok]}]}];
+whole({alt, [E | Es] = All}, Mode, In, L) ->
+    %% Those that begin with a byte that is known. With three bytes or more, only the ones with the byte that is there are tried.
+    {Known, Rest} = lists:splitwith(X -> first_byte(X) !== none, All),
+    Bytes = [first_byte(X) || X <- Known].unique(),
+    length(Bytes) > 2 ? by_byte(Bytes, Known, Rest, Mode, In, L) : in_order(E, Es, Mode, In, L);
 whole({own, E}, Mode, In, L) -> [{call, L, {atom, L, helper(E, Mode, L)}, [In]}];
 whole({star, E}, value, In, L) -> [{call, L, {atom, L, loop(E, value, L)}, [In, {nil, L}]}];
 whole({star, E}, skip, In, L) -> [{call, L, {atom, L, loop(E, skip, L)}, [In]}];
 whole({part, Name}, _, In, L) -> [{call, L, {atom, L, Name}, [In]}];
 whole(E, value, In, L) -> code(E, value, In, L, (V, R) -> [{tuple, L, [V, R]}]);
 whole(E, skip, In, L) -> code(E, skip, In, L, (_, R) -> [R]).
+
+-spec in_order(expr(), [expr()], mode(), code(), line()) -> [code()].
+in_order(E, Es, Mode, In, L) ->
+    Ok = new(L),
+    [{'case', L, block(L, whole(own(E, Mode), Mode, In, L)), [
+        {clause, L, [{atom, L, false}], [], whole({alt, Es}, Mode, In, L)},
+        {clause, L, [Ok], [], [Ok]}]}].
+
+-spec by_byte([byte()], [expr()], [expr()], mode(), code(), line()) -> [code()].
+by_byte(Bytes, Known, Rest, Mode, In, L) ->
+    Last = Rest === [] ? [] : [{part, helper({alt, Rest}, Mode, L)}],
+    Clauses = [{clause, L, [{bin, L, [{bin_element, L, {integer, L, C}, default, default}, rest({var, L, '_'})]}], [],
+        whole({alt, [own(E, Mode) || E <- Known, first_byte(E) === C] ++ Last}, Mode, In, L)} || C <- Bytes],
+    None = case Last of [] -> [{atom, L, false}]; [E] -> whole(E, Mode, In, L) end,
+    [{'case', L, In, Clauses ++ [{clause, L, [{var, L, '_'}], [], None}]}].
+
+-spec first_byte(expr()) -> byte() | none.
+first_byte({lit, <<C, _/binary>>}) -> C;
+first_byte({seq, [{_, E} | _], _}) -> first_byte(E);
+first_byte({alt, [E | Es]}) -> C = first_byte(E), Es.all(X -> first_byte(X) === C) ? C : none;
+first_byte({ref, N, _}) -> {_, _, Rules} = get(kylix_grammar), first_byte(map_get(N, Rules));
+first_byte({Op, E}) when Op === text; Op === plus -> first_byte(E);
+first_byte(_) -> none.
 
 %% The variables of an action can not meet those of another.
 -spec own(expr(), mode()) -> expr().
@@ -648,8 +671,8 @@ own(E, _) -> E.
 code({lit, <<>>}, _, In, L, K) -> K({bin, L, []}, In);
 code({lit, B}, _, In, L, K) ->
     R = new(L),
-    Bytes = [{bin_element, L, {integer, L, C}, default, default} || <<C>> <= B],
-    match(In, {bin, L, Bytes ++ [rest(R)]}, [], K({bin, L, [{bin_element, L, {string, L, binary_to_list(B)}, default, default}]}, R), L);
+    Text = {bin_element, L, {string, L, binary_to_list(B)}, default, default},
+    match(In, {bin, L, [Text, rest(R)]}, [], K({bin, L, [Text]}, R), L);
 code(any, _, In, L, K) -> one(false, [], In, L, K);
 code({class, Neg, Items, _}, _, In, L, K) -> one(Neg, Items, In, L, K);
 code(mark, _, In, L, K) -> K({call, L, {atom, L, byte_size}, [In]}, In);

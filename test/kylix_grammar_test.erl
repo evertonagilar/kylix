@@ -32,6 +32,9 @@ arg "an argument" <- quoted / <word+> _ ;
 word      <- [^ \t\r\n;{}"'] ;
 quoted    <- "\"" S:<[^"\n]*> "\"" _ => S / "'" S:<[^'\n]*> "'" _ => S ;
 _         <- ([ \t\r\n] / "#" [^\n]*)* ;
+
+level     <- "on" => 1 / off / "o" => 3 / ("debug" / "deb") C:[0-9]? => {4, C} / "info" => 5 / C:<.> => C ;
+off       <- "off" => 2 / "of" => 6 ;
 """).
 
 node({_, N, As}, none) -> {N, As};
@@ -41,7 +44,7 @@ text(C) when C >= 16#D800, C =< 16#DFFF -> throw(surrogate);
 text(C) -> <<C/utf8>>.
 
 run() ->
-    Tests = [json, broken_json, nginx, values, errors, bad_grammars, own_module, own_file, functions, loaded, templates, vars],
+    Tests = [json, broken_json, nginx, values, errors, bad_grammars, own_module, own_file, functions, loaded, templates, vars, alternatives],
     Failed = [T || T <- Tests, not try test(T), io:format("  ok ~p~n", [T]), true
                                    catch C:R:St -> io:format("  FAILED ~p: ~p~n", [T, {C, R, St}]), false end],
     io:format("grammar: ~p of ~p passed~n", [length(Tests) - length(Failed), length(Tests)]),
@@ -168,6 +171,10 @@ test(templates) ->
     <<"Ana: 2">> = iolist_to_binary(element(2, F(V))),
     {error, #{message := _}} = F(#{name => 1}),
     {error, #{line := 2, column := 9}} = kylix_template:render("\nx {{Name", V);
+test(alternatives) ->
+    [1, 2, 6, 3, {4, undefined}, {4, $7}, 5, <<"d">>, <<"i">>, <<"x">>] =
+        [begin {ok, V} = parse(level, T), V end || T <- ["on", "off", "of", "o", "debug", "deb7", "info", "d", "i", "x"]],
+    [{error, _}, {error, _}, {error, _}] = [parse(level, T) || T <- ["", "ox", "inf"]];
 test(vars) ->
     Names = [<<"host">>, <<"uri">>],
     {ok, F} = kylix_template:vars("http://${host}a$uri$$", Names),

@@ -20,13 +20,14 @@ Quatro regras valem para tudo que está aqui:
 | `f(X, Y ?= 1) -> ...` | `f(X) -> f(X, 1).`, antes de `f/2` |
 | `defer file:close(F), ...` | `try ... after file:close(F) end` |
 | `f(X) safecall -> ...` | `{ok, Valor}` ou `{error, Motivo}`, sem exceções |
+| `M#{n += 1, cfg.porta := 80}` | `M#{n := map_get(n, M) + 1, cfg := (map_get(cfg, M))#{porta := 80}}` |
 | `#{a, b}` | `#{a => [], b => []}`, um conjunto do módulo `sets` |
 | `f(X -> X * 2)` | `f(fun(X) -> X * 2 end)` |
 | `Lista.map(F).sum()` | `lists:sum(lists:map(F, Lista))` |
 | `[from X in L where X > 0 select X]` | `[X \|\| X <- L, X > 0]` |
 | `grammar ... end.` | `-grammar("""...""")` |
 
-Os textos `~f` e `~h`, com os formatos como `{{Preco:.2f}}`, estão em [ARQUITETURA.md](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang).
+Os textos `~f`, `~h` e `~i`, com os formatos como `{{Preco:.2f}}`, estão em [ARQUITETURA.md](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang).
 
 ## 1. Comparações
 
@@ -95,6 +96,20 @@ Rua    = Pessoa?.endereco?.rua ?? ~"?"  %% nem o endereço precisa existir
 - **`?.` e `??` não valem em guardas**, porque viram chamadas de função.
 
 O campo pode vir depois de qualquer valor: `buscar(Id).nome`, `(Lista ++ Outra).size()`.
+
+### Mudar um campo
+
+```erlang
+Estado#{visitas += 1, saldo -= Valor, itens ++= [Novo]}
+Estado#{cfg.porta := 8080, cfg.tls.ativo := true, stats.erros += 1}
+R#pedido{total *= 2, cliente.nome := Nome}               %% em records também
+```
+
+- **`+=`, `-=`, `*=` e `++=`** leem o campo e gravam o resultado. O campo precisa existir: sem ele, o erro é `{badkey, visitas}`.
+- **`a.b.c := V`** muda um mapa dentro de outro. O último campo aceita `:=`, `=>` e os operadores acima. Os do caminho precisam existir.
+- **O caminho começa por um átomo.** `M#{P.id := 1}` continua sendo a chave que está em `P.id`.
+- **Cada campo aparece uma vez,** e os caminhos com o mesmo começo ficam juntos. Dois `n += 1` no mesmo `#{...}` são um erro de compilação, porque o segundo partiria do valor antigo.
+- **É a forma mais rápida.** Se ninguém mais usa o mapa antigo, a VM muda o valor no lugar: 32 ns, contra 52 de `maps:update_with/3`. No Erlang oficial, 72 e 54.
 
 ## 3. Funções curtas
 
@@ -189,7 +204,7 @@ Para chamar uma função de um módulo qualquer, escreva o módulo: `Texto.strin
 
 | Tipo | Funções |
 | :--- | :--- |
-| Lista | `map` `filter` `flatmap` `foreach` `fold(Inicio, F)` `any` `all` `find` `partition` `sort()` `sort(F)` `sort_by(F)` `group_by(F)` `unique` `reverse` `sum` `max` `min` `first` `last` `nth` `take` `drop` `append` `zip` `enumerate` `join(Separador)` `contains` `size` `length` `is_empty` `to_map` `compact` `tally` `chunk(N)` |
+| Lista | `map` `filter` `flatmap` `foreach` `fold(Inicio, F)` `any` `all` `find` `partition` `sort()` `sort(F)` `sort_by(F)` `group_by(F)` `unique` `reverse` `sum` `max` `min` `first` `last` `nth` `take` `drop` `append` `zip` `enumerate` `join(Separador)` `contains` `size` `length` `is_empty` `to_map` `compact` `tally` `chunk(N)` `count(F)` `min_by(F)` `max_by(F)` `to_set` |
 | Texto (binário ou lista) | `trim` `uppercase` `lowercase` `split(Separador)` `replace(De, Para)` `starts_with` `ends_with` `slice` `to_integer` `to_binary` |
 | Só binário | `contains` `to_float` `to_list` `size` (bytes) `length` (caracteres) `is_empty` |
 | Mapa | `map` `filter` `foreach` `fold` `keys` `values` `get(Chave)` `get(Chave, Padrao)` `put` `remove` `merge` `with` `without` `has_key` `size` `is_empty` `to_list` |
@@ -311,7 +326,7 @@ O delimitador diz o que a consulta produz:
 <<from <<C>> in Texto where C != $\s select <<C>>>>               %% um binário
 ```
 
-Uma consulta simples vira a compreensão que você escreveria à mão, com o mesmo custo. `orderby`, `groupby`, `limit` e `offset` trabalham sobre a lista já pronta.
+Uma consulta simples vira a compreensão que você escreveria à mão, com o mesmo custo. `orderby` e `groupby` trabalham sobre a lista já pronta. Um `limit` sem `orderby` para a busca quando já tem o que precisa: os 10 primeiros de 100 mil saem em 1 µs.
 
 ### Tabelas ETS
 
@@ -355,19 +370,22 @@ kylix grammar test conf.kg "server { listen 80; }"
 
 ## Quanto custa
 
-Tempo por elemento, medido em 25 e 26/12/2026:
+Tempo por elemento ou por chamada, medido em 26/12/2026 com o Kylix 1.0.5 em desenvolvimento:
 
 | | Kylix | Erlang oficial |
 | :--- | ---: | ---: |
-| `lists:map(F, L)` e `L.map(F)`, com a função em uma variável | igual | igual |
-| `L.map(X -> X * 2)`, `[X * 2 \|\| X <- L]` e a consulta `select`, em uma ou várias linhas | 10 ns | 3,5 ns |
-| `L.filter(X -> X rem 3 !== 0).map(X -> X * 2).sum()` | 15 ns | 4 ns |
-| o mesmo com `lists:filter/2`, `lists:map/2` e `lists:sum/1` | 42 ns | 10 ns |
-| `maps:get(b, M, X)` | 37 ns | 8 ns |
-| `M.b ?? X` | 43 ns | 9 ns |
-| `abs(X)` e `X.abs()` | 45 e 60 ns | 11 e 9 ns |
+| `lists:map(F, L)` e `L.map(F)`, com a função em uma variável | 12 ns | 8 ns |
+| `L.map(X -> X * 2)`, `[X * 2 \|\| X <- L]` e a consulta `select` | 6 ns | 5 ns |
+| `(1..N).map(X -> X * 2).sum()` | 7 ns | 7 ns |
+| `L.filter(X -> X rem 3 !== 0).map(X -> X * 2).sum()` | 10 ns | 4 ns |
+| o mesmo com `lists:filter/2`, `lists:map/2` e `lists:sum/1` | 24 ns | 9 ns |
+| `maps:get(b, M, X)` e `M.b ?? X` | 17 e 20 ns | 5 ns |
+| `M#{n += 1}`, com 32 chaves | 32 ns | 72 ns |
+| `abs(X)` e `X.abs()` | 9 ns | 5 ns |
 | `X in 3..9`, `X in [5, 6, 7]`, `A ? b : c` | igual ao escrito à mão | igual |
-| `lists:member(X, L)` e `X in L` | 40 e 42 ns | 7 e 8 ns |
+| `lists:member(X, L)` e `X in L` | 16 ns | 6 ns |
+
+As medidas de uma chamada incluem 5 ns do próprio laço de teste, nos dois. Com `KYLIX_TARGET=8MB`, `lists:map/2` sobre 100 mil elementos leva 90 ns por elemento: a recursão dela guarda todos eles na pilha, que não cabe na memória. `L.map(X -> ...)` e a compreensão não têm esse custo.
 
 **Cadeias são um laço só.** `.filter(X -> ...).map(Y -> ...)` não monta uma lista por etapa: cada elemento passa por todas as funções antes do seguinte. Em uma lista de 100 mil elementos, `L.map(F).map(G)` com as funções escritas ali é 16 vezes mais rápido do que em duas listas. Se mais de uma das funções tem efeitos (enviar mensagem, gravar, chamar outra função), a cadeia continua em etapas, na ordem escrita.
 
@@ -377,6 +395,8 @@ Tempo por elemento, medido em 25 e 26/12/2026:
 | :--- | :--- |
 | Macros como as do Elixir | Mudam o que o código significa. Os casos úteis já têm uma forma própria |
 | Classes com estado que muda | Quebra o modelo de processos do Erlang. Mapas, `-type_helper` e `gen_server` cobrem o uso |
+| `?=` em mapas, "só se a chave faltar" | `case M of #{K := V} -> ...; _ -> ... end` diz o mesmo e custa 31 ns |
+| `~r"..."` e `~p"..."`, já compilados | O Kylix guarda as expressões regulares que já compilou: com o texto custa 270 ns, e com `re:compile/2`, 171 |
 | `\|>` com `_` | `Valor.funcao()` já dá a mesma ordem de leitura |
 | `#{nome:, idade:}` | Esconde a ligação entre a chave `nome` e a variável `Nome` |
 | Nomes com `?` e `!` no fim | São as macros e o envio de mensagens do Erlang |

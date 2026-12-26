@@ -177,6 +177,23 @@ A regra que torna isso seguro: **só é copiado o que não pode falhar.** Uma cl
 
 A cópia de uma chamada de cauda também está certa: quem chama por último já não aparece no rastro. Os nomes das funções copiadas ficam em `Módulo:module_info(compile)`, no item `inlined`. A opção `-compile(no_inline)` desliga tudo isso em um módulo.
 
+#### Sem fun, sem lista, sem cópia
+
+O `kylix_mid.ks` conhece o destino de muitas construções que, ao pé da letra, criariam algo só para jogar fora:
+
+| No fonte | O que sai | Antes → agora (Erlang oficial) |
+| :--- | :--- | ---: |
+| `F = fun(X) -> ... end, F(1)`, e `(fun(X) -> ... end)(1)` | Uma chamada direta à função. Se todos os usos de `F` são chamadas, a fun nem é criada (`without_funs`) | 16 → 5 ns |
+| `fun Laco(N) -> ... Laco(N - 1) end` | A chamada de dentro vai direto à função, sem outra fun a cada volta | laço com captura: 33 → 19 ms |
+| `[... \|\| I <- lists:seq(A, B)]`, e `1..N` nos `.ks` | Um laço com contador. Argumentos inválidos seguem para a chamada original, que dá o erro de sempre | 9,1 → 3,9 ns (13,1) |
+| `length([X \|\| ...])`, `[...] =:= []`, `.size()` de uma cadeia | Um laço que conta (`comp_kind`) | sem lista |
+| `<< <<...>> \|\| ...>>` | Cada parte vai para o fim do mesmo binário, sem lista no meio | 204 → 110 ns (110) |
+| Contas e textos só com constantes | O resultado, já pronto | |
+
+`[...] =:= []` percorre tudo, mesmo que o primeiro elemento já dê a resposta. Parar antes esconderia um erro que o Erlang mostraria.
+
+**Em um `receive` que espera uma referência recém-criada,** o compilador marca a posição da caixa de mensagens, como o OTP. A procura começa ali, e não na primeira mensagem: com 10 mil mensagens esperando, uma resposta leva 2,8 µs em vez de 12.750.
+
 ### 4.3 Back-end: de IR a bytecode
 
 O `kylix_beam.ks` percorre a IR e emite instruções BEAM. A convenção central é simples: **o resultado de qualquer expressão fica em `{x,0}`**. As funções `gen_expr` têm uma cláusula para cada forma da IR.
@@ -334,13 +351,14 @@ Em `from {K, V} in ets(T) where ...`, `match_spec/2` monta o padrão que a tabel
 
 **As condições continuam também na consulta.** Assim o padrão só não pode deixar de fora uma linha que serve, e o que ele não sabe dizer vira `'_'`. É isso que torna seguro um valor como o átomo `'_'` ou `'$1'`, que em um padrão teria outro sentido.
 
-#### `~f` e `~h`
+#### `~f`, `~h` e `~i`
 
 - **Os escapes são os do `~b`:** `\n`, `\"`, `\x{E9}`. Valem os mesmos delimitadores: `~h|...|` evita escapar as aspas do HTML, e `~h"""` serve para várias linhas.
 - **A expressão termina no primeiro `}}` em que está completa.** `{{map_size(#{a => #{b => 1}})}}` funciona.
 - **Para escrever `{{`,** use `{{\"{{\"}}`. Um `}}` solto é texto comum.
 - **Valores aceitos:** binários, textos em lista, inteiros, floats e átomos. Uma lista de números é tratada como texto. Mapa, tupla, pid e UTF-8 inválido em lista geram erro, em vez de um texto errado.
 - **`~h` escapa** `&`, `<`, `>`, `"` e `'`. `{safe, Html}` entra como está, e uma lista deles também: `{{[~h(<li>{{I}}</li>) || I <- Itens]}}`.
+- **`~i` devolve a lista das partes,** `[~"Olá, ", Nome, ~"!"]`, sem juntar tudo em um binário. É para o que vai direto a um arquivo ou soquete.
 
 **O que o `~h` não protege:** o endereço em `href="{{Url}}"`, que pode ser `javascript:...`; atributos sem aspas; e o conteúdo de `<script>` e `<style>`. O `~f` não serve para HTML nem SQL. Como segunda proteção, o [`kylix_flash`](FLASH.md) só responde `text/html` para `{safe, Html}`: um texto comum vai como `text/plain`.
 
@@ -363,12 +381,12 @@ Vale depois de qualquer valor, em expressões e guardas, mas não em padrões. `
 
 #### Custo
 
-Medido em 25/12/2026, com `~f"Olá, {{P.nome}}! {{P.idade + 1}} anos."`:
+Medido em 26/12/2026, com `~f"Olá, {{P.nome}}! {{P.idade + 1}} anos."`:
 
 | | Kylix | Erlang oficial |
 | :--- | ---: | ---: |
-| `~f` | 150 ns | 34 ns |
-| `~h`, com dois valores | 285 ns | 601 ns |
+| `~f` | 77 ns | 14 ns |
+| `~h`, com dois valores | 244 ns | 1.132 ns |
 | `io_lib:format` e `unicode:characters_to_binary` | 4.551 ns | 856 ns |
 
 `make test-ks` confere os valores, os erros e as linhas nos dois Erlangs. Também passa fontes do OTP pelo tradutor, que não pode mudar nenhum caractere deles (`KS_ALL=1` usa todos, 690). O custo dos outros açúcares está no [guia](SINTAX_SUGAR.md#quanto-custa).
@@ -683,6 +701,8 @@ M#{contador := N + 1}
 
 É a mesma ideia das linguagens Koka e Lean. Nenhuma anotação no código Erlang é necessária.
 
+**Um registrador esquecido não é um dono.** Uma função que recebeu o mapa em `{x,1}` pode deixá-lo ali ao retornar, e ninguém mais lê aquele registrador. O contador diz dois donos, e `M#{n => maps:get(n, M, 0) + 1}` copiava o mapa. Ao traduzir `put_map`, a VM anota o primeiro registrador X que ninguém mais lê. Só quando o contador passa de um, ela procura o mesmo mapa dali em diante e apaga essas sobras. A linha acima caiu de 301 para 36 ns, contra 59 no Erlang oficial.
+
 #### Um valor dentro de um record ou de um mapa
 
 Só o último uso não basta quando o dado está dentro de outro:
@@ -741,7 +761,7 @@ Um termo tem 16 bytes. Se ele for escrito em pedaços (o tipo, depois o valor) e
 
 #### Construir um binário
 
-A instrução da BEAM descreve cada parte do binário com termos: o tipo, as opções, o tamanho. `Segment` guarda isso já decidido na tradução. Em `<<A/binary, X>>`, os bytes novos vão para depois dos de `A`, sem copiar os antigos. Se `A` não será mais usado e ninguém mais o tem, até o seu bloco é aproveitado (`BinVal::grow`). O teste `binary_growth` confere que outros donos de `A` não veem mudança. Inteiros de tamanho conhecido que vêm seguidos são juntados em até 64 bits antes de ir para a memória.
+A instrução da BEAM descreve cada parte do binário com termos: o tipo, as opções, o tamanho. `Segment` guarda isso já decidido na tradução. Em `<<A/binary, X>>`, os bytes novos vão para depois dos de `A`, sem copiar os antigos. Se `A` não será mais usado e ninguém mais o tem, até o seu bloco é aproveitado (`BinVal::grow`), mesmo quando ele termina no meio de um byte. O teste `binary_growth` confere que outros donos de `A` não veem mudança. Inteiros de tamanho conhecido que vêm seguidos são juntados em até 64 bits antes de ir para a memória.
 
 #### Desvios curtos
 
@@ -776,6 +796,8 @@ Criar um com várias chaves de uma vez (`#{a => 1, b => 2, ...}`, `maps:from_lis
 | Escolha entre muitos valores por metades, no próprio código | `Do::Select` | Busca binária |
 | Páginas de blocos grandes usadas de novo como estão | `memory` | |
 | Cadeias `.filter().map()` em um laço só (`.ks`) | `kylix_ks` | *Fusion* do Haskell |
+| Funs que só são chamadas viram chamadas | `without_funs` | *Lambda lifting* e *call-pattern specialisation* |
+| Compreensões que contam, somam ou crescem um binário | `comp_kind` | *Deforestation* |
 
 ### 7.5 Desempenho
 
@@ -841,7 +863,7 @@ flowchart LR
 
 **Retornos e chamadas.** O endereço de retorno guardado na pilha já traz a posição no código de máquina, em uma palavra. Uma chamada vai direto à função que já tem código.
 
-**Quem ganha código de máquina.** Quando um processo termina sua vez (2.000 chamadas), `sample` anota a função em que ele estava. Depois de 2 vezes com 64 MB ou mais, e de até 16 vezes com 8 MB, `make` traduz a função. As operações onde ela começa e onde uma chamada retorna viram `Do::Native`, e é por elas que o interpretador entra no código. O código fica em uma região de 1/16 do alvo de memória, entre 256 KB e 4 MB, que nunca é gravável e executável ao mesmo tempo. Quando ela enche, o que falta segue interpretado.
+**Quem ganha código de máquina.** Quando um processo termina sua vez (2.000 chamadas), `sample` anota a função em que ele estava. Depois de 2 vezes com 64 MB ou mais, e de até 16 vezes com 8 MB, `make` traduz a função. As operações onde ela começa e onde uma chamada retorna viram `Do::Native`, e é por elas que o interpretador entra no código. O código fica em uma região de 1/16 do alvo de memória, entre 256 KB e 4 MB, que nunca é gravável e executável ao mesmo tempo. Quando ela enche, o que falta segue interpretado. Depois de 64 funções recusadas, `drop_machine_code` esvazia a região e a contagem recomeça: as funções do início de um programa, que compilam e carregam módulos, não ocupam o lugar das que ele usa depois. Com 8 MB, depois de uma partida pesada, `fib(27)` caiu de 5,5 para 1,5 ms.
 
 **O interpretador continua completo.** Cada peça trata só o caso comum. No resto, há dois caminhos, e nenhum repete a lógica das operações:
 
