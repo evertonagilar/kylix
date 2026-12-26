@@ -1068,8 +1068,11 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             _ => Err(vm.make_error("badarg")),
         },
         ("iolist_to_binary", 1) => {
-            if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
-                return Some(Err(vm.make_error("badarg")));
+            match &args[0] {
+                // The same one, with no copy.
+                Term::Bin(b) if b.bit_len() % 8 == 0 => return Some(Ok(args[0].clone())),
+                Term::Bin(_) | Term::Nil | Term::Cons(_) => {}
+                _ => return Some(Err(vm.make_error("badarg"))),
             }
             let mut buf = Vec::new();
             match collect_iolist(&args[0], &mut buf) {

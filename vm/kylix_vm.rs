@@ -3143,6 +3143,8 @@ impl BinVal {
     }
 
     pub fn cmp_bits(&self, o: &Self) -> Ordering {
+        // The same block, or the same bytes of it: nothing to read.
+        if self.bit_len() == o.bit_len() && self.bit_offset() == o.bit_offset() && std::ptr::eq(self.bytes().as_ptr(), o.bytes().as_ptr()) { return Ordering::Equal; }
         let min_len = self.bit_len().min(o.bit_len());
         let mut start = 0;
         if self.bit_offset() % 8 == 0 && o.bit_offset() % 8 == 0 {
