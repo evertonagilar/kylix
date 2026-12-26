@@ -58,7 +58,7 @@ Além das opções comuns de uma porta:
 | `more(P, N)` | Com `{active, _}`, podem chegar mais N mensagens |
 | `window(P, Linhas, Colunas)` | O tamanho do terminal |
 
-O código de saída só chega depois do fim das duas saídas. Com `pty`, faça antes do programa `call(setsid, [])` e `call(ioctl, [0, 16#540E, 0])`: sem isso Ctrl+C não chega a ele.
+O código de saída só chega depois do fim das duas saídas. Com `pty`, comece o plano por `fork`, `call(setsid, [])` e `call(ioctl, [0, 16#540E, 0])`: sem isso Ctrl+C não chega ao programa. O `fork` é preciso porque o kernel recusa `setsid` a quem já chefia um grupo.
 
 ## No lugar da VM
 

@@ -104,6 +104,7 @@ end.
 | `wsgi.input`, `wsgi.errors` | mapas de funções: `read`, `readline`, `readlines`, `next`; `write`, `writelines`, `flush` |
 
 - `kylix_flash:wsgi(Módulo, Opções)` faz de um módulo com rotas uma aplicação dessas. `run/2` aceita as duas formas.
+- `run/2` com `handlers => [{Caminho, Módulo, Estado}]` atende esses caminhos com módulos do Cowboy, antes da aplicação. É o que um WebSocket usa, porque o contrato WSGI só tem pedido e resposta.
 - Um *middleware* é uma função que recebe uma aplicação e devolve outra.
 - `Close` é chamada uma vez, mesmo se o cliente for embora no meio.
 - `validator(App)` fica entre o servidor e a aplicação e falha com `{wsgi, Texto}` se um dos dois quebrar uma regra, como o `wsgiref.validate` do Python.

@@ -760,13 +760,14 @@ byte(Digits) safecall -> list_to_integer(Digits, 16).
 %% Cowboy
 
 %% App is a WSGI application, or a module with routes. Options: those of wsgi/2, and ip, port (8080),
-%% name, environ => a map to add to each Environ, cowboy => options of the protocol. {ok, Port}.
+%% name, environ => a map to add to each Environ, cowboy => options of the protocol, handlers => paths of
+%% Cowboy that come before the application, as the ones of WebSocket: [{Path, Module, State}]. {ok, Port}.
 -spec run(module() | application(), options()) -> {ok, inet:port_number()}.
 run(Module, Options) when is_atom(Module) -> run(wsgi(Module, Options), Options);
 run(App, Options) ->
     {ok, _} = application:ensure_all_started([crypto, cowboy]),
     Name = Options?.name ?? ?MODULE,
-    Dispatch = cowboy_router:compile([{'_', [{'_', ?MODULE, {App, Options?.environ ?? #{}}}]}]),
+    Dispatch = cowboy_router:compile([{'_', (Options?.handlers ?? []) ++ [{'_', ?MODULE, {App, Options?.environ ?? #{}}}]}]),
     {ok, _} = cowboy:start_clear(Name, [{port, Options?.port ?? 8080}, {ip, Options?.ip ?? {0, 0, 0, 0}}],
         maps:merge(#{env => #{dispatch => Dispatch}, reset_idle_timeout_on_send => true}, Options?.cowboy ?? #{})),
     {ok, ranch:get_port(Name)}.

@@ -3,6 +3,7 @@
 -module(kylix_flash_test).
 -export([run/0]).
 -export([index/1, show/1, slug/1, file/1, form/1, data/1, login/1, who/1, logout/1, gone/1, crash/1, page/1, link/1, dir/1, count/1, made/1, old/1, own_404/1, big/1, hello/1]).
+-export([init/2]).
 
 -route({"/", [get, post], index}).
 -route({"/item/<int:id>", [get, put, delete], show}).
@@ -47,6 +48,8 @@ count(_) -> ?F:events(fun(4) -> stop; (N) -> {integer_to_binary(N), N + 1} end, 
 made(_) -> {201, [{<<"X-A">>, <<"1">>}], #{ok => true}}.
 old(_) -> ?F:delete_cookie(?F:set_cookie(<<"x">>, "a", "1", #{max_age => 5, secure => true, same_site => strict, domain => "h"}), "b").
 big(Req) -> integer_to_binary(byte_size(?F:body(Req))).
+%% A handler of Cowboy, that does not go through the framework
+init(Req, S) -> {ok, cowboy_req:reply(200, #{}, [S, " ", cowboy_req:binding(id, Req)], Req), S}.
 own_404(#{path := P}) -> ["nothing at ", P].
 
 run() ->
@@ -54,7 +57,7 @@ run() ->
     file:make_dir("flash"), file:make_dir("flash/static"),
     ok = file:write_file("flash/page.html", <<"<h1>{{Title}}</h1>{{ {safe, [[\"<li>\", kylix_template:html(I)] || I <- Items]} }}">>),
     ok = file:write_file("flash/static/s.css", binary:copy(<<"0123456789">>, 20000)),
-    Net = case code:ensure_loaded(cowboy) of {module, _} -> [network, big_bodies, continue, client_leaves, cut_answers]; _ -> io:format("  no cowboy: only the tests without network~n"), [] end,
+    Net = case code:ensure_loaded(cowboy) of {module, _} -> [network, handlers, big_bodies, continue, client_leaves, cut_answers]; _ -> io:format("  no cowboy: only the tests without network~n"), [] end,
     Tests = [routes, methods, answers, bodies, templates, session, cookies, static, streams, environ, server_rules, status_and_headers, exc_info, lengths, closing, input, validator, middleware | Net],
     Failed = [T || T <- Tests, not try t(T), io:format("  ok ~p~n", [T]), true
                                    catch C:R:St -> io:format("  FAILED ~p: ~p~n", [T, {C, R, St}]), false end],
@@ -271,6 +274,13 @@ t(network) ->
         S = connect(P), send(S, ["HEAD /item/x HTTP/1.1\r\nHost: h\r\n\r\nHEAD /count HTTP/1.1\r\nHost: h\r\n\r\nHEAD /static/s.css HTTP/1.1\r\nHost: h\r\n\r\nGET /item/y HTTP/1.1\r\nHost: h\r\n\r\n"]),
         {200, H1, R1} = head(S, <<>>), "6" = value("content-length", H1), {200, _, R2} = head(S, R1), {200, _, R3} = head(S, R2), {200, _, <<"slug y">>, _} = read(S, R3)
     end);
+
+%% They come before the application, and what they do not take is of it.
+t(handlers) ->
+    {ok, P} = ?F:run(app(), #{port => 0, ip => {127, 0, 0, 1}, name => handlers_test, handlers => [{"/item/:id/live", ?MODULE, <<"live">>}]}),
+    {200, _, <<"live 7">>} = ask(P, "GET /item/7/live HTTP/1.1\r\nHost: h\r\n\r\n"),
+    {200, _, <<"slug x">>} = ask(P, "GET /item/x HTTP/1.1\r\nHost: h\r\n\r\n"),
+    ok = cowboy:stop_listener(handlers_test);
 
 t(big_bodies) ->
     with(app(#{max_content_length => 10000000}), fun(P) ->
