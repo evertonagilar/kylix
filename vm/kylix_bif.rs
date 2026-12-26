@@ -205,13 +205,6 @@ pub fn try_bif(
     let (m, f) = (vm.atoms.get(mod_atom), original(vm.atoms.get(fun_atom)));
     vm.current = Some(proc_idx);
     match m {
-        "prim_socket" => match (f, args.len()) {
-            ("enc_sockaddr", 1) => {
-                let sa = Term::tuple(vec![Term::Atom(vm.intern("sockaddr")), args[0].clone()]);
-                Some(Err(vm.make_error_tuple("invalid", sa)))
-            }
-            _ => None,
-        },
         "socket_registry" => match (f, args.len()) {
             ("which_sockets", 1) => Some(Ok(Term::Nil)),
             _ => None,
@@ -8515,8 +8508,8 @@ pub mod inet_drv {
         }).map_err(|_| "enomem")?.join().unwrap_or(Err("einval"))
     }
     const MSG_NOSIGNAL: c_int = 0x4000;
-    const POLLIN: i16 = 1;
-    const POLLOUT: i16 = 4;
+    pub const POLLIN: i16 = 1;
+    pub const POLLOUT: i16 = 4;
     const EINTR: i32 = 4;
     const EAGAIN: i32 = 11;
     const EINPROGRESS: i32 = 115;
@@ -9105,7 +9098,7 @@ pub mod inet_drv {
     }
 
     impl Vm {
-        fn atom(&mut self, s: &str) -> Term { Term::Atom(self.intern(s)) }
+        pub fn atom(&mut self, s: &str) -> Term { Term::Atom(self.intern(s)) }
         fn error(&mut self, reason: &str) -> Term { Term::tuple(vec![self.atom("error"), self.atom(reason)]) }
         fn port_msg(&mut self, pid: u64, tag: &str, id: u64, rest: Vec<Term>) {
             let mut v = vec![self.atom(tag), Term::Port(id)];
@@ -9981,6 +9974,18 @@ pub mod inet_drv {
                 fds.push(PollFd { fd: 0, events: POLLIN, revents: 0 });
                 fds.len() - 1
             });
+            let mut psock_entries: Vec<(usize, Rc<RefCell<socket_nif::Sock>>)> = Vec::new();
+            self.prim_sockets.retain(|w| {
+                let Some(rc) = w.upgrade() else { return false };
+                let mut s = rc.borrow_mut();
+                let events = s.events(&self.pid_to_idx);
+                let Some(fd) = &s.fd else { return false };
+                if events != 0 {
+                    psock_entries.push((fds.len(), rc.clone()));
+                    fds.push(PollFd { fd: fd.as_raw_fd(), events, revents: 0 });
+                }
+                true
+            });
             let ready = if fds.is_empty() { std::thread::sleep(wait); 0 } else {
                 // Round up so that a sub-millisecond wait does not become a busy loop.
                 let ms = wait.as_micros().div_ceil(1000).min(1000) as c_int;
@@ -9992,6 +9997,10 @@ pub mod inet_drv {
                         let msg = Term::tuple(vec![self.atom("select"), tty, reference, self.atom("ready_input")]);
                         let _ = self.send_msg(&Term::Pid(pid), msg);
                     }
+                }
+                for (i, rc) in psock_entries {
+                    let failed = fds[i].revents & !(POLLIN | POLLOUT) != 0;
+                    socket_nif::ready(self, &rc, failed || fds[i].revents & POLLIN != 0, failed || fds[i].revents & POLLOUT != 0);
                 }
                 for (p, id) in fds.iter().zip(&ids) {
                     if p.revents == 0 { continue; }
@@ -15217,6 +15226,864 @@ pub mod zstd_nif {
                 Ok(Term::tuple(vec![ok, Term::Map(Rc::new(map))]))
             }
             _ => Err(vm.make_error("undef")),
+        }
+    }
+}
+
+/// Native implementation of prim_socket NIFs (OTP 29.2.1 socket module).
+pub mod socket_nif {
+    use crate::kylix_bif::{b_atom, inet_drv};
+    use crate::*;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::ffi::{c_int, c_void};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::rc::Rc;
+
+    pub const STUBS: &[(&str, usize)] = &[
+        ("nif_info", 0), ("nif_info", 1),
+        ("nif_supports", 0), ("nif_supports", 1),
+        ("nif_command", 1),
+        ("nif_open", 2), ("nif_open", 4),
+        ("nif_bind", 2), ("nif_bind", 3),
+        ("nif_connect", 1), ("nif_connect", 3),
+        ("nif_listen", 2), ("nif_accept", 2),
+        ("nif_peeloff", 2),
+        ("nif_send", 4), ("nif_sendto", 5), ("nif_sendmsg", 5), ("nif_sendmmsg", 4), ("nif_sendv", 3),
+        ("nif_sendfile", 5), ("nif_sendfile", 4), ("nif_sendfile", 1),
+        ("nif_recv", 4), ("nif_recvfrom", 4), ("nif_recvmsg", 5), ("nif_recvmmsg", 6),
+        ("nif_close", 1), ("nif_shutdown", 2),
+        ("nif_setopt", 5), ("nif_getopt", 3), ("nif_getopt", 5),
+        ("nif_sockname", 1), ("nif_socknames", 2), ("nif_peername", 1), ("nif_peernames", 2),
+        ("nif_ioctl", 2), ("nif_ioctl", 3), ("nif_ioctl", 4),
+        ("nif_cancel", 3), ("nif_finalize_close", 1),
+    ];
+
+    const AF_UNIX: c_int = 1;
+    const AF_INET: c_int = 2;
+    const AF_INET6: c_int = 10;
+    const AF_NETLINK: c_int = 16;
+
+    const SOCK_STREAM: c_int = 1;
+    const SOCK_DGRAM: c_int = 2;
+    const SOCK_RAW: c_int = 3;
+    const SOCK_RDM: c_int = 4;
+    const SOCK_SEQPACKET: c_int = 5;
+    const SOCK_FLAGS: c_int = 0o4000 | 0o2000000; // SOCK_NONBLOCK | SOCK_CLOEXEC
+
+    const SOL_SOCKET: c_int = 1;
+    const IPPROTO_TCP: c_int = 6;
+    const IPPROTO_IPV6: c_int = 41;
+
+    const SO_REUSEADDR: c_int = 2;
+    const SO_TYPE: c_int = 3;
+    const SO_ERROR: c_int = 4;
+    const SO_BROADCAST: c_int = 6;
+    const SO_SNDBUF: c_int = 7;
+    const SO_RCVBUF: c_int = 8;
+    const SO_KEEPALIVE: c_int = 9;
+    const SO_REUSEPORT: c_int = 15;
+    const SO_PROTOCOL: c_int = 38;
+    const SO_DOMAIN: c_int = 39;
+    const TCP_NODELAY: c_int = 1;
+    const IPV6_V6ONLY: c_int = 26;
+
+    const MSG_NOSIGNAL: c_int = 0x4000;
+    const EINTR: i32 = 4;
+    const EAGAIN: i32 = 11;
+    const EINPROGRESS: i32 = 115;
+
+    #[repr(C)]
+    struct IoVec { iov_base: *const c_void, iov_len: usize }
+
+    extern "C" {
+        fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
+        fn bind(fd: c_int, addr: *const u8, len: u32) -> c_int;
+        fn listen(fd: c_int, backlog: c_int) -> c_int;
+        fn accept4(fd: c_int, addr: *mut u8, len: *mut u32, flags: c_int) -> c_int;
+        fn connect(fd: c_int, addr: *const u8, len: u32) -> c_int;
+        fn send(fd: c_int, buf: *const u8, len: usize, flags: c_int) -> isize;
+        fn sendto(fd: c_int, buf: *const u8, len: usize, flags: c_int, addr: *const u8, alen: u32) -> isize;
+        fn writev(fd: c_int, iov: *const IoVec, iovcnt: c_int) -> isize;
+        fn recvfrom(fd: c_int, buf: *mut u8, len: usize, flags: c_int, addr: *mut u8, alen: *mut u32) -> isize;
+        fn shutdown(fd: c_int, how: c_int) -> c_int;
+        fn getsockname(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
+        fn getpeername(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
+        fn setsockopt(fd: c_int, level: c_int, opt: c_int, val: *const u8, len: u32) -> c_int;
+        fn getsockopt(fd: c_int, level: c_int, opt: c_int, val: *mut u8, len: *mut u32) -> c_int;
+    }
+
+    /// A process that waits, in the queue of its direction. Only the first one is polled, and it stays there until
+    /// it tries again: the others never take the middle of what it reads or writes.
+    pub struct Waiter { pid: u64, sock: Term, reference: Term, armed: bool }
+
+    const READ: usize = 0;
+    const WRITE: usize = 1;
+
+    pub struct Sock {
+        pub owner: u64,
+        pub fd: Option<OwnedFd>,
+        pub domain: c_int,
+        pub kind: c_int,
+        pub protocol: c_int,
+        pub closed: bool,
+        pub rcvbuf: usize,
+        pub meta: Term,
+        waiting: [VecDeque<Waiter>; 2],
+    }
+
+    impl Sock {
+        fn wait(&mut self, dir: usize, pid: u64, sock: &Term, reference: &Term) {
+            let new = Waiter { pid, sock: sock.clone(), reference: reference.clone(), armed: true };
+            match self.waiting[dir].iter_mut().find(|w| w.pid == pid) {
+                Some(w) => *w = new,
+                None => self.waiting[dir].push_back(new),
+            }
+        }
+        fn forget(&mut self, dir: usize, pid: u64) { self.waiting[dir].retain(|w| w.pid != pid); }
+        fn drop_dead(&mut self, alive: &IdMap<u64, usize>) {
+            for q in &mut self.waiting {
+                while q.front().is_some_and(|w| !alive.contains_key(&w.pid)) { q.pop_front(); }
+            }
+        }
+        /// The events to poll for.
+        pub fn events(&mut self, alive: &IdMap<u64, usize>) -> i16 {
+            self.drop_dead(alive);
+            let on = |q: &VecDeque<Waiter>, e| if q.front().is_some_and(|w| w.armed) { e } else { 0 };
+            on(&self.waiting[READ], inet_drv::POLLIN) | on(&self.waiting[WRITE], inet_drv::POLLOUT)
+        }
+    }
+
+    fn errno() -> i32 { std::io::Error::last_os_error().raw_os_error().unwrap_or(0) }
+    fn err_posix(vm: &mut Vm, e: i32) -> Term { err_atom(vm, inet_drv::posix(e)) }
+    fn err_atom(vm: &mut Vm, a: &str) -> Term { Term::tuple(vec![vm.atom("error"), vm.atom(a)]) }
+    fn invalid(vm: &mut Vm, a: &str) -> Term { Term::tuple(vec![vm.atom("invalid"), vm.atom(a)]) }
+    fn put(m: &mut TermMap, key: Term, value: Term) { m.insert(OrdTerm(key), value); }
+
+    fn sock_rc(t: &Term) -> Option<Rc<RefCell<Sock>>> {
+        match t {
+            Term::Handle(h) => match &h.resource {
+                Resource::PrimSocket(rc) => Some(rc.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn notify(vm: &mut Vm, pid: u64, sock: Term, what: &str, info: Term) {
+        let sock = Term::tuple(vec![vm.atom("$socket"), sock]);
+        let msg = Term::tuple(vec![vm.atom("$socket"), sock, vm.atom(what), info]);
+        let _ = vm.send_msg(&Term::Pid(pid), msg);
+    }
+
+    /// The poll found something for the first of each direction.
+    pub fn ready(vm: &mut Vm, rc: &Rc<RefCell<Sock>>, input: bool, output: bool) {
+        for (dir, on) in [(READ, input), (WRITE, output)] {
+            let first = rc.borrow_mut().waiting[dir].front_mut().filter(|w| on && w.armed).map(|w| {
+                w.armed = false;
+                // Without the socket, that would keep itself.
+                (w.pid, std::mem::replace(&mut w.sock, Term::Nil), w.reference.clone())
+            });
+            if let Some((pid, sock, reference)) = first { notify(vm, pid, sock, "select", reference); }
+        }
+    }
+
+    fn abort(vm: &mut Vm, waiting: [VecDeque<Waiter>; 2], sock: Option<&Term>) {
+        for w in waiting.into_iter().flatten() {
+            if sock.is_none() && !w.armed { continue; }
+            let info = Term::tuple(vec![w.reference, vm.atom("closed")]);
+            notify(vm, w.pid, sock.cloned().unwrap_or(w.sock), "abort", info);
+        }
+    }
+
+    /// Closes the sockets of a process that ended.
+    pub fn owner_exited(vm: &mut Vm, dead: u64) {
+        let mut aborts = Vec::new();
+        vm.prim_sockets.retain(|w| {
+            let Some(rc) = w.upgrade() else { return false };
+            let mut s = rc.borrow_mut();
+            if s.owner == dead {
+                s.closed = true;
+                s.fd = None;
+                aborts.push(std::mem::take(&mut s.waiting));
+            }
+            s.fd.is_some()
+        });
+        for waiting in aborts { abort(vm, waiting, None); }
+    }
+
+    /// Calls `io` when it is the turn of this process. Err has the answer when there is nothing: an error, select or
+    /// timeout. With less than `want`, the process keeps its turn.
+    fn attempt(vm: &mut Vm, pid: u64, dir: usize, args: &[Term], want: usize, mut io: impl FnMut(c_int) -> isize) -> Result<usize, Term> {
+        let Some(rc) = sock_rc(&args[0]) else { return Err(err_atom(vm, "closed")) };
+        let reference = &args[args.len() - 1];
+        let zero = matches!(reference, Term::Atom(a) if vm.atoms.get(*a) == "zero");
+        let mut s = rc.borrow_mut();
+        s.drop_dead(&vm.pid_to_idx);
+        let Some(fd) = s.fd.as_ref().map(|f| f.as_raw_fd()) else { return Err(err_atom(vm, "closed")) };
+        let got = if s.waiting[dir].front().is_some_and(|w| w.pid != pid) { Err(EAGAIN) } else {
+            loop {
+                match io(fd) {
+                    n if n >= 0 => break Ok(n as usize),
+                    _ => match errno() { EINTR => {} e => break Err(e) },
+                }
+            }
+        };
+        let more = match got { Ok(n) => n > 0 && n < want, Err(e) => e == EAGAIN };
+        if more && !zero { s.wait(dir, pid, &args[0], reference); } else { s.forget(dir, pid); }
+        got.map_err(|e| match e {
+            EAGAIN if zero => vm.atom("timeout"),
+            EAGAIN => vm.atom("select"),
+            e => err_posix(vm, e),
+        })
+    }
+
+    fn sent(vm: &mut Vm, result: Result<usize, Term>, want: usize) -> Term {
+        match result {
+            Ok(n) if n < want => Term::tuple(vec![vm.atom("select"), Term::Int(n as i64)]),
+            Ok(_) => vm.atom("ok"),
+            Err(answer) => answer,
+        }
+    }
+
+    fn whole(vm: &mut Vm, t: &Term) -> Result<Vec<u8>, Exc> {
+        match t {
+            Term::Bin(b) if b.bit_len() % 8 == 0 => Ok(b.to_bytes_aligned()),
+            _ => Err(vm.make_error("badarg")),
+        }
+    }
+
+    fn number(vm: &mut Vm, t: &Term) -> Result<usize, Exc> {
+        match t { Term::Int(n) if *n >= 0 => Ok(*n as usize), _ => Err(vm.make_error("badarg")) }
+    }
+
+    fn decode_domain(vm: &Vm, t: &Term) -> Option<c_int> {
+        match t {
+            Term::Atom(a) => Some(match vm.atoms.get(*a) {
+                "inet" => AF_INET,
+                "inet6" => AF_INET6,
+                "local" => AF_UNIX,
+                "netlink" => AF_NETLINK,
+                _ => return None,
+            }),
+            Term::Int(n) => c_int::try_from(*n).ok(),
+            _ => None,
+        }
+    }
+
+    fn encode_domain(vm: &mut Vm, d: c_int) -> Term {
+        match d {
+            AF_INET => vm.atom("inet"),
+            AF_INET6 => vm.atom("inet6"),
+            AF_UNIX => vm.atom("local"),
+            AF_NETLINK => vm.atom("netlink"),
+            n => Term::Int(n as i64),
+        }
+    }
+
+    fn decode_type(vm: &Vm, t: &Term) -> Option<c_int> {
+        match t {
+            Term::Atom(a) => Some(match vm.atoms.get(*a) {
+                "stream" => SOCK_STREAM,
+                "dgram" => SOCK_DGRAM,
+                "raw" => SOCK_RAW,
+                "rdm" => SOCK_RDM,
+                "seqpacket" => SOCK_SEQPACKET,
+                _ => return None,
+            }),
+            Term::Int(n) => c_int::try_from(*n).ok(),
+            _ => None,
+        }
+    }
+
+    fn encode_type(vm: &mut Vm, k: c_int) -> Term {
+        match k {
+            SOCK_STREAM => vm.atom("stream"),
+            SOCK_DGRAM => vm.atom("dgram"),
+            SOCK_RAW => vm.atom("raw"),
+            SOCK_RDM => vm.atom("rdm"),
+            SOCK_SEQPACKET => vm.atom("seqpacket"),
+            n => Term::Int(n as i64),
+        }
+    }
+
+    fn map_get<'a>(vm: &Vm, m: &'a TermMap, key: &str) -> Option<&'a Term> {
+        m.iter().find(|(k, _)| matches!(&k.0, Term::Atom(a) if vm.atoms.get(*a) == key)).map(|(_, v)| v)
+    }
+
+    fn encode_sockaddr(vm: &Vm, t: &Term) -> Option<Vec<u8>> {
+        let Term::Map(m) = t else { return None };
+        let fam = match map_get(vm, m, "family")? {
+            Term::Atom(a) => vm.atoms.get(*a),
+            _ => return None,
+        };
+        match fam {
+            "inet" => {
+                let port = match map_get(vm, m, "port") {
+                    Some(Term::Int(p)) if (0..=65535).contains(p) => *p as u16,
+                    None => 0,
+                    _ => return None,
+                };
+                let ip: [u8; 4] = match map_get(vm, m, "addr") {
+                    None => [0, 0, 0, 0],
+                    Some(Term::Atom(a)) => match vm.atoms.get(*a) {
+                        "any" => [0, 0, 0, 0],
+                        "loopback" => [127, 0, 0, 1],
+                        "broadcast" => [255, 255, 255, 255],
+                        _ => return None,
+                    },
+                    Some(Term::Tuple(v)) if v.len() == 4 => {
+                        let mut b = [0u8; 4];
+                        for (i, el) in v.iter().enumerate() {
+                            let Term::Int(n) = el else { return None };
+                            if !(0..=255).contains(n) { return None; }
+                            b[i] = *n as u8;
+                        }
+                        b
+                    }
+                    _ => return None,
+                };
+                let mut sa = vec![0u8; 16];
+                sa[0..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
+                sa[2..4].copy_from_slice(&port.to_be_bytes());
+                sa[4..8].copy_from_slice(&ip);
+                Some(sa)
+            }
+            "inet6" => {
+                let port = match map_get(vm, m, "port") {
+                    Some(Term::Int(p)) if (0..=65535).contains(p) => *p as u16,
+                    None => 0,
+                    _ => return None,
+                };
+                let flowinfo = match map_get(vm, m, "flowinfo") {
+                    Some(Term::Int(n)) if *n >= 0 && *n <= u32::MAX as i64 => *n as u32,
+                    None => 0,
+                    _ => return None,
+                };
+                let scope_id = match map_get(vm, m, "scope_id") {
+                    Some(Term::Int(n)) if *n >= 0 && *n <= u32::MAX as i64 => *n as u32,
+                    None => 0,
+                    _ => return None,
+                };
+                let ip: [u8; 16] = match map_get(vm, m, "addr") {
+                    None => [0u8; 16],
+                    Some(Term::Atom(a)) => match vm.atoms.get(*a) {
+                        "any" => [0u8; 16],
+                        "loopback" => [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+                        _ => return None,
+                    },
+                    Some(Term::Tuple(v)) if v.len() == 8 => {
+                        let mut b = [0u8; 16];
+                        for (i, el) in v.iter().enumerate() {
+                            let Term::Int(n) = el else { return None };
+                            if !(0..=65535).contains(n) { return None; }
+                            b[i * 2..i * 2 + 2].copy_from_slice(&(*n as u16).to_be_bytes());
+                        }
+                        b
+                    }
+                    _ => return None,
+                };
+                let mut sa = vec![0u8; 28];
+                sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_ne_bytes());
+                sa[2..4].copy_from_slice(&port.to_be_bytes());
+                sa[4..8].copy_from_slice(&flowinfo.to_be_bytes());
+                sa[8..24].copy_from_slice(&ip);
+                sa[24..28].copy_from_slice(&scope_id.to_ne_bytes());
+                Some(sa)
+            }
+            "local" => {
+                let path = match map_get(vm, m, "path")? {
+                    Term::Bin(b) if b.bit_len() % 8 == 0 => b.to_bytes_aligned(),
+                    _ => return None,
+                };
+                if path.len() > 108 { return None; }
+                let is_abstract = path.first() == Some(&0);
+                let len = if path.is_empty() { 2 } else if is_abstract { 2 + path.len() } else { 2 + path.len() + 1 };
+                let mut sa = vec![0u8; len.min(110)];
+                sa[0..2].copy_from_slice(&(AF_UNIX as u16).to_ne_bytes());
+                sa[2..2 + path.len()].copy_from_slice(&path);
+                Some(sa)
+            }
+            _ => None,
+        }
+    }
+
+    fn decode_sockaddr(vm: &mut Vm, buf: &[u8], len: usize) -> Term {
+        if len < 2 {
+            let mut m = TermMap::new();
+            put(&mut m, vm.atom("family"), vm.atom("unspec"));
+            put(&mut m, vm.atom("addr"), Term::Bin(BinVal::copy(&[])));
+            return Term::Map(Rc::new(m));
+        }
+        let fam = u16::from_ne_bytes([buf[0], buf[1]]) as c_int;
+        let mut m = TermMap::new();
+        match fam {
+            AF_INET if len >= 8 => {
+                let port = u16::from_be_bytes([buf[2], buf[3]]) as i64;
+                let addr = Term::tuple(vec![
+                    Term::Int(buf[4] as i64), Term::Int(buf[5] as i64),
+                    Term::Int(buf[6] as i64), Term::Int(buf[7] as i64),
+                ]);
+                put(&mut m, vm.atom("family"), vm.atom("inet"));
+                put(&mut m, vm.atom("port"), Term::Int(port));
+                put(&mut m, vm.atom("addr"), addr);
+            }
+            AF_INET6 if len >= 28 => {
+                let port = u16::from_be_bytes([buf[2], buf[3]]) as i64;
+                let flowinfo = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]) as i64;
+                let mut parts = Vec::with_capacity(8);
+                for i in 0..8 {
+                    parts.push(Term::Int(u16::from_be_bytes([buf[8 + i * 2], buf[9 + i * 2]]) as i64));
+                }
+                let scope_id = u32::from_ne_bytes([buf[24], buf[25], buf[26], buf[27]]) as i64;
+                put(&mut m, vm.atom("family"), vm.atom("inet6"));
+                put(&mut m, vm.atom("port"), Term::Int(port));
+                put(&mut m, vm.atom("flowinfo"), Term::Int(flowinfo));
+                put(&mut m, vm.atom("addr"), Term::tuple(parts));
+                put(&mut m, vm.atom("scope_id"), Term::Int(scope_id));
+            }
+            AF_UNIX => {
+                let raw = &buf[2..len.min(buf.len())];
+                let path = if raw.is_empty() {
+                    &[][..]
+                } else if raw[0] == 0 {
+                    raw
+                } else {
+                    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                    &raw[..end]
+                };
+                put(&mut m, vm.atom("family"), vm.atom("local"));
+                put(&mut m, vm.atom("path"), Term::Bin(BinVal::copy(path)));
+            }
+            other => {
+                put(&mut m, vm.atom("family"), Term::Int(other as i64));
+                put(&mut m, vm.atom("addr"), Term::Bin(BinVal::copy(&buf[2..len.min(buf.len())])));
+            }
+        }
+        Term::Map(Rc::new(m))
+    }
+
+    fn make_sock_handle(vm: &mut Vm, pid: u64, fd: OwnedFd, domain: c_int, kind: c_int, protocol: c_int) -> Term {
+        let rc = Rc::new(RefCell::new(Sock {
+            owner: pid,
+            fd: Some(fd),
+            domain,
+            kind,
+            protocol,
+            closed: false,
+            rcvbuf: 8192,
+            meta: vm.atom("undefined"),
+            waiting: Default::default(),
+        }));
+        vm.mark_owner(pid);
+        vm.prim_sockets.push(Rc::downgrade(&rc));
+        vm.make_handle(Resource::PrimSocket(rc))
+    }
+
+    fn supports_list(vm: &mut Vm, key: Option<&str>) -> Term {
+        match key {
+            None => {
+                let pairs = [("ipv6", true), ("local", true), ("netns", false), ("sctp", false), ("sendfile", false)];
+                Term::list(pairs.into_iter().map(|(k, v)| Term::tuple(vec![vm.atom(k), b_atom(vm, v)])).collect())
+            }
+            Some("protocols") => {
+                let protos: &[(&[&str], i64)] = &[
+                    (&["ip"], 0), (&["icmp"], 1), (&["igmp"], 2), (&["tcp"], 6),
+                    (&["udp"], 17), (&["ipv6"], 41), (&["icmpv6"], 58), (&["sctp"], 132), (&["mptcp"], 262),
+                ];
+                Term::list(protos.iter().map(|(names, num)| {
+                    let ns = Term::list(names.iter().map(|n| vm.atom(n)).collect());
+                    Term::tuple(vec![ns, Term::Int(*num)])
+                }).collect())
+            }
+            Some("msg_flags") => {
+                let flags: &[(&str, i64)] = &[
+                    ("oob", 1), ("peek", 2), ("dontroute", 4), ("ctrunc", 8), ("trunc", 32),
+                    ("eor", 128), ("confirm", 2048), ("errqueue", 8192), ("nosignal", 16384),
+                    ("more", 32768), ("cmsg_cloexec", 1073741824),
+                ];
+                Term::list(flags.iter().map(|(k, v)| Term::tuple(vec![vm.atom(k), Term::Int(*v)])).collect())
+            }
+            Some("options") => {
+                let levels: &[(&str, i64, &[(&str, i64)])] = &[
+                    ("socket", SOL_SOCKET as i64, &[
+                        ("reuseaddr", SO_REUSEADDR as i64), ("type", SO_TYPE as i64),
+                        ("broadcast", SO_BROADCAST as i64), ("sndbuf", SO_SNDBUF as i64),
+                        ("rcvbuf", SO_RCVBUF as i64), ("keepalive", SO_KEEPALIVE as i64),
+                        ("reuseport", SO_REUSEPORT as i64), ("protocol", SO_PROTOCOL as i64),
+                        ("domain", SO_DOMAIN as i64),
+                    ]),
+                    ("tcp", IPPROTO_TCP as i64, &[("nodelay", TCP_NODELAY as i64)]),
+                    ("ipv6", IPPROTO_IPV6 as i64, &[("v6only", IPV6_V6ONLY as i64)]),
+                ];
+                Term::list(levels.iter().map(|(lvl, lnum, opts)| {
+                    let os = Term::list(opts.iter().map(|(o, onum)| {
+                        Term::tuple(vec![vm.atom(o), Term::Int(*onum)])
+                    }).collect());
+                    Term::tuple(vec![vm.atom(lvl), Term::Int(*lnum), os])
+                }).collect())
+            }
+            Some("ioctl_requests") | Some("ioctl_flags") => Term::Nil,
+            _ => Term::Nil,
+        }
+    }
+
+    pub fn call(vm: &mut Vm, pid: u64, index: usize, args: &[Term]) -> Result<Term, Exc> {
+        let ok = vm.atom("ok");
+        match STUBS[index] {
+            ("nif_supports", 0) => Ok(supports_list(vm, None)),
+            ("nif_supports", 1) => {
+                let key = match &args[0] { Term::Atom(a) => vm.atoms.get(*a), _ => "" };
+                Ok(supports_list(vm, Some(key)))
+            }
+            ("nif_command", 1) => Ok(ok),
+            ("nif_info", 0) => {
+                let mut m = TermMap::new();
+                let n = vm.prim_sockets.iter().filter(|w| w.upgrade().is_some()).count() as i64;
+                put(&mut m, vm.atom("num_sockets"), Term::Int(n));
+                Ok(Term::Map(Rc::new(m)))
+            }
+            ("nif_info", 1) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let (owner, domain, kind, protocol, rwait, wwait) = {
+                    let s = rc.borrow();
+                    (s.owner, s.domain, s.kind, s.protocol, s.waiting[READ].len(), s.waiting[WRITE].len())
+                };
+                let mut m = TermMap::new();
+                put(&mut m, vm.atom("owner"), Term::Pid(owner));
+                put(&mut m, vm.atom("domain"), encode_domain(vm, domain));
+                put(&mut m, vm.atom("type"), encode_type(vm, kind));
+                put(&mut m, vm.atom("protocol"), Term::Int(protocol as i64));
+                put(&mut m, vm.atom("ctype"), vm.atom("normal"));
+                put(&mut m, vm.atom("num_readers"), Term::Int(rwait as i64));
+                put(&mut m, vm.atom("num_writers"), Term::Int(wwait as i64));
+                put(&mut m, vm.atom("num_acceptors"), Term::Int(0));
+                put(&mut m, vm.atom("rstates"), Term::Nil);
+                put(&mut m, vm.atom("wstates"), Term::Nil);
+                put(&mut m, vm.atom("counters"), Term::Map(Rc::new(TermMap::new())));
+                Ok(Term::Map(Rc::new(m)))
+            }
+            ("nif_open", 4) => {
+                let Some(domain) = decode_domain(vm, &args[0]) else {
+                    return Ok(invalid(vm, "domain"));
+                };
+                let Some(kind) = decode_type(vm, &args[1]) else {
+                    return Ok(invalid(vm, "type"));
+                };
+                let Term::Int(proto) = args[2] else { return Err(vm.make_error("badarg")) };
+                let protocol = proto as c_int;
+                let fd = unsafe { socket(domain, kind | SOCK_FLAGS, protocol) };
+                if fd < 0 { return Ok(err_posix(vm, errno())); }
+                let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+                let handle = make_sock_handle(vm, pid, owned, domain, kind, protocol);
+                Ok(Term::tuple(vec![ok, handle]))
+            }
+            ("nif_bind", 2) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let Some(sa) = encode_sockaddr(vm, &args[1]) else {
+                    return Ok(invalid(vm, "sockaddr"));
+                };
+                let s = rc.borrow();
+                let Some(fd) = &s.fd else { return Ok(err_atom(vm, "closed")) };
+                if unsafe { bind(fd.as_raw_fd(), sa.as_ptr(), sa.len() as u32) } < 0 {
+                    Ok(err_posix(vm, errno()))
+                } else {
+                    Ok(ok)
+                }
+            }
+            ("nif_listen", 2) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let Term::Int(backlog) = args[1] else { return Err(vm.make_error("badarg")) };
+                let s = rc.borrow();
+                let Some(fd) = &s.fd else { return Ok(err_atom(vm, "closed")) };
+                if unsafe { listen(fd.as_raw_fd(), backlog as c_int) } < 0 {
+                    Ok(err_posix(vm, errno()))
+                } else {
+                    Ok(ok)
+                }
+            }
+            ("nif_accept", 2) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let null = std::ptr::null_mut();
+                match attempt(vm, pid, READ, args, 0, |fd| unsafe { accept4(fd, null, null.cast(), SOCK_FLAGS) as isize }) {
+                    Ok(fd) => {
+                        let (domain, kind, protocol) = { let s = rc.borrow(); (s.domain, s.kind, s.protocol) };
+                        let handle = make_sock_handle(vm, pid, unsafe { OwnedFd::from_raw_fd(fd as c_int) }, domain, kind, protocol);
+                        Ok(Term::tuple(vec![ok, handle]))
+                    }
+                    Err(answer) => Ok(answer),
+                }
+            }
+            ("nif_connect", 3) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let Some(sa) = encode_sockaddr(vm, &args[2]) else { return Ok(invalid(vm, "sockaddr")) };
+                let mut s = rc.borrow_mut();
+                let Some(fd) = s.fd.as_ref().map(|f| f.as_raw_fd()) else { return Ok(err_atom(vm, "closed")) };
+                if unsafe { connect(fd, sa.as_ptr(), sa.len() as u32) } == 0 { return Ok(ok); }
+                // Interrupted, it goes on by itself. EAGAIN is an error here: the queue of a local socket is full.
+                match errno() {
+                    EINPROGRESS | EINTR => {
+                        s.wait(WRITE, pid, &args[0], &args[1]);
+                        Ok(vm.atom("select"))
+                    }
+                    e => Ok(err_posix(vm, e)),
+                }
+            }
+            ("nif_connect", 1) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let mut s = rc.borrow_mut();
+                s.forget(WRITE, pid);
+                let Some(fd) = &s.fd else { return Ok(err_atom(vm, "closed")) };
+                let mut err: c_int = 0;
+                let mut len = 4u32;
+                if unsafe { getsockopt(fd.as_raw_fd(), SOL_SOCKET, SO_ERROR, (&mut err as *mut c_int).cast(), &mut len) } < 0 { err = errno(); }
+                Ok(if err != 0 { err_posix(vm, err) } else { ok })
+            }
+            ("nif_send", 4) => {
+                let (data, flags) = (whole(vm, &args[1])?, number(vm, &args[2])? as c_int | MSG_NOSIGNAL);
+                let n = attempt(vm, pid, WRITE, args, data.len(), |fd| unsafe { send(fd, data.as_ptr(), data.len(), flags) });
+                Ok(sent(vm, n, data.len()))
+            }
+            ("nif_sendto", 5) => {
+                let (data, flags) = (whole(vm, &args[1])?, number(vm, &args[3])? as c_int | MSG_NOSIGNAL);
+                let Some(sa) = encode_sockaddr(vm, &args[2]) else { return Ok(invalid(vm, "sockaddr")) };
+                let n = attempt(vm, pid, WRITE, args, data.len(),
+                    |fd| unsafe { sendto(fd, data.as_ptr(), data.len(), flags, sa.as_ptr(), sa.len() as u32) });
+                Ok(sent(vm, n, data.len()))
+            }
+            ("nif_sendv", 3) => {
+                let Some(items) = args[1].to_vec() else { return Err(vm.make_error("badarg")) };
+                let bufs = items.iter().map(|b| whole(vm, b)).collect::<Result<Vec<_>, _>>()?;
+                let total = bufs.iter().map(Vec::len).sum();
+                let iovs: Vec<IoVec> = bufs.iter().map(|v| IoVec { iov_base: v.as_ptr().cast(), iov_len: v.len() }).collect();
+                let n = attempt(vm, pid, WRITE, args, total, |fd| unsafe { writev(fd, iovs.as_ptr(), iovs.len().min(1024) as c_int) });
+                Ok(sent(vm, n, total))
+            }
+            ("nif_recv", 4) | ("nif_recvfrom", 4) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let (len, flags) = (number(vm, &args[1])?, number(vm, &args[2])? as c_int);
+                let from = STUBS[index].0 == "nif_recvfrom";
+                let (stream, rcvbuf) = { let s = rc.borrow(); (s.kind == SOCK_STREAM, s.rcvbuf) };
+                let mut buf = vec![0u8; if len > 0 { len } else if stream && !from { rcvbuf } else { 65536 }];
+                let (mut sa, mut sa_len) = ([0u8; 128], 128u32);
+                let want = if stream && !from { len } else { 0 };
+                let n = match attempt(vm, pid, READ, args, want, |fd| {
+                    sa_len = 128;
+                    unsafe { recvfrom(fd, buf.as_mut_ptr(), buf.len(), flags, sa.as_mut_ptr(), &mut sa_len) }
+                }) {
+                    Ok(0) if stream => return Ok(err_atom(vm, "closed")),
+                    Ok(n) => n,
+                    Err(answer) => return Ok(answer),
+                };
+                let data = Term::Bin(BinVal::copy(&buf[..n]));
+                if from {
+                    let source = decode_sockaddr(vm, &sa, sa_len as usize);
+                    return Ok(Term::tuple(vec![ok, Term::tuple(vec![source, data])]));
+                }
+                let zero = matches!(&args[3], Term::Atom(_));
+                let tag = if n >= want { ok } else { vm.atom(if zero { "timeout" } else { "select" }) };
+                Ok(Term::tuple(vec![tag, data]))
+            }
+            ("nif_close", 1) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let waiting = {
+                    let mut s = rc.borrow_mut();
+                    if s.closed { return Ok(err_atom(vm, "closed")); }
+                    s.closed = true;
+                    std::mem::take(&mut s.waiting)
+                };
+                abort(vm, waiting, Some(&args[0]));
+                Ok(ok)
+            }
+            ("nif_finalize_close", 1) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let mut s = rc.borrow_mut();
+                s.closed = true;
+                s.fd = None;
+                Ok(ok)
+            }
+            ("nif_shutdown", 2) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let how = match &args[1] {
+                    Term::Atom(a) => match vm.atoms.get(*a) {
+                        "read" => 0,
+                        "write" => 1,
+                        "read_write" => 2,
+                        _ => return Err(vm.make_error("badarg")),
+                    },
+                    _ => return Err(vm.make_error("badarg")),
+                };
+                let s = rc.borrow();
+                let Some(fd) = &s.fd else { return Ok(err_atom(vm, "closed")) };
+                if unsafe { shutdown(fd.as_raw_fd(), how) } < 0 {
+                    Ok(err_posix(vm, errno()))
+                } else {
+                    Ok(ok)
+                }
+            }
+            ("nif_sockname", 1) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let mut sa = [0u8; 128];
+                let mut sa_len = sa.len() as u32;
+                {
+                    let s = rc.borrow();
+                    let Some(fd) = &s.fd else { return Ok(err_atom(vm, "closed")) };
+                    if unsafe { getsockname(fd.as_raw_fd(), sa.as_mut_ptr(), &mut sa_len) } < 0 {
+                        return Ok(err_posix(vm, errno()));
+                    }
+                }
+                let addr = decode_sockaddr(vm, &sa, sa_len as usize);
+                Ok(Term::tuple(vec![ok, addr]))
+            }
+            ("nif_peername", 1) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let mut sa = [0u8; 128];
+                let mut sa_len = sa.len() as u32;
+                {
+                    let s = rc.borrow();
+                    let Some(fd) = &s.fd else { return Ok(err_atom(vm, "closed")) };
+                    if unsafe { getpeername(fd.as_raw_fd(), sa.as_mut_ptr(), &mut sa_len) } < 0 {
+                        return Ok(err_posix(vm, errno()));
+                    }
+                }
+                let addr = decode_sockaddr(vm, &sa, sa_len as usize);
+                Ok(Term::tuple(vec![ok, addr]))
+            }
+            ("nif_cancel", 3) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let op = match &args[1] { Term::Atom(a) => vm.atoms.get(*a), _ => return Err(vm.make_error("badarg")) };
+                let mut s = rc.borrow_mut();
+                if s.closed { return Ok(err_atom(vm, "closed")); }
+                let dir = match op {
+                    "accept" | "recv" | "recvfrom" | "recvmsg" => READ,
+                    "connect" | "send" | "sendto" | "sendv" | "sendmsg" => WRITE,
+                    _ => return Ok(vm.atom("not_found")),
+                };
+                let q = &mut s.waiting[dir];
+                Ok(match q.iter().position(|w| w.pid == pid && term_eq_exact(&w.reference, &args[2])) {
+                    Some(i) => if q.remove(i).unwrap().armed { ok } else { vm.atom("select_sent") },
+                    None => vm.atom("not_found"),
+                })
+            }
+            ("nif_setopt", 5) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let mut s = rc.borrow_mut();
+                let Some(fd) = &s.fd else { return Ok(err_atom(vm, "closed")) };
+                let raw_fd = fd.as_raw_fd();
+                let Term::Int(opt) = args[2] else { return Err(vm.make_error("badarg")) };
+                match &args[1] {
+                    Term::Atom(a) if vm.atoms.get(*a) == "otp" => match opt {
+                        1003 => {
+                            if s.owner != pid { let why = invalid(vm, "not_owner"); return Ok(Term::tuple(vec![vm.atom("error"), why])); }
+                            let Term::Pid(new_owner) = args[3] else {
+                                return Ok(invalid(vm, "value"));
+                            };
+                            s.owner = new_owner;
+                            drop(s);
+                            vm.mark_owner(new_owner);
+                            if !vm.pid_to_idx.contains_key(&new_owner) { owner_exited(vm, new_owner); }
+                            Ok(ok)
+                        }
+                        1004 => {
+                            let Term::Int(sz) = args[3] else {
+                                return Ok(invalid(vm, "value"));
+                            };
+                            if sz <= 0 {
+                                return Ok(invalid(vm, "value"));
+                            }
+                            s.rcvbuf = sz as usize;
+                            Ok(ok)
+                        }
+                        1009 => { s.meta = args[3].clone(); Ok(ok) }
+                        _ => Ok(ok),
+                    },
+                    Term::Atom(a) if vm.atoms.get(*a) == "socket" => {
+                        let val: c_int = match opt as c_int {
+                            SO_REUSEADDR | SO_REUSEPORT | SO_KEEPALIVE | SO_BROADCAST => match &args[3] {
+                                Term::Atom(b) if vm.atoms.get(*b) == "true" => 1,
+                                Term::Atom(b) if vm.atoms.get(*b) == "false" => 0,
+                                _ => return Ok(invalid(vm, "value")),
+                            },
+                            SO_RCVBUF | SO_SNDBUF => match &args[3] {
+                                Term::Int(n) if *n >= 0 => *n as c_int,
+                                _ => return Ok(invalid(vm, "value")),
+                            },
+                            _ => return Ok(err_atom(vm, "enoprotoopt")),
+                        };
+                        if unsafe { setsockopt(raw_fd, SOL_SOCKET, opt as c_int, (&val as *const c_int).cast(), 4) } < 0 {
+                            Ok(err_posix(vm, errno()))
+                        } else {
+                            Ok(ok)
+                        }
+                    }
+                    Term::Int(lvl) => {
+                        let val: c_int = match (*lvl as c_int, opt as c_int) {
+                            (IPPROTO_TCP, TCP_NODELAY) | (IPPROTO_IPV6, IPV6_V6ONLY) => match &args[3] {
+                                Term::Atom(b) if vm.atoms.get(*b) == "true" => 1,
+                                Term::Atom(b) if vm.atoms.get(*b) == "false" => 0,
+                                _ => return Ok(invalid(vm, "value")),
+                            },
+                            _ => return Ok(err_atom(vm, "enoprotoopt")),
+                        };
+                        if unsafe { setsockopt(raw_fd, *lvl as c_int, opt as c_int, (&val as *const c_int).cast(), 4) } < 0 {
+                            Ok(err_posix(vm, errno()))
+                        } else {
+                            Ok(ok)
+                        }
+                    }
+                    _ => Ok(err_atom(vm, "enoprotoopt")),
+                }
+            }
+            ("nif_getopt", 3) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let (raw_fd, owner, domain, kind, protocol, rcvbuf, meta) = {
+                    let s = rc.borrow();
+                    let Some(fd) = &s.fd else { return Ok(err_atom(vm, "closed")) };
+                    (fd.as_raw_fd(), s.owner, s.domain, s.kind, s.protocol, s.rcvbuf, s.meta.clone())
+                };
+                let Term::Int(opt) = args[2] else { return Err(vm.make_error("badarg")) };
+                match &args[1] {
+                    Term::Atom(a) if vm.atoms.get(*a) == "otp" => match opt {
+                        1003 => Ok(Term::tuple(vec![ok, Term::Pid(owner)])),
+                        1004 => Ok(Term::tuple(vec![ok, Term::Int(rcvbuf as i64)])),
+                        1008 => Ok(Term::tuple(vec![ok, Term::Int(raw_fd as i64)])),
+                        1009 => Ok(Term::tuple(vec![ok, meta])),
+                        1999 => Ok(Term::tuple(vec![ok, encode_domain(vm, domain)])),
+                        _ => Ok(err_atom(vm, "enoprotoopt")),
+                    },
+                    Term::Atom(a) if vm.atoms.get(*a) == "socket" => match opt as c_int {
+                        SO_TYPE => Ok(Term::tuple(vec![ok, encode_type(vm, kind)])),
+                        SO_DOMAIN => Ok(Term::tuple(vec![ok, encode_domain(vm, domain)])),
+                        SO_PROTOCOL => Ok(Term::tuple(vec![ok, Term::Int(protocol as i64)])),
+                        SO_REUSEADDR | SO_REUSEPORT | SO_KEEPALIVE | SO_BROADCAST | SO_RCVBUF | SO_SNDBUF => {
+                            let mut val: c_int = 0;
+                            let mut len = 4u32;
+                            if unsafe { getsockopt(raw_fd, SOL_SOCKET, opt as c_int, (&mut val as *mut c_int).cast(), &mut len) } < 0 {
+                                Ok(err_posix(vm, errno()))
+                            } else if matches!(opt as c_int, SO_RCVBUF | SO_SNDBUF) {
+                                Ok(Term::tuple(vec![ok, Term::Int(val as i64)]))
+                            } else {
+                                Ok(Term::tuple(vec![ok, b_atom(vm, val != 0)]))
+                            }
+                        }
+                        _ => Ok(err_atom(vm, "enoprotoopt")),
+                    },
+                    Term::Int(lvl) => match (*lvl as c_int, opt as c_int) {
+                        (IPPROTO_TCP, TCP_NODELAY) | (IPPROTO_IPV6, IPV6_V6ONLY) => {
+                            let mut val: c_int = 0;
+                            let mut len = 4u32;
+                            if unsafe { getsockopt(raw_fd, *lvl as c_int, opt as c_int, (&mut val as *mut c_int).cast(), &mut len) } < 0 {
+                                Ok(err_posix(vm, errno()))
+                            } else {
+                                Ok(Term::tuple(vec![ok, b_atom(vm, val != 0)]))
+                            }
+                        }
+                        _ => Ok(err_atom(vm, "enoprotoopt")),
+                    },
+                    _ => Ok(err_atom(vm, "enoprotoopt")),
+                }
+            }
+            _ => Err(vm.make_error("notsup")),
         }
     }
 }
