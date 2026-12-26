@@ -18,6 +18,8 @@ Quatro regras valem para tudo que está aqui:
 | `X in 1..10`, `Papel not in [a, b]` | `(X >= 1 andalso X =< 10)`, `(not (Papel =:= a orelse Papel =:= b))` |
 | `Cond ? A : B` | `case Cond of true -> A; false -> B end` |
 | `f(X, Y ?= 1) -> ...` | `f(X) -> f(X, 1).`, antes de `f/2` |
+| `defer file:close(F), ...` | `try ... after file:close(F) end` |
+| `f(X) safecall -> ...` | `{ok, Valor}` ou `{error, Motivo}`, sem exceções |
 | `#{a, b}` | `#{a => [], b => []}`, um conjunto do módulo `sets` |
 | `f(X -> X * 2)` | `f(fun(X) -> X * 2 end)` |
 | `Lista.map(F).sum()` | `lists:sum(lists:map(F, Lista))` |
@@ -121,6 +123,41 @@ conectar(Host, Porta ?= 5432, Limite ?= 5000) ->
 - Os argumentos com padrão são os últimos, e a função tem uma cláusula só.
 - O padrão é calculado a cada chamada, e pode usar um argumento anterior: `f(Inicio, Fim ?= Inicio + 10)`.
 - Se `conectar/1` já existir no módulo, é um erro de compilação.
+
+### Fechar o que foi aberto: `defer`
+
+```erlang
+copiar(Origem, Destino) ->
+    {ok, De} = file:open(Origem, [read, binary]),
+    defer file:close(De),
+    {ok, Para} = file:open(Destino, [write]),
+    defer file:close(Para),
+    file:copy(De, Para).
+```
+
+O que está no `defer` é feito quando o resto da função termina, com ou sem erro. O último a ser aberto é o primeiro a ser fechado, e o resultado da função não muda.
+
+- **Vale até o fim do trecho em que está.** Dentro de um `case`, é feito no fim daquela cláusula, e não da função. As variáveis criadas depois do `defer` também só valem até ali.
+- É uma expressão só. Para mais de uma, use `defer begin ... end`.
+- **Não use em um laço de servidor,** como `loop(S) -> defer ..., loop(S)`. O resto nunca termina, e a memória cresce a cada volta.
+- Se o processo for morto com `exit(Pid, kill)`, o `defer` não é feito. Arquivos e sockets o Erlang fecha sozinho nesse caso.
+
+### Erros como resultado: `safecall`
+
+```erlang
+ler_numero(Texto) safecall -> binary_to_integer(Texto).
+
+ler_numero(~"12"),     %% {ok, 12}
+ler_numero(~"a")       %% {error, badarg}
+```
+
+Uma função com `safecall` devolve sempre `{ok, Valor}` ou `{error, Motivo}`. Se ela já devolver um dos dois, o resultado passa como está. Outros valores são embrulhados: `ok` vira `{ok, ok}`.
+
+- Escreva `safecall` só na primeira cláusula. Vale para todas.
+- Um padrão que não casa também vira um erro: `{ok, B} = file:read_file(Nome)` dá `{error, {badmatch, {error, enoent}}}`.
+- Se nenhuma cláusula servir aos argumentos, continua sendo uma exceção, porque o engano é de quem chamou.
+- **Use onde o erro vem de fora,** como ler um arquivo ou um texto recebido. O lugar do erro no código se perde, e um defeito do programa, como uma função que não existe, também vira `{error, undef}`. No resto, deixe o processo falhar e o supervisor reiniciá-lo.
+- **Não use em uma função que responde uma rota do `kylix_flash`.** O `abort` é uma exceção, e deixaria de funcionar. Use nas funções que ela chama.
 
 ## 4. Funções depois do valor
 
@@ -335,6 +372,8 @@ Tempo por elemento, medido em 25/12/2026:
 | `\|>` com `_` | `Valor.funcao()` já dá a mesma ordem de leitura |
 | `#{nome:, idade:}` | Esconde a ligação entre a chave `nome` e a variável `Nome` |
 | Nomes com `?` e `!` no fim | São as macros e o envio de mensagens do Erlang |
+| `endscope`, em que a função que abre um recurso diz quem o fecha | Quem lê a chamada não vê que algo será fechado. E o tradutor não tem como saber se o recurso ainda será usado, guardado em um processo ou devolvido. O `defer` faz o mesmo à vista |
+| Operadores com outro sentido, modelos e apelidos de módulos | Escondem o que é chamado |
 | `0 =< X < 10` | `X in 0..<10` |
 | `7...9`, sem o último | Um ponto a mais passa despercebido. Use `7..<9` |
 | `L[1:5]` | Listas começam em 1 e binários em 0. Use `take`, `drop` e `slice` |

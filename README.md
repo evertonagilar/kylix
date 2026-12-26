@@ -110,6 +110,8 @@ Nota in 7..10                                    % comparações, também em gua
 Papel not in [admin, editor]
 Total > 100 ? ~"grátis" : ~"R$ 15"               % uma escolha
 
+defer file:close(F),                             % feito no fim, com ou sem erro
+
 lists:map(X -> X * 2, Numeros)                   % funções curtas
 Pedidos.filter(P -> P.pago).map(P -> P.total).sum()
 
@@ -120,7 +122,7 @@ Pedidos.filter(P -> P.pago).map(P -> P.total).sum()
  select P.cliente]
 ```
 
-Também dá para dar valores padrão aos argumentos (`conectar(Host, Porta ?= 5432)`), criar funções para os seus tipos (`Pedido.total()`) e escrever leitores de texto com um bloco `grammar`. O guia completo, com as regras e o custo de cada forma, é [A linguagem `.ks`](docs/SINTAX_SUGAR.md).
+Também dá para dar valores padrão aos argumentos (`conectar(Host, Porta ?= 5432)`), transformar exceções em `{error, Motivo}` (`safecall`), criar funções para os seus tipos (`Pedido.total()`) e escrever leitores de texto com um bloco `grammar`. O guia completo, com as regras e o custo de cada forma, é [A linguagem `.ks`](docs/SINTAX_SUGAR.md).
 
 O `.ks` é traduzido para Erlang comum antes de compilar. Para ver o resultado, ou usá-lo com `erlc`, `rebar3` e o Erlang oficial:
 

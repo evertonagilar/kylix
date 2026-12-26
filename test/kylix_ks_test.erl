@@ -150,7 +150,8 @@ mistakes() -> [
     {"a(L) -> #{from X in L select X}.", {1, 23, "a map needs select Key => Value"}}, {"a(L) -> [from X in L limit 1 limit 2 select X].", {1, 30, "there are two limit"}}, {"a(L) -> [from X in L let {A} = X select A].", {1, 22, "let is written as"}},
     {"a(L) -> [from X in L select X where X].", {1, 31, "select is the last part"}}, {"a(L) -> [from X in L orderby , select X].", {1, 9, "the query has no select"}},
     {"a(X) when X in B -> 1.", {1, 13, "in a guard, in needs"}}, {"a(X) when X === 1..2 -> 1.", {1, 18, "a range in a guard needs in"}}, {"a(X) when X ? true : false -> 1.", {1, 13, "? is not for guards"}},
-    {"a(X) -> X ? 1.", {1, 11, "? needs its :"}}, {"a(X) -> X ? : 1.", {1, 11, "a value is missing"}}, {"a() -> 1...3.", {1, 9, "there is no ..."}}, {"a() -> (1..).", {1, 10, "a range needs its two ends"}}, {"a(X) -> #{X, }.", {1, 10, "a value is missing"}},
+    {"a(X) -> X ? 1.", {1, 11, "? needs its :"}}, {"a(X) -> X ? : 1.", {1, 11, "a value is missing"}}, {"a(X) -> defer b(X).", {1, 9, "defer needs something after it"}}, {"a(1) -> 1; a(X) safecall -> X.", {1, 17, "safecall is for all the clauses"}}, {"a(X) safecall -> .", {1, 6, "there is nothing after safecall"}},
+    {"a() -> 1...3.", {1, 9, "there is no ..."}}, {"a() -> (1..).", {1, 10, "a range needs its two ends"}}, {"a(X) -> #{X, }.", {1, 10, "a value is missing"}},
     {"a(X ?= 1, Y) -> X.", {1, 2, "the arguments with ?= Value are the last"}}, {"a(X ?= 1) -> X; a(Y) -> Y.", {1, 2, "?= is for a function of one clause"}}, {"a() -> 2. a(X ?= 1) -> X.", {1, 1, "a/0 is written here already"}},
     {"-use_helper([ks_none]).", {1, 12, "there is no ks_none.ks"}}, {"-use_helper([lists]).", {1, 12, "lists has no -type_helper"}}].
 
@@ -166,11 +167,22 @@ whole() ->
     ok = load("%% A comment: ~f\"{{x}}\n-module(ks_whole).\n-export([adult/1, page/1]).\n-record(r, {a :: integer()}).\n-spec adult(map()) -> boolean().\n"
         "adult(P) when P.age >= 18, P.address.city =/= none -> true;\nadult(_) -> false.\n"
         "page(R) -> {R#r.a, ~h\"\"\"\n    <a href=\"/\">\n      {{R#r.a}}\n    </a>\n    \"\"\"}.\n", "ks_whole"),
+    ok = load("-module(ks_defer).\n-export([a/1, b/1, c/1, n/1, m/1, m/2, l/1, defer/1]).\ndefer(X) -> defer (X), [defer, X].\nlog(X) -> put(log, [X | get(log)]), X.\nrun(F) -> put(log, []), R = (catch F()), {case R of {'EXIT', {E, _}} -> E; _ -> R end, lists:reverse(get(log))}.\n"
+        "a(X) -> run(fun() -> a1(X) end).\na1(X) ->\n    log(open1),\n    defer log(close1), % first\n    log(open2),\n    defer log(X in [2] ? two : close2),\n    catch log(work),\n    X = 1,\n    log(done)\n    % the end\n    .\n"
+        "b(X) -> run(fun() -> case X of 1 when X in 1..2 -> defer log(one), log(in), y; _ -> defer log(other), z end, log(after_case) end).\n"
+        "c(X) -> run(fun() -> try defer log(c), log(d), X = 1 of V -> log(V) catch _:_ -> log(e) after log(f) end end).\n"
+        "n(B) when is_binary(B) safecall -> binary_to_integer(B);\nn({A, B}) -> A / B;\nn(X) when X in [ok, error] -> {X, X};\nn(X) -> throw(X).\n"
+        "m(X, Y ?= 2) safecall ->\n    defer put(n, closed),\n    X / Y.\nl(X) safecall when X > 1 -> X.\n", "ks_defer"),
     ok = load("-module(ks_defaults).\n-export([open/1, open/2, open/3, b/0, c/0, d/1]).\n-type day() :: 1..7.\n-type l() :: [a, ...].\n-spec d(day()) -> l().\nd(_) -> [a].\n"
         "%% One\n-spec open(any(), integer(), any()) -> tuple().\nopen(Host, Port ?= 5432, % the port\n     Limit ?= Port * 2) when Port in 1..9999 ->\n    {Host, Port, Limit}.\n"
         "b() -> {open(a), open(a, 1), open(a, 1, 1), a.open()}.\nc() -> pair().\npair({A, _} ?= {1, 2}, _ ?= 1 > 2 ? x : y) -> A.\n", "ks_defaults"),
     {ok, Ranged} = kylix_ks:string("a(T) -> [from {K, V} in ets(T) where K in 1..9, V not in [a] select V].", "x.ks"),
-    [{"defaults", {{a, 5432, 10864}, {a, 1, 2}, {a, 1, 1}, {a, 5432, 10864}}, ks_defaults:b()},
+    [{"defer", [{done, [open1, open2, work, done, close2, close1]}, {{badmatch, 1}, [open1, open2, work, two, close1]}], [ks_defer:a(X) || X <- [1, 2]]},
+     {"defer in a case", [{after_case, [in, one, after_case]}, {after_case, [other, after_case]}], [ks_defer:b(X) || X <- [1, 3]]},
+     {"defer in a try", [{1, [d, c, 1, f]}, {e, [d, c, e, f]}], [ks_defer:c(X) || X <- [1, 2]]},
+     {"safecall", [{ok, 12}, {error, badarg}, {ok, 2.0}, {error, badarith}, {ok, ok}, {error, error}, {error, x}], [ks_defer:n(X) || X <- [<<"12">>, <<"a">>, {4, 2}, {1, 0}, ok, error, x]]},
+     {"safecall and defer", {{ok, 2.0}, {error, badarith}, closed, {ok, 2}}, {ks_defer:m(4), ks_defer:m(4, 0), get(n), ks_defer:l(2)}},
+     {"defaults", {{a, 5432, 10864}, {a, 1, 2}, {a, 1, 1}, {a, 5432, 10864}}, ks_defaults:b()},
      {"a range of a table", match, re:run(Ranged, "\\[\\{'>=', '\\$1', \\{const, 1\\}\\}, \\{'=<', '\\$1', \\{const, 9\\}\\}\\]|\\[\\{'=<', '\\$1', \\{const, 9\\}\\}, \\{'>=', '\\$1', \\{const, 1\\}\\}\\]", [{capture, none}])},
      {"what a table is asked for", match, re:run(Asked, "\\[\\{\\{\\{X, '\\$1'\\}, '\\$2'\\}, \\[\\{'>', '\\$2', \\{const, 1\\}\\}\\], \\['\\$_'\\]\\}\\]", [{capture, none}])},
      {"guards", [true, false, false], [ks_whole:adult(P) || P <- [#{age => 18, address => #{city => x}}, #{age => 3, address => #{city => x}}, #{}]]},
@@ -204,7 +216,7 @@ lines() ->
         {"a(X) ->\n  _ = ~f\"\"\"\n  a\n  b\\\\n\n  \"\"\",\n  {X, Y}.", 9}, {"a(X) ->\n  _ = ~f\"a\n b {{X}}\n\",\n  Y.", 8}, {"a(X) -> _ = ~f\"\\n\\n{{X}}\",\n  Y.", 5},
         {"a(X) ->\n  X.lists:map(Y -> Y)\n    .map(Y ->\n      Z).", 7}, {"a(X) ->\n  [from Y in X\n   where Z\n   select Y].", 6}, {"a(X) ->\n  [from Y in X\n   let W = Y\n   orderby W limit 1\n   select Z].", 8},
         {"a(X) ->\n  #{from Y in X\n   groupby Y\n   select 1},\n  Z.", 8}, {"a(X) ->\n  _ = X.b\n   ?? {X},\n  Z.", 7},
-        {"a(X) ->\n  _ = X > 1\n   ? a\n   : b,\n  Z.", 8}, {"a(X) ->\n  _ = X in [1,\n   2], _ = #{a, % x\n   b\n  },\n  Z.", 9}, {"a(X,\n  Y ?= {1,\n  2},\n  W ?= 3 % x\n  ) ->\n  {X, Y, W, Z}.", 9}, {"a(X) when X\n  in 1..\n  2 ->\n  Z.", 7}]].
+        {"a(X) ->\n  _ = X > 1\n   ? a\n   : b,\n  Z.", 8}, {"a(X) ->\n  _ = X in [1,\n   2], _ = #{a, % x\n   b\n  },\n  Z.", 9}, {"a(X,\n  Y ?= {1,\n  2},\n  W ?= 3 % x\n  ) ->\n  {X, Y, W, Z}.", 9}, {"a(X) ->\n  defer\n   b(Y),\n  X.", 6}, {"a(X) ->\n  defer ok,\n  X,\n  Z.", 7}, {"a(X) safecall ->\n  defer ok,\n  X; %a\na(_) ->\n  Z.", 8}, {"a(X) when X\n  in 1..\n  2 ->\n  Z.", 7}]].
 
 %% Only the sugars change. One of each eight files of OTP, or all of them with KS_ALL.
 unchanged(Root) ->

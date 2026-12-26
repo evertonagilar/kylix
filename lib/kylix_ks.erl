@@ -12,6 +12,8 @@
 %%%   X in 1..10   Role not in [a, b]      comparisons, in guards too; 1..10 alone is a list
 %%%   Ok ? A : B   #{a, b}                case Ok of ... end; a set, #{a => [], b => []}
 %%%   f(X, Y ?= 1) -> ...                 f(X) -> f(X, 1). before it
+%%%   defer file:close(F), ...            try ... after file:close(F) end
+%%%   f(X) safecall -> ...                {ok, Value} or {error, Reason}, and never an exception
 %%%   grammar ... end.                    -grammar(...) of kylix_grammar
 %%%
 %%% It becomes Erlang, that any Erlang/OTP 27 or later compiles. Only these
@@ -42,7 +44,7 @@ string(Text, File) ->
     case scan(grammar(Text)) of
         {ok, Tokens} ->
             try
-                Forms = lists:append([defaults(tree(F)) || F <- forms(Tokens, [])]),
+                Forms = lists:append([[safecall(D) || D <- defaults(tree(F))] || F <- forms(Tokens, [])]),
                 once(Forms),
                 {Type, Exports} = own_type(Forms),
                 S0 = #{used => [], next => 1, params => [], functions => maps:without(Exports, functions(Forms)),
@@ -264,7 +266,7 @@ grammar_transform(Forms) ->
 infix(Form) ->
     case attribute(Form) of
         {define, Before, {group, Open, Inside, Close}, After} -> Before ++ [{group, Open, level(Inside, false, define), Close} | After];
-        _ -> case skip(Form) of [{'-', _} | _] -> Form; _ -> level(Form, false, code) end
+        _ -> case skip(Form) of [{'-', _} | _] -> Form; _ -> level(defers(Form, []), false, code) end
     end.
 
 %% Guard: whether it is in one, where only some of Erlang is allowed.
@@ -292,7 +294,8 @@ deep([{group, {O, _} = Open, Inside, Close} | T], Guard, Where) ->
             {Space, [From | Rest]} = lists:splitwith(fun is_space/1, Inside),
             [{_, _, First} | Clauses] = clauses(Rest, from, place(From), [], false),
             Space ++ [From | First] ++ lists:append([[token(W, At) | level(Es, false, Where1)] || {W, At, Es} <- Clauses]);
-        false -> level(Inside, Guard orelse O =:= 'if', Where1)
+        false when Where1 =/= define, O =/= '(', O =/= '[', O =/= '{', O =/= '<<' -> level(defers(Inside, []), Guard orelse O =:= 'if', Where1);
+        false -> level(Inside, Guard, Where1)
     end,
     [{group, Open, New, Close} | deep(T, Guard, Where)];
 deep([E | T], Guard, Where) -> [E | deep(T, Guard, Where)];
@@ -489,6 +492,98 @@ defaults(Form) ->
             end;
         _ -> [Form]
     end.
+
+%% defer Close, Rest is Defer@ = fun() -> Close end, try Rest after Defer@() end, so that the lines stay. Rest goes to
+%% the end of the body where it is: the one of a function, or of a clause of a case.
+defers([{atom, _, defer} = E, Space | T] = Es, Acc) ->
+    Starts = case skip(Acc) of [] -> true; [{K, _} | _] -> K =:= ',' orelse K =:= '->'; _ -> false end,
+    HasValue = case skip(T) of
+        [{group, {O, _}, _, _} | _] -> O =/= '(';
+        [{K1, _} | _] -> lists:member(K1, ['?', '#', 'fun', 'catch']);
+        [{K1, _, _} | _] -> lists:member(K1, [var, atom]);
+        _ -> false
+    end,
+    case Starts andalso is_space(Space) andalso HasValue of
+        true ->
+            {L, C} = At = place(E),
+            {Close, After} = lists:splitwith(fun(X) -> not lists:member(element(1, X), [',', ';', dot, 'of', 'after']) end, T),
+            {Rest, Tail} = case After of [{',', _} | T1] -> body(T1, []); _ -> {[], []} end,
+            {Spaces, Rest1} = lists:splitwith(fun is_space/1, lists:reverse(Rest)),
+            Rest1 =/= [] orelse fail(At, "defer needs something after it: it is done when the rest ends", []),
+            Var = {var, list_to_atom("Defer@" ++ integer_to_list(L) ++ "@" ++ integer_to_list(C))},
+            Fun = {group, token('fun', At), [none(At)] ++ tokens([space, '->'], At) ++ [Space | Close] ++ [space()], token('end', At)},
+            Try = {group, token('try', At), lists:reverse(Rest1, tokens([space, 'after', space, Var], At) ++ [none(At), space()]), token('end', At)},
+            lists:reverse(Acc, tokens([Var, space, '='], At) ++ [space(), Fun, hd(After), space(), Try | lists:reverse(Spaces)]) ++ defers(Tail, []);
+        false -> defers(tl(Es), [E | Acc])
+    end;
+defers([E | T], Acc) -> defers(T, [E | Acc]);
+defers([], Acc) -> lists:reverse(Acc).
+
+none(At) -> {group, token('(', At), [], token(')', At)}.
+
+%% What is left of a body, and what is after it. A catch after a comma is of an expression.
+body([{K, _} | _] = Es, Acc) when K =:= ';'; K =:= dot; K =:= 'of'; K =:= 'after'; K =:= 'else' -> {lists:reverse(Acc), Es};
+body([{'catch', _} = E | T] = Es, Acc) ->
+    case skip(Acc) of
+        [Last | _] -> case ends(Last) of true -> {lists:reverse(Acc), Es}; false -> body(T, [E | Acc]) end;
+        [] -> body(T, [E | Acc])
+    end;
+body([E | T], Acc) -> body(T, [E | Acc]);
+body([], Acc) -> {lists:reverse(Acc), []}.
+
+%% f(X) safecall -> Body. It is for all the clauses, and is written in the first.
+safecall(Form) ->
+    case clause(Form) of
+        {Head, At, Arrow, Body, Rest} when At =/= none -> Head ++ [Arrow | safe(Body, At)] ++ safecall(Rest, At);
+        {_, none, _, _, Rest} -> unsafe(Rest), Form;
+        none -> Form
+    end.
+
+safecall([], _) -> [];
+safecall(Rest, At) ->
+    case clause(Rest) of
+        {Head, _, Arrow, Body, Rest1} -> Head ++ [Arrow | safe(Body, At)] ++ safecall(Rest1, At);
+        none -> Rest
+    end.
+
+unsafe(Rest) ->
+    case clause(Rest) of
+        {_, none, _, _, Rest1} -> unsafe(Rest1);
+        {_, At, _, _, _} -> fail(At, "safecall is for all the clauses, and goes in the first one", []);
+        none -> ok
+    end.
+
+%% {Head without the word, its place or none, ->, Body, Rest}
+clause(Form) ->
+    case skip(Form) of
+        [{'-', _} | _] -> none;
+        _ ->
+            case lists:splitwith(fun(E) -> element(1, E) =/= '->' end, Form) of
+                {Head, [Arrow | T]} ->
+                    {Body, Rest} = lists:splitwith(fun(E) -> element(1, E) =/= ';' andalso element(1, E) =/= dot end, T),
+                    {Head1, At} = without(Head, []),
+                    {Head1, At, Arrow, Body, Rest};
+                _ -> none
+            end
+    end.
+
+without([{atom, _, safecall} = E | T], [Space, Last | Acc] = All) ->
+    case is_space(Space) andalso ends(Last) of
+        true -> {lists:reverse(Acc, [Last | T]), place(E)};
+        false -> without(T, [E | All])
+    end;
+without([E | T], Acc) -> without(T, [E | Acc]);
+without([], Acc) -> {lists:reverse(Acc), none}.
+
+safe(Body, At) ->
+    {Spaces, Body1} = lists:splitwith(fun is_space/1, lists:reverse(Body)),
+    Body1 =/= [] orelse fail(At, "there is nothing after safecall ->", []),
+    Name = {helper, erl_anno:set_text("'~safe'", erl_anno:new(At)), safe},
+    Value = [Name, {group, token('(', At), [{group, token('begin', At), lists:reverse(Body1, [space()]), token('end', At)}], token(')', At)}],
+    Reason = {var, 'Reason@'},
+    Catch = tokens([space, 'catch', space, {var, '_'}, ':', Reason, space, '->', space], At)
+        ++ [{group, token('{', At), tokens([{atom, error}, ',', space, Reason], At), token('}', At)}, space()],
+    [space(), {group, token('try', At), [space() | Value] ++ Catch, token('end', At)} | lists:reverse(Spaces)].
 
 %% f(X ?= 1) makes f/0, that can not be there too. Of two equal functions without ?=, the compiler tells.
 once(Forms) ->
@@ -1227,6 +1322,10 @@ helper(in) ->
     "'~in'(X, L) when is_list(L) -> lists:member(X, L);\n"
     "'~in'(X, M) when is_map(M) -> is_map_key(X, M);\n"
     "'~in'(X, B) when is_binary(B) -> binary:match(B, X) =/= nomatch.\n";
+helper(safe) ->
+    "'~safe'({ok, _} = V) -> V;\n"
+    "'~safe'({error, _} = V) -> V;\n"
+    "'~safe'(V) -> {ok, V}.\n";
 helper(within) -> "'~within'(X, A, B) -> X >= A andalso X =< B.\n";
 helper(below) -> "'~below'(X, A, B) -> X >= A andalso X < B.\n";
 helper(range) ->

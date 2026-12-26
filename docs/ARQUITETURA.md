@@ -262,7 +262,7 @@ ola.ks ──kylix_ks──▶ ola.erl ──▶ kylix_beam (kylix build)
 
 1. O `erl_scan` do OTP separa o texto em tokens, guardando o texto de cada um. Ele lê um sigil desconhecido como texto cru, e um `\"` o encerraria. Por isso `hide/3` põe um `~b`, do mesmo tamanho, no lugar de cada `~f` e `~h`, e `show/2` devolve os nomes.
 2. `tree/1` junta em um grupo o que está entre `( )`, `[ ]`, `{ }`, `<< >>` e entre uma palavra como `case` e o seu `end`. O que não tem par, como em um pedaço de expressão dentro de uma macro, continua solto.
-3. `defaults/1` escreve as funções que o `?=` pede, e `infix/1` resolve `in`, as faixas, `? :` e os conjuntos. São as formas que unem mais do que os dois valores vizinhos, e por isso são trocadas na árvore, antes do resto: primeiro se corta onde uma expressão termina (`,`, `;`, `->`, `=`), depois no `?` e no `:`, depois nas comparações. Assim o resultado respeita a precedência do Erlang. `infix/1` também sabe o que está em uma guarda, onde `X in [a, b]` precisa virar comparações.
+3. `defaults/1` escreve as funções que o `?=` pede, `safecall/1` envolve o corpo das cláusulas, `defers/2` põe o resto de um corpo em um `try`, e `infix/1` resolve `in`, as faixas, `? :` e os conjuntos. São as formas que unem mais do que os dois valores vizinhos, e por isso são trocadas na árvore, antes do resto: primeiro se corta onde uma expressão termina (`,`, `;`, `->`, `=`), depois no `?` e no `:`, depois nas comparações. Assim o resultado respeita a precedência do Erlang. `infix/1` também sabe o que está em uma guarda, onde `X in [a, b]` precisa virar comparações.
 4. `walk/4` percorre a árvore e copia tudo que não é açúcar, espaços e comentários inclusive. `operand/2` acha onde um valor começa e `after_it/4` segue o que vem depois dele: `.campo`, `.funcao(...)`, `?.`, `??`, `(...)`, `#{...}`.
 5. Um texto vira um único binário, como `<<"Olá, "/utf8, ('~f'(map_get(nome, P)))/binary>>`. Ele é alocado uma vez, no tamanho certo.
 6. As quebras de linha do texto original são mantidas, e o arquivo começa com `-file("ola.ks", 0)`. Assim os erros e o rastro de pilha apontam para a linha certa do `.ks`. A coluna não vale em linhas com açúcar, e o `kylix build` não a mostra.
@@ -272,6 +272,7 @@ ola.ks ──kylix_ks──▶ ola.erl ──▶ kylix_beam (kylix build)
 Um açúcar que trocasse partes de lugar mudaria as linhas dos erros. Por isso:
 
 - **O valor é sempre o primeiro argumento.** `L.map(F)` não vira `lists:map(F, L)`, que inverteria os dois, e sim `'.map'(L, F)`, uma função de apoio. Isso também mantém a ordem em que as partes são calculadas.
+- **O `defer` fica onde está.** `defer E, Resto` vira `Defer@7@5 = fun() -> E end, try Resto after Defer@7@5() end`. Os números são a linha e a coluna.
 - **O `select` fica no fim.** `[from X in L select E]`, em várias linhas, vira `[V@1 || X <- L, V@1 <- [E]]`. Em uma linha só, `E` vai para a frente, sem a variável.
 - **`limit` e `offset`** são a exceção, porque ficam antes da lista. Eles têm de caber em uma linha.
 
