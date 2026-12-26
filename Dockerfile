@@ -51,7 +51,7 @@ RUN set -e; L=otp/lib/kylix-1.0.5; mkdir -p $L/ebin $L/src; cp libs/*.ks erl/kyl
 
 # The official Erlang, for the suites that compare with it.
 FROM otp-base AS test-env
-RUN apt-get update && apt-get install -y --no-install-recommends git curl python3 procps ca-certificates
+RUN apt-get update && apt-get install -y --no-install-recommends git curl procps ca-certificates
 
 # The C program of the odbc application. Built on the oldest C library that has to run it.
 FROM ubuntu:24.04 AS odbc
