@@ -14,13 +14,16 @@
 %% docs/PLANO.md has the rest.
 -module(kylix_plan).
 
--export([open/2, run/1, replace/1, call/2, attempt/2, named/2, exec/3, write/2, file/3, strings/1]).
+-export([open/2, end_of_input/1, window/3, more/2, run/1, replace/1, call/2, attempt/2, named/2, exec/3, write/2, file/3, strings/1]).
 -export_type([plan/0, step/0, argument/0, option/0]).
 
 -type argument() :: integer() | binary() | {result, term()} | {struct, [binary() | {at, binary()}]}.
 -type step() :: fork | {call | attempt, atom(), [argument()]} | {named, term(), step()}.
 -type plan() :: [step() | plan()].
--type option() :: replace | binary | stream | exit_status | eof | in | out | stderr_to_stdout | {packet, 1 | 2 | 4} | {line, pos_integer()}.
+%% stderr      the error output comes apart, as {P, {stderr, Binary}}
+%% {pty, File}  the program gets a terminal, made by this ptmx, usually /dev/ptmx
+%% {active, N}  only N messages come, and then as many as more/2 says. A program that has more to say waits
+-type option() :: stderr | {pty, file:name_all()} | {active, non_neg_integer()} | replace | binary | stream | exit_status | eof | in | out | stderr_to_stdout | {packet, 1 | 2 | 4} | {line, pos_integer()}.
 
 %% --- Steps ---
 
@@ -71,6 +74,18 @@ open(Plan, Options) ->
     try apply(erlang, open_port, [{plan, Ready}, Options])
     catch error:{plan, N, Why} -> error({plan, lists:nth(N, Steps), Why})
     end.
+
+%% The program reads the end of its input, after all that was sent, and its output still comes.
+-spec end_of_input(port()) -> ok.
+end_of_input(P) -> _ = erlang:port_control(P, 1, []), ok.
+
+%% The size of the terminal, of the option pty.
+-spec window(port(), Rows :: non_neg_integer(), Columns :: non_neg_integer()) -> ok.
+window(P, Rows, Columns) -> _ = erlang:port_control(P, 2, <<Rows:16, Columns:16>>), ok.
+
+%% With {active, _}: N more messages may come.
+-spec more(port(), pos_integer()) -> ok.
+more(P, N) -> _ = erlang:port_control(P, 3, <<N:32>>), ok.
 
 %% Does the plan and waits for its end, for the ones that do not become a program that stays.
 -spec run(plan()) -> {non_neg_integer(), Output :: binary()}.

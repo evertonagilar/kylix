@@ -42,6 +42,24 @@ O programa **só recebe o ambiente dado em `exec`**; nada vem da VM.
 
 `run(Plano)` faz o plano, espera o fim e devolve `{Código, Saída}`.
 
+## Canais
+
+Além das opções comuns de uma porta:
+
+| Opção | Efeito |
+|---|---|
+| `stderr` | A saída de erros chega separada, como `{P, {stderr, Bin}}` |
+| `{pty, Arquivo}` | O programa ganha um terminal, feito por esse `ptmx`. O comum é `/dev/ptmx` |
+| `{active, N}` | Só chegam N mensagens. Um programa que tem mais a dizer espera, e a memória não cresce |
+
+| Função | Efeito |
+|---|---|
+| `end_of_input(P)` | O programa lê o fim da entrada depois do que já foi enviado, e a saída continua chegando |
+| `more(P, N)` | Com `{active, _}`, podem chegar mais N mensagens |
+| `window(P, Linhas, Colunas)` | O tamanho do terminal |
+
+O código de saída só chega depois do fim das duas saídas. Com `pty`, faça antes do programa `call(setsid, [])` e `call(ioctl, [0, 16#540E, 0])`: sem isso Ctrl+C não chega a ele.
+
 ## No lugar da VM
 
 `replace(Plano)` faz o plano no próprio processo da VM, que deixa de existir. O número do processo, o terminal e a entrada continuam os mesmos. Serve para um programa se colocar em outro *namespace* logo ao iniciar, sem deixar uma segunda VM na memória: o último passo executa `/proc/self/exe` de novo. Nada é encerrado em ordem, então chame antes de começar qualquer trabalho. Se um passo falhar, o erro vai para a saída de erros e o processo termina com 127.

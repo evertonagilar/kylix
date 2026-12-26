@@ -273,6 +273,7 @@ Para desfazer, apague os cinco links de `~/.local/bin` e o link `~/.local/lib/er
 | [Sites com `kylix_flash`](docs/FLASH.md) | [Desenvolver o Kylix](docs/DESENVOLVIMENTO.md) |
 | [Controladores com `kylix_reconcile`](docs/RECONCILE.md) | |
 | [Programas isolados com `kylix_plan`](docs/PLANO.md) | |
+| [Avisos de arquivos com `kylix_events`](docs/EVENTOS.md) | |
 | [Bibliotecas e versões](docs/DEPENDENCIAS.md) | [Como o executável funciona](docs/EXECUTAVEL.md) |
 | [Tipos e avisos](docs/TIPOS.md) | [Como as listas são guardadas](docs/LISTAS.md) |
 | [Gramáticas](docs/GRAMATICA.md) | |

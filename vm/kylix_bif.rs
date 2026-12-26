@@ -9158,6 +9158,11 @@ pub mod inet_drv {
                     s.program = Some(p);
                     s
                 }),
+                ("events", _) if v.len() == 2 => port_program::events(self, opts).map(|p| {
+                    let mut s = Sock::new(Kind::Program, "events", pid);
+                    s.program = Some(p);
+                    s
+                }),
                 ("fd", _) => port_program::descriptors(self, &v[1..], opts).map(|(name, p)| {
                     let mut s = Sock::new(Kind::Program, &name, pid);
                     s.program = Some(p);
@@ -9215,7 +9220,7 @@ pub mod inet_drv {
             if nosuspend && s.output.len() >= BUSY { return Ok(None); }
             s.sent.add(b.len());
             s.output.extend(data);
-            self.program_ready(id, false, true);
+            self.program_ready(id, None, true);
             // The caller waits while the queue is long, or for the signal of a port that failed.
             if let Some(s) = self.sockets.get_mut(&id).filter(|s| s.output.len() >= BUSY) {
                 if let Some(&idx) = self.pid_to_idx.get(&pid) {
@@ -9250,13 +9255,35 @@ pub mod inet_drv {
             }
         }
 
-        fn program_ready(&mut self, id: u64, readable: bool, writable: bool) {
+        /// erlang:port_control/3 of a plan (1: the input ends, 2: the size of the terminal, 3: how many more
+        /// messages may come) or of events (4: one more file, 5: one less).
+        fn program_control(&mut self, id: u64, cmd: i128, b: &[u8]) -> Result<Term, Exc> {
+            use port_program::Source;
+            let s = self.sockets.get_mut(&id).unwrap();
+            let p = s.program.as_mut().unwrap();
+            let fd = p.stdout.as_ref().map_or(-1, |f| f.as_raw_fd());
+            let number = || b.get(..4).map(|n| u32::from_be_bytes(n.try_into().unwrap()));
+            let result = match (&p.source, cmd, number()) {
+                (Source::Plan, 1, _) => { p.ending = true; if s.output.is_empty() { p.stdin = None; } 0 }
+                (Source::Plan, 2, Some(n)) => port_program::window(fd, (n >> 16) as u16, n as u16),
+                (Source::Plan, 3, Some(n)) => { p.credit = Some(p.credit.unwrap_or(0).saturating_add(n)); 0 }
+                (Source::Events, 4, Some(mask)) => port_program::watch(fd, mask, &b[4..]),
+                (Source::Events, 5, Some(n)) => port_program::unwatch(fd, n as c_int),
+                _ => return Err(self.make_error("badarg")),
+            };
+            if result < 0 { return Err(self.make_error(last())); }
+            Ok(packet::data(&result.to_be_bytes(), true))
+        }
+
+        /// readable: whether it is the error output that has something.
+        fn program_ready(&mut self, id: u64, readable: Option<bool>, writable: bool) {
             let Some(s) = self.sockets.get_mut(&id) else { return };
             let p = s.program.as_mut().unwrap();
             if writable {
                 let failed = p.stdin.as_ref().and_then(|f| flush(f.as_raw_fd(), &mut s.output).err());
                 let waiting = if failed.is_some() || s.output.len() < BUSY / 2 { std::mem::take(&mut p.waiting) } else { vec![] };
                 if failed.is_some() { s.output.clear(); p.stdin = None; }
+                if p.ending && s.output.is_empty() { p.stdin = None; }
                 let descriptor = p.descriptor;
                 self.wake_writers(waiting);
                 if let (Some(e), true) = (failed, descriptor) {
@@ -9265,25 +9292,34 @@ pub mod inet_drv {
                     return;
                 }
             }
-            if !readable { return; }
+            let Some(errors) = readable else { return };
             let Some(p) = self.sockets.get_mut(&id).and_then(|s| s.program.as_mut()) else { return };
-            let Some(f) = &p.stdout else { return };
+            let Some(f) = (if errors { &p.stderr } else { &p.stdout }) else { return };
             // SAFETY: it stays open, for `p` has it.
             let mut f = std::mem::ManuallyDrop::new(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(f.as_raw_fd()) });
             let mut buf = [0u8; READ_CHUNK];
+            let mut said = vec![];
             let ended = match std::io::Read::read(&mut *f, &mut buf) {
                 Ok(0) => true,
                 Ok(n) => {
                     let s = self.sockets.get_mut(&id).unwrap();
                     s.received.add(n);
-                    s.input.extend(&buf[..n]);
+                    if errors { said.extend(&buf[..n]); } else { s.input.extend(&buf[..n]); }
                     false
                 }
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => false,
                 Err(_) => true,
             };
             let s = self.sockets.get_mut(&id).unwrap();
-            if ended { s.program.as_mut().unwrap().stdout = None; }
+            let p = s.program.as_mut().unwrap();
+            if ended { if errors { p.stderr = None; } else { p.stdout = None; } }
+            if !ended { p.credit = p.credit.map(|n| n.saturating_sub(1)); }
+            if errors && !ended {
+                let msg = Term::tuple(vec![Term::Port(id), Term::tuple(vec![Term::Atom(self.intern("stderr")), packet::data(&said, true)])]);
+                let owner = self.sockets[&id].owner;
+                let _ = self.send_msg(&Term::Pid(owner), msg);
+                return;
+            }
             let (owner, mut input, program) = (s.owner, std::mem::take(&mut s.input), s.program.take().unwrap());
             while let Some(d) = program.unframe(self, &mut input, ended) {
                 let msg = Term::tuple(vec![Term::Port(id), Term::tuple(vec![self.atom("data"), d])]);
@@ -9292,7 +9328,7 @@ pub mod inet_drv {
             let s = self.sockets.get_mut(&id).unwrap();
             s.input = input;
             s.program = Some(program);
-            if ended { self.program_ended(id); }
+            if ended && self.sockets.get(&id).is_some_and(|s| s.program.as_ref().unwrap().quiet()) { self.program_ended(id); }
         }
 
         /// The output ended or the program exited: report the status, then eof or exit.
@@ -9328,7 +9364,7 @@ pub mod inet_drv {
             }
             // With no output left to read, only the exit status is outstanding.
             let ended: Vec<u64> = self.sockets.iter()
-                .filter(|(_, s)| s.program.as_ref().is_some_and(|p| p.exit_status && p.stdout.is_none())).map(|(id, _)| *id).collect();
+                .filter(|(_, s)| s.program.as_ref().is_some_and(|p| p.exit_status && p.quiet())).map(|(id, _)| *id).collect();
             for id in ended { self.program_ended(id); }
             self.inet.children.retain_mut(|c| c.ended().is_none());
         }
@@ -9452,6 +9488,7 @@ pub mod inet_drv {
         }
 
         pub fn inet_control(&mut self, pid: u64, id: u64, cmd: i128, b: &[u8]) -> Result<Term, Exc> {
+            if self.sockets.get(&id).is_some_and(|s| s.program.is_some()) { return self.program_control(id, cmd, b); }
             if !self.sockets.get(&id).is_some_and(|s| matches!(s.kind, Kind::Tcp | Kind::Udp)) || cmd < MAGIC { return Err(self.make_error("badarg")); }
             let (tag, bytes) = match self.inet_request(pid, id, cmd - MAGIC, b) {
                 Ok(data) => (1, data),
@@ -9930,8 +9967,9 @@ pub mod inet_drv {
             for (id, s) in &self.sockets {
                 if let Some(p) = &s.program {
                     // The end of a program matters after the end of its output.
-                    let end = p.child.as_ref().filter(|_| p.exit_status && p.stdout.is_none()).and_then(|c| c.end.as_ref());
-                    let ends = [(end, 0), (p.stdin.as_ref().filter(|_| !s.output.is_empty()), POLLOUT), (p.stdout.as_ref().filter(|_| !self.behind(s.owner)), POLLIN)];
+                    let end = p.child.as_ref().filter(|_| p.exit_status && p.quiet()).and_then(|c| c.end.as_ref());
+                    let wanted = p.credit.map_or_else(|| !self.behind(s.owner), |n| n > 0);
+                    let ends = [(end, 0), (p.stdin.as_ref().filter(|_| !s.output.is_empty()), POLLOUT), (p.stdout.as_ref().filter(|_| wanted), POLLIN), (p.stderr.as_ref().filter(|_| wanted), POLLIN)];
                     for (fd, events) in ends { if let Some(fd) = fd { fds.push(PollFd { fd: fd.as_raw_fd(), events: if events == 0 { POLLIN } else { events }, revents: 0 }); ids.push(*id); } }
                 }
                 let Some(fd) = &s.fd else { continue };
@@ -9960,7 +9998,8 @@ pub mod inet_drv {
                     // Errors and hangups surface through the next read or write.
                     let failed = p.revents & !(POLLIN | POLLOUT) != 0;
                     if self.sockets.get(id).is_some_and(|s| s.kind == Kind::Program) {
-                        self.program_ready(*id, p.events == POLLIN, p.events == POLLOUT);
+                        let errors = self.sockets[id].program.as_ref().and_then(|x| x.stderr.as_ref()).is_some_and(|f| f.as_raw_fd() == p.fd);
+                        self.program_ready(*id, (p.events == POLLIN).then_some(errors), p.events == POLLOUT);
                         continue;
                     }
                     self.inet_ready(*id, failed || p.revents & POLLIN != 0, failed || p.revents & POLLOUT != 0);
@@ -10389,7 +10428,18 @@ pub mod port_program {
         pub descriptor: bool,
         /// Processes that wait for room in the queue.
         pub waiting: Vec<u64>,
+        /// Of a plan with the option stderr: its error output, apart.
+        pub stderr: Option<OwnedFd>,
+        /// How many more messages the owner wants, if it said so.
+        pub credit: Option<u32>,
+        /// The input ends when the queue is empty.
+        pub ending: bool,
+        pub source: Source,
     }
+
+    /// What erlang:port_control/3 may be asked of it.
+    #[derive(PartialEq)]
+    pub enum Source { Other, Plan, Events }
 
     extern "C" { fn waitpid(pid: c_int, status: *mut c_int, flags: c_int) -> c_int; fn syscall(number: i64, ...) -> i64; }
 
@@ -10444,6 +10494,40 @@ pub mod port_program {
         Ok(if file { copy } else { nonblocking(copy) })
     }
 
+    /// A new terminal and the side of the program. File is the ptmx, that of a container has its own numbers.
+    fn pty(file: &OsString) -> Result<(OwnedFd, OwnedFd), &'static str> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOCTTY and O_NONBLOCK
+        let master: OwnedFd = fs::OpenOptions::new().read(true).write(true).custom_flags(0o4400).open(file).map_err(|_| "enoent")?.into();
+        // TIOCSPTLCK and TIOCGPTPEER
+        let slave = unsafe { ioctl(master.as_raw_fd(), 0x40045431, &0i32 as *const i32); ioctl(master.as_raw_fd(), 0x5441, 0o2000402) };
+        if slave < 0 { return Err("enotty"); }
+        Ok((master, unsafe { OwnedFd::from_raw_fd(slave) }))
+    }
+
+    /// The rows and columns of a terminal.
+    pub fn window(fd: c_int, rows: u16, columns: u16) -> c_int { unsafe { ioctl(fd, 0x5414, [rows, columns, 0, 0].as_ptr()) } }
+
+    /// erlang:open_port({events, inotify}, _): its data is what the kernel says about the files that watch/3 gave to it.
+    pub fn events(vm: &Vm, opts: &[Term]) -> Result<Program, &'static str> {
+        use std::os::fd::FromRawFd;
+        let mut p = prepare(vm, How::Line, &Term::string("events"), opts)?.program;
+        let fd = unsafe { inotify_init1(0o2004000) };
+        if fd < 0 { return Err("emfile"); }
+        (p.stdout, p.source) = (Some(unsafe { OwnedFd::from_raw_fd(fd) }), Source::Events);
+        Ok(p)
+    }
+    /// The number of the watch, or a negative one.
+    pub fn watch(fd: c_int, mask: u32, path: &[u8]) -> c_int { std::ffi::CString::new(path).map_or(-1, |p| unsafe { inotify_add_watch(fd, p.as_ptr(), mask) }) }
+    pub fn unwatch(fd: c_int, number: c_int) -> c_int { unsafe { inotify_rm_watch(fd, number) } }
+    extern "C" {
+        fn ioctl(fd: c_int, request: u64, ...) -> c_int;
+        fn inotify_init1(flags: c_int) -> c_int;
+        fn inotify_add_watch(fd: c_int, path: *const c_char, mask: u32) -> c_int;
+        fn inotify_rm_watch(fd: c_int, number: c_int) -> c_int;
+    }
+
     fn nonblocking(fd: OwnedFd) -> OwnedFd {
         use std::os::fd::AsRawFd;
         extern "C" { fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int; }
@@ -10491,7 +10575,8 @@ pub mod port_program {
         };
         cmd.env_clear();
         if !plan { cmd.envs(&vm.env); }
-        let mut p = Program { stdin: None, stdout: None, child: None, framing: Framing::Stream, binary: false, exit_status: false, eof: false, resolver, descriptor: false, waiting: vec![] };
+        let mut p = Program { stdin: None, stdout: None, child: None, framing: Framing::Stream, binary: false, exit_status: false, eof: false, resolver, descriptor: false, waiting: vec![], stderr: None, credit: None, ending: false, source: if plan { Source::Plan } else { Source::Other } };
+        let (mut apart, mut terminal) = (false, None);
         let (mut read, mut write, mut merge) = (true, true, false);
         for o in opts {
             match o {
@@ -10504,6 +10589,7 @@ pub mod port_program {
                     "out" => read = false,
                     "stderr_to_stdout" => merge = true,
                     "use_stdio" | "hide" | "overlapped_io" => {}
+                    "stderr" if plan => apart = true,
                     _ => return Err("badarg"),
                 },
                 Term::Tuple(v) if v.len() == 2 => {
@@ -10511,6 +10597,8 @@ pub mod port_program {
                     match (vm.atoms.get(k), &v[1]) {
                         ("packet", Term::Int(n @ (1 | 2 | 4))) => p.framing = Framing::Packet(*n as usize),
                         ("line", Term::Int(n)) if *n > 0 => p.framing = Framing::Line(*n as usize),
+                        ("active", Term::Int(n)) if plan => p.credit = Some(u32::try_from(*n).map_err(|_| "badarg")?),
+                        ("pty", f) if plan => terminal = Some(text(f).ok_or("badarg")?),
                         ("cd", d) if !plan => { cmd.current_dir(text(d).ok_or("badarg")?); }
                         ("args", l) if executable => for a in l.to_vec().ok_or("badarg")? { cmd.arg(text(&a).ok_or("badarg")?); },
                         ("arg0", a) if executable => { cmd.arg0(text(a).ok_or("badarg")?); }
@@ -10535,12 +10623,23 @@ pub mod port_program {
             let meta = fs::metadata(&name).map_err(|e| if e.kind() == std::io::ErrorKind::PermissionDenied { "eacces" } else { "enoent" })?;
             if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 { return Err("eacces"); }
         }
+        if let Some(file) = terminal {
+            let (master, slave) = pty(&file)?;
+            let copy = |f: &OwnedFd| f.try_clone().map_err(|_| "emfile");
+            cmd.stdin(copy(&slave)?).stdout(copy(&slave)?).stderr(slave);
+            (p.stdin, p.stdout) = (Some(copy(&master)?), Some(master));
+            return Ok(Spawn { command: Some(cmd), program: p, read, write });
+        }
         cmd.stdin(if write { Stdio::piped() } else { Stdio::inherit() });
         cmd.stdout(if read { Stdio::piped() } else { Stdio::inherit() });
         if merge && read {
             let (from, to) = std::io::pipe().map_err(|_| "emfile")?;
             cmd.stdout(to.try_clone().map_err(|_| "emfile")?).stderr(to);
             p.stdout = Some(from.into());
+        } else if apart {
+            let (from, to) = std::io::pipe().map_err(|_| "emfile")?;
+            cmd.stderr(to);
+            p.stderr = Some(nonblocking(from.into()));
         } else if merge {
             cmd.stderr(std::io::stdout().as_fd().try_clone_to_owned().map_err(|_| "emfile")?);
         }
@@ -10556,7 +10655,7 @@ pub mod port_program {
         pub fn start(mut self) -> Result<Program, &'static str> {
             if let Some(mut cmd) = self.command {
                 let mut child = launch(&mut cmd).map_err(|e| match e.raw_os_error() { Some(13) => "eacces", Some(11) => "eagain", Some(24) => "emfile", _ => "enoent" })?;
-                self.program.stdin = child.stdin.take().map(|f| nonblocking(f.into()));
+                self.program.stdin = child.stdin.take().map(|f| nonblocking(f.into())).or(self.program.stdin);
                 self.program.stdout = child.stdout.take().map(OwnedFd::from).or(self.program.stdout).map(nonblocking);
                 self.program.child = Some(Child::new(child.id() as c_int));
             }
@@ -10755,6 +10854,8 @@ pub mod port_program {
     const CLONE: i64 = 220;
 
     impl Program {
+        /// Nothing more to read.
+        pub fn quiet(&self) -> bool { self.stdout.is_none() && self.stderr.is_none() }
         pub fn frame(&self, body: &[u8]) -> Option<Vec<u8>> {
             let Framing::Packet(n) = self.framing else { return Some(body.to_vec()) };
             if n < 4 && body.len() >= 1 << (8 * n) { return None; }
