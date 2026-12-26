@@ -605,9 +605,37 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
         ("atomics", "add", 3) | ("counters", "add", 3) => |vm, _, a| bif_atomics(vm, "atomics", "add", a)?.ok(),
         ("atomics", "add_get", 3) => |vm, _, a| bif_atomics(vm, "atomics", "add_get", a)?.ok(),
         ("atomics", "put", 3) | ("counters", "put", 3) => |vm, _, a| bif_atomics(vm, "atomics", "put", a)?.ok(),
-        _ => return None,
+        _ => return plain(module, function, arity),
     };
     Some(bif)
+}
+
+/// Those with nothing of their own here, that only give a value or an error: the machine code does not have to stop for
+/// them.
+fn plain(module: &str, function: &str, arity: usize) -> Option<Direct> {
+    fn erlang(vm: &mut Vm, f: &str, a: &[Term]) -> Option<Result<Term, Exc>> { let idx = vm.current?; bif_erlang(vm, idx, f, a) }
+    fn table(vm: &mut Vm, f: &str, a: &[Term]) -> Option<Result<Term, Exc>> { let idx = vm.current?; ets::call(vm, idx, f, a) }
+    macro_rules! all { ($($m:literal $group:ident $($f:literal $n:literal),*;)*) => {
+        Some(match (module, function, arity) {
+            $($(($m, $f, $n) => |vm, idx, a| { vm.current = Some(idx); $group(vm, $f, a)?.ok() },)*)*
+            _ => return None,
+        })
+    }; }
+    all! {
+        "erlang" erlang "max" 2, "min" 2, "--" 2, "abs" 1, "floor" 1, "ceil" 1, "bsl" 2, "list_to_atom" 1, "list_to_existing_atom" 1,
+            "binary_to_atom" 1, "binary_to_atom" 2, "binary_to_existing_atom" 1, "binary_to_existing_atom" 2, "atom_to_binary" 2,
+            "list_to_integer" 1, "list_to_integer" 2, "binary_to_integer" 2, "integer_to_list" 2, "integer_to_binary" 2,
+            "float_to_list" 1, "float_to_list" 2, "float_to_binary" 1, "float_to_binary" 2, "list_to_float" 1, "binary_to_float" 1,
+            "binary_to_list" 1, "binary_to_list" 3, "split_binary" 2, "binary_part" 2, "make_tuple" 2,
+            "phash" 2, "phash2" 1, "phash2" 2, "md5" 1, "term_to_binary" 1, "term_to_binary" 2, "binary_to_term" 1, "binary_to_term" 2,
+            "monotonic_time" 0, "monotonic_time" 1, "system_time" 0, "system_time" 1, "unique_integer" 0, "unique_integer" 1,
+            "whereis" 1, "erase" 1;
+        "maps" bif_maps "from_keys" 2, "take" 2;
+        "binary" bif_binary "match" 2, "match" 3, "matches" 2, "matches" 3, "compile_pattern" 1, "encode_unsigned" 1, "encode_unsigned" 2,
+            "decode_unsigned" 1, "decode_unsigned" 2, "at" 2, "first" 1, "last" 1, "copy" 1, "copy" 2, "part" 2, "part" 3;
+        "unicode" bif_unicode "characters_to_list" 1, "characters_to_list" 2, "characters_to_binary" 1, "characters_to_binary" 2;
+        "ets" table "delete" 2, "insert_new" 2, "lookup_element" 4, "update_counter" 3, "update_counter" 4, "update_element" 3, "take" 2, "next" 2, "first" 1;
+    }
 }
 
 /// Functions of OTP that are in Erlang and take much less time here. This does the common case, and for any other, as

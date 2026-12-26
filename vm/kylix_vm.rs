@@ -8474,7 +8474,7 @@ impl Vm {
             // The BIF owns its arguments. Without a result it gives them back, for step_proc to call it.
             macro_rules! direct { ($bif:expr, $arity:expr) => {{
                 let n: usize = $arity;
-                let mut args = [const { std::mem::MaybeUninit::<Term>::uninit() }; 3];
+                let mut args = [const { std::mem::MaybeUninit::<Term>::uninit() }; 4];
                 for i in 0..n {
                     let from = bases[0].add(i);
                     Term::store_whole(args[i].as_mut_ptr(), Term::load(from));
