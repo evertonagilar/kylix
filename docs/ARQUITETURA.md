@@ -597,6 +597,8 @@ No modo `packed`, o uso decide a forma da linha:
 
 `load_beam_bytes` lê os chunks e valida o arquivo. As instruções são verificadas, mas **não são guardadas decodificadas**: ficam os bytes originais. Quando algo é chamado no módulo pela primeira vez, `BeamModule::prepare` anota onde cada função começa. Cada função é decodificada só quando ela mesma é chamada, por `Vm::entry`, e vira um `Piece`. Depois de traduzida para operações compactas (seção 7.1), as instruções decodificadas são descartadas. Se `step_proc` ou um stack trace precisar delas, `BeamModule::instructions` as decodifica de novo.
 
+**Duas versões por módulo.** Como no OTP, carregar um módulo de novo deixa a versão anterior em `old_code`: quem a executa continua nela, e as chamadas com o nome do módulo vão para a nova. `Vm::purge` encerra os processos que ainda têm endereços da antiga e libera o código, os literais e as tabelas dela. Fica só a identidade das suas funs (cerca de 500 bytes): elas ainda podem ser comparadas e enviadas, mas chamá-las dá `badfun`. Se o mesmo código for carregado outra vez, ele volta para o mesmo lugar e as funs funcionam de novo. O código que não é usado há tempo não precisa de descarte próprio: suas páginas são comprimidas e vão para o arquivo, como quaisquer outras.
+
 Isso existe porque uma aplicação carrega centenas de módulos e usa poucos. Medindo 309 módulos do OTP, a memória ocupada caiu de 188 MB para 35 MB quando a decodificação passou a ser por módulo. Ao iniciar o Erlang, só 1.302 das 8.799 funções dos módulos em uso são decodificadas. Decodificar por função e guardar uma forma só levou o kproxy de 34 MB para 14,5 MB ao iniciar.
 
 Carregar uma nova versão de um módulo não apaga a anterior. Processos e funções criados com o código antigo continuam nele, como o Erlang exige.
@@ -1237,7 +1239,7 @@ Limites que convém conhecer:
 - `socket`, `net`, `zstd` e SCTP não são suportados. `gen_tcp` e `gen_udp` funcionam.
 - A distribuição sobre TLS não foi testada.
 - `trace` e `seq_trace` não são suportados.
-- A memória de versões antigas de módulos e a de átomos não é devolvida. Átomos também não são devolvidos no Erlang oficial.
+- A memória de átomos não é devolvida, como no Erlang oficial.
 - A ordem de iteração de mapas e de tabelas `set` pode diferir da do OTP. Programas corretos não dependem dela.
 - A VM só roda em Linux.
 

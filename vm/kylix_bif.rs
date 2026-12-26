@@ -278,11 +278,11 @@ pub fn try_bif(
             }
             _ => None,
         },
-        // Old code is only reachable through the processes and funs that use it.
-        "erts_code_purger" => match (f, args.len()) {
-            ("purge", 1) => { let no = b_atom(vm, false); Some(Ok(Term::tuple(vec![no.clone(), no]))) }
-            ("soft_purge", 1) => Some(Ok(b_atom(vm, true))),
-            ("finish_after_on_load", 2) => bif_erlang(vm, proc_idx, f, args),
+        "erts_code_purger" => match (f, args) {
+            ("purge", [Term::Atom(m)]) => { let (was, killed) = vm.purge(*m, proc_idx, true); Some(Ok(Term::tuple(vec![b_atom(vm, was), b_atom(vm, killed)]))) }
+            ("soft_purge", [Term::Atom(m)]) => { vm.purge(*m, proc_idx, false); let done = !vm.old_code.contains_key(m); Some(Ok(b_atom(vm, done))) }
+            ("purge" | "soft_purge", [_]) => Some(Err(vm.make_error("function_clause"))),
+            ("finish_after_on_load", [_, _]) => bif_erlang(vm, proc_idx, f, args),
             _ => None,
         },
         "lists" => bif_lists(vm, f, args),
@@ -1749,6 +1749,8 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             let refs = args[0].to_vec().map(|l| l.iter().map(|r| match r { Term::Ref(r) if vm.prepared.contains_key(r) => Some(*r), _ => None }).collect::<Option<Vec<u64>>>());
             let Some(Some(refs)) = refs else { return Some(Err(vm.make_error("badarg"))) };
             let mut on_load = vec![];
+            let twice: Vec<Term> = refs.iter().map(|r| vm.prepared[r].name).filter(|m| vm.mod_by_name.contains_key(m) && vm.old_code.contains_key(m)).map(Term::Atom).collect();
+            if !twice.is_empty() { return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("not_purged")), Term::list(twice)]))); }
             for r in refs {
                 let Some(module) = vm.prepared.remove(&r) else { return Some(Err(vm.make_error("badarg"))) };
                 if module.on_load { on_load.push(Term::Atom(module.name)); }
@@ -1760,27 +1762,57 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         ("load_module", 2) => match prepare_loading(vm, &args[0], &args[1]) {
             Ok(Term::Ref(r)) => {
                 let module = vm.prepared.remove(&r).unwrap();
+                if vm.mod_by_name.contains_key(&module.name) && vm.old_code.contains_key(&module.name) {
+                    return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("not_purged"))])));
+                }
                 vm.install(module);
                 Ok(Term::tuple(vec![Term::Atom(vm.intern("module")), args[0].clone()]))
             }
             other => other,
         },
-        // A module whose on_load function failed is not kept.
+        // A module whose on_load function failed is not kept, and the one before it is the current one again.
         ("finish_after_on_load", 2) => match (&args[0], is_true(&vm.atoms, &args[1])) {
             (Term::Atom(m), Some(keep)) => {
-                if !keep { vm.uninstall(*m); }
+                if !keep {
+                    let before = vm.old_code.remove(m);
+                    vm.uninstall(*m);
+                    vm.purge(*m, proc_idx, true);
+                    if let Some(id) = before { vm.mod_by_name.insert(*m, id); vm.code_version += 1; }
+                }
                 Ok(b_atom(vm, true))
             }
             _ => Err(vm.make_error("badarg")),
         },
         ("delete_module", 1) => match &args[0] {
+            Term::Atom(m) if vm.mod_by_name.contains_key(m) && vm.old_code.contains_key(m) => {
+                vm.report(proc_idx, "Module ~p must be purged before deleting~n", vec![args[0].clone()]);
+                Err(vm.make_error("badarg"))
+            }
             Term::Atom(m) => Ok(Term::Atom(if vm.uninstall(*m) { atom::TRUE } else { vm.intern("undefined") })),
             _ => Err(vm.make_error("badarg")),
         },
         ("check_process_code", 3) if args[2].to_vec().is_none_or(|o| !o.iter().all(|o| matches!(o, Term::Tuple(v) if v.len() == 2))) => Err(vm.make_error("badarg")),
-        ("check_old_code", 1) | ("check_process_code", 2 | 3) => Ok(b_atom(vm, false)),
+        ("check_process_code", 2 | 3) => match (&args[0], &args[1]) {
+            (Term::Pid(p), Term::Atom(m)) if !dist::is_external(*p) => {
+                let runs = match (vm.pid_to_idx.get(p), vm.old_code.get(m)) { (Some(&i), Some(&id)) => vm.runs(i, id), _ => false };
+                let tag = args.get(2).and_then(Term::to_vec).unwrap_or_default().into_iter().find_map(|o| match o {
+                    Term::Tuple(t) if matches!(t[0], Term::Atom(a) if vm.atoms.get(a) == "async") => Some(t[1].clone()),
+                    _ => None,
+                });
+                let runs = b_atom(vm, runs);
+                let Some(tag) = tag else { return Some(Ok(runs)) };
+                let (me, name) = (Term::Pid(vm.procs[proc_idx].pid), Term::Atom(vm.intern("check_process_code")));
+                let _ = vm.send_msg(&me, Term::tuple(vec![name, tag, runs]));
+                Ok(Term::Atom(vm.intern("async")))
+            }
+            _ => Err(vm.make_error("badarg")),
+        },
+        ("check_old_code", 1) => match &args[0] {
+            Term::Atom(m) => { let old = vm.old_code.contains_key(m); Ok(b_atom(vm, old)) }
+            _ => Err(vm.make_error("badarg")),
+        },
         ("purge_module", 1) => match &args[0] {
-            Term::Atom(_) => Ok(b_atom(vm, true)),
+            Term::Atom(m) if vm.old_code.contains_key(m) => { vm.purge(*m, proc_idx, true); Ok(b_atom(vm, true)) }
             _ => Err(vm.make_error("badarg")),
         },
         ("loaded", 0) => {

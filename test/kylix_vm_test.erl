@@ -58,6 +58,7 @@ run(Wanted) ->
         {shadowed_names, fun test_shadowed_names/0},
         {descriptors, fun test_descriptors/0},
         {error_handler, fun test_error_handler/0},
+        {old_code, fun test_old_code/0},
         {raw_files, fun test_raw_files/0},
         {binary_growth, fun test_binary_growth/0},
         {fun_targets, fun test_fun_targets/0},
@@ -1347,6 +1348,44 @@ descriptor_child() ->
     halt().
 
 %% A process may have a module of its own for the functions that do not exist.
+%% The version before the current one: who runs it, its funs, and its memory when it is purged.
+test_old_code() ->
+    Load = fun(V) -> {ok, M, B} = compile:forms(old_forms(V), []), code:load_binary(M, "kylix_old.beam", B) end,
+    Call = fun(F, Args) -> try apply(F, Args) catch error:{badfun, F} -> badfun; error:E -> E end end,
+    {module, M} = Load(1),
+    {false, true, false} = {erlang:check_old_code(M), code:soft_purge(M), code:purge(M)},
+    F = M:f(5), {1, 5, "text"} = F(),
+    P = spawn(M, wait, []), erlang:yield(),
+    {module, M} = Load(2),
+    {true, true, false, {1, 5, "text"}, 2} = {erlang:check_old_code(M), erlang:check_process_code(P, M), erlang:check_process_code(self(), M), F(), element(1, (M:f(5))())},
+    async = erlang:check_process_code(P, M, [{async, here}]), receive {check_process_code, here, true} -> ok end,
+    {false, true, true} = {code:soft_purge(M), erlang:check_old_code(M), is_process_alive(P)},
+    %% The third one ends the process and the funs of the first.
+    {module, M} = Load(3),
+    {true, false, badfun, 3} = {erlang:check_old_code(M), is_process_alive(P), Call(F, []), element(1, (M:f(5))())},
+    {_, Ref} = spawn_monitor(F), receive {'DOWN', Ref, _, _, {{badfun, F}, _}} -> ok end,
+    {{type, local}, {env, [5]}, F} = {erlang:fun_info(F, type), erlang:fun_info(F, env), binary_to_term(term_to_binary(F))},
+    false = code:purge(M),
+    {module, M} = Load(1),
+    {{1, 5, "text"}, true} = {F(), M:f(5) =:= F},
+    {false, false} = {code:delete(M), code:purge(M)},
+    {true, false, true, undef} = {code:delete(M), code:is_loaded(M), erlang:check_old_code(M), Call(fun M:wait/0, [])},
+    {1, 5, "text"} = F(),
+    false = code:purge(M),
+    {undef, false} = {Call(F, []), erlang:check_old_code(M)},
+    badarg = try erlang:purge_module(M) catch error:E -> E end,
+    %% Many versions take the memory of one.
+    Many = list_to_tuple([begin {ok, _, B} = compile:forms(old_forms(V), []), B end || V <- lists:seq(1, 10)]),
+    Before = erlang:memory(code),
+    [begin {module, M} = code:load_binary(M, "kylix_old.beam", element(I rem 10 + 1, Many)), {_, I, _} = (M:f(I))() end || I <- lists:seq(1, 1000)],
+    true = erlang:memory(code) - Before < 100000,
+    ok.
+
+old_forms(V) ->
+    [{attribute, 1, module, kylix_old}, {attribute, 1, export, [{f, 1}, {wait, 0}]},
+     {function, 1, f, 1, [{clause, 1, [{var, 1, 'X'}], [], [{'fun', 1, {clauses, [{clause, 1, [], [], [{tuple, 1, [{integer, 1, V}, {var, 1, 'X'}, {string, 1, "text"}]}]}]}}]}]},
+     {function, 1, wait, 0, [{clause, 1, [], [], [{'receive', 1, [{clause, 1, [{atom, 1, stop}], [], [{atom, 1, ok}]}]}, {atom, 1, done}]}]}].
+
 test_error_handler() ->
     Parent = self(),
     spawn_link(fun() ->

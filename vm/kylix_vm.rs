@@ -4150,6 +4150,9 @@ pub struct Piece { start: u32, len: u32, function: u32, fixed: bool, code: std::
 const LATER: u32 = 1 << 31;
 
 impl BeamModule {
+    /// Whether it was purged.
+    pub fn gone(&self) -> bool { self.packed[0].is_empty() }
+
     /// About what it takes, in bytes.
     pub fn memory(&self) -> usize {
         use std::mem::{size_of, size_of_val};
@@ -5097,6 +5100,10 @@ pub struct Vm {
     pub atoms: AtomTable,
     pub modules: Vec<BeamModule>,
     pub mod_by_name: IdMap<AtomId, usize>,
+    /// Whether some module was purged.
+    purged: bool,
+    /// The version of a module before the current one, or of a deleted one, until it is purged.
+    pub old_code: IdMap<AtomId, usize>,
     /// Memory for the binary being built.
     building: Vec<u8>,
     /// The functions that helpers replace, or add to other modules.
@@ -5201,6 +5208,8 @@ impl Vm {
             atoms,
             modules: Vec::new(),
             mod_by_name: IdMap::default(),
+            old_code: IdMap::default(),
+            purged: false,
             building: Vec::new(),
             helpers: HashMap::new(),
             code_version: 1,
@@ -5581,12 +5590,14 @@ impl Vm {
 
     pub fn install(&mut self, m: BeamModule) -> usize {
         // Processes and funs keep using the version they started with.
-        let (name, idx) = (m.name, self.modules.len());
+        let name = m.name;
+        // The funs of the same code are again as they were.
+        let idx = if self.purged { self.modules.iter().position(|o| o.gone() && o.name == name && o.md5 == m.md5) } else { None }.unwrap_or(self.modules.len());
         let in_use = self.remove_helper(name);
         self.forget_target(name);
-        self.mod_by_name.insert(name, idx);
+        if let Some(old) = self.mod_by_name.insert(name, idx) { self.old_code.insert(name, old); }
         assert!(idx < MOST_MODULES, "too many modules");
-        self.modules.push(m);
+        if idx < self.modules.len() { self.modules[idx] = m; } else { self.modules.push(m); }
         // The new version of a helper in use takes its place.
         if in_use { if let Some(spec) = self.helper_spec(&self.modules[idx]) { self.insert_helper(name, spec); } }
         self.apply_helpers(name);
@@ -5599,7 +5610,36 @@ impl Vm {
         self.code_version += 1;
         self.remove_helper(m);
         self.forget_target(m);
-        self.mod_by_name.remove(&m).is_some()
+        let Some(id) = self.mod_by_name.remove(&m) else { return false };
+        self.old_code.insert(m, id);
+        true
+    }
+
+    /// Whether a process runs a version of a module, or returns to it.
+    pub fn runs(&self, proc_idx: usize, id: usize) -> bool {
+        let p = &self.procs[proc_idx];
+        !matches!(p.state, ProcState::Exited(_))
+            && (p.mod_id == id || p.cp.into_iter().chain(p.frames.iter().filter_map(|f| f.saved_cp)).any(|r| r.at().0 == id))
+    }
+
+    /// Forget the old version of a module: whether there was one, and whether a process ended for that. As in ERTS,
+    /// who runs it is killed, or if not `hard`, nothing is done. Funs do not count: they are badfun after this.
+    pub fn purge(&mut self, m: AtomId, me: usize, hard: bool) -> (bool, bool) {
+        let Some(&id) = self.old_code.get(&m) else { return (false, false) };
+        let users: Vec<usize> = (0..self.procs.len()).filter(|&i| self.runs(i, id)).collect();
+        // Who asks can not go on without its code.
+        if !users.is_empty() && !hard || users.contains(&me) { return (true, false); }
+        let (from, kill) = (Term::Pid(self.procs[me].pid), Term::Atom(self.intern("kill")));
+        for i in &users { self.deliver_exit_signal(from.clone(), self.procs[*i].pid, kill.clone(), false); }
+        self.old_code.remove(&m);
+        let old = &mut self.modules[id];
+        // What its funs say of themselves stays.
+        *old = BeamModule { name: m, lambdas: std::mem::take(&mut old.lambdas), md5: std::mem::take(&mut old.md5), atoms: vec![], imports: vec![], exports: IdMap::default(), locals: IdMap::default(),
+            literals: vec![], strings: vec![], packed: Default::default(), on_load: false, code: vec![], compact: None, labels: vec![], functions: vec![], lines: Default::default(), attrs: Term::Nil,
+            compile_info: Term::Nil, native_records: HashMap::new() };
+        self.code_version += 1;
+        self.purged = true;
+        (true, !users.is_empty())
     }
 
     /// What `-helper(Module)` or `-helper({Module, Vsn})` and `-replace([F/A])` say.
@@ -5841,6 +5881,11 @@ impl Vm {
 
     pub fn spawn_fun(&mut self, fun_term: &Term) -> Result<u64, Exc> {
         match fun_term {
+            // As in call_fun, in the new process.
+            Term::Fun(fv) if match &**fv { FunVal::Local { code, arity: 0, .. } => self.modules[*code].gone(), FunVal::Unknown { arity: 0, .. } => true, _ => false } => {
+                let (erlang, apply) = (self.intern("erlang"), self.intern("apply"));
+                self.spawn_mfa(erlang, apply, &[fun_term.clone(), Term::Nil])
+            }
             Term::Fun(fv) => match &**fv {
                 FunVal::Local { code, entry_label, arity: 0, env, .. } => {
                     let pc = self.entry(*code, *entry_label);
@@ -6101,6 +6146,7 @@ impl Vm {
     /// The function holding the instruction at `pc` and its source location.
     pub fn code_location(&mut self, mod_id: usize, pc: usize) -> Option<((AtomId, AtomId, usize), Term)> {
         let m = &self.modules[mod_id];
+        if m.gone() { return None; }
         let piece = m.piece(pc);
         let f = &m.functions[piece.function as usize];
         // Each line instruction covers what follows it; one precedes func_info.
@@ -6190,25 +6236,30 @@ impl Vm {
         };
         let trace = if let Trace::Full(t) = e.trace { t } else { Term::Nil };
         let reason = Term::tuple(vec![reason, trace]);
+        let pid = Term::Pid(self.procs[proc_idx].pid);
+        self.report(proc_idx, "Error in process ~p with exit value:~n~p~n", vec![pid, reason.clone()]);
+        reason
+    }
+
+    /// An error of the VM itself, for the logger.
+    pub fn report(&mut self, proc_idx: usize, format: &str, args: Vec<Term>) {
         let atom = |vm: &mut Vm, name: &str| Term::Atom(vm.intern(name));
         let logger = match self.system_logger.clone() { Some(Term::Atom(_)) | None => atom(self, "logger"), Some(pid) => pid };
-        if matches!(&self.system_logger, Some(Term::Atom(a)) if self.atoms.get(*a) == "undefined") { return reason; }
+        if matches!(&self.system_logger, Some(Term::Atom(a)) if self.atoms.get(*a) == "undefined") { return; }
         let pid = Term::Pid(self.procs[proc_idx].pid);
         let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i128);
         let error_logger = [(atom(self, "emulator"), atom(self, "true")), (atom(self, "tag"), atom(self, "error"))];
         let map = |items: Vec<(Term, Term)>| Term::Map(Rc::new(items.into_iter().map(|(k, v)| (OrdTerm(k), v)).collect()));
         let meta = map(vec![
             (atom(self, "gl"), Term::Pid(self.procs[proc_idx].group_leader)),
-            (atom(self, "pid"), pid.clone()),
+            (atom(self, "pid"), pid),
             (atom(self, "time"), Term::int(time)),
             (atom(self, "error_logger"), map(error_logger.into())),
         ]);
         let event = vec![
-            atom(self, "log"), atom(self, "error"), Term::string("Error in process ~p with exit value:~n~p~n"),
-            Term::list(vec![pid, reason.clone()]), meta,
+            atom(self, "log"), atom(self, "error"), Term::string(format), Term::list(args), meta,
         ];
         let _ = self.send_msg(&logger, Term::tuple(event));
-        reason
     }
 
     // ========================================================================
@@ -7358,15 +7409,28 @@ impl Vm {
         if args.len() != value.arity() {
             return Err(self.make_error_tuple("badarity", Term::tuple(vec![fun.clone(), Term::list(args)])));
         }
+        // The code of a fun, which may have come from another node before the module was here.
+        let found = match &**value {
+            FunVal::Local { code, entry_label, .. } => (!self.modules[*code].gone()).then_some((*code, *entry_label)),
+            FunVal::Unknown { module, index, md5, .. } => self.modules.iter().position(|m| m.name == *module && !m.gone() && m.md5 == *md5)
+                .and_then(|code| Some((code, self.modules[code].lambdas.iter().find(|l| l.index == *index)?.label))),
+            FunVal::Export { .. } => None,
+        };
         match &**value {
-            FunVal::Local { code, entry_label, env, .. } => {
+            FunVal::Local { env, .. } | FunVal::Unknown { env, .. } if found.is_some() => {
+                let (code, entry_label) = found.as_ref().unwrap();
                 args.extend(env.iter().cloned());
                 let pc = self.entry(*code, *entry_label);
                 self.enter(proc_idx, *code, pc, args, tail);
                 Ok(None)
             }
             FunVal::Export { module, func, .. } => self.call_export(proc_idx, *module, *func, args, tail),
-            FunVal::Unknown { .. } => Err(self.make_error_tuple("badfun", fun.clone())),
+            // As in ERTS, error_handler loads the module and calls it again.
+            FunVal::Local { module, .. } | FunVal::Unknown { module, .. } if !self.mod_by_name.contains_key(module) => {
+                let (handler, undefined) = (self.intern("error_handler"), self.intern("undefined_lambda"));
+                self.call_export(proc_idx, handler, undefined, vec![Term::Atom(*module), fun.clone(), Term::list(args)], tail)
+            }
+            _ => Err(self.make_error_tuple("badfun", fun.clone())),
         }
     }
 
@@ -8983,13 +9047,15 @@ impl Vm {
                         };
                         if *arity != o.n as usize { slow!(); }
                         let (to, entry_label, arity) = (*to, *entry_label, *arity);
+                        let mut l = (&(*code).links).get_unchecked(o.c as usize).get();
+                        let known = l.version == self.code_version && l.module == to as u32 && l.label == entry_label as u32;
+                        if !known && self.modules[to].gone() { slow!(); }
                         if !env.is_empty() {
                             // The environment may go where the fun was.
                             let _keep = f.clone();
                             for (i, v) in env.iter().enumerate() { put_raw!(((arity + i) as u32) << 4 | IN_X, v.copy_raw()); }
                         }
-                        let mut l = (&(*code).links).get_unchecked(o.c as usize).get();
-                        if l.version != self.code_version || l.module != to as u32 || l.label != entry_label as u32 {
+                        if !known {
                             l = Link { version: self.code_version, module: to as u32, label: entry_label as u32, op: self.function(to, entry_label), bif: None };
                             constants!();
                             (&(*code).links).get_unchecked(o.c as usize).set(l);
