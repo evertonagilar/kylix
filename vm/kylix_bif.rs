@@ -2107,7 +2107,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             let total = match kind {
                 "wall_clock" => ms(vm.start_time.elapsed().as_micros() as i128),
                 "runtime" => ms(cpu_time()),
-                "reductions" | "exact_reductions" => vm.reductions as i128,
+                "reductions" | "exact_reductions" => vm.reductions as i128 + vm.done as i128,
                 "context_switches" => return Some(Ok(Term::tuple(vec![Term::int(cpu_time()), Term::Int(0)]))),
                 "garbage_collection" => return Some(Ok(Term::tuple(vec![Term::Int(0), Term::Int(0), Term::Int(0)]))),
                 "run_queue" | "total_run_queue_lengths" | "total_active_tasks" => return Some(Ok(Term::int(vm.run_queue.len() as i128))),
@@ -4753,7 +4753,7 @@ fn process_item(vm: &mut Vm, i: usize, item: &Term) -> Option<Term> {
         }
         "group_leader" => Term::Pid(p.group_leader),
         "parent" => match p.parent { Some(pid) => Term::Pid(pid), None => Term::Atom(vm.intern("undefined")) },
-        "reductions" => Term::int(p.reductions as i128),
+        "reductions" => Term::int(p.reductions as i128 + if vm.current == Some(i) { vm.done as i128 } else { 0 }),
         "memory" => Term::int(process_words(p) as i128 * 8),
         "total_heap_size" | "heap_size" => Term::Int(233),
         "stack_size" => Term::int(p.y_stack.len() as i128),

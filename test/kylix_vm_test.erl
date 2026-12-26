@@ -423,6 +423,8 @@ test_erts() ->
     normal = process_flag(priority, max), [P ! go || P <- Ps], max = process_flag(priority, normal),
     [max, high, normal, low] = [receive {done, P} -> P end || _ <- Ps],
     {_, R1} = process_info(self(), reductions), Work(50000), {_, R2} = process_info(self(), reductions), true = R2 - R1 >= 50000,
+    %% Exact at any point of a turn.
+    [begin Work(N), {_, R3} = process_info(self(), reductions), Work(1000), {_, R4} = process_info(self(), reductions), true = R4 - R3 >= 1000 andalso R4 - R3 < 1100 end || N <- lists:seq(1, 6000, 377)],
     A = atomics:new(1, [{signed, false}]), ok = atomics:put(A, 1, 1 bsl 64 - 1), 1 = atomics:add_get(A, 1, 2), 18446744073709551615 = atomics:sub_get(A, 1, 2),
     badarg = Bad(fun() -> atomics:put(A, 1, -1) end), badarg = Bad(fun() -> counters:new(1, [{signed, false}]) end),
     X = 1.0e50, 100000000000000007629769841091887003294964970946560 = trunc(X), -100000000000000007629769841091887003294964970946560 = round(-X), 3 = ceil(X / 0.4e50), 2 = floor(X / 0.4e50),

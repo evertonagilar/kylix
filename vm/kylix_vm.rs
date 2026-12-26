@@ -5192,6 +5192,9 @@ pub struct Vm {
     pub aliases: IdMap<u64, (u64, AliasMode)>, // alias ref_id -> owner pid
     inet: inet_drv::Driver,
     pub sockets: HashMap<u64, inet_drv::Sock>,
+    /// The reductions of the part of the turn that runs: all of them, and those done, which are not in the counters yet.
+    part: usize,
+    pub done: usize,
     /// Set by a native function whose answer comes later: its process waits, and the others go on.
     pub slow: Option<Slow>,
     pub calls: aside::Workers<Answer>,
@@ -5290,6 +5293,8 @@ impl Vm {
             aliases: IdMap::default(),
             inet: Default::default(),
             sockets: HashMap::new(),
+            part: 0,
+            done: 0,
             slow: None,
             calls: aside::Workers::new(10),
             aside: HashMap::new(),
@@ -6327,7 +6332,9 @@ impl Vm {
         loop {
             let part = turn.min(self.jit.wait);
             let mut budget = part;
+            self.part = part;
             let out = self.step_part(idx, &mut budget);
+            self.done = 0;
             turn -= part - budget;
             self.reductions += (part - budget) as u64;
             self.procs[idx].reductions += (part - budget) as u64;
@@ -6350,6 +6357,7 @@ impl Vm {
                 Stop::Yield => break,
                 Stop::Done => return StepOutcome::Done(self.procs[proc_idx].x[0].clone()),
             }
+            self.done = self.part - *budget;
             let pc = self.procs[proc_idx].pc;
             if self.procs[proc_idx].mod_id != mod_id || pc.wrapping_sub(start) >= code.len() {
                 mod_id = self.procs[proc_idx].mod_id;
