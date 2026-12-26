@@ -58,6 +58,7 @@ run(Wanted) ->
         {shadowed_names, fun test_shadowed_names/0},
         {closed_socket, fun test_closed_socket/0},
         {ignore_break, fun test_ignore_break/0},
+        {processors, fun test_processors/0},
         {descriptors, fun test_descriptors/0},
         {error_handler, fun test_error_handler/0},
         {old_code, fun test_old_code/0},
@@ -1351,6 +1352,15 @@ test_closed_socket() ->
 test_ignore_break() ->
     Erl = filename:join([code:root_dir(), "bin", "erl"]),
     "alive" = os:cmd(Erl ++ " +Bi -noinput -eval '[os:cmd(\"kill -\" ++ S ++ \" \" ++ os:getpid()) || S <- [\"INT\", \"QUIT\", \"TSTP\"]], timer:sleep(100), io:put_chars(\"alive\"), halt().'"),
+    ok.
+
+%% The processors that this program may use, as nproc says, and not the schedulers of the VM (#97).
+test_processors() ->
+    Nproc = list_to_integer(string:trim(os:cmd("nproc"))),
+    Nproc = erlang:system_info(logical_processors_available),
+    true = erlang:system_info(logical_processors_online) >= Nproc,
+    Erl = filename:join([code:root_dir(), "bin", "erl"]),
+    "1" = os:cmd("taskset -c 0 " ++ Erl ++ " -noinput -eval 'io:write(erlang:system_info(logical_processors_available)), halt().'"),
     ok.
 
 %% open_port({fd,In,Out}, ...): all that is written gets to a slow reader, also what is in the queue

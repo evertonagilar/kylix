@@ -1923,7 +1923,21 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 "alloc_util_allocators" | "allocated_areas" | "dist_ctrl" | "heap_sizes" | "multi_scheduling_blockers" | "normal_multi_scheduling_blockers"
                     | "os_monotonic_time_source" | "os_system_time_source" => Ok(Term::Nil),
                 "system_version" => Ok(Term::string("Erlang/OTP 29 [erts-17.1.4] [64-bit] [smp:4:4] [kylix]\n")),
-                "schedulers" | "schedulers_online" | "logical_processors" | "logical_processors_available" | "logical_processors_online" => Ok(Term::int(SCHEDULERS as i128)),
+                "schedulers" | "schedulers_online" => Ok(Term::int(SCHEDULERS as i128)),
+                // The machine, and for "available" the affinity. The CPU quota of a container does not count, as in the official one.
+                "logical_processors" | "logical_processors_available" | "logical_processors_online" => {
+                    let list = if vm.atoms.get(*k).ends_with("available") {
+                        fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:").map(str::to_string)))
+                    } else {
+                        fs::read_to_string("/sys/devices/system/cpu/online").ok()
+                    };
+                    // "0-3,8,10-11"
+                    let count = |l: String| l.trim().split(',').filter_map(|r| {
+                        let (a, b) = r.split_once('-').unwrap_or((r, r));
+                        Some(b.parse::<i128>().ok()? - a.parse::<i128>().ok()? + 1)
+                    }).sum();
+                    Ok(Term::int(list.map_or(SCHEDULERS as i128, count).max(1)))
+                }
                 "process_count" => Ok(Term::int(vm.procs.iter().filter(|p| !matches!(p.state, ProcState::Exited(_))).count() as i128)),
                 "process_limit" => Ok(Term::Int(1048576)),
                 "port_count" => Ok(Term::int(vm.sockets.len() as i128)),
