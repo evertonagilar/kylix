@@ -187,7 +187,7 @@ whole() ->
      {"safecall and defer", {{ok, 2.0}, {error, badarith}, closed, {ok, 2}}, {ks_defer:m(4), ks_defer:m(4, 0), get(n), ks_defer:l(2)}},
      {"defaults", {{a, 5432, 10864}, {a, 1, 2}, {a, 1, 1}, {a, 5432, 10864}}, ks_defaults:b()},
      {"defaults of many clauses", {0, 2, 6}, ks_defaults:e()},
-     {"a range of a table", match, re:run(Ranged, "\\[\\{'>=', '\\$1', \\{const, 1\\}\\}, \\{'=<', '\\$1', \\{const, 9\\}\\}\\]|\\[\\{'=<', '\\$1', \\{const, 9\\}\\}, \\{'>=', '\\$1', \\{const, 1\\}\\}\\]", [{capture, none}])},
+     {"a range of a table", [], [C || C <- ["{'>=', '$1', {const, 1}}", "{'=<', '$1', {const, 9}}", "{'=/=', '$2', {const, a}}"], string:find(Ranged, C) =:= nomatch]},
      {"what a table is asked for", match, re:run(Asked, "\\[\\{\\{\\{X, '\\$1'\\}, '\\$2'\\}, \\[\\{'>', '\\$2', \\{const, 1\\}\\}\\], \\['\\$_'\\]\\}\\]", [{capture, none}])},
      {"guards", [true, false, false], [ks_whole:adult(P) || P <- [#{age => 18, address => #{city => x}}, #{age => 3, address => #{city => x}}, #{}]]},
      {"many lines", {5, {safe, <<"<a href=\"/\">\n  5\n</a>">>}}, ks_whole:page({r, 5})} | type_helpers() ++ grammars()].
