@@ -267,6 +267,19 @@ ola.ks ──kylix_ks──▶ ola.erl ──▶ kylix_beam (kylix build)
 5. Um texto vira um único binário, como `<<"Olá, "/utf8, ('~f'(map_get(nome, P)))/binary>>`. Ele é alocado uma vez, no tamanho certo.
 6. As quebras de linha do texto original são mantidas, e o arquivo começa com `-file("ola.ks", 0)`. Assim os erros e o rastro de pilha apontam para a linha certa do `.ks`. A coluna não vale em linhas com açúcar, e o `kylix build` não a mostra.
 
+#### Custo e conferência do código gerado
+
+O Erlang gerado deve ser tão rápido quanto o escrito à mão e passar no Dialyzer. Quatro decisões vieram da reescrita do `kproxy` e do `kutils`:
+
+| Decisão | Motivo |
+| :--- | :--- |
+| `X not in [a, b]` vira `X =/= a andalso X =/= b`, e não `not (...)` | Em uma guarda, cada `=/=` desvia direto. O `not` calcula um booleano antes, e o `ksort -k` ficava de 15 a 31% mais lento |
+| `split`, `replace`, `starts_with` e `ends_with` de um binário usam o módulo `binary` | Os bytes bastam para achar um texto UTF-8 em outro. É mais rápido, e aceita binários que não são texto |
+| As funções de apoio saem em um `-dialyzer({nowarn_function, ...})` | Elas aceitam vários tipos, e o programa usa um. Os avisos seriam sobre código que ninguém escreveu |
+| Os conjuntos são tratados como mapas | O tipo do módulo `sets` é opaco, e o Dialyzer reclamaria de `is_map_key` |
+
+O compilador também ajuda, inclusive em `.erl`: um `~"texto"` é uma constante do módulo, mesmo dentro de mapas, listas e tuplas (`const_bin/2`, em `kylix_mid.erl`). Antes ele era montado a cada uso, em 216 ns. Agora são 18 ns.
+
 #### Manter as linhas
 
 Um açúcar que trocasse partes de lugar mudaria as linhas dos erros. Por isso:
