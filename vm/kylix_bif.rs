@@ -1184,10 +1184,14 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("list_to_integer", 1 | 2) => {
             let base = match args.get(1) { None => 10, Some(Term::Int(b)) if (2..=36).contains(b) => *b as u32, _ => return Some(Err(vm.make_error("badarg"))) };
-            args[0].to_string_lossy().and_then(|s| BigInt::parse(s.as_bytes(), base)).ok_or_else(|| vm.make_error("badarg"))
+            match args[0].to_string_lossy() {
+                Some(s) if BigInt::too_long(s.len(), base) => Err(vm.make_error("system_limit")),
+                s => s.and_then(|s| BigInt::parse(s.as_bytes(), base)).ok_or_else(|| vm.make_error("badarg")),
+            }
         }
         ("binary_to_integer", 1 | 2) => match (&args[0], args.get(1).unwrap_or(&Term::Int(10))) {
             (Term::Bin(b), Term::Int(base)) if b.bit_len() % 8 == 0 && (2..=36).contains(base) => {
+                if BigInt::too_long(b.bit_len() / 8, *base as u32) { return Some(Err(vm.make_error("system_limit"))); }
                 let n = if b.bit_offset() % 8 == 0 { let at = b.bit_offset() / 8; BigInt::parse(&b.bytes()[at..at + b.bit_len() / 8], *base as u32) }
                     else { BigInt::parse(&b.aligned(), *base as u32) };
                 n.ok_or_else(|| vm.make_error("badarg"))
@@ -1499,7 +1503,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 let me = vm.procs[proc_idx].pid;
                 if !vm.link_port(*id, me) {
                     let noproc = Term::Atom(vm.intern("noproc"));
-                    vm.deliver_exit_signal(args[0].clone(), me, noproc);
+                    vm.deliver_exit_signal(args[0].clone(), me, noproc, true);
                 }
                 Ok(b_atom(vm, true))
             }
@@ -1553,7 +1557,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Term::Pid(target) => {
                 let me = vm.procs[proc_idx].pid;
                 if dist::is_external(*target) { vm.exit_remote(me, *target, args[1].clone(), false); return Some(Ok(b_atom(vm, true))); }
-                vm.deliver_exit_signal(Term::Pid(me), *target, args[1].clone());
+                vm.deliver_exit_signal(Term::Pid(me), *target, args[1].clone(), false);
                 Ok(b_atom(vm, true))
             }
             Term::Port(id) if !dist::is_external(*id) => {
@@ -1931,6 +1935,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 "process_limit" => Ok(Term::Int(1048576)),
                 "port_count" => Ok(Term::int(vm.sockets.len() as i128)),
                 "port_limit" => Ok(Term::Int(65536)),
+                "endian" => Ok(Term::Atom(vm.atoms.intern("little"))),
                 "wordsize" => Ok(Term::Int(8)),
                 "system_architecture" => Ok(Term::string("x86_64-pc-linux-gnu")),
                 "smp_support" | "threads" | "break_ignored" | "kernel_poll" | "eager_check_io" | "time_correction" => Ok(b_atom(vm, true)),
@@ -2269,8 +2274,13 @@ fn arith_bin(vm: &mut Vm, a: &Term, b: &Term, op: char) -> Result<Term, Exc> {
             Term::int(match op { '+' => x + y, '-' => x - y, _ => x * y })
         }))
     } else if let (Some(bx), Some(by)) = (a.as_bigint(), b.as_bigint()) {
-        let r = match op { '+' => bx.add(&by), '-' => bx.sub(&by), _ => bx.mul(&by) };
-        Ok(Term::from_bigint(r))
+        let r = match op {
+            '+' => bx.add(&by),
+            '-' => bx.sub(&by),
+            _ if bx.bit_len() + by.bit_len() > BigInt::MOST + 1 => return Err(vm.make_error("system_limit")),
+            _ => bx.mul(&by),
+        };
+        big(vm, r)
     } else {
         Err(vm.make_error("badarith"))
     }
@@ -2282,58 +2292,36 @@ fn bitwise_bin(vm: &mut Vm, a: &Term, b: &Term, op: char) -> Result<Term, Exc> {
     } else if let (Some(x), Some(y)) = (a.as_i128(), b.as_i128()) {
         Ok(Term::int(match op { '&' => x & y, '|' => x | y, _ => x ^ y }))
     } else if let (Some(bx), Some(by)) = (a.as_bigint(), b.as_bigint()) {
-        // BigInt bitwise via two's complement
-        let nbits = bx.bit_len().max(by.bit_len()) + 2;
-        let to_tc = |v: &BigInt| -> Vec<bool> {
-            let m = if v.neg {
-                let modulus = BigInt::from_i128(1).shl(nbits);
-                let (_, rem) = v.abs().div_rem(&modulus).unwrap();
-                if rem.is_zero() { BigInt::zero() } else { modulus.sub(&rem) }
-            } else { v.clone() };
-            (0..nbits).map(|i| m.get_bit(i)).collect()
-        };
-        let ba = to_tc(&bx);
-        let bb = to_tc(&by);
-        let mut res = BigInt::zero();
-        for i in 0..nbits {
-            let bit = match op { '&' => ba[i] && bb[i], '|' => ba[i] || bb[i], _ => ba[i] ^ bb[i] };
-            if bit { res.set_bit(i); }
-        }
-        if res.get_bit(nbits - 1) {
-            res = res.sub(&BigInt::from_i128(1).shl(nbits));
-        }
-        Ok(Term::from_bigint(res))
+        Ok(Term::from_bigint(match op { '&' => bx.bits(&by, |x, y| x & y), '|' => bx.bits(&by, |x, y| x | y), _ => bx.bits(&by, |x, y| x ^ y) }))
     } else {
         Err(vm.make_error("badarith"))
     }
 }
 
 fn bitshift(vm: &mut Vm, a: &Term, b: &Term, left: bool) -> Result<Term, Exc> {
-    let (Term::Int(shift), true) = (b, a.is_integer()) else { return Err(vm.make_error("badarith")) };
-    let s = if left { *shift } else { shift.saturating_neg() };
+    if !a.is_integer() || !b.is_integer() { return Err(vm.make_error("badarith")); }
+    // More than any number may have is as much as the most.
+    let shift = match b { Term::Int(n) => *n, Term::BigInt(n) if n.neg => -i64::MAX, _ => i64::MAX };
+    let s = if left { shift } else { shift.saturating_neg() };
     if let Term::Int(n) = a {
-        if s <= 0 { return Ok(Term::Int(n >> s.unsigned_abs().min(63))); }
+        if s <= 0 || *n == 0 { return Ok(Term::Int(n >> s.unsigned_abs().min(63))); }
         if s < 64 { return Ok(Term::int((*n as i128) << s)); }
     }
-    let bi = a.as_bigint().unwrap();
+    let n = a.as_bigint().unwrap();
     if s >= 0 {
-        Ok(Term::from_bigint(bi.shl(s as usize)))
-    } else {
-        let rsh = s.unsigned_abs() as usize;
-        if bi.neg {
-            // Arithmetic right shift for negative integers: floor(bi / 2^rsh)
-            let mut q = bi.shr_trunc(rsh);
-            // If any shifted-out bit was 1, subtract 1
-            let mut has_rem = false;
-            for i in 0..rsh.min(bi.bit_len()) {
-                if bi.get_bit(i) { has_rem = true; break; }
-            }
-            if has_rem { q = q.sub(&BigInt::from_i128(1)); }
-            Ok(Term::from_bigint(q))
-        } else {
-            Ok(Term::from_bigint(bi.shr_trunc(rsh)))
-        }
+        if s as u64 > BigInt::MOST as u64 { return Err(vm.make_error("system_limit")); }
+        return big(vm, n.shl(s as usize));
     }
+    let s = s.unsigned_abs() as usize;
+    let q = n.shr_trunc(s);
+    // Of a negative one, to the lower side.
+    let lost = n.neg && (0..s.min(n.bit_len())).any(|i| n.get_bit(i));
+    Ok(Term::from_bigint(if lost { q.sub(&BigInt::from_i128(1)) } else { q }))
+}
+
+/// The result of an operation, if it is not too large.
+fn big(vm: &mut Vm, n: BigInt) -> Result<Term, Exc> {
+    if n.bit_len() > BigInt::MOST { Err(vm.make_error("system_limit")) } else { Ok(Term::from_bigint(n)) }
 }
 
 fn binary_part_impl(vm: &mut Vm, b: &BinVal, pos_t: &Term, len_t: &Term) -> Result<Term, Exc> {
@@ -5144,7 +5132,7 @@ pub mod file_nif {
                 "read_nif" => {
                     let size = natural(&args[1])?;
                     let b = read_block(size, |b, _| file.read(b))?;
-                    block(vm, b)
+                    if size == 0 { ok(vm, binary(b)) } else { block(vm, b) }
                 }
                 "pread_nif" => {
                     let (offset, size) = (number(&args[1]), number(&args[2]));
@@ -9204,9 +9192,11 @@ pub mod inet_drv {
             }
             if !readable { return; }
             let Some(p) = self.sockets.get_mut(&id).and_then(|s| s.program.as_mut()) else { return };
-            let Some(mut f) = p.stdout.as_ref().and_then(|f| f.try_clone().ok()).map(File::from) else { return };
+            let Some(f) = &p.stdout else { return };
+            // SAFETY: it stays open, for `p` has it.
+            let mut f = std::mem::ManuallyDrop::new(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(f.as_raw_fd()) });
             let mut buf = [0u8; READ_CHUNK];
-            let ended = match std::io::Read::read(&mut f, &mut buf) {
+            let ended = match std::io::Read::read(&mut *f, &mut buf) {
                 Ok(0) => true,
                 Ok(n) => {
                     let s = self.sockets.get_mut(&id).unwrap();
@@ -9288,7 +9278,7 @@ pub mod inet_drv {
                 self.inet.children.extend(p.child);
                 self.wake_writers(p.waiting);
             }
-            for pid in s.links { self.deliver_exit_signal(Term::Port(id), pid, reason.clone()); }
+            for pid in s.links { self.deliver_exit_signal(Term::Port(id), pid, reason.clone(), true); }
             let (down, port) = (self.atom("DOWN"), self.atom("port"));
             for (r, pid) in s.monitors {
                 let msg = Term::tuple(vec![down.clone(), Term::Ref(r), port.clone(), Term::Port(id), reason.clone()]);
@@ -10331,8 +10321,9 @@ pub mod port_program {
         let [Term::Int(input), Term::Int(output)] = fds[..] else { return Err("badarg") };
         let Spawn { mut program, read, write, .. } = prepare(vm, false, &Term::string("fd"), opts)?;
         program.descriptor = true;
-        program.stdout = if read { Some(descriptor(input as c_int, false)?) } else { None };
-        program.stdin = if write { Some(descriptor(output as c_int, true)?) } else { None };
+        let number = |n| c_int::try_from(n).map_err(|_| "einval");
+        program.stdout = if read { Some(descriptor(number(input)?, false)?) } else { None };
+        program.stdin = if write { Some(descriptor(number(output)?, true)?) } else { None };
         Ok((format!("{input}/{output}"), program))
     }
 
@@ -13888,7 +13879,7 @@ pub mod dist {
                 let pid = self.procs[i].pid;
                 for other in lost {
                     self.procs[i].links.remove(&other);
-                    self.deliver_exit_signal(Term::Pid(other), pid, reason.clone());
+                    self.deliver_exit_signal(Term::Pid(other), pid, reason.clone(), true);
                 }
             }
             let lost: Vec<u64> = self.remote_monitors.iter().filter(|(_, (n, _))| *n == node).map(|(r, _)| *r).collect();
@@ -14006,7 +13997,7 @@ pub mod dist {
             if !self.signal(node, tuple(LINK, &[Term::Pid(pid), Term::Pid(to)]), None) {
                 if let Some(&i) = self.pid_to_idx.get(&pid) { self.procs[i].links.remove(&to); }
                 let reason = self.unreachable(node);
-                self.deliver_exit_signal(Term::Pid(to), pid, reason);
+                self.deliver_exit_signal(Term::Pid(to), pid, reason, true);
             }
         }
 
@@ -14123,9 +14114,9 @@ pub mod dist {
                 }
                 [Term::Int(EXIT | 13 | EXIT_WITH | 25), Term::Pid(from), Term::Pid(to), ..] => {
                     let Some(i) = alive(self, *to) else { return };
-                    if self.procs[i].links.remove(from) { self.deliver_exit_signal(c[1].clone(), *to, last); }
+                    if self.procs[i].links.remove(from) { self.deliver_exit_signal(c[1].clone(), *to, last, true); }
                 }
-                [Term::Int(EXIT2 | 18 | EXIT2_WITH | 27), _, Term::Pid(to), ..] => self.deliver_exit_signal(c[1].clone(), *to, last),
+                [Term::Int(EXIT2 | 18 | EXIT2_WITH | 27), _, Term::Pid(to), ..] => self.deliver_exit_signal(c[1].clone(), *to, last, false),
                 [Term::Int(GROUP_LEADER), Term::Pid(leader), Term::Pid(to)] => if let Some(i) = alive(self, *to) { self.procs[i].group_leader = *leader; },
                 [Term::Int(MONITOR), Term::Pid(watcher), target, reference] => {
                     let pid = match target { Term::Pid(p) => Some(*p), Term::Atom(name) => self.registered.get(name).copied(), _ => None };

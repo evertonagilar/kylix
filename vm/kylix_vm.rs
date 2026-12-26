@@ -355,7 +355,7 @@ mod memory {
             base: 0, fd: -1, places: null_mut(), frames: null_mut(), pools: null_mut(), active: 0, free: NOBODY, free_len: 0, most: 0, most_blocks: 0, turn: 0, waited: 0, spent: 0, since: 0, grown: 0, ready: 0, target: 0, others: OTHERS, lost: 0, gone: NOBODY, armed: 0,
             hand: 0, time: 0, seconds: 0, sp: 0, deepest: NOBODY, store: null_mut(), blocks: 0, next: null_mut(), owner: null_mut(), copy: null_mut(), used: null_mut(), spare: NOBODY, spare_len: 0,
             swap_hand: 0, scratch: null_mut(), table: null_mut(), window: null_mut(),
-            disk: Disk { fd: -1, ring: -1, sq: null_mut(), cq: null_mut(), entries: null_mut(), off: [0; 18], buffers: null_mut(), has: [NOBODY; BUFFERS], going: [false; BUFFERS], missed: [NOBODY; QUEUE], last: [0; BUFFERS], time: 0, filling: 0, filled: PART, live: null_mut(), after: null_mut(), free: NOBODY, end: 0 },
+            disk: Disk { fd: -1, ring: -1, sq: null_mut(), cq: null_mut(), entries: null_mut(), off: [0; 18], buffers: null_mut(), has: [NOBODY; BUFFERS], going: [false; BUFFERS], missed: [NOBODY; QUEUE], last: [0; BUFFERS], time: 0, filling: 0, filled: PART, live: null_mut(), after: null_mut(), free: NOBODY, free_len: 0, end: 0 },
             seen: Seen { touched: 0, packed: 0, bytes: 0, unpacked: 0, written: 0, direct: 0, read: 0, pauses: 0, longest: 0, total: 0 },
         }));
         /// The pager never touches the memory that it manages, so who has the lock does not fault.
@@ -872,6 +872,9 @@ mod memory {
         const PARTS: usize = (UNIT << 32) / PART;
         const SQES: i64 = 0x1000_0000;
 
+        /// Parts of the file that may be free and still take disk.
+        const SPARE: u32 = 1024;
+
         struct Disk {
             fd: c_int,
             ring: c_int,
@@ -895,6 +898,7 @@ mod memory {
             live: *mut u16,
             after: *mut u32,
             free: u32,
+            free_len: u32,
             end: u32,
         }
 
@@ -954,7 +958,9 @@ mod memory {
             /// Where to write a compressed page, and its place in the file.
             unsafe fn add(&mut self, n: usize) -> (*mut u8, u32) {
                 if self.filled + n > PART {
-                    if self.filled < PART || self.has[self.filling] != NOBODY { self.write(self.filling); }
+                    let last = self.has[self.filling];
+                    if last != NOBODY && *self.live.add(last as usize) == 0 { self.give_back(self.filling as u32, last); }
+                    else if self.filled < PART || last != NOBODY { self.write(self.filling); }
                     let i = self.buffer();
                     self.filling = i;
                     self.has[i] = self.part();
@@ -1058,7 +1064,7 @@ mod memory {
             /// A part of the file that nobody needs.
             unsafe fn part(&mut self) -> u32 {
                 let part = self.free;
-                if part != NOBODY { self.free = *self.after.add(part as usize); return part; }
+                if part != NOBODY { (self.free, self.free_len) = (*self.after.add(part as usize), self.free_len - 1); return part; }
                 self.end += 1;
                 if self.end as usize >= PARTS { die("the file is too big"); }
                 self.end - 1
@@ -1080,6 +1086,9 @@ mod memory {
                 if buffer != NOBODY { self.has[buffer as usize] = NOBODY; }
                 *self.after.add(part as usize) = self.free;
                 self.free = part;
+                self.free_len += 1;
+                // After it was much larger, the disk has its room again: a hole (2), and the same size (1).
+                if self.free_len > SPARE { fallocate(self.fd, 3, part as i64 * PART as i64, PART as i64); }
             }
             /// Whether few pages of the part of this one are needed, so that it should become free.
             unsafe fn sparse(&self, place: u32) -> bool { *self.live.add(place as usize / (PART / UNIT)) < (PART / PAGE / 2) as u16 }
@@ -2285,13 +2294,13 @@ impl BigInt {
         Self { neg, limbs }
     }
 
+    /// The most bits that one may have, as in OTP: with more, an operation fails with system_limit.
+    pub const MOST: usize = 65535 * 64;
+
     pub fn from_be_unsigned(bytes: &[u8]) -> Self {
-        let mut b = Self::zero();
-        for &byte in bytes {
-            b = b.shl(8).add(&Self::from_i128(byte as i128));
-        }
-        b.norm();
-        b
+        let mut r = Self { neg: false, limbs: bytes.rchunks(4).map(|w| w.iter().fold(0, |n, b| n << 8 | *b as u32)).collect() };
+        r.norm();
+        r
     }
 
     pub fn from_be_signed(bytes: &[u8]) -> Self {
@@ -2463,20 +2472,36 @@ impl BigInt {
 
     pub fn mul(&self, o: &Self) -> Self {
         if self.is_zero() || o.is_zero() { return Self::zero(); }
-        let mut out = vec![0u32; self.limbs.len() + o.limbs.len()];
-        for i in 0..self.limbs.len() {
-            let mut carry: u64 = 0;
-            let a = self.limbs[i] as u64;
-            for j in 0..o.limbs.len() {
-                let prod = a * (o.limbs[j] as u64) + (out[i + j] as u64) + carry;
-                out[i + j] = prod as u32;
-                carry = prod >> 32;
+        // By 64 bits at a time.
+        let wide = |v: &[u32]| -> Vec<u64> { v.chunks(2).map(|w| w[0] as u64 | (*w.get(1).unwrap_or(&0) as u64) << 32).collect() };
+        let (a, b) = (wide(&self.limbs), wide(&o.limbs));
+        let mut out = vec![0u64; a.len() + b.len()];
+        for (i, x) in a.iter().enumerate() {
+            let mut carry = 0;
+            for (to, y) in out[i..].iter_mut().zip(&b) {
+                let n = *x as u128 * *y as u128 + *to as u128 + carry as u128;
+                (*to, carry) = (n as u64, (n >> 64) as u64);
             }
-            out[i + o.limbs.len()] = carry as u32;
+            out[i + b.len()] = carry;
         }
-        let mut r = Self { neg: self.neg != o.neg, limbs: out };
+        let mut r = Self { neg: self.neg != o.neg, limbs: out.into_iter().flat_map(|w| [w as u32, (w >> 32) as u32]).collect() };
         r.norm();
         r
+    }
+
+    /// `self = self * by + more`
+    fn mul_add(&mut self, by: u32, more: u32) {
+        let mut carry = more as u64;
+        for w in &mut self.limbs { let n = *w as u64 * by as u64 + carry; (*w, carry) = (n as u32, n >> 32); }
+        if carry > 0 { self.limbs.push(carry as u32); }
+    }
+
+    /// Divide a number without sign, and give what is left.
+    fn div_small(limbs: &mut Vec<u32>, by: u32) -> u32 {
+        let mut left = 0;
+        for w in limbs.iter_mut().rev() { let n = left << 32 | *w as u64; (*w, left) = ((n / by as u64) as u32, n % by as u64); }
+        while limbs.last() == Some(&0) { limbs.pop(); }
+        left as u32
     }
 
     pub fn bit_len(&self) -> usize {
@@ -2536,44 +2561,97 @@ impl BigInt {
 
     pub fn div_rem(&self, o: &Self) -> Option<(Self, Self)> {
         if o.is_zero() { return None; }
-        let a = self.abs();
-        let b = o.abs();
-        if Self::cmp_mag(&a.limbs, &b.limbs) == Ordering::Less {
-            return Some((Self::zero(), self.clone()));
-        }
-        let mut q = Self::zero();
-        let mut r = Self::zero();
-        for bit in (0..a.bit_len()).rev() {
-            r = r.shl(1);
-            if a.get_bit(bit) {
-                if r.limbs.is_empty() { r.limbs.push(1); } else { r.limbs[0] |= 1; }
+        if Self::cmp_mag(&self.limbs, &o.limbs) == Ordering::Less { return Some((Self::zero(), self.clone())); }
+        let (mut q, mut r);
+        if let [d] = o.limbs[..] {
+            q = self.limbs.clone();
+            r = vec![Self::div_small(&mut q, d)];
+        } else {
+            // Knuth, volume 2, algorithm D: each digit is guessed from the first three, and is at most one more than it should.
+            let shift = o.limbs[o.limbs.len() - 1].leading_zeros() as usize;
+            let d = o.shl(shift).limbs;
+            r = self.shl(shift).limbs;
+            r.resize(self.limbs.len() + 1, 0);
+            let n = d.len();
+            q = vec![0; r.len() - n];
+            for j in (0..q.len()).rev() {
+                let top = (r[j + n] as u64) << 32 | r[j + n - 1] as u64;
+                let (mut guess, mut left) = (top / d[n - 1] as u64, top % d[n - 1] as u64);
+                while guess >> 32 > 0 || guess * d[n - 2] as u64 > (left << 32 | r[j + n - 2] as u64) {
+                    (guess, left) = (guess - 1, left + d[n - 1] as u64);
+                    if left >> 32 > 0 { break; }
+                }
+                let (mut carry, mut borrow) = (0u64, 0i64);
+                for (w, d) in r[j..].iter_mut().zip(&d) {
+                    carry += guess * *d as u64;
+                    let x = *w as i64 - borrow - (carry as u32) as i64;
+                    (*w, borrow, carry) = (x as u32, (x < 0) as i64, carry >> 32);
+                }
+                let x = r[j + n] as i64 - borrow - carry as i64;
+                r[j + n] = x as u32;
+                if x < 0 {
+                    guess -= 1;
+                    let mut carry = 0;
+                    for (w, d) in r[j..].iter_mut().zip(&d) { carry += *w as u64 + *d as u64; *w = carry as u32; carry >>= 32; }
+                    r[j + n] = r[j + n].wrapping_add(carry as u32);
+                }
+                q[j] = guess as u32;
             }
-            if Self::cmp_mag(&r.limbs, &b.limbs) != Ordering::Less {
-                r.limbs = Self::sub_mag(&r.limbs, &b.limbs);
-                r.norm();
-                q.set_bit(bit);
-            }
+            let mut left = Self { neg: false, limbs: r };
+            left.norm();
+            r = left.shr_trunc(shift).limbs;
         }
-        q.neg = !q.is_zero() && (self.neg != o.neg);
-        r.neg = !r.is_zero() && self.neg;
+        let (mut q, mut r) = (Self { neg: self.neg != o.neg, limbs: q }, Self { neg: self.neg, limbs: r });
+        q.norm();
+        r.norm();
         Some((q, r))
+    }
+
+    /// The most digits of a base that fit in 32 bits, and the power with as many.
+    fn digits(base: u32) -> (usize, u32) {
+        let mut most = (1, base);
+        while let Some(n) = most.1.checked_mul(base) { most = (most.0 + 1, n); }
+        most
     }
 
     pub fn to_radix_string(&self, base: u32) -> String {
         if self.is_zero() { return "0".to_string(); }
-        let b = Self::from_i128(base as i128);
-        let mut cur = self.abs();
-        let mut digits = Vec::new();
-        while !cur.is_zero() {
-            let (q, r) = cur.div_rem(&b).unwrap();
-            let d = r.to_i128().unwrap() as u32;
-            let ch = if d < 10 { (b'0' + d as u8) as char } else { (b'A' + (d - 10) as u8) as char };
-            digits.push(ch);
-            cur = q;
+        let (n, power) = Self::digits(base);
+        let (mut left, mut digits) = (self.limbs.clone(), vec![]);
+        while !left.is_empty() {
+            let mut part = Self::div_small(&mut left, power);
+            for _ in 0..n {
+                digits.push(char::from_digit(part % base, base).unwrap().to_ascii_uppercase());
+                part /= base;
+            }
         }
+        while digits.last() == Some(&'0') { digits.pop(); }
         if self.neg { digits.push('-'); }
         digits.into_iter().rev().collect()
     }
+
+    /// `x op y` of two integers, for an operation that is the same for each bit.
+    pub fn bits(&self, o: &Self, op: impl Fn(u32, u32) -> u32) -> Self {
+        // In two's complement: the bits of a negative one are those of its absolute value less one, changed.
+        fn words(n: &BigInt) -> impl Iterator<Item = u32> + '_ {
+            let (sign, mut borrow) = (if n.neg { !0 } else { 0 }, n.neg);
+            n.limbs.iter().copied().chain(std::iter::repeat(0)).map(move |w| { let (w, b) = w.overflowing_sub(borrow as u32); borrow = b; w ^ sign })
+        }
+        let neg = op(if self.neg { !0 } else { 0 }, if o.neg { !0 } else { 0 }) != 0;
+        let n = self.limbs.len().max(o.limbs.len()) + 1;
+        let mut carry = neg;
+        let limbs = words(self).zip(words(o)).take(n).map(|(x, y)| {
+            let (w, c) = (op(x, y) ^ if neg { !0 } else { 0 }).overflowing_add(carry as u32);
+            carry = c;
+            w
+        }).collect();
+        let mut r = Self { neg, limbs };
+        r.norm();
+        r
+    }
+
+    /// Whether a text has more digits than any number.
+    pub fn too_long(digits: usize, base: u32) -> bool { digits as f64 * (base as f64).log2() > (Self::MOST + 64) as f64 }
 
     pub fn from_radix_str(s: &str, base: u32) -> Option<Self> {
         let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
@@ -2585,12 +2663,13 @@ impl BigInt {
         };
         if rest.is_empty() { return None; }
         let mut acc = Self::zero();
-        // As many digits at a time as surely fit in 64 bits
-        for part in rest.as_bytes().chunks(12) {
-            let mut n = 0i128;
-            for ch in part { n = n * base as i128 + (*ch as char).to_digit(base)? as i128; }
-            acc = acc.mul(&Self::from_i128((base as i128).pow(part.len() as u32))).add(&Self::from_i128(n));
+        let most = Self::digits(base).0;
+        for part in rest.as_bytes().chunks(most) {
+            let mut n = 0;
+            for ch in part { n = n * base + (*ch as char).to_digit(base)?; }
+            acc.mul_add(base.pow(part.len() as u32), n);
         }
+        acc.norm();
         if neg && !acc.is_zero() { acc.neg = true; }
         Some(acc)
     }
@@ -5015,7 +5094,7 @@ impl Vm {
             }
             _ => {
                 let noproc = Term::Atom(self.intern("noproc"));
-                self.deliver_exit_signal(Term::Pid(pid2), pid1, noproc);
+                self.deliver_exit_signal(Term::Pid(pid2), pid1, noproc, true);
             }
         }
     }
@@ -5106,7 +5185,8 @@ impl Vm {
         found
     }
 
-    pub fn deliver_exit_signal(&mut self, from: Term, to_pid: u64, reason: Term) {
+    /// The signal of exit/2, where `kill` can not be trapped, or that of what is linked and ended.
+    pub fn deliver_exit_signal(&mut self, from: Term, to_pid: u64, reason: Term, linked: bool) {
         let normal_a = self.intern("normal");
         let kill_a = self.intern("kill");
         let killed_a = self.intern("killed");
@@ -5118,7 +5198,7 @@ impl Vm {
             None => return,
         };
         if matches!(self.procs[idx].state, ProcState::Exited(_)) { return; }
-        if is_kill {
+        if is_kill && !linked {
             self.exit_process_idx(idx, Term::Atom(killed_a));
         } else if self.procs[idx].trap_exit {
             let msg = Term::tuple(vec![Term::Atom(big_exit_a), from, reason]);
@@ -5157,7 +5237,7 @@ impl Vm {
             if let Some(&li) = self.pid_to_idx.get(&linked_pid) {
                 self.procs[li].links.remove(&pid);
             }
-            self.deliver_exit_signal(Term::Pid(pid), linked_pid, reason.clone());
+            self.deliver_exit_signal(Term::Pid(pid), linked_pid, reason.clone(), true);
         }
         for monitor in monitored_by.into_values() { self.send_down(*monitor, reason.clone()); }
         self.dead.push(idx);
@@ -11019,21 +11099,15 @@ impl BitWriter {
 
     fn push_int(&mut self, bi: &BigInt, nbits: usize, little: bool) {
         if nbits == 0 { return; }
-        // Convert signed BigInt to two's complement bits of width nbits
-        let mut bits = vec![false; nbits];
-        let mut cur = if bi.neg {
-            // two's complement mod 2^nbits = 2^nbits - |bi|
-            let modulus = BigInt::from_i128(1).shl(nbits);
-            let (_, rem) = bi.abs().div_rem(&modulus).unwrap();
-            if rem.is_zero() { BigInt::zero() } else { modulus.sub(&rem) }
-        } else {
-            bi.clone()
-        };
-        for i in 0..nbits {
-            bits[i] = cur.get_bit(i);
-        }
-        let _ = &mut cur;
-        for i in 0..nbits { self.push_bit(bits[bit_place(i, nbits, little)]); }
+        // The low bits, in two's complement.
+        let low = bi.bits(&BigInt::from_i128(1).shl(nbits).sub(&BigInt::from_i128(1)), |x, y| x & y);
+        if little && nbits % 8 != 0 { return (0..nbits).for_each(|i| self.push_bit(low.get_bit(bit_place(i, nbits, little)))); }
+        let mut bytes = low.to_le_bytes();
+        bytes.resize(nbits.div_ceil(8), 0);
+        if !little { bytes.reverse(); }
+        let first = if nbits % 8 == 0 { 8 } else { nbits as u32 % 8 };
+        self.push_bits(bytes[0] as u64, first as _);
+        for b in &bytes[1..] { self.push_bits(*b as u64, 8); }
     }
 }
 
@@ -11054,19 +11128,18 @@ fn bs_read_int(bin: &BinVal, bit_pos: usize, nbits: usize, little: bool, signed:
         if signed && n >> (nbits - 1) & 1 != 0 { return Some(Term::Int((n | !(u64::MAX >> (64 - nbits))) as i64)); }
         return Some(Term::int(n as i128));
     }
-    let mut raw_bits = vec![false; nbits];
-    for i in 0..nbits { raw_bits[bit_place(i, nbits, little)] = bin.get_bit(bit_pos + i); }
-    // raw_bits[0] is LSB, raw_bits[nbits-1] is MSB
-    let is_neg = signed && raw_bits[nbits - 1];
-    let mut bi = BigInt::zero();
-    for i in 0..nbits {
-        if raw_bits[i] { bi.set_bit(i); }
-    }
-    if is_neg {
-        let modulus = BigInt::from_i128(1).shl(nbits);
-        bi = bi.sub(&modulus);
-    }
-    Some(Term::from_bigint(bi))
+    if nbits > BigInt::MOST { return None; }
+    let mut n = if little && nbits % 8 != 0 {
+        let mut n = BigInt::zero();
+        for i in 0..nbits { if bin.get_bit(bit_pos + i) { n.set_bit(bit_place(i, nbits, little)); } }
+        n
+    } else {
+        let part = bin.part(bit_pos, nbits);
+        if little { BigInt::from_le_unsigned(false, &part.aligned()) } else { BigInt::from_be_unsigned(&part.aligned()).shr_trunc((8 - nbits % 8) % 8) }
+    };
+    n.norm();
+    if signed && n.bit_len() == nbits { n = n.sub(&BigInt::from_i128(1).shl(nbits)); }
+    Some(Term::from_bigint(n))
 }
 
 fn bs_read_float(bin: &BinVal, bit_pos: usize, nbits: usize, little: bool) -> Option<Term> {
