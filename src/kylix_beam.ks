@@ -1093,18 +1093,11 @@ eval_bin_build_segs([], _Idx, St, Acc) ->
     {lists:append(Acc.reverse()), St};
 eval_bin_build_segs([{bin_seg, _L, {lit, Str}, {lit, 8}, #{type := integer, is_str := true, endian := big, unit := 1}} | Rest], Idx, St, Acc)
   when is_list(Str) ->
-    case Str.all(C -> is_integer(C) andalso C in 0..255) of
-        true ->
-            Bin = list_to_binary(Str),
-            Op = [{atom, string}, 0, 8, nil, {string, Bin}, {integer, byte_size(Bin)}],
-            eval_bin_build_segs(Rest, Idx + 1, St, [Op | Acc]);
-        false ->
-            Ops = [[{atom, integer}, Idx, 1, nil, {integer, C}, {integer, 8}] || C <- Str],
-            eval_bin_build_segs(Rest, Idx + 1, St, [lists:append(Ops) | Acc])
-    end;
-eval_bin_build_segs([{bin_seg, _L, {lit, Str}, _, #{type := T, is_str := true, endian := End0}} | Rest], Idx, St, Acc)
+    Bin = list_to_binary(Str),
+    Op = [{atom, string}, 0, 8, nil, {string, Bin}, {integer, byte_size(Bin)}],
+    eval_bin_build_segs(Rest, Idx + 1, St, [Op | Acc]);
+eval_bin_build_segs([{bin_seg, _L, {lit, Str}, _, #{type := T, is_str := true, endian := End}} | Rest], Idx, St, Acc)
   when is_list(Str), (T === utf8 orelse T === utf16 orelse T === utf32) ->
-    End = case End0 of native -> little; _ -> End0 end,
     Enc = case T of
         utf8 -> utf8;
         utf16 -> {utf16, End};

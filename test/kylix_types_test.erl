@@ -36,6 +36,8 @@ cases() -> [
     {"f(X) when is_binary(X) -> X ++ \"b\".", [{1, 27, "the operator '++' expects [any()] on the left, but it is binary()"}]},
     {"f(X) when is_list(X) -> 1 + X.", [{1, 29, "the operator '+' expects number() on the right"}]},
     {"f(X) -> Y = g(X), Y + 1.\ng(_) -> nothing.", [{1, 19, "the operator '+' expects number() on the left, but it is 'nothing'"}]},
+    {"f(L) -> hd([1, ok || _ <- L]) + 1.", []},
+    {"f(L) -> hd([no, ok || _ <- L]) + 1.", [{1, 9, "the operator '+' expects number() on the left, but it is 'no' | 'ok'"}]},
     %% Results
     {"-spec f(atom(), {ok, binary()} | error) -> binary().\nf(_, {ok, B}) -> B;\nf(X, error) -> X.",
         [{3, 16, "f/2 returns atom() here, but its specification says binary()"}]},

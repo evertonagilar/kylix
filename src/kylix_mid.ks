@@ -514,7 +514,7 @@ lower_expr({map, L, Base, Fields}, Env0, St0) ->
 lower_expr({bin, L, Elems}, Env0, St0) ->
     case const_bin(Elems) of
         none ->
-            {SegsIR, Env1, St1} = lower_bin_elems(Elems, Env0, St0),
+            {SegsIR, Env1, St1} = lower_bin_elems(by_characters(Elems, true), Env0, St0),
             {{bin_build, L, SegsIR}, Env1, St1};
         B -> {{lit, B}, Env0, St0}
     end;
@@ -728,8 +728,28 @@ lower_map_fields([{Op, K, V} | Rest], Env0, St0) ->
     {Rest1, Env3, St3} = lower_map_fields(Rest, Env2, St2),
     {[{Op, K1, V1} | Rest1], Env3, St3}.
 
+%% A text with a size or a type is as many parts, each one a character. One that has neither, or in UTF, stays whole.
+-spec by_characters([kylix_front:bin_elem()], Effects :: boolean()) -> [kylix_front:bin_elem()].
+by_characters(Elems, Effects) -> Elems.flatmap(fun
+    ({bin_elem, L, {str, L1, S}, default, default}) -> [{bin_elem, L, {str, L1, [C band 255 || C <- S]}, default, default}];
+    ({bin_elem, L, {str, _, S} = V, Size, Types}) ->
+        case Types =/= default andalso lists:any(T -> T in [utf8, utf16, utf32], Types) of
+            true ->
+                Native = erlang:system_info(endian),
+                [{bin_elem, L, V, Size, [T === native ? Native : T || T <- Types]}];
+            false when not Effects orelse Size === default orelse element(1, Size) in [int, var] -> [{bin_elem, L, {int, L, C}, Size, Types} || C <- S];
+            %% The size is evaluated once, also for a text with no characters: lower_bin_elems/3.
+            false -> [{bin_elem, L, V, Size, Types}]
+        end;
+    (E) -> [E]
+end).
+
 -spec lower_bin_elems([kylix_front:bin_elem()], env(), state()) -> {[segment()], env(), state()}.
 lower_bin_elems([], Env, St) -> {[], Env, St};
+lower_bin_elems([{bin_elem, L, {str, _, S}, Size, Types} | Rest], Env, St0) when Size =/= default ->
+    {Name, St1} = fresh_lift_name("size", St0),
+    Once = {bin_elem, L, {block, L, [{match, L, {var, L, Name}, Size}, {bin, L, []}]}, default, [bitstring]},
+    lower_bin_elems([Once | [{bin_elem, L, {int, L, C}, {var, L, Name}, Types} || C <- S]] ++ Rest, Env, St1);
 lower_bin_elems([{bin_elem, L, Val, Size, Types} | Rest], Env0, St0) ->
     {Spec, DefSize} = normalize_bin_spec(Types, Val),
     {ValIR, Env1, St1} = lower_expr(Val, Env0, St0),
@@ -1549,7 +1569,7 @@ lower_pat({map, _, none, Fields}, Env0, St0) ->
 lower_pat({bin, _, Elems}, Env0, St0) ->
     case const_bin(Elems) of
         none ->
-            {SegsIR, Env1, St1} = lower_bin_pat_elems(Elems, outside(Env0), Env0, St0),
+            {SegsIR, Env1, St1} = lower_bin_pat_elems(by_characters(Elems, false), outside(Env0), Env0, St0),
             {{p_bin, SegsIR}, Env1, St1};
         B -> {{p_lit, B}, Env0, St0}
     end;
@@ -1697,7 +1717,7 @@ lower_guard_expr({bin, _, Elems}, Env, St0) ->
                     _ -> lower_guard_expr(Size, Env, S1)
                 end,
                 {{g_bin_seg, L, V1, Sz1, Spec}, S2}
-            end, St0, Elems),
+            end, St0, by_characters(Elems, false)),
             {{g_bin, Segs}, St1};
         B -> {{g_lit, B}, St0}
     end;
@@ -2652,8 +2672,10 @@ comprehension(E, Qs, Env0) ->
     case qualifiers(Qs, Env0) of
         none -> ?ANY;
         Env ->
+            %% More than one gives an element each.
             Es = if is_list(E) -> E; true -> [E] end,
-            case check_body(Es, Env, none) of {?NONE, _} -> ?ANY; {T, _} -> erl_types:t_limit(T, 5) end
+            Ts = [T || X <- Es, {T, _} <- [check_expr(X, Env, none)]],
+            ?NONE in Ts ? ?ANY : erl_types:t_limit(erl_types:t_sup(Ts), 5)
     end.
 
 -spec qualifiers([form()], types()) -> types() | none.

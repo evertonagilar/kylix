@@ -66,7 +66,10 @@ run(Wanted) ->
         {constants, fun test_constants/0},
         {waiting, fun test_waiting/0},
         {encodings, fun test_encodings/0},
-        {alike, fun test_alike/0}
+        {alike, fun test_alike/0},
+        {numbers, fun test_numbers/0},
+        {segments, fun test_segments/0},
+        {links, fun test_links/0}
     ],
     Tests = [Test || {Name, _} = Test <- All, Wanted(atom_to_list(Name))],
     lists:foreach(
@@ -347,6 +350,46 @@ test_alike() ->
     true = T < 1000000,
     {a, 1} = lists:keyfind(a, 1, [{a, 1} | b]), badarg = try lists:keymember(c, 1, [{a, 1} | b]) catch error:E -> E end,
     Map = #{a => 1}, Map = maps:remove(b, Map), error = maps:take(b, Map), {1, #{}} = maps:take(a, Map), {badmap, x} = try maps:remove(a, x) catch error:E1 -> E1 end,
+    ok.
+
+%% Large integers: the algebra, a limit as in ERTS, and a sum of all the results, which the official Erlang gives too.
+test_numbers() ->
+    Number = fun(Bits, S0) -> {N, S1} = rand:uniform_s(Bits, S0), {X, S2} = rand:uniform_s(1 bsl N, S1), {if X rem 2 =:= 0 -> -X; X rem 3 =:= 0 -> (X bsr 40) bsl 40; true -> X end, S2} end,
+    {Sum, _} = lists:foldl(fun(_, {H, S0}) ->
+        {A, S1} = Number(700, S0), {B0, S2} = Number(400, S1), {K, S3} = rand:uniform_s(500, S2), B = B0 + 1,
+        true = B =:= 0 orelse (A div B) * B + A rem B =:= A,
+        A = list_to_integer(integer_to_list(A, K rem 35 + 2), K rem 35 + 2), A = binary_to_term(term_to_binary(A)), A = (A band B) + (A band bnot B),
+        <<_:3, X:K, _/bits>> = <<1:3, A:K, 7:5>>, <<Y:K/signed, _/bits>> = <<A:K, 7:5>>, <<Z:K/little-signed, _/bits>> = <<A:K/little, 7:5>>, Y = Z,
+        {erlang:phash2([H, A + B, A * B, A bor B, A bxor B, A bsr K, B bsl K, X, Y, integer_to_binary(A), A < B, case B of 0 -> 0; _ -> {A div B, A rem B} end]), S3}
+    end, {0, rand:seed_s(exsss, {1, 2, 3})}, lists:seq(1, 3000)),
+    37726216 = Sum,
+    Most = (1 bsl 4194239) - 1 + (1 bsl 4194239), Huge = 1 bsl 70,
+    [system_limit = try F() catch error:E -> E end || F <- [fun() -> Most + 1 end, fun() -> Most * 2 end, fun() -> Most * Most end, fun() -> 1 bsl 4194240 end,
+        fun() -> 1 bsl Huge end, fun() -> -1 bsr -Huge end, fun() -> list_to_integer(lists:duplicate(1300000, $9)) end]],
+    {0, 0, 5, -1, 0} = {0 bsl Huge, 5 bsr Huge, 5 bsl (Huge - Huge), -5 bsr Huge, 5 bsl -Huge},
+    ok.
+
+%% A text with a size or a type is a segment for each character.
+test_segments() ->
+    <<0, 97, 0, 98>> = <<"ab":16>>, <<0, 97, 0, 98>> = <<"ab":8/unit:2>>, <<97, 0, 98, 0>> = <<"ab":16/little>>, <<18>> = <<"ab":4>>, <<97.0/float, 98.0/float>> = <<"ab"/float>>, <<"a", 16#ac>> = <<"a€">>,
+    <<97, 0, 98, 0>> = <<"ab"/utf16-native>>, <<97, 0, 0, 0>> = <<"a"/utf32-native>>,
+    F = fun(<<"ab"/utf16-native, R/bits>>) -> {2, R}; (<<"ab"/utf32-native>>) -> 3; (_) -> 0 end,
+    [{2, <<1:1>>}, 3, 0] = [F(X) || X <- [<<97, 0, 98, 0, 1:1>>, <<97:32/little, 98:32/little>>, <<>>]],
+    Size = fun(N) -> put(sizes, get(sizes) + 1), N end, put(sizes, 0),
+    <<97:12, 98:12, 1>> = <<"ab":(Size(12)), 1>>, 1 = get(sizes), <<1>> = <<1, "":(Size(9))>>, true = erase(sizes) > 1,
+    G = fun(X) when X =:= <<"ab":16/little>> -> little; (X) when X =:= <<"ab":8/unit:2>> -> big; (X) when X =:= <<"ab"/utf32-native>> -> utf32; (_) -> none end,
+    [little, big, utf32, none] = [G(X) || X <- [<<97, 0, 98, 0>>, <<0, 97, 0, 98>>, <<97:32/little, 98:32/little>>, <<"ab">>]],
+    ok.
+
+%% Only the `kill` of exit/2 can not be trapped, and read with no size is not the end.
+test_links() ->
+    {ok, Trap} = {ok, process_flag(trap_exit, true)},
+    A = spawn_link(fun() -> exit(kill) end), kill = receive {'EXIT', A, R} -> R after 5000 -> none end,
+    {B, M} = spawn_monitor(fun() -> spawn_link(fun() -> exit(kill) end), receive after infinity -> ok end end), kill = receive {'DOWN', M, _, B, R1} -> R1 after 5000 -> none end,
+    C = spawn_link(fun() -> process_flag(trap_exit, true), receive after infinity -> ok end end), exit(C, kill), killed = receive {'EXIT', C, R2} -> R2 after 5000 -> none end,
+    process_flag(trap_exit, Trap),
+    {ok, File} = file:open(code:which(?MODULE), [read, raw, binary]), {ok, <<>>} = file:read(File, 0), eof = file:pread(File, 0, 0), ok = file:close(File),
+    einval = try open_port({fd, 1 bsl 32, 1}, []) catch error:E -> E end,
     ok.
 
 %% The rest of what was read is a part of the same binary: a copy for each packet takes a time that grows with its square.
