@@ -4548,8 +4548,9 @@ impl Process {
         unsafe {
             let n = self.frames.len();
             let last = self.frames.as_mut_ptr().wrapping_add(n).wrapping_sub(1);
-            if n > 0 && (*last).base + old == base && (*last).size as usize == old && (*last).again < u32::MAX
-                && (*last).saved_cp == self.cp && self.cp.is_some() {
+            // Most of them end at the first test.
+            if n > 0 && (*last).saved_cp == self.cp && (*last).base + old == base && (*last).size as usize == old && (*last).again < u32::MAX
+                && self.cp.is_some() {
                 ((*last).base, (*last).again) = (base, (*last).again + 1);
             } else {
                 if n == self.frames.capacity() { return false; }
@@ -9109,6 +9110,8 @@ mod jit {
         fn slow(&mut self, other: Other) { self.buf.push(0xe9); self.slow.push((self.buf.len(), self.op, other)); self.buf.extend([0; 4]); }
         /// The operation goes in r9, for who does not have it in its holes.
         fn this(&mut self, op: u32) { self.buf.extend([0x49, 0xb9]); self.buf.extend((self.ops + op as u64 * std::mem::size_of::<Op>() as u64).to_le_bytes()); }
+        /// The code of the module goes in r12, for the calls that look at its links.
+        fn links(&mut self, c: &Compact) { self.buf.extend([0x49, 0xbc]); self.buf.extend((c as *const Compact as u64).to_le_bytes()); }
         // The operations that take most of the code are written here in few bytes, with rax and r9 for a value, r10 and
         // r11 for what else is needed. The registers of a piece are x in rdi, y in rsi and the process in rdx.
 
@@ -9141,8 +9144,9 @@ mod jit {
         /// Count one more owner for the value in rax and r9, if it is of a kind that has them.
         fn retain(&mut self) { self.buf.extend([0x3c, kind::CONS, 0x72, 5]); self.call(self.ends.retain); }
         /// The value in rax and r9 goes to a register. If it may have something, that ends.
-        fn result(&mut self, to: Operand, plain: bool) {
-            let (base, at) = Self::place(to);
+        fn result(&mut self, to: Operand, plain: bool) { let (base, at) = Self::place(to); self.replace(base, at, plain); }
+        /// The same for a value that is anywhere.
+        fn replace(&mut self, base: u8, at: i64, plain: bool) {
             if !plain {
                 self.kind(base, at, kind::CONS);
                 self.buf.extend([0x72, if at == 0 { 8 } else if at < 128 { 9 } else { 12 }]);
@@ -9368,13 +9372,20 @@ mod jit {
             let (mut at, mut kept): (Vec<u32>, Vec<Term>) = (vec![NONE; n], vec![]);
             // The registers known to have what needs no counting.
             let mut plain = Live::default();
+            // How many Y registers the frame has, if it is known.
+            let mut frame = None;
             // Those known to have a tuple, and its length.
             let mut tuples: Vec<(Operand, u32)> = vec![];
             let mut i = 0;
             while i < n {
                 let o = ops[i];
                 if !(entry[i] || target[i] || i > 0 && reached[i - 1]) { i += 1; continue; }
-                if entry[i] || target[i] { plain = Live::default(); tuples.clear(); }
+                // Who comes back from a call finds the Y registers as they were.
+                let returns = i > 0 && i != first && at[i - 1] != NONE && matches!(ops[i - 1].code, Do::Call | Do::CallExt | Do::CallFun);
+                if target[i] || entry[i] && !returns { (plain, frame) = (Live::default(), None); }
+                if target[i] || entry[i] { tuples.clear(); }
+                // Whether a frame that goes away has nothing to release.
+                let empty = |plain: &Live| frame.is_some_and(|n| n < 127 && !plain.y & ((1u128 << n) - 1) == 0) as usize;
                 if !matches!(o.code, Do::Element | Do::Elements | Do::Arity | Do::Tagged | Do::IsType | Do::EqAtom | Do::NeAtom | Do::EqInt | Do::NeInt) { tuples.clear(); }
                 at[i] = m.buf.len() as u32;
                 m.op = i as u32;
@@ -9395,28 +9406,34 @@ mod jit {
                 let register = |o: Operand| o & 3 != IN_K;
                 let int = |o: Operand| match (o & 3 == IN_K).then(|| constant(o)) { Some(Term::Int(v)) => Some(*v), _ => None };
                 // A test with no place to go raises an error, in the interpreter.
+                // Put the value of an operand in rax and r9, for who will keep it. Whether it needs no counting.
+                let value = |m: &mut Maker, kept: &mut Vec<Term>, plain: &Live, from: Operand| {
+                    let known = if from & 3 == IN_K { constant(from).is_plain() } else { is_plain(plain, from) };
+                    if from & 3 == IN_K {
+                        if !known { kept.push(constant(from).clone()); }
+                        // SAFETY: what is counted has an owner of its own.
+                        let v = unsafe { Term::load(constant(from)) };
+                        if v[0] as u8 == kind::ATOM { m.wide(0, kind::ATOM as u64 | v[0] >> 32 << 32); } else if constant(from).is_plain() { m.wide(0, v[0]); } else { m.wide(0, v[0] as u8 as u64); }
+                        m.wide(9, if matches!(v[0] as u8, kind::ATOM | kind::NIL) { 0 } else { v[1] });
+                        if !known { m.call(m.ends.retain); }
+                    } else {
+                        let (base, at) = Maker::place(from);
+                        m.load(0, base, at);
+                        m.load(9, base, at + 8);
+                        // The last use: nothing is left there.
+                        if known {} else if from & LAST != 0 { m.mem(false, &[0xc6], 0, base, at); m.buf.push(kind::NIL); } else { m.retain(); }
+                    }
+                    known
+                };
                 let branches = o.jump() != RAISES;
                 // The bits that an operation of a binary takes, if it is known.
                 let size = if matches!(o.code, Do::BinInt | Do::BinSkip) { int(o.b).and_then(|n| n.checked_mul(o.n as i64)).filter(|n| *n < 1 << 30) } else { None };
                 match o.code {
                     Do::Slow | Do::Native => { m.slow(Other::Leave); follows = false; }
                     Do::Move | Do::Moves | Do::MovesCall | Do::MovesCallOnly | Do::MovesCallLast | Do::MovesReturn | Do::MovesLeave => {
-                        let known = if o.b & 3 == IN_K { constant(o.b).is_plain() } else { is_plain(&plain, o.b) };
-                        if o.b & 3 == IN_K {
-                            if !known { kept.push(constant(o.b).clone()); }
-                            // SAFETY: what is counted has an owner of its own.
-                            let v = unsafe { Term::load(constant(o.b)) };
-                            if v[0] as u8 == kind::ATOM { m.wide(0, kind::ATOM as u64 | v[0] >> 32 << 32); } else if constant(o.b).is_plain() { m.wide(0, v[0]); } else { m.wide(0, v[0] as u8 as u64); }
-                            m.wide(9, if matches!(v[0] as u8, kind::ATOM | kind::NIL) { 0 } else { v[1] });
-                            if !known { m.call(m.ends.retain); }
-                        } else {
-                            let (base, at) = Maker::place(o.b);
-                            m.load(0, base, at);
-                            m.load(9, base, at + 8);
-                            // The last use: nothing is left there.
-                            if known {} else if o.b & LAST != 0 { m.mem(false, &[0xc6], 0, base, at); m.buf.push(kind::NIL); } else { m.retain(); }
-                        }
+                        let known = value(&mut m, &mut kept, &plain, o.b);
                         m.result(o.c, is_plain(&plain, o.c));
+                        if o.b & 3 != IN_K && o.b & LAST != 0 { set(&mut plain, o.b, true); }
                         set(&mut plain, o.c, known);
                     }
                     Do::IsType | Do::IsList if branches && register(o.a()) => {
@@ -9603,10 +9620,11 @@ mod jit {
                     Do::Allocate => {
                         m.share("allocate", 0, 0, Other::One, true);
                         plain.y = (1u128 << o.a().min(127)) - 1;
+                        frame = Some(o.a());
                     }
-                    Do::Deallocate => { m.share("deallocate", 0, 0, Other::One, true); plain.y = 0; }
+                    Do::Deallocate => { m.share("deallocate", empty(&plain), 0, Other::One, true); (plain.y, frame) = (0, None); }
                     Do::Return => { m.share("return", 0, 0, Other::One, false); follows = false; }
-                    Do::Leave => { m.share("leave_return", 0, 0, Other::One, false); follows = false; }
+                    Do::Leave => { m.share("leave_return", empty(&plain), 0, Other::One, false); follows = false; }
                     // The piece goes on for all the frames of this same operation.
                     Do::PutLists => { m.share("put_lists", y(o.a()) + if o.a() & LAST != 0 { 2 } else { 0 }, 0, Other::One, false); follows = false; }
                     Do::Call | Do::CallOnly | Do::CallLast => {
@@ -9623,7 +9641,7 @@ mod jit {
                             let native = if itself { None } else if !known.is_null() && unsafe { (*known).code } == Do::Native { Some(unsafe { (*known).native() }) } else { None };
                             if itself || native.is_some() { m.put("count", 0, Fill { other: Other::Leave, ..f }); }
                             if o.code == Do::Call { m.back(i + 1, mod_id, o.pc() + 1); }
-                            if o.code == Do::CallLast && !known.is_null() { m.share("deallocate", 0, 0, Other::One, true); }
+                            if o.code == Do::CallLast && !known.is_null() { m.share("deallocate", empty(&plain), 0, Other::One, true); }
                             if itself { m.jump(first as u32); } else if let Some(to) = native { m.go(to); } else if known.is_null() {
                                 // The first time the interpreter finds it, and leaves it in the operation.
                                 m.share("call_late", match o.code { Do::Call => 0, Do::CallOnly => 1, _ => 2 }, 0, Other::One, false);
@@ -9640,13 +9658,15 @@ mod jit {
                             m.help(if o.flag == 2 { 4 } else { 0 }, o.code, Other::One, NONE);
                         } else {
                             if o.flag == 0 { m.back(i + 1, mod_id, o.b as usize + 1); }
-                            m.share("call_other", o.flag as usize, 0, Other::One, false);
+                            m.links(c);
+                            m.share("call_other", o.flag as usize + if o.flag == 2 { empty(&plain) } else { 0 }, 0, Other::One, false);
                             follows = o.flag != 0;
                         }
                     }
                     Do::CallFun if register(o.a()) => {
                         if o.flag == 0 { m.back(i + 1, mod_id, o.b as usize + 1); }
-                        m.share("call_fun", y(o.a()) * 3 + o.flag as usize, 0, Other::One, false);
+                        m.links(c);
+                        m.share("call_fun", y(o.a()) * 4 + o.flag as usize + if o.flag == 2 { empty(&plain) } else { 0 }, 0, Other::One, false);
                         // After a BIF.
                         follows = o.flag != 0;
                     }
@@ -9688,6 +9708,31 @@ mod jit {
                     Do::BinStart if branches && register(o.a()) && o.a() == o.c | LAST => {
                         m.help(2 + y(o.a()), o.code, Other::One, f.fail);
                     }
+                    // New values in a tuple that nobody else has.
+                    Do::SetElements if register(o.a()) && o.a() & LAST != 0 && o.n <= 8
+                        && c.lists[o.b as usize..][..o.n as usize].chunks(2).all(|p| int(p[0]).is_some_and(|k| (1..1000).contains(&k)) && p[1] & !LAST != o.a() & !LAST) => {
+                        let items = &c.lists[o.b as usize..][..o.n as usize];
+                        let (base, at) = Maker::place(o.a());
+                        m.kind(base, at, kind::TUPLE);
+                        m.leaves(5, &f);
+                        m.load(3, base, at + 8);
+                        m.compare(false, 3, 0, 1);
+                        m.leaves(5, &f);
+                        m.compare(false, 3, 4, items.chunks(2).map(|p| int(p[0]).unwrap()).max().unwrap_or(0) as i32);
+                        m.leaves(2, &f);
+                        for p in items.chunks(2) {
+                            value(&mut m, &mut kept, &plain, p[1]);
+                            m.replace(3, int(p[0]).unwrap() * 16 - 8, false);
+                        }
+                        if o.a() & !LAST != o.c {
+                            m.wide(0, kind::TUPLE as u64);
+                            m.buf.extend([0x49, 0x89, 0xd9]);
+                            m.mem(false, &[0xc6], 0, base, at);
+                            m.buf.push(kind::NIL);
+                            m.result(o.c, false);
+                        }
+                        set(&mut plain, o.c, false);
+                    }
                     code => {
                         if helper(code as u8).is_some() { m.help(branches as usize, code, Other::One, f.fail); } else { m.slow(Other::One); }
                         // Whatever it wrote.
@@ -9696,7 +9741,8 @@ mod jit {
                         else if !matches!(code, Do::BinSkip | Do::BinSeek | Do::BinNeed | Do::BinEnd | Do::BinString | Do::IsBool | Do::IsBinary | Do::IsFun) { plain = Live::default(); }
                     }
                 }
-                if matches!(o.code, Do::Call | Do::CallExt | Do::CallFun | Do::Trim | Do::Send) { plain = Live::default(); }
+                if matches!(o.code, Do::Call | Do::CallExt | Do::CallFun | Do::Send) { plain.x = 0; }
+                if o.code == Do::Trim { (plain, frame) = (Live::default(), None); }
                 reached[i] = follows;
                 i += 1;
             }
@@ -9790,9 +9836,12 @@ mod jit {
         macro_rules! q { ($q:ident) => {{ let v: u64; asm!("movabs {v}, offset {q}", v = out(reg) v, q = sym $q, options(pure, nomem, nostack, preserves_flags)); v }}; }
 
         /// A piece, and its name in the table.
-        macro_rules! piece { ($(#[$m:meta])* $name:ident [$($g:ident),*] |$x:ident, $y:ident, $p:ident, $budget:ident, $vm:ident, $z:ident| $body:block) => {
-            $(#[$m])* #[allow(unused_variables, unused_mut, unused_macros, unreachable_code)]
-            unsafe extern "rust-preserve-none" fn $name<$(const $g: u8),*>(_: Free, _: Free, _: Free, _: Free, $x: *mut Term, mut $y: *mut Term, $p: *mut Process, mut $budget: u64, $vm: *mut Vm, $z: u64) -> *const Op {
+        macro_rules! piece {
+        ($name:ident [$($g:ident),*] |$x:ident, $y:ident, $p:ident, $budget:ident, $vm:ident, $z:ident| $body:block) => { piece!($name [$($g),*] |_code; $x, $y, $p, $budget, $vm, $z| $body); };
+        // With what the one who comes here put in r12.
+        ($name:ident [$($g:ident),*] |$more:ident; $x:ident, $y:ident, $p:ident, $budget:ident, $vm:ident, $z:ident| $body:block) => {
+            #[allow(unused_variables, unused_mut, unused_macros, unreachable_code)]
+            unsafe extern "rust-preserve-none" fn $name<$(const $g: u8),*>($more: Free, _: Free, _: Free, _: Free, $x: *mut Term, mut $y: *mut Term, $p: *mut Process, mut $budget: u64, $vm: *mut Vm, $z: u64) -> *const Op {
                 macro_rules! next { () => { return kx_next(FREE, FREE, FREE, FREE, $x, $y, $p, $budget, $vm, $z) }; }
                 macro_rules! fail { () => { return kx_fail(FREE, FREE, FREE, FREE, $x, $y, $p, $budget, $vm, $z) }; }
                 macro_rules! slow { () => { return kx_slow(FREE, FREE, FREE, FREE, $x, $y, $p, $budget, $vm, $z) }; }
@@ -10195,12 +10244,12 @@ mod jit {
         family!(kx_f_allocate, 1, [op_allocate]);
         /// Give the frame back. Its new Y registers.
         #[inline(always)]
-        unsafe fn free_frame(p: *mut Process) -> *mut Term {
+        unsafe fn free_frame<const EMPTY: bool>(p: *mut Process) -> *mut Term {
             let p = &mut *p;
             let start = p.y_stack.as_mut_ptr();
             let (mut slot, end) = (start.add(p.cur_base), start.add(p.y_stack.len()));
             p.y_stack.set_len(p.cur_base);
-            while slot < end {
+            while !EMPTY && slot < end {
                 if owns(slot) { release(Term::load(slot)); }
                 slot = slot.add(1);
             }
@@ -10210,8 +10259,8 @@ mod jit {
             if (*f).again > 0 { ((*f).base, (*f).again) = ((*f).base - (*f).size as usize, (*f).again - 1); } else { p.frames.set_len(p.frames.len() - 1); }
             start.add(p.cur_base)
         }
-        piece!(op_deallocate [] |x, y, p, budget, vm, z| { y = free_frame(p); next!() });
-        family!(kx_f_deallocate, 1, [op_deallocate]);
+        piece!(op_deallocate [EMPTY] |x, y, p, budget, vm, z| { y = if EMPTY == 1 { free_frame::<true>(p) } else { free_frame::<false>(p) }; next!() });
+        family!(kx_f_deallocate, 2, [op_deallocate::<0>, op_deallocate::<1>]);
 
         /// Go to an operation of a module: to its machine code, or back to the interpreter.
         macro_rules! go { ($op:expr, $mod:expr, $x:ident, $y:expr, $p:ident, $budget:expr, $vm:ident) => {{
@@ -10232,21 +10281,21 @@ mod jit {
                 (*p).cp = None;
                 return std::mem::transmute::<usize, Code>(to)(FREE, FREE, FREE, FREE, x, y, p, budget, vm, z)
             }
-            if LEAVE == 1 && native((*frames.as_ptr().add(frames.len() - 1)).saved_cp) != 0 {
-                y = free_frame(p);
+            if LEAVE > 0 && native((*frames.as_ptr().add(frames.len() - 1)).saved_cp) != 0 {
+                y = if LEAVE == 2 { free_frame::<true>(p) } else { free_frame::<false>(p) };
                 let to = (*vm).jit.region + native((*p).cp);
                 (*p).cp = None;
                 return std::mem::transmute::<usize, Code>(to)(FREE, FREE, FREE, FREE, x, y, p, budget, vm, z)
             }
-            let cp = if LEAVE == 1 { &(*frames.as_ptr().add(frames.len() - 1)).saved_cp } else { &(*p).cp };
+            let cp = if LEAVE > 0 { &(*frames.as_ptr().add(frames.len() - 1)).saved_cp } else { &(*p).cp };
             let Some((m, pc)) = cp.map(Return::at) else { slow!() };
             let Some(c) = &(*(&(*vm).modules).as_ptr().add(m)).compact else { slow!() };
-            if LEAVE == 1 { y = free_frame(p); }
+            if LEAVE > 0 { y = free_frame::<false>(p); }
             (*p).cp = None;
             go!((*c).op(pc), m, x, y, p, budget, vm)
         });
         family!(kx_f_return, 1, [op_return::<0>]);
-        family!(kx_f_leave_return, 1, [op_return::<1>]);
+        family!(kx_f_leave_return, 2, [op_return::<1>, op_return::<2>]);
 
         // [Y | X0] and return, for as long as it returns to this same place: the stack of a function such as map becomes
         // its list.
@@ -10262,7 +10311,7 @@ mod jit {
                     take::<A>(from);
                     let l = make_cell(words);
                     Term::store(x, l);
-                    y = free_frame(p);
+                    y = free_frame::<false>(p);
                     let to = (*vm).jit.region + native(cp);
                     if to == here { budget -= 1; continue; }
                     (*p).cp = None;
@@ -10273,7 +10322,7 @@ mod jit {
                 take::<A>(from);
                 let l = make_cell(words);
                 Term::store(x, l);
-                y = free_frame(p);
+                y = free_frame::<false>(p);
                 let to = (*c).op(pc);
                 if (*to).code != Do::Native || (*to).native() != here || budget < 2 {
                     (*p).cp = None;
@@ -10299,19 +10348,19 @@ mod jit {
             let (o, m) = (this(z), module_of(vm, z));
             let to = o.known();
             if to.is_null() { if HOW == 0 { (*p).cp = None; } slow!() }
-            let y = if HOW == 2 { free_frame(p) } else { y };
+            let y = if HOW == 2 { free_frame::<false>(p) } else { y };
             go!(to, m, x, y, p, budget - 1, vm)
         });
         family!(kx_f_call_late, 3, [op_call_late::<0>, op_call_late::<1>, op_call_late::<2>]);
-        // 0 is a call, 1 the last one of the function and 2 the same with a frame to give back.
-        piece!(op_call_other [HOW] |x, y, p, budget, vm, z| {
-            let (o, m) = (this(z), module_of(vm, z));
-            let l = &*(*(&code_of(vm, m).links).as_ptr().add(o.c as usize)).as_ptr();
+        // 0 is a call, 1 the last one of the function, 2 the same with a frame to give back and 3 when nothing is left in it.
+        piece!(op_call_other [HOW] |code; x, y, p, budget, vm, z| {
+            let o = this(z);
+            let l = &*(*(&(*code.as_ptr().cast::<*const Compact>().read()).links).as_ptr().add(o.c as usize)).as_ptr();
             if l.version != (*vm).code_version || l.op.is_null() { if HOW == 0 { (*p).cp = None; } slow!() }
-            let y = if HOW == 2 { free_frame(p) } else { y };
+            let y = match HOW { 2 => free_frame::<false>(p), 3 => free_frame::<true>(p), _ => y };
             go!(l.op, l.module as usize, x, y, p, budget - 1, vm)
         });
-        family!(kx_f_call_other, 3, [op_call_other::<0>, op_call_other::<1>, op_call_other::<2>]);
+        family!(kx_f_call_other, 4, [op_call_other::<0>, op_call_other::<1>, op_call_other::<2>, op_call_other::<3>]);
         // A loop. With no reductions left, the interpreter ends the turn at its start.
         piece!(op_again [] |x, y, p, budget, vm, z| {
             budget -= 1;
@@ -10319,11 +10368,11 @@ mod jit {
             fail!()
         });
         family!(kx_f_again, 1, [op_again]);
-        piece!(op_call_fun [A, HOW] |x, y, p, budget, vm, z| {
+        piece!(op_call_fun [A, HOW] |code; x, y, p, budget, vm, z| {
             macro_rules! leave { () => {{ if HOW == 0 { (*p).cp = None; } slow!() }}; }
-            let (o, m) = (this(z), module_of(vm, z));
+            let o = this(z);
             let f = Term::load(at::<A>(x, y, o.a()));
-            let l = &*(*(&code_of(vm, m).links).as_ptr().add(o.c as usize)).as_ptr();
+            let l = &*(*(&(*code.as_ptr().cast::<*const Compact>().read()).links).as_ptr().add(o.c as usize)).as_ptr();
             if f[0] as u8 != kind::FUN || l.version != (*vm).code_version { leave!() }
             let Term::Fun(fun) = &*(&raw const f as *const Term) else { leave!() };
             // The one that this place called before.
@@ -10343,10 +10392,10 @@ mod jit {
                 }
                 release(f);
             }
-            let y = if HOW == 2 { free_frame(p) } else { y };
+            let y = match HOW { 2 => free_frame::<false>(p), 3 => free_frame::<true>(p), _ => y };
             go!(l.op, l.module as usize, x, y, p, budget - 1, vm)
         });
-        family!(kx_f_call_fun, 6, [op_call_fun::<0, 0>, op_call_fun::<0, 1>, op_call_fun::<0, 2>, op_call_fun::<1, 0>, op_call_fun::<1, 1>, op_call_fun::<1, 2>]);
+        family!(kx_f_call_fun, 8, [op_call_fun::<0, 0>, op_call_fun::<0, 1>, op_call_fun::<0, 2>, op_call_fun::<0, 3>, op_call_fun::<1, 0>, op_call_fun::<1, 1>, op_call_fun::<1, 2>, op_call_fun::<1, 3>]);
 
         /// The binary that a match goes through.
         macro_rules! bin { ($at:expr) => {{ let Term::MatchCtx(c) = &*$at else { slow!() }; &mut *c.as_ptr() }}; }
