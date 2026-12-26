@@ -9040,6 +9040,7 @@ mod jit {
         fn kx_release();
         fn kx_cons();
         fn kx_tuple();
+        fn kx_uncons();
         fn kx_one();
     }
     #[allow(improper_ctypes)]
@@ -9088,6 +9089,29 @@ mod jit {
         "1: push rbp", "mov rbp, rsp", "push rcx", "push rdx", "push rsi", "push rdi", "push r8", "push r9",
         "and rsp, -16", "mov rdi, r10", "call {tuple}", "mov rbx, rax", "lea rsp, [rbp - 48]",
         "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbp", "ret",
+        // Of the list in r11, that goes away, the head in rax and r9 and the tail in rbx. With the carry, nothing was done:
+        // it is the last element of a piece, or a value that has a block of its own.
+        ".globl kx_uncons", "kx_uncons:",
+        "mov r12d, r11d", "shl r12, 4", "add r12, [rip + {table}]",
+        "mov r13, r11", "shr r13, 32", "cmp r13d, 1", "jbe 9f",
+        "cmp byte ptr [r12 + 6], 0", "jne 5f",
+        "mov r14, [r12 + 8]", "mov r9, [r14 + r13 * 8]",
+        "mov r15, r9", "shr r15, 60", "jne 3f",
+        "shl r9, 4", "sar r9, 4", "xor eax, eax",
+        "1: cmp dword ptr [r12], 1", "je 2f",
+        "movabs rbx, -0x100000000", "add rbx, r11", "clc", "ret",
+        // The only owner: the head leaves the piece.
+        "2: movzx r14d, byte ptr [r12 + 4]", "cmp r14d, r13d", "jne 9f", "dec byte ptr [r12 + 4]",
+        "movabs rbx, -0x100000000", "add rbx, r11", "clc", "ret",
+        "3: cmp r15d, 2", "jne 4f", "mov rax, r9", "shl rax, 32", "or rax, 2", "xor r9d, r9d", "jmp 1b",
+        "4: cmp r15d, 1", "je 9f", "shl r9, 4", "shr r9, 4", "mov eax, r15d",
+        "cmp dword ptr [r12], 1", "je 2b", "cmp eax, 8", "jb 1b", "jne 7f",
+        "mov r14d, r9d", "shl r14, 4", "add r14, [rip + {table}]", "inc dword ptr [r14]", "jmp 1b",
+        "7: inc dword ptr [r9]", "jmp 1b",
+        // Text: the bytes in the row itself, or in a block.
+        "5: lea r14, [r12 + 8]", "cmp byte ptr [r12 + 5], 0", "je 6f", "mov r14, [r14]", "add r14, 8",
+        "6: movzx r9d, byte ptr [r14 + r13 - 1]", "xor eax, eax", "jmp 1b",
+        "9: stc", "ret",
         ".globl kx_one", "kx_one:",
         "push rbp", "mov rbp, rsp", "and rsp, -16", "call {one}", "mov rsp, rbp", "pop rbp", "ret",
         ".globl kx_enter", "kx_enter:", "mov rax, [rsp + 8]", "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
@@ -9270,6 +9294,35 @@ mod jit {
         }
         /// Go to other machine code that is there.
         fn go(&mut self, to: usize) { self.buf.push(0xe9); let d = to as i64 - (self.base + self.buf.len()) as i64 - 4; self.buf.extend((d as i32).to_le_bytes()); }
+        /// The head and the tail of a list. With `Fail`, the carry tells that nothing was done.
+        fn uncons(&mut self, o: &Op, head: bool, tail: bool, other: Other) {
+            let y = |o: Operand| (o & 3 == IN_Y) as usize;
+            let index = y(o.a()) * 4 + if o.a() & LAST != 0 { 8 } else { 0 } + y(o.b) * 2 + y(o.c);
+            if o.a() & LAST == 0 { return self.share("get_list", index, 0, other, true); }
+            let ((base, at), mut out) = (Self::place(o.a()), vec![]);
+            self.kind(base, at, kind::CONS);
+            self.other(5, &mut out);
+            self.load(11, base, at + 8);
+            self.call(kx_uncons as *const () as usize);
+            self.other(2, &mut out);
+            self.mem(false, &[0xc6], 0, base, at);
+            self.buf.push(kind::NIL);
+            self.result(o.b, head || o.b == o.a() & !LAST);
+            let (base, at) = Self::place(o.c);
+            if !tail && o.c != o.a() & !LAST { self.old(base, at); }
+            self.mem(true, &[0xc7], 0, base, at);
+            self.buf.extend((kind::CONS as u32).to_le_bytes());
+            self.save(3, base, at + 8);
+            if other == Other::Fail { self.buf.push(0xf8); }
+            self.buf.push(0xe9);
+            let done = self.buf.len();
+            self.buf.extend([0; 4]);
+            let here = self.buf.len();
+            for from in out { self.patch(from, here); }
+            self.share("get_list", index, 0, other, true);
+            let here = self.buf.len();
+            self.patch(done, here);
+        }
         /// A jump whose place is still to be known.
         fn other(&mut self, condition: u8, out: &mut Vec<usize>) { self.buf.extend([0x0f, 0x80 | condition]); out.push(self.buf.len()); self.buf.extend([0; 4]); }
         /// Call a shared piece, or jump to it if nothing comes back.
@@ -9663,8 +9716,7 @@ mod jit {
                         tuples.retain(|t| t.0 != o.c & !LAST && t.0 | LAST != o.a());
                     }
                     Do::GetList if register(o.a()) => {
-                        let a = y(o.a()) + if o.a() & LAST != 0 { 2 } else { 0 };
-                        m.share("get_list", a * 4 + y(o.b) * 2 + y(o.c), 0, Other::One, true);
+                        m.uncons(&o, is_plain(&plain, o.b), is_plain(&plain, o.c), Other::One);
                         if o.a() & LAST != 0 { set(&mut plain, o.a(), true); }
                         set(&mut plain, o.b, false);
                         set(&mut plain, o.c, false);
@@ -9835,7 +9887,7 @@ mod jit {
                                 if let Some(at) = taken {
                                     let o = ops[at];
                                     m.op = at as u32;
-                                    m.share("get_list", if o.a() & LAST != 0 { 8 } else { 0 }, 0, Other::Fail, true);
+                                    m.uncons(&o, false, false, Other::Fail);
                                     m.op = i as u32;
                                     m.other(2, &mut out);
                                 }
