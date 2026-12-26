@@ -8183,14 +8183,15 @@ pub mod ets {
                 if f == "select_replace" && table!().kind == Kind::Bag { return Err(vm.error_cause("badarg", "table_type")); }
                 let mut tab = vm.ets_tables.remove(&id).unwrap();
                 let back = f == "select_reverse" && tab.kind == Kind::OrderedSet;
-                let mut found = vec![];
+                let (mut found, mut count) = (vec![], 0);
+                let is_true = |t: &Term| matches!(t, Term::Atom(atom::TRUE));
                 let keep_row = f.starts_with("internal") || f == "select_replace";
                 traverse(vm, proc_idx, &tab, &spec, None, back, usize::MAX, keep_row, &mut |row, r| {
-                    found.push((if keep_row { row.clone() } else { Term::Nil }, r));
+                    if f == "select_count" { count += is_true(&r) as usize; } else { found.push((if keep_row { row.clone() } else { Term::Nil }, r)); }
                 });
                 let is_true = |t: &Term| matches!(t, Term::Atom(atom::TRUE));
                 let result = match f {
-                    "select_count" => guard_int(found.iter().filter(|(_, r)| is_true(r)).count()),
+                    "select_count" => guard_int(count),
                     "internal_select_delete" => {
                         found.retain(|(_, r)| is_true(r));
                         for (row, _) in &found {
