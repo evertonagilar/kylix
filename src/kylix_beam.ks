@@ -758,12 +758,17 @@ gen_expr({receive_e, _L, Clauses, Timeout}, IsTail, St0) ->
     {WaitLbl, St3} = new_lbl(St2),
     {End, St4} = new_end(St3),
     {MsgY, St5} = alloc_y(St4),
-    St6 = emit_is([
-        frame,
+    %% All the clauses want a message with the value of one variable: if it is a reference made here, the messages from
+    %% before are not looked at.
+    {Seek, St5a} = case wanted(Clauses) of
+        [] -> {[], St5};
+        [Id | _] -> {V, Sv} = var_y(Id, St5), {[{recv_marker_use, {y, V}}], Sv}
+    end,
+    St6 = emit_is([frame | Seek] ++ [
         {label, LoopLbl},
         {loop_rec, {f, WaitLbl}, {x, 0}},
         {move, {x, 0}, {y, MsgY}}
-    ], St5),
+    ], St5a),
     St7 = gen_recv_clauses(Clauses, MsgY, End, IsTail, St6),
     St8 = emit_is([
         {loop_rec_end, {f, LoopLbl}},
@@ -1192,6 +1197,22 @@ gen_recv_clauses(Clauses, MsgY, End, IsTail, St0) ->
     BaseVM = St1.var_map,
     St2 = gen_recv_clauses_1(Clauses, MsgY, End, IsTail, BaseVM, St1),
     St2#{var_map => BaseVM}.
+
+%% The variables whose values any message for these clauses has.
+-spec wanted([ir_clause()]) -> [non_neg_integer()].
+wanted([]) -> [];
+wanted([{ir_clause, _, [P], _, _}]) -> bound(P);
+wanted([{ir_clause, _, [P], _, _} | T]) ->
+    Others = wanted(T),
+    [Id || Id <- bound(P), Id in Others].
+
+-spec bound(ir_pattern()) -> [non_neg_integer()].
+bound({p_bound, Id}) -> [Id];
+bound({p_tuple, Ps}) -> Ps.flatmap(fun bound/1);
+bound({p_cons, H, T}) -> bound(H) ++ bound(T);
+bound({p_alias, A, B}) -> bound(A) ++ bound(B);
+bound({p_map, Fields}) -> [Id || {_, P} <- Fields, Id <- bound(P)];
+bound(_) -> [].
 
 -spec gen_recv_clauses_1([ir_clause()], Message :: value(), meeting(), IsTail :: boolean(), Outside :: map(), gen()) -> gen().
 gen_recv_clauses_1([], _MsgY, _EndLbl, _IsTail, _BaseVM, St) -> St;
@@ -2519,6 +2540,7 @@ uses_defs({make_fun3, _, _, _, D, {list, Es}}) -> {Es, [D]};
 uses_defs({select_val, S, _, _}) -> {[S], []};
 uses_defs({wait_timeout, _, S}) -> {[S], []};
 uses_defs({loop_rec, _, D}) -> {[], [D]};
+uses_defs({recv_marker_use, S}) -> {[S], []};
 uses_defs({Op, S}) when Op in [badmatch, badrecord, case_end, try_case_end] -> {[S], []};
 uses_defs({Op, A, _}) when Op in [call, call_ext] -> {first_x(A), [{x, 0}]};
 uses_defs({Op, A, _}) when Op in [call_last_f, call_ext_last_f, no_clause] -> {first_x(A), []};
@@ -3501,6 +3523,7 @@ opcode(timeout, 0) -> 22;
 opcode(loop_rec, 2) -> 23;
 opcode(loop_rec_end, 1) -> 24;
 opcode(wait, 1) -> 25;
+opcode(recv_marker_use, 1) -> 176;
 opcode(wait_timeout, 2) -> 26;
 opcode(is_lt, 3) -> 39;
 opcode(is_ge, 3) -> 40;

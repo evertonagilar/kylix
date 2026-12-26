@@ -3680,7 +3680,18 @@ pub fn term_cmp(a: &Term, b: &Term, exact: bool) -> Ordering {
             Ordering::Equal
         }
         (Term::Fun(x), Term::Fun(y)) => {
-            format!("{:?}", x).cmp(&format!("{:?}", y))
+            fn parts(f: &FunVal) -> (bool, AtomId, usize, &[Term]) {
+                match f {
+                    FunVal::Local { module, entry_label, env, .. } => (false, *module, *entry_label, env),
+                    FunVal::Unknown { module, index, env, .. } => (false, *module, *index, env),
+                    FunVal::Export { module, func, .. } => (true, *module, *func as usize, &[]),
+                }
+            }
+            let ((ex, mx, fx, vx), (ey, my, fy, vy)) = (parts(x), parts(y));
+            let code = |f: &FunVal| match f { FunVal::Local { code, .. } => *code, FunVal::Unknown { .. } => usize::MAX, FunVal::Export { arity, .. } => *arity };
+            ex.cmp(&ey).then_with(|| cmp_atoms(mx, my)).then_with(|| if ex { cmp_atoms(fx as AtomId, fy as AtomId) } else { fx.cmp(&fy) })
+                .then_with(|| code(x).cmp(&code(y))).then(vx.len().cmp(&vy.len()))
+                .then_with(|| vx.iter().zip(vy).map(|(x, y)| term_cmp(x, y, exact)).find(|c| c.is_ne()).unwrap_or(Ordering::Equal))
         }
         _ => Ordering::Equal,
     }
@@ -4637,6 +4648,9 @@ pub struct Process {
     pub cp: Option<Return>,
     pub mailbox: VecDeque<Term>,
     pub recv_pos: usize,
+    /// The last reference it made, and how many messages it had then: none of those has it, so who waits for it starts
+    /// after them.
+    pub mark: (u64, usize),
     pub recv_deadline: Option<Instant>,
     pub dict: Dict,
     pub state: ProcState,
@@ -4653,6 +4667,15 @@ pub struct Process {
     pub group_leader: u64,
     pub parent: Option<u64>,
     pub initial_call: (AtomId, AtomId, usize),
+}
+
+impl Process {
+    /// Take the message `at` out of the mailbox.
+    #[inline(always)]
+    pub fn accept(&mut self, at: usize) {
+        if at < self.mark.1 { self.mark.1 -= 1; }
+        if at == 0 { self.mailbox.pop_front(); } else { self.mailbox.remove(at); }
+    }
 }
 
 /// A process dictionary, sorted by key. Most have a few keys, that take less memory in a vector.
@@ -4800,6 +4823,7 @@ impl Process {
             cp: None,
             mailbox: VecDeque::new(),
             recv_pos: 0,
+            mark: (0, 0),
             recv_deadline: None,
             dict: Dict::default(),
             state: ProcState::Runnable,
@@ -5006,9 +5030,15 @@ impl Vm {
         }
     }
 
+    /// Process `pid` has just made a reference.
+    pub fn mark(&mut self, pid: u64, reference: u64) {
+        if let Some(&i) = self.pid_to_idx.get(&pid) { let p = &mut self.procs[i]; p.mark = (reference, p.mailbox.len()); }
+    }
+
     pub fn monitor_proc(&mut self, watcher: u64, target: Option<u64>, object: Term, tag: Option<Term>, alias: Option<AliasMode>) -> u64 {
         let reference = self.next_ref;
         self.next_ref += 1;
+        self.mark(watcher, reference);
         if let Some(mode) = alias { self.add_alias(reference, watcher, mode); }
         let tag = tag.unwrap_or_else(|| Term::Atom(self.intern("DOWN")));
         let monitor = Monitor { reference, watcher, tag, object };
@@ -5981,8 +6011,14 @@ impl Vm {
             }
 
             match instr.op {
-                // label, line, executable_line, debug_line, on_load, nif_start, test_heap, recv_marker_*
-                1 | 16 | 149 | 153 | 173..=176 | 179 | 183 | 184 => {}
+                // label, line, executable_line, debug_line, on_load, nif_start, test_heap, recv_marker_* (see `Process::mark`)
+                1 | 16 | 149 | 153 | 173..=175 | 179 | 183 | 184 => {}
+                // recv_marker_use Reference
+                176 => {
+                    let r = self.resolve_val(proc_idx, mod_id, &instr.args[0]);
+                    let p = &mut self.procs[proc_idx];
+                    if r.ref_id() == Some(p.mark.0) { p.recv_pos = p.mark.1; }
+                }
                 // func_info -> function_clause exception!
                 2 => {
                     raise_now!(self.make_error("function_clause"));
@@ -6128,9 +6164,7 @@ impl Vm {
                 // remove_message
                 21 => {
                     let p = &mut self.procs[proc_idx];
-                    if p.recv_pos < p.mailbox.len() {
-                        p.mailbox.remove(p.recv_pos);
-                    }
+                    p.accept(p.recv_pos);
                     p.recv_pos = 0;
                     p.recv_deadline = None;
                 }
@@ -7007,6 +7041,11 @@ impl Vm {
                 return self.call_export(proc_idx, m, grun, args, tail);
             }
         }
+        // As in ERTS, the encodings that are not the common ones are read in Erlang.
+        if args.len() == 2 && self.atoms.get(m) == "unicode" && !matches!(args[1], Term::Atom(e) if matches!(self.atoms.get(e), "latin1" | "utf8" | "unicode")) {
+            let slow = match self.atoms.get(f) { "characters_to_list" => "characters_to_list_int", "characters_to_binary" => "characters_to_binary_int", _ => "" };
+            if !slow.is_empty() { let slow = self.intern(slow); return self.call_export(proc_idx, m, slow, args, tail); }
+        }
         if let Some(result) = kylix_bif::try_bif(self, proc_idx, m, f, &args) {
             match self.procs[proc_idx].state {
                 // The BIF runs again when the process wakes up.
@@ -7289,7 +7328,7 @@ enum Do {
     Slow, Move, Swap, IsType, IsBool, IsBinary, IsFun, Arity, Tagged, EqAtom, NeAtom, EqInt, NeInt, Eq, Ne, Lt, Ge, Gt, Le, EqNum, NeNum,
     Jump, Select, SelectArity, Call, CallOnly, CallLast, CallExt, CallFun, Send, Return, Allocate, Deallocate, Trim,
     GetList, GetHead, GetTail, Element, PutList, PutLists, PutTuple, SetElements, MakeFun, PutMap, GetMap, GetMaps,
-    Add, Sub, AddInt, Mul, And, Or, Xor, Bif1, Bif2, This, Peek, PeekNext, Accept,
+    Add, Sub, AddInt, Mul, And, Or, Xor, Bif1, Bif2, This, Seek, Peek, PeekNext, Accept,
     MakeBin, BinStart, BinInt, BinPart, BinSkip, BinString, BinEnd, BinRest, BinUtf8, BinPosition, BinSeek, BinNeed, BinIs,
     // Two or more of those above, one after the other: see `join`.
     Moves, MovesCall, MovesCallOnly, MovesCallLast, MovesReturn, MovesLeave, IsList, Elements, Leave,
@@ -7883,7 +7922,8 @@ impl Translator<'_> {
         let is_type = |t: &mut Self, k: &[u8]| { let a = t.reg(&args[1])?; Some(vec![t.op(Do::IsType, a, kinds(k), 0, label(0))]) };
         use kind::*;
         Some(match instr.op {
-            1 | 16 | 149 | 153 | 173..=176 | 179 | 183 | 184 => vec![],
+            1 | 16 | 149 | 153 | 173..=175 | 179 | 183 | 184 => vec![],
+            176 => { let a = self.reg(&args[0])?; vec![self.op(Do::Seek, a, 0, 0, 0)] }
             4 => vec![self.op(Do::Call, label(1) as u32, 0, 0, 0)],
             5 => vec![self.op(Do::CallLast, label(1) as u32, 0, 0, 0)],
             6 => vec![self.op(Do::CallOnly, label(1) as u32, 0, 0, 0)],
@@ -8837,6 +8877,7 @@ impl Vm {
                         next!()
                     }
                     Do::This => { put!(o.c, Term::Pid((*p).pid)); next!() }
+                    Do::Seek => { if matches!(get!(o.a()), Term::Ref(r) if *r == (*p).mark.0) { (*p).recv_pos = (*p).mark.1; } next!() }
                     Do::Peek => {
                         let Some(msg) = (&(*p).mailbox).get((*p).recv_pos) else { jump!() };
                         let msg = msg.clone();
@@ -8846,7 +8887,7 @@ impl Vm {
                     Do::PeekNext => { (*p).recv_pos += 1; jump!() }
                     Do::Accept => {
                         let at = std::mem::take(&mut (*p).recv_pos);
-                        if at == 0 { (*p).mailbox.pop_front(); } else if at < (&(*p).mailbox).len() { (*p).mailbox.remove(at); }
+                        (*p).accept(at);
                         (*p).recv_deadline = None;
                         next!()
                     }
@@ -9192,7 +9233,7 @@ mod jit {
     type Help = unsafe extern "sysv64" fn(*mut Vm, *const Op, usize) -> u32;
     fn helper(code: u8) -> Option<Help> {
         macro_rules! of { ($($d:ident)*) => { match code { $(x if x == Do::$d as u8 => Some(help::<{ Do::$d as u8 }> as Help),)* _ => None } }; }
-        of!(Add Sub AddInt Swap IsBool IsBinary IsFun EqNum NeNum Eq Ne Lt Ge Gt Le Trim GetHead GetTail PutTuple SetElements MakeFun PutMap GetMap GetMaps Bif1 Bif2 This Peek PeekNext Accept
+        of!(Add Sub AddInt Swap IsBool IsBinary IsFun EqNum NeNum Eq Ne Lt Ge Gt Le Trim GetHead GetTail PutTuple SetElements MakeFun PutMap GetMap GetMaps Bif1 Bif2 This Seek Peek PeekNext Accept
             Mul And Or Xor MakeBin BinStart BinInt BinPart BinSkip BinString BinEnd BinRest BinUtf8 BinPosition BinSeek BinNeed BinIs CallExt Send)
     }
 

@@ -393,8 +393,9 @@ fn demonitor(vm: &mut Vm, proc_idx: usize, args: &[Term]) -> Option<Result<Term,
             if flush && !found {
                 // Remove one {_, Ref, _, _, _} message, whatever its tag.
                 let down = |m: &Term| matches!(m, Term::Tuple(v) if v.len() == 5 && matches!(v[1], Term::Ref(rr) if rr == *r));
-                let mailbox = &mut vm.procs[proc_idx].mailbox;
-                if let Some(i) = mailbox.iter().position(down) { mailbox.remove(i); }
+                let p = &mut vm.procs[proc_idx];
+                let from = if p.mark.0 == *r { p.mark.1 } else { 0 };
+                if let Some(i) = p.mailbox.iter().skip(from).position(down) { p.accept(from + i); }
             }
             Ok(b_atom(vm, !info || found))
         }
@@ -415,6 +416,16 @@ fn take(t: &mut Term) -> Term { std::mem::replace(t, Term::Nil) }
 
 /// The items of a proper list, or None.
 fn items(list: &Term) -> Option<list::Cells<'_>> { list::length(list).map(|_| list.cells()) }
+
+/// The first tuple of a list with a key, for keyfind(Key, At, List) and the like. As in ERTS, the rest of the list is not looked at.
+fn found(a: &[Term]) -> Option<Option<Term>> {
+    let Term::Int(at @ 1..) = a[1] else { return None };
+    // Most keys are known to be equal or not with no more than a look.
+    let same = |k: &Term| match (k, &a[0]) { (Term::Int(k), Term::Int(n)) => k == n, (Term::Atom(k), Term::Atom(n)) => k == n, (k, n) => term_eq_arith(k, n) };
+    let mut list = a[2].cells();
+    let found = list.find(|x| matches!(&**x, Term::Tuple(t) if t.get(at as usize - 1).is_some_and(same))).map(|x| (*x).clone());
+    (found.is_some() || list.at_end()).then_some(found)
+}
 
 fn iolist_len(t: &Term) -> Option<usize> {
     let (mut n, mut l) = (0, t.cells());
@@ -475,7 +486,12 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
             let old = vm.procs[idx].dict.insert(OrdTerm(take(&mut a[0])), take(&mut a[1]));
             Some(old.unwrap_or_else(|| Term::Atom(vm.intern("undefined"))))
         },
-        ("erlang", "make_ref", 0) => |vm, _, _| { vm.next_ref += 1; Some(Term::Ref(vm.next_ref - 1)) },
+        ("erlang", "make_ref", 0) => |vm, idx, _| {
+            vm.next_ref += 1;
+            let p = &mut vm.procs[idx];
+            p.mark = (vm.next_ref - 1, p.mailbox.len());
+            Some(Term::Ref(p.mark.0))
+        },
         ("erlang", "make_fun", 3) => |vm, _, a| match a {
             [Term::Atom(m), Term::Atom(f), Term::Int(n @ 0..=255)] =>
                 Some(vm.export_fun(*m, *f, *n as usize)),
@@ -544,15 +560,9 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
             if let Some(is) = list::has(&a[1], &a[0]) { return guard_bool(is); }
             guard_bool(items(&a[1])?.any(|x| term_eq_exact(&x, &a[0])))
         },
-        ("lists", "keyfind", 3) => |_, _, a| {
-            let Term::Int(at @ 1..) = a[1] else { return None };
-            // Most keys are known to be equal or not with no more than a look.
-            let same = |k: &Term| match (k, &a[0]) { (Term::Int(k), Term::Int(n)) => k == n, (Term::Atom(k), Term::Atom(n)) => k == n, (k, n) => term_eq_arith(k, n) };
-            let found = items(&a[2])?.find(|x| matches!(&**x, Term::Tuple(t) if t.get(at as usize - 1).is_some_and(same)));
-            found.map(|x| (*x).clone()).or(guard_bool(false))
-        },
-        ("lists", "keymember", 3) => named!(bif_lists, "keymember"),
-        ("lists", "keysearch", 3) => named!(bif_lists, "keysearch"),
+        ("lists", "keyfind", 3) => |_, _, a| found(a)?.or(guard_bool(false)),
+        ("lists", "keymember", 3) => |_, _, a| guard_bool(found(a)?.is_some()),
+        ("lists", "keysearch", 3) => |vm, _, a| match found(a)? { Some(x) => Some(Term::tuple(vec![Term::Atom(vm.intern("value")), x])), None => guard_bool(false) },
         ("maps", "get", 2) => |_, _, a| if let Term::Map(m) = &a[1] { m.get(OrdTerm::of(&a[0])).cloned() } else { None },
         ("maps", "is_key", 2) => |_, _, a| if let Term::Map(m) = &a[1] { guard_bool(m.contains_key(OrdTerm::of(&a[0]))) } else { None },
         ("maps", "find", 2) => |vm, _, a| {
@@ -572,8 +582,10 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
             else { |_, _, a| if matches!(&a[2], Term::Map(m) if m.contains_key(OrdTerm::of(&a[0]))) { insert(a) } else { None } }
         }
         ("maps", "remove", 2) => |_, _, a| {
-            if !matches!(a[1], Term::Map(_)) { return None; }
+            let Term::Map(m) = &a[1] else { return None };
+            let absent = !m.contains_key(OrdTerm::of(&a[0]));
             let mut map = take(&mut a[1]);
+            if absent { return Some(map); }
             if let Term::Map(m) = &mut map { Rc::make_mut(m).remove(OrdTerm::of(&a[0])); }
             Some(map)
         },
@@ -1519,6 +1531,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             let r = vm.next_ref;
             vm.next_ref += 1;
             let me = vm.procs[proc_idx].pid;
+            vm.mark(me, r);
             vm.add_alias(r, me, mode);
             Ok(Term::Ref(r))
         }
@@ -2394,30 +2407,11 @@ fn bif_lists(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             Some(v) => Ok(b_atom(vm, v.iter().any(|x| term_eq_exact(x, &args[0])))),
             None => Err(vm.make_error("badarg")),
         },
-        ("keymember", 3) => match (&args[1], args[2].to_vec()) {
-            (Term::Int(pos), Some(v)) if *pos >= 1 => {
-                let idx = *pos as usize - 1;
-                let found = v.iter().any(|x| matches!(x, Term::Tuple(t) if t.len() > idx && term_eq_arith(&t[idx], &args[0])));
-                Ok(b_atom(vm, found))
-            }
-            _ => Err(vm.make_error("badarg")),
-        },
-        ("keyfind" | "keysearch", 3) => match (&args[1], args[2].to_vec()) {
-            (Term::Int(pos), Some(v)) if *pos >= 1 => {
-                let idx = *pos as usize - 1;
-                for x in v {
-                    if let Term::Tuple(ref t) = x {
-                        if t.len() > idx && term_eq_arith(&t[idx], &args[0]) {
-                            if f == "keysearch" {
-                                return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("value")),x])));
-                            }
-                            return Some(Ok(x));
-                        }
-                    }
-                }
-                Ok(b_atom(vm, false))
-            }
-            _ => Err(vm.make_error("badarg")),
+        ("keymember" | "keyfind" | "keysearch", 3) => match (found(args), f) {
+            (Some(x), "keymember") => Ok(b_atom(vm, x.is_some())),
+            (Some(Some(x)), "keysearch") => Ok(Term::tuple(vec![Term::Atom(vm.intern("value")), x])),
+            (Some(x), _) => Ok(x.unwrap_or(Term::Atom(atom::FALSE))),
+            (None, _) => Err(vm.make_error("badarg")),
         },
         _ => return None,
     })
@@ -2533,6 +2527,7 @@ fn bif_maps(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
         },
         ("take", 2) => match &args[1] {
             Term::Map(m) => {
+                if !m.contains_key(OrdTerm::of(&args[0])) { return Some(Ok(Term::Atom(vm.intern("error")))); }
                 let mut nm = (**m).clone();
                 match nm.remove(&OrdTerm(args[0].clone())) {
                     Some(v) => Ok(Term::tuple(vec![v, Term::Map(Rc::new(nm))])),
@@ -2744,137 +2739,81 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
     })
 }
 
-fn decode_unicode_input(term: &Term, in_latin1: bool, out: &mut String) -> Result<(), (bool, Term)> {
-    match term {
-        Term::Nil => Ok(()),
-        Term::Int(cp) if *cp >= 0 && *cp <= 0x10FFFF => {
-            if let Some(ch) = char::from_u32(*cp as u32) {
-                out.push(ch);
+/// Reads text. A character may begin in a binary and end in the next one: `part` has what there is of it.
+#[derive(Default)]
+struct Chars { latin1: bool, text: String, part: Vec<u8> }
+
+impl Chars {
+    /// The error is what was not read, from the first thing that is wrong. None: it is not text at all.
+    fn read(&mut self, t: &Term) -> Result<(), Option<Term>> {
+        match t {
+            Term::Nil => Ok(()),
+            Term::Bin(b) if b.bit_len() % 8 == 0 => {
+                let mut bytes = b.aligned();
+                if self.latin1 { self.text.extend(bytes.iter().map(|b| char::from(*b))); return Ok(()); }
+                if !self.part.is_empty() { bytes = [&self.part[..], &bytes].concat().into(); self.part.clear(); }
+                let Err(e) = std::str::from_utf8(&bytes).map(|s| self.text.push_str(s)) else { return Ok(()) };
+                let (good, rest) = bytes.split_at(e.valid_up_to());
+                self.text.push_str(std::str::from_utf8(good).unwrap_or(""));
+                if e.error_len().is_some() { return Err(Some(Term::Bin(BinVal::from_bytes(rest.to_vec())))); }
+                self.part = rest.to_vec();
                 Ok(())
-            } else {
-                Err((false, Term::list(vec![term.clone()])))
             }
-        }
-        Term::Bin(b) if b.bit_len() % 8 == 0 => {
-            let bytes = b.aligned();
-            if in_latin1 {
-                for &byte in bytes.iter() {
-                    out.push(char::from(byte));
-                }
-                Ok(())
-            } else {
-                match std::str::from_utf8(&bytes) {
-                    Ok(s) => out.push_str(s),
-                    Err(e) => {
-                        let valid = e.valid_up_to();
-                        if valid > 0 {
-                            if let Ok(s) = std::str::from_utf8(&bytes[..valid]) {
-                                out.push_str(s);
-                            }
+            Term::Cons(_) => {
+                let mut l = t.cells();
+                while let Some(x) = l.next() {
+                    let e = match &*x {
+                        _ if self.breaks(&x) => {
+                            let from = Term::cons(x.clone(), l.rest().clone());
+                            return Err(Some(Term::list(vec![self.rest(), from])));
                         }
-                        let rest = Term::Bin(BinVal::from_bytes(bytes[valid..].to_vec()));
-                        return Err((e.error_len().is_none(), rest));
-                    }
+                        Term::Int(n) => match u32::try_from(*n).ok().filter(|n| !self.latin1 || *n < 256).and_then(char::from_u32) {
+                            Some(c) => { self.text.push(c); continue }
+                            None => x.clone(),
+                        },
+                        Term::Bin(_) | Term::Cons(_) | Term::Nil => match self.read(&x) { Ok(()) => continue, Err(e) => match e { Some(e) => e, None => return Err(None) } },
+                        Term::BigInt(_) => x.clone(),
+                        _ => return Err(None),
+                    };
+                    return Err(Some(Term::cons(e, l.rest().clone())));
                 }
-                Ok(())
+                self.read(l.rest())
             }
+            _ => Err(None),
         }
-        Term::Cons(_) => {
-            let mut l = term.cells();
-            for x in &mut l { decode_unicode_input(&x, in_latin1, out)?; }
-            if l.at_end() { Ok(()) } else { decode_unicode_input(l.rest(), in_latin1, out) }
-        }
-        _ => Err((false, term.clone())),
     }
+
+    /// Whether something that is not the rest of a character comes after a part of one.
+    fn breaks(&self, t: &Term) -> bool {
+        !self.part.is_empty() && match t {
+            Term::Int(_) => true,
+            Term::Bin(b) if b.bit_len() % 8 == 0 => std::str::from_utf8(&[&self.part[..], &b.aligned()].concat()).is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_some()),
+            _ => false,
+        }
+    }
+
+    fn rest(&self) -> Term { Term::Bin(BinVal::from_bytes(self.part.clone())) }
 }
 
 fn bif_unicode(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
-    Some(match (f, args.len()) {
-        ("bin_is_7bit", 1) => match &args[0] {
-            Term::Bin(b) if b.bit_len() % 8 == 0 => Ok(b_atom(vm, b.aligned().is_ascii())),
-            _ => Ok(b_atom(vm, false)),
-        },
-        ("characters_to_list", 1) | ("characters_to_list", 2) => {
-            if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
-                return Some(Err(vm.make_error("badarg")));
-            }
-            let in_latin1 = args.len() == 2 && matches!(&args[1], Term::Atom(a) if vm.atoms.get(*a) == "latin1");
-            let mut s = String::new();
-            match decode_unicode_input(&args[0], in_latin1, &mut s) {
-                Ok(()) => Ok(Term::string(&s)),
-                Err((incomplete, rest)) => {
-                    let tag = if incomplete { "incomplete" } else { "error" };
-                    Ok(Term::tuple(vec![Term::Atom(vm.intern(tag)), Term::string(&s), rest]))
-                }
-            }
-        }
-        ("characters_to_binary", 1) | ("characters_to_binary", 2) | ("characters_to_binary", 3) => {
-            if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
-                return Some(Err(vm.make_error("badarg")));
-            }
-            let in_latin1 = args.len() >= 2 && matches!(&args[1], Term::Atom(a) if vm.atoms.get(*a) == "latin1");
-            let mut s = String::new();
-            match decode_unicode_input(&args[0], in_latin1, &mut s) {
-                Ok(()) => {
-                    if args.len() < 3 {
-                        Ok(Term::Bin(BinVal::from_bytes(s.into_bytes())))
-                    } else {
-                        match &args[2] {
-                            Term::Atom(a) if matches!(vm.atoms.get(*a), "utf8" | "unicode") => {
-                                Ok(Term::Bin(BinVal::from_bytes(s.into_bytes())))
-                            }
-                            Term::Atom(a) if vm.atoms.get(*a) == "latin1" => {
-                                let mut out = Vec::with_capacity(s.len());
-                                for (idx, ch) in s.char_indices() {
-                                    if (ch as u32) <= 255 {
-                                        out.push(ch as u8);
-                                    } else {
-                                        let rest = Term::Bin(BinVal::from_bytes(s[idx..].as_bytes().to_vec()));
-                                        return Some(Ok(Term::tuple(vec![
-                                            Term::Atom(vm.intern("error")),
-                                            Term::Bin(BinVal::from_bytes(out)),
-                                            rest,
-                                        ])));
-                                    }
-                                }
-                                Ok(Term::Bin(BinVal::from_bytes(out)))
-                            }
-                            Term::Tuple(t) if t.len() == 2 => {
-                                let enc = match &t[0] { Term::Atom(a) => vm.atoms.get(*a), _ => "utf8" };
-                                let little = matches!(&t[1], Term::Atom(a) if vm.atoms.get(*a) == "little");
-                                let mut out = Vec::new();
-                                match enc {
-                                    "utf16" => {
-                                        for u in s.encode_utf16() {
-                                            out.extend_from_slice(&if little { u.to_le_bytes() } else { u.to_be_bytes() });
-                                        }
-                                    }
-                                    "utf32" => {
-                                        for ch in s.chars() {
-                                            let cp = ch as u32;
-                                            out.extend_from_slice(&if little { cp.to_le_bytes() } else { cp.to_be_bytes() });
-                                        }
-                                    }
-                                    _ => out.extend_from_slice(s.as_bytes()),
-                                }
-                                Ok(Term::Bin(BinVal::from_bytes(out)))
-                            }
-                            _ => Err(vm.make_error("badarg")),
-                        }
-                    }
-                }
-                Err((incomplete, rest)) => {
-                    let tag = if incomplete { "incomplete" } else { "error" };
-                    Ok(Term::tuple(vec![
-                        Term::Atom(vm.intern(tag)),
-                        Term::Bin(BinVal::from_bytes(s.into_bytes())),
-                        rest,
-                    ]))
-                }
-            }
-        }
-        _ => return None,
-    })
+    // Those of an atom. The others are done in Erlang.
+    let encoding = |t: &Term| match t { Term::Atom(a) => match vm.atoms.get(*a) { "latin1" => Some(true), "utf8" | "unicode" => Some(false), _ => None }, _ => None };
+    if f == "bin_is_7bit" { return Some(Ok(b_atom(vm, matches!(&args[0], Term::Bin(b) if b.bit_len() % 8 == 0 && b.aligned().is_ascii())))); }
+    let latin1 = args.get(1).map_or(Some(false), encoding)?;
+    let to_latin1 = args.get(2).map_or(Some(false), encoding)?;
+    if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) { return Some(Err(vm.make_error("badarg"))); }
+    let mut chars = Chars { latin1, ..Chars::default() };
+    let result = chars.read(&args[0]);
+    let done = |text: String| if f == "characters_to_list" { Term::string(&text) } else { Term::Bin(BinVal::from_bytes(text.into_bytes())) };
+    let (tag, rest) = match result {
+        Ok(()) if to_latin1 => return chars.text.chars().map(|c| u8::try_from(c as u32).ok()).collect::<Option<Vec<u8>>>().filter(|_| chars.part.is_empty()).map(|b| Ok(Term::Bin(BinVal::from_bytes(b)))),
+        Ok(()) if chars.part.is_empty() => return Some(Ok(done(chars.text))),
+        _ if args.len() == 3 => return None,
+        Ok(()) => ("incomplete", chars.rest()),
+        Err(None) => return Some(Err(vm.make_error("badarg"))),
+        Err(Some(rest)) => ("error", rest),
+    };
+    Some(Ok(Term::tuple(vec![Term::Atom(vm.intern(tag)), done(chars.text), rest])))
 }
 
 pub fn term_to_utf8_string(t: &Term) -> Result<String, ()> {
@@ -2883,7 +2822,7 @@ pub fn term_to_utf8_string(t: &Term) -> Result<String, ()> {
         match t {
             Term::Nil => Ok(()),
             Term::Int(n) => {
-                let ch = char::from_u32(*n as u32).ok_or(())?;
+                let ch = u32::try_from(*n).ok().and_then(char::from_u32).ok_or(())?;
                 out.push(ch);
                 Ok(())
             }
@@ -3972,7 +3911,12 @@ fn re_run(vm: &mut Vm, args: &[Term]) -> Result<Term, Exc> {
         (ReCapture::Index, None) => Term::tuple(vec![Term::Int(-1), Term::Int(0)]),
         (kind, c) => {
             let text = c.map_or(&[][..], |(from, to)| &subject[from.min(to)..to]);
-            if kind == ReCapture::Binary { Term::Bin(BinVal::from_bytes(text.to_vec())) }
+            if kind == ReCapture::Binary {
+                match (&args[0], c) {
+                    (Term::Bin(b), Some((from, _))) if text.len() > 64 => Term::Bin(b.part(from * 8, text.len() * 8)),
+                    _ => Term::Bin(BinVal::from_bytes(text.to_vec())),
+                }
+            }
             else if utf { Term::string(&String::from_utf8_lossy(text)) }
             else { Term::text(text, Term::Nil) }
         }
@@ -10958,7 +10902,13 @@ pub mod crypto_nif {
             let mut out = vec![0; n];
             ((self.RAND_bytes)(out.as_mut_ptr(), n as c_int) == 1).then_some(out)
         }
-        unsafe fn md(&self, d: &Digest) -> Option<Own> { own((self.EVP_MD_fetch)(null_mut(), d.1.as_ptr(), c"".as_ptr()), self.EVP_MD_free) }
+        /// What was found once by its name stays: it is looked for in tables of the library, with locks.
+        unsafe fn named(&self, name: &'static CStr, fetch: impl FnOnce() -> P) -> Option<Own> {
+            thread_local!(static FOUND: RefCell<std::collections::HashMap<*const c_char, P>> = RefCell::default());
+            unsafe extern "C" fn keep(_: P) {}
+            own(FOUND.with_borrow_mut(|f| *f.entry(name.as_ptr()).or_insert_with(fetch)), keep)
+        }
+        unsafe fn md(&self, d: &Digest) -> Option<Own> { self.named(d.1, || (self.EVP_MD_fetch)(null_mut(), d.1.as_ptr(), c"".as_ptr())) }
         /// The digest called `t` in crypto.erl. None: no such name; Some((_, None)): the library lacks it.
         unsafe fn digest(&self, vm: &Vm, t: &Term) -> Option<(&'static Digest, Option<Own>)> {
             let d = DIGESTS.iter().find(|d| d.0 == name(vm, t))?;
@@ -10976,7 +10926,7 @@ pub mod crypto_nif {
             out.truncate(size);
             (ok == 1).then_some(out)
         }
-        unsafe fn cipher(&self, c: &Cipher) -> Option<Own> { own((self.EVP_CIPHER_fetch)(null_mut(), c.1.as_ptr(), c"".as_ptr()), self.EVP_CIPHER_free) }
+        unsafe fn cipher(&self, c: &Cipher) -> Option<Own> { self.named(c.1, || (self.EVP_CIPHER_fetch)(null_mut(), c.1.as_ptr(), c"".as_ptr())) }
 
         unsafe fn key_ctx(&self, kind: &CStr) -> Option<Own> { own((self.EVP_PKEY_CTX_new_from_name)(null_mut(), kind.as_ptr(), null()), self.EVP_PKEY_CTX_free) }
         unsafe fn use_key(&self, key: &Own) -> Option<Own> { own((self.EVP_PKEY_CTX_new_from_pkey)(null_mut(), key.0, null()), self.EVP_PKEY_CTX_free) }
@@ -14081,6 +14031,7 @@ pub mod dist {
         pub fn monitor_remote(&mut self, watcher: u64, node: AtomId, object: Term, tag: Option<Term>, alias: Option<AliasMode>) -> u64 {
             let reference = self.next_ref;
             self.next_ref += 1;
+            self.mark(watcher, reference);
             if let Some(mode) = alias { self.add_alias(reference, watcher, mode); }
             let tag = tag.unwrap_or_else(|| Term::Atom(self.intern("DOWN")));
             let target = Self::target(&object);

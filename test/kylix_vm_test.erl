@@ -63,7 +63,10 @@ run(Wanted) ->
         {machine_code, fun test_machine_code/0},
         {bits_and_calls, fun test_bits_and_calls/0},
         {packets, fun test_packets/0},
-        {constants, fun test_constants/0}
+        {constants, fun test_constants/0},
+        {waiting, fun test_waiting/0},
+        {encodings, fun test_encodings/0},
+        {alike, fun test_alike/0}
     ],
     Tests = [Test || {Name, _} = Test <- All, Wanted(atom_to_list(Name))],
     lists:foreach(
@@ -289,6 +292,63 @@ test_official_registers() ->
 
 %% Bits from any place, texts, tables, ranges, equality and calls whose fun changes: the same answers as by other
 %% means, and many times, so that it is machine code.
+%% Who waits for an answer does not look at the messages that were there before the question.
+test_waiting() ->
+    Server = spawn_link(fun Loop() -> receive {'$gen_call', {_, Tag} = From, Question} -> [self() ! Tag || Question =:= never], gen:reply(From, Question), Loop() end end),
+    N = 100000,
+    [self() ! {waiting, I} || I <- lists:seq(1, N)],
+    {T, _} = timer:tc(fun() -> [{ok, I} = gen:call(Server, '$gen_call', I) || I <- lists:seq(1, 1000)] end),
+    true = T < 1000000,
+    %% Messages from before the reference go away while it waits, and others come before the answer.
+    Ref = make_ref(),
+    [receive {waiting, I} -> ok end || I <- lists:seq(1, N, 1000)],
+    self() ! other, self() ! {Ref, first}, self() ! {second, [Ref]},
+    second = receive {X, [Ref]} -> X end,
+    first = receive {Ref, Y} -> Y after 0 -> none end,
+    none = receive {Ref, Z} -> Z after 0 -> none end,
+    none = receive {Ref, Z1} -> Z1 after 10 -> none end,
+    %% One that is not the last, and something that is not a reference.
+    Old = make_ref(), self() ! {Old, old}, _ = make_ref(),
+    old = receive {Old, V} -> V end,
+    Name = other, Name = receive Name -> Name end,
+    {waiting, 2} = receive {waiting, _} = M -> M end,
+    Dead = spawn(fun() -> ok end), timer:sleep(10),
+    Monitor = monitor(process, Dead), noproc = receive {'DOWN', Monitor, _, _, Why} -> Why end,
+    Again = monitor(process, Dead), true = demonitor(Again, [flush]), none = receive {'DOWN', Again, _, _, _} -> down after 0 -> none end,
+    Alias = alias(), Server ! {'$gen_call', {self(), [alias | Alias]}, hello}, hello = receive {[alias | Alias], H} -> H end,
+    unalias(Alias), unlink(Server), exit(Server, kill),
+    Left = N - 101, {message_queue_len, Left} = process_info(self(), message_queue_len),
+    (fun Flush() -> receive _ -> Flush() after 0 -> ok end end)(),
+    ok.
+
+test_encodings() ->
+    "AB" = unicode:characters_to_list(<<0, 65, 0, 66>>, utf16),
+    [16#10437] = unicode:characters_to_list(<<1, 216, 55, 220>>, {utf16, little}),
+    {incomplete, <<"a">>, <<0>>} = unicode:characters_to_binary([<<0, $a>>, <<0>>], utf16),
+    [badarg = try unicode:characters_to_list(T, E) catch error:R -> R end || {T, E} <- [{"a", nothing}, {[a], utf8}, {<<1:3>>, latin1}, {[$a | b], unicode}]],
+    [{error, <<"a">>, [C, $b]} = unicode:characters_to_binary([$a, C, $b]) || C <- [16#D800, -1, (1 bsl 32) + $A, 1 bsl 70]],
+    {error, <<>>, [256]} = unicode:characters_to_binary([256], latin1),
+    <<"é"/utf8>> = unicode:characters_to_binary([<<195>>, [<<169>>]]),
+    {error, <<>>, [<<195>>, [$b, $c]]} = unicode:characters_to_binary([<<195>>, $b, $c]),
+    {error, [$a], [[<<255>>, "c"], $b]} = unicode:characters_to_list([[$a, <<255>>, "c"], $b]),
+    {error, <<"a">>, [[1024], $b]} = unicode:characters_to_binary([$a, 1024, $b], unicode, latin1),
+    badarg = try os:getenv([(1 bsl 32) + $H, $O, $M, $E]) catch error:R1 -> R1 end,
+    ok.
+
+%% Functions are equal by their values, and what is near the beginning of a list is found with no look at the rest.
+test_alike() ->
+    F = fun(X) -> fun() -> X end end,
+    [Long, Same] = [<<0, (binary:copy(<<"x">>, 100))/binary>>, binary:copy(<<"x">>, 100)], <<_, Part/binary>> = Long,
+    1 = maps:get(F(Part), #{F(Same) => 1}),
+    {true, false, true, false} = {F(1) == F(1.0), F(1) =:= F(1.0), F(2) < F(10), F(10) < F(2)},
+    true = fun lists:map/2 > F(1), true = fun lists:foldl/3 < fun lists:map/2, true = fun lists:map/2 < fun maps:map/2,
+    List = [{I, I} || I <- lists:seq(1, 200000)],
+    {T, _} = timer:tc(fun() -> [begin true = lists:keymember(2, 1, List), {value, {3, 3}} = lists:keysearch(3, 1, List), {1, 1} = lists:keyfind(1, 2, List) end || _ <- lists:seq(1, 1000)] end),
+    true = T < 1000000,
+    {a, 1} = lists:keyfind(a, 1, [{a, 1} | b]), badarg = try lists:keymember(c, 1, [{a, 1} | b]) catch error:E -> E end,
+    Map = #{a => 1}, Map = maps:remove(b, Map), error = maps:take(b, Map), {1, #{}} = maps:take(a, Map), {badmap, x} = try maps:remove(a, x) catch error:E1 -> E1 end,
+    ok.
+
 %% The rest of what was read is a part of the same binary: a copy for each packet takes a time that grows with its square.
 test_packets() ->
     N = 20000,
