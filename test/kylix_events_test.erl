@@ -187,7 +187,13 @@ credit(_) ->
     [D1, D2] = [receive {P, {data, D}} -> D end || _ <- [1, 2]],
     timer:sleep(50),
     [] = left(),
-    {0, 50000000} = one_by_one(P, byte_size(D1) + byte_size(D2)).
+    {0, 50000000} = one_by_one(P, byte_size(D1) + byte_size(D2)),
+    %% One that ended while its last words wait to be read
+    Q = sh(<<"echo a">>, [{active, 9}]),
+    timer:sleep(100),
+    [ok, ok, ok] = [kylix_plan:more(Q, 1), kylix_plan:window(Q, 1, 1), kylix_plan:end_of_input(Q)],
+    {0, <<"a\n">>, <<>>} = all(Q),
+    badarg = try kylix_plan:more(erlang:open_port({spawn, "cat"}, []), 1) catch error:E -> E end.
 
 one_by_one(P, N) ->
     ok = kylix_plan:more(P, 1),

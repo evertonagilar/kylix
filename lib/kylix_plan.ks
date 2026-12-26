@@ -77,15 +77,21 @@ open(Plan, Options) ->
 
 %% The program reads the end of its input, after all that was sent, and its output still comes.
 -spec end_of_input(port()) -> ok.
-end_of_input(P) -> _ = erlang:port_control(P, 1, []), ok.
+end_of_input(P) -> control(P, 1, []).
 
 %% The size of the terminal, of the option pty.
 -spec window(port(), Rows :: non_neg_integer(), Columns :: non_neg_integer()) -> ok.
-window(P, Rows, Columns) -> _ = erlang:port_control(P, 2, <<Rows:16, Columns:16>>), ok.
+window(P, Rows, Columns) -> control(P, 2, <<Rows:16, Columns:16>>).
 
 %% With {active, _}: N more messages may come.
 -spec more(port(), pos_integer()) -> ok.
-more(P, N) -> _ = erlang:port_control(P, 3, <<N:32>>), ok.
+more(P, N) -> control(P, 3, <<N:32>>).
+
+%% Who still has messages of the program to read cannot know that it ended, so that is no error.
+control(P, What, Data) ->
+    try erlang:port_control(P, What, Data) of _ -> ok
+    catch error:badarg -> erlang:port_info(P, id) === undefined orelse error(badarg), ok
+    end.
 
 %% Does the plan and waits for its end, for the ones that do not become a program that stays.
 -spec run(plan()) -> {non_neg_integer(), Output :: binary()}.
