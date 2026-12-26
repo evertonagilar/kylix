@@ -15,6 +15,7 @@
 %%%   f(X, Y ?= 1) -> ...                 f(X) -> f(X, 1). before it
 %%%   defer file:close(F), ...            try ... after file:close(F) end
 %%%   f(X) safecall -> ...                {ok, Value} or {error, Reason}, and never an exception
+%%%   <<#packet{id = Id}/proto, T/binary>>  the fields of a -proto(packet, {id :: u32(), ...})
 %%%   grammar ... end.                    -grammar(...) of kylix_grammar
 %%%
 %%% It becomes Erlang, that any Erlang/OTP 27 or later compiles. Only these
@@ -60,7 +61,7 @@ string(Text, File) ->
     case scan(grammar(Text)) of
         {ok, Tokens} ->
             try
-                Forms = lists:append([[safecall(D) || D <- defaults(tree(F))] || F <- forms(Tokens, [])]),
+                Forms = lists:append([[safecall(D) || D <- defaults(F)] || F <- protos([tree(F) || F <- forms(Tokens, [])], File)]),
                 once(Forms),
                 {Type, Exports} = own_type(Forms),
                 S0 = #{used => [], next => 1, params => [], define => false, functions => maps:without(Exports, functions(Forms)),
@@ -296,6 +297,591 @@ grammar_transform(Forms) ->
     case Has === [] andalso (grammar in Names orelse grammar_file in Names) of
         true -> [case attribute(F) of {module, _, _, _} -> lists:droplast(F) ++ [{raw, ". -compile({parse_transform, kylix_grammar})"}, lists:last(F)]; _ -> F end || F <- Forms];
         false -> Forms
+    end.
+
+%% -------------------------------------------------------------------
+%% -proto(packet, {version :: u8(), id = 0 :: u32(), _ :: bits(3), ...}).
+%%
+%% It is a record, and a layout that only exists here: <<P:packet/proto>>
+%% and <<#packet{id = Id}/proto>> become the bit syntax that one would write.
+%% A pattern takes from the bytes only the fields that it names. This is
+%% done in the Tree, before everything else, and only in a module with protos.
+%% -------------------------------------------------------------------
+
+-type endian() :: big | little | native.
+-type layout() :: {uint | int | float, Bits :: pos_integer(), endian()} | {bits, pos_integer()} | {proto, atom()}.
+%% The default is a text, as it is also in the attribute that other modules read.
+-type protos() :: #{atom() => [{Field :: atom(), Default :: none | string(), layout()}]}.
+
+-spec protos([[element()]], file:filename()) -> [[element()]].
+protos(Forms, File) ->
+    Attributes = [{N, G} || F <- Forms, {N, _, G, _} <- [attribute(F)]],
+    Own = lists:append([own_types(F) || F <- Forms]),
+    Names = [N || {{N, _}, _} <- Own],
+    Typed = [concrete(F, Names) || F <- Forms],
+    case lists:keymember(proto, 1, Attributes) orelse lists:keymember(use_proto, 1, Attributes) of
+        false -> Typed;
+        true ->
+            Used = lists:append([used_protos(G, File) || {use_proto, G} <- Attributes]),
+            Mine = [declared(G, Own) || {proto, G} <- Attributes],
+            Known = maps:from_list(Used ++ Mine),
+            [layout_bits({proto, N}, Known, [], place(G)) || {proto, G} <- Attributes, {N, _} <- [declared(G, Own)]],
+            [case attribute(F) of
+                {module, _, _, _} -> lists:droplast(F) ++ [{raw, [about(P) || P <- Used ++ Mine]}, lists:last(F)];
+                {proto, _, G, _} -> lists:takewhile(fun is_space/1, F) ++ proto_record(G, Own) ++ [lists:last(F)];
+                {use_proto, _, G, _} -> [{raw, lists:join(". ", [record_text(P) || P <- used_protos(G, File)])}, newlines(lists:droplast(F)), lists:last(F)];
+                {define, Before, {group, Open, Inside, Close}, After} -> Before ++ [{group, Open, expression(Inside, Known), Close} | After];
+                _ -> case skip(F) of [{'-', _} | _] -> F; _ -> section(F, head, Known) end
+            end || F <- Typed]
+    end.
+
+%% -type port() :: u16(): {{Name, Arguments}, What it is}.
+-spec own_types([element()]) -> [{{atom(), arity()}, [element()]}].
+own_types(Form) ->
+    case skip(Form) of
+        [{'-', _}, {atom, _, K}, _ | T] when K in [type, opaque, nominal] ->
+            case skip(T) of
+                [{atom, _, N}, {group, _, Args, _} | T1] -> [{{N, count(Args)}, plain(lists:droplast(T1))}];
+                _ -> []
+            end;
+        _ -> []
+    end.
+
+%% The type of the fields, in what is for the compiler: u8() is 0..255.
+-spec concrete([element()], Own :: [atom()]) -> [element()].
+concrete(Form, Own) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, Form),
+    case Rest of
+        [{'-', _} = M, {atom, _, record} = A, {group, Open, Inside, Close} | T] -> Space ++ [M, A, {group, Open, concrete_fields(Inside, Own), Close} | T];
+        [{'-', _} = M, {atom, _, K} = A | T] when K in [spec, callback, type, opaque, nominal] ->
+            {Before, T1} = lists:splitwith(E -> element(1, E) !== group, T),
+            Space ++ [M, A | Before] ++ concrete_types(T1, Own);
+        _ -> Form
+    end.
+
+-spec concrete_fields([element()], [atom()]) -> [element()].
+concrete_fields([{group, {'{', _} = Open, Inside, Close} | T], Own) ->
+    [{group, Open, with_commas(Inside, fun(Field) ->
+        {Name, Type} = lists:splitwith(E -> element(1, E) !== '::', Field),
+        Name ++ concrete_types(Type, Own)
+    end), Close} | T];
+concrete_fields([E | T], Own) -> [E | concrete_fields(T, Own)];
+concrete_fields([], _) -> [].
+
+-spec concrete_types([element()], [atom()]) -> [element()].
+concrete_types([{':', _} = C, {atom, _, _} = N | T], Own) -> [C, N | concrete_types(T, Own)];
+concrete_types([{atom, _, N} = A, {group, {'(', _}, Args, _} = G | T], Own) ->
+    Layout = N in Own orelse N in [byte, float] ? none : number_layout(N, plain(Args), big),
+    case Layout of
+        none -> [A | concrete_types([G | T], Own)];
+        _ -> [{raw, ["(", type_text(Layout), ")"]} | concrete_types(T, Own)]
+    end;
+concrete_types([{group, O, Inside, C} | T], Own) -> [{group, O, concrete_types(Inside, Own), C} | concrete_types(T, Own)];
+concrete_types([E | T], Own) -> [E | concrete_types(T, Own)];
+concrete_types([], _) -> [].
+
+-spec number_layout(atom(), Args :: [element()], endian()) -> none | layout().
+number_layout(bits, [{integer, _, N}], E) when N > 0, N =< 65536 -> {uint, N, N rem 8 === 0 ? E : big};
+number_layout(byte, [], _) -> {uint, 8, big};
+number_layout(float, [], E) -> {float, 64, E};
+number_layout(T, Args, E) ->
+    case {lists:keyfind(T, 1, [{u8, uint, 8}, {u16, uint, 16}, {u32, uint, 32}, {u64, uint, 64}, {i8, int, 8}, {i16, int, 16}, {i32, int, 32}, {i64, int, 64}, {f32, float, 32}, {f64, float, 64}]), Args} of
+        {{_, K, N}, []} -> {K, N, N === 8 ? big : E};
+        {{_, K, N}, [{atom, _, E1}]} when N > 8, E1 in [big, little, native] -> {K, N, E1};
+        _ -> none
+    end.
+
+-spec type_text(layout()) -> string().
+type_text({uint, N, _}) -> "0.." ++ integer_to_list(1 bsl N - 1);
+type_text({int, N, _}) -> lists:concat([-(1 bsl (N - 1)), "..", 1 bsl (N - 1) - 1]);
+type_text({float, _, _}) -> "float()";
+type_text({bits, N}) -> lists:concat(["<<_:", N, ">>"]);
+type_text({proto, N}) -> lists:flatten(["#", atom(N), "{}"]).
+
+%% {Name, Fields} of the value of a -proto.
+-spec declared(element(), [{{atom(), arity()}, [element()]}]) -> {atom(), [{atom(), none | string(), layout()}]}.
+declared({group, _, Inside, _} = G, Own) ->
+    case [strip(P) || P <- commas(Inside, [])] of
+        [[{atom, _, Name}], [{group, {'{', _}, Fields, _}] | Endian] ->
+            E = case Endian of
+                [] -> big;
+                [[{atom, _, E0}]] when E0 in [big, little, native] -> E0;
+                _ -> fail(place(G), "after the fields of a -proto there may be only big, little or native", [])
+            end,
+            skip(Fields) !== [] orelse fail(place(G), "a -proto needs a field", []),
+            Made = [declared_field(F, E, Own, place(G)) || F <- commas(Fields, [])],
+            Named = [N || {N, _, _} <- Made, N !== '_'],
+            Named -- lists:usort(Named) === [] orelse fail(place(G), "the field ~ts is there twice", [atom(hd(Named -- lists:usort(Named)))]),
+            {Name, Made};
+        _ -> fail(place(G), "-proto is written as -proto(name, {field :: u8(), ...})", [])
+    end.
+
+-spec declared_field([element()], endian(), [{{atom(), arity()}, [element()]}], place()) -> {atom(), none | string(), layout()}.
+declared_field(Field, E, Own, At0) ->
+    At = case strip(Field) of [First | _] -> place(First); [] -> At0 end,
+    {Left, Right} = lists:splitwith(X -> element(1, X) !== '::', Field),
+    Right !== [] orelse fail(At, "a field of a -proto needs its type: field :: u8()", []),
+    Layout = layout(plain(tl(Right)), E, Own, [], At),
+    case strip(Left) of
+        [{var, _, '_'}] -> {'_', none, Layout};
+        [{atom, _, N}] -> {N, none, Layout};
+        [{atom, _, N} | T] ->
+            case skip(T) of
+                [{'=', _} | V] when V !== [] -> {N, one_line(strip(V)), Layout};
+                _ -> fail(At, "a field of a -proto is written as field = Default :: u8()", [])
+            end;
+        _ -> fail(At, "a field of a -proto is written as field = Default :: u8()", [])
+    end.
+
+%% The text without its comments and ends of line.
+-spec one_line([element()]) -> string().
+one_line(Es) ->
+    Es.flatmap(fun
+        ({group, Open, Inside, Close}) -> lists:flatten([text(Open), one_line(Inside), text(Close)]);
+        (E) -> is_space(E) ? " " : lists:flatten(text(E))
+    end).
+
+-spec layout([element()], endian(), [{{atom(), arity()}, [element()]}], Seen :: [atom()], place()) -> layout().
+layout([{'<<', _}, {var, _, '_'}, {':', _}, {integer, _, N}, {'>>', _}], _, _, _, _) when N > 0 -> {bits, N};
+layout([{'#', _}, {atom, _, N}, {'{', _}, {'}', _}], _, _, _, _) -> {proto, N};
+layout([{atom, _, N}, {'(', _} | Args] = Type, E, Own, Seen, At) ->
+    case {lists:keyfind({N, 0}, 1, Own), number_layout(N, lists:droplast(Args), E)} of
+        {{_, [{'::', _} | Same]}, _} when length(Args) === 1 -> N in Seen ? variable_size(Type, At) : layout(Same, E, Own, [N | Seen], At);
+        {_, none} -> variable_size(Type, At);
+        {_, Layout} -> Layout
+    end;
+layout(Type, _, _, _, At) -> variable_size(Type, At).
+
+-spec variable_size([element()], place()) -> no_return().
+variable_size(Type, At) -> fail(At, "~ts has no fixed size: a -proto has u8() to u64(), i8() to i64(), f32(), f64(), bits(N), <<_:N>> and #other_proto{}", [[text(T) || T <- Type]]).
+
+-spec layout_bits(layout(), protos(), Seen :: [atom()], place()) -> pos_integer().
+layout_bits({_, N, _}, _, _, _) -> N;
+layout_bits({bits, N}, _, _, _) -> N;
+layout_bits({proto, P}, Known, Seen, At) ->
+    P in Seen andalso fail(At, "~ts has itself inside", [atom(P)]),
+    lists:sum([layout_bits(L, Known, [P | Seen], At) || {_, _, L} <- fields(P, Known, At)]).
+
+-spec fields(atom(), protos(), place()) -> [{atom(), none | string(), layout()}].
+fields(P, Known, At) -> case Known of #{P := Fields} -> Fields; _ -> fail(At, "there is no -proto(~ts, ...)", [atom(P)]) end.
+
+%% The record in the place of the proto. Each field stays in its line, for the errors of the compiler.
+-spec proto_record(element(), [{{atom(), arity()}, [element()]}]) -> [element()].
+proto_record({group, _, Inside, _} = G, Own) ->
+    {_, Made} = declared(G, Own),
+    [NamePart, FieldsPart | _] = commas(Inside, []),
+    {Space, [{group, _, Fields, _} | _]} = lists:splitwith(fun is_space/1, FieldsPart),
+    {Code, _} = lists:mapfoldl(fun
+        ({Field, {'_', _, _}}, Comma) -> {[newlines(Field)], Comma};
+        ({Field, {_, _, Layout}}, Comma) ->
+            {Left, Right} = lists:splitwith(X -> element(1, X) !== '::', Field),
+            {[{raw, Comma} | Left] ++ [{raw, [":: ", type_text(Layout)]}, newlines(Right)], ","}
+    end, "", lists:zip(commas(Fields, []), Made)),
+    Head = [{raw, "-record("} | NamePart] ++ [{raw, ","} | Space] ++ [{raw, "{"} | lists:append(Code)] ++ [{raw, "})"}],
+    Lost = lines(lists:flatten(text(G))) - lines(lists:flatten([text(E) || E <- Head])),
+    Head ++ [{raw, lists:duplicate(Lost, $\n)}].
+
+-spec record_text({atom(), [{atom(), none | string(), layout()}]}) -> code().
+record_text({Name, Fields}) ->
+    ["-record(", atom(Name), ", {", lists:join(", ", [[atom(N), [[" = ", D] || D !== none], " :: ", type_text(L)] || {N, D, L} <- Fields, N !== '_']), "})"].
+
+%% After -module: what other modules read; and a record that is only used in /proto is not one without use.
+-spec about({atom(), term()}) -> code().
+about({Name, _} = P) -> [". -compile({nowarn_unused_record, ", atom(Name), "}). -kylix_proto(", io_lib:format("~0tp", [P]), ")"].
+
+-spec newlines([element()]) -> element().
+newlines(Es) -> {white_space, erl_anno:set_text(lists:duplicate(lines(lists:flatten([text(E) || E <- Es])), $\n), erl_anno:new({1, 1})), ""}.
+
+%% -use_proto([a, b]): the protos of a.ks, beside this file, or of an installed module.
+-spec used_protos(element(), file:filename()) -> [{atom(), [{atom(), none | string(), layout()}]}].
+used_protos(G, File) -> lists:append([module_protos(M, filename:dirname(File), place(G)) || M <- case value(G) of L when is_list(L) -> L; M -> [M] end]).
+
+-spec module_protos(term(), file:filename(), place()) -> [{atom(), [{atom(), none | string(), layout()}]}].
+module_protos(M, Dir, At) ->
+    is_atom(M) orelse fail(At, "-use_proto takes names of modules: ~tp", [M]),
+    Found = case file:read_file(filename:join(Dir, atom_to_list(M) ++ ".ks")) of
+        {ok, B} ->
+            Forms = case scan(grammar(unicode:characters_to_list(B))) of {ok, Tokens} -> [tree(F) || F <- forms(Tokens, [])]; _ -> [] end,
+            Own = Forms.flatmap(fun own_types/1),
+            [declared(G, Own) || F <- Forms, {proto, _, G, _} <- [attribute(F)]];
+        _ ->
+            case code:ensure_loaded(M) of
+                {module, _} -> [P || {kylix_proto, Ps} <- M:module_info(attributes), P <- is_list(Ps) ? Ps : [Ps]];
+                _ -> fail(At, "there is no ~ts.ks in ~ts, and no module with this name", [M, Dir])
+            end
+    end,
+    Found !== [] orelse fail(At, "~ts has no -proto", [M]),
+    Found.
+
+%% A variable that is a whole proto, and its value. Used: in the pattern itself or in the guard, where the value goes in its place.
+-type whole() :: {atom(), [element()], place(), Used :: boolean()}.
+
+%% Each part between commas, with the commas that were there.
+-spec with_commas([element()], fun(([element()]) -> [element()])) -> [element()].
+with_commas(Es, F) ->
+    case lists:splitwith(E -> element(1, E) !== ',', Es) of
+        {L, [Comma | T]} -> F(L) ++ [Comma | with_commas(T, F)];
+        {L, []} -> F(L)
+    end.
+
+%% Clauses and bodies. A whole proto in a pattern is made at the beginning of the body: P = {packet, P@@1, P@@2}.
+%% In a guard its value is written there.
+-spec section([element()], head | body, protos()) -> [element()].
+section([], _, _) -> [];
+section(Es, head, Known) ->
+    case lists:splitwith(E -> element(1, E) !== '->', Es) of
+        {Head, [Arrow | T]} ->
+            {Head1, Wholes} = head(Head, Known),
+            [Arrow1 | Body] = [Arrow | section(T, body, Known)],
+            Head1 ++ [Arrow1 | makes(Wholes, place(Arrow))] ++ Body;
+        {_, []} -> expression(Es, Known)
+    end;
+section(Es, body, Known) ->
+    {Body, Rest} = statements(Es, []),
+    statement_list(Body, Known) ++ case Rest of
+        [] -> [];
+        [{dot, _} = Dot | T] -> [Dot | T];
+        [E | T] ->
+            IsBody = element(1, E) === 'after' andalso not lists:keymember('->', 1, T),
+            [E | section(T, IsBody ? body : head, Known)]
+    end.
+
+-spec statements([element()], Acc :: [element()]) -> {[element()], [element()]}.
+statements([{K, _} | _] = Es, Acc) when K in [';', dot, 'of', 'after', 'else'] -> {Acc.reverse(), Es};
+statements([{atom, _, 'else'} | _] = Es, Acc) -> {Acc.reverse(), Es};
+statements([{'catch', _} = E | T] = Es, Acc) ->
+    case skip(Acc) of [Last | _] -> ends(Last) ? {Acc.reverse(), Es} : statements(T, [E | Acc]); [] -> statements(T, [E | Acc]) end;
+statements([E | T], Acc) -> statements(T, [E | Acc]);
+statements([], Acc) -> {Acc.reverse(), []}.
+
+-spec statement_list([element()], protos()) -> [element()].
+statement_list(Es, Known) ->
+    case lists:splitwith(E -> element(1, E) !== ',', Es) of
+        {L, [Comma | T]} ->
+            {L1, Wholes} = statement(L, Known),
+            L1 ++ [Comma] ++ makes(Wholes, place(Comma)) ++ statement_list(T, Known);
+        {L, []} ->
+            {L1, Wholes} = statement(L, Known),
+            Wholes === [] orelse unplaced(Wholes),
+            L1
+    end.
+
+-spec unplaced([whole()]) -> no_return().
+unplaced([{V, _, At, _} | _]) -> fail(At, "~ts is made after this match: it has to be a step of a body, with something after it, or the head of a clause", [V]).
+
+%% Pattern = Expression
+-spec statement([element()], protos()) -> {[element()], [whole()]}.
+statement(Es, Known) ->
+    case lists:splitwith(E -> element(1, E) not in ['=', '?='], Es) of
+        {Pattern, [Sign | T]} ->
+            {P1, W1} = pattern(Pattern, Known),
+            {T1, W2} = statement(T, Known),
+            {P1 ++ [Sign | T1], W1 ++ W2};
+        {_, []} -> {expression(Es, Known), []}
+    end.
+
+-spec makes([whole()], place()) -> [element()].
+makes(Wholes, At) -> lists:append([[space(), token({var, V}, At), space(), token('=', At), space() | Value] ++ [token(',', At)] ++ (Used ? tokens([space, {var, '_'}, space, '=', space, {var, V}, ','], At) : []) || {V, Value, _, Used} <- Wholes]).
+
+-spec head([element()], protos()) -> {[element()], [whole()]}.
+head(Es, Known) ->
+    {Pattern, Guard} = lists:splitwith(E -> element(1, E) !== 'when', Es),
+    {P1, Wholes} = pattern(Pattern, Known),
+    [others(V, plain(Pattern)) === 1 orelse fail(At, "~ts is there twice: compare it in a guard", [V]) || {V, _, At, _} <- Wholes],
+    {P1 ++ in_guard(expression(Guard, Known), Wholes, Known), used(Guard, Wholes)}.
+
+-spec used([element()], [whole()]) -> [whole()].
+used(Es, Wholes) -> Vars = [V || {var, _, V} <- plain(Es)], [{V, Value, At, Used orelse V in Vars} || {V, Value, At, Used} <- Wholes].
+
+%% How many times the variable is there by itself, and not as Variable#name.field.
+-spec others(atom(), [element()]) -> non_neg_integer().
+others(V, [{var, _, V}, {'#', _} | T]) -> others(V, T);
+others(V, [{var, _, V} | T]) -> 1 + others(V, T);
+others(V, [_ | T]) -> others(V, T);
+others(_, []) -> 0.
+
+%% Where the variable is not there yet: P#packet.id is the variable of the field.
+-spec in_guard([element()], [whole()], protos()) -> [element()].
+in_guard(Es, [], _) -> Es;
+in_guard([{var, _, V} = E | T] = Es, Wholes, Known) ->
+    case {lists:keyfind(V, 1, Wholes), T} of
+        {false, _} -> [E | in_guard(T, Wholes, Known)];
+        {{_, [{group, _, Values, _}], At, _}, [{'#', _}, {atom, _, P}, {'.', _}, {atom, _, N} | T1]} when is_map_key(P, Known) ->
+            Names = [P | [F || {F, _, _} <- fields(P, Known, At), F !== '_']],
+            case [X || {F, X} <- Names.zip(commas(Values, [])), F === N] of
+                [Value] when N !== P -> Value ++ in_guard(T1, Wholes, Known);
+                _ -> fail(place(hd(Es)), "~ts has no field ~ts", [atom(P), atom(N)])
+            end;
+        {{_, Value, _, _}, _} -> Value ++ in_guard(T, Wholes, Known)
+    end;
+in_guard([{group, O, Inside, C} | T], Wholes, Known) -> [{group, O, in_guard(Inside, Wholes, Known), C} | in_guard(T, Wholes, Known)];
+in_guard([E | T], Wholes, Known) -> [E | in_guard(T, Wholes, Known)];
+in_guard([], _, _) -> [].
+
+
+-spec expression([element()], protos()) -> [element()].
+expression([{atom, _, proto_info} = E, {group, {'(', _}, Args, _} = G | T], Known) ->
+    case plain(Args) of
+        [{atom, _, What}, {',', _}, {atom, _, P}] when What in [size, bits, fields] -> [info(What, P, Known, place(E)) | expression(T, Known)];
+        _ -> [E | expression([G | T], Known)]
+    end;
+expression([{':', _} = C, {atom, _, N} = F | T], Known) when N !== proto_info -> [C, F | expression(T, Known)];
+expression([{group, {O, _} = Open, Inside, Close} | T], Known) ->
+    New = if
+        O === 'begin'; O === 'case'; O === 'try'; O === 'maybe' -> section(Inside, body, Known);
+        O === 'fun'; O === 'receive'; O === 'if' -> section(Inside, head, Known);
+        true ->
+            case {lists:keymember('||', 1, Inside), query(Inside)} of
+                {true, _} -> comprehension_protos(Inside, Known);
+                {_, true} -> query_protos(Inside, Known);
+                _ when O === '<<' -> {New1, []} = segments(Inside, false, Known), New1;
+                _ -> with_commas(Inside, fun(E) -> argument(E, Known) end)
+            end
+    end,
+    %% A word that erl_scan gives as an atom in some versions.
+    [{group, Open, element(1, Open) === atom ? section(Inside, body, Known) : New, Close} | expression(T, Known)];
+expression([E | T], Known) -> [E | expression(T, Known)];
+expression([], _) -> [].
+
+%% X -> Expression, or a value.
+-spec argument([element()], protos()) -> [element()].
+argument(Es, Known) ->
+    case lists:splitwith(E -> element(1, E) !== '->', Es) of
+        {Head, [Arrow | Body]} ->
+            {Head1, Wholes} = head(Head, Known),
+            Body1 = expression(Body, Known),
+            At = place(Arrow),
+            Head1 ++ [Arrow | Wholes === [] ? Body1 : [space(), {group, token('begin', At), makes(Wholes, At) ++ Body1 ++ [space()], token('end', At)}]];
+        {_, []} ->
+            {Es1, Wholes} = statement(Es, Known),
+            Wholes === [] orelse unplaced(Wholes),
+            Es1
+    end.
+
+%% [P || <<P:packet/proto>> <= B]: after the generator, P <- [{packet, ...}].
+-spec comprehension_protos([element()], protos()) -> [element()].
+comprehension_protos(Inside, Known) ->
+    {Made, [Bars | Parts]} = lists:splitwith(E -> element(1, E) !== '||', Inside),
+    with_commas(Made, fun(E) -> expression(E, Known) end) ++ [Bars | with_commas(Parts, fun(Part) ->
+        {Part1, Wholes} = generators(Part, Known),
+        At = place(Bars),
+        Part1 ++ lists:append([tokens([',', space, {var, V}, space, '<-', space], At) ++ [{group, token('[', At), Value, token(']', At)}] ++ (Used ? tokens([',', space, {var, V}, space, '=:=', space, {var, V}], At) : []) || {V, Value, _, Used} <- Wholes])
+    end)].
+
+-spec generators([element()], protos()) -> {[element()], [whole()]}.
+generators(Es, Known) ->
+    case lists:splitwith(E -> element(1, E) not in ['<-', '<=', '<:-', '<:='], Es) of
+        {Pattern, [Arrow | T]} ->
+            {P1, W1} = pattern(Pattern, Known),
+            {List, More} = lists:splitwith(E -> element(1, E) !== '&&', T),
+            {More1, W2} = case More of [] -> {[], []}; [And | T1] -> {M, W} = generators(T1, Known), {[And | M], W} end,
+            {P1 ++ [Arrow | expression(List, Known)] ++ More1, W1 ++ W2};
+        {_, []} -> {expression(Es, Known), []}
+    end.
+
+%% from Pattern in List
+-spec query_protos([element()], protos()) -> [element()].
+query_protos(Es, Known) ->
+    case lists:splitwith(E -> not (element(1, E) === atom andalso element(3, E) === from), Es) of
+        {Before, [From | T]} ->
+            {Pattern, Rest} = lists:splitwith(E -> not (element(1, E) === atom andalso element(3, E) === in), T),
+            {P1, Wholes} = pattern(Pattern, Known),
+            Wholes === [] orelse unplaced(Wholes),
+            expression(Before, Known) ++ [From | P1] ++ query_protos(Rest, Known);
+        {_, []} -> expression(Es, Known)
+    end.
+
+-spec pattern([element()], protos()) -> {[element()], [whole()]}.
+pattern(Es, Known) ->
+    {New, Wholes} = lists:unzip([case E of
+        {group, {'<<', _} = Open, Inside, Close} -> {In, W} = segments(Inside, true, Known), {{group, Open, In, Close}, W};
+        {group, Open, Inside, Close} -> {In, W} = pattern(Inside, Known), {{group, Open, In, Close}, W};
+        _ -> {E, []}
+    end || E <- Es]),
+    {expression_info(New, Known), lists:append(Wholes)}.
+
+%% proto_info(size, packet) is a number in a pattern too.
+-spec expression_info([element()], protos()) -> [element()].
+expression_info(Es, Known) -> lists:any(E -> element(1, E) === atom andalso element(3, E) === proto_info, Es) ? expression(Es, Known) : Es.
+
+-spec info(size | bits | fields, atom(), protos(), place()) -> element().
+info(What, P, Known, At) ->
+    Bits = layout_bits({proto, P}, Known, [], At),
+    case What of
+        bits -> token({integer, Bits}, At);
+        size ->
+            Bits rem 8 === 0 orelse fail(At, "~ts has ~w bits, that are not whole bytes: use bits", [atom(P), Bits]),
+            token({integer, Bits div 8}, At);
+        fields ->
+            {Fields, _} = lists:mapfoldl(({N, _, L}, Offset) -> {{N, Offset, layout_bits(L, Known, [], At)}, Offset + layout_bits(L, Known, [], At)}, 0, fields(P, Known, At)),
+            Text = [["{", atom(N), ", ", integer_to_list(O), ", ", integer_to_list(B), "}"] || {N, O, B} <- Fields, N !== '_'],
+            {group, token('[', At), code_tokens(lists:flatten(lists:join(", ", Text)), At), token(']', At)}
+    end.
+
+%% Of a text, all in one place.
+-spec code_tokens(string(), place()) -> [element()].
+code_tokens(Text, At) ->
+    {ok, Tokens, _} = erl_scan:string(Text, At, [text, return]),
+    tree([setelement(2, T, erl_anno:set_text(text(T), erl_anno:new(At))) || T <- Tokens]).
+
+%% The parts of << >>. Many ignored bits together are one part.
+-spec segments([element()], IsPattern :: boolean(), protos()) -> {[element()], [whole()]}.
+segments(Inside, IsPattern, Known) ->
+    Parts = [segment(P, IsPattern, Known) || P <- commas(Inside, [])],
+    case Parts.any(P -> element(1, P) === proto) of
+        false when IsPattern -> pattern_values(Inside, Known);
+        false -> {with_commas(Inside, fun(E) -> expression(E, Known) end), []};
+        true ->
+            At = place(hd(Inside)),
+            All = lists:append([case P of {proto, L, _} -> L; {other, Es} -> [Es] end || P <- Parts]),
+            Text = lists:append(lists:join(tokens([',', space], At), one_skip(All, At))),
+            Lost = lines(lists:flatten([text(E) || E <- Inside])) - lines(lists:flatten([text(E) || E <- Text])),
+            Wholes = lists:append([W || {proto, _, W} <- Parts]),
+            {in_guard(Text, Wholes, Known) ++ [newlines([{raw, lists:duplicate(Lost, $\n)}])], used(Text, Wholes)}
+    end.
+
+-spec pattern_values([element()], protos()) -> {[element()], [whole()]}.
+pattern_values(Inside, Known) -> {with_commas(Inside, fun(E) -> expression_info(E, Known) end), []}.
+
+-spec one_skip([{skip, pos_integer()} | [element()]], place()) -> [[element()]].
+one_skip([{skip, A}, {skip, B} | T], At) -> one_skip([{skip, A + B} | T], At);
+one_skip([{skip, N} | T], At) -> [tokens([{var, '_'}, ':', {integer, N}], At) | one_skip(T, At)];
+one_skip([Es | T], At) -> [Es | one_skip(T, At)];
+one_skip([], _) -> [].
+
+-spec segment([element()], boolean(), protos()) -> {other, [element()]} | {proto, [{skip, pos_integer()} | [element()]], [whole()]}.
+segment(Part, IsPattern, Known) ->
+    case strip(Part).reverse() of
+        [{atom, At0, proto}, {'/', _} | T] ->
+            At = erl_scan:location({atom, At0, proto}),
+            case strip(T.reverse()) of
+                [{'#', _}, {atom, _, P}, {group, {'{', _}, Fields, _}] when IsPattern -> pattern_fields(P, given(Fields, P, Known, At), Known, At);
+                [{'#', _}, {atom, _, P}, {group, {'{', _}, Fields, _}] -> {proto, made(P, given(Fields, P, Known, At), none, Known, At), []};
+                [{var, _, _} = V, {'#', _}, {atom, _, P}, {group, {'{', _}, Fields, _}] when not IsPattern -> {proto, made(P, given(Fields, P, Known, At), [V], Known, At), []};
+                [{var, _, '_'}, {':', _}, {atom, _, P}] when IsPattern -> {proto, [{skip, layout_bits({proto, P}, Known, [], At)}], []};
+                [{var, _, V}, {':', _}, {atom, _, P}] when IsPattern ->
+                    {Parts, Value} = whole(P, atom_to_list(V), Known, At),
+                    {proto, Parts, [{V, Value, At, false}]};
+                [{var, _, V} = E, {':', _}, {atom, _, P}] when V !== '_' -> {proto, made(P, #{}, [E], Known, At), []};
+                _ -> fail(At, "/proto comes after Variable:name or #name{...}", [])
+            end;
+        _ -> {other, IsPattern ? expression_info(Part, Known) : expression(Part, Known)}
+    end.
+
+%% The fields that are written in #packet{...}
+-spec given([element()], atom(), protos(), place()) -> #{atom() => [element()]}.
+given(Es, P, Known, At) ->
+    Fields = [N || {N, _, _} <- fields(P, Known, At)],
+    lists:foldl(fun(E, Acc) ->
+        {Left, Right} = lists:splitwith(X -> element(1, X) !== '=', E),
+        case {strip(Left), Right} of
+            {[{atom, _, N}], [_ | V]} ->
+                N in Fields orelse fail(place(hd(strip(Left))), "~ts has no field ~ts", [atom(P), atom(N)]),
+                is_map_key(N, Acc) andalso fail(place(hd(strip(Left))), "the field ~ts is there twice", [atom(N)]),
+                strip(V) !== [] orelse fail(At, "the field ~ts has no value", [atom(N)]),
+                Acc#{N => strip(V)};
+            _ -> fail(At, "in /proto, the fields are written as #~ts{field = Value}", [atom(P)])
+        end
+    end, #{}, skip(Es) === [] ? [] : commas(Es, [])).
+
+-spec pattern_fields(atom(), #{atom() => [element()]}, protos(), place()) -> {proto, [{skip, pos_integer()} | [element()]], [whole()]}.
+pattern_fields(P, Given, Known, At) ->
+    {Parts, Wholes} = lists:unzip([case {Given, L} of
+        {#{N := [{var, _, '_'}]}, _} -> {[{skip, layout_bits(L, Known, [], At)}], []};
+        {#{N := [{'#', _}, {atom, _, P1}, {group, {'{', _}, Fields, _}]}, {proto, P1}} -> {proto, Ps, Ws} = pattern_fields(P1, given(Fields, P1, Known, At), Known, At), {Ps, Ws};
+        {#{N := [{var, _, V}]}, {proto, P1}} -> {Ps, Value} = whole(P1, atom_to_list(V), Known, At), {Ps, [{V, Value, At, false}]};
+        {#{N := _}, {proto, P1}} -> fail(At, "~ts is a variable or #~ts{...}", [atom(N), atom(P1)]);
+        {#{N := V}, _} -> literal(V, L, P, N, At), {[sized(expression(V, Known), L, At)], []};
+        _ -> {[{skip, layout_bits(L, Known, [], At)}], []}
+    end || {N, _, L} <- fields(P, Known, At)]),
+    {proto, lists:append(Parts), lists:append(Wholes)}.
+
+%% The parts with a variable for each field, and the record of them.
+-spec whole(atom(), string(), protos(), place()) -> {[{skip, pos_integer()} | [element()]], [element()]}.
+whole(P, Prefix, Known, At) ->
+    {Parts, Values} = lists:unzip([case L of
+        _ when N === '_' -> {[{skip, layout_bits(L, Known, [], At)}], []};
+        {proto, P1} -> {Ps, V} = whole(P1, lists:concat([Prefix, "@@", I]), Known, At), {Ps, [V]};
+        _ -> Var = token({var, list_to_atom(lists:concat([Prefix, "@@", I]))}, At), {[sized([Var], L, At)], [[Var]]}
+    end || {I, {N, _, L}} <- lists:enumerate(fields(P, Known, At))]),
+    {lists:append(Parts), [{group, token('{', At), lists:append(lists:join(tokens([',', space], At), [[token({atom, P}, At)] | lists:append(Values)])), token('}', At)}]}.
+
+%% What is written: the values that are given, and then the ones of Base, a record, or the defaults.
+-spec made(atom(), #{atom() => [element()]}, Base :: none | [element()], protos(), place()) -> [[element()]].
+made(P, Given, Base, Known, At) ->
+    lists:append([begin
+        Value = case Given of
+            #{N := V} -> V;
+            _ when N === '_' -> [];
+            _ when Base !== none -> Base ++ [token('#', At), token({atom, P}, At), token('.', At), token({atom, N}, At)];
+            _ when D !== none -> case code_tokens(D, At) of [{'#', _} | _] = Es -> [E || E <- Es, not is_space(E)]; Es -> Es end;
+            _ -> fail(At, "the field ~ts of ~ts has no value, and no default", [atom(N), atom(P)])
+        end,
+        case {Value, L} of
+            {[], _} -> [tokens([{integer, 0}, ':', {integer, layout_bits(L, Known, [], At)}], At)];
+            {[{'#', _}, {atom, _, P1}, {group, {'{', _}, Fields, _}], {proto, P1}} -> made(P1, given(Fields, P1, Known, At), none, Known, At);
+            {_, {proto, P1}} ->
+                case Value.reverse() of
+                    [{group, {'{', _}, Fields, _}, {atom, _, P1}, {'#', _} | B] -> made(P1, given(Fields, P1, Known, At), simple(B.reverse(), N, At), Known, At);
+                    _ -> made(P1, #{}, simple(Value, N, At), Known, At)
+                end;
+            _ ->
+                literal(Value, L, P, N, At)
+                    ? [sized(Value, L, At)]
+                    : [sized(checked(expression(Value, Known), L, P, N, At), L, At)]
+        end
+    end || {N, D, L} <- fields(P, Known, At)]).
+
+%% It is written once for each field, so it is a variable, or a field of one.
+-spec simple([element()], atom(), place()) -> [element()].
+simple([{var, _, _} = V], _, _) -> [V];
+simple([{var, _, _} | T] = Es, N, At) ->
+    lists:all(E -> element(1, E) in ['#', '.', atom], T) orelse simple([], N, At),
+    [{group, token('(', At), Es, token(')', At)}];
+simple([{group, {'(', _}, Inside, _} | T], N, At) -> simple(strip(Inside) ++ T, N, At);
+simple(_, N, At) -> fail(At, "~ts is another proto: put its value in a variable, or write its fields", [atom(N)]).
+
+%% A number that is written there is checked now.
+-spec literal([element()], layout(), atom(), atom(), place()) -> boolean().
+literal(Value, {K, Bits, _}, P, N, At) when K === uint; K === int ->
+    Number = case Value of
+        [{T, _, V}] when T === integer; T === char -> V;
+        [{'-', _}, {integer, _, V}] -> -V;
+        [{T, _, _}] when T in [float, atom, string] -> wrong;
+        _ -> none
+    end,
+    {Min, Max} = K === uint ? {0, 1 bsl Bits - 1} : {-(1 bsl (Bits - 1)), 1 bsl (Bits - 1) - 1},
+    Number === none orelse is_integer(Number) andalso Number >= Min andalso Number =< Max
+        orelse fail(At, "~ts does not fit in ~ts of ~ts, that is ~w..~w", [[text(V) || V <- Value], atom(N), atom(P), Min, Max]),
+    Number !== none;
+literal(_, _, _, _, _) -> false.
+
+%% The value, or an error: case Value of V when is_integer(V), V >= 0, V =< 255 -> V; V -> error(...) end. It is written in
+%% its place, and not in a function: most of what is written to a socket is this. The name of the variable has the place.
+-spec checked([element()], layout(), atom(), atom(), place()) -> [element()].
+checked(Value, Layout, P, N, At = {Line, Column}) ->
+    V = lists:concat(["Proto@", Line, "@", Column, "@"]) ++ [case C in $a..$z orelse C in $A..$Z orelse C in $0..$9 orelse C === $_ of true -> C; false -> $@ end || C <- lists:concat([P, "@", N])],
+    Test = case Layout of
+        {uint, Bits, _} -> ["is_integer(", V, "), ", V, " >= 0, ", V, " =< ", integer_to_list(1 bsl Bits - 1)];
+        {int, Bits, _} -> ["is_integer(", V, "), ", V, " >= -", integer_to_list(1 bsl (Bits - 1)), ", ", V, " =< ", integer_to_list(1 bsl (Bits - 1) - 1)];
+        {float, Bits, _} -> Max = Bits === 32 ? "3.4028235677973362e38" : "1.7976931348623157e308", ["is_number(", V, "), ", V, " >= -", Max, ", ", V, " =< ", Max];
+        {bits, Bits} -> ["bit_size(", V, ") =:= ", integer_to_list(Bits)]
+    end,
+    Clauses = code_tokens(lists:flatten(["of ", V, " when ", Test, " -> ", V, "; ", V, " -> erlang:error({badproto, ", atom(P), ", ", atom(N), ", ", V, "})"]), At),
+    [{group, token('case', At), [space() | Value] ++ [space() | Clauses] ++ [space()], token('end', At)}].
+
+-spec sized([element()], layout(), place()) -> [element()].
+sized(Value, Layout, At) ->
+    Value1 = case Value of [_] -> Value; [{'-', _}, {integer, _, _}] -> Value; _ -> [{group, token('(', At), Value, token(')', At)}] end,
+    {Bits, Types} = case Layout of
+        {uint, N, E} -> {N, [E]};
+        {int, N, E} -> {N, [signed, E]};
+        {float, N, E} -> {N, [float, E]};
+        {bits, N} -> {N, [bitstring]}
+    end,
+    Value1 ++ tokens([':', {integer, Bits}], At) ++ case Types -- [big] of
+        [] -> [];
+        Ts -> [token('/', At) | lists:join(token('-', At), [token({atom, T}, At) || T <- Ts])]
     end.
 
 %% -------------------------------------------------------------------

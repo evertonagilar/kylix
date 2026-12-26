@@ -26,6 +26,7 @@ Quatro regras valem para tudo que está aqui:
 | `Lista.map(F).sum()` | `lists:sum(lists:map(F, Lista))` |
 | `[from X in L where X > 0 select X]` | `[X \|\| X <- L, X > 0]` |
 | `grammar ... end.` | `-grammar("""...""")` |
+| `<<#p{id = Id}/proto, R/binary>>` | `<<_:8, Id:32, R/binary>>`, com os tamanhos de um `-proto(p, {tipo :: u8(), id :: u32()})` |
 
 Os textos `~f`, `~h` e `~i`, com os formatos como `{{Preco:.2f}}`, estão em [ARQUITETURA.md](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang).
 
@@ -367,6 +368,19 @@ directive(Nome, Args, Bloco) -> {Nome, Args, Bloco}.
 kylix grammar check conf.kg
 kylix grammar test conf.kg "server { listen 80; }"
 ```
+
+## 8. Cabeçalhos binários: `-proto`
+
+Um record em que cada campo tem um tamanho em bits. Serve para ler e escrever protocolos sem repetir a posição dos campos:
+
+```erlang
+-proto(pacote, {versao = 1 :: u8(), id :: u32(), marcas = 0 :: u8()}).
+
+ler(<<#pacote{versao = 1, id = Id}/proto, Resto/binary>>) -> {Id, Resto}.
+escrever(Id) -> <<#pacote{id = Id}/proto>>.        %% um Id que não cabe em 32 bits é um erro
+```
+
+Os tipos, a ordem dos bytes e os protos de outros módulos estão em [PROTO.md](PROTO.md).
 
 ## Quanto custa
 

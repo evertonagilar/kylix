@@ -4,6 +4,7 @@ test/projects/*
 !test/projects/kproxy
 !test/projects/kutils
 !test/projects/kylix_voting_app
+!test/projects/klink
 erl_crash.dump
 *.beam
 *.dump

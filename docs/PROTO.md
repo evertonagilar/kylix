@@ -1,217 +1,137 @@
-# Kylix Proto — motivação arquitetural e aplicações
+# `-proto`: records com o lugar de cada bit
 
-**Estado:** proposta de arquitetura, não funcionalidade implementada.  
-**Issue principal:** [#113 — Kylix Proto](https://github.com/evertonagilar/kylix/issues/113).  
-**Prioridade:** alta, núcleo da linguagem.
-
-## 1. Por que uma funcionalidade core?
-
-O ecossistema Kylix manipula protocolos de rede, interfaces binárias do Linux e formatos de armazenamento. Erlang já oferece bit syntax expressiva; portanto, -proto não é pré-requisito para implementar esses sistemas. A necessidade é evitar repetir layouts, offsets, máscaras, larguras, validações e conversões em cada consumidor, oferecendo uma abstração comum que possa também reduzir alocações e cópias.
-
-Um proto é uma estrutura de tamanho fixo, conhecida em compilação, com tipos concretos, sem padding implícito e manipulável com a interface de records. Um record convencional continua representando dados de alto nível, inclusive dinâmicos. Os tipos semânticos Erlang são preservados; a VM escolhe representações concretas adequadas. A representação binária de um proto, ao contrário, não pode crescer nem depender do alinhamento natural da máquina.
-
-```text
-       Aplicações: kkube, KLink, kproxy
-                      |
-       DNS, HTTP/2, WebSocket, eventos Linux, WAL
-                      |
-       -proto + tipos concretos + bit syntax
-                      |
-       Compilador: layout, offsets, validação
-                      |
-       VM: acesso tipado, armazenamento, views
-```
-
-A sintaxe dos exemplos é candidata, conforme #113. Não constitui API disponível. Big-endian é o padrão proposto; formatos de ABI local exigem native endian explícito. Campos variáveis são tratados fora do proto.
-
-## 2. DNS do kkube: evidência concreta
-
-O arquivo [kkube_dns.ks](https://github.com/evertonagilar/kkube/blob/main/src/kkube_dns.ks), revisado no blob aa9f22af33657307d063948205a2da98b064f1b6, reúne servidor UDP, parsing, encoding e descoberta de Services. O código atual extrai o cabeçalho assim:
-
-```erlang
-answer(<<Id:16, _Flags:16, 1:16, _:48, Rest/binary>> = Packet, Find, Outside) ->
-```
-
-E constrói respostas com:
-
-```erlang
-<<Id:16, Flags:16, 1:16, (length(Ips)):16, 0:32,
-  RawQuestion/binary, QType:16, QClass:16, Answers/binary>>
-```
-
-A consulta usa novamente o mesmo layout com constantes. As flags 16#8180 e 16#8183 são números mágicos para respostas. O código atual atende A records, usa TTL 5, decodifica labels simples, não segue ponteiros de compressão em perguntas, e lookup_svc retorna 127.0.0.1 quando encontra um Service. O callback Outside existe, mas o servidor local fornece uma função que retorna none. Isso é um servidor mínimo, não uma implementação DNS completa.
-
-### 2.1 Layout declarado uma única vez
-
-```erlang
--proto(dns_flags, {
-    qr :: bits(1), opcode :: bits(4), aa :: bits(1),
-    tc :: bits(1), rd :: bits(1), ra :: bits(1),
-    z :: bits(1), ad :: bits(1), cd :: bits(1), rcode :: bits(4)
-}).
--proto(dns_header, {
-    id :: u16(), flags :: #dns_flags{},
-    qdcount :: u16(), ancount :: u16(),
-    nscount :: u16(), arcount :: u16()
-}).
--proto(dns_question_tail, {
-    qtype :: u16(), qclass :: u16()
-}).
--proto(dns_rr_tail, {
-    type :: u16(), class :: u16(),
-    ttl :: u32(), rdlength :: u16()
-}).
-```
-
-| Estrutura | Tamanho |
-|---|---:|
-| dns_flags | 2 bytes |
-| dns_header | 12 bytes |
-| dns_question_tail | 4 bytes |
-| dns_rr_tail | 10 bytes |
-
-```text
-DNS header (12 bytes)
-0       2       4       6       8       10      12
-| ID    | Flags | QD    | AN    | NS    | AR    |
-```
-
-A seção de nomes, perguntas e respostas tem comprimento variável. NAME e RDATA não pertencem ao proto fixo; ponteiros de compressão dependem do contexto da mensagem completa.
-
-### 2.2 Manipulação proposta
-
-```erlang
-<<Header:dns_header/proto, Rest/binary>> = Packet,
-#dns_header{qdcount = 1, flags = Flags} = Header,
-ResponseFlags = Flags#dns_flags{qr = 1, aa = 1, ra = 0, rcode = 0},
-Response = Header#dns_header{
-    flags = ResponseFlags, ancount = AnswerCount,
-    nscount = 0, arcount = 0
-},
-Encoded = <<Response:dns_header/proto>>.
-```
-
-Exemplo parcial de resposta autoritativa para consulta válida; não é handler completo. Validar opcode, classe, contagens, flags, truncamento e política de recursão. Não copiar flags arbitrárias do cliente sem validação. O ganho imediato é expressar a intenção com nomes, em vez de repetir posições e máscaras. O ganho de memória e velocidade depende da implementação e dos benchmarks.
-
-### 2.3 Separação de responsabilidades
-
-Propor um único arquivo lib/kylix_dns.ks, coeso, para servidor e codec genéricos. Auditar primeiro inet_dns/inet_res e infraestrutura OTP existente para reutilizar o que for adequado. O Kylix deve oferecer UDP/TCP, parsing/encoding, validação, callbacks de resolução, tipos A/AAAA/CNAME/PTR/SRV, erros DNS, compressão segura, TTL e encaminhamento configurável em etapas. Não embutir Kubernetes no módulo.
-
-O kkube continua responsável por Services, Pods, namespaces, ClusterIP/headless, domínio de cluster, política de resolução e integração com store/watch. Pode manter cache local atualizado por eventos com ressincronização; não é obrigação do proto. Preservar API atual quando possível e migrar com testes de regressão. Não assumir que a descoberta atual já implementa toda a semântica Kubernetes.
-
-```text
-Cliente DNS -> kylix_dns -> callback de resolução kkube
-                   |                  |
-             codec / transporte    Services / Pods
-                   |                  |
-                -proto            store / watch
-```
-
-Testar consultas reais UDP/TCP, A/AAAA, NXDOMAIN versus NODATA, flags, IDs, TTL, mensagens truncadas, compressão com ciclos e limites, encaminhamento e atualização de Services. Testar bytes contra codec manual e ferramentas DNS independentes. TCP exige prefixo de comprimento e framing; proto não resolve I/O assíncrono.
-
-## 3. HTTP/2 — infraestrutura para KLink e kproxy
-
-Relacionado às issues #108–112. HTTP/2 possui cabeçalho fixo de nove bytes:
+Protocolos de rede, avisos do Linux e formatos de arquivo começam por um cabeçalho de tamanho fixo. Com `-proto`, o cabeçalho é declarado uma vez, com o tamanho de cada campo, e depois é usado como um record.
 
 ```erlang
 -proto(http2_header, {
-    length :: bits(24), type :: u8(), flags :: u8(),
-    reserved :: bits(1), stream_id :: bits(31)
+    length    :: bits(24),
+    type      :: u8(),
+    flags = 0 :: u8(),
+    _         :: bits(1),       % reservado: 0 ao escrever, ignorado ao ler
+    stream_id :: bits(31)
 }).
--record(http2_frame, {
-    header :: #http2_header{}, payload :: binary()
-}).
+
+%% Ler: só os campos citados saem dos bytes
+quadro(<<#http2_header{type = 0, length = N}/proto, Dados:N/binary, Resto/binary>>) -> {dados, Dados, Resto};
+quadro(<<H:http2_header/proto, _/binary>>) -> {outro, H#http2_header.type};
+quadro(_) -> incompleto.
+
+%% Escrever: um valor que não cabe no campo é um erro
+ping(Dados) -> <<#http2_header{length = byte_size(Dados), type = 6, stream_id = 0}/proto, Dados/binary>>.
 ```
 
-Offsets: length 0, type 24, flags 32, reserved 40, stream_id 41. A leitura do cabeçalho permite decidir se há payload completo antes de consumir a mensagem. Uma view pode evitar materializar campos não usados. O parser precisa validar tamanho máximo negociado, stream IDs e regras de cada frame. HPACK, flow control, multiplexação, TLS, cancelamento e backpressure permanecem no módulo HTTP/2/Async Runtime, não no compilador. Testar fragmentação/coalescência TCP, frames inválidos e comparação com implementação independente. Não confundir suporte a HTTP/2 externo do ingress com streaming upstream validado.
+Só existe em arquivos `.ks`. O resultado é Erlang comum, que roda também no Erlang oficial.
 
-## 4. WebSocket e KLink
+## Declarar
 
-WebSocket possui prefixo fixo de dois bytes e extensões de comprimento de 16 ou 64 bits, além de chave de máscara condicional. Não cabe em um único proto fixo:
+`-proto(nome, {campos}).` ou `-proto(nome, {campos}, native).`
 
-```erlang
--proto(ws_prefix, {
-    fin :: bits(1), rsv :: bits(3), opcode :: bits(4),
-    masked :: bits(1), length_code :: bits(7)
-}).
-```
+| Tipo | Valor |
+|---|---|
+| `u8()`, `u16()`, `u32()`, `u64()`, `byte()` | Inteiro sem sinal |
+| `i8()`, `i16()`, `i32()`, `i64()` | Inteiro com sinal |
+| `bits(N)` | Inteiro sem sinal de N bits, de 1 a 65536 |
+| `f32()`, `f64()`, `float()` | Número com vírgula |
+| `<<_:N>>` | Exatamente N bits, sem interpretar: um endereço MAC é `<<_:48>>` |
+| `#outro{}` | Outro proto |
+| `porta()` | Um tipo seu, se for igual a um destes: `-type porta() :: u16().` |
 
-O parser escolhe a estrutura subsequente e valida comprimento, masking, fragmentação e frames de controle. O KLink pode usar protos em cabeçalhos próprios de mensagens de controle se o contrato for aprovado, mas não deve inventar criptografia ou substituir protocolos estabelecidos. Identidade, autorização, limites e transporte seguro permanecem responsabilidades do KLink. Não pressupor um formato de wire ainda não decidido.
+- **Ordem dos bytes:** a da rede, *big-endian*. O terceiro argumento, `little` ou `native`, muda a de todo o proto, e `u16(little)` a de um campo. As estruturas do Linux pedem `native`.
+- **Nenhum espaço é acrescentado** entre os campos. O que o protocolo reserva é escrito, como `_ :: bits(1)`.
+- **Valor padrão** é como em um record: `flags = 0 :: u8()`.
+- **Um campo sem tamanho fixo é recusado** ao compilar: `integer()`, `binary()`, `boolean()`. A parte variável fica fora do proto, no mesmo padrão ou em um record.
+- `u8()` e os outros também valem em `-spec`, `-type` e `-record` de qualquer `.ks`: `u8()` é `0..255`.
 
-## 5. Kylix Event Engine — Linux
+## Usar
 
-Relacionado às issues #104 e #106. O cabeçalho inotify tem 16 bytes:
-
-```erlang
--proto(inotify_header, {
-    wd :: i32(), mask :: u32(), cookie :: u32(), len :: u32()
-}).
-```
-
-O cabeçalho Netlink nlmsghdr também tem 16 bytes:
-
-```erlang
--proto(netlink_header, {
-    len :: u32(), type :: u16(), flags :: u16(),
-    seq :: u32(), pid :: u32()
-}).
-```
-
-**Ambos exigem native endian explícito** na sintaxe final. Os exemplos mostram apenas os campos; não devem ser usados com o default big-endian. Nomes inotify, atributos Netlink, payload e alinhamento entre mensagens ficam no parser. Validar comprimentos mínimos, limites, overflow, mensagens múltiplas, alinhamento e overflow da fila de eventos. Syscalls, epoll, ownership de FD, cancelamento e entrega a mailboxes continuam na VM/Event Engine. Comparar layouts com headers UAPI e sizeof/offsetof em plataformas suportadas; não copiar padding de C automaticamente.
-
-## 6. kkube WAL e Kylix Page Store
-
-Relacionado à issue #102. O kkube possui persistência WAL/snapshots; não se propõe alterar seu formato existente sem auditoria e migração. Um cabeçalho ilustrativo para futuro formato versionado:
-
-```erlang
--proto(wal_header, {
-    magic :: u32(), version :: u16(), kind :: u16(),
-    sequence :: u64(), payload_len :: u32(), checksum :: u32()
-}).
-```
-
-24 bytes, endian definido e estável entre arquiteturas. Payload variável separado. Checksum deve ter algoritmo e cobertura documentados; proto não garante atomicidade, fsync, recuperação ou durabilidade. Testar corrupção, truncamento, versões desconhecidas, replay e recuperação após falha. Para Page Store implementado em Rust, investigar compartilhamento de descritores ou geração de código em etapa posterior; o pager não deve depender de execução BEAM para acessar páginas.
-
-## 7. Outros consumidores potenciais
-
-| Consumidor | Parte fixa | Parte externa ao proto |
+| Forma | Onde | Efeito |
 |---|---|---|
-| kproxy | cabeçalhos de protocolos e mensagens de controle | roteamento, TLS, I/O |
-| MQTT | primeiro byte de controle | varint remaining length, payload |
-| PNG | cabeçalho de chunk (length/type) | dados, CRC |
-| PCAP | cabeçalhos globais e de registros | pacotes, variantes de endian |
-| IoT | estruturas de telemetria fixas | transporte, autenticação |
-| VM | estruturas binárias internas elegíveis | allocator, RC, semântica Erlang |
+| `<<#p{id = Id, tipo = 1}/proto, R/binary>>` | Padrão | Tira `Id` e compara `tipo`. O resto dos campos é ignorado |
+| `<<P:p/proto, R/binary>>` | Padrão | `P` é o record inteiro |
+| `<<_:p/proto, R/binary>>` | Padrão | Pula o cabeçalho |
+| `<<#p{id = 7}/proto, Dados/binary>>` | Expressão | Escreve. Um campo sem valor nem padrão é erro ao compilar |
+| `<<P:p/proto>>`, `<<P#p{id = 7}/proto>>` | Expressão | Escreve `P`, com ou sem mudanças |
+| `proto_info(size, p)`, `bits`, `fields` | Qualquer lugar | Bytes, bits, e a lista de `{Campo, Início, Bits}` |
 
-Esses são candidatos, não compromissos de implementação. Não criar codecs novos quando bibliotecas existentes forem suficientes.
+Os padrões funcionam em cabeças de função, `case`, `receive`, `fun`, `=`, `?=`, compreensões e funções curtas. A guarda pode usar o record, e o tamanho da parte seguinte também:
 
-## 8. Por que não apenas uma biblioteca?
+```erlang
+<<H:inotify/proto, Nome:(H#inotify.len)/binary, Resto/binary>> = Bytes
+```
 
-Uma biblioteca pode centralizar encode/decode e é um baseline válido. O diferencial de -proto é tornar o contrato visível ao compilador: tamanho e offsets estáticos, diagnóstico de tipos inválidos, acesso direto, composição, validação de intervalos e potencial especialização na VM. Não introduzir interpretador de schemas em cada pacote.
+Um proto dentro de outro é escrito no lugar ou posto em uma variável:
 
-A VM atual armazena tuplas como slots Term e Native Records com BTreeMap; nenhum desses layouts é diretamente o wire. Uma representação compacta com descritor compartilhado e view do binário pode evitar materialização. Metadados existem e devem ser contabilizados. Zero-copy não é garantido em concatenação, atualização, conversão ou retenção de buffers. A semântica de records, igualdade, ETS, distribuição e OTP precisa ser definida e testada conforme #113.
+```erlang
+<<#dns_header{id = Id, flags = #dns_flags{qr = 1, rcode = Codigo}}/proto, _/binary>> = Resposta
+```
 
-## 9. Demonstração experimental
+**Fora de `<< >>`, um proto é um record comum**, porque é um. `is_record`, `element/2`, ETS, mensagens, `term_to_binary/1` e comparações não têm regra nova. Pelo mesmo motivo, `P#p{id = 300}` em um campo de 8 bits só falha quando `P` é escrito.
 
-Comparar três alternativas: bit syntax manual atual; codec gerado com record convencional; proto compacto/view. Usar os mesmos bytes, validações, hardware, versões e workloads. Medir separadamente encode/decode, acesso a um campo e a todos, update, throughput, p50/p95/p99, alocações, memória útil/metadados, RSS/PSS e retenção de buffers. DNS deve incluir benchmark isolado do codec e servidor end-to-end para não atribuir ao proto custos de rede/store. HTTP/2 deve incluir frames pequenos e grandes; Linux, lotes de eventos. Testar inputs malformados e compatibilidade antes de medir. Publicar dados brutos e comandos. Não afirmar ganhos sem resultados; bit syntax manual pode ser tão rápida ou mais em casos simples.
+**Erros ao escrever:** `{badproto, Proto, Campo, Valor}`. Nada é cortado para caber. Um número escrito no código é conferido ao compilar.
 
-## 10. Sequência recomendada
+Para usar os protos de outro módulo:
 
-1. #113: tipos fixos, contrato, semântica, baseline e representação compacta.
-2. DNS como primeiro consumidor: módulo genérico único e testes independentes.
-3. Migração do kkube DNS preservando descoberta e comportamento esperado.
-4. HTTP/2/WebSocket e Event Engine, conforme suas issues e dependências.
-5. Avaliar WAL/Page Store e demais consumidores após evidências.
+```erlang
+-use_proto([meu_protocolo]).
+```
 
-DNS pode evoluir em paralelo usando bit syntax manual; não bloquear correções de protocolos ou segurança aguardando -proto. As etapas 2–5 requerem issues próprias e aprovação de escopo. Este documento não altera a arquitetura vigente nem declara funcionalidades prontas.
+O módulo é procurado na pasta do arquivo e depois entre os instalados. Se um proto contém o de outro módulo, declare os dois. Os valores padrão deles não podem ter macros.
 
-## Referências técnicas
+### O que não dá
 
-- [Issue #113](https://github.com/evertonagilar/kylix/issues/113)
-- [Código DNS do kkube](https://github.com/evertonagilar/kkube/blob/main/src/kkube_dns.ks)
-- [VM Kylix](https://github.com/evertonagilar/kylix/blob/main/vm/kylix_vm.rs)
-- RFC 1035 (DNS), RFC 7766 (DNS sobre TCP), RFC 9113 (HTTP/2), RFC 6455 (WebSocket).
-- Linux UAPI: linux/inotify.h e linux/netlink.h.
-- Issues Kylix #102, #104, #106, #108–112.
+- `<<P:p/proto>> = B` precisa ter algo depois dele no mesmo corpo, porque `P` é criado em seguida.
+- `P` tem de ser uma variável nova. Para comparar com um valor que já existe, use uma guarda.
+- Dentro de `~f"{{...}}"` não há `/proto`. Ponha o valor em uma variável antes.
+- Não casam com `f32()` e `f64()` os bytes que não são um número, como na sintaxe de bits do Erlang.
 
-Referências normativas indicadas para validação durante implementação; não foram auditadas integralmente nesta revisão.
+## Como foi feito
+
+O `lib/kylix_ks.ks` troca cada forma pela sintaxe de bits que se escreveria à mão, com `protos/2`, antes dos outros açúcares:
+
+```erlang
+<<#dns_header{id = Id, flags = #dns_flags{rcode = C}, ancount = An}/proto, _/binary>>
+%% vira
+<<Id:16, _:12, C:4, _:16, An:16, _:32, _/binary>>
+```
+
+- O `-proto` vira um `-record` com os tipos em Erlang, na mesma linha.
+- `<<P:p/proto>>` em um padrão tira cada campo para uma variável, e o record é montado no começo do corpo. Em uma guarda, `P#p.id` já é a variável do campo.
+- Ao escrever, o teste de cada campo fica no próprio lugar, e não em uma função. Em um cabeçalho HTTP/2, a chamada custava 31 ns, e assim custa 17.
+
+### Por que a VM não ganhou um tipo novo
+
+A [issue 113](https://github.com/evertonagilar/kylix/issues/113) propunha guardar o proto compacto na VM, com uma visão que lê cada campo quando é pedido. A tradução dá esses dois ganhos sem isso:
+
+- **A forma compacta já existe: é o binário.** Um cabeçalho DNS ocupa 47 bytes como binário em uma lista, e 176 como record. Para guardar milhares, guarde os bytes.
+- **A visão é o padrão.** `<<#p{id = Id}/proto>>` lê só `id`, sem criar nada além dele.
+
+Um tipo novo precisaria de regras para igualdade, ETS, distribuição e `element/2`, custaria um teste a mais em cada operação da VM, e o código não rodaria no Erlang oficial.
+
+## Medidas
+
+Tempo por cabeçalho, com o laço, em 26/12/2026:
+
+| | Kylix, à mão | Kylix, `-proto` | Oficial, à mão | Oficial, `-proto` |
+|---|---:|---:|---:|---:|
+| DNS, ler 2 campos | 8 ns | 7 ns | 7 ns | 7 ns |
+| DNS, ler tudo para um record | 40 ns | 41 ns | 15 ns | 15 ns |
+| HTTP/2, ler tudo | 16 ns | 16 ns | 6 ns | 6 ns |
+| HTTP/2, escrever | 15 ns | 17 ns | 4 ns | 4 ns |
+| DNS, ler, mudar e escrever | 34 ns | 88 ns | 10 ns | 11 ns |
+
+Na última linha, o código à mão não confere nenhum valor, e o `-proto` confere cada um que não é constante e passa todos pelo record. É o único caso em que o Kylix ainda paga por isso.
+
+`make test-proto` confere os bytes de DNS, HTTP/2, WebSocket, inotify e netlink, todos os tipos nos seus limites, os erros, e 300 protos sorteados contra outro codificador, no Kylix e no Erlang oficial.
+
+## Onde usar
+
+| Formato | Parte fixa, em `-proto` | Parte que fica fora |
+|---|---|---|
+| DNS | Cabeçalho (12 bytes), fim da pergunta (4) e do registro (10) | Nomes, compressão e dados |
+| HTTP/2 | Cabeçalho do quadro (9) | Conteúdo, HPACK, controle de fluxo |
+| WebSocket | Prefixo (2) | Tamanho estendido, máscara |
+| inotify e netlink, com `native` | Cabeçalho (16) | Nome, atributos, alinhamento entre mensagens |
+| Registro de mudanças em disco | Tamanho, versão e soma | Conteúdo, `fsync` e recuperação |
+| PNG, PCAP, MQTT, telemetria | O cabeçalho de cada bloco | Dados, tamanhos variáveis |
+
+Um proto não confere somas nem regras do protocolo. Tamanho máximo, estados e valores permitidos continuam no código de quem lê.
