@@ -3263,15 +3263,23 @@ impl EtfReader<'_> {
         // Every term takes at least one byte.
         if n > self.data.len() - self.at { return None; }
         let mut out = Vec::with_capacity(n.min(4096));
-        for _ in 0..n { out.push(self.term()?); }
+        for _ in 0..n { out.push(self.next()?); }
         Some(out)
     }
-    /// Most tuples are small: these need no vector.
     fn tuple(&mut self, n: usize) -> Option<Term> {
-        if n > 8 { return Some(Term::tuple(self.terms(n)?)); }
-        let mut items = [const { Term::Nil }; 8];
-        for t in &mut items[..n] { *t = self.term()?; }
-        Some(Term::Tuple(Tuple::with(n, |i| std::mem::replace(&mut items[i], Term::Nil))))
+        if n > self.data.len() - self.at { return None; }
+        let mut all = Tuple::with(n, |_| Term::Nil);
+        for t in all.make_mut() { *t = self.next()?; }
+        Some(Term::Tuple(all))
+    }
+    /// A term, with no call for the small integers.
+    #[inline(always)]
+    fn next(&mut self) -> Option<Term> {
+        match self.data[self.at..] {
+            [97, n, ..] => { self.at += 2; Some(Term::Int(n as i64)) }
+            [98, a, b, c, d, ..] => { self.at += 5; Some(Term::Int(i32::from_be_bytes([a, b, c, d]) as i64)) }
+            _ => self.term(),
+        }
     }
     fn atom(&mut self) -> Option<AtomId> { match self.term()? { Term::Atom(a) => Some(a), _ => None } }
 
@@ -3310,7 +3318,7 @@ impl EtfReader<'_> {
                 Term::list_with(items, tail)
             }
             104 => { let n = self.byte()? as usize; self.tuple(n)? }
-            105 => { let n = self.int()?; Term::tuple(self.terms(n)?) }
+            105 => { let n = self.int()?; self.tuple(n)? }
             109 => { let n = self.int()?; Term::Bin(BinVal::copy_of(self.bytes(n)?)) }
             77 => {
                 let (n, bits) = (self.int()?, self.byte()? as usize);
@@ -3347,8 +3355,8 @@ impl EtfReader<'_> {
                 let n = self.int()?;
                 let mut m = TermMap::new();
                 for _ in 0..n {
-                    let k = self.term()?;
-                    let v = self.term()?;
+                    let k = self.next()?;
+                    let v = self.next()?;
                     if m.insert(OrdTerm(k), v).is_some() { return None; }
                 }
                 Term::Map(Rc::new(m))

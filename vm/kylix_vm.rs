@@ -1336,6 +1336,9 @@ mod memory {
         /// The class of what needs whole pages, and the sizes for that: 4 for each power of two.
         const WHOLE: u16 = 255;
         const SPANS: usize = 80;
+        /// Up to so many whole pages, those that are free and still there are used again as they are:
+        /// a list or a buffer made and dropped in each turn does not ask the system for memory.
+        const AGAIN: usize = 16;
 
         struct Info {
             free: *mut u8,
@@ -1478,7 +1481,11 @@ mod memory {
                 let (class, pages) = span(size.div_ceil(PAGE));
                 if class >= SPANS { return null_mut(); }
                 let mut first = self.spans[class];
-                if !first.is_null() { self.spans[class] = (*first).next; } else {
+                if !first.is_null() {
+                    self.spans[class] = (*first).next;
+                    let (place, n) = (self.number(first) as u32, size.div_ceil(PAGE) as u32);
+                    if n as usize <= AGAIN { locked(|p| for i in place..place + n { if kind(p.entry(i)) == KEPT { p.bring(i, true); } }); }
+                } else {
                     if self.top - self.fresh < pages { return null_mut(); }
                     self.top -= pages;
                     first = self.info.add(self.top);
@@ -1493,8 +1500,9 @@ mod memory {
             unsafe fn free_whole(&mut self, first: *mut Info) {
                 let ((class, _), place, n) = (span((*first).end.div_ceil(PAGE)), self.number(first) as u32, (*first).end.div_ceil(PAGE));
                 locked(|p| {
-                    for i in 0..n as u32 { if p.entry(place + i) != NONE { p.release(place + i, false); } }
-                    p.hide(place, n);
+                    let keep = n <= AGAIN;
+                    for i in 0..n as u32 { if p.entry(place + i) != NONE { p.release(place + i, keep); } }
+                    if !keep { p.hide(place, n); }
                 });
                 (*first).next = self.spans[class];
                 self.spans[class] = first;

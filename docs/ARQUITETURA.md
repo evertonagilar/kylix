@@ -514,6 +514,7 @@ O primeiro uso de uma página pega do sistema só os pedaços de 4 KB que ela pr
 Os blocos seguem a ideia do mimalloc:
 
 - **Páginas por tamanho.** Cada página tem blocos de um só tamanho, até 2 KB. Um bloco maior ocupa páginas inteiras.
+- **Blocos grandes usados de novo.** Até 16 páginas (64 KB), um bloco liberado deixa suas páginas marcadas como livres, mas ainda no lugar. O próximo bloco daquele tamanho as encontra prontas. Se faltar memória antes, elas servem a outro uso. Sem isso, um programa que cria e larga um buffer a cada volta pedia as mesmas páginas ao sistema toda vez, e metade do tempo de `binary_to_term/1` com 1000 pares era do kernel.
 - **Alocar e liberar** é retirar e devolver um bloco na lista da página. O endereço do bloco diz qual é a página.
 - **Página vazia.** A página conta os blocos em uso, então a VM sabe na hora quando ela fica livre para qualquer tamanho.
 - **Threads.** Só a thread da VM usa os pools. Um bloco liberado por outra entra numa fila que `memory::tick` recolhe a cada segundo.
