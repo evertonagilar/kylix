@@ -8855,6 +8855,8 @@ pub mod inet_drv {
         }
 
         fn get_options(&self, mut b: &[u8]) -> Reply {
+            // Once the socket is closed, the options of the system are left out of the answer.
+            let fd = self.raw().unwrap_or(-1);
             let mut out = vec![];
             while let Some((&opt, rest)) = b.split_first() {
                 b = rest;
@@ -8887,7 +8889,7 @@ pub mod inet_drv {
                     50 => o.non_block_send as u32,
                     99 => o.debug as u32,
                     3 => {
-                        let Ok(v) = get_raw(self.raw()?, 1, 13, 8) else { continue };
+                        let Ok(v) = get_raw(fd, 1, 13, 8) else { continue };
                         out.push(3);
                         for c in v.chunks(4) { out.extend(i32::from_ne_bytes(c.try_into().unwrap()).to_be_bytes()); }
                         continue;
@@ -8901,7 +8903,7 @@ pub mod inet_drv {
                         let mut buf = vec![0u8; n.max(1)];
                         buf[..init.len()].copy_from_slice(init);
                         let mut len = n as u32;
-                        if unsafe { getsockopt(self.raw()?, level, name, buf.as_mut_ptr(), &mut len) } < 0 { continue; }
+                        if unsafe { getsockopt(fd, level, name, buf.as_mut_ptr(), &mut len) } < 0 { continue; }
                         out.push(34);
                         out.extend(&head[..8]);
                         out.extend(len.to_be_bytes());
@@ -8909,7 +8911,7 @@ pub mod inet_drv {
                         continue;
                     }
                     42 => {
-                        let Ok(v) = get_raw(self.raw()?, 1, 25, 16) else { continue };
+                        let Ok(v) = get_raw(fd, 1, 25, 16) else { continue };
                         let v = v.strip_suffix(&[0]).unwrap_or(&v);
                         out.push(42);
                         out.extend((v.len() as u32).to_be_bytes());
@@ -8918,7 +8920,7 @@ pub mod inet_drv {
                     }
                     _ => {
                         let Some((level, name, _)) = int_option(opt, self.family) else { continue };
-                        match get_int(self.raw()?, level, name) { Ok(v) => v as u32, Err(_) => continue }
+                        match get_int(fd, level, name) { Ok(v) => v as u32, Err(_) => continue }
                     }
                 };
                 out.push(opt);
@@ -9455,8 +9457,8 @@ pub mod inet_drv {
                     }
                     Ok(seq.to_be_bytes().to_vec())
                 }
-                4 => if s.connected { read_address(s.raw()?, getpeername) } else { Err("enotconn") },
-                5 => if s.bound { read_address(s.raw()?, getsockname) } else { Err("einval") },
+                4 => if s.connected { read_address(s.raw().map_err(|_| "enotconn")?, getpeername) } else { Err("enotconn") },
+                5 => if s.bound { read_address(s.raw().map_err(|_| "ebadf")?, getsockname) } else { Err("einval") },
                 6 => {
                     let fd = s.raw()?;
                     let (addr, _) = address(s.family, b)?;

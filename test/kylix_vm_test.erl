@@ -56,6 +56,7 @@ run(Wanted) ->
         {official_registers, fun test_official_registers/0},
         {comprehension_scope, fun test_comprehension_scope/0},
         {shadowed_names, fun test_shadowed_names/0},
+        {closed_socket, fun test_closed_socket/0},
         {descriptors, fun test_descriptors/0},
         {error_handler, fun test_error_handler/0},
         {old_code, fun test_old_code/0},
@@ -1324,6 +1325,26 @@ rss_kb() ->
     {ok, Status} = file:read_file("/proc/self/status"),
     {match, [Kb]} = re:run(Status, "VmRSS:\\s+(\\d+)", [{capture, [1], list}]),
     list_to_integer(Kb).
+
+%% What a socket still answers after the other side closed it (#94).
+test_closed_socket() ->
+    [begin
+        _ = file:delete("build/vm_test/closed.sock"),
+        {ok, L} = gen_tcp:listen(0, [{ifaddr, If}, {active, false}]),
+        {ok, C} = case If of
+            {local, _} -> gen_tcp:connect(If, 0, []);
+            _ -> {ok, Port} = inet:port(L), gen_tcp:connect(If, Port, [])
+        end,
+        {ok, A} = gen_tcp:accept(L),
+        {ok, _} = inet:peername(A),
+        ok = gen_tcp:close(C),
+        {error, closed} = gen_tcp:recv(A, 0, 5000),
+        {error, enotconn} = inet:peername(A),
+        {error, ebadf} = inet:sockname(A),
+        {ok, [{active, false}, {packet, 0}]} = inet:getopts(A, [active, nodelay, recbuf, packet]),
+        ok = gen_tcp:close(L)
+    end || If <- [{127, 0, 0, 1}, {local, "build/vm_test/closed.sock"}]],
+    ok.
 
 %% open_port({fd,In,Out}, ...): all that is written gets to a slow reader, also what is in the queue
 %% when the VM halts, and the writer waits for it. Input ends with eof, or closes the port.
