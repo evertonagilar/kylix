@@ -173,6 +173,7 @@ A regra que torna isso seguro: **só é copiado o que não pode falhar.** Uma cl
 | A função não é exportada | Um helper (seção 8.6) pode trocar as exportadas |
 | Tem até 6 cláusulas e cerca de 280 palavras de IR, e pelo menos metade das cláusulas pode ser copiada | O código cresce: 6% nas bibliotecas do OTP |
 | O módulo não tem `-on_load` nem `-nifs` | Uma biblioteca em C troca funções ao ser carregada |
+| Não é uma função que termina chamando a si mesma | Em um laço, a cópia seria só um teste a mais por volta. Sem ela, somar uma lista ficou 13% mais rápido |
 
 A cópia de uma chamada de cauda também está certa: quem chama por último já não aparece no rastro. Os nomes das funções copiadas ficam em `Módulo:module_info(compile)`, no item `inlined`. A opção `-compile(no_inline)` desliga tudo isso em um módulo.
 
@@ -701,11 +702,21 @@ Para as BIFs mais usadas, o ponto de chamada guarda um ponteiro para a função 
 
 Uma chamada a `fun erlang:binary_to_integer/1`, ou outra fun de uma função exportada, também usa um `Link`: ele lembra a última que passou por ali e a sua BIF. É como o `json` converte cada número.
 
+Uma chamada a uma fun local lembra a última função que passou por ali (`Link::label`). Em `lists:foldl/3` e nas outras funções de lista é sempre a mesma, e procurar de novo o módulo e a função custava 11% do tempo.
+
 Uma função de `direct` devolve `None` quando não pode atender. Nesse caso os argumentos precisam estar intactos, porque a versão completa da BIF será chamada com eles.
 
 #### Mover um termo em duas metades
 
 Um termo tem 16 bytes. Se ele for escrito em pedaços (o tipo, depois o valor) e lido inteiro logo em seguida, o processador precisa esperar a escrita terminar. Por isso as operações leem e escrevem sempre duas metades de 8 bytes (`Raw`, com `take_raw`, `copy_raw` e `put_raw`). Uma atribuição comum de Rust em `SetElements` escondia essa espera: trocá-la deixou a atualização de records 16% mais rápida.
+
+#### Construir um binário
+
+A instrução da BEAM descreve cada parte do binário com termos: o tipo, as opções, o tamanho. `Segment` guarda isso já decidido na tradução. Em `<<A/binary, X>>`, os bytes novos vão para depois dos de `A`, sem copiar os antigos. Se `A` não será mais usado e ninguém mais o tem, até o seu bloco é aproveitado (`BinVal::grow`). O teste `binary_growth` confere que outros donos de `A` não veem mudança.
+
+#### Desvios curtos
+
+Ao traduzir, `shorten` troca um desvio para outro desvio pelo destino final. Um desvio para o fim da função (retornar, ou chamar outra por último) vira o próprio fim. Devolver o quadro e retornar são uma operação só (`Leave`). Cada operação custa perto de 1 ns, então o que vale é executar menos delas.
 
 #### Mapas
 
@@ -724,6 +735,7 @@ Um mapa é uma árvore balanceada. Criar um com várias chaves de uma vez (`#{a 
 | Páginas por tamanho de bloco | `memory` | mimalloc |
 | Memória fixa, páginas compactadas e arquivo | `memory::pools` | A memória virtual do Linux, com zswap |
 | Operações vizinhas em uma só | `join` | *Superinstructions* de Forth |
+| Desvios que vão direto ao destino | `shorten` | *Jump threading* do GCC e do LLVM |
 | Quadros iguais com um contador | `push_frame`, `PutLists` | |
 | Stack trace sob demanda | `raw_stack`, `cook` | A própria BEAM |
 | Comparação de átomos pelos 8 primeiros bytes | `cmp_atoms` | |
@@ -734,21 +746,23 @@ Medições de 26/12/2026, com `make bench`, contra o OTP 29.2.1 com JIT, em mili
 
 | Teste | OTP 29 | Kylix | Kylix ÷ OTP |
 | :--- | ---: | ---: | ---: |
-| Criar e encerrar processos | 8,0 | 3,3 | 0,4 |
-| Trocar mensagens | 11,0 | 5,9 | 0,5 |
-| Mapas pequenos | 2,5 | 1,9 | 0,7 |
-| Contas com floats | 3,9 | 4,0 | 1,0 |
-| Chamar um `gen_event` | 2,8 | 3,1 | 1,1 |
-| Lançar e capturar exceção | 2,2 | 4,6 | 2,1 |
-| ETS | 0,9 | 4,2 | 4,6 |
-| JSON | 0,5 | 2,7 | 5,9 |
-| `io_lib:format` | 1,4 | 8,6 | 6,3 |
-| Laço com inteiros | 0,9 | 6,9 | 7,4 |
+| Criar e encerrar processos | 8,4 | 3,2 | 0,4 |
+| Trocar mensagens | 11,1 | 5,8 | 0,5 |
+| Mapas pequenos | 2,5 | 1,8 | 0,7 |
+| Contas com floats | 3,9 | 3,5 | 0,9 |
+| Chamar um `gen_event` | 2,9 | 3,0 | 1,0 |
+| Lançar e capturar exceção | 2,2 | 4,7 | 2,1 |
+| Construir um binário byte a byte | 0,5 | 1,8 | 3,8 |
+| ETS | 0,9 | 4,1 | 4,6 |
+| `term_to_binary` e a volta | 1,7 | 8,9 | 5,2 |
+| Laço com inteiros | 0,9 | 5,3 | 5,6 |
+| JSON | 0,4 | 2,7 | 6,0 |
+| `io_lib:format` | 1,3 | 8,7 | 6,5 |
 | Listas de caracteres (`string`) | 0,3 | 2,4 | 7,6 |
 | Percorrer um binário | 0,1 | 0,8 | 7,7 |
-| Somar uma lista com `lists:foldl` | 0,4 | 4,3 | 12,0 |
+| Somar uma lista com `lists:foldl` | 0,4 | 3,9 | 10,7 |
 
-Em 30 testes, a média geométrica é 3,6 vezes mais lento. O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte o bytecode em código de máquina (JIT) e o Kylix o interpreta.
+Em 30 testes, a média geométrica é 3,4 vezes mais lento (3,9 na versão 1.0.1). O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte o bytecode em código de máquina (JIT) e o Kylix o interpreta.
 
 Diferenças de até 50% em um teste isolado podem não ser do código. A posição das funções no executável muda com qualquer alteração, e isso já levou `maps:get` de 2,5 a 3,8 ms com a mesma fonte. O perfil da seção 9 diminui esse efeito, mas `FAST=1` continua sujeito a ele. Ao medir uma mudança, olhe a média.
 

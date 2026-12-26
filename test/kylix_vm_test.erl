@@ -1,5 +1,5 @@
 -module(kylix_vm_test).
--export([main/1, run/0, pools_child/0, target_child/0, programs_child/0, descriptor_child/0, undefined_function/3, ring_node/2,
+-export([main/1, run/0, pools_child/0, target_child/0, programs_child/0, descriptor_child/0, undefined_function/3, ring_node/2, twice_of/1,
          init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2,
          sup_init/1, worker_start/1]).
 
@@ -56,7 +56,9 @@ run(Wanted) ->
         {shadowed_names, fun test_shadowed_names/0},
         {descriptors, fun test_descriptors/0},
         {error_handler, fun test_error_handler/0},
-        {raw_files, fun test_raw_files/0}
+        {raw_files, fun test_raw_files/0},
+        {binary_growth, fun test_binary_growth/0},
+        {fun_targets, fun test_fun_targets/0}
     ],
     Tests = [Test || {Name, _} = Test <- All, Wanted(atom_to_list(Name))],
     lists:foreach(
@@ -1067,3 +1069,56 @@ test_raw_files() ->
     {error, einval} = file:close(G),
     None = Count(),
     ok.
+
+%% The last user of a binary makes it longer in its place. Whoever else has it sees no change.
+test_binary_growth() ->
+    A = binary:copy(<<"0123456789">>, 20),
+    B = <<A/binary, "b">>,
+    C = <<B/binary, "c">>,
+    D = <<B/binary, "d">>,
+    {<<"9bc">>, <<"9bd">>, <<"9b">>} = {binary:part(C, 199, 3), binary:part(D, 199, 3), binary:part(B, 199, 2)},
+    {201, 202, 202} = {byte_size(B), byte_size(C), byte_size(D)},
+    Grown = grow_each(<<A/binary, "x">>, lists:seq(0, 255), []),
+    [true = P =:= <<A/binary, "x", (list_to_binary(lists:seq(0, N)))/binary>> || {N, P} <- Grown],
+    %% Twice in the same one, as a size, and with bits that are not bytes.
+    402 = byte_size(twice(<<A/binary, "y">>)),
+    <<201:16>> = binary:part(with_size(<<A/binary, "y">>), 201, 2),
+    1611 = bit_size(with_bits(<<A/binary, "y">>)),
+    %% When it fails nothing was taken.
+    {badarg, 201} = kept_wrong(<<A/binary, "y">>),
+    Sent = <<A/binary, "z">>,
+    P = self(),
+    spawn_link(fun() -> P ! {grown, <<Sent/binary, "1">>} end),
+    2 = receive {grown, G} -> byte_size(<<Sent/binary, "23">>) + 1 - byte_size(G) end,
+    <<"z23">> = binary:part(<<Sent/binary, "23">>, 200, 3),
+    ok.
+
+grow_each(_, [], Out) -> Out;
+grow_each(B, [N | Ns], Out) when N rem 16 =:= 0 -> New = <<B/binary, N>>, grow_each(New, Ns, [{N, New} | Out]);
+grow_each(B, [N | Ns], Out) -> grow_each(<<B/binary, N>>, Ns, Out).
+twice(B) -> <<B/binary, B/binary>>.
+with_size(B) -> <<B/binary, (byte_size(B)):16>>.
+with_bits(B) -> <<B/binary, 5:3>>.
+kept_wrong(B) -> try wrong(B, 1, x) catch error:E -> {E, byte_size(B)} end.
+wrong(B, N, X) -> <<B/binary, N, X>>.
+
+%% A call to a fun remembers the last function that it called.
+test_fun_targets() ->
+    N = 3,
+    Fs = [fun(X) -> X + 1 end, fun(X) -> X * N end, fun erlang:abs/1, fun ?MODULE:twice_of/1, fun(X) -> twice_of(X) - N end],
+    [[-1, -6, 2, -4, -7], [6, 15, 5, 10, 7], [-1, -6, 2, -4, -7]] = [[call_one(F, V) || F <- Fs] || V <- [-2, 5, -2]],
+    {'EXIT', {{badarity, _}, _}} = catch call_one(fun(_, _) -> ok end, 1),
+    {'EXIT', {{badfun, 1}, _}} = catch call_one(1, 1),
+    %% The funs of a module go on with the version that made them.
+    [F1, F2] = [begin load_version(V), kylix_vm_test_version:made() end || V <- [1, 2]],
+    [[{1, a}, {2, a}], [{2, b}, {1, b}]] = [[call_one(F, T) || F <- Order] || {T, Order} <- [{a, [F1, F2]}, {b, [F2, F1]}]],
+    true = code:soft_purge(kylix_vm_test_version) orelse is_function(F1),
+    ok.
+
+twice_of(X) -> 2 * X.
+call_one(F, X) -> R = F(X), true = is_function(F), R.
+load_version(V) ->
+    Forms = [begin {ok, T, _} = erl_scan:string(S), {ok, F} = erl_parse:parse_form(T), F end || S <-
+        ["-module(kylix_vm_test_version).", "-export([made/0]).", "made() -> fun(X) -> {" ++ integer_to_list(V) ++ ", X} end."]],
+    {ok, M, Beam} = compile:forms(Forms),
+    {module, M} = code:load_binary(M, "made", Beam).

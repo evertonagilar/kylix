@@ -2719,6 +2719,8 @@ impl BinVal {
         Self::new(v, bit_len)
     }
 
+    pub fn copy_of(b: &[u8]) -> Self { if b.len() <= SHORT { Self::short(b, b.len() * 8) } else { Self::from_bytes(b.to_vec()) } }
+
     /// A part of this one, which shares the bytes unless it is short.
     pub fn part(&self, from: usize, bit_len: usize) -> Self {
         let start = self.bit_offset() + from;
@@ -2771,14 +2773,15 @@ impl BinVal {
         self.slice().is_some_and(|s| s.bit_offset == 0 && s.bit_len == s.bytes.0.len() * 8)
     }
 
-    /// This one followed by some bits.
+    /// This one followed by some bits. The same block, if nobody else has it.
     /// Safety: `can_grow`, and no reference to the bytes is in use.
-    unsafe fn grow(&self, more: &[u8], bits: usize) -> Self {
-        let s = self.slice().unwrap();
+    unsafe fn grow(self, more: &[u8], bits: usize) -> Self {
+        let s = &mut *(self.body() as *mut Slice);
         let bytes = &mut (*(Rc::as_ptr(&s.bytes) as *mut Bytes)).0;
         let before = bytes.capacity();
         bytes.extend_from_slice(more);
         SHARED_BYTES.set(SHARED_BYTES.get() + bytes.capacity() - before);
+        if self.0.as_ref().count.get() == 1 { s.bit_len += bits; return self; }
         Self::shared(s.bytes.clone(), 0, s.bit_len + bits)
     }
 
@@ -6313,7 +6316,8 @@ impl Vm {
                 // ============================================================
                 // bs_create_bin Fail Alloc Live Unit Dst OpList
                 177 => {
-                    match self.exec_bs_create_bin(proc_idx, mod_id, &instr.args[5]) {
+                    let segments = Segment::all(&self.modules[mod_id], &instr.args[5]).unwrap_or_default();
+                    match self.exec_bs_create_bin(proc_idx, mod_id, &segments) {
                         Ok(bin) => self.store_val(proc_idx, &instr.args[4], Term::Bin(bin)),
                         Err(e) => {
                             if let Arg::F(0) = instr.args[0] { raise_now!(e); }
@@ -6786,10 +6790,10 @@ impl Vm {
         }
     }
 
-    fn exec_bs_create_bin(&mut self, proc_idx: usize, mod_id: usize, op_list: &Arg) -> Result<BinVal, Exc> {
+    fn exec_bs_create_bin(&mut self, proc_idx: usize, mod_id: usize, segments: &[Segment]) -> Result<BinVal, Exc> {
         let mut out = std::mem::take(&mut self.building);
         out.clear();
-        let made = self.build_bin(proc_idx, mod_id, op_list, &mut out);
+        let made = self.build_bin(proc_idx, mod_id, segments, &mut out);
         // The memory of a long one goes with it, unless it is much more than it needs.
         let result = match made {
             Some((None, bits)) if out.len() > 4096 => Ok(BinVal::new(std::mem::take(&mut out), bits)),
@@ -6804,26 +6808,20 @@ impl Vm {
 
     /// The segments go to `out`; or, after a binary that can grow, right after it, and then the
     /// result comes ready.
-    fn build_bin(&mut self, proc_idx: usize, mod_id: usize, op_list: &Arg, out: &mut Vec<u8>) -> Option<(Option<BinVal>, usize)> {
-        let Arg::List(items) = op_list else { return None };
+    fn build_bin(&mut self, proc_idx: usize, mod_id: usize, segments: &[Segment], out: &mut Vec<u8>) -> Option<(Option<BinVal>, usize)> {
         let mut bw = BitWriter { bytes: std::mem::take(out), bit_len: 0 };
-        let mut grows = None;
-        for (i, seg) in items.chunks_exact(6).enumerate() {
-            let Term::Atom(kind) = self.resolve_val(proc_idx, mod_id, &seg[0]) else { return None };
-            let unit = match seg[2] { Arg::U(u) => u, _ => 1 };
-            let mut little = false;
-            if let flags @ Term::Cons(_) = self.resolve_val(proc_idx, mod_id, &seg[3]) {
-                little = flags.cells().any(|f| matches!(*f, Term::Atom(atom::LITTLE | atom::NATIVE)));
-            }
-            let sz = self.resolve_val(proc_idx, mod_id, &seg[5]);
+        let mut grows = false;
+        for (i, seg) in segments.iter().enumerate() {
+            let Segment { kind, unit, little, .. } = *seg;
+            let sz = self.resolve_val(proc_idx, mod_id, &seg.size);
             if kind == atom::STRING {
-                let off = match seg[4] { Arg::U(o) => o, _ => 0 };
+                let off = match seg.value { Arg::U(o) => o, _ => 0 };
                 let len = match sz { Term::Int(n) => n as usize, _ => 0 };
                 bw.push_bytes(&self.modules[mod_id].strings[off..off + len]);
                 continue;
             }
             let mut tmp = Term::Nil;
-            let val = self.peek(proc_idx, mod_id, &seg[4], &mut tmp);
+            let val = self.peek(proc_idx, mod_id, &seg.value, &mut tmp);
             let bits = || match sz { Term::Int(n) if n >= 0 => (n as usize).checked_mul(unit), _ => None };
             match kind {
                 atom::INTEGER => {
@@ -6854,7 +6852,7 @@ impl Vm {
                         Term::Atom(atom::ALL) if unit == 0 || b.bit_len() % unit == 0 => b.bit_len(),
                         _ => bits().filter(|n| *n <= b.bit_len())?,
                     };
-                    if i == 0 && items.len() > 6 && nbits == b.bit_len() && b.can_grow() { grows = Some(b.clone()); } else { bw.push_bin(b, nbits); }
+                    if i == 0 && segments.len() > 1 && nbits == b.bit_len() && b.can_grow() { grows = true; } else { bw.push_bin(b, nbits); }
                 }
                 atom::UTF8 | atom::UTF16 | atom::UTF32 => {
                     let Term::Int(n) = val else { return None };
@@ -6869,8 +6867,17 @@ impl Vm {
             }
         }
         *out = bw.bytes;
-        // SAFETY: `can_grow`, and only this thread has it.
-        Some((grows.map(|b| unsafe { b.grow(out, bw.bit_len) }), bw.bit_len))
+        let whole = grows.then(|| {
+            // Nothing can fail from here: who does not need the first one any more gives it.
+            let first = match segments[0].value {
+                Arg::X(i) if segments[0].last => std::mem::replace(&mut self.procs[proc_idx].x[i], Term::Nil),
+                ref v => self.resolve_val(proc_idx, mod_id, v),
+            };
+            let Term::Bin(b) = first else { unreachable!() };
+            // SAFETY: `can_grow`, and only this thread has it.
+            unsafe { b.grow(out, bw.bit_len) }
+        });
+        Some((whole, bw.bit_len))
     }
 
     fn exec_bs_match(&mut self, proc_idx: usize, mod_id: usize, ctx_arg: &Arg, cmds_arg: &Arg) -> bool {
@@ -7001,7 +7008,7 @@ enum Do {
     Add, Sub, AddInt, Mul, And, Or, Xor, Bif1, Bif2, This, Peek, PeekNext, Accept,
     MakeBin, BinStart, BinInt, BinPart, BinSkip, BinString, BinEnd, BinRest, BinUtf8, BinPosition, BinSeek, BinNeed, BinIs,
     // Two or more of those above, one after the other: see `join`.
-    Moves, MovesCall, MovesCallOnly, MovesCallLast, MovesReturn, IsList, Elements,
+    Moves, MovesCall, MovesCallOnly, MovesCallLast, MovesReturn, MovesLeave, IsList, Elements, Leave,
 }
 
 #[derive(Clone, Copy)]
@@ -7021,10 +7028,27 @@ struct Op {
 /// select_val with integers or atoms only: sorted keys and where they lead.
 struct Select { atoms: bool, keys: Vec<i64>, to: Vec<u32> }
 
-/// Where a call to another module leads, while `Vm::code_version` does not change. In a call to a fun, `op`
-/// is the name of the function, and `module` tells whether it is native.
+/// A part of a binary to build.
+struct Segment { kind: AtomId, unit: usize, little: bool, last: bool, size: Arg, value: Arg }
+
+impl Segment {
+    /// What the instruction says, or None if there is something else in it.
+    fn all(m: &BeamModule, list: &Arg) -> Option<Vec<Segment>> {
+        let Arg::List(items) = list else { return None };
+        items.chunks_exact(6).map(|s| {
+            let Arg::A(kind) = s[0] else { return None };
+            let little = matches!(&s[3], Arg::Lit(i) if m.literals[*i].cells().any(|f| matches!(*f, Term::Atom(atom::LITTLE | atom::NATIVE))));
+            let unit = match s[2] { Arg::U(u) => u, _ => 1 };
+            Some(Segment { kind: m.atoms[kind as usize], unit, little, last: false, size: s[5].clone(), value: s[4].clone() })
+        }).collect()
+    }
+}
+
+/// Where a call to another module leads, while `Vm::code_version` does not change. In a call to a fun it is the last
+/// one called there: of a function of a module, `label` is its place. Of an exported one, `op` is the name,
+/// `module` tells whether it is native and `label` is 0.
 #[derive(Clone, Copy)]
-struct Link { version: u32, module: u32, op: *const Op, bif: Option<kylix_bif::Direct> }
+struct Link { version: u32, module: u32, label: u32, op: *const Op, bif: Option<kylix_bif::Direct> }
 
 pub struct Compact {
     /// One for each `Piece` of the module. They never move.
@@ -7037,7 +7061,7 @@ pub struct Compact {
     lists: Vec<Operand>,
     selects: Vec<Select>,
     /// Of the binaries to build.
-    segments: Vec<Arg>,
+    segments: Vec<Vec<Segment>>,
     links: Vec<std::cell::Cell<Link>>,
 }
 
@@ -7045,7 +7069,7 @@ impl Compact {
     fn memory(&self) -> usize {
         use std::mem::{size_of, size_of_val};
         self.pieces.iter().map(|p| size_of_val(&**p)).sum::<usize>() + size_of_val(&self.at[..]) + size_of_val(&self.constants[..]) + size_of_val(&self.lists[..])
-            + size_of_val(&self.selects[..]) + size_of_val(&self.segments[..]) + size_of_val(&self.links[..]) + self.known.capacity() * size_of::<(Constant, Operand)>()
+            + size_of_val(&self.selects[..]) + self.segments.iter().map(|s| size_of_val(s) + size_of_val(&s[..])).sum::<usize>() + size_of_val(&self.links[..]) + self.known.capacity() * size_of::<(Constant, Operand)>()
     }
 }
 
@@ -7467,7 +7491,7 @@ impl Translator<'_> {
                         return Some(ends);
                     }
                 }
-                self.out.links.push(std::cell::Cell::new(Link { version: 0, module: 0, op: std::ptr::null(), bif: None }));
+                self.out.links.push(std::cell::Cell::new(Link { version: 0, module: 0, label: 0, op: std::ptr::null(), bif: None }));
                 let mut o = self.op(Do::CallExt, (self.out.links.len() - 1) as u32, num(1) as u32, 0, 0);
                 (o.flag, o.n) = (match instr.op { 7 => 0, 78 => 1, _ => 2 }, arity as u16);
                 // A BIF called last returns to its caller by itself.
@@ -7637,14 +7661,17 @@ impl Translator<'_> {
                 let flag = match (self.code[pc + 1].op, self.code.get(pc + 2).map(|i| i.op)) { (19, _) => 1, (18, Some(19)) => 2, _ => 0 };
                 let arity = if instr.op == 75 { num(0) } else { num(1) };
                 let a = if instr.op == 75 { (arity as u32) << 4 | IN_X } else { self.reg(&args[2])? };
-                self.out.links.push(std::cell::Cell::new(Link { version: 0, module: 0, op: std::ptr::null(), bif: None }));
+                self.out.links.push(std::cell::Cell::new(Link { version: 0, module: 0, label: 0, op: std::ptr::null(), bif: None }));
                 let mut o = self.op(Do::CallFun, a, arity as u32, (self.out.links.len() - 1) as u32, 0);
                 o.flag = flag;
                 vec![o]
             }
             177 => {
                 let c = self.reg(&args[4])?;
-                self.out.segments.push(args[5].clone());
+                let mut segments = Segment::all(self.m, &args[5])?;
+                // The one that grows may be given away.
+                if let Some(s) = segments.first_mut() { s.last = matches!(s.value, Arg::X(_)) && self.take(&s.value)? & LAST != 0; }
+                self.out.segments.push(segments);
                 vec![self.op(Do::MakeBin, self.out.segments.len() as u32 - 1, 0, c, 0)]
             }
             166 | 170 => { let (c, a) = (self.reg(&args[3])?, self.take(&args[1])?); vec![self.op(Do::BinStart, a, 0, c, label(0))] }
@@ -7772,10 +7799,30 @@ impl Compact {
                     for to in &mut self.selects[o.b as usize].to { *to = distance(i, *to); }
                 }
             }
+            shorten(&mut ops);
             join(&mut ops);
             let ops = ops.into_boxed_slice();
             self.at.extend(at.iter().map(|i| &ops[*i] as *const Op));
             self.pieces.push(ops);
+        }
+    }
+}
+
+/// A jump to a jump goes straight to where the second one goes, and one to the end of a function becomes this end.
+/// To give the frame back and return is a single operation (Leave).
+fn shorten(ops: &mut [Op]) {
+    for i in 1..ops.len() { if (ops[i - 1].code, ops[i].code) == (Do::Deallocate, Do::Return) { ops[i - 1].code = Do::Leave; } }
+    for i in 0..ops.len() {
+        // A few are enough, and there may be a circle.
+        for _ in 0..4 {
+            let o = ops[i];
+            if o.to == RAISES { break; }
+            let to = ops[(i as i32 + o.to as i32) as usize];
+            match to.code {
+                Do::Jump if to.to != RAISES && o.to.wrapping_add(to.to) != RAISES => ops[i].to = o.to.wrapping_add(to.to),
+                Do::Return | Do::Leave | Do::CallOnly | Do::CallLast if o.code == Do::Jump => { ops[i] = to; break; }
+                _ => break,
+            }
         }
     }
 }
@@ -7799,6 +7846,7 @@ fn join(ops: &mut [Op]) {
                     Some(Do::CallOnly) => Do::MovesCallOnly,
                     Some(Do::CallLast) => Do::MovesCallLast,
                     Some(Do::Return) => Do::MovesReturn,
+                    Some(Do::Leave) => Do::MovesLeave,
                     _ if n > 1 => Do::Moves,
                     _ => Do::Move,
                 };
@@ -8024,6 +8072,8 @@ impl Vm {
                     Do::MovesCallOnly => { moves!(o.n); ip = function!(); count!() }
                     Do::MovesCallLast => { moves!(o.n); deallocate!(); ip = function!(); count!() }
                     Do::MovesReturn => { moves!(o.n); ret!() }
+                    Do::MovesLeave => { moves!(o.n); deallocate!(); ret!() }
+                    Do::Leave => { deallocate!(); ret!() }
                     Do::Element | Do::Elements => { elements!(o.n.max(1)); continue; }
                     Do::Swap => { std::ptr::swap(at!(o.a), at!(o.c)); next!() }
                     Do::IsType => test!(o.b >> get!(o.a).kind() & 1 != 0),
@@ -8075,7 +8125,7 @@ impl Vm {
                         let mut l = (&(*code).links).get_unchecked(o.a as usize).get();
                         if l.version != self.code_version {
                             let (m, f, arity) = self.modules[mod_id].imports[o.b as usize];
-                            l = Link { version: self.code_version, module: 0, op: std::ptr::null(), bif: None };
+                            l = Link { version: self.code_version, module: 0, label: 0, op: std::ptr::null(), bif: None };
                             let native = kylix_bif::is_native(self, m, f, arity);
                             if native { l.bif = kylix_bif::direct(self.atoms.get(m), self.atoms.get(f), arity); }
                             let found = if native { None } else { self.resolve_export(m, f, arity) };
@@ -8111,9 +8161,9 @@ impl Vm {
                                 let (m, f, arity) = (*module, *func, *arity);
                                 let which = (m as u64) << 32 | f as u64;
                                 let mut l = (&(*code).links).get_unchecked(o.c as usize).get();
-                                if l.version != self.code_version || l.op as u64 != which {
+                                if l.version != self.code_version || l.label != 0 || l.op as u64 != which {
                                     let native = kylix_bif::is_native(self, m, f, arity);
-                                    l = Link { version: self.code_version, module: native as u32, op: which as *const Op, bif: None };
+                                    l = Link { version: self.code_version, module: native as u32, label: 0, op: which as *const Op, bif: None };
                                     if native { l.bif = kylix_bif::direct(self.atoms.get(m), self.atoms.get(f), arity); }
                                     (&(*code).links).get_unchecked(o.c as usize).set(l);
                                 }
@@ -8137,11 +8187,15 @@ impl Vm {
                             let _keep = f.clone();
                             for (i, v) in env.iter().enumerate() { put_raw!(((arity + i) as u32) << 4 | IN_X, v.copy_raw()); }
                         }
-                        let entry = self.function(to, entry_label);
-                        constants!();
+                        let mut l = (&(*code).links).get_unchecked(o.c as usize).get();
+                        if l.version != self.code_version || l.module != to as u32 || l.label != entry_label as u32 {
+                            l = Link { version: self.code_version, module: to as u32, label: entry_label as u32, op: self.function(to, entry_label), bif: None };
+                            constants!();
+                            (&(*code).links).get_unchecked(o.c as usize).set(l);
+                        }
                         match o.flag { 0 => (*p).cp = Some((mod_id, o.pc as usize + 1)), 1 => {} _ => deallocate!() }
                         module!(to);
-                        ip = entry;
+                        ip = l.op;
                         count!()
                     }
                     Do::Return => ret!(),

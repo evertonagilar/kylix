@@ -3090,10 +3090,10 @@ fn encode_etf_atom(a: AtomId, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
 }
 
 fn encode_etf_inner(term: &Term, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
-    let size = |out: &mut Vec<u8>, tag: u8, n: usize| { out.push(tag); out.extend((n as u32).to_be_bytes()); };
+    let size = |out: &mut Vec<u8>, tag: u8, n: usize| { let [a, b, c, d] = (n as u32).to_be_bytes(); out.extend_from_slice(&[tag, a, b, c, d]); };
     match term {
         Term::Int(n) => match (u8::try_from(*n), i32::try_from(*n)) {
-            (Ok(n), _) => out.extend([97, n]), // SMALL_INTEGER_EXT
+            (Ok(n), _) => out.extend_from_slice(&[97, n]), // SMALL_INTEGER_EXT
             (_, Ok(n)) => size(out, 98, n as usize), // INTEGER_EXT
             _ => encode_etf_bigint(&BigInt::from_i128(*n as i128), out),
         },
@@ -3123,13 +3123,13 @@ fn encode_etf_inner(term: &Term, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
             if !text { encode_etf_inner(l.rest(), vm, o, out); }
         }
         Term::Tuple(v) => {
-            if v.len() <= 255 { out.extend([104, v.len() as u8]); } else { size(out, 105, v.len()); } // SMALL_, LARGE_TUPLE_EXT
+            if v.len() <= 255 { out.extend_from_slice(&[104, v.len() as u8]); } else { size(out, 105, v.len()); } // SMALL_, LARGE_TUPLE_EXT
             for e in v.iter() { encode_etf_inner(e, vm, o, out); }
         }
         Term::Bin(b) => {
-            let bytes = b.to_bytes_aligned();
+            let bytes = b.aligned();
             if b.bit_len() % 8 == 0 { size(out, 109, bytes.len()); } else { size(out, 77, bytes.len()); out.push((b.bit_len() % 8) as u8); } // (BIT_)BINARY_EXT
-            out.extend(bytes);
+            out.extend_from_slice(&bytes);
         }
         Term::Map(m) => {
             size(out, 116, m.len()); // MAP_EXT
@@ -3239,7 +3239,16 @@ impl EtfReader<'_> {
     fn terms(&mut self, n: usize) -> Option<Vec<Term>> {
         // Every term takes at least one byte.
         if n > self.data.len() - self.at { return None; }
-        (0..n).map(|_| self.term()).collect()
+        let mut out = Vec::with_capacity(n.min(4096));
+        for _ in 0..n { out.push(self.term()?); }
+        Some(out)
+    }
+    /// Most tuples are small: these need no vector.
+    fn tuple(&mut self, n: usize) -> Option<Term> {
+        if n > 8 { return Some(Term::tuple(self.terms(n)?)); }
+        let mut items = [const { Term::Nil }; 8];
+        for t in &mut items[..n] { *t = self.term()?; }
+        Some(Term::Tuple(Tuple::with(n, |i| std::mem::replace(&mut items[i], Term::Nil))))
     }
     fn atom(&mut self) -> Option<AtomId> { match self.term()? { Term::Atom(a) => Some(a), _ => None } }
 
@@ -3259,6 +3268,12 @@ impl EtfReader<'_> {
             tag @ (100 | 115 | 118 | 119) => {
                 let n = if tag == 115 || tag == 119 { self.byte()? as usize } else { self.short()? };
                 let bytes = self.bytes(n)?;
+                // Nearly always it is known.
+                if bytes.is_ascii() && n <= 255 {
+                    let end = self.at;
+                    let name = std::str::from_utf8(&self.data[end - n..end]).ok()?;
+                    return Some(Term::Atom(if self.safe { self.atoms.lookup(name)? } else { self.atoms.intern(name) }));
+                }
                 let name = if tag >= 118 { std::str::from_utf8(bytes).ok()?.to_string() } else { bytes.iter().map(|b| *b as char).collect() };
                 if name.chars().count() > 255 { return None; }
                 Term::Atom(if self.safe { self.atoms.lookup(&name)? } else { self.atoms.intern(&name) })
@@ -3271,9 +3286,9 @@ impl EtfReader<'_> {
                 let tail = self.term()?;
                 Term::list_with(items, tail)
             }
-            104 => { let n = self.byte()? as usize; Term::tuple(self.terms(n)?) }
+            104 => { let n = self.byte()? as usize; self.tuple(n)? }
             105 => { let n = self.int()?; Term::tuple(self.terms(n)?) }
-            109 => { let n = self.int()?; Term::Bin(BinVal::from_bytes(self.bytes(n)?.to_vec())) }
+            109 => { let n = self.int()?; Term::Bin(BinVal::copy_of(self.bytes(n)?)) }
             77 => {
                 let (n, bits) = (self.int()?, self.byte()? as usize);
                 if n == 0 && bits > 0 || n > 0 && !(1..=8).contains(&bits) || n == 0 { return None; }
