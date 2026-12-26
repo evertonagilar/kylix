@@ -1569,6 +1569,12 @@ lower_guard_seq(GuardSeq, Env, St) ->
         lists:mapfoldl((G, S1) -> lower_guard_expr(G, Env, S1), S0, Conj)
     end, St, GuardSeq).
 
+%% As the OTP does: an integer between two known ones is three tests, that the VM has in machine code.
+-spec guard_call(atom(), [ir_guard()]) -> ir_guard().
+guard_call(is_integer, [{g_var, _} = V, {g_lit, Low}, {g_lit, High}]) when is_integer(Low), is_integer(High) ->
+    {g_andalso, {g_bif, is_integer, [V]}, {g_andalso, {g_bif, '>=', [V, {g_lit, Low}]}, {g_bif, '=<', [V, {g_lit, High}]}}};
+guard_call(F, Args) -> {g_bif, F, Args}.
+
 -spec lower_guard_expr(expr(), env(), state()) -> {ir_guard(), state()}.
 lower_guard_expr({atom, _, A}, _, St) -> {{g_lit, A}, St};
 lower_guard_expr({int, _, N}, _, St) -> {{g_lit, N}, St};
@@ -1643,10 +1649,10 @@ lower_guard_expr({call, _, {local, is_record}, [E, {atom, _, Name}]}, Env, St0) 
     end;
 lower_guard_expr({call, _, {local, F}, Args}, Env, St0) ->
     {Gs, St1} = lists:mapfoldl((A, S) -> lower_guard_expr(A, Env, S), St0, Args),
-    {{g_bif, F, Gs}, St1};
+    {guard_call(F, Gs), St1};
 lower_guard_expr({call, _, {remote, {atom, _, erlang}, {atom, _, F}}, Args}, Env, St0) ->
     {Gs, St1} = lists:mapfoldl((A, S) -> lower_guard_expr(A, Env, S), St0, Args),
-    {{g_bif, F, Gs}, St1};
+    {guard_call(F, Gs), St1};
 lower_guard_expr({bin, _, Elems}, Env, St0) ->
     case const_bin(Elems) of
         none ->

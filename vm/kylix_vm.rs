@@ -7274,7 +7274,7 @@ const RAISES: u32 = 0;
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
 enum Do {
-    Slow, Move, Swap, IsType, IsBool, IsBinary, IsFun, Arity, Tagged, EqAtom, NeAtom, EqInt, NeInt, Eq, Ne, Lt, Ge, EqNum, NeNum,
+    Slow, Move, Swap, IsType, IsBool, IsBinary, IsFun, Arity, Tagged, EqAtom, NeAtom, EqInt, NeInt, Eq, Ne, Lt, Ge, Gt, Le, EqNum, NeNum,
     Jump, Select, SelectArity, Call, CallOnly, CallLast, CallExt, CallFun, Send, Return, Allocate, Deallocate, Trim,
     GetList, GetHead, GetTail, Element, PutList, PutLists, PutTuple, SetElements, MakeFun, PutMap, GetMap, GetMaps,
     Add, Sub, AddInt, Mul, And, Or, Xor, Bif1, Bif2, This, Peek, PeekNext, Accept,
@@ -7940,6 +7940,8 @@ impl Translator<'_> {
                         }
                     }
                 }
+                // The register goes first: a module with many constants has some that do not fit there.
+                if a & 3 == IN_K { return Some(vec![self.op(match code { Do::Lt => Do::Gt, Do::Ge => Do::Le, same => same }, b, a, 0, label(0))]); }
                 vec![self.op(code, a, b, 0, label(0))]
             }
             45 => is_type(self, &[INT, BIGINT])?,
@@ -8554,6 +8556,8 @@ impl Vm {
                     Do::Eq => test!(get!(o.a()).equals(get!(o.b))),
                     Do::Ne => test!(!get!(o.a()).equals(get!(o.b))),
                     Do::Lt => test!(match (get!(o.a()), get!(o.b)) { (Term::Int(a), Term::Int(b)) => a < b, (a, b) => term_cmp(a, b, false) == Ordering::Less }),
+                    Do::Gt => test!(match (get!(o.a()), get!(o.b)) { (Term::Int(a), Term::Int(b)) => a > b, (a, b) => term_cmp(a, b, false) == Ordering::Greater }),
+                    Do::Le => test!(match (get!(o.a()), get!(o.b)) { (Term::Int(a), Term::Int(b)) => a <= b, (a, b) => term_cmp(a, b, false) != Ordering::Greater }),
                     Do::Ge => test!(match (get!(o.a()), get!(o.b)) { (Term::Int(a), Term::Int(b)) => a >= b, (a, b) => term_cmp(a, b, false) != Ordering::Less }),
                     Do::EqNum => test!(term_eq_arith(get!(o.a()), get!(o.b))),
                     Do::NeNum => test!(!term_eq_arith(get!(o.a()), get!(o.b))),
@@ -9134,7 +9138,7 @@ mod jit {
     type Help = unsafe extern "sysv64" fn(*mut Vm, *const Op, usize) -> u32;
     fn helper(code: u8) -> Option<Help> {
         macro_rules! of { ($($d:ident)*) => { match code { $(x if x == Do::$d as u8 => Some(help::<{ Do::$d as u8 }> as Help),)* _ => None } }; }
-        of!(Add Sub AddInt Swap IsBool IsBinary IsFun EqNum NeNum Eq Ne Lt Ge Trim GetHead GetTail PutTuple SetElements MakeFun PutMap GetMap GetMaps Bif1 Bif2 This Peek PeekNext Accept
+        of!(Add Sub AddInt Swap IsBool IsBinary IsFun EqNum NeNum Eq Ne Lt Ge Gt Le Trim GetHead GetTail PutTuple SetElements MakeFun PutMap GetMap GetMaps Bif1 Bif2 This Peek PeekNext Accept
             Mul And Or Xor MakeBin BinStart BinInt BinPart BinSkip BinString BinEnd BinRest BinUtf8 BinPosition BinSeek BinNeed BinIs CallExt Send)
     }
 
@@ -9570,9 +9574,9 @@ mod jit {
                         let b = if let Some(v) = int(o.b) { f.q[3] = v as u64; 2 } else { f.n[1] = off(o.b); y(o.b) };
                         m.put(match o.code { Do::Lt => "lt", Do::Ge => "ge", Do::Eq => "eq", _ => "ne" }, y(o.a()) * 3 + b, f);
                     }
-                    Do::Lt | Do::Ge if branches && register(o.b) && int(o.a()).is_some() => {
-                        (f.n[0], f.q[3]) = (off(o.b), int(o.a()).unwrap() as u64);
-                        m.put(if o.code == Do::Lt { "gt_than" } else { "le_than" }, y(o.b), f);
+                    Do::Gt | Do::Le if branches && register(o.a()) && int(o.b).is_some() => {
+                        (f.n[0], f.q[3]) = (off(o.a()), int(o.b).unwrap() as u64);
+                        m.put(if o.code == Do::Gt { "gt_than" } else { "le_than" }, y(o.a()), f);
                     }
                     Do::Jump if branches => { m.jump(f.fail); follows = false; }
                     Do::Arity if branches && register(o.a()) => {
