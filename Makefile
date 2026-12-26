@@ -62,7 +62,7 @@ vm: otp build/kylix_vm programs
 # FAST=1 compiles with the rustc of this computer and without the profile: half of the time, for trying a change.
 build/kylix_vm: build/otp/.ready $(VM_SRCS) boot/kylix_stencils.erl
 ifdef FAST
-	RUSTC_BOOTSTRAP=1 $(RUSTC) --edition 2021 -O -C codegen-units=1 -C panic=abort -C relocation-model=static --cfg stencils --crate-type=lib --emit=obj vm/kylix_vm.rs -o build/stencils.o
+	RUSTC_BOOTSTRAP=1 $(RUSTC) --edition 2021 -O -C codegen-units=1 -C panic=abort -C relocation-model=static -C no-redzone=yes --cfg stencils --crate-type=lib --emit=obj vm/kylix_vm.rs -o build/stencils.o
 	erlc -o build boot/kylix_stencils.erl && erl -noinput -pa build -eval 'kylix_stencils:main(["build/stencils.o", "build/stencils.bin"]), halt().'
 	$(RUSTC) --edition 2021 -O -C codegen-units=1 -C lto=fat vm/kylix_vm.rs -o $@
 else

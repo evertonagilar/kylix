@@ -8977,7 +8977,8 @@ mod jit {
     #[allow(improper_ctypes)]
     extern "sysv64" { pub fn kx_enter(x: *mut Term, y: *mut Term, p: *mut Process, budget: u64, vm: *mut Vm, z: u64, code: usize) -> *const Op; }
 
-    // Called by the pieces with a term in r10 and r11, or the two words of a cell. They keep every other register, so
+    // Called by the pieces with a term in r10 and r11, or the two words of a cell. They keep every other register, but
+    // kx_cons r12 to r14, so
     // that the common case of a piece has nothing to save. And they align the stack: it is right for the pieces that
     // are called by others, and not for those that are one after the other, since `kx_enter`.
     #[cfg(not(stencils))]
@@ -8991,7 +8992,23 @@ mod jit {
         "3: push rbp", "mov rbp, rsp", "push rax", "push rcx", "push rdx", "push rsi", "push rdi", "push r8", "push r9",
         "and rsp, -16", "mov rdi, r10", "mov rsi, r11", "call {release}", "lea rsp, [rbp - 56]",
         "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax", "pop rbp", "ret",
+        // Most of the elements go to a piece that has room, and that nobody else has: list::cons without its other cases.
         ".globl kx_cons", "kx_cons:",
+        "mov rax, r11", "shr rax, 60", "cmp eax, 8", "jne 4f",
+        "mov r12d, r11d", "shl r12, 4", "add r12, [rip + {table}]",
+        "mov r13, r11", "shr r13, 32", "and r13d, 0xfffffff",
+        "cmp dword ptr [r12], 1", "jne 4f",
+        "movzx eax, byte ptr [r12 + 4]", "cmp eax, r13d", "jne 4f",
+        "movzx r14d, byte ptr [r12 + 5]",
+        "cmp byte ptr [r12 + 6], 0", "jne 2f",
+        "lea eax, [r14 - 1]", "cmp r13d, eax", "jge 4f",
+        "mov rax, [r12 + 8]", "mov [rax + r13 * 8 + 8], r10",
+        "1: inc byte ptr [r12 + 4]", "mov eax, 1", "shl rax, 32", "shl r11, 4", "shr r11, 4", "add rax, r11", "ret",
+        // Text: 8 bytes in the row itself, or a block.
+        "2: cmp r10, 256", "jae 4f", "lea rax, [r12 + 8]", "test r14d, r14d", "jne 3f",
+        "cmp r13d, 8", "jge 4f", "mov [rax + r13], r10b", "jmp 1b",
+        "3: lea r14d, [r14 * 8 - 8]", "cmp r13d, r14d", "jge 4f", "mov rax, [rax]", "mov [rax + r13 + 8], r10b", "jmp 1b",
+        "4:",
         "push rbp", "mov rbp, rsp", "push rcx", "push rdx", "push rsi", "push rdi", "push r8", "push r9",
         "and rsp, -16", "mov rdi, r10", "mov rsi, r11", "call {cons}", "lea rsp, [rbp - 48]",
         "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbp", "ret",
@@ -9147,14 +9164,16 @@ mod jit {
         fn result(&mut self, to: Operand, plain: bool) { let (base, at) = Self::place(to); self.replace(base, at, plain); }
         /// The same for a value that is anywhere.
         fn replace(&mut self, base: u8, at: i64, plain: bool) {
-            if !plain {
-                self.kind(base, at, kind::CONS);
-                self.buf.extend([0x72, if at == 0 { 8 } else if at < 128 { 9 } else { 12 }]);
-                self.mem(true, &[0x8d], 11, base, at);
-                self.call(self.ends.release);
-            }
+            if !plain { self.old(base, at); }
             self.save(0, base, at);
             self.save(9, base, at + 8);
+        }
+        /// What is there ends, if it may have something.
+        fn old(&mut self, base: u8, at: i64) {
+            self.kind(base, at, kind::CONS);
+            self.buf.extend([0x72, if at == 0 { 8 } else if at < 128 { 9 } else { 12 }]);
+            self.mem(true, &[0x8d], 11, base, at);
+            self.call(self.ends.release);
         }
         fn place(o: Operand) -> (u8, i64) { (if o & 3 == IN_Y { 6 } else { 7 }, (o & !15) as i64) }
 
@@ -9612,6 +9631,24 @@ mod jit {
                         m.put(name, (y(o.a()) * 4 + b) * 4 + to(&plain, o.c), f);
                         set(&mut plain, o.c, true);
                     }
+                    // Of integers. The interpreter does it for the others.
+                    Do::AddInt if register(o.a()) && !branches => {
+                        let (base, at) = Maker::place(o.a());
+                        m.kind(base, at, kind::INT);
+                        m.leaves(5, &f);
+                        m.load(0, base, at + 8);
+                        let n = o.b as i32;
+                        if let Ok(n) = i8::try_from(n) { m.buf.extend([0x48, 0x83, 0xc0, n as u8]); } else { m.buf.extend([0x48, 0x05]); m.buf.extend(n.to_le_bytes()); }
+                        m.leaves(0, &f);
+                        let (base, at) = Maker::place(o.c);
+                        if o.a() & !LAST != o.c {
+                            if !is_plain(&plain, o.c) { m.old(base, at); }
+                            m.mem(true, &[0xc7], 0, base, at);
+                            m.buf.extend([0; 4]);
+                        }
+                        m.save(0, base, at + 8);
+                        set(&mut plain, o.c, true);
+                    }
                     Do::AddInt if register(o.a()) => {
                         (f.n[0], f.n[1], f.n[2]) = (off(o.a()), o.b as i32 as i64, off(o.c));
                         m.put("add_int", y(o.a()) * 4 + to(&plain, o.c), f);
@@ -9871,10 +9908,12 @@ mod jit {
             if v[0] as u8 == kind::CONS { let row = q!(KX_ROWS) as *mut [u32; 4]; (*row.wrapping_add(v[1] as u32 as usize))[0] += 1; } else { *(v[1] as *mut u32) += 1; }
         }
         extern "C" { static KX_ROWS: u8; fn kx_release(); fn kx_cons(); }
+        // These two align the stack themselves, and the pieces are compiled without a red zone: they have nothing to do
+        // with the stack for a call that most of the times is not done.
         #[inline(always)]
         unsafe fn release(v: Raw) { asm!("call {f}", f = sym kx_release, inout("r10") v[0] => _, inout("r11") v[1] => _,
             out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
-            out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _); }
+            out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _, options(nostack)); }
         /// Whether what is there has an owner to discount. Only one byte is read: a value that was taken left only
         /// this one written, and to read more than that a processor waits until it is in the cache.
         #[inline(always)]
@@ -10174,8 +10213,9 @@ mod jit {
         unsafe fn make_cell((h, t): (u64, u64)) -> Raw {
             let l: u64;
             asm!("call {f}", f = sym kx_cons, inout("r10") h => _, inout("r11") t => _, out("rax") l,
+                out("r12") _, out("r13") _, out("r14") _,
                 out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
-                out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _);
+                out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _, options(nostack));
             [kind::CONS as u64, l]
         }
         piece!(op_put_list [A, B, D] |x, y, p, budget, vm, z| {

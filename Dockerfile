@@ -73,7 +73,7 @@ RUN rustup component add llvm-tools
 WORKDIR /kylix
 COPY vm/ vm/
 COPY --from=otp-runtime / build/otp/
-RUN RUSTC_BOOTSTRAP=1 rustc --edition 2021 -O -C codegen-units=1 -C panic=abort -C relocation-model=static --cfg stencils --crate-type=lib --emit=obj vm/kylix_vm.rs -o stencils.o
+RUN RUSTC_BOOTSTRAP=1 rustc --edition 2021 -O -C codegen-units=1 -C panic=abort -C relocation-model=static -C no-redzone=yes --cfg stencils --crate-type=lib --emit=obj vm/kylix_vm.rs -o stencils.o
 
 FROM otp-base AS stencils
 WORKDIR /stencils
