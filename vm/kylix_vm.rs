@@ -9165,9 +9165,9 @@ mod jit {
     struct Fill { n: [i64; 5], q: [u64; 6], fail: u32, other: Other }
 
     /// Who does an operation that is not the common case of its piece: `one`, the interpreter from here on, or a
-    /// function of the VM for this kind of operation, if it was not the reason to be here.
+    /// function of the VM for this kind of operation, if it was not the reason to be here. Or nobody: it was only tried.
     #[derive(Default, Clone, Copy, PartialEq, Eq, Hash)]
-    enum Other { #[default] One, Leave, Help(u8, bool) }
+    enum Other { #[default] One, Leave, Help(u8, bool), Fail }
 
     /// A piece that is not copied each time, but called: its place in the table, and what the VM has for it.
     type Shared = (u16, u8, Other);
@@ -9270,6 +9270,8 @@ mod jit {
         }
         /// Go to other machine code that is there.
         fn go(&mut self, to: usize) { self.buf.push(0xe9); let d = to as i64 - (self.base + self.buf.len()) as i64 - 4; self.buf.extend((d as i32).to_le_bytes()); }
+        /// A jump whose place is still to be known.
+        fn other(&mut self, condition: u8, out: &mut Vec<usize>) { self.buf.extend([0x0f, 0x80 | condition]); out.push(self.buf.len()); self.buf.extend([0; 4]); }
         /// Call a shared piece, or jump to it if nothing comes back.
         fn share(&mut self, family: &str, index: usize, with: u8, other: Other, back: bool) {
             self.this(self.op);
@@ -9294,7 +9296,7 @@ mod jit {
                     Hole::Rows => list::table() as i64,
                     Hole::Next => far(e.next),
                     Hole::Fail => far(e.fail),
-                    Hole::Slow => far(match (other, back) { (Other::Leave, true) => e.back_out, (_, true) => e.back_one, (Other::Leave, _) => e.out, _ => e.one }),
+                    Hole::Slow => far(match (other, back) { (Other::Fail, _) => e.fail, (Other::Leave, true) => e.back_out, (_, true) => e.back_one, (Other::Leave, _) => e.out, _ => e.one }),
                     Hole::Address(a) => far(a),
                     Hole::Number(_) => unreachable!(),
                 };
@@ -9303,6 +9305,32 @@ mod jit {
             self.base + start
         }
         fn patch(&mut self, at: usize, to: usize) { let d = to as i64 - at as i64 - 4; self.buf[at..at + 4].copy_from_slice(&(d as i32).to_le_bytes()); }
+    }
+
+    /// From the start of a function to where it takes a frame of this size: the tests of X registers with their results, an
+    /// element taken from a list, and what comes after the frame.
+    fn way(ops: &[Op], first: usize, size: u32) -> Option<(Vec<(usize, bool)>, Option<usize>, usize)> {
+        let (mut left, mut tries) = (vec![(first, vec![], None)], 0);
+        while let Some((i, path, taken)) = left.pop() {
+            tries += 1;
+            if tries > 24 || path.len() > 4 { continue; }
+            let o = ops.get(i)?;
+            let x = o.a() & 3 == IN_X;
+            let there = (i as i64 + o.jump() as i32 as i64) as usize;
+            match o.code {
+                Do::Allocate if o.a() == size => return Some((path, taken, i + 1)),
+                Do::Jump if o.jump() != RAISES => left.push((there, path, taken)),
+                Do::GetList if x && taken.is_none() && o.b & 3 == IN_X && o.c & 3 == IN_X => left.push((i + 1, path, Some(i))),
+                Do::IsType | Do::IsList | Do::EqAtom | Do::NeAtom | Do::EqInt | Do::NeInt if x && taken.is_none() && o.jump() != RAISES
+                    && (!matches!(o.code, Do::IsType | Do::IsList) || o.b.is_power_of_two()) => {
+                    let with = |is| { let mut p = path.clone(); p.push((i, is)); p };
+                    left.push((there, with(false), taken));
+                    left.push((i + 1, with(true), taken));
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     impl Tables {
@@ -9469,6 +9497,18 @@ mod jit {
             }
             let first = (0..n).find(|i| ops[*i].code != Do::Slow)?;
             entry[first] = true;
+            // The frame at each operation, that is the same whatever way leads there.
+            let mut sizes: Vec<Option<u32>> = vec![None; n];
+            let (mut seen, mut left) = (vec![false; n], vec![(first, None)]);
+            while let Some((i, size)) = left.pop() {
+                if i >= n || seen[i] { continue; }
+                (seen[i], sizes[i]) = (true, size);
+                let o = ops[i];
+                let after = match o.code { Do::Allocate => Some(o.a()), Do::Deallocate | Do::Trim => None, _ => size };
+                if o.jump() != RAISES { left.push((index(i, o.jump()), size)); }
+                if let Do::Select | Do::SelectArity = o.code { left.extend(c.selects[o.b as usize].to.iter().filter(|to| **to != RAISES).map(|to| (index(i, *to), size))); }
+                if !matches!(o.code, Do::Return | Do::Leave | Do::CallOnly | Do::CallLast | Do::Jump | Do::PutLists) { left.push((i + 1, after)); }
+            }
             let number = (j.pieces.len() as u64) << 48;
             let mut m = Maker { t, base: j.region + j.used, buf: vec![], fails: vec![], slow: vec![], op: 0, ends: j.ends, shared: vec![], ops: ops.as_ptr() as u64 | number, backs: vec![], region: j.region };
             let (mut at, mut kept): (Vec<u32>, Vec<Term>) = (vec![NONE; n], vec![]);
@@ -9484,7 +9524,7 @@ mod jit {
                 if !(entry[i] || target[i] || i > 0 && reached[i - 1]) { i += 1; continue; }
                 // Who comes back from a call finds the Y registers as they were.
                 let returns = i > 0 && i != first && at[i - 1] != NONE && matches!(ops[i - 1].code, Do::Call | Do::CallExt | Do::CallFun);
-                if target[i] || entry[i] && !returns { (plain, frame) = (Live::default(), None); }
+                if target[i] || entry[i] && !returns { (plain, frame) = (Live::default(), sizes[i]); }
                 if target[i] || entry[i] { tuples.clear(); }
                 // Whether a frame that goes away has nothing to release.
                 let empty = |plain: &Live| frame.is_some_and(|n| n < 127 && !plain.y & ((1u128 << n) - 1) == 0) as usize;
@@ -9772,6 +9812,42 @@ mod jit {
                             let native = if itself { None } else if !known.is_null() && unsafe { (*known).code } == Do::Native { Some(unsafe { (*known).native() }) } else { None };
                             if itself || native.is_some() { m.put("count", 0, Fill { other: Other::Leave, ..f }); }
                             if o.code == Do::Call { m.back(i + 1, mod_id, o.pc() + 1); }
+                            // A loop that would give its frame back and take another one of the same size goes on in this one,
+                            // if what comes before is a few tests and the next element of a list. When one of them is not
+                            // as expected, nothing was done yet.
+                            if let (true, Do::CallLast, Some(size @ 0..=8)) = (itself, o.code, frame) { if let Some((path, taken, to)) = way(&ops, first, size) {
+                                let mut out = vec![];
+                                for (at, holds) in path {
+                                    let o = ops[at];
+                                    let (base, place) = Maker::place(o.a());
+                                    let (kind, value) = match o.code { Do::EqAtom | Do::NeAtom => (kind::ATOM, true), Do::EqInt | Do::NeInt => (kind::INT, true), _ => (o.b.trailing_zeros() as u8, false) };
+                                    let same = holds != matches!(o.code, Do::NeAtom | Do::NeInt);
+                                    m.kind(base, place, kind);
+                                    if same || !value { m.other(if same { 5 } else { 4 }, &mut out); }
+                                    if value {
+                                        let skip = m.buf.len();
+                                        if !same { m.buf.extend([0x75, 0]); }
+                                        if kind == kind::ATOM { m.compare(false, base, place + 4, o.b as i32); } else { m.compare(true, base, place + 8, o.b as i32); }
+                                        m.other(if same { 5 } else { 4 }, &mut out);
+                                        if !same { m.buf[skip + 1] = (m.buf.len() - skip - 2) as u8; }
+                                    }
+                                }
+                                if let Some(at) = taken {
+                                    let o = ops[at];
+                                    m.op = at as u32;
+                                    m.share("get_list", if o.a() & LAST != 0 { 8 } else { 0 }, 0, Other::Fail, true);
+                                    m.op = i as u32;
+                                    m.other(2, &mut out);
+                                }
+                                for y in 0..size {
+                                    if plain.y >> y & 1 == 0 { m.old(6, y as i64 * 16); }
+                                    m.mem(true, &[0xc7], 0, 6, y as i64 * 16);
+                                    m.buf.extend((kind::NIL as u32).to_le_bytes());
+                                }
+                                m.jump(to as u32);
+                                let here = m.buf.len();
+                                for from in out { m.patch(from, here); }
+                            } }
                             if o.code == Do::CallLast && !known.is_null() { m.share("deallocate", empty(&plain), 0, Other::One, true); }
                             if itself { m.jump(first as u32); } else if let Some(to) = native { m.go(to); } else if known.is_null() {
                                 // The first time the interpreter finds it, and leaves it in the operation.
