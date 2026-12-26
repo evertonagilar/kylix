@@ -6,7 +6,7 @@
 #![cfg_attr(stencils, feature(rust_preserve_none_cc))]
 
 mod kylix_bif;
-use kylix_bif::{crypto_nif, dist, file_nif, inet_drv, packet_parser, port_program, tty_nif, zlib_nif};
+use kylix_bif::{crypto_nif, dist, file_nif, inet_drv, packet_parser, port_program, tty_nif, zlib_nif, zstd_nif};
 
 use std::cell::RefCell;
 use std::cmp::{Ordering, Reverse};
@@ -3348,6 +3348,8 @@ pub enum Resource {
     Remote(usize, Vec<u32>),
     /// A state of the crypto module.
     Crypto(crypto_nif::State),
+    /// A context or dictionary of the zstd module.
+    Zstd(zstd_nif::State),
     /// A raw file, until it is closed.
     File(RefCell<Option<std::fs::File>>),
     /// The bytes read ahead of a file.
@@ -4092,6 +4094,7 @@ const NIF_LIBS: &[(&str, &[(&str, usize)], fn(&mut Vm, u64, usize, &[Term]) -> R
     ("prim_tty", tty_nif::STUBS, tty_nif::call),
     ("prim_file", file_nif::STUBS, file_nif::call),
     ("zlib", zlib_nif::STUBS, zlib_nif::call),
+    ("zstd", zstd_nif::STUBS, zstd_nif::call),
     ("prim_buffer", file_nif::BUFFER_STUBS, file_nif::buffer),
     ("asn1rt_nif", kylix_bif::ASN1_STUBS, kylix_bif::asn1_nif),
 ];

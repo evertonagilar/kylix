@@ -371,8 +371,8 @@ test-kutils: vm
 	$(MAKE) -C test/projects/kutils test
 	$(MAKE) -C test/projects/kutils test BUILD=build/other ERL_BIN=$(dir $(OTHER))
 
-# The crypto module and TLS against OTHER, each one in both roles.
-.PHONY: test-crypto test-tls
+# The crypto, zstd and TLS modules against OTHER, each one in both roles.
+.PHONY: test-crypto test-zstd test-tls
 KYLIX_ERL = $(KYLIX_ROOT)/build/otp/bin/erl
 test-crypto: vm
 	@mkdir -p build/test
@@ -382,6 +382,16 @@ test-crypto: vm
 		run $(KYLIX_ERL) 'main([second,"crypto.other","crypto.kylix"])' && \
 		run $(OTHER) 'main([second,"crypto.kylix","crypto.again"])' && \
 		run $(OTHER) 'compare(["crypto.other","crypto.kylix"])'
+
+test-zstd: vm
+	@mkdir -p build/test
+	./build/otp/bin/erlc -o build/test test/kylix_zstd_test.erl
+	@cd build/test && run() { timeout 100 $$1 -noinput -eval "kylix_zstd_test:$$2."; } && \
+		run $(OTHER) 'main([first,"zstd.other"])' && \
+		run $(KYLIX_ERL) 'main([second,"zstd.other","zstd.kylix"])' && \
+		run $(OTHER) 'main([second,"zstd.kylix","zstd.again"])' && \
+		run $(OTHER) 'compare(["zstd.other","zstd.kylix"])' && \
+		run $(KYLIX_ERL) 'leak()'
 
 test-tls: vm
 	@mkdir -p build/test
@@ -393,11 +403,11 @@ test-tls: vm
 
 .PHONY: test-jit
 # The same suites with machine code for all that runs, instead of only what runs a lot, and with short turns.
-JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto test-tls test-emsbus test-kproxy test-kutils
+JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto test-zstd test-tls test-emsbus test-kproxy test-kutils
 test-jit: vm
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-ks test-flash test-reconcile test-types test-valid test-build test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-tls test-helper test-grammar test-ks test-flash test-reconcile test-types test-valid test-build test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db

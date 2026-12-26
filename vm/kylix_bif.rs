@@ -1717,7 +1717,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         }
         ("iolist_to_iovec", 1) => {
             let mut buf = Vec::new();
-            if collect_iolist(&args[0], &mut buf).is_ok() {
+            if !matches!(args[0], Term::Int(_)) && collect_iolist(&args[0], &mut buf).is_ok() {
                 if buf.is_empty() {
                     Ok(Term::Nil)
                 } else {
@@ -1872,6 +1872,11 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             let name = Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("");
             if name == "crypto" && !crypto_nif::available() {
                 let text = Term::string("Failed to load NIF library: libcrypto.so.3 (OpenSSL 3) not found");
+                let reason = Term::tuple(vec![Term::Atom(vm.intern("load_failed")), text]);
+                return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), reason])));
+            }
+            if name == "zstd" && !zstd_nif::available() {
+                let text = Term::string("Failed to load NIF library: libzstd.so.1 not found");
                 let reason = Term::tuple(vec![Term::Atom(vm.intern("load_failed")), text]);
                 return Some(Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), reason])));
             }
@@ -14555,5 +14560,562 @@ pub mod dist {
             }
             _ => return None,
         }))
+    }
+}
+
+/// The C half of zstd.erl. Opens libzstd.so.1 at run time, following the same model as crypto_nif.
+pub mod zstd_nif {
+    use crate::kylix_bif::{b_atom, collect_iolist};
+    use crate::*;
+    use std::cell::RefCell;
+    use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+    use std::rc::Rc;
+    use std::sync::OnceLock;
+
+    /// Functions declared in -nifs([...]) in OTP's zstd.erl.
+    pub const STUBS: &[(&str, usize)] = &[
+        ("init_compress_nif", 0), ("load_compress_dictionary_nif", 2),
+        ("ref_compress_dictionary_nif", 2),
+        ("set_compress_parameter_nif", 3), ("get_compress_parameter_nif", 2),
+        ("set_pledged_src_size_nif", 2), ("compress_stream_nif", 3),
+        ("compress_reset_nif", 1), ("compress_close_nif", 1),
+
+        ("init_decompress_nif", 0), ("load_decompress_dictionary_nif", 2),
+        ("ref_decompress_dictionary_nif", 2),
+        ("set_decompress_parameter_nif", 3), ("get_decompress_parameter_nif", 2),
+        ("decompress_stream_nif", 3), ("decompress_reset_nif", 1),
+        ("decompress_close_nif", 1),
+
+        ("create_cdict_nif", 2), ("create_ddict_nif", 1),
+        ("getDictId_fromCDict_nif", 1), ("getDictId_fromDDict_nif", 1),
+        ("getDictId_fromDict_nif", 1), ("getDictId_fromFrame_nif", 1),
+
+        ("get_frame_header_nif", 1),
+    ];
+
+    type P = *mut c_void;
+    type CP = *const c_void;
+    type S = *const c_char;
+    type Free = unsafe extern "C" fn(P) -> usize;
+
+    #[repr(C)]
+    struct InBuffer {
+        src: CP,
+        size: usize,
+        pos: usize,
+    }
+
+    #[repr(C)]
+    struct OutBuffer {
+        dst: P,
+        size: usize,
+        pos: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FrameHeader {
+        frame_content_size: u64,
+        window_size: u64,
+        block_size_max: c_uint,
+        frame_type: c_uint,
+        header_size: c_uint,
+        dict_id: c_uint,
+        checksum_flag: c_uint,
+        _reserved1: c_uint,
+        _reserved2: c_uint,
+    }
+
+    extern "C" {
+        fn dlopen(file: S, mode: c_int) -> P;
+        fn dlsym(library: P, name: S) -> P;
+    }
+
+    macro_rules! zstd_library {
+        ($($name:ident($($a:ty),*) -> $r:ty;)*) => {
+            #[allow(non_snake_case)]
+            struct Lib { _handle: P, $($name: unsafe extern "C" fn($($a),*) -> $r),* }
+            // Safety: only function pointers from a loaded shared library.
+            unsafe impl Send for Lib {}
+            unsafe impl Sync for Lib {}
+            impl Lib {
+                #[allow(non_snake_case)]
+                fn open() -> Option<Lib> {
+                    unsafe {
+                        let handle = dlopen(c"libzstd.so.1".as_ptr(), 2);
+                        if handle.is_null() { return None; }
+                        $(
+                            let $name = dlsym(handle, concat!(stringify!($name), "\0").as_ptr().cast());
+                            if $name.is_null() { return None; }
+                            let $name = std::mem::transmute::<P, unsafe extern "C" fn($($a),*) -> $r>($name);
+                        )*
+                        Some(Lib { _handle: handle, $($name),* })
+                    }
+                }
+            }
+        };
+    }
+
+    zstd_library! {
+        ZSTD_isError(usize) -> c_uint;
+        ZSTD_getErrorName(usize) -> S;
+        ZSTD_CStreamOutSize() -> usize;
+        ZSTD_DStreamOutSize() -> usize;
+        ZSTD_createCCtx() -> P;
+        ZSTD_freeCCtx(P) -> usize;
+        ZSTD_CCtx_reset(P, c_int) -> usize;
+        ZSTD_CCtx_setParameter(P, c_int, c_int) -> usize;
+        ZSTD_CCtx_getParameter(P, c_int, *mut c_int) -> usize;
+        ZSTD_CCtx_setPledgedSrcSize(P, u64) -> usize;
+        ZSTD_CCtx_loadDictionary(P, CP, usize) -> usize;
+        ZSTD_CCtx_refCDict(P, CP) -> usize;
+        ZSTD_compressStream2(P, *mut OutBuffer, *mut InBuffer, c_int) -> usize;
+        ZSTD_createDCtx() -> P;
+        ZSTD_freeDCtx(P) -> usize;
+        ZSTD_DCtx_reset(P, c_int) -> usize;
+        ZSTD_DCtx_setParameter(P, c_int, c_int) -> usize;
+        ZSTD_DCtx_getParameter(P, c_int, *mut c_int) -> usize;
+        ZSTD_DCtx_loadDictionary(P, CP, usize) -> usize;
+        ZSTD_DCtx_refDDict(P, CP) -> usize;
+        ZSTD_decompressStream(P, *mut OutBuffer, *mut InBuffer) -> usize;
+        ZSTD_createCDict(CP, usize, c_int) -> P;
+        ZSTD_freeCDict(P) -> usize;
+        ZSTD_createDDict(CP, usize) -> P;
+        ZSTD_freeDDict(P) -> usize;
+        ZSTD_getDictID_fromCDict(CP) -> c_uint;
+        ZSTD_getDictID_fromDDict(CP) -> c_uint;
+        ZSTD_getDictID_fromDict(CP, usize) -> c_uint;
+        ZSTD_getDictID_fromFrame(CP, usize) -> c_uint;
+        ZSTD_getFrameHeader(*mut FrameHeader, CP, usize) -> usize;
+    }
+
+    static LIB: OnceLock<Option<Lib>> = OnceLock::new();
+    fn lib() -> Option<&'static Lib> { LIB.get_or_init(Lib::open).as_ref() }
+    /// erlang:load_nif/2 fails without libzstd.so.1.
+    pub fn available() -> bool { lib().is_some() }
+
+    /// A libzstd object, freed when its last handle is dropped.
+    pub struct Own(P, Free);
+    impl Drop for Own {
+        fn drop(&mut self) {
+            unsafe { (self.1)(self.0); }
+        }
+    }
+
+    pub struct Ctx {
+        owner: u64,
+        raw: Option<Own>,
+        /// Keeps a referenced CDict/DDict alive while attached to this context.
+        dict: Option<Rc<Own>>,
+    }
+
+    /// Resource payloads stored in Term::Handle(Resource::Zstd(...)).
+    pub enum State {
+        Compress(RefCell<Ctx>),
+        Decompress(RefCell<Ctx>),
+        CDict(Rc<Own>),
+        DDict(Rc<Own>),
+    }
+
+    #[derive(Clone, Copy)]
+    enum ParamKind { Int, Bool, Ldm, Strategy }
+
+    const STRATEGIES: &[&str] = &[
+        "default", "fast", "dfast", "greedy", "lazy", "lazy2", "btlazy2", "btopt", "btultra", "btultra2",
+    ];
+
+    fn cparam(name: &str) -> Option<(c_int, ParamKind)> {
+        Some(match name {
+            "compressionLevel" => (100, ParamKind::Int),
+            "windowLog" => (101, ParamKind::Int),
+            "hashLog" => (102, ParamKind::Int),
+            "chainLog" => (103, ParamKind::Int),
+            "searchLog" => (104, ParamKind::Int),
+            "minMatch" => (105, ParamKind::Int),
+            "targetLength" => (106, ParamKind::Int),
+            "strategy" => (107, ParamKind::Strategy),
+            "targetCBlockSize" => (130, ParamKind::Int),
+            "enableLongDistanceMatching" => (160, ParamKind::Ldm),
+            "ldmHashLog" => (161, ParamKind::Int),
+            "ldmMinMatch" => (162, ParamKind::Int),
+            "ldmBucketSizeLog" => (163, ParamKind::Int),
+            "ldmHashRateLog" => (164, ParamKind::Int),
+            "contentSizeFlag" => (200, ParamKind::Bool),
+            "checksumFlag" => (201, ParamKind::Bool),
+            "dictIDFlag" => (202, ParamKind::Bool),
+            _ => return None,
+        })
+    }
+
+    fn state(t: &Term) -> Option<&State> {
+        match t {
+            Term::Handle(h) => match &h.resource { Resource::Zstd(s) => Some(s), _ => None },
+            _ => None,
+        }
+    }
+
+    fn zstd_err(l: &Lib, vm: &mut Vm, code: usize) -> Exc {
+        let msg = unsafe { CStr::from_ptr((l.ZSTD_getErrorName)(code)).to_bytes().to_vec() };
+        vm.make_error_tuple("zstd_error", Term::Bin(BinVal::from_bytes(msg)))
+    }
+
+    fn check_zstd(l: &Lib, vm: &mut Vm, code: usize) -> Result<usize, Exc> {
+        if unsafe { (l.ZSTD_isError)(code) } != 0 {
+            Err(zstd_err(l, vm, code))
+        } else {
+            Ok(code)
+        }
+    }
+
+    fn badarg_detail(vm: &mut Vm, tag: &str, val: &Term) -> Exc {
+        let detail = Term::tuple(vec![Term::Atom(vm.intern(tag)), val.clone()]);
+        vm.make_error_tuple("badarg", detail)
+    }
+
+    fn iolist(t: &Term) -> Option<Vec<u8>> {
+        if matches!(t, Term::Int(_)) { return None; }
+        let mut v = Vec::new();
+        collect_iolist(t, &mut v).ok()?;
+        Some(v)
+    }
+
+    fn with_aligned_bytes<R>(b: &BinVal, f: impl FnOnce(&[u8]) -> R) -> R {
+        if b.bit_offset() % 8 == 0 {
+            let start = b.bit_offset() / 8;
+            let len = b.bit_len() / 8;
+            f(&b.bytes()[start..start + len])
+        } else {
+            let owned = b.to_bytes_aligned();
+            f(&owned)
+        }
+    }
+
+    const ZSTD_RESET_SESSION_ONLY: c_int = 1;
+    const ZSTD_CONTENTSIZE_UNKNOWN: u64 = u64::MAX;
+
+    pub fn call(vm: &mut Vm, pid: u64, index: usize, args: &[Term]) -> Result<Term, Exc> {
+        let Some(l) = lib() else { return Err(vm.make_error("notsup")) };
+        let ok = Term::Atom(vm.intern("ok"));
+
+        match STUBS[index].0 {
+            "init_compress_nif" => {
+                let raw = unsafe { (l.ZSTD_createCCtx)() };
+                if raw.is_null() { return Err(vm.make_error("enomem")); }
+                let ctx = Ctx { owner: pid, raw: Some(Own(raw, l.ZSTD_freeCCtx)), dict: None };
+                Ok(vm.make_handle(Resource::Zstd(State::Compress(RefCell::new(ctx)))))
+            }
+            "init_decompress_nif" => {
+                let raw = unsafe { (l.ZSTD_createDCtx)() };
+                if raw.is_null() { return Err(vm.make_error("enomem")); }
+                let ctx = Ctx { owner: pid, raw: Some(Own(raw, l.ZSTD_freeDCtx)), dict: None };
+                Ok(vm.make_handle(Resource::Zstd(State::Decompress(RefCell::new(ctx)))))
+            }
+            "compress_close_nif" => {
+                let Some(State::Compress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let mut ctx = cell.borrow_mut();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                if ctx.raw.take().is_none() { return Err(vm.make_error("badarg")); }
+                ctx.dict = None;
+                Ok(ok)
+            }
+            "decompress_close_nif" => {
+                let Some(State::Decompress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let mut ctx = cell.borrow_mut();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                if ctx.raw.take().is_none() { return Err(vm.make_error("badarg")); }
+                ctx.dict = None;
+                Ok(ok)
+            }
+            "compress_reset_nif" => {
+                let Some(State::Compress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let ctx = cell.borrow();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                check_zstd(l, vm, unsafe { (l.ZSTD_CCtx_reset)(raw.0, ZSTD_RESET_SESSION_ONLY) })?;
+                Ok(ok)
+            }
+            "decompress_reset_nif" => {
+                let Some(State::Decompress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let ctx = cell.borrow();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                check_zstd(l, vm, unsafe { (l.ZSTD_DCtx_reset)(raw.0, ZSTD_RESET_SESSION_ONLY) })?;
+                Ok(ok)
+            }
+            "set_pledged_src_size_nif" => {
+                let Some(State::Compress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let ctx = cell.borrow();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                let Some(size) = args[1].as_i128().and_then(|v| u64::try_from(v).ok()) else {
+                    return Err(vm.make_error("badarg"));
+                };
+                check_zstd(l, vm, unsafe { (l.ZSTD_CCtx_setPledgedSrcSize)(raw.0, size) })?;
+                Ok(ok)
+            }
+            "load_compress_dictionary_nif" => {
+                let Some(State::Compress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let mut ctx = cell.borrow_mut();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                let Some(buf) = iolist(&args[1]) else { return Err(vm.make_error("badarg")) };
+                let ptr = if buf.is_empty() { std::ptr::null() } else { buf.as_ptr().cast() };
+                check_zstd(l, vm, unsafe { (l.ZSTD_CCtx_loadDictionary)(raw.0, ptr, buf.len()) })?;
+                ctx.dict = None;
+                Ok(ok)
+            }
+            "load_decompress_dictionary_nif" => {
+                let Some(State::Decompress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let mut ctx = cell.borrow_mut();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                let Some(buf) = iolist(&args[1]) else { return Err(vm.make_error("badarg")) };
+                let ptr = if buf.is_empty() { std::ptr::null() } else { buf.as_ptr().cast() };
+                check_zstd(l, vm, unsafe { (l.ZSTD_DCtx_loadDictionary)(raw.0, ptr, buf.len()) })?;
+                ctx.dict = None;
+                Ok(ok)
+            }
+            "ref_compress_dictionary_nif" => {
+                let Some(State::Compress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let Some(State::CDict(dict)) = state(&args[1]) else { return Err(vm.make_error("badarg")) };
+                let mut ctx = cell.borrow_mut();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                check_zstd(l, vm, unsafe { (l.ZSTD_CCtx_refCDict)(raw.0, dict.0) })?;
+                ctx.dict = Some(dict.clone());
+                Ok(ok)
+            }
+            "ref_decompress_dictionary_nif" => {
+                let Some(State::Decompress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let Some(State::DDict(dict)) = state(&args[1]) else { return Err(vm.make_error("badarg")) };
+                let mut ctx = cell.borrow_mut();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                check_zstd(l, vm, unsafe { (l.ZSTD_DCtx_refDDict)(raw.0, dict.0) })?;
+                ctx.dict = Some(dict.clone());
+                Ok(ok)
+            }
+            "set_compress_parameter_nif" => {
+                let Some(State::Compress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let ctx = cell.borrow();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                let key = match &args[1] { Term::Atom(a) => vm.atoms.get(*a), _ => "" };
+                let Some((param, kind)) = cparam(key) else {
+                    return Err(badarg_detail(vm, "invalid_key", &args[1]));
+                };
+                let val: c_int = match kind {
+                    ParamKind::Int => match &args[2] {
+                        Term::Int(n) => i32::try_from(*n).map_err(|_| badarg_detail(vm, "invalid_value", &args[2]))?,
+                        _ => return Err(badarg_detail(vm, "invalid_value", &args[2])),
+                    },
+                    ParamKind::Bool | ParamKind::Ldm => match &args[2] {
+                        Term::Atom(a) if vm.atoms.get(*a) == "true" => 1,
+                        Term::Atom(a) if vm.atoms.get(*a) == "false" => 0,
+                        _ => return Err(badarg_detail(vm, "invalid_value", &args[2])),
+                    },
+                    ParamKind::Strategy => match &args[2] {
+                        Term::Atom(a) => STRATEGIES.iter().position(|s| *s == vm.atoms.get(*a))
+                            .map(|i| i as c_int)
+                            .ok_or_else(|| badarg_detail(vm, "invalid_value", &args[2]))?,
+                        _ => return Err(badarg_detail(vm, "invalid_value", &args[2])),
+                    },
+                };
+                check_zstd(l, vm, unsafe { (l.ZSTD_CCtx_setParameter)(raw.0, param, val) })?;
+                Ok(ok)
+            }
+            "get_compress_parameter_nif" => {
+                let Some(State::Compress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let ctx = cell.borrow();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                let key = match &args[1] { Term::Atom(a) => vm.atoms.get(*a), _ => "" };
+                let Some((param, kind)) = cparam(key) else {
+                    return Err(badarg_detail(vm, "invalid_key", &args[1]));
+                };
+                let mut val: c_int = 0;
+                check_zstd(l, vm, unsafe { (l.ZSTD_CCtx_getParameter)(raw.0, param, &mut val) })?;
+                Ok(match kind {
+                    ParamKind::Int => Term::Int(val as i64),
+                    ParamKind::Bool => b_atom(vm, val != 0),
+                    ParamKind::Ldm => b_atom(vm, val == 1),
+                    ParamKind::Strategy => {
+                        let s = STRATEGIES.get(val as usize).copied().unwrap_or("default");
+                        Term::Atom(vm.intern(s))
+                    }
+                })
+            }
+            "set_decompress_parameter_nif" => {
+                let Some(State::Decompress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let ctx = cell.borrow();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                let key = match &args[1] { Term::Atom(a) => vm.atoms.get(*a), _ => "" };
+                if key != "windowLogMax" {
+                    return Err(badarg_detail(vm, "invalid_key", &args[1]));
+                }
+                let val = match &args[2] {
+                    Term::Int(n) => i32::try_from(*n).map_err(|_| vm.make_error("badarg"))?,
+                    _ => return Err(vm.make_error("badarg")),
+                };
+                check_zstd(l, vm, unsafe { (l.ZSTD_DCtx_setParameter)(raw.0, 100, val) })?;
+                Ok(ok)
+            }
+            "get_decompress_parameter_nif" => {
+                let Some(State::Decompress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let ctx = cell.borrow();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                let key = match &args[1] { Term::Atom(a) => vm.atoms.get(*a), _ => "" };
+                if key != "windowLogMax" {
+                    return Err(badarg_detail(vm, "invalid_key", &args[1]));
+                }
+                let mut val: c_int = 0;
+                check_zstd(l, vm, unsafe { (l.ZSTD_DCtx_getParameter)(raw.0, 100, &mut val) })?;
+                Ok(Term::Int(val as i64))
+            }
+            "compress_stream_nif" => {
+                let Some(State::Compress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let ctx = cell.borrow();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                let Term::Bin(b) = &args[1] else { return Err(vm.make_error("badarg")) };
+                if b.bit_len() % 8 != 0 { return Err(vm.make_error("badarg")); }
+                let end_op = match &args[2] {
+                    Term::Int(n) if (0..=2).contains(n) => *n as c_int,
+                    _ => return Err(vm.make_error("badarg")),
+                };
+                let out_cap = unsafe { (l.ZSTD_CStreamOutSize)() }.max(65536);
+                let mut out_buf = vec![0u8; out_cap];
+                let (ret, in_pos, in_size, out_pos) = with_aligned_bytes(b, |input| {
+                    let mut in_b = InBuffer { src: input.as_ptr().cast(), size: input.len(), pos: 0 };
+                    let mut out_b = OutBuffer { dst: out_buf.as_mut_ptr().cast(), size: out_buf.len(), pos: 0 };
+                    let r = unsafe { (l.ZSTD_compressStream2)(raw.0, &mut out_b, &mut in_b, end_op) };
+                    (r, in_b.pos, in_b.size, out_b.pos)
+                });
+                let ret = check_zstd(l, vm, ret)?;
+                out_buf.truncate(out_pos);
+                let out_term = Term::Bin(BinVal::from_bytes(out_buf));
+                if in_pos < in_size {
+                    let rem = Term::Bin(b.part(in_pos * 8, (in_size - in_pos) * 8));
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("continue")), rem, out_term]))
+                } else {
+                    let tag = match end_op {
+                        0 => "continue",
+                        1 | 2 => if ret > 0 { "flush" } else { "done" },
+                        _ => unreachable!(),
+                    };
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern(tag)), out_term]))
+                }
+            }
+            "decompress_stream_nif" => {
+                let Some(State::Decompress(cell)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let ctx = cell.borrow();
+                if ctx.owner != pid { return Err(vm.make_error("not_on_controlling_process")); }
+                let Some(raw) = &ctx.raw else { return Err(vm.make_error("badarg")) };
+                let Term::Bin(b) = &args[1] else { return Err(vm.make_error("badarg")) };
+                if b.bit_len() % 8 != 0 { return Err(vm.make_error("badarg")); }
+                let end_op = match &args[2] {
+                    Term::Int(n) if (0..=2).contains(n) => *n as c_int,
+                    _ => return Err(vm.make_error("badarg")),
+                };
+                let out_cap = unsafe { (l.ZSTD_DStreamOutSize)() }.max(65536);
+                let mut out_buf = vec![0u8; out_cap];
+                let (ret, in_pos, in_size, out_pos) = with_aligned_bytes(b, |input| {
+                    let mut in_b = InBuffer { src: input.as_ptr().cast(), size: input.len(), pos: 0 };
+                    let mut out_b = OutBuffer { dst: out_buf.as_mut_ptr().cast(), size: out_buf.len(), pos: 0 };
+                    let mut last_ret;
+                    loop {
+                        let prev_in = in_b.pos;
+                        let prev_out = out_b.pos;
+                        last_ret = unsafe { (l.ZSTD_decompressStream)(raw.0, &mut out_b, &mut in_b) };
+                        if unsafe { (l.ZSTD_isError)(last_ret) } != 0 { break; }
+                        if in_b.pos >= in_b.size || out_b.pos >= out_b.size { break; }
+                        if in_b.pos == prev_in && out_b.pos == prev_out { break; }
+                    }
+                    (last_ret, in_b.pos, in_b.size, out_b.pos)
+                });
+                let ret = check_zstd(l, vm, ret)?;
+                out_buf.truncate(out_pos);
+                let out_term = Term::Bin(BinVal::from_bytes(out_buf));
+                if in_pos < in_size {
+                    let rem = Term::Bin(b.part(in_pos * 8, (in_size - in_pos) * 8));
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("continue")), rem, out_term]))
+                } else if end_op == 2 {
+                    let tag = if out_pos == out_cap && ret > 0 { "flush" } else { "done" };
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern(tag)), out_term]))
+                } else if out_pos == out_cap && ret > 0 {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("continue")), Term::Bin(BinVal::copy(&[])), out_term]))
+                } else {
+                    Ok(Term::tuple(vec![Term::Atom(vm.intern("continue")), out_term]))
+                }
+            }
+            "create_cdict_nif" => {
+                let Term::Bin(b) = &args[0] else { return Err(vm.make_error("badarg")) };
+                if b.bit_len() % 8 != 0 { return Err(vm.make_error("badarg")); }
+                let level = match &args[1] {
+                    Term::Int(n) => i32::try_from(*n).map_err(|_| vm.make_error("badarg"))?,
+                    _ => return Err(vm.make_error("badarg")),
+                };
+                let raw = with_aligned_bytes(b, |buf| unsafe { (l.ZSTD_createCDict)(buf.as_ptr().cast(), buf.len(), level) });
+                if raw.is_null() { return Err(vm.make_error("enomem")); }
+                Ok(vm.make_handle(Resource::Zstd(State::CDict(Rc::new(Own(raw, l.ZSTD_freeCDict))))))
+            }
+            "create_ddict_nif" => {
+                let Term::Bin(b) = &args[0] else { return Err(vm.make_error("badarg")) };
+                if b.bit_len() % 8 != 0 { return Err(vm.make_error("badarg")); }
+                let raw = with_aligned_bytes(b, |buf| unsafe { (l.ZSTD_createDDict)(buf.as_ptr().cast(), buf.len()) });
+                if raw.is_null() { return Err(vm.make_error("enomem")); }
+                Ok(vm.make_handle(Resource::Zstd(State::DDict(Rc::new(Own(raw, l.ZSTD_freeDDict))))))
+            }
+            "getDictId_fromCDict_nif" => {
+                let Some(State::CDict(dict)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let id = unsafe { (l.ZSTD_getDictID_fromCDict)(dict.0) };
+                Ok(Term::Int(id as i64))
+            }
+            "getDictId_fromDDict_nif" => {
+                let Some(State::DDict(dict)) = state(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let id = unsafe { (l.ZSTD_getDictID_fromDDict)(dict.0) };
+                Ok(Term::Int(id as i64))
+            }
+            "getDictId_fromDict_nif" => {
+                let Some(buf) = iolist(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let id = unsafe { (l.ZSTD_getDictID_fromDict)(buf.as_ptr().cast(), buf.len()) };
+                Ok(Term::Int(id as i64))
+            }
+            "getDictId_fromFrame_nif" => {
+                let Some(buf) = iolist(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let id = unsafe { (l.ZSTD_getDictID_fromFrame)(buf.as_ptr().cast(), buf.len()) };
+                Ok(Term::Int(id as i64))
+            }
+            "get_frame_header_nif" => {
+                let Some(buf) = iolist(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let mut hdr = FrameHeader::default();
+                let ret = check_zstd(l, vm, unsafe { (l.ZSTD_getFrameHeader)(&mut hdr, buf.as_ptr().cast(), buf.len()) })?;
+                if ret > 0 {
+                    return Err(vm.make_error_tuple("zstd_error", Term::Bin(BinVal::copy(b"Src size is incorrect"))));
+                }
+                let content_size = if hdr.frame_content_size == ZSTD_CONTENTSIZE_UNKNOWN {
+                    Term::Atom(vm.intern("undefined"))
+                } else {
+                    Term::int(hdr.frame_content_size as i128)
+                };
+                let frame_type = if hdr.frame_type == 1 { "ZSTD_skippableFrame" } else { "ZSTD_frame" };
+                let entries = [
+                    ("frameContentSize", content_size),
+                    ("windowSize", Term::int(hdr.window_size as i128)),
+                    ("blockSizeMax", Term::Int(hdr.block_size_max as i64)),
+                    ("frameType", Term::Atom(vm.intern(frame_type))),
+                    ("headerSize", Term::Int(hdr.header_size as i64)),
+                    ("dictID", Term::Int(hdr.dict_id as i64)),
+                    ("checksumFlag", b_atom(vm, hdr.checksum_flag != 0)),
+                ];
+                let map: TermMap = entries.into_iter()
+                    .map(|(k, v)| (OrdTerm(Term::Atom(vm.intern(k))), v))
+                    .collect();
+                Ok(Term::tuple(vec![ok, Term::Map(Rc::new(map))]))
+            }
+            _ => Err(vm.make_error("undef")),
+        }
     }
 }
