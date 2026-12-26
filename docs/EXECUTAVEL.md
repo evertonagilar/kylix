@@ -18,7 +18,7 @@ O segundo rodou em um Debian 12 sem Erlang. Com RabbitMQ e CouchDB em contêiner
 
 ## Uso
 
-As opções e exemplos estão no [README](../README.md#primeiros-passos). Aqui ficam o comportamento e o funcionamento.
+Os exemplos e as [opções](../README.md#comandos) estão no README. Aqui ficam o comportamento e o funcionamento.
 
 O comando fica em `build/otp/bin/kylix` e, na imagem Docker, em `/opt/kylix/otp/bin/kylix`.
 

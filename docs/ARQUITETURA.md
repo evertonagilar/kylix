@@ -883,7 +883,7 @@ flowchart LR
 | `make vm` | Compila a VM com `rustc` em `build/kylix_vm` |
 | `make stage3` | Faz tudo isso e compara o stage 3 |
 
-São necessários Rust, um `erl` (o do Kylix serve, com `make wrapper`), Docker com BuildKit, `git` e `make`. Os requisitos completos estão no [README](../README.md#requisitos).
+São necessários Rust, um `erl` (o do Kylix serve, com `make wrapper`), Docker com BuildKit, `git` e `make`. Os requisitos completos e os comandos estão em [DESENVOLVIMENTO.md](DESENVOLVIMENTO.md).
 
 As bibliotecas de `lib/` ficam fora do bootstrap: o `make otp` as compila com o stage 2 e as põe na árvore como a aplicação `kylix`.
 
