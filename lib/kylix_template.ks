@@ -17,7 +17,8 @@
 
 grammar
 template <- (hole / <(!"{{" .)+>)* ;
-hole     <- "{{" At:@ Code:<(!"}}" .)*> "}}" => {hole, At, Code} ;
+hole     <- "{{" At:@ Code:<(inner / !"}}" .)*> "}}" => {hole, At, Code} ;
+inner    <- "{" (inner / !"}" .)* "}" / "\"" ("\\" . / [^"\\])* "\"" / "'" ("\\" . / [^'\\])* "'" / "$" "\\"? . ;
 
 vars     <- (dollar / var / <[^$]+>)* ;
 dollar   <- "$$" => ~"$" ;
@@ -163,9 +164,28 @@ io(V) when is_float(V) -> float_to_binary(V, [short]);
 io(V) when is_atom(V) -> atom_to_binary(V).
 
 %% The same, with the characters that mean something in HTML escaped.
--spec html({safe, term()} | unicode:chardata() | number() | atom()) -> unicode:chardata().
+-spec html({safe, term()} | [{safe, term()} | unicode:chardata()] | unicode:chardata() | number() | atom()) -> unicode:chardata().
 html({safe, V}) -> io(V);
+%% Parts already in HTML may be in a list with others that are not.
 html(V) ->
+    try text(V)
+    catch error:badarg when is_list(V) -> has_safe(V) ? [html(X) || X <- pieces(V)] : error(badarg)
+    end.
+
+-spec has_safe(term()) -> boolean().
+has_safe([H | T]) -> has_safe(H) orelse has_safe(T);
+has_safe({safe, _}) -> true;
+has_safe(_) -> false.
+
+%% The elements of a list, where a character is a text.
+-spec pieces(term()) -> [term()].
+pieces([C | T]) when is_integer(C) -> [[C] | pieces(T)];
+pieces([H | T]) -> [H | pieces(T)];
+pieces([]) -> [];
+pieces(Tail) -> [Tail].
+
+-spec text(term()) -> binary().
+text(V) ->
     B = case io(V) of T when is_binary(T) -> T; T -> case unicode:characters_to_binary(T) of U when is_binary(U) -> U; _ -> iolist_to_binary(T) end end,
     case binary:match(B, [~"&", ~"<", ~">", ~"\"", ~"'"]) of
         nomatch -> B;

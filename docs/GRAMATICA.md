@@ -117,7 +117,7 @@ ok = kylix_grammar:load(calc, "soma <- A:num \"+\" B:num => A + B ; num <- N:<[0
 {ok, T} = kylix_template:render("Olá {{Name}}, {{length(Items)}} itens", #{name => "Ana", items => [1, 2]}).
 ```
 
-- **`{{Expressão}}`** aceita qualquer expressão Erlang. A variável `Name` é a chave `name` do mapa. Falta de valor ou erro de sintaxe volta como `{error, Erro}`, com o lugar. A expressão não pode conter `}}`; separe com espaço.
+- **`{{Expressão}}`** aceita qualquer expressão Erlang. A variável `Name` é a chave `name` do mapa. Falta de valor ou erro de sintaxe volta como `{error, Erro}`, com o lugar. Chaves e textos dentro da expressão podem ter `}}`, como em `{{map_get(a, #{a => #{b => 1}})}}`.
 - **`render/2`** serve para um texto usado uma vez. Não cria módulo.
 - **`prepare(Texto)`** lê o texto uma vez e devolve `{ok, Fun}`. `Fun(Valores)` devolve o mesmo que `render/2`. Não cria módulo nem precisa do compilador, o que serve a programas pequenos.
 - **`load(Módulo, Texto)`** cria um módulo com `render(Valores)`, para um texto usado muitas vezes.
