@@ -117,6 +117,9 @@ mod memory {
 
     /// The memory the process may have. 0 if it has a number of pools.
     pub fn limit() -> usize { pools::limit() }
+    /// For the machine code: where to look for the page that has blocks of a size.
+    #[allow(dead_code)]
+    pub fn block_page(size: usize) -> usize { pools::current(round(size)) }
 
     /// Whether the page of an address is in memory. What only tidies up leaves the others alone.
     pub fn present<T>(at: *const T) -> bool { pools::present(at as usize) }
@@ -1341,6 +1344,8 @@ mod memory {
         /// a list or a buffer made and dropped in each turn does not ask the system for memory.
         const AGAIN: usize = 16;
 
+        // The first two fields are known to kx_tuple.
+        #[repr(C)]
         struct Info {
             free: *mut u8,
             used: u32,
@@ -1387,6 +1392,9 @@ mod memory {
             let quarters = (n - 1 >> shift) + 1;
             (shift * 4 + quarters, quarters << shift)
         }
+
+        /// Where the page is from which blocks of a size are taken now.
+        pub fn current(size: usize) -> usize { unsafe { &raw const (*Pools::the()).current[class(size)] as usize } }
 
         impl Pools {
             #[inline(always)]
@@ -3149,6 +3157,7 @@ impl OrdTerm {
 }
 
 #[derive(Clone, Debug)]
+#[repr(C)]
 pub struct MapNode { key: OrdTerm, value: Term, size: usize, left: MapTree, right: MapTree }
 type MapTree = Option<Rc<MapNode>>;
 
@@ -3276,6 +3285,15 @@ impl TermMap {
             },
             TermMap::Many(t) => t,
         };
+        // The side where an integer is comes from its comparison, without a jump that the processor cannot foresee.
+        if let Term::Int(k) = key.0 {
+            while let Some(node) = t {
+                let Term::Int(n) = node.key.0 else { break };
+                if n == k { return Some(&node.value); }
+                // SAFETY: `right` comes after `left`.
+                t = unsafe { &*(&raw const node.left).add((k > n) as usize) };
+            }
+        }
         while let Some(node) = t {
             t = match key.cmp(&node.key) {
                 Ordering::Equal => return Some(&node.value),
@@ -8972,6 +8990,7 @@ mod jit {
         fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
         fn kx_release();
         fn kx_cons();
+        fn kx_tuple();
         fn kx_one();
     }
     #[allow(improper_ctypes)]
@@ -9012,13 +9031,28 @@ mod jit {
         "push rbp", "mov rbp, rsp", "push rcx", "push rdx", "push rsi", "push rdi", "push r8", "push r9",
         "and rsp, -16", "mov rdi, r10", "mov rsi, r11", "call {cons}", "lea rsp, [rbp - 48]",
         "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbp", "ret",
+        // The block of a tuple in rbx, with its count and length, that are in r10. r11 is where its page is. Only here rax
+        // is lost.
+        ".globl kx_tuple", "kx_tuple:",
+        "mov r11, [r11]", "mov rbx, [r11]", "test rbx, rbx", "je 1f",
+        "inc dword ptr [r11 + 8]", "mov rax, [rbx]", "mov [r11], rax", "mov [rbx], r10", "ret",
+        "1: push rbp", "mov rbp, rsp", "push rcx", "push rdx", "push rsi", "push rdi", "push r8", "push r9",
+        "and rsp, -16", "mov rdi, r10", "call {tuple}", "mov rbx, rax", "lea rsp, [rbp - 48]",
+        "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbp", "ret",
         ".globl kx_one", "kx_one:",
         "push rbp", "mov rbp, rsp", "and rsp, -16", "call {one}", "mov rsp, rbp", "pop rbp", "ret",
         ".globl kx_enter", "kx_enter:", "mov rax, [rsp + 8]", "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
         "call rax", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx", "ret",
-        table = sym list::TABLE, release = sym release, cons = sym cons, one = sym one,
+        table = sym list::TABLE, release = sym release, cons = sym cons, tuple = sym tuple, one = sym one,
     );
     unsafe extern "C" fn release(a: u64, b: u64) { drop(Term::from_raw([a, b])) }
+    unsafe extern "C" fn tuple(head: u64) -> *mut u64 {
+        let l = Tuple::layout((head >> 32) as usize);
+        let block = std::alloc::alloc(l) as *mut u64;
+        if block.is_null() { std::alloc::handle_alloc_error(l); }
+        block.write(head);
+        block
+    }
     unsafe extern "C" fn cons(h: u64, t: u64) -> u64 { list::cons_words(h, t).raw()[1] }
 
     /// Do an operation in the interpreter. Gives the code to go on with, whose last argument will be `at`.
@@ -9744,6 +9778,22 @@ mod jit {
                     }
                     Do::BinStart if branches && register(o.a()) && o.a() == o.c | LAST => {
                         m.help(2 + y(o.a()), o.code, Other::One, f.fail);
+                    }
+                    Do::PutTuple if (1..=8).contains(&o.n) => {
+                        let n = o.n as usize;
+                        m.wide(10, 1 | (n as u64) << 32);
+                        m.wide(11, memory::block_page(8 + 16 * n) as u64);
+                        m.call(kx_tuple as *const () as usize);
+                        for (i, from) in c.lists[o.b as usize..][..n].iter().enumerate() {
+                            value(&mut m, &mut kept, &plain, *from);
+                            m.save(0, 3, 8 + 16 * i as i64);
+                            m.save(9, 3, 16 + 16 * i as i64);
+                            if *from & 3 != IN_K && *from & LAST != 0 { set(&mut plain, *from, true); }
+                        }
+                        m.wide(0, kind::TUPLE as u64);
+                        m.buf.extend([0x49, 0x89, 0xd9]);
+                        m.result(o.c, is_plain(&plain, o.c));
+                        set(&mut plain, o.c, false);
                     }
                     // New values in a tuple that nobody else has.
                     Do::SetElements if register(o.a()) && o.a() & LAST != 0 && o.n <= 8
