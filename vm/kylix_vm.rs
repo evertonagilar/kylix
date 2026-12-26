@@ -10101,7 +10101,7 @@ mod jit {
                             && (register(b) || int(b).is_some() || o.n as AtomId <= atom::NE_EXACT && matches!(constant(b), Term::Atom(_))) } => {
                         // The register first: n < X is X > n.
                         let (mut how, a, b) = (o.n as usize - atom::EQ_EXACT as usize, o.a(), o.b);
-                        let (a, b) = if register(a) { (a, b) } else { if how > 1 { how = 7 - how; } (b, a) };
+                        let (a, b) = if register(a) { (a, b) } else { if how > 1 { how ^= 6; } (b, a) };
                         (f.n[0], f.n[2]) = (off(a), off(o.c));
                         let kind = if register(b) { f.n[1] = off(b); y(b) } else if let Some(v) = int(b) { f.q[3] = v as u64; 2 } else {
                             let Term::Atom(v) = constant(b) else { unreachable!() };

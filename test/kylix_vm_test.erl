@@ -1425,7 +1425,7 @@ machine_code_child() ->
     %% An integer that grows out of the machine word, floats, atoms, tuples, lists of bytes and of terms, and binaries.
     R = [mc_loop(200000, 0), mc_power(3000, 7), mc_power(3000, 1.0e-3), mc_states(100000, a), mc_scan(Text, 0, []), mc_utf(Text, <<>>),
         mc_swap(50000, {1, two, [3]}), mc_split(lists:seq(1, 60000), [], []), mc_funs(50000, [fun(X) -> X + 1 end, fun erlang:abs/1, fun(X) -> {X} end], 0),
-        mc_try(30000, 0), mc_deep(100000), mc_maps(30000, #{}), mc_words(60000, []), mc_frames(20000, {a, b, c, d})],
+        mc_try(30000, 0), mc_deep(100000), mc_maps(30000, #{}), mc_words(60000, []), mc_frames(20000, {a, b, c, d}), mc_order(40000, [])],
     Me = self(),
     Echo = spawn_link(fun F() -> receive {N, P} -> P ! {N, self()}, F(); stop -> Me ! stopped end end),
     [receive {N, Echo} when N rem 2 =:= 0 -> ok; {N, _} -> ok end || N <- lists:seq(1, 20000), _ <- [Echo ! {N, Me}]],
@@ -1434,6 +1434,11 @@ machine_code_child() ->
     io:format("done ~w ~w~n", [erlang:phash2(R), [erlang:phash2(X) || X <- R]]),
     halt().
 
+%% Comparisons as values, with the constant on each side.
+mc_order(0, A) -> lists:usort(A);
+mc_order(N, A) ->
+    X = N rem 5, Y = N rem 3,
+    mc_order(N - 1, [{X, Y, X > 2, X >= 2, X < 2, X =< 2, 2 > X, 2 >= X, X =:= 2, X =/= 2, X > Y, X >= Y, X < Y, X =< Y} | case N rem 50 of 0 -> lists:usort(A); _ -> A end]).
 mc_loop(0, A) -> A;
 mc_loop(N, A) -> mc_loop(N - 1, (A bxor N) * 3 band 16#ffffffffffffff).
 mc_power(0, A) -> A;
