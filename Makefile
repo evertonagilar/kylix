@@ -60,8 +60,10 @@ vm: otp build/kylix_vm programs
 	@./build/kylix_vm --version
 
 # FAST=1 compiles with the rustc of this computer and without the profile: half of the time, for trying a change.
-build/kylix_vm: build/otp/.ready $(VM_SRCS)
+build/kylix_vm: build/otp/.ready $(VM_SRCS) boot/kylix_stencils.erl
 ifdef FAST
+	$(RUSTC) --edition 2021 -O -C codegen-units=1 -C panic=abort -C relocation-model=static --cfg stencils --crate-type=lib --emit=obj vm/kylix_vm.rs -o build/stencils.o
+	erlc -o build boot/kylix_stencils.erl && erl -noinput -pa build -eval 'kylix_stencils:main(["build/stencils.o", "build/stencils.bin"]), halt().'
 	$(RUSTC) --edition 2021 -O -C codegen-units=1 -C lto=fat vm/kylix_vm.rs -o $@
 else
 	docker build --target vm-program --output type=local,dest=build/vm .
@@ -377,6 +379,12 @@ test-tls: vm
 		{ timeout 100 $$1 -noinput -eval "kylix_tls_test:main([server,\"$$d\"])" & } && \
 		timeout 90 $$2 -noinput -eval "kylix_tls_test:main([client,\"$$d\"])"; } && \
 		run $(KYLIX_ERL) $(OTHER) && run $(OTHER) $(KYLIX_ERL)
+
+.PHONY: test-jit
+# The same suites with machine code for all that runs, instead of only what runs a lot, and with short turns.
+JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto test-tls test-emsbus test-kproxy test-kutils
+test-jit: vm
+	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
 test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-tls test-helper test-grammar test-ks test-flash test-types test-valid test-build test-kproxy test-kutils
 

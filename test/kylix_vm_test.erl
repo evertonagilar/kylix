@@ -1,5 +1,5 @@
 -module(kylix_vm_test).
--export([main/1, run/0, pools_child/0, target_child/0, programs_child/0, descriptor_child/0, undefined_function/3, ring_node/2, twice_of/1,
+-export([main/1, run/0, pools_child/0, target_child/0, programs_child/0, machine_code_child/0, descriptor_child/0, undefined_function/3, ring_node/2, twice_of/1,
          init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2,
          sup_init/1, worker_start/1]).
 
@@ -58,7 +58,8 @@ run(Wanted) ->
         {error_handler, fun test_error_handler/0},
         {raw_files, fun test_raw_files/0},
         {binary_growth, fun test_binary_growth/0},
-        {fun_targets, fun test_fun_targets/0}
+        {fun_targets, fun test_fun_targets/0},
+        {machine_code, fun test_machine_code/0}
     ],
     Tests = [Test || {Name, _} = Test <- All, Wanted(atom_to_list(Name))],
     lists:foreach(
@@ -1114,6 +1115,65 @@ test_fun_targets() ->
     [[{1, a}, {2, a}], [{2, b}, {1, b}]] = [[call_one(F, T) || F <- Order] || {T, Order} <- [{a, [F1, F2]}, {b, [F2, F1]}]],
     true = code:soft_purge(kylix_vm_test_version) orelse is_function(F1),
     ok.
+
+%% The same results without machine code, with it, and with it in all that a process does at the end of a turn.
+test_machine_code() ->
+    Erl = filename:join([code:root_dir(), "bin", "erl"]),
+    Run = fun(Jit) -> os:cmd("KYLIX_JIT=" ++ Jit ++ " " ++ Erl ++ " -pa " ++ filename:dirname(code:which(?MODULE)) ++ " -noinput -run kylix_vm_test machine_code_child 2>&1") end,
+    [Off, On, All, Log] = [Run(Jit) || Jit <- ["0", "1", "all", "log"]],
+    {"done" ++ _, On, All} = {Off, Off, Off},
+    match = re:run(Log, "jit: kylix_vm_test:mc_loop/2 \\d+ bytes", [{capture, none}]),
+    nomatch = re:run(Off ++ On, "jit:", [{capture, none}]),
+    ok.
+
+machine_code_child() ->
+    Text = binary:copy(<<"key = value; ">>, 3000),
+    %% An integer that grows out of the machine word, floats, atoms, tuples, lists of bytes and of terms, and binaries.
+    R = [mc_loop(200000, 0), mc_power(3000, 7), mc_power(3000, 1.0e-3), mc_states(100000, a), mc_scan(Text, 0, []), mc_utf(Text, <<>>),
+        mc_swap(50000, {1, two, [3]}), mc_split(lists:seq(1, 60000), [], []), mc_funs(50000, [fun(X) -> X + 1 end, fun erlang:abs/1, fun(X) -> {X} end], 0),
+        mc_try(30000, 0), mc_deep(100000), mc_maps(30000, #{}), mc_words(60000, []), mc_frames(20000, {a, b, c, d})],
+    Me = self(),
+    Echo = spawn_link(fun F() -> receive {N, P} -> P ! {N, self()}, F(); stop -> Me ! stopped end end),
+    [receive {N, Echo} when N rem 2 =:= 0 -> ok; {N, _} -> ok end || N <- lists:seq(1, 20000), _ <- [Echo ! {N, Me}]],
+    Echo ! stop,
+    receive stopped -> ok end,
+    io:format("done ~w ~w~n", [erlang:phash2(R), [erlang:phash2(X) || X <- R]]),
+    halt().
+
+mc_loop(0, A) -> A;
+mc_loop(N, A) -> mc_loop(N - 1, (A bxor N) * 3 band 16#ffffffffffffff).
+mc_power(0, A) -> A;
+mc_power(N, A) when is_float(A), abs(A) > 1.0e300 -> mc_power(N - 1, 1.5);
+mc_power(N, A) -> mc_power(N - 1, A * 3 - 1).
+mc_states(0, S) -> S;
+mc_states(N, S) -> mc_states(N - 1, case S of a -> b; b when N rem 7 =:= 0 -> a; b -> c; c -> {d, N}; {d, M} when M > N -> [N]; [_] -> a end).
+mc_scan(<<" = ", R/binary>>, N, A) -> mc_scan(R, N + 1, [N | A]);
+mc_scan(<<X:16, $;, R/bits>>, N, A) when X band 1 =:= 1 -> mc_scan(R, N + X, [X, A]);
+mc_scan(<<X:3, Y:5, R/bits>>, N, A) -> mc_scan(R, N + X * Y, A);
+mc_scan(<<>>, N, A) -> {N, A}.
+mc_utf(<<C/utf8, R/binary>>, A) -> mc_utf(R, <<A/binary, (C + 300)/utf8>>);
+mc_utf(<<>>, A) -> {byte_size(A), A}.
+mc_swap(0, T) -> T;
+mc_swap(N, {A, B, C}) when N rem 3 =:= 0 -> mc_swap(N - 1, {B, C, A});
+mc_swap(N, T) -> mc_swap(N - 1, setelement(N rem 3 + 1, T, {N, element(2, T) =:= two})).
+mc_split([H | T], A, B) when H rem 5 < 2 -> mc_split(T, [H | A], B);
+mc_split([H | T], A, B) -> mc_split(T, A, [H * 1000000007 * 1000000007 | B]);
+mc_split([], A, B) -> {lists:reverse(A), lists:sum(B), length(B)}.
+mc_funs(0, _, A) -> A;
+mc_funs(N, [F | Fs], A) -> R = F(N - 25000), mc_funs(N - 1, Fs ++ [F], case R of {X} -> A - X; X -> A + X end).
+mc_try(0, A) -> A;
+mc_try(N, A) -> mc_try(N - 1, try mc_fail(N) of X -> A + X catch throw:{t, X} -> A - X; error:badarith -> A + 1; _:{badmatch, X} -> A bxor X end).
+mc_fail(N) -> case N rem 4 of 0 -> throw({t, N}); 1 -> 1 / (N - N); 2 -> 0 = N; 3 -> N end.
+mc_deep(0) -> 0;
+mc_deep(N) -> 1 + mc_deep(N - 1).
+mc_maps(0, M) -> lists:sort(maps:to_list(M));
+mc_maps(N, M) -> K = N rem 50, mc_maps(N - 1, case M of #{K := {A, B}} -> M#{K := {A + N, [N | tl(B ++ [x])]}}; #{} -> M#{K => {N, [N, y, z]}} end).
+mc_words(0, A) -> [length(A) | lists:sublist(A, 50)];
+mc_words(N, A) -> mc_words(N - 1, [list_to_atom([$a + N rem 26]), N * 1.5, <<N:16>> | if N rem 1000 =:= 0 -> []; true -> A end]).
+mc_frames(0, T) -> T;
+mc_frames(N, T) -> X = mc_one(N, T), Y = mc_one(N + 1, X), Z = erlang:max(X, Y), mc_frames(N - 1, setelement(1, Z, [N | X =:= Y])).
+mc_one(N, {_, B, C, D}) when N band 1 =:= 0 -> {B, C, D, N};
+mc_one(N, T) -> list_to_tuple(lists:reverse(tuple_to_list(T)) -- [N]).
 
 twice_of(X) -> 2 * X.
 call_one(F, X) -> R = F(X), true = is_function(F), R.

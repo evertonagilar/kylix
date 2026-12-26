@@ -66,18 +66,31 @@ FROM scratch AS otp-runtime
 COPY --from=otp-tree /kylix/build/otp/ /
 COPY --from=odbc /odbcserver /lib/odbc-2.17.3/priv/bin/odbcserver
 
-# The VM is compiled twice. The first one counts what it executes while it compiles some modules, and with these counts
-# rustc puts together what runs together: about 10% faster. On an old C library, for the package to run in more systems.
-FROM rust:1-slim-bookworm AS vm
+# The pieces of machine code of the JIT: a module of the VM that rustc compiles apart, for boot/kylix_stencils.erl to take
+# them out of the object file. It has to be the same rustc as below: both see the same structures.
+FROM rust:1-slim-bookworm AS rust
 RUN rustup component add llvm-tools
 WORKDIR /kylix
 COPY vm/ vm/
 COPY --from=otp-runtime / build/otp/
+RUN rustc --edition 2021 -O -C codegen-units=1 -C panic=abort -C relocation-model=static --cfg stencils --crate-type=lib --emit=obj vm/kylix_vm.rs -o stencils.o
+
+FROM otp-base AS stencils
+WORKDIR /stencils
+COPY boot/kylix_stencils.erl ./
+COPY --from=rust /kylix/stencils.o ./
+RUN erlc kylix_stencils.erl && erl -noinput -eval 'kylix_stencils:main(["stencils.o", "stencils.bin"]), halt().'
+
+# The VM is compiled twice. The first one counts what it executes while it compiles some modules, and with these counts
+# rustc puts together what runs together: about 10% faster. On an old C library, for the package to run in more systems.
+FROM rust AS vm
+COPY --from=stencils /stencils/stencils.bin build/
 RUN set -e; rust() { rustc --edition 2021 -O -C codegen-units=1 -C lto=fat vm/kylix_vm.rs "$@"; }; \
     B=build/otp/erts-17.1.4/bin; mkdir -p $B out; \
     rust -C profile-generate=/profile -o $B/beam.smp; ln -s beam.smp $B/erlc; \
     for m in lists gb_trees io_lib_format; do KYLIX_TARGET=64MB $B/erlc -o out build/otp/lib/stdlib-8.1.3/src/$m.erl; done; \
     KYLIX_TARGET=8MB $B/erlc -o out build/otp/lib/stdlib-8.1.3/src/string.erl; \
+    KYLIX_JIT=0 KYLIX_TARGET=64MB $B/erlc -o out build/otp/lib/stdlib-8.1.3/src/lists.erl; \
     $(rustc --print sysroot)/lib/rustlib/*/bin/llvm-profdata merge -o vm.profdata /profile; \
     rust -C profile-use=/kylix/vm.profdata -o /usr/local/bin/kylix_vm
 
