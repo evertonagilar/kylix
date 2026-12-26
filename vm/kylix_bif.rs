@@ -8496,19 +8496,18 @@ pub mod inet_drv {
 
     const SOCK_FLAGS: c_int = 0o4000 | 0o2000000; // SOCK_NONBLOCK | SOCK_CLOEXEC
 
-    /// A socket stays in the network namespace where it was made, so the thread goes there only for this.
+    /// A socket stays in the network namespace where it was made. A thread goes there for this and ends: without
+    /// root, a thread may enter the network of a pod but not come back to the one of the machine.
     fn open_socket(netns: Option<&CStr>, domain: c_int, kind: c_int) -> Result<c_int, &'static str> {
         const CLONE_NEWNET: c_int = 0x4000_0000;
         let file = |path: &std::ffi::OsStr| std::fs::File::open(path).map_err(|e| posix(e.raw_os_error().unwrap_or(22)));
         let Some(name) = netns else { return Ok(unsafe { socket(domain, kind, 0) }) };
         let there = file(std::os::unix::ffi::OsStrExt::from_bytes(name.to_bytes()))?;
-        let here = file("/proc/thread-self/ns/net".as_ref())?;
-        if unsafe { setns(there.as_raw_fd(), CLONE_NEWNET) } < 0 { return Err(last()); }
-        let fd = unsafe { socket(domain, kind, 0) };
-        let result = if fd < 0 { Err(last()) } else { Ok(fd) };
-        // To go on in another network would be worse than to stop.
-        if unsafe { setns(here.as_raw_fd(), CLONE_NEWNET) } < 0 { std::process::abort(); }
-        result
+        std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
+            if unsafe { setns(there.as_raw_fd(), CLONE_NEWNET) } < 0 { return Err(last()); }
+            let fd = unsafe { socket(domain, kind, 0) };
+            if fd < 0 { Err(last()) } else { Ok(fd) }
+        }).map_err(|_| "enomem")?.join().unwrap_or(Err("einval"))
     }
     const MSG_NOSIGNAL: c_int = 0x4000;
     const POLLIN: i16 = 1;
@@ -9137,7 +9136,7 @@ pub mod inet_drv {
                     }
                     Ok(s)
                 }
-                ("plan", _) if v.len() == 2 => match port_program::plan(self, what, opts) {
+                ("plan", _) if v.len() == 2 => match if matches!(opts, [Term::Atom(a)] if self.atoms.get(*a) == "replace") { Err(port_program::replace(self, what)) } else { port_program::plan(self, what, opts) } {
                     Ok(p) => {
                         let mut s = Sock::new(Kind::Program, "plan", pid);
                         s.program = Some(p);
@@ -10620,17 +10619,38 @@ pub mod port_program {
         Some(out)
     }
 
+    /// The plan in a file without a name, for the new process.
+    fn plan_file(vm: &Vm, steps: &Term) -> Result<fs::File, c_int> {
+        use std::io::Write;
+        use std::os::fd::FromRawFd;
+        extern "C" { fn memfd_create(name: *const c_char, flags: u32) -> c_int; }
+        let bytes = encode(vm, steps).ok_or(0)?;
+        let fd = unsafe { memfd_create(c"plan".as_ptr(), 0) };
+        if fd < 0 { return Err(24); }
+        let mut file = unsafe { fs::File::from_raw_fd(fd) };
+        file.write_all(&bytes).map_err(|_| 12)?;
+        Ok(file)
+    }
+
+    /// The plan takes the place of this VM: the same process, with its terminal. It only returns if it cannot.
+    pub fn replace(vm: &Vm, steps: &Term) -> (u32, c_int) {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        match plan_file(vm, steps) {
+            Ok(file) => (0, Command::new("/proc/self/exe").arg0(PLAN).arg(file.as_raw_fd().to_string()).exec().raw_os_error().unwrap_or(5)),
+            Err(e) => (0, e),
+        }
+    }
+
     /// The program of a plan. The error is the step that failed and its number, or 0 for a wrong argument.
     pub fn plan(vm: &Vm, steps: &Term, opts: &[Term]) -> Result<Program, (u32, c_int)> {
-        use std::io::{Read, Write};
+        use std::io::Read;
         use std::os::fd::{AsRawFd, FromRawFd};
-        extern "C" { fn memfd_create(name: *const c_char, flags: u32) -> c_int; fn dup(fd: c_int) -> c_int; }
+        extern "C" { fn dup(fd: c_int) -> c_int; }
         let bad = (0, 0);
         let own = |fd| if fd < 0 { Err((0, 24)) } else { Ok(unsafe { OwnedFd::from_raw_fd(fd) }) };
-        let bytes = encode(vm, steps).ok_or(bad)?;
         // The two descriptors that the new process gets: no other program starts before they are closed.
-        let mut file = fs::File::from(own(unsafe { memfd_create(c"plan".as_ptr(), 0) })?);
-        file.write_all(&bytes).map_err(|_| (0, 12))?;
+        let file = plan_file(vm, steps).map_err(|e| (0, e))?;
         let (mut from, to) = std::io::pipe().map_err(|_| (0, 24))?;
         let told = own(unsafe { dup(to.as_raw_fd()) })?;
         drop(to);
@@ -10657,11 +10677,12 @@ pub mod port_program {
         use std::os::fd::FromRawFd;
         extern "C" { fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int; fn _exit(code: c_int) -> !; }
         let fds: Vec<c_int> = std::env::args().nth(1).unwrap_or_default().split(',').filter_map(|n| n.parse().ok()).collect();
-        let &[plan, told] = &fds[..] else { eprintln!("{PLAN}: only for the VM"); std::process::exit(1) };
+        // Without the second one, it took the place of the VM: there is nobody to tell.
+        let (plan, told) = match fds[..] { [plan, told] => (plan, told), [plan] => (plan, -1), _ => { eprintln!("{PLAN}: only for the VM"); std::process::exit(1) } };
         let mut data = vec![];
         // Out of the way of the numbers that the plan gives to its own files.
         let high = unsafe { fcntl(told, 1030, 512) }; // F_DUPFD_CLOEXEC
-        let told = if high >= 0 { unsafe { drop(OwnedFd::from_raw_fd(told)); } high } else { unsafe { fcntl(told, 2, 1); } told };
+        let told = if told < 0 { told } else if high >= 0 { unsafe { drop(OwnedFd::from_raw_fd(told)); } high } else { unsafe { fcntl(told, 2, 1); } told };
         let mut file = unsafe { fs::File::from_raw_fd(plan) };
         let _ = file.rewind().and_then(|_| file.read_to_end(&mut data));
         drop(file);
@@ -10677,6 +10698,7 @@ pub mod port_program {
         let mut r = Reader(&data);
         let mut results: Vec<i64> = vec![];
         let tell = |step: usize, value: c_int| {
+            if told < 0 { eprintln!("{PLAN}: step {step}: {}", std::io::Error::from_raw_os_error(value)); return; }
             let m = [(step as c_int).to_ne_bytes(), value.to_ne_bytes()].concat();
             unsafe { syscall(WRITE, told, m.as_ptr(), m.len()); }
         };
