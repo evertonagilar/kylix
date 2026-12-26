@@ -6,7 +6,7 @@
 #![cfg_attr(stencils, feature(rust_preserve_none_cc))]
 
 mod kylix_bif;
-use kylix_bif::{crypto_nif, dist, file_nif, inet_drv, packet_parser, port_program, tty_nif, zlib_nif, zstd_nif};
+use kylix_bif::{crypto_nif, dist, file_nif, inet_drv, packet_parser, port_program, socket_nif, tty_nif, zlib_nif, zstd_nif};
 
 use std::cell::RefCell;
 use std::cmp::{Ordering, Reverse};
@@ -3350,6 +3350,8 @@ pub enum Resource {
     Crypto(crypto_nif::State),
     /// A context or dictionary of the zstd module.
     Zstd(zstd_nif::State),
+    /// A socket of the prim_socket / socket module.
+    PrimSocket(Rc<RefCell<socket_nif::Sock>>),
     /// A raw file, until it is closed.
     File(RefCell<Option<std::fs::File>>),
     /// The bytes read ahead of a file.
@@ -4095,6 +4097,7 @@ const NIF_LIBS: &[(&str, &[(&str, usize)], fn(&mut Vm, u64, usize, &[Term]) -> R
     ("prim_file", file_nif::STUBS, file_nif::call),
     ("zlib", zlib_nif::STUBS, zlib_nif::call),
     ("zstd", zstd_nif::STUBS, zstd_nif::call),
+    ("prim_socket", socket_nif::STUBS, socket_nif::call),
     ("prim_buffer", file_nif::BUFFER_STUBS, file_nif::buffer),
     ("asn1rt_nif", kylix_bif::ASN1_STUBS, kylix_bif::asn1_nif),
 ];
@@ -5169,6 +5172,7 @@ pub struct Vm {
     pub aliases: IdMap<u64, (u64, AliasMode)>, // alias ref_id -> owner pid
     inet: inet_drv::Driver,
     pub sockets: HashMap<u64, inet_drv::Sock>,
+    pub prim_sockets: Vec<std::rc::Weak<RefCell<socket_nif::Sock>>>,
     /// Timers by time and reference, and the time of each reference.
     pub timers: BTreeMap<(Instant, u64), VmTimer>,
     pub timer_time: HashMap<u64, Instant>,
@@ -5261,6 +5265,7 @@ impl Vm {
             aliases: IdMap::default(),
             inet: Default::default(),
             sockets: HashMap::new(),
+            prim_sockets: Vec::new(),
             timers: BTreeMap::new(),
             timer_time: HashMap::new(),
             sleepers: BinaryHeap::new(),
@@ -5424,6 +5429,7 @@ impl Vm {
             kylix_bif::ets::owner_exited(self, pid);
             self.files.owner_exited(pid);
             self.zlib.retain(|_, z| !z.owned_by(pid));
+            socket_nif::owner_exited(self, pid);
         }
         let links = std::mem::take(&mut self.procs[idx].links);
         let mut monitored_by = BTreeMap::new();
