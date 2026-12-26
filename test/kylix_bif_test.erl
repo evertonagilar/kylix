@@ -80,6 +80,7 @@ run_all_groups() ->
         {erlang_conv, grp_erlang_conv()},
         {lists, grp_lists()},
         {lists_order, grp_lists_order()},
+        {comprehensions, grp_comprehensions()},
         {maps, grp_maps()},
         {sets, grp_sets()},
         {binary, grp_binary()},
@@ -235,6 +236,14 @@ grp_erlang_conv() ->
     ].
 
 %% Lists of any kind of value: which of the equal ones is kept, their order, and what is not a list.
+%% More than one value in each turn, and P <- [E], that gives a name to a value and makes no list.
+grp_comprehensions() ->
+    L = lists:nth(1, [[1, {a, 2}, {b, 3}, x]]), Y = length(L),
+    [[1, 2 || _ <- L], [X, Y || X <- L, _ <- [X]], #{X => 1, {X, z} => 2 || X <- L}, [V || X <- L, V <- [{X, Y}]], [{A, B} || {A, B} <- [{Y, 1}]],
+     [{A, B, Y} || X <- L, {A, B} <- [X]], << <<V>> || X <- L, {_, V} <- [X]>>, #{V => K || X <- L, {K, V} <- [X]}, [Z || X <- L, Z <- [X], is_tuple(Z)],
+     [{X, V, W} || X <- L, V <- [X], W <- [V, X]], [X || _ <- [L], X <- L], [Q || X <- L, Q <- [begin T = X, T end]], [V || {X, V} <- [{Y, 2}], X =:= 1],
+     safe(fun() -> [A || X <- L, {A, _} <:- [X]] end), safe(fun() -> [X || X <- L, V <- [atom_to_list(X)], V =/= []] end)].
+
 grp_lists_order() ->
     _ = rand:seed(exsss, {1, 2, 3}),
     Cases = [[order_value(rand:uniform(9)) || _ <- lists:seq(1, rand:uniform(30) - 1)] || _ <- lists:seq(1, 200)],

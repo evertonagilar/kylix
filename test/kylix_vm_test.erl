@@ -275,7 +275,7 @@ test_comprehension_scope() ->
 
 scope(L, Unused, N) ->
     R = {[X + N || X <- L], [K + N || K := _ <- #{3 => 4}], << <<(X + N)>> || <<X>> <= <<3, 4>> >>,
-         [{X + N, Y + N} || X <- [3] && Y <- [3]], #{X => X + N || X <- [3]}},
+         [{X + N, Y + N} || X <- [3] && Y <- [3]], #{X => X + N || X <- lists:droplast(L)}},
     true = Unused =:= unused,
     R.
 

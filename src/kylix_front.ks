@@ -2071,6 +2071,9 @@ expr_to_abs({fun_ext, L, M, F, A}) ->
     {'fun', L, {function, expr_to_abs(M), expr_to_abs(F), expr_to_abs(A)}};
 expr_to_abs({fun_e, L, none, Cs}) -> {'fun', L, {clauses, [clause_to_abs(C) || C <- Cs]}};
 expr_to_abs({fun_e, L, Name, Cs}) -> {named_fun, L, Name, [clause_to_abs(C) || C <- Cs]};
+%% With more than one value, what is there is a list of them.
+expr_to_abs({comp, L, list, [_, _ | _] = Es, Qs}) -> {lc, L, [expr_to_abs(E) || E <- Es], [qual_to_abs(L, Q) || Q <- Qs]};
+expr_to_abs({comp, L, map, [_, _ | _] = Fs, Qs}) -> {mc, L, [map_field_to_abs(L, F) || F <- Fs], [qual_to_abs(L, Q) || Q <- Qs]};
 expr_to_abs({comp, L, list, [E], Qs}) -> {lc, L, expr_to_abs(E), [qual_to_abs(L, Q) || Q <- Qs]};
 expr_to_abs({comp, L, bin, [E], Qs}) -> {bc, L, expr_to_abs(E), [qual_to_abs(L, Q) || Q <- Qs]};
 expr_to_abs({comp, L, map, [F], Qs}) -> {mc, L, map_field_to_abs(L, F), [qual_to_abs(L, Q) || Q <- Qs]};
@@ -2246,6 +2249,8 @@ abs_to_expr({'fun', L, {function, M, F, A}}) ->
     {fun_ext, abs_line(L), abs_to_expr(M), abs_to_expr(F), abs_to_expr(A)};
 abs_to_expr({'fun', L, {clauses, Cs}}) -> {fun_e, abs_line(L), none, [abs_to_clause(C) || C <- Cs]};
 abs_to_expr({named_fun, L, Name, Cs}) -> {fun_e, abs_line(L), Name, [abs_to_clause(C) || C <- Cs]};
+abs_to_expr({lc, L, Es, Qs}) when is_list(Es) -> {comp, abs_line(L), list, [abs_to_expr(E) || E <- Es], [abs_to_qual(Q) || Q <- Qs]};
+abs_to_expr({mc, L, Fs, Qs}) when is_list(Fs) -> {comp, abs_line(L), map, [abs_to_map_field(F) || F <- Fs], [abs_to_qual(Q) || Q <- Qs]};
 abs_to_expr({lc, L, E, Qs}) -> {comp, abs_line(L), list, [abs_to_expr(E)], [abs_to_qual(Q) || Q <- Qs]};
 abs_to_expr({bc, L, E, Qs}) -> {comp, abs_line(L), bin, [abs_to_expr(E)], [abs_to_qual(Q) || Q <- Qs]};
 abs_to_expr({mc, L, F, Qs}) -> {comp, abs_line(L), map, [abs_to_map_field(F)], [abs_to_qual(Q) || Q <- Qs]};

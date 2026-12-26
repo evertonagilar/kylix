@@ -1146,6 +1146,22 @@ lower_comp_loop(L, Kind, BodyEs, [{filter, FilterE} | RestQ], Env0, AccIR, St0) 
             {{case_e, L, [FIR], Clauses, case_clause}, St3}
     end;
 
+%% P <- [E] gives a name to a value: it needs no list and no loop.
+lower_comp_loop(L, Kind, BodyEs, [{gen, list, Strict, Pat, {cons, _, E, {nil, _}}} | RestQ], Env0, AccIR, St0) ->
+    {EIR, _, St1} = lower_expr(E, Env0, St0),
+    {PatIR, Env1, St2} = lower_pat(Pat, shadow([Pat], Env0), St1),
+    {InnerIR, St3} = lower_comp_loop(L, Kind, BodyEs, RestQ, visible(Env1), AccIR, St2),
+    case PatIR of
+        {p_var, V} -> {{bind, V, EIR, InnerIR}, St3};
+        _ ->
+            {Other, St4} = fresh_var(St3),
+            Skip = case Strict of
+                relaxed -> AccIR;
+                strict -> {call_ext, L, erlang, error, [{tuple, [{lit, badmatch}, {var, Other}]}]}
+            end,
+            {{case_e, L, [EIR], [{ir_clause, L, [PatIR], [], InnerIR}, {ir_clause, L, [{p_var, Other}], [], Skip}], case_clause}, St4}
+    end;
+
 %% List generator: P <- Src / P <:- Src
 lower_comp_loop(L, Kind, BodyEs, [{gen, list, Strict, Pat, SrcE} | RestQ], Env0, AccIR, St0) ->
     {SrcIR, _, St1} = lower_expr(SrcE, Env0, St0),
