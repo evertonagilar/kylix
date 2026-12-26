@@ -771,8 +771,9 @@ Criar um com várias chaves de uma vez (`#{a => 1, b => 2, ...}`, `maps:from_lis
 | Stack trace sob demanda | `raw_stack`, `cook` | A própria BEAM |
 | Comparação de átomos pelos 8 primeiros bytes | `cmp_atoms` | |
 | Código de máquina a partir de peças copiadas | `jit`, `stencils` | *Copy-and-patch* de Xu e Kjolstad, e o CPython |
-
 | BIFs que só devolvem um valor, chamadas do código de máquina | `direct`, `plain` | |
+| O laço continua no mesmo quadro | `way` | *Loop inversion* do GCC e do LLVM |
+| Escolha entre muitos valores por metades, no próprio código | `Do::Select` | Busca binária |
 | Páginas de blocos grandes usadas de novo como estão | `memory` | |
 | Cadeias `.filter().map()` em um laço só (`.ks`) | `kylix_ks` | *Fusion* do Haskell |
 
@@ -782,25 +783,26 @@ Medições de 26/12/2026, com `make bench`, contra o OTP 29.2.1 com JIT, em mili
 
 | Teste | OTP 29 | Kylix | Kylix ÷ OTP |
 | :--- | ---: | ---: | ---: |
-| Criar e encerrar processos | 8,0 | 3,7 | 0,5 |
-| Trocar mensagens | 11,0 | 6,1 | 0,5 |
+| Criar e encerrar processos | 8,4 | 3,8 | 0,5 |
+| Trocar mensagens | 11,0 | 6,1 | 0,6 |
 | Contas com floats | 3,9 | 2,3 | 0,6 |
-| Mapas pequenos | 2,5 | 1,6 | 0,6 |
-| Chamar um `gen_event` | 2,8 | 2,8 | 1,0 |
+| Mapas pequenos | 2,6 | 1,6 | 0,6 |
+| Chamar um `gen_event` | 2,8 | 2,9 | 1,0 |
 | Laço com inteiros | 0,9 | 1,2 | 1,3 |
-| Escolher por átomo (`case`) | 0,3 | 0,4 | 1,4 |
-| Alterar um record | 0,4 | 0,7 | 1,8 |
-| Percorrer um binário | 0,1 | 0,2 | 1,8 |
-| Lançar e capturar exceção | 2,2 | 4,9 | 2,2 |
+| Escolher por átomo (`case`) | 0,3 | 0,4 | 1,5 |
+| Alterar um record | 0,4 | 0,7 | 1,9 |
+| Lançar e capturar exceção | 2,2 | 4,7 | 2,1 |
+| `fib(25)` | 0,3 | 0,8 | 2,3 |
+| Percorrer um binário | 0,1 | 0,2 | 2,4 |
 | `term_to_binary` e a volta | 1,7 | 4,1 | 2,4 |
-| Construir um binário byte a byte | 0,5 | 1,3 | 2,8 |
-| ETS | 0,9 | 2,5 | 2,9 |
-| JSON | 0,4 | 1,5 | 3,3 |
-| Listas de caracteres (`string`) | 0,3 | 1,3 | 4,4 |
-| `io_lib:format` | 1,3 | 6,3 | 4,8 |
-| Somar uma lista com `lists:foldl` | 0,3 | 1,9 | 5,8 |
+| ETS | 0,9 | 2,3 | 2,6 |
+| Construir um binário byte a byte | 0,5 | 1,4 | 2,9 |
+| Somar uma lista com `lists:foldl` | 0,4 | 1,1 | 3,1 |
+| JSON | 0,5 | 1,4 | 3,1 |
+| Listas de caracteres (`string`) | 0,3 | 1,1 | 3,7 |
+| `io_lib:format` | 1,3 | 5,6 | 4,2 |
 
-Em 30 testes, a média geométrica é 1,9 vez mais lento (2,8 na versão 1.0.3, 3,4 na 1.0.2 e 3,9 na 1.0.1). O Kylix ganha onde evita cópias e perde onde o trabalho por elemento é mínimo: o contador de referências, que a BEAM oficial não tem, passa a ser a maior parte do custo.
+Em 30 testes, a média geométrica é 1,8 vez o tempo do OTP (2,8 na versão 1.0.3, 3,4 na 1.0.2 e 3,9 na 1.0.1). O Kylix ganha onde evita cópias e perde onde o trabalho por elemento é mínimo: o contador de referências, que a BEAM oficial não tem, passa a ser a maior parte do custo.
 
 Um teste isolado pode variar sem que o código mude. O caso mais forte era `maps:get` em mapas grandes, que ia de 2,5 a 3,8 ms com a mesma fonte. A causa era o acerto do processador ao prever desvios, e sumiu com a descida sem desvios. Ao medir uma mudança, olhe a média.
 
@@ -825,7 +827,7 @@ A VM tem, desde a versão 1.0.3, um JIT do tipo [copy-and-patch](https://arxiv.o
 ```mermaid
 flowchart LR
     V["kylix_vm.rs<br/>módulo stencils"] -->|"rustc --cfg stencils"| O["stencils.o"]
-    O -->|"boot/kylix_stencils.erl"| B["stencils.bin<br/>628 peças, 174 KB"]
+    O -->|"boot/kylix_stencils.erl"| B["stencils.bin<br/>629 peças, 174 KB"]
     B -->|"include_bytes!"| K["kylix_vm"]
 ```
 
@@ -833,7 +835,9 @@ flowchart LR
 
 **Registradores.** As peças usam a convenção de chamada `rust-preserve-none`, na qual ninguém guarda registradores para ninguém. O que todas usam fica sempre no mesmo lugar: os registradores X em `rdi`, os Y em `rsi`, o processo em `rdx`, as reduções em `rcx`, a VM em `r8` e a operação em `r9`. Só `kx_enter`, a entrada, salva os registradores do chamador, uma vez. Essa convenção ainda não é estável no Rust. Por isso, a compilação das peças, e só ela, usa `RUSTC_BOOTSTRAP=1`.
 
-**O que é escrito à mão.** `Maker` escreve direto em bytes as operações que mais aparecem no código: copiar, comparar com constante, testar o tipo, ler um elemento de tupla, `N + 1`, criar tuplas de até 8 elementos e trocar valores em um record de um dono só. Cada uma tem poucas instruções no caso comum, e o raro vai para uma rotina compartilhada (`kx_release`, `kx_cons`, `kx_tuple`, em assembly). Para escolher a forma mais curta, `make` guarda o que já sabe: que registradores têm só valores simples, inclusive os Y depois de uma chamada, e o tamanho do quadro.
+**O que é escrito à mão.** `Maker` escreve direto em bytes as operações que mais aparecem no código: copiar, comparar com constante, testar o tipo, ler um elemento de tupla, `N + 1`, criar tuplas de até 8 elementos e trocar valores em um record de um dono só, separar uma lista em cabeça e cauda, e escolher entre até 64 valores. Cada uma tem poucas instruções no caso comum, e o raro vai para uma rotina compartilhada (`kx_release`, `kx_cons`, `kx_tuple`, `kx_split`, `kx_uncons`, em assembly). Para escolher a forma mais curta, `make` guarda o que já sabe: que registradores têm só valores simples, inclusive os Y depois de uma chamada, e o tamanho do quadro.
+
+**O quadro de um laço.** Uma função que se chama por último devolvia o seu quadro e, no começo da volta seguinte, pedia outro igual. `way` procura o caminho do começo da função até onde ela pede o quadro. Se ele só testa registradores ou separa uma lista, `make` repete esses testes no fim do laço e continua no mesmo quadro. O caminho original fica para quando um teste falha. `lists:foldl` caiu de 298 para 217 instruções por elemento só com isso.
 
 **Retornos e chamadas.** O endereço de retorno guardado na pilha já traz a posição no código de máquina, em uma palavra. Uma chamada vai direto à função que já tem código.
 
@@ -852,18 +856,19 @@ flowchart LR
 
 | Programa | Sem JIT | Com JIT |
 | :--- | ---: | ---: |
-| Escolher por átomo (`case`) | 2,0 ms | 0,3 ms |
-| Laço com inteiros | 5,6 ms | 1,5 ms |
-| Alterar um record | 2,6 ms | 0,8 ms |
+| Escolher por átomo (`case`) | 2,1 ms | 0,3 ms |
+| Laço com inteiros | 5,6 ms | 1,2 ms |
+| Alterar um record | 2,6 ms | 0,7 ms |
+| `lists:foldl` | 4,0 ms | 1,1 ms |
 | Percorrer um binário | 0,7 ms | 0,2 ms |
-| `lists:foldl` | 4,0 ms | 1,8 ms |
-| JSON | 2,3 ms | 1,5 ms |
-| `io_lib:format` | 7,0 ms | 6,3 ms |
-| Compilar `lists` repetidas vezes na mesma VM | 163 ms | 121 ms |
-| Compilar `lists` uma vez | 420 ms | 390 ms |
-| O mesmo, com 8 MB | 800 ms | 820 ms |
+| `fib(25)` | 2,2 ms | 0,8 ms |
+| JSON | 2,3 ms | 1,4 ms |
+| `io_lib:format` | 7,0 ms | 5,4 ms |
+| Compilar `lists` repetidas vezes na mesma VM | 163 ms | 115 ms |
+| Compilar `lists` uma vez | 430 ms | 390 ms |
+| O mesmo, com 8 MB | 820 ms | 830 ms |
 
-Cálculo puro fica de 2 a 7 vezes mais rápido, e a média dos 30 testes cai 32%. O compilador ganha 26% depois de aquecido. Em uma compilação avulsa o ganho é pequeno, porque a maior parte do tempo passa antes que as funções mereçam código. Com 8 MB, a troca de páginas domina e o JIT não ajuda.
+Cálculo puro fica de 2 a 6 vezes mais rápido, e a média dos 30 testes cai 38%. O compilador ganha 29% depois de aquecido. Em uma compilação avulsa o ganho é pequeno, porque a maior parte do tempo passa antes que as funções mereçam código. Com 8 MB, a troca de páginas domina e o JIT não ajuda.
 
 **Para investigar:** `KYLIX_JIT=0` desliga, `KYLIX_JIT=log` mostra cada função traduzida e `KYLIX_JIT=all` traduz tudo à primeira vista, com vezes de 97 chamadas. O `make test-jit` roda as suítes nesse último modo. Em outros processadores que não o x86-64, a VM só interpreta.
 
@@ -871,7 +876,7 @@ Cálculo puro fica de 2 a 7 vezes mais rápido, e a média dos 30 testes cai 32%
 
 Medições de 26/12/2026, para escolher o próximo trabalho. As contagens e a memória são da versão 1.0.3, com a VM instrumentada e sem JIT. O compilador aqui é o próprio Kylix compilando `lists` e `erl_scan`; o ems-bus é o teste `test-emsbus-vm`, com pouca carga.
 
-**A distância em um programa real.** O mesmo compilador leva cerca de 31 ms por módulo no Erlang oficial e 121 ms no Kylix 1.0.4 (165 ms na 1.0.3): 3,9 vezes. É mais do que a média dos 30 testes (1,9), que inclui os casos em que o Kylix ganha.
+**A distância em um programa real.** O mesmo compilador leva cerca de 31 ms por módulo no Erlang oficial e 115 ms no Kylix 1.0.4 (165 ms na 1.0.3): 3,7 vezes. É mais do que a média dos 30 testes (1,8), que inclui os casos em que o Kylix ganha.
 
 **O custo é o número de instruções.** O processador usado nas medições executa de 5 a 6 instruções por ciclo no código do Kylix, perto do seu máximo. Ele quase nunca espera pela memória ou erra um desvio. O que torna um programa mais rápido é executar menos instruções. O `perf` por ciclos engana aqui: a amostra cai na instrução que termina depois da lenta. Duas vezes ele apontou uma espera que, corrigida, não mudou o tempo. O que funciona:
 
@@ -879,7 +884,7 @@ Medições de 26/12/2026, para escolher o próximo trabalho. As contagens e a me
 - o `gdb` executando uma instrução por vez, para listar todas as de uma volta do laço;
 - contar por que o código de máquina é deixado: cada saída custa perto de 20 ns. Foi assim que `is_integer/3`, os números de 6 bits do `base64` e 80 BIFs apareceram.
 
-Instruções por elemento, antes e depois: `lists:foldl`, de 385 a 297; `[X * 2 || X <- L]`, de 259 a 135; `S#st{a = A + 1, b = B + A}`, de 324 a 120.
+Instruções por elemento, antes e depois: `lists:foldl`, de 385 a 184; `[X * 2 || X <- L]`, de 259 a 136; `S#st{a = A + 1, b = B + A}`, de 324 a 120.
 
 **O que foi tentado e não ficou:** escrever um termo com uma instrução de 16 bytes, páginas grandes do sistema, observar mais vezes quem está executando, e uma peça para ler várias chaves de um mapa de uma vez. Nenhum deu ganho, e o último ficou 4% mais lento do que a busca que já existia.
 

@@ -252,7 +252,7 @@ Para desfazer, apague os cinco links de `~/.local/bin` e o link `~/.local/lib/er
 ### Onde o Kylix fica atrás
 
 - **Um único núcleo e só Linux x86-64.** A VM não escala em múltiplos núcleos (para usar vários núcleos, é preciso subir vários processos do SO) e não roda em macOS, Windows, ARM64 nem Alpine (`musl`).
-- **Velocidade de CPU pura.** O JIT do Kylix trata só os casos comuns, e laços intensivos em CPU ficam atrás da BEAM oficial e da JVM HotSpot (em [LISTAS.md](docs/LISTAS.md), percorrer 1.000 itens leva 4,7 µs no Kylix contra 0,77 µs no Erlang 29).
+- **Velocidade de CPU pura.** O JIT do Kylix trata só os casos comuns, e laços intensivos em CPU ficam atrás da BEAM oficial e da JVM HotSpot (em [LISTAS.md](docs/LISTAS.md), percorrer 1.000 itens leva 2,0 µs no Kylix contra 0,8 µs no Erlang 29).
 - **Ecossistema e NIFs nativos.** Ecossistema menor que Python, Java, Ruby e Elixir; não carrega NIFs em C arbitrários de terceiros e ainda faltam `socket`, `net` e `zstd`.
 - **Ergonomia e observabilidade.** Herda as peculiaridades sintáticas do Erlang (`"..."` como lista, variáveis maiúsculas, separadores `;`/`,`/`.` e ferramentas de IDE menos maduras) e ainda não suporta `trace`, `seq_trace` nem `system_monitor`.
 

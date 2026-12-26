@@ -62,19 +62,19 @@ Bytes por lista, medidos no processo, já com 9 bytes da lista que guarda todas 
 | 30 letras | 119 | 103 | 496 |
 | 100 letras | 377 | 231 | 1.616 |
 
-Tempo. "Antes" é a VM com uma célula por elemento:
+Tempo. "Antes" é a VM com uma célula por elemento, sem JIT, medida quando as listas mudaram. As outras duas colunas são de 26/12/2026, com o Kylix 1.0.4 e o OTP 29.2.1, na mesma máquina:
 
-| Operação | Antes | Agora | Erlang 29 |
+| Operação | Antes | Kylix 1.0.4 | Erlang 29 |
 |---|---|---|---|
-| `A ++ B`, 1000 + 1000 | 17 µs | 1,6 µs | 1,7 µs |
-| `Acc ++ [X]`, 10.000 vezes | 919 ms | 6,9 ms | 77 ms |
-| Ler uma lista de 1000 | 17,5 µs | 4,7 µs | 0,77 µs |
-| Criar, mapear e somar, 1 elemento | 142 ns | 58 ns | 15 ns |
-| Idem, 1 milhão, por elemento | 75 ns | 26 ns | 35 ns |
+| `A ++ B`, 1000 + 1000 | 17 µs | 1,9 µs | 0,9 µs |
+| `Acc ++ [X]`, 10.000 vezes | 919 ms | 7,2 ms | 45 ms |
+| Ler uma lista de 1000 | 17,5 µs | 2,0 µs | 0,8 µs |
+| Criar, mapear e somar, 1 elemento | 142 ns | 27 ns | 6 ns |
+| Idem, 1 milhão, por elemento | 75 ns | 12 ns | 13 ns |
 
 Parte do ganho na leitura não vem das listas. O interpretador gravava um termo em partes e o lia de uma vez, e o processador esperava a cada passo. Agora ele move os termos em duas metades de 8 bytes.
 
-A outra parte vem do compilador, que deixou de criar um quadro na pilha para funções que não chamam ninguém. O laço de leitura caiu de 11 instruções para 4. Ver [Registradores e quadro na pilha](ARQUITETURA.md#registradores-e-quadro-na-pilha) e [Quadros com contador](ARQUITETURA.md#64-quadros-com-contador).
+A outra parte vem do compilador, que deixou de criar um quadro na pilha para funções que não chamam ninguém. O laço de leitura caiu de 11 instruções para 4. O JIT, que veio depois, reduziu o resto. Ver [Registradores e quadro na pilha](ARQUITETURA.md#registradores-e-quadro-na-pilha) e [Quadros com contador](ARQUITETURA.md#64-quadros-com-contador).
 
 ## Limites
 
