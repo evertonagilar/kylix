@@ -79,6 +79,7 @@ run_all_groups() ->
         {erlang_struct, grp_erlang_struct()},
         {erlang_conv, grp_erlang_conv()},
         {lists, grp_lists()},
+        {lists_order, grp_lists_order()},
         {maps, grp_maps()},
         {sets, grp_sets()},
         {binary, grp_binary()},
@@ -232,6 +233,31 @@ grp_erlang_conv() ->
         safe(fun() -> list_to_binary([1, 2, 3]) end),
         safe(fun() -> binary_to_list(<<1, 2, 3>>) end)
     ].
+
+%% Lists of any kind of value: which of the equal ones is kept, their order, and what is not a list.
+grp_lists_order() ->
+    _ = rand:seed(exsss, {1, 2, 3}),
+    Cases = [[order_value(rand:uniform(9)) || _ <- lists:seq(1, rand:uniform(30) - 1)] || _ <- lists:seq(1, 200)],
+    [safe(fun() -> lists:F(L) end) || F <- [sort, usort, flatten], L <- [improper([b, a]) | Cases]]
+        ++ [safe(fun() -> lists:F(At, [{K, I} || {I, K} <- lists:enumerate(L)]) end)
+            || F <- [keysort, ukeysort], At <- [0, 1, 2, 3], L <- Cases]
+        ++ [safe(fun() -> lists:sort([{K, I} || {I, K} <- lists:enumerate(L)]) end) || L <- Cases]
+        ++ [safe(fun() -> lists:keyfind(K, 1, [{E} || E <- L]) end) || L <- Cases, K <- [1, 1.0, a, {1, 1}]]
+        ++ [safe(fun() -> length(lists:usort(lists:seq(20000, 1, -1))) end),
+            safe(fun() -> lists:keysort(1, [{1}, b]) end),
+            safe(fun() -> lists:flatten([1 | improper([[2]])]) end)].
+
+improper(L) -> lists:foldl(fun(X, Rest) -> [X | Rest] end, binary_to_atom(<<"end">>), L).
+
+order_value(1) -> rand:uniform(5) * 1.0;
+order_value(2) -> lists:nth(rand:uniform(4), [a, b, ab, c]);
+order_value(3) -> <<(rand:uniform(3))>>;
+order_value(4) -> {rand:uniform(3), 1.0};
+order_value(5) -> {1, 1};
+order_value(6) -> 1 bsl 70 + rand:uniform(2);
+order_value(7) -> [rand:uniform(2), [[], a]];
+order_value(8) -> [];
+order_value(9) -> rand:uniform(5).
 
 grp_lists() ->
     [

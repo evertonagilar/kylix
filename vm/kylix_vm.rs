@@ -4333,9 +4333,20 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
 // 5. Processes, Stack Frames & Virtual Machine State
 // ============================================================================
 
+/// Where a call returns to: a module and an instruction, in one word. None is 0.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Return(std::num::NonZeroU64);
+
+impl Return {
+    #[inline(always)]
+    pub fn to(mod_id: usize, pc: usize) -> Option<Return> { std::num::NonZeroU64::new((mod_id as u64 + 1) << 32 | pc as u64).map(Return) }
+    #[inline(always)]
+    pub fn at(self) -> (usize, usize) { ((self.0.get() >> 32) as usize - 1, self.0.get() as u32 as usize) }
+}
+
 #[derive(Clone, Debug)]
 pub struct Frame {
-    pub saved_cp: Option<(usize, usize)>,
+    pub saved_cp: Option<Return>,
     pub base: usize, // previous cur_base into proc.y_stack
     pub size: u32, // previous cur_size
     /// How many more frames are below that differ only in the base, `size` less each time.
@@ -4350,7 +4361,7 @@ impl Process {
         (self.cur_base, self.cur_size) = (self.y_stack.len(), size);
         if let Some(f) = self.frames.last_mut() {
             if f.base + old == base && f.size as usize == old && f.again < u32::MAX
-                && matches!((&f.saved_cp, &self.cp), (Some(a), Some(b)) if a.1 == b.1 && a.0 == b.0) {
+                && f.saved_cp == self.cp && self.cp.is_some() {
                 (f.base, f.again) = (base, f.again + 1);
                 self.cp = None;
                 return;
@@ -4360,7 +4371,7 @@ impl Process {
         // SAFETY: there is room for one more, and all of it is written.
         unsafe {
             let f = self.frames.as_mut_ptr().add(self.frames.len());
-            copy_words(&self.cp, &raw mut (*f).saved_cp);
+            (&raw mut (*f).saved_cp).write(self.cp);
             (&raw mut (*f).base).write(base);
             (&raw mut (*f).size).write(old as u32);
             (&raw mut (*f).again).write(0);
@@ -4379,12 +4390,12 @@ impl Process {
             let n = self.frames.len();
             let last = self.frames.as_mut_ptr().wrapping_add(n).wrapping_sub(1);
             if n > 0 && (*last).base + old == base && (*last).size as usize == old && (*last).again < u32::MAX
-                && matches!((&(*last).saved_cp, &self.cp), (Some(a), Some(b)) if a.1 == b.1 && a.0 == b.0) {
+                && (*last).saved_cp == self.cp && self.cp.is_some() {
                 ((*last).base, (*last).again) = (base, (*last).again + 1);
             } else {
                 if n == self.frames.capacity() { return false; }
                 let f = last.wrapping_add(1);
-                copy_words(&self.cp, &raw mut (*f).saved_cp);
+                (&raw mut (*f).saved_cp).write(self.cp);
                 (&raw mut (*f).base).write(base);
                 (&raw mut (*f).size).write(old as u32);
                 (&raw mut (*f).again).write(0);
@@ -4400,8 +4411,7 @@ impl Process {
     #[inline(always)]
     fn pop_frame(&mut self) -> bool {
         let Some(f) = self.frames.last_mut() else { return false };
-        // SAFETY: both are return addresses.
-        unsafe { copy_words(&f.saved_cp, &mut self.cp); }
+        self.cp = f.saved_cp;
         (self.cur_base, self.cur_size) = (f.base, f.size as usize);
         if f.again > 0 { (f.base, f.again) = (f.base - f.size as usize, f.again - 1); } else { self.frames.pop(); }
         true
@@ -4426,7 +4436,7 @@ pub struct Process {
     pub cur_size: usize,
     pub mod_id: usize,
     pub pc: usize,
-    pub cp: Option<(usize, usize)>,
+    pub cp: Option<Return>,
     pub mailbox: VecDeque<Term>,
     pub recv_pos: usize,
     pub recv_deadline: Option<Instant>,
@@ -4655,12 +4665,12 @@ pub struct Vm {
     pub flush_at_end: bool,
     pub port_data: HashMap<u64, Term>,
     pub next_ref: u64,
-    pub ets_tables: HashMap<u64, kylix_bif::ets::Table>,
+    pub ets_tables: IdMap<u64, kylix_bif::ets::Table>,
     pub ets_by_name: HashMap<AtomId, u64>,
     pub registered: HashMap<AtomId, u64>,
     /// The functions made by name, each one once.
     exported: IdMap<(AtomId, AtomId, usize), Term>,
-    pub aliases: HashMap<u64, (u64, AliasMode)>, // alias ref_id -> owner pid
+    pub aliases: IdMap<u64, (u64, AliasMode)>, // alias ref_id -> owner pid
     inet: inet_drv::Driver,
     pub sockets: HashMap<u64, inet_drv::Sock>,
     /// Timers by time and reference, and the time of each reference.
@@ -4744,11 +4754,11 @@ impl Vm {
             flush_at_end: true,
             port_data: HashMap::new(),
             next_ref: 1,
-            ets_tables: HashMap::new(),
+            ets_tables: IdMap::default(),
             ets_by_name: HashMap::new(),
             registered: HashMap::new(),
             exported: IdMap::default(),
-            aliases: HashMap::new(),
+            aliases: IdMap::default(),
             inet: Default::default(),
             sockets: HashMap::new(),
             timers: BTreeMap::new(),
@@ -5560,7 +5570,7 @@ impl Vm {
             // Pop frame
             if self.procs[proc_idx].pop_frame() {
                 self.procs[proc_idx].y_stack.truncate(base);
-                if let Some((rmod, rpc)) = self.procs[proc_idx].cp {
+                if let Some((rmod, rpc)) = self.procs[proc_idx].cp.map(Return::at) {
                     self.procs[proc_idx].mod_id = rmod;
                     self.procs[proc_idx].pc = rpc;
                 }
@@ -5592,7 +5602,7 @@ impl Vm {
     /// Return addresses of a process, innermost first, starting at the current instruction.
     pub fn code_addresses(&self, proc_idx: usize) -> Vec<(usize, usize)> {
         let p = &self.procs[proc_idx];
-        let returns = p.cp.into_iter().chain(p.frames.iter().rev().filter_map(|f| f.saved_cp));
+        let returns = p.cp.into_iter().chain(p.frames.iter().rev().filter_map(|f| f.saved_cp)).map(Return::at);
         // Of a function that calls itself from the same place, only the last call.
         let mut last = (usize::MAX, 0);
         std::iter::once((p.mod_id, p.pc)).chain(returns).filter(|r| std::mem::replace(&mut last, *r) != *r)
@@ -5782,7 +5792,7 @@ impl Vm {
                 4 => {
                     budget = budget.saturating_sub(1);
                     let ret_pc = self.procs[proc_idx].pc;
-                    self.procs[proc_idx].cp = Some((mod_id, ret_pc));
+                    self.procs[proc_idx].cp = Return::to(mod_id, ret_pc);
                     jump_lbl!(instr.args[1]);
                 }
                 // call_last Arity Label Deallocate
@@ -6712,7 +6722,7 @@ impl Vm {
     fn enter(&mut self, proc_idx: usize, mod_id: usize, pc: usize, args: Vec<Term>, tail: Tail) {
         if let Tail::Last(n) = tail { self.do_deallocate(proc_idx, n); }
         let p = &mut self.procs[proc_idx];
-        if tail == Tail::No { p.cp = Some((p.mod_id, p.pc)); }
+        if tail == Tail::No { p.cp = Return::to(p.mod_id, p.pc); }
         for (x, a) in p.x.iter_mut().zip(args) { *x = a; }
         (p.mod_id, p.pc) = (mod_id, pc);
     }
@@ -6820,7 +6830,7 @@ impl Vm {
 
     fn do_return(&mut self, proc_idx: usize) -> Option<StepOutcome> {
         let p = &mut self.procs[proc_idx];
-        if let Some((rmod, rpc)) = p.cp.take() {
+        if let Some((rmod, rpc)) = p.cp.take().map(Return::at) {
             p.mod_id = rmod;
             p.pc = rpc;
             None
@@ -7196,13 +7206,6 @@ const fn kinds(list: &[u8]) -> u32 {
 /// moves terms like this. In pieces, the processor would wait at each move: it can not read at once
 /// what was written in parts a moment before.
 type Raw = [u64; 2];
-
-/// Copy something word by word, for the same reason.
-#[inline(always)]
-unsafe fn copy_words<T: Copy>(from: *const T, to: *mut T) {
-    type Word = std::mem::MaybeUninit<u64>;
-    for i in 0..std::mem::size_of::<T>() / 8 { (to as *mut Word).add(i).write_volatile((from as *const Word).add(i).read_volatile()); }
-}
 
 impl Term {
     #[inline(always)]
@@ -8160,9 +8163,9 @@ impl Vm {
                 put_raw!(o.c, t);
                 next!()
             }}; }
-            macro_rules! call { () => {{ (*p).cp = Some((mod_id, (*ip).pc() + 1)); ip = function!(); count!() }}; }
+            macro_rules! call { () => {{ (*p).cp = Return::to(mod_id, (*ip).pc() + 1); ip = function!(); count!() }}; }
             macro_rules! ret { () => {{
-                let Some((m, pc)) = (*p).cp.take() else { stop!(Stop::Done) };
+                let Some((m, pc)) = (*p).cp.take().map(Return::at) else { stop!(Stop::Done) };
                 module!(m);
                 ip = (*code).op(pc);
                 continue;
@@ -8276,6 +8279,7 @@ impl Vm {
                             l = Link { version: self.code_version, module: 0, label: 0, op: std::ptr::null(), bif: None };
                             let native = kylix_bif::is_native(self, m, f, arity);
                             if native { l.bif = kylix_bif::direct(self.atoms.get(m), self.atoms.get(f), arity); }
+                            else if !self.replaced(m, f, arity) { l.bif = kylix_bif::quick(self.atoms.get(m), self.atoms.get(f), arity); }
                             let found = if native { None } else { self.resolve_export(m, f, arity) };
                             if let Some((id, label)) = found {
                                 l.module = id as u32;
@@ -8293,7 +8297,7 @@ impl Vm {
                             next!()
                         }
                         if l.op.is_null() { slow!(); }
-                        match o.flag { 0 => (*p).cp = Some((mod_id, o.b as usize + 1)), 1 => {} _ => deallocate!() }
+                        match o.flag { 0 => (*p).cp = Return::to(mod_id, o.b as usize + 1), 1 => {} _ => deallocate!() }
                         module!(l.module as usize);
                         ip = l.op;
                         count!()
@@ -8321,7 +8325,7 @@ impl Vm {
                                 let Some((to, label)) = self.resolve_export(*module, *func, *arity) else { slow!() };
                                 let entry = self.function(to, label);
                                 constants!();
-                                match o.flag { 0 => (*p).cp = Some((mod_id, o.b as usize + 1)), 1 => {} _ => deallocate!() }
+                                match o.flag { 0 => (*p).cp = Return::to(mod_id, o.b as usize + 1), 1 => {} _ => deallocate!() }
                                 module!(to);
                                 ip = entry;
                                 count!()
@@ -8341,7 +8345,7 @@ impl Vm {
                             constants!();
                             (&(*code).links).get_unchecked(o.c as usize).set(l);
                         }
-                        match o.flag { 0 => (*p).cp = Some((mod_id, o.b as usize + 1)), 1 => {} _ => deallocate!() }
+                        match o.flag { 0 => (*p).cp = Return::to(mod_id, o.b as usize + 1), 1 => {} _ => deallocate!() }
                         module!(to);
                         ip = l.op;
                         count!()
@@ -8385,7 +8389,7 @@ impl Vm {
                             let h = take_raw!(o.a());
                             l = list::cons(h, l).raw();
                             deallocate!();
-                            match (*p).cp {
+                            match (*p).cp.map(Return::at) {
                                 Some((m, pc)) if m == mod_id && (*code).op(pc) == ip && *budget > 1 => *budget -= 1,
                                 to => break to,
                             }
@@ -9630,7 +9634,7 @@ mod jit {
                 slot = slot.add(1);
             }
             let f = p.frames.as_mut_ptr().add(p.frames.len() - 1);
-            copy_words(&(*f).saved_cp, &mut p.cp);
+            p.cp = (*f).saved_cp;
             (p.cur_base, p.cur_size) = ((*f).base, (*f).size as usize);
             if (*f).again > 0 { ((*f).base, (*f).again) = ((*f).base - (*f).size as usize, (*f).again - 1); } else { p.frames.set_len(p.frames.len() - 1); }
             start.add(p.cur_base)
@@ -9648,13 +9652,13 @@ mod jit {
         }}; }
         #[inline(always)]
         unsafe fn set_cp(p: *mut Process, m: usize, pc: usize) {
-            std::ptr::write(&raw mut (*p).cp, Some((m, pc)));
+            (*p).cp = Return::to(m, pc);
         }
         piece!(op_return [LEAVE] |x, y, p, budget, vm, z| {
             // The last function of all has nowhere to return to, and code that was replaced has to be prepared again.
             let frames = &(*p).frames;
             let cp = if LEAVE == 1 { &(*frames.as_ptr().add(frames.len() - 1)).saved_cp } else { &(*p).cp };
-            let Some((m, pc)) = *cp else { slow!() };
+            let Some((m, pc)) = cp.map(Return::at) else { slow!() };
             let Some(c) = &(*(&(*vm).modules).as_ptr().add(m)).compact else { slow!() };
             if LEAVE == 1 { y = free_frame(p); }
             (*p).cp = None;
@@ -9672,7 +9676,7 @@ mod jit {
                 let from = at::<A>(x, y, o.a());
                 let Some(words) = cell(Term::load(from), Term::load(x)) else { slow!() };
                 let frames = &(*p).frames;
-                let Some((m2, pc)) = (*frames.as_ptr().add(frames.len() - 1)).saved_cp else { slow!() };
+                let Some((m2, pc)) = (*frames.as_ptr().add(frames.len() - 1)).saved_cp.map(Return::at) else { slow!() };
                 let Some(c) = &(*(&(*vm).modules).as_ptr().add(m2)).compact else { slow!() };
                 take::<A>(from);
                 let l = make_cell(words);

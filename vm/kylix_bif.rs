@@ -547,7 +547,9 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
         ("lists", "member", 2) => |_, _, a| guard_bool(items(&a[1])?.any(|x| term_eq_exact(&x, &a[0]))),
         ("lists", "keyfind", 3) => |_, _, a| {
             let Term::Int(at @ 1..) = a[1] else { return None };
-            let found = items(&a[2])?.find(|x| matches!(&**x, Term::Tuple(t) if t.get(at as usize - 1).is_some_and(|k| term_eq_arith(k, &a[0]))));
+            // Most keys are known to be equal or not with no more than a look.
+            let same = |k: &Term| match (k, &a[0]) { (Term::Int(k), Term::Int(n)) => k == n, (Term::Atom(k), Term::Atom(n)) => k == n, (k, n) => term_eq_arith(k, n) };
+            let found = items(&a[2])?.find(|x| matches!(&**x, Term::Tuple(t) if t.get(at as usize - 1).is_some_and(same)));
             found.map(|x| (*x).clone()).or(guard_bool(false))
         },
         ("lists", "keymember", 3) => named!(bif_lists, "keymember"),
@@ -604,6 +606,48 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
         ("atomics", "add", 3) | ("counters", "add", 3) => |vm, _, a| bif_atomics(vm, "atomics", "add", a)?.ok(),
         ("atomics", "add_get", 3) => |vm, _, a| bif_atomics(vm, "atomics", "add_get", a)?.ok(),
         ("atomics", "put", 3) | ("counters", "put", 3) => |vm, _, a| bif_atomics(vm, "atomics", "put", a)?.ok(),
+        _ => return None,
+    };
+    Some(bif)
+}
+
+/// Functions of OTP that are in Erlang and take much less time here. This does the common case, and for any other, as
+/// an error or a list that would keep the other processes waiting, it gives None: the one in Erlang runs then.
+pub fn quick(module: &str, function: &str, arity: usize) -> Option<Direct> {
+    const MOST: usize = 10_000;
+    fn list(t: &Term) -> Option<Vec<Term>> { if list::length(t)? > MOST { None } else { t.to_vec() } }
+    /// The key of `keysort` and the like, from 0.
+    fn key(at: &Term, v: &[Term]) -> Option<usize> {
+        let Term::Int(at @ 1..) = *at else { return None };
+        v.iter().all(|x| matches!(x, Term::Tuple(t) if t.len() >= at as usize)).then_some(at as usize - 1)
+    }
+    fn of(t: &Term, key: usize) -> &Term { if let Term::Tuple(t) = t { &t[key] } else { unreachable!() } }
+    fn cmp(a: &Term, b: &Term) -> Ordering { if let (Term::Int(a), Term::Int(b)) = (a, b) { a.cmp(b) } else { term_cmp(a, b, false) } }
+    /// In order, and the same list if it already was.
+    fn sorted(whole: &mut Term, mut v: Vec<Term>, once: bool, cmp: impl Fn(&Term, &Term) -> Ordering) -> Option<Term> {
+        if v.windows(2).all(|w| { let c = cmp(&w[0], &w[1]); c.is_lt() || !once && c.is_eq() }) { return Some(take(whole)); }
+        v.sort_by(&cmp);
+        if once { v.dedup_by(|b, a| cmp(a, b).is_eq()); }
+        Some(Term::list(v))
+    }
+    let bif: Direct = match (module, function, arity) {
+        ("lists", "sort", 1) => |_, _, a| { let v = list(&a[0])?; sorted(&mut a[0], v, false, cmp) },
+        ("lists", "usort", 1) => |_, _, a| { let v = list(&a[0])?; sorted(&mut a[0], v, true, cmp) },
+        ("lists", "keysort", 2) => |_, _, a| { let v = list(&a[1])?; let k = key(&a[0], &v)?; sorted(&mut a[1], v, false, |a, b| cmp(of(a, k), of(b, k))) },
+        ("lists", "ukeysort", 2) => |_, _, a| { let v = list(&a[1])?; let k = key(&a[0], &v)?; sorted(&mut a[1], v, true, |a, b| cmp(of(a, k), of(b, k))) },
+        ("lists", "flatten", 1) => |_, _, a| {
+            fn flat(t: &Term, out: &mut Vec<Term>, depth: usize) -> Option<()> {
+                for x in items(t)? {
+                    match &*x { Term::Nil => {} Term::Cons(_) if depth > 0 => flat(&x, out, depth - 1)?, Term::Cons(_) => return None, x => out.push(x.clone()) }
+                    if out.len() > MOST { return None; }
+                }
+                Some(())
+            }
+            if !items(&a[0])?.any(|x| x.is_list()) { return Some(take(&mut a[0])); }
+            let mut out = vec![];
+            flat(&a[0], &mut out, 100)?;
+            Some(Term::list(out))
+        },
         _ => return None,
     };
     Some(bif)
@@ -6914,7 +6958,7 @@ pub mod ets {
                     TEXT => { let n = self.number() as usize; Term::text(self.take(n), Term::Nil) }
                     BITS => { let n = self.number() as usize; Term::Bin(BinVal::new(self.take(n.div_ceil(8)).to_vec(), n)) }
                     BIN => { let n = self.number() as usize; Term::Bin(BinVal::copy(self.take(n))) }
-                    TUPLES..=0x9f => Term::tuple((TUPLES..tag).map(|_| self.term()).collect()),
+                    TUPLES..=0x9f => Term::Tuple(Tuple::with((tag - TUPLES) as usize, |_| self.term())),
                     BINS..=0xdf => Term::Bin(BinVal::copy(self.take((tag - BINS) as usize))),
                     ATOMS..=0xff => Term::Atom((tag - ATOMS) as AtomId),
                     0x8e..=0x8f => unreachable!(),
