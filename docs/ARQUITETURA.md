@@ -896,7 +896,17 @@ Instruções por elemento, antes e depois: `lists:foldl`, de 385 a 184; `[X * 2 
 | Morrem na mesma função | 43% | 54% |
 | Morrem em outra função | 27% | 22% |
 
-São muitas, mas copiar e largar termos são só cerca de 12% das instruções executadas no compilador. O empréstimo perfeito daria por volta de 8%.
+São muitas, mas emprestar quase não ajudaria. Um protótipo da análise, feito na 1.0.4 e parecido com `takes`, seguiu por todos os caminhos cada valor lido de uma tupla ou lista. Ele procurava os que são só examinados enquanto o dono continua vivo, sem sair da função. Compilando `lists` e `erl_scan`:
+
+| | Referências |
+| :--- | ---: |
+| Contadas ao todo | 10,0 milhões |
+| Que poderiam ser emprestadas | 0,38 milhão (3,8%) |
+| Destas, só se uma BIF ou chamada pudesse vir no meio | 0,02 milhão |
+
+O ganho seria perto de 0,3% das instruções, e não os 8% estimados antes. Quase todo valor lido vai para outra função ou para dentro de outro termo, e aí precisa mesmo de um dono.
+
+O que custa é terminar os valores: desmontar listas e tuplas soma cerca de 13% das instruções do compilador. Uma versão mais curta dessas rotinas deu 0,25% e não ficou. O resto está espalhado: 69% das instruções estão no código Rust da VM, em dezenas de funções, e só uma passa de 4,5%.
 
 **Memória em uso,** com o alvo em 64 MB:
 
