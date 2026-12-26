@@ -1400,6 +1400,12 @@ test_plan() ->
     Before = Descriptors(),
     {match, [Children]} = re:run(os:cmd("grep -l '^PPid:.*[^0-9]" ++ os:getpid() ++ "$' /proc/[0-9]*/status 2>/dev/null | wc -l"), "\\d+", [{capture, first, list}]),
     true = list_to_integer(Children) =< 1,
+    %% The plan takes the place of the VM: the same process, input and output
+    Other = fun(Steps) -> Text = lists:flatten(io_lib:format("io:format(\"~~s \", [os:getpid()]), open_port({plan, ~w}, [replace]).", [Steps])),
+        open_port({spawn_executable, code:root_dir() ++ "/bin/erl"}, [{args, ["-noinput", "-eval", Text]}, binary, exit_status, stderr_to_stdout]) end,
+    Next = Other([Sh(<<"read x; echo $$ $x">>)]), true = port_command(Next, "in\n"),
+    {0, Same} = program_end(Next), [Me, Me, <<"in">>] = string:lexemes(Same, " \n"),
+    {127, Told} = program_end(Other([{syscall, 80, [<<"/nothing">>]}])), {_, _} = binary:match(Told, <<"step 1: No such file">>),
     ok.
 
 program_end(P) -> program_end(P, []).

@@ -14,13 +14,13 @@
 %% docs/PLANO.md has the rest.
 -module(kylix_plan).
 
--export([open/2, run/1, call/2, attempt/2, named/2, exec/3, write/2, file/3, strings/1]).
+-export([open/2, run/1, replace/1, call/2, attempt/2, named/2, exec/3, write/2, file/3, strings/1]).
 -export_type([plan/0, step/0, argument/0, option/0]).
 
 -type argument() :: integer() | binary() | {result, term()} | {struct, [binary() | {at, binary()}]}.
 -type step() :: fork | {call | attempt, atom(), [argument()]} | {named, term(), step()}.
 -type plan() :: [step() | plan()].
--type option() :: binary | stream | exit_status | eof | in | out | stderr_to_stdout | {packet, 1 | 2 | 4} | {line, pos_integer()}.
+-type option() :: replace | binary | stream | exit_status | eof | in | out | stderr_to_stdout | {packet, 1 | 2 | 4} | {line, pos_integer()}.
 
 %% --- Steps ---
 
@@ -83,6 +83,12 @@ run(Plan) ->
         end
     end)([]).
 
+%% The plan takes the place of this VM: it is the same process, with the same terminal, and the last step
+%% is the program that it becomes. Nothing of this VM ends in order, so call it before anything starts.
+%% A step that fails is told in the error output, and the process ends with 127.
+-spec replace(plan()) -> no_return().
+replace(Plan) -> open(Plan, [replace]), error(replaced).
+
 names([], _, Acc) -> Acc;
 names([{named, Name, _} | Rest], N, Acc) -> names(Rest, N + 1, Acc#{Name => N});
 names([_ | Rest], N, Acc) -> names(Rest, N + 1, Acc).
@@ -108,5 +114,5 @@ numbers() ->
         {unshare, 272, 97}, {setns, 308, 268}, {sethostname, 170, 161}, {setsid, 112, 157}, {prctl, 157, 167}, {prlimit64, 302, 261},
         {capset, 126, 91}, {setgroups, 116, 159}, {setresgid, 119, 149}, {setresuid, 117, 147}, {seccomp, 317, 277},
         {socket, 41, 198}, {bind, 49, 200}, {listen, 50, 201}, {connect, 42, 203}, {sendto, 44, 206}, {recvfrom, 45, 207}, {setsockopt, 54, 208},
-        {kill, 62, 129}, {open_tree, 428, 428}, {move_mount, 429, 429}, {mount_setattr, 442, 442}, {pidfd_open, 434, 434}, {pidfd_getfd, 438, 438}, {pidfd_send_signal, 424, 424},
-        {nanosleep, 35, 101}, {execve, 59, 221}]}.
+        {kill, 62, 129}, {open_tree, 428, 428}, {move_mount, 429, 429}, {fsopen, 430, 430}, {fsconfig, 431, 431}, {fsmount, 432, 432}, {mount_setattr, 442, 442}, {pidfd_open, 434, 434}, {pidfd_getfd, 438, 438}, {pidfd_send_signal, 424, 424},
+        {nanosleep, 35, 101}, {wait4, 61, 260}, {execve, 59, 221}]}.

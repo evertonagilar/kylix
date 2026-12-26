@@ -42,6 +42,10 @@ O programa **só recebe o ambiente dado em `exec`**; nada vem da VM.
 
 `run(Plano)` faz o plano, espera o fim e devolve `{Código, Saída}`.
 
+## No lugar da VM
+
+`replace(Plano)` faz o plano no próprio processo da VM, que deixa de existir. O número do processo, o terminal e a entrada continuam os mesmos. Serve para um programa se colocar em outro *namespace* logo ao iniciar, sem deixar uma segunda VM na memória: o último passo executa `/proc/self/exe` de novo. Nada é encerrado em ordem, então chame antes de começar qualquer trabalho. Se um passo falhar, o erro vai para a saída de erros e o processo termina com 127.
+
 ## Erros
 
 `open/2` só volta depois que o programa começou ou que um passo falhou. No segundo caso levanta `{plan, Passo, Motivo}`, com o passo e o erro do kernel:
