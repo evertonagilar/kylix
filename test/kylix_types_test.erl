@@ -128,6 +128,12 @@ compile(Text, Opts) ->
 options() ->
     Bad = "f() -> length({a, b}).\n",
     Slow = "f([H | T]) -> f(T) ++ [H];\nf([]) -> [].\n",
+    %% One clause is an assertion, and a clause for some errors takes the errors.
+    Missing = "-spec f(start | stop | {send, binary()}) -> ok.\nf(start) -> ok;\nf({send, _}) -> ok.\n"
+        "g(F) -> case file:read_file(F) of {ok, B} -> B; {error, enoent} -> none end.\n"
+        "-spec h(integer() | none) -> a | b.\nh(N) when is_integer(N), N > 0 -> a;\nh(N) when is_integer(N) -> b.\n"
+        "-spec i(ok | {error, a | b} | {warning, term()}) -> ok.\ni(X) -> case X of ok -> ok; {error, a} -> ok end.\n"
+        "-spec j(ok | {error, a}) -> ok.\nj(X) -> case X of ok -> ok end.\n",
     Checks = [
         {default, length(warnings(Bad, [])) > 0},
         {nowarn_types, [] =:= [W || {_, kylix_mid, _} = W <- warnings(Bad, [nowarn_types])]},
@@ -137,6 +143,10 @@ options() ->
         {nowarn_types_keeps_performance, 1 =:= length(warnings(Slow, [nowarn_types]))},
         {performance_without_dialyzer, 1 =:= length(without_dialyzer(fun() -> warnings(Slow, [type_debug]) end))},
         {performance_is_no_error, ok =:= element(1, compile(Slow, [type_errors, warnings_as_errors, return_warnings]))},
+        {missing_clauses_are_not_told, [] =:= warnings(Missing, [])},
+        {missing_clauses, [{4, "no clause for 'stop'"}, {8, "no clause for 'none'"}, {11, "no clause for {'warning',_}"}]
+            =:= [{L, lists:flatten(M:format_error(D))} || {{L, _}, M, D} <- warnings(Missing, [warn_missing_clauses])]},
+        {missing_clauses_are_no_error, ok =:= element(1, compile(Missing, [warn_missing_clauses, type_errors, return_warnings]))},
         {type_errors, error =:= element(1, compile(Bad, [type_errors, return_warnings]))},
         {type_errors_without_errors, ok =:= element(1, compile("f() -> 1.\n", [type_errors, return_warnings]))},
         %% A build that fails with warnings does not start to fail because of the types.

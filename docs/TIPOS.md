@@ -84,6 +84,27 @@ Medido em 25/12/2026, no mesmo computador:
 
 O compilador não sabe o tamanho dos dados. Em uma lista que nunca passa de dez elementos, a construção apontada é aceitável. Para desligar, use `nowarn_performance` no módulo ou no projeto, ou `-dialyzer({nowarn_function, f/1})` na função.
 
+## Casos que faltam
+
+Com a opção `warn_missing_clauses`, o compilador diz quais formas do valor nenhuma cláusula aceita. É o `-Wincomplete-patterns` do Haskell.
+
+```erlang
+-spec f(start | stop | {send, binary()}) -> ok.
+f(start) -> ok;
+f({send, _}) -> ok.
+```
+
+```text
+loja.erl:4:1: Warning: no clause for 'stop'
+```
+
+- As formas são as que um padrão distingue: cada átomo, cada tupla por tamanho e primeiro elemento, `[]`, lista com elementos, binário, inteiro, float e mapa. Uma forma só é apontada se **nenhuma** cláusula pode aceitá-la, considerando também as guardas.
+- O tipo tem de ser conhecido: em uma função, só com `-spec`; em um `case`, pelo tipo da expressão.
+- Uma cláusula sozinha não gera aviso: é uma afirmação, como em `ok = f()`.
+- O aviso não faz a compilação falhar, nem com `type_errors`.
+
+**Por que não vem ligada.** Em Erlang é normal deixar um caso inesperado encerrar o processo. Em 26/12/2026, os módulos do `stdlib` e do `compiler` do OTP deram 115 avisos, quase todos desse tipo. O código do próprio Kylix deu 5, nenhum deles um defeito. Ela é útil em um módulo que precisa tratar todas as mensagens ou comandos de um tipo: ligue só nele, com `-compile(warn_missing_clauses).`
+
 ## Opções
 
 Valem na linha de comando (`erlc +type_errors`), no `erl_opts` do `rebar3` e em `-compile(...)`.
@@ -94,6 +115,7 @@ Valem na linha de comando (`erlc +type_errors`), no `erl_opts` do `rebar3` e em 
 | `type_errors` | Erros de tipo fazem a compilação falhar. É a recomendada para projetos novos |
 | `nowarn_types` | Desliga a etapa de tipos |
 | `nowarn_performance` | Desliga os avisos de desempenho |
+| `warn_missing_clauses` | Liga os avisos de [casos que faltam](#casos-que-faltam) |
 | `nowarn_core` | Desliga os avisos do otimizador |
 | `warnings_as_errors` | Igual ao oficial. **Não conta os avisos de tipo nem os de desempenho**, para que um projeto que já a usa não deixe de compilar por causa do Kylix |
 | `type_debug` | Um defeito do verificador interrompe a compilação, em vez de ser ignorado. Para quem trabalha nele |

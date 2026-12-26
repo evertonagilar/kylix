@@ -1932,7 +1932,7 @@ type_warnings(Forms, Opts) ->
         false -> [];
         true ->
             %% In a process, so that nothing of it stays.
-            {Pid, Ref} = spawn_monitor(() -> exit({types, check_module(Forms, Types, Slow)})),
+            {Pid, Ref} = spawn_monitor(() -> exit({types, check_module(Forms, Types, Slow, warn_missing_clauses in AllOpts)})),
             receive
                 {'DOWN', Ref, process, Pid, {types, Ws}} -> Ws;
                 %% A defect here cannot stop a program from being compiled.
@@ -1954,6 +1954,8 @@ format_error({field, Record, Field, Expected, Got}) ->
     io_lib:format("field ~tw of the record ~tw is ~ts, but here it gets ~ts", [Field, Record, type_text(Expected), type_text(Got)]);
 format_error({pattern, Got}) ->
     io_lib:format("this pattern never matches: the value is ~ts", [type_text(Got)]);
+format_error({missing, T}) ->
+    io_lib:format("no clause for ~ts", [type_text(T)]);
 format_error({expects, What, Expected, Got}) ->
     io_lib:format("~s expects ~ts, but it is ~ts", [What, type_text(Expected), type_text(Got)]);
 format_error({undefined, M, F, A}) ->
@@ -1981,8 +1983,8 @@ type_text(T) ->
     Text = lists:flatten(string:replace(erl_types:t_to_string(T), "\n", "", all)),
     string:length(Text) > 200 ? string:slice(Text, 0, 197) ++ "..." : Text.
 
--spec check_module([form()], Types :: boolean(), Slow :: boolean()) -> [{file:filename(), [{erl_anno:location(), module(), term()}]}].
-check_module(Forms, Types, Slow) ->
+-spec check_module([form()], Types :: boolean(), Slow :: boolean(), Missing :: boolean()) -> [{file:filename(), [{erl_anno:location(), module(), term()}]}].
+check_module(Forms, Types, Slow, Missing) ->
     {attribute, _, module, Mod} = lists:keyfind(module, 3, Forms),
     Functions = #{{F, A} => {L, Cs} || {function, L, F, A, Cs} <- Forms},
     put(types_module, Mod),
@@ -1990,6 +1992,7 @@ check_module(Forms, Types, Slow) ->
     put(types_imports, #{FA => M || {attribute, _, import, {M, FAs}} <- Forms, FA <- FAs}),
     put({types_info, Mod}, info_of_forms(Forms)),
     put(types_warnings, []),
+    put(types_missing, Missing),
     put(types_asked, asked(Forms, [])),
     %% The directives for Dialyzer about a function serve here too.
     Silent = lists:flatten([FAs || {attribute, _, dialyzer, Ds} <- Forms, {_, FAs} <- lists:flatten([Ds])]),
@@ -2038,13 +2041,14 @@ result_of(FA) ->
     end.
 
 -spec check_function(fa(), {erl_anno:anno(), [form()]}) -> t().
-check_function({_, Arity} = FA, {_, Clauses}) ->
+check_function({_, Arity} = FA, {Anno, Clauses}) ->
     {Args, Result, Expected} = case spec_of(get(types_module), FA) of
         none -> {lists:duplicate(Arity, ?ANY), none, none};
         Spec ->
             R = erl_types:t_sup([R || {_, R} <- Spec]),
             {[erl_types:t_sup(Ts) || Ts <- transpose([As || {As, _} <- Spec], Arity)], {spec, R}, {FA, R}}
     end,
+    Result === none orelse missing({function, Anno, FA}, Clauses, Args, #{}),
     {T, _} = check_clauses(Clauses, Args, #{}, Expected, none),
     case Result of none -> erl_types:t_limit(T, 5); {spec, S} -> S end.
 
@@ -2078,6 +2082,37 @@ check_clauses(Clauses, Types, Env, Tail, Source) ->
         {Result, case Guards of [] -> rest_of(Pats, Now); _ -> Now end}
     end, Types, Clauses),
     join(Results, Env).
+
+%% With warn_missing_clauses: the forms of the value that no clause takes, when there are clauses for others. One clause
+%% alone is an assertion. Not by default: in Erlang it is usual to let a case that nobody expects end the process.
+-spec missing(form(), [form()], [t()], types()) -> term().
+missing(E, [_, _ | _] = Clauses, Types, Env) ->
+    Before = put(types_silent, true),
+    Left = [{N, V} || get(types_missing), {N, T} <- lists:enumerate(Types), V <- variants(T),
+        lists:all(fun({clause, _, Pats, Guards, _}) ->
+            case bind_all(Pats, lists:sublist(Types, N - 1) ++ [V | lists:nthtail(N, Types)], Env) of
+                none -> true;
+                {_, Env1} -> guards(Guards, Env1) === none
+            end
+        end, Clauses)],
+    put(types_silent, Before),
+    Left === [] orelse warn(element(2, E), {missing, erl_types:t_sup([V || {_, V} <- Left])});
+missing(_, _, _, _) -> ok.
+
+%% The forms of a type that a pattern can tell apart, when all of them are known.
+-spec variants(t()) -> [t()].
+variants(T) ->
+    Each = fun(Kind, Split) ->
+        case erl_types:t_inf(Kind, T) of
+            ?NONE -> [];
+            Inside -> case Split(Inside) of unknown -> []; Vs -> Vs end
+        end
+    end,
+    Atoms = [erl_types:t_atom(A) || A <- Each(erl_types:t_atom(), fun erl_types:t_atom_vals/1)],
+    Tuples = Each(erl_types:t_tuple(), fun erl_types:t_tuple_subtypes/1),
+    Others = [V || K <- [erl_types:t_nil(), erl_types:t_cons(), erl_types:t_bitstr(), erl_types:t_integer(), erl_types:t_float(), erl_types:t_map()],
+        V <- [erl_types:t_inf(K, T)], V !== ?NONE],
+    case erl_types:t_is_any(T) of true -> []; false -> Atoms ++ Tuples ++ Others end.
 
 %% In an `if`, a clause knows that the tests of those above failed.
 -spec check_if([form()], types(), tail()) -> [{t(), types()}].
@@ -2317,7 +2352,7 @@ quiet_type(E, Env) ->
 check_expr({'case', _, E, Clauses}, Env, Tail) ->
     case check_expr(E, Env, none) of
         {?NONE, _} = None -> None;
-        {T, Env1} -> check_clauses(Clauses, [T], Env1, Tail, E)
+        {T, Env1} -> missing(E, Clauses, [T], Env1), check_clauses(Clauses, [T], Env1, Tail, E)
     end;
 check_expr({'if', _, Clauses}, Env, Tail) -> join(check_if(Clauses, Env, Tail), Env);
 check_expr({block, _, Es}, Env, Tail) -> check_body(Es, Env, Tail);

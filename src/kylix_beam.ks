@@ -13,7 +13,8 @@
 -type fa() :: kylix_front:fa().
 -type ir() :: kylix_mid:ir().
 -type ir_clause() :: kylix_mid:ir_clause().
--type ir_guard() :: kylix_mid:ir_guard().
+%% g_test: a test that a `case` becomes, whose operands are in their places already.
+-type ir_guard() :: kylix_mid:ir_guard() | {g_test, atom(), [operand()]}.
 -type ir_pattern() :: kylix_mid:ir_pattern().
 -type opts() :: [term()].
 %% With to_asm, what beam_validator reads takes the place of the binary.
@@ -181,7 +182,7 @@ line(L) -> L.
 -spec werror([{file:filename(), [tuple()]}], opts()) -> boolean().
 werror(Warnings, Opts) ->
     {Types, Others} = lists:append([Ws || {_, Ws} <- Warnings]).partition(({_, M, _}) -> M === kylix_mid),
-    [W || {_, _, D} = W <- Types, element(1, D) !== slow] !== [] andalso type_errors in Opts orelse Others !== [] andalso warnings_as_errors in Opts.
+    [W || {_, _, D} = W <- Types, element(1, D) not in [slow, missing]] !== [] andalso type_errors in Opts orelse Others !== [] andalso warnings_as_errors in Opts.
 
 -spec format_error(term()) -> iolist().
 format_error(Reason) ->
