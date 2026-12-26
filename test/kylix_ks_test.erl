@@ -69,7 +69,7 @@ values() -> [
     {"[1, 2, 3].group_by(X -> X.is_odd())", #{true => [1, 3], false => [2]}}, {"[1, 2, 3].find(X -> X > 1)", 2}, {"~\"a,b\".split(~\",\")", [<<"a">>, <<"b">>]}, {"~\"a.b.c\".replace(~\".\", ~\"/\")", <<"a/b/c">>},
     {"{~\"12\".to_integer(), ~\"1\".to_float(), ~\"1.5\".to_float(), Age.to_binary()}", {12, 1.0, 1.5, <<"41">>}}, {"{~\"abc\".starts_with(~\"ab\"), ~\"abc\".ends_with(~\"bc\"), ~\"abc\".ends_with(~\"xabc\")}", {true, true, false}},
     {"User.city.put(name, 1).merge(#{b => 2}).without([name])", #{b => 2}}, {"(3).times(I -> I * I)", [1, 4, 9]}, {"Age.trim()", error}, {"~f\"{{[1, 2].map(X -> X * 2).sum():03d}} {{User.x ?? 5}}\"", <<"006 5">>},
-    {"[1, 2]\n        .map(X -> X + 1) % one\n        .sum()", 5}, {"{User.city.name, User.end}.size()", 2}, {"if Age.is_odd() =:= true -> 1 end", {error, "ks/ks_case.ks", {19, 8}}},
+    {"[1, 2]\n        .map(X -> X + 1) % one\n        .sum()", 5}, {"{User.city.name, User.end}.size()", 2}, {"if Age.is_odd() =:= true -> 1 end", {error, "ks/ks_case.ks", {25, 8}}},
     %% Queries
     {"[from X in [1, 2, 3] where X > 1 select X * 2]", [4, 6]}, {"[from X in [1, 2], Y in [a, b] select {X, Y}]", [{1, a}, {1, b}, {2, a}, {2, b}]}, {"[from X in [1, 2] from Y in [a] select {X, Y}]", [{1, a}, {2, a}]},
     {"[from P in People\n      where P.age > 1\n      let N = P.name\n      orderby P.age desc, N\n      limit 2\n      select N]", [<<"c">>, <<"a">>]},
@@ -82,14 +82,40 @@ values() -> [
     {"[from N in [3, 1], {K, V} in ets(Table) where V === N select K]", [c, a]}, {"[from {K, V} in ets(Table) where K === a orelse V === 3 orderby K select K]", [a, c]}, {"[from {K, V} in ets(Table) where V === K select V]", []}, {"[from Row in ets(Table) where Row === {a, 1} select Row]", [{a, 1}]},
     {"[from {K, V} in ets(Table) where not K === a andalso V < 3 select K]", []}, {"[from {_, <<_, R/binary>>} in ets(Table) select R]", []},
     {"begin ets:insert(Table, {{x, 1}, 9}), [from {K, V} in ets(Table) where K === {x, 1} select V] end", [9]}, {"[from {K, V} in ets(Table) where {K, V} === {a, 1}, K !== {V, [1]} select V]", [1]},
+    %% Ranges and in
+    {"{1..4, 1..<4, 4..1, 1..1, 1..<1, 0..Age - 38, -1..1}", {[1, 2, 3, 4], [1, 2, 3], [], [1], [], [0, 1, 2, 3], [-1, 0, 1]}},
+    {"(1..3).map(X -> X * 2)", [2, 4, 6]}, {"[N * N || N <- 1..3]", [1, 4, 9]}, {"[from N in 1..10 where N.is_even() select N * N]", [4, 16, 36, 64, 100]},
+    {"{Age in 1..41, Age in 1..<41, 40.5 in 40..41, a in 1..2, Age not in 1..2, Age not in (40..50), Age in(40..50)}", {true, false, true, false, true, false, true}},
+    {"{twice(2) in 1..4, twice(2) in 1..<4, twice(2) not in 1..4, Age + 1 in 42..42, not Age in 1..2}", {true, false, false, true, true}},
+    {"{b in [a, b], c in [a, b], c not in [a, b], twice(2) in [4], Age in [twice(1), 41], Age in [], 1.0 in [1], -1 in [-1, 1]}", {true, false, true, true, true, false, false, true}},
+    {"{name in User, x in User, x not in User, ~\"scr\" in Bad, ~\"x\" not in Bad, 2 in [1, 2] ++ [3], $b in \"abc\", \"b\" in \"abc\"}", {true, false, true, true, true, true, true, false}},
+    {"{is_function(fun in/1), [from F in [fun select/1] select F(1)]}", {true, [1]}}, {"{(in), in, User.x ?? in, #{in => 1}.in, [in, out]}", {in, in, in, 1, [in, out]}},
+    {"b in [a, b] andalso Age in 1..50 orelse error(no)", true}, {"b in [a] or c in [c]", true}, {"case Age in [41] of true -> 1; false -> 2 end", 1},
+    {"if Age in 1..2 -> a; Age in [7, 41] -> b; true -> c end", b}, {"case Name of _ when User.'end' in 1..2, a not in [b, c] -> yes; _ -> no end", yes},
+    {"(fun(C) when C in \"aeiou\"; C in #{$x, $y} -> true; (_) -> false end)($y)", true}, {"case 3 of X when X + 1 in [2, 4] -> X end", 3}, {"case 3 of X when X in [] -> X; _ -> no end", no},
+    {"{?NEAR(2), ?NEAR(9), ?SIGN(-2)}", {true, false, minus}},
+    {"[from P in People where P.age in 2..3 orderby P.name select P.name]", [<<"a">>, <<"b">>, <<"c">>]}, {"[from X in [a, b], Y in 1..2 where X not in [b] let Z = {X, Y} select Z]", [{a, 1}, {a, 2}]},
+    {"[from {K, V} in ets(Table) where K in [a, c] andalso V in 1..2 select K]", [a]}, {"[from {K, V} in ets(Table) where K === a ? true : V === 3 select K]", [a, c]},
+    %% Cond ? A : B
+    {"Age > 40 ? old : young", old}, {"{Age > 50 ? a : Age > 40 ? b : c, true ? false ? 1 : 2 : 3}", {b, 2}}, {"X = Age === 41 ? 1 : 2, X", 1}, {"twice(Age != 41 ? 1 : 2)", 4},
+    {"User?.x ?? 0 > 1 ? a : b", b}, {"Age in [41] ? error : ok", error}, {"false ? error(no) : length([1])", 1}, {"true ? erlang:abs(-1) : lists:max([2])", 1}, {"1 ? a : b", error},
+    {"lists:map(X -> X > 1 ? big : small, [1, 2])", [small, big]}, {"#{a => true ? 1 : 2, b => [false ? 1 : 2]}", #{a => 1, b => [2]}}, {"true ? ?NUM : ?NUM + 1", 7}, {"\"a\" ?TEXT", "ab"},
+    {"Age > 1\n ? {a,\n 1}\n : b", {a, 1}}, {"~f|{{Age > 1 ? ~\"s\" : \"\"}} {{(Age > 1 ? 1 : 2):.1f}} {{Age > 1 ? #{a => #{}}.size() : 0}}|", <<"s 1.0 1">>}, {"~f\"{{Age > 1 ? 1.5 : 2:.2f}} {{Age > 1 ? a : Name:p}} {{Age in [41]}}\"", <<"1.50 a true">>},
+    %% Sets
+    {"#{a, b}", #{a => [], b => []}}, {"{#{a, twice(1)} =:= sets:from_list([a, 2]), #{X || X <- [1, 1]}, #{ {a, b} }, #{#{a}}}", {true, #{1 => []}, #{{a, b} => []}, #{#{a => []} => []}}},
+    {"{a in #{a, b}, twice(1) in #{a, 2}, #{a, b}.size(), #{a, b}.keys().sort()}", {true, true, 2, [a, b]}}, {"{#{a, b}.union(#{c}), #{a, b}.intersect(#{b, c}), #{a, b}.diff(#{b}), #{a}.add(b), #{a, b}.remove(a)}", {#{a => [], b => [], c => []}, #{b => []}, #{a => []}, #{a => [], b => []}, #{b => []}}},
+    {"{#{a}.is_subset(#{a, b}), #{a, c}.is_subset(#{a, b}), #{}}", {true, false, #{}}}, {"#{?PAIRS}", #{a => 1, b => 2}},
+    %% More functions
+    {"{[1, undefined, 2, null].compact(), [a, b, a].tally(), [1, 2, 3, 4, 5].chunk(2), [1, 2].chunk(2), [].chunk(3)}", {[1, 2], #{a => 2, b => 1}, [[1, 2], [3, 4], [5]], [[1, 2]], []}}, {"[1].chunk(0)", badarg},
+    {"{[1, 2].tap(L -> put(tap, L)).sum(), get(tap), (3).then(X -> X + 1), User.then(U -> U.end)}", {3, [1, 2], 4, 1}},
     %% What is not a sugar
     {"{\"~f{{a}}\", $~, '~f\"', ~\"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {"~f{{a}}", $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", "User.name"}},
     {"\"\"\"\n  ~f\"{{x}}\"\n  \"\"\"", "~f\"{{x}}\""}, {"{1.5, #{a => 1}, $\\\", ~f\"a\"}", {1.5, #{a => 1}, $", <<"a">>}}
 ].
 
 value(Text, Expected) ->
-    Source = ["-module(ks_case).\n-export([f/0]).\n-define(NUM, 7).\n-define(NAMED(X), ~f\"<{{X}}>\").\n-define(USER, User).\n-record(rec, {a, b}).\n-define(REC, rec).\n-define(SMALL, _ -> ok).\n-define(CLAUSE(X), case X of ?SMALL end).\n",
-        "twice(X) -> X * 2.\nplus(A, B) -> A + B.\n",
+    Source = ["-module(ks_case).\n-export([f/0]).\n-define(NUM, 7).\n-define(NAMED(X), ~f\"<{{X}}>\").\n-define(USER, User).\n-record(rec, {a, b}).\n-define(REC, rec).\n-define(SMALL, _ -> ok).\n-define(NEAR(X), X in 1..3).\n-define(SIGN(X), (X < 0 ? minus : plus)).\n-define(TEXT, \"b\").\n-define(PAIRS, a => 1, b => 2).\n-define(CLAUSE(X), case X of ?SMALL end).\n",
+        "twice(X) -> X * 2.\nin(X) -> X.\nselect(X) -> X.\nplus(A, B) -> A + B.\n",
         "f() ->\n    Name = ~\"Zé <b>\", Age = 41, Price = 19.9, Html = {safe, <<\"<i>\">>}, Bad = <<\"<script>\\\"'&\">>,\n",
         "    User = #{name => <<\"Ana\">>, city => #{name => <<\"Rio\">>}, 'end' => 1, f => fun(X) -> X + 1 end, m => lists},\n",
         "    Json = #{<<\"nome\">> => ~\"Zé\", <<\"end\">> => #{~\"cep é\" => 70}, <<\"nada\">> => null},\n",
@@ -123,6 +149,9 @@ mistakes() -> [
     {"a(L) -> [from X in L where X].", {1, 9, "the query has no select"}}, {"a(L) -> [from X select X].", {1, 10, "from needs its in"}}, {"a(L) -> [from X in L groupby X select X].", {1, 9, "groupby makes a map"}},
     {"a(L) -> #{from X in L select X}.", {1, 23, "a map needs select Key => Value"}}, {"a(L) -> [from X in L limit 1 limit 2 select X].", {1, 30, "there are two limit"}}, {"a(L) -> [from X in L let {A} = X select A].", {1, 22, "let is written as"}},
     {"a(L) -> [from X in L select X where X].", {1, 31, "select is the last part"}}, {"a(L) -> [from X in L orderby , select X].", {1, 9, "the query has no select"}},
+    {"a(X) when X in B -> 1.", {1, 13, "in a guard, in needs"}}, {"a(X) when X === 1..2 -> 1.", {1, 18, "a range in a guard needs in"}}, {"a(X) when X ? true : false -> 1.", {1, 13, "? is not for guards"}},
+    {"a(X) -> X ? 1.", {1, 11, "? needs its :"}}, {"a(X) -> X ? : 1.", {1, 11, "a value is missing"}}, {"a() -> 1...3.", {1, 9, "there is no ..."}}, {"a() -> (1..).", {1, 10, "a range needs its two ends"}}, {"a(X) -> #{X, }.", {1, 10, "a value is missing"}},
+    {"a(X ?= 1, Y) -> X.", {1, 2, "the arguments with ?= Value are the last"}}, {"a(X ?= 1) -> X; a(Y) -> Y.", {1, 2, "?= is for a function of one clause"}}, {"a() -> 2. a(X ?= 1) -> X.", {1, 1, "a/0 is written here already"}},
     {"-use_helper([ks_none]).", {1, 12, "there is no ks_none.ks"}}, {"-use_helper([lists]).", {1, 12, "lists has no -type_helper"}}].
 
 mistake(Source) ->
@@ -137,7 +166,13 @@ whole() ->
     ok = load("%% A comment: ~f\"{{x}}\n-module(ks_whole).\n-export([adult/1, page/1]).\n-record(r, {a :: integer()}).\n-spec adult(map()) -> boolean().\n"
         "adult(P) when P.age >= 18, P.address.city =/= none -> true;\nadult(_) -> false.\n"
         "page(R) -> {R#r.a, ~h\"\"\"\n    <a href=\"/\">\n      {{R#r.a}}\n    </a>\n    \"\"\"}.\n", "ks_whole"),
-    [{"what a table is asked for", match, re:run(Asked, "\\[\\{\\{\\{X, '\\$1'\\}, '\\$2'\\}, \\[\\{'>', '\\$2', \\{const, 1\\}\\}\\], \\['\\$_'\\]\\}\\]", [{capture, none}])},
+    ok = load("-module(ks_defaults).\n-export([open/1, open/2, open/3, b/0, c/0, d/1]).\n-type day() :: 1..7.\n-type l() :: [a, ...].\n-spec d(day()) -> l().\nd(_) -> [a].\n"
+        "%% One\n-spec open(any(), integer(), any()) -> tuple().\nopen(Host, Port ?= 5432, % the port\n     Limit ?= Port * 2) when Port in 1..9999 ->\n    {Host, Port, Limit}.\n"
+        "b() -> {open(a), open(a, 1), open(a, 1, 1), a.open()}.\nc() -> pair().\npair({A, _} ?= {1, 2}, _ ?= 1 > 2 ? x : y) -> A.\n", "ks_defaults"),
+    {ok, Ranged} = kylix_ks:string("a(T) -> [from {K, V} in ets(T) where K in 1..9, V not in [a] select V].", "x.ks"),
+    [{"defaults", {{a, 5432, 10864}, {a, 1, 2}, {a, 1, 1}, {a, 5432, 10864}}, ks_defaults:b()},
+     {"a range of a table", match, re:run(Ranged, "\\[\\{'>=', '\\$1', \\{const, 1\\}\\}, \\{'=<', '\\$1', \\{const, 9\\}\\}\\]|\\[\\{'=<', '\\$1', \\{const, 9\\}\\}, \\{'>=', '\\$1', \\{const, 1\\}\\}\\]", [{capture, none}])},
+     {"what a table is asked for", match, re:run(Asked, "\\[\\{\\{\\{X, '\\$1'\\}, '\\$2'\\}, \\[\\{'>', '\\$2', \\{const, 1\\}\\}\\], \\['\\$_'\\]\\}\\]", [{capture, none}])},
      {"guards", [true, false, false], [ks_whole:adult(P) || P <- [#{age => 18, address => #{city => x}}, #{age => 3, address => #{city => x}}, #{}]]},
      {"many lines", {5, {safe, <<"<a href=\"/\">\n  5\n</a>">>}}, ks_whole:page({r, 5})} | type_helpers() ++ grammars()].
 
@@ -168,7 +203,8 @@ lines() ->
         {"a(X) -> X + Y.", 4}, {"a(X) ->\n  ~f\"{{X}} {{Y}}\".", 5}, {"a(X) ->\n  ~h\"\"\"\n  a\n  {{X}}\n  {{Y}}\n  \"\"\".", 8},
         {"a(X) ->\n  _ = ~f\"\"\"\n  a\n  b\\\\n\n  \"\"\",\n  {X, Y}.", 9}, {"a(X) ->\n  _ = ~f\"a\n b {{X}}\n\",\n  Y.", 8}, {"a(X) -> _ = ~f\"\\n\\n{{X}}\",\n  Y.", 5},
         {"a(X) ->\n  X.lists:map(Y -> Y)\n    .map(Y ->\n      Z).", 7}, {"a(X) ->\n  [from Y in X\n   where Z\n   select Y].", 6}, {"a(X) ->\n  [from Y in X\n   let W = Y\n   orderby W limit 1\n   select Z].", 8},
-        {"a(X) ->\n  #{from Y in X\n   groupby Y\n   select 1},\n  Z.", 8}, {"a(X) ->\n  _ = X.b\n   ?? {X},\n  Z.", 7}]].
+        {"a(X) ->\n  #{from Y in X\n   groupby Y\n   select 1},\n  Z.", 8}, {"a(X) ->\n  _ = X.b\n   ?? {X},\n  Z.", 7},
+        {"a(X) ->\n  _ = X > 1\n   ? a\n   : b,\n  Z.", 8}, {"a(X) ->\n  _ = X in [1,\n   2], _ = #{a, % x\n   b\n  },\n  Z.", 9}, {"a(X,\n  Y ?= {1,\n  2},\n  W ?= 3 % x\n  ) ->\n  {X, Y, W, Z}.", 9}, {"a(X) when X\n  in 1..\n  2 ->\n  Z.", 7}]].
 
 %% Only the sugars change. One of each eight files of OTP, or all of them with KS_ALL.
 unchanged(Root) ->

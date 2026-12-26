@@ -262,9 +262,10 @@ ola.ks ──kylix_ks──▶ ola.erl ──▶ kylix_beam (kylix build)
 
 1. O `erl_scan` do OTP separa o texto em tokens, guardando o texto de cada um. Ele lê um sigil desconhecido como texto cru, e um `\"` o encerraria. Por isso `hide/3` põe um `~b`, do mesmo tamanho, no lugar de cada `~f` e `~h`, e `show/2` devolve os nomes.
 2. `tree/1` junta em um grupo o que está entre `( )`, `[ ]`, `{ }`, `<< >>` e entre uma palavra como `case` e o seu `end`. O que não tem par, como em um pedaço de expressão dentro de uma macro, continua solto.
-3. `walk/4` percorre a árvore e copia tudo que não é açúcar, espaços e comentários inclusive. `operand/2` acha onde um valor começa e `after_it/4` segue o que vem depois dele: `.campo`, `.funcao(...)`, `?.`, `??`, `(...)`, `#{...}`.
-4. Um texto vira um único binário, como `<<"Olá, "/utf8, ('~f'(map_get(nome, P)))/binary>>`. Ele é alocado uma vez, no tamanho certo.
-5. As quebras de linha do texto original são mantidas, e o arquivo começa com `-file("ola.ks", 0)`. Assim os erros e o rastro de pilha apontam para a linha certa do `.ks`. A coluna não vale em linhas com açúcar, e o `kylix build` não a mostra.
+3. `defaults/1` escreve as funções que o `?=` pede, e `infix/1` resolve `in`, as faixas, `? :` e os conjuntos. São as formas que unem mais do que os dois valores vizinhos, e por isso são trocadas na árvore, antes do resto: primeiro se corta onde uma expressão termina (`,`, `;`, `->`, `=`), depois no `?` e no `:`, depois nas comparações. Assim o resultado respeita a precedência do Erlang. `infix/1` também sabe o que está em uma guarda, onde `X in [a, b]` precisa virar comparações.
+4. `walk/4` percorre a árvore e copia tudo que não é açúcar, espaços e comentários inclusive. `operand/2` acha onde um valor começa e `after_it/4` segue o que vem depois dele: `.campo`, `.funcao(...)`, `?.`, `??`, `(...)`, `#{...}`.
+5. Um texto vira um único binário, como `<<"Olá, "/utf8, ('~f'(map_get(nome, P)))/binary>>`. Ele é alocado uma vez, no tamanho certo.
+6. As quebras de linha do texto original são mantidas, e o arquivo começa com `-file("ola.ks", 0)`. Assim os erros e o rastro de pilha apontam para a linha certa do `.ks`. A coluna não vale em linhas com açúcar, e o `kylix build` não a mostra.
 
 #### Manter as linhas
 
@@ -282,7 +283,10 @@ O Erlang já usa alguns dos mesmos sinais, e o tradutor não toca neles:
 | :--- | :--- | :--- |
 | `X -> E` | cláusulas, e tipos como `fun((A) -> B)` | Só é função no começo de uma parte de `( )`, `[ ]` ou `{ }`. Fica de fora o que vem depois de `fun`, e o corpo de `-define(X, _ -> ok)` |
 | `??X` | o texto de um argumento, em uma macro | `X` é um argumento da macro que está sendo definida |
-| `from`, `select`, `limit`... | átomos | Só contam logo depois de um valor completo, onde o Erlang não aceitaria um átomo |
+| `from`, `select`, `in`... | átomos | Só contam logo depois de um valor completo, onde o Erlang não aceitaria um átomo. Em `fun in/3`, o `fun` não é um valor |
+| `A ? B : C` | `"a" ?MACRO` e `modulo:funcao()` | O açúcar tem espaço dos dois lados de cada sinal |
+| `1..10` | um tipo | Atributos ficam como estão, e em uma `-define` a faixa só conta depois do `in` |
+| `#{a, b}` | `#{?PARES}`, com uma macro | Não é um conjunto se um dos elementos começa com uma macro, ou se há `=>` ou `:=` |
 | `P.a:b(C)` | | Agora é `b(P, C)` do módulo `a`. Um módulo guardado em um mapa precisa de parênteses: `(P.a):b(C)` |
 
 #### Consultas a tabelas
@@ -984,7 +988,7 @@ Se só uma função de um módulo depende de algo que falta, escreva um helper (
 
 ### Acrescentar um açúcar ao `.ks`
 
-1. Trate os tokens novos em `tokens/3`, de `lib/kylix_ks.erl`, e devolva o texto Erlang equivalente. O resultado precisa compilar no Erlang oficial, sem nada do Kylix.
+1. Se a forma vem depois de um valor, como `.campo`, trate-a em `after_it/4`, de `lib/kylix_ks.erl`. Se ela une expressões, como o `in`, troque-a na árvore, em `infix/1`. O resultado precisa compilar no Erlang oficial, sem nada do Kylix.
 2. Não acrescente nem tire quebras de linha: os erros apontam para a linha do `.ks`.
 3. Se a tradução precisa de uma função auxiliar, ela vai no fim do módulo, só quando usada, com um nome que não possa ser o de outra, como `'~f'/1`.
 4. Acrescente casos em `test/kylix_ks_test.erl`, inclusive de erro, e rode `make test-ks`. Ele também confere que nenhum fonte do OTP muda ao passar pelo tradutor. Se mudar, a forma nova já significa algo em Erlang e não serve.

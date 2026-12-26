@@ -9,6 +9,9 @@
 %%%   f(X -> X * 2)   f((X, Y) -> X + Y)  fun(X) -> X * 2 end
 %%%   List.map(F).sum()                   functions by the type of the value: methods, below
 %%%   [from X in L where X > 0 select X]  comprehensions in the order of reading, with orderby and more
+%%%   X in 1..10   Role not in [a, b]      comparisons, in guards too; 1..10 alone is a list
+%%%   Ok ? A : B   #{a, b}                case Ok of ... end; a set, #{a => [], b => []}
+%%%   f(X, Y ?= 1) -> ...                 f(X) -> f(X, 1). before it
 %%%   grammar ... end.                    -grammar(...) of kylix_grammar
 %%%
 %%% It becomes Erlang, that any Erlang/OTP 27 or later compiles. Only these
@@ -38,12 +41,13 @@ file(File) ->
 string(Text, File) ->
     case scan(grammar(Text)) of
         {ok, Tokens} ->
-            Forms = [tree(F) || F <- forms(Tokens, [])],
             try
+                Forms = lists:append([defaults(tree(F)) || F <- forms(Tokens, [])]),
+                once(Forms),
                 {Type, Exports} = own_type(Forms),
                 S0 = #{used => [], next => 1, params => [], functions => maps:without(Exports, functions(Forms)),
                     helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms])},
-                {Code, #{used := Used}} = lists:mapfoldl(fun form/2, S0, grammar_transform(Forms)),
+                {Code, #{used := Used}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- grammar_transform(Forms)]),
                 First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, File]),
                 {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
             catch throw:{?MODULE, {L, C}, Why} -> {error, {L, C, lists:flatten(Why)}}
@@ -130,6 +134,10 @@ forms([H | T], Acc) -> forms(T, [H | Acc]).
 tree(Tokens) -> tree(Tokens, [], []).
 
 tree([{'.', _} = D, K | T], Acc, Stack) when element(1, K) =/= '(' -> tree(T, [K, D | Acc], Stack);
+%% Operators of two signs, as only one.
+tree([{A, At}, {B, _} | T], Acc, Stack) when A =:= '!', B =:= '=='; A =:= '!', B =:= '=' -> tree(T, [token('=/=', erl_anno:location(At)) | Acc], Stack);
+tree([{'==', At}, {'=', _} | T], Acc, Stack) -> tree(T, [token('=:=', erl_anno:location(At)) | Acc], Stack);
+tree([{'..', At}, {'<', _} | T], Acc, Stack) -> tree(T, [token('..<', erl_anno:location(At)) | Acc], Stack);
 tree([H | T], Acc, Stack) ->
     case kind(H, T) of
         open -> tree(T, [], [{H, Acc} | Stack]);
@@ -241,6 +249,258 @@ grammar_transform(Forms) ->
     end.
 
 %% -------------------------------------------------------------------
+%% X in 1..10   X not in [a, b]   Cond ? A : B   #{a, b}   f(X, Y ?= 1)
+%%
+%% These join more than the two values at their sides, so they become
+%% Erlang in the Tree, before anything else. A level of the tree is cut where
+%% an expression ends; then ? and :, that join least; then the comparisons,
+%% in, and the ranges.
+%% -------------------------------------------------------------------
+
+-define(ENDS, [',', ';', '->', '=', '=>', ':=', '|', '||', '&&', '<-', '<=', '<:-', '<:=', 'when', 'of', 'after', 'catch', 'else', '!', '::', '?=', dot]).
+-define(COMPARE, ['andalso', 'orelse', 'and', 'or', 'xor', 'not', '=:=', '=/=', '==', '/=', '<', '>', '=<', '>=']).
+
+%% An attribute stays: there 1..10 is a type. In a macro it may be one too.
+infix(Form) ->
+    case attribute(Form) of
+        {define, Before, {group, Open, Inside, Close}, After} -> Before ++ [{group, Open, level(Inside, false, define), Close} | After];
+        _ -> case skip(Form) of [{'-', _} | _] -> Form; _ -> level(Form, false, code) end
+    end.
+
+%% Guard: whether it is in one, where only some of Erlang is allowed.
+level(Es, Guard, Where) -> level(Es, [], Guard, Where).
+
+level([], Acc, Guard, Where) -> choice(lists:reverse(Acc), Guard, Where);
+level([{K, _} = E | T], Acc, Guard, Where) ->
+    case lists:member(K, ?ENDS) of
+        true ->
+            Next = case K of 'when' -> true; '->' -> false; ';' when Where =:= 'if' -> true; _ -> Guard end,
+            choice(lists:reverse(Acc), Guard, Where) ++ [E | level(T, [], Next, Where)];
+        false -> level(T, [E | Acc], Guard, Where)
+    end;
+%% The else of a maybe is an atom in some versions of Erlang.
+level([{atom, _, 'else'} = E | T], [_ | _] = Acc, Guard, Where) -> choice(lists:reverse(Acc), Guard, Where) ++ [E | level(T, [], Guard, Where)];
+level([E | T], Acc, Guard, Where) -> level(T, [E | Acc], Guard, Where).
+
+deep([{'#', _} = H, {group, {'{', _}, Inside, _} = G | T], Guard, Where) ->
+    G1 = case is_set(Inside) of true -> set(G); false -> G end,
+    [H | deep([G1 | T], Guard, Where)];
+deep([{group, {O, _} = Open, Inside, Close} | T], Guard, Where) ->
+    Where1 = case Where of define -> define; _ when O =:= 'if' -> 'if'; _ -> code end,
+    New = case query(Inside) of
+        true ->
+            {Space, [From | Rest]} = lists:splitwith(fun is_space/1, Inside),
+            [{_, _, First} | Clauses] = clauses(Rest, from, place(From), [], false),
+            Space ++ [From | First] ++ lists:append([[token(W, At) | level(Es, false, Where1)] || {W, At, Es} <- Clauses]);
+        false -> level(Inside, Guard orelse O =:= 'if', Where1)
+    end,
+    [{group, Open, New, Close} | deep(T, Guard, Where)];
+deep([E | T], Guard, Where) -> [E | deep(T, Guard, Where)];
+deep([], _, _) -> [].
+
+%% With a space at each side: "a" ?B is a text and a macro, and a:b() a function of a module.
+choice(Es, Guard, Where) ->
+    case mark('?', Es, 0) of
+        none -> compare(Es, [], Guard, Where);
+        {Cond, At, T} ->
+            Guard andalso fail(At, "? is not for guards: use andalso and orelse", []),
+            case mark(':', T, 0) of
+                none -> fail(At, "? needs its :, with a space at each side: Condition ? A : B", []);
+                {A, _, B} ->
+                    [skip(X) =/= [] orelse fail(At, "a value is missing: Condition ? A : B", []) || X <- [Cond, A, B]],
+                    {Before, Cond1} = lists:splitwith(fun is_space/1, Cond),
+                    {After, B1} = lists:splitwith(fun is_space/1, lists:reverse(B)),
+                    [C2, A2, B2] = [tight(choice(X, false, Where)) || X <- [Cond1, A, lists:reverse(B1)]],
+                    Inside = [space()] ++ C2 ++ tokens([space, 'of', space, true, space, '->', space], At) ++ A2 ++ tokens([';', space, false, space, '->', space], At) ++ B2 ++ [space()],
+                    Before ++ [{group, token('case', At), Inside, token('end', At)} | lists:reverse(After)]
+            end
+    end.
+
+%% {Before, Place, After} of the first one, that is not of a ? : inside of this one.
+mark(K, Es, Depth) -> mark(K, Es, Depth, []).
+
+mark(K, [Sp, {M, _} = E, Sp1 | T], Depth, Acc) when M =:= '?'; M =:= ':' ->
+    case is_space(Sp) andalso is_space(Sp1) of
+        true when M =:= K, Depth =:= 0 -> {lists:reverse(Acc, [Sp]), place(E), [Sp1 | T]};
+        true -> mark(K, [Sp1 | T], case M of '?' -> Depth + 1; _ -> Depth - 1 end, [E, Sp | Acc]);
+        false -> mark(K, [E, Sp1 | T], Depth, [Sp | Acc])
+    end;
+mark(K, [E | T], Depth, Acc) -> mark(K, T, Depth, [E | Acc]);
+mark(_, [], _, _) -> none.
+
+%% What is between comparisons, andalso and orelse.
+compare([{K, _} = E | T], Acc, Guard, Where) ->
+    case lists:member(K, ?COMPARE) of
+        true when K =:= 'not' ->
+            case {skip(Acc), skip(T)} of
+                {[Last | _], [{atom, _, in} | T1]} -> case ends(Last) of true -> membership(lists:reverse(Acc), true, place(E), T1, Guard, Where); false -> range(lists:reverse(Acc), Guard, Where) ++ [E | compare(T, [], Guard, Where)] end;
+                _ -> range(lists:reverse(Acc), Guard, Where) ++ [E | compare(T, [], Guard, Where)]
+            end;
+        true -> range(lists:reverse(Acc), Guard, Where) ++ [E | compare(T, [], Guard, Where)];
+        false -> compare(T, [E | Acc], Guard, Where)
+    end;
+compare([{atom, _, in} = E | T], Acc, Guard, Where) ->
+    case {skip(Acc), skip(T)} of
+        {[Last | _], [_ | _]} -> case ends(Last) of true -> membership(lists:reverse(Acc), false, place(E), T, Guard, Where); false -> compare(T, [E | Acc], Guard, Where) end;
+        _ -> compare(T, [E | Acc], Guard, Where)
+    end;
+compare([E | T], Acc, Guard, Where) -> compare(T, [E | Acc], Guard, Where);
+compare([], Acc, Guard, Where) -> range(lists:reverse(Acc), Guard, Where).
+
+%% The whole list: there is nothing like it in a guard.
+range(Es, Guard, Where) ->
+    case bounds(Es) of
+        {A, Op, B, At} when Where =/= define ->
+            Guard andalso fail(At, "a range in a guard needs in: X in A..B", []),
+            {Before, A1} = lists:splitwith(fun is_space/1, A),
+            Before ++ call(range, At, [tight(deep(A1, false, Where)), limit(Op, tight(deep(B, false, Where)), At)]);
+        _ -> deep(Es, Guard, Where)
+    end.
+
+limit('..', B, _) -> B;
+limit('..<', B, At) -> [{group, token('(', At), B, token(')', At)} | tokens(['-', {integer, 1}], At)].
+
+bounds(Es) ->
+    case lists:splitwith(fun(E) -> not lists:member(element(1, E), ['..', '..<', '...']) end, Es) of
+        {A, [{'...', _} = E | B]} -> skip(A) =:= [] orelse skip(B) =:= [] orelse fail(place(E), "there is no ... : A..B has the last one, and A..<B does not", []), none;
+        {A, [{Op, _} = E | B]} -> skip(A) =/= [] andalso skip(B) =/= [] orelse fail(place(E), "a range needs its two ends: A..B", []), {A, Op, B, place(E)};
+        _ -> none
+    end.
+
+%% X in Y. The comparisons are written there when X may be written many times; if not, a function does them.
+membership(X, Not, At, T, Guard, Where) ->
+    {Y, Rest} = lists:splitwith(fun(E) -> tuple_size(E) =/= 2 orelse not lists:member(element(1, E), ?COMPARE) end, T),
+    skip(Y) =/= [] orelse fail(At, "there is nothing after in", []),
+    {Before, X1} = lists:splitwith(fun is_space/1, X),
+    {After, Y1} = lists:splitwith(fun is_space/1, lists:reverse(Y)),
+    Code = member(X1, open(lists:reverse(Y1)), At, Guard, Where),
+    Code1 = case Not of true -> [{group, token('(', At), tokens(['not', space], At) ++ Code, token(')', At)}]; false -> Code end,
+    Before ++ Code1 ++ lists:reverse(After) ++ compare(Rest, [], Guard, Where).
+
+%% Without the one space that is at a side.
+tight(Es) -> lists:reverse(tight1(lists:reverse(tight1(Es)))).
+tight1([{white_space, _, " "} | T]) -> T;
+tight1(Es) -> Es.
+
+%% (1..10) is 1..10.
+open(Y) ->
+    case strip(Y) of
+        [{group, {'(', _}, Inside, _}] -> case bounds(Inside) of none -> Y; _ -> open(Inside) end;
+        _ -> Y
+    end.
+
+member(X, Y, At, Guard, Where) ->
+    Short = is_simple(strip(X)),
+    X1 = tight(deep(X, Guard, Where)),
+    Again = [case is_space(E) of true -> space(); false -> E end || E <- strip(X1)],
+    Paren = fun(Es) -> [{group, token('(', At), Es, token(')', At)}] end,
+    case bounds(Y) of
+        {A, Op, B, _} ->
+            [A1, B1] = [tight(deep(E, Guard, Where)) || E <- [A, B]],
+            Less = case Op of '..' -> '=<'; '..<' -> '<' end,
+            case Guard orelse Short of
+                true -> Paren(X1 ++ tokens([space, '>=', space], At) ++ A1 ++ tokens([space, 'andalso', space], At) ++ Again ++ tokens([space, Less, space], At) ++ B1);
+                false -> call(case Op of '..' -> within; '..<' -> below end, At, [X1, A1, B1])
+            end;
+        none ->
+            case items(Y) of
+                {ok, []} when Guard -> tokens([false], At);
+                {ok, [_ | _] = Items} ->
+                    case Guard orelse Short andalso lists:all(fun(I) -> is_simple(strip(I)) end, Items) of
+                        true ->
+                            Compare = fun(V, I) -> V ++ tokens([space, '=:=', space], At) ++ case is_simple(strip(I)) of true -> tight(I); false -> Paren(level(I, Guard, Where)) end end,
+                            [First | More] = Items,
+                            Paren(Compare(X1, First) ++ lists:append([tokens([space, 'orelse', space], At) ++ Compare(Again, I) || I <- More]));
+                        false -> call(in, At, [X1, tight(level(Y, Guard, Where))])
+                    end;
+                _ when Guard -> fail(At, "in a guard, in needs what is written there: X in A..B, or X in [a, b]", []);
+                _ -> call(in, At, [X1, tight(level(Y, Guard, Where))])
+            end
+    end.
+
+%% The values of a list or set that is written there.
+items(Y) ->
+    case strip(Y) of
+        [{group, {'[', _}, Inside, _}] -> items_of(Inside);
+        [{'#', _}, {group, {'{', _}, Inside, _}] -> case is_set(Inside) of true -> items_of(Inside); false -> none end;
+        [{string, _, Text} = E] -> {ok, [tokens([{char, C}], place(E)) || C <- Text]};
+        _ -> none
+    end.
+
+items_of(Inside) ->
+    case query(Inside) orelse lists:any(fun(E) -> lists:member(element(1, E), ['|', '||']) end, Inside) of
+        true -> none;
+        false when Inside =:= [] -> {ok, []};
+        false -> {ok, commas(Inside, [])}
+    end.
+
+%% #{a, b} is the set of the module sets: a map with [] in each key. #{?PAIRS} is of Erlang.
+set({group, Open, Inside, Close}) ->
+    At = place(Open),
+    {Items, Rest} = lists:splitwith(fun(E) -> element(1, E) =/= '||' end, Inside),
+    {group, Open, lists:append(lists:join([token(',', At)], [set_item(I, At) || I <- commas(Items, [])])) ++ Rest, Close}.
+
+set_item(I, At) ->
+    {After, I1} = lists:splitwith(fun is_space/1, lists:reverse(I)),
+    I1 =/= [] orelse fail(At, "a value is missing in #{...}", []),
+    lists:reverse(I1, tokens([space, '=>', space], At) ++ [{group, token('[', At), [], token(']', At)}] ++ lists:reverse(After)).
+
+is_set(Inside) ->
+    skip(Inside) =/= [] andalso not query(Inside)
+        andalso not lists:any(fun(E) -> lists:member(element(1, E), ['=>', ':=']) end, Inside)
+        andalso not lists:any(fun(I) -> case skip(I) of [{'?', _} | _] -> true; _ -> false end end, commas(Inside, [])).
+
+call(Function, At, Args) ->
+    Name = {helper, erl_anno:set_text("'~" ++ atom_to_list(Function) ++ "'", erl_anno:new(At)), Function},
+    [Name, {group, token('(', At), lists:append(lists:join(tokens([',', space], At), Args)), token(')', At)}].
+
+tokens(Ts, At) -> [token(T, At) || T <- Ts].
+token(space, _) -> space();
+token({var, N}, At) -> {var, erl_anno:set_text(atom_to_list(N), erl_anno:new(At)), N};
+token({K, V}, At) -> {K, erl_anno:set_text(case K of char -> io_lib:write_char(V); _ -> lists:flatten(io_lib:write(V)) end, erl_anno:new(At)), V};
+token(K, At) ->
+    Anno = erl_anno:set_text(atom_to_list(K), erl_anno:new(At)),
+    case erl_scan:reserved_word(K) orelse not lists:member(hd(atom_to_list(K)), lists:seq($a, $z)) of true -> {K, Anno}; false -> {atom, Anno, K} end.
+space() -> {white_space, erl_anno:set_text(" ", erl_anno:new({1, 1})), " "}.
+
+%% f(X, Y ?= 1) -> ... has before it f(X) -> f(X, 1). Each one calls the next, so a default may use what is before it.
+defaults(Form) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, Form),
+    case Rest of
+        [{atom, _, _} = Name, {group, {'(', _} = Open, Args, Close} | T] ->
+            case lists:keymember('?=', 1, Args) of
+                true ->
+                    At = place(Open),
+                    Again = [1 || {{';', _}, Next} <- lists:zip(T, tails(T)), [{atom, _, N}, G | _] <- [skip(Next)], N =:= element(3, Name), is_group(G, '(')],
+                    Again =:= [] orelse fail(At, "?= is for a function of one clause", []),
+                    Params = [case lists:splitwith(fun(E) -> element(1, E) =/= '?=' end, P) of {A, [_ | V]} -> {A, V}; {A, []} -> {A, none} end || P <- commas(Args, [])],
+                    {Needed, Optional} = lists:splitwith(fun({_, V}) -> V =:= none end, Params),
+                    [V =/= none andalso skip(V) =/= [] andalso skip(A) =/= [] orelse fail(At, "the arguments with ?= Value are the last ones", []) || {A, V} <- Optional],
+                    Vars = [case strip(A) of [{var, _, N}] when N =/= '_' -> tokens([{var, N}], At); _ -> tokens([{var, list_to_atom("A@" ++ integer_to_list(I))}], At) end || {I, {A, _}} <- lists:enumerate(Params)],
+                    Paren = fun(Es) -> {group, token('(', At), lists:append(lists:join(tokens([',', space], At), Es)), token(')', At)} end,
+                    Made = [begin
+                        Given = lists:sublist(Vars, N),
+                        [Name, Paren(Given)] ++ tokens([space, '->', space], At) ++ [Name, Paren(Given ++ [strip(V)]), {dot, erl_anno:set_text(". ", erl_anno:new(At))}]
+                    end || {N, {_, V}} <- lists:enumerate(length(Needed), Optional)],
+                    Head = lists:append(lists:join([token(',', At)], [case V of none -> A; _ -> strip_end(A) ++ lists:reverse(lists:takewhile(fun is_space/1, lists:reverse(V))) end || {A, V} <- Params])),
+                    [First | More] = Made ++ [[Name, {group, Open, Head, Close} | T]],
+                    [Space ++ First | More];
+                false -> [Form]
+            end;
+        _ -> [Form]
+    end.
+
+%% f(X ?= 1) makes f/0, that can not be there too. Of two equal functions without ?=, the compiler tells.
+once(Forms) ->
+    Heads = [{element(3, Name), count(Args), place(Name)} || F <- Forms, [{atom, _, _} = Name, {group, {'(', _}, Args, _} | _] <- [skip(F)]],
+    Twice = [{F, N} || {F, N, At} <- Heads, lists:any(fun({F1, N1, At1}) -> F1 =:= F andalso At1 =:= At andalso N1 =/= N end, Heads)],
+    [fail(At, "~ts/~w is written here already, and one with ?= makes it too", [atom(F), N]) || {F, N, At} <- Heads, lists:member({F, N}, Twice), length([1 || {F1, N1, _} <- Heads, F1 =:= F, N1 =:= N]) > 1].
+
+tails([_ | T]) -> [T | tails(T)];
+tails([]) -> [].
+strip_end(Es) -> lists:reverse(skip(lists:reverse(Es))).
+
+%% -------------------------------------------------------------------
 %% Expressions
 %% -------------------------------------------------------------------
 
@@ -260,9 +520,6 @@ walk([E | T] = Es, Start, Acc, S) ->
             end;
         false ->
             case Es of
-                [{'!', _}, {'==', _} | T1] -> walk(T1, Start, ["=/=" | Acc], S);
-                [{'!', _}, {'=', _} | T1] -> walk(T1, Start, ["=/=" | Acc], S);
-                [{'==', _}, {'=', _} | T1] -> walk(T1, Start, ["=:=" | Acc], S);
                 [{'?', _}, {'?', _}, X | T1] -> walk(T1, Start, [["??", text(X)] | Acc], S);
                 %% A type, or fun name/1.
                 [{'fun', _} | _] ->
@@ -319,6 +576,7 @@ base([{sigil_prefix, _, X}, {string, _, Value} = Text, {sigil_suffix, _, Suffix}
     {Code, T, S1};
 base([{sigil_prefix, _, _} = A, B, C | T], S) -> {[text(A), text(B), text(C)], T, S};
 base([{'?', _}, N | T], S) when element(1, N) =:= var; element(1, N) =:= atom -> {["?", text(N)], T, S};
+base([{helper, _, Function} = Name, G | T], S) -> {Code, S1} = group(G, S), {[text(Name), Code], T, use(Function, S1)};
 base([{'#', _} | _] = Es, S) -> record(Es, S);
 base([{group, _, _, _} = G | T], S) -> {Code, S1} = group(G, S), {Code, T, S1};
 base([{K, _, _} = V | T], S) when K =:= var; K =:= atom; K =:= integer; K =:= float; K =:= char; K =:= string -> {text(V), T, S};
@@ -511,6 +769,7 @@ method_function(F, N, Ours) ->
         ++ [[Head("S"), " when ", lists:join("; ", [test(T) || T <- Left]), " -> ", Body] || {Ts, Body} <- methods(F, N), Left <- [Ts -- [T || {T, _} <- Native]], Left =/= []],
     [lists:join(";\n", Clauses), ".\n"].
 
+test(any) -> "true";
 test(T) ->
     case lists:member(T, [list, binary, bitstring, integer, float, number, boolean, atom, map, tuple, pid, reference, port, function]) of
         true -> ["is_", atom_to_list(T), "(S)"];
@@ -550,6 +809,16 @@ methods(size, 0) -> [{[list], "length(S)"}, {[map], "map_size(S)"}, {[binary], "
 methods(length, 0) -> [{[list], "length(S)"}, {[binary], "string:length(S)"}];
 methods(is_empty, 0) -> [{[list], "S =:= []"}, {[map], "map_size(S) =:= 0"}, {[binary], "S =:= <<>>"}];
 methods(trim, 0) -> [{[binary, list], "string:trim(S)"}];
+methods(compact, 0) -> [{[list], "[V || V <- S, V =/= undefined, V =/= null]"}];
+methods(tally, 0) -> [{[list], "lists:foldl(fun(V, M) -> M#{V => maps:get(V, M, 0) + 1} end, #{}, S)"}];
+methods(chunk, 1) -> [{[list], "'~chunk'(A, A, S, [])"}];
+methods(tap, 1) -> [{[any], "A(S), S"}];
+methods(then, 1) -> [{[any], "A(S)"}];
+methods(union, 1) -> [{[map], "sets:union(S, A)"}];
+methods(intersect, 1) -> [{[map], "sets:intersection(S, A)"}];
+methods(diff, 1) -> [{[map], "sets:subtract(S, A)"}];
+methods(add, 1) -> [{[map], "sets:add_element(A, S)"}];
+methods(is_subset, 1) -> [{[map], "sets:is_subset(S, A)"}];
 methods(uppercase, 0) -> [{[binary, list], "string:uppercase(S)"}];
 methods(lowercase, 0) -> [{[binary, list], "string:lowercase(S)"}];
 methods(split, 1) -> [{[binary, list], "string:split(S, A, all)"}];
@@ -667,7 +936,8 @@ item(Order, Group, V) ->
 %% [{Word, Place, Elements}]. A word is one of the query only after a value: P.select and {select, 1} are not.
 clauses([E | T], Word, At, Acc, Ended) ->
     Name = case E of {atom, _, A} -> A; {'let', _} -> 'let'; _ -> none end,
-    case Ended andalso lists:member(Name, ?WORDS) of
+    IsWord = Name =/= in orelse Word =:= from orelse Word =:= in,
+    case Ended andalso IsWord andalso lists:member(Name, ?WORDS) of
         true -> [{Word, At, lists:reverse(Acc)} | clauses(T, Name, place(E), [], false)];
         false -> clauses(T, Word, At, [E | Acc], case is_space(E) of true -> Ended; false -> ends(E) end)
     end;
@@ -675,7 +945,7 @@ clauses([], Word, At, Acc, _) -> [{Word, At, lists:reverse(Acc)}].
 
 ends({group, _, _, _}) -> true;
 ends({K, _, _}) -> lists:member(K, [var, atom, integer, float, char, string, sigil_suffix]);
-ends({Word, _}) -> erl_scan:reserved_word(Word) andalso not lists:member(Word, ['andalso', 'orelse', 'and', 'or', 'not', 'xor', 'div', 'rem', 'band', 'bor', 'bxor', 'bnot', 'bsl', 'bsr', 'catch', 'of', 'when', 'let']);
+ends({Word, _}) -> erl_scan:reserved_word(Word) andalso not lists:member(Word, ['andalso', 'orelse', 'and', 'or', 'not', 'xor', 'div', 'rem', 'band', 'bor', 'bxor', 'bnot', 'bsl', 'bsr', 'catch', 'of', 'when', 'let', 'fun']);
 ends(_) -> false.
 
 %% from A in X, B in Y: a from and its in are {source, Place, Pattern, List}.
@@ -802,23 +1072,17 @@ bound(_) -> [].
 %% Variable Operator Value, of what is joined only by andalso.
 conditions(Es) ->
     Flat = [E || E <- Es, not is_space(E)],
-    case lists:any(fun(E) -> lists:member(element(1, E), ['orelse', 'or', 'xor', 'not', '=', 'catch', '->']) andalso not follows(E, Flat) end, Flat) of
+    case lists:any(fun(E) -> lists:member(element(1, E), ['orelse', 'or', 'xor', 'not', '=', 'catch', '->']) end, Flat) of
         true -> [];
         false -> conditions(Flat, [], [])
     end.
-
-%% The = of ===.
-follows({'=', _} = E, Flat) -> [1 || {A, B} <- pairs(Flat), B =:= E, element(1, A) =:= '==' orelse element(1, A) =:= '!'] =/= [];
-follows(_, _) -> false.
-pairs([A, B | T]) -> [{A, B} | pairs([B | T])];
-pairs(_) -> [].
 
 conditions([E | T], Acc, All) when element(1, E) =:= 'andalso'; element(1, E) =:= ',' -> conditions(T, [], condition(lists:reverse(Acc)) ++ All);
 conditions([E | T], Acc, All) -> conditions(T, [E | Acc], All);
 conditions([], Acc, All) -> condition(lists:reverse(Acc)) ++ All.
 
-condition([{var, _, N}, {'==', _}, {'=', _}, V]) -> condition(N, '=:=', V);
-condition([{var, _, N}, {'!', _}, _, V]) -> condition(N, '=/=', V);
+%% X in A..B is (X >= A andalso X =< B).
+condition([{group, {'(', _}, Inside, _}]) -> conditions(Inside);
 condition([{var, _, N}, {Op, _}, V]) when Op =:= '=:='; Op =:= '=/='; Op =:= '=='; Op =:= '/='; Op =:= '<'; Op =:= '>'; Op =:= '>='; Op =:= '=<' -> condition(N, Op, V);
 condition(_) -> [].
 condition(N, Op, V) -> [{N, Op, V} || is_constant(V)].
@@ -909,15 +1173,21 @@ expression(Text, Before, At, S) ->
 %% a:b alone means nothing in Erlang: it is a value and its format.
 complete(Text, At, S) ->
     case parse(Text, At, S) of
-        {ok, _, [{remote, _, _, _}], _} -> no;
-        {ok, Code, [_], S1} -> {ok, Code, S1};
+        {ok, Code, [E], S1} -> case is_format(E) of true -> no; false -> {ok, Code, S1} end;
         _ -> no
     end.
+
+is_format({remote, _, _, _}) -> true;
+is_format({'case', _, _, Clauses}) -> lists:any(fun({clause, _, _, _, Body}) -> is_format(lists:last(Body)) end, Clauses);
+is_format(_) -> false.
 
 parse(Text, At, S) ->
     case scan(Text) of
         {ok, Tokens} ->
-            {Code, S1} = try walk(tree(Tokens), S) catch throw:{?MODULE, _, Reason} -> throw({?MODULE, At, Reason}) end,
+            Tree = tree(Tokens),
+            %% With a { still open the text goes on, after this }}.
+            Open = [1 || {O, _} <- Tree, lists:member(O, ['(', '[', '{', '<<', 'begin', 'case', 'if', 'receive', 'try', 'fun'])] =/= [],
+            {Code, S1} = try walk(case Open of true -> Tree; false -> level(Tree, false, code) end, S) catch throw:{?MODULE, _, Reason} -> throw({?MODULE, At, Reason}) end,
             {ok, Plain, End} = erl_scan:string(lists:flatten(io_lib:format("~ts", [Code])), 1),
             %% ?NAME is an expression as NAME is.
             case erl_parse:parse_exprs([T || T <- Plain, element(1, T) =/= '?'] ++ [{dot, End}]) of
@@ -946,12 +1216,28 @@ align([Side | Width], Code, S) -> {["'~a'(", Code, ", ", case Side of $< -> "tra
 %% The functions go inside the module: what is made needs nothing of Kylix. ~f is used by others.
 helpers(Used) ->
     Texts = [helper(U) || U <- lists:usort(Used), U =/= f],
-    [[helper(f) || lists:member(f, Used) orelse string:find(Texts, "'~f'(") =/= nomatch] | Texts].
+    Text = lists:flatten(Texts),
+    [[helper(f) || lists:member(f, Used) orelse string:find(Text, "'~f'(") =/= nomatch], [helper(chunk) || string:find(Text, "'~chunk'(") =/= nomatch] | Texts].
 
 helper({method, F, N, Ours}) -> method_function(F, N, Ours);
 helper({explicit, M, F, N}) ->
     Args = lists:sublist(["A", "B", "C"], N),
     ["'.", atom_to_list(M), ":", atom_to_list(F), "'(", lists:join(", ", ["S" | Args]), ") -> ", atom(M), ":", atom(F), "(", lists:join(", ", Args ++ ["S"]), ").\n"];
+helper(in) ->
+    "'~in'(X, L) when is_list(L) -> lists:member(X, L);\n"
+    "'~in'(X, M) when is_map(M) -> is_map_key(X, M);\n"
+    "'~in'(X, B) when is_binary(B) -> binary:match(B, X) =/= nomatch.\n";
+helper(within) -> "'~within'(X, A, B) -> X >= A andalso X =< B.\n";
+helper(below) -> "'~below'(X, A, B) -> X >= A andalso X < B.\n";
+helper(range) ->
+    "'~range'(A, B) when A =< B -> lists:seq(A, B);\n"
+    "'~range'(_, _) -> [].\n";
+helper(chunk) ->
+    "'~chunk'(N, _, _, _) when not is_integer(N); N < 1 -> error(badarg);\n"
+    "'~chunk'(_, _, [], []) -> [];\n"
+    "'~chunk'(_, _, [], Part) -> [lists:reverse(Part)];\n"
+    "'~chunk'(N, 0, L, Part) -> [lists:reverse(Part) | '~chunk'(N, N, L, [])];\n"
+    "'~chunk'(N, I, [H | T], Part) -> '~chunk'(N, I - 1, T, [H | Part]).\n";
 helper(get) ->
     "'~get'(_, undefined) -> undefined;\n"
     "'~get'(_, null) -> undefined;\n"

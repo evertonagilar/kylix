@@ -15,6 +15,10 @@ Quatro regras valem para tudo que está aqui:
 | `A != B`, `A !== B`, `A === B` | `A =/= B`, `A =/= B`, `A =:= B` |
 | `P.nome`, `Json."nome"` | `map_get(nome, P)`, `map_get(<<"nome"/utf8>>, Json)` |
 | `P?.cidade`, `P.porta ?? 8080` | `undefined` se não houver; um valor padrão |
+| `X in 1..10`, `Papel not in [a, b]` | `(X >= 1 andalso X =< 10)`, `(not (Papel =:= a orelse Papel =:= b))` |
+| `Cond ? A : B` | `case Cond of true -> A; false -> B end` |
+| `f(X, Y ?= 1) -> ...` | `f(X) -> f(X, 1).`, antes de `f/2` |
+| `#{a, b}` | `#{a => [], b => []}`, um conjunto do módulo `sets` |
 | `f(X -> X * 2)` | `f(fun(X) -> X * 2 end)` |
 | `Lista.map(F).sum()` | `lists:sum(lists:map(F, Lista))` |
 | `[from X in L where X > 0 select X]` | `[X \|\| X <- L, X > 0]` |
@@ -32,6 +36,45 @@ pode_entrar(_) -> false.
 ```
 
 `&&`, `||` e `<=` não foram incluídos, porque já têm outro significado em Erlang. Use `andalso`, `orelse` e `=<`.
+
+### Faixas e `in`
+
+```erlang
+classificar(Nota) when Nota in 9..10  -> excelente;
+classificar(Nota) when Nota in 7..<9  -> bom;           %% de 7 até antes de 9
+classificar(Nota) when Nota in 0..<7  -> recuperacao.
+
+autorizar(Papel) when Papel in [admin, editor] -> ok;
+autorizar(_) -> {error, negado}.
+
+Permitido = Id not in Bloqueados,
+Paginas   = (1..Total).map(P -> ~f"/pagina/{{P}}")
+```
+
+| À direita do `in` | O que verifica |
+| :--- | :--- |
+| `A..B`, `A..<B` | Se está entre os dois. `8.5 in 7..9` é verdadeiro |
+| Lista | Se é um dos elementos. `8.5 in [7, 8, 9]` é falso |
+| Mapa ou conjunto | Se é uma das chaves |
+| Binário | Se o texto contém o outro: `~"erro" in Mensagem` |
+
+- **Em guardas,** o que vem depois do `in` precisa estar escrito ali: uma faixa, uma lista, um conjunto ou um texto, como em `C in "aeiou"`. Uma variável com a lista não é aceita, porque o Erlang não permite.
+- **Uma faixa sozinha é a lista dos números.** `5..1` é a lista vazia. Para chamar uma função, use parênteses: `(1..3).sum()`.
+- **As contas vêm antes:** `0..N - 1` é `0..(N - 1)`, e `X + 1 in 1..5` é `(X + 1) in 1..5`.
+- `"b" in "abc"` é falso, porque `"abc"` é uma lista de letras. Use `~"b" in ~"abc"`.
+- Em uma `-define`, uma faixa só vale depois do `in`, porque `1..7` ali pode ser um tipo.
+
+### Escolha: `Cond ? A : B`
+
+```erlang
+Rotulo = Pedido.pago ? ~"Pago" : ~"Pendente",
+Frete  = Total > 100 ? 0 : Peso > 10 ? 40 : 15
+```
+
+- **O `?` e o `:` precisam de espaço dos dois lados.** Sem eles, `?B` é uma macro e `a:b()`, uma função de um módulo.
+- A condição precisa ser `true` ou `false`. Outro valor é um erro, como em um `case`.
+- Só a parte escolhida é calculada. Não vale em guardas.
+- Para dar um formato ao resultado em um `~f`, use parênteses: `{{(A ? 1 : 2):.2f}}`.
 
 ## 2. Campos de mapas
 
@@ -64,6 +107,21 @@ Dobro = (X -> X * 2)
 
 O corpo é uma expressão só, até a próxima vírgula. Para mais de uma, ou várias cláusulas, use o `fun ... end` de sempre.
 
+### Valores padrão: `?=`
+
+```erlang
+-export([conectar/1, conectar/2, conectar/3]).
+
+conectar(Host, Porta ?= 5432, Limite ?= 5000) ->
+    gen_tcp:connect(Host, Porta, [], Limite).
+```
+
+`conectar(Host)` usa os dois padrões, e `conectar(Host, 5433)`, só o último. São funções comuns, e por isso cada uma que for usada de fora entra no `-export`.
+
+- Os argumentos com padrão são os últimos, e a função tem uma cláusula só.
+- O padrão é calculado a cada chamada, e pode usar um argumento anterior: `f(Inicio, Fim ?= Inicio + 10)`.
+- Se `conectar/1` já existir no módulo, é um erro de compilação.
+
 ## 4. Funções depois do valor
 
 `Valor.funcao(Argumentos)` chama uma função com o valor como primeiro argumento. Assim a leitura segue a ordem do que acontece:
@@ -88,19 +146,36 @@ Para chamar uma função de um módulo qualquer, escreva o módulo: `Texto.strin
 
 | Tipo | Funções |
 | :--- | :--- |
-| Lista | `map` `filter` `flatmap` `foreach` `fold(Inicio, F)` `any` `all` `find` `partition` `sort()` `sort(F)` `sort_by(F)` `group_by(F)` `unique` `reverse` `sum` `max` `min` `first` `last` `nth` `take` `drop` `append` `zip` `enumerate` `join(Separador)` `contains` `size` `length` `is_empty` `to_map` |
+| Lista | `map` `filter` `flatmap` `foreach` `fold(Inicio, F)` `any` `all` `find` `partition` `sort()` `sort(F)` `sort_by(F)` `group_by(F)` `unique` `reverse` `sum` `max` `min` `first` `last` `nth` `take` `drop` `append` `zip` `enumerate` `join(Separador)` `contains` `size` `length` `is_empty` `to_map` `compact` `tally` `chunk(N)` |
 | Texto (binário ou lista) | `trim` `uppercase` `lowercase` `split(Separador)` `replace(De, Para)` `starts_with` `ends_with` `slice` `to_integer` `to_binary` |
 | Só binário | `contains` `to_float` `to_list` `size` (bytes) `length` (caracteres) `is_empty` |
 | Mapa | `map` `filter` `foreach` `fold` `keys` `values` `get(Chave)` `get(Chave, Padrao)` `put` `remove` `merge` `with` `without` `has_key` `size` `is_empty` `to_list` |
 | Número | `abs` `round` `clamp(Min, Max)` `to_float` `to_binary`; inteiros: `is_even` `is_odd` `times(F)` |
 | Tupla | `size` `to_list` |
+| Conjunto | `union` `intersect` `diff` `add` `remove` `is_subset` `has_key` `keys` `size` `is_empty` |
+| Qualquer um | `tap(F)` `then(F)` |
 
 - `find`, `first` e `last` dão `undefined` quando não há nada.
+- `compact` tira `undefined` e `null`, `tally` conta quantas vezes cada valor aparece, e `chunk(N)` divide em partes de `N`.
+- `tap(F)` chama `F` com o valor e devolve o próprio valor, o que serve para mostrar algo no meio do caminho. `then(F)` devolve o que `F` devolver: `Pedido.total().then(T -> ~f"R$ {{T:.2f}}")`.
 - `join` aceita o mesmo que o `~f`: textos, números e átomos. O resultado é um binário.
 - Em mapas, a função de `map`, `filter` e `foreach` recebe a chave e o valor: `M.filter((_, V) -> V > 0)`.
 - **Um número escrito direto precisa de parênteses:** `(120).clamp(0, 100)`. O Erlang lê `120.c` como um número malformado.
 - **Uma função guardada em um mapa** se chama com parênteses: `(P.funcao)(1)`.
 - Um texto entre aspas é uma lista para o Erlang. `"abc".size()` funciona, mas `"abc".contains("b")` procura um elemento da lista. Prefira `~"abc"`.
+
+### Conjuntos
+
+`#{a, b}` é um conjunto, no formato do módulo `sets` do Erlang:
+
+```erlang
+Permissoes = #{admin, editor},
+editor in Permissoes,                      %% true
+Permissoes.add(auditor).diff(#{admin}),    %% #{editor, auditor}
+#{P.cidade || P <- Pessoas}                %% as cidades, sem repetição
+```
+
+**Para o Erlang, um conjunto é um mapa com `[]` em cada chave,** e nada distingue um do outro. Por isso `.map`, `.filter` e `.to_list` recebem ou devolvem pares, e `json:encode/1` escreve um objeto. Para ter a lista dos elementos, use `.keys()`. Em um padrão, escreva `#{a := _}`. E `#{?PARES}`, só com macros, continua sendo um mapa.
 
 ## 5. Seus tipos: `-type_helper`
 
@@ -248,3 +323,20 @@ Tempo por elemento, medido em 25/12/2026:
 | `maps:get(b, M, X)` | 37 ns | 8 ns |
 | `M.b ?? X` | 43 ns | 9 ns |
 | `abs(X)` e `X.abs()` | 45 e 60 ns | 11 e 9 ns |
+| `X in 3..9`, `X in [5, 6, 7]`, `A ? b : c` | igual ao escrito à mão | igual |
+| `lists:member(X, L)` e `X in L` | 40 e 42 ns | 7 e 8 ns |
+
+## O que ficou de fora
+
+| Ideia | Motivo |
+| :--- | :--- |
+| Macros como as do Elixir | Mudam o que o código significa. Os casos úteis já têm uma forma própria |
+| Classes com estado que muda | Quebra o modelo de processos do Erlang. Mapas, `-type_helper` e `gen_server` cobrem o uso |
+| `\|>` com `_` | `Valor.funcao()` já dá a mesma ordem de leitura |
+| `#{nome:, idade:}` | Esconde a ligação entre a chave `nome` e a variável `Nome` |
+| Nomes com `?` e `!` no fim | São as macros e o envio de mensagens do Erlang |
+| `0 =< X < 10` | `X in 0..<10` |
+| `7...9`, sem o último | Um ponto a mais passa despercebido. Use `7..<9` |
+| `L[1:5]` | Listas começam em 1 e binários em 0. Use `take`, `drop` e `slice` |
+| `with`, e funções sem `()` | Escondem de onde vem um campo, e que há código sendo executado |
+| `pub` | O `-export` no começo do módulo mostra tudo que ele oferece |
