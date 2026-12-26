@@ -193,7 +193,7 @@ mod memory {
         /// The memory that the VM may have.
         pub enum Size { Target(usize), Pools(usize) }
         pub const DEFAULT: usize = 8 << 20;
-        pub const TOOL: usize = 64 << 20;
+        pub const TOOL: usize = 128 << 20;
         /// Of a target, what the libraries and the tables of the pager need at the start, and of a small one
         /// no more than 40%. After that it is measured each second.
         const OTHERS: usize = 900 << 10;
@@ -3245,98 +3245,149 @@ impl OrdTerm {
     }
 }
 
-#[derive(Clone, Debug)]
-#[repr(C)]
-pub struct MapNode { key: OrdTerm, value: Term, size: usize, left: MapTree, right: MapTree }
-type MapTree = Option<Rc<MapNode>>;
-
-/// An Erlang map, in the order of its keys: its entries together while they are few, and else a weight-balanced tree
-/// that shares what a change leaves alone with its other versions.
+/// Entries in order, up to MOST, with a subtree before, between and after them; the leaves have none, and all are at the
+/// same depth. A node is never empty, but only what is removed looks for the few that are left in it.
 #[derive(Debug)]
-pub enum TermMap { Few(Vec<Entry>), Many(MapTree) }
+pub struct MapNode { size: usize, items: Vec<Entry>, kids: Vec<Rc<MapNode>> }
+
+/// An Erlang map, in the order of its keys: its entries together while they are few, and else a B-tree that shares what
+/// a change leaves alone with its other versions.
+#[derive(Debug)]
+pub enum TermMap { Few(Vec<Entry>), Many(Rc<MapNode>) }
 type Entry = (OrdTerm, Term);
 /// As in OTP.
 const FEW: usize = 32;
 
-fn map_size(t: &MapTree) -> usize { t.as_ref().map_or(0, |n| n.size) }
+fn copy_items(v: &[Entry], room: usize) -> Vec<Entry> {
+    let mut c = Vec::with_capacity(v.len() + room);
+    c.extend(v.iter().map(|(k, v)| (OrdTerm(k.0.copy()), v.copy())));
+    c
+}
+
+impl Clone for MapNode { fn clone(&self) -> Self { MapNode { size: self.size, items: copy_items(&self.items, 0), kids: self.kids.clone() } } }
 
 impl MapNode {
-    fn update_size(&mut self) { self.size = 1 + map_size(&self.left) + map_size(&self.right); }
-}
+    const MOST: usize = 16;
+    const LEAST: usize = 4;
 
-/// Move a node one level down, to the left or to the right; its child takes the place.
-fn map_rotate(t: &mut MapTree, left: bool) {
-    let mut top = t.take().unwrap();
-    let node = Rc::make_mut(&mut top);
-    let mut child = if left { node.right.take() } else { node.left.take() }.unwrap();
-    let c = Rc::make_mut(&mut child);
-    if left { node.right = c.left.take(); } else { node.left = c.right.take(); }
-    node.update_size();
-    if left { c.left = Some(top); } else { c.right = Some(top); }
-    c.update_size();
-    *t = Some(child);
-}
+    fn new(items: Vec<Entry>, kids: Vec<Rc<MapNode>>) -> Rc<Self> { Rc::new(MapNode { size: items.len() + kids.iter().map(|k| k.size).sum::<usize>(), items, kids }) }
 
-fn map_balance(t: &mut MapTree) {
-    let node = Rc::make_mut(t.as_mut().unwrap());
-    node.update_size();
-    let (l, r) = (map_size(&node.left), map_size(&node.right));
-    if l + r < 2 || l <= 3 * r && r <= 3 * l { return; }
-    let left = r > l;
-    let heavy = if left { &mut node.right } else { &mut node.left };
-    let h = heavy.as_ref().unwrap();
-    let (inner, outer) = if left { (&h.left, &h.right) } else { (&h.right, &h.left) };
-    if map_size(inner) >= 2 * map_size(outer) { map_rotate(heavy, !left); }
-    map_rotate(t, left);
-}
-
-fn map_insert(t: &mut MapTree, key: OrdTerm, value: Term) -> Option<Term> {
-    let Some(node) = t else {
-        *t = Some(Rc::new(MapNode { key, value, size: 1, left: None, right: None }));
-        return None;
-    };
-    let node = Rc::make_mut(node);
-    let old = match key.cmp(&node.key) {
-        Ordering::Equal => return Some(std::mem::replace(&mut node.value, value)),
-        Ordering::Less => map_insert(&mut node.left, key, value),
-        Ordering::Greater => map_insert(&mut node.right, key, value),
-    };
-    if old.is_none() { map_balance(t); }
-    old
-}
-
-/// Remove the first node.
-fn map_pop(t: &mut MapTree) -> (OrdTerm, Term) {
-    let node = Rc::make_mut(t.as_mut().unwrap());
-    if node.left.is_some() {
-        let first = map_pop(&mut node.left);
-        map_balance(t);
-        return first;
+    #[inline]
+    fn find(&self, key: &OrdTerm) -> Result<usize, usize> {
+        self.items.binary_search_by(|e| match (&e.0.0, &key.0) { (Term::Int(a), Term::Int(b)) => a.cmp(b), _ => e.0.cmp(key) })
     }
-    let (first, right) = ((node.key.clone(), node.value.clone()), node.right.take());
-    *t = right;
-    first
+
+    /// Insert or replace. If this node had no room, also what goes after it in the one above.
+    fn insert(this: &mut Rc<Self>, key: OrdTerm, value: Term) -> (Option<Term>, Option<(Entry, Rc<Self>)>) {
+        let node = Rc::make_mut(this);
+        let (i, entry, kid) = match node.find(&key) {
+            Ok(i) => return (Some(std::mem::replace(&mut node.items[i].1, value)), None),
+            Err(i) if node.kids.is_empty() => (i, (key, value), None),
+            Err(i) => match Self::insert(&mut node.kids[i], key, value) {
+                (None, Some((entry, kid))) => (i, entry, Some(kid)),
+                (old, _) => { node.size += old.is_none() as usize; return (old, None); }
+            },
+        };
+        if node.items.len() < Self::MOST {
+            node.size += 1;
+            node.put(i, entry, kid);
+            return (None, None);
+        }
+        // Keys that come in order leave full nodes behind.
+        let at = if i == Self::MOST { i - 1 } else { Self::MOST / 2 };
+        let items = node.items.split_off(at + 1);
+        let kids = if kid.is_some() { node.kids.split_off(at + 1) } else { vec![] };
+        let middle = node.items.pop().unwrap();
+        let mut right = MapNode { size: 0, items, kids };
+        if i <= at { node.put(i, entry, kid); } else { right.put(i - at - 1, entry, kid); }
+        let right = MapNode::new(right.items, right.kids);
+        node.size -= right.size;
+        (None, Some((middle, right)))
+    }
+
+    fn put(&mut self, i: usize, entry: Entry, kid: Option<Rc<Self>>) {
+        fn put<T>(v: &mut Vec<T>, i: usize, x: T, most: usize) {
+            if v.len() == v.capacity() { v.reserve_exact((v.len() / 2 + 1).min(most.saturating_sub(v.len()).max(1))); }
+            v.insert(i, x);
+        }
+        put(&mut self.items, i, entry, Self::MOST);
+        if let Some(kid) = kid { put(&mut self.kids, i + 1, kid, Self::MOST + 1); }
+    }
+
+    /// Remove a key that is present.
+    fn remove(this: &mut Rc<Self>, key: &OrdTerm) -> Term {
+        let node = Rc::make_mut(this);
+        node.size -= 1;
+        let (i, value) = match node.find(key) {
+            Ok(i) if node.kids.is_empty() => return node.items.remove(i).1,
+            Ok(i) => { let last = Self::pop(&mut node.kids[i]); (i, std::mem::replace(&mut node.items[i], last).1) }
+            Err(i) => (i, Self::remove(&mut node.kids[i], key)),
+        };
+        node.fill(i);
+        value
+    }
+
+    /// Remove the last entry.
+    fn pop(this: &mut Rc<Self>) -> Entry {
+        let node = Rc::make_mut(this);
+        node.size -= 1;
+        if node.kids.is_empty() { return node.items.pop().unwrap(); }
+        let i = node.items.len();
+        let last = Self::pop(&mut node.kids[i]);
+        node.fill(i);
+        last
+    }
+
+    /// When a subtree has few entries at its top, it joins the one at its side or gets one from it.
+    fn fill(&mut self, i: usize) {
+        if self.kids[i].items.len() >= Self::LEAST { return; }
+        let i = i.saturating_sub(1);
+        let n = self.kids[i + 1].items.len();
+        if self.kids[i].items.len() + n < Self::MOST {
+            let mut right = self.kids.remove(i + 1);
+            let left = Rc::make_mut(&mut self.kids[i]);
+            left.size += 1 + right.size;
+            left.items.reserve_exact(n + 1);
+            left.items.push(self.items.remove(i));
+            let right = Rc::make_mut(&mut right);
+            left.items.append(&mut right.items);
+            left.kids.append(&mut right.kids);
+            return;
+        }
+        let [left, right] = &mut self.kids[i..i + 2] else { unreachable!() };
+        let (left, right) = (Rc::make_mut(left), Rc::make_mut(right));
+        let between = &mut self.items[i];
+        let moved = if left.items.len() < n {
+            left.items.push(std::mem::replace(between, right.items.remove(0)));
+            if right.kids.is_empty() { 1 } else { left.kids.push(right.kids.remove(0)); 1 + left.kids.last().unwrap().size as isize }
+        } else {
+            right.items.insert(0, std::mem::replace(between, left.items.pop().unwrap()));
+            left.kids.pop().map_or(-1, |kid| { right.kids.insert(0, kid); -1 - right.kids[0].size as isize })
+        };
+        left.size = left.size.wrapping_add_signed(moved);
+        right.size = right.size.wrapping_add_signed(-moved);
+    }
+
+    /// The tree of the next `n` entries, which come in order. `full` is how many fit in a tree of its depth.
+    fn of(n: usize, full: usize, items: &mut impl Iterator<Item = Entry>) -> Rc<Self> {
+        if full == Self::MOST { return Self::new(items.take(n).collect(), vec![]); }
+        // Each subtree goes with the entry after it.
+        let below = full / (Self::MOST + 1);
+        let count = (n + 1).div_ceil(below + 1);
+        let (mut own, mut kids) = (Vec::with_capacity(count - 1), Vec::with_capacity(count));
+        for i in 0..count {
+            kids.push(Self::of((n + 1) * (i + 1) / count - (n + 1) * i / count - 1, below, items));
+            if i + 1 < count { own.extend(items.next()); }
+        }
+        Self::new(own, kids)
+    }
 }
 
-/// Remove a key that is present.
-fn map_remove(t: &mut MapTree, key: &OrdTerm) -> Term {
-    let node = Rc::make_mut(t.as_mut().unwrap());
-    let value = match key.cmp(&node.key) {
-        Ordering::Less => map_remove(&mut node.left, key),
-        Ordering::Greater => map_remove(&mut node.right, key),
-        Ordering::Equal => {
-            let value = node.value.clone();
-            if node.right.is_none() {
-                let left = node.left.take();
-                *t = left;
-                return value;
-            }
-            (node.key, node.value) = map_pop(&mut node.right);
-            value
-        }
-    };
-    map_balance(t);
-    value
+/// The tree of all these entries, more than FEW and in order
+fn map_of(items: Vec<Entry>) -> TermMap {
+    let mut full = MapNode::MOST;
+    while full < items.len() { full = full * (MapNode::MOST + 1) + MapNode::MOST; }
+    TermMap::Many(MapNode::of(items.len(), full, &mut items.into_iter()))
 }
 
 impl Default for TermMap { fn default() -> Self { TermMap::new() } }
@@ -3344,7 +3395,7 @@ impl Clone for TermMap {
     /// Who makes a copy is about to change it: there is room for one more.
     fn clone(&self) -> Self {
         match self {
-            TermMap::Few(v) => { let mut c = Vec::with_capacity(v.len() + 1); c.extend(v.iter().map(|(k, v)| (OrdTerm(k.0.copy()), v.copy()))); TermMap::Few(c) }
+            TermMap::Few(v) => TermMap::Few(copy_items(v, 1)),
             TermMap::Many(t) => TermMap::Many(t.clone()),
         }
     }
@@ -3364,45 +3415,33 @@ fn few_find(v: &[Entry], key: &OrdTerm) -> Result<usize, usize> {
 
 impl TermMap {
     pub fn new() -> Self { TermMap::Few(vec![]) }
-    pub fn len(&self) -> usize { match self { TermMap::Few(v) => v.len(), TermMap::Many(t) => map_size(t) } }
+    pub fn len(&self) -> usize { match self { TermMap::Few(v) => v.len(), TermMap::Many(t) => t.size } }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
     pub fn get(&self, key: &OrdTerm) -> Option<&Term> {
-        let mut t = match self {
+        let mut node = match self {
             TermMap::Few(v) => return match key.0 {
                 Term::Atom(a) => v.iter().find(|e| matches!(e.0.0, Term::Atom(b) if a == b)).map(|e| &e.1),
                 _ => few_find(v, key).ok().map(|i| &v[i].1),
             },
             TermMap::Many(t) => t,
         };
-        // The side where an integer is comes from its comparison, without a jump that the processor cannot foresee.
-        if let Term::Int(k) = key.0 {
-            while let Some(node) = t {
-                let Term::Int(n) = node.key.0 else { break };
-                if n == k { return Some(&node.value); }
-                // SAFETY: `right` comes after `left`.
-                t = unsafe { &*(&raw const node.left).add((k > n) as usize) };
+        loop {
+            match node.find(key) {
+                Ok(i) => return Some(&node.items[i].1),
+                Err(i) => node = node.kids.get(i)?,
             }
         }
-        while let Some(node) = t {
-            t = match key.cmp(&node.key) {
-                Ordering::Equal => return Some(&node.value),
-                Ordering::Less => &node.left,
-                Ordering::Greater => &node.right,
-            };
-        }
-        None
     }
     pub fn contains_key(&self, key: &OrdTerm) -> bool { self.get(key).is_some() }
     /// The value of a key that will soon get another one. It leaves the map if this is its only owner.
     fn take(this: &mut Rc<Self>, key: &OrdTerm) -> Option<Term> {
-        fn alone<'a>(mut t: &'a mut MapTree, key: &OrdTerm) -> Option<&'a mut Term> {
+        fn alone<'a>(mut t: &'a mut Rc<MapNode>, key: &OrdTerm) -> Option<&'a mut Term> {
             loop {
-                let node = Rc::get_mut(t.as_mut()?)?;
-                t = match key.cmp(&node.key) {
-                    Ordering::Equal => return Some(&mut node.value),
-                    Ordering::Less => &mut node.left,
-                    Ordering::Greater => &mut node.right,
-                };
+                let node = Rc::get_mut(t)?;
+                match node.find(key) {
+                    Ok(i) => return Some(&mut node.items[i].1),
+                    Err(i) => t = node.kids.get_mut(i)?,
+                }
             }
         }
         let own = Rc::get_mut(this).and_then(|m| match m { TermMap::Few(v) => few_find(v, key).ok().map(|i| &mut v[i].1), TermMap::Many(t) => alone(t, key) });
@@ -3411,12 +3450,16 @@ impl TermMap {
     }
     pub fn insert(&mut self, key: OrdTerm, value: Term) -> Option<Term> {
         match self {
-            TermMap::Many(t) => return map_insert(t, key, value),
+            TermMap::Many(t) => {
+                let (old, more) = MapNode::insert(t, key, value);
+                if let Some((middle, right)) = more { *t = MapNode::new(vec![middle], vec![t.clone(), right]); }
+                return old;
+            }
             TermMap::Few(v) => match few_find(v, &key) {
                 Ok(i) => return Some(std::mem::replace(&mut v[i].1, value)),
                 Err(i) => {
                     v.insert(i, (key, value));
-                    if v.len() > FEW { *self = TermMap::Many(map_of(v.len(), &mut std::mem::take(v).into_iter())); }
+                    if v.len() > FEW { *self = map_of(std::mem::take(v)); }
                 }
             }
         }
@@ -3427,9 +3470,10 @@ impl TermMap {
             TermMap::Few(v) => few_find(v, key).ok().map(|i| v.remove(i).1),
             TermMap::Many(_) if !self.contains_key(key) => None,
             TermMap::Many(t) => {
-                let old = map_remove(t, key);
+                let old = MapNode::remove(t, key);
+                if t.items.is_empty() { *t = t.kids[0].clone(); }
                 // Not at the limit itself, for a map that goes over it and back.
-                if map_size(t) <= FEW / 2 { *self = TermMap::Few(self.iter().map(|(k, v)| (k.clone(), v.clone())).collect()); }
+                if t.size <= FEW / 2 { *self = TermMap::Few(self.iter().map(|(k, v)| (k.clone(), v.clone())).collect()); }
                 Some(old)
             }
         }
@@ -3437,33 +3481,46 @@ impl TermMap {
     pub fn iter(&self) -> MapIter<'_> { self.iter_from(0) }
     /// Without the first `skip` entries.
     pub fn iter_from(&self, mut skip: usize) -> MapIter<'_> {
-        let mut t = match self {
-            TermMap::Few(v) => return MapIter { few: v[skip.min(v.len())..].iter(), nodes: vec![] },
+        let left = self.len().saturating_sub(skip);
+        let mut node = match self {
+            TermMap::Few(v) => return MapIter { few: v[v.len() - left..].iter(), nodes: vec![], left },
             TermMap::Many(t) => t,
         };
         let mut nodes = vec![];
-        while let Some(node) = t {
-            let before = map_size(&node.left);
-            if skip <= before { nodes.push(&**node); t = &node.left; } else { skip -= before + 1; t = &node.right; }
+        'down: while !node.kids.is_empty() {
+            for (i, kid) in node.kids.iter().enumerate() {
+                if skip <= kid.size {
+                    if i < node.items.len() { nodes.push((&**node, i)); }
+                    node = kid;
+                    continue 'down;
+                }
+                skip -= kid.size + 1;
+            }
+            return MapIter { few: [].iter(), nodes: vec![], left };
         }
-        MapIter { few: [].iter(), nodes }
+        MapIter { few: node.items[skip.min(node.items.len())..].iter(), nodes, left }
     }
     pub fn keys(&self) -> impl Iterator<Item = &OrdTerm> { self.iter().map(|e| e.0) }
     pub fn values(&self) -> impl Iterator<Item = &Term> { self.iter().map(|e| e.1) }
 }
 
-/// The entries still to visit, or the nodes whose left side is done.
-pub struct MapIter<'a> { few: std::slice::Iter<'a, Entry>, nodes: Vec<&'a MapNode> }
+/// The entries of a leaf still to visit, and then those of the nodes above from the one at an index. And how many are left.
+pub struct MapIter<'a> { few: std::slice::Iter<'a, Entry>, nodes: Vec<(&'a MapNode, usize)>, left: usize }
 impl<'a> Iterator for MapIter<'a> {
     type Item = (&'a OrdTerm, &'a Term);
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
+        self.left = self.left.saturating_sub(1);
         if let Some((k, v)) = self.few.next() { return Some((k, v)); }
-        let node = self.nodes.pop()?;
-        let mut t = &node.right;
-        while let Some(node) = t { self.nodes.push(node); t = &node.left; }
-        Some((&node.key, &node.value))
+        let (node, i) = self.nodes.pop()?;
+        if i + 1 < node.items.len() { self.nodes.push((node, i + 1)); }
+        let mut below = &node.kids[i + 1];
+        while !below.kids.is_empty() { self.nodes.push((below, 0)); below = &below.kids[0]; }
+        self.few = below.items.iter();
+        let (k, v) = &node.items[i];
+        Some((k, v))
     }
-    fn size_hint(&self) -> (usize, Option<usize>) { (self.few.len(), None) }
+    fn size_hint(&self) -> (usize, Option<usize>) { (self.left, Some(self.left)) }
 }
 impl<'a> IntoIterator for &'a TermMap {
     type Item = (&'a OrdTerm, &'a Term);
@@ -3474,26 +3531,17 @@ impl FromIterator<(OrdTerm, Term)> for TermMap {
     /// The last one with the same key stays. In order they need no search and no balancing.
     fn from_iter<I: IntoIterator<Item = (OrdTerm, Term)>>(items: I) -> Self {
         let mut rest = items.into_iter();
-        let mut first: Vec<_> = rest.by_ref().take(4096).collect();
+        let mut first: Vec<_> = rest.by_ref().take(1 << 16).collect();
         if !first.is_sorted_by(|a, b| a.0 < b.0) {
             first.sort_by(|a, b| a.0.cmp(&b.0));
             first.reverse();
             first.dedup_by(|a, b| a.0 == b.0);
             first.reverse();
         }
-        let mut map = if first.len() <= FEW { first.shrink_to_fit(); TermMap::Few(first) } else { TermMap::Many(map_of(first.len(), &mut first.into_iter())) };
+        let mut map = if first.len() <= FEW { first.shrink_to_fit(); TermMap::Few(first) } else { map_of(first) };
         for (k, v) in rest { map.insert(k, v); }
         map
     }
-}
-
-/// The tree of the next `n` entries, which come in order
-fn map_of(n: usize, items: &mut impl Iterator<Item = (OrdTerm, Term)>) -> MapTree {
-    if n == 0 { return None; }
-    let left = map_of(n / 2, items);
-    let (key, value) = items.next()?;
-    let right = map_of(n - 1 - n / 2, items);
-    Some(Rc::new(MapNode { key, value, size: n, left, right }))
 }
 
 impl Term {
@@ -4739,6 +4787,10 @@ pub struct Process {
     pub owner: bool,
     /// Whether it is in the run queue.
     queued: bool,
+    /// From 0, low, to 3, max; and how many turns it gave to others as low.
+    pub priority: u8,
+    skipped: u8,
+    pub reductions: u64,
     /// Its earliest entry in `Vm::sleepers`.
     alarm: Option<Instant>,
     pub trap_exit: bool,
@@ -4910,6 +4962,9 @@ impl Process {
             rare: Rare::default(),
             owner: false,
             queued: false,
+            priority: 1,
+            skipped: 0,
+            reductions: 0,
             alarm: None,
             trap_exit: false,
             name: None,
@@ -4958,6 +5013,11 @@ pub struct Vm {
     pub native: IdMap<(AtomId, AtomId, usize), bool>,
     pub pid_to_idx: IdMap<u64, usize>,
     pub run_queue: VecDeque<usize>,
+    /// The ones of high and max priority: they run before any other.
+    urgent: [VecDeque<usize>; 2],
+    pub reductions: u64,
+    /// The environment, that os:putenv/2 changes for the programs it starts and not for this one.
+    pub env: BTreeMap<std::ffi::OsString, std::ffi::OsString>,
     pub next_pid: u64,
     pub next_port: u64,
     /// The process that runs stops here, by a port.
@@ -5048,6 +5108,9 @@ impl Vm {
             native: IdMap::default(),
             pid_to_idx: IdMap::default(),
             run_queue: VecDeque::new(),
+            urgent: Default::default(),
+            reductions: 0,
+            env: std::env::vars_os().collect(),
             next_pid: 1,
             next_port: 1,
             pause: false,
@@ -5262,8 +5325,32 @@ impl Vm {
     }
 
     fn enqueue(&mut self, idx: usize) {
-        if !std::mem::replace(&mut self.procs[idx].queued, true) { self.run_queue.push_back(idx); }
+        if std::mem::replace(&mut self.procs[idx].queued, true) { return; }
+        match self.procs[idx].priority { n @ 2.. => self.urgent[n as usize - 2].push_back(idx), _ => self.run_queue.push_back(idx) }
     }
+
+    /// Set the priority of a new process, that is the last of the queue.
+    pub fn prioritize(&mut self, idx: usize, name: AtomId, priority: u8) {
+        let key = self.intern("priority");
+        let p = &mut self.procs[idx];
+        p.priority = priority;
+        p.rare.flags.insert(key, Term::Atom(name));
+        if priority > 1 && self.run_queue.pop_back_if(|i| *i == idx).is_some() { self.urgent[priority as usize - 2].push_back(idx); }
+    }
+
+    /// The process to run now. One of low priority lets others pass seven times.
+    fn next_to_run(&mut self) -> Option<usize> {
+        for queue in self.urgent.iter_mut().rev() { if let Some(idx) = queue.pop_front() { return Some(idx); } }
+        loop {
+            let idx = self.run_queue.pop_front()?;
+            let p = &mut self.procs[idx];
+            if p.priority != 0 || self.run_queue.is_empty() || p.skipped == 7 { p.skipped = 0; return Some(idx); }
+            p.skipped += 1;
+            self.run_queue.push_back(idx);
+        }
+    }
+
+    fn idle(&self) -> bool { self.run_queue.is_empty() && self.urgent.iter().all(|q| q.is_empty()) }
 
     /// Mark a process as runnable again.
     pub fn resume(&mut self, idx: usize) {
@@ -5758,7 +5845,7 @@ impl Vm {
                 // One in the run queue is buried when its turn comes.
                 if idx != root_idx && !self.procs[idx].queued { self.bury(idx); }
             }
-            if let Some(idx) = self.run_queue.pop_front() {
+            if let Some(idx) = self.next_to_run() {
                 self.procs[idx].queued = false;
                 if matches!(self.procs[idx].state, ProcState::Exited(_)) { self.dead.push(idx); continue; }
                 if !matches!(self.procs[idx].state, ProcState::Runnable) || self.procs[idx].rare.suspended > 0 { continue; }
@@ -5796,7 +5883,7 @@ impl Vm {
                 if matches!(self.procs[root_idx].state, ProcState::Exited(_)) { return Ok(Term::Atom(self.intern("ok"))); }
                 // Find earliest timer deadline
                 let sleeper = self.wake_sleepers(Instant::now());
-                if !self.run_queue.is_empty() { continue; }
+                if !self.idle() { continue; }
                 let timer = self.timers.keys().next().map(|k| k.0);
                 for x in &mut self.registers { x.fill(Term::Nil); }
                 let earliest = timer.into_iter().chain(sleeper).chain(self.inet_deadline()).min();
@@ -6024,6 +6111,8 @@ impl Vm {
             let mut budget = part;
             let out = self.step_part(idx, &mut budget);
             turn -= part - budget;
+            self.reductions += (part - budget) as u64;
+            self.procs[idx].reductions += (part - budget) as u64;
             self.jit.wait -= part - budget;
             if self.jit.wait == 0 { self.jit.wait = self.jit.next(); }
             if budget > 0 || turn == 0 || !matches!((&out, &self.procs[idx].state), (StepOutcome::Yield, ProcState::Runnable)) { return out; }
@@ -6251,6 +6340,7 @@ impl Vm {
                 // loop_rec_end Label
                 24 => {
                     self.procs[proc_idx].recv_pos += 1;
+                    *budget = budget.saturating_sub(1);
                     jump_lbl!(instr.args[0]);
                 }
                 // wait Label
@@ -6269,7 +6359,7 @@ impl Vm {
                         Term::Int(0) => {
                             self.procs[proc_idx].recv_deadline = None;
                         }
-                        Term::Int(ms) if ms > 0 => {
+                        Term::Int(ms) if ms > 0 && ms <= u32::MAX as i64 => {
                             let now = Instant::now();
                             let dl = match self.procs[proc_idx].recv_deadline {
                                 Some(d) => d,
@@ -8964,7 +9054,8 @@ impl Vm {
                         put!(o.c, msg);
                         next!()
                     }
-                    Do::PeekNext => { (*p).recv_pos += 1; jump!() }
+                    // With many messages others run before the end.
+                    Do::PeekNext => { (*p).recv_pos += 1; ip = ip.offset(o.to() as i32 as isize); count!() }
                     Do::Accept => {
                         let at = std::mem::take(&mut (*p).recv_pos);
                         (*p).accept(at);
@@ -10495,7 +10586,7 @@ mod jit {
                 3 => { if k != kind::BIN || *second == SLICE { slow!() } [kind::INT as u64, (*second as u64 + 7) / 8] }
                 _ => {
                     let Term::Map(m) = &*(&raw const v as *const Term) else { slow!() };
-                    [kind::INT as u64, match &**m { TermMap::Few(v) => v.len(), TermMap::Many(Some(n)) => n.size, _ => 0 } as u64]
+                    [kind::INT as u64, match &**m { TermMap::Few(v) => v.len(), TermMap::Many(n) => n.size } as u64]
                 }
             };
             put::<D>(place::<D>(x, y, n!(KX_N2)), r);

@@ -186,7 +186,7 @@ dialyzer --build_plt --output_plt otp.plt -r /usr/local/lib/erlang/lib/{erts,ker
 dialyzer --no_check_plt --plt otp.plt meu.beam
 ```
 
-Criar o PLT só do `erts` usa cerca de 80 MB. Com `KYLIX_TARGET=128MB` leva 9 s; com os 8 MB do padrão termina com o mesmo resultado, mas leva 138 s.
+Criar o PLT só do `erts` usa cerca de 80 MB. Com os 128 MB que o `dialyzer` tem por padrão leva 9 s; com 8 MB termina com o mesmo resultado, mas leva 138 s.
 
 ## Testes
 

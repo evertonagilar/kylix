@@ -69,7 +69,9 @@ run(Wanted) ->
         {alike, fun test_alike/0},
         {numbers, fun test_numbers/0},
         {segments, fun test_segments/0},
-        {links, fun test_links/0}
+        {links, fun test_links/0},
+        {erts, fun test_erts/0},
+        {large_maps, fun test_large_maps/0}
     ],
     Tests = [Test || {Name, _} = Test <- All, Wanted(atom_to_list(Name))],
     lists:foreach(
@@ -391,6 +393,56 @@ test_links() ->
     {ok, File} = file:open(code:which(?MODULE), [read, raw, binary]), {ok, <<>>} = file:read(File, 0), eof = file:pread(File, 0, 0), ok = file:close(File),
     einval = try open_port({fd, 1 bsl 32, 1}, []) catch error:E -> E end,
     ok.
+
+%% Timers with an absolute time and with the answer in a message, names of atoms, priorities, the environment, numbers
+%% of 64 bits with no sign, floats over 2^127, and a file sent whole.
+test_erts() ->
+    Now = erlang:monotonic_time(millisecond), erlang:send_after(Now + 20, self(), hi, [{abs, true}]),
+    receive hi -> true = erlang:monotonic_time(millisecond) - Now < 5000 end,
+    Set = fun() -> erlang:send_after(60000, self(), no) end, Bad = fun(F) -> try F() catch error:E -> E end end,
+    T = Set(), ok = erlang:read_timer(T, [{async, true}]), receive {read_timer, T, Left} -> true = Left > 50000 end,
+    ok = erlang:cancel_timer(T, [{info, false}]), false = erlang:read_timer(T),
+    [badarg = Bad(F) || F <- [fun() -> erlang:send_after(1, self(), x, [foo]) end, fun() -> erlang:send_after(1, 17, x) end,
+        fun() -> erlang:send_after(16#7fffffffffffffff, self(), x) end, fun() -> binary_to_existing_atom(<<255, 254>>, utf8) end, fun() -> binary_to_existing_atom(<<"ok">>, foo) end,
+        fun() -> list_to_existing_atom(lists:duplicate(256, $a)) end, fun() -> os:putenv("A\0B", "1") end, fun() -> os:putenv("AB", "1\0") end, fun() -> os:unsetenv("A\0") end,
+        fun() -> process_flag(priority, foo) end]],
+    system_limit = Bad(fun() -> list_to_atom(lists:duplicate(256, $a)) end), system_limit = Bad(fun() -> binary:copy(<<"abcd">>, 1 bsl 62) end),
+    Long = 1 bsl 40, timeout_value = Bad(fun() -> receive nothing -> ok after Long -> ok end end),
+    Name = list_to_atom([233, 234]), Name = binary_to_existing_atom(<<233, 234>>, latin1),
+    true = os:putenv("KYLIX_A", "1"), "1" = os:getenv("KYLIX_A"), "1\n" = os:cmd("echo $KYLIX_A"), os:unsetenv("KYLIX_A"), false = os:getenv("KYLIX_A"),
+    Me = self(), Work = fun Work(0) -> ok; Work(N) -> Work(N - 1) end,
+    Ps = [spawn_opt(fun() -> receive go -> Work(50000), Me ! {done, P} end end, [{priority, P}]) || P <- [low, normal, high, max]],
+    normal = process_flag(priority, max), [P ! go || P <- Ps], max = process_flag(priority, normal),
+    [max, high, normal, low] = [receive {done, P} -> P end || _ <- Ps],
+    {_, R1} = process_info(self(), reductions), Work(50000), {_, R2} = process_info(self(), reductions), true = R2 - R1 >= 50000,
+    A = atomics:new(1, [{signed, false}]), ok = atomics:put(A, 1, 1 bsl 64 - 1), 1 = atomics:add_get(A, 1, 2), 18446744073709551615 = atomics:sub_get(A, 1, 2),
+    badarg = Bad(fun() -> atomics:put(A, 1, -1) end), badarg = Bad(fun() -> counters:new(1, [{signed, false}]) end),
+    X = 1.0e50, 100000000000000007629769841091887003294964970946560 = trunc(X), -100000000000000007629769841091887003294964970946560 = round(-X), 3 = ceil(X / 0.4e50), 2 = floor(X / 0.4e50),
+    {match, [<<195, 137>>]} = re:run(<<195, 137>>, <<"(*UCP)(*UTF)", 195, 169>>, [caseless, {capture, first, binary}]),
+    {ok, Listen} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]), {ok, Port} = inet:port(Listen),
+    {ok, Out} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary]), {ok, In} = gen_tcp:accept(Listen),
+    {ok, File} = file:read_file(code:which(?MODULE)), Size = byte_size(File), {ok, Size} = file:sendfile(code:which(?MODULE), Out), {ok, File} = gen_tcp:recv(In, Size),
+    [gen_tcp:close(Socket) || Socket <- [Out, In, Listen]], ok.
+
+%% Large maps against ordered lists, with the versions of before kept.
+test_large_maps() ->
+    Key = fun(N) when N rem 3 =:= 0 -> N; (N) when N rem 3 =:= 1 -> <<N:32>>; (N) -> {N rem 7, N} end,
+    Check = fun(M, L) -> L = lists:sort(maps:to_list(M)), true = map_size(M) =:= length(L), true = M =:= maps:from_list(L), [V = maps:get(K, M) || {K, V} <- L] end,
+    Walk = fun Walk(I) -> case maps:next(I) of none -> []; {K, V, J} -> [{K, V} | Walk(J)] end end,
+    Change = fun(I, {M, L, Old, S0}) ->
+        {N, S1} = rand:uniform_s(1000, S0), {Add, S2} = rand:uniform_s(100, S1), K = Key(N),
+        {M1, L1} = case Add < 55 of true -> {M#{K => I}, orddict:store(K, I, L)}; false -> {maps:remove(K, M), orddict:erase(K, L)} end,
+        case I rem 197 of
+            0 -> Check(M1, L1), [Check(A, B) || {A, B} <- Old], L1 = lists:sort(Walk(maps:iterator(M1))), {M1, L1, lists:sublist([{M1, L1} | Old], 3), S2};
+            _ -> {M1, L1, Old, S2}
+        end
+    end,
+    lists:foldl(Change, {#{}, [], [], rand:seed_s(exsss, 7)}, lists:seq(1, 4000)),
+    [begin
+        A = lists:seq(1, N), L = [{X, X} || X <- A], M = maps:from_list(L), Put = fun(K, Z) -> Z#{K => K} end, Half = N div 2,
+        Check(M, L), Check(lists:foldl(Put, #{}, A), L), Check(lists:foldl(Put, #{}, lists:reverse(A)), L),
+        Check(lists:foldl(fun maps:remove/2, M, lists:seq(1, Half)), lists:nthtail(Half, L)), Check(lists:foldl(fun maps:remove/2, M, lists:seq(N, Half + 1, -1)), lists:sublist(L, Half))
+    end || N <- [33, 288, 289, 4913]], ok.
 
 %% The rest of what was read is a part of the same binary: a copy for each packet takes a time that grows with its square.
 test_packets() ->

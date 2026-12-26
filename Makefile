@@ -14,6 +14,9 @@ PROGRAMS = erl erlexec dyn_erl erlc escript epmd dialyzer typer kylix
 
 all: bootstrap shim vm test
 
+# These compile the compiler, in a third of the time that 8 MB take. The tests keep the 8 MB that any program has.
+stage0 stage1 stage2 stage3 bootstrap shim build/erl/.ready: export KYLIX_TARGET ?= 128MB
+
 # The compiler is written in .ks. boot/ has a translator in plain Erlang that makes that of today (seed), which makes
 # the Erlang of everything, its own too (build/erl). Compiled from there (self), it has to give the same once more.
 translate = erl -noshell -pa $(1) -eval '[case kylix_ks:file(F) of {ok, T} -> ok = file:write_file(filename:join("$(2)", filename:basename(F, ".ks") ++ ".erl"), T); {error, {L, _, W}} -> io:format("~ts:~p: ~ts~n", [F, L, W]), halt(1) end || F <- init:get_plain_arguments()], halt().' -extra $(3)
