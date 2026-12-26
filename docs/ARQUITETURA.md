@@ -1269,5 +1269,3 @@ Para acompanhar um programa seu pelas etapas, repita o exemplo da [seção 5](#5
 {ok, demo} = kylix_beam:compile_file("demo.erl", []).
 beam_disasm:file("demo.beam").
 ```
-
-O histórico das decisões tomadas durante o desenvolvimento está em [SESSION_HISTORY.md](SESSION_HISTORY.md).

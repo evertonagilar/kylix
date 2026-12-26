@@ -281,7 +281,3 @@ comprovam o funcionamento com entradas válidas.
 Os avisos de autoria e as licenças do [Erlang/OTP 29.2.1](https://github.com/erlang/otp/tree/OTP-29.2.1)
 e dos [dados Unicode](https://www.unicode.org/license.txt) acompanham a imagem
 em `/opt/kylix/licenses/OTP/`. Preserve esses arquivos ao redistribuir as bibliotecas.
-
-## Histórico
-
-O [SESSION_HISTORY.md](SESSION_HISTORY.md) guarda o registro das sessões de trabalho e das decisões.
