@@ -131,6 +131,13 @@ pub fn guard_bif1(f: AtomId, a: &Term) -> Option<Term> {
         // Of a binary that is being read: what is left. The official compiler uses it to avoid making the rest.
         (atom::BYTE_SIZE, Term::MatchCtx(c)) => { let c = c.borrow(); guard_int((c.bin.bit_len() - c.bit_pos).div_ceil(8)) }
         (atom::BIT_SIZE, Term::MatchCtx(c)) => { let c = c.borrow(); guard_int(c.bin.bit_len() - c.bit_pos) }
+        (atom::ABS, Term::Int(n)) => n.checked_abs().map(Term::Int),
+        (atom::ABS, Term::Float(x)) => Some(Term::Float(x.abs())),
+        (atom::ROUND..=atom::FLOOR, Term::Int(n)) => Some(Term::Int(*n)),
+        // The others may need a large integer.
+        (atom::ROUND..=atom::FLOOR, Term::Float(x)) if x.abs() < 1e15 => Some(Term::Int(match f { atom::ROUND => x.round(), atom::TRUNC => x.trunc(), atom::CEIL => x.ceil(), _ => x.floor() } as i64)),
+        (atom::FLOAT, Term::Int(n)) => Some(Term::Float(*n as f64)),
+        (atom::FLOAT, Term::Float(x)) => Some(Term::Float(*x)),
         _ => None,
     }
 }
@@ -674,6 +681,7 @@ pub fn quick(module: &str, function: &str, arity: usize) -> Option<Direct> {
             list::length(&a[0])?;
             Some(list::reverse(take(&mut a[0]), Term::Nil))
         },
+        ("maps", "get", 3) => |_, _, a| if let Term::Map(m) = &a[1] { Some(m.get(OrdTerm::of(&a[0])).cloned().unwrap_or_else(|| take(&mut a[2]))) } else { None },
         ("lists", "sort", 1) => |_, _, a| { let v = list(&a[0])?; sorted(&mut a[0], v, false, cmp) },
         ("lists", "usort", 1) => |_, _, a| { let v = list(&a[0])?; sorted(&mut a[0], v, true, cmp) },
         ("lists", "keysort", 2) => |_, _, a| { let v = list(&a[1])?; let k = key(&a[0], &v)?; sorted(&mut a[1], v, false, |a, b| cmp(of(a, k), of(b, k))) },
@@ -7233,10 +7241,11 @@ pub mod ets {
 
         /// Whether the rows are the same, but for small integers and atoms.
         fn alike(a: &Term, b: &Term) -> bool {
-            // SAFETY: only the bytes of the two terms are read: who they are, and not what they have.
-            let id = |t: &Term| unsafe { *(t as *const Term as *const [u64; 2]) };
+            // SAFETY: the kind is the first byte, and those that are not plain have a pointer or a number in the last eight.
+            let kind = |t: &Term| unsafe { *(t as *const Term as *const u8) };
+            let same = |a: &Term, b: &Term| !a.is_plain() && kind(a) == kind(b) && unsafe { *(a as *const Term as *const u64).add(1) == *(b as *const Term as *const u64).add(1) };
             let (Term::Tuple(a), Term::Tuple(b)) = (a, b) else { return false };
-            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.is_plain() && b.is_plain() || id(a) == id(b))
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.is_plain() && b.is_plain() || same(a, b))
         }
 
         impl Packed {

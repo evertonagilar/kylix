@@ -1130,7 +1130,7 @@ mod memory {
                     else if x < 1 << 16 { (4, x, 2) } else if near < 1 << 16 { (7, near, 2) }
                     else if high >> 16 == x >> 16 { (9, h as u64 | (x & 0xffff) << 8, 3) } else if high >> 24 == x >> 24 { (8, h as u64 | (x & 0xff_ffff) << 8, 4) }
                     else if x < 1 << 24 { (5, x, 3) } else if x >> 32 == w.two >> 32 { (12, x, 4) } else if x as u32 == w.two as u32 { (13, x >> 32, 4) }
-                    else if x as u32 == 0 { (14, x >> 32, 4) } else if x < 1 << 48 { (10, x, 6) } else { (15, x, 8) };
+                    else if x as u32 == 0 { (14, x >> 32, 4) } else if x < 1 << 32 { (11, x, 4) } else if x < 1 << 48 { (10, x, 6) } else { (15, x, 8) };
                 (out as *mut u64).write_unaligned(rest);
                 out = out.add(len);
                 if i & 1 == 0 { codes = code; } else { *to.add(i / 2) = codes | code << 4; }
@@ -1148,7 +1148,7 @@ mod memory {
                     0 => (0, 0), 1 => (w.two, 0), 2 => (w.one, 0), 3 => (v & 0xff, 1), 4 => (v & 0xffff, 2), 5 => (v & 0xff_ffff, 3),
                     6 => (w.all[v as u8 as usize], 1), 7 => (w.two.wrapping_add(v & 0xffff).wrapping_sub(0x8000), 2),
                     8 => (w.high[v as u8 as usize] >> 24 << 24 | v >> 8 & 0xff_ffff, 4), 9 => (w.high[v as u8 as usize] >> 16 << 16 | v >> 8 & 0xffff, 3),
-                    10 => (v & 0xffff_ffff_ffff, 6), 12 => (w.two >> 32 << 32 | v & 0xffff_ffff, 4), 13 => (v << 32 | w.two & 0xffff_ffff, 4), 14 => (v << 32, 4),
+                    10 => (v & 0xffff_ffff_ffff, 6), 11 => (v & 0xffff_ffff, 4), 12 => (w.two >> 32 << 32 | v & 0xffff_ffff, 4), 13 => (v << 32 | w.two & 0xffff_ffff, 4), 14 => (v << 32, 4),
                     _ => (v, 8),
                 };
                 at = at.add(len);
@@ -1265,6 +1265,9 @@ mod memory {
             while !list.is_null() && !(*list).is_null() { text(touch, *list); touch(list.cast(), 16); list = list.add(1); }
         }
 
+        /// Where the address of the other side goes, and its length.
+        unsafe fn name(touch: &dyn Fn(*const u8, usize), a: B, len: B) { touch(len, 4); if !len.is_null() { touch(a, *(len as *const u32) as usize); } }
+
         /// Bring the first parts of a call, and how many they are: those that are not too much together.
         unsafe fn parts(v: *const Part, n: c_int, touch: &dyn Fn(*const u8, usize)) -> c_int {
             let mut all = 0;
@@ -1309,31 +1312,31 @@ mod memory {
             fn pwrite64(fd: c_int, b: B, n: usize, at: i64) -> isize { |t| t(b, some(n)); fd, b, some(n), at }
             fn recv(fd: c_int, b: B, n: usize, flags: c_int) -> isize { |t| t(b, some(n)); fd, b, some(n), flags }
             fn send(fd: c_int, b: B, n: usize, flags: c_int) -> isize { |t| t(b, some(n)); fd, b, some(n), flags }
-            fn recvfrom(fd: c_int, b: B, n: usize, flags: c_int, a: B, l: B) -> isize { |t| { t(b, some(n)); t(a, 1); t(l, 4) }; fd, b, some(n), flags, a, l }
+            fn recvfrom(fd: c_int, b: B, n: usize, flags: c_int, a: B, l: B) -> isize { |t| { t(b, some(n)); name(t, a, l) }; fd, b, some(n), flags, a, l }
             fn sendto(fd: c_int, b: B, n: usize, flags: c_int, a: B, l: u32) -> isize { |t| { t(b, some(n)); t(a, l as usize) }; fd, b, some(n), flags, a, l }
-            fn readv(fd: c_int, v: *const Part, n: c_int) -> isize { |t| { t(v.cast(), n as usize * 16); parts(v, n, t); }; fd, [v, &Part { base: (*v).base, len: some((*v).len) } as *const Part][(n > 0 && some((*v).len) < (*v).len) as usize], parts(v, n, &|_, _| ()) }
-            fn writev(fd: c_int, v: *const Part, n: c_int) -> isize { |t| { t(v.cast(), n as usize * 16); parts(v, n, t); }; fd, [v, &Part { base: (*v).base, len: some((*v).len) } as *const Part][(n > 0 && some((*v).len) < (*v).len) as usize], parts(v, n, &|_, _| ()) }
+            fn readv(fd: c_int, v: *const Part, n: c_int) -> isize { |t| { t(v.cast(), n as usize * 16); parts(v, n, t); }; fd, if n > 0 && some((*v).len) < (*v).len { &Part { base: (*v).base, len: some((*v).len) } } else { v }, parts(v, n, &|_, _| ()) }
+            fn writev(fd: c_int, v: *const Part, n: c_int) -> isize { |t| { t(v.cast(), n as usize * 16); parts(v, n, t); }; fd, if n > 0 && some((*v).len) < (*v).len { &Part { base: (*v).base, len: some((*v).len) } } else { v }, parts(v, n, &|_, _| ()) }
             fn open64(p: C, flags: c_int, mode: c_int) -> c_int { |t| text(t, p); p, flags, mode }
             fn opendir(p: C) -> B { |t| text(t, p); p }
-            fn stat64(p: C, b: B) -> c_int { |t| text(t, p); p, b }
-            fn lstat64(p: C, b: B) -> c_int { |t| text(t, p); p, b }
-            fn statx(fd: c_int, p: C, flags: c_int, mask: u32, b: B) -> c_int { |t| text(t, p); fd, p, flags, mask, b }
+            fn stat64(p: C, b: B) -> c_int { |t| { text(t, p); t(b, 144) }; p, b }
+            fn lstat64(p: C, b: B) -> c_int { |t| { text(t, p); t(b, 144) }; p, b }
+            fn statx(fd: c_int, p: C, flags: c_int, mask: u32, b: B) -> c_int { |t| { text(t, p); t(b, 256) }; fd, p, flags, mask, b }
             fn access(p: C, mode: c_int) -> c_int { |t| text(t, p); p, mode }
             fn mkdir(p: C, mode: c_int) -> c_int { |t| text(t, p); p, mode }
             fn rmdir(p: C) -> c_int { |t| text(t, p); p }
             fn chdir(p: C) -> c_int { |t| text(t, p); p }
             fn chmod(p: C, mode: c_int) -> c_int { |t| text(t, p); p, mode }
             fn chown(p: C, user: c_int, group: c_int) -> c_int { |t| text(t, p); p, user, group }
-            fn utime(p: C, b: B) -> c_int { |t| text(t, p); p, b }
+            fn utime(p: C, b: B) -> c_int { |t| { text(t, p); t(b, 16) }; p, b }
             fn rename(p: C, to: C) -> c_int { |t| { text(t, p); text(t, to) }; p, to }
             fn symlink(p: C, to: C) -> c_int { |t| { text(t, p); text(t, to) }; p, to }
             fn linkat(d: c_int, p: C, e: c_int, to: C, flags: c_int) -> c_int { |t| { text(t, p); text(t, to) }; d, p, e, to, flags }
-            fn readlink(p: C, b: B, n: usize) -> isize { |t| { text(t, p); t(b, n) }; p, b, n }
-            fn realpath(p: C, b: B) -> B { |t| text(t, p); p, b }
-            fn getcwd(b: B, n: usize) -> B { |t| t(b, n); b, n }
+            fn readlink(p: C, b: B, n: usize) -> isize { |t| { text(t, p); t(b, some(n)) }; p, b, some(n) }
+            fn realpath(p: C, b: B) -> B { |t| { text(t, p); t(b, 4096) }; p, b }
+            fn getcwd(b: B, n: usize) -> B { |t| t(b, some(n)); b, some(n) }
             fn connect(fd: c_int, a: B, l: u32) -> c_int { |t| t(a, l as usize); fd, a, l }
             fn bind(fd: c_int, a: B, l: u32) -> c_int { |t| t(a, l as usize); fd, a, l }
-            fn accept4(fd: c_int, a: B, l: B, flags: c_int) -> c_int { |t| t(l, 4); fd, a, l, flags }
+            fn accept4(fd: c_int, a: B, l: B, flags: c_int) -> c_int { |t| name(t, a, l); fd, a, l, flags }
             fn waitpid(pid: c_int, b: B, flags: c_int) -> c_int { |t| t(b, 4); pid, b, flags }
             fn unlink(p: C) -> c_int { |t| text(t, p); p }
             fn poll(v: B, n: usize, ms: c_int) -> c_int { |t| t(v, n * 8); v, n, ms }
@@ -1566,16 +1569,23 @@ mod memory {
             pub unsafe fn free(&mut self, block: *mut u8) {
                 let page = self.info.add((block as usize - self.base) / PAGE);
                 if (*page).class == WHOLE { return self.free_whole(page); }
-                *(block as *mut *mut u8) = (*page).free;
-                (*page).free = block;
                 (*page).used -= 1;
+                // The last block of a page that goes away: it may be compressed or in the file, and does not have to come back.
+                if (*page).used > 0 || page == self.current[(*page).class as usize] {
+                    *(block as *mut *mut u8) = (*page).free;
+                    (*page).free = block;
+                }
                 if (*page).used == 0 || (*page).full { self.changed(page); }
             }
 
-            /// Whether a block is good for another size too.
+            /// Whether a block is good for another size too, and then it has that one.
             pub unsafe fn fits(&self, block: *mut u8, size: usize) -> bool {
                 let page = self.info.add((block as usize - self.base) / PAGE);
-                if (*page).class == WHOLE { size > PAGE / 2 && size.div_ceil(PAGE) == (*page).end.div_ceil(PAGE) }
+                if (*page).class == WHOLE {
+                    let fits = size > PAGE / 2 && size.div_ceil(PAGE) == (*page).end.div_ceil(PAGE);
+                    if fits { (*page).end = size; }
+                    fits
+                }
                 else { size <= PAGE / 2 && class(size) == (*page).class as usize }
             }
 
@@ -2732,6 +2742,7 @@ fixed_atoms! {
     BYTE_SIZE "byte_size" BIT_SIZE "bit_size" IS_MAP_KEY "is_map_key" MAP_GET "map_get" SELF "self"
     IS_RECORD "is_record" DIVIDE "/" ERROR "error" EXIT "exit" THROW "throw" EXITED "EXIT"
     NONODE "nonode@nohost" EMPTY ""
+    ABS "abs" ROUND "round" TRUNC "trunc" CEIL "ceil" FLOOR "floor"
     STRING "string" INTEGER "integer" FLOAT "float" BINARY "binary" APPEND "append" PRIVATE_APPEND "private_append"
     LITTLE "little" NATIVE "native" UTF8 "utf8" UTF16 "utf16" UTF32 "utf32" SIGNED "signed"
     ENSURE_AT_LEAST "ensure_at_least" ENSURE_EXACTLY "ensure_exactly" SKIP "skip" GET_TAIL "get_tail"
@@ -2837,16 +2848,20 @@ struct BinHead {
 
 struct Slice { bytes: Rc<Bytes>, bit_offset: usize, bit_len: usize }
 
-/// The bytes that binaries share. How many there are in all is what erlang:memory(binary) tells.
-struct Bytes(Vec<u8>);
+/// The bytes that binaries share, and `BinVal::grow` changes. How many there are in all is what erlang:memory(binary) tells.
+struct Bytes(std::cell::UnsafeCell<Vec<u8>>);
 
 thread_local! { pub static SHARED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 impl Bytes {
-    fn new(v: Vec<u8>) -> Rc<Self> { SHARED_BYTES.set(SHARED_BYTES.get() + v.capacity()); Rc::new(Bytes(v)) }
+    fn new(v: Vec<u8>) -> Rc<Self> { SHARED_BYTES.set(SHARED_BYTES.get() + v.capacity()); Rc::new(Bytes(v.into())) }
+
+    // SAFETY: only `grow` changes them, when nobody holds what this gives.
+    #[inline(always)]
+    fn get(&self) -> &Vec<u8> { unsafe { &*self.0.get() } }
 }
 
-impl Drop for Bytes { fn drop(&mut self) { SHARED_BYTES.set(SHARED_BYTES.get().saturating_sub(self.0.capacity())); } }
+impl Drop for Bytes { fn drop(&mut self) { SHARED_BYTES.set(SHARED_BYTES.get().saturating_sub(self.get().capacity())); } }
 
 const SLICE: u32 = u32::MAX;
 /// The most bytes of a short one, as in ERTS.
@@ -2919,12 +2934,12 @@ impl BinVal {
     /// A part of this one, which shares the bytes unless it is short.
     pub fn part(&self, from: usize, bit_len: usize) -> Self {
         let start = self.bit_offset() + from;
-        if bit_len <= SHORT * 8 && start % 8 == 0 { return Self::short(&self.bytes()[start / 8..], bit_len); }
         match self.slice() {
-            Some(s) => Self::shared(s.bytes.clone(), start, bit_len),
-            None => {
-                let mut out = [0u8; SHORT];
-                for i in 0..bit_len { if self.get_bit(from + i) { out[i / 8] |= 1 << (7 - i % 8); } }
+            Some(s) if bit_len > SHORT * 8 => Self::shared(s.bytes.clone(), start, bit_len),
+            _ if start % 8 == 0 => Self::short(&self.bytes()[start / 8..], bit_len),
+            _ => {
+                let (from, shift, mut out) = (&self.bytes()[start / 8..], start % 8, [0u8; SHORT]);
+                for (i, o) in out[..bit_len.div_ceil(8)].iter_mut().enumerate() { *o = from[i] << shift | from.get(i + 1).map_or(0, |b| b >> (8 - shift)); }
                 Self::short(&out, bit_len)
             }
         }
@@ -2934,13 +2949,11 @@ impl BinVal {
     fn into_part(self, from: usize, bit_len: usize) -> Self {
         // SAFETY: the count says that this is the only owner, and `bits` that the body is a Slice.
         unsafe {
-            if self.bits() == SLICE && self.0.as_ref().count.get() == 1 {
+            if self.bits() == SLICE && self.0.as_ref().count.get() == 1 && bit_len > SHORT * 8 {
                 let s = &mut *(self.body() as *mut Slice);
-                if bit_len > SHORT * 8 || (s.bit_offset + from) % 8 != 0 {
-                    s.bit_offset += from;
-                    s.bit_len = bit_len;
-                    return self;
-                }
+                s.bit_offset += from;
+                s.bit_len = bit_len;
+                return self;
             }
         }
         self.part(from, bit_len)
@@ -2950,7 +2963,7 @@ impl BinVal {
     #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         match self.slice() {
-            Some(s) => &s.bytes.0,
+            Some(s) => s.bytes.get(),
             // SAFETY: a short one has these bytes after its head.
             None => unsafe { std::slice::from_raw_parts(self.body(), self.bits().div_ceil(8) as usize) },
         }
@@ -2964,20 +2977,25 @@ impl BinVal {
 
     /// Whether it has the first bytes of its block and nothing comes after it there. More bytes can
     /// go after it, which no other binary sees: adding to the end does not copy what was there.
-    fn can_grow(&self) -> bool {
-        self.slice().is_some_and(|s| s.bit_offset == 0 && s.bit_len == s.bytes.0.len() * 8)
+    /// A last byte with room is only for who has it alone, and `last` tells that it gives it up.
+    fn can_grow(&self, last: bool) -> bool {
+        // SAFETY: the block lives while it has owners.
+        let alone = || last && unsafe { self.0.as_ref().count.get() } == 1;
+        self.slice().is_some_and(|s| s.bit_offset == 0 && s.bit_len.div_ceil(8) == s.bytes.get().len() && (s.bit_len % 8 == 0 || alone() && Rc::strong_count(&s.bytes) == 1))
     }
 
-    /// This one followed by some bits. The same block, if nobody else has it.
+    /// This one followed by more bytes, that have its last one when that had room, and its new length. The same
+    /// block, if nobody else has it.
     /// Safety: `can_grow`, and no reference to the bytes is in use.
-    unsafe fn grow(self, more: &[u8], bits: usize) -> Self {
-        let s = &mut *(self.body() as *mut Slice);
-        let bytes = &mut (*(Rc::as_ptr(&s.bytes) as *mut Bytes)).0;
+    unsafe fn grow(self, more: &[u8], bit_len: usize) -> Self {
+        let s = self.body() as *mut Slice;
+        let bytes = &mut *(&(*s).bytes).0.get();
         let before = bytes.capacity();
+        bytes.truncate((*s).bit_len / 8);
         bytes.extend_from_slice(more);
         SHARED_BYTES.set(SHARED_BYTES.get() + bytes.capacity() - before);
-        if self.0.as_ref().count.get() == 1 { s.bit_len += bits; return self; }
-        Self::shared(s.bytes.clone(), 0, s.bit_len + bits)
+        if self.0.as_ref().count.get() == 1 { (*s).bit_len = bit_len; return self; }
+        Self::shared((*s).bytes.clone(), 0, bit_len)
     }
 
     pub fn is_byte_aligned(&self) -> bool {
@@ -5628,12 +5646,17 @@ impl Vm {
             self.module(id);
             self.modules[id].redirect(f, arity, inherited, to, &self.atoms);
             // Its operations are made again, and those in machine code do not belong to them.
-            for i in 0..self.procs.len() {
-                let p = &mut self.procs[i];
-                p.cp = p.cp.and_then(Return::plain);
-                for f in &mut p.frames { f.saved_cp = f.saved_cp.and_then(Return::plain); }
-            }
+            self.leave_machine_code();
             self.code_version += 1;
+        }
+    }
+
+    /// From now on the calls that wait return to the interpreter.
+    fn leave_machine_code(&mut self) {
+        for i in 0..self.procs.len() {
+            let p = &mut self.procs[i];
+            p.cp = p.cp.and_then(Return::plain);
+            for f in &mut p.frames { f.saved_cp = f.saved_cp.and_then(Return::plain); }
         }
     }
 
@@ -7344,7 +7367,12 @@ impl Vm {
                         Term::Atom(atom::ALL) if unit == 0 || b.bit_len() % unit == 0 => b.bit_len(),
                         _ => bits().filter(|n| *n <= b.bit_len())?,
                     };
-                    if i == 0 && segments.len() > 1 && nbits == b.bit_len() && b.can_grow() { grows = true; } else { bw.push_bin(b, nbits); }
+                    if i == 0 && segments.len() > 1 && nbits == b.bit_len() && b.can_grow(seg.last && matches!(seg.value, Arg::X(_))) {
+                        // The bits of a last byte with room go with the new ones.
+                        grows = true;
+                        let used = nbits % 8;
+                        if used > 0 { bw = BitWriter { bytes: { let mut v = bw.bytes; v.push(b.bytes()[nbits / 8]); v }, bit_len: used }; }
+                    } else { bw.push_bin(b, nbits); }
                 }
                 atom::UTF8 | atom::UTF16 | atom::UTF32 => {
                     let Term::Int(n) = val else { return None };
@@ -7368,7 +7396,7 @@ impl Vm {
             };
             let Term::Bin(b) = first else { unreachable!() };
             // SAFETY: `can_grow`, and only this thread has it.
-            unsafe { b.grow(out, bw.bit_len) }
+            unsafe { let len = b.bit_len() / 8 * 8 + bw.bit_len; b.grow(out, len) }
         });
         Some((whole, bw.bit_len))
     }
@@ -7884,7 +7912,7 @@ enum Place<'a> { Field(usize), Key(&'a Arg) }
 
 impl Place<'_> {
     /// Whether an operand is this same place, or None if it is not known. The key is also in some registers.
-    fn is(&self, a: &Arg, keys: Live) -> Option<bool> {
+    fn is(&self, a: &Arg, keys: Live, literals: &[Term]) -> Option<bool> {
         let mut l = Live::default();
         l.mark(a);
         match (self, a) {
@@ -7894,15 +7922,16 @@ impl Place<'_> {
             (Place::Key(_), _) if l.meets(keys) => Some(true),
             (Place::Key(Arg::A(k)), Arg::A(n)) => Some(k == n),
             (Place::Key(Arg::I(k)), Arg::I(n)) => Some(k == n),
-            (Place::Key(Arg::Lit(k)), Arg::Lit(n)) if k == n => Some(true),
-            (Place::Key(Arg::A(_)), Arg::I(_)) | (Place::Key(Arg::I(_)), Arg::A(_)) => Some(false),
+            (Place::Key(Arg::Lit(k)), Arg::Lit(n)) => Some(k == n || term_eq_exact(&literals[*k], &literals[*n])),
+            // The other constants are no literals.
+            (Place::Key(Arg::A(_) | Arg::I(_) | Arg::Lit(_)), Arg::A(_) | Arg::I(_) | Arg::Lit(_)) => Some(false),
             _ => None,
         }
     }
     /// Whether an update with these places and values gives this one a new value.
-    fn is_new(&self, items: &Arg, keys: Live) -> bool {
+    fn is_new(&self, items: &Arg, keys: Live, literals: &[Term]) -> bool {
         let next = match self { Place::Field(f) => &Place::Field(f + 1), key => key };
-        matches!(items, Arg::List(l) if l.iter().step_by(2).any(|a| next.is(a, keys) == Some(true)))
+        matches!(items, Arg::List(l) if l.iter().step_by(2).any(|a| next.is(a, keys, literals) == Some(true)))
     }
 }
 
@@ -7914,7 +7943,7 @@ fn takes(m: &BeamModule, code: &[Instr], start: usize, live: &Liveness, pc: usiz
     let mut keys = Live::default();
     if let Place::Key(k) = place { keys.mark(k); }
     // Most functions end here. A register for the key may be another one there.
-    if !code[pc..].iter().any(|i| update(i.op) && (keys != Live::default() || place.is_new(&i.args[4], keys))) { return false; }
+    if !code[pc..].iter().any(|i| update(i.op) && (keys != Live::default() || place.is_new(&i.args[4], keys, &m.literals))) { return false; }
     // Follow the registers with the tuple or map, and those with the key.
     let mut with = Live::default();
     with.mark(of);
@@ -7948,14 +7977,14 @@ fn takes(m: &BeamModule, code: &[Instr], start: usize, live: &Liveness, pc: usiz
                 if uses.meets(keys) { copy_key.mark(&args[1]); }
                 uses = Live::default();
             }
-            66 if has(&args[0]) => { if place.is(&args[1], keys) != Some(false) { return false; } uses = Live::default(); }
+            66 if has(&args[0]) => { if place.is(&args[1], keys, &m.literals) != Some(false) { return false; } uses = Live::default(); }
             158 if has(&args[1]) => {
                 let Arg::List(items) = &args[2] else { return false };
-                if items.iter().step_by(2).any(|k| place.is(k, keys) != Some(false)) { return false; }
+                if items.iter().step_by(2).any(|k| place.is(k, keys, &m.literals) != Some(false)) { return false; }
                 uses = Live::default();
             }
             op if update(op) && has(&args[if op == 181 { 2 } else { 1 }]) => {
-                if !place.is_new(&args[4], keys) { return false; }
+                if !place.is_new(&args[4], keys, &m.literals) { return false; }
                 uses = Live::default();
                 uses.mark(&args[4]);
             }
@@ -8061,7 +8090,7 @@ impl Translator<'_> {
         let c = self.reg(dst)?;
         let mut o = match args {
             [k, map] if f == atom::MAP_GET => { let (b, a) = (self.reg(k)?, self.reg(map)?); self.op(Do::GetMap, a, b, c, fail) }
-            [x] if matches!(f, atom::IS_ATOM..=atom::LENGTH | atom::TUPLE_SIZE..=atom::BIT_SIZE | atom::NOT | atom::SUB | atom::IS_RECORD) => {
+            [x] if matches!(f, atom::IS_ATOM..=atom::LENGTH | atom::TUPLE_SIZE..=atom::BIT_SIZE | atom::NOT | atom::SUB | atom::IS_RECORD | atom::ABS..=atom::FLOOR | atom::FLOAT) => {
                 let a = self.reg(x)?;
                 self.op(Do::Bif1, a, 0, c, fail)
             }
@@ -8274,6 +8303,8 @@ impl Translator<'_> {
                 let mut o = self.op(Do::PutMap, a, b, c, label(0));
                 (o.flag, o.n) = (instr.op - 154, u16::try_from(items.len()).ok()?);
                 if o.flag == 0 && a & 3 == IN_K && self.in_order(b as usize) { o.flag = 2; }
+                // And the first register X that nothing needs from here on.
+                o.flag |= ((128 - self.keep.x.leading_zeros()).min(63) as u8) << 2;
                 vec![o]
             }
             158 => {
@@ -8412,7 +8443,7 @@ impl Compact {
                         (Do::Element, [of, Arg::U(n), _]) if o.a & LAST == 0 && *n > 0 => o.flag = takes(of, Place::Field(*n)),
                         (Do::GetMap | Do::GetMaps, [_, of, Arg::List(items)]) => for (i, k) in items.iter().step_by(2).take(8).enumerate() {
                             // Two keys of the same instruction may be the same one.
-                            let alone = items.iter().step_by(2).enumerate().all(|(j, k1)| i == j || Place::Key(k).is(k1, Live::default()) == Some(false));
+                            let alone = items.iter().step_by(2).enumerate().all(|(j, k1)| i == j || Place::Key(k).is(k1, Live::default(), &m.literals) == Some(false));
                             if alone { o.flag |= takes(of, Place::Key(k)) << i; }
                         },
                         (Do::GetMap, [.., k, of, _]) => o.flag = takes(of, Place::Key(k)),
@@ -8610,7 +8641,9 @@ impl Vm {
             macro_rules! test { ($ok:expr) => { if $ok { next!() } else { jump!() } }; }
             // These have no other cases, others may need step_proc.
             macro_rules! fails { ($f:expr) => {{ if matches!($f as AtomId, atom::HD..=atom::MAP_GET) { jump!() } slow!() }}; }
-            macro_rules! count { () => {{ *budget -= 1; if *budget == 0 { if HOW == ALL { let pc = (*code).pc(ip, &self.modules[mod_id]); self.sample(mod_id, pc); } stop!(Stop::Yield); } continue; }}; }
+            // The operation may not be there after this.
+            macro_rules! look { () => {{ let pc = (*code).pc(ip, &self.modules[mod_id]); ((*p).mod_id, (*p).pc) = (mod_id, pc); self.sample(mod_id, pc); return Stop::Yield; }}; }
+            macro_rules! count { () => {{ *budget -= 1; if *budget == 0 { if HOW == ALL { look!() } stop!(Stop::Yield); } continue; }}; }
             macro_rules! module { ($m:expr) => {{
                 let m: usize = $m;
                 if m != mod_id {
@@ -8736,7 +8769,7 @@ impl Vm {
                         module!((*p).mod_id);
                         constants!();
                         ip = to;
-                        if *budget == 0 { let pc = (*code).pc(ip, &self.modules[mod_id]); self.sample(mod_id, pc); stop!(Stop::Yield); }
+                        if *budget == 0 { look!() }
                         continue;
                     }
                     Do::Slow => slow!(),
@@ -8963,16 +8996,24 @@ impl Vm {
                     Do::PutMap => {
                         let Term::Map(m) = get!(o.a()) else { slow!() };
                         let items = (*code).lists.as_ptr().add(o.b as usize);
-                        let n = o.n as usize;
-                        if o.flag == 2 && m.is_empty() {
+                        let (n, how) = (o.n as usize, o.flag & 3);
+                        if how == 2 && m.is_empty() {
                             let mut few: Vec<Entry> = Vec::with_capacity(n / 2);
                             for i in 0..n / 2 { few.as_mut_ptr().add(i).write((OrdTerm(take!(*items.add(2 * i))), take!(*items.add(2 * i + 1)))); }
                             few.set_len(n / 2);
                             put!(o.c, Term::Map(Rc::new(TermMap::Few(few))));
                             next!()
                         }
-                        if o.flag == 1 && !(0..n).step_by(2).all(|i| m.contains_key(OrdTerm::of(get!(*items.add(i))))) { slow!(); }
+                        if how == 1 && !(0..n).step_by(2).all(|i| m.contains_key(OrdTerm::of(get!(*items.add(i))))) { slow!(); }
                         let Term::Map(mut m) = take!(o.a()) else { unreachable!() };
+                        if Rc::strong_count(&m) > 1 {
+                            // A function that was called may have left it in a register that nobody reads any more: it
+                            // is not another owner.
+                            for i in (o.flag >> 2) as usize..8 {
+                                let old = bases[0].add(i);
+                                if matches!(&*old, Term::Map(other) if Rc::ptr_eq(other, &m)) { *old = Term::Nil; }
+                            }
+                        }
                         let mut pairs = (0..n).step_by(2).map(|i| (OrdTerm(take!(*items.add(i))), take!(*items.add(i + 1))));
                         if m.is_empty() && n > 2 { m = Rc::new(pairs.collect()); } else {
                             let map = Rc::make_mut(&mut m);
@@ -9237,7 +9278,10 @@ mod jit {
         after: u8,
         seen: HashMap<(usize, u32), u8>,
         pub pieces: Vec<Piece>,
-        pub region: usize, used: usize, size: usize,
+        /// What is used of the region, also by the first ones, that always stay.
+        pub region: usize, used: usize, first: usize, size: usize,
+        /// Functions that had no room in it.
+        refused: usize,
         ends: Ends,
         /// The shared pieces that are there, and where.
         shared: HashMap<Shared, usize>,
@@ -9253,7 +9297,7 @@ mod jit {
 
     impl Default for Jit {
         fn default() -> Self {
-            Jit { tables: None, tried: false, log: false, eager: false, wait: 1000, vary: 1, seen: HashMap::new(), pieces: vec![], region: 0, used: 0, size: 0, ends: Ends::default(), shared: HashMap::new(), after: 2,
+            Jit { tables: None, tried: false, log: false, eager: false, wait: 1000, vary: 1, seen: HashMap::new(), pieces: vec![], region: 0, used: 0, first: 0, size: 0, refused: 0, ends: Ends::default(), shared: HashMap::new(), after: 2,
                 idx: 0, process: std::ptr::null_mut(), mod_id: 0, budget: 0, y: std::ptr::null_mut(), at: std::ptr::null(), stop: None }
         }
     }
@@ -9712,15 +9756,19 @@ mod jit {
             self.ends = e;
             let code = m.buf;
             if !self.write(&code) { return; }
+            self.first = self.used;
             self.tables = Some(t);
         }
 
         fn write(&mut self, code: &[u8]) -> bool {
             // SAFETY: the region is ours, and nothing in it runs now.
             unsafe {
-                if self.used + code.len() > self.size || mprotect(self.region as *mut u8, self.size, 3) != 0 { return false; }
-                std::ptr::copy_nonoverlapping(code.as_ptr(), (self.region + self.used) as *mut u8, code.len());
-                if mprotect(self.region as *mut u8, self.size, 5) != 0 { return false; }
+                if self.used + code.len() > self.size { return false; }
+                let to = self.region + self.used;
+                let (page, len) = (to & !4095, (to + code.len() + 4095 & !4095) - (to & !4095));
+                if mprotect(page as *mut u8, len, 3) != 0 { return false; }
+                std::ptr::copy_nonoverlapping(code.as_ptr(), to as *mut u8, code.len());
+                if mprotect(page as *mut u8, len, 5) != 0 { return false; }
             }
             self.used = self.used + code.len() + 15 & !15;
             true
@@ -9758,6 +9806,26 @@ mod jit {
                 let f = &m.functions[m.code[i].function as usize];
                 eprintln!("jit: {}:{}/{} {}", self.atoms.get(m.name), self.atoms.get(f.name), f.arity, if made { format!("{} bytes in all", used) } else { "no".into() });
             }
+        }
+
+        /// Back to the start: the operations of all are again those of the interpreter.
+        fn drop_machine_code(&mut self) {
+            self.leave_machine_code();
+            for piece in std::mem::take(&mut self.jit.pieces) {
+                let Some(c) = self.modules[piece.mod_id].compact.as_deref_mut() else { continue };
+                let Some(i) = c.places.iter().position(|p| p.0 == piece.ops.as_ptr()) else { continue };
+                let own = c.places.remove(i).1 as usize;
+                for (i, o) in piece.ops.iter().enumerate() {
+                    // SAFETY: as when it was changed. Nothing in machine code runs now.
+                    unsafe {
+                        let to = c.pieces[own].as_ptr().add(i) as *mut Op;
+                        if (*to).code == Do::Native { std::ptr::write_volatile(to, *o); }
+                    }
+                }
+            }
+            self.jit.shared.clear();
+            self.jit.seen.clear();
+            (self.jit.used, self.jit.refused) = (self.jit.first, 0);
         }
 
         /// Make the machine code of a function.
@@ -10358,6 +10426,13 @@ mod jit {
                 m.patch(from, to.wrapping_sub(m.base));
             }
             let (code, base) = (m.buf, m.base);
+            if self.jit.used + code.len() > self.jit.size {
+                // Full. When so many others run a lot, the program does something else now, as a server after its start: all
+                // of it goes away, and what is still used comes back.
+                self.jit.refused += 1;
+                if self.jit.refused == 64 { self.drop_machine_code(); }
+                return None;
+            }
             if !self.jit.write(&code) { return None; }
             self.jit.shared.extend(new);
             // From now on, who gets to these operations goes to the code.
