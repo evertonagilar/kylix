@@ -8694,7 +8694,7 @@ fn run_program() {
         "dialyzer" => flags(&["+B", "-noinput", "-boot", "start_clean", "-run", "dialyzer", "plain_cl", "-extra"], args),
         "typer" => flags(&["+B", "-noinput", "-boot", "start_clean", "-run", "typer", "start", "-extra"], args),
         "kylix_vm" => match args.iter().position(|a| a == "-main") {
-            _ if args.iter().take_while(|a| *a != "-main").any(|a| a == "--version") => return println!("Kylix VM 1.0.1 (Rust BEAM OTP 29)"),
+            _ if args.iter().take_while(|a| *a != "-main").any(|a| a == "--version") => return println!("Kylix VM 1.0.2 (Rust BEAM OTP 29)"),
             Some(at) => {
                 let rest = args.split_off(at + 1);
                 args.pop();

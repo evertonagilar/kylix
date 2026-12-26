@@ -28,7 +28,7 @@ build_erts() ->
         {ok,Bin} = file:read_file(Beam),
         filename:extension(erts_source(M)) =:= ".S" orelse (ok = file:write_file(Beam, with_specs(erts_source(M), Bin, Opts)))
      end || M <- erlang:pre_loaded()],
-    [{ok,M} = kylix_beam:compile_file("../src/" ++ atom_to_list(M) ++ ".erl", Opts) || M <- [kylix_boot,kylix_helper]],
+    [{ok,M} = kylix_beam:compile_file("erl/" ++ atom_to_list(M) ++ ".erl", Opts) || M <- [kylix_boot,kylix_helper]],
     {ok,_} = file:copy(code:lib_dir(erts) ++ "/ebin/erts.app", Dir ++ "/erts.app").
 
 erts_source(M) ->
@@ -122,7 +122,7 @@ build_app(App) ->
         Original = Dir ++ "/ebin/" ++ atom_to_list(M) ++ ".beam",
         {ok,{M,[{exports,Expected}]}} = beam_lib:chunks(Original,[exports]),
         {ok,{M,[{exports,Actual},{compile_info,Info}]}} = beam_lib:chunks(Bin,[exports,compile_info]),
-        "kylix-1.0.1" = proplists:get_value(version,Info),
+        "kylix-1.0.2" = proplists:get_value(version,Info),
         case Expected =:= Actual of
             true -> ok;
             false -> error({exports,M,{missing,Expected--Actual},{extra,Actual--Expected}})

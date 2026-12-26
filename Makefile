@@ -1,9 +1,10 @@
 .PHONY: all stage0 stage1 stage2 stage3 bootstrap vm shim env unenv release test test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm run-emsbus-vm fetch-emsbus fetch-otp-tests clean
 
-VERSION := 1.0.1
+VERSION := 1.0.2
 KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 RUSTC := $(shell command -v rustc 2>/dev/null || echo $(HOME)/.cargo/bin/rustc)
-SRCS = src/kylix_front.erl src/kylix_mid.erl src/kylix_beam.erl
+SRCS = build/erl/kylix_front.erl build/erl/kylix_mid.erl build/erl/kylix_beam.erl
+KS_SRCS = $(wildcard src/*.ks) lib/kylix_ks.ks
 VM_SRCS = vm/kylix_vm.rs vm/kylix_bif.rs
 ERTS = erts-17.1.4
 ERTS_LIB = lib/$(ERTS)
@@ -12,7 +13,21 @@ PROGRAMS = erl erlexec dyn_erl erlc escript epmd dialyzer typer kylix
 
 all: bootstrap shim vm test
 
-stage0:
+# The compiler is written in .ks. boot/ has a translator in plain Erlang that makes that of today (seed), which makes
+# the Erlang of everything, its own too (build/erl). Compiled from there (self), it has to give the same once more.
+translate = erl -noshell -pa $(1) -eval '[case kylix_ks:file(F) of {ok, T} -> ok = file:write_file(filename:join("$(2)", filename:basename(F, ".ks") ++ ".erl"), T); {error, {L, _, W}} -> io:format("~ts:~p: ~ts~n", [F, L, W]), halt(1) end || F <- init:get_plain_arguments()], halt().' -extra $(3)
+build/erl/.ready: boot/kylix_ks.erl $(KS_SRCS)
+	@mkdir -p build/seed/old build/seed/self build/erl
+	erlc +nowarn_types -o build/seed/old boot/kylix_ks.erl
+	@$(call translate,build/seed/old,build/seed,lib/kylix_ks.ks)
+	erlc +nowarn_types -o build/seed build/seed/kylix_ks.erl
+	@$(call translate,build/seed,build/erl,$(KS_SRCS))
+	erlc +nowarn_types -o build/seed/self build/erl/kylix_ks.erl
+	@$(call translate,build/seed/self,build/seed/self,lib/kylix_ks.ks)
+	@diff build/erl/kylix_ks.erl build/seed/self/kylix_ks.erl
+	@touch $@
+
+stage0: build/erl/.ready
 	@mkdir -p build/stage0
 	erlc +nowarn_types -o build/stage0 $(SRCS)
 
@@ -33,7 +48,7 @@ bootstrap: stage2
 .PHONY: otp
 otp: build/otp/.ready
 
-build/otp/.ready: Dockerfile $(SRCS) shim/compile.erl src/kylix_boot.erl src/kylix_helper.erl test/kylix_otp_lib.erl $(wildcard lib/*)
+build/otp/.ready: Dockerfile boot/kylix_ks.erl $(KS_SRCS) shim/compile.erl test/kylix_otp_lib.erl $(wildcard lib/*)
 	rm -rf build/otp.new
 	docker build --target otp-runtime --output type=local,dest=build/otp.new .
 	@test -s build/otp.new/lib/$(ERTS)/ebin/init.beam && test -s build/otp.new/bin/start.boot
@@ -79,7 +94,7 @@ release: shim vm
 	@cp build/shim/compile.beam build/release/kylix-$(VERSION)/shim/
 	@cp build/kylix_vm bin/kylix-run bin/erlc build/release/kylix-$(VERSION)/bin/
 	@cp -R build/otp build/release/kylix-$(VERSION)/
-	@cp src/*.erl build/release/kylix-$(VERSION)/src/
+	@cp src/*.ks build/erl/*.erl build/release/kylix-$(VERSION)/src/
 	@cp vm/*.rs build/release/kylix-$(VERSION)/vm/
 	@cp Makefile README.md build/release/kylix-$(VERSION)/
 	@(cd build/release/kylix-$(VERSION) && sha256sum ebin/*.beam shim/*.beam bin/kylix_vm $$(find otp -type f) > SHA256SUMS)
@@ -269,11 +284,11 @@ test-grammar: vm
 
 # The sources of Kylix, .ks, on Kylix and on OTHER. All the .erl of the compiler, the libraries and OTP stay as they are.
 .PHONY: test-ks
-test-ks: vm
+test-ks: vm build/erl/.ready
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_ks_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
-	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}]) || F <- ["../../lib/kylix_ks.erl", "../../test/kylix_ks_test.erl"]], halt().'
+	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}]) || F <- ["../erl/kylix_ks.erl", "../../test/kylix_ks_test.erl"]], halt().'
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
 
 # The web framework of lib/, with Cowboy: the versions that RabbitMQ 4.4.2 uses.
@@ -294,18 +309,18 @@ test-flash: vm build/deps/.cowboy
 
 # Errors found when compiling. With OTHER=<official erl>, warnings and Dialyzer are compared with it.
 .PHONY: test-types
-test-types: vm
+test-types: vm build/erl/.ready
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_types_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_types_test:main(["$(OTHER)"]).'
 
 # The sources of the compiler and of lib/ checked by the official Dialyzer. The first time it reads all of the OTP, in a minute or two.
 .PHONY: dialyzer
-dialyzer:
+dialyzer: build/erl/.ready
 	docker build -q --target test-env -t kylix-test:$(VERSION) .
 	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(KYLIX_ROOT):/kylix" -w /kylix --entrypoint sh kylix-test:$(VERSION) -c \
 		'test -s build/otp.plt || dialyzer --build_plt --output_plt build/otp.plt --apps erts kernel stdlib crypto compiler dialyzer syntax_tools; \
-		dialyzer --plt build/otp.plt -Wmissing_return --src src/*.erl lib/kylix_ks.erl && \
+		dialyzer --plt build/otp.plt -Wmissing_return --src build/erl/*.erl && \
 		dialyzer --plt build/otp.plt -Wno_unknown -pa build/otp/lib/kylix-$(VERSION)/ebin --src build/otp/lib/kylix-$(VERSION)/src/*.erl'
 
 # Executables that run without Kylix, made by kylix build.

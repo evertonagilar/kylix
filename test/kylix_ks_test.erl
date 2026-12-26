@@ -1,5 +1,5 @@
 %%%-------------------------------------------------------------------
-%%% The sources of Kylix, .ks (lib/kylix_ks.erl). Runs on Kylix and on the
+%%% The sources of Kylix, .ks (lib/kylix_ks.ks). Runs on Kylix and on the
 %%% official Erlang, with the same results: what is made is common Erlang.
 %%%-------------------------------------------------------------------
 -module(kylix_ks_test).
@@ -233,4 +233,4 @@ unchanged(Root) ->
         end],
     [{"files of Erlang", {true, []}, {length(Files) > 50, Changed}}].
 
-erl_files(Root) -> [F || D <- ["src", "lib", "test", "build/otp/lib/*/src"], F <- filelib:wildcard(filename:join([Root, D, "*.erl"]))].
+erl_files(Root) -> [F || D <- ["boot", "test", "build/otp/lib/*/src"], F <- filelib:wildcard(filename:join([Root, D, "*.erl"]))].

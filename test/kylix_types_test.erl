@@ -107,11 +107,15 @@ check({Source, Expected}) ->
 
 %% The compiler itself: every function has a specification, and does what it says.
 sources() ->
-    [_, _ | _] = Files = filelib:wildcard("../../src/*.erl"),
+    [_, _ | _] = Files = filelib:wildcard("../erl/*.erl"),
     lists:append([case compile:file(F, [binary, return, type_errors, nowarn_core, warn_missing_spec_all]) of
-        {ok, _, _, Ws} -> [{F, W} || {_, L} <- Ws, {_, erl_lint, _} = W <- L];
+        {ok, _, _, Ws} -> [{F, W} || {_, L} <- Ws, {_, erl_lint, D} = W <- L, not made(D)];
         Error -> [{F, Error}]
     end || F <- Files]).
+
+%% The functions that the translator of .ks adds, as '.map'/2 and '~in'/2.
+made({missing_spec, {F, _}}) -> lists:member(hd(atom_to_list(F)), ".~");
+made(_) -> false.
 
 warnings(Text, Opts) ->
     {ok, _, _, Ws} = compile(Text, [return_warnings | Opts]),

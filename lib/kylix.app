@@ -1,6 +1,6 @@
 {application, kylix, [
     {description, "Libraries of Kylix: grammars, templates, web applications and executables"},
-    {vsn, "1.0.1"},
+    {vsn, "1.0.2"},
     {modules, [kylix_grammar, kylix_template, kylix_flash, kylix_ks, kylix_build]},
     {registered, []},
     {applications, [kernel, stdlib, compiler]}

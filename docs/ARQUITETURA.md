@@ -77,11 +77,11 @@ Outros dois detalhes aparecem em qualquer listagem. `{f,8}` é um rótulo, o des
 
 ```mermaid
 flowchart TD
-    KS["arquivo .ks"] --> TRAD["kylix_ks.erl<br/>troca os açúcares por Erlang"]
+    KS["arquivo .ks"] --> TRAD["kylix_ks.ks<br/>troca os açúcares por Erlang"]
     TRAD -->|Erlang comum| FRONT
-    ERL["arquivo .erl"] --> FRONT["kylix_front.erl<br/>lexer, pré-processador, parser"]
-    FRONT -->|AST| MID["kylix_mid.erl<br/>simplificação para IR"]
-    MID -->|IR| BEAMGEN["kylix_beam.erl<br/>gerador de código e assembler"]
+    ERL["arquivo .erl"] --> FRONT["kylix_front.ks<br/>lexer, pré-processador, parser"]
+    FRONT -->|AST| MID["kylix_mid.ks<br/>simplificação para IR"]
+    MID -->|IR| BEAMGEN["kylix_beam.ks<br/>gerador de código e assembler"]
     BEAMGEN --> BEAM["arquivo .beam"]
     BEAM --> OFICIAL["Erlang oficial"]
     BEAM --> LOADER["Kylix VM: loader"]
@@ -93,14 +93,14 @@ flowchart TD
 
 | Caminho | Conteúdo |
 | :--- | :--- |
-| [`src/kylix_front.erl`](../src/kylix_front.erl) | Lexer, pré-processador, parser e ponte para `parse_transform` |
-| [`src/kylix_mid.erl`](../src/kylix_mid.erl) | Transformação da árvore sintática em representação intermediária |
-| [`src/kylix_beam.erl`](../src/kylix_beam.erl) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
-| [`lib/kylix_ks.erl`](../lib/kylix_ks.erl) | Tradução de `.ks` para Erlang (seção 4.4) |
+| [`src/kylix_front.ks`](../src/kylix_front.ks) | Lexer, pré-processador, parser e ponte para `parse_transform` |
+| [`src/kylix_mid.ks`](../src/kylix_mid.ks) | Transformação da árvore sintática em representação intermediária |
+| [`src/kylix_beam.ks`](../src/kylix_beam.ks) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
+| [`lib/kylix_ks.ks`](../lib/kylix_ks.ks) | Tradução de `.ks` para Erlang (seção 4.4) |
 | [`lib/kylix_build.ks`](../lib/kylix_build.ks) | O comando `kylix`: `build` cria executáveis e `erl` traduz fontes ([EXECUTAVEL.md](EXECUTAVEL.md)) |
 | [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template` e `kylix_flash`: leitores, textos e sites ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md)) |
-| [`src/kylix_boot.erl`](../src/kylix_boot.erl) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
-| [`src/kylix_helper.erl`](../src/kylix_helper.erl) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
+| [`src/kylix_boot.ks`](../src/kylix_boot.ks) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
+| [`src/kylix_helper.ks`](../src/kylix_helper.ks) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
 | [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
 | [`vm/kylix_bif.rs`](../vm/kylix_bif.rs) | Tudo o que no OTP é código C: BIFs, ETS, arquivos, rede, regex |
 | [`wrapper/`](../wrapper) | Complemento do Compose usado por `make wrapper-ems-bus` |
@@ -108,10 +108,9 @@ flowchart TD
 | [`bin/`](../bin) | `erlc` e `kylix-run`, que põem o Kylix no lugar do compilador oficial |
 | [`test/`](../test) | Suítes de teste. `test/otp/` guarda um arquivo de casos por módulo do OTP, e `test/projects/`, programas inteiros |
 
-As bibliotecas de `lib/` são escritas em `.ks`, como os programas de quem usa o Kylix. Duas partes continuam em `.erl`:
+Tudo o que é Erlang no Kylix é escrito em `.ks`, inclusive o compilador e o próprio tradutor. A exceção é [`boot/kylix_ks.erl`](../boot/kylix_ks.erl), a semente: o tradutor da versão 1.0.1, em Erlang puro. Ela só serve para gerar o tradutor atual (seção 9) e não muda. Por isso, o fonte do tradutor, `lib/kylix_ks.ks`, só pode usar as formas que a semente conhece. O resto pode usar todas.
 
-- **O compilador, em `src/`.** O primeiro estágio do bootstrap é feito pelo `erlc` oficial, que não lê `.ks`. Se o compilador fosse `.ks`, precisaria de um tradutor já pronto para ser compilado, e uma cópia do Kylix não bastaria mais para gerar o Kylix.
-- **O tradutor, `lib/kylix_ks.erl`.** Ele teria de traduzir a si mesmo.
+A sintaxe nova não deixou o compilador mais lento nem mudou o que ele gera: os 754 módulos do OTP compilados pela 1.0.1, com fontes `.erl`, e pela 1.0.2 têm os mesmos bytes. Vale a pena repetir essa comparação a cada mudança grande no compilador que não deva alterar o código gerado.
 
 ## 4. O compilador
 
@@ -123,7 +122,7 @@ O formato de cada resultado está escrito em `-type`, no início do arquivo que 
 | :--- | :--- |
 | `kylix_front:module_ast()`, `expr()`, `clause()` | A árvore que o front-end entrega |
 | `kylix_mid:ir_module()`, `ir()`, `ir_pattern()`, `ir_guard()` | A IR. É a lista completa das formas que o gerador precisa tratar |
-| `gen()`, `instr()`, `known()`, `registers()` em `kylix_beam.erl` | O estado do gerador, o bytecode antes dos registradores, o que os testes anteriores já provaram e a alocação |
+| `gen()`, `instr()`, `known()`, `registers()` em `kylix_beam.ks` | O estado do gerador, o bytecode antes dos registradores, o que os testes anteriores já provaram e a alocação |
 
 Para entender ou mudar uma etapa, comece por esses tipos. Quem os confere é a seção 10.
 
@@ -131,7 +130,7 @@ Um arquivo `.ks` passa antes por uma tradução, de texto para texto, e chega ao
 
 ### 4.1 Front-end: de texto a árvore
 
-O `kylix_front.erl` faz quatro trabalhos:
+O `kylix_front.ks` faz quatro trabalhos:
 
 1. **Lexer.** Separa o texto em tokens. Trata as novidades recentes da linguagem, como strings de aspas triplas (EEP-64), sigilos (EEP-66) e floats em outras bases (EEP-75).
 2. **Pré-processador.** Resolve `-define`, `-include`, `-include_lib`, `-ifdef` e `-if`. Trabalha sobre tokens, não sobre texto.
@@ -142,7 +141,7 @@ O resultado é um mapa com o nome do módulo, as exportações, os records e a l
 
 ### 4.2 Middle-end: de árvore a IR
 
-A linguagem tem muitas construções parecidas. O `kylix_mid.erl` reduz todas a um conjunto pequeno de formas, a representação intermediária (IR). Assim o gerador de código só precisa lidar com cerca de vinte casos.
+A linguagem tem muitas construções parecidas. O `kylix_mid.ks` reduz todas a um conjunto pequeno de formas, a representação intermediária (IR). Assim o gerador de código só precisa lidar com cerca de vinte casos.
 
 | No código Erlang | Na IR |
 | :--- | :--- |
@@ -179,7 +178,7 @@ A cópia de uma chamada de cauda também está certa: quem chama por último já
 
 ### 4.3 Back-end: de IR a bytecode
 
-O `kylix_beam.erl` percorre a IR e emite instruções BEAM. A convenção central é simples: **o resultado de qualquer expressão fica em `{x,0}`**. As funções `gen_expr` têm uma cláusula para cada forma da IR.
+O `kylix_beam.ks` percorre a IR e emite instruções BEAM. A convenção central é simples: **o resultado de qualquer expressão fica em `{x,0}`**. As funções `gen_expr` têm uma cláusula para cada forma da IR.
 
 #### Registradores e quadro na pilha
 
@@ -226,7 +225,7 @@ O assembler converte as instruções em bytes. O arquivo é um contêiner IFF: u
 | `Attr`, `CInf` | Atributos do módulo e informações de compilação |
 | `Recs` | Definições de records nativos (EEP-79) |
 
-A saída é **determinística**: o mesmo fonte sempre gera os mesmos bytes. Os testes de bootstrap dependem disso. O campo `CInf` registra `{version, "kylix-1.0.1"}`, útil para conferir quem compilou um arquivo.
+A saída é **determinística**: o mesmo fonte sempre gera os mesmos bytes. Os testes de bootstrap dependem disso. O campo `CInf` registra `{version, "kylix-1.0.2"}`, útil para conferir quem compilou um arquivo.
 
 O compilador também aceita arquivos `.S`, com instruções BEAM escritas à mão, usados para o módulo `prim_eval` do OTP.
 
@@ -244,7 +243,7 @@ caros(Ps)   -> [from P in Ps where P.valor > 9 select P.nome].     %% [map_get(n
 
 É o formato indicado para programas novos. O `.erl` serve para o que também é desenvolvido fora do Kylix, e os dois podem estar no mesmo programa.
 
-O compilador não conhece nada disso. O `lib/kylix_ks.erl` transforma o texto em Erlang comum **antes** de qualquer compilador o ler:
+O compilador não conhece nada disso. O `lib/kylix_ks.ks` transforma o texto em Erlang comum **antes** de qualquer compilador o ler:
 
 ```text
 ola.ks ──kylix_ks──▶ ola.erl ──▶ kylix_beam (kylix build)
@@ -281,7 +280,7 @@ O Erlang gerado deve ser tão rápido quanto o escrito à mão e passar no Dialy
 | As funções de apoio saem em um `-dialyzer({nowarn_function, ...})` | Elas aceitam vários tipos, e o programa usa um. Os avisos seriam sobre código que ninguém escreveu |
 | Os conjuntos são tratados como mapas | O tipo do módulo `sets` é opaco, e o Dialyzer reclamaria de `is_map_key` |
 
-O compilador também ajuda, inclusive em `.erl`: um `~"texto"` é uma constante do módulo, mesmo dentro de mapas, listas e tuplas (`const_bin/2`, em `kylix_mid.erl`). Antes ele era montado a cada uso, em 216 ns. Agora são 18 ns.
+O compilador também ajuda, inclusive em `.erl`: um `~"texto"` é uma constante do módulo, mesmo dentro de mapas, listas e tuplas (`const_bin/2`, em `kylix_mid.ks`). Antes ele era montado a cada uso, em 216 ns. Agora são 18 ns.
 
 #### Manter as linhas
 
@@ -890,20 +889,24 @@ O compilador é escrito em Erlang e compila a si mesmo. O processo, chamado de *
 
 ```mermaid
 flowchart LR
-    S["src/*.erl"] --> S0["stage0<br/>feito pelo erlc oficial"]
-    S0 -->|compila src| S1["stage1<br/>feito pelo stage0"]
-    S1 -->|compila src| S2["stage2<br/>feito pelo stage1"]
-    S2 -->|"compila src, dentro da Kylix VM"| S3["stage3"]
+    B["boot/kylix_ks.erl<br/>a semente"] -->|traduz| T["lib/kylix_ks.ks<br/>o tradutor de hoje"]
+    T -->|traduz| S["src/*.ks<br/>em build/erl/*.erl"]
+    S --> S0["stage0<br/>feito pelo erlc oficial"]
+    S0 -->|compila build/erl| S1["stage1<br/>feito pelo stage0"]
+    S1 -->|compila build/erl| S2["stage2<br/>feito pelo stage1"]
+    S2 -->|"compila build/erl, dentro da Kylix VM"| S3["stage3"]
     S1 -.->|"bytes iguais"| S2
     S2 -.->|"bytes iguais"| S3
 ```
 
+- **O tradutor também se confere:** compilado a partir da própria saída, ele tem de se traduzir de novo com o mesmo texto.
 - **stage1 igual a stage2** mostra que o compilador gerado pelo Kylix se comporta como o gerado pelo `erlc`.
 - **stage2 igual a stage3** mostra que a Kylix VM executa um programa grande, o próprio compilador, com o mesmo resultado do Erlang oficial.
 
 | Comando | O que faz |
 | :--- | :--- |
-| `make bootstrap` | Gera e compara os stages 1 e 2 |
+| `make bootstrap` | Traduz os fontes, e gera e compara os stages 1 e 2 |
+| `make release` | Junta tudo em `build/release/kylix-VERSÃO.tar.gz`, que roda em um Linux sem Erlang |
 | `make otp` | Recompila as bibliotecas do OTP com o Kylix, usando Docker |
 | `make vm` | Compila a VM com `rustc` em `build/kylix_vm` |
 | `make stage3` | Faz tudo isso e compara o stage 3 |
@@ -912,8 +915,8 @@ São necessários Rust, um `erl` (o do Kylix serve, com `make wrapper`), Docker 
 
 As bibliotecas de `lib/` ficam fora do bootstrap. O `make otp` as põe na árvore como a aplicação `kylix`, nesta ordem:
 
-1. Compila `kylix_ks.erl` com o stage 2.
-2. Com ele, traduz cada `.ks` para Erlang. Os dois ficam em `build/otp/lib/kylix-1.0.1/src`, e os testes no Erlang oficial usam o `.erl` de lá.
+1. Compila com o stage 2 o tradutor que o bootstrap deixou em `build/erl/kylix_ks.erl`.
+2. Com ele, traduz os outros `.ks` para Erlang. Os dois ficam em `build/otp/lib/kylix-1.0.2/src`, e os testes no Erlang oficial usam o `.erl` de lá.
 3. Confere o Erlang com o compilador oficial. O `kylix_beam:compile_file/2` só gera código e não aponta, por exemplo, uma variável insegura.
 4. Compila com o stage 2, primeiro `kylix_grammar`, que o `kylix_template` usa ao ser compilado.
 
@@ -1014,7 +1017,7 @@ Se só uma função de um módulo depende de algo que falta, escreva um helper (
 
 ### Acrescentar um açúcar ao `.ks`
 
-1. Se a forma vem depois de um valor, como `.campo`, trate-a em `after_it/4`, de `lib/kylix_ks.erl`. Se ela une expressões, como o `in`, troque-a na árvore, em `infix/1`. O resultado precisa compilar no Erlang oficial, sem nada do Kylix.
+1. Se a forma vem depois de um valor, como `.campo`, trate-a em `after_it/4`, de `lib/kylix_ks.ks`. Se ela une expressões, como o `in`, troque-a na árvore, em `infix/1`. O resultado precisa compilar no Erlang oficial, sem nada do Kylix.
 2. Não acrescente nem tire quebras de linha: os erros apontam para a linha do `.ks`.
 3. Se a tradução precisa de uma função auxiliar, ela vai no fim do módulo, só quando usada, com um nome que não possa ser o de outra, como `'~f'/1`.
 4. Acrescente casos em `test/kylix_ks_test.erl`, inclusive de erro, e rode `make test-ks`. Ele também confere que nenhum fonte do OTP muda ao passar pelo tradutor. Se mudar, a forma nova já significa algo em Erlang e não serve.
@@ -1023,8 +1026,8 @@ Se só uma função de um módulo depende de algo que falta, escreva um helper (
 
 Só quando o próprio OTP muda a linguagem. O que é do Kylix fica no `.ks`.
 
-1. Reconheça a construção em `kylix_front.erl` e crie um nó de AST, também no tipo `expr()`.
-2. Reduza-a em `kylix_mid.erl` às formas que a IR já tem. Só crie uma forma nova se não houver como, e acrescente-a ao tipo `ir()`.
+1. Reconheça a construção em `kylix_front.ks` e crie um nó de AST, também no tipo `expr()`.
+2. Reduza-a em `kylix_mid.ks` às formas que a IR já tem. Só crie uma forma nova se não houver como, e acrescente-a ao tipo `ir()`.
 3. Se criou uma forma, gere código para ela em `gen_expr`.
 4. Trate o nó novo em `collect_vars`, que descobre as variáveis usadas por funções anônimas, e na ponte de `parse_transform`.
 5. Acrescente um caso em `test/kylix_compat_test.erl` e rode `make bootstrap`.
@@ -1062,13 +1065,13 @@ A lista mantida em dia está no [README](../README.md#limites-conhecidos).
 Uma ordem que funciona bem:
 
 1. `run_erl`, em `kylix_vm.rs`, mostra o que acontece ao iniciar.
-2. `compile_file` e `compile_ast`, em `kylix_beam.erl`, mostram a sequência das etapas.
-3. `lower_func` e `lower_clause`, em `kylix_mid.erl`, mostram a forma da IR.
+2. `compile_file` e `compile_ast`, em `kylix_beam.ks`, mostram a sequência das etapas.
+3. `lower_func` e `lower_clause`, em `kylix_mid.ks`, mostram a forma da IR.
 4. `gen_function` e as primeiras cláusulas de `gen_expr` mostram como a IR vira bytecode.
 5. `enum Term`, `struct Process` e `run_scheduler`, em `kylix_vm.rs`, são o núcleo da VM.
 6. O comentário da seção 6 de `kylix_vm.rs` e depois `run_compact` mostram o caminho rápido.
 7. `try_bif` e `direct`, em `kylix_bif.rs`, mostram como as BIFs são chamadas.
-8. `string/2` e `tokens/3`, em `lib/kylix_ks.erl`, mostram a tradução dos `.ks`. O arquivo é curto e não depende dos outros. Pode ser o primeiro, se o seu interesse são os programas e não a VM.
+8. `string/2` e `tokens/3`, em `lib/kylix_ks.ks`, mostram a tradução dos `.ks`. O arquivo é curto e não depende dos outros. Pode ser o primeiro, se o seu interesse são os programas e não a VM.
 
 Para acompanhar um programa seu pelas etapas, repita o exemplo da [seção 5](#5-um-exemplo-do-início-ao-fim). Se ele for um `.ks`, comece por `kylix erl`. No shell do Erlang, com `erl -pa build/stage2`:
 

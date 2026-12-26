@@ -3,7 +3,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends make \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /kylix
 COPY Makefile .
+COPY boot/ boot/
 COPY src/ src/
+COPY lib/kylix_ks.ks lib/
 COPY shim/ shim/
 COPY bin/ bin/
 RUN make bootstrap shim
@@ -33,19 +35,19 @@ RUN set -e; cd /usr/local/lib/erlang; T=/kylix/build/otp; \
       find "lib/${app##*/}/" -type f '(' -path '*/src/*.[eh]rl' -o -name '*.appup' ')' -exec cp --parents '{}' $T/ ';'; \
     done; \
     cp -r --parents erts-*/src $T/
-# The libraries of Kylix. The one that reads .ks is plain Erlang, and makes that of the others.
+# The libraries of Kylix. The one that reads .ks was made by the bootstrap, and makes the Erlang of the others.
 # compile_file/2 only makes code: that they are right is checked by the official compiler.
 COPY lib/ libs/
-RUN set -e; L=otp/lib/kylix-1.0.1; mkdir -p $L/ebin $L/src; cp libs/*.erl libs/*.ks $L/src; cp libs/kylix.app $L/ebin; \
+RUN set -e; L=otp/lib/kylix-1.0.2; mkdir -p $L/ebin $L/src; cp libs/*.ks erl/kylix_ks.erl $L/src; cp libs/kylix.app $L/ebin; \
     for m in kylix_ks kylix_grammar kylix_template kylix_flash kylix_build; do erl -pa stage2 -pa $L/ebin -noshell -eval " \
       Ks = \"$L/src/$m.ks\", Erl = \"$L/src/$m.erl\", \
-      filelib:is_regular(Ks) andalso case kylix_ks:file(Ks) of \
+      filelib:is_regular(Erl) orelse case kylix_ks:file(Ks) of \
         {ok, Text} -> ok = file:write_file(Erl, Text); \
         {error, {Line, _, Why}} -> io:format(\"~ts:~p: ~ts~n\", [Ks, Line, Why]), halt(1) \
       end, \
       {ok,_} = compile:file(Erl, [strong_validation, report_errors]), \
       {ok,_} = kylix_beam:compile_file(Erl, [{outdir,\"$L/ebin\"}]), halt()."; done; \
-    echo kylix-1.0.1 >> otp/releases/29/installed_application_versions
+    echo kylix-1.0.2 >> otp/releases/29/installed_application_versions
 
 # The official Erlang, for the suites that compare with it.
 FROM otp-base AS test-env
@@ -121,7 +123,7 @@ RUN /kylix/bin/kylix-run rebar3 compile \
     && mkdir /ebin && cp /app/_build/default/lib/*/ebin/*.beam /ebin/ \
     && cp /app/_build/default/lib/*/ebin/*.app /ebin/ \
     && test -f /ebin/ems_bus.beam \
-    && erl -noshell -eval 'lists:foreach(fun(F) -> {ok, {_, [{compile_info, Info}]}} = beam_lib:chunks(F, [compile_info]), "kylix-1.0.1" = proplists:get_value(version, Info) end, filelib:wildcard("/ebin/*.beam")), halt().'
+    && erl -noshell -eval 'lists:foreach(fun(F) -> {ok, {_, [{compile_info, Info}]}} = beam_lib:chunks(F, [compile_info]), "kylix-1.0.2" = proplists:get_value(version, Info) end, filelib:wildcard("/ebin/*.beam")), halt().'
 
 FROM scratch AS ems-artifacts
 COPY --from=ems-build /ebin/ /ebin/
@@ -133,7 +135,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 COPY --from=compiler /kylix/build/kylix_vm /opt/kylix/bin/kylix_vm
 COPY --from=compiler /kylix/build/stage3/ /opt/kylix/ebin/
 COPY --from=otp-verified /kylix/build/otp/ /opt/kylix/otp/
-COPY --from=otp-runtime /lib/kylix-1.0.1/ /opt/kylix/otp/lib/kylix-1.0.1/
+COPY --from=otp-runtime /lib/kylix-1.0.2/ /opt/kylix/otp/lib/kylix-1.0.2/
 ENV PATH="/opt/kylix/bin:${PATH}"
 USER kylix
 WORKDIR /app

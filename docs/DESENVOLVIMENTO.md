@@ -15,9 +15,9 @@ Este documento é para quem altera o compilador, a VM ou as bibliotecas. Quem s�
 
 | Arquivo | Responsabilidade |
 | :--- | :--- |
-| `src/kylix_front.erl` | Lexer (OTP 29, EEP-64 triple-quoted strings, EEP-66 sigils, EEP-75 based floats), Pré-processador (`-define`, `-ifdef`/`-if`, `-include`, `-include_lib`), Parser Recursive Descent + Pratt (EEP-78, EEP-79, `maybe`, `f(X)(Y)`) e ponte de `parse_transform` (`AST ↔ Abstract Format`). |
-| `src/kylix_mid.erl` | Middle-end / Core IR: renomeação única de variáveis, exportação de variáveis em branches, *lowering* de records tradicionais e Native Records (EEP-79), `maybe`, closures (anônimas e nomeadas), comprehensions (listas, mapas, binários, multi-valued, strict, zip, `compr_assign`) e `module_info/0,1`. |
-| `src/kylix_beam.erl` | Back-end BEAM (TCO, alocação de registradores, quadro na pilha só nos caminhos que chamam, testes repetidos eliminados, `try/catch/after`, `receive`, mapas, bitstrings, guards, Native Records), assembler IFF `.beam` determinístico e driver CLI. |
+| `src/kylix_front.ks` | Lexer (OTP 29, EEP-64 triple-quoted strings, EEP-66 sigils, EEP-75 based floats), Pré-processador (`-define`, `-ifdef`/`-if`, `-include`, `-include_lib`), Parser Recursive Descent + Pratt (EEP-78, EEP-79, `maybe`, `f(X)(Y)`) e ponte de `parse_transform` (`AST ↔ Abstract Format`). |
+| `src/kylix_mid.ks` | Middle-end / Core IR: renomeação única de variáveis, exportação de variáveis em branches, *lowering* de records tradicionais e Native Records (EEP-79), `maybe`, closures (anônimas e nomeadas), comprehensions (listas, mapas, binários, multi-valued, strict, zip, `compr_assign`) e `module_info/0,1`. |
+| `src/kylix_beam.ks` | Back-end BEAM (TCO, alocação de registradores, quadro na pilha só nos caminhos que chamam, testes repetidos eliminados, `try/catch/after`, `receive`, mapas, bitstrings, guards, Native Records), assembler IFF `.beam` determinístico e driver CLI. |
 
 ### Kylix VM (2 arquivos Rust, zero crates externos)
 
@@ -42,7 +42,7 @@ Este documento é para quem altera o compilador, a VM ou as bibliotecas. Quem s�
 - **Tipos.** O compilador aponta erros de tipo, padrões que nunca casam e funções inexistentes do OTP, sem precisar do Dialyzer. `erlc +type_errors` faz a compilação falhar. Ver [TIPOS.md](TIPOS.md).
 - **Desempenho.** O compilador avisa quando um laço fica lento com muitos dados, como `Lista ++ [X]` a cada volta, e diz o que usar no lugar. `+nowarn_performance` desliga.
 - **Executáveis.** `kylix build programa.ks` cria um arquivo único, de cerca de 6 MB, que roda sem Erlang nem Kylix. Serve também para serviços completos. Uso em [Primeiros passos](../README.md#primeiros-passos), funcionamento em [EXECUTAVEL.md](EXECUTAVEL.md).
-- **Fontes `.ks`.** `lib/kylix_ks.erl` os traduz para Erlang comum antes da compilação. O compilador não muda, e o resultado compila em qualquer Erlang/OTP 27 ou mais novo.
+- **Fontes `.ks`.** `lib/kylix_ks.ks` os traduz para Erlang comum antes da compilação. O próprio Kylix é escrito assim. O resultado compila em qualquer Erlang/OTP 27 ou mais novo.
 - **Bibliotecas.** A pasta `lib/` ajuda a criar outras linguagens: `kylix_grammar` gera leitores a partir de uma gramática, com mensagens de erro que apontam o lugar, e `kylix_template` monta textos. Ver [GRAMATICA.md](GRAMATICA.md). Com `kylix_flash`, um módulo vira um site, no estilo do Flask. Ver [FLASH.md](FLASH.md).
 - **Pilha.** Percorrer termos muito aninhados é recursivo, então a VM roda em uma pilha de 16 GB virtuais. Só a parte usada ocupa memória.
 
@@ -51,7 +51,7 @@ A VM usa um único núcleo e roda somente em Linux.
 ## Comandos
 
 ```bash
-# Bootstrap completo do compilador (erlc -> stage0 -> stage1 -> stage2)
+# Bootstrap completo do compilador (semente -> build/erl -> stage0 -> stage1 -> stage2)
 # e verificação de fixpoint byte a byte (stage1 == stage2)
 make bootstrap
 
@@ -125,7 +125,7 @@ cd test/projects/erlangms/ems-bus
 ./start.sh
 ```
 
-`bin/kylix-run` coloca o shim `compile.beam` (compilado pelo próprio Kylix) e `bin/erlc` à frente do compilador oficial do OTP via `ERL_AFLAGS` e `PATH`, garantindo que 100% dos `.beam` gerados pelo `rebar3` sejam compilados pelo Kylix (`compile_info` com `{version, "kylix-1.0.1"}`).
+`bin/kylix-run` coloca o shim `compile.beam` (compilado pelo próprio Kylix) e `bin/erlc` à frente do compilador oficial do OTP via `ERL_AFLAGS` e `PATH`, garantindo que 100% dos `.beam` gerados pelo `rebar3` sejam compilados pelo Kylix (`compile_info` com `{version, "kylix-1.0.2"}`).
 
 ## O ems-bus em contêiner
 
@@ -133,7 +133,7 @@ Com Docker, BuildKit, Compose v2 ou superior, Git e Make, execute na raiz do pro
 
 ```bash
 make docker-image
-docker run --rm evertonagilar/kylix:1.0.1
+docker run --rm evertonagilar/kylix:1.0.2
 
 # Compilar o ems-bus, iniciar o serviço e aguardar o healthcheck
 make docker-up

@@ -4,7 +4,9 @@
 !bin/erlc
 !bin/kylix-run
 !src/
-!src/*.erl
+!src/*.ks
+!boot/
+!boot/*.erl
 !lib/
 !lib/*
 !shim/

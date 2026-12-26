@@ -1,3 +1,5 @@
+%% The translator of Kylix 1.0.1, in plain Erlang: it makes the Erlang of lib/kylix_ks.ks, and that one makes the rest.
+%% It does not change. If a source of the compiler has to use a new form, the translator that knows it is generated here.
 %%%-------------------------------------------------------------------
 %%% The source of Kylix, .ks: Erlang with more ways of writing.
 %%%
