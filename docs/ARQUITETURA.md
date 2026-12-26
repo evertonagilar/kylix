@@ -662,6 +662,10 @@ demais     índice
 
 A operação só guarda de que instrução veio quando isso é usado o tempo todo, como nas chamadas. Nas outras, `Compact::pc` procura.
 
+Uma comparação com constante sempre tem o registrador primeiro (`1114111 >= X` vira `X =< 1114111`, com `Gt` e `Le`). Em `unicode_util`, que tem milhares de constantes, o número delas não cabia nos 16 bits, e cada letra de cada texto passava pelo `step_proc`.
+
+Os registradores de floats do compilador oficial são os últimos registradores X. As mesmas operações servem para os dois, e não há movimento entre tipos de registrador.
+
 Ler um operando é escolher um endereço base e somar um índice, sem testar o tipo do operando. Os rótulos viram a posição da operação de destino.
 
 Depois da tradução, `join` junta grupos que aparecem sempre seguidos em uma só operação: várias cópias (`Moves`), cópias e uma chamada (`MovesCall`), os elementos de uma tupla (`Elements`). Antes disso, cópias eram 30% das operações executadas. As operações originais continuam no lugar, porque um salto pode chegar ao meio do grupo.
@@ -737,7 +741,7 @@ Um termo tem 16 bytes. Se ele for escrito em pedaços (o tipo, depois o valor) e
 
 #### Construir um binário
 
-A instrução da BEAM descreve cada parte do binário com termos: o tipo, as opções, o tamanho. `Segment` guarda isso já decidido na tradução. Em `<<A/binary, X>>`, os bytes novos vão para depois dos de `A`, sem copiar os antigos. Se `A` não será mais usado e ninguém mais o tem, até o seu bloco é aproveitado (`BinVal::grow`). O teste `binary_growth` confere que outros donos de `A` não veem mudança.
+A instrução da BEAM descreve cada parte do binário com termos: o tipo, as opções, o tamanho. `Segment` guarda isso já decidido na tradução. Em `<<A/binary, X>>`, os bytes novos vão para depois dos de `A`, sem copiar os antigos. Se `A` não será mais usado e ninguém mais o tem, até o seu bloco é aproveitado (`BinVal::grow`). O teste `binary_growth` confere que outros donos de `A` não veem mudança. Inteiros de tamanho conhecido que vêm seguidos são juntados em até 64 bits antes de ir para a memória.
 
 #### Desvios curtos
 
@@ -745,7 +749,9 @@ Ao traduzir, `shorten` troca um desvio para outro desvio pelo destino final. Um 
 
 #### Mapas
 
-Um mapa é uma árvore balanceada. Criar um com várias chaves de uma vez (`#{a => 1, b => 2, ...}`, `maps:from_list/1`) não insere uma por uma: com as chaves em ordem, `map_of` monta a árvore pronta, sem procurar nem balancear. O compilador já emite as chaves constantes em ordem. Ler várias chaves (`GetMaps`) não pede memória quando são até oito.
+Um mapa com até 32 chaves é uma sequência de pares em ordem, com 32 bytes por par. Com mais, é uma árvore balanceada. Em um mapa grande com chaves inteiras, a procura desce sem desvios: a comparação escolhe o endereço, e o processador não tem o que adivinhar. Com chaves ao acaso em 100 mil elementos, cada leitura caiu de 275 para 180 ns.
+
+Criar um com várias chaves de uma vez (`#{a => 1, b => 2, ...}`, `maps:from_list/1`) não insere uma por uma: com as chaves em ordem, `map_of` monta a árvore pronta, sem procurar nem balancear. O compilador já emite as chaves constantes em ordem. Ler várias chaves (`GetMaps`) não pede memória quando são até oito.
 
 ### 7.4 Resumo das técnicas
 
@@ -766,31 +772,37 @@ Um mapa é uma árvore balanceada. Criar um com várias chaves de uma vez (`#{a 
 | Comparação de átomos pelos 8 primeiros bytes | `cmp_atoms` | |
 | Código de máquina a partir de peças copiadas | `jit`, `stencils` | *Copy-and-patch* de Xu e Kjolstad, e o CPython |
 
+| BIFs que só devolvem um valor, chamadas do código de máquina | `direct`, `plain` | |
+| Páginas de blocos grandes usadas de novo como estão | `memory` | |
+| Cadeias `.filter().map()` em um laço só (`.ks`) | `kylix_ks` | *Fusion* do Haskell |
+
 ### 7.5 Desempenho
 
 Medições de 26/12/2026, com `make bench`, contra o OTP 29.2.1 com JIT, em milissegundos por teste. Valores menores são melhores. Elas servem de ordem de grandeza e variam com a máquina.
 
 | Teste | OTP 29 | Kylix | Kylix ÷ OTP |
 | :--- | ---: | ---: | ---: |
-| Criar e encerrar processos | 8,3 | 3,3 | 0,4 |
-| Trocar mensagens | 11,0 | 5,7 | 0,5 |
+| Criar e encerrar processos | 8,0 | 3,7 | 0,5 |
+| Trocar mensagens | 11,0 | 6,1 | 0,5 |
 | Contas com floats | 3,9 | 2,3 | 0,6 |
-| Mapas pequenos | 2,5 | 2,0 | 0,8 |
-| Chamar um `gen_event` | 2,8 | 3,1 | 1,1 |
-| Laço com inteiros | 0,9 | 1,6 | 1,7 |
-| Lançar e capturar exceção | 2,2 | 5,0 | 2,3 |
-| Percorrer um binário | 0,1 | 0,3 | 3,0 |
-| Construir um binário byte a byte | 0,5 | 1,5 | 3,2 |
-| JSON | 0,4 | 1,9 | 4,3 |
-| ETS | 0,9 | 4,1 | 4,7 |
-| `term_to_binary` e a volta | 1,7 | 8,8 | 5,1 |
-| Somar uma lista com `lists:foldl` | 0,4 | 2,8 | 6,6 |
-| `io_lib:format` | 1,3 | 9,1 | 6,8 |
-| Listas de caracteres (`string`) | 0,3 | 2,6 | 9,0 |
+| Mapas pequenos | 2,5 | 1,6 | 0,6 |
+| Chamar um `gen_event` | 2,8 | 2,8 | 1,0 |
+| Laço com inteiros | 0,9 | 1,2 | 1,3 |
+| Escolher por átomo (`case`) | 0,3 | 0,4 | 1,4 |
+| Alterar um record | 0,4 | 0,7 | 1,8 |
+| Percorrer um binário | 0,1 | 0,2 | 1,8 |
+| Lançar e capturar exceção | 2,2 | 4,9 | 2,2 |
+| `term_to_binary` e a volta | 1,7 | 4,1 | 2,4 |
+| Construir um binário byte a byte | 0,5 | 1,3 | 2,8 |
+| ETS | 0,9 | 2,5 | 2,9 |
+| JSON | 0,4 | 1,5 | 3,3 |
+| Listas de caracteres (`string`) | 0,3 | 1,3 | 4,4 |
+| `io_lib:format` | 1,3 | 6,3 | 4,8 |
+| Somar uma lista com `lists:foldl` | 0,3 | 1,9 | 5,8 |
 
-Em 30 testes, a média geométrica é 2,8 vezes mais lento (3,4 na versão 1.0.2 e 3,9 na 1.0.1). O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte todo o bytecode em código de máquina, e o Kylix só o que mais executa, com peças que tratam o caso comum (seção 7.6).
+Em 30 testes, a média geométrica é 1,9 vez mais lento (2,8 na versão 1.0.3, 3,4 na 1.0.2 e 3,9 na 1.0.1). O Kylix ganha onde evita cópias e perde onde o trabalho por elemento é mínimo: o contador de referências, que a BEAM oficial não tem, passa a ser a maior parte do custo.
 
-Diferenças de até 50% em um teste isolado podem não ser do código. A posição das funções no executável muda com qualquer alteração, e isso já levou `maps:get` de 2,5 a 3,8 ms com a mesma fonte. O perfil da seção 9 diminui esse efeito, mas `FAST=1` continua sujeito a ele. Ao medir uma mudança, olhe a média.
+Um teste isolado pode variar sem que o código mude. O caso mais forte era `maps:get` em mapas grandes, que ia de 2,5 a 3,8 ms com a mesma fonte. A causa era o acerto do processador ao prever desvios, e sumiu com a descida sem desvios. Ao medir uma mudança, olhe a média.
 
 **Quanto custa um alvo pequeno.** O ems-bus com 100 mil usuários na memória, consultado por LDAP em uma conexão. São as medianas, em milissegundos:
 
@@ -813,11 +825,17 @@ A VM tem, desde a versão 1.0.3, um JIT do tipo [copy-and-patch](https://arxiv.o
 ```mermaid
 flowchart LR
     V["kylix_vm.rs<br/>módulo stencils"] -->|"rustc --cfg stencils"| O["stencils.o"]
-    O -->|"boot/kylix_stencils.erl"| B["stencils.bin<br/>462 peças, 124 KB"]
+    O -->|"boot/kylix_stencils.erl"| B["stencils.bin<br/>628 peças, 174 KB"]
     B -->|"include_bytes!"| K["kylix_vm"]
 ```
 
 **As peças** são funções Rust no módulo `stencils`, no fim de `kylix_vm.rs`. O que muda de uma cópia para outra (o registrador, a constante, para onde ir) aparece como um símbolo que não existe, e o `rustc` deixa anotado onde ele ficaria. O `kylix_stencils.erl` lê essas anotações no arquivo objeto e recusa uma peça que não possa ser copiada. As peças vêm de `rustc`, já otimizadas, e não há montador na VM.
+
+**Registradores.** As peças usam a convenção de chamada `rust-preserve-none`, na qual ninguém guarda registradores para ninguém. O que todas usam fica sempre no mesmo lugar: os registradores X em `rdi`, os Y em `rsi`, o processo em `rdx`, as reduções em `rcx`, a VM em `r8` e a operação em `r9`. Só `kx_enter`, a entrada, salva os registradores do chamador, uma vez. Essa convenção ainda não é estável no Rust. Por isso, a compilação das peças, e só ela, usa `RUSTC_BOOTSTRAP=1`.
+
+**O que é escrito à mão.** `Maker` escreve direto em bytes as operações que mais aparecem no código: copiar, comparar com constante, testar o tipo, ler um elemento de tupla, `N + 1`, criar tuplas de até 8 elementos e trocar valores em um record de um dono só. Cada uma tem poucas instruções no caso comum, e o raro vai para uma rotina compartilhada (`kx_release`, `kx_cons`, `kx_tuple`, em assembly). Para escolher a forma mais curta, `make` guarda o que já sabe: que registradores têm só valores simples, inclusive os Y depois de uma chamada, e o tamanho do quadro.
+
+**Retornos e chamadas.** O endereço de retorno guardado na pilha já traz a posição no código de máquina, em uma palavra. Uma chamada vai direto à função que já tem código.
 
 **Quem ganha código de máquina.** Quando um processo termina sua vez (2.000 chamadas), `sample` anota a função em que ele estava. Depois de 2 vezes com 64 MB ou mais, e de até 16 vezes com 8 MB, `make` traduz a função. As operações onde ela começa e onde uma chamada retorna viram `Do::Native`, e é por elas que o interpretador entra no código. O código fica em uma região de 1/16 do alvo de memória, entre 256 KB e 4 MB, que nunca é gravável e executável ao mesmo tempo. Quando ela enche, o que falta segue interpretado.
 
@@ -830,29 +848,40 @@ flowchart LR
 
 **Peças grandes não são copiadas.** Separar uma lista ocupa cerca de 700 bytes. Na primeira versão, cada função levava a sua cópia: 12 KB por função, que não cabiam no cache do processador, e o ganho no compilador era zero. Hoje essas peças existem uma vez na região, e quem precisa delas põe o endereço da operação em um registrador e chama (`Maker::share`). O código ficou com menos da metade do tamanho.
 
-**O que se ganha,** com o alvo em 64 MB, contra a versão 1.0.2:
+**O que se ganha,** com o alvo em 64 MB, na mesma VM 1.0.4:
 
 | Programa | Sem JIT | Com JIT |
 | :--- | ---: | ---: |
-| Laço com inteiros | 5,3 ms | 1,6 ms |
-| Escolher por átomo (`case`) | 2,2 ms | 0,5 ms |
-| Percorrer um binário | 0,8 ms | 0,3 ms |
-| `lists:foldl` | 3,9 ms | 2,8 ms |
-| JSON | 2,7 ms | 1,9 ms |
-| Média de 30 testes, contra o OTP 29 | 3,4× | 2,8× |
-| Compilar `lists` repetidas vezes na mesma VM | 187 ms | 172 ms |
-| Compilar `lists` uma vez | 482 ms | 480 ms |
-| O mesmo, com 8 MB | 927 ms | 932 ms |
+| Escolher por átomo (`case`) | 2,0 ms | 0,3 ms |
+| Laço com inteiros | 5,6 ms | 1,5 ms |
+| Alterar um record | 2,6 ms | 0,8 ms |
+| Percorrer um binário | 0,7 ms | 0,2 ms |
+| `lists:foldl` | 4,0 ms | 1,8 ms |
+| JSON | 2,3 ms | 1,5 ms |
+| `io_lib:format` | 7,0 ms | 6,3 ms |
+| Compilar `lists` repetidas vezes na mesma VM | 163 ms | 121 ms |
+| Compilar `lists` uma vez | 420 ms | 390 ms |
+| O mesmo, com 8 MB | 800 ms | 820 ms |
 
-Cálculo puro fica de 2 a 4 vezes mais rápido. Programas reais mudam pouco: o compilador ganha 8% depois de aquecido e nada em uma compilação avulsa. O perfil explica: lá o tempo está em ler listas e tuplas, contar referências, reservar memória e em BIFs, e esse trabalho é o mesmo nos dois modos. O JIT só elimina a escolha da próxima operação, que o processador já prevê bem. Para esses programas, o próximo ganho está em fazer menos contagens e menos cópias, e não em mais código de máquina.
+Cálculo puro fica de 2 a 7 vezes mais rápido, e a média dos 30 testes cai 32%. O compilador ganha 26% depois de aquecido. Em uma compilação avulsa o ganho é pequeno, porque a maior parte do tempo passa antes que as funções mereçam código. Com 8 MB, a troca de páginas domina e o JIT não ajuda.
 
 **Para investigar:** `KYLIX_JIT=0` desliga, `KYLIX_JIT=log` mostra cada função traduzida e `KYLIX_JIT=all` traduz tudo à primeira vista, com vezes de 97 chamadas. O `make test-jit` roda as suítes nesse último modo. Em outros processadores que não o x86-64, a VM só interpreta.
 
 ### 7.7 Onde está o resto do tempo
 
-Medições de 26/12/2026, com a VM instrumentada e sem JIT, para escolher o próximo trabalho. O compilador aqui é o próprio Kylix compilando `lists` e `erl_scan`; o ems-bus é o teste `test-emsbus-vm`, com pouca carga.
+Medições de 26/12/2026, para escolher o próximo trabalho. As contagens e a memória são da versão 1.0.3, com a VM instrumentada e sem JIT. O compilador aqui é o próprio Kylix compilando `lists` e `erl_scan`; o ems-bus é o teste `test-emsbus-vm`, com pouca carga.
 
-**A distância em um programa real.** O mesmo compilador leva cerca de 31 ms por módulo no Erlang oficial e 165 ms no Kylix com JIT: 5,3 vezes. É mais do que a média dos 30 testes (2,8), que inclui os casos em que o Kylix ganha.
+**A distância em um programa real.** O mesmo compilador leva cerca de 31 ms por módulo no Erlang oficial e 121 ms no Kylix 1.0.4 (165 ms na 1.0.3): 3,9 vezes. É mais do que a média dos 30 testes (1,9), que inclui os casos em que o Kylix ganha.
+
+**O custo é o número de instruções.** O processador usado nas medições executa de 5 a 6 instruções por ciclo no código do Kylix, perto do seu máximo. Ele quase nunca espera pela memória ou erra um desvio. O que torna um programa mais rápido é executar menos instruções. O `perf` por ciclos engana aqui: a amostra cai na instrução que termina depois da lenta. Duas vezes ele apontou uma espera que, corrigida, não mudou o tempo. O que funciona:
+
+- `perf record -e instructions:u`, para saber em que função estão as instruções;
+- o `gdb` executando uma instrução por vez, para listar todas as de uma volta do laço;
+- contar por que o código de máquina é deixado: cada saída custa perto de 20 ns. Foi assim que `is_integer/3`, os números de 6 bits do `base64` e 80 BIFs apareceram.
+
+Instruções por elemento, antes e depois: `lists:foldl`, de 385 a 297; `[X * 2 || X <- L]`, de 259 a 135; `S#st{a = A + 1, b = B + A}`, de 324 a 120.
+
+**O que foi tentado e não ficou:** escrever um termo com uma instrução de 16 bytes, páginas grandes do sistema, observar mais vezes quem está executando, e uma peça para ler várias chaves de um mapa de uma vez. Nenhum deu ganho, e o último ficou 4% mais lento do que a busca que já existia.
 
 **Contagens evitáveis.** Uma referência contada ao copiar um registrador ou ler um campo, e que morre sem ser guardada enquanto ainda há outro dono, poderia ter sido só emprestada:
 
@@ -869,7 +898,7 @@ São muitas, mas copiar e largar termos são só cerca de 12% das instruções e
 | | Compilador | ems-bus |
 | :--- | ---: | ---: |
 | Total | 21,2 MB | 38,2 MB |
-| Operações (`Op`, 24 bytes) | 3,4 MB | 7,6 MB |
+| Operações (`Op`, então com 24 bytes; hoje com 16) | 3,4 MB | 7,6 MB |
 | Tabela de instrução para operação (`Compact::at`) | 1,6 MB | 3,6 MB |
 | Tuplas (16 bytes por elemento) | 3,4 MB | 2,7 MB |
 
