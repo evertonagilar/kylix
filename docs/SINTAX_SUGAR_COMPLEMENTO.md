@@ -51,9 +51,43 @@ Diferente de `lists:seq(5, 1)` que lança `function_clause`, o helper devolve li
 '~range'(_, _) -> [].
 ```
 
+### Extensão do `in` para listas, mapas, binários e *guards*
+
+O mesmo operador `in` (e `not in`) pode ir além de ranges, funcionando com listas, mapas e binários — inclusive dentro de *guards* quando a lista é literal:
+
+**Em *guards* (onde `lists:member/2` não é permitido no Erlang!):**
+```erlang
+%% .ks
+autorizar(Role) when Role in [admin, editor, mod] -> ok;
+autorizar(_) -> {error, negado}.
+
+%% .erl gerado
+autorizar(Role) when (Role =:= admin orelse Role =:= editor orelse Role =:= mod) -> ok;
+autorizar(_) -> {error, negado}.
+```
+
+**Em expressões (qualquer lista, mapa ou binário):**
+```erlang
+%% .ks
+TemChave = host in Config,
+TemErro  = ~"erro" in Mensagem,
+Permitido = Id not in Bloqueados.
+
+%% .erl gerado (usando helper '~in'/2)
+TemChave = '~in'(host, Config),
+TemErro  = '~in'(<<"erro"/utf8>>, Mensagem),
+Permitido = not '~in'(Id, Bloqueados).
+```
+
+```erlang
+'~in'(X, L) when is_list(L)   -> lists:member(X, L);
+'~in'(K, M) when is_map(M)    -> maps:is_key(K, M);
+'~in'(S, B) when is_binary(B) -> binary:match(B, S) =/= nomatch.
+```
+
 ### Sem conflito com Erlang
 - No Erlang, `..` só existe dentro de definições de tipo (`-type`, `-spec`), nunca em expressões ou *guards*.
-- `in` só aparece dentro de `[from ... in ...]` ou logo antes de `A..B` / `A...B`, sem conflitar com o átomo `in` isolado.
+- `in` só aparece dentro de `[from ... in ...]` ou em `Expr in Colecao/Range`, sem conflitar com o átomo `in` isolado.
 
 ---
 
@@ -121,7 +155,214 @@ relatorio_acessos(Logs) ->
 
 ---
 
-## 3. Critérios de design (o que ficou de fora de propósito)
+## 3. Operador ternário (`Cond ? A : B`)
+
+Para escolhas curtas de valor em uma linha, evita a verbosidade de `case Cond of true -> A; false -> B end` (e funciona com qualquer expressão em `Cond`, ao contrário do `if` do Erlang que só aceita *guards*).
+
+### Exemplos concretos
+
+```erlang
+%% .ks
+Rotulo = Pedido.esta_pago() ? ~"Pago" : ~"Pendente",
+Taxa   = Valor > 100 ? 0.0 : 15.0,
+Total  = Ativo ? lists:sum(Valores) : 0.
+
+%% .erl gerado
+Rotulo = case pedido_helper:esta_pago(Pedido) of true -> <<"Pago"/utf8>>; false -> <<"Pendente"/utf8>> end,
+Taxa   = case Valor > 100 of true -> 0.0; false -> 15.0 end,
+Total  = case Ativo of true -> lists:sum(Valores); false -> 0 end.
+```
+
+### Por que não conflita com macros (`?MAX`) nem com `mod:func()`?
+
+- **Macros (`?MAX`, `?MODULE`)** aparecem sempre em posição de **prefixo** (início de expressão, depois de `=`, `(`, `,`, `+`, `->`).
+- **Ternário (`?`)** aparece sempre em posição **infixa** (logo depois de uma expressão completa, onde o Erlang nunca aceita `?`).
+- Como `kylix_ks` traduz `.ks` → `.erl` **antes** do pré-processador de macros, o `?` do ternário já vira `case ... end` antes de qualquer macro ser expandida.
+- Quanto ao `:`, o tradutor ignora `:` pertencentes a chamadas de módulo (`Nome:Nome(`) e especificações binárias (`<<X:8>>`), reconhecendo apenas o `:` separador no nível do ternário.
+
+---
+
+## 4. Parâmetros com valor padrão (`Param ?= Valor`)
+
+Em Erlang (assim como no Java com sobrecarga de métodos), oferecer valores padrão para os últimos argumentos de uma função exige escrever várias funções *wrapper* repetitivas.
+
+### Exemplo concreto
+
+**Em `.ks`:**
+```erlang
+-export([conectar/1, conectar/2, conectar/3]).
+
+conectar(Host, Porta ?= 5432, Timeout ?= 5000) ->
+    gen_tcp:connect(Host, Porta, [], Timeout).
+```
+
+**Gerado em `.erl`:**
+```erlang
+-export([conectar/1, conectar/2, conectar/3]).
+
+conectar(Host) -> conectar(Host, 5432, 5000).
+conectar(Host, Porta) -> conectar(Host, Porta, 5000).
+conectar(Host, Porta, Timeout) ->
+    gen_tcp:connect(Host, Porta, [], Timeout).
+```
+
+**Uso:**
+```erlang
+conectar("localhost"),               %% usa Porta=5432, Timeout=5000
+conectar("localhost", 5433),         %% usa Timeout=5000
+conectar("localhost", 5433, 1000).   %% tudo explícito
+```
+
+### Por que `?=` e não `=`?
+Em Erlang, `conectar(Host, Porta = 5432)` já é sintaxe válida e significa *pattern matching* ("só aceite esta cláusula se o argumento passado for exatamente `5432`"). O operador `?=` deixa explícito que se trata de valor padrão quando o argumento é omitido, sem qualquer conflito com o Erlang.
+
+---
+
+## 5. Conjuntos literais (`#{a, b, c}`) e `set_helper` (inspirado no Delphi/Pascal)
+
+Em Erlang puro, manipular conjuntos exige chamadas verbosas ao módulo `sets` (`sets:from_list/2`, `sets:union/2`, `sets:intersection/2`, `sets:subtract/2`, `sets:is_element/2`, `sets:is_subset/2`). Desde o OTP 24, porém, o formato padrão do `sets` (`version => 2`) **já é um mapa `#{Elem => []}`**, com busca em $O(1)$.
+
+Em Erlang válido, `#{...}` **sem `=>` nem `:=`** nunca é sintaxe válida — então `#{a, b, c}` fica 100% livre para ser um **conjunto literal** no `.ks`, compatível direto com o `sets` do OTP 29.
+
+### Exemplos concretos
+
+**Criação e pertencimento $O(1)$ com `in` / `not in`:**
+```erlang
+%% .ks
+Permissoes = #{admin, editor, viewer},
+Extras     = #{editor, auditor},
+
+PodeEditar = editor in Permissoes,
+NaoEhGuest = guest not in Permissoes.
+
+%% .erl gerado (100% compatível com `sets` v2 do OTP 29)
+Permissoes = #{admin => [], editor => [], viewer => []},
+Extras     = #{editor => [], auditor => []},
+
+PodeEditar = maps:is_key(editor, Permissoes),
+NaoEhGuest = not maps:is_key(guest, Permissoes).
+```
+
+**Operações de conjunto via `set_helper`:**
+```erlang
+%% .ks
+Todas    = Permissoes.union(Extras),        %% #{admin, editor, viewer, auditor}
+Comuns   = Permissoes.intersect(Extras),    %% #{editor}
+Apenas   = Permissoes.diff(Extras),         %% #{admin, viewer}
+Expand   = Permissoes.add(suporte),         %% #{admin, editor, viewer, suporte}
+Reduzido = Permissoes.remove(viewer),       %% #{admin, editor}
+Contem   = #{editor}.is_subset(Permissoes). %% true
+
+%% .erl gerado
+Todas    = sets:union(Permissoes, Extras),
+Comuns   = sets:intersection(Permissoes, Extras),
+Apenas   = sets:subtract(Permissoes, Extras),
+Expand   = sets:add_element(suporte, Permissoes),
+Reduzido = sets:del_element(viewer, Permissoes),
+Contem   = sets:is_subset(#{editor => []}, Permissoes).
+```
+
+**Em *guards* (estilo Pascal/Delphi):**
+```erlang
+%% .ks
+eh_vogal(C) when C in #{$a, $e, $i, $o, $u} -> true;
+eh_vogal(_) -> false.
+
+%% .erl gerado
+eh_vogal(C) when (C =:= $a orelse C =:= $e orelse C =:= $i orelse C =:= $o orelse C =:= $u) -> true;
+eh_vogal(_) -> false.
+```
+
+**Implementação de referência (`set_helper.ks`):**
+```erlang
+-module(set_helper).
+-type_helper(set).   %% compatível com sets v2 (#{Elem => []})
+-export([union/2, intersect/2, diff/2, add/2, remove/2, is_subset/2, to_list/1]).
+
+union(Self, Outro)     -> sets:union(Self, Outro).
+intersect(Self, Outro) -> sets:intersection(Self, Outro).
+diff(Self, Outro)      -> sets:subtract(Self, Outro).
+add(Self, Elem)        -> sets:add_element(Elem, Self).
+remove(Self, Elem)     -> sets:del_element(Elem, Self).
+is_subset(Self, Outro) -> sets:is_subset(Self, Outro).
+to_list(Self)          -> sets:to_list(Self).
+```
+
+*(Nota: o conjunto vazio `sets:new([{version, 2}])` é idêntico a `#{}` no OTP 29. Os nomes `.union`, `.intersect`, `.diff`, `.add`, `.remove` e `.is_subset` não colidem com os métodos de `map_helper`.)*
+
+---
+
+## 6. Limpeza automática de recursos (`defer` e `endscope`)
+
+Em Erlang puro, abrir dois ou mais recursos (arquivos, sockets, transações) e garantir fechamento mesmo em caso de exceção exige aninhar vários blocos `try ... after ... end`.
+
+Há duas formas complementares de resolver isso no `.ks`:
+
+### 6.1 `defer` (no lado de quem usa)
+
+Inspirado no RAII do C++ e no `defer` de Go/Zig, coloca o fechamento logo abaixo da abertura, sem aninhar blocos:
+
+```erlang
+%% .ks
+copiar(Origem, Destino) ->
+    {ok, In} = file:open(Origem, [read]),
+    defer file:close(In),
+    {ok, Out} = file:open(Destino, [write]),
+    defer file:close(Out),
+    transferir(In, Out).
+
+%% .erl gerado (fechamento em ordem inversa / LIFO)
+copiar(Origem, Destino) ->
+    {ok, In} = file:open(Origem, [read]),
+    try
+        {ok, Out} = file:open(Destino, [write]),
+        try
+            transferir(In, Out)
+        after
+            file:close(Out)
+        end
+    after
+        file:close(In)
+    end.
+```
+
+### 6.2 `endscope` (no lado de quem declara o recurso)
+
+Uma ideia ainda mais direta: a própria função que **cria** o recurso declara qual função deve ser chamada automaticamente ao sair do escopo de quem a invocou — assim o chamador **nunca esquece** de fechar:
+
+```erlang
+%% Em meu_arquivo.ks — quem declara o recurso define o cleanup:
+open(Path, Modes) endscope close ->
+    file:open(Path, Modes).
+
+close({ok, Fd}) -> file:close(Fd);
+close(_)        -> ok.
+```
+
+```erlang
+%% Em quem usa — sem try/after nem defer manual:
+ler_tudo(Path) ->
+    Res = meu_arquivo:open(Path, [read]),
+    processar(Res).
+
+%% .erl gerado:
+ler_tudo(Path) ->
+    Res = meu_arquivo:open(Path, [read]),
+    try
+        processar(Res)
+    after
+        try meu_arquivo:close(Res) catch _:_ -> ok end
+    end.
+```
+
+**Detalhes importantes de implementação:**
+- O `try ... catch _:_ -> ok end` em volta do `close` dentro do `after` garante que um recurso já fechado (ou um `{error, enoent}`) nunca mascare uma exceção levantada no corpo da função.
+- Quem implementa `close/1` também trata o caso de o recurso já ter sido fechado explicitamente antes do fim do escopo.
+- **Caso de escape:** se a função chamadora retornar o próprio recurso (ex: uma função *factory* `abrir_log() -> meu_arquivo:open(...)`) ou enviá-lo para outro processo (`Pid ! Fd`), o compilador precisa evitar fechar o recurso que escapou do escopo (ou restringir `endscope` a variáveis locais que não aparecem no retorno).
+
+---
+
+## 7. Critérios de design (o que ficou de fora de propósito)
 
 Para manter o `.ks` legível, previsível e fiel ao Erlang, registramos também o que foi avaliado e **descartado**:
 
@@ -133,3 +374,9 @@ Para manter o `.ks` legível, previsível e fiel ao Erlang, registramos também 
 | **Pipe `\|>` com placeholder `_`** | Menos natural para quem vem de Java/C# do que `.metodo(...)` com lambdas `P -> Expr`. |
 | **Atalho implícito de chaves em mapas (`#{nome:, idade:}`)** | Pouco expressivo: esconde a ligação entre o átomo `nome` e a variável `Nome`. Escrever `#{nome => Nome, idade => Idade}` deixa o código claro de ler à primeira vista. |
 | **Sufixos `?` e `!` em métodos (estilo Ruby `empty?`, `save!`)** | Conflitam diretamente com macros (`?MAX`) e envio de mensagem (`Pid ! Msg`) do Erlang. |
+| **Comparações encadeadas (`0 =< X < 10`, estilo Python)** | Pouco intuitiva na leitura rápida; `X in 0..10` ou `X >= 0 andalso X < 10` são mais claros. |
+| **Indentação significativa / *truthiness* implícita (estilo Python)** | Quebram o modelo baseado em tokens do `kylix_ks` e a clareza de booleanos estritos (`true`/`false`) do Erlang. |
+| ***Slicing* de listas `L[1:5]` / `L[-2:]` (estilo Python)** | Listas em Erlang são *1-based* e $O(n)$, enquanto binários são *0-based*. Métodos explícitos (`.take(N)`, `.drop(N)`) evitam confusão. |
+| **Bloco `with` e propriedades sem `()` (estilo Delphi)** | `with` oculta de onde vem cada campo; propriedades sem `()` escondem execução de código atrás de uma sintaxe de leitura de campo. Manter `P.campo` (dado) separado de `P.metodo()` (função) é mais claro. |
+| **Exportação implícita `pub` (estilo Delphi/Rust)** | Manter `-export([...])` no topo do módulo preserva o índice claro da API pública do módulo. |
+| **Sobrecarga de operadores, templates e `-alias` (estilo C++)** | Sobrecarga arbitrária (`operator+`, `operator<<`) torna a leitura opaca; templates não cabem no modelo simples do Kylix; `-alias` não trouxe ganho suficiente frente à clareza do nome real do módulo. |
