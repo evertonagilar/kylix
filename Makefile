@@ -283,6 +283,16 @@ test-reconcile: vm
 	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_reconcile.erl\", \"../../test/kylix_reconcile_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_reconcile_test:run()."
 
+# Streams, on Kylix and on the official Erlang.
+.PHONY: test-stream
+test-stream: vm
+	@mkdir -p build/test build/test/other
+	./build/otp/bin/kylix erl -o build/test test/kylix_stream_test.ks
+	./build/otp/bin/erlc -o build/test build/test/kylix_stream_test.erl
+	@cd build/test && timeout 100 ../otp/bin/erl -noinput -s kylix_stream_test run
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"kylix_stream_test.erl\"]], halt()."
+	@cd build/test/other && timeout 100 $(OTHER) -noinput -s kylix_stream_test run
+
 # Files that change, and the streams of a plan. Only of Kylix.
 .PHONY: test-events
 test-events: vm
@@ -386,7 +396,7 @@ JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto tes
 test-jit: vm
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-aside test-tls test-helper test-grammar test-ks test-flash test-reconcile test-events test-types test-valid test-build test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-aside test-tls test-helper test-grammar test-ks test-flash test-reconcile test-events test-stream test-types test-valid test-build test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db

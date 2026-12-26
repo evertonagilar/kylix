@@ -98,7 +98,7 @@ flowchart TD
 | [`src/kylix_beam.ks`](../src/kylix_beam.ks) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
 | [`lib/kylix_ks.ks`](../lib/kylix_ks.ks) | Tradução de `.ks` para Erlang (seção 4.4) |
 | [`lib/kylix_build.ks`](../lib/kylix_build.ks) | O comando `kylix`: `build` cria executáveis e `erl` traduz fontes ([EXECUTAVEL.md](EXECUTAVEL.md)) |
-| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash`, `kylix_reconcile`, `kylix_plan` e `kylix_events`: leitores, textos, sites, controladores, programas isolados e avisos de arquivos ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md), [PLANO.md](PLANO.md)) |
+| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash`, `kylix_reconcile`, `kylix_plan`, `kylix_events` e `kylix_stream`: leitores, textos, sites, controladores, programas isolados e avisos de arquivos ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md), [PLANO.md](PLANO.md)) |
 | [`src/kylix_boot.ks`](../src/kylix_boot.ks) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
 | [`src/kylix_helper.ks`](../src/kylix_helper.ks) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
 | [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
@@ -1196,6 +1196,7 @@ make stage3
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-reconcile` | O `kylix_reconcile`: uma regra por teste, e mil chaves com falhas ao acaso, no Kylix e no Erlang oficial ([RECONCILE.md](RECONCILE.md)) |
 | `make test-events` | O `kylix_events` e os canais de um plano: erros separados, fim da entrada, terminal, pausa ([EVENTOS.md](EVENTOS.md)) |
+| `make test-stream` | O `kylix_stream`: pedidos, passos, fontes, perdas, falhas e o que fica aberto, no Kylix e no Erlang oficial ([STREAM.md](STREAM.md)) |
 | `make test-types` | Os erros de tipo, os avisos de desempenho e os demais avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)). Também exige que toda função de `src/` tenha `-spec` e a cumpra |
 | `make test-jit` | As suítes de compatibilidade, BIFs, fuzz, rede e projetos com código de máquina para tudo (seção 7.6). Fica fora do `make test`, que já usa o JIT no modo normal |
 | `make bench` | O tempo de 30 programas pequenos (seção 7.5), contra o Erlang de `OTHER=` e, com `BEFORE=pasta/otp`, contra outro Kylix, como o de um pacote. Não é uma suíte: rode com o computador parado |

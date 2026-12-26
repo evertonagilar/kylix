@@ -274,6 +274,7 @@ Para desfazer, apague os cinco links de `~/.local/bin` e o link `~/.local/lib/er
 | [Controladores com `kylix_reconcile`](docs/RECONCILE.md) | |
 | [Programas isolados com `kylix_plan`](docs/PLANO.md) | |
 | [Avisos de arquivos com `kylix_events`](docs/EVENTOS.md) | |
+| [Fluxos de dados com `kylix_stream`](docs/STREAM.md) | |
 | [Bibliotecas e versões](docs/DEPENDENCIAS.md) | [Como o executável funciona](docs/EXECUTAVEL.md) |
 | [Tipos e avisos](docs/TIPOS.md) | [Como as listas são guardadas](docs/LISTAS.md) |
 | [Gramáticas](docs/GRAMATICA.md) | |
