@@ -468,8 +468,10 @@ mod memory {
                 }
                 for b in (self.blocks..blocks).rev() { *self.owner.add(b) = NOBODY; self.put_block(b as u32); }
                 (self.active, self.blocks) = (active, blocks);
-                MOST.store((active * PAGE / 4).min(1 << 20), Relaxed);
+                self.limit();
             }
+            /// How much one call to the system may use: all of it must be there together.
+            fn limit(&self) { MOST.store(((self.active - self.lost) * PAGE / 4).min(1 << 20), Relaxed); }
 
             /// A turn waited for a page: part of the budget is spent.
             fn wait(&mut self, ns: u64) {
@@ -503,12 +505,14 @@ mod memory {
                     self.give_back(f);
                     self.lost -= 1;
                 }
+                self.limit();
                 while self.target > 0 && self.taken() > self.target && self.active - self.lost > LEAST {
                     let f = self.frame();
                     let x = &mut *self.frames.add(f as usize);
                     (x.used, x.next) = (true, self.gone);
                     self.gone = f;
                     self.lost += 1;
+                    self.limit();
                     // Free the memory of this part of the file (punch a hole, keep the size).
                     if fallocate(self.fd, 3, (f as usize * PAGE) as i64, PAGE as i64) < 0 { return; }
                 }
