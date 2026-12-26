@@ -1750,7 +1750,7 @@ mod list {
         t
     }
     #[inline(always)]
-    unsafe fn free(w: u64) { if owns(w) { drop(Term::from_raw(take(w))); } }
+    unsafe fn free(w: u64) { if owns(w) { Term::from_raw(take(w)).end(); } }
     #[inline(always)]
     unsafe fn copy(w: u64) -> Raw { let t = raw(w); if owns(w) { Term::retain(&t); } t }
     #[inline(always)]
@@ -3080,7 +3080,7 @@ impl Drop for Tuple {
         #[inline(never)]
         unsafe fn free(t: &mut Tuple) {
             let (len, first) = (t.len(), t.0.add(1).as_ptr() as *mut Term);
-            for i in 0..len { if !(*first.add(i)).is_plain() { std::ptr::drop_in_place(first.add(i)); } }
+            for i in 0..len { if !(*first.add(i)).is_plain() { first.add(i).read().end(); } }
             std::alloc::dealloc(t.0.as_ptr() as *mut u8, Tuple::layout(len));
         }
         // SAFETY: the last owner frees it.
@@ -3578,6 +3578,27 @@ fn cmp_float_int(f: f64, int_t: &Term) -> Ordering {
     if f_neg { mag_ord.reverse() } else { mag_ord }
 }
 
+/// The same as `term_cmp`, with what is most common here: small integers, atoms and tuples of them.
+#[inline(always)]
+fn cmp_parts(a: &Term, b: &Term, exact: bool) -> Ordering {
+    match (a, b) {
+        (Term::Int(a), Term::Int(b)) => a.cmp(b),
+        (Term::Atom(a), Term::Atom(b)) => cmp_atoms(*a, *b),
+        (Term::Tuple(a), Term::Tuple(b)) => cmp_tuples(a, b, exact),
+        _ => term_cmp(a, b, exact),
+    }
+}
+
+fn cmp_tuples(a: &Tuple, b: &Tuple, exact: bool) -> Ordering {
+    if a.len() != b.len() { return a.len().cmp(&b.len()); }
+    if a.0 == b.0 { return Ordering::Equal; }
+    for (a, b) in a.iter().zip(b.iter()) {
+        let c = cmp_parts(a, b, exact);
+        if c != Ordering::Equal { return c; }
+    }
+    Ordering::Equal
+}
+
 pub fn term_cmp(a: &Term, b: &Term, exact: bool) -> Ordering {
     let ra = a.type_rank();
     let rb = b.type_rank();
@@ -3615,19 +3636,12 @@ pub fn term_cmp(a: &Term, b: &Term, exact: bool) -> Ordering {
             let (mut x, mut y) = (a.cells(), b.cells());
             while let (Term::Cons(_), Term::Cons(_)) = (x.rest(), y.rest()) {
                 let (Some(h), Some(k)) = (x.next(), y.next()) else { unreachable!() };
-                let c = term_cmp(&h, &k, exact);
+                let c = cmp_parts(&h, &k, exact);
                 if c != Ordering::Equal { return c; }
             }
             term_cmp(x.rest(), y.rest(), exact)
         }
-        (Term::Tuple(x), Term::Tuple(y)) => {
-            if x.len() != y.len() { return x.len().cmp(&y.len()); }
-            for (ex, ey) in x.iter().zip(y.iter()) {
-                let c = term_cmp(ex, ey, exact);
-                if c != Ordering::Equal { return c; }
-            }
-            Ordering::Equal
-        }
+        (Term::Tuple(x), Term::Tuple(y)) => cmp_tuples(x, y, exact),
         (Term::Map(x), Term::Map(y)) => {
             if x.len() != y.len() { return x.len().cmp(&y.len()); }
             for ((kx, _), (ky, _)) in x.iter().zip(y.iter()) {
@@ -3736,11 +3750,7 @@ impl PartialOrd for OrdTerm {
 impl Ord for OrdTerm {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
-        match (&self.0, &other.0) {
-            (Term::Int(a), Term::Int(b)) => a.cmp(b),
-            (Term::Atom(a), Term::Atom(b)) => cmp_atoms(*a, *b),
-            (a, b) => term_cmp(a, b, true),
-        }
+        cmp_parts(&self.0, &other.0, true)
     }
 }
 
@@ -7448,6 +7458,10 @@ impl Term {
     #[inline(always)]
     unsafe fn retain(raw: &Raw) { std::mem::forget((*(raw as *const Raw as *const Term)).clone()); }
 
+    /// The same as to drop it, with no call for the most common: a tuple or a list that others have.
+    #[inline(always)]
+    fn end(self) { match self { Term::Tuple(t) => drop(t), Term::Cons(l) => drop(l), t => drop(t) } }
+
     /// A copy, with no call for what needs no counting
     #[inline(always)]
     fn copy(&self) -> Term { unsafe { Term::from_raw(self.copy_raw()) } }
@@ -9045,7 +9059,7 @@ mod jit {
         "call rax", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx", "ret",
         table = sym list::TABLE, release = sym release, cons = sym cons, tuple = sym tuple, one = sym one,
     );
-    unsafe extern "C" fn release(a: u64, b: u64) { drop(Term::from_raw([a, b])) }
+    unsafe extern "C" fn release(a: u64, b: u64) { Term::from_raw([a, b]).end() }
     unsafe extern "C" fn tuple(head: u64) -> *mut u64 {
         let l = Tuple::layout((head >> 32) as usize);
         let block = std::alloc::alloc(l) as *mut u64;
@@ -9634,6 +9648,11 @@ mod jit {
                         m.put("get_key", y(o.a()) * 2 + y(o.c), f);
                         set(&mut plain, o.c, false);
                     }
+                    Do::GetMap if o.flag == 0 && branches && register(o.a()) && register(o.b) => {
+                        (f.n[0], f.n[1], f.n[2]) = (off(o.a()), off(o.b), off(o.c));
+                        m.put("get_key_in", y(o.a()) * 4 + y(o.b) * 2 + y(o.c), f);
+                        set(&mut plain, o.c, false);
+                    }
                     // A comparison whose result is kept.
                     Do::Bif2 if { let (a, b) = if register(o.a()) { (o.a(), o.b) } else { (o.b, o.a()) };
                         matches!(o.n as AtomId, atom::EQ_EXACT..=atom::GE) && register(a)
@@ -10029,11 +10048,19 @@ mod jit {
         });
         family!(kx_f_select, 4, [op_select::<0, 0>, op_select::<1, 0>, op_select::<0, 1>, op_select::<1, 1>]);
 
+        /// Whether two terms are the same one, when one of them is an atom or [], or they are in the same place.
+        #[inline(always)]
+        fn simple(a: Raw, b: Raw) -> Option<bool> {
+            let (k, l) = (a[0] as u8, b[0] as u8);
+            if k == kind::ATOM || l == kind::ATOM { return Some(k == l && a[0] >> 32 == b[0] >> 32); }
+            if k == kind::NIL || l == kind::NIL { return Some(k == l); }
+            if k == l && k >= kind::CONS && a[1] == b[1] { return Some(true); }
+            None
+        }
         piece!(op_compare [A, B, OP] |x, y, p, budget, vm, z| {
             let (a, b) = (Term::load(place::<A>(x, y, n!(KX_N0))), number::<B>(x, y));
             if (a[0] | b[0]) as u8 != kind::INT {
-                // Two atoms, too.
-                if OP >= 2 && B < 2 && a[0] as u8 == kind::ATOM && b[0] as u8 == kind::ATOM { test!((a[0] >> 32 == b[0] >> 32) == (OP == 2)) }
+                if OP >= 2 && B < 2 { if let Some(is) = simple(a, b) { test!(is == (OP == 2)) } }
                 slow!()
             }
             let (a, b) = (a[1] as i64, b[1] as i64);
@@ -10109,8 +10136,9 @@ mod jit {
                 let (a, b) = (a[1] as i64, b[1] as i64);
                 match OP { 0 => a == b, 1 => a != b, 2 => a < b, 3 => a <= b, 4 => a > b, _ => a >= b }
             } else {
-                if OP > 1 || a[0] as u8 != kind::ATOM || b[0] as u8 != kind::ATOM { slow!() }
-                (a[0] >> 32 == b[0] >> 32) == (OP == 0)
+                if OP > 1 { slow!() }
+                let Some(is) = simple(a, b) else { slow!() };
+                is == (OP == 0)
             };
             put::<D>(place::<D>(x, y, n!(KX_N2)), truth(is));
             next!()
@@ -10141,6 +10169,28 @@ mod jit {
             if HOW == 1 { put::<D>(place::<D>(x, y, n!(KX_N2)), truth(false)); next!() }
             fail!()
         });
+        // An atom or an integer that is in a register.
+        piece!(op_key_in [A, B, D] |x, y, p, budget, vm, z| {
+            let Term::Map(m) = &*place::<A>(x, y, n!(KX_N0)) else { slow!() };
+            let TermMap::Few(entries) = &**m else { slow!() };
+            let key = Term::load(place::<B>(x, y, n!(KX_N1)));
+            let (mut e, end) = (entries.as_ptr(), entries.as_ptr().wrapping_add(entries.len()));
+            let int = key[0] as u8 == kind::INT;
+            if !int && key[0] as u8 != kind::ATOM { slow!() }
+            let atom = key[0] & 0xffff_ffff_0000_00ff;
+            while e < end {
+                let k = Term::load(e as *const Term);
+                if if int { k[1] == key[1] && k[0] as u8 == kind::INT } else { k[0] & 0xffff_ffff_0000_00ff == atom } {
+                    let v = Term::load(&(*e).1);
+                    if v[0] as u8 >= kind::CONS { retain(v); }
+                    put::<D>(place::<D>(x, y, n!(KX_N2)), v);
+                    next!()
+                }
+                e = e.wrapping_add(1);
+            }
+            fail!()
+        });
+        family!(kx_f_get_key_in, 8, [op_key_in::<0, 0, 0>, op_key_in::<0, 0, 1>, op_key_in::<0, 1, 0>, op_key_in::<0, 1, 1>, op_key_in::<1, 0, 0>, op_key_in::<1, 0, 1>, op_key_in::<1, 1, 0>, op_key_in::<1, 1, 1>]);
         family!(kx_f_get_key, 4, [op_key::<0, 0, 0>, op_key::<0, 0, 1>, op_key::<0, 1, 0>, op_key::<0, 1, 1>]);
         family!(kx_f_has_key, 4, [op_key::<1, 0, 0>, op_key::<1, 0, 1>, op_key::<1, 1, 0>, op_key::<1, 1, 1>]);
 
@@ -10465,9 +10515,17 @@ mod jit {
             let l = &*(*(&(*code.as_ptr().cast::<*const Compact>().read()).links).as_ptr().add(o.c as usize)).as_ptr();
             if f[0] as u8 != kind::FUN || l.version != (*vm).code_version { leave!() }
             let Term::Fun(fun) = &*(&raw const f as *const Term) else { leave!() };
-            // The one that this place called before.
             let FunVal::Local { code, entry_label, arity, env, .. } = &**fun else { leave!() };
-            if l.module != *code as u32 || l.label != *entry_label as u32 || l.label == 0 || *arity != o.n as usize || env.len() > 4 { leave!() }
+            if *arity != o.n as usize || env.len() > 8 { leave!() }
+            let code = *code;
+            // Nearly always the one that this place called before.
+            let to = if l.module == code as u32 && l.label == *entry_label as u32 && l.label != 0 { l.op } else {
+                let m = &*(&(*vm).modules).as_ptr().add(code);
+                let Some(c) = &m.compact else { leave!() };
+                let pc = *m.labels.as_ptr().add(*entry_label);
+                if pc & LATER != 0 || c.pieces.len() != m.code.len() { leave!() }
+                (**c).op(pc as usize)
+            };
             if !env.is_empty() {
                 // What it has inside goes after the arguments, maybe over the fun.
                 let (mut from, n) = (env.as_ptr(), env.len());
@@ -10483,7 +10541,7 @@ mod jit {
                 release(f);
             }
             let y = match HOW { 2 => free_frame::<false>(p), 3 => free_frame::<true>(p), _ => y };
-            go!(l.op, l.module as usize, x, y, p, budget - 1, vm)
+            go!(to, code, x, y, p, budget - 1, vm)
         });
         family!(kx_f_call_fun, 8, [op_call_fun::<0, 0>, op_call_fun::<0, 1>, op_call_fun::<0, 2>, op_call_fun::<0, 3>, op_call_fun::<1, 0>, op_call_fun::<1, 1>, op_call_fun::<1, 2>, op_call_fun::<1, 3>]);
 
