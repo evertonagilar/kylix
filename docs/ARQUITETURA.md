@@ -629,13 +629,15 @@ Esse contrato é o que mantém a VM simples de evoluir. O caminho rápido nunca 
 
 ### 7.1 Código compacto
 
-Na primeira chamada de uma função, `Compact::grow` traduz suas instruções em operações `Op` de 24 bytes, todas do mesmo tamanho, em sequência na memória. As operações de uma função nunca mudam de lugar, os saltos são distâncias dentro dela, e uma chamada a outra função do módulo guarda o endereço do destino na primeira vez. Os operandos já estão resolvidos em números:
+Na primeira chamada de uma função, `Compact::grow` traduz suas instruções em operações `Op` de 16 bytes, todas do mesmo tamanho, em sequência na memória. O primeiro operando e a distância de um salto têm 16 bits. Uma instrução com algo que não cabe vira `Do::Slow` e fica com o `step_proc`. As operações de uma função nunca mudam de lugar, os saltos são distâncias dentro dela, e uma chamada a outra função do módulo guarda o endereço do destino na primeira vez. Os operandos já estão resolvidos em números:
 
 ```text
 bits 0-1   de onde vem: registrador X, registrador Y ou constante do módulo
 bit  2     este é o último uso do registrador
 demais     índice
 ```
+
+A operação só guarda de que instrução veio quando isso é usado o tempo todo, como nas chamadas. Nas outras, `Compact::pc` procura.
 
 Ler um operando é escolher um endereço base e somar um índice, sem testar o tipo do operando. Os rótulos viram a posição da operação de destino.
 
