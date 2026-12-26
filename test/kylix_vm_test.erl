@@ -55,7 +55,8 @@ run(Wanted) ->
         {comprehension_scope, fun test_comprehension_scope/0},
         {shadowed_names, fun test_shadowed_names/0},
         {descriptors, fun test_descriptors/0},
-        {error_handler, fun test_error_handler/0}
+        {error_handler, fun test_error_handler/0},
+        {raw_files, fun test_raw_files/0}
     ],
     Tests = [Test || {Name, _} = Test <- All, Wanted(atom_to_list(Name))],
     lists:foreach(
@@ -1037,3 +1038,32 @@ test_error_handler() ->
     ok.
 
 undefined_function(M, F, As) -> {M, F, As}.
+
+%% A raw file closes when nothing has it any more. The official Erlang waits for the end of the process.
+test_raw_files() ->
+    Me = self(),
+    Count = fun() -> {ok, L} = file:list_dir("/proc/self/fd"), length(L) end,
+    Open = fun(Modes) -> {ok, F} = file:open("/etc/hostname", [read, raw, binary | Modes]), F end,
+    None = Count(),
+    %% None of them is closed by the program.
+    Read = fun(_) -> F = Open([read_ahead]), {ok, <<_>>} = file:read(F, 1) end,
+    lists:foreach(Read, lists:seq(1, 3000)),
+    None = Count(),
+    %% In a state: the file of before closes when another takes its place.
+    Keep = fun Keep(_, 0) -> Count() - None; Keep(#{log := Old}, N) -> {ok, _} = file:read(Old, 1), Keep(#{log => Open([])}, N - 1) end,
+    0 = Keep(#{log => Open([])}, 5),
+    %% Another process that has it does not keep it open after the one that opened it ends.
+    {Owner, Watch} = spawn_monitor(fun() -> Me ! {file, Open([])}, receive stop -> ok end end),
+    F = receive {file, F0} -> F0 end,
+    1 = Count() - None,
+    Owner ! stop,
+    receive {'DOWN', Watch, _, _, _} -> ok end,
+    timer:sleep(50),
+    None = Count(),
+    {error, not_on_controlling_process} = try file:read(F, 1) catch error:Why -> {error, Why} end,
+    %% Closed only once
+    G = Open([]),
+    ok = file:close(G),
+    {error, einval} = file:close(G),
+    None = Count(),
+    ok.

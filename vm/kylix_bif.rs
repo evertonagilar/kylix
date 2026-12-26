@@ -4932,7 +4932,8 @@ pub mod file_nif {
     use std::ffi::{c_char, c_int, CString, OsStr};
     use std::fs::{self, OpenOptions, Permissions};
     use std::io::{Error, Read, Seek, SeekFrom, Write};
-    use std::os::fd::{AsRawFd, BorrowedFd};
+    use std::os::fd::AsRawFd;
+    use std::rc::Weak;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::os::unix::fs::{chown, symlink, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
@@ -4972,20 +4973,34 @@ pub mod file_nif {
     const O_SYNC: i32 = 0o4010000;
     const O_DIRECTORY: i32 = 0o200000;
 
-    /// Open files and read buffers by reference, each with the process that dies with it.
+    /// The files that each process opened. The file itself is in its reference, and closes with
+    /// the last copy of it, or before that when the process ends.
     #[derive(Default)]
-    pub struct Files {
-        open: HashMap<u64, (File, u64)>,
-        buffers: HashMap<u64, Buffer>,
-    }
+    pub struct Files(HashMap<u64, Vec<Weak<Handle>>>);
     /// A queue of bytes that keeps the binaries it is given.
     #[derive(Default)]
-    pub struct Buffer { owner: u64, locked: bool, pub size: usize, pub parts: VecDeque<BinVal> }
+    pub struct Buffer { locked: bool, pub size: usize, pub parts: VecDeque<BinVal> }
 
     impl Files {
         pub fn owner_exited(&mut self, pid: u64) {
-            self.open.retain(|_, f| f.1 != pid);
-            self.buffers.retain(|_, b| b.owner != pid);
+            for handle in self.0.remove(&pid).iter().flatten().filter_map(Weak::upgrade) {
+                if let Resource::File(file) = &handle.resource { file.take(); }
+            }
+        }
+    }
+    fn file_handle(vm: &mut Vm, pid: u64, file: File) -> Term {
+        let term = vm.make_handle(Resource::File(RefCell::new(Some(file))));
+        vm.mark_owner(pid);
+        let own = vm.files.0.entry(pid).or_default();
+        // Those that closed already go away before the list grows.
+        if own.len() == own.capacity() { own.retain(|h| h.strong_count() > 0); }
+        if let Term::Handle(h) = &term { own.push(Rc::downgrade(h)); }
+        term
+    }
+    fn file_cell(t: &Term) -> Res<&RefCell<Option<File>>> {
+        match t {
+            Term::Handle(h) => match &h.resource { Resource::File(file) => Ok(file), _ => Err(Badarg) },
+            _ => Err(Badarg),
         }
     }
 
@@ -4998,7 +5013,6 @@ pub mod file_nif {
     use Fail::{Badarg, Posix};
 
     fn binary(b: Vec<u8>) -> Term { Term::Bin(BinVal::from_bytes(b)) }
-    fn new_ref(vm: &mut Vm) -> u64 { vm.next_ref += 1; vm.next_ref - 1 }
 
     /// A NUL-terminated name from internal_name2native/1.
     fn path(t: &Term) -> Res<Vec<u8>> {
@@ -5104,13 +5118,9 @@ pub mod file_nif {
         let on_file = matches!(name, "read_nif" | "write_nif" | "pread_nif" | "pwrite_nif" | "seek_nif" | "sync_nif" | "truncate_nif"
             | "allocate_nif" | "advise_nif" | "read_handle_info_nif" | "ipread_s32bu_p32bu_nif" | "get_handle_nif");
         if on_file {
-            let Term::Ref(id) = args[0] else { return Err(Badarg) };
-            // A second handle of the file entry, so that the VM is free during the operation.
-            let raw = vm.files.open.get(&id).ok_or(Posix(EINVAL))?.0.as_raw_fd();
-            // SAFETY: only this thread closes files, and not before the operation ends.
-            let fd = unsafe { BorrowedFd::borrow_raw(raw) };
-            let file = std::mem::ManuallyDrop::new(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd.as_raw_fd()) });
-            let mut file: &File = &file;
+            let open = file_cell(&args[0])?.borrow();
+            let mut file = open.as_ref().ok_or(Posix(EINVAL))?;
+            let raw = file.as_raw_fd();
             let block = |vm: &mut Vm, b: Vec<u8>| if b.is_empty() { Ok(atom(vm, "eof")) } else { ok(vm, binary(b)) };
             return match name {
                 "read_nif" => {
@@ -5189,23 +5199,18 @@ pub mod file_nif {
                 let modes = args[1].to_vec().ok_or(Badarg)?;
                 let modes: Vec<&str> = modes.iter().filter_map(|m| match m { Term::Atom(a) => Some(vm.atoms.get(*a)), _ => None }).collect();
                 let file = open(&path(&args[0])?, &modes)?;
-                let id = new_ref(vm);
-                vm.files.open.insert(id, (file, pid));
-                vm.mark_owner(pid);
-                ok(vm, Term::Ref(id))
+                let handle = file_handle(vm, pid, file);
+                ok(vm, handle)
             }
             "file_desc_to_ref_nif" => {
                 let fd: i32 = exact(&args[0])?;
                 if fd < 0 || fs::symlink_metadata(format!("/proc/self/fd/{fd}")).is_err() { return Err(Posix(9)); }
                 let file = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
-                let id = new_ref(vm);
-                vm.files.open.insert(id, (file, pid));
-                vm.mark_owner(pid);
-                ok(vm, Term::Ref(id))
+                let handle = file_handle(vm, pid, file);
+                ok(vm, handle)
             }
             "close_nif" | "delayed_close_nif" => {
-                let Term::Ref(id) = args[0] else { return Err(Badarg) };
-                vm.files.open.remove(&id).ok_or(Posix(EINVAL))?;
+                file_cell(&args[0])?.take().ok_or(Posix(EINVAL))?;
                 Ok(atom(vm, "ok"))
             }
             "read_file_nif" => {
@@ -5334,19 +5339,15 @@ pub mod file_nif {
         Ok(())
     }
 
-    pub fn buffer(vm: &mut Vm, pid: u64, index: usize, args: &[Term]) -> Result<Term, Exc> {
-        buffer_op(vm, pid, BUFFER_STUBS[index].0, args).ok_or_else(|| vm.make_error("badarg"))
+    pub fn buffer(vm: &mut Vm, _: u64, index: usize, args: &[Term]) -> Result<Term, Exc> {
+        buffer_op(vm, BUFFER_STUBS[index].0, args).ok_or_else(|| vm.make_error("badarg"))
     }
 
-    fn buffer_op(vm: &mut Vm, pid: u64, name: &str, args: &[Term]) -> Option<Term> {
-        if name == "new" {
-            let id = new_ref(vm);
-            vm.mark_owner(pid);
-            vm.files.buffers.insert(id, Buffer { owner: pid, ..Default::default() });
-            return Some(Term::Ref(id));
-        }
-        let Term::Ref(id) = args[0] else { return None };
-        let b = vm.files.buffers.get_mut(&id)?;
+    fn buffer_op(vm: &mut Vm, name: &str, args: &[Term]) -> Option<Term> {
+        if name == "new" { return Some(vm.make_handle(Resource::Buffer(Default::default()))); }
+        let Term::Handle(handle) = &args[0] else { return None };
+        let Resource::Buffer(buffer) = &handle.resource else { return None };
+        let b = &mut *buffer.borrow_mut();
         let count = |b: &Buffer| match args[1] { Term::Int(n) => usize::try_from(n).ok().filter(|n| *n <= b.size), _ => None };
         Some(match name {
             "size" => Term::int(b.size as i128),

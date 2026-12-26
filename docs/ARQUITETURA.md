@@ -454,6 +454,10 @@ Todo valor Erlang é um `Term`, um `enum` de Rust com 16 bytes:
 
 A memória é liberada quando o contador chega a zero. **Não há coletor de lixo nem pausas de coleta.** Contagem de referências costuma falhar com ciclos, mas termos Erlang são imutáveis e nunca formam ciclos.
 
+**Um arquivo `raw` fecha com a última referência a ele.** O arquivo aberto fica dentro da própria referência (`Resource::File`, em um `Handle`), e fecha quando ela deixa de existir: no fim do último uso, quando outro arquivo toma o seu lugar no estado de um processo, ou quando a tabela que a guarda é apagada. O buffer de leitura de `read_ahead` funciona do mesmo modo. Se o processo que o abriu termina, o arquivo fecha mesmo que outro tenha uma cópia, como no Erlang oficial.
+
+Esta é uma diferença. O Erlang oficial só fecha um arquivo esquecido quando o processo que o abriu termina, mesmo depois de coletar a memória. Um programa que roda nos dois deve continuar a fechar os seus com `file:close/1` ou `defer`. Um arquivo aberto sem `raw` é um processo, e um socket é uma porta: nenhum dos dois fecha sozinho, em nenhum dos dois Erlangs.
+
 #### Pools de páginas
 
 O módulo `memory`, no início do arquivo, é o único dono da memória da VM. Ela tem **um limite definido na partida** e nunca pede mais do que isso ao sistema. A memória é dividida em páginas de 4 KB: 70% são ativas, onde ficam os blocos, e 30% guardam páginas compactadas.

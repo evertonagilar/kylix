@@ -3021,6 +3021,10 @@ pub enum Resource {
     Remote(usize, Vec<u32>),
     /// A state of the crypto module.
     Crypto(crypto_nif::State),
+    /// A raw file, until it is closed.
+    File(RefCell<Option<std::fs::File>>),
+    /// The bytes read ahead of a file.
+    Buffer(RefCell<file_nif::Buffer>),
 }
 
 impl std::fmt::Debug for Handle {
