@@ -108,6 +108,7 @@ values() -> [
     {"(fun(C) when C in \"aeiou\"; C in #{$x, $y} -> true; (_) -> false end)($y)", true}, {"case 3 of X when X + 1 in [2, 4] -> X end", 3}, {"case 3 of X when X in [] -> X; _ -> no end", no},
     {"{?NEAR(2), ?NEAR(9), ?SIGN(-2)}", {true, false, minus}},
     {"[from P in People where P.age in 2..3 orderby P.name select P.name]", [<<"a">>, <<"b">>, <<"c">>]}, {"[from X in [a, b], Y in 1..2 where X not in [b] let Z = {X, Y} select Z]", [{a, 1}, {a, 2}]},
+    {"begin ets:insert(Table, {<<\"k\">>, 7}), [from {K, V} in ets(Table) where K === ~\"k\" select V] end", [7]},
     {"[from {K, V} in ets(Table) where K in [a, c] andalso V in 1..2 select K]", [a]}, {"[from {K, V} in ets(Table) where K === a ? true : V === 3 select K]", [a, c]},
     %% Cond ? A : B
     {"Age > 40 ? old : young", old}, {"{Age > 50 ? a : Age > 40 ? b : c, true ? false ? 1 : 2 : 3}", {b, 2}}, {"X = Age === 41 ? 1 : 2, X", 1}, {"twice(Age != 41 ? 1 : 2)", 4},
@@ -189,6 +190,8 @@ whole() ->
     ok = load("-module(ks_defaults).\n-export([open/1, open/2, open/3, b/0, c/0, d/1, e/0]).\n-type day() :: 1..7.\n-type l() :: [a, ...].\n-spec d(day()) -> l().\nd(_) -> [a].\n"
         "%% One\n-spec open(any(), integer(), any()) -> tuple().\nopen(Host, Port ?= 5432, % the port\n     Limit ?= Port * 2) when Port in 1..9999 ->\n    {Host, Port, Limit}.\n"
         "b() -> {open(a), open(a, 1), open(a, 1, 1), a.open()}.\nc() -> pair().\npair({A, _} ?= {1, 2}, _ ?= 1 > 2 ? x : y) -> A.\nlen([], N ?= 0) -> N;\nlen([_ | T], N) when is_list(T); T =:= x -> len(T, N + 1).\ne() -> {len([]), len([a, b]), len([a], 5)}.\n", "ks_defaults"),
+    {ok, ByText} = kylix_ks:string("a(T) -> [from {K, V} in ets(T) where K === ~\"ana\" select V].", "x.ks"),
+    true = string:find(ByText, "{~\"ana\", ") =/= nomatch,
     {ok, Ranged} = kylix_ks:string("a(T) -> [from {K, V} in ets(T) where K in 1..9, V not in [a] select V].", "x.ks"),
     [{"defer", [{done, [open1, open2, work, done, close2, close1]}, {{badmatch, 1}, [open1, open2, work, two, close1]}], [ks_defer:a(X) || X <- [1, 2]]},
      {"defer in a case", [{after_case, [in, one, after_case]}, {after_case, [other, after_case]}], [ks_defer:b(X) || X <- [1, 3]]},

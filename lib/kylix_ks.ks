@@ -224,6 +224,7 @@ strip(Es) -> skip(skip(Es).reverse()).reverse().
 %% The end of a sigil without letters after it has none.
 -spec text(element()) -> code().
 text({group, Open, Inside, Close}) -> [text(Open), [text(E) || E <- Inside], text(Close)];
+text({raw, Text}) -> Text;
 text(Token) -> case erl_scan:text(Token) of undefined -> ""; Text -> Text end.
 
 -spec place(element()) -> place().
@@ -1435,6 +1436,8 @@ conditions([], Acc, All) -> condition(Acc.reverse()) ++ All.
 -spec condition([element()]) -> [{atom(), atom(), element()}].
 condition([{group, {'(', _}, Inside, _}]) -> conditions(Inside);
 condition([{var, _, N}, {Op, _}, V]) when Op in ['=:=', '=/=', '==', '/=', '<', '>', '>=', '=<'] -> condition(N, Op, V);
+condition([{var, _, N}, {Op, _}, {sigil_prefix, _, X} = A, B, C]) when Op in ['=:=', '=/=', '==', '/=', '<', '>', '>=', '=<'], X =/= f, X =/= h ->
+    [{N, Op, {raw, lists:append([text(A), text(B), text(C)])}}];
 condition(_) -> [].
 
 -spec condition(atom(), atom(), element()) -> [{atom(), atom(), element()}].
