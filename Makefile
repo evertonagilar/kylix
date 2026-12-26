@@ -1,6 +1,6 @@
 .PHONY: all stage0 stage1 stage2 stage3 bootstrap vm shim env unenv release test test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm run-emsbus-vm fetch-emsbus fetch-otp-tests clean
 
-VERSION := 1.0.4
+VERSION := 1.0.5
 KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 RUSTC := $(shell command -v rustc 2>/dev/null || echo $(HOME)/.cargo/bin/rustc)
 SRCS = build/erl/kylix_front.erl build/erl/kylix_mid.erl build/erl/kylix_beam.erl

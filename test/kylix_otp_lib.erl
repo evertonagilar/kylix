@@ -122,7 +122,7 @@ build_app(App) ->
         Original = Dir ++ "/ebin/" ++ atom_to_list(M) ++ ".beam",
         {ok,{M,[{exports,Expected}]}} = beam_lib:chunks(Original,[exports]),
         {ok,{M,[{exports,Actual},{compile_info,Info}]}} = beam_lib:chunks(Bin,[exports,compile_info]),
-        "kylix-1.0.4" = proplists:get_value(version,Info),
+        "kylix-1.0.5" = proplists:get_value(version,Info),
         case Expected =:= Actual of
             true -> ok;
             false -> error({exports,M,{missing,Expected--Actual},{extra,Actual--Expected}})

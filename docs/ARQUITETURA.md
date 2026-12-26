@@ -243,7 +243,7 @@ O assembler converte as instruções em bytes. O arquivo é um contêiner IFF: u
 | `Attr`, `CInf` | Atributos do módulo e informações de compilação |
 | `Recs` | Definições de records nativos (EEP-79) |
 
-A saída é **determinística**: o mesmo fonte sempre gera os mesmos bytes. Os testes de bootstrap dependem disso. O campo `CInf` registra `{version, "kylix-1.0.4"}`, útil para conferir quem compilou um arquivo.
+A saída é **determinística**: o mesmo fonte sempre gera os mesmos bytes. Os testes de bootstrap dependem disso. O campo `CInf` registra `{version, "kylix-1.0.5"}`, útil para conferir quem compilou um arquivo.
 
 O compilador também aceita arquivos `.S`, com instruções BEAM escritas à mão, usados para o módulo `prim_eval` do OTP.
 
@@ -623,6 +623,7 @@ flowchart TD
 ```
 
 - **Turnos.** Um processo executa até 2000 chamadas de função e cede a vez. Um laço infinito não trava os outros processos. A contagem é por chamada porque todo laço em Erlang é uma chamada.
+- **Prioridades.** Processos `high` e `max` têm filas próprias (`urgent`) e rodam antes dos outros. Um processo `low` deixa passar até sete vezes os de prioridade normal, para nunca parar de vez.
 - **Mensagens.** Enviar é pôr o termo no fim da caixa do destino. Como tudo roda numa thread, o termo é compartilhado e **não copiado**, ao contrário da BEAM. As tabelas ETS são outro caso: veja a seção 6.1.
 - **Processos parados custam pouco.** Um processo esperando em `receive` devolve seu conjunto de registradores para uso dos demais (`park` e `unpark`).
 - **Campos raros à parte.** Monitores, aliases e opções de `process_flag/2` ficam em `Rare`, que só ocupa memória enquanto tem algo. O dicionário é um vetor ordenado até 32 chaves e uma árvore acima disso. Um processo parado ocupa cerca de 440 bytes.
@@ -680,6 +681,8 @@ bits 0-1   de onde vem: registrador X, registrador Y ou constante do módulo
 bit  2     este é o último uso do registrador
 demais     índice
 ```
+
+Um salto por mais de 32.767 operações, que só existe em funções com milhares de cláusulas, também fica com o `step_proc`. As exceções são os destinos de um `select_val` e as chamadas, que têm a posição completa.
 
 A operação só guarda de que instrução veio quando isso é usado o tempo todo, como nas chamadas. Nas outras, `Compact::pc` procura.
 
@@ -1099,7 +1102,7 @@ Antes dela, o mesmo `rustc` compila só as peças do JIT (estágio `rust`), e o 
 As bibliotecas de `lib/` ficam fora do bootstrap. O `make otp` as põe na árvore como a aplicação `kylix`, nesta ordem:
 
 1. Compila com o stage 2 o tradutor que o bootstrap deixou em `build/erl/kylix_ks.erl`.
-2. Com ele, traduz os outros `.ks` para Erlang. Os dois ficam em `build/otp/lib/kylix-1.0.4/src`, e os testes no Erlang oficial usam o `.erl` de lá.
+2. Com ele, traduz os outros `.ks` para Erlang. Os dois ficam em `build/otp/lib/kylix-1.0.5/src`, e os testes no Erlang oficial usam o `.erl` de lá.
 3. Confere o Erlang com o compilador oficial. O `kylix_beam:compile_file/2` só gera código e não aponta, por exemplo, uma variável insegura.
 4. Compila com o stage 2, primeiro `kylix_grammar`, que o `kylix_template` usa ao ser compilado.
 
