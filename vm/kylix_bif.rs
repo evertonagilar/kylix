@@ -155,6 +155,8 @@ pub fn guard_bif2(f: AtomId, a: &Term, b: &Term) -> Option<Term> {
             atom::BAND => Some(x & y),
             atom::BOR => Some(x | y),
             atom::BXOR => Some(x ^ y),
+            atom::BSL if (0..63).contains(y) => { let v = x << y; if v >> y == *x { Some(v) } else { None } }
+            atom::BSR if *y >= 0 => Some(x >> y.min(&63)),
             atom::DIVIDE if *y != 0 => return Some(Term::Float(*x as f64 / *y as f64)),
             _ => None,
         }.map(Term::Int),

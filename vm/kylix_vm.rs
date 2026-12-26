@@ -2536,7 +2536,7 @@ macro_rules! fixed_atoms {
 }
 fixed_atoms! {
     FALSE "false" TRUE "true" ERLANG "erlang" ALL "all" INFINITY "infinity"
-    ADD "+" SUB "-" MUL "*" DIV "div" REM "rem" BAND "band" BOR "bor" BXOR "bxor"
+    ADD "+" SUB "-" MUL "*" DIV "div" REM "rem" BAND "band" BOR "bor" BXOR "bxor" BSL "bsl" BSR "bsr"
     EQ "==" NE "/=" EQ_EXACT "=:=" NE_EXACT "=/=" LT "<" LE "=<" GT ">" GE ">="
     NOT "not" AND "and" OR "or"
     IS_ATOM "is_atom" IS_BOOLEAN "is_boolean" IS_INTEGER "is_integer" IS_FLOAT "is_float" IS_NUMBER "is_number"
@@ -7144,7 +7144,7 @@ const RAISES: u32 = 0;
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
 enum Do {
-    Slow, Move, Swap, IsType, IsBool, IsBinary, Arity, Tagged, EqAtom, NeAtom, EqInt, NeInt, Eq, Ne, Lt, Ge, EqNum, NeNum,
+    Slow, Move, Swap, IsType, IsBool, IsBinary, IsFun, Arity, Tagged, EqAtom, NeAtom, EqInt, NeInt, Eq, Ne, Lt, Ge, EqNum, NeNum,
     Jump, Select, SelectArity, Call, CallOnly, CallLast, CallExt, CallFun, Send, Return, Allocate, Deallocate, Trim,
     GetList, GetHead, GetTail, Element, PutList, PutLists, PutTuple, SetElements, MakeFun, PutMap, GetMap, GetMaps,
     Add, Sub, AddInt, Mul, And, Or, Xor, Bif1, Bif2, This, Peek, PeekNext, Accept,
@@ -7771,6 +7771,11 @@ impl Translator<'_> {
             77 => is_type(self, &[FUN])?,
             129 => is_type(self, &[BIN])?,
             156 => is_type(self, &[MAP])?,
+            115 => {
+                let n = match args[2] { Arg::U(n) => n, Arg::I(n) => usize::try_from(n).ok()?, _ => return None };
+                let a = self.reg(&args[1])?;
+                vec![self.op(Do::IsFun, a, u32::try_from(n).ok()?, 0, label(0))]
+            }
             114 => { let a = self.reg(&args[1])?; vec![self.op(Do::IsBool, a, 0, 0, label(0))] }
             58 => { let a = self.reg(&args[1])?; vec![self.op(Do::Arity, a, num(2) as u32, 0, label(0))] }
             159 => {
@@ -8321,6 +8326,7 @@ impl Vm {
                     Do::Swap => { std::ptr::swap(at!(o.a()), at!(o.c)); next!() }
                     Do::IsType => test!(o.b >> get!(o.a()).kind() & 1 != 0),
                     Do::IsBool => test!(matches!(get!(o.a()), Term::Atom(atom::TRUE | atom::FALSE))),
+                    Do::IsFun => test!(matches!(get!(o.a()), Term::Fun(f) if f.arity() == o.b as usize)),
                     Do::IsBinary => test!(matches!(get!(o.a()), Term::Bin(b) if b.bit_len() % 8 == 0)),
                     Do::Arity => {
                         if !matches!(get!(o.a()), Term::Tuple(t) if t.len() == o.b as usize) { jump!() }
@@ -8555,22 +8561,25 @@ impl Vm {
                         let items = (*code).lists.as_ptr().add(o.b as usize);
                         // Nearly always there are few: these need no memory of their own.
                         let n = o.n as usize / 2;
-                        let (mut few, mut many) = ([const { Term::Nil }; 8], vec![]);
-                        let values = if n <= 8 { &mut few[..n] } else { many.resize(n, Term::Nil); &mut many[..] };
+                        let (mut few, mut many) = ([const { std::mem::MaybeUninit::<Raw>::uninit() }; 8], vec![]);
+                        let values = if n <= 8 { &mut few[..n] } else { many.resize(n, std::mem::MaybeUninit::uninit()); &mut many[..] };
                         let mut found = 0;
                         while found < n {
                             let Some(v) = m.get(OrdTerm::of(get!(*items.add(2 * found)))) else { break };
-                            values[found] = v.copy();
+                            values[found].write(v.copy_raw());
                             found += 1;
                         }
-                        if found < n { jump!() }
+                        if found < n {
+                            for v in &values[..found] { drop(Term::from_raw(v.assume_init())); }
+                            jump!()
+                        }
                         if o.flag != 0 {
                             let Term::Map(m) = &mut *at!(o.a()) else { unreachable!() };
                             for (i, v) in values.iter_mut().enumerate().take(8) {
-                                if o.flag >> i & 1 != 0 { *v = Term::Nil; *v = TermMap::take(m, OrdTerm::of(get!(*items.add(2 * i)))).unwrap(); }
+                                if o.flag >> i & 1 != 0 { drop(Term::from_raw(v.assume_init())); v.write(TermMap::take(m, OrdTerm::of(get!(*items.add(2 * i)))).unwrap().into_raw()); }
                             }
                         }
-                        for (i, v) in values.iter_mut().enumerate() { put!(*items.add(2 * i + 1), std::mem::replace(v, Term::Nil)); }
+                        for (i, v) in values.iter().enumerate() { put_raw!(*items.add(2 * i + 1), v.assume_init()); }
                         next!()
                     }
                     Do::Add | Do::Sub => {
@@ -8875,8 +8884,20 @@ mod jit {
     type Help = unsafe extern "sysv64" fn(*mut Vm, *const Op, usize) -> u32;
     fn helper(code: u8) -> Option<Help> {
         macro_rules! of { ($($d:ident)*) => { match code { $(x if x == Do::$d as u8 => Some(help::<{ Do::$d as u8 }> as Help),)* _ => None } }; }
-        of!(Add Sub AddInt Swap IsBool IsBinary EqNum NeNum Eq Ne Lt Ge Trim GetHead GetTail PutTuple SetElements MakeFun PutMap GetMap GetMaps Bif1 Bif2 This Peek PeekNext Accept
+        of!(Add Sub AddInt Swap IsBool IsBinary IsFun EqNum NeNum Eq Ne Lt Ge Trim GetHead GetTail PutTuple SetElements MakeFun PutMap GetMap GetMaps Bif1 Bif2 This Peek PeekNext Accept
             Mul And Or Xor MakeBin BinStart BinInt BinPart BinSkip BinString BinEnd BinRest BinUtf8 BinPosition BinSeek BinNeed BinIs CallExt Send)
+    }
+
+    /// The piece for a BIF of one argument, and its number: the kinds of what it accepts, if it is a test.
+    fn bif1(f: AtomId) -> (&'static str, i64) {
+        use kind::*;
+        match f {
+            atom::NOT => ("not", 1), atom::TUPLE_SIZE => ("tuple_size", 1), atom::BYTE_SIZE => ("byte_size", 1), atom::MAP_SIZE => ("map_size", 1),
+            _ => ("is_of", kinds(match f {
+                atom::IS_ATOM => &[ATOM], atom::IS_INTEGER => &[INT, BIGINT], atom::IS_FLOAT => &[FLOAT], atom::IS_NUMBER => &[INT, BIGINT, FLOAT], atom::IS_LIST => &[NIL, CONS],
+                atom::IS_TUPLE => &[TUPLE], atom::IS_MAP => &[MAP], atom::IS_PID => &[PID], atom::IS_FUNCTION => &[FUN], atom::IS_REFERENCE => &[REF, HANDLE], _ => &[],
+            }) as i64),
+        }
     }
 
     const NONE: u32 = u32::MAX;
@@ -9258,6 +9279,58 @@ mod jit {
                         m.put(if o.code == Do::IsBool { "is_bool" } else { "is_binary" }, y(o.a()), f);
                         if o.code == Do::IsBool { set(&mut plain, o.a(), true); }
                     }
+                    Do::IsFun if branches && register(o.a()) => {
+                        (f.n[0], f.n[1]) = (off(o.a()), o.b as i64);
+                        m.put("is_fun", y(o.a()), f);
+                    }
+                    Do::Bif1 if register(o.a()) && matches!(o.n as AtomId, atom::HD | atom::TL) => {
+                        m.share(if o.n as AtomId == atom::HD { "get_head" } else { "get_tail" }, y(o.a()) * 2 + y(o.c), 0, Other::One, true);
+                        set(&mut plain, o.c, false);
+                    }
+                    Do::Bif1 if register(o.a()) && { f.n[1] = bif1(o.n as AtomId).1; f.n[1] != 0 } => {
+                        (f.n[0], f.n[2]) = (off(o.a()), off(o.c));
+                        m.put(bif1(o.n as AtomId).0, y(o.a()) * 4 + to(&plain, o.c), f);
+                        set(&mut plain, o.c, true);
+                    }
+                    Do::Bif2 if o.n as AtomId == atom::ELEMENT && register(o.b) && (register(o.a()) || int(o.a()).is_some_and(|n| (1..1 << 24).contains(&n))) => {
+                        (f.n[0], f.n[2]) = (off(o.b), off(o.c));
+                        if let Some(n) = int(o.a()) {
+                            (f.n[1], f.n[3]) = (n * 16 - 8, n - 1);
+                            m.put("element", y(o.b) * 4 + to(&plain, o.c), f);
+                        } else {
+                            f.n[1] = off(o.a());
+                            m.put("element_at", (y(o.a()) * 2 + y(o.b)) * 4 + to(&plain, o.c), f);
+                        }
+                        set(&mut plain, o.c, false);
+                    }
+                    Do::Bif2 if o.n as AtomId == atom::IS_MAP_KEY && register(o.b) && (o.a() & 3 == IN_K && matches!(constant(o.a()), Term::Atom(_))) => {
+                        let Term::Atom(k) = constant(o.a()) else { unreachable!() };
+                        (f.n[0], f.n[2], f.q[3]) = (off(o.b), off(o.c), *k as u64);
+                        m.put("has_key", y(o.b) * 2 + y(o.c), f);
+                        set(&mut plain, o.c, true);
+                    }
+                    Do::GetMap if o.flag == 0 && branches && register(o.a()) && (o.b & 3 == IN_K && matches!(constant(o.b), Term::Atom(_))) => {
+                        let Term::Atom(k) = constant(o.b) else { unreachable!() };
+                        (f.n[0], f.n[2], f.q[3]) = (off(o.a()), off(o.c), *k as u64);
+                        m.put("get_key", y(o.a()) * 2 + y(o.c), f);
+                        set(&mut plain, o.c, false);
+                    }
+                    // A comparison whose result is kept.
+                    Do::Bif2 if { let (a, b) = if register(o.a()) { (o.a(), o.b) } else { (o.b, o.a()) };
+                        matches!(o.n as AtomId, atom::EQ_EXACT..=atom::GE) && register(a)
+                            && (register(b) || int(b).is_some() || o.n as AtomId <= atom::NE_EXACT && matches!(constant(b), Term::Atom(_))) } => {
+                        // The register first: n < X is X > n.
+                        let (mut how, a, b) = (o.n as usize - atom::EQ_EXACT as usize, o.a(), o.b);
+                        let (a, b) = if register(a) { (a, b) } else { if how > 1 { how = 7 - how; } (b, a) };
+                        (f.n[0], f.n[2]) = (off(a), off(o.c));
+                        let kind = if register(b) { f.n[1] = off(b); y(b) } else if let Some(v) = int(b) { f.q[3] = v as u64; 2 } else {
+                            let Term::Atom(v) = constant(b) else { unreachable!() };
+                            f.q[3] = *v as u64;
+                            3
+                        };
+                        m.put("truth", ((how * 2 + y(a)) * 4 + kind) * 2 + y(o.c), f);
+                        set(&mut plain, o.c, true);
+                    }
                     Do::PutList => {
                         let kind = |o: Operand| if o & 3 == IN_K { 6 } else { y(o) + if is_plain(&plain, o) { 2 } else if o & LAST != 0 { 4 } else { 0 } };
                         m.share("put_list", (kind(o.a()) * 7 + kind(o.b)) * 2 + y(o.c), 0, Other::One, true);
@@ -9371,7 +9444,7 @@ mod jit {
                         // Whatever it wrote.
                         if matches!(code, Do::Bif1 | Do::Bif2 | Do::PutTuple | Do::GetMap | Do::PutMap | Do::MakeFun | Do::GetHead | Do::GetTail | Do::MakeBin | Do::BinInt | Do::BinPart
                             | Do::BinRest | Do::BinStart | Do::BinPosition | Do::Mul | Do::And | Do::Or | Do::Xor) { set(&mut plain, o.c, false); }
-                        else if !matches!(code, Do::BinSkip | Do::BinSeek | Do::BinNeed | Do::BinEnd | Do::BinString | Do::IsBool | Do::IsBinary) { plain = Live::default(); }
+                        else if !matches!(code, Do::BinSkip | Do::BinSeek | Do::BinNeed | Do::BinEnd | Do::BinString | Do::IsBool | Do::IsBinary | Do::IsFun) { plain = Live::default(); }
                     }
                 }
                 if matches!(o.code, Do::Call | Do::CallExt | Do::CallFun | Do::Trim | Do::Send) { plain = Live::default(); }
@@ -9639,6 +9712,82 @@ mod jit {
         #[no_mangle] pub static kx_f_element: [[Code; 4]; 2] = [d4!(op_element; 0, 0), d4!(op_element; 1, 0)];
         #[no_mangle] pub static kx_f_last_element: [[Code; 4]; 2] = [d4!(op_element; 0, 2), d4!(op_element; 1, 2)];
         #[no_mangle] pub static kx_f_take_element: [[Code; 4]; 2] = [d4!(op_element; 0, 1), d4!(op_element; 1, 1)];
+
+        piece!(op_element_at [I, A, D] |x, y, p, budget, vm, z| {
+            let (i, t) = (Term::load(place::<I>(x, y, n!(KX_N1))), Term::load(place::<A>(x, y, n!(KX_N0))));
+            if i[0] as u8 != kind::INT || t[0] as u8 != kind::TUPLE || i[1].wrapping_sub(1) >= *(t[1] as *const u32).add(1) as u64 { slow!() }
+            let v = Term::load((t[1] as *const Term).wrapping_byte_add(i[1] as usize * 16 - 8));
+            if v[0] as u8 >= kind::CONS { retain(v); }
+            put::<D>(place::<D>(x, y, n!(KX_N2)), v);
+            next!()
+        });
+        #[no_mangle] pub static kx_f_element_at: [[Code; 4]; 4] = [d4!(op_element_at; 0, 0), d4!(op_element_at; 0, 1), d4!(op_element_at; 1, 0), d4!(op_element_at; 1, 1)];
+        #[inline(always)]
+        fn truth(is: bool) -> Raw { [kind::ATOM as u64 | (if is { atom::TRUE } else { atom::FALSE } as u64) << 32, 0] }
+        // Kinds of a term, and sizes.
+        piece!(op_bif1 [HOW, A, D] |x, y, p, budget, vm, z| {
+            let v = Term::load(place::<A>(x, y, n!(KX_N0)));
+            let (k, second) = (v[0] as u8, (v[1] as *const u32).wrapping_add(1));
+            let r = match HOW {
+                0 => truth(n!(KX_N1) as u32 >> k as u32 & 1 != 0),
+                1 => { let a = (v[0] >> 32) as AtomId; if k != kind::ATOM || a != atom::TRUE && a != atom::FALSE { slow!() } truth(a == atom::FALSE) }
+                2 => { if k != kind::TUPLE { slow!() } [kind::INT as u64, *second as u64] }
+                3 => { if k != kind::BIN || *second == SLICE { slow!() } [kind::INT as u64, (*second as u64 + 7) / 8] }
+                _ => {
+                    let Term::Map(m) = &*(&raw const v as *const Term) else { slow!() };
+                    [kind::INT as u64, match &**m { TermMap::Few(v) => v.len(), TermMap::Many(Some(n)) => n.size, _ => 0 } as u64]
+                }
+            };
+            put::<D>(place::<D>(x, y, n!(KX_N2)), r);
+            next!()
+        });
+        #[no_mangle] pub static kx_f_is_of: [[Code; 4]; 2] = [d4!(op_bif1; 0, 0), d4!(op_bif1; 0, 1)];
+        #[no_mangle] pub static kx_f_not: [[Code; 4]; 2] = [d4!(op_bif1; 1, 0), d4!(op_bif1; 1, 1)];
+        #[no_mangle] pub static kx_f_tuple_size: [[Code; 4]; 2] = [d4!(op_bif1; 2, 0), d4!(op_bif1; 2, 1)];
+        #[no_mangle] pub static kx_f_byte_size: [[Code; 4]; 2] = [d4!(op_bif1; 3, 0), d4!(op_bif1; 3, 1)];
+        #[no_mangle] pub static kx_f_map_size: [[Code; 4]; 2] = [d4!(op_bif1; 4, 0), d4!(op_bif1; 4, 1)];
+        // =:=, =/=, <, =<, > and >= of integers, and the first two of atoms.
+        piece!(op_truth [OP, A, B, D] |x, y, p, budget, vm, z| {
+            let a = Term::load(place::<A>(x, y, n!(KX_N0)));
+            let b = if B == 3 { [kind::ATOM as u64 | q!(KX_Q3) << 32, 0] } else { number::<B>(x, y) };
+            let is = if (a[0] | b[0]) as u8 == kind::INT {
+                let (a, b) = (a[1] as i64, b[1] as i64);
+                match OP { 0 => a == b, 1 => a != b, 2 => a < b, 3 => a <= b, 4 => a > b, _ => a >= b }
+            } else {
+                if OP > 1 || a[0] as u8 != kind::ATOM || b[0] as u8 != kind::ATOM { slow!() }
+                (a[0] >> 32 == b[0] >> 32) == (OP == 0)
+            };
+            put::<D>(place::<D>(x, y, n!(KX_N2)), truth(is));
+            next!()
+        });
+        macro_rules! truths { ($($op:tt)*) => { [$([[[op_truth::<$op, 0, 0, 0>, op_truth::<$op, 0, 0, 1>], [op_truth::<$op, 0, 1, 0>, op_truth::<$op, 0, 1, 1>], [op_truth::<$op, 0, 2, 0>, op_truth::<$op, 0, 2, 1>], [op_truth::<{ $op & 1 }, 0, 3, 0>, op_truth::<{ $op & 1 }, 0, 3, 1>]],
+            [[op_truth::<$op, 1, 0, 0>, op_truth::<$op, 1, 0, 1>], [op_truth::<$op, 1, 1, 0>, op_truth::<$op, 1, 1, 1>], [op_truth::<$op, 1, 2, 0>, op_truth::<$op, 1, 2, 1>], [op_truth::<{ $op & 1 }, 1, 3, 0>, op_truth::<{ $op & 1 }, 1, 3, 1>]]]),*] }; }
+        #[no_mangle] pub static kx_f_truth: [[[[Code; 2]; 4]; 2]; 6] = truths!(0 1 2 3 4 5);
+        piece!(op_is_fun [A] |x, y, p, budget, vm, z| {
+            let Term::Fun(f) = &*place::<A>(x, y, n!(KX_N0)) else { fail!() };
+            test!(f.arity() == n!(KX_N1))
+        });
+        family!(kx_f_is_fun, 2, [op_is_fun::<0>, op_is_fun::<1>]);
+        // An atom in a map with few entries.
+        piece!(op_key [HOW, A, D] |x, y, p, budget, vm, z| {
+            let Term::Map(m) = &*place::<A>(x, y, n!(KX_N0)) else { slow!() };
+            let TermMap::Few(entries) = &**m else { slow!() };
+            let (mut e, end, key) = (entries.as_ptr(), entries.as_ptr().wrapping_add(entries.len()), kind::ATOM as u64 | q!(KX_Q3) << 32);
+            while e < end {
+                // What is between the kind and the number of an atom is not used.
+                if *(e as *const u64) & 0xffff_ffff_0000_00ff == key {
+                    let v = if HOW == 1 { truth(true) } else { Term::load(&(*e).1) };
+                    if v[0] as u8 >= kind::CONS { retain(v); }
+                    put::<D>(place::<D>(x, y, n!(KX_N2)), v);
+                    next!()
+                }
+                e = e.wrapping_add(1);
+            }
+            if HOW == 1 { put::<D>(place::<D>(x, y, n!(KX_N2)), truth(false)); next!() }
+            fail!()
+        });
+        family!(kx_f_get_key, 4, [op_key::<0, 0, 0>, op_key::<0, 0, 1>, op_key::<0, 1, 0>, op_key::<0, 1, 1>]);
+        family!(kx_f_has_key, 4, [op_key::<1, 0, 0>, op_key::<1, 0, 1>, op_key::<1, 1, 0>, op_key::<1, 1, 1>]);
 
         /// As `list::Row`.
         #[repr(C)]
