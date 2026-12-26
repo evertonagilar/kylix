@@ -7070,7 +7070,21 @@ impl Vm {
     fn build_bin(&mut self, proc_idx: usize, mod_id: usize, segments: &[Segment], out: &mut Vec<u8>) -> Option<(Option<BinVal>, usize)> {
         let mut bw = BitWriter { bytes: std::mem::take(out), bit_len: 0 };
         let mut grows = false;
+        // Integers of a known size go together, up to 64 bits at a time.
+        let (mut some, mut held) = (0u64, 0usize);
         for (i, seg) in segments.iter().enumerate() {
+            if let Some(n) = seg.small() {
+                let p = &self.procs[proc_idx];
+                let v = match seg.value { Arg::X(i) => &p.x[i], Arg::Y(i) => &p.y_stack[p.cur_base + i], Arg::I(v) => &Term::Int(v), _ => &Term::Nil };
+                if let Term::Int(v) = v {
+                    if held + n > 64 { bw.push_bits(some, held); held = 0; }
+                    some = some << n | *v as u64 & u64::MAX >> (64 - n);
+                    held += n;
+                    continue;
+                }
+            }
+            bw.push_bits(some, held);
+            held = 0;
             let Segment { kind, unit, little, .. } = *seg;
             if kind == atom::STRING {
                 let off = match seg.value { Arg::U(o) => o, _ => 0 };
@@ -7123,6 +7137,7 @@ impl Vm {
                 _ => return None,
             }
         }
+        bw.push_bits(some, held);
         *out = bw.bytes;
         let whole = grows.then(|| {
             // Nothing can fail from here: who does not need the first one any more gives it.
@@ -7334,6 +7349,9 @@ struct Segment { kind: AtomId, unit: usize, little: bool, last: bool, size: Arg,
     bits: Option<usize> }
 
 impl Segment {
+    /// The bits of an integer that has few of them.
+    #[inline(always)]
+    fn small(&self) -> Option<usize> { if self.kind == atom::INTEGER && !self.little { self.bits.filter(|n| (1..64).contains(n)) } else { None } }
     /// What the instruction says, or None if there is something else in it.
     fn all(m: &BeamModule, list: &Arg) -> Option<Vec<Segment>> {
         let Arg::List(items) = list else { return None };
@@ -7423,6 +7441,18 @@ impl Term {
     fn kind(&self) -> u8 {
         // SAFETY: a repr(u8) enum starts with its discriminant.
         unsafe { *(self as *const Term as *const u8) }
+    }
+    /// The halves of the term that a function has just given. It wrote the kind, which is a byte, and the compiler copies
+    /// an Option as 8 bytes and 8 bytes: the processor would wait some 45 cycles for the write to end. So it is read as
+    /// it was written.
+    #[inline(always)]
+    fn made(v: &std::mem::ManuallyDrop<Option<Term>>) -> Option<Raw> {
+        let Some(t) = &**v else { return None };
+        // SAFETY: a term is these 16 bytes, and whoever made it forgets it.
+        unsafe {
+            let p = t as *const Term;
+            Some([(p as *const u8).read_volatile() as u64 | ((p as *const u32).add(1).read_volatile() as u64) << 32, (p as *const u64).add(1).read_volatile()])
+        }
     }
     /// The halves of a term, that go to whoever calls.
     #[inline(always)]
@@ -8347,6 +8377,7 @@ impl Vm {
                 if (*to).is_plain() { Term::store(to, v); } else { let old = Term::load(to); Term::store(to, v); drop(Term::from_raw(old)); }
             }}; }
             macro_rules! take { ($o:expr) => { Term::from_raw(take_raw!($o)) }; }
+            macro_rules! made { ($v:expr) => { Term::made(&std::mem::ManuallyDrop::new($v)) }; }
             macro_rules! put { ($o:expr, $v:expr) => {{ let v: Term = $v; put_raw!($o, v.into_raw()) }}; }
             macro_rules! stop { ($why:expr) => {{ (*p).mod_id = mod_id; (*p).pc = (*code).pc(ip, &self.modules[mod_id]); return $why; }}; }
             macro_rules! slow { () => { stop!(Stop::Slow) }; }
@@ -8431,7 +8462,7 @@ impl Vm {
                 ip = (*code).op(pc);
                 continue;
             }}; }
-            macro_rules! bif2 { () => {{ let o = &*ip; let Some(v) = kylix_bif::guard_bif2(o.n as AtomId, get!(o.a()), get!(o.b)) else { fails!(o.n) }; put!(o.c, v); next!() }}; }
+            macro_rules! bif2 { () => {{ let o = &*ip; let Some(v) = made!(kylix_bif::guard_bif2(o.n as AtomId, get!(o.a()), get!(o.b))) else { fails!(o.n) }; put_raw!(o.c, v); next!() }}; }
             // Small integers; anything else is left to the BIF.
             macro_rules! ints { ($o:expr, |$a:ident, $b:ident| $v:expr) => {{
                 if let (Term::Int($a), Term::Int($b)) = (get!($o.a()), get!($o.b)) { if let Some(v) = $v { put_raw!($o.c, [kind::INT as u64, v as u64]); next!() } }
@@ -8448,14 +8479,14 @@ impl Vm {
                     Term::store(from, [kind::NIL as u64, 0]);
                 }
                 let args = std::slice::from_raw_parts_mut(args.as_mut_ptr() as *mut Term, n);
-                let result = $bif(self, idx, args);
+                let result = made!($bif(self, idx, args));
                 // The table of processes may have moved.
                 p = &mut self.procs[idx];
                 constants!();
                 match result {
                     Some(v) => {
                         for a in args { std::ptr::drop_in_place(a); }
-                        put!(IN_X, v);
+                        put_raw!(IN_X, v);
                     }
                     None => {
                         for i in 0..n { Term::store(bases[0].add(i), Term::load(&args[i])); }
@@ -8773,7 +8804,7 @@ impl Vm {
                         put_raw!(o.c, v);
                         next!()
                     }
-                    Do::Bif1 => { let Some(v) = kylix_bif::guard_bif1(o.n as AtomId, get!(o.a())) else { fails!(o.n) }; put!(o.c, v); next!() }
+                    Do::Bif1 => { let Some(v) = made!(kylix_bif::guard_bif1(o.n as AtomId, get!(o.a()))) else { fails!(o.n) }; put_raw!(o.c, v); next!() }
                     Do::Bif2 => bif2!(),
                     Do::Mul => ints!(o, |a, b| a.checked_mul(*b)),
                     Do::And => ints!(o, |a, b| Some(a & b)),
@@ -8832,11 +8863,11 @@ impl Vm {
                         let at = c.bit_pos;
                         if this == Do::BinInt {
                             let start = c.bin.bit_offset() + at;
-                            let v = if bits == 8 && start % 8 == 0 && o.flag & 4 == 0 { Term::Int((&c.bin.bytes())[start / 8] as i64) }
-                                else { match bs_read_int(&c.bin, at, bits, o.flag & 0x12 != 0, o.flag & 4 != 0) { Some(v) => v, None => jump!() } };
+                            let v = if bits == 8 && start % 8 == 0 && o.flag & 4 == 0 { [kind::INT as u64, (&c.bin.bytes())[start / 8] as u64] }
+                                else { match made!(bs_read_int(&c.bin, at, bits, o.flag & 0x12 != 0, o.flag & 4 != 0)) { Some(v) => v, None => jump!() } };
                             c.bit_pos = at + bits;
                             drop(c);
-                            put!(o.c, v);
+                            put_raw!(o.c, v);
                         } else {
                             c.bit_pos = at + bits;
                             if this == Do::BinPart {
@@ -9636,6 +9667,12 @@ mod jit {
                         }
                         set(&mut plain, o.c, false);
                     }
+                    Do::Bif2 if o.n as AtomId == atom::ELEMENT && register(o.a()) && o.b & 3 == IN_K && matches!(constant(o.b), Term::Tuple(_)) => {
+                        // SAFETY: the module keeps its constants for as long as its code.
+                        (f.n[1], f.n[2], f.q[3]) = (off(o.a()), off(o.c), unsafe { Term::load(constant(o.b))[1] });
+                        m.put("element_in", y(o.a()) * 4 + to(&plain, o.c), f);
+                        set(&mut plain, o.c, false);
+                    }
                     Do::Bif2 if o.n as AtomId == atom::IS_MAP_KEY && register(o.b) && (o.a() & 3 == IN_K && matches!(constant(o.a()), Term::Atom(_))) => {
                         let Term::Atom(k) = constant(o.a()) else { unreachable!() };
                         (f.n[0], f.n[2], f.q[3]) = (off(o.b), off(o.c), *k as u64);
@@ -9781,6 +9818,17 @@ mod jit {
                             m.put(if bits == 8 { "bin_byte" } else { "bin_int" }, y(o.a()) * 4 + to(&plain, o.c), f);
                             set(&mut plain, o.c, true);
                         }
+                    }
+                    Do::BinInt if branches && register(o.a()) && size.is_some_and(|n| (1..=56).contains(&n) && o.flag & 0x16 == 0) => {
+                        let bits = size.unwrap();
+                        (f.n[0], f.n[1], f.n[2], f.n[3]) = (off(o.a()), bits, off(o.c), 64 - bits);
+                        m.put("bin_bits", y(o.a()) * 4 + to(&plain, o.c), f);
+                        set(&mut plain, o.c, true);
+                    }
+                    Do::BinUtf8 if branches && register(o.a()) => {
+                        (f.n[0], f.n[2]) = (off(o.a()), off(o.c));
+                        m.put("bin_utf8", y(o.a()) * 4 + to(&plain, o.c), f);
+                        set(&mut plain, o.c, true);
                     }
                     Do::BinNeed | Do::BinEnd if branches && register(o.a()) && (o.code == Do::BinEnd || o.n.is_power_of_two()) => {
                         (f.n[0], f.n[1], f.n[2]) = (off(o.a()), o.b as i64, o.n as i64 - 1);
@@ -10104,6 +10152,16 @@ mod jit {
             next!()
         });
         #[no_mangle] pub static kx_f_element_at: [[Code; 4]; 4] = [d4!(op_element_at; 0, 0), d4!(op_element_at; 0, 1), d4!(op_element_at; 1, 0), d4!(op_element_at; 1, 1)];
+        // In a constant, as a table.
+        piece!(op_element_in [I, D] |x, y, p, budget, vm, z| {
+            let (i, t) = (Term::load(place::<I>(x, y, n!(KX_N1))), q!(KX_Q3));
+            if i[0] as u8 != kind::INT || i[1].wrapping_sub(1) >= *(t as *const u32).add(1) as u64 { slow!() }
+            let v = Term::load((t as *const Term).wrapping_byte_add(i[1] as usize * 16 - 8));
+            if v[0] as u8 >= kind::CONS { retain(v); }
+            put::<D>(place::<D>(x, y, n!(KX_N2)), v);
+            next!()
+        });
+        #[no_mangle] pub static kx_f_element_in: [[Code; 4]; 2] = [d4!(op_element_in; 0), d4!(op_element_in; 1)];
         #[inline(always)]
         fn truth(is: bool) -> Raw { [kind::ATOM as u64 | (if is { atom::TRUE } else { atom::FALSE } as u64) << 32, 0] }
         // Kinds of a term, and sizes.
@@ -10563,6 +10621,34 @@ mod jit {
             put::<D>(place::<D>(x, y, n!(KX_N2)), [kind::INT as u64, v]);
             next!()
         });
+        // Any number of bits, from any place.
+        piece!(op_bin_bits [A, D] |x, y, p, budget, vm, z| {
+            let c = bin!(place::<A>(x, y, n!(KX_N0)));
+            let bits = n!(KX_N1);
+            if c.bin.bit_len() - c.bit_pos < bits { fail!() }
+            let start = c.bin.bit_offset() + c.bit_pos;
+            let end = start + bits - 1;
+            let bytes = c.bin.bytes().as_ptr();
+            let (mut from, last) = (bytes.add(start / 8), bytes.add(end / 8));
+            let mut v = *from as u64;
+            while from < last { from = from.add(1); v = v << 8 | *from as u64; asm!("", options(nomem, nostack, preserves_flags)); }
+            c.bit_pos += bits;
+            put::<D>(place::<D>(x, y, n!(KX_N2)), [kind::INT as u64, v >> (7 - end % 8) & u64::MAX >> (n!(KX_N3) & 63)]);
+            next!()
+        });
+        #[no_mangle] pub static kx_f_bin_bits: [[Code; 4]; 2] = [d4!(op_bin_bits; 0), d4!(op_bin_bits; 1)];
+        // One of the first 128.
+        piece!(op_bin_utf8 [A, D] |x, y, p, budget, vm, z| {
+            let c = bin!(place::<A>(x, y, n!(KX_N0)));
+            let start = c.bin.bit_offset() + c.bit_pos;
+            if c.bin.bit_len() - c.bit_pos < 8 || start % 8 != 0 { slow!() }
+            let v = *c.bin.bytes().as_ptr().add(start / 8);
+            if v > 127 { slow!() }
+            c.bit_pos += 8;
+            put::<D>(place::<D>(x, y, n!(KX_N2)), [kind::INT as u64, v as u64]);
+            next!()
+        });
+        #[no_mangle] pub static kx_f_bin_utf8: [[Code; 4]; 2] = [d4!(op_bin_utf8; 0), d4!(op_bin_utf8; 1)];
         #[no_mangle] pub static kx_f_bin_byte: [[Code; 4]; 2] = [d4!(op_bin_int; 0, 1), d4!(op_bin_int; 1, 1)];
         #[no_mangle] pub static kx_f_bin_int: [[Code; 4]; 2] = [d4!(op_bin_int; 0, 0), d4!(op_bin_int; 1, 0)];
         piece!(op_bin_skip [A] |x, y, p, budget, vm, z| {
