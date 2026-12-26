@@ -106,7 +106,8 @@ match(_, _, _) -> none.
 
 %% Only digits
 -spec is_number_text(binary()) -> boolean().
-is_number_text(Text) -> re:run(Text, "^[0-9]+$", [{capture, none}, dollar_endonly]) === match.
+is_number_text(<<C, T/binary>>) when C in $0..$9 -> T === <<>> orelse is_number_text(T);
+is_number_text(_) -> false.
 
 -spec application(app(), environ(), start_response()) -> wsgi_body().
 application(App, Environ, StartResponse) ->
@@ -657,7 +658,16 @@ read(Key, N) ->
     case get(Key) of
         {Buffer, _} when is_integer(N), byte_size(Buffer) >= N -> take(Key, N);
         {Buffer, eof} -> take(Key, byte_size(Buffer));
-        _ -> more(Key), read(Key, N)
+        {Buffer, Source} -> {Data, Next} = fill(Source, N, byte_size(Buffer), [Buffer]), put(Key, {Data, Next}), read(Key, N)
+    end.
+
+%% The parts are joined only once: a body may have thousands of them.
+-spec fill(fun(), all | non_neg_integer(), non_neg_integer(), [binary()]) -> {binary(), fun() | eof}.
+fill(Source, N, Size, Parts) ->
+    case Source() of
+        {Data, Next} when is_integer(N), Size + byte_size(Data) >= N -> {iolist_to_binary(lists:reverse(Parts, [Data])), Next};
+        {Data, Next} -> fill(Next, N, Size + byte_size(Data), [Data | Parts]);
+        eof -> {iolist_to_binary(lists:reverse(Parts)), eof}
     end.
 
 -spec line(term(), all | non_neg_integer()) -> binary().
@@ -726,14 +736,18 @@ environment(Method, Path, Query, Headers, Scheme, Host, Port, Version, Peer, Inp
         ~"wsgi.input_terminated" => true, ~"wsgi.errors" => errors(), ~"wsgi.multithread" => true, ~"wsgi.multiprocess" => false, ~"wsgi.run_once" => false}.
 
 -spec unquote(binary()) -> binary().
-unquote(<<$%, H, L, T/binary>>) ->
+unquote(Path) ->
+    [First | Rest] = binary:split(Path, ~"%", [global]),
+    iolist_to_binary([First | [unquote_part(P) || P <- Rest]]).
+
+%% What comes after a %.
+-spec unquote_part(binary()) -> iolist().
+unquote_part(<<H, L, T/binary>>) when H =/= $+, H =/= $- ->
     case byte([H, L]) of
-        {ok, B} when H not in "+-" -> <<B, (unquote(T))/binary>>;
+        {ok, B} -> [B, T];
         _ -> throw({?MODULE, bad_path})
     end;
-unquote(<<$%, _/binary>>) -> throw({?MODULE, bad_path});
-unquote(<<C, T/binary>>) -> <<C, (unquote(T))/binary>>;
-unquote(<<>>) -> <<>>.
+unquote_part(_) -> throw({?MODULE, bad_path}).
 
 -spec byte(string()) -> {ok, integer()} | {error, term()}.
 byte(Digits) safecall -> list_to_integer(Digits, 16).
