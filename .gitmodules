@@ -10,3 +10,9 @@
 [submodule "test/projects/kkube"]
 	path = test/projects/kkube
 	url = git@github.com:evertonagilar/kkube.git
+[submodule "test/projects/kcri"]
+	path = test/projects/kcri
+	url = git@github.com:evertonagilar/kcri.git
+[submodule "test/projects/kcni"]
+	path = test/projects/kcni
+	url = git@github.com:evertonagilar/kcni.git
