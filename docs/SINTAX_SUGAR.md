@@ -15,7 +15,7 @@ Quatro regras valem para tudo que está aqui:
 | `A != B`, `A !== B`, `A === B` | `A =/= B`, `A =/= B`, `A =:= B` |
 | `P.nome`, `Json."nome"` | `map_get(nome, P)`, `map_get(<<"nome"/utf8>>, Json)` |
 | `P?.cidade`, `P.porta ?? 8080` | `undefined` se não houver; um valor padrão |
-| `X in 1..10`, `Papel not in [a, b]` | `(X >= 1 andalso X =< 10)`, `(not (Papel =:= a orelse Papel =:= b))` |
+| `X in 1..10`, `Papel not in [a, b]` | `(X >= 1 andalso X =< 10)`, `(Papel =/= a andalso Papel =/= b)` |
 | `Cond ? A : B` | `case Cond of true -> A; false -> B end` |
 | `f(X, Y ?= 1) -> ...` | `f(X) -> f(X, 1).`, antes de `f/2` |
 | `defer file:close(F), ...` | `try ... after file:close(F) end` |

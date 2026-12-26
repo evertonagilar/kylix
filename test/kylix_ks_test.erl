@@ -88,6 +88,7 @@ values() -> [
     {"{1..4, 1..<4, 4..1, 1..1, 1..<1, 0..Age - 38, -1..1}", {[1, 2, 3, 4], [1, 2, 3], [], [1], [], [0, 1, 2, 3], [-1, 0, 1]}},
     {"(1..3).map(X -> X * 2)", [2, 4, 6]}, {"[N * N || N <- 1..3]", [1, 4, 9]}, {"[from N in 1..10 where N.is_even() select N * N]", [4, 16, 36, 64, 100]},
     {"{Age in 1..41, Age in 1..<41, 40.5 in 40..41, a in 1..2, Age not in 1..2, Age not in (40..50), Age in(40..50)}", {true, false, true, false, true, false, true}},
+    {"[from X in [1, 2, 2.5, 3, 4] where X not in 2..3, X not in 4..<5 select X]", [1]}, {"case Age of N when N not in 1..9, N not in 60..<70, N not in [40, 42], N not in [] -> yes; _ -> no end", yes},
     {"{twice(2) in 1..4, twice(2) in 1..<4, twice(2) not in 1..4, Age + 1 in 42..42, not Age in 1..2}", {true, false, false, true, true}},
     {"{b in [a, b], c in [a, b], c not in [a, b], twice(2) in [4], Age in [twice(1), 41], Age in [], 1.0 in [1], -1 in [-1, 1]}", {true, false, true, true, true, false, false, true}},
     {"{name in User, x in User, x not in User, ~\"scr\" in Bad, ~\"x\" not in Bad, 2 in [1, 2] ++ [3], $b in \"abc\", \"b\" in \"abc\"}", {true, false, true, true, true, true, true, false}},

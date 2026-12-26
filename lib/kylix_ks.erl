@@ -376,9 +376,7 @@ membership(X, Not, At, T, Guard, Where) ->
     skip(Y) =/= [] orelse fail(At, "there is nothing after in", []),
     {Before, X1} = lists:splitwith(fun is_space/1, X),
     {After, Y1} = lists:splitwith(fun is_space/1, lists:reverse(Y)),
-    Code = member(X1, open(lists:reverse(Y1)), At, Guard, Where),
-    Code1 = case Not of true -> [{group, token('(', At), tokens(['not', space], At) ++ Code, token(')', At)}]; false -> Code end,
-    Before ++ Code1 ++ lists:reverse(After) ++ compare(Rest, [], Guard, Where).
+    Before ++ member(X1, Not, open(lists:reverse(Y1)), At, Guard, Where) ++ lists:reverse(After) ++ compare(Rest, [], Guard, Where).
 
 %% Without the one space that is at a side.
 tight(Es) -> lists:reverse(tight1(lists:reverse(tight1(Es)))).
@@ -392,32 +390,41 @@ open(Y) ->
         _ -> Y
     end.
 
-member(X, Y, At, Guard, Where) ->
+%% With not, the comparisons are the opposite ones: it reads better, and a guard with not (... orelse ...)
+%% takes twice the time.
+member(X, Not, Y, At, Guard, Where) ->
     Short = is_simple(strip(X)),
     X1 = tight(deep(X, Guard, Where)),
     Again = [case is_space(E) of true -> space(); false -> E end || E <- strip(X1)],
     Paren = fun(Es) -> [{group, token('(', At), Es, token(')', At)}] end,
+    Negated = fun(Es) -> case Not of true -> Paren(tokens(['not', space], At) ++ Es); false -> Es end end,
     case bounds(Y) of
         {A, Op, B, _} ->
             [A1, B1] = [tight(deep(E, Guard, Where)) || E <- [A, B]],
-            Less = case Op of '..' -> '=<'; '..<' -> '<' end,
+            {From, And, To} = case {Not, Op} of
+                {false, '..'} -> {'>=', 'andalso', '=<'};
+                {false, '..<'} -> {'>=', 'andalso', '<'};
+                {true, '..'} -> {'<', 'orelse', '>'};
+                {true, '..<'} -> {'<', 'orelse', '>='}
+            end,
             case Guard orelse Short of
-                true -> Paren(X1 ++ tokens([space, '>=', space], At) ++ A1 ++ tokens([space, 'andalso', space], At) ++ Again ++ tokens([space, Less, space], At) ++ B1);
-                false -> call(case Op of '..' -> within; '..<' -> below end, At, [X1, A1, B1])
+                true -> Paren(X1 ++ tokens([space, From, space], At) ++ A1 ++ tokens([space, And, space], At) ++ Again ++ tokens([space, To, space], At) ++ B1);
+                false -> Negated(call(case Op of '..' -> within; '..<' -> below end, At, [X1, A1, B1]))
             end;
         none ->
             case items(Y) of
-                {ok, []} when Guard -> tokens([false], At);
+                {ok, []} when Guard -> tokens([Not], At);
                 {ok, [_ | _] = Items} ->
                     case Guard orelse Short andalso lists:all(fun(I) -> is_simple(strip(I)) end, Items) of
                         true ->
-                            Compare = fun(V, I) -> V ++ tokens([space, '=:=', space], At) ++ case is_simple(strip(I)) of true -> tight(I); false -> Paren(level(I, Guard, Where)) end end,
+                            {Same, Or} = case Not of true -> {'=/=', 'andalso'}; false -> {'=:=', 'orelse'} end,
+                            Compare = fun(V, I) -> V ++ tokens([space, Same, space], At) ++ case is_simple(strip(I)) of true -> tight(I); false -> Paren(level(I, Guard, Where)) end end,
                             [First | More] = Items,
-                            Paren(Compare(X1, First) ++ lists:append([tokens([space, 'orelse', space], At) ++ Compare(Again, I) || I <- More]));
-                        false -> call(in, At, [X1, tight(level(Y, Guard, Where))])
+                            Paren(Compare(X1, First) ++ lists:append([tokens([space, Or, space], At) ++ Compare(Again, I) || I <- More]));
+                        false -> Negated(call(in, At, [X1, tight(level(Y, Guard, Where))]))
                     end;
                 _ when Guard -> fail(At, "in a guard, in needs what is written there: X in A..B, or X in [a, b]", []);
-                _ -> call(in, At, [X1, tight(level(Y, Guard, Where))])
+                _ -> Negated(call(in, At, [X1, tight(level(Y, Guard, Where))]))
             end
     end.
 
