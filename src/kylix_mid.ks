@@ -49,11 +49,13 @@
     functions := [ir_function()]}.
 
 %% The names in scope. {outer, Name} is a variable from outside with the name of a new one: see shadow/2.
-%% {self, Name} is the function of a fun with a name.
+%% {self, Name} is the function of a fun with a name, or of a variable that has a fun: who calls it needs no fun.
 -type env() :: #{atom() | {outer, atom()} => var_id(), {self, atom()} => {var_id(), atom(), arity(), [var_id()]}}.
 -type state() :: #{module := module(), file := file:filename(), locals := sets:set(fa()), imports := #{fa() => module()}, no_auto := no_auto(),
     tuple_calls := boolean(), records := #{atom() => field_defs()}, native_rec_names := sets:set(atom()), next_var := var_id(),
-    next_lift := non_neg_integer(), lifted := [ir_function()], helper := none | module(), function => fa()}.
+    next_lift := non_neg_integer(), lifted := [ir_function()], has_funs := boolean(), helper := none | module(), function => fa()}.
+%% What a comprehension makes of its elements.
+-type comp_kind() :: list | bin | map | count | sum.
 -type no_auto() :: all | sets:set(fa()).
 
 %% Copies of small functions: what each variable is in the place of the call, and the next free number.
@@ -114,6 +116,7 @@ lower_module(ModAST, Opts) ->
         next_var => 1,
         next_lift => 0,
         lifted => [],
+        has_funs => false,
         helper => case lists:keyfind(helper, 1, ModAST.attrs) of
             {_, [{Target, _}]} -> Target;
             {_, [Target]} -> Target;
@@ -232,7 +235,28 @@ fresh_lift_name(Prefix, St) ->
 
 -spec add_lifted(ir_function(), state()) -> state().
 add_lifted(FnMap, St) ->
-    St#{lifted => [FnMap | St.lifted]}.
+    St#{lifted => [FnMap#{body := without_funs(FnMap.body, St)} | St.lifted]}.
+
+%% F = fun() -> ... end has nothing to do when all that uses F are calls: they go to its function.
+-spec without_funs(ir(), state()) -> ir().
+without_funs(Body, #{has_funs := false}) -> Body;
+without_funs(Body, _) -> without_funs1(Body, used_ids(Body, #{})).
+
+-spec without_funs1(T, #{var_id() => []}) -> T when T :: term().
+without_funs1({seq, {match, _, {p_var, V}, {make_fun, _, _, _, _}}, Rest}, Used) when not is_map_key(V, Used) -> without_funs1(Rest, Used);
+without_funs1({Op, _} = E, _) when Op === lit; Op === p_lit; Op === g_lit -> E;
+without_funs1([H | T], Used) -> [without_funs1(H, Used) | without_funs1(T, Used)];
+without_funs1(T, Used) when is_tuple(T) -> list_to_tuple(without_funs1(tuple_to_list(T), Used));
+without_funs1(E, _) -> E.
+
+%% The variables that some code uses.
+-spec used_ids(term(), #{var_id() => []}) -> #{var_id() => []}.
+used_ids({make_fun, _, _, _, Ids}, Acc) -> Ids.fold(Acc, (Id, A) -> A#{Id => []});
+used_ids({Op, _}, Acc) when Op === lit; Op === p_lit; Op === g_lit; Op === p_var -> Acc;
+used_ids({_, Id}, Acc) when is_integer(Id) -> Acc#{Id => []};
+used_ids([H | T], Acc) -> used_ids(T, used_ids(H, Acc));
+used_ids(T, Acc) when is_tuple(T) -> used_ids(tuple_to_list(T), Acc);
+used_ids(_, Acc) -> Acc.
 
 %% ===================================================================
 %% Function Lowering
@@ -244,7 +268,7 @@ lower_func({func, Line, Name, Arity, Clauses}, St0) ->
     {Params, St2} = fresh_vars(Arity, St1),
     Scrutinees = [{var, P} || P <- Params],
     {IRClauses, St3} = lower_clauses(Clauses, #{}, St2),
-    Body = {case_e, Line, Scrutinees, IRClauses, function_clause},
+    Body = without_funs({case_e, Line, Scrutinees, IRClauses, function_clause}, St3),
     {#{name => Name, arity => Arity, line => Line, params => Params, body => Body}, St3}.
 
 -spec lower_clauses([clause()], env(), state()) -> {[ir_clause()], state()}.
@@ -311,7 +335,9 @@ small({call_local, L, F, A, Args0}, S0) ->
             end, {[], Next}, Args),
             Call = {call_local, L, F, A, Values},
             {Copies, Next2} = copy_clauses(Cs, L, Call, {Ps.zip(Values).to_map(), Next1}),
-            Case = {case_e, L, Values, Copies ++ [{ir_clause, L, [{p_wild} || _ <- Ps], [], Call}], case_clause},
+            %% The variables that a fun has from outside are parameters too, after those that the clauses look at.
+            Looked = case Cs of [{ir_clause, _, Pats, _, _} | _] -> Values.take(length(Pats)) end,
+            Case = {case_e, L, Looked, Copies ++ [{ir_clause, L, [{p_wild} || _ <- Looked], [], Call}], case_clause},
             {Binds.fold(Case, ({V, E}, Body) -> {bind, V, E, Body}), {Small#{{F, A} := {Ps, Cs, used}}, Next2}};
         _ -> {{call_local, L, F, A, Args}, S1}
     end;
@@ -404,7 +430,7 @@ lower_branch_clauses(Clauses, OuterEnv, St0) ->
     end, St0, Clauses),
     %% Find new variable names bound in EVERY clause (not already in OuterEnv)
     OuterKeys = sets:from_list(OuterEnv.keys()),
-    NewPerClause = [sets:subtract(sets:from_list(E2.keys()), OuterKeys)
+    NewPerClause = [sets:subtract(sets:from_list([N || N <- E2.keys(), is_atom(N)]), OuterKeys)
                     || {_, _, _, _, E2} <- RawList],
     ExportNames = case NewPerClause of
         [] -> [];
@@ -463,7 +489,10 @@ lower_expr({block, _, Body}, Env, St) ->
 lower_expr({match, L, Pat, Expr}, Env0, St0) ->
     {E1, Env1, St1} = lower_expr(Expr, Env0, St0),
     {P1, Env2, St2} = lower_pat(Pat, Env1, St1),
-    {{match, L, P1, E1}, Env2, St2};
+    case {Pat, P1, E1} of
+        {{var, _, Name}, {p_var, Id}, {make_fun, _, F, A, Free}} -> {{match, L, P1, E1}, Env2#{{self, Name} => {Id, F, A, Free}}, St2#{has_funs := true}};
+        _ -> {{match, L, P1, E1}, Env2, St2}
+    end;
 lower_expr({unop, L, Op, E}, Env0, St0) ->
     {E1, Env1, St1} = lower_expr(E, Env0, St0),
     {operation(L, Op, [E1]), Env1, St1};
@@ -493,6 +522,9 @@ lower_expr({binop, L, 'orelse', A, B}, Env0, St0) ->
          {call_ext, L, erlang, error, [{tuple, [{lit, badarg}, {var, BadV}]}]}}
     ],
     {{case_e, L, [A1], Clauses, case_clause}, Env1, St3};
+lower_expr({binop, L, Op, {comp, _, list, _, _} = List, {nil, _}}, Env, St) when Op === '=:='; Op === '=/='; Op === '=='; Op === '/=' ->
+    {Count, _, St1} = lower_total(L, count, List, Env, St),
+    {operation(L, Op, [Count, {lit, 0}]), Env, St1};
 lower_expr({binop, L, Op, A, B}, Env0, St0) ->
     {A1, Env1, St1} = lower_expr(A, Env0, St0),
     {B1, Env2, St2} = lower_expr(B, Env1, St1),
@@ -604,7 +636,14 @@ lower_expr({call, L, {remote, ModE, FunE}, Args}, Env0, St0) ->
             {IR, Env3, St4};
         _ -> {{apply_dyn, L, M1, F1, ArgsIR}, Env3, St3}
     end;
-%% A fun with a name that calls itself needs no fun for it.
+%% length([E || ...]) and [E || ...] =:= [] count, with no list.
+lower_expr({call, L, {local, F}, [{comp, _, list, _, _} = List]}, Env, St) when F === length; F === '.sum' ->
+    case resolve_local_call(L, F, 1, [], St) of
+        {call_ext, _, erlang, length, _} -> lower_total(L, count, List, Env, St);
+        {call_local, _, '.sum', _, _} -> lower_total(L, sum, List, Env, St);
+        _ -> {ListIR, _, St1} = lower_expr(List, Env, St), {resolve_local_call(L, F, 1, [ListIR], St1), Env, St1}
+    end;
+%% A fun with a name that calls itself, and F = fun() -> ... end, F(), need no fun for it.
 lower_expr({call, L, {expr, {var, _, Name}}, Args}, Env0, St0)
   when map_get(Name, Env0) === element(1, map_get({self, Name}, Env0)), length(Args) === element(3, map_get({self, Name}, Env0)) ->
     {_, F, Arity, Free} = map_get({self, Name}, Env0),
@@ -613,7 +652,10 @@ lower_expr({call, L, {expr, {var, _, Name}}, Args}, Env0, St0)
 lower_expr({call, L, {expr, FunE}, Args}, Env0, St0) ->
     {F1, Env1, St1} = lower_expr(FunE, Env0, St0),
     {ArgsIR, Env2, St2} = lower_expr_list(Args, Env1, St1),
-    {{call_fun, L, F1, ArgsIR}, Env2, St2};
+    case F1 of
+        {make_fun, _, F, A, Free} when A === length(Args) -> {{call_local, L, F, A + length(Free), ArgsIR ++ [{var, V} || V <- Free]}, Env2, St2};
+        _ -> {{call_fun, L, F1, ArgsIR}, Env2, St2}
+    end;
 %% Control flow
 lower_expr({case_e, L, E, Clauses}, Env0, St0) ->
     {E1, Env1, St1} = lower_expr(E, Env0, St0),
@@ -1148,20 +1190,26 @@ collect_vars_quals([{filter, E} | T], Acc) ->
 %% Comprehensions (List, Binary, Map, Multi-Valued, Strict, Zip, Assign)
 %% ===================================================================
 
--spec lower_comp(line(), list | bin | map, [expr() | kylix_front:map_field()], [kylix_front:qualifier()], env(), state()) -> {ir(), env(), state()}.
+-spec lower_comp(line(), comp_kind(), [expr() | kylix_front:map_field()], [kylix_front:qualifier()], env(), state()) -> {ir(), env(), state()}.
 lower_comp(L, list, BodyEs, Quals, Env0, St0) ->
     {ResIR, St1} = lower_comp_loop(L, list, BodyEs, Quals, Env0, {lit, []}, St0),
     {{call_ext, L, lists, reverse, [ResIR, {lit, []}]}, Env0, St1};
 lower_comp(L, bin, BodyEs, Quals, Env0, St0) ->
-    {ResIR, St1} = lower_comp_loop(L, bin, BodyEs, Quals, Env0, {lit, []}, St0),
-    {{call_ext, L, erlang, list_to_bitstring, [{call_ext, L, lists, reverse, [ResIR, {lit, []}]}]}, Env0, St1};
+    {ResIR, St1} = lower_comp_loop(L, bin, BodyEs, Quals, Env0, {lit, <<>>}, St0),
+    {ResIR, Env0, St1};
 lower_comp(L, map, BodyEs, Quals, Env0, St0) ->
     {ResIR, St1} = lower_comp_loop(L, map, BodyEs, Quals, Env0, {map_new, L, []}, St0),
     {ResIR, Env0, St1}.
 
+%% How many elements a list would have, or their sum.
+-spec lower_total(line(), count | sum, expr(), env(), state()) -> {ir(), env(), state()}.
+lower_total(L, Kind, {comp, _, list, BodyEs, Quals}, Env, St) ->
+    {ResIR, St1} = lower_comp_loop(L, Kind, BodyEs, Quals, Env, {lit, 0}, St),
+    {ResIR, Env, St1}.
+
 %% The variables from outside that a generator needs in its function. Another one there would only cost
 %% a move, and keep a term that the program no longer has.
--spec comp_free(list | bin | map, [expr() | kylix_front:map_field()], [kylix_front:qualifier()], env()) -> [atom()].
+-spec comp_free(comp_kind(), [expr() | kylix_front:map_field()], [kylix_front:qualifier()], env()) -> [atom()].
 comp_free(Kind, BodyEs, Quals, Env) ->
     Used = collect_vars({comp, 0, Kind, BodyEs, Quals}, sets:new()),
     lists:sort([Name || Name <- Env.keys(), sets:is_element(Name, Used)]).
@@ -1178,11 +1226,28 @@ lower_comp_elems([E | Es], Env, AccIR, St0) ->
     {{bind, V, EIR, Rest}, St3}.
 
 %% Base case: no more qualifiers -> add BodyEs into AccIR
--spec lower_comp_loop(line(), list | bin | map, [expr() | kylix_front:map_field()], [kylix_front:qualifier()], env(), Acc :: ir(), state()) -> {ir(), state()}.
+-spec lower_comp_loop(line(), comp_kind(), [expr() | kylix_front:map_field()], [kylix_front:qualifier()], env(), Acc :: ir(), state()) -> {ir(), state()}.
 lower_comp_loop(L, map, BodyEs, [], Env, AccIR, St0) ->
     {Pairs, _, St1} = lower_map_fields(BodyEs, Env, St0),
     {{map_put, L, AccIR, Pairs}, St1};
-lower_comp_loop(_L, _Kind, BodyEs, [], Env, AccIR, St0) ->
+lower_comp_loop(L, count, BodyEs, [], Env, AccIR, St0) ->
+    lists:foldr(fun(E, {IR, S}) ->
+        {EIR, _, S1} = lower_expr(E, Env, S),
+        {case EIR of {Op, _} when Op === lit; Op === var -> IR; _ -> {seq, EIR, IR} end, S1}
+    end, {{call_ext, L, erlang, '+', [AccIR, {lit, length(BodyEs)}]}, St0}, BodyEs);
+lower_comp_loop(L, sum, [E], [], Env, AccIR, St0) ->
+    {EIR, _, St1} = lower_expr(E, Env, St0),
+    {{call_ext, L, erlang, '+', [AccIR, EIR]}, St1};
+%% The parts go straight to the end of the binary, that grows in its place.
+lower_comp_loop(L, bin, [E], [], Env0, AccIR, St0) ->
+    Elems = case E of {bin, _, Es} -> Es; _ -> [{bin_elem, L, E, default, [bitstring]}] end,
+    {All, Env} = case AccIR of
+        {var, Id} -> {[{bin_elem, L, {var, L, '__kylix_bacc'}, default, [bitstring]} | Elems], Env0#{'__kylix_bacc' => Id}};
+        {lit, <<>>} -> {Elems, Env0}
+    end,
+    {IR, _, St1} = lower_expr({bin, L, All}, Env, St0),
+    {IR, St1};
+lower_comp_loop(_L, list, BodyEs, [], Env, AccIR, St0) ->
     lower_comp_elems(BodyEs, Env, AccIR, St0);
 
 %% Filter or compr_assign (OTP 29: P = E inside qualifiers)
@@ -1229,6 +1294,38 @@ lower_comp_loop(L, Kind, BodyEs, [{gen, list, Strict, Pat, {cons, _, E, {nil, _}
             end,
             {{case_e, L, [EIR], [{ir_clause, L, [PatIR], [], InnerIR}, {ir_clause, L, [{p_var, Other}], [], Skip}], case_clause}, St4}
     end;
+
+%% P <- lists:seq(A, B) counts, with no list. '~range' is the A..B of a .ks.
+lower_comp_loop(L, Kind, BodyEs, [{gen, list, Strict, Pat, {call, _, F, [A, B]}} | RestQ], Env0, AccIR, St0)
+  when F === {local, '~range'}; element(1, F) === remote, element(3, element(2, F)) === lists, element(3, element(3, F)) === seq ->
+    {[AIR, BIR], _, St1} = lower_expr_list([A, B], Env0, St0),
+    {First, Sa} = fresh_var(St1),
+    {Last, Sb} = fresh_var(Sa),
+    FreeNames = comp_free(Kind, BodyEs, [{gen, list, Strict, Pat, {nil, L}} | RestQ], Env0),
+    {LiftName, St2} = fresh_lift_name("lc", Sb),
+    {[I, LastP, AccP | FreePs], St3} = fresh_vars(3 + length(FreeNames), St2#{next_var => 1}),
+    {PatIR, PatEnv, St4} = lower_pat(Pat, shadow([Pat], FreeNames.zip(FreePs).to_map()), St3),
+    {NextAccIR, St5} = lower_comp_loop(L, Kind, BodyEs, RestQ, visible(PatEnv), {var, AccP}, St4),
+    Arity = 3 + length(FreePs),
+    Next = fun(Acc) -> {call_local, L, LiftName, Arity, [{call_ext, L, erlang, '+', [{var, I}, {lit, 1}]}, {var, LastP}, Acc | [{var, V} || V <- FreePs]]} end,
+    More = [[{g_bif, '=<', [{g_var, I}, {g_var, LastP}]}]],
+    Skip = case Strict of
+        relaxed -> Next({var, AccP});
+        strict -> {call_ext, L, erlang, error, [{tuple, [{lit, badmatch}, {var, I}]}]}
+    end,
+    Clauses = [{ir_clause, L, [PatIR], More, Next(NextAccIR)}] ++ [{ir_clause, L, [{p_wild}], More, Skip} || element(1, PatIR) !== p_var] ++ [{ir_clause, L, [{p_wild}], [], {var, AccP}}],
+    LiftFn = #{name => LiftName, arity => Arity, line => L, params => [I, LastP, AccP | FreePs], body => {case_e, L, [{var, I}], Clauses, case_clause}},
+    St6 = add_lifted(LiftFn, St5#{next_var => Sb.next_var}),
+    %% What makes no list there is an error here too.
+    {IsShort, Other} = case F of
+        {local, _} -> {{g_lit, true}, {call_local, L, '~range', 2, [{var, First}, {var, Last}]}};
+        _ -> {{g_bif, '>=', [{g_bif, '+', [{g_var, Last}, {g_lit, 1}]}, {g_var, First}]}, {call_ext, L, lists, seq, [{var, First}, {var, Last}]}}
+    end,
+    AreIntegers = {g_andalso, {g_bif, is_integer, [{g_var, First}]}, {g_bif, is_integer, [{g_var, Last}]}},
+    {{bind, First, AIR, {bind, Last, BIR, {case_e, L, [], [
+        {ir_clause, L, [], [[{g_andalso, AreIntegers, IsShort}]], {call_local, L, LiftName, Arity, [{var, First}, {var, Last}, AccIR | [{var, map_get(N, Env0)} || N <- FreeNames]]}},
+        {ir_clause, L, [], [], {seq, Other, AccIR}}
+    ], if_clause}}}, St6};
 
 %% List generator: P <- Src / P <:- Src
 lower_comp_loop(L, Kind, BodyEs, [{gen, list, Strict, Pat, SrcE} | RestQ], Env0, AccIR, St0) ->
@@ -2092,7 +2189,8 @@ check_module(Forms, Types, Slow, Missing) ->
         (_, File) -> File
     end, undefined, Forms),
     [result_of(FA) || Types, {function, _, F, A, _} <- Forms, FA <- [{F, A}], FA not in Silent],
-    [slow_function({F, A}, Cs) || Slow, {function, _, F, A, Cs} <- Forms, {F, A} not in Silent],
+    Methods = Slow andalso Forms.any(fun({function, _, F, _, _}) -> hd(atom_to_list(F) ++ " ") === $.; (_) -> false end),
+    [slow_function({F, A}, Methods ? without_methods(Cs) : Cs) || Slow, {function, _, F, A, Cs} <- Forms, {F, A} not in Silent],
     Ws = lists:usort(get(types_warnings)),
     [{File, [W || {F, W} <- Ws, F === File]} || File <- lists:usort([F || {F, _} <- Ws])].
 
@@ -3029,6 +3127,22 @@ slow_function({F, A}, Clauses) ->
     put(types_function, {F, A}), put(types_silent, false),
     slow_loop({atom, F}, A, Clauses),
     slow_inside(Clauses).
+
+%% List.fold(0, F) of a .ks as the lists:foldl(F, 0, List) that it is. Not .size(), that for a map or a binary costs nothing.
+-spec without_methods(T) -> T.
+without_methods({call, L, {atom, L1, F}, [Value | Args]}) ->
+    Lists = fun(Name, As) -> {call, L, {remote, L1, {atom, L1, lists}, {atom, L1, Name}}, without_methods(As)} end,
+    case {F, Args} of
+        {'.fold', [Start, Fun]} -> Lists(foldl, [Fun, Start, Value]);
+        {'.append', [_]} -> Lists(append, [Value | Args]);
+        {'.last', []} -> Lists(last, [Value]);
+        {'.nth', [N]} -> Lists(nth, [N, Value]);
+        {_, [Fun]} when F in ['.map', '.filter', '.foreach', '.flatmap', '.any', '.all', '.partition'] -> Lists(list_to_atom(tl(atom_to_list(F))), [Fun, Value]);
+        _ -> {call, L, {atom, L1, F}, without_methods([Value | Args])}
+    end;
+without_methods([H | T]) -> [without_methods(H) | without_methods(T)];
+without_methods(T) when is_tuple(T) -> list_to_tuple(without_methods(tuple_to_list(T)));
+without_methods(T) -> T.
 
 %% The loops inside the function: funs and comprehensions.
 -spec slow_inside(term()) -> ok.

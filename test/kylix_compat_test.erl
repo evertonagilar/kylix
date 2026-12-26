@@ -24,6 +24,7 @@ run() ->
         {"traditional_records", fun test_trad_records/0},
         {"otp29_native_records_eep79", fun test_native_records/0},
         {"comprehensions_otp28_otp29", fun test_comprehensions/0},
+        {"known_funs_and_loops_without_lists", fun test_known/0},
         {"maybe_else", fun test_maybe/0},
         {"ecosystem_and_metadata", fun test_ecosystem/0},
         {"otp29_stdlib_dogfood", fun test_stdlib_dogfood/0}
@@ -904,6 +905,53 @@ check_functions() ->
     {ok, {kylix_beam, Chunks}} = beam_lib:chunks("build/stage2/kylix_beam.beam", [atoms, exports, imports, attributes]),
     true = length(Chunks) =:= 4,
     N + 1.
+
+%% ===================================================================
+%% What the compiler does without a fun, a list or a copy
+%% ===================================================================
+test_known() ->
+    Src = """"
+-module(__MOD__).
+-export([funs/1, seqs/2, counts/1, bins/2, kept/1, rounds/1]).
+
+catching(F) -> try F() catch C:R when is_atom(R) -> {C, R}; C:R -> {C, element(1, R)} end.
+
+funs(X) ->
+    F = fun(A) when A > X -> {big, A - X}; (A) -> {small, X - A} end,
+    G = fun(A, {B, _}) -> A + B + X end,
+    Up = fun Loop(0, Acc) -> Acc; Loop(N, Acc) -> Loop(N - 1, [N * X | Acc]) end,
+    {F(1), F(100), G(1, {2, x}), Up(3, []), (fun(Y) -> Z = Y * X, Z + 1 end)(4), (fun() -> X end)(), is_function(F, 1), [F(Y) || Y <- [1, X, 9]],
+     catching(fun() -> G(1, no) end), catching(fun() -> (fun(a) -> 1 end)(X) end), lists:map(F, [X])}.
+
+seqs(A, B) ->
+    {[I * 2 || I <- lists:seq(A, B)], [{I, J} || I <- lists:seq(A, B), I rem 2 =:= 0, J <- lists:seq(I, B)], length([I || I <- lists:seq(A, B), I > 2]),
+     #{I => J || I <- lists:seq(A, B) && J <- lists:seq(A, B)}, << <<I>> || I <- lists:seq(A, B)>>,
+     catching(fun() -> [I || I <- lists:seq(B + 2, A)] end), catching(fun() -> [I || I <- lists:seq(A, x)] end), [I || 3 = I <- lists:seq(A, B)]}.
+
+counts(L) ->
+    {length([X || X <- L, X > 1]), [X || X <- L, X > 1] =:= [], [] =/= [X || X <- L, X > 9], length([Y || X <- L, Y <- [X, X]]), lists:sum([X * 2 || X <- L]),
+     catching(fun() -> length([X + 1 || X <- [a | L]]) end), catching(fun() -> [1 div X || X <- [0 | L]] =:= [] end), catching(fun() -> length([X || X <- L ++ b]) end)}.
+
+bins(B, N) ->
+    {<< <<(C + N)>> || <<C>> <= B>>, << <<C:3>> || <<C>> <= B>>, << <<C:5, 1:N>> || <<C>> <= B, C > $a>>, << (part(C)) || <<C>> <= B>>, << <<B/binary, C:1>> || <<C:2>> <= B>>,
+     catching(fun() -> << (list_to_atom([C])) || <<C>> <= B>> end), << <<X/float>> || X <- [N, 1.5]>>, << <<C/utf8>> || C <- [N + 300, $a]>>}.
+part(C) when C rem 2 =:= 0 -> <<C:1>>;
+part(C) -> <<C, C:4>>.
+
+%% A map that a called function saw is changed in place, and one that is in some other place is not.
+kept(M) ->
+    L = [M], V = found(n, M, 0), M1 = M#{n => V + 1}, W = maps:get(n, M1, 0), M2 = M1#{n => W + 1}, T = {M2, x}, M3 = M2#{n => found(n, M2, 0) + 1},
+    {L, M, M1, M2, M3, T, turns(5, M3), M3, catching(fun() -> maps:get(n, L, 0) end)}.
+found(K, M, D) -> case M of #{K := V} -> V; #{} -> D end.
+turns(0, M) -> M;
+turns(I, M) -> turns(I - 1, M#{n => maps:get(n, M, 0) + 1, {k, I} => found(<<"a key that is long">>, M, 0), <<"a key that is long">> => I}).
+
+rounds(X) -> {catching(fun() -> abs(X) end), catching(fun() -> round(X) end), catching(fun() -> trunc(X) end), catching(fun() -> ceil(X) end), catching(fun() -> floor(X) end), catching(fun() -> float(X) end),
+    if abs(X) > 2 -> big; true -> small end}.
+"""",
+    diff_test("t_known", Src, [{funs, [5]}, {funs, [0.5]}, {seqs, [1, 5]}, {seqs, [3, 2]}, {seqs, [-2, 1]}, {counts, [[1, 2, 3]]}, {counts, [[]]}, {bins, [<<"abcd">>, 3]}, {bins, [<<>>, 1]},
+        {kept, [#{n => 1}]}, {kept, [#{}]}, {kept, [maps:from_list([{I, I} || I <- lists:seq(1, 100)])]}] ++
+        [{rounds, [X]} || X <- [1, -3, 0, 2.5, -2.5, 0.49999999999999994, -0.0, 1.0e300, -(1 bsl 59), -(1 bsl 63), 1 bsl 80, a, 9007199254740993.0]]).
 
 %% ===================================================================
 %% 17. Dogfooding Real OTP 29 Stdlib Modules!

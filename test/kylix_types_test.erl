@@ -69,6 +69,9 @@ cases() -> [
     {"-dialyzer({nowarn_function, f/0}).\nf() -> length({a, b}).", []},
     %% Slow constructions: what copies the accumulator
     {"f(L) -> g(L, []).\ng([H | T], Acc) -> g(T, Acc ++ [H]);\ng([], Acc) -> Acc.", [{2, 29, "this '++' copies all of Acc in each turn of the loop: use [X | Acc]"}]},
+    %% The same in a .ks, where L.fold([], F) is '.fold'(L, [], F)
+    {"f(L) -> '.fold'(L, [], fun(X, Acc) -> '.append'(Acc, [X]) end).\n'.fold'(L, A, F) -> lists:foldl(F, A, L).\n'.append'(A, B) -> A ++ B.", [{1, 39, "this '++' copies all of Acc"}]},
+    {"f(L, M) -> '.map'(L, fun(X) -> {X, '.last'(M), '.size'(M)} end).\n'.map'(L, F) -> lists:map(F, L).\n'.last'(L) -> lists:last(L).\n'.size'(L) -> length(L).", [{1, 36, "lists:last/1 goes through all of M"}]},
     {"f([H | T], Acc) -> New = case H of a -> Acc; _ -> lists:append(Acc, [H]) end, f(T, New);\nf([], Acc) -> Acc.", [{1, 51, "this '++' copies all of Acc"}]},
     {"f(S, Acc) -> case g(S) of {ok, D} -> f(S, Acc ++ D); eof -> Acc end.\ng(S) -> get(S).", [{1, 47, "this '++' copies all of Acc"}]},
     {"f([H | T]) -> f(T) ++ [H];\nf([]) -> [].", [{1, 20, "this '++' copies all of the result of f/1"}]},
