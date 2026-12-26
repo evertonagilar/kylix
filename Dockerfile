@@ -66,11 +66,23 @@ FROM scratch AS otp-runtime
 COPY --from=otp-tree /kylix/build/otp/ /
 COPY --from=odbc /odbcserver /lib/odbc-2.17.3/priv/bin/odbcserver
 
-FROM rust:1-slim-trixie AS vm
+# The VM is compiled twice. The first one counts what it executes while it compiles some modules, and with these counts
+# rustc puts together what runs together: about 10% faster. On an old C library, for the package to run in more systems.
+FROM rust:1-slim-bookworm AS vm
+RUN rustup component add llvm-tools
 WORKDIR /kylix
 COPY vm/ vm/
-COPY --from=otp-runtime /lib/erts-17.1.4/ebin/ build/otp/lib/erts-17.1.4/ebin/
-RUN rustc --edition 2021 -O -C codegen-units=1 -C lto=fat vm/kylix_vm.rs -o /usr/local/bin/kylix_vm
+COPY --from=otp-runtime / build/otp/
+RUN set -e; rust() { rustc --edition 2021 -O -C codegen-units=1 -C lto=fat vm/kylix_vm.rs "$@"; }; \
+    B=build/otp/erts-17.1.4/bin; mkdir -p $B out; \
+    rust -C profile-generate=/profile -o $B/beam.smp; ln -s beam.smp $B/erlc; \
+    for m in lists gb_trees io_lib_format; do KYLIX_TARGET=64MB $B/erlc -o out build/otp/lib/stdlib-8.1.3/src/$m.erl; done; \
+    KYLIX_TARGET=8MB $B/erlc -o out build/otp/lib/stdlib-8.1.3/src/string.erl; \
+    $(rustc --print sysroot)/lib/rustlib/*/bin/llvm-profdata merge -o vm.profdata /profile; \
+    rust -C profile-use=/kylix/vm.profdata -o /usr/local/bin/kylix_vm
+
+FROM scratch AS vm-program
+COPY --from=vm /usr/local/bin/kylix_vm /
 
 FROM otp-base AS compiler
 WORKDIR /kylix

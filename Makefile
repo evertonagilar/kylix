@@ -9,6 +9,7 @@ VM_SRCS = vm/kylix_vm.rs vm/kylix_bif.rs
 ERTS = erts-17.1.4
 ERTS_LIB = lib/$(ERTS)
 OS_MON = os_mon-2.12.2
+comma := ,
 PROGRAMS = erl erlexec dyn_erl erlc escript epmd dialyzer typer kylix
 
 all: bootstrap shim vm test
@@ -58,8 +59,14 @@ build/otp/.ready: Dockerfile boot/kylix_ks.erl $(KS_SRCS) shim/compile.erl test/
 vm: otp build/kylix_vm programs
 	@./build/kylix_vm --version
 
+# FAST=1 compiles with the rustc of this computer and without the profile: half of the time, for trying a change.
 build/kylix_vm: build/otp/.ready $(VM_SRCS)
+ifdef FAST
 	$(RUSTC) --edition 2021 -O -C codegen-units=1 -C lto=fat vm/kylix_vm.rs -o $@
+else
+	docker build --target vm-program --output type=local,dest=build/vm .
+	@cp --remove-destination build/vm/kylix_vm $@ && touch $@
+endif
 
 # One executable with the names of the programs of ERTS, as busybox does.
 .PHONY: programs
@@ -306,6 +313,15 @@ test-flash: vm build/deps/.cowboy
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -eval "kylix_flash_test:run()."
 	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_template.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 100 $(OTHER) -noinput -eval "kylix_flash_test:run()."
+
+# How fast it is, against OTHER and, if there is one, the Kylix of another folder (BEFORE). Nothing else should be running.
+.PHONY: bench
+bench: vm
+	@mkdir -p build/bench/other
+	./build/otp/bin/erlc -o build/bench test/kylix_bench.erl
+	@cd build/bench && $(OTHER) -noinput -eval '{ok,_} = compile:file("../../test/kylix_bench", [{outdir,"other"}]), code:add_patha("other"), kylix_bench:run("other.bench"), halt().'
+	@$(if $(BEFORE),cd build/bench && KYLIX_TARGET=64MB $(abspath $(BEFORE))/bin/erl -noinput -eval 'kylix_bench:run("before.bench")$(comma) halt().')
+	@cd build/bench && KYLIX_TARGET=64MB ../otp/bin/erl -noinput -eval 'kylix_bench:run("kylix.bench"), kylix_bench:table(["other.bench"$(if $(BEFORE),$(comma) "before.bench")$(comma) "kylix.bench"]), halt().'
 
 # Errors found when compiling. With OTHER=<official erl>, warnings and Dialyzer are compared with it.
 .PHONY: test-types

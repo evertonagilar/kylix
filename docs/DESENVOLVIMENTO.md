@@ -6,7 +6,7 @@ Este documento é para quem altera o compilador, a VM ou as bibliotecas. Quem s�
 
 - **Docker com BuildKit** — para gerar as bibliotecas e rodar os testes com o Erlang oficial (`make test-docker`)
 - **Erlang/OTP 29+** no computador é opcional: o próprio Kylix, com `make wrapper`, faz o bootstrap
-- **Rust** (`rustc`, edition 2021) — para compilar a `kylix_vm` (zero crates externos)
+- **Rust** (`rustc`, edition 2021) — opcional, só para o `make vm FAST=1`. Sem isso a `kylix_vm` é compilada no Docker (zero crates externos)
 - `git` e `make`
 
 ## Os arquivos do projeto
@@ -57,6 +57,12 @@ make bootstrap
 
 # Compilar a Kylix VM em Rust (build/kylix_vm)
 make vm
+
+# O mesmo sem perfil, com o rustc do computador: para experimentar uma mudança
+make vm FAST=1
+
+# Medir o desempenho contra o Erlang oficial e contra outra versão do Kylix
+make bench OTHER=/usr/local/bin/erl BEFORE=build/release/kylix-1.0.1/otp
 
 # Stage-3 self-hosting: executar o compilador Kylix DENTRO da Kylix VM (ZERO erl/beam.smp)
 # e comprovar que os .beam gerados têm SHA-256 100% idênticos ao Stage 2

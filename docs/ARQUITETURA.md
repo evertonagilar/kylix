@@ -467,7 +467,7 @@ O módulo `memory`, no início do arquivo, é o único dono da memória da VM. E
 | Partida | O que acontece |
 |---|---|
 | `KYLIX_TARGET=64MB` ou `erl -target 64MB` | O alvo é o máximo que o processo ocupa, com as tabelas e bibliotecas. Ela começa com até 4 MB e cresce se precisar |
-| Sem informar nada | O mesmo, com alvo de 8 MB |
+| Sem informar nada | O mesmo, com alvo de 8 MB. Nas ferramentas que leem programas inteiros (`kylix`, `erlc`, `dialyzer` e `typer`), 64 MB |
 | `KYLIX_POOLS=N` ou `erl -pools N` | N pools de 2 MB, no mínimo 4, tomados inteiros na partida. Se não houver tudo isso disponível, a VM avisa e não inicia |
 
 **O alvo é o parâmetro mestre.** Se ele foi informado, o número de pools é ignorado. Sem unidade, o valor é em MB. O alvo é reduzido a 3/4 da memória disponível na máquina ou no contêiner, e também para caber no limite de mapeamentos do Linux. O mínimo são 512 KB de páginas. Com um alvo de 1 MB, um programa pequeno como o `kcat` do kutils ocupa cerca de 0,9 MB, sem contar o código do executável, que os processos dividem. Abaixo disso não compensa: com 256 KB de páginas, só iniciar leva 0,5 s, porque as mesmas páginas são comprimidas e lidas de volta o tempo todo.
@@ -730,26 +730,27 @@ Um mapa é uma árvore balanceada. Criar um com várias chaves de uma vez (`#{a 
 
 ### 7.5 Desempenho
 
-Medições de 25/12/2026 contra o OTP 29.2.1 com JIT, em milissegundos por teste. Valores menores são melhores. Elas servem de ordem de grandeza e variam com a máquina.
+Medições de 26/12/2026, com `make bench`, contra o OTP 29.2.1 com JIT, em milissegundos por teste. Valores menores são melhores. Elas servem de ordem de grandeza e variam com a máquina.
 
 | Teste | OTP 29 | Kylix | Kylix ÷ OTP |
 | :--- | ---: | ---: | ---: |
-| Criar e encerrar processos | 7,9 | 3,5 | 0,4 |
-| Trocar mensagens | 11,1 | 6,6 | 0,6 |
-| Mapas pequenos | 3,4 | 2,1 | 0,6 |
-| Contas com floats | 4,1 | 5,1 | 1,2 |
-| Chamar um `gen_event` | 2,8 | 3,5 | 1,2 |
-| Lançar e capturar exceção | 2,1 | 5,0 | 2,4 |
-| ETS | 0,9 | 4,6 | 5,1 |
-| Laço com inteiros | 1,0 | 5,3 | 5,3 |
-| Percorrer um binário | 0,1 | 0,7 | 7,0 |
-| `io_lib:format` | 1,4 | 9,9 | 7,1 |
-| JSON | 0,4 | 2,8 | 7,0 |
-| Listas de caracteres (`string`) | 0,3 | 2,6 | 8,7 |
+| Criar e encerrar processos | 8,0 | 3,3 | 0,4 |
+| Trocar mensagens | 11,0 | 5,9 | 0,5 |
+| Mapas pequenos | 2,5 | 1,9 | 0,7 |
+| Contas com floats | 3,9 | 4,0 | 1,0 |
+| Chamar um `gen_event` | 2,8 | 3,1 | 1,1 |
+| Lançar e capturar exceção | 2,2 | 4,6 | 2,1 |
+| ETS | 0,9 | 4,2 | 4,6 |
+| JSON | 0,5 | 2,7 | 5,9 |
+| `io_lib:format` | 1,4 | 8,6 | 6,3 |
+| Laço com inteiros | 0,9 | 6,9 | 7,4 |
+| Listas de caracteres (`string`) | 0,3 | 2,4 | 7,6 |
+| Percorrer um binário | 0,1 | 0,8 | 7,7 |
+| Somar uma lista com `lists:foldl` | 0,4 | 4,3 | 12,0 |
 
-Em 30 testes, a média geométrica é 3,9 vezes mais lento. O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte o bytecode em código de máquina (JIT) e o Kylix o interpreta.
+Em 30 testes, a média geométrica é 3,6 vezes mais lento. O Kylix ganha onde evita cópias e perde em cálculo puro, porque a BEAM oficial converte o bytecode em código de máquina (JIT) e o Kylix o interpreta.
 
-Diferenças de até 50% em um teste isolado podem não ser do código. A ordem das funções no executável muda com o nome do arquivo de saída do `rustc`, e isso já levou `maps:get` de 2,5 a 3,8 ms com a mesma fonte. Ao medir uma mudança, olhe a média.
+Diferenças de até 50% em um teste isolado podem não ser do código. A posição das funções no executável muda com qualquer alteração, e isso já levou `maps:get` de 2,5 a 3,8 ms com a mesma fonte. O perfil da seção 9 diminui esse efeito, mas `FAST=1` continua sujeito a ele. Ao medir uma mudança, olhe a média.
 
 **Quanto custa um alvo pequeno.** O ems-bus com 100 mil usuários na memória, consultado por LDAP em uma conexão. São as medianas, em milissegundos:
 
@@ -908,10 +909,12 @@ flowchart LR
 | `make bootstrap` | Traduz os fontes, e gera e compara os stages 1 e 2 |
 | `make release` | Junta tudo em `build/release/kylix-VERSÃO.tar.gz`, que roda em um Linux sem Erlang |
 | `make otp` | Recompila as bibliotecas do OTP com o Kylix, usando Docker |
-| `make vm` | Compila a VM com `rustc` em `build/kylix_vm` |
+| `make vm` | Compila a VM em `build/kylix_vm`, no Docker e com perfil. `FAST=1` usa o `rustc` do computador, sem perfil, na metade do tempo |
 | `make stage3` | Faz tudo isso e compara o stage 3 |
 
-São necessários Rust, um `erl` (o do Kylix serve, com `make wrapper`), Docker com BuildKit, `git` e `make`. Os requisitos completos e os comandos estão em [DESENVOLVIMENTO.md](DESENVOLVIMENTO.md).
+São necessários um `erl` (o do Kylix serve, com `make wrapper`), Docker com BuildKit, `git` e `make`. Rust, só para o `make vm FAST=1`. Os requisitos completos e os comandos estão em [DESENVOLVIMENTO.md](DESENVOLVIMENTO.md).
+
+**A VM é compilada duas vezes** (*profile-guided optimization*, no estágio `vm` do `Dockerfile`). A primeira conta o que executa enquanto o Kylix compila quatro módulos do OTP: três com 64 MB e um com 8 MB, para passar também pela compactação de páginas. Com essas contagens, o `rustc` põe junto o que roda junto e escolhe o que expandir no lugar da chamada. São cerca de 8% a menos de tempo nos 30 testes da seção 7.5, que não entram no perfil, e o mesmo ao compilar. O binário testado no computador é o mesmo que vai para a imagem e para o pacote.
 
 As bibliotecas de `lib/` ficam fora do bootstrap. O `make otp` as põe na árvore como a aplicação `kylix`, nesta ordem:
 
@@ -962,6 +965,7 @@ make stage3
 | `make test-ks` | Os fontes `.ks` (seção 4.4), no Kylix e no Erlang oficial |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-types` | Os erros de tipo, os avisos de desempenho e os demais avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)). Também exige que toda função de `src/` tenha `-spec` e a cumpra |
+| `make bench` | O tempo de 30 programas pequenos (seção 7.5), contra o Erlang de `OTHER=` e, com `BEFORE=pasta/otp`, contra outro Kylix, como o de um pacote. Não é uma suíte: rode com o computador parado |
 | `make dialyzer` | O compilador e as bibliotecas de `lib/` no Dialyzer oficial, que vai mais fundo do que a verificação do Kylix. Precisa do Docker e fica fora do `make test`. Rode ao mudar um tipo ou uma `-spec` |
 | `make test-valid` | O código gerado para 600 módulos do OTP passa pelo `beam_validator` oficial |
 | `make test-build` | Executáveis independentes: uma ferramenta e um serviço web ([EXECUTAVEL.md](EXECUTAVEL.md)), e as dependências declaradas com `-depends` ([DEPENDENCIAS.md](DEPENDENCIAS.md)) |

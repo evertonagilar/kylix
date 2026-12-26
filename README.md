@@ -14,7 +14,7 @@ Você pode escrever em `.erl`, o Erlang de sempre, ou em `.ks`, que é Erlang co
 
 ### Preparar
 
-Você precisa de Linux x86-64, Docker, Rust, `git` e `make`. Na pasta do Kylix, uma vez:
+Você precisa de Linux x86-64, Docker, `git` e `make`. Na pasta do Kylix, uma vez:
 
 ```bash
 make vm          # compila o Kylix
