@@ -16,3 +16,6 @@
 [submodule "test/projects/kcni"]
 	path = test/projects/kcni
 	url = git@github.com:evertonagilar/kcni.git
+[submodule "test/projects/klink"]
+	path = test/projects/klink
+	url = git@github.com:evertonagilar/klink.git
