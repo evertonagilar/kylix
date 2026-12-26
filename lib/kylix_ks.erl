@@ -609,7 +609,7 @@ query(Kind, {group, Open, Inside, _}, S0) ->
     At = place(Open),
     {Space, [_ | T]} = lists:splitwith(fun is_space/1, Inside),
     Clauses = sources(clauses(T, from, place(hd(skip(Inside))), [], false)),
-    Lines = lines(lists:flatten(text({group, {'[', []}, Inside, {']', []}}))),
+    Lines = lines(lists:flatten([text(E) || E <- Inside])),
     {Parts, Q, S2} = qualifiers(Clauses, #{order => none, group => none, take => none, select => none}, [], S0),
     #{order := Order, group := Group, take := Take, select := Select} = Q,
     {SelectAt, Selected} = case Select of none -> fail(At, "the query has no select", []); _ -> Select end,
