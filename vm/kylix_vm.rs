@@ -3057,12 +3057,16 @@ impl OrdTerm {
 }
 
 #[derive(Clone, Debug)]
-struct MapNode { key: OrdTerm, value: Term, size: usize, left: MapTree, right: MapTree }
+pub struct MapNode { key: OrdTerm, value: Term, size: usize, left: MapTree, right: MapTree }
 type MapTree = Option<Rc<MapNode>>;
 
-/// An Erlang map: a weight-balanced tree that shares what a change leaves alone with its other versions.
-#[derive(Clone, Debug, Default)]
-pub struct TermMap(MapTree);
+/// An Erlang map, in the order of its keys: its entries together while they are few, and else a weight-balanced tree
+/// that shares what a change leaves alone with its other versions.
+#[derive(Debug)]
+pub enum TermMap { Few(Vec<Entry>), Many(MapTree) }
+type Entry = (OrdTerm, Term);
+/// As in OTP.
+const FEW: usize = 32;
 
 fn map_size(t: &MapTree) -> usize { t.as_ref().map_or(0, |n| n.size) }
 
@@ -3145,12 +3149,41 @@ fn map_remove(t: &mut MapTree, key: &OrdTerm) -> Term {
     value
 }
 
+impl Default for TermMap { fn default() -> Self { TermMap::new() } }
+impl Clone for TermMap {
+    /// Who makes a copy is about to change it: there is room for one more.
+    fn clone(&self) -> Self {
+        match self {
+            TermMap::Few(v) => { let mut c = Vec::with_capacity(v.len() + 1); c.extend(v.iter().map(|(k, v)| (OrdTerm(k.0.copy()), v.copy()))); TermMap::Few(c) }
+            TermMap::Many(t) => TermMap::Many(t.clone()),
+        }
+    }
+}
+
+/// Where a key is, or its place.
+#[inline]
+fn few_find(v: &[Entry], key: &OrdTerm) -> Result<usize, usize> {
+    match key.0 {
+        // Most keys are atoms, and their order is that of their text: first those that are the same.
+        Term::Atom(a) => if let Some(i) = v.iter().position(|e| matches!(e.0.0, Term::Atom(b) if a == b)) { return Ok(i); }
+        Term::Int(n) if v.len() <= 8 => if let Some(i) = v.iter().position(|e| matches!(e.0.0, Term::Int(m) if n == m)) { return Ok(i); }
+        _ => {}
+    }
+    v.binary_search_by(|e| e.0.cmp(key))
+}
+
 impl TermMap {
-    pub fn new() -> Self { TermMap(None) }
-    pub fn len(&self) -> usize { map_size(&self.0) }
-    pub fn is_empty(&self) -> bool { self.0.is_none() }
+    pub fn new() -> Self { TermMap::Few(vec![]) }
+    pub fn len(&self) -> usize { match self { TermMap::Few(v) => v.len(), TermMap::Many(t) => map_size(t) } }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
     pub fn get(&self, key: &OrdTerm) -> Option<&Term> {
-        let mut t = &self.0;
+        let mut t = match self {
+            TermMap::Few(v) => return match key.0 {
+                Term::Atom(a) => v.iter().find(|e| matches!(e.0.0, Term::Atom(b) if a == b)).map(|e| &e.1),
+                _ => few_find(v, key).ok().map(|i| &v[i].1),
+            },
+            TermMap::Many(t) => t,
+        };
         while let Some(node) = t {
             t = match key.cmp(&node.key) {
                 Ordering::Equal => return Some(&node.value),
@@ -3173,41 +3206,65 @@ impl TermMap {
                 };
             }
         }
-        if let Some(v) = Rc::get_mut(this).and_then(|m| alone(&mut m.0, key)) { return Some(std::mem::replace(v, Term::Nil)); }
+        let own = Rc::get_mut(this).and_then(|m| match m { TermMap::Few(v) => few_find(v, key).ok().map(|i| &mut v[i].1), TermMap::Many(t) => alone(t, key) });
+        if let Some(v) = own { return Some(std::mem::replace(v, Term::Nil)); }
         this.get(key).cloned()
     }
-    pub fn insert(&mut self, key: OrdTerm, value: Term) -> Option<Term> { map_insert(&mut self.0, key, value) }
+    pub fn insert(&mut self, key: OrdTerm, value: Term) -> Option<Term> {
+        match self {
+            TermMap::Many(t) => return map_insert(t, key, value),
+            TermMap::Few(v) => match few_find(v, &key) {
+                Ok(i) => return Some(std::mem::replace(&mut v[i].1, value)),
+                Err(i) => {
+                    v.insert(i, (key, value));
+                    if v.len() > FEW { *self = TermMap::Many(map_of(v.len(), &mut std::mem::take(v).into_iter())); }
+                }
+            }
+        }
+        None
+    }
     pub fn remove(&mut self, key: &OrdTerm) -> Option<Term> {
-        if self.contains_key(key) { Some(map_remove(&mut self.0, key)) } else { None }
+        match self {
+            TermMap::Few(v) => few_find(v, key).ok().map(|i| v.remove(i).1),
+            TermMap::Many(_) if !self.contains_key(key) => None,
+            TermMap::Many(t) => {
+                let old = map_remove(t, key);
+                // Not at the limit itself, for a map that goes over it and back.
+                if map_size(t) <= FEW / 2 { *self = TermMap::Few(self.iter().map(|(k, v)| (k.clone(), v.clone())).collect()); }
+                Some(old)
+            }
+        }
     }
     pub fn iter(&self) -> MapIter<'_> { self.iter_from(0) }
     /// Without the first `skip` entries.
     pub fn iter_from(&self, mut skip: usize) -> MapIter<'_> {
-        let (mut iter, mut t) = (MapIter(vec![]), &self.0);
+        let mut t = match self {
+            TermMap::Few(v) => return MapIter { few: v[skip.min(v.len())..].iter(), nodes: vec![] },
+            TermMap::Many(t) => t,
+        };
+        let mut nodes = vec![];
         while let Some(node) = t {
             let before = map_size(&node.left);
-            if skip <= before { iter.0.push(node); t = &node.left; } else { skip -= before + 1; t = &node.right; }
+            if skip <= before { nodes.push(&**node); t = &node.left; } else { skip -= before + 1; t = &node.right; }
         }
-        iter
+        MapIter { few: [].iter(), nodes }
     }
     pub fn keys(&self) -> impl Iterator<Item = &OrdTerm> { self.iter().map(|e| e.0) }
     pub fn values(&self) -> impl Iterator<Item = &Term> { self.iter().map(|e| e.1) }
 }
 
-/// The nodes still to visit whose left side is done.
-pub struct MapIter<'a>(Vec<&'a MapNode>);
-impl<'a> MapIter<'a> {
-    fn descend(&mut self, mut t: &'a MapTree) {
-        while let Some(node) = t { self.0.push(node); t = &node.left; }
-    }
-}
+/// The entries still to visit, or the nodes whose left side is done.
+pub struct MapIter<'a> { few: std::slice::Iter<'a, Entry>, nodes: Vec<&'a MapNode> }
 impl<'a> Iterator for MapIter<'a> {
     type Item = (&'a OrdTerm, &'a Term);
     fn next(&mut self) -> Option<Self::Item> {
-        let node = self.0.pop()?;
-        self.descend(&node.right);
+        if let Some((k, v)) = self.few.next() { return Some((k, v)); }
+        let node = self.nodes.pop()?;
+        let mut t = &node.right;
+        while let Some(node) = t { self.nodes.push(node); t = &node.left; }
         Some((&node.key, &node.value))
     }
+    fn size_hint(&self) -> (usize, Option<usize>) { (self.few.len(), None) }
 }
 impl<'a> IntoIterator for &'a TermMap {
     type Item = (&'a OrdTerm, &'a Term);
@@ -3225,7 +3282,7 @@ impl FromIterator<(OrdTerm, Term)> for TermMap {
             first.dedup_by(|a, b| a.0 == b.0);
             first.reverse();
         }
-        let mut map = TermMap(map_of(first.len(), &mut first.into_iter()));
+        let mut map = if first.len() <= FEW { first.shrink_to_fit(); TermMap::Few(first) } else { TermMap::Many(map_of(first.len(), &mut first.into_iter())) };
         for (k, v) in rest { map.insert(k, v); }
         map
     }
