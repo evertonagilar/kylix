@@ -8464,6 +8464,8 @@ impl Compact {
                 }
             }
             shorten(&mut ops);
+            // A distance that does not fit, in a function of thousands of clauses, is also left to step_proc.
+            for o in &mut ops { if i16::try_from(o.to as i32).is_err() { o.to = RAISES; } }
             join(&mut ops);
             let ops: Box<[Op]> = ops.into_iter().map(Draft::pack).collect();
             let piece = self.pieces.len() as u32;

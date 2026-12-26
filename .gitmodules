@@ -7,3 +7,6 @@
 [submodule "test/projects/kylix_voting_app"]
 	path = test/projects/kylix_voting_app
 	url = git@github.com:evertonagilar/kylix_voting_app.git
+[submodule "test/projects/kkube"]
+	path = test/projects/kkube
+	url = git@github.com:evertonagilar/kkube.git

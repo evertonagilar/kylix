@@ -910,6 +910,13 @@ check_functions() ->
 %% What the compiler does without a fun, a list or a copy
 %% ===================================================================
 test_known() ->
+    %% A jump over more operations than a distance of 16 bits can say.
+    Long = [{move, {integer, I}, {x, 1 + I rem 2}} || I <- lists:seq(1, 40000)],
+    Asm = {t_far, [{f, 1}], [], #{}, [{function, f, 1, 2, [{label, 1}, {func_info, {atom, t_far}, {atom, f}, 1}, {label, 2}, {test, is_tuple, {f, 3}, [{x, 0}]}
+        | Long] ++ [{move, {x, 2}, {x, 0}}, return, {label, 3}, {move, {atom, far}, {x, 0}}, return]}], 4},
+    {ok, t_far, Far} = compile:forms(Asm, [from_asm, binary]),
+    {module, t_far} = code:load_binary(t_far, "t_far", Far),
+    [39999, far] = [apply(t_far, f, [X]) || X <- [{a}, b]],
     Src = """"
 -module(__MOD__).
 -export([funs/1, seqs/2, counts/1, bins/2, kept/1, rounds/1]).
