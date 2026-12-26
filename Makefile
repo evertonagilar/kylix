@@ -371,8 +371,8 @@ test-kutils: vm
 	$(MAKE) -C test/projects/kutils test
 	$(MAKE) -C test/projects/kutils test BUILD=build/other ERL_BIN=$(dir $(OTHER))
 
-# The crypto, zstd and TLS modules against OTHER, each one in both roles.
-.PHONY: test-crypto test-zstd test-tls
+# The crypto, zstd, socket and TLS modules against OTHER, each one in both roles.
+.PHONY: test-crypto test-zstd test-socket test-tls
 KYLIX_ERL = $(KYLIX_ROOT)/build/otp/bin/erl
 test-crypto: vm
 	@mkdir -p build/test
@@ -393,6 +393,15 @@ test-zstd: vm
 		run $(OTHER) 'compare(["zstd.other","zstd.kylix"])' && \
 		run $(KYLIX_ERL) 'leak()'
 
+test-socket: vm
+	@mkdir -p build/test
+	./build/otp/bin/erlc -o build/test test/kylix_socket_test.erl
+	@cd build/test && run() { timeout 100 $$1 -noinput -eval "kylix_socket_test:$$2."; } && \
+		run $(OTHER) 'main([run,"socket.other"])' && \
+		run $(KYLIX_ERL) 'main([run,"socket.kylix"])' && \
+		run $(OTHER) 'compare(["socket.other","socket.kylix"])' && \
+		run $(KYLIX_ERL) 'leak()'
+
 test-tls: vm
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_tls_test.erl
@@ -403,11 +412,11 @@ test-tls: vm
 
 .PHONY: test-jit
 # The same suites with machine code for all that runs, instead of only what runs a lot, and with short turns.
-JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto test-zstd test-tls test-emsbus test-kproxy test-kutils
+JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto test-zstd test-socket test-tls test-emsbus test-kproxy test-kutils
 test-jit: vm
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-tls test-helper test-grammar test-ks test-flash test-reconcile test-types test-valid test-build test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-tls test-helper test-grammar test-ks test-flash test-reconcile test-types test-valid test-build test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
