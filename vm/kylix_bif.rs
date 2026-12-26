@@ -244,7 +244,7 @@ pub fn try_bif(
             ("is_system_process", 1) | ("scheduler_wall_time", 1) => Some(Ok(b_atom(vm, false))),
             ("beamfile_module_md5", 1) => match &args[0] {
                 Term::Bin(b) if b.bit_len() % 8 == 0 => {
-                    let bytes = b.to_bytes_aligned();
+                    let bytes = b.aligned();
                     let valid = beam_chunk(&bytes, b"Code").is_some();
                     Some(Ok(if valid { Term::Bin(BinVal::from_bytes(module_md5(|tag| beam_chunk(&bytes, tag)))) } else { Term::Atom(vm.intern("undefined")) }))
                 }
@@ -253,7 +253,7 @@ pub fn try_bif(
             ("beamfile_chunk", 2) => match (&args[0], args[1].to_vec()) {
                 (Term::Bin(b), Some(name)) if b.bit_len() % 8 == 0 => {
                     let name: Vec<u8> = name.iter().filter_map(|c| if let Term::Int(c) = c { u8::try_from(*c).ok() } else { None }).collect();
-                    let bytes = b.to_bytes_aligned();
+                    let bytes = b.aligned();
                     Some(Ok(match beam_chunk(&bytes, &name) {
                         Some(chunk) => Term::Bin(BinVal::from_bytes(chunk.to_vec())),
                         None => Term::Atom(vm.intern("undefined")),
@@ -1110,15 +1110,15 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         ("binary_to_list", 3) => match (&args[0], &args[1], &args[2]) {
             (Term::Bin(b), Term::Int(i), Term::Int(j)) if b.bit_len() % 8 == 0
                 && *i > 0 && *j >= *i && *j <= (b.bit_len() / 8) as i64 => {
-                let bytes = b.to_bytes_aligned();
+                let bytes = b.aligned();
                 Ok(Term::list(bytes[*i as usize - 1..*j as usize].iter().map(|&c| Term::int(c as i128)).collect()))
             }
             _ => Err(vm.make_error("badarg")),
         },
         ("binary_to_list", 1) => match &args[0] {
             Term::Bin(b) if b.bit_len() % 8 == 0 => {
-                let bytes = b.to_bytes_aligned();
-                Ok(Term::list(bytes.into_iter().map(|x| Term::int(x as i128)).collect()))
+                let bytes = b.aligned();
+                Ok(Term::list(bytes.iter().map(|x| Term::int(*x as i128)).collect()))
             }
             _ => Err(vm.make_error("badarg")),
         },
@@ -1177,7 +1177,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         ("binary_to_integer", 1 | 2) => match (&args[0], args.get(1).unwrap_or(&Term::Int(10))) {
             (Term::Bin(b), Term::Int(base)) if b.bit_len() % 8 == 0 && (2..=36).contains(base) => {
                 let n = if b.bit_offset() % 8 == 0 { let at = b.bit_offset() / 8; BigInt::parse(&b.bytes()[at..at + b.bit_len() / 8], *base as u32) }
-                    else { BigInt::parse(&b.to_bytes_aligned(), *base as u32) };
+                    else { BigInt::parse(&b.aligned(), *base as u32) };
                 n.ok_or_else(|| vm.make_error("badarg"))
             }
             _ => Err(vm.make_error("badarg")),
@@ -2108,7 +2108,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         }
         ("binary_to_existing_atom", 1) | ("binary_to_existing_atom", 2) => match &args[0] {
             Term::Bin(b) if b.bit_len() % 8 == 0 => {
-                let s = String::from_utf8_lossy(&b.to_bytes_aligned()).to_string();
+                let s = String::from_utf8_lossy(&b.aligned()).to_string();
                 if let Some(&id) = vm.atoms.by_name.get(s.as_str()) {
                     Ok(Term::Atom(id))
                 } else { Err(vm.make_error("badarg")) }
@@ -2342,7 +2342,7 @@ pub fn collect_iolist(t: &Term, out: &mut Vec<u8>) -> Result<(), ()> {
         Term::Nil => Ok(()),
         Term::Bin(b) => {
             if b.bit_len() % 8 != 0 { return Err(()); }
-            out.extend_from_slice(&b.to_bytes_aligned());
+            out.extend_from_slice(&b.aligned());
             Ok(())
         }
         Term::Int(n) if *n >= 0 && *n <= 255 => {
@@ -2705,7 +2705,7 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
         },
         ("copy", 2) => match (&args[0], &args[1]) {
             (Term::Bin(b), Term::Int(n)) if b.bit_len() % 8 == 0 && *n >= 0 => {
-                let src = b.to_bytes_aligned();
+                let src = b.aligned();
                 let mut out = Vec::with_capacity(src.len() * (*n as usize));
                 for _ in 0..(*n as usize) { out.extend_from_slice(&src); }
                 Ok(Term::Bin(BinVal::from_bytes(out)))
@@ -2756,9 +2756,9 @@ fn decode_unicode_input(term: &Term, in_latin1: bool, out: &mut String) -> Resul
             }
         }
         Term::Bin(b) if b.bit_len() % 8 == 0 => {
-            let bytes = b.to_bytes_aligned();
+            let bytes = b.aligned();
             if in_latin1 {
-                for byte in bytes {
+                for &byte in bytes.iter() {
                     out.push(char::from(byte));
                 }
                 Ok(())
@@ -2791,7 +2791,7 @@ fn decode_unicode_input(term: &Term, in_latin1: bool, out: &mut String) -> Resul
 fn bif_unicode(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
         ("bin_is_7bit", 1) => match &args[0] {
-            Term::Bin(b) if b.bit_len() % 8 == 0 => Ok(b_atom(vm, b.to_bytes_aligned().is_ascii())),
+            Term::Bin(b) if b.bit_len() % 8 == 0 => Ok(b_atom(vm, b.aligned().is_ascii())),
             _ => Ok(b_atom(vm, false)),
         },
         ("characters_to_list", 1) | ("characters_to_list", 2) => {
@@ -3532,11 +3532,11 @@ pub fn format_term(t: &Term, atoms: &AtomTable) -> String {
             if b.bit_len() == 0 {
                 "<<>>".into()
             } else if b.bit_len() % 8 == 0 {
-                let bytes = b.to_bytes_aligned();
+                let bytes = b.aligned();
                 let printable = bytes.iter().all(|&x| (32..=126).contains(&x) || matches!(x, b'\n' | b'\r' | b'\t'));
                 if printable {
                     let mut out = String::from("<<\"");
-                    for &x in &bytes {
+                    for &x in bytes.iter() {
                         match x {
                             b'"' => out.push_str("\\\""),
                             b'\\' => out.push_str("\\\\"),
@@ -3553,7 +3553,7 @@ pub fn format_term(t: &Term, atoms: &AtomTable) -> String {
                     format!("<<{}>>", parts.join(","))
                 }
             } else {
-                let bytes = b.to_bytes_aligned();
+                let bytes = b.aligned();
                 let parts: Vec<String> = bytes.iter().map(|x| x.to_string()).collect();
                 format!("<<{}>>", parts.join(","))
             }
@@ -4531,10 +4531,10 @@ fn bif_erlang_rest(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Opti
         ("append", [_, _]) => return bif_erlang(vm, proc_idx, "++", args),
         ("subtract", [_, _]) => return bif_erlang(vm, proc_idx, "--", args),
         ("binary_to_float", [Term::Bin(b)]) if b.bit_len() % 8 == 0 =>
-            std::str::from_utf8(&b.to_bytes_aligned()).ok().and_then(strict_float).map(Term::Float),
+            std::str::from_utf8(&b.aligned()).ok().and_then(strict_float).map(Term::Float),
         ("bitstring_to_list", [Term::Bin(b)]) => {
             let whole = b.bit_len() / 8;
-            let data = b.to_bytes_aligned();
+            let data = b.aligned();
             let mut items: Vec<Term> = data[..whole].iter().map(|b| Term::int(*b as i128)).collect();
             if b.bit_len() % 8 > 0 {
                 items.push(Term::Bin(BinVal::new(vec![data[whole]], b.bit_len() % 8)));
@@ -5109,7 +5109,7 @@ pub mod file_nif {
     fn iovec(t: &Term) -> Res<Vec<u8>> {
         let mut out = vec![];
         for part in t.to_vec().ok_or(Badarg)? {
-            match part { Term::Bin(b) if b.bit_len() % 8 == 0 => out.extend(b.to_bytes_aligned()), _ => return Err(Badarg) }
+            match part { Term::Bin(b) if b.bit_len() % 8 == 0 => out.extend_from_slice(&b.aligned()), _ => return Err(Badarg) }
         }
         Ok(out)
     }
@@ -8189,7 +8189,6 @@ pub mod ets {
                 traverse(vm, proc_idx, &tab, &spec, None, back, usize::MAX, keep_row, &mut |row, r| {
                     if f == "select_count" { count += is_true(&r) as usize; } else { found.push((if keep_row { row.clone() } else { Term::Nil }, r)); }
                 });
-                let is_true = |t: &Term| matches!(t, Term::Atom(atom::TRUE));
                 let result = match f {
                     "select_count" => guard_int(count),
                     "internal_select_delete" => {
@@ -10283,12 +10282,12 @@ pub mod packet_parser {
                 _ => return Err(vm.make_error("badarg")),
             }
         }
-        let bytes = b.to_bytes_aligned();
+        let bytes = b.aligned();
         match length(kind, &bytes, max, trunc, delim, false) {
             Length::Whole(n) => {
                 let mut headers = false;
                 let term = parse(vm, kind, &bytes[..n], &mut headers).unwrap_or_else(|| data(kind.body(&bytes[..n]), true));
-                Ok(Term::tuple(vec![atom(vm, "ok"), term, data(&bytes[n..], true)]))
+                Ok(Term::tuple(vec![atom(vm, "ok"), term, Term::Bin(b.part(n * 8, b.bit_len() - n * 8))]))
             }
             Length::More(n) => {
                 let n = n.map(|n| Term::int(n as i128)).unwrap_or_else(|| atom(vm, "undefined"));
