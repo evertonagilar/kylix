@@ -349,14 +349,14 @@ mod memory {
         }
 
         #[derive(Clone, Copy)]
-        struct Seen { touched: u64, packed: u64, bytes: u64, unpacked: u64, written: u64, direct: u64, read: u64, pauses: u64, longest: u64, total: u64 }
+        struct Seen { touched: u64, packed: u64, bytes: u64, unpacked: u64, written: u64, direct: u64, read: u64, moved: u64, pauses: u64, longest: u64, total: u64 }
 
         static PAGER: Global<Pager> = Global(UnsafeCell::new(Pager {
             base: 0, fd: -1, places: null_mut(), frames: null_mut(), pools: null_mut(), active: 0, free: NOBODY, free_len: 0, most: 0, most_blocks: 0, turn: 0, waited: 0, spent: 0, since: 0, grown: 0, ready: 0, target: 0, others: OTHERS, lost: 0, gone: NOBODY, armed: 0,
             hand: 0, time: 0, seconds: 0, sp: 0, deepest: NOBODY, store: null_mut(), blocks: 0, next: null_mut(), owner: null_mut(), copy: null_mut(), used: null_mut(), spare: NOBODY, spare_len: 0,
             swap_hand: 0, scratch: null_mut(), table: null_mut(), window: null_mut(),
-            disk: Disk { fd: -1, ring: -1, sq: null_mut(), cq: null_mut(), entries: null_mut(), off: [0; 18], buffers: null_mut(), has: [NOBODY; BUFFERS], going: [false; BUFFERS], missed: [NOBODY; QUEUE], last: [0; BUFFERS], time: 0, filling: 0, filled: PART, live: null_mut(), after: null_mut(), free: NOBODY, free_len: 0, end: 0 },
-            seen: Seen { touched: 0, packed: 0, bytes: 0, unpacked: 0, written: 0, direct: 0, read: 0, pauses: 0, longest: 0, total: 0 },
+            disk: Disk { fd: -1, ring: -1, sq: null_mut(), cq: null_mut(), entries: null_mut(), off: [0; 18], buffers: null_mut(), has: [NOBODY; BUFFERS], going: [false; BUFFERS], missed: [NOBODY; QUEUE], last: [0; BUFFERS], time: 0, filling: 0, filled: PART, live: null_mut(), needed: 0, hand: 0, after: null_mut(), free: NOBODY, free_len: 0, end: 0 },
+            seen: Seen { touched: 0, packed: 0, bytes: 0, unpacked: 0, written: 0, direct: 0, read: 0, moved: 0, pauses: 0, longest: 0, total: 0 },
         }));
         /// The pager never touches the memory that it manages, so who has the lock does not fault.
         static LOCK: AtomicBool = AtomicBool::new(false);
@@ -701,6 +701,7 @@ mod memory {
                     n += 1;
                 }
                 self.seen.direct += n;
+                self.tidy(32, 3);
                 // What a deep recursion used of the stack.
                 let end = (self.sp.saturating_sub(self.base) / PAGE).saturating_sub(FIXED / PAGE) as u32;
                 if self.deepest < end && end as usize >= HEAP {
@@ -710,20 +711,57 @@ mod memory {
                 }
             }
 
+            /// Pages that change leave holes in the file. The ones that are still needed of some parts go to
+            /// another place together, and those parts are free. Some each second, and one for each part that is
+            /// written if the file has 3 times what is needed: then it goes as fast as the holes are made.
+            unsafe fn tidy(&mut self, most: usize, halves: usize) {
+                if self.disk.fd < 0 { return; }
+                for _ in 0..most {
+                    let Some(part) = self.disk.worst(halves) else { return };
+                    let from = self.disk.buffers.add(BUFFERS * PART + PAGE + SECTOR);
+                    if pread(self.disk.fd, from, PART, part as i64 * PART as i64) != PART as isize { die("cannot read the file"); }
+                    let mut at = 0;
+                    while at < PART && *self.disk.live.add(part as usize) > 0 {
+                        let [place, n] = *(from.add(at) as *const [u32; 2]);
+                        if n == 0 { break; }
+                        let (old, n) = (part * (PART / UNIT) as u32 + (at / UNIT) as u32, n as usize);
+                        // Who has it there: the entry, the compressed page, or the one in use that did not change.
+                        let e = self.entry(place);
+                        let who: *mut u32 = match kind(e) {
+                            DISK => self.places.add(place as usize) as *mut u32,
+                            PACKED => self.copy.add(e as u32 as usize),
+                            ACTIVE if (*self.frames.add(e as u32 as usize)).copy != NONE => &raw mut (*self.frames.add(e as u32 as usize)).copy as *mut u32,
+                            _ => null_mut(),
+                        };
+                        if !who.is_null() && *who == old {
+                            let (to, new) = self.disk.add(place, n);
+                            copy_nonoverlapping(from.add(at + HEAD), to, n);
+                            *who = new;
+                            self.disk.free(old, n);
+                            self.seen.moved += 1;
+                        }
+                        at += units(n) * UNIT;
+                    }
+                }
+            }
+
             /// Move a compressed page to the file, if it is not there already.
             unsafe fn write(&mut self, first: usize) {
                 let place = *self.owner.add(first);
                 let e = self.entry(place);
-                let mut slot = *self.copy.add(first);
+                let (mut slot, mut full) = (*self.copy.add(first), false);
                 if slot == NOBODY {
                     self.disk.open();
-                    let (to, at) = self.disk.add(size(e));
+                    let before = self.disk.has[self.disk.filling];
+                    let (to, at) = self.disk.add(place, size(e));
                     self.gather(first as u32, size(e), to);
                     slot = at;
+                    full = self.disk.has[self.disk.filling] != before;
                     self.seen.written += 1;
                 }
                 self.set(place, DISK | e & (WORDS | 0xff_ffff << 32) | slot as u64);
                 self.drop_chain(first as u32);
+                if full { self.tidy(1, 6); }
             }
 
             unsafe fn gather(&self, first: u32, n: usize, to: *mut u8) {
@@ -804,10 +842,10 @@ mod memory {
                 match kind(e) {
                     PACKED => {
                         let slot = *self.copy.add(e as u32 as usize);
-                        if slot != NOBODY { self.disk.free(slot); }
+                        if slot != NOBODY { self.disk.free(slot, size(e)); }
                         self.drop_chain(e as u32);
                     }
-                    DISK => self.disk.free(e as u32),
+                    DISK => self.disk.free(e as u32, size(e)),
                     _ => {}
                 }
             }
@@ -873,7 +911,11 @@ mod memory {
         const SQES: i64 = 0x1000_0000;
 
         /// Parts of the file that may be free and still take disk.
-        const SPARE: u32 = 1024;
+        const SPARE: u32 = 256;
+
+        /// What is before each page in the file: its place in memory and its size.
+        const HEAD: usize = 8;
+        fn units(n: usize) -> usize { (HEAD + n).div_ceil(UNIT) }
 
         struct Disk {
             fd: c_int,
@@ -894,8 +936,11 @@ mod memory {
             time: u32,
             filling: usize,
             filled: usize,
-            /// How many pages of each part are needed. The free ones are linked by `after`.
+            /// How many units of each part are needed, and of all of them. The free ones are linked by `after`.
             live: *mut u16,
+            needed: usize,
+            /// Where to look for parts that are nearly empty.
+            hand: u32,
             after: *mut u32,
             free: u32,
             free_len: u32,
@@ -925,7 +970,7 @@ mod memory {
                     }
                 }
                 if self.fd < 0 { die("all of them are full, and there is no file for the rest (KYLIX_SWAP=directory)"); }
-                (self.buffers, self.live, self.after) = (room(BUFFERS * PART + PAGE + SECTOR), room(PARTS), room(PARTS));
+                (self.buffers, self.live, self.after) = (room(BUFFERS * PART + PAGE + SECTOR + PART), room(PARTS), room(PARTS));
                 self.start_ring();
             }
 
@@ -955,9 +1000,10 @@ mod memory {
                 }
             }
 
-            /// Where to write a compressed page, and its place in the file.
-            unsafe fn add(&mut self, n: usize) -> (*mut u8, u32) {
-                if self.filled + n > PART {
+            /// Where to write a compressed page, and its place in the file. Before it go its place in memory and its size.
+            unsafe fn add(&mut self, page: u32, n: usize) -> (*mut u8, u32) {
+                if self.filled + units(n) * UNIT > PART {
+                    if self.filled < PART { self.buffers.add(self.filling * PART + self.filled).write_bytes(0, UNIT); }
                     let last = self.has[self.filling];
                     if last != NOBODY && *self.live.add(last as usize) == 0 { self.give_back(self.filling as u32, last); }
                     else if self.filled < PART || last != NOBODY { self.write(self.filling); }
@@ -967,9 +1013,12 @@ mod memory {
                     self.filled = 0;
                 }
                 let (i, at) = (self.filling, self.filled);
-                *self.live.add(self.has[i] as usize) += 1;
-                self.filled = (at + n).next_multiple_of(UNIT);
-                (self.buffers.add(i * PART + at), (self.has[i] as usize * (PART / UNIT) + at / UNIT) as u32)
+                *self.live.add(self.has[i] as usize) += units(n) as u16;
+                self.needed += units(n);
+                self.filled = at + units(n) * UNIT;
+                let to = self.buffers.add(i * PART + at);
+                *(to as *mut [u32; 2]) = [page, n as u32];
+                (to.add(HEAD), (self.has[i] as usize * (PART / UNIT) + at / UNIT) as u32)
             }
 
             /// Start to write a buffer. What it has can still be read from it.
@@ -1039,7 +1088,7 @@ mod memory {
             /// A compressed page. If another one of its part was needed a short time ago, the whole part is
             /// read and stays in memory for some time: pages that left together may be needed together.
             unsafe fn read(&mut self, place: u32, to: *mut u8, n: usize) {
-                let (part, at) = (place / (PART / UNIT) as u32, place as usize % (PART / UNIT) * UNIT);
+                let (part, at) = (place / (PART / UNIT) as u32, place as usize % (PART / UNIT) * UNIT + HEAD);
                 let i = self.has.iter().position(|h| *h == part);
                 if i.is_none() && !self.missed.contains(&part) {
                     self.missed[self.time as usize % QUEUE] = part;
@@ -1069,11 +1118,12 @@ mod memory {
                 if self.end as usize >= PARTS { die("the file is too big"); }
                 self.end - 1
             }
-            /// Nobody needs the page in a place.
-            unsafe fn free(&mut self, place: u32) {
+            /// Nobody needs the page in a place, with this size.
+            unsafe fn free(&mut self, place: u32, n: usize) {
                 let part = place / (PART / UNIT) as u32;
                 let live = &mut *self.live.add(part as usize);
-                *live -= 1;
+                *live -= units(n) as u16;
+                self.needed -= units(n);
                 if *live > 0 { return; }
                 match self.has.iter().position(|h| *h == part) {
                     // It gets more, or it is free when it is written.
@@ -1090,8 +1140,22 @@ mod memory {
                 // After it was much larger, the disk has its room again: a hole (2), and the same size (1).
                 if self.free_len > SPARE { fallocate(self.fd, 3, part as i64 * PART as i64, PART as i64); }
             }
-            /// Whether few pages of the part of this one are needed, so that it should become free.
-            unsafe fn sparse(&self, place: u32) -> bool { *self.live.add(place as usize / (PART / UNIT)) < (PART / PAGE / 2) as u16 }
+            /// Whether little of the part of this one is needed, so that it should become free.
+            unsafe fn sparse(&self, place: u32) -> bool { *self.live.add(place as usize / (PART / UNIT)) < (PART / UNIT / 4) as u16 }
+
+            /// The part with the least in use of the next ones, when the file has more than `halves` / 2 times what is needed.
+            unsafe fn worst(&mut self, halves: usize) -> Option<u32> {
+                let taken = (self.end - self.free_len).saturating_sub(SPARE / 2) as usize;
+                if taken * (PART / UNIT) * 2 <= halves * self.needed { return None; }
+                let mut best = (PART as u16 / UNIT as u16 / 5 * 3, NOBODY);
+                for i in 0..self.end {
+                    if i >= 64 && best.1 != NOBODY { break; }
+                    self.hand = if self.hand + 1 >= self.end { 0 } else { self.hand + 1 };
+                    let live = *self.live.add(self.hand as usize);
+                    if live > 0 && live < best.0 && !self.has.contains(&self.hand) { best = (live, self.hand); }
+                }
+                (best.1 != NOBODY).then_some(best.1)
+            }
         }
 
         trait ConcatArray { fn concat_array(&self) -> [u32; 18]; }
@@ -1641,8 +1705,8 @@ mod memory {
                 eprintln!("pools: {:.1} of {:.1} MB, after growing {grown} times", mb(active * PAGE + blocks * BLOCK), mb(most));
                 eprintln!("pools: active {:.1} MB ({:.1} free), compressed {:.1} MB ({:.1} free), file {:.0} MB{}", mb(active * PAGE), mb(free * PAGE),
                     mb(blocks * BLOCK), mb(spare * BLOCK), mb(end as usize * PART), if ring { " with io_uring" } else { "" });
-                eprintln!("pools: {} pages compressed to {:.0}%, {} uncompressed, {} written ({} for being old), {} read, {} watched and used", s.packed,
-                    s.bytes as f64 * 100.0 / (s.packed.max(1) * PAGE as u64) as f64, s.unpacked, s.written, s.direct, s.read, s.touched);
+                eprintln!("pools: {} pages compressed to {:.0}%, {} uncompressed, {} written ({} for being old), {} read, {} moved in the file, {} watched and used", s.packed,
+                    s.bytes as f64 * 100.0 / (s.packed.max(1) * PAGE as u64) as f64, s.unpacked, s.written, s.direct, s.read, s.moved, s.touched);
                 eprintln!("pools: {} pages needed, {:.0} us each, the longest {:.0} us", s.pauses, s.total as f64 / 1e3 / s.pauses.max(1) as f64, s.longest as f64 / 1e3);
             }
         }
@@ -2767,18 +2831,20 @@ impl std::hash::Hasher for IdHasher {
 pub type IdMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<IdHasher>>;
 
 pub struct AtomTable {
-    by_name: IdMap<&'static str, AtomId>,
+    /// The number of each atom, plus one, at the place that its name says or in the next ones. At most 3/4 full.
+    by_name: Vec<AtomId>,
     /// With the first 8 bytes of each name, which nearly always decide a comparison.
     by_id: Vec<(u64, &'static str)>,
-    /// The bytes of the names.
+    /// The bytes of the names, and the rest of the last block with them: one after the other, in blocks of 4 KB.
     names: usize,
+    room: &'static mut [u8],
     /// The nodes whose pids are known.
     pub nodes: dist::Nodes,
 }
 
 impl AtomTable {
     pub fn new() -> Self {
-        let mut t = Self { by_name: IdMap::default(), by_id: Vec::new(), names: 0, nodes: dist::Nodes::new(atom::NONODE) };
+        let mut t = Self { by_name: vec![0; 2048], by_id: Vec::new(), names: 0, room: &mut [], nodes: dist::Nodes::new(atom::NONODE) };
         for name in FIXED_ATOMS { t.intern(name); }
         // Pre-intern common atoms
         for name in [
@@ -2806,18 +2872,27 @@ impl AtomTable {
     }
 
     pub fn intern(&mut self, name: &str) -> AtomId {
-        if let Some(&id) = self.by_name.get(name) {
-            return id;
-        }
+        let mut at = match self.find(name) { Ok(id) => return id, Err(at) => at };
         let id = self.by_id.len() as AtomId;
-        // Atoms are never collected.
-        let name: &'static str = Box::leak(name.into());
+        if self.room.len() < name.len() { self.room = Box::leak(vec![0; name.len().max(4096)].into_boxed_slice()); }
+        let (own, rest) = std::mem::take(&mut self.room).split_at_mut(name.len());
+        self.room = rest;
+        own.copy_from_slice(name.as_bytes());
+        // SAFETY: the same bytes as those of `name`. Atoms are never collected.
+        let name: &'static str = unsafe { std::str::from_utf8_unchecked(own) };
         self.names += name.len();
         let mut start = [0; 8];
         let n = name.len().min(8);
         start[..n].copy_from_slice(&name.as_bytes()[..n]);
         self.by_id.push((u64::from_be_bytes(start), name));
-        self.by_name.insert(name, id);
+        if self.by_id.len() * 4 > self.by_name.len() * 3 {
+            self.by_name = vec![0; self.by_name.len() * 2];
+            for (i, (_, name)) in self.by_id.iter().enumerate() {
+                if let Err(at) = self.find(name) { self.by_name[at] = i as AtomId + 1; }
+            }
+            at = usize::MAX;
+        }
+        if at != usize::MAX { self.by_name[at] = id + 1; }
         ATOM_NAMES.set(self.by_id.as_ptr());
         id
     }
@@ -2828,12 +2903,26 @@ impl AtomTable {
 
     /// The memory of the table: all it has, and what is used.
     pub fn memory(&self) -> (usize, usize) {
-        let entry = std::mem::size_of::<(u64, &str)>() + std::mem::size_of::<(&str, AtomId)>();
-        (self.names + self.by_id.capacity() * entry, self.names + self.by_id.len() * entry)
+        let (entry, index) = (std::mem::size_of::<(u64, &str)>(), self.by_name.len() * std::mem::size_of::<AtomId>());
+        (self.names + self.room.len() + self.by_id.capacity() * entry + index, self.names + self.by_id.len() * entry + index)
     }
 
     pub fn lookup(&self, name: &str) -> Option<AtomId> {
-        self.by_name.get(name).copied()
+        self.find(name).ok()
+    }
+
+    /// The number of an atom, or the free place for it.
+    fn find(&self, name: &str) -> Result<AtomId, usize> {
+        let mut h = IdHasher::default();
+        std::hash::Hasher::write(&mut h, name.as_bytes());
+        let mut at = std::hash::Hasher::finish(&h) as usize & (self.by_name.len() - 1);
+        loop {
+            match self.by_name[at] {
+                0 => return Err(at),
+                id if self.by_id[id as usize - 1].1 == name => return Ok(id - 1),
+                _ => at = (at + 1) & (self.by_name.len() - 1),
+            }
+        }
     }
 }
 

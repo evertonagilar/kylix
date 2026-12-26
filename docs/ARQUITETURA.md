@@ -548,10 +548,11 @@ Um bloco nunca muda de endereço, mas a página de RAM atrás do endereço muda.
 
 A compressão tem dois modos. O primeiro (`compress_words`) olha palavras de 8 bytes, porque quase tudo na VM são termos, ponteiros e código: um código de 4 bits diz em que cada palavra se parece com as anteriores. Se o resultado passa de 60% da página, o segundo, no estilo LZ4, também é tentado. Nas páginas do barramento, sobram em média 40% do tamanho.
 
-Duas regras poupam o disco:
+Três regras poupam o disco:
 
 - **Uma página lida do arquivo não é gravada de novo enquanto não muda.** Ela volta protegida contra escrita, e a cópia no arquivo continua valendo (`Frame::copy`).
 - **A leitura começa pequena.** Primeiro são lidos só os setores da página pedida. Se outra página da mesma parte for pedida logo depois, a parte inteira é lida e fica em memória.
+- **O arquivo é compactado** (`Pager::tidy`). Uma página que muda deixa um buraco na parte onde estava, e a parte só fica livre quando nenhuma das suas páginas é mais necessária. Por isso, se o arquivo passa de 1,5 vez o necessário, a cada segundo até 32 partes quase vazias têm suas páginas levadas para outro lugar. Se passa de 3 vezes, isso também acontece a cada parte gravada, no ritmo em que os buracos surgem. Cada página no arquivo tem antes dela 8 bytes que dizem de quem ela é. Com 60 mil linhas trocadas 600 mil vezes ao acaso, o arquivo fica em 41 MB em vez de 61, no mesmo tempo. Até 8 MB de partes livres ficam guardados para reuso, e o resto volta para o disco.
 
 **Por que não há leitura antecipada.** Um banco de dados lê os próximos blocos antes de serem pedidos, porque suas varreduras seguem a ordem do arquivo. Isso foi testado aqui: ao pedir uma parte vizinha de outra recente, a VM lia 4 partes de uma vez, com 24 partes em memória em vez de 6. Percorrer uma tabela de 200 mil linhas com 8 MB caiu de 535 para 354 ms, mas ler ao acaso ficou cerca de 5% mais lento, e a carga de usuários do ems-bus andou a metade no mesmo tempo. O arquivo tem as páginas na ordem em que saíram da memória, que só às vezes é a ordem de uso, e as partes trazidas à toa tiram o lugar de outras. Um login com 8 MB faz só umas 5 leituras de disco: o tempo dele está em compactar e descompactar.
 

@@ -1,5 +1,5 @@
 -module(kylix_vm_test).
--export([main/1, run/0, pools_child/0, target_child/0, programs_child/0, machine_code_child/0, descriptor_child/0, undefined_function/3, ring_node/2, twice_of/1,
+-export([main/1, run/0, pools_child/0, file_child/0, target_child/0, programs_child/0, machine_code_child/0, descriptor_child/0, undefined_function/3, ring_node/2, twice_of/1,
          init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2,
          sup_init/1, worker_start/1]).
 
@@ -45,6 +45,7 @@ run(Wanted) ->
         {huge_terms, fun test_huge_terms/0},
         {memory_limit, fun test_memory_limit/0},
         {pools, fun test_pools/0},
+        {atoms, fun test_atoms/0},
         {detached, fun test_detached/0},
         {target, fun test_target/0},
         {binary_parts, fun test_binary_parts/0},
@@ -913,6 +914,29 @@ test_pools() ->
     Out = os:cmd("KYLIX_POOLS_REPORT=1 " ++ Erl ++ " -pools 8 -pa " ++ filename:dirname(code:which(?MODULE)) ++ " -noinput -run kylix_vm_test pools_child 2>&1"),
     {match, [Written]} = re:run(Out, "the same\\n(?s).* (\\d+) written", [{capture, all_but_first, list}]),
     true = list_to_integer(Written) > 0,
+    %% Pages that change leave holes in the file, and what is still needed goes to another place in it.
+    Small = os:cmd("KYLIX_POOLS_REPORT=1 " ++ Erl ++ " -target 2MB -pa " ++ filename:dirname(code:which(?MODULE)) ++ " -noinput -run kylix_vm_test file_child 2>&1"),
+    {match, [Moved]} = re:run(Small, "the same\\n(?s).* (\\d+) moved", [{capture, all_but_first, list}]),
+    true = list_to_integer(Moved) > 0,
+    ok.
+
+file_child() ->
+    T = ets:new(t, []),
+    Row = fun(I, V) -> {I, << <<(erlang:phash2({I, V, J})):32>> || J <- lists:seq(1, 200) >>} end,
+    [ets:insert(T, Row(I, I rem 3)) || I <- lists:seq(1, 8000)],
+    Last = maps:from_list([begin I = erlang:phash2({K, x}, 8000) + 1, ets:insert(T, Row(I, K)), {I, K} end || K <- lists:seq(1, 12000)]),
+    true = lists:all(fun(I) -> ets:lookup(T, I) =:= [Row(I, maps:get(I, Last, I rem 3))] end, lists:seq(1, 8000)),
+    io:format("the same~n"),
+    halt().
+
+%% Many atoms: each name has one, and it is found again after the table grows.
+test_atoms() ->
+    Names = [iolist_to_binary(["kylix atom ", integer_to_binary(I), lists:duplicate(I rem 230, $x)]) || I <- lists:seq(1, 6000)] ++ [<<(binary:copy(<<"é"/utf8>>, 255))/binary>>, <<>>],
+    Atoms = [binary_to_atom(N) || N <- Names],
+    Atoms = [binary_to_existing_atom(N) || N <- Names],
+    Names = [atom_to_binary(A) || A <- Atoms],
+    6002 = length(lists:usort(Atoms)),
+    badarg = try binary_to_existing_atom(<<"kylix atom ", "0">>) catch error:E -> E end,
     ok.
 
 %% A program in the background, asked for in the arguments or in ERL_FLAGS.
