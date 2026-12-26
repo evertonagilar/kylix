@@ -362,7 +362,48 @@ ler_tudo(Path) ->
 
 ---
 
-## 7. Critérios de design (o que ficou de fora de propósito)
+## 7. Diretiva `safecall` (funções de fronteira sem exceção)
+
+Inspirada na diretiva `safecall` do Delphi (usada em fronteiras de DLL/COM para converter exceções em códigos de retorno), a diretiva `safecall` no `.ks` garante que a função nunca propague exceções, devolvendo sempre **`{ok, Valor} | {error, Reason}`**.
+
+### Exemplos concretos
+
+```erlang
+%% .ks
+-spec ler_numero(binary()) -> {ok, integer()} | {error, term()}.
+ler_numero(Bin) safecall ->
+    binary_to_integer(Bin).
+
+-spec ler_config(file:filename()) -> {ok, map()} | {error, term()}.
+ler_config(Path) safecall ->
+    {ok, Bin} = file:read_file(Path),
+    json:decode(Bin).
+```
+
+**Gerado em `.erl`:**
+```erlang
+-spec ler_numero(binary()) -> {ok, integer()} | {error, term()}.
+ler_numero(Bin) ->
+    try
+        case binary_to_integer(Bin) of
+            {ok, _} = Ok     -> Ok;
+            {error, _} = Err -> Err;
+            Valor            -> {ok, Valor}
+        end
+    catch
+        _:Reason -> {error, Reason}
+    end.
+```
+
+### Detalhes e boas práticas
+
+- **Sem embrulhar duas vezes:** se o corpo já devolveu `{ok, X}` ou `{error, E}`, o resultado passa direto (não vira `{ok, {ok, X}}`).
+- **Integração com `-spec`:** como `Reason` em uma exceção Erlang pode ser um átomo (`badarg`, `enoent`) ou uma tupla (`{badmatch, ...}`, `{badkey, ...}`), o tipo de retorno compatível com o verificador de tipos do Kylix é `{ok, Tipo} | {error, term()}`.
+- **Use nas fronteiras, não em tudo:** na lógica interna de processos OTP supervisionados, vale a filosofia *"Let it crash"* do Erlang (deixar bugs derrubarem o processo para o supervisor reiniciar limpo e registrar o *stack trace*). O `safecall` é ideal para fronteiras externas: handlers HTTP (`kylix_flash`), leitura de JSON/arquivos, parsers e adaptadores externos.
+
+---
+
+## 8. Critérios de design (o que ficou de fora de propósito)
 
 Para manter o `.ks` legível, previsível e fiel ao Erlang, registramos também o que foi avaliado e **descartado**:
 
