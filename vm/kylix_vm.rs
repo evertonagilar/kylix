@@ -9952,14 +9952,30 @@ mod jit {
                     }
                     Do::Select if register(o.a()) => {
                         let s = &c.selects[o.b as usize];
-                        if s.keys.len() <= 8 && s.keys.iter().all(|k| *k as i32 as i64 == *k) && branches && s.to.iter().all(|t| *t != RAISES) {
+                        if s.keys.len() <= 64 && s.keys.iter().all(|k| *k as i32 as i64 == *k) && branches && s.to.iter().all(|t| *t != RAISES) {
                             (f.n[0], f.n[1]) = (off(o.a()), if s.atoms { kind::ATOM } else { kind::INT } as i64);
                             m.put("is_kind", y(o.a()), f);
-                            for (k, to) in s.keys.iter().zip(&s.to) {
+                            if s.keys.len() > 8 {
+                                // They are in order: half of them go away with each one.
+                                let (base, at) = Maker::place(o.a());
+                                if s.atoms { m.mem(false, &[0x8b], 11, base, at + 4); } else { m.load(11, base, at + 8); }
+                                let mut left = vec![(0, s.keys.len(), None)];
+                                while let Some((from, to, who)) = left.pop() {
+                                    if let Some(who) = who { let here = m.buf.len(); m.patch(who, here); }
+                                    let half = from + (to - from) / 2;
+                                    if from == to { m.jump(index(i, o.jump()) as u32); continue; }
+                                    m.buf.extend([if s.atoms { 0x41 } else { 0x49 }, 0x81, 0xfb]);
+                                    m.buf.extend((s.keys[half] as i32).to_le_bytes());
+                                    m.fails(4, &Fill { fail: index(i, s.to[half]) as u32, ..f });
+                                    let mut before = vec![];
+                                    if from < half { m.other(if s.atoms { 2 } else { 12 }, &mut before); left.push((from, half, Some(before[0]))); }
+                                    left.push((half + 1, to, None));
+                                }
+                            } else { for (k, to) in s.keys.iter().zip(&s.to) {
                                 (f.n[1], f.fail) = (*k, index(i, *to) as u32);
                                 m.put(if s.atoms { "to_atom" } else { "to_int" }, y(o.a()), f);
                             }
-                            m.jump(index(i, o.jump()) as u32);
+                            m.jump(index(i, o.jump()) as u32); }
                         } else { m.share("select", y(o.a()), 0, Other::One, false); }
                         follows = false;
                     }
