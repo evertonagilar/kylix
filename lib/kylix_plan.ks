@@ -104,7 +104,7 @@ numbers() ->
     #{element(1, Row) => element(Column, Row) || Row <- [
         {read, 0, 63}, {write, 1, 64}, {close, 3, 57}, {openat, 257, 56}, {dup3, 292, 24}, {fcntl, 72, 25}, {ioctl, 16, 29},
         {chdir, 80, 49}, {fchdir, 81, 50}, {chroot, 161, 51}, {pivot_root, 155, 41}, {mount, 165, 40}, {umount2, 166, 39},
-        {mkdirat, 258, 34}, {mknodat, 259, 33}, {symlinkat, 266, 36}, {unlinkat, 263, 35}, {fchmodat, 268, 53}, {fchownat, 260, 54}, {umask, 95, 166},
+        {mkdirat, 258, 34}, {mknodat, 259, 33}, {symlinkat, 266, 36}, {unlinkat, 263, 35}, {fchmodat, 268, 53}, {fchownat, 260, 54}, {umask, 95, 166}, {lsetxattr, 189, 6}, {utimensat, 280, 88},
         {unshare, 272, 97}, {setns, 308, 268}, {sethostname, 170, 161}, {setsid, 112, 157}, {prctl, 157, 167}, {prlimit64, 302, 261},
         {capset, 126, 91}, {setgroups, 116, 159}, {setresgid, 119, 149}, {setresuid, 117, 147}, {seccomp, 317, 277},
         {socket, 41, 198}, {bind, 49, 200}, {listen, 50, 201}, {connect, 42, 203}, {sendto, 44, 206}, {recvfrom, 45, 207}, {setsockopt, 54, 208},
