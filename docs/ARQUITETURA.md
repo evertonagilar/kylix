@@ -24,7 +24,7 @@ O Kylix tem três partes. As duas primeiras funcionam juntas ou separadas:
 
 - **Um compilador de Erlang**, escrito em Erlang. Ele gera arquivos `.beam`, o mesmo formato do compilador oficial. Os `.beam` rodam tanto no Erlang oficial quanto na VM do Kylix.
 - **Uma máquina virtual**, a Kylix VM, escrita em Rust sem nenhuma dependência externa. Ela executa arquivos `.beam`, inclusive os gerados pelo `erlc` oficial.
-- **Ferramentas e bibliotecas para escrever programas**, em `lib/`: o formato de fonte `.ks`, o comando `kylix`, que cria executáveis, o microframework web `kylix_flash` e os geradores de leitores e de textos.
+- **Ferramentas e bibliotecas para escrever programas**, em `lib/`: o formato de fonte `.ks`, o comando `kylix`, que cria executáveis, o microframework web `kylix_flash`, a biblioteca de controladores `kylix_reconcile` e os geradores de leitores e de textos.
 
 Um programa pode ser escrito em dois formatos, que convivem no mesmo projeto:
 
@@ -98,7 +98,7 @@ flowchart TD
 | [`src/kylix_beam.ks`](../src/kylix_beam.ks) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
 | [`lib/kylix_ks.ks`](../lib/kylix_ks.ks) | Tradução de `.ks` para Erlang (seção 4.4) |
 | [`lib/kylix_build.ks`](../lib/kylix_build.ks) | O comando `kylix`: `build` cria executáveis e `erl` traduz fontes ([EXECUTAVEL.md](EXECUTAVEL.md)) |
-| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template` e `kylix_flash`: leitores, textos e sites ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md)) |
+| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash` e `kylix_reconcile`: leitores, textos, sites e controladores ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md)) |
 | [`src/kylix_boot.ks`](../src/kylix_boot.ks) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
 | [`src/kylix_helper.ks`](../src/kylix_helper.ks) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
 | [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
@@ -1147,6 +1147,7 @@ make stage3
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
 | `make test-ks` | Os fontes `.ks` (seção 4.4), no Kylix e no Erlang oficial |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
+| `make test-reconcile` | O `kylix_reconcile`: uma regra por teste, e mil chaves com falhas ao acaso, no Kylix e no Erlang oficial ([RECONCILE.md](RECONCILE.md)) |
 | `make test-types` | Os erros de tipo, os avisos de desempenho e os demais avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)). Também exige que toda função de `src/` tenha `-spec` e a cumpra |
 | `make test-jit` | As suítes de compatibilidade, BIFs, fuzz, rede e projetos com código de máquina para tudo (seção 7.6). Fica fora do `make test`, que já usa o JIT no modo normal |
 | `make bench` | O tempo de 30 programas pequenos (seção 7.5), contra o Erlang de `OTHER=` e, com `BEFORE=pasta/otp`, contra outro Kylix, como o de um pacote. Não é uma suíte: rode com o computador parado |

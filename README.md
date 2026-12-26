@@ -270,6 +270,7 @@ Para desfazer, apague os cinco links de `~/.local/bin` e o link `~/.local/lib/er
 | :--- | :--- |
 | [A linguagem `.ks`](docs/SINTAX_SUGAR.md) | [Manual de arquitetura](docs/ARQUITETURA.md) |
 | [Sites com `kylix_flash`](docs/FLASH.md) | [Desenvolver o Kylix](docs/DESENVOLVIMENTO.md) |
+| [Controladores com `kylix_reconcile`](docs/RECONCILE.md) | |
 | [Bibliotecas e versões](docs/DEPENDENCIAS.md) | [Como o executável funciona](docs/EXECUTAVEL.md) |
 | [Tipos e avisos](docs/TIPOS.md) | [Como as listas são guardadas](docs/LISTAS.md) |
 | [Gramáticas](docs/GRAMATICA.md) | |
