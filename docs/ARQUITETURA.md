@@ -986,6 +986,7 @@ As NIFs seguem outro caminho. Ao decodificar um módulo listado em `NIF_LIBS`, c
 | `regex` | Motor de expressões regulares do módulo `re` |
 | `zlib_nif` | Compressão |
 | `crypto_nif` | O NIF de `crypto`: hashes, MAC, cifras, chaves públicas e números aleatórios, pela `libcrypto` do sistema |
+| `zstd_nif` | O NIF de `zstd`, pela `libzstd` do sistema. Contextos e dicionários são recursos: saem quando ninguém mais os usa |
 | `tty_nif` | Terminal interativo |
 
 ### 8.4 Distribuição
@@ -1248,7 +1249,8 @@ O `run_compact` usa ponteiros sem verificação de limites. Ele depende de três
 Limites que convém conhecer:
 
 - `crypto`, `ssl` e `https` precisam da `libcrypto.so.3` no sistema.
-- `socket`, `net`, `zstd` e SCTP não são suportados. `gen_tcp` e `gen_udp` funcionam.
+- `zstd` precisa da `libzstd.so.1` no sistema. Ela é aberta no primeiro uso, como a `libcrypto`.
+- `socket`, `net` e SCTP não são suportados. `gen_tcp` e `gen_udp` funcionam.
 - A distribuição sobre TLS não foi testada.
 - `trace` e `seq_trace` não são suportados.
 - A memória de átomos não é devolvida, como no Erlang oficial.

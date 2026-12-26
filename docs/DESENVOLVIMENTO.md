@@ -234,7 +234,8 @@ prioridade sobre `-pa`. Também são recompilados `asn1`, `public_key`, `os_mon`
 `xmerl`, `syntax_tools`, `compiler`, `odbc` e os módulos Erlang do ERTS (`erlang`,
 `prim_file`, `zlib` e outros), sem casos próprios na suíte de conformidade.
 A presença de um módulo não garante que suas funções nativas existam na VM.
-O módulo `zstd` acompanha a biblioteca, mas fica fora da suíte porque não carrega.
+O módulo `zstd` precisa da `libzstd.so.1` do sistema e tem a própria comparação com
+o Erlang oficial, `make test-zstd`.
 
 Cada módulo tem um arquivo em `test/otp/<aplicação>/<módulo>.terms`.
 O build confere as assinaturas dos arquivos contra as exportações da versão
