@@ -24,6 +24,7 @@ run() ->
         {"traditional_records", fun test_trad_records/0},
         {"otp29_native_records_eep79", fun test_native_records/0},
         {"comprehensions_otp28_otp29", fun test_comprehensions/0},
+        {"generators_that_skip_and_zip", fun test_skips/0},
         {"known_funs_and_loops_without_lists", fun test_known/0},
         {"maybe_else", fun test_maybe/0},
         {"ecosystem_and_metadata", fun test_ecosystem/0},
@@ -909,6 +910,86 @@ check_functions() ->
 %% ===================================================================
 %% What the compiler does without a fun, a list or a copy
 %% ===================================================================
+%% What a generator does with what does not match, by itself and with others (&&).
+test_skips() ->
+    diff_test("t_skips", """
+-module(__MOD__).
+-compile([nowarn_shadow_vars, nowarn_unused_vars]).
+-export([r/0]).
+t(F) -> try F() catch C:E -> {C, E} end.
+r() -> B = id(<<1,2,3,1,4,5>>), L = id([a,b,c]), M = id(#{x => 1, y => 2}), S = id(8), One = id(1),
+ [
+ {1, t(fun() -> [X || <<1:8, X:8>> <= B] end)},
+ {2, t(fun() -> [X || <<X:8, 1:8>> <= B] end)},
+ {3, t(fun() -> [X || <<1:8, X:8, _:8>> <= B] end)},
+ {4, t(fun() -> [X || <<1:8, X:S>> <= B] end)},
+ {5, t(fun() -> [X || <<N:8, X:N/binary>> <= B] end)},
+ {6, t(fun() -> [X || <<2:4, X:4>> <= B] end)},
+ {7, t(fun() -> [X || <<1:8, X:8>> <:= B] end)},
+ {8, t(fun() -> [X || <<X:16>> <:= B] end)},
+ {9, t(fun() -> [X || <<X:32>> <:= B] end)},
+ {10, t(fun() -> [X || <<X:32>> <= B] end)},
+ {11, t(fun() -> [X || <<One:8, X:8>> <= B] end)},
+ {12, t(fun() -> [X || <<N:8, N:8, X:8>> <= <<1,1,2,3,4,5,6,6,7>>] end)},
+ {13, t(fun() -> [X || <<X:32/float>> <= <<1.0:32/float, 16#7FC00000:32, 2.0:32/float>>] end)},
+ {14, t(fun() -> [X || <<X/utf8>> <= <<"ab", 255, "c">>] end)},
+ {15, t(fun() -> << <<X>> || <<1:8, X:8>> <= B >> end)},
+ {16, t(fun() -> #{X => 1 || <<1:8, X:8>> <= B} end)},
+ {17, t(fun() -> [X || <<X:8, "z">> <= <<"azbzcycz">>] end)},
+ {18, t(fun() -> [X || <<X:2/binary, 3:8>> <= <<1,2,3,1,2,4,5,6,3>>] end)},
+ {20, t(fun() -> [X || <<N:8, 9:N, X:8>> <= <<8,9,1,8,8,2,8,9,3>>] end)},
+ {31, t(fun() -> [{X, Y} || <<X:16>> <= B && Y <- L] end)},
+ {32, t(fun() -> [{X, Y} || <<1:8, X:8>> <= B && Y <- L] end)},
+ {33, t(fun() -> [{X, Y} || <<X:16>> <= B && Y <- [a, b]] end)},
+ {34, t(fun() -> [{X, Y} || <<X:16>> <= B && Y <- [a, b, c, d]] end)},
+ {35, t(fun() -> [{X, Y} || <<X:16>> <= B && b = Y <- L] end)},
+ {36, t(fun() -> [{X, Y} || <<X:32>> <= B && Y <- [a]] end)},
+ {37, t(fun() -> [{X, Y} || <<X:32>> <= B && Y <- [a, b]] end)},
+ {38, t(fun() -> [{X, Y} || <<X:16>> <:= B && Y <- L] end)},
+ {39, t(fun() -> [{X, Y} || <<1:8, X:8>> <:= B && Y <- L] end)},
+ {40, t(fun() -> [{X, Y} || <<X:16>> <= B && b = Y <:- L] end)},
+ {41, t(fun() -> [{X, Y} || <<X:16>> <= B && <<Y:8>> <= <<1,2,3>>] end)},
+ {42, t(fun() -> [{X, Y} || <<X:16>> <= B && <<1:4, Y:4>> <= <<16#11,2,16#13>>] end)},
+ {43, t(fun() -> [{X, Y, K} || <<X:24>> <= B && Y := K <- M] end)},
+ {44, t(fun() -> [{X, Y, K} || <<X:24>> <= B && Y := 2 = K <- M] end)},
+ {45, t(fun() -> [{X, Y, K} || <<X:24>> <= B && Y := 2 = K <:- M] end)},
+ {46, t(fun() -> [{X, Y} || <<X:32>> <:= B && Y <- [a]] end)},
+ {47, t(fun() -> << <<X, Y>> || <<X:8>> <= B && Y <- lists:seq(1, 6) >> end)},
+ {48, t(fun() -> [{X, Y} || <<X:16>> <= B && Y <- L, X > 300] end)},
+ {49, t(fun() -> [{X, Y} || X <- [1,2] && Y <- [1,2,3]] end)},
+ {50, t(fun() -> [{X, Y} || X <- a && Y <- [1]] end)},
+ {51, t(fun() -> [{X, Y} || <<X:8>> <= a && Y <- [1]] end)},
+ {52, t(fun() -> [X || <<X:8>> <= a] end)},
+ {53, t(fun() -> [{X, Y} || <<X:16>> <= <<1,2>> && Y <- [1|2]] end)},
+ {54, t(fun() -> [{X, Y} || <<X:16>> <= <<1,2,3>> && Y <:- [1]] end)},
+ {55, t(fun() -> [{X, Y} || <<X:16>> <= <<1,2,3>> && Y <:- [1,2]] end)},
+ {56, t(fun() -> [{X, Y} || {a, X} <- [{a,1},{b,2},{a,3}] && Y <:- [1,2,3]] end)},
+ {57, t(fun() -> [{X, Y} || {a, X} <:- [{a,1},{b,2},{a,3}] && Y <- [1,2,3]] end)},
+ {58, t(fun() -> [{X, Y} || <<X:16>> <= <<1>> && <<Y:16>> <= <<1,2>>] end)},
+ {59, t(fun() -> [{X, Y} || <<X:8>> <= a && Y <- []] end)},
+ {60, t(fun() -> [{X, Y} || <<X:16>> <= <<1>> && <<Y:16>> <= <<2>>] end)},
+ {61, t(fun() -> [{X, Y} || X := Y <- a && _ <- [1]] end)},
+ {62, t(fun() -> [{X, Y} || {X, 1} := Y <- maps:iterator(#{{a,1} => 1, {b,2} => 2}, ordered) && _ <- [1,2]] end)},
+ {63, t(fun() -> [{X, Y} || X := Y <- M && _ <- [1]] end)},
+ {64, t(fun() -> [{X, Y} || X := Y <- M && _ <- [1,2,3]] end)},
+ {65, t(fun() -> [{X, Y} || {a, X} <- [{b,1},{a,2}] && {a, Y} <:- [{a,1},{b,1}]] end)},
+ {66, t(fun() -> [{X, Y} || {a, X} <- [{b,1},{a,2}] && {a, Y} <:- [{b,1},{a,1}]] end)},
+ {67, t(fun() -> [{X, Y} || <<1:8, X:8>> <= <<3>> && Y <- []] end)},
+ {68, t(fun() -> [{X, Y, Z} || <<N:4, X:N>> <= <<4:4, 5:4, 8:4, 9, 0:4>> && Y <- [a, b, c] && <<Z:2/binary, "|">> <= <<"ab|cde|fg|">>] end)},
+ {69, t(fun() -> [X || <<X:8>> <:= a] end)},
+ {70, t(fun() -> [X || <<$a:16, $b:16, X:8>> <= <<"a":16,"c":16,1,"ab":16,2>>] end)},
+ {71, t(fun() -> [X || <<"é"/utf8, X:8>> <= <<"éa"/utf8, "êb"/utf8, "éc"/utf8>>] end)},
+ {74, t(fun() -> [X || <<-1:8/signed, X:8>> <= <<2,2,255,3>>] end)},
+ {75, t(fun() -> [X || <<1.5:32/float, X:8>> <= <<2.0:32/float,2,1.5:32/float,3>>] end)},
+ {76, t(fun() -> [X || <<X:8, _:8, X:8>> <= <<1,2,1,3,4,5,6,7,6>>] end)},
+ {77, t(fun() -> [{X,Y} || <<X:8, 1:8>> <= B, Y <- [X]] end)}
+ ].
+
+id(X) -> X.
+
+""", [{r, []}]).
+
+
 test_known() ->
     %% A jump over more operations than a distance of 16 bits can say.
     Long = [{move, {integer, I}, {x, 1 + I rem 2}} || I <- lists:seq(1, 40000)],

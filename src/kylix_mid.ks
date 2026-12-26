@@ -1407,19 +1407,7 @@ lower_comp_loop(L, Kind, BodyEs, [{gen, map, Strict, {map_kv, KPat, VPat}, SrcE}
         body => {case_e, L, [NextCall], Clauses, case_clause}
     },
     St13 = add_lifted(LiftFn, St12#{next_var => SavedNV}),
-    %% Check Src is map or valid map iterator; call maps:iterator(Src) if map
-    {SrcV, St14} = fresh_var(St13),
-    InitIter = {bind, SrcV, SrcIR,
-        {case_e, L, [{call_ext, L, erlang, is_map, [{var, SrcV}]}], [
-            {ir_clause, L, [{p_lit, true}], [],
-             {call_ext, L, maps, iterator, [{var, SrcV}]}},
-            {ir_clause, L, [{p_lit, false}], [],
-             {case_e, L, [{call_ext, L, maps, is_iterator_valid, [{var, SrcV}]}], [
-                 {ir_clause, L, [{p_lit, true}], [], {var, SrcV}},
-                 {ir_clause, L, [{p_lit, false}], [],
-                  {call_ext, L, erlang, error, [{tuple, [{lit, bad_generator}, {var, SrcV}]}]}}
-             ], case_clause}}
-        ], case_clause}},
+    {InitIter, St14} = map_iterator(L, SrcIR, St13),
     {{call_local, L, LiftName, 2 + length(FreeVals), [InitIter, AccIR | FreeVals]}, St14};
 
 %% Binary generator: <<Segs>> <= Bin / <<Segs>> <=:- Bin
@@ -1434,28 +1422,24 @@ lower_comp_loop(L, Kind, BodyEs, [{gen, bin, Strict, {bin, BL, Segs}, SrcE} | Re
     {AccP, St5} = fresh_var(St4),
     {FreePs, St6} = fresh_vars(length(FreeNames), St5),
     LiftEnv0 = FreeNames.zip(FreePs).to_map(),
-    {RestBinV, St7} = fresh_var(St6),
-    RestSeg = {bin_elem, BL, {var, BL, '__kylix_brest'}, default, [bitstring]},
+        RestSeg = {bin_elem, BL, {var, BL, '__kylix_brest'}, default, [bitstring]},
     FullPatAST = {bin, BL, Segs ++ [RestSeg]},
-    {PatIR, PatEnv, St8} = lower_pat(FullPatAST, shadow([FullPatAST], LiftEnv0), St7),
+    {PatIR, PatEnv, St8} = lower_pat(FullPatAST, shadow([FullPatAST], LiftEnv0), St6),
     LiftEnv1 = visible(PatEnv),
     RestId = maps:get('__kylix_brest', LiftEnv1),
     {NextAccIR, St9} = lower_comp_loop(L, Kind, BodyEs, RestQ, LiftEnv1.remove('__kylix_brest'), {var, AccP}, St8),
     RecCall = {call_local, L, LiftName, 2 + length(FreePs), [{var, RestId}, NextAccIR | [{var, FP} || FP <- FreePs]]},
-    EndClause = case Strict of
-        relaxed ->
-            {ir_clause, L, [{p_wild}], [], {var, AccP}};
-        strict ->
-            {ir_clause, L, [{p_lit, <<>>}], [], {var, AccP}}
+    {SkipClauses, St10} = case Strict === relaxed ? skipped(Segs) : none of
+        none -> {[], St9};
+        Skipped ->
+            SkipAST = {bin, BL, Skipped ++ [RestSeg]},
+            {SkipIR, SkipEnv, St9a} = lower_pat(SkipAST, shadow([SkipAST], LiftEnv0), St9),
+            {[{ir_clause, L, [SkipIR], [], {call_local, L, LiftName, 2 + length(FreePs), [{var, maps:get('__kylix_brest', SkipEnv)}, {var, AccP} | [{var, FP} || FP <- FreePs]]}}], St9a}
     end,
-    FailClauses = case Strict of
-        relaxed -> [EndClause];
-        strict ->
-            [EndClause,
-             {ir_clause, L, [{p_var, RestBinV}], [],
-              {call_ext, L, erlang, error, [{tuple, [{lit, badmatch}, {var, RestBinV}]}]}}]
-    end,
-    Clauses = [{ir_clause, L, [PatIR], [], RecCall} | FailClauses],
+    EndClauses = Strict === relaxed
+        ? [{ir_clause, L, [{p_wild}], [], {var, AccP}}]
+        : [{ir_clause, L, [{p_lit, <<>>}], [], {var, AccP}}, {ir_clause, L, [{p_wild}], [], {call_ext, L, erlang, error, [{tuple, [{lit, badmatch}, {var, BinP}]}]}}],
+    Clauses = [{ir_clause, L, [PatIR], [], RecCall}] ++ SkipClauses ++ EndClauses,
     LiftFn = #{
         name => LiftName,
         arity => 2 + length(FreePs),
@@ -1463,20 +1447,23 @@ lower_comp_loop(L, Kind, BodyEs, [{gen, bin, Strict, {bin, BL, Segs}, SrcE} | Re
         params => [BinP, AccP | FreePs],
         body => {case_e, L, [{var, BinP}], Clauses, case_clause}
     },
-    St10 = add_lifted(LiftFn, St9#{next_var => SavedNV}),
-    {{call_local, L, LiftName, 2 + length(FreeVals), [SrcIR, AccIR | FreeVals]}, St10};
+    %% Asked only once: in the loop, it would need the binary and not only the place in it.
+    {SrcV, St11} = fresh_var(add_lifted(LiftFn, St10#{next_var => SavedNV})),
+    Source = {bind, SrcV, SrcIR, {case_e, L, [{call_ext, L, erlang, is_bitstring, [{var, SrcV}]}], [
+        {ir_clause, L, [{p_lit, true}], [], {var, SrcV}},
+        {ir_clause, L, [{p_lit, false}], [], {call_ext, L, erlang, error, [{tuple, [{lit, bad_generator}, {var, SrcV}]}]}}], case_clause}},
+    {{call_local, L, LiftName, 2 + length(FreeVals), [Source, AccIR | FreeVals]}, St11};
 
 %% Zip generator (OTP 28/29): Q1 && Q2 && ...
 lower_comp_loop(L, Kind, BodyEs, [{zip, ZipQs} | RestQ], Env0, AccIR, St0) ->
-    %% Convert each zipped generator source to a list/iterator, step in lockstep!
+    %% One step of all of them each time. What a map gives is {Key, Value, Iterator}, or none.
+    Next = fun(IR) -> {call_ext, L, maps, next, [IR]} end,
     {SrcIRs, St1} = lists:mapfoldl(fun({gen, GKind, _, _, SrcE}, S0) ->
         {SIR, _, S1} = lower_expr(SrcE, Env0, S0),
-        Conv = case GKind of
-            map -> {call_ext, L, maps, to_list, [SIR]};
-            list -> SIR;
-            bin -> SIR
-        end,
-        {Conv, S1}
+        case GKind of
+            map -> {Iter, S2} = map_iterator(L, SIR, S1), {Next(Iter), S2};
+            _ -> {SIR, S1}
+        end
     end, St0, ZipQs),
     FreeNames = comp_free(Kind, BodyEs, [{zip, [setelement(5, Q, {nil, L}) || Q <- ZipQs]} | RestQ], Env0),
     FreeVals = [{var, maps:get(N, Env0)} || N <- FreeNames],
@@ -1488,52 +1475,35 @@ lower_comp_loop(L, Kind, BodyEs, [{zip, ZipQs} | RestQ], Env0, AccIR, St0) ->
     {AccP, St5} = fresh_var(St4),
     {FreePs, St6} = fresh_vars(length(FreeNames), St5),
     LiftEnv0 = shadow([P || {gen, _, _, P, _} <- ZipQs], FreeNames.zip(FreePs).to_map()),
-    {StepInfo, LiftEnv1, St7} = lists:foldl(fun({gen, GKind, Strict, Pat, _}, {AccL, E0, S0}) ->
-        {TailV, S1} = fresh_var(S0),
-        {HeadV, S2} = fresh_var(S1),
-        case GKind of
-            map ->
-                {map_kv, KP, VP} = Pat,
-                {KPIR, E1, S3} = lower_pat(KP, E0, S2),
-                {VPIR, E2, S4} = lower_pat(VP, E1, S3),
-                {[{list, Strict, {p_cons, {p_tuple, [KPIR, VPIR]}, {p_var, TailV}},
-                   {p_cons, {p_var, HeadV}, {p_var, TailV}}, TailV, HeadV} | AccL], E2, S4};
-            list ->
-                {PIR, E1, S3} = lower_pat(Pat, E0, S2),
-                {[{list, Strict, {p_cons, PIR, {p_var, TailV}},
-                   {p_cons, {p_var, HeadV}, {p_var, TailV}}, TailV, HeadV} | AccL], E1, S3};
-            bin ->
-                {bin, BL, Segs} = Pat,
-                RN = list_to_atom("__kylix_zbr_" ++ integer_to_list(TailV)),
-                FullPat = {bin, BL, Segs ++ [{bin_elem, BL, {var, BL, RN}, default, [bitstring]}]},
-                {PIR, E1, S3} = lower_pat(FullPat, E0, S2),
-                RId = maps:get(RN, E1),
-                {[{bin, Strict, PIR, {p_var, HeadV}, RId, HeadV} | AccL], E1.remove(RN), S3}
-        end
-    end, {[], LiftEnv0, St6}, ZipQs),
-    Steps = StepInfo.reverse(),
+    {Matches, Nexts, LiftEnv1, St7} = zip_patterns(L, ZipQs, LiftEnv0, St6),
     {NextAccIR, St8} = lower_comp_loop(L, Kind, BodyEs, RestQ, visible(LiftEnv1), {var, AccP}, St7),
-    NextSrcArgs = [{var, TV} || {_, _, _, _, TV, _} <- Steps],
-    RecCall = {call_local, L, LiftName, NumZ + 1 + length(FreePs),
-               NextSrcArgs ++ [NextAccIR | [{var, FP} || FP <- FreePs]]},
-    SkipCall = {call_local, L, LiftName, NumZ + 1 + length(FreePs),
-                NextSrcArgs ++ [{var, AccP} | [{var, FP} || FP <- FreePs]]},
-    MatchPats = [MP || {_, _, MP, _, _, _} <- Steps],
-    SkipPats = [SP || {_, _, _, SP, _, _} <- Steps],
-    EmptyPats = [case GK of bin -> {p_lit, <<>>}; _ -> {p_lit, []} end || {GK, _, _, _, _, _} <- Steps],
-    AnyStrict = Steps.any(({_, S, _, _, _, _}) -> S === strict),
+    Call = fun(Rest, Acc) ->
+        Sources = [GKind === map ? Next({var, V}) : {var, V} || {gen, GKind, _, _, _} <- ZipQs && V <- Rest],
+        {call_local, L, LiftName, NumZ + 1 + length(FreePs), Sources ++ [Acc | [{var, FP} || FP <- FreePs]]}
+    end,
+    %% With a strict one, its pattern has to match also in what is ignored for the others.
+    {SkipClauses, St8b} = case ZipQs.all(({gen, _, Strict, _, _}) -> Strict === strict) of
+        true -> {[], St8};
+        false ->
+            Skipped = [Strict === strict ? Q : setelement(4, Q, case {GKind, Pat} of
+                {bin, {bin, BL, Segs}} -> case skipped(Segs) of none -> Pat; Segs1 -> {bin, BL, Segs1} end;
+                {map, _} -> {map_kv, {var, L, '_'}, {var, L, '_'}};
+                _ -> {var, L, '_'}
+            end) || {gen, GKind, Strict, Pat, _} = Q <- ZipQs],
+            {Skips, SkipNexts, _, St8a} = zip_patterns(L, Skipped, LiftEnv0, St8),
+            {[{ir_clause, L, Skips, [], Call(SkipNexts, {var, AccP})}], St8a}
+    end,
+    {Empty, AreBits} = lists:unzip([case {GKind, Strict} of
+        {bin, relaxed} -> {{p_wild}, [{g_bif, is_bitstring, [{g_var, V}]}]};
+        {bin, strict} -> {{p_lit, <<>>}, []};
+        {map, _} -> {{p_lit, none}, []};
+        _ -> {{p_lit, []}, []}
+    end || {gen, GKind, Strict, _, _} <- ZipQs && V <- SrcPs]),
     BadGens = {call_ext, L, erlang, error,
                [{tuple, [{lit, bad_generators}, {tuple, [{var, P} || P <- SrcPs]}]}]},
-    Clauses = [
-        {ir_clause, L, MatchPats, [], RecCall},
-        {ir_clause, L, EmptyPats, [], {var, AccP}}
-    ] ++ case AnyStrict of
-        true -> [{ir_clause, L, [{p_wild} || _ <- SrcPs], [], BadGens}];
-        false -> [
-            {ir_clause, L, SkipPats, [], SkipCall},
-            {ir_clause, L, [{p_wild} || _ <- SrcPs], [], BadGens}
-        ]
-    end,
+    Guard = case lists:append(AreBits) of [] -> []; Tests -> [Tests] end,
+    Clauses = [{ir_clause, L, Matches, [], Call(Nexts, NextAccIR)}] ++ SkipClauses
+        ++ [{ir_clause, L, Empty, Guard, {var, AccP}}, {ir_clause, L, [{p_wild} || _ <- SrcPs], [], BadGens}],
     LiftFn = #{
         name => LiftName,
         arity => NumZ + 1 + length(FreePs),
@@ -1541,8 +1511,59 @@ lower_comp_loop(L, Kind, BodyEs, [{zip, ZipQs} | RestQ], Env0, AccIR, St0) ->
         params => SrcPs ++ [AccP | FreePs],
         body => {case_e, L, [{var, P} || P <- SrcPs], Clauses, case_clause}
     },
-    St9 = add_lifted(LiftFn, St8#{next_var => SavedNV}),
+    St9 = add_lifted(LiftFn, St8b#{next_var => SavedNV}),
     {{call_local, L, LiftName, NumZ + 1 + length(FreeVals), SrcIRs ++ [AccIR | FreeVals]}, St9}.
+
+%% The patterns of a step, and the variables with what is left of each source.
+-spec zip_patterns(line(), [kylix_front:qualifier()], env(), state()) -> {[ir_pattern()], [var_id()], env(), state()}.
+zip_patterns(_, [], Env, St) -> {[], [], Env, St};
+zip_patterns(L, [{gen, GKind, _, Pat, _} | T], Env0, St0) ->
+    {IR, Rest, Env2, St3} = case {GKind, Pat} of
+        {bin, {bin, BL, Segs}} ->
+            {P, #{'__kylix_brest' := V} = Env1, St1} = lower_pat({bin, BL, Segs ++ [{bin_elem, BL, {var, BL, '__kylix_brest'}, default, [bitstring]}]}, Env0, St0),
+            {P, V, Env1.remove('__kylix_brest'), St1};
+        {map, {map_kv, K, V}} ->
+            {Tail, St1} = fresh_var(St0),
+            {Ps, Env1, St2} = lower_pats([K, V], Env0, St1),
+            {{p_tuple, Ps ++ [{p_var, Tail}]}, Tail, Env1, St2};
+        _ ->
+            {Tail, St1} = fresh_var(St0),
+            {P, Env1, St2} = lower_pat(Pat, Env0, St1),
+            {{p_cons, P, {p_var, Tail}}, Tail, Env1, St2}
+    end,
+    {IRs, Rests, Env3, St4} = zip_patterns(L, T, Env2, St3),
+    {[IR | IRs], [Rest | Rests], Env3, St4}.
+
+%% The iterator of a map, or the value itself when it is one.
+-spec map_iterator(line(), ir(), state()) -> {ir(), state()}.
+map_iterator(L, SrcIR, St0) ->
+    {SrcV, St1} = fresh_var(St0),
+    Test = fun(M, F, Yes, No) -> {case_e, L, [{call_ext, L, M, F, [{var, SrcV}]}], [{ir_clause, L, [{p_lit, true}], [], Yes}, {ir_clause, L, [{p_lit, false}], [], No}], case_clause} end,
+    {{bind, SrcV, SrcIR, Test(erlang, is_map, {call_ext, L, maps, iterator, [{var, SrcV}]},
+        Test(maps, is_iterator_valid, {var, SrcV}, {call_ext, L, erlang, error, [{tuple, [{lit, bad_generator}, {var, SrcV}]}]}))}, St1}.
+
+%% What a generator of a binary ignores when its pattern does not match: as many bits, with any value in them. Or none, if
+%% the pattern only fails where there are not enough bits.
+-spec skipped([kylix_front:bin_elem()]) -> none | [kylix_front:bin_elem()].
+skipped(Segs) ->
+    Elems = by_characters(Segs, false),
+    {Skipped, _} = lists:mapfoldl(({bin_elem, L, Value, Size, Types}, Seen) ->
+        begin
+            {Value1, Seen1} = case Value of
+                {var, _, '_'} -> {Value, Seen};
+                %% It may be the size of another one
+                {var, _, V} when not is_map_key(V, Seen) -> {Value, Seen#{V => []}};
+                _ -> {{var, L, '_'}, Seen}
+            end,
+            IsFloat = is_list(Types) andalso lists:member(float, Types),
+            {Size1, Types1} = case Value of
+                {str, _, S} when Size === default, Types === default -> {{int, L, 8 * length(S)}, default};
+                _ when IsFloat -> {Size === default ? {int, L, 64} : Size, Types -- [float]};
+                _ -> {Size, Types}
+            end,
+            {{bin_elem, L, Value1, Size1, Types1}, Seen1}
+        end, #{}, Elems),
+    Skipped === Segs ? none : Skipped.
 
 %% ===================================================================
 %% Guard Filter Detection (Erlang treats guard-legal filters as guards)
