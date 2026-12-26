@@ -9841,7 +9841,13 @@ mod jit {
                         set(&mut plain, o.c, true);
                     }
                     Do::Allocate => {
-                        m.share("allocate", 0, 0, Other::One, true);
+                        let few = o.a() <= 8;
+                        m.wide(12, o.a() as u64);
+                        m.share("allocate", !few as usize, 0, Other::One, true);
+                        for y in 0..if few { o.a() as i64 } else { 0 } {
+                            m.mem(true, &[0xc7], 0, 6, y * 16);
+                            m.buf.extend((kind::NIL as u32).to_le_bytes());
+                        }
                         plain.y = (1u128 << o.a().min(127)) - 1;
                         frame = Some(o.a());
                     }
@@ -10560,18 +10566,19 @@ mod jit {
 
         // ---- frames and calls
 
-        piece!(op_allocate [] |x, y, p, budget, vm, z| {
-            let (p1, n) = (&mut *p, this(z).a as usize);
+        // Small ones are cleared by whoever calls, one register at a time.
+        piece!(op_allocate [CLEAR] |code; x, y, p, budget, vm, z| {
+            let (p1, n) = (&mut *p, code.as_ptr().cast::<u64>().read() as usize);
             let base = p1.y_stack.len();
             if p1.y_stack.capacity() - base < n || !p1.push_frame_here(n) { slow!() }
             let start = p1.y_stack.as_mut_ptr().add(base);
             let (mut slot, end) = (start, start.add(n));
-            while slot < end { clear(slot); slot = slot.add(1); }
+            while CLEAR == 1 && slot < end { clear(slot); slot = slot.add(1); }
             p1.y_stack.set_len(base + n);
             y = start;
             next!()
         });
-        family!(kx_f_allocate, 1, [op_allocate]);
+        family!(kx_f_allocate, 2, [op_allocate::<0>, op_allocate::<1>]);
         /// Give the frame back. Its new Y registers.
         #[inline(always)]
         unsafe fn free_frame<const EMPTY: bool>(p: *mut Process) -> *mut Term {
