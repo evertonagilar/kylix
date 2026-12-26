@@ -1,6 +1,6 @@
 services:
   ems-bus:
-    image: evertonagilar/kylix:1.0.0
+    image: evertonagilar/kylix:1.0.1
     build:
       context: .
       target: runtime

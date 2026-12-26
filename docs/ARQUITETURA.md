@@ -226,7 +226,7 @@ O assembler converte as instruções em bytes. O arquivo é um contêiner IFF: u
 | `Attr`, `CInf` | Atributos do módulo e informações de compilação |
 | `Recs` | Definições de records nativos (EEP-79) |
 
-A saída é **determinística**: o mesmo fonte sempre gera os mesmos bytes. Os testes de bootstrap dependem disso. O campo `CInf` registra `{version, "kylix-1.0.0"}`, útil para conferir quem compilou um arquivo.
+A saída é **determinística**: o mesmo fonte sempre gera os mesmos bytes. Os testes de bootstrap dependem disso. O campo `CInf` registra `{version, "kylix-1.0.1"}`, útil para conferir quem compilou um arquivo.
 
 O compilador também aceita arquivos `.S`, com instruções BEAM escritas à mão, usados para o módulo `prim_eval` do OTP.
 
@@ -913,7 +913,7 @@ São necessários Rust, um `erl` (o do Kylix serve, com `make wrapper`), Docker 
 As bibliotecas de `lib/` ficam fora do bootstrap. O `make otp` as põe na árvore como a aplicação `kylix`, nesta ordem:
 
 1. Compila `kylix_ks.erl` com o stage 2.
-2. Com ele, traduz cada `.ks` para Erlang. Os dois ficam em `build/otp/lib/kylix-1.0.0/src`, e os testes no Erlang oficial usam o `.erl` de lá.
+2. Com ele, traduz cada `.ks` para Erlang. Os dois ficam em `build/otp/lib/kylix-1.0.1/src`, e os testes no Erlang oficial usam o `.erl` de lá.
 3. Confere o Erlang com o compilador oficial. O `kylix_beam:compile_file/2` só gera código e não aponta, por exemplo, uma variável insegura.
 4. Compila com o stage 2, primeiro `kylix_grammar`, que o `kylix_template` usa ao ser compilado.
 

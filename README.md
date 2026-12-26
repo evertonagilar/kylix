@@ -88,7 +88,7 @@ curl http://localhost:8090/soma/2/3      # {"soma":5}
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/app" \
-  --entrypoint /opt/kylix/otp/bin/kylix evertonagilar/kylix:1.0.0 build ola.ks
+  --entrypoint /opt/kylix/otp/bin/kylix evertonagilar/kylix:1.0.1 build ola.ks
 ```
 
 A imagem é criada neste computador com `make docker-image`.

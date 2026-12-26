@@ -1,7 +1,7 @@
 %%%-------------------------------------------------------------------
 %%% Kylix Official Erlang/OTP Compiler Test Suite Runner
 %%% Compiles official erlang/otp lib/compiler/test/*_SUITE.erl modules
-%%% with Kylix Stage 2, validates BEAM loading + "kylix-1.0.0" stamp,
+%%% with Kylix Stage 2, validates BEAM loading + "kylix-1.0.1" stamp,
 %%% and executes their test cases on BEAM and on Kylix VM.
 %%%-------------------------------------------------------------------
 -module(kylix_otp_test).
@@ -62,7 +62,7 @@ run() ->
             {ok, Mod} ->
                 Beam = filename:join(?OUT_DIR, atom_to_list(Mod) ++ ".beam"),
                 {ok, {Mod, [{compile_info, Info}]}} = beam_lib:chunks(Beam, [compile_info]),
-                "kylix-1.0.0" = proplists:get_value(version, Info),
+                "kylix-1.0.1" = proplists:get_value(version, Info),
                 {ok, Bin} = file:read_file(Beam),
                 case code:load_binary(Mod, Beam, Bin) of
                     {module, Mod} -> FAcc;

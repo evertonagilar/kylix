@@ -36,7 +36,7 @@ RUN set -e; cd /usr/local/lib/erlang; T=/kylix/build/otp; \
 # The libraries of Kylix. The one that reads .ks is plain Erlang, and makes that of the others.
 # compile_file/2 only makes code: that they are right is checked by the official compiler.
 COPY lib/ libs/
-RUN set -e; L=otp/lib/kylix-1.0.0; mkdir -p $L/ebin $L/src; cp libs/*.erl libs/*.ks $L/src; cp libs/kylix.app $L/ebin; \
+RUN set -e; L=otp/lib/kylix-1.0.1; mkdir -p $L/ebin $L/src; cp libs/*.erl libs/*.ks $L/src; cp libs/kylix.app $L/ebin; \
     for m in kylix_ks kylix_grammar kylix_template kylix_flash kylix_build; do erl -pa stage2 -pa $L/ebin -noshell -eval " \
       Ks = \"$L/src/$m.ks\", Erl = \"$L/src/$m.erl\", \
       filelib:is_regular(Ks) andalso case kylix_ks:file(Ks) of \
@@ -45,7 +45,7 @@ RUN set -e; L=otp/lib/kylix-1.0.0; mkdir -p $L/ebin $L/src; cp libs/*.erl libs/*
       end, \
       {ok,_} = compile:file(Erl, [strong_validation, report_errors]), \
       {ok,_} = kylix_beam:compile_file(Erl, [{outdir,\"$L/ebin\"}]), halt()."; done; \
-    echo kylix-1.0.0 >> otp/releases/29/installed_application_versions
+    echo kylix-1.0.1 >> otp/releases/29/installed_application_versions
 
 # The official Erlang, for the suites that compare with it.
 FROM otp-base AS test-env
@@ -121,7 +121,7 @@ RUN /kylix/bin/kylix-run rebar3 compile \
     && mkdir /ebin && cp /app/_build/default/lib/*/ebin/*.beam /ebin/ \
     && cp /app/_build/default/lib/*/ebin/*.app /ebin/ \
     && test -f /ebin/ems_bus.beam \
-    && erl -noshell -eval 'lists:foreach(fun(F) -> {ok, {_, [{compile_info, Info}]}} = beam_lib:chunks(F, [compile_info]), "kylix-1.0.0" = proplists:get_value(version, Info) end, filelib:wildcard("/ebin/*.beam")), halt().'
+    && erl -noshell -eval 'lists:foreach(fun(F) -> {ok, {_, [{compile_info, Info}]}} = beam_lib:chunks(F, [compile_info]), "kylix-1.0.1" = proplists:get_value(version, Info) end, filelib:wildcard("/ebin/*.beam")), halt().'
 
 FROM scratch AS ems-artifacts
 COPY --from=ems-build /ebin/ /ebin/
@@ -133,7 +133,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 COPY --from=compiler /kylix/build/kylix_vm /opt/kylix/bin/kylix_vm
 COPY --from=compiler /kylix/build/stage3/ /opt/kylix/ebin/
 COPY --from=otp-verified /kylix/build/otp/ /opt/kylix/otp/
-COPY --from=otp-runtime /lib/kylix-1.0.0/ /opt/kylix/otp/lib/kylix-1.0.0/
+COPY --from=otp-runtime /lib/kylix-1.0.1/ /opt/kylix/otp/lib/kylix-1.0.1/
 ENV PATH="/opt/kylix/bin:${PATH}"
 USER kylix
 WORKDIR /app

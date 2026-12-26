@@ -1,6 +1,6 @@
 .PHONY: all stage0 stage1 stage2 stage3 bootstrap vm shim env unenv release test test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm run-emsbus-vm fetch-emsbus fetch-otp-tests clean
 
-VERSION := 1.0.0
+VERSION := 1.0.1
 KYLIX_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 RUSTC := $(shell command -v rustc 2>/dev/null || echo $(HOME)/.cargo/bin/rustc)
 SRCS = src/kylix_front.erl src/kylix_mid.erl src/kylix_beam.erl
@@ -72,6 +72,7 @@ test-vm: stage3 shim
 	@diff -q build/shim/compile.beam build/stage3_shim/compile.beam
 	@echo "KYLIX VM TEST OK: all runtime suites + Stage-3 compiler & shim fixpoint verified!"
 
+# All of Kylix in one file. otp/bin has erl, erlc and kylix, and needs nothing else.
 release: shim vm
 	@mkdir -p build/release/kylix-$(VERSION)/ebin build/release/kylix-$(VERSION)/shim build/release/kylix-$(VERSION)/bin build/release/kylix-$(VERSION)/src build/release/kylix-$(VERSION)/vm
 	@cp build/stage2/*.beam build/release/kylix-$(VERSION)/ebin/
@@ -81,7 +82,7 @@ release: shim vm
 	@cp src/*.erl build/release/kylix-$(VERSION)/src/
 	@cp vm/*.rs build/release/kylix-$(VERSION)/vm/
 	@cp Makefile README.md build/release/kylix-$(VERSION)/
-	@(cd build/release/kylix-$(VERSION) && sha256sum ebin/*.beam shim/*.beam bin/kylix_vm otp/*.beam otp/*.etf otp/lib/*/ebin/* > SHA256SUMS)
+	@(cd build/release/kylix-$(VERSION) && sha256sum ebin/*.beam shim/*.beam bin/kylix_vm $$(find otp -type f) > SHA256SUMS)
 	@tar -czf build/release/kylix-$(VERSION).tar.gz -C build/release kylix-$(VERSION)
 	@echo "RELEASE OK: build/release/kylix-$(VERSION).tar.gz"
 
@@ -263,7 +264,7 @@ test-grammar: vm
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_grammar_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_grammar_test:run()."
-	@cd build/test && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-1.0.0/src/kylix_grammar.erl\"]], code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-1.0.0/src/kylix_template.erl\", \"../../test/kylix_grammar_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl\"]], code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_template.erl\", \"../../test/kylix_grammar_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_grammar_test:run()."
 
 # The sources of Kylix, .ks, on Kylix and on OTHER. All the .erl of the compiler, the libraries and OTP stay as they are.
@@ -288,7 +289,7 @@ test-flash: vm build/deps/.cowboy
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_flash_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -eval "kylix_flash_test:run()."
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-1.0.0/src/kylix_grammar.erl\", \"../otp/lib/kylix-1.0.0/src/kylix_template.erl\", \"../otp/lib/kylix-1.0.0/src/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_template.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 100 $(OTHER) -noinput -eval "kylix_flash_test:run()."
 
 # Errors found when compiling. With OTHER=<official erl>, warnings and Dialyzer are compared with it.
@@ -305,7 +306,7 @@ dialyzer:
 	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(KYLIX_ROOT):/kylix" -w /kylix --entrypoint sh kylix-test:$(VERSION) -c \
 		'test -s build/otp.plt || dialyzer --build_plt --output_plt build/otp.plt --apps erts kernel stdlib crypto compiler dialyzer syntax_tools; \
 		dialyzer --plt build/otp.plt -Wmissing_return --src src/*.erl lib/kylix_ks.erl && \
-		dialyzer --plt build/otp.plt -Wno_unknown -pa build/otp/lib/kylix-1.0.0/ebin --src build/otp/lib/kylix-1.0.0/src/*.erl'
+		dialyzer --plt build/otp.plt -Wno_unknown -pa build/otp/lib/kylix-$(VERSION)/ebin --src build/otp/lib/kylix-$(VERSION)/src/*.erl'
 
 # Executables that run without Kylix, made by kylix build.
 .PHONY: test-build

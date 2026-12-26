@@ -125,7 +125,7 @@ cd test/projects/erlangms/ems-bus
 ./start.sh
 ```
 
-`bin/kylix-run` coloca o shim `compile.beam` (compilado pelo próprio Kylix) e `bin/erlc` à frente do compilador oficial do OTP via `ERL_AFLAGS` e `PATH`, garantindo que 100% dos `.beam` gerados pelo `rebar3` sejam compilados pelo Kylix (`compile_info` com `{version, "kylix-1.0.0"}`).
+`bin/kylix-run` coloca o shim `compile.beam` (compilado pelo próprio Kylix) e `bin/erlc` à frente do compilador oficial do OTP via `ERL_AFLAGS` e `PATH`, garantindo que 100% dos `.beam` gerados pelo `rebar3` sejam compilados pelo Kylix (`compile_info` com `{version, "kylix-1.0.1"}`).
 
 ## O ems-bus em contêiner
 
@@ -133,7 +133,7 @@ Com Docker, BuildKit, Compose v2 ou superior, Git e Make, execute na raiz do pro
 
 ```bash
 make docker-image
-docker run --rm evertonagilar/kylix:1.0.0
+docker run --rm evertonagilar/kylix:1.0.1
 
 # Compilar o ems-bus, iniciar o serviço e aguardar o healthcheck
 make docker-up
