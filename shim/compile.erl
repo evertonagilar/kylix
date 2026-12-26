@@ -34,7 +34,11 @@ env_compiler_options() ->
     case os:getenv("ERL_COMPILER_OPTIONS") of
         false -> [];
         "" -> [];
-        _ -> []
+        Text ->
+            %% As the official one: a term, and one that is wrong only gives a warning.
+            try {ok, Tokens, _} = erl_scan:string(Text ++ "."), {ok, Term} = erl_parse:parse_term(Tokens), if is_list(Term) -> Term; true -> [Term] end
+            catch _:_ -> io:format("Ignoring bad term in ERL_COMPILER_OPTIONS~n", []), []
+            end
     end.
 
 format_error(Reason) ->

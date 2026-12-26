@@ -746,6 +746,16 @@ gen_expr({case_e, L, [{call_ext, _, erlang, F, Args}], [{ir_clause, L1, [{p_lit,
     end;
 %% Generalized Case (function_clause, case_clause, if_clause, try_clause, else_clause)
 gen_expr({case_e, _, _, _, _} = E, IsTail, St) -> gen_case(E, IsTail, St);
+%% With no clauses no message is looked at.
+gen_expr({receive_e, _L, [], {{lit, 0}, After}}, IsTail, St) -> gen_expr(After, IsTail, St);
+gen_expr({receive_e, _L, [], Timeout}, IsTail, St0) ->
+    {Wait, After, St1} = case Timeout of
+        none -> {fun(Lbl) -> [{wait, {f, Lbl}}] end, none, St0};
+        {TE, AfterIR} -> {Y, Sa} = eval_to_y(TE, St0), {fun(Lbl) -> [{wait_timeout, {f, Lbl}, {y, Y}}, timeout] end, AfterIR, Sa}
+    end,
+    {Lbl, St2} = new_lbl(St1),
+    St3 = emit_is([frame, {label, Lbl} | Wait(Lbl)], St2),
+    After === none ? St3 : gen_expr(After, IsTail, St3);
 %% Receive
 gen_expr({receive_e, _L, Clauses, Timeout}, IsTail, St0) ->
     {TimeoutYOpt, St1} = case Timeout of
@@ -942,6 +952,7 @@ move_result(Y, St) ->
         {bif, F, Fail, Ops, {x, 0}} -> St#{code => [{bif, F, Fail, Ops, {y, Y}} | Code]};
         {put_tuple2, {x, 0}, Es} -> St#{code => [{put_tuple2, {y, Y}, Es} | Code]};
         {put_map_assoc, F, Src, {x, 0}, Live, Es} -> St#{code => [{put_map_assoc, F, Src, {y, Y}, Live, Es} | Code]};
+        {put_map_exact, F, Src, {x, 0}, Live, Es} -> St#{code => [{put_map_exact, F, Src, {y, Y}, Live, Es} | Code]};
         {put_list, H, T, {x, 0}} -> St#{code => [{put_list, H, T, {y, Y}} | Code]};
         {make_fun3, L, N, U, {x, 0}, Env} -> St#{code => [{make_fun3, L, N, U, {y, Y}, Env} | Code]};
         {bs_create_bin, F, A, L, U, {x, 0}, Es} -> St#{code => [{bs_create_bin, F, A, L, U, {y, Y}, Es} | Code]};
@@ -980,10 +991,10 @@ bif_instr(F, Fail, Ops, Dst) ->
 is_inline_bif(F, 2) ->
     lists:member(F, ['+', '-', '*', '/', 'div', 'rem', 'band', 'bor', 'bxor', 'bsl', 'bsr',
                      '==', '/=', '=<', '<', '>=', '>', '=:=', '=/=', 'and', 'or', 'xor',
-                     element, map_get, is_map_key]);
+                     element, map_get, is_map_key, min, max]);
 is_inline_bif(F, 1) ->
     lists:member(F, ['+', '-', 'bnot', 'not', hd, tl, length, tuple_size, map_size, byte_size, bit_size,
-                     abs, float, round, trunc]) orelse is_type_test(F) !== false;
+                     abs, float, round, trunc, ceil, floor]) orelse is_type_test(F) !== false;
 is_inline_bif(_, _) -> false.
 
 -spec is_type_test(atom()) -> atom().

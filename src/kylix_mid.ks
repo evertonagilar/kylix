@@ -49,7 +49,8 @@
     functions := [ir_function()]}.
 
 %% The names in scope. {outer, Name} is a variable from outside with the name of a new one: see shadow/2.
--type env() :: #{atom() | {outer, atom()} => var_id()}.
+%% {self, Name} is the function of a fun with a name.
+-type env() :: #{atom() | {outer, atom()} => var_id(), {self, atom()} => {var_id(), atom(), arity(), [var_id()]}}.
 -type state() :: #{module := module(), file := file:filename(), locals := sets:set(fa()), imports := #{fa() => module()}, no_auto := no_auto(),
     tuple_calls := boolean(), records := #{atom() => field_defs()}, native_rec_names := sets:set(atom()), next_var := var_id(),
     next_lift := non_neg_integer(), lifted := [ir_function()], helper := none | module(), function => fa()}.
@@ -603,6 +604,12 @@ lower_expr({call, L, {remote, ModE, FunE}, Args}, Env0, St0) ->
             {IR, Env3, St4};
         _ -> {{apply_dyn, L, M1, F1, ArgsIR}, Env3, St3}
     end;
+%% A fun with a name that calls itself needs no fun for it.
+lower_expr({call, L, {expr, {var, _, Name}}, Args}, Env0, St0)
+  when map_get(Name, Env0) === element(1, map_get({self, Name}, Env0)), length(Args) === element(3, map_get({self, Name}, Env0)) ->
+    {_, F, Arity, Free} = map_get({self, Name}, Env0),
+    {ArgsIR, Env1, St1} = lower_expr_list(Args, Env0, St0),
+    {{call_local, L, F, Arity + length(Free), ArgsIR ++ [{var, V} || V <- Free]}, Env1, St1};
 lower_expr({call, L, {expr, FunE}, Args}, Env0, St0) ->
     {F1, Env1, St1} = lower_expr(FunE, Env0, St0),
     {ArgsIR, Env2, St2} = lower_expr_list(Args, Env1, St1),
@@ -990,7 +997,7 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
         none -> {LiftEnv0, none, St4};
         _ ->
             {SelfId, Sa} = fresh_var(St4),
-            {LiftEnv0#{SelfName => SelfId},
+            {LiftEnv0#{SelfName => SelfId, {self, SelfName} => {SelfId, LiftName, Arity, FreeParams}},
              {SelfId, {make_fun, L, LiftName, Arity, FreeParams}}, Sa}
     end,
     {IRClauses, St6} = lists:mapfoldl(fun({clause, _, Pats, _, _} = C, S) ->
@@ -998,8 +1005,8 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
     end, St5, Clauses),
     CaseBody = {case_e, L, [{var, P} || P <- ArgParams], IRClauses, function_clause},
     FullBody = case SelfBind of
-        none -> CaseBody;
-        {SId, SExpr} -> {bind, SId, SExpr, CaseBody}
+        {SId, SExpr} -> uses(SId, IRClauses) ? {bind, SId, SExpr, CaseBody} : CaseBody;
+        none -> CaseBody
     end,
     LiftFn = #{
         name => LiftName,
@@ -1010,6 +1017,14 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
     },
     St7 = add_lifted(LiftFn, St6#{next_var => SavedNextVar}),
     {{make_fun, L, LiftName, Arity, FreeVarIds}, Env0, St7}.
+
+%% Whether a variable may be used in some code.
+-spec uses(var_id(), term()) -> boolean().
+uses(Id, {make_fun, _, _, _, Ids}) -> Id in Ids;
+uses(Id, {_, Id}) -> true;
+uses(Id, [H | T]) -> uses(Id, H) orelse uses(Id, T);
+uses(Id, T) when is_tuple(T) -> uses(Id, tuple_to_list(T));
+uses(_, _) -> false.
 
 %% The variables in the head of a fun or in the pattern of a generator are new ones, even if
 %% there are others with the same names around. Those remain as {outer, Name}, as the sizes of
@@ -3045,6 +3060,7 @@ written(_) -> false.
 
 %% The accumulator is the last argument in all of the folds.
 -spec slow_fold(form()) -> [term()].
+slow_fold({clause, _, [], _, _}) -> [];
 slow_fold({clause, _, Ps, _, Body}) ->
     P = lists:last(Ps),
     [grows(P, E, Seen, true, 3) || {E, Seen} <- tails(Body, [])].

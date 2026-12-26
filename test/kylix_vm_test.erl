@@ -71,7 +71,8 @@ run(Wanted) ->
         {segments, fun test_segments/0},
         {links, fun test_links/0},
         {erts, fun test_erts/0},
-        {large_maps, fun test_large_maps/0}
+        {large_maps, fun test_large_maps/0},
+        {named_funs, fun test_named_funs/0}
     ],
     Tests = [Test || {Name, _} = Test <- All, Wanted(atom_to_list(Name))],
     lists:foreach(
@@ -443,6 +444,17 @@ test_large_maps() ->
         Check(M, L), Check(lists:foldl(Put, #{}, A), L), Check(lists:foldl(Put, #{}, lists:reverse(A)), L),
         Check(lists:foldl(fun maps:remove/2, M, lists:seq(1, Half)), lists:nthtail(Half, L)), Check(lists:foldl(fun maps:remove/2, M, lists:seq(N, Half + 1, -1)), lists:sublist(L, Half))
     end || N <- [33, 288, 289, 4913]], ok.
+
+%% A fun with a name calls itself with no new fun, and has a value if it is used in any other way. And a receive with
+%% no clauses looks at no message.
+test_named_funs() ->
+    X = length([a, b]), F = fun L(0, A) -> A * X; L(N, A) -> L(N - 1, A + X) end, 400000 = F(100000, 0),
+    G = fun L(0) -> L; L(N) -> L(N - 1) end, G = G(3),
+    H = fun L([H | T], N) -> [fun() -> L(T, N + 1) end | H]; L([], N) -> N end, [H1 | 1] = H([1, 2], 5), [H2 | 2] = H1(), 7 = H2(),
+    I = fun L(L, 0) -> L; L(M, N) -> L(M + 1, N - 1) end, 5 = I(2, 3), {badarity, _} = try G(1, 2) catch error:E -> E end,
+    J = fun L(N) -> [case M of 0 -> z; _ -> L(M - 1) end || M <- [N]] end, [[[z]]] = J(2),
+    3 = min(id(3), max(id(2), 4)), 2 = ceil(id(1.5)), 1 = floor(id(1.5)),
+    self() ! last, ok = receive after 0 -> ok end, ok = receive after 1 -> ok end, last = receive M -> M end, ok.
 
 %% The rest of what was read is a part of the same binary: a copy for each packet takes a time that grows with its square.
 test_packets() ->
