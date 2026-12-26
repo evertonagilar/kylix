@@ -786,12 +786,12 @@ direction(Es) ->
 match_spec(Pattern, Next) ->
     Bound = [N || {var, _, N} <- plain(Pattern)] ++ lists:append([bound(C) || C <- Next]),
     Conditions = lists:append([conditions(Es) || {where, _, Es} <- Next]),
-    Known = [C || {N, _, V} = C <- Conditions, lists:member(N, Bound), case V of {var, _, X} -> not lists:member(X, Bound) andalso X =/= '_'; _ -> true end],
-    Equal = #{N => text(V) || {N, '=:=', V} <- Known},
+    Known = [C || {N, _, V} = C <- Conditions, lists:member(N, Bound), [] =:= [X || {var, _, X} <- plain([V]), lists:member(X, ['_' | Bound])]],
+    Equal = #{N => constant(V) || {N, '=:=', V} <- Known},
     Names = lists:uniq([N || {var, _, N} <- plain(Pattern), N =/= '_', not is_map_key(N, Equal)]),
     Numbers = #{N => ["'$", integer_to_list(I), "'"] || {I, N} <- lists:enumerate(Names)},
     try pattern(strip(Pattern), Equal, Numbers) of
-        Head -> ["[{", Head, ", [", lists:join(", ", [["{'", atom_to_list(Op), "', ", map_get(N, Numbers), ", {const, ", text(V), "}}"] || {N, Op, V} <- Known, is_map_key(N, Numbers)]), "], ['$_']}]"]
+        Head -> ["[{", Head, ", [", lists:join(", ", [["{'", atom_to_list(Op), "', ", map_get(N, Numbers), ", {const, ", constant(V), "}}"] || {N, Op, V} <- Known, is_map_key(N, Numbers)]), "], ['$_']}]"]
     catch throw:any -> "[{'_', [], ['$_']}]"
     end.
 
@@ -821,8 +821,14 @@ condition([{var, _, N}, {'==', _}, {'=', _}, V]) -> condition(N, '=:=', V);
 condition([{var, _, N}, {'!', _}, _, V]) -> condition(N, '=/=', V);
 condition([{var, _, N}, {Op, _}, V]) when Op =:= '=:='; Op =:= '=/='; Op =:= '=='; Op =:= '/='; Op =:= '<'; Op =:= '>'; Op =:= '>='; Op =:= '=<' -> condition(N, Op, V);
 condition(_) -> [].
-condition(N, Op, {K, _, _} = V) when K =:= var; K =:= atom; K =:= integer; K =:= float; K =:= char; K =:= string -> [{N, Op, V}];
-condition(_, _, _) -> [].
+condition(N, Op, V) -> [{N, Op, V} || is_constant(V)].
+
+%% A variable, a literal, or a tuple or list of them.
+is_constant({group, {O, _}, Inside, _}) -> (O =:= '{' orelse O =:= '[') andalso lists:all(fun(E) -> element(1, E) =:= ',' orelse is_space(E) orelse is_constant(E) end, Inside);
+is_constant({K, _, _}) -> lists:member(K, [var, atom, integer, float, char, string]);
+is_constant(_) -> false.
+
+constant(V) -> lists:join(" ", [text(T) || T <- plain([V])]).
 
 %% The pattern as a term. What a term can not say accepts everything.
 pattern([], _, _) -> [];

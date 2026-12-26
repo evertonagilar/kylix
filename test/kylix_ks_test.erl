@@ -81,6 +81,7 @@ values() -> [
     {"[from {K, V} in ets(Table) where K === b select V]", [2]}, {"[from {K, V} in ets(Table) where V >= 2 andalso K !== c select K]", [b]}, {"[from {K, _} in ets(Table) orderby K desc select K]", [c, b, a]}, {"[from {a, V} in ets(Table) select V]", [1]},
     {"[from N in [3, 1], {K, V} in ets(Table) where V === N select K]", [c, a]}, {"[from {K, V} in ets(Table) where K === a orelse V === 3 orderby K select K]", [a, c]}, {"[from {K, V} in ets(Table) where V === K select V]", []}, {"[from Row in ets(Table) where Row === {a, 1} select Row]", [{a, 1}]},
     {"[from {K, V} in ets(Table) where not K === a andalso V < 3 select K]", []}, {"[from {_, <<_, R/binary>>} in ets(Table) select R]", []},
+    {"begin ets:insert(Table, {{x, 1}, 9}), [from {K, V} in ets(Table) where K === {x, 1} select V] end", [9]}, {"[from {K, V} in ets(Table) where {K, V} === {a, 1}, K !== {V, [1]} select V]", [1]},
     %% What is not a sugar
     {"{\"~f{{a}}\", $~, '~f\"', ~\"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {"~f{{a}}", $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", "User.name"}},
     {"\"\"\"\n  ~f\"{{x}}\"\n  \"\"\"", "~f\"{{x}}\""}, {"{1.5, #{a => 1}, $\\\", ~f\"a\"}", {1.5, #{a => 1}, $", <<"a">>}}
@@ -132,10 +133,12 @@ mistake(Source) ->
 
 %% A module with guards, records, macros and a text of many lines.
 whole() ->
+    {ok, Asked} = kylix_ks:string("a(T, X) -> [from {{K, I}, V} in ets(T) where K === X andalso V > 1, I !== V select V].", "x.ks"),
     ok = load("%% A comment: ~f\"{{x}}\n-module(ks_whole).\n-export([adult/1, page/1]).\n-record(r, {a :: integer()}).\n-spec adult(map()) -> boolean().\n"
         "adult(P) when P.age >= 18, P.address.city =/= none -> true;\nadult(_) -> false.\n"
         "page(R) -> {R#r.a, ~h\"\"\"\n    <a href=\"/\">\n      {{R#r.a}}\n    </a>\n    \"\"\"}.\n", "ks_whole"),
-    [{"guards", [true, false, false], [ks_whole:adult(P) || P <- [#{age => 18, address => #{city => x}}, #{age => 3, address => #{city => x}}, #{}]]},
+    [{"what a table is asked for", match, re:run(Asked, "\\[\\{\\{\\{X, '\\$1'\\}, '\\$2'\\}, \\[\\{'>', '\\$2', \\{const, 1\\}\\}\\], \\['\\$_'\\]\\}\\]", [{capture, none}])},
+     {"guards", [true, false, false], [ks_whole:adult(P) || P <- [#{age => 18, address => #{city => x}}, #{age => 3, address => #{city => x}}, #{}]]},
      {"many lines", {5, {safe, <<"<a href=\"/\">\n  5\n</a>">>}}, ks_whole:page({r, 5})} | type_helpers() ++ grammars()].
 
 %% Types of the program, in other modules, and the same function for some of them.

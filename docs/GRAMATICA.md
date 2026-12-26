@@ -34,6 +34,17 @@ As duas devolvem `{ok, Valor}` ou `{error, Erro}`. O texto tem de ser lido até 
 
 As ações são expressões Erlang e chamam as funções do próprio módulo. Um erro na gramática ou em uma ação aparece na compilação, com a linha do arquivo.
 
+**Em um `.ks`**, escreva `grammar` em uma linha, as regras, e `end.` em outra. Não são precisos as aspas nem o `-compile`. As ações continuam sendo Erlang comum.
+
+**Em um arquivo próprio**, use `-grammar_file("conf.kg").` no lugar de `-grammar`. O caminho é relativo ao do fonte, e os erros mostram o nome e a linha do `.kg`. Dois comandos ajudam enquanto ela é escrita:
+
+```bash
+kylix grammar check conf.kg                          # está bem escrita?
+kylix grammar test conf.kg "server { listen 80; }"   # o que ela lê, sem as ações
+```
+
+O `check` não vê as funções chamadas pelas ações, que estão no módulo. O `test` aceita no fim o nome da regra por onde começar.
+
 ## Sintaxe
 
 Uma regra é `nome <- expressão ;`. O nome começa com letra minúscula ou `_`. `%` inicia um comentário.
@@ -54,8 +65,10 @@ Uma regra é `nome <- expressão ;`. O nome começa com letra minúscula ou `_`.
 | `@` | marca o lugar, para erros posteriores | uma marca |
 | `Nome:A` | dá um nome ao valor, para a ação | |
 | `=> Erlang` | a ação: calcula o valor da alternativa | o resultado |
+| `=> funcao/2` | chama a função com as partes que têm valor, na ordem | o resultado |
 
 - **Sem ação**, uma sequência vale a lista das partes com valor. Textos fixos, `!`, `&` e regras com nome começado por `_` ficam de fora. Se sobrar uma parte só, o valor é o dela.
+- **`=> funcao/N`** recebe o que a sequência valeria sem ação, uma parte em cada argumento. `<- name arg* block => directive/3` equivale a `<- A:name B:arg* C:block => directive(A, B, C)`. Se o número não bater, é erro de compilação.
 - **A escolha é ordenada.** Vale a primeira alternativa que servir, então a mais longa vem antes: `"<=" / "<"`.
 - **A ação termina** no primeiro `;`, `/` ou `)` em que a expressão está completa. Uma divisão precisa de parênteses: `=> (A / 2)`.
 - **Escapes** nos textos e nas listas: `\n`, `\r`, `\t`, `\0`, `\xHH`, e `\` antes de qualquer outro caractere.

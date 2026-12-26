@@ -229,12 +229,14 @@ O compilador também aceita arquivos `.S`, com instruções BEAM escritas à mã
 
 ### 4.4 Fontes `.ks`: açúcares que viram Erlang
 
-Um arquivo `.ks` é Erlang com três formas a mais de escrever:
+Um arquivo `.ks` é Erlang com formas mais curtas de escrever. O guia de uso é [SINTAX_SUGAR.md](SINTAX_SUGAR.md); aqui está como a tradução funciona.
 
 ```erlang
 saudacao(P) -> ~f"Olá, {{P.nome}}! Saldo: R$ {{P.saldo:.2f}}".     %% texto, em binário UTF-8
 cartao(P)   -> ~h|<p class="nome">{{P.nome}}</p>|.                 %% {safe, Html}, com os valores escapados
 cidade(P) when P.idade >= 18 -> P.endereco.cidade.                 %% map_get(cidade, map_get(endereco, P))
+total(Ps)   -> Ps.map(P -> P.valor ?? 0).sum().                    %% '.sum'('.map'(Ps, fun(P) -> ... end))
+caros(Ps)   -> [from P in Ps where P.valor > 9 select P.nome].     %% [map_get(nome, P) || P <- Ps, ...]
 ```
 
 É o formato indicado para programas novos. O `.erl` serve para o que também é desenvolvido fora do Kylix, e os dois podem estar no mesmo programa.
@@ -251,16 +253,43 @@ ola.ks ──kylix_ks──▶ ola.erl ──▶ kylix_beam (kylix build)
 | Extensão própria | O `.erl` continua Erlang puro: o OTP, o `rebar3`, o `erlc` e os editores não veem diferença |
 | Traduzir texto em texto, e não a árvore | Comentários, macros e linhas ficam iguais. O Erlang oficial compila o mesmo arquivo, e os dois podem ser comparados |
 | Só o fonte tem extensão nova | Um `.hrl` serve aos dois tipos de fonte, e as bibliotecas de fora já trazem os seus. Macros em um `.hrl` não podem usar os açúcares; as de um `.ks` podem |
-| As funções de conversão vão dentro do módulo | O `.erl` gerado não precisa de nada do Kylix para rodar. Elas se chamam `'~f'/1`, `'~h'/1`, `'~d'/3` e `'~a'/3`, e só entram as usadas |
+| As funções de apoio vão dentro do módulo | O `.erl` gerado não precisa de nada do Kylix para rodar. Elas têm nomes que ninguém escreve, como `'~f'/1` e `'.map'/2`, e só entram as usadas |
+| O tradutor não conhece tipos | `C.total()` escolhe pelo valor, durante a execução, em uma função visível no `.erl`. Descobrir o tipo antes exigiria o verificador do compilador, e o resultado dependeria dele |
 
 `kylix build` aceita `.ks` junto com `.erl`. `kylix erl [-o pasta] arquivo.ks` grava o Erlang, por padrão em `build/erl/`. A primeira linha do arquivo gerado é uma marca, e sem ela o comando não grava por cima. `nome.ks` ao lado de um `nome.erl` escrito à mão é erro, porque seriam o mesmo módulo.
 
 #### Como a tradução funciona
 
 1. O `erl_scan` do OTP separa o texto em tokens, guardando o texto de cada um. Ele lê um sigil desconhecido como texto cru, e um `\"` o encerraria. Por isso `hide/3` põe um `~b`, do mesmo tamanho, no lugar de cada `~f` e `~h`, e `show/2` devolve os nomes.
-2. `tokens/3` copia todos os tokens, menos os dos açúcares.
-3. Um texto vira um único binário, como `<<"Olá, "/utf8, ('~f'(map_get(nome, P)))/binary>>`. Ele é alocado uma vez, no tamanho certo.
-4. As quebras de linha do texto original são mantidas, e o arquivo começa com `-file("ola.ks", 0)`. Assim os erros e o rastro de pilha apontam para a linha certa do `.ks`. A coluna não vale em linhas com açúcar, e o `kylix build` não a mostra.
+2. `tree/1` junta em um grupo o que está entre `( )`, `[ ]`, `{ }`, `<< >>` e entre uma palavra como `case` e o seu `end`. O que não tem par, como em um pedaço de expressão dentro de uma macro, continua solto.
+3. `walk/4` percorre a árvore e copia tudo que não é açúcar, espaços e comentários inclusive. `operand/2` acha onde um valor começa e `after_it/4` segue o que vem depois dele: `.campo`, `.funcao(...)`, `?.`, `??`, `(...)`, `#{...}`.
+4. Um texto vira um único binário, como `<<"Olá, "/utf8, ('~f'(map_get(nome, P)))/binary>>`. Ele é alocado uma vez, no tamanho certo.
+5. As quebras de linha do texto original são mantidas, e o arquivo começa com `-file("ola.ks", 0)`. Assim os erros e o rastro de pilha apontam para a linha certa do `.ks`. A coluna não vale em linhas com açúcar, e o `kylix build` não a mostra.
+
+#### Manter as linhas
+
+Um açúcar que trocasse partes de lugar mudaria as linhas dos erros. Por isso:
+
+- **O valor é sempre o primeiro argumento.** `L.map(F)` não vira `lists:map(F, L)`, que inverteria os dois, e sim `'.map'(L, F)`, uma função de apoio. Isso também mantém a ordem em que as partes são calculadas.
+- **O `select` fica no fim.** `[from X in L select E]`, em várias linhas, vira `[V@1 || X <- L, V@1 <- [E]]`. Em uma linha só, `E` vai para a frente, sem a variável.
+- **`limit` e `offset`** são a exceção, porque ficam antes da lista. Eles têm de caber em uma linha.
+
+#### O que não pode ser confundido
+
+O Erlang já usa alguns dos mesmos sinais, e o tradutor não toca neles:
+
+| Escrita | Em Erlang | Como se distingue |
+| :--- | :--- | :--- |
+| `X -> E` | cláusulas, e tipos como `fun((A) -> B)` | Só é função no começo de uma parte de `( )`, `[ ]` ou `{ }`. Fica de fora o que vem depois de `fun`, e o corpo de `-define(X, _ -> ok)` |
+| `??X` | o texto de um argumento, em uma macro | `X` é um argumento da macro que está sendo definida |
+| `from`, `select`, `limit`... | átomos | Só contam logo depois de um valor completo, onde o Erlang não aceitaria um átomo |
+| `P.a:b(C)` | | Agora é `b(P, C)` do módulo `a`. Um módulo guardado em um mapa precisa de parênteses: `(P.a):b(C)` |
+
+#### Consultas a tabelas
+
+Em `from {K, V} in ets(T) where ...`, `match_spec/2` monta o padrão que a tabela recebe. Entram as condições que são uma variável do padrão, uma comparação e uma constante ou variável de fora, unidas por `andalso`. Uma igualdade vai para dentro do padrão, e as outras viram guardas. Com o começo da chave conhecido, a VM lê só aquele trecho da tabela (seção 6.1).
+
+**As condições continuam também na consulta.** Assim o padrão só não pode deixar de fora uma linha que serve, e o que ele não sabe dizer vira `'_'`. É isso que torna seguro um valor como o átomo `'_'` ou `'$1'`, que em um padrão teria outro sentido.
 
 #### `~f` e `~h`
 
@@ -287,9 +316,7 @@ Não há confusão com `modulo:funcao()`: `a:b` sem parênteses não é uma expr
 
 #### `Mapa.campo`
 
-Vale depois de uma variável ou macro, em expressões e guardas. Não vale em padrões nem depois de uma chamada, como `f(X).nome`. `R#pessoa.nome` continua sendo de records.
-
-**A chave é sempre um átomo.** O `json:decode/1` do OTP cria chaves em binário, e com elas `P.nome` falha com `{badkey, nome}`: use `maps:get(~"nome", P)`.
+Vale depois de qualquer valor, em expressões e guardas, mas não em padrões. `R#pessoa.nome` continua sendo de records. A chave de `P.nome` é um átomo, e a de `P."nome"` é um binário, como as do `json:decode/1` do OTP.
 
 #### Custo
 
@@ -301,7 +328,7 @@ Medido em 25/12/2026, com `~f"Olá, {{P.nome}}! {{P.idade + 1}} anos."`:
 | `~h`, com dois valores | 285 ns | 601 ns |
 | `io_lib:format` e `unicode:characters_to_binary` | 4.551 ns | 856 ns |
 
-`make test-ks` confere os valores, os erros e as linhas nos dois Erlangs. Também passa fontes do OTP pelo tradutor, que não pode mudar nenhum caractere deles (`KS_ALL=1` usa todos, 690).
+`make test-ks` confere os valores, os erros e as linhas nos dois Erlangs. Também passa fontes do OTP pelo tradutor, que não pode mudar nenhum caractere deles (`KS_ALL=1` usa todos, 690). O custo dos outros açúcares está no [guia](SINTAX_SUGAR.md#quanto-custa).
 
 ## 5. Um exemplo do início ao fim
 
