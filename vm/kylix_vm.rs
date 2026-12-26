@@ -2997,6 +2997,17 @@ impl BinVal {
         new
     }
 
+    /// The same, from words. Blocks have the size of a multiple of 16, with the head: there is room for the last word.
+    #[inline]
+    unsafe fn words(words: *const u64, bits: usize) -> Self {
+        let (new, mut i) = (Self::alloc(bits as u32), 0);
+        loop {
+            (new.body() as *mut u64).add(i).write(*words.add(i));
+            i += 1;
+            if i * 64 >= bits { return new; }
+        }
+    }
+
     fn shared(bytes: Rc<Bytes>, bit_offset: usize, bit_len: usize) -> Self {
         let new = Self::alloc(SLICE);
         // SAFETY: the body has the size and the alignment of a Slice.
@@ -7447,6 +7458,7 @@ impl Vm {
     }
 
     fn exec_bs_create_bin(&mut self, proc_idx: usize, mod_id: usize, segments: &[Segment]) -> Result<BinVal, Exc> {
+        if let Some(b) = self.short_bin(proc_idx, mod_id, segments) { return Ok(b); }
         let mut out = std::mem::take(&mut self.building);
         out.clear();
         let made = self.build_bin(proc_idx, mod_id, segments, &mut out);
@@ -7460,6 +7472,60 @@ impl Vm {
         };
         if out.capacity() <= 65536 { self.building = out; }
         result
+    }
+
+    /// A new binary of up to `SHORT` bytes, of integers of up to 64 bits, strings and whole binaries. None if there is
+    /// something else, or what is wrong: `build_bin` does it, from the start.
+    #[inline]
+    fn short_bin(&self, proc_idx: usize, mod_id: usize, segments: &[Segment]) -> Option<BinVal> {
+        // `at` counts the bits. The last ones, after a multiple of 64, are in `word`, from the highest on.
+        let (mut out, mut at, mut word) = ([std::mem::MaybeUninit::<u64>::uninit(); SHORT / 8 + 1], 0, 0u64);
+        let p = &self.procs[proc_idx];
+        let number = |a: &Arg| match a {
+            Arg::X(i) => if let Term::Int(v) = p.x[*i] { Some(v) } else { None },
+            Arg::Y(i) => if let Term::Int(v) = p.y_stack[p.cur_base + i] { Some(v) } else { None },
+            Arg::I(v) => Some(*v),
+            _ => None,
+        };
+        for seg in segments {
+            let bytes = match seg.kind {
+                atom::INTEGER => {
+                    let n = match seg.bits { Some(n) => n, None => usize::try_from(number(&seg.size)?).ok()?.checked_mul(seg.unit)? };
+                    let v = number(&seg.value)? as u64;
+                    if n > 64 || at + n > SHORT * 8 { return None; }
+                    if n == 0 { continue; }
+                    let high = if !seg.little { v << (64 - n) } else if n % 8 == 0 { v.swap_bytes() & u64::MAX << (64 - n) } else { return None };
+                    let used = at % 64;
+                    word |= high >> used;
+                    if used + n >= 64 {
+                        out[at / 64].write(word.to_be());
+                        word = if used == 0 { 0 } else { high << (64 - used) };
+                    }
+                    at += n;
+                    continue;
+                }
+                atom::STRING => {
+                    let (Arg::U(from), Some(n)) = (&seg.value, match seg.size { Arg::U(n) => Some(n), Arg::I(n) => Some(n as usize), _ => None }) else { return None };
+                    &self.modules[mod_id].strings[*from..from + n]
+                }
+                atom::BINARY | atom::APPEND | atom::PRIVATE_APPEND if seg.whole => {
+                    let b = match seg.value { Arg::X(i) => &p.x[i], Arg::Y(i) => &p.y_stack[p.cur_base + i], _ => return None };
+                    let Term::Bin(b) = b else { return None };
+                    if seg.unit != 8 || b.slice().is_some() || b.bit_len() % 8 != 0 { return None; }
+                    b.bytes()
+                }
+                _ => return None,
+            };
+            if at % 8 != 0 || at / 8 + bytes.len() > SHORT { return None; }
+            out[at / 64].write(word.to_be());
+            // SAFETY: there is room for them, as was just seen.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), (out.as_mut_ptr() as *mut u8).add(at / 8), bytes.len()); }
+            at += bytes.len() * 8;
+            word = if at % 64 == 0 { 0 } else { unsafe { u64::from_be(out[at / 64].assume_init()) & !(u64::MAX >> (at % 64)) } };
+        }
+        out[at / 64].write(word.to_be());
+        // SAFETY: the words before `at` were all written.
+        Some(unsafe { BinVal::words(out.as_ptr() as *const u64, at) })
     }
 
     /// The segments go to `out`; or, after a binary that can grow, right after it, and then the
@@ -7748,7 +7814,9 @@ struct Select { atoms: bool, keys: Vec<i64>, to: Vec<u32> }
 /// A part of a binary to build.
 struct Segment { kind: AtomId, unit: usize, little: bool, last: bool, size: Arg, value: Arg,
     /// The bits, if they are known.
-    bits: Option<usize> }
+    bits: Option<usize>,
+    /// All of a binary.
+    whole: bool }
 
 impl Segment {
     /// The bits of an integer that has few of them.
@@ -7762,7 +7830,7 @@ impl Segment {
             let little = matches!(&s[3], Arg::Lit(i) if m.literals[*i].cells().any(|f| matches!(*f, Term::Atom(atom::LITTLE | atom::NATIVE))));
             let unit = match s[2] { Arg::U(u) => u, _ => 1 };
             let bits = match s[5] { Arg::U(n) => n.checked_mul(unit), Arg::I(n) => usize::try_from(n).ok().and_then(|n| n.checked_mul(unit)), _ => None };
-            Some(Segment { kind: m.atoms[kind as usize], unit, little, last: false, size: s[5].clone(), value: s[4].clone(), bits })
+            Some(Segment { kind: m.atoms[kind as usize], unit, little, last: false, size: s[5].clone(), value: s[4].clone(), bits, whole: matches!(s[5], Arg::A(a) if m.atoms[a as usize] == atom::ALL) })
         }).collect()
     }
 }
@@ -9603,10 +9671,20 @@ mod jit {
         match vm.run::<DO>(vm.jit.idx, &mut 2, op) { Stop::At if vm.jit.at == op.add(1) => 0, Stop::At => 1, _ => 2 }
     }
     type Help = unsafe extern "sysv64" fn(*mut Vm, *const Op, usize) -> u32;
+    /// A short binary, with nothing of the interpreter.
+    unsafe extern "sysv64" fn make_bin(vm: *mut Vm, op: *const Op, mod_id: usize) -> u32 {
+        let (v, o) = (&mut *vm, &*op);
+        let made = v.modules[mod_id].compact.as_ref().and_then(|c| v.short_bin(v.jit.idx, mod_id, &c.segments[o.b as usize]));
+        let Some(bin) = made else { return help::<{ Do::MakeBin as u8 }>(vm, op, mod_id) };
+        let (p, i) = (&mut v.procs[v.jit.idx], (o.c >> 4) as usize);
+        *(if o.c & 3 == IN_X { &mut p.x[i] } else { &mut p.y_stack[p.cur_base + i] }) = Term::Bin(bin);
+        0
+    }
     fn helper(code: u8) -> Option<Help> {
+        if code == Do::MakeBin as u8 { return Some(make_bin); }
         macro_rules! of { ($($d:ident)*) => { match code { $(x if x == Do::$d as u8 => Some(help::<{ Do::$d as u8 }> as Help),)* _ => None } }; }
         of!(Add Sub AddInt Swap IsBool IsBinary IsFun EqNum NeNum Eq Ne Lt Ge Gt Le Trim GetHead GetTail PutTuple SetElements MakeFun PutMap GetMap GetMaps Bif1 Bif2 This Seek Peek PeekNext Accept
-            Mul And Or Xor MakeBin BinStart BinInt BinPart BinSkip BinString BinEnd BinRest BinUtf8 BinPosition BinSeek BinNeed BinIs CallExt Send)
+            Mul And Or Xor BinStart BinInt BinPart BinSkip BinString BinEnd BinRest BinUtf8 BinPosition BinSeek BinNeed BinIs CallExt Send)
     }
 
     /// The piece for a BIF of one argument, and its number: the kinds of what it accepts, if it is a test.
