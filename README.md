@@ -222,7 +222,7 @@ Para desfazer, apague os cinco links de `~/.local/bin` e o link `~/.local/lib/er
 - Usa um único núcleo e roda só em Linux x86-64.
 - `crypto` e TLS usam o OpenSSL 3 do sistema (`libcrypto.so.3`). Sem ele, não funcionam. As *engines* do OpenSSL não são suportadas.
 - `zstd` usa a `libzstd.so.1` do sistema.
-- `socket`, `net` e SCTP não funcionam. `gen_tcp`, `gen_udp` e `inet` funcionam.
+- `socket` tem o principal: TCP, UDP e sockets Unix, com `nowait`. Faltam `sendmsg`, `recvmsg`, `ioctl` e boa parte das opções. `net` e SCTP não funcionam. `gen_tcp`, `gen_udp` e `inet` funcionam.
 - Bibliotecas com partes em C (NIFs) não são carregadas.
 - Nós Kylix se comunicam com Kylix, Erlang/OTP 29 e Java. Sobre TLS, isso não foi testado.
 - `trace`, `seq_trace`, os eventos de `system_monitor` e ASN.1 PER não são suportados.
@@ -254,7 +254,7 @@ Para desfazer, apague os cinco links de `~/.local/bin` e o link `~/.local/lib/er
 
 - **Um único núcleo e só Linux x86-64.** A VM não escala em múltiplos núcleos (para usar vários núcleos, é preciso subir vários processos do SO) e não roda em macOS, Windows, ARM64 nem Alpine (`musl`).
 - **Velocidade de CPU pura.** O JIT do Kylix trata só os casos comuns, e laços intensivos em CPU ficam atrás da BEAM oficial e da JVM HotSpot (em [LISTAS.md](docs/LISTAS.md), percorrer 1.000 itens leva 2,0 µs no Kylix contra 0,8 µs no Erlang 29).
-- **Ecossistema e NIFs nativos.** Ecossistema menor que Python, Java, Ruby e Elixir; não carrega NIFs em C arbitrários de terceiros e ainda faltam `socket` e `net`.
+- **Ecossistema e NIFs nativos.** Ecossistema menor que Python, Java, Ruby e Elixir; não carrega NIFs em C arbitrários de terceiros e ainda faltam `net` e parte do `socket`.
 - **Ergonomia e observabilidade.** Herda as peculiaridades sintáticas do Erlang (`"..."` como lista, variáveis maiúsculas, separadores `;`/`,`/`.` e ferramentas de IDE menos maduras) e ainda não suporta `trace`, `seq_trace` nem `system_monitor`.
 
 ## Exemplos completos

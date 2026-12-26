@@ -981,6 +981,7 @@ As NIFs seguem outro caminho. Ao decodificar um módulo listado em `NIF_LIBS`, c
 | `ets` | Tabelas ETS e *match specs* |
 | `file_nif` | Arquivos (`prim_file`) e buffers |
 | `inet_drv` | TCP, UDP e opções de socket. Com `{netns, Arquivo}`, o socket nasce na rede daquele *namespace*: a criação é feita por uma thread passageira, que entra lá e termina |
+| `socket_nif` | O NIF do módulo `socket` (`prim_socket`). Os processos que esperam ficam em uma fila por direção, e só o primeiro entra no `poll`. Ele mantém a vez até receber tudo o que pediu, para outro leitor não ficar com o meio dos dados. O socket fecha quando o dono termina ou quando ninguém mais o usa, na hora, e não na próxima coleta de memória |
 | `packet_parser` | Separação de pacotes, inclusive HTTP |
 | `port_program` | Programas externos com `open_port` |
 | `regex` | Motor de expressões regulares do módulo `re` |
@@ -1253,7 +1254,7 @@ Limites que convém conhecer:
 
 - `crypto`, `ssl` e `https` precisam da `libcrypto.so.3` no sistema.
 - `zstd` precisa da `libzstd.so.1` no sistema. Ela é aberta no primeiro uso, como a `libcrypto`.
-- `socket`, `net` e SCTP não são suportados. `gen_tcp` e `gen_udp` funcionam.
+- `socket` está incompleto (faltam `sendmsg`, `recvmsg`, `ioctl` e muitas opções), e `net` e SCTP não são suportados. `gen_tcp` e `gen_udp` funcionam.
 - A distribuição sobre TLS não foi testada.
 - `trace` e `seq_trace` não são suportados.
 - A memória de átomos não é devolvida, como no Erlang oficial.
