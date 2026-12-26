@@ -18,12 +18,10 @@ compare([A, B]) ->
     io:format("socket: ~p of ~p equal~n", [length(Fa) - length(Bad), length(Fa)]),
     halt(min(1, length(Bad))).
 
+%% Each one in its own process, with nothing else among its messages.
 t(F) ->
-    try F() of
-        V -> {ok, V}
-    catch
-        C:R -> {C, R}
-    end.
+    {_, M} = spawn_monitor(fun() -> exit(try {ok, F()} catch C:R -> {C, R} end) end),
+    receive {'DOWN', M, _, _, V} -> V after 15000 -> hung end.
 
 cases() ->
     [
@@ -42,7 +40,20 @@ cases() ->
         {options_basic, t(fun options_basic/0)},
         {owner_death_closes, t(fun owner_death_closes/0)},
         {errors_invalid_and_closed, t(fun errors_invalid_and_closed/0)},
-        {raw_without_root_eperm, t(fun raw_without_root_eperm/0)}
+        {raw_without_root_eperm, t(fun raw_without_root_eperm/0)},
+        {many_acceptors, t(fun many_acceptors/0)},
+        {many_readers, t(fun many_readers/0)},
+        {many_writers, t(fun many_writers/0)},
+        {reader_dies, t(fun reader_dies/0)},
+        {told_and_dead, t(fun told_and_dead/0)},
+        {twice_the_same, t(fun twice_the_same/0)},
+        {cancel_after_told, t(fun cancel_after_told/0)},
+        {cancel_gives_the_turn, t(fun cancel_gives_the_turn/0)},
+        {close_with_readers, t(fun close_with_readers/0)},
+        {only_the_owner_gives, t(fun only_the_owner_gives/0)},
+        {timeouts, t(fun timeouts/0)},
+        {full_buffers, t(fun full_buffers/0)},
+        {connect_errors, t(fun connect_errors/0)}
     ].
 
 inet_stream_echo() ->
@@ -330,7 +341,149 @@ raw_without_root_eperm() ->
         Other -> Other
     end.
 
-%% Requirement 3: 1000 opened and abandoned sockets must not leak file descriptors.
+%% --- Several processes at the same socket ---
+
+listener() ->
+    {ok, L} = socket:open(inet, stream, tcp),
+    ok = socket:bind(L, #{family => inet, addr => loopback, port => 0}),
+    ok = socket:listen(L),
+    {ok, Addr} = socket:sockname(L),
+    {L, Addr}.
+
+client(Addr) ->
+    {ok, C} = socket:open(inet, stream, tcp),
+    ok = socket:connect(C, Addr),
+    C.
+
+pair() ->
+    {L, Addr} = listener(),
+    C = client(Addr),
+    {ok, S} = socket:accept(L),
+    {C, S}.
+
+%% Calls F in N processes, 50 ms after each other. The answers are in the order they arrive.
+each(N, F) ->
+    Me = self(),
+    [begin spawn(fun() -> Me ! {each, I, F()}, timer:sleep(3000) end), timer:sleep(50) end || I <- lists:seq(1, N)].
+
+answers(N) -> [receive {each, I, X} -> {I, X} after 2000 -> lost end || _ <- lists:seq(1, N)].
+
+messages() -> [case M of {'$socket', _, What, {_, Why}} -> {What, Why}; {'$socket', _, What, _} -> What; _ -> M end
+               || M <- element(2, process_info(self(), messages))].
+
+many_acceptors() ->
+    {L, Addr} = listener(),
+    each(5, fun() -> {ok, S} = socket:accept(L), socket:send(S, <<"hi">>) end),
+    Cs = [client(Addr) || _ <- lists:seq(1, 5)],
+    {[socket:recv(C, 2, 2000) || C <- Cs], [A || {_, A} <- answers(5)]}.
+
+many_readers() ->
+    {C, S} = pair(),
+    each(3, fun() -> socket:recv(S, 4) end),
+    %% The second and the third do not take what the first one waits for.
+    [begin ok = socket:send(C, B), timer:sleep(30) end || B <- [<<"aa">>, <<"aab">>, <<"bbbcc">>, <<"cc">>]],
+    answers(3).
+
+many_writers() ->
+    {C, S} = pair(),
+    Size = 3000000,
+    each(3, fun() -> socket:send(C, binary:copy(<<"x">>, Size)) end),
+    {ok, All} = socket:recv(S, 3 * Size, 5000),
+    {byte_size(All), lists:sort(answers(3))}.
+
+reader_dies() ->
+    {C, S} = pair(),
+    P = spawn(fun() -> socket:recv(S, 1) end),
+    timer:sleep(50),
+    each(1, fun() -> socket:recv(S, 1, 2000) end),
+    exit(P, kill),
+    timer:sleep(50),
+    ok = socket:send(C, <<"q">>),
+    answers(1).
+
+told_and_dead() ->
+    {C, S} = pair(),
+    Me = self(),
+    %% It is told of the data and ends without reading.
+    spawn(fun() -> {select, _} = socket:recv(S, 0, [], nowait), Me ! ready, receive {'$socket', _, select, _} -> ok end end),
+    receive ready -> ok end,
+    each(1, fun() -> socket:recv(S, 1, 2000) end),
+    ok = socket:send(C, <<"q">>),
+    answers(1).
+
+twice_the_same() ->
+    {C, S} = pair(),
+    {select, A} = socket:recv(S, 0, [], nowait),
+    {select, _} = socket:recv(S, 0, [], nowait),
+    ok = socket:send(C, <<"z">>),
+    timer:sleep(100),
+    {messages(), element(1, socket:cancel(S, A))}.
+
+cancel_after_told() ->
+    {C, S} = pair(),
+    {select, A} = socket:recv(S, 0, [], nowait),
+    ok = socket:send(C, <<"z">>),
+    timer:sleep(100),
+    Before = messages(),
+    {Before, socket:cancel(S, A), messages(), socket:recv(S, 0, [], nowait), messages()}.
+
+cancel_gives_the_turn() ->
+    {C, S} = pair(),
+    {select, A} = socket:recv(S, 0, [], nowait),
+    each(1, fun() -> socket:recv(S, 1, 2000) end),
+    ok = socket:cancel(S, A),
+    ok = socket:send(C, <<"q">>),
+    answers(1).
+
+close_with_readers() ->
+    {_, S} = pair(),
+    each(3, fun() -> socket:recv(S, 1) end),
+    {socket:close(S), lists:sort(answers(3))}.
+
+only_the_owner_gives() ->
+    {C, _} = pair(),
+    Give = fun() -> socket:setopt(C, {otp, controlling_process}, self()) end,
+    each(1, Give),
+    Dead = spawn(fun() -> ok end),
+    timer:sleep(20),
+    {answers(1), Give(), socket:setopt(C, {otp, controlling_process}, Dead), socket:setopt(C, {otp, controlling_process}, x)}.
+
+timeouts() ->
+    {C, S} = pair(),
+    {L, _} = listener(),
+    None = {socket:recv(S, 1, 50), socket:recv(S, 1, 0), socket:accept(L, 50), socket:accept(L, 0)},
+    ok = socket:send(C, <<"abc">>),
+    timer:sleep(50),
+    Some = {socket:recv(S, 10, 50), socket:recv(S, 10, 0)},
+    ok = socket:send(C, <<"def">>),
+    timer:sleep(50),
+    {None, Some, socket:recv(S, 3, [peek]), socket:recv(S, 10, 0), socket:recv(S, 10, 0), element(1, socket:sockname(C))}.
+
+full_buffers() ->
+    {C, S} = pair(),
+    {error, {timeout, Rest}} = socket:send(C, binary:copy(<<"x">>, 30000000), 0),
+    Size = 30000000 - byte_size(Rest),
+    {ok, Got} = socket:recv(S, Size, 2000),
+    Many = [<<I:32>> || I <- lists:seq(1, 5000)],
+    ok = socket:sendv(C, Many),
+    {byte_size(Got) =:= Size, socket:recv(S, 20000, 2000) =:= {ok, iolist_to_binary(Many)}}.
+
+connect_errors() ->
+    {L, Addr} = listener(),
+    ok = socket:close(L),
+    {ok, C} = socket:open(inet, stream, tcp),
+    Path = "/tmp/kylix_full_" ++ os:getpid(),
+    {ok, U} = socket:open(local, stream),
+    ok = socket:bind(U, #{family => local, path => Path}),
+    ok = socket:listen(U, 0),
+    %% The queue of a local socket is full: an error, not a wait.
+    Local = [begin {ok, X} = socket:open(local, stream), {X, socket:connect(X, #{family => local, path => Path}, 200)} end || _ <- [1, 2, 3]],
+    ok = file:delete(Path),
+    {ok, N} = socket:open(inet, stream, tcp),
+    {socket:connect(C, Addr), [R || {_, R} <- Local], socket:peername(N), socket:recv(N, 1, 100), socket:send(N, <<"a">>),
+     socket:bind(N, #{family => inet, addr => {1, 2, 3, 400}, port => 0}), socket:bind(N, #{family => local, path => "/tmp/not_of_this_family"}), element(1, socket:sockname(U))}.
+
+%% 1000 opened and abandoned sockets must not leak file descriptors.
 leak() ->
     open_abandon(50),
     erlang:garbage_collect(),
