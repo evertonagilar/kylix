@@ -81,6 +81,7 @@ run_all_groups() ->
         {lists, grp_lists()},
         {lists_order, grp_lists_order()},
         {comprehensions, grp_comprehensions()},
+        {bits_in_parts, grp_bits_in_parts()},
         {maps, grp_maps()},
         {sets, grp_sets()},
         {binary, grp_binary()},
@@ -236,6 +237,18 @@ grp_erlang_conv() ->
     ].
 
 %% Lists of any kind of value: which of the equal ones is kept, their order, and what is not a list.
+%% Parts that do not end in a byte: every size in some places, both orders and signs. And maps whose keys are written there.
+grp_bits_in_parts() ->
+    V = [0, 1, -1, 5, 16#1234567890abcdef, -16#1234567890abcdef, 1 bsl 63, (1 bsl 70) + 12345, -(1 bsl 70)], P = [0, 1, 3, 7, 8, 9],
+    Numbers = [begin <<_:A, X1:N/big, X2:N/little, _/bits>> = Q = <<5:A, X:N, X:N/little, X:N/signed, 3:2>>, {Q, X1, X2} end || X <- V, A <- P, N <- lists:seq(0, 80)],
+    B = << <<I>> || I <- lists:seq(1, 40) >>,
+    Parts = [begin <<_:O, Bi:L/bits, _/bits>> = B, <<2:A, Bi/bits, Bi/bits, "xyz", (byte_size(Bi)):5>> end || O <- P, L <- lists:seq(0, 200, 3), A <- P],
+    Kinds = [<<1:A, "hello world, hi", X/float, 16#1F600/utf8, 65/utf16, X:32/float-little, 7:1>> || A <- P, X <- [1.5, -2.25]],
+    Lists = [safe(fun() -> list_to_bitstring([<<5:A>>, <<1, 2, 3, 4, 5, 6, 7, 8, 9:C>>, 200, [<<3:D>>, "abc" | <<1:A>>], <<>>, 7]) end) || A <- P, C <- P, D <- P],
+    [One, T] = lists:nth(1, [[1, {x}]]),
+    [erlang:md5(term_to_binary(L)) || L <- [Numbers, Parts, Kinds, Lists]] ++ [safe(fun() -> list_to_bitstring(L) end) || L <- [[256], [a], []]]
+        ++ [#{b => One, a => T, c => T}, #{z => One, 1 => One, {x} => One, "s" => T, 2.0 => One, 2 => T, <<"k">> => 1}, #{a => One, z => T, b => #{q => T, p => One}}, #{1 => One, 1.0 => T}].
+
 %% More than one value in each turn, and P <- [E], that gives a name to a value and makes no list.
 grp_comprehensions() ->
     L = lists:nth(1, [[1, {a, 2}, {b, 3}, x]]), Y = length(L),

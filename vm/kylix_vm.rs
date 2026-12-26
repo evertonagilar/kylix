@@ -2130,9 +2130,26 @@ mod list {
                 let (row, left) = (*place as u32, (*place >> 32) as u32 & 0xff);
                 let x = &mut *at(row);
                 if x.count > 1 {
-                    // With room for what will come.
-                    let more = match &b { Term::Cons(l) => { let y = &*at(l.row()); if y.tail() == NIL && (y.text || !x.text) { l.left() as usize } else { 0 } } _ => 0 };
-                    *place = duplicate(x, left, more).word();
+                    // The end of both: one new piece with all.
+                    if let Term::Cons(l) = &b {
+                        let y = &mut *at(l.row());
+                        let (n, m, text) = (left as usize, l.left() as usize, x.text && y.text);
+                        if x.tail() == NIL && y.tail() == NIL && needs(n + m, text) <= FULL {
+                            let mut r = Row { count: 1, len: (n + m) as u8, cap: 0, text, time: CLOCK, data: 0 };
+                            if n + m > r.room() {
+                                let cap = needs(n + m, text);
+                                let p = block(cap);
+                                *p = NIL;
+                                (r.cap, r.data) = (cap as u8, p as u64);
+                            }
+                            for i in 0..m { r.set(i, copy_word(y.get(i))); }
+                            for i in 0..n { r.set(m + i, copy_word(x.get(i))); }
+                            x.count -= 1;
+                            *place = List::new(new_row(r), (n + m) as u32).word();
+                            return Term::from_raw(take(a));
+                        }
+                    }
+                    *place = duplicate(x, left).word();
                     x.count -= 1;
                     continue;
                 }
@@ -2163,12 +2180,11 @@ mod list {
     }
 
     /// A copy of a piece, with the same tail.
-    unsafe fn duplicate(x: &mut Row, left: u32, more: usize) -> List {
+    unsafe fn duplicate(x: &mut Row, left: u32) -> List {
         let (n, tail) = (left as usize, copy_word(x.tail()));
         let mut r = Row { count: 1, len: left as u8, cap: 0, text: x.text, time: CLOCK, data: 0 };
-        let more = if tail == NIL && needs(n + more, x.text) <= FULL { more } else { 0 };
-        if tail != NIL || n + more > r.room() {
-            let cap = needs(n + more, x.text);
+        if tail != NIL || n > r.room() {
+            let cap = needs(n, x.text);
             let p = block(cap);
             *p = tail;
             (r.cap, r.data) = (cap as u8, p as u64);
@@ -2995,13 +3011,16 @@ impl Tuple {
 
     /// With the elements that a function gives, which must not panic, in their order.
     #[inline(always)]
-    fn with(len: usize, mut next: impl FnMut(usize) -> Term) -> Self {
+    fn with(len: usize, mut next: impl FnMut(usize) -> Term) -> Self { Self::with_raw(len, |i| next(i).into_raw()) }
+
+    #[inline(always)]
+    fn with_raw(len: usize, mut next: impl FnMut(usize) -> Raw) -> Self {
         // SAFETY: the size is never zero, and all is written before anything reads it.
         unsafe {
             let Some(head) = std::ptr::NonNull::new(std::alloc::alloc(Self::layout(len)) as *mut TupleHead) else { std::alloc::handle_alloc_error(Self::layout(len)) };
             head.write(TupleHead { count: std::cell::Cell::new(1), len: len as u32 });
             let first = head.add(1).as_ptr() as *mut Term;
-            for i in 0..len { Term::store(first.add(i), next(i).into_raw()); }
+            for i in 0..len { Term::store(first.add(i), next(i)); }
             Self(head)
         }
     }
@@ -7019,24 +7038,22 @@ impl Vm {
         let mut grows = false;
         for (i, seg) in segments.iter().enumerate() {
             let Segment { kind, unit, little, .. } = *seg;
-            let sz = self.resolve_val(proc_idx, mod_id, &seg.size);
             if kind == atom::STRING {
                 let off = match seg.value { Arg::U(o) => o, _ => 0 };
-                let len = match sz { Term::Int(n) => n as usize, _ => 0 };
+                let len = match seg.size { Arg::U(n) => n, Arg::I(n) => n as usize, _ => 0 };
                 bw.push_bytes(&self.modules[mod_id].strings[off..off + len]);
                 continue;
             }
             let mut tmp = Term::Nil;
             let val = self.peek(proc_idx, mod_id, &seg.value, &mut tmp);
-            let bits = || match sz { Term::Int(n) if n >= 0 => (n as usize).checked_mul(unit), _ => None };
+            let sz = if seg.bits.is_some() { Term::Nil } else { self.resolve_val(proc_idx, mod_id, &seg.size) };
+            let bits = || seg.bits.or_else(|| match sz { Term::Int(n) if n >= 0 => (n as usize).checked_mul(unit), _ => None });
             match kind {
                 atom::INTEGER => {
                     let nbits = bits()?;
                     match val {
-                        Term::Int(n) if nbits % 8 == 0 && nbits <= 64 => {
-                            let b = n.to_be_bytes();
-                            if little { bw.push_bytes(&n.to_le_bytes()[..nbits / 8]) } else { bw.push_bytes(&b[8 - nbits / 8..]) }
-                        }
+                        Term::Int(n) if nbits <= 64 && !little => bw.push_bits(*n as u64, nbits),
+                        Term::Int(n) if nbits <= 64 && nbits % 8 == 0 => bw.push_bytes(&n.to_le_bytes()[..nbits / 8]),
                         _ => bw.push_int(&val.as_bigint()?, nbits, little),
                     }
                 }
@@ -7278,7 +7295,9 @@ impl Op {
 struct Select { atoms: bool, keys: Vec<i64>, to: Vec<u32> }
 
 /// A part of a binary to build.
-struct Segment { kind: AtomId, unit: usize, little: bool, last: bool, size: Arg, value: Arg }
+struct Segment { kind: AtomId, unit: usize, little: bool, last: bool, size: Arg, value: Arg,
+    /// The bits, if they are known.
+    bits: Option<usize> }
 
 impl Segment {
     /// What the instruction says, or None if there is something else in it.
@@ -7288,7 +7307,8 @@ impl Segment {
             let Arg::A(kind) = s[0] else { return None };
             let little = matches!(&s[3], Arg::Lit(i) if m.literals[*i].cells().any(|f| matches!(*f, Term::Atom(atom::LITTLE | atom::NATIVE))));
             let unit = match s[2] { Arg::U(u) => u, _ => 1 };
-            Some(Segment { kind: m.atoms[kind as usize], unit, little, last: false, size: s[5].clone(), value: s[4].clone() })
+            let bits = match s[5] { Arg::U(n) => n.checked_mul(unit), Arg::I(n) => usize::try_from(n).ok().and_then(|n| n.checked_mul(unit)), _ => None };
+            Some(Segment { kind: m.atoms[kind as usize], unit, little, last: false, size: s[5].clone(), value: s[4].clone(), bits })
         }).collect()
     }
 }
@@ -7729,6 +7749,19 @@ impl Translator<'_> {
         Some((self.out.lists.len() - items.len()) as u32)
     }
 
+    /// The last pairs of `lists` go to a new map: put them in the order of the map, if all the keys are constants. A
+    /// register that is taken has to be read after its other uses.
+    fn in_order(&mut self, start: usize) -> bool {
+        let (list, constants) = (&mut self.out.lists[start..], &self.out.constants);
+        let key = |p: &(Operand, Operand)| OrdTerm::of(&constants[(p.0 >> 4) as usize]);
+        let mut pairs: Vec<_> = list.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+        if pairs.len() > FEW || pairs.iter().any(|p| p.0 & 3 != IN_K || p.1 & LAST != 0 && list.contains(&(p.1 & !LAST))) { return false; }
+        pairs.sort_by(|a, b| key(a).cmp(key(b)));
+        if !pairs.is_sorted_by(|a, b| key(a) < key(b)) { return false; }
+        for (to, p) in list.chunks_exact_mut(2).zip(pairs) { (to[0], to[1]) = p; }
+        true
+    }
+
     /// `to` is a label until the end.
     fn op(&self, code: Do, a: u32, b: u32, c: u32, to: usize) -> Draft { Draft { code, flag: 0, n: 0, a, b, c, to: to as u32, pc: 0 } }
 
@@ -7940,6 +7973,7 @@ impl Translator<'_> {
                 let a = self.take(&args[1])?;
                 let mut o = self.op(Do::PutMap, a, b, c, label(0));
                 (o.flag, o.n) = (instr.op - 154, u16::try_from(items.len()).ok()?);
+                if o.flag == 0 && a & 3 == IN_K && self.in_order(b as usize) { o.flag = 2; }
                 vec![o]
             }
             158 => {
@@ -8593,7 +8627,7 @@ impl Vm {
                     Do::PutList => { let (h, t) = (take_raw!(o.a()), take_raw!(o.b)); put_raw!(o.c, list::cons(h, t).raw()); next!() }
                     Do::PutTuple => {
                         let items = (*code).lists.as_ptr().add(o.b as usize);
-                        let t = Tuple::with(o.n as usize, |i| take!(*items.add(i)));
+                        let t = Tuple::with_raw(o.n as usize, |i| take_raw!(*items.add(i)));
                         put!(o.c, Term::Tuple(t));
                         next!()
                     }
@@ -8627,7 +8661,14 @@ impl Vm {
                         let Term::Map(m) = get!(o.a()) else { slow!() };
                         let items = (*code).lists.as_ptr().add(o.b as usize);
                         let n = o.n as usize;
-                        if o.flag != 0 && !(0..n).step_by(2).all(|i| m.contains_key(OrdTerm::of(get!(*items.add(i))))) { slow!(); }
+                        if o.flag == 2 && m.is_empty() {
+                            let mut few: Vec<Entry> = Vec::with_capacity(n / 2);
+                            for i in 0..n / 2 { few.as_mut_ptr().add(i).write((OrdTerm(take!(*items.add(2 * i))), take!(*items.add(2 * i + 1)))); }
+                            few.set_len(n / 2);
+                            put!(o.c, Term::Map(Rc::new(TermMap::Few(few))));
+                            next!()
+                        }
+                        if o.flag == 1 && !(0..n).step_by(2).all(|i| m.contains_key(OrdTerm::of(get!(*items.add(i))))) { slow!(); }
                         let Term::Map(mut m) = take!(o.a()) else { unreachable!() };
                         let mut pairs = (0..n).step_by(2).map(|i| (OrdTerm(take!(*items.add(i))), take!(*items.add(i + 1))));
                         if m.is_empty() && n > 2 { m = Rc::new(pairs.collect()); } else {
@@ -10373,12 +10414,28 @@ struct BitWriter {
 }
 
 impl BitWriter {
-    fn push_bit(&mut self, bit: bool) {
-        let byte_idx = self.bit_len / 8;
-        let bit_idx = 7 - (self.bit_len % 8);
-        if byte_idx >= self.bytes.len() { self.bytes.push(0); }
-        if bit { self.bytes[byte_idx] |= 1 << bit_idx; }
-        self.bit_len += 1;
+    fn push_bit(&mut self, bit: bool) { self.push_bits(bit as u64, 1); }
+
+    /// The last `n` bits of a number, up to 64.
+    #[inline(always)]
+    fn push_bits(&mut self, v: u64, n: usize) {
+        if n == 0 { return; }
+        let used = self.bit_len % 8;
+        self.bit_len += n;
+        self.bytes.reserve(16);
+        // SAFETY: there is room for all that is written, and what counts of it has a value.
+        unsafe {
+            let len = self.bytes.len() - (used > 0) as usize;
+            let to = self.bytes.as_mut_ptr().add(len);
+            if used + n <= 64 {
+                let before = if used > 0 { (*to as u64 >> (8 - used)) << (n - 1) << 1 } else { 0 };
+                std::ptr::write_unaligned(to as *mut [u8; 8], ((before | v & u64::MAX >> (64 - n)) << (64 - used - n)).to_be_bytes());
+            } else {
+                let before = (*to as u128 >> (8 - used)) << n;
+                std::ptr::write_unaligned(to as *mut [u8; 16], ((before | (v & u64::MAX >> (64 - n)) as u128) << (128 - used - n)).to_be_bytes());
+            }
+            self.bytes.set_len(len + (used + n).div_ceil(8));
+        }
     }
 
     fn push_bytes(&mut self, slice: &[u8]) {
@@ -10386,24 +10443,27 @@ impl BitWriter {
             self.bytes.extend_from_slice(slice);
             self.bit_len += slice.len() * 8;
         } else {
-            for &b in slice {
-                for k in (0..8).rev() {
-                    self.push_bit(((b >> k) & 1) != 0);
-                }
-            }
+            let mut eight = slice.chunks_exact(8);
+            for b in eight.by_ref() { self.push_bits(u64::from_be_bytes(b.try_into().unwrap()), 64); }
+            for b in eight.remainder() { self.push_bits(*b as u64, 8); }
         }
     }
 
     fn push_bin(&mut self, bin: &BinVal, nbits: usize) {
-        if self.bit_len % 8 == 0 && bin.bit_offset() % 8 == 0 && nbits % 8 == 0 {
-            let start = bin.bit_offset() / 8;
-            let len = nbits / 8;
-            self.bytes.extend_from_slice(&bin.bytes()[start..start + len]);
-            self.bit_len += nbits;
-        } else {
-            for i in 0..nbits {
-                self.push_bit(bin.get_bit(i));
-            }
+        let (mut at, mut left) = (bin.bit_offset(), nbits);
+        if at % 8 == 0 {
+            self.push_bytes(&bin.bytes()[at / 8..][..left / 8]);
+            at += left / 8 * 8;
+            left %= 8;
+        }
+        while left > 0 {
+            // They are in 8 bytes, wherever they start.
+            let n = left.min(56);
+            let from = &bin.bytes()[at / 8..=(at + n - 1) / 8];
+            let v = from.iter().fold(0, |v, b| v << 8 | *b as u64);
+            self.push_bits(v >> (7 - (at + n - 1) % 8), n);
+            at += n;
+            left -= n;
         }
     }
 

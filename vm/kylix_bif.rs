@@ -2333,43 +2333,19 @@ pub fn collect_iolist(t: &Term, out: &mut Vec<u8>) -> Result<(), ()> {
 }
 
 fn collect_bitlist(t: &Term) -> Result<BinVal, ()> {
-    let mut bw_bytes = Vec::new();
-    let mut bit_len = 0usize;
-    fn push_bit(bytes: &mut Vec<u8>, bl: &mut usize, bit: bool) {
-        let idx = *bl / 8;
-        let b = 7 - (*bl % 8);
-        if idx >= bytes.len() { bytes.push(0); }
-        if bit { bytes[idx] |= 1 << b; }
-        *bl += 1;
-    }
-    fn walk(t: &Term, bytes: &mut Vec<u8>, bl: &mut usize) -> Result<(), ()> {
+    fn walk(t: &Term, to: &mut crate::BitWriter) -> Result<(), ()> {
         match t {
-            Term::Nil => Ok(()),
-            Term::Int(n) if *n >= 0 && *n <= 255 => {
-                if *bl % 8 == 0 {
-                    bytes.push(*n as u8);
-                    *bl += 8;
-                } else {
-                    for k in (0..8).rev() { push_bit(bytes, bl, ((*n as u8 >> k) & 1) != 0); }
-                }
-                Ok(())
-            }
-            Term::Bin(b) => {
-                if *bl % 8 == 0 && b.bit_offset() % 8 == 0 && b.bit_len() % 8 == 0 {
-                    let s = b.bit_offset() / 8;
-                    bytes.extend_from_slice(&b.bytes()[s..s + b.bit_len() / 8]);
-                    *bl += b.bit_len();
-                } else {
-                    for i in 0..b.bit_len() { push_bit(bytes, bl, b.get_bit(i)); }
-                }
-                Ok(())
-            }
-            Term::Cons(_) => { let mut l = t.cells(); for x in &mut l { walk(&x, bytes, bl)?; } walk(l.rest(), bytes, bl) }
-            _ => Err(()),
+            Term::Nil => {}
+            Term::Int(n) if *n >= 0 && *n <= 255 => to.push_bits(*n as u64, 8),
+            Term::Bin(b) => to.push_bin(b, b.bit_len()),
+            Term::Cons(_) => { let mut l = t.cells(); for x in &mut l { walk(&x, to)?; } walk(l.rest(), to)?; }
+            _ => return Err(()),
         }
+        Ok(())
     }
-    walk(t, &mut bw_bytes, &mut bit_len)?;
-    Ok(BinVal::new(bw_bytes, bit_len))
+    let mut to = crate::BitWriter { bytes: vec![], bit_len: 0 };
+    walk(t, &mut to)?;
+    Ok(BinVal::new(to.bytes, to.bit_len))
 }
 
 // ============================================================================
