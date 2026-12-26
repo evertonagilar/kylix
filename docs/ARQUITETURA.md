@@ -980,7 +980,7 @@ As NIFs seguem outro caminho. Ao decodificar um módulo listado em `NIF_LIBS`, c
 | :--- | :--- |
 | `ets` | Tabelas ETS e *match specs* |
 | `file_nif` | Arquivos (`prim_file`) e buffers |
-| `inet_drv` | TCP, UDP e opções de socket |
+| `inet_drv` | TCP, UDP e opções de socket. Com `{netns, Arquivo}`, o socket nasce na rede daquele *namespace*: a thread vai até lá, cria e volta |
 | `packet_parser` | Separação de pacotes, inclusive HTTP |
 | `port_program` | Programas externos com `open_port` |
 | `regex` | Motor de expressões regulares do módulo `re` |

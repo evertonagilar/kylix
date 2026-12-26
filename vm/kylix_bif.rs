@@ -8489,11 +8489,27 @@ pub mod inet_drv {
         fn gethostname(buf: *mut u8, len: usize) -> c_int;
         fn getservbyname(name: *const c_char, proto: *const c_char) -> *const Servent;
         fn getservbyport(port: c_int, proto: *const c_char) -> *const Servent;
+        fn setns(fd: c_int, kind: c_int) -> c_int;
         fn getifaddrs(out: *mut *mut IfAddrs) -> c_int;
         fn freeifaddrs(p: *mut IfAddrs);
     }
 
     const SOCK_FLAGS: c_int = 0o4000 | 0o2000000; // SOCK_NONBLOCK | SOCK_CLOEXEC
+
+    /// A socket stays in the network namespace where it was made, so the thread goes there only for this.
+    fn open_socket(netns: Option<&CStr>, domain: c_int, kind: c_int) -> Result<c_int, &'static str> {
+        const CLONE_NEWNET: c_int = 0x4000_0000;
+        let file = |path: &std::ffi::OsStr| std::fs::File::open(path).map_err(|e| posix(e.raw_os_error().unwrap_or(22)));
+        let Some(name) = netns else { return Ok(unsafe { socket(domain, kind, 0) }) };
+        let there = file(std::os::unix::ffi::OsStrExt::from_bytes(name.to_bytes()))?;
+        let here = file("/proc/thread-self/ns/net".as_ref())?;
+        if unsafe { setns(there.as_raw_fd(), CLONE_NEWNET) } < 0 { return Err(last()); }
+        let fd = unsafe { socket(domain, kind, 0) };
+        let result = if fd < 0 { Err(last()) } else { Ok(fd) };
+        // To go on in another network would be worse than to stop.
+        if unsafe { setns(here.as_raw_fd(), CLONE_NEWNET) } < 0 { std::process::abort(); }
+        result
+    }
     const MSG_NOSIGNAL: c_int = 0x4000;
     const POLLIN: i16 = 1;
     const POLLOUT: i16 = 4;
@@ -8612,7 +8628,7 @@ pub mod inet_drv {
         /// The node it leads to, when it carries the distribution.
         node: Option<AtomId>,
         kind: Kind, program: Option<Program>, name: String, owner: u64, links: Vec<u64>, monitors: Vec<(u64, u64)>,
-        fd: Option<OwnedFd>, family: u8, opts: Opts,
+        fd: Option<OwnedFd>, netns: Option<CString>, family: u8, opts: Opts,
         bound: bool, listening: bool, connected: bool, read_closed: bool, write_failed: bool, shut: Option<c_int>,
         connect: Option<Connect>, requests: VecDeque<Request>, senders: VecDeque<Sender>, sendfile: Option<SendFile>, empty_subs: Vec<u64>,
         ram_file: Option<RamFile>, input: Vec<u8>, headers: bool, output: VecDeque<u8>, received: Stats, sent: Stats, seq: u16,
@@ -8621,7 +8637,7 @@ pub mod inet_drv {
     impl Sock {
         fn new(kind: Kind, name: &str, owner: u64) -> Self {
                     Self {
-                node: None, kind, program: None, name: name.into(), owner, links: vec![owner], monitors: vec![], fd: None, family: 1,
+                node: None, kind, program: None, name: name.into(), owner, links: vec![owner], monitors: vec![], fd: None, netns: None, family: 1,
                 opts: Opts {
                     active: Active::Always, binary: false, packet: Packet::Raw, header: 0, deliver: 1, exit_on_close: true,
                     high: 8192, low: 4096, msgq: (8192, 4096), send_timeout: u32::MAX, send_timeout_close: false,
@@ -8851,6 +8867,11 @@ pub mod inet_drv {
                         used = 12 + len;
                         set_raw(self.raw()?, val as i32, name as i32, data)?;
                     }
+                    38 => {
+                        let name = rest.get(4..4 + val as usize).ok_or("einval")?;
+                        used = 4 + val as usize;
+                        self.netns = Some(CString::new(name).map_err(|_| "einval")?);
+                    }
                     42 => {
                         let name = rest.get(4..4 + val as usize).ok_or("einval")?;
                         used = 4 + val as usize;
@@ -8902,6 +8923,13 @@ pub mod inet_drv {
                     49 => o.read_ahead as u32,
                     50 => o.non_block_send as u32,
                     99 => o.debug as u32,
+                    38 => {
+                        let Some(name) = &self.netns else { continue };
+                        out.push(38);
+                        out.extend((name.as_bytes().len() as u32).to_be_bytes());
+                        out.extend(name.as_bytes());
+                        continue;
+                    }
                     3 => {
                         let Ok(v) = get_raw(fd, 1, 13, 8) else { continue };
                         out.push(3);
@@ -9442,7 +9470,7 @@ pub mod inet_drv {
                         s.bound = be32(rest.get(4..).unwrap_or(&[])).ok_or("einval")? != 0;
                         be32(rest).ok_or("einval")? as c_int
                     } else {
-                        unsafe { socket(domain, kind as c_int | SOCK_FLAGS, 0) }
+                        open_socket(s.netns.as_deref(), domain, kind as c_int | SOCK_FLAGS)?
                     };
                     if fd < 0 { return Err(last()); }
                     if cmd == 13 {

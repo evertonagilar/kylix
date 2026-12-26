@@ -430,7 +430,10 @@ test_erts() ->
     {ok, Listen} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]), {ok, Port} = inet:port(Listen),
     {ok, Out} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary]), {ok, In} = gen_tcp:accept(Listen),
     {ok, File} = file:read_file(code:which(?MODULE)), Size = byte_size(File), {ok, Size} = file:sendfile(code:which(?MODULE), Out), {ok, File} = gen_tcp:recv(In, Size),
-    [gen_tcp:close(Socket) || Socket <- [Out, In, Listen]], ok.
+    [gen_tcp:close(Socket) || Socket <- [Out, In, Listen]],
+    %% A socket in another network. Only root may go to one; that works is seen in test/projects/kcni.
+    {error, enoent} = gen_tcp:listen(0, [{netns, "/none"}]), {error, enoent} = gen_udp:open(0, [{netns, <<"/none">>}]),
+    {error, enoent} = gen_tcp:connect({127, 0, 0, 1}, Port, [{netns, "/none"}]), {error, NoNet} = gen_tcp:listen(0, [{netns, "/etc/passwd"}]), true = lists:member(NoNet, [einval, eperm]), ok.
 
 %% Large maps against ordered lists, with the versions of before kept.
 test_large_maps() ->
