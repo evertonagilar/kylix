@@ -292,15 +292,11 @@ to_list(Self)          -> sets:to_list(Self).
 
 ---
 
-## 6. Limpeza automática de recursos (`defer` e `endscope`)
+## 6. Limpeza automática de recursos (`defer`)
 
 Em Erlang puro, abrir dois ou mais recursos (arquivos, sockets, transações) e garantir fechamento mesmo em caso de exceção exige aninhar vários blocos `try ... after ... end`.
 
-Há duas formas complementares de resolver isso no `.ks`:
-
-### 6.1 `defer` (no lado de quem usa)
-
-Inspirado no RAII do C++ e no `defer` de Go/Zig, coloca o fechamento logo abaixo da abertura, sem aninhar blocos:
+Inspirado no RAII do C++ e no `defer` de Go/Zig, o **`defer`** coloca o fechamento logo abaixo da abertura, visível na leitura e sem aninhar blocos:
 
 ```erlang
 %% .ks
@@ -326,39 +322,8 @@ copiar(Origem, Destino) ->
     end.
 ```
 
-### 6.2 `endscope` (no lado de quem declara o recurso)
-
-Uma ideia ainda mais direta: a própria função que **cria** o recurso declara qual função deve ser chamada automaticamente ao sair do escopo de quem a invocou — assim o chamador **nunca esquece** de fechar:
-
-```erlang
-%% Em meu_arquivo.ks — quem declara o recurso define o cleanup:
-open(Path, Modes) endscope close ->
-    file:open(Path, Modes).
-
-close({ok, Fd}) -> file:close(Fd);
-close(_)        -> ok.
-```
-
-```erlang
-%% Em quem usa — sem try/after nem defer manual:
-ler_tudo(Path) ->
-    Res = meu_arquivo:open(Path, [read]),
-    processar(Res).
-
-%% .erl gerado:
-ler_tudo(Path) ->
-    Res = meu_arquivo:open(Path, [read]),
-    try
-        processar(Res)
-    after
-        try meu_arquivo:close(Res) catch _:_ -> ok end
-    end.
-```
-
-**Detalhes importantes de implementação:**
-- O `try ... catch _:_ -> ok end` em volta do `close` dentro do `after` garante que um recurso já fechado (ou um `{error, enoent}`) nunca mascare uma exceção levantada no corpo da função.
-- Quem implementa `close/1` também trata o caso de o recurso já ter sido fechado explicitamente antes do fim do escopo.
-- **Caso de escape:** se a função chamadora retornar o próprio recurso (ex: uma função *factory* `abrir_log() -> meu_arquivo:open(...)`) ou enviá-lo para outro processo (`Pid ! Fd`), o compilador precisa evitar fechar o recurso que escapou do escopo (ou restringir `endscope` a variáveis locais que não aparecem no retorno).
+- **100% explícito e portável:** traduz para `try ... after ... end` puro, funciona com qualquer função do OTP (`file:open`, `gen_tcp:connect`, `ets:new`) e roda igual no Kylix e no Erlang oficial.
+- **Para recursos que escapam da função** (retornados por *factories*, guardados em `gen_server` ou compartilhados entre processos), veja a proposta *core* da VM em [RECURSOS_GERENCIADOS.md](RECURSOS_GERENCIADOS.md) (`endscope` traduzido para `kylix:managed/2` por contagem de referências).
 
 ---
 
@@ -421,3 +386,4 @@ Para manter o `.ks` legível, previsível e fiel ao Erlang, registramos também 
 | **Bloco `with` e propriedades sem `()` (estilo Delphi)** | `with` oculta de onde vem cada campo; propriedades sem `()` escondem execução de código atrás de uma sintaxe de leitura de campo. Manter `P.campo` (dado) separado de `P.metodo()` (função) é mais claro. |
 | **Exportação implícita `pub` (estilo Delphi/Rust)** | Manter `-export([...])` no topo do módulo preserva o índice claro da API pública do módulo. |
 | **Sobrecarga de operadores, templates e `-alias` (estilo C++)** | Sobrecarga arbitrária (`operator+`, `operator<<`) torna a leitura opaca; templates não cabem no modelo simples do Kylix; `-alias` não trouxe ganho suficiente frente à clareza do nome real do módulo. |
+| **`endscope` via injeção de `try/after` no chamador** | Exigiria análise entre arquivos (quebrando a tradução local do `kylix_ks`) e fecharia cedo demais quando o recurso escapa da função. Em vez disso, `endscope` foi redesenhado em [RECURSOS_GERENCIADOS.md](RECURSOS_GERENCIADOS.md) para traduzir localmente no produtor para `kylix:managed/2` (contagem de referências na VM). |
