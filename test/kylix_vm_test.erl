@@ -52,6 +52,7 @@ run(Wanted) ->
         {list_pieces, fun test_list_pieces/0},
         {counted_frames, fun test_counted_frames/0},
         {registers, fun test_registers/0},
+        {official_registers, fun test_official_registers/0},
         {comprehension_scope, fun test_comprehension_scope/0},
         {shadowed_names, fun test_shadowed_names/0},
         {descriptors, fun test_descriptors/0},
@@ -267,7 +268,22 @@ maybe_add(A, B) ->
         {error, Reason} -> {error, Reason}
     end.
 
-%% The function of a generator gets from around only what it uses: anything else would remain alive.
+%% The code of the official compiler, with registers that Kylix does not use: see test/official/kylix_off.erl.
+test_official_registers() ->
+    {module, kylix_off} = code:load_abs("test/official/kylix_off"),
+    Many = lists:seq(1, 300),
+    Reversed = list_to_tuple([N + 1 || N <- lists:reverse(Many)]),
+    %% Many times, so that it is machine code too.
+    [begin
+        {-3.5, 2.0, -2.0, -8862.0} = kylix_off:floats(2),
+        {-1.0, -0.5, 0.5, -6807.0} = kylix_off:floats(-0.5),
+        {-3.0, 1180591620717411303424.0, -1180591620717411303424.0, _} = kylix_off:floats(1 bsl 70),
+        [{'EXIT', {badarith, [{kylix_off, floats, 1, []} | _]}} = (catch kylix_off:floats(X)) || X <- [0, -0.0, 1.0e308, 1 bsl 2000]],
+        {'EXIT', {function_clause, [{kylix_off, floats, [a], []} | _]}} = (catch kylix_off:floats(a)),
+        Reversed = kylix_off:many(list_to_tuple(Many))
+     end || _ <- lists:seq(1, 200)],
+    ok.
+
 test_comprehension_scope() ->
     {[13, 14], [13], <<13, 14>>, [{13, 13}], #{3 := 13}} = scope([3, 4], unused, 10),
     [3, 3, 3, 3, 4] = lists:sort([A || {F, A} <- ?MODULE:module_info(functions), lists:prefix("-scope/3-", atom_to_list(F))]),

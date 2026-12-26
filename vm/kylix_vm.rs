@@ -3739,7 +3739,6 @@ pub enum Arg {
     X(usize),
     Y(usize),
     F(usize),
-    Fr(usize),
     Lit(usize),
     List(Box<Vec<Arg>>),
     Alloc,
@@ -4037,7 +4036,9 @@ fn decode_compact_arg(data: &[u8], pos: &mut usize) -> Result<Arg, String> {
                     Arg::U(n) => n,
                     other => return Err(format!("expected U for fr, got {:?}", other)),
                 };
-                Ok(Arg::Fr(r))
+                // Nothing stays in the float registers across calls: they are the last of the others.
+                if r >= FLOATS { return Err(format!("float register {r}")); }
+                Ok(Arg::X(REGISTERS - 1 - r))
             }
             3 => {
                 let len = match decode_compact_arg(data, pos)? {
@@ -4777,7 +4778,9 @@ impl Process {
 }
 
 /// Size of a set of X registers.
-const REGISTERS: usize = 256;
+const REGISTERS: usize = 1024;
+/// The most float registers of a function. They are from the last X register down.
+const FLOATS: usize = 256;
 
 pub struct VmTimer {
     pub dest: Term,
@@ -4808,8 +4811,6 @@ pub struct Vm {
     dead: Vec<usize>,
     /// Register sets of nobody. Their old values are garbage, dropped when the VM goes idle.
     registers: Vec<Vec<Term>>,
-    /// The float registers. Nothing stays in them across calls, so one set is enough.
-    floats: [f64; 16],
     /// Whether M:F/A is served by `try_bif`.
     pub native: IdMap<(AtomId, AtomId, usize), bool>,
     pub pid_to_idx: IdMap<u64, usize>,
@@ -4901,7 +4902,6 @@ impl Vm {
             procs: Procs::new(),
             dead: Vec::new(),
             registers: Vec::new(),
-            floats: [0.0; 16],
             native: IdMap::default(),
             pid_to_idx: IdMap::default(),
             run_queue: VecDeque::new(),
@@ -5668,7 +5668,6 @@ impl Vm {
             Arg::BigI(b) => Term::BigInt(b.clone()),
             Arg::U(n) => Term::int(*n as i128),
             Arg::Lit(idx) => m.literals[*idx].clone(),
-            Arg::Fr(i) => Term::Float(self.floats[*i]),
             _ => Term::Nil,
         }
     }
@@ -5693,9 +5692,6 @@ impl Vm {
             Arg::Y(i) => {
                 let slot = p.cur_base + *i;
                 p.y_stack[slot] = val;
-            }
-            Arg::Fr(i) => {
-                if let Some(f) = val.as_f64() { self.floats[*i] = f; }
             }
             _ => {}
         }
@@ -7490,11 +7486,13 @@ impl Live {
     fn common(self, o: Live) -> Live { Live { x: self.x & o.x, y: self.y & o.y } }
     fn meets(self, o: Live) -> bool { self.common(o) != Live::default() }
     fn without(self, o: Live) -> Live { Live { x: self.x & !o.x, y: self.y & !o.y } }
+    /// The bit of an X register: the last ones are for the first floats.
+    fn bit(x: usize) -> Option<usize> { if x < 112 { Some(x) } else { x.checked_sub(REGISTERS - 16).map(|n| n + 112) } }
     fn first_x(n: usize) -> Live { Live { x: if n >= 128 { u128::MAX } else { (1 << n) - 1 }, y: 0 } }
     /// Add the registers of an operand. False if one is out of range.
     fn mark(&mut self, a: &Arg) -> bool {
         match a {
-            Arg::X(i) if *i < 128 => self.x |= 1 << i,
+            Arg::X(i) if Live::bit(*i).is_some() => self.x |= 1 << Live::bit(*i).unwrap(),
             Arg::Y(i) if *i < 128 => self.y |= 1 << i,
             Arg::X(_) | Arg::Y(_) => return false,
             Arg::List(l) => return l.iter().all(|a| self.mark(a)),
@@ -7508,9 +7506,9 @@ impl Live {
 fn written(op: u8) -> &'static [usize] {
     match op {
         164 | 172 => &[0],
-        9 | 23 | 64 | 162 | 163 | 165 | 167 | 171 => &[1],
+        9 | 23 | 64 | 96 | 97 | 162 | 163 | 165 | 167 | 171 => &[1],
         65 => &[1, 2],
-        66 | 69 | 154 | 155 => &[2],
+        66 | 69 | 102 | 154 | 155 => &[2],
         10 | 98..=101 | 166 | 170 | 181 => &[3],
         11 | 124 | 138 | 140 | 142 | 177 => &[4],
         125 | 185 => &[5],
@@ -7741,7 +7739,7 @@ impl Translator<'_> {
     fn take(&mut self, a: &Arg) -> Option<Operand> {
         let o = self.reg(a)?;
         let needed = match a {
-            Arg::X(i) => *i >= 128 || self.keep.x >> i & 1 != 0,
+            Arg::X(i) => Live::bit(*i).is_none_or(|i| self.keep.x >> i & 1 != 0),
             Arg::Y(i) => *i >= 128 || self.keep.y >> i & 1 != 0,
             _ => true,
         };
@@ -7939,6 +7937,12 @@ impl Translator<'_> {
                 if b & !LAST == c { return Some(vec![]); }
                 vec![self.op(Do::Move, 0, b, c, 0)]
             }
+            // The float registers have the same values as the others. From an integer, and with the sign of zero:
+            // X - 0.0 and -0.0 - X.
+            96 => { let (b, c) = (self.reg(&args[0])?, self.reg(&args[1])?); vec![self.op(Do::Move, 0, b, c, 0)] }
+            97 => { let (b, a, c) = (self.constant(Term::Float(0.0)), self.reg(&args[0])?, self.reg(&args[1])?); vec![self.op(Do::Sub, a, b, c, 0)] }
+            98..=101 => vec![self.bif([atom::ADD, atom::SUB, atom::MUL, atom::DIVIDE][instr.op as usize - 98], &args[1..3], &args[3], 0)?],
+            102 => { let (a, b, c) = (self.constant(Term::Float(-0.0)), self.reg(&args[1])?, self.reg(&args[2])?); vec![self.op(Do::Sub, a, b, c, 0)] }
             169 => { let (a, c) = (self.reg(&args[0])?, self.reg(&args[1])?); vec![self.op(Do::Swap, a, 0, c, 0)] }
             65 => { let (b, c, a) = (self.reg(&args[1])?, self.reg(&args[2])?, self.take(&args[0])?); vec![self.op(Do::GetList, a, b, c, 0)] }
             162 | 163 => {
@@ -9367,9 +9371,10 @@ mod jit {
                 m.op = i as u32;
                 // Whether the next one follows, and what an operand is.
                 let mut follows = true;
-                let is_plain = |plain: &Live, o: Operand| match o & 3 { IN_X => plain.x >> (o >> 4).min(127) & 1 != 0, IN_Y => plain.y >> (o >> 4).min(127) & 1 != 0, _ => false } && o >> 4 < 127;
-                let set = |plain: &mut Live, o: Operand, is: bool| if o >> 4 < 127 {
-                    let bit = 1u128 << (o >> 4);
+                let bit = |o: Operand| match o & 3 { IN_X => Live::bit(o as usize >> 4), IN_Y => Some(o as usize >> 4).filter(|y| *y < 127), _ => None };
+                let is_plain = |plain: &Live, o: Operand| bit(o).is_some_and(|b| if o & 3 == IN_X { plain.x } else { plain.y } >> b & 1 != 0);
+                let set = |plain: &mut Live, o: Operand, is: bool| if let Some(bit) = bit(o) {
+                    let bit = 1u128 << bit;
                     let r = if o & 3 == IN_X { &mut plain.x } else { &mut plain.y };
                     if is { *r |= bit } else { *r &= !bit }
                 };
