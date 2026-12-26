@@ -916,10 +916,11 @@ methods(add, 1) -> [{[map], "sets:add_element(A, S)"}];
 methods(is_subset, 1) -> [{[map], "sets:is_subset(S, A)"}];
 methods(uppercase, 0) -> [{[binary, list], "string:uppercase(S)"}];
 methods(lowercase, 0) -> [{[binary, list], "string:lowercase(S)"}];
-methods(split, 1) -> [{[binary, list], "string:split(S, A, all)"}];
-methods(replace, 2) -> [{[binary], "unicode:characters_to_binary(string:replace(S, A, B, all))"}, {[list], "unicode:characters_to_list(string:replace(S, A, B, all))"}];
-methods(starts_with, 1) -> [{[binary, list], "string:prefix(S, A) =/= nomatch"}];
-methods(ends_with, 1) -> [{[binary], "binary:longest_common_suffix([S, A]) =:= byte_size(A)"}, {[list], "lists:suffix(A, S)"}];
+%% In a binary these look at the bytes, as binary:match/2 of `in` does: a text that came from outside may not be UTF-8.
+methods(split, 1) -> [{[binary], "binary:split(S, '~f'(A), [global])"}, {[list], "string:split(S, A, all)"}];
+methods(replace, 2) -> [{[binary], "binary:replace(S, '~f'(A), '~f'(B), [global])"}, {[list], "unicode:characters_to_list(string:replace(S, A, B, all))"}];
+methods(starts_with, 1) -> [{[binary], "case '~f'(A) of P -> case S of <<P:(byte_size(P))/binary, _/binary>> -> true; _ -> false end end"}, {[list], "string:prefix(S, A) =/= nomatch"}];
+methods(ends_with, 1) -> [{[binary], "case '~f'(A) of P -> binary:longest_common_suffix([S, P]) =:= byte_size(P) end"}, {[list], "lists:suffix(A, S)"}];
 methods(slice, 1) -> [{[binary, list], "string:slice(S, A)"}];
 methods(slice, 2) -> [{[binary, list], "string:slice(S, A, B)"}];
 methods(to_integer, 0) -> [{[binary], "binary_to_integer(S)"}, {[list], "list_to_integer(S)"}];

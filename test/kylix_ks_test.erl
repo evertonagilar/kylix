@@ -67,6 +67,8 @@ values() -> [
     {"(120).clamp(0, 100).to_binary()", <<"100">>}, {"User.city.name.uppercase()", <<"RIO">>}, {"(1 + 2).is_odd()", true}, {"{[1, 2].contains(2), ~\"abc\".contains(~\"d\")}", {true, false}},
     {"{[1].size(), #{}.size(), ~\"é\".size(), ~\"é\".length(), {a}.size()}", {1, 0, 2, 1, 1}}, {"[].first() ?? none", none}, {"[1, 2, 3].take(2).last()", 2}, {"[1, 2, 3].drop(5)", []}, {"[{1, b}, {2, a}].sort_by({_, X} -> X)", [{2, a}, {1, b}]},
     {"[1, 2, 3].group_by(X -> X.is_odd())", #{true => [1, 3], false => [2]}}, {"[1, 2, 3].find(X -> X > 1)", 2}, {"~\"a,b\".split(~\",\")", [<<"a">>, <<"b">>]}, {"~\"a.b.c\".replace(~\".\", ~\"/\")", <<"a/b/c">>},
+    {"{~\"a, b\".split(\", \"), ~\"a.b\".replace(\".\", \"/\"), ~\"abc\".starts_with(\"ab\"), ~\"abc\".ends_with(\"bc\"), ~\"ab\".starts_with(~\"abc\")}", {[<<"a">>, <<"b">>], <<"a/b">>, true, true, false}},
+    {"[from B in [<<255, \"a,b\">>] select {B.split(~\",\"), B.replace(~\",\", ~\";\"), B.starts_with(<<255>>), B.ends_with(~\"b\")}]", [{[<<255, "a">>, <<"b">>], <<255, "a;b">>, true, true}]},
     {"{~\"12\".to_integer(), ~\"1\".to_float(), ~\"1.5\".to_float(), Age.to_binary()}", {12, 1.0, 1.5, <<"41">>}}, {"{~\"abc\".starts_with(~\"ab\"), ~\"abc\".ends_with(~\"bc\"), ~\"abc\".ends_with(~\"xabc\")}", {true, true, false}},
     {"User.city.put(name, 1).merge(#{b => 2}).without([name])", #{b => 2}}, {"(3).times(I -> I * I)", [1, 4, 9]}, {"Age.trim()", error}, {"~f\"{{[1, 2].map(X -> X * 2).sum():03d}} {{User.x ?? 5}}\"", <<"006 5">>},
     {"[1, 2]\n        .map(X -> X + 1) % one\n        .sum()", 5}, {"{User.city.name, User.end}.size()", 2}, {"if Age.is_odd() =:= true -> 1 end", {error, "ks/ks_case.ks", {25, 8}}},
