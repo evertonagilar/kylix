@@ -67,13 +67,13 @@ COPY --from=otp-tree /kylix/build/otp/ /
 COPY --from=odbc /odbcserver /lib/odbc-2.17.3/priv/bin/odbcserver
 
 # The pieces of machine code of the JIT: a module of the VM that rustc compiles apart, for boot/kylix_stencils.erl to take
-# them out of the object file. It has to be the same rustc as below: both see the same structures.
+# them out of the object file. They use a calling convention that rustc has only with RUSTC_BOOTSTRAP. It has to be the same rustc as below: both see the same structures.
 FROM rust:1-slim-bookworm AS rust
 RUN rustup component add llvm-tools
 WORKDIR /kylix
 COPY vm/ vm/
 COPY --from=otp-runtime / build/otp/
-RUN rustc --edition 2021 -O -C codegen-units=1 -C panic=abort -C relocation-model=static --cfg stencils --crate-type=lib --emit=obj vm/kylix_vm.rs -o stencils.o
+RUN RUSTC_BOOTSTRAP=1 rustc --edition 2021 -O -C codegen-units=1 -C panic=abort -C relocation-model=static --cfg stencils --crate-type=lib --emit=obj vm/kylix_vm.rs -o stencils.o
 
 FROM otp-base AS stencils
 WORKDIR /stencils

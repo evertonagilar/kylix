@@ -3,6 +3,7 @@
 // Pure Rust std, zero external crates, Erlang/OTP 29 .beam compatible.
 // ============================================================================
 
+#![cfg_attr(stencils, feature(rust_preserve_none_cc))]
 
 mod kylix_bif;
 use kylix_bif::{crypto_nif, dist, file_nif, inet_drv, packet_parser, port_program, tty_nif, zlib_nif};
@@ -8903,8 +8904,15 @@ mod jit {
     use super::*;
 
     /// A piece of machine code. All have the same arguments, that stay in the same registers from one to the next:
-    /// X and Y registers, the process, the reductions left, the VM, and one that only some use.
-    pub type Code = unsafe extern "sysv64" fn(*mut Term, *mut Term, *mut Process, u64, *mut Vm, u64) -> *const Op;
+    /// X and Y registers, the process, the reductions left, the VM, and one that only some use. The others are free for
+    /// each piece: `kx_enter` saves for all of them what Rust wants to find again. The first four arguments, that have
+    /// no value, are only for the others to be where they are for a C function.
+    #[cfg(stencils)]
+    pub type Code = unsafe extern "rust-preserve-none" fn(Free, Free, Free, Free, *mut Term, *mut Term, *mut Process, u64, *mut Vm, u64) -> *const Op;
+    #[cfg(stencils)]
+    type Free = std::mem::MaybeUninit<u64>;
+    #[cfg(not(stencils))]
+    pub type Code = *const u8;
 
     /// What boot/kylix_stencils.erl made. It is empty in the first VM, which runs that program.
     #[cfg(not(stencils))]
@@ -8988,7 +8996,8 @@ mod jit {
         "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbp", "ret",
         ".globl kx_one", "kx_one:",
         "push rbp", "mov rbp, rsp", "and rsp, -16", "call {one}", "mov rsp, rbp", "pop rbp", "ret",
-        ".globl kx_enter", "kx_enter:", "mov rax, [rsp + 8]", "call rax", "ret",
+        ".globl kx_enter", "kx_enter:", "mov rax, [rsp + 8]", "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
+        "call rax", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx", "ret",
         table = sym list::TABLE, release = sym release, cons = sym cons, one = sym one,
     );
     unsafe extern "C" fn release(a: u64, b: u64) { drop(Term::from_raw([a, b])) }
@@ -9769,10 +9778,11 @@ mod jit {
         // it has to be right when it is only added or compared with what is not known.
         extern "C" { static KX_N0: u8; static KX_N1: u8; static KX_N2: u8; static KX_N3: u8; }
         extern "C" { static KX_Q0: u8; static KX_Q1: u8; static KX_Q2: u8; static KX_Q3: u8; }
-        extern "sysv64" {
-            fn kx_next(x: *mut Term, y: *mut Term, p: *mut Process, budget: u64, vm: *mut Vm, z: u64) -> *const Op;
-            fn kx_fail(x: *mut Term, y: *mut Term, p: *mut Process, budget: u64, vm: *mut Vm, z: u64) -> *const Op;
-            fn kx_slow(x: *mut Term, y: *mut Term, p: *mut Process, budget: u64, vm: *mut Vm, z: u64) -> *const Op;
+        const FREE: Free = Free::uninit();
+        extern "rust-preserve-none" {
+            fn kx_next(_: Free, _: Free, _: Free, _: Free, x: *mut Term, y: *mut Term, p: *mut Process, budget: u64, vm: *mut Vm, z: u64) -> *const Op;
+            fn kx_fail(_: Free, _: Free, _: Free, _: Free, x: *mut Term, y: *mut Term, p: *mut Process, budget: u64, vm: *mut Vm, z: u64) -> *const Op;
+            fn kx_slow(_: Free, _: Free, _: Free, _: Free, x: *mut Term, y: *mut Term, p: *mut Process, budget: u64, vm: *mut Vm, z: u64) -> *const Op;
         }
         extern "C" { fn kx_one(vm: *mut Vm, ip: u64, budget: u64) -> Code; }
 
@@ -9782,10 +9792,10 @@ mod jit {
         /// A piece, and its name in the table.
         macro_rules! piece { ($(#[$m:meta])* $name:ident [$($g:ident),*] |$x:ident, $y:ident, $p:ident, $budget:ident, $vm:ident, $z:ident| $body:block) => {
             $(#[$m])* #[allow(unused_variables, unused_mut, unused_macros, unreachable_code)]
-            unsafe extern "sysv64" fn $name<$(const $g: u8),*>($x: *mut Term, mut $y: *mut Term, $p: *mut Process, mut $budget: u64, $vm: *mut Vm, $z: u64) -> *const Op {
-                macro_rules! next { () => { return kx_next($x, $y, $p, $budget, $vm, $z) }; }
-                macro_rules! fail { () => { return kx_fail($x, $y, $p, $budget, $vm, $z) }; }
-                macro_rules! slow { () => { return kx_slow($x, $y, $p, $budget, $vm, $z) }; }
+            unsafe extern "rust-preserve-none" fn $name<$(const $g: u8),*>(_: Free, _: Free, _: Free, _: Free, $x: *mut Term, mut $y: *mut Term, $p: *mut Process, mut $budget: u64, $vm: *mut Vm, $z: u64) -> *const Op {
+                macro_rules! next { () => { return kx_next(FREE, FREE, FREE, FREE, $x, $y, $p, $budget, $vm, $z) }; }
+                macro_rules! fail { () => { return kx_fail(FREE, FREE, FREE, FREE, $x, $y, $p, $budget, $vm, $z) }; }
+                macro_rules! slow { () => { return kx_slow(FREE, FREE, FREE, FREE, $x, $y, $p, $budget, $vm, $z) }; }
                 macro_rules! test { ($e:expr) => { if $e { next!() } else { fail!() } }; }
                 $body
             }
@@ -9816,12 +9826,16 @@ mod jit {
         unsafe fn release(v: Raw) { asm!("call {f}", f = sym kx_release, inout("r10") v[0] => _, inout("r11") v[1] => _,
             out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
             out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _); }
+        /// Whether what is there has an owner to discount. Only one byte is read: a value that was taken left only
+        /// this one written, and to read more than that a processor waits until it is in the cache.
+        #[inline(always)]
+        unsafe fn owns(t: *const Term) -> bool { (t as *const u8).read_volatile() >= kind::CONS }
         #[inline(always)]
         unsafe fn put<const D: u8>(to: *mut Term, v: Raw) {
-            if D >= XP { Term::store(to, v); return; }
+            if D >= XP || !owns(to) { Term::store(to, v); return; }
             let old = Term::load(to);
             Term::store(to, v);
-            if old[0] as u8 >= kind::CONS { release(old); }
+            release(old);
         }
         /// The value of the operand, for who will keep it.
         #[inline(always)]
@@ -9873,7 +9887,7 @@ mod jit {
             if to == RAISES { slow!() }
             let i = (o as *const Op as usize - piece.ops.as_ptr() as usize) / std::mem::size_of::<Op>();
             let code = piece.base + *piece.at.as_ptr().add((i as i64 + to as i32 as i64) as usize) as usize;
-            std::mem::transmute::<usize, Code>(code)(x, y, p, budget, vm, z)
+            std::mem::transmute::<usize, Code>(code)(FREE, FREE, FREE, FREE, x, y, p, budget, vm, z)
         });
         family!(kx_f_select, 4, [op_select::<0, 0>, op_select::<1, 0>, op_select::<0, 1>, op_select::<1, 1>]);
 
@@ -10187,8 +10201,7 @@ mod jit {
             let (mut slot, end) = (start.add(p.cur_base), start.add(p.y_stack.len()));
             p.y_stack.set_len(p.cur_base);
             while slot < end {
-                let v = Term::load(slot);
-                if v[0] as u8 >= kind::CONS { release(v); }
+                if owns(slot) { release(Term::load(slot)); }
                 slot = slot.add(1);
             }
             let f = p.frames.as_mut_ptr().add(p.frames.len() - 1);
@@ -10203,7 +10216,7 @@ mod jit {
         /// Go to an operation of a module: to its machine code, or back to the interpreter.
         macro_rules! go { ($op:expr, $mod:expr, $x:ident, $y:expr, $p:ident, $budget:expr, $vm:ident) => {{
             let (op, y, budget): (*const Op, _, u64) = ($op, $y, $budget);
-            if (*op).code == Do::Native && budget != 0 { return std::mem::transmute::<usize, Code>((*op).native())($x, y, $p, budget, $vm, 0); }
+            if (*op).code == Do::Native && budget != 0 { return std::mem::transmute::<usize, Code>((*op).native())(FREE, FREE, FREE, FREE, $x, y, $p, budget, $vm, 0); }
             (*$p).mod_id = $mod;
             (*$vm).jit.budget = budget;
             return op
@@ -10217,13 +10230,13 @@ mod jit {
             if LEAVE == 0 && native((*p).cp) != 0 {
                 let to = (*vm).jit.region + native((*p).cp);
                 (*p).cp = None;
-                return std::mem::transmute::<usize, Code>(to)(x, y, p, budget, vm, z)
+                return std::mem::transmute::<usize, Code>(to)(FREE, FREE, FREE, FREE, x, y, p, budget, vm, z)
             }
             if LEAVE == 1 && native((*frames.as_ptr().add(frames.len() - 1)).saved_cp) != 0 {
                 y = free_frame(p);
                 let to = (*vm).jit.region + native((*p).cp);
                 (*p).cp = None;
-                return std::mem::transmute::<usize, Code>(to)(x, y, p, budget, vm, z)
+                return std::mem::transmute::<usize, Code>(to)(FREE, FREE, FREE, FREE, x, y, p, budget, vm, z)
             }
             let cp = if LEAVE == 1 { &(*frames.as_ptr().add(frames.len() - 1)).saved_cp } else { &(*p).cp };
             let Some((m, pc)) = cp.map(Return::at) else { slow!() };
@@ -10253,7 +10266,7 @@ mod jit {
                     let to = (*vm).jit.region + native(cp);
                     if to == here { budget -= 1; continue; }
                     (*p).cp = None;
-                    return std::mem::transmute::<usize, Code>(to)(x, y, p, budget, vm, z)
+                    return std::mem::transmute::<usize, Code>(to)(FREE, FREE, FREE, FREE, x, y, p, budget, vm, z)
                 }
                 let Some((m2, pc)) = cp.map(Return::at) else { slow!() };
                 let Some(c) = &(*(&(*vm).modules).as_ptr().add(m2)).compact else { slow!() };
@@ -10408,7 +10421,7 @@ mod jit {
         piece!(op_one [] |x, y, p, budget, vm, z| {
             let to = kx_one(vm, z, budget);
             let j = &(*vm).jit;
-            return to(x, j.y, p, j.budget, vm, j.at as u64);
+            return to(FREE, FREE, FREE, FREE, x, j.y, p, j.budget, vm, j.at as u64);
         });
         family!(kx_f_one, 1, [op_one]);
         piece!(op_out [] |x, y, p, budget, vm, z| {
