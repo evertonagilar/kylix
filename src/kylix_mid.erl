@@ -181,6 +181,9 @@ const_bin(Elems) -> const_bin(Elems, []).
 const_bin([], Acc) -> list_to_binary(lists:reverse(Acc));
 const_bin([{bin_elem, _, {str, _, S}, default, default} | Es], Acc) -> const_bin(Es, [[C band 255 || C <- S] | Acc]);
 const_bin([{bin_elem, _, {int, _, N}, default, default} | Es], Acc) -> const_bin(Es, [N band 255 | Acc]);
+%% Every ~"text" is one of these.
+const_bin([{bin_elem, _, {str, _, S}, default, [utf8]} | Es], Acc) ->
+    case unicode:characters_to_binary(S) of B when is_binary(B) -> const_bin(Es, [B | Acc]); _ -> none end;
 const_bin(_, _) -> none.
 
 -spec build_import_map([{module(), [fa()]}]) -> #{fa() => module()}.

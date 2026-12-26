@@ -102,7 +102,7 @@ normalize_reason(R, _M) -> R.
 test_literals() ->
     Src = ~S""""
 -module(__MOD__).
--export([nums/0, floats/0, chars/0, strings/0, sigils/0, atoms/0]).
+-export([nums/0, floats/0, chars/0, strings/0, sigils/0, atoms/0, same/0, match/0]).
 
 nums() ->
     [0, 42, -99, 1_000_000, 16#FF_AA, 2#1010_0101, 8#777, 36#ZZ,
@@ -128,10 +128,16 @@ sigils() ->
 
 atoms() ->
     [ok, 'quoted atom', 'line\nbreak', 'foo@bar', true, false, undefined].
+
+%% A text is a constant of the module, not something to build in each call.
+table() -> #{~"Host" => ~"host", <<"é"/utf8>> => [~"x", {~"y"}]}.
+same() -> {erts_debug:same(table(), table()), table(), <<"a", "é€"/utf8, 1>>}.
+
+match() -> [case B of ~"é" -> 1; <<"é">> -> 2; ~"" -> 3; <<"b"/utf8, R/binary>> -> R; _ -> 4 end || B <- [~"é", <<233>>, <<>>, ~"bc", ~"c"]].
 """",
     diff_test("t_lit", Src, [
         {nums, []}, {floats, []}, {chars, []},
-        {strings, []}, {sigils, []}, {atoms, []}
+        {strings, []}, {sigils, []}, {atoms, []}, {same, []}, {match, []}
     ]).
 
 %% ===================================================================
