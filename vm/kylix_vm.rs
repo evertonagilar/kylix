@@ -9040,6 +9040,7 @@ mod jit {
         fn kx_release();
         fn kx_cons();
         fn kx_tuple();
+        fn kx_split();
         fn kx_uncons();
         fn kx_one();
     }
@@ -9089,29 +9090,46 @@ mod jit {
         "1: push rbp", "mov rbp, rsp", "push rcx", "push rdx", "push rsi", "push rdi", "push r8", "push r9",
         "and rsp, -16", "mov rdi, r10", "call {tuple}", "mov rbx, rax", "lea rsp, [rbp - 48]",
         "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbp", "ret",
-        // Of the list in r11, that goes away, the head in rax and r9 and the tail in rbx. With the carry, nothing was done:
-        // it is the last element of a piece, or a value that has a block of its own.
-        ".globl kx_uncons", "kx_uncons:",
-        "mov r12d, r11d", "shl r12, 4", "add r12, [rip + {table}]",
-        "mov r13, r11", "shr r13, 32", "cmp r13d, 1", "jbe 9f",
-        "cmp byte ptr [r12 + 6], 0", "jne 5f",
-        "mov r14, [r12 + 8]", "mov r9, [r14 + r13 * 8]",
-        "mov r15, r9", "shr r15, 60", "jne 3f",
-        "shl r9, 4", "sar r9, 4", "xor eax, eax",
-        "1: cmp dword ptr [r12], 1", "je 2f",
-        "movabs rbx, -0x100000000", "add rbx, r11", "clc", "ret",
-        // The only owner: the head leaves the piece.
-        "2: movzx r14d, byte ptr [r12 + 4]", "cmp r14d, r13d", "jne 9f", "dec byte ptr [r12 + 4]",
-        "movabs rbx, -0x100000000", "add rbx, r11", "clc", "ret",
-        "3: cmp r15d, 2", "jne 4f", "mov rax, r9", "shl rax, 32", "or rax, 2", "xor r9d, r9d", "jmp 1b",
-        "4: cmp r15d, 1", "je 9f", "shl r9, 4", "shr r9, 4", "mov eax, r15d",
-        "cmp dword ptr [r12], 1", "je 2b", "cmp eax, 8", "jb 1b", "jne 7f",
-        "mov r14d, r9d", "shl r14, 4", "add r14, [rip + {table}]", "inc dword ptr [r14]", "jmp 1b",
-        "7: inc dword ptr [r9]", "jmp 1b",
+        // Of the list in r11, the head in rax and r9 and the tail in r13 and rbx. With `last` the list goes away. With the
+        // carry nothing was done: its row has to be freed, or something in it.
+        ".macro KX_LIST last",
+        "mov r12d, r11d", "shl r12, 4", "add r12, [rip + {table}]", "mov r13, r11", "shr r13, 32",
+        ".if \\last", "cmp dword ptr [r12], 1", "je 20f", ".endif",
+        "mov r14, [r12 + 8]", "cmp byte ptr [r12 + 6], 0", "jne 15f",
+        "cmp byte ptr [r12 + 5], 0", "je 14f", "mov r9, [r14 + r13 * 8]",
+        "10: cmp r13d, 1", "je 13f",
+        "11: movabs rbx, -0x100000000", "add rbx, r11", ".if \\last", ".else", "inc dword ptr [r12]", ".endif", "mov r13d, 8",
+        // The head, with one more owner.
+        "12: mov r15, r9", "shr r15, 60", "jne 17f", "shl r9, 4", "sar r9, 4", "xor eax, eax", "ret",
+        "17: cmp r15d, 2", "jne 18f", "mov rax, r9", "shl rax, 32", "or rax, 2", "xor r9d, r9d", "ret",
+        "18: shl r9, 4", "shr r9, 4", "cmp r15d, 1", "je 19f", "mov eax, r15d", "cmp eax, 8", "jb 21f", "jne 22f",
+        "mov r14d, r9d", "shl r14, 4", "add r14, [rip + {table}]", "inc dword ptr [r14]", "clc", "ret",
+        "22: inc dword ptr [r9]", "21: clc", "ret",
+        // A float, or an integer of more than 60 bits.
+        "19: mov rax, [r9]", "mov r9, [r9 + 8]", "clc", "ret",
+        // The last one of the piece. The tail is in the block.
+        "13: mov rbx, [r14]", "mov r15, rbx", "shr r15, 60", "cmp r15d, 3", "je 16f", "cmp r15d, 8", "jne 9f",
+        "shl rbx, 4", "shr rbx, 4", "mov r13d, ebx", "shl r13, 4", "add r13, [rip + {table}]", "inc dword ptr [r13]", "mov r13d, 8",
+        ".if \\last", "dec dword ptr [r12]", ".endif", "jmp 12b",
+        // With no block it has a single element, and no tail.
+        "14: mov r9, r14",
+        "16: xor ebx, ebx", "mov r13d, 3", ".if \\last", "dec dword ptr [r12]", ".endif", "jmp 12b",
         // Text: the bytes in the row itself, or in a block.
-        "5: lea r14, [r12 + 8]", "cmp byte ptr [r12 + 5], 0", "je 6f", "mov r14, [r14]", "add r14, 8",
-        "6: movzx r9d, byte ptr [r14 + r13 - 1]", "xor eax, eax", "jmp 1b",
+        "15: cmp byte ptr [r12 + 5], 0", "je 23f", "movzx r9d, byte ptr [r14 + r13 + 7]", "jmp 10b",
+        "23: movzx r9d, byte ptr [r12 + r13 + 7]", "cmp r13d, 1", "je 16b", "jmp 11b",
         "9: stc", "ret",
+        ".endm",
+        ".globl kx_split", "kx_split:", "KX_LIST 0",
+        ".globl kx_uncons", "kx_uncons:", "KX_LIST 1",
+        // The only owner: the head leaves the piece.
+        "20: cmp r13d, 1", "jbe 9b", "movzx r14d, byte ptr [r12 + 4]", "cmp r14d, r13d", "jne 9b", "mov r14, [r12 + 8]",
+        "cmp byte ptr [r12 + 6], 0", "jne 25f", "mov r9, [r14 + r13 * 8]", "mov r15, r9", "shr r15, 60", "jne 26f",
+        "shl r9, 4", "sar r9, 4", "xor eax, eax",
+        "24: dec byte ptr [r12 + 4]", "movabs rbx, -0x100000000", "add rbx, r11", "mov r13d, 8", "clc", "ret",
+        "25: xor eax, eax", "cmp byte ptr [r12 + 5], 0", "je 27f", "movzx r9d, byte ptr [r14 + r13 + 7]", "jmp 24b",
+        "27: movzx r9d, byte ptr [r12 + r13 + 7]", "jmp 24b",
+        "26: cmp r15d, 1", "je 9b", "cmp r15d, 2", "jne 28f", "mov rax, r9", "shl rax, 32", "or rax, 2", "xor r9d, r9d", "jmp 24b",
+        "28: shl r9, 4", "shr r9, 4", "mov eax, r15d", "jmp 24b",
         ".globl kx_one", "kx_one:",
         "push rbp", "mov rbp, rsp", "and rsp, -16", "call {one}", "mov rsp, rbp", "pop rbp", "ret",
         ".globl kx_enter", "kx_enter:", "mov rax, [rsp + 8]", "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
@@ -9298,20 +9316,17 @@ mod jit {
         fn uncons(&mut self, o: &Op, head: bool, tail: bool, other: Other) {
             let y = |o: Operand| (o & 3 == IN_Y) as usize;
             let index = y(o.a()) * 4 + if o.a() & LAST != 0 { 8 } else { 0 } + y(o.b) * 2 + y(o.c);
-            if o.a() & LAST == 0 { return self.share("get_list", index, 0, other, true); }
-            let ((base, at), mut out) = (Self::place(o.a()), vec![]);
+            let (last, (base, at), mut out) = (o.a() & LAST != 0, Self::place(o.a()), vec![]);
             self.kind(base, at, kind::CONS);
             self.other(5, &mut out);
             self.load(11, base, at + 8);
-            self.call(kx_uncons as *const () as usize);
+            self.call(if last { kx_uncons } else { kx_split } as *const () as usize);
             self.other(2, &mut out);
-            self.mem(false, &[0xc6], 0, base, at);
-            self.buf.push(kind::NIL);
-            self.result(o.b, head || o.b == o.a() & !LAST);
+            if last { self.mem(false, &[0xc6], 0, base, at); self.buf.push(kind::NIL); }
+            self.result(o.b, head || last && o.b == o.a() & !LAST);
             let (base, at) = Self::place(o.c);
-            if !tail && o.c != o.a() & !LAST { self.old(base, at); }
-            self.mem(true, &[0xc7], 0, base, at);
-            self.buf.extend((kind::CONS as u32).to_le_bytes());
+            if !tail && !(last && o.c == o.a() & !LAST) { self.old(base, at); }
+            self.save(13, base, at);
             self.save(3, base, at + 8);
             if other == Other::Fail { self.buf.push(0xf8); }
             self.buf.push(0xe9);
