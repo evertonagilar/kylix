@@ -283,6 +283,28 @@ O Erlang gerado deve ser tão rápido quanto o escrito à mão e passar no Dialy
 
 O compilador também ajuda, inclusive em `.erl`: um `~"texto"` é uma constante do módulo, mesmo dentro de mapas, listas e tuplas (`const_bin/2`, em `kylix_mid.ks`). Antes ele era montado a cada uso, em 216 ns. Agora são 18 ns.
 
+#### Cadeias em um laço só
+
+`L.filter(F).map(G).sum()`, ao pé da letra, percorre três listas e monta duas. É a fusão que o GHC faz para o Haskell. O tradutor (`each/5`) junta as etapas quando as funções estão escritas ali, e o resultado é Erlang comum:
+
+```erlang
+Pedidos.filter(P -> P.pago).map(P -> P.total).sum()     %% em .ks
+'.sum'([map_get(total, P) || P <- Pedidos, begin map_get(pago, P) end])
+```
+
+| Cadeia (ns por elemento, 26/12/2026) | 1.000 elementos | 100.000 elementos |
+| :--- | ---: | ---: |
+| `map` | 19 → 10 | 94 → 10 |
+| `map.map` | 38 → 10 | 162 → 10 |
+| `filter.map.sum` | 42 → 15 | 44 → 16 |
+
+O ganho cresce com a lista porque as intermediárias não cabem no cache.
+
+- **Efeitos.** No laço único, cada elemento passa por todas as funções antes do seguinte. Isso só não muda o programa se no máximo uma delas faz mais do que calcular. `is_pure/2` aceita operadores, campos, BIFs de guarda e as funções de `methods/2`. Se duas fazem mais, a cadeia continua em dois laços.
+- **Erros.** Em uma *comprehension*, um filtro que é uma guarda e falha vale `false`. Com `begin ... end` ele deixa de ser guarda, e o erro aparece, como em `lists:filter/2`. Se uma função de cálculo falha, os efeitos dos elementos seguintes não chegam a acontecer.
+- **Nomes.** `.filter(P -> ...).map(Q -> ...)` usa `P` nas duas. Se um corpo cita uma variável de fora com o nome de uma da cadeia, não há fusão.
+- **`P <- [E]`** só dá um nome a um valor. O `kylix_mid` o compila sem lista e sem laço, como o compilador oficial: de 31 para 13 ns por elemento. Vale também para o `let` e o `select` das consultas, e para o Erlang comum.
+
 #### Manter as linhas
 
 Um açúcar que trocasse partes de lugar mudaria as linhas dos erros. Por isso:

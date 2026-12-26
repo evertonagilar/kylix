@@ -355,19 +355,21 @@ kylix grammar test conf.kg "server { listen 80; }"
 
 ## Quanto custa
 
-Tempo por elemento, medido em 25/12/2026:
+Tempo por elemento, medido em 25 e 26/12/2026:
 
 | | Kylix | Erlang oficial |
 | :--- | ---: | ---: |
-| `lists:map(F, L)` e `L.map(F)` | igual | igual |
-| `[X * 2 \|\| X <- L]` | 16 ns | 8 ns |
-| `[from X in L select X * 2]`, em uma linha | 15 ns | 8 ns |
-| a mesma, em várias linhas | 33 ns | 7 ns |
+| `lists:map(F, L)` e `L.map(F)`, com a função em uma variável | igual | igual |
+| `L.map(X -> X * 2)`, `[X * 2 \|\| X <- L]` e a consulta `select`, em uma ou várias linhas | 10 ns | 3,5 ns |
+| `L.filter(X -> X rem 3 !== 0).map(X -> X * 2).sum()` | 15 ns | 4 ns |
+| o mesmo com `lists:filter/2`, `lists:map/2` e `lists:sum/1` | 42 ns | 10 ns |
 | `maps:get(b, M, X)` | 37 ns | 8 ns |
 | `M.b ?? X` | 43 ns | 9 ns |
 | `abs(X)` e `X.abs()` | 45 e 60 ns | 11 e 9 ns |
 | `X in 3..9`, `X in [5, 6, 7]`, `A ? b : c` | igual ao escrito à mão | igual |
 | `lists:member(X, L)` e `X in L` | 40 e 42 ns | 7 e 8 ns |
+
+**Cadeias são um laço só.** `.filter(X -> ...).map(Y -> ...)` não monta uma lista por etapa: cada elemento passa por todas as funções antes do seguinte. Em uma lista de 100 mil elementos, `L.map(F).map(G)` com as funções escritas ali é 16 vezes mais rápido do que em duas listas. Se mais de uma das funções tem efeitos (enviar mensagem, gravar, chamar outra função), a cadeia continua em etapas, na ordem escrita.
 
 ## O que ficou de fora
 

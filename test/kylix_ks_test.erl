@@ -68,6 +68,16 @@ values() -> [
     {"{[1].size(), #{}.size(), ~\"é\".size(), ~\"é\".length(), {a}.size()}", {1, 0, 2, 1, 1}}, {"[].first() ?? none", none}, {"[1, 2, 3].take(2).last()", 2}, {"[1, 2, 3].drop(5)", []}, {"[{1, b}, {2, a}].sort_by({_, X} -> X)", [{2, a}, {1, b}]},
     {"[1, 2, 3].group_by(X -> X.is_odd())", #{true => [1, 3], false => [2]}}, {"[1, 2, 3].find(X -> X > 1)", 2}, {"~\"a,b\".split(~\",\")", [<<"a">>, <<"b">>]}, {"~\"a.b.c\".replace(~\".\", ~\"/\")", <<"a/b/c">>},
     {"{~\"a, b\".split(\", \"), ~\"a.b\".replace(\".\", \"/\"), ~\"abc\".starts_with(\"ab\"), ~\"abc\".ends_with(\"bc\"), ~\"ab\".starts_with(~\"abc\")}", {[<<"a">>, <<"b">>], <<"a/b">>, true, true, false}},
+    %% Chains, that are one loop
+    {"(1..6).filter(X -> X rem 2 === 0).map(X -> X * 2).sum()", 24}, {"(1..3).map(X -> X + 1).map(X -> X * X).map(Z -> {Z, Age})", [{4, 41}, {9, 41}, {16, 41}]},
+    {"(1..4).filter(X -> X > 1).map(Y -> Y * Age).filter(X -> X < 160)", [82, 123]}, {"(1..3).map(X -> [X, X].map(Y -> Y * X)).map(P -> P.sum())", [2, 8, 18]},
+    {"(1..4).filter(X -> X > 1).map(Y -> ~f\"{{Y}}\").map(S -> S.size()).sum()", 3}, {"(1..3).filter(I -> I > 1).map(J -> ~f\"I{{J}}\")", [<<"I2">>, <<"I3">>]},
+    %% In each one the effects are done for all the elements, as they are written.
+    {"begin put(l, []), P = fun(X) -> put(l, [X | get(l)]), X end, (1..2).map(X -> P(X)).map(X -> P(X * 10)), lists:reverse(get(l)) end", [1, 2, 10, 20]},
+    {"begin put(l, []), P = fun(X) -> put(l, [X | get(l)]), X end, (1..2).map(X -> P(X)).map(X -> X * 10).filter(Y -> P(Y) > 10), lists:reverse(get(l)) end", [1, 2, 10, 20]},
+    %% A filter that fails is no false, and one of another type is an error.
+    {"[a].filter(X -> X + 1 > 2)", badarith}, {"[1].filter(X -> X + 1).map(X -> X)", error}, {"[1, 2, 3].map(X -> X > 1 ? a : b).filter(X -> X === a).size()", 2},
+    {"(1..5)\n  .filter(X -> X > 2) % one\n  .map(X ->\n     X * 3)\n  .map(Y -> Y - 1)\n  .sum()", 33}, {"(1..3).map(_ -> 0).map(X -> X + 1)", [1, 1, 1]},
     {"[from B in [<<255, \"a,b\">>] select {B.split(~\",\"), B.replace(~\",\", ~\";\"), B.starts_with(<<255>>), B.ends_with(~\"b\")}]", [{[<<255, "a">>, <<"b">>], <<255, "a;b">>, true, true}]},
     {"{~\"12\".to_integer(), ~\"1\".to_float(), ~\"1.5\".to_float(), Age.to_binary()}", {12, 1.0, 1.5, <<"41">>}}, {"{~\"abc\".starts_with(~\"ab\"), ~\"abc\".ends_with(~\"bc\"), ~\"abc\".ends_with(~\"xabc\")}", {true, true, false}},
     {"User.city.put(name, 1).merge(#{b => 2}).without([name])", #{b => 2}}, {"(3).times(I -> I * I)", [1, 4, 9]}, {"Age.trim()", error}, {"~f\"{{[1, 2].map(X -> X * 2).sum():03d}} {{User.x ?? 5}}\"", <<"006 5">>},

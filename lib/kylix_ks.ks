@@ -34,6 +34,9 @@
 -type code() :: unicode:chardata().
 %% See forms/2.
 -type state() :: #{used := [term()], next := pos_integer(), params := [atom()], functions := #{{atom(), arity()} => true}, helpers := [helper()]}.
+%% L.map(X -> E).filter(Y -> C): the generators and filters, with a comma before each but the first, what goes to the list,
+%% and the variables. Effects: whether one of the functions may have them.
+-type chain() :: {chain, Parts :: code(), {var, atom()} | {value, code()}, Used :: [atom()], Effects :: boolean()}.
 -type helper() :: {Type :: atom(), module() | self, [{atom(), arity()}]}.
 %% What is around: in a macro there are fewer forms, and in an if the ; begins another guard.
 -type where() :: code | define | 'if'.
@@ -806,8 +809,8 @@ group({group, Open, Inside, Close} = G, S) ->
             {[text(Open), Code, text(Close)], S1}
     end.
 
-%% Kind: plain, sugar, or {field, Key, Map}, that is a sugar too.
--spec after_it(code(), plain | sugar | {field, Key :: code(), Map :: code()}, [element()], state()) -> {code(), [element()], state()}.
+%% Kind: plain, sugar, or one that is a sugar too: {field, Key, Map}, or a chain of each/5.
+-spec after_it(code(), plain | sugar | {field, Key :: code(), Map :: code()} | chain(), [element()], state()) -> {code(), [element()], state()}.
 after_it(Code, Kind, Es, S = #{params := Params}) ->
     {Space, T} = lists:splitwith(fun is_space/1, Es),
     Value = [Code | [text(E) || E <- Space]],
@@ -817,7 +820,10 @@ after_it(Code, Kind, Es, S = #{params := Params}) ->
         [{'.', _}, {atom, _, M}, {':', _}, {atom, _, F}, {group, {'(', _}, Args, _} | T1] ->
             {Call, S1} = explicit(M, F, Value, Args, S), after_it(Call, sugar, T1, S1);
         [{'.', _}, {atom, _, F} = At, {group, {'(', _}, Args, _} | T1] ->
-            {Call, S1} = method(F, Value, Args, place(At), S), after_it(Call, sugar, T1, S1);
+            case each(F, Kind, Value, Args, S) of
+                none -> {Call, S1} = method(F, Value, Args, place(At), S), after_it(Call, sugar, T1, S1);
+                {Chain, S1} -> {All, S2} = comprehension(Chain, S1), after_it(All, Chain, T1, S2)
+            end;
         [{'.', _}, K | T1] ->
             case key(K) of none -> {Code, Es, S}; Key -> after_it(["map_get(", Key, ", ", Value, ")"], {field, Key, Value}, T1, S) end;
         [{'?', _}, {'.', _}, K | T1] ->
@@ -847,7 +853,7 @@ key({Word, _} = K) -> erl_scan:reserved_word(Word) ? ["'", text(K), "'"] : none;
 key(_) -> none.
 
 %% Value ?? Default, only with the values at its sides. What is not simple is only evaluated when it is needed.
--spec default(plain | sugar | {field, code(), code()}, code(), [element()], state()) -> {code(), [element()], state()}.
+-spec default(plain | sugar | {field, code(), code()} | chain(), code(), [element()], state()) -> {code(), [element()], state()}.
 default(Kind, Value, Es, S) ->
     {Space, T} = lists:splitwith(fun is_space/1, Es),
     {Minus, T1} = case T of [{'-', _} | T0] -> {"-", T0}; _ -> {"", T} end,
@@ -895,6 +901,115 @@ method(F, Value, Args, At, S = #{functions := Functions, helpers := Helpers}) ->
         {_, [{_, M}], []} -> {Call(remote(M, F)), S1};
         {_, _, _} -> {Call(dispatch(F)), use({method, F, N, Ours}, S1)}
     end.
+
+%% -------------------------------------------------------------------
+%% L.filter(X -> C).map(Y -> E) is one loop, and makes one list:
+%%
+%%   [E || X <- L, begin C end]
+%%
+%% Each element goes through all the functions before the next one, so only one
+%% of them may do more than compute. With begin, a filter that fails is an error.
+%% -------------------------------------------------------------------
+
+-spec each(atom(), Kind :: term(), Value :: code(), [element()], state()) -> none | {chain(), state()}.
+each(F, Kind, Value, Args, S) when F === map; F === filter ->
+    {Before, T} = lists:splitwith(fun is_space/1, Args),
+    Ours = is_own(F, 2, S),
+    Function = case T of [{group, {'(', _}, Inside, _} | T0] -> case strip(Inside) of [{var, _, _} = V] -> [V | T0]; _ -> [] end; _ -> T end,
+    case Function of
+        [{var, _, X} | T1] ->
+            Named = hd(atom_to_list(X)) !== $_,
+            case arrow(Function) of
+                {_, Body, []} when Named, not Ours ->
+                    {Parts, Var, Used, Effects, S1} = next(Kind, Value, X, Body, S),
+                    {Code, S2} = walk(tight1(X === Var ? Body : rename(Body, X, Var)), true, [], S1),
+                    Code1 = [text(E) || E <- Before ++ tight1(lists:takewhile(fun is_space/1, T1))] ++ Code,
+                    case F of
+                        map -> {{chain, Parts, {value, Code1}, Used, Effects}, S2};
+                        filter -> {{chain, [Parts, ", begin ", Code1, " end"], {var, Var}, Used, Effects}, S2}
+                    end;
+                _ -> none
+            end;
+        _ -> none
+    end;
+each(_, _, _, _, _) -> none.
+
+%% The chain with a variable that has the value for this body: the one that is there, or another. If the two may not be
+%% one loop, a new chain from this value.
+-spec next(Kind :: term(), Value :: code(), atom(), [element()], state()) -> {Parts :: code(), atom(), Used :: [atom()], Effects :: boolean(), state()}.
+next(Kind, Value, X, Body, S) ->
+    Pure = is_pure(Body, S),
+    New = {[atom_to_list(X), " <- ", Value], X, [X], not Pure, S},
+    case Kind of
+        {chain, Parts, Last, Used, Effects} when Pure; not Effects ->
+            Space = tl(Value),
+            Bind = fun(V, E, S1) -> {[Parts, ", ", atom_to_list(V), " <- [", E, "]", Space], V, [V | Used], Effects orelse not Pure, S1} end,
+            %% These names would be other variables for the body.
+            Strange = Used.any(N -> N !== X andalso has_name(N, Body)),
+            Free = X not in Used,
+            case Last of
+                _ when Strange -> New;
+                {var, V} when V === X; Pure -> {[Parts, Space], V, Used, Effects orelse not Pure, S};
+                {var, V} when Free -> Bind(X, atom_to_list(V), S);
+                {value, E} when Free -> Bind(X, E, S);
+                {value, E} when Pure -> {V, S1} = variable(S), Bind(list_to_atom(lists:flatten(V)), E, S1);
+                _ -> New
+            end;
+        _ -> New
+    end.
+
+%% In more than one line, what goes to the list is at the end, where it was written.
+-spec comprehension(chain(), state()) -> {code(), state()}.
+comprehension({chain, Parts, {var, V}, _, _}, S) -> {["[", atom_to_list(V), " || ", Parts, "]"], S};
+comprehension({chain, Parts, {value, E}, _, _}, S) ->
+    case lines(lists:flatten([Parts, E])) of
+        0 -> {["[", E, " || ", Parts, "]"], S};
+        _ -> {V, S1} = variable(S), {["[", V, " || ", Parts, ", ", V, " <- [", E, "]]"], S1}
+    end.
+
+%% It only computes: it has no effects, and no variables of its own.
+-spec is_pure([element()], state()) -> boolean().
+is_pure(Es, S) -> only_computes(Es.filter(E -> not is_space(E)), S).
+
+-spec only_computes([element()], state()) -> boolean().
+only_computes([{'.', _}, {atom, _, F}, {group, {'(', _}, Args, _} | T], S) ->
+    N = count(Args),
+    methods(F, N) !== [] andalso F !== tap andalso F !== then andalso not is_own(F, N + 1, S) andalso is_pure(Args, S) andalso only_computes(T, S);
+only_computes([{'.', _}, {K, _, _} | T], S) when K === atom; K === string -> only_computes(T, S);
+only_computes([{atom, _, F}, {group, {'(', _}, Args, _} | T], S) ->
+    N = count(Args),
+    erl_internal:guard_bif(F, N) andalso not is_own(F, N, S) andalso is_pure(Args, S) andalso only_computes(T, S);
+only_computes([{K, _, _}, {group, {'(', _}, _, _} | _], _) when K === var -> false;
+only_computes([{group, _, _, _}, {group, _, _, _} | _], _) -> false;
+only_computes([{helper, _, F}, {group, _, Args, _} | T], S) when F in [in, within, below, range] -> is_pure(Args, S) andalso only_computes(T, S);
+only_computes([{group, {O, _}, Inside, _} | T], S) when O in ['(', '[', '{'] -> not query(Inside) andalso is_pure(Inside, S) andalso only_computes(T, S);
+only_computes([{K, _, _} | T], S) when K in [var, atom, integer, float, char, string] -> only_computes(T, S);
+only_computes([{K, _} | T], S) ->
+    K in [',', '|', '+', '-', '*', '/', 'div', 'rem', 'band', 'bor', 'bxor', 'bnot', 'bsl', 'bsr', 'and', 'or', 'xor', 'not', 'andalso', 'orelse',
+        '++', '--', '==', '/=', '!=', '<', '>', '=<', '<=', '>=', '=:=', '=/=', '===', '!=='] andalso only_computes(T, S);
+only_computes(Es, _) -> Es === [].
+
+-spec is_own(atom(), arity(), state()) -> boolean().
+is_own(F, N, #{functions := Functions, helpers := Helpers}) -> is_map_key({F, N}, Functions) orelse Helpers.any(({_, _, Fs}) -> {F, N} in Fs).
+
+%% A macro may have any name, and a text may be of ~f or ~h.
+-spec has_name(atom(), [element()]) -> boolean().
+has_name(N, Es) ->
+    Es.any(fun
+        ({var, _, V}) -> V === N;
+        ({string, _, Text}) -> string:find(Text, atom_to_list(N)) !== nomatch;
+        ({'?', _}) -> true;
+        ({group, _, Inside, _}) -> has_name(N, Inside);
+        (_) -> false
+    end).
+
+-spec rename([element()], atom(), atom()) -> [element()].
+rename(Es, From, To) ->
+    lists:map(fun
+        ({var, _, V} = E) when V === From -> token({var, To}, place(E));
+        ({group, Open, Inside, Close}) -> {group, Open, rename(Inside, From, To), Close};
+        (E) -> E
+    end, Es).
 
 -spec remote(module(), atom()) -> code().
 remote(self, F) -> atom(F);
