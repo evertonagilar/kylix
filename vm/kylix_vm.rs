@@ -5698,15 +5698,29 @@ impl Vm {
     // 6. Core BEAM Bytecode Interpreter Loop
     // ========================================================================
 
-    fn step_proc(&mut self, proc_idx: usize, mut budget: usize) -> StepOutcome {
+    /// A turn of a process, in parts that end when it is time to see what runs: this counts from one process to the
+    /// next, for those with short turns to be seen too.
+    fn step_proc(&mut self, idx: usize, mut turn: usize) -> StepOutcome {
+        loop {
+            let part = turn.min(self.jit.wait);
+            let mut budget = part;
+            let out = self.step_part(idx, &mut budget);
+            turn -= part - budget;
+            self.jit.wait -= part - budget;
+            if self.jit.wait == 0 { self.jit.wait = self.jit.next(); }
+            if budget > 0 || turn == 0 || !matches!((&out, &self.procs[idx].state), (StepOutcome::Yield, ProcState::Runnable)) { return out; }
+        }
+    }
+
+    fn step_part(&mut self, proc_idx: usize, budget: &mut usize) -> StepOutcome {
         // The function of the last instruction done here.
         let (mut mod_id, mut start, mut code): (usize, usize, Rc<[Instr]>) = (usize::MAX, 0, [].into());
-        while budget > 0 {
+        while *budget > 0 {
             if self.halted.is_some() {
                 return StepOutcome::Done(Term::Atom(self.intern("ok")));
             }
             if std::mem::take(&mut self.pause) { return StepOutcome::Yield; }
-            match self.run_compact(proc_idx, &mut budget) {
+            match self.run_compact(proc_idx, budget) {
                 Stop::Slow | Stop::At => {}
                 Stop::Yield => break,
                 Stop::Done => return StepOutcome::Done(self.procs[proc_idx].x[0].clone()),
@@ -5790,14 +5804,14 @@ impl Vm {
                 }
                 // call Arity Label
                 4 => {
-                    budget = budget.saturating_sub(1);
+                    *budget = budget.saturating_sub(1);
                     let ret_pc = self.procs[proc_idx].pc;
                     self.procs[proc_idx].cp = Return::to(mod_id, ret_pc);
                     jump_lbl!(instr.args[1]);
                 }
                 // call_last Arity Label Deallocate
                 5 => {
-                    budget = budget.saturating_sub(1);
+                    *budget = budget.saturating_sub(1);
                     if let Arg::U(dealloc) = instr.args[2] {
                         self.do_deallocate(proc_idx, dealloc);
                     }
@@ -5805,12 +5819,12 @@ impl Vm {
                 }
                 // call_only Arity Label
                 6 => {
-                    budget = budget.saturating_sub(1);
+                    *budget = budget.saturating_sub(1);
                     jump_lbl!(instr.args[1]);
                 }
                 // call_ext Arity ExtFunc / call_ext_last .. Deallocate / call_ext_only
                 7 | 8 | 78 => {
-                    budget = budget.saturating_sub(1);
+                    *budget = budget.saturating_sub(1);
                     let (Arg::U(arity), Arg::U(import)) = (&instr.args[0], &instr.args[1]) else { unreachable!() };
                     let (m, f, _) = self.modules[mod_id].imports[*import];
                     let tail = match instr.args.get(2) { Some(Arg::U(n)) => Tail::Last(*n), _ if instr.op == 78 => Tail::Only, _ => Tail::No };
@@ -6094,7 +6108,7 @@ impl Vm {
                 }
                 // call_fun Arity / call_fun2 Tag Arity Func
                 75 | 178 => {
-                    budget = budget.saturating_sub(1);
+                    *budget = budget.saturating_sub(1);
                     let Arg::U(arity) = instr.args[(instr.op == 178) as usize] else { unreachable!() };
                     let args = self.procs[proc_idx].x[..arity].to_vec();
                     let fun = if instr.op == 178 { self.resolve_val(proc_idx, mod_id, &instr.args[2]) } else { self.procs[proc_idx].x[arity].clone() };
@@ -6173,7 +6187,7 @@ impl Vm {
                 }
                 // apply Arity / apply_last Arity Dealloc
                 112 | 113 => {
-                    budget = budget.saturating_sub(1);
+                    *budget = budget.saturating_sub(1);
                     let Arg::U(arity) = instr.args[0] else { unreachable!() };
                     let args = self.procs[proc_idx].x[..arity].to_vec();
                     let tail = match instr.args.get(1) { Some(Arg::U(n)) => Tail::Last(*n), _ => Tail::No };
@@ -8646,10 +8660,11 @@ enum StepOutcome {
 #[cfg(not(target_arch = "x86_64"))]
 mod jit {
     use super::*;
-    pub struct Jit { pub eager: bool, pub idx: usize, pub process: *mut Process, pub mod_id: usize, pub budget: u64, pub at: *const Op, pub stop: Option<Stop> }
-    impl Default for Jit { fn default() -> Self { Jit { eager: false, idx: 0, process: std::ptr::null_mut(), mod_id: 0, budget: 0, at: std::ptr::null(), stop: None } } }
+    pub struct Jit { pub wait: usize, pub eager: bool, pub idx: usize, pub process: *mut Process, pub mod_id: usize, pub budget: u64, pub at: *const Op, pub stop: Option<Stop> }
+    impl Default for Jit { fn default() -> Self { Jit { wait: usize::MAX, eager: false, idx: 0, process: std::ptr::null_mut(), mod_id: 0, budget: 0, at: std::ptr::null(), stop: None } } }
     impl Op { pub fn native(&self) -> usize { unreachable!() } }
     pub unsafe fn kx_enter(_: *mut Term, _: *mut Term, _: *mut Process, _: u64, _: *mut Vm, _: u64, _: usize) -> *const Op { unreachable!() }
+    impl Jit { pub fn next(&mut self) -> usize { usize::MAX } }
     impl Vm { pub fn sample(&mut self, _: usize, _: usize) {} }
 }
 
@@ -8684,7 +8699,10 @@ mod jit {
         log: bool,
         /// For the tests: the turns are short and all that is seen gets machine code.
         pub eager: bool,
-        /// Functions seen when a process ended its turn, and how many times. After so many it gets machine code, which
+        /// Calls until the next look at what runs, and a number that makes them vary: a program that repeats itself
+        /// would be seen always at the same place.
+        pub wait: usize, vary: u32,
+        /// Functions seen at one of those looks, and how many times. After so many it gets machine code, which
         /// takes the place of something else: with little memory, only what runs a lot is worth it.
         after: u8,
         seen: HashMap<(usize, u32), u8>,
@@ -8705,7 +8723,7 @@ mod jit {
 
     impl Default for Jit {
         fn default() -> Self {
-            Jit { tables: None, tried: false, log: false, eager: false, seen: HashMap::new(), pieces: vec![], region: 0, used: 0, size: 0, ends: Ends::default(), shared: HashMap::new(), after: 2,
+            Jit { tables: None, tried: false, log: false, eager: false, wait: 1000, vary: 1, seen: HashMap::new(), pieces: vec![], region: 0, used: 0, size: 0, ends: Ends::default(), shared: HashMap::new(), after: 2,
                 idx: 0, process: std::ptr::null_mut(), mod_id: 0, budget: 0, y: std::ptr::null_mut(), at: std::ptr::null(), stop: None }
         }
     }
@@ -8781,7 +8799,7 @@ mod jit {
     fn helper(code: u8) -> Option<Help> {
         macro_rules! of { ($($d:ident)*) => { match code { $(x if x == Do::$d as u8 => Some(help::<{ Do::$d as u8 }> as Help),)* _ => None } }; }
         of!(Add Sub AddInt Swap IsBool IsBinary EqNum NeNum Eq Ne Lt Ge Trim GetHead GetTail PutTuple SetElements MakeFun PutMap GetMap GetMaps Bif1 Bif2 This Peek PeekNext Accept
-            Mul And Or Xor MakeBin BinStart BinInt BinPart BinSkip BinString BinEnd BinRest BinUtf8 BinPosition BinSeek BinNeed BinIs CallExt Send)
+            Mul And Or Xor MakeBin BinStart BinInt BinPart BinSkip BinString BinEnd BinRest BinUtf8 BinPosition BinSeek BinNeed BinIs CallExt Send PutList)
     }
 
     const NONE: u32 = u32::MAX;
@@ -8910,6 +8928,12 @@ mod jit {
     }
 
     impl Jit {
+        /// The calls until the next look: from 1000 to 3000.
+        pub fn next(&mut self) -> usize {
+            self.vary = self.vary.wrapping_mul(1664525).wrapping_add(1013904223);
+            1000 + (self.vary >> 16) as usize % 2000
+        }
+
         /// Turned off by KYLIX_JIT=0, and where the system does not let a program write its own code.
         pub fn start(&mut self) {
             let set = env::var_os("KYLIX_JIT");
@@ -8974,7 +8998,7 @@ mod jit {
     }
 
     impl Vm {
-        /// A process ended its turn at the start of this function. One that is seen again gets machine code.
+        /// A look at what runs: the start of this function. One that is seen again gets machine code.
         #[cold]
         pub fn sample(&mut self, mod_id: usize, pc: usize) {
             if !std::mem::replace(&mut self.jit.tried, true) { self.jit.start(); }
@@ -9117,9 +9141,27 @@ mod jit {
                         set(&mut plain, o.b, false);
                         set(&mut plain, o.c, false);
                     }
+                    Do::GetHead | Do::GetTail if register(o.a()) => {
+                        let a = y(o.a()) + if o.a() & LAST != 0 { 2 } else { 0 };
+                        m.share(if o.code == Do::GetHead { "get_head" } else { "get_tail" }, a * 2 + y(o.c), 0, Other::Help(o.code as u8, false), true);
+                        if o.a() & LAST != 0 { set(&mut plain, o.a(), true); }
+                        set(&mut plain, o.c, false);
+                    }
+                    Do::Swap => {
+                        (f.n[0], f.n[2]) = (off(o.a()), off(o.c));
+                        m.put("swap", y(o.a()) * 2 + y(o.c), f);
+                        let (a, c) = (is_plain(&plain, o.a()), is_plain(&plain, o.c));
+                        set(&mut plain, o.a(), c);
+                        set(&mut plain, o.c, a);
+                    }
+                    Do::IsBinary | Do::IsBool if branches && register(o.a()) => {
+                        f.n[0] = off(o.a());
+                        m.put(if o.code == Do::IsBool { "is_bool" } else { "is_binary" }, y(o.a()), f);
+                        if o.code == Do::IsBool { set(&mut plain, o.a(), true); }
+                    }
                     Do::PutList => {
                         let kind = |o: Operand| if o & 3 == IN_K { 6 } else { y(o) + if is_plain(&plain, o) { 2 } else if o & LAST != 0 { 4 } else { 0 } };
-                        m.share("put_list", (kind(o.a()) * 7 + kind(o.b)) * 2 + y(o.c), 0, Other::One, true);
+                        m.share("put_list", (kind(o.a()) * 7 + kind(o.b)) * 2 + y(o.c), 0, Other::Help(o.code as u8, false), true);
                         for r in [o.a(), o.b] { if register(r) && r & LAST != 0 { set(&mut plain, r, true); } }
                         set(&mut plain, o.c, false);
                     }
@@ -9155,7 +9197,10 @@ mod jit {
                             m.op = first as u32;
                             f.other = Other::Leave;
                             m.put("again", 0, f);
-                        } else if known.is_null() { m.slow(Other::One); } else {
+                        } else if known.is_null() {
+                            // The first time the interpreter finds it, and leaves it in the operation.
+                            m.share("call_late", match o.code { Do::Call => 0, Do::CallOnly => 1, _ => 2 }, 0, Other::One, false);
+                        } else {
                             f.q = [known as u64, mod_id as u64, o.pc() as u64 + 1, mod_id as u64, 0, 0];
                             if o.code == Do::CallLast { m.share("deallocate", 0, 0, Other::One, true); }
                             m.put("call", (o.code != Do::Call) as usize, f);
@@ -9167,7 +9212,8 @@ mod jit {
                         if l.version == self.code_version && l.bif.is_some() {
                             m.help(if o.flag == 2 { 4 } else { 0 }, o.code, Other::One, NONE);
                         } else {
-                            m.share("call_other", o.flag as usize, 0, Other::One, false);
+                            // It may turn out to be a BIF.
+                            m.share("call_other", o.flag as usize, 0, Other::Help(o.code as u8, false), false);
                             follows = o.flag != 0;
                         }
                     }
@@ -9242,7 +9288,8 @@ mod jit {
                         // What it does not know either goes to the interpreter, and what comes next supposes the result
                         // that it gives.
                         let to = if test { index(op as usize, ops[op as usize].jump()) as u32 } else { NONE };
-                        m.share("help", test as usize, code, Other::Leave, true);
+                        let how = if ops[op as usize].code == Do::CallExt && ops[op as usize].flag == 2 { 4 } else { test as usize };
+                        m.share("help", how, code, Other::Leave, true);
                         if test { m.buf.extend([0x0f, 0x82]); let from = m.buf.len(); m.buf.extend([0; 4]); goes(&mut m, from, to); }
                         m.buf.push(0xe9);
                         let from = m.buf.len();
@@ -9532,6 +9579,53 @@ mod jit {
         macro_rules! ht { ($a:tt, $l:tt) => { [op_get_list::<$a, $l, 0, 0>, op_get_list::<$a, $l, 0, 1>, op_get_list::<$a, $l, 1, 0>, op_get_list::<$a, $l, 1, 1>] }; }
         #[no_mangle] pub static kx_f_get_list: [[Code; 4]; 4] = [ht!(0, 0), ht!(1, 0), ht!(0, 1), ht!(1, 1)];
 
+        piece!(op_get_part [A, LAST, TAIL, D] |x, y, p, budget, vm, z| {
+            let o = this(z);
+            let from = at::<A>(x, y, o.a());
+            let v = Term::load(from);
+            if v[0] as u8 != kind::CONS { slow!() }
+            let (row, left) = (&*(q!(KX_ROWS) as *const Row).wrapping_add(v[1] as u32 as usize), (v[1] >> 32) as usize);
+            let block = row.data as *const u64;
+            let part = if TAIL == 1 && left > 1 { [kind::CONS as u64, v[1] - (1 << 32)] } else {
+                let w = if TAIL == 1 { if row.cap == 0 { (kind::NIL as u64) << 60 } else { *block } } else if row.text != 0 {
+                    let bytes = if row.cap == 0 { &raw const row.data as *const u8 } else { block.wrapping_add(1) as *const u8 };
+                    *bytes.wrapping_add(left - 1) as u64
+                } else if row.cap == 0 { row.data } else { *block.wrapping_add(left) };
+                if w >> 60 == kind::FLOAT as u64 { slow!() }
+                unword(w)
+            };
+            if part[0] as u8 >= kind::CONS { retain(part); }
+            if LAST != 0 { clear(from); release(v); }
+            put::<D>(at::<D>(x, y, o.c), part);
+            next!()
+        });
+        macro_rules! part { ($t:tt) => { [[op_get_part::<0, 0, $t, 0>, op_get_part::<0, 0, $t, 1>], [op_get_part::<1, 0, $t, 0>, op_get_part::<1, 0, $t, 1>],
+            [op_get_part::<0, 1, $t, 0>, op_get_part::<0, 1, $t, 1>], [op_get_part::<1, 1, $t, 0>, op_get_part::<1, 1, $t, 1>]] }; }
+        #[no_mangle] pub static kx_f_get_head: [[Code; 2]; 4] = part!(0);
+        #[no_mangle] pub static kx_f_get_tail: [[Code; 2]; 4] = part!(1);
+        piece!(op_swap [A, B] |x, y, p, budget, vm, z| {
+            let (a, b) = (place::<A>(x, y, n!(KX_N0)), place::<B>(x, y, n!(KX_N2)));
+            let (v, w) = (Term::load(a), Term::load(b));
+            Term::store(a, w);
+            Term::store(b, v);
+            next!()
+        });
+        family!(kx_f_swap, 4, [op_swap::<0, 0>, op_swap::<0, 1>, op_swap::<1, 0>, op_swap::<1, 1>]);
+        piece!(op_is_bool [A] |x, y, p, budget, vm, z| {
+            let v = Term::load(place::<A>(x, y, n!(KX_N0)));
+            test!(v[0] as u8 == kind::ATOM && ((v[0] >> 32) as AtomId == atom::TRUE || (v[0] >> 32) as AtomId == atom::FALSE))
+        });
+        family!(kx_f_is_bool, 2, [op_is_bool::<0>, op_is_bool::<1>]);
+        // A binary is its count, its number of bits and its bytes.
+        piece!(op_is_binary [A] |x, y, p, budget, vm, z| {
+            let v = Term::load(place::<A>(x, y, n!(KX_N0)));
+            if v[0] as u8 != kind::BIN { fail!() }
+            let bits = *(v[1] as *const u32).add(1);
+            if bits == SLICE { slow!() }
+            test!(bits % 8 == 0)
+        });
+        family!(kx_f_is_binary, 2, [op_is_binary::<0>, op_is_binary::<1>]);
+
         /// Whether a term is a word of a list with no block of its own, and this word.
         #[inline(always)]
         unsafe fn word(v: Raw) -> Option<u64> {
@@ -9698,6 +9792,15 @@ mod jit {
             go!(q!(KX_Q0) as *const Op, q!(KX_Q1) as usize, x, y, p, budget - 1, vm)
         });
         family!(kx_f_call, 2, [op_call::<0>, op_call::<1>]);
+        piece!(op_call_late [HOW] |x, y, p, budget, vm, z| {
+            let (o, m) = (this(z), module_of(vm, z));
+            let to = o.known();
+            if to.is_null() { slow!() }
+            let y = if HOW == 2 { free_frame(p) } else { y };
+            if HOW == 0 { set_cp(p, m, o.pc() + 1); }
+            go!(to, m, x, y, p, budget - 1, vm)
+        });
+        family!(kx_f_call_late, 3, [op_call_late::<0>, op_call_late::<1>, op_call_late::<2>]);
         piece!(op_call_other [HOW] |x, y, p, budget, vm, z| {
             let (o, m) = (this(z), module_of(vm, z));
             let l = &*(*(&code_of(vm, m).links).as_ptr().add(o.c as usize)).as_ptr();
