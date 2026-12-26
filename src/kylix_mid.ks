@@ -274,7 +274,7 @@ small_calls(Fns, Exports, true) ->
     case map_size(Small) of
         0 -> {Fns, []};
         _ ->
-            {Fns1, {Left, _}} = lists:mapfoldl(fun(#{body := Body0} = F, S0) -> {Body, S} = small(Body0, S0), {F#{body := Body}, S} end, {Small, 1 bsl 20}, Fns),
+            {Fns1, {Left, _}} = lists:mapfoldl(fun(#{name := N, arity := A, body := Body0} = F, S0) -> {Body, S} = small_last(Body0, {N, A}, S0), {F#{body := Body}, S} end, {Small, 1 bsl 20}, Fns),
             {Fns1, lists:sort([FA || {FA, {_, _, used}} <- Left.to_list()])}
     end.
 
@@ -285,6 +285,17 @@ is_small(Cs, Ps) ->
         {Copies, _} = copy_clauses(Cs, 0, call, {maps:from_list([{P, {var, P}} || P <- Ps]), 0}),
         2 * length([1 || {ir_clause, _, _, _, B} <- Copies, B !== call]) >= length(Cs)
     end.
+
+%% A loop, that ends with a call to its own function, does not get its copy: it would only be one more test at each turn.
+-spec small_last(ir(), fa(), small()) -> {ir(), small()}.
+small_last({call_local, L, F, A, Args0}, {F, A}, S0) -> {Args, S} = small(Args0, S0), {{call_local, L, F, A, Args}, S};
+small_last({seq, E0, Rest0}, FA, S0) -> {E, S1} = small(E0, S0), {Rest, S} = small_last(Rest0, FA, S1), {{seq, E, Rest}, S};
+small_last({bind, V, E0, Rest0}, FA, S0) -> {E, S1} = small(E0, S0), {Rest, S} = small_last(Rest0, FA, S1), {{bind, V, E, Rest}, S};
+small_last({case_e, L, Es0, Cs0, Else}, FA, S0) ->
+    {Es, S1} = small(Es0, S0),
+    {Cs, S} = lists:mapfoldl(fun({ir_clause, CL, Ps, Gs, B0}, S2) -> {B, S3} = small_last(B0, FA, S2), {{ir_clause, CL, Ps, Gs, B}, S3} end, S1, Cs0),
+    {{case_e, L, Es, Cs, Else}, S};
+small_last(E, _, S) -> small(E, S).
 
 -spec small(T, small()) -> {T, small()} when T :: term().
 small({Lit, _} = E, S) when Lit in [lit, g_lit, p_lit] -> {E, S};
