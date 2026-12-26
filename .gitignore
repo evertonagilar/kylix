@@ -1,3 +1,4 @@
+.vscode/
 build/
 test/projects/*
 !test/projects/kproxy
