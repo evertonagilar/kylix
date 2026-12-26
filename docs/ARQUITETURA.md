@@ -561,7 +561,7 @@ O arquivo fica em `/var/tmp`, ou na pasta de `KYLIX_SWAP`. Ele não tem nome e d
 Pontos a conhecer ao mexer nesse código:
 
 - **O paginador não toca na memória que administra**, nem usa o alocador global. Por isso ele pode rodar dentro do tratador de sinal, em qualquer ponto do programa.
-- **O kernel não traz páginas de volta.** Uma chamada como `read` com um endereço de página ausente falharia com `EFAULT`. O módulo define `read`, `write`, `recvfrom`, `poll` e outras com os nomes da biblioteca C, e cada uma traz as páginas antes de chamar a original. Uma chamada nova que recebe um ponteiro para o heap, inclusive o nome de um arquivo, precisa entrar na lista `calls!`.
+- **O kernel não traz páginas de volta.** Uma chamada como `read` com um endereço de página ausente falharia com `EFAULT`. O módulo define `read`, `write`, `recvfrom`, `poll` e outras com os nomes da biblioteca C, e cada uma traz as páginas antes de chamar a original. Uma chamada nova que recebe um ponteiro para o heap, inclusive o nome de um arquivo, precisa entrar na lista `calls!`. Uma chamada usa no máximo um quarto das páginas ativas, e até 1 MB: todas precisam estar presentes juntas. O limite acompanha o número de páginas, que também diminui.
 - **Sem `fork`.** Pai e filho teriam as mesmas páginas, e o filho não poderia trazer as que lhe faltam. Os programas externos começam por `posix_spawn`, e a trava do paginador fica presa até o `exec`, para que ninguém retire as páginas dos argumentos. Por isso não use `pre_exec` em um `Command`: ele obriga o Rust a usar `fork`. `erl -detached` se separa antes de os pools existirem (`detach`), e `epmd`, `memsup` e `cpu_sup` não usam pools.
 - **A pilha da VM também fica nos pools** (`with_stack`), porque um termo com muitos níveis a faz crescer. Três regras a protegem: os 64 KB de cada lado do topo atual nunca saem (`fixed`), o tratador de sinal usa outra pilha, e `locked` toca nos 64 KB seguintes antes de fechar a trava. Sem essa última, o primeiro uso de uma página com a trava fechada esperaria para sempre.
 - **Processos filhos** nascem de uma thread auxiliar (`port_program::launch`), que tem pilha própria: até o `exec`, o filho divide a memória com o pai e não pode usar a pilha dos pools.
@@ -623,6 +623,7 @@ flowchart TD
 ```
 
 - **Turnos.** Um processo executa até 2000 chamadas de função e cede a vez. Um laço infinito não trava os outros processos. A contagem é por chamada porque todo laço em Erlang é uma chamada.
+- **O tempo das NIFs conta.** Ele é descontado do turno (seção 8.2).
 - **Prioridades.** Processos `high` e `max` têm filas próprias (`urgent`) e rodam antes dos outros. Um processo `low` deixa passar até sete vezes os de prioridade normal, para nunca parar de vez.
 - **Mensagens.** Enviar é pôr o termo no fim da caixa do destino. Como tudo roda numa thread, o termo é compartilhado e **não copiado**, ao contrário da BEAM. As tabelas ETS são outro caso: veja a seção 6.1.
 - **Processos parados custam pouco.** Um processo esperando em `receive` devolve seu conjunto de registradores para uso dos demais (`park` e `unpark`).
@@ -974,12 +975,45 @@ Uma BIF devolve `Ok(termo)` ou `Err(Exc)`. O `bif_error` completa o erro com o n
 
 As NIFs seguem outro caminho. Ao decodificar um módulo listado em `NIF_LIBS`, como `prim_file`, a VM troca o corpo de cada função nativa por uma instrução interna, `OP_NIF`, que chama a implementação em Rust. Quando o módulo chama `erlang:load_nif/2`, a ligação já está feita, e a BIF só confirma que a biblioteca é conhecida.
 
+#### Chamadas lentas
+
+A VM tem uma thread só. Uma função nativa que espera o disco, ou que calcula por muito tempo, pararia todos os processos. Por isso ela pode responder depois: deixa em `Vm::slow` um trabalho, e o processo que chamou dorme na própria instrução `OP_NIF`. Uma thread do submódulo `aside` faz o trabalho e acorda o `poll` da VM. Quando o processo volta a rodar, a mesma instrução encontra a resposta e segue.
+
+| O quê | Quando vai para uma thread |
+| :--- | :--- |
+| `read` e `pread` | Quando os dados não estão na memória do Linux. A VM pergunta antes com `preadv2` e `RWF_NOWAIT`, que não espera. O caso comum continua sem thread |
+| `write`, `pwrite` e `read_file` | A partir de 1 MB, uma parte de 1 MB por vez |
+| `sync` e `datasync` | Sempre |
+| Abrir um *pipe* ou dispositivo | Sempre, porque abrir pode esperar o outro lado |
+| `pbkdf2_hmac`, gerar chaves RSA e DH, hash a partir de 1 MB | Sempre |
+| Nomes no DNS | Sempre, em até 4 threads próprias |
+
+São até 10 threads, criadas quando há trabalho e encerradas após 1 segundo sem nada. Um programa que não usa nada disso não tem nenhuma.
+
+**A thread nunca toca na memória da VM.** As páginas somem e voltam, e a thread poderia tirar uma página entre a VM trazê-la e o Linux usá-la. O que a thread usa é criado com `memory::outside`, que aloca pelo `malloc` comum, e os dados passam em cópias de até 1 MB. Um termo pode viajar dentro do trabalho, mas só a thread da VM olha para ele. Cada parte volta ao sistema assim que é liberada, porque o que ficasse no `malloc` seria tirado das páginas da VM.
+
+**Uma NIF paga pelo tempo que gasta.** O módulo `crypto` entrega 20 KB por vez à função nativa. Se cada chamada contasse como uma só no turno, milhares delas em seguida parariam os outros por 190 ms. O tempo de cada NIF é descontado do turno, que assim fica perto de 1 ms.
+
+Maior espera de outro processo enquanto um deles faz a operação:
+
+| Operação | Antes | Agora |
+| :--- | ---: | ---: |
+| Abrir um *pipe* sem ninguém do outro lado | 982 ms | 0,8 ms |
+| Gerar uma chave RSA de 4096 bits | 666 ms | 5 ms |
+| `pbkdf2_hmac` | 177 ms | 0,7 ms |
+| Hash de 100 MB | 193 ms | 2 ms |
+| Cem gravações com `sync` | 88 ms | 1,8 ms |
+| Ler um arquivo de 256 MB | 382 ms | 35 ms |
+
+O custo é de cerca de 0,1 µs em uma leitura ou gravação pequena (de 0,62 para 0,72 µs) e 0,7 µs para abrir um arquivo. **Ainda param os outros** as BIFs que só calculam, com dados muito grandes: expressões regulares, `term_to_binary`, `binary:split`, `binary:copy`, compressão e apagar uma tabela ETS grande.
+
 ### 8.3 Principais submódulos de `kylix_bif.rs`
 
 | Submódulo | Responsabilidade |
 | :--- | :--- |
 | `ets` | Tabelas ETS e *match specs* |
 | `file_nif` | Arquivos (`prim_file`) e buffers |
+| `aside` | As threads das chamadas lentas (seção 8.2) |
 | `inet_drv` | TCP, UDP e opções de socket. Com `{netns, Arquivo}`, o socket nasce na rede daquele *namespace*: a criação é feita por uma thread passageira, que entra lá e termina |
 | `socket_nif` | O NIF do módulo `socket` (`prim_socket`). Os processos que esperam ficam em uma fila por direção, e só o primeiro entra no `poll`. Ele mantém a vez até receber tudo o que pediu, para outro leitor não ficar com o meio dos dados. O socket fecha quando o dono termina ou quando ninguém mais o usa, na hora, e não na próxima coleta de memória |
 | `packet_parser` | Separação de pacotes, inclusive HTTP |
@@ -1154,6 +1188,7 @@ make stage3
 | `make test-otp-full` | Cerca de 8 mil casos isolados do OTP. Leva alguns minutos. `LIBS=official` usa os módulos feitos pelo compilador oficial |
 | `make test-dist` | Dois nós: mensagens, links, monitores, `global`, `rpc` e reconexão. `OTHER=` troca o segundo nó por um Erlang oficial |
 | `make test-crypto` | 2881 chamadas a `crypto` comparadas com o Erlang oficial, e cada lado aceita as chaves, assinaturas e cifras do outro |
+| `make test-aside` | Os outros processos continuam enquanto um espera um *pipe*, o disco ou um cálculo (seção 8.2), com 8 MB e no Erlang oficial |
 | `make test-tls` | TLS 1.2 e 1.3 entre Kylix e Erlang oficial, nos dois sentidos |
 | `make test-helper` | Troca e acréscimo de funções em módulos compilados (seção 8.6) |
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |

@@ -4994,11 +4994,13 @@ pub mod file_nif {
         fn utime(path: *const c_char, times: *const [i64; 2]) -> c_int;
         fn fallocate(fd: c_int, mode: c_int, offset: i64, len: i64) -> c_int;
         fn posix_fadvise(fd: c_int, offset: i64, len: i64, advice: c_int) -> c_int;
+        fn preadv64v2(fd: c_int, v: *const (*mut u8, usize), n: c_int, offset: i64, flags: c_int) -> isize;
     }
     const ENOMEM: i32 = 12;
     const EINVAL: i32 = 22;
     const EISDIR: i32 = 21;
     const EROFS: i32 = 30;
+    const EAGAIN: i32 = 11;
     const ENOTEMPTY: i32 = 39;
     const ENOTSUP: i32 = 95;
     const O_CREAT: i32 = 0o100;
@@ -5067,18 +5069,92 @@ pub mod file_nif {
     fn exact<T: TryFrom<i128>>(t: &Term) -> Res<T> {
         t.as_i128().and_then(|n| T::try_from(n).ok()).ok_or(Badarg)
     }
-    fn iovec(t: &Term) -> Res<Vec<u8>> {
-        let mut out = vec![];
-        for part in t.to_vec().ok_or(Badarg)? {
-            match part { Term::Bin(b) if b.bit_len() % 8 == 0 => out.extend_from_slice(&b.aligned()), _ => return Err(Badarg) }
-        }
-        Ok(out)
+    fn iovec(t: &Term) -> Res<Data> {
+        let parts = t.to_vec().ok_or(Badarg)?.into_iter().map(|part| match part { Term::Bin(b) => Ok(b), _ => Err(Badarg) });
+        Data::new(parts.collect::<Res<_>>()?).ok_or(Badarg)
     }
 
-    /// Fill a buffer from `read` until it is full or the file ends.
-    fn read_block(size: u64, mut read: impl FnMut(&mut [u8], u64) -> std::io::Result<usize>) -> Res<Vec<u8>> {
-        let size = usize::try_from(size).map_err(|_| Posix(ENOMEM))?;
+    use aside::{Data, MUCH};
+
+    /// A slow call (see `aside::Job` for what it may use): a thread does `work`, and with its result the VM makes the answer.
+    fn aside<T: Send + 'static>(vm: &mut Vm, work: impl FnOnce() -> Res<T> + Send + 'static, answer: impl FnOnce(&mut Vm, T) -> Res<Term> + Send + 'static) -> Res<Term> {
+        vm.slow = Some(memory::outside(|| -> Slow { Box::new(move || {
+            let r = work();
+            Box::new(move |vm: &mut Vm| { let r = r.and_then(|t| answer(vm, t)); finish(vm, r) })
+        }) }));
+        Ok(Term::Nil)
+    }
+
+    /// Reads only what the system has in memory. WouldBlock is for the rest: a thread waits for the disk, or for the
+    /// other side of a pipe.
+    fn ready(file: &File, b: &mut [u8], at: Option<u64>) -> std::io::Result<usize> {
+        const NOWAIT: c_int = 8;
+        let n = unsafe { preadv64v2(file.as_raw_fd(), &(b.as_mut_ptr(), b.len()), 1, at.map_or(-1, |n| n as i64), NOWAIT) };
+        if n >= 0 { return Ok(n as usize); }
+        let e = Error::last_os_error();
+        // Not every kind of file knows this flag.
+        if !matches!(e.raw_os_error(), Some(ENOTSUP | EINVAL | 38)) { return Err(e); }
+        wait(file, b, at)
+    }
+    fn wait(mut file: &File, b: &mut [u8], at: Option<u64>) -> std::io::Result<usize> {
+        match at { Some(at) => file.read_at(b, at), None => file.read(b) }
+    }
+    struct Ready<'a>(&'a File);
+    impl Read for Ready<'_> { fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> { ready(self.0, b, None) } }
+
+    fn bytes(vm: &mut Vm, b: Vec<u8>) -> Res<Term> { Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), binary(b)])) }
+    fn bytes_or_eof(vm: &mut Vm, b: Vec<u8>) -> Res<Term> { if b.is_empty() { Ok(Term::Atom(vm.intern("eof"))) } else { bytes(vm, b) } }
+
+    fn read(vm: &mut Vm, file: &File, at: Option<u64>, size: u64) -> Res<Term> {
+        let answer = if size == 0 { bytes } else { bytes_or_eof };
         let mut buf = vec![];
+        match fill(&mut buf, size, |b, n| ready(file, b, at.map(|at| at + n))) {
+            Err(Posix(EAGAIN)) => read_on(vm, file.try_clone()?, at, size, buf, answer),
+            r => { r?; answer(vm, buf) }
+        }
+    }
+
+    /// The rest of a file, one part at a time.
+    fn read_on(vm: &mut Vm, file: File, at: Option<u64>, size: u64, buf: Vec<u8>, answer: fn(&mut Vm, Vec<u8>) -> Res<Term>) -> Res<Term> {
+        let step = (size - buf.len() as u64).min(MUCH as u64);
+        let at_part = at.map(|at| at + buf.len() as u64);
+        aside(vm, move || {
+            let mut part = vec![];
+            let r = fill(&mut part, step, |b, n| wait(&file, b, at_part.map(|at| at + n)));
+            Ok((file, buf, r.map(|()| part)))
+        }, move |vm, (file, mut buf, part)| {
+            let part = part?;
+            buf.try_reserve(part.len()).map_err(|_| Posix(ENOMEM))?;
+            buf.extend_from_slice(&part);
+            if (part.len() as u64) < step || buf.len() as u64 == size { buf.shrink_to_fit(); answer(vm, buf) } else { read_on(vm, file, at, size, buf, answer) }
+        })
+    }
+
+    fn write(vm: &mut Vm, file: &File, at: Option<u64>, mut data: Data) -> Res<Term> {
+        if data.left >= MUCH { return write_on(vm, file.try_clone()?, at, data); }
+        write_all(file, at, &data.take(MUCH))?;
+        Ok(Term::Atom(vm.intern("ok")))
+    }
+    fn write_all(mut file: &File, at: Option<u64>, data: &[u8]) -> std::io::Result<()> {
+        match at { Some(at) => file.write_all_at(data, at), None => file.write_all(data) }
+    }
+    fn write_on(vm: &mut Vm, file: File, at: Option<u64>, mut data: Data) -> Res<Term> {
+        if data.left == 0 { return Ok(Term::Atom(vm.intern("ok"))); }
+        let part = memory::outside(|| data.take(MUCH));
+        let next = at.map(|at| at + part.len() as u64);
+        aside(vm, move || { let r = write_all(&file, at, &part); Ok((file, data, r)) },
+            move |vm, (file, data, r)| { r?; write_on(vm, file, next, data) })
+    }
+
+    fn read_block(size: u64, read: impl FnMut(&mut [u8], u64) -> std::io::Result<usize>) -> Res<Vec<u8>> {
+        let mut buf = vec![];
+        fill(&mut buf, size, read)?;
+        Ok(buf)
+    }
+
+    /// Fill a buffer from `read` until it is full or the file ends. After an error, it has what came before.
+    fn fill(buf: &mut Vec<u8>, size: u64, mut read: impl FnMut(&mut [u8], u64) -> std::io::Result<usize>) -> Res<()> {
+        let size = usize::try_from(size).map_err(|_| Posix(ENOMEM))?;
         while buf.len() < size {
             // Grow step by step: callers may ask for far more than the file has.
             let at = buf.len();
@@ -5088,14 +5164,20 @@ pub mod file_nif {
             let n = loop {
                 match read(&mut buf[at..], at as u64) {
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    r => break r?,
+                    Err(e) => { buf.truncate(at); return Err(e.into()); }
+                    Ok(n) => break n,
                 }
             };
             buf.truncate(at + n);
             if n == 0 { break; }
         }
         buf.shrink_to_fit();
-        Ok(buf)
+        Ok(())
+    }
+
+    /// Opening a pipe waits for its other side, and a device may take long.
+    fn waits(path: &[u8]) -> bool {
+        fs::metadata(OsStr::from_bytes(path)).is_ok_and(|m| !m.is_file() && !m.is_dir())
     }
 
     fn open(path: &[u8], modes: &[&str]) -> Res<File> {
@@ -5140,7 +5222,11 @@ pub mod file_nif {
     }
 
     pub fn call(vm: &mut Vm, pid: u64, index: usize, args: &[Term]) -> Result<Term, Exc> {
-        match run(vm, pid, STUBS[index].0, args) {
+        let r = run(vm, pid, STUBS[index].0, args);
+        finish(vm, r)
+    }
+    fn finish(vm: &mut Vm, r: Res<Term>) -> Result<Term, Exc> {
+        match r {
             Ok(t) => Ok(t),
             Err(Badarg) => Err(vm.make_error("badarg")),
             Err(Posix(e)) => Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern(inet_drv::posix(e)))])),
@@ -5156,19 +5242,14 @@ pub mod file_nif {
             let open = file_cell(&args[0])?.borrow();
             let mut file = open.as_ref().ok_or(Posix(EINVAL))?;
             let raw = file.as_raw_fd();
-            let block = |vm: &mut Vm, b: Vec<u8>| if b.is_empty() { Ok(atom(vm, "eof")) } else { ok(vm, binary(b)) };
             return match name {
-                "read_nif" => {
-                    let size = natural(&args[1])?;
-                    let b = read_block(size, |b, _| file.read(b))?;
-                    if size == 0 { ok(vm, binary(b)) } else { block(vm, b) }
-                }
+                "read_nif" => read(vm, file, None, natural(&args[1])?),
                 "pread_nif" => {
                     let (offset, size) = (number(&args[1]), number(&args[2]));
                     if matches!(offset, Err(Badarg)) || matches!(size, Err(Badarg)) { return Err(Badarg); }
                     let (offset, size) = (natural(&args[1])?, natural(&args[2])?);
-                    let b = read_block(size, |b, at| file.read_at(b, offset + at))?;
-                    block(vm, b)
+                    // Of nothing, eof too.
+                    if size == 0 { Ok(atom(vm, "eof")) } else { read(vm, file, Some(offset), size) }
                 }
                 "ipread_s32bu_p32bu_nif" => {
                     let (offset, max) = (natural(&args[1])?, number(&args[2])?);
@@ -5182,11 +5263,10 @@ pub mod file_nif {
                     let data = if data.is_empty() { atom(vm, "eof") } else { binary(data) };
                     ok(vm, Term::tuple(vec![Term::int(size.into()), Term::int(offset.into()), data]))
                 }
-                "write_nif" => { file.write_all(&iovec(&args[1])?)?; Ok(atom(vm, "ok")) }
+                "write_nif" => write(vm, file, None, iovec(&args[1])?),
                 "pwrite_nif" => {
                     let data = iovec(&args[2])?;
-                    file.write_all_at(&data, natural(&args[1])?)?;
-                    Ok(atom(vm, "ok"))
+                    write(vm, file, Some(natural(&args[1])?), data)
                 }
                 "seek_nif" => {
                     let offset = exact::<i64>(&args[2])?;
@@ -5201,8 +5281,8 @@ pub mod file_nif {
                     ok(vm, Term::int(at.into()))
                 }
                 "sync_nif" => {
-                    if exact::<i32>(&args[1])? != 0 { file.sync_data()?; } else { file.sync_all()?; }
-                    Ok(atom(vm, "ok"))
+                    let (data, file) = (exact::<i32>(&args[1])? != 0, file.try_clone()?);
+                    aside(vm, move || Ok(if data { file.sync_data() } else { file.sync_all() }?), |vm, ()| Ok(Term::Atom(vm.intern("ok"))))
                 }
                 "truncate_nif" => { let at = file.stream_position()?; file.set_len(at)?; Ok(atom(vm, "ok")) }
                 "allocate_nif" | "advise_nif" => {
@@ -5233,9 +5313,11 @@ pub mod file_nif {
             "open_nif" => {
                 let modes = args[1].to_vec().ok_or(Badarg)?;
                 let modes: Vec<&str> = modes.iter().filter_map(|m| match m { Term::Atom(a) => Some(vm.atoms.get(*a)), _ => None }).collect();
-                let file = open(&path(&args[0])?, &modes)?;
-                let handle = file_handle(vm, pid, file);
-                ok(vm, handle)
+                let path = path(&args[0])?;
+                let made = move |vm: &mut Vm, file| { let handle = file_handle(vm, pid, file); Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), handle])) };
+                if !waits(&path) { return made(vm, open(&path, &modes)?); }
+                let (path, modes) = memory::outside(|| (path.clone(), modes.iter().map(|m| m.to_string()).collect::<Vec<_>>()));
+                aside(vm, move || open(&path, &modes.iter().map(|m| &m[..]).collect::<Vec<_>>()), made)
             }
             "file_desc_to_ref_nif" => {
                 let fd: i32 = exact(&args[0])?;
@@ -5251,10 +5333,20 @@ pub mod file_nif {
             "read_file_nif" => {
                 let p = path(&args[0])?;
                 if let Some(name) = bundle::name(&p) { let data = bundle::read(&name)?; return ok(vm, binary(data)); }
-                let mut file = open(&p, &["read"])?;
+                if waits(&p) {
+                    let p = memory::outside(|| p.clone());
+                    return aside(vm, move || open(&p, &["read"]), |vm, file| read_on(vm, file, None, u64::MAX, vec![], bytes));
+                }
+                let file = open(&p, &["read"])?;
                 let mut data = vec![];
-                file.read_to_end(&mut data)?;
-                ok(vm, binary(data))
+                let size = file.metadata()?.len();
+                if size >= MUCH as u64 { let _ = data.try_reserve_exact(size as usize); } else {
+                    match Ready(&file).read_to_end(&mut data) {
+                        Err(e) if e.raw_os_error() == Some(EAGAIN) => {}
+                        r => { r?; return bytes(vm, data); }
+                    }
+                }
+                read_on(vm, file, None, u64::MAX, data, bytes)
             }
             "read_info_nif" => {
                 let follow = exact::<i32>(&args[1])? != 0;
@@ -9349,11 +9441,16 @@ pub mod inet_drv {
 
         /// True while something without a descriptor may finish.
         pub fn awaiting_child(&self) -> bool {
-            self.inet.resolver.waiting > 0 || self.sockets.values().any(|s| s.program.as_ref().is_some_and(|p| p.exit_status && p.child.as_ref().is_some_and(|c| c.end.is_none())))
+            self.sockets.values().any(|s| s.program.as_ref().is_some_and(|p| p.exit_status && p.child.as_ref().is_some_and(|c| c.end.is_none())))
         }
 
         fn poll_programs(&mut self) {
-            while let Some((id, answer)) = self.inet.resolver.next() {
+            for (pid, answer) in self.calls.take() {
+                let Some(&idx) = self.pid_to_idx.get(&pid) else { self.aside.remove(&pid); continue };
+                if let Some(wait) = self.aside.get_mut(&pid) { wait.1 = Some(answer); }
+                if matches!(self.procs[idx].state, ProcState::Waiting(_)) { self.resume(idx); }
+            }
+            for (id, answer) in self.inet.resolver.0.take() {
                 let Some(owner) = self.sockets.get(&id).map(|s| s.owner) else { continue };
                 let msg = Term::tuple(vec![Term::Port(id), Term::tuple(vec![self.atom("data"), packet::data(&answer, true)])]);
                 let _ = self.send_msg(&Term::Pid(owner), msg);
@@ -9973,6 +10070,7 @@ pub mod inet_drv {
                 if events != 0 { fds.push(PollFd { fd: fd.as_raw_fd(), events, revents: 0 }); ids.push(*id); }
             }
             for (fd, _) in &self.inet.flushing { fds.push(PollFd { fd: fd.as_raw_fd(), events: POLLOUT, revents: 0 }); }
+            for fd in [self.calls.descriptor(), self.inet.resolver.0.descriptor()].into_iter().flatten() { fds.push(PollFd { fd, events: POLLIN, revents: 0 }); }
             let stdin = (!self.ttys.selects.is_empty()).then(|| {
                 fds.push(PollFd { fd: 0, events: POLLIN, revents: 0 });
                 fds.len() - 1
@@ -10949,36 +11047,21 @@ pub mod port_program {
         }
     }
 
-    type Lookup = Box<dyn FnOnce() + Send>;
-    pub struct Resolver { tx: mpsc::Sender<(u64, Vec<u8>)>, rx: mpsc::Receiver<(u64, Vec<u8>)>, pub waiting: usize, queue: Arc<Mutex<VecDeque<Lookup>>>, threads: Arc<AtomicUsize> }
+    pub struct Resolver(pub aside::Workers<Vec<u8>>);
     impl Default for Resolver {
-        fn default() -> Self { let (tx, rx) = mpsc::channel(); Self { tx, rx, waiting: 0, queue: Arc::default(), threads: Arc::default() } }
+        /// At most as many threads as the programs of the original.
+        fn default() -> Self { Self(aside::Workers::new(4)) }
     }
     impl Resolver {
-        /// Lookups may block for seconds, so they run in threads, at most as many as the programs of the original.
+        /// Lookups may block for seconds.
         pub fn request(&mut self, port: u64, b: &[u8]) {
             let (Some(id), Some(&op)) = (b.get(..4), b.get(4)) else { return };
             let (Some(&proto), true) = (b.get(5), matches!(op, 1 | 2)) else { return }; // cancel and control
             if op == 2 && b.len() - 6 != if proto == 2 { 16 } else { 4 } { return; }
-            let (tx, id, data) = (self.tx.clone(), id.to_vec(), b[6..].to_vec());
-            self.waiting += 1;
-            let (queue, threads) = (self.queue.clone(), self.threads.clone());
-            // The lock is held while a thread sees that nothing is left and ends, so no lookup stays with no thread.
-            let mut waiting = self.queue.lock().unwrap();
-            waiting.push_back(Box::new(move || { let _ = tx.send((port, [id, resolve(op, proto, &data)].concat())); }));
-            if threads.load(Relaxed) == 4 { return; }
-            threads.fetch_add(1, Relaxed);
-            std::thread::spawn(move || loop {
-                let mut q = queue.lock().unwrap();
-                let Some(lookup) = q.pop_front() else { threads.fetch_sub(1, Relaxed); return };
-                drop(q);
-                lookup();
-            });
-        }
-        pub fn next(&mut self) -> Option<(u64, Vec<u8>)> {
-            let r = self.rx.try_recv().ok()?;
-            self.waiting -= 1;
-            Some(r)
+            self.0.run(port, crate::memory::outside(|| {
+                let (id, data) = (id.to_vec(), b[6..].to_vec());
+                Box::new(move || [id, resolve(op, proto, &data)].concat())
+            }));
         }
     }
 }
@@ -11297,7 +11380,40 @@ pub mod crypto_nif {
     pub fn call(vm: &mut Vm, index: usize, args: &[Term]) -> Result<Term, Exc> {
         let Some(l) = lib() else { return Err(vm.make_error("notsup")) };
         // Safety: the calls below follow the manual of the library; pointers come from live vectors and from `Own`.
-        match unsafe { run(l, vm, STUBS[index].0, args) } {
+        let function = STUBS[index].0;
+        let r = if matches!(function, "pbkdf2_hmac_nif" | "rsa_generate_key_nif" | "dh_generate_key_nif") { memory::outside(|| unsafe { run(l, vm, function, args) }) }
+                else { unsafe { run(l, vm, function, args) } };
+        finish(vm, r)
+    }
+
+    // Safety: an object goes from one thread to another, and is never in both.
+    unsafe impl Send for Own {}
+
+    /// A long calculation: a thread does it, and the answer is a binary, or a list or a tuple of them.
+    fn aside(vm: &mut Vm, shape: fn(Vec<Term>) -> Term, work: impl FnOnce() -> Result<Vec<Vec<u8>>, Fail> + Send + 'static) -> Term {
+        vm.slow = Some(Box::new(move || {
+            let r = work();
+            Box::new(move |vm: &mut Vm| finish(vm, r.map(|v| shape(v.into_iter().map(bin).collect()))))
+        }));
+        Term::Nil
+    }
+    use aside::{Data, MUCH};
+    fn hash_on(vm: &mut Vm, l: &'static Lib, ctx: Own, extensible: usize, size: usize, mut data: Data) -> Term {
+        let part = memory::outside(|| data.take(MUCH));
+        vm.slow = Some(memory::outside(|| -> Slow { Box::new(move || {
+            let ok = unsafe { (l.EVP_DigestUpdate)(ctx.0, part.as_ptr(), part.len()) } == 1;
+            Box::new(move |vm: &mut Vm| {
+                if ok && data.left > 0 { return Ok(hash_on(vm, l, ctx, extensible, size, data)); }
+                let out = if ok { unsafe { l.hash_final(ctx, extensible, size) } } else { None };
+                finish(vm, out.map(bin).ok_or_else(|| raise("error", "hash.c", 166, -1, "Low-level call failed")))
+            })
+        }) }));
+        Term::Nil
+    }
+    fn one(mut v: Vec<Term>) -> Term { v.pop().unwrap() }
+
+    fn finish(vm: &mut Vm, r: Result<Term, Fail>) -> Result<Term, Exc> {
+        match r {
             Ok(t) => Ok(t),
             Err(Badarg) => Err(vm.make_error("badarg")),
             Err(Notsup) => Err(vm.make_error("notsup")),
@@ -11917,8 +12033,17 @@ pub mod crypto_nif {
             "hash_nif" => {
                 let (d, md) = l.digest(vm, &args[0]).ok_or_else(|| raise("badarg", "hash.c", 119, 0, "Bad digest type"))?;
                 let md = md.ok_or_else(|| raise("notsup", "hash.c", 123, 0, "Digest type not supported in this cryptolib"))?;
-                let data = iolist(&args[1]).ok_or_else(|| raise("badarg", "hash.c", 126, 1, "Not iolist"))?;
-                bin(l.hash(d, &md, &data).ok_or_else(|| raise("error", "hash.c", 166, -1, "Low-level call failed"))?)
+                let data = match &args[1] {
+                    Term::Bin(b) => Data::new(vec![b.clone()]),
+                    list => iolist(list).and_then(|v| Data::new(vec![BinVal::from_bytes(v)])),
+                };
+                let mut data = data.ok_or_else(|| raise("badarg", "hash.c", 126, 1, "Not iolist"))?;
+                let failed = || raise("error", "hash.c", 166, -1, "Low-level call failed");
+                if data.left < MUCH { bin(l.hash(d, &md, &data.take(MUCH)).ok_or_else(failed)?) } else {
+                    let ctx = own((l.EVP_MD_CTX_new)(), l.EVP_MD_CTX_free).filter(|ctx| (l.EVP_DigestInit_ex)(ctx.0, md.0, null_mut()) == 1).ok_or_else(failed)?;
+                    let size = if d.2 > 0 { d.2 } else { (l.EVP_MD_get_size)(md.0) as usize };
+                    hash_on(vm, l, ctx, d.2, size, data)
+                }
             }
             "hash_init_nif" => {
                 let (d, md) = l.digest(vm, &args[0]).ok_or_else(|| raise("badarg", "hash.c", 183, 0, "Bad digest type"))?;
@@ -11958,10 +12083,12 @@ pub mod crypto_nif {
                 check(d.3, || bad(40, 0, "Not eligible digest type"))?;
                 let pass = binary(&args[1]).ok_or_else(|| bad(43, 1, "Not binary"))?;
                 let salt = binary(&args[2]).ok_or_else(|| bad(48, 2, "Not binary"))?;
-                let mut out = vec![0; len as usize];
-                let ok = (l.PKCS5_PBKDF2_HMAC)(pass.as_ptr(), pass.len() as c_int, salt.as_ptr(), salt.len() as c_int, rounds, md.0, len, out.as_mut_ptr());
-                check(ok == 1, || raise("error", "pbkdf2_hmac.c", 71, -1, "Low-level call failed"))?;
-                bin(out)
+                aside(vm, one, move || {
+                    let (mut out, md) = (vec![0; len as usize], md);
+                    let ok = unsafe { (l.PKCS5_PBKDF2_HMAC)(pass.as_ptr(), pass.len() as c_int, salt.as_ptr(), salt.len() as c_int, rounds, md.0, len, out.as_mut_ptr()) };
+                    check(ok == 1, || raise("error", "pbkdf2_hmac.c", 71, -1, "Low-level call failed"))?;
+                    Ok(vec![out])
+                })
             }
 
             // Message authentication
@@ -12104,9 +12231,11 @@ pub mod crypto_nif {
                 let mut params = Params::default();
                 params.uint(c"bits", bits as u64);
                 params.number(c"e", &binary(&args[1]).ok_or_else(|| raise("badarg", "rsa.c", 480, 1, "Can't get public exponent"))?);
-                let key = l.key_ctx(c"RSA").and_then(|ctx| l.generate(&ctx, &params)).ok_or_else(|| raise("error", "rsa.c", 491, -1, "Can't generate RSA key-pair"))?;
-                let numbers: Option<Vec<Term>> = RSA.iter().map(|p| l.number(&key, p).map(bin)).collect();
-                Term::list(numbers.ok_or_else(|| raise("error", "rsa.c", 521, -1, "Can't get RSA keys"))?)
+                aside(vm, Term::list, move || unsafe {
+                    let key = l.key_ctx(c"RSA").and_then(|ctx| l.generate(&ctx, &params)).ok_or_else(|| raise("error", "rsa.c", 491, -1, "Can't generate RSA key-pair"))?;
+                    let numbers: Option<Vec<_>> = RSA.iter().map(|p| l.number(&key, p)).collect();
+                    numbers.ok_or_else(|| raise("error", "rsa.c", 521, -1, "Can't get RSA keys"))
+                })
             }
             "dh_generate_key_nif" => {
                 let bad = |line, arg, text| raise("badarg", "dh.c", line, arg, text);
@@ -12119,10 +12248,12 @@ pub mod crypto_nif {
                     Term::Int(n) if *n > 0 => params.uint(c"priv_len", (*n).min(bits - 1) as u64),
                     _ => return Err(bad(95, 3, "Bad value of length element")),
                 }
-                let key = l.key_from(c"DH", KEYPAIR, &params).ok_or_else(|| error(115, "Can't do fromdata"))?;
-                let key = l.use_key(&key).and_then(|ctx| l.generate(&ctx, &params)).ok_or_else(|| error(134, "Can't generate DH key pair"))?;
-                let public = l.number(&key, c"pub").ok_or_else(|| error(141, "Can't get public key"))?;
-                Term::tuple(vec![bin(public), bin(l.number(&key, c"priv").ok_or_else(|| error(153, "Can't get private key"))?)])
+                aside(vm, Term::tuple, move || unsafe {
+                    let key = l.key_from(c"DH", KEYPAIR, &params).ok_or_else(|| error(115, "Can't do fromdata"))?;
+                    let key = l.use_key(&key).and_then(|ctx| l.generate(&ctx, &params)).ok_or_else(|| error(134, "Can't generate DH key pair"))?;
+                    let public = l.number(&key, c"pub").ok_or_else(|| error(141, "Can't get public key"))?;
+                    Ok(vec![public, l.number(&key, c"priv").ok_or_else(|| error(153, "Can't get private key"))?])
+                })
             }
             "dh_compute_key_nif" => {
                 let bad = |line, arg, text| raise("badarg", "dh.c", line, arg, text);
@@ -15229,6 +15360,121 @@ pub mod zstd_nif {
                 Ok(Term::tuple(vec![ok, Term::Map(Rc::new(map))]))
             }
             _ => Err(vm.make_error("undef")),
+        }
+    }
+}
+
+/// Threads for what would stop the whole VM: a slow disk, a file that waits for its other side, a long calculation.
+pub mod aside {
+    use std::collections::VecDeque;
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    use crate::memory::outside;
+    use crate::BinVal;
+
+    /// Made with `outside`, with all that it uses. What is of the VM may pass through a job, but the thread neither looks at it nor drops it.
+    type Job<T> = Box<dyn FnOnce() -> T + Send>;
+    struct State<T> { jobs: VecDeque<(u64, Job<T>)>, done: Vec<(u64, T)>, threads: usize, idle: usize }
+    /// `waiting` is how many answers were not taken yet.
+    pub struct Workers<T> { most: usize, pub waiting: usize, state: Arc<(Mutex<State<T>>, Condvar)>, wake: Option<File> }
+
+    impl<T: Send + 'static> Workers<T> {
+        pub fn new(most: usize) -> Self {
+            let state = outside(|| Arc::new((Mutex::new(State { jobs: VecDeque::new(), done: vec![], threads: 0, idle: 0 }), Condvar::new())));
+            Self { most, waiting: 0, state, wake: None }
+        }
+
+        pub fn run(&mut self, id: u64, job: Job<T>) { outside(|| self.start(id, job)) }
+
+        fn start(&mut self, id: u64, job: Job<T>) {
+            extern "C" { fn eventfd(start: u32, flags: i32) -> i32; fn mallopt(what: i32, value: i32) -> i32; }
+            let wake = self.wake.get_or_insert_with(|| {
+                // The parts go back to the system at once (M_MMAP_THRESHOLD, which would grow by itself), and few arenas are
+                // left (M_ARENA_MAX): what they keep is taken from the pages of the VM.
+                unsafe { mallopt(-3, 128 << 10); mallopt(-8, 2); }
+                let fd = unsafe { eventfd(0, 0o2004000) }; // EFD_CLOEXEC | EFD_NONBLOCK
+                assert!(fd >= 0, "eventfd: {}", std::io::Error::last_os_error());
+                unsafe { File::from_raw_fd(fd) }
+            });
+            self.waiting += 1;
+            let mut state = self.state.0.lock().unwrap();
+            state.jobs.push_back((id, job));
+            if state.jobs.len() <= state.idle || state.threads == self.most { self.state.1.notify_one(); return; }
+            state.threads += 1;
+            drop(state);
+            let (shared, wake) = (self.state.clone(), wake.try_clone().expect("no more descriptors"));
+            let thread = std::thread::Builder::new().stack_size(256 << 10).spawn(move || work(&shared, wake));
+            // With no thread, one that exists does it, or this one.
+            if thread.is_err() {
+                let mut state = self.state.0.lock().unwrap();
+                state.threads -= 1;
+                if state.threads == 0 { while let Some((id, job)) = state.jobs.pop_front() { let r = job(); state.done.push((id, r)); } }
+            }
+        }
+
+        /// What poll waits for.
+        pub fn descriptor(&self) -> Option<i32> { self.wake.as_ref().filter(|_| self.waiting > 0).map(|f| f.as_raw_fd()) }
+
+        pub fn take(&mut self) -> Vec<(u64, T)> {
+            if self.waiting == 0 { return vec![]; }
+            if let Some(mut w) = self.wake.as_ref() { let _ = w.read(&mut [0; 8]); }
+            let done = std::mem::take(&mut self.state.0.lock().unwrap().done);
+            self.waiting -= done.len();
+            done
+        }
+    }
+
+    /// What a thread takes at a time, in memory that is not of the target.
+    pub const MUCH: usize = 1 << 20;
+
+    /// Binaries that go to a thread in parts, with copies of one part at a time.
+    pub struct Data { parts: std::vec::IntoIter<BinVal>, now: Option<BinVal>, at: usize, pub left: usize }
+    // SAFETY: a thread only moves it: see `Job`.
+    unsafe impl Send for Data {}
+    impl Data {
+        /// None if one of them is not of whole bytes.
+        pub fn new(parts: Vec<BinVal>) -> Option<Self> {
+            if parts.iter().any(|b| b.bit_len() % 8 != 0) { return None; }
+            let left = parts.iter().map(|b| b.bit_len() / 8).sum();
+            Some(Self { parts: parts.into_iter(), now: None, at: 0, left })
+        }
+        pub fn take(&mut self, most: usize) -> Vec<u8> {
+            let size = self.left.min(most);
+            let mut out = Vec::with_capacity(size);
+            while out.len() < size {
+                let Some(b) = self.now.take().or_else(|| { self.at = 0; self.parts.next() }) else { break };
+                let len = b.bit_len() / 8;
+                let n = (len - self.at).min(size - out.len());
+                out.extend_from_slice(&b.part(self.at * 8, n * 8).aligned());
+                self.at += n;
+                if self.at < len { self.now = Some(b); }
+            }
+            self.left -= out.len();
+            out
+        }
+    }
+
+    fn work<T>(shared: &(Mutex<State<T>>, Condvar), mut wake: File) {
+        crate::signals::block();
+        let mut state = shared.0.lock().unwrap();
+        loop {
+            if let Some((id, job)) = state.jobs.pop_front() {
+                drop(state);
+                let result = job();
+                state = shared.0.lock().unwrap();
+                state.done.push((id, result));
+                let _ = wake.write(&1u64.to_ne_bytes());
+                continue;
+            }
+            state.idle += 1;
+            let (s, late) = shared.1.wait_timeout(state, Duration::from_secs(1)).unwrap();
+            state = s;
+            state.idle -= 1;
+            if late.timed_out() && state.jobs.is_empty() { state.threads -= 1; return; }
         }
     }
 }

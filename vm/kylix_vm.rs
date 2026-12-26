@@ -6,7 +6,7 @@
 #![cfg_attr(stencils, feature(rust_preserve_none_cc))]
 
 mod kylix_bif;
-use kylix_bif::{crypto_nif, dist, file_nif, inet_drv, packet_parser, port_program, socket_nif, tty_nif, zlib_nif, zstd_nif};
+use kylix_bif::{aside, crypto_nif, dist, file_nif, inet_drv, packet_parser, port_program, socket_nif, tty_nif, zlib_nif, zstd_nif};
 
 use std::cell::RefCell;
 use std::cmp::{Ordering, Reverse};
@@ -123,6 +123,15 @@ mod memory {
 
     /// Whether the page of an address is in memory. What only tidies up leaves the others alone.
     pub fn present<T>(at: *const T) -> bool { pools::present(at as usize) }
+
+    /// What another thread will use is made here: it never touches the memory of the VM, whose pages come and go.
+    /// Between bringing a page and a call to the system, the other thread could take it away.
+    pub fn outside<R>(f: impl FnOnce() -> R) -> R {
+        let vm = VM.replace(false);
+        let r = f();
+        VM.set(vm);
+        r
+    }
 
     pub struct Memory;
 
@@ -1383,6 +1392,7 @@ mod memory {
         calls! {
             fn read(fd: c_int, b: B, n: usize) -> isize { |t| t(b, some(n)); fd, b, some(n) }
             fn write(fd: c_int, b: B, n: usize) -> isize { |t| t(b, some(n)); fd, b, some(n) }
+            fn preadv64v2(fd: c_int, v: *const Part, n: c_int, at: i64, flags: c_int) -> isize { |t| { t(v.cast(), n as usize * 16); parts(v, n, t); }; fd, if n > 0 && some((*v).len) < (*v).len { &Part { base: (*v).base, len: some((*v).len) } } else { v }, parts(v, n, &|_, _| ()), at, flags }
             fn pread64(fd: c_int, b: B, n: usize, at: i64) -> isize { |t| t(b, some(n)); fd, b, some(n), at }
             fn pwrite64(fd: c_int, b: B, n: usize, at: i64) -> isize { |t| t(b, some(n)); fd, b, some(n), at }
             fn recv(fd: c_int, b: B, n: usize, flags: c_int) -> isize { |t| t(b, some(n)); fd, b, some(n), flags }
@@ -5126,6 +5136,10 @@ pub struct VmTimer {
     pub is_timer_msg: bool, // true for start_timer ({timeout, Ref, Msg}), false for send_after (Msg)
 }
 
+/// A slow call, done by a thread. It gives what makes the answer, back in the VM: terms never leave this thread.
+pub type Answer = Box<dyn FnOnce(&mut Vm) -> Result<Term, Exc> + Send>;
+pub type Slow = Box<dyn FnOnce() -> Answer + Send>;
+
 pub struct Vm {
     pub atoms: AtomTable,
     pub modules: Vec<BeamModule>,
@@ -5178,6 +5192,11 @@ pub struct Vm {
     pub aliases: IdMap<u64, (u64, AliasMode)>, // alias ref_id -> owner pid
     inet: inet_drv::Driver,
     pub sockets: HashMap<u64, inet_drv::Sock>,
+    /// Set by a native function whose answer comes later: its process waits, and the others go on.
+    pub slow: Option<Slow>,
+    pub calls: aside::Workers<Answer>,
+    /// The processes that wait for `calls`: the arguments, for the trace, and the answer when it is there.
+    pub aside: HashMap<u64, (Vec<Term>, Option<Answer>)>,
     pub prim_sockets: Vec<std::rc::Weak<RefCell<socket_nif::Sock>>>,
     /// Timers by time and reference, and the time of each reference.
     pub timers: BTreeMap<(Instant, u64), VmTimer>,
@@ -5271,6 +5290,9 @@ impl Vm {
             aliases: IdMap::default(),
             inet: Default::default(),
             sockets: HashMap::new(),
+            slow: None,
+            calls: aside::Workers::new(10),
+            aside: HashMap::new(),
             prim_sockets: Vec::new(),
             timers: BTreeMap::new(),
             timer_time: HashMap::new(),
@@ -6077,7 +6099,7 @@ impl Vm {
                 let timer = self.timers.keys().next().map(|k| k.0);
                 for x in &mut self.registers { x.fill(Term::Nil); }
                 let earliest = timer.into_iter().chain(sleeper).chain(self.inet_deadline()).min();
-                // Resolver threads and child exits have no descriptor to poll.
+                // Child exits may have no descriptor to poll.
                 let limit = Duration::from_millis(if self.awaiting_child() { 10 } else { 1000 });
                 let wait = earliest.map_or(limit, |d| d.saturating_duration_since(Instant::now()).min(limit));
                 self.poll_sockets(wait);
@@ -6394,8 +6416,32 @@ impl Vm {
                 }
                 OP_NIF => {
                     let (Arg::U(lib), Arg::U(i), Arg::U(arity)) = (&instr.args[0], &instr.args[1], &instr.args[2]) else { unreachable!() };
-                    let args = self.procs[proc_idx].x[..*arity].to_vec();
-                    match NIF_LIBS[*lib].2(self, self.procs[proc_idx].pid, *i, &args) {
+                    let pid = self.procs[proc_idx].pid;
+                    let start = Instant::now();
+                    let (args, result) = match if self.aside.is_empty() { None } else { self.aside.remove(&pid) } {
+                        None => {
+                            let args = self.procs[proc_idx].x[..*arity].to_vec();
+                            let result = NIF_LIBS[*lib].2(self, pid, *i, &args);
+                            (args, result)
+                        }
+                        Some((args, Some(answer))) => (args, answer(self)),
+                        // Only a message woke it.
+                        Some(wait) => {
+                            self.aside.insert(pid, wait);
+                            self.procs[proc_idx].pc = pc;
+                            return self.sleep(proc_idx, None);
+                        }
+                    };
+                    // It pays for its time: many calls of 40 us in a turn would make the others wait. A turn is about 1 ms of them.
+                    *budget = budget.saturating_sub((start.elapsed().as_nanos() / 250) as usize);
+                    // The answer may ask for one more part.
+                    if let Some(work) = self.slow.take() {
+                        self.calls.run(pid, work);
+                        self.aside.insert(pid, (args, None));
+                        self.procs[proc_idx].pc = pc;
+                        return self.sleep(proc_idx, None);
+                    }
+                    match result {
                         Ok(v) => self.procs[proc_idx].x[0] = v,
                         Err(mut e) => { e.trace = Trace::Args(Some(Term::list(args)), None); raise_now!(e) }
                     }
@@ -12181,7 +12227,9 @@ pub mod signals {
     /// Leaves all signals to the other threads.
     pub fn block() {
         extern "C" { fn pthread_sigmask(how: c_int, set: *const [u64; 16], old: *mut [u64; 16]) -> c_int; }
-        unsafe { pthread_sigmask(0, &[u64::MAX; 16], std::ptr::null_mut()); }
+        let mut all = [u64::MAX; 16];
+        all[0] &= !(1 << 10 | 1 << 6); // SIGSEGV and SIGBUS: a page that is not there, in any thread
+        unsafe { pthread_sigmask(0, &all, std::ptr::null_mut()); }
     }
 
     /// The signals ERTS itself handles from the start.
