@@ -9964,14 +9964,32 @@ mod jit {
                     }
                     Do::Select if register(o.a()) => {
                         let s = &c.selects[o.b as usize];
-                        if s.keys.len() <= 64 && s.keys.iter().all(|k| *k as i32 as i64 == *k) && branches && s.to.iter().all(|t| *t != RAISES) {
+                        if s.keys.len() <= 512 && s.keys.iter().all(|k| *k as i32 as i64 == *k) && branches && s.to.iter().all(|t| *t != RAISES) {
                             (f.n[0], f.n[1]) = (off(o.a()), if s.atoms { kind::ATOM } else { kind::INT } as i64);
                             m.put("is_kind", y(o.a()), f);
                             if s.keys.len() > 8 {
                                 // They are in order: half of them go away with each one.
                                 let (base, at) = Maker::place(o.a());
                                 if s.atoms { m.mem(false, &[0x8b], 11, base, at + 4); } else { m.load(11, base, at + 8); }
-                                let mut left = vec![(0, s.keys.len(), None)];
+                                let (first, all) = (s.keys[0], (s.keys[s.keys.len() - 1] - s.keys[0] + 1) as usize);
+                                let table = !s.atoms && all <= s.keys.len() * 4;
+                                if table {
+                                    // sub r11, first; cmp r11, all; jae; lea r10, [rip + table + 4]; lea r10, [r10 + r11 * 4];
+                                    // movsxd r11, [r10 - 4]; add r10, r11; jmp r10. The table has distances, each one from its end.
+                                    m.buf.extend([0x49, 0x81, 0xeb]);
+                                    m.buf.extend((first as i32).to_le_bytes());
+                                    m.buf.extend([0x49, 0x81, 0xfb]);
+                                    m.buf.extend((all as i32).to_le_bytes());
+                                    m.fails(3, &Fill { fail: index(i, o.jump()) as u32, ..f });
+                                    m.buf.extend([0x4c, 0x8d, 0x15, 18, 0, 0, 0, 0x4f, 0x8d, 0x14, 0x9a, 0x4d, 0x63, 0x5a, 0xfc, 0x4d, 0x01, 0xda, 0x41, 0xff, 0xe2]);
+                                    let mut keys = s.keys.iter().zip(&s.to).peekable();
+                                    for n in first..first + all as i64 {
+                                        let to = keys.next_if(|(k, _)| **k == n).map_or(o.jump(), |(_, to)| *to);
+                                        m.fails.push((m.buf.len(), index(i, to) as u32));
+                                        m.buf.extend([0; 4]);
+                                    }
+                                }
+                                let mut left = if table { vec![] } else { vec![(0, s.keys.len(), None)] };
                                 while let Some((from, to, who)) = left.pop() {
                                     if let Some(who) = who { let here = m.buf.len(); m.patch(who, here); }
                                     let half = from + (to - from) / 2;
