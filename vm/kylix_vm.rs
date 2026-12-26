@@ -316,6 +316,8 @@ mod memory {
             target: usize,
             others: usize,
             lost: usize,
+            /// The first of these. They are in a list, for when there is room again.
+            gone: u32,
             /// Pages being watched.
             armed: usize,
             hand: usize,
@@ -350,7 +352,7 @@ mod memory {
         struct Seen { touched: u64, packed: u64, bytes: u64, unpacked: u64, written: u64, direct: u64, read: u64, pauses: u64, longest: u64, total: u64 }
 
         static PAGER: Global<Pager> = Global(UnsafeCell::new(Pager {
-            base: 0, fd: -1, places: null_mut(), frames: null_mut(), pools: null_mut(), active: 0, free: NOBODY, free_len: 0, most: 0, most_blocks: 0, turn: 0, waited: 0, spent: 0, since: 0, grown: 0, ready: 0, target: 0, others: OTHERS, lost: 0, armed: 0,
+            base: 0, fd: -1, places: null_mut(), frames: null_mut(), pools: null_mut(), active: 0, free: NOBODY, free_len: 0, most: 0, most_blocks: 0, turn: 0, waited: 0, spent: 0, since: 0, grown: 0, ready: 0, target: 0, others: OTHERS, lost: 0, gone: NOBODY, armed: 0,
             hand: 0, time: 0, seconds: 0, sp: 0, deepest: NOBODY, store: null_mut(), blocks: 0, next: null_mut(), owner: null_mut(), copy: null_mut(), used: null_mut(), spare: NOBODY, spare_len: 0,
             swap_hand: 0, scratch: null_mut(), table: null_mut(), window: null_mut(),
             disk: Disk { fd: -1, ring: -1, sq: null_mut(), cq: null_mut(), entries: null_mut(), off: [0; 18], buffers: null_mut(), has: [NOBODY; BUFFERS], going: [false; BUFFERS], missed: [NOBODY; QUEUE], last: [0; BUFFERS], time: 0, filling: 0, filled: PART, live: null_mut(), after: null_mut(), free: NOBODY, end: 0 },
@@ -492,12 +494,20 @@ mod memory {
             /// The memory of the process: the pages, and what was not in them the last time.
             fn taken(&self) -> usize { (self.active - self.lost) * PAGE + self.blocks * BLOCK + self.others }
 
-            /// The tables and libraries need more with time. Then there are less pages.
+            /// The tables and libraries need more at times. Then there are less pages, until they need less.
             unsafe fn fit(&mut self, others: usize) {
                 self.others = others;
+                while self.gone != NOBODY && self.taken() + POOL / 32 * PAGE < self.target {
+                    let f = self.gone;
+                    self.gone = (*self.frames.add(f as usize)).next;
+                    self.give_back(f);
+                    self.lost -= 1;
+                }
                 while self.target > 0 && self.taken() > self.target && self.active - self.lost > LEAST {
                     let f = self.frame();
-                    (*self.frames.add(f as usize)).used = true;
+                    let x = &mut *self.frames.add(f as usize);
+                    (x.used, x.next) = (true, self.gone);
+                    self.gone = f;
                     self.lost += 1;
                     // Free the memory of this part of the file (punch a hole, keep the size).
                     if fallocate(self.fd, 3, (f as usize * PAGE) as i64, PAGE as i64) < 0 { return; }
@@ -5626,6 +5636,8 @@ impl Vm {
             if memory::tick(Instant::now()) {
                 kylix_bif::ets::cool(self);
                 list::cool();
+                // What the last to have these registers left in them, when there is always something to run.
+                for x in &mut self.registers { x.fill(Term::Nil); }
                 // Room left over from when there were many processes.
                 macro_rules! shrink { ($($v:expr),*) => { $(if $v.capacity() > 1024 && $v.len() < $v.capacity() / 4 { $v.shrink_to($v.len() * 2); })* }; }
                 shrink!(self.procs.places, self.procs.free, self.pid_to_idx, self.run_queue, self.dead, self.sleepers);
