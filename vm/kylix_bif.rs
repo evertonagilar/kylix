@@ -307,6 +307,7 @@ pub fn try_bif(
         "erts_debug" => bif_erts_debug(vm, f, args),
         "records" => bif_records(vm, f, args),
         "erl_ddll" => bif_erl_ddll(vm, f, args),
+        "gen_tcp" if f == "relay" && args.len() == 2 => Some(vm.tcp_relay(proc_idx, &args[0], &args[1])),
         _ => None,
     }
 }
@@ -1467,7 +1468,8 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("function_exported", 3) => match (&args[0], &args[1], &args[2]) {
             (Term::Atom(m), Term::Atom(fun), Term::Int(ar)) if *ar >= 0 => {
-                let exported = vm.resolve_export(*m, *fun, *ar as usize).is_some();
+                let exported = vm.resolve_export(*m, *fun, *ar as usize).is_some()
+                    || (vm.mod_by_name.contains_key(m) && vm.atoms.get(*m) == "gen_tcp" && vm.atoms.get(*fun) == "relay" && *ar == 2);
                 Ok(b_atom(vm, exported))
             }
             _ => Err(vm.make_error("badarg")),
@@ -8286,6 +8288,7 @@ pub mod otp_native {
                 | ("whereis", 0)
                 | ("xregs_count", 1)),
             "kylix_helper" => matches!((function, arity), ("list", 0) | ("use" | "drop", 1)),
+            "gen_tcp" => matches!((function, arity), ("relay", 2)),
             "error_logger" => matches!((function, arity),
                 ("warning_map", 0)),
             "erts_debug" => matches!((function, arity),
@@ -8484,6 +8487,9 @@ pub mod inet_drv {
         fn write(fd: c_int, buf: *const c_void, len: usize) -> isize;
         fn shutdown(fd: c_int, how: c_int) -> c_int;
         fn poll(fds: *mut PollFd, n: usize, timeout: c_int) -> c_int;
+        fn pipe2(fds: *mut c_int, flags: c_int) -> c_int;
+        fn splice(fd_in: c_int, off_in: *mut i64, fd_out: c_int, off_out: *mut i64, len: usize, flags: u32) -> isize;
+        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
         fn gethostname(buf: *mut u8, len: usize) -> c_int;
         fn getservbyname(name: *const c_char, proto: *const c_char) -> *const Servent;
         fn getservbyport(port: c_int, proto: *const c_char) -> *const Servent;
@@ -8516,6 +8522,12 @@ pub mod inet_drv {
     const MAGIC: i128 = 0x03f1_a300;
     const READ_CHUNK: usize = 65536;
     const MAX_PACKET: usize = 0x400_0000;
+    const SPLICE_F_MOVE: u32 = 1;
+    const SPLICE_F_NONBLOCK: u32 = 2;
+    const F_SETPIPE_SZ: c_int = 1031;
+    const F_GETPIPE_SZ: c_int = 1032;
+    const RELAY_PIPE_SIZE: c_int = 256 * 1024;
+    const RELAY_ROUNDS: usize = 16;
 
     type Reply = Result<Vec<u8>, &'static str>;
 
@@ -8626,7 +8638,7 @@ pub mod inet_drv {
         node: Option<AtomId>,
         kind: Kind, program: Option<Program>, name: String, owner: u64, links: Vec<u64>, monitors: Vec<(u64, u64)>,
         fd: Option<OwnedFd>, netns: Option<CString>, family: u8, opts: Opts,
-        bound: bool, listening: bool, connected: bool, read_closed: bool, write_failed: bool, shut: Option<c_int>,
+        bound: bool, listening: bool, connected: bool, read_closed: bool, write_failed: bool, relaying: bool, shut: Option<c_int>,
         connect: Option<Connect>, requests: VecDeque<Request>, senders: VecDeque<Sender>, sendfile: Option<SendFile>, empty_subs: Vec<u64>,
         ram_file: Option<RamFile>, input: Vec<u8>, headers: bool, output: VecDeque<u8>, received: Stats, sent: Stats, seq: u16,
     }
@@ -8641,7 +8653,7 @@ pub mod inet_drv {
                     delay_send: false, packet_size: 0, buffer: 9216, read_packets: 5, show_reset: false, delimiter: 10,
                     read_ahead: true, non_block_send: false, debug: false,
                 },
-                bound: false, listening: false, connected: false, read_closed: false, write_failed: false, shut: None,
+                bound: false, listening: false, connected: false, read_closed: false, write_failed: false, relaying: false, shut: None,
                 connect: None, requests: VecDeque::new(), senders: VecDeque::new(), sendfile: None, empty_subs: vec![],
                 ram_file: None, input: vec![], headers: false, output: VecDeque::new(), received: Stats::default(), sent: Stats::default(), seq: 0,
             }
@@ -8649,7 +8661,7 @@ pub mod inet_drv {
         fn raw(&self) -> Result<c_int, &'static str> { self.fd.as_ref().map(|f| f.as_raw_fd()).ok_or("einval") }
         fn next_seq(&mut self) -> u16 { self.seq = self.seq.wrapping_add(1); self.seq }
         fn wants_input(&self) -> bool {
-            self.fd.is_some() && !self.read_closed && match self.kind {
+            !self.relaying && self.fd.is_some() && !self.read_closed && match self.kind {
                 Kind::Tcp if self.listening => !self.requests.is_empty(),
                 Kind::Tcp => self.connected && (self.opts.active != Active::Passive || !self.requests.is_empty()),
                 Kind::Udp => self.bound && (self.opts.active != Active::Passive || !self.requests.is_empty()),
@@ -9088,12 +9100,144 @@ pub mod inet_drv {
     /// Bytes in the queue of a program or a descriptor from which its writers wait, as in the official VM.
     const BUSY: usize = 1 << 13;
 
+    struct RelayDir {
+        rd: OwnedFd,
+        wr: OwnedFd,
+        cap: usize,
+        buffered: usize,
+        pre_out: VecDeque<u8>,
+        pending: VecDeque<u8>,
+        eof_in: bool,
+        dst_blocked: bool,
+        done: bool,
+        error: bool,
+        bytes: u64,
+    }
+
+    impl RelayDir {
+        fn new(pre_out: VecDeque<u8>, pending: VecDeque<u8>, eof_in: bool) -> Result<Self, &'static str> {
+            let mut fds = [-1 as c_int; 2];
+            if unsafe { pipe2(fds.as_mut_ptr(), SOCK_FLAGS) } < 0 { return Err(last()); }
+            let rd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+            let wr = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+            let _ = unsafe { fcntl(wr.as_raw_fd(), F_SETPIPE_SZ, RELAY_PIPE_SIZE) };
+            let cap = unsafe { fcntl(wr.as_raw_fd(), F_GETPIPE_SZ) };
+            let cap = if cap > 0 { cap as usize } else { 65536 };
+            Ok(Self { rd, wr, cap, buffered: 0, pre_out, pending, eof_in, dst_blocked: false, done: false, error: false, bytes: 0 })
+        }
+        fn wants_in(&self) -> bool {
+            !self.done && !self.eof_in && !self.dst_blocked
+                && self.pre_out.is_empty() && self.pending.is_empty()
+                && self.buffered < self.cap
+        }
+        fn wants_out(&self) -> bool {
+            !self.done && (!self.pre_out.is_empty() || !self.pending.is_empty() || self.buffered > 0)
+        }
+        fn step(&mut self, src: c_int, dst: c_int) {
+            if self.done { return; }
+            if !self.pre_out.is_empty() {
+                if flush(dst, &mut self.pre_out).is_err() {
+                    self.pre_out.clear();
+                    self.done = true;
+                    self.error = true;
+                    return;
+                }
+                if !self.pre_out.is_empty() { self.dst_blocked = true; return; }
+            }
+            if !self.pending.is_empty() {
+                let before = self.pending.len();
+                let res = flush(dst, &mut self.pending);
+                self.bytes += (before - self.pending.len()) as u64;
+                if res.is_err() {
+                    self.pending.clear();
+                    self.done = true;
+                    self.error = true;
+                    return;
+                }
+                if !self.pending.is_empty() { self.dst_blocked = true; return; }
+            }
+            let (rd, wr) = (self.rd.as_raw_fd(), self.wr.as_raw_fd());
+            let flags = SPLICE_F_MOVE | SPLICE_F_NONBLOCK;
+            for _ in 0..RELAY_ROUNDS {
+                let mut moved = false;
+                if !self.eof_in && self.buffered < self.cap {
+                    let room = self.cap - self.buffered;
+                    loop {
+                        let n = unsafe { splice(src, std::ptr::null_mut(), wr, std::ptr::null_mut(), room, flags) };
+                        if n > 0 { self.buffered += n as usize; moved = true; break; }
+                        if n == 0 { self.eof_in = true; break; }
+                        match errno() {
+                            EINTR => continue,
+                            EAGAIN => break,
+                            _ => { self.eof_in = true; self.error = true; break; }
+                        }
+                    }
+                }
+                if self.buffered > 0 {
+                    loop {
+                        let n = unsafe { splice(rd, std::ptr::null_mut(), dst, std::ptr::null_mut(), self.buffered, flags) };
+                        if n > 0 {
+                            self.buffered -= n as usize;
+                            self.bytes += n as u64;
+                            self.dst_blocked = false;
+                            moved = true;
+                            break;
+                        }
+                        if n == 0 { break; }
+                        match errno() {
+                            EINTR => continue,
+                            EAGAIN => { self.dst_blocked = true; break; }
+                            _ => { self.done = true; self.error = true; return; }
+                        }
+                    }
+                }
+                if !moved || self.dst_blocked { break; }
+            }
+            if self.eof_in && self.pre_out.is_empty() && self.pending.is_empty() && self.buffered == 0 {
+                unsafe { shutdown(dst, 1); }
+                self.done = true;
+            }
+        }
+    }
+
+    struct Relay {
+        caller: u64,
+        a: u64,
+        b: u64,
+        ab: RelayDir,
+        ba: RelayDir,
+    }
+
+    impl Relay {
+        fn step(&mut self, fd_a: c_int, fd_b: c_int) {
+            self.ab.step(fd_a, fd_b);
+            self.ba.step(fd_b, fd_a);
+            if self.ab.error || self.ba.error {
+                if !self.ab.done {
+                    if self.ab.pre_out.is_empty() && self.ab.pending.is_empty() && self.ab.buffered == 0 {
+                        unsafe { shutdown(fd_b, 1); }
+                    }
+                    self.ab.done = true;
+                }
+                if !self.ba.done {
+                    if self.ba.pre_out.is_empty() && self.ba.pending.is_empty() && self.ba.buffered == 0 {
+                        unsafe { shutdown(fd_a, 1); }
+                    }
+                    self.ba.done = true;
+                }
+            }
+        }
+        fn finished(&self) -> bool { self.ab.done && self.ba.done }
+    }
+
     #[derive(Default)]
     pub struct Driver {
         /// Closed ports whose queued output is still being written.
         flushing: Vec<(OwnedFd, VecDeque<u8>)>,
         /// Programs of closed ports, kept until they can be reaped.
         children: Vec<port_program::Child>,
+        /// Active kernel-space TCP relays (gen_tcp:relay/2).
+        relays: Vec<Relay>,
         resolver: Resolver,
     }
 
@@ -9365,6 +9509,18 @@ pub mod inet_drv {
         /// Close a port, answer whoever waits on it and signal links and monitors.
         pub fn close_port(&mut self, id: u64, reason: Term) -> bool {
             let Some(mut s) = self.sockets.remove(&id) else { return false };
+            if s.relaying {
+                let mut ended = vec![];
+                let mut i = 0;
+                while i < self.inet.relays.len() {
+                    if self.inet.relays[i].a == id || self.inet.relays[i].b == id {
+                        ended.push(self.inet.relays.swap_remove(i));
+                    } else {
+                        i += 1;
+                    }
+                }
+                for r in ended { self.finish_relay(r); }
+            }
             self.port_data.remove(&id);
             let closed = self.error("closed");
             let waiting = s.requests.iter().map(|r| (r.pid, r.seq)).chain(s.connect.iter().map(|c| (c.pid, c.seq)));
@@ -9554,6 +9710,7 @@ pub mod inet_drv {
                     Ok(if name[0] == 5 { vec![0, 0] } else { name[1..3].to_vec() })
                 }
                 7 => {
+                    if s.relaying { return Err("ebusy"); }
                     let passive = s.set_options(b)?;
                     let owner = s.owner;
                     let tag = if tcp { "tcp_passive" } else { "udp_passive" };
@@ -9616,6 +9773,7 @@ pub mod inet_drv {
                     Ok(vec![])
                 }
                 42 if tcp => {
+                    if s.relaying { return Err("ebusy"); }
                     let (time, n) = (be32(b).ok_or("einval")?, be32(b.get(4..).unwrap_or(&[])).ok_or("einval")? as usize);
                     if s.read_closed && s.fd.is_some() { return Err("closed"); }
                     if !s.connected || s.fd.is_none() { return Err("enotconn"); }
@@ -9629,6 +9787,7 @@ pub mod inet_drv {
                     self.inet_receive(pid, id, time, n)
                 }
                 43 if tcp => {
+                    if s.relaying { return Err("ebusy"); }
                     if !s.connected { return Err("enotconn"); }
                     s.input.splice(0..0, b.iter().copied());
                     self.inet_deliver(id);
@@ -9643,6 +9802,7 @@ pub mod inet_drv {
                 }
                 // sendfile/4: the answer is a message, sent when the socket has taken everything.
                 45 if tcp => {
+                    if s.relaying { return Err("ebusy"); }
                     if !s.connected { return Err("enotconn"); }
                     if b.len() != 20 || s.sendfile.is_some() { return Err("einval"); }
                     let word = |i: usize| u64::from_be_bytes(b[i..i + 8].try_into().unwrap());
@@ -9954,6 +10114,91 @@ pub mod inet_drv {
             self.pid_to_idx.get(&pid).is_some_and(|&i| matches!(self.procs[i].state, ProcState::Runnable) && self.procs[i].mailbox.len() >= 32)
         }
 
+        /// gen_tcp:relay/2: splice two connected TCP sockets in the kernel.
+        pub fn tcp_relay(&mut self, proc_idx: usize, a: &Term, b: &Term) -> Result<Term, Exc> {
+            let (Term::Port(id_a), Term::Port(id_b)) = (a, b) else { return Err(self.make_error("badarg")) };
+            let (id_a, id_b) = (*id_a, *id_b);
+            if id_a == id_b { return Ok(self.error("einval")); }
+            for id in [id_a, id_b] {
+                let Some(s) = self.sockets.get(&id) else { return Ok(self.error("closed")) };
+                if s.kind != Kind::Tcp || s.listening || s.fd.is_none() || s.connect.is_some() || s.sendfile.is_some() {
+                    return Ok(self.error("einval"));
+                }
+                if !s.connected { return Ok(self.error("enotconn")); }
+                if s.relaying { return Ok(self.error("ebusy")); }
+            }
+            let (fd_a, in_a, out_a, eof_a, req_a, snd_a) = {
+                let s = self.sockets.get_mut(&id_a).unwrap();
+                let _ = s.flush();
+                (
+                    s.fd.as_ref().unwrap().as_raw_fd(),
+                    VecDeque::from(std::mem::take(&mut s.input)),
+                    std::mem::take(&mut s.output),
+                    s.read_closed,
+                    std::mem::take(&mut s.requests),
+                    std::mem::take(&mut s.senders),
+                )
+            };
+            let (fd_b, in_b, out_b, eof_b, req_b, snd_b) = {
+                let s = self.sockets.get_mut(&id_b).unwrap();
+                let _ = s.flush();
+                (
+                    s.fd.as_ref().unwrap().as_raw_fd(),
+                    VecDeque::from(std::mem::take(&mut s.input)),
+                    std::mem::take(&mut s.output),
+                    s.read_closed,
+                    std::mem::take(&mut s.requests),
+                    std::mem::take(&mut s.senders),
+                )
+            };
+            let ab = match RelayDir::new(out_b, in_a, eof_a) {
+                Ok(d) => d,
+                Err(e) => return Ok(self.error(e)),
+            };
+            let ba = match RelayDir::new(out_a, in_b, eof_b) {
+                Ok(d) => d,
+                Err(e) => return Ok(self.error(e)),
+            };
+            let ebusy = self.error("ebusy");
+            for r in req_a { self.inet_async(id_a, r.pid, r.seq, ebusy.clone()); }
+            for r in req_b { self.inet_async(id_b, r.pid, r.seq, ebusy.clone()); }
+            let ok = self.atom("ok");
+            for w in snd_a { self.port_msg(w.pid, "inet_reply", id_a, vec![ok.clone(), w.reference]); }
+            for w in snd_b { self.port_msg(w.pid, "inet_reply", id_b, vec![ok.clone(), w.reference]); }
+            for id in [id_a, id_b] {
+                let s = self.sockets.get_mut(&id).unwrap();
+                s.opts.active = Active::Passive;
+                s.relaying = true;
+            }
+            let caller = self.procs[proc_idx].pid;
+            let mut relay = Relay { caller, a: id_a, b: id_b, ab, ba };
+            relay.step(fd_a, fd_b);
+            if relay.finished() {
+                self.finish_relay(relay);
+            } else {
+                self.inet.relays.push(relay);
+            }
+            Ok(ok)
+        }
+
+        fn finish_relay(&mut self, r: Relay) {
+            if let Some(sa) = self.sockets.get_mut(&r.a) {
+                sa.relaying = false;
+                sa.received.bytes += r.ab.bytes;
+                sa.sent.bytes += r.ba.bytes;
+                if r.ab.eof_in { sa.read_closed = true; }
+            }
+            if let Some(sb) = self.sockets.get_mut(&r.b) {
+                sb.relaying = false;
+                sb.received.bytes += r.ba.bytes;
+                sb.sent.bytes += r.ab.bytes;
+                if r.ba.eof_in { sb.read_closed = true; }
+            }
+            let counts = Term::tuple(vec![Term::int(r.ab.bytes as i128), Term::int(r.ba.bytes as i128)]);
+            let msg = Term::tuple(vec![self.atom("tcp_relay"), Term::Port(r.a), Term::Port(r.b), counts]);
+            let _ = self.send_msg(&Term::Pid(r.caller), msg);
+        }
+
         /// Wait up to `wait` for socket events and process them and any timeouts.
         pub fn poll_sockets(&mut self, wait: Duration) {
             let (mut fds, mut ids) = (vec![], vec![]);
@@ -9965,6 +10210,7 @@ pub mod inet_drv {
                     let ends = [(end, 0), (p.stdin.as_ref().filter(|_| !s.output.is_empty()), POLLOUT), (p.stdout.as_ref().filter(|_| wanted), POLLIN), (p.stderr.as_ref().filter(|_| wanted), POLLIN)];
                     for (fd, events) in ends { if let Some(fd) = fd { fds.push(PollFd { fd: fd.as_raw_fd(), events: if events == 0 { POLLIN } else { events }, revents: 0 }); ids.push(*id); } }
                 }
+                if s.relaying { continue; }
                 let Some(fd) = &s.fd else { continue };
                 let events = if s.wants_input() { POLLIN } else { 0 } | if s.connect.is_some() || !s.output.is_empty() || s.sendfile.is_some() { POLLOUT } else { 0 };
                 if events != 0 { fds.push(PollFd { fd: fd.as_raw_fd(), events, revents: 0 }); ids.push(*id); }
@@ -9974,6 +10220,18 @@ pub mod inet_drv {
                 fds.push(PollFd { fd: 0, events: POLLIN, revents: 0 });
                 fds.len() - 1
             });
+            let mut relay_entries: Vec<(usize, Option<usize>, Option<usize>, c_int, c_int)> = Vec::new();
+            for (ri, r) in self.inet.relays.iter().enumerate() {
+                let (Some(fd_a), Some(fd_b)) = (
+                    self.sockets.get(&r.a).and_then(|s| s.fd.as_ref()).map(|f| f.as_raw_fd()),
+                    self.sockets.get(&r.b).and_then(|s| s.fd.as_ref()).map(|f| f.as_raw_fd()),
+                ) else { continue };
+                let ev_a = if r.ab.wants_in() { POLLIN } else { 0 } | if r.ba.wants_out() { POLLOUT } else { 0 };
+                let ev_b = if r.ba.wants_in() { POLLIN } else { 0 } | if r.ab.wants_out() { POLLOUT } else { 0 };
+                let ia = (ev_a != 0).then(|| { let idx = fds.len(); fds.push(PollFd { fd: fd_a, events: ev_a, revents: 0 }); idx });
+                let ib = (ev_b != 0).then(|| { let idx = fds.len(); fds.push(PollFd { fd: fd_b, events: ev_b, revents: 0 }); idx });
+                relay_entries.push((ri, ia, ib, fd_a, fd_b));
+            }
             let mut psock_entries: Vec<(usize, Rc<RefCell<socket_nif::Sock>>)> = Vec::new();
             self.prim_sockets.retain(|w| {
                 let Some(rc) = w.upgrade() else { return false };
@@ -10001,6 +10259,23 @@ pub mod inet_drv {
                 for (i, rc) in psock_entries {
                     let failed = fds[i].revents & !(POLLIN | POLLOUT) != 0;
                     socket_nif::ready(self, &rc, failed || fds[i].revents & POLLIN != 0, failed || fds[i].revents & POLLOUT != 0);
+                }
+                for (ri, ia, ib, fd_a, fd_b) in relay_entries {
+                    let rev_a = ia.map_or(0, |i| fds[i].revents);
+                    let rev_b = ib.map_or(0, |i| fds[i].revents);
+                    if rev_a == 0 && rev_b == 0 { continue; }
+                    let r = &mut self.inet.relays[ri];
+                    if rev_a & !(POLLIN) != 0 { r.ba.dst_blocked = false; }
+                    if rev_b & !(POLLIN) != 0 { r.ab.dst_blocked = false; }
+                    r.step(fd_a, fd_b);
+                }
+                if self.inet.relays.iter().any(|r| r.finished()) {
+                    let mut ended = vec![];
+                    let mut i = 0;
+                    while i < self.inet.relays.len() {
+                        if self.inet.relays[i].finished() { ended.push(self.inet.relays.swap_remove(i)); } else { i += 1; }
+                    }
+                    for r in ended { self.finish_relay(r); }
                 }
                 for (p, id) in fds.iter().zip(&ids) {
                     if p.revents == 0 { continue; }
@@ -10045,6 +10320,7 @@ pub mod inet_drv {
     impl Sock {
         /// Ok(false) means queued above the high watermark: the caller must wait.
         fn send_stream(&mut self, body: &[u8]) -> Result<bool, &'static str> {
+            if self.relaying { return Err("ebusy"); }
             if self.write_failed { return Err("closed"); }
             if !self.connected { return Err("enotconn"); }
             let n = body.len();
