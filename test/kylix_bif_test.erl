@@ -97,6 +97,7 @@ run_all_groups() ->
         {math, grp_math()},
         {ets, grp_ets()},
         {ets_ranges, grp_ets_ranges()},
+        {ets_numbers, grp_ets_numbers()},
         {calendar, grp_calendar()},
         {base64_crypto, grp_base64_crypto()},
         {re, grp_re()},
@@ -567,6 +568,23 @@ grp_ets() ->
         safe(fun() -> ets:info(T, size) end),
         safe(fun() -> ets:delete(T) end)
     ].
+
+%% Numbers that are the same key, or not, and rows written again with other sizes.
+grp_ets_numbers() ->
+    Keys = [0, 1, 1.0, 1.5, 1.25, 2, -1, -1.0, -0.5, 0.0, -0.0, 16383, 16384, 16384.0, (1 bsl 30) - 1, 1 bsl 30, (1 bsl 30) + 0.0,
+            1 bsl 62, 1 bsl 70, -(1 bsl 70), {1}, {1.0}, [1], a],
+    [begin
+        T = ets:new(t, [Type]),
+        [ets:insert(T, {K, N}) || {N, K} <- lists:enumerate(Keys)],
+        First = [ets:lookup(T, K) || K <- Keys],
+        [ets:insert(T, {K, lists:duplicate(N, x), N}) || {N, K} <- lists:enumerate(Keys)],
+        Second = [ets:lookup(T, K) || K <- Keys],
+        [ets:insert(T, {K, N * 1000}) || _ <- [1, 2, 3], {N, K} <- lists:enumerate(Keys)],
+        Memory = ets:info(T, memory) > 0,
+        Third = [{ets:lookup(T, K), ets:member(T, K)} || K <- Keys ++ [3, 1.75, {2}]],
+        {Type, First, Second, Third, ets:info(T, size), Memory, lists:sort(ets:tab2list(T)),
+         safe(fun() -> ets:lookup(none, 1) end), ets:delete(T), safe(fun() -> ets:lookup(T, 1) end) =/= []}
+     end || Type <- [set, ordered_set, bag]].
 
 %% Patterns that know only how the key starts, as those of the indexes of Mnesia: the same rows in the same order,
 %% from both sides and in parts, without going through all the table.

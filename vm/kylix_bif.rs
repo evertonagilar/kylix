@@ -597,7 +597,7 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
             Some(v) => Some(v.clone()),
             None => Some(take(&mut a[1])),
         },
-        ("ets", "lookup", 2) => table!("lookup"),
+        ("ets", "lookup", 2) => |vm, idx, a| ets::lookup(vm, idx, &a[0], &a[1]),
         ("ets", "member", 2) => table!("member"),
         ("ets", "insert", 2) => table!("insert"),
         ("ets", "lookup_element", 3) => table!("lookup_element"),
@@ -7120,6 +7120,9 @@ pub mod ets {
             o.bits
         }
 
+        /// Whether the order says all of the key: a small integer, or an equal float if they are the same key.
+        fn complete(order: u64) -> bool { matches!(order >> 58, 1 | 2) && order.trailing_zeros() >= 28 }
+
         impl Slot {
             fn what(&self) -> usize { self.word.get() & WHAT }
             fn address(&self) -> *mut u8 { (self.word.get() & !WHAT) as *mut u8 }
@@ -7219,6 +7222,7 @@ pub mod ets {
             /// `known`: the words of these rows, if they were packed before.
             fn pack(&self, rows: &[Term], keypos: usize, exact: bool, known: Option<usize>) {
                 let mut w = Writer::default();
+                w.out.reserve(64);
                 w.out.extend([0; HEAD]);
                 w.number(rows.len() as u64);
                 for row in rows {
@@ -7264,13 +7268,21 @@ pub mod ets {
         impl Eq for Slot {}
         impl PartialOrd for Slot { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) } }
         impl Ord for Slot {
+            #[inline(always)]
             fn cmp(&self, other: &Self) -> Ordering {
-                self.order.cmp(&other.order).then_with(|| match (self.key(), other.key()) {
+                if self.order != other.order { return self.order.cmp(&other.order); }
+                if complete(self.order) { Ordering::Equal } else { self.cmp_keys(other) }
+            }
+        }
+        impl Slot {
+            #[inline(never)]
+            fn cmp_keys(&self, other: &Self) -> Ordering {
+                match (self.key(), other.key()) {
                     ((Ok(a), exact), (Ok(b), _)) => term_cmp(a, b, exact),
                     ((Ok(a), exact), (Err(mut b), _)) => b.cmp(a, exact),
                     ((Err(mut a), exact), (Ok(b), _)) => a.cmp(b, exact).reverse(),
                     ((Err(mut a), exact), (Err(mut b), _)) => b.cmp(&a.term(), exact),
-                })
+                }
             }
         }
 
@@ -7387,6 +7399,12 @@ pub mod ets {
                     }
                     Entry::Occupied(e) => {
                         let slot = e.key();
+                        // To pack a few bytes again takes less than to have them ready.
+                        if slot.what() == SMALL {
+                            slot.pack(&[row], keypos, exact, None);
+                            self.words.set((self.words.get() + slot.words()).saturating_sub(4));
+                            return false;
+                        }
                         let ready = slot.what() == READY;
                         slot.set_ready(Ready { keypos, exact, used: Cell::new(ready), words: slot.words(), stale: true, rows: vec![row] });
                         ready
@@ -7774,6 +7792,13 @@ pub mod ets {
             Term::Atom(name) => vm.ets_by_name.get(name).copied(),
             _ => None,
         }
+    }
+
+    /// ets:lookup/2, or None if it is an error.
+    pub fn lookup(vm: &mut Vm, proc_idx: usize, t: &Term, key: &Term) -> Option<Term> {
+        let tab = &vm.ets_tables[&resolve_ets_id(vm, t)?];
+        if tab.protection == "private" && tab.owner != vm.procs[proc_idx].pid { return None; }
+        Some(Term::list(tab.rows.get(key)))
     }
 
     fn delete(vm: &mut Vm, id: u64) {
