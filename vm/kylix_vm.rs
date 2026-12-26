@@ -4300,6 +4300,8 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
     let strings = chunks.get(b"StrT").map(|s| s.to_vec()).unwrap_or_default();
 
     // 7. Literals: decoded now to check them and to create their atoms.
+    // An instruction takes some 4 bytes or more.
+    if chunks.get(b"Code").is_some_and(|c| c.len() > 3 * MOST_CODE) { return Err("too much code".into()); }
     let packed: [Box<[u8]>; 3] = [b"Code", b"LitT", b"Line"].map(|tag| chunks.get(tag).map(|c| c[..].into()).unwrap_or_default());
     let literals = decode_literals(&packed[1], atoms)?;
 
@@ -4390,15 +4392,22 @@ pub fn load_beam_bytes(bytes: &[u8], atoms: &mut AtomTable) -> Result<BeamModule
 // 5. Processes, Stack Frames & Virtual Machine State
 // ============================================================================
 
-/// Where a call returns to: a module and an instruction, in one word. None is 0.
+/// Where a call returns to: a module, an instruction and, if it is known, its machine code, in one word. None is 0.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Return(std::num::NonZeroU64);
 
+/// The instructions that a module can have, and the modules that there can be: 22 and 20 bits. The other 22 are the
+/// machine code, in units of 16 bytes from the start of its region.
+const MOST_CODE: usize = 1 << 22;
+const MOST_MODULES: usize = (1 << 20) - 1;
+
 impl Return {
     #[inline(always)]
-    pub fn to(mod_id: usize, pc: usize) -> Option<Return> { std::num::NonZeroU64::new((mod_id as u64 + 1) << 32 | pc as u64).map(Return) }
+    pub fn to(mod_id: usize, pc: usize) -> Option<Return> { std::num::NonZeroU64::new((mod_id as u64 + 1) << 22 | pc as u64).map(Return) }
     #[inline(always)]
-    pub fn at(self) -> (usize, usize) { ((self.0.get() >> 32) as usize - 1, self.0.get() as u32 as usize) }
+    pub fn at(self) -> (usize, usize) { ((self.0.get() >> 22) as usize % (MOST_MODULES + 1) - 1, self.0.get() as usize % MOST_CODE) }
+    /// Without the machine code.
+    fn plain(self) -> Option<Return> { std::num::NonZeroU64::new(self.0.get() << 22 >> 22).map(Return) }
 }
 
 #[derive(Clone, Debug)]
@@ -5141,6 +5150,7 @@ impl Vm {
         let in_use = self.remove_helper(name);
         self.forget_target(name);
         self.mod_by_name.insert(name, idx);
+        assert!(idx < MOST_MODULES, "too many modules");
         self.modules.push(m);
         // The new version of a helper in use takes its place.
         if in_use { if let Some(spec) = self.helper_spec(&self.modules[idx]) { self.insert_helper(name, spec); } }
@@ -5289,8 +5299,20 @@ impl Vm {
         if let Some(&id) = self.mod_by_name.get(&m) {
             self.module(id);
             self.modules[id].redirect(f, arity, inherited, to, &self.atoms);
+            // Its operations are made again, and those in machine code do not belong to them.
+            for i in 0..self.procs.len() {
+                let p = &mut self.procs[i];
+                p.cp = p.cp.and_then(Return::plain);
+                for f in &mut p.frames { f.saved_cp = f.saved_cp.and_then(Return::plain); }
+            }
             self.code_version += 1;
         }
+    }
+
+    /// Whether a function is in Rust, and the one to call with no more: also for some that are in Erlang.
+    fn find_bif(&mut self, (m, f, arity): (AtomId, AtomId, usize)) -> (bool, Option<kylix_bif::Direct>) {
+        let (native, module, function) = (kylix_bif::is_native(self, m, f, arity), self.atoms.get(m), self.atoms.get(f));
+        (native, if native { kylix_bif::direct(module, function, arity) } else if self.replaced(m, f, arity) { None } else { kylix_bif::quick(module, function, arity) })
     }
 
     /// Whether a helper replaces M:F/A.
@@ -8347,10 +8369,8 @@ impl Vm {
                         if HOW < ONE && (l.version != self.code_version || l.bif.is_none()) { slow!(); }
                         if l.version != self.code_version {
                             let (m, f, arity) = self.modules[mod_id].imports[o.a() as usize];
-                            l = Link { version: self.code_version, module: 0, label: 0, op: std::ptr::null(), bif: None };
-                            let native = kylix_bif::is_native(self, m, f, arity);
-                            if native { l.bif = kylix_bif::direct(self.atoms.get(m), self.atoms.get(f), arity); }
-                            else if !self.replaced(m, f, arity) { l.bif = kylix_bif::quick(self.atoms.get(m), self.atoms.get(f), arity); }
+                            let (native, bif) = self.find_bif((m, f, arity));
+                            l = Link { version: self.code_version, module: 0, label: 0, op: std::ptr::null(), bif };
                             let found = if native { None } else { self.resolve_export(m, f, arity) };
                             if let Some((id, label)) = found {
                                 l.module = id as u32;
@@ -8764,7 +8784,7 @@ mod jit {
         after: u8,
         seen: HashMap<(usize, u32), u8>,
         pub pieces: Vec<Piece>,
-        region: usize, used: usize, size: usize,
+        pub region: usize, used: usize, size: usize,
         ends: Ends,
         /// The shared pieces that are there, and where.
         shared: HashMap<Shared, usize>,
@@ -8856,7 +8876,7 @@ mod jit {
     fn helper(code: u8) -> Option<Help> {
         macro_rules! of { ($($d:ident)*) => { match code { $(x if x == Do::$d as u8 => Some(help::<{ Do::$d as u8 }> as Help),)* _ => None } }; }
         of!(Add Sub AddInt Swap IsBool IsBinary EqNum NeNum Eq Ne Lt Ge Trim GetHead GetTail PutTuple SetElements MakeFun PutMap GetMap GetMaps Bif1 Bif2 This Peek PeekNext Accept
-            Mul And Or Xor MakeBin BinStart BinInt BinPart BinSkip BinString BinEnd BinRest BinUtf8 BinPosition BinSeek BinNeed BinIs CallExt Send PutList)
+            Mul And Or Xor MakeBin BinStart BinInt BinPart BinSkip BinString BinEnd BinRest BinUtf8 BinPosition BinSeek BinNeed BinIs CallExt Send)
     }
 
     const NONE: u32 = u32::MAX;
@@ -8877,7 +8897,9 @@ mod jit {
     /// A piece that is not copied each time, but called: its place in the table, and what the VM has for it.
     type Shared = (u16, u8, Other);
 
-    struct Maker<'a> { t: &'a Tables, base: usize, buf: Vec<u8>, fails: Vec<(usize, u32)>, slow: Vec<(usize, u32, Other)>, op: u32, ends: Ends, shared: Vec<(usize, Shared)>, ops: u64 }
+    struct Maker<'a> { t: &'a Tables, base: usize, buf: Vec<u8>, fails: Vec<(usize, u32)>, slow: Vec<(usize, u32, Other)>, op: u32, ends: Ends, shared: Vec<(usize, Shared)>, ops: u64,
+        /// Return addresses, and the operations that they go to.
+        backs: Vec<(usize, u32)>, region: usize }
 
     /// The small ones that all use: back to the interpreter for one operation or for good, and where a piece that was
     /// called goes when it ends, when its test fails, and for these two.
@@ -8913,6 +8935,16 @@ mod jit {
         fn slow(&mut self, other: Other) { self.buf.push(0xe9); self.slow.push((self.buf.len(), self.op, other)); self.buf.extend([0; 4]); }
         /// The operation goes in r9, for who does not have it in its holes.
         fn this(&mut self, op: u32) { self.buf.extend([0x49, 0xb9]); self.buf.extend((self.ops + op as u64 * std::mem::size_of::<Op>() as u64).to_le_bytes()); }
+        /// Put in the process where the call that comes now returns to: mov r10, word; mov [rdx + cp], r10.
+        fn back(&mut self, op: usize, mod_id: usize, pc: usize) {
+            self.buf.extend([0x49, 0xba]);
+            self.backs.push((self.buf.len(), op as u32));
+            self.buf.extend(Return::to(mod_id, pc).unwrap().0.get().to_le_bytes());
+            self.buf.extend([0x4c, 0x89, 0x92]);
+            self.buf.extend((std::mem::offset_of!(Process, cp) as u32).to_le_bytes());
+        }
+        /// Go to other machine code that is there.
+        fn go(&mut self, to: usize) { self.buf.push(0xe9); let d = to as i64 - (self.base + self.buf.len()) as i64 - 4; self.buf.extend((d as i32).to_le_bytes()); }
         /// Call a shared piece, or jump to it if nothing comes back.
         fn share(&mut self, family: &str, index: usize, with: u8, other: Other, back: bool) {
             self.this(self.op);
@@ -9011,7 +9043,7 @@ mod jit {
                 if region.abs_diff(near) > 1 << 30 { return; }
                 (self.region, self.size) = (region, size);
             }
-            let mut m = Maker { t: &t, base: self.region, buf: vec![], fails: vec![], slow: vec![], op: 0, ends: Ends::default(), shared: vec![], ops: 0 };
+            let mut m = Maker { t: &t, base: self.region, buf: vec![], fails: vec![], slow: vec![], op: 0, ends: Ends::default(), shared: vec![], ops: 0, backs: vec![], region: self.region };
             let mut e = Ends::default();
             for (name, to) in [("leave", &mut e.leave), ("one", &mut e.one), ("out", &mut e.out)] { *to = m.base + m.buf.len(); m.put(name, 0, Fill::default()); }
             // clc; ret, stc; ret and two of add rsp, 8; jmp.
@@ -9076,6 +9108,14 @@ mod jit {
         /// Make the machine code of a function.
         fn make(&mut self, mod_id: usize, piece: usize) -> Option<()> {
             if self.jit.pieces.len() >= 1 << 15 { return None; }
+            // What is a BIF is called in another way.
+            let version = self.code_version;
+            let c = self.modules[mod_id].compact.as_deref()?;
+            let calls: Vec<_> = c.pieces.get(piece)?.iter().filter(|o| o.code == Do::CallExt && c.links[o.c as usize].get().version != version).map(|o| (o.a as usize, o.c as usize)).collect();
+            for (import, link) in calls {
+                let (native, bif) = self.find_bif(self.modules[mod_id].imports[import]);
+                if native || bif.is_some() { self.modules[mod_id].compact.as_deref()?.links[link].set(Link { version, module: 0, label: 0, op: std::ptr::null(), bif }); }
+            }
             let c = self.modules[mod_id].compact.as_deref_mut()?;
             let ops: Box<[Op]> = c.pieces.get(piece)?.clone();
             let n = ops.len();
@@ -9095,7 +9135,7 @@ mod jit {
             let first = (0..n).find(|i| ops[*i].code != Do::Slow)?;
             entry[first] = true;
             let number = (j.pieces.len() as u64) << 48;
-            let mut m = Maker { t, base: j.region + j.used, buf: vec![], fails: vec![], slow: vec![], op: 0, ends: j.ends, shared: vec![], ops: ops.as_ptr() as u64 | number };
+            let mut m = Maker { t, base: j.region + j.used, buf: vec![], fails: vec![], slow: vec![], op: 0, ends: j.ends, shared: vec![], ops: ops.as_ptr() as u64 | number, backs: vec![], region: j.region };
             let (mut at, mut kept): (Vec<u32>, Vec<Box<Term>>) = (vec![NONE; n], vec![]);
             // The registers known to have what needs no counting.
             let mut plain = Live::default();
@@ -9104,6 +9144,8 @@ mod jit {
                 let o = ops[i];
                 if !(entry[i] || target[i] || i > 0 && reached[i - 1]) { i += 1; continue; }
                 if entry[i] || target[i] { plain = Live::default(); }
+                // Where a call returns to is in units of 16 bytes.
+                if entry[i] { while m.buf.len() % 16 != 0 { m.buf.push(0x90); } }
                 at[i] = m.buf.len() as u32;
                 m.op = i as u32;
                 // Whether the next one follows, and what an operand is.
@@ -9200,7 +9242,7 @@ mod jit {
                     }
                     Do::GetHead | Do::GetTail if register(o.a()) => {
                         let a = y(o.a()) + if o.a() & LAST != 0 { 2 } else { 0 };
-                        m.share(if o.code == Do::GetHead { "get_head" } else { "get_tail" }, a * 2 + y(o.c), 0, Other::Help(o.code as u8, false), true);
+                        m.share(if o.code == Do::GetHead { "get_head" } else { "get_tail" }, a * 2 + y(o.c), 0, Other::One, true);
                         if o.a() & LAST != 0 { set(&mut plain, o.a(), true); }
                         set(&mut plain, o.c, false);
                     }
@@ -9218,7 +9260,7 @@ mod jit {
                     }
                     Do::PutList => {
                         let kind = |o: Operand| if o & 3 == IN_K { 6 } else { y(o) + if is_plain(&plain, o) { 2 } else if o & LAST != 0 { 4 } else { 0 } };
-                        m.share("put_list", (kind(o.a()) * 7 + kind(o.b)) * 2 + y(o.c), 0, Other::Help(o.code as u8, false), true);
+                        m.share("put_list", (kind(o.a()) * 7 + kind(o.b)) * 2 + y(o.c), 0, Other::One, true);
                         for r in [o.a(), o.b] { if register(r) && r & LAST != 0 { set(&mut plain, r, true); } }
                         set(&mut plain, o.c, false);
                     }
@@ -9254,13 +9296,19 @@ mod jit {
                             m.op = first as u32;
                             f.other = Other::Leave;
                             m.put("again", 0, f);
-                        } else if known.is_null() {
-                            // The first time the interpreter finds it, and leaves it in the operation.
-                            m.share("call_late", match o.code { Do::Call => 0, Do::CallOnly => 1, _ => 2 }, 0, Other::One, false);
                         } else {
-                            f.q = [known as u64, mod_id as u64, o.pc() as u64 + 1, mod_id as u64, 0, 0];
-                            if o.code == Do::CallLast { m.share("deallocate", 0, 0, Other::One, true); }
-                            m.put("call", (o.code != Do::Call) as usize, f);
+                            // SAFETY: as above.
+                            let native = if itself { None } else if !known.is_null() && unsafe { (*known).code } == Do::Native { Some(unsafe { (*known).native() }) } else { None };
+                            if itself || native.is_some() { m.put("count", 0, Fill { other: Other::Leave, ..f }); }
+                            if o.code == Do::Call { m.back(i + 1, mod_id, o.pc() + 1); }
+                            if o.code == Do::CallLast && !known.is_null() { m.share("deallocate", 0, 0, Other::One, true); }
+                            if itself { m.jump(first as u32); } else if let Some(to) = native { m.go(to); } else if known.is_null() {
+                                // The first time the interpreter finds it, and leaves it in the operation.
+                                m.share("call_late", match o.code { Do::Call => 0, Do::CallOnly => 1, _ => 2 }, 0, Other::One, false);
+                            } else {
+                                f.q = [known as u64, mod_id as u64, 0, 0, 0, 0];
+                                m.put("call", 0, f);
+                            }
                         }
                         follows = false;
                     }
@@ -9269,12 +9317,13 @@ mod jit {
                         if l.version == self.code_version && l.bif.is_some() {
                             m.help(if o.flag == 2 { 4 } else { 0 }, o.code, Other::One, NONE);
                         } else {
-                            // It may turn out to be a BIF.
-                            m.share("call_other", o.flag as usize, 0, Other::Help(o.code as u8, false), false);
+                            if o.flag == 0 { m.back(i + 1, mod_id, o.b as usize + 1); }
+                            m.share("call_other", o.flag as usize, 0, Other::One, false);
                             follows = o.flag != 0;
                         }
                     }
                     Do::CallFun if register(o.a()) => {
+                        if o.flag == 0 { m.back(i + 1, mod_id, o.b as usize + 1); }
                         m.share("call_fun", y(o.a()) * 3 + o.flag as usize, 0, Other::One, false);
                         // After a BIF.
                         follows = o.flag != 0;
@@ -9334,6 +9383,13 @@ mod jit {
                 if at[to as usize] != NONE { m.patch(from, at[to as usize] as usize); } else { m.slow.push((from, to, Other::Leave)); }
                 true
             };
+            for (from, to) in std::mem::take(&mut m.backs) {
+                let to = at[to as usize];
+                if to == NONE { continue; }
+                let native = ((m.base + to as usize - m.region) / 16) as u64;
+                let word = u64::from_le_bytes(m.buf[from..from + 8].try_into().unwrap()) | native << 42;
+                m.buf[from..from + 8].copy_from_slice(&word.to_le_bytes());
+            }
             for (from, to) in std::mem::take(&mut m.fails) { if !goes(&mut m, from, to) { return None; } }
             let mut done: HashMap<(u32, Other), usize> = HashMap::new();
             while let Some((from, op, other)) = m.slow.pop() {
@@ -9345,8 +9401,7 @@ mod jit {
                         // What it does not know either goes to the interpreter, and what comes next supposes the result
                         // that it gives.
                         let to = if test { index(op as usize, ops[op as usize].jump()) as u32 } else { NONE };
-                        let how = if ops[op as usize].code == Do::CallExt && ops[op as usize].flag == 2 { 4 } else { test as usize };
-                        m.share("help", how, code, Other::Leave, true);
+                        m.share("help", test as usize, code, Other::Leave, true);
                         if test { m.buf.extend([0x0f, 0x82]); let from = m.buf.len(); m.buf.extend([0; 4]); goes(&mut m, from, to); }
                         m.buf.push(0xe9);
                         let from = m.buf.len();
@@ -9801,13 +9856,23 @@ mod jit {
             (*$vm).jit.budget = budget;
             return op
         }}; }
+        /// The machine code where a call returns to, from the start of the region, or 0.
         #[inline(always)]
-        unsafe fn set_cp(p: *mut Process, m: usize, pc: usize) {
-            (*p).cp = Return::to(m, pc);
-        }
+        unsafe fn native(cp: Option<Return>) -> usize { (std::mem::transmute::<Option<Return>, u64>(cp) >> 42 << 4) as usize }
         piece!(op_return [LEAVE] |x, y, p, budget, vm, z| {
             // The last function of all has nowhere to return to, and code that was replaced has to be prepared again.
             let frames = &(*p).frames;
+            if LEAVE == 0 && native((*p).cp) != 0 {
+                let to = (*vm).jit.region + native((*p).cp);
+                (*p).cp = None;
+                return std::mem::transmute::<usize, Code>(to)(x, y, p, budget, vm, z)
+            }
+            if LEAVE == 1 && native((*frames.as_ptr().add(frames.len() - 1)).saved_cp) != 0 {
+                y = free_frame(p);
+                let to = (*vm).jit.region + native((*p).cp);
+                (*p).cp = None;
+                return std::mem::transmute::<usize, Code>(to)(x, y, p, budget, vm, z)
+            }
             let cp = if LEAVE == 1 { &(*frames.as_ptr().add(frames.len() - 1)).saved_cp } else { &(*p).cp };
             let Some((m, pc)) = cp.map(Return::at) else { slow!() };
             let Some(c) = &(*(&(*vm).modules).as_ptr().add(m)).compact else { slow!() };
@@ -9827,7 +9892,18 @@ mod jit {
                 let from = at::<A>(x, y, o.a());
                 let Some(words) = cell(Term::load(from), Term::load(x)) else { slow!() };
                 let frames = &(*p).frames;
-                let Some((m2, pc)) = (*frames.as_ptr().add(frames.len() - 1)).saved_cp.map(Return::at) else { slow!() };
+                let cp = (*frames.as_ptr().add(frames.len() - 1)).saved_cp;
+                if native(cp) != 0 && budget > 1 {
+                    take::<A>(from);
+                    let l = make_cell(words);
+                    Term::store(x, l);
+                    y = free_frame(p);
+                    let to = (*vm).jit.region + native(cp);
+                    if to == here { budget -= 1; continue; }
+                    (*p).cp = None;
+                    return std::mem::transmute::<usize, Code>(to)(x, y, p, budget, vm, z)
+                }
+                let Some((m2, pc)) = cp.map(Return::at) else { slow!() };
                 let Some(c) = &(*(&(*vm).modules).as_ptr().add(m2)).compact else { slow!() };
                 take::<A>(from);
                 let l = make_cell(words);
@@ -9843,27 +9919,31 @@ mod jit {
         });
         family!(kx_f_put_lists, 4, [op_put_lists::<X>, op_put_lists::<Y>, op_put_lists::<XL>, op_put_lists::<YL>]);
 
-        // 0 is a call, 1 the last one of the function and 2 the same with a frame to give back.
-        piece!(op_call [HOW] |x, y, p, budget, vm, z| {
-            if HOW == 0 { set_cp(p, q!(KX_Q3) as usize, q!(KX_Q2) as usize); }
-            go!(q!(KX_Q0) as *const Op, q!(KX_Q1) as usize, x, y, p, budget - 1, vm)
+        // Where a call returns to is already in the process, but for the interpreter it is not there yet: a BIF that fails
+        // would show it twice.
+        piece!(op_call [] |x, y, p, budget, vm, z| { go!(q!(KX_Q0) as *const Op, q!(KX_Q1) as usize, x, y, p, budget - 1, vm) });
+        family!(kx_f_call, 1, [op_call]);
+        // Before one that goes to machine code. With no reductions left, the interpreter does it all.
+        piece!(op_count [] |x, y, p, budget, vm, z| {
+            if budget == 1 { slow!() }
+            budget -= 1;
+            next!()
         });
-        family!(kx_f_call, 2, [op_call::<0>, op_call::<1>]);
+        family!(kx_f_count, 1, [op_count]);
         piece!(op_call_late [HOW] |x, y, p, budget, vm, z| {
             let (o, m) = (this(z), module_of(vm, z));
             let to = o.known();
-            if to.is_null() { slow!() }
+            if to.is_null() { if HOW == 0 { (*p).cp = None; } slow!() }
             let y = if HOW == 2 { free_frame(p) } else { y };
-            if HOW == 0 { set_cp(p, m, o.pc() + 1); }
             go!(to, m, x, y, p, budget - 1, vm)
         });
         family!(kx_f_call_late, 3, [op_call_late::<0>, op_call_late::<1>, op_call_late::<2>]);
+        // 0 is a call, 1 the last one of the function and 2 the same with a frame to give back.
         piece!(op_call_other [HOW] |x, y, p, budget, vm, z| {
             let (o, m) = (this(z), module_of(vm, z));
             let l = &*(*(&code_of(vm, m).links).as_ptr().add(o.c as usize)).as_ptr();
-            if l.version != (*vm).code_version || l.op.is_null() { slow!() }
+            if l.version != (*vm).code_version || l.op.is_null() { if HOW == 0 { (*p).cp = None; } slow!() }
             let y = if HOW == 2 { free_frame(p) } else { y };
-            if HOW == 0 { set_cp(p, m, o.b as usize + 1); }
             go!(l.op, l.module as usize, x, y, p, budget - 1, vm)
         });
         family!(kx_f_call_other, 3, [op_call_other::<0>, op_call_other::<1>, op_call_other::<2>]);
@@ -9875,14 +9955,15 @@ mod jit {
         });
         family!(kx_f_again, 1, [op_again]);
         piece!(op_call_fun [A, HOW] |x, y, p, budget, vm, z| {
+            macro_rules! leave { () => {{ if HOW == 0 { (*p).cp = None; } slow!() }}; }
             let (o, m) = (this(z), module_of(vm, z));
             let f = Term::load(at::<A>(x, y, o.a()));
             let l = &*(*(&code_of(vm, m).links).as_ptr().add(o.c as usize)).as_ptr();
-            if f[0] as u8 != kind::FUN || l.version != (*vm).code_version { slow!() }
-            let Term::Fun(fun) = &*(&raw const f as *const Term) else { slow!() };
+            if f[0] as u8 != kind::FUN || l.version != (*vm).code_version { leave!() }
+            let Term::Fun(fun) = &*(&raw const f as *const Term) else { leave!() };
             // The one that this place called before.
-            let FunVal::Local { code, entry_label, arity, env, .. } = &**fun else { slow!() };
-            if l.module != *code as u32 || l.label != *entry_label as u32 || l.label == 0 || *arity != o.n as usize || env.len() > 4 { slow!() }
+            let FunVal::Local { code, entry_label, arity, env, .. } = &**fun else { leave!() };
+            if l.module != *code as u32 || l.label != *entry_label as u32 || l.label == 0 || *arity != o.n as usize || env.len() > 4 { leave!() }
             if !env.is_empty() {
                 // What it has inside goes after the arguments, maybe over the fun.
                 let (mut from, n) = (env.as_ptr(), env.len());
@@ -9898,7 +9979,6 @@ mod jit {
                 release(f);
             }
             let y = if HOW == 2 { free_frame(p) } else { y };
-            if HOW == 0 { set_cp(p, m, o.b as usize + 1); }
             go!(l.op, l.module as usize, x, y, p, budget - 1, vm)
         });
         family!(kx_f_call_fun, 6, [op_call_fun::<0, 0>, op_call_fun::<0, 1>, op_call_fun::<0, 2>, op_call_fun::<1, 0>, op_call_fun::<1, 1>, op_call_fun::<1, 2>]);
