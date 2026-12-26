@@ -60,7 +60,8 @@ run(Wanted) ->
         {raw_files, fun test_raw_files/0},
         {binary_growth, fun test_binary_growth/0},
         {fun_targets, fun test_fun_targets/0},
-        {machine_code, fun test_machine_code/0}
+        {machine_code, fun test_machine_code/0},
+        {bits_and_calls, fun test_bits_and_calls/0}
     ],
     Tests = [Test || {Name, _} = Test <- All, Wanted(atom_to_list(Name))],
     lists:foreach(
@@ -283,6 +284,76 @@ test_official_registers() ->
         Reversed = kylix_off:many(list_to_tuple(Many))
      end || _ <- lists:seq(1, 200)],
     ok.
+
+%% Bits from any place, texts, tables, ranges, equality and calls whose fun changes: the same answers as by other
+%% means, and many times, so that it is machine code.
+test_bits_and_calls() ->
+    Bytes = << <<(X * 37 band 255)>> || <<X>> <= list_to_binary(lists:seq(0, 199)) >>,
+    Number = binary:decode_unsigned(Bytes),
+    %% The bits From to From + N, by arithmetic.
+    Bits = fun(From, N) -> (Number bsr (1600 - From - N)) band ((1 bsl N) - 1) end,
+    [begin
+        <<_:Skip, Rest/bits>> = Bytes,
+        Parts = [Bits(Skip, 3), Bits(Skip + 3, 13), Bits(Skip + 16, 1), Bits(Skip + 17, 31), Bits(Skip + 48, 56), Bits(Skip + 104, 63),
+            Bits(Skip + 167, 8)],
+        Parts = bc_read(Rest),
+        [] = bc_read(<<Rest:174/bits>>),
+        Sum = lists:sum([Bits(At, 6) || At <- lists:seq(Skip, 1600 - 6, 6)]),
+        Sum = bc_six(Rest, 0)
+     end || Skip <- lists:seq(0, 17), _ <- lists:seq(1, 30)],
+    [begin
+        A = -N, B = N * 1234567, C = N bsl 60,
+        <<Whole:200>> = bc_write(A, B, C),
+        Whole = lists:foldl(fun({V, Size}, Acc) -> Acc bsl Size bor (V band ((1 bsl Size) - 1)) end, 0,
+            [{A, 7}, {B, 63}, {C, 63}, {A, 1}, {B, 40}, {A, 26}]),
+        <<"abc", Whole:200>> = bc_append(<<"abc">>, A, B, C),
+        {'EXIT', {badarg, _}} = (catch bc_append(<<"abc">>, A, x, C))
+     end || N <- lists:seq(1, 300)],
+    Text = lists:flatten(lists:duplicate(50, "a é € 𝄞 z")),
+    [Text = bc_text(unicode:characters_to_binary(Text), []) || _ <- lists:seq(1, 20)],
+    {bad, <<255, "x">>} = bc_text(<<"ab", 255, "x">>, []),
+    [begin
+        $c = bc_table(3), "list" = bc_table(5),
+        [{'EXIT', {badarg, _}} = (catch bc_table(I)) || I <- [0, 6, -1, x, 1.0, 1 bsl 70]]
+     end || _ <- lists:seq(1, 300)],
+    Values = [-1, 0, 5, 255, 256, 16#10FFFF, 16#110000, 1 bsl 80, -1 bsl 80, 5.0, a, [], "x", {}],
+    Kinds = [out, byte, byte, byte, char, char, out, out, out, out, out, out, out, out],
+    [Kinds = [bc_range(V) || V <- Values] || _ <- lists:seq(1, 300)],
+    Terms = [a, b, [], {}, "x", <<>>, #{}, 0, 1.0, 1 bsl 80, self(), {a}, make_ref()],
+    [[begin R = I =:= J, R = bc_same(X, Y), R = not bc_other(X, Y) end || {I, X} <- lists:enumerate(Terms), {J, Y} <- lists:enumerate(Terms)]
+        || _ <- lists:seq(1, 30)],
+    Funs = [fun(X) -> X end, fun bc_range/1, fun(X) -> {X, Text} end, fun erlang:abs/1]
+        ++ [bc_with(list_to_tuple(lists:seq(1, N))) || N <- [1, 5, 9]],
+    [[5, byte, {5, Text}, 5, 6, 20, 50] = [bc_call(F, 5) || F <- Funs] || _ <- lists:seq(1, 300)],
+    {'EXIT', {{badarity, _}, _}} = (catch bc_call(fun bc_same/2, 5)),
+    {'EXIT', {{badfun, 7}, _}} = (catch bc_call(7, 5)),
+    [begin
+        M = bc_pick(#{a => N, 7 => seven, "k" => list, b => [N]}),
+        {N, seven, list, none} = M
+     end || N <- lists:seq(1, 300)],
+    ok.
+
+bc_read(<<A:3, B:13, C:1, D:31, E:56, F:63, G:8, _/bits>>) -> [A, B, C, D, E, F, G];
+bc_read(_) -> [].
+bc_six(<<A:6, R/bits>>, Sum) -> bc_six(R, Sum + A);
+bc_six(_, Sum) -> Sum.
+bc_write(A, B, C) -> <<A:7, B:63, C:63, A:1, B:40, A:26>>.
+bc_append(Bin, A, B, C) -> <<Bin/binary, A:7, B:63, C:63, A:1, B:40, A:26>>.
+bc_text(<<C/utf8, R/binary>>, L) -> bc_text(R, [C | L]);
+bc_text(<<>>, L) -> lists:reverse(L);
+bc_text(R, _) -> {bad, R}.
+bc_table(I) -> element(I, {$a, $b, $c, {d}, "list"}).
+bc_range(X) when is_integer(X, 0, 255) -> byte;
+bc_range(X) when erlang:is_integer(X, 0, 16#10FFFF) -> char;
+bc_range(_) -> out.
+bc_same(X, Y) -> if X =:= Y -> true; true -> false end.
+bc_other(X, Y) -> X =/= Y.
+bc_call(F, X) -> R = F(X), R.
+bc_with({A}) -> fun(X) -> X + A end;
+bc_with({A, B, C, D, E}) -> fun(X) -> X + A + B + C + D + E end;
+bc_with({A, B, C, D, E, F, G, H, I}) -> fun(X) -> X + A + B + C + D + E + F + G + H + I end.
+bc_pick(M) -> {bc_key(a, M), bc_key(7, M), bc_key("k", M), bc_key(zz, M)}.
+bc_key(K, M) -> case M of #{K := V} -> V; #{} -> none end.
 
 test_comprehension_scope() ->
     {[13, 14], [13], <<13, 14>>, [{13, 13}], #{3 := 13}} = scope([3, 4], unused, 10),

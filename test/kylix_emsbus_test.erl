@@ -3,7 +3,7 @@
 %%% 1. Runs the UNMODIFIED `./build.sh` (rebar3) of erlangMS/ems-bus
 %%%    through `bin/kylix-run` (drop-in compile shim backed by Kylix Stage 2).
 %%% 2. Audits EVERY generated .beam in test/projects/erlangms/ems-bus/_build to prove
-%%%    100% have compile_info {version, "kylix-1.0.3"} (zero erlc usage).
+%%%    100% have compile_info {version, "kylix-1.0.4"} (zero erlc usage).
 %%% 3. Boots ems-bus from test/projects/erlangms/ems-bus/_build/default/lib/*/ebin (exact
 %%%    same paths as start.sh) and verifies live HTTP 200 OK & 404 JSON.
 %%%-------------------------------------------------------------------
@@ -40,13 +40,13 @@ run() ->
     NonKylix = lists:filtermap(fun(F) ->
         {ok, {Mod, [{compile_info, Info}]}} = beam_lib:chunks(F, [compile_info]),
         case proplists:get_value(version, Info) of
-            "kylix-1.0.3" -> false;
+            "kylix-1.0.4" -> false;
             Other -> {true, {Mod, Other, F}}
         end
     end, Beams),
     case NonKylix of
         [] ->
-            io:format("PASS (~p/~p beams stamped \"kylix-1.0.3\")~n",
+            io:format("PASS (~p/~p beams stamped \"kylix-1.0.4\")~n",
                       [length(Beams), length(Beams)]);
         _ ->
             io:format("FAIL (~p non-Kylix beams found)~n        ~p~n",

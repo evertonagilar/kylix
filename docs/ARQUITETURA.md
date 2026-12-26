@@ -226,7 +226,7 @@ O assembler converte as instruções em bytes. O arquivo é um contêiner IFF: u
 | `Attr`, `CInf` | Atributos do módulo e informações de compilação |
 | `Recs` | Definições de records nativos (EEP-79) |
 
-A saída é **determinística**: o mesmo fonte sempre gera os mesmos bytes. Os testes de bootstrap dependem disso. O campo `CInf` registra `{version, "kylix-1.0.3"}`, útil para conferir quem compilou um arquivo.
+A saída é **determinística**: o mesmo fonte sempre gera os mesmos bytes. Os testes de bootstrap dependem disso. O campo `CInf` registra `{version, "kylix-1.0.4"}`, útil para conferir quem compilou um arquivo.
 
 O compilador também aceita arquivos `.S`, com instruções BEAM escritas à mão, usados para o módulo `prim_eval` do OTP.
 
@@ -808,7 +808,7 @@ O custo depende do que uma operação usa, e não do tamanho dos dados. Quando e
 
 ### 7.6 Código de máquina: o JIT
 
-A versão 1.0.3 traz um JIT do tipo [copy-and-patch](https://arxiv.org/abs/2011.13127), a técnica que o CPython 3.13 também usa. A VM não sabe montar instruções do processador. Ela copia peças prontas, uma por operação, e preenche os números que faltam.
+A VM tem, desde a versão 1.0.3, um JIT do tipo [copy-and-patch](https://arxiv.org/abs/2011.13127), a técnica que o CPython 3.13 também usa. A VM não sabe montar instruções do processador. Ela copia peças prontas, uma por operação, e preenche os números que faltam.
 
 ```mermaid
 flowchart LR
@@ -1030,7 +1030,7 @@ Antes dela, o mesmo `rustc` compila só as peças do JIT (estágio `rust`), e o 
 As bibliotecas de `lib/` ficam fora do bootstrap. O `make otp` as põe na árvore como a aplicação `kylix`, nesta ordem:
 
 1. Compila com o stage 2 o tradutor que o bootstrap deixou em `build/erl/kylix_ks.erl`.
-2. Com ele, traduz os outros `.ks` para Erlang. Os dois ficam em `build/otp/lib/kylix-1.0.3/src`, e os testes no Erlang oficial usam o `.erl` de lá.
+2. Com ele, traduz os outros `.ks` para Erlang. Os dois ficam em `build/otp/lib/kylix-1.0.4/src`, e os testes no Erlang oficial usam o `.erl` de lá.
 3. Confere o Erlang com o compilador oficial. O `kylix_beam:compile_file/2` só gera código e não aponta, por exemplo, uma variável insegura.
 4. Compila com o stage 2, primeiro `kylix_grammar`, que o `kylix_template` usa ao ser compilado.
 
