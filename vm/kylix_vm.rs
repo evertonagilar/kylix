@@ -4267,7 +4267,7 @@ fn op_arity(op: u8) -> Result<usize, String> {
 fn decode_literals(chunk: &[u8], atoms: &mut AtomTable) -> Result<Vec<Term>, String> {
     if chunk.is_empty() { return Ok(vec![]); }
     let raw;
-    let data = if read_u32_be(chunk, 0) == 0 { &chunk[4..] } else { raw = zlib_nif::uncompress(&chunk[4..])?.0; &raw[..] };
+    let data = if read_u32_be(chunk, 0) == 0 { &chunk[4..] } else { raw = zlib_nif::uncompress(&chunk[4..], usize::MAX)?.0; &raw[..] };
     let mut p = 4;
     (0..read_u32_be(data, 0)).map(|_| {
         let size = read_u32_be(data, p) as usize;
@@ -11237,7 +11237,7 @@ pub mod bundle {
         if size as u64 > exe.metadata()?.len() { return Err(io::ErrorKind::InvalidData.into()); }
         let mut data = vec![0; size];
         exe.read_exact_at(&mut data, at)?;
-        uncompress(&data).map(|d| d.0).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        uncompress(&data, usize::MAX).map(|d| d.0).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
     fn missing() -> io::Error { io::Error::from_raw_os_error(2) }

@@ -1275,7 +1275,7 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             }
             let term = match &args[0] {
                 Term::Bin(b) if valid && b.bit_len() % 8 == 0 =>
-                    EtfReader { data: &b.to_bytes_aligned(), at: 0, atoms: &mut vm.atoms, modules: &vm.modules, safe }.read_all(),
+                    EtfReader { data: &b.aligned(), at: 0, atoms: &mut vm.atoms, modules: &vm.modules, safe }.read_all(),
                 _ => None,
             };
             match term {
@@ -3272,7 +3272,7 @@ impl EtfReader<'_> {
         if self.data.get(1) != Some(&80) { return Some((self.term()?, self.at)); }
         self.at = 2;
         let size = self.int()?;
-        let (data, used) = zlib_nif::uncompress(self.data.get(self.at..)?).ok()?;
+        let (data, used) = zlib_nif::uncompress(self.data.get(self.at..)?, size).ok()?;
         let end = self.at + used;
         if data.len() != size { return None; }
         let term = EtfReader { data: &data, at: 0, atoms: self.atoms, modules: self.modules, safe: self.safe }.term()?;
@@ -4858,7 +4858,7 @@ fn beam_chunk<'a>(bytes: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
 fn prepare_loading(vm: &mut Vm, module: &Term, code: &Term) -> Result<Term, Exc> {
     let (Term::Atom(name), Term::Bin(code)) = (module, code) else { return Err(vm.make_error("badarg")) };
     let mut bytes = code.to_bytes_aligned();
-    if bytes.starts_with(&[0x1f, 0x8b]) { if let Ok((b, _)) = zlib_nif::uncompress(&bytes) { bytes = b; } }
+    if bytes.starts_with(&[0x1f, 0x8b]) { if let Ok((b, _)) = zlib_nif::uncompress(&bytes, usize::MAX) { bytes = b; } }
     let loaded = if beam_chunk(&bytes, b"Code").is_some() { load_beam_bytes(&bytes, &mut vm.atoms).ok() } else { None };
     let Some(loaded) = loaded.filter(|m| m.name == *name) else {
         return Ok(Term::tuple(vec![Term::Atom(vm.intern("error")), Term::Atom(vm.intern("badfile"))]));
@@ -5654,9 +5654,9 @@ pub mod zlib_nif {
         io.out
     }
 
-    /// Decompress data with a zlib or gzip header. Also returns the number of bytes used.
-    pub fn uncompress(data: &[u8]) -> Result<(Vec<u8>, usize), String> {
-        let mut io = Io { input: data, pos: 0, out: vec![], room: usize::MAX };
+    /// Decompress data with a zlib or gzip header, and stop if it has more than `most` bytes. Also returns the number of bytes used.
+    pub fn uncompress(data: &[u8], most: usize) -> Result<(Vec<u8>, usize), String> {
+        let mut io = Io { input: data, pos: 0, out: vec![], room: most.saturating_add(1) };
         match Inflate::new(47).unwrap().run(&mut io) {
             Code::StreamEnd => Ok((io.out, io.pos)),
             _ => Err("invalid compressed data".into()),
