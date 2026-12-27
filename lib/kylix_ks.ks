@@ -314,29 +314,83 @@ grammar_transform(Forms) ->
 %% It becomes -route([{"/", [get, post], index}]) after -module, and a
 %% clause that is not for all the methods of its function gets its own in
 %% the pattern. A clause without the word is for any of them, as in Erlang.
+%%
+%% index.before(Req) -> ... is the function 'index.before'/1, exported, that
+%% kylix_flash looks for.
 %% -------------------------------------------------------------------
 
 -define(METHODS, [get, post, put, patch, delete, head, options]).
 -define(IS_METHOD(M), (M =:= get orelse M =:= post orelse M =:= put orelse M =:= patch orelse M =:= delete orelse M =:= head orelse M =:= options)).
+
+-define(EVENTS, [before, 'after', close]).
 
 -type directive() :: none | {place(), Methods :: [atom()], Paths :: [string()]}.
 %% What is before the arguments, the arguments, the methods, the guard, and the rest from the arrow on.
 -type route_clause() :: {[element()], element(), directive(), [element()], [element()]}.
 
 -spec routes([[element()]]) -> [[element()]].
-routes(Forms) ->
+routes(Forms0) ->
+    Forms = Forms0.map(F -> event_names(F)),
+    Functions = functions(Forms),
+    Events = lists:usort([{list_to_atom(N ++ "." ++ E), Arity} || {F, Arity} <- Functions.keys(), [N, E] <- [string:split(atom_to_list(F), ".")], N !== ""]),
+    [event(E, At, Functions) || Forms !== Forms0, F <- Forms, [{atom, _, N} = Name, {group, {'(', _}, Args, _} | _] <- [skip(F)], E <- [{N, count(Args)}], E in Events, At <- [place(Name)]],
     Done = Forms.map(F -> route(F)),
     case [R || {_, {_, _, _, _} = R} <- Done] of
-        [] -> Forms;
+        [] when Events === []; Forms === Forms0 -> Forms;
         Routes ->
             Attributes = [{N, plain([G])} || F <- Forms, {N, _, G, _} <- [attribute(F)]],
             All = [1 || {compile, G} <- Attributes, {atom, _, export_all} <- G] !== [],
             Exports = lists:append([names(G) || {export, G} <- Attributes]),
             [All orelse {N, 1} in Exports orelse fail(At, "~ts/1 answers a route, and is not in -export", [atom(N)]) || {N, At, _, _} <- Routes],
             Types = [[". -type ", T, "() :: kylix_flash:", T, "()"] || T <- ["request", "response"], uses_type(Forms, list_to_atom(T))],
-            Text = io_lib:format(". -route(~0tp)", [[{P, Ms, N} || {N, _, Ms, Ps} <- Routes, P <- Ps]]),
+            Text = [[io_lib:format(". -route(~0tp)", [[{P, Ms, N} || {N, _, Ms, Ps} <- Routes, P <- Ps]]) || Routes !== []],
+                [[". -export([", lists:join(", ", [[atom(N), "/", integer_to_list(A)] || {N, A} <- Events]), "])"] || Events !== []]],
             [case attribute(F) of {module, _, _, _} -> lists:droplast(F) ++ [{raw, [Text, Types]}, lists:last(F)]; _ -> F end || {F, _} <- Done]
     end.
+
+%% index.before( at the beginning of a function, of its next clauses and of its -spec; and -after(f), that is a word of Erlang.
+-spec event_names([element()]) -> [element()].
+event_names(Form) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, Form),
+    case Rest of
+        [{'-', _} = M, {'after', At}, {group, {'(', _}, _, _} = G | T] -> Space ++ [M, event_atom('after', erl_anno:location(At)), G | T];
+        [{'-', _} = M, {atom, _, spec} = A | T] -> Space ++ [M, A | event_name(T)];
+        _ -> event_name(Form)
+    end.
+
+-spec event_name([element()]) -> [element()].
+event_name(Es) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, Es),
+    case Rest of
+        [{atom, _, N} = E, {'.', _}, K, {group, {'(', _}, _, _} = G | T] when element(1, K) === atom; element(1, K) === 'after' ->
+            Event = case K of {atom, _, A} -> A; _ -> 'after' end,
+            Event in ?EVENTS orelse fail(place(K), "there is no event ~ts: it is one of ~ts", [atom(Event), lists:join(", ", [atom_to_list(X) || X <- ?EVENTS])]),
+            Space ++ [event_atom(list_to_atom(atom_to_list(N) ++ "." ++ atom_to_list(Event)), place(E)), G | next_event_name(T)];
+        _ -> Es
+    end.
+
+-spec next_event_name([element()]) -> [element()].
+next_event_name(Es) ->
+    case lists:splitwith(E -> element(1, E) !== ';', Es) of
+        {Before, [Semi | T]} -> Before ++ [Semi | next_or_guard(T)];
+        {Before, []} -> Before
+    end.
+
+%% The ; may be of a guard, and what follows is not a head.
+-spec next_or_guard([element()]) -> [element()].
+next_or_guard(T) -> case event_name(T) of T -> next_event_name(T); Named -> Named end.
+
+-spec event_atom(atom(), place()) -> element().
+event_atom(A, At) -> {atom, erl_anno:set_text("'" ++ atom_to_list(A) ++ "'", erl_anno:new(At)), A}.
+
+-spec event({atom(), arity()}, place(), #{{atom(), arity()} => true}) -> ok.
+event({F, Arity}, At, Functions) ->
+    [Name, Event] = string:split(atom_to_list(F), "."),
+    Args = case Event of "before" -> 1; _ -> 2 end,
+
+    Arity === Args orelse fail(At, "~ts.~ts takes ~w argument~ts", [Name, Event, Args, [$s || Args !== 1]]),
+    {list_to_atom(Name), 1} in Functions orelse fail(At, "~ts.~ts is an event of ~ts/1, that is not here", [Name, Event, Name]),
+    ok.
 
 %% Whether a -spec or a -type has T() without a module, and T is not declared there.
 -spec uses_type([[element()]], atom()) -> boolean().

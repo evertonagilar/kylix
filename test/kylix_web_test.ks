@@ -1,6 +1,10 @@
 %% The routes beside their functions, and the methods of the request and of the answer. On Kylix and on the official Erlang.
 -module(kylix_web_test).
--export([run/0, index/1, item/1, health/1, near/1, only/1, given/1, page/1, me/1, enter/1, list/1, thing/1, old/1]).
+-export([run/0, index/1, item/1, health/1, near/1, only/1, given/1, page/1, me/1, enter/1, list/1, thing/1, old/1, gate/1, stamp/2, told/1, parts/1, slow/1]).
+-before(gate).
+-after(stamp).
+-errorhandler({410, gone}).
+-export([gone/1]).
 %% The attribute is the same thing, and a function may only take GET: it answers HEAD too.
 -route({"/old", [get], old}).
 -route({"/only", [get], only}).
@@ -37,12 +41,47 @@ list(Req) delete "/list" -> Req.reply(~"it goes").status(204).
 thing(Req) post "/size" -> Req.body().size().to_binary().
 old(Req) -> Req.url_for(item, #{id => 3, q => 1}).
 
+%% Events. Those of the module, that here only act on the requests that say so
+gate(Req) ->
+    case Req.header("x-gate") of
+        undefined -> ok;
+        ~"closed" -> {401, ~"closed"};
+        ~"abort" -> Req.abort(403);
+        ~"crash" -> error(oops);
+        More -> {ok, Req#{more => More}}
+    end.
+stamp(Response, Req) -> Req.header("x-stamp") === undefined ? Response : Response.add_header("X-Stamp", [integer_to_binary(Response.status), " ", Req?.more ?? "none"]).
+
+told(Req) get "/told" -> trace(told), [~"told ", Req.more].
+-spec told.before(request()) -> ok | {ok, request()} | response().
+told.before(#{query := #{~"stop" := _}}) -> trace(stop), {403, ~"stopped"};
+told.before(Req) when Req.path === ~"/told"; Req.path === ~"/none" -> trace(before), Req?.more === undefined ? {ok, Req#{more => ~"by before"}} : ok.
+told.after(Response, Req) -> trace('after'), Req.query?."crash" === undefined ? Response.add_header("X-Told", "1") : error(oops).
+told.close(Reason, Req) -> trace({Reason, Req.more}).
+
+%% A body in parts, that may fail or never end
+parts(#{query := Q}) get "/parts" -> kylix_flash:stream(part(1, Q?."how" ?? ~"end")).
+parts.close(Reason, Req) -> trace({Reason, Req.path}).
+part(3, ~"fail") -> fun() -> error(broken) end;
+part(3, ~"end") -> fun() -> done end;
+part(N, How) -> fun() -> timer:sleep(How === ~"long" ? 20 : 0), {integer_to_binary(N), part(N + 1, How)} end.
+
+slow(#{query := #{~"ms" := Ms}}) get "/slow" -> timer:sleep(Ms.to_integer()), ~"done".
+slow.close(Reason, _) -> trace({slow, Reason}).
+gone(Req) -> ~"gone ".then(T -> <<T/binary, (Req.path)/binary>>).
+
+trace(What) -> web_test ! {trace, What}.
+traces(Ms) -> receive {trace, W} -> [W | traces(Ms)] after Ms -> [] end.
+
+
 run() ->
     logger:set_primary_config(level, none),
+    register(web_test, self()),
     _ = file:make_dir("web"),
     ok = file:write_file("web/web.html", ~"<p>{{Name}}</p>"),
-    Failed = [begin io:format("  FAILED ~ts: ~tp~n    and not ~tp~n", [Name, Got, Want]), Name end || {Name, Want, F} <- tests(), Got <- [try F() catch C:R:St -> {C, R, St} end], Got !== Want],
-    io:format("web: ~w of ~w passed~n", [length(tests()) - length(Failed), length(tests())]),
+    Tests = tests() ++ case code:ensure_loaded(cowboy) of {module, _} -> network(); _ -> io:format("  no cowboy: only the tests without network~n"), [] end,
+    Failed = [begin io:format("  FAILED ~ts: ~tp~n    and not ~tp~n", [Name, Got, Want]), Name end || {Name, Want, F} <- Tests, Got <- [try F() catch C:R:St -> {C, R, St} end], Got !== Want],
+    io:format("web: ~w of ~w passed~n", [length(Tests) - length(Failed), length(Tests)]),
     halt(length(Failed)).
 
 %% {Status, Body} of a request, that goes through the validator of the contract too
@@ -79,4 +118,55 @@ tests() -> [
     {"the routes", [{"/health", [get], health}, {"/item/<int:id>", [get, delete, put], item}, {"/livez", [get], health}, {"/old", [get], old}],
         () -> [R || {P, _, _} = R <- kylix_flash:routes(kylix_web_test), P in ["/old", "/health", "/livez", "/item/<int:id>"]].sort()},
     {"json", [~"[1,null,\"é\",{\"a\":{\"b\":true}}]", ~"\"x\"", ~"1.5"], () -> [V.to_json() || V <- [[1, null, ~"é", #{'__type__' => order, a => #{'__type__' => point, b => true}}], x, 1.5]]},
-    {"from json", {#{~"a" => [1, null]}, unexpected_end}, () -> {~"{\"a\": [1, null]}".from_json(), try ~"[1,".from_json() catch error:E -> E end}}].
+    {"from json", {#{~"a" => [1, null]}, unexpected_end}, () -> {~"{\"a\": [1, null]}".from_json(), try ~"[1,".from_json() catch error:E -> E end}},
+    {"before and after of the module", [{~"200", [~"200 none"]}, {~"401", [~"401 none"]}, {~"403", [~"403 none"]}, {~"500", [~"500 none"]}, {~"401", [~"401 none"]}, {~"405", [~"405 none"]}],
+        () -> [event(M, P, G) || {M, P, G} <- [{"GET", "/health", []}, {"GET", "/health", "closed"}, {"GET", "/health", "abort"}, {"GET", "/health", "crash"}, {"GET", "/nothing", "closed"}, {"POST", "/health", []}]]},
+    {"the events of a function, in order", {{~"200", ~"told by before"}, [before, told, 'after', {done, ~"by before"}]}, () -> {ask("GET", "/told"), traces(50)}},
+    {"what before adds", {{~"200", ~"told x"}, [before, told, 'after', {done, ~"x"}]}, () -> {ask("GET", "/told", [{"x-gate", "x"}]), traces(50)}},
+    {"before gives the answer", {{~"403", ~"stopped"}, [stop, 'after']}, fun() -> A = ask("GET", "/told?stop=1", [{"x-gate", "x"}]), {A, [W || W <- traces(50), is_atom(W)]} end},
+    {"after fails", {~"500", [before, told, 'after', {done, ~"by before"}]}, () -> {element(1, ask("GET", "/told?crash=1")), traces(50)}},
+    {"HEAD closes", {{~"200", ~""}, [before, told, 'after', {done, ~"by before"}]}, () -> {ask("HEAD", "/told"), traces(50)}},
+    {"close after the last part", {{~"200", ~"12"}, [{done, ~"/parts"}]}, () -> {ask("GET", "/parts"), traces(50)}},
+    {"close after a failure", {aborted, ~"12", [{{error, broken}, ~"/parts"}]}, fun() -> {A, _, _, B} = whole("GET", "/parts?how=fail", [], ~""), {A, B, traces(50)} end}].
+
+event(Method, Path, Gate) ->
+    {S, Hs, _} = whole(Method, Path, [{"x-stamp", "1"} | [{"x-gate", Gate} || Gate !== []]], ~""),
+    {binary:part(S, 0, 3), values(~"X-Stamp", Hs)}.
+
+%% With the server
+network() -> [
+    {"the client is gone", [{gone, ~"/parts"}], () -> with(#{}, fun(Port) ->
+        S = connect(Port, "/parts?how=long"), {ok, _} = gen_tcp:recv(S, 0, 3000), ok = gen_tcp:close(S), receive {trace, W} -> [W] after 5000 -> none end end)},
+    {"no answer in time", {~"503", ~"200", ~"200", [{slow, done}, {slow, done}]}, () -> with(#{timeout => 200}, fun(Port) ->
+        {get_status(Port, "/slow?ms=5000"), get_status(Port, "/slow?ms=1"), get_status(Port, "/parts"), [T || {slow, _} = T <- traces(300)]} end)},
+    %% The body has more than the limit to go out.
+    {"the limit is not for the body", true, () -> with(#{timeout => 100}, fun(Port) ->
+        S = connect(Port, "/parts?how=long"), Start = erlang:monotonic_time(millisecond), Read = fun Read() -> {ok, _} = gen_tcp:recv(S, 0, 3000), erlang:monotonic_time(millisecond) - Start > 400 orelse Read() end, R = Read(), gen_tcp:close(S), _ = traces(300), R end)},
+    {"HTTPS, and HTTP/2 for who asks for it", {~"200", true, {ok, ~"h2"}, {error, protocol_not_negotiated}}, fun() ->
+        #{server_config := Server, client_config := Client} = public_key:pkix_test_data(#{server_chain => chain([{extensions, [{'Extension', {2, 5, 29, 17}, false, [{dNSName, "localhost"}]}]}]), client_chain => chain([])}),
+        {'ECPrivateKey', Key} = proplists:get_value(key, Server),
+        ok = file:write_file("web/key.pem", public_key:pem_encode([{'ECPrivateKey', Key, not_encrypted}])),
+        ok = file:write_file("web/cert.pem", public_key:pem_encode([{'Certificate', D, not_encrypted} || D <- [proplists:get_value(cert, Server) | proplists:get_value(cacerts, Server)]])),
+        {cacerts, Cas} = lists:keyfind(cacerts, 1, Client),
+        with(#{tls => #{cert => "web/cert.pem", key => "web/key.pem"}}, fun(Port) ->
+            Connect = fun(More) -> {ok, S} = ssl:connect("localhost", Port, [binary, {active, false}, {verify, verify_peer}, {cacerts, Cas} | More], 5000), S end,
+            One = Connect([]), Two = Connect([{alpn_advertised_protocols, [~"h2", ~"http/1.1"]}]),
+            Plain = ssl:negotiated_protocol(One),
+            ok = ssl:send(One, "GET /enter/ana HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"),
+            Answer = read(() -> ssl:recv(One, 0, 3000)),
+            R = {get_status_of(ssl_get(Connect([]), "/health")), Answer.contains(~"; Secure"), ssl:negotiated_protocol(Two), Plain}, ssl:close(Two), R end) end},
+    {"a certificate that is not there", {tls, "web/none.pem", enoent}, () -> try kylix_flash:run(kylix_web_test, #{port => 0, tls => #{cert => "web/none.pem", key => "web/key.pem"}}) catch error:E -> E end}].
+
+%% TLS 1.3 does not take the defaults of this function.
+chain(More) -> P = [{digest, sha256}, {key, {namedCurve, secp256r1}}], #{root => P, intermediates => [], peer => P ++ More}.
+with(Options, F) ->
+    {ok, Port} = kylix_flash:run(kylix_web_test, maps:merge(#{port => 0, ip => {127, 0, 0, 1}, secret => ~"0123456789abcdef", templates => "web"}, Options)),
+    try F(Port) after kylix_flash:stop(kylix_flash) end.
+connect(Port, Path) ->
+    {ok, S} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
+    ok = gen_tcp:send(S, ["GET ", Path, " HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"]),
+    S.
+get_status(Port, Path) -> S = connect(Port, Path), get_status_of(read(() -> gen_tcp:recv(S, 0, 3000))).
+ssl_get(S, Path) -> ok = ssl:send(S, ["GET ", Path, " HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"]), read(() -> ssl:recv(S, 0, 3000)).
+get_status_of(<<"HTTP/1.1 ", Status:3/binary, _/binary>>) -> Status.
+read(Recv) -> case Recv() of {ok, Data} -> <<Data/binary, (read(Recv))/binary>>; {error, _} -> ~"" end.

@@ -20,6 +20,7 @@ Quatro regras valem para tudo que está aqui:
 | `f(X, Y ?= 1) -> ...` | `f(X) -> f(X, 1).`, antes de `f/2` |
 | `defer file:close(F), ...` | `try ... after file:close(F) end` |
 | `index(Req) get "/" -> ...` | `-route([{"/", [get], index}]).` e a função ([FLASH.md](FLASH.md#rotas)) |
+| `index.before(Req) -> ...` | a função `'index.before'/1`, um [evento](FLASH.md#eventos) de `index` |
 | `f(X) safecall -> ...` | `{ok, Valor}` ou `{error, Motivo}`, sem exceções |
 | `M#{n += 1, cfg.porta := 80}` | `M#{n := map_get(n, M) + 1, cfg := (map_get(cfg, M))#{porta := 80}}` |
 | `#{a, b}` | `#{a => [], b => []}`, um conjunto do módulo `sets` |

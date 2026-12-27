@@ -53,7 +53,8 @@
 
 -type part() :: binary() | {string | int | path, atom()}.
 -type route() :: {[part()], Methods :: [binary()], Function :: atom()}.
--type app() :: #{module := module(), routes := [route()], keys := [binary()], error_handlers := #{status() => atom()}, atom() => term()}.
+-type app() :: #{module := module(), routes := [route()], keys := [binary()], error_handlers := #{status() => atom()},
+    before := [atom()], 'after' := [atom()], events := #{{Function :: atom(), before | 'after' | close} => atom()}, atom() => term()}.
 %% What the server does with an answer. abort: it cannot be completed, and the connection has to close.
 -type out() :: fun(({headers, Status :: binary(), headers()} | {data, binary()} | fin | abort) -> term()).
 
@@ -75,11 +76,14 @@ app(Module, Options) ->
     Own = [route(R) || {route, Rs} <- Attributes, R <- Rs],
     Static = static in Options ? [route({"/static/<path:filename>", [get], static})] : [],
     Routes = (Static ++ Own).sort_by(R -> weight(R)),
-    Own.foreach(({_, _, F}) -> erlang:function_exported(Module, F, 1) orelse error({not_exported, {Module, F, 1}})),
+    [Before, After] = [[F || {N, Fs} <- Attributes, N === Name, F <- Fs] || Name <- [before, 'after']],
+    [erlang:function_exported(Module, F, A) orelse error({not_exported, {Module, F, A}}) || {F, A} <- [{F, 1} || {_, _, F} <- Own] ++ [{F, 1} || F <- Before] ++ [{F, 2} || F <- After]],
+    Events = #{from {_, _, F} in Own, {E, A} in [{before, 1}, {'after', 2}, {close, 2}] let N = list_to_atom(lists:concat([F, ".", E])) where erlang:function_exported(Module, N, A) select {F, E} => N},
     Keys = case Options of #{secret := K} when is_binary(K) -> [K]; #{secret := Ks} -> Ks; _ -> [] end,
     Keys.all(K -> byte_size(K) >= 16) orelse error(short_secret),
     templates in Options andalso prepare_templates(Options.templates),
-    Options#{module => Module, routes => Routes, keys => Keys,
+    Options#{module => Module, routes => Routes, keys => Keys, before => Before, 'after' => After, events => Events,
+        cookie_secure => Options?.cookie_secure ?? (tls in Options),
         error_handlers => maps:from_list([E || {errorhandler, Es} <- Attributes, E <- Es])}.
 
 %% The routes of a module, in the order in which they are written.
@@ -120,29 +124,88 @@ match(_, _, _) -> none.
 is_number_text(<<C, T/binary>>) when C in $0..$9 -> T === <<>> orelse is_number_text(T);
 is_number_text(_) -> false.
 
+%% -before, f.before, f, f.after, -after; and f.close when all of the body is out.
 -spec application(app(), environ(), start_response()) -> wsgi_body().
 application(App, Environ, StartResponse) ->
-    #{method := Method, path := Path} = Req0 = received(App, Environ),
-    {Status, Headers, Body} = try
-        Req = Req0#{query := query(Environ?."QUERY_STRING" ?? ~"")},
-        try response(dispatch(App, Req), 200)
-        catch
-            throw:{?MODULE, Code, undefined} -> failed(App, Req, Code, []);
-            throw:{?MODULE, _, Response} -> response(Response, 200);
-            throw:{?MODULE, not_allowed, Hs, Code} -> failed(App, Req, Code, Hs)
-        end
-    catch
-        throw:{?MODULE, Bad, undefined} -> plain(Bad);
-        C:R:St ->
-            logger:error("~ts ~ts: ~tp", [Method, Path, {C, R, St}]),
-            try failed(App, Req0, 500, []) catch _:_ -> plain(500) end
+    Req0 = received(App, Environ),
+    {Function, Req1, Run} = case attempt(App, Req0, () -> found(App, Req0#{query := query(Environ?."QUERY_STRING" ?? ~"")})) of
+        {value, Found} -> Found;
+        {failed, Bad} -> {none, Req0, _ -> Bad}
     end,
+    {Req, Answer} = case App of
+        #{late := true} -> {Req1, answer(App, Req1, _ -> abort(503))};
+        _ -> before(App.before ++ event(App, Function, before), App, Req1, Run)
+    end,
+    {Status, Headers, Body} = (event(App, Function, 'after') ++ App.'after').fold(Answer, (F, Complete) -> changed(F, Complete, App, Req)),
     StartResponse(status(Status), Headers, undefined),
-    case {Method, Body} of
-        {~"HEAD", {_, Close}} -> Close(), [];
+    Body1 = case event(App, Function, close) of [F] -> closing(F, Body, App, Req); [] -> Body end,
+    case {Environ."REQUEST_METHOD", Body1} of
+        {~"HEAD", {_, Close}} -> put({?MODULE, ended}, done), Close(), [];
         {~"HEAD", _} -> [];
-        _ -> Body
+        _ -> Body1
     end.
+
+%% The function that Module has for this event of the one of the route
+-spec event(app(), Function :: atom(), before | 'after' | close) -> [atom()].
+event(#{events := Events}, Function, Event) -> case Events of #{{Function, Event} := F} -> [F]; _ -> [] end.
+
+%% Runs what is of the application: what leaves it by abort or by an error is an answer too.
+-spec attempt(app(), request(), fun(() -> T)) -> {value, T} | {failed, complete()}.
+attempt(App, #{path := Path} = Req, F) ->
+    try {value, F()}
+    catch
+        throw:{?MODULE, Code, undefined} -> {failed, failed(App, Req, Code, [])};
+        throw:{?MODULE, _, Response} -> {failed, response(Response, 200)};
+        throw:{?MODULE, not_allowed, Hs, Code} -> {failed, failed(App, Req, Code, Hs)};
+        C:R:St ->
+            logger:error("~ts ~ts: ~tp", [Req.environ."REQUEST_METHOD", Path, {C, R, St}]),
+            {failed, failed(App, Req, 500, [])}
+    end.
+
+-spec answer(app(), request(), fun((request()) -> response())) -> complete().
+answer(App, Req, Run) -> {_, Complete} = attempt(App, Req, () -> response(Run(Req), 200)), Complete.
+
+%% Each one gives ok, {ok, Req} with something more in it, or the answer; and then nothing else runs.
+-spec before([atom()], app(), request(), fun((request()) -> response())) -> {request(), complete()}.
+before([], App, Req, Run) -> {Req, answer(App, Req, Run)};
+before([F | T], #{module := Module} = App, Req, Run) ->
+    case attempt(App, Req, () -> Module:F(Req)) of
+        {value, ok} -> before(T, App, Req, Run);
+        {value, {ok, Req1}} -> before(T, App, Req1, Run);
+        {value, Response} -> {Req, answer(App, Req, _ -> Response)};
+        {failed, Complete} -> {Req, Complete}
+    end.
+
+-spec changed(Function :: atom(), complete(), app(), request()) -> complete().
+changed(F, {S, Hs, Body}, #{module := Module} = App, Req) ->
+    {_, _, Body1} = Complete = answer(App, Req, R -> Module:F(#{'__type__' => response, status => S, headers => Hs, body => Body}, R)),
+    case Body of
+        {_, Close} when Body1 !== Body -> Close();
+        _ -> ok
+    end,
+    Complete.
+
+%% Calls F(done | gone | {error, Reason}, Req). When the client is gone, this process is killed, and it is another one
+%% that closes: see watch/1.
+-spec closing(Function :: atom(), wsgi_body(), app(), request()) -> wsgi_body().
+closing(F, Body, #{module := Module} = App, Req) ->
+    {Next, Close} = case Body of {_, _} -> Body; _ -> {from_list(Body), () -> ok} end,
+    Key = {?MODULE, ended},
+    erase(Key),
+    {ending(Key, Next), fun() ->
+        Reason = get(Key) ?? gone,
+        put(?MODULE, App),
+        try Close() after attempt(App, Req, () -> Module:F(Reason, Req)) end
+    end}.
+
+-spec ending(term(), next()) -> next().
+ending(Key, Next) -> fun() ->
+    try Next() of
+        {Data, More} -> {Data, ending(Key, More)};
+        done -> put(Key, done), done
+    catch C:R:St -> put(Key, {error, R}), erlang:raise(C, R, St)
+    end
+end.
 
 %% What the functions of this module and of kylix_request need, for this request.
 -spec received(app(), environ()) -> request().
@@ -151,33 +214,42 @@ received(App, Environ) ->
     erase({?MODULE, body}),
     #{'__type__' => request, environ => Environ, method => Environ."REQUEST_METHOD", path => Environ?."PATH_INFO" ?? ~"", args => #{}, query => #{}}.
 
--spec dispatch(app(), request()) -> response().
-dispatch(#{routes := Routes, module := Module} = App, #{method := Method, path := Path} = Req) ->
+%% The function of the route, or none, and what gives the answer
+-spec found(app(), request()) -> {Function :: atom(), request(), fun((request()) -> response())}.
+found(#{routes := Routes, module := Module} = App, #{method := Method, path := Path} = Req) ->
     Parts = case Path of <<"/", P/binary>> -> binary:split(P, ~"/", [global]); _ -> [<<>>] end,
     Found = [{Ms, F, Args} || {Ps, Ms, F} <- Routes, Args <- [match(Ps, Parts, #{})], Args !== none],
     Wanted = Method === ~"HEAD" ? [~"HEAD", ~"GET"] : [Method],
     case [{F, Args, Ms} || {Ms, F, Args} <- Found, Wanted.any(M -> M in Ms)] of
-        [{static, #{filename := Name}, _} | _] when is_map_key(static, App) -> static(Name, Req);
+        [{static, #{filename := Name}, _} | _] when is_map_key(static, App) -> {none, Req, R -> static(Name, R)};
         %% For a function that answers get, a HEAD is a get whose body no one sees.
-        [{F, Args, Ms} | _] -> Module:F(Req#{args := Args, method := (Method in Ms ? Method : ~"GET")});
+        [{F, Args, Ms} | _] -> {F, Req#{args := Args, method := (Method in Ms ? Method : ~"GET")}, R -> Module:F(R)};
         [] when Found !== [] ->
             Ms = lists:append([M || {M, _, _} <- Found]),
             Allow = lists:usort([~"OPTIONS" | Ms] ++ [~"HEAD" || ~"GET" in Ms]),
             Hs = [{~"Allow", iolist_to_binary(lists:join(", ", Allow))}],
-            Method === ~"OPTIONS" ? {200, Hs, ~""} : throw({?MODULE, not_allowed, Hs, 405});
+            {none, Req, _ -> (Method === ~"OPTIONS" ? {200, Hs, ~""} : throw({?MODULE, not_allowed, Hs, 405}))};
         [] ->
             %% As in Flask, "/a" goes to "/a/" if only this one exists.
             case Path !== <<>> andalso [1 || {Ps, _, _} <- Routes, match(Ps, Parts ++ [<<>>], #{}) !== none, lists:last(Ps) === <<>>] of
                 [_ | _] ->
                     Query = case Req.environ?."QUERY_STRING" ?? ~"" of ~"" -> []; Q -> [$?, Q] end,
-                    redirect([get(?MODULE).script, quote_path(Path), $/, Query], 308);
-                _ -> throw({?MODULE, 404, undefined})
+                    {none, Req, _ -> redirect([get(?MODULE).script, quote_path(Path), $/, Query], 308)};
+                _ -> {none, Req, _ -> abort(404)}
             end
     end.
 
 -spec failed(app(), request(), status(), headers()) -> complete().
 failed(#{error_handlers := Handlers, module := Module}, Req, Code, Headers) ->
-    {S, Hs, Body} = case Handlers of #{Code := F} -> response(Module:F(Req), Code); _ -> plain(Code) end,
+    {S, Hs, Body} = case Handlers of
+        #{Code := F} ->
+            try response(Module:F(Req), Code)
+            catch
+                throw:{?MODULE, Bad, undefined} -> plain(Bad);
+                C:R:St -> logger:error("~ts: ~tp", [F, {C, R, St}]), plain(500)
+            end;
+        _ -> plain(Code)
+    end,
     {S, Headers ++ Hs, Body}.
 
 -spec plain(status()) -> complete().
@@ -779,22 +851,44 @@ byte(Digits) safecall -> list_to_integer(Digits, 16).
 %% App is a WSGI application, or a module with routes. Options: those of wsgi/2, and ip, port (8080),
 %% name, environ => a map to add to each Environ, cowboy => options of the protocol, handlers => paths of
 %% Cowboy that come before the application, as the ones of WebSocket: [{Path, Module, State}]. {ok, Port}.
+%% tls => #{cert => File, key => File}, with other options of ssl, makes it HTTPS, and HTTP/2 for who asks for it.
+%% timeout => Milliseconds: 503 to what has no answer until then.
 -spec run(module() | application(), options()) -> {ok, inet:port_number()}.
-run(Module, Options) when is_atom(Module) -> run(wsgi(Module, Options), Options);
+run(Module, Options) when is_atom(Module) ->
+    App = app(Module, Options),
+    Late = App#{late => true},
+    run((E, Start) -> application(App, E, Start), (E, Start) -> application(Late, E, Start), Options);
 run(App, Options) ->
-    {ok, _} = application:ensure_all_started([crypto, cowboy]),
+    run(App, fun(_, Start) -> {S, Hs, Body} = plain(503), Start(status(S), Hs, undefined), Body end, Options).
+
+-spec run(application(), Late :: application(), options()) -> {ok, inet:port_number()}.
+run(App, Late, Options) ->
+    Limit = case Options of #{timeout := Ms} -> {Ms, Late}; _ -> none end,
     Name = Options?.name ?? ?MODULE,
-    Dispatch = cowboy_router:compile([{'_', (Options?.handlers ?? []) ++ [{'_', ?MODULE, {App, Options?.environ ?? #{}}}]}]),
-    {ok, _} = cowboy:start_clear(Name, [{port, Options?.port ?? 8080}, {ip, Options?.ip ?? {0, 0, 0, 0}}],
-        maps:merge(#{env => #{dispatch => Dispatch}, reset_idle_timeout_on_send => true}, Options?.cowboy ?? #{})),
+    Dispatch = cowboy_router:compile([{'_', (Options?.handlers ?? []) ++ [{'_', ?MODULE, {App, Options?.environ ?? #{}, Limit}}]}]),
+    Socket = [{port, Options?.port ?? 8080}, {ip, Options?.ip ?? {0, 0, 0, 0}}],
+    Protocol = maps:merge(#{env => #{dispatch => Dispatch}, reset_idle_timeout_on_send => true}, Options?.cowboy ?? #{}),
+    {ok, _} = application:ensure_all_started([crypto, cowboy]),
+    {ok, _} = case Options of
+        #{tls := Tls} -> {ok, _} = application:ensure_all_started(ssl), cowboy:start_tls(Name, Socket ++ tls(Tls), Protocol);
+        _ -> cowboy:start_clear(Name, Socket, Protocol)
+    end,
     {ok, ranch:get_port(Name)}.
+
+%% ssl would only tell of a missing file in the first connection.
+-spec tls(#{cert := file:name_all(), key := file:name_all(), atom() => term()}) -> [{atom(), term()}].
+tls(#{cert := Cert, key := Key} = Tls) ->
+    [case file:read_file(F) of {ok, _} -> ok; {error, E} -> error({tls, F, E}) end || F <- [Cert, Key]],
+    [{certfile, Cert}, {keyfile, Key} | Tls.without([cert, key]).to_list()].
 
 -spec stop(Name :: term()) -> ok | {error, not_found}.
 stop(Name) -> cowboy:stop_listener(Name).
 
 %% The handler
--spec init(cowboy_req:req(), {application(), environ()}) -> {ok, cowboy_req:req(), {application(), environ()}}.
-init(Req, {App, Extra} = State) ->
+-type limit() :: none | {Ms :: pos_integer(), Late :: application()}.
+
+-spec init(cowboy_req:req(), {application(), environ(), limit()}) -> {ok, cowboy_req:req(), {application(), environ(), limit()}}.
+init(Req, {App, Extra, Limit} = State) ->
     Key = {?MODULE, cowboy},
     put(Key, Req),
     #{method := Method, path := Path, qs := Query, headers := Headers, scheme := Scheme, host := Host, port := Port, version := Version, peer := {Peer, _}} = Req,
@@ -804,10 +898,34 @@ init(Req, {App, Extra} = State) ->
     end end,
     Input = input(cowboy_req:has_body(Req) ? Source : (() -> eof)),
     try environment(Method, Path, Query, maps:to_list(Headers), Scheme, Host, Port, atom_to_binary(Version), address(Peer), Input) of
-        Environ -> serve(App, maps:merge(Environ, Extra), M -> out(Key, M)), {ok, get(Key), State}
+        Environ0 ->
+            Environ = maps:merge(Environ0, Extra),
+            Out = (M -> out(Key, M)),
+            serve(App, Environ, case Limit of none -> Out; _ -> in_time(Limit, Environ, Out, () -> put(Key, Req)) end),
+            {ok, get(Key), State}
     catch
         throw:{?MODULE, bad_path} -> {ok, cowboy_req:reply(400, Req), State}
     end.
+
+%% Another process gives the answer when this one takes too long, and ends it. Before the headers go out this one asks
+%% whether it still may: there is only one answer.
+-spec in_time({pos_integer(), application()}, environ(), out(), fun(() -> term())) -> out().
+in_time({Ms, Late}, Environ, Out, Prepare) ->
+    Me = self(),
+    Other = spawn(fun() ->
+        Ref = monitor(process, Me),
+        receive
+            {ready, Me} -> Me ! {self(), go};
+            {'DOWN', Ref, _, _, _} -> ok
+        after Ms ->
+            logger:error("~ts ~ts: no answer in ~w ms", [Environ."REQUEST_METHOD", Environ."PATH_INFO", Ms]),
+            Prepare(),
+            serve(Late, Environ, Out),
+            exit(Me, shutdown),
+            receive {'DOWN', Ref, _, _, _} -> ok after 100 -> exit(Me, kill) end
+        end
+    end),
+    fun({headers, _, _} = M) -> Other ! {ready, Me}, receive {Other, go} -> Out(M) end; (M) -> Out(M) end.
 
 -spec address(inet:ip_address()) -> none | binary().
 address(Ip) -> case inet:ntoa(Ip) of {error, _} -> none; Text -> list_to_binary(Text) end.

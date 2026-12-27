@@ -169,7 +169,7 @@ Req.json()                                   %% o corpo do pedido; se for invál
 1. **Feito.** O defeito do `HEAD`, que existe hoje: a função recebe `method` como `HEAD`, e uma que só aceita `GET` responde 500.
 2. **Feito.** `to_json` e `from_json`.
 3. **Feito.** Rotas junto da função, e os métodos do `Req` e da resposta.
-4. `before`, `after`, `close`, HTTPS e o limite de tempo.
+4. **Feito.** `before`, `after`, `close`, HTTPS e o limite de tempo.
 5. `{stream, ...}`, `{events, ...}` e `incoming`.
 6. `socket`, e por último o cliente.
 

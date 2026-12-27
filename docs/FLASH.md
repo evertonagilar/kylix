@@ -96,6 +96,52 @@ São `status`, `add_header`, `set_cookie`, `delete_cookie` e `set_session`. As f
 
 Um erro no programa vira 500, sem detalhes para o cliente, e vai para o log.
 
+## Eventos
+
+Um evento de uma rota tem o nome da função, um ponto e o nome do evento. Os do módulo inteiro são atributos.
+
+```
+-before → healthz.before → healthz → healthz.after → -after → envio → healthz.close
+```
+
+```erlang
+-before(autorizar).
+-export([autorizar/1, conta/1]).
+
+autorizar(Req) -> Req.session()?."user" === undefined ? {401, ~"entre primeiro"} : ok.
+
+conta(Req) get "/conta" -> Req.render(conta, Req.dados).
+conta.before(Req) -> {ok, Req#{dados => contas:ler(Req.session()."user")}}.
+conta.after(Resposta, _) -> Resposta.add_header("Cache-Control", "no-store").
+```
+
+| Evento | Recebe | Devolve |
+|---|---|---|
+| `f.before(Req)`, `-before(g)` | o pedido | `ok`, `{ok, Req}` com dados a mais, ou uma resposta. Com uma resposta, nem a função nem os outros `before` rodam |
+| `f.after(Resposta, Req)`, `-after(g)` | a resposta, que já tem os métodos acima, e o pedido | a resposta, alterada ou não |
+| `f.close(Motivo, Req)` | `done`, `gone` (o cliente desistiu) ou `{error, E}` | nada |
+
+- `-before` roda em todo pedido, também nos arquivos estáticos e nos que não têm rota.
+- `after` roda sempre, inclusive depois de um 401 ou de um 500, e antes do primeiro byte sair. O `f.after` só roda se o pedido chegou à rota `f`.
+- `close` roda quando o corpo terminou de sair. Se o cliente desistiu, ela roda em outro processo: o do pedido já não existe.
+- Os eventos não precisam estar no `-export`. As funções de `-before` e `-after` precisam.
+- Em um `.erl`, o evento é a função `'conta.before'/1`, exportada, e o atributo é `-'after'(g)`.
+
+Cada pedido já roda em um processo seu, criado pelo Cowboy, e os eventos são chamadas em sequência nele. O que vários pedidos compartilham fica em uma tabela ETS ou em um `gen_server` seu.
+
+## O servidor
+
+`kylix_flash:run(Módulo, Opções)` devolve `{ok, Porta}`, e `kylix_flash:stop(Nome)` encerra.
+
+| Opção | Efeito |
+|---|---|
+| `port`, `ip`, `name` | Padrões: 8080, todos os endereços e `kylix_flash` |
+| `tls => #{cert => Arquivo, key => Arquivo}` | HTTPS, com HTTP/2 para o navegador que o aceitar. O cookie da sessão passa a ser `Secure`. O mapa aceita outras opções do `ssl` |
+| `timeout => Ms` | Responde 503 ao pedido que não teve resposta nesse tempo, e encerra o processo dele. O envio do corpo não conta |
+| `cowboy`, `handlers` | Opções do protocolo do Cowboy, e módulos seus dele |
+
+Sem `timeout`, não há limite. Com ele, há um pequeno processo a mais por pedido em andamento. O `before` não roda para o 503, porque já rodou ou é ele que demora. O `after` e a página de `-errorhandler` rodam.
+
 ## Templates
 
 São os do [`kylix_template`](GRAMATICA.md#templates), com uma diferença: **todo valor é escapado para HTML**. Para inserir HTML pronto, use `{safe, Html}`; o resultado de `render` já é assim, e um template pode entrar em outro.
