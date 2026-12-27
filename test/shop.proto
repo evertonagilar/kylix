@@ -1,0 +1,44 @@
+// The service of kylix_grpc_test, with a bit of everything.
+syntax = "proto3";
+package shop.v1;
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+
+enum State { STATE_UNKNOWN = 0; OPEN = 1; PAID = 2; LOST = -1; }
+
+message Item {
+  string name = 1;
+  int32 many = 2;
+  double price = 3;
+}
+
+message Order {
+  int64 id = 1;
+  repeated Item items = 2;
+  State state = 3;
+  map<string, int32> stock = 4;
+  repeated int32 numbers = 5;
+  optional string note = 6;
+  oneof pays { string card = 7; bytes cash = 8; }
+  google.protobuf.Timestamp at = 9;
+  sint32 balance = 10;
+  fixed32 four = 11;
+  sfixed64 eight = 12;
+  bool is_gift = 13;
+  Order before = 14;
+  float weight = 15;
+  uint64 code = 16;
+}
+
+message Id { int64 id = 1; }
+message Text { string text = 1; }
+
+service Shop {
+  rpc PlaceOrder(Order) returns (Order);
+  rpc Find(Id) returns (Order);
+  rpc Watch(Id) returns (stream Text);
+  rpc Sum(stream Id) returns (Id);
+  rpc Talk(stream Text) returns (stream Text);
+  rpc Forgotten(Id) returns (google.protobuf.Empty);
+}
