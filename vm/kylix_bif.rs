@@ -281,7 +281,7 @@ pub fn try_bif(
         "lists" => bif_lists(vm, f, args),
         "kylix_helper" => match (f, args) {
             ("list", []) => Some(Ok(helpers(vm))),
-            ("json", [Term::Bin(b)]) => { let ok = b.bit_len() % 8 == 0 && is_json(&b.aligned()); Some(Ok(b_atom(vm, ok))) }
+            ("json", [Term::Bin(b)]) => { let ok = is_json(b); Some(Ok(b_atom(vm, ok))) }
             ("use", [Term::Atom(m)]) => {
                 let ok = Term::Atom(vm.intern("ok"));
                 Some(Ok(vm.use_helper(*m).map_or_else(|e| helper_error(vm, e), |_| ok)))
@@ -656,6 +656,8 @@ fn plain(module: &str, function: &str, arity: usize) -> Option<Direct> {
 /// an error or a list that would keep the other processes waiting, it gives None: the one in Erlang runs then.
 pub fn quick(module: &str, function: &str, arity: usize) -> Option<Direct> {
     const MOST: usize = 10_000;
+    /// The bytes of a JSON text: some milliseconds.
+    const TEXT: usize = 1 << 20;
     fn list(t: &Term) -> Option<Vec<Term>> { if list::length(t)? > MOST { None } else { t.to_vec() } }
     /// The key of `keysort` and the like, from 0.
     fn key(at: &Term, v: &[Term]) -> Option<usize> {
@@ -681,6 +683,7 @@ pub fn quick(module: &str, function: &str, arity: usize) -> Option<Direct> {
         ("lists", "usort", 1) => |_, _, a| { let v = list(&a[0])?; sorted(&mut a[0], v, true, cmp) },
         ("lists", "keysort", 2) => |_, _, a| { let v = list(&a[1])?; let k = key(&a[0], &v)?; sorted(&mut a[1], v, false, |a, b| cmp(of(a, k), of(b, k))) },
         ("lists", "ukeysort", 2) => |_, _, a| { let v = list(&a[1])?; let k = key(&a[0], &v)?; sorted(&mut a[1], v, true, |a, b| cmp(of(a, k), of(b, k))) },
+        ("json", "decode", 1) => |_, _, a| match &a[0] { Term::Bin(b) if b.bit_len() <= TEXT * 8 => read_json::<true>(b), _ => None },
         ("lists", "flatten", 1) => |_, _, a| {
             fn flat(t: &Term, out: &mut Vec<Term>, depth: usize) -> Option<()> {
                 for x in items(t)? {
@@ -2834,71 +2837,130 @@ fn bif_unicode(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>>
 }
 
 /// Whether json:decode/1 takes this text. No value is made.
-fn is_json(b: &[u8]) -> bool {
+fn is_json(b: &BinVal) -> bool { read_json::<false>(b).is_some() }
+
+/// What json:decode/1 gives, or None for what it does not take. When the values are made, None is also for an integer of
+/// more than 18 digits: the one in Erlang knows what to do with all of these, and what to tell of an error.
+fn read_json<const MAKE: bool>(whole: &BinVal) -> Option<Term> {
+    if whole.bit_len() % 8 != 0 { return None; }
+    let b = &*whole.aligned();
     let at = |i: usize| b.get(i).copied().unwrap_or(0);
     let space = |i: &mut usize| while matches!(at(*i), b' ' | b'\t' | b'\n' | b'\r') { *i += 1 };
     let digits = |i: &mut usize| { let from = *i; while at(*i).is_ascii_digit() { *i += 1 } *i > from };
     let hex = |i: usize| b.get(i..i + 4).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).map(|h| h.iter().fold(0, |n, c| n << 4 | (*c as char).to_digit(16).unwrap()));
-    let string = |i: &mut usize| {
-        if at(*i) != b'"' { return false; }
+    // The end of a text without its quotes, that begins at i, and what it is if it has escapes.
+    let string = |i: &mut usize| -> Option<(usize, Vec<u8>)> {
+        if at(*i) != b'"' { return None; }
         *i += 1;
+        let (mut from, mut made) = (*i, vec![]);
         loop {
-            match at(*i) {
-                b'"' => { *i += 1; return true; }
-                b'\\' => match at(*i + 1) {
-                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => *i += 2,
-                    b'u' => match hex(*i + 2) {
-                        Some(0xD800..=0xDFFF) if !(at(*i + 6) == b'\\' && at(*i + 7) == b'u' && matches!((hex(*i + 2), hex(*i + 8)), (Some(..=0xDBFF), Some(0xDC00..=0xDFFF)))) => return false,
-                        Some(0xD800..=0xDFFF) => *i += 12,
-                        Some(_) => *i += 6,
-                        None => return false,
-                    },
-                    _ => return false,
-                },
-                0..=31 => return false,
-                _ => *i += 1,
+            while !matches!(at(*i), b'"' | b'\\' | 0..=31) { *i += 1; }
+            if at(*i) == b'"' {
+                if MAKE && !made.is_empty() { made.extend_from_slice(&b[from..*i]); }
+                *i += 1;
+                return Some((*i - 1, made));
+            }
+            if at(*i) != b'\\' { return None; }
+            let start = *i;
+            let c = match at(*i + 1) {
+                c @ (b'"' | b'\\' | b'/') => c as u32,
+                b'b' => 8, b'f' => 12, b'n' => 10, b'r' => 13, b't' => 9,
+                b'u' => {
+                    let mut c = hex(*i + 2)?;
+                    *i += 4;
+                    if let 0xD800..=0xDFFF = c {
+                        let low = hex(*i + 4).filter(|low| c < 0xDC00 && at(*i + 2) == b'\\' && at(*i + 3) == b'u' && matches!(low, 0xDC00..=0xDFFF))?;
+                        c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
+                        *i += 6;
+                    }
+                    c
+                }
+                _ => return None,
+            };
+            *i += 2;
+            if MAKE {
+                made.extend_from_slice(&b[from..start]);
+                made.extend_from_slice(char::from_u32(c)?.encode_utf8(&mut [0; 4]).as_bytes());
+                from = *i;
             }
         }
     };
-    if std::str::from_utf8(b).is_err() { return false; }
-    // Of each value that is open, whether it is an object.
-    let (mut open, mut i) = (Vec::new(), 0);
-    let key = |i: &mut usize| { space(i); let ok = string(i); space(i); *i += 1; ok && at(*i - 1) == b':' };
+    let text = |from: usize, (end, made): (usize, Vec<u8>)| if made.is_empty() { whole.part(from * 8, (end - from) * 8) } else { BinVal::from_bytes(made) };
+    std::str::from_utf8(b).ok()?;
+    // Of each value that is open, whether it is an object and where its values begin. An object has its keys among them.
+    let (mut open, mut values, mut i) = (Vec::new(), Vec::new(), 0);
+    // The keys are few and come many times: the same one is only once in the memory.
+    let mut known: [Option<BinVal>; 64] = [const { None }; 64];
+    let mut key = |i: &mut usize, values: &mut Vec<Term>| {
+        space(i);
+        let from = *i + 1;
+        let (end, made) = string(i)?;
+        space(i);
+        *i += 1;
+        if at(*i - 1) != b':' { return None; }
+        if MAKE {
+            values.push(Term::Bin(if made.is_empty() && end > from && end - from <= 32 {
+                let k = &b[from..end];
+                let slot = &mut known[(k.len() * 7 + k[0] as usize * 5 + k[k.len() - 1] as usize * 3 + k[k.len() / 2] as usize) % 64];
+                match slot { Some(same) if same.bytes() == k => same.clone(), _ => slot.insert(BinVal::copy(k)).clone() }
+            } else { text(from, (end, made)) }));
+        }
+        Some(())
+    };
     loop {
         space(&mut i);
-        match at(i) {
+        let value = match at(i) {
             c @ (b'{' | b'[') => {
                 i += 1;
                 space(&mut i);
                 if at(i) != c + 2 {
-                    open.push(c == b'{');
-                    if c == b'{' && !key(&mut i) { return false; }
+                    open.push((c == b'{', values.len()));
+                    if c == b'{' { key(&mut i, &mut values)?; }
                     continue;
                 }
                 i += 1;
+                if c == b'[' || !MAKE { Term::Nil } else { Term::Map(Rc::new(TermMap::new())) }
             }
-            b'"' => if !string(&mut i) { return false; },
+            b'"' => {
+                let from = i + 1;
+                let found = string(&mut i)?;
+                if MAKE { Term::Bin(text(from, found)) } else { Term::Nil }
+            }
             b'-' | b'0'..=b'9' => {
                 let from = i;
                 i += (at(i) == b'-') as usize;
-                if at(i) == b'0' { i += 1 } else if !digits(&mut i) { return false; }
-                let whole = i;
-                if at(i) == b'.' { i += 1; if !digits(&mut i) { return false; } }
-                if at(i) | 32 == b'e' { i += 1; i += matches!(at(i), b'+' | b'-') as usize; if !digits(&mut i) { return false; } }
-                if i > whole && !std::str::from_utf8(&b[from..i]).is_ok_and(|s| s.parse().is_ok_and(f64::is_finite)) { return false; }
+                if at(i) == b'0' { i += 1 } else if !digits(&mut i) { return None; }
+                let end = i;
+                if at(i) == b'.' { i += 1; if !digits(&mut i) { return None; } }
+                if at(i) | 32 == b'e' { i += 1; i += matches!(at(i), b'+' | b'-') as usize; if !digits(&mut i) { return None; } }
+                if i > end { Term::Float(std::str::from_utf8(&b[from..i]).ok()?.parse().ok().filter(|f: &f64| f.is_finite())?) }
+                else if MAKE { short_integer(&b[from..i])? } else { Term::Nil }
             }
-            _ => match [&b"true"[..], b"false", b"null"].iter().find(|w| b[i..].starts_with(w)) { Some(w) => i += w.len(), None => return false },
-        }
+            _ => {
+                let (word, atom) = [(&b"true"[..], atom::TRUE), (b"false", atom::FALSE), (b"null", atom::NULL)].into_iter().find(|w| b[i..].starts_with(w.0))?;
+                i += word.len();
+                Term::Atom(atom)
+            }
+        };
+        if MAKE { values.push(value); }
         loop {
             space(&mut i);
-            let Some(&object) = open.last() else { return i == b.len() };
+            let Some(&(object, from)) = open.last() else { return if i != b.len() { None } else { Some(values.pop().unwrap_or(Term::Nil)) } };
             i += 1;
             match at(i - 1) {
-                b',' => { if object && !key(&mut i) { return false; } break; }
-                b'}' if object => { open.pop(); }
-                b']' if !object => { open.pop(); }
-                _ => return false,
+                b',' => { if object { key(&mut i, &mut values)?; } break; }
+                b'}' if object => if MAKE {
+                    // Of two with the same key, the first one stays.
+                    let mut pairs = Vec::with_capacity((values.len() - from) / 2);
+                    let mut all = values.drain(from..).rev();
+                    while let (Some(v), Some(k)) = (all.next(), all.next()) { pairs.push((OrdTerm(k), v)); }
+                    drop(all);
+                    values.push(Term::Map(Rc::new(pairs.into_iter().collect())));
+                },
+                b']' if !object => if MAKE { let items = values.split_off(from); values.push(Term::list(items)); },
+                _ => return None,
             }
+            open.pop();
         }
     }
 }

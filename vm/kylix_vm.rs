@@ -2856,7 +2856,7 @@ fixed_atoms! {
     HD "hd" TL "tl" LENGTH "length" ELEMENT "element" TUPLE_SIZE "tuple_size" MAP_SIZE "map_size"
     BYTE_SIZE "byte_size" BIT_SIZE "bit_size" IS_MAP_KEY "is_map_key" MAP_GET "map_get" SELF "self"
     IS_RECORD "is_record" DIVIDE "/" ERROR "error" EXIT "exit" THROW "throw" EXITED "EXIT"
-    NONODE "nonode@nohost" EMPTY ""
+    NONODE "nonode@nohost" EMPTY "" NULL "null"
     ABS "abs" ROUND "round" TRUNC "trunc" CEIL "ceil" FLOOR "floor"
     STRING "string" INTEGER "integer" FLOAT "float" BINARY "binary" APPEND "append" PRIVATE_APPEND "private_append"
     LITTLE "little" NATIVE "native" UTF8 "utf8" UTF16 "utf16" UTF32 "utf32" SIGNED "signed"

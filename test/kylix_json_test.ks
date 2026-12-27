@@ -32,11 +32,33 @@ cases() ->
         {strings, t(fun strings/0)},
         {string_1mb, t(fun string_1mb/0)},
         {structure, t(fun structure/0)},
+        {one_of_two, t(fun one_of_two/0)},
         {deep_100k, t(fun deep_100k/0)},
         {streaming_cuts, t(fun streaming_cuts/0)},
         {streaming_errors, t(fun streaming_errors/0)},
         {random_roundtrip, t(fun random_roundtrip/0)}
     ].
+
+%% json:decode/1 and decode/3 without functions give the same. In Kylix the first one is of the VM, and the other in Erlang.
+one_of_two() ->
+    _ = rand:seed(exsss, {1, 2, 3}),
+    Texts = [~B|{"a":1,"a":2,"b":{},"c":[],"\u00e9\ud83d\ude00":"x\n","":"\\/\b\f\r\t"}|, ~"[-0,-0.0,1e3,1E+2,123456789012345678901,123456789012345678,1.5e-3]",
+        ~B| [ {"name":"a","long name of a key that is over thirty-two bytes":null,"x":true},{"name":"b","x":false},[[[]]],{"a":{"a":{"a":"é日本"}}} ] |,
+        iolist_to_binary(json:encode(#{integer_to_binary(I) => [I, #{~"k" => I / 3}] || I <- lists:seq(1, 200)}))],
+    Trim = fun Trim(<<C, R/binary>>) when C =:= $\s; C =:= $\n; C =:= $\t; C =:= $\r -> Trim(R); Trim(B) -> B end,
+    lists:usort([begin
+        One = dec(B),
+        Two = try json:decode(B, ok, #{}) of {V, ok, Rest} -> case Trim(Rest) of <<>> -> {ok, V}; <<C, _/binary>> -> {error, {invalid_byte, C}} end catch C:R -> {C, R} end,
+        One =:= Two orelse {B, One, Two}
+    end || T <- Texts, N <- lists:seq(1, 1500), B <- [mutated(T, N rem 4)]]).
+
+mutated(B, 0) -> B;
+mutated(B, N) when byte_size(B) > 0 ->
+    P = rand:uniform(byte_size(B)) - 1,
+    <<X:P/binary, C, Y/binary>> = B,
+    Other = lists:nth(rand:uniform(17), "{}[]\",:\\u019-e. "),
+    mutated(case rand:uniform(4) of 1 -> <<X/binary, Y/binary>>; 2 -> <<X/binary, C, C, Y/binary>>; 3 -> <<X/binary, Other, Y/binary>>; 4 -> <<X/binary, C, Other, Y/binary>> end, N - 1);
+mutated(B, _) -> B.
 
 %% ---------------------------------------------------------------------------
 %% 1. Numbers
