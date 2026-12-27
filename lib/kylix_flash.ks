@@ -10,12 +10,13 @@
     {cowlib, "https://github.com/ninenines/cowlib", "2.23.0"},
     {cowboy, "https://github.com/ninenines/cowboy", "2.22.0"}
 ]).
+-export([app/2, received/2, response/2, routes/1, no_body/1, query/1]).
 -export([wsgi/1, wsgi/2, run/2, stop/1, validator/1, request/5, environ/4, input/1, init/2]).
 -export([render/2, compile_templates/2, url_for/1, url_for/2, redirect/1, redirect/2, abort/1, abort/2, json/1, events/2, stream/1]).
 -export([header/2, cookie/2, body/1, form/1, json_body/1, session/1]).
 -export([add_header/3, set_cookie/3, set_cookie/4, delete_cookie/2, set_session/2, sign/3, unsign/4]).
 
--export_type([application/0, environ/0, start_response/0, headers/0, wsgi_body/0, next/0, request/0, response/0, options/0]).
+-export_type([application/0, environ/0, start_response/0, headers/0, wsgi_body/0, next/0, request/0, response/0, reply/0, complete/0, status/0, session/0, cookie_options/0, options/0]).
 
 %% ------------------------------------------------------------------------------------------------
 %% The contract of WSGI
@@ -33,11 +34,13 @@
 %% ------------------------------------------------------------------------------------------------
 %% What the functions of the routes receive and give
 
--type request() :: #{environ := environ(), method := binary(), path := binary(), args := #{atom() => binary() | integer()}, query := #{binary() => binary()}}.
+%% What it does is in kylix_request and kylix_response.
+-type request() :: #{'__type__' := request, environ := environ(), method := binary(), path := binary(), args := #{atom() => binary() | integer()}, query := #{binary() => binary()}}.
 %% {safe, Html}, a text, a map (JSON) or parts; also with a status, and with headers. A text is no HTML: a
 %% value of the user in it would be read as such.
 -type response() :: content() | {status(), response()} | {status(), headers(), response()}.
--type content() :: {safe, iodata()} | unicode:chardata() | #{} | wsgi_body().
+-type reply() :: #{'__type__' := response, status := status(), headers := headers(), body := wsgi_body()}.
+-type content() :: reply() | {json, json:encode_value()} | {safe, iodata()} | unicode:chardata() | #{} | wsgi_body().
 -type status() :: 100..599.
 -type complete() :: {status(), headers(), wsgi_body()}.
 -type session() :: #{binary() | atom() => json:encode_value()}.
@@ -63,6 +66,11 @@
 
 -spec wsgi(module(), options()) -> application().
 wsgi(Module, Options ?= #{}) ->
+    App = app(Module, Options),
+    fun(Environ, StartResponse) -> application(App, Environ, StartResponse) end.
+
+-spec app(module(), options()) -> app().
+app(Module, Options) ->
     Attributes = Module:module_info(attributes),
     Own = [route(R) || {route, Rs} <- Attributes, R <- Rs],
     Static = static in Options ? [route({"/static/<path:filename>", [get], static})] : [],
@@ -71,9 +79,12 @@ wsgi(Module, Options ?= #{}) ->
     Keys = case Options of #{secret := K} when is_binary(K) -> [K]; #{secret := Ks} -> Ks; _ -> [] end,
     Keys.all(K -> byte_size(K) >= 16) orelse error(short_secret),
     templates in Options andalso prepare_templates(Options.templates),
-    App = Options#{module => Module, routes => Routes, keys => Keys,
-        error_handlers => maps:from_list([E || {errorhandler, Es} <- Attributes, E <- Es])},
-    fun(Environ, StartResponse) -> application(App, Environ, StartResponse) end.
+    Options#{module => Module, routes => Routes, keys => Keys,
+        error_handlers => maps:from_list([E || {errorhandler, Es} <- Attributes, E <- Es])}.
+
+%% The routes of a module, in the order in which they are written.
+-spec routes(module()) -> [{Path :: string(), Methods :: [atom()], Function :: atom()}].
+routes(Module) -> [R || {route, Rs} <- Module:module_info(attributes), R <- Rs].
 
 -spec route({Path :: string(), Methods :: [atom()], Function :: atom()}) -> route().
 route({Path, Methods, Function}) ->
@@ -111,11 +122,7 @@ is_number_text(_) -> false.
 
 -spec application(app(), environ(), start_response()) -> wsgi_body().
 application(App, Environ, StartResponse) ->
-    Method = Environ."REQUEST_METHOD",
-    Path = Environ?."PATH_INFO" ?? ~"",
-    put(?MODULE, App#{script => Environ?."SCRIPT_NAME" ?? ~""}),
-    erase({?MODULE, body}),
-    Req0 = #{environ => Environ, method => Method, path => Path, args => #{}, query => #{}},
+    #{method := Method, path := Path} = Req0 = received(App, Environ),
     {Status, Headers, Body} = try
         Req = Req0#{query := query(Environ?."QUERY_STRING" ?? ~"")},
         try response(dispatch(App, Req), 200)
@@ -136,6 +143,13 @@ application(App, Environ, StartResponse) ->
         {~"HEAD", _} -> [];
         _ -> Body
     end.
+
+%% What the functions of this module and of kylix_request need, for this request.
+-spec received(app(), environ()) -> request().
+received(App, Environ) ->
+    put(?MODULE, App#{script => Environ?."SCRIPT_NAME" ?? ~""}),
+    erase({?MODULE, body}),
+    #{'__type__' => request, environ => Environ, method => Environ."REQUEST_METHOD", path => Environ?."PATH_INFO" ?? ~"", args => #{}, query => #{}}.
 
 -spec dispatch(app(), request()) -> response().
 dispatch(#{routes := Routes, module := Module} = App, #{method := Method, path := Path} = Req) ->
@@ -171,6 +185,8 @@ plain(Code) -> response(~h"<!doctype html>\n<title>{{status(Code)}}</title>\n<h1
 
 %% The status, the headers and the body of what a function of a route gave.
 -spec response(response(), status()) -> complete().
+response(#{'__type__' := response, status := S, headers := Hs, body := B}, _) -> {S, Hs, B};
+response({json, Value}, S) -> response({S, json(Value)}, S);
 response({S, {_, Hs, B}}, _) when is_integer(S) -> response({S, Hs, B}, S);
 response({S, B}, _) when is_integer(S) -> response(B, S);
 response({S, Hs, B}, _) when is_integer(S) ->
@@ -262,7 +278,7 @@ abort(Status, Response) -> throw({?MODULE, Status, response(Response, Status)}).
 
 -spec json(json:encode_value()) -> {200, headers(), binary()}.
 json(Value) ->
-    {200, [{~"Content-Type", ~"application/json"}], iolist_to_binary(json:encode(Value))}.
+    {200, [{~"Content-Type", ~"application/json"}], Value.to_json()}.
 
 %% A body in parts: Next() -> {Data, Next} | done.
 -spec stream(next()) -> wsgi_body().

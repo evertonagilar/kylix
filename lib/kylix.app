@@ -1,7 +1,7 @@
 {application, kylix, [
     {description, "Libraries of Kylix: grammars, templates, web applications and executables"},
     {vsn, "1.0.5"},
-    {modules, [kylix_grammar, kylix_template, kylix_flash, kylix_reconcile, kylix_plan, kylix_events, kylix_stream, kylix_ks, kylix_build]},
+    {modules, [kylix_grammar, kylix_template, kylix_flash, kylix_request, kylix_response, kylix_reconcile, kylix_plan, kylix_events, kylix_stream, kylix_ks, kylix_build]},
     {registered, []},
     {applications, [kernel, stdlib, compiler]}
 ]}.

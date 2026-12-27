@@ -5,11 +5,9 @@ O `kylix_flash` é um microframework web no estilo do Flask. Fica em [`lib/kylix
 ```erlang
 -module(hello).
 -export([index/1, item/1]).
--route({"/", [get], index}).
--route({"/item/<int:id>", [get, delete], item}).
 
-index(_Req) -> kylix_flash:render(index, #{name => <<"Ana">>}).
-item(#{method := M, args := #{id := Id}}) -> #{method => M, id => Id}.
+index(Req) get "/" -> Req.render(index, #{name => ~"Ana"}).
+item(#{method := M, args := #{id := Id}}) get, delete "/item/<int:id>" -> #{method => M, id => Id}.
 ```
 
 ```erlang
@@ -18,7 +16,26 @@ item(#{method := M, args := #{id := Id}}) -> #{method => M, id => Id}.
 
 ## Rotas
 
-`-route({Caminho, Métodos, Função})` é um atributo comum do Erlang. A função é exportada e recebe um argumento, o pedido.
+Depois dos argumentos da função vêm os métodos HTTP e o caminho. A função é exportada e recebe um argumento, o pedido.
+
+```erlang
+index(Req) get "/" -> ...;
+index(Req) post -> ...
+
+healthz(_) get "/healthz", "/livez", "/readyz" -> ~"ok".
+```
+
+- O caminho vai na primeira cláusula e vale para todas. As outras dizem só o método.
+- Uma cláusula sem método atende qualquer um dos métodos da função.
+- O método não pode estar também no padrão com um valor fixo: `index(#{method := ~"GET"}) post` não compila. Em uma variável, como em `item`, pode.
+- São aceitos `get`, `post`, `put`, `patch`, `delete`, `head` e `options`.
+- `kylix_flash:routes(Módulo)` lista as rotas.
+
+Isto vale nos arquivos `.ks`. Em um `.erl`, ou para juntar todas no topo, use o atributo `-route({Caminho, Métodos, Função})`. É nele que a primeira forma se transforma:
+
+```erlang
+-route({"/item/<int:id>", [get, delete], item}).
+```
 
 | Parte do caminho | Aceita | Valor em `args` |
 |---|---|---|
@@ -28,22 +45,28 @@ item(#{method := M, args := #{id := Id}}) -> #{method => M, id => Id}.
 | `<path:nome>` | o resto do caminho, com `/` | binário |
 
 - Vale a rota mais exata: texto, depois `int`, `nome` e `path`. A ordem no arquivo não importa.
-- `HEAD` e `OPTIONS` são automáticos. Método errado dá 405 com `Allow`.
+- `HEAD` e `OPTIONS` são automáticos. Em um `HEAD`, a função do `get` recebe `method` como `GET`, e o corpo não é enviado. Método errado dá 405 com `Allow`.
 - Se só existe `/dir/`, um pedido a `/dir` é redirecionado para lá.
 - `-errorhandler({404, Função})` troca a página de um erro.
-- `url_for(Função, #{id => 3})` monta o endereço. O que não faz parte do caminho vai para a consulta. Para arquivos, `url_for(static, #{filename => <<"a.css">>})`.
+- `Req.url_for(Função, #{id => 3})` monta o endereço. O que não faz parte do caminho vai para a consulta. Para arquivos, `Req.url_for(static, #{filename => <<"a.css">>})`.
 
 ## O pedido
 
-É um mapa com `method`, `path`, `args`, `query` (a consulta) e `environ`. O resto vem por funções, e o corpo só é lido quando pedido:
+É um mapa com `method`, `path`, `args`, `query` (a consulta) e `environ`. O resto vem por métodos, e o corpo só é lido quando pedido:
 
-| Função | Devolve |
+| Método | Devolve |
 |---|---|
-| `header(Nome, Req)`, `cookie(Nome, Req)` | binário ou `undefined` |
-| `form(Req)` | mapa dos campos de um formulário. Só `application/x-www-form-urlencoded`: envio de arquivos não é suportado |
-| `json_body(Req)` | o valor do JSON |
-| `body(Req)` | o corpo |
-| `session(Req)` | mapa da sessão |
+| `Req.header(Nome)`, `Req.cookie(Nome)` | binário ou `undefined` |
+| `Req.form()` | mapa dos campos de um formulário. Só `application/x-www-form-urlencoded`: envio de arquivos não é suportado |
+| `Req.json()` | o valor do JSON |
+| `Req.body()` | o corpo |
+| `Req.session()` | mapa da sessão |
+
+Um módulo com rotas já tem estes métodos e os da resposta. Um módulo sem rotas os pede com `-use_helper([kylix_request, kylix_response])`. Com as rotas junto das funções, `request()` e `response()` servem nos `-spec` sem declarar nada.
+
+**Uma função do próprio módulo tem preferência.** Se ele tiver uma `session/1`, `Req.session()` a chama, e o compilador avisa.
+
+Em um `.erl`, as mesmas funções estão no `kylix_flash`, com o pedido por último: `header(Nome, Req)`, `cookie(Nome, Req)`, `form(Req)`, `json_body(Req)`, `body(Req)` e `session(Req)`.
 
 Um corpo maior que `max_content_length` (1 MB) dá 413; um tipo errado, 415; um corpo inválido, 400.
 
@@ -53,14 +76,25 @@ Um corpo maior que `max_content_length` (1 MB) dá 413; um tipo errado, 415; um 
 |---|---|
 | `{safe, Html}`, como o de `~h"..."` em um [arquivo `.ks`](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang) | HTML |
 | texto (binário ou lista) | texto puro (`text/plain`). O navegador não o lê como HTML, então um valor do usuário não vira `<script>` |
-| `render(Nome, Valores)` | o template `Nome.html` |
-| mapa, ou `json(Valor)` | JSON |
+| `Req.render(Nome, Valores)` | o template `Nome.html` |
+| mapa, ou `{json, Valor}` | JSON. Uma lista precisa do `{json, ...}`, porque também pode ser um texto |
+| `Req.reply(Status, Resposta)` | a mesma, pronta para receber os métodos abaixo |
 | `{Status, Resposta}`, `{Status, Cabeçalhos, Resposta}` | a mesma, com esse status |
-| `redirect(Endereço)` | 302 |
+| `Req.redirect(Endereço)` | 302 |
 | `stream(Next)` | em partes: `Next()` devolve `{Dados, Next}` ou `done`. É texto puro, a não ser que os cabeçalhos digam outra coisa |
 | `events(Passo, Estado)` | *server-sent events*: `Passo(Estado)` devolve `{Dados, Estado}` ou `stop` |
 
-`abort(Status)` sai da função na hora. `add_header`, `set_cookie`, `delete_cookie` e `set_session` recebem uma resposta e devolvem outra. Um erro no programa vira 500, sem detalhes para o cliente, e vai para o log.
+`Req.abort(Status)` sai da função na hora.
+
+Uma resposta feita por `reply`, `render` ou `redirect` tem métodos, e cada um devolve outra:
+
+```erlang
+Req.render(vote, Valores).status(503).set_session(#{voter_id => Id}).add_header("Cache-Control", "no-store").
+```
+
+São `status`, `add_header`, `set_cookie`, `delete_cookie` e `set_session`. As funções de mesmo nome do `kylix_flash` recebem qualquer resposta: `kylix_flash:add_header(Resposta, Nome, Valor)`.
+
+Um erro no programa vira 500, sem detalhes para o cliente, e vai para o log.
 
 ## Templates
 
@@ -114,4 +148,13 @@ Se a resposta falhar depois de começar, a conexão é derrubada, para o cliente
 
 ## Testes
 
-`make test-flash` roda no Kylix e no Erlang oficial, com e sem o Cowboy.
+`kylix_request:new` faz um pedido sem servidor, e a função é chamada como qualquer outra:
+
+```erlang
+{201, _} = vote:index(kylix_request:new(post, "/", #{form => #{~"vote" => ~"a"}})).
+```
+
+As opções são `form`, `json`, `body`, `headers`, `session`, `args`, `module` (o das rotas, para `url_for`) e as do `run`.
+
+`make test-flash` e `make test-web` testam a biblioteca no Kylix e no Erlang oficial. O primeiro roda com e sem o Cowboy, e o segundo cuida das rotas junto da função e dos métodos.
+

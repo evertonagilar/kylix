@@ -137,7 +137,7 @@ O mesmo formato serviria para o cliente, com o Gun por baixo. É o que o klink p
 |---|---|
 | Alterar | `status(S)`, `add_header(Nome, Valor)`, `set_session(Mapa)`, `set_cookie(Nome, Valor)`, `delete_cookie(Nome)` |
 
-- São `-type_helper`, em um módulo novo, `kylix_request`. As funções de hoje em `kylix_flash` continuam.
+- São `-type_helper`, em dois módulos novos, `kylix_request` e `kylix_response`. As funções de hoje em `kylix_flash` continuam.
 - Em um módulo com rotas, o compilador os inclui sem `-use_helper`.
 - `Req.method` é um dado que já está lá. `Req.form()` faz um trabalho.
 - Uma função do próprio módulo tem preferência sobre um método. O compilador avisa quando os nomes coincidem.
@@ -166,9 +166,9 @@ Req.json()                                   %% o corpo do pedido; se for invál
 
 ## Ordem
 
-1. O defeito do `HEAD`, que existe hoje: a função recebe `method` como `HEAD`, e uma que só aceita `GET` responde 500.
-2. `to_json` e `from_json`.
-3. Rotas junto da função, e os métodos do `Req` e da resposta.
+1. **Feito.** O defeito do `HEAD`, que existe hoje: a função recebe `method` como `HEAD`, e uma que só aceita `GET` responde 500.
+2. **Feito.** `to_json` e `from_json`.
+3. **Feito.** Rotas junto da função, e os métodos do `Req` e da resposta.
 4. `before`, `after`, `close`, HTTPS e o limite de tempo.
 5. `{stream, ...}`, `{events, ...}` e `incoming`.
 6. `socket`, e por último o cliente.

@@ -15,6 +15,7 @@
 %%%   f(X, Y ?= 1) -> ...                 f(X) -> f(X, 1). before it
 %%%   defer file:close(F), ...            try ... after file:close(F) end
 %%%   f(X) safecall -> ...                {ok, Value} or {error, Reason}, and never an exception
+%%%   index(Req) get "/" -> ...            -route({"/", [get], index}). and the function
 %%%   <<#packet{id = Id}/proto, T/binary>>  the fields of a -proto(packet, {id :: u32(), ...})
 %%%   grammar ... end.                    -grammar(...) of kylix_grammar
 %%%
@@ -61,11 +62,15 @@ string(Text, File) ->
     case scan(grammar(Text)) of
         {ok, Tokens} ->
             try
-                Forms = lists:append([[safecall(D) || D <- defaults(F)] || F <- protos([tree(F) || F <- forms(Tokens, [])], File)]),
+                Trees = [tree(F) || F <- forms(Tokens, [])],
+                Routed = routes(Trees),
+                IsWeb = Routed !== Trees orelse Trees.any(F -> case attribute(F) of {route, _, _, _} -> true; _ -> false end),
+                Forms = lists:append([[safecall(D) || D <- defaults(F)] || F <- protos(Routed, File)]),
                 once(Forms),
+                %% A module with routes has what the request and the answer of kylix_flash do.
                 {Type, Exports} = own_type(Forms),
                 S0 = #{used => [], next => 1, params => [], define => false, functions => maps:without(Exports, functions(Forms)),
-                    helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms])},
+                    helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms]) ++ [type_helper(M, filename:dirname(File), {1, 1}) || IsWeb, M <- [kylix_request, kylix_response]]},
                 {Code, #{used := Used}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- grammar_transform(Forms)]),
                 First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, File]),
                 {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
@@ -298,6 +303,163 @@ grammar_transform(Forms) ->
         true -> [case attribute(F) of {module, _, _, _} -> lists:droplast(F) ++ [{raw, ". -compile({parse_transform, kylix_grammar})"}, lists:last(F)]; _ -> F end || F <- Forms];
         false -> Forms
     end.
+
+%% -------------------------------------------------------------------
+%% The routes of kylix_flash, beside the function that answers them:
+%%
+%%   index(Req) get "/" -> ...;
+%%   index(Req) post -> ...
+%%   item(#{method := M}) get, delete "/item/<int:id>", "/old/<int:id>" -> ...
+%%
+%% It becomes -route([{"/", [get, post], index}]) after -module, and a
+%% clause that is not for all the methods of its function gets its own in
+%% the pattern. A clause without the word is for any of them, as in Erlang.
+%% -------------------------------------------------------------------
+
+-define(METHODS, [get, post, put, patch, delete, head, options]).
+-define(IS_METHOD(M), (M =:= get orelse M =:= post orelse M =:= put orelse M =:= patch orelse M =:= delete orelse M =:= head orelse M =:= options)).
+
+-type directive() :: none | {place(), Methods :: [atom()], Paths :: [string()]}.
+%% What is before the arguments, the arguments, the methods, the guard, and the rest from the arrow on.
+-type route_clause() :: {[element()], element(), directive(), [element()], [element()]}.
+
+-spec routes([[element()]]) -> [[element()]].
+routes(Forms) ->
+    Done = Forms.map(F -> route(F)),
+    case [R || {_, {_, _, _, _} = R} <- Done] of
+        [] -> Forms;
+        Routes ->
+            Attributes = [{N, plain([G])} || F <- Forms, {N, _, G, _} <- [attribute(F)]],
+            All = [1 || {compile, G} <- Attributes, {atom, _, export_all} <- G] !== [],
+            Exports = lists:append([names(G) || {export, G} <- Attributes]),
+            [All orelse {N, 1} in Exports orelse fail(At, "~ts/1 answers a route, and is not in -export", [atom(N)]) || {N, At, _, _} <- Routes],
+            Types = [[". -type ", T, "() :: kylix_flash:", T, "()"] || T <- ["request", "response"], uses_type(Forms, list_to_atom(T))],
+            Text = io_lib:format(". -route(~0tp)", [[{P, Ms, N} || {N, _, Ms, Ps} <- Routes, P <- Ps]]),
+            [case attribute(F) of {module, _, _, _} -> lists:droplast(F) ++ [{raw, [Text, Types]}, lists:last(F)]; _ -> F end || {F, _} <- Done]
+    end.
+
+%% Whether a -spec or a -type has T() without a module, and T is not declared there.
+-spec uses_type([[element()]], atom()) -> boolean().
+uses_type(Forms, T) ->
+    Own = lists:append([own_types(F) || F <- Forms]),
+    not lists:keymember({T, 0}, 1, Own) andalso Forms.any(F -> case skip(F) of
+        [{'-', _}, {atom, _, K} | Es] when K in [spec, callback, type, opaque, record] -> has_type(plain(Es), T);
+        _ -> false
+    end).
+
+-spec has_type([element()], atom()) -> boolean().
+has_type([{':', _}, {atom, _, _} | Es], T) -> has_type(Es, T);
+has_type([{atom, _, T}, {'(', _}, {')', _} | _], T) -> true;
+has_type([_ | Es], T) -> has_type(Es, T);
+has_type([], _) -> false.
+
+-spec route([element()]) -> {[element()], none | {Function :: atom(), place(), Methods :: [atom()], Paths :: [string()]}}.
+route(Form) ->
+    case skip(Form) of
+        [{atom, _, Name}, {group, {'(', _}, _, _} | _] ->
+            Clauses = route_clauses(Form),
+            case [D || {_, _, D, _, _} <- Clauses, D !== none] of
+                [] -> {Form, none};
+                [{At, _, Paths} | More] ->
+                    element(3, hd(Clauses)) !== none andalso Paths !== [] orelse fail(At, "the first clause of ~ts needs the path: get \"/...\"", [atom(Name)]),
+                    [Ps === [] orelse fail(A, "the path goes only in the first clause, and is for all of them", []) || {A, _, Ps} <- More],
+                    Methods = lists:uniq(lists:append([Ms || {_, _, {_, Ms, _}, _, _} <- Clauses])),
+                    {lists:append([route_clause(C, Methods) || C <- Clauses]), {Name, At, Methods, Paths}}
+            end;
+        _ -> {Form, none}
+    end.
+
+-spec route_clauses([element()]) -> [route_clause()].
+route_clauses(Form) ->
+    {Head, T} = lists:splitwith(E -> element(1, E) !== '->', Form),
+    {Body, Rest} = lists:splitwith(E -> element(1, E) !== ';', T),
+    case lists:splitwith(E -> element(1, E) !== group, Head) of
+        {Before, [Args | After]} when T !== [] ->
+            {Directive, Guard} = directive(After),
+            [{Before, Args, Directive, Guard, Body} | route_clauses(Rest)];
+        _ -> []
+    end.
+
+%% The methods and the paths that are after the arguments. Their lines stay.
+-spec directive([element()]) -> {directive(), [element()]}.
+directive(After) ->
+    {Words, Guard} = lists:splitwith(E -> element(1, E) !== 'when' andalso not (element(1, E) === atom andalso element(3, E) === safecall), After),
+    case plain(Words) of
+        [{atom, _, W} = E, Next | _] when not ?IS_METHOD(W), element(1, Next) === string -> fail(place(E), "there is no method ~ts: it is one of ~ts", [atom(W), lists:join(", ", [atom(M) || M <- ?METHODS])]);
+        [{atom, _, W} = E | _] = Es when ?IS_METHOD(W) ->
+            {Methods, Paths} = directive(Es, [], []),
+            {{place(E), Methods, Paths}, [newlines(Words), space() | Guard]};
+        _ -> {none, After}
+    end.
+
+-spec directive([element()], [atom()], [string()]) -> {[atom()], [string()]}.
+directive([{atom, _, M} | T], Ms, []) when ?IS_METHOD(M) ->
+    case T of
+        [{',', _}, {atom, _, _} | _] -> directive(tl(T), [M | Ms], []);
+        [{string, _, _} | _] -> directive(T, [M | Ms], []);
+        [] -> {lists:reverse(Ms, [M]), []};
+        [E | _] -> fail(place(E), "after a method goes a comma and another one, or the path as a text", [])
+    end;
+directive([{string, _, "/" ++ _ = Path} | T], Ms, Ps) ->
+    case T of
+        [{',', _}, {string, _, _} | _] -> directive(tl(T), Ms, [Path | Ps]);
+        [] -> {Ms.reverse(), lists:reverse(Ps, [Path])};
+        [E | _] -> fail(place(E), "after a path goes a comma and another one, or ->", [])
+    end;
+directive([{string, _, _} = E | _], _, _) -> fail(place(E), "a path begins with /", []);
+directive([E | _], _, _) -> fail(place(E), "there is no method ~ts: it is one of ~ts", [text(E), lists:join(", ", [atom(M) || M <- ?METHODS])]).
+
+-spec route_clause(route_clause(), [atom()]) -> [element()].
+route_clause({Before, Args, none, Guard, Body}, _) -> Before ++ [Args | Guard] ++ Body;
+route_clause({Before, {group, Open, Inside, Close} = Args, {At, Mine, _}, Guard, Body}, Methods) ->
+    count(Inside) === 1 orelse fail(place(Args), "a function of a route has one argument, the request", []),
+    fixed_method(Inside, Mine),
+    Names = Mine.map(M -> ["<<\"", atom_to_list(M).string:uppercase(), "\">>"]),
+    With = fun(Pattern) -> Before ++ [{group, Open, Pattern, Close}] end,
+    Guarded = fun(Var) ->
+        Test = {raw, ["(", lists:join(" orelse ", [[Var, " =:= ", N] || N <- Names]), ")"]},
+        case lists:splitwith(E -> element(1, E) !== 'when', Guard) of
+            {Space, []} -> Space ++ tokens(['when', space], At) ++ [Test, space()];
+            {Space, [When | T]} -> Space ++ [When, space(), Test, token(',', At)] ++ T.flatmap(fun({';', _} = E) -> [E, space(), Test, token(',', At)]; (E) -> [E] end)
+        end
+    end,
+    case {length(Mine) === length(Methods), Names, method_field(Inside)} of
+        {true, _, _} -> Before ++ [Args | Guard] ++ Body;
+        {_, _, {var, Var}} -> With(Inside) ++ Guarded(Var) ++ Body;
+        {_, [One], _} -> With(with_method(Inside, One)) ++ Guard ++ Body;
+        _ -> With(with_method(Inside, "Method@")) ++ Guarded("Method@") ++ Body
+    end.
+
+%% The variable that has the method in the pattern of a map.
+-spec method_field([element()]) -> none | {var, string()}.
+method_field([{'#', _}, {group, {'{', _}, Fields, _} | T]) ->
+    case [atom_to_list(V) || F <- commas(Fields, []), [{atom, _, method}, {':=', _}, {var, _, V}] <- [plain(F)], V !== '_'] of
+        [V | _] -> {var, V};
+        [] -> method_field(T)
+    end;
+method_field([_ | T]) -> method_field(T);
+method_field([]) -> none.
+
+%% In the map that is written there, or beside a variable.
+-spec with_method([element()], code()) -> [element()].
+with_method(Inside, Value) ->
+    case lists:splitwith(E -> element(1, E) !== '#', Inside) of
+        {Before, [Hash, {group, {'{', _} = Open, Fields, Close} | T]} ->
+            Before ++ [Hash, {group, Open, [{raw, ["method := ", Value, [", " || skip(Fields) !== []]]} | Fields], Close} | T];
+        _ -> [{raw, ["#{method := ", Value, "} = "]} | Inside]
+    end.
+
+%% In two places, the method could be two: such a clause would never run.
+-spec fixed_method([element()], [atom()]) -> ok.
+fixed_method([{'#', _}, {group, {'{', _}, Fields, _} | T], Methods) ->
+    [case plain(F) of
+        [{atom, _, method}, {':=', _}, {var, _, _}] -> ok;
+        [{atom, _, method} = E, {':=', _} | _] -> fail(place(E), "the method is already given by ~ts, after the arguments: take it out of the pattern", [lists:join(", ", [atom(M) || M <- Methods])]);
+        _ -> ok
+    end || F <- commas(Fields, [])],
+    fixed_method(T, Methods);
+fixed_method([_ | T], Methods) -> fixed_method(T, Methods);
+fixed_method([], _) -> ok.
 
 %% -------------------------------------------------------------------
 %% -proto(packet, {version :: u8(), id = 0 :: u32(), _ :: bits(3), ...}).
@@ -1113,7 +1275,7 @@ set_item(I, At) ->
 -spec is_set([element()]) -> boolean().
 is_set(Inside) ->
     skip(Inside) !== [] andalso not query(Inside)
-        andalso not Inside.any(E -> element(1, E) in ['=>', ':='])
+        andalso not Inside.any(E -> element(1, E) in ['=>', ':=', raw])
         andalso not commas(Inside, []).any(I -> case skip(I) of [{'?', _} | _] -> true; _ -> case field(I) of {_, [_], _} -> true; _ -> false end end).
 
 -spec call(Function :: atom(), place(), [[element()]]) -> [element()].
@@ -1614,7 +1776,10 @@ method(F, Value, Args, At, S = #{functions := Functions, helpers := Helpers}) ->
     Call = fun(Name) -> [Name, "(", Value, [", " || N > 0], Code, ")"] end,
     Ours = [{Type, M} || {Type, M, Fs} <- Helpers, {F, N + 1} in Fs],
     case {is_map_key({F, N + 1}, Functions), Ours, methods(F, N)} of
-        {true, _, _} -> {Call(atom(F)), S1};
+        {true, _, _} ->
+            %% With a value that is not known here, no one would see that Req.session() calls something else.
+            Hidden = [M || {_, M} <- Ours, M === kylix_request orelse M === kylix_response],
+            {Call(atom(F)), Hidden === [] ? S1 : use({hidden, F, N, hd(Hidden), At}, S1)};
         {_, [], []} ->
             Known = [Ar || Ar <- lists:seq(0, 3), methods(F, Ar) !== [] orelse Helpers.any(({_, _, Fs}) -> {F, Ar + 1} in Fs)],
             case Known of
@@ -1932,6 +2097,9 @@ methods(has_key, 1) -> [{[map], "is_map_key(A, S)"}];
 methods(get, 1) -> [{[map], "map_get(A, S)"}];
 methods(get, 2) -> [{[map], "maps:get(A, S, B)"}];
 methods(put, 2) -> [{[map], "S#{A => B}"}];
+%% json is the one of OTP. The mark of a type of the program does not go to the text.
+methods(to_json, 0) -> [{[any], "iolist_to_binary(json:encode(S, fun Encode(#{'__type__' := _} = M, E) -> Encode(maps:remove('__type__', M), E); Encode(V, E) -> json:encode_value(V, E) end))"}];
+methods(from_json, 0) -> [{[binary], "json:decode(S)"}];
 methods(remove, 1) -> [{[map], "maps:remove(A, S)"}];
 methods(_, _) -> [].
 
@@ -2394,6 +2562,8 @@ quiet(Text) ->
 
 -spec helper(term()) -> code().
 helper({method, F, N, Ours}) -> method_function(F, N, Ours);
+helper({hidden, F, N, M, {L, _}}) ->
+    io_lib:format("-warning(\"line ~w: .~ts() calls ~ts/~w of this module, and not the one of ~ts\").\n", [L, atom(F), atom(F), N + 1, M]);
 helper({explicit, M, F, N}) ->
     Args = lists:sublist(["A", "B", "C"], N),
     ["'.", atom_to_list(M), ":", atom_to_list(F), "'(", lists:join(", ", ["S" | Args]), ") -> ", atom(M), ":", atom(F), "(", lists:join(", ", Args ++ ["S"]), ").\n"];

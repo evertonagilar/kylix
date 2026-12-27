@@ -66,7 +66,7 @@ values() -> [
     {"Age.twice().twice()", 164}, {"Age.plus(1)", 42}, {"Age.m:max(1)", error}, {"[1, 2].lists:map(X -> X + 1)", [2, 3]}, {"~\" a \".string:trim()", <<"a">>}, {"User.maps:get('end', 0)", {badmap, 'end'}},
     {"(120).clamp(0, 100).to_binary()", <<"100">>}, {"User.city.name.uppercase()", <<"RIO">>}, {"(1 + 2).is_odd()", true}, {"{[1, 2].contains(2), ~\"abc\".contains(~\"d\")}", {true, false}},
     {"{[1].size(), #{}.size(), ~\"é\".size(), ~\"é\".length(), {a}.size()}", {1, 0, 2, 1, 1}}, {"[].first() ?? none", none}, {"[1, 2, 3].take(2).last()", 2}, {"[1, 2, 3].drop(5)", []}, {"[{1, b}, {2, a}].sort_by({_, X} -> X)", [{2, a}, {1, b}]},
-    {"[1, 2, 3].group_by(X -> X.is_odd())", #{true => [1, 3], false => [2]}}, {"[1, 2, 3].find(X -> X > 1)", 2}, {"~\"a,b\".split(~\",\")", [<<"a">>, <<"b">>]}, {"~\"a.b.c\".replace(~\".\", ~\"/\")", <<"a/b/c">>},
+    {"[1, 2, 3].group_by(X -> X.is_odd())", #{true => [1, 3], false => [2]}}, {"[1, 2, 3].find(X -> X > 1)", 2}, {"~\"a,b\".split(~\",\")", [<<"a">>, <<"b">>]}, {"[1, #{'__type__' => x, a => null}].to_json().from_json()", [1, #{<<"a">> => null}]}, {"~\"a.b.c\".replace(~\".\", ~\"/\")", <<"a/b/c">>},
     {"{~\"a, b\".split(\", \"), ~\"a.b\".replace(\".\", \"/\"), ~\"abc\".starts_with(\"ab\"), ~\"abc\".ends_with(\"bc\"), ~\"ab\".starts_with(~\"abc\")}", {[<<"a">>, <<"b">>], <<"a/b">>, true, true, false}},
     %% Chains, that are one loop
     {"(1..6).filter(X -> X rem 2 === 0).map(X -> X * 2).sum()", 24}, {"(1..3).map(X -> X + 1).map(X -> X * X).map(Z -> {Z, Age})", [{4, 41}, {9, 41}, {16, 41}]},
@@ -194,6 +194,11 @@ mistakes() -> [
     {"a(X) -> X ? 1.", {1, 11, "? needs its :"}}, {"a(X) -> X ? : 1.", {1, 11, "a value is missing"}}, {"a(X) -> defer b(X).", {1, 9, "defer needs something after it"}}, {"a(1) -> 1; a(X) safecall -> X.", {1, 17, "safecall is for all the clauses"}}, {"a(X) safecall -> .", {1, 6, "there is nothing after safecall"}},
     {"a() -> 1...3.", {1, 9, "there is no ..."}}, {"a() -> (1..).", {1, 10, "a range needs its two ends"}}, {"a(X) -> #{X, }.", {1, 10, "a value is missing"}},
     {"a(X ?= 1, Y) -> X.", {1, 2, "the arguments with ?= Value are the last"}}, {"a(1) -> 1; a(X ?= 1) -> X.", {1, 13, "?= goes only in the first"}}, {"a(X ?= 1) -> X; a(Y ?= 2) -> Y.", {1, 18, "?= goes only in the first"}}, {"a() -> 2. a(X ?= 1) -> X.", {1, 1, "a/0 is written here already"}},
+    %% The routes beside the functions
+    {"-export([a/1]).\na(#{method := ~\"GET\"}) post \"/\" -> 1.", {2, 5, "the method is already given by post"}}, {"-export([a/1]).\na(R) get -> 1.", {2, 6, "the first clause of a needs the path"}},
+    {"-export([a/1]).\na(1) -> 1;\na(R) get \"/\" -> 1.", {3, 6, "the first clause of a needs the path"}}, {"-export([a/1]).\na(1) get \"/\" -> 1;\na(R) post \"/\" -> 1.", {3, 6, "the path goes only in the first clause"}},
+    {"a(R) pots \"/\" -> 1.", {1, 6, "there is no method pots"}}, {"a(R) get, pots \"/\" -> 1.", {1, 11, "there is no method pots"}}, {"a(R) get \"x\" -> 1.", {1, 10, "a path begins with /"}},
+    {"a(R) get \"/\", post -> 1.", {1, 13, "after a path goes a comma"}}, {"a(R) get \"/\" -> 1.", {1, 6, "a/1 answers a route, and is not in -export"}}, {"-export([a/2]).\na(R, S) get \"/\" -> 1.", {2, 2, "a function of a route has one argument"}},
     {"-use_helper([ks_none]).", {1, 12, "there is no ks_none.ks"}}, {"-use_helper([lists]).", {1, 12, "lists has no -type_helper"}}].
 
 mistake(Source) ->

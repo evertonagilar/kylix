@@ -19,6 +19,7 @@ Quatro regras valem para tudo que está aqui:
 | `Cond ? A : B` | `case Cond of true -> A; false -> B end` |
 | `f(X, Y ?= 1) -> ...` | `f(X) -> f(X, 1).`, antes de `f/2` |
 | `defer file:close(F), ...` | `try ... after file:close(F) end` |
+| `index(Req) get "/" -> ...` | `-route([{"/", [get], index}]).` e a função ([FLASH.md](FLASH.md#rotas)) |
 | `f(X) safecall -> ...` | `{ok, Valor}` ou `{error, Motivo}`, sem exceções |
 | `M#{n += 1, cfg.porta := 80}` | `M#{n := map_get(n, M) + 1, cfg := (map_get(cfg, M))#{porta := 80}}` |
 | `#{a, b}` | `#{a => [], b => []}`, um conjunto do módulo `sets` |
@@ -207,16 +208,17 @@ Para chamar uma função de um módulo qualquer, escreva o módulo: `Texto.strin
 | :--- | :--- |
 | Lista | `map` `filter` `flatmap` `foreach` `fold(Inicio, F)` `any` `all` `find` `partition` `sort()` `sort(F)` `sort_by(F)` `group_by(F)` `unique` `reverse` `sum` `max` `min` `first` `last` `nth` `take` `drop` `append` `zip` `enumerate` `join(Separador)` `contains` `size` `length` `is_empty` `to_map` `compact` `tally` `chunk(N)` `count(F)` `min_by(F)` `max_by(F)` `to_set` |
 | Texto (binário ou lista) | `trim` `uppercase` `lowercase` `split(Separador)` `replace(De, Para)` `starts_with` `ends_with` `slice` `to_integer` `to_binary` |
-| Só binário | `contains` `to_float` `to_list` `size` (bytes) `length` (caracteres) `is_empty` |
+| Só binário | `from_json()` `contains` `to_float` `to_list` `size` (bytes) `length` (caracteres) `is_empty` |
 | Mapa | `map` `filter` `foreach` `fold` `keys` `values` `get(Chave)` `get(Chave, Padrao)` `put` `remove` `merge` `with` `without` `has_key` `size` `is_empty` `to_list` |
 | Número | `abs` `round` `clamp(Min, Max)` `to_float` `to_binary`; inteiros: `is_even` `is_odd` `times(F)` |
 | Tupla | `size` `to_list` |
 | Conjunto | `union` `intersect` `diff` `add` `remove` `is_subset` `has_key` `keys` `size` `is_empty` |
-| Qualquer um | `tap(F)` `then(F)` |
+| Qualquer um | `tap(F)` `then(F)` `to_json()` |
 
 - `find`, `first` e `last` dão `undefined` quando não há nada.
 - `compact` tira `undefined` e `null`, `tally` conta quantas vezes cada valor aparece, e `chunk(N)` divide em partes de `N`.
 - `tap(F)` chama `F` com o valor e devolve o próprio valor, o que serve para mostrar algo no meio do caminho. `then(F)` devolve o que `F` devolver: `Pedido.total().then(T -> ~f"R$ {{T:.2f}}")`.
+- `to_json` e `from_json` usam o módulo `json` do OTP, e dão o mesmo que `json:encode/1` e `json:decode/1`. Por isso `"abc"`, sem o `~`, vira uma lista de números, `undefined` vira o texto `"undefined"` (o nulo é `null`), e uma tupla é um erro. A única diferença: a marca `'__type__'` de um [tipo seu](#5-seus-tipos--type_helper) não vai para o texto.
 - `join` aceita o mesmo que o `~f`: textos, números e átomos. O resultado é um binário.
 - Em mapas, a função de `map`, `filter` e `foreach` recebe a chave e o valor: `M.filter((_, V) -> V > 0)`.
 - **Um número escrito direto precisa de parênteses:** `(120).clamp(0, 100)`. O Erlang lê `120.c` como um número malformado.

@@ -282,7 +282,7 @@ ola.ks ──kylix_ks──▶ ola.erl ──▶ kylix_beam (kylix build)
 
 1. O `erl_scan` do OTP separa o texto em tokens, guardando o texto de cada um. Ele lê um sigil desconhecido como texto cru, e um `\"` o encerraria. Por isso `hide/3` põe um `~b`, do mesmo tamanho, no lugar de cada `~f` e `~h`, e `show/2` devolve os nomes.
 2. `tree/1` junta em um grupo o que está entre `( )`, `[ ]`, `{ }`, `<< >>` e entre uma palavra como `case` e o seu `end`. O que não tem par, como em um pedaço de expressão dentro de uma macro, continua solto.
-3. `protos/2` resolve os `-proto`: cada `/proto` vira a sintaxe de bits, e o record entra no corpo ([PROTO.md](PROTO.md)).
+3. `routes/1` recolhe as rotas escritas junto das funções em um `-route`, logo depois do `-module`: o Erlang não aceita um atributo desses entre funções. Se a função atende mais de um método, cada cláusula ganha o seu no padrão, ou em uma guarda quando são vários ([FLASH.md](FLASH.md)). `protos/2` resolve os `-proto`: cada `/proto` vira a sintaxe de bits, e o record entra no corpo ([PROTO.md](PROTO.md)).
 4. `defaults/1` escreve as funções que o `?=` pede, `safecall/1` envolve o corpo das cláusulas, `defers/2` põe o resto de um corpo em um `try`, e `infix/1` resolve `in`, as faixas, `? :` e os conjuntos. São as formas que unem mais do que os dois valores vizinhos, e por isso são trocadas na árvore, antes do resto: primeiro se corta onde uma expressão termina (`,`, `;`, `->`, `=`), depois no `?` e no `:`, depois nas comparações. Assim o resultado respeita a precedência do Erlang. `infix/1` também sabe o que está em uma guarda, onde `X in [a, b]` precisa virar comparações.
 5. `walk/4` percorre a árvore e copia tudo que não é açúcar, espaços e comentários inclusive. `operand/2` acha onde um valor começa e `after_it/4` segue o que vem depois dele: `.campo`, `.funcao(...)`, `?.`, `??`, `(...)`, `#{...}`.
 6. Um texto vira um único binário, como `<<"Olá, "/utf8, ('~f'(map_get(nome, P)))/binary>>`. Ele é alocado uma vez, no tamanho certo.
@@ -1194,6 +1194,7 @@ make stage3
 | `make test-helper` | Troca e acréscimo de funções em módulos compilados (seção 8.6) |
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
 | `make test-ks` | Os fontes `.ks` (seção 4.4), no Kylix e no Erlang oficial |
+| `make test-web` | As rotas junto da função e os métodos do pedido e da resposta, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-reconcile` | O `kylix_reconcile`: uma regra por teste, e mil chaves com falhas ao acaso, no Kylix e no Erlang oficial ([RECONCILE.md](RECONCILE.md)) |
 | `make test-events` | O `kylix_events` e os canais de um plano: erros separados, fim da entrada, terminal, pausa ([EVENTOS.md](EVENTOS.md)) |
