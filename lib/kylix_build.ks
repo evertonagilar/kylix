@@ -150,7 +150,7 @@ build(O = #{files := Files, paths := Paths, apps := Named, include := Include}) 
     Deps = depend(libraries(Called, []), Deps1, Lock),
     write_lock(LockFile, Deps),
     Places = [{M, code:which(M)} || M <- Called, not lists:keymember(M, 1, Modules)],
-    Apps = applications([kernel, stdlib] ++ Given ++ Named ++ maps:keys(Deps) ++ lists:usort([A || {_, P} <- Places, {ok, A} <- [application_of(P)]]), []),
+    Apps = applications([kernel, stdlib] ++ Given ++ Named ++ maps:keys(Deps) ++ lists:usort([A || {_, P} <- Places, {ok, A} <- [application_of(P)]]), uses_compiler(Modules, Folders), []),
     Out = maps:get(out, O, case Own of [{M1, _} | _] -> atom_to_list(M1); [] -> maps:get(start, O) end),
     {Config, ConfigFlags} = case O of
         #{config := C} -> {[{"sys.config", config(C)}], ["-config", "/@kylix/sys"]};
@@ -263,18 +263,28 @@ application_of(Path) when is_list(Path) ->
 application_of(_) -> none.
 
 %% With those that they depend on, in the order found.
--spec applications([atom()], [atom()]) -> [atom()].
-applications([], Seen) -> Seen.reverse();
-applications([erts | T], Seen) -> applications(T, Seen);
-applications([A | T], Seen) ->
+-spec applications([atom()], Compiler :: boolean(), [atom()]) -> [atom()].
+applications([], _, Seen) -> Seen.reverse();
+applications([erts | T], Compiler, Seen) -> applications(T, Compiler, Seen);
+applications([A | T], Compiler, Seen) ->
     case A in Seen of
-        true -> applications(T, Seen);
+        true -> applications(T, Compiler, Seen);
         false ->
             {ok, [{application, _, Props}]} = file:consult(app_file(A)),
             Optional = proplists:get_value(optional_applications, Props, []),
             Needs = proplists:get_value(applications, Props, []) ++ proplists:get_value(included_applications, Props, []),
-            applications(T ++ [N || N <- Needs, N not in Optional orelse code:where_is_file(atom_to_list(N) ++ ".app") !== non_existing], [A | Seen])
+            applications(T ++ [N || N <- Needs, A === kylix andalso N === compiler ? Compiler : N not in Optional orelse code:where_is_file(atom_to_list(N) ++ ".app") !== non_existing], Compiler, [A | Seen])
     end.
+
+%% The libraries of Kylix call the compiler only for these: a grammar or templates that become a module while the program
+%% runs. A site has its templates ready, if its module declares them; the option templates may be another folder.
+-spec uses_compiler([{module(), binary()}], [file()]) -> boolean().
+uses_compiler(Modules, Folders) ->
+    lists:any(fun(Beam) ->
+        {ok, {_, [{imports, Is}, {atoms, Atoms}]}} = beam_lib:chunks(Beam, [imports, atoms]),
+        lists:any(({M, F, _}) -> M in [compile, kylix_build] orelse M in [kylix_grammar, kylix_template] andalso F in [load, compile], Is)
+            orelse lists:keymember(kylix_flash, 1, Is) andalso lists:keymember(templates, 2, Atoms)
+    end, [B || {_, B} <- Modules] ++ [read(filename:join(D, F)) || D <- Folders, F <- filelib:wildcard("*.beam", D)]).
 
 -spec app_file(atom()) -> file().
 app_file(A) ->

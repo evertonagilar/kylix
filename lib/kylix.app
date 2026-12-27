@@ -3,5 +3,7 @@
     {vsn, "1.0.5"},
     {modules, [kylix_grammar, kylix_template, kylix_jinja, kylix_jinja_run, kylix_jinja_filters, kylix_flash, kylix_request, kylix_response, kylix_reconcile, kylix_plan, kylix_events, kylix_stream, kylix_flow, kylix_http2, kylix_protobuf, kylix_grpc, kylix_rpc, kylix_ks, kylix_build]},
     {registered, []},
-    {applications, [kernel, stdlib, compiler]}
+    {applications, [kernel, stdlib, compiler]},
+    %% Only for kylix_grammar:load and kylix_template:load. See uses_compiler in kylix_build.
+    {optional_applications, [compiler]}
 ]}.

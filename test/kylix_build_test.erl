@@ -138,6 +138,7 @@ website() ->
     file("shop/templates/items/list.html", "{% extends 'base.html' %}\n{% if %}"),
     [
         {"build of a site", true, has(Built, "rc=0")},
+        {"a site does not take the compiler", {true, false}, {has(Built, "with kernel stdlib"), has(Built, "compiler")}},
         {"a site in an empty folder", [{200, "text/html; charset=utf-8", Page}, {200, "text/css; charset=utf-8", "a { color: red }"}, {200, "image/svg+xml", "<svg/>"}],
             lists:sublist(Pages, 3)},
         {"nothing out of the folder of the files", [404, 404], [Code || {Code, _, _} <- lists:nthtail(3, Pages)]},

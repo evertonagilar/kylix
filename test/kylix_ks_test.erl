@@ -268,7 +268,7 @@ lines() ->
         {"a(X) ->\n  #{from Y in X\n   groupby Y\n   select 1},\n  Z.", 8}, {"a(X) ->\n  _ = X.b\n   ?? {X},\n  Z.", 7},
         {"a(X) ->\n  _ = X > 1\n   ? a\n   : b,\n  Z.", 8}, {"a(X) ->\n  _ = X in [1,\n   2], _ = #{a, % x\n   b\n  },\n  Z.", 9}, {"a(X,\n  Y ?= {1,\n  2},\n  W ?= 3 % x\n  ) ->\n  {X, Y, W, Z}.", 9}, {"a(X) ->\n  defer\n   b(Y),\n  X.", 6}, {"a(X) ->\n  defer ok,\n  X,\n  Z.", 7}, {"a(X) safecall ->\n  defer ok,\n  X; %a\na(_) ->\n  Z.", 8}, {"a(X) when X\n  in 1..\n  2 ->\n  Z.", 7}]].
 
-%% Only the sugars change. One of each eight files of OTP, or all of them with KS_ALL.
+%% Only the sugars change. One of each eight files of OTP, or all of them with KS_ALL. Not what kylix_ks itself made.
 unchanged(Root) ->
     Every = case os:getenv("KS_ALL") of false -> 8; _ -> 1 end,
     Files = [F || {N, F} <- lists:enumerate(erl_files(Root)), N rem Every =:= 0],
@@ -279,4 +279,5 @@ unchanged(Root) ->
         end],
     [{"files of Erlang", {true, []}, {length(Files) > 50, Changed}}].
 
-erl_files(Root) -> [F || D <- ["boot", "test", "build/otp/lib/*/src"], F <- filelib:wildcard(filename:join([Root, D, "*.erl"]))].
+erl_files(Root) -> [F || D <- ["boot", "test", "build/otp/lib/*/src"], F <- filelib:wildcard(filename:join([Root, D, "*.erl"])),
+    string:find(F, "/lib/kylix-") =:= nomatch].
