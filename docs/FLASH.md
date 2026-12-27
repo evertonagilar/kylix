@@ -210,6 +210,7 @@ conversa.close(_, Id) -> salas:sair(Id, self()).
 - **Outros sites:** o navegador envia os cookies do usuário também quando a conexão é pedida por uma página de outro site. Por isso só é aceito o `Origin` do próprio endereço. Para aceitar outros, use a opção `origins => [~"https://outro.com"]`, ou `any`. Atrás de um proxy que troca o `Host`, ela também é necessária.
 - **Subprotocolo:** `Req.protocols()` dá os que o cliente oferece. Para escolher um, `f.before` devolve `{ok, Req#{protocol => P}}`.
 - Uma conexão quieta não cai: a cada 25 segundos o servidor pergunta se o cliente ainda está lá. Ele tem 60 segundos para dar algum sinal.
+- **Compressão:** desligada por padrão, porque gasta processador e memória. Com `compress => true`, o limite de tamanho vale para a mensagem já aberta.
 - Uma mensagem pode ter até 1 MB, ou o que disser a opção `max_message`, em bytes. Um erro no programa encerra a conexão com o código 1011, sem detalhes, e vai para o log.
 - O mesmo endereço pode ter uma função `get`, que é a página, e uma `socket`. Um `socket` não aceita outros métodos.
 - Cada conexão aberta ocupa menos de 11 KB, medidos com 400 delas.
@@ -242,6 +243,7 @@ A função recebe `path`, `headers`, com os cabeçalhos da resposta do servidor,
 | `timeout => Ms` | O tempo para abrir. O padrão é 10 segundos |
 | `ping => Ms` | De quanto em quanto tempo pergunta se o servidor ainda está lá. O padrão é 25 segundos. Sem nada de volta até a pergunta seguinte, a conexão é encerrada com `gone` |
 | `max_message` | O tamanho da maior mensagem, em bytes. O padrão é 1 MB |
+| `compress => true` | Comprime as mensagens, se o servidor aceitar |
 
 - Devolve `{ok, Pid}` com a conexão aberta, ou `{error, Motivo}`; `{error, {status, 403}}` é uma recusa do servidor. Com `retry`, devolve `{ok, Pid}` logo, sem esperar, e as tentativas que falham vão para o log.
 - O processo é ligado a quem chamou. O resto do programa fala com ele por mensagens, que chegam em `info`. `Pid ! {resultado, R}`, no exemplo.
@@ -263,6 +265,7 @@ Uma aplicação grande pode ter vários módulos: `kylix_flash:run([api, termina
 | `tls => #{cert => Arquivo, key => Arquivo}` | HTTPS, com HTTP/2 para o navegador que o aceitar. O cookie da sessão passa a ser `Secure`. O mapa aceita outras opções do `ssl` |
 | `timeout => Ms` | Responde 503 ao pedido que não teve resposta nesse tempo, e encerra o processo dele. O envio do corpo não conta |
 | `origins => [Origem]` ou `any` | Os outros sites que podem abrir um [WebSocket](#websocket) |
+| `compress => true` | Comprime as mensagens de WebSocket (`permessage-deflate`) com o cliente que aceitar |
 | `cowboy`, `handlers` | Opções do protocolo do Cowboy, e módulos seus dele |
 
 Sem `timeout`, não há limite. Com ele, há um pequeno processo a mais por pedido em andamento. O `before` não roda para o 503, porque já rodou ou é ele que demora. O `after` e a página de `-errorhandler` rodam.

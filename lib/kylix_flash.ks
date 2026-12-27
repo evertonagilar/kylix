@@ -1017,7 +1017,7 @@ init(Req, {App, Extra, Limit} = State) ->
                         #{protocol := Protocol} -> cowboy_req:set_resp_header(~"sec-websocket-protocol", Protocol, Req);
                         _ -> Req
                     end,
-                    {cowboy_websocket, Chosen, {socket, SocketApp, Function, SocketReq}, #{compress => false, max_frame_size => SocketApp?.max_message ?? ?MESSAGE}}
+                    {cowboy_websocket, Chosen, {socket, SocketApp, Function, SocketReq}, #{compress => SocketApp?.compress ?? false, max_frame_size => SocketApp?.max_message ?? ?MESSAGE}}
             end
     catch
         throw:{?MODULE, bad_path} -> {ok, cowboy_req:reply(400, Req), State}
@@ -1238,7 +1238,7 @@ dial({Transport, Host, Port, Path, Query}, App) ->
     Opened = case gun:await_up(Gun, Time, Monitor) of
         {ok, _} ->
             Ws = gun:ws_upgrade(Gun, [Path, Query], [{string:lowercase(bytes(N)), bytes(V)} || {N, V} <- App?.headers ?? []],
-                maps:merge(#{flow => 1, silence_pings => false, closing_timeout => 3000, max_frame_size => App?.max_message ?? ?MESSAGE},
+                maps:merge(#{flow => 1, compress => App?.compress ?? false, silence_pings => false, closing_timeout => 3000, max_frame_size => App?.max_message ?? ?MESSAGE},
                     Protocols === [] ? #{} : #{protocols => [{P, gun_ws_h} || P <- Protocols]})),
             receive
                 {gun_upgrade, Gun, Ws, _, Hs} ->

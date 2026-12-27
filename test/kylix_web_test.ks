@@ -323,6 +323,16 @@ clients() -> [
             ok = gen_tcp:send(S, ["HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: ", cow_ws:encode_key(Key), "\r\n\r\n"]), Me ! open, receive stop -> ok end end),
         {ok, _} = kylix_flash:connect(url(Port, "/"), fun ?MODULE:canal/1, #{ping => 100}), receive open -> ok end,
         R = [T || {closed, _, _} = T <- traces(1000)], Mute ! stop, gen_tcp:close(L), R end},
+    %% The extension is only used if both want it. A few bytes that become more than a message may have end the connection.
+    {"compression", {[false, true], {binary, 500001}, {closed, 1}}, () -> begin
+        Ask = fun(Port) -> {S, Head} = open(Port, "/chat/1", "Sec-WebSocket-Extensions: permessage-deflate\r\n"), gen_tcp:close(S), _ = traces(100), binary:match(Head, ~"permessage-deflate") =/= nomatch end,
+        No = with(#{}, Ask),
+        with(#{compress => true}, fun(Port) ->
+            Is = Ask(Port),
+            {ok, Pid} = kylix_flash:connect(url(Port, "/chat/1"), fun ?MODULE:canal/1, #{compress => true}),
+            Pid ! {say, {binary, binary:copy(~"x", 500000)}}, Back = receive {trace, {binary, _} = B} -> B after 3000 -> none end, _ = traces(100),
+            Pid ! {say, {binary, binary:copy(~"x", 5000000)}}, Ends = receive {trace, {closed, _, N}} -> {closed, N}; {trace, {binary, _}} -> taken after 3000 -> open end, _ = traces(200),
+            {[No, Is], Back, Ends} end) end},
     %% 32 MB each way. Who hears slowly makes the other wait, and little is in the memory.
     {"a slow side makes the other wait", {{feed, 33554432}, true, {binary, 512}, true}, () -> with(#{}, fun(Port) ->
         {ok, Pid} = kylix_flash:connect(url(Port, "/feed"), fun ?MODULE:canal/1),
