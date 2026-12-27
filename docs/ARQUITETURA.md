@@ -105,7 +105,6 @@ flowchart TD
 | [`vm/kylix_bif.rs`](../vm/kylix_bif.rs) | Tudo o que no OTP é código C: BIFs, ETS, arquivos, rede, regex |
 | [`wrapper/`](../wrapper) | Complemento do Compose usado por `make wrapper-ems-bus` |
 | [`shim/compile.erl`](../shim/compile.erl) | Substituto do módulo `compile` do OTP, para usar o Kylix com `rebar3` |
-| [`bin/`](../bin) | `erlc` e `kylix-run`, que põem o Kylix no lugar do compilador oficial |
 | [`test/`](../test) | Suítes de teste. `test/otp/` guarda um arquivo de casos por módulo do OTP, e `test/projects/`, programas inteiros |
 
 Tudo o que é Erlang no Kylix é escrito em `.ks`, inclusive o compilador e o próprio tradutor. A exceção é [`boot/kylix_ks.erl`](../boot/kylix_ks.erl), a semente: o tradutor da versão 1.0.1, em Erlang puro. Ela só serve para gerar o tradutor atual (seção 9) e não muda. Por isso, o fonte do tradutor, `lib/kylix_ks.ks`, só pode usar as formas que a semente conhece. O resto pode usar todas.

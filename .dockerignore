@@ -1,8 +1,5 @@
 **
 !Makefile
-!bin/
-!bin/erlc
-!bin/kylix-run
 !src/
 !src/*.ks
 !boot/

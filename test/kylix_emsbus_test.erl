@@ -1,7 +1,7 @@
 %%%-------------------------------------------------------------------
 %%% Kylix Real-World Project Integration Test: erlangMS/ems-bus
 %%% 1. Runs the UNMODIFIED `./build.sh` (rebar3) of erlangMS/ems-bus
-%%%    through `bin/kylix-run` (drop-in compile shim backed by Kylix Stage 2).
+%%%    with `build/otp/bin` on `PATH` (Kylix `erl`, `erlc` and `escript`).
 %%% 2. Audits EVERY generated .beam in test/projects/erlangms/ems-bus/_build to prove
 %%%    100% have compile_info {version, "kylix-1.0.5"} (zero erlc usage).
 %%% 3. Boots ems-bus from test/projects/erlangms/ems-bus/_build/default/lib/*/ebin (exact
@@ -13,16 +13,16 @@
 run() ->
     io:format("~n=== Kylix Real-World Project Test: erlangMS/ems-bus (via rebar3 ./build.sh) ===~n~n"),
     Root = filename:absname("test/projects/erlangms/ems-bus"),
-    KylixRun = filename:absname("bin/kylix-run"),
+    OtpBin = filename:absname("build/otp/bin"),
     BuildBase = filename:join(Root, "_build"),
 
-    %% [1/3] Run unmodified ./build.sh through bin/kylix-run
+    %% [1/3] Run unmodified ./build.sh with build/otp/bin on PATH
     io:format("  [1/3] Running unmodified ems-bus ./build.sh (rebar3) via Kylix... "),
     file:del_dir_r(BuildBase),
     T0 = erlang:monotonic_time(millisecond),
     BuildCmd = lists:flatten(io_lib:format(
-        "cd \"~s\" && \"~s\" ./build.sh 2>&1; echo \"EXIT_CODE=$?\"",
-        [Root, KylixRun])),
+        "cd \"~s\" && PATH=\"~s:$PATH\" ./build.sh 2>&1; echo \"EXIT_CODE=$?\"",
+        [Root, OtpBin])),
     BuildOut = os:cmd(BuildCmd),
     ElapsedMs = erlang:monotonic_time(millisecond) - T0,
     case string:find(BuildOut, "EXIT_CODE=0") of

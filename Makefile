@@ -104,7 +104,7 @@ release: shim vm
 	@mkdir -p build/release/kylix-$(VERSION)/ebin build/release/kylix-$(VERSION)/shim build/release/kylix-$(VERSION)/bin build/release/kylix-$(VERSION)/src build/release/kylix-$(VERSION)/vm
 	@cp build/stage2/*.beam build/release/kylix-$(VERSION)/ebin/
 	@cp build/shim/compile.beam build/release/kylix-$(VERSION)/shim/
-	@cp build/kylix_vm bin/kylix-run bin/erlc build/release/kylix-$(VERSION)/bin/
+	@cp build/kylix_vm build/release/kylix-$(VERSION)/bin/
 	@cp -R build/otp build/release/kylix-$(VERSION)/
 	@cp src/*.ks build/erl/*.erl build/release/kylix-$(VERSION)/src/
 	@cp vm/*.rs build/release/kylix-$(VERSION)/vm/
@@ -115,22 +115,20 @@ release: shim vm
 
 shim: bootstrap
 	@mkdir -p build/shim
-	@chmod +x bin/kylix-run bin/erlc
 	erl -pa build/stage2 -noshell -eval 'kylix_beam:main(["-o", "build/shim", "shim/compile.erl"]), halt(0).'
 	@echo "SHIM OK: build/shim/compile.beam compiled by Stage-2 Kylix"
 
 env:
-	@if [ ! -f "$(KYLIX_ROOT)/build/shim/compile.beam" ] || [ ! -f "$(KYLIX_ROOT)/build/stage2/kylix_beam.beam" ]; then \
-		$(MAKE) --no-print-directory shim >&2; \
+	@if [ ! -x "$(KYLIX_ROOT)/build/otp/bin/erl" ]; then \
+		$(MAKE) --no-print-directory vm >&2; \
 	fi
 	@echo 'export KYLIX_ROOT="$(KYLIX_ROOT)"'
-	@echo 'export PATH="$(KYLIX_ROOT)/bin:$$PATH"'
-	@echo 'export ERL_AFLAGS="-pa $(KYLIX_ROOT)/build/shim -pa $(KYLIX_ROOT)/build/stage2"'
+	@echo 'export PATH="$(KYLIX_ROOT)/build/otp/bin:$$PATH"'
 	@echo '# Para ativar neste terminal: eval "$$(make env)"'
 
 unenv:
-	@echo 'unset ERL_AFLAGS KYLIX_ROOT'
-	@echo 'export PATH="$$(echo "$$PATH" | tr ":" "\n" | grep -vx "$(KYLIX_ROOT)/bin" | paste -sd: -)"'
+	@echo 'unset KYLIX_ROOT'
+	@echo 'export PATH="$$(echo "$$PATH" | tr ":" "\n" | grep -vx "$(KYLIX_ROOT)/build/otp/bin" | paste -sd: -)"'
 	@echo '# Para desativar neste terminal: eval "$$(make unenv)"'
 
 # kubectl on the k3s-replica of this computer. The address of the container changes when it is created again, and so the
@@ -162,14 +160,14 @@ fetch-emsbus:
 		mkdir -p test/projects/erlangms && git clone --depth 1 https://github.com/erlangMS/ems-bus.git test/projects/erlangms/ems-bus; \
 	fi
 
-test-emsbus: shim fetch-emsbus
+test-emsbus: vm fetch-emsbus
 	@mkdir -p build/test
-	erlc -o build/test test/kylix_emsbus_test.erl
-	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_emsbus_test:run().'
+	./build/otp/bin/erlc -o build/test test/kylix_emsbus_test.erl
+	./build/otp/bin/erl -pa build/test -noshell -eval 'kylix_emsbus_test:run().'
 
 run-emsbus-vm: vm fetch-emsbus
 	@if [ ! -d $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
-		$(MAKE) --no-print-directory shim && (cd test/projects/erlangms/ems-bus && "$(KYLIX_ROOT)/bin/kylix-run" ./build.sh); \
+		(cd test/projects/erlangms/ems-bus && PATH="$(KYLIX_ROOT)/build/otp/bin:$$PATH" ./build.sh); \
 	fi
 	@cd test/projects/erlangms/ems-bus && "$(KYLIX_ROOT)/build/kylix_vm" -sname emsbus -setcookie erlangms \
 		$$(for d in $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
@@ -177,7 +175,7 @@ run-emsbus-vm: vm fetch-emsbus
 
 test-emsbus-vm: vm fetch-emsbus
 	@if [ ! -d $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
-		$(MAKE) --no-print-directory shim && (cd test/projects/erlangms/ems-bus && "$(KYLIX_ROOT)/bin/kylix-run" ./build.sh); \
+		(cd test/projects/erlangms/ems-bus && PATH="$(KYLIX_ROOT)/build/otp/bin:$$PATH" ./build.sh); \
 	fi
 	@mkdir -p build/test
 	./build/otp/bin/kylix erl -o build/test test/kylix_emsbus_vm_test.ks >/dev/null
