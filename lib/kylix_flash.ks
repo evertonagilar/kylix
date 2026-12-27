@@ -687,24 +687,159 @@ static(Name, Req) ->
     case not Bad andalso file:read_file_info(Path, [raw, {time, posix}]) of
         {ok, Info} when element(3, Info) === regular ->
             Size = element(2, Info),
-            Tag = iolist_to_binary([$", integer_to_binary(version(Path, Info), 16), $-, integer_to_binary(Size, 16), $"]),
-            Hs = [{~"ETag", Tag}, {~"Cache-Control", ~"no-cache"}],
-            case header(~"if-none-match", Req) of
-                Tag -> {304, Hs, ~""};
+            Mime = mime(filename:extension(Name)),
+            CanGzip = Size >= 1024 andalso compressible_mime(Mime),
+            BaseHs = CanGzip ? [{~"Cache-Control", ~"no-cache"}, {~"Vary", ~"Accept-Encoding"}] : [{~"Cache-Control", ~"no-cache"}],
+            case CanGzip andalso accepts_gzip(Req) andalso gzip_source(Path, Info, Size) of
+                {file, GzPath, GzInfo, GzSize} ->
+                    Tag = etag(version(GzPath, GzInfo), GzSize, ~"-gz"),
+                    Hs = [{~"ETag", Tag}, {~"Content-Encoding", ~"gzip"} | BaseHs],
+                    case header(~"if-none-match", Req) of
+                        Tag -> {304, Hs, ~""};
+                        _ -> stream_file(GzPath, Mime, GzSize, Hs)
+                    end;
+                {bin, Gz, GzSize} ->
+                    Tag = etag(version(Path, Info), Size, ~"-gz"),
+                    Hs = [{~"ETag", Tag}, {~"Content-Encoding", ~"gzip"} | BaseHs],
+                    case header(~"if-none-match", Req) of
+                        Tag -> {304, Hs, ~""};
+                        _ -> {200, [{~"Content-Type", Mime}, {~"Content-Length", integer_to_binary(GzSize)} | Hs], Gz}
+                    end;
                 _ ->
-                    {ok, File} = file:open(Path, [read, raw, binary]),
-                    Next = fun Next() -> case file:read(File, ?CHUNK) of {ok, Data} -> {Data, Next}; eof -> done end end,
-                    {200, [{~"Content-Type", mime(filename:extension(Name))}, {~"Content-Length", integer_to_binary(Size)} | Hs], {Next, () -> file:close(File)}}
+                    Tag = etag(version(Path, Info), Size, ~""),
+                    Hs = [{~"ETag", Tag} | BaseHs],
+                    case header(~"if-none-match", Req) of
+                        Tag -> {304, Hs, ~""};
+                        _ -> stream_file(Path, Mime, Size, Hs)
+                    end
             end;
         _ -> abort(404)
+    end.
+
+-spec etag(non_neg_integer(), non_neg_integer(), binary()) -> binary().
+etag(Ver, Size, Suffix) ->
+    iolist_to_binary([$", integer_to_binary(Ver, 16), $-, integer_to_binary(Size, 16), Suffix, $"]).
+
+-spec stream_file(file:name_all(), binary(), non_neg_integer(), headers()) -> response().
+stream_file(Path, Mime, Size, Hs) ->
+    {ok, File} = file:open(Path, [read, raw, binary]),
+    Next = fun Next() -> case file:read(File, ?CHUNK) of {ok, Data} -> {Data, Next}; eof -> done end end,
+    {200, [{~"Content-Type", Mime}, {~"Content-Length", integer_to_binary(Size)} | Hs], {Next, () -> file:close(File)}}.
+
+-spec compressible_mime(binary()) -> boolean().
+compressible_mime(<<"text/", _/binary>>) -> true;
+compressible_mime(<<"application/json", _/binary>>) -> true;
+compressible_mime(<<"application/javascript", _/binary>>) -> true;
+compressible_mime(<<"image/svg+xml", _/binary>>) -> true;
+compressible_mime(_) -> false.
+
+-spec accepts_gzip(request()) -> boolean().
+accepts_gzip(Req) ->
+    case header(~"accept-encoding", Req) of
+        undefined -> false;
+        Val ->
+            Items = [parse_encoding(string:trim(Part)) || Part <- binary:split(Val, ~",", [global])],
+            case lists:keyfind(~"gzip", 1, Items) of
+                {_, Q} -> Q > 0.0;
+                false ->
+                    case lists:keyfind(~"x-gzip", 1, Items) of
+                        {_, Q} -> Q > 0.0;
+                        false ->
+                            case lists:keyfind(~"*", 1, Items) of
+                                {_, Q} -> Q > 0.0;
+                                false -> false
+                            end
+                    end
+            end
+    end.
+
+-spec parse_encoding(binary()) -> {binary(), float()}.
+parse_encoding(Item) ->
+    [Name | Params] = binary:split(Item, ~";", [global]),
+    {string:lowercase(string:trim(Name)), parse_q(Params)}.
+
+-spec parse_q([binary()]) -> float().
+parse_q([]) -> 1.0;
+parse_q([P | Rest]) ->
+    case binary:split(string:trim(P), ~"=") of
+        [K, V] ->
+            case string:lowercase(string:trim(K)) of
+                ~"q" -> parse_q_val(string:trim(V));
+                _ -> parse_q(Rest)
+            end;
+        _ -> parse_q(Rest)
+    end.
+
+-spec parse_q_val(binary()) -> float().
+parse_q_val(Bin) ->
+    S = binary_to_list(Bin),
+    case string:to_float(S) of
+        {F, []} -> F;
+        _ ->
+            case string:to_integer(S) of
+                {I, []} -> float(I);
+                _ -> 0.0
+            end
+    end.
+
+-spec gzip_source(file:name_all(), tuple(), non_neg_integer()) -> {file, file:name_all(), tuple(), non_neg_integer()} | {bin, binary(), non_neg_integer()} | false.
+gzip_source(Path, Info, Size) ->
+    PathList = unicode:characters_to_list(Path),
+    GzPath = PathList ++ ".gz",
+    Inside = string:prefix(PathList, "/@kylix/") =/= nomatch,
+    case file:read_file_info(GzPath, [raw, {time, posix}]) of
+        {ok, GzInfo} when element(3, GzInfo) === regular, element(2, GzInfo) < Size,
+                          (Inside orelse element(6, GzInfo) >= element(6, Info)) ->
+            {file, GzPath, GzInfo, element(2, GzInfo)};
+        _ when Inside ->
+            false;
+        _ ->
+            Mtime = element(6, Info),
+            Key = {gzip, PathList},
+            Tab = static_cache(),
+            case ets:lookup(Tab, Key) of
+                [{Key, Mtime, Size, none}] -> false;
+                [{Key, Mtime, Size, Gz}] -> {bin, Gz, byte_size(Gz)};
+                _ ->
+                    case file:read_file(Path) of
+                        {ok, Data} ->
+                            Gz = zlib:gzip(Data),
+                            case byte_size(Gz) < Size of
+                                true -> ets:insert(Tab, {Key, Mtime, Size, Gz}), {bin, Gz, byte_size(Gz)};
+                                false -> ets:insert(Tab, {Key, Mtime, Size, none}), false
+                            end;
+                        _ -> false
+                    end
+            end
+    end.
+
+-spec static_cache() -> ets:table().
+static_cache() ->
+    case ets:whereis(kylix_flash_static_cache) of
+        undefined ->
+            try ets:new(kylix_flash_static_cache, [named_table, public, set, {read_concurrency, true}])
+            catch error:badarg -> kylix_flash_static_cache
+            end;
+        Tab -> Tab
     end.
 
 %% Tells a file from the one that it was before. Those inside of a program have no date of their own.
 -spec version(file:name_all(), tuple()) -> non_neg_integer().
 version(Path, Info) ->
-    case string:prefix(unicode:characters_to_list(Path), "/@kylix/") of
+    PathList = unicode:characters_to_list(Path),
+    case string:prefix(PathList, "/@kylix/") of
         nomatch -> element(6, Info);
-        _ -> {ok, Data} = file:read_file(Path), erlang:crc32(Data)
+        _ ->
+            Tab = static_cache(),
+            Key = {crc, PathList},
+            case ets:lookup(Tab, Key) of
+                [{Key, Crc}] -> Crc;
+                [] ->
+                    {ok, Data} = file:read_file(Path),
+                    Crc = erlang:crc32(Data),
+                    ets:insert(Tab, {Key, Crc}),
+                    Crc
+            end
     end.
 
 -spec mime(binary()) -> binary().

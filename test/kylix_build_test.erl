@@ -114,6 +114,8 @@ website() ->
     file("shop/templates/base.html", "<link href=\"{{ url_for('static', filename='css/a.css') }}\">{% block body %}{% endblock %}"),
     file("shop/templates/items/list.html", "{% extends 'base.html' %}{% block body %}{% for i in items %}<li>{{ i }}{% endfor %}{% endblock %}"),
     file("shop/static/css/a.css", "a { color: red }"),
+    BigCss = binary:copy(<<"body { color: #22d3ee; background: #0b1120; }\n">>, 100),
+    file("shop/static/css/big.css", BigCss),
     file("shop/static/é.svg", "<svg/>"),
     file("shop.erl", "-module(shop).\n-export([main/1, index/1]).\n-templates(\"shop/templates\").\n-static(\"shop/static\").\n"
         "-route({\"/\", [get], index}).\n"
@@ -130,6 +132,10 @@ website() ->
         {Code, proplists:get_value("content-type", Hs), Body}
     end,
     Pages = [Get(P) || P <- ["/shop/", "/shop/static/css/a.css", "/static/%C3%A9.svg", "/static/../index.html", "/static/%2e%2e/args"]],
+    {ok, {{_, 200, _}, GzHs, GzBody}} = httpc:request(get, {"http://127.0.0.1:" ++ Port ++ "/shop/static/css/big.css", [{"Accept-Encoding", "gzip"}]}, [], [{body_format, binary}]),
+    {ok, {{_, 304, _}, _, _}} = httpc:request(get, {"http://127.0.0.1:" ++ Port ++ "/shop/static/css/big.css", [{"Accept-Encoding", "gzip"}, {"If-None-Match", proplists:get_value("etag", GzHs)}]}, [], []),
+    {ok, {{_, 200, _}, HeadGzHs, <<>>}} = httpc:request(head, {"http://127.0.0.1:" ++ Port ++ "/shop/static/css/big.css", [{"Accept-Encoding", "gzip"}]}, [], [{body_format, binary}]),
+    {ok, {{_, 200, _}, PlainHs, PlainBody}} = httpc:request(get, {"http://127.0.0.1:" ++ Port ++ "/shop/static/css/big.css", [{"Accept-Encoding", "gzip;q=0"}]}, [], [{body_format, binary}]),
     {os_pid, Pid} = erlang:port_info(Run, os_pid),
     _ = os:cmd("kill " ++ integer_to_list(Pid)),
     receive {Run, {exit_status, _}} -> ok after 10000 -> ok end,
@@ -141,6 +147,10 @@ website() ->
         {"a site does not take the compiler", {true, false}, {has(Built, "with kernel stdlib"), has(Built, "compiler")}},
         {"a site in an empty folder", [{200, "text/html; charset=utf-8", Page}, {200, "text/css; charset=utf-8", "a { color: red }"}, {200, "image/svg+xml", "<svg/>"}],
             lists:sublist(Pages, 3)},
+        {"static gzip in empty folder", {"gzip", "Accept-Encoding", BigCss, true, "gzip", undefined, BigCss},
+            {proplists:get_value("content-encoding", GzHs), proplists:get_value("vary", GzHs), zlib:gunzip(GzBody),
+             proplists:get_value("etag", GzHs) =/= proplists:get_value("etag", PlainHs),
+             proplists:get_value("content-encoding", HeadGzHs), proplists:get_value("content-encoding", PlainHs), PlainBody}},
         {"nothing out of the folder of the files", [404, 404], [Code || {Code, _, _} <- lists:nthtail(3, Pages)]},
         {"a wrong template", true, has(Build(), "shop/templates/items/list.html:2:7: expected")}
     ].

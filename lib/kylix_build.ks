@@ -178,7 +178,22 @@ templates(M, Dir) ->
     end.
 
 -spec static(module(), file()) -> [{file(), binary()}].
-static(M, Dir) -> [{filename:join(["lib", "program", "static", atom_to_list(M), unicode:characters_to_list(Name)]), Data} || {Name, Data} <- lists:sort(maps:to_list(folder(M, Dir)))].
+static(M, Dir) ->
+    lists:append([static_entry(M, unicode:characters_to_list(Name), Data) || {Name, Data} <- lists:sort(maps:to_list(folder(M, Dir)))]).
+
+-spec static_entry(module(), file(), binary()) -> [{file(), binary()}].
+static_entry(M, Name, Data) ->
+    Path = filename:join(["lib", "program", "static", atom_to_list(M), Name]),
+    case byte_size(Data) >= 1024 andalso compressible_ext(filename:extension(Name)) of
+        true ->
+            Gz = zlib:gzip(Data),
+            byte_size(Gz) < byte_size(Data) ? [{Path, Data}, {Path ++ ".gz", Gz}] : [{Path, Data}];
+        false ->
+            [{Path, Data}]
+    end.
+
+-spec compressible_ext(string()) -> boolean().
+compressible_ext(Ext) -> string:lowercase(Ext) in [".html", ".css", ".js", ".txt", ".json", ".svg", ".xml", ".csv", ".md"].
 
 -spec folder(module(), file()) -> kylix_template:files().
 folder(M, Dir) ->
