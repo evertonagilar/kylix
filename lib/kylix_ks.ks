@@ -12,7 +12,7 @@
 %%%   [from X in L where X > 0 select X]  comprehensions in the order of reading, with orderby and more
 %%%   X in 1..10   Role not in [a, b]      comparisons, in guards too; 1..10 alone is a list
 %%%   Ok ? A : B   #{a, b}                case Ok of ... end; a set, #{a => [], b => []}
-%%%   f(X, Y ?= 1) -> ...                 f(X) -> f(X, 1). before it
+%%%   f(X, Y ?= 1) -> ...                 f(X) -> f(X, 1). before it; or in a -spec, Y :: t() ?= 1
 %%%   defer file:close(F), ...            try ... after file:close(F) end
 %%%   f(X) safecall -> ...                {ok, Value} or {error, Reason}, and never an exception
 %%%   index(Req) get "/" -> ...            -route({"/", [get], index}). and the function
@@ -75,9 +75,9 @@ translated(Text, File) ->
                 Dir = filename:dirname(File),
                 memory(dir, fun() -> Dir end),
                 memory(own, fun() -> Routed end),
-                Plain = [erlang_type(F) || F <- protos(Routed, File)],
+                {Plain, Signed} = signatures([erlang_type(F) || F <- protos(Routed, File)]),
                 %% The last one is the function, and the others are of its ?=.
-                Made = [{I > 1, is_safe(D), safecall(D)} || F <- Plain, {I, D} <- lists:reverse(lists:enumerate(lists:reverse(defaults(F))))],
+                Made = [{I > 1, is_safe(D), safecall(D)} || F <- Plain, {I, D} <- lists:reverse(lists:enumerate(lists:reverse(defaults(F, Signed))))],
                 Forms = [F || {_, _, F} <- Made],
                 once(Forms),
                 {Checked, Asked} = checked(Made, Plain, Trees.any(F -> case attribute(F) of {check_results, _, G, _} -> value(G); _ -> false end)),
@@ -1836,16 +1836,18 @@ is_flat(_, _) -> true.
 wrong(T) -> ["{[], #{type => ", described(T), ", value => V}}"].
 
 -spec described(shape()) -> code().
-described(T) ->
-    Text = case T of
+described(T) -> ["<<", io_lib:write_string(lists:flatten(words(T))), "/utf8>>"].
+
+-spec words(shape()) -> code().
+words(T) ->
+    case T of
         {named, _, _, _} ->
             case meaning(T) of
                 {_, {_, _, Where}} -> [show(T), " where ", Where];
                 {Base, none} -> [show(T), " :: ", string:slice(show(Base), 0, 200)]
             end;
         _ -> show(T)
-    end,
-    ["<<", io_lib:write_string(lists:flatten(Text)), "/utf8>>"].
+    end.
 
 -spec parts_function(shape(), Name :: string(), Wrong :: code()) -> {code(), Needs :: [term()]}.
 parts_function({named, _, _, _} = T, F, Wrong) ->
@@ -2449,34 +2451,129 @@ token(K, At) ->
 -spec space() -> element().
 space() -> {white_space, erl_anno:set_text(" ", erl_anno:new({1, 1})), " "}.
 
-%% f(X, Y ?= 1) -> ... has before it f(X) -> f(X, 1). It is in the first clause, and for all of them. Each one calls the next, so a default may use what is before it.
--spec defaults([element()]) -> [[element()]].
-defaults(Form) ->
+%% f(X, Y ?= 1) -> ... has before it f(X) -> f(X, 1). It is in the first clause, and for all of them. Each one calls the
+%% next, so a default may use what is before it. With -spec f(X :: a(), Y :: b() ?= 1) -> c(), the names are those of
+%% the specification, and each function that is made has its own.
+-type params() :: [{Argument :: [element()], Default :: none | [element()]}].
+-type signature() :: {place(), params(), Rest :: [element()]}.
+
+-spec defaults([element()], #{{atom(), arity()} => signature()}) -> [[element()]].
+defaults(Form, Signed) ->
     {Space, Rest} = lists:splitwith(fun is_space/1, Form),
     case Rest of
-        [{atom, _, _} = Name, {group, {'(', _} = Open, Args, Close} | T] ->
-            Later = [G || {{';', _}, Next} <- T.zip(tails(T)), [{atom, _, N}, {group, {'(', _}, Inside, _} = G | _] <- [skip(Next)], N === element(3, Name), lists:keymember('?=', 1, Inside)],
+        [{atom, _, F} = Name, {group, {'(', _} = Open, Args, Close} | T] ->
+            Later = [G || {{';', _}, Next} <- T.zip(tails(T)), [{atom, _, N}, {group, {'(', _}, Inside, _} = G | _] <- [skip(Next)], N === F, lists:keymember('?=', 1, Inside)],
             Later === [] orelse fail(place(hd(Later)), "?= goes only in the first clause, and is for all of them", []),
-            case lists:keymember('?=', 1, Args) of
-                true ->
-                    At = place(Open),
-                    Params = [case lists:splitwith(E -> element(1, E) !== '?=', P) of {A, [_ | V]} -> {A, V}; {A, []} -> {A, none} end || P <- commas(Args, [])],
-                    {Needed, Optional} = lists:splitwith(({_, V}) -> V === none, Params),
-                    [V !== none andalso skip(V) !== [] andalso skip(A) !== [] orelse fail(At, "the arguments with ?= Value are the last ones", []) || {A, V} <- Optional],
-                    Vars = [case strip(A) of [{var, _, N}] when N !== '_' -> tokens([{var, N}], At); _ -> tokens([{var, list_to_atom("A@" ++ integer_to_list(I))}], At) end || {I, {A, _}} <- lists:enumerate(Params)],
-                    Paren = fun(Es) -> {group, token('(', At), lists:append(lists:join(tokens([',', space], At), Es)), token(')', At)} end,
-                    %% With safecall, the value of a default is under it too.
-                    Safe = case clause(Form) of {_, P, _, _, _} when P !== none -> tokens([space, {atom, safecall}], P); _ -> [] end,
-                    Made = [begin
-                        Given = Vars.take(N),
-                        [Name, Paren(Given)] ++ Safe ++ tokens([space, '->', space], At) ++ [Name, Paren(Given ++ [strip(V)]), {dot, erl_anno:set_text(". ", erl_anno:new(At))}]
-                    end || {N, {_, V}} <- lists:enumerate(length(Needed), Optional)],
-                    Head = lists:append(lists:join([token(',', At)], [case V of none -> A; _ -> strip_end(A) ++ lists:takewhile(fun is_space/1, V.reverse()).reverse() end || {A, V} <- Params])),
-                    [First | More] = Made ++ [[Name, {group, Open, Head, Close} | T]],
-                    [Space ++ First | More];
-                false -> [Form]
+            Here = lists:keymember('?=', 1, Args),
+            Key = {F, count(Args)},
+            case Signed of
+                #{Key := {{L, _}, _, _}} when Here -> fail(place(Open), "the specification of ~ts/~w, in line ~w, has ?= too: write the defaults only there", [atom(F), count(Args), L]);
+                #{Key := {_, Params, _} = Signature} -> add_defaults(Form, Space, Name, place(Open), Params, Rest, Signature);
+                _ when Here ->
+                    Params = [default_of(P) || P <- commas(Args, [])],
+                    Head = lists:append(lists:join([token(',', place(Open))], [case V of none -> A; _ -> strip_end(A) ++ lists:takewhile(fun is_space/1, V.reverse()).reverse() end || {A, V} <- Params])),
+                    add_defaults(Form, Space, Name, place(Open), Params, [Name, {group, Open, Head, Close} | T], none);
+                _ -> [Form]
             end;
         _ -> [Form]
+    end.
+
+-spec default_of([element()]) -> {[element()], none | [element()]}.
+default_of(P) -> case lists:splitwith(E -> element(1, E) !== '?=', P) of {A, [_ | V]} -> {A, V}; {A, []} -> {A, none} end.
+
+-spec add_defaults([element()], Space :: [element()], Name :: element(), place(), params(), Function :: [element()], none | signature()) -> [[element()]].
+add_defaults(Form, Space, Name, At, Params, Function, Signature) ->
+    {Needed, Optional} = lists:splitwith(({_, V}) -> V === none, Params),
+    [V !== none andalso skip(V) !== [] andalso skip(A) !== [] orelse fail(At, "the arguments with ?= Value are the last ones", []) || {A, V} <- Optional],
+    Vars = [case strip(A) of
+        [{var, _, N}] when N !== '_' -> tokens([{var, N}], At);
+        [{var, _, N}, {white_space, _, _}, {'::', _} | _] when N !== '_', Signature !== none -> tokens([{var, N}], At);
+        [{var, _, N}, {'::', _} | _] when N !== '_', Signature !== none -> tokens([{var, N}], At);
+        _ -> tokens([{var, list_to_atom("A@" ++ integer_to_list(I))}], At)
+    end || {I, {A, _}} <- lists:enumerate(Params)],
+    Paren = fun(Es) -> {group, token('(', At), lists:append(lists:join(tokens([',', space], At), Es)), token(')', At)} end,
+    %% With safecall, the value of a default is under it too.
+    Safe = case clause(Form) of {_, P, _, _, _} when P !== none -> tokens([space, {atom, safecall}], P); _ -> [] end,
+    Dot = {dot, erl_anno:set_text(". ", erl_anno:new(At))},
+    Made = lists:append([begin
+        Given = Vars.take(N),
+        %% A variable of the types that is left alone is an error of Erlang, and then there is no specification.
+        Own = case Signature of
+            {_, _, Rest} when Rest !== none -> [tokens(['-', {atom, spec}, space], At) ++ [Name, Paren([strip(A) || {A, _} <- Params.take(N)])] ++ Rest ++ [Dot]];
+            _ -> []
+        end,
+        Own ++ [[Name, Paren(Given)] ++ Safe ++ tokens([space, '->', space], At) ++ [Name, Paren(Given ++ [strip(V)]), Dot]]
+    end || {N, {_, V}} <- lists:enumerate(length(Needed), Optional)]),
+    [First | More] = Made ++ [Function],
+    [Space ++ First | More].
+
+%% The specifications without their ?=, and what they had.
+-spec signatures([[element()]]) -> {[[element()]], #{{atom(), arity()} => signature()}}.
+signatures(Forms) ->
+    {New, Signed} = lists:mapfoldl(fun(F, Acc) ->
+        case is_spec(F) of
+            {spec, _, T} ->
+                case has_default(T) andalso skip(T) of
+                    false -> {F, Acc};
+                    [{atom, _, N} = Name, {group, Open, Args, Close} | Rest] ->
+                        At = place(Name),
+                        lists:keymember(';', 1, Rest) andalso fail(At, "?= is for a specification with only one clause", []),
+                        lists:keymember('?=', 1, Args) orelse fail(At, "?= goes after an argument of the specification: Port :: port() ?= 443", []),
+                        Params = [default_of(P) || P <- commas(Args, [])],
+                        check_signature(Params, At),
+                        {Before, _} = lists:splitwith(E -> E !== Name, F),
+                        Plain = lists:append(lists:join([token(',', At)], [case V of none -> A; _ -> strip_end(A) ++ [newlines(V)] end || {A, V} <- Params])),
+                        Types = lists:keymember('when', 1, Rest) orelse [1 || {A, _} <- Params, has_variable(skip(A))] !== [],
+                        {Before ++ [Name, {group, Open, Plain, Close} | Rest], Acc#{{N, length(Params)} => {At, Params, Types ? none : one_line_of(lists:droplast(Rest))}}};
+                    [E | _] -> fail(place(E), "?= goes after an argument of the specification of a function of this module", [])
+                end;
+            none -> {F, Acc}
+        end
+    end, #{}, Forms),
+    Known = functions(Forms),
+    [fail(At, "there is no function ~ts/~w for this specification", [atom(N), A]) || {{N, A} = FA, {At, _, _}} <- maps:to_list(Signed), not is_map_key(FA, Known)],
+    {New, Signed}.
+
+-spec has_default([element()]) -> boolean().
+has_default(Es) -> Es.any(E -> case E of {group, _, Inside, _} -> has_default(Inside); _ -> element(1, E) === '?=' end).
+
+%% A variable that is of a type, and not the name of an argument.
+-spec has_variable([element()]) -> boolean().
+has_variable([{var, _, _} | T]) -> case skip(T) of [{'::', _} | T1] -> has_var(T1); _ -> true end;
+has_variable(Es) -> has_var(Es).
+
+-spec has_var([element()]) -> boolean().
+has_var(Es) -> Es.any(fun({var, _, V}) -> V !== '_'; ({group, _, Inside, _}) -> has_var(Inside); (_) -> false end).
+
+-spec one_line_of([element()]) -> [element()].
+one_line_of(Es) -> [{raw, one_line(Es)}].
+
+%% A default uses only what is before it, and one that is a constant is of the type, when this has a where.
+-spec check_signature(params(), place()) -> [].
+check_signature(Params, At0) ->
+    Names = [case skip(A) of [{var, _, N} | T] -> case skip(T) of [{'::', _} | _] -> N; _ -> none end; _ -> none end || {A, _} <- Params],
+    [begin
+        At = case skip(V) of [E | _] -> place(E); [] -> At0 end,
+        [fail(At, "the default uses ~ts, that is not an argument before it", [N]) || {var, _, N} <- plain(V), N in lists:nthtail(I - 1, Names)],
+        Type = case lists:splitwith(E -> element(1, E) !== '::', A) of {_, [_ | T]} -> T; _ -> A end,
+        T1 = shape(text_of(Type), {self, #{}}),
+        case is_refined(T1) andalso constant_of(V) of
+            {ok, Value} ->
+                {Test, Exact, _} = test(T1, ?VALUE, any),
+                not Exact orelse is_true(Test, Value) orelse fail(At, "the default ~0tp is not ~ts", [Value, lists:flatten(words(T1))]);
+            _ -> ok
+        end
+    end || {I, {A, V}} <- lists:enumerate(Params), V !== none],
+    [].
+
+-spec constant_of([element()]) -> {ok, term()} | none.
+constant_of(Es) ->
+    maybe
+        {ok, Tokens, _} ?= erl_scan:string(text_of(Es) ++ "."),
+        {ok, V} ?= erl_parse:parse_term(Tokens),
+        {ok, V}
+    else
+        _ -> none
     end.
 
 %% defer Close, Rest is Defer@ = fun() -> Close end, try Rest after Defer@() end, so that the lines stay. Rest goes to

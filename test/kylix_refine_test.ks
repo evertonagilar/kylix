@@ -1,7 +1,7 @@
 %% The types with where of a .ks: X is T in a body and in a guard, the arguments of a -spec, and what is told when one is wrong.
 %% Each type has beside it the function that it must be equal to, and both see the same values.
 -module(kylix_refine_test).
--export([run/0, connect/2, sum/1, row/1, configure/1, settings/1, safe/1, start/1, start/2, count/2, over/2, forest/1, tagged/1, bounded/1]).
+-export([run/0, connect/2, sum/1, row/1, configure/1, settings/1, safe/1, start/1, start/2, count/2, over/2, forest/1, tagged/1, bounded/1, open/1, open/2, open/3, calculate/2, calculate/3, buffer/1, first/0, only/0]).
 -include("kylix_refine.hrl").
 
 -define(MAX, 65535).
@@ -83,6 +83,41 @@ tagged(_) -> ok.
 
 -spec bounded(X) -> X when X :: {ok, Y}, Y :: port().
 bounded(X) -> X.
+
+%% The defaults of a specification.
+-spec open(
+    Host    :: binary(),
+    Port    :: port()        ?= 443, % the one of https
+    Timeout :: pos_integer() ?= Port * 2
+) -> {binary(), port(), pos_integer()}.
+open(Host, P, T) when is_binary(Host) -> {Host, P, T}.
+
+-spec calculate(add | multiply, A :: number(), B :: number() ?= 2) -> number().
+calculate(add, A, B) -> A + B;
+calculate(multiply, A, B) -> A * B.
+
+%% The names are of the specification, and not of the clauses; and a default is evaluated only when it is used.
+-spec buffer(Size :: pos_integer(), pos_integer() ?= noted(Size) > 4 ? 1 : 2) -> term().
+buffer(Other, Size) -> {Other, Size}.
+noted(N) -> put(noted, [N | get(noted) ?? []]), N.
+
+-spec first(port() ?= 5) -> {ok, port()} | {error, term()}.
+first(X) safecall -> X.
+
+-spec only(X, [X] ?= []) -> [X].
+only(X, L) -> [X | L].
+only() -> only(1).
+
+signed() ->
+    erase(noted),
+    [{"the defaults of a specification", {{<<>>, 443, 886}, {<<>>, 80, 160}, {<<>>, 80, 1}}, {open(<<>>), open(<<>>, 80), open(<<>>, 80, 1)}},
+     {"with many clauses", {5, 6, 9}, {calculate(add, 3), calculate(multiply, 3), calculate(multiply, 3, 3)}},
+     {"evaluated when it is used", {{4, 2}, {5, 1}, {6, 9}, [5, 4]}, {buffer(4), buffer(5), buffer(6, 9), get(noted)}},
+     {"with safecall, and with variables of types", {{ok, 5}, [1]}, {first(), only()}},
+     {"a wrong argument of one that was made", {badtype, 2, 0}, try open(<<>>, 0) catch error:{badtype, #{argument := N, value := V}} -> {badtype, N, V} end},
+     {"the specifications that were made", [{2, 1}, {3, 1}], begin
+        {ok, Erl} = kylix_ks:string("-module(m).\n-spec f(A :: integer(), B :: integer() ?= 1, C :: a ?= a) -> A when A :: integer().\nf(_, B, _) -> B.\n-spec g(A :: integer(), B :: b ?= b) -> {A :: a, b}.\ng(A, _) -> A.\n-spec h(x, a ?= a) -> y.\nh(_, _) -> y.", "m.ks"),
+        [{2, length(string:split(Erl, "-spec g(", all)) - 1 - 1}, {3, length(string:split(Erl, "-spec h(", all)) - 2}] end}].
 
 contracts() ->
     Bad = fun(F, Args) -> try apply(?MODULE, F, Args) of V -> {returned, V} catch error:{badtype, What}:Stack -> [{?MODULE, F1, Args, _} | _] = Stack, true = F1 in [F, list_to_atom(atom_to_list(F) ++ ".body")], maps:without([type], What) end end,
@@ -248,6 +283,13 @@ mistakes() ->
         {"f(V) -> V is #r{}.", 2, "the record #r{}"},
         {"f(V) when V is [atom()] -> V.", 2, "is not for guards"},
         {"-type a() :: [any()] where length(Value) > 2.\nf(V) when V is not a() -> V.", 3, "may fail"},
+        {"-spec f(A :: b(), B :: c() ?= C, C :: d() ?= 1) -> ok.\nf(_, _, _) -> ok.", 2, "uses C, that is not an argument before it"},
+        {"-spec f(A :: b() ?= 1, B :: c()) -> ok.\nf(_, _) -> ok.", 3, "are the last ones"},
+        {"-spec f(a ?= 1) -> ok.\nf(_ ?= 1) -> ok.", 3, "the specification of f/1, in line 2, has ?= too"},
+        {"-spec f(a ?= 1) -> ok; (b) -> ok.\nf(_) -> ok.", 2, "only one clause"},
+        {"-spec f(a, b ?= 1) -> ok.\nf(_) -> ok.", 2, "no function f/2"},
+        {"-spec f(a) -> ok ?= 1.\nf(_) -> ok.", 2, "goes after an argument"},
+        {"-type p() :: 0..65535 where Value > 0.\n-spec f(P :: p()\n ?= 70000) -> ok.\nf(_) -> ok.", 4, "the default 70000 is not p() where Value > 0"},
         {"-type a(T) :: {T, a({T})} | none.\nf(V) -> V is a(1).", 1, "never ends"}]]
     ++ [{Text, ok, Told(Text)} || Text <- [
         "-type where() :: a.\n-type b() :: where() | {where}.\nwhere() -> where.",
@@ -268,7 +310,7 @@ split([H | T], Acc) -> split(T, [H | Acc]);
 split([], _) -> [].
 
 run() ->
-    Tests = is_types() ++ contracts() ++ places() ++ mistakes() ++ results(),
+    Tests = is_types() ++ contracts() ++ signed() ++ places() ++ mistakes() ++ results(),
     Wrong = [T || {_, Expected, Found} = T <- Tests, Expected =/= Found],
     [io:format("~ts~n  expected ~0tP~n  found    ~0tP~n", [N, E, 40, F, 40]) || {N, E, F} <- Wrong],
     io:format("refine: ~w of ~w passed~n", [length(Tests) - length(Wrong), length(Tests)]),

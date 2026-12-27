@@ -16,7 +16,7 @@ A assinatura passa a valer de verdade:
 - um valor que só se conhece durante a execução é conferido **na entrada da função**;
 - `X is port()` responde se um valor é do tipo, no corpo e em guardas.
 
-Isto é a primeira de quatro partes da [issue 126](https://github.com/evertonagilar/kylix/issues/126). O que falta está [no fim](#o-que-ainda-não-existe).
+Isto cobre duas das quatro partes da [issue 126](https://github.com/evertonagilar/kylix/issues/126). O que falta está [no fim](#o-que-ainda-não-existe).
 
 ## Declarar
 
@@ -88,6 +88,8 @@ Um valor errado para a função na entrada, antes de escolher a cláusula:
 
 `path` é o caminho até o valor errado: nomes de campos e chaves, e posições em listas e tuplas. No lugar de `value` pode vir `missing => true`, uma chave que falta, ou `unknown => true`, uma que sobra. Com `safecall`, a função devolve `{error, {badtype, ...}}`.
 
+Os valores padrão também podem ficar na assinatura: `Port :: port() ?= 443`. Um padrão constante que não é do tipo é um erro ao compilar. Veja [Valores padrão](SINTAX_SUGAR.md#valores-padrão-).
+
 **Listas são olhadas só na entrada do módulo.** Conferir `[port()]` percorre a lista. Se isso acontecesse a cada chamada, uma função recursiva ficaria quadrática. Por isso a conferência completa fica nas chamadas que vêm de fora; as de dentro do módulo olham só o que não depende do tamanho: que é uma lista, os limites dos números, os campos de um record.
 
 **O resultado é conferido só ao compilar.** Conferir durante a execução tiraria a última chamada do lugar, e um laço passaria a guardar a pilha. Para os testes de um programa, `-check_results(true).` no módulo liga essa conferência.
@@ -156,7 +158,6 @@ Quem muda um tipo deve recompilar os módulos que o usam, como com um `.hrl`.
 
 ## O que ainda não existe
 
-1. Valores padrão na `-spec`: `Port :: port() ?= 443`.
-2. Conversões com `as` e o tipo `json()`.
-3. Argumentos com nome: `connect(Host, Timeout := 1000)`.
-4. Parâmetros que são valores (`fixed_binary(32)`), funções comuns no predicado e provas entre expressões, como `(Id + 1) band 16#FFFF` caber em `u16()`.
+1. Conversões com `as` e o tipo `json()`.
+2. Argumentos com nome: `connect(Host, Timeout := 1000)`.
+3. Parâmetros que são valores (`fixed_binary(32)`), funções comuns no predicado e provas entre expressões, como `(Id + 1) band 16#FFFF` caber em `u16()`.

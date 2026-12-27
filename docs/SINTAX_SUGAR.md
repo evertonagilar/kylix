@@ -20,6 +20,7 @@ Quatro regras valem para tudo que está aqui:
 | `X is porta()`, `X is not porta()` | o teste do tipo: `(is_integer(X) andalso X >= 1 andalso X =< 65535)` |
 | `Cond ? A : B` | `case Cond of true -> A; false -> B end` |
 | `f(X, Y ?= 1) -> ...` | `f(X) -> f(X, 1).`, antes de `f/2` |
+| `-spec f(X :: a(), Y :: b() ?= 1) -> c().` | a `-spec` do Erlang, e `f(X) -> f(X, 1).` com a sua |
 | `defer file:close(F), ...` | `try ... after file:close(F) end` |
 | `index(Req) get "/" -> ...` | `-route([{"/", [get], index}]).` e a função ([FLASH.md](FLASH.md#rotas)) |
 | `index.before(Req) -> ...` | a função `'index.before'/1`, um [evento](FLASH.md#eventos) de `index` |
@@ -149,6 +150,22 @@ conectar(Host, Porta ?= 5432, Limite ?= 5000) ->
 
 - O padrão é calculado a cada chamada, e pode usar um argumento anterior: `f(Inicio, Fim ?= Inicio + 10)`.
 - Se `conectar/1` já existir no módulo, é um erro de compilação.
+
+Em uma função com `-spec`, os padrões podem ficar nela, junto do nome e do tipo de cada argumento:
+
+```erlang
+-spec conectar(
+    Host   :: binary(),
+    Porta  :: porta()       ?= 5432,
+    Limite :: pos_integer() ?= 5000
+) -> {ok, socket()} | {error, term()}.
+conectar(Host, Porta, Limite) -> ...
+```
+
+- Servem para todas as cláusulas, e as funções geradas (`conectar/1` e `conectar/2`) ganham a sua `-spec`. Se a `-spec` tem variáveis de tipo ou `when`, elas ficam sem.
+- Um padrão usa os nomes da `-spec`, e não os das cláusulas: `Fim :: integer() ?= Inicio + 10`. Um nome que vem depois é um erro.
+- Os padrões ficam na `-spec` ou na cláusula, não nas duas. Uma `-spec` com mais de uma cláusula não os aceita.
+- Se o tipo tem uma [condição](#9-tipos-com-condição-where-e-is), um padrão constante que não serve é um erro ao compilar.
 
 ### Fechar o que foi aberto: `defer`
 
