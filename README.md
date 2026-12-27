@@ -91,7 +91,7 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/app" \
   --entrypoint /opt/kylix/otp/bin/kylix evertonagilar/kylix:1.0.5 build ola.ks
 ```
 
-A imagem é criada neste computador com `make docker-image`.
+A imagem vem do Docker Hub. Para criá-la neste computador, use `make docker-image`.
 
 ## A linguagem `.ks`
 
@@ -144,6 +144,17 @@ kylix build erro.ks      # erro.ks:3: ... length/1 expects [any()], but it is {'
 
 O executável não é criado. Com o `erlc`, o mesmo erro é um aviso, e `erlc +type_errors` o torna obrigatório. O compilador também avisa quando um laço vai ficar lento com muitos dados. Ver [TIPOS.md](docs/TIPOS.md).
 
+Em um `.ks`, o tipo também pode dizer quais valores servem:
+
+```erlang
+-type porta() :: integer() where Value in 1..65535.
+
+-spec abrir(porta()) -> ok.
+abrir(Porta) -> ...
+```
+
+`abrir(70000)` é apontado ao compilar. Um valor que só se conhece durante a execução é conferido na entrada da função, e `--checks off` retira essa conferência. O mesmo tipo valida e converte um JSON: `Texto as voto()`. Ver [REFINAMENTOS.md](docs/REFINAMENTOS.md).
+
 ## Bibliotecas de outros projetos
 
 Declare no módulo o nome, o endereço Git e a versão:
@@ -184,6 +195,7 @@ kylix grammar test arquivo.kg texto          mostra o que ela lê de um texto
 | `--start Nome` | Serviço: inicia a aplicação, em vez de chamar `main/1` |
 | `--config Arquivo` | O `sys.config` do programa |
 | `--app Nome` | Inclui mais uma aplicação, quando ela só é chamada por um nome montado durante a execução |
+| `--checks full\|on\|off` | O que conferir das `-spec` durante a execução: entrada e resultado, só a entrada (o padrão) ou nada |
 | `--update` | Procura de novo as versões do `-depends` |
 
 **Onde o executável roda:** Linux x86-64 com glibc 2.34 ou mais nova (Debian 12, Ubuntu 22.04, RHEL 9). O Alpine não serve. Programas com `crypto` ou `ssl` pedem `libssl3`, e os que usam `httpc`, `ca-certificates`.
@@ -263,6 +275,7 @@ Para desfazer, apague os cinco links de `~/.local/bin` e o link `~/.local/lib/er
 | :--- | :--- |
 | [kproxy](https://github.com/evertonagilar/kproxy) | Um proxy reverso |
 | [kutils](https://github.com/evertonagilar/kutils) | Comandos como `cat`, `sort`, `less` e `jq` |
+| [kkube](https://github.com/evertonagilar/kkube) | Um Kubernetes pequeno, em um arquivo, com contêineres sem Docker e sem root |
 | [kylix_voting_app](https://github.com/evertonagilar/kylix_voting_app) | Um sistema de votação com RabbitMQ e CouchDB, em Docker e Kubernetes |
 
 ## Documentação
@@ -277,6 +290,7 @@ Para desfazer, apague os cinco links de `~/.local/bin` e o link `~/.local/lib/er
 | [Fluxos de dados com `kylix_stream`](docs/STREAM.md) | |
 | [Cabeçalhos binários com `-proto`](docs/PROTO.md) | |
 | [Bibliotecas e versões](docs/DEPENDENCIAS.md) | [Como o executável funciona](docs/EXECUTAVEL.md) |
+| [Tipos com condição e conversões](docs/REFINAMENTOS.md) | |
 | [Tipos e avisos](docs/TIPOS.md) | [Como as listas são guardadas](docs/LISTAS.md) |
 | [Gramáticas](docs/GRAMATICA.md) | |
 
