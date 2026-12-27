@@ -103,7 +103,8 @@ diff_results(I, [A | TA], [B | TB], Acc) ->
 
 gen_module(ModName, N, R0) ->
     {Funs, Rp} = gen_funs(1, N, R0, []),
-    {Packets, R1} = gen_packets(120, Rp),
+    {Packets, Rq} = gen_packets(120, Rp),
+    {Guards, R1} = gen_guards(300, Rq),
     Exports = lists:join(", ", [io_lib:format("f_~p/0", [I]) || I <- lists:seq(1, N)]),
     Src = lists:flatten([
         "-module(", atom_to_list(ModName), ").\n",
@@ -114,7 +115,7 @@ gen_module(ModName, N, R0) ->
         "    ok = file:write_file(OutFile, term_to_binary(Res, [{minor_version, 2}, deterministic])),\n",
         "    ok.\n\n",
         "run_all() ->\n",
-        "    [safe(fun() -> apply(?MODULE, list_to_atom(\"f_\" ++ integer_to_list(I)), []) end) || I <- lists:seq(1, ", integer_to_list(N), ")] ++ fixed() ++ packets().\n\n",
+        "    [safe(fun() -> apply(?MODULE, list_to_atom(\"f_\" ++ integer_to_list(I)), []) end) || I <- lists:seq(1, ", integer_to_list(N), ")] ++ fixed() ++ packets() ++ guards().\n\n",
         fixed_cases(),
         "safe(F) ->\n",
         "    try {ok, F()}\n",
@@ -124,7 +125,7 @@ gen_module(ModName, N, R0) ->
         "norm_exc({badkey, K}) -> {badkey, K};\n",
         "norm_exc(A) when is_atom(A) -> A;\n",
         "norm_exc(Other) -> Other.\n\n",
-        Funs, Packets
+        Funs, Packets, Guards
     ]),
     {Src, R1}.
 
@@ -143,6 +144,40 @@ gen_packets(N, R0) ->
     {["packets() ->\n    Bins = ", io_lib:format("~w", [Bins]), ",\n",
       "    [safe(fun() -> F(A, list_to_binary(B)) end) || F <- [", lists:join(", ", [io_lib:format("fun q_~p/2", [I]) || I <- lists:seq(1, N)]), "], A <- [a, 1], B <- Bins].\n\n",
       Funs], R2}.
+
+%% Guards with tests inside others, where a part may fail or give something that is no boolean: which of the two it was
+%% changes what an orelse does.
+gen_guards(N, R0) ->
+    {Funs, R1} = lists:mapfoldl(fun(I, Ra) ->
+        {Some, Rb} = rnd(1, 3, Ra),
+        {Gs, Rc} = lists:mapfoldl(fun(_, R) -> gen_test(4, R) end, Rb, lists:seq(1, Some)),
+        {Sep, Rd} = rnd(1, 2, Rc),
+        {Kind, Re} = rnd(1, 3, Rd),
+        G = lists:join(element(Sep, {", ", "; "}), Gs),
+        {io_lib:format(element(Kind, {"g_~p(X, Y) when ~s -> yes; g_~p(_, _) -> no.\n", "g_~p(X, Y) -> if ~s -> yes; true -> {~p, no} end.\n",
+            "g_~p(X, Y) -> case Y of _ when ~s -> yes; _ -> {~p, no} end.\n"}), [I, G, I]), Re}
+    end, R0, lists:seq(1, N)),
+    {["guards() ->\n    Vs = [[], [1], [a, 1], true, false, a, 1, 2.0, {1}, <<97>>, 98],\n",
+      "    [safe(fun() -> F(X, Y) end) || F <- [", lists:join(", ", [io_lib:format("fun g_~p/2", [I]) || I <- lists:seq(1, N)]), "], X <- Vs, Y <- Vs].\n\n", Funs], R1}.
+
+gen_test(0, R0) ->
+    {K, R1} = rnd(1, 12, R0),
+    {V, R2} = rnd(1, 2, R1),
+    {N, R3} = rnd(0, 3, R2),
+    X = element(V, {"X", "Y"}),
+    {io_lib:format(element(K, {"~s", "(hd(~s) =:= 1)", "(~s =:= 1)", "(~s > 1)", "is_list(~s)", "is_integer(hd(~s))", "(length(~s) >= 1)", "is_function(a, ~s)",
+        "(element(1, ~s) == 1)", element(N + 1, {"~s", "true", "false", "(~s /= a)"}), "is_boolean(~s)", "((~s =:= 1) or (X =:= 97) or (X =:= 98) or (X =:= 99) or (X =:= a))"}),
+        [X || element(K, {1, 1, 1, 1, 1, 1, 1, 1, 1, case N of 1 -> 0; 2 -> 0; _ -> 1 end, 1, 1}) =:= 1]), R3};
+gen_test(Depth, R0) ->
+    {K, R1} = rnd(1, 8, R0),
+    {A, R2} = gen_test(Depth - 1, R1),
+    {B, R3} = gen_test(Depth - 1, R2),
+    case K of
+        1 -> {["(not ", A, ")"], R2};
+        2 -> gen_test(0, R1);
+        3 -> {["((", A, ") =:= (", B, "))"], R3};
+        _ -> {["(", A, element(K - 3, {" andalso ", " orelse ", " and ", " or ", " orelse "}), B, ")"], R3}
+    end.
 
 gen_packet(I, R0) ->
     {Many, R1} = rnd(1, 4, R0),

@@ -1517,57 +1517,95 @@ gen_guard_or([Conj | Rest], PassLbl, Fail, St0) ->
 -spec gen_guard_conj([ir_guard()], Fail :: label(), gen()) -> gen().
 gen_guard_conj([], _Fail, St) -> St;
 gen_guard_conj([G | Rest], Fail, St0) ->
-    St1 = gen_guard_test(G, Fail, St0),
+    St1 = gen_guard_test(G, Fail, Fail, St0),
     gen_guard_conj(Rest, Fail, St1).
 
--spec gen_guard_test(ir_guard(), Fail :: label(), gen()) -> gen().
-gen_guard_test({g_lit, true}, _Fail, St) -> St;
-gen_guard_test({g_test, Test, Ops}, Fail, St) -> emit_i({test, Test, {f, Fail}, Ops}, St);
-gen_guard_test({g_lit, _}, Fail, St) -> emit_i({jump, {f, Fail}}, St);
-gen_guard_test({g_andalso, A, B}, Fail, St0) ->
-    St1 = gen_guard_test(A, Fail, St0),
-    gen_guard_test(B, Fail, St1);
-gen_guard_test({g_orelse, A, B}, Fail, St0) ->
+%% A test may say no, and go to No, or fail, and go to Fail. For the guard it is the same, but not for the other side of an
+%% orelse: a test that fails there ends the guard.
+-spec gen_guard_test(ir_guard(), No :: label(), Fail :: label(), gen()) -> gen().
+gen_guard_test({g_lit, true}, _, _, St) -> St;
+gen_guard_test({g_lit, false}, No, _, St) -> emit_i({jump, {f, No}}, St);
+gen_guard_test({g_lit, _}, _, Fail, St) -> emit_i({jump, {f, Fail}}, St);
+gen_guard_test({g_test, Test, Ops}, No, _, St) -> emit_i({test, Test, {f, No}, Ops}, St);
+gen_guard_test({g_andalso, A, B}, No, Fail, St0) ->
+    St1 = gen_guard_test(A, No, Fail, St0),
+    gen_guard_test(B, No, Fail, St1);
+gen_guard_test({g_orelse, A, B}, No, Fail, St0) ->
     {PassLbl, St1} = new_lbl(St0),
     {TryB, St2} = new_lbl(St1),
-    St3 = gen_guard_test(A, TryB, St2),
+    St3 = gen_guard_test(A, TryB, Fail, St2),
     St4 = emit_is([{jump, {f, PassLbl}}, {label, TryB}], St3),
-    St5 = gen_guard_test(B, Fail, St4),
+    St5 = gen_guard_test(B, No, Fail, St4),
     emit_i({label, PassLbl}, St5);
-gen_guard_test({g_bif, F, [A]} = G, Fail, St0) ->
+gen_guard_test({g_bif, 'not', [A]}, No, Fail, St0) ->
+    {PassLbl, St1} = new_lbl(St0),
+    St2 = gen_guard_test(A, PassLbl, Fail, St1),
+    emit_is([{jump, {f, No}}, {label, PassLbl}], St2);
+%% These two want both sides, but when one of them cannot fail it may come later, and only if it is needed. There are
+%% libraries that ask in this way whether a character is one of eighty.
+gen_guard_test({g_bif, Op, [A, B]} = G, No, Fail, St) when Op === 'or'; Op === 'and' ->
+    Lazy = Op === 'or' ? g_orelse : g_andalso,
+    case {is_sure(B), is_sure(A)} of
+        {true, _} -> gen_guard_test({Lazy, A, B}, No, Fail, St);
+        {_, true} -> gen_guard_test({Lazy, B, A}, No, Fail, St);
+        _ -> gen_guard_value_test(G, No, Fail, St)
+    end;
+gen_guard_test({g_bif, F, [A]} = G, No, Fail, St0) ->
     case is_type_test(F) of
-        false -> gen_guard_value_test(G, Fail, St0);
+        false -> gen_guard_value_test(G, No, Fail, St0);
         Test ->
             {Y, St1} = gen_guard_val(A, Fail, St0),
-            emit_i({test, Test, {f, Fail}, [{y, Y}]}, St1)
+            emit_i({test, Test, {f, No}, [{y, Y}]}, St1)
     end;
-gen_guard_test({g_bif, is_record, [E, {g_lit, Name}, {g_lit, Size}]}, Fail, St0) when is_atom(Name), is_integer(Size), Size > 0 ->
+gen_guard_test({g_bif, is_record, [E, {g_lit, Name}, {g_lit, Size}]}, No, Fail, St0) when is_atom(Name), is_integer(Size), Size > 0 ->
     {Y, St1} = gen_guard_val(E, Fail, St0),
-    gen_record_test(Y, Name, Size, Fail, St1);
-gen_guard_test({g_bif, is_function, [_, _] = As}, Fail, St0) ->
+    gen_record_test(Y, Name, Size, No, St1);
+gen_guard_test({g_bif, is_function, [E, {g_lit, N}]}, No, Fail, St0) when is_integer(N), N >= 0 ->
+    {Y, St1} = gen_guard_val(E, Fail, St0),
+    emit_i({test, is_function2, {f, No}, [{y, Y}, {integer, N}]}, St1);
+gen_guard_test({g_bif, is_function, [_, _] = As}, Fail, Fail, St0) ->
     {Ops, St1} = gen_guard_ops(As, Fail, St0),
     emit_i({test, is_function2, {f, Fail}, Ops}, St1);
-gen_guard_test({g_bif, F, [A, B]} = G, Fail, St0) ->
+gen_guard_test({g_bif, F, [A, B]} = G, No, Fail, St0) ->
     case compare_test(F, a, b) of
-        false -> gen_guard_value_test(G, Fail, St0);
+        false -> gen_guard_value_test(G, No, Fail, St0);
         _ ->
             {[OpA, OpB], St1} = gen_guard_ops([A, B], Fail, St0),
             {Test, Ops} = compare_test(F, OpA, OpB),
-            emit_i({test, Test, {f, Fail}, Ops}, St1)
+            emit_i({test, Test, {f, No}, Ops}, St1)
     end;
-gen_guard_test(G, Fail, St0) ->
-    gen_guard_value_test(G, Fail, St0).
+gen_guard_test(G, No, Fail, St0) ->
+    gen_guard_value_test(G, No, Fail, St0).
+
+%% Whether it gives true or false, whatever the variables have
+-spec is_sure(ir_guard()) -> boolean().
+is_sure({g_lit, V}) -> is_boolean(V);
+is_sure({Op, A, B}) when Op === g_andalso; Op === g_orelse -> is_sure(A) andalso is_sure(B);
+is_sure({g_bif, 'not', [A]}) -> is_sure(A);
+is_sure({g_bif, Op, [A, B]}) when Op in ['and', 'or', 'xor'] -> is_sure(A) andalso is_sure(B);
+is_sure({g_bif, F, [A]}) -> is_type_test(F) =/= false andalso is_plain(A);
+is_sure({g_bif, F, [A, B]}) -> compare_test(F, a, b) =/= false andalso is_plain(A) andalso is_plain(B);
+is_sure(_) -> false.
+
+-spec is_plain(ir_guard()) -> boolean().
+is_plain({Is, _}) -> Is === g_var orelse Is === g_lit;
+is_plain(_) -> false.
 
 %% In steps: some of them may be known already.
 -spec gen_record_test(value(), atom(), pos_integer(), Fail :: label(), gen()) -> gen().
 gen_record_test(Y, Name, Size, Fail, St) ->
     gen_pat_match({p_tuple, [{p_lit, Name} | lists:duplicate(Size - 1, {p_wild})]}, Y, Fail, St).
 
--spec gen_guard_value_test(ir_guard(), Fail :: label(), gen()) -> gen().
-gen_guard_value_test(G, Fail, St0) ->
-    {ResY, St1} = gen_guard_val(G, Fail, St0),
-    St2 = emit_i({test, is_eq_exact, {f, Fail}, [{y, ResY}, {atom, true}]}, St1),
-    St2.
+-spec gen_guard_value_test(ir_guard(), No :: label(), Fail :: label(), gen()) -> gen().
+gen_guard_value_test(G, Fail, Fail, St0) ->
+    {Y, St1} = gen_guard_val(G, Fail, St0),
+    emit_i({test, is_eq_exact, {f, Fail}, [{y, Y}, {atom, true}]}, St1);
+gen_guard_value_test(G, No, Fail, St0) ->
+    {Y, St1} = gen_guard_val(G, Fail, St0),
+    {Other, St2} = new_lbl(St1),
+    {PassLbl, St3} = new_lbl(St2),
+    emit_is([{test, is_eq_exact, {f, Other}, [{y, Y}, {atom, true}]}, {jump, {f, PassLbl}}, {label, Other},
+        {test, is_eq_exact, {f, Fail}, [{y, Y}, {atom, false}]}, {jump, {f, No}}, {label, PassLbl}], St3).
 
 %% Operands of an instruction, not all of them constants
 -spec gen_guard_ops([ir_guard()], Fail :: label(), gen()) -> {[operand()], gen()}.
