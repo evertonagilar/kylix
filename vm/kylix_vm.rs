@@ -67,7 +67,13 @@ mod memory {
             (None, Some(v)) => pools::Size::Pools(v.parse().ok().filter(|n| pools::RANGE.contains(n)).unwrap_or_else(|| bad("The number of memory pools is 4 or more, 2 MB each", &v))),
             (None, None) => {
                 // These compile whole applications: with 8 MB they do, in up to six times the time.
-                let tool = built.is_none() && std::env::args_os().next().is_some_and(|a| std::path::Path::new(&a).file_name().and_then(|n| n.to_str()).is_some_and(|n| matches!(n, "kylix" | "erlc" | "dialyzer" | "typer")));
+                // rebar3 is a script: its name is after the options of escript.
+                let mut names = std::env::args_os().filter(|a| !a.as_encoded_bytes().starts_with(b"-")).map(|a| std::path::Path::new(&a).file_name().unwrap_or_default().to_os_string());
+                let mut next = || names.next().and_then(|n| n.into_string().ok()).unwrap_or_default();
+                let tool = built.is_none() && match next().as_str() {
+                    "escript" => matches!(next().as_str(), "rebar3" | "rebar"),
+                    n => matches!(n, "kylix" | "erlc" | "dialyzer" | "typer"),
+                };
                 pools::Size::Target(built.filter(|t| *t > 0).map_or(if tool { pools::TOOL } else { pools::DEFAULT }, |t| t as _))
             }
         };

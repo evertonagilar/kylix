@@ -510,7 +510,7 @@ O módulo `memory`, no início do arquivo, é o único dono da memória da VM. E
 | Partida | O que acontece |
 |---|---|
 | `KYLIX_TARGET=64MB` ou `erl -target 64MB` | O alvo é o máximo que o processo ocupa, com as tabelas e bibliotecas. Ela começa com até 4 MB e cresce se precisar |
-| Sem informar nada | O mesmo, com alvo de 8 MB. Nas ferramentas que leem programas inteiros (`kylix`, `erlc`, `dialyzer` e `typer`), 128 MB. É só o limite: compilar o próprio compilador chega a 37 MB e leva 0,7 s, contra 2,3 s com 8 MB. Por isso o `Makefile` também usa 128 MB para se compilar, e os testes continuam com 8 MB |
+| Sem informar nada | O mesmo, com alvo de 8 MB. Nas ferramentas que leem programas inteiros (`kylix`, `erlc`, `dialyzer`, `typer` e o script `rebar3`), 128 MB. É só o limite: compilar o próprio compilador chega a 37 MB e leva 0,7 s, contra 2,3 s com 8 MB. Por isso o `Makefile` também usa 128 MB para se compilar, e os testes continuam com 8 MB |
 | `KYLIX_POOLS=N` ou `erl -pools N` | N pools de 2 MB, no mínimo 4, tomados inteiros na partida. Se não houver tudo isso disponível, a VM avisa e não inicia |
 
 **O alvo é o parâmetro mestre.** Se ele foi informado, o número de pools é ignorado. Sem unidade, o valor é em MB. O alvo é reduzido a 3/4 da memória disponível na máquina ou no contêiner, e também para caber no limite de mapeamentos do Linux. O mínimo são 512 KB de páginas. Com um alvo de 1 MB, um programa pequeno como o `kcat` do kutils ocupa cerca de 0,9 MB, sem contar o código do executável, que os processos dividem. Abaixo disso não compensa: com 256 KB de páginas, só iniciar leva 0,5 s, porque as mesmas páginas são comprimidas e lidas de volta o tempo todo.
