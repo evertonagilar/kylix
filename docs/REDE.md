@@ -61,6 +61,19 @@ Vinte clientes pedem 100 MB cada um e não leem nada, enquanto outros continuam 
 | Kylix, 64 MB | 30,8 | 33,6 | 5,67 |
 | Erlang, um núcleo | 78,6 | 88,4 | 2,06 |
 
+## Um programa real: o KLink
+
+O KLink leva conexões TCP entre dois dispositivos por um servidor, sobre gRPC com TLS. Aqui são três programas no mesmo PC, e os dados fazem o caminho inteiro nos dois sentidos: cliente, agente, servidor, agente, serviço e volta.
+
+| | `KYLIX_TARGET=8MB` | `KYLIX_TARGET=64MB` |
+|---|---:|---:|
+| Uma transferência de 50 MB de ida e 50 de volta | 63 MB/s | 73 MB/s |
+| Quatro ao mesmo tempo, somadas | 45 MB/s | 79 MB/s |
+| Memória do servidor | 10 MB | 27 MB |
+| Memória de cada agente | 10 MB | 24 MB |
+
+O limite é o processador do servidor, que decifra e cifra tudo de novo em um núcleo. Foi uma medida só de cada caso, feita à mão, e não faz parte do `make bench-net`.
+
 ## Como foi medido
 
 - Servidor e cliente em programas separados, no mesmo PC e no mesmo contêiner. **A rede não entra na conta**, então os tempos são só dos programas.
