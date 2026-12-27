@@ -1,0 +1,165 @@
+[
+ {
+  "name": "statement strip left whitespace",
+  "template": "a   {%- if true %}b{% endif %}",
+  "result": "ab"
+ },
+ {
+  "name": "statement strip right whitespace",
+  "template": "{% if true -%}   b{% endif %}",
+  "result": "b"
+ },
+ {
+  "name": "statement strip both sides",
+  "template": "a \n {%- if true -%} \n b{% endif %}",
+  "result": "ab"
+ },
+ {
+  "name": "expression strip left and right",
+  "template": "a  {{- 'x' -}}  b",
+  "result": "axb"
+ },
+ {
+  "name": "comment basic removes comment only",
+  "template": "a{# comment #}b",
+  "result": "ab"
+ },
+ {
+  "name": "comment multiline",
+  "template": "a{# line 1\nline 2 #}b",
+  "result": "ab"
+ },
+ {
+  "name": "comment strip left and right",
+  "template": "a  {#- comment -#}  b",
+  "result": "ab"
+ },
+ {
+  "name": "trim_blocks removes first newline after tag",
+  "template": "{% if true %}\nhello\n{% endif %}\n",
+  "options": {
+   "trim_blocks": true
+  },
+  "result": "hello\n"
+ },
+ {
+  "name": "trim_blocks does not affect expression tags",
+  "template": "{{ 'a' }}\n{{ 'b' }}\n",
+  "options": {
+   "trim_blocks": true
+  },
+  "result": "a\nb"
+ },
+ {
+  "name": "trim_blocks disabled keeps newline after tag",
+  "template": "{% if true %}\nhello\n{% endif %}\n",
+  "options": {
+   "trim_blocks": false
+  },
+  "result": "\nhello\n"
+ },
+ {
+  "name": "trim_blocks overridden by plus on right",
+  "template": "{% if true +%}\nhello\n{% endif %}",
+  "options": {
+   "trim_blocks": true
+  },
+  "result": "\nhello\n"
+ },
+ {
+  "name": "lstrip_blocks removes leading spaces before tag",
+  "template": "<div>\n    {% if true %}\n        hi\n    {% endif %}\n</div>",
+  "options": {
+   "lstrip_blocks": true
+  },
+  "result": "<div>\n\n        hi\n\n</div>"
+ },
+ {
+  "name": "lstrip_blocks does not strip when text precedes tag on same line",
+  "template": "a   {% if true %}b{% endif %}",
+  "options": {
+   "lstrip_blocks": true
+  },
+  "result": "a   b"
+ },
+ {
+  "name": "lstrip_blocks overridden by plus on left",
+  "template": "a\n    {%+ if true %}b{% endif %}",
+  "options": {
+   "lstrip_blocks": true
+  },
+  "result": "a\n    b"
+ },
+ {
+  "name": "lstrip_blocks and trim_blocks together",
+  "template": "<ul>\n  {% for x in [1, 2] %}\n  <li>{{ x }}</li>\n  {% endfor %}\n</ul>",
+  "options": {
+   "lstrip_blocks": true,
+   "trim_blocks": true
+  },
+  "result": "<ul>\n  <li>1</li>\n  <li>2</li>\n</ul>"
+ },
+ {
+  "name": "lstrip_blocks and trim_blocks with comment line",
+  "template": "a\n  {# a comment #}\nb",
+  "options": {
+   "lstrip_blocks": true,
+   "trim_blocks": true
+  },
+  "result": "a\nb"
+ },
+ {
+  "name": "keep_trailing_newline false drops single final newline",
+  "template": "hello\n",
+  "options": {
+   "keep_trailing_newline": false
+  },
+  "result": "hello"
+ },
+ {
+  "name": "keep_trailing_newline true preserves final newline",
+  "template": "hello\n",
+  "options": {
+   "keep_trailing_newline": true
+  },
+  "result": "hello\n"
+ },
+ {
+  "name": "keep_trailing_newline false with two trailing newlines drops only one",
+  "template": "hello\n\n",
+  "options": {
+   "keep_trailing_newline": false
+  },
+  "result": "hello\n"
+ },
+ {
+  "name": "crlf line endings normalized to lf by default",
+  "template": "a\r\n{% if true %}\r\nb\r\n{% endif %}\r\n",
+  "result": "a\n\nb\n"
+ },
+ {
+  "name": "crlf with trim_blocks and lstrip_blocks",
+  "template": "a\r\n  {% if true %}\r\nb\r\n  {% endif %}\r\n",
+  "options": {
+   "lstrip_blocks": true,
+   "trim_blocks": true
+  },
+  "result": "a\nb\n"
+ },
+ {
+  "name": "expression plus marker is syntax error",
+  "template": "a {{+ 'x' +}} b",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "strip whitespace inside for loop",
+  "template": "{% for x in [1, 2, 3] -%}\n  {{ x }}\n{%- endfor %}",
+  "result": "123"
+ },
+ {
+  "name": "comment inside strip markers removes newlines",
+  "template": "a\n{#- ignore -#}\nb",
+  "result": "ab"
+ }
+]

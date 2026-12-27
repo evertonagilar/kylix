@@ -1,0 +1,163 @@
+[
+ {
+  "name": "basic extends overrides one block",
+  "template": "{% extends 'base' %}{% block body %}child{% endblock %}",
+  "files": {
+   "base": "<{% block head %}H{% endblock %}:{% block body %}B{% endblock %}>"
+  },
+  "result": "<H:child>"
+ },
+ {
+  "name": "three level inheritance",
+  "template": "{% extends 'mid' %}{% block c %}C3{% endblock %}",
+  "files": {
+   "base": "{% block a %}A1{% endblock %}-{% block b %}B1{% endblock %}-{% block c %}C1{% endblock %}",
+   "mid": "{% extends 'base' %}{% block b %}B2{% endblock %}{% block c %}C2{% endblock %}"
+  },
+  "result": "A1-B2-C3"
+ },
+ {
+  "name": "super calls parent block",
+  "template": "{% extends 'base' %}{% block content %}[{{ super() }}]{% endblock %}",
+  "files": {
+   "base": "{% block content %}base{% endblock %}"
+  },
+  "result": "[base]"
+ },
+ {
+  "name": "super across three levels",
+  "template": "{% extends 'mid' %}{% block a %}{{ super() }}>leaf{% endblock %}",
+  "files": {
+   "base": "{% block a %}root{% endblock %}",
+   "mid": "{% extends 'base' %}{% block a %}{{ super() }}>mid{% endblock %}"
+  },
+  "result": "root>mid>leaf"
+ },
+ {
+  "name": "super.super skips one level",
+  "template": "{% extends 'mid' %}{% block a %}{{ super.super() }}+leaf{% endblock %}",
+  "files": {
+   "base": "{% block a %}root{% endblock %}",
+   "mid": "{% extends 'base' %}{% block a %}mid{% endblock %}"
+  },
+  "result": "root+leaf"
+ },
+ {
+  "name": "self renders another block",
+  "template": "{% extends 'base' %}{% block title %}Home{% endblock %}",
+  "files": {
+   "base": "<title>{% block title %}Default{% endblock %}</title><h1>{{ self.title() }}</h1>"
+  },
+  "result": "<title>Home</title><h1>Home</h1>"
+ },
+ {
+  "name": "nested blocks override inner only",
+  "template": "{% extends 'base' %}{% block inner %}NEW{% endblock %}",
+  "files": {
+   "base": "{% block outer %}[{% block inner %}OLD{% endblock %}]{% endblock %}"
+  },
+  "result": "[NEW]"
+ },
+ {
+  "name": "scoped block accesses loop variable",
+  "template": "{% extends 'base' %}{% block item scoped %}[{{ item }}]{% endblock %}",
+  "files": {
+   "base": "{% for item in ['a', 'b'] %}{% block item scoped %}{{ item }}{% endblock %}{% endfor %}"
+  },
+  "result": "[a][b]"
+ },
+ {
+  "name": "non-scoped block cannot see loop variable",
+  "template": "{% extends 'base' %}{% block item %}[{{ item }}]{% endblock %}",
+  "files": {
+   "base": "{% for item in ['a', 'b'] %}{% block item %}{{ item }}{% endblock %}{% endfor %}"
+  },
+  "result": "[][]"
+ },
+ {
+  "name": "required block implemented in child",
+  "template": "{% extends 'base' %}{% block body %}ok{% endblock %}",
+  "files": {
+   "base": "({% block body required %}{% endblock %})"
+  },
+  "result": "(ok)"
+ },
+ {
+  "name": "required block not implemented raises error",
+  "template": "{% extends 'base' %}",
+  "files": {
+   "base": "({% block body required %}{% endblock %})"
+  },
+  "error": "TemplateRuntimeError"
+ },
+ {
+  "name": "required block with non-whitespace content is syntax error",
+  "template": "{% block body required %}text{% endblock %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "named endblock matches",
+  "template": "{% block title %}Hi{% endblock title %}",
+  "result": "Hi"
+ },
+ {
+  "name": "named endblock mismatch is syntax error",
+  "template": "{% block title %}Hi{% endblock other %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "dynamic extends from variable",
+  "template": "{% extends layout %}{% block a %}X{% endblock %}",
+  "data": {
+   "layout": "b2"
+  },
+  "files": {
+   "b1": "1:{% block a %}{% endblock %}",
+   "b2": "2:{% block a %}{% endblock %}"
+  },
+  "result": "2:X"
+ },
+ {
+  "name": "extends with list picks first existing template",
+  "template": "{% extends ['missing', 'fallback'] %}{% block a %}ok{% endblock %}",
+  "files": {
+   "fallback": "FB:{% block a %}{% endblock %}"
+  },
+  "error": "TypeError"
+ },
+ {
+  "name": "conditional extends",
+  "template": "{% if use_alt %}{% extends 'alt' %}{% else %}{% extends 'base' %}{% endif %}{% block a %}X{% endblock %}",
+  "data": {
+   "use_alt": true
+  },
+  "files": {
+   "base": "BASE:{% block a %}{% endblock %}",
+   "alt": "ALT:{% block a %}{% endblock %}"
+  },
+  "result": "ALT:X"
+ },
+ {
+  "name": "child text outside blocks is ignored",
+  "template": "{% extends 'base' %}IGNORED{% block a %}kept{% endblock %}ALSO IGNORED",
+  "files": {
+   "base": "[{% block a %}def{% endblock %}]"
+  },
+  "result": "[kept]"
+ },
+ {
+  "name": "top-level set in child is visible in child block",
+  "template": "{% extends 'base' %}{% set x = 'from-child' %}{% block a %}{{ x }}{% endblock %}",
+  "files": {
+   "base": "[{% block a %}{% endblock %}]"
+  },
+  "result": "[from-child]"
+ },
+ {
+  "name": "block without extends renders inline",
+  "template": "a{% block b %}B{% endblock %}c",
+  "result": "aBc"
+ }
+]

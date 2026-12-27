@@ -1,0 +1,54 @@
+[
+ {
+  "name": "raw preserves expression syntax",
+  "template": "{% raw %}{{ x + 1 }}{% endraw %}",
+  "result": "{{ x + 1 }}"
+ },
+ {
+  "name": "raw preserves statement and comment syntax",
+  "template": "{% raw %}{% if a %}{# c #}{% endif %}{% endraw %}",
+  "result": "{% if a %}{# c #}{% endif %}"
+ },
+ {
+  "name": "raw preserves invalid jinja syntax",
+  "template": "{% raw %}{% unknown {{ {% endraw %}",
+  "result": "{% unknown {{ "
+ },
+ {
+  "name": "raw multiline",
+  "template": "before\n{% raw %}\n{{ a }}\n{% for x in y %}\n{% endraw %}\nafter",
+  "result": "before\n\n{{ a }}\n{% for x in y %}\n\nafter"
+ },
+ {
+  "name": "raw with whitespace control",
+  "template": "a  {%- raw -%}  {{ x }}  {%- endraw -%}  b",
+  "result": "a{{ x }}b"
+ },
+ {
+  "name": "raw does not escape html",
+  "template": "{% raw %}<b>{{ x }}</b>{% endraw %}",
+  "options": {
+   "autoescape": true
+  },
+  "result": "<b>{{ x }}</b>"
+ },
+ {
+  "name": "raw empty block",
+  "template": "[{% raw %}{% endraw %}]",
+  "result": "[]"
+ },
+ {
+  "name": "multiple raw blocks in one template",
+  "template": "{% raw %}{{ a }}{% endraw %}-{{ 1 + 1 }}-{% raw %}{{ b }}{% endraw %}",
+  "result": "{{ a }}-2-{{ b }}"
+ },
+ {
+  "name": "raw with trim_blocks and lstrip_blocks",
+  "template": "x\n  {% raw %}\n{{ a }}\n  {% endraw %}\ny",
+  "options": {
+   "lstrip_blocks": true,
+   "trim_blocks": true
+  },
+  "result": "x\n\n{{ a }}\ny"
+ }
+]

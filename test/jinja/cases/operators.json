@@ -1,0 +1,287 @@
+[
+ {
+  "name": "addition and subtraction",
+  "template": "{{ 10 + 5 - 3 }}",
+  "result": "12"
+ },
+ {
+  "name": "multiplication and division",
+  "template": "{{ 7 * 2 }} {{ 7 / 2 }}",
+  "result": "14 3.5"
+ },
+ {
+  "name": "floor division positive",
+  "template": "{{ 7 // 2 }}",
+  "result": "3"
+ },
+ {
+  "name": "floor division negative",
+  "template": "{{ -7 // 2 }}",
+  "result": "-4"
+ },
+ {
+  "name": "modulo positive",
+  "template": "{{ 7 % 3 }}",
+  "result": "1"
+ },
+ {
+  "name": "modulo negative dividend",
+  "template": "{{ -7 % 3 }}",
+  "result": "2"
+ },
+ {
+  "name": "power operator",
+  "template": "{{ 2 ** 10 }}",
+  "result": "1024"
+ },
+ {
+  "name": "power right associativity",
+  "template": "{{ 2 ** 3 ** 2 }}",
+  "result": "64"
+ },
+ {
+  "name": "unary minus and power precedence",
+  "template": "{{ -2 ** 2 }} {{ (-2) ** 2 }}",
+  "result": "4 4"
+ },
+ {
+  "name": "unary plus",
+  "template": "{{ +5 }} {{ +(-3) }}",
+  "result": "5 -3"
+ },
+ {
+  "name": "arithmetic precedence",
+  "template": "{{ 2 + 3 * 4 }} {{ (2 + 3) * 4 }}",
+  "result": "14 20"
+ },
+ {
+  "name": "string concatenation with plus",
+  "template": "{{ 'a' + 'b' }}",
+  "result": "ab"
+ },
+ {
+  "name": "list concatenation with plus",
+  "template": "{{ [1, 2] + [3] }}",
+  "result": "[1, 2, 3]"
+ },
+ {
+  "name": "string repetition with star",
+  "template": "{{ 'ab' * 3 }}",
+  "result": "ababab"
+ },
+ {
+  "name": "list repetition with star",
+  "template": "{{ [1, 2] * 2 }}",
+  "result": "[1, 2, 1, 2]"
+ },
+ {
+  "name": "tilde concatenates strings and numbers",
+  "template": "{{ 'v' ~ 1 ~ '.' ~ 2 }}",
+  "result": "v1.2"
+ },
+ {
+  "name": "tilde with boolean and none",
+  "template": "{{ true ~ '-' ~ none }}",
+  "result": "True-None"
+ },
+ {
+  "name": "tilde with undefined",
+  "template": "{{ 'x' ~ missing ~ 'y' }}",
+  "result": "xy"
+ },
+ {
+  "name": "tilde binds tighter than addition causing TypeError",
+  "template": "{{ 'sum=' ~ 1 + 2 }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "tilde with parenthesized addition",
+  "template": "{{ 'sum=' ~ (1 + 2) }}",
+  "result": "sum=3"
+ },
+ {
+  "name": "equality and inequality",
+  "template": "{{ 1 == 1 }} {{ 1 == 2 }} {{ 1 != 2 }} {{ 1 != 1 }}",
+  "result": "True False True False"
+ },
+ {
+  "name": "int equals float and bool",
+  "template": "{{ 1 == 1.0 }} {{ 1 == true }} {{ 0 == false }}",
+  "result": "True True True"
+ },
+ {
+  "name": "ordering comparisons",
+  "template": "{{ 1 < 2 }} {{ 2 <= 2 }} {{ 3 > 2 }} {{ 2 >= 3 }}",
+  "result": "True True True False"
+ },
+ {
+  "name": "string ordering comparisons",
+  "template": "{{ 'a' < 'b' }} {{ 'b' >= 'b' }}",
+  "result": "True True"
+ },
+ {
+  "name": "chained comparisons true",
+  "template": "{{ 1 < 2 < 3 }} {{ 1 <= 1 < 2 == 2 }}",
+  "result": "True True"
+ },
+ {
+  "name": "chained comparisons false",
+  "template": "{{ 1 < 3 < 2 }}",
+  "result": "False"
+ },
+ {
+  "name": "chained comparison short circuits",
+  "template": "{{ 2 < 1 < (1 / 0) }}",
+  "result": "False"
+ },
+ {
+  "name": "in list",
+  "template": "{{ 2 in [1, 2, 3] }} {{ 4 in [1, 2, 3] }}",
+  "result": "True False"
+ },
+ {
+  "name": "not in list",
+  "template": "{{ 4 not in [1, 2, 3] }} {{ 2 not in [1, 2, 3] }}",
+  "result": "True False"
+ },
+ {
+  "name": "in string",
+  "template": "{{ 'bc' in 'abcd' }} {{ 'z' in 'abcd' }}",
+  "result": "True False"
+ },
+ {
+  "name": "in dict checks keys",
+  "template": "{{ 'a' in d }} {{ 1 in d }}",
+  "data": {
+   "d": {
+    "a": 1,
+    "b": 2
+   }
+  },
+  "result": "True False"
+ },
+ {
+  "name": "in tuple",
+  "template": "{{ 'a' in t }} {{ 'z' in t }}",
+  "data": {
+   "t": {
+    "$tuple": [
+     "a",
+     "b"
+    ]
+   }
+  },
+  "result": "True False"
+ },
+ {
+  "name": "and returns first falsy value",
+  "template": "{{ 0 and 5 }} {{ '' and 'x' }} {{ none and 1 }}",
+  "result": "0  None"
+ },
+ {
+  "name": "and returns last truthy value",
+  "template": "{{ 1 and 2 and 'ok' }}",
+  "result": "ok"
+ },
+ {
+  "name": "or returns first truthy value",
+  "template": "{{ 0 or '' or 'fallback' or 'later' }}",
+  "result": "fallback"
+ },
+ {
+  "name": "or returns last falsy value",
+  "template": "{{ 0 or '' or false }}",
+  "result": "False"
+ },
+ {
+  "name": "and short circuits division by zero",
+  "template": "{{ false and (1 / 0) }}",
+  "result": "False"
+ },
+ {
+  "name": "or short circuits division by zero",
+  "template": "{{ true or (1 / 0) }}",
+  "result": "True"
+ },
+ {
+  "name": "not operator",
+  "template": "{{ not true }} {{ not false }} {{ not 0 }} {{ not 'a' }}",
+  "result": "False True True False"
+ },
+ {
+  "name": "logical precedence not over and over or",
+  "template": "{{ true or false and false }} {{ not false and true }}",
+  "result": "True True"
+ },
+ {
+  "name": "inline if with else true",
+  "template": "{{ 'yes' if ok else 'no' }}",
+  "data": {
+   "ok": true
+  },
+  "result": "yes"
+ },
+ {
+  "name": "inline if with else false",
+  "template": "{{ 'yes' if ok else 'no' }}",
+  "data": {
+   "ok": false
+  },
+  "result": "no"
+ },
+ {
+  "name": "inline if without else true",
+  "template": "[{{ 'yes' if ok }}]",
+  "data": {
+   "ok": true
+  },
+  "result": "[yes]"
+ },
+ {
+  "name": "inline if without else false yields undefined",
+  "template": "[{{ 'yes' if ok }}]",
+  "data": {
+   "ok": false
+  },
+  "result": "[]"
+ },
+ {
+  "name": "inline if short circuits untaken branch",
+  "template": "{{ 'ok' if true else (1 / 0) }} {{ 'ok' if false else 'safe' }}",
+  "result": "ok safe"
+ },
+ {
+  "name": "inline if chained",
+  "template": "{{ 'a' if n == 1 else ('b' if n == 2 else 'c') }}",
+  "data": {
+   "n": 2
+  },
+  "result": "b"
+ },
+ {
+  "name": "pipe precedence binds tighter than plus",
+  "template": "{{ 1 + '2' | int }}",
+  "result": "3"
+ },
+ {
+  "name": "pipe precedence with inline if",
+  "template": "{{ 'hi' | upper if true else 'lo' }}",
+  "result": "HI"
+ },
+ {
+  "name": "is and is not precedence with logical operators",
+  "template": "{{ 2 is even and 3 is not even }}",
+  "result": "True"
+ },
+ {
+  "name": "tilde with safe string escapes unsafe part",
+  "template": "{{ a ~ b }}",
+  "data": {
+   "a": {
+    "$safe": "<b>"
+   },
+   "b": "<x>"
+  },
+  "result": "<b>&lt;x&gt;"
+ }
+]

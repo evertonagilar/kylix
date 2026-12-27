@@ -1,0 +1,152 @@
+[
+ {
+  "name": "integer zero",
+  "template": "{{ 0 }}",
+  "result": "0"
+ },
+ {
+  "name": "positive integer",
+  "template": "{{ 42 }}",
+  "result": "42"
+ },
+ {
+  "name": "negative integer",
+  "template": "{{ -7 }}",
+  "result": "-7"
+ },
+ {
+  "name": "integer with underscores",
+  "template": "{{ 1_000_000 }}",
+  "result": "1000000"
+ },
+ {
+  "name": "hexadecimal integer",
+  "template": "{{ 0xff }}",
+  "result": "255"
+ },
+ {
+  "name": "octal integer",
+  "template": "{{ 0o755 }}",
+  "result": "493"
+ },
+ {
+  "name": "binary integer",
+  "template": "{{ 0b1010 }}",
+  "result": "10"
+ },
+ {
+  "name": "float basic",
+  "template": "{{ 3.14 }}",
+  "result": "3.14"
+ },
+ {
+  "name": "float scientific notation",
+  "template": "{{ 1.5e2 }} {{ 2.5e-1 }}",
+  "result": "150.0 0.25"
+ },
+ {
+  "name": "float with underscores",
+  "template": "{{ 1_234.5_6 }}",
+  "result": "1234.56"
+ },
+ {
+  "name": "single quoted string",
+  "template": "{{ 'hello' }}",
+  "result": "hello"
+ },
+ {
+  "name": "double quoted string",
+  "template": "{{ \"world\" }}",
+  "result": "world"
+ },
+ {
+  "name": "empty string",
+  "template": "[{{ '' }}]",
+  "result": "[]"
+ },
+ {
+  "name": "string escape newline and tab",
+  "template": "{{ 'a\\nb\\tc' }}",
+  "result": "a\nb\tc"
+ },
+ {
+  "name": "string escape quotes and backslash",
+  "template": "{{ 'it\\'s \\\"ok\\\" \\\\' }}",
+  "result": "it&#39;s &#34;ok&#34; \\"
+ },
+ {
+  "name": "string unicode escape",
+  "template": "{{ '\\u00e9\\u2603' }}",
+  "result": "é☃"
+ },
+ {
+  "name": "adjacent string literal concatenation",
+  "template": "{{ 'foo' 'bar' \"baz\" }}",
+  "result": "foobarbaz"
+ },
+ {
+  "name": "boolean lowercase true and false",
+  "template": "{{ true }} {{ false }}",
+  "result": "True False"
+ },
+ {
+  "name": "boolean capitalized True and False",
+  "template": "{{ True }} {{ False }}",
+  "result": "True False"
+ },
+ {
+  "name": "none lowercase and capitalized",
+  "template": "{{ none }} {{ None }}",
+  "result": "None None"
+ },
+ {
+  "name": "empty list",
+  "template": "{{ [] }}",
+  "result": "[]"
+ },
+ {
+  "name": "list literal",
+  "template": "{{ [1, 2, 'a'] }}",
+  "result": "[1, 2, &#39;a&#39;]"
+ },
+ {
+  "name": "list literal with trailing comma",
+  "template": "{{ [1, 2,] }}",
+  "result": "[1, 2]"
+ },
+ {
+  "name": "empty dict",
+  "template": "{{ {} }}",
+  "result": "{}"
+ },
+ {
+  "name": "dict literal alphabetical keys",
+  "template": "{{ {'a': 1, 'b': 2} }}",
+  "result": "{&#39;a&#39;: 1, &#39;b&#39;: 2}"
+ },
+ {
+  "name": "dict literal with trailing comma",
+  "template": "{{ {'a': 1, 'b': 2,} }}",
+  "result": "{&#39;a&#39;: 1, &#39;b&#39;: 2}"
+ },
+ {
+  "name": "empty tuple",
+  "template": "{{ () }}",
+  "result": "()"
+ },
+ {
+  "name": "single element tuple",
+  "template": "{{ (1,) }}",
+  "result": "(1,)"
+ },
+ {
+  "name": "multi element tuple",
+  "template": "{{ (1, 2, 'x') }}",
+  "result": "(1, 2, &#39;x&#39;)"
+ },
+ {
+  "name": "parenthesized expression is not a tuple",
+  "template": "{{ (1) }}",
+  "result": "1"
+ }
+]

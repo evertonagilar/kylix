@@ -1,0 +1,139 @@
+[
+ {
+  "name": "if true branch",
+  "template": "{% if true %}yes{% endif %}",
+  "result": "yes"
+ },
+ {
+  "name": "if false branch empty",
+  "template": "{% if false %}yes{% endif %}",
+  "result": ""
+ },
+ {
+  "name": "if else branch",
+  "template": "{% if false %}yes{% else %}no{% endif %}",
+  "result": "no"
+ },
+ {
+  "name": "if elif else selects middle",
+  "template": "{% if x == 1 %}one{% elif x == 2 %}two{% elif x == 3 %}three{% else %}other{% endif %}",
+  "data": {
+   "x": 2
+  },
+  "result": "two"
+ },
+ {
+  "name": "if elif else selects else",
+  "template": "{% if x == 1 %}one{% elif x == 2 %}two{% else %}other{% endif %}",
+  "data": {
+   "x": 9
+  },
+  "result": "other"
+ },
+ {
+  "name": "truthiness of integer zero is false",
+  "template": "{% if 0 %}T{% else %}F{% endif %}",
+  "result": "F"
+ },
+ {
+  "name": "truthiness of float zero is false",
+  "template": "{% if 0.0 %}T{% else %}F{% endif %}",
+  "result": "F"
+ },
+ {
+  "name": "truthiness of nonzero int and negative int is true",
+  "template": "{% if 1 %}T{% else %}F{% endif %}{% if -1 %}T{% else %}F{% endif %}",
+  "result": "TT"
+ },
+ {
+  "name": "truthiness of empty string is false",
+  "template": "{% if '' %}T{% else %}F{% endif %}",
+  "result": "F"
+ },
+ {
+  "name": "truthiness of string zero and false is true",
+  "template": "{% if '0' %}T{% else %}F{% endif %}{% if 'false' %}T{% else %}F{% endif %}",
+  "result": "TT"
+ },
+ {
+  "name": "truthiness of empty list is false",
+  "template": "{% if [] %}T{% else %}F{% endif %}",
+  "result": "F"
+ },
+ {
+  "name": "truthiness of list with zero is true",
+  "template": "{% if [0] %}T{% else %}F{% endif %}",
+  "result": "T"
+ },
+ {
+  "name": "truthiness of empty dict is false",
+  "template": "{% if {} %}T{% else %}F{% endif %}",
+  "result": "F"
+ },
+ {
+  "name": "truthiness of non-empty dict is true",
+  "template": "{% if {'a': 0} %}T{% else %}F{% endif %}",
+  "result": "T"
+ },
+ {
+  "name": "truthiness of empty tuple is false",
+  "template": "{% if () %}T{% else %}F{% endif %}",
+  "result": "F"
+ },
+ {
+  "name": "truthiness of non-empty tuple is true",
+  "template": "{% if (0,) %}T{% else %}F{% endif %}",
+  "result": "T"
+ },
+ {
+  "name": "truthiness of none is false",
+  "template": "{% if none %}T{% else %}F{% endif %}",
+  "result": "F"
+ },
+ {
+  "name": "truthiness of undefined is false",
+  "template": "{% if missing %}T{% else %}F{% endif %}",
+  "result": "F"
+ },
+ {
+  "name": "nested if statements",
+  "template": "{% if a %}{% if b %}ab{% else %}a{% endif %}{% else %}none{% endif %}",
+  "data": {
+   "a": true,
+   "b": false
+  },
+  "result": "a"
+ },
+ {
+  "name": "if with compound boolean and membership",
+  "template": "{% if a and (b in xs) and not c %}ok{% else %}no{% endif %}",
+  "data": {
+   "a": 1,
+   "b": "k",
+   "c": false,
+   "xs": [
+    "j",
+    "k"
+   ]
+  },
+  "result": "ok"
+ },
+ {
+  "name": "if with test expression",
+  "template": "{% if x is defined and x is not none %}has={{ x }}{% else %}empty{% endif %}",
+  "data": {
+   "x": 0
+  },
+  "result": "has=0"
+ },
+ {
+  "name": "truthiness of safe empty string is false",
+  "template": "{% if s %}T{% else %}F{% endif %}",
+  "data": {
+   "s": {
+    "$safe": ""
+   }
+  },
+  "result": "F"
+ }
+]

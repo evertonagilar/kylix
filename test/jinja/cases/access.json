@@ -1,0 +1,307 @@
+[
+ {
+  "name": "dot access on dict",
+  "template": "{{ user.name }}",
+  "data": {
+   "user": {
+    "name": "ana"
+   }
+  },
+  "result": "ana"
+ },
+ {
+  "name": "subscript access on dict",
+  "template": "{{ user['name'] }} {{ user[\"name\"] }}",
+  "data": {
+   "user": {
+    "name": "ana"
+   }
+  },
+  "result": "ana ana"
+ },
+ {
+  "name": "nested dot and subscript access",
+  "template": "{{ a.b['c'].d }}",
+  "data": {
+   "a": {
+    "b": {
+     "c": {
+      "d": 99
+     }
+    }
+   }
+  },
+  "result": "99"
+ },
+ {
+  "name": "dynamic subscript key",
+  "template": "{{ d[k] }}",
+  "data": {
+   "d": {
+    "alpha": 10,
+    "beta": 20
+   },
+   "k": "beta"
+  },
+  "result": "20"
+ },
+ {
+  "name": "dict key with hyphen via subscript",
+  "template": "{{ d['content-type'] }}",
+  "data": {
+   "d": {
+    "content-type": "text/html"
+   }
+  },
+  "result": "text/html"
+ },
+ {
+  "name": "list positive index",
+  "template": "{{ xs[0] }} {{ xs[2] }}",
+  "data": {
+   "xs": [
+    "a",
+    "b",
+    "c"
+   ]
+  },
+  "result": "a c"
+ },
+ {
+  "name": "list negative index",
+  "template": "{{ xs[-1] }} {{ xs[-3] }}",
+  "data": {
+   "xs": [
+    "a",
+    "b",
+    "c"
+   ]
+  },
+  "result": "c a"
+ },
+ {
+  "name": "list dot numeric index",
+  "template": "{{ xs.0 }} {{ xs.2 }}",
+  "data": {
+   "xs": [
+    "a",
+    "b",
+    "c"
+   ]
+  },
+  "result": "a c"
+ },
+ {
+  "name": "list out of range index yields undefined",
+  "template": "[{{ xs[9] }}] [{{ xs[-9] }}]",
+  "data": {
+   "xs": [
+    1,
+    2
+   ]
+  },
+  "result": "[] []"
+ },
+ {
+  "name": "tuple positive and negative index",
+  "template": "{{ t[0] }} {{ t[-1] }}",
+  "data": {
+   "t": {
+    "$tuple": [
+     "x",
+     "y",
+     "z"
+    ]
+   }
+  },
+  "result": "x z"
+ },
+ {
+  "name": "string indexing",
+  "template": "{{ s[0] }} {{ s[-1] }}",
+  "data": {
+   "s": "kylix"
+  },
+  "result": "k x"
+ },
+ {
+  "name": "list slice start and stop",
+  "template": "{{ xs[1:4] }}",
+  "data": {
+   "xs": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "result": "[1, 2, 3]"
+ },
+ {
+  "name": "list slice open ends",
+  "template": "{{ xs[:2] }} {{ xs[4:] }} {{ xs[:] }}",
+  "data": {
+   "xs": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "result": "[0, 1] [4, 5] [0, 1, 2, 3, 4, 5]"
+ },
+ {
+  "name": "list slice with step",
+  "template": "{{ xs[::2] }} {{ xs[1::2] }}",
+  "data": {
+   "xs": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "result": "[0, 2, 4] [1, 3, 5]"
+ },
+ {
+  "name": "list slice negative step reverse",
+  "template": "{{ xs[::-1] }} {{ xs[4:1:-1] }}",
+  "data": {
+   "xs": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "result": "[5, 4, 3, 2, 1, 0] [4, 3, 2]"
+ },
+ {
+  "name": "list slice negative bounds",
+  "template": "{{ xs[-3:-1] }}",
+  "data": {
+   "xs": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  "result": "[3, 4]"
+ },
+ {
+  "name": "string slice with step",
+  "template": "{{ 'abcdef'[1:5:2] }} {{ 'abcdef'[::-1] }}",
+  "result": "bd fedcba"
+ },
+ {
+  "name": "slice out of bounds clamps cleanly",
+  "template": "{{ [1, 2, 3][1:99] }} {{ [1, 2, 3][50:99] }}",
+  "result": "[2, 3] []"
+ },
+ {
+  "name": "undefined variable renders empty",
+  "template": "[{{ nope }}]",
+  "result": "[]"
+ },
+ {
+  "name": "dot access on missing key renders empty",
+  "template": "[{{ d.missing }}]",
+  "data": {
+   "d": {
+    "a": 1
+   }
+  },
+  "result": "[]"
+ },
+ {
+  "name": "subscript access on missing key renders empty",
+  "template": "[{{ d['missing'] }}]",
+  "data": {
+   "d": {
+    "a": 1
+   }
+  },
+  "result": "[]"
+ },
+ {
+  "name": "dot access one level below undefined",
+  "template": "[{{ missing.a }}]",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "subscript access one level below undefined",
+  "template": "[{{ missing['a'] }}] [{{ missing[0] }}]",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "deep access below missing dict key",
+  "template": "[{{ d.missing.deep }}]",
+  "data": {
+   "d": {
+    "a": 1
+   }
+  },
+  "error": "UndefinedError"
+ },
+ {
+  "name": "dict key named items accessed by subscript vs dot",
+  "template": "{{ d['items'] }} {{ d.items() | list }}",
+  "data": {
+   "d": {
+    "a": 1,
+    "items": "mine"
+   }
+  },
+  "result": "mine [(&#39;a&#39;, 1), (&#39;items&#39;, &#39;mine&#39;)]"
+ },
+ {
+  "name": "dict key named get via subscript",
+  "template": "{{ d['get'] }}",
+  "data": {
+   "d": {
+    "get": "value"
+   }
+  },
+  "result": "value"
+ },
+ {
+  "name": "dict get method with default",
+  "template": "{{ d.get('a') }} {{ d.get('z', 'fallback') }}",
+  "data": {
+   "d": {
+    "a": 1
+   }
+  },
+  "result": "1 fallback"
+ },
+ {
+  "name": "dict keys and values methods alphabetical",
+  "template": "{{ d.keys() | list }} {{ d.values() | list }}",
+  "data": {
+   "d": {
+    "a": 1,
+    "b": 2
+   }
+  },
+  "result": "[&#39;a&#39;, &#39;b&#39;] [1, 2]"
+ },
+ {
+  "name": "none attribute access yields undefined",
+  "template": "[{{ x.foo }}] [{{ x['foo'] }}]",
+  "data": {
+   "x": null
+  },
+  "result": "[] []"
+ }
+]

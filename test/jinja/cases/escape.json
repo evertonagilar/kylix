@@ -1,0 +1,166 @@
+[
+ {
+  "name": "xss script tag escaped in text",
+  "template": "<p>{{ payload }}</p>",
+  "data": {
+   "payload": "<script>alert('xss')</script>"
+  },
+  "result": "<p>&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;</p>"
+ },
+ {
+  "name": "all five html characters escaped",
+  "template": "{{ s }}",
+  "data": {
+   "s": "& < > \" '"
+  },
+  "result": "&amp; &lt; &gt; &#34; &#39;"
+ },
+ {
+  "name": "xss in double quoted attribute",
+  "template": "<input value=\"{{ val }}\">",
+  "data": {
+   "val": "\" onmouseover=\"alert(1)"
+  },
+  "result": "<input value=\"&#34; onmouseover=&#34;alert(1)\">"
+ },
+ {
+  "name": "xss in single quoted attribute",
+  "template": "<input value='{{ val }}'>",
+  "data": {
+   "val": "' onclick='alert(1)"
+  },
+  "result": "<input value='&#39; onclick=&#39;alert(1)'>"
+ },
+ {
+  "name": "no double escaping with escape filter under autoescape",
+  "template": "{{ s | escape }}|{{ s | escape | escape }}",
+  "data": {
+   "s": "<b>"
+  },
+  "result": "&lt;b&gt;|&lt;b&gt;"
+ },
+ {
+  "name": "safe data not escaped under autoescape",
+  "template": "{{ s }}",
+  "data": {
+   "s": {
+    "$safe": "<b>ok</b>"
+   }
+  },
+  "result": "<b>ok</b>"
+ },
+ {
+  "name": "safe filter bypasses autoescape",
+  "template": "{{ s | safe }}",
+  "data": {
+   "s": "<b>ok</b>"
+  },
+  "result": "<b>ok</b>"
+ },
+ {
+  "name": "forceescape double escapes already escaped value",
+  "template": "{{ s | escape | forceescape }}",
+  "data": {
+   "s": "<b>"
+  },
+  "result": "&amp;lt;b&amp;gt;"
+ },
+ {
+  "name": "autoescape false outputs raw html",
+  "template": "{{ s }}",
+  "data": {
+   "s": "<script>x</script>"
+  },
+  "options": {
+   "autoescape": false
+  },
+  "result": "<script>x</script>"
+ },
+ {
+  "name": "autoescape false with explicit escape filter",
+  "template": "{{ s | escape }}",
+  "data": {
+   "s": "<b>hi</b>"
+  },
+  "options": {
+   "autoescape": false
+  },
+  "result": "&lt;b&gt;hi&lt;/b&gt;"
+ },
+ {
+  "name": "autoescape tag disables escaping locally",
+  "template": "{{ s }}|{% autoescape false %}{{ s }}{% endautoescape %}|{{ s }}",
+  "data": {
+   "s": "<b>"
+  },
+  "options": {
+   "autoescape": true
+  },
+  "result": "&lt;b&gt;|<b>|&lt;b&gt;"
+ },
+ {
+  "name": "autoescape tag enables escaping locally",
+  "template": "{{ s }}|{% autoescape true %}{{ s }}{% endautoescape %}|{{ s }}",
+  "data": {
+   "s": "<b>"
+  },
+  "options": {
+   "autoescape": false
+  },
+  "result": "<b>|&lt;b&gt;|<b>"
+ },
+ {
+  "name": "nested autoescape tags restore previous state",
+  "template": "{% autoescape false %}{{ s }}{% autoescape true %}{{ s }}{% endautoescape %}{{ s }}{% endautoescape %}",
+  "data": {
+   "s": "<i>"
+  },
+  "result": "<i>&lt;i&gt;<i>"
+ },
+ {
+  "name": "concatenating safe and unsafe via plus escapes unsafe",
+  "template": "{{ a + b }}",
+  "data": {
+   "a": {
+    "$safe": "<b>"
+   },
+   "b": "<script>"
+  },
+  "result": "<b>&lt;script&gt;"
+ },
+ {
+  "name": "concatenating unsafe and safe via plus escapes unsafe",
+  "template": "{{ b + a }}",
+  "data": {
+   "a": {
+    "$safe": "</b>"
+   },
+   "b": "<script>"
+  },
+  "result": "&lt;script&gt;</b>"
+ },
+ {
+  "name": "tojson inside script tag escapes closing script",
+  "template": "<script>var x = {{ payload | tojson }};</script>",
+  "data": {
+   "payload": "</script><img src=x>"
+  },
+  "result": "<script>var x = \"\\u003c/script\\u003e\\u003cimg src=x\\u003e\";</script>"
+ },
+ {
+  "name": "tojson with autoescape false still escapes html chars",
+  "template": "{{ '<a>&b' | tojson }}",
+  "options": {
+   "autoescape": false
+  },
+  "result": "\"\\u003ca\\u003e\\u0026b\""
+ },
+ {
+  "name": "literal template html is never escaped",
+  "template": "<div class=\"a\">{{ x }}</div>",
+  "data": {
+   "x": "1 & 2"
+  },
+  "result": "<div class=\"a\">1 &amp; 2</div>"
+ }
+]

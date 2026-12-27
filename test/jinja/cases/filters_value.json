@@ -1,0 +1,183 @@
+[
+ {
+  "name": "abs negative positive float and zero",
+  "template": "{{ -5 | abs }}|{{ 5 | abs }}|{{ -3.5 | abs }}|{{ 0 | abs }}",
+  "result": "5|5|3.5|0"
+ },
+ {
+  "name": "attr on dict and missing",
+  "template": "[{{ d | attr('a') }}][{{ d | attr('z') }}]",
+  "data": {
+   "d": {
+    "a": 1
+   }
+  },
+  "result": "[][]"
+ },
+ {
+  "name": "default on undefined and defined",
+  "template": "{{ missing | default('fb') }}|{{ val | default('fb') }}",
+  "data": {
+   "val": "ok"
+  },
+  "result": "fb|ok"
+ },
+ {
+  "name": "default alias d with boolean false keeps empty and zero and none",
+  "template": "[{{ '' | d('fb') }}][{{ 0 | d('fb') }}][{{ none | d('fb') }}]",
+  "result": "[][0][None]"
+ },
+ {
+  "name": "default with boolean true replaces falsy values",
+  "template": "{{ '' | default('fb', true) }}|{{ 0 | default('fb', true) }}|{{ false | default('fb', true) }}|{{ none | default('fb', true) }}",
+  "result": "fb|fb|fb|fb"
+ },
+ {
+  "name": "default with no args returns empty string",
+  "template": "[{{ missing | default }}]",
+  "result": "[]"
+ },
+ {
+  "name": "dictsort by key ascending and reverse",
+  "template": "{{ d | dictsort }}|{{ d | dictsort(reverse=true) }}",
+  "data": {
+   "d": {
+    "a": 2,
+    "b": 1,
+    "c": 3
+   }
+  },
+  "result": "[(&#39;a&#39;, 2), (&#39;b&#39;, 1), (&#39;c&#39;, 3)]|[(&#39;c&#39;, 3), (&#39;b&#39;, 1), (&#39;a&#39;, 2)]"
+ },
+ {
+  "name": "dictsort case_sensitive true vs false",
+  "template": "{{ d | dictsort(case_sensitive=false) }}|{{ d | dictsort(case_sensitive=true) }}",
+  "data": {
+   "d": {
+    "B": 2,
+    "a": 1,
+    "c": 3
+   }
+  },
+  "result": "[(&#39;a&#39;, 1), (&#39;B&#39;, 2), (&#39;c&#39;, 3)]|[(&#39;B&#39;, 2), (&#39;a&#39;, 1), (&#39;c&#39;, 3)]"
+ },
+ {
+  "name": "dictsort by value",
+  "template": "{{ d | dictsort(by='value') }}|{{ d | dictsort(by='value', reverse=true) }}",
+  "data": {
+   "d": {
+    "a": 30,
+    "b": 10,
+    "c": 20
+   }
+  },
+  "result": "[(&#39;b&#39;, 10), (&#39;c&#39;, 20), (&#39;a&#39;, 30)]|[(&#39;a&#39;, 30), (&#39;c&#39;, 20), (&#39;b&#39;, 10)]"
+ },
+ {
+  "name": "dictsort empty dict",
+  "template": "{{ {} | dictsort }}",
+  "result": "[]"
+ },
+ {
+  "name": "filesizeformat decimal units",
+  "template": "{{ 1 | filesizeformat }}|{{ 500 | filesizeformat }}|{{ 1500 | filesizeformat }}|{{ 1500000 | filesizeformat }}",
+  "result": "1 Byte|500 Bytes|1.5 kB|1.5 MB"
+ },
+ {
+  "name": "filesizeformat binary units",
+  "template": "{{ 1024 | filesizeformat(true) }}|{{ 1048576 | filesizeformat(true) }}",
+  "result": "1.0 KiB|1.0 MiB"
+ },
+ {
+  "name": "float conversion and fallback default",
+  "template": "{{ '3.5' | float }}|{{ 4 | float }}|{{ 'bad' | float }}|{{ 'bad' | float(1.5) }}",
+  "result": "3.5|4.0|0.0|1.5"
+ },
+ {
+  "name": "float on undefined raises UndefinedError",
+  "template": "{{ missing | float(2.5) }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "int conversion and fallback default",
+  "template": "{{ '42' | int }}|{{ 3.9 | int }}|{{ 'bad' | int }}|{{ 'bad' | int(9) }}",
+  "result": "42|3|0|9"
+ },
+ {
+  "name": "int on undefined raises UndefinedError",
+  "template": "{{ missing | int(7) }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "int with base 16 8 and 2",
+  "template": "{{ 'ff' | int(base=16) }}|{{ '77' | int(base=8) }}|{{ '1010' | int(base=2) }}",
+  "result": "255|63|10"
+ },
+ {
+  "name": "items filter on dict and undefined",
+  "template": "{{ d | items | list }}|{{ missing | items | list }}",
+  "data": {
+   "d": {
+    "a": 1,
+    "b": 2
+   }
+  },
+  "result": "[(&#39;a&#39;, 1), (&#39;b&#39;, 2)]|[]"
+ },
+ {
+  "name": "pprint basic values",
+  "template": "{{ {'a': 1, 'b': [2, 3]} | pprint }}",
+  "result": "{&#39;a&#39;: 1, &#39;b&#39;: [2, 3]}"
+ },
+ {
+  "name": "round default and precision",
+  "template": "{{ 3.14159 | round }}|{{ 3.14159 | round(2) }}|{{ 3.5 | round }}|{{ 2.5 | round }}",
+  "result": "3.0|3.14|4.0|2.0"
+ },
+ {
+  "name": "round ceil and floor methods",
+  "template": "{{ 3.14159 | round(2, 'ceil') }}|{{ 3.14159 | round(2, 'floor') }}|{{ -3.1 | round(0, 'ceil') }}|{{ -3.1 | round(0, 'floor') }}",
+  "result": "3.15|3.14|-3.0|-4.0"
+ },
+ {
+  "name": "tojson primitives and list",
+  "template": "{{ 42 | tojson }}|{{ true | tojson }}|{{ none | tojson }}|{{ [1, 'a'] | tojson }}",
+  "result": "42|true|null|[1, \"a\"]"
+ },
+ {
+  "name": "tojson dict alphabetical and indent",
+  "template": "{{ d | tojson }}|{{ d | tojson(indent=2) }}",
+  "data": {
+   "d": {
+    "a": 1,
+    "b": "hi"
+   }
+  },
+  "result": "{\"a\": 1, \"b\": \"hi\"}|{\n  \"a\": 1,\n  \"b\": \"hi\"\n}"
+ },
+ {
+  "name": "tojson escapes html-sensitive chars and is safe",
+  "template": "{{ '<script>&\\'\"' | tojson }}|{{ ('<a>' | tojson) is escaped }}",
+  "result": "\"\\u003cscript\\u003e\\u0026\\u0027\\\"\"|True"
+ },
+ {
+  "name": "global range one two and three args",
+  "template": "{{ range(4) | list }}|{{ range(2, 5) | list }}|{{ range(0, 10, 3) | list }}|{{ range(5, 0, -2) | list }}",
+  "result": "[0, 1, 2, 3]|[2, 3, 4]|[0, 3, 6, 9]|[5, 3, 1]"
+ },
+ {
+  "name": "global dict function",
+  "template": "{{ dict(a=1, b='two') | dictsort }}",
+  "result": "[(&#39;a&#39;, 1), (&#39;b&#39;, &#39;two&#39;)]"
+ },
+ {
+  "name": "global cycler next current and reset",
+  "template": "{% set c = cycler('a', 'b', 'c') %}{{ c.current }}-{{ c.next() }}-{{ c.next() }}-{{ c.current }}{% set _ = c.reset() %}-{{ c.next() }}",
+  "result": "a-a-b-c-a"
+ },
+ {
+  "name": "global joiner default and custom separator",
+  "template": "{% set j = joiner() %}{% for x in [1, 2, 3] %}{{ j() }}{{ x }}{% endfor %}|{% set j2 = joiner(' | ') %}{% for x in ['a', 'b'] %}{{ j2() }}{{ x }}{% endfor %}",
+  "result": "1, 2, 3|a | b"
+ }
+]

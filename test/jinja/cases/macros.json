@@ -1,0 +1,146 @@
+[
+ {
+  "name": "basic macro no args",
+  "template": "{% macro hello() %}hi{% endmacro %}{{ hello() }}",
+  "result": "hi"
+ },
+ {
+  "name": "macro with positional args",
+  "template": "{% macro add(a, b) %}{{ a + b }}{% endmacro %}{{ add(2, 3) }}",
+  "result": "5"
+ },
+ {
+  "name": "macro with default args",
+  "template": "{% macro greet(name, punct='!') %}hi {{ name }}{{ punct }}{% endmacro %}{{ greet('ana') }}|{{ greet('bob', '?') }}",
+  "result": "hi ana!|hi bob?"
+ },
+ {
+  "name": "macro with keyword args",
+  "template": "{% macro pair(a='x', b='y') %}{{ a }}-{{ b }}{% endmacro %}{{ pair(b='2', a='1') }}|{{ pair(b='2') }}",
+  "result": "1-2|x-2"
+ },
+ {
+  "name": "macro with varargs",
+  "template": "{% macro join_all(sep) %}{{ varargs | join(sep) }}{% endmacro %}{{ join_all('-', 'a', 'b', 'c') }}",
+  "result": "a-b-c"
+ },
+ {
+  "name": "macro with kwargs",
+  "template": "{% macro attrs() %}{% for k, v in kwargs | dictsort %}{{ k }}={{ v }};{% endfor %}{% endmacro %}{{ attrs(b='2', a='1') }}",
+  "result": "a=1;b=2;"
+ },
+ {
+  "name": "macro reflection attributes",
+  "template": "{% macro f(a, b=1) %}{{ varargs }}{{ kwargs }}{% endmacro %}{{ f.name }}|{{ f.arguments }}|{{ f.catch_varargs }}|{{ f.catch_kwargs }}|{{ f.caller }}",
+  "result": "f|(&#39;a&#39;, &#39;b&#39;)|True|True|False"
+ },
+ {
+  "name": "macro reflection without varargs or kwargs",
+  "template": "{% macro g(x) %}{{ x }}{% endmacro %}{{ g.name }}|{{ g.arguments }}|{{ g.catch_varargs }}|{{ g.catch_kwargs }}|{{ g.caller }}",
+  "result": "g|(&#39;x&#39;,)|False|False|False"
+ },
+ {
+  "name": "macro with caller",
+  "template": "{% macro box(title) %}[{{ title }}:{{ caller() }}]{% endmacro %}{% call box('T') %}body{% endcall %}",
+  "result": "[T:body]"
+ },
+ {
+  "name": "macro caller attribute is true",
+  "template": "{% macro box() %}{{ caller() }}{% endmacro %}{{ box.caller }}",
+  "result": "True"
+ },
+ {
+  "name": "call with arguments passed to caller",
+  "template": "{% macro repeat(n) %}{% for i in range(n) %}{{ caller(i) }}{% endfor %}{% endmacro %}{% call(idx) repeat(3) %}({{ idx }}){% endcall %}",
+  "result": "(0)(1)(2)"
+ },
+ {
+  "name": "call with multiple arguments and default",
+  "template": "{% macro pair() %}{{ caller('a', 'b') }}{% endmacro %}{% call(x, y, z='!') pair() %}{{ x }}-{{ y }}{{ z }}{% endcall %}",
+  "result": "a-b!"
+ },
+ {
+  "name": "nested call blocks",
+  "template": "{% macro outer() %}<{{ caller() }}>{% endmacro %}{% macro inner() %}[{{ caller() }}]{% endmacro %}{% call outer() %}{% call inner() %}ok{% endcall %}{% endcall %}",
+  "result": "<[ok]>"
+ },
+ {
+  "name": "recursive macro",
+  "template": "{% macro count(n) %}{% if n > 0 %}{{ n }}{{ count(n - 1) }}{% endif %}{% endmacro %}{{ count(4) }}",
+  "result": "4321"
+ },
+ {
+  "name": "macro returns safe markup when autoescape is true",
+  "template": "{% macro tag(x) %}<b>{{ x }}</b>{% endmacro %}{{ tag('<hi>') }}|{{ tag('a') is escaped }}",
+  "result": "<b>&lt;hi&gt;</b>|True"
+ },
+ {
+  "name": "import module as alias",
+  "template": "{% import 'lib' as lib %}{{ lib.hi('ana') }}",
+  "files": {
+   "lib": "{% macro hi(n) %}hello {{ n }}{% endmacro %}"
+  },
+  "result": "hello ana"
+ },
+ {
+  "name": "from import macro and alias",
+  "template": "{% from 'lib' import hi, bye as farewell %}{{ hi('a') }}/{{ farewell('b') }}",
+  "files": {
+   "lib": "{% macro hi(n) %}hi {{ n }}{% endmacro %}{% macro bye(n) %}bye {{ n }}{% endmacro %}"
+  },
+  "result": "hi a/bye b"
+ },
+ {
+  "name": "import defaults to without context",
+  "template": "{% set global_v = 'OUT' %}{% import 'lib' as lib %}[{{ lib.show() }}]",
+  "files": {
+   "lib": "{% macro show() %}{{ global_v }}{% endmacro %}"
+  },
+  "result": "[]"
+ },
+ {
+  "name": "import with context exposes caller variables",
+  "template": "{% set global_v = 'OUT' %}{% import 'lib' as lib with context %}[{{ lib.show() }}]",
+  "files": {
+   "lib": "{% macro show() %}{{ global_v }}{% endmacro %}"
+  },
+  "result": "[OUT]"
+ },
+ {
+  "name": "from import with context exposes caller variables",
+  "template": "{% set v = 'YES' %}{% from 'lib' import show with context %}{{ show() }}",
+  "files": {
+   "lib": "{% macro show() %}{{ v }}{% endmacro %}"
+  },
+  "result": "YES"
+ },
+ {
+  "name": "from import without context hides caller variables",
+  "template": "{% set v = 'YES' %}{% from 'lib' import show without context %}[{{ show() }}]",
+  "files": {
+   "lib": "{% macro show() %}{{ v }}{% endmacro %}"
+  },
+  "result": "[]"
+ },
+ {
+  "name": "import exports top-level set variables",
+  "template": "{% import 'lib' as lib %}{{ lib.VERSION }}",
+  "files": {
+   "lib": "{% set VERSION = '1.0' %}"
+  },
+  "result": "1.0"
+ },
+ {
+  "name": "import hides underscore prefixed macros and vars",
+  "template": "{% import 'lib' as lib %}[{{ lib._secret }}][{{ lib.pub() }}]",
+  "files": {
+   "lib": "{% set _secret = 'no' %}{% macro _priv() %}p{% endmacro %}{% macro pub() %}{{ _priv() }}{% endmacro %}"
+  },
+  "result": "[][p]"
+ },
+ {
+  "name": "macro closes over defining template variable",
+  "template": "{% set k = 'orig' %}{% macro f() %}{{ k }}{% endmacro %}{% set k = 'changed' %}{{ f() }}",
+  "result": "changed"
+ }
+]

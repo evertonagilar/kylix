@@ -1,0 +1,387 @@
+[
+ {
+  "name": "capitalize basic",
+  "template": "{{ 'hello WORLD' | capitalize }}",
+  "result": "Hello world"
+ },
+ {
+  "name": "capitalize empty and undefined",
+  "template": "[{{ '' | capitalize }}][{{ missing | capitalize }}]",
+  "result": "[][]"
+ },
+ {
+  "name": "capitalize preserves safe",
+  "template": "{{ s | capitalize }}|{{ (s | capitalize) is escaped }}",
+  "data": {
+   "s": {
+    "$safe": "<b>hi</b>"
+   }
+  },
+  "result": "<b>hi</b>|True"
+ },
+ {
+  "name": "center custom width",
+  "template": "[{{ 'hi' | center(6) }}]",
+  "result": "[  hi  ]"
+ },
+ {
+  "name": "center default width 80",
+  "template": "{{ ('x' | center) | length }}",
+  "result": "80"
+ },
+ {
+  "name": "center empty string",
+  "template": "[{{ '' | center(4) }}]",
+  "result": "[    ]"
+ },
+ {
+  "name": "escape and alias e",
+  "template": "{{ '<b>\"&' | escape }}|{{ '<b>' | e }}",
+  "options": {
+   "autoescape": false
+  },
+  "result": "&lt;b&gt;&#34;&amp;|&lt;b&gt;"
+ },
+ {
+  "name": "escape on safe does not double escape",
+  "template": "{{ s | escape }}",
+  "data": {
+   "s": {
+    "$safe": "<b>ok</b>"
+   }
+  },
+  "result": "<b>ok</b>"
+ },
+ {
+  "name": "escape on undefined",
+  "template": "[{{ missing | escape }}]",
+  "result": "[]"
+ },
+ {
+  "name": "forceescape escapes safe markup",
+  "template": "{{ s | forceescape }}",
+  "data": {
+   "s": {
+    "$safe": "<b>ok</b>"
+   }
+  },
+  "result": "&lt;b&gt;ok&lt;/b&gt;"
+ },
+ {
+  "name": "forceescape on plain string",
+  "template": "{{ '<a>' | forceescape }}",
+  "result": "&lt;a&gt;"
+ },
+ {
+  "name": "format positional args",
+  "template": "{{ '%s - %d - %.2f' | format('val', 7, 3.14159) }}",
+  "result": "val - 7 - 3.14"
+ },
+ {
+  "name": "format empty and safe",
+  "template": "{{ '<b>%s</b>' | format('<x>') }}|{{ s | format('<x>') }}",
+  "data": {
+   "s": {
+    "$safe": "<b>%s</b>"
+   }
+  },
+  "result": "&lt;b&gt;&lt;x&gt;&lt;/b&gt;|<b>&lt;x&gt;</b>"
+ },
+ {
+  "name": "indent default width 4 skips first line",
+  "template": "{{ 'a\nb\n\nc' | indent }}",
+  "result": "a\n    b\n\n    c"
+ },
+ {
+  "name": "indent custom width and first true",
+  "template": "{{ 'a\nb' | indent(2, first=true) }}",
+  "result": "  a\n  b"
+ },
+ {
+  "name": "indent blank true indents empty lines",
+  "template": "{{ 'a\n\nb' | indent(2, blank=true) }}",
+  "result": "a\n  \n  b"
+ },
+ {
+  "name": "indent string prefix",
+  "template": "{{ 'a\nb' | indent('> ', first=true) }}",
+  "result": "&gt; a\n&gt; b"
+ },
+ {
+  "name": "indent empty string",
+  "template": "[{{ '' | indent }}]",
+  "result": "[]"
+ },
+ {
+  "name": "indent undefined raises UndefinedError",
+  "template": "[{{ missing | indent }}]",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "lower basic and empty and undefined",
+  "template": "{{ 'HeLLo' | lower }}|[{{ '' | lower }}]|[{{ missing | lower }}]",
+  "result": "hello|[]|[]"
+ },
+ {
+  "name": "lower on safe",
+  "template": "{{ s | lower }}",
+  "data": {
+   "s": {
+    "$safe": "<B>HI</B>"
+   }
+  },
+  "result": "<b>hi</b>"
+ },
+ {
+  "name": "upper basic and empty and undefined",
+  "template": "{{ 'HeLLo' | upper }}|[{{ '' | upper }}]|[{{ missing | upper }}]",
+  "result": "HELLO|[]|[]"
+ },
+ {
+  "name": "upper on safe",
+  "template": "{{ s | upper }}",
+  "data": {
+   "s": {
+    "$safe": "<b>hi</b>"
+   }
+  },
+  "result": "<B>HI</B>"
+ },
+ {
+  "name": "replace all occurrences",
+  "template": "{{ 'a-b-a-c' | replace('a', 'X') }}",
+  "result": "X-b-X-c"
+ },
+ {
+  "name": "replace with count",
+  "template": "{{ 'a-a-a' | replace('a', 'X', 2) }}",
+  "result": "X-X-a"
+ },
+ {
+  "name": "replace with safe input escapes unsafe replacement",
+  "template": "{{ s | replace('X', '<i>') }}",
+  "data": {
+   "s": {
+    "$safe": "<b>X</b>"
+   }
+  },
+  "result": "<b>&lt;i&gt;</b>"
+ },
+ {
+  "name": "replace with both safe preserves markup",
+  "template": "{{ s | replace('X', r) }}",
+  "data": {
+   "s": {
+    "$safe": "<b>X</b>"
+   },
+   "r": {
+    "$safe": "<i>ok</i>"
+   }
+  },
+  "result": "<b><i>ok</i></b>"
+ },
+ {
+  "name": "safe filter marks string safe",
+  "template": "{{ '<b>hi</b>' | safe }}|{{ ('<b>hi</b>' | safe) is escaped }}",
+  "result": "<b>hi</b>|True"
+ },
+ {
+  "name": "string filter converts values",
+  "template": "{{ 123 | string }}|{{ true | string }}|[{{ missing | string }}]",
+  "result": "123|True|[]"
+ },
+ {
+  "name": "striptags removes html and collapses whitespace",
+  "template": "{{ '<p>Hello   <b>world</b>!\n  <i>ok</i></p>' | striptags }}",
+  "result": "Hello world! ok"
+ },
+ {
+  "name": "striptags on safe and empty",
+  "template": "{{ s | striptags }}|[{{ '' | striptags }}]",
+  "data": {
+   "s": {
+    "$safe": "<div>a &amp; b</div>"
+   }
+  },
+  "result": "a &amp; b|[]"
+ },
+ {
+  "name": "title basic and empty",
+  "template": "{{ 'hello world-wide web' | title }}|[{{ '' | title }}]",
+  "result": "Hello World-Wide Web|[]"
+ },
+ {
+  "name": "title on safe",
+  "template": "{{ s | title }}",
+  "data": {
+   "s": {
+    "$safe": "<b>hello world</b>"
+   }
+  },
+  "result": "&lt;B&gt;hello World&lt;/b&gt;"
+ },
+ {
+  "name": "trim default whitespace",
+  "template": "[{{ '  \t hello \n ' | trim }}]",
+  "result": "[hello]"
+ },
+ {
+  "name": "trim custom chars",
+  "template": "[{{ 'xxhelloxx' | trim('x') }}]",
+  "result": "[hello]"
+ },
+ {
+  "name": "trim empty and undefined",
+  "template": "[{{ '' | trim }}][{{ missing | trim }}]",
+  "result": "[][]"
+ },
+ {
+  "name": "truncate default word boundary",
+  "template": "{{ 'foo bar baz qux' | truncate(12, leeway=0) }}",
+  "result": "foo bar..."
+ },
+ {
+  "name": "truncate killwords true",
+  "template": "{{ 'foo bar baz qux' | truncate(10, true, '...', 0) }}",
+  "result": "foo bar..."
+ },
+ {
+  "name": "truncate custom end",
+  "template": "{{ 'hello world again' | truncate(10, true, '~', 0) }}",
+  "result": "hello wor~"
+ },
+ {
+  "name": "truncate leeway keeps short excess",
+  "template": "{{ '1234567890123' | truncate(10, true, '...', 5) }}",
+  "result": "1234567890123"
+ },
+ {
+  "name": "truncate string shorter than length unchanged",
+  "template": "{{ 'short' | truncate(20) }}",
+  "result": "short"
+ },
+ {
+  "name": "urlencode string",
+  "template": "{{ 'hello world/a+b?c=1' | urlencode }}",
+  "result": "hello%20world/a%2Bb%3Fc%3D1"
+ },
+ {
+  "name": "urlencode dict alphabetical",
+  "template": "{{ d | urlencode }}",
+  "data": {
+   "d": {
+    "a": "1 2",
+    "b": "x&y"
+   }
+  },
+  "result": "a=1+2&amp;b=x%26y"
+ },
+ {
+  "name": "urlencode list of pairs",
+  "template": "{{ [['k', 'v 1'], ['k', 'v 2']] | urlencode }}",
+  "result": "k=v+1&amp;k=v+2"
+ },
+ {
+  "name": "urlencode empty string",
+  "template": "[{{ '' | urlencode }}]",
+  "result": "[]"
+ },
+ {
+  "name": "urlize basic link and email",
+  "template": "{{ 'visit https://example.com or user@example.org' | urlize }}",
+  "result": "visit <a href=\"https://example.com\" rel=\"noopener\">https://example.com</a> or <a href=\"mailto:user@example.org\">user@example.org</a>"
+ },
+ {
+  "name": "urlize with trim_url_limit",
+  "template": "{{ 'https://example.com/very/long/path' | urlize(15) }}",
+  "result": "<a href=\"https://example.com/very/long/path\" rel=\"noopener\">https://example...</a>"
+ },
+ {
+  "name": "urlize nofollow target and rel",
+  "template": "{{ 'https://example.com' | urlize(nofollow=true, target='_blank', rel='ugc') }}",
+  "result": "<a href=\"https://example.com\" rel=\"nofollow noopener ugc\" target=\"_blank\">https://example.com</a>"
+ },
+ {
+  "name": "urlize extra_schemes",
+  "template": "{{ 'ssh://host.local' | urlize(extra_schemes=['ssh:']) }}",
+  "result": "<a href=\"ssh://host.local\" rel=\"noopener\">ssh://host.local</a>"
+ },
+ {
+  "name": "urlize escapes surrounding html",
+  "template": "{{ '<b>https://example.com</b>' | urlize }}",
+  "result": "&lt;b&gt;https://example.com&lt;/b&gt;"
+ },
+ {
+  "name": "wordcount basic and empty and undefined",
+  "template": "{{ 'one two   three\nfour' | wordcount }}|{{ '' | wordcount }}|{{ missing | wordcount }}",
+  "result": "4|0|0"
+ },
+ {
+  "name": "wordwrap width",
+  "template": "{{ 'one two three four five' | wordwrap(10) }}",
+  "result": "one two\nthree four\nfive"
+ },
+ {
+  "name": "wordwrap break_long_words false",
+  "template": "{{ 'superlongword short' | wordwrap(5, break_long_words=false) }}",
+  "result": "superlongword\nshort"
+ },
+ {
+  "name": "wordwrap custom wrapstring",
+  "template": "{{ 'one two three four' | wordwrap(8, wrapstring='<br>') }}",
+  "result": "one two&lt;br&gt;three&lt;br&gt;four"
+ },
+ {
+  "name": "wordwrap break_on_hyphens false",
+  "template": "{{ 'well-known fact' | wordwrap(8, break_on_hyphens=false) }}",
+  "result": "well-kno\nwn fact"
+ },
+ {
+  "name": "xmlattr alphabetical dict",
+  "template": "<div{{ d | xmlattr }}>",
+  "data": {
+   "d": {
+    "class": "box",
+    "data-x": "1\"2",
+    "id": "main"
+   }
+  },
+  "result": "<div class=\"box\" data-x=\"1&#34;2\" id=\"main\">"
+ },
+ {
+  "name": "xmlattr skips none and undefined",
+  "template": "<div{{ {'a': 'ok', 'b': none, 'c': missing} | xmlattr }}>",
+  "result": "<div a=\"ok\">"
+ },
+ {
+  "name": "xmlattr autospace false",
+  "template": "[{{ {'a': 1, 'b': 2} | xmlattr(autospace=false) }}]",
+  "result": "[a=\"1\" b=\"2\"]"
+ },
+ {
+  "name": "xmlattr empty dict",
+  "template": "<div{{ {} | xmlattr }}>",
+  "result": "<div>"
+ },
+ {
+  "name": "filter block upper",
+  "template": "{% filter upper %}hello {{ name }}{% endfilter %}",
+  "data": {
+   "name": "world"
+  },
+  "result": "HELLO WORLD"
+ },
+ {
+  "name": "filter block chained filters",
+  "template": "{% filter trim | upper %}  hi {{ 'there' }}  {% endfilter %}",
+  "result": "HI THERE"
+ },
+ {
+  "name": "filter block escapes inner unsafe variable",
+  "template": "{% filter upper %}<b>{{ x }}</b>{% endfilter %}",
+  "data": {
+   "x": "<i>"
+  },
+  "result": "<B>&LT;I&GT;</B>"
+ }
+]
