@@ -98,7 +98,7 @@ flowchart TD
 | [`src/kylix_beam.ks`](../src/kylix_beam.ks) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
 | [`lib/kylix_ks.ks`](../lib/kylix_ks.ks) | Tradução de `.ks` para Erlang (seção 4.4) |
 | [`lib/kylix_build.ks`](../lib/kylix_build.ks) | O comando `kylix`: `build` cria executáveis e `erl` traduz fontes ([EXECUTAVEL.md](EXECUTAVEL.md)) |
-| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash`, `kylix_reconcile`, `kylix_plan`, `kylix_events`, `kylix_stream`, `kylix_http2`, `kylix_protobuf` e `kylix_grpc`: leitores, textos, sites, controladores, programas isolados, avisos de arquivos, fluxos e HTTP/2 ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md), [PLANO.md](PLANO.md)) |
+| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash`, `kylix_reconcile`, `kylix_plan`, `kylix_events`, `kylix_stream`, `kylix_http2`, `kylix_protobuf`, `kylix_grpc` e `kylix_rpc`: leitores, textos, sites, controladores, programas isolados, avisos de arquivos, fluxos e HTTP/2 ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md), [PLANO.md](PLANO.md)) |
 | [`src/kylix_boot.ks`](../src/kylix_boot.ks) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
 | [`src/kylix_helper.ks`](../src/kylix_helper.ks) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
 | [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
@@ -1268,6 +1268,8 @@ make stage3
 | `make test-h2spec` | A conformidade oficial do HTTP/2 com o servidor. Usa o Docker, e não faz parte do `make test` |
 | `make test-grpc` | Protocol Buffers e gRPC, cliente e servidor, no Kylix e no Erlang oficial ([GRPC.md](GRPC.md)) |
 | `make test-grpc-others` | O gRPC com os clientes de Go e de C++ e com o servidor `grpcbin`. Usa o Docker, e não faz parte do `make test` |
+| `make test-rpc` | JSON-RPC e tópicos do `kylix_rpc`, no Kylix e no Erlang oficial ([RPC.md](RPC.md)). O `make test-rpc-others` usa o `curl` e o `websocat` |
+| `make test-autobahn` | A conformidade oficial do WebSocket, com o nosso servidor e com o nosso cliente. Usa o Docker, leva uns 15 minutos e não faz parte do `make test` |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-reconcile` | O `kylix_reconcile`: uma regra por teste, e mil chaves com falhas ao acaso, no Kylix e no Erlang oficial ([RECONCILE.md](RECONCILE.md)) |
 | `make test-events` | O `kylix_events` e os canais de um plano: erros separados, fim da entrada, terminal, pausa ([EVENTOS.md](EVENTOS.md)) |

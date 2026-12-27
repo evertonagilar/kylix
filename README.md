@@ -290,6 +290,7 @@ Para desfazer, apague os cinco links de `~/.local/bin` e o link `~/.local/lib/er
 | [Fluxos de dados com `kylix_stream`](docs/STREAM.md) | |
 | [HTTP/2, servidor e cliente](docs/HTTP2.md) | |
 | [gRPC e Protocol Buffers](docs/GRPC.md) | |
+| [Programas de outras linguagens, com JSON-RPC](docs/RPC.md) | |
 | [Cabeçalhos binários com `-proto`](docs/PROTO.md) | |
 | [Bibliotecas e versões](docs/DEPENDENCIAS.md) | [Como o executável funciona](docs/EXECUTAVEL.md) |
 | [Tipos com condição e conversões](docs/REFINAMENTOS.md) | |

@@ -294,6 +294,24 @@ test-http2: vm build/deps/.web
 	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flash\", \"kylix_http2\"]] ++ [\"kylix_http2_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 60 $(OTHER) -noinput -s kylix_http2_test run
 
+# Programs of other languages: JSON-RPC and topics.
+.PHONY: test-rpc
+test-rpc: vm build/deps/.web
+	@mkdir -p build/test build/test/other
+	./build/otp/bin/kylix erl -o build/test test/kylix_rpc_test.ks
+	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_rpc_test.erl
+	@cd build/test && ERL_LIBS=../deps timeout 60 ../otp/bin/erl -noinput -s kylix_rpc_test run
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flash\", \"kylix_rpc\"]] ++ [\"kylix_rpc_test.erl\"]], halt()."
+	@cd build/test/other && ERL_LIBS=../../deps timeout 60 $(OTHER) -noinput -s kylix_rpc_test run
+
+# With curl, and with websocat, by Docker.
+.PHONY: test-rpc-others
+test-rpc-others: vm build/deps/.web
+	@mkdir -p build/test
+	./build/otp/bin/kylix erl -o build/test test/kylix_rpc_test.ks test/kylix_rpc_others.ks
+	./build/otp/bin/erlc +nowarn_deprecated_catch -o build/test build/test/kylix_rpc_test.erl build/test/kylix_rpc_others.erl
+	@cd build/test && ERL_LIBS=../deps timeout 60 ../otp/bin/erl -noinput -s kylix_rpc_others run
+
 .PHONY: test-grpc
 test-grpc: vm build/deps/.web
 	@mkdir -p build/test build/test/other
@@ -312,6 +330,22 @@ test-grpc-others: vm build/deps/.web
 	./build/otp/bin/erlc -o build/test build/test/kylix_grpc_test.erl build/test/kylix_grpc_others.erl
 	@cp test/shop.proto build/test/
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -s kylix_grpc_others run
+
+# The conformance of WebSocket, by Autobahn, with Docker. Some fifteen minutes.
+.PHONY: test-autobahn
+test-autobahn: vm build/deps/.web
+	@mkdir -p build/test
+	./build/otp/bin/kylix erl -o build/test test/kylix_autobahn.ks
+	./build/otp/bin/erlc -o build/test build/test/kylix_autobahn.erl
+	@cd build/test && KYLIX_TARGET=64MB ERL_LIBS=../deps ../otp/bin/erl -noinput -s kylix_autobahn run
+
+# HTTP/1.1, HTTP/2, WebSocket and gRPC in numbers: docs/REDE.md
+.PHONY: bench-net
+bench-net: vm build/deps/.web
+	@mkdir -p build/test build/test/other
+	./build/otp/bin/kylix erl -o build/test test/kylix_http2_test.ks test/kylix_netbench.ks
+	./build/otp/bin/erlc -o build/test build/test/kylix_http2_test.erl build/test/kylix_netbench.erl
+	@cd build/test && echo "Kylix $(CURDIR)/build/otp/bin/erl" | ERL_LIBS=../deps KYLIX_TARGET=256MB ../otp/bin/erl -noshell -s kylix_netbench run
 
 # The official conformance of HTTP/2, with Docker and the image summerwind/h2spec.
 .PHONY: test-h2spec
@@ -501,7 +535,7 @@ JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto tes
 test-jit: vm
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-ks test-flash test-web test-http2 test-grpc test-reconcile test-events test-stream test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
