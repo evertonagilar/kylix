@@ -269,7 +269,7 @@ used_ids(_, Acc) -> Acc.
 -spec lower_func({func, line(), atom(), arity(), [clause()]}, state()) -> {ir_function(), state()}.
 lower_func({func, Line, Name, Arity, Clauses}, St0) ->
     #{files := Files, main := Main} = St0,
-    St1 = St0#{next_var => 1, function => {Name, Arity}, file => maps:get({Name, Arity}, Files, Main)},
+    St1 = St0#{next_var => 1, next_lift => 0, function => {Name, Arity}, file => maps:get({Name, Arity}, Files, Main)},
     {Params, St2} = fresh_vars(Arity, St1),
     Scrutinees = [{var, P} || P <- Params],
     {IRClauses, St3} = lower_clauses(Clauses, #{}, St2),
@@ -1033,9 +1033,12 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
                                          Name !== SelfName,
                                          sets:is_element(Name, UsedNames)]),
     FreeVarIds = [maps:get(Name, Env0) || Name <- OuterFreeNames],
-    {LiftName, St1} = fresh_lift_name("fun", St0),
     %% Build lifted function in fresh variable namespace
-    SavedNextVar = St1.next_var,
+    SavedNextVar = St0.next_var,
+    {PreName, St1} = case SelfName of
+        none -> {none, St0};
+        _ -> fresh_lift_name("fun", St0)
+    end,
     St2 = St1#{next_var => 1},
     {ArgParams, St3} = fresh_vars(Arity, St2),
     {FreeParams, St4} = fresh_vars(length(OuterFreeNames), St3),
@@ -1044,12 +1047,16 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
         none -> {LiftEnv0, none, St4};
         _ ->
             {SelfId, Sa} = fresh_var(St4),
-            {LiftEnv0#{SelfName => SelfId, {self, SelfName} => {SelfId, LiftName, Arity, FreeParams}},
-             {SelfId, {make_fun, L, LiftName, Arity, FreeParams}}, Sa}
+            {LiftEnv0#{SelfName => SelfId, {self, SelfName} => {SelfId, PreName, Arity, FreeParams}},
+             {SelfId, {make_fun, L, PreName, Arity, FreeParams}}, Sa}
     end,
     {IRClauses, St6} = lists:mapfoldl(fun({clause, _, Pats, _, _} = C, S) ->
         lower_clause(C, shadow(Pats, LiftEnv1), S)
     end, St5, Clauses),
+    {LiftName, St6b} = case PreName of
+        none -> fresh_lift_name("fun", St6);
+        _ -> {PreName, St6}
+    end,
     CaseBody = {case_e, L, [{var, P} || P <- ArgParams], IRClauses, function_clause},
     FullBody = case SelfBind of
         {SId, SExpr} -> uses(SId, IRClauses) ? {bind, SId, SExpr, CaseBody} : CaseBody;
@@ -1062,7 +1069,7 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
         params => ArgParams ++ FreeParams,
         body => FullBody
     },
-    St7 = add_lifted(LiftFn, St6#{next_var => SavedNextVar}),
+    St7 = add_lifted(LiftFn, St6b#{next_var => SavedNextVar}),
     {{make_fun, L, LiftName, Arity, FreeVarIds}, Env0, St7}.
 
 %% Whether a variable may be used in some code.
