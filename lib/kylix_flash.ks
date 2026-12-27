@@ -14,7 +14,7 @@
 -export([connect/2, connect/3, pause/0, resume/0, wsgi/1, wsgi/2, run/2, stop/1, validator/1, request/5, environ/4, input/1, init/2]).
 -export([websocket_init/1, websocket_handle/2, websocket_info/2, terminate/3]).
 -export([render/2, compile_templates/2, url_for/1, url_for/2, redirect/1, redirect/2, abort/1, abort/2, json/1, events/2, stream/1]).
--export([header/2, cookie/2, body/1, form/1, json_body/1, session/1, incoming/1]).
+-export([header/2, cookie/2, body/1, form/1, json_body/1, json_body/2, session/1, incoming/1]).
 -export([add_header/3, set_cookie/3, set_cookie/4, delete_cookie/2, set_session/2, sign/3, unsign/4]).
 
 -export_type([application/0, environ/0, start_response/0, headers/0, wsgi_body/0, next/0, request/0, response/0, reply/0, complete/0, status/0, session/0, cookie_options/0, options/0]).
@@ -497,6 +497,16 @@ form(Req) ->
 json_body(Req) ->
     content_type(Req) === ~"application/json" orelse abort(415),
     case from_json(body(Req)) of {ok, Value} -> Value; _ -> abort(400) end.
+
+%% The body as the type that To converts to: Req.json(vote()) is this. What does not fit is a 400 that says where.
+-spec json_body(request(), fun((json:decode_value()) -> {ok, T} | {[term()], #{}})) -> T.
+json_body(Req, To) ->
+    case To(json_body(Req)) of
+        {ok, Value} -> Value;
+        {Path, What} ->
+            Names = Path.map(fun(P) when is_atom(P); is_binary(P); is_integer(P) -> P; (P) -> ~f"{{P:p}}" end),
+            abort(400, {json, (What.without([value, reason]))#{error => ~"badtype", path => Names}})
+    end.
 
 -spec from_json(binary()) -> {ok, json:decode_value()} | {error, term()}.
 from_json(Text) safecall -> json:decode(Text).

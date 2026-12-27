@@ -1,6 +1,6 @@
 %% Types with where, for kylix_refine_test: they are of another module there.
 -module(kylix_refine_types).
--export([listen/1, both/2]).
+-export([listen/1, both/2, save/1]).
 -export_type([port_number/0, pair/1, config/0]).
 -include("kylix_refine.hrl").
 
@@ -15,3 +15,7 @@ listen(P) -> {ok, P}.
 
 -spec both(hidden(), small()) -> ok.
 both(_, _) -> ok.
+
+%% For one that calls from another module: f(#{...}) is seen there.
+-spec save(json()) -> ok.
+save(Doc) -> true = is_binary(Doc), ok.

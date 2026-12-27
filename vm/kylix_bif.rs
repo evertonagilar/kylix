@@ -281,6 +281,7 @@ pub fn try_bif(
         "lists" => bif_lists(vm, f, args),
         "kylix_helper" => match (f, args) {
             ("list", []) => Some(Ok(helpers(vm))),
+            ("json", [Term::Bin(b)]) => { let ok = b.bit_len() % 8 == 0 && is_json(&b.aligned()); Some(Ok(b_atom(vm, ok))) }
             ("use", [Term::Atom(m)]) => {
                 let ok = Term::Atom(vm.intern("ok"));
                 Some(Ok(vm.use_helper(*m).map_or_else(|e| helper_error(vm, e), |_| ok)))
@@ -2829,6 +2830,76 @@ fn bif_unicode(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>>
         Err(Some(rest)) => ("error", rest),
     };
     Some(Ok(Term::tuple(vec![Term::Atom(vm.intern(tag)), done(chars.text), rest])))
+}
+
+/// Whether json:decode/1 takes this text. No value is made.
+fn is_json(b: &[u8]) -> bool {
+    let at = |i: usize| b.get(i).copied().unwrap_or(0);
+    let space = |i: &mut usize| while matches!(at(*i), b' ' | b'\t' | b'\n' | b'\r') { *i += 1 };
+    let digits = |i: &mut usize| { let from = *i; while at(*i).is_ascii_digit() { *i += 1 } *i > from };
+    let hex = |i: usize| b.get(i..i + 4).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).map(|h| h.iter().fold(0, |n, c| n << 4 | (*c as char).to_digit(16).unwrap()));
+    let string = |i: &mut usize| {
+        if at(*i) != b'"' { return false; }
+        *i += 1;
+        loop {
+            match at(*i) {
+                b'"' => { *i += 1; return true; }
+                b'\\' => match at(*i + 1) {
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => *i += 2,
+                    b'u' => match hex(*i + 2) {
+                        Some(0xD800..=0xDFFF) if !(at(*i + 6) == b'\\' && at(*i + 7) == b'u' && matches!((hex(*i + 2), hex(*i + 8)), (Some(..=0xDBFF), Some(0xDC00..=0xDFFF)))) => return false,
+                        Some(0xD800..=0xDFFF) => *i += 12,
+                        Some(_) => *i += 6,
+                        None => return false,
+                    },
+                    _ => return false,
+                },
+                0..=31 => return false,
+                _ => *i += 1,
+            }
+        }
+    };
+    if std::str::from_utf8(b).is_err() { return false; }
+    // Of each value that is open, whether it is an object.
+    let (mut open, mut i) = (Vec::new(), 0);
+    let key = |i: &mut usize| { space(i); let ok = string(i); space(i); *i += 1; ok && at(*i - 1) == b':' };
+    loop {
+        space(&mut i);
+        match at(i) {
+            c @ (b'{' | b'[') => {
+                i += 1;
+                space(&mut i);
+                if at(i) != c + 2 {
+                    open.push(c == b'{');
+                    if c == b'{' && !key(&mut i) { return false; }
+                    continue;
+                }
+                i += 1;
+            }
+            b'"' => if !string(&mut i) { return false; },
+            b'-' | b'0'..=b'9' => {
+                let from = i;
+                i += (at(i) == b'-') as usize;
+                if at(i) == b'0' { i += 1 } else if !digits(&mut i) { return false; }
+                let whole = i;
+                if at(i) == b'.' { i += 1; if !digits(&mut i) { return false; } }
+                if at(i) | 32 == b'e' { i += 1; i += matches!(at(i), b'+' | b'-') as usize; if !digits(&mut i) { return false; } }
+                if i > whole && !std::str::from_utf8(&b[from..i]).is_ok_and(|s| s.parse().is_ok_and(f64::is_finite)) { return false; }
+            }
+            _ => match [&b"true"[..], b"false", b"null"].iter().find(|w| b[i..].starts_with(w)) { Some(w) => i += w.len(), None => return false },
+        }
+        loop {
+            space(&mut i);
+            let Some(&object) = open.last() else { return i == b.len() };
+            i += 1;
+            match at(i - 1) {
+                b',' => { if object && !key(&mut i) { return false; } break; }
+                b'}' if object => { open.pop(); }
+                b']' if !object => { open.pop(); }
+                _ => return false,
+            }
+        }
+    }
 }
 
 pub fn term_to_utf8_string(t: &Term) -> Result<String, ()> {
@@ -8382,7 +8453,7 @@ pub mod otp_native {
                 | ("unregister", 2)
                 | ("whereis", 0)
                 | ("xregs_count", 1)),
-            "kylix_helper" => matches!((function, arity), ("list", 0) | ("use" | "drop", 1)),
+            "kylix_helper" => matches!((function, arity), ("list", 0) | ("use" | "drop" | "json", 1)),
             "error_logger" => matches!((function, arity),
                 ("warning_map", 0)),
             "erts_debug" => matches!((function, arity),

@@ -3075,6 +3075,8 @@ predicate(Text, Where) ->
     maybe
         {ok, Tokens, _} ?= erl_scan:string(Text ++ "."),
         {ok, [E]} ?= erl_parse:parse_exprs(Tokens),
+        %% One that has only json() inside has no condition.
+        true ?= E /= {atom, 1, true},
         true ?= erl_lint:is_guard_expr(E),
         {E, Where}
     else

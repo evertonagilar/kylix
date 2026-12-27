@@ -4,7 +4,8 @@
 -before(gate).
 -after(stamp).
 -errorhandler({410, gone}).
--export([gone/1, flow/1, live/1, upload/1, quiet/1, big/1, chat/1, bare/1, raw/1, canal/1, feed/1]).
+-export([gone/1, flow/1, live/1, upload/1, quiet/1, big/1, chat/1, bare/1, raw/1, canal/1, feed/1, ballot/1]).
+-type ballot() :: #{vote := cats | dogs, weight => 1..10}.
 %% The attribute is the same thing, and a function may only take GET: it answers HEAD too.
 -route({"/old", [get], old}).
 -route({"/only", [get], only}).
@@ -19,6 +20,9 @@ index(Req) post ->
 %% More than one method, and more than one path
 item(#{method := M, args := #{id := Id}}) get, delete "/item/<int:id>", "/thing/<int:id>" -> {json, [M, Id]};
 item(Req) put -> Req.json().
+
+%% The body as a type: what does not fit is a 400.
+ballot(Req) put "/ballot" -> Ballot = Req.json(ballot()), {json, [Ballot.vote === cats, Ballot?.weight ?? 0]}.
 
 health(_) get "/health", %% the second one is in another line
     "/livez" -> ~"ok".
@@ -145,12 +149,16 @@ whole(Method, Path, Headers, Body) -> kylix_flash:request(app(), Method, Path, H
 app() -> kylix_flash:validator(kylix_flash:wsgi(kylix_web_test, #{secret => ~"0123456789abcdef", templates => "web"})).
 values(Name, Headers) -> proplists:get_all_values(Name, Headers).
 vote(Body) -> ask("POST", "/", [{"Content-Type", "application/x-www-form-urlencoded"}], Body).
-put_json(Body) -> ask("PUT", "/item/1", [{"Content-Type", "application/json"}], Body).
+put_json(Body) -> put_json("/item/1", Body).
+put_json(Path, Body) -> ask("PUT", Path, [{"Content-Type", "application/json"}], Body).
 
 tests() -> [
     {"a method for each clause", [{~"200", ~"get"}, {~"201", ~"{\"vote\":\"a\"}"}, {~"405", true}],
         () -> [ask("GET", "/"), vote(~"vote=a"), case ask("PUT", "/") of {S, B} -> {S, B.contains(~"Not Allowed")} end]},
     {"HEAD is a get without its body", [{~"200", ~""}, {~"200", ~""}, {~"200", ~"only"}], () -> [ask("HEAD", "/"), ask("HEAD", "/only"), ask("GET", "/only")]},
+    {"the body as a type", [{~"200", ~"[true,0]"}, {~"200", ~"[false,7]"}, {~"400", [~"badtype", [~"vote"], ~"cats | dogs"]}, {~"400", [~"badtype", [~"x"], true]}, {~"400", [~"badtype", [~"weight"], ~"1..10"]}],
+        () -> [case put_json("/ballot", B) of {~"400", T} -> E = T.from_json(), {~"400", [E."error", E."path", E?."unknown" ?? E."type"]}; R -> R end
+            || B <- [~'{"vote":"cats"}', ~'{"vote":"dogs","weight":7}', ~'{"vote":1}', ~'{"vote":"cats","x":1}', ~'{"vote":"cats","weight":11}']]},
     {"abort", [{~"400", true}, {~"415", true}, {~"400", true}], () -> [{S, B.contains(~"<h1>")} || {S, B} <- [vote(~"vote=c"), ask("POST", "/"), put_json(~"{")]]},
     {"many methods and paths", [~"[\"GET\",3]", ~"[\"DELETE\",3]", ~"{\"a\":[1]}"], () -> [element(2, R) || R <- [ask("GET", "/item/3"), ask("DELETE", "/thing/3"), put_json(~"{\"a\": [1]}")]]},
     {"paths in two lines", [~"ok", ~"ok"], () -> [element(2, ask("GET", P)) || P <- ["/health", "/livez"]]},

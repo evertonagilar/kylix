@@ -1,4 +1,4 @@
-# Tipos com condição: `where`, `is` e `is not`
+# Tipos com condição e conversões: `where`, `is` e `as`
 
 Um tipo do Erlang diz de que natureza é um valor. No `.ks`, ele também pode dizer quais valores servem:
 
@@ -16,7 +16,7 @@ A assinatura passa a valer de verdade:
 - um valor que só se conhece durante a execução é conferido **na entrada da função**;
 - `X is port()` responde se um valor é do tipo, no corpo e em guardas.
 
-Isto cobre duas das quatro partes da [issue 126](https://github.com/evertonagilar/kylix/issues/126). O que falta está [no fim](#o-que-ainda-não-existe).
+Isto cobre três das quatro partes da [issue 126](https://github.com/evertonagilar/kylix/issues/126). O que falta está [no fim](#o-que-ainda-não-existe).
 
 ## Declarar
 
@@ -65,9 +65,83 @@ O tipo pode ser qualquer um: `X is integer()`, `X is [port()]`, `X is #server{}`
 
 **Em uma guarda** só cabe o que o Erlang permite ali. Um tipo que precisa olhar cada elemento, como `[port()]`, é recusado ao compilar. `is not` também é recusado quando o predicado pode falhar, como o `length/1` de uma lista malformada. No corpo os dois funcionam.
 
+## Converter: `as`
+
+```erlang
+Port   = ~"8080" as port().                                   %% 8080
+Listen = os:getenv("PORT", "8080") as port().
+Config = Text as deployment().                                %% de um texto JSON para o mapa do tipo
+Time   = {~"infinity" as timeout(), ~"50" as timeout()}.      %% {infinity, 50}
+```
+
+`X as tipo()` é o valor convertido, ou o erro `badtype` com o caminho até o que não serviu. Um valor que já é do tipo não muda, e **o resultado é sempre do tipo**, com a condição dele.
+
+`as` junta menos que as contas, como o `is`: `1 + X as port()` converte a soma. Para converter só o `X`, escreva `1 + (X as port())`. Em guardas ele não existe: use `is`.
+
+O que é convertido, sem perder nada pelo caminho:
+
+| Para | De |
+| :--- | :--- |
+| inteiro | texto (`~"80"`, `"80"`) e número decimal inteiro (`80.0`). `80.5` é erro |
+| decimal | texto e inteiro que cabe exato |
+| binário | átomo, número e texto do Erlang (`"abc"`). `undefined` e `null` são erro: são a falta de um valor |
+| `string()` | binário, átomo e número |
+| átomo | texto. Só entre os escritos no tipo ou, em `atom()`, entre os que já existem: nenhum é criado |
+| mapa | mapa, campo a campo. Uma chave em texto vira o átomo que o tipo pede |
+| record | mapa ou record. O campo que falta fica com o valor padrão, se ele for do tipo |
+| tupla | tupla, ou lista do mesmo tamanho, porque JSON não tem tuplas |
+| lista | lista, elemento a elemento |
+| união | a única alternativa que aceita o valor. Se duas dão valores diferentes, é erro, com `ambiguous => true` |
+
+**Um texto só é lido como JSON quando o tipo tem partes** (mapa, lista, tupla ou record), e só no valor todo: um texto dentro do documento continua sendo um texto.
+
+Fora do `as`, nada é convertido. `listen(~"8080")` continua sendo um erro.
+
+### Conversões do seu tipo
+
+São as funções `from_binary/1`, `from_integer/1`, `from_float/1`, `from_atom/1`, `from_list/1`, `from_map/1` e `from_tuple/1` do módulo que tem a `-type_helper` do tipo:
+
+```erlang
+-module(money).
+-type_helper(money).
+-export([from_binary/1]).
+-export_type([money/0]).
+-type money() :: {money, Cents :: non_neg_integer()}.
+
+from_binary(Text) ->                                  %% ~"12.50" as money:money()
+    case Text.split(~".") of
+        [A, <<B:2/binary>>] -> {money, binary_to_integer(A) * 100 + binary_to_integer(B)};
+        _ -> {error, not_money}
+    end.
+```
+
+A função devolve o valor, `{ok, Valor}` ou `{error, Motivo}`. O motivo, ou o erro que ela der, vai em `reason`.
+
+## JSON como tipo: `json()`
+
+`json()` é um binário com um documento JSON válido. Para o Erlang e para o Dialyzer é um `binary()`; um tipo `json()` do seu módulo tem preferência.
+
+```erlang
+~'{"a": 1}' is json()              %% true: o texto todo é lido
+#{a => 1} as json()                %% ~'{"a":1}'
+~"abc" as json()                   %% erro: não é JSON
+
+-spec publish(topic(), json()) -> ok.
+publish(Topic, Doc) -> ...
+
+publish(votes, #{vote => cats})    %% o mapa é convertido ali
+publish(votes, Text)               %% o texto é conferido na entrada
+```
+
+**Um texto nunca é convertido para JSON.** Ele já é um documento ou é um erro. Se dependesse do conteúdo, `~"5"` viraria o número 5 e `~"abc"` viraria um texto, e quem envia os dados escolheria qual. Para um texto como valor, use `Text.to_json()`.
+
+**A conversão sem `as` só acontece onde se vê, ao compilar, que o valor é um mapa ou uma lista:** escrito na chamada, ou em uma variável que recebeu um na mesma função. Vale para os argumentos de funções do módulo e de outro `.ks` da mesma pasta, e para a última expressão de uma função que devolve `json()`. Nos outros casos, escreva `as json()`.
+
+No Flash, [`Req.json(vote())`](FLASH.md#o-pedido) lê o corpo, converte e responde 400 sozinho, com o campo errado.
+
 ## Argumentos de uma `-spec`
 
-Só os argumentos com um tipo que tem `where`, direto ou por dentro, são conferidos. Uma `-spec` comum continua como era: nada muda em um programa que não usa `where`.
+Só os argumentos com um tipo que tem `where` ou `json()`, direto ou por dentro, são conferidos. Uma `-spec` comum continua como era: nada muda em um programa que não usa `where`.
 
 ```erlang
 -record(server, {port = 8080 :: port(), cpu = 80 :: percentage()}).
@@ -90,7 +164,7 @@ Um valor errado para a função na entrada, antes de escolher a cláusula:
 
 Os valores padrão também podem ficar na assinatura: `Port :: port() ?= 443`. Um padrão constante que não é do tipo é um erro ao compilar. Veja [Valores padrão](SINTAX_SUGAR.md#valores-padrão-).
 
-**Listas são olhadas só na entrada do módulo.** Conferir `[port()]` percorre a lista. Se isso acontecesse a cada chamada, uma função recursiva ficaria quadrática. Por isso a conferência completa fica nas chamadas que vêm de fora; as de dentro do módulo olham só o que não depende do tamanho: que é uma lista, os limites dos números, os campos de um record.
+**Listas são olhadas só na entrada do módulo.** Conferir `[port()]` percorre a lista. Um `json()` também é lido inteiro. Se isso acontecesse a cada chamada, uma função recursiva ficaria quadrática. Por isso a conferência completa fica nas chamadas que vêm de fora; as de dentro do módulo olham só o que não depende do tamanho: que é uma lista, os limites dos números, os campos de um record.
 
 **O resultado é conferido só ao compilar.** Conferir durante a execução tiraria a última chamada do lugar, e um laço passaria a guardar a pilha. Para os testes de um programa, `-check_results(true).` no módulo liga essa conferência.
 
@@ -130,17 +204,24 @@ Medido em 26/12/2026, por chamada, com 5 ns do laço de teste no Erlang oficial 
 | `#server{}` com três `port()`: sem e com | 30 e 109 ns | 4 e 4 ns |
 | `[port()]`, 1.000 elementos, por elemento: sem e com | 2,4 e 4,8 ns | 0,8 e 1,6 ns |
 
+| `8080 as port()` e `~"8080" as port()` | 7 e 40 ns | 5 e 11 ns |
+| `X is json()`, com 55 bytes e com 84 KB | 0,14 e 35 µs | 0,29 e 269 µs |
+| um mapa de três campos: `json:decode/1` e `Text as pod()` | 1,4 e 2,4 µs | 0,2 e 0,4 µs |
+
 O compilador aproveita a conferência: depois dela, `Port + 1` já sabe que é um inteiro e não testa de novo. A conferência em si não é retirada quando quem chama já provou o valor.
 
 ## Como foi feito
 
-Tudo está na tradução do `.ks` ([`lib/kylix_ks.ks`](../lib/kylix_ks.ks), seções dos tipos) e no verificador ([`src/kylix_mid.ks`](../src/kylix_mid.ks), *Constants that a type refuses*). A VM não mudou, e o resultado roda no Erlang/OTP 27 ou mais novo.
+Tudo está na tradução do `.ks` ([`lib/kylix_ks.ks`](../lib/kylix_ks.ks), seções dos tipos) e no verificador ([`src/kylix_mid.ks`](../src/kylix_mid.ks), *Constants that a type refuses*). O resultado roda no Erlang/OTP 27 ou mais novo.
 
 1. **O tipo vira uma forma.** Nomes, parâmetros, macros e `u8()` são resolvidos, também os de um `.hrl` e os de outros módulos: do `.ks` ao lado, ou do `.beam`.
 2. **O predicado vira uma expressão que nunca falha.** Antes de cada parte que poderia falhar entra o que ela precisa: `element(1, Value) === a` ganha `tuple_size(Value) >= 1`. Sem isso, a negação de uma guarda que falhou não seria verdadeira, e um valor errado passaria.
 3. **Da forma saem três coisas.** O tipo do Erlang mais próximo, que o Dialyzer entende (`1..65535`; onde não há um, o tipo base); a expressão para guardas; e, no fim do módulo, as funções `'~is T'/1`, que respondem sim ou não, e `'~type T'/1`, que dizem onde está o erro. Um tipo recursivo vira uma função recursiva.
 4. **A função ganha uma cláusula antes das suas**, com a condição invertida: `listen(V@1) when not is_integer(V@1) orelse V@1 < 1 orelse V@1 > 65535 -> error(...)`. As cláusulas do programa ficam como estavam. Se um argumento é uma lista, `f` confere tudo e chama `'f.body'`, para onde vão as chamadas de dentro do módulo.
 5. **O predicado vai com o módulo**, no atributo `kylix_type`. É dele que o verificador e os outros módulos leem a condição.
+
+6. **`as` vira a função `'~as T'/1`**, que chama `'~to T'/1`: `{ok, Valor}` ou onde está o erro. Há uma por tipo, feita da mesma forma dos testes. Assim um tipo recursivo também se converte, e o Flash usa a mesma função para responder 400.
+7. **O JSON é conferido pela VM**, em `kylix_helper:json/1`, sem criar nenhum valor. No Erlang oficial essa função não existe, e o módulo usa `json:decode/3` com funções que não guardam nada. A resposta é a mesma: os testes comparam as duas com `json:decode/1` em 7.500 documentos alterados ao acaso.
 
 Quem muda um tipo deve recompilar os módulos que o usam, como com um `.hrl`.
 
@@ -154,10 +235,12 @@ Quem muda um tipo deve recompilar os módulos que o usam, como com um `.hrl`.
 | Valor simples, sem marca | Uma marca mudaria igualdade, ETS e a conversa com programas em Erlang |
 | Só guardas no predicado | Não têm efeito e terminam sempre. Funções comuns ficam para outra issue |
 | Só a `-spec` com `where` confere | Uma `-spec` comum do Erlang nunca foi uma promessa durante a execução |
+| Conversões são funções da `-type_helper` | Já existia, e uma sintaxe própria para declarar conversões diria o mesmo |
+| `json()` é um binário, e não uma lista de partes | Pode ser comparado, guardado e testado com `is`. Juntar as partes custa de 20 a 25% do tempo de montar o documento |
+| Sem uma marca de "já conferido" no binário | Era a ideia inicial. Com a conferência na VM a 0,4 ns por byte, não compensa |
 | Chave a mais em um mapa não é do tipo | É o sentido do Erlang e do Dialyzer |
 
 ## O que ainda não existe
 
-1. Conversões com `as` e o tipo `json()`.
-2. Argumentos com nome: `connect(Host, Timeout := 1000)`.
-3. Parâmetros que são valores (`fixed_binary(32)`), funções comuns no predicado e provas entre expressões, como `(Id + 1) band 16#FFFF` caber em `u16()`.
+1. Argumentos com nome: `connect(Host, Timeout := 1000)`.
+2. Parâmetros que são valores (`fixed_binary(32)`), funções comuns no predicado e provas entre expressões, como `(Id + 1) band 16#FFFF` caber em `u16()`.

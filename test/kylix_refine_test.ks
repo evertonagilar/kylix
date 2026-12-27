@@ -264,6 +264,77 @@ places() ->
      {"a -proto with a refined field", {true, <<4:4, 5:4, 9:16>>, 6, false}, begin
         P = #prefix{length = 9}, B = <<P:prefix/proto>>, <<#prefix{version = V6}/proto>> = <<6:4, 5:4, 9:16>>, {P is #prefix{}, B, V6, V6 is version()} end}].
 
+%% ------------------------------------------------------------------- X as T, and json()
+
+-type action() :: atom() where Value in [add, subtract].
+-type ballot() :: #{vote := cats | dogs, age => pos_integer(), birthday => {1..12, 1..31}}.
+-type branch() :: #{v := integer(), kids := [branch()]}.
+-type short_doc() :: json() where byte_size(Value) < 20.
+-type tally() :: #{name := binary(), atom() => integer()}.
+-type loose() :: #{name := binary(), any() => any()}.
+-record(host, {port = 8080 :: port(), name :: binary(), load = 0.5 :: float()}).
+
+-spec keep(atom(), json()) -> {atom(), json()}.
+keep(K, J) -> {K, J}.
+
+-spec page(integer()) -> json().
+page(0) -> [];
+page(N) when N === 1 -> M = #{a => N}, {x, ~"{}"} = keep(x, #{}), M#{b => 2};
+page(2) -> ~"[1]";
+page(N) when N > 2 -> #{n => N}.
+
+conversions() ->
+    Wrong = fun(F) -> try F() catch error:{badtype, #{path := Path} = W} -> {Path, maps:keys(maps:without([path, type, value], W))} end end,
+    Big = 1 bsl 70,
+    X = #{b => 1},
+    [{"as " ++ integer_to_list(I), Expected, Wrong(F)} || {I, {Expected, F}} <- lists:enumerate([
+        {80, fun() -> 80 as port() end}, {8080, fun() -> ~"8080" as port() end}, {8080, fun() -> "8080" as port() end}, {80, fun() -> 80.0 as port() end},
+        {{[], []}, fun() -> 80.5 as port() end}, {{[], []}, fun() -> ~"0" as port() end}, {{[], []}, fun() -> ~"80x" as port() end}, {{[], []}, fun() -> [] as port() end},
+        {81, fun() -> 1 + (~"80" as port()) end}, {{add, subtract}, fun() -> {~"add" as action(), "subtract" as action()} end}, {{[], []}, fun() -> ~"multiply" as action() end},
+        {#{vote => cats, age => 42, birthday => {12, 25}}, fun() -> ~'{"vote": "cats", "age": "42", "birthday": [12, 25]}' as ballot() end},
+        {#{vote => dogs}, fun() -> #{vote => ~"dogs"} as ballot() end}, {{[vote], []}, fun() -> ~'{"vote": "birds"}' as ballot() end}, {{[vote], [missing]}, fun() -> ~"{}" as ballot() end},
+        {{[~"x"], [unknown]}, fun() -> ~'{"vote": "cats", "x": 1}' as ballot() end}, {{[], []}, fun() -> ~'{"vote":' as ballot() end}, {{[birthday, 1], []}, fun() -> #{vote => cats, birthday => [13, 1]} as ballot() end},
+        {{[vote], []}, fun() -> #{vote => ~"cats"} as #{vote := dogs} end},
+        {#{v => 1, kids => [#{v => 2, kids => []}]}, fun() -> ~'{"v":1,"kids":[{"v":2,"kids":[]}]}' as branch() end}, {{[kids, 2, v], []}, fun() -> ~'{"v":1,"kids":[{"v":2,"kids":[]},{"v":"x","kids":[]}]}' as branch() end},
+        {~'{"a":[1,2.5,"x"]}', fun() -> #{a => [1, 2.5, ~"x"]} as json() end}, {~'{"a": 1}', fun() -> ~'{"a": 1}' as json() end}, {{[], []}, fun() -> ~"abc" as json() end}, {{[], []}, fun() -> {a, 1} as json() end},
+        {~"[1,2]", fun() -> [1, 2] as short_doc() end}, {{[], []}, fun() -> (0 .. 20) as short_doc() end},
+        {#{name => ~"x", element => 3}, fun() -> ~'{"name":"x","element":"3"}' as tally() end}, {{[~"no atom of this name"], [unknown]}, fun() -> ~'{"name":"x","no atom of this name":"3"}' as tally() end},
+        {#{name => ~"x", ~"y" => ~"3"}, fun() -> ~'{"name":"x","y":"3"}' as loose() end}, {{[~"a"], [ambiguous]}, fun() -> #{name => ~"x", a => 1, ~"a" => 2} as tally() end},
+        {#host{name = ~"n"}, fun() -> #{name => ~"n"} as #host{} end}, {{[name], [missing]}, fun() -> #{port => 1} as #host{} end}, {{[port], []}, fun() -> #{port => 0, name => ~""} as #host{} end}, {{[~"cpu"], [unknown]}, fun() -> #{~"cpu" => 0, name => ~""} as #host{} end},
+        {#host{port = 99, name = ~"abc", load = 1.0}, fun() -> {host, ~"99", abc, 1} as #host{} end},
+        {{infinity, 50}, fun() -> {~"infinity" as timeout(), ~"50" as timeout()} end}, {50, fun() -> ~"50" as (integer() | float()) end}, {1.5, fun() -> ~"1.5" as number() end}, {{true, false}, fun() -> {~"true" as boolean(), "false" as boolean()} end},
+        {{[], [ambiguous]}, fun() -> 5 as (string() | binary()) end}, {{~"42", ~"0.1", ~"a", ~"\x{e9}"}, fun() -> {42 as binary(), 0.1 as binary(), a as binary(), [16#e9] as binary()} end}, {{[], []}, fun() -> undefined as binary() end},
+        {{"abc", "42", "x"}, fun() -> {~"abc" as string(), 42 as string(), "x" as string()} end}, {{[2], []}, fun() -> [~"1", y] as [integer()] end}, {[1, 2], fun() -> [~"1", 2] as [integer(), ...] end}, {{[], []}, fun() -> [] as [integer(), ...] end},
+        {float(Big), fun() -> Big as float() end}, {{[], []}, fun() -> Big + 1 as float() end}, {self(), fun() -> self() as pid() end}, {{[], []}, fun() -> ~"<0.1.0>" as pid() end},
+        {{[], []}, fun() -> ~"no atom of this name either" as atom() end}, {conversions, fun() -> ~"conversions" as atom() end},
+        {{money, 1250}, fun() -> ~"12.50" as kylix_refine_money:money() end}, {{money, 700}, fun() -> 7 as kylix_refine_money:money() end}, {{money, 7}, fun() -> {money, 7} as kylix_refine_money:money() end},
+        {{[], [reason]}, fun() -> ~"12,50" as kylix_refine_money:money() end}, {{[], []}, fun() -> ~"5000.00" as kylix_refine_money:money() end}, {{[2], []}, fun() -> 1.5 as kylix_refine_money:money() end}, {{[], [reason]}, fun() -> abc as kylix_refine_money:money() end},
+        {#{price => {money, 100}}, fun() -> #{~"price" => 1} as #{price := kylix_refine_money:money()} end},
+        {{true, false, false, false, true}, fun() -> {~"[1, 2]" is json(), ~"[1, 2" is json(), 1 is json(), ~"1" is not json(), ~"{}" is short_doc()} end},
+        {{a, ~'{"k":[1,"x"]}'}, fun() -> keep(a, #{k => [1, ~"x"]}) end}, {{b, ~'{"b":1}'}, fun() -> keep(b, X) end}, {{b, ~"[2,4]"}, fun() -> keep(b, [N * 2 || N <- [1, 2]]) end}, {{c, ~'{"b":2}'}, fun() -> keep(c, X#{b := 2}) end},
+        {[~"[]", 2, ~"[1]", ~'{"n":3}'], fun() -> [page(0), map_size(json:decode(page(1))), page(2), page(3)] end}, {ok, fun() -> kylix_refine_types:save(#{a => 1}) end}, {{[], [argument]}, fun() -> kylix_refine_types:save(~"{") end}])].
+
+%% X is json() answers as json:decode/1 does: these documents, with some changes, of which one in ten is still JSON.
+texts() ->
+    rand:seed(exsss, {1, 2, 3}),
+    Docs = [~'{"a":[1,-2.5e3,true,null,"x\n\u00e9\ud83d\ude00"],"b":{},"c":[]}', ~" [ 1 , 0.5 , -0 , 1E5, 1e+5, 1e-400 ] ", ~'{"k":{"k":[[[]]]}}', ~"1e308", ~'[false,"caf\x{e9}\x{1f600}"]'],
+    Reads = fun(B) -> try json:decode(B) of _ -> true catch error:_ -> false end end,
+    Some = [~"", ~"01", ~"-", ~"1.", ~"1e", ~"1e999", ~B("\ud800"), ~B("\udc00"), ~B("\udbff\udfff"), ~B("\ud800\ud800"), ~'{"a":1,}', ~"[1,]", ~"{1:2}", ~"nul", ~"nullx", ~"1 2", <<"\"", 16#ED, 16#A0, 16#80, "\"">>, <<"\"", 16#C0, 16#80, "\"">>, <<16#EF, 16#BB, 16#BF, "1">>, <<"\"", 1, "\"">>, <<1:3>>],
+    All = Some ++ Docs ++ [lists:foldl(fun(_, B) -> changed(B) end, D, lists:seq(1, rand:uniform(3))) || D <- Docs, _ <- lists:seq(1, 1500)],
+    [{"texts", {[], true}, {[B || B <- All, (B is json()) =/= Reads(B)], length([B || B <- All, Reads(B)]) > 300}}].
+
+changed(B) ->
+    P = rand:uniform(byte_size(B) + 1) - 1,
+    <<A:P/binary, R/binary>> = B,
+    C = lists:nth(rand:uniform(34), "{}[]\",:\\ue0123456789dD8c-+.Etfn \n\t"),
+    case {rand:uniform(5), R} of
+        {1, <<_, T/binary>>} -> <<A/binary, T/binary>>;
+        {2, <<_, T/binary>>} -> <<A/binary, C, T/binary>>;
+        {3, _} -> <<A/binary, C, R/binary>>;
+        {4, _} -> <<A/binary, (rand:uniform(256) - 1), R/binary>>;
+        _ -> <<A/binary, R/binary, R/binary>>
+    end.
+
 %% ------------------------------------------------------------------- what is not accepted
 
 mistakes() ->
@@ -290,11 +361,13 @@ mistakes() ->
         {"-spec f(a, b ?= 1) -> ok.\nf(_) -> ok.", 2, "no function f/2"},
         {"-spec f(a) -> ok ?= 1.\nf(_) -> ok.", 2, "goes after an argument"},
         {"-type p() :: 0..65535 where Value > 0.\n-spec f(P :: p()\n ?= 70000) -> ok.\nf(_) -> ok.", 4, "the default 70000 is not p() where Value > 0"},
+        {"f(V) when V as integer() > 1 -> V.", 2, "as is not for guards"},
+        {"f(V) -> V as nothing().", 2, "there is no type nothing/0"},
         {"-type a(T) :: {T, a({T})} | none.\nf(V) -> V is a(1).", 1, "never ends"}]]
     ++ [{Text, ok, Told(Text)} || Text <- [
         "-type where() :: a.\n-type b() :: where() | {where}.\nwhere() -> where.",
         "-type a() :: integer() where Value > 1.\n-spec f(no_such_module:t(), a()) -> ok.\nf(_, _) -> ok.",
-        "-spec f(?X) -> ok.\nf(_) -> ok.", "f(is, X) -> X =:= is."]].
+        "-spec f(?X) -> ok.\nf(_) -> ok.", "f(is, X) -> X =:= is.", "f(as, X) -> {as, [as], X =:= as}."]].
 
 %% -check_results(true): for the tests of a program.
 results() ->
@@ -310,7 +383,7 @@ split([H | T], Acc) -> split(T, [H | Acc]);
 split([], _) -> [].
 
 run() ->
-    Tests = is_types() ++ contracts() ++ signed() ++ places() ++ mistakes() ++ results(),
+    Tests = is_types() ++ conversions() ++ texts() ++ contracts() ++ signed() ++ places() ++ mistakes() ++ results(),
     Wrong = [T || {_, Expected, Found} = T <- Tests, Expected =/= Found],
     [io:format("~ts~n  expected ~0tP~n  found    ~0tP~n", [N, E, 40, F, 40]) || {N, E, F} <- Wrong],
     io:format("refine: ~w of ~w passed~n", [length(Tests) - length(Wrong), length(Tests)]),

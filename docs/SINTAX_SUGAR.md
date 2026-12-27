@@ -404,7 +404,7 @@ escrever(Id) -> <<#pacote{id = Id}/proto>>.        %% um Id que não cabe em 32 
 
 Os tipos, a ordem dos bytes e os protos de outros módulos estão em [PROTO.md](PROTO.md).
 
-## 9. Tipos com condição: `where` e `is`
+## 9. Tipos com condição e conversões: `where`, `is` e `as`
 
 ```erlang
 -type porta() :: u16() where Value in 1..65535.
@@ -414,6 +414,10 @@ abrir(Porta) -> ...                       %% abrir(0) para na entrada e diz por 
 
 config(P) when P is porta() -> {ok, P};
 config(_) -> {error, porta_invalida}.
+
+Porta = ~"8080" as porta(),               %% 8080, ou um erro que diz por quê
+Voto  = Texto as voto(),                  %% de JSON para o mapa do tipo
+Doc   = #{opcao => gatos} as json().      %% ~'{"opcao":"gatos"}'
 ```
 
 Um valor constante errado é avisado ao compilar, e os outros são conferidos na entrada da função. O guia está em [REFINAMENTOS.md](REFINAMENTOS.md).

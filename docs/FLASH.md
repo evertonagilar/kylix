@@ -59,9 +59,24 @@ Isto vale nos arquivos `.ks`. Em um `.erl`, ou para juntar todas no topo, use o 
 | `Req.header(Nome)`, `Req.cookie(Nome)` | binário ou `undefined` |
 | `Req.form()` | mapa dos campos de um formulário. Só `application/x-www-form-urlencoded`: envio de arquivos não é suportado |
 | `Req.json()` | o valor do JSON |
+| `Req.json(voto())` | o valor convertido para o tipo |
 | `Req.body()` | o corpo |
 | `Req.incoming()` | o corpo [em pedaços](#em-pedaços) |
 | `Req.session()` | mapa da sessão |
+
+**O corpo com um tipo.** O que não serve recebe 400, com o caminho do erro, e a função nem continua:
+
+```erlang
+-type voto() :: #{opcao := gatos | cachorros, peso => 1..10}.
+
+votar(Req) post "/voto" -> Voto = Req.json(voto()), gravar(Voto.opcao, Voto?.peso ?? 1), {201, ~"ok"}.
+```
+
+```text
+{"opcao": "peixes"}   →   400 {"error":"badtype","path":["opcao"],"type":"gatos | cachorros"}
+```
+
+Uma chave que falta vem com `"missing":true`, e uma que o tipo não tem, com `"unknown":true`. O valor recebido não é repetido na resposta. O que cada tipo aceita está em [Converter](REFINAMENTOS.md#converter-as).
 
 Um módulo com rotas já tem estes métodos e os da resposta. Um módulo sem rotas os pede com `-use_helper([kylix_request, kylix_response])`. Com as rotas junto das funções, `request()` e `response()` servem nos `-spec` sem declarar nada.
 

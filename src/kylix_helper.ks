@@ -1,7 +1,7 @@
 %% Helpers: modules with -helper(Module), that replace and add functions of another one.
 %% Loading one changes nothing until load/1, or KYLIX_HELPERS, puts it in use.
 -module(kylix_helper).
--export([load/1, unload/1, list/0]).
+-export([load/1, unload/1, list/0, json/1]).
 
 -type reason() :: {mfa(), Why :: atom()} | term().
 
@@ -26,3 +26,7 @@ list() -> erlang:nif_error(undefined).
 use(_Helper) -> erlang:nif_error(undefined).
 -spec drop(module()) -> ok | {error, reason()}.
 drop(_Helper) -> erlang:nif_error(undefined).
+
+%% Whether json:decode/1 takes this text. What kylix_ks makes for json() uses it when it is there.
+-spec json(binary()) -> boolean().
+json(_Text) -> erlang:nif_error(undefined).
