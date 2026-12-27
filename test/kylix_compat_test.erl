@@ -585,7 +585,7 @@ test_funs() ->
     Src = "
 -module(__MOD__).
 -export([closure/1, named_fun/1, fun_refs/0, chained_otp29/0, dyn_mfa/3,
-         fun_names_a/0, fun_names_b/0, fun_names_lc/0, fun_names_nested/0]).
+         fun_names_a/0, fun_names_b/0, fun_names_lc/0, fun_names_nested/0, fun_names_named/0]).
 
 add_one(X) -> X + 1.
 
@@ -637,11 +637,17 @@ fun_names_lc() ->
 fun_names_nested() ->
     F = fun() -> G = fun() -> 1 end, G end,
     {erlang:fun_info(F, name), erlang:fun_info(F(), name)}.
+
+fun_names_named() ->
+    F = fun Out() -> G = fun In(_) -> H = fun() -> In end, H end, {G, Out} end,
+    {G, F} = F(),
+    I = fun Out() -> Out end,
+    [erlang:fun_info(X, name) || X <- [F, G, G(1), I]].
 ",
     diff_test("t_fun", Src, [
         {closure, [100]}, {named_fun, [6]}, {fun_refs, []},
         {chained_otp29, []}, {dyn_mfa, [lists, reverse, [a, b, c]]},
-        {fun_names_a, []}, {fun_names_b, []}, {fun_names_lc, []}, {fun_names_nested, []}
+        {fun_names_a, []}, {fun_names_b, []}, {fun_names_lc, []}, {fun_names_nested, []}, {fun_names_named, []}
     ]).
 
 %% ===================================================================

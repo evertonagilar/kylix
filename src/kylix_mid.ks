@@ -53,7 +53,7 @@
 -type env() :: #{atom() | {outer, atom()} => var_id(), {self, atom()} => {var_id(), atom(), arity(), [var_id()]}}.
 -type state() :: #{module := module(), file := file:filename(), locals := sets:set(fa()), imports := #{fa() => module()}, no_auto := no_auto(),
     tuple_calls := boolean(), records := #{atom() => field_defs()}, native_rec_names := sets:set(atom()), next_var := var_id(),
-    next_lift := non_neg_integer(), lifted := [ir_function()], has_funs := boolean(), helper := none | module(), function => fa(), files := #{fa() => file:filename()}, main := file:filename()}.
+    next_lift := non_neg_integer(), next_named := non_neg_integer(), lifted := [ir_function()], has_funs := boolean(), helper := none | module(), function => fa(), files := #{fa() => file:filename()}, main := file:filename()}.
 %% What a comprehension makes of its elements.
 -type comp_kind() :: list | bin | map | count | sum.
 -type no_auto() :: all | sets:set(fa()).
@@ -118,7 +118,7 @@ lower_module(ModAST, Opts) ->
         records => ModAST.records,
         native_rec_names => NativeRecNames,
         next_var => 1,
-        next_lift => 0,
+        next_lift => 0, next_named => 0,
         lifted => [],
         has_funs => false,
         helper => case lists:keyfind(helper, 1, ModAST.attrs) of
@@ -230,12 +230,14 @@ fresh_vars(K, St) ->
     {Vs, St2} = fresh_vars(K - 1, St1),
     {[V | Vs], St2}.
 
+%% The names of the official compiler: -f/0-fun-0- is the first fun of f/0, and -f/0-Loop/1-0- one that is called Loop.
 -spec fresh_lift_name(string(), state()) -> {atom(), state()}.
-fresh_lift_name(Prefix, St) ->
-    N = St.next_lift,
+fresh_lift_name(Prefix, St) -> {lift_name(Prefix, St.next_lift, St), St#{next_lift => St.next_lift + 1}}.
+
+-spec lift_name(string(), non_neg_integer(), state()) -> atom().
+lift_name(Prefix, N, St) ->
     {F, A} = St.function,
-    Name = list_to_atom(lists:concat(["-", F, "/", A, "-", Prefix, "-", N, "-"])),
-    {Name, St#{next_lift => N + 1}}.
+    list_to_atom(lists:concat(["-", F, "/", A, "-", Prefix, "-", N, "-"])).
 
 -spec add_lifted(ir_function(), state()) -> state().
 add_lifted(FnMap, St) ->
@@ -269,7 +271,7 @@ used_ids(_, Acc) -> Acc.
 -spec lower_func({func, line(), atom(), arity(), [clause()]}, state()) -> {ir_function(), state()}.
 lower_func({func, Line, Name, Arity, Clauses}, St0) ->
     #{files := Files, main := Main} = St0,
-    St1 = St0#{next_var => 1, next_lift => 0, function => {Name, Arity}, file => maps:get({Name, Arity}, Files, Main)},
+    St1 = St0#{next_var => 1, next_lift => 0, next_named => 0, function => {Name, Arity}, file => maps:get({Name, Arity}, Files, Main)},
     {Params, St2} = fresh_vars(Arity, St1),
     Scrutinees = [{var, P} || P <- Params],
     {IRClauses, St3} = lower_clauses(Clauses, #{}, St2),
@@ -1037,7 +1039,7 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
     SavedNextVar = St0.next_var,
     {PreName, St1} = case SelfName of
         none -> {none, St0};
-        _ -> fresh_lift_name("fun", St0)
+        _ -> {lift_name(lists:concat([SelfName, "/", Arity]), St0.next_named, St0), St0#{next_named => St0.next_named + 1}}
     end,
     St2 = St1#{next_var => 1},
     {ArgParams, St3} = fresh_vars(Arity, St2),
@@ -1291,11 +1293,13 @@ lower_comp_loop(L, Kind, BodyEs, [{filter, FilterE} | RestQ], Env0, AccIR, St0) 
             {{case_e, L, [FIR], Clauses, case_clause}, St3}
     end;
 
-%% P <- [E] gives a name to a value: it needs no list and no loop.
+%% P <- [E] gives a name to a value: it needs no list and no loop. The number of the loop is still used,
+%% so the funs inside have the names of the official compiler.
 lower_comp_loop(L, Kind, BodyEs, [{gen, list, Strict, Pat, {cons, _, E, {nil, _}}} | RestQ], Env0, AccIR, St0) ->
     {EIR, _, St1} = lower_expr(E, Env0, St0),
     {PatIR, Env1, St2} = lower_pat(Pat, shadow([Pat], Env0), St1),
-    {InnerIR, St3} = lower_comp_loop(L, Kind, BodyEs, RestQ, visible(Env1), AccIR, St2),
+    {_, Sa} = fresh_lift_name("lc", St2),
+    {InnerIR, St3} = lower_comp_loop(L, Kind, BodyEs, RestQ, visible(Env1), AccIR, Sa),
     case PatIR of
         {p_var, V} -> {{bind, V, EIR, InnerIR}, St3};
         _ ->
