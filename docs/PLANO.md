@@ -26,6 +26,7 @@ P = kylix_plan:open([
 | `named(Rótulo, Passo)` | Guarda o resultado, usado depois como `{result, Rótulo}` |
 | `fork` | O resto é feito por um processo novo, filho direto da VM |
 | `exec(Arquivo, Args, Ambiente)` | O processo vira esse programa. É o último passo |
+| `default_signals()` | Devolve os sinais ao padrão, antes do `exec`. Sem isto, um programa herda o que a VM ignora. Um shell faz o que ele inicia com `&` ignorar o Ctrl+C |
 | `write(Arquivo, Dados)` | Escreve em um arquivo que existe, como os de `/proc` e `/sys` |
 | `file(Arquivo, Modo, Dados)` | Cria ou troca um arquivo |
 

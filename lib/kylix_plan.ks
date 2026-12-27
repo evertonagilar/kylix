@@ -14,7 +14,7 @@
 %% docs/PLANO.md has the rest.
 -module(kylix_plan).
 
--export([open/2, end_of_input/1, window/3, more/2, run/1, replace/1, call/2, attempt/2, named/2, exec/3, write/2, file/3, strings/1]).
+-export([open/2, end_of_input/1, window/3, more/2, run/1, replace/1, call/2, attempt/2, named/2, exec/3, default_signals/0, write/2, file/3, strings/1]).
 -export_type([plan/0, step/0, argument/0, option/0]).
 
 -type argument() :: integer() | binary() | {result, term()} | {struct, [binary() | {at, binary()}]}.
@@ -43,6 +43,13 @@ named(Name, Step) -> {named, Name, Step}.
 %% and nothing else. It is the last step.
 -spec exec(binary(), [binary()], [binary()]) -> step().
 exec(File, Args, Env) -> call(execve, [File, strings([File | Args]), strings(Env)]).
+
+%% What the process ignores, and what it does not take now, goes on in the program that it becomes. A shell makes what it
+%% starts with & ignore Ctrl+C, and so would do every program of who was started like that.
+%% Not 9 and 19, that cannot change, nor 11: the VM uses it, and it is never ignored.
+-spec default_signals() -> plan().
+default_signals() ->
+    [call(rt_sigprocmask, [2, <<0:64>>, 0, 8]) | [call(rt_sigaction, [N, <<0:256>>, 0, 8]) || N <- lists:seq(1, 64) -- [9, 11, 19]]].
 
 %% The list of strings of C.
 -spec strings([binary()]) -> argument().
@@ -135,5 +142,5 @@ numbers() ->
         {unshare, 272, 97}, {setns, 308, 268}, {sethostname, 170, 161}, {setsid, 112, 157}, {prctl, 157, 167}, {prlimit64, 302, 261},
         {capset, 126, 91}, {setgroups, 116, 159}, {setresgid, 119, 149}, {setresuid, 117, 147}, {seccomp, 317, 277},
         {socket, 41, 198}, {bind, 49, 200}, {listen, 50, 201}, {connect, 42, 203}, {sendto, 44, 206}, {recvfrom, 45, 207}, {setsockopt, 54, 208},
-        {kill, 62, 129}, {open_tree, 428, 428}, {move_mount, 429, 429}, {fsopen, 430, 430}, {fsconfig, 431, 431}, {fsmount, 432, 432}, {mount_setattr, 442, 442}, {pidfd_open, 434, 434}, {pidfd_getfd, 438, 438}, {pidfd_send_signal, 424, 424},
+        {kill, 62, 129}, {rt_sigaction, 13, 134}, {rt_sigprocmask, 14, 135}, {open_tree, 428, 428}, {move_mount, 429, 429}, {fsopen, 430, 430}, {fsconfig, 431, 431}, {fsmount, 432, 432}, {mount_setattr, 442, 442}, {pidfd_open, 434, 434}, {pidfd_getfd, 438, 438}, {pidfd_send_signal, 424, 424},
         {nanosleep, 35, 101}, {wait4, 61, 260}, {execve, 59, 221}]}.

@@ -7,7 +7,7 @@ run() ->
     ok = file:make_dir(Dir),
     %% idle/1 before the heavy ones: after them the VM puts its memory in order for a second
     Tests = [fun idle/1, fun files/1, fun moves/1, fun shared/1, fun ends/1, fun many/1, fun overflow/1, fun refused/1,
-             fun apart/1, fun end_of_input/1, fun credit/1, fun terminal/1, fun closed/1],
+             fun apart/1, fun end_of_input/1, fun credit/1, fun terminal/1, fun closed/1, fun signals/1],
     Failed = [begin
         {name, Name} = erlang:fun_info(T, name),
         Own = filename:join(Dir, Name),
@@ -107,6 +107,17 @@ many(D) ->
     Before = descriptors(),
     [ok = kylix_events:unwatch(R) || {R, _} <- Refs],
     0 = watches().
+
+%% What was ignored or blocked does not go on in the program.
+signals(_) ->
+    Ignore = [kylix_plan:call(rt_sigaction, [2, <<1:64/little, 0:192>>, 0, 8]), kylix_plan:call(rt_sigprocmask, [0, <<2#1000000000:64/little>>, 0, 8])],
+    See = fun(Steps) ->
+        {0, Out} = kylix_plan:run([fork, Ignore, Steps, kylix_plan:exec(<<"/bin/grep">>, [<<"-E">>, <<"Sig(Ign|Blk)">>, <<"/proc/self/status">>], [])]),
+        [binary_to_integer(X, 16) || L <- string:lexemes(Out, "\n"), [_, X] <- [string:lexemes(L, "\t")]]
+    end,
+    [512, Ignored] = See([]),
+    2 = Ignored band 2,
+    [0, 0] = See(kylix_plan:default_signals()).
 
 %% More than the kernel keeps: who watches is told that something was lost. The VM waits for a plan, so nobody
 %% reads while its steps write to one file and to the other.
