@@ -683,6 +683,8 @@ pub fn quick(module: &str, function: &str, arity: usize) -> Option<Direct> {
         ("lists", "usort", 1) => |_, _, a| { let v = list(&a[0])?; sorted(&mut a[0], v, true, cmp) },
         ("lists", "keysort", 2) => |_, _, a| { let v = list(&a[1])?; let k = key(&a[0], &v)?; sorted(&mut a[1], v, false, |a, b| cmp(of(a, k), of(b, k))) },
         ("lists", "ukeysort", 2) => |_, _, a| { let v = list(&a[1])?; let k = key(&a[0], &v)?; sorted(&mut a[1], v, true, |a, b| cmp(of(a, k), of(b, k))) },
+        // What it gives is iodata(): here it is one binary, and there is nothing to join later.
+        ("json", "encode", 1) => |vm, _, a| { let mut out = vec![]; write_json(&vm.atoms, &a[0], &mut out, TEXT, 100)?; out.shrink_to_fit(); Some(Term::Bin(BinVal::from_bytes(out))) },
         ("json", "decode", 1) => |_, _, a| match &a[0] { Term::Bin(b) if b.bit_len() <= TEXT * 8 => read_json::<true>(b), _ => None },
         ("lists", "flatten", 1) => |_, _, a| {
             fn flat(t: &Term, out: &mut Vec<Term>, depth: usize) -> Option<()> {
@@ -2834,6 +2836,67 @@ fn bif_unicode(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>>
         Err(Some(rest)) => ("error", rest),
     };
     Some(Ok(Term::tuple(vec![Term::Atom(vm.intern(tag)), done(chars.text), rest])))
+}
+
+/// The JSON of a value, after what is in `out`. None if it has more than `most` bytes, and for what json:encode/1 does not
+/// take: the one in Erlang tells the error.
+fn write_json(atoms: &AtomTable, t: &Term, out: &mut Vec<u8>, most: usize, depth: usize) -> Option<()> {
+    fn text(b: &[u8], out: &mut Vec<u8>) -> Option<()> {
+        std::str::from_utf8(b).ok()?;
+        out.push(b'"');
+        let mut from = 0;
+        for (i, &c) in b.iter().enumerate() {
+            if c >= 32 && c != b'"' && c != b'\\' { continue; }
+            out.extend_from_slice(&b[from..i]);
+            from = i + 1;
+            match c {
+                b'"' | b'\\' => out.extend_from_slice(&[b'\\', c]),
+                8 | 9 | 10 | 12 | 13 => out.extend_from_slice(&[b'\\', b"btn\0fr"[c as usize - 8]]),
+                _ => out.extend_from_slice(&[b'\\', b'u', b'0', b'0', b'0' + (c >> 4), b"0123456789ABCDEF"[c as usize & 15]]),
+            }
+        }
+        out.extend_from_slice(&b[from..]);
+        out.push(b'"');
+        Some(())
+    }
+    if out.len() > most || depth == 0 { return None; }
+    match t {
+        Term::Atom(atom::TRUE | atom::FALSE | atom::NULL) => if let Term::Atom(a) = t { out.extend_from_slice(atoms.get(*a).as_bytes()) },
+        Term::Atom(a) => text(atoms.get(*a).as_bytes(), out)?,
+        Term::Bin(b) if b.bit_len() % 8 == 0 => text(&b.aligned(), out)?,
+        Term::Int(n) => out.extend_from_slice(decimal(*n, &mut [0; 20])),
+        Term::Float(x) => out.extend_from_slice(short_float(*x).as_bytes()),
+        Term::Nil => out.extend_from_slice(b"[]"),
+        Term::Cons(_) => {
+            let (mut l, mut before) = (t.cells(), b'[');
+            for x in &mut l {
+                out.push(before);
+                before = b',';
+                write_json(atoms, &x, out, most, depth - 1)?;
+            }
+            if !matches!(l.rest(), Term::Nil) { return None; }
+            out.push(b']');
+        }
+        Term::Map(m) => {
+            let mut before = b'{';
+            for (k, v) in m.iter() {
+                out.push(before);
+                before = b',';
+                match &k.0 {
+                    Term::Atom(a) => text(atoms.get(*a).as_bytes(), out)?,
+                    k @ Term::Bin(_) => write_json(atoms, k, out, most, 1)?,
+                    k @ (Term::Int(_) | Term::Float(_)) => { out.push(b'"'); write_json(atoms, k, out, most, 1)?; out.push(b'"'); }
+                    _ => return None,
+                }
+                out.push(b':');
+                write_json(atoms, v, out, most, depth - 1)?;
+            }
+            if before == b'{' { out.push(b'{'); }
+            out.push(b'}');
+        }
+        _ => return None,
+    }
+    Some(())
 }
 
 /// Whether json:decode/1 takes this text. No value is made.

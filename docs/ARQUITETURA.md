@@ -761,6 +761,18 @@ Para as BIFs mais usadas, o ponto de chamada guarda um ponteiro para a função 
 
 Uma chamada a `fun erlang:binary_to_integer/1`, ou outra fun de uma função exportada, também usa um `Link`: ele lembra a última que passou por ali e a sua BIF. É como o `json` converte cada número.
 
+**JSON.** `json:decode/1` e `json:encode/1` têm uma versão na VM (`read_json` e `write_json`), usada até 1 MB de texto. O que ela não resolve volta para o `json.erl` do OTP, que dá o erro de sempre: texto inválido, inteiros com mais de 18 dígitos, valores que não viram JSON. As funções com callbacks (`decode/3`, `encode/2`) continuam em Erlang.
+
+| | Antes | Agora | Erlang oficial |
+| :--- | ---: | ---: | ---: |
+| `decode/1`, por byte | 19 a 20 ns | 3,5 a 3,9 ns | 4,1 a 4,9 ns |
+| `encode/1` até um binário, por byte | 38 ns | 3,3 ns | 7,0 ns |
+| 854 KB de texto, já lidos | 4,0 MB | 3,1 MB | 4,4 MB |
+
+- Os valores ficam em uma pilha só, e um objeto ou uma lista leva os seus ao fechar. Uma chave que se repete, como o `"name"` de cada item de uma lista, fica uma vez na memória: uma tabela de 64 posições guarda as últimas.
+- `encode/1` devolve o texto inteiro em um binário. O OTP promete só um `iodata()`, e o dele é uma lista de partes: um programa que olha dentro dessa lista vê a diferença. Com `iolist_to_binary/1`, `gen_tcp:send/2` ou o Cowboy, o resultado é o mesmo.
+- `make test-json` compara as duas versões, e os dois Erlangs, em 6.000 textos alterados ao acaso e 1.000 valores sorteados.
+
 Uma chamada a uma fun local lembra a última função que passou por ali (`Link::label`). Em `lists:foldl/3` e nas outras funções de lista é sempre a mesma, e procurar de novo o módulo e a função custava 11% do tempo.
 
 Uma função de `direct` devolve `None` quando não pode atender. Nesse caso os argumentos precisam estar intactos, porque a versão completa da BIF será chamada com eles.

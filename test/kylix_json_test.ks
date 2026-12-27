@@ -33,6 +33,7 @@ cases() ->
         {string_1mb, t(fun string_1mb/0)},
         {structure, t(fun structure/0)},
         {one_of_two, t(fun one_of_two/0)},
+        {written, t(fun written/0)},
         {deep_100k, t(fun deep_100k/0)},
         {streaming_cuts, t(fun streaming_cuts/0)},
         {streaming_errors, t(fun streaming_errors/0)},
@@ -51,6 +52,32 @@ one_of_two() ->
         Two = try json:decode(B, ok, #{}) of {V, ok, Rest} -> case Trim(Rest) of <<>> -> {ok, V}; <<C, _/binary>> -> {error, {invalid_byte, C}} end catch C:R -> {C, R} end,
         One =:= Two orelse {B, One, Two}
     end || T <- Texts, N <- lists:seq(1, 1500), B <- [mutated(T, N rem 4)]]).
+
+%% json:encode/1 and encode/2, that is in Erlang, give the same text, and the same error.
+written() ->
+    _ = rand:seed(exsss, {4, 5, 6}),
+    Of = fun(F) -> try iolist_to_binary(F()) catch C:R -> {C, R} end end,
+    Fixed = [ok, null, undefined, 'é "x"', true, 1 bsl 80, -(1 bsl 63), 0.1, 1.0e22, -0.0, 5.0e-324, <<0:3>>, <<255>>, <<"a", 16#C3>>, {a}, self() =:= x, [a | b], [], #{}, [[]], #{[] => 1}, #{{} => 1}, #{1.5 => a, 2 => b, ~"c\n" => c, d => #{}},
+        << <<C>> || C <- lists:seq(0, 127) >>, lists:foldl(fun(_, A) -> [A] end, [], lists:seq(1, 500)), #{1 => <<255>>}, [1, 2 | 3], lists:duplicate(300, ~"abcdefghij")],
+    %% The order of the keys of a map is of each VM: here there is only one key, or the text is read again.
+    Read = fun(B) when is_binary(B) -> try json:decode(B) catch _:_ -> B end; (E) -> E end,
+    [begin
+        One = Of(fun() -> json:encode(T) end),
+        One =:= Of(fun() -> json:encode(T, fun(V, E) -> json:encode_value(V, E) end) end) orelse error({different, T}),
+        Read(One)
+    end || T <- Fixed ++ [value(5) || _ <- lists:seq(1, 1000)]].
+
+value(0) -> rand:uniform(1000) - 500;
+value(N) ->
+    case rand:uniform(7) of
+        1 -> [value(N - 1) || _ <- lists:seq(1, rand:uniform(4))];
+        2 -> maps:from_list([{lists:nth(rand:uniform(4), [K, integer_to_binary(K), K / 7, list_to_atom("a" ++ integer_to_list(K))]), value(N - 1)} || K <- lists:seq(1, rand:uniform(40))]);
+        3 -> rand:uniform() * math:pow(10, rand:uniform(40) - 20);
+        4 -> unicode:characters_to_binary([lists:nth(rand:uniform(8), [$a, $", $\\, $\n, 1, 233, 16#65E5, 16#1F600]) || _ <- lists:seq(1, rand:uniform(20))]);
+        5 -> lists:nth(rand:uniform(5), [true, false, null, some, 'with "']);
+        6 -> rand:uniform(1 bsl 40);
+        7 -> value(0)
+    end.
 
 mutated(B, 0) -> B;
 mutated(B, N) when byte_size(B) > 0 ->
