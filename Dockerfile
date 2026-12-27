@@ -7,7 +7,6 @@ COPY boot/ boot/
 COPY src/ src/
 COPY lib/kylix_ks.ks lib/
 COPY shim/ shim/
-COPY bin/ bin/
 RUN make bootstrap shim
 WORKDIR /kylix/build
 # The slim distribution omits the private headers used by prim_zip and gen_{tcp,udp}_socket.
@@ -144,7 +143,7 @@ COPY test/projects/erlangms/ems-bus/rebar.config test/projects/erlangms/ems-bus/
 RUN rebar3 get-deps
 COPY test/projects/erlangms/ems-bus/include/ include/
 COPY test/projects/erlangms/ems-bus/src/ src/
-RUN /kylix/bin/kylix-run rebar3 compile \
+RUN PATH="/kylix/build/otp/bin:$PATH" rebar3 compile \
     && mkdir /ebin && cp /app/_build/default/lib/*/ebin/*.beam /ebin/ \
     && cp /app/_build/default/lib/*/ebin/*.app /ebin/ \
     && test -f /ebin/ems_bus.beam \

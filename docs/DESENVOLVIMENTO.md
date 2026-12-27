@@ -127,11 +127,11 @@ eval "$(make -C <pasta do Kylix> unenv)"
 **Opção B — Por comando:**
 ```bash
 cd test/projects/erlangms/ems-bus
-../../../../bin/kylix-run ./build.sh
+PATH="<pasta do Kylix>/build/otp/bin:$PATH" ./build.sh
 ./start.sh
 ```
 
-`bin/kylix-run` coloca o shim `compile.beam` (compilado pelo próprio Kylix) e `bin/erlc` à frente do compilador oficial do OTP via `ERL_AFLAGS` e `PATH`, garantindo que 100% dos `.beam` gerados pelo `rebar3` sejam compilados pelo Kylix (`compile_info` com `{version, "kylix-1.0.5"}`).
+`build/otp/bin` contém `erl`, `erlc`, `escript` e `kylix`, já integrados ao compilador Kylix, garantindo que 100% dos `.beam` gerados pelo `rebar3` sejam compilados pelo Kylix (`compile_info` com `{version, "kylix-1.0.5"}`).
 
 ## O ems-bus em contêiner
 
