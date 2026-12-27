@@ -658,7 +658,12 @@ scm_rights_fd_passing() ->
     }),
     {ok, #{iov := [<<"pass">>], ctrl := [#{level := socket, type := rights, data := <<GotFd:32/native>>}]}} =
         socket:recvmsg(S2),
-    {ok, Adopted} = socket:open(GotFd),
+    {ok, Copy} = socket:open(GotFd),
+    {ok, CopyFd} = socket:getopt(Copy, {otp, fd}),
+    true = CopyFd =/= GotFd,
+    ok = socket:close(Copy),
+    {ok, Adopted} = socket:open(GotFd, #{dup => false}),
+    {ok, GotFd} = socket:getopt(Adopted, {otp, fd}),
     ok = socket:sendto(Peer, <<"via-fd">>, TargetAddr),
     {ok, {PeerAddr, <<"via-fd">>}} = socket:recvfrom(Adopted),
     ok = socket:close(Adopted),
@@ -668,8 +673,11 @@ scm_rights_fd_passing() ->
     ok = socket:close(S2),
     erlang:garbage_collect(),
     Fd1 = count_fds(),
-    true = (Fd1 =< Fd0),
-    ok.
+    % Closed as a socket, the adopted descriptor is still open: it is of who opened it.
+    1 = Fd1 - Fd0,
+    {ok, Last} = socket:open(GotFd),
+    {ok, _} = socket:sockname(Last),
+    ok = socket:close(Last).
 
 gen_tcp_socket_backend() ->
     {ok, L} = gen_tcp:listen(0, [{inet_backend, socket}, binary, {active, false}, {reuseaddr, true}]),

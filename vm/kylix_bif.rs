@@ -16002,9 +16002,16 @@ pub mod socket_nif {
     const READ: usize = 0;
     const WRITE: usize = 1;
 
+    /// A descriptor. The one that came with dup => false is of who opened it: it is not closed here.
+    pub struct Fd { number: c_int, lent: bool }
+    impl Fd { pub fn as_raw_fd(&self) -> c_int { self.number } }
+    impl Drop for Fd {
+        fn drop(&mut self) { if !self.lent { drop(unsafe { OwnedFd::from_raw_fd(self.number) }); } }
+    }
+
     pub struct Sock {
         pub owner: u64,
-        pub fd: Option<OwnedFd>,
+        pub fd: Option<Fd>,
         pub domain: c_int,
         pub kind: c_int,
         pub protocol: c_int,
@@ -16375,7 +16382,7 @@ pub mod socket_nif {
         Term::Map(Rc::new(m))
     }
 
-    fn make_sock_handle(vm: &mut Vm, pid: u64, fd: OwnedFd, domain: c_int, kind: c_int, protocol: c_int) -> Term {
+    fn make_sock_handle(vm: &mut Vm, pid: u64, fd: Fd, domain: c_int, kind: c_int, protocol: c_int) -> Term {
         let rc = Rc::new(RefCell::new(Sock {
             owner: pid, fd: Some(fd), domain, kind, protocol, closed: false,
             rcvbuf: 8192, rcvctrlbuf: 8192, sndctrlbuf: 8192,
@@ -16612,7 +16619,9 @@ pub mod socket_nif {
                 Ok(Term::Map(Rc::new(m)))
             }
             ("nif_open", 2) => {
-                let fd = number(vm, &args[0])? as c_int;
+                let mut fd = number(vm, &args[0])? as c_int;
+                let Term::Map(opts) = &args[1] else { return Err(vm.make_error("badarg")) };
+                let dup = map_get(vm, opts, "dup").is_none_or(|t| !matches!(t, Term::Atom(a) if vm.atoms.get(*a) == "false"));
                 let (mut domain, mut kind, mut protocol) = (0 as c_int, 0 as c_int, 0 as c_int);
                 for (opt, dst) in [(SO_DOMAIN, &mut domain), (SO_TYPE, &mut kind), (SO_PROTOCOL, &mut protocol)] {
                     let mut len = 4u32;
@@ -16620,9 +16629,14 @@ pub mod socket_nif {
                         return Ok(err_posix(vm, errno()));
                     }
                 }
+                // The number stays with who opened it, unless the caller gives it away with dup => false.
+                if dup {
+                    fd = unsafe { fcntl(fd, 1030 /* F_DUPFD_CLOEXEC */, 0) };
+                    if fd < 0 { return Ok(err_posix(vm, errno())); }
+                }
                 let fl = unsafe { fcntl(fd, 3 /* F_GETFL */) };
                 if fl >= 0 { unsafe { fcntl(fd, 4 /* F_SETFL */, fl | 0o4000 /* O_NONBLOCK */); } }
-                let handle = make_sock_handle(vm, pid, unsafe { OwnedFd::from_raw_fd(fd) }, domain, kind, protocol);
+                let handle = make_sock_handle(vm, pid, Fd { number: fd, lent: !dup }, domain, kind, protocol);
                 Ok(Term::tuple(vec![ok, handle]))
             }
             ("nif_open", 4) => {
@@ -16636,8 +16650,7 @@ pub mod socket_nif {
                 let protocol = proto as c_int;
                 let fd = unsafe { socket(domain, kind | SOCK_FLAGS, protocol) };
                 if fd < 0 { return Ok(err_posix(vm, errno())); }
-                let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-                let handle = make_sock_handle(vm, pid, owned, domain, kind, protocol);
+                let handle = make_sock_handle(vm, pid, Fd { number: fd, lent: false }, domain, kind, protocol);
                 Ok(Term::tuple(vec![ok, handle]))
             }
             ("nif_bind", 2) => {
@@ -16670,7 +16683,7 @@ pub mod socket_nif {
                 match attempt(vm, pid, READ, args, 0, |fd| unsafe { accept4(fd, null, null.cast(), SOCK_FLAGS) as isize }) {
                     Ok(fd) => {
                         let (domain, kind, protocol) = { let s = rc.borrow(); (s.domain, s.kind, s.protocol) };
-                        let handle = make_sock_handle(vm, pid, unsafe { OwnedFd::from_raw_fd(fd as c_int) }, domain, kind, protocol);
+                        let handle = make_sock_handle(vm, pid, Fd { number: fd as c_int, lent: false }, domain, kind, protocol);
                         Ok(Term::tuple(vec![ok, handle]))
                     }
                     Err(answer) => Ok(answer),
@@ -16681,6 +16694,8 @@ pub mod socket_nif {
                 let Some(sa) = encode_sockaddr(vm, &args[2]) else { return Ok(invalid(vm, "sockaddr")) };
                 let mut s = rc.borrow_mut();
                 let Some(fd) = s.fd.as_ref().map(|f| f.as_raw_fd()) else { return Ok(err_atom(vm, "closed")) };
+                // gen_tcp_socket finishes a connection with this same call, and not with nif_connect/1.
+                s.forget(WRITE, pid);
                 if unsafe { connect(fd, sa.as_ptr(), sa.len() as u32) } == 0 { return Ok(ok); }
                 // Interrupted, it goes on by itself. EAGAIN is an error here: the queue of a local socket is full.
                 match errno() {
