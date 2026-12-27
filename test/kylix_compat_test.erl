@@ -522,7 +522,14 @@ old_catch(4) ->
         {try_of, [1]}, {try_of, [20]}, {try_of, [5]}, {try_of, [atom]},
         {try_after_ok, []}, {try_after_err, []}, {try_stack, []},
         {old_catch, [1]}, {old_catch, [2]}, {old_catch, [3]}, {old_catch, [4]}
-    ]).
+    ]) + bad_stacktrace_pattern().
+
+bad_stacktrace_pattern() ->
+    Bad = "-module(t_bad_st).\n-export([f/0]).\nf() -> try 1 catch C:R:[H|_] -> H end.\n",
+    {error, _} = kylix_beam:compile_string(Bad, "t_bad_st.erl", [binary]),
+    Ok = "-module(t_ok_st).\n-export([f/0]).\nf() -> try 1 catch _:_:_ -> ok end.\n",
+    {ok, t_ok_st, _} = kylix_beam:compile_string(Ok, "t_ok_st.erl", [binary]),
+    2.
 
 %% ===================================================================
 %% 8. Processes, Send, Selective Receive, Timeouts
@@ -577,7 +584,8 @@ recv_export() ->
 test_funs() ->
     Src = "
 -module(__MOD__).
--export([closure/1, named_fun/1, fun_refs/0, chained_otp29/0, dyn_mfa/3]).
+-export([closure/1, named_fun/1, fun_refs/0, chained_otp29/0, dyn_mfa/3,
+         fun_names_a/0, fun_names_b/0, fun_names_lc/0, fun_names_nested/0]).
 
 add_one(X) -> X + 1.
 
@@ -612,10 +620,28 @@ chained_otp29() ->
 
 dyn_mfa(M, F, X) ->
     M:F(X).
+
+fun_names_a() ->
+    F1 = fun() -> 1 end,
+    F2 = fun() -> 2 end,
+    {erlang:fun_info(F1, name), erlang:fun_info(F2, name)}.
+
+fun_names_b() ->
+    F = fun() -> 3 end,
+    erlang:fun_info(F, name).
+
+fun_names_lc() ->
+    L = [fun() -> X end || X <- [1]],
+    [erlang:fun_info(F, name) || F <- L].
+
+fun_names_nested() ->
+    F = fun() -> G = fun() -> 1 end, G end,
+    {erlang:fun_info(F, name), erlang:fun_info(F(), name)}.
 ",
     diff_test("t_fun", Src, [
         {closure, [100]}, {named_fun, [6]}, {fun_refs, []},
-        {chained_otp29, []}, {dyn_mfa, [lists, reverse, [a, b, c]]}
+        {chained_otp29, []}, {dyn_mfa, [lists, reverse, [a, b, c]]},
+        {fun_names_a, []}, {fun_names_b, []}, {fun_names_lc, []}, {fun_names_nested, []}
     ]).
 
 %% ===================================================================

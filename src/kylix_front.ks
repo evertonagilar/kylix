@@ -1898,8 +1898,11 @@ parse_catch_clauses(Toks, Acc) ->
             {P2, R2} = parse_expr(R1),
             case R2 of
                 [{':', _} | R3] ->
-                    {P3, R4} = parse_expr(R3),
-                    {P1, P2, P3, R4};
+                    case R3 of
+                        [{var, VL, VName} | R4] -> {P1, P2, {var, VL, VName}, R4};
+                        [Tok | _] -> parse_error(element(2, Tok), {expected, variable, got, Tok});
+                        [] -> parse_error(L, {expected, variable, got, eof})
+                    end;
                 _ ->
                     {P1, P2, {var, L, '_'}, R2}
             end;
