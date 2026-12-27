@@ -4747,6 +4747,7 @@ fn bif_atomics(vm: &mut Vm, module: &str, f: &str, args: &[Term]) -> Option<Resu
 
 fn bif_error_logger(vm: &mut Vm, f: &str, _args: &[Term]) -> Option<Result<Term, Exc>> {
     match f {
+        "warning_map" => Some(Ok(Term::Atom(vm.intern("warning")))),
         "error_report" | "info_msg" | "info_report" | "warning_msg" | "error_msg" => {
             Some(Ok(Term::Atom(vm.intern("ok"))))
         }
