@@ -817,7 +817,8 @@ gzip_source(Path, Info, Size) ->
 static_cache() ->
     case ets:whereis(kylix_flash_static_cache) of
         undefined ->
-            try ets:new(kylix_flash_static_cache, [named_table, public, set, {read_concurrency, true}])
+            Heir = case whereis(kernel_sup) of Pid when is_pid(Pid) -> [{heir, Pid, none}]; _ -> [] end,
+            try ets:new(kylix_flash_static_cache, [named_table, public, set, {read_concurrency, true} | Heir])
             catch error:badarg -> kylix_flash_static_cache
             end;
         Tab -> Tab
