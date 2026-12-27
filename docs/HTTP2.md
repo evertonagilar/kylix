@@ -99,13 +99,31 @@ A janela da conexão, de 1 MB, é devolvida assim que os dados chegam. Por isso 
 
 O Gun, que o `kylix_flash:connect` usa para WebSocket, não serviu aqui: ele não avisa quando a janela de envio abre, e o que se envia se acumula na memória dele.
 
-No servidor, o `kylix_flash` muda quatro opções do Cowboy:
+No servidor, o `kylix_flash` muda estas opções do Cowboy:
 
 | Opção | Cowboy | `kylix_flash` | Por quê |
 |---|---|---|---|
 | `stream_window_data_threshold` | 16 KB | 0 | Um cliente com janela menor nunca receberia o corpo |
-| `max_stream_buffer_size` | 8 MB | 256 KB | É o que fica na memória para um cliente que lê devagar |
-| `max_connection_buffer_size` | 16 MB | 2 MB | O mesmo, na conexão |
+| `max_stream_buffer_size` | 8 MB | 256 KB (64 KB no gRPC) | É o que fica na memória para um cliente que lê devagar |
+| `max_connection_buffer_size` | 16 MB | 25 MB (6,4 MB no gRPC) | Os 100 pedidos juntos. Com um limite menor, oito leitores lentos param todos os outros da conexão |
+| `connection_window_margin_size` | 64 KB | 1 MB | Menos idas e voltas para renovar a janela |
+| `stream_handlers` | `cowboy_stream_h` | mais o `kylix_flow` | Explicado abaixo |
 | `max_received_frame_rate` | 10 mil em 10 s | 1 milhão em 10 s | Com o limite dele, quem envia mais de 16 MB por segundo é desconectado |
 
 `Req.incoming()` entrega o que chegou, a partir de 1 byte. Antes juntava 64 KB ou esperava 5 s, o que travaria uma conversa. O modo `auto` do Cowboy 2.22 não serve: se o fim do corpo chega vazio quando ninguém está lendo, a leitura seguinte nunca termina.
+
+### Por que existe o `kylix_flow`
+
+A conexão tem uma janela, que é o total de bytes que o outro lado ainda pode enviar em todos os pedidos somados. O Cowboy a renova por uma conta só: soma o que cada leitor pediu e desconta tudo o que chega. Assim, os dados de um pedido apagam da conta o que os outros tinham pedido. Se um pedido que ninguém lê gasta o resto da janela, quem espera dados em outro pedido fica parado até o prazo da leitura, que é de 5 segundos.
+
+O defeito apareceu no KLink, um projeto que leva muitas conexões dentro de uma só. O `kylix_flow` é um *stream handler* do Cowboy. Quando chegam dados e há outro pedido esperando, ele repete o pedido de quem espera, e a janela é renovada. Um pedido que ninguém lê continua parando na própria janela.
+
+| 8 conversas de gRPC, 5 MB em cada sentido | Tempo da última |
+|---|---|
+| Antes | 20,6 s |
+| Depois | 1,3 s |
+
+| Uma pergunta por vez, ao lado de 20 conversas que ninguém lê | Maior espera |
+|---|---|
+| Só com a margem de 1 MB | 4996 ms |
+| Com o `kylix_flow` | 59 ms |

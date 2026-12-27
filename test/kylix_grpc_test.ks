@@ -1,7 +1,7 @@
 %% Protocol Buffers and gRPC: kylix_protobuf with bytes known from its documentation, and the client and the server of
 %% kylix_grpc, one with the other. On Kylix and on the official Erlang. With other implementations: make test-grpc-others.
 -module(kylix_grpc_test).
--export([run/0, serve/0, place_order/1, find/2, watch/2, sum/1, talk/1]).
+-export([run/0, serve/0, place_order/1, find/2, watch/2, sum/1, talk/1, index/1]).
 
 %% ---- The service
 
@@ -23,6 +23,8 @@ sum(Ids) -> {ok, N} = kylix_stream:fold(Ids, fun(#{id := I}, Sum) -> I < 0 ? exi
 talk(Texts) -> {stream, Texts ++ [{map, fun(#{text := T}) -> #{text => [~"<", T, ~">"]} end}]}.
 
 trace(What) -> case whereis(grpc_test) of undefined -> ok; Pid -> Pid ! {trace, What} end.
+
+index(_) get "/" -> ~"site".
 
 schema() -> {ok, S} = kylix_protobuf:load(~"shop.proto"), S.
 
@@ -130,4 +132,20 @@ grpc(S) ->
         {ok, H} = kylix_protobuf:schema(~"syntax = \"proto3\"; package grpc.health.v1; message Q { string service = 1; } message A { S status = 1; enum S { UNKNOWN = 0; SERVING = 1; NOT_SERVING = 2; } } service Health { rpc Check(Q) returns (A); }"),
         Ask = fun(C, Name) -> case kylix_grpc:call(C#{schema := H}, ~"grpc.health.v1.Health/Check", #{service => Name}) of {ok, #{status := X}} -> X; {error, {X, _}} -> X end end,
         with(fun(C) -> [Ask(C, ~""), Ask(C, ~"shop.v1.Shop"), Ask(C, ~"no")] end) ++ with(fun(C) -> [Ask(C, ~"")] end, #{health => fun() -> false end}) end},
+    {"conversations that send a lot, twelve that nobody reads, and none waits for it", {[true, true, true, true, true, true], true}, () -> with(fun(C) ->
+        Text = binary:copy(~"x", 65536), Me = self(), T0 = erlang:monotonic_time(millisecond),
+        Quiet = [spawn(fun() -> {ok, Q} = kylix_grpc:open(C, ~"shop.v1.Shop/Talk"), [kylix_grpc:send(Q, #{text => Text}) || _ <- lists:seq(1, 100)] end) || _ <- lists:seq(1, 12)],
+        _ = [spawn_link(fun() ->
+            {ok, T} = kylix_grpc:open(C, ~"shop.v1.Shop/Talk"), Own = self(),
+            _ = spawn_link(fun() -> [ok = kylix_grpc:send(T, #{text => Text}) || _ <- lists:seq(1, 40)], ok = kylix_grpc:finish(T), Own ! sent end),
+            {ok, N} = kylix_stream:fold(kylix_grpc:messages(T), fun(#{text := X}, Sum) -> Sum + byte_size(X) end, 0),
+            receive sent -> Me ! {all, N =:= 40 * 65538} end end) || _ <- lists:seq(1, 6)],
+        Done = [receive {all, IsWhole} -> IsWhole after 20000 -> late end || _ <- lists:seq(1, 6)],
+        [exit(P, kill) || P <- Quiet], {Done, erlang:monotonic_time(millisecond) - T0 < 4000} end)},
+    {"in the port of a site", {{ok, ~"ana"}, 200, unimplemented}, () -> begin
+        {ok, Port} = kylix_flash:run(?MODULE, #{port => 0, ip => {127, 0, 0, 1}, name => site, handlers => kylix_grpc:handlers([{S, ?MODULE}], #{})}),
+        Url = ["http://localhost:", integer_to_list(Port)], {ok, C} = kylix_grpc:connect(Url, S, #{metadata => #{~"x-who" => ~"ana"}}),
+        {ok, #{note := N}} = Find(C, 1, #{}), {ok, H} = kylix_http2:connect(Url), {ok, #{status := Page}} = kylix_http2:request(H, "GET", "/"),
+        {ok, Other} = kylix_protobuf:schema(~"syntax = \"proto3\"; message A {} service No { rpc B(A) returns (A); }"), {error, {None, _}} = kylix_grpc:call(C#{schema := Other}, ~"No/B", #{}),
+        kylix_flash:stop(site), {{ok, N}, Page, None} end},
     {"a method that is not in the .proto", {no_method, ~"shop.v1.Shop/None"}, () -> with(fun(C) -> try kylix_grpc:call(C, ~"shop.v1.Shop/None", #{}) catch error:E -> _ = S, E end end)}].

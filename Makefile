@@ -271,7 +271,7 @@ test-flash: vm build/deps/.web
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_flash_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -eval "kylix_flash_test:run()."
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_template.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_template.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_flow.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 100 $(OTHER) -noinput -eval "kylix_flash_test:run()."
 
 # The routes beside their functions, the methods of the request, the events, the limit of time, HTTPS, and both sides of a WebSocket
@@ -281,7 +281,7 @@ test-web: vm build/deps/.web
 	./build/otp/bin/kylix erl -o build/test test/kylix_web_test.ks
 	KYLIX_TARGET=64MB ./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_web_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -s kylix_web_test run
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flash\"]] ++ [\"kylix_web_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flow\", \"kylix_flash\"]] ++ [\"kylix_web_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 100 $(OTHER) -noinput -s kylix_web_test run
 
 # HTTP/2: the client, with the server of kylix_flash and with one that writes its frames by hand, on Kylix and on the official Erlang.
@@ -291,7 +291,7 @@ test-http2: vm build/deps/.web
 	./build/otp/bin/kylix erl -o build/test test/kylix_http2_test.ks
 	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_http2_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 60 ../otp/bin/erl -noinput -s kylix_http2_test run
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flash\", \"kylix_http2\"]] ++ [\"kylix_http2_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flow\", \"kylix_flash\", \"kylix_http2\"]] ++ [\"kylix_http2_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 60 $(OTHER) -noinput -s kylix_http2_test run
 
 # Programs of other languages: JSON-RPC and topics.
@@ -301,7 +301,7 @@ test-rpc: vm build/deps/.web
 	./build/otp/bin/kylix erl -o build/test test/kylix_rpc_test.ks
 	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_rpc_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 60 ../otp/bin/erl -noinput -s kylix_rpc_test run
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flash\", \"kylix_rpc\"]] ++ [\"kylix_rpc_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flow\", \"kylix_flash\", \"kylix_rpc\"]] ++ [\"kylix_rpc_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 60 $(OTHER) -noinput -s kylix_rpc_test run
 
 # With curl, and with websocat, by Docker.
@@ -319,7 +319,7 @@ test-grpc: vm build/deps/.web
 	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_http2_test.erl build/test/kylix_grpc_test.erl
 	@cp test/shop.proto build/test/; cp test/shop.proto build/test/other/
 	@cd build/test && ERL_LIBS=../deps timeout 60 ../otp/bin/erl -noinput -s kylix_grpc_test run
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_stream\", \"kylix_http2\", \"kylix_protobuf\", \"kylix_grpc\"]] ++ [\"kylix_http2_test.erl\", \"kylix_grpc_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_flow\", \"kylix_flash\", \"kylix_stream\", \"kylix_http2\", \"kylix_protobuf\", \"kylix_grpc\"]] ++ [\"kylix_http2_test.erl\", \"kylix_grpc_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 60 $(OTHER) -noinput -s kylix_grpc_test run
 
 # With the clients of Go and of C++, and the server grpcbin. With Docker.

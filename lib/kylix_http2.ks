@@ -14,6 +14,9 @@
 %% stream is its window. The rules of the protocol are of cow_http2_machine, of cowlib, the same one of Cowboy. The
 %% connection is one process, that never waits: another one writes in the socket.
 -module(kylix_http2).
+-depends([
+    {cowlib, "https://github.com/ninenines/cowlib", "2.23.0"}
+]).
 -export([connect/1, connect/2, close/1, request/3, request/4, request/5, open/3, open/4, send/2, finish/1, answer/1, answer/2, next/1, next/2, trailers/1, body/1, cancel/1, info/1]).
 -export_type([connection/0, stream/0, headers/0, response/0]).
 

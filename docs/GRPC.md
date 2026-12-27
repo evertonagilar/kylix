@@ -55,6 +55,8 @@ Se a função falhar, o cliente recebe só `internal`, e o motivo vai para o log
 | `health` | Função que diz se o serviço pode trabalhar |
 | `name` | Nome para `kylix_grpc:stop/1`, quando há mais de um |
 
+Com `kylix_grpc:handlers([{S, loja}], #{})` na opção `handlers` do [`kylix_flash:run`](FLASH.md#o-servidor), o serviço atende na mesma porta de um site. Para chamadas que ficam mais de um minuto em silêncio, junte `cowboy => #{idle_timeout => infinity}`.
+
 Uma chamada tem um processo só dela. Ele termina quando o prazo do cliente passa ou quando o cliente desiste.
 
 **Kubernetes:** o serviço `grpc.health.v1.Health` já responde, e uma sonda `grpc:` funciona sem escrever nada.
@@ -103,7 +105,7 @@ Ao escrever, um campo que não existe ou um valor que não cabe é um erro que d
 
 ## Verificação
 
-`make test-grpc` tem 26 provas, no Kylix e no Erlang oficial: os exemplos da documentação do Protocol Buffers, 3.000 mensagens estragadas ao acaso, os quatro tipos de chamada, prazo, desistência, 200 chamadas ao mesmo tempo, mensagens grandes demais, gzip e TLS.
+`make test-grpc` tem 28 provas, no Kylix e no Erlang oficial: os exemplos da documentação do Protocol Buffers, 3.000 mensagens estragadas ao acaso, os quatro tipos de chamada, prazo, desistência, 200 chamadas ao mesmo tempo, mensagens grandes demais, gzip e TLS.
 
 `make test-grpc-others` tem 18 provas com outras implementações, e usa o Docker: os clientes `grpcurl` (Go) e `grpc_cli` (C++) com o nosso servidor, e o nosso cliente com o servidor `grpcbin` (Go).
 

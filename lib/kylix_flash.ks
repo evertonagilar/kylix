@@ -969,10 +969,11 @@ run(App, Late, Options) ->
     Dispatch = cowboy_router:compile([{'_', (Options?.handlers ?? []) ++ [{'_', ?MODULE, {App, Options?.environ ?? #{}, Limit}}]}]),
     Socket = [{port, Options?.port ?? 8080}, {ip, Options?.ip ?? {0, 0, 0, 0}}],
     %% HTTP/2: without the first one, who gives a window of less than 16 KB would never get the body. The others are how much
-    %% waits for slow readers, that is 8 MB for each stream in Cowboy, and how many frames may come in ten seconds: with its
+    %% waits for slow readers, that is 8 MB for each stream in Cowboy (and the limit of the connection is of the 100 streams
+    %% together: a smaller one makes all of them wait for the slow ones), and how many frames may come in ten seconds: with its
     %% 10000 it closes the connection of who sends more than 16 MB a second. The limits of cancelled streams are the ones of it.
-    Protocol = maps:merge(#{env => #{dispatch => Dispatch}, reset_idle_timeout_on_send => true, stream_window_data_threshold => 0,
-        max_stream_buffer_size => ?CHUNK * 4, max_connection_buffer_size => ?CHUNK * 32, max_received_frame_rate => {1000000, 10000}}, Options?.cowboy ?? #{}),
+    Protocol = maps:merge(#{env => #{dispatch => Dispatch}, reset_idle_timeout_on_send => true, stream_window_data_threshold => 0, stream_handlers => [kylix_flow, cowboy_stream_h], connection_window_margin_size => 1048576,
+        max_stream_buffer_size => ?CHUNK * 4, max_connection_buffer_size => ?CHUNK * 400, max_received_frame_rate => {1000000, 10000}}, Options?.cowboy ?? #{}),
     {ok, _} = application:ensure_all_started([crypto, cowboy]),
     {ok, _} = case Options of
         #{tls := Tls} -> {ok, _} = application:ensure_all_started(ssl), cowboy:start_tls(Name, Socket ++ tls(Tls), Protocol);

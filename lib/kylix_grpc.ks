@@ -13,7 +13,12 @@
 %%     {ok, C} = kylix_grpc:connect(~"http://localhost:50051", S),
 %%     {ok, #{status := ~"ok"}} = kylix_grpc:call(C, ~"shop.Shop/PlaceOrder", #{id => 7}, #{timeout => 1000})
 -module(kylix_grpc).
--export([serve/2, stop/0, stop/1, connect/2, connect/3, close/1, call/3, call/4, open/2, open/3, send/2, finish/1, next/1, messages/1, cancel/1]).
+-depends([
+    {ranch, "https://github.com/ninenines/ranch", "2.5.0"},
+    {cowlib, "https://github.com/ninenines/cowlib", "2.23.0"},
+    {cowboy, "https://github.com/ninenines/cowboy", "2.22.0"}
+]).
+-export([serve/2, handlers/2, stop/0, stop/1, connect/2, connect/3, close/1, call/3, call/4, open/2, open/3, send/2, finish/1, next/1, messages/1, cancel/1]).
 -export([init/2]).
 -export_type([client/0, call/0, status/0, context/0, answer/0]).
 
@@ -51,6 +56,28 @@ status(_) -> unknown.
     compress => boolean(), health => fun(() -> boolean())}) -> {ok, inet:port_number()}.
 serve(Services, Options) ->
     {ok, _} = application:ensure_all_started([crypto, cowboy]),
+    State = state(Services, Options),
+    Name = Options?.name ?? ?MODULE,
+    Socket = [{port, Options?.port ?? 50051} | [{ip, Ip} || #{ip := Ip} <- [Options]]],
+    %% As in kylix_flash: what is small has to come at once, and who reads late waits alone.
+    Protocol = #{env => #{dispatch => cowboy_router:compile([{'_', [{'_', ?MODULE, State}]}])}, reset_idle_timeout_on_send => true, stream_window_data_threshold => 0, stream_handlers => [kylix_flow, cowboy_stream_h], connection_window_margin_size => 1048576,
+        max_stream_buffer_size => 65536, max_connection_buffer_size => 6553600, max_received_frame_rate => {1000000, 10000}, idle_timeout => infinity},
+    {ok, _} = case Options of
+        #{tls := #{cert := Cert, key := Key} = Tls} ->
+            {ok, _} = application:ensure_all_started(ssl),
+            cowboy:start_tls(Name, Socket ++ [{certfile, Cert}, {keyfile, Key} | maps:to_list(maps:without([cert, key], Tls))], Protocol);
+        _ -> cowboy:start_clear(Name, Socket, Protocol)
+    end,
+    {ok, ranch:get_port(Name)}.
+
+%% The same services inside the server of kylix_flash:run/2, in its port, with its option handlers. A call that has to last
+%% more than a minute in silence needs cowboy => #{idle_timeout => infinity} there.
+-spec handlers([{kylix_protobuf:schema(), module()}], #{max_message => pos_integer(), compress => boolean(), health => fun(() -> boolean())}) -> [{iodata(), module(), map()}].
+handlers(Services, Options) ->
+    #{services := All} = State = state(Services, Options),
+    [{<<"/", Name/binary, "/[...]">>, ?MODULE, State} || Name := _ <- All].
+
+state(Services, Options) ->
     Health = Options?.health ?? fun() -> true end,
     Own = #{Name => {S, M, Methods} || {S, M} <- Services, Name := Methods <- kylix_protobuf:services(S)},
     [_ = code:ensure_loaded(M) || {_, M} <- Services],
@@ -60,19 +87,7 @@ serve(Services, Options) ->
         case Name === ~"" orelse lists:member(Name, Known) of true -> #{status => Health() ? 'SERVING' : 'NOT_SERVING'}; false -> {error, not_found, ~"unknown service"} end
     end,
     All = maps:merge(#{N => {H, Check, Ms} || N := Ms <- kylix_protobuf:services(H)}, Own),
-    State = #{services => All, max => Options?.max_message ?? ?MOST, compress => Options?.compress ?? false},
-    Name = Options?.name ?? ?MODULE,
-    Socket = [{port, Options?.port ?? 50051} | [{ip, Ip} || #{ip := Ip} <- [Options]]],
-    %% As in kylix_flash: what is small has to come at once, and who reads late waits alone.
-    Protocol = #{env => #{dispatch => cowboy_router:compile([{'_', [{'_', ?MODULE, State}]}])}, reset_idle_timeout_on_send => true, stream_window_data_threshold => 0,
-        max_stream_buffer_size => 262144, max_connection_buffer_size => 2097152, max_received_frame_rate => {1000000, 10000}, idle_timeout => infinity},
-    {ok, _} = case Options of
-        #{tls := #{cert := Cert, key := Key} = Tls} ->
-            {ok, _} = application:ensure_all_started(ssl),
-            cowboy:start_tls(Name, Socket ++ [{certfile, Cert}, {keyfile, Key} | maps:to_list(maps:without([cert, key], Tls))], Protocol);
-        _ -> cowboy:start_clear(Name, Socket, Protocol)
-    end,
-    {ok, ranch:get_port(Name)}.
+    #{services => All, max => Options?.max_message ?? ?MOST, compress => Options?.compress ?? false}.
 
 -spec stop(Name :: term()) -> ok | {error, not_found}.
 stop(Name ?= ?MODULE) -> cowboy:stop_listener(Name).
@@ -176,7 +191,8 @@ do_call(Parent, #{path := Path} = Req, #{services := Services, max := Max, compr
     Put = fun(Map, R) -> cowboy_req:stream_body(framed(kylix_protobuf:encode(S, Out, Map), IsZipped), nofin, R), R end,
     case Result of
         {stream, Items} when Gives ->
-            case kylix_stream:fold(Items, fun(Map, R) -> Put(Map, R === none ? Begin(#{}) : R) end, none) of
+            %% Few: each one may have megabytes, and the client may be slow.
+            case kylix_stream:fold(Items, fun(Map, R) -> Put(Map, R === none ? Begin(#{}) : R) end, none, #{ahead => 8}) of
                 {ok, R} -> ended(ok, ~"", R === none ? Req : R, R =/= none);
                 {error, Why} -> exit(Why)
             end;
