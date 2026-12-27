@@ -1020,7 +1020,62 @@ Maior espera de outro processo enquanto um deles faz a operação:
 | Cem gravações com `sync` | 88 ms | 1,8 ms |
 | Ler um arquivo de 256 MB | 382 ms | 35 ms |
 
-O custo é de cerca de 0,1 µs em uma leitura ou gravação pequena (de 0,62 para 0,72 µs) e 0,7 µs para abrir um arquivo. **Ainda param os outros** as BIFs que só calculam, com dados muito grandes: expressões regulares, `term_to_binary`, `binary:split`, `binary:copy`, compressão e operações de ETS sobre centenas de milhares de linhas.
+O custo é de cerca de 0,1 µs em uma leitura ou gravação pequena (de 0,62 para 0,72 µs) e 0,7 µs para abrir um arquivo.
+
+#### Funções que param no meio
+
+Ler um termo ou uma tabela não pode ir para uma thread, porque ela usaria a memória da VM. Para esses casos há o submódulo `fiber`: a função nativa roda em uma pilha própria e, a cada 1 ms, troca de pilha e devolve a vez. O processo continua na fila, e no próximo turno dele a função segue de onde parou. É tudo a mesma thread, então ela usa termos, átomos e tabelas como qualquer outra.
+
+```mermaid
+sequenceDiagram
+    participant E as Escalonador
+    participant F as Função, na pilha dela
+    E->>F: fiber::long
+    F-->>E: passou 1 ms (kylix_switch)
+    Note over E: outros processos rodam
+    E->>F: go_on
+    F-->>E: resultado em x0
+```
+
+O algoritmo continua escrito como um laço ou uma recursão comum. Só diz de vez em quando quanto trabalhou, com `fiber::work(ns)`, e ali pode parar. A BEAM faz o mesmo com máquinas de estado escritas à mão para cada função.
+
+| Função | Quando usa |
+| :--- | :--- |
+| `term_to_binary`, `binary_to_term` | Termo com mais de 100 partes, binário a partir de 64 KB |
+| `binary:split`, `match`, `matches`, `copy` | A partir de 64 KB (`copy/1`, de 512 KB) |
+| `list_to_binary`, `iolist_to_binary`, `iolist_size`, `iolist_to_iovec` | Mais de 10 mil elementos ou 512 KB |
+| `re:run` | Texto a partir de 4 KB, ou depois de 5 mil passos. O curto tenta antes sem a pilha e, se passar disso, recomeça nela |
+| `ets:insert` de uma lista e as funções que percorrem a tabela | Mais de 1000 linhas |
+
+Os cuidados:
+
+- **Uma tabela continua sendo vista inteira.** A função que percorre ou preenche uma tabela a tira de `Vm::ets_tables`. Se outro processo quiser essa tabela no meio, `free_table` termina o que falta na hora. Ninguém vê a metade de um `insert`.
+- **Um processo que termina** no meio também termina a função antes, para que nada fique pendurado na pilha dela.
+- **A pilha tem 256 MB de endereços, e não de memória.** Só o que é usado ocupa páginas, em geral 8 KB. Uma recursão com mais de 256 KB continua na pilha da VM (`fiber::there`), que tem 16 GB e vai para o disco se preciso, mas ali não para.
+- **O compilador do Rust não pode supor nada.** Enquanto a função espera, outros mudam a `Vm` que ela tem por referência. O campo `moves` tira dessa referência as promessas que o LLVM usaria para guardar valores em registradores.
+- **Os argumentos não mudam de lugar.** O vetor deles passa para a `Fiber` quando ela para, e a função continua com o mesmo endereço.
+- **O código de máquina** chama as BIFs com os argumentos nos registradores, e ali não dá para parar. Quando o trabalho é grande, a chamada direta desiste e a mesma instrução é feita pelo caminho comum.
+
+Liberar uma lista enorme também é trabalho. Depois de mil pedaços, `bury` guarda o resto em `LATER`, e o escalonador libera até 1 ms dela por turno.
+
+Maior espera de outro processo, com `KYLIX_TARGET=256MB`, e o tempo da própria operação:
+
+| Operação | Espera antes | Agora | Tempo antes | Agora |
+| :--- | ---: | ---: | ---: | ---: |
+| Três `binary:copy` de 200 MB | 817 ms | 12 ms | 817 ms | 666 ms |
+| `binary:split` em 37 MB, 6 milhões de partes | 596 ms | 10 ms | 592 ms | 337 ms |
+| `binary:matches` no mesmo texto | 1660 ms | 15 ms | 1654 ms | 723 ms |
+| `ets:insert` de 500 mil linhas | 91 ms | 3 ms | 91 ms | 61 ms |
+| `ets:tab2list` | 86 ms | 3 ms | 87 ms | 54 ms |
+| `ets:match_delete` | 112 ms | 3 ms | 111 ms | 83 ms |
+| `re:run` em 37 MB | 254 ms | 9 ms | 253 ms | 196 ms |
+| `binary_to_term` de 3 milhões de elementos | 137 ms | 4 ms | 137 ms | 73 ms |
+| `term_to_binary` com `compressed` | 1071 ms | 13 ms | 1070 ms | 1066 ms |
+| `zlib:compress` de 32 MB | 28 ms | 8 ms | 125 ms | 64 ms |
+
+O que ainda passa de 10 ms é o Linux tirando de uma vez as páginas de um bloco de 200 MB. O custo com dados pequenos é de 6 a 24 ns por chamada: `binary:split` de 17 bytes foi de 98 para 120 ns, e `re:run`, de 259 para 271 ns.
+
+`make test-aside` cobre tudo isso. Para achar erros de parada, há um teste mais duro: compilar a VM com `LOOK` e `TURN` quase em zero, para que as funções parem em todo ponto possível, e rodar todas as suítes com ela.
 
 ### 8.3 Principais submódulos de `kylix_bif.rs`
 
@@ -1203,7 +1258,7 @@ make stage3
 | `make test-otp-full` | Cerca de 8 mil casos isolados do OTP. Leva alguns minutos. `LIBS=official` usa os módulos feitos pelo compilador oficial |
 | `make test-dist` | Dois nós: mensagens, links, monitores, `global`, `rpc` e reconexão. `OTHER=` troca o segundo nó por um Erlang oficial |
 | `make test-crypto` | 2881 chamadas a `crypto` comparadas com o Erlang oficial, e cada lado aceita as chaves, assinaturas e cifras do outro |
-| `make test-aside` | Os outros processos continuam enquanto um espera um *pipe*, o disco ou um cálculo (seção 8.2), com 8 MB e no Erlang oficial |
+| `make test-aside` | Os outros processos continuam enquanto um espera um *pipe*, o disco ou um cálculo (seção 8.2), com 256 MB, com 8 MB e no Erlang oficial |
 | `make test-tls` | TLS 1.2 e 1.3 entre Kylix e Erlang oficial, nos dois sentidos |
 | `make test-helper` | Troca e acréscimo de funções em módulos compilados (seção 8.6) |
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |

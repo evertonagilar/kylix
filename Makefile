@@ -452,7 +452,7 @@ test-aside: vm
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_aside_test.erl
 	@cd build/test && run() { timeout 100 $$1 -noinput -s kylix_aside_test run; } && \
-		run $(OTHER) && run $(KYLIX_ERL) && KYLIX_TARGET=8MB run $(KYLIX_ERL)
+		run $(OTHER) && KYLIX_TARGET=256MB run $(KYLIX_ERL) && KYLIX_TARGET=8MB run $(KYLIX_ERL)
 
 test-socket: vm
 	@mkdir -p build/test

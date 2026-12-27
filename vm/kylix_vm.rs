@@ -2068,10 +2068,32 @@ mod list {
         }
     }
 
+    /// What is left of long lists that nobody refers to: freeing them is work for more than one turn.
+    static mut LATER: Vec<u32> = vec![];
+
+    #[inline(always)]
+    pub fn sweep() { unsafe { if !(*(&raw const LATER)).is_empty() { sweep_some(); } } }
+    pub fn swept() -> bool { unsafe { (*(&raw const LATER)).is_empty() } }
+
+    #[cold]
+    fn sweep_some() {
+        let start = super::Instant::now();
+        // SAFETY: as in `bury`, that puts back what is left each time.
+        unsafe {
+            while let Some(row) = (*(&raw mut LATER)).pop() {
+                bury(row);
+                if start.elapsed() > super::Duration::from_millis(1) { break; }
+            }
+        }
+    }
+
     /// Free a piece and those after it, in a loop: a list can have millions.
     #[inline(never)]
     unsafe fn bury(mut row: u32) {
+        let mut left = 1000;
         loop {
+            left -= 1;
+            if left == 0 { (*(&raw mut LATER)).push(row); return; }
             let mut x = *at(row);
             free_row(row);
             let tail = x.tail();
@@ -2189,6 +2211,30 @@ mod list {
         matches!(*at_, Term::Nil).then_some(n)
     }
 
+    /// Elements for a list that may be long: they go to it by parts, with no big block to copy.
+    #[derive(Default)]
+    pub struct Pile { full: Vec<Vec<Term>>, last: Vec<Term> }
+    impl Pile {
+        #[inline]
+        pub fn push(&mut self, t: Term) {
+            if self.last.len() == 4096 { self.full.push(std::mem::replace(&mut self.last, Vec::with_capacity(4096))); }
+            self.last.push(t);
+        }
+        pub fn pop_if(&mut self, f: impl Fn(&Term) -> bool) -> bool {
+            if self.last.is_empty() { let Some(l) = self.full.pop() else { return false }; self.last = l; }
+            let yes = f(self.last.last().unwrap());
+            if yes { self.last.pop(); }
+            yes
+        }
+        /// The elements, in parts.
+        pub fn parts(mut self) -> impl Iterator<Item = Vec<Term>> { self.full.push(self.last); self.full.into_iter() }
+        pub fn list(mut self, tail: Term) -> Term {
+            let mut l = build(self.last, tail);
+            while let Some(part) = self.full.pop() { l = build(part, l); }
+            l
+        }
+    }
+
     /// A list with exactly the memory it needs.
     pub fn build(mut items: Vec<Term>, tail: Term) -> Term {
         let text = items.iter().all(|t| matches!(t, Term::Int(0..=255)));
@@ -2217,6 +2263,7 @@ mod list {
                 }
                 for i in 0..n { r.set(i, item(end - 1 - i)); }
                 end -= n;
+                super::fiber::work(n * 2);
                 tail = List::new(new_row(r), n as u32).word();
             }
             Term::from_raw(take(tail))
@@ -2385,6 +2432,252 @@ mod list {
                 let cap = needs(x.len as usize, x.text);
                 if cap < x.cap as usize || super::memory::sparse(x.data as *mut u8) { x.resize(cap, x.text); }
             }
+        }
+    }
+}
+
+/// Stacks for the native functions that may take long. Such a function stops in the middle, the other processes have their
+/// turns, and it goes on from there: all in the thread of the VM, so that it uses terms and tables as any other.
+pub mod fiber {
+    use super::*;
+    use std::ptr::null_mut;
+
+    /// Address space, not memory: the pages come as they are used.
+    const SIZE: usize = 256 << 20;
+    /// A recursion deeper than this goes on in the stack of who called, which has more room but can not stop.
+    const DEEP: usize = 256 << 10;
+    /// About how many ns a function works between two looks at the clock, and before the turn of the others.
+    const LOOK: isize = 100_000;
+    const TURN: Duration = Duration::from_millis(1);
+
+    type Work = Box<dyn FnOnce(&mut Vm, &[Term]) -> Result<Term, Exc>>;
+
+    pub struct Fiber {
+        pub idx: usize,
+        /// Which function it is and its arguments, for the trace, once it stops. The arguments do not move in memory.
+        pub call: (AtomId, AtomId),
+        pub args: Vec<Term>,
+        /// The table that it took out of the VM to work on it.
+        pub table: Option<u64>,
+        pub result: Option<Result<Term, Exc>>,
+        given: *const [Term],
+        work: Option<Work>,
+        deep: Option<*mut dyn FnMut()>,
+        vm: *mut Vm,
+        stack: *mut u8,
+        /// Where each side continues.
+        inside: usize,
+        outside: usize,
+        /// From the first look at the clock.
+        started: Option<Instant>,
+    }
+
+    /// The one that runs, if any, and the lowest address that it should use.
+    static mut NOW: *mut Fiber = null_mut();
+    static mut LOW: usize = 0;
+    static mut LEFT: isize = isize::MAX;
+    /// If more than 0, nobody stops.
+    static mut HURRY: usize = 0;
+    /// One to use again.
+    static mut FREE: *mut u8 = null_mut();
+
+    extern "C" {
+        fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
+        fn munmap(addr: *mut u8, len: usize) -> i32;
+        fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+        fn madvise(addr: *mut u8, len: usize, what: i32) -> i32;
+        /// Keep in `*from` where this stack is, and go on in the other one.
+        fn kylix_switch(from: *mut usize, to: usize, vm: *mut Vm);
+    }
+    #[cfg(target_arch = "x86_64")]
+    std::arch::global_asm!(".text", ".globl kylix_switch", "kylix_switch:",
+        "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15",
+        "mov [rdi], rsp", "mov rsp, rsi",
+        "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret");
+    #[cfg(target_arch = "aarch64")]
+    std::arch::global_asm!(".text", ".globl kylix_switch", "kylix_switch:",
+        "sub sp, sp, #160",
+        "stp x19, x20, [sp]", "stp x21, x22, [sp, #16]", "stp x23, x24, [sp, #32]", "stp x25, x26, [sp, #48]",
+        "stp x27, x28, [sp, #64]", "stp x29, x30, [sp, #80]", "stp d8, d9, [sp, #96]", "stp d10, d11, [sp, #112]",
+        "stp d12, d13, [sp, #128]", "stp d14, d15, [sp, #144]",
+        "mov x9, sp", "str x9, [x0]", "mov sp, x1",
+        "ldp x19, x20, [sp]", "ldp x21, x22, [sp, #16]", "ldp x23, x24, [sp, #32]", "ldp x25, x26, [sp, #48]",
+        "ldp x27, x28, [sp, #64]", "ldp x29, x30, [sp, #80]", "ldp d8, d9, [sp, #96]", "ldp d10, d11, [sp, #112]",
+        "ldp d12, d13, [sp, #128]", "ldp d14, d15, [sp, #144]",
+        "add sp, sp, #160", "ret");
+
+    extern "C" fn first() -> ! {
+        // SAFETY: `enter` put the fiber here, and does not come back to one that has a result.
+        unsafe {
+            let f = NOW;
+            let work = (*f).work.take().unwrap();
+            let result = work(&mut *(*f).vm, &*(*f).given);
+            (*f).result = Some(result);
+            kylix_switch(&raw mut (*f).inside, (*f).outside, (*f).vm);
+        }
+        unreachable!()
+    }
+
+    unsafe fn stack() -> *mut u8 {
+        if !FREE.is_null() { return std::mem::replace(&mut *(&raw mut FREE), null_mut()); }
+        let at = mmap(null_mut(), SIZE, 3, 0x4022, -1, 0); // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
+        if at as isize == -1 { return null_mut(); }
+        madvise(at, SIZE, 15); // MADV_NOHUGEPAGE
+        mprotect(at, 4096, 0);
+        at
+    }
+
+    impl Drop for Fiber {
+        fn drop(&mut self) {
+            // SAFETY: nobody runs there any more.
+            unsafe { if FREE.is_null() { FREE = self.stack; } else { munmap(self.stack, SIZE); } }
+        }
+    }
+
+    /// Run it until it has a result or stops.
+    fn enter(vm: &mut Vm, f: &mut Fiber) {
+        // SAFETY: one thread, and each side only runs when the other one waits in `kylix_switch`.
+        unsafe {
+            let before = (NOW, LOW, LEFT);
+            f.vm = vm;
+            loop {
+                (NOW, LOW, LEFT) = (&raw mut *f, f.stack as usize + SIZE - DEEP, LOOK);
+                f.started = None;
+                kylix_switch(&raw mut f.outside, f.inside, vm);
+                (NOW, LOW, LEFT) = before;
+                match f.deep.take() { Some(work) => (*work)(), None => break }
+            }
+        }
+    }
+
+    /// Do what may take long, from a function of the VM. If it stops, the value here means nothing: see `Vm::began`.
+    pub fn long(vm: &mut Vm, args: &[Term], work: impl FnOnce(&mut Vm, &[Term]) -> Result<Term, Exc> + 'static) -> Result<Term, Exc> {
+        // SAFETY: `args` stay where they are, see `Vm::began`.
+        unsafe {
+            if !NOW.is_null() { return work(vm, args); }
+            // The machine code has the arguments in registers. After an error it calls again as the others do.
+            if !vm.may_stop { return Err(vm.make_error("badarg")); }
+            let stack = stack();
+            if stack.is_null() { return work(vm, args); }
+            let mut f = Box::new(Fiber {
+                idx: vm.current.unwrap(), call: (0, 0), args: vec![], table: None, result: None, given: args, work: Some(Box::new(work)), deep: None,
+                vm, stack, inside: 0, outside: 0, started: None,
+            });
+            // What `kylix_switch` takes from the stack: all the registers, and where to go. A function starts with 8 bytes over a multiple of 16.
+            let top = (stack as usize + SIZE - 256) as *mut usize;
+            #[cfg(target_arch = "x86_64")]
+            { *top.add(8) = first as *const () as usize; f.inside = top.add(2) as usize; }
+            #[cfg(target_arch = "aarch64")]
+            { *top.add(11) = first as *const () as usize; f.inside = top as usize; }
+            enter(vm, &mut f);
+            if let Some(r) = f.result.take() { return r; }
+            vm.fibers.push(f);
+            vm.began = true;
+            Ok(Term::Nil)
+        }
+    }
+
+    /// Tell that about `n` ns of work were done. Here the function may stop.
+    #[inline(always)]
+    pub fn work(n: usize) {
+        // SAFETY: one thread.
+        unsafe { LEFT -= n as isize; if LEFT < 0 { look(); } }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn look() {
+        // SAFETY: as in `enter`.
+        unsafe {
+            LEFT = LOOK;
+            if NOW.is_null() { LEFT = isize::MAX; return; }
+            let f = NOW;
+            let now = Instant::now();
+            if HURRY == 0 && now - *(*f).started.get_or_insert(now) >= TURN { kylix_switch(&raw mut (*f).inside, (*f).outside, (*f).vm); }
+        }
+    }
+
+    pub fn inside() -> bool { unsafe { !NOW.is_null() } }
+
+    /// The same for `n` ns of work in each step `i` of a loop, in groups.
+    #[inline(always)]
+    pub fn each(i: usize, n: usize) { if i & 63 == 63 { work(n * 64); } }
+
+    /// Whether a recursion is deep enough to go on in the other stack, with `there`.
+    #[inline(always)]
+    pub fn deep() -> bool {
+        let mark = 0u8;
+        // SAFETY: only read.
+        (&raw const mark as usize) < unsafe { LOW }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn there<R>(work: impl FnOnce() -> R) -> R {
+        let (mut work, mut result) = (Some(work), None);
+        let mut run = || result = Some(work.take().unwrap()());
+        // SAFETY: this waits until it is done.
+        unsafe {
+            let f = NOW;
+            (*f).deep = Some(std::mem::transmute::<*mut dyn FnMut(), *mut dyn FnMut()>(&mut run as &mut dyn FnMut()));
+            kylix_switch(&raw mut (*f).inside, (*f).outside, (*f).vm);
+        }
+        result.unwrap()
+    }
+
+    /// The function that runs took this table out of the VM.
+    pub fn takes(table: Option<u64>) {
+        // SAFETY: one thread.
+        unsafe { if !NOW.is_null() { (*NOW).table = table; } }
+    }
+
+    impl Vm {
+        /// After a call of a native function that stopped: it goes on in the next turns of the process, that is left as if
+        /// the function had returned.
+        pub fn began(&mut self, idx: usize, call: (AtomId, AtomId), args: Vec<Term>, tail: Tail) -> Result<Option<StepOutcome>, Exc> {
+            self.began = false;
+            let f = self.fibers.last_mut().unwrap();
+            (f.call, f.args) = (call, args);
+            let Some(out) = self.end_call(idx, tail) else { return Ok(Some(StepOutcome::Yield)) };
+            // It was the last thing to do.
+            let i = self.fibers.len() - 1;
+            self.finish_fiber(i);
+            self.procs[idx].x[0] = self.fiber_result(i).unwrap()?;
+            Ok(Some(match out { StepOutcome::Done(_) => StepOutcome::Done(self.procs[idx].x[0].clone()), out => out }))
+        }
+
+        fn fiber_result(&mut self, i: usize) -> Option<Result<Term, Exc>> {
+            self.fibers[i].result.as_ref()?;
+            let mut f = self.fibers.swap_remove(i);
+            Some(f.result.take().unwrap().map_err(|e| self.bif_error(f.call.0, f.call.1, &f.args, e)))
+        }
+
+        /// A turn for the function where a process stopped. None: there is still work.
+        pub fn go_on(&mut self, idx: usize) -> Option<Result<Term, Exc>> {
+            let i = self.fibers.iter().position(|f| f.idx == idx)?;
+            if self.fibers[i].result.is_none() {
+                let mut f = self.fibers.swap_remove(i);
+                self.current = Some(idx);
+                enter(self, &mut f);
+                self.fibers.push(f);
+                return self.fiber_result(self.fibers.len() - 1);
+            }
+            self.fiber_result(i)
+        }
+
+        /// All that is left, at once: somebody else needs it now.
+        pub fn finish_fiber(&mut self, i: usize) {
+            if self.fibers[i].result.is_some() { return; }
+            let mut f = self.fibers.swap_remove(i);
+            let current = self.current.replace(f.idx);
+            // SAFETY: one thread.
+            unsafe { HURRY += 1; }
+            enter(self, &mut f);
+            unsafe { HURRY -= 1; }
+            self.current = current;
+            self.fibers.push(f);
+            let last = self.fibers.len() - 1;
+            self.fibers.swap(i, last);
         }
     }
 }
@@ -4280,7 +4573,9 @@ impl BeamModule {
         // Replacing the stubs of NIFs is what erlang:load_nif/2 does in ERTS.
         let nif = NIF_LIBS.iter().position(|l| l.0 == module)
             .and_then(|lib| Some((lib, NIF_LIBS[lib].1.iter().position(|(n, a)| *n == text && *a == arity as usize)?)));
-        let native = if kylix_bif::otp_native::is_native(module, text, arity as usize) {
+        // And the body of a BIF of `erlang` is an error: this is for who gets there with no call, as spawn/3.
+        let stub = module == "erlang" && code.iter().any(|i| matches!((i.op, i.args.get(1)), (7 | 8 | 78, Some(Arg::U(n))) if atoms.get(self.imports[*n].1) == "nif_error"));
+        let native = if stub || kylix_bif::otp_native::is_native(module, text, arity as usize) {
             self.imports.push((self.name, name, arity as usize));
             Some(Instr { op: OP_BIF, args: [Arg::U(self.imports.len() - 1)].into() })
         } else { nif.map(|(lib, i)| Instr { op: OP_NIF, args: [Arg::U(lib), Arg::U(i), Arg::U(arity as usize)].into() }) };
@@ -5230,6 +5525,13 @@ pub struct Vm {
     pub calls: aside::Workers<Answer>,
     /// The processes that wait for `calls`: the arguments, for the trace, and the answer when it is there.
     pub aside: HashMap<u64, (Vec<Term>, Option<Answer>)>,
+    /// The native functions that stopped in the middle, one of a process at most. And whether the one that is called now
+    /// may stop, and whether it did.
+    pub fibers: Vec<Box<fiber::Fiber>>,
+    pub may_stop: bool,
+    pub began: bool,
+    /// When a function stops, others change what it sees through its reference: the compiler must not suppose anything.
+    moves: (std::marker::PhantomPinned, std::cell::UnsafeCell<()>),
     pub prim_sockets: Vec<std::rc::Weak<RefCell<socket_nif::Sock>>>,
     /// Timers by time and reference, and the time of each reference.
     pub timers: BTreeMap<(Instant, u64), VmTimer>,
@@ -5327,7 +5629,7 @@ impl Vm {
             done: 0,
             slow: None,
             calls: aside::Workers::new(10),
-            aside: HashMap::new(),
+            aside: HashMap::new(), fibers: vec![], may_stop: false, began: false, moves: (std::marker::PhantomPinned, std::cell::UnsafeCell::new(())),
             prim_sockets: Vec::new(),
             timers: BTreeMap::new(),
             timer_time: HashMap::new(),
@@ -5478,6 +5780,10 @@ impl Vm {
 
     pub fn exit_process_idx(&mut self, idx: usize, reason: Term) {
         if matches!(self.procs[idx].state, ProcState::Exited(_)) { return; }
+        if let Some(i) = self.fibers.iter().position(|f| f.idx == idx) {
+            self.finish_fiber(i);
+            self.fibers.swap_remove(i);
+        }
         let pid = self.procs[idx].pid;
         self.procs[idx].state = ProcState::Exited(reason.clone());
         if let Some(name) = self.procs[idx].name.take() {
@@ -6098,6 +6404,7 @@ impl Vm {
                 if !matches!(self.procs[idx].state, ProcState::Runnable) || self.procs[idx].rare.suspended > 0 { continue; }
                 self.unpark(idx);
                 list::turn();
+                list::sweep();
                 memory::turn();
                 let out = self.step_proc(idx, if self.jit.eager { 97 } else { 2000 });
                 match out {
@@ -6131,6 +6438,7 @@ impl Vm {
                 // Find earliest timer deadline
                 let sleeper = self.wake_sleepers(Instant::now());
                 if !self.idle() { continue; }
+                if !list::swept() { list::sweep(); continue; }
                 let timer = self.timers.keys().next().map(|k| k.0);
                 for x in &mut self.registers { x.fill(Term::Nil); }
                 let earliest = timer.into_iter().chain(sleeper).chain(self.inet_deadline()).min();
@@ -6359,6 +6667,13 @@ impl Vm {
     /// A turn of a process, in parts that end when it is time to see what runs: this counts from one process to the
     /// next, for those with short turns to be seen too.
     fn step_proc(&mut self, idx: usize, mut turn: usize) -> StepOutcome {
+        if !self.fibers.is_empty() && self.fibers.iter().any(|f| f.idx == idx) {
+            match self.go_on(idx) {
+                None => return StepOutcome::Yield,
+                Some(Ok(v)) => self.procs[idx].x[0] = v,
+                Some(Err(e)) => if let Some(uncaught) = self.unwind_exc(idx, e) { return StepOutcome::UncaughtExc(uncaught); },
+            }
+        }
         loop {
             let part = turn.min(self.jit.wait);
             let mut budget = part;
@@ -6370,7 +6685,9 @@ impl Vm {
             self.procs[idx].reductions += (part - budget) as u64;
             self.jit.wait -= part - budget;
             if self.jit.wait == 0 { self.jit.wait = self.jit.next(); }
-            if budget > 0 || turn == 0 || !matches!((&out, &self.procs[idx].state), (StepOutcome::Yield, ProcState::Runnable)) { return out; }
+            // One that stopped in a native function, which is then the last, goes on with it in the next turn.
+            let stopped = self.fibers.last().is_some_and(|f| f.idx == idx);
+            if budget > 0 || turn == 0 || stopped || !matches!((&out, &self.procs[idx].state), (StepOutcome::Yield, ProcState::Runnable)) { return out; }
         }
     }
 
@@ -6489,7 +6806,16 @@ impl Vm {
                     let Arg::U(import) = instr.args[0] else { unreachable!() };
                     let (m, f, arity) = self.modules[mod_id].imports[import];
                     let args = self.procs[proc_idx].x[..arity].to_vec();
-                    match kylix_bif::try_bif(self, proc_idx, m, f, &args).unwrap_or_else(|| Err(self.make_error("undef"))) {
+                    // Those that `call_export` does itself.
+                    if m == atom::ERLANG && matches!((self.atoms.get(f), arity), ("error" | "exit" | "throw", 1) | ("hibernate" | "apply", _)) {
+                        call!(self.call_export(proc_idx, m, f, args, Tail::Only));
+                        continue;
+                    }
+                    self.may_stop = true;
+                    let result = kylix_bif::try_bif(self, proc_idx, m, f, &args).unwrap_or_else(|| Err(self.make_error("undef")));
+                    self.may_stop = false;
+                    if self.began { call!(self.began(proc_idx, (m, f), args, Tail::Only)); continue; }
+                    match result {
                         Ok(v) => self.procs[proc_idx].x[0] = v,
                         Err(e) => raise_now!(self.bif_error(m, f, &args, e)),
                     }
@@ -7496,7 +7822,11 @@ impl Vm {
             let slow = match self.atoms.get(f) { "characters_to_list" => "characters_to_list_int", "characters_to_binary" => "characters_to_binary_int", _ => "" };
             if !slow.is_empty() { let slow = self.intern(slow); return self.call_export(proc_idx, m, slow, args, tail); }
         }
-        if let Some(result) = kylix_bif::try_bif(self, proc_idx, m, f, &args) {
+        self.may_stop = true;
+        let result = kylix_bif::try_bif(self, proc_idx, m, f, &args);
+        self.may_stop = false;
+        if self.began { return self.began(proc_idx, (m, f), args, tail); }
+        if let Some(result) = result {
             match self.procs[proc_idx].state {
                 // The BIF runs again when the process wakes up.
                 ProcState::Waiting(_) => { self.procs[proc_idx].pc -= 1; return Ok(Some(StepOutcome::Waiting)); }

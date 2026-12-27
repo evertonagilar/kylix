@@ -429,9 +429,15 @@ fn found(a: &[Term]) -> Option<Option<Term>> {
     (found.is_some() || list.at_end()).then_some(found)
 }
 
+/// A list with elements for more than some microseconds.
+fn long_list(t: &Term) -> bool { list::length(t).is_none_or(|n| n > 10_000) }
+
 fn iolist_len(t: &Term) -> Option<usize> {
     let (mut n, mut l) = (0, t.cells());
+    let mut i = 0;
     for x in &mut l {
+        fiber::each(i, 2);
+        i += 1;
         n += match &*x {
             Term::Int(0..=255) => 1,
             Term::Int(_) => return None,
@@ -530,7 +536,10 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
         } else { None },
         ("erlang", "iolist_to_binary" | "list_to_binary", 1) => |_, _, a| match &a[0] {
             Term::Nil | Term::Cons(_) => {
-                let mut bytes = Vec::with_capacity(iolist_len(&a[0])?);
+                if long_list(&a[0]) { return None; }
+                let size = iolist_len(&a[0])?;
+                if size > MUCH { return None; }
+                let mut bytes = Vec::with_capacity(size);
                 collect_iolist(&a[0], &mut bytes).ok()?;
                 Some(Term::Bin(BinVal::from_bytes(bytes)))
             }
@@ -1081,21 +1090,13 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                 Term::Bin(_) | Term::Nil | Term::Cons(_) => {}
                 _ => return Some(Err(vm.make_error("badarg"))),
             }
-            let mut buf = Vec::new();
-            match collect_iolist(&args[0], &mut buf) {
-                Ok(()) => Ok(Term::Bin(BinVal::from_bytes(buf))),
-                Err(()) => Err(vm.make_error("badarg")),
-            }
+            fiber::long(vm, args, iolist_binary)
         }
         ("list_to_binary", 1) => {
             if !matches!(args[0], Term::Nil | Term::Cons(_)) {
                 return Some(Err(vm.make_error("badarg")));
             }
-            let mut buf = Vec::new();
-            match collect_iolist(&args[0], &mut buf) {
-                Ok(()) => Ok(Term::Bin(BinVal::from_bytes(buf))),
-                Err(()) => Err(vm.make_error("badarg")),
-            }
+            fiber::long(vm, args, iolist_binary)
         }
         ("iolist_size", 1) => {
             if !matches!(args[0], Term::Bin(_) | Term::Nil | Term::Cons(_)) {
@@ -1263,12 +1264,14 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             let options = match args.get(1) { Some(o) => etf_options(vm, o), None => Some(EtfOptions::default()) };
             let Some(mut options) = options else { return Some(Err(vm.make_error("badarg"))) };
             if f == "external_size" { options.level = 0; }
-            let bytes = encode_etf_with(&args[0], vm, options);
-            Ok(match f {
+            let what = ["external_size", "term_to_iovec", ""].into_iter().find(|n| *n == f).unwrap_or("");
+            let work = move |vm: &mut Vm, args: &[Term]| { let bytes = encode_etf_with(&args[0], vm, options); Ok(match what {
+
                 "external_size" => Term::int(bytes.len() as i128),
                 "term_to_iovec" => Term::list(vec![Term::Bin(BinVal::from_bytes(bytes))]),
                 _ => Term::Bin(BinVal::from_bytes(bytes)),
-            })
+            }) };
+            if heavy(&args[0], &mut 100) { fiber::long(vm, args, work) } else { work(vm, args) }
         }
         ("binary_to_term", 1 | 2) => {
             let (mut safe, mut used, mut valid) = (false, false, true);
@@ -1279,16 +1282,19 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
                     _ => valid = false,
                 }
             }
-            let term = match &args[0] {
-                Term::Bin(b) if valid && b.bit_len() % 8 == 0 =>
-                    EtfReader { data: &b.aligned(), at: 0, atoms: &mut vm.atoms, modules: &vm.modules, safe }.read_all(),
-                _ => None,
+            let work = move |vm: &mut Vm, args: &[Term]| {
+                let term = match &args[0] {
+                    Term::Bin(b) if valid && b.bit_len() % 8 == 0 =>
+                        EtfReader { data: &b.aligned(), at: 0, atoms: &mut vm.atoms, modules: &vm.modules, safe }.read_all(),
+                    _ => None,
+                };
+                match term {
+                    Some((t, n)) if used => Ok(Term::tuple(vec![t, Term::int(n as i128)])),
+                    Some((t, _)) => Ok(t),
+                    None => Err(vm.make_error("badarg")),
+                }
             };
-            match term {
-                Some((t, n)) if used => Ok(Term::tuple(vec![t, Term::int(n as i128)])),
-                Some((t, _)) => Ok(t),
-                None => Err(vm.make_error("badarg")),
-            }
+            if matches!(&args[0], Term::Bin(b) if b.bit_len() > MUCH / 8) { fiber::long(vm, args, work) } else { work(vm, args) }
         }
 
         // Funs & Apply
@@ -1721,16 +1727,12 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
             Ok(Term::Atom(vm.intern("ok")))
         }
         ("iolist_to_iovec", 1) => {
-            let mut buf = Vec::new();
-            if !matches!(args[0], Term::Int(_)) && collect_iolist(&args[0], &mut buf).is_ok() {
-                if buf.is_empty() {
-                    Ok(Term::Nil)
-                } else {
-                    Ok(Term::list(vec![Term::Bin(BinVal::from_bytes(buf))]))
-                }
-            } else {
-                Err(vm.make_error("badarg"))
-            }
+            fiber::long(vm, args, |vm, args| {
+                let (mut buf, mut out) = (vec![], list::Pile::default());
+                if matches!(args[0], Term::Int(_)) || iovec(&args[0], &mut buf, &mut out).is_err() { return Err(vm.make_error("badarg")); }
+                if !buf.is_empty() { out.push(Term::Bin(BinVal::from_bytes(buf))); }
+                Ok(out.list(Term::Nil))
+            })
         }
         ("dflag_unicode_io", 1) => Err(vm.make_error("badarg")),
         ("port_set_data", 2) => match &args[0] {
@@ -2372,12 +2374,41 @@ fn binary_part_impl(vm: &mut Vm, b: &BinVal, pos_t: &Term, len_t: &Term) -> Resu
     Ok(Term::Bin(b.part((start as usize) * 8, (size as usize) * 8)))
 }
 
+fn iolist_binary(vm: &mut Vm, args: &[Term]) -> Result<Term, Exc> {
+    let mut buf = Vec::with_capacity(iolist_len(&args[0]).ok_or_else(|| vm.make_error("badarg"))?);
+    match collect_iolist(&args[0], &mut buf) {
+        Ok(()) => Ok(Term::Bin(BinVal::from_bytes(buf))),
+        Err(()) => Err(vm.make_error("badarg")),
+    }
+}
+
+/// The same in binaries: the big ones as they are, and the others together.
+fn iovec(t: &Term, buf: &mut Vec<u8>, out: &mut list::Pile) -> Result<(), ()> {
+    if fiber::deep() { return fiber::there(|| iovec(t, buf, out)); }
+    match t {
+        Term::Bin(b) if b.bit_len() % 8 == 0 && b.bit_len() >= 8 << 12 => {
+            if !buf.is_empty() { out.push(Term::Bin(BinVal::from_bytes(std::mem::take(buf)))); }
+            out.push(t.clone());
+            Ok(())
+        }
+        Term::Cons(_) => {
+            let mut l = t.cells();
+            for x in &mut l { iovec(&x, buf, out)?; }
+            if matches!(l.rest(), Term::Int(_)) { return Err(()); }
+            iovec(l.rest(), buf, out)
+        }
+        t => collect_iolist(t, buf),
+    }
+}
+
 pub fn collect_iolist(t: &Term, out: &mut Vec<u8>) -> Result<(), ()> {
+    if fiber::deep() { return fiber::there(|| collect_iolist(t, out)); }
     match t {
         Term::Nil => Ok(()),
         Term::Bin(b) => {
             if b.bit_len() % 8 != 0 { return Err(()); }
-            out.extend_from_slice(&b.aligned());
+            let bytes = b.aligned();
+            for part in bytes.chunks(256 << 10) { out.extend_from_slice(part); fiber::work(part.len() / 4); }
             Ok(())
         }
         Term::Int(n) if *n >= 0 && *n <= 255 => {
@@ -2386,7 +2417,9 @@ pub fn collect_iolist(t: &Term, out: &mut Vec<u8>) -> Result<(), ()> {
         }
         Term::Cons(_) => {
             let mut l = t.cells();
-            for x in &mut l { collect_iolist(&x, out)?; }
+            let mut n = 0;
+            for x in &mut l { fiber::each(n, 5); n += 1; collect_iolist(&x, out)?; }
+            fiber::work((n & 63) * 5);
             // The last tail can only be a binary.
             if matches!(l.rest(), Term::Int(_)) { return Err(()); }
             collect_iolist(l.rest(), out)
@@ -2600,6 +2633,10 @@ fn binary_search_bif(vm: &mut Vm, f: &str, args: &[Term]) -> Result<Term, Exc> {
         Term::Bin(b) if b.bit_len() % 8 == 0 => b,
         _ => return Err(vm.make_error("badarg")),
     };
+    if whole.bit_len() > MUCH && !fiber::inside() {
+        let name = match f { "split" => "split", "matches" => "matches", _ => "match" };
+        return fiber::long(vm, args, move |vm, args| binary_search_bif(vm, name, args));
+    }
     let data = whole.aligned();
     let (mut start, mut end) = (0, data.len());
     let mut global = f == "matches";
@@ -2631,15 +2668,17 @@ fn binary_search_bif(vm: &mut Vm, f: &str, args: &[Term]) -> Result<Term, Exc> {
             }
         }
     }
-    let mut out = Vec::new();
+    let mut out = list::Pile::default();
     let mut prev = 0;
     let bin = |from: usize, to: usize| Term::Bin(whole.part(from * 8, (to - from) * 8));
     while start < end {
+        let part = &data[start..end.min(start + (64 << 10))];
         let next = match &patterns[..] {
-            [pat] => data[start..end].iter().position(|b| *b == pat[0]),
-            _ => data[start..end].iter().position(|b| has(&first, *b)),
+            [pat] => part.iter().position(|b| *b == pat[0]),
+            _ => part.iter().position(|b| has(&first, *b)),
         };
-        match next { Some(n) => start += n, None => break }
+        fiber::work(20 + next.unwrap_or(part.len()) / 2);
+        match next { Some(n) => start += n, None => { start += part.len(); continue; } }
         let size = if single { 1 } else { patterns.iter().filter(|pat| data[start..end].starts_with(pat)).map(|p| p.len()).max().unwrap_or(0) };
         if size == 0 { start += 1; continue; }
         if f == "split" {
@@ -2657,10 +2696,25 @@ fn binary_search_bif(vm: &mut Vm, f: &str, args: &[Term]) -> Result<Term, Exc> {
     if f == "split" {
         if !trim_all || prev < data.len() { out.push(bin(prev, data.len())); }
         if trim {
-            while matches!(out.last(),Some(Term::Bin(b)) if b.bit_len() == 0) { out.pop(); }
+            while out.pop_if(|t| matches!(t, Term::Bin(b) if b.bit_len() == 0)) {}
         }
     }
-    Ok(Term::list(out))
+    Ok(out.list(Term::Nil))
+}
+
+/// `n` copies of some bytes, by parts.
+fn repeat(b: &[u8], n: usize) -> Vec<u8> {
+    let (size, part) = (b.len() * n, MUCH / 8);
+    let mut out = Vec::with_capacity(size);
+    while out.len() < b.len() { let at = out.len(); out.extend_from_slice(&b[at..b.len().min(at + part)]); fiber::work(part / 2); }
+    while out.len() < size {
+        // From the start, whole copies.
+        let from = out.len() % b.len();
+        let most = (out.len() - from).min(part).min(size - out.len());
+        out.extend_from_within(from..from + most);
+        fiber::work(part / 2);
+    }
+    out
 }
 
 fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
@@ -2717,6 +2771,10 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
         }
         // It serves to let go of a big binary of which this one is a part.
         ("copy", 1) => match &args[0] {
+            Term::Bin(b) if b.bit_len() % 8 == 0 && b.bit_len() > 8 * MUCH => fiber::long(vm, args, |_, args| {
+                let Term::Bin(b) = &args[0] else { unreachable!() };
+                Ok(Term::Bin(BinVal::from_bytes(repeat(&b.aligned(), 1))))
+            }),
             Term::Bin(b) if b.bit_len() % 8 == 0 => Ok(Term::Bin(BinVal::from_bytes(b.to_bytes_aligned()))),
             _ => Err(vm.make_error("badarg")),
         },
@@ -2725,6 +2783,12 @@ fn bif_binary(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> 
                 let src = b.aligned();
                 let room = src.len().checked_mul(*n as usize).is_some_and(|size| Vec::<u8>::new().try_reserve_exact(size).is_ok());
                 if !room { return Some(Err(vm.make_error("system_limit"))); }
+                if src.len() * *n as usize > MUCH {
+                    return Some(fiber::long(vm, args, |_, args| {
+                        let (Term::Bin(b), Term::Int(n)) = (&args[0], &args[1]) else { unreachable!() };
+                        Ok(Term::Bin(BinVal::from_bytes(repeat(&b.aligned(), *n as usize))))
+                    }));
+                }
                 Ok(Term::Bin(BinVal::from_bytes(src.repeat(*n as usize))))
             }
             _ => Err(vm.make_error("badarg")),
@@ -3255,6 +3319,21 @@ fn etf_options(vm: &Vm, t: &Term) -> Option<EtfOptions> {
 
 pub fn encode_etf(term: &Term, vm: &Vm) -> Vec<u8> { encode_etf_with(term, vm, EtfOptions::default()) }
 
+/// The bits of a binary that are too many for one turn.
+const MUCH: usize = 8 << 16;
+
+/// Whether a term has more than `left` parts.
+fn heavy(t: &Term, left: &mut usize) -> bool {
+    let mut one = |t: &Term| { if *left == 0 { return true; } *left -= 1; matches!(t, Term::Cons(_) | Term::Tuple(_) | Term::Map(_)) && heavy(t, left) };
+    match t {
+        Term::Cons(_) => t.cells().any(|x| one(&x)),
+        Term::Tuple(v) => v.iter().any(one),
+        Term::Map(m) => m.iter().any(|(k, v)| one(&k.0) || one(v)),
+        Term::Bin(b) => b.bit_len() > MUCH,
+        _ => false,
+    }
+}
+
 fn encode_etf_with(term: &Term, vm: &Vm, o: EtfOptions) -> Vec<u8> {
     let mut out = vec![131u8];
     if o.local { out.extend([121, 0, 0, 0, 0]); }
@@ -3286,6 +3365,7 @@ fn encode_etf_atom(a: AtomId, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
 }
 
 fn encode_etf_inner(term: &Term, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
+    if fiber::deep() { return fiber::there(|| encode_etf_inner(term, vm, o, out)); }
     let size = |out: &mut Vec<u8>, tag: u8, n: usize| { let [a, b, c, d] = (n as u32).to_be_bytes(); out.extend_from_slice(&[tag, a, b, c, d]); };
     match term {
         Term::Int(n) => match (u8::try_from(*n), i32::try_from(*n)) {
@@ -3311,16 +3391,19 @@ fn encode_etf_inner(term: &Term, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
             let (mut n, mut text, mut l) = (0usize, true, term.cells());
             for x in &mut l {
                 n += 1;
+                fiber::each(n, 1);
                 text &= matches!(*x, Term::Int(0..=255));
             }
             let text = text && n <= 65535 && l.at_end();
             if text { out.push(107); out.extend((n as u16).to_be_bytes()); } else { size(out, 108, n); } // STRING_EXT, LIST_EXT
-            for x in term.cells() { match *x { Term::Int(b) if text => out.push(b as u8), _ => encode_etf_inner(&x, vm, o, out) } }
+            for (i, x) in term.cells().enumerate() { fiber::each(i, 10); match *x { Term::Int(b) if text => out.push(b as u8), _ => encode_etf_inner(&x, vm, o, out) } }
+            fiber::work((n & 63) * 10);
             if !text { encode_etf_inner(l.rest(), vm, o, out); }
         }
         Term::Tuple(v) => {
             if v.len() <= 255 { out.extend_from_slice(&[104, v.len() as u8]); } else { size(out, 105, v.len()); } // SMALL_, LARGE_TUPLE_EXT
-            for e in v.iter() { encode_etf_inner(e, vm, o, out); }
+            for (i, e) in v.iter().enumerate() { fiber::each(i, 10); encode_etf_inner(e, vm, o, out); }
+            fiber::work((v.len() & 63) * 10);
         }
         Term::Bin(b) => {
             let bytes = b.aligned();
@@ -3329,7 +3412,8 @@ fn encode_etf_inner(term: &Term, vm: &Vm, o: EtfOptions, out: &mut Vec<u8>) {
         }
         Term::Map(m) => {
             size(out, 116, m.len()); // MAP_EXT
-            for (k, v) in m.iter() { encode_etf_inner(&k.0, vm, o, out); encode_etf_inner(v, vm, o, out); }
+            for (i, (k, v)) in m.iter().enumerate() { fiber::each(i, 30); encode_etf_inner(&k.0, vm, o, out); encode_etf_inner(v, vm, o, out); }
+            fiber::work((m.len() & 63) * 30);
         }
         Term::Pid(id) => {
             let (node, creation, id, serial) = vm.atoms.nodes.parts(*id);
@@ -3401,7 +3485,8 @@ fn encode_etf_bigint(bi: &BigInt, out: &mut Vec<u8>) {
 
 /// Decode a term. Also returns the number of bytes used.
 pub fn decode_etf(data: &[u8], atoms: &mut AtomTable) -> Result<(Term, usize), String> {
-    EtfReader { data, at: 0, atoms, modules: &[], safe: false }.read_all().ok_or_else(|| "invalid external term".into())
+    const NONE: &Vec<BeamModule> = &Vec::new();
+    EtfReader { data, at: 0, atoms, modules: NONE, safe: false }.read_all().ok_or_else(|| "invalid external term".into())
 }
 
 /// The same, with the modules of the funs in it.
@@ -3409,7 +3494,7 @@ fn decode_etf_with(data: &[u8], vm: &mut Vm) -> Option<(Term, usize)> {
     EtfReader { data, at: 0, atoms: &mut vm.atoms, modules: &vm.modules, safe: false }.read_all()
 }
 
-struct EtfReader<'a> { data: &'a [u8], at: usize, atoms: &'a mut AtomTable, modules: &'a [BeamModule], safe: bool }
+struct EtfReader<'a> { data: &'a [u8], at: usize, atoms: &'a mut AtomTable, modules: &'a Vec<BeamModule>, safe: bool }
 
 impl EtfReader<'_> {
     fn read_all(mut self) -> Option<(Term, usize)> {
@@ -3436,13 +3521,15 @@ impl EtfReader<'_> {
         // Every term takes at least one byte.
         if n > self.data.len() - self.at { return None; }
         let mut out = Vec::with_capacity(n.min(4096));
-        for _ in 0..n { out.push(self.next()?); }
+        for i in 0..n { fiber::each(i, 10); out.push(self.next()?); }
+        fiber::work((n & 63) * 10);
         Some(out)
     }
     fn tuple(&mut self, n: usize) -> Option<Term> {
         if n > self.data.len() - self.at { return None; }
         let mut all = Tuple::with(n, |_| Term::Nil);
-        for t in all.make_mut() { *t = self.next()?; }
+        for (i, t) in all.make_mut().iter_mut().enumerate() { fiber::each(i, 10); *t = self.next()?; }
+        fiber::work((n & 63) * 10);
         Some(Term::Tuple(all))
     }
     /// A term, with no call for the small integers.
@@ -3457,6 +3544,7 @@ impl EtfReader<'_> {
     fn atom(&mut self) -> Option<AtomId> { match self.term()? { Term::Atom(a) => Some(a), _ => None } }
 
     fn term(&mut self) -> Option<Term> {
+        if fiber::deep() { return fiber::there(|| self.term()); }
         Some(match self.byte()? {
             97 => Term::Int(self.byte()?.into()),
             98 => Term::Int((self.int()? as u32 as i32).into()),
@@ -3486,9 +3574,11 @@ impl EtfReader<'_> {
             107 => { let n = self.short()?; Term::text(self.bytes(n)?, Term::Nil) }
             108 => {
                 let n = self.int()?;
-                let items = self.terms(n)?;
-                let tail = self.term()?;
-                Term::list_with(items, tail)
+                if n > self.data.len() - self.at { return None; }
+                if n <= 4096 { let items = self.terms(n)?; let tail = self.term()?; return Some(Term::list_with(items, tail)); }
+                let mut items = list::Pile::default();
+                for i in 0..n { fiber::each(i, 10); items.push(self.next()?); }
+                items.list(self.term()?)
             }
             104 => { let n = self.byte()? as usize; self.tuple(n)? }
             105 => { let n = self.int()?; self.tuple(n)? }
@@ -3527,7 +3617,8 @@ impl EtfReader<'_> {
             116 => {
                 let n = self.int()?;
                 let mut m = TermMap::new();
-                for _ in 0..n {
+                for i in 0..n {
+                    fiber::each(i, 100);
                     let k = self.next()?;
                     let v = self.next()?;
                     if m.insert(OrdTerm(k), v).is_some() { return None; }
@@ -4041,7 +4132,10 @@ fn bif_re(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
             }
             _ => Err(vm.make_error("badarg")),
         },
-        ("run", 2 | 3) | ("internal_run", 4) => re_run(vm, args),
+        ("run", 2 | 3) | ("internal_run", 4) => match re_run(vm, args, true) {
+            Ok(None) => fiber::long(vm, args, |vm, args| re_run(vm, args, false).map(|t| t.unwrap())),
+            r => r.map(|t| t.unwrap()),
+        },
         _ => return None,
     })
 }
@@ -4050,7 +4144,9 @@ fn re_name_bytes(re: &regex::Regex, name: &str) -> Vec<u8> {
     if re.options.utf { name.as_bytes().to_vec() } else { name.chars().map(|c| c as u8).collect() }
 }
 
-fn re_run(vm: &mut Vm, args: &[Term]) -> Result<Term, Exc> {
+/// `quick` is to try it with a short text and a few steps. None: it needs more.
+fn re_run(vm: &mut Vm, args: &[Term], quick: bool) -> Result<Option<Term>, Exc> {
+    if quick && !matches!(&args[0], Term::Bin(b) if b.bit_len() < 8 << 12) { return Ok(None); }
     let Some(o) = re_options(vm, args.get(2).unwrap_or(&Term::Nil)).filter(|o| !o.export) else { return Err(vm.error_cause("badarg", "badopt")) };
     let error = |vm: &mut Vm, reason: Term| Term::tuple(vec![Term::Atom(vm.intern("error")), reason]);
     let re = if let Term::Tuple(_) = &args[1] {
@@ -4063,7 +4159,7 @@ fn re_run(vm: &mut Vm, args: &[Term]) -> Result<Term, Exc> {
         let Some(pattern) = re_text(&args[1], o.compile.utf) else { return Err(vm.make_error("badarg")) };
         match re_compile(vm, pattern, &o.compile) {
             Ok(re) => re,
-            Err(e) if o.report_errors => { let e = Term::tuple(vec![Term::Atom(vm.intern("compile")), e]); return Ok(error(vm, e)); }
+            Err(e) if o.report_errors => { let e = Term::tuple(vec![Term::Atom(vm.intern("compile")), e]); return Ok(Some(error(vm, e))); }
             Err(_) => return Err(vm.make_error("badarg")),
         }
     };
@@ -4075,10 +4171,14 @@ fn re_run(vm: &mut Vm, args: &[Term]) -> Result<Term, Exc> {
         text => match re_text(text, utf) { Some(bytes) => bytes.into(), None => return Err(vm.make_error("badarg")) },
     };
     if o.offset > subject.len() || utf && subject.get(o.offset).is_some_and(|b| b & 0xc0 == 0x80) { return Err(vm.make_error("badarg")); }
-    let caps = match re.run(&subject, o.offset, o.run) {
+    let mut options = o.run;
+    let quick = quick && options.match_limit.is_none();
+    if quick { options.match_limit = Some(5000); }
+    let caps = match re.run(&subject, o.offset, options) {
         Ok(Some(caps)) => caps,
-        Err(()) if o.report_errors => { let limit = Term::Atom(vm.intern("match_limit")); return Ok(error(vm, limit)); }
-        _ => return Ok(Term::Atom(vm.intern("nomatch"))),
+        Err(()) if quick => return Ok(None),
+        Err(()) if o.report_errors => { let limit = Term::Atom(vm.intern("match_limit")); return Ok(Some(error(vm, limit))); }
+        _ => return Ok(Some(Term::Atom(vm.intern("nomatch")))),
     };
     let matched = caps.iter().rposition(Option::is_some).unwrap_or(0) + 1;
     let by_name = |name: &str| {
@@ -4091,8 +4191,8 @@ fn re_run(vm: &mut Vm, args: &[Term]) -> Result<Term, Exc> {
             "all" => caps[..matched].to_vec(),
             "all_but_first" => caps[1..matched].to_vec(),
             "first" => vec![caps[0]],
-            "none" => return Ok(Term::Atom(vm.intern("match"))),
-            "all_names" if re.names.is_empty() => return Ok(Term::Atom(vm.intern("match"))),
+            "none" => return Ok(Some(Term::Atom(vm.intern("match")))),
+            "all_names" if re.names.is_empty() => return Ok(Some(Term::Atom(vm.intern("match")))),
             "all_names" => {
                 let mut names: Vec<&String> = re.names.iter().map(|n| &n.0).collect();
                 names.dedup();
@@ -4102,7 +4202,7 @@ fn re_run(vm: &mut Vm, args: &[Term]) -> Result<Term, Exc> {
         }
     } else {
         let mut picked = vec![];
-        if matches!(what, Term::Nil) { return Ok(Term::Atom(vm.intern("match"))); }
+        if matches!(what, Term::Nil) { return Ok(Some(Term::Atom(vm.intern("match")))); }
         for item in what.to_vec().unwrap_or(vec![Term::Float(0.0)]) {
             picked.push(match &item {
                 Term::Int(n) if *n >= 0 => caps.get(*n as usize).copied().flatten(),
@@ -4127,7 +4227,7 @@ fn re_run(vm: &mut Vm, args: &[Term]) -> Result<Term, Exc> {
             else { Term::text(text, Term::Nil) }
         }
     }).collect();
-    Ok(Term::tuple(vec![Term::Atom(vm.intern("match")), Term::list(captured)]))
+    Ok(Some(Term::tuple(vec![Term::Atom(vm.intern("match")), Term::list(captured)])))
 }
 
 fn bif_records(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
@@ -6157,6 +6257,7 @@ pub mod zlib_nif {
             let data = &io.input[from..io.pos];
             if self.wrap == 1 { self.check = adler32(self.check, data); } else if self.wrap == 2 { self.check = crc32(self.check, data); }
             self.total_in = self.total_in.wrapping_add(data.len() as u32);
+            fiber::work(data.len() * 20);
             from..io.pos
         }
 
@@ -6910,6 +7011,7 @@ pub mod zlib_nif {
                     let limit = start.saturating_add(room);
                     let history = start.min(self.w_size);
                     loop {
+                        fiber::work(8);
                         let at = self.window.len();
                         if self.copy.0 > 0 {
                             let (n, dist) = (self.copy.0.min(limit - at), self.copy.1);
@@ -7059,6 +7161,7 @@ pub mod ets {
         fn visit(&self, limits: Limits, back: bool, _: &[&Pattern], _: u64, f: &mut dyn FnMut(&[Term]) -> bool) {
             let at = |k: Option<&Term>| k.map_or(Bound::Unbounded, |k| Bound::Included(self.key(k)));
             let mut range = self.rows.range((at(limits.0), at(limits.1)));
+            let f = &mut |rows: &[Term]| { fiber::work(30); f(rows) };
             if back { range.rev().all(|(_, r)| f(r)); } else { range.all(|(_, r)| f(r)); }
         }
         fn words(&self) -> usize { self.rows.values().flatten().map(|r| 4 + term_words(r)).sum() }
@@ -7753,6 +7856,7 @@ pub mod ets {
                 let mut rows = vec![];
                 let (first, last) = (limits.0.map_or(Bound::Unbounded, Bound::Included), limits.1.map_or(Bound::Unbounded, Bound::Included));
                 for slot in self.range(first, last, back) {
+                    fiber::work(30);
                     let go = if let Some(r) = slot.ready() { f(&r.rows) } else {
                         let (n, mut r) = slot.packed_rows();
                         if n == 1 && !patterns.iter().any(|p| { let mut r = r; r.may_match(p) }) { continue; }
@@ -8104,6 +8208,7 @@ pub mod ets {
 
     /// The tables of a process that exits go to their heirs or disappear.
     pub fn owner_exited(vm: &mut Vm, pid: u64) {
+        if !vm.fibers.is_empty() { free_table(vm, "internal_request_all", &[]); }
         for tab in vm.ets_tables.values_mut() { tab.fixed.1.retain(|p| *p != pid); }
         let mut owned: Vec<u64> = vm.ets_tables.iter().filter(|(_, t)| t.owner == pid).map(|(id, _)| *id).collect();
         owned.sort_unstable();
@@ -8283,7 +8388,38 @@ pub mod ets {
         dispatch(vm, proc_idx, f, args).transpose()
     }
 
+    /// The rows that are too many for one turn, and the functions that go through all of them.
+    const MANY: usize = 1000;
+    const LONG: [&str; 7] = ["select", "select_reverse", "match", "match_object", "select_count", "internal_select_delete", "select_replace"];
+
+    /// A function that stopped has its table, and does all that is left if another process wants to use the table. So what it
+    /// does is still seen as one thing.
+    #[cold]
+    fn free_table(vm: &mut Vm, f: &str, args: &[Term]) {
+        let t = match args.first() { Some(Term::Tuple(c)) => c.first(), t => t };
+        let id = match t { Some(Term::Ref(id)) => Some(*id), Some(Term::Atom(name)) => vm.ets_by_name.get(name).copied(), _ => None };
+        for i in 0..vm.fibers.len() {
+            let table = vm.fibers[i].table;
+            if table.is_some() && (table == id || f == "internal_request_all") { vm.finish_fiber(i); }
+        }
+    }
+
+    fn insert_long(vm: &mut Vm, id: u64, f: &str, rows: &Term) -> Result<Term, Exc> {
+        let mut tab = vm.ets_tables.remove(&id).unwrap();
+        fiber::takes(Some(id));
+        let (mut valid, mut new) = (true, true);
+        for row in rows.cells() {
+            fiber::work(20);
+            match tab.key_of(&row) { Some(k) => new &= f == "insert" || !tab.rows.has(k), None => { valid = false; break; } }
+        }
+        if valid && new { for row in rows.cells() { tab.insert((*row).clone()); fiber::work(300); } }
+        fiber::takes(None);
+        vm.ets_tables.insert(id, tab);
+        if valid { Ok(Term::Atom(if new { atom::TRUE } else { atom::FALSE })) } else { Err(vm.make_error("badarg")) }
+    }
+
     fn dispatch(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Result<Option<Term>, Exc> {
+        if !vm.fibers.is_empty() { free_table(vm, f, args); }
         let me = vm.procs[proc_idx].pid;
         let badarg = |vm: &mut Vm| Err(vm.make_error("badarg"));
         let yes = Term::Atom(atom::TRUE);
@@ -8365,6 +8501,10 @@ pub mod ets {
         macro_rules! table { () => { vm.ets_tables.get_mut(&id).unwrap() }; }
         Ok(Some(match (f, &args[1..]) {
             ("insert" | "insert_new", [rows]) => {
+                if list::length(rows).is_some_and(|n| n > MANY) && !fiber::inside() {
+                    let name = if f == "insert" { "insert" } else { "insert_new" };
+                    return fiber::long(vm, args, move |vm, args| insert_long(vm, id, name, &args[1])).map(Some);
+                }
                 let tab = table!();
                 let rows = if matches!(rows, Term::Tuple(_)) { Some(vec![rows.clone()]) } else { rows.to_vec() };
                 let Some(rows) = rows.filter(|r| r.iter().all(|r| tab.key_of(r).is_some())) else { return badarg(vm) };
@@ -8433,37 +8573,47 @@ pub mod ets {
             }
             ("select" | "select_reverse" | "match" | "match_object", [what, limit]) => select_limit(vm, proc_idx, f, t, what, limit, None)?,
             ("select" | "select_reverse" | "match" | "match_object" | "select_count" | "internal_select_delete" | "select_replace", [what]) => {
+                if table!().rows.keys() > MANY && !fiber::inside() {
+                    let name = LONG.iter().find(|n| **n == f).unwrap();
+                    return fiber::long(vm, args, move |vm, args| dispatch(vm, proc_idx, name, args).map(|r| r.unwrap())).map(Some);
+                }
                 let spec = specification(vm, f, what)?;
                 if f == "select_replace" && table!().kind == Kind::Bag { return Err(vm.error_cause("badarg", "table_type")); }
                 let mut tab = vm.ets_tables.remove(&id).unwrap();
+                fiber::takes(Some(id));
                 let back = f == "select_reverse" && tab.kind == Kind::OrderedSet;
-                let (mut found, mut count) = (vec![], 0);
+                let (mut found, mut all, mut count) = (vec![], list::Pile::default(), 0);
                 let is_true = |t: &Term| matches!(t, Term::Atom(atom::TRUE));
                 let keep_row = f.starts_with("internal") || f == "select_replace";
                 traverse(vm, proc_idx, &tab, &spec, None, back, usize::MAX, keep_row, &mut |row, r| {
-                    if f == "select_count" { count += is_true(&r) as usize; } else { found.push((if keep_row { row.clone() } else { Term::Nil }, r)); }
+                    if f == "select_count" { count += is_true(&r) as usize; } else if f == "internal_select_delete" { if is_true(&r) { all.push(row.clone()); } } else if keep_row { found.push((row.clone(), r)); } else { all.push(r); }
                 });
                 let result = match f {
                     "select_count" => guard_int(count),
                     "internal_select_delete" => {
-                        found.retain(|(_, r)| is_true(r));
-                        for (row, _) in &found {
+                        let mut n = 0;
+                        for row in all.parts().flatten() {
+                            let row = &row;
+                            n += 1;
+                            fiber::work(300);
                             let key = tab.key_of(row).unwrap();
                             if tab.set() { tab.remove(key); } else { tab.edit(key, &mut |rows| { rows.remove(rows.iter().position(|r| term_eq_exact(r, row)).unwrap()); }); }
                         }
-                        guard_int(found.len())
+                        guard_int(n)
                     }
                     "select_replace" => {
                         let same = |(old, new): &(Term, Term)| tab.key_of(new).is_some_and(|k| term_cmp(k, tab.key_of(old).unwrap(), tab.kind != Kind::OrderedSet).is_eq());
                         if found.iter().all(same) {
                             for (old, new) in &found {
+                                fiber::work(300);
                                 tab.edit(tab.key_of(old).unwrap(), &mut |rows| { let at = rows.iter().position(|r| term_eq_exact(r, old)).unwrap(); rows[at] = new.clone(); });
                             }
                             guard_int(found.len())
                         } else { None }
                     }
-                    _ => Some(Term::list(found.into_iter().map(|(_, r)| r).collect())),
+                    _ => Some(all.list(Term::Nil)),
                 };
+                fiber::takes(None);
                 vm.ets_tables.insert(id, tab);
                 match result { Some(r) => r, None => return badarg(vm) }
             }
@@ -13073,6 +13223,7 @@ pub mod tty_nif {
 // behind OTP's re module. A pattern becomes a small program run by a
 // backtracking matcher that keeps its choices on an explicit stack.
 pub mod regex {
+    use crate::fiber;
     use std::collections::HashMap;
     use std::rc::Rc;
     use std::sync::OnceLock;
@@ -14232,11 +14383,17 @@ k[tCd[18C4[9C7[2Ce[6C4a[6zY5[k8C4[hC3[dC3[3bC4[2nC6[cC4[Cf[cC4[1kC8[aC6[14C8[uC2
             loop {
                 if !anchored {
                     if let Some(first) = &self.first {
-                        match subject[start..].iter().position(|b| first[*b as usize]) { Some(n) => start += n, None => return Ok(None) }
+                        loop {
+                            let part = &subject[start..subject.len().min(start + (64 << 10))];
+                            let next = part.iter().position(|b| first[*b as usize]);
+                            fiber::work(next.unwrap_or(part.len()));
+                            match next { Some(n) => { start += n; break; } None if part.is_empty() => return Ok(None), None => start += part.len() }
+                        }
                         if self.options.utf { while start < subject.len() && subject[start] & 0xc0 == 0x80 { start += 1; } }
                     }
                 }
                 if self.options.firstline && (offset..start).any(|i| m.newline_at(i).is_some()) { return Ok(None); }
+                fiber::work(20);
                 m.start = start;
                 m.caps.fill(usize::MAX);
                 m.loops.fill((0, usize::MAX));
@@ -14375,6 +14532,7 @@ k[tCd[18C4[9C7[2Ce[6C4a[6zY5[k8C4[hC3[dC3[3bC4[2nC6[cC4[Cf[cC4[1kC8[aC6[14C8[uC2
         /// Go back to the latest choice above `base`.
         fn retry(&mut self, base: usize) -> Option<(usize, usize)> {
             while self.stack.len() > base {
+                fiber::work(8);
                 match self.stack.pop().unwrap() {
                     Choice::Try(pc, pos, frame) => { self.frame = frame; return Some((pc, pos)); }
                     Choice::Shrink(pc, low, pos, frame) => {
@@ -14466,7 +14624,7 @@ k[tCd[18C4[9C7[2Ce[6C4a[6zY5[k8C4[hC3[dC3[3bC4[2nC6[cC4[Cf[cC4[1kC8[aC6[14C8[uC2
                                     self.stack.push(Choice::Grow(pc, pos, if *max == INFINITE { INFINITE } else { max - n }, self.frame.clone()));
                                 } else {
                                     let low = pos;
-                                    while n < *max { let Some(p) = self.one(one, pos) else { break }; pos = p; n = n.saturating_add(1); }
+                                    while n < *max { if n & 1023 == 1023 { fiber::work(2048); } let Some(p) = self.one(one, pos) else { break }; pos = p; n = n.saturating_add(1); }
                                     if pos > low && *greed == Greed::Greedy { self.stack.push(Choice::Shrink(pc + 1, low, pos, self.frame.clone())); }
                                 }
                             }
