@@ -134,7 +134,7 @@ A lista completa está no [guia de uso](docs/USO.md#limites-conhecidos), e um [c
 | Começar | [Guia de uso](docs/USO.md) · [A linguagem `.ks`](docs/SINTAX_SUGAR.md) · [Bibliotecas e versões](docs/DEPENDENCIAS.md) |
 | Sites e rede | [Flash](docs/FLASH.md) · [Templates](docs/TEMPLATES.md) · [HTTP/2](docs/HTTP2.md) · [gRPC](docs/GRPC.md) · [JSON-RPC](docs/RPC.md) · [Números](docs/REDE.md) |
 | Tipos | [Tipos e avisos](docs/TIPOS.md) · [Tipos com condição](docs/REFINAMENTOS.md) |
-| Bibliotecas | [Controladores](docs/RECONCILE.md) · [Fluxos](docs/STREAM.md) · [Avisos de arquivos](docs/EVENTOS.md) · [Servidor de DNS](docs/DNS.md) · [Programas isolados](docs/PLANO.md) · [Gramáticas](docs/GRAMATICA.md) · [Cabeçalhos binários](docs/PROTO.md) |
+| Bibliotecas | [Controladores](docs/RECONCILE.md) · [Fluxos](docs/STREAM.md) · [Avisos de arquivos](docs/EVENTOS.md) · [Servidor de DNS](docs/DNS.md) · [Serviço do Linux](docs/SERVICO.md) · [Certificados](docs/CERTIFICADOS.md) · [Programas isolados](docs/PLANO.md) · [Gramáticas](docs/GRAMATICA.md) · [Cabeçalhos binários](docs/PROTO.md) |
 | Por dentro | [Arquitetura](docs/ARQUITETURA.md) · [Desenvolver o Kylix](docs/DESENVOLVIMENTO.md) · [O executável](docs/EXECUTAVEL.md) · [Listas](docs/LISTAS.md) |
 
 ## Licenças
