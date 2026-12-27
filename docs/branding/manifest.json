@@ -1,0 +1,552 @@
+[
+  {
+    "path": "docs/branding/ASSETS.md",
+    "bytes": 857,
+    "sha256": "b672a5e2826197b0dfe3f0294ab9d583dee553a62593981fc5ae5236fcb34eeb"
+  },
+  {
+    "path": "docs/branding/BRAND_GUIDELINES.md",
+    "bytes": 1415,
+    "sha256": "42854218ff6ca9522e8bfe2b75cb454bf6e60c18f69dfc820c077a48a9e24f4c"
+  },
+  {
+    "path": "docs/branding/CHANGELOG.md",
+    "bytes": 151,
+    "sha256": "7a0c8bc88792d195e4317c63fa21899419976bf917f4c2055be549899db06657"
+  },
+  {
+    "path": "docs/branding/README.md",
+    "bytes": 391,
+    "sha256": "c524bdf6731a0665c573df83ad87d978b629411bd701f9273176a64efb5157bd"
+  },
+  {
+    "path": "docs/branding/kaptain/README.md",
+    "bytes": 200,
+    "sha256": "fb44b9ad2888c2b13007d9d6b88d1cbbf1507f8e6d731a407ead605ccf366ce3"
+  },
+  {
+    "path": "docs/branding/kaptain/icons/apple-touch-icon.png",
+    "bytes": 11360,
+    "sha256": "cc8bab84ede7aed6cd9ec9e5be2cfe1ba41e9e3e5c0a36640aeb63392ccb8468"
+  },
+  {
+    "path": "docs/branding/kaptain/icons/favicon.ico",
+    "bytes": 23656,
+    "sha256": "c91977758d1d1ce5e3132662249ad07ad5db446ac8048b41b8a80ea1962d8355"
+  },
+  {
+    "path": "docs/branding/kaptain/icons/favicon.svg",
+    "bytes": 1330,
+    "sha256": "32811aa862002dedb43d74325825d00994eccdaada3b9e14d4f56dcaa817cd13"
+  },
+  {
+    "path": "docs/branding/kaptain/icons/icon-16.png",
+    "bytes": 758,
+    "sha256": "4136934e3aa143aca67a2dfce9fed083fb5cdcb2a1746c1a9aa3469f4f307d30"
+  },
+  {
+    "path": "docs/branding/kaptain/icons/icon-192.png",
+    "bytes": 12170,
+    "sha256": "35a14741089eb58487a8a411b054516bd02648f776d98ebd1870e892f7245497"
+  },
+  {
+    "path": "docs/branding/kaptain/icons/icon-256.png",
+    "bytes": 16143,
+    "sha256": "c491975eb8c441cb5cf21b018133e4e97f0e7cf317370ad4dc2b16c131f8ef72"
+  },
+  {
+    "path": "docs/branding/kaptain/icons/icon-32.png",
+    "bytes": 1709,
+    "sha256": "f32e4f09d7d3ccb4078f7cc3c45dfb9044787f5408ac463291696c5f92ae4b16"
+  },
+  {
+    "path": "docs/branding/kaptain/icons/icon-512.png",
+    "bytes": 32561,
+    "sha256": "35b26bcfabb873aadf0aee56b9e502151f0a1e89abb1a98d9c39b2a465386056"
+  },
+  {
+    "path": "docs/branding/kaptain/icons/icon-64.png",
+    "bytes": 3873,
+    "sha256": "2b41a27d707c0f82f37a57fe885f13fbd1427f5e2062b6682e4104f1f940ac96"
+  },
+  {
+    "path": "docs/branding/kaptain/signature/logo-1024-upscaled.webp",
+    "bytes": 84582,
+    "sha256": "504a7a3bde8d31fec879e84b1d15e361d57f7cd28795cba8294d58d4a1e90788"
+  },
+  {
+    "path": "docs/branding/kaptain/signature/logo-2048-upscaled.webp",
+    "bytes": 199716,
+    "sha256": "147a087de62799f68465b786973b4cdcc9ad0f98968798d08c7a9dc9502c0465"
+  },
+  {
+    "path": "docs/branding/kaptain/signature/logo-4096-upscaled.webp",
+    "bytes": 497478,
+    "sha256": "f943b20b74bf707863c2993f7b6c7fa04ca378ea1d9cafd5daa77dded309f7e0"
+  },
+  {
+    "path": "docs/branding/kaptain/signature/logo.jpg",
+    "bytes": 100704,
+    "sha256": "d23193f95165f362089580cf999937b5516cdb8ce7c9efe2e2ec5179447d7212"
+  },
+  {
+    "path": "docs/branding/kaptain/signature/logo.png",
+    "bytes": 465779,
+    "sha256": "1069873db727e8777b9cbd1fa6d2779cef2e0a270dc2f89fcabe4d021bef2b5d"
+  },
+  {
+    "path": "docs/branding/kaptain/signature/logo.webp",
+    "bytes": 56148,
+    "sha256": "5510467936bc67715eab730ed12571ad2fd236abff62b609264e58358b0bfd78"
+  },
+  {
+    "path": "docs/branding/kaptain/social/github-preview.png",
+    "bytes": 486817,
+    "sha256": "6713250fd1e78274b82a28840e752fa10d6ded5c43b757266b75dfc63ab3f97a"
+  },
+  {
+    "path": "docs/branding/kaptain/transparent/logo-1024.png",
+    "bytes": 50593,
+    "sha256": "55f4b8c2c9bcb34a593d7d7b618b2267b15d9301fdf820b9bd8c81b0a55f56c6"
+  },
+  {
+    "path": "docs/branding/kaptain/transparent/logo-2048.png",
+    "bytes": 110009,
+    "sha256": "59ec292457d0c8997e9d3a063f81b3cb642549668cd21ba41150a80752ecbdb2"
+  },
+  {
+    "path": "docs/branding/kaptain/transparent/logo-512.png",
+    "bytes": 24482,
+    "sha256": "6cf98400efb6e56b22aa1770618854d6441dbc5d40be6762cd02ecf6a517f240"
+  },
+  {
+    "path": "docs/branding/kaptain/vector/logo-horizontal.svg",
+    "bytes": 3913,
+    "sha256": "373557d446327b670295321883985192d9664a4484e9def2d23ce8cac7db3efe"
+  },
+  {
+    "path": "docs/branding/kaptain/vector/logo.svg",
+    "bytes": 3943,
+    "sha256": "f3cb3834ee31a4f96545e2f88fcd5dec17d897e2c6468027ca1a701ad9d859e9"
+  },
+  {
+    "path": "docs/branding/kaptain/vector/monochrome-black.svg",
+    "bytes": 3943,
+    "sha256": "d8006172cac1702e3642bdda80083e9c2da6b01d741958a26197513cf4125f05"
+  },
+  {
+    "path": "docs/branding/kaptain/vector/monochrome-white.svg",
+    "bytes": 3943,
+    "sha256": "1d74fdc249ef0ec079265941fa0717b1a4e998b54f3e1096259d58a9b8031361"
+  },
+  {
+    "path": "docs/branding/kaptain/vector/symbol.svg",
+    "bytes": 1330,
+    "sha256": "32811aa862002dedb43d74325825d00994eccdaada3b9e14d4f56dcaa817cd13"
+  },
+  {
+    "path": "docs/branding/klink/README.md",
+    "bytes": 197,
+    "sha256": "78f29ffd23776d76795c35244dd314db56ad17bf41497ffaa5cd4ef3a02c9e03"
+  },
+  {
+    "path": "docs/branding/klink/icons/apple-touch-icon.png",
+    "bytes": 9175,
+    "sha256": "34473c358d06f20484c71a9135cb7a7156f937470ca190dc1d152d393d3c7348"
+  },
+  {
+    "path": "docs/branding/klink/icons/favicon.ico",
+    "bytes": 19880,
+    "sha256": "79bb86db51a13423d26ab788a884372fc22bedc02301e93f26bcaf113b0a81ba"
+  },
+  {
+    "path": "docs/branding/klink/icons/favicon.svg",
+    "bytes": 669,
+    "sha256": "594803f41ce7603ea8bf14319595446b6d309bf4f4c092f9a763c0d64253f8f7"
+  },
+  {
+    "path": "docs/branding/klink/icons/icon-16.png",
+    "bytes": 700,
+    "sha256": "11401360d9714ef7ca20f745298f3b9916113c1eca525a80c90b26cbc11ac571"
+  },
+  {
+    "path": "docs/branding/klink/icons/icon-192.png",
+    "bytes": 9896,
+    "sha256": "3ead3e2a9b030e3d0abd57292340398d4f50ec85f014a68c50d76d8f68465f6f"
+  },
+  {
+    "path": "docs/branding/klink/icons/icon-256.png",
+    "bytes": 13058,
+    "sha256": "c9bf088af24648f35c2ed767c539ae34d3e3a9cb160373d95d3327a076fba0be"
+  },
+  {
+    "path": "docs/branding/klink/icons/icon-32.png",
+    "bytes": 1494,
+    "sha256": "5863f3248b8839c621800c3659b9395f99c468750b1c2a18a6e985384bbff3a6"
+  },
+  {
+    "path": "docs/branding/klink/icons/icon-512.png",
+    "bytes": 27303,
+    "sha256": "5b382cf214722adb494e104661fe4316cbc46b9a30e240b8aade967feb06cdc7"
+  },
+  {
+    "path": "docs/branding/klink/icons/icon-64.png",
+    "bytes": 3291,
+    "sha256": "dd0ea544c9badbbffb26e141c8d22f9100c652e5fc4c9b9e4295a34832a9ecb8"
+  },
+  {
+    "path": "docs/branding/klink/signature/logo-1024-upscaled.webp",
+    "bytes": 81472,
+    "sha256": "a77cab6adddd82a2443ef00b469a18d9e33405e05a6717a7e831e6b681c95181"
+  },
+  {
+    "path": "docs/branding/klink/signature/logo-2048-upscaled.webp",
+    "bytes": 193898,
+    "sha256": "e93e97c8b00c64304eefd3fce91e1c3cfa62792e9c932fc2697cf46e7bb203be"
+  },
+  {
+    "path": "docs/branding/klink/signature/logo-4096-upscaled.webp",
+    "bytes": 489054,
+    "sha256": "6435e34aeceba3d4eb392c79209f72d3d4cb9202ec3abf103951538575b36446"
+  },
+  {
+    "path": "docs/branding/klink/signature/logo.jpg",
+    "bytes": 98949,
+    "sha256": "e8139687eb29605f06a3aa1e2215a1741a593c25b9e7645bb4aeb3ba4c300a5c"
+  },
+  {
+    "path": "docs/branding/klink/signature/logo.png",
+    "bytes": 465696,
+    "sha256": "65a3496e07c4ac010e1ad27598edcba2863388788587e224c9fc0164a612b987"
+  },
+  {
+    "path": "docs/branding/klink/signature/logo.webp",
+    "bytes": 54086,
+    "sha256": "757779467689d51a4ecc37ae090c1748d6544349853d355d2d35fdcd21d72b33"
+  },
+  {
+    "path": "docs/branding/klink/social/github-preview.png",
+    "bytes": 486380,
+    "sha256": "71683e384f555f37232cf1320aa1f62626c9e24b0c0e38dbacc519c9e29b8842"
+  },
+  {
+    "path": "docs/branding/klink/transparent/logo-1024.png",
+    "bytes": 41295,
+    "sha256": "1e75e9bd1358fe99f1b723dbe1d4125eaf01ae61e97f2600edd8bcb5dfb728a7"
+  },
+  {
+    "path": "docs/branding/klink/transparent/logo-2048.png",
+    "bytes": 91737,
+    "sha256": "075c9fd5c6e0cd1c7cc36d1bd92e650692e04020b120dbcea47b9e13f7c8c4b7"
+  },
+  {
+    "path": "docs/branding/klink/transparent/logo-512.png",
+    "bytes": 19831,
+    "sha256": "07f24fc1ddca2853f9e01c1d123e98f67b6d7583abcdb66963827e4e75092ef3"
+  },
+  {
+    "path": "docs/branding/klink/vector/logo-horizontal.svg",
+    "bytes": 2423,
+    "sha256": "57af5322ef5865d83394d9870b7a54ece9f53bd2856056a8bdad884a10ee7943"
+  },
+  {
+    "path": "docs/branding/klink/vector/logo.svg",
+    "bytes": 2450,
+    "sha256": "85314e2b7450dcac030baf3372c6797d0b48f864ec106bc1aed486d66d917285"
+  },
+  {
+    "path": "docs/branding/klink/vector/monochrome-black.svg",
+    "bytes": 2450,
+    "sha256": "932b57968fb3f9dca652f672adcf5284126808b80e031e6d3ea7356d372149a9"
+  },
+  {
+    "path": "docs/branding/klink/vector/monochrome-white.svg",
+    "bytes": 2450,
+    "sha256": "e4be8543404e18bbc380a28faa7ed4b86fa7959cc19f13251294b0bf5a0442cb"
+  },
+  {
+    "path": "docs/branding/klink/vector/symbol.svg",
+    "bytes": 669,
+    "sha256": "594803f41ce7603ea8bf14319595446b6d309bf4f4c092f9a763c0d64253f8f7"
+  },
+  {
+    "path": "docs/branding/kproxy/README.md",
+    "bytes": 199,
+    "sha256": "574a4c9ffaa049396d38a6d0b2b72dbdf9aa60b55894bd160db1f7b3e0d50125"
+  },
+  {
+    "path": "docs/branding/kproxy/icons/apple-touch-icon.png",
+    "bytes": 8972,
+    "sha256": "da7a681e3467f8bc0dfc8f13b77c787f0606d25a9fe37cc9464808037e9ec831"
+  },
+  {
+    "path": "docs/branding/kproxy/icons/favicon.ico",
+    "bytes": 18781,
+    "sha256": "c5eec1b625c706b6b358e80428541652864c672ba7b41ac40587628092aeee6b"
+  },
+  {
+    "path": "docs/branding/kproxy/icons/favicon.svg",
+    "bytes": 588,
+    "sha256": "0fd0a7ea63f34b1705388c8761633758d292a5d1e8689fe020c375236e65ad39"
+  },
+  {
+    "path": "docs/branding/kproxy/icons/icon-16.png",
+    "bytes": 676,
+    "sha256": "4203f7cf680599797e03e609fc62050ecee163802b80789e13c66b7acad7ac9d"
+  },
+  {
+    "path": "docs/branding/kproxy/icons/icon-192.png",
+    "bytes": 9153,
+    "sha256": "5d6e5b390787ab67e69177a376f59f0853d29585623eb448aa437821670bcd22"
+  },
+  {
+    "path": "docs/branding/kproxy/icons/icon-256.png",
+    "bytes": 12086,
+    "sha256": "4f6a849d895688d82e0eb742178d05f92f743954b0b08fd359e0764fc93e57ef"
+  },
+  {
+    "path": "docs/branding/kproxy/icons/icon-32.png",
+    "bytes": 1412,
+    "sha256": "c8f3d9da8b57133e24f371fa83b2870efba82c405a5ce195c7ae46792d735b8b"
+  },
+  {
+    "path": "docs/branding/kproxy/icons/icon-512.png",
+    "bytes": 25479,
+    "sha256": "8244b769c0ad49052bdebd268324a413a172350ab680f88fc5850eba165baad1"
+  },
+  {
+    "path": "docs/branding/kproxy/icons/icon-64.png",
+    "bytes": 2994,
+    "sha256": "84e2e3bc671096cc252e0abef84bd90335b91f24d338067b7d8a35ef263bae75"
+  },
+  {
+    "path": "docs/branding/kproxy/signature/logo-1024-upscaled.webp",
+    "bytes": 81562,
+    "sha256": "1384162f62e1696552d7d70980d55a7593a6d45347d0cd7b7b8b11037f541101"
+  },
+  {
+    "path": "docs/branding/kproxy/signature/logo-2048-upscaled.webp",
+    "bytes": 194388,
+    "sha256": "2ca5764cc04447245f4e37bb5d3b9d258c6f5bd3db70d74e4cb317c981408bdf"
+  },
+  {
+    "path": "docs/branding/kproxy/signature/logo-4096-upscaled.webp",
+    "bytes": 490464,
+    "sha256": "7fd5b6989537144d89f43d453be2936bcc5fdb19a30e982a2965ea6c292fc528"
+  },
+  {
+    "path": "docs/branding/kproxy/signature/logo.jpg",
+    "bytes": 96637,
+    "sha256": "951579f7be0c07b58caaf41ac4a529f965897b0079eeb869920f0596200d1d74"
+  },
+  {
+    "path": "docs/branding/kproxy/signature/logo.png",
+    "bytes": 459038,
+    "sha256": "14f8ff6414eec0df6c678f13f2b089498fe356985e3e4f053771f21c5706c7f1"
+  },
+  {
+    "path": "docs/branding/kproxy/signature/logo.webp",
+    "bytes": 52444,
+    "sha256": "cb832faa91a4e758cb23d924ba84973bb574c9535bc46f773bcc7d6b161638c1"
+  },
+  {
+    "path": "docs/branding/kproxy/social/github-preview.png",
+    "bytes": 480763,
+    "sha256": "0f7eb9131250a706ef688947fa9124d853e10f01bf85a04ffac69692cdf66227"
+  },
+  {
+    "path": "docs/branding/kproxy/transparent/logo-1024.png",
+    "bytes": 48046,
+    "sha256": "e4a986c546806b32dc2d1b8c96e7dd0b2f2d7e2a6502d2287a89c6301feea3dc"
+  },
+  {
+    "path": "docs/branding/kproxy/transparent/logo-2048.png",
+    "bytes": 105648,
+    "sha256": "c6ff8f0b808ba4fad7918560ad230fc53a09ab91b5aa73b6f5f1f0953dea7b6b"
+  },
+  {
+    "path": "docs/branding/kproxy/transparent/logo-512.png",
+    "bytes": 22831,
+    "sha256": "b880c6f31f715499bc055489a2b824b8c93b8062ed7d2fca60d68b0d1fc49dad"
+  },
+  {
+    "path": "docs/branding/kproxy/vector/logo-horizontal.svg",
+    "bytes": 3777,
+    "sha256": "ec80a349fa87e80e3f26dab2a84537e5679f58022dd44b76f2087ef5883776db"
+  },
+  {
+    "path": "docs/branding/kproxy/vector/logo.svg",
+    "bytes": 3805,
+    "sha256": "34ff91da16bee683208572b5661283d4bcbc77880c924954f781663b99e91232"
+  },
+  {
+    "path": "docs/branding/kproxy/vector/monochrome-black.svg",
+    "bytes": 3805,
+    "sha256": "060a40efdc0911c628e502bdee75b86c1a1533378da957847b2db95d3ea81718"
+  },
+  {
+    "path": "docs/branding/kproxy/vector/monochrome-white.svg",
+    "bytes": 3805,
+    "sha256": "31b45a7c95c50fddb4439f9afa8e42427961377a808cc79a6e0a255eb7019a07"
+  },
+  {
+    "path": "docs/branding/kproxy/vector/symbol.svg",
+    "bytes": 588,
+    "sha256": "0fd0a7ea63f34b1705388c8761633758d292a5d1e8689fe020c375236e65ad39"
+  },
+  {
+    "path": "docs/branding/kylix/README.md",
+    "bytes": 191,
+    "sha256": "16ca906d4c42b4d713cb7be2bba24b7454f93b02cb74c95fb8a721f8f42ceaa9"
+  },
+  {
+    "path": "docs/branding/kylix/icons/apple-touch-icon.png",
+    "bytes": 7542,
+    "sha256": "5182a8950474c9901b49207026a747c662ade002a0091c41500e01a1058933e8"
+  },
+  {
+    "path": "docs/branding/kylix/icons/favicon.ico",
+    "bytes": 17007,
+    "sha256": "a98dd6c930b285274951ff4a4bc7af3aed7aca309b634fd34d97d553b3eab95a"
+  },
+  {
+    "path": "docs/branding/kylix/icons/favicon.svg",
+    "bytes": 476,
+    "sha256": "176bb75d1e13036e550ec4e499aac24878da08039658e8400c7bf1a6c88170f1"
+  },
+  {
+    "path": "docs/branding/kylix/icons/icon-16.png",
+    "bytes": 651,
+    "sha256": "94f97a2f576712de7ae23341694a97e974689176829bdc36a505e3b95d40ff13"
+  },
+  {
+    "path": "docs/branding/kylix/icons/icon-192.png",
+    "bytes": 8139,
+    "sha256": "398500ad01cfb2c53ed49552a2e9cdb71adab195efcb89417b127836f81e8c20"
+  },
+  {
+    "path": "docs/branding/kylix/icons/icon-256.png",
+    "bytes": 10822,
+    "sha256": "7b432d1472a5cd61afc38b884d260ea47f4a7c2443dfe2480d6d5a962f00f888"
+  },
+  {
+    "path": "docs/branding/kylix/icons/icon-32.png",
+    "bytes": 1282,
+    "sha256": "db11706fee444f43f4fc1393fe495205db042aab851f1242b2fbedb010754b85"
+  },
+  {
+    "path": "docs/branding/kylix/icons/icon-512.png",
+    "bytes": 22677,
+    "sha256": "e19ca41a40b4f90f8d5909f011e082c9b65d89142a3a914e2831f7db1d2dddb0"
+  },
+  {
+    "path": "docs/branding/kylix/icons/icon-64.png",
+    "bytes": 2678,
+    "sha256": "adecbc58dee517ce214568234631f4c7f38d2a458ae51520064fa35ed0231c27"
+  },
+  {
+    "path": "docs/branding/kylix/signature/logo-1024-upscaled.webp",
+    "bytes": 81798,
+    "sha256": "16e2bfb83611bac4e8cdd5380c392d08d8d7bbbdb84e1fe65f307a469538f660"
+  },
+  {
+    "path": "docs/branding/kylix/signature/logo-2048-upscaled.webp",
+    "bytes": 197016,
+    "sha256": "3f7ca5b786d8ef46616455f13535c1a6b5f83dea41a3d815a5dd583e02be6f41"
+  },
+  {
+    "path": "docs/branding/kylix/signature/logo-4096-upscaled.webp",
+    "bytes": 496120,
+    "sha256": "d432af8d332fc235252a3efec89ff20d321c0e4553ff81994c66ad6fb6d612e9"
+  },
+  {
+    "path": "docs/branding/kylix/signature/logo.jpg",
+    "bytes": 96371,
+    "sha256": "f115aba4b285848d2712f05e81ee5ca40bac6698b69a46c964bb0231dc74b1c7"
+  },
+  {
+    "path": "docs/branding/kylix/signature/logo.png",
+    "bytes": 459569,
+    "sha256": "9e7dc44605895ab6d55ad5523317155734995b4071579865452fd8b135021f72"
+  },
+  {
+    "path": "docs/branding/kylix/signature/logo.webp",
+    "bytes": 54324,
+    "sha256": "68876784c8e72e6badfaac076278fc2b31116ff3e3e90f88d27b6283367d55b0"
+  },
+  {
+    "path": "docs/branding/kylix/social/github-preview.png",
+    "bytes": 480911,
+    "sha256": "60c5e7bab9d37b15900c9bd3b0d519fb70f3e0f721f1bd0eb5e8340bedc63881"
+  },
+  {
+    "path": "docs/branding/kylix/transparent/logo-1024.png",
+    "bytes": 40093,
+    "sha256": "04ebd0a53eee94e1be131313d8128bc70528f46236a670fe0e230642cb3fe8ca"
+  },
+  {
+    "path": "docs/branding/kylix/transparent/logo-2048.png",
+    "bytes": 88392,
+    "sha256": "cef72973d61ec4b086cdf6f69c509420c03002fdf90176d12c6bd53bb63e89fc"
+  },
+  {
+    "path": "docs/branding/kylix/transparent/logo-512.png",
+    "bytes": 18828,
+    "sha256": "b38efa3d6a7abf9e29fd4ca25eb4f0884036824b89e8c80f2dfdf05b6665a73a"
+  },
+  {
+    "path": "docs/branding/kylix/vector/logo-horizontal.svg",
+    "bytes": 2286,
+    "sha256": "b0d36a844e44c2d828a4c72a5ba9317fae94a81427d86e17d010ab92560ad2cd"
+  },
+  {
+    "path": "docs/branding/kylix/vector/logo.svg",
+    "bytes": 2330,
+    "sha256": "bd5e0fd298d4012eadc83510df91d81be9f0e645d020df92d42fefdb0e36feac"
+  },
+  {
+    "path": "docs/branding/kylix/vector/monochrome-black.svg",
+    "bytes": 2330,
+    "sha256": "714257326ee6dbeb6b769e34e8b4f7bd6b390d473d49d53458126c06664f9324"
+  },
+  {
+    "path": "docs/branding/kylix/vector/monochrome-white.svg",
+    "bytes": 2330,
+    "sha256": "2880992432ef09d302e741463519b479fbc778031b276e1131bebd6a5e753d98"
+  },
+  {
+    "path": "docs/branding/kylix/vector/symbol.svg",
+    "bytes": 476,
+    "sha256": "176bb75d1e13036e550ec4e499aac24878da08039658e8400c7bf1a6c88170f1"
+  },
+  {
+    "path": "docs/branding/reference/approved-grid.png",
+    "bytes": 1859382,
+    "sha256": "a409d77ad148790d923451306bde7ac0683213b585b9166e80c871a8c90cff61"
+  },
+  {
+    "path": "docs/branding/reference/kit-preview.png",
+    "bytes": 2156837,
+    "sha256": "476d4e57fa2905c362d2c07a60cb5e6cae3a1f1c277bc532e6714b1b576ba133"
+  },
+  {
+    "path": "docs/branding/templates/README-template.md",
+    "bytes": 182,
+    "sha256": "a2a8d7a66ae19dee6ff2a7393b755ab49e9ef10832f7634c1b24f6003202cf68"
+  },
+  {
+    "path": "docs/branding/templates/header.html",
+    "bytes": 143,
+    "sha256": "95142ae6ee1cc6c94eb2ce80597e3e5ca90e58454db9b61c13781c16a6e4885a"
+  },
+  {
+    "path": "docs/branding/templates/presentation-template.html",
+    "bytes": 463,
+    "sha256": "3f7275df576fa8e70c65a361af7f2950ed2ebb77d4fd4f20c79ccb9a0c16e816"
+  },
+  {
+    "path": "docs/branding/templates/theme.css",
+    "bytes": 331,
+    "sha256": "6bb29b47def51648948c69177afdbd67716d5088c96d49073dffa4788bb96ddc"
+  }
+]

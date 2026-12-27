@@ -1,0 +1,3 @@
+:root { --brand-bg:#101418; --brand-surface:#080B0E; --brand-text:#E8ECF0; --brand-muted:#A7B0BA; --brand-accent:#D90429; --brand-highlight:#FF1828; }
+.brand-header { background:var(--brand-bg); color:var(--brand-text); display:flex; align-items:center; gap:1rem; padding:1rem; }
+.brand-header img { width:220px; max-width:100%; }
