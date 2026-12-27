@@ -15582,10 +15582,10 @@ pub mod socket_nif {
         ("nif_cancel", 3), ("nif_finalize_close", 1),
     ];
 
+    const AF_UNSPEC: c_int = 0;
     const AF_UNIX: c_int = 1;
     const AF_INET: c_int = 2;
     const AF_INET6: c_int = 10;
-    const AF_NETLINK: c_int = 16;
 
     const SOCK_STREAM: c_int = 1;
     const SOCK_DGRAM: c_int = 2;
@@ -15595,21 +15595,89 @@ pub mod socket_nif {
     const SOCK_FLAGS: c_int = 0o4000 | 0o2000000; // SOCK_NONBLOCK | SOCK_CLOEXEC
 
     const SOL_SOCKET: c_int = 1;
+    const IPPROTO_IP: c_int = 0;
     const IPPROTO_TCP: c_int = 6;
     const IPPROTO_IPV6: c_int = 41;
 
-    const SO_REUSEADDR: c_int = 2;
-    const SO_TYPE: c_int = 3;
     const SO_ERROR: c_int = 4;
-    const SO_BROADCAST: c_int = 6;
-    const SO_SNDBUF: c_int = 7;
-    const SO_RCVBUF: c_int = 8;
-    const SO_KEEPALIVE: c_int = 9;
-    const SO_REUSEPORT: c_int = 15;
+    const SO_TYPE: c_int = 3;
     const SO_PROTOCOL: c_int = 38;
     const SO_DOMAIN: c_int = 39;
-    const TCP_NODELAY: c_int = 1;
-    const IPV6_V6ONLY: c_int = 26;
+    const SCM_RIGHTS: c_int = 1;
+    const SCM_CREDENTIALS: c_int = 2;
+    const SO_TIMESTAMP: c_int = 29;
+    const IP_TOS: c_int = 1;
+    const IP_TTL: c_int = 2;
+    const IP_PKTINFO: c_int = 8;
+    const IP_RECVERR: c_int = 11;
+    const IPV6_PKTINFO: c_int = 50;
+    const IPV6_HOPLIMIT: c_int = 52;
+    const IPV6_TCLASS: c_int = 67;
+
+    #[derive(Copy, Clone)]
+    enum OptKind { Bool, Int, Linger, Bin, Type, Domain, Proto, Err }
+
+    // (level, opt_num, name, kind) — single source of truth for supports/setopt/getopt.
+    const OPTIONS: &[(c_int, c_int, &str, OptKind)] = &[
+        // SOL_SOCKET
+        (SOL_SOCKET, 1, "debug", OptKind::Bool),
+        (SOL_SOCKET, 2, "reuseaddr", OptKind::Bool),
+        (SOL_SOCKET, 3, "type", OptKind::Type),
+        (SOL_SOCKET, 4, "error", OptKind::Err),
+        (SOL_SOCKET, 5, "dontroute", OptKind::Bool),
+        (SOL_SOCKET, 6, "broadcast", OptKind::Bool),
+        (SOL_SOCKET, 7, "sndbuf", OptKind::Int),
+        (SOL_SOCKET, 8, "rcvbuf", OptKind::Int),
+        (SOL_SOCKET, 9, "keepalive", OptKind::Bool),
+        (SOL_SOCKET, 10, "oobinline", OptKind::Bool),
+        (SOL_SOCKET, 12, "priority", OptKind::Int),
+        (SOL_SOCKET, 13, "linger", OptKind::Linger),
+        (SOL_SOCKET, 15, "reuseport", OptKind::Bool),
+        (SOL_SOCKET, 16, "passcred", OptKind::Bool),
+        (SOL_SOCKET, 18, "rcvlowat", OptKind::Int),
+        (SOL_SOCKET, 19, "sndlowat", OptKind::Int),
+        (SOL_SOCKET, 25, "bindtodevice", OptKind::Bin),
+        (SOL_SOCKET, 29, "timestamp", OptKind::Bool),
+        (SOL_SOCKET, 30, "acceptconn", OptKind::Bool),
+        (SOL_SOCKET, 36, "mark", OptKind::Int),
+        (SOL_SOCKET, 38, "protocol", OptKind::Proto),
+        (SOL_SOCKET, 39, "domain", OptKind::Domain),
+        // IPPROTO_IP
+        (IPPROTO_IP, 1, "tos", OptKind::Int),
+        (IPPROTO_IP, 2, "ttl", OptKind::Int),
+        (IPPROTO_IP, 3, "hdrincl", OptKind::Bool),
+        (IPPROTO_IP, 6, "recvopts", OptKind::Bool),
+        (IPPROTO_IP, 7, "retopts", OptKind::Bool),
+        (IPPROTO_IP, 8, "pktinfo", OptKind::Bool),
+        (IPPROTO_IP, 11, "recverr", OptKind::Bool),
+        (IPPROTO_IP, 12, "recvttl", OptKind::Bool),
+        (IPPROTO_IP, 13, "recvtos", OptKind::Bool),
+        (IPPROTO_IP, 14, "mtu", OptKind::Int),
+        (IPPROTO_IP, 15, "freebind", OptKind::Bool),
+        (IPPROTO_IP, 19, "transparent", OptKind::Bool),
+        (IPPROTO_IP, 21, "minttl", OptKind::Int),
+        (IPPROTO_IP, 33, "multicast_ttl", OptKind::Int),
+        (IPPROTO_IP, 34, "multicast_loop", OptKind::Bool),
+        // IPPROTO_IPV6
+        (IPPROTO_IPV6, 16, "unicast_hops", OptKind::Int),
+        (IPPROTO_IPV6, 18, "multicast_hops", OptKind::Int),
+        (IPPROTO_IPV6, 19, "multicast_loop", OptKind::Bool),
+        (IPPROTO_IPV6, 24, "mtu", OptKind::Int),
+        (IPPROTO_IPV6, 25, "recverr", OptKind::Bool),
+        (IPPROTO_IPV6, 26, "v6only", OptKind::Bool),
+        (IPPROTO_IPV6, 49, "recvpktinfo", OptKind::Bool),
+        (IPPROTO_IPV6, 51, "recvhoplimit", OptKind::Bool),
+        (IPPROTO_IPV6, 66, "recvtclass", OptKind::Bool),
+        (IPPROTO_IPV6, 67, "tclass", OptKind::Int),
+        // IPPROTO_TCP
+        (IPPROTO_TCP, 1, "nodelay", OptKind::Bool),
+        (IPPROTO_TCP, 2, "maxseg", OptKind::Int),
+        (IPPROTO_TCP, 3, "cork", OptKind::Bool),
+        (IPPROTO_TCP, 4, "keepidle", OptKind::Int),
+        (IPPROTO_TCP, 5, "keepintvl", OptKind::Int),
+        (IPPROTO_TCP, 6, "keepcnt", OptKind::Int),
+        (IPPROTO_TCP, 18, "user_timeout", OptKind::Int),
+    ];
 
     const MSG_NOSIGNAL: c_int = 0x4000;
     const EINTR: i32 = 4;
@@ -15619,6 +15687,20 @@ pub mod socket_nif {
     #[repr(C)]
     struct IoVec { iov_base: *const c_void, iov_len: usize }
 
+    #[repr(C)]
+    struct MsgHdr {
+        msg_name: *mut c_void, msg_namelen: u32, _pad0: u32,
+        msg_iov: *mut IoVec, msg_iovlen: usize,
+        msg_control: *mut c_void, msg_controllen: usize,
+        msg_flags: c_int, _pad1: c_int,
+    }
+
+    #[repr(C)]
+    struct CmsgHdr { cmsg_len: usize, cmsg_level: c_int, cmsg_type: c_int }
+
+    #[repr(C)]
+    struct Linger { l_onoff: c_int, l_linger: c_int }
+
     extern "C" {
         fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
         fn bind(fd: c_int, addr: *const u8, len: u32) -> c_int;
@@ -15627,13 +15709,16 @@ pub mod socket_nif {
         fn connect(fd: c_int, addr: *const u8, len: u32) -> c_int;
         fn send(fd: c_int, buf: *const u8, len: usize, flags: c_int) -> isize;
         fn sendto(fd: c_int, buf: *const u8, len: usize, flags: c_int, addr: *const u8, alen: u32) -> isize;
+        fn sendmsg(fd: c_int, msg: *const MsgHdr, flags: c_int) -> isize;
         fn writev(fd: c_int, iov: *const IoVec, iovcnt: c_int) -> isize;
         fn recvfrom(fd: c_int, buf: *mut u8, len: usize, flags: c_int, addr: *mut u8, alen: *mut u32) -> isize;
+        fn recvmsg(fd: c_int, msg: *mut MsgHdr, flags: c_int) -> isize;
         fn shutdown(fd: c_int, how: c_int) -> c_int;
         fn getsockname(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
         fn getpeername(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
         fn setsockopt(fd: c_int, level: c_int, opt: c_int, val: *const u8, len: u32) -> c_int;
         fn getsockopt(fd: c_int, level: c_int, opt: c_int, val: *mut u8, len: *mut u32) -> c_int;
+        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     }
 
     /// A process that waits, in the queue of its direction. Only the first one is polled, and it stays there until
@@ -15651,6 +15736,12 @@ pub mod socket_nif {
         pub protocol: c_int,
         pub closed: bool,
         pub rcvbuf: usize,
+        pub rcvctrlbuf: usize,
+        pub sndctrlbuf: usize,
+        pub debug: bool,
+        pub iow: bool,
+        pub use_registry: bool,
+        pub select_read: bool,
         pub meta: Term,
         waiting: [VecDeque<Waiter>; 2],
     }
@@ -15786,7 +15877,6 @@ pub mod socket_nif {
                 "inet" => AF_INET,
                 "inet6" => AF_INET6,
                 "local" => AF_UNIX,
-                "netlink" => AF_NETLINK,
                 _ => return None,
             }),
             Term::Int(n) => c_int::try_from(*n).ok(),
@@ -15799,7 +15889,6 @@ pub mod socket_nif {
             AF_INET => vm.atom("inet"),
             AF_INET6 => vm.atom("inet6"),
             AF_UNIX => vm.atom("local"),
-            AF_NETLINK => vm.atom("netlink"),
             n => Term::Int(n as i64),
         }
     }
@@ -15836,6 +15925,32 @@ pub mod socket_nif {
 
     fn encode_sockaddr(vm: &Vm, t: &Term) -> Option<Vec<u8>> {
         let Term::Map(m) = t else { return None };
+        match map_get(vm, m, "family")? {
+            Term::Int(fam) if (0..=65535).contains(fam) => {
+                let data = match map_get(vm, m, "addr") {
+                    Some(Term::Bin(b)) if b.bit_len() % 8 == 0 => b.to_bytes_aligned(),
+                    None => Vec::new(),
+                    _ => return None,
+                };
+                let mut sa = Vec::with_capacity(2 + data.len());
+                sa.extend_from_slice(&(*fam as u16).to_ne_bytes());
+                sa.extend_from_slice(&data);
+                return Some(sa);
+            }
+            Term::Atom(a) if vm.atoms.get(*a) == "unspec" => {
+                let data = match map_get(vm, m, "addr") {
+                    Some(Term::Bin(b)) if b.bit_len() % 8 == 0 => b.to_bytes_aligned(),
+                    None => Vec::new(),
+                    _ => return None,
+                };
+                let mut sa = Vec::with_capacity(2 + data.len());
+                sa.extend_from_slice(&(AF_UNSPEC as u16).to_ne_bytes());
+                sa.extend_from_slice(&data);
+                return Some(sa);
+            }
+            Term::Atom(_) => {}
+            _ => return None,
+        }
         let fam = match map_get(vm, m, "family")? {
             Term::Atom(a) => vm.atoms.get(*a),
             _ => return None,
@@ -15988,19 +16103,146 @@ pub mod socket_nif {
 
     fn make_sock_handle(vm: &mut Vm, pid: u64, fd: OwnedFd, domain: c_int, kind: c_int, protocol: c_int) -> Term {
         let rc = Rc::new(RefCell::new(Sock {
-            owner: pid,
-            fd: Some(fd),
-            domain,
-            kind,
-            protocol,
-            closed: false,
-            rcvbuf: 8192,
-            meta: vm.atom("undefined"),
-            waiting: Default::default(),
+            owner: pid, fd: Some(fd), domain, kind, protocol, closed: false,
+            rcvbuf: 8192, rcvctrlbuf: 8192, sndctrlbuf: 8192,
+            debug: false, iow: false, use_registry: true, select_read: false,
+            meta: vm.atom("undefined"), waiting: Default::default(),
         }));
         vm.mark_owner(pid);
         vm.prim_sockets.push(Rc::downgrade(&rc));
         vm.make_handle(Resource::PrimSocket(rc))
+    }
+
+    fn parse_bool(vm: &Vm, t: &Term) -> Option<c_int> {
+        match t {
+            Term::Atom(a) if vm.atoms.get(*a) == "true" => Some(1),
+            Term::Atom(a) if vm.atoms.get(*a) == "false" => Some(0),
+            _ => None,
+        }
+    }
+
+    fn opt_level(vm: &Vm, t: &Term) -> Option<c_int> {
+        match t {
+            Term::Atom(a) if vm.atoms.get(*a) == "socket" => Some(SOL_SOCKET),
+            Term::Int(n) => Some(*n as c_int),
+            _ => None,
+        }
+    }
+
+    fn cmsg_align(n: usize) -> usize { (n + 7) & !7 }
+
+    fn encode_cmsgs(vm: &Vm, t: &Term) -> Option<Vec<u8>> {
+        let items = t.to_vec()?;
+        let hdr_sz = std::mem::size_of::<CmsgHdr>();
+        let mut out = Vec::new();
+        for item in &items {
+            let Term::Map(m) = item else { return None };
+            let level = opt_level(vm, map_get(vm, m, "level")?)?;
+            let ctype: c_int = match map_get(vm, m, "type")? {
+                Term::Int(n) => *n as c_int,
+                Term::Atom(a) => match (level, vm.atoms.get(*a)) {
+                    (SOL_SOCKET, "rights") => SCM_RIGHTS,
+                    (SOL_SOCKET, "credentials") => SCM_CREDENTIALS,
+                    (SOL_SOCKET, "timestamp") => SO_TIMESTAMP,
+                    (IPPROTO_IP, "tos") => IP_TOS,
+                    (IPPROTO_IP, "ttl") => IP_TTL,
+                    (IPPROTO_IP, "pktinfo") => IP_PKTINFO,
+                    (IPPROTO_IP, "recverr") => IP_RECVERR,
+                    (IPPROTO_IPV6, "pktinfo") => IPV6_PKTINFO,
+                    (IPPROTO_IPV6, "hoplimit") => IPV6_HOPLIMIT,
+                    (IPPROTO_IPV6, "tclass") => IPV6_TCLASS,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let payload: Vec<u8> = if let Some(val) = map_get(vm, m, "value") {
+                match (level, ctype) {
+                    (IPPROTO_IP, IP_TTL | IP_TOS) | (IPPROTO_IPV6, IPV6_HOPLIMIT | IPV6_TCLASS) => {
+                        let Term::Int(n) = val else { return None };
+                        (*n as c_int).to_ne_bytes().to_vec()
+                    }
+                    _ => return None,
+                }
+            } else if let Some(Term::Bin(b)) = map_get(vm, m, "data") {
+                if b.bit_len() % 8 != 0 { return None; }
+                b.to_bytes_aligned()
+            } else {
+                return None;
+            };
+            let start = out.len();
+            out.resize(start + hdr_sz + cmsg_align(payload.len()), 0);
+            let hdr = CmsgHdr { cmsg_len: hdr_sz + payload.len(), cmsg_level: level, cmsg_type: ctype };
+            unsafe { std::ptr::copy_nonoverlapping((&hdr as *const CmsgHdr).cast::<u8>(), out.as_mut_ptr().add(start), hdr_sz); }
+            out[start + hdr_sz..start + hdr_sz + payload.len()].copy_from_slice(&payload);
+        }
+        Some(out)
+    }
+
+    fn decode_cmsgs(vm: &mut Vm, buf: &[u8]) -> Term {
+        let hdr_sz = std::mem::size_of::<CmsgHdr>();
+        let mut res = Vec::new();
+        let mut off = 0usize;
+        while off + hdr_sz <= buf.len() {
+            let hdr: CmsgHdr = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off).cast::<CmsgHdr>()) };
+            if hdr.cmsg_len < hdr_sz || off + hdr.cmsg_len > buf.len() { break; }
+            let d = &buf[off + hdr_sz..off + hdr.cmsg_len];
+            let mut m = TermMap::new();
+            let lvl = if hdr.cmsg_level == SOL_SOCKET { vm.atom("socket") } else { Term::Int(hdr.cmsg_level as i64) };
+            put(&mut m, vm.atom("level"), lvl);
+            put(&mut m, vm.atom("data"), Term::Bin(BinVal::copy(d)));
+            let (ty, val) = match (hdr.cmsg_level, hdr.cmsg_type) {
+                (IPPROTO_IP, IP_PKTINFO) if d.len() >= 12 => {
+                    let ip4 = |s: &[u8]| Term::tuple(s.iter().map(|&b| Term::Int(b as i64)).collect());
+                    let mut pm = TermMap::new();
+                    put(&mut pm, vm.atom("ifindex"), Term::Int(i32::from_ne_bytes([d[0], d[1], d[2], d[3]]) as i64));
+                    put(&mut pm, vm.atom("spec_dst"), ip4(&d[4..8]));
+                    put(&mut pm, vm.atom("addr"), ip4(&d[8..12]));
+                    (vm.atom("pktinfo"), Some(Term::Map(Rc::new(pm))))
+                }
+                (IPPROTO_IP, IP_TTL) if d.len() >= 4 =>
+                    (vm.atom("ttl"), Some(Term::Int(i32::from_ne_bytes([d[0], d[1], d[2], d[3]]) as i64))),
+                (IPPROTO_IP, IP_TOS) if !d.is_empty() =>
+                    (vm.atom("tos"), Some(Term::Int(d[0] as i64))),
+                (IPPROTO_IPV6, IPV6_PKTINFO) if d.len() >= 20 => {
+                    let ip6 = Term::tuple((0..8).map(|i| Term::Int(u16::from_be_bytes([d[i * 2], d[i * 2 + 1]]) as i64)).collect());
+                    let mut pm = TermMap::new();
+                    put(&mut pm, vm.atom("addr"), ip6);
+                    put(&mut pm, vm.atom("ifindex"), Term::Int(u32::from_ne_bytes([d[16], d[17], d[18], d[19]]) as i64));
+                    (vm.atom("pktinfo"), Some(Term::Map(Rc::new(pm))))
+                }
+                (IPPROTO_IPV6, IPV6_HOPLIMIT) if d.len() >= 4 =>
+                    (vm.atom("hoplimit"), Some(Term::Int(i32::from_ne_bytes([d[0], d[1], d[2], d[3]]) as i64))),
+                (IPPROTO_IPV6, IPV6_TCLASS) if d.len() >= 4 =>
+                    (vm.atom("tclass"), Some(Term::Int(i32::from_ne_bytes([d[0], d[1], d[2], d[3]]) as i64))),
+                (SOL_SOCKET, SCM_RIGHTS) => (vm.atom("rights"), None),
+                (SOL_SOCKET, SCM_CREDENTIALS) if d.len() >= 12 => {
+                    let mut cm = TermMap::new();
+                    put(&mut cm, vm.atom("pid"), Term::Int(i32::from_ne_bytes([d[0], d[1], d[2], d[3]]) as i64));
+                    put(&mut cm, vm.atom("uid"), Term::Int(u32::from_ne_bytes([d[4], d[5], d[6], d[7]]) as i64));
+                    put(&mut cm, vm.atom("gid"), Term::Int(u32::from_ne_bytes([d[8], d[9], d[10], d[11]]) as i64));
+                    (vm.atom("credentials"), Some(Term::Map(Rc::new(cm))))
+                }
+                (SOL_SOCKET, SO_TIMESTAMP) if d.len() >= 16 => {
+                    let mut tm = TermMap::new();
+                    put(&mut tm, vm.atom("sec"), Term::Int(i64::from_ne_bytes(d[0..8].try_into().unwrap())));
+                    put(&mut tm, vm.atom("usec"), Term::Int(i64::from_ne_bytes(d[8..16].try_into().unwrap())));
+                    (vm.atom("timestamp"), Some(Term::Map(Rc::new(tm))))
+                }
+                (_, t) => (Term::Int(t as i64), None),
+            };
+            put(&mut m, vm.atom("type"), ty);
+            if let Some(v) = val { put(&mut m, vm.atom("value"), v); }
+            res.push(Term::Map(Rc::new(m)));
+            off += cmsg_align(hdr.cmsg_len);
+        }
+        Term::list(res)
+    }
+
+    fn decode_msg_flags(vm: &mut Vm, flags: c_int) -> Term {
+        const BITS: &[(c_int, &str)] = &[
+            (1, "oob"), (2, "peek"), (4, "dontroute"), (8, "ctrunc"), (32, "trunc"), (128, "eor"), (8192, "errqueue"),
+        ];
+        Term::list(BITS.iter().filter(|(b, _)| flags & b != 0).map(|(_, n)| vm.atom(n)).collect())
     }
 
     fn supports_list(vm: &mut Vm, key: Option<&str>) -> Term {
@@ -16028,22 +16270,12 @@ pub mod socket_nif {
                 Term::list(flags.iter().map(|(k, v)| Term::tuple(vec![vm.atom(k), Term::Int(*v)])).collect())
             }
             Some("options") => {
-                let levels: &[(&str, i64, &[(&str, i64)])] = &[
-                    ("socket", SOL_SOCKET as i64, &[
-                        ("reuseaddr", SO_REUSEADDR as i64), ("type", SO_TYPE as i64),
-                        ("broadcast", SO_BROADCAST as i64), ("sndbuf", SO_SNDBUF as i64),
-                        ("rcvbuf", SO_RCVBUF as i64), ("keepalive", SO_KEEPALIVE as i64),
-                        ("reuseport", SO_REUSEPORT as i64), ("protocol", SO_PROTOCOL as i64),
-                        ("domain", SO_DOMAIN as i64),
-                    ]),
-                    ("tcp", IPPROTO_TCP as i64, &[("nodelay", TCP_NODELAY as i64)]),
-                    ("ipv6", IPPROTO_IPV6 as i64, &[("v6only", IPV6_V6ONLY as i64)]),
-                ];
-                Term::list(levels.iter().map(|(lvl, lnum, opts)| {
-                    let os = Term::list(opts.iter().map(|(o, onum)| {
-                        Term::tuple(vec![vm.atom(o), Term::Int(*onum)])
+                let levels = [(SOL_SOCKET, "socket"), (IPPROTO_IP, "ip"), (IPPROTO_IPV6, "ipv6"), (IPPROTO_TCP, "tcp")];
+                Term::list(levels.into_iter().map(|(lnum, lname)| {
+                    let os = Term::list(OPTIONS.iter().filter(|o| o.0 == lnum).map(|o| {
+                        Term::tuple(vec![vm.atom(o.2), Term::Int(o.1 as i64)])
                     }).collect());
-                    Term::tuple(vec![vm.atom(lvl), Term::Int(*lnum), os])
+                    Term::tuple(vec![vm.atom(lname), Term::Int(lnum as i64), os])
                 }).collect())
             }
             Some("ioctl_requests") | Some("ioctl_flags") => Term::Nil,
@@ -16061,9 +16293,22 @@ pub mod socket_nif {
             }
             ("nif_command", 1) => Ok(ok),
             ("nif_info", 0) => {
+                let mut n = 0i64;
+                for w in &vm.prim_sockets { if let Some(rc) = w.upgrade() { if rc.borrow().fd.is_some() { n += 1; } } }
+                let mut c = TermMap::new();
+                put(&mut c, vm.atom("num_cnt_bits"), Term::Int(64));
+                put(&mut c, vm.atom("num_sockets"), Term::Int(n));
+                let mut b = TermMap::new();
+                put(&mut b, vm.atom("name"), vm.atom("unix_essio"));
                 let mut m = TermMap::new();
-                let n = vm.prim_sockets.iter().filter(|w| w.upgrade().is_some()).count() as i64;
-                put(&mut m, vm.atom("num_sockets"), Term::Int(n));
+                put(&mut m, vm.atom("counters"), Term::Map(Rc::new(c)));
+                put(&mut m, vm.atom("debug"), b_atom(vm, false));
+                put(&mut m, vm.atom("socket_debug"), b_atom(vm, false));
+                put(&mut m, vm.atom("use_registry"), b_atom(vm, true));
+                put(&mut m, vm.atom("iow"), b_atom(vm, false));
+                put(&mut m, vm.atom("eei"), b_atom(vm, true));
+                put(&mut m, vm.atom("iov_max"), Term::Int(1024));
+                put(&mut m, vm.atom("io_backend"), Term::Map(Rc::new(b)));
                 Ok(Term::Map(Rc::new(m)))
             }
             ("nif_info", 1) => {
@@ -16072,6 +16317,12 @@ pub mod socket_nif {
                     let s = rc.borrow();
                     (s.owner, s.domain, s.kind, s.protocol, s.waiting[READ].len(), s.waiting[WRITE].len())
                 };
+                let mut c = TermMap::new();
+                for k in ["read_byte", "read_pkg", "read_pkg_max", "read_tries", "read_fails", "read_waits",
+                          "write_byte", "write_pkg", "write_pkg_max", "write_tries", "write_fails", "write_waits",
+                          "acc_success", "acc_fails", "acc_tries", "acc_waits"] {
+                    put(&mut c, vm.atom(k), Term::Int(0));
+                }
                 let mut m = TermMap::new();
                 put(&mut m, vm.atom("owner"), Term::Pid(owner));
                 put(&mut m, vm.atom("domain"), encode_domain(vm, domain));
@@ -16083,8 +16334,22 @@ pub mod socket_nif {
                 put(&mut m, vm.atom("num_acceptors"), Term::Int(0));
                 put(&mut m, vm.atom("rstates"), Term::Nil);
                 put(&mut m, vm.atom("wstates"), Term::Nil);
-                put(&mut m, vm.atom("counters"), Term::Map(Rc::new(TermMap::new())));
+                put(&mut m, vm.atom("counters"), Term::Map(Rc::new(c)));
                 Ok(Term::Map(Rc::new(m)))
+            }
+            ("nif_open", 2) => {
+                let fd = number(vm, &args[0])? as c_int;
+                let (mut domain, mut kind, mut protocol) = (0 as c_int, 0 as c_int, 0 as c_int);
+                for (opt, dst) in [(SO_DOMAIN, &mut domain), (SO_TYPE, &mut kind), (SO_PROTOCOL, &mut protocol)] {
+                    let mut len = 4u32;
+                    if unsafe { getsockopt(fd, SOL_SOCKET, opt, (dst as *mut c_int).cast(), &mut len) } < 0 {
+                        return Ok(err_posix(vm, errno()));
+                    }
+                }
+                let fl = unsafe { fcntl(fd, 3 /* F_GETFL */) };
+                if fl >= 0 { unsafe { fcntl(fd, 4 /* F_SETFL */, fl | 0o4000 /* O_NONBLOCK */); } }
+                let handle = make_sock_handle(vm, pid, unsafe { OwnedFd::from_raw_fd(fd) }, domain, kind, protocol);
+                Ok(Term::tuple(vec![ok, handle]))
             }
             ("nif_open", 4) => {
                 let Some(domain) = decode_domain(vm, &args[0]) else {
@@ -16174,6 +16439,35 @@ pub mod socket_nif {
                     |fd| unsafe { sendto(fd, data.as_ptr(), data.len(), flags, sa.as_ptr(), sa.len() as u32) });
                 Ok(sent(vm, n, data.len()))
             }
+            ("nif_sendmsg", 5) => {
+                // nif_sendmsg(SockRef, EMsg, EFlags, SendRef, IOV)
+                let Term::Map(mm) = &args[1] else { return Err(vm.make_error("badarg")) };
+                let flags = number(vm, &args[2])? as c_int | MSG_NOSIGNAL;
+                let Some(items) = args[4].to_vec() else { return Err(vm.make_error("badarg")) };
+                let Ok(bufs) = items.iter().map(|b| whole(vm, b)).collect::<Result<Vec<_>, _>>() else {
+                    return Ok(invalid(vm, "iov"));
+                };
+                let mut addr = match map_get(vm, mm, "addr") {
+                    Some(a) => match encode_sockaddr(vm, a) { Some(v) => Some(v), None => return Ok(invalid(vm, "addr")) },
+                    None => None,
+                };
+                let mut ctrl = match map_get(vm, mm, "ctrl") {
+                    Some(c) => match encode_cmsgs(vm, c) { Some(v) => Some(v), None => return Ok(invalid(vm, "ctrl")) },
+                    None => None,
+                };
+                let total = bufs.iter().map(Vec::len).sum();
+                let mut iovs: Vec<IoVec> = bufs.iter().map(|v| IoVec { iov_base: v.as_ptr().cast(), iov_len: v.len() }).collect();
+                let hdr = MsgHdr {
+                    msg_name: addr.as_mut().map_or(std::ptr::null_mut(), |v| v.as_mut_ptr().cast()),
+                    msg_namelen: addr.as_ref().map_or(0, |v| v.len() as u32), _pad0: 0,
+                    msg_iov: iovs.as_mut_ptr(), msg_iovlen: iovs.len().min(1024),
+                    msg_control: ctrl.as_mut().map_or(std::ptr::null_mut(), |v| v.as_mut_ptr().cast()),
+                    msg_controllen: ctrl.as_ref().map_or(0, |v| v.len()),
+                    msg_flags: 0, _pad1: 0,
+                };
+                let n = attempt(vm, pid, WRITE, &args[..4], total, |fd| unsafe { sendmsg(fd, &hdr, flags) });
+                Ok(sent(vm, n, total))
+            }
             ("nif_sendv", 3) => {
                 let Some(items) = args[1].to_vec() else { return Err(vm.make_error("badarg")) };
                 let bufs = items.iter().map(|b| whole(vm, b)).collect::<Result<Vec<_>, _>>()?;
@@ -16206,6 +16500,40 @@ pub mod socket_nif {
                 let zero = matches!(&args[3], Term::Atom(_));
                 let tag = if n >= want { ok } else { vm.atom(if zero { "timeout" } else { "select" }) };
                 Ok(Term::tuple(vec![tag, data]))
+            }
+            ("nif_recvmsg", 5) => {
+                // nif_recvmsg(SockRef, BufSz, CtrlSz, EFlags, RecvRef)
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let (req_buf, req_ctrl, flags) = (number(vm, &args[1])?, number(vm, &args[2])?, number(vm, &args[3])? as c_int);
+                let (stream, rcvbuf, rcvctrlbuf) = { let s = rc.borrow(); (s.kind == SOCK_STREAM, s.rcvbuf, s.rcvctrlbuf) };
+                let mut data = vec![0u8; if req_buf > 0 { req_buf } else if stream { rcvbuf } else { 65536 }];
+                let ctrl_cap = if req_ctrl > 0 { req_ctrl } else { rcvctrlbuf };
+                let mut ctrl = vec![0u8; ctrl_cap];
+                let mut sa = [0u8; 128];
+                let mut iov = IoVec { iov_base: data.as_ptr().cast(), iov_len: data.len() };
+                let mut hdr = MsgHdr {
+                    msg_name: sa.as_mut_ptr().cast(), msg_namelen: 128, _pad0: 0,
+                    msg_iov: &mut iov, msg_iovlen: 1,
+                    msg_control: if ctrl_cap > 0 { ctrl.as_mut_ptr().cast() } else { std::ptr::null_mut() },
+                    msg_controllen: ctrl_cap, msg_flags: 0, _pad1: 0,
+                };
+                let n = match attempt(vm, pid, READ, args, 0, |fd| {
+                    hdr.msg_namelen = 128;
+                    hdr.msg_controllen = ctrl_cap;
+                    hdr.msg_flags = 0;
+                    unsafe { recvmsg(fd, &mut hdr, flags) }
+                }) {
+                    Ok(0) if stream => return Ok(err_atom(vm, "closed")),
+                    Ok(n) => n,
+                    Err(answer) => return Ok(answer),
+                };
+                let mut m = TermMap::new();
+                put(&mut m, vm.atom("flags"), decode_msg_flags(vm, hdr.msg_flags));
+                put(&mut m, vm.atom("iov"), Term::list(vec![Term::Bin(BinVal::copy(&data[..n]))]));
+                if hdr.msg_namelen > 0 { put(&mut m, vm.atom("addr"), decode_sockaddr(vm, &sa, hdr.msg_namelen as usize)); }
+                let clen = hdr.msg_controllen.min(ctrl.len());
+                put(&mut m, vm.atom("ctrl"), if clen > 0 { decode_cmsgs(vm, &ctrl[..clen]) } else { Term::Nil });
+                Ok(Term::tuple(vec![ok, Term::Map(Rc::new(m))]))
             }
             ("nif_close", 1) => {
                 let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
@@ -16294,116 +16622,159 @@ pub mod socket_nif {
                 let Some(fd) = &s.fd else { return Ok(err_atom(vm, "closed")) };
                 let raw_fd = fd.as_raw_fd();
                 let Term::Int(opt) = args[2] else { return Err(vm.make_error("badarg")) };
-                match &args[1] {
-                    Term::Atom(a) if vm.atoms.get(*a) == "otp" => match opt {
+                if matches!(args[4], Term::Int(n) if n != 0) {
+                    let Some(lvl) = opt_level(vm, &args[1]) else { return Ok(err_atom(vm, "enoprotoopt")) };
+                    let bytes: Vec<u8> = match &args[3] {
+                        Term::Bin(b) if b.bit_len() % 8 == 0 => b.to_bytes_aligned(),
+                        Term::Int(n) => (*n as c_int).to_ne_bytes().to_vec(),
+                        t => match parse_bool(vm, t) { Some(v) => v.to_ne_bytes().to_vec(), None => return Ok(invalid(vm, "value")) },
+                    };
+                    return Ok(if unsafe { setsockopt(raw_fd, lvl, opt as c_int, bytes.as_ptr(), bytes.len() as u32) } < 0 {
+                        err_posix(vm, errno())
+                    } else { ok });
+                }
+                if matches!(&args[1], Term::Atom(a) if vm.atoms.get(*a) == "otp") {
+                    return match opt {
+                        1001 => match parse_bool(vm, &args[3]) { Some(v) => { s.debug = v != 0; Ok(ok) } None => Ok(invalid(vm, "value")) },
+                        1002 => match parse_bool(vm, &args[3]) { Some(v) => { s.iow = v != 0; Ok(ok) } None => Ok(invalid(vm, "value")) },
                         1003 => {
                             if s.owner != pid { let why = invalid(vm, "not_owner"); return Ok(Term::tuple(vec![vm.atom("error"), why])); }
-                            let Term::Pid(new_owner) = args[3] else {
-                                return Ok(invalid(vm, "value"));
-                            };
+                            let Term::Pid(new_owner) = args[3] else { return Ok(invalid(vm, "value")) };
                             s.owner = new_owner;
                             drop(s);
                             vm.mark_owner(new_owner);
                             if !vm.pid_to_idx.contains_key(&new_owner) { owner_exited(vm, new_owner); }
                             Ok(ok)
                         }
-                        1004 => {
-                            let Term::Int(sz) = args[3] else {
-                                return Ok(invalid(vm, "value"));
-                            };
-                            if sz <= 0 {
-                                return Ok(invalid(vm, "value"));
-                            }
-                            s.rcvbuf = sz as usize;
-                            Ok(ok)
-                        }
+                        1004 => match &args[3] {
+                            Term::Int(sz) if *sz > 0 => { s.rcvbuf = *sz as usize; Ok(ok) }
+                            Term::Atom(a) if vm.atoms.get(*a) == "default" => { s.rcvbuf = 8192; Ok(ok) }
+                            Term::Tuple(v) if v.len() == 2 => match v[1] {
+                                Term::Int(sz) if sz > 0 => { s.rcvbuf = sz as usize; Ok(ok) }
+                                _ => Ok(invalid(vm, "value")),
+                            },
+                            _ => Ok(invalid(vm, "value")),
+                        },
+                        1005 => match &args[3] {
+                            Term::Int(sz) if *sz >= 0 => { s.rcvctrlbuf = *sz as usize; Ok(ok) }
+                            Term::Atom(a) if vm.atoms.get(*a) == "default" => { s.rcvctrlbuf = 8192; Ok(ok) }
+                            _ => Ok(invalid(vm, "value")),
+                        },
+                        1006 => match &args[3] {
+                            Term::Int(sz) if *sz >= 0 => { s.sndctrlbuf = *sz as usize; Ok(ok) }
+                            Term::Atom(a) if vm.atoms.get(*a) == "default" => { s.sndctrlbuf = 8192; Ok(ok) }
+                            _ => Ok(invalid(vm, "value")),
+                        },
                         1009 => { s.meta = args[3].clone(); Ok(ok) }
+                        1010 => match parse_bool(vm, &args[3]) { Some(v) => { s.use_registry = v != 0; Ok(ok) } None => Ok(invalid(vm, "value")) },
+                        1011 => match parse_bool(vm, &args[3]) { Some(v) => { s.select_read = v != 0; Ok(ok) } None => Ok(invalid(vm, "value")) },
                         _ => Ok(ok),
-                    },
-                    Term::Atom(a) if vm.atoms.get(*a) == "socket" => {
-                        let val: c_int = match opt as c_int {
-                            SO_REUSEADDR | SO_REUSEPORT | SO_KEEPALIVE | SO_BROADCAST => match &args[3] {
-                                Term::Atom(b) if vm.atoms.get(*b) == "true" => 1,
-                                Term::Atom(b) if vm.atoms.get(*b) == "false" => 0,
-                                _ => return Ok(invalid(vm, "value")),
-                            },
-                            SO_RCVBUF | SO_SNDBUF => match &args[3] {
-                                Term::Int(n) if *n >= 0 => *n as c_int,
-                                _ => return Ok(invalid(vm, "value")),
-                            },
-                            _ => return Ok(err_atom(vm, "enoprotoopt")),
-                        };
-                        if unsafe { setsockopt(raw_fd, SOL_SOCKET, opt as c_int, (&val as *const c_int).cast(), 4) } < 0 {
-                            Ok(err_posix(vm, errno()))
-                        } else {
-                            Ok(ok)
-                        }
-                    }
-                    Term::Int(lvl) => {
-                        let val: c_int = match (*lvl as c_int, opt as c_int) {
-                            (IPPROTO_TCP, TCP_NODELAY) | (IPPROTO_IPV6, IPV6_V6ONLY) => match &args[3] {
-                                Term::Atom(b) if vm.atoms.get(*b) == "true" => 1,
-                                Term::Atom(b) if vm.atoms.get(*b) == "false" => 0,
-                                _ => return Ok(invalid(vm, "value")),
-                            },
-                            _ => return Ok(err_atom(vm, "enoprotoopt")),
-                        };
-                        if unsafe { setsockopt(raw_fd, *lvl as c_int, opt as c_int, (&val as *const c_int).cast(), 4) } < 0 {
-                            Ok(err_posix(vm, errno()))
-                        } else {
-                            Ok(ok)
-                        }
-                    }
-                    _ => Ok(err_atom(vm, "enoprotoopt")),
+                    };
                 }
+                let Some(lvl) = opt_level(vm, &args[1]) else { return Ok(err_atom(vm, "enoprotoopt")) };
+                let Some(&(_, _, _, kind)) = OPTIONS.iter().find(|o| o.0 == lvl && o.1 == opt as c_int) else {
+                    return Ok(err_atom(vm, "enoprotoopt"));
+                };
+                let bytes: Vec<u8> = match kind {
+                    OptKind::Bool => match parse_bool(vm, &args[3]) { Some(v) => v.to_ne_bytes().to_vec(), None => return Ok(invalid(vm, "value")) },
+                    OptKind::Int => match args[3] { Term::Int(n) => (n as c_int).to_ne_bytes().to_vec(), _ => return Ok(invalid(vm, "value")) },
+                    OptKind::Linger => {
+                        let Term::Map(lm) = &args[3] else { return Ok(invalid(vm, "value")) };
+                        let Some(onoff) = map_get(vm, lm, "onoff").and_then(|v| parse_bool(vm, v)) else { return Ok(invalid(vm, "value")) };
+                        let linger = match map_get(vm, lm, "linger") { Some(Term::Int(n)) if *n >= 0 => *n as c_int, None => 0, _ => return Ok(invalid(vm, "value")) };
+                        let mut v = Vec::with_capacity(8);
+                        v.extend_from_slice(&onoff.to_ne_bytes());
+                        v.extend_from_slice(&linger.to_ne_bytes());
+                        v
+                    }
+                    OptKind::Bin => match &args[3] {
+                        Term::Bin(b) if b.bit_len() % 8 == 0 => b.to_bytes_aligned(),
+                        Term::Cons(_) | Term::Nil => match args[3].to_string_lossy() { Some(s) => s.into_bytes(), None => return Ok(invalid(vm, "value")) },
+                        _ => return Ok(invalid(vm, "value")),
+                    },
+                    _ => return Ok(err_atom(vm, "enoprotoopt")),
+                };
+                Ok(if unsafe { setsockopt(raw_fd, lvl, opt as c_int, bytes.as_ptr(), bytes.len() as u32) } < 0 {
+                    err_posix(vm, errno())
+                } else { ok })
             }
             ("nif_getopt", 3) => {
                 let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
-                let (raw_fd, owner, domain, kind, protocol, rcvbuf, meta) = {
+                let (raw_fd, owner, domain, kind, proto, debug, iow, reg, selr, rcvbuf, rctrl, sctrl, meta) = {
                     let s = rc.borrow();
                     let Some(fd) = &s.fd else { return Ok(err_atom(vm, "closed")) };
-                    (fd.as_raw_fd(), s.owner, s.domain, s.kind, s.protocol, s.rcvbuf, s.meta.clone())
+                    (fd.as_raw_fd(), s.owner, s.domain, s.kind, s.protocol, s.debug, s.iow, s.use_registry, s.select_read, s.rcvbuf, s.rcvctrlbuf, s.sndctrlbuf, s.meta.clone())
                 };
                 let Term::Int(opt) = args[2] else { return Err(vm.make_error("badarg")) };
-                match &args[1] {
-                    Term::Atom(a) if vm.atoms.get(*a) == "otp" => match opt {
-                        1003 => Ok(Term::tuple(vec![ok, Term::Pid(owner)])),
-                        1004 => Ok(Term::tuple(vec![ok, Term::Int(rcvbuf as i64)])),
-                        1008 => Ok(Term::tuple(vec![ok, Term::Int(raw_fd as i64)])),
-                        1009 => Ok(Term::tuple(vec![ok, meta])),
-                        1999 => Ok(Term::tuple(vec![ok, encode_domain(vm, domain)])),
-                        _ => Ok(err_atom(vm, "enoprotoopt")),
-                    },
-                    Term::Atom(a) if vm.atoms.get(*a) == "socket" => match opt as c_int {
-                        SO_TYPE => Ok(Term::tuple(vec![ok, encode_type(vm, kind)])),
-                        SO_DOMAIN => Ok(Term::tuple(vec![ok, encode_domain(vm, domain)])),
-                        SO_PROTOCOL => Ok(Term::tuple(vec![ok, Term::Int(protocol as i64)])),
-                        SO_REUSEADDR | SO_REUSEPORT | SO_KEEPALIVE | SO_BROADCAST | SO_RCVBUF | SO_SNDBUF => {
-                            let mut val: c_int = 0;
-                            let mut len = 4u32;
-                            if unsafe { getsockopt(raw_fd, SOL_SOCKET, opt as c_int, (&mut val as *mut c_int).cast(), &mut len) } < 0 {
-                                Ok(err_posix(vm, errno()))
-                            } else if matches!(opt as c_int, SO_RCVBUF | SO_SNDBUF) {
-                                Ok(Term::tuple(vec![ok, Term::Int(val as i64)]))
-                            } else {
-                                Ok(Term::tuple(vec![ok, b_atom(vm, val != 0)]))
-                            }
+                if matches!(&args[1], Term::Atom(a) if vm.atoms.get(*a) == "otp") {
+                    let v = match opt {
+                        1001 => b_atom(vm, debug), 1002 => b_atom(vm, iow), 1003 => Term::Pid(owner),
+                        1004 => Term::Int(rcvbuf as i64), 1005 => Term::Int(rctrl as i64), 1006 => Term::Int(sctrl as i64),
+                        1008 => Term::Int(raw_fd as i64), 1009 => meta, 1010 => b_atom(vm, reg),
+                        1011 => b_atom(vm, selr), 1999 => encode_domain(vm, domain),
+                        _ => return Ok(err_atom(vm, "enoprotoopt")),
+                    };
+                    return Ok(Term::tuple(vec![ok, v]));
+                }
+                let Some(lvl) = opt_level(vm, &args[1]) else { return Ok(err_atom(vm, "enoprotoopt")) };
+                let Some(&(_, _, _, okind)) = OPTIONS.iter().find(|o| o.0 == lvl && o.1 == opt as c_int) else {
+                    return Ok(err_atom(vm, "enoprotoopt"));
+                };
+                let val = match okind {
+                    OptKind::Type => encode_type(vm, kind),
+                    OptKind::Domain => encode_domain(vm, domain),
+                    OptKind::Proto => Term::Int(proto as i64),
+                    OptKind::Linger => {
+                        let (mut l, mut len) = (Linger { l_onoff: 0, l_linger: 0 }, 8u32);
+                        if unsafe { getsockopt(raw_fd, lvl, opt as c_int, (&mut l as *mut Linger).cast(), &mut len) } < 0 {
+                            return Ok(err_posix(vm, errno()));
                         }
-                        _ => Ok(err_atom(vm, "enoprotoopt")),
-                    },
-                    Term::Int(lvl) => match (*lvl as c_int, opt as c_int) {
-                        (IPPROTO_TCP, TCP_NODELAY) | (IPPROTO_IPV6, IPV6_V6ONLY) => {
-                            let mut val: c_int = 0;
-                            let mut len = 4u32;
-                            if unsafe { getsockopt(raw_fd, *lvl as c_int, opt as c_int, (&mut val as *mut c_int).cast(), &mut len) } < 0 {
-                                Ok(err_posix(vm, errno()))
-                            } else {
-                                Ok(Term::tuple(vec![ok, b_atom(vm, val != 0)]))
-                            }
+                        let mut lm = TermMap::new();
+                        put(&mut lm, vm.atom("onoff"), b_atom(vm, l.l_onoff != 0));
+                        put(&mut lm, vm.atom("linger"), Term::Int(l.l_linger as i64));
+                        Term::Map(Rc::new(lm))
+                    }
+                    OptKind::Bool | OptKind::Int | OptKind::Err => {
+                        let (mut v, mut len) = (0 as c_int, 4u32);
+                        if unsafe { getsockopt(raw_fd, lvl, opt as c_int, (&mut v as *mut c_int).cast(), &mut len) } < 0 {
+                            return Ok(err_posix(vm, errno()));
                         }
-                        _ => Ok(err_atom(vm, "enoprotoopt")),
-                    },
-                    _ => Ok(err_atom(vm, "enoprotoopt")),
+                        match okind {
+                            OptKind::Bool => b_atom(vm, v != 0),
+                            OptKind::Int => Term::Int(v as i64),
+                            _ => if v == 0 { vm.atom("ok") } else { vm.atom(inet_drv::posix(v)) },
+                        }
+                    }
+                    OptKind::Bin => return Ok(err_atom(vm, "enoprotoopt")),
+                };
+                Ok(Term::tuple(vec![ok, val]))
+            }
+            ("nif_getopt", 5) => {
+                let Some(rc) = sock_rc(&args[0]) else { return Err(vm.make_error("badarg")) };
+                let raw_fd = { let s = rc.borrow(); let Some(fd) = &s.fd else { return Ok(err_atom(vm, "closed")) }; fd.as_raw_fd() };
+                let Some(lvl) = opt_level(vm, &args[1]) else { return Ok(err_atom(vm, "enoprotoopt")) };
+                let Term::Int(opt) = args[2] else { return Err(vm.make_error("badarg")) };
+                match &args[4] {
+                    Term::Atom(a) if matches!(vm.atoms.get(*a), "integer" | "boolean") => {
+                        let is_bool = vm.atoms.get(*a) == "boolean";
+                        let (mut v, mut len) = (0 as c_int, 4u32);
+                        if unsafe { getsockopt(raw_fd, lvl, opt as c_int, (&mut v as *mut c_int).cast(), &mut len) } < 0 {
+                            Ok(err_posix(vm, errno()))
+                        } else {
+                            Ok(Term::tuple(vec![ok, if is_bool { b_atom(vm, v != 0) } else { Term::Int(v as i64) }]))
+                        }
+                    }
+                    Term::Int(sz) if *sz >= 0 && *sz <= 65536 => {
+                        let mut buf = vec![0u8; *sz as usize];
+                        let mut len = buf.len() as u32;
+                        if unsafe { getsockopt(raw_fd, lvl, opt as c_int, buf.as_mut_ptr(), &mut len) } < 0 {
+                            Ok(err_posix(vm, errno()))
+                        } else {
+                            buf.truncate(len as usize);
+                            Ok(Term::tuple(vec![ok, Term::Bin(BinVal::from_bytes(buf))]))
+                        }
+                    }
+                    _ => Ok(invalid(vm, "value")),
                 }
             }
             _ => Err(vm.make_error("notsup")),

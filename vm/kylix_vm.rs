@@ -1358,6 +1358,28 @@ mod memory {
             n
         }
 
+        #[repr(C)]
+        struct Msg {
+            name: B, namelen: u32, _p0: u32,
+            iov: *const Part, iovlen: usize,
+            control: B, controllen: usize,
+            flags: c_int, _p1: c_int,
+        }
+        unsafe fn msg(touch: &dyn Fn(*const u8, usize), m: *const Msg) {
+            if m.is_null() { return; }
+            touch(m.cast(), std::mem::size_of::<Msg>());
+            let h = &*m;
+            if !h.name.is_null() { touch(h.name, h.namelen as usize); }
+            if !h.control.is_null() { touch(h.control, h.controllen); }
+            if !h.iov.is_null() {
+                touch(h.iov.cast(), h.iovlen * std::mem::size_of::<Part>());
+                for i in 0..h.iovlen {
+                    let p = &*h.iov.add(i);
+                    touch(p.base, p.len);
+                }
+            }
+        }
+
         macro_rules! calls {
             ($(fn $name:ident($($a:ident: $t:ty),*) -> $r:ty { $($body:tt)* })*) => { $(
                 #[no_mangle]
@@ -1399,6 +1421,8 @@ mod memory {
             fn send(fd: c_int, b: B, n: usize, flags: c_int) -> isize { |t| t(b, some(n)); fd, b, some(n), flags }
             fn recvfrom(fd: c_int, b: B, n: usize, flags: c_int, a: B, l: B) -> isize { |t| { t(b, some(n)); name(t, a, l) }; fd, b, some(n), flags, a, l }
             fn sendto(fd: c_int, b: B, n: usize, flags: c_int, a: B, l: u32) -> isize { |t| { t(b, some(n)); t(a, l as usize) }; fd, b, some(n), flags, a, l }
+            fn recvmsg(fd: c_int, m: *const Msg, flags: c_int) -> isize { |t| msg(t, m); fd, m, flags }
+            fn sendmsg(fd: c_int, m: *const Msg, flags: c_int) -> isize { |t| msg(t, m); fd, m, flags }
             fn readv(fd: c_int, v: *const Part, n: c_int) -> isize { |t| { t(v.cast(), n as usize * 16); parts(v, n, t); }; fd, if n > 0 && some((*v).len) < (*v).len { &Part { base: (*v).base, len: some((*v).len) } } else { v }, parts(v, n, &|_, _| ()) }
             fn writev(fd: c_int, v: *const Part, n: c_int) -> isize { |t| { t(v.cast(), n as usize * 16); parts(v, n, t); }; fd, if n > 0 && some((*v).len) < (*v).len { &Part { base: (*v).base, len: some((*v).len) } } else { v }, parts(v, n, &|_, _| ()) }
             fn open64(p: C, flags: c_int, mode: c_int) -> c_int { |t| text(t, p); p, flags, mode }

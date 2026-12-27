@@ -53,7 +53,17 @@ cases() ->
         {only_the_owner_gives, t(fun only_the_owner_gives/0)},
         {timeouts, t(fun timeouts/0)},
         {full_buffers, t(fun full_buffers/0)},
-        {connect_errors, t(fun connect_errors/0)}
+        {connect_errors, t(fun connect_errors/0)},
+        {options_extended_and_native, t(fun options_extended_and_native/0)},
+        {info_and_supports, t(fun info_and_supports/0)},
+        {netlink_getlink_unprivileged, t(fun netlink_getlink_unprivileged/0)},
+        {sendmsg_recvmsg_cmsgs_udp, t(fun sendmsg_recvmsg_cmsgs_udp/0)},
+        {sendmsg_recvmsg_cmsgs_ipv6, t(fun sendmsg_recvmsg_cmsgs_ipv6/0)},
+        {sendmsg_recvmsg_stream, t(fun sendmsg_recvmsg_stream/0)},
+        {many_recvmsg_readers, t(fun many_recvmsg_readers/0)},
+        {scm_rights_fd_passing, t(fun scm_rights_fd_passing/0)},
+        {gen_tcp_socket_backend, t(fun gen_tcp_socket_backend/0)},
+        {gen_udp_socket_backend, t(fun gen_udp_socket_backend/0)}
     ].
 
 inet_stream_echo() ->
@@ -482,6 +492,226 @@ connect_errors() ->
     {ok, N} = socket:open(inet, stream, tcp),
     {socket:connect(C, Addr), [R || {_, R} <- Local], socket:peername(N), socket:recv(N, 1, 100), socket:send(N, <<"a">>),
      socket:bind(N, #{family => inet, addr => {1, 2, 3, 400}, port => 0}), socket:bind(N, #{family => local, path => "/tmp/not_of_this_family"}), element(1, socket:sockname(U))}.
+
+options_extended_and_native() ->
+    {ok, S} = socket:open(inet, stream, tcp),
+    ok = socket:setopt(S, {socket, linger}, #{onoff => true, linger => 5}),
+    {ok, #{onoff := true, linger := 5}} = socket:getopt(S, {socket, linger}),
+    ok = socket:setopt(S, {socket, linger}, #{onoff => false, linger => 0}),
+    {ok, #{onoff := false}} = socket:getopt(S, {socket, linger}),
+    ok = socket:setopt(S, {ip, ttl}, 45),
+    {ok, 45} = socket:getopt(S, {ip, ttl}),
+    ok = socket:setopt(S, {tcp, keepidle}, 30),
+    {ok, 30} = socket:getopt(S, {tcp, keepidle}),
+    ok = socket:setopt(S, {otp, meta}, #{tag => kylix}),
+    {ok, #{tag := kylix}} = socket:getopt(S, {otp, meta}),
+    {ok, Fd} = socket:getopt(S, {otp, fd}),
+    true = is_integer(Fd) andalso Fd >= 0,
+    ok = socket:setopt_native(S, {socket, 9}, true),
+    {ok, true} = socket:getopt_native(S, {socket, 9}, boolean),
+    ok = socket:setopt_native(S, {socket, 9}, 0),
+    {ok, 0} = socket:getopt_native(S, {socket, 9}, integer),
+    {ok, <<0:32/native>>} = socket:getopt_native(S, {socket, 9}, 4),
+    ok = socket:close(S),
+    ok.
+
+info_and_supports() ->
+    true = socket:is_supported(ipv6),
+    true = socket:is_supported(local),
+    true = socket:is_supported(options, socket, reuseaddr),
+    true = socket:is_supported(options, ip, pktinfo),
+    true = socket:is_supported(options, ipv6, v6only),
+    true = socket:is_supported(options, tcp, nodelay),
+    #{counters := #{num_cnt_bits := 64}} = socket:info(),
+    {ok, S} = socket:open(inet, stream, tcp),
+    #{domain := inet, type := stream, owner := Self} = socket:info(S),
+    true = (Self =:= self()),
+    ok = socket:close(S),
+    ok.
+
+netlink_getlink_unprivileged() ->
+    {error, {invalid, {domain, netlink}}} = socket:open(netlink, raw, 0),
+    {ok, NL} = socket:open(16, raw, 0),
+    ok = socket:bind(NL, #{family => 16, addr => <<0:16, 0:32, 0:32>>}),
+    {ok, #{family := 16, addr := BindAddr}} = socket:sockname(NL),
+    10 = byte_size(BindAddr),
+    Req = <<32:32/little, 18:16/little, 16#0301:16/little, 1:32/little, 0:32/little, 0:128>>,
+    ok = socket:sendto(NL, Req, #{family => 16, addr => <<0:16, 0:32, 0:32>>}),
+    {ok, {#{family := 16}, Resp}} = socket:recvfrom(NL),
+    <<NlLen:32/little, NlType:16/little, _/binary>> = Resp,
+    true = (NlLen >= 32) andalso (NlType =:= 16),
+    ok = socket:close(NL),
+    ok.
+
+sendmsg_recvmsg_cmsgs_udp() ->
+    {ok, S1} = socket:open(inet, dgram, udp),
+    {ok, S2} = socket:open(inet, dgram, udp),
+    ok = socket:setopt(S2, {ip, pktinfo}, true),
+    ok = socket:setopt(S2, {ip, recvttl}, true),
+    ok = socket:bind(S2, #{family => inet, addr => loopback, port => 0}),
+    {ok, A2} = socket:sockname(S2),
+    ok = socket:sendmsg(S1, #{
+        addr => A2,
+        iov => [<<"ctrl-">>, <<"udp">>],
+        ctrl => [#{level => ip, type => ttl, value => 42}]
+    }),
+    {ok, #{
+        flags := [],
+        iov := [<<"ctrl-udp">>],
+        addr := #{family := inet, addr := {127, 0, 0, 1}},
+        ctrl := Cmsgs
+    }} = socket:recvmsg(S2),
+    [#{value := #{addr := {127, 0, 0, 1}, spec_dst := {127, 0, 0, 1}}}] =
+        [C || #{level := ip, type := pktinfo} = C <- Cmsgs],
+    [#{value := 42, data := <<42:32/native>>}] =
+        [C || #{level := ip, type := ttl} = C <- Cmsgs],
+    ok = socket:close(S1),
+    ok = socket:close(S2),
+    ok.
+
+sendmsg_recvmsg_cmsgs_ipv6() ->
+    {ok, S1} = socket:open(inet6, dgram, udp),
+    {ok, S2} = socket:open(inet6, dgram, udp),
+    ok = socket:setopt(S2, {ipv6, recvpktinfo}, true),
+    ok = socket:setopt(S2, {ipv6, recvhoplimit}, true),
+    ok = socket:bind(S2, #{family => inet6, addr => loopback, port => 0}),
+    {ok, A2} = socket:sockname(S2),
+    ok = socket:sendmsg(S1, #{
+        addr => A2,
+        iov => [<<"v6-ctrl">>],
+        ctrl => [#{level => ipv6, type => hoplimit, value => 21}]
+    }),
+    {ok, #{
+        flags := [],
+        iov := [<<"v6-ctrl">>],
+        addr := #{family := inet6, addr := {0, 0, 0, 0, 0, 0, 0, 1}},
+        ctrl := Cmsgs
+    }} = socket:recvmsg(S2),
+    [#{value := #{addr := {0, 0, 0, 0, 0, 0, 0, 1}}}] =
+        [C || #{level := ipv6, type := pktinfo} = C <- Cmsgs],
+    [#{value := 21}] =
+        [C || #{level := ipv6, type := hoplimit} = C <- Cmsgs],
+    ok = socket:close(S1),
+    ok = socket:close(S2),
+    ok.
+
+sendmsg_recvmsg_stream() ->
+    {ok, L} = socket:open(inet, stream, tcp),
+    ok = socket:bind(L, #{family => inet, addr => loopback, port => 0}),
+    {ok, #{port := Port}} = socket:sockname(L),
+    ok = socket:listen(L),
+    {ok, C} = socket:open(inet, stream, tcp),
+    ok = socket:connect(C, #{family => inet, addr => loopback, port => Port}),
+    {ok, A} = socket:accept(L),
+    ok = socket:sendmsg(C, #{iov => [<<"s1-">>, <<"s2">>]}),
+    {ok, M} = socket:recvmsg(A),
+    false = maps:is_key(addr, M),
+    #{flags := [], iov := [<<"s1-s2">>], ctrl := []} = M,
+    ok = socket:close(C),
+    ok = socket:close(A),
+    ok = socket:close(L),
+    ok.
+
+many_recvmsg_readers() ->
+    {ok, S1} = socket:open(inet, dgram, udp),
+    {ok, S2} = socket:open(inet, dgram, udp),
+    ok = socket:bind(S2, #{family => inet, addr => loopback, port => 0}),
+    {ok, A2} = socket:sockname(S2),
+    Self = self(),
+    R1 = spawn_link(fun() ->
+        {ok, #{iov := [Data]}} = socket:recvmsg(S2),
+        Self ! {r1, Data}
+    end),
+    timer:sleep(30),
+    R2 = spawn_link(fun() ->
+        {ok, #{iov := [Data]}} = socket:recvmsg(S2),
+        Self ! {r2, Data}
+    end),
+    timer:sleep(30),
+    ok = socket:sendmsg(S1, #{addr => A2, iov => [<<"first">>]}),
+    ok = socket:sendmsg(S1, #{addr => A2, iov => [<<"second">>]}),
+    Res1 = receive {r1, D1} -> D1 after 2000 -> timeout1 end,
+    Res2 = receive {r2, D2} -> D2 after 2000 -> timeout2 end,
+    true = is_pid(R1) andalso is_pid(R2),
+    ok = socket:close(S1),
+    ok = socket:close(S2),
+    {Res1, Res2}.
+
+scm_rights_fd_passing() ->
+    erlang:garbage_collect(),
+    Fd0 = count_fds(),
+    Path = <<0, "kylix_rights_", (integer_to_binary(erlang:unique_integer([positive])))/binary>>,
+    {ok, S1} = socket:open(local, dgram, default),
+    {ok, S2} = socket:open(local, dgram, default),
+    ok = socket:bind(S2, #{family => local, path => Path}),
+    {ok, Peer} = socket:open(inet, dgram, udp),
+    ok = socket:bind(Peer, #{family => inet, addr => loopback, port => 0}),
+    {ok, PeerAddr} = socket:sockname(Peer),
+    {ok, Target} = socket:open(inet, dgram, udp),
+    ok = socket:bind(Target, #{family => inet, addr => loopback, port => 0}),
+    {ok, TargetAddr} = socket:sockname(Target),
+    {ok, Fd} = socket:getopt(Target, {otp, fd}),
+    ok = socket:sendmsg(S1, #{
+        addr => #{family => local, path => Path},
+        iov => [<<"pass">>],
+        ctrl => [#{level => socket, type => rights, data => <<Fd:32/native>>}]
+    }),
+    {ok, #{iov := [<<"pass">>], ctrl := [#{level := socket, type := rights, data := <<GotFd:32/native>>}]}} =
+        socket:recvmsg(S2),
+    {ok, Adopted} = socket:open(GotFd),
+    ok = socket:sendto(Peer, <<"via-fd">>, TargetAddr),
+    {ok, {PeerAddr, <<"via-fd">>}} = socket:recvfrom(Adopted),
+    ok = socket:close(Adopted),
+    ok = socket:close(Target),
+    ok = socket:close(Peer),
+    ok = socket:close(S1),
+    ok = socket:close(S2),
+    erlang:garbage_collect(),
+    Fd1 = count_fds(),
+    true = (Fd1 =< Fd0),
+    ok.
+
+gen_tcp_socket_backend() ->
+    {ok, L} = gen_tcp:listen(0, [{inet_backend, socket}, binary, {active, false}, {reuseaddr, true}]),
+    {ok, Port} = inet:port(L),
+    {ok, C} = gen_tcp:connect({127, 0, 0, 1}, Port, [{inet_backend, socket}, binary, {active, false}]),
+    {ok, A} = gen_tcp:accept(L),
+    {ok, {{127, 0, 0, 1}, Port}} = inet:peername(C),
+    ok = gen_tcp:send(C, <<"gtcp-passive">>),
+    {ok, <<"gtcp-passive">>} = gen_tcp:recv(A, 12),
+    ok = gen_tcp:close(C),
+    {error, closed} = gen_tcp:recv(A, 0),
+    ok = gen_tcp:close(A),
+    ok = gen_tcp:close(L),
+    {ok, L2} = gen_tcp:listen(0, [{inet_backend, socket}, binary, {active, true}, {reuseaddr, true}]),
+    {ok, P2} = inet:port(L2),
+    {ok, C2} = gen_tcp:connect({127, 0, 0, 1}, P2, [{inet_backend, socket}, binary, {active, true}]),
+    {ok, A2} = gen_tcp:accept(L2),
+    ok = gen_tcp:send(C2, <<"gtcp-active">>),
+    receive {tcp, A2, <<"gtcp-active">>} -> ok after 2000 -> error(tcp_active_timeout) end,
+    ok = gen_tcp:close(C2),
+    receive {tcp_closed, A2} -> ok after 2000 -> error(tcp_closed_timeout) end,
+    ok = gen_tcp:close(A2),
+    ok = gen_tcp:close(L2),
+    ok.
+
+gen_udp_socket_backend() ->
+    {ok, U1} = gen_udp:open(0, [{inet_backend, socket}, binary, {active, false}]),
+    {ok, U2} = gen_udp:open(0, [{inet_backend, socket}, binary, {active, false}]),
+    {ok, P1} = inet:port(U1),
+    {ok, P2} = inet:port(U2),
+    ok = gen_udp:send(U1, {127, 0, 0, 1}, P2, <<"gudp-passive">>),
+    {ok, {{127, 0, 0, 1}, P1, <<"gudp-passive">>}} = gen_udp:recv(U2, 0),
+    ok = inet:setopts(U2, [{active, once}]),
+    ok = gen_udp:send(U1, {127, 0, 0, 1}, P2, <<"gudp-active">>),
+    receive
+        {udp, U2, {127, 0, 0, 1}, P1, <<"gudp-active">>} -> ok
+    after 2000 ->
+        error(udp_active_timeout)
+    end,
+    ok = gen_udp:close(U1),
+    ok = gen_udp:close(U2),
+    ok.
 
 %% 1000 opened and abandoned sockets must not leak file descriptors.
 leak() ->
