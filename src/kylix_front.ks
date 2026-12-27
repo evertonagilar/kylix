@@ -2049,12 +2049,12 @@ expr_to_abs({bin, L, Elems}) ->
     {bin, L, [{bin_element, BL, expr_to_abs(V),
                case Sz of default -> default; _ -> expr_to_abs(Sz) end,
                Ts} || {bin_elem, BL, V, Sz, Ts} <- Elems]};
-expr_to_abs({rec_make, L, local, Name, Fs}) ->
-    {record, L, Name, [{record_field, L, rec_fname_abs(L, F), expr_to_abs(V)} || {F, V} <- Fs]};
-expr_to_abs({rec_upd, L, E, local, Name, Fs}) ->
-    {record, L, expr_to_abs(E), Name, [{record_field, L, rec_fname_abs(L, F), expr_to_abs(V)} || {F, V} <- Fs]};
-expr_to_abs({rec_get, L, E, local, Name, Field}) ->
-    {record_field, L, expr_to_abs(E), Name, {atom, L, Field}};
+expr_to_abs({rec_make, L, Mod, Name, Fs}) ->
+    {record, L, rec_name_to_abs(Mod, Name), [{record_field, L, rec_fname_abs(L, F), expr_to_abs(V)} || {F, V} <- Fs]};
+expr_to_abs({rec_upd, L, E, Mod, Name, Fs}) ->
+    {record, L, expr_to_abs(E), rec_name_to_abs(Mod, Name), [{record_field, L, rec_fname_abs(L, F), expr_to_abs(V)} || {F, V} <- Fs]};
+expr_to_abs({rec_get, L, E, Mod, Name, Field}) ->
+    {record_field, L, expr_to_abs(E), rec_name_to_abs(Mod, Name), {atom, L, Field}};
 expr_to_abs({rec_idx, L, Name, Field}) ->
     {record_index, L, Name, {atom, L, Field}};
 expr_to_abs({unop, L, Op, E}) -> {op, L, Op, expr_to_abs(E)};
@@ -2188,6 +2188,17 @@ abs_line(L) when is_integer(L) -> L;
 abs_line({L, _}) when is_integer(L) -> L;
 abs_line(_) -> 1.
 
+%% The name of a record, as erl_parse has it: r, {m, r} of #m:r{} and [] of #_{}.
+-spec rec_name_to_abs(record_module(), atom()) -> atom() | {module(), atom()} | [].
+rec_name_to_abs(local, Name) -> Name;
+rec_name_to_abs({remote, Mod}, Name) -> {Mod, Name};
+rec_name_to_abs(wildcard, _) -> [].
+
+-spec abs_rec_name(atom() | {module(), atom()} | []) -> {record_module(), atom()}.
+abs_rec_name([]) -> {wildcard, '_'};
+abs_rec_name({Mod, Name}) -> {{remote, Mod}, Name};
+abs_rec_name(Name) -> {local, Name}.
+
 -spec abs_rec_field(abs()) -> {atom(), none | expr()}.
 abs_rec_field({record_field, _, {atom, _, F}}) -> {F, none};
 abs_rec_field({record_field, _, {atom, _, F}, Def}) -> {F, abs_to_expr(Def)};
@@ -2225,11 +2236,14 @@ abs_to_expr({bin, L, Elems}) ->
                          case Sz of default -> default; _ -> abs_to_expr(Sz) end,
                          Ts} || {bin_element, BL, V, Sz, Ts} <- Elems]};
 abs_to_expr({record, L, Name, Fs}) ->
-    {rec_make, abs_line(L), local, Name, [abs_to_rec_kv(F) || F <- Fs]};
+    {Mod, Rec} = abs_rec_name(Name),
+    {rec_make, abs_line(L), Mod, Rec, [abs_to_rec_kv(F) || F <- Fs]};
 abs_to_expr({record, L, E, Name, Fs}) ->
-    {rec_upd, abs_line(L), abs_to_expr(E), local, Name, [abs_to_rec_kv(F) || F <- Fs]};
+    {Mod, Rec} = abs_rec_name(Name),
+    {rec_upd, abs_line(L), abs_to_expr(E), Mod, Rec, [abs_to_rec_kv(F) || F <- Fs]};
 abs_to_expr({record_field, L, E, Name, {atom, _, Field}}) ->
-    {rec_get, abs_line(L), abs_to_expr(E), local, Name, Field};
+    {Mod, Rec} = abs_rec_name(Name),
+    {rec_get, abs_line(L), abs_to_expr(E), Mod, Rec, Field};
 abs_to_expr({record_index, L, Name, {atom, _, Field}}) ->
     {rec_idx, abs_line(L), Name, Field};
 abs_to_expr({op, L, Op, E}) -> {unop, abs_line(L), Op, abs_to_expr(E)};

@@ -17,6 +17,7 @@ run() ->
         {"guards_and_otp29_bifs", fun test_guards/0},
         {"control_flow_scoping_tco", fun test_control_flow/0},
         {"exceptions_try_catch_after", fun test_exceptions/0},
+        {"files_and_lines_of_the_code", fun test_files/0},
         {"processes_and_receive", fun test_processes/0},
         {"funs_closures_and_chained_calls", fun test_funs/0},
         {"maps", fun test_maps/0},
@@ -74,7 +75,7 @@ diff_test(BaseName, Source, Calls) ->
     {module, KylMod} = code:load_binary(KylMod, KylFile, KylBin),
 
     %% Execute every call on both and compare strictly (=:=)
-    lists:foreach(fun({Fun, Args}) ->
+    Same = fun({Fun, Args}) ->
         ResErl = safe_apply(ErlMod, Fun, Args),
         ResKyl = safe_apply(KylMod, Fun, Args),
         case ResErl =:= ResKyl of
@@ -83,7 +84,15 @@ diff_test(BaseName, Source, Calls) ->
                 erlang:error({diff_mismatch, BaseName, {Fun, Args},
                               {erlc, ResErl}, {kylix, ResKyl}})
         end
-    end, Calls),
+    end,
+    lists:foreach(Same, Calls),
+
+    %% The same, from the abstract forms of the official parser: the path of compile:file and of the parse transforms
+    {ok, Forms} = epp:parse_file(KylFile, []),
+    {ok, KylMod, FormsBin} = kylix_beam:compile_forms(Forms, [binary]),
+    code:purge(KylMod),
+    {module, KylMod} = code:load_binary(KylMod, KylFile, FormsBin),
+    lists:foreach(Same, Calls),
     length(Calls).
 
 replace_module_name(Src, NewMod) ->
@@ -97,6 +106,30 @@ safe_apply(M, F, Args) ->
     end.
 
 normalize_reason(R, _M) -> R.
+
+%% The file and the line of an error: of the module, of a header and after a -file.
+test_files() ->
+    ok = filelib:ensure_dir("build/test/tmp/x"),
+    ok = file:write_file("build/test/tmp/t_files.hrl", "header() -> error(x), ok.\nname() -> ?FILE.\n"),
+    Src = ~S""""
+-module(__MOD__).
+-export([places/0, own/0, header/0, own_again/0, other/0, last/0]).
+own() -> error(x), ok.
+-include("t_files.hrl").
+own_again() -> error(x), ok.
+-file("other.txt", 10).
+
+other() -> error(x), ok.
+-file("last.txt", 3).
+last() -> error(x), ok.
+places() -> {[place(F) || F <- [own, header, own_again, other, last]], filename:basename(name()), ?FILE, ?LINE}.
+place(F) ->
+    try ?MODULE:F() catch _:_:S -> [{_, _, _, I} | _] = S, {hide(filename:basename(proplists:get_value(file, I))), proplists:get_value(line, I)} end.
+hide("t_files.hrl" = F) -> F;
+hide("t_files" ++ _) -> own;
+hide(F) -> F.
+"""",
+    diff_test("t_files", Src, [{places, []}]).
 
 %% ===================================================================
 %% 1. Literals, Numbers, Strings, Triple-Quoted Strings, Sigils
