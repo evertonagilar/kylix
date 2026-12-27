@@ -307,7 +307,7 @@ emit(IRMod, Opts) ->
     end, {#{}, 1}, Fns),
 
     {Codes, NextLbl1} = lists:mapfoldl(fun(Fn, Lbl0) ->
-        St = gen_function(Fn, Mod, File, FuncLabels, Lbl0),
+        St = gen_function(Fn, Mod, maps:get(file, Fn, File), FuncLabels, Lbl0),
         {St, St.next_lbl}
     end, NextLbl0, Fns),
     Always = case OnLoad === undefined andalso Nifs === [] of

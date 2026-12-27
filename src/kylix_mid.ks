@@ -43,7 +43,7 @@
 -type segment() :: {bin_seg, line(), ir(), Size :: ir(), bin_spec()}.
 -type bin_spec() :: #{type := atom(), unit := pos_integer(), endian := big | little | native, signed := signed | unsigned, is_str := boolean()}.
 -type record_id() :: wildcard | {local, atom()} | {remote, module(), atom()}.
--type ir_function() :: #{name := atom(), arity := arity(), line := line(), params := [var_id()], body := ir()}.
+-type ir_function() :: #{name := atom(), arity := arity(), line := line(), params := [var_id()], body := ir(), file => file:filename()}.
 -type ir_module() :: #{module := module(), file := file:filename(), exports := [fa()], attrs := [{atom(), term()}],
     native_records := [{atom(), Exported :: boolean(), [{atom(), Default :: term()}]}], on_load := undefined | fa(), nifs := [fa()], inlined := [fa()],
     functions := [ir_function()]}.
@@ -53,7 +53,7 @@
 -type env() :: #{atom() | {outer, atom()} => var_id(), {self, atom()} => {var_id(), atom(), arity(), [var_id()]}}.
 -type state() :: #{module := module(), file := file:filename(), locals := sets:set(fa()), imports := #{fa() => module()}, no_auto := no_auto(),
     tuple_calls := boolean(), records := #{atom() => field_defs()}, native_rec_names := sets:set(atom()), next_var := var_id(),
-    next_lift := non_neg_integer(), lifted := [ir_function()], has_funs := boolean(), helper := none | module(), function => fa()}.
+    next_lift := non_neg_integer(), lifted := [ir_function()], has_funs := boolean(), helper := none | module(), function => fa(), files := #{fa() => file:filename()}, main := file:filename()}.
 %% What a comprehension makes of its elements.
 -type comp_kind() :: list | bin | map | count | sum.
 -type no_auto() :: all | sets:set(fa()).
@@ -109,6 +109,8 @@ lower_module(ModAST, Opts) ->
     St0 = #{
         module => Mod,
         file => File,
+        main => File,
+        files => maps:get(files, ModAST, #{}),
         locals => LocalSet,
         imports => ImportMap,
         no_auto => NoAuto,
@@ -237,7 +239,7 @@ fresh_lift_name(Prefix, St) ->
 
 -spec add_lifted(ir_function(), state()) -> state().
 add_lifted(FnMap, St) ->
-    St#{lifted => [FnMap#{body := without_funs(FnMap.body, St)} | St.lifted]}.
+    St#{lifted => [FnMap#{body := without_funs(FnMap.body, St), file => St.file} | St.lifted]}.
 
 %% F = fun() -> ... end has nothing to do when all that uses F are calls: they go to its function.
 -spec without_funs(ir(), state()) -> ir().
@@ -266,12 +268,13 @@ used_ids(_, Acc) -> Acc.
 
 -spec lower_func({func, line(), atom(), arity(), [clause()]}, state()) -> {ir_function(), state()}.
 lower_func({func, Line, Name, Arity, Clauses}, St0) ->
-    St1 = St0#{next_var => 1, function => {Name, Arity}},
+    #{files := Files, main := Main} = St0,
+    St1 = St0#{next_var => 1, function => {Name, Arity}, file => maps:get({Name, Arity}, Files, Main)},
     {Params, St2} = fresh_vars(Arity, St1),
     Scrutinees = [{var, P} || P <- Params],
     {IRClauses, St3} = lower_clauses(Clauses, #{}, St2),
     Body = without_funs({case_e, Line, Scrutinees, IRClauses, function_clause}, St3),
-    {#{name => Name, arity => Arity, line => Line, params => Params, body => Body}, St3}.
+    {#{name => Name, arity => Arity, line => Line, params => Params, body => Body, file => St3.file}, St3}.
 
 -spec lower_clauses([clause()], env(), state()) -> {[ir_clause()], state()}.
 lower_clauses(Clauses, Env, St) ->

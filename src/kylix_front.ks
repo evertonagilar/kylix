@@ -47,7 +47,9 @@
 -type module_ast() :: #{file := file:filename(), module := undefined | module(), exports := [fa()], imports := [{module(), [fa()]}],
     records := #{atom() => field_defs()}, native_records := [{atom(), Exported :: boolean(), field_defs()}], export_records := [atom()],
     attrs := [{atom(), term()}], raw_attrs := [{atom(), term()}], compile_opts := [term()], on_load := undefined | fa(), nifs := [fa()], unsafe := [term()],
-    functions := [function_ast()], callbacks => [fa()], optional_callbacks => [fa()]}.
+    functions := [function_ast()], callbacks => [fa()], optional_callbacks => [fa()],
+    now => file:filename(), files => #{fa() => file:filename()}}.   % -file(...): the file of what comes now, and the functions that are of another one
+
 -type parsed() :: {ok, module_ast()} | {error, Reason :: term()}.
 
 %% The preprocessor. A macro without parameters has the arity none, and only the tokens in its value.
@@ -715,37 +717,17 @@ pp_active_form([{'-', _}, {atom, _, undef}, {'(', _}, NameTok, {')', _}, {dot, _
     pp_forms(Rest, St#{macros => Macros}, Acc);
 pp_active_form([{'-', _}, {atom, _, include}, {'(', _}, {str, L, IncFile}, {')', _}, {dot, _}], Rest, St, Acc) ->
     case find_include(IncFile, St.includes) of
-        {ok, Path} ->
-            case file:read_file(Path) of
-                {ok, Bin} ->
-                    case scan(unicode:characters_to_list(Bin)) of
-                        {ok, IncToks} ->
-                            IncForms = split_forms(IncToks, [], []),
-                            pp_forms(IncForms ++ Rest, St, Acc);
-                        Err -> Err
-                    end;
-                {error, R} -> {error, {include, L, IncFile, R}}
-            end;
+        {ok, Path} -> pp_include(include, IncFile, Path, L, Rest, St, Acc);
         error -> {error, {include_not_found, L, IncFile}}
     end;
 pp_active_form([{'-', _}, {atom, _, include_lib}, {'(', _}, {str, L, LibPath}, {')', _}, {dot, _}], Rest, St, Acc) ->
     case resolve_include_lib(LibPath, St.includes) of
-        {ok, Path} ->
-            case file:read_file(Path) of
-                {ok, Bin} ->
-                    case scan(unicode:characters_to_list(Bin)) of
-                        {ok, IncToks} ->
-                            IncForms = split_forms(IncToks, [], []),
-                            pp_forms(IncForms ++ Rest, St, Acc);
-                        Err -> Err
-                    end;
-                {error, R} -> {error, {include_lib, L, LibPath, R}}
-            end;
+        {ok, Path} -> pp_include(include_lib, LibPath, Path, L, Rest, St, Acc);
         error -> {error, {include_lib_not_found, L, LibPath}}
     end;
-pp_active_form([{'-', _}, {atom, _, file}, {'(', _}, {str, _, NewFile}, {',', _}, {int, _, _}, {')', _}, {dot, _}], Rest, St, Acc) ->
+pp_active_form([{'-', _}, {atom, _, file}, {'(', _}, {str, _, NewFile}, {',', _}, {int, L, N}, {')', _}, {dot, _}] = Form, Rest, St, Acc) ->
     Macros = St.macros,
-    pp_forms(Rest, St#{file => NewFile, macros => Macros#{{'FILE', none} => [{str, 1, NewFile}]}}, Acc);
+    pp_forms(renumber(Rest, N - L), St#{file => NewFile, macros => Macros#{{'FILE', none} => [{str, 1, NewFile}]}}, [Form | Acc]);
 pp_active_form(Form, Rest, St, Acc) ->
     case expand_macros(Form, St) of
         {ok, ExpForm} ->
@@ -753,6 +735,28 @@ pp_active_form(Form, Rest, St, Acc) ->
             pp_forms(Rest, St2, [ExpForm | Acc]);
         Err -> Err
     end.
+
+%% The forms of a header, between the -file of the header and the one of who includes it.
+-spec pp_include(include | include_lib, file:filename(), file:filename(), line(), [tokens()], pp(), [tokens()]) -> {ok, [tokens()]} | {error, term()}.
+pp_include(Kind, Name, Path, L, Rest, St, Acc) ->
+    maybe
+        {ok, Bin} ?= file:read_file(Path),
+        {ok, Toks} ?= scan(unicode:characters_to_list(Bin)),
+        pp_forms([file_form(Path) | split_forms(Toks, [], [])] ++ [file_form(St.file) | Rest], St, Acc)
+    else
+        {error, R} when is_atom(R) -> {error, {Kind, L, Name, R}};
+        Err -> Err
+    end.
+
+%% The lines after a -file count from its number, until the header ends (line 0: the -file of pp_include).
+-spec renumber([tokens()], integer()) -> [tokens()].
+renumber(Forms, 0) -> Forms;
+renumber(Forms, By) ->
+    {Own, Others} = lists:splitwith(fun([First | _]) -> element(2, First) > 0 end, Forms),
+    [[setelement(2, T, max(1, element(2, T) + By)) || T <- Form] || Form <- Own] ++ Others.
+
+-spec file_form(file:filename()) -> tokens().
+file_form(File) -> [{'-', 0}, {atom, 0, file}, {'(', 0}, {str, 0, File}, {',', 0}, {int, 0, 0}, {')', 0}, {dot, 0}].
 
 -spec maybe_update_module_macro(tokens(), pp()) -> pp().
 maybe_update_module_macro([{'-', _}, {atom, _, module}, {'(', _}, {atom, L, Mod}, {')', _}, {dot, _}], St) ->
@@ -807,7 +811,7 @@ find_include(File, []) ->
         false -> error
     end;
 find_include(File, [Dir | Rest]) ->
-    Path = filename:join(Dir, File),
+    Path = case Dir of "." -> File; _ -> filename:join(Dir, File) end,
     case filelib:is_regular(Path) of
         true -> {ok, Path};
         false -> find_include(File, Rest)
@@ -1041,6 +1045,11 @@ parse_module(Forms, File, Opts) ->
         throw:{parse_error, Err} -> {error, Err}
     end.
 
+%% Notes the file of a function that is not of the file of the module.
+-spec of_file(atom(), arity(), module_ast()) -> module_ast().
+of_file(Name, Arity, #{now := Now, file := File} = Mod) when Now =/= File -> Mod#{files => (maps:get(files, Mod, #{}))#{{Name, Arity} => Now}};
+of_file(_, _, Mod) -> Mod.
+
 -spec finalize_module(module_ast()) -> module_ast().
 finalize_module(Mod0) ->
     Mod = add_behaviour_info(Mod0),
@@ -1132,6 +1141,7 @@ parse_form([{'-', _}, {atom, _, record}, {'(', _}, {atom, _, Name}, {',', _}, {'
 parse_form([{'-', _}, {atom, _, Attr} | _], Mod)
   when Attr in [type, opaque, nominal, spec, callback, optional_callbacks, export_type, dialyzer, doc, moduledoc, feature, deprecated, removed, nowarn_unused_function] ->
     Mod;
+parse_form([{'-', _}, {atom, _, file}, {'(', _}, {str, _, File} | _], Mod) -> Mod#{now => File};
 %% Generic attribute -attr(Term).
 parse_form([{'-', _}, {atom, _, Attr}, {'(', _} | Rest], Mod) ->
     {Expr, _} = parse_expr(Rest),
@@ -1140,7 +1150,7 @@ parse_form([{'-', _}, {atom, _, Attr}, {'(', _} | Rest], Mod) ->
 parse_form([{atom, L, Name} | _] = Toks, Mod) ->
     {Clauses, Arity} = parse_func_clauses(Toks, Name, none, []),
     Fns = Mod.functions,
-    Mod#{functions => [{func, L, Name, Arity, Clauses} | Fns]};
+    of_file(Name, Arity, Mod#{functions => [{func, L, Name, Arity, Clauses} | Fns]});
 parse_form([Tok | _], _Mod) ->
     parse_error(element(2, Tok), {unexpected_form_start, Tok}).
 
@@ -2005,7 +2015,9 @@ mod_to_abs(ModAST) ->
     AttrForms = [{attribute, 1, K, V} || {K, V} <- RawAttrs],
     ExpForm = case Exps of [] -> []; _ -> [{attribute, 1, export, Exps}] end,
     ImpForms = [{attribute, 1, import, {M, FAs}} || {M, FAs} <- Imps],
-    FnForms = [{function, L, N, A, [clause_to_abs(C) || C <- Cs]} || {func, L, N, A, Cs} <- Fns],
+    Files = maps:get(files, ModAST, #{}),
+    FnForms = lists:append([[{attribute, 1, file, {maps:get({N, A}, Files, File), 1}} || map_size(Files) > 0]
+        ++ [{function, L, N, A, [clause_to_abs(C) || C <- Cs]}] || {func, L, N, A, Cs} <- Fns]),
     [{attribute, 1, file, {File, 1}}, {attribute, 1, module, Mod}]
         ++ ExpForm ++ ImpForms ++ RecForms ++ AttrForms ++ FnForms ++ [{eof, 1}].
 
@@ -2117,6 +2129,7 @@ abs_to_mod(Forms, BaseMod) ->
 
 -spec abs_form_to_mod(abs(), module_ast()) -> module_ast().
 abs_form_to_mod({attribute, _, module, M}, Mod) -> Mod#{module => M};
+abs_form_to_mod({attribute, _, file, {File, _}}, Mod) -> Mod#{now => File};
 abs_form_to_mod({attribute, _, export, FAs}, Mod) ->
     Mod#{exports => FAs.reverse() ++ Mod.exports};
 abs_form_to_mod({attribute, _, import, {M, FAs}}, Mod) ->
@@ -2130,7 +2143,7 @@ abs_form_to_mod({attribute, _, compile, Val}, Mod) ->
     Mod#{compile_opts => Mod.compile_opts ++ COpts};
 abs_form_to_mod({function, L, Name, Arity, Clauses}, Mod) ->
     Cs = [abs_to_clause(C) || C <- Clauses],
-    Mod#{functions => [{func, abs_line(L), Name, Arity, Cs} | Mod.functions]};
+    of_file(Name, Arity, Mod#{functions => [{func, abs_line(L), Name, Arity, Cs} | Mod.functions]});
 abs_form_to_mod({attribute, _, on_load, FA}, Mod) -> Mod#{on_load => FA};
 abs_form_to_mod({attribute, _, nifs, FAs}, Mod) ->
     Mod#{nifs => Mod.nifs ++ FAs};
@@ -2143,7 +2156,7 @@ abs_form_to_mod({attribute, _, native_record, {Name, Fields}}, Mod) ->
 abs_form_to_mod({attribute, _, export_record, Names}, Mod) ->
     Mod#{export_records => Mod.export_records ++ Names};
 abs_form_to_mod({attribute, _, Attr, _}, Mod)
-  when Attr in [file, type, opaque, nominal, spec, export_type, doc, moduledoc, feature, import_type, import_record] ->
+  when Attr in [type, opaque, nominal, spec, export_type, doc, moduledoc, feature, import_type, import_record] ->
     Mod;
 abs_form_to_mod({attribute, _, Attr, Val}, Mod) -> add_attribute(Attr, Val, Mod);
 abs_form_to_mod(_, Mod) -> Mod.
