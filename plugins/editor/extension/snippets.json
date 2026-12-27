@@ -1,0 +1,8 @@
+{
+  "Módulo": {"prefix":"kmod","body":["-module(${TM_FILENAME_BASE}).","-export([${1:main}/0]).","","$1() ->","    ${0:ok}."]},
+  "Rota HTTP": {"prefix":"krota","body":["${1:index}(${2:Req}) ${3|get,post,put,delete,patch|} \"/${4}\" ->","    ${0:ok}."]},
+  "Texto interpolado": {"prefix":"kfmt","body":"~f\"${1:Olá}, {{${2:Nome}}}\""},
+  "Consulta": {"prefix":"kfrom","body":"[from ${1:X} in ${2:Lista} where ${3:true} select $1]"},
+  "Acesso opcional": {"prefix":"kopt","body":"${1:Config}?.${2:porta} ?? ${3:8080}"},
+  "Chamada protegida": {"prefix":"ksafe","body":["${1:ler}(${2:X}) safecall ->","    ${0:X}."]}
+}

@@ -1,0 +1,15 @@
+{
+  "name": "kylix",
+  "publisher": "kylix-local",
+  "displayName": "Kylix",
+  "description": "Sintaxe e trechos de código para arquivos Kylix (.ks).",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "engines": {"vscode": "^1.80.0"},
+  "categories": ["Programming Languages", "Snippets"],
+  "contributes": {
+    "languages": [{"id": "kylix", "aliases": ["Kylix", "kylix"], "extensions": [".ks"], "configuration": "./language-configuration.json"}],
+    "grammars": [{"language": "kylix", "scopeName": "source.kylix", "path": "./Kylix.plist"}],
+    "snippets": [{"language": "kylix", "path": "./snippets.json"}]
+  }
+}
