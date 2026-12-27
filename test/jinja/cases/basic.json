@@ -1,0 +1,70 @@
+[
+ {
+  "name": "the example of issue 136",
+  "template": "<h1>{{ title }}</h1>\n{% for device in devices if device.enabled %}\n  {% if device.online %}<b>{{ device.name }}</b>\n  {% elif device.pending %}Pending{% else %}Offline{% endif %}\n{% else %}No devices{% endfor %}\n",
+  "data": {
+   "title": "Devices",
+   "devices": [
+    {
+     "name": "casa",
+     "enabled": true,
+     "online": true
+    },
+    {
+     "name": "<b>",
+     "enabled": true,
+     "online": false,
+     "pending": true
+    },
+    {
+     "name": "x",
+     "enabled": false
+    }
+   ]
+  },
+  "result": "<h1>Devices</h1>\n\n  <b>casa</b>\n  \n\n  Pending\n"
+ },
+ {
+  "name": "a tuple",
+  "template": "{{ t }} {{ t[0] }}",
+  "data": {
+   "t": {
+    "$tuple": [
+     1,
+     "a"
+    ]
+   }
+  },
+  "result": "(1, &#39;a&#39;) 1"
+ },
+ {
+  "name": "safe",
+  "template": "{{ a }}{{ b }}",
+  "data": {
+   "a": {
+    "$safe": "<i>"
+   },
+   "b": "<i>"
+  },
+  "result": "<i>&lt;i&gt;"
+ },
+ {
+  "name": "two files",
+  "template": "{% extends 'base' %}{% block a %}x{{ super() }}{% endblock %}",
+  "files": {
+   "base": "[{% block a %}b{% endblock %}]"
+  },
+  "result": "[xb]"
+ },
+ {
+  "name": "a bad tag",
+  "template": "a\n{% foo %}",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "a division by zero",
+  "template": "{{ 1 / 0 }}",
+  "error": "ZeroDivisionError"
+ }
+]

@@ -276,6 +276,11 @@ test-flash: vm build/deps/.web
 
 # The routes beside their functions, the methods of the request, the events, the limit of time, HTTPS, and both sides of a WebSocket
 .PHONY: test-web
+# What the original Jinja gives for the cases of test/jinja, the only place with Python: it is the judge, not a part of Kylix.
+jinja-cases:
+	@docker build -q -t kylix-jinja:3.1.6 test/jinja >/dev/null
+	@docker run --rm -u $(shell id -u) -v $(CURDIR)/test/jinja:/j kylix-jinja:3.1.6 python -I /j/oracle.py $(CHECK)
+
 test-web: vm build/deps/.web
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_web_test.ks
