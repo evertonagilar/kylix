@@ -161,7 +161,10 @@ test(loaded) ->
         {attribute, 2, grammar, "a <- _ \"x\" _ => ok ; _ <- [ \\t]* ;"},
         {eof, 3}
     ], []),
-    {ok, g_nowarn, _, []} = compile:forms(Forms, [binary, return_warnings]), ok;
+    {ok, g_nowarn, _, []} = compile:forms(Forms, [binary, return_warnings]),
+    %% Each rule is looked at once, however many times the others name it.
+    Levels = [io_lib:format("r~w <- r~w r~w ;\n", [N, N + 1, N + 1]) || N <- lists:seq(1, 30)],
+    ok = kylix_grammar:load(g_deep, [Levels, "r31 <- \"x\"? ;"]), ok;
 test(alternatives) ->
     [1, 2, 6, 3, {4, undefined}, {4, $7}, 5, <<"d">>, <<"i">>, <<"x">>] =
         [begin {ok, V} = parse(level, T), V end || T <- ["on", "off", "of", "o", "debug", "deb7", "info", "d", "i", "x"]],

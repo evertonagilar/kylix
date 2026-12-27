@@ -553,6 +553,7 @@ rules_of(Text, Line) ->
 -spec generate([rule()], pos_integer()) -> [form()].
 generate(Rules, Line) ->
     put(kylix_grammar, {1, [], #{N => E || {N, _, _, E} <- Rules}}),
+    put(kylix_grammar_sure, sure(Rules, #{})),
     try
         [begin rule(R, value), rule(R, skip) end || R <- Rules],
         {_, Functions, _} = get(kylix_grammar),
@@ -560,7 +561,7 @@ generate(Rules, Line) ->
         [{First, _, _, _} | _] = Rules,
         entry(First, [N || {N, _, _, _} <- Rules], Table, Line) ++ used(Functions, [function(N, value) || {N, _, _, _} <- Rules])
     after
-        erase(kylix_grammar)
+        erase(kylix_grammar), erase(kylix_grammar_sure)
     end.
 
 -spec exports() -> form().
@@ -731,29 +732,29 @@ code(E, Mode, In, L, K) ->
         true -> [{'case', L, block(L, whole(E, Mode, In, L)), [{clause, L, [{atom, L, false}], [], [{atom, L, false}]}, {clause, L, [Pattern], [], K(V, R)}]}]
     end.
 
-%% Whether an expression can return false. Rules that always match need no false branch.
--spec can_fail(expr()) -> boolean().
-can_fail(E) ->
-    {_, _, Rules} = get(kylix_grammar),
-    can_fail(E, Rules, #{}).
+%% The rules that always match: one is added when all that it needs is already here.
+-spec sure([rule()], #{atom() => true}) -> #{atom() => true}.
+sure(Rules, Sure) ->
+    case #{N => true || {N, _, _, E} <- Rules, not can_fail(E, Sure)} of
+        Sure -> Sure;
+        More -> sure(Rules, More)
+    end.
 
--spec can_fail(expr(), #{atom() => expr()}, #{atom() => true}) -> boolean().
-can_fail({lit, <<>>}, _, _) -> false;
-can_fail(mark, _, _) -> false;
-can_fail({opt, _}, _, _) -> false;
-can_fail({star, _}, _, _) -> false;
-can_fail({text, E}, Rules, Seen) -> can_fail(E, Rules, Seen);
-can_fail({own, E}, Rules, Seen) -> can_fail(E, Rules, Seen);
-can_fail({ref, N, _}, Rules, Seen) ->
-    case is_map_key(N, Seen) of
-        true -> true;
-        false -> can_fail(map_get(N, Rules), Rules, Seen#{N => true})
-    end;
-can_fail({seq, Items, _}, Rules, Seen) ->
-    lists:any(fun({_, E}) -> can_fail(E, Rules, Seen) end, Items);
-can_fail({alt, Es}, Rules, Seen) ->
-    lists:all(fun(E) -> can_fail(E, Rules, Seen) end, Es);
-can_fail(_, _, _) -> true.
+%% Whether an expression can give false. What always matches has no branch for it, that the compiler would say is never used.
+-spec can_fail(expr()) -> boolean().
+can_fail(E) -> can_fail(E, get(kylix_grammar_sure)).
+
+-spec can_fail(expr(), #{atom() => true}) -> boolean().
+can_fail({lit, <<>>}, _) -> false;
+can_fail(mark, _) -> false;
+can_fail({opt, _}, _) -> false;
+can_fail({star, _}, _) -> false;
+can_fail({text, E}, Sure) -> can_fail(E, Sure);
+can_fail({own, E}, Sure) -> can_fail(E, Sure);
+can_fail({ref, N, _}, Sure) -> not is_map_key(N, Sure);
+can_fail({seq, Items, _}, Sure) -> lists:any(fun({_, E}) -> can_fail(E, Sure) end, Items);
+can_fail({alt, Es}, Sure) -> lists:all(fun(E) -> can_fail(E, Sure) end, Es);
+can_fail(_, _) -> true.
 
 -spec skip_all([{none | atom(), expr()}], code(), line(), next()) -> [code()].
 skip_all([], In, L, K) -> K({nil, L}, In);
