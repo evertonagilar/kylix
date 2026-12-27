@@ -258,7 +258,8 @@ test-ks: vm build/erl/.ready
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
 
 # The web framework of lib/, with Cowboy in the versions that RabbitMQ 4.4.2 uses, and with Gun for the client of a WebSocket.
-build/deps/.web: | vm
+# Again after a change in the compiler: what it generated before may be wrong.
+build/deps/.web: src/kylix_beam.ks src/kylix_mid.ks | vm
 	@mkdir -p build/deps
 	for d in ranch-2.5.0 cowlib-2.23.0 cowboy-2.22.0 gun-2.9.0; do n=$${d%-*}; \
 		[ -d build/deps/$$n ] || git -c advice.detachedHead=false clone -q --depth 1 -b $${d#*-} https://github.com/ninenines/$$n build/deps/$$n || exit 1; \
@@ -282,6 +283,24 @@ test-web: vm build/deps/.web
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -s kylix_web_test run
 	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flash\"]] ++ [\"kylix_web_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 100 $(OTHER) -noinput -s kylix_web_test run
+
+# HTTP/2: the client, with the server of kylix_flash and with one that writes its frames by hand, on Kylix and on the official Erlang.
+.PHONY: test-http2
+test-http2: vm build/deps/.web
+	@mkdir -p build/test build/test/other
+	./build/otp/bin/kylix erl -o build/test test/kylix_http2_test.ks
+	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_http2_test.erl
+	@cd build/test && ERL_LIBS=../deps timeout 60 ../otp/bin/erl -noinput -s kylix_http2_test run
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flash\", \"kylix_http2\"]] ++ [\"kylix_http2_test.erl\"]], halt()."
+	@cd build/test/other && ERL_LIBS=../../deps timeout 60 $(OTHER) -noinput -s kylix_http2_test run
+
+# The official conformance of HTTP/2, with Docker and the image summerwind/h2spec.
+.PHONY: test-h2spec
+test-h2spec: vm build/deps/.web
+	@mkdir -p build/test
+	./build/otp/bin/kylix erl -o build/test test/kylix_h2spec.ks test/kylix_http2_test.ks
+	./build/otp/bin/erlc -o build/test build/test/kylix_h2spec.erl build/test/kylix_http2_test.erl
+	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -s kylix_h2spec run
 
 .PHONY: test-reconcile
 test-reconcile: vm
@@ -463,7 +482,7 @@ JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto tes
 test-jit: vm
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-ks test-flash test-web test-reconcile test-events test-stream test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-ks test-flash test-web test-http2 test-reconcile test-events test-stream test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db

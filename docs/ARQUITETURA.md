@@ -98,7 +98,7 @@ flowchart TD
 | [`src/kylix_beam.ks`](../src/kylix_beam.ks) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
 | [`lib/kylix_ks.ks`](../lib/kylix_ks.ks) | Tradução de `.ks` para Erlang (seção 4.4) |
 | [`lib/kylix_build.ks`](../lib/kylix_build.ks) | O comando `kylix`: `build` cria executáveis e `erl` traduz fontes ([EXECUTAVEL.md](EXECUTAVEL.md)) |
-| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash`, `kylix_reconcile`, `kylix_plan`, `kylix_events` e `kylix_stream`: leitores, textos, sites, controladores, programas isolados e avisos de arquivos ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md), [PLANO.md](PLANO.md)) |
+| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash`, `kylix_reconcile`, `kylix_plan`, `kylix_events`, `kylix_stream` e `kylix_http2`: leitores, textos, sites, controladores, programas isolados, avisos de arquivos, fluxos e HTTP/2 ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md), [PLANO.md](PLANO.md)) |
 | [`src/kylix_boot.ks`](../src/kylix_boot.ks) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
 | [`src/kylix_helper.ks`](../src/kylix_helper.ks) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
 | [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
@@ -219,7 +219,7 @@ Os `.beam` também rodam no Erlang oficial, que tem coletor de lixo. Por isso as
 
 - **Chamadas de cauda.** O parâmetro `IsTail` acompanha toda a geração e diz se a expressão é a última da função. Nesse caso a chamada vira `call_last`, que libera a pilha antes de saltar.
 - **Resultado direto no destino.** Se o próximo passo só guardaria `{x,0}` em `{y,3}`, `move_result` altera a instrução anterior para escrever logo em `{y,3}`.
-- **Leitura de binários compartilhada.** Se várias cláusulas começam pelos mesmos campos de um binário, eles são lidos uma vez só. Uma função recursiva que consome um binário recebe a posição de leitura (*match context*) em vez de um pedaço novo a cada volta. `context_params` descobre quais parâmetros aceitam isso.
+- **Leitura de binários compartilhada.** Se várias cláusulas começam pelos mesmos campos de um binário, eles são lidos uma vez só. Uma função recursiva que consome um binário recebe a posição de leitura (*match context*) em vez de um pedaço novo a cada volta. `context_params` descobre quais parâmetros aceitam isso. A posição recebida só vale para a primeira leitura: se um caminho já leu o parâmetro e outro precisa recomeçar do início sem saber onde ele começava, o parâmetro volta a ser um binário comum. `known_facts` guarda isso como `{started, V}`, que se soma quando dois caminhos se juntam.
 - **Parâmetros que são sempre binários.** Em `f(<<D, R/bits>>, ...)`, o último caso da função costuma usar o binário inteiro. Se ele pudesse não ser um binário, os dois casos teriam de se juntar ali, e a posição de leitura se perderia. `binary_params` olha todas as chamadas a uma função não exportada. Começa supondo que os parâmetros são binários e retira os que alguma chamada desmente, até nada mudar. No `json` do OTP, isso tirou a criação de um pedaço de binário a cada dígito lido.
 - **Comparação com uma cláusula para cada resposta.** `case A =:= B of true -> X; false -> Y end` vira um teste com desvio, como em um guard. Ninguém precisa do `true` nem do `false`.
 - **Um mapa, uma instrução.** Alterar vários campos de um mapa ou record gera uma instrução com todos eles, com as chaves na ordem do OTP: a primeira que falta é a que aparece no erro.
@@ -1193,7 +1193,7 @@ make stage3
 | `make test-compat` | Programas compilados por `erlc` e por Kylix dão o mesmo resultado no Erlang oficial |
 | `make test-vm` | Recursos da VM: processos, memória, exceções, ETS, rede, entre outros |
 | `make test-bifs` | 550 chamadas a BIFs comparadas com o Erlang oficial |
-| `make test-fuzz` | 2 mil funções aleatórias executadas nas quatro combinações de compilador e VM |
+| `make test-fuzz` | 2 mil funções aleatórias, e 120 com até 60 cláusulas sobre binários, executadas nas quatro combinações de compilador e VM |
 | `make test-otp` | Suítes oficiais do compilador do OTP |
 | `make test-emsutil` | Módulos reais do ems-bus nas três combinações |
 | `make test-emsbus` | O ems-bus compilado com `rebar3` e Kylix, no Erlang oficial |
@@ -1209,6 +1209,8 @@ make stage3
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
 | `make test-ks` | Os fontes `.ks` (seção 4.4), no Kylix e no Erlang oficial |
 | `make test-web` | As rotas junto da função, os métodos do pedido e da resposta, os eventos, o envio em pedaços, o limite de tempo, o HTTPS e os dois lados do WebSocket, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
+| `make test-http2` | O cliente do `kylix_http2` com o servidor do `kylix_flash` e com um servidor de quadros feito à mão, no Kylix e no Erlang oficial ([HTTP2.md](HTTP2.md)) |
+| `make test-h2spec` | A conformidade oficial do HTTP/2 com o servidor. Usa o Docker, e não faz parte do `make test` |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-reconcile` | O `kylix_reconcile`: uma regra por teste, e mil chaves com falhas ao acaso, no Kylix e no Erlang oficial ([RECONCILE.md](RECONCILE.md)) |
 | `make test-events` | O `kylix_events` e os canais de um plano: erros separados, fim da entrada, terminal, pausa ([EVENTOS.md](EVENTOS.md)) |
