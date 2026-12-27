@@ -62,7 +62,7 @@ values() -> [
     {"element(1, case Age of Z when Z > 1, Age -> {1, Z}; _ -> {2, 2} end)", 2}, {"?CLAUSE(Age)", ok},
     %% Value.function()
     {"[3, 1, 2].sort().reverse().map(X -> X * 10)", [30, 20, 10]}, {"[1, 2, 3, 4].filter(X -> X rem 2 === 0).sum()", 6}, {"~\"  Ana@X.com \".trim().lowercase()", <<"ana@x.com">>},
-    {"#{a => 1, b => 2}.map((_, V) -> V + 1).values().sort()", [2, 3]}, {"[1, 2].fold(10, (X, Acc) -> X + Acc)", 13}, {"[a, 1, ~\"é\", \"x\"].join(\", \")", <<"a, 1, é, x"/utf8>>},
+    {"#{a => 1, b => 2}.map((_, V) -> V + 1).values().sort()", [2, 3]}, {"[1, 2].fold(10, (X, Acc) -> X + Acc)", 13}, {"(fun(F, G, H) -> F(1) + G(2, 3) + H({4}) end)(X -> X, (X, Y) -> X * Y, {X} -> X)", 11}, {"[a, 1, ~\"é\", \"x\"].join(\", \")", <<"a, 1, é, x"/utf8>>},
     {"Age.twice().twice()", 164}, {"Age.plus(1)", 42}, {"Age.m:max(1)", error}, {"[1, 2].lists:map(X -> X + 1)", [2, 3]}, {"~\" a \".string:trim()", <<"a">>}, {"User.maps:get('end', 0)", {badmap, 'end'}},
     {"(120).clamp(0, 100).to_binary()", <<"100">>}, {"User.city.name.uppercase()", <<"RIO">>}, {"(1 + 2).is_odd()", true}, {"{[1, 2].contains(2), ~\"abc\".contains(~\"d\")}", {true, false}},
     {"{[1].size(), #{}.size(), ~\"é\".size(), ~\"é\".length(), {a}.size()}", {1, 0, 2, 1, 1}}, {"[].first() ?? none", none}, {"[1, 2, 3].take(2).last()", 2}, {"[1, 2, 3].drop(5)", []}, {"[{1, b}, {2, a}].sort_by({_, X} -> X)", [{2, a}, {1, b}]},

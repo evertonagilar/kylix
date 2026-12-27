@@ -1459,7 +1459,7 @@ walk([E | T] = Es, Start, Acc, S) ->
         true -> walk(T, Start, [text(E) | Acc], S);
         false when Start === true ->
             case arrow(Es) of
-                {Params, Body, Rest} -> {Code, S1} = lambda(Params, Body, S), walk(Rest, false, [Code | Acc], S1);
+                {Params, Body, Rest} -> {Code, S1} = lambda(Params, Body, S), walk(Rest, inside, [Code | Acc], S1);
                 no -> walk(Es, inside, Acc, S)
             end;
         false ->
