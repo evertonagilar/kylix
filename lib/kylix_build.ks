@@ -139,7 +139,8 @@ build(O = #{files := Files, paths := Paths, apps := Named, include := Include}) 
     end,
     {Folders, Loose} = lists:partition(D -> filelib:wildcard("*.app", D) !== [], Paths),
     Given = [list_to_atom(filename:basename(A, ".app")) || D <- Folders, A <- filelib:wildcard("*.app", D)],
-    Modules = Own ++ [module(filename:join(D, F), [], on) || D <- Loose, F <- filelib:wildcard("*.beam", D)],
+    Written = Own ++ [module(filename:join(D, F), [], on) || D <- Loose, F <- filelib:wildcard("*.beam", D)],
+    Modules = Written ++ [templates(M, Dir) || {M, Beam} <- Written, {templates, Dir} <- attributes(Beam)],
     Called = lists:usort([I || B <- [B || {_, B} <- Modules] ++ [read(filename:join(D, F)) || D <- Folders, F <- filelib:wildcard("*.beam", D)], I <- imports(B)]),
     %% Then what the libraries that it calls depend on.
     InFolders = [{case O of #{start := A} -> list_to_atom(A) in [list_to_atom(filename:basename(X, ".app")) || X <- filelib:wildcard("*.app", D)]; _ -> false end,
@@ -161,9 +162,28 @@ build(O = #{files := Files, paths := Paths, apps := Named, include := Include}) 
     Args = ["-noshell", "-boot", "no_dot_erlang"] ++ ConfigFlags ++ Start ++ ["-extra"] ++ First,
     Content = [{"args", lists:join("\n", Args)}, {"bin/no_dot_erlang.boot", read(code:root_dir() ++ "/bin/no_dot_erlang.boot")}] ++ Config
         ++ [{"lib/program/ebin/" ++ atom_to_list(M) ++ ".beam", strip(B)} || {M, B} <- Modules]
+        ++ [File || {M, Beam} <- Written, {static, Dir} <- attributes(Beam), File <- static(M, Dir)]
         ++ lists:append([application_files(A) || A <- Apps]),
     Size = write(Out, Content, maps:get(target, O, 0)),
     {ok, #{file => Out, size => Size, apps => Apps, unknown => [M || {M, non_existing} <- Places]}}.
+
+%% What kylix_flash uses in the place of -templates("folder") and -static("folder") of a module. The folders are
+%% looked for from where the command runs, as those of -pa.
+-spec templates(module(), file()) -> {module(), Beam :: binary()}.
+templates(M, Dir) ->
+    Name = list_to_atom(atom_to_list(M) ++ "_templates"),
+    case kylix_template:compile(Name, folder(M, Dir)) of
+        {ok, Name, Beam} -> {Name, Beam};
+        {error, #{file := File} = E} -> fail(kylix_template:format(E#{file := unicode:characters_to_binary(filename:join(Dir, File))}))
+    end.
+
+-spec static(module(), file()) -> [{file(), binary()}].
+static(M, Dir) -> [{filename:join(["lib", "program", "static", atom_to_list(M), unicode:characters_to_list(Name)]), Data} || {Name, Data} <- lists:sort(maps:to_list(folder(M, Dir)))].
+
+-spec folder(module(), file()) -> kylix_template:files().
+folder(M, Dir) ->
+    filelib:is_dir(Dir) orelse fail(~f"{{M}}: there is no folder {{Dir}}, from here"),
+    kylix_template:files(Dir).
 
 %% A module, compiled here if it is source. An error of types does not become an executable.
 -spec module(file(), [file()], kylix_ks:checks()) -> {module(), Beam :: binary()}.
@@ -363,11 +383,10 @@ declared(File, Include) ->
     end.
 
 -spec attribute(binary()) -> [given()].
-attribute(Beam) ->
-    case beam_lib:chunks(Beam, [attributes]) of
-        {ok, {_, [{attributes, As}]}} -> lists:append([list(D) || {depends, D} <- As]);
-        _ -> []
-    end.
+attribute(Beam) -> lists:append([list(D) || {depends, D} <- attributes(Beam)]).
+
+-spec attributes(binary()) -> [{atom(), term()}].
+attributes(Beam) -> case beam_lib:chunks(Beam, [attributes]) of {ok, {_, [{attributes, As}]}} -> As; _ -> [] end.
 
 -spec list(T | [T]) -> [T].
 list(D) when is_list(D) -> D;
@@ -627,7 +646,7 @@ write(Out, Files, Target) ->
     {Data, {Index, End}} = lists:mapfoldl(fun({Name, Content}, {Index, At}) ->
         Raw = unicode_binary(Content),
         Z = zlib:compress(Raw),
-        N = list_to_binary(Name),
+        N = unicode:characters_to_binary(Name),
         {Z, {[Index, <<(byte_size(N)):16/little, N/binary, At:64/little, (byte_size(Z)):32/little, (byte_size(Raw)):32/little>>], At + byte_size(Z)}}
     end, {[], byte_size(Vm)}, Files),
     I = zlib:compress(iolist_to_binary(Index)),

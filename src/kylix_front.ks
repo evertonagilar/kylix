@@ -89,7 +89,9 @@ parse_string(Src, File, Opts) ->
 
 -spec parse_abs_forms([abs()], Opts :: [term()]) -> parsed().
 parse_abs_forms(AbsForms, Opts) ->
-    File = case [F || {attribute, _, file, {F, _}} <- AbsForms] of
+    %% A -file after the -module is only for what comes after it.
+    Before = lists:takewhile(F -> not is_tuple(F) orelse element(1, F) =:= attribute andalso element(3, F) =/= module, AbsForms),
+    File = case [F || {attribute, _, file, {F, _}} <- Before] of
         [F0 | _] -> F0;
         [] -> "nofile"
     end,

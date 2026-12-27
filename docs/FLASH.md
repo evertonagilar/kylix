@@ -6,12 +6,15 @@ O `kylix_flash` é um microframework web no estilo do Flask. Fica em [`lib/kylix
 -module(hello).
 -export([index/1, item/1]).
 
+-templates("templates").
+-static("static").
+
 index(Req) get "/" -> Req.render(index, #{name => ~"Ana"}).
 item(#{method := M, args := #{id := Id}}) get, delete "/item/<int:id>" -> #{method => M, id => Id}.
 ```
 
 ```erlang
-{ok, 8080} = kylix_flash:run(hello, #{port => 8080, templates => "templates", static => "static", secret => Chave}).
+{ok, 8080} = kylix_flash:run(hello, #{port => 8080, secret => Chave}).
 ```
 
 ## Rotas
@@ -92,7 +95,7 @@ Um corpo maior que `max_content_length` (1 MB) dá 413; um tipo errado, 415; um 
 |---|---|
 | `{safe, Html}`, como o de `~h"..."` em um [arquivo `.ks`](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang) | HTML |
 | texto (binário ou lista) | texto puro (`text/plain`). O navegador não o lê como HTML, então um valor do usuário não vira `<script>` |
-| `Req.render(Nome, Valores)` | o template `Nome.html` |
+| `Req.render(Nome, Valores)` | o template `Nome.html`. Veja [Templates](#templates) |
 | mapa, ou `{json, Valor}` | JSON. Uma lista precisa do `{json, ...}`, porque também pode ser um texto |
 | `Req.reply(Status, Resposta)` | a mesma, pronta para receber os métodos abaixo |
 | `{Status, Resposta}`, `{Status, Cabeçalhos, Resposta}` | a mesma, com esse status |
@@ -240,6 +243,8 @@ A função recebe `path`, `headers`, com os cabeçalhos da resposta do servidor,
 | `args` | Um valor seu, que a função recebe |
 | `tls` | Opções do `ssl`, como `cacertfile`, ou `certfile` e `keyfile` para se identificar com um certificado |
 | `retry => Ms` | Abre de novo, depois de `Ms`, sempre que a conexão cair ou não abrir. A função roda outra vez, com um estado novo. Só para quando um evento devolve `close` |
+| `prefix => "/klink"` | Onde um proxy mostra o site. Todo endereço de `url_for` começa por ele. O pedido pode chegar com o prefixo ou já sem ele |
+| `templates`, `static` | Pastas, no lugar das que o módulo declara |
 | `timeout => Ms` | O tempo para abrir. O padrão é 10 segundos |
 | `ping => Ms` | De quanto em quanto tempo pergunta se o servidor ainda está lá. O padrão é 25 segundos. Sem nada de volta até a pergunta seguinte, a conexão é encerrada com `gone` |
 | `max_message` | O tamanho da maior mensagem, em bytes. O padrão é 1 MB |
@@ -272,13 +277,38 @@ Sem `timeout`, não há limite. Com ele, há um pequeno processo a mais por pedi
 
 ## Templates
 
-São os do [`kylix_template`](GRAMATICA.md#templates), com uma diferença: **todo valor é escapado para HTML**. Para inserir HTML pronto, use `{safe, Html}`; o resultado de `render` já é assim, e um template pode entrar em outro.
+São os do Jinja, a linguagem de templates do Flask: `{{ valor }}`, `{% if %}`, `{% for %}`, `{% extends %}`, `{% include %}`, macros e filtros. A linguagem, a segurança e as diferenças para o original estão em [TEMPLATES.md](TEMPLATES.md).
 
-```html
-<ul>{{ {safe, [["<li>", kylix_template:html(I)] || I <- Items]} }}</ul>
+O módulo diz onde estão os templates e os arquivos do site:
+
+```erlang
+-templates("frontend/templates").
+-static("frontend/static").
+
+index(Req) get "/" -> Req.render(devices, #{devices => devices()}).
+users(Req) get "/admin/users" -> Req.render(~"admin/users.html", #{users => users()}).
 ```
 
-Com a opção `templates`, os arquivos são lidos na partida. Para produção, `compile_templates(Pasta, Saída)` gera um módulo `nome_html` de cada um, e o programa dispensa os arquivos e o compilador.
+```html
+{% extends "base.html" %}
+{% block content %}
+  <img src="{{ url_for('static', filename='img/logo.svg') }}">
+  {% for d in devices %}<a href="{{ url_for('show', id=d.id) }}">{{ d.name }}</a>{% endfor %}
+{% endblock %}
+```
+
+- `Req.render(devices, Valores)` mostra `devices.html`. Um template em outra pasta vai como texto: `~"admin/users.html"`.
+- Nos templates `.html`, todo valor é escapado. Os outros saem como são, com o tipo da extensão, e nunca como HTML.
+- Todo template vê `url_for` e `request` (`method`, `path` e `args`, os da consulta).
+- `url_for('show', id=3)` procura a função nas rotas. Se dois módulos têm uma `show`, escreva `url_for('devices.show', id=3)`; no Erlang, `Req.url_for({devices, show}, #{id => 3})`.
+- Uma aplicação tem uma pasta de cada tipo. Com vários módulos, só um deles a declara.
+- Quem prefere pode passar as pastas em `run`: `#{templates => Pasta, static => Pasta}`.
+
+**Enquanto você escreve o programa**, as pastas são lidas do disco, a partir de onde ele foi iniciado. A página seguinte já tem o que você mudou, e um erro aparece no log com o arquivo, a linha e a coluna.
+
+**No [`kylix build`](EXECUTAVEL.md)**, os templates são compilados e os arquivos de `static` entram no executável. Ele roda em uma pasta vazia, sem os fontes e sem o compilador. Um template errado é um erro do build. Sem o `kylix build`, `kylix_flash:compile_templates(Pasta, shop_templates, Ebin)` grava o módulo dos templates do módulo `shop`, e é ele que o Flash usa quando existe.
+
+Os arquivos de `static` saem em `/static/`, com o tipo da extensão, `nosniff` e um `ETag`: o navegador pergunta a cada vez, e só recebe de novo o que mudou. Um caminho com `..` recebe 404.
 
 ## Sessão
 

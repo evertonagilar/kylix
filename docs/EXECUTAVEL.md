@@ -31,7 +31,7 @@ kylix build --start site --config sys.config --target 16MB -o site \
     -pa ebin -pa deps/cowboy/ebin -pa deps/cowlib/ebin -pa deps/ranch/ebin
 ```
 
-`code:priv_dir(site)` funciona dentro do executável. `SIGTERM` encerra as aplicações em ordem.
+`code:priv_dir(site)` funciona dentro do executável. As pastas de `-templates` e `-static` de um módulo do [Flash](FLASH.md#templates) também entram. `SIGTERM` encerra as aplicações em ordem.
 
 **Fontes `.ks`.** São aceitos junto com os `.erl`. `kylix erl arquivo.ks` mostra o Erlang em que cada um se transforma, em `build/erl/` ([ARQUITETURA.md, seção 4.4](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang)).
 

@@ -1,0 +1,644 @@
+[
+ {
+  "name": "super of three levels",
+  "template": "{% extends \"b\" %}{% block x %}3{{ super() }}{% endblock %}",
+  "files": {
+   "b": "{% extends 'a' %}{% block x %}2{{ super() }}{% endblock %}",
+   "a": "[{% block x %}1{% endblock %}]"
+  },
+  "result": "[321]"
+ },
+ {
+  "name": "super.super",
+  "template": "{% extends \"b\" %}{% block x %}3{{ super.super() }}{% endblock %}",
+  "files": {
+   "b": "{% extends 'a' %}{% block x %}2{{ super() }}{% endblock %}",
+   "a": "[{% block x %}1{% endblock %}]"
+  },
+  "result": "[31]"
+ },
+ {
+  "name": "a level without the block",
+  "template": "{% extends \"b\" %}{% block x %}3{{ super() }}{% endblock %}",
+  "files": {
+   "b": "{% extends 'a' %}",
+   "a": "[{% block x %}1{% endblock %}]"
+  },
+  "result": "[31]"
+ },
+ {
+  "name": "a block inside of a block that changes",
+  "template": "{% extends \"a\" %}{% block in %}new{% endblock %}",
+  "files": {
+   "a": "<{% block out %}({% block in %}old{% endblock %}){% endblock %}>"
+  },
+  "result": "<(new)>"
+ },
+ {
+  "name": "the outer block is changed and the inner is lost",
+  "template": "{% extends \"a\" %}{% block out %}new{% endblock %}{% block in %}lost{% endblock %}",
+  "files": {
+   "a": "<{% block out %}({% block in %}old{% endblock %}){% endblock %}>"
+  },
+  "result": "<new>"
+ },
+ {
+  "name": "self",
+  "template": "{% extends \"a\" %}{% block t %}T{{ 1 }}{% endblock %}",
+  "files": {
+   "a": "{% block t %}{% endblock %}|{{ self.t() }}|{{ self.t()|upper }}"
+  },
+  "result": "T1|T1|T1"
+ },
+ {
+  "name": "self in the child",
+  "template": "{% extends \"a\" %}{% block t %}T{% endblock %}{% block b %}{{ self.t() }}{% endblock %}",
+  "files": {
+   "a": "{% block t %}{% endblock %}{% block b %}{% endblock %}"
+  },
+  "result": "TT"
+ },
+ {
+  "name": "self of what does not exist",
+  "template": "{{ self.q is defined }}{{ self.q() }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "super without a parent",
+  "template": "{% extends \"a\" %}{% block z %}{{ super() }}{% endblock %}{% block t %}{{ super() }}{% endblock %}",
+  "files": {
+   "a": "{% block t %}{% endblock %}"
+  },
+  "result": ""
+ },
+ {
+  "name": "super of a block that is not there",
+  "template": "{% extends \"a\" %}{% block t %}{% block z %}{{ super() }}{% endblock %}{% endblock %}",
+  "files": {
+   "a": "{% block t %}{% endblock %}"
+  },
+  "error": "UndefinedError"
+ },
+ {
+  "name": "set at the top of the child is seen in blocks",
+  "template": "{% extends \"a\" %}{% set v = 5 %}{% block t %}{{ v }}{% endblock %}",
+  "files": {
+   "a": "{{ v }}{% block t %}{% endblock %}{{ v }}"
+  },
+  "result": "555"
+ },
+ {
+  "name": "set of the parent before the block",
+  "template": "{% extends \"a\" %}{% block t %}{{ v }}{% endblock %}",
+  "files": {
+   "a": "{% set v = 1 %}{% block t %}{% endblock %}"
+  },
+  "result": "1"
+ },
+ {
+  "name": "both give the same name",
+  "template": "{% extends \"a\" %}{% set v = 2 %}{% block t %}{{ v }}{% endblock %}",
+  "files": {
+   "a": "{% set v = 1 %}{{ v }}{% block t %}{% endblock %}"
+  },
+  "result": "11"
+ },
+ {
+  "name": "text of the child out of blocks is lost",
+  "template": "a{% extends \"a\" %}b{{ 1/0 }}{% block t %}c{% endblock %}d",
+  "files": {
+   "a": "[{% block t %}{% endblock %}]"
+  },
+  "result": "a[c]"
+ },
+ {
+  "name": "what is before extends is written",
+  "template": "before{{ 1 }}{% extends \"a\" %}",
+  "files": {
+   "a": "A"
+  },
+  "result": "before1A"
+ },
+ {
+  "name": "extends in an if",
+  "template": "{% if p %}{% extends \"a\" %}{% endif %}x{% block t %}c{% endblock %}y",
+  "files": {
+   "a": "[{% block t %}{% endblock %}]"
+  },
+  "data": {
+   "p": true
+  },
+  "result": "[c]"
+ },
+ {
+  "name": "extends in an if that is false",
+  "template": "{% if p %}{% extends \"a\" %}{% endif %}x{% block t %}c{% endblock %}y",
+  "files": {
+   "a": "[{% block t %}{% endblock %}]"
+  },
+  "data": {
+   "p": false
+  },
+  "result": "xcy"
+ },
+ {
+  "name": "extends of one of two",
+  "template": "{% if p %}{% extends \"a\" %}{% else %}{% extends \"b\" %}{% endif %}{% block t %}c{% endblock %}",
+  "files": {
+   "a": "[{% block t %}{% endblock %}]",
+   "b": "<{% block t %}{% endblock %}>"
+  },
+  "data": {
+   "p": false
+  },
+  "result": "<c>"
+ },
+ {
+  "name": "extends of a value",
+  "template": "{% extends base %}{% block t %}c{% endblock %}",
+  "files": {
+   "a": "[{% block t %}{% endblock %}]"
+  },
+  "data": {
+   "base": "a"
+  },
+  "result": "[c]"
+ },
+ {
+  "name": "extends of nothing",
+  "template": "{% extends base %}",
+  "files": {
+   "a": "x"
+  },
+  "error": "UndefinedError"
+ },
+ {
+  "name": "extends twice",
+  "template": "{% extends \"a\" %}{% extends \"a\" %}",
+  "files": {
+   "a": "x"
+  },
+  "error": "TemplateRuntimeError"
+ },
+ {
+  "name": "extends in a for",
+  "template": "{% for i in [1] %}{% extends \"a\" %}{% endfor %}",
+  "files": {
+   "a": "x"
+  },
+  "error": "TemplateAssertionError",
+  "line": 1
+ },
+ {
+  "name": "extends of a template that is not there",
+  "template": "{% extends \"zz\" %}",
+  "error": "TemplateNotFound"
+ },
+ {
+  "name": "a loop around a scoped block",
+  "template": "{% extends \"a\" %}{% block i scoped %}<{{ x }}{{ loop.index }}>{% endblock %}",
+  "files": {
+   "a": "{% for x in [7,8] %}{% block i scoped %}{% endblock %}{% endfor %}"
+  },
+  "result": "<71><82>"
+ },
+ {
+  "name": "a loop around a block that is not scoped",
+  "template": "{% extends \"a\" %}{% block i %}<{{ x }}>{% endblock %}",
+  "files": {
+   "a": "{% for x in [7,8] %}{% block i %}{% endblock %}{% endfor %}"
+  },
+  "result": "<><>"
+ },
+ {
+  "name": "the child does not say scoped",
+  "template": "{% extends \"a\" %}{% block i %}<{{ x }}>{% endblock %}",
+  "files": {
+   "a": "{% for x in [7,8] %}{% block i scoped %}{% endblock %}{% endfor %}"
+  },
+  "result": "<7><8>"
+ },
+ {
+  "name": "required is not given",
+  "template": "{% extends \"a\" %}",
+  "files": {
+   "a": "{% block t required %}{% endblock %}"
+  },
+  "error": "TemplateRuntimeError"
+ },
+ {
+  "name": "required is given",
+  "template": "{% extends \"a\" %}{% block t %}ok{% endblock %}",
+  "files": {
+   "a": "{% block t required %}{% endblock %}"
+  },
+  "result": "ok"
+ },
+ {
+  "name": "required and used alone",
+  "template": "{% block t required %}{% endblock %}",
+  "error": "TemplateRuntimeError"
+ },
+ {
+  "name": "required given by the one in the middle",
+  "template": "{% extends \"b\" %}",
+  "files": {
+   "b": "{% extends 'a' %}{% block t %}ok{% endblock %}",
+   "a": "{% block t required %} {# c #} {% endblock %}"
+  },
+  "result": "ok"
+ },
+ {
+  "name": "required with something",
+  "template": "{% block t required %}x{% endblock %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "an include sees the names",
+  "template": "{% set v = 1 %}{% include \"i\" %}{{ v }}",
+  "files": {
+   "i": "{{ v }}{{ d }}{% set v = 2 %}{{ v }}"
+  },
+  "data": {
+   "d": "<"
+  },
+  "result": "1&lt;21"
+ },
+ {
+  "name": "an include sees the names of a loop",
+  "template": "{% for x in [1,2] %}{% include \"i\" %}{% endfor %}",
+  "files": {
+   "i": "{{ x }}"
+  },
+  "result": "12"
+ },
+ {
+  "name": "an include sees the loop when the body uses it",
+  "template": "{% for x in [1,2] %}{{ loop.index }}{% include \"i\" %}{% endfor %}",
+  "files": {
+   "i": "{{ loop.index }}"
+  },
+  "result": "1122"
+ },
+ {
+  "name": "an include sees the names of with and of a macro",
+  "template": "{% with w = 3 %}{% include \"i\" %}{% endwith %}{% macro m(a) %}{% include \"i\" %}{% endmacro %}{{ m(4) }}",
+  "files": {
+   "i": "[{{ w }}{{ a }}]"
+  },
+  "result": "[3][4]"
+ },
+ {
+  "name": "an include without context",
+  "template": "{% set v = 1 %}{% include \"i\" without context %}",
+  "files": {
+   "i": "[{{ v }}{{ d }}]"
+  },
+  "data": {
+   "d": 1
+  },
+  "result": "[]"
+ },
+ {
+  "name": "an include with context",
+  "template": "{% set v = 1 %}{% include \"i\" with context %}",
+  "files": {
+   "i": "[{{ v }}{{ d }}]"
+  },
+  "data": {
+   "d": 1
+  },
+  "result": "[11]"
+ },
+ {
+  "name": "an include of a template that extends",
+  "template": "a{% include \"i\" %}b",
+  "files": {
+   "i": "{% extends 'p' %}{% block t %}T{% endblock %}",
+   "p": "[{% block t %}{% endblock %}]"
+  },
+  "result": "a[T]b"
+ },
+ {
+  "name": "blocks of an include are its own",
+  "template": "{% block t %}1{% endblock %}{% include \"i\" %}",
+  "files": {
+   "i": "{% block t %}2{% endblock %}"
+  },
+  "result": "12"
+ },
+ {
+  "name": "an include in a block of a child",
+  "template": "{% extends \"p\" %}{% block t %}{% include \"i\" %}{% endblock %}",
+  "files": {
+   "i": "I{{ d }}",
+   "p": "[{% block t %}{% endblock %}]"
+  },
+  "data": {
+   "d": "<"
+  },
+  "result": "[I&lt;]"
+ },
+ {
+  "name": "ignore missing does not hide what is wrong inside",
+  "template": "{% include \"i\" ignore missing %}",
+  "files": {
+   "i": "{% include 'zz' %}"
+  },
+  "error": "TemplateNotFound"
+ },
+ {
+  "name": "ignore missing and an error of syntax",
+  "template": "{% include \"i\" ignore missing %}",
+  "files": {
+   "i": "{% if %}"
+  },
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "include of the first that is there",
+  "template": "{% include [\"zz\", \"i\"] %}{% include l %}",
+  "files": {
+   "i": "I"
+  },
+  "data": {
+   "l": [
+    "y",
+    "i"
+   ]
+  },
+  "result": "II"
+ },
+ {
+  "name": "include of a value that is not a name",
+  "template": "{% include 5 %}",
+  "error": "TypeError"
+ },
+ {
+  "name": "include of an undefined",
+  "template": "{% include q %}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "include ignore missing of an undefined",
+  "template": "{% include q ignore missing %}x",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "include of an empty list",
+  "template": "{% include [] %}",
+  "error": "TemplatesNotFound"
+ },
+ {
+  "name": "import and its names",
+  "template": "{% import \"m\" as m %}{{ m.f(1) }}{{ m.v }}{{ m._p }}{{ m.zz }}|",
+  "files": {
+   "m": "{% macro f(a) %}<{{ a }}>{% endmacro %}{% set v = '<' %}{% set _p = 1 %}text"
+  },
+  "result": "<1>&lt;|"
+ },
+ {
+  "name": "import shown",
+  "template": "{% import \"m\" as m %}{{ m }}",
+  "files": {
+   "m": "text<b>{% macro f(a) %}<{{ a }}>{% endmacro %}"
+  },
+  "result": "text<b>"
+ },
+ {
+  "name": "import does not see the page",
+  "template": "{% set v = 1 %}{% import \"m\" as m %}{{ m.f() }}",
+  "files": {
+   "m": "{% macro f() %}[{{ v }}{{ d }}]{% endmacro %}"
+  },
+  "data": {
+   "d": 2
+  },
+  "result": "[]"
+ },
+ {
+  "name": "import with context",
+  "template": "{% set v = 1 %}{% import \"m\" as m with context %}{{ m.f() }}",
+  "files": {
+   "m": "{% macro f() %}[{{ v }}{{ d }}]{% endmacro %}"
+  },
+  "data": {
+   "d": 2
+  },
+  "result": "[12]"
+ },
+ {
+  "name": "from import",
+  "template": "{% from \"m\" import f, g as h %}{{ f() }}{{ h() }}",
+  "files": {
+   "m": "{% macro f() %}F{% endmacro %}{% macro g() %}{{ f() }}G{% endmacro %}"
+  },
+  "result": "FFG"
+ },
+ {
+  "name": "from import of a name that is not there",
+  "template": "{% from \"m\" import zz %}{{ zz is defined }}{{ zz() }}",
+  "files": {
+   "m": ""
+  },
+  "error": "UndefinedError"
+ },
+ {
+  "name": "from import of a private name",
+  "template": "{% from \"m\" import _f %}",
+  "files": {
+   "m": "{% macro _f() %}{% endmacro %}"
+  },
+  "error": "TemplateAssertionError",
+  "line": 1
+ },
+ {
+  "name": "from import with context",
+  "template": "{% from \"m\" import f with context %}{{ f() }}",
+  "files": {
+   "m": "{% macro f() %}{{ d }}{% endmacro %}"
+  },
+  "data": {
+   "d": 2
+  },
+  "result": "2"
+ },
+ {
+  "name": "from import with a comma at the end",
+  "template": "{% from \"m\" import f, g, %}{{ f }}{{ g }}",
+  "files": {
+   "m": "{% set f = 1 %}{% set g = 2 %}"
+  },
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "import in a block",
+  "template": "{% extends \"p\" %}{% block t %}{% from \"m\" import f %}{{ f() }}{% endblock %}",
+  "files": {
+   "m": "{% macro f() %}F{% endmacro %}",
+   "p": "[{% block t %}{% endblock %}]"
+  },
+  "result": "[F]"
+ },
+ {
+  "name": "import at the top of a child is seen in its blocks",
+  "template": "{% extends \"p\" %}{% from \"m\" import f %}{% block t %}{{ f(d) }}{% endblock %}",
+  "files": {
+   "m": "{% macro f(x) %}<{{ x }}>{% endmacro %}",
+   "p": "[{% block t %}{% endblock %}]"
+  },
+  "data": {
+   "d": "&"
+  },
+  "result": "[<&amp;>]"
+ },
+ {
+  "name": "a macro of an import that calls the caller",
+  "template": "{% from \"m\" import card %}{% call(n) card(\"t\") %}{{ n }}{{ d }}{% endcall %}",
+  "files": {
+   "m": "{% macro card(t) %}<h1>{{ t }}</h1>{{ caller(9) }}{% endmacro %}"
+  },
+  "data": {
+   "d": "&"
+  },
+  "result": "<h1>t</h1>9&amp;"
+ },
+ {
+  "name": "a macro passed to another",
+  "template": "{% macro a() %}A{% endmacro %}{% macro b(f) %}{{ f() }}B{% endmacro %}{{ b(a) }}",
+  "result": "AB"
+ },
+ {
+  "name": "a macro in a macro",
+  "template": "{% macro a() %}{% macro b() %}B{% endmacro %}{{ b() }}{% endmacro %}{{ a() }}{{ b is defined }}",
+  "result": "BFalse"
+ },
+ {
+  "name": "a macro in an if",
+  "template": "{% if true %}{% macro a() %}A{% endmacro %}{% endif %}{{ a() }}",
+  "result": "A"
+ },
+ {
+  "name": "a call in a call",
+  "template": "{% macro a() %}({{ caller() }}){% endmacro %}{% call a() %}1{% call a() %}2{% endcall %}3{% endcall %}",
+  "result": "(1(2)3)"
+ },
+ {
+  "name": "caller given as a default",
+  "template": "{% macro a(caller=none) %}{{ caller is none }}{% if caller %}{{ caller() }}{% endif %}{% endmacro %}{{ a() }}{% call a() %}x{% endcall %}",
+  "result": "TrueFalsex"
+ },
+ {
+  "name": "the arguments of caller",
+  "template": "{% macro a() %}{{ caller(1, b=2) }}{% endmacro %}{% call(x, b=3, c=4) a() %}{{ x }}{{ b }}{{ c }}{% endcall %}",
+  "result": "124"
+ },
+ {
+  "name": "a macro changes a name only inside",
+  "template": "{% set v = 1 %}{% macro a() %}{% set v = 2 %}{{ v }}{% endmacro %}{{ a() }}{{ v }}",
+  "result": "21"
+ },
+ {
+  "name": "autoescape and a macro",
+  "template": "{% macro a(x) %}<i>{{ x }}</i>{% endmacro %}{{ a(\"<\") }}{% autoescape false %}{{ a(\"<\") }}{% endautoescape %}",
+  "result": "<i>&lt;</i><i>&lt;</i>"
+ },
+ {
+  "name": "autoescape false and a macro inside",
+  "template": "{% autoescape false %}{% macro a(x) %}<i>{{ x }}</i>{% endmacro %}{% endautoescape %}{{ a(\"<\") }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "a filter around an include",
+  "template": "{% filter upper %}{% include \"i\" %}{% endfilter %}",
+  "files": {
+   "i": "a{{ d }}"
+  },
+  "data": {
+   "d": "<b>"
+  },
+  "result": "A&LT;B&GT;"
+ },
+ {
+  "name": "set of a block with an include",
+  "template": "{% set t %}{% include \"i\" %}{% endset %}{{ t }}{{ t|length }}",
+  "files": {
+   "i": "a{{ d }}"
+  },
+  "data": {
+   "d": "<b>"
+  },
+  "result": "a&lt;b&gt;10"
+ },
+ {
+  "name": "white space of a child",
+  "template": "{% extends \"p\" %}\n\n{% block t %}\n  T\n{%- endblock %}\n",
+  "files": {
+   "p": "<\n  {% block t -%}  x  {%- endblock +%}\n>\n"
+  },
+  "result": "<\n  \n  T\n>"
+ },
+ {
+  "name": "the line of an error in another file",
+  "template": "{% include \"i\" %}",
+  "files": {
+   "i": "a\n{% zz %}"
+  },
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "names of a path",
+  "template": "{% include \"a/b/c.html\" %}",
+  "files": {
+   "a/b/c.html": "C{% include 'a/d.html' %}",
+   "a/d.html": "D"
+  },
+  "result": "CD"
+ },
+ {
+  "name": "a path is not relative",
+  "template": "{% include \"a/b/c.html\" %}",
+  "files": {
+   "a/b/c.html": "{% include 'd.html' %}",
+   "a/b/d.html": "D"
+  },
+  "error": "TemplateNotFound"
+ },
+ {
+  "name": "a loop with recursion and a macro",
+  "template": "{% macro li(n) %}<li>{{ n.v }}{% if n.c %}<ul>{% for k in n.c %}{{ li(k) }}{% endfor %}</ul>{% endif %}</li>{% endmacro %}{{ li(t) }}",
+  "data": {
+   "t": {
+    "v": "<",
+    "c": [
+     {
+      "v": 1
+     },
+     {
+      "v": 2,
+      "c": [
+       {
+        "v": 3
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "result": "<li>&lt;<ul><li>1</li><li>2<ul><li>3</li></ul></li></ul></li>"
+ },
+ {
+  "name": "a block sees what a loop around does not change",
+  "template": "{% set x = 0 %}{% for x in [1] %}{% block b %}{{ x }}{% endblock %}{% endfor %}",
+  "result": "0"
+ },
+ {
+  "name": "set in a block is not of the page",
+  "template": "{% block a %}{% set q = 1 %}{% endblock %}{% block b %}{{ q }}|{% endblock %}",
+  "result": "|"
+ }
+]

@@ -1,6 +1,6 @@
-# Gramáticas e templates
+# Gramáticas
 
-O Kylix traz dois módulos para quem precisa ler uma linguagem ou montar textos: `kylix_grammar` e `kylix_template`. Eles ficam em [`lib/`](../lib), fora do compilador e da VM, e formam a aplicação `kylix`, que já vem instalada. Os fontes são `.ks`, que viram Erlang comum, e por isso também funcionam no Erlang oficial.
+O Kylix traz um módulo para quem precisa ler uma linguagem: `kylix_grammar`. Os templates do [`kylix_template`](TEMPLATES.md) são lidos por uma gramática dele. Eles ficam em [`lib/`](../lib), fora do compilador e da VM, e formam a aplicação `kylix`, que já vem instalada. Os fontes são `.ks`, que viram Erlang comum, e por isso também funcionam no Erlang oficial.
 
 ## Uma gramática em um módulo
 
@@ -111,19 +111,9 @@ ok = kylix_grammar:load(calc, "soma <- A:num \"+\" B:num => A + B ; num <- N:<[0
 - O nome do módulo é um átomo, que nunca é liberado. Use nomes fixos.
 - As ações são código Erlang. Não carregue gramáticas de quem você não confia.
 
-## Templates
+## Textos com $nome
 
-```erlang
-{ok, T} = kylix_template:render("Olá {{Name}}, {{length(Items)}} itens", #{name => "Ana", items => [1, 2]}).
-```
-
-- **`{{Expressão}}`** aceita qualquer expressão Erlang. A variável `Name` é a chave `name` do mapa. Falta de valor ou erro de sintaxe volta como `{error, Erro}`, com o lugar. Chaves e textos dentro da expressão podem ter `}}`, como em `{{map_get(a, #{a => #{b => 1}})}}`.
-- **`render/2`** serve para um texto usado uma vez. Não cria módulo.
-- **`prepare(Texto)`** lê o texto uma vez e devolve `{ok, Fun}`. `Fun(Valores)` devolve o mesmo que `render/2`. Não cria módulo nem precisa do compilador, o que serve a programas pequenos.
-- **`load(Módulo, Texto)`** cria um módulo com `render(Valores)`, para um texto usado muitas vezes.
-- O resultado é `iodata`, e nada é escapado para HTML. Para escapar cada valor, passe `html` como último argumento: `render(Texto, Valores, html)`, e o mesmo em `prepare`, `compile` e `load`. `{safe, Valor}` entra como está.
-
-Para textos com `$nome` ou `${nome}`, como os do nginx:
+Páginas e outros textos com valores estão em [TEMPLATES.md](TEMPLATES.md). Para textos com `$nome` ou `${nome}`, como os do nginx, há o `kylix_template:vars/2`:
 
 ```erlang
 {ok, F} = kylix_template:vars("http://$host$uri", [<<"host">>, <<"uri">>]).

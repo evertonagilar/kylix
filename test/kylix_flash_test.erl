@@ -43,7 +43,7 @@ who(Req) -> maps:get(<<"who">>, ?F:session(Req), <<"nobody">>).
 logout(_) -> ?F:set_session(<<"bye">>, #{}).
 gone(_) -> ?F:abort(410).
 crash(_) -> error(oops).
-page(#{query := Q}) -> ?F:render(page, #{title => maps:get(<<"t">>, Q, <<>>), items => [<<"<b>">>, "é"]}).
+page(#{query := Q}) -> ?F:render(page, #{title => maps:get(<<"t">>, Q, <<>>), items => [<<"<b>">>, <<"é"/utf8>>]}).
 link(_) -> lists:join(" ", [?F:url_for(show, #{id => 3}), ?F:url_for(slug, #{name => <<"a/b é"/utf8>>, q => <<"x y">>}), ?F:url_for(file, #{p => <<"a/b c">>}), ?F:url_for(static, #{filename => <<"s.css">>})]).
 dir(_) -> <<"dir">>.
 count(_) -> ?F:events(fun(4) -> stop; (N) -> {integer_to_binary(N), N + 1} end, 1).
@@ -57,7 +57,7 @@ own_404(#{path := P}) -> ["nothing at ", P].
 run() ->
     logger:set_primary_config(level, none),
     file:make_dir("flash"), file:make_dir("flash/static"),
-    ok = file:write_file("flash/page.html", <<"<h1>{{Title}}</h1>{{ {safe, [[\"<li>\", kylix_template:html(I)] || I <- Items]} }}">>),
+    ok = file:write_file("flash/page.html", <<"<h1>{{ title }}</h1>{% for i in items %}<li>{{ i }}{% endfor %}">>),
     ok = file:write_file("flash/static/s.css", binary:copy(<<"0123456789">>, 20000)),
     Net = case code:ensure_loaded(cowboy) of {module, _} -> [network, handlers, big_bodies, continue, client_leaves, cut_answers]; _ -> io:format("  no cowboy: only the tests without network~n"), [] end,
     Tests = [routes, methods, answers, bodies, templates, session, cookies, static, streams, environ, server_rules, status_and_headers, exc_info, lengths, closing, input, validator, middleware | Net],
@@ -65,6 +65,13 @@ run() ->
                                    catch C:R:St -> io:format("  FAILED ~p: ~p~n", [T, {C, R, St}]), false end],
     io:format("flash: ~p of ~p passed~n", [length(Tests) - length(Failed), length(Tests)]),
     halt(length(Failed)).
+
+%% A module whose functions show the template of this name
+module(Name, Attributes, Functions) ->
+    {ok, Name, Beam} = compile:forms([{attribute, 1, module, Name}, {attribute, 1, export, [{F, 1} || {F, _} <- Functions]} | Attributes]
+        ++ [begin {ok, Ts, _} = erl_scan:string(atom_to_list(F) ++ "(_) -> kylix_flash:render(" ++ T ++ ", #{})."), {ok, Form} = erl_parse:parse_form(Ts), Form end || {F, T} <- Functions]),
+    {module, Name} = code:load_binary(Name, atom_to_list(Name), Beam),
+    Name.
 
 %% Everything goes through the validator too.
 app() -> app(#{}).
@@ -118,11 +125,36 @@ t(bodies) ->
     {<<"413", _/binary>>, _} = Post("/big", "a/b", binary:copy(<<"x">>, 101));
 
 t(templates) ->
-    Want = <<"<h1>&lt;i a=&quot;1&quot;&gt;&amp;&#39;</h1><li>&lt;b&gt;<li>é"/utf8>>,
-    Want = body(app(), "/page?t=<i%20a=\"1\">%26'"),
-    [page_html] = ?F:compile_templates("flash", "."),
-    {safe, Made} = begin persistent_term:erase({?F, page}), ?F:render(page, #{title => <<"<i a=\"1\">&'">>, items => [<<"<b>">>, "é"]}) end,
-    Want = iolist_to_binary(kylix_template:html({safe, unicode:characters_to_binary(Made)}));
+    Want = <<"<h1>&lt;i a=&#34;1&#34;&gt;&amp;&#39;</h1><li>&lt;b&gt;<li>é"/utf8>>,
+    Path = "/page?t=<i%20a=\"1\">%26'",
+    Want = body(app(), Path),
+    %% The module of the templates of a module that declares a folder is the one that is used
+    [ok = file:write_file("flash/" ++ N, T) || {N, T} <- [{"base.html", "[{% block b %}{% endblock %}]"}, {"in.txt", "{{ request.method }} {{ request.path }} {{ request.args.t }}"}]],
+    ok = filelib:ensure_path("flash/a"),
+    ok = file:write_file("flash/a/c.html", "{% extends 'base.html' %}{% block b %}{{ url_for('show', id=3, q='<') }} {{ url_for('kylix_flash_test.who') }} {{ url_for('static', filename='css/a.css') }}{% endblock %}"),
+    Web = module(flash_site, [{attribute, 1, templates, "flash"}, {attribute, 1, route, [{"/c", [get], c}, {"/t", [get], t}]}],
+        [{c, "<<\"a/c.html\">>"}, {t, "<<\"in.txt\">>"}]),
+    Both = fun(O) -> ?F:validator(?F:wsgi([Web, ?MODULE], O)) end,
+    Page = <<"[/item/3?q=%3C /who /static/css/a.css]">>,
+    Page = body(Both(#{static => "flash/static"}), "/c"),
+    %% Behind a proxy, that takes the prefix away or not
+    Under = Both(#{static => "flash/static", prefix => "/klink"}),
+    [<<"[/klink/item/3?q=%3C /klink/who /klink/static/css/a.css]">> = body(Under, P) || P <- ["/c", "/klink/c"]],
+    {<<"404", _/binary>>, _, _} = get(Under, "/klinkc"),
+    %% What is not HTML is not escaped, and is not shown as HTML
+    {_, Text, <<"GET /t <b>">>} = get(Both(#{}), "/t?t=<b>"), <<"text/plain; charset=utf-8">> = value(<<"Content-Type">>, Text),
+    %% A change is in the next page
+    Site = Both(#{static => "flash/static"}),
+    ok = file:write_file("flash/base.html", "({% block b %}{% endblock %})"), <<"(/item", _/binary>> = body(Site, "/c"),
+    ok = file:write_file("flash/base.html", "{% if %}"), {<<"500", _/binary>>, _, _} = get(Site, "/c"),
+    {error, {template, <<"base.html:1:7: expected", _/binary>>}} = try Both(#{}) catch error:E -> {error, E} end,
+    ok = file:write_file("flash/base.html", "<{% block b %}{% endblock %}>"),
+    ok = ?F:compile_templates("flash", flash_site_templates, "."),
+    ok = file:write_file("flash/base.html", "not read"),
+    Ready = Both(#{static => "flash/static"}), <<"</item", _/binary>> = body(Ready, "/c"),
+    ok = file:write_file("flash/base.html", "[{% block b %}{% endblock %}]"),
+    ok = file:delete("flash_site_templates.beam"), code:purge(flash_site_templates), code:delete(flash_site_templates),
+    {error, {declared_twice, templates, flash_site, flash_site}} = try ?F:wsgi([Web, Web], #{}) catch error:E2 -> {error, E2} end;
 
 t(session) ->
     A = app(),

@@ -66,7 +66,7 @@ reply(_, Response) -> kylix_response:new(Response).
 -spec reply(request(), kylix_flash:status(), kylix_flash:response()) -> reply().
 reply(_, Status, Body) -> kylix_response:new({Status, Body}).
 
--spec render(request(), Template :: atom(), kylix_template:values()) -> reply().
+-spec render(request(), Template :: atom() | unicode:chardata(), kylix_template:values()) -> reply().
 render(_, Name, Values ?= #{}) -> kylix_response:new(kylix_flash:render(Name, Values)).
 
 -spec redirect(request(), unicode:chardata(), kylix_flash:status()) -> reply().
@@ -79,5 +79,5 @@ abort(_, Status) -> kylix_flash:abort(Status).
 -spec abort(request(), kylix_flash:status(), kylix_flash:response()) -> no_return().
 abort(_, Status, Response) -> kylix_flash:abort(Status, Response).
 
--spec url_for(request(), Function :: atom(), #{atom() => term()}) -> binary().
+-spec url_for(request(), Function :: atom() | {module(), atom()}, #{atom() => term()}) -> binary().
 url_for(_, Function, Args ?= #{}) -> kylix_flash:url_for(Function, Args).

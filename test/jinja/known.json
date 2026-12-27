@@ -1,0 +1,8 @@
+[
+ {"file": "corners", "name": "~ of a constant that is safe", "why": "Jinja joins constants before the page is made and forgets that the text is safe; with a variable it does not. Here both give the same."},
+ {"file": "corners", "name": "a filter as a method", "why": "attr gives the values of a map, not the methods of texts and lists."},
+ {"file": "corners", "name": "a range is a list", "why": "{{ range(3) }} shows the list. Used in any other way it is the same."},
+ {"file": "corners", "name": "a reserved word as a name", "why": "Jinja takes {{ and }} as a name that does not exist. Here it is an error of syntax."},
+ {"file": "corners", "name": "infinity", "why": "Erlang has no infinity: the page stops with OverflowError."},
+ {"file": "corners", "name": "a point in a field of format", "why": "{a.b} takes the key of a map, as {{ a.b }} does."}
+]

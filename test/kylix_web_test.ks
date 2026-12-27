@@ -137,7 +137,7 @@ run() ->
     logger:set_primary_config(level, none),
     register(web_test, self()),
     _ = file:make_dir("web"),
-    ok = file:write_file("web/web.html", ~"<p>{{Name}}</p>"),
+    ok = file:write_file("web/web.html", ~"<p>{{ name }}</p>"),
     Tests = tests() ++ case code:ensure_loaded(cowboy) of {module, _} -> network() ++ sockets() ++ case code:ensure_loaded(gun) of {module, _} -> clients(); _ -> [] end; _ -> io:format("  no cowboy: only the tests without network~n"), [] end,
     Failed = [begin io:format("  FAILED ~ts: ~tp~n    and not ~tp~n", [Name, Got, Want]), Name end || {Name, Want, F} <- Tests, Got <- [try F() catch C:R:St -> {C, R, St} end], Got !== Want],
     io:format("web: ~w of ~w passed~n", [length(Tests) - length(Failed), length(Tests)]),

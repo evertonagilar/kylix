@@ -98,7 +98,7 @@ flowchart TD
 | [`src/kylix_beam.ks`](../src/kylix_beam.ks) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
 | [`lib/kylix_ks.ks`](../lib/kylix_ks.ks) | Tradução de `.ks` para Erlang (seção 4.4) |
 | [`lib/kylix_build.ks`](../lib/kylix_build.ks) | O comando `kylix`: `build` cria executáveis e `erl` traduz fontes ([EXECUTAVEL.md](EXECUTAVEL.md)) |
-| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash`, `kylix_reconcile`, `kylix_plan`, `kylix_events`, `kylix_stream`, `kylix_http2`, `kylix_flow`, `kylix_protobuf`, `kylix_grpc` e `kylix_rpc`: leitores, textos, sites, controladores, programas isolados, avisos de arquivos, fluxos e HTTP/2 ([GRAMATICA.md](GRAMATICA.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md), [PLANO.md](PLANO.md)) |
+| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash`, `kylix_reconcile`, `kylix_plan`, `kylix_events`, `kylix_stream`, `kylix_http2`, `kylix_flow`, `kylix_protobuf`, `kylix_grpc` e `kylix_rpc`: leitores, textos, sites, controladores, programas isolados, avisos de arquivos, fluxos e HTTP/2 ([GRAMATICA.md](GRAMATICA.md), [TEMPLATES.md](TEMPLATES.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md), [PLANO.md](PLANO.md)) |
 | [`src/kylix_boot.ks`](../src/kylix_boot.ks) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
 | [`src/kylix_helper.ks`](../src/kylix_helper.ks) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
 | [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
@@ -135,6 +135,8 @@ O `kylix_front.ks` faz quatro trabalhos:
 2. **Pré-processador.** Resolve `-define`, `-include`, `-include_lib`, `-ifdef` e `-if`. Trabalha sobre tokens, não sobre texto.
 3. **Parser.** Monta a árvore sintática (AST). As declarações usam descida recursiva, em que cada construção tem uma função que a reconhece. As expressões usam o método de Pratt, em que cada operador tem um número de precedência. A tabela de precedências está comentada junto de `parse_expr`.
 4. **Ponte para `parse_transform`.** Algumas bibliotecas alteram a árvore durante a compilação, mas esperam o formato oficial. Quando o módulo pede isso, a AST do Kylix é convertida para o formato oficial, transformada e convertida de volta.
+
+O arquivo de cada função também fica anotado: o de um `-include` ou de um `-file`, como o que o yecc e os templates escrevem, aparece no rastro de um erro no lugar do arquivo do módulo.
 
 O resultado é um mapa com o nome do módulo, as exportações, os records e a lista de funções. Cada nó da árvore é uma tupla com o tipo e a linha, como `{var, 4, 'Acc'}`.
 
@@ -1181,6 +1183,31 @@ Se o módulo só for carregado depois do helper, os erros que dependem dele vira
 
 **Arquivos que mudam.** `open_port({events, inotify}, _)` põe o descritor do `inotify` no mesmo `poll`, e seus dados chegam como os de um programa. A VM só acrescenta e retira arquivos, por `port_control`. Quem pediu o quê, a tradução dos eventos e a limpeza ficam em `kylix_events`. Ver [EVENTOS.md](EVENTOS.md).
 
+### 8.8 Templates: a linguagem do Jinja em código Erlang
+
+O `kylix_template` é feito de quatro arquivos, e cada um cuida de uma parte ([TEMPLATES.md](TEMPLATES.md) mostra o uso):
+
+| Arquivo | Trabalho |
+| :--- | :--- |
+| [`kylix_jinja.ks`](../lib/kylix_jinja.ks) | Do texto ao código: a gramática, os espaços, a árvore e as expressões Erlang |
+| [`kylix_jinja_run.ks`](../lib/kylix_jinja_run.ks) | O que o código chama enquanto a página é feita: nomes, blocos, laços, macros e as regras dos valores |
+| [`kylix_jinja_filters.ks`](../lib/kylix_jinja_filters.ks) | Filtros, testes, funções e métodos |
+| [`kylix_template.ks`](../lib/kylix_template.ks) | A API: um texto, uma pasta, um módulo |
+
+**Do texto ao código.** Uma gramática do `kylix_grammar` lê o template como uma lista plana: pedaços de texto, `{{ valores }}` e `{% tags %}`. Só depois vêm os espaços que os sinais `-` e `+` retiram, e a árvore, que põe o corpo de um `{% if %}` dentro dele. Separar os passos deixa a gramática sem estado, e um `{% endif %}` a mais recebe uma mensagem própria.
+
+Cada template vira um mapa: `#{name, root => fun(T), blocks => #{title => fun(T, Nomes, Nível)}}`. É uma expressão no formato abstrato do Erlang, e não texto, então nada do template é lido como código. A mesma expressão serve aos dois usos: o `erl_eval` a calcula (`prepare`) ou o compilador faz dela um módulo (`load`). Uma pasta inteira é **um só módulo**, o que resolve de uma vez os nomes repetidos, as dependências entre templates e o que recompilar quando a base muda. Cada função tem o seu `-file`, e o rastro de um erro aponta para `devices.html`, linha 12.
+
+**Os nomes.** Um nome dentro de um laço ou de um macro é uma variável do Erlang: um mapa de nomes que passa de mão em mão. Os do topo do template podem mudar no meio da página (`{% set %}`) e são vistos pelos blocos e pelos macros. Eles ficam no dicionário do processo, com a chave `{'$jinja', N}`, um número por template em uso. Assim uma página pode ser feita dentro de outra, e um `after` limpa tudo no fim, também quando há erro.
+
+**Herança.** `extends` guarda o template pai e acrescenta os blocos dele à lista de cada nome. Um bloco chama o primeiro da lista, e `super()` o seguinte. Se o `extends` está dentro de um `if`, só na hora se sabe se o texto de fora dos blocos aparece; o código gerado pergunta. Sem `if`, o texto que nunca apareceria nem é gerado.
+
+**Os valores** seguem as regras do Python, e não as do Erlang: `0`, `""` e `[]` são falsos, `7 // -2` é `-4`, `1 == true`, e um float é escrito com o menor número de dígitos que volta a ele. O que não existe é um valor próprio, `{'$undefined', Motivo}`, para que `{{ x }}` mostre nada e `{{ x.y }}` explique o que faltou.
+
+**A prova** é o Jinja original. Os casos de `test/jinja/cases` só têm a pergunta; quem escreve a resposta é o Jinja 3.1.6, em um contêiner. O `kylix_template_test` compara byte a byte. Python existe só ali.
+
+**No Flash**, `-templates` e `-static` são atributos do módulo. Em desenvolvimento, `fresh/1` lê a pasta a cada página e só recompila se o conteúdo mudou. O `kylix build` gera `<módulo>_templates` e grava os arquivos dentro do executável, em `lib/program/static/<módulo>`. A VM os lê de lá como arquivos comuns, então o Flash usa o mesmo código nos dois casos.
+
 ## 9. Como o projeto se constrói
 
 O compilador é escrito em Erlang e compila a si mesmo. O processo, chamado de *bootstrap*, prova que o resultado é estável:
@@ -1262,6 +1289,7 @@ make stage3
 | `make test-tls` | TLS 1.2 e 1.3 entre Kylix e Erlang oficial, nos dois sentidos |
 | `make test-helper` | Troca e acréscimo de funções em módulos compilados (seção 8.6) |
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
+| `make test-template` | Os templates: 855 casos com a resposta do Jinja original, interpretados e compilados, no Kylix e no Erlang oficial ([TEMPLATES.md](TEMPLATES.md)). O `make jinja-cases CHECK=--check` confere as respostas com o original e usa o Docker |
 | `make test-ks` | Os fontes `.ks` (seção 4.4), no Kylix e no Erlang oficial |
 | `make test-web` | As rotas junto da função, os métodos do pedido e da resposta, os eventos, o envio em pedaços, o limite de tempo, o HTTPS e os dois lados do WebSocket, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-http2` | O cliente do `kylix_http2` com o servidor do `kylix_flash` e com um servidor de quadros feito à mão, no Kylix e no Erlang oficial ([HTTP2.md](HTTP2.md)) |

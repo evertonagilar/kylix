@@ -13,7 +13,7 @@
 -export([app/2, received/2, response/2, routes/1, no_body/1, query/1]).
 -export([connect/2, connect/3, pause/0, resume/0, wsgi/1, wsgi/2, run/2, stop/1, validator/1, request/5, environ/4, input/1, init/2]).
 -export([websocket_init/1, websocket_handle/2, websocket_info/2, terminate/3]).
--export([render/2, compile_templates/2, url_for/1, url_for/2, redirect/1, redirect/2, abort/1, abort/2, json/1, events/2, stream/1]).
+-export([render/1, render/2, compile_templates/3, url_for/1, url_for/2, redirect/1, redirect/2, abort/1, abort/2, json/1, events/2, stream/1]).
 -export([header/2, cookie/2, body/1, form/1, json_body/1, json_body/2, session/1, incoming/1]).
 -export([add_header/3, set_cookie/3, set_cookie/4, delete_cookie/2, set_session/2, sign/3, unsign/4]).
 
@@ -49,8 +49,9 @@
 -type cookie_options() :: #{max_age => integer(), path => iodata(), domain => iodata(), secure => boolean(), http_only => boolean(),
     same_site => lax | strict | none}.
 %% secret signs the session: the first key does it, and the others, older, are only accepted.
-%% templates is a folder read at the start; without it render/2 uses compiled ones. static is served at /static/.
--type options() :: #{secret => binary() | [binary()], templates => file:name_all(), static => file:name_all(),
+%% templates and static are folders, instead of the ones of -templates and -static in a module of the application.
+%% prefix: where a proxy shows the application, as "/klink". url_for puts it before each address.
+-type options() :: #{secret => binary() | [binary()], templates => file:name_all(), static => file:name_all(), prefix => string(),
     session_lifetime => Seconds :: pos_integer(), cookie_secure => boolean(), max_content_length => Bytes :: non_neg_integer(), atom() => term()}.
 
 -type part() :: binary() | {string | int | path, atom()}.
@@ -84,14 +85,15 @@ app(Module, Options) when is_atom(Module) -> app([Module], Options);
 app(Modules, Options) ->
     Attributes = [{N, {M, V}} || M <- Modules, {N, Vs} <- M:module_info(attributes), V <- Vs],
     Own = [{Parts, Ms, {M, F}} || {route, {M, R}} <- Attributes, {Parts, Ms, F} <- [route(R)]],
-    Static = static in Options ? [route({"/static/<path:filename>", [get], static})] : [],
+    Folders = #{templates => templates(Options, Modules), static => static_folder(Options, Modules)},
+    Static = Folders.static =/= none ? [route({"/static/<path:filename>", [get], static})] : [],
     Routes = (Static ++ Own).sort_by(R -> weight(R)),
     [Before, After] = [[F || {N, F} <- Attributes, N === Name] || Name <- [before, 'after']],
     [erlang:function_exported(M, F, A) orelse error({not_exported, {M, F, A}}) || {{M, F}, A} <- [{F, 1} || {_, _, F} <- Own] ++ [{F, 1} || F <- Before] ++ [{F, 2} || F <- After]],
     Keys = case Options of #{secret := K} when is_binary(K) -> [K]; #{secret := Ks} -> Ks; _ -> [] end,
     Keys.all(K -> byte_size(K) >= 16) orelse error(short_secret),
-    templates in Options andalso prepare_templates(Options.templates),
-    Options#{routes => Routes, keys => Keys, before => Before, 'after' => After, events => own_events([F || {_, _, F} <- Own]),
+    case Folders of #{templates := {folder, Dir}} -> fresh(Dir); _ -> ok end,
+    (maps:merge(Options, Folders))#{prefix => bytes(Options?.prefix ?? ""), routes => Routes, keys => Keys, before => Before, 'after' => After, events => own_events([F || {_, _, F} <- Own]),
         cookie_secure => Options?.cookie_secure ?? (tls in Options),
         error_handlers => #{from {errorhandler, {M, {Code, F}}} in lists:reverse(Attributes) select Code => {M, F}}}.
 
@@ -225,9 +227,16 @@ end.
 %% What the functions of this module and of kylix_request need, for this request.
 -spec received(app(), environ()) -> request().
 received(App, Environ) ->
-    put(?MODULE, App#{script => Environ?."SCRIPT_NAME" ?? ~""}),
+    Prefix = App?.prefix ?? ~"",
+    %% A proxy may take the prefix away or not.
+    Given = Environ?."PATH_INFO" ?? ~"",
+    Path = case string:prefix(Given, Prefix) of
+        <<"/", _/binary>> = Inside when Prefix =/= ~"" -> Inside;
+        _ -> Given
+    end,
+    put(?MODULE, App#{script => <<(Environ?."SCRIPT_NAME" ?? ~"")/binary, Prefix/binary>>, environ => Environ, path => Path}),
     erase({?MODULE, body}),
-    #{'__type__' => request, environ => Environ, method => Environ."REQUEST_METHOD", path => Environ?."PATH_INFO" ?? ~"", args => #{}, query => #{}}.
+    #{'__type__' => request, environ => Environ, method => Environ."REQUEST_METHOD", path => Path, args => #{}, query => #{}}.
 
 %% The function of the route, or none, and what gives the answer
 -spec found(app(), request()) -> {own() | none, request(), fun((request()) -> response())}.
@@ -241,7 +250,7 @@ found(#{routes := Routes} = App, #{method := Method, path := Path} = Req) ->
         _ when Sockets !== [], is_map_key(~"kylix.upgrade", Req.environ) ->
             [{_, F, Args} | _] = Sockets,
             {F, Req#{args := Args}, R -> upgrade(App, F, R)};
-        [{static, #{filename := Name}, _} | _] when is_map_key(static, App) -> {none, Req, R -> static(Name, R)};
+        [{static, #{filename := Name}, _} | _] when App.static =/= none -> {none, Req, R -> static(Name, R)};
         %% For a function that answers get, a HEAD is a get whose body no one sees.
         [{{Module, F} = Own, Args, Ms} | _] -> {Own, Req#{args := Args, method := (Method in Ms ? Method : ~"GET")}, R -> Module:F(R)};
         [] when Sockets !== [], Found === [] ->
@@ -311,53 +320,110 @@ bytes(L) -> case unicode:characters_to_binary(L) of B when is_binary(B) -> B; _ 
 %% ------------------------------------------------------------------------------------------------
 %% For the functions of the routes
 
-%% {safe, Html}: an answer, or a value for another template.
--spec render(Template :: atom(), kylix_template:values()) -> {safe, iodata()}.
-render(Name, Values) ->
-    case persistent_term:get({?MODULE, Name}, none) of
-        none -> {safe, (template_module(Name)):render(Values)};
-        Render -> case Render(Values) of {ok, Html} -> {safe, Html}; {error, E} -> error({template, Name, E}) end
+%% The page of a template: devices is "devices.html", and ~"devices/list.html" is in a folder. The templates of Jinja are
+%% in docs/TEMPLATES.md. {safe, Html}: an answer, or a value for another template.
+-spec render(Template :: atom() | unicode:chardata(), kylix_template:values()) -> {safe, iodata()} | {200, headers(), iodata()}.
+render(Template, Values ?= #{}) ->
+    #{templates := Templates} = App = get(?MODULE),
+    Name = is_atom(Template) ? <<(atom_to_binary(Template))/binary, ".html">> : bytes(Template),
+    Module = case Templates of
+        {folder, Dir} -> fresh(Dir);
+        {compiled, M} -> M;
+        none -> error(no_templates)
+    end,
+    Page = Module:render(Name, Values, globals(App)),
+    %% Only HTML is escaped, so nothing else may go as HTML.
+    case mime(filename:extension(Name)) of
+        ~"text/html; charset=utf-8" -> {safe, Page};
+        Type -> {200, content(Type), Page}
     end.
 
--spec template_module(atom()) -> module().
-template_module(Name) -> list_to_atom(atom_to_list(Name) ++ "_html").
+%% What each template sees, besides its values: url_for('show', id=3) and request
+-spec globals(app()) -> kylix_template:values().
+globals(#{environ := Environ, path := Path}) ->
+    #{url_for => {function, fun([Function], Args) -> url_for(kylix_jinja_run:str(Function), Args) end},
+      request => #{method => Environ."REQUEST_METHOD", path => Path, args => query(Environ?."QUERY_STRING" ?? ~"")}}.
 
--spec prepare_templates(file:name_all()) -> [ok].
-prepare_templates(Dir) -> [begin
-    {ok, Text} = file:read_file(File),
-    case kylix_template:prepare(Text, html) of
-        {ok, Render} -> persistent_term:put({?MODULE, list_to_atom(filename:basename(File, ".html"))}, Render);
-        {error, E} -> error({template, unicode:characters_to_list(kylix_grammar:format(File, E))})
-    end
-end || File <- filelib:wildcard(filename:join(Dir, "*.html"))].
+%% kylix build makes a module of the templates of m, m_templates, and it is the one that a program that is ready uses.
+-spec templates(options(), [module()]) -> {folder, file:name_all()} | {compiled, module()} | none.
+templates(#{templates := Dir}, _) -> {folder, Dir};
+templates(_, Modules) ->
+    case declared(templates, Modules) of
+        {M, Dir} ->
+            Made = list_to_atom(atom_to_list(M) ++ "_templates"),
+            code:ensure_loaded(Made) =:= {module, Made} ? {compiled, Made} : {folder, Dir};
+        none -> none
+    end.
 
-%% Makes a module of each template, so that the program needs neither the texts nor the compiler.
--spec compile_templates(file:name_all(), Out :: file:name_all()) -> [module()].
-compile_templates(Dir, Out) -> [begin
-    {ok, Text} = file:read_file(File),
-    Module = template_module(list_to_atom(filename:basename(File, ".html"))),
-    case kylix_template:compile(Module, Text, html) of
-        {ok, Module, Beam} -> ok = file:write_file(filename:join(Out, atom_to_list(Module) ++ ".beam"), Beam), Module;
-        {error, E} -> error({template, unicode:characters_to_list(kylix_grammar:format(File, E))})
-    end
-end || File <- filelib:wildcard(filename:join(Dir, "*.html"))].
+%% In a program made by kylix build the files are inside of it.
+-spec static_folder(options(), [module()]) -> file:name_all() | none.
+static_folder(#{static := Dir}, _) -> Dir;
+static_folder(_, Modules) ->
+    case declared(static, Modules) of
+        {M, Dir} ->
+            Inside = filename:join([code:root_dir(), "lib", "program", "static", M]),
+            filelib:is_dir(Inside) ? Inside : Dir;
+        none -> none
+    end.
 
-%% The address of a function of a route. What is not part of the path goes to the query.
--spec url_for(Function :: atom(), #{atom() => term()}) -> binary().
+-spec declared(templates | static, [module()]) -> {module(), file:name_all()} | none.
+declared(Name, Modules) ->
+    case [{M, unicode:characters_to_list(Dir)} || M <- Modules, {N, Dir} <- M:module_info(attributes), N === Name] of
+        [] -> none;
+        [One] -> One;
+        [{A, _}, {B, _} | _] -> error({declared_twice, Name, A, B})
+    end.
+
+%% The module with the templates of a folder. It is another one when a file changes: while a program is written, the next page has the change.
+-spec fresh(file:name_all()) -> module().
+fresh(Dir) ->
+    Path = filename:absname(Dir),
+    Module = binary_to_atom(unicode:characters_to_binary(["templates of ", Path])),
+    global:trans({Module, self()}, fun() ->
+        Files = kylix_template:files(Path),
+        Hash = erlang:phash2(Files, 1 bsl 32),
+        case persistent_term:get({?MODULE, Module}, none) of
+            Hash -> Module;
+            _ ->
+                case kylix_template:load(Module, Files) of
+                    ok -> persistent_term:put({?MODULE, Module}, Hash), Module;
+                    {error, E} -> error({template, kylix_template:format(E)})
+                end
+        end
+    end, [node()]).
+
+%% Writes the module that a program uses in the place of the folder, as kylix build does, so that it needs neither the texts nor the compiler.
+-spec compile_templates(file:name_all(), module(), Out :: file:name_all()) -> ok.
+compile_templates(Dir, Module, Out) ->
+    case kylix_template:compile(Module, kylix_template:files(Dir)) of
+        {ok, Module, Beam} -> ok = file:write_file(filename:join(Out, atom_to_list(Module) ++ ".beam"), Beam);
+        {error, E} -> error({template, kylix_template:format(E)})
+    end.
+
+%% The address of a function of a route: show, or {items, show} when more than one module has it. A template writes
+%% 'show' and 'items.show'. What is not part of the path goes to the query.
+-spec url_for(Function :: atom() | {module(), atom()} | binary(), #{atom() => term()}) -> binary().
 url_for(Function, Args ?= #{}) ->
     #{routes := Routes, script := Script} = get(?MODULE),
-    case [Ps || {Ps, _, {_, F}} <- Routes ++ [{P, M, {none, static}} || {P, M, static} <- Routes], F === Function, Ps.all(fun({_, N}) -> N in Args; (_) -> true end)] of
+    case [Ps || {Ps, _, Own} <- Routes, is_named(Function, Own), Ps.all(fun({_, N}) -> N in Args; (_) -> true end)] of
         [Ps | _] ->
-            Text = (Name -> bytes(kylix_template:io(map_get(Name, Args)))),
+            Text = (Name -> bytes(kylix_jinja_run:str(map_get(Name, Args)))),
             Path = Ps.map(fun
                 ({path, N}) -> [$/, quote_path(Text(N))];
                 ({_, N}) -> [$/, uri_string:quote(Text(N))];
                 (P) -> [$/, uri_string:quote(P)]
             end),
-            Query = [{kylix_template:io(N), Text(N)} || N <- Args.keys(), not lists:keymember(N, 2, [P || {_, _} = P <- Ps])],
+            Query = [{atom_to_binary(N), Text(N)} || N <- Args.keys(), not lists:keymember(N, 2, [P || {_, _} = P <- Ps])],
             bytes([Script, Path, Query === [] ? [] : [$?, uri_string:compose_query(Query)]]);
         [] -> error({no_route, Function, Args})
     end.
+
+-spec is_named(atom() | {module(), atom()} | binary(), own() | static) -> boolean().
+is_named(Name, {_, Name}) -> true;
+is_named(Name, Name) -> true;
+is_named(Name, {M, F}) when is_binary(Name) -> Name === atom_to_binary(F) orelse Name === <<(atom_to_binary(M))/binary, ".", (atom_to_binary(F))/binary>>;
+is_named(Name, static) -> Name === ~"static";
+is_named(_, _) -> false.
 
 -spec quote_path(binary()) -> iodata().
 quote_path(Path) -> lists:join($/, Path.split(~"/").map(P -> uri_string:quote(P))).
@@ -614,7 +680,7 @@ static(Name, Req) ->
     case not Bad andalso file:read_file_info(Path, [raw, {time, posix}]) of
         {ok, Info} when element(3, Info) === regular ->
             Size = element(2, Info),
-            Tag = iolist_to_binary([$", integer_to_binary(element(6, Info), 16), $-, integer_to_binary(Size, 16), $"]),
+            Tag = iolist_to_binary([$", integer_to_binary(version(Path, Info), 16), $-, integer_to_binary(Size, 16), $"]),
             Hs = [{~"ETag", Tag}, {~"Cache-Control", ~"no-cache"}],
             case header(~"if-none-match", Req) of
                 Tag -> {304, Hs, ~""};
@@ -624,6 +690,14 @@ static(Name, Req) ->
                     {200, [{~"Content-Type", mime(filename:extension(Name))}, {~"Content-Length", integer_to_binary(Size)} | Hs], {Next, () -> file:close(File)}}
             end;
         _ -> abort(404)
+    end.
+
+%% Tells a file from the one that it was before. Those inside of a program have no date of their own.
+-spec version(file:name_all(), tuple()) -> non_neg_integer().
+version(Path, Info) ->
+    case string:prefix(unicode:characters_to_list(Path), "/@kylix/") of
+        nomatch -> element(6, Info);
+        _ -> {ok, Data} = file:read_file(Path), erlang:crc32(Data)
     end.
 
 -spec mime(binary()) -> binary().

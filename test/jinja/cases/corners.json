@@ -1,0 +1,1571 @@
+[
+ {
+  "name": "{{ 1 if false }}|{{ (1 if false) is defined }}",
+  "template": "{{ 1 if false }}|{{ (1 if false) is defined }}",
+  "result": "|False"
+ },
+ {
+  "name": "{{ 1 if a else 2 if b else 3 }}",
+  "template": "{{ 1 if a else 2 if b else 3 }}",
+  "data": {
+   "a": false,
+   "b": true
+  },
+  "result": "2"
+ },
+ {
+  "name": "{{ 2 ** 3 ** 2 }} {{ -2 ** 2 }} {{ 2 ** -1 }} {{ (-2) ** 2 }}",
+  "template": "{{ 2 ** 3 ** 2 }} {{ -2 ** 2 }} {{ 2 ** -1 }} {{ (-2) ** 2 }}",
+  "result": "64 4 0.5 4"
+ },
+ {
+  "name": "{{ 7 // -2 }} {{ -7 % 3 }} {{ 7.5 // 2 }} {{ -7.5 % 2 }} {{ 7 / 2 }} {{ 6 / 2 }}",
+  "template": "{{ 7 // -2 }} {{ -7 % 3 }} {{ 7.5 // 2 }} {{ -7.5 % 2 }} {{ 7 / 2 }} {{ 6 / 2 }}",
+  "result": "-4 2 3.0 0.5 3.5 3.0"
+ },
+ {
+  "name": "{{ 1 < 2 < 3 }} {{ 1 < 3 < 2 }} {{ 1 == 1.0 }} {{ true == 1 }} {{ 1 is sameas true }}",
+  "template": "{{ 1 < 2 < 3 }} {{ 1 < 3 < 2 }} {{ 1 == 1.0 }} {{ true == 1 }} {{ 1 is sameas true }}",
+  "result": "True False True True False"
+ },
+ {
+  "name": "{{ \"a\" ~ 1 ~ none ~ true ~ 1.5 }}",
+  "template": "{{ \"a\" ~ 1 ~ none ~ true ~ 1.5 }}",
+  "result": "a1NoneTrue1.5"
+ },
+ {
+  "name": "{{ \"a\" * 3 }} {{ 3 * \"a\" }} {{ [1] * 2 }} {{ [1] + [2] }} {{ (1,) + (2,) }}",
+  "template": "{{ \"a\" * 3 }} {{ 3 * \"a\" }} {{ [1] * 2 }} {{ [1] + [2] }} {{ (1,) + (2,) }}",
+  "result": "aaa aaa [1, 1] [1, 2] (1, 2)"
+ },
+ {
+  "name": "{{ \"a\" + 1 }}",
+  "template": "{{ \"a\" + 1 }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ 1 + \"a\" }}",
+  "template": "{{ 1 + \"a\" }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ [1,2,3][1:] }} {{ [1,2,3][::-1] }} {{ \"abc\"[-2:] }} {{ (1,2,3)[0:2] }} {{ [1,2,3][-1] }",
+  "template": "{{ [1,2,3][1:] }} {{ [1,2,3][::-1] }} {{ \"abc\"[-2:] }} {{ (1,2,3)[0:2] }} {{ [1,2,3][-1] }}",
+  "result": "[2, 3] [3, 2, 1] bc (1, 2) 3"
+ },
+ {
+  "name": "{{ \"héllo\"[1] }} {{ \"héllo\"[::-1] }} {{ \"abc\"[10] }}|{{ \"abc\"[10:] }}|",
+  "template": "{{ \"héllo\"[1] }} {{ \"héllo\"[::-1] }} {{ \"abc\"[10] }}|{{ \"abc\"[10:] }}|",
+  "result": "é olléh ||"
+ },
+ {
+  "name": "{{ a.b.c }}",
+  "template": "{{ a.b.c }}",
+  "data": {
+   "a": {}
+  },
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ a.b }}|{{ a[\"b\"] }}|{{ a.b is defined }}",
+  "template": "{{ a.b }}|{{ a[\"b\"] }}|{{ a.b is defined }}",
+  "data": {
+   "a": {}
+  },
+  "result": "||False"
+ },
+ {
+  "name": "{{ x|default(\"d\") }} {{ \"\"|default(\"d\") }} {{ \"\"|default(\"d\", true) }} {{ x.y|default(\"z\")",
+  "template": "{{ x|default(\"d\") }} {{ \"\"|default(\"d\") }} {{ \"\"|default(\"d\", true) }} {{ x.y|default(\"z\") }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ x + 1 }}",
+  "template": "{{ x + 1 }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ x }}{{ x ~ \"a\" }}{{ x|length }}{{ x|list }}{% for i in x %}{% endfor %}",
+  "template": "{{ x }}{{ x ~ \"a\" }}{{ x|length }}{{ x|list }}{% for i in x %}{% endfor %}",
+  "result": "a0[]"
+ },
+ {
+  "name": "{{ x == y }} {{ x == none }} {{ not x }} {{ x is none }}",
+  "template": "{{ x == y }} {{ x == none }} {{ not x }} {{ x is none }}",
+  "result": "True False True False"
+ },
+ {
+  "name": "{{ x < 1 }}",
+  "template": "{{ x < 1 }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ x() }}",
+  "template": "{{ x() }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ -x }}",
+  "template": "{{ -x }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ none.a }}",
+  "template": "{{ none.a }}",
+  "result": ""
+ },
+ {
+  "name": "{{ none + 1 }}",
+  "template": "{{ none + 1 }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ none|length }}",
+  "template": "{{ none|length }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ 5|length }}",
+  "template": "{{ 5|length }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ [1, \"a\", 1.0, none, true, (1,), {\"a\": 1}, \"it's\", 'q\"q', \"b\\\\n\"] }}",
+  "template": "{{ [1, \"a\", 1.0, none, true, (1,), {\"a\": 1}, \"it's\", 'q\"q', \"b\\\\n\"] }}",
+  "result": "[1, &#39;a&#39;, 1.0, None, True, (1,), {&#39;a&#39;: 1}, &#34;it&#39;s&#34;, &#39;q&#34;q&#39;, &#39;b\\\\n&#39;]"
+ },
+ {
+  "name": "{{ {\"b\": {\"c\": [1]}} }}",
+  "template": "{{ {\"b\": {\"c\": [1]}} }}",
+  "result": "{&#39;b&#39;: {&#39;c&#39;: [1]}}"
+ },
+ {
+  "name": "{{ 1e3 }} {{ 1.0e-5 }} {{ 0.0001 }} {{ 1e16 }} {{ 1e15 }} {{ 123456789.123 }} {{ 1e100 }} ",
+  "template": "{{ 1e3 }} {{ 1.0e-5 }} {{ 0.0001 }} {{ 1e16 }} {{ 1e15 }} {{ 123456789.123 }} {{ 1e100 }} {{ -0.0 }}",
+  "result": "1000.0 1e-05 0.0001 1e+16 1000000000000000.0 123456789.123 1e+100 -0.0"
+ },
+ {
+  "name": "{{ 0x1F }} {{ 0b11 }} {{ 0o17 }} {{ 1_000 }}",
+  "template": "{{ 0x1F }} {{ 0b11 }} {{ 0o17 }} {{ 1_000 }}",
+  "result": "31 3 15 1000"
+ },
+ {
+  "name": "{{ 10 ** 20 }} {{ 0.1 + 0.2 }} {{ 1 / 3 }}",
+  "template": "{{ 10 ** 20 }} {{ 0.1 + 0.2 }} {{ 1 / 3 }}",
+  "result": "100000000000000000000 0.30000000000000004 0.3333333333333333"
+ },
+ {
+  "name": "{{ \"\\x41\\u00e9\\n\\t\\\"\" }}",
+  "template": "{{ \"\\x41\\u00e9\\n\\t\\\"\" }}",
+  "result": "Aé\n\t&#34;"
+ },
+ {
+  "name": "{{ \"a\" \"b\" 'c' }}",
+  "template": "{{ \"a\" \"b\" 'c' }}",
+  "result": "abc"
+ },
+ {
+  "name": "{{ [] or \"x\" }} {{ 0 and 1 }} {{ 1 and 2 }} {{ \"\" or 0 }}",
+  "template": "{{ [] or \"x\" }} {{ 0 and 1 }} {{ 1 and 2 }} {{ \"\" or 0 }}",
+  "result": "x 0 2 0"
+ },
+ {
+  "name": "{{ not 1 == 2 }} {{ not (1 and 0) }}",
+  "template": "{{ not 1 == 2 }} {{ not (1 and 0) }}",
+  "result": "True True"
+ },
+ {
+  "name": "{{ 1 in [1] and 2 not in [1] }} {{ \"a\" in \"abc\" }} {{ \"a\" in {\"a\": 1} }} {{ 1 in \"abc\" }}",
+  "template": "{{ 1 in [1] and 2 not in [1] }} {{ \"a\" in \"abc\" }} {{ \"a\" in {\"a\": 1} }} {{ 1 in \"abc\" }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ x in [1] }} {{ 1 in x }}",
+  "template": "{{ x in [1] }} {{ 1 in x }}",
+  "result": "False False"
+ },
+ {
+  "name": "{{ (1, 2) }} {{ () }} {{ (1,) }} {{ 1, 2 }}",
+  "template": "{{ (1, 2) }} {{ () }} {{ (1,) }} {{ 1, 2 }}",
+  "result": "(1, 2) () (1,) (1, 2)"
+ },
+ {
+  "name": "{% if [] %}a{% elif {} %}b{% elif 0.0 %}c{% elif \"0\" %}d{% endif %}",
+  "template": "{% if [] %}a{% elif {} %}b{% elif 0.0 %}c{% elif \"0\" %}d{% endif %}",
+  "result": "d"
+ },
+ {
+  "name": "{% for a, b in [(1, 2), (3, 4)] %}{{ a }}{{ b }};{% endfor %}",
+  "template": "{% for a, b in [(1, 2), (3, 4)] %}{{ a }}{{ b }};{% endfor %}",
+  "result": "12;34;"
+ },
+ {
+  "name": "{% for a, (b, c) in [(1, (2, 3))] %}{{ a }}{{ b }}{{ c }}{% endfor %}",
+  "template": "{% for a, (b, c) in [(1, (2, 3))] %}{{ a }}{{ b }}{{ c }}{% endfor %}",
+  "result": "123"
+ },
+ {
+  "name": "{% for a, b in [1] %}{% endfor %}",
+  "template": "{% for a, b in [1] %}{% endfor %}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{% for a, b in [(1, 2, 3)] %}{% endfor %}",
+  "template": "{% for a, b in [(1, 2, 3)] %}{% endfor %}",
+  "error": "ValueError"
+ },
+ {
+  "name": "{% for k, v in d.items() %}{{ k }}={{ v }},{% endfor %}{% for k in d %}{{ k }}{% endfor %}",
+  "template": "{% for k, v in d.items() %}{{ k }}={{ v }},{% endfor %}{% for k in d %}{{ k }}{% endfor %}",
+  "data": {
+   "d": {
+    "a": 1,
+    "b": 2
+   }
+  },
+  "result": "a=1,b=2,ab"
+ },
+ {
+  "name": "{% for c in \"abc\" %}{{ c }}-{{ loop.index }}{{ loop.revindex }}{{ loop.revindex0 }}{{ loop",
+  "template": "{% for c in \"abc\" %}{{ c }}-{{ loop.index }}{{ loop.revindex }}{{ loop.revindex0 }}{{ loop.first }}{{ loop.last }}{{ loop.length }}{{ loop.previtem }}{{ loop.nextitem }}{{ loop.depth }}{{ loop.depth0 }};{% endfor %}",
+  "result": "a-132TrueFalse3b10;b-221FalseFalse3ac10;c-310FalseTrue3b10;"
+ },
+ {
+  "name": "{% for i in range(3) %}{% for j in range(2) %}{{ loop.index }}{{ loop.depth }}{% endfor %}",
+  "template": "{% for i in range(3) %}{% for j in range(2) %}{{ loop.index }}{{ loop.depth }}{% endfor %}{{ loop.index }}{% endfor %}",
+  "result": "112111121211213"
+ },
+ {
+  "name": "{% for i in [1,2,3,4] if i % 2 == 0 %}{{ i }}{{ loop.index }}{{ loop.length }}{% else %}no",
+  "template": "{% for i in [1,2,3,4] if i % 2 == 0 %}{{ i }}{{ loop.index }}{{ loop.length }}{% else %}none{% endfor %}",
+  "result": "212422"
+ },
+ {
+  "name": "{% for i in [1,3] if i % 2 == 0 %}{{ i }}{% else %}none{% endfor %}",
+  "template": "{% for i in [1,3] if i % 2 == 0 %}{{ i }}{% else %}none{% endfor %}",
+  "result": "none"
+ },
+ {
+  "name": "{% for i in [1,1,2] %}{{ loop.changed(i) }}{{ loop.cycle(\"a\",\"b\") }}{% endfor %}",
+  "template": "{% for i in [1,1,2] %}{{ loop.changed(i) }}{{ loop.cycle(\"a\",\"b\") }}{% endfor %}",
+  "result": "TrueaFalsebTruea"
+ },
+ {
+  "name": "{% for i in [1] %}{{ loop }}{% endfor %}",
+  "template": "{% for i in [1] %}{{ loop }}{% endfor %}",
+  "result": "&lt;LoopContext 1/1&gt;"
+ },
+ {
+  "name": "{% for i in 5 %}{% endfor %}",
+  "template": "{% for i in 5 %}{% endfor %}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{% for i in none %}{% endfor %}",
+  "template": "{% for i in none %}{% endfor %}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{% for n in t recursive %}{{ n.v }}({{ loop(n.c) }}{{ loop.depth }}){% endfor %}",
+  "template": "{% for n in t recursive %}{{ n.v }}({{ loop(n.c) }}{{ loop.depth }}){% endfor %}",
+  "data": {
+   "t": [
+    {
+     "v": 1,
+     "c": [
+      {
+       "v": 2,
+       "c": []
+      },
+      {
+       "v": 3,
+       "c": [
+        {
+         "v": 4,
+         "c": []
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "result": "1(2(2)3(4(3)2)1)"
+ },
+ {
+  "name": "{% set x = 1 %}{% for i in [1,2] %}{% set x = i %}{{ x }}{% endfor %}{{ x }}",
+  "template": "{% set x = 1 %}{% for i in [1,2] %}{% set x = i %}{{ x }}{% endfor %}{{ x }}",
+  "result": "121"
+ },
+ {
+  "name": "{% set x = 1 %}{% if true %}{% set x = 2 %}{% endif %}{{ x }}",
+  "template": "{% set x = 1 %}{% if true %}{% set x = 2 %}{% endif %}{{ x }}",
+  "result": "2"
+ },
+ {
+  "name": "{% for i in [1,2] %}{% if i == 1 %}{% set y = i %}{% endif %}{{ y }}|{% endfor %}",
+  "template": "{% for i in [1,2] %}{% if i == 1 %}{% set y = i %}{% endif %}{{ y }}|{% endfor %}",
+  "result": "1||"
+ },
+ {
+  "name": "{% set ns = namespace(a=1, b=[]) %}{% for i in [1,2] %}{% set ns.a = ns.a + i %}{% endfor ",
+  "template": "{% set ns = namespace(a=1, b=[]) %}{% for i in [1,2] %}{% set ns.a = ns.a + i %}{% endfor %}{{ ns.a }}{{ ns.b }}",
+  "result": "4[]"
+ },
+ {
+  "name": "{% set x.a = 1 %}",
+  "template": "{% set x.a = 1 %}",
+  "data": {
+   "x": {}
+  },
+  "error": "TemplateRuntimeError"
+ },
+ {
+  "name": "{% set a, b = 1, 2 %}{{ a }}{{ b }}{% set a, b = b, a %}{{ a }}{{ b }}",
+  "template": "{% set a, b = 1, 2 %}{{ a }}{{ b }}{% set a, b = b, a %}{{ a }}{{ b }}",
+  "result": "1221"
+ },
+ {
+  "name": "{% set x %}<b>{{ y }}</b>{% endset %}{{ x }}",
+  "template": "{% set x %}<b>{{ y }}</b>{% endset %}{{ x }}",
+  "data": {
+   "y": "<"
+  },
+  "result": "<b>&lt;</b>"
+ },
+ {
+  "name": "{% set x | upper %}a<{{ y }}{% endset %}{{ x }}",
+  "template": "{% set x | upper %}a<{{ y }}{% endset %}{{ x }}",
+  "data": {
+   "y": "<"
+  },
+  "result": "A<&LT;"
+ },
+ {
+  "name": "{% with a = 1, b = 2 %}{{ a }}{{ b }}{% endwith %}{{ a }}",
+  "template": "{% with a = 1, b = 2 %}{{ a }}{{ b }}{% endwith %}{{ a }}",
+  "result": "12"
+ },
+ {
+  "name": "{% with a = 1 %}{% with b = a %}{{ b }}{% endwith %}{% endwith %}",
+  "template": "{% with a = 1 %}{% with b = a %}{{ b }}{% endwith %}{% endwith %}",
+  "result": "1"
+ },
+ {
+  "name": "{% set a = 5 %}{% with a = 1, b = a %}{{ b }}{% endwith %}",
+  "template": "{% set a = 5 %}{% with a = 1, b = a %}{{ b }}{% endwith %}",
+  "result": "5"
+ },
+ {
+  "name": "{% macro m(a, b=2, c=\"x\") %}{{ a }}{{ b }}{{ c }}{% endmacro %}{{ m(1) }} {{ m(1, c=3) }} ",
+  "template": "{% macro m(a, b=2, c=\"x\") %}{{ a }}{{ b }}{{ c }}{% endmacro %}{{ m(1) }} {{ m(1, c=3) }} {{ m(b=1) }} {{ m() }}",
+  "result": "12x 123 1x 2x"
+ },
+ {
+  "name": "{% macro m(a) %}{{ a }}{% endmacro %}{{ m(1, 2) }}",
+  "template": "{% macro m(a) %}{{ a }}{% endmacro %}{{ m(1, 2) }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{% macro m(a) %}{{ a }}{% endmacro %}{{ m(1, z=2) }}",
+  "template": "{% macro m(a) %}{{ a }}{% endmacro %}{{ m(1, z=2) }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{% macro m(a) %}{{ a }}{% endmacro %}{{ m(1, a=2) }}",
+  "template": "{% macro m(a) %}{{ a }}{% endmacro %}{{ m(1, a=2) }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{% macro m() %}{{ varargs }}{{ kwargs }}{% endmacro %}{{ m(1, 2, z=2) }}",
+  "template": "{% macro m() %}{{ varargs }}{{ kwargs }}{% endmacro %}{{ m(1, 2, z=2) }}",
+  "result": "(1, 2){&#39;z&#39;: 2}"
+ },
+ {
+  "name": "{% macro m() %}{{ caller() }}{% endmacro %}{% call m() %}x{{ y }}{% endcall %}",
+  "template": "{% macro m() %}{{ caller() }}{% endmacro %}{% call m() %}x{{ y }}{% endcall %}",
+  "data": {
+   "y": "<"
+  },
+  "result": "x&lt;"
+ },
+ {
+  "name": "{% macro m() %}{{ caller(1, 2) }}{% endmacro %}{% call(a, b) m() %}{{ a }}-{{ b }}{% endca",
+  "template": "{% macro m() %}{{ caller(1, 2) }}{% endmacro %}{% call(a, b) m() %}{{ a }}-{{ b }}{% endcall %}",
+  "result": "1-2"
+ },
+ {
+  "name": "{% macro m() %}{{ caller is defined }}{% endmacro %}{{ m() }}",
+  "template": "{% macro m() %}{{ caller is defined }}{% endmacro %}{{ m() }}",
+  "result": "False"
+ },
+ {
+  "name": "{% macro m() %}a{% endmacro %}{% call m() %}x{% endcall %}",
+  "template": "{% macro m() %}a{% endmacro %}{% call m() %}x{% endcall %}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{% macro m(a, b=a) %}{{ a }}{{ b }}{% endmacro %}{{ m(1) }}",
+  "template": "{% macro m(a, b=a) %}{{ a }}{{ b }}{% endmacro %}{{ m(1) }}",
+  "result": "11"
+ },
+ {
+  "name": "{% macro m(x) %}{{ m.name }}{{ m.arguments }}{{ m.catch_kwargs }}{{ m.catch_varargs }}{{ m",
+  "template": "{% macro m(x) %}{{ m.name }}{{ m.arguments }}{{ m.catch_kwargs }}{{ m.catch_varargs }}{{ m.caller }}{% endmacro %}{{ m(1) }}",
+  "result": "m(&#39;x&#39;,)FalseFalseFalse"
+ },
+ {
+  "name": "{% macro m(n) %}{{ n }}{% if n > 0 %}{{ m(n - 1) }}{% endif %}{% endmacro %}{{ m(3) }}",
+  "template": "{% macro m(n) %}{{ n }}{% if n > 0 %}{{ m(n - 1) }}{% endif %}{% endmacro %}{{ m(3) }}",
+  "result": "3210"
+ },
+ {
+  "name": "{% macro m() %}{{ v }}{% endmacro %}{% set v = 1 %}{{ m() }}{% set v = 2 %}{{ m() }}",
+  "template": "{% macro m() %}{{ v }}{% endmacro %}{% set v = 1 %}{{ m() }}{% set v = 2 %}{{ m() }}",
+  "result": "12"
+ },
+ {
+  "name": "{% for i in [1,2] %}{% macro m() %}{{ i }}{% endmacro %}{{ m() }}{% endfor %}",
+  "template": "{% for i in [1,2] %}{% macro m() %}{{ i }}{% endmacro %}{{ m() }}{% endfor %}",
+  "result": "12"
+ },
+ {
+  "name": "{{ m }}{% macro m() %}{% endmacro %}",
+  "template": "{{ m }}{% macro m() %}{% endmacro %}",
+  "result": ""
+ },
+ {
+  "name": "{% macro m() %}<b>{% endmacro %}{{ m() }}{{ m()|upper }}{{ m() ~ \"<\" }}{{ \"<\" ~ m() }}",
+  "template": "{% macro m() %}<b>{% endmacro %}{{ m() }}{{ m()|upper }}{{ m() ~ \"<\" }}{{ \"<\" ~ m() }}",
+  "result": "<b><B><b>&lt;&lt;<b>"
+ },
+ {
+  "name": "{{ \"<a>\"|safe|string ~ \"\" == \"<a>\" }} {{ \"<a>\"|safe + \"<\" }} {{ \"<\" + \"<a>\"|safe }} {{ \"<%",
+  "template": "{{ \"<a>\"|safe|string ~ \"\" == \"<a>\" }} {{ \"<a>\"|safe + \"<\" }} {{ \"<\" + \"<a>\"|safe }} {{ \"<%s>\"|safe % \"<\" }}",
+  "result": "True <a>&lt; &lt;<a> <&lt;>"
+ },
+ {
+  "name": "{{ \"<a>\"|e|e }} {{ \"<a>\"|safe|e }} {{ \"<a>\"|forceescape }} {{ \"<a>\"|safe|forceescape }}",
+  "template": "{{ \"<a>\"|e|e }} {{ \"<a>\"|safe|e }} {{ \"<a>\"|forceescape }} {{ \"<a>\"|safe|forceescape }}",
+  "result": "&lt;a&gt; <a> &lt;a&gt; &lt;a&gt;"
+ },
+ {
+  "name": "{{ [\"<a>\"|safe, \"<b>\"] }} {{ [\"<a>\"|safe, \"<b>\"]|join(\",\") }} {{ [\"<a>\", \"<b>\"]|join(\"<br>",
+  "template": "{{ [\"<a>\"|safe, \"<b>\"] }} {{ [\"<a>\"|safe, \"<b>\"]|join(\",\") }} {{ [\"<a>\", \"<b>\"]|join(\"<br>\"|safe) }}",
+  "result": "[Markup(&#39;&lt;a&gt;&#39;), &#39;&lt;b&gt;&#39;] <a>,&lt;b&gt; &lt;a&gt;<br>&lt;b&gt;"
+ },
+ {
+  "name": "{{ \"<a>\"|safe|replace(\"a\", \"<\") }} {{ \"<a>\"|replace(\"a\", \"<b>\"|safe) }}",
+  "template": "{{ \"<a>\"|safe|replace(\"a\", \"<\") }} {{ \"<a>\"|replace(\"a\", \"<b>\"|safe) }}",
+  "result": "<&lt;> &lt;<b>&gt;"
+ },
+ {
+  "name": "{% autoescape false %}{{ \"<\" }}{% set x = \"<\" ~ \"&\" %}{{ x }}{% endautoescape %}{{ \"<\" }}",
+  "template": "{% autoescape false %}{{ \"<\" }}{% set x = \"<\" ~ \"&\" %}{{ x }}{% endautoescape %}{{ \"<\" }}",
+  "result": "<<&&lt;"
+ },
+ {
+  "name": "{% filter upper %}a{{ \"<\" }}b{% endfilter %}",
+  "template": "{% filter upper %}a{{ \"<\" }}b{% endfilter %}",
+  "result": "A&LT;B"
+ },
+ {
+  "name": "{% filter replace(\"a\", \"b\")|upper %}aac{% endfilter %}",
+  "template": "{% filter replace(\"a\", \"b\")|upper %}aac{% endfilter %}",
+  "result": "BBC"
+ },
+ {
+  "name": "{{ \"%s-%05d-%.2f-%x-%r\"|format(\"a\", 42, 3.14159, 255, \"q\") }}",
+  "template": "{{ \"%s-%05d-%.2f-%x-%r\"|format(\"a\", 42, 3.14159, 255, \"q\") }}",
+  "result": "a-00042-3.14-ff-&#39;q&#39;"
+ },
+ {
+  "name": "{{ \"%(a)s\"|format(a=1) }} {{ \"%s %%\"|format(1) }}",
+  "template": "{{ \"%(a)s\"|format(a=1) }} {{ \"%s %%\"|format(1) }}",
+  "result": "1 1 %"
+ },
+ {
+  "name": "{{ \"%d\" % \"a\" }}",
+  "template": "{{ \"%d\" % \"a\" }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ \"{} {1} {a}\".format(1) }}",
+  "template": "{{ \"{} {1} {a}\".format(1) }}",
+  "error": "ValueError"
+ },
+ {
+  "name": "{{ \"{} {} {a:>5}|{b:.2f}|{c!r}\".format(1, 2, a=3, b=1.5, c=\"x\") }}",
+  "template": "{{ \"{} {} {a:>5}|{b:.2f}|{c!r}\".format(1, 2, a=3, b=1.5, c=\"x\") }}",
+  "result": "1 2     3|1.50|&#39;x&#39;"
+ },
+ {
+  "name": "{{ \"a,b,,c\".split(\",\") }} {{ \" a  b \".split() }} {{ \"a,b,c\".split(\",\", 1) }} {{ \"a b\".rspl",
+  "template": "{{ \"a,b,,c\".split(\",\") }} {{ \" a  b \".split() }} {{ \"a,b,c\".split(\",\", 1) }} {{ \"a b\".rsplit(\" \") }}",
+  "result": "[&#39;a&#39;, &#39;b&#39;, &#39;&#39;, &#39;c&#39;] [&#39;a&#39;, &#39;b&#39;] [&#39;a&#39;, &#39;b,c&#39;] [&#39;a&#39;, &#39;b&#39;]"
+ },
+ {
+  "name": "{{ \"abc\".upper() }} {{ \"abc\".startswith(\"a\") }} {{ \"abc\".find(\"c\") }} {{ \"abc\".replace(\"a\"",
+  "template": "{{ \"abc\".upper() }} {{ \"abc\".startswith(\"a\") }} {{ \"abc\".find(\"c\") }} {{ \"abc\".replace(\"a\", \"b\") }} {{ \"-\".join([\"a\", \"b\"]) }} {{ \"x\".center(5, \"*\") }} {{ \"5\".zfill(3) }}",
+  "result": "ABC True 2 bbc a-b **x** 005"
+ },
+ {
+  "name": "{{ \"abc\".nothing }}|{{ \"abc\".nothing() }}",
+  "template": "{{ \"abc\".nothing }}|{{ \"abc\".nothing() }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ d.get(\"a\") }} {{ d.get(\"z\", 5) }} {{ d.get(\"z\") }} {{ d.keys()|list }} {{ d.values()|li",
+  "template": "{{ d.get(\"a\") }} {{ d.get(\"z\", 5) }} {{ d.get(\"z\") }} {{ d.keys()|list }} {{ d.values()|list }} {{ d.items()|list }}",
+  "data": {
+   "d": {
+    "a": 1
+   }
+  },
+  "result": "1 5 None [&#39;a&#39;] [1] [(&#39;a&#39;, 1)]"
+ },
+ {
+  "name": "{{ [1,2].index(2) }} {{ [1,2,2].count(2) }}",
+  "template": "{{ [1,2].index(2) }} {{ [1,2,2].count(2) }}",
+  "result": "1 2"
+ },
+ {
+  "name": "{{ d[\"items\"] }} {{ d.items()|list }}",
+  "template": "{{ d[\"items\"] }} {{ d.items()|list }}",
+  "data": {
+   "d": {
+    "items": 1
+   }
+  },
+  "result": "1 [(&#39;items&#39;, 1)]"
+ },
+ {
+  "name": "{{ [3,1,2]|sort }} {{ [3,1,2]|sort(reverse=true) }} {{ [\"b\",\"A\",\"c\"]|sort }} {{ [\"b\",\"A\",\"",
+  "template": "{{ [3,1,2]|sort }} {{ [3,1,2]|sort(reverse=true) }} {{ [\"b\",\"A\",\"c\"]|sort }} {{ [\"b\",\"A\",\"c\"]|sort(case_sensitive=true) }}",
+  "result": "[1, 2, 3] [3, 2, 1] [&#39;A&#39;, &#39;b&#39;, &#39;c&#39;] [&#39;A&#39;, &#39;b&#39;, &#39;c&#39;]"
+ },
+ {
+  "name": "{{ [1,\"a\"]|sort }}",
+  "template": "{{ [1,\"a\"]|sort }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ l|sort(attribute=\"a.b\")|map(attribute=\"a.b\")|list }}",
+  "template": "{{ l|sort(attribute=\"a.b\")|map(attribute=\"a.b\")|list }}",
+  "data": {
+   "l": [
+    {
+     "a": {
+      "b": 2
+     }
+    },
+    {
+     "a": {
+      "b": 1
+     }
+    }
+   ]
+  },
+  "result": "[1, 2]"
+ },
+ {
+  "name": "{{ l|sort(attribute=\"a,b\")|map(attribute=\"b\")|list }}",
+  "template": "{{ l|sort(attribute=\"a,b\")|map(attribute=\"b\")|list }}",
+  "data": {
+   "l": [
+    {
+     "a": 2,
+     "b": 1
+    },
+    {
+     "a": 1,
+     "b": 3
+    },
+    {
+     "a": 1,
+     "b": 2
+    }
+   ]
+  },
+  "result": "[2, 3, 1]"
+ },
+ {
+  "name": "{{ l|groupby(\"a\") }}",
+  "template": "{{ l|groupby(\"a\") }}",
+  "data": {
+   "l": [
+    {
+     "a": 2
+    },
+    {
+     "a": 1
+    }
+   ]
+  },
+  "result": "[(1, [{&#39;a&#39;: 1}]), (2, [{&#39;a&#39;: 2}])]"
+ },
+ {
+  "name": "{% for g in l|groupby(\"a\") %}{{ g.grouper }}{{ g.list|length }}{% endfor %}{% for k, v in ",
+  "template": "{% for g in l|groupby(\"a\") %}{{ g.grouper }}{{ g.list|length }}{% endfor %}{% for k, v in l|groupby(\"a\", default=\"z\") %}{{ k }}{{ v|length }}{% endfor %}",
+  "data": {
+   "l": [
+    {
+     "a": "b"
+    },
+    {
+     "a": "B"
+    },
+    {
+     "b": 1
+    }
+   ]
+  },
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{% for k, v in l|groupby(\"a\") %}{{ k }}{{ v|length }}{% endfor %}",
+  "template": "{% for k, v in l|groupby(\"a\") %}{{ k }}{{ v|length }}{% endfor %}",
+  "data": {
+   "l": [
+    {
+     "a": "b"
+    },
+    {
+     "a": "B"
+    }
+   ]
+  },
+  "result": "b2"
+ },
+ {
+  "name": "{{ [1,2,3]|batch(2)|list }} {{ [1,2,3]|batch(2, \"x\")|list }} {{ [1,2,3]|slice(2)|list }} {",
+  "template": "{{ [1,2,3]|batch(2)|list }} {{ [1,2,3]|batch(2, \"x\")|list }} {{ [1,2,3]|slice(2)|list }} {{ [1,2,3]|slice(2, \"x\")|list }}",
+  "result": "[[1, 2], [3]] [[1, 2], [3, &#39;x&#39;]] [[1, 2], [3]] [[1, 2], [3, &#39;x&#39;]]"
+ },
+ {
+  "name": "{{ [1,2,3]|sum }} {{ l|sum(attribute=\"a\") }} {{ l|sum(\"a\", 10) }} {{ []|sum }}",
+  "template": "{{ [1,2,3]|sum }} {{ l|sum(attribute=\"a\") }} {{ l|sum(\"a\", 10) }} {{ []|sum }}",
+  "data": {
+   "l": [
+    {
+     "a": 1
+    },
+    {
+     "a": 2
+    }
+   ]
+  },
+  "result": "6 3 13 0"
+ },
+ {
+  "name": "{{ [1,1,2,\"A\",\"a\"]|unique|list }} {{ [3,1]|max }} {{ [3,1]|min }} {{ []|max }}| {{ [\"b\",\"A",
+  "template": "{{ [1,1,2,\"A\",\"a\"]|unique|list }} {{ [3,1]|max }} {{ [3,1]|min }} {{ []|max }}| {{ [\"b\",\"A\"]|min }}",
+  "result": "[1, 2, &#39;A&#39;] 3 1 | A"
+ },
+ {
+  "name": "{{ 42.55|round }} {{ 42.55|round(1, \"floor\") }} {{ 2.5|round }} {{ 42|round(-1) }} {{ 42.4",
+  "template": "{{ 42.55|round }} {{ 42.55|round(1, \"floor\") }} {{ 2.5|round }} {{ 42|round(-1) }} {{ 42.4|round(0, \"ceil\") }} {{ 5|round }}",
+  "result": "43.0 42.5 2.0 40 43.0 5"
+ },
+ {
+  "name": "{{ \"3\"|int }} {{ \"x\"|int }} {{ \"x\"|int(7) }} {{ \"0x1f\"|int(0, 16) }} {{ \"3.7\"|int }} {{ 3.",
+  "template": "{{ \"3\"|int }} {{ \"x\"|int }} {{ \"x\"|int(7) }} {{ \"0x1f\"|int(0, 16) }} {{ \"3.7\"|int }} {{ 3.9|int }} {{ \"1e2\"|float }} {{ \"x\"|float(1.5) }} {{ none|int }} {{ \" 5 \"|int }}",
+  "result": "3 0 7 31 3 3 100.0 1.5 0 5"
+ },
+ {
+  "name": "{{ 1000|filesizeformat }} {{ 1|filesizeformat }} {{ 1300000|filesizeformat }} {{ 1300000|f",
+  "template": "{{ 1000|filesizeformat }} {{ 1|filesizeformat }} {{ 1300000|filesizeformat }} {{ 1300000|filesizeformat(true) }} {{ 0|filesizeformat }} {{ \"13000\"|filesizeformat }}",
+  "result": "1.0 kB 1 Byte 1.3 MB 1.2 MiB 0 Bytes 13.0 kB"
+ },
+ {
+  "name": "{{ \"hello world foo bar\"|truncate(11) }}|{{ \"hello world foo bar\"|truncate(11, true) }}|{{",
+  "template": "{{ \"hello world foo bar\"|truncate(11) }}|{{ \"hello world foo bar\"|truncate(11, true) }}|{{ \"hello world\"|truncate(11) }}|{{ \"hello world foo\"|truncate(9, false, \"\", 0) }}",
+  "result": "hello...|hello wo...|hello world|hello"
+ },
+ {
+  "name": "{{ \"a b c d e\"|wordwrap(3) }}|{{ \"abcdefgh\"|wordwrap(3) }}|{{ \"abcdefgh ij\"|wordwrap(3, fa",
+  "template": "{{ \"a b c d e\"|wordwrap(3) }}|{{ \"abcdefgh\"|wordwrap(3) }}|{{ \"abcdefgh ij\"|wordwrap(3, false) }}|{{ \"a b\\n\\nc d\"|wordwrap(3) }}",
+  "result": "a b\nc d\ne|abc\ndef\ngh|abcdefgh\nij|a b\n\nc d"
+ },
+ {
+  "name": "{{ \"a b  c\"|wordcount }} {{ \"a\\nb\"|indent }}|{{ \"a\\n\\nb\"|indent(2, true) }}|{{ \"a\\n\\nb\"|in",
+  "template": "{{ \"a b  c\"|wordcount }} {{ \"a\\nb\"|indent }}|{{ \"a\\n\\nb\"|indent(2, true) }}|{{ \"a\\n\\nb\"|indent(2, true, true) }}|{{ \"a\\nb\"|indent(\">>\") }}",
+  "result": "3 a\n    b|  a\n\n  b|  a\n  \n  b|a\n&gt;&gt;b"
+ },
+ {
+  "name": "{{ \"<p>a  <b>b</b>\\n c</p><!-- x -->\"|striptags }} {{ \"&lt;a&gt;\"|striptags }}",
+  "template": "{{ \"<p>a  <b>b</b>\\n c</p><!-- x -->\"|striptags }} {{ \"&lt;a&gt;\"|striptags }}",
+  "result": "a b c &lt;a&gt;"
+ },
+ {
+  "name": "{{ \"http://a.com/?a=b&c=d x www.b.org, (http://c.d) mail@x.com\"|urlize }}",
+  "template": "{{ \"http://a.com/?a=b&c=d x www.b.org, (http://c.d) mail@x.com\"|urlize }}",
+  "result": "<a href=\"http://a.com/?a=b&amp;c=d\" rel=\"noopener\">http://a.com/?a=b&amp;c=d</a> x <a href=\"https://www.b.org\" rel=\"noopener\">www.b.org</a>, (http://c.d) <a href=\"mailto:mail@x.com\">mail@x.com</a>"
+ },
+ {
+  "name": "{{ \"http://example.com/long/path\"|urlize(10, true, \"_blank\", \"x\") }}",
+  "template": "{{ \"http://example.com/long/path\"|urlize(10, true, \"_blank\", \"x\") }}",
+  "result": "<a href=\"http://example.com/long/path\" rel=\"nofollow noopener x\" target=\"_blank\">http://exa...</a>"
+ },
+ {
+  "name": "{{ \"a b/ç?&=\"|urlencode }} {{ {\"a\": 1, \"b\": \"x y\"}|urlencode }} {{ [(\"a\", \"&\")]|urlencode ",
+  "template": "{{ \"a b/ç?&=\"|urlencode }} {{ {\"a\": 1, \"b\": \"x y\"}|urlencode }} {{ [(\"a\", \"&\")]|urlencode }}",
+  "result": "a%20b/%C3%A7%3F%26%3D a=1&amp;b=x+y a=%26"
+ },
+ {
+  "name": "{{ {\"a\": \"<b>'\", \"c\": [1, none, true, 1.5]}|tojson }} {{ {\"a\": [1]}|tojson(2) }} {{ \"é\"|to",
+  "template": "{{ {\"a\": \"<b>'\", \"c\": [1, none, true, 1.5]}|tojson }} {{ {\"a\": [1]}|tojson(2) }} {{ \"é\"|tojson }}",
+  "result": "{\"a\": \"\\u003cb\\u003e\\u0027\", \"c\": [1, null, true, 1.5]} {\n  \"a\": [\n    1\n  ]\n} \"\\u00e9\""
+ },
+ {
+  "name": "{{ {\"a\": 1, \"b\": none, \"c d\": \"<x>\", \"e\": x}|xmlattr }}|{{ {\"a\": 1}|xmlattr(false) }}|{{ {",
+  "template": "{{ {\"a\": 1, \"b\": none, \"c d\": \"<x>\", \"e\": x}|xmlattr }}|{{ {\"a\": 1}|xmlattr(false) }}|{{ {}|xmlattr }}|",
+  "error": "ValueError"
+ },
+ {
+  "name": "{{ {\"a b\": 1}|xmlattr }}",
+  "template": "{{ {\"a b\": 1}|xmlattr }}",
+  "error": "ValueError"
+ },
+ {
+  "name": "{{ {\"b\": 1, \"A\": 2}|dictsort }} {{ {\"b\": 1, \"A\": 2}|dictsort(true) }} {{ {\"b\": 1, \"a\": 2}|",
+  "template": "{{ {\"b\": 1, \"A\": 2}|dictsort }} {{ {\"b\": 1, \"A\": 2}|dictsort(true) }} {{ {\"b\": 1, \"a\": 2}|dictsort(false, \"value\") }} {{ {\"b\": 1, \"a\": 2}|dictsort(reverse=true) }}",
+  "result": "[(&#39;A&#39;, 2), (&#39;b&#39;, 1)] [(&#39;A&#39;, 2), (&#39;b&#39;, 1)] [(&#39;b&#39;, 1), (&#39;a&#39;, 2)] [(&#39;b&#39;, 1), (&#39;a&#39;, 2)]"
+ },
+ {
+  "name": "{{ {\"b\": 1}|items|list }} {{ x|items|list }}",
+  "template": "{{ {\"b\": 1}|items|list }} {{ x|items|list }}",
+  "result": "[(&#39;b&#39;, 1)] []"
+ },
+ {
+  "name": "{{ \"abc\"|reverse }} {{ [1,2]|reverse|list }} {{ \"abc\"|first }} {{ [1,2]|last }} {{ []|firs",
+  "template": "{{ \"abc\"|reverse }} {{ [1,2]|reverse|list }} {{ \"abc\"|first }} {{ [1,2]|last }} {{ []|first }}| {{ \"abc\"|list }}",
+  "result": "cba [2, 1] a 2 | [&#39;a&#39;, &#39;b&#39;, &#39;c&#39;]"
+ },
+ {
+  "name": "{{ [0,1,2]|select|list }} {{ [0,1,2]|reject(\"odd\")|list }} {{ [1,2,3]|select(\"gt\", 1)|list",
+  "template": "{{ [0,1,2]|select|list }} {{ [0,1,2]|reject(\"odd\")|list }} {{ [1,2,3]|select(\"gt\", 1)|list }} {{ l|selectattr(\"a\")|map(attribute=\"b\")|list }} {{ l|rejectattr(\"a\", \"eq\", 1)|list|length }}",
+  "data": {
+   "l": [
+    {
+     "a": 1,
+     "b": 5
+    },
+    {
+     "a": 0,
+     "b": 6
+    }
+   ]
+  },
+  "result": "[1, 2] [0, 2] [2, 3] [5] 1"
+ },
+ {
+  "name": "{{ [\"a\",\"b\"]|map(\"upper\")|join }} {{ l|map(attribute=\"z\", default=\"q\")|list }} {{ [1]|map(",
+  "template": "{{ [\"a\",\"b\"]|map(\"upper\")|join }} {{ l|map(attribute=\"z\", default=\"q\")|list }} {{ [1]|map(\"nothing\")|list }}",
+  "data": {
+   "l": [
+    {
+     "a": 1
+    }
+   ]
+  },
+  "error": "TemplateRuntimeError"
+ },
+ {
+  "name": "{{ [[1,2],[3,4]]|map(\"first\")|list }} {{ [[1,2],[3,4]]|map(attribute=1)|list }} {{ [1.5]|m",
+  "template": "{{ [[1,2],[3,4]]|map(\"first\")|list }} {{ [[1,2],[3,4]]|map(attribute=1)|list }} {{ [1.5]|map(\"round\", 0)|list }}",
+  "result": "[1, 3] [2, 4] [2.0]"
+ },
+ {
+  "name": "{{ [1]|map|list }}",
+  "template": "{{ [1]|map|list }}",
+  "error": "FilterArgumentError"
+ },
+ {
+  "name": "{{ \"ab\"|pprint }} {{ [1]|pprint }} {{ 5|string|length }} {{ \"abc\"|count }} {{ -5|abs }} {{",
+  "template": "{{ \"ab\"|pprint }} {{ [1]|pprint }} {{ 5|string|length }} {{ \"abc\"|count }} {{ -5|abs }} {{ 5.5|abs }}",
+  "result": "&#39;ab&#39; [1] 1 3 5 5.5"
+ },
+ {
+  "name": "{{ \"hELLO wORLD-foo's (bar)\"|title }} {{ \"ABC dEF\"|capitalize }} {{ \" a \"|trim }}| {{ \"xxa",
+  "template": "{{ \"hELLO wORLD-foo's (bar)\"|title }} {{ \"ABC dEF\"|capitalize }} {{ \" a \"|trim }}| {{ \"xxaxx\"|trim(\"x\") }} {{ \"a\"|center(5) }}|",
+  "result": "Hello World-Foo&#39;s (Bar) Abc def a| a   a  |"
+ },
+ {
+  "name": "{{ 1 is odd }} {{ 2 is even }} {{ 6 is divisibleby 3 }} {{ 6 is divisibleby(4) }} {{ x is ",
+  "template": "{{ 1 is odd }} {{ 2 is even }} {{ 6 is divisibleby 3 }} {{ 6 is divisibleby(4) }} {{ x is undefined }} {{ 1 is not defined }}",
+  "result": "True True True False True False"
+ },
+ {
+  "name": "{{ 1 is number }} {{ true is number }} {{ true is boolean }} {{ true is integer }} {{ 1.0 ",
+  "template": "{{ 1 is number }} {{ true is number }} {{ true is boolean }} {{ true is integer }} {{ 1.0 is float }} {{ \"a\" is string }} {{ [] is sequence }} {{ {} is mapping }} {{ \"a\" is iterable }} {{ 5 is iterable }} {{ range is callable }} {{ x is sequence }}",
+  "result": "True True True False True True True True True False True True"
+ },
+ {
+  "name": "{{ \"a\" is lower }} {{ \"A\" is upper }} {{ \"\" is lower }} {{ \"<\"|safe is escaped }} {{ 1 is ",
+  "template": "{{ \"a\" is lower }} {{ \"A\" is upper }} {{ \"\" is lower }} {{ \"<\"|safe is escaped }} {{ 1 is true }} {{ true is true }} {{ false is false }} {{ none is none }}",
+  "result": "True True False True False True True True"
+ },
+ {
+  "name": "{{ 1 is eq 1 }} {{ 1 is ne 1 }} {{ 1 is lt 2 }} {{ 1 is ge 2 }} {{ 1 is in [1] }} {{ \"uppe",
+  "template": "{{ 1 is eq 1 }} {{ 1 is ne 1 }} {{ 1 is lt 2 }} {{ 1 is ge 2 }} {{ 1 is in [1] }} {{ \"upper\" is filter }} {{ \"zz\" is filter }} {{ \"odd\" is test }} {{ 1 is equalto 1 }} {{ 1 is greaterthan 0 }}",
+  "result": "True False True False True True False True True True"
+ },
+ {
+  "name": "{{ 1 is not odd }} {{ 1 is odd and 2 is even }} {{ 1 + 1 is even }} {{ (1 + 1) is even }}",
+  "template": "{{ 1 is not odd }} {{ 1 is odd and 2 is even }} {{ 1 + 1 is even }} {{ (1 + 1) is even }}",
+  "result": "False True 1 True"
+ },
+ {
+  "name": "{{ \"a\" is divisibleby 2 }}",
+  "template": "{{ \"a\" is divisibleby 2 }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ 5 is divisibleby 0 }}",
+  "template": "{{ 5 is divisibleby 0 }}",
+  "error": "ZeroDivisionError"
+ },
+ {
+  "name": "{{ range(5)|list }} {{ range(1, 5, 2)|list }} {{ range(5, 0, -2)|list }} {{ range(3)|lengt",
+  "template": "{{ range(5)|list }} {{ range(1, 5, 2)|list }} {{ range(5, 0, -2)|list }} {{ range(3)|length }} {{ range(1,4)[1] }}",
+  "result": "[0, 1, 2, 3, 4] [1, 3] [5, 3, 1] 3 2"
+ },
+ {
+  "name": "{{ range(1, 5, 0) }}",
+  "template": "{{ range(1, 5, 0) }}",
+  "error": "ValueError"
+ },
+ {
+  "name": "{{ dict(a=1, b=2) }} {{ dict() }} {{ dict([(\"a\", 1)]) }} {{ dict({\"a\": 1}, b=2) }}",
+  "template": "{{ dict(a=1, b=2) }} {{ dict() }} {{ dict([(\"a\", 1)]) }} {{ dict({\"a\": 1}, b=2) }}",
+  "result": "{&#39;a&#39;: 1, &#39;b&#39;: 2} {} {&#39;a&#39;: 1} {&#39;a&#39;: 1, &#39;b&#39;: 2}"
+ },
+ {
+  "name": "{% set c = cycler(\"a\", \"b\") %}{{ c.next() }}{{ c.next() }}{{ c.next() }}{{ c.current }}{{ ",
+  "template": "{% set c = cycler(\"a\", \"b\") %}{{ c.next() }}{{ c.next() }}{{ c.next() }}{{ c.current }}{{ c.reset() }}{{ c.current }}",
+  "result": "ababNonea"
+ },
+ {
+  "name": "{% set j = joiner(\"|\") %}{{ j() }}a{{ j() }}b{{ j() }}c",
+  "template": "{% set j = joiner(\"|\") %}{{ j() }}a{{ j() }}b{{ j() }}c",
+  "result": "a|b|c"
+ },
+ {
+  "name": "{{ m(*[1, 2], **{\"c\": 3}) }}{% macro m(a, b, c) %}{{ a }}{{ b }}{{ c }}{% endmacro %}",
+  "template": "{{ m(*[1, 2], **{\"c\": 3}) }}{% macro m(a, b, c) %}{{ a }}{{ b }}{{ c }}{% endmacro %}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{% macro m(a, b, c) %}{{ a }}{{ b }}{{ c }}{% endmacro %}{{ m(*[1, 2], **{\"c\": 3}) }}",
+  "template": "{% macro m(a, b, c) %}{{ a }}{{ b }}{{ c }}{% endmacro %}{{ m(*[1, 2], **{\"c\": 3}) }}",
+  "result": "123"
+ },
+ {
+  "name": "{% macro m(a=1, b) %}{% endmacro %}",
+  "template": "{% macro m(a=1, b) %}{% endmacro %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ true }} {{ True }} {{ none }} {{ None }} {{ TRUE }}",
+  "template": "{{ true }} {{ True }} {{ none }} {{ None }} {{ TRUE }}",
+  "result": "True True None None "
+ },
+ {
+  "name": "{{ \"a\".b.c }}",
+  "template": "{{ \"a\".b.c }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ a[0].b[1][\"c\"] }}",
+  "template": "{{ a[0].b[1][\"c\"] }}",
+  "data": {
+   "a": [
+    {
+     "b": [
+      0,
+      {
+       "c": 7
+      }
+     ]
+    }
+   ]
+  },
+  "result": "7"
+ },
+ {
+  "name": "{{ a[0:1:1] }} {{ a[:-1] }} {{ a[5:] }} {{ a[\"x\"] }}|",
+  "template": "{{ a[0:1:1] }} {{ a[:-1] }} {{ a[5:] }} {{ a[\"x\"] }}|",
+  "data": {
+   "a": [
+    1,
+    2,
+    3
+   ]
+  },
+  "result": "[1] [1, 2] [] |"
+ },
+ {
+  "name": "{{ a[none] }}|{{ a[1.0] }}|{{ a[true] }}|",
+  "template": "{{ a[none] }}|{{ a[1.0] }}|{{ a[true] }}|",
+  "data": {
+   "a": [
+    1,
+    2,
+    3
+   ]
+  },
+  "result": "||2|"
+ },
+ {
+  "name": "{{ a.0 }} {{ a.1.x }}",
+  "template": "{{ a.0 }} {{ a.1.x }}",
+  "data": {
+   "a": [
+    1,
+    {
+     "x": 2
+    }
+   ]
+  },
+  "result": "1 2"
+ },
+ {
+  "name": "{# a {{ b }} {% if %} #}x{# #}",
+  "template": "{# a {{ b }} {% if %} #}x{# #}",
+  "result": "x"
+ },
+ {
+  "name": "{#- a -#} x {#- b #} y",
+  "template": "{#- a -#} x {#- b #} y",
+  "result": "x y"
+ },
+ {
+  "name": "{%- if true -%} a {%- endif -%} b",
+  "template": "{%- if true -%} a {%- endif -%} b",
+  "result": "ab"
+ },
+ {
+  "name": "{{- 1 -}} a {{- 2 }}",
+  "template": "{{- 1 -}} a {{- 2 }}",
+  "result": "1a2"
+ },
+ {
+  "name": "  {%+ if true %}a{% endif +%}",
+  "template": "  {%+ if true %}a{% endif +%}",
+  "result": "  a"
+ },
+ {
+  "name": "{% raw %}{{ a }}{% if %}{% endraw %}",
+  "template": "{% raw %}{{ a }}{% if %}{% endraw %}",
+  "result": "{{ a }}{% if %}"
+ },
+ {
+  "name": "{%- raw -%} {{ a }} {%- endraw -%} b",
+  "template": "{%- raw -%} {{ a }} {%- endraw -%} b",
+  "result": "{{ a }}b"
+ },
+ {
+  "name": "{% raw %}{# a #}",
+  "template": "{% raw %}{# a #}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ \"{{\" }}{{ '%}' }}{{ \"}}\" }}",
+  "template": "{{ \"{{\" }}{{ '%}' }}{{ \"}}\" }}",
+  "result": "{{%}}}"
+ },
+ {
+  "name": "{{ {\"a\": {\"b\": 1}}.a.b }}{{ {\"a\":{}} }}",
+  "template": "{{ {\"a\": {\"b\": 1}}.a.b }}{{ {\"a\":{}} }}",
+  "result": "1{&#39;a&#39;: {}}"
+ },
+ {
+  "name": "{{ {'a': 1}['a'] }}{{ [[1,2],[3]][0][1] }}",
+  "template": "{{ {'a': 1}['a'] }}{{ [[1,2],[3]][0][1] }}",
+  "result": "12"
+ },
+ {
+  "name": "{{ a  }}{%  if a  %}x{% endif %}",
+  "template": "{{ a\n }}{%\n if a\n %}x{% endif %}",
+  "data": {
+   "a": 1
+  },
+  "result": "1x"
+ },
+ {
+  "name": "{{ 1 }}{{ }}",
+  "template": "{{ 1 }}{{ }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ 1 2 }}",
+  "template": "{{ 1 2 }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ (1 }}",
+  "template": "{{ (1 }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ [1 }}",
+  "template": "{{ [1 }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ 1 + }}",
+  "template": "{{ 1 + }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ a. }}",
+  "template": "{{ a. }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ \"a }}",
+  "template": "{{ \"a }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ a",
+  "template": "{{ a",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% if 1 %}",
+  "template": "{% if 1 %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% if 1 %}{% endfor %}",
+  "template": "{% if 1 %}{% endfor %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% endif %}",
+  "template": "{% endif %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% for x %}{% endfor %}",
+  "template": "{% for x %}{% endfor %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% for in y %}{% endfor %}",
+  "template": "{% for in y %}{% endfor %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% else %}",
+  "template": "{% else %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% if %}{% endif %}",
+  "template": "{% if %}{% endif %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% set %}",
+  "template": "{% set %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% set 1 = 2 %}",
+  "template": "{% set 1 = 2 %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% block a %}{% endblock %}{% block a %}{% endblock %}",
+  "template": "{% block a %}{% endblock %}{% block a %}{% endblock %}",
+  "error": "TemplateAssertionError",
+  "line": 1
+ },
+ {
+  "name": "{% block a b %}{% endblock %}",
+  "template": "{% block a b %}{% endblock %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% macro %}{% endmacro %}",
+  "template": "{% macro %}{% endmacro %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% break %}",
+  "template": "{% break %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% do 1 %}",
+  "template": "{% do 1 %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ a|nofilter }}",
+  "template": "{{ a|nofilter }}",
+  "error": "TemplateAssertionError",
+  "line": 1
+ },
+ {
+  "name": "{{ a is notest }}",
+  "template": "{{ a is notest }}",
+  "error": "TemplateAssertionError",
+  "line": 1
+ },
+ {
+  "name": "{% if false %}{{ a|nofilter }}{% endif %}",
+  "template": "{% if false %}{{ a|nofilter }}{% endif %}",
+  "result": ""
+ },
+ {
+  "name": "{% if 1 if %}{% endif %}",
+  "template": "{% if 1 if %}{% endif %}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ a|upper(1,2) }}",
+  "template": "{{ a|upper(1,2) }}",
+  "data": {
+   "a": "x"
+  },
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ a if }}",
+  "template": "{{ a if }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ not }}",
+  "template": "{{ not }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ a b c }}",
+  "template": "{{ a b c }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ a! }}",
+  "template": "{{ a! }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ a; }}",
+  "template": "{{ a; }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ 1 = 2 }}",
+  "template": "{{ 1 = 2 }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ ~1 }}",
+  "template": "{{ ~1 }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ 1 <> 2 }}",
+  "template": "{{ 1 <> 2 }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{{ a ? b : c }}",
+  "template": "{{ a ? b : c }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "{% extends \"x\" %}",
+  "template": "{% extends \"x\" %}",
+  "error": "TemplateNotFound"
+ },
+ {
+  "name": "{% include \"x\" %}",
+  "template": "{% include \"x\" %}",
+  "error": "TemplateNotFound"
+ },
+ {
+  "name": "{% include \"x\" ignore missing %}ok",
+  "template": "{% include \"x\" ignore missing %}ok",
+  "result": "ok"
+ },
+ {
+  "name": "{% include [\"x\", \"y\"] ignore missing %}ok",
+  "template": "{% include [\"x\", \"y\"] ignore missing %}ok",
+  "result": "ok"
+ },
+ {
+  "name": "{% include [\"x\", \"y\"] %}",
+  "template": "{% include [\"x\", \"y\"] %}",
+  "error": "TemplatesNotFound"
+ },
+ {
+  "name": "{% import \"x\" as y %}",
+  "template": "{% import \"x\" as y %}",
+  "error": "TemplateNotFound"
+ },
+ {
+  "name": "{% from \"x\" import y %}",
+  "template": "{% from \"x\" import y %}",
+  "error": "TemplateNotFound"
+ },
+ {
+  "name": "{% set _x = 1 %}{{ _x }}",
+  "template": "{% set _x = 1 %}{{ _x }}",
+  "result": "1"
+ },
+ {
+  "name": "{% if a is defined and a %}1{% else %}2{% endif %}",
+  "template": "{% if a is defined and a %}1{% else %}2{% endif %}",
+  "result": "2"
+ },
+ {
+  "name": "{% if a == \"x\" or a in [\"y\"] %}1{% endif %}",
+  "template": "{% if a == \"x\" or a in [\"y\"] %}1{% endif %}",
+  "data": {
+   "a": "y"
+  },
+  "result": "1"
+ },
+ {
+  "name": "{{ self.x() }}",
+  "template": "{{ self.x() }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ self.a() }}{% block a %}x{% endblock %}",
+  "template": "{{ self.a() }}{% block a %}x{% endblock %}",
+  "result": "xx"
+ },
+ {
+  "name": "{% block a %}{{ super() }}{% endblock %}",
+  "template": "{% block a %}{{ super() }}{% endblock %}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{% block a %}{{ x }}{% endblock %}{% set x = 1 %}",
+  "template": "{% block a %}{{ x }}{% endblock %}{% set x = 1 %}",
+  "result": ""
+ },
+ {
+  "name": "{% set x = 1 %}{% block a %}{{ x }}{% endblock %}",
+  "template": "{% set x = 1 %}{% block a %}{{ x }}{% endblock %}",
+  "result": "1"
+ },
+ {
+  "name": "{% for i in [1] %}{% block a %}{{ i }}{% endblock %}{% block b scoped %}{{ i }}{% endblock",
+  "template": "{% for i in [1] %}{% block a %}{{ i }}{% endblock %}{% block b scoped %}{{ i }}{% endblock %}{% endfor %}",
+  "result": "1"
+ },
+ {
+  "name": "{% block a %}{% set z = 1 %}{{ z }}{% endblock %}{{ z }}",
+  "template": "{% block a %}{% set z = 1 %}{{ z }}{% endblock %}{{ z }}",
+  "result": "1"
+ },
+ {
+  "name": "{% block a %}{% block b %}x{% endblock %}y{% endblock %}",
+  "template": "{% block a %}{% block b %}x{% endblock %}y{% endblock %}",
+  "result": "xy"
+ },
+ {
+  "name": "{% print 1, 2 %}",
+  "template": "{% print 1, 2 %}",
+  "result": "12"
+ },
+ {
+  "name": "{% set x = namespace() %}{% set x.a = 1 %}{{ x.a }}{{ x.b }}|{{ x }}",
+  "template": "{% set x = namespace() %}{% set x.a = 1 %}{{ x.a }}{{ x.b }}|{{ x }}",
+  "result": "1|&lt;Namespace {&#39;a&#39;: 1}&gt;"
+ },
+ {
+  "name": "{% set loop = 1 %}{% for i in [1] %}{{ loop.index }}{% endfor %}{{ loop }}",
+  "template": "{% set loop = 1 %}{% for i in [1] %}{{ loop.index }}{% endfor %}{{ loop }}",
+  "result": "11"
+ },
+ {
+  "name": "{% for loop in [1] %}{{ loop }}{% endfor %}",
+  "template": "{% for loop in [1] %}{{ loop }}{% endfor %}",
+  "error": "TemplateAssertionError",
+  "line": 1
+ },
+ {
+  "name": "{% for i in [1,2] %}{{ i }}{% else %}e{% endfor %}{{ i }}",
+  "template": "{% for i in [1,2] %}{{ i }}{% else %}e{% endfor %}{{ i }}",
+  "result": "12"
+ },
+ {
+  "name": "{% for i in [[1],[2,3]] %}{% for j in i %}{{ loop.length }}{% endfor %}{% endfor %}",
+  "template": "{% for i in [[1],[2,3]] %}{% for j in i %}{{ loop.length }}{% endfor %}{% endfor %}",
+  "result": "122"
+ },
+ {
+  "name": "{% for i in [3,2] %}{% set outer = loop %}{% for j in [1] %}{{ outer.index }}{% endfor %}{",
+  "template": "{% for i in [3,2] %}{% set outer = loop %}{% for j in [1] %}{{ outer.index }}{% endfor %}{% endfor %}",
+  "result": "12"
+ },
+ {
+  "name": "{% for i in [1,2,3] %}{{ loop.previtem|default(\"-\") }}{{ loop.nextitem|default(\"-\") }}{% e",
+  "template": "{% for i in [1,2,3] %}{{ loop.previtem|default(\"-\") }}{{ loop.nextitem|default(\"-\") }}{% endfor %}",
+  "result": "-2132-"
+ },
+ {
+  "name": "{{ \"a\\ b\" }}",
+  "template": "{{ \"a\\\nb\" }}",
+  "result": "ab"
+ },
+ {
+  "name": "{{ 'a' if x is defined else 'b' }}{{ x if x }}|",
+  "template": "{{ 'a' if x is defined else 'b' }}{{ x if x }}|",
+  "result": "b|"
+ },
+ {
+  "name": "{{ [x, y] }} {{ {\"a\": x} }}",
+  "template": "{{ [x, y] }} {{ {\"a\": x} }}",
+  "data": {
+   "y": "é"
+  },
+  "result": "[Undefined, &#39;é&#39;] {&#39;a&#39;: Undefined}"
+ },
+ {
+  "name": "{{ s }} {{ [s] }} {{ s|length }} {{ s|upper }} {{ s|tojson }}",
+  "template": "{{ s }} {{ [s] }} {{ s|length }} {{ s|upper }} {{ s|tojson }}",
+  "data": {
+   "s": "ação 😀"
+  },
+  "result": "ação 😀 [&#39;ação 😀&#39;] 6 AÇÃO 😀 \"a\\u00e7\\u00e3o \\ud83d\\ude00\""
+ },
+ {
+  "name": "{{ \"ß\"|upper }} {{ \"İ\"|lower|length }} {{ \"ñandú\"|title }} {{ \"ǆ\"|capitalize }}",
+  "template": "{{ \"ß\"|upper }} {{ \"İ\"|lower|length }} {{ \"ñandú\"|title }} {{ \"ǆ\"|capitalize }}",
+  "result": "SS 2 Ñandú ǅ"
+ },
+ {
+  "name": "{{ \"a\" < \"b\" }} {{ [1,2] < [1,3] }} {{ (1,2) == (1,2) }} {{ [1] == (1,) }} {{ {\"a\":1} == {",
+  "template": "{{ \"a\" < \"b\" }} {{ [1,2] < [1,3] }} {{ (1,2) == (1,2) }} {{ [1] == (1,) }} {{ {\"a\":1} == {\"a\":1.0} }} {{ \"1\" == 1 }}",
+  "result": "True True True False True False"
+ },
+ {
+  "name": "{{ \"a\" < 1 }}",
+  "template": "{{ \"a\" < 1 }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ [1] < \"a\" }}",
+  "template": "{{ [1] < \"a\" }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "{{ 1 / 0 }}",
+  "template": "{{ 1 / 0 }}",
+  "error": "ZeroDivisionError"
+ },
+ {
+  "name": "{{ 1 % 0 }}",
+  "template": "{{ 1 % 0 }}",
+  "error": "ZeroDivisionError"
+ },
+ {
+  "name": "{{ 5 % 0.3 }} {{ 2 ** 0.5 }}",
+  "template": "{{ 5 % 0.3 }} {{ 2 ** 0.5 }}",
+  "result": "0.20000000000000018 1.4142135623730951"
+ },
+ {
+  "name": "{{ \"%s\" % (\"a\",) }} {{ \"%s %s\" % (\"a\", \"b\") }} {{ \"%s\" % [1] }} {{ \"%5s|%-5s|\" % (\"a\", \"b\"",
+  "template": "{{ \"%s\" % (\"a\",) }} {{ \"%s %s\" % (\"a\", \"b\") }} {{ \"%s\" % [1] }} {{ \"%5s|%-5s|\" % (\"a\", \"b\") }} {{ \"%+d % d\" % (1, 2) }} {{ \"%e\" % 1234.5 }} {{ \"%g\" % 0.00001 }} {{ \"%c\" % 65 }}",
+  "result": "a a b [1]     a|b    | +1  2 1.234500e+03 1e-05 A"
+ },
+ {
+  "name": "{{ true + 1 }} {{ true ~ \"\" }} {{ -true }} {{ +5 }} {{ - 5 }} {{ --5 }}",
+  "template": "{{ true + 1 }} {{ true ~ \"\" }} {{ -true }} {{ +5 }} {{ - 5 }} {{ --5 }}",
+  "result": "2 True -1 5 -5 5"
+ },
+ {
+  "name": "{{ lipsum is callable }} {{ namespace is callable }} {{ dict is callable }}",
+  "template": "{{ lipsum is callable }} {{ namespace is callable }} {{ dict is callable }}",
+  "result": "True True True"
+ },
+ {
+  "name": "{{ x.y }}",
+  "template": "{{ x.y }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ x[\"y\"] }}",
+  "template": "{{ x[\"y\"] }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ x.y is defined }}",
+  "template": "{{ x.y is defined }}",
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ d.a.b.c|default(1) }}",
+  "template": "{{ d.a.b.c|default(1) }}",
+  "data": {
+   "d": {
+    "a": {
+     "b": {}
+    }
+   }
+  },
+  "result": "1"
+ },
+ {
+  "name": "{{ d.a.b.c|default(1) }} (2)",
+  "template": "{{ d.a.b.c|default(1) }}",
+  "data": {
+   "d": {
+    "a": {}
+   }
+  },
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ d[\"a\"][\"b\"] }}{{ d.a[\"b\"] }}",
+  "template": "{{ d[\"a\"][\"b\"] }}{{ d.a[\"b\"] }}",
+  "data": {
+   "d": {
+    "a": {
+     "b": 3
+    }
+   }
+  },
+  "result": "33"
+ },
+ {
+  "name": "{{ d[1] }}|{{ d.x() }}",
+  "template": "{{ d[1] }}|{{ d.x() }}",
+  "data": {
+   "d": {
+    "a": 1
+   }
+  },
+  "error": "UndefinedError"
+ },
+ {
+  "name": "{{ s ~ \"<\" }}{{ \"<\" ~ s }}",
+  "template": "{{ s ~ \"<\" }}{{ \"<\" ~ s }}",
+  "data": {
+   "s": {
+    "$safe": "<i>"
+   }
+  },
+  "result": "<i>&lt;&lt;<i>"
+ },
+ {
+  "name": "{{ d|attr(\"a\") }}{{ d|attr(\"z\") is defined }}",
+  "template": "{{ d|attr(\"a\") }}{{ d|attr(\"z\") is defined }}",
+  "data": {
+   "d": {
+    "a": 1
+   }
+  },
+  "result": "False"
+ },
+ {
+  "name": "{% for i in [1] %}{% set loop = 2 %}{% endfor %}",
+  "template": "{% for i in [1] %}{% set loop = 2 %}{% endfor %}",
+  "error": "TemplateAssertionError",
+  "line": 1
+ },
+ {
+  "name": "{% if false %}{{ a is notest }}{% endif %}{{ \"x\"|zz if false }}",
+  "template": "{% if false %}{{ a is notest }}{% endif %}{{ \"x\"|zz if false }}",
+  "result": ""
+ },
+ {
+  "name": "{% if true %}{{ a|nofilter }}{% endif %}",
+  "template": "{% if true %}{{ a|nofilter }}{% endif %}",
+  "error": "TemplateRuntimeError"
+ },
+ {
+  "name": "{% if true %}{% for i in [1] %}{{ a|nofilter }}{% endfor %}{% endif %}",
+  "template": "{% if true %}{% for i in [1] %}{{ a|nofilter }}{% endfor %}{% endif %}",
+  "error": "TemplateAssertionError",
+  "line": 1
+ },
+ {
+  "name": "{% if \"money\" is filter %}{{ a|money }}{% else %}{{ 5 }}{% endif %}",
+  "template": "{% if \"money\" is filter %}{{ a|money }}{% else %}{{ 5 }}{% endif %}",
+  "result": "5"
+ },
+ {
+  "name": "{{ \"a.b.c\".rsplit(\".\", 1) }} {{ \" a b \".rsplit() }} {{ \"{0}{1}{0}\".format(\"a\", \"b\") }}",
+  "template": "{{ \"a.b.c\".rsplit(\".\", 1) }} {{ \" a b \".rsplit() }} {{ \"{0}{1}{0}\".format(\"a\", \"b\") }}",
+  "result": "[&#39;a.b&#39;, &#39;c&#39;] [&#39;a&#39;, &#39;b&#39;] aba"
+ },
+ {
+  "name": "{{ \"{a[b]}{c[0]}\".format(a={\"b\": 1}, c=[2]) }}",
+  "template": "{{ \"{a[b]}{c[0]}\".format(a={\"b\": 1}, c=[2]) }}",
+  "result": "12"
+ },
+ {
+  "name": "~ of a constant that is safe",
+  "template": "{{ \"<a>\"|safe ~ \"<\" }}",
+  "result": "&lt;a&gt;&lt;"
+ },
+ {
+  "name": "a filter as a method",
+  "template": "{{ \"a\"|attr(\"upper\") is defined }}",
+  "result": "True"
+ },
+ {
+  "name": "a range is a list",
+  "template": "{{ range(3) }}",
+  "result": "range(0, 3)"
+ },
+ {
+  "name": "a reserved word as a name",
+  "template": "{{ and }}",
+  "result": ""
+ },
+ {
+  "name": "infinity",
+  "template": "{{ 1e308 * 10 }}",
+  "result": "inf"
+ },
+ {
+  "name": "a point in a field of format",
+  "template": "{{ \"{a.b}\".format(a={\"b\": 1}) }}",
+  "error": "AttributeError"
+ }
+]

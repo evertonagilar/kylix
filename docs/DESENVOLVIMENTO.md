@@ -43,7 +43,7 @@ Este documento é para quem altera o compilador, a VM ou as bibliotecas. Quem s�
 - **Desempenho.** O compilador avisa quando um laço fica lento com muitos dados, como `Lista ++ [X]` a cada volta, e diz o que usar no lugar. `+nowarn_performance` desliga.
 - **Executáveis.** `kylix build programa.ks` cria um arquivo único, de cerca de 6 MB, que roda sem Erlang nem Kylix. Serve também para serviços completos. Uso em [Primeiros passos](../README.md#primeiros-passos), funcionamento em [EXECUTAVEL.md](EXECUTAVEL.md).
 - **Fontes `.ks`.** `lib/kylix_ks.ks` os traduz para Erlang comum antes da compilação. O próprio Kylix é escrito assim. O resultado compila em qualquer Erlang/OTP 27 ou mais novo.
-- **Bibliotecas.** A pasta `lib/` ajuda a criar outras linguagens: `kylix_grammar` gera leitores a partir de uma gramática, com mensagens de erro que apontam o lugar, e `kylix_template` monta textos. Ver [GRAMATICA.md](GRAMATICA.md). Com `kylix_flash`, um módulo vira um site, no estilo do Flask. Ver [FLASH.md](FLASH.md).
+- **Bibliotecas.** A pasta `lib/` ajuda a criar outras linguagens: `kylix_grammar` gera leitores a partir de uma gramática, com mensagens de erro que apontam o lugar, e `kylix_template` monta páginas e textos com a linguagem do Jinja. Ver [GRAMATICA.md](GRAMATICA.md) e [TEMPLATES.md](TEMPLATES.md). Com `kylix_flash`, um módulo vira um site, no estilo do Flask. Ver [FLASH.md](FLASH.md).
 - **Pilha.** Percorrer termos muito aninhados é recursivo, então a VM roda em uma pilha de 16 GB virtuais. Só a parte usada ocupa memória.
 
 A VM usa um único núcleo e roda somente em Linux.

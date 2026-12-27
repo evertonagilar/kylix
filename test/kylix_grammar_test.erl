@@ -1,4 +1,4 @@
-%% The libraries of lib/: grammars and templates. Runs on Kylix and on the official Erlang.
+%% The libraries of lib/: grammars, and the names of kylix_template:vars/2. The templates have their own test. Runs on Kylix and on the official Erlang.
 -module(kylix_grammar_test).
 -export([run/0, speed/0]).
 -compile({parse_transform, kylix_grammar}).
@@ -44,7 +44,7 @@ text(C) when C >= 16#D800, C =< 16#DFFF -> throw(surrogate);
 text(C) -> <<C/utf8>>.
 
 run() ->
-    Tests = [json, broken_json, nginx, values, errors, bad_grammars, own_module, own_file, functions, loaded, templates, vars, alternatives],
+    Tests = [json, broken_json, nginx, values, errors, bad_grammars, own_module, own_file, functions, loaded, vars, alternatives],
     Failed = [T || T <- Tests, not try test(T), io:format("  ok ~p~n", [T]), true
                                    catch C:R:St -> io:format("  FAILED ~p: ~p~n", [T, {C, R, St}]), false end],
     io:format("grammar: ~p of ~p passed~n", [length(Tests) - length(Failed), length(Tests)]),
@@ -154,23 +154,6 @@ test(functions) ->
 test(loaded) ->
     %% Loading again replaces it.
     [begin ok = kylix_grammar:load(g_loaded, ["a <- \"x\" => ", integer_to_list(N), " ;"]), {ok, N} = g_loaded:parse("x") end || N <- lists:seq(1, 10)], ok;
-test(templates) ->
-    V = #{name => "Ana", items => [1, 2], price => 1.5, ok => true},
-    R = fun(T) -> case kylix_template:render(T, V) of {ok, I} -> iolist_to_binary(I); {error, E} -> element(3, message({error, E})) end end,
-    Good = "{{Name}}: {{length(Items)}} {{Price}} {{Ok}} { {{[integer_to_list(X * 2) || X <- Items]}}",
-    <<"Ana: 2 1.5 true { 24">> = R(Good),
-    ok = kylix_template:load(g_template, Good),
-    <<"Ana: 2 1.5 true { 24">> = iolist_to_binary(g_template:render(V)),
-    <<>> = R(""),
-    <<"1 } {}} 2 }">> = R("{{ maps:get(b, maps:get(a, #{a => #{b => 1}})) }} {{ \"}\" }} {{ [${, \"}}\"] }} {{element(2, {1, {2}}) =:= {2} andalso 2}} }"),
-    <<"&lt;<b>&amp;<i>x">> = iolist_to_binary(kylix_template:html(["<", {safe, <<"<b>">>}, [$&, {safe, "<i>"} | <<"x">>]])),
-    badarg = try kylix_template:html([$a, foo]) catch error:Bad -> Bad end,
-    <<"there is no value for Foo">> = R("a {{Foo}}"),
-    <<"the expression is not complete">> = R("a {{1 +}}"),
-    {ok, F} = kylix_template:prepare("{{Name}}: {{length(Items)}}"),
-    <<"Ana: 2">> = iolist_to_binary(element(2, F(V))),
-    {error, #{message := _}} = F(#{name => 1}),
-    {error, #{line := 2, column := 9}} = kylix_template:render("\nx {{Name", V);
 test(alternatives) ->
     [1, 2, 6, 3, {4, undefined}, {4, $7}, 5, <<"d">>, <<"i">>, <<"x">>] =
         [begin {ok, V} = parse(level, T), V end || T <- ["on", "off", "of", "o", "debug", "deb7", "info", "d", "i", "x"]],

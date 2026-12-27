@@ -8,7 +8,7 @@
 
 run() ->
     ok = filelib:ensure_dir("exe/x"),
-    Tests = tool() ++ service() ++ mistakes() ++ sources() ++ dependencies(),
+    Tests = tool() ++ service() ++ website() ++ mistakes() ++ sources() ++ dependencies(),
     [io:format("FAIL ~ts~n  expected ~tp~n  got      ~tp~n", [N, E, G]) || {N, E, G} <- Tests, E =/= G],
     Failed = length([N || {N, E, G} <- Tests, E =/= G]),
     io:format("build: ~w of ~w passed~n", [length(Tests) - Failed, length(Tests)]),
@@ -93,7 +93,7 @@ service() ->
     "rc=0\n" = sh(filename:join(Root, "bin/erlc") ++ " -o site/ebin site.erl"),
     Built = build("--start site --config sys.config --target 16MB -o site.exe -pa site/ebin -pa ../../deps/cowboy/ebin -pa ../../deps/cowlib/ebin -pa ../../deps/ranch/ebin"),
     Run = open_port({spawn, "sh -c 'cd exe && exec env -i ERL_FLAGS=-invalid ./site.exe'"}, [exit_status, stderr_to_stdout]),
-    Port = wait(100),
+    Port = wait("exe/port", 100),
     {ok, _} = application:ensure_all_started(inets),
     Get = fun(Path) ->
         case httpc:request("http://127.0.0.1:" ++ Port ++ Path) of {ok, {{_, Code, _}, _, Body}} -> {Code, Body}; E -> E end
@@ -108,8 +108,44 @@ service() ->
         {"stops with a signal", {0, true}, {Status, filelib:is_file("exe/stopped")}}
     ].
 
-wait(0) -> "0";
-wait(N) -> case file:read_file("exe/port") of {ok, B} when B =/= <<>> -> binary_to_list(B); _ -> timer:sleep(100), wait(N - 1) end.
+%% The folders of -templates and -static go inside of the program, that runs in an empty folder.
+website() ->
+    _ = os:cmd("rm -rf exe/shop exe/empty"),
+    file("shop/templates/base.html", "<link href=\"{{ url_for('static', filename='css/a.css') }}\">{% block body %}{% endblock %}"),
+    file("shop/templates/items/list.html", "{% extends 'base.html' %}{% block body %}{% for i in items %}<li>{{ i }}{% endfor %}{% endblock %}"),
+    file("shop/static/css/a.css", "a { color: red }"),
+    file("shop/static/é.svg", "<svg/>"),
+    file("shop.erl", "-module(shop).\n-export([main/1, index/1]).\n-templates(\"shop/templates\").\n-static(\"shop/static\").\n"
+        "-route({\"/\", [get], index}).\n"
+        "main(_) -> {ok, Port} = kylix_flash:run(?MODULE, #{port => 0, prefix => \"/shop\"}), ok = file:write_file(\"port\", integer_to_list(Port)), receive stop -> ok end.\n"
+        "index(_) -> kylix_flash:render(<<\"items/list.html\">>, #{items => [<<\"a\">>, <<\"<b>\">>]}).\n"),
+    Build = fun() -> build("-o empty/shop -pa ../../deps/cowboy/ebin -pa ../../deps/cowlib/ebin -pa ../../deps/ranch/ebin shop.erl") end,
+    ok = filelib:ensure_path("exe/empty"),
+    Built = Build(),
+    _ = file:delete("exe/port"),
+    Run = open_port({spawn, "sh -c 'cd exe/empty && exec env -i ./shop'"}, [exit_status, stderr_to_stdout]),
+    Port = wait("exe/empty/port", 100),
+    Get = fun(Path) ->
+        {ok, {{_, Code, _}, Hs, Body}} = httpc:request("http://127.0.0.1:" ++ Port ++ Path),
+        {Code, proplists:get_value("content-type", Hs), Body}
+    end,
+    Pages = [Get(P) || P <- ["/shop/", "/shop/static/css/a.css", "/static/%C3%A9.svg", "/static/../index.html", "/static/%2e%2e/args"]],
+    {os_pid, Pid} = erlang:port_info(Run, os_pid),
+    _ = os:cmd("kill " ++ integer_to_list(Pid)),
+    receive {Run, {exit_status, _}} -> ok after 10000 -> ok end,
+    Page = "<link href=\"/shop/static/css/a.css\"><li>a<li>&lt;b&gt;",
+    %% A page that is wrong is an error of the build, with its place
+    file("shop/templates/items/list.html", "{% extends 'base.html' %}\n{% if %}"),
+    [
+        {"build of a site", true, has(Built, "rc=0")},
+        {"a site in an empty folder", [{200, "text/html; charset=utf-8", Page}, {200, "text/css; charset=utf-8", "a { color: red }"}, {200, "image/svg+xml", "<svg/>"}],
+            lists:sublist(Pages, 3)},
+        {"nothing out of the folder of the files", [404, 404], [Code || {Code, _, _} <- lists:nthtail(3, Pages)]},
+        {"a wrong template", true, has(Build(), "shop/templates/items/list.html:2:7: expected")}
+    ].
+
+wait(_, 0) -> "0";
+wait(File, N) -> case file:read_file(File) of {ok, B} when B =/= <<>> -> binary_to_list(B); _ -> timer:sleep(100), wait(File, N - 1) end.
 
 %% -------------------------------------------------------------------
 %% What Cannot Be Built or Started
