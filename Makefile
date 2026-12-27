@@ -263,7 +263,7 @@ test-ks: vm build/erl/.ready ## A linguagem .ks
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_ks_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
-	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}]) || F <- ["../erl/kylix_ks.erl", "../../test/kylix_ks_test.erl"]], halt().'
+	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}]) || F <- ["../erl/kylix_ks.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../../test/kylix_ks_test.erl"]], halt().'
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
 
 # The web framework of lib/, with Cowboy in the versions that RabbitMQ 4.4.2 uses, and with Gun for the client of a WebSocket.

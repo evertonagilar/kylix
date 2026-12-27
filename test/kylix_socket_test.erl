@@ -345,7 +345,8 @@ errors_invalid_and_closed() ->
 
 raw_without_root_eperm() ->
     %% Without CAP_NET_RAW / root, opening a raw socket must fail with eperm
-    case socket:open(inet, raw, icmp) of
+    %% The protocol is a number (ICMP): its name needs /etc/protocols, that small containers do not have.
+    case socket:open(inet, raw, 1) of
         {error, eperm} -> eperm;
         {ok, S} -> ok = socket:close(S), ok_as_root;
         Other -> Other
