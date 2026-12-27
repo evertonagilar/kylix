@@ -522,7 +522,14 @@ old_catch(4) ->
         {try_of, [1]}, {try_of, [20]}, {try_of, [5]}, {try_of, [atom]},
         {try_after_ok, []}, {try_after_err, []}, {try_stack, []},
         {old_catch, [1]}, {old_catch, [2]}, {old_catch, [3]}, {old_catch, [4]}
-    ]).
+    ]) + bad_stacktrace_pattern().
+
+bad_stacktrace_pattern() ->
+    Bad = "-module(t_bad_st).\n-export([f/0]).\nf() -> try 1 catch C:R:[H|_] -> H end.\n",
+    {error, _} = kylix_beam:compile_string(Bad, "t_bad_st.erl", [binary]),
+    Ok = "-module(t_ok_st).\n-export([f/0]).\nf() -> try 1 catch _:_:_ -> ok end.\n",
+    {ok, t_ok_st, _} = kylix_beam:compile_string(Ok, "t_ok_st.erl", [binary]),
+    2.
 
 %% ===================================================================
 %% 8. Processes, Send, Selective Receive, Timeouts
