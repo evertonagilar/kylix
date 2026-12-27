@@ -23,6 +23,7 @@ tests(Root) -> [
     {~"a line more in a text is refused, and a bad name", fun refused/0},
     {~"only who needs a low port has the capability", fun low_ports/0},
     {~"install, change and remove", fun() -> life(Root) end},
+    {~"another program in the place of the one that runs, and back if it falls", fun() -> another_program(Root) end},
     {~"the state begins with a copy, stays, and only goes when asked", fun() -> state(Root) end},
     {~"what is of another is not touched", fun() -> of_another(Root) end},
     {~"one that does not stay is taken away, and says why", fun() -> falls(Root) end},
@@ -70,6 +71,21 @@ life(Root) ->
     false = filelib:is_file(Root ++ "/usr/local/bin/tool"),
     {error, not_installed} = kylix_service:remove(?NAME, #{system => System}),
     ok.
+
+another_program(Root) ->
+    System = system(Root), Unit = Root ++ "/etc/systemd/system/kylix-test.service",
+    {error, not_installed} = kylix_service:update(?NAME, System),
+    {ok, installed} = kylix_service:install(spec(), System),
+    {ok, Text} = file:read_file(Unit),
+    ok = file:write_file("service-new", ~"the new one"), New = System#{program := filename:absname("service-new")},
+    ok = kylix_service:update(?NAME, New),
+    {~"the new one", 8#755} = file(Root, "/usr/local/bin/tool"),
+    {{ok, Text}, {~"hidden", 8#600}} = {file:read_file(Unit), file(Root, "/etc/kylix-test/secret")},
+    ok = file:write_file("service-new", ~"a bad one"),
+    {error, {stopped, _}} = kylix_service:update(?NAME, New#{systemctl := fun(["show" | _]) -> {0, ~"NRestarts=1\nActiveState=activating"}; (_) -> {0, ~""} end}),
+    {~"the new one", 8#755} = file(Root, "/usr/local/bin/tool"),
+    {error, same_program} = kylix_service:update(?NAME, System#{program := Root ++ "/usr/local/bin/tool"}),
+    file:delete("service-new").
 
 state(Root) ->
     System = system(Root), Data = Root ++ "/var/lib/kylix-test/data",

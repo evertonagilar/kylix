@@ -7,7 +7,7 @@
 %% writes in its own folder, /var/lib/NAME. What it reads and is a secret stays with root, in /etc/NAME, and is given to it
 %% by systemd (LoadCredential). unit/1 says what would be written, and touches nothing.
 -module(kylix_service).
--export([unit/1, install/1, install/2, remove/1, remove/2, status/1, log/2, is_name/1, home/0]).
+-export([unit/1, install/1, install/2, update/1, update/2, remove/1, remove/2, status/1, log/2, is_name/1, home/0]).
 -export([system/0]).
 -export_type([spec/0, system/0, problem/0]).
 
@@ -30,7 +30,7 @@
 %% Where things are. The tests use another root and another systemctl.
 -type system() :: #{root := string(), systemctl := fun(([string()]) -> {integer(), binary()}), program := string()}.
 -type problem() :: not_root | no_systemd | {not_ours, string()} | {bad_name, binary()} | {bad_text, binary()}
-    | {file, file:name_all(), file:posix() | badarg | terminated} | {systemctl, [string()], binary()} | {stopped, binary()}.
+    | {file, file:name_all(), file:posix() | badarg | terminated} | {systemctl, [string()], binary()} | {stopped, binary()} | same_program.
 
 -spec system() -> system().
 system() ->
@@ -120,6 +120,35 @@ install(#{name := Name, program := Program} = Spec, System) ->
     catch throw:Problem -> {error, Problem}
     end.
 
+%% This program takes the place of the one that the service runs. Its arguments, secrets and folder stay as they are.
+%% If the new one does not stay on its feet, the one of before comes back.
+-spec update(binary()) -> ok | {error, problem() | not_installed}.
+update(Name) -> update(Name, system()).
+
+-spec update(binary(), system()) -> ok | {error, problem() | not_installed}.
+update(Name, System) ->
+    try
+        is_name(Name) orelse throw({bad_name, Name}),
+        is_ready(System),
+        owner(Name, System) =:= ours orelse throw(not_installed),
+        {ok, Unit} = file:read_file(unit_file(Name, System)),
+        [Program] = programs(Unit),
+        Installed = path(System, [?BIN, "/", Program]),
+        Installed =:= System.program andalso throw(same_program),
+        Before = read(Installed),
+        copy_program(Program, System),
+        try begins(Name, System)
+        catch throw:Why ->
+            write(Installed, Before, 8#755),
+            _ = run(System, ["restart", service(Name)]),
+            throw(Why)
+        end
+    catch throw:Problem -> {error, Problem}
+    end.
+
+programs(Unit) ->
+    case re:run(Unit, [~"^ExecStart=", ?BIN, ~"/([a-z0-9-]+)"], [multiline, {capture, [1], list}]) of {match, Names} -> Names; nomatch -> [] end.
+
 -spec remove(binary()) -> ok | {error, problem() | not_installed}.
 remove(Name) -> remove(Name, #{}).
 
@@ -138,7 +167,7 @@ remove(Name, Options) ->
             _ = file:del_dir_r(path(System, ["/etc/", Name])),
             systemctl(System, ["daemon-reload"]),
             _ = run(System, ["reset-failed", service(Name)]),
-            [remove_program(Program, System) || {match, [Program]} <- [re:run(Unit, [~"^ExecStart=", ?BIN, ~"/([a-z0-9-]+)"], [multiline, {capture, [1], list}])]]
+            [remove_program(Program, System) || Program <- programs(Unit)]
         end,
         HadState = (Options?.state ?? false) andalso remove_state(Name, System),
         Owner =:= ours orelse HadState ? ok : {error, not_installed}

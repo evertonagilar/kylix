@@ -14,6 +14,7 @@ O programa é o próprio executável, feito com `kylix build`. `install` o copia
 | Função | O que faz |
 |---|---|
 | `install(Spec)` | Instala, ou troca o que já estava. Responde `{ok, installed}`, `{ok, updated}` ou `{error, Problema}` |
+| `update(Nome)` | Põe este executável no lugar do que o serviço roda, sem mudar opções, segredos ou dados. Se o novo não ficar de pé, o anterior volta |
 | `remove(Nome)`, `remove(Nome, #{state => true})` | Retira. Os dados em `/var/lib/NOME` só vão embora com `state => true` |
 | `status(Nome)` | `not_installed` ou o que o systemd diz: `active`, `failed`... |
 | `log(Nome, N)` | As últimas `N` linhas que ele escreveu |
