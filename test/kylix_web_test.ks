@@ -91,11 +91,13 @@ chat.before(Req) -> "v2" in [P.to_list() || P <- Req.protocols()] ? {ok, Req#{pr
 chat.text(~"wait", Id) -> {ok, Id, 50};
 chat.text(~"bye", Id) -> {close, ~"ok bye", Id};
 chat.text(~"crash", _) -> error(oops);
+chat.text(~"pause", Id) -> kylix_flash:pause(), erlang:send_after(400, self(), resume), {ok, Id};
 chat.text(~"json", Id) -> {send, #{id => Id}, Id};
 chat.text(~"many", Id) -> {stream, [{unfold, fun(0) -> done; (N) -> {integer_to_binary(N), N - 1} end, 40}], Id};
 chat.text(~"quiet", Id) -> {stream, [{inbox, () -> ok, _ -> ignore}], Id};
 chat.text(T, Id) -> {send, [T, "!"], Id + 1}.
 chat.binary(B, Id) -> {send, {binary, [integer_to_binary(Id), B]}, Id}.
+chat.info(resume, Id) -> kylix_flash:resume(), {send, ~"on", Id};
 chat.info({stream, Why}, Id) -> {send, ["end ", atom_to_binary(Why)], Id};
 chat.info({say, T}, Id) -> {send, T, Id}.
 chat.timeout(Id) -> {send, ~"late", Id}.
@@ -107,6 +109,8 @@ canal.binary(B, N) -> trace({binary, byte_size(B)}), {ok, N + 1}.
 canal.info({say, M}, N) -> {send, M, N};
 canal.info({pour, F}, N) -> {stream, F, N};
 canal.info({stream, Why}, N) -> trace({poured, Why}), {ok, N};
+canal.info(pause, N) -> kylix_flash:pause(), {ok, N};
+canal.info(resume, N) -> kylix_flash:resume(), {ok, N};
 canal.info(crash, _) -> error(oops);
 canal.info(stop, N) -> {close, ~"last", N}.
 canal.close(Reason, N) -> trace({closed, Reason, N}).
@@ -169,6 +173,13 @@ tests() -> [
     {"the routes", [{"/health", [get], health}, {"/item/<int:id>", [get, delete, put], item}, {"/livez", [get], health}, {"/old", [get], old}],
         () -> [R || {P, _, _} = R <- kylix_flash:routes(kylix_web_test), P in ["/old", "/health", "/livez", "/item/<int:id>"]].sort()},
     {"json", [~"[1,null,\"é\",{\"a\":{\"b\":true}}]", ~"\"x\"", ~"1.5"], () -> [V.to_json() || V <- [[1, null, ~"é", #{'__type__' => order, a => #{'__type__' => point, b => true}}], x, 1.5]]},
+    {"more than one module", {[{~"200", ~"get"}, {~"200", ~"/item/3"}, {~"200", ~"x"}, {~"410", ~"other /other/gone"}], [closed_other], [~"200 none"]}, fun() ->
+        ok = module("-module(kylix_web_other). -export([o/1, x/1, gone/1, 'x.close'/2]). -route({\"/other/url\", [get], o}). -route({\"/other/<n>\", [get], x}). -errorhandler({410, gone}). "
+            "o(_) -> kylix_flash:url_for(item, #{id => 3}). x(#{args := #{n := <<\"gone\">>}}) -> kylix_flash:abort(410); x(#{args := #{n := N}}) -> N. 'x.close'(done, _) -> web_test ! {trace, closed_other}. gone(#{path := P}) -> <<\"other \", P/binary>>."),
+        App = kylix_flash:validator(kylix_flash:wsgi([kylix_web_other, kylix_web_test], #{secret => ~"0123456789abcdef"})), _ = traces(10),
+        Ask = fun(P) -> {S, Hs, B} = kylix_flash:request(App, "GET", P, [{"x-stamp", "1"}], ~""), {{binary:part(S, 0, 3), B}, values(~"X-Stamp", Hs)} end,
+        Rs = [Ask(P) || P <- ["/", "/other/url", "/other/x", "/other/gone"]],
+        {[R || {R, _} <- Rs], lists:uniq(traces(50)), element(2, hd(Rs))} end},
     {"from json", {#{~"a" => [1, null]}, unexpected_end}, () -> {~"{\"a\": [1, null]}".from_json(), try ~"[1,".from_json() catch error:E -> E end}},
     {"before and after of the module", [{~"200", [~"200 none"]}, {~"401", [~"401 none"]}, {~"403", [~"403 none"]}, {~"500", [~"500 none"]}, {~"401", [~"401 none"]}, {~"405", [~"405 none"]}],
         () -> [event(M, P, G) || {M, P, G} <- [{"GET", "/health", []}, {"GET", "/health", "closed"}, {"GET", "/health", "abort"}, {"GET", "/health", "crash"}, {"GET", "/nothing", "closed"}, {"POST", "/health", []}]]},
@@ -233,6 +244,7 @@ sockets() -> [
     {"a stream in a socket, that still hears", {{[{text, integer_to_binary(N)} || N <- lists:seq(40, 1, -1)] ++ [{text, ~"end done"}], {text, ~"hi!"}}, [{gone, 2}]}, () -> talk("/chat/1", fun(S, _) ->
         send(S, {text, ~"many"}), Many = [hear(S) || _ <- lists:seq(1, 41)], send(S, {text, ~"quiet"}), {Many, say(S, {text, ~"hi"})} end)},
     {"an event that fails", {{close, 1011, ~""}, [{{error, oops}, 1}]}, () -> talk("/chat/1", (S, _) -> say(S, {text, ~"crash"}))},
+    {"a socket that does not read for a while", {[{text, ~"on"}, {text, ~"hi!"}], [{gone, 2}]}, () -> talk("/chat/1", fun(S, _) -> send(S, {text, ~"pause"}), timer:sleep(100), send(S, {text, ~"hi"}), [hear(S), hear(S)] end)},
     {"the client closes", {{close, 1000, ~""}, [{done, 1}]}, () -> talk("/chat/1", (S, _) -> say(S, {close, 1000, ~""}))},
     {"a large message", {true, [{gone, 2}]}, () -> talk("/chat/1", fun(S, _) -> Big = binary:copy(~"x", 900000), say(S, {text, Big}) === {text, <<Big/binary, "!">>} end)},
     {"a message in two parts, with a ping between them", {[{pong, ~"p"}, {text, ~"hey!"}], [{gone, 2}]}, () -> talk("/chat/1", fun(S, _) ->
@@ -286,6 +298,9 @@ clients() -> [
     {"the client ends, or fails", {[{closed, done, 0}], [{closed, {error, oops}, 0}]}, () -> with(#{}, fun(Port) ->
         One = fun(What) -> {ok, Pid} = kylix_flash:connect(url(Port, "/chat/1"), fun ?MODULE:canal/1), Pid ! What, [T || T <- traces(300), element(1, T) in [closed, text]] end,
         {One(stop), One(crash)} end)},
+    {"a client that does not read for a while", {[{text, ~"a!"}], true, [{text, ~"b!"}, {text, ~"c!"}]}, () -> with(#{}, fun(Port) ->
+        {ok, Pid} = kylix_flash:connect(url(Port, "/chat/1"), fun ?MODULE:canal/1, #{ping => 50}), Texts = fun() -> [T || {text, _} = T <- traces(200)] end,
+        Pid ! {say, ~"a"}, Pid ! pause, A = Texts(), [Pid ! {say, T} || T <- [~"b", ~"c"]], B = Texts(), Pid ! resume, C = Texts(), Pid ! stop, _ = traces(200), {A, length(B) < 2, B ++ C} end)},
     {"the server is gone", [{closed, gone, 0}], () -> with(#{}, fun(Port) ->
         {ok, _} = kylix_flash:connect(url(Port, "/feed"), fun ?MODULE:canal/1), receive {trace, {feed, P, _}} -> P ! drop end, [T || {closed, _, _} = T <- traces(500)] end)},
     {"it opens again", {true, ~"again!"}, () -> with(#{}, fun(Port) ->
@@ -316,6 +331,10 @@ clients() -> [
             A = receive {trace, {text, T}} -> {text, T} after 3000 -> none end, Pid ! stop, _ = traces(300),
             No = kylix_flash:connect(Url, fun ?MODULE:canal/1, #{tls => #{cacerts => []}}), {A, case No of {error, {tls_alert, {unknown_ca, _}}} -> true; _ -> No end} end) end}].
 
+module(Text) ->
+    {ok, Tokens, _} = erl_scan:string(Text ++ " "),
+    Forms = (fun Split(Ts) -> case lists:splitwith(T -> element(1, T) !== dot, Ts) of {F, [Dot | More]} -> {ok, Form} = erl_parse:parse_form(F ++ [Dot]), [Form | Split(More)]; {[], []} -> [] end end)(Tokens),
+    {ok, M, Beam} = compile:forms(Forms), {module, M} = code:load_binary(M, "none", Beam), ok.
 most(F) -> F(0).
 url(Port, Path) -> ["ws://127.0.0.1:", integer_to_list(Port), Path].
 

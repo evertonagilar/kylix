@@ -14,7 +14,7 @@
 %% With module, url_for knows its routes; the other options are those of kylix_flash:run/2.
 -spec new(Method :: atom(), Target :: iodata(), options()) -> request().
 new(Method, Target, Options ?= #{}) ->
-    App0 = case Options of #{module := M} -> kylix_flash:app(M, Options.without([module])); _ -> Options#{module => none, routes => [], keys => [], error_handlers => #{}, before => [], 'after' => [], events => #{}} end,
+    App0 = case Options of #{module := M} -> kylix_flash:app(M, Options.without([module])); _ -> Options#{routes => [], keys => [], error_handlers => #{}, before => [], 'after' => [], events => #{}} end,
     App = App0.keys === [] ? App0#{keys := [crypto:strong_rand_bytes(32)]} : App0,
     {Type, Body} = case Options of
         #{form := Form} -> {[{"content-type", "application/x-www-form-urlencoded"}], iolist_to_binary(uri_string:compose_query(Form.to_list()))};

@@ -11,7 +11,7 @@
     {cowboy, "https://github.com/ninenines/cowboy", "2.22.0"}
 ]).
 -export([app/2, received/2, response/2, routes/1, no_body/1, query/1]).
--export([connect/2, connect/3, wsgi/1, wsgi/2, run/2, stop/1, validator/1, request/5, environ/4, input/1, init/2]).
+-export([connect/2, connect/3, pause/0, resume/0, wsgi/1, wsgi/2, run/2, stop/1, validator/1, request/5, environ/4, input/1, init/2]).
 -export([websocket_init/1, websocket_handle/2, websocket_info/2, terminate/3]).
 -export([render/2, compile_templates/2, url_for/1, url_for/2, redirect/1, redirect/2, abort/1, abort/2, json/1, events/2, stream/1]).
 -export([header/2, cookie/2, body/1, form/1, json_body/1, session/1, incoming/1]).
@@ -54,9 +54,11 @@
     session_lifetime => Seconds :: pos_integer(), cookie_secure => boolean(), max_content_length => Bytes :: non_neg_integer(), atom() => term()}.
 
 -type part() :: binary() | {string | int | path, atom()}.
--type route() :: {[part()], Methods :: [binary()], Function :: atom()}.
--type app() :: #{module := module(), routes := [route()], keys := [binary()], error_handlers := #{status() => atom()},
-    before := [atom()], 'after' := [atom()], events := #{{Function :: atom(), atom()} => atom()}, atom() => term()}.
+-type route() :: {[part()], Methods :: [binary()], Function :: own() | static}.
+%% A function of a module of the application
+-type own() :: {module(), Function :: atom()}.
+-type app() :: #{routes := [route()], keys := [binary()], error_handlers := #{status() => own()},
+    before := [own()], 'after' := [own()], events := #{{own(), Event :: atom()} => own()}, atom() => term()}.
 %% What the server does with an answer. abort: it cannot be completed, and the connection has to close.
 -type out() :: fun(({headers, Status :: binary(), headers()} | {data, binary()} | fin | abort) -> term()).
 
@@ -71,29 +73,31 @@
 %% ------------------------------------------------------------------------------------------------
 %% The application: from the -route attributes of a module to WSGI
 
--spec wsgi(module(), options()) -> application().
-wsgi(Module, Options ?= #{}) ->
-    App = app(Module, Options),
+-spec wsgi(module() | [module()], options()) -> application().
+wsgi(Modules, Options ?= #{}) ->
+    App = app(Modules, Options),
     fun(Environ, StartResponse) -> application(App, Environ, StartResponse) end.
 
--spec app(module(), options()) -> app().
-app(Module, Options) ->
-    Attributes = Module:module_info(attributes),
-    Own = [route(R) || {route, Rs} <- Attributes, R <- Rs],
+%% More than one module is as if all were written in one.
+-spec app(module() | [module()], options()) -> app().
+app(Module, Options) when is_atom(Module) -> app([Module], Options);
+app(Modules, Options) ->
+    Attributes = [{N, {M, V}} || M <- Modules, {N, Vs} <- M:module_info(attributes), V <- Vs],
+    Own = [{Parts, Ms, {M, F}} || {route, {M, R}} <- Attributes, {Parts, Ms, F} <- [route(R)]],
     Static = static in Options ? [route({"/static/<path:filename>", [get], static})] : [],
     Routes = (Static ++ Own).sort_by(R -> weight(R)),
-    [Before, After] = [[F || {N, Fs} <- Attributes, N === Name, F <- Fs] || Name <- [before, 'after']],
-    [erlang:function_exported(Module, F, A) orelse error({not_exported, {Module, F, A}}) || {F, A} <- [{F, 1} || {_, _, F} <- Own] ++ [{F, 1} || F <- Before] ++ [{F, 2} || F <- After]],
+    [Before, After] = [[F || {N, F} <- Attributes, N === Name] || Name <- [before, 'after']],
+    [erlang:function_exported(M, F, A) orelse error({not_exported, {M, F, A}}) || {{M, F}, A} <- [{F, 1} || {_, _, F} <- Own] ++ [{F, 1} || F <- Before] ++ [{F, 2} || F <- After]],
     Keys = case Options of #{secret := K} when is_binary(K) -> [K]; #{secret := Ks} -> Ks; _ -> [] end,
     Keys.all(K -> byte_size(K) >= 16) orelse error(short_secret),
     templates in Options andalso prepare_templates(Options.templates),
-    Options#{module => Module, routes => Routes, keys => Keys, before => Before, 'after' => After, events => own_events(Module, [F || {_, _, F} <- Own]),
+    Options#{routes => Routes, keys => Keys, before => Before, 'after' => After, events => own_events([F || {_, _, F} <- Own]),
         cookie_secure => Options?.cookie_secure ?? (tls in Options),
-        error_handlers => maps:from_list([E || {errorhandler, Es} <- Attributes, E <- Es])}.
+        error_handlers => #{from {errorhandler, {M, {Code, F}}} in lists:reverse(Attributes) select Code => {M, F}}}.
 
--spec own_events(module(), Functions :: [atom()]) -> #{{Function :: atom(), atom()} => atom()}.
-own_events(Module, Functions) ->
-    #{from F in Functions, {E, A} in [{before, 1}, {'after', 2}, {close, 2}, {text, 2}, {binary, 2}, {info, 2}, {timeout, 1}] let N = list_to_atom(lists:concat([F, ".", E])) where erlang:function_exported(Module, N, A) select {F, E} => N}.
+-spec own_events([own()]) -> #{{own(), Event :: atom()} => own()}.
+own_events(Functions) ->
+    #{from {M, F} in Functions, {E, A} in [{before, 1}, {'after', 2}, {close, 2}, {text, 2}, {binary, 2}, {info, 2}, {timeout, 1}] let N = list_to_atom(lists:concat([F, ".", E])) where erlang:function_exported(M, N, A) select {{M, F}, E} => {M, N}}.
 
 %% The routes of a module, in the order in which they are written.
 -spec routes(module()) -> [{Path :: string(), Methods :: [atom()], Function :: atom()}].
@@ -156,7 +160,7 @@ application(App, Environ, StartResponse) ->
     end.
 
 %% The function that Module has for this event of the one of the route
--spec event(app(), Function :: atom(), atom()) -> [atom()].
+-spec event(app(), own() | none, Event :: atom()) -> [own()].
 event(#{events := Events}, Function, Event) -> case Events of #{{Function, Event} := F} -> [F]; _ -> [] end.
 
 %% Runs what is of the application: what leaves it by abort or by an error is an answer too.
@@ -177,19 +181,19 @@ attempt(App, #{path := Path} = Req, F) ->
 answer(App, Req, Run) -> {_, Complete} = attempt(App, Req, () -> response(Run(Req), 200)), Complete.
 
 %% Each one gives ok, {ok, Req} with something more in it, or the answer; and then nothing else runs.
--spec before([atom()], app(), request(), fun((request()) -> response())) -> {request(), complete()}.
+-spec before([own()], app(), request(), fun((request()) -> response())) -> {request(), complete()}.
 before([], App, Req, Run) -> {Req, answer(App, Req, Run)};
-before([F | T], #{module := Module} = App, Req, Run) ->
-    case attempt(App, Req, () -> Module:F(Req)) of
+before([{M, F} | T], App, Req, Run) ->
+    case attempt(App, Req, () -> M:F(Req)) of
         {value, ok} -> before(T, App, Req, Run);
         {value, {ok, Req1}} -> before(T, App, Req1, Run);
         {value, Response} -> {Req, answer(App, Req, _ -> Response)};
         {failed, Complete} -> {Req, Complete}
     end.
 
--spec changed(Function :: atom(), complete(), app(), request()) -> complete().
-changed(F, {S, Hs, Body}, #{module := Module} = App, Req) ->
-    {_, _, Body1} = Complete = answer(App, Req, R -> Module:F(#{'__type__' => response, status => S, headers => Hs, body => Body}, R)),
+-spec changed(own(), complete(), app(), request()) -> complete().
+changed({M, F}, {S, Hs, Body}, App, Req) ->
+    {_, _, Body1} = Complete = answer(App, Req, R -> M:F(#{'__type__' => response, status => S, headers => Hs, body => Body}, R)),
     case Body of
         {_, Close} when Body1 !== Body -> Close();
         _ -> ok
@@ -198,15 +202,15 @@ changed(F, {S, Hs, Body}, #{module := Module} = App, Req) ->
 
 %% Calls F(done | gone | {error, Reason}, Req). When the client is gone, this process is killed, and it is another one
 %% that closes: see watch/1.
--spec closing(Function :: atom(), wsgi_body(), app(), request()) -> wsgi_body().
-closing(F, Body, #{module := Module} = App, Req) ->
+-spec closing(own(), wsgi_body(), app(), request()) -> wsgi_body().
+closing({M, F}, Body, App, Req) ->
     {Next, Close} = case Body of {_, _} -> Body; _ -> {from_list(Body), () -> ok} end,
     Key = {?MODULE, ended},
     erase(Key),
     {ending(Key, Next), fun() ->
         Reason = get(Key) ?? gone,
         put(?MODULE, App),
-        try Close() after attempt(App, Req, () -> Module:F(Reason, Req)) end
+        try Close() after attempt(App, Req, () -> M:F(Reason, Req)) end
     end}.
 
 -spec ending(term(), next()) -> next().
@@ -226,8 +230,8 @@ received(App, Environ) ->
     #{'__type__' => request, environ => Environ, method => Environ."REQUEST_METHOD", path => Environ?."PATH_INFO" ?? ~"", args => #{}, query => #{}}.
 
 %% The function of the route, or none, and what gives the answer
--spec found(app(), request()) -> {Function :: atom(), request(), fun((request()) -> response())}.
-found(#{routes := Routes, module := Module} = App, #{method := Method, path := Path} = Req) ->
+-spec found(app(), request()) -> {own() | none, request(), fun((request()) -> response())}.
+found(#{routes := Routes} = App, #{method := Method, path := Path} = Req) ->
     Parts = case Path of <<"/", P/binary>> -> binary:split(P, ~"/", [global]); _ -> [<<>>] end,
     All = [{Ms, F, Args} || {Ps, Ms, F} <- Routes, Args <- [match(Ps, Parts, #{})], Args !== none],
     %% socket is no method of HTTP: a request that has it as its method gets nothing.
@@ -239,7 +243,7 @@ found(#{routes := Routes, module := Module} = App, #{method := Method, path := P
             {F, Req#{args := Args}, R -> upgrade(App, F, R)};
         [{static, #{filename := Name}, _} | _] when is_map_key(static, App) -> {none, Req, R -> static(Name, R)};
         %% For a function that answers get, a HEAD is a get whose body no one sees.
-        [{F, Args, Ms} | _] -> {F, Req#{args := Args, method := (Method in Ms ? Method : ~"GET")}, R -> Module:F(R)};
+        [{{Module, F} = Own, Args, Ms} | _] -> {Own, Req#{args := Args, method := (Method in Ms ? Method : ~"GET")}, R -> Module:F(R)};
         [] when Sockets !== [], Found === [] ->
             {none, Req, _ -> {400, ~"This address is of a WebSocket\n"}};
         [] when Found !== [] ->
@@ -258,9 +262,9 @@ found(#{routes := Routes, module := Module} = App, #{method := Method, path := P
     end.
 
 -spec failed(app(), request(), status(), headers()) -> complete().
-failed(#{error_handlers := Handlers, module := Module}, Req, Code, Headers) ->
+failed(#{error_handlers := Handlers}, Req, Code, Headers) ->
     {S, Hs, Body} = case Handlers of
-        #{Code := F} ->
+        #{Code := {Module, F}} ->
             try response(Module:F(Req), Code)
             catch
                 throw:{?MODULE, Bad, undefined} -> plain(Bad);
@@ -342,7 +346,7 @@ end || File <- filelib:wildcard(filename:join(Dir, "*.html"))].
 -spec url_for(Function :: atom(), #{atom() => term()}) -> binary().
 url_for(Function, Args ?= #{}) ->
     #{routes := Routes, script := Script} = get(?MODULE),
-    case [Ps || {Ps, _, F} <- Routes, F === Function, Ps.all(fun({_, N}) -> N in Args; (_) -> true end)] of
+    case [Ps || {Ps, _, {_, F}} <- Routes ++ [{P, M, {none, static}} || {P, M, static} <- Routes], F === Function, Ps.all(fun({_, N}) -> N in Args; (_) -> true end)] of
         [Ps | _] ->
             Text = (Name -> bytes(kylix_template:io(map_get(Name, Args)))),
             Path = Ps.map(fun
@@ -940,9 +944,9 @@ byte(Digits) safecall -> list_to_integer(Digits, 16).
 %% Cowboy that come before the application, as the ones of WebSocket: [{Path, Module, State}]. {ok, Port}.
 %% tls => #{cert => File, key => File}, with other options of ssl, makes it HTTPS, and HTTP/2 for who asks for it.
 %% timeout => Milliseconds: 503 to what has no answer until then.
--spec run(module() | application(), options()) -> {ok, inet:port_number()}.
-run(Module, Options) when is_atom(Module) ->
-    App = app(Module, Options),
+-spec run(module() | [module()] | application(), options()) -> {ok, inet:port_number()}.
+run(Modules, Options) when is_atom(Modules); is_list(Modules) ->
+    App = app(Modules, Options),
     Late = App#{late => true},
     run((E, Start) -> application(App, E, Start), (E, Start) -> application(Late, E, Start), Options);
 run(App, Options) ->
@@ -974,7 +978,7 @@ stop(Name) -> cowboy:stop_listener(Name).
 %% The handler
 -type limit() :: none | {Ms :: pos_integer(), Late :: application()}.
 
--spec init(cowboy_req:req(), {application(), environ(), limit()}) -> {ok, cowboy_req:req(), {application(), environ(), limit()}} | {cowboy_websocket, cowboy_req:req(), {socket, app(), atom(), request()}, map()}.
+-spec init(cowboy_req:req(), {application(), environ(), limit()}) -> {ok, cowboy_req:req(), {application(), environ(), limit()}} | {cowboy_websocket, cowboy_req:req(), {socket, app(), own(), request()}, map()}.
 init(Req, {App, Extra, Limit} = State) ->
     Key = {?MODULE, cowboy},
     put(Key, Req),
@@ -1034,11 +1038,11 @@ in_time({Ms, Late}, Environ, Out, Prepare) ->
 -define(ASK, 25000).
 
 -type message() :: unicode:chardata() | map() | {text | binary, iodata()}.
--type socket() :: #{app := app(), function := atom(), req := request() | link(), state := term(), timer := none | reference(),
+-type socket() :: #{app := app(), function := own(), req := request() | link(), state := term(), timer := none | reference(),
     streams := #{reference() => kylix_stream:stream()}, reason := none | {error, term()}}.
 
 %% A browser sends the cookies of the user with a connection that any other page asks for. So the page has to be of here.
--spec upgrade(app(), atom(), request()) -> no_return().
+-spec upgrade(app(), own(), request()) -> no_return().
 upgrade(App, Function, Req) ->
     Origin = header(~"origin", Req),
     Host = header(~"host", Req),
@@ -1051,15 +1055,15 @@ upgrade(App, Function, Req) ->
     case erase({?MODULE, limit}) of undefined -> ok; Other -> Other ! {ready, self()}, receive {Other, go} -> ok end end,
     throw({?MODULE, upgrade, App, Function, Req}).
 
--spec websocket_init({socket, app(), atom(), request()}) -> {list(), socket()}.
+-spec websocket_init({socket, app(), own(), request()}) -> {list(), socket()}.
 websocket_init({socket, App, Function, Req}) ->
     _ = received(App, Req.environ),
     _ = erlang:send_after(?ASK, self(), {?MODULE, ask}),
     started(App, Function, Req).
 
--spec started(app(), atom(), request() | link()) -> {list(), socket()}.
-started(#{module := Module} = App, Function, Req) ->
-    handled(() -> Module:Function(Req), #{app => App, function => Function, req => Req, state => none, timer => none, streams => #{}, reason => none}).
+-spec started(app(), own(), request() | link()) -> {list(), socket()}.
+started(App, {M, F} = Function, Req) ->
+    handled(() -> M:F(Req), #{app => App, function => Function, req => Req, state => none, timer => none, streams => #{}, reason => none}).
 
 -spec websocket_handle(ping | pong | {text | binary | ping | pong, binary()}, socket()) -> {list(), socket()}.
 websocket_handle({Kind, Data}, S) when Kind === text; Kind === binary -> told(Kind, Data, S);
@@ -1069,7 +1073,7 @@ websocket_handle(_, S) -> {[], S}.
 websocket_info({?MODULE, ask}, S) -> _ = erlang:send_after(?ASK, self(), {?MODULE, ask}), {[{ping, ~""}], S};
 websocket_info({timeout, Timer, ?MODULE}, #{timer := Timer} = S) ->
     case event(S.app, S.function, timeout) of
-        [F] -> #{module := Module} = S.app, handled(() -> Module:F(S.state), S);
+        [{M, F}] -> handled(() -> M:F(S.state), S);
         [] -> {[{close, 1000, ~""}], S}
     end;
 websocket_info({timeout, _, ?MODULE}, S) -> {[], S};
@@ -1082,17 +1086,36 @@ websocket_info(Message, S) -> told(info, Message, S).
 
 %% For who has no function for the event, nothing happened.
 -spec told(text | binary | info, term(), socket()) -> {list(), socket()}.
-told(Event, What, #{app := #{module := Module} = App, function := Function, state := State} = S) ->
+told(Event, What, #{app := App, function := Function, state := State} = S) ->
     case event(App, Function, Event) of
-        [F] -> handled(() -> Module:F(What, State), S);
+        [{M, F}] -> handled(() -> M:F(What, State), S);
         [] -> {[], S}
     end.
 
+%% In an event of a socket, or of connect: the other side is not read any more, until resume(). For who gives what comes to
+%% another process, and has too much of it waiting. What was already here still comes. To send goes on.
+-spec pause() -> ok.
+pause() -> put({?MODULE, listening}, false), ok.
+-spec resume() -> ok.
+resume() -> put({?MODULE, listening}, true), ok.
+
+%% Who is not read cannot say that it is there.
+-spec listening() -> list().
+listening() -> case erase({?MODULE, listening}) of
+    undefined -> [];
+    Is -> [{active, Is}, {set_options, #{idle_timeout => (Is ? 60000 : infinity)}}]
+end.
+
 %% What an event gives, as a command of Cowboy. An error is told to the program, in close, and not to the client.
 -spec handled(fun(() -> term()), socket()) -> {list(), socket()}.
-handled(F, #{timer := Timer, req := Req} = S0) ->
+handled(F, #{timer := Timer} = S0) ->
     Timer === none orelse erlang:cancel_timer(Timer),
     S = S0#{timer := none},
+    {Commands, S1} = result(F, S),
+    {listening() ++ Commands, S1}.
+
+-spec result(fun(() -> term()), socket()) -> {list(), socket()}.
+result(F, #{req := Req} = S) ->
     try case F() of
         {ok, State} -> {[], S#{state := State}};
         {ok, State, Ms} -> {[], in(Ms, S#{state := State})};
@@ -1121,7 +1144,7 @@ frame(Text) -> {text, bytes(Text)}.
 
 %% Cowboy calls it at the end of any request.
 -spec terminate(term(), term(), term()) -> ok.
-terminate(Why, _, #{app := #{module := Module} = App, function := Function, state := State, streams := Streams, reason := Reason, req := Req}) ->
+terminate(Why, _, #{app := App, function := Function, state := State, streams := Streams, reason := Reason, req := Req}) ->
     Streams.values().foreach(S -> kylix_stream:stop(S)),
     Told = case Why of
         _ when Reason !== none -> Reason;
@@ -1130,7 +1153,7 @@ terminate(Why, _, #{app := #{module := Module} = App, function := Function, stat
         timeout -> gone;
         _ -> done
     end,
-    _ = [attempt(App, Req, () -> Module:F(Told, State)) || F <- event(App, Function, close)],
+    _ = [attempt(App, Req, () -> M:F(Told, State)) || {M, F} <- event(App, Function, close)],
     ok;
 terminate(_, _, _) -> ok.
 
@@ -1141,7 +1164,7 @@ terminate(_, _, _) -> ok.
 
 %% What F takes. headers: those of the answer of the server; args: the option of this name
 -type link() :: #{path := binary(), headers := #{binary() => binary()}, protocol := undefined | binary(), args := term()}.
--type line() :: #{gun := pid(), ref := reference(), monitor := reference(), sent := non_neg_integer(), heard := boolean(), ask := pos_integer()}.
+-type line() :: #{gun := pid(), ref := reference(), monitor := reference(), sent := non_neg_integer(), heard := boolean(), ask := pos_integer(), listening := boolean(), owed := non_neg_integer()}.
 
 %% Gun takes what it has to send in its mailbox. After this many bytes, wait until they went out.
 -define(WAITING, 65536).
@@ -1152,11 +1175,11 @@ terminate(_, _, _) -> ok.
 connect(Url, F, Options ?= #{}) ->
     [external, Module, Function] = [element(2, erlang:fun_info(F, I)) || I <- [type, module, name]],
     {module, _} = code:ensure_loaded(Module),
-    App = Options#{module => Module, events => own_events(Module, [Function])},
+    App = Options#{events => own_events([{Module, Function}])},
     Where = address_of(Url),
     {ok, _} = application:ensure_all_started(gun),
     Me = self(),
-    {Pid, Ref} = spawn_opt(fun() -> linked(Where, App, Function, Result -> begin Result === ok orelse unlink(Me), Me ! {?MODULE, self(), Result} end) end, [link, monitor]),
+    {Pid, Ref} = spawn_opt(fun() -> linked(Where, App, {Module, Function}, Result -> begin Result === ok orelse unlink(Me), Me ! {?MODULE, self(), Result} end) end, [link, monitor]),
     Result = case Options of
         #{retry := _} -> {ok, Pid};
         _ -> receive {?MODULE, Pid, ok} -> {ok, Pid}; {?MODULE, Pid, Error} -> Error; {'DOWN', Ref, _, _, Why} -> {error, Why} end
@@ -1172,7 +1195,7 @@ address_of(Url) ->
         _ -> error({bad_url, Url})
     end.
 
--spec linked(tuple(), app(), atom(), fun((ok | {error, term()}) -> term())) -> ok.
+-spec linked(tuple(), app(), own(), fun((ok | {error, term()}) -> term())) -> ok.
 linked(Where, App, Function, Tell) ->
     Again = App?.retry,
     IsOver = case dial(Where, App) of
@@ -1205,7 +1228,7 @@ dial({Transport, Host, Port, Path, Query}, App) ->
             receive
                 {gun_upgrade, Gun, Ws, _, Hs} ->
                     Headers = maps:from_list(Hs),
-                    {ok, #{gun => Gun, ref => Ws, monitor => Monitor, sent => 0, heard => true, ask => App?.ping ?? ?ASK},
+                    {ok, #{gun => Gun, ref => Ws, monitor => Monitor, sent => 0, heard => true, ask => App?.ping ?? ?ASK, listening => true, owed => 0},
                         #{path => Path, headers => Headers, protocol => Headers?."sec-websocket-protocol", args => App?.args}};
                 {gun_response, Gun, Ws, _, Status, _} -> {error, {status, Status}};
                 {gun_error, Gun, Ws, Why} -> {error, Why};
@@ -1232,24 +1255,27 @@ hang(Gun, Monitor) ->
 
 %% Gives whether it is over: the application asked for the end.
 -spec listen(line(), socket()) -> boolean().
-listen(#{gun := Gun, ref := Ref, monitor := Monitor, heard := IsHeard} = Line, S) ->
+listen(#{gun := Gun, ref := Ref, monitor := Monitor, heard := IsHeard, listening := IsListening} = Line0, S) ->
+    Line = case Line0 of
+        #{listening := true, owed := N} when N > 0 -> gun:update_flow(Gun, Ref, N), Line0#{owed := 0};
+        _ -> Line0
+    end,
     receive
         {gun_ws, Gun, Ref, Frame} ->
-            Line1 = Line#{heard := true},
+            %% One more may come, when this one is done.
+            Line1 = Line#{heard := true, owed := Line.owed + 1},
             case Frame of
                 {close, Code, Why} -> ended({remote, Code, Why}, Line1, S);
                 close -> ended(remote, Line1, S);
                 _ ->
                     {Commands, S1} = websocket_handle(Frame, S),
-                    %% One more may come, now that this one is done.
-                    gun:update_flow(Gun, Ref, 1),
                     does(Commands, Line1, S1)
             end;
         {gun_error, Gun, Ref, Why} -> ended({error, Why}, Line, S);
         {gun_error, Gun, Why} -> ended({error, Why}, Line, S);
         {gun_down, Gun, _, Why, _} -> ended({error, Why}, Line, S);
         {'DOWN', Monitor, _, _, Why} -> ended({error, Why}, Line, S);
-        {?MODULE, ask, Ref} when IsHeard ->
+        {?MODULE, ask, Ref} when IsHeard; not IsListening ->
             _ = erlang:send_after(Line.ask, self(), {?MODULE, ask, Ref}),
             does([{ping, ~""}], Line#{heard := false}, S);
         {?MODULE, ask, Ref} -> ended({error, silent}, Line, S);
@@ -1260,6 +1286,7 @@ listen(#{gun := Gun, ref := Ref, monitor := Monitor, heard := IsHeard} = Line, S
 %% The same commands that the server gives to Cowboy
 -spec does([cow_ws:frame()], line(), socket()) -> boolean().
 does([], Line, S) -> listen(Line, S);
+does([{active, Is}, _ | T], Line, S) -> does(T, Line#{listening := Is}, S);
 does(Frames, #{gun := Gun, ref := Ref, monitor := Monitor, sent := Sent0} = Line, S) ->
     gun:ws_send(Gun, Ref, Frames),
     case lists:last(Frames) of

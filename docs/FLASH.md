@@ -190,6 +190,7 @@ conversa.close(_, Id) -> salas:sair(Id, self()).
 | `{close, Estado}`, `{close, Mensagem, Estado}` | Encerra, depois de enviar a mensagem |
 
 - **Quem envia rápido demais espera.** A próxima mensagem só é lida quando o evento anterior termina, e a memória não cresce.
+- **Parar de ouvir:** quando o evento só repassa a mensagem a outro processo, e ele não dá conta, `kylix_flash:pause()` faz o cliente esperar, e `kylix_flash:resume()` volta a ouvir. As duas são chamadas dentro de um evento. O envio continua, e o que já tinha chegado ainda vem.
 - **Recusar:** `f.before` e `-before` rodam antes de a conexão abrir, e podem devolver uma resposta comum, como `{403, ~"não"}`. Nesse caso `close` não é chamada.
 - **Outros sites:** o navegador envia os cookies do usuário também quando a conexão é pedida por uma página de outro site. Por isso só é aceito o `Origin` do próprio endereço. Para aceitar outros, use a opção `origins => [~"https://outro.com"]`, ou `any`. Atrás de um proxy que troca o `Host`, ela também é necessária.
 - **Subprotocolo:** `Req.protocols()` dá os que o cliente oferece. Para escolher um, `f.before` devolve `{ok, Req#{protocol => P}}`.
@@ -238,6 +239,8 @@ A função recebe `path`, `headers`, com os cabeçalhos da resposta do servidor,
 ## O servidor
 
 `kylix_flash:run(Módulo, Opções)` devolve `{ok, Porta}`, e `kylix_flash:stop(Nome)` encerra.
+
+Uma aplicação grande pode ter vários módulos: `kylix_flash:run([api, terminal], Opções)`. É como se tudo estivesse em um só: `-before`, `-after` e `-errorhandler` de um valem para as rotas de todos, e os `before` rodam na ordem da lista. Se dois têm o mesmo `-errorhandler`, vale o primeiro.
 
 | Opção | Efeito |
 |---|---|
