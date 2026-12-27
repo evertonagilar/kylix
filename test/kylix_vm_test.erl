@@ -1430,7 +1430,8 @@ test_quiet_program() ->
     timer:sleep(100),
     Before = Turns(),
     timer:sleep(600),
-    true = Turns() - Before < 30,
+    Woke = Turns() - Before,
+    {true, Woke} = {Woke < 30, Woke},   %% the error shows the number (#140)
     {4, <<>>} = program_end(P),
     Session = fun(Pid) -> {ok, B} = file:read_file("/proc/" ++ Pid ++ "/stat"), lists:nth(4, string:lexemes(lists:last(binary:split(B, <<") ">>)), " ")) end,
     Q = open_port({spawn, "sleep 5"}, []),
