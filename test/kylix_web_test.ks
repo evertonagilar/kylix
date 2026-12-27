@@ -248,6 +248,11 @@ network() -> [
             ok = ssl:send(One, "GET /enter/ana HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"),
             Answer = read(() -> ssl:recv(One, 0, 3000)),
             R = {get_status_of(ssl_get(Connect([]), "/health")), Answer.contains(~"; Secure"), ssl:negotiated_protocol(Two), Plain}, ssl:close(Two), R end) end},
+    {"HTTPS with a key that is in no file", ~"200", fun() ->
+        #{server_config := Server, client_config := Client} = public_key:pkix_test_data(#{server_chain => chain([{extensions, [{'Extension', {2, 5, 29, 17}, false, [{dNSName, "localhost"}]}]}]), client_chain => chain([])}),
+        with(#{tls => maps:with([cert, key, cacerts], maps:from_list(Server))}, fun(Port) ->
+            {ok, S} = ssl:connect("localhost", Port, [binary, {active, false}, {verify, verify_peer}, {cacerts, proplists:get_value(cacerts, Client)}], 5000),
+            get_status_of(ssl_get(S, "/health")) end) end},
     {"a certificate that is not there", {tls, "web/none.pem", enoent}, () -> try kylix_flash:run(kylix_web_test, #{port => 0, tls => #{cert => "web/none.pem", key => "web/key.pem"}}) catch error:E -> E end}].
 
 %% WebSocket, with the frames of cowlib

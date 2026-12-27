@@ -267,7 +267,7 @@ Uma aplicação grande pode ter vários módulos: `kylix_flash:run([api, termina
 | `prefix => "/klink"` | Onde um proxy mostra o site. Todo endereço de `url_for` começa por ele. O pedido pode chegar com o prefixo ou já sem ele |
 | `templates`, `static` | Pastas, no lugar das que o módulo declara |
 | `port`, `ip`, `name` | Padrões: 8080, todos os endereços e `kylix_flash` |
-| `tls => #{cert => Arquivo, key => Arquivo}` | HTTPS, com HTTP/2 para o navegador que o aceitar. O cookie da sessão passa a ser `Secure`. O mapa aceita outras opções do `ssl` |
+| `tls => #{cert => Arquivo, key => Arquivo}` | HTTPS, com HTTP/2 para o navegador que o aceitar. O cookie da sessão passa a ser `Secure`. O mapa aceita outras opções do `ssl`. Se `key` for `{Tipo, Der}`, `cert` e `key` são o conteúdo, e não arquivos |
 | `timeout => Ms` | Responde 503 ao pedido que não teve resposta nesse tempo, e encerra o processo dele. O envio do corpo não conta |
 | `origins => [Origem]` ou `any` | Os outros sites que podem abrir um [WebSocket](#websocket) |
 | `compress => true` | Comprime as mensagens de WebSocket (`permessage-deflate`) com o cliente que aceitar |

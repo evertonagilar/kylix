@@ -1065,7 +1065,7 @@ byte(Digits) safecall -> list_to_integer(Digits, 16).
 %% App is a WSGI application, or a module with routes. Options: those of wsgi/2, and ip, port (8080),
 %% name, environ => a map to add to each Environ, cowboy => options of the protocol, handlers => paths of
 %% Cowboy that come before the application, as the ones of WebSocket: [{Path, Module, State}]. {ok, Port}.
-%% tls => #{cert => File, key => File}, with other options of ssl, makes it HTTPS, and HTTP/2 for who asks for it.
+%% tls => #{cert => File, key => File}, with other options of ssl, makes it HTTPS, and HTTP/2 for who asks for it. Also with cert and key as ssl has them, in memory.
 %% timeout => Milliseconds: 503 to what has no answer until then.
 -spec run(module() | [module()] | application(), options()) -> {ok, inet:port_number()}.
 run(Modules, Options) when is_atom(Modules); is_list(Modules) ->
@@ -1095,10 +1095,12 @@ run(App, Late, Options) ->
     {ok, ranch:get_port(Name)}.
 
 %% ssl would only tell of a missing file in the first connection.
--spec tls(#{cert := file:name_all(), key := file:name_all(), atom() => term()}) -> [{atom(), term()}].
-tls(#{cert := Cert, key := Key} = Tls) ->
+-spec tls(#{atom() => term()}) -> [{atom(), term()}].
+tls(#{cert := Cert, key := Key} = Tls) when not is_tuple(Key) ->
     [case file:read_file(F) of {ok, _} -> ok; {error, E} -> error({tls, F, E}) end || F <- [Cert, Key]],
-    [{certfile, Cert}, {keyfile, Key} | Tls.without([cert, key]).to_list()].
+    [{certfile, Cert}, {keyfile, Key} | Tls.without([cert, key]).to_list()];
+%% The options of ssl, with a key that is in no file.
+tls(Tls) -> maps:to_list(Tls).
 
 -spec stop(Name :: term()) -> ok | {error, not_found}.
 stop(Name) -> cowboy:stop_listener(Name).
