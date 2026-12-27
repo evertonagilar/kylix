@@ -16,6 +16,8 @@ Quatro regras valem para tudo que está aqui:
 | `P.nome`, `Json."nome"` | `map_get(nome, P)`, `map_get(<<"nome"/utf8>>, Json)` |
 | `P?.cidade`, `P.porta ?? 8080` | `undefined` se não houver; um valor padrão |
 | `X in 1..10`, `Papel not in [a, b]` | `(X >= 1 andalso X =< 10)`, `(Papel =/= a andalso Papel =/= b)` |
+| `-type porta() :: u16() where Value > 0.` | `-type porta() :: 1..65535.`, e a conferência dos argumentos das `-spec` que o usam |
+| `X is porta()`, `X is not porta()` | o teste do tipo: `(is_integer(X) andalso X >= 1 andalso X =< 65535)` |
 | `Cond ? A : B` | `case Cond of true -> A; false -> B end` |
 | `f(X, Y ?= 1) -> ...` | `f(X) -> f(X, 1).`, antes de `f/2` |
 | `defer file:close(F), ...` | `try ... after file:close(F) end` |
@@ -384,6 +386,20 @@ escrever(Id) -> <<#pacote{id = Id}/proto>>.        %% um Id que não cabe em 32 
 ```
 
 Os tipos, a ordem dos bytes e os protos de outros módulos estão em [PROTO.md](PROTO.md).
+
+## 9. Tipos com condição: `where` e `is`
+
+```erlang
+-type porta() :: u16() where Value in 1..65535.
+
+-spec abrir(porta()) -> ok.
+abrir(Porta) -> ...                       %% abrir(0) para na entrada e diz por quê
+
+config(P) when P is porta() -> {ok, P};
+config(_) -> {error, porta_invalida}.
+```
+
+Um valor constante errado é avisado ao compilar, e os outros são conferidos na entrada da função. O guia está em [REFINAMENTOS.md](REFINAMENTOS.md).
 
 ## Quanto custa
 

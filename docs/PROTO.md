@@ -77,6 +77,8 @@ Para usar os protos de outro módulo:
 
 O módulo é procurado na pasta do arquivo e depois entre os instalados. Se um proto contém o de outro módulo, declare os dois. Os valores padrão deles não podem ter macros.
 
+Um campo pode ter um tipo com condição, como `bits(4) where Value === 4`. A largura é a do tipo base, e a leitura não confere a condição: veja [REFINAMENTOS.md](REFINAMENTOS.md#com--proto).
+
 ### O que não dá
 
 - `<<P:p/proto>> = B` precisa ter algo depois dele no mesmo corpo, porque `P` é criado em seguida.

@@ -259,6 +259,8 @@ total(Ps)   -> Ps.map(P -> P.valor ?? 0).sum().                    %% '.sum'('.m
 caros(Ps)   -> [from P in Ps where P.valor > 9 select P.nome].     %% [map_get(nome, P) || P <- Ps, ...]
 ```
 
+Um `-type` pode ter uma condição, `where`, e a tradução a transforma em testes: guardas, funções e uma cláusula na entrada de quem a pede na `-spec`. É a parte maior do arquivo, e está explicada em [REFINAMENTOS.md](REFINAMENTOS.md#como-foi-feito).
+
 É o formato indicado para programas novos. O `.erl` serve para o que também é desenvolvido fora do Kylix, e os dois podem estar no mesmo programa.
 
 O compilador não conhece nada disso. O `lib/kylix_ks.ks` transforma o texto em Erlang comum **antes** de qualquer compilador o ler:
@@ -1199,6 +1201,7 @@ make stage3
 | `make test-reconcile` | O `kylix_reconcile`: uma regra por teste, e mil chaves com falhas ao acaso, no Kylix e no Erlang oficial ([RECONCILE.md](RECONCILE.md)) |
 | `make test-events` | O `kylix_events` e os canais de um plano: erros separados, fim da entrada, terminal, pausa ([EVENTOS.md](EVENTOS.md)) |
 | `make test-stream` | O `kylix_stream`: pedidos, passos, fontes, perdas, falhas e o que fica aberto, no Kylix e no Erlang oficial ([STREAM.md](STREAM.md)) |
+| `make test-refine` | Os tipos com `where`: 45 tipos contra funções de referência, no corpo e em guardas, os argumentos das `-spec` e os erros, no Kylix e no Erlang oficial ([REFINAMENTOS.md](REFINAMENTOS.md)) |
 | `make test-proto` | O `-proto`: bytes de protocolos reais, limites, erros e formatos sorteados, no Kylix e no Erlang oficial ([PROTO.md](PROTO.md)) |
 | `make test-types` | Os erros de tipo, os avisos de desempenho e os demais avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)). Também exige que toda função de `src/` tenha `-spec` e a cumpra |
 | `make test-jit` | As suítes de compatibilidade, BIFs, fuzz, rede e projetos com código de máquina para tudo (seção 7.6). Fica fora do `make test`, que já usa o JIT no modo normal |

@@ -17,6 +17,8 @@
 %%%   f(X) safecall -> ...                {ok, Value} or {error, Reason}, and never an exception
 %%%   index(Req) get "/" -> ...            -route({"/", [get], index}). and the function
 %%%   <<#packet{id = Id}/proto, T/binary>>  the fields of a -proto(packet, {id :: u32(), ...})
+%%%   -type t() :: T where Value > 0.      a type with a test, that a -spec asks of the arguments
+%%%   X is port()   X is not port()       whether a value is of a type
 %%%   grammar ... end.                    -grammar(...) of kylix_grammar
 %%%
 %%% It becomes Erlang, that any Erlang/OTP 27 or later compiles. Only these
@@ -59,19 +61,34 @@ file(File) ->
 
 -spec string(string(), file:filename()) -> result().
 string(Text, File) ->
+    forget(),
+    try translated(Text, File) after forget() end.
+
+-spec translated(string(), file:filename()) -> result().
+translated(Text, File) ->
     case scan(grammar(Text)) of
         {ok, Tokens} ->
             try
                 Trees = [tree(F) || F <- forms(Tokens, [])],
                 Routed = routes(Trees),
                 IsWeb = Routed !== Trees orelse Trees.any(F -> case attribute(F) of {route, _, _, _} -> true; _ -> false end),
-                Forms = lists:append([[safecall(D) || D <- defaults(F)] || F <- protos(Routed, File)]),
+                Dir = filename:dirname(File),
+                memory(dir, fun() -> Dir end),
+                memory(own, fun() -> Routed end),
+                Plain = [erlang_type(F) || F <- protos(Routed, File)],
+                %% The last one is the function, and the others are of its ?=.
+                Made = [{I > 1, is_safe(D), safecall(D)} || F <- Plain, {I, D} <- lists:reverse(lists:enumerate(lists:reverse(defaults(F))))],
+                Forms = [F || {_, _, F} <- Made],
                 once(Forms),
+                {Checked, Asked} = checked(Made, Plain, Trees.any(F -> case attribute(F) of {check_results, _, G, _} -> value(G); _ -> false end)),
                 %% A module with routes has what the request and the answer of kylix_flash do.
                 {Type, Exports} = own_type(Forms),
-                S0 = #{used => [], next => 1, params => [], define => false, functions => maps:without(Exports, functions(Forms)),
+                S0 = #{used => Asked, next => 1, params => [], define => false, functions => maps:without(Exports, functions(Forms)),
                     helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms]) ++ [type_helper(M, filename:dirname(File), {1, 1}) || IsWeb, M <- [kylix_request, kylix_response]]},
-                {Code, #{used := Used}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- grammar_transform(Forms)]),
+                Last = grammar_transform(Checked),
+                {Code0, #{used := Used}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- Last]),
+                About = about_types(Trees, Used),
+                Code = [case attribute(F) of {module, _, _, _} -> [Before, After] = string:split(C, ".", trailing), [Before, About, ".", After]; _ -> C end || {F, C} <- lists:zip(Last, Code0)],
                 First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, File]),
                 {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
             catch throw:{?MODULE, {L, C}, Why} -> {error, {L, C, lists:flatten(Why)}}
@@ -171,6 +188,9 @@ tree([{'.', _} = D, K | T], Acc, Stack) when element(1, K) !== '(' -> tree(T, [K
 tree([{A, At}, {B, _} | T], Acc, Stack) when A === '!', B === '=='; A === '!', B === '=' -> tree(T, [token('=/=', erl_anno:location(At)) | Acc], Stack);
 tree([{'==', At}, {'=', _} | T], Acc, Stack) -> tree(T, [token('=:=', erl_anno:location(At)) | Acc], Stack);
 tree([{'..', At}, {'<', _} | T], Acc, Stack) -> tree(T, [token('..<', erl_anno:location(At)) | Acc], Stack);
+%% X is fun(() -> any()): a type, and the end after it is of another fun.
+tree([{'fun', _} = H, Open | T], [{white_space, _, _}, {atom, _, is} | _] = Acc, Stack) -> tree([Open | T], [H | Acc], Stack);
+tree([{'fun', _} = H, Open | T], [{white_space, _, _}, {'not', _}, {white_space, _, _}, {atom, _, is} | _] = Acc, Stack) -> tree([Open | T], [H | Acc], Stack);
 tree([H | T], Acc, Stack) ->
     case kind(H, T) of
         open -> tree(T, [], [{H, Acc} | Stack]);
@@ -232,10 +252,12 @@ strip(Es) -> skip(skip(Es).reverse()).reverse().
 -spec text(element()) -> code().
 text({group, Open, Inside, Close}) -> [text(Open), [text(E) || E <- Inside], text(Close)];
 text({raw, Text}) -> Text;
+text({is, _, Not, _, _, X, Type}) -> [[text(E) || E <- X], " is ", [["not "] || Not], [text(E) || E <- Type]];
 text(Token) -> case erl_scan:text(Token) of undefined -> ""; Text -> Text end.
 
 -spec place(element()) -> place().
 place({group, Open, _, _}) -> erl_scan:location(Open);
+place({is, At, _, _, _, _, _}) -> At;
 place(Token) -> erl_scan:location(Token).
 
 -spec use(Function :: term(), state()) -> state().
@@ -558,7 +580,7 @@ own_types(Form) ->
     case skip(Form) of
         [{'-', _}, {atom, _, K}, _ | T] when K in [type, opaque, nominal] ->
             case skip(T) of
-                [{atom, _, N}, {group, _, Args, _} | T1] -> [{{N, count(Args)}, plain(lists:droplast(T1))}];
+                [{atom, _, N}, {group, _, Args, _} | T1] -> [{{N, count(Args)}, plain(element(1, where(lists:droplast(T1), [])))}];
                 _ -> []
             end;
         _ -> []
@@ -686,13 +708,19 @@ fields(P, Known, At) -> case Known of #{P := Fields} -> Fields; _ -> fail(At, "t
 -spec proto_record(element(), [{{atom(), arity()}, [element()]}]) -> [element()].
 proto_record({group, _, Inside, _} = G, Own) ->
     {_, Made} = declared(G, Own),
+    #{types := Types} = types_in(self),
+    Refined = #{K => true || K := {_, _, Where} <- Types, Where !== none},
     [NamePart, FieldsPart | _] = commas(Inside, []),
     {Space, [{group, _, Fields, _} | _]} = lists:splitwith(fun is_space/1, FieldsPart),
     {Code, _} = lists:mapfoldl(fun
         ({Field, {'_', _, _}}, Comma) -> {[newlines(Field)], Comma};
         ({Field, {_, _, Layout}}, Comma) ->
             {Left, Right} = lists:splitwith(X -> element(1, X) !== '::', Field),
-            {[{raw, Comma} | Left] ++ [{raw, [":: ", type_text(Layout)]}, newlines(Right)], ","}
+            Type = case plain(Right) of
+                [_, {atom, _, N}, {'(', _}, {')', _}] when is_map_key({N, 0}, Refined) -> text_of(Right);
+                _ -> [":: ", type_text(Layout), newline_text(Right)]
+            end,
+            {[{raw, Comma} | Left] ++ [{raw, Type}], ","}
     end, "", lists:zip(commas(Fields, []), Made)),
     Head = [{raw, "-record("} | NamePart] ++ [{raw, ","} | Space] ++ [{raw, "{"} | lists:append(Code)] ++ [{raw, "})"}],
     Lost = lines(lists:flatten(text(G))) - lines(lists:flatten([text(E) || E <- Head])),
@@ -707,7 +735,10 @@ record_text({Name, Fields}) ->
 about({Name, _} = P) -> [". -compile({nowarn_unused_record, ", atom(Name), "}). -kylix_proto(", io_lib:format("~0tp", [P]), ")"].
 
 -spec newlines([element()]) -> element().
-newlines(Es) -> {white_space, erl_anno:set_text(lists:duplicate(lines(lists:flatten([text(E) || E <- Es])), $\n), erl_anno:new({1, 1})), ""}.
+newlines(Es) -> {white_space, erl_anno:set_text(newline_text(Es), erl_anno:new({1, 1})), ""}.
+
+-spec newline_text([element()]) -> string().
+newline_text(Es) -> lists:duplicate(lines(text_of(Es)), $\n).
 
 %% -use_proto([a, b]): the protos of a.ks, beside this file, or of an installed module.
 -spec used_protos(element(), file:filename()) -> [{atom(), [{atom(), none | string(), layout()}]}].
@@ -1102,6 +1133,1052 @@ sized(Value, Layout, At) ->
     end.
 
 %% -------------------------------------------------------------------
+%% -type port() :: u16() where Value in 1..65535.   X is port()   X is not port()
+%%
+%% A type becomes a shape: what is written, without variables, and with the
+%% module of each name. From it come the Erlang of -type, the test of a guard,
+%% '~is T', and '~type T', that says where the value is wrong. The names have
+%% the type inside, so each function is made once, and a type that contains
+%% itself is a function that calls itself.
+%%
+%% What is known of the modules stays in the process dictionary while a file
+%% is translated: it is only a memory of what was read.
+%% -------------------------------------------------------------------
+
+-type shape() :: any | none | {value, atom() | integer()} | {range, integer(), integer()} | {basic, atom()} | {bits, non_neg_integer(), non_neg_integer()}
+    | {list | nonempty, shape()} | {tuple, [shape()]} | {map, [{must | may, shape(), shape()}]} | {record, module() | self, atom(), [{atom(), shape()}]}
+    | {'fun', arity()} | {union, [shape()]} | {named, module() | self, atom(), [shape()]} | {unknown, string()}.
+%% An expression of a guard, as erl_parse gives it, or a boolean.
+-type expr() :: tuple() | boolean().
+%% The types of a module. The text has no macros. Where: the predicate as it is in the .ks, or made already.
+-type about_types() :: #{types := #{{atom(), arity()} => {[atom()], Base :: string() | tuple(), Where :: none | {string(), [element()] | made, place()}}},
+    records := #{atom() => [{atom(), string() | tuple()}]}, public := [{atom(), arity()}]}.
+%% Of a type with where: what it adds to its base, whether it never fails in a guard, and what was written.
+-type predicate() :: none | {expr(), Total :: boolean(), string()}.
+
+-define(VALUE, {var, 0, 'Value'}).
+-define(OPPOSITE, #{'=:=' => '=/=', '=/=' => '=:=', '==' => '/=', '/=' => '==', '<' => '>=', '>=' => '<', '>' => '=<', '=<' => '>'}).
+%% More tests than this are left to a function.
+-define(GUARD_SIZE, 300).
+
+-spec memory(term(), fun(() -> T)) -> T.
+memory(Key, F) ->
+    case get({?MODULE, Key}) of
+        {value, V} -> V;
+        undefined -> V = F(), put({?MODULE, Key}, {value, V}), V
+    end.
+
+-spec forget() -> ok.
+forget() -> [erase(K) || {{?MODULE, _} = K, _} <- get()], ok.
+
+%% -type name(Vars) :: Base where Predicate.
+-spec type_form([element()]) -> none | {Head :: [element()], Name :: atom(), Vars :: [atom()], Base :: [element()], none | {place(), [element()]}, Dot :: element()}.
+type_form(Form) ->
+    case skip(Form) of
+        [{'-', _}, {atom, _, K}, _ | H] when K in [type, opaque, nominal] ->
+            case {skip(H), lists:splitwith(E -> element(1, E) !== '::', Form)} of
+                {[{atom, _, N}, {group, {'(', _}, Args, _} | _], {Head, [Sign | T1]}} ->
+                    {Base, Where} = where(lists:droplast(T1), []),
+                    {Head ++ [Sign], N, [V || {var, _, V} <- Args], Base, Where, lists:last(T1)};
+                _ -> none
+            end;
+        _ -> none
+    end.
+
+-spec where([element()], Acc :: [element()]) -> {[element()], none | {place(), [element()]}}.
+where([{atom, _, where} = E | T], Acc) ->
+    case skip(Acc) of
+        [Last | _] -> ends(Last) ? {Acc.reverse(), {place(E), T}} : where(T, [E | Acc]);
+        [] -> where(T, [E | Acc])
+    end;
+where([E | T], Acc) -> where(T, [E | Acc]);
+where([], Acc) -> {Acc.reverse(), none}.
+
+%% What the source of a module says about its types.
+-spec types_of([[element()]], file:filename()) -> about_types().
+types_of(Forms0, Dir) ->
+    Forms = Forms0 ++ included(Forms0, Dir),
+    Macros = #{N => V || F <- Forms, {define, _, {group, _, Inside, _}, _} <- [attribute(F)], [{K, _, N}, {',', _} | V] <- [skip(Inside)], K === var orelse K === atom},
+    Text = fun(Es) -> text_of(expand_macros(Es, Macros, 9)) end,
+    Types = [{{N, length(Vars)}, {Vars, string:trim(Text(Base)), case Where of none -> none; {At, P} -> {string:trim(one_line(P)), expand_macros(P, Macros, 9), At} end}} || F <- Forms, {_, N, Vars, Base, Where, _} <- [type_form(F)]],
+    Records = [{N, [typed_field(Field, Text) || Field <- commas(Fields, []), Es <- [strip(Field)], Es !== [], element(1, hd(Es)) !== var]}
+        || F <- Forms, {K, _, {group, _, Inside, _}, _} <- [attribute(F)], K === record orelse K === proto,
+           [{atom, _, N} | T] <- [skip(Inside)], [{',', _} | T1] <- [skip(T)], [{group, {'{', _}, Fields, _} | _] <- [skip(T1)]],
+    #{types => maps:from_list(Types.reverse()), records => maps:from_list(Records),
+      public => lists:append([names(plain([G])) || F <- Forms, {export_type, _, G, _} <- [attribute(F)]])}.
+
+-spec typed_field([element()], fun(([element()]) -> string())) -> {atom(), string()}.
+typed_field(Field, Text) ->
+    {[{atom, _, N} | _], Type} = lists:splitwith(E -> element(1, E) !== '::', strip(Field)),
+    {N, case Type of [] -> "any()"; [_ | T] -> Text(T) end}.
+
+-spec expand_macros([element()], #{atom() => [element()]}, Levels :: integer()) -> [element()].
+expand_macros([{'?', _}, {_, _, N} | T], Macros, Levels) when is_map_key(N, Macros), Levels > 0 ->
+    [{raw, "("} | expand_macros(map_get(N, Macros), Macros, Levels - 1)] ++ [{raw, ")"} | expand_macros(T, Macros, Levels)];
+expand_macros([{group, O, Inside, C} | T], Macros, Levels) -> [{group, O, expand_macros(Inside, Macros, Levels), C} | expand_macros(T, Macros, Levels)];
+expand_macros([E | T], Macros, Levels) -> [E | expand_macros(T, Macros, Levels)];
+expand_macros([], _, _) -> [].
+
+%% The forms of the .hrl: only what they have for types is used.
+-spec included([[element()]], file:filename()) -> [[element()]].
+included(Forms, Dir) ->
+    lists:append([begin
+        Library = case {K, filename:split(Name)} of
+            {include_lib, [App | Rest]} -> case code:lib_dir(list_to_atom(App)) of L when is_list(L) -> [filename:join([L | Rest])]; _ -> [] end;
+            _ -> []
+        end,
+        case [P1 || P1 <- [filename:join([Dir | P]) || P <- [[Name], ["..", "include", Name], ["include", Name]]] ++ Library, filelib:is_regular(P1)] of
+            [Found | _] -> Inner = source(Found), Inner ++ included(Inner, filename:dirname(Found));
+            [] -> []
+        end
+    end || Form <- Forms, {K, _, {group, _, Inside, _}, _} <- [attribute(Form)], K === include orelse K === include_lib, [{string, _, Name}] <- [strip(Inside)]]).
+
+-spec source(file:filename()) -> [[element()]].
+source(File) ->
+    maybe
+        {ok, B} ?= file:read_file(File),
+        Text = unicode:characters_to_list(B),
+        true ?= is_list(Text),
+        {ok, Tokens} ?= scan(grammar(Text)),
+        [tree(F) || F <- forms(Tokens, [])]
+    else
+        _ -> []
+    end.
+
+%% A module of the program: M.ks beside this file, or the .beam that is there.
+-spec types_in(module() | self) -> about_types() | none.
+types_in(M) ->
+    memory({types, M}, fun() ->
+        Dir = memory(dir, fun() -> "." end),
+        case M !== self andalso [F || E <- [".ks", ".erl"], F <- [filename:join(Dir, atom_to_list(M) ++ E)], filelib:is_regular(F)] of
+            false -> types_of(memory(own, fun() -> [] end), Dir);
+            [File | _] -> types_of(source(File), Dir);
+            [] -> try types_of_beam(M) catch error:_ -> none end
+        end
+    end).
+
+-spec types_of_beam(module()) -> about_types().
+types_of_beam(M) ->
+    Path = case code:which(M) of preloaded -> filename:join([code:lib_dir(erts), "ebin", atom_to_list(M) ++ ".beam"]); P when is_list(P) -> P end,
+    {ok, {M, [{"KSpc", Kept}, {abstract_code, Code}, {attributes, As}]}} = beam_lib:chunks(Path, ["KSpc", abstract_code, attributes], [allow_missing_chunks]),
+    Forms = case {Kept, Code} of {B, _} when is_binary(B) -> binary_to_term(B); {_, {_, Fs}} -> Fs; _ -> [] end,
+    Types = #{{N, length(Vars)} => {[V || {var, _, V} <- Vars], T, none} || {attribute, _, K, {N, T, Vars}} <- Forms, K === type orelse K === opaque orelse K === nominal},
+    Refined = #{{N, length(Vars)} => {Vars, Base, {Text, made, P}} || {kylix_type, L} <- As, {N, Vars, Base, P, Text} <- L},
+    #{types => maps:merge(Types, Refined), public => lists:append([L || {attribute, _, export_type, L} <- Forms]),
+      records => #{N => [case F of {typed_record_field, F1, T} -> {element(3, element(3, F1)), T}; _ -> {element(3, element(3, F)), "any()"} end || F <- Fields] || {attribute, _, record, {N, Fields}} <- Forms}}.
+
+%% The text of a type as a shape. What is not known is one, and so a specification with it is only not checked there.
+-spec shape(string() | tuple(), {module() | self, #{atom() => shape()}}) -> shape().
+shape(T, C) when is_tuple(T) -> shaped(T, C);
+shape(Text, C) ->
+    maybe
+        {ok, Tokens, _} ?= erl_scan:string("-type t() :: " ++ lists:flatten(Text) ++ "."),
+        {ok, {attribute, _, type, {_, T, _}}} ?= erl_parse:parse_form(Tokens),
+        shaped(T, C)
+    else
+        _ -> {unknown, string:trim(lists:flatten(Text))}
+    end.
+
+-spec shaped(tuple(), {module() | self, #{atom() => shape()}}) -> shape().
+shaped({ann_type, _, [_, T]}, C) -> shaped(T, C);
+shaped({paren_type, _, [T]}, C) -> shaped(T, C);
+shaped({var, _, V}, {_, Vars}) -> maps:get(V, Vars, any);
+shaped({K, _, V}, _) when K in [atom, integer, char] -> {value, V};
+shaped({op, _, _, _} = E, _) -> {value, integer_of(E)};
+shaped({op, _, _, _, _} = E, _) -> {value, integer_of(E)};
+shaped({type, _, union, Ts}, C) -> {union, Ts.flatmap(T -> case shaped(T, C) of {union, L} -> L; S -> [S] end)};
+shaped({type, _, tuple, any}, _) -> {basic, tuple};
+shaped({type, _, tuple, Ts}, C) -> {tuple, [shaped(T, C) || T <- Ts]};
+shaped({type, _, record, [{atom, _, N} | Given]}, {M, _} = C) -> {record, M, N, [{F, shaped(T, C)} || {type, _, field_type, [{atom, _, F}, T]} <- Given]};
+shaped({type, _, map, any}, _) -> {basic, map};
+shaped({type, _, map, Ps}, C) -> {map, [{K === map_field_exact ? must : may, shaped(A, C), shaped(B, C)} || {type, _, K, [A, B]} <- Ps]};
+shaped({type, _, 'fun', [{type, _, product, As}, _]}, _) -> {'fun', length(As)};
+shaped({type, _, F, _}, _) when F === 'fun'; F === function -> {basic, function};
+shaped({type, _, binary, [B, U]}, _) -> {bits, integer_of(B), integer_of(U)};
+shaped({type, _, range, [A, B]}, _) -> {range, integer_of(A), integer_of(B)};
+shaped({remote_type, _, [{atom, _, M}, {atom, _, N}, As]}, {From, _} = C) ->
+    T = {named, M, N, [shaped(A, C) || A <- As]},
+    case From !== M andalso types_in(M) of
+        #{types := Types, public := Public} when is_map_key({N, length(As)}, Types) ->
+            {N, length(As)} in Public ? T : {unknown, show(T) ++ ", that is not in -export_type"};
+        _ -> T
+    end;
+shaped({K, _, N, As}, {M, _} = C) when K === type; K === user_type ->
+    Args = [shaped(A, C) || A <- As],
+    Key = {N, length(As)},
+    case M !== erlang andalso types_in(M) of
+        #{types := #{Key := _}} -> {named, M, N, Args};
+        _ when K === type -> builtin(N, Args);
+        _ ->
+            case number_layout(N, As, big) of
+                {uint, Bits, _} -> {range, 0, 1 bsl Bits - 1};
+                {int, Bits, _} -> {range, -(1 bsl (Bits - 1)), 1 bsl (Bits - 1) - 1};
+                {float, _, _} -> {basic, float};
+                none -> {unknown, lists:flatten(io_lib:format("~ts/~w", [atom(N), length(As)]))}
+            end
+    end;
+shaped(_, _) -> any.
+
+-spec integer_of(tuple()) -> integer().
+integer_of(E) -> {_, _, N} = erl_eval:partial_eval(E), N.
+
+-spec builtin(atom(), [shape()]) -> shape().
+builtin(list, [T]) -> {list, T};
+builtin(nonempty_list, [T]) -> {nonempty, T};
+builtin(N, [_, _]) when N === maybe_improper_list -> {basic, list};
+builtin(_, [_, _]) -> {nonempty, any};
+builtin(N, []) ->
+    case N of
+        _ when N in [any, term, dynamic] -> any;
+        _ when N in [none, no_return] -> none;
+        _ when N in [module, node] -> {basic, atom};
+        _ when N in [byte, arity] -> {range, 0, 255};
+        char -> {range, 0, 16#10FFFF};
+        nil -> {value, []};
+        maybe_improper_list -> {basic, list};
+        nonempty_list -> {nonempty, any};
+        nonempty_maybe_improper_list -> {nonempty, any};
+        string -> {list, {range, 0, 16#10FFFF}};
+        nonempty_string -> {nonempty, {range, 0, 16#10FFFF}};
+        iodata -> {union, [{basic, binary}, {basic, iolist}]};
+        timeout -> {union, [{value, infinity}, {basic, non_neg_integer}]};
+        mfa -> {tuple, [{basic, atom}, {basic, atom}, {range, 0, 255}]};
+        _ -> {basic, N}
+    end;
+builtin(N, _) -> {unknown, atom_to_list(N)}.
+
+%% What a name stands for.
+-spec meaning(shape()) -> {shape(), predicate()}.
+meaning({named, M, N, Args} = T) ->
+    memory({meaning, T}, fun() ->
+        Key = {N, length(Args)},
+        case types_in(M) of
+            #{types := #{Key := {Vars, Base, Where}}} ->
+                S = shape(Base, {M, maps:from_list(lists:zip(Vars, Args))}),
+                {S, Where === none ? none : predicate(Where, S, T)};
+            _ -> {{unknown, show(T)}, none}
+        end
+    end).
+
+%% The names inside, with what they stand for.
+-spec reach([shape()], #{shape() => term()}) -> #{shape() => {shape(), predicate()}}.
+reach([{named, _, _, _} = T | Ts], Seen) when is_map_key(T, Seen) -> reach(Ts, Seen);
+reach([{named, _, _, Args} = T | Ts], Seen) ->
+    map_size(Seen) < 1000 orelse fail({1, 1}, "the type ~ts never ends: each time it has another one inside", [show(T)]),
+    {Base, _} = Meaning = meaning(T),
+    reach([Base | Args ++ Ts], Seen#{T => Meaning});
+reach([{unknown, _} = T | Ts], Seen) -> reach(Ts, Seen#{T => {T, none}});
+reach([{record, _, _, _} = T | Ts], Seen) when not is_map_key(T, Seen) ->
+    case fields_of(T) of
+        none -> reach(Ts, Seen#{T => {{unknown, "the record " ++ show(T)}, none}});
+        Fields -> reach([S || {_, S} <- Fields] ++ Ts, Seen#{T => {T, none}})
+    end;
+reach([{K, T} | Ts], Seen) when K === list; K === nonempty -> reach([T | Ts], Seen);
+reach([{K, L} | Ts], Seen) when K === tuple; K === union -> reach(L ++ Ts, Seen);
+reach([{map, Ps} | Ts], Seen) -> reach([S || {_, A, B} <- Ps, S <- [A, B]] ++ Ts, Seen);
+reach([_ | Ts], Seen) -> reach(Ts, Seen);
+reach([], Seen) -> Seen.
+
+-spec is_refined(shape()) -> boolean().
+is_refined(T) -> [P || {_, P} <- maps:values(reach([T], #{})), P !== none] !== [].
+
+-spec fields_of(shape()) -> none | [{atom(), shape()}].
+fields_of({record, M, N, Given}) ->
+    case types_in(M) of
+        #{records := #{N := Fields}} -> [{F, case lists:keyfind(F, 1, Given) of {_, S} -> S; false -> shape(T, {M, #{}}) end} || {F, T} <- Fields];
+        _ -> none
+    end.
+
+%% As it is written, and in one line.
+-spec show(shape()) -> string().
+show(T) -> lists:flatten(shown(T)).
+
+-spec shown(shape()) -> code().
+shown(any) -> "any()";
+shown(none) -> "none()";
+shown({value, V}) -> io_lib:format("~0tp", [V]);
+shown({range, 0, 16#10FFFF}) -> "char()";
+shown({range, A, B}) -> io_lib:format("~w..~w", [A, B]);
+shown({basic, N}) -> [atom(N), "()"];
+shown({bits, B, U}) -> io_lib:format("<<_:~w, _:_*~w>>", [B, U]);
+shown({list, T}) -> ["[", shown(T), "]"];
+shown({nonempty, T}) -> ["[", shown(T), ", ...]"];
+shown({tuple, Ts}) -> ["{", lists:join(", ", [shown(T) || T <- Ts]), "}"];
+shown({map, Ps}) -> ["#{", lists:join(", ", [[shown(A), K === must ? " := " : " => ", shown(B)] || {K, A, B} <- Ps]), "}"];
+shown({record, M, N, Given}) -> [[[atom(M), ":"] || M !== self], "#", atom(N), "{", lists:join(", ", [[atom(F), " :: ", shown(T)] || {F, T} <- Given]), "}"];
+shown({'fun', N}) -> ["fun((", lists:join(", ", lists:duplicate(N, "_")), ") -> any())"];
+shown({union, Ts}) -> lists:join(" | ", [shown(T) || T <- Ts]);
+shown({named, M, N, Args}) -> [[[atom(M), ":"] || M !== self], atom(N), "(", lists:join(", ", [shown(T) || T <- Args]), ")"];
+shown({unknown, Text}) -> Text.
+
+%% -------------------------------------------------------------------
+%% The predicate of a type
+%%
+%% In a guard, what fails makes all of it fail; and not (...) of a guard that
+%% failed is no guard that passed. So each part that may fail has before it
+%% what it needs: byte_size(V) =:= 6 is is_bitstring(V) andalso ..., and a
+%% part that can not be evaluated is false. What has no such test, as the
+%% length of a list with another end, is told as not total.
+%% -------------------------------------------------------------------
+
+-spec predicate({string(), [element()] | made, place() | string()}, shape(), shape()) -> predicate().
+predicate({Text, made, Code}, Base, _) -> {E, Total} = total(expression_of(Code, {1, 1}), true, Base, {1, 1}), {E, Total, Text};
+predicate({Text, Tokens, At}, Base, T) ->
+    get({?MODULE, {making, T}}) === undefined orelse fail(At, "the predicate of ~ts asks for ~ts itself", [show(T), show(T)]),
+    put({?MODULE, {making, T}}, true),
+    skip(Tokens) !== [] orelse fail(At, "there is nothing after where", []),
+    {E, Total} = total(written(Tokens, At), true, Base, At),
+    erase({?MODULE, {making, T}}),
+    {E, Total, Text}.
+
+%% The Erlang of a predicate, with its variable Value.
+-spec written([element()], place()) -> expr().
+written(Tokens, At) ->
+    {Code, _} = walk(level(Tokens, true, code), #{used => [], next => 1, params => [], define => false, functions => #{}, helpers => []}),
+    expression_of(Code, At).
+
+-spec expression_of(code(), place()) -> expr().
+expression_of(Code, At) ->
+    maybe
+        {ok, Tokens, _} ?= erl_scan:string(unicode:characters_to_list([Code, "."])),
+        {ok, [E]} ?= erl_parse:parse_exprs(Tokens),
+        [fail(At, "the predicate of a type has only the variable Value, and not ~ts", [V]) || {var, _, V} <- Tokens, V !== 'Value'],
+        E
+    else
+        _ -> fail(At, "the predicate of a type is one expression, of those that a guard has: Value in 1..100", [])
+    end.
+
+-spec also(expr(), expr()) -> expr().
+also(true, E) -> E;
+also(E, true) -> E;
+also(false, _) -> false;
+also(_, false) -> false;
+also({op, _, 'andalso', A, B}, C) -> {op, 0, 'andalso', A, also(B, C)};
+also(A, B) -> {op, 0, 'andalso', A, B}.
+
+-spec either(expr(), expr()) -> expr().
+either(false, E) -> E;
+either(E, false) -> E;
+either(true, _) -> true;
+either(_, true) -> true;
+either(A, B) -> {op, 0, 'orelse', A, B}.
+
+%% The opposite of an expression that never fails. A guard with not (... andalso ...) takes twice the time.
+-spec opposite(expr()) -> expr().
+opposite(E) when is_boolean(E) -> not E;
+opposite({op, _, 'andalso', A, B}) -> either(opposite(A), opposite(B));
+opposite({op, _, 'orelse', A, B}) -> also(opposite(A), opposite(B));
+opposite({op, _, 'not', E}) -> E;
+opposite({op, L, Op, A, B}) when is_map_key(Op, ?OPPOSITE) -> {op, L, map_get(Op, ?OPPOSITE), A, B};
+opposite(E) -> {op, 0, 'not', E}.
+
+-spec bif(atom(), [expr()]) -> expr().
+bif(F, Args) -> {call, 0, {atom, 0, F}, Args}.
+
+-spec op(atom(), expr(), expr()) -> expr().
+op(Op, A, B) -> {op, 0, Op, A, B}.
+
+-spec int(integer()) -> expr().
+int(N) -> N < 0 ? {op, 0, '-', {integer, 0, -N}} : {integer, 0, N}.
+
+%% The expression, or its opposite, that is false where it can not be evaluated.
+-spec total(expr(), Wanted :: boolean(), shape(), place()) -> {expr(), Total :: boolean()}.
+total({op, _, 'not', E}, Wanted, Base, At) -> total(E, not Wanted, Base, At);
+total({op, _, Op, A, B}, Wanted, Base, At) when Op in ['andalso', 'orelse', 'and', 'or'] ->
+    {A1, T1} = total(A, Wanted, Base, At),
+    {B1, T2} = total(B, Wanted, Base, At),
+    Both = (Op === 'andalso' orelse Op === 'and') === Wanted,
+    {Both ? also(A1, B1) : either(A1, B1), T1 andalso T2};
+total({atom, _, V}, Wanted, _, _) when is_boolean(V) -> {V === Wanted, true};
+total({op, L, Op, A, B}, Wanted, Base, At) when Op in ['=:=', '=/=', '==', '/=', '<', '>', '=<', '>='] ->
+    {A1, _, Needs1, T1} = part(A, Base, At),
+    {B1, _, Needs2, T2} = part(B, Base, At),
+    Op1 = case Wanted of
+        true -> Op;
+        false -> map_get(Op, ?OPPOSITE)
+    end,
+    {also(Needs1, also(Needs2, {op, L, Op1, A1, B1})), T1 andalso T2};
+total(E, Wanted, Base, At) ->
+    {E1, Shape, Needs, T} = part(E, Base, At),
+    {also(Needs, case {Shape, Wanted} of {{basic, boolean}, true} -> E1; {{basic, boolean}, false} -> {op, 0, 'not', E1}; _ -> op('=:=', E1, {atom, 0, Wanted}) end), T}.
+
+%% {Expression, what it gives, what must be true before it, whether this is enough}
+-spec part(expr(), shape(), place()) -> {expr(), shape(), Needs :: expr(), Total :: boolean()}.
+part({var, _, 'Value'} = E, Base, _) -> {E, Base, true, true};
+part({K, _, V} = E, _, _) when K === integer; K === char; K === atom -> {E, {value, V}, true, true};
+part({float, _, _} = E, _, _) -> {E, {basic, float}, true, true};
+part({string, _, _} = E, _, _) -> {E, {basic, list}, true, true};
+part({nil, _} = E, _, _) -> {E, {value, []}, true, true};
+part({bin, _, _} = E, _, At) ->
+    try erl_parse:normalise(E) of _ -> {E, {basic, binary}, true, true} catch _:_ -> fail(At, "a binary in a predicate has only what is constant", []) end;
+part({cons, L, H, T}, Base, At) -> {[H1, T1], Needs, Total} = parts([H, T], Base, At), {{cons, L, H1, T1}, {basic, list}, Needs, Total};
+part({tuple, L, Es}, Base, At) -> {Es1, Needs, Total} = parts(Es, Base, At), {{tuple, L, Es1}, {basic, tuple}, Needs, Total};
+part({record_field, _, E, N, {atom, _, F}}, Base, At) ->
+    {E1, Shape, Needs, Total} = part(E, Base, At),
+    Record = case real(Shape) of {record, _, N, _} = R -> R; _ -> {record, self, N, []} end,
+    Fields = fields_of(Record),
+    is_list(Fields) orelse fail(At, "there is no record ~ts here", [atom(N)]),
+    case [{I, S} || {I, {F1, S}} <- lists:enumerate(2, Fields), F1 === F] of
+        [{I, S}] ->
+            {Is, _, _} = real(Shape) === Record ? {true, true, true} : tag(Record, E1),
+            {bif(element, [int(I), E1]), S, also(Needs, Is), Total};
+        [] -> fail(At, "the record ~ts has no field ~ts", [atom(N), atom(F)])
+    end;
+part({call, L, {remote, _, {atom, _, erlang}, {atom, _, F}}, Args}, Base, At) -> part({call, L, {atom, L, F}, Args}, Base, At);
+part({call, _, {atom, _, F}, Args}, Base, At) ->
+    erl_internal:guard_bif(F, length(Args)) orelse erl_internal:type_test(F, length(Args))
+        orelse fail(At, "~ts/~w is not for a guard, and the predicate of a type has only what a guard has", [atom(F), length(Args)]),
+    {Args1, Shapes, Needs, Total} = parts_of(Args, Base, At),
+    E = bif(F, Args1),
+    Given = [kind_of(S) || S <- Shapes],
+    {Shape, Needs1, Total1} = asks(F, Args1, Given, Shapes),
+    {E, Shape, also(Needs, Needs1), Total andalso Total1};
+part({op, L, Op, A}, Base, At) ->
+    {A1, S, Needs, Total} = part(A, Base, At),
+    Is = is_integer_kind(kind_of(S)),
+    case Op of
+        'bnot' -> {{op, L, Op, A1}, {basic, integer}, also(Needs, Is ? true : bif(is_integer, [A1])), Total};
+        'not' -> {{op, L, Op, A1}, {basic, boolean}, also(Needs, kind_of(S) === boolean ? true : bif(is_boolean, [A1])), Total};
+        _ -> {{op, L, Op, A1}, Is ? {basic, integer} : {basic, number}, also(Needs, Is ? true : bif(is_number, [A1])), Total}
+    end;
+part({op, L, Op, A, B}, Base, At) ->
+    case Op in ['+', '-', '*', '/', 'div', 'rem', 'band', 'bor', 'bxor', 'bsl', 'bsr'] of
+        true ->
+            {[A1, B1], [SA, SB], Needs, Total} = parts_of([A, B], Base, At),
+            Whole = is_integer_kind(kind_of(SA)) andalso is_integer_kind(kind_of(SB)),
+            Ints = lists:foldr(fun also/2, true, [bif(is_integer, [E]) || {E, S} <- [{A1, SA}, {B1, SB}], not is_integer_kind(kind_of(S))]),
+            E = {op, L, Op, A1, B1},
+            NotZero = case SB of {value, N} when N !== 0 -> true; _ -> op('=/=', B1, int(0)) end,
+            case Op of
+                _ when Op === 'div'; Op === 'rem' -> {E, {basic, integer}, also(Needs, also(Ints, NotZero)), Total};
+                _ when Op === 'band'; Op === 'bor'; Op === 'bxor' -> {E, {basic, integer}, also(Needs, Ints), Total};
+                %% A shift of a huge number of bits, and a float that is too large, fail.
+                _ when Op === 'bsl'; Op === 'bsr' -> {E, {basic, integer}, also(Needs, Ints), Total andalso case SB of {value, Bits} -> Bits in 0..64; _ -> false end};
+                _ when Whole, Op !== '/' -> {E, {basic, integer}, Needs, Total};
+                _ -> {E, {basic, number}, Needs, false}
+            end;
+        false ->
+            {E, Total} = total({op, L, Op, A, B}, true, Base, At),
+            {E, {basic, boolean}, true, Total}
+    end;
+part({map, _, _} = E, _, _) -> {E, {basic, map}, true, true};
+part(E, _, At) -> fail(At, "~ts is not for a guard, and the predicate of a type has only what a guard has", [code_of(E)]).
+
+-spec parts([expr()], shape(), place()) -> {[expr()], Needs :: expr(), Total :: boolean()}.
+parts(Es, Base, At) -> {Es1, _, Needs, Total} = parts_of(Es, Base, At), {Es1, Needs, Total}.
+
+-spec parts_of([expr()], shape(), place()) -> {[expr()], [shape()], Needs :: expr(), Total :: boolean()}.
+parts_of(Es, Base, At) ->
+    Parts = [part(E, Base, At) || E <- Es],
+    {[E || {E, _, _, _} <- Parts], [S || {_, S, _, _} <- Parts], lists:foldr(fun also/2, true, [N || {_, _, N, _} <- Parts]), Parts.all(({_, _, _, T}) -> T)}.
+
+%% What a function of a guard gives, and what it asks of its arguments.
+-spec asks(atom(), [expr()], Kinds :: [atom()], [shape()]) -> {shape(), Needs :: expr(), Total :: boolean()}.
+asks(F, [A], [K], _) when F === byte_size; F === bit_size -> {{basic, integer}, K in [binary, bitstring] ? true : bif(is_bitstring, [A]), true};
+asks(tuple_size, [A], [K], _) -> {{basic, integer}, K === tuple ? true : bif(is_tuple, [A]), true};
+asks(map_size, [A], [K], _) -> {{basic, integer}, K === map ? true : bif(is_map, [A]), true};
+asks(length, [A], [K], _) -> {{basic, integer}, K === list ? true : bif(is_list, [A]), false};
+asks(F, [A], [K], _) when F === hd; F === tl -> {any, also(K === list ? true : bif(is_list, [A]), op('=/=', A, {nil, 0})), true};
+asks(abs, [A], [K], _) -> {is_integer_kind(K) ? {basic, integer} : {basic, number}, is_integer_kind(K) orelse K === number ? true : bif(is_number, [A]), true};
+asks(F, [A], [K], _) when F in [trunc, round, ceil, floor] -> {{basic, integer}, is_integer_kind(K) orelse K === number ? true : bif(is_number, [A]), true};
+asks(is_map_key, [_, M], [_, K], _) -> {{basic, boolean}, K === map ? true : bif(is_map, [M]), true};
+asks(map_get, [Key, M], [_, K], [S1, S2]) ->
+    case {S1, real(S2)} of
+        {{value, _}, {map, Ps}} when element(1, hd(Ps)) === must; element(1, hd(Ps)) === may ->
+            case lists:keyfind(S1, 2, Ps) of
+                {must, _, S} -> {S, true, true};
+                {may, _, S} -> {S, bif(is_map_key, [Key, M]), true};
+                false -> {any, bif(is_map_key, [Key, M]), true}
+            end;
+        _ -> {any, also(K === map ? true : bif(is_map, [M]), bif(is_map_key, [Key, M])), true}
+    end;
+asks(element, [I, T], [KI, KT], [S1, S2]) ->
+    case {S1, real(S2)} of
+        {{value, N}, {tuple, Ts}} when is_integer(N), N >= 1, N =< length(Ts) -> {lists:nth(N, Ts), true, true};
+        _ ->
+            Ints = is_integer_kind(KI) ? true : bif(is_integer, [I]),
+            {any, also(KT === tuple ? true : bif(is_tuple, [T]), also(Ints, also(op('>=', I, int(1)), op('=<', I, bif(tuple_size, [T]))))), true}
+    end;
+asks(F, [_], _, _) when F in [is_atom, is_binary, is_bitstring, is_boolean, is_float, is_integer, is_list, is_map, is_number, is_pid, is_port, is_reference, is_tuple, is_function] -> {{basic, boolean}, true, true};
+asks(is_function, [_, _], _, [_, {value, N}]) when is_integer(N), N >= 0 -> {{basic, boolean}, true, true};
+asks(F, [_, _], _, _) when F === min; F === max -> {any, true, true};
+asks(F, [], _, _) when F === self; F === node -> {any, true, true};
+asks(F, _, _, _) -> {lists:prefix("is_", atom_to_list(F)) ? {basic, boolean} : any, true, false}.
+
+%% A name, as what it stands for.
+-spec real(shape()) -> shape().
+real({named, _, _, _} = T) -> real(T, 100);
+real(T) -> T.
+
+-spec real(shape(), Left :: non_neg_integer()) -> shape().
+real({named, _, _, _} = T, N) when N > 0 -> {S, _} = meaning(T), real(S, N - 1);
+real(T, _) -> T.
+
+%% The one of the tests of Erlang that is true for all of the type.
+-spec kind_of(shape()) -> atom().
+kind_of(T) -> kind_of(T, 20).
+
+-spec kind_of(shape(), Left :: non_neg_integer()) -> atom().
+kind_of(_, 0) -> any;
+kind_of(T, N) ->
+    case real(T) of
+        {value, V} when is_boolean(V) -> boolean;
+        {value, V} when is_integer(V) -> integer;
+        {value, []} -> list;
+        {value, _} -> atom;
+        {range, _, _} -> integer;
+        {basic, B} when B in [integer, pos_integer, non_neg_integer, neg_integer] -> integer;
+        {basic, nonempty_binary} -> binary;
+        {basic, nonempty_bitstring} -> bitstring;
+        {basic, B} when B in [atom, float, number, binary, bitstring, boolean, pid, port, reference, map, tuple, list, function] -> B;
+        {basic, iolist} -> list;
+        {bits, B, U} -> B rem 8 === 0 andalso U rem 8 === 0 ? binary : bitstring;
+        {K, _} when K === list; K === nonempty -> list;
+        {tuple, _} -> tuple;
+        {record, _, _, _} -> tuple;
+        {map, _} -> map;
+        {'fun', _} -> function;
+        {union, Ts} ->
+            case lists:usort([kind_of(S, N - 1) || S <- Ts]) of
+                [K] -> K;
+                [atom, boolean] -> atom;
+                [binary, bitstring] -> bitstring;
+                Ks -> Ks -- [integer, float, number] === [] ? number : any
+            end;
+        _ -> any
+    end.
+
+-spec is_integer_kind(atom()) -> boolean().
+is_integer_kind(K) -> K === integer.
+
+%% -------------------------------------------------------------------
+%% The tests of a type
+%% -------------------------------------------------------------------
+
+%% For a guard: {Expression, whether it is the whole type, whether it never fails}. When it is not the whole type, it is
+%% true for all its values, and for others too. Total: what may fail is left out.
+-spec test(shape(), X :: expr(), Mode :: total | any) -> {expr(), Exact :: boolean(), Total :: boolean()}.
+test(T, X, Mode) -> test(T, X, Mode, []).
+
+-spec test(shape(), expr(), total | any, Seen :: [shape()]) -> {expr(), boolean(), boolean()}.
+test(T, X, Mode, Seen) ->
+    {E, Exact, Total} = tested(T, X, Mode, Seen),
+    size_of(E) > ?GUARD_SIZE ? {tag(T, X), false, true} : {E, Exact, Total}.
+
+-spec tested(shape(), expr(), total | any, [shape()]) -> {expr(), boolean(), boolean()}.
+tested(any, _, _, _) -> {true, true, true};
+tested(none, _, _, _) -> {false, true, true};
+tested({unknown, _}, _, _, _) -> {true, false, true};
+tested({value, V}, X, _, _) -> {op('=:=', X, erl_parse:abstract(V, 0)), true, true};
+tested({range, A, B}, X, _, _) -> {also(bif(is_integer, [X]), also(op('>=', X, int(A)), op('=<', X, int(B)))), true, true};
+tested({basic, N}, X, _, _) ->
+    case N of
+        pos_integer -> {also(bif(is_integer, [X]), op('>=', X, int(1))), true, true};
+        non_neg_integer -> {also(bif(is_integer, [X]), op('>=', X, int(0))), true, true};
+        neg_integer -> {also(bif(is_integer, [X]), op('<', X, int(0))), true, true};
+        nonempty_binary -> {also(bif(is_binary, [X]), op('=/=', X, {bin, 0, []})), true, true};
+        nonempty_bitstring -> {also(bif(is_bitstring, [X]), op('=/=', X, {bin, 0, []})), true, true};
+        identifier -> {either(bif(is_pid, [X]), either(bif(is_port, [X]), bif(is_reference, [X]))), true, true};
+        iolist -> {bif(is_list, [X]), false, true};
+        _ when N in [atom, integer, float, number, binary, bitstring, boolean, pid, port, reference, map, tuple, list, function] -> {bif(list_to_atom("is_" ++ atom_to_list(N)), [X]), true, true};
+        _ -> {true, false, true}
+    end;
+tested({bits, 0, 8}, X, _, _) -> {bif(is_binary, [X]), true, true};
+tested({bits, B, 0}, X, _, _) -> {also(bif(is_bitstring, [X]), op('=:=', bif(bit_size, [X]), int(B))), true, true};
+tested({bits, B, U}, X, _, _) ->
+    Size = bif(bit_size, [X]),
+    {also(bif(is_bitstring, [X]), also(op('>=', Size, int(B)), U === 1 ? true : op('=:=', op('rem', op('-', Size, int(B)), int(U)), int(0)))), true, true};
+tested({'fun', N}, X, _, _) -> {bif(is_function, [X, int(N)]), true, true};
+tested({list, T}, X, _, _) -> {bif(is_list, [X]), T === any, true};
+tested({nonempty, T}, X, _, _) -> {also(bif(is_list, [X]), op('=/=', X, {nil, 0})), T === any, true};
+tested({tuple, Ts} = T, X, Mode, Seen) -> tested_parts(tag(T, X), [{S, bif(element, [int(I), X])} || {I, S} <- lists:enumerate(Ts)], Mode, Seen);
+tested({record, _, _, _} = T, X, Mode, Seen) ->
+    case fields_of(T) of
+        none -> {bif(is_tuple, [X]), false, true};
+        Fields -> tested_parts(tag(T, X), [{S, bif(element, [int(I), X])} || {I, {_, S}} <- lists:enumerate(2, Fields)], Mode, Seen)
+    end;
+tested({map, Ps}, X, Mode, Seen) ->
+    {Must, May, Others} = keys_of(Ps),
+    Has = lists:foldr(fun also/2, true, [bif(is_map_key, [K, X]) || {K, _} <- Must]),
+    {E, Exact, Total} = tested_parts(also(bif(is_map, [X]), Has), [{S, bif(map_get, [K, X])} || {K, S} <- Must], Mode, Seen),
+    {E1, Exact1, Total1} = lists:foldl(fun({K, S}, {E0, Exact0, Total0}) ->
+        {V, Exact2, Total2} = test(S, bif(map_get, [K, X]), Mode, Seen),
+        {also(E0, V === true ? true : either({op, 0, 'not', bif(is_map_key, [K, X])}, V)), Exact0 andalso Exact2, Total0 andalso Total2}
+    end, {E, Exact, Total}, May),
+    Size = fun(N) -> op('=:=', bif(map_size, [X]), int(N)) end,
+    N = length(Must),
+    case {Others, May} of
+        {[{_, any, any}], _} -> {E1, Exact1, Total1};
+        {[], []} -> {also(E1, Size(N)), Exact1, Total1};
+        %% How many of the keys that may be there are there.
+        {[], _} when length(May) =< 3 ->
+            Sets = lists:foldl(fun({K, _}, L) -> [Ks1 || Ks <- L, Ks1 <- [Ks, [K | Ks]]] end, [[]], May),
+            {also(E1, lists:foldr(fun either/2, false, [lists:foldr(fun also/2, Size(N + length(Ks)), [bif(is_map_key, [K, X]) || K <- Ks]) || Ks <- Sets])), Exact1, Total1};
+        _ -> {E1, false, Total1}
+    end;
+tested({union, Ts}, X, Mode, Seen) ->
+    Tests = [test(T, X, Mode, Seen) || T <- Ts],
+    {lists:foldr(fun either/2, false, [E || {E, _, _} <- Tests]), Tests.all(({_, Exact, _}) -> Exact), Tests.all(({_, _, Total}) -> Total)};
+tested({named, _, _, _} = T, X, Mode, Seen) ->
+    case T in Seen of
+        true -> {true, false, true};
+        false ->
+            {Base, P} = meaning(T),
+            {E, Exact, Total} = test(Base, X, Mode, [T | Seen]),
+            case P of
+                none -> {E, Exact, Total};
+                {_, true, _} when Exact -> {short(T, Base, P, X), true, Total};
+                {_, false, _} when Mode === total -> {E, false, Total};
+                {Q, PTotal, _} -> {also(E, value_in(Q, X)), Exact, Total andalso PTotal}
+            end
+    end.
+
+%% A type of integers with its limits only once, and one of some values without the test of its base.
+-spec short(shape(), shape(), predicate(), expr()) -> expr().
+short(T, Base, {P, _, _}, X) ->
+    {E, _, _} = test(Base, ?VALUE, any),
+    Short = case {values(P), interval(T, 20)} of
+        {[_ | _] = Vs, _} -> Vs.all(V -> is_true(E, V)) ? P : also(E, P);
+        {none, {A, B}} ->
+            Rest = [C || C <- conjunction(also(E, P)), C !== bif(is_integer, [?VALUE]), limits(C) === []],
+            lists:foldr(fun also/2, true, [bif(is_integer, [?VALUE])] ++ [op('>=', ?VALUE, int(A)) || is_integer(A)] ++ [op('=<', ?VALUE, int(B)) || is_integer(B)] ++ Rest);
+        _ -> also(E, P)
+    end,
+    value_in(Short, X).
+
+-spec tested_parts(expr(), [{shape(), expr()}], total | any, [shape()]) -> {expr(), boolean(), boolean()}.
+tested_parts(Tag, Parts, Mode, Seen) ->
+    lists:foldl(fun({S, X}, {E, Exact, Total}) ->
+        {E1, Exact1, Total1} = test(S, X, Mode, Seen),
+        {also(E, E1), Exact andalso Exact1, Total andalso Total1}
+    end, {Tag, true, true}, Parts).
+
+%% What is seen without looking at the parts.
+-spec tag(shape(), expr()) -> expr().
+tag({tuple, Ts}, X) -> also(bif(is_tuple, [X]), op('=:=', bif(tuple_size, [X]), int(length(Ts))));
+tag({record, _, N, _} = T, X) ->
+    case fields_of(T) of
+        none -> bif(is_tuple, [X]);
+        Fields -> also(tag({tuple, [T | Fields]}, X), op('=:=', bif(element, [int(1), X]), {atom, 0, N}))
+    end;
+tag(T, X) -> case kind_of(T) of any -> true; K -> bif(list_to_atom("is_" ++ atom_to_list(K)), [X]) end.
+
+%% {Key, Type} of the keys that are only one value, and the others.
+-spec keys_of([{must | may, shape(), shape()}]) -> {[{expr(), shape()}], [{expr(), shape()}], [{must | may, shape(), shape()}]}.
+keys_of(Ps) ->
+    {[{erl_parse:abstract(K, 0), S} || {must, {value, K}, S} <- Ps], [{erl_parse:abstract(K, 0), S} || {may, {value, K}, S} <- Ps], [P || {_, K, _} = P <- Ps, element(1, tupled(K)) !== value]}.
+
+-spec tupled(shape()) -> tuple().
+tupled(T) -> is_tuple(T) ? T : {T}.
+
+%% The expression with X in the place of Value.
+-spec value_in(term(), X :: expr()) -> term().
+value_in({var, _, 'Value'}, X) -> X;
+value_in(E, X) when is_tuple(E) -> list_to_tuple([value_in(P, X) || P <- tuple_to_list(E)]);
+value_in([H | T], X) -> [value_in(H, X) | value_in(T, X)];
+value_in(E, _) -> E.
+
+-spec size_of(term()) -> non_neg_integer().
+size_of({op, _, _, A, B}) -> 1 + size_of(A) + size_of(B);
+size_of({op, _, _, A}) -> size_of(A);
+size_of({call, _, _, _}) -> 1;
+size_of(_) -> 0.
+
+-spec code_of(expr()) -> string().
+code_of(E) when is_boolean(E) -> atom_to_list(E);
+code_of(E) -> lists:flatten(re:replace(erl_pp:expr(E), "\n *", " ", [global, unicode, {return, list}])).
+
+%% -------------------------------------------------------------------
+%% '~is T'(V) is a boolean, and '~type T'(V) is true or {Path, #{type, value}}
+%% -------------------------------------------------------------------
+
+-spec function_name(is | type, shape()) -> string().
+function_name(K, T) ->
+    Name = lists:concat(["~", K, " ", show(T)]),
+    atom(list_to_atom(length(Name) =< 200 ? Name : Name.take(180) ++ "... " ++ integer_to_list(erlang:phash2(T)))).
+
+%% All that Used asks for, and what those ask for.
+-spec type_functions([term()], Made :: #{term() => true}) -> code().
+type_functions([{K, T} = F | Used], Made) when (K === is orelse K === type), not is_map_key(F, Made) ->
+    {Code, More} = type_function(K, function_name(K, T), T),
+    [Code | type_functions(More ++ Used, Made#{F => true})];
+type_functions([_ | Used], Made) -> type_functions(Used, Made);
+type_functions([], _) -> [].
+
+-spec type_function(is | type, Name :: string(), shape()) -> {code(), Needs :: [term()]}.
+type_function(is, F, T) ->
+    case test(T, {var, 0, 'V'}, any) of
+        {E, true, _} when is_boolean(E) -> {[F, "(_) -> ", code_of(E), ".\n"], []};
+        {E, true, _} -> {[F, "(V) when ", code_of(E), " -> true;\n", F, "(_) -> false.\n"], []};
+        _ -> {[F, "(V) -> ", function_name(type, T), "(V) =:= true.\n"], [{type, T}]}
+    end;
+type_function(type, F, T) ->
+    {E, Exact, _} = test(T, {var, 0, 'V'}, any),
+    Wrong = wrong(T),
+    case Exact andalso is_flat(T, 20) of
+        true when E === true -> {[F, "(_) -> true.\n"], []};
+        true when E === false -> {[F, "(V) -> ", Wrong, ".\n"], []};
+        true -> {[F, "(V) when ", code_of(E), " -> true;\n", F, "(V) -> ", Wrong, ".\n"], []};
+        false -> parts_function(T, F, Wrong)
+    end.
+
+%% Whether there is nothing inside to tell about.
+-spec is_flat(shape(), Left :: integer()) -> boolean().
+is_flat({K, _}, _) when K === tuple; K === map; K === nonempty -> false;
+is_flat({list, T}, _) -> T === any;
+is_flat({record, _, _, _}, _) -> false;
+is_flat({union, Ts}, N) -> Ts.all(T -> is_flat(T, N));
+is_flat({named, _, _, _} = T, N) -> N > 0 andalso is_flat(element(1, meaning(T)), N - 1);
+is_flat(_, _) -> true.
+
+%% The type in the words of the program: port() where Value in 1..65535.
+-spec wrong(shape()) -> code().
+wrong(T) -> ["{[], #{type => ", described(T), ", value => V}}"].
+
+-spec described(shape()) -> code().
+described(T) ->
+    Text = case T of
+        {named, _, _, _} ->
+            case meaning(T) of
+                {_, {_, _, Where}} -> [show(T), " where ", Where];
+                {Base, none} -> [show(T), " :: ", string:slice(show(Base), 0, 200)]
+            end;
+        _ -> show(T)
+    end,
+    ["<<", io_lib:write_string(lists:flatten(Text)), "/utf8>>"].
+
+-spec parts_function(shape(), Name :: string(), Wrong :: code()) -> {code(), Needs :: [term()]}.
+parts_function({named, _, _, _} = T, F, Wrong) ->
+    case meaning(T) of
+        {Base, none} -> {[F, "(V) -> ", function_name(type, Base), "(V).\n"], [{type, Base}]};
+        {Base, {P, _, _}} ->
+            {[F, "(V) ->\n    case ", function_name(type, Base), "(V) of\n        true -> if ", code_of(value_in(P, {var, 0, 'V'})), " -> true; true -> ", Wrong, " end;\n        W -> W\n    end.\n"], [{type, Base}]}
+    end;
+parts_function({K, T}, F, Wrong) when K === list; K === nonempty ->
+    {E, Exact, _} = test(T, {var, 0, 'H'}, any),
+    {[F, "(V) when ", K === list ? "is_list(V)" : "is_list(V), V =/= []", " -> ", F, "(V, 1);\n", F, "(V) -> ", Wrong, ".\n",
+        [[F, "([H | T], I) when ", code_of(E), " -> ", F, "(T, I + 1);\n"] || Exact, E !== true],
+        [[F, "([_ | T], I) -> ", F, "(T, I + 1);\n"] || E === true, Exact],
+        [[F, "([H | T], I) -> case ", function_name(type, T), "(H) of true -> ", F, "(T, I + 1); {P, W} -> {[I | P], W} end;\n"] || E !== true orelse not Exact],
+        F, "([], _) -> true;\n", F, "(V, _) -> {[], #{type => <<\"the end of a proper list\">>, value => V}}.\n"],
+     [{type, T} || E !== true orelse not Exact]};
+parts_function({tuple, Ts}, F, Wrong) ->
+    Vars = [T === any ? "_" : "V" ++ integer_to_list(I) || {I, T} <- lists:enumerate(Ts)],
+    {[F, "({", lists:join(", ", Vars), "}) ->\n    ", each_part([{integer_to_list(I), V, T} || {I, {V, T}} <- lists:enumerate(lists:zip(Vars, Ts))], "true"), ";\n", F, "(V) -> ", Wrong, ".\n"], [{type, T} || T <- Ts, T !== any]};
+parts_function({record, _, N, _} = T, F, Wrong) ->
+    case fields_of(T) of
+        none -> {[F, "(V) when is_tuple(V) -> true;\n", F, "(V) -> ", Wrong, ".\n"], []};
+        Fields ->
+            Vars = [S === any ? "_" : "V" ++ integer_to_list(I) || {I, {_, S}} <- lists:enumerate(Fields)],
+            {[F, "({", lists:join(", ", [atom(N) | Vars]), "}) ->\n    ", each_part([{atom(A), V, S} || {V, {A, S}} <- lists:zip(Vars, Fields)], "true"), ";\n", F, "(V) -> ", Wrong, ".\n"],
+             [{type, S} || {_, S} <- Fields, S !== any]}
+    end;
+parts_function({map, Ps} = T, F, Wrong) ->
+    {Must, May, Others} = keys_of(Ps),
+    Known = Must ++ May,
+    Keys = ["[", lists:join(", ", [code_of(K) || {K, _} <- Known]), "]"],
+    Rest = ["maps:without(", Keys, ", V)"],
+    Look = [F, "(maps:next(maps:iterator(", Rest, ")), V)"],
+    End = case Others of
+        [{may, any, any}] -> "true";
+        [] ->
+            Alone = ["case maps:keys(", Rest, ") of [] -> true; [K | _] -> {[K], #{type => ", described(T), ", unknown => true}} end"],
+            May === [] ? ["if map_size(V) =:= ", integer_to_list(length(Known)), " -> true; true -> ", Alone, " end"] : Alone;
+        _ ->
+            case [["lists:any(fun(K) -> ", function_name(type, K), "(K) =:= true end, Ks)"] || {must, K, _} <- Others] of
+                [] -> Look;
+                There -> ["Ks = maps:keys(", Rest, "), case ", lists:join(" andalso ", There), " of true -> ", Look, "; false -> ", Wrong, " end"]
+            end
+    end,
+    Each = [{code_of(K), ["map_get(", code_of(K), ", V)"], S} || {K, S} <- Must]
+        ++ [{code_of(K), {["case V of #{", code_of(K), " := V", integer_to_list(I), "} -> "], "V" ++ integer_to_list(I), "; _ -> true end"}, S} || {I, {K, S}} <- lists:enumerate(May)],
+    Loop = [begin
+        Tests = lists:foldr(fun({_, K, S}, Next) -> ["case ", function_name(type, K), "(K) of true -> case ", function_name(type, S), "(A) of true -> ", F, "(maps:next(I), V); {P, W} -> {[K | P], W} end; _ -> ", Next, " end"] end,
+            ["{[K], #{type => ", described(T), ", unknown => true}}"], Others),
+        [F, "({K, A, I}, V) -> ", Tests, ";\n", F, "(none, _) -> true.\n"]
+    end || Others !== [], Others !== [{may, any, any}]],
+    {[[[F, "(V) when is_map(V), not is_map_key(", code_of(K), ", V) -> {[", code_of(K), "], #{type => ", described(S), ", missing => true}};\n"] || {K, S} <- Must],
+        F, "(V) when is_map(V) ->\n    ", each_part(Each, End), ";\n", F, "(V) -> ", Wrong, ".\n", Loop],
+     [{type, S} || {_, S} <- Known, S !== any] ++ lists:append([[{type, K}, {type, S}] || Loop !== [], {_, K, S} <- Others])};
+parts_function({union, Ts}, F, Wrong) ->
+    Tests = [{T, test(T, {var, 0, 'V'}, any)} || T <- Ts],
+    Sure = lists:foldr(fun either/2, false, [E || {_, {E, true, _}} <- Tests]),
+    First = [[F, "(V) when ", code_of(Sure), " -> true;\n"] || Sure !== false],
+    %% With only one that has parts, what is told is the part.
+    case {[T || T <- Ts, not is_flat(T, 20)], [T || {T, {_, false, _}} <- Tests]} of
+        {[T], Deep} when Deep === []; Deep === [T] -> {[First, F, "(V) -> ", function_name(type, T), "(V).\n"], [{type, T}]};
+        {_, Deep} ->
+            {[First, F, "(V) -> ", lists:foldr(fun(T, Next) -> ["case ", function_name(type, T), "(V) of true -> true; _ -> ", Next, " end"] end, Wrong, Deep), ".\n"], [{type, T} || T <- Deep]}
+    end;
+parts_function({basic, iolist}, F, Wrong) ->
+    {[F, "(V) when is_list(V) -> try iolist_size(V) of _ -> true catch error:_ -> ", Wrong, " end;\n", F, "(V) -> ", Wrong, ".\n"], []};
+parts_function(_, F, _) -> {[F, "(_) -> true.\n"], []}.
+
+%% case '~type T'(V1) of true -> the next ones; ... end
+-spec each_part([{Path :: code(), Value :: code() | {code(), code(), code()}, shape()}], End :: code()) -> code().
+each_part(Parts, End) ->
+    lists:foldr(fun({_, _, any}, Next) -> Next;
+        ({Path, V, T}, Next) ->
+            Asked = case V of {Before, V1, After} -> [Before, function_name(type, T), "(", V1, ")", After]; _ -> [function_name(type, T), "(", V, ")"] end,
+            ["case ", Asked, " of\n    true -> ", Next, ";\n    {P, W} -> {[", Path, " | P], W} end"]
+    end, End, Parts).
+
+%% -------------------------------------------------------------------
+%% X is T
+%% -------------------------------------------------------------------
+
+%% {is, Place, Not, Guard, Where, X, Type} is made in the Tree, where a guard is known, and it is Erlang here.
+-spec is_type(element(), state()) -> {code(), state()}.
+is_type({is, At, Not, Guard, Where, X, Type}, S) ->
+    T = shape(text_of(Type), {self, #{}}),
+    [fail(At, "there is no type ~ts", [Why]) || {{unknown, _}, {{unknown, Why}, _}} <- maps:to_list(reach([T], #{}))],
+    [fail(At, "there is no type ~ts", [Why]) || {_, {{unknown, Why}, _}} <- maps:to_list(reach([T], #{}))],
+    {Code, S1} = walk(X, S),
+    {E, Exact, Total} = test(T, {var, 0, 'Value@'}, any),
+    Turned = Not andalso Total andalso Exact,
+    Text = code_of(Turned ? opposite(E) : E),
+    Times = length(string:split(Text, "Value@", all)) - 1,
+    Simple = is_simple(strip(X)),
+    Inline = fun() ->
+        Value = Simple ? text_of([{raw, Code}]) : lists:flatten(["(", Code, ")"]),
+        ["(", [["not ("] || Not, not Turned], lists:join(Value, string:split(Text, "Value@", all)), [")" || Not, not Turned], ")"]
+    end,
+    if
+        Guard ->
+            Exact orelse fail(At, "~ts is not for guards, for it has to look at each part of the value: use it in the body", [show(T)]),
+            Total orelse not Not orelse fail(At, "in a guard, is not does not go with ~ts, whose predicate may fail: use it in the body", [show(T)]),
+            {Inline(), S1};
+        Exact, Total, Times === 1 orelse Where === define -> {Inline(), S1};
+        true -> {["(", ["not " || Not], function_name(is, T), "(", Code, "))"], use({is, T}, S1)}
+    end.
+
+%% -------------------------------------------------------------------
+%% The -type of Erlang, and the arguments of a -spec
+%% -------------------------------------------------------------------
+
+%% What the predicate says in the language of the types: 1..65535. If it can not be said, it is the base.
+-spec erlang_type([element()]) -> [element()].
+erlang_type(Form) ->
+    case type_form(Form) of
+        {Head, N, Vars, Base, {At, _} = Where, Dot} ->
+            T = {named, self, N, [any || _ <- Vars]},
+            {S, {P, _, _}} = meaning(T),
+            New = case narrow(S, P) of
+                none -> fail(At, "no value is a ~ts: its predicate is never true", [show(T)]);
+                same -> strip_end(Base);
+                Text -> [{raw, [" ", Text]}]
+            end,
+            Lost = lines(text_of(Base)) - lines(text_of(New)) + lines(text_of(element(2, Where))),
+            Head ++ New ++ [{raw, lists:duplicate(Lost, $\n)}, Dot];
+        _ -> Form
+    end.
+
+-spec narrow(shape(), expr()) -> none | same | string().
+narrow(Base, P) ->
+    Parts = conjunction(P),
+    Values = [Vs || E <- Parts, Vs <- [values(E)], Vs !== none],
+    case {Values, interval(Base, 20)} of
+        {[Vs | _], _} ->
+            {E, _, _} = test(Base, ?VALUE, any),
+            case [V || V <- lists:usort(Vs), is_true(also(E, P), V)] of [] -> none; Vs1 -> lists:flatten(lists:join(" | ", [show({value, V}) || V <- Vs1])) end;
+        {_, {A, B}} ->
+            Limits = [L || E <- Parts, L <- limits(E)],
+            case {lists:max([A | [V || {low, V} <- Limits]]), lists:min([B | [V || {high, V} <- Limits]])} of
+                {A, B} -> same;
+                {A1, B1} when is_integer(A1), B1 < A1 -> none;
+                {A1, B1} when is_integer(A1), is_integer(B1) -> show({range, A1, B1});
+                {A1, _} when is_integer(A1), A1 >= 0 -> A1 > 0 ? "pos_integer()" : "non_neg_integer()";
+                {_, B1} when is_integer(B1), B1 < 0 -> "neg_integer()";
+                _ -> same
+            end;
+        _ -> same
+    end.
+
+-spec conjunction(expr()) -> [expr()].
+conjunction({op, _, 'andalso', A, B}) -> conjunction(A) ++ conjunction(B);
+conjunction(E) -> [E].
+
+%% The values of Value =:= a orelse Value =:= b.
+-spec values(expr()) -> none | [atom() | integer()].
+values({op, _, 'orelse', A, B}) ->
+    case {values(A), values(B)} of {L1, L2} when is_list(L1), is_list(L2) -> L1 ++ L2; _ -> none end;
+values({op, _, '=:=', {var, _, 'Value'}, {K, _, V}}) when K in [atom, integer, char] -> [V];
+values(_) -> none.
+
+-spec limits(expr()) -> [{low | high, integer()}].
+limits({op, _, Op, {var, _, 'Value'}, E}) ->
+    case {Op, try integer_of(E) catch _:_ -> none end} of
+        {'>=', N} when is_integer(N) -> [{low, N}];
+        {'>', N} when is_integer(N) -> [{low, N + 1}];
+        {'=<', N} when is_integer(N) -> [{high, N}];
+        {'<', N} when is_integer(N) -> [{high, N - 1}];
+        _ -> []
+    end;
+limits(_) -> [].
+
+%% An atom is more than any number, and so infinity is the end; and minus infinity is a tuple of the other sign: see lists:max/1.
+-spec interval(shape(), Left :: integer()) -> none | {integer() | float(), integer() | atom()}.
+interval({range, A, B}, _) -> {A, B};
+interval({basic, integer}, _) -> {-1.0e300, infinity};
+interval({basic, pos_integer}, _) -> {1, infinity};
+interval({basic, non_neg_integer}, _) -> {0, infinity};
+interval({basic, neg_integer}, _) -> {-1.0e300, -1};
+interval({named, _, _, _} = T, N) when N > 0 ->
+    case meaning(T) of
+        {S, none} -> interval(S, N - 1);
+        {S, {P, _, _}} ->
+            case interval(S, N - 1) of
+                none -> none;
+                {A, B} -> Limits = [L || E <- conjunction(P), L <- limits(E)], {lists:max([A | [V || {low, V} <- Limits]]), lists:min([B | [V || {high, V} <- Limits]])}
+            end
+    end;
+interval(_, _) -> none.
+
+%% The value of a predicate, that has only what a guard has.
+-spec is_true(expr(), term()) -> boolean().
+is_true(E, _) when is_boolean(E) -> E;
+is_true(E, V) -> try erl_eval:expr(E, #{'Value' => V}) of {value, R, _} -> R === true catch _:_ -> false end.
+
+%% Whether a module may have a type with where. Of the installation, only those of Kylix.
+-spec may_refine(module() | self) -> boolean().
+may_refine(self) -> memory({refines, self}, fun() -> memory(own, fun() -> [] end).any(F -> case type_form(F) of {_, _, _, _, {_, _}, _} -> true; _ -> false end) end);
+may_refine(M) ->
+    memory({refines, M}, fun() ->
+        case code:which(M) of
+            Path when is_list(Path), Path !== "" ->
+                not lists:prefix(code:lib_dir(), Path) orelse string:find(Path, "/kylix-") !== nomatch;
+            _ -> filelib:is_regular(filename:join(memory(dir, fun() -> "." end), atom_to_list(M) ++ ".ks"))
+        end
+    end).
+
+%% A specification without a name of such a module is not read.
+-spec may_be_refined([element()]) -> boolean().
+may_be_refined([{atom, _, M}, {':', _}, {atom, _, _} | T]) -> may_refine(M) orelse may_be_refined(T);
+may_be_refined([{group, _, Inside, _} | T]) -> may_be_refined(Inside) orelse may_be_refined(T);
+may_be_refined([_ | T]) -> may_be_refined(T);
+may_be_refined([]) -> false.
+
+%% The arguments and the result of each function whose specification has a type with where: none is one without it.
+-spec contracts([[element()]], Results :: boolean()) -> #{{atom(), arity()} => {[none | shape()], none | shape()}}.
+contracts(Forms, Results) ->
+    maps:from_list([C || F <- Forms, {spec, _, T} <- [is_spec(F)], may_refine(self) orelse may_be_refined(T), C <- contract_of(text_of(lists:droplast(F)), Results)]).
+
+-spec is_spec([element()]) -> none | {spec, element(), [element()]}.
+is_spec(Form) -> case skip(Form) of [{'-', _}, {atom, _, spec} = A | T] -> {spec, A, T}; _ -> none end.
+
+-spec contract_of(string(), boolean()) -> [{{atom(), arity()}, {[none | shape()], none | shape()}}].
+contract_of(Text, Results) ->
+    maybe
+        {ok, Tokens, _} ?= erl_scan:string(Text ++ "."),
+        {ok, {attribute, _, spec, {FA, Clauses}}} ?= erl_parse:parse_form(Tokens),
+        Shapes = [clause_shapes(C) || C <- Clauses],
+        Args = [one_of(Ts) || Ts <- columns([As || {As, _} <- Shapes])],
+        Result = Results ? one_of([R || {_, R} <- Shapes]) : none,
+        true ?= [T || T <- [Result | Args], T !== none] !== [],
+        [{case FA of {_, F, A} -> {F, A}; _ -> FA end, {Args, Result}}]
+    else
+        _ -> []
+    end.
+
+-spec columns([[T]]) -> [[T]].
+columns([[] | _]) -> [];
+columns(Rows) -> [[hd(R) || R <- Rows] | columns([tl(R) || R <- Rows])].
+
+-spec one_of([shape()]) -> none | shape().
+one_of(Ts) -> T = case lists:usort(Ts) of [One] -> One; Many -> {union, Many} end, is_refined(T) ? T : none.
+
+-spec clause_shapes(tuple()) -> {[shape()], shape()}.
+clause_shapes({type, _, bounded_fun, [F, Constraints]}) ->
+    Types = [{V, T} || {type, _, constraint, [{atom, _, is_subtype}, [{var, _, V}, T]]} <- Constraints],
+    Vars = lists:foldl(fun(_, Known) -> #{V => shaped(T, {self, Known}) || {V, T} <- Types} end, #{}, [1, 2, 3]),
+    clause_shapes(F, Vars);
+clause_shapes(F) -> clause_shapes(F, #{}).
+
+-spec clause_shapes(tuple(), #{atom() => shape()}) -> {[shape()], shape()}.
+clause_shapes({type, _, 'fun', [{type, _, product, As}, R]}, Vars) -> {[shaped(A, {self, Vars}) || A <- As], shaped(R, {self, Vars})}.
+
+%% f(A, B) when not (A is a port) -> error(...); before the clauses of f. A type with parts that a guard can not see, as a
+%% list of ports, is looked at only when the call comes from outside: f is then a function that does it and calls 'f.body',
+%% where the calls of the module go. Made: the functions of ?=, that others call.
+-spec checked([{Made :: boolean(), Safe :: boolean(), [element()]}], [[element()]], boolean()) -> {[[element()]], Used :: [term()]}.
+checked(Forms, Attributes, Results) ->
+    case contracts(Attributes, Results) of
+        None when map_size(None) === 0 -> {[F || {_, _, F} <- Forms], []};
+        Contracts ->
+            Exports = exports(Attributes),
+            Split = [FA || {FA, {Args, Result}} <- maps:to_list(Contracts), Exports === all orelse FA in Exports orelse Result !== none,
+                Result !== none orelse Args.any(T -> T !== none andalso not element(2, test(T, ?VALUE, total)))],
+            {New, Used} = lists:mapfoldl(fun({Made, Safe, F}, Acc) ->
+                F1 = Made orelse element(1, hd(skip(F))) === '-' ? F : to_body(F, Split, none),
+                Of = case skip(F) of [{atom, _, N}, {group, {'(', _}, Args, _} | _] when not Made -> {N, count(Args)}; _ -> none end,
+                case Contracts of
+                    #{Of := Contract} ->
+                        {F2, Used1} = contract(Of, Contract, Of in Split, Safe, F1),
+                        {F2, Used1 ++ Acc};
+                    _ -> {F1, Acc}
+                end
+            end, [], Forms),
+            {New, Used}
+    end.
+
+-spec exports([[element()]]) -> all | [{atom(), arity()}].
+exports(Forms) ->
+    Compile = lists:append([plain([G]) || F <- Forms, {compile, _, G, _} <- [attribute(F)]]),
+    case lists:keymember(export_all, 3, [T || T <- Compile, tuple_size(T) === 3]) of
+        true -> all;
+        false -> lists:append([names(plain([G])) || F <- Forms, {export, _, G, _} <- [attribute(F)]])
+    end.
+
+-spec body_name(atom()) -> atom().
+body_name(F) -> list_to_atom(atom_to_list(F) ++ ".body").
+
+-spec to_body([element()], [{atom(), arity()}], Before :: term()) -> [element()].
+to_body([{atom, At, F} = E, {group, {'(', _} = Open, Args, Close} | T], Split, Before) ->
+    New = Before not in [':', '.', '?', '#', 'fun'] andalso {F, count(Args)} in Split ? {atom, erl_anno:set_text(atom(body_name(F)), At), body_name(F)} : E,
+    [New, {group, Open, to_body(Args, Split, none), Close} | to_body(T, Split, group)];
+to_body([{group, Open, Inside, Close} | T], Split, _) -> [{group, Open, to_body(Inside, Split, none), Close} | to_body(T, Split, group)];
+to_body([E | T], Split, Before) -> [E | to_body(T, Split, is_space(E) ? Before : element(1, E))];
+to_body([], _, _) -> [].
+
+-spec contract({atom(), arity()}, {[none | shape()], none | shape()}, Split :: boolean(), Safe :: boolean(), [element()]) -> {[element()], Used :: [term()]}.
+contract({F, N}, {Types, Result}, Split, Safe, Form) ->
+    {Space, Clauses} = lists:splitwith(fun is_space/1, Form),
+    Vars = ["V@" ++ integer_to_list(I) || I <- lists:seq(1, N)],
+    Head = ["(", lists:join(", ", Vars), ")"],
+    Args = [{I, V, T} || {I, {V, T}} <- lists:enumerate(lists:zip(Vars, Types)), T !== none],
+    Bad = fun(Wrong) -> Safe ? ["{error, '~badtype'([", Wrong, "])}"] : ["error('~badtype'([", Wrong, "]), [", lists:join(", ", Vars), "])"] end,
+    Ask = fun({I, V, T}) -> ["{", integer_to_list(I), ", ", function_name(type, T), "(", V, ")}"] end,
+    Tests = [{A, test(T, {var, 0, list_to_atom(V)}, total)} || {_, V, T} = A <- Args],
+    Quick = [{A, E} || {A, {E, _, _}} <- Tests, E !== true],
+    Body = [[atom(Split ? body_name(F) : F), Head, " when ", code_of(opposite(lists:foldr(fun also/2, true, [E || {_, E} <- Quick]))), " -> ", Bad(lists:join(", ", [Ask(A) || {A, _} <- Quick])), "; "] || Quick !== []],
+    Call = [atom(body_name(F)), Head],
+    Inner = case Result of
+        none -> Call;
+        _ -> ["case ", Call, " of R@ -> case ", function_name(type, Result), "(R@) of true -> R@; W@ -> ", Bad("{result, W@}"), " end end"]
+    end,
+    Entry = [[atom(F), Head, " -> ", lists:foldr(fun({I, V, T}, Next) -> W = "W@" ++ integer_to_list(I), ["case ", function_name(type, T), "(", V, ") of true -> ", Next, "; ", W, " -> ", Bad(["{", integer_to_list(I), ", ", W, "}"]), " end"] end,
+        Inner, [A || {A, {_, false, _}} <- Tests]), ". "] || Split],
+    {Space ++ [{raw, [Entry, Body]} | Clauses], [badtype | [{type, T} || {_, _, T} <- Args] ++ [{type, Result} || Result !== none]]}.
+
+%% After -module: the types with where, for the compiler and for other modules; and what is only used inside of a test.
+-spec about_types([[element()]], Used :: [term()]) -> code().
+about_types(Forms, Used) ->
+    Own = [begin
+        T = {named, self, N, [{unknown, atom_to_list(V)} || V <- Vars]},
+        {_, {E, _, Text}} = meaning(T),
+        #{types := Types} = types_in(self),
+        {_, Base, _} = map_get({N, length(Vars)}, Types),
+        {N, Vars, lists:flatten(Base), code_of(E), Text}
+    end || F <- Forms, {_, N, Vars, _, {_, _}, _} <- [type_form(F)]],
+    Reached = maps:keys(reach([T || {K, T} <- Used, K === is orelse K === type], #{})),
+    Types = lists:usort([{N, length(As)} || {named, self, N, As} <- Reached]),
+    Records = lists:usort([N || {record, self, N, _} <- Reached]),
+    [[". -kylix_type([", lists:join(", ", [io_lib:format("~0tp", [T]) || T <- Own]), "])"] || Own !== []]
+        ++ [[". -compile({nowarn_redefined_builtin_type, ", io_lib:format("~0tp", [[{N, length(Vs)} || {N, Vs, _, _, _} <- Own, erl_internal:is_type(N, length(Vs))]]), "})"] || Own !== []]
+        ++ [[". -compile({nowarn_unused_type, ", io_lib:format("~0tp", [Types]), "})"] || Types !== []]
+        ++ [[". -compile({nowarn_unused_record, ", io_lib:format("~0tp", [Records]), "})"] || Records !== []].
+
+%% -------------------------------------------------------------------
 %% X in 1..10   X not in [a, b]   Cond ? A : B   #{a, b}   f(X, Y ?= 1)
 %%
 %% These join more than the two values at their sides, so they become
@@ -1201,6 +2278,20 @@ compare([{K, _} = E | T], Acc, Guard, Where) ->
         true -> range(Acc.reverse(), Guard, Where) ++ [E | compare(T, [], Guard, Where)];
         false -> compare(T, [E | Acc], Guard, Where)
     end;
+compare([{atom, _, is} = E | T], Acc, Guard, Where) ->
+    {Not, T1} = case skip(T) of [{'not', _} | T0] -> {true, skip(T0)}; T0 -> {false, T0} end,
+    case {skip(Acc), T1} of
+        {[Last | _], [Next | _]} ->
+            case ends(Last) andalso begins_type(Next) of
+                true ->
+                    {Type, Rest} = lists:splitwith(X -> tuple_size(X) !== 2 orelse not lists:member(element(1, X), ?COMPARE), T1),
+                    {After, Type1} = lists:splitwith(fun is_space/1, Type.reverse()),
+                    {Before, X1} = lists:splitwith(fun is_space/1, Acc.reverse()),
+                    Before ++ [{is, place(E), Not, Guard, Where, tight(deep(X1, Guard, Where)), Type1.reverse()} | After.reverse()] ++ compare(Rest, [], Guard, Where);
+                false -> compare(T, [E | Acc], Guard, Where)
+            end;
+        _ -> compare(T, [E | Acc], Guard, Where)
+    end;
 compare([{atom, _, in} = E | T], Acc, Guard, Where) ->
     case {skip(Acc), skip(T)} of
         {[Last | _], [_ | _]} -> ends(Last) ? membership(Acc.reverse(), false, place(E), T, Guard, Where) : compare(T, [E | Acc], Guard, Where);
@@ -1208,6 +2299,12 @@ compare([{atom, _, in} = E | T], Acc, Guard, Where) ->
     end;
 compare([E | T], Acc, Guard, Where) -> compare(T, [E | Acc], Guard, Where);
 compare([], Acc, Guard, Where) -> range(Acc.reverse(), Guard, Where).
+
+%% An atom, a value, ( ), [ ], { }, #{ }, << >>, fun( ) or a macro.
+-spec begins_type(element()) -> boolean().
+begins_type({K, _, _}) -> K in [atom, integer, char];
+begins_type({K, _}) -> K in ['#', '-', '?', 'fun'];
+begins_type(E) -> element(1, E) === group.
 
 %% The whole list: there is nothing like it in a guard.
 -spec range([element()], Guard :: boolean(), where()) -> [element()].
@@ -1424,6 +2521,9 @@ body([E | T], Acc) -> body(T, [E | Acc]);
 body([], Acc) -> {Acc.reverse(), []}.
 
 %% f(X) safecall -> Body. It is for all the clauses, and is written in the first.
+-spec is_safe([element()]) -> boolean().
+is_safe(Form) -> case clause(Form) of {_, At, _, _, _} -> At !== none; none -> false end.
+
 -spec safecall([element()]) -> [element()].
 safecall(Form) ->
     case clause(Form) of
@@ -1509,6 +2609,7 @@ walk(Es, S) -> walk(Es, false, [], S).
 -spec walk([element()], Start :: boolean() | inside, Acc :: [code()], state()) -> {code(), state()}.
 walk([], _, Acc, S) -> {Acc.reverse(), S};
 walk([{raw, Text} | T], Start, Acc, S) -> walk(T, Start, [Text | Acc], S);
+walk([{is, _, _, _, _, _, _} = E | T], _, Acc, S) -> {Code, S1} = is_type(E, S), walk(T, inside, [Code | Acc], S1);
 walk([E | T] = Es, Start, Acc, S) ->
     case is_space(E) of
         true -> walk(T, Start, [text(E) | Acc], S);
@@ -2263,6 +3364,8 @@ clauses([], Word, At, Acc, _) -> [{Word, At, Acc.reverse()}].
 
 -spec ends(element()) -> boolean().
 ends({group, _, _, _}) -> true;
+ends({raw, _}) -> true;
+ends({is, _, _, _, _, _, _}) -> true;
 ends({K, _, _}) -> K in [var, atom, integer, float, char, string, sigil_suffix];
 ends({Word, _}) -> erl_scan:reserved_word(Word) andalso Word not in ['andalso', 'orelse', 'and', 'or', 'not', 'xor', 'div', 'rem', 'band', 'bor', 'bxor', 'bnot', 'bsl', 'bsr', 'catch', 'of', 'when', 'let', 'fun'];
 ends(_) -> false.
@@ -2600,12 +3703,16 @@ align([Side | Width], Code, S) -> {["'~a'(", Code, ", ", case Side of $< -> "tra
 -spec helpers([term()]) -> code().
 helpers(Used) ->
     Others = [drop, subset, chunk, group, best, any],
-    Text = lists:flatten([helper(U) || U <- lists:usort(Used), U !== f, U not in Others]),
+    Text = lists:flatten([[helper(U) || U <- lists:usort(Used), U !== f, U not in Others, not is_type_function(U)], type_functions([U || U <- Used, is_type_function(U)], #{})]),
     Needs = fun(H) -> H in Used orelse string:find(Text, "'~" ++ atom_to_list(H) ++ "'(") !== nomatch end,
     case lists:flatten([[helper(H) || H <- [f | Others], Needs(H)], Text]) of
         "" -> "";
         All -> [quiet(All), All]
     end.
+
+-spec is_type_function(term()) -> boolean().
+is_type_function({K, _}) -> K === is orelse K === type;
+is_type_function(_) -> false.
 
 %% They take every type: that a module uses one with lists only is not something for Dialyzer to tell.
 -spec quiet(string()) -> code().
@@ -2630,6 +3737,10 @@ helper(safe) ->
     "'~safe'({ok, _} = V) -> V;\n"
     "'~safe'({error, _} = V) -> V;\n"
     "'~safe'(V) -> {ok, V}.\n";
+helper(badtype) ->
+    "'~badtype'([{_, true} | T]) -> '~badtype'(T);\n"
+    "'~badtype'([{I, {Path, What}} | _]) -> {badtype, What#{argument => I, path => Path}};\n"
+    "'~badtype'([]) -> badtype.\n";
 helper(within) -> "'~within'(X, A, B) -> X >= A andalso X =< B.\n";
 helper(below) -> "'~below'(X, A, B) -> X >= A andalso X < B.\n";
 helper(range) ->

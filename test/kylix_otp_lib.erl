@@ -140,9 +140,10 @@ with_specs(F, Bin, Opts) ->
     {ok,New} = beam_lib:build_module([{"KSpc",term_to_binary(Keep, [compressed,deterministic])} | Chunks]),
     New.
 
+keep(export_type, _, _, _) -> true;
 keep(spec, {{F,A},_}, _, Exports) -> lists:member({F,A}, Exports);
 keep(spec, {{M,F,A},_}, M, Exports) -> lists:member({F,A}, Exports);
-keep(Kind, _, _, _) -> lists:member(Kind, [type,opaque,nominal,record]).
+keep(Kind, _, _, _) -> lists:member(Kind, [type,opaque,nominal,record,kylix_type]).
 
 %% OTP's compile module with Kylix in the place of the passes that generate code. It goes on
 %% using the original ones to list their results, as in erlc -S.

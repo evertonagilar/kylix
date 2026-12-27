@@ -72,7 +72,9 @@
 -type spec() :: none | [{Args :: [t()], Result :: t()}].
 %% How a type is read: the module of its names, the values of its variables, and how deep it may still go.
 -type context() :: #{module := module(), vars := #{atom() => {form, form()} | {type, t()}}, depth := integer()}.
--type info() :: #{types := map(), records := map(), specs := map(), exports := all | [fa()]}.
+-type info() :: #{types := map(), records := map(), refined := map(), specs := map(), exports := all | [fa()]}.
+%% Where a value is wrong, the type as it was written, and what is there.
+-type refuted() :: none | {Path :: [term()], Type :: iodata(), t()}.
 %% What was evaluated before an expression, the last one first.
 -type seen() :: [term()].
 
@@ -2160,6 +2162,13 @@ format_error({return, {F, A}, Expected, Got}) ->
     io_lib:format("~tw/~w returns ~ts here, but its specification says ~ts", [F, A, type_text(Got), type_text(Expected)]);
 format_error({field, Record, Field, Expected, Got}) ->
     io_lib:format("field ~tw of the record ~tw is ~ts, but here it gets ~ts", [Field, Record, type_text(Expected), type_text(Got)]);
+format_error({refuted, What, {Path, Type, Got}}) ->
+    Place = case What of
+        {argument, F, N} -> io_lib:format("argument ~w of ~ts", [N, call_text(F)]);
+        {return, {F, A}} -> io_lib:format("what ~tw/~w returns here", [F, A]);
+        {field, Record, Field} -> io_lib:format("field ~tw of the record ~tw", [Field, Record])
+    end,
+    io_lib:format("~ts~ts is ~ts, and that is not ~ts", [[io_lib:format("~0tp of ", [P]) || P <- Path.reverse()], Place, type_text(Got), Type]);
 format_error({pattern, Got}) ->
     io_lib:format("this pattern never matches: the value is ~ts", [type_text(Got)]);
 format_error({missing, T}) ->
@@ -2206,9 +2215,11 @@ check_module(Forms, Types, Slow, Missing) ->
     Silent = lists:flatten([FAs || {attribute, _, dialyzer, Ds} <- Forms, {_, FAs} <- lists:flatten([Ds])]),
     lists:foldl(fun
         ({attribute, _, file, {File, _}}, _) -> put(types_file, File);
+        ({attribute, _, record, {Name, _}}, _) -> put({types_file, {record, Name}}, get(types_file));
         ({function, _, F, A, _}, _) -> put({types_file, {F, A}}, get(types_file));
         (_, File) -> File
     end, undefined, Forms),
+    [check_defaults(Name, Fields) || Types, {attribute, _, record, {Name, Fields}} <- Forms],
     [result_of(FA) || Types, {function, _, F, A, _} <- Forms, FA <- [{F, A}], FA not in Silent],
     Methods = Slow andalso Forms.any(fun({function, _, F, _, _}) -> hd(atom_to_list(F) ++ " ") === $.; (_) -> false end),
     [slow_function({F, A}, Methods ? without_methods(Cs) : Cs) || Slow, {function, _, F, A, Cs} <- Forms, {F, A} not in Silent],
@@ -2592,7 +2603,12 @@ check_expr(E, Env, Tail) ->
     {T, Env1} = expr(E, Env),
     case Tail of
         {FA, Expected} when T !== ?NONE ->
-            case erl_types:t_inf(T, Expected) of
+            M = get(types_module),
+            Told = case info(M) of
+                #{specs := #{FA := [Clause]}} -> {_, X, C} = clause_forms(Clause, M), warn_refuted(anno(E), {return, FA}, X, T, C);
+                _ -> false
+            end,
+            case not Told andalso erl_types:t_inf(T, Expected) of
                 ?NONE when Expected !== ?NONE -> warn(anno(E), {return, FA, Expected, T});
                 _ -> ok
             end;
@@ -2766,6 +2782,12 @@ map_fields(Fields, T0, Env0) ->
         end
     end, {T0, Env0}, Fields).
 
+%% The values that a record has when nobody gives others.
+-spec check_defaults(atom(), [form()]) -> term().
+check_defaults(Name, Fields) ->
+    put(types_function, {record, Name}),
+    record_values(Name, [F || {typed_record_field, {record_field, _, _, _} = F, _} <- Fields], record_fields(Name), #{}).
+
 -spec record_values(atom(), [form()], [{atom(), t()}], types()) -> {#{atom() => t()}, types()}.
 record_values(Name, Fields, Declared, Env) ->
     lists:foldl(fun({record_field, _, {_, _, F}, E}, {Acc, Env1}) ->
@@ -2773,8 +2795,12 @@ record_values(Name, Fields, Declared, Env) ->
         Expected = proplists:get_value(F, Declared, ?ANY),
         %% Many programs start a record with undefined and fill it later.
         case T !== ?NONE andalso erl_types:t_inf(T, erl_types:t_sup(Expected, erl_types:t_atom(undefined))) of
-            ?NONE -> warn(anno(E), {field, Name, F, Expected, T});
-            _ -> ok
+            false -> ok;
+            Common ->
+                M = get(types_module),
+                #{records := #{Name := All}} = info(M),
+                Told = [F || {typed_record_field, F1, X} <- All, field_name(F1) === F, T !== erl_types:t_atom(undefined), warn_refuted(anno(E), {field, Name, F}, X, T, #{module => M, vars => #{}, depth => 6})],
+                Common === ?NONE andalso Told === [] andalso warn(anno(E), {field, Name, F, Expected, T})
         end,
         {Acc#{F => case T of ?NONE -> ?ANY; _ -> erl_types:t_limit(T, 5) end}, Env2}
     end, {#{}, Env}, Fields).
@@ -2881,12 +2907,12 @@ call_type(M, F, Args, Ts, Call) ->
                     case [R || {As, R} <- Spec, As.zip(Ts).all(({A, T}) -> erl_types:t_inf(A, T) !== ?NONE)] of
                         [] when Known; Own ->
                             case Spec of
-                                [{As, _}] -> mismatch(Name, Args, As, Ts);
+                                [{As, _}] -> refuted_args(M, {F, Arity}, Name, Args, Ts) orelse mismatch(Name, Args, As, Ts);
                                 _ -> warn(element(2, Call), {arguments, Name, Ts})
                             end,
                             ?ANY;
                         [] -> ?ANY;
-                        Rs -> erl_types:t_sup(Rs)
+                        Rs -> refuted_args(M, {F, Arity}, Name, Args, Ts), erl_types:t_sup(Rs)
                     end
             end
     end.
@@ -2897,6 +2923,128 @@ mismatch(F, Args, Expected, Ts) ->
         [] -> ok;
         [{E, N, X, T} | _] -> warn(anno(E), {argument, F, N, X, T}), warned
     end.
+
+%% -------------------------------------------------------------------
+%% Constants that a type refuses
+%%
+%% The algebra makes a large range larger, and knows nothing of the where of a
+%% type of a .ks, that is in the attribute kylix_type. Here each constant is
+%% compared with the type as it was written. Only what is certain is told: all
+%% that the value may be is refused.
+%% -------------------------------------------------------------------
+
+%% Whether something was told, as in the ones below.
+-spec refuted_args(module(), fa(), mfa() | fa(), [form()], [t()]) -> boolean().
+refuted_args(M, FA, Name, Args, Ts) ->
+    case info(M) of
+        #{specs := #{FA := [Clause]}} ->
+            {Forms, _, C} = clause_forms(Clause, M),
+            true in [warn_refuted(anno(E), {argument, Name, N}, X, T, C) || {N, {E, X, T}} <- lists:enumerate(lists:zip3(Args, Forms, Ts))];
+        _ -> false
+    end.
+
+-spec clause_forms(form(), module()) -> {[form()], form(), context()}.
+clause_forms({type, _, bounded_fun, [Fun, Constraints]}, M) ->
+    {Args, R, C} = clause_forms(Fun, M),
+    {Args, R, C#{vars := #{V => {form, T} || {type, _, constraint, [{atom, _, is_subtype}, [{var, _, V}, T]]} <- Constraints}}};
+clause_forms({type, _, 'fun', [{type, _, product, Args}, R]}, M) -> {Args, R, #{module => M, vars => #{}, depth => 6}}.
+
+-spec warn_refuted(erl_anno:anno(), term(), form(), t(), context()) -> boolean().
+warn_refuted(Anno, What, Form, T, C) ->
+    case refuted(Form, T, C) of none -> false; Refuted -> report(Anno, {refuted, What, Refuted}), true end.
+
+-spec refuted(form(), t(), context()) -> refuted().
+refuted(_, T, #{depth := D}) when D < 1; T === ?NONE -> none;
+refuted({ann_type, _, [_, X]}, T, C) -> refuted(X, T, C);
+refuted({paren_type, _, [X]}, T, C) -> refuted(X, T, C);
+refuted({var, _, V}, T, #{vars := Vars} = C) ->
+    case Vars of #{V := {form, X}} -> refuted(X, T, C#{vars := Vars.remove(V)}); _ -> none end;
+refuted({type, _, range, [A, B]}, T, _) ->
+    {Low, High} = {number(A), number(B)},
+    none_of(T, V -> V >= Low andalso V =< High, io_lib:format("~w..~w", [Low, High]));
+refuted({type, _, union, Xs}, T, C) ->
+    Each = [case refuted(X, T, C) of
+        none -> erl_types:t_inf(type(X, C), T) === ?NONE ? {[], erl_pp_type(X), T} : none;
+        Refuted -> Refuted
+    end || X <- Xs],
+    none not in Each andalso constants(T) !== unknown ? {[], lists:join(" | ", [Text || {_, Text, _} <- Each]), T} : none;
+refuted({type, _, tuple, Xs}, T, C) when is_list(Xs) -> refuted_parts(lists:enumerate(Xs), T, length(Xs), C);
+refuted({type, _, record, [{atom, _, Name} | _]}, T, #{module := M} = C) ->
+    case info(M) of
+        #{records := #{Name := Fields}} -> refuted_parts([{case F of {typed_record_field, F1, _} -> field_name(F1); _ -> I end, case F of {typed_record_field, _, X} -> X; _ -> {type, 0, any, []} end} || {I, F} <- lists:enumerate(Fields)], T, length(Fields) + 1, C);
+        _ -> none
+    end;
+refuted({type, _, map, Fields}, T, C) when is_list(Fields) ->
+    Parts = [{element(3, K), X, erl_types:t_map_get(type(K, C), T)} || erl_types:t_is_map(T), {type, _, map_field_exact, [K, X]} <- Fields, element(1, K) === atom],
+    first_refuted([{Key, X, V} || {Key, X, V} <- Parts], C);
+refuted({type, _, L, [X]}, T, C) when L === list; L === nonempty_list ->
+    first_refuted([{"an element", X, erl_types:t_list_elements(T)} || erl_types:t_is_cons(T)], C);
+refuted({type, _, Name, Args}, T, #{module := M} = C) ->
+    case info(M) of #{types := Types} when is_map_key({Name, length(Args)}, Types), M !== erlang -> refuted_name(M, Name, Args, T, C); _ -> none end;
+refuted({user_type, _, Name, Args}, T, #{module := M} = C) -> refuted_name(M, Name, Args, T, C);
+refuted({remote_type, _, [{atom, _, M}, {atom, _, Name}, Args]}, T, C) -> refuted_name(M, Name, Args, T, C);
+refuted(_, _, _) -> none.
+
+-spec refuted_name(module(), atom(), [form()], t(), context()) -> refuted().
+refuted_name(M, Name, Args, T, #{depth := D} = C) ->
+    Key = {Name, length(Args)},
+    case info(M) of
+        #{types := #{Key := {Vars, Form}}, refined := Refined} ->
+            Named = io_lib:format("~tw(~ts)", [Name, lists:join(", ", [erl_pp_type(A) || A <- Args])]),
+            %% The arguments of a type belong to who wrote them: they are only read in the same module.
+            Bound = M === map_get(module, C) ? #{V => {form, A} || {V, A} <- Vars.zip(Args)} : #{},
+            Inside = refuted(Form, T, #{module => M, vars => Bound, depth => D - 1}),
+            case Refined of
+                #{Key := {Test, Where}} ->
+                    Text = [Named, " where ", Where],
+                    case {Inside, none_of(T, V -> passes(Test, V), Text)} of
+                        {{[], _, _}, _} -> {[], Text, T};
+                        {none, Refuted} -> Refuted;
+                        _ -> Inside
+                    end;
+                _ -> case Inside of {[], Text, _} -> {[], [Named, ", ", Text], T}; _ -> Inside end
+            end;
+        _ -> none
+    end.
+
+-spec erl_pp_type(form()) -> iodata().
+erl_pp_type(T) -> string:trim(string:slice(string:replace(lists:flatten(erl_pp:attribute({attribute, 0, type, {t, T, []}})), "\n", " ", all), length("-type t() :: ")), trailing, " .\n").
+
+%% The parts of a tuple of Size: of a record they are after its name.
+-spec refuted_parts([{term(), form()}], t(), Size :: arity(), context()) -> refuted().
+refuted_parts(Parts, T, Size, C) ->
+    case erl_types:t_is_tuple(T) andalso erl_types:t_tuple_subtypes(T) of
+        [One] ->
+            Ts = erl_types:t_tuple_args(One),
+            length(Ts) === Size ? first_refuted([{Key, X, V} || {{Key, X}, V} <- Parts.zip(lists:nthtail(Size - length(Parts), Ts))], C) : none;
+        _ -> none
+    end.
+
+-spec first_refuted([{term(), form(), t()}], context()) -> refuted().
+first_refuted([{Key, X, T} | Parts], #{depth := D} = C) ->
+    case refuted(X, T, C#{depth := D - 1}) of none -> first_refuted(Parts, C); {Path, Text, V} -> {[Key | Path], Text, V} end;
+first_refuted([], _) -> none.
+
+%% The atoms and integers that a type is, when it is only that.
+-spec constants(t()) -> unknown | [atom() | integer()].
+constants(T) ->
+    case {erl_types:t_is_atom(T) andalso erl_types:t_atom_vals(T), erl_types:t_is_integer(T) andalso erl_types:t_number_vals(T)} of
+        {[_ | _] = Vs, _} -> Vs;
+        {_, [_ | _] = Vs} -> Vs;
+        _ -> unknown
+    end.
+
+-spec none_of(t(), fun((atom() | integer()) -> boolean()), iodata()) -> refuted().
+none_of(T, Test, Text) ->
+    case constants(T) of
+        Vs when is_list(Vs) -> Vs.any(Test) ? none : {[], Text, T};
+        unknown -> none
+    end.
+
+%% A predicate has only what a guard has, so nothing of the program is executed.
+-spec passes(form(), atom() | integer()) -> boolean().
+passes(Test, V) ->
+    try erl_eval:expr(Test, #{'Value' => V}) of {value, R, _} -> R === true catch _:_ -> false end.
 
 %% -------------------------------------------------------------------
 %% Types Written in the Program
@@ -2917,8 +3065,21 @@ info(Mod) ->
 info_of_forms(Forms) ->
     #{types => #{{Name, length(Vars)} => {[V || {var, _, V} <- Vars], T} || {attribute, _, Kind, {Name, T, Vars}} <- Forms, Kind === type orelse Kind === opaque orelse Kind === nominal},
       records => #{Name => Fields || {attribute, _, record, {Name, Fields}} <- Forms},
+      refined => #{Key => R || {attribute, _, kylix_type, L} <- Forms, {Name, Vars, _, P, Where} <- L, {Key, R} <- [{{Name, length(Vars)}, predicate(P, Where)}], R !== none},
       specs => #{case FA of {_, F, A} -> {F, A}; _ -> FA end => Clauses || {attribute, _, spec, {FA, Clauses}} <- Forms},
       exports => all}.
+
+%% The text of the predicate of a type, that kylix_ks wrote.
+-spec predicate(string(), string()) -> none | {form(), string()}.
+predicate(Text, Where) ->
+    maybe
+        {ok, Tokens, _} ?= erl_scan:string(Text ++ "."),
+        {ok, [E]} ?= erl_parse:parse_exprs(Tokens),
+        true ?= erl_lint:is_guard_expr(E),
+        {E, Where}
+    else
+        _ -> none
+    end.
 
 %% The modules of the project are found when their .beam is there already. One older than its source says nothing.
 -spec read_info(module()) -> info().

@@ -34,6 +34,7 @@ A etapa de tipos encontra:
 | Resultado diferente do que a `-spec` promete | `-spec f() -> binary().` com `f() -> ok.` |
 | Padrão que nunca casa | `ok = file:read_file(Nome)` |
 | Campo de record com o tipo errado | `#user{name = "Ana"}`, com `name :: binary()` |
+| Constante fora da faixa ou da condição do tipo | `f(70000)`, com `-spec f(1..65535)`, ou um tipo com [`where`](REFINAMENTOS.md) |
 | Parte de um binário com o tipo errado | `<<(atom_to_list(X))/binary>>` |
 | Gerador que não é lista | `[X \|\| X <- {1, 2}]` |
 | Fun chamada com outro número de argumentos | `F(1)` depois de `is_function(F, 2)` |
@@ -135,7 +136,7 @@ Quando o otimizador e os tipos encontram o mesmo erro na mesma linha, sai só o 
 
 **A álgebra de tipos é a do Dialyzer** (`erl_types` e `erl_bif_types`, do OTP). Ela já conhece as BIFs e representa todos os tipos do Erlang, então o Kylix não tem uma segunda versão para manter.
 
-**Funções de outros módulos.** Os `.beam` do OTP feitos pelo Kylix levam um bloco `KSpc`, com as `-spec` exportadas, os tipos e os records. Ele é lido só ao compilar e pode ser removido sem afetar a execução. Nos módulos do projeto, os tipos vêm do `debug_info` do `.beam`, se existir e não for mais antigo que o fonte. Sem isso, a chamada vale `any()`: a ordem de compilação não importa.
+**Funções de outros módulos.** Os `.beam` do OTP feitos pelo Kylix levam um bloco `KSpc`, com as `-spec` exportadas, os tipos, os que são públicos e os records. Ele é lido só ao compilar e pode ser removido sem afetar a execução. Nos módulos do projeto, os tipos vêm do `debug_info` do `.beam`, se existir e não for mais antigo que o fonte. Sem isso, a chamada vale `any()`: a ordem de compilação não importa.
 
 **Tipos recursivos.** Um tipo que contém a si mesmo é aberto até 6 níveis. Só isso não basta: a árvore do próprio compilador tem dezenas de formas, várias com mais de uma expressão dentro, e a cada nível o tamanho se multiplica por todas elas. Por isso há também um limite de tamanho, de 5000 palavras por tipo (`fit/2`). O tipo que passa dele perde os níveis mais fundos, que viram `any()`. Isso pode esconder um erro muito fundo, mas não cria avisos falsos. Antes do limite, compilar `kylix_front.ks` com as suas `-spec` não terminava; com ele, a verificação custa 0,4 s.
 

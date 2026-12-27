@@ -44,7 +44,18 @@ cases() -> [
     {"-spec f(integer() | error) -> integer().\nf(X) when is_integer(X) -> X;\nf(error) -> error(badarg).", []},
     {"-type port() :: 1..65535.\n-spec f(port()) -> timeout().\nf(X) -> X.", []},
     {"-type port() :: 1..65535.\n-type timeout() :: 1..9.\n-spec g(port()) -> ok.\ng(_) -> ok.\n-spec f() -> timeout().\nf() -> g(0), 10.",
-        [{6, 10, "argument 1 of g/1 expects 1.."}, {6, 14, "f/0 returns "}]},
+        [{6, 10, "argument 1 of g/1 is 0, and that is not port(), 1..65535"}, {6, 14, "what f/0 returns here is 10, and that is not timeout(), 1..9"}]},
+    %% Constants in a large range, that the algebra takes for a larger one
+    {"-spec g(1..65535) -> ok.\ng(_) -> ok.\nf(X) -> g(70000), g(65535), g(X), g(80 + 1).", [{3, 11, "argument 1 of g/1 is 70000, and that is not 1..65535"}]},
+    {"-spec g({ok, 1..1000}, [1..1000]) -> ok.\ng(_, _) -> ok.\nf() -> g({ok, 1000}, [1]), g({ok, 1001}, []), g({ok, 1}, [0, 1]), g({ok, 1}, [2000]).",
+        [{3, 30, "2 of argument 1 of g/2 is 1001, and that is not 1..1000"}, {3, 78, "\"an element\" of argument 2 of g/2 is 2000"}]},
+    {"-spec g(#{port := 1..1000, a => b}) -> ok.\ng(_) -> ok.\nf(M) -> g(#{port => 1001}), g(#{port => 5}), g(M#{port := 0}).", [{3, 11, "port of argument 1 of g/1 is 1001"}, {3, 49, "port of argument 1 of g/1 is 0"}]},
+    {"-spec g(X) -> X when X :: 1..1000 | none.\ng(X) -> X.\nf(B) -> g(none), g(case B of 1 -> 5; _ -> 5000 end), g(5000).", [{3, 56, "argument 1 of g/1 is 5000, and that is not 1..1000 | none"}]},
+    {"-record(r, {a = 5000 :: 1..1000, b :: 1..1000}).\nf() -> #r{b = 1001}.", [{1, 17, "field a of the record r is 5000"}, {2, 15, "field b of the record r is 1001"}]},
+    %% The predicate of a type of a .ks
+    {"-kylix_type([{even, [], \"integer()\", \"Value rem 2 =:= 0\", \"Value rem 2 === 0\"}]).\n-type even() :: integer().\n-spec g(even()) -> even().\ng(X) -> X.\n-spec f(integer()) -> even().\nf(X) -> g(2), g(X), g(3), g(X), 5.",
+        [{6, 23, "argument 1 of g/1 is 3, and that is not even() where Value rem 2 === 0"}, {6, 33, "what f/1 returns here is 5, and that is not even()"}]},
+    {"-kylix_type([{even, [], \"integer()\", \"io:put_chars(Value)\", \"\"}]).\n-type even() :: integer().\n-spec g(even()) -> even().\ng(X) -> X.\nf() -> g(1).", []},
     %% Patterns
     {"f(X) -> case string:split(X, \",\") of {A, B} -> {A, B}; [_] -> none end.", [{1, 38, "this pattern never matches: the value is ["}]},
     {"f() -> ok = file:read_file(\"x\").", [{1, 8, "this pattern never matches: the value is {'error',"}]},
