@@ -42,6 +42,9 @@ cases() -> [
     {"-spec f(atom(), {ok, binary()} | error) -> binary().\nf(_, {ok, B}) -> B;\nf(X, error) -> X.",
         [{3, 16, "f/2 returns atom() here, but its specification says binary()"}]},
     {"-spec f(integer() | error) -> integer().\nf(X) when is_integer(X) -> X;\nf(error) -> error(badarg).", []},
+    {"-type port() :: 1..65535.\n-spec f(port()) -> timeout().\nf(X) -> X.", []},
+    {"-type port() :: 1..65535.\n-type timeout() :: 1..9.\n-spec g(port()) -> ok.\ng(_) -> ok.\n-spec f() -> timeout().\nf() -> g(0), 10.",
+        [{6, 10, "argument 1 of g/1 expects 1.."}, {6, 14, "f/0 returns "}]},
     %% Patterns
     {"f(X) -> case string:split(X, \",\") of {A, B} -> {A, B}; [_] -> none end.", [{1, 38, "this pattern never matches: the value is ["}]},
     {"f() -> ok = file:read_file(\"x\").", [{1, 8, "this pattern never matches: the value is {'error',"}]},

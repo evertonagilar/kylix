@@ -3035,7 +3035,15 @@ type({type, _, 'fun', [{type, _, any}, R]}, C) -> erl_types:t_fun(type(R, C));
 type({type, _, 'fun', [{type, _, product, As}, R]}, C) -> erl_types:t_fun([type(A, C) || A <- As], type(R, C));
 type({type, _, binary, [B, U]}, _) -> erl_types:t_bitstr(number(U), number(B));
 type({type, _, range, [A, B]}, _) -> erl_types:t_from_range(number(A), number(B));
-type({type, _, Name, Args}, C) -> builtin(Name, [type(A, C) || A <- Args]);
+%% A module may have its own port() or timeout(), and the one of Erlang is not seen there. The module erlang declares all
+%% of them, only for the documentation.
+type({type, _, Name, Args}, #{module := M} = C) ->
+    Types = [type(A, C) || A <- Args],
+    Key = {Name, length(Args)},
+    case M !== erlang andalso info(M) of
+        #{types := #{Key := _}} -> named(M, Name, Types, C);
+        _ -> builtin(Name, Types)
+    end;
 type({user_type, _, Name, Args}, #{module := M} = C) -> named(M, Name, [type(A, C) || A <- Args], C);
 type({remote_type, _, [{atom, _, M}, {atom, _, Name}, Args]}, C) -> named(M, Name, [type(A, C) || A <- Args], C);
 type(_, _) -> ?ANY.
