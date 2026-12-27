@@ -107,14 +107,14 @@ No servidor, o `kylix_flash` muda estas opções do Cowboy:
 | `max_stream_buffer_size` | 8 MB | 256 KB (64 KB no gRPC) | É o que fica na memória para um cliente que lê devagar |
 | `max_connection_buffer_size` | 16 MB | 25 MB (6,4 MB no gRPC) | Os 100 pedidos juntos. Com um limite menor, oito leitores lentos param todos os outros da conexão |
 | `connection_window_margin_size` | 64 KB | 1 MB | Menos idas e voltas para renovar a janela |
-| `stream_handlers` | `cowboy_stream_h` | mais o `kylix_flow` | Explicado abaixo |
+| `stream_handlers` | `cowboy_stream_h` | mais o `kylix_flow` | Os dois casos abaixo |
 | `max_received_frame_rate` | 10 mil em 10 s | 1 milhão em 10 s | Com o limite dele, quem envia mais de 16 MB por segundo é desconectado |
 
 `Req.incoming()` entrega o que chegou, a partir de 1 byte. Antes juntava 64 KB ou esperava 5 s, o que travaria uma conversa. O modo `auto` do Cowboy 2.22 não serve: se o fim do corpo chega vazio quando ninguém está lendo, a leitura seguinte nunca termina.
 
-### Por que existe o `kylix_flow`
+### O que o `kylix_flow` faz
 
-A conexão tem uma janela, que é o total de bytes que o outro lado ainda pode enviar em todos os pedidos somados. O Cowboy a renova por uma conta só: soma o que cada leitor pediu e desconta tudo o que chega. Assim, os dados de um pedido apagam da conta o que os outros tinham pedido. Se um pedido que ninguém lê gasta o resto da janela, quem espera dados em outro pedido fica parado até o prazo da leitura, que é de 5 segundos.
+**1. Uma conversa não para as outras.** A conexão tem uma janela, que é o total de bytes que o outro lado ainda pode enviar em todos os pedidos somados. O Cowboy a renova por uma conta só: soma o que cada leitor pediu e desconta tudo o que chega. Assim, os dados de um pedido apagam da conta o que os outros tinham pedido. Se um pedido que ninguém lê gasta o resto da janela, quem espera dados em outro pedido fica parado até o prazo da leitura, que é de 5 segundos.
 
 O defeito apareceu no KLink, um projeto que leva muitas conexões dentro de uma só. O `kylix_flow` é um *stream handler* do Cowboy. Quando chegam dados e há outro pedido esperando, ele repete o pedido de quem espera, e a janela é renovada. Um pedido que ninguém lê continua parando na própria janela.
 
@@ -127,3 +127,7 @@ O defeito apareceu no KLink, um projeto que leva muitas conexões dentro de uma 
 |---|---|
 | Só com a margem de 1 MB | 4996 ms |
 | Com o `kylix_flow` | 59 ms |
+
+**2. O fim de um corpo não se perde.** Um corpo enviado aos poucos termina com um quadro vazio. Se a janela do cliente acaba exatamente no último byte, esse quadro fica para sempre na fila do `cowlib`, e o cliente espera sem fim. Acontece também no Erlang oficial, até a versão 2.24 do `cowlib` ([#135](https://github.com/evertonagilar/kylix/issues/135)). As janelas que os programas usam são múltiplas de 1024 ou de 65535. Quando o total enviado chega a um desses tamanhos, o `kylix_flow` segura o último byte por até 20 ms, e o fim sai junto com ele.
+
+Resta um caso: um cliente que não lê, com a janela acabada, e um corpo cujo fim só é conhecido mais de 20 ms depois do último pedaço.

@@ -65,6 +65,8 @@ tests() -> [
         Most = fun Most(M, Left) -> receive {How, N} when How === up; How === down -> put(How, N), Left === 1 ? M : Most(M, Left - 1) after 5 -> Most(max(M, erlang:memory(binary)), Left) end end,
         Peak = Most(0, 2), _ = traced(),
         {{get(up), get(down)}, Peak - Before < 16000000 ? true : {Before, Peak}} end)},
+    {"a body that ends exactly with the window", [262144, 262144, 1048576], () -> linked(fun(C) -> [begin
+        {ok, S} = kylix_http2:open(C, "GET", ["/big/", integer_to_list(N)]), ok = kylix_http2:finish(S), {ok, 200, _} = kylix_http2:answer(S), Size = read(S), _ = traced(), Size end || N <- [4, 4, 16]] end)},
     %% More frames than what Cowboy takes in ten seconds, if it is not told
     {"12000 small messages", {200, ~"12000"}, () -> linked(fun(C) ->
         {ok, S} = kylix_http2:open(C, "POST", "/size?fast"), [ok = kylix_http2:send(S, ~"x") || _ <- lists:seq(1, 12000)], ok = kylix_http2:finish(S),
