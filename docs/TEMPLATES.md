@@ -149,7 +149,7 @@ O que é diferente:
 | pasta `templates/` | `-templates("templates").` no módulo |
 | `url_for("static", filename="css/a.css")` | o mesmo, no template |
 | `url_for("users.show", id=3)`, com *blueprint* | `url_for("users.show", id=3)`, com o módulo |
-| `request.path`, `request.args`, `request.method` | os mesmos. Os outros campos não existem |
+| `request.path`, `request.args`, `request.method`, `request.endpoint` | os mesmos. `endpoint` é o nome da função que atende, sem o do módulo. Os outros campos não existem |
 | `session`, `g`, `get_flashed_messages` | não existem: passe o que a página precisa |
 | `@app.template_filter` | opção `filters` do `kylix_template` |
 

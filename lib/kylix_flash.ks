@@ -147,6 +147,7 @@ application(App, Environ, StartResponse) ->
         {value, Found} -> Found;
         {failed, Bad} -> {none, Req0, _ -> Bad}
     end,
+    put(?MODULE, (get(?MODULE))#{endpoint => (case Function of {_, Name} -> Name; none -> none end)}),
     {Req, Answer} = case App of
         #{late := true} -> {Req1, answer(App, Req1, _ -> abort(503))};
         _ -> before(App.before ++ event(App, Function, before), App, Req1, Run)
@@ -274,7 +275,11 @@ found(#{routes := Routes} = App, #{method := Method, path := Path} = Req) ->
 failed(#{error_handlers := Handlers}, Req, Code, Headers) ->
     {S, Hs, Body} = case Handlers of
         #{Code := {Module, F}} ->
-            try response(Module:F(Req), Code)
+            try
+                case Module:F(Req) of
+                    #{'__type__' := response, status := 200} = Reply -> response({Code, Reply}, Code);
+                    Other -> response(Other, Code)
+                end
             catch
                 throw:{?MODULE, Bad, undefined} -> plain(Bad);
                 C:R:St -> logger:error("~ts: ~tp", [F, {C, R, St}]), plain(500)
@@ -289,6 +294,8 @@ plain(Code) -> response(~h"<!doctype html>\n<title>{{status(Code)}}</title>\n<h1
 %% The status, the headers and the body of what a function of a route gave.
 -spec response(response(), status()) -> complete().
 response(#{'__type__' := response, status := S, headers := Hs, body := B}, _) -> {S, Hs, B};
+%% The status outside is the one that counts: {401, Req.render(login)}.
+response({S, #{'__type__' := response} = Reply}, _) when is_integer(S) -> response(kylix_response:status(Reply, S), S);
 response({json, Value}, S) -> response({S, json(Value)}, S);
 response({stream, Pipeline}, S) -> response({S, from_stream(Pipeline, Items -> Items.map(I -> bytes(I)), none)}, S);
 response({events, Pipeline}, S) -> response({S, event_headers(), from_stream(Pipeline, Items -> Items.map(I -> event_text(I)), ?PING)}, S);
@@ -340,9 +347,9 @@ render(Template, Values ?= #{}) ->
 
 %% What each template sees, besides its values: url_for('show', id=3) and request
 -spec globals(app()) -> kylix_template:values().
-globals(#{environ := Environ, path := Path}) ->
+globals(#{environ := Environ, path := Path} = App) ->
     #{url_for => {function, fun([Function], Args) -> url_for(kylix_jinja_run:str(Function), Args) end},
-      request => #{method => Environ."REQUEST_METHOD", path => Path, args => query(Environ?."QUERY_STRING" ?? ~"")}}.
+      request => #{method => Environ."REQUEST_METHOD", path => Path, endpoint => App?.endpoint ?? none, args => query(Environ?."QUERY_STRING" ?? ~"")}}.
 
 %% kylix build makes a module of the templates of m, m_templates, and it is the one that a program that is ready uses.
 -spec templates(options(), [module()]) -> {folder, file:name_all()} | {compiled, module()} | none.

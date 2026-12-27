@@ -50,7 +50,9 @@ gate(Req) ->
     case Req.header("x-gate") of
         undefined -> ok;
         ~"closed" -> {401, ~"closed"};
+        ~"page" -> {401, Req.render(web, #{name => ~"in"})};
         ~"abort" -> Req.abort(403);
+        ~"gone" -> Req.abort(410);
         ~"crash" -> error(oops);
         More -> {ok, Req#{more => More}}
     end.
@@ -72,6 +74,7 @@ part(N, How) -> fun() -> timer:sleep(How === ~"long" ? 20 : 0), {integer_to_bina
 
 slow(#{query := #{~"ms" := Ms}}) get "/slow" -> timer:sleep(Ms.to_integer()), ~"done".
 slow.close(Reason, _) -> trace({slow, Reason}).
+gone(#{query := #{~"page" := _}} = Req) -> Req.reply(~"a page");
 gone(Req) -> ~"gone ".then(T -> <<T/binary, (Req.path)/binary>>).
 
 %% Streams
@@ -181,6 +184,9 @@ tests() -> [
     {"the routes", [{"/health", [get], health}, {"/item/<int:id>", [get, delete, put], item}, {"/livez", [get], health}, {"/old", [get], old}],
         () -> [R || {P, _, _} = R <- kylix_flash:routes(kylix_web_test), P in ["/old", "/health", "/livez", "/item/<int:id>"]].sort()},
     {"json", [~"[1,null,\"é\",{\"a\":{\"b\":true}}]", ~"\"x\"", ~"1.5"], () -> [V.to_json() || V <- [[1, null, ~"é", #{'__type__' => order, a => #{'__type__' => point, b => true}}], x, 1.5]]},
+    {"the status outside is the one that counts, and the one of an error stays", {{~"401 Unauthorized", true}, {~"410 Gone", ~"a page"}}, fun() ->
+        {S1, _, B1} = whole("GET", "/page", [{"x-gate", "page"}], ~""), {S2, _, B2} = whole("GET", "/page?page=1", [{"x-gate", "gone"}], ~""),
+        {{S1, binary:match(B1, ~"in") !== nomatch}, {S2, B2}} end},
     {"more than one module", {[{~"200", ~"get"}, {~"200", ~"/item/3"}, {~"200", ~"x"}, {~"410", ~"other /other/gone"}], [closed_other], [~"200 none"]}, fun() ->
         ok = module("-module(kylix_web_other). -export([o/1, x/1, gone/1, 'x.close'/2]). -route({\"/other/url\", [get], o}). -route({\"/other/<n>\", [get], x}). -errorhandler({410, gone}). "
             "o(_) -> kylix_flash:url_for(item, #{id => 3}). x(#{args := #{n := <<\"gone\">>}}) -> kylix_flash:abort(410); x(#{args := #{n := N}}) -> N. 'x.close'(done, _) -> web_test ! {trace, closed_other}. gone(#{path := P}) -> <<\"other \", P/binary>>."),

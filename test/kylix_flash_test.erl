@@ -129,7 +129,7 @@ t(templates) ->
     Path = "/page?t=<i%20a=\"1\">%26'",
     Want = body(app(), Path),
     %% The module of the templates of a module that declares a folder is the one that is used
-    [ok = file:write_file("flash/" ++ N, T) || {N, T} <- [{"base.html", "[{% block b %}{% endblock %}]"}, {"in.txt", "{{ request.method }} {{ request.path }} {{ request.args.t }}"}]],
+    [ok = file:write_file("flash/" ++ N, T) || {N, T} <- [{"base.html", "[{% block b %}{% endblock %}]"}, {"in.txt", "{{ request.method }} {{ request.path }} {{ request.args.t }} {{ request.endpoint }}"}]],
     ok = filelib:ensure_path("flash/a"),
     ok = file:write_file("flash/a/c.html", "{% extends 'base.html' %}{% block b %}{{ url_for('show', id=3, q='<') }} {{ url_for('kylix_flash_test.who') }} {{ url_for('static', filename='css/a.css') }}{% endblock %}"),
     Web = module(flash_site, [{attribute, 1, templates, "flash"}, {attribute, 1, route, [{"/c", [get], c}, {"/t", [get], t}]}],
@@ -142,7 +142,7 @@ t(templates) ->
     [<<"[/klink/item/3?q=%3C /klink/who /klink/static/css/a.css]">> = body(Under, P) || P <- ["/c", "/klink/c"]],
     {<<"404", _/binary>>, _, _} = get(Under, "/klinkc"),
     %% What is not HTML is not escaped, and is not shown as HTML
-    {_, Text, <<"GET /t <b>">>} = get(Both(#{}), "/t?t=<b>"), <<"text/plain; charset=utf-8">> = value(<<"Content-Type">>, Text),
+    {_, Text, <<"GET /t <b> t">>} = get(Both(#{}), "/t?t=<b>"), <<"text/plain; charset=utf-8">> = value(<<"Content-Type">>, Text),
     %% A change is in the next page
     Site = Both(#{static => "flash/static"}),
     ok = file:write_file("flash/base.html", "({% block b %}{% endblock %})"), <<"(/item", _/binary>> = body(Site, "/c"),

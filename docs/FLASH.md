@@ -243,8 +243,6 @@ A função recebe `path`, `headers`, com os cabeçalhos da resposta do servidor,
 | `args` | Um valor seu, que a função recebe |
 | `tls` | Opções do `ssl`, como `cacertfile`, ou `certfile` e `keyfile` para se identificar com um certificado |
 | `retry => Ms` | Abre de novo, depois de `Ms`, sempre que a conexão cair ou não abrir. A função roda outra vez, com um estado novo. Só para quando um evento devolve `close` |
-| `prefix => "/klink"` | Onde um proxy mostra o site. Todo endereço de `url_for` começa por ele. O pedido pode chegar com o prefixo ou já sem ele |
-| `templates`, `static` | Pastas, no lugar das que o módulo declara |
 | `timeout => Ms` | O tempo para abrir. O padrão é 10 segundos |
 | `ping => Ms` | De quanto em quanto tempo pergunta se o servidor ainda está lá. O padrão é 25 segundos. Sem nada de volta até a pergunta seguinte, a conexão é encerrada com `gone` |
 | `max_message` | O tamanho da maior mensagem, em bytes. O padrão é 1 MB |
@@ -266,6 +264,8 @@ Uma aplicação grande pode ter vários módulos: `kylix_flash:run([api, termina
 
 | Opção | Efeito |
 |---|---|
+| `prefix => "/klink"` | Onde um proxy mostra o site. Todo endereço de `url_for` começa por ele. O pedido pode chegar com o prefixo ou já sem ele |
+| `templates`, `static` | Pastas, no lugar das que o módulo declara |
 | `port`, `ip`, `name` | Padrões: 8080, todos os endereços e `kylix_flash` |
 | `tls => #{cert => Arquivo, key => Arquivo}` | HTTPS, com HTTP/2 para o navegador que o aceitar. O cookie da sessão passa a ser `Secure`. O mapa aceita outras opções do `ssl` |
 | `timeout => Ms` | Responde 503 ao pedido que não teve resposta nesse tempo, e encerra o processo dele. O envio do corpo não conta |
@@ -299,7 +299,7 @@ users(Req) get "/admin/users" -> Req.render(~"admin/users.html", #{users => user
 
 - `Req.render(devices, Valores)` mostra `devices.html`. Um template em outra pasta vai como texto: `~"admin/users.html"`.
 - Nos templates `.html`, todo valor é escapado. Os outros saem como são, com o tipo da extensão, e nunca como HTML.
-- Todo template vê `url_for` e `request` (`method`, `path` e `args`, os da consulta).
+- Todo template vê `url_for` e `request` (`method`, `path`, `args`, os da consulta, e `endpoint`, o nome da função que atende).
 - `url_for('show', id=3)` procura a função nas rotas. Se dois módulos têm uma `show`, escreva `url_for('devices.show', id=3)`; no Erlang, `Req.url_for({devices, show}, #{id => 3})`.
 - Uma aplicação tem uma pasta de cada tipo. Com vários módulos, só um deles a declara.
 - Quem prefere pode passar as pastas em `run`: `#{templates => Pasta, static => Pasta}`.
