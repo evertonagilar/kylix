@@ -1,5 +1,7 @@
 # Kylix
 
+<p align="center"><img src="docs/imagens/logo.webp" width="280" alt="O logotipo do Kylix"></p>
+
 **Programas Erlang em um arquivo só, com pouca memória.**
 
 O Kylix compila e executa Erlang/OTP 29. O seu programa vira um único arquivo, que você copia para outro Linux e executa, sem instalar Erlang. Ele trabalha, por padrão, dentro de 8 MB.
