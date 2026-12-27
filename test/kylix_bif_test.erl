@@ -853,5 +853,7 @@ grp_c_bif_otp_suite_edges() ->
         safe(fun() -> re:run(<<"a\nb">>, "a.b", [dotall, {capture, first, list}]) end),
         safe(fun() -> re:run(<<"a\nb">>, "a.b", [{capture, first, list}]) end),
         safe(fun() -> re:run(<<"cat dog">>, "cat|bird", [{capture, first, binary}]) end),
-        safe(fun() -> re:split(<<"a,b,c,">>, ",", [trim, {return, binary}]) end)
+        safe(fun() -> re:split(<<"a,b,c,">>, ",", [trim, {return, binary}]) end),
+        %% error_logger BIF
+        safe(fun() -> error_logger:warning_map() end)
     ].
