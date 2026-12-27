@@ -107,8 +107,10 @@ build_app(App) ->
                    proplists:get_value(optional_applications,Props,[]),
     ok = file:write_file(AppFile ++ ".deps", [[atom_to_list(A),"\n"] || A <- Dependencies]),
     Vsn = proplists:get_value(vsn, Props, "0"),
+    AppVsn = [{parse_transform, sys_pre_attributes}, {attribute, insert, app_vsn, atom_to_list(App) ++ "-" ++ Vsn}],
     ExtraDefs = case App of
         _ when App =:= ssl; App =:= dialyzer -> [{d, 'VSN', Vsn}];
+        _ when App =:= inets; App =:= odbc; App =:= reltool; App =:= public_key -> AppVsn;
         compiler -> [{d, 'COMPILER_VSN', Vsn}];
         crypto -> [{d, 'CRYPTO_VSN', Vsn}];
         %% merl_transform cannot transform itself.
