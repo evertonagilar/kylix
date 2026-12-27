@@ -49,6 +49,6 @@ Com nada mudando, o custo é zero: a VM não acorda. O teste confere.
 | `pidfd` | Já é como o fim de um programa chega (`exit_status`) |
 | `timerfd`, `eventfd`, `signalfd` | A espera da VM já trata tempos, threads e sinais. Seriam mais descritores para o mesmo efeito |
 | `netlink` | Virá com o módulo `socket` ([#92](https://github.com/evertonagilar/kylix/issues/92)) |
-| Pressão de memória (PSI) | Precisa de outro tipo de espera (`POLLPRI`). Entra quando o kkube fizer pods dormirem |
+| Pressão de memória (PSI) | Precisa de outro tipo de espera (`POLLPRI`). Entra quando o Kaptain fizer pods dormirem |
 | `epoll` | Só compensa com milhares de descritores, e o ganho não foi medido |
 | `io_uring`, `fanotify` | Sem uso que justifique o código |

@@ -512,9 +512,9 @@ test-kutils: vm ## O projeto kutils
 	$(MAKE) -C test/projects/kutils test BUILD=build/other ERL_BIN=$(dir $(OTHER))
 
 # Each project is built in a copy, and its README.md has to be true: the links, the targets of make, the options and the examples.
-# make test-projects PROJECT="kkube klink"
+# make test-projects PROJECT="kaptain klink"
 .PHONY: test-projects
-test-projects: vm build/deps/.web ## Monta cada projeto e confere o README.md dele. PROJECT="kkube klink" escolhe
+test-projects: vm build/deps/.web ## Monta cada projeto e confere o README.md dele. PROJECT="kaptain klink" escolhe
 	@mkdir -p build/test
 	./build/otp/bin/kylix erl -o build/test test/kylix_projects.ks >/dev/null && ./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_projects.erl
 	cd build/test && ../otp/bin/erl -noinput -eval "kylix_projects:run(init:get_plain_arguments())." -extra $(CURDIR) $(PROJECT)

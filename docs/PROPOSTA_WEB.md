@@ -159,7 +159,7 @@ Req.json()                                   %% o corpo do pedido; se for invál
 
 ## Decisões
 
-1. **Aplicação ociosa:** `-idle({30_000, dormir})` fica para depois, junto com os pods que dormem no kkube.
+1. **Aplicação ociosa:** `-idle({30_000, dormir})` fica para depois, junto com os pods que dormem no Kaptain.
 2. **Pedido que demora demais:** o limite vale para o módulo inteiro, é uma opção do `run` e responde 503. Um fluxo e um `socket` não contam: neles, demorar é normal.
 3. **`'__type__'` no JSON:** `to_json` tira a marca.
 4. **HTTPS:** uma opção do `run`, `tls => #{cert => ..., key => ...}`, com HTTP/2 quando o navegador aceitar.
@@ -174,4 +174,4 @@ Req.json()                                   %% o corpo do pedido; se for invál
 6. **Feito.** `socket`.
 7. **Feito.** O cliente de WebSocket, com o Gun: `kylix_flash:connect`.
 
-**Como validar:** reescrever o `vote.ks` e o `result.ks` da votação, as 31 rotas e o `kubectl exec` do kkube. O código precisa ficar menor e mais claro. Medir o custo por pedido e a memória por WebSocket, com alvo de 8 MB.
+**Como validar:** reescrever o `vote.ks` e o `result.ks` da votação, as 31 rotas e o `kubectl exec` do Kaptain. O código precisa ficar menor e mais claro. Medir o custo por pedido e a memória por WebSocket, com alvo de 8 MB.

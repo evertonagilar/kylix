@@ -62,4 +62,4 @@ A chave é qualquer termo. **O aviso só diz que algo pode ter mudado:** `reconc
 - `settle(P)` espera até não haver nada para fazer agora. Serve para testes. O que aguarda um tempo não conta.
 - `info(P)` devolve quantas chaves estão na fila, rodando, falhando e aguardando, e o total de execuções.
 
-O kkube usa a biblioteca em todos os seus controladores e no agendador.
+O Kaptain usa a biblioteca em todos os seus controladores e no agendador.

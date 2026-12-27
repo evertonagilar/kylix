@@ -1,4 +1,4 @@
-%% make test-projects [PROJECT="kkube klink"]
+%% make test-projects [PROJECT="kaptain klink"]
 %%
 %% Each project is built, in a copy, with the Kylix of now, and what its README.md says is compared with the project: the links,
 %% the targets of make, the commands and the options of its programs. What a README shows as an example runs too, when the line

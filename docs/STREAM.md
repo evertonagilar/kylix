@@ -117,6 +117,6 @@ Arquivo de 105 MB com 2,5 milhões de linhas, `KYLIX_TARGET=8MB`:
 
 O processo inteiro ocupou no máximo 16 MB, dos quais cerca de 14 já ocupava antes de começar.
 
-O primeiro uso real é o kkube, que lê o registro de mudanças em disco ao iniciar. Com um registro de 13 MB e alvo de 8 MB, a partida caiu de 215 para 90 ms. Com 128 MB de alvo, o pico de memória caiu de 27,8 para 17,6 MB, e o tempo subiu de 57 para 82 ms.
+O primeiro uso real é o Kaptain, que lê o registro de mudanças em disco ao iniciar. Com um registro de 13 MB e alvo de 8 MB, a partida caiu de 215 para 90 ms. Com 128 MB de alvo, o pico de memória caiu de 27,8 para 17,6 MB, e o tempo subiu de 57 para 82 ms.
 
 Os testes são `make test-stream`.

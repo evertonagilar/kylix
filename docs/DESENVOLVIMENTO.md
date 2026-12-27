@@ -106,7 +106,7 @@ make test
 
 ```bash
 make test-projects                       # todos
-make test-projects PROJECT="kkube klink" # só estes
+make test-projects PROJECT="kaptain klink" # só estes
 ```
 
 Compila cada projeto de `test/projects`, em uma cópia, com o Kylix deste momento, e compara o README e o `docs/` com o que o projeto tem. Leva cerca de 15 segundos. Ela aponta:

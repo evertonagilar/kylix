@@ -1,6 +1,6 @@
 # kylix_dns
 
-Um servidor de DNS, em UDP e em TCP. O programa diz o que cada nome é, e o módulo cuida do protocolo. Fica em [`lib/kylix_dns.ks`](../lib/kylix_dns.ks) e roda também no Erlang oficial. O kkube o usa para os nomes dos Services.
+Um servidor de DNS, em UDP e em TCP. O programa diz o que cada nome é, e o módulo cuida do protocolo. Fica em [`lib/kylix_dns.ks`](../lib/kylix_dns.ks) e roda também no Erlang oficial. O Kaptain o usa para os nomes dos Services.
 
 ```erlang
 Maquinas = kylix_dns:hosts(~"""
@@ -50,7 +50,7 @@ Geral    = kylix_dns:forward([{{10, 0, 0, 2}, 53}, {{10, 0, 0, 3}, 53}]),
 
 `forward` usa o primeiro servidor que responder, e avisa a falha (`SERVFAIL`) quando nenhum responde. `route` escolhe pelo domínio, e o mais preciso vale.
 
-`answer(Pergunta, Find, Outside)` responde sem abrir porta, para quem recebe as perguntas de outro jeito. É assim que os pods do kkube são atendidos.
+`answer(Pergunta, Find, Outside)` responde sem abrir porta, para quem recebe as perguntas de outro jeito. É assim que os pods do Kaptain são atendidos.
 
 ## Como se comporta
 

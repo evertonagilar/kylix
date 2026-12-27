@@ -112,7 +112,7 @@ O Kylix troca velocidade de cálculo por memória. [Como foi medido](docs/REDE.m
 
 | Projeto | O que é |
 |---|---|
-| [kkube](https://github.com/evertonagilar/kkube) | Um Kubernetes em um arquivo, com contêineres sem Docker e sem root |
+| [Kaptain](https://github.com/evertonagilar/kaptain) | Um Kubernetes em um arquivo, com contêineres sem Docker e sem root |
 | [klink](https://github.com/evertonagilar/klink) | Liga serviços de computadores que não se enxergam na rede |
 | [kproxy](https://github.com/evertonagilar/kproxy) | Um proxy reverso |
 | [kutils](https://github.com/evertonagilar/kutils) | Comandos como `cat`, `sort`, `less` e `jq` |
