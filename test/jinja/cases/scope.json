@@ -1,0 +1,80 @@
+[
+ {
+  "name": "with block introduces local variable",
+  "template": "{% with x = 10 %}{{ x }}{% endwith %}[{{ x }}]",
+  "result": "10[]"
+ },
+ {
+  "name": "with block multiple assignments",
+  "template": "{% with a = 1, b = 2 %}{{ a + b }}{% endwith %}",
+  "result": "3"
+ },
+ {
+  "name": "with block shadows outer variable",
+  "template": "{% set x = 'outer' %}{% with x = 'inner' %}{{ x }}{% endwith %}-{{ x }}",
+  "result": "inner-outer"
+ },
+ {
+  "name": "with block empty creates isolated scope for set",
+  "template": "{% set x = 'outer' %}{% with %}{% set x = 'inner' %}{% set y = 1 %}{{ x }},{{ y }}{% endwith %}|{{ x }},[{{ y }}]",
+  "result": "inner,1|outer,[]"
+ },
+ {
+  "name": "with evaluates rhs in outer scope",
+  "template": "{% set x = 5 %}{% with x = x + 1 %}{{ x }}{% endwith %}-{{ x }}",
+  "result": "6-5"
+ },
+ {
+  "name": "set inside for does not leak outside",
+  "template": "{% for i in [1, 2] %}{% set inside = i %}{% endfor %}[{{ inside }}]",
+  "result": "[]"
+ },
+ {
+  "name": "set inside for does not mutate outer variable",
+  "template": "{% set x = 'outer' %}{% for i in [1, 2] %}{% set x = 'inner' %}{{ x }}{% endfor %}|{{ x }}",
+  "result": "innerinner|outer"
+ },
+ {
+  "name": "for loop variable shadows outer variable and restores after",
+  "template": "{% set x = 'outer' %}{% for x in [1, 2] %}{{ x }}{% endfor %}|{{ x }}",
+  "result": "12|outer"
+ },
+ {
+  "name": "for loop variable does not leak when not defined outside",
+  "template": "{% for item in [1, 2] %}{{ item }}{% endfor %}|[{{ item }}]",
+  "result": "12|[]"
+ },
+ {
+  "name": "set inside if updates outer variable",
+  "template": "{% set x = 'before' %}{% if true %}{% set x = 'after' %}{% endif %}{{ x }}",
+  "result": "after"
+ },
+ {
+  "name": "set inside if creates variable visible after endif",
+  "template": "{% if true %}{% set y = 'created' %}{% endif %}{{ y }}",
+  "result": "created"
+ },
+ {
+  "name": "set inside block does not leak to outer scope",
+  "template": "{% block a %}{% set local = 1 %}{{ local }}{% endblock %}[{{ local }}]",
+  "result": "1[]"
+ },
+ {
+  "name": "set outside block is visible inside block",
+  "template": "{% set top = 'hi' %}{% block a %}{{ top }}{% endblock %}",
+  "result": "hi"
+ },
+ {
+  "name": "set shadows context data variable",
+  "template": "{{ x }}|{% set x = 'new' %}{{ x }}",
+  "data": {
+   "x": "orig"
+  },
+  "result": "orig|new"
+ },
+ {
+  "name": "namespace persists across with block",
+  "template": "{% set ns = namespace(v=1) %}{% with %}{% set ns.v = 2 %}{% endwith %}{{ ns.v }}",
+  "result": "2"
+ }
+]

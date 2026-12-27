@@ -1,0 +1,163 @@
+[
+ {
+  "name": "defined and undefined on existing and missing",
+  "template": "{{ x is defined }}|{{ x is undefined }}|{{ missing is defined }}|{{ missing is undefined }}",
+  "data": {
+   "x": 0
+  },
+  "result": "True|False|False|True"
+ },
+ {
+  "name": "defined on none is true",
+  "template": "{{ x is defined }}|{{ x is none }}",
+  "data": {
+   "x": null
+  },
+  "result": "True|True"
+ },
+ {
+  "name": "none test on none false zero empty and undefined",
+  "template": "{{ none is none }}|{{ false is none }}|{{ 0 is none }}|{{ '' is none }}|{{ missing is none }}",
+  "result": "True|False|False|False|False"
+ },
+ {
+  "name": "boolean test",
+  "template": "{{ true is boolean }}|{{ false is boolean }}|{{ 1 is boolean }}|{{ 0 is boolean }}|{{ 'true' is boolean }}",
+  "result": "True|True|False|False|False"
+ },
+ {
+  "name": "true and false tests strictly check booleans",
+  "template": "{{ true is true }}|{{ 1 is true }}|{{ false is false }}|{{ 0 is false }}|{{ '' is false }}",
+  "result": "True|False|True|False|False"
+ },
+ {
+  "name": "integer test excludes booleans in jinja",
+  "template": "{{ 5 is integer }}|{{ 5.0 is integer }}|{{ true is integer }}|{{ '5' is integer }}",
+  "result": "True|False|False|False"
+ },
+ {
+  "name": "float test",
+  "template": "{{ 3.14 is float }}|{{ 3 is float }}|{{ '3.14' is float }}",
+  "result": "True|False|False"
+ },
+ {
+  "name": "number test",
+  "template": "{{ 5 is number }}|{{ 5.5 is number }}|{{ true is number }}|{{ '5' is number }}",
+  "result": "True|True|True|False"
+ },
+ {
+  "name": "string test on plain safe and int",
+  "template": "{{ 'hi' is string }}|{{ s is string }}|{{ 1 is string }}|{{ missing is string }}",
+  "data": {
+   "s": {
+    "$safe": "<b>"
+   }
+  },
+  "result": "True|True|False|False"
+ },
+ {
+  "name": "mapping test",
+  "template": "{{ {'a': 1} is mapping }}|{{ [1, 2] is mapping }}|{{ 'abc' is mapping }}",
+  "result": "True|False|False"
+ },
+ {
+  "name": "sequence test",
+  "template": "{{ [1, 2] is sequence }}|{{ 'abc' is sequence }}|{{ (1, 2) is sequence }}|{{ {'a': 1} is sequence }}|{{ 5 is sequence }}",
+  "result": "True|True|True|True|False"
+ },
+ {
+  "name": "iterable test",
+  "template": "{{ [1] is iterable }}|{{ 'a' is iterable }}|{{ {'a': 1} is iterable }}|{{ range(2) is iterable }}|{{ 5 is iterable }}|{{ missing is iterable }}",
+  "result": "True|True|True|True|False|True"
+ },
+ {
+  "name": "callable test on macro builtin and int",
+  "template": "{% macro f() %}{% endmacro %}{{ f is callable }}|{{ range is callable }}|{{ 42 is callable }}",
+  "result": "True|True|False"
+ },
+ {
+  "name": "even and odd tests",
+  "template": "{{ 0 is even }}|{{ 2 is even }}|{{ -4 is even }}|{{ 3 is even }}|{{ 3 is odd }}|{{ -3 is odd }}|{{ 2 is odd }}",
+  "result": "True|True|True|False|True|True|False"
+ },
+ {
+  "name": "divisibleby test",
+  "template": "{{ 12 is divisibleby(3) }}|{{ 12 is divisibleby(5) }}|{{ 0 is divisibleby(7) }}",
+  "result": "True|False|True"
+ },
+ {
+  "name": "lower and upper tests",
+  "template": "{{ 'abc' is lower }}|{{ 'Abc' is lower }}|{{ '' is lower }}|{{ 'ABC' is upper }}|{{ 'AbC' is upper }}|{{ '' is upper }}",
+  "result": "True|False|False|True|False|False"
+ },
+ {
+  "name": "escaped test on safe plain and filter",
+  "template": "{{ s is escaped }}|{{ 'plain' is escaped }}|{{ ('<b>' | safe) is escaped }}|{{ ('<b>' | escape) is escaped }}",
+  "data": {
+   "s": {
+    "$safe": "<i>"
+   }
+  },
+  "result": "True|False|True|True"
+ },
+ {
+  "name": "in test",
+  "template": "{{ 2 is in([1, 2, 3]) }}|{{ 9 is in([1, 2, 3]) }}|{{ 'a' is in('cat') }}|{{ 'k' is in({'k': 1}) }}",
+  "result": "True|False|True|True"
+ },
+ {
+  "name": "sameas test",
+  "template": "{{ true is sameas(true) }}|{{ 1 is sameas(true) }}|{{ none is sameas(none) }}|{{ false is sameas(0) }}",
+  "result": "True|False|True|False"
+ },
+ {
+  "name": "eq and equalto tests",
+  "template": "{{ 3 is eq(3) }}|{{ 3 is equalto(3) }}|{{ 3 is eq(4) }}",
+  "result": "True|True|False"
+ },
+ {
+  "name": "ne test",
+  "template": "{{ 3 is ne(4) }}|{{ 3 is ne(3) }}",
+  "result": "True|False"
+ },
+ {
+  "name": "lt and lessthan tests",
+  "template": "{{ 2 is lt(3) }}|{{ 2 is lessthan(3) }}|{{ 3 is lt(3) }}",
+  "result": "True|True|False"
+ },
+ {
+  "name": "le test",
+  "template": "{{ 3 is le(3) }}|{{ 4 is le(3) }}",
+  "result": "True|False"
+ },
+ {
+  "name": "gt and greaterthan tests",
+  "template": "{{ 4 is gt(3) }}|{{ 4 is greaterthan(3) }}|{{ 3 is gt(3) }}",
+  "result": "True|True|False"
+ },
+ {
+  "name": "ge test",
+  "template": "{{ 3 is ge(3) }}|{{ 2 is ge(3) }}",
+  "result": "True|False"
+ },
+ {
+  "name": "symbolic comparison tests via select",
+  "template": "{{ [1, 2, 3, 4] | select('==', 2) | list }}|{{ [1, 2, 3] | select('!=', 2) | list }}|{{ [1, 2, 3] | select('<', 3) | list }}|{{ [1, 2, 3] | select('<=', 2) | list }}|{{ [1, 2, 3] | select('>', 1) | list }}|{{ [1, 2, 3] | select('>=', 2) | list }}",
+  "result": "[2]|[1, 3]|[1, 2]|[1, 2]|[2, 3]|[2, 3]"
+ },
+ {
+  "name": "filter test checks registered filter names",
+  "template": "{{ 'upper' is filter }}|{{ 'tojson' is filter }}|{{ 'no_such_filter' is filter }}",
+  "result": "True|True|False"
+ },
+ {
+  "name": "test test checks registered test names",
+  "template": "{{ 'even' is test }}|{{ 'defined' is test }}|{{ 'no_such_test' is test }}",
+  "result": "True|True|False"
+ },
+ {
+  "name": "is not negation",
+  "template": "{{ 3 is not even }}|{{ missing is not defined }}|{{ 'a' is not none }}|{{ 2 is not in([1, 3]) }}",
+  "result": "True|True|True|True"
+ }
+]

@@ -1,0 +1,122 @@
+[
+ {
+  "name": "basic include",
+  "template": "before-{% include 'part' %}-after",
+  "files": {
+   "part": "PART"
+  },
+  "result": "before-PART-after"
+ },
+ {
+  "name": "include shares context by default",
+  "template": "{% set x = 'hi' %}{% include 'part' %}",
+  "files": {
+   "part": "{{ x }}:{{ y }}"
+  },
+  "data": {
+   "y": "data"
+  },
+  "result": "hi:data"
+ },
+ {
+  "name": "include with context explicit",
+  "template": "{% set x = 1 %}{% include 'part' with context %}",
+  "files": {
+   "part": "{{ x }}"
+  },
+  "result": "1"
+ },
+ {
+  "name": "include without context hides variables",
+  "template": "{% set x = 1 %}{% include 'part' without context %}",
+  "files": {
+   "part": "[{{ x }}][{{ y }}]"
+  },
+  "data": {
+   "y": 2
+  },
+  "result": "[][]"
+ },
+ {
+  "name": "include ignore missing skips absent template",
+  "template": "a{% include 'nope' ignore missing %}b",
+  "result": "ab"
+ },
+ {
+  "name": "include missing without ignore missing errors",
+  "template": "{% include 'nope' %}",
+  "error": "TemplateNotFound"
+ },
+ {
+  "name": "include list picks first existing",
+  "template": "{% include ['no1', 'yes1', 'yes2'] %}",
+  "files": {
+   "yes1": "FIRST",
+   "yes2": "SECOND"
+  },
+  "result": "FIRST"
+ },
+ {
+  "name": "include list all missing with ignore missing",
+  "template": "[{% include ['no1', 'no2'] ignore missing %}]",
+  "result": "[]"
+ },
+ {
+  "name": "include list all missing without ignore missing errors",
+  "template": "{% include ['no1', 'no2'] %}",
+  "error": "TemplatesNotFound"
+ },
+ {
+  "name": "include ignore missing without context combined",
+  "template": "{% set x = 1 %}{% include 'part' ignore missing without context %}",
+  "files": {
+   "part": "[{{ x }}]"
+  },
+  "result": "[]"
+ },
+ {
+  "name": "include dynamic template name",
+  "template": "{% include tpl %}",
+  "data": {
+   "tpl": "b"
+  },
+  "files": {
+   "a": "A",
+   "b": "B"
+  },
+  "result": "B"
+ },
+ {
+  "name": "include inside for loop sees item variable",
+  "template": "{% for item in ['x', 'y'] %}{% include 'row' %}{% endfor %}",
+  "files": {
+   "row": "({{ item }})"
+  },
+  "result": "(x)(y)"
+ },
+ {
+  "name": "include inside for loop does not see loop object",
+  "template": "{% for item in ['x', 'y'] %}{% include 'row' %}{% endfor %}",
+  "files": {
+   "row": "({{ loop.index }})"
+  },
+  "error": "UndefinedError"
+ },
+ {
+  "name": "nested includes",
+  "template": "{% include 'a' %}",
+  "files": {
+   "a": "A[{% include 'b' %}]",
+   "b": "B"
+  },
+  "result": "A[B]"
+ },
+ {
+  "name": "set inside included template does not leak to caller",
+  "template": "{% include 'part' %}[{{ secret }}]",
+  "files": {
+   "part": "{% set secret = 42 %}{{ secret }}"
+  },
+  "result": "42[]"
+ }
+]

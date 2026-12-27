@@ -1,0 +1,491 @@
+[
+ {
+  "name": "batch basic",
+  "template": "{{ [1, 2, 3, 4, 5] | batch(2) | list }}",
+  "result": "[[1, 2], [3, 4], [5]]"
+ },
+ {
+  "name": "batch with fill_with",
+  "template": "{{ [1, 2, 3, 4, 5] | batch(3, 0) | list }}",
+  "result": "[[1, 2, 3], [4, 5, 0]]"
+ },
+ {
+  "name": "batch empty list",
+  "template": "{{ [] | batch(2) | list }}",
+  "result": "[]"
+ },
+ {
+  "name": "first on list string and empty",
+  "template": "{{ [10, 20] | first }}|{{ 'abc' | first }}|[{{ [] | first }}]",
+  "result": "10|a|[]"
+ },
+ {
+  "name": "last on list string and empty",
+  "template": "{{ [10, 20] | last }}|{{ 'abc' | last }}|[{{ [] | last }}]",
+  "result": "20|c|[]"
+ },
+ {
+  "name": "length and count alias",
+  "template": "{{ [1, 2, 3] | length }}|{{ 'abcd' | count }}|{{ {'a': 1, 'b': 2} | length }}|{{ [] | length }}|{{ missing | length }}",
+  "result": "3|4|2|0|0"
+ },
+ {
+  "name": "list converts string and range",
+  "template": "{{ 'abc' | list }}|{{ range(3) | list }}|{{ missing | list }}",
+  "result": "[&#39;a&#39;, &#39;b&#39;, &#39;c&#39;]|[0, 1, 2]|[]"
+ },
+ {
+  "name": "join default empty separator",
+  "template": "{{ ['a', 'b', 'c'] | join }}",
+  "result": "abc"
+ },
+ {
+  "name": "join custom separator",
+  "template": "{{ [1, 2, 3] | join(', ') }}",
+  "result": "1, 2, 3"
+ },
+ {
+  "name": "join with attribute",
+  "template": "{{ users | join(', ', attribute='name') }}",
+  "data": {
+   "users": [
+    {
+     "name": "ana"
+    },
+    {
+     "name": "bob"
+    }
+   ]
+  },
+  "result": "ana, bob"
+ },
+ {
+  "name": "join empty list and undefined",
+  "template": "[{{ [] | join(',') }}][{{ missing | join(',') }}]",
+  "result": "[][]"
+ },
+ {
+  "name": "join safe separator with unsafe items escapes items",
+  "template": "{{ ['<a>', 'b'] | join(sep) }}",
+  "data": {
+   "sep": {
+    "$safe": "<br>"
+   }
+  },
+  "result": "&lt;a&gt;<br>b"
+ },
+ {
+  "name": "join safe items with unsafe separator escapes separator",
+  "template": "{{ [a, b] | join('<&>') }}",
+  "data": {
+   "a": {
+    "$safe": "<b>1</b>"
+   },
+   "b": {
+    "$safe": "<b>2</b>"
+   }
+  },
+  "result": "<b>1</b>&lt;&amp;&gt;<b>2</b>"
+ },
+ {
+  "name": "groupby attribute",
+  "template": "{% for g, items in people | groupby('city') %}{{ g }}:{{ items | map(attribute='name') | join(',') }};{% endfor %}",
+  "data": {
+   "people": [
+    {
+     "city": "SP",
+     "name": "ana"
+    },
+    {
+     "city": "RJ",
+     "name": "bob"
+    },
+    {
+     "city": "SP",
+     "name": "bia"
+    }
+   ]
+  },
+  "result": "RJ:bob;SP:ana,bia;"
+ },
+ {
+  "name": "groupby with default for missing attr",
+  "template": "{% for g, items in xs | groupby('k', default='none') %}{{ g }}={{ items | length }};{% endfor %}",
+  "data": {
+   "xs": [
+    {
+     "k": "a"
+    },
+    {},
+    {
+     "k": "a"
+    }
+   ]
+  },
+  "result": "a=2;none=1;"
+ },
+ {
+  "name": "groupby case_sensitive true vs false",
+  "template": "{{ xs | groupby('k', case_sensitive=false) | map(attribute='grouper') | list }}|{{ xs | groupby('k', case_sensitive=true) | map(attribute='grouper') | list }}",
+  "data": {
+   "xs": [
+    {
+     "k": "a"
+    },
+    {
+     "k": "A"
+    },
+    {
+     "k": "b"
+    }
+   ]
+  },
+  "result": "[&#39;a&#39;, &#39;b&#39;]|[&#39;A&#39;, &#39;a&#39;, &#39;b&#39;]"
+ },
+ {
+  "name": "map with filter name",
+  "template": "{{ ['a', 'b', 'c'] | map('upper') | list }}",
+  "result": "[&#39;A&#39;, &#39;B&#39;, &#39;C&#39;]"
+ },
+ {
+  "name": "map with filter and extra args",
+  "template": "{{ ['a-1', 'b-1'] | map('replace', '1', '2') | list }}",
+  "result": "[&#39;a-2&#39;, &#39;b-2&#39;]"
+ },
+ {
+  "name": "map with attribute",
+  "template": "{{ users | map(attribute='name') | list }}",
+  "data": {
+   "users": [
+    {
+     "name": "ana"
+    },
+    {
+     "name": "bob"
+    }
+   ]
+  },
+  "result": "[&#39;ana&#39;, &#39;bob&#39;]"
+ },
+ {
+  "name": "map with attribute and default",
+  "template": "{{ users | map(attribute='nick', default='anon') | list }}",
+  "data": {
+   "users": [
+    {
+     "nick": "a"
+    },
+    {}
+   ]
+  },
+  "result": "[&#39;a&#39;, &#39;anon&#39;]"
+ },
+ {
+  "name": "map over empty list",
+  "template": "{{ [] | map('upper') | list }}",
+  "result": "[]"
+ },
+ {
+  "name": "max numbers and strings",
+  "template": "{{ [3, 1, 4, 2] | max }}|{{ ['b', 'a', 'c'] | max }}",
+  "result": "4|c"
+ },
+ {
+  "name": "max case_sensitive true vs false",
+  "template": "{{ ['a', 'B'] | max(case_sensitive=true) }}|{{ ['a', 'B'] | max(case_sensitive=false) }}",
+  "result": "a|B"
+ },
+ {
+  "name": "max with attribute",
+  "template": "{{ (users | max(attribute='age')).name }}",
+  "data": {
+   "users": [
+    {
+     "age": 20,
+     "name": "ana"
+    },
+    {
+     "age": 35,
+     "name": "bob"
+    }
+   ]
+  },
+  "result": "bob"
+ },
+ {
+  "name": "max on empty list returns undefined",
+  "template": "[{{ [] | max }}]|{{ ([] | max) is undefined }}",
+  "result": "[]|True"
+ },
+ {
+  "name": "min numbers and strings",
+  "template": "{{ [3, 1, 4, 2] | min }}|{{ ['b', 'a', 'c'] | min }}",
+  "result": "1|a"
+ },
+ {
+  "name": "min case_sensitive true vs false",
+  "template": "{{ ['a', 'B'] | min(case_sensitive=true) }}|{{ ['a', 'B'] | min(case_sensitive=false) }}",
+  "result": "B|a"
+ },
+ {
+  "name": "min with attribute",
+  "template": "{{ (users | min(attribute='age')).name }}",
+  "data": {
+   "users": [
+    {
+     "age": 20,
+     "name": "ana"
+    },
+    {
+     "age": 35,
+     "name": "bob"
+    }
+   ]
+  },
+  "result": "ana"
+ },
+ {
+  "name": "min on empty list returns undefined",
+  "template": "[{{ [] | min }}]|{{ ([] | min) is undefined }}",
+  "result": "[]|True"
+ },
+ {
+  "name": "select default truthy",
+  "template": "{{ [0, 1, '', 'a', false, true, none] | select | list }}",
+  "result": "[1, &#39;a&#39;, True]"
+ },
+ {
+  "name": "select with test name and arg",
+  "template": "{{ [1, 2, 3, 4, 5, 6] | select('even') | list }}|{{ [1, 2, 3, 4, 5, 6] | select('divisibleby', 3) | list }}",
+  "result": "[2, 4, 6]|[3, 6]"
+ },
+ {
+  "name": "reject default truthy",
+  "template": "{{ [0, 1, '', 'a', false] | reject | list }}",
+  "result": "[0, &#39;&#39;, False]"
+ },
+ {
+  "name": "reject with test name and arg",
+  "template": "{{ [1, 2, 3, 4, 5] | reject('odd') | list }}|{{ [1, 2, 3, 4] | reject('ge', 3) | list }}",
+  "result": "[2, 4]|[1, 2]"
+ },
+ {
+  "name": "selectattr truthy",
+  "template": "{{ items | selectattr('ok') | map(attribute='n') | list }}",
+  "data": {
+   "items": [
+    {
+     "n": "a",
+     "ok": true
+    },
+    {
+     "n": "b",
+     "ok": false
+    },
+    {
+     "n": "c",
+     "ok": true
+    }
+   ]
+  },
+  "result": "[&#39;a&#39;, &#39;c&#39;]"
+ },
+ {
+  "name": "selectattr with test and value",
+  "template": "{{ items | selectattr('v', 'gt', 2) | map(attribute='n') | list }}",
+  "data": {
+   "items": [
+    {
+     "n": "a",
+     "v": 1
+    },
+    {
+     "n": "b",
+     "v": 3
+    },
+    {
+     "n": "c",
+     "v": 5
+    }
+   ]
+  },
+  "result": "[&#39;b&#39;, &#39;c&#39;]"
+ },
+ {
+  "name": "rejectattr truthy",
+  "template": "{{ items | rejectattr('ok') | map(attribute='n') | list }}",
+  "data": {
+   "items": [
+    {
+     "n": "a",
+     "ok": true
+    },
+    {
+     "n": "b",
+     "ok": false
+    }
+   ]
+  },
+  "result": "[&#39;b&#39;]"
+ },
+ {
+  "name": "rejectattr with test and value",
+  "template": "{{ items | rejectattr('v', 'equalto', 2) | map(attribute='n') | list }}",
+  "data": {
+   "items": [
+    {
+     "n": "a",
+     "v": 1
+    },
+    {
+     "n": "b",
+     "v": 2
+    },
+    {
+     "n": "c",
+     "v": 3
+    }
+   ]
+  },
+  "result": "[&#39;a&#39;, &#39;c&#39;]"
+ },
+ {
+  "name": "reverse list and string",
+  "template": "{{ [1, 2, 3] | reverse | list }}|{{ 'abcd' | reverse | join }}",
+  "result": "[3, 2, 1]|dcba"
+ },
+ {
+  "name": "reverse empty list",
+  "template": "{{ [] | reverse | list }}",
+  "result": "[]"
+ },
+ {
+  "name": "slice basic",
+  "template": "{{ [1, 2, 3, 4, 5] | slice(2) | map('list') | list }}",
+  "result": "[[1, 2, 3], [4, 5]]"
+ },
+ {
+  "name": "slice with fill_with",
+  "template": "{{ [1, 2, 3, 4, 5] | slice(3, '-') | map('list') | list }}",
+  "result": "[[1, 2], [3, 4], [5, &#39;-&#39;]]"
+ },
+ {
+  "name": "slice empty list",
+  "template": "{{ [] | slice(2) | map('list') | list }}",
+  "result": "[[], []]"
+ },
+ {
+  "name": "sort numbers ascending and reverse",
+  "template": "{{ [3, 1, 2] | sort }}|{{ [3, 1, 2] | sort(reverse=true) }}",
+  "result": "[1, 2, 3]|[3, 2, 1]"
+ },
+ {
+  "name": "sort strings case_sensitive false vs true",
+  "template": "{{ ['b', 'A', 'c'] | sort }}|{{ ['b', 'A', 'c'] | sort(case_sensitive=true) }}",
+  "result": "[&#39;A&#39;, &#39;b&#39;, &#39;c&#39;]|[&#39;A&#39;, &#39;b&#39;, &#39;c&#39;]"
+ },
+ {
+  "name": "sort by attribute",
+  "template": "{{ items | sort(attribute='age') | map(attribute='name') | list }}",
+  "data": {
+   "items": [
+    {
+     "age": 30,
+     "name": "c"
+    },
+    {
+     "age": 10,
+     "name": "a"
+    },
+    {
+     "age": 20,
+     "name": "b"
+    }
+   ]
+  },
+  "result": "[&#39;a&#39;, &#39;b&#39;, &#39;c&#39;]"
+ },
+ {
+  "name": "sort by multiple comma-separated attributes",
+  "template": "{{ items | sort(attribute='g,n') | map(attribute='id') | list }}",
+  "data": {
+   "items": [
+    {
+     "g": 2,
+     "id": 1,
+     "n": "b"
+    },
+    {
+     "g": 1,
+     "id": 2,
+     "n": "b"
+    },
+    {
+     "g": 1,
+     "id": 3,
+     "n": "a"
+    }
+   ]
+  },
+  "result": "[3, 2, 1]"
+ },
+ {
+  "name": "sort empty list",
+  "template": "{{ [] | sort }}",
+  "result": "[]"
+ },
+ {
+  "name": "sum basic and start",
+  "template": "{{ [1, 2, 3] | sum }}|{{ [1, 2, 3] | sum(start=10) }}|{{ [] | sum }}",
+  "result": "6|16|0"
+ },
+ {
+  "name": "sum with attribute",
+  "template": "{{ items | sum(attribute='price') }}",
+  "data": {
+   "items": [
+    {
+     "price": 10
+    },
+    {
+     "price": 25
+    },
+    {
+     "price": 5
+    }
+   ]
+  },
+  "result": "40"
+ },
+ {
+  "name": "unique basic and case_sensitive",
+  "template": "{{ ['a', 'b', 'A', 'a'] | unique | list }}|{{ ['a', 'b', 'A', 'a'] | unique(case_sensitive=true) | list }}",
+  "result": "[&#39;a&#39;, &#39;b&#39;]|[&#39;a&#39;, &#39;b&#39;, &#39;A&#39;]"
+ },
+ {
+  "name": "unique with attribute",
+  "template": "{{ items | unique(attribute='k') | map(attribute='v') | list }}",
+  "data": {
+   "items": [
+    {
+     "k": "x",
+     "v": 1
+    },
+    {
+     "k": "y",
+     "v": 2
+    },
+    {
+     "k": "x",
+     "v": 3
+    }
+   ]
+  },
+  "result": "[1, 2]"
+ },
+ {
+  "name": "unique empty list",
+  "template": "{{ [] | unique | list }}",
+  "result": "[]"
+ }
+]

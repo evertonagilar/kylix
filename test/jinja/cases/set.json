@@ -1,0 +1,92 @@
+[
+ {
+  "name": "set simple variable",
+  "template": "{% set x = 42 %}{{ x }}",
+  "result": "42"
+ },
+ {
+  "name": "set expression",
+  "template": "{% set x = 2 + 3 * 4 %}{{ x }}",
+  "result": "14"
+ },
+ {
+  "name": "set tuple unpacking",
+  "template": "{% set a, b, c = 1, 2, 3 %}{{ a }}-{{ b }}-{{ c }}",
+  "result": "1-2-3"
+ },
+ {
+  "name": "set unpack from list",
+  "template": "{% set a, b = [10, 20] %}{{ a + b }}",
+  "result": "30"
+ },
+ {
+  "name": "set reassign variable",
+  "template": "{% set x = 1 %}{% set x = x + 5 %}{{ x }}",
+  "result": "6"
+ },
+ {
+  "name": "set block assignment",
+  "template": "{% set msg %}hello {{ name }}{% endset %}[{{ msg }}]",
+  "data": {
+   "name": "world"
+  },
+  "result": "[hello world]"
+ },
+ {
+  "name": "set block with filter",
+  "template": "{% set msg | upper %}hello {{ name }}{% endset %}{{ msg }}",
+  "data": {
+   "name": "world"
+  },
+  "result": "HELLO WORLD"
+ },
+ {
+  "name": "set block with chained filters",
+  "template": "{% set msg | trim | upper %}  hi  {% endset %}[{{ msg }}]",
+  "result": "[HI]"
+ },
+ {
+  "name": "set block autoescape marks result safe",
+  "template": "{% set html %}<b>{{ name }}</b>{% endset %}{{ html }}|{{ html is escaped }}",
+  "data": {
+   "name": "<x>"
+  },
+  "result": "<b>&lt;x&gt;</b>|True"
+ },
+ {
+  "name": "set block with autoescape false is plain string",
+  "template": "{% set html %}<b>{{ name }}</b>{% endset %}{{ html }}|{{ html is escaped }}",
+  "data": {
+   "name": "<x>"
+  },
+  "options": {
+   "autoescape": false
+  },
+  "result": "<b><x></b>|False"
+ },
+ {
+  "name": "namespace creation and read",
+  "template": "{% set ns = namespace(a=1, b='x') %}{{ ns.a }}-{{ ns.b }}",
+  "result": "1-x"
+ },
+ {
+  "name": "namespace mutated inside for loop",
+  "template": "{% set ns = namespace(total=0) %}{% for x in [1, 2, 3, 4] %}{% set ns.total = ns.total + x %}{% endfor %}{{ ns.total }}",
+  "result": "10"
+ },
+ {
+  "name": "namespace mutated inside nested loop",
+  "template": "{% set ns = namespace(found=false) %}{% for row in [[1, 2], [3, 4]] %}{% for v in row %}{% if v == 3 %}{% set ns.found = true %}{% endif %}{% endfor %}{% endfor %}{{ ns.found }}",
+  "result": "True"
+ },
+ {
+  "name": "namespace add new attribute dynamically",
+  "template": "{% set ns = namespace() %}{% set ns.x = 'added' %}{{ ns.x }}",
+  "result": "added"
+ },
+ {
+  "name": "namespace initialized from dict",
+  "template": "{% set ns = namespace({'a': 1, 'b': 2}, c=3) %}{{ ns.a }},{{ ns.b }},{{ ns.c }}",
+  "result": "1,2,3"
+ }
+]

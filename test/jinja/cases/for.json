@@ -1,0 +1,183 @@
+[
+ {
+  "name": "basic for over list",
+  "template": "{% for x in [1, 2, 3] %}{{ x }}-{% endfor %}",
+  "result": "1-2-3-"
+ },
+ {
+  "name": "for over string",
+  "template": "{% for ch in 'abc' %}[{{ ch }}]{% endfor %}",
+  "result": "[a][b][c]"
+ },
+ {
+  "name": "for over tuple",
+  "template": "{% for x in t %}{{ x }}{% endfor %}",
+  "data": {
+   "t": {
+    "$tuple": [
+     "a",
+     "b",
+     "c"
+    ]
+   }
+  },
+  "result": "abc"
+ },
+ {
+  "name": "for over dict yields keys",
+  "template": "{% for k in d %}{{ k }}={{ d[k] }};{% endfor %}",
+  "data": {
+   "d": {
+    "a": 1,
+    "b": 2,
+    "c": 3
+   }
+  },
+  "result": "a=1;b=2;c=3;"
+ },
+ {
+  "name": "for over dict items unpacking",
+  "template": "{% for k, v in d | items %}{{ k }}:{{ v }},{% endfor %}",
+  "data": {
+   "d": {
+    "a": 1,
+    "b": 2
+   }
+  },
+  "result": "a:1,b:2,"
+ },
+ {
+  "name": "for else when list is empty",
+  "template": "{% for x in [] %}{{ x }}{% else %}empty{% endfor %}",
+  "result": "empty"
+ },
+ {
+  "name": "for else when list is non-empty",
+  "template": "{% for x in [1] %}{{ x }}{% else %}empty{% endfor %}",
+  "result": "1"
+ },
+ {
+  "name": "for over undefined runs else",
+  "template": "{% for x in missing %}{{ x }}{% else %}none{% endfor %}",
+  "result": "none"
+ },
+ {
+  "name": "for with if filter",
+  "template": "{% for x in [1, 2, 3, 4, 5] if x is even %}{{ x }},{% endfor %}",
+  "result": "2,4,"
+ },
+ {
+  "name": "for with if filter all excluded runs else",
+  "template": "{% for x in [1, 3, 5] if x is even %}{{ x }}{% else %}none{% endfor %}",
+  "result": "none"
+ },
+ {
+  "name": "for with if filter updates loop length and index",
+  "template": "{% for x in [1, 2, 3, 4] if x is even %}{{ loop.index }}/{{ loop.length }}:{{ x }};{% endfor %}",
+  "result": "1/2:2;2/2:4;"
+ },
+ {
+  "name": "for unpacking pairs",
+  "template": "{% for a, b in [[1, 'x'], [2, 'y']] %}{{ a }}={{ b }};{% endfor %}",
+  "result": "1=x;2=y;"
+ },
+ {
+  "name": "for unpacking triples",
+  "template": "{% for a, b, c in [[1, 2, 3], [4, 5, 6]] %}{{ a + b + c }};{% endfor %}",
+  "result": "6;15;"
+ },
+ {
+  "name": "loop index and index0",
+  "template": "{% for x in ['a', 'b', 'c'] %}{{ loop.index }}:{{ loop.index0 }}:{{ x }};{% endfor %}",
+  "result": "1:0:a;2:1:b;3:2:c;"
+ },
+ {
+  "name": "loop revindex and revindex0",
+  "template": "{% for x in ['a', 'b', 'c'] %}{{ loop.revindex }}:{{ loop.revindex0 }}:{{ x }};{% endfor %}",
+  "result": "3:2:a;2:1:b;1:0:c;"
+ },
+ {
+  "name": "loop first last and length",
+  "template": "{% for x in ['a', 'b', 'c'] %}{{ loop.first }}/{{ loop.last }}/{{ loop.length }};{% endfor %}",
+  "result": "True/False/3;False/False/3;False/True/3;"
+ },
+ {
+  "name": "loop first and last on single item",
+  "template": "{% for x in ['only'] %}{{ loop.first }}/{{ loop.last }}/{{ loop.length }}{% endfor %}",
+  "result": "True/True/1"
+ },
+ {
+  "name": "loop previtem and nextitem",
+  "template": "{% for x in ['a', 'b', 'c'] %}[{{ loop.previtem | default('-') }}<{{ x }}<{{ loop.nextitem | default('-') }}]{% endfor %}",
+  "result": "[-<a<b][a<b<c][b<c<-]"
+ },
+ {
+  "name": "loop previtem and nextitem undefined at edges",
+  "template": "{% for x in ['a', 'b'] %}{{ loop.previtem is defined }}/{{ loop.nextitem is defined }};{% endfor %}",
+  "result": "False/True;True/False;"
+ },
+ {
+  "name": "loop cycle",
+  "template": "{% for x in range(5) %}{{ loop.cycle('odd', 'even') }}:{{ x }};{% endfor %}",
+  "result": "odd:0;even:1;odd:2;even:3;odd:4;"
+ },
+ {
+  "name": "loop changed single value",
+  "template": "{% for x in [1, 1, 2, 2, 2, 1] %}{% if loop.changed(x) %}[{{ x }}]{% else %}.{% endif %}{% endfor %}",
+  "result": "[1].[2]..[1]"
+ },
+ {
+  "name": "loop changed multiple args",
+  "template": "{% for a, b in [[1, 'x'], [1, 'x'], [1, 'y'], [2, 'y']] %}{% if loop.changed(a, b) %}{{ a }}{{ b }};{% endif %}{% endfor %}",
+  "result": "1x;1y;2y;"
+ },
+ {
+  "name": "for recursive tree with depth and depth0",
+  "template": "{% for item in tree recursive %}{{ loop.depth }}/{{ loop.depth0 }}:{{ item.name }}({% if item.children %}{{ loop(item.children) }}{% endif %});{% endfor %}",
+  "data": {
+   "tree": [
+    {
+     "name": "root",
+     "children": [
+      {
+       "name": "a",
+       "children": []
+      },
+      {
+       "name": "b",
+       "children": [
+        {
+         "name": "b1",
+         "children": []
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "result": "1/0:root(2/1:a();2/1:b(3/2:b1();););"
+ },
+ {
+  "name": "nested loops each have own loop object",
+  "template": "{% for i in [1, 2] %}{% for j in ['a', 'b'] %}{{ i }}{{ j }}({{ loop.index }}){% endfor %}[{{ loop.index }}]{% endfor %}",
+  "result": "1a(1)1b(2)[1]2a(1)2b(2)[2]"
+ },
+ {
+  "name": "outer loop saved in variable for inner loop",
+  "template": "{% for i in ['x', 'y'] %}{% set outer = loop %}{% for j in [1, 2] %}{{ outer.index }}.{{ loop.index }}:{{ i }}{{ j }};{% endfor %}{% endfor %}",
+  "result": "1.1:x1;1.2:x2;2.1:y1;2.2:y2;"
+ },
+ {
+  "name": "break tag rejected without loopcontrols extension",
+  "template": "{% for x in [1, 2] %}\n{% break %}\n{% endfor %}",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "continue tag rejected without loopcontrols extension",
+  "template": "{% for x in [1, 2] %}\n{% continue %}\n{% endfor %}",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ }
+]

@@ -1,0 +1,173 @@
+[
+ {
+  "name": "unclosed variable tag line 2",
+  "template": "ok\n{{ x",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "unclosed statement tag line 3",
+  "template": "a\nb\n{% if true",
+  "error": "TemplateSyntaxError",
+  "line": 3
+ },
+ {
+  "name": "unclosed comment line 2",
+  "template": "a\n{# never closed",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "unknown tag line 2",
+  "template": "hello\n{% bogus %}",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "missing endif",
+  "template": "{% if true %}\nhi",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "missing endfor",
+  "template": "{% for x in [1] %}\n{{ x }}",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "missing endblock",
+  "template": "{% block a %}\nhi",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "mismatched endif for for loop",
+  "template": "{% for x in [1] %}\n{% endif %}",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "mismatched endfor for if",
+  "template": "{% if true %}\n{% endfor %}",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "unexpected else without if or for",
+  "template": "a\n{% else %}\nb",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "unexpected elif without if",
+  "template": "a\n{% elif true %}\nb",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "unexpected endif alone",
+  "template": "a\nb\n{% endif %}",
+  "error": "TemplateSyntaxError",
+  "line": 3
+ },
+ {
+  "name": "duplicate block name in same template",
+  "template": "{% block a %}1{% endblock %}\n{% block a %}2{% endblock %}",
+  "error": "TemplateAssertionError",
+  "line": 2
+ },
+ {
+  "name": "invalid expression syntax",
+  "template": "ok\n{{ 1 + * 2 }}",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "missing filter name after pipe",
+  "template": "{{ x | }}",
+  "error": "TemplateSyntaxError",
+  "line": 1
+ },
+ {
+  "name": "unclosed string literal",
+  "template": "line1\n{{ 'abc }}",
+  "error": "TemplateSyntaxError",
+  "line": 2
+ },
+ {
+  "name": "unknown filter raises TemplateAssertionError",
+  "template": "{{ 'hi' | nonexistent_filter }}",
+  "error": "TemplateAssertionError",
+  "line": 1
+ },
+ {
+  "name": "unknown test raises TemplateAssertionError",
+  "template": "{{ 1 is nonexistent_test }}",
+  "error": "TemplateAssertionError",
+  "line": 1
+ },
+ {
+  "name": "extends missing template raises TemplateNotFound",
+  "template": "{% extends 'does_not_exist' %}",
+  "error": "TemplateNotFound"
+ },
+ {
+  "name": "include missing template raises TemplateNotFound",
+  "template": "{% include 'does_not_exist' %}",
+  "error": "TemplateNotFound"
+ },
+ {
+  "name": "import missing template raises TemplateNotFound",
+  "template": "{% import 'does_not_exist' as m %}",
+  "error": "TemplateNotFound"
+ },
+ {
+  "name": "division by zero float",
+  "template": "{{ 1 / 0 }}",
+  "error": "ZeroDivisionError"
+ },
+ {
+  "name": "floor division by zero",
+  "template": "{{ 1 // 0 }}",
+  "error": "ZeroDivisionError"
+ },
+ {
+  "name": "modulo by zero",
+  "template": "{{ 1 % 0 }}",
+  "error": "ZeroDivisionError"
+ },
+ {
+  "name": "type error adding int and string",
+  "template": "{{ 1 + 'a' }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "type error comparing int and string",
+  "template": "{{ 1 < 'a' }}",
+  "error": "TypeError"
+ },
+ {
+  "name": "type error calling integer",
+  "template": "{{ x() }}",
+  "data": {
+   "x": 5
+  },
+  "error": "TypeError"
+ },
+ {
+  "name": "type error iterating integer",
+  "template": "{% for i in 5 %}{{ i }}{% endfor %}",
+  "error": "TypeError"
+ },
+ {
+  "name": "unpacking wrong number of values",
+  "template": "{% set a, b = [1, 2, 3] %}{{ a }}",
+  "error": "ValueError"
+ },
+ {
+  "name": "set attribute on non-namespace raises error",
+  "template": "{% set d = {'a': 1} %}{% set d.a = 2 %}{{ d.a }}",
+  "error": "TemplateRuntimeError"
+ }
+]
