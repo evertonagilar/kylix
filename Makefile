@@ -315,7 +315,7 @@ test-proto: vm build/erl/.ready
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -s kylix_proto_test run
 
 # The types with where of a .ks, on Kylix and on OTHER. Most of its values are wrong on purpose, and so are its warnings.
-.PHONY: test-refine
+.PHONY: test-refine test-refine-fuzz
 test-refine: vm build/erl/.ready
 	@mkdir -p build/test/refine build/test/other/refine
 	./build/otp/bin/kylix erl -o build/test/refine test/kylix_refine_types.ks test/kylix_refine_test.ks
@@ -323,6 +323,14 @@ test-refine: vm build/erl/.ready
 	@cd build/test/refine && KYLIX_TARGET=128MB timeout 100 ../../otp/bin/erl -noinput -s kylix_refine_test run
 	@cd build/test/refine && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"../other/refine\"}, {i,\"../../../test\"}, debug_info]) || F <- [\"../../erl/kylix_ks.erl\", \"kylix_refine_types.erl\", \"kylix_refine_test.erl\"]], halt()."
 	@cd build/test/other/refine && timeout 100 $(OTHER) -noinput -s kylix_refine_test run
+
+test-refine-fuzz: vm build/erl/.ready
+	@mkdir -p build/test/refine build/test/other/refine
+	./build/otp/bin/kylix erl -o build/test/refine test/kylix_refine_fuzz.ks
+	./build/otp/bin/erlc +nowarn_types -o build/test/refine build/test/refine/kylix_refine_fuzz.erl
+	@cd build/test/refine && KYLIX_TARGET=128MB timeout 30 ../../otp/bin/erl -noinput -s kylix_refine_fuzz run
+	@cd build/test/refine && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"../other/refine\"}]) || F <- [\"../../erl/kylix_ks.erl\", \"kylix_refine_fuzz.erl\"]], halt()."
+	@cd build/test/other/refine && timeout 30 $(OTHER) -noinput -s kylix_refine_fuzz run
 
 # Files that change, and the streams of a plan. Only of Kylix.
 .PHONY: test-events
@@ -427,7 +435,7 @@ JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto tes
 test-jit: vm
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-aside test-tls test-helper test-grammar test-ks test-flash test-web test-reconcile test-events test-stream test-proto test-refine test-types test-valid test-build test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-aside test-tls test-helper test-grammar test-ks test-flash test-web test-reconcile test-events test-stream test-proto test-refine test-refine-fuzz test-types test-valid test-build test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
