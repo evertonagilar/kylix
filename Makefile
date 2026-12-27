@@ -259,25 +259,25 @@ test-ks: vm build/erl/.ready
 	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}]) || F <- ["../erl/kylix_ks.erl", "../../test/kylix_ks_test.erl"]], halt().'
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
 
-# The web framework of lib/, with Cowboy: the versions that RabbitMQ 4.4.2 uses.
-build/deps/.cowboy: | vm
+# The web framework of lib/, with Cowboy in the versions that RabbitMQ 4.4.2 uses, and with Gun for the client of a WebSocket.
+build/deps/.web: | vm
 	@mkdir -p build/deps
-	for d in ranch-2.5.0 cowlib-2.23.0 cowboy-2.22.0; do n=$${d%-*}; \
+	for d in ranch-2.5.0 cowlib-2.23.0 cowboy-2.22.0 gun-2.9.0; do n=$${d%-*}; \
 		[ -d build/deps/$$n ] || git -c advice.detachedHead=false clone -q --depth 1 -b $${d#*-} https://github.com/ninenines/$$n build/deps/$$n || exit 1; \
 		ERL_LIBS=build/deps ./build/otp/bin/erlc +nowarn_deprecated_catch -I build/deps/$$n/include -pa build/deps/$$n/ebin -o build/deps/$$n/ebin build/deps/$$n/src/*.erl || exit 1; done
 	touch $@
 
 .PHONY: test-flash
-test-flash: vm build/deps/.cowboy
+test-flash: vm build/deps/.web
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_flash_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -eval "kylix_flash_test:run()."
 	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_template.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 100 $(OTHER) -noinput -eval "kylix_flash_test:run()."
 
-# The routes beside their functions, the methods of the request, the events, the limit of time and HTTPS
+# The routes beside their functions, the methods of the request, the events, the limit of time, HTTPS, and both sides of a WebSocket
 .PHONY: test-web
-test-web: vm build/deps/.cowboy
+test-web: vm build/deps/.web
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_web_test.ks
 	KYLIX_TARGET=64MB ./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_web_test.erl
@@ -348,7 +348,7 @@ dialyzer: build/erl/.ready
 
 # Executables that run without Kylix, made by kylix build.
 .PHONY: test-build
-test-build: vm build/deps/.cowboy
+test-build: vm build/deps/.web
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_build_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_build_test:run()."

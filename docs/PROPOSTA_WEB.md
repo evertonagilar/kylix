@@ -172,6 +172,6 @@ Req.json()                                   %% o corpo do pedido; se for invál
 4. **Feito.** `before`, `after`, `close`, HTTPS e o limite de tempo.
 5. **Feito.** `{stream, ...}`, `{events, ...}` e `incoming`.
 6. **Feito.** `socket`.
-7. O cliente de WebSocket, com o Gun.
+7. **Feito.** O cliente de WebSocket, com o Gun: `kylix_flash:connect`.
 
 **Como validar:** reescrever o `vote.ks` e o `result.ks` da votação, as 31 rotas e o `kubectl exec` do kkube. O código precisa ficar menor e mais claro. Medir o custo por pedido e a memória por WebSocket, com alvo de 8 MB.

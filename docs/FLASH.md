@@ -194,9 +194,46 @@ conversa.close(_, Id) -> salas:sair(Id, self()).
 - **Outros sites:** o navegador envia os cookies do usuário também quando a conexão é pedida por uma página de outro site. Por isso só é aceito o `Origin` do próprio endereço. Para aceitar outros, use a opção `origins => [~"https://outro.com"]`, ou `any`. Atrás de um proxy que troca o `Host`, ela também é necessária.
 - **Subprotocolo:** `Req.protocols()` dá os que o cliente oferece. Para escolher um, `f.before` devolve `{ok, Req#{protocol => P}}`.
 - Uma conexão quieta não cai: a cada 25 segundos o servidor pergunta se o cliente ainda está lá. Ele tem 60 segundos para dar algum sinal.
-- Uma mensagem pode ter até 1 MB. Um erro no programa encerra a conexão com o código 1011, sem detalhes, e vai para o log.
+- Uma mensagem pode ter até 1 MB, ou o que disser a opção `max_message`, em bytes. Um erro no programa encerra a conexão com o código 1011, sem detalhes, e vai para o log.
 - O mesmo endereço pode ter uma função `get`, que é a página, e uma `socket`. Um `socket` não aceita outros métodos.
 - Cada conexão aberta ocupa menos de 11 KB, medidos com 400 delas.
+
+## O outro lado de um WebSocket
+
+`kylix_flash:connect(Endereço, fun Módulo:função/1, Opções)` abre uma conexão com qualquer servidor de WebSocket. Os eventos e as respostas são os mesmos da seção anterior.
+
+```erlang
+-export([canal/1]).
+
+iniciar(Token) ->
+    kylix_flash:connect("wss://central.exemplo.com/agentes", fun ?MODULE:canal/1,
+        #{headers => [{"Authorization", ["Bearer ", Token]}], retry => 5000}).
+
+canal(_) -> {send, #{ola => node()}, pronto}.
+canal.text(Texto, E) -> executar(Texto.from_json()), {ok, E}.
+canal.info({resultado, R}, E) -> {send, R, E}.
+canal.close(Motivo, _) -> logger:info("a conexão acabou: ~p", [Motivo]).
+```
+
+A função recebe `path`, `headers`, com os cabeçalhos da resposta do servidor, `protocol` e `args`.
+
+| Opção | Efeito |
+|---|---|
+| `headers`, `protocols` | O que vai no pedido: cabeçalhos, e os subprotocolos que você aceita |
+| `args` | Um valor seu, que a função recebe |
+| `tls` | Opções do `ssl`, como `cacertfile`, ou `certfile` e `keyfile` para se identificar com um certificado |
+| `retry => Ms` | Abre de novo, depois de `Ms`, sempre que a conexão cair ou não abrir. A função roda outra vez, com um estado novo. Só para quando um evento devolve `close` |
+| `timeout => Ms` | O tempo para abrir. O padrão é 10 segundos |
+| `ping => Ms` | De quanto em quanto tempo pergunta se o servidor ainda está lá. O padrão é 25 segundos. Sem nada de volta até a pergunta seguinte, a conexão é encerrada com `gone` |
+| `max_message` | O tamanho da maior mensagem, em bytes. O padrão é 1 MB |
+
+- Devolve `{ok, Pid}` com a conexão aberta, ou `{error, Motivo}`; `{error, {status, 403}}` é uma recusa do servidor. Com `retry`, devolve `{ok, Pid}` logo, sem esperar, e as tentativas que falham vão para o log.
+- O processo é ligado a quem chamou. O resto do programa fala com ele por mensagens, que chegam em `info`. `Pid ! {resultado, R}`, no exemplo.
+- O certificado do servidor é conferido com as autoridades do sistema, a não ser que `tls` diga outra coisa.
+- O lado lento dita o ritmo também aqui. No teste, 32 MB passam em cada sentido, com um lado que ouve devagar, e os dados na memória não chegam a 20 MB somando os dois lados.
+- Precisa do [Gun](https://github.com/ninenines/gun), 2.9.0 ou mais novo, entre as dependências do programa. Só o `connect` o usa.
+
+**Por dentro:** o Gun cuida da rede em um processo dele, e os eventos rodam em outro. Os dois lados do WebSocket usam as mesmas funções do `kylix_flash`, que transformam a resposta de um evento em comandos. O Gun só lê a mensagem seguinte depois do evento da anterior. Como ele recebe por mensagem o que deve enviar, o processo dos eventos espera por ele a cada 64 KB.
 
 ## O servidor
 
@@ -272,5 +309,5 @@ Se a resposta falhar depois de começar, a conexão é derrubada, para o cliente
 
 As opções são `form`, `json`, `body`, `headers`, `session`, `args`, `module` (o das rotas, para `url_for`) e as do `run`.
 
-`make test-flash` e `make test-web` testam a biblioteca no Kylix e no Erlang oficial. O primeiro roda com e sem o Cowboy, e o segundo cuida das rotas junto da função e dos métodos.
+`make test-flash` e `make test-web` testam a biblioteca no Kylix e no Erlang oficial. O primeiro roda com e sem o Cowboy, e o segundo cuida das rotas junto da função, dos métodos, dos eventos e do WebSocket.
 

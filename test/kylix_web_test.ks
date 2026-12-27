@@ -4,7 +4,7 @@
 -before(gate).
 -after(stamp).
 -errorhandler({410, gone}).
--export([gone/1, flow/1, live/1, upload/1, quiet/1, big/1, chat/1, bare/1, raw/1]).
+-export([gone/1, flow/1, live/1, upload/1, quiet/1, big/1, chat/1, bare/1, raw/1, canal/1, feed/1]).
 %% The attribute is the same thing, and a function may only take GET: it answers HEAD too.
 -route({"/old", [get], old}).
 -route({"/only", [get], only}).
@@ -100,6 +100,23 @@ chat.info({stream, Why}, Id) -> {send, ["end ", atom_to_binary(Why)], Id};
 chat.info({say, T}, Id) -> {send, T, Id}.
 chat.timeout(Id) -> {send, ~"late", Id}.
 chat.close(Reason, Id) -> trace({Reason, Id}).
+%% The other side: a client with the same events
+canal(#{args := Args} = Link) -> trace({canal, self(), Link.path, Link.protocol}), Args?.first === undefined ? {ok, 0} : {send, Args.first, 0}.
+canal.text(T, N) -> trace({text, T}), {ok, N + 1}.
+canal.binary(B, N) -> trace({binary, byte_size(B)}), {ok, N + 1}.
+canal.info({say, M}, N) -> {send, M, N};
+canal.info({pour, F}, N) -> {stream, F, N};
+canal.info({stream, Why}, N) -> trace({poured, Why}), {ok, N};
+canal.info(crash, _) -> error(oops);
+canal.info(stop, N) -> {close, ~"last", N}.
+canal.close(Reason, N) -> trace({closed, Reason, N}).
+%% Who hears slowly, who sends without end, and who counts
+feed(#{query := Q} = Req) socket "/feed" -> trace({feed, self(), Req.header("authorization")}),
+    case Q of #{~"n" := N} -> {stream, [{unfold, fun(0) -> done; (I) -> {{binary, binary:copy(~"z", 65536)}, I - 1} end, N.to_integer()}], 0}; _ -> {ok, 0} end.
+feed.binary(B, N) -> timer:sleep(2), {ok, N + byte_size(B)}.
+feed.info(drop, _) -> exit(self(), kill), {ok, 0};
+feed.info({stream, done}, N) -> {close, N}.
+feed.close(Reason, N) -> trace({feed, Reason, N}).
 %% Without events, and with a page in the same address
 bare(_) get "/bare" -> ~"page".
 raw(_) socket "/bare", "/raw" -> {ok, none}.
@@ -113,7 +130,7 @@ run() ->
     register(web_test, self()),
     _ = file:make_dir("web"),
     ok = file:write_file("web/web.html", ~"<p>{{Name}}</p>"),
-    Tests = tests() ++ case code:ensure_loaded(cowboy) of {module, _} -> network() ++ sockets(); _ -> io:format("  no cowboy: only the tests without network~n"), [] end,
+    Tests = tests() ++ case code:ensure_loaded(cowboy) of {module, _} -> network() ++ sockets() ++ case code:ensure_loaded(gun) of {module, _} -> clients(); _ -> [] end; _ -> io:format("  no cowboy: only the tests without network~n"), [] end,
     Failed = [begin io:format("  FAILED ~ts: ~tp~n    and not ~tp~n", [Name, Got, Want]), Name end || {Name, Want, F} <- Tests, Got <- [try F() catch C:R:St -> {C, R, St} end], Got !== Want],
     io:format("web: ~w of ~w passed~n", [length(Tests) - length(Failed), length(Tests)]),
     halt(length(Failed)).
@@ -218,6 +235,10 @@ sockets() -> [
     {"an event that fails", {{close, 1011, ~""}, [{{error, oops}, 1}]}, () -> talk("/chat/1", (S, _) -> say(S, {text, ~"crash"}))},
     {"the client closes", {{close, 1000, ~""}, [{done, 1}]}, () -> talk("/chat/1", (S, _) -> say(S, {close, 1000, ~""}))},
     {"a large message", {true, [{gone, 2}]}, () -> talk("/chat/1", fun(S, _) -> Big = binary:copy(~"x", 900000), say(S, {text, Big}) === {text, <<Big/binary, "!">>} end)},
+    {"a message in two parts, with a ping between them", {[{pong, ~"p"}, {text, ~"hey!"}], [{gone, 2}]}, () -> talk("/chat/1", fun(S, _) ->
+        ok = gen_tcp:send(S, <<0:4, 1:4, 1:1, 2:7, 0:32, "he">>), Pong = say(S, {ping, ~"p"}), ok = gen_tcp:send(S, <<1:1, 0:3, 0:4, 1:1, 1:7, 0:32, "y">>), [Pong, hear(S)] end)},
+    {"a frame without a mask, and a text that is not UTF-8", {{close, 1002, ~""}, {close, 1007, ~""}}, () -> {element(1, talk("/chat/1", fun(S, _) ->
+        ok = gen_tcp:send(S, <<1:1, 0:3, 1:4, 0:1, 2:7, "hi">>), hear(S) end)), element(1, talk("/chat/1", (S, _) -> say(S, {text, <<255, 254>>})))}},
     {"a message too large", {{close, 1009, ~""}, [{gone, 1}]}, () -> talk("/chat/1", (S, _) -> say(S, {text, binary:copy(~"x", 1100000)}))},
     {"what before adds, and the protocol", {{true, {text, ~"by before"}}, [{gone, 9}]}, fun() -> with(#{}, fun(Port) ->
         {S, Head} = open(Port, "/chat/9", "X-Gate: before\r\nSec-WebSocket-Protocol: v1, v2\r\n"),
@@ -249,6 +270,54 @@ hear(S) ->
     Size = case L of 126 -> {ok, <<N:16>>} = gen_tcp:recv(S, 2), N; 127 -> {ok, <<N:64>>} = gen_tcp:recv(S, 8), N; _ -> L end,
     {ok, Data} = Size === 0 ? {ok, ~""} : gen_tcp:recv(S, Size, 3000),
     case Op of 1 -> {text, Data}; 2 -> {binary, Data}; 8 -> <<Code:16, Why/binary>> = Data, {close, Code, Why}; 9 -> {ping, Data}; 10 -> {pong, Data} end.
+
+%% The client, with the server of here
+clients() -> [
+    {"a client", {[{text, ~"first!"}, {text, ~"{\"a\":1}!"}, {binary, 3}, {text, ~"ok bye"}, {closed, done, 4}], false}, () -> with(#{}, fun(Port) ->
+        {ok, Pid} = kylix_flash:connect(url(Port, "/chat/1"), fun ?MODULE:canal/1, #{args => #{first => ~"first"}}),
+        [Pid ! {say, M} || M <- [#{a => 1}, {binary, ~"xy"}, ~"bye"]],
+        {[T || T <- traces(300), element(1, T) in [text, binary, closed]], is_process_alive(Pid)} end)},
+    {"the protocol and the headers", {{canal, ~"/chat/1", ~"v2"}, {feed, ~"Bearer x"}}, () -> with(#{}, fun(Port) ->
+        {ok, A} = kylix_flash:connect(url(Port, "/chat/1?token=1"), fun ?MODULE:canal/1, #{protocols => ["v1", "v2"]}),
+        {ok, B} = kylix_flash:connect(url(Port, "/feed"), fun ?MODULE:canal/1, #{headers => [{"Authorization", "Bearer x"}]}),
+        R = {receive {trace, {canal, A, P, V}} -> {canal, P, V} end, receive {trace, {feed, _, H}} -> {feed, H} end}, [Pid ! stop || Pid <- [A, B]], _ = traces(300), R end)},
+    {"what does not open", [{error, {status, 403}}, {error, {status, 404}}, {error, {status, 200}}, {error, econnrefused}], () -> with(#{}, fun(Port) ->
+        [kylix_flash:connect(url(P, Path), fun ?MODULE:canal/1) || {P, Path} <- [{Port, "/chat/0"}, {Port, "/none"}, {Port, "/health"}, {1, "/"}]] end)},
+    {"the client ends, or fails", {[{closed, done, 0}], [{closed, {error, oops}, 0}]}, () -> with(#{}, fun(Port) ->
+        One = fun(What) -> {ok, Pid} = kylix_flash:connect(url(Port, "/chat/1"), fun ?MODULE:canal/1), Pid ! What, [T || T <- traces(300), element(1, T) in [closed, text]] end,
+        {One(stop), One(crash)} end)},
+    {"the server is gone", [{closed, gone, 0}], () -> with(#{}, fun(Port) ->
+        {ok, _} = kylix_flash:connect(url(Port, "/feed"), fun ?MODULE:canal/1), receive {trace, {feed, P, _}} -> P ! drop end, [T || {closed, _, _} = T <- traces(500)] end)},
+    {"it opens again", {true, ~"again!"}, () -> with(#{}, fun(Port) ->
+        {ok, Pid} = kylix_flash:connect(url(Port, "/feed"), fun ?MODULE:canal/1, #{retry => 50}),
+        [receive {trace, {feed, P, _}} -> P ! drop after 3000 -> error(not_again) end || _ <- [1, 2]],
+        receive {trace, {feed, _, _}} -> ok after 3000 -> error(not_again) end, R = is_process_alive(Pid), unlink(Pid), exit(Pid, kill), _ = traces(300),
+        {ok, Other} = kylix_flash:connect(url(Port, "/chat/1"), fun ?MODULE:canal/1, #{retry => 50, args => #{first => ~"again"}}),
+        A = receive {trace, {text, T}} -> T after 3000 -> none end, Other ! stop, _ = traces(300), {R, A} end)},
+    {"no answer to the pings", [{closed, gone, 0}], fun() ->
+        {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]), {ok, Port} = inet:port(L), Me = self(),
+        Mute = spawn_link(fun() -> {ok, S} = gen_tcp:accept(L), Head = head(S, ~""), [_, Rest] = binary:split(Head, ~"sec-websocket-key: "), [Key, _] = binary:split(Rest, ~"\r\n"),
+            ok = gen_tcp:send(S, ["HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: ", cow_ws:encode_key(Key), "\r\n\r\n"]), Me ! open, receive stop -> ok end end),
+        {ok, _} = kylix_flash:connect(url(Port, "/"), fun ?MODULE:canal/1, #{ping => 100}), receive open -> ok end,
+        R = [T || {closed, _, _} = T <- traces(1000)], Mute ! stop, gen_tcp:close(L), R end},
+    %% 32 MB each way. Who hears slowly makes the other wait, and little is in the memory.
+    {"a slow side makes the other wait", {{feed, 33554432}, true, {binary, 512}, true}, () -> with(#{}, fun(Port) ->
+        {ok, Pid} = kylix_flash:connect(url(Port, "/feed"), fun ?MODULE:canal/1),
+        Pid ! {pour, [{unfold, fun(0) -> done; (I) -> {{binary, binary:copy(~"w", 65536)}, I - 1} end, 512}]},
+        Most = most(fun W(M) -> receive {trace, {poured, done}} -> M after 20 -> W(max(M, erlang:memory(binary))) end end),
+        Pid ! stop, Fed = receive {trace, {feed, done, N}} -> N after 5000 -> none end, _ = traces(100),
+        {ok, _} = kylix_flash:connect(url(Port, "/feed?n=512"), fun ?MODULE:canal/1),
+        In = most(fun W(M) -> receive {trace, {closed, done, 512}} -> M after 20 -> W(max(M, erlang:memory(binary))) end end),
+        {{feed, Fed}, Most < 20000000, {binary, length([x || {binary, 65536} <- traces(100)])}, In < 20000000} end)},
+    {"over TLS, and a certificate of no one", {{text, ~"safe!"}, true}, fun() ->
+        with(#{tls => #{cert => "web/cert.pem", key => "web/key.pem"}}, fun(Port) ->
+            Url = ["wss://localhost:", integer_to_list(Port), "/chat/1"],
+            {ok, Pid} = kylix_flash:connect(Url, fun ?MODULE:canal/1, #{tls => #{cacertfile => "web/cert.pem"}, args => #{first => ~"safe"}}),
+            A = receive {trace, {text, T}} -> {text, T} after 3000 -> none end, Pid ! stop, _ = traces(300),
+            No = kylix_flash:connect(Url, fun ?MODULE:canal/1, #{tls => #{cacerts => []}}), {A, case No of {error, {tls_alert, {unknown_ca, _}}} -> true; _ -> No end} end) end}].
+
+most(F) -> F(0).
+url(Port, Path) -> ["ws://127.0.0.1:", integer_to_list(Port), Path].
 
 %% TLS 1.3 does not take the defaults of this function.
 chain(More) -> P = [{digest, sha256}, {key, {namedCurve, secp256r1}}], #{root => P, intermediates => [], peer => P ++ More}.

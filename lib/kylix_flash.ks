@@ -11,7 +11,7 @@
     {cowboy, "https://github.com/ninenines/cowboy", "2.22.0"}
 ]).
 -export([app/2, received/2, response/2, routes/1, no_body/1, query/1]).
--export([wsgi/1, wsgi/2, run/2, stop/1, validator/1, request/5, environ/4, input/1, init/2]).
+-export([connect/2, connect/3, wsgi/1, wsgi/2, run/2, stop/1, validator/1, request/5, environ/4, input/1, init/2]).
 -export([websocket_init/1, websocket_handle/2, websocket_info/2, terminate/3]).
 -export([render/2, compile_templates/2, url_for/1, url_for/2, redirect/1, redirect/2, abort/1, abort/2, json/1, events/2, stream/1]).
 -export([header/2, cookie/2, body/1, form/1, json_body/1, session/1, incoming/1]).
@@ -62,6 +62,8 @@
 
 -define(CHUNK, 65536).
 -define(MONTH, 2678400).
+%% The largest message of a WebSocket, in bytes, without the option max_message
+-define(MESSAGE, 1000000).
 %% Of silence in {events, _}: what is between the server and the browser closes a connection that seems dead.
 -define(PING, 15000).
 -define(BAD(Text), error({wsgi, Text})).
@@ -82,13 +84,16 @@ app(Module, Options) ->
     Routes = (Static ++ Own).sort_by(R -> weight(R)),
     [Before, After] = [[F || {N, Fs} <- Attributes, N === Name, F <- Fs] || Name <- [before, 'after']],
     [erlang:function_exported(Module, F, A) orelse error({not_exported, {Module, F, A}}) || {F, A} <- [{F, 1} || {_, _, F} <- Own] ++ [{F, 1} || F <- Before] ++ [{F, 2} || F <- After]],
-    Events = #{from {_, _, F} in Own, {E, A} in [{before, 1}, {'after', 2}, {close, 2}, {text, 2}, {binary, 2}, {info, 2}, {timeout, 1}] let N = list_to_atom(lists:concat([F, ".", E])) where erlang:function_exported(Module, N, A) select {F, E} => N},
     Keys = case Options of #{secret := K} when is_binary(K) -> [K]; #{secret := Ks} -> Ks; _ -> [] end,
     Keys.all(K -> byte_size(K) >= 16) orelse error(short_secret),
     templates in Options andalso prepare_templates(Options.templates),
-    Options#{module => Module, routes => Routes, keys => Keys, before => Before, 'after' => After, events => Events,
+    Options#{module => Module, routes => Routes, keys => Keys, before => Before, 'after' => After, events => own_events(Module, [F || {_, _, F} <- Own]),
         cookie_secure => Options?.cookie_secure ?? (tls in Options),
         error_handlers => maps:from_list([E || {errorhandler, Es} <- Attributes, E <- Es])}.
+
+-spec own_events(module(), Functions :: [atom()]) -> #{{Function :: atom(), atom()} => atom()}.
+own_events(Module, Functions) ->
+    #{from F in Functions, {E, A} in [{before, 1}, {'after', 2}, {close, 2}, {text, 2}, {binary, 2}, {info, 2}, {timeout, 1}] let N = list_to_atom(lists:concat([F, ".", E])) where erlang:function_exported(Module, N, A) select {F, E} => N}.
 
 %% The routes of a module, in the order in which they are written.
 -spec routes(module()) -> [{Path :: string(), Methods :: [atom()], Function :: atom()}].
@@ -993,7 +998,7 @@ init(Req, {App, Extra, Limit} = State) ->
                         #{protocol := Protocol} -> cowboy_req:set_resp_header(~"sec-websocket-protocol", Protocol, Req);
                         _ -> Req
                     end,
-                    {cowboy_websocket, Chosen, {socket, SocketApp, Function, SocketReq}, #{compress => false}}
+                    {cowboy_websocket, Chosen, {socket, SocketApp, Function, SocketReq}, #{compress => false, max_frame_size => SocketApp?.max_message ?? ?MESSAGE}}
             end
     catch
         throw:{?MODULE, bad_path} -> {ok, cowboy_req:reply(400, Req), State}
@@ -1029,7 +1034,7 @@ in_time({Ms, Late}, Environ, Out, Prepare) ->
 -define(ASK, 25000).
 
 -type message() :: unicode:chardata() | map() | {text | binary, iodata()}.
--type socket() :: #{app := app(), function := atom(), req := request(), state := term(), timer := none | reference(),
+-type socket() :: #{app := app(), function := atom(), req := request() | link(), state := term(), timer := none | reference(),
     streams := #{reference() => kylix_stream:stream()}, reason := none | {error, term()}}.
 
 %% A browser sends the cookies of the user with a connection that any other page asks for. So the page has to be of here.
@@ -1047,9 +1052,13 @@ upgrade(App, Function, Req) ->
     throw({?MODULE, upgrade, App, Function, Req}).
 
 -spec websocket_init({socket, app(), atom(), request()}) -> {list(), socket()}.
-websocket_init({socket, #{module := Module} = App, Function, Req}) ->
+websocket_init({socket, App, Function, Req}) ->
     _ = received(App, Req.environ),
     _ = erlang:send_after(?ASK, self(), {?MODULE, ask}),
+    started(App, Function, Req).
+
+-spec started(app(), atom(), request() | link()) -> {list(), socket()}.
+started(#{module := Module} = App, Function, Req) ->
     handled(() -> Module:Function(Req), #{app => App, function => Function, req => Req, state => none, timer => none, streams => #{}, reason => none}).
 
 -spec websocket_handle(ping | pong | {text | binary | ping | pong, binary()}, socket()) -> {list(), socket()}.
@@ -1124,6 +1133,159 @@ terminate(Why, _, #{app := #{module := Module} = App, function := Function, stat
     _ = [attempt(App, Req, () -> Module:F(Told, State)) || F <- event(App, Function, close)],
     ok;
 terminate(_, _, _) -> ok.
+
+%% ------------------------------------------------------------------------------------------------
+%% The other side of a WebSocket. F is a function of a module, fun Module:canal/1, and the events are of it, with the same
+%% names and answers of a socket of the server: canal.text, canal.info... The connection is of Gun, that is only asked for
+%% here, and the events run in a process that is linked to who calls.
+
+%% What F takes. headers: those of the answer of the server; args: the option of this name
+-type link() :: #{path := binary(), headers := #{binary() => binary()}, protocol := undefined | binary(), args := term()}.
+-type line() :: #{gun := pid(), ref := reference(), monitor := reference(), sent := non_neg_integer(), heard := boolean(), ask := pos_integer()}.
+
+%% Gun takes what it has to send in its mailbox. After this many bytes, wait until they went out.
+-define(WAITING, 65536).
+
+%% Options: headers, protocols, args, tls (options of ssl), timeout to open, max_message, ping, and retry => Milliseconds, to
+%% open it again, always, until F or an event of it gives close. With retry it does not wait for the connection.
+-spec connect(unicode:chardata(), fun((link()) -> term()), options()) -> {ok, pid()} | {error, Reason :: term()}.
+connect(Url, F, Options ?= #{}) ->
+    [external, Module, Function] = [element(2, erlang:fun_info(F, I)) || I <- [type, module, name]],
+    {module, _} = code:ensure_loaded(Module),
+    App = Options#{module => Module, events => own_events(Module, [Function])},
+    Where = address_of(Url),
+    {ok, _} = application:ensure_all_started(gun),
+    Me = self(),
+    {Pid, Ref} = spawn_opt(fun() -> linked(Where, App, Function, Result -> begin Result === ok orelse unlink(Me), Me ! {?MODULE, self(), Result} end) end, [link, monitor]),
+    Result = case Options of
+        #{retry := _} -> {ok, Pid};
+        _ -> receive {?MODULE, Pid, ok} -> {ok, Pid}; {?MODULE, Pid, Error} -> Error; {'DOWN', Ref, _, _, Why} -> {error, Why} end
+    end,
+    demonitor(Ref, [flush]),
+    Result.
+
+-spec address_of(unicode:chardata()) -> {tcp | tls, Host :: string(), inet:port_number(), Path :: binary(), Query :: binary()}.
+address_of(Url) ->
+    case uri_string:parse(bytes(Url)) of
+        #{scheme := Scheme, host := Host} = Uri when Scheme in [~"ws", ~"wss"] ->
+            {Scheme === ~"ws" ? tcp : tls, binary_to_list(Host), Uri?.port ?? (Scheme === ~"ws" ? 80 : 443), Uri.path === ~"" ? ~"/" : Uri.path, case Uri of #{query := Q} -> <<"?", Q/binary>>; _ -> ~"" end};
+        _ -> error({bad_url, Url})
+    end.
+
+-spec linked(tuple(), app(), atom(), fun((ok | {error, term()}) -> term())) -> ok.
+linked(Where, App, Function, Tell) ->
+    Again = App?.retry,
+    IsOver = case dial(Where, App) of
+        {ok, Line, Link} ->
+            Again === undefined andalso Tell(ok),
+            _ = received(App#{late => false}, #{~"REQUEST_METHOD" => ~"GET"}),
+            _ = erlang:send_after(Line.ask, self(), {?MODULE, ask, Line.ref}),
+            {Commands, S} = started(App, Function, Link),
+            does(Commands, Line, S);
+        {error, Why} when Again === undefined -> Tell({error, Why}), true;
+        {error, Why} -> logger:warning("~ts: ~tp", [element(2, Where), Why]), false
+    end,
+    case IsOver orelse Again === undefined of
+        true -> ok;
+        false -> timer:sleep(Again), linked(Where, App, Function, Tell)
+    end.
+
+-spec dial(tuple(), app()) -> {ok, line(), link()} | {error, term()}.
+dial({Transport, Host, Port, Path, Query}, App) ->
+    Time = App?.timeout ?? 10000,
+    Protocols = [bytes(P) || P <- App?.protocols ?? []],
+    {ok, Gun} = gun:open(Host, Port, #{transport => Transport, protocols => [http], retry => 0, connect_timeout => Time, tls_handshake_timeout => Time,
+        tls_opts => case App?.tls ?? [] of Map when is_map(Map) -> maps:to_list(Map); List -> List end}),
+    Monitor = monitor(process, Gun),
+    Opened = case gun:await_up(Gun, Time, Monitor) of
+        {ok, _} ->
+            Ws = gun:ws_upgrade(Gun, [Path, Query], [{string:lowercase(bytes(N)), bytes(V)} || {N, V} <- App?.headers ?? []],
+                maps:merge(#{flow => 1, silence_pings => false, closing_timeout => 3000, max_frame_size => App?.max_message ?? ?MESSAGE},
+                    Protocols === [] ? #{} : #{protocols => [{P, gun_ws_h} || P <- Protocols]})),
+            receive
+                {gun_upgrade, Gun, Ws, _, Hs} ->
+                    Headers = maps:from_list(Hs),
+                    {ok, #{gun => Gun, ref => Ws, monitor => Monitor, sent => 0, heard => true, ask => App?.ping ?? ?ASK},
+                        #{path => Path, headers => Headers, protocol => Headers?."sec-websocket-protocol", args => App?.args}};
+                {gun_response, Gun, Ws, _, Status, _} -> {error, {status, Status}};
+                {gun_error, Gun, Ws, Why} -> {error, Why};
+                {gun_error, Gun, Why} -> {error, Why};
+                {'DOWN', Monitor, _, _, Why} -> {error, cause(Why)}
+            after Time -> {error, timeout}
+            end;
+        {error, {down, Why}} -> {error, cause(Why)};
+        Error -> Error
+    end,
+    element(1, Opened) === error andalso hang(Gun, Monitor),
+    Opened.
+
+-spec cause(term()) -> term().
+cause({shutdown, Why}) -> cause(Why);
+cause(Why) -> Why.
+
+%% Nothing of Gun stays, not even in the mailbox.
+-spec hang(pid(), reference()) -> ok.
+hang(Gun, Monitor) ->
+    demonitor(Monitor, [flush]),
+    _ = gun:close(Gun),
+    gun:flush(Gun).
+
+%% Gives whether it is over: the application asked for the end.
+-spec listen(line(), socket()) -> boolean().
+listen(#{gun := Gun, ref := Ref, monitor := Monitor, heard := IsHeard} = Line, S) ->
+    receive
+        {gun_ws, Gun, Ref, Frame} ->
+            Line1 = Line#{heard := true},
+            case Frame of
+                {close, Code, Why} -> ended({remote, Code, Why}, Line1, S);
+                close -> ended(remote, Line1, S);
+                _ ->
+                    {Commands, S1} = websocket_handle(Frame, S),
+                    %% One more may come, now that this one is done.
+                    gun:update_flow(Gun, Ref, 1),
+                    does(Commands, Line1, S1)
+            end;
+        {gun_error, Gun, Ref, Why} -> ended({error, Why}, Line, S);
+        {gun_error, Gun, Why} -> ended({error, Why}, Line, S);
+        {gun_down, Gun, _, Why, _} -> ended({error, Why}, Line, S);
+        {'DOWN', Monitor, _, _, Why} -> ended({error, Why}, Line, S);
+        {?MODULE, ask, Ref} when IsHeard ->
+            _ = erlang:send_after(Line.ask, self(), {?MODULE, ask, Ref}),
+            does([{ping, ~""}], Line#{heard := false}, S);
+        {?MODULE, ask, Ref} -> ended({error, silent}, Line, S);
+        {?MODULE, ask, _} -> listen(Line, S);
+        Message -> {Commands, S1} = websocket_info(Message, S), does(Commands, Line, S1)
+    end.
+
+%% The same commands that the server gives to Cowboy
+-spec does([cow_ws:frame()], line(), socket()) -> boolean().
+does([], Line, S) -> listen(Line, S);
+does(Frames, #{gun := Gun, ref := Ref, monitor := Monitor, sent := Sent0} = Line, S) ->
+    gun:ws_send(Gun, Ref, Frames),
+    case lists:last(Frames) of
+        {close, Code, _} ->
+            %% The answer to it may come after other messages, that no one wants any more.
+            gun:update_flow(Gun, Ref, 1000000),
+            receive
+                {gun_ws, Gun, Ref, Frame} when Frame === close; element(1, Frame) === close -> ok;
+                {gun_down, Gun, _, _, _} -> ok;
+                {'DOWN', Monitor, _, _, _} -> ok
+            after 5000 -> ok
+            end,
+            _ = ended(stop, Line, S),
+            Code === 1000;
+        _ ->
+            Sent = Sent0 + lists:sum([iolist_size(D) || {_, D} <- Frames]),
+            Sent < ?WAITING orelse try sys:get_state(Gun, infinity) catch exit:_ -> gone end,
+            listen(Line#{sent := (Sent < ?WAITING ? Sent : 0)}, S)
+    end.
+
+-spec ended(term(), line(), socket()) -> false.
+ended(Why, #{gun := Gun, monitor := Monitor}, #{timer := Timer} = S) ->
+    Timer === none orelse erlang:cancel_timer(Timer),
+    hang(Gun, Monitor),
+    terminate(Why, none, S),
+    false.
 
 -spec address(inet:ip_address()) -> none | binary().
 address(Ip) -> case inet:ntoa(Ip) of {error, _} -> none; Text -> list_to_binary(Text) end.
