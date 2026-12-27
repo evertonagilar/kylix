@@ -13,6 +13,7 @@
 %%%   X in 1..10   Role not in [a, b]      comparisons, in guards too; 1..10 alone is a list
 %%%   Ok ? A : B   #{a, b}                case Ok of ... end; a set, #{a => [], b => []}
 %%%   f(X, Y ?= 1) -> ...                 f(X) -> f(X, 1). before it; or in a -spec, Y :: t() ?= 1
+%%%   connect(Host, Secure := true)       an argument by its name, in any order
 %%%   defer file:close(F), ...            try ... after file:close(F) end
 %%%   f(X) safecall -> ...                {ok, Value} or {error, Reason}, and never an exception
 %%%   index(Req) get "/" -> ...            -route({"/", [get], index}). and the function
@@ -75,9 +76,10 @@ translated(Text, File) ->
                 Dir = filename:dirname(File),
                 memory(dir, fun() -> Dir end),
                 memory(own, fun() -> Routed end),
-                {Plain, Signed} = signatures([erlang_type(F) || F <- protos(Routed, File)]),
+                {Named, ByName, AboutNames} = named([erlang_type(F) || F <- protos(Routed, File)]),
+                {Plain, Signed} = signatures(Named),
                 %% The last one is the function, and the others are of its ?=.
-                Made = [{I > 1, is_safe(D), safecall(D)} || F <- into_json(Plain), {I, D} <- lists:reverse(lists:enumerate(lists:reverse(defaults(F, Signed))))],
+                Made = [{I > 1, is_safe(D), safecall(D)} || F <- into_json(Plain), {I, D} <- lists:reverse(lists:enumerate(lists:reverse(defaults(F, Signed, ByName))))],
                 Forms = [F || {_, _, F} <- Made],
                 once(Forms),
                 {Checked, Asked} = checked(Made, Plain, Trees.any(F -> case attribute(F) of {check_results, _, G, _} -> value(G); _ -> false end)),
@@ -90,7 +92,7 @@ translated(Text, File) ->
                 %% For the compiler, json() is a binary().
                 Last = [Json ? concrete(F, (N, Args) -> N === json andalso Args === [] ? "binary()" : none) : F || F <- grammar_transform(Checked)],
                 {Code0, #{used := Used}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- Last]),
-                About = about_types(Trees, Used),
+                About = [about_types(Trees, Used), AboutNames],
                 Code = [case attribute(F) of {module, _, _, _} -> [Before, After] = string:split(C, ".", trailing), [Before, About, ".", After]; _ -> C end || {F, C} <- lists:zip(Last, Code0)],
                 First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, File]),
                 {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
@@ -1260,11 +1262,16 @@ types_in(M) ->
         end
     end).
 
--spec types_of_beam(module()) -> about_types().
-types_of_beam(M) ->
+%% The specifications and types that a .beam has, and its attributes.
+-spec beam_forms(module()) -> {[tuple()], [{atom(), [term()]}]}.
+beam_forms(M) ->
     Path = case code:which(M) of preloaded -> filename:join([code:lib_dir(erts), "ebin", atom_to_list(M) ++ ".beam"]); P when is_list(P) -> P end,
     {ok, {M, [{"KSpc", Kept}, {abstract_code, Code}, {attributes, As}]}} = beam_lib:chunks(Path, ["KSpc", abstract_code, attributes], [allow_missing_chunks]),
-    Forms = case {Kept, Code} of {B, _} when is_binary(B) -> binary_to_term(B); {_, {_, Fs}} -> Fs; _ -> [] end,
+    {case {Kept, Code} of {B, _} when is_binary(B) -> binary_to_term(B); {_, {_, Fs}} -> Fs; _ -> [] end, As}.
+
+-spec types_of_beam(module()) -> about_types().
+types_of_beam(M) ->
+    {Forms, As} = beam_forms(M),
     Types = #{{N, length(Vars)} => {[V || {var, _, V} <- Vars], T, none} || {attribute, _, K, {N, T, Vars}} <- Forms, K === type orelse K === opaque orelse K === nominal},
     Refined = #{{N, length(Vars)} => {Vars, Base, P === "true" ? none : {Text, made, P}} || {kylix_type, L} <- As, {N, Vars, Base, P, Text} <- L},
     #{types => maps:merge(Types, Refined), helper => case [N || {type_helper, [N]} <- As] of [N | _] -> {N, M:module_info(exports)}; [] -> none end, public => lists:append([L || {attribute, _, export_type, L} <- Forms]),
@@ -2358,12 +2365,16 @@ as_json(Es) ->
 -spec json_calls([element()], Before :: term(), [atom()], asked()) -> [element()].
 json_calls([{atom, _, M} = A, {':', _} = C, {atom, _, F} = B, {group, _, Args, _} = G | T], Before, Known, Own) when Before !== 'fun', Before !== '.' ->
     Asked = may_refine(M) ? asked_of(M) : #{},
-    [A, C, B, json_group(G, maps:get({F, count(Args)}, Asked, none), Known, Own) | json_calls(T, group, Known, Own)];
+    [A, C, B, json_group(G, maps:get(asked_name(F, count(Args)), Asked, none), Known, Own) | json_calls(T, group, Known, Own)];
 json_calls([{atom, _, F} = A, {group, {'(', _}, Args, _} = G | T], Before, Known, Own) when Before not in [':', '.', '?', '#', 'fun'] ->
-    [A, json_group(G, maps:get({F, count(Args)}, Own, none), Known, Own) | json_calls(T, group, Known, Own)];
+    [A, json_group(G, maps:get(asked_name(F, count(Args)), Own, none), Known, Own) | json_calls(T, group, Known, Own)];
 json_calls([{group, _, _, _} = G | T], _, Known, Own) -> [json_group(G, none, Known, Own) | json_calls(T, group, Known, Own)];
 json_calls([E | T], Before, Known, Own) -> [E | json_calls(T, is_space(E) ? Before : element(1, E), Known, Own)];
 json_calls([], _, _, _) -> [].
+
+%% 'send/4' is send/4 by name.
+-spec asked_name(atom(), arity()) -> {atom(), arity()}.
+asked_name(F, N) -> case string:split(atom_to_list(F), "/", trailing) of [[_ | _] = Of, _] -> {list_to_atom(Of), N}; _ -> {F, N} end.
 
 -spec json_group(element(), none | {[boolean()], boolean()}, [atom()], asked()) -> element().
 json_group({group, Open, Inside, Close}, none, Known, Own) -> {group, Open, json_calls(Inside, none, Known, Own), Close};
@@ -2725,14 +2736,202 @@ token(K, At) ->
 -spec space() -> element().
 space() -> {white_space, erl_anno:set_text(" ", erl_anno:new({1, 1})), " "}.
 
+%% -------------------------------------------------------------------
+%% connect(Host, Secure := true)
+%%
+%% The names are those of the -spec, or of the first clause when it has ?=.
+%% The call becomes one by position: connect(Host, true), or, when one with
+%% a default is left out in the middle, 'connect/3'(Host, '~default', true),
+%% that is made beside connect and gives the defaults. The values are
+%% evaluated in the order in which they are written.
+%% -------------------------------------------------------------------
+
+-type names() :: #{{atom(), arity()} => [{Name :: atom(), Optional :: boolean()}]}.
+-type exported() :: all | [{atom(), arity()}].
+
+%% The forms, and the functions that need one by name.
+-spec named([[element()]]) -> {[[element()]], [{atom(), arity()}], About :: code()}.
+named(Forms) ->
+    Own = names_of(Forms),
+    Exports = exports(Forms),
+    memory({names, self}, fun() -> {Own, with_named(Own, Exports)} end),
+    New = [named_calls(F, none, {Own, case attribute(F) of {define, _, _, _} -> define; _ -> code end}) || F <- Forms],
+    Public = needed(Own, Exports),
+    Called = maps:from_keys(New.flatmap(fun named_atoms/1), true),
+    Used = [FA || {F, N} = FA <- maps:keys(Own), is_map_key(named_name(F, N), Called), not lists:member(FA, Public)],
+    About = [{F, N, Ps} || {{F, N} = FA, Ps} <- lists:sort(maps:to_list(Own)), lists:keymember(true, 2, Ps), is_exported(FA, Exports)],
+    %% An arity of ?= that is not exported is called by its name.
+    Left = [[atom(F), "/", integer_to_list(I)] || {F, N, Ps} <- About, I <- lists:seq(N - length([1 || {_, true} <- Ps]), N - 1), not is_exported({F, I}, Exports)],
+    {New, Public ++ Used, [[". -compile({nowarn_unused_function, [", lists:join(", ", [string:replace(["{", T, "}"], "/", ", ", trailing) || T <- Left]), "]})"] || Left !== []] ++ [[". -kylix_args(", io_lib:format("~0tp", [About]), ")"] || About !== []]
+        ++ [[". -export([", lists:join(", ", [[atom(named_name(F, N)), "/", integer_to_list(N)] || {F, N} <- Public]), "])"] || Public !== []]}.
+
+-spec named_name(atom(), arity()) -> atom().
+named_name(F, N) -> list_to_atom(atom_to_list(F) ++ "/" ++ integer_to_list(N)).
+
+%% The atoms with a / in the name.
+-spec named_atoms([element()]) -> [atom()].
+named_atoms(Es) -> lists:append([case E of {group, _, Inside, _} -> named_atoms(Inside); {atom, _, A} -> [A || lists:member($/, atom_to_list(A))]; _ -> [] end || E <- Es]).
+
+-spec is_exported({atom(), arity()}, exported()) -> boolean().
+is_exported(FA, Exports) -> Exports === all orelse lists:member(FA, Exports).
+
+%% The exported functions where a call can leave out what no other arity does.
+-spec needed(names(), exported()) -> [{atom(), arity()}].
+needed(Names, Exports) ->
+    [{F, N} || {{F, N}, Ps} <- lists:sort(maps:to_list(Names)), is_exported({F, N}, Exports), Can <- [length([1 || {_, true} <- Ps])],
+        Can > 1 orelse Can === 1 andalso not is_exported({F, N - 1}, Exports)].
+
+-spec with_named(names(), exported()) -> exported().
+with_named(_, all) -> all;
+with_named(Names, Exports) -> [{named_name(F, N), N} || {F, N} <- needed(Names, Exports)] ++ Exports.
+
+-spec names_of([[element()]]) -> names().
+names_of(Forms) ->
+    Of = fun(Args) -> [begin {A, V} = default_of(P), {case strip(A) of [{var, _, N} | T] -> case skip(T) of [] -> N; [{'::', _} | _] -> N; _ -> '_' end; _ -> '_' end, V !== none} end || count(Args) > 0, P <- commas(Args, [])] end,
+    Specs = [{{F, count(Args)}, Of(Args)} || Form <- Forms, {spec, _, T} <- [is_spec(Form)], [{atom, _, F}, {group, {'(', _}, Args, _} | _] <- [skip(T)]],
+    Heads = [{{F, count(Args)}, Of(Args)} || Form <- Forms, [{atom, _, F}, {group, {'(', _}, Args, _} | _] <- [skip(Form)], lists:keymember('?=', 1, Args)],
+    joined(maps:from_list(Specs), maps:from_list(Heads)).
+
+%% What has the names, and what has the defaults.
+-spec joined(names(), names()) -> names().
+joined(Specs, Defaults) -> maps:merge_with((_, Ps, Ds) -> [{N === '_' ? N1 : N, V orelse V1} || {{N, V}, {N1, V1}} <- lists:zip(Ps, Ds)], Specs, Defaults).
+
+%% Of M.ks beside this file, or of the .beam that is there.
+-spec names_in(module() | self) -> {names(), exported()} | none.
+names_in(M) ->
+    memory({names, M}, fun() ->
+        Dir = memory(dir, fun() -> "." end),
+        case [F || E <- [".ks", ".erl"], F <- [filename:join(Dir, atom_to_list(M) ++ E)], filelib:is_regular(F)] of
+            [File | _] -> Forms = source(File), Names = names_of(Forms), {Names, with_named(Names, exports(Forms))};
+            [] -> try names_of_beam(M) catch error:_ -> none end
+        end
+    end).
+
+-spec names_of_beam(module()) -> {names(), exported()}.
+names_of_beam(M) ->
+    {Forms, As} = beam_forms(M),
+    Name = fun({ann_type, _, [{var, _, N} | _]}) -> N; ({var, _, N}) -> N; (_) -> '_' end,
+    Specs = [{case FA of {_, F, A} -> {F, A}; _ -> FA end, [{Name(P), false} || P <- Ps]} || {attribute, _, spec, {FA, [C | _]}} <- Forms,
+        {type, _, 'fun', [{type, _, product, Ps}, _]} <- [case C of {type, _, bounded_fun, [Fun, _]} -> Fun; _ -> C end]],
+    {joined(maps:from_list(Specs), #{{F, N} => Ps || {kylix_args, L} <- As, {F, N, Ps} <- L}), M:module_info(exports)}.
+
+-spec named_calls([element()], Before :: term(), {names(), code | define}) -> [element()].
+named_calls([{'?', _} = Q, {var, _, 'MODULE'} = A, {':', _} = C, {atom, _, F} = B, {group, {'(', _}, _, _} = G | T], _, In) ->
+    named_call(names_in(self), [Q, A, C], F, B, G, In) ++ named_calls(T, group, In);
+named_calls([{atom, _, M} = A, {':', _} = C, {atom, _, F} = B, {group, {'(', _}, Args, _} = G | T], Before, In) when Before !== 'fun', Before !== '.', Before !== '?' ->
+    case lists:any(P -> named_arg(P) !== none, commas(Args, [])) of
+        true ->
+            case names_in(M) of
+                none -> fail(place(G), "the names of the arguments of ~ts:~ts are not known: there is no ~ts.ks here, nor a .beam", [atom(M), atom(F), atom(M)]);
+                Names -> named_call(Names, [A, C], F, B, G, In)
+            end;
+        false -> [A, C, B, named_group(G, In)]
+    end ++ named_calls(T, group, In);
+named_calls([{atom, _, F} = A, {group, {'(', _}, _, _} = G | T], Before, {Own, _} = In) when Before not in [':', '.', '?', '#', 'fun'] ->
+    named_call({Own, all}, [], F, A, G, In) ++ named_calls(T, group, In);
+named_calls([{group, Open, Args, _} = G | T], _, In) ->
+    [fail(place(Name), "a name goes only in the call of a function that is known here: f(~ts := ...) or m:f(~ts := ...)", [N, N]) || element(1, Open) === '(', P <- commas(Args, []), {Name, N, _, _} <- [named_arg(P)]],
+    [named_group(G, In) | named_calls(T, group, In)];
+named_calls([E | T], Before, In) -> [E | named_calls(T, is_space(E) ? Before : element(1, E), In)];
+named_calls([], _, _) -> [].
+
+-spec named_group(element(), {names(), code | define}) -> element().
+named_group({group, Open, Inside, Close}, In) -> {group, Open, named_calls(Inside, none, In), Close}.
+
+%% Name := Value: where it is, the name, the lines before the value, and the value.
+-spec named_arg([element()]) -> none | {element(), atom(), element(), [element()]}.
+named_arg(P) ->
+    case skip(P) of
+        [{var, _, N} = V | T] -> case skip(T) of [{':=', _} | E] -> {V, N, newlines(lists:sublist(P, length(P) - length(E))), E}; _ -> none end;
+        _ -> none
+    end.
+
+-spec named_call({names(), exported()}, Module :: [element()], atom(), Name :: element(), element(), {names(), code | define}) -> [element()].
+named_call({Names, Exports}, M, F, Name, {group, Open, Args, Close} = G, {_, Where} = In) ->
+    Parts = [{P, named_arg(P)} || P <- commas(Args, [])],
+    case lists:splitwith(({_, A}) -> A === none, Parts) of
+        {_, []} -> M ++ [Name, named_group(G, In)];
+        {ByPlace, ByName} ->
+            At = place(Name),
+            Told = text_of(M) ++ atom(F),
+            [fail(place(case skip(P) of [E | _] -> E; [] -> Name end), "an argument without a name goes before the ones that have it", []) || {P, none} <- ByName],
+            Given = [N || {_, {_, N, _, _}} <- ByName],
+            [fail(place(V), "the argument ~ts is there twice", [N]) || {I, {_, {V, N, _, _}}} <- lists:enumerate(ByName), N in lists:sublist(Given, I - 1)],
+            P = length(ByPlace),
+            Known = lists:sort([{N, Ps} || {{F1, N}, Ps} <- maps:to_list(Names), F1 === F, is_exported({F, N}, Exports)]),
+            {N, Ps} = signature_for(Known, P, ByName, Told, At),
+            Index = #{A => I || {I, {A, _}} <- lists:enumerate(Ps), A !== '_'},
+            Values = [{I, named_calls(V, none, In)} || {I, {V, _}} <- lists:enumerate(ByPlace)] ++ [{map_get(A, Index), [Lines | named_calls(V, none, In)]} || {_, {_, A, Lines, V}} <- ByName],
+            Places = [I || {I, _} <- Values],
+            {Before, Ready} = case Places === lists:sort(Places) orelse length([1 || {_, V} <- Values, not is_quiet(V)]) < 2 of
+                true -> {[], Values};
+                false ->
+                    Where === define andalso fail(At, "in a macro, the arguments of ~ts go in the order of the function", [Told]),
+                    {L, C} = At,
+                    Vars = [{I, token({var, list_to_atom(lists:concat(["N@", L, "_", C, "_", I]))}, At), V} || {I, V} <- Values],
+                    {lists:append([[Var, space(), token('=', At), space() | V] ++ [token(',', At), space()] || {_, Var, V} <- Vars]), [{I, [Var]} || {I, Var, _} <- Vars]}
+            end,
+            Last = lists:max(Places),
+            {Call, Count} = case lists:sort(Places) === lists:seq(1, Last) andalso (Last === N orelse is_exported({F, Last}, Exports)) of
+                true -> {Name, Last};
+                false -> {token({atom, named_name(F, N)}, At), N}
+            end,
+            All = [case lists:keyfind(I, 1, Ready) of {_, V} -> V; false -> tokens([space, {atom, '~default'}], At) end || I <- lists:seq(1, Count)],
+            Made = M ++ [Call, {group, Open, lists:append(lists:join([token(',', At)], All)), Close}],
+            Before === [] ? Made : [{group, token('begin', At), [space() | Before] ++ Made ++ [space()], token('end', At)}]
+    end.
+
+%% The arity that a call with these names is of.
+-spec signature_for([{arity(), [{atom(), boolean()}]}], arity(), [tuple()], string(), place()) -> {arity(), [{atom(), boolean()}]}.
+signature_for([], _, _, F, At) -> fail(At, "the arguments of ~ts have no names here: they are in its -spec, as ~ts(Host :: binary()), or in its first clause with ?=", [F, F]);
+signature_for(Known, P, ByName, F, At) ->
+    Given = [N || {_, {_, N, _, _}} <- ByName],
+    Left = fun(Ps) -> [Pair || Pair <- lists:nthtail(min(P, length(Ps)), Ps)] end,
+    Missing = fun(Ps) -> [N || {N, false} <- Left(Ps), N not in Given] end,
+    Fits = [K || {N, Ps} = K <- Known, P =< N, Given -- [A || {A, _} <- Left(Ps)] === [], Missing(Ps) === []],
+    case {lists:keyfind(P + length(Given), 1, Fits), Fits} of
+        {{_, _} = Exact, _} -> Exact;
+        {_, [One]} -> One;
+        {_, [_ | _]} -> fail(At, "this can be ~ts: write one more argument", [lists:join(" or ", [[F, "/", integer_to_list(N)] || {N, _} <- Fits])]);
+        _ ->
+            {_, N, Ps} = lists:min([{length(Given -- [A || {A, _} <- Ps]), N, Ps} || {N, Ps} <- Known]),
+            Has = [A || {A, _} <- Ps],
+            [fail(place(V), "~ts/~w has no argument ~ts: it has ~ts", [F, N, A, lists:join(", ", [atom_to_list(H) || H <- Has])]) || {_, {V, A, _, _}} <- ByName, A not in Has],
+            [fail(place(V), "the argument ~ts of ~ts/~w is there already, in the place ~w", [A, F, N, I]) || {_, {V, A, _, _}} <- ByName, {I, H} <- lists:enumerate(lists:sublist(Has, P)), H === A],
+            fail(At, "~ts/~w needs the argument ~ts", [F, N, lists:join(", ", [case A of '_' -> "without a name"; _ -> atom_to_list(A) end || A <- Missing(Ps)])])
+    end.
+
+%% Whether it does not matter when it is evaluated: a variable, a constant, data of them, or a fun.
+-spec is_quiet([element()]) -> boolean().
+is_quiet(Es) ->
+    lists:keymember('->', 1, Es) orelse lists:all(E -> case E of
+        {group, {Open, _}, Inside, _} -> Open in ['[', '{', '<<', 'fun'] andalso (Open === 'fun' orelse is_quiet(Inside));
+        {K, _} -> K in [',', '|', '#', '=>', '-', '/', ':', '::', '+'];
+        {K, _, _} -> K in [var, atom, integer, float, string, char, white_space, comment];
+        _ -> false
+    end, Es).
+
+%% connect(Host, Timeout@, Secure@) -> Timeout = case Timeout@ of '~default' -> 1000; _ -> Timeout@ end, ...
+-spec named_function(atom(), Vars :: [[element()]], params(), Head :: fun(([[element()]]) -> element()), Safe :: [element()], place()) -> [element()].
+named_function(F, Vars, Params, Paren, Safe, At) ->
+    Given = [case V of none -> Var; _ -> tokens([{var, list_to_atom(atom_to_list(N) ++ "@")}], At) end || {[{var, _, N}] = Var, {_, V}} <- lists:zip(Vars, Params)],
+    [token({atom, named_name(F, length(Params))}, At), Paren(Given)] ++ Safe ++ tokens([space, '->', space], At)
+        ++ lists:append([Var ++ tokens([space, '=', space], At) ++ [{group, token('case', At), [space()] ++ G ++ tokens([space, 'of', space, {atom, '~default'}, space, '->', space], At) ++ in_line(strip(V)) ++ tokens([';', space, {var, '_'}, space, '->', space], At) ++ G ++ [space()], token('end', At)}]
+            ++ tokens([',', space], At) || {Var, G, {_, V}} <- lists:zip3(Vars, Given, Params), V !== none])
+        ++ [token({atom, F}, At), Paren(Vars)].
+
+%% Without its ends of line, for what is written in the middle of another one.
+-spec in_line([element()]) -> [element()].
+in_line(Es) -> [case E of {group, O, Inside, C} -> {group, O, in_line(Inside), C}; _ -> is_space(E) ? space() : E end || E <- Es].
+
 %% f(X, Y ?= 1) -> ... has before it f(X) -> f(X, 1). It is in the first clause, and for all of them. Each one calls the
 %% next, so a default may use what is before it. With -spec f(X :: a(), Y :: b() ?= 1) -> c(), the names are those of
 %% the specification, and each function that is made has its own.
 -type params() :: [{Argument :: [element()], Default :: none | [element()]}].
 -type signature() :: {place(), params(), Rest :: [element()]}.
 
--spec defaults([element()], #{{atom(), arity()} => signature()}) -> [[element()]].
-defaults(Form, Signed) ->
+-spec defaults([element()], #{{atom(), arity()} => signature()}, ByName :: [{atom(), arity()}]) -> [[element()]].
+defaults(Form, Signed, ByName) ->
     {Space, Rest} = lists:splitwith(fun is_space/1, Form),
     case Rest of
         [{atom, _, F} = Name, {group, {'(', _} = Open, Args, Close} | T] ->
@@ -2742,11 +2941,11 @@ defaults(Form, Signed) ->
             Key = {F, count(Args)},
             case Signed of
                 #{Key := {{L, _}, _, _}} when Here -> fail(place(Open), "the specification of ~ts/~w, in line ~w, has ?= too: write the defaults only there", [atom(F), count(Args), L]);
-                #{Key := {_, Params, _} = Signature} -> add_defaults(Form, Space, Name, place(Open), Params, Rest, Signature);
+                #{Key := {_, Params, _} = Signature} -> add_defaults(Form, Space, Name, place(Open), Params, Rest, Signature, ByName);
                 _ when Here ->
                     Params = [default_of(P) || P <- commas(Args, [])],
                     Head = lists:append(lists:join([token(',', place(Open))], [case V of none -> A; _ -> strip_end(A) ++ lists:takewhile(fun is_space/1, V.reverse()).reverse() end || {A, V} <- Params])),
-                    add_defaults(Form, Space, Name, place(Open), Params, [Name, {group, Open, Head, Close} | T], none);
+                    add_defaults(Form, Space, Name, place(Open), Params, [Name, {group, Open, Head, Close} | T], none, ByName);
                 _ -> [Form]
             end;
         _ -> [Form]
@@ -2755,8 +2954,8 @@ defaults(Form, Signed) ->
 -spec default_of([element()]) -> {[element()], none | [element()]}.
 default_of(P) -> case lists:splitwith(E -> element(1, E) !== '?=', P) of {A, [_ | V]} -> {A, V}; {A, []} -> {A, none} end.
 
--spec add_defaults([element()], Space :: [element()], Name :: element(), place(), params(), Function :: [element()], none | signature()) -> [[element()]].
-add_defaults(Form, Space, Name, At, Params, Function, Signature) ->
+-spec add_defaults([element()], Space :: [element()], Name :: element(), place(), params(), Function :: [element()], none | signature(), ByName :: [{atom(), arity()}]) -> [[element()]].
+add_defaults(Form, Space, {_, _, F} = Name, At, Params, Function, Signature, ByName) ->
     {Needed, Optional} = lists:splitwith(({_, V}) -> V === none, Params),
     [V !== none andalso skip(V) !== [] andalso skip(A) !== [] orelse fail(At, "the arguments with ?= Value are the last ones", []) || {A, V} <- Optional],
     Vars = [case strip(A) of
@@ -2778,7 +2977,8 @@ add_defaults(Form, Space, Name, At, Params, Function, Signature) ->
         end,
         Own ++ [[Name, Paren(Given)] ++ Safe ++ tokens([space, '->', space], At) ++ [Name, Paren(Given ++ [strip(V)]), Dot]]
     end || {N, {_, V}} <- lists:enumerate(length(Needed), Optional)]),
-    [First | More] = Made ++ [Function],
+    One = [named_function(F, Vars, Params, Paren, Safe, At) ++ [Dot] || lists:member({F, length(Params)}, ByName)],
+    [First | More] = Made ++ One ++ [Function],
     [Space ++ First | More].
 
 %% The specifications without their ?=, and what they had.

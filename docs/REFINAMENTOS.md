@@ -242,5 +242,4 @@ Quem muda um tipo deve recompilar os módulos que o usam, como com um `.hrl`.
 
 ## O que ainda não existe
 
-1. Argumentos com nome: `connect(Host, Timeout := 1000)`.
-2. Parâmetros que são valores (`fixed_binary(32)`), funções comuns no predicado e provas entre expressões, como `(Id + 1) band 16#FFFF` caber em `u16()`.
+Parâmetros que são valores (`fixed_binary(32)`), funções comuns no predicado e provas entre expressões, como `(Id + 1) band 16#FFFF` caber em `u16()`.

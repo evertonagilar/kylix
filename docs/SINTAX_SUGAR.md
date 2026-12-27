@@ -21,6 +21,7 @@ Quatro regras valem para tudo que está aqui:
 | `Cond ? A : B` | `case Cond of true -> A; false -> B end` |
 | `f(X, Y ?= 1) -> ...` | `f(X) -> f(X, 1).`, antes de `f/2` |
 | `-spec f(X :: a(), Y :: b() ?= 1) -> c().` | a `-spec` do Erlang, e `f(X) -> f(X, 1).` com a sua |
+| `f(Y := 2, X := 1)` | `f(1, 2)`, com os nomes da `-spec` |
 | `defer file:close(F), ...` | `try ... after file:close(F) end` |
 | `index(Req) get "/" -> ...` | `-route([{"/", [get], index}]).` e a função ([FLASH.md](FLASH.md#rotas)) |
 | `index.before(Req) -> ...` | a função `'index.before'/1`, um [evento](FLASH.md#eventos) de `index` |
@@ -166,6 +167,27 @@ conectar(Host, Porta, Limite) -> ...
 - Um padrão usa os nomes da `-spec`, e não os das cláusulas: `Fim :: integer() ?= Inicio + 10`. Um nome que vem depois é um erro.
 - Os padrões ficam na `-spec` ou na cláusula, não nas duas. Uma `-spec` com mais de uma cláusula não os aceita.
 - Se o tipo tem uma [condição](#9-tipos-com-condição-where-e-is), um padrão constante que não serve é um erro ao compilar.
+
+### Argumentos com nome
+
+```erlang
+conectar(~"db.local", Limite := 1000)              %% a porta fica com o seu padrão
+conectar(Limite := 1000, Host := ~"db.local")      %% em qualquer ordem
+estoque:reservar(Item, Quantidade := 2)            %% função de outro módulo
+lists:seq(From := 1, To := 10)                     %% e do Erlang/OTP
+```
+
+Os nomes são os da `-spec`. Sem ela, valem os da primeira cláusula, se tiver `?=`.
+
+- Os argumentos sem nome vêm primeiro, na ordem da função.
+- Os valores são calculados na ordem em que estão escritos. Os padrões, depois, no módulo da função.
+- Nome que não existe, repetido, ou argumento obrigatório ausente: erro ao compilar, com a linha.
+- O tradutor lê os nomes de outro módulo no `.ks` ou `.erl` ao lado, ou no `.beam`. Um `.beam` precisa ter sido compilado com `debug_info`, a não ser para as funções com `?=`.
+- Basta exportar a função com todos os argumentos. Com `-export([conectar/3])`, `conectar(Host, Limite := 1000)` funciona de fora.
+- `apply`, uma função em uma variável (`F(X)`) e `Valor.funcao()` só aceitam argumentos por posição.
+- Trocar o nome de um argumento de uma função pública quebra quem a chama por nome.
+
+Custa o mesmo que uma chamada comum. Quando um padrão do meio é omitido, há mais uma chamada: a uma função `'conectar/3'`, gerada ao lado, que preenche os que faltam.
 
 ### Fechar o que foi aberto: `defer`
 

@@ -326,6 +326,18 @@ test-proto: vm build/erl/.ready
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -s kylix_proto_test run
 
 # The types with where of a .ks, on Kylix and on OTHER. Most of its values are wrong on purpose, and so are its warnings.
+# The second time, the other module is only a .beam.
+.PHONY: test-named
+test-named: vm build/erl/.ready
+	@mkdir -p build/test/named/beam build/test/other/named
+	./build/otp/bin/kylix erl -o build/test/named test/kylix_named_calls.ks test/kylix_named_test.ks
+	./build/otp/bin/erlc +debug_info +type_errors -o build/test/named build/test/named/kylix_named_calls.erl build/test/named/kylix_named_test.erl
+	@cd build/test/named && KYLIX_TARGET=128MB timeout 100 ../../otp/bin/erl -noinput -s kylix_named_test run
+	@cp test/kylix_named_test.ks build/test/named/kylix_named_calls.beam build/test/named/beam/
+	@cd build/test/named/beam && KYLIX_TARGET=128MB ../../../otp/bin/erl -noinput -eval '{ok, T} = kylix_ks:file("kylix_named_test.ks"), ok = file:write_file("kylix_named_test.erl", T), {ok, _} = compile:file("kylix_named_test"), kylix_named_test:run().'
+	@cd build/test/named && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"../other/named\"}, debug_info]) || F <- [\"../../erl/kylix_ks.erl\", \"kylix_named_calls.erl\", \"kylix_named_test.erl\"]], halt()."
+	@cd build/test/other/named && timeout 100 $(OTHER) -noinput -s kylix_named_test run
+
 .PHONY: test-refine test-refine-fuzz
 test-refine: vm build/erl/.ready
 	@mkdir -p build/test/refine build/test/other/refine
@@ -451,7 +463,7 @@ JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto tes
 test-jit: vm
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-ks test-flash test-web test-reconcile test-events test-stream test-proto test-refine test-refine-fuzz test-types test-valid test-build test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-ks test-flash test-web test-reconcile test-events test-stream test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils
 
 clean:
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
