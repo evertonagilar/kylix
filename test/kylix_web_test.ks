@@ -4,7 +4,7 @@
 -before(gate).
 -after(stamp).
 -errorhandler({410, gone}).
--export([gone/1, flow/1, live/1, upload/1, quiet/1, big/1]).
+-export([gone/1, flow/1, live/1, upload/1, quiet/1, big/1, chat/1, bare/1, raw/1]).
 %% The attribute is the same thing, and a function may only take GET: it answers HEAD too.
 -route({"/old", [get], old}).
 -route({"/only", [get], only}).
@@ -82,6 +82,28 @@ upload(Req) post "/upload" ->
     {json, [Size, Sum]};
 upload(Req) put -> _ = Req.body(), kylix_stream:to_list(Req.incoming()).
 
+%% A socket that echoes, and does what the text says
+chat(#{args := #{id := Id}} = Req) socket "/chat/<int:id>" ->
+    trace({chat, self()}),
+    Id === 9 ? {send, ["by ", Req?.more ?? "none"], Id} : {ok, Id}.
+chat.before(#{args := #{id := 0}}) -> {403, ~"not you"};
+chat.before(Req) -> "v2" in [P.to_list() || P <- Req.protocols()] ? {ok, Req#{protocol => ~"v2"}} : ok.
+chat.text(~"wait", Id) -> {ok, Id, 50};
+chat.text(~"bye", Id) -> {close, ~"ok bye", Id};
+chat.text(~"crash", _) -> error(oops);
+chat.text(~"json", Id) -> {send, #{id => Id}, Id};
+chat.text(~"many", Id) -> {stream, [{unfold, fun(0) -> done; (N) -> {integer_to_binary(N), N - 1} end, 40}], Id};
+chat.text(~"quiet", Id) -> {stream, [{inbox, () -> ok, _ -> ignore}], Id};
+chat.text(T, Id) -> {send, [T, "!"], Id + 1}.
+chat.binary(B, Id) -> {send, {binary, [integer_to_binary(Id), B]}, Id}.
+chat.info({stream, Why}, Id) -> {send, ["end ", atom_to_binary(Why)], Id};
+chat.info({say, T}, Id) -> {send, T, Id}.
+chat.timeout(Id) -> {send, ~"late", Id}.
+chat.close(Reason, Id) -> trace({Reason, Id}).
+%% Without events, and with a page in the same address
+bare(_) get "/bare" -> ~"page".
+raw(_) socket "/bare", "/raw" -> {ok, none}.
+
 trace(What) -> web_test ! {trace, What}.
 traces(Ms) -> receive {trace, W} -> [W | traces(Ms)] after Ms -> [] end.
 
@@ -91,7 +113,7 @@ run() ->
     register(web_test, self()),
     _ = file:make_dir("web"),
     ok = file:write_file("web/web.html", ~"<p>{{Name}}</p>"),
-    Tests = tests() ++ case code:ensure_loaded(cowboy) of {module, _} -> network(); _ -> io:format("  no cowboy: only the tests without network~n"), [] end,
+    Tests = tests() ++ case code:ensure_loaded(cowboy) of {module, _} -> network() ++ sockets(); _ -> io:format("  no cowboy: only the tests without network~n"), [] end,
     Failed = [begin io:format("  FAILED ~ts: ~tp~n    and not ~tp~n", [Name, Got, Want]), Name end || {Name, Want, F} <- Tests, Got <- [try F() catch C:R:St -> {C, R, St} end], Got !== Want],
     io:format("web: ~w of ~w passed~n", [length(Tests) - length(Failed), length(Tests)]),
     halt(length(Failed)).
@@ -186,6 +208,48 @@ network() -> [
             R = {get_status_of(ssl_get(Connect([]), "/health")), Answer.contains(~"; Secure"), ssl:negotiated_protocol(Two), Plain}, ssl:close(Two), R end) end},
     {"a certificate that is not there", {tls, "web/none.pem", enoent}, () -> try kylix_flash:run(kylix_web_test, #{port => 0, tls => #{cert => "web/none.pem", key => "web/key.pem"}}) catch error:E -> E end}].
 
+%% WebSocket, with the frames of cowlib
+sockets() -> [
+    {"a socket", {[{text, ~"hi!"}, {text, ~"{\"id\":2}"}, {binary, <<"2", 0, 255>>}, {text, ~"told"}, {text, ~"late"}, {text, ~"ok bye"}, {close, 1000, ~""}], [{done, 2}]}, () -> talk("/chat/1", fun(S, Pid) ->
+        A = [say(S, {text, ~"hi"}), say(S, {text, ~"json"}), say(S, {binary, <<0, 255>>})],
+        Pid ! {say, ~"told"}, B = hear(S), C = say(S, {text, ~"wait"}), D = say(S, {text, ~"bye"}), A ++ [B, C, D, hear(S)] end)},
+    {"a stream in a socket, that still hears", {{[{text, integer_to_binary(N)} || N <- lists:seq(40, 1, -1)] ++ [{text, ~"end done"}], {text, ~"hi!"}}, [{gone, 2}]}, () -> talk("/chat/1", fun(S, _) ->
+        send(S, {text, ~"many"}), Many = [hear(S) || _ <- lists:seq(1, 41)], send(S, {text, ~"quiet"}), {Many, say(S, {text, ~"hi"})} end)},
+    {"an event that fails", {{close, 1011, ~""}, [{{error, oops}, 1}]}, () -> talk("/chat/1", (S, _) -> say(S, {text, ~"crash"}))},
+    {"the client closes", {{close, 1000, ~""}, [{done, 1}]}, () -> talk("/chat/1", (S, _) -> say(S, {close, 1000, ~""}))},
+    {"a large message", {true, [{gone, 2}]}, () -> talk("/chat/1", fun(S, _) -> Big = binary:copy(~"x", 900000), say(S, {text, Big}) === {text, <<Big/binary, "!">>} end)},
+    {"a message too large", {{close, 1009, ~""}, [{gone, 1}]}, () -> talk("/chat/1", (S, _) -> say(S, {text, binary:copy(~"x", 1100000)}))},
+    {"what before adds, and the protocol", {{true, {text, ~"by before"}}, [{gone, 9}]}, fun() -> with(#{}, fun(Port) ->
+        {S, Head} = open(Port, "/chat/9", "X-Gate: before\r\nSec-WebSocket-Protocol: v1, v2\r\n"),
+        receive {trace, {chat, _}} -> ok end,
+        R = {Head.contains(~"sec-websocket-protocol: v2"), hear(S)}, gen_tcp:close(S), {R, traces(300)} end) end},
+    {"a socket without events, and the page of its address", {{pong, ~"a"}, {close, 1000, ~""}, ~"200", ~"400"}, () -> with(#{}, fun(Port) ->
+        {S, _} = open(Port, "/bare", ""), send(S, {text, ~"x"}), A = say(S, {ping, ~"a"}), B = say(S, {close, 1000, ~""}), gen_tcp:close(S),
+        {A, B, get_status(Port, "/bare"), get_status(Port, "/raw")} end)},
+    {"who may not open it", {[~"403", ~"403", ~"101", ~"101", ~"404", ~"400", ~"400"], []}, () -> with(#{origins => [~"https://b.c"]}, fun(Port) ->
+        R = [begin {S, H} = open(Port, P, More), gen_tcp:close(S), get_status_of(H) end || {P, More} <- [{"/chat/0", ""}, {"/raw", "Origin: http://evil\r\n"}, {"/raw", "Origin: http://h\r\n"}, {"/raw", "Origin: https://b.c\r\n"}, {"/none", ""}]],
+        No = [begin {ok, S} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]), ok = gen_tcp:send(S, [M, " /chat/1 HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"]), get_status_of(read(() -> gen_tcp:recv(S, 0, 3000))) end || M <- ["SOCKET", "POST"]],
+        {R ++ No, traces(200)} end)},
+    {"the limit is not for a socket", {{text, ~"hi!"}, [{gone, 2}]}, () -> talk("/chat/1", fun(S, _) -> timer:sleep(400), say(S, {text, ~"hi"}) end, #{timeout => 150})}].
+
+talk(Path, F, Options ?= #{}) -> with(Options, fun(Port) ->
+    {S, Head} = open(Port, Path, ""),
+    Pid = receive {trace, {chat, P}} -> P after 1000 -> error({not_open, Head}) end,
+    R = F(S, Pid), gen_tcp:close(S), {R, traces(300)} end).
+open(Port, Path, More) ->
+    {ok, S} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
+    ok = gen_tcp:send(S, ["GET ", Path, " HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n", More, "\r\n"]),
+    {S, head(S, ~"")}.
+head(S, Got) -> Got.ends_with(~"\r\n\r\n") ? Got : (case gen_tcp:recv(S, 1, 3000) of {ok, B} -> head(S, <<Got/binary, B/binary>>); _ -> Got end).
+send(S, Frame) -> ok = gen_tcp:send(S, cow_ws:masked_frame(Frame, #{})).
+say(S, Frame) -> send(S, Frame), hear(S).
+%% The frames of a server have no mask, and Cowboy does not divide them.
+hear(S) ->
+    {ok, <<_:4, Op:4, 0:1, L:7>>} = gen_tcp:recv(S, 2, 3000),
+    Size = case L of 126 -> {ok, <<N:16>>} = gen_tcp:recv(S, 2), N; 127 -> {ok, <<N:64>>} = gen_tcp:recv(S, 8), N; _ -> L end,
+    {ok, Data} = Size === 0 ? {ok, ~""} : gen_tcp:recv(S, Size, 3000),
+    case Op of 1 -> {text, Data}; 2 -> {binary, Data}; 8 -> <<Code:16, Why/binary>> = Data, {close, Code, Why}; 9 -> {ping, Data}; 10 -> {pong, Data} end.
+
 %% TLS 1.3 does not take the defaults of this function.
 chain(More) -> P = [{digest, sha256}, {key, {namedCurve, secp256r1}}], #{root => P, intermediates => [], peer => P ++ More}.
 with(Options, F) ->
@@ -197,6 +261,7 @@ connect(Port, Path) ->
     S.
 get_status(Port, Path) -> S = connect(Port, Path), get_status_of(read(() -> gen_tcp:recv(S, 0, 3000))).
 ssl_get(S, Path) -> ok = ssl:send(S, ["GET ", Path, " HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"]), read(() -> ssl:recv(S, 0, 3000)).
+get_status_of(~"") -> closed;
 get_status_of(<<"HTTP/1.1 ", Status:3/binary, _/binary>>) -> Status.
 read(Recv) -> case Recv() of {ok, Data} -> <<Data/binary, (read(Recv))/binary>>; {error, _} -> ~"" end.
 count(S, N) -> case gen_tcp:recv(S, 0, 3000) of {ok, D} -> count(S, N + byte_size(D)); {error, closed} -> N end.

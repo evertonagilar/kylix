@@ -129,7 +129,6 @@ enviar(Req) put "/arquivos/<name>" ->
 - Use `body()`, `form()` e `json()`, ou então `incoming()`. O corpo só pode ser lido de um jeito.
 
 ## Eventos
-## Eventos
 
 Um evento de uma rota tem o nome da função, um ponto e o nome do evento. Os do módulo inteiro são atributos.
 
@@ -162,6 +161,43 @@ conta.after(Resposta, _) -> Resposta.add_header("Cache-Control", "no-store").
 
 Cada pedido já roda em um processo seu, criado pelo Cowboy, e os eventos são chamadas em sequência nele. O que vários pedidos compartilham fica em uma tabela ETS ou em um `gen_server` seu.
 
+## WebSocket
+
+Uma função com o método `socket` abre uma conexão que fica, com um processo e um estado seus, como em um `gen_server`. O que chega são os eventos dela.
+
+```erlang
+conversa(#{args := #{id := Id}}) socket "/salas/<int:id>/chat" -> salas:entrar(Id, self()), {ok, Id}.
+
+conversa.text(Texto, Id) -> salas:dizer(Id, Texto), {ok, Id}.
+conversa.info({sala, Texto}, Id) -> {send, Texto, Id}.
+conversa.close(_, Id) -> salas:sair(Id, self()).
+```
+
+| Evento | Quando |
+|---|---|
+| `f(Req)` | A conexão abriu. O estado nasce aqui |
+| `f.text(Texto, Estado)`, `f.binary(Bytes, Estado)` | Chegou uma mensagem do cliente |
+| `f.info(Mensagem, Estado)` | Chegou uma mensagem de outro processo |
+| `f.timeout(Estado)` | Nada aconteceu no tempo pedido. Sem esta função, a conexão é encerrada |
+| `f.close(Motivo, Estado)` | A conexão acabou: `done`, `gone` ou `{error, E}` |
+
+| Resposta | Efeito |
+|---|---|
+| `{ok, Estado}` | Continua |
+| `{send, Mensagem, Estado}` | Envia. A mensagem é um texto, um mapa, que vai como JSON, ou `{binary, Bytes}` |
+| `{ok, Estado, Ms}`, `{send, Mensagem, Estado, Ms}` | O mesmo, e chama `timeout` se nada acontecer em `Ms` |
+| `{stream, Fluxo, Estado}` | Envia os itens do fluxo aos poucos, e continua recebendo. No fim vem `info({stream, done}, Estado)`, ou `info({stream, {error, E}}, Estado)` |
+| `{close, Estado}`, `{close, Mensagem, Estado}` | Encerra, depois de enviar a mensagem |
+
+- **Quem envia rápido demais espera.** A próxima mensagem só é lida quando o evento anterior termina, e a memória não cresce.
+- **Recusar:** `f.before` e `-before` rodam antes de a conexão abrir, e podem devolver uma resposta comum, como `{403, ~"não"}`. Nesse caso `close` não é chamada.
+- **Outros sites:** o navegador envia os cookies do usuário também quando a conexão é pedida por uma página de outro site. Por isso só é aceito o `Origin` do próprio endereço. Para aceitar outros, use a opção `origins => [~"https://outro.com"]`, ou `any`. Atrás de um proxy que troca o `Host`, ela também é necessária.
+- **Subprotocolo:** `Req.protocols()` dá os que o cliente oferece. Para escolher um, `f.before` devolve `{ok, Req#{protocol => P}}`.
+- Uma conexão quieta não cai: a cada 25 segundos o servidor pergunta se o cliente ainda está lá. Ele tem 60 segundos para dar algum sinal.
+- Uma mensagem pode ter até 1 MB. Um erro no programa encerra a conexão com o código 1011, sem detalhes, e vai para o log.
+- O mesmo endereço pode ter uma função `get`, que é a página, e uma `socket`. Um `socket` não aceita outros métodos.
+- Cada conexão aberta ocupa menos de 11 KB, medidos com 400 delas.
+
 ## O servidor
 
 `kylix_flash:run(Módulo, Opções)` devolve `{ok, Porta}`, e `kylix_flash:stop(Nome)` encerra.
@@ -171,6 +207,7 @@ Cada pedido já roda em um processo seu, criado pelo Cowboy, e os eventos são c
 | `port`, `ip`, `name` | Padrões: 8080, todos os endereços e `kylix_flash` |
 | `tls => #{cert => Arquivo, key => Arquivo}` | HTTPS, com HTTP/2 para o navegador que o aceitar. O cookie da sessão passa a ser `Secure`. O mapa aceita outras opções do `ssl` |
 | `timeout => Ms` | Responde 503 ao pedido que não teve resposta nesse tempo, e encerra o processo dele. O envio do corpo não conta |
+| `origins => [Origem]` ou `any` | Os outros sites que podem abrir um [WebSocket](#websocket) |
 | `cowboy`, `handlers` | Opções do protocolo do Cowboy, e módulos seus dele |
 
 Sem `timeout`, não há limite. Com ele, há um pequeno processo a mais por pedido em andamento. O `before` não roda para o 503, porque já rodou ou é ele que demora. O `after` e a página de `-errorhandler` rodam.

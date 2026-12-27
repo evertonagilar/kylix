@@ -198,7 +198,7 @@ mistakes() -> [
     {"-export([a/1]).\na(#{method := ~\"GET\"}) post \"/\" -> 1.", {2, 5, "the method is already given by post"}}, {"-export([a/1]).\na(R) get -> 1.", {2, 6, "the first clause of a needs the path"}},
     {"-export([a/1]).\na(1) -> 1;\na(R) get \"/\" -> 1.", {3, 6, "the first clause of a needs the path"}}, {"-export([a/1]).\na(1) get \"/\" -> 1;\na(R) post \"/\" -> 1.", {3, 6, "the path goes only in the first clause"}},
     {"a(R) pots \"/\" -> 1.", {1, 6, "there is no method pots"}}, {"a(R) get, pots \"/\" -> 1.", {1, 11, "there is no method pots"}}, {"a(R) get \"x\" -> 1.", {1, 10, "a path begins with /"}},
-    {"a(R) get \"/\", post -> 1.", {1, 13, "after a path goes a comma"}}, {"a(R) get \"/\" -> 1.", {1, 6, "a/1 answers a route, and is not in -export"}}, {"-export([a/2]).\na(R, S) get \"/\" -> 1.", {2, 2, "a function of a route has one argument"}},
+    {"-export([a/1]).\na(R) get, socket \"/\" -> 1.", {2, 6, "a is a socket, and answers no other method"}}, {"a(R) get \"/\", post -> 1.", {1, 13, "after a path goes a comma"}}, {"a(R) get \"/\" -> 1.", {1, 6, "a/1 answers a route, and is not in -export"}}, {"-export([a/2]).\na(R, S) get \"/\" -> 1.", {2, 2, "a function of a route has one argument"}},
     {"a(R) -> 1.\na.befor(R) -> 1.", {2, 3, "there is no event befor"}}, {"a(R) -> 1.\na.after(R) -> 1.", {2, 1, "a.after takes 2 arguments"}}, {"a.close(W, R) -> 1.", {1, 1, "a.close is an event of a/1, that is not here"}},
     {"-use_helper([ks_none]).", {1, 12, "there is no ks_none.ks"}}, {"-use_helper([lists]).", {1, 12, "lists has no -type_helper"}}].
 

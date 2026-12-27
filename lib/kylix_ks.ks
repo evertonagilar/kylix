@@ -319,10 +319,10 @@ grammar_transform(Forms) ->
 %% kylix_flash looks for.
 %% -------------------------------------------------------------------
 
--define(METHODS, [get, post, put, patch, delete, head, options]).
--define(IS_METHOD(M), (M =:= get orelse M =:= post orelse M =:= put orelse M =:= patch orelse M =:= delete orelse M =:= head orelse M =:= options)).
+-define(METHODS, [get, post, put, patch, delete, head, options, socket]).
+-define(IS_METHOD(M), (M =:= get orelse M =:= post orelse M =:= put orelse M =:= patch orelse M =:= delete orelse M =:= head orelse M =:= options orelse M =:= socket)).
 
--define(EVENTS, [before, 'after', close]).
+-define(EVENTS, [before, 'after', close, text, binary, info, timeout]).
 
 -type directive() :: none | {place(), Methods :: [atom()], Paths :: [string()]}.
 %% What is before the arguments, the arguments, the methods, the guard, and the rest from the arrow on.
@@ -386,7 +386,7 @@ event_atom(A, At) -> {atom, erl_anno:set_text("'" ++ atom_to_list(A) ++ "'", erl
 -spec event({atom(), arity()}, place(), #{{atom(), arity()} => true}) -> ok.
 event({F, Arity}, At, Functions) ->
     [Name, Event] = string:split(atom_to_list(F), "."),
-    Args = case Event of "before" -> 1; _ -> 2 end,
+    Args = case Event of "before" -> 1; "timeout" -> 1; _ -> 2 end,
 
     Arity === Args orelse fail(At, "~ts.~ts takes ~w argument~ts", [Name, Event, Args, [$s || Args !== 1]]),
     {list_to_atom(Name), 1} in Functions orelse fail(At, "~ts.~ts is an event of ~ts/1, that is not here", [Name, Event, Name]),
@@ -418,6 +418,7 @@ route(Form) ->
                     element(3, hd(Clauses)) !== none andalso Paths !== [] orelse fail(At, "the first clause of ~ts needs the path: get \"/...\"", [atom(Name)]),
                     [Ps === [] orelse fail(A, "the path goes only in the first clause, and is for all of them", []) || {A, _, Ps} <- More],
                     Methods = lists:uniq(lists:append([Ms || {_, _, {_, Ms, _}, _, _} <- Clauses])),
+                    socket in Methods andalso Methods !== [socket] andalso fail(At, "~ts is a socket, and answers no other method", [atom(Name)]),
                     {lists:append([route_clause(C, Methods) || C <- Clauses]), {Name, At, Methods, Paths}}
             end;
         _ -> {Form, none}

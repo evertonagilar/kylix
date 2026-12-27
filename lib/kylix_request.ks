@@ -2,7 +2,7 @@
 %% A module with routes has these methods; another one asks for them: -use_helper([kylix_request, kylix_response]).
 -module(kylix_request).
 -type_helper(request).
--export([new/2, new/3, header/2, cookie/2, body/1, form/1, json/1, session/1, incoming/1]).
+-export([new/2, new/3, header/2, cookie/2, body/1, form/1, json/1, session/1, incoming/1, protocols/1]).
 -export([reply/2, reply/3, render/2, render/3, redirect/2, redirect/3, abort/2, abort/3, url_for/2, url_for/3]).
 
 -type request() :: kylix_flash:request().
@@ -37,6 +37,10 @@ cookie(Self, Name) -> kylix_flash:cookie(Name, Self).
 
 -spec body(request()) -> binary().
 body(Self) -> kylix_flash:body(Self).
+
+%% The protocols that a WebSocket offers. The one that f.before chooses goes back: {ok, Req#{protocol => P}}.
+-spec protocols(request()) -> [binary()].
+protocols(Self) -> [P.trim() || P <- (Self.header("sec-websocket-protocol") ?? ~"").split(~","), P !== ~""].
 
 %% The source of a kylix_stream: kylix_stream:each(Req.incoming(), F).
 -spec incoming(request()) -> kylix_stream:pipeline().
