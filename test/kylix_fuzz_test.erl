@@ -102,7 +102,8 @@ diff_results(I, [A | TA], [B | TB], Acc) ->
 %% ===================================================================
 
 gen_module(ModName, N, R0) ->
-    {Funs, R1} = gen_funs(1, N, R0, []),
+    {Funs, Rp} = gen_funs(1, N, R0, []),
+    {Packets, R1} = gen_packets(120, Rp),
     Exports = lists:join(", ", [io_lib:format("f_~p/0", [I]) || I <- lists:seq(1, N)]),
     Src = lists:flatten([
         "-module(", atom_to_list(ModName), ").\n",
@@ -113,7 +114,7 @@ gen_module(ModName, N, R0) ->
         "    ok = file:write_file(OutFile, term_to_binary(Res, [{minor_version, 2}, deterministic])),\n",
         "    ok.\n\n",
         "run_all() ->\n",
-        "    [safe(fun() -> apply(?MODULE, list_to_atom(\"f_\" ++ integer_to_list(I)), []) end) || I <- lists:seq(1, ", integer_to_list(N), ")] ++ fixed().\n\n",
+        "    [safe(fun() -> apply(?MODULE, list_to_atom(\"f_\" ++ integer_to_list(I)), []) end) || I <- lists:seq(1, ", integer_to_list(N), ")] ++ fixed() ++ packets().\n\n",
         fixed_cases(),
         "safe(F) ->\n",
         "    try {ok, F()}\n",
@@ -123,9 +124,69 @@ gen_module(ModName, N, R0) ->
         "norm_exc({badkey, K}) -> {badkey, K};\n",
         "norm_exc(A) when is_atom(A) -> A;\n",
         "norm_exc(Other) -> Other.\n\n",
-        Funs
+        Funs, Packets
     ]),
     {Src, R1}.
+
+%% Functions with many clauses about the bytes of an argument, that a second one calls with the rest of a binary: there the
+%% argument is a match context, and each clause must read from its start, wherever the ones before stopped.
+rnd(Low, High, R0) ->
+    {N, R1} = rand:uniform_s(High - Low + 1, R0),
+    {Low + N - 1, R1}.
+
+gen_packets(N, R0) ->
+    {Bins, R1} = lists:mapfoldl(fun(_, Ra) ->
+        {Size, Rb} = rnd(0, 7, Ra),
+        lists:mapfoldl(fun(_, Rc) -> rnd(0, 3, Rc) end, Rb, lists:seq(0, Size))
+    end, R0, lists:seq(1, 40)),
+    {Funs, R2} = lists:mapfoldl(fun gen_packet/2, R1, lists:seq(1, N)),
+    {["packets() ->\n    Bins = ", io_lib:format("~w", [Bins]), ",\n",
+      "    [safe(fun() -> F(A, list_to_binary(B)) end) || F <- [", lists:join(", ", [io_lib:format("fun q_~p/2", [I]) || I <- lists:seq(1, N)]), "], A <- [a, 1], B <- Bins].\n\n",
+      Funs], R2}.
+
+gen_packet(I, R0) ->
+    {Many, R1} = rnd(1, 4, R0),
+    {Clauses, R2} = rnd(1, case Many of 1 -> 60; _ -> 8 end, R1),
+    {IsFirst, R3} = rnd(0, 1, R2),
+    {Cs, R4} = lists:mapfoldl(fun(C, R) -> gen_packet_clause(I, C, IsFirst, R) end, R3, lists:seq(1, Clauses)),
+    Args = case IsFirst of 1 -> "R, A"; 0 -> "A, R" end,
+    {[io_lib:format("q_~p(A, <<_, R/binary>>) -> p_~p(~s).\n", [I, I, Args]), Cs, io_lib:format("p_~p(_, _) -> none.\n\n", [I])], R4}.
+
+gen_packet_clause(I, C, IsFirst, R0) ->
+    {N, R1} = rnd(0, 4, R0),
+    {Segs, {Vars, R2}} = lists:mapfoldl(fun(J, {Vs, R}) -> gen_segment(J, Vs, R) end, {[], R1}, lists:seq(1, N)),
+    {T, R3} = rnd(1, 5, R2),
+    {Tail, Vars1} = case T of 1 -> {[], Vars}; 2 -> {["_/bits"], Vars}; 3 -> {["_/binary"], Vars}; _ -> {["T/binary"], ["T" | Vars]} end,
+    {K, R4} = rnd(1, 6, R3),
+    A = case K of 1 -> "a"; 2 -> "1"; 3 -> "A"; _ -> "_" end,
+    {W, R5} = rnd(1, 6, R4),
+    {All, Vars2} = case W of 1 -> {" = All", ["All" | Vars1]}; _ -> {"", Vars1} end,
+    {G, R6} = rnd(1, 5, R5),
+    Guard = case [V || [$V | _] = V <- Vars] of
+        [V | _] when G =:= 1 -> [" when ", V, " > 1"];
+        _ when G =:= 2, T > 3 -> " when byte_size(T) > 2";
+        _ when G =:= 3, K =:= 3 -> " when A =:= a";
+        _ -> ""
+    end,
+    Bin = ["<<", lists:join(", ", Segs ++ Tail), ">>", All],
+    Head = case IsFirst of 1 -> [Bin, ", ", A]; 0 -> [A, ", ", Bin] end,
+    Vars3 = case K of 3 -> ["A" | Vars2]; _ -> Vars2 end,
+    {[io_lib:format("p_~p(", [I]), Head, ")", Guard, io_lib:format(" -> {~p", [C]), [[", ", V] || V <- Vars3], "};\n"], R6}.
+
+gen_segment(J, Vars, R0) ->
+    {K, R1} = rnd(1, 12, R0),
+    {B, R2} = rnd(0, 3, R1),
+    V = "V" ++ integer_to_list(J),
+    case K of
+        1 -> {V, {[V | Vars], R2}};
+        2 -> {"_", {Vars, R2}};
+        3 -> {["_:4, ", integer_to_list(B), ":4"], {Vars, R2}};
+        4 -> {["0:4, ", V, ":4"], {[V | Vars], R2}};
+        5 -> {["_:7, ", integer_to_list(B band 1), ":1"], {Vars, R2}};
+        6 -> {[V, ":16"], {[V | Vars], R2}};
+        7 when Vars =/= [] -> {["B", V, ":", hd(Vars), "/binary"], {Vars ++ ["B" ++ V], R2}};
+        _ -> {integer_to_list(B), {Vars, R2}}
+    end.
 
 %% Written by hand: what the generator does not reach, or did not when it failed.
 fixed_cases() ->

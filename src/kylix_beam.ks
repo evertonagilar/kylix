@@ -42,7 +42,7 @@
 %% What the tests have found out: see "What the tests before have found out".
 -type facts() :: #{term() => term()}.
 -type position() :: [term()].
--type known() :: {Depth :: non_neg_integer(), facts(), Before :: none | known(), {Matching :: term(), position(), #{term() => position()}}}.
+-type known() :: {Depth :: non_neg_integer(), facts(), Before :: none | known(), {Matching :: term(), position(), #{term() => position() | true}}}.
 -type known_at() :: #{label() => known()}.
 %% The code after each label, where each register is read, and the options of known_facts/2.
 -type code_at() :: #{term() => term()}.
@@ -1914,8 +1914,12 @@ known_facts([I | T], S, Ls, At) ->
         {false, L} ->
             L1 = follow(L, S, At),
             [{jump, {f, L1}} | known_facts(T, dead, reach(L1, S, Ls), At)];
-        {unknown, [], {test, bs_start_match3, _, {other, Other}, Vs, X}, L, Failed, Passed} ->
-            L1 = follow(L, Failed, At),
+        {unknown, [], {test, bs_start_match3, _, {other, Other}, [{y, V}] = Vs, X}, L, Failed, Passed0} ->
+            %% A context that came as an argument starts where it is, and here it was already used.
+            is_param(Vs, At) andalso is_map_key({started, V}, element(3, element(4, S))) andalso throw({not_a_context, V}),
+            Passed = started(V, Passed0),
+            %% To the end of the function, for a long one too: only what is apart from the others can have what is no binary.
+            L1 = follow(maps:get(L, At), L, Failed, At, 100000),
             Apart = case is_always(Vs, At) of
                 true -> [if_end];
                 false -> is_param(Vs, At) andalso last_steps(maps:get(L1, At), 20, [])
@@ -1990,7 +1994,15 @@ part(I, Key, D, T, {_, Facts, _, _} = S, Ls, At) ->
 
 %% Without what may have changed
 -spec moved(known()) -> known().
-moved({D, Facts, Up, _}) -> {D, Facts, Up, {none, [], #{}}}.
+moved({D, Facts, Up, {_, _, At}}) -> {D, Facts, Up, {none, [], At.filter((K, _) -> is_started(K))}}.
+
+%% In some path to here a context has read this value.
+-spec started(value(), known()) -> known().
+started(V, {_, _, _, {X, P, At}} = S) -> matching(X, P, At#{{started, V} => true}, S).
+
+-spec is_started(term()) -> boolean().
+is_started({started, _}) -> true;
+is_started(_) -> false.
 
 %% ---- Binaries. A context C reads the value V: they are the facts {ctx, V} and
 %% {value_of, C}. A position is the list of the sizes before it, the last one first,
@@ -2099,7 +2111,7 @@ add_bits(N, P) -> {N0, P1} = split(P), [N0 + N | P1].
 split([N | P]) when is_integer(N) -> {N, P};
 split(P) -> {0, P}.
 
--spec matching(term(), position(), #{term() => position()}, known()) -> known().
+-spec matching(term(), position(), #{term() => position() | true}, known()) -> known().
 matching(X, P, At, S) -> setelement(4, S, {X, P, At}).
 
 -spec context(value(), known()) -> {Context :: value(), Value :: value()}.
@@ -2269,7 +2281,8 @@ reach(L, S, Ls) ->
 -spec common(known(), known()) -> known().
 common({_, _, _, {X1, P1, At1}} = S1, {_, _, _, {X2, P2, At2}} = S2) ->
     {X, P} = case {X1, P1} of {X2, P2} -> {X1, P1}; _ -> {none, []} end,
-    setelement(4, common_facts(S1, S2), {X, P, At1.filter((C, At) -> maps:get(C, At2, none) === At)}).
+    At = maps:merge(At1.filter((C, Pos) -> is_started(C) orelse maps:get(C, At2, none) === Pos), At2.filter((C, _) -> is_started(C))),
+    setelement(4, common_facts(S1, S2), {X, P, At}).
 
 -spec common_facts(known(), known()) -> known().
 common_facts({D, Facts, _, _} = S, {D, Facts, _, _}) -> S;
