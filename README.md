@@ -114,6 +114,7 @@ O Kylix troca velocidade de cálculo por memória. [Como foi medido](docs/REDE.m
 |---|---|
 | [Kaptain](https://github.com/evertonagilar/kaptain) | Um Kubernetes em um arquivo, com contêineres sem Docker e sem root |
 | [klink](https://github.com/evertonagilar/klink) | Liga serviços de computadores que não se enxergam na rede |
+| [kcenter](https://github.com/evertonagilar/kcenter) | O painel de vários clusters Kaptain, ao vivo |
 | [kproxy](https://github.com/evertonagilar/kproxy) | Um proxy reverso |
 | [kutils](https://github.com/evertonagilar/kutils) | Comandos como `cat`, `sort`, `less` e `jq` |
 | [kylix_voting_app](https://github.com/evertonagilar/kylix_voting_app) | Um sistema de votação com RabbitMQ e CouchDB |
