@@ -3276,6 +3276,12 @@ base([{helper, _, Function} = Name, G | T], S) -> {Code, S1} = group(G, S), {[te
 base([{'#', _} | _] = Es, S) -> record(Es, S);
 base([{group, _, _, _} = G | T], S) -> {Code, S1} = group(G, S), {Code, T, S1};
 base([{K, _, _} = V | T], S) when K in [var, atom, integer, float, char, string] -> {text(V), T, S};
+%% fun name/1 and fun module:name/1. The ones with a body are groups.
+base([{'fun', _} = H | T], S) ->
+    case lists:splitwith(E -> element(1, E) in ['?', atom, var, ':', white_space], T) of
+        {[_ | _] = Name, [{'/', _} = Slash, {K, _, _} = Arity | T1]} when K === integer; K === var -> {[text(E) || E <- [H | Name] ++ [Slash, Arity]], T1, S};
+        _ -> none
+    end;
 base(_, _) -> none.
 
 %% #{...}, #name{...} and #name.field; the name may be a macro, and the one of another module.

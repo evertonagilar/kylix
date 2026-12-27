@@ -52,7 +52,7 @@ values() -> [
     %% Keys that are texts, and what may not be there
     {"Json.\"nome\"", <<"Zé"/utf8>>}, {"Json.\"end\".\"cep é\"", 70}, {"Json.\"x\"", {badkey, <<"x">>}},
     {"User.port ?? 8080", 8080}, {"User.end ?? 8080", 1}, {"Json.\"nada\" ?? ~\"d\"", <<"d">>}, {"undefined ?? a ?? b", a}, {"{undefined ?? undefined ?? -1, null ?? []}", {-1, []}},
-    {"User.x ?? 2 + User.end ?? 5 * 10", 12}, {"User.end ?? error(no)", 1}, {"catch User.x ?? throw(no)", no}, {"User.x ?? User.end", 1}, {"User.x ?? fun() -> 1 end =:= 1", false},
+    {"User.x ?? 2 + User.end ?? 5 * 10", 12}, {"User.end ?? error(no)", 1}, {"catch User.x ?? throw(no)", no}, {"User.x ?? User.end", 1}, {"User.x ?? fun() -> 1 end =:= 1", false}, {"{(User.x ?? fun erlang:abs/1)(-3), (User.x ?? fun twice/1)(4), length([User.x ?? fun ?MODULE:f/0, 1])}", {3, 8, 2}},
     {"User?.city?.name", <<"Rio">>}, {"User?.town?.name", undefined}, {"User?.town?.name ?? ~f\"{{Age}}\"", <<"41">>}, {"Json?.\"nada\"?.\"x\"", undefined}, {"User?.end?.x", {badmap, 1}}, {"(User.city).name", <<"Rio">>},
     {"maps:get(city, User).name", <<"Rio">>}, {"#{a => #{b => 3}}.a.b", 3}, {"User.city.name?.x ?? 1", {badmap, <<"Rio">>}},
     %% Functions
