@@ -3,7 +3,7 @@
 -module(kylix_flash_test).
 -export([run/0]).
 -export([index/1, show/1, slug/1, file/1, form/1, data/1, login/1, who/1, logout/1, gone/1, crash/1, page/1, link/1, dir/1, count/1, made/1, old/1, own_404/1, big/1, hello/1]).
--export([init/2]).
+-export([init/2, only/1]).
 
 -route({"/", [get, post], index}).
 -route({"/item/<int:id>", [get, put, delete], show}).
@@ -23,6 +23,7 @@
 -route({"/count", [get], count}).
 -route({"/made", [post], made}).
 -route({"/old", [get], old}).
+-route({"/only", [get], only}).
 -route({"/big", [post], big}).
 -errorhandler({404, own_404}).
 
@@ -31,6 +32,7 @@
 
 index(#{method := M, query := Q}) -> [M, " é ", maps:get(<<"q">>, Q, <<"none">>)].
 show(#{method := M, args := #{id := Id}}) -> #{method => M, id => Id + 1}.
+only(#{method := <<"GET">>}) -> <<"only">>.
 slug(#{args := #{name := N}}) -> ["slug ", N].
 hello(_) -> <<"new">>.
 file(#{args := #{p := P}}) -> P.
@@ -90,6 +92,7 @@ t(methods) ->
     {<<"200 OK">>, Ho, <<>>} = ?F:request(A, "OPTIONS", "/item/1", [], <<>>), <<"DELETE, GET, HEAD, OPTIONS, PUT">> = value(<<"Allow">>, Ho),
     {<<"200 OK">>, Hg, G} = get(A, "/item/x"),
     {<<"200 OK">>, Hg, <<>>} = ?F:request(A, "HEAD", "/item/x", [], <<>>), true = value(<<"Content-Length">>, Hg) =:= integer_to_binary(byte_size(G)),
+    {<<"200 OK">>, _, <<>>} = ?F:request(A, "HEAD", "/only", [], <<>>),
     #{<<"method">> := <<"PUT">>} = json:decode(element(3, ?F:request(A, "PUT", "/item/1", [], <<>>)));
 
 t(answers) ->

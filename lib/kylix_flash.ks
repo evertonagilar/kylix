@@ -142,9 +142,10 @@ dispatch(#{routes := Routes, module := Module} = App, #{method := Method, path :
     Parts = case Path of <<"/", P/binary>> -> binary:split(P, ~"/", [global]); _ -> [<<>>] end,
     Found = [{Ms, F, Args} || {Ps, Ms, F} <- Routes, Args <- [match(Ps, Parts, #{})], Args !== none],
     Wanted = Method === ~"HEAD" ? [~"HEAD", ~"GET"] : [Method],
-    case [{F, Args} || {Ms, F, Args} <- Found, Wanted.any(M -> M in Ms)] of
-        [{static, #{filename := Name}} | _] when is_map_key(static, App) -> static(Name, Req);
-        [{F, Args} | _] -> Module:F(Req#{args := Args});
+    case [{F, Args, Ms} || {Ms, F, Args} <- Found, Wanted.any(M -> M in Ms)] of
+        [{static, #{filename := Name}, _} | _] when is_map_key(static, App) -> static(Name, Req);
+        %% For a function that answers get, a HEAD is a get whose body no one sees.
+        [{F, Args, Ms} | _] -> Module:F(Req#{args := Args, method := (Method in Ms ? Method : ~"GET")});
         [] when Found !== [] ->
             Ms = lists:append([M || {M, _, _} <- Found]),
             Allow = lists:usort([~"OPTIONS" | Ms] ++ [~"HEAD" || ~"GET" in Ms]),
