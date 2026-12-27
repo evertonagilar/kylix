@@ -11,7 +11,7 @@
 %% docs/STREAM.md has the rest.
 -module(kylix_stream).
 
--export([start/1, ask/2, stop/1, next/1, fold/3, each/2, to_list/1, share/1, unshare/1]).
+-export([start/1, ask/2, stop/1, next/1, fold/3, fold/4, each/2, each/3, to_list/1, share/1, unshare/1]).
 -export_type([stream/0, pipeline/0, source/0, step/0, answer/0, item/0]).
 
 %% A line longer than this is an error, and not a memory that grows
@@ -19,7 +19,7 @@
 -define(PIECE, 1 bsl 16).
 %% How many items a stream inside another has on their way
 -define(AHEAD, 64).
-%% And fold/3
+%% And fold and each, without the option ahead
 -define(WINDOW, 200).
 
 -type item() :: term().
@@ -120,27 +120,35 @@ next({_, Ref} = Stream) ->
 
 %% All of it, in this process: what the function raises is raised here, after the stream is closed.
 -spec fold(pipeline(), fun((item(), Acc) -> Acc), Acc) -> {ok, Acc} | {error, Why :: term()}.
-fold(Pipeline, F, Acc) ->
+fold(Pipeline, F, Acc) -> fold(Pipeline, F, Acc, #{}).
+
+%% ahead: how many items may be on their way while F works. The memory has at most these: less when each one is large.
+-spec fold(pipeline(), fun((item(), Acc) -> Acc), Acc, #{ahead => pos_integer()}) -> {ok, Acc} | {error, Why :: term()}.
+fold(Pipeline, F, Acc, Options) ->
+    Window = Options?.ahead ?? ?WINDOW,
     Stream = start(Pipeline),
-    ask(Stream, ?WINDOW),
-    try fold(Stream, F, Acc, ?WINDOW)
+    ask(Stream, Window),
+    try folded(Stream, F, Acc, Window, Window)
     catch C:Why:At -> stop(Stream), erlang:raise(C, Why, At)
     end.
 
-fold({_, Ref} = Stream, F, Acc, Coming) ->
+folded({_, Ref} = Stream, F, Acc, Coming, Window) ->
     receive
         {stream, Ref, Items} ->
             Left = Coming - length(Items),
             Acc1 = lists:foldl(F, Acc, Items),
-            Low = Left =< ?WINDOW div 2,
-            Low andalso ask(Stream, ?WINDOW - Left),
-            fold(Stream, F, Acc1, Low ? ?WINDOW : Left);
+            Low = Left =< Window div 2,
+            Low andalso ask(Stream, Window - Left),
+            folded(Stream, F, Acc1, Low ? Window : Left, Window);
         {'DOWN', Ref, _, _, Why} -> result(Why, {ok, Acc})
     end.
 
 -spec each(pipeline(), fun((item()) -> term())) -> ok | {error, Why :: term()}.
-each(Pipeline, F) ->
-    case fold(Pipeline, fun(X, _) -> F(X), ok end, ok) of {ok, ok} -> ok; Error -> Error end.
+each(Pipeline, F) -> each(Pipeline, F, #{}).
+
+-spec each(pipeline(), fun((item()) -> term()), #{ahead => pos_integer()}) -> ok | {error, Why :: term()}.
+each(Pipeline, F, Options) ->
+    case fold(Pipeline, fun(X, _) -> F(X), ok end, ok, Options) of {ok, ok} -> ok; Error -> Error end.
 
 -spec to_list(pipeline()) -> {ok, [item()]} | {error, Why :: term()}.
 to_list(Pipeline) ->

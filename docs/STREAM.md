@@ -89,7 +89,7 @@ kylix_stream:each(
 
 ## O que saber antes de usar
 
-- **O limite é em itens, e não em bytes.** `fold` mantém até 200 itens adiantados. Se cada um for grande, faça a parte cara em `F`, e não em um passo.
+- **O limite é em itens, e não em bytes.** `fold` e `each` mantêm até 200 itens adiantados. Se cada um for grande, peça menos: `kylix_stream:each(Fluxo, F, #{ahead => 4})`.
 - **O texto de um item pode segurar o pedaço de onde veio.** Uma linha é uma parte dos 64 KB lidos. Para guardar poucas por muito tempo, use `{map, fun binary:copy/1}`.
 - **`{program, _, _}`: o programa espera só no Kylix.** A VM para de ler quando o processo está atrasado. No Erlang oficial, o que o programa escreve se acumula.
 - **`{tcp, Socket}` é só para o início de um fluxo**, e não dentro de `merge` ou `retry`.

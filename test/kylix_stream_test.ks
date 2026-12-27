@@ -9,7 +9,7 @@ run() ->
     Dir = "/tmp/kylix_stream." ++ os:getpid(),
     ok = file:make_dir(Dir),
     ok = file:set_cwd(Dir),
-    Tests = [{"steps", fun steps/0}, {"lines", fun lines/0}, {"only what was asked for", fun demand/0}, {"next", fun next/0},
+    Tests = [{"steps", fun steps/0}, {"lines", fun lines/0}, {"only what was asked for", fun demand/0}, {"next", fun next/0}, {"the option ahead", fun ahead/0},
              {"a file larger than the memory", fun large/0}, {"time: buffer, debounce, throttle, every", fun times/0},
              {"timeout", fun timeouts/0}, {"failures", fun failures/0}, {"tcp, and a slow reader", fun tcp/0},
              {"a program, and a slow reader", fun program/0}, {"inbox, and what is lost", fun inbox/0}, {"merge", fun merge/0},
@@ -34,6 +34,13 @@ one(Name, F) ->
 
 until(F) -> until(F, 100).
 until(F, N) -> F() orelse (N > 0 andalso begin timer:sleep(20), until(F, N - 1) end).
+
+%% While the first item is not done, only the asked ones are made.
+ahead() ->
+    Made = counters:new(1, []),
+    Source = {unfold, fun(20) -> done; (N) -> counters:add(Made, 1, 1), {N, N + 1} end, 0},
+    {ok, {3, 190}} = kylix_stream:fold([Source], fun(N, {none, Sum}) -> timer:sleep(50), {counters:get(Made, 1), Sum + N}; (N, {M, Sum}) -> {M, Sum + N} end, {none, 0}, #{ahead => 3}),
+    ok = kylix_stream:each([Source], fun(_) -> ok end, #{ahead => 1}).
 
 all(P) -> kylix_stream:to_list(P).
 items(Ref) -> receive {stream, Ref, L} -> L after 100 -> none end.
