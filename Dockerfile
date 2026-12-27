@@ -38,7 +38,7 @@ RUN set -e; cd /usr/local/lib/erlang; T=/kylix/build/otp; \
 # compile_file/2 only makes code: that they are right is checked by the official compiler.
 COPY lib/ libs/
 RUN set -e; L=otp/lib/kylix-1.0.5; mkdir -p $L/ebin $L/src; cp libs/*.ks erl/kylix_ks.erl $L/src; cp libs/kylix.app $L/ebin; \
-    for m in kylix_ks kylix_grammar kylix_template kylix_jinja kylix_jinja_run kylix_jinja_filters kylix_request kylix_response kylix_flash kylix_reconcile kylix_plan kylix_events kylix_stream kylix_flow kylix_http2 kylix_protobuf kylix_grpc kylix_rpc kylix_dns kylix_service kylix_cert kylix_build; do erl -pa stage2 -pa $L/ebin -noshell -eval " \
+    for m in kylix_ks kylix_grammar kylix_template kylix_jinja kylix_jinja_run kylix_jinja_filters kylix_request kylix_response kylix_flash kylix_reconcile kylix_plan kylix_events kylix_stream kylix_flow kylix_http2 kylix_protobuf kylix_grpc kylix_rpc kylix_dns kylix_service kylix_hosts kylix_cert kylix_build; do erl -pa stage2 -pa $L/ebin -noshell -eval " \
       Ks = \"$L/src/$m.ks\", Erl = \"$L/src/$m.erl\", \
       filelib:is_regular(Erl) orelse case kylix_ks:file(Ks) of \
         {ok, Text} -> ok = file:write_file(Erl, Text); \

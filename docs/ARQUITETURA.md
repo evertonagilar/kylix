@@ -98,7 +98,7 @@ flowchart TD
 | [`src/kylix_beam.ks`](../src/kylix_beam.ks) | Gerador de código, assembler do arquivo `.beam` e linha de comando |
 | [`lib/kylix_ks.ks`](../lib/kylix_ks.ks) | Tradução de `.ks` para Erlang (seção 4.4) |
 | [`lib/kylix_build.ks`](../lib/kylix_build.ks) | O comando `kylix`: `build` cria executáveis e `erl` traduz fontes ([EXECUTAVEL.md](EXECUTAVEL.md)) |
-| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash`, `kylix_reconcile`, `kylix_plan`, `kylix_events`, `kylix_stream`, `kylix_http2`, `kylix_flow`, `kylix_protobuf`, `kylix_grpc`, `kylix_rpc`, `kylix_dns`, `kylix_service` e `kylix_cert`: leitores, textos, sites, controladores, programas isolados, avisos de arquivos, fluxos, HTTP/2 e nomes ([DNS.md](DNS.md), [GRAMATICA.md](GRAMATICA.md), [TEMPLATES.md](TEMPLATES.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md), [PLANO.md](PLANO.md)) |
+| [`lib/`](../lib), os outros `.ks` | `kylix_grammar`, `kylix_template`, `kylix_flash`, `kylix_reconcile`, `kylix_plan`, `kylix_events`, `kylix_stream`, `kylix_http2`, `kylix_flow`, `kylix_protobuf`, `kylix_grpc`, `kylix_rpc`, `kylix_dns`, `kylix_service`, `kylix_hosts` e `kylix_cert`: leitores, textos, sites, controladores, programas isolados, avisos de arquivos, fluxos, HTTP/2 e nomes ([DNS.md](DNS.md), [GRAMATICA.md](GRAMATICA.md), [TEMPLATES.md](TEMPLATES.md), [FLASH.md](FLASH.md), [RECONCILE.md](RECONCILE.md), [PLANO.md](PLANO.md)) |
 | [`src/kylix_boot.ks`](../src/kylix_boot.ks) | Inicialização do sistema dentro da VM. Não faz parte do compilador |
 | [`src/kylix_helper.ks`](../src/kylix_helper.ks) | Ativa, desativa e lista helpers (seção 8.6). Não faz parte do compilador |
 | [`vm/kylix_vm.rs`](../vm/kylix_vm.rs) | Termos, loader, processos, escalonador e interpretador |
@@ -1305,6 +1305,7 @@ make stage3
 | `make test-stream` | O `kylix_stream`: pedidos, passos, fontes, perdas, falhas e o que fica aberto, no Kylix e no Erlang oficial ([STREAM.md](STREAM.md)) |
 | `make test-dns` | O `kylix_dns`: tipos, apelidos, TCP, encaminhamento e perguntas estragadas, no Kylix e no Erlang oficial ([DNS.md](DNS.md)) |
 | `make test-service` | O `kylix_service`: unidade, segredos, estado, serviço de outro e serviço que cai, no Kylix e no Erlang oficial ([SERVICO.md](SERVICO.md)) |
+| `make test-hosts` | O `kylix_hosts`: um bloco do `/etc/hosts` que não toca no resto, no Kylix e no Erlang oficial |
 | `make test-cert` | O `kylix_cert`: impressão digital, outra autoridade, outro endereço e o `openssl` como juiz ([CERTIFICADOS.md](CERTIFICADOS.md)) |
 | `make test-refine` | Os tipos com `where`: 45 tipos contra funções de referência, no corpo e em guardas, as conversões, o JSON, os argumentos das `-spec` e os erros, no Kylix e no Erlang oficial ([REFINAMENTOS.md](REFINAMENTOS.md)) |
 | `make test-proto` | O `-proto`: bytes de protocolos reais, limites, erros e formatos sorteados, no Kylix e no Erlang oficial ([PROTO.md](PROTO.md)) |

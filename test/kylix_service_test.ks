@@ -23,7 +23,9 @@ tests(Root) -> [
     {~"a line more in a text is refused, and a bad name", fun refused/0},
     {~"only who needs a low port has the capability", fun low_ports/0},
     {~"install, change and remove", fun() -> life(Root) end},
-    {~"another program in the place of the one that runs, and back if it falls", fun() -> another_program(Root) end},
+    {~"what does not stay leaves the one of before, whole", fun() -> comes_back(Root) end},
+    {~"the arguments, as they were given", fun() -> args(Root) end},
+    {~"the helper: as root, only with what it asked for", fun() -> helper(Root) end},
     {~"the state begins with a copy, stays, and only goes when asked", fun() -> state(Root) end},
     {~"what is of another is not touched", fun() -> of_another(Root) end},
     {~"one that does not stay is taken away, and says why", fun() -> falls(Root) end},
@@ -72,20 +74,39 @@ life(Root) ->
     {error, not_installed} = kylix_service:remove(?NAME, #{system => System}),
     ok.
 
-another_program(Root) ->
-    System = system(Root), Unit = Root ++ "/etc/systemd/system/kylix-test.service",
-    {error, not_installed} = kylix_service:update(?NAME, System),
+comes_back(Root) ->
+    System = system(Root), All = fun() -> [{F, file(Root, F)} || F <- ["/etc/systemd/system/kylix-test.service", "/usr/local/bin/tool", "/etc/kylix-test/secret"]] end,
     {ok, installed} = kylix_service:install(spec(), System),
-    {ok, Text} = file:read_file(Unit),
-    ok = file:write_file("service-new", ~"the new one"), New = System#{program := filename:absname("service-new")},
-    ok = kylix_service:update(?NAME, New),
-    {~"the new one", 8#755} = file(Root, "/usr/local/bin/tool"),
-    {{ok, Text}, {~"hidden", 8#600}} = {file:read_file(Unit), file(Root, "/etc/kylix-test/secret")},
+    Before = All(),
     ok = file:write_file("service-new", ~"a bad one"),
-    {error, {stopped, _}} = kylix_service:update(?NAME, New#{systemctl := fun(["show" | _]) -> {0, ~"NRestarts=1\nActiveState=activating"}; (_) -> {0, ~""} end}),
-    {~"the new one", 8#755} = file(Root, "/usr/local/bin/tool"),
-    {error, same_program} = kylix_service:update(?NAME, System#{program := Root ++ "/usr/local/bin/tool"}),
+    {error, {stopped, _}} = kylix_service:install((with_helper())#{args := [~"other"], credentials := #{~"key" => "service-new"}},
+        System#{program := filename:absname("service-new"), systemctl := fun(["show" | _]) -> {0, ~"NRestarts=1\nActiveState=activating"}; (_) -> {0, ~""} end}),
+    Before = All(),
+    {ok, ["secret"]} = file:list_dir(Root ++ "/etc/kylix-test"),
+    {ok, ["kylix-test.service"]} = file:list_dir(Root ++ "/etc/systemd/system"),
     file:delete("service-new").
+
+args(Root) ->
+    System = system(Root), Args = [~"--dir", ~"{state}", ~"{credentials}/ca.pem", ~"a b", ~"100%", ~"$HOME", ~"say \"x\" \\", ~""],
+    {error, not_installed} = kylix_service:args(?NAME, System),
+    [begin {ok, _} = kylix_service:install((spec())#{args := A}, System), {ok, A} = kylix_service:args(?NAME, System) end || A <- [Args, []]],
+    ok.
+
+with_helper() -> (spec())#{helper => #{file => ~"wish", args => [~"help", ~"{runtime}"], stop => [~"help", ~"clear"], writes => [~"/etc"], capabilities => [~"CAP_NET_ADMIN"]}}.
+helper(Root) ->
+    System = system(Root), Units = Root ++ "/etc/systemd/system",
+    {ok, installed} = kylix_service:install(with_helper(), System),
+    {ok, Main} = file:read_file(Units ++ "/kylix-test.service"), {ok, Path} = file:read_file(Units ++ "/kylix-test-helper.path"), {ok, Helper} = file:read_file(Units ++ "/kylix-test-helper.service"),
+    [ok, ok, ok] = [has(Main, P) || P <- [~"\nExecStopPost=+/usr/local/bin/tool \"help\" \"clear\"\n", ~"\nRuntimeDirectory=kylix-test\n", ~"\nWants=network-online.target kylix-test-helper.path\n"]],
+    ok = has(Path, ~"\nPathChanged=/run/kylix-test/wish\n"),
+    [ok, ok, ok, ok] = [has(Helper, P) || P <- [~"\nExecStart=/usr/local/bin/tool \"help\" \"/run/kylix-test\"\n", ~"\nReadWritePaths=/etc\n", ~"\nCapabilityBoundingSet=CAP_NET_ADMIN\n", ~"\nProtectSystem=strict\n"]],
+    %% Without it, its files go; and with the service too.
+    {ok, updated} = kylix_service:install(spec(), System),
+    {ok, ["kylix-test.service"]} = file:list_dir(Units),
+    {ok, updated} = kylix_service:install(with_helper(), System),
+    ok = kylix_service:remove(?NAME, #{system => System}),
+    {ok, []} = file:list_dir(Units),
+    ok.
 
 state(Root) ->
     System = system(Root), Data = Root ++ "/var/lib/kylix-test/data",

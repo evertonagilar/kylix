@@ -6,8 +6,11 @@
 %% The service never runs as root: systemd makes a user for it, that only exists while it runs (DynamicUser), and it only
 %% writes in its own folder, /var/lib/NAME. What it reads and is a secret stays with root, in /etc/NAME, and is given to it
 %% by systemd (LoadCredential). unit/1 says what would be written, and touches nothing.
+%%
+%% What only root may do has a helper: another start of the same program, short, as root and with only what it asked for. It
+%% runs each time that the service writes a file, and once more when the service ends.
 -module(kylix_service).
--export([unit/1, install/1, install/2, update/1, update/2, remove/1, remove/2, status/1, log/2, is_name/1, home/0]).
+-export([unit/1, install/1, install/2, args/1, args/2, remove/1, remove/2, status/1, log/2, is_name/1, home/0]).
 -export([system/0]).
 -export_type([spec/0, system/0, problem/0]).
 
@@ -19,18 +22,21 @@
 -type spec() :: #{
     name := binary(),                       %% of the service: a-z, 0-9 and -
     program := binary(),                    %% the name of the executable in /usr/local/bin. It is this one, copied
-    args => [binary()],                     %% {state} and {credentials} are the folders of the service
+    args => [binary()],                     %% {state}, {credentials} and {runtime} are the folders of the service
     description => binary(),
     credentials => #{binary() => file:name_all()},  %% name => the file to copy. Only root reads the copy
     state => boolean() | file:name_all(),   %% a folder that stays, and what it begins with
+    helper => helper(),
     env => #{binary() => binary()},
     memory => binary(),                     %% the most that it may use: ~"64M"
     low_ports => boolean()                  %% may listen in ports below 1024
 }.
+%% file: in {runtime}, that everybody may read. What the service writes there may be anything, if it falls in bad hands.
+-type helper() :: #{file := binary(), args := [binary()], stop := [binary()], writes => [binary()], capabilities => [binary()]}.
 %% Where things are. The tests use another root and another systemctl.
 -type system() :: #{root := string(), systemctl := fun(([string()]) -> {integer(), binary()}), program := string()}.
 -type problem() :: not_root | no_systemd | {not_ours, string()} | {bad_name, binary()} | {bad_text, binary()}
-    | {file, file:name_all(), file:posix() | badarg | terminated} | {systemctl, [string()], binary()} | {stopped, binary()} | same_program.
+    | {file, file:name_all(), file:posix() | badarg | terminated} | {systemctl, [string()], binary()} | {stopped, binary()} | not_installed.
 
 -spec system() -> system().
 system() ->
@@ -43,23 +49,37 @@ system() ->
 unit(#{name := Name, program := Program} = Spec) ->
     is_name(Name) orelse throw({bad_name, Name}),
     is_name(Program) orelse throw({bad_name, Program}),
-    Args = [argument(A) || A <- Spec?.args ?? []],
+    Helper = is_map_key(helper, Spec) ? [$\s, Name, ~"-helper.path"] : ~"",
     iolist_to_binary([
         ?MARK, ~f". {{Program}} takes it away with its own command.\n",
         ~"[Unit]\n",
         ~f"Description={{line(Spec?.description ?? Name)}}\n",
-        ~"After=network-online.target\nWants=network-online.target\n",
+        ~"After=network-online.target", Helper, ~"\nWants=network-online.target", Helper, $\n,
         ~"\n[Service]\nType=exec\n",
-        ~f"ExecStart={{?BIN}}/{{Program}}", [[$\s, A] || A <- Args], $\n,
+        ~"ExecStart=", command(Program, Spec?.args ?? []), $\n,
         ~"Restart=on-failure\nRestartSec=2\n",
         [~f"Environment=\"{{K}}={{quoted(V)}}\"\n" || {K, V} <- lists:sort(maps:to_list(Spec?.env ?? #{}))],
         [~f"MemoryMax={{line(M)}}\n" || #{memory := M} <- [Spec]],
         ~"\n# A user that only exists while the service runs\nDynamicUser=yes\n",
         [~f"StateDirectory={{Name}}\nStateDirectoryMode=0700\n" || has_state(Spec)],
         [~f"LoadCredential={{C}}:/etc/{{Name}}/{{C}}\n" || C <- credentials(Spec)],
+        [[~f"RuntimeDirectory={{Name}}\nRuntimeDirectoryMode=0755\n", ~"# As root, after the end\nExecStopPost=+", command(Program, Stop), $\n] || #{helper := #{stop := Stop}} <- [Spec]],
         limits(Spec?.low_ports ?? false),
         ~"\n[Install]\nWantedBy=multi-user.target\n"
     ]).
+
+command(Program, Args) -> [?BIN, $/, Program, [[$\s, argument(A)] || A <- Args]].
+
+%% The two of the helper: one waits for the file, and the other one runs.
+helpers(#{name := Name, program := Program, helper := #{file := File, args := Args} = Helper}) -> [
+    {<<Name/binary, "-helper.path">>, iolist_to_binary([?MARK, ~f"\n[Unit]\nDescription=The file of {{Name}} that its helper reads\nPartOf={{Name}}.service\n\n[Path]\nPathChanged=/run/{{Name}}/{{File}}\n"])},
+    {<<Name/binary, "-helper.service">>, iolist_to_binary([?MARK, ~f"\n[Unit]\nDescription=What {{Name}} needs of root\nStartLimitIntervalSec=0\n\n[Service]\nType=oneshot\n",
+        ~"ExecStart=", binary:replace(iolist_to_binary(command(Program, Args)), ~"${RUNTIME_DIRECTORY}", ~f"/run/{{Name}}", [global]), $\n,
+        ~"ProtectSystem=strict\n", [~f"ReadWritePaths={{line(W)}}\n" || W <- Helper?.writes ?? []],
+        ~"CapabilityBoundingSet=", lists:join($\s, Helper?.capabilities ?? []), $\n,
+        ~"NoNewPrivileges=yes\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\nProtectKernelTunables=yes\nProtectControlGroups=yes\n",
+        ~"RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\nRestrictNamespaces=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\nMemoryMax=64M\n"])}];
+helpers(_) -> [].
 
 %% MemoryDenyWriteExecute is not here: Kylix makes machine code while it runs.
 limits(LowPorts) -> [
@@ -73,8 +93,8 @@ limits(LowPorts) -> [
 %% In quotes, and with nothing that systemd would change
 argument(Arg) ->
     Text = binary:replace(quoted(Arg), ~"$", ~"$$", [global]),
-    Placed = binary:replace(binary:replace(Text, ~"{state}", ~"${STATE_DIRECTORY}", [global]), ~"{credentials}", ~"${CREDENTIALS_DIRECTORY}", [global]),
-    [$", Placed, $"].
+    [$", lists:foldl(fun({Ours, Its}, T) -> binary:replace(T, Ours, Its, [global]) end, Text, folders()), $"].
+folders() -> [{~"{state}", ~"${STATE_DIRECTORY}"}, {~"{credentials}", ~"${CREDENTIALS_DIRECTORY}"}, {~"{runtime}", ~"${RUNTIME_DIRECTORY}"}].
 
 quoted(Text) ->
     Escapes = [{~"\\", ~"\\\\"}, {~"\"", ~"\\\""}, {~"%", ~"%%"}],
@@ -91,7 +111,7 @@ has_state(Spec) -> (Spec?.state ?? false) =/= false.
 %% --- Install and remove ---
 
 %% One that is already there is changed and begins again, and what it had in its folder stays.
-%% A new one that does not stay on its feet is taken away: it is all there, or nothing is.
+%% If it does not stay on its feet, what there was before comes back: the service of before, with its program, or nothing.
 -spec install(spec()) -> {ok, installed | updated} | {error, problem()}.
 install(Spec) -> install(Spec, system()).
 
@@ -106,48 +126,55 @@ install(#{name := Name, program := Program} = Spec, System) ->
         Folder = path(System, ["/etc/", Name]),
         Before =:= none andalso filelib:is_dir(Folder) andalso throw({not_ours, Folder}),
         HadState = filelib:is_dir(path(System, ["/var/lib/", Name])),
+        Units = [{unit_file(Name, System), Unit} | [{path(System, [?UNITS, "/", N]), Text} || {N, Text} <- helpers(Spec)]],
+        Old = Before =:= ours ? saved([path(System, [?BIN, "/", Program]), unit_file(Name, System) | helper_files(Name, System)] ++ in_folder(Folder)) : [],
         copy_program(Program, System),
         _ = file:del_dir_r(Folder),
         Secrets =:= [] orelse begin make_folder(Folder), [write(filename:join(Folder, C), Data, 8#600) || {C, Data} <- Secrets] end,
         begin_state(Name, Spec?.state ?? false, System),
-        write(unit_file(Name, System), Unit, 8#644),
+        [delete(F) || F <- helper_files(Name, System), not lists:keymember(F, 1, Units)],
+        [write(F, Text, 8#644) || {F, Text} <- Units],
         try begins(Name, System)
-        catch throw:Why when Before =:= none ->
-            _ = remove(Name, #{state => not HadState, system => System}),
+        catch throw:Why ->
+            Before =:= none ? remove(Name, #{state => not HadState, system => System}) : comes_back(Name, Folder, Units, Old, System),
             throw(Why)
         end,
         {ok, Before =:= none ? installed : updated}
     catch throw:Problem -> {error, Problem}
     end.
 
-%% This program takes the place of the one that the service runs. Its arguments, secrets and folder stay as they are.
-%% If the new one does not stay on its feet, the one of before comes back.
--spec update(binary()) -> ok | {error, problem() | not_installed}.
-update(Name) -> update(Name, system()).
+helper_files(Name, System) -> [path(System, [?UNITS, "/", Name, End]) || End <- ["-helper.path", "-helper.service"]].
+in_folder(Folder) -> case file:list_dir(Folder) of {ok, Files} -> [filename:join(Folder, F) || F <- Files]; {error, _} -> [] end.
+saved(Files) -> [{F, Data, element(8, Info) band 8#777} || F <- Files, {ok, Data} <- [file:read_file(F)], {ok, Info} <- [file:read_file_info(F)]].
 
--spec update(binary(), system()) -> ok | {error, problem() | not_installed}.
-update(Name, System) ->
+comes_back(Name, Folder, Units, Old, System) ->
+    _ = file:del_dir_r(Folder),
+    [delete(F) || {F, _} <- Units, not lists:keymember(F, 1, Old)],
+    [make_folder(Folder) || lists:any(fun({F, _, _}) -> filename:dirname(F) =:= Folder end, Old)],
+    [write(F, Data, Mode) || {F, Data, Mode} <- Old],
+    _ = run(System, ["daemon-reload"]), run(System, ["restart", service(Name)]).
+
+%% The arguments with which it was installed, as they were in the spec. To install it again with something more.
+-spec args(binary()) -> {ok, [binary()]} | {error, problem()}.
+args(Name) -> args(Name, system()).
+
+-spec args(binary(), system()) -> {ok, [binary()]} | {error, problem()}.
+args(Name, System) ->
     try
         is_name(Name) orelse throw({bad_name, Name}),
-        is_ready(System),
         owner(Name, System) =:= ours orelse throw(not_installed),
-        {ok, Unit} = file:read_file(unit_file(Name, System)),
-        [Program] = programs(Unit),
-        Installed = path(System, [?BIN, "/", Program]),
-        Installed =:= System.program andalso throw(same_program),
-        Before = read(Installed),
-        copy_program(Program, System),
-        try begins(Name, System)
-        catch throw:Why ->
-            write(Installed, Before, 8#755),
-            _ = run(System, ["restart", service(Name)]),
-            throw(Why)
-        end
+        {match, [Line]} = re:run(read(unit_file(Name, System)), [~"^ExecStart=", ?BIN, ~"/[a-z0-9-]+(.*)$"], [multiline, {capture, [1], binary}]),
+        {ok, given(Line)}
     catch throw:Problem -> {error, Problem}
     end.
 
-programs(Unit) ->
-    case re:run(Unit, [~"^ExecStart=", ?BIN, ~"/([a-z0-9-]+)"], [multiline, {capture, [1], list}]) of {match, Names} -> Names; nomatch -> [] end.
+given(~"") -> [];
+given(<<" \"", T/binary>>) -> {Arg, Rest} = given(T, ~""), [Arg | given(Rest)].
+given(<<$", T/binary>>, Arg) -> {lists:foldl(fun({Ours, Its}, A) -> binary:replace(A, Its, Ours, [global]) end, Arg, folders()), T};
+given(<<$\\, C, T/binary>>, Arg) -> given(T, <<Arg/binary, C>>);
+given(<<"%%", T/binary>>, Arg) -> given(T, <<Arg/binary, $%>>);
+given(<<"$$", T/binary>>, Arg) -> given(T, <<Arg/binary, $$>>);
+given(<<C, T/binary>>, Arg) -> given(T, <<Arg/binary, C>>).
 
 -spec remove(binary()) -> ok | {error, problem() | not_installed}.
 remove(Name) -> remove(Name, #{}).
@@ -163,11 +190,13 @@ remove(Name, Options) ->
         Owner =:= ours andalso begin
             {ok, Unit} = file:read_file(unit_file(Name, System)),
             systemctl(System, ["disable", "--now", service(Name)]),
-            delete(unit_file(Name, System)),
+            Helpers = helper_files(Name, System),
+            [run(System, ["stop", filename:basename(F)]) || F <- Helpers, filelib:is_regular(F)],
+            [delete(F) || F <- [unit_file(Name, System) | Helpers]],
             _ = file:del_dir_r(path(System, ["/etc/", Name])),
             systemctl(System, ["daemon-reload"]),
             _ = run(System, ["reset-failed", service(Name)]),
-            [remove_program(Program, System) || Program <- programs(Unit)]
+            [remove_program(Program, System) || {match, [Program]} <- [re:run(Unit, [~"^ExecStart=", ?BIN, ~"/([a-z0-9-]+)"], [multiline, {capture, [1], list}])]]
         end,
         HadState = (Options?.state ?? false) andalso remove_state(Name, System),
         Owner =:= ours orelse HadState ? ok : {error, not_installed}
