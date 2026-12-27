@@ -7,6 +7,12 @@
 - Arquivos `.erl` têm só a sintaxe do Erlang. As facilidades do Kylix ficam nos `.ks`.
 - Exceções: a VM, em Rust, só nos arquivos `vm/kylix_vm.rs` e `vm/kylix_bif.rs` e sem crates; o Erlang oficial, como juiz dos testes; e os códigos originais do ems-bus e do unb-servicos, que não são alterados.
 
+# README e Makefile
+
+- O README.md apresenta o projeto, e o `docs/` ensina: siga [docs/INSTRUCOES_README.md](docs/INSTRUCOES_README.md).
+- `make help` lista os alvos. Cada alvo novo tem a sua descrição depois de `##`.
+- Mudou uma opção, um alvo ou um comando? Atualize o README no mesmo pull request e rode `make test-projects PROJECT=nome` na pasta do Kylix.
+
 # Issues divididas entre agentes
 
 As issues com a etiqueta `gemini` são do Gemini. As outras são do Claude ou ainda não têm dono: não comece uma delas sem pedir. Para ver as suas, em todos os repositórios:

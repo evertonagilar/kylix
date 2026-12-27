@@ -12,7 +12,16 @@ OS_MON = os_mon-2.12.2
 comma := ,
 PROGRAMS = erl erlexec dyn_erl erlc escript epmd dialyzer typer kylix
 
-all: bootstrap shim vm test
+# Each target says what it does after ##. It is sed, and not Kylix, because it has to work before Kylix exists.
+.PHONY: help help-test
+.DEFAULT_GOAL := all
+HELP = sed -n 's/^\([a-z][a-z0-9-]*\):.*\#\# \(.*\)/  \1\t\2/p' $(MAKEFILE_LIST) | expand -t 24
+help: ## Esta lista
+	@echo "Uso: make ALVO"; $(HELP) | grep -v "^  test-\|^  stage"; echo "As suítes de teste, uma por uma: make help-test"
+help-test: ## As suítes de teste
+	@$(HELP) | grep "^  test"
+
+all: bootstrap shim vm test ## Compila tudo e roda todos os testes
 
 # These compile the compiler, in a third of the time that 8 MB take. The tests keep the 8 MB that any program has.
 stage0 stage1 stage2 stage3 bootstrap shim build/erl/.ready: export KYLIX_TARGET ?= 128MB
@@ -31,26 +40,26 @@ build/erl/.ready: boot/kylix_ks.erl $(KS_SRCS)
 	@diff build/erl/kylix_ks.erl build/seed/self/kylix_ks.erl
 	@touch $@
 
-stage0: build/erl/.ready
+stage0: build/erl/.ready ## O compilador, compilado pelo Erlang que houver
 	@mkdir -p build/stage0
 	erlc +nowarn_types -o build/stage0 $(SRCS)
 
-stage1: stage0
+stage1: stage0 ## O compilador, compilado por ele mesmo
 	@mkdir -p build/stage1
 	erl -pa build/stage0 -noshell -eval 'kylix_beam:main(["-o", "build/stage1" | string:split("$(SRCS)", " ", all)]), halt(0).'
 
-stage2: stage1
+stage2: stage1 ## O mesmo, mais uma vez
 	@mkdir -p build/stage2
 	erl -pa build/stage1 -noshell -eval 'kylix_beam:main(["-o", "build/stage2" | string:split("$(SRCS)", " ", all)]), halt(0).'
 
-bootstrap: stage2
+bootstrap: stage2 ## Confere que o compilador se compila igual, byte a byte
 	@diff -rq build/stage1 build/stage2
 	@erl -noshell -eval 'Fs = ["build/stage2/kylix_front.beam", "build/stage2/kylix_mid.beam", "build/stage2/kylix_beam.beam"], lists:foreach(fun(F) -> {ok, {_, [{compile_info, Info}]}} = beam_lib:chunks(F, [compile_info]), "kylix-$(VERSION)" = proplists:get_value(version, Info) end, Fs), io:format("SELF-HOSTING STAMP OK: all Stage-2 beams stamped \"kylix-$(VERSION)\"~n"), halt(0).'
 	@sha256sum build/stage1/*.beam build/stage2/*.beam
 	@echo "BOOTSTRAP FIXPOINT OK: Stage 1 and Stage 2 are byte-for-byte identical!"
 
 .PHONY: otp
-otp: build/otp/.ready
+otp: build/otp/.ready ## As bibliotecas do Erlang/OTP, compiladas pelo Kylix
 
 build/otp/.ready: Dockerfile boot/kylix_ks.erl $(KS_SRCS) shim/compile.erl test/kylix_otp_lib.erl $(wildcard lib/*)
 	rm -rf build/otp.new
@@ -59,7 +68,7 @@ build/otp/.ready: Dockerfile boot/kylix_ks.erl $(KS_SRCS) shim/compile.erl test/
 	rm -rf build/otp && mv build/otp.new build/otp
 	@touch $@
 
-vm: otp build/kylix_vm programs
+vm: otp build/kylix_vm programs ## O Kylix pronto para usar, em build/otp. Comece por aqui
 	@./build/kylix_vm --version
 
 # FAST=1 compiles with the rustc of this computer and without the profile: half of the time, for trying a change.
@@ -75,21 +84,21 @@ endif
 
 # One executable with the names of the programs of ERTS, as busybox does.
 .PHONY: programs
-programs: build/kylix_vm
+programs: build/kylix_vm ## Os nomes dos programas (erl, erlc, kylix...) em build/otp/bin
 	@mkdir -p build/otp/$(ERTS)/bin
 	@ln -f build/kylix_vm build/otp/$(ERTS)/bin/beam.smp 2>/dev/null || cp build/kylix_vm build/otp/$(ERTS)/bin/beam.smp
 	@for p in $(PROGRAMS); do ln -sfn beam.smp build/otp/$(ERTS)/bin/$$p; ln -sfn ../$(ERTS)/bin/$$p build/otp/bin/$$p; done
 	@mkdir -p build/otp/lib/$(OS_MON)/priv/bin
 	@for p in memsup cpu_sup; do ln -sfn ../../../../$(ERTS)/bin/beam.smp build/otp/lib/$(OS_MON)/priv/bin/$$p; done
 
-stage3: bootstrap vm
+stage3: bootstrap vm ## O mesmo, na VM do Kylix
 	@rm -rf build/stage3 && mkdir -p build/stage3
 	./build/kylix_vm -pa build/stage2 -main kylix_beam -o build/stage3 $(SRCS)
 	@diff -rq build/stage2 build/stage3
 	@sha256sum build/stage2/*.beam build/stage3/*.beam
 	@echo "STAGE-3 VM SELF-HOSTING OK: Kylix VM compiled Kylix identically to OTP 29 (zero erl/beam.smp)!"
 
-test-vm: stage3 shim
+test-vm: stage3 shim ## A VM
 	@mkdir -p build/vm_test build/stage3_shim
 	./build/kylix_vm -pa build/stage3 -main kylix_beam -o build/vm_test test/kylix_vm_test.erl
 	@# The case of the huge terms takes as long as all the others together.
@@ -100,7 +109,7 @@ test-vm: stage3 shim
 	@echo "KYLIX VM TEST OK: all runtime suites + Stage-3 compiler & shim fixpoint verified!"
 
 # All of Kylix in one file. otp/bin has erl, erlc and kylix, and needs nothing else.
-release: shim vm
+release: shim vm ## O Kylix em um arquivo para distribuir
 	@mkdir -p build/release/kylix-$(VERSION)/ebin build/release/kylix-$(VERSION)/shim build/release/kylix-$(VERSION)/bin build/release/kylix-$(VERSION)/src build/release/kylix-$(VERSION)/vm
 	@cp build/stage2/*.beam build/release/kylix-$(VERSION)/ebin/
 	@cp build/shim/compile.beam build/release/kylix-$(VERSION)/shim/
@@ -113,12 +122,12 @@ release: shim vm
 	@tar -czf build/release/kylix-$(VERSION).tar.gz -C build/release kylix-$(VERSION)
 	@echo "RELEASE OK: build/release/kylix-$(VERSION).tar.gz"
 
-shim: bootstrap
+shim: bootstrap ## O módulo compile, para os programas que chamam o compilador
 	@mkdir -p build/shim
 	erl -pa build/stage2 -noshell -eval 'kylix_beam:main(["-o", "build/shim", "shim/compile.erl"]), halt(0).'
 	@echo "SHIM OK: build/shim/compile.beam compiled by Stage-2 Kylix"
 
-env:
+env: ## Mostra como usar este Kylix no terminal: eval "$(make env)"
 	@if [ ! -x "$(KYLIX_ROOT)/build/otp/bin/erl" ]; then \
 		$(MAKE) --no-print-directory vm >&2; \
 	fi
@@ -126,7 +135,7 @@ env:
 	@echo 'export PATH="$(KYLIX_ROOT)/build/otp/bin:$$PATH"'
 	@echo '# Para ativar neste terminal: eval "$$(make env)"'
 
-unenv:
+unenv: ## Desfaz o env: eval "$(make unenv)"
 	@echo 'unset KYLIX_ROOT'
 	@echo 'export PATH="$$(echo "$$PATH" | tr ":" "\n" | grep -vx "$(KYLIX_ROOT)/build/otp/bin" | paste -sd: -)"'
 	@echo '# Para desativar neste terminal: eval "$$(make unenv)"'
@@ -138,7 +147,7 @@ unenv:
 K3S ?= k3s-replica
 NS ?= d-unb-servicos
 KUBECONFIG_FILE = $(HOME)/.kube/$(K3S).yaml
-kubeconfig:
+kubeconfig: ## O kubectl no k3s-replica deste computador
 	@mkdir -p "$(dir $(KUBECONFIG_FILE))"
 	@ip="$$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' $(K3S) 2>/dev/null | cut -d' ' -f1)"; \
 	test -n "$$ip" || { echo "the container $(K3S) is not running: docker start $(K3S)" >&2; exit 1; }; \
@@ -150,22 +159,22 @@ kubeconfig:
 	@if [ "$$KUBECONFIG" = "$(KUBECONFIG_FILE)" ]; then echo '# Este terminal já usa o arquivo: o kubectl está pronto'; \
 	else echo '# Este terminal ainda não usa o arquivo. Para ativar: eval "$$(make kubeconfig)"'; fi
 
-test-compat: bootstrap
+test-compat: bootstrap ## O compilador contra o erlc oficial
 	@mkdir -p build/test
 	erlc -o build/test test/kylix_compat_test.erl
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_compat_test:run().'
 
-fetch-emsbus:
+fetch-emsbus: ## Baixa o ems-bus
 	@if [ ! -d test/projects/erlangms/ems-bus ]; then \
 		mkdir -p test/projects/erlangms && git clone --depth 1 https://github.com/erlangMS/ems-bus.git test/projects/erlangms/ems-bus; \
 	fi
 
-test-emsbus: vm fetch-emsbus
+test-emsbus: vm fetch-emsbus ## O ems-bus compilado pelo Kylix
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_emsbus_test.erl
 	./build/otp/bin/erl -pa build/test -noshell -eval 'kylix_emsbus_test:run().'
 
-run-emsbus-vm: vm fetch-emsbus
+run-emsbus-vm: vm fetch-emsbus ## Inicia o ems-bus na VM do Kylix
 	@if [ ! -d $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
 		(cd test/projects/erlangms/ems-bus && PATH="$(KYLIX_ROOT)/build/otp/bin:$$PATH" ./build.sh); \
 	fi
@@ -173,7 +182,7 @@ run-emsbus-vm: vm fetch-emsbus
 		$$(for d in $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/*/ebin; do printf -- "-pa %s " "$$d"; done) \
 		-noinput -eval 'application:ensure_all_started(os_mon), ems_bus:start()'
 
-test-emsbus-vm: vm fetch-emsbus
+test-emsbus-vm: vm fetch-emsbus ## O ems-bus na VM do Kylix
 	@if [ ! -d $(KYLIX_ROOT)/test/projects/erlangms/ems-bus/_build/default/lib/ems_bus/ebin ]; then \
 		(cd test/projects/erlangms/ems-bus && PATH="$(KYLIX_ROOT)/build/otp/bin:$$PATH" ./build.sh); \
 	fi
@@ -182,7 +191,7 @@ test-emsbus-vm: vm fetch-emsbus
 	./build/otp/bin/erlc -o build/test build/test/kylix_emsbus_vm_test.erl
 	./build/otp/bin/erl -pa build/test -noinput -eval 'kylix_emsbus_vm_test:run(["$(KYLIX_ROOT)"]).'
 
-fetch-otp-tests:
+fetch-otp-tests: ## Baixa os testes do compilador do OTP
 	@if [ ! -f test/projects/otp_compiler_test/test_lib.erl ]; then \
 		mkdir -p test/projects/otp_compiler_test; \
 		BASE="https://raw.githubusercontent.com/erlang/otp/OTP-28.0/lib/compiler/test"; \
@@ -194,29 +203,29 @@ fetch-otp-tests:
 		done; \
 	fi
 
-test-otp: bootstrap vm fetch-otp-tests
+test-otp: bootstrap vm fetch-otp-tests ## Os testes do compilador do OTP
 	@mkdir -p build/test build/otp_test
 	erlc -o build/test test/kylix_otp_test.erl
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_otp_test:run().'
 
-test-fuzz: bootstrap vm
+test-fuzz: bootstrap vm ## Programas sorteados, contra o erlc oficial
 	@mkdir -p build/test build/fuzz
 	erlc -o build/test test/kylix_fuzz_test.erl
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_fuzz_test:run().'
 
 # The code generated for the libraries of OTP, checked by its beam_validator.
 .PHONY: test-valid
-test-valid: bootstrap
+test-valid: bootstrap ## Os módulos do OTP passam no validador
 	@mkdir -p build/test
 	erlc -o build/test test/kylix_valid_test.erl
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_valid_test:run([stdlib, kernel, compiler, ssl, public_key, crypto, inets, mnesia, sasl, asn1, xmerl, ssh, parsetools, tools, syntax_tools]).'
 
-test-bifs: bootstrap vm
+test-bifs: bootstrap vm ## As funções internas, contra o Erlang oficial
 	@mkdir -p build/test build/bif_test
 	erlc -o build/test test/kylix_bif_test.erl
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_bif_test:run().'
 
-test-emsutil: bootstrap vm fetch-emsbus
+test-emsutil: bootstrap vm fetch-emsbus ## Quinze módulos do ems-bus, contra o Erlang oficial
 	@mkdir -p build/test build/emsutil_test
 	erlc -o build/test test/kylix_emsutil_test.erl
 	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_emsutil_test:run().'
@@ -225,7 +234,7 @@ test-emsutil: bootstrap vm fetch-emsbus
 # official installation: the two have to understand each other.
 .PHONY: test-dist
 OTHER ?= $(KYLIX_ROOT)/build/otp/bin/erl
-test-dist: vm
+test-dist: vm ## Nós que conversam: Kylix e Erlang oficial
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_dist_test.erl
 	@cd build/test && export ERL_EPMD_PORT=4398 && \
@@ -234,14 +243,14 @@ test-dist: vm
 
 # Helpers: replacing and adding functions of modules already compiled.
 .PHONY: test-helper
-test-helper: vm
+test-helper: vm ## Os helpers
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_helper_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_helper_test:run()."
 
 # The libraries of lib/, on Kylix and on the official Erlang (OTHER).
 .PHONY: test-grammar
-test-grammar: vm
+test-grammar: vm ## kylix_grammar
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_grammar_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_grammar_test:run()."
@@ -250,7 +259,7 @@ test-grammar: vm
 
 # The sources of Kylix, .ks, on Kylix and on OTHER. All the .erl of the compiler, the libraries and OTP stay as they are.
 .PHONY: test-ks
-test-ks: vm build/erl/.ready
+test-ks: vm build/erl/.ready ## A linguagem .ks
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_ks_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
@@ -267,7 +276,7 @@ build/deps/.web: src/kylix_beam.ks src/kylix_mid.ks | vm
 	touch $@
 
 .PHONY: test-flash
-test-flash: vm build/deps/.web
+test-flash: vm build/deps/.web ## kylix_flash
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_flash_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -eval "kylix_flash_test:run()."
@@ -278,7 +287,7 @@ test-flash: vm build/deps/.web
 .PHONY: test-web
 # The templates in the language of Jinja, on Kylix and on OTHER: each case of test/jinja, that says what the original gives.
 .PHONY: test-template jinja-cases
-test-template: vm
+test-template: vm ## Os templates, contra as respostas do Jinja
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_template_test.ks >/dev/null
 	./build/otp/bin/erlc -o build/test build/test/kylix_template_test.erl
@@ -287,11 +296,11 @@ test-template: vm
 	@cd build/test/other && KYLIX_HOME=$(CURDIR) timeout 100 $(OTHER) -noinput -eval "kylix_template_test:run()."
 
 # What the original Jinja gives for the cases of test/jinja, the only place with Python: it is the judge, not a part of Kylix.
-jinja-cases:
+jinja-cases: ## Pergunta de novo ao Jinja original as respostas dos casos
 	@docker build -q -t kylix-jinja:3.1.6 test/jinja >/dev/null
 	@docker run --rm -u $(shell id -u) -v $(CURDIR)/test/jinja:/j kylix-jinja:3.1.6 python -I /j/oracle.py $(CHECK)
 
-test-web: vm build/deps/.web
+test-web: vm build/deps/.web ## Pedidos, respostas, sessões e WebSocket
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_web_test.ks
 	KYLIX_TARGET=64MB ./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_web_test.erl
@@ -301,7 +310,7 @@ test-web: vm build/deps/.web
 
 # HTTP/2: the client, with the server of kylix_flash and with one that writes its frames by hand, on Kylix and on the official Erlang.
 .PHONY: test-http2
-test-http2: vm build/deps/.web
+test-http2: vm build/deps/.web ## kylix_http2
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_http2_test.ks
 	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_http2_test.erl
@@ -311,7 +320,7 @@ test-http2: vm build/deps/.web
 
 # Programs of other languages: JSON-RPC and topics.
 .PHONY: test-rpc
-test-rpc: vm build/deps/.web
+test-rpc: vm build/deps/.web ## kylix_rpc
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_rpc_test.ks
 	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_rpc_test.erl
@@ -321,14 +330,14 @@ test-rpc: vm build/deps/.web
 
 # With curl, and with websocat, by Docker.
 .PHONY: test-rpc-others
-test-rpc-others: vm build/deps/.web
+test-rpc-others: vm build/deps/.web ## kylix_rpc com clientes de outras linguagens
 	@mkdir -p build/test
 	./build/otp/bin/kylix erl -o build/test test/kylix_rpc_test.ks test/kylix_rpc_others.ks
 	./build/otp/bin/erlc +nowarn_deprecated_catch -o build/test build/test/kylix_rpc_test.erl build/test/kylix_rpc_others.erl
 	@cd build/test && ERL_LIBS=../deps timeout 60 ../otp/bin/erl -noinput -s kylix_rpc_others run
 
 .PHONY: test-grpc
-test-grpc: vm build/deps/.web
+test-grpc: vm build/deps/.web ## kylix_grpc
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_http2_test.ks test/kylix_grpc_test.ks
 	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_http2_test.erl build/test/kylix_grpc_test.erl
@@ -339,7 +348,7 @@ test-grpc: vm build/deps/.web
 
 # With the clients of Go and of C++, and the server grpcbin. With Docker.
 .PHONY: test-grpc-others
-test-grpc-others: vm build/deps/.web
+test-grpc-others: vm build/deps/.web ## kylix_grpc com clientes de outras linguagens
 	@mkdir -p build/test
 	./build/otp/bin/kylix erl -o build/test test/kylix_grpc_test.ks test/kylix_grpc_others.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_grpc_test.erl build/test/kylix_grpc_others.erl
@@ -348,7 +357,7 @@ test-grpc-others: vm build/deps/.web
 
 # The conformance of WebSocket, by Autobahn, with Docker. Some fifteen minutes.
 .PHONY: test-autobahn
-test-autobahn: vm build/deps/.web
+test-autobahn: vm build/deps/.web ## WebSocket, com o Autobahn. Precisa do Docker
 	@mkdir -p build/test
 	./build/otp/bin/kylix erl -o build/test test/kylix_autobahn.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_autobahn.erl
@@ -356,7 +365,7 @@ test-autobahn: vm build/deps/.web
 
 # HTTP/1.1, HTTP/2, WebSocket and gRPC in numbers: docs/REDE.md
 .PHONY: bench-net
-bench-net: vm build/deps/.web
+bench-net: vm build/deps/.web ## Mede a rede
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_http2_test.ks test/kylix_netbench.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_http2_test.erl build/test/kylix_netbench.erl
@@ -364,14 +373,14 @@ bench-net: vm build/deps/.web
 
 # The official conformance of HTTP/2, with Docker and the image summerwind/h2spec.
 .PHONY: test-h2spec
-test-h2spec: vm build/deps/.web
+test-h2spec: vm build/deps/.web ## HTTP/2, com o h2spec. Precisa do Docker
 	@mkdir -p build/test
 	./build/otp/bin/kylix erl -o build/test test/kylix_h2spec.ks test/kylix_http2_test.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_h2spec.erl build/test/kylix_http2_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -s kylix_h2spec run
 
 .PHONY: test-reconcile
-test-reconcile: vm
+test-reconcile: vm ## kylix_reconcile
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_reconcile_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_reconcile_test:run()."
@@ -380,7 +389,7 @@ test-reconcile: vm
 
 # Streams, on Kylix and on the official Erlang.
 .PHONY: test-stream test-json
-test-stream: vm
+test-stream: vm ## kylix_stream
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_stream_test.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_stream_test.erl
@@ -388,7 +397,7 @@ test-stream: vm
 	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"kylix_stream_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -s kylix_stream_test run
 
-test-json: vm
+test-json: vm ## json
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_json_test.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_json_test.erl
@@ -404,7 +413,7 @@ test-json: vm
 # Records with a layout in bits, on Kylix and on the official Erlang.
 # It compiles a module with 300 of them: in 8 MB, that is 25 times slower.
 .PHONY: test-proto
-test-proto: vm build/erl/.ready
+test-proto: vm build/erl/.ready ## Cabeçalhos binários com -proto
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_proto_test.ks
 	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_proto_test.erl
@@ -415,7 +424,7 @@ test-proto: vm build/erl/.ready
 # The types with where of a .ks, on Kylix and on OTHER. Most of its values are wrong on purpose, and so are its warnings.
 # The second time, the other module is only a .beam.
 .PHONY: test-named
-test-named: vm build/erl/.ready
+test-named: vm build/erl/.ready ## Argumentos pelo nome
 	@mkdir -p build/test/named/beam build/test/other/named
 	./build/otp/bin/kylix erl -o build/test/named test/kylix_named_calls.ks test/kylix_named_test.ks
 	./build/otp/bin/erlc +debug_info +type_errors -o build/test/named build/test/named/kylix_named_calls.erl build/test/named/kylix_named_test.erl
@@ -426,7 +435,7 @@ test-named: vm build/erl/.ready
 	@cd build/test/other/named && timeout 100 $(OTHER) -noinput -s kylix_named_test run
 
 .PHONY: test-refine test-refine-fuzz
-test-refine: vm build/erl/.ready
+test-refine: vm build/erl/.ready ## Tipos com condição
 	@mkdir -p build/test/refine build/test/other/refine
 	./build/otp/bin/kylix erl -o build/test/refine test/kylix_refine_money.ks test/kylix_refine_types.ks test/kylix_refine_test.ks
 	./build/otp/bin/erlc +nowarn_types -I test -o build/test/refine build/test/refine/kylix_refine_money.erl build/test/refine/kylix_refine_types.erl build/test/refine/kylix_refine_test.erl
@@ -434,7 +443,7 @@ test-refine: vm build/erl/.ready
 	@cd build/test/refine && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"../other/refine\"}, {i,\"../../../test\"}, debug_info]) || F <- [\"../../erl/kylix_ks.erl\", \"kylix_refine_money.erl\", \"kylix_refine_types.erl\", \"kylix_refine_test.erl\"]], halt()."
 	@cd build/test/other/refine && timeout 100 $(OTHER) -noinput -s kylix_refine_test run
 
-test-refine-fuzz: vm build/erl/.ready
+test-refine-fuzz: vm build/erl/.ready ## Tipos com condição, sorteados
 	@mkdir -p build/test/refine build/test/other/refine
 	./build/otp/bin/kylix erl -o build/test/refine test/kylix_refine_fuzz.ks
 	./build/otp/bin/erlc +nowarn_types -o build/test/refine build/test/refine/kylix_refine_fuzz.erl
@@ -444,14 +453,14 @@ test-refine-fuzz: vm build/erl/.ready
 
 # Files that change, and the streams of a plan. Only of Kylix.
 .PHONY: test-events
-test-events: vm
+test-events: vm ## kylix_events
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_events_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_events_test:run()."
 
 # How fast it is, against OTHER and, if there is one, the Kylix of another folder (BEFORE). Nothing else should be running.
 .PHONY: bench
-bench: vm
+bench: vm ## Mede a VM
 	@mkdir -p build/bench/other
 	./build/otp/bin/erlc -o build/bench test/kylix_bench.erl
 	@cd build/bench && $(OTHER) -noinput -eval '{ok,_} = compile:file("../../test/kylix_bench", [{outdir,"other"}]), code:add_patha("other"), kylix_bench:run("other.bench"), halt().'
@@ -460,14 +469,14 @@ bench: vm
 
 # Errors found when compiling. With OTHER=<official erl>, warnings and Dialyzer are compared with it.
 .PHONY: test-types
-test-types: vm build/erl/.ready
+test-types: vm build/erl/.ready ## Os erros de tipo
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_types_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_types_test:main(["$(OTHER)"]).'
 
 # The sources of the compiler and of lib/ checked by the official Dialyzer. The first time it reads all of the OTP, in a minute or two.
 .PHONY: dialyzer
-dialyzer: build/erl/.ready
+dialyzer: build/erl/.ready ## O Dialyzer no próprio Kylix
 	docker build -q --target test-env -t kylix-test:$(VERSION) .
 	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(KYLIX_ROOT):/kylix" -w /kylix --entrypoint sh kylix-test:$(VERSION) -c \
 		'test -s build/otp.plt || dialyzer --build_plt --output_plt build/otp.plt --apps erts kernel stdlib crypto compiler dialyzer syntax_tools; \
@@ -476,27 +485,35 @@ dialyzer: build/erl/.ready
 
 # Executables that run without Kylix, made by kylix build.
 .PHONY: test-build
-test-build: vm build/deps/.web
+test-build: vm build/deps/.web ## Os executáveis do kylix build
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_build_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_build_test:run()."
 
 # The reverse proxy, a repository of its own: its tests on Kylix and on OTHER.
 .PHONY: test-kproxy
-test-kproxy: vm
+test-kproxy: vm ## O projeto kproxy
 	$(MAKE) -C test/projects/kproxy test
 	$(MAKE) -C test/projects/kproxy test BUILD=build/other ERL_BIN=$(dir $(OTHER))
 
 # Commands like cat, sort and jq, a repository of its own: the same.
 .PHONY: test-kutils
-test-kutils: vm
+test-kutils: vm ## O projeto kutils
 	$(MAKE) -C test/projects/kutils test
 	$(MAKE) -C test/projects/kutils test BUILD=build/other ERL_BIN=$(dir $(OTHER))
+
+# Each project is built in a copy, and its README.md has to be true: the links, the targets of make, the options and the examples.
+# make test-projects PROJECT="kkube klink"
+.PHONY: test-projects
+test-projects: vm build/deps/.web ## Monta cada projeto e confere o README.md dele. PROJECT="kkube klink" escolhe
+	@mkdir -p build/test
+	./build/otp/bin/kylix erl -o build/test test/kylix_projects.ks >/dev/null && ./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_projects.erl
+	cd build/test && ../otp/bin/erl -noinput -eval "kylix_projects:run(init:get_plain_arguments())." -extra $(CURDIR) $(PROJECT)
 
 # The crypto, zstd, socket and TLS modules against OTHER, each one in both roles.
 .PHONY: test-crypto test-zstd test-socket test-relay test-aside test-tls
 KYLIX_ERL = $(KYLIX_ROOT)/build/otp/bin/erl
-test-crypto: vm
+test-crypto: vm ## crypto
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_crypto_test.erl
 	@cd build/test && run() { timeout 100 $$1 -noinput -eval "kylix_crypto_test:$$2."; } && \
@@ -505,7 +522,7 @@ test-crypto: vm
 		run $(OTHER) 'main([second,"crypto.kylix","crypto.again"])' && \
 		run $(OTHER) 'compare(["crypto.other","crypto.kylix"])'
 
-test-zstd: vm
+test-zstd: vm ## zstd
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_zstd_test.erl
 	@cd build/test && run() { timeout 100 $$1 -noinput -eval "kylix_zstd_test:$$2."; } && \
@@ -516,13 +533,13 @@ test-zstd: vm
 		run $(KYLIX_ERL) 'leak()'
 
 # What is slow stops only the process that asked for it: with little memory too.
-test-aside: vm
+test-aside: vm ## O que a VM faz fora do seu núcleo
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_aside_test.erl
 	@cd build/test && run() { timeout 100 $$1 -noinput -s kylix_aside_test run; } && \
 		run $(OTHER) && KYLIX_TARGET=256MB run $(KYLIX_ERL) && KYLIX_TARGET=8MB run $(KYLIX_ERL)
 
-test-socket: vm
+test-socket: vm ## socket
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_socket_test.erl
 	@cd build/test && run() { timeout 100 $$1 -noinput -eval "kylix_socket_test:$$2."; } && \
@@ -531,12 +548,12 @@ test-socket: vm
 		run $(OTHER) 'compare(["socket.other","socket.kylix"])' && \
 		run $(KYLIX_ERL) 'leak()'
 
-test-relay: vm
+test-relay: vm ## Os túneis de bytes
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_relay_test.erl
 	timeout 120 ./build/otp/bin/erl -noinput -pa build/test -eval 'kylix_relay_test:main().'
 
-test-tls: vm
+test-tls: vm ## TLS
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_tls_test.erl
 	@cd build/test && run() { d=$$(mktemp -d) && \
@@ -547,27 +564,27 @@ test-tls: vm
 .PHONY: test-jit
 # The same suites with machine code for all that runs, instead of only what runs a lot, and with short turns.
 JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-emsbus test-kproxy test-kutils
-test-jit: vm
+test-jit: vm ## As mesmas suítes, com código de máquina para tudo
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
 
-clean:
+clean: ## Apaga o que foi compilado
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
 
 .PHONY: docker-image docker-emsbus docker-up docker-down
 
-docker-image:
+docker-image: ## A imagem evertonagilar/kylix, neste computador
 	docker build --target runtime -t evertonagilar/kylix:$(VERSION) .
 
-docker-emsbus: fetch-emsbus
+docker-emsbus: fetch-emsbus ## A imagem do ems-bus
 	docker build --target ems-artifacts --output type=local,dest=build/docker .
 	chmod 755 build/docker/ebin
 
-docker-up: docker-image docker-emsbus
+docker-up: docker-image docker-emsbus ## Inicia o ems-bus no Docker
 	docker compose up -d --no-build --pull never --wait --wait-timeout 90
 
-docker-down:
+docker-down: ## Para o ems-bus do Docker
 	docker compose down
 
 # The Erlang of this computer: links in PREFIX to the tree of Kylix, with the layout and the
@@ -575,7 +592,7 @@ docker-down:
 .PHONY: wrapper unb-servicos
 PREFIX ?= $(HOME)/.local
 WRAPPED = erl erlc escript epmd kylix
-wrapper: vm
+wrapper: vm ## Os comandos erl, erlc e kylix em ~/.local/bin
 	@mkdir -p "$(PREFIX)/bin" "$(PREFIX)/lib"
 	@for f in lib/erlang $(WRAPPED:%=bin/%); do \
 		l="$(PREFIX)/$$f"; \
@@ -602,7 +619,7 @@ UNB ?= $(HOME)/desenvolvimento/unb/barramento/unb_servicos
 EMS_BUS ?= $(UNB)/../erlangms/ems-bus
 OVERRIDE = $(EMS_BUS)/docker-compose.override.yml
 .PHONY: wrapper-ems-bus
-wrapper-ems-bus: wrapper
+wrapper-ems-bus: wrapper ## O ems-bus passa a ser montado com o Kylix
 	@test -f "$(EMS_BUS)/docker-compose.yml" || { echo "ems-bus not found in $(EMS_BUS): use EMS_BUS="; exit 1; }
 	@if [ -e "$(OVERRIDE)" ] && [ "$$(readlink -f "$(OVERRIDE)")" != "$(KYLIX_ROOT)/wrapper/ems-bus.compose.yml" ]; then \
 		echo "$(OVERRIDE) exists and is not from Kylix"; exit 1; fi
@@ -611,7 +628,7 @@ wrapper-ems-bus: wrapper
 		{ grep -qx docker-compose.override.yml "$$e" || echo docker-compose.override.yml >> "$$e"; }
 	@echo "WRAPPER OK: the image of $$(realpath "$(EMS_BUS)") is built with Kylix"
 
-unb-servicos: wrapper-ems-bus
+unb-servicos: wrapper-ems-bus ## Monta o unb-servicos com o Kylix
 	$(MAKE) -C "$(UNB)" build-barramento
 	@$(MAKE) --no-print-directory kylix-alias-image
 	$(MAKE) -C "$(UNB)" build-image
@@ -621,7 +638,7 @@ unb-servicos: wrapper-ems-bus
 # computer only: it never pushes. A `docker pull` of that name brings the official one, which is
 # kept as erlangms-oficial when this undoes it.
 .PHONY: kylix-alias-image
-kylix-alias-image:
+kylix-alias-image: ## A imagem do Kylix com o nome da oficial, neste computador
 	@name="$$(cd "$(EMS_BUS)" && docker compose config --images | grep /erlangms:)" && test -n "$$name" || exit 1; \
 	version="$${name##*:}"; ours="kylix-erlangms:$$version"; \
 	check() { $(MAKE) -s --no-print-directory check-image IMAGE="$$1" >/dev/null 2>&1; }; \
@@ -635,7 +652,7 @@ kylix-alias-image:
 # Whether the Erlang and the modules of ems-bus in an image are of Kylix.
 .PHONY: check-image
 IMAGE ?= hub.sti.unb.br/sas/unb-servicos:1.36.14
-check-image:
+check-image: ## Diz se o Erlang de uma imagem é o Kylix. IMAGE=nome
 	@docker run --rm --network none --entrypoint sh "$(IMAGE)" -c ' \
 		v="$$(/app/erts-*/bin/erl -version 2>&1)"; cd /app/lib; \
 		all=$$(ls */ebin/*.beam | wc -l); ours=$$(grep -la "kylix-$(VERSION)" */ebin/*.beam | wc -l); \
@@ -650,13 +667,13 @@ IP ?= 127.0.0.1
 HOSTS ?= /etc/hosts
 HOSTS_SCRIPT = build/otp/bin/escript wrapper/hosts.escript $(HOSTS)
 HOSTS_SUDO = $(shell [ -w $(HOSTS) ] || echo sudo)
-hosts:
+hosts: ## Põe o domínio do barramento em /etc/hosts
 	@$(HOSTS_SUDO) $(HOSTS_SCRIPT) on $(DOMAIN) $(IP)
 
-hosts-off:
+hosts-off: ## Retira o domínio de /etc/hosts
 	@$(HOSTS_SUDO) $(HOSTS_SCRIPT) off
 
-hosts-show:
+hosts-show: ## Mostra o que há em /etc/hosts
 	@$(HOSTS_SCRIPT) show
 	@echo "$(DOMAIN) -> $$(getent hosts $(DOMAIN) | cut -d' ' -f1)"
 
@@ -667,7 +684,7 @@ REAL_SERVER ?= 10.223.16.1
 BUS ?= unb-servicos:2344
 PORTAL_IP = 172.31.254.2
 # With 1280 bytes a packet also goes through a VPN on the way to the real server.
-portal:
+portal: ## Um endereço local com as páginas dos portais
 	@docker network inspect barramento >/dev/null 2>&1 || { echo "start the bus first: make up in $(UNB)"; exit 1; }
 	@docker network inspect kylix-portal >/dev/null 2>&1 || docker network create --subnet 172.31.254.0/24 \
 		--opt com.docker.network.driver.mtu=1280 kylix-portal >/dev/null
@@ -680,12 +697,12 @@ portal:
 	@$(MAKE) --no-print-directory hosts IP=$(PORTAL_IP)
 	@for p in $(PORTALS); do echo "https://$(DOMAIN)/$$p"; done
 
-portal-off:
+portal-off: ## Desfaz o portal
 	-@docker stop kylix-portal
 	@$(MAKE) --no-print-directory hosts-off
 
 .PHONY: test-otp-libs
-test-otp-libs:
+test-otp-libs: ## As suítes das bibliotecas do OTP
 	docker build --target otp-report --output type=local,dest=build/otp-libs .
 	@test "$$(cat build/otp-libs/failures)" = 0
 
@@ -693,7 +710,7 @@ test-otp-libs:
 # LIBS=official: with the modules of OTP compiled by the official compiler.
 test-otp-full: export OTP_MODULE := $(MODULE)
 test-otp-full: REPORT := build/otp-libs/$(if $(MODULE),module,full)$(addprefix -,$(LIBS)).tsv
-test-otp-full:
+test-otp-full: ## As suítes completas do OTP. MODULE=nome escolhe
 	@mkdir -p build/otp-libs
 	docker build --target otp-suite$(addprefix -,$(LIBS)) --quiet -t kylix-otp-suite$(addprefix -,$(LIBS)):$(VERSION) .
 	docker run --rm --init --env OTP_MODULE --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=1g,mode=1777 \
@@ -705,12 +722,12 @@ test-otp-full:
 # Needs a JDK. The jar is the one of the SDK of ErlangMS.
 .PHONY: fetch-ems-sdk test-java
 SDK_JAR = $(KYLIX_ROOT)/test/projects/erlangms/sdk/java/ems_java/lib/OtpErlang-1.13.2.jar
-fetch-ems-sdk:
+fetch-ems-sdk: ## Baixa o SDK do ErlangMS
 	@if [ ! -d test/projects/erlangms/sdk ]; then \
 		mkdir -p test/projects/erlangms && git clone --depth 1 --branch v2026v13 https://github.com/erlangMS/sdk.git test/projects/erlangms/sdk; \
 	fi
 
-test-java: vm fetch-ems-sdk
+test-java: vm fetch-ems-sdk ## Um nó Java. Precisa de um JDK
 	@mkdir -p build/test
 	javac -cp "$(SDK_JAR)" -d build/test test/java/Echo.java
 	./build/otp/bin/erlc -o build/test test/kylix_java_test.erl
@@ -722,7 +739,7 @@ test-java: vm fetch-ems-sdk
 # wrapper would compare Kylix with itself): this runs them with the one of a container.
 .PHONY: test-docker
 TESTS ?= test
-test-docker: vm fetch-emsbus fetch-otp-tests
+test-docker: vm fetch-emsbus fetch-otp-tests ## Os testes, com o Erlang oficial de um contêiner. TESTS="test-ks" escolhe
 	docker build -q --target test-env -t kylix-test:$(VERSION) .
 	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(KYLIX_ROOT):/kylix" -w /kylix kylix-test:$(VERSION) \
 		make -o otp -o vm -o fetch-emsbus -o fetch-otp-tests OTHER=/usr/local/bin/erl $(TESTS)

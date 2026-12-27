@@ -166,7 +166,7 @@ conectar(Host, Porta, Limite) -> ...
 - Servem para todas as cláusulas, e as funções geradas (`conectar/1` e `conectar/2`) ganham a sua `-spec`. Se a `-spec` tem variáveis de tipo ou `when`, elas ficam sem.
 - Um padrão usa os nomes da `-spec`, e não os das cláusulas: `Fim :: integer() ?= Inicio + 10`. Um nome que vem depois é um erro.
 - Os padrões ficam na `-spec` ou na cláusula, não nas duas. Uma `-spec` com mais de uma cláusula não os aceita.
-- Se o tipo tem uma [condição](#9-tipos-com-condição-where-e-is), um padrão constante que não serve é um erro ao compilar.
+- Se o tipo tem uma [condição](#9-tipos-com-condição-e-conversões-where-is-e-as), um padrão constante que não serve é um erro ao compilar.
 
 ### Argumentos com nome
 

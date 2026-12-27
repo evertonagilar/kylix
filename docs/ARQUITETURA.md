@@ -1405,7 +1405,7 @@ Limites que convém conhecer:
 - A ordem de iteração de mapas e de tabelas `set` pode diferir da do OTP. Programas corretos não dependem dela.
 - A VM só roda em Linux.
 
-A lista mantida em dia está no [README](../README.md#limites-conhecidos).
+A lista mantida em dia está no [guia de uso](USO.md#limites-conhecidos).
 
 ## 13. Por onde começar a leitura
 

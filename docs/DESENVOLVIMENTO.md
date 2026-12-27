@@ -41,7 +41,7 @@ Este documento é para quem altera o compilador, a VM ou as bibliotecas. Quem s�
 - **Helpers.** Um módulo com `-helper(foo)` e `-replace([calc/1])` troca funções de `foo.beam` sem recompilá-lo, e `inherited(...)` chama a original. `KYLIX_HELPERS=pasta` os ativa na partida, e `kylix_helper:load/1`, com o sistema no ar. Regras e cuidados no [manual, seção 8.6](ARQUITETURA.md).
 - **Tipos.** O compilador aponta erros de tipo, padrões que nunca casam e funções inexistentes do OTP, sem precisar do Dialyzer. `erlc +type_errors` faz a compilação falhar. Ver [TIPOS.md](TIPOS.md).
 - **Desempenho.** O compilador avisa quando um laço fica lento com muitos dados, como `Lista ++ [X]` a cada volta, e diz o que usar no lugar. `+nowarn_performance` desliga.
-- **Executáveis.** `kylix build programa.ks` cria um arquivo único, de cerca de 6 MB, que roda sem Erlang nem Kylix. Serve também para serviços completos. Uso em [Primeiros passos](../README.md#primeiros-passos), funcionamento em [EXECUTAVEL.md](EXECUTAVEL.md).
+- **Executáveis.** `kylix build programa.ks` cria um arquivo único, de cerca de 6 MB, que roda sem Erlang nem Kylix. Serve também para serviços completos. Uso em [Primeiros passos](../README.md#início-rápido), funcionamento em [EXECUTAVEL.md](EXECUTAVEL.md).
 - **Fontes `.ks`.** `lib/kylix_ks.ks` os traduz para Erlang comum antes da compilação. O próprio Kylix é escrito assim. O resultado compila em qualquer Erlang/OTP 27 ou mais novo.
 - **Bibliotecas.** A pasta `lib/` ajuda a criar outras linguagens: `kylix_grammar` gera leitores a partir de uma gramática, com mensagens de erro que apontam o lugar, e `kylix_template` monta páginas e textos com a linguagem do Jinja. Ver [GRAMATICA.md](GRAMATICA.md) e [TEMPLATES.md](TEMPLATES.md). Com `kylix_flash`, um módulo vira um site, no estilo do Flask. Ver [FLASH.md](FLASH.md).
 - **Pilha.** Percorrer termos muito aninhados é recursivo, então a VM roda em uma pilha de 16 GB virtuais. Só a parte usada ocupa memória.
@@ -101,6 +101,24 @@ make test-ks
 # Executar todas as suítes
 make test
 ```
+
+### Os projetos e os README
+
+```bash
+make test-projects                       # todos
+make test-projects PROJECT="kkube klink" # só estes
+```
+
+Compila cada projeto de `test/projects`, em uma cópia, com o Kylix deste momento, e compara o README e o `docs/` com o que o projeto tem. Leva cerca de 15 segundos. Ela aponta:
+
+- alvos `all`, `bin` e `compile-tests` que não compilam;
+- alvos sem descrição no `make help`;
+- links, âncoras e imagens que não existem, ou imagens sem texto alternativo;
+- alvos, comandos e opções que o README cita e o projeto não tem;
+- README sem *Início rápido* ou *Documentação*, ou com mais de 170 linhas;
+- exemplos que não escrevem o que prometem. Para um bloco ser executado, a linha antes dele diz o texto esperado, em um comentário que o GitHub não mostra: `<!-- test: Olá, Ana! -->`.
+
+Como escrever um README está em [INSTRUCOES_README.md](INSTRUCOES_README.md). Em um Makefile, a descrição de um alvo vem depois de `##`, na mesma linha.
 
 ## Compilar arquivos `.erl` diretamente, só com a Kylix VM
 
