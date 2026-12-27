@@ -1470,7 +1470,9 @@ fn bif_erlang(vm: &mut Vm, proc_idx: usize, f: &str, args: &[Term]) -> Option<Re
         },
         ("function_exported", 3) => match (&args[0], &args[1], &args[2]) {
             (Term::Atom(m), Term::Atom(fun), Term::Int(ar)) if *ar >= 0 => {
-                let exported = vm.resolve_export(*m, *fun, *ar as usize).is_some();
+                // Those of ERTS are always there, and are loaded when first used.
+                vm.ensure_module(*m);
+                let exported = vm.resolve_export(*m, *fun, *ar as usize).is_some() || otp_native::is_native(vm.atoms.get(*m), vm.atoms.get(*fun), *ar as usize);
                 Ok(b_atom(vm, exported))
             }
             _ => Err(vm.make_error("badarg")),

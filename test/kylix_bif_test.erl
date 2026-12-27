@@ -121,6 +121,8 @@ port_exit(Reason) ->
 
 grp_erlang_arith() ->
     [
+        %% One that is made in the VM exists before its module is loaded.
+        safe(fun() -> [erlang:function_exported(M, F, A) || {M, F, A} <- [{erl_ddll, info, 2}, {re, run, 3}, {re, no, 3}, {erl_tracer, trace, 5}, {prim_zip, open, 1}, {erlang, abs, 1}, {erlang, no, 1}, {no_module, f, 1}]] end),
         safe(fun() -> port_exit(normal) end), safe(fun() -> port_exit(kill) end), safe(fun() -> port_exit(other) end),
         safe(fun() -> [unicode:bin_is_7bit(X) || X <- ["abc", <<"abc">>, <<200>>, <<1:3>>, a]] end),
         safe(fun() -> erlang:localtime_to_universaltime({{2018,2,30},{12,0,0}}) end),
