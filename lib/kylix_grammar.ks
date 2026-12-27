@@ -641,10 +641,14 @@ whole(E, skip, In, L) -> code(E, skip, In, L, (_, R) -> [R]).
 
 -spec in_order(expr(), [expr()], mode(), code(), line()) -> [code()].
 in_order(E, Es, Mode, In, L) ->
-    Ok = new(L),
-    [{'case', L, block(L, whole(own(E, Mode), Mode, In, L)), [
-        {clause, L, [{atom, L, false}], [], whole({alt, Es}, Mode, In, L)},
-        {clause, L, [Ok], [], [Ok]}]}].
+    case can_fail(E) of
+        false -> whole(own(E, Mode), Mode, In, L);
+        true ->
+            Ok = new(L),
+            [{'case', L, block(L, whole(own(E, Mode), Mode, In, L)), [
+                {clause, L, [{atom, L, false}], [], whole({alt, Es}, Mode, In, L)},
+                {clause, L, [Ok], [], [Ok]}]}]
+    end.
 
 -spec by_byte([byte()], [expr()], [expr()], mode(), code(), line()) -> [code()].
 by_byte(Bytes, Known, Rest, Mode, In, L) ->
@@ -690,10 +694,14 @@ code({'and', E}, _, In, L, K) ->
     [{'case', L, block(L, whole(E, skip, In, L)), [
         {clause, L, [{atom, L, false}], [], [{atom, L, false}]}, {clause, L, [{var, L, '_'}], [], K({atom, L, undefined}, In)}]}];
 code({opt, E}, Mode, In, L, K) ->
-    {V, R, Ok} = {new(L), new(L), new(L)},
-    {Pattern, None} = case Mode of value -> {{tuple, L, [V, R]}, {tuple, L, [{atom, L, undefined}, In]}}; skip -> {R, In} end,
-    [{match, L, Pattern, {'case', L, block(L, whole(own(E, Mode), Mode, In, L)), [
-        {clause, L, [{atom, L, false}], [], [None]}, {clause, L, [Ok], [], [Ok]}]}} | K(V, R)];
+    case can_fail(E) of
+        false -> code(own(E, Mode), Mode, In, L, K);
+        true ->
+            {V, R, Ok} = {new(L), new(L), new(L)},
+            {Pattern, None} = case Mode of value -> {{tuple, L, [V, R]}, {tuple, L, [{atom, L, undefined}, In]}}; skip -> {R, In} end,
+            [{match, L, Pattern, {'case', L, block(L, whole(own(E, Mode), Mode, In, L)), [
+                {clause, L, [{atom, L, false}], [], [None]}, {clause, L, [Ok], [], [Ok]}]}} | K(V, R)]
+    end;
 code({star, E}, value, In, L, K) ->
     {V, R} = {new(L), new(L)},
     [{match, L, {tuple, L, [V, R]}, hd(whole({star, E}, value, In, L))} | K(V, R)];
@@ -718,7 +726,34 @@ code({seq, Items, Action}, value, In, L, K) -> bind(Items, Action, In, L, K);
 code(E, Mode, In, L, K) ->
     {V, R} = {new(L), new(L)},
     Pattern = case Mode of value -> {tuple, L, [V, R]}; skip -> R end,
-    [{'case', L, block(L, whole(E, Mode, In, L)), [{clause, L, [{atom, L, false}], [], [{atom, L, false}]}, {clause, L, [Pattern], [], K(V, R)}]}].
+    case can_fail(E) of
+        false -> [{match, L, Pattern, block(L, whole(E, Mode, In, L))} | K(V, R)];
+        true -> [{'case', L, block(L, whole(E, Mode, In, L)), [{clause, L, [{atom, L, false}], [], [{atom, L, false}]}, {clause, L, [Pattern], [], K(V, R)}]}]
+    end.
+
+%% Whether an expression can return false. Rules that always match need no false branch.
+-spec can_fail(expr()) -> boolean().
+can_fail(E) ->
+    {_, _, Rules} = get(kylix_grammar),
+    can_fail(E, Rules, #{}).
+
+-spec can_fail(expr(), #{atom() => expr()}, #{atom() => true}) -> boolean().
+can_fail({lit, <<>>}, _, _) -> false;
+can_fail(mark, _, _) -> false;
+can_fail({opt, _}, _, _) -> false;
+can_fail({star, _}, _, _) -> false;
+can_fail({text, E}, Rules, Seen) -> can_fail(E, Rules, Seen);
+can_fail({own, E}, Rules, Seen) -> can_fail(E, Rules, Seen);
+can_fail({ref, N, _}, Rules, Seen) ->
+    case is_map_key(N, Seen) of
+        true -> true;
+        false -> can_fail(map_get(N, Rules), Rules, Seen#{N => true})
+    end;
+can_fail({seq, Items, _}, Rules, Seen) ->
+    lists:any(fun({_, E}) -> can_fail(E, Rules, Seen) end, Items);
+can_fail({alt, Es}, Rules, Seen) ->
+    lists:all(fun(E) -> can_fail(E, Rules, Seen) end, Es);
+can_fail(_, _, _) -> true.
 
 -spec skip_all([{none | atom(), expr()}], code(), line(), next()) -> [code()].
 skip_all([], In, L, K) -> K({nil, L}, In);

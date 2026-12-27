@@ -153,7 +153,15 @@ test(functions) ->
     {error, [{2, <<"max/3: this alternative has 2 values">>}]} = M("a <- n n\n => max/3 ; n <- [0-9] ;"), ok;
 test(loaded) ->
     %% Loading again replaces it.
-    [begin ok = kylix_grammar:load(g_loaded, ["a <- \"x\" => ", integer_to_list(N), " ;"]), {ok, N} = g_loaded:parse("x") end || N <- lists:seq(1, 10)], ok;
+    [begin ok = kylix_grammar:load(g_loaded, ["a <- \"x\" => ", integer_to_list(N), " ;"]), {ok, N} = g_loaded:parse("x") end || N <- lists:seq(1, 10)],
+    %% A rule that cannot fail emits no unreachable-clause warnings.
+    Forms = kylix_grammar:parse_transform([
+        {attribute, 1, file, {"g_nowarn.erl", 1}},
+        {attribute, 1, module, g_nowarn},
+        {attribute, 2, grammar, "a <- _ \"x\" _ => ok ; _ <- [ \\t]* ;"},
+        {eof, 3}
+    ], []),
+    {ok, g_nowarn, _, []} = compile:forms(Forms, [binary, return_warnings]), ok;
 test(alternatives) ->
     [1, 2, 6, 3, {4, undefined}, {4, $7}, 5, <<"d">>, <<"i">>, <<"x">>] =
         [begin {ok, V} = parse(level, T), V end || T <- ["on", "off", "of", "o", "debug", "deb7", "info", "d", "i", "x"]],
