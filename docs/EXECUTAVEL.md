@@ -35,6 +35,8 @@ kylix build --start site --config sys.config --target 16MB -o site \
 
 **Fontes `.ks`.** São aceitos junto com os `.erl`. `kylix erl arquivo.ks` mostra o Erlang em que cada um se transforma, em `build/erl/` ([ARQUITETURA.md, seção 4.4](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang)).
 
+**Conferência dos tipos.** `--checks full`, `on` ou `off` diz o que o programa confere das `-spec` com `where` enquanto roda ([REFINAMENTOS.md](REFINAMENTOS.md#modos-de-conferência)).
+
 **Dependências.** O que os módulos declaram em `-depends` é baixado e compilado antes ([DEPENDENCIAS.md](DEPENDENCIAS.md)). O `kylix_flash` declara o Cowboy, então `kylix build site.erl` basta para um site. As pastas dadas com `-pa` valem primeiro.
 
 **Memória do comando.** O `kylix` usa até 128 MB, e não os 8 MB dos programas, porque compila aplicações inteiras. O Cowboy leva 6,5 s com 64 MB e 38 s com 8 MB. `KYLIX_TARGET` muda esse valor.

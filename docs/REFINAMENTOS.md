@@ -166,9 +166,30 @@ Os valores padrão também podem ficar na assinatura: `Port :: port() ?= 443`. U
 
 **Listas são olhadas só na entrada do módulo.** Conferir `[port()]` percorre a lista. Um `json()` também é lido inteiro. Se isso acontecesse a cada chamada, uma função recursiva ficaria quadrática. Por isso a conferência completa fica nas chamadas que vêm de fora; as de dentro do módulo olham só o que não depende do tamanho: que é uma lista, os limites dos números, os campos de um record.
 
-**O resultado é conferido só ao compilar.** Conferir durante a execução tiraria a última chamada do lugar, e um laço passaria a guardar a pilha. Para os testes de um programa, `-check_results(true).` no módulo liga essa conferência.
+**O resultado é conferido só ao compilar.** Conferir durante a execução tiraria a última chamada do lugar, e um laço passaria a guardar a pilha. Para desenvolver e testar, o modo `full`, abaixo, liga essa conferência.
 
 **Construir não confere.** `#server{port = 0}` com um valor constante gera aviso ao compilar, mas a expressão continua valendo: o Erlang permite montar um record aos poucos. O que garante é a entrada da função, ou um `is`.
+
+## Modos de conferência
+
+A verificação ao compilar está sempre ligada. O que o programa confere enquanto roda tem três modos:
+
+| Modo | Confere | Para |
+| :--- | :--- | :--- |
+| `full` | argumentos e resultados | desenvolver e testar |
+| `on` (padrão) | argumentos | produção |
+| `off` | nada das `-spec` | desempenho, em código já testado |
+
+```bash
+kylix build --checks off -o servidor servidor.ks     # o programa inteiro
+kylix erl --checks full -o build/test src/*.ks       # só traduzir
+```
+
+`-checks(off).` em um módulo vale para ele, e vem antes da opção do comando. Assim dá para tirar a conferência só de um módulo muito chamado, ou garantir com `-checks(on)` a de um que recebe dados de fora. As dependências de `-depends` ficam sempre com o modo delas.
+
+`X is T`, `X as T` e `Req.json(T)` não mudam em nenhum modo: são parte do que o programa faz. Por isso, quem valida a entrada com eles pode usar `off` no resto sem abrir uma falha.
+
+O ganho depende do tipo. Uma porta custa 9 ns por chamada; um record com três, 79; uma lista, 2,4 ns por elemento.
 
 ## Ao compilar
 

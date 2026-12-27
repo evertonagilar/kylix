@@ -158,6 +158,10 @@ sources() ->
         {"ks: build", {[], "Olá,   Ana! 7\nrc=0\n"}, {Is(Built, ["rc=0"]), unicode(alone("./hi Ana"))}},
         {"ks: lines of an error", [], Is(Failed, ["{line,8}", "rc=1"])},
         {"kylix erl", {"made/hi.erl\nmade/hi_other.erl\nrc=0\n", "made/hi.erl\nrc=0\n", "rc=0\n"}, {Made, Again, Compiled}},
+        {"--checks", {"[[2],1]\nrc=0\n", "[[2],2]\nrc=0\n", "[result,1]\nrc=0\n", []}, begin
+            file("ks/ck.ks", "-module(ck).\n-export([main/1]).\n-type small() :: integer() where Value < 2.\n-spec f(integer()) -> [small()].\nf(X) -> [X].\n-spec g(small()) -> term().\ng(X) -> X.\nt(F, X) -> try F(X) catch error:{badtype, #{argument := A}} -> A end.\nmain(_) -> io:format(\"~w~n\", [[t(fun f/1, 2), t(fun g/1, 2)]]).\n"),
+            Run = fun(Option) -> _ = build(Option ++ "-o ck ks/ck.ks"), alone("./ck") end,
+            {Run(""), Run("--checks off "), Run("--checks full "), Is(build("--checks some -o ck ks/ck.ks"), ["full, on or off", "rc=1"])} end},
         {"kylix erl: a file of the user", {[], "-module(hi).\n"}, {Is(sh(K ++ " erl -o made ks/hi.ks"), ["made/hi.erl was not made by kylix erl", "rc=1"]), binary_to_list(element(2, file:read_file("exe/made/hi.erl")))}},
         {"kylix grammar", {[], [], [], "[<<\"1\">>,<<\"2\">>]\nrc=0\n"}, begin
             file("ks/sum.kg", "a <- N:n \"+\" M:n => sum/2 ;\nn <- <[0-9]+> ;\n"), file("ks/bad.kg", "a <- \"x\" ;\nb <- c ;\n"),

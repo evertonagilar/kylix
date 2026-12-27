@@ -27,7 +27,8 @@
 %%% too, and each line stays in its place. See docs/ARQUITETURA.md, 4.4.
 %%%-------------------------------------------------------------------
 -module(kylix_ks).
--export([file/1, string/2, is_made/1]).
+-export([file/1, file/2, string/2, string/3, is_made/1]).
+-export_type([checks/0]).
 
 -define(MADE, "%% Made by kylix erl. Change the .ks instead.").
 -define(FORMAT, "^(.*):([<>]\\d+)?(p|\\.\\d+f|0\\d+[dxXb]|[dxXb])?$").
@@ -49,24 +50,34 @@
 %% Of a query: {Word, Place, Elements} or {source, Place, Pattern, List}.
 -type part() :: {atom(), place(), [element()]} | {source, place(), [element()], [element()]}.
 
+%% What a running program checks of a -spec whose types have where: the arguments and the results, the arguments, or nothing.
+%% The -checks(...) of a module is for it alone, and comes before the option.
+-type checks() :: full | on | off.
+
 -spec file(file:filename()) -> result().
-file(File) ->
+file(File) -> file(File, #{}).
+
+-spec file(file:filename(), #{checks => checks()}) -> result().
+file(File, Options) ->
     case file:read_file(File) of
         {ok, B} ->
             case unicode:characters_to_list(B) of
-                Text when is_list(Text) -> string(Text, File);
+                Text when is_list(Text) -> string(Text, File, Options);
                 _ -> {error, {1, 1, "the file is not UTF-8"}}
             end;
         {error, E} -> {error, {1, 1, file:format_error(E)}}
     end.
 
 -spec string(string(), file:filename()) -> result().
-string(Text, File) ->
-    forget(),
-    try translated(Text, File) after forget() end.
+string(Text, File) -> string(Text, File, #{}).
 
--spec translated(string(), file:filename()) -> result().
-translated(Text, File) ->
+-spec string(string(), file:filename(), #{checks => checks()}) -> result().
+string(Text, File, Options) ->
+    forget(),
+    try translated(Text, File, Options) after forget() end.
+
+-spec translated(string(), file:filename(), #{checks => checks()}) -> result().
+translated(Text, File, Options) ->
     case scan(grammar(Text)) of
         {ok, Tokens} ->
             try
@@ -82,7 +93,7 @@ translated(Text, File) ->
                 Made = [{I > 1, is_safe(D), safecall(D)} || F <- into_json(Plain), {I, D} <- lists:reverse(lists:enumerate(lists:reverse(defaults(F, Signed, ByName))))],
                 Forms = [F || {_, _, F} <- Made],
                 once(Forms),
-                {Checked, Asked} = checked(Made, Plain, Trees.any(F -> case attribute(F) of {check_results, _, G, _} -> value(G); _ -> false end)),
+                {Checked, Asked} = checked(Made, Plain, checks_of(Trees, Options)),
                 %% A module with routes has what the request and the answer of kylix_flash do.
                 {Type, Exports} = own_type(Forms),
                 S0 = #{used => Asked, next => 1, params => [], define => false, functions => maps:without(Exports, functions(Forms)),
@@ -2384,12 +2395,20 @@ json_group({group, Open, Inside, Close}, {Asked, _}, Known, Own) ->
 
 
 
+-spec checks_of([[element()]], #{checks => checks()}) -> checks().
+checks_of(Forms, Options) ->
+    case [{value(G), place(G)} || F <- Forms, {checks, _, G, _} <- [attribute(F)]] of
+        [] -> maps:get(checks, Options, on);
+        [{C, _}] when C === full; C === on; C === off -> C;
+        Bad -> {_, At} = lists:last(Bad), fail(At, "-checks is only one, of full, on or off", [])
+    end.
+
 %% f(A, B) when not (A is a port) -> error(...); before the clauses of f. A type with parts that a guard can not see, as a
 %% list of ports, is looked at only when the call comes from outside: f is then a function that does it and calls 'f.body',
 %% where the calls of the module go. Made: the functions of ?=, that others call.
--spec checked([{Made :: boolean(), Safe :: boolean(), [element()]}], [[element()]], boolean()) -> {[[element()]], Used :: [term()]}.
-checked(Forms, Attributes, Results) ->
-    case contracts(Attributes, Results) of
+-spec checked([{Made :: boolean(), Safe :: boolean(), [element()]}], [[element()]], checks()) -> {[[element()]], Used :: [term()]}.
+checked(Forms, Attributes, Checks) ->
+    case Checks === off ? #{} : contracts(Attributes, Checks === full) of
         None when map_size(None) === 0 -> {[F || {_, _, F} <- Forms], []};
         Contracts ->
             Exports = exports(Attributes),

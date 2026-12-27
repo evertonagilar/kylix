@@ -369,14 +369,25 @@ mistakes() ->
         "-type a() :: integer() where Value > 1.\n-spec f(no_such_module:t(), a()) -> ok.\nf(_, _) -> ok.",
         "-spec f(?X) -> ok.\nf(_) -> ok.", "f(is, X) -> X =:= is.", "f(as, X) -> {as, [as], X =:= as}."]].
 
-%% -check_results(true): for the tests of a program.
+%% -checks(full), for the tests of a program, and -checks(off). The one of the module comes before the option.
 results() ->
-    Text = "-module(kylix_refine_made).\n-export([f/1]).\n-check_results(true).\n-type small() :: integer() where Value < 10.\n-spec f(integer()) -> {ok, small()}.\nf(X) -> {ok, X}.\n",
-    {ok, Erl} = kylix_ks:string(Text, "kylix_refine_made.ks"),
-    {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Erl)),
-    {ok, M, Beam} = compile:forms([begin {ok, F} = erl_parse:parse_form(Ts), F end || Ts <- split(Tokens, [])], []),
-    {module, M} = code:load_binary(M, "", Beam),
-    [{"the result", {{ok, 9}, #{argument => result, path => [2], type => <<"small() where Value < 10">>, value => 10}}, {M:f(9), try M:f(10) catch error:{badtype, What} -> What end}}].
+    Of = fun(Attribute, Options) ->
+        Text = "-module(kylix_refine_made).\n-export([f/1, g/1]).\n" ++ Attribute ++ "\n-type small() :: integer() where Value < 10.\n-spec f(integer()) -> {ok, small()}.\nf(X) -> {ok, X}.\n-spec g(small()) -> term().\ng(X) -> {X, X is small()}.\n",
+        {ok, Erl} = kylix_ks:string(Text, "kylix_refine_made.ks", Options),
+        {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Erl)),
+        {ok, M, Beam} = compile:forms([begin {ok, F} = erl_parse:parse_form(Ts), F end || Ts <- split(Tokens, [])], []),
+        {module, M} = code:load_binary(M, "", Beam),
+        code:purge(M),
+        [try F(X) catch error:{badtype, #{argument := A}} -> A end || {F, X} <- [{fun M:f/1, 9}, {fun M:f/1, 10}, {fun M:g/1, 9}, {fun M:g/1, 10}]]
+    end,
+    Full = [{ok, 9}, result, {9, true}, 1],
+    On = [{ok, 9}, {ok, 10}, {9, true}, 1],
+    Off = [{ok, 9}, {ok, 10}, {9, true}, {10, false}],
+    [{{checks, A, O}, Expected, Of(A, O)} || {A, O, Expected} <- [
+        {"", #{}, On}, {"", #{checks => full}, Full}, {"", #{checks => off}, Off},
+        {"-checks(full).", #{}, Full}, {"-checks(off).", #{checks => full}, Off}, {"-checks(on).", #{checks => off}, On}]]
+    ++ [{"-checks(some)", {error, {2, 8, "-checks is only one, of full, on or off"}}, kylix_ks:string("-module(m).\n-checks(some).\n", "m.ks")}].
+
 
 split([{dot, _} = D | T], Acc) -> [lists:reverse(Acc, [D]) | split(T, [])];
 split([H | T], Acc) -> split(T, [H | Acc]);

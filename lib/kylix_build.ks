@@ -12,7 +12,7 @@
 
 %% The options of the command.
 -type options() :: #{files := [file()], paths := [file()], apps := [atom()], include := [file()], out => file(), start => string(),
-    update => true, config => file(), target => Bytes :: pos_integer()}.
+    update => true, config => file(), target => Bytes :: pos_integer(), checks => kylix_ks:checks()}.
 -type file() :: file:filename().
 %% Name, address, and tag, branch or commit
 -type dependency() :: {atom(), string(), string()}.
@@ -34,7 +34,7 @@
 usage() ->
     "usage: kylix build [options] program.erl [other.erl | other.ks | other.beam]...\n"
     "       kylix build [options] --start application\n"
-    "       kylix erl [-o folder] file.ks...      the Erlang of these files (default: build/erl)\n"
+    "       kylix erl [-o folder] [--checks Mode] file.ks...    the Erlang of these files (default: build/erl)\n"
     "       kylix grammar check file.kg           whether a grammar is well written\n"
     "       kylix grammar test file.kg text [rule]    what it reads from a text, without its actions\n"
     "  -o File        the executable (default: the name of the program)\n"
@@ -44,7 +44,9 @@ usage() ->
     "  --start Name   start this application, instead of calling main/1 of the first module\n"
     "  --config File  the sys.config of the program\n"
     "  --update       look again for what the names in -depends are, instead of what is in kylix.lock\n"
-    "  --target Size  memory for the program, as 8MB. KYLIX_TARGET changes it when it runs\n".
+    "  --target Size  memory for the program, as 8MB. KYLIX_TARGET changes it when it runs\n"
+    "  --checks Mode  what the .ks check while they run, of the types with where in a -spec: on, the arguments (the\n"
+    "                 default); full, the results too; off, nothing. X is T and X as T are not changed\n".
 
 %% The command. The errors are for people: no stack.
 -spec main() -> no_return().
@@ -59,7 +61,7 @@ main() ->
     end.
 
 -spec command([string()]) -> {made, [iodata()]} | {ok, map()} | {error, iodata()}.
-command(["erl" | Args]) when Args !== [] -> translate(Args, "build/erl");
+command(["erl" | Args]) when Args !== [] -> translate(Args, "build/erl", on);
 command(["grammar", "check", File]) ->
     case kylix_grammar:check(read(File)) of ok -> {made, [File ++ ": ok"]}; {error, Errors} -> {error, wrong(File, Errors)} end;
 command(["grammar", "test", File, Text | Rule]) when length(Rule) =< 1 ->
@@ -86,9 +88,16 @@ options(["--start", A | T], O = #{apps := As}) -> options(T, O#{apps := As ++ [l
 options(["--update" | T], O) -> options(T, O#{update => true});
 options(["--config", F | T], O) -> options(T, O#{config => F});
 options(["--target", S | T], O) -> options(T, O#{target => bytes(S)});
+options(["--checks", C | T], O) -> options(T, O#{checks => checks(C)});
 options(["-" ++ _ = Bad | _], _) -> fail(~f"{{Bad}}: not an option, or its value is missing\n{{usage()}}");
 options([F | T], O = #{files := Fs}) -> options(T, O#{files := Fs ++ [F]});
 options([], O) -> O.
+
+-spec checks(string()) -> kylix_ks:checks().
+checks("full") -> full;
+checks("on") -> on;
+checks("off") -> off;
+checks(C) -> fail(~f"--checks {{C}}: it is full, on or off").
 
 -spec bytes(string()) -> pos_integer().
 bytes(S) ->
@@ -120,7 +129,7 @@ build(O = #{files := Files, paths := Paths, apps := Named, include := Include}) 
     %% The program may need the include files of what it depends on, so those come before it is compiled.
     Deps0 = depend([{L, F, D} || {L, F} <- lists:zip([1 || _ <- lists:sublist(Files, 1)] ++ [2 || _ <- lists:nthtail(min(1, length(Files)), Files)], Files),
         D <- declared(F, Include)], #{}, Lock),
-    Own = [module(F, Include) || F <- Files],
+    Own = [module(F, Include, maps:get(checks, O, on)) || F <- Files],
     Main = case {O, Own} of
         {#{start := App}, _} -> ["-s", "kylix_boot", "start", App];
         {_, [{M, Beam} | _]} ->
@@ -130,7 +139,7 @@ build(O = #{files := Files, paths := Paths, apps := Named, include := Include}) 
     end,
     {Folders, Loose} = lists:partition(D -> filelib:wildcard("*.app", D) !== [], Paths),
     Given = [list_to_atom(filename:basename(A, ".app")) || D <- Folders, A <- filelib:wildcard("*.app", D)],
-    Modules = Own ++ [module(filename:join(D, F), []) || D <- Loose, F <- filelib:wildcard("*.beam", D)],
+    Modules = Own ++ [module(filename:join(D, F), [], on) || D <- Loose, F <- filelib:wildcard("*.beam", D)],
     Called = lists:usort([I || B <- [B || {_, B} <- Modules] ++ [read(filename:join(D, F)) || D <- Folders, F <- filelib:wildcard("*.beam", D)], I <- imports(B)]),
     %% Then what the libraries that it calls depend on.
     InFolders = [{case O of #{start := A} -> list_to_atom(A) in [list_to_atom(filename:basename(X, ".app")) || X <- filelib:wildcard("*.app", D)]; _ -> false end,
@@ -157,13 +166,13 @@ build(O = #{files := Files, paths := Paths, apps := Named, include := Include}) 
     {ok, #{file => Out, size => Size, apps => Apps, unknown => [M || {M, non_existing} <- Places]}}.
 
 %% A module, compiled here if it is source. An error of types does not become an executable.
--spec module(file(), [file()]) -> {module(), Beam :: binary()}.
-module(File, Include) ->
+-spec module(file(), [file()], kylix_ks:checks()) -> {module(), Beam :: binary()}.
+module(File, Include, Checks) ->
     Beam = case filename:extension(File) of
         Source when Source in [".erl", ".ks"] ->
             %% In a .ks the lines are the ones of the file, but not the columns.
             Options = [binary, report, type_errors | [{error_location, line} || Source === ".ks"]],
-            case with_erlang(File, (F, Is) -> compile:file(F, Options ++ [{i, D} || D <- Is ++ Include])) of
+            case with_erlang(File, Checks, (F, Is) -> compile:file(F, Options ++ [{i, D} || D <- Is ++ Include])) of
                 {ok, _, B} -> B;
                 _ -> fail(~f"{{File}} was not compiled")
             end;
@@ -175,22 +184,22 @@ module(File, Include) ->
     end.
 
 %% A .ks becomes Erlang in a temporary file. F has it, and where the include files of the source are.
--spec with_erlang(file(), fun((file(), Include :: [file()]) -> Result)) -> Result.
-with_erlang(File, F) ->
+-spec with_erlang(file(), kylix_ks:checks(), fun((file(), Include :: [file()]) -> Result)) -> Result.
+with_erlang(File, Checks, F) ->
     case filename:extension(File) of
         ".ks" ->
             Dir = filename:join(variable("TMPDIR") ?? "/tmp", "kylix-" ++ os:getpid()),
             To = filename:join(Dir, filename:basename(File, ".ks") ++ ".erl"),
             defer file:del_dir_r(Dir),
             ok = filelib:ensure_dir(To),
-            ok = file:write_file(To, erlang_of(File)),
+            ok = file:write_file(To, erlang_of(File, Checks)),
             F(To, [filename:dirname(File)]);
         _ -> F(File, [])
     end.
 
--spec erlang_of(file()) -> binary().
-erlang_of(File) ->
-    case kylix_ks:file(File) of
+-spec erlang_of(file(), kylix_ks:checks()) -> binary().
+erlang_of(File, Checks) ->
+    case kylix_ks:file(File, #{checks => Checks}) of
         {ok, Text} -> Text;
         {error, {L, C, Why}} -> fail(~f"{{File}}:{{L}}:{{C}}: {{Why}}")
     end.
@@ -203,12 +212,13 @@ conflict(File) ->
         fail(~f"{{File}} and {{Other}} are the same module: keep one of them").
 
 %% The command kylix erl.
--spec translate([string()], file()) -> {made, [file()]}.
-translate(["-o", Dir | Files], _) when Files !== [] -> translate(Files, Dir);
-translate(Files, Dir) ->
+-spec translate([string()], file(), kylix_ks:checks()) -> {made, [file()]}.
+translate(["-o", Dir | Files], _, Checks) when Files !== [] -> translate(Files, Dir, Checks);
+translate(["--checks", C | Files], Dir, _) when Files !== [] -> translate(Files, Dir, checks(C));
+translate(Files, Dir, Checks) ->
     [filename:extension(F) === ".ks" orelse fail(~f"{{F}}: not a .ks\n{{usage()}}") || F <- Files],
     Files.foreach(F -> conflict(F)),
-    Made = [{filename:join(Dir, filename:basename(F, ".ks") ++ ".erl"), erlang_of(F)} || F <- Files],
+    Made = [{filename:join(Dir, filename:basename(F, ".ks") ++ ".erl"), erlang_of(F, Checks)} || F <- Files],
     {made, [begin
         filelib:is_regular(To) andalso not kylix_ks:is_made(To) andalso fail(~f"{{To}} was not made by kylix erl: it stays as it is"),
         maybe
@@ -346,7 +356,7 @@ declared(File, Include) ->
             case binary:match(Text, ~"-depends") of
                 nomatch -> [];
                 _ ->
-                    {ok, Forms} = with_erlang(File, (F, Is) -> epp:parse_file(F, [{includes, Is ++ Include}])),
+                    {ok, Forms} = with_erlang(File, on, (F, Is) -> epp:parse_file(F, [{includes, Is ++ Include}])),
                     lists:append([list(D) || {attribute, _, depends, D} <- Forms])
             end;
         _ -> attribute(read(File))
@@ -518,7 +528,7 @@ compile_app({Name, Ref, Source, Out}, {application, _, Keys}) ->
                 ++ [begin
                     To = filename:join([Out, "src", filename:basename(F, ".ks") ++ ".erl"]),
                     ok = filelib:ensure_dir(To),
-                    ok = file:write_file(To, erlang_of(F)),
+                    ok = file:write_file(To, erlang_of(F, on)),
                     To
                 end || F <- filelib:wildcard(filename:join(Source, "src/**/*.ks"))],
             Written = [F || F <- filelib:wildcard(filename:join(Source, "src/**/*.erl")), filename:basename(F) not in [filename:basename(G) || G <- Generated]],
