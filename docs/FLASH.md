@@ -60,6 +60,7 @@ Isto vale nos arquivos `.ks`. Em um `.erl`, ou para juntar todas no topo, use o 
 | `Req.form()` | mapa dos campos de um formulário. Só `application/x-www-form-urlencoded`: envio de arquivos não é suportado |
 | `Req.json()` | o valor do JSON |
 | `Req.body()` | o corpo |
+| `Req.incoming()` | o corpo [em pedaços](#em-pedaços) |
 | `Req.session()` | mapa da sessão |
 
 Um módulo com rotas já tem estes métodos e os da resposta. Um módulo sem rotas os pede com `-use_helper([kylix_request, kylix_response])`. Com as rotas junto das funções, `request()` e `response()` servem nos `-spec` sem declarar nada.
@@ -81,8 +82,8 @@ Um corpo maior que `max_content_length` (1 MB) dá 413; um tipo errado, 415; um 
 | `Req.reply(Status, Resposta)` | a mesma, pronta para receber os métodos abaixo |
 | `{Status, Resposta}`, `{Status, Cabeçalhos, Resposta}` | a mesma, com esse status |
 | `Req.redirect(Endereço)` | 302 |
-| `stream(Next)` | em partes: `Next()` devolve `{Dados, Next}` ou `done`. É texto puro, a não ser que os cabeçalhos digam outra coisa |
-| `events(Passo, Estado)` | *server-sent events*: `Passo(Estado)` devolve `{Dados, Estado}` ou `stop` |
+| `{stream, Fluxo}`, `{events, Fluxo}` | dados [em pedaços](#em-pedaços) |
+| `kylix_flash:stream(Next)`, `kylix_flash:events(Passo, Estado)` | o mesmo sem o `kylix_stream`: `Next()` devolve `{Dados, Next}` ou `done`, e `Passo(Estado)` devolve `{Dados, Estado}` ou `stop` |
 
 `Req.abort(Status)` sai da função na hora.
 
@@ -96,6 +97,38 @@ São `status`, `add_header`, `set_cookie`, `delete_cookie` e `set_session`. As f
 
 Um erro no programa vira 500, sem detalhes para o cliente, e vai para o log.
 
+## Em pedaços
+
+Um [fluxo do `kylix_stream`](STREAM.md) envia ou recebe dados de qualquer tamanho sem guardá-los na memória.
+
+```erlang
+%% Para o cliente: um log que continua
+logs(#{args := #{name := Nome}}) get "/pods/<name>/log" -> {stream, [{follow, arquivo(Nome)}]}.
+
+%% Para o navegador: cada item vira um evento do EventSource
+placar(_) get "/placar" -> {events, [{shared, votos:placar()}]}.
+
+%% Do cliente: um arquivo de qualquer tamanho
+enviar(Req) put "/arquivos/<name>" ->
+    {ok, F} = file:open(destino(Req), [write, raw]),
+    defer file:close(F),
+    ok = kylix_stream:each(Req.incoming(), Pedaco -> ok = file:write(F, Pedaco)),
+    {201, ~""}.
+```
+
+| Forma | Efeito |
+|---|---|
+| `{stream, Fluxo}` | Os itens, que são textos ou bytes, um depois do outro. É texto puro, a não ser que os cabeçalhos digam outra coisa: `{200, [{~"Content-Type", ~"video/mp4"}], {stream, Fluxo}}` |
+| `{events, Fluxo}` | *Server-sent events*. Um item é um texto, ou um mapa, que vai como JSON. Depois de 15 segundos sem nada, sai um comentário que o navegador ignora, para a conexão não ser fechada no caminho |
+| `Req.incoming()` | O corpo do pedido como a fonte de um fluxo. Aceita passos: `Req.incoming() ++ [lines]` |
+
+- **O lado lento dita o ritmo.** Um cliente que lê devagar faz a fonte esperar, e uma função lenta faz quem envia esperar.
+- O fluxo é fechado no fim, ou quando o cliente desiste.
+- Uma falha depois do primeiro byte corta a conexão, e `close` recebe `{error, Motivo}`. Uma falha antes dele ainda é um 500.
+- `incoming` não tem o limite de `max_content_length`. A partir dela, o `timeout` do servidor também não conta. Conte os bytes na sua função e devolva a sua resposta quando passar do que aceita; `{timeout, Ms}`, um passo do fluxo, limita a espera.
+- Use `body()`, `form()` e `json()`, ou então `incoming()`. O corpo só pode ser lido de um jeito.
+
+## Eventos
 ## Eventos
 
 Um evento de uma rota tem o nome da função, um ponto e o nome do evento. Os do módulo inteiro são atributos.

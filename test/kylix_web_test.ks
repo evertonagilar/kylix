@@ -4,7 +4,7 @@
 -before(gate).
 -after(stamp).
 -errorhandler({410, gone}).
--export([gone/1]).
+-export([gone/1, flow/1, live/1, upload/1, quiet/1, big/1]).
 %% The attribute is the same thing, and a function may only take GET: it answers HEAD too.
 -route({"/old", [get], old}).
 -route({"/only", [get], only}).
@@ -70,6 +70,18 @@ slow(#{query := #{~"ms" := Ms}}) get "/slow" -> timer:sleep(Ms.to_integer()), ~"
 slow.close(Reason, _) -> trace({slow, Reason}).
 gone(Req) -> ~"gone ".then(T -> <<T/binary, (Req.path)/binary>>).
 
+%% Streams
+flow(_) get "/flow" -> {stream, [{list, [~"a", "b", ~"c"]}, {map, X -> [X, "\n"]}]}.
+flow.close(Reason, _) -> trace({flow, Reason}).
+live(#{query := Q}) get "/live" -> {events, [{list, [~"one", ~"two\nlines", #{n => 1}]}] ++ [{map, fun(X) when is_map(X) -> error(broken); (X) -> X end} || is_map_key(~"fail", Q)]}.
+quiet(_) get "/quiet" -> {stream, [{inbox, () -> ok, _ -> ignore}]}.
+quiet.close(Reason, _) -> trace({quiet, Reason}).
+big(_) get "/big" -> {200, [{~"Content-Type", ~"a/b"}], {stream, [{unfold, fun(0) -> done; (N) -> {binary:copy(~"x", 65536), N - 1} end, 800}]}}.
+upload(Req) post "/upload" ->
+    {ok, {Size, Sum}} = kylix_stream:fold(Req.incoming(), fun(B, {N, C}) -> {N + byte_size(B), erlang:crc32(C, B)} end, {0, 0}),
+    {json, [Size, Sum]};
+upload(Req) put -> _ = Req.body(), kylix_stream:to_list(Req.incoming()).
+
 trace(What) -> web_test ! {trace, What}.
 traces(Ms) -> receive {trace, W} -> [W | traces(Ms)] after Ms -> [] end.
 
@@ -127,7 +139,12 @@ tests() -> [
     {"after fails", {~"500", [before, told, 'after', {done, ~"by before"}]}, () -> {element(1, ask("GET", "/told?crash=1")), traces(50)}},
     {"HEAD closes", {{~"200", ~""}, [before, told, 'after', {done, ~"by before"}]}, () -> {ask("HEAD", "/told"), traces(50)}},
     {"close after the last part", {{~"200", ~"12"}, [{done, ~"/parts"}]}, () -> {ask("GET", "/parts"), traces(50)}},
-    {"close after a failure", {aborted, ~"12", [{{error, broken}, ~"/parts"}]}, fun() -> {A, _, _, B} = whole("GET", "/parts?how=fail", [], ~""), {A, B, traces(50)} end}].
+    {"close after a failure", {aborted, ~"12", [{{error, broken}, ~"/parts"}]}, fun() -> {A, _, _, B} = whole("GET", "/parts?how=fail", [], ~""), {A, B, traces(50)} end},
+    {"a stream", {{~"200", ~"a\nb\nc\n"}, [{flow, done}], {~"200", ~""}}, fun() -> A = ask("GET", "/flow"), T = traces(50), {A, T, ask("HEAD", "/flow")} end},
+    {"events", {~"200", ~"data: one\n\ndata: two\ndata: lines\n\ndata: {\"n\":1}\n\n"}, () -> ask("GET", "/live")},
+    {"events that fail", aborted, () -> element(1, whole("GET", "/live?fail=1", [], ~""))},
+    {"what comes in pieces", [{~"200", ~"[5,3421846044]"}, {~"200", ~"[0,0]"}, {~"500", true}], fun() -> _ = traces(50),
+        [ask("POST", "/upload", [], ~"12345"), ask("POST", "/upload"), case ask("PUT", "/upload", [], ~"1") of {S, B} -> {S, B.contains(~"500")} end] end}].
 
 event(Method, Path, Gate) ->
     {S, Hs, _} = whole(Method, Path, [{"x-stamp", "1"} | [{"x-gate", Gate} || Gate !== []]], ~""),
@@ -142,6 +159,18 @@ network() -> [
     %% The body has more than the limit to go out.
     {"the limit is not for the body", true, () -> with(#{timeout => 100}, fun(Port) ->
         S = connect(Port, "/parts?how=long"), Start = erlang:monotonic_time(millisecond), Read = fun Read() -> {ok, _} = gen_tcp:recv(S, 0, 3000), erlang:monotonic_time(millisecond) - Start > 400 orelse Read() end, R = Read(), gen_tcp:close(S), _ = traces(300), R end)},
+    {"the headers of a quiet stream, and who leaves it", {~"200", [{quiet, gone}]}, () -> with(#{}, fun(Port) ->
+        S = connect(Port, "/quiet"), {ok, D} = gen_tcp:recv(S, 0, 3000), ok = gen_tcp:close(S), {get_status_of(D), receive {trace, W} -> [W] after 5000 -> none end} end)},
+    %% 50 MB each way, with little memory. Who reads late makes the server wait.
+    {"a body larger than the memory, out", {true, true}, () -> with(#{}, fun(Port) ->
+        S = connect(Port, "/big"), timer:sleep(300), Before = erlang:memory(binary), Size = count(S, 0), {Size > 52428800, Before < 20000000} end)},
+    {"a body larger than the memory, in, and longer than the limit", {52428800, true}, () -> with(#{timeout => 200}, fun(Port) ->
+        {ok, S} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
+        ok = gen_tcp:send(S, "POST /upload HTTP/1.1\r\nHost: h\r\nConnection: close\r\nContent-Length: 52428800\r\n\r\n"),
+        Piece = binary:copy(~"y", 524288),
+        Most = lists:max([begin ok = gen_tcp:send(S, Piece), timer:sleep(3), erlang:memory(binary) end || _ <- lists:seq(1, 100)]),
+        [_, Body] = binary:split(read(() -> gen_tcp:recv(S, 0, 3000)), ~"\r\n\r\n"),
+        [Size, _] = Body.from_json(), {Size, Most < 30000000} end)},
     {"HTTPS, and HTTP/2 for who asks for it", {~"200", true, {ok, ~"h2"}, {error, protocol_not_negotiated}}, fun() ->
         #{server_config := Server, client_config := Client} = public_key:pkix_test_data(#{server_chain => chain([{extensions, [{'Extension', {2, 5, 29, 17}, false, [{dNSName, "localhost"}]}]}]), client_chain => chain([])}),
         {'ECPrivateKey', Key} = proplists:get_value(key, Server),
@@ -170,3 +199,4 @@ get_status(Port, Path) -> S = connect(Port, Path), get_status_of(read(() -> gen_
 ssl_get(S, Path) -> ok = ssl:send(S, ["GET ", Path, " HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"]), read(() -> ssl:recv(S, 0, 3000)).
 get_status_of(<<"HTTP/1.1 ", Status:3/binary, _/binary>>) -> Status.
 read(Recv) -> case Recv() of {ok, Data} -> <<Data/binary, (read(Recv))/binary>>; {error, _} -> ~"" end.
+count(S, N) -> case gen_tcp:recv(S, 0, 3000) of {ok, D} -> count(S, N + byte_size(D)); {error, closed} -> N end.

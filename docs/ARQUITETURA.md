@@ -1194,7 +1194,7 @@ make stage3
 | `make test-helper` | Troca e acréscimo de funções em módulos compilados (seção 8.6) |
 | `make test-grammar` | As bibliotecas de `lib/`, no Kylix e no Erlang oficial ([GRAMATICA.md](GRAMATICA.md)) |
 | `make test-ks` | Os fontes `.ks` (seção 4.4), no Kylix e no Erlang oficial |
-| `make test-web` | As rotas junto da função, os métodos do pedido e da resposta, os eventos, o limite de tempo e o HTTPS, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
+| `make test-web` | As rotas junto da função, os métodos do pedido e da resposta, os eventos, o envio em pedaços, o limite de tempo e o HTTPS, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-flash` | O `kylix_flash`, o microframework web, com e sem o Cowboy, no Kylix e no Erlang oficial ([FLASH.md](FLASH.md)) |
 | `make test-reconcile` | O `kylix_reconcile`: uma regra por teste, e mil chaves com falhas ao acaso, no Kylix e no Erlang oficial ([RECONCILE.md](RECONCILE.md)) |
 | `make test-events` | O `kylix_events` e os canais de um plano: erros separados, fim da entrada, terminal, pausa ([EVENTOS.md](EVENTOS.md)) |

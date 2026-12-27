@@ -13,7 +13,7 @@
 -export([app/2, received/2, response/2, routes/1, no_body/1, query/1]).
 -export([wsgi/1, wsgi/2, run/2, stop/1, validator/1, request/5, environ/4, input/1, init/2]).
 -export([render/2, compile_templates/2, url_for/1, url_for/2, redirect/1, redirect/2, abort/1, abort/2, json/1, events/2, stream/1]).
--export([header/2, cookie/2, body/1, form/1, json_body/1, session/1]).
+-export([header/2, cookie/2, body/1, form/1, json_body/1, session/1, incoming/1]).
 -export([add_header/3, set_cookie/3, set_cookie/4, delete_cookie/2, set_session/2, sign/3, unsign/4]).
 
 -export_type([application/0, environ/0, start_response/0, headers/0, wsgi_body/0, next/0, request/0, response/0, reply/0, complete/0, status/0, session/0, cookie_options/0, options/0]).
@@ -40,7 +40,8 @@
 %% value of the user in it would be read as such.
 -type response() :: content() | {status(), response()} | {status(), headers(), response()}.
 -type reply() :: #{'__type__' := response, status := status(), headers := headers(), body := wsgi_body()}.
--type content() :: reply() | {json, json:encode_value()} | {safe, iodata()} | unicode:chardata() | #{} | wsgi_body().
+%% {events, Pipeline}: each item is a text, or a map that goes as JSON.
+-type content() :: reply() | {json, json:encode_value()} | {stream | events, kylix_stream:pipeline()} | {safe, iodata()} | unicode:chardata() | #{} | wsgi_body().
 -type status() :: 100..599.
 -type complete() :: {status(), headers(), wsgi_body()}.
 -type session() :: #{binary() | atom() => json:encode_value()}.
@@ -60,6 +61,8 @@
 
 -define(CHUNK, 65536).
 -define(MONTH, 2678400).
+%% Of silence in {events, _}: what is between the server and the browser closes a connection that seems dead.
+-define(PING, 15000).
 -define(BAD(Text), error({wsgi, Text})).
 
 %% ------------------------------------------------------------------------------------------------
@@ -259,6 +262,8 @@ plain(Code) -> response(~h"<!doctype html>\n<title>{{status(Code)}}</title>\n<h1
 -spec response(response(), status()) -> complete().
 response(#{'__type__' := response, status := S, headers := Hs, body := B}, _) -> {S, Hs, B};
 response({json, Value}, S) -> response({S, json(Value)}, S);
+response({stream, Pipeline}, S) -> response({S, from_stream(Pipeline, Items -> Items.map(I -> bytes(I)), none)}, S);
+response({events, Pipeline}, S) -> response({S, event_headers(), from_stream(Pipeline, Items -> Items.map(I -> event_text(I)), ?PING)}, S);
 response({S, {_, Hs, B}}, _) when is_integer(S) -> response({S, Hs, B}, S);
 response({S, B}, _) when is_integer(S) -> response(B, S);
 response({S, Hs, B}, _) when is_integer(S) ->
@@ -361,11 +366,57 @@ stream(Next) -> {Next, () -> ok}.
 events(Step, State) ->
     Next = fun Next(S) -> fun() ->
         case Step(S) of
-            {Data, S1} -> {iolist_to_binary([[["data: ", L, $\n] || L <- binary:split(bytes(Data), [~"\r\n", ~"\n", ~"\r"], [global])], $\n]), Next(S1)};
+            {Data, S1} -> {event_text(Data), Next(S1)};
             stop -> done
         end
     end end,
-    {200, [{~"Content-Type", ~"text/event-stream"}, {~"Cache-Control", ~"no-cache"}, {~"X-Accel-Buffering", ~"no"}], stream(Next(State))}.
+    {200, event_headers(), stream(Next(State))}.
+
+-spec event_headers() -> headers().
+event_headers() -> [{~"Content-Type", ~"text/event-stream"}, {~"Cache-Control", ~"no-cache"}, {~"X-Accel-Buffering", ~"no"}].
+
+-spec event_text(unicode:chardata() | map()) -> binary().
+event_text(Map) when is_map(Map) -> event_text(Map.to_json());
+event_text(Data) -> iolist_to_binary([[["data: ", L, $\n] || L <- binary:split(bytes(Data), [~"\r\n", ~"\n", ~"\r"], [global])], $\n]).
+
+%% The items of a kylix_stream as a body. The stream starts when the body is asked for, and stops with it.
+-spec from_stream(kylix_stream:pipeline(), fun(([term()]) -> iodata()), Ping :: none | pos_integer()) -> wsgi_body().
+from_stream(Pipeline, Format, Ping) ->
+    Key = {?MODULE, make_ref()},
+    {fun() ->
+        Stream = kylix_stream:start(Pipeline),
+        put(Key, Stream),
+        kylix_stream:ask(Stream, 2),
+        Ping === none orelse headers_now(),
+        %% A source that fails at once can still be a 500. One that is only quiet does not hold the headers.
+        (items(Stream, {2, 2}, Format, Ping, Ping === none ? 100 : Ping))()
+    end, fun() -> case erase(Key) of undefined -> ok; Stream -> kylix_stream:stop(Stream) end end}.
+
+%% Window: how many items may be on their way, and how many are. Small ones go many at a time, and of large ones only two
+%% are in the memory.
+-spec items(kylix_stream:stream(), Window :: {pos_integer(), non_neg_integer()}, fun(([term()]) -> iodata()), Ping :: none | pos_integer(), timeout()) -> next().
+items({_, Ref} = Stream, {Window, Coming}, Format, Ping, Wait) -> fun() ->
+    receive
+        {stream, Ref, Items} ->
+            Data = iolist_to_binary(Format(Items)),
+            Window1 = byte_size(Data) < 16384 ? min(64, Window * 2) : max(2, Window div 2),
+            Left = Coming - length(Items),
+            Window1 > Left andalso kylix_stream:ask(Stream, Window1 - Left),
+            {Data, items(Stream, {Window1, max(Left, Window1)}, Format, Ping, Ping === none ? infinity : Ping)};
+        {'DOWN', Ref, _, _, normal} -> done;
+        {'DOWN', Ref, _, _, Why} -> error({stream, Why})
+    after Wait ->
+        headers_now(),
+        case Ping of
+            none -> (items(Stream, {Window, Coming}, Format, none, infinity))();
+            _ -> {~":\n\n", items(Stream, {Window, Coming}, Format, Ping, Ping)}
+        end
+    end
+end.
+
+%% With the server of this module, that runs in the same process
+-spec headers_now() -> term().
+headers_now() -> case get({?MODULE, server}) of #{sent := false} -> send_headers(unknown); _ -> ok end.
 
 -spec header(iodata(), request()) -> undefined | binary().
 header(Name, #{environ := E}) ->
@@ -385,6 +436,7 @@ cookie(Name, #{environ := E}) ->
 %% The body is read when it is asked for, and only once.
 -spec body(request()) -> binary().
 body(#{environ := E}) ->
+    get({?MODULE, body}) === taken andalso error(body_was_taken),
     get({?MODULE, body}) ?? begin
         Max = get(?MODULE)?.max_content_length ?? (1 bsl 20),
         %% PEP 3333: it may be absent or empty.
@@ -396,6 +448,24 @@ body(#{environ := E}) ->
         byte_size(Body) > Max andalso abort(413),
         put({?MODULE, body}, Body),
         Body
+    end.
+
+%% The body as the source of a kylix_stream, for one of any size: it comes as it is used, and max_content_length does
+%% not count. The limit of time neither, from here on.
+-spec incoming(request()) -> kylix_stream:pipeline().
+incoming(#{environ := E}) ->
+    get({?MODULE, body}) === undefined orelse error(body_was_taken),
+    put({?MODULE, body}, taken),
+    case get({?MODULE, limit}) of undefined -> ok; Other -> Other ! {unlimited, self()} end,
+    #{~"wsgi.input" := #{source := Source}} = E,
+    [{unfold, fun part_of_body/1, Source}].
+
+-spec part_of_body(fun()) -> {binary(), fun()} | done.
+part_of_body(Source) ->
+    case Source() of
+        {<<>>, Next} -> part_of_body(Next);
+        {Data, Next} -> {Data, Next};
+        eof -> done
     end.
 
 %% The fields of an HTML form: #{Name => Value}, the first one of each name.
@@ -737,7 +807,8 @@ input(Source) ->
     put(Key, {<<>>, Source}),
     Read = fun(N) -> read(Key, N) end,
     Line = fun(N) -> line(Key, N) end,
-    #{read => Read, readline => Line,
+    %% source: who takes it from there does not use the others.
+    #{source => Source, read => Read, readline => Line,
       readlines => fun Lines(Hint) -> case Line(all) of
           <<>> -> [];
           L when is_integer(Hint), Hint > 0, byte_size(L) >= Hint -> [L];
@@ -892,11 +963,12 @@ init(Req, {App, Extra, Limit} = State) ->
     Key = {?MODULE, cowboy},
     put(Key, Req),
     #{method := Method, path := Path, qs := Query, headers := Headers, scheme := Scheme, host := Host, port := Port, version := Version, peer := {Peer, _}} = Req,
-    Source = fun Source() -> case cowboy_req:read_body(get(Key), #{length => ?CHUNK, period => 5000}) of
-        {more, Data, R} -> put(Key, R), {Data, Source};
-        {ok, Data, R} -> put(Key, R), {Data, () -> eof}
-    end end,
-    Input = input(cowboy_req:has_body(Req) ? Source : (() -> eof)),
+    %% Another process may read it: see incoming/1.
+    Source = fun Source(R) -> fun() -> case cowboy_req:read_body(R, #{length => ?CHUNK, period => 5000}) of
+        {more, Data, R1} -> {Data, Source(R1)};
+        {ok, Data, _} -> {Data, () -> eof}
+    end end end,
+    Input = input(cowboy_req:has_body(Req) ? Source(Req) : (() -> eof)),
     try environment(Method, Path, Query, maps:to_list(Headers), Scheme, Host, Port, atom_to_binary(Version), address(Peer), Input) of
         Environ0 ->
             Environ = maps:merge(Environ0, Extra),
@@ -914,17 +986,19 @@ in_time({Ms, Late}, Environ, Out, Prepare) ->
     Me = self(),
     Other = spawn(fun() ->
         Ref = monitor(process, Me),
-        receive
+        (fun Wait(Time) -> receive
             {ready, Me} -> Me ! {self(), go};
+            {unlimited, Me} -> Wait(infinity);
             {'DOWN', Ref, _, _, _} -> ok
-        after Ms ->
+        after Time ->
             logger:error("~ts ~ts: no answer in ~w ms", [Environ."REQUEST_METHOD", Environ."PATH_INFO", Ms]),
             Prepare(),
             serve(Late, Environ, Out),
             exit(Me, shutdown),
             receive {'DOWN', Ref, _, _, _} -> ok after 100 -> exit(Me, kill) end
-        end
+        end end)(Ms)
     end),
+    put({?MODULE, limit}, Other),
     fun({headers, _, _} = M) -> Other ! {ready, Me}, receive {Other, go} -> Out(M) end; (M) -> Out(M) end.
 
 -spec address(inet:ip_address()) -> none | binary().

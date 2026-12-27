@@ -170,7 +170,7 @@ Req.json()                                   %% o corpo do pedido; se for invál
 2. **Feito.** `to_json` e `from_json`.
 3. **Feito.** Rotas junto da função, e os métodos do `Req` e da resposta.
 4. **Feito.** `before`, `after`, `close`, HTTPS e o limite de tempo.
-5. `{stream, ...}`, `{events, ...}` e `incoming`.
+5. **Feito.** `{stream, ...}`, `{events, ...}` e `incoming`.
 6. `socket`, e por último o cliente.
 
 **Como validar:** reescrever o `vote.ks` e o `result.ks` da votação, as 31 rotas e o `kubectl exec` do kkube. O código precisa ficar menor e mais claro. Medir o custo por pedido e a memória por WebSocket, com alvo de 8 MB.
