@@ -185,10 +185,40 @@ t(cookies) ->
 
 t(static) ->
     A = app(),
-    {<<"200 OK">>, H, B} = get(A, "/static/s.css"), 200000 = byte_size(B), <<"200000">> = value(<<"Content-Length">>, H), <<"text/css; charset=utf-8">> = value(<<"Content-Type">>, H),
-    {<<"304 Not Modified">>, _, <<>>} = get(A, "/static/s.css", [{"If-None-Match", value(<<"ETag">>, H)}]),
-    {<<"200 OK">>, H, <<>>} = ?F:request(A, "HEAD", "/static/s.css", [], <<>>),
-    [{<<"404", _/binary>>, _, _} = get(A, P) || P <- ["/static/../page.html", "/static/%2e%2e/page.html", "/static/..%2fpage.html", "/static//etc/passwd", "/static/", "/static/no", "/static/s.css%00", "/static/a\\b"]];
+    ok = file:write_file("flash/static/small.css", <<"body{color:red}">>),
+    ok = file:write_file("flash/static/img.png", binary:copy(<<137,80,78,71,13,10,26,10>>, 512)),
+    try
+        {<<"200 OK">>, H, B} = get(A, "/static/s.css"), 200000 = byte_size(B), <<"200000">> = value(<<"Content-Length">>, H), <<"text/css; charset=utf-8">> = value(<<"Content-Type">>, H),
+        undefined = value(<<"Content-Encoding">>, H), <<"Accept-Encoding">> = value(<<"Vary">>, H),
+        {<<"304 Not Modified">>, H304, <<>>} = get(A, "/static/s.css", [{"If-None-Match", value(<<"ETag">>, H)}]),
+        <<"Accept-Encoding">> = value(<<"Vary">>, H304),
+        {<<"200 OK">>, H, <<>>} = ?F:request(A, "HEAD", "/static/s.css", [], <<>>),
+        %% With Accept-Encoding: gzip
+        {<<"200 OK">>, Hgz, Bgz} = get(A, "/static/s.css", [{"Accept-Encoding", "deflate, gzip"}]),
+        <<"gzip">> = value(<<"Content-Encoding">>, Hgz), <<"Accept-Encoding">> = value(<<"Vary">>, Hgz),
+        true = value(<<"ETag">>, Hgz) =/= value(<<"ETag">>, H),
+        true = byte_size(Bgz) < byte_size(B),
+        B = zlib:gunzip(Bgz),
+        true = value(<<"Content-Length">>, Hgz) =:= integer_to_binary(byte_size(Bgz)),
+        {<<"304 Not Modified">>, Hgz304, <<>>} = get(A, "/static/s.css", [{"Accept-Encoding", "gzip"}, {"If-None-Match", value(<<"ETag">>, Hgz)}]),
+        <<"gzip">> = value(<<"Content-Encoding">>, Hgz304), <<"Accept-Encoding">> = value(<<"Vary">>, Hgz304),
+        %% Plain ETag does not match gzip response
+        {<<"200 OK">>, _, Bgz} = get(A, "/static/s.css", [{"Accept-Encoding", "gzip"}, {"If-None-Match", value(<<"ETag">>, H)}]),
+        %% HEAD with gzip returns identical headers and empty body
+        {<<"200 OK">>, Hgz, <<>>} = ?F:request(A, "HEAD", "/static/s.css", [{"Accept-Encoding", "gzip"}], <<>>),
+        %% gzip;q=0 refused (even with *;q=1)
+        {<<"200 OK">>, Hq0, B} = get(A, "/static/s.css", [{"Accept-Encoding", "gzip;q=0, *;q=1"}]),
+        undefined = value(<<"Content-Encoding">>, Hq0), <<"Accept-Encoding">> = value(<<"Vary">>, Hq0),
+        %% Small file (< 1 KB) and non-text file (.png) are not compressed
+        {<<"200 OK">>, Hsm, <<"body{color:red}">>} = get(A, "/static/small.css", [{"Accept-Encoding", "gzip"}]),
+        undefined = value(<<"Content-Encoding">>, Hsm),
+        {<<"200 OK">>, Hpng, _} = get(A, "/static/img.png", [{"Accept-Encoding", "gzip"}]),
+        undefined = value(<<"Content-Encoding">>, Hpng),
+        [{<<"404", _/binary>>, _, _} = get(A, P) || P <- ["/static/../page.html", "/static/%2e%2e/page.html", "/static/..%2fpage.html", "/static//etc/passwd", "/static/", "/static/no", "/static/s.css%00", "/static/a\\b"]]
+    after
+        _ = file:delete("flash/static/img.png"),
+        _ = file:delete("flash/static/small.css")
+    end;
 
 t(streams) ->
     {<<"200 OK">>, H, <<"data: 1\n\ndata: 2\n\ndata: 3\n\n">>} = get(app(), "/count"), <<"text/event-stream">> = value(<<"Content-Type">>, H);

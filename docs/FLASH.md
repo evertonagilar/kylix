@@ -308,7 +308,7 @@ users(Req) get "/admin/users" -> Req.render(~"admin/users.html", #{users => user
 
 **No [`kylix build`](EXECUTAVEL.md)**, os templates são compilados e os arquivos de `static` entram no executável. Ele roda em uma pasta vazia, sem os fontes e sem o compilador. Um template errado é um erro do build. Sem o `kylix build`, `kylix_flash:compile_templates(Pasta, shop_templates, Ebin)` grava o módulo dos templates do módulo `shop`, e é ele que o Flash usa quando existe.
 
-Os arquivos de `static` saem em `/static/`, com o tipo da extensão, `nosniff` e um `ETag`: o navegador pergunta a cada vez, e só recebe de novo o que mudou. Um caminho com `..` recebe 404.
+Os arquivos de `static` saem em `/static/`, com o tipo da extensão, `nosniff` e um `ETag`: o navegador pergunta a cada vez, e só recebe de novo o que mudou. Um caminho com `..` recebe 404. Arquivos de texto (`text/*`, `application/json`, `image/svg+xml`, JavaScript) com 1 KB ou mais saem comprimidos (`Content-Encoding: gzip`) quando o navegador envia `Accept-Encoding: gzip` (recusado com `q=0`), com `Vary: Accept-Encoding` e `ETag` próprio nas duas formas (`GET`, `HEAD` e `304`). No `kylix build`, a versão `.gz` é gerada no build e guardada ao lado do original (só quando diminui o tamanho); fora dele, a primeira leitura comprime e guarda em memória. Páginas dinâmicas nunca são comprimidas, para evitar ataques como o BREACH.
 
 ## Sessão
 
