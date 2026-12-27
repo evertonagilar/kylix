@@ -179,21 +179,15 @@ templates(M, Dir) ->
 
 -spec static(module(), file()) -> [{file(), binary()}].
 static(M, Dir) ->
-    lists:append([static_entry(M, unicode:characters_to_list(Name), Data) || {Name, Data} <- lists:sort(maps:to_list(folder(M, Dir)))]).
+    Files = folder(M, Dir),
+    [{filename:join(["lib", "program", "static", atom_to_list(M), unicode:characters_to_list(Name)]), Data} || {Name, Data} <- lists:sort(maps:to_list(maps:merge(compressed(Files), Files)))].
 
--spec static_entry(module(), file(), binary()) -> [{file(), binary()}].
-static_entry(M, Name, Data) ->
-    Path = filename:join(["lib", "program", "static", atom_to_list(M), Name]),
-    case byte_size(Data) >= 1024 andalso compressible_ext(filename:extension(Name)) of
-        true ->
-            Gz = zlib:gzip(Data),
-            byte_size(Gz) < byte_size(Data) ? [{Path, Data}, {Path ++ ".gz", Gz}] : [{Path, Data}];
-        false ->
-            [{Path, Data}]
-    end.
-
--spec compressible_ext(string()) -> boolean().
-compressible_ext(Ext) -> string:lowercase(Ext) in [".html", ".css", ".js", ".txt", ".json", ".svg", ".xml", ".csv", ".md"].
+%% x.css.gz for x.css, that Flash gives to who accepts it, when it is a text and gets smaller.
+-spec compressed(kylix_template:files()) -> kylix_template:files().
+compressed(Files) ->
+    #{<<Name/binary, ".gz">> => Gz || Name := Data <- Files, byte_size(Data) >= 1024,
+        string:lowercase(filename:extension(Name)) in [~".html", ~".css", ~".js", ~".txt", ~".json", ~".svg", ~".xml", ~".csv", ~".md"],
+        Gz <- [zlib:gzip(Data)], byte_size(Gz) < byte_size(Data)}.
 
 -spec folder(module(), file()) -> kylix_template:files().
 folder(M, Dir) ->
