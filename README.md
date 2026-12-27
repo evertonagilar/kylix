@@ -284,6 +284,7 @@ Para desfazer, apague os cinco links de `~/.local/bin` e o link `~/.local/lib/er
 | :--- | :--- |
 | [A linguagem `.ks`](docs/SINTAX_SUGAR.md) | [Manual de arquitetura](docs/ARQUITETURA.md) |
 | [Sites com `kylix_flash`](docs/FLASH.md) | [Desenvolver o Kylix](docs/DESENVOLVIMENTO.md) |
+| [Templates, na linguagem do Jinja](docs/TEMPLATES.md) | |
 | [Controladores com `kylix_reconcile`](docs/RECONCILE.md) | |
 | [Programas isolados com `kylix_plan`](docs/PLANO.md) | |
 | [Avisos de arquivos com `kylix_events`](docs/EVENTOS.md) | |
