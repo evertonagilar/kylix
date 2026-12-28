@@ -1,5 +1,22 @@
-# Artefatos
+# Artefatos do branding Kylix
 
-Cada projeto contém signature (PNG original recortado, JPEG, WebP e ampliações WebP), vector (SVG com caminhos reais, sem raster), transparent (PNG RGBA), icons (SVG, PNG e ICO multirresolução), social (GitHub preview). A referência original conjunta permanece intacta. As ampliações 1024/2048/4096 não acrescentam detalhe nativo. Os vetores não reproduzem exatamente a textura ou tipografia da arte original; são alternativas funcionais ainda não aprovadas. A imagem kit-preview é apenas ilustração conceitual. Não contém arquivos editáveis de slides. Templates HTML/Markdown e CSS são fornecidos separadamente. Não há validação jurídica de marcas nem teste de interface em produção.
+## Vetores canônicos
 
-Importar na raiz do checkout identidade_visual, revisar git diff e adicionar docs/branding. Não substituir a main automaticamente.
+- `identity/symbol.svg` — símbolo institucional, cópia exata da referência aprovada.
+- `identity/symbol-mono-dark.svg`, `identity/symbol-mono-light.svg`, `identity/symbol-on-dark.svg` — apenas substituição de cores.
+- `identity/logo-horizontal.svg` — marca mais nome institucional.
+- `{kylix,kaptain,klink,kproxy,kcenter}/vector/` — aplicação do mesmo monograma a cada produto.
+- `reference/kcenter-overview-logo-preview.svg` — demonstração, não alteração do KCenter.
+
+## PNG/ICO
+
+A fonte de verdade é vetorial. Executar o gerador reprodutível:
+
+```bash
+python -m pip install cairosvg Pillow
+python docs/branding/tools/export_assets.py
+```
+
+O gerador produzirá para cada produto PNGs RGBA de 16, 24, 32, 48, 64, 128, 192, 256 e 512 pixels em `icons/`, `apple-touch-icon.png` (180 px), `favicon.ico` multirresolução e arquivo `social/github-preview.png` com marca sobre fundo claro. Não rasterizar antecipadamente a referência ou alterar o arquivo mestre. O gerador é idempotente.
+
+Os rasterizados da versão anterior foram removidos dos caminhos ativos; estão recuperáveis no histórico Git, sem duplicação desnecessária.
