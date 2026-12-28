@@ -415,6 +415,16 @@ test-string: vm ## kylix_string
 	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"kylix_string_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -s kylix_string_test run
 
+.PHONY: bench-string
+bench-string: vm ## Benchmark de kylix_string (Kylix VM Rust vs Erlang oficial)
+	@mkdir -p build/bench/other
+	./build/otp/bin/kylix erl -o build/bench test/kylix_string_bench.ks
+	./build/otp/bin/erlc -o build/bench build/bench/kylix_string_bench.erl
+	@$(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir, "build/bench/other"}]) || F <- ["build/otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "build/bench/kylix_string_bench.erl"]], halt().'
+	@$(OTHER) -noinput -pa build/bench/other -eval 'kylix_string_bench:run("build/bench/otp29.bench"), halt().'
+	@./build/otp/bin/erl -noinput -pa build/bench -eval 'kylix_string_bench:run("build/bench/kylix_rust.bench"), halt().'
+	@$(OTHER) -noinput -pa build/bench/other -eval 'kylix_string_bench:table(["build/bench/otp29.bench", "build/bench/kylix_rust.bench"]), halt().'
+
 .PHONY: test-service
 test-service: vm ## kylix_service
 	@mkdir -p build/test build/test/other

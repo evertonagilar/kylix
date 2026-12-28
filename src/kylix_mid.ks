@@ -3022,7 +3022,7 @@ refuted_name(M, Name, Args, T, #{depth := D} = C) ->
     end.
 
 -spec erl_pp_type(form()) -> iodata().
-erl_pp_type(T) -> string:trim(string:slice(string:replace(unicode:characters_to_list(erl_pp:attribute({attribute, 0, type, {t, T, []}})), "\n", " ", all), byte_size("-type t() :: ")), trailing, " .\n").
+erl_pp_type(T) -> string:trim(string:slice(string:replace(unicode:characters_to_list(erl_pp:attribute({attribute, 0, type, {t, T, []}})), "\n", " ", all), byte_size("-type t() :: ")), trailing, [$ , $., $\n]).
 
 %% The parts of a tuple of Size: of a record they are after its name.
 -spec refuted_parts([{term(), form()}], t(), Size :: arity(), context()) -> refuted().
@@ -3288,13 +3288,13 @@ builtin(Name, []) ->
         node -> erl_types:t_atom();
         non_neg_integer -> erl_types:t_non_neg_integer();
         nonempty_list -> erl_types:t_nonempty_list();
-        nonempty_string -> erl_types:t_nonempty_charlist();
+        nonempty_string -> erl_types:t_nonempty_string();
         number -> erl_types:t_number();
         pid -> erl_types:t_pid();
         port -> erl_types:t_port();
         pos_integer -> erl_types:t_pos_integer();
         reference -> erl_types:t_reference();
-        string -> erl_types:t_charlist();
+        string -> erl_types:t_string();
         timeout -> erl_types:t_timeout();
         tuple -> erl_types:t_tuple();
         arity -> erl_types:t_byte();

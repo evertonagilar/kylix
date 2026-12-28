@@ -282,6 +282,11 @@ pub fn try_bif(
         "kylix_helper" => match (f, args) {
             ("list", []) => Some(Ok(helpers(vm))),
             ("json", [Term::Bin(b)]) => { let ok = is_json(b); Some(Ok(b_atom(vm, ok))) }
+            ("is_utf8", [Term::Bin(b)]) => {
+                let ok = b.bit_len() % 8 == 0 && std::str::from_utf8(&b.aligned()).is_ok();
+                Some(Ok(b_atom(vm, ok)))
+            }
+            ("is_utf8", [_]) => Some(Ok(b_atom(vm, false))),
             ("use", [Term::Atom(m)]) => {
                 let ok = Term::Atom(vm.intern("ok"));
                 Some(Ok(vm.use_helper(*m).map_or_else(|e| helper_error(vm, e), |_| ok)))
@@ -628,6 +633,11 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
         ("atomics", "add", 3) | ("counters", "add", 3) => |vm, _, a| bif_atomics(vm, "atomics", "add", a)?.ok(),
         ("atomics", "add_get", 3) => |vm, _, a| bif_atomics(vm, "atomics", "add_get", a)?.ok(),
         ("atomics", "put", 3) | ("counters", "put", 3) => |vm, _, a| bif_atomics(vm, "atomics", "put", a)?.ok(),
+        ("kylix_helper", "is_utf8", 1) => |vm, _, a| match &a[0] {
+            Term::Bin(b) if b.bit_len() <= (1 << 20) * 8 => Some(b_atom(vm, b.bit_len() % 8 == 0 && std::str::from_utf8(&b.aligned()).is_ok())),
+            Term::Bin(_) => None,
+            _ => Some(b_atom(vm, false)),
+        },
         _ => return plain(module, function, arity),
     };
     Some(bif)
@@ -708,9 +718,353 @@ pub fn quick(module: &str, function: &str, arity: usize) -> Option<Direct> {
             flat(&a[0], &mut out, 100)?;
             Some(Term::list(out))
         },
+        ("kylix_string", "length", 1) => |_, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let s = std::str::from_utf8(&bytes).ok()?;
+            Some(Term::Int(kstr_cp_count(s) as i64))
+        },
+        ("kylix_string", "is_blank", 1) => |vm, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let start = kstr_trim_start_idx(&bytes)?;
+            Some(b_atom(vm, start == bytes.len()))
+        },
+        ("kylix_string", "char_at", 2) => |vm, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let Term::Int(i) = a[1] else { return None };
+            if i < 0 { return Some(Term::Atom(vm.intern("undefined"))); }
+            let s = std::str::from_utf8(&bytes).ok()?;
+            let idx = i as usize;
+            if s.is_ascii() {
+                if idx < bytes.len() { Some(Term::Bin(BinVal::copy(&bytes[idx..idx + 1]))) } else { Some(Term::Atom(vm.intern("undefined"))) }
+            } else {
+                match s.chars().nth(idx) {
+                    Some(c) => { let mut buf = [0u8; 4]; Some(Term::Bin(BinVal::copy(c.encode_utf8(&mut buf).as_bytes()))) }
+                    None => Some(Term::Atom(vm.intern("undefined"))),
+                }
+            }
+        },
+        ("kylix_string", "contains", 2) => |vm, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            match &a[1] {
+                Term::Bin(_) => {
+                    let (_, sub) = kstr_bin(&a[1], TEXT)?;
+                    Some(b_atom(vm, sub.is_empty() || kstr_find(&bytes, &sub).is_some()))
+                }
+                Term::Int(c @ 0..=0x10FFFF) => {
+                    let ch = char::from_u32(*c as u32)?;
+                    let mut buf = [0u8; 4];
+                    let pat = ch.encode_utf8(&mut buf).as_bytes();
+                    Some(b_atom(vm, kstr_find(&bytes, pat).is_some()))
+                }
+                _ => None,
+            }
+        },
+        ("kylix_string", "starts_with", 2) => |vm, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let (_, pat) = kstr_bin(&a[1], TEXT)?;
+            Some(b_atom(vm, bytes.starts_with(&pat)))
+        },
+        ("kylix_string", "ends_with", 2) => |vm, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let (_, pat) = kstr_bin(&a[1], TEXT)?;
+            Some(b_atom(vm, bytes.ends_with(&pat)))
+        },
+        ("kylix_string", "index_of", 2) => |vm, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let (_, sub) = kstr_bin(&a[1], TEXT)?;
+            if sub.is_empty() { return Some(Term::Int(0)); }
+            match kstr_find(&bytes, &sub) {
+                Some(pos) => {
+                    let prefix = std::str::from_utf8(&bytes[..pos]).ok()?;
+                    Some(Term::Int(kstr_cp_count(prefix) as i64))
+                }
+                None => Some(Term::Atom(vm.intern("undefined"))),
+            }
+        },
+        ("kylix_string", "last_index_of", 2) => |vm, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let (_, sub) = kstr_bin(&a[1], TEXT)?;
+            if sub.is_empty() {
+                let s = std::str::from_utf8(&bytes).ok()?;
+                return Some(Term::Int(kstr_cp_count(s) as i64));
+            }
+            match kstr_rfind(&bytes, &sub) {
+                Some(pos) => {
+                    let prefix = std::str::from_utf8(&bytes[..pos]).ok()?;
+                    Some(Term::Int(kstr_cp_count(prefix) as i64))
+                }
+                None => Some(Term::Atom(vm.intern("undefined"))),
+            }
+        },
+        ("kylix_string", "trim", 1) => |_, _, a| {
+            let (b, bytes) = kstr_bin(&a[0], TEXT)?;
+            let start = kstr_trim_start_idx(&bytes)?;
+            let end = kstr_trim_end_idx(&bytes, start)?;
+            Some(kstr_slice(b, &bytes, start, end))
+        },
+        ("kylix_string", "trim_start", 1) => |_, _, a| {
+            let (b, bytes) = kstr_bin(&a[0], TEXT)?;
+            let start = kstr_trim_start_idx(&bytes)?;
+            Some(kstr_slice(b, &bytes, start, bytes.len()))
+        },
+        ("kylix_string", "trim_end", 1) => |_, _, a| {
+            let (b, bytes) = kstr_bin(&a[0], TEXT)?;
+            let end = kstr_trim_end_idx(&bytes, 0)?;
+            Some(kstr_slice(b, &bytes, 0, end))
+        },
+        ("kylix_string", "substring", 2) => |_, _, a| {
+            let (b, bytes) = kstr_bin(&a[0], TEXT)?;
+            let Term::Int(start) = a[1] else { return None };
+            let s = std::str::from_utf8(&bytes).ok()?;
+            let off = kstr_cp_byte_offset(s, start.max(0) as usize);
+            Some(kstr_slice(b, &bytes, off, s.len()))
+        },
+        ("kylix_string", "substring", 3) => |_, _, a| {
+            let (b, bytes) = kstr_bin(&a[0], TEXT)?;
+            let (Term::Int(start), Term::Int(end)) = (&a[1], &a[2]) else { return None };
+            let s = std::str::from_utf8(&bytes).ok()?;
+            let s0 = (*start).max(0) as usize;
+            if *end <= (*start).max(0) { return Some(Term::Bin(BinVal::copy(&[]))); }
+            let e0 = *end as usize;
+            let (bs, be) = if s.is_ascii() {
+                (s0.min(s.len()), e0.min(s.len()))
+            } else {
+                let mut bs = s.len();
+                let mut be = s.len();
+                for (ci, (bi, _)) in s.char_indices().enumerate() {
+                    if ci == s0 { bs = bi; }
+                    if ci == e0 { be = bi; break; }
+                }
+                (bs, be)
+            };
+            Some(kstr_slice(b, &bytes, bs, be))
+        },
+        ("kylix_string", "take", 2) => |_, _, a| {
+            let (b, bytes) = kstr_bin(&a[0], TEXT)?;
+            let Term::Int(n) = a[1] else { return None };
+            if n <= 0 { return Some(Term::Bin(BinVal::copy(&[]))); }
+            let s = std::str::from_utf8(&bytes).ok()?;
+            let end = kstr_cp_byte_offset(s, n as usize);
+            Some(kstr_slice(b, &bytes, 0, end))
+        },
+        ("kylix_string", "drop", 2) => |_, _, a| {
+            let (b, bytes) = kstr_bin(&a[0], TEXT)?;
+            let Term::Int(n) = a[1] else { return None };
+            if n <= 0 { return Some(take(&mut a[0])); }
+            let s = std::str::from_utf8(&bytes).ok()?;
+            let start = kstr_cp_byte_offset(s, n as usize);
+            Some(kstr_slice(b, &bytes, start, s.len()))
+        },
+        ("kylix_string", "first", 1) => |vm, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let s = std::str::from_utf8(&bytes).ok()?;
+            match s.chars().next() {
+                Some(c) => { let mut buf = [0u8; 4]; Some(Term::Bin(BinVal::copy(c.encode_utf8(&mut buf).as_bytes()))) }
+                None => Some(Term::Atom(vm.intern("undefined"))),
+            }
+        },
+        ("kylix_string", "last", 1) => |vm, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let s = std::str::from_utf8(&bytes).ok()?;
+            match s.chars().next_back() {
+                Some(c) => { let mut buf = [0u8; 4]; Some(Term::Bin(BinVal::copy(c.encode_utf8(&mut buf).as_bytes()))) }
+                None => Some(Term::Atom(vm.intern("undefined"))),
+            }
+        },
+        ("kylix_string", "tail", 1) => |_, _, a| {
+            let (b, bytes) = kstr_bin(&a[0], TEXT)?;
+            let s = std::str::from_utf8(&bytes).ok()?;
+            match s.chars().next() {
+                Some(c) => Some(kstr_slice(b, &bytes, c.len_utf8(), s.len())),
+                None => Some(Term::Bin(BinVal::copy(&[]))),
+            }
+        },
+        ("kylix_string", "upper", 1) => |_, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            if !bytes.is_ascii() { return None; }
+            Some(Term::Bin(BinVal::from_bytes(bytes.to_ascii_uppercase())))
+        },
+        ("kylix_string", "lower", 1) => |_, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            if !bytes.is_ascii() { return None; }
+            Some(Term::Bin(BinVal::from_bytes(bytes.to_ascii_lowercase())))
+        },
+        ("kylix_string", "reverse", 1) => |_, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            if bytes.is_ascii() {
+                let mut out = bytes.to_vec();
+                out.reverse();
+                Some(Term::Bin(BinVal::from_bytes(out)))
+            } else {
+                let s = std::str::from_utf8(&bytes).ok()?;
+                let mut out = Vec::with_capacity(bytes.len());
+                let mut buf = [0u8; 4];
+                for c in s.chars().rev() { out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes()); }
+                Some(Term::Bin(BinVal::from_bytes(out)))
+            }
+        },
+        ("kylix_string", "replace", 3) | ("kylix_string", "replace_all", 3) => |_, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let (_, pat) = kstr_bin(&a[1], TEXT)?;
+            let (_, rep) = kstr_bin(&a[2], TEXT)?;
+            if pat.is_empty() { return Some(take(&mut a[0])); }
+            let s = std::str::from_utf8(&bytes).ok()?;
+            let pat_s = std::str::from_utf8(&pat).ok()?;
+            let rep_s = std::str::from_utf8(&rep).ok()?;
+            Some(Term::Bin(BinVal::from_bytes(s.replace(pat_s, rep_s).into_bytes())))
+        },
+        ("kylix_string", "replace_first", 3) => |_, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let (_, pat) = kstr_bin(&a[1], TEXT)?;
+            let (_, rep) = kstr_bin(&a[2], TEXT)?;
+            if pat.is_empty() { return Some(take(&mut a[0])); }
+            let s = std::str::from_utf8(&bytes).ok()?;
+            let pat_s = std::str::from_utf8(&pat).ok()?;
+            let rep_s = std::str::from_utf8(&rep).ok()?;
+            Some(Term::Bin(BinVal::from_bytes(s.replacen(pat_s, rep_s, 1).into_bytes())))
+        },
+        ("kylix_string", "lines", 1) => |_, _, a| {
+            let (b, bytes) = kstr_bin(&a[0], TEXT)?;
+            if bytes.is_empty() { return Some(Term::Nil); }
+            let mut parts = Vec::new();
+            let mut pos = 0;
+            let len = bytes.len();
+            while pos < len {
+                let mut end = pos;
+                while end < len && bytes[end] != b'\n' && bytes[end] != b'\r' { end += 1; }
+                parts.push(kstr_slice(b, &bytes, pos, end));
+                if end < len {
+                    if bytes[end] == b'\r' && end + 1 < len && bytes[end + 1] == b'\n' { pos = end + 2; } else { pos = end + 1; }
+                } else {
+                    break;
+                }
+            }
+            Some(Term::list(parts))
+        },
+        ("kylix_string", "words", 1) => |_, _, a| {
+            let (b, bytes) = kstr_bin(&a[0], TEXT)?;
+            let s = std::str::from_utf8(&bytes).ok()?;
+            let base = s.as_ptr() as usize;
+            let parts: Vec<Term> = s.split_whitespace().map(|w| {
+                let st = w.as_ptr() as usize - base;
+                kstr_slice(b, &bytes, st, st + w.len())
+            }).collect();
+            Some(Term::list(parts))
+        },
+        ("kylix_string", "count", 2) => |_, _, a| {
+            let (_, bytes) = kstr_bin(&a[0], TEXT)?;
+            let (_, sub) = kstr_bin(&a[1], TEXT)?;
+            if sub.is_empty() { return Some(Term::Int(0)); }
+            let mut count = 0i64;
+            let mut pos = 0;
+            while let Some(rel) = kstr_find(&bytes[pos..], &sub) {
+                count += 1;
+                pos += rel + sub.len();
+            }
+            Some(Term::Int(count))
+        },
         _ => return None,
     };
     Some(bif)
+}
+
+#[inline]
+fn kstr_bin<'a>(t: &'a Term, max_bytes: usize) -> Option<(&'a BinVal, std::borrow::Cow<'a, [u8]>)> {
+    let Term::Bin(b) = t else { return None };
+    if b.bit_len() % 8 != 0 || b.bit_len() > max_bytes * 8 { return None; }
+    Some((b, b.aligned()))
+}
+
+#[inline]
+fn kstr_slice(b: &BinVal, bytes: &[u8], start: usize, end: usize) -> Term {
+    let len = end - start;
+    if len == 0 { return Term::Bin(BinVal::copy(&[])); }
+    if b.is_byte_aligned() && !(bytes.len() > 4096 && len * 4 < bytes.len()) {
+        Term::Bin(b.part(start * 8, len * 8))
+    } else {
+        Term::Bin(BinVal::copy(&bytes[start..end]))
+    }
+}
+
+#[inline]
+fn kstr_cp_count(s: &str) -> usize {
+    if s.is_ascii() { s.len() } else { s.as_bytes().iter().filter(|&&c| (c & 0xC0) != 0x80).count() }
+}
+
+#[inline]
+fn kstr_cp_byte_offset(s: &str, cp_idx: usize) -> usize {
+    if s.is_ascii() { cp_idx.min(s.len()) } else { s.char_indices().nth(cp_idx).map_or(s.len(), |(i, _)| i) }
+}
+
+#[inline]
+fn kstr_find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let nlen = needle.len();
+    if nlen == 0 { return Some(0); }
+    if nlen > haystack.len() { return None; }
+    let first = needle[0];
+    let mut i = 0;
+    let limit = haystack.len() - nlen;
+    while i <= limit {
+        let Some(rel) = haystack[i..=limit].iter().position(|&b| b == first) else { return None };
+        let pos = i + rel;
+        if &haystack[pos..pos + nlen] == needle { return Some(pos); }
+        i = pos + 1;
+    }
+    None
+}
+
+#[inline]
+fn kstr_rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let nlen = needle.len();
+    if nlen == 0 { return Some(haystack.len()); }
+    if nlen > haystack.len() { return None; }
+    let first = needle[0];
+    let mut end = haystack.len() - nlen + 1;
+    while end > 0 {
+        let Some(pos) = haystack[..end].iter().rposition(|&b| b == first) else { return None };
+        if &haystack[pos..pos + nlen] == needle { return Some(pos); }
+        end = pos;
+    }
+    None
+}
+
+#[inline]
+fn kstr_trim_start_idx(bytes: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            if matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') { i += 1; continue; }
+            return Some(i);
+        }
+        let end = (i + 4).min(bytes.len());
+        let s = match std::str::from_utf8(&bytes[i..end]) {
+            Ok(s) => s,
+            Err(e) if e.valid_up_to() > 0 => std::str::from_utf8(&bytes[i..i + e.valid_up_to()]).ok()?,
+            Err(_) => return None,
+        };
+        let c = s.chars().next()?;
+        if c.is_whitespace() { i += c.len_utf8(); } else { return Some(i); }
+    }
+    Some(i)
+}
+
+#[inline]
+fn kstr_trim_end_idx(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut end = bytes.len();
+    while end > start {
+        let b = bytes[end - 1];
+        if b < 0x80 {
+            if matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') { end -= 1; continue; }
+            return Some(end);
+        }
+        let mut s_idx = end - 1;
+        while s_idx > start && (bytes[s_idx] & 0xC0) == 0x80 { s_idx -= 1; }
+        let s = std::str::from_utf8(&bytes[s_idx..end]).ok()?;
+        let c = s.chars().next()?;
+        if c.is_whitespace() { end = s_idx; } else { return Some(end); }
+    }
+    Some(end)
 }
 
 // ============================================================================
@@ -8730,7 +9084,7 @@ pub mod otp_native {
                 | ("unregister", 2)
                 | ("whereis", 0)
                 | ("xregs_count", 1)),
-            "kylix_helper" => matches!((function, arity), ("list", 0) | ("use" | "drop" | "json", 1)),
+            "kylix_helper" => matches!((function, arity), ("list", 0) | ("use" | "drop" | "json" | "is_utf8", 1)),
             "gen_tcp" => matches!((function, arity), ("relay", 2)),
             "error_logger" => matches!((function, arity),
                 ("warning_map", 0)),
