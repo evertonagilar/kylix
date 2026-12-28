@@ -36,6 +36,7 @@ run(Wanted) ->
         {supervisor_otp, fun test_supervisor_otp/0},
         {mnesia_matchspec, fun test_mnesia_matchspec/0},
         {gen_tcp_loopback, fun test_gen_tcp_loopback/0},
+        {gen_tcp_half_closed, fun test_gen_tcp_half_closed/0},
         {regex_crypto_base64, fun test_regex_crypto_base64/0},
         {format_term_json, fun test_format_term_json/0},
         {map_update_aliasing, fun test_map_update_aliasing/0},
@@ -751,6 +752,22 @@ test_mnesia_matchspec() ->
     1 = ets:update_counter(T, hits, {2, 1}, {hits, 0}),
     4 = ets:update_counter(T, hits, {2, 3}, {hits, 0}),
     [{hits, 4}] = ets:lookup(T, hits),
+    ok.
+
+%% The other side ended what it sends: with exit_on_close false this is said once, whatever becomes of `active` after it, and
+%% what goes out still does.
+test_gen_tcp_half_closed() ->
+    Told = fun Told() -> receive M -> [element(1, M) | Told()] after 40 -> [] end end,
+    [begin
+        {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}, {exit_on_close, false}]), {ok, Port} = inet:port(L),
+        {ok, C} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]), {ok, S} = gen_tcp:accept(L),
+        ok = inet:setopts(S, [{active, First}]), ok = gen_tcp:shutdown(C, write),
+        Want = {First, Then, [tcp_closed || First =/= false], [tcp_closed || First =:= false], {error, einval}, {error, closed}, ok, {ok, <<"late">>}},
+        One = Told(), ok = inet:setopts(S, [{active, Then}]), Two = Told(), Active = gen_tcp:recv(S, 0, 50),
+        ok = inet:setopts(S, [{active, false}]),
+        Want = {First, Then, One, Two, Active, gen_tcp:recv(S, 0, 50), gen_tcp:send(S, <<"late">>), gen_tcp:recv(C, 0, 1000)},
+        [gen_tcp:close(X) || X <- [S, C, L]]
+    end || First <- [false, once, true, 3], Then <- [once, true]],
     ok.
 
 %% --- 18. Non-blocking gen_tcp / inet loopback ---

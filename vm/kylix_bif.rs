@@ -9081,7 +9081,7 @@ pub mod inet_drv {
         node: Option<AtomId>,
         kind: Kind, program: Option<Program>, name: String, owner: u64, links: Vec<u64>, monitors: Vec<(u64, u64)>,
         fd: Option<OwnedFd>, netns: Option<CString>, family: u8, opts: Opts,
-        bound: bool, listening: bool, connected: bool, read_closed: bool, write_failed: bool, relaying: bool, shut: Option<c_int>,
+        bound: bool, listening: bool, connected: bool, read_closed: bool, close_told: bool, write_failed: bool, relaying: bool, shut: Option<c_int>,
         connect: Option<Connect>, requests: VecDeque<Request>, senders: VecDeque<Sender>, sendfile: Option<SendFile>, empty_subs: Vec<u64>,
         ram_file: Option<RamFile>, input: Vec<u8>, headers: bool, output: VecDeque<u8>, received: Stats, sent: Stats, seq: u16,
     }
@@ -9096,7 +9096,7 @@ pub mod inet_drv {
                     delay_send: false, packet_size: 0, buffer: 9216, read_packets: 5, show_reset: false, delimiter: 10,
                     read_ahead: true, non_block_send: false, debug: false,
                 },
-                bound: false, listening: false, connected: false, read_closed: false, write_failed: false, relaying: false, shut: None,
+                bound: false, listening: false, connected: false, read_closed: false, close_told: false, write_failed: false, relaying: false, shut: None,
                 connect: None, requests: VecDeque::new(), senders: VecDeque::new(), sendfile: None, empty_subs: vec![],
                 ram_file: None, input: vec![], headers: false, output: VecDeque::new(), received: Stats::default(), sent: Stats::default(), seq: 0,
             }
@@ -10223,7 +10223,7 @@ pub mod inet_drv {
                 42 if tcp => {
                     if s.relaying { return Err("ebusy"); }
                     let (time, n) = (be32(b).ok_or("einval")?, be32(b.get(4..).unwrap_or(&[])).ok_or("einval")? as usize);
-                    if s.read_closed && s.fd.is_some() { return Err("closed"); }
+                    if s.read_closed && s.fd.is_some() { return Err(if s.opts.active == Active::Passive { "closed" } else { "einval" }); }
                     if !s.connected || s.fd.is_none() { return Err("enotconn"); }
                     if s.opts.active != Active::Passive || s.opts.packet != Packet::Raw && n != 0 { return Err("einval"); }
                     if n > MAX_PACKET { return Err("enomem"); }
@@ -10396,6 +10396,7 @@ pub mod inet_drv {
                 for r in requests { self.inet_async(id, r.pid, r.seq, error.clone()); }
                 return;
             }
+            s.close_told = true;
             if let Some(e) = reason { let e = self.atom(e); self.port_msg(owner, "tcp_error", id, vec![e]); }
             self.port_msg(owner, "tcp_closed", id, vec![]);
             if exit { self.driver_exit(id); }
@@ -10482,9 +10483,9 @@ pub mod inet_drv {
             while let Some(s) = self.sockets.get_mut(&id) {
                 if s.kind != Kind::Tcp || s.listening { return; }
                 let active = s.opts.active != Active::Passive;
-                if active && s.read_closed && s.connected {
-                    // The peer closed while the socket was passive.
-                    s.connected = false;
+                if active && s.read_closed && s.connected && !s.close_told {
+                    // The peer closed while the socket was passive. It is said once, and what goes out still does.
+                    s.close_told = true;
                     let (owner, exit) = (s.owner, s.opts.exit_on_close);
                     self.port_msg(owner, "tcp_closed", id, vec![]);
                     if exit { self.driver_exit(id); }
