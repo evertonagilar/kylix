@@ -1,19 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
-  <title id="title">Kylix corporate K — geometric monogram study</title>
-  <desc id="desc">A bold charcoal K with a crimson rising upper arm, framed by independent asymmetric angular charcoal sections. Transparent background. Provisional vector reconstruction of concept three, not a pixel-perfect trace of the original generated raster.</desc>
-  <!-- Brand tokens: crimson #A91B32, charcoal #24282C. No raster, gradients or external resources. -->
-  <g fill="#24282C">
-    <!-- Upper-left angular frame: deliberately open, not a closed shield -->
-    <path d="M119 310 Q119 278 146 260 L439 62 Q451 54 463 62 L565 123 L246 341 Q229 353 229 371 L229 665 L119 755 Z"/>
-    <!-- Inner-left lower fold and triangular negative space -->
-    <path d="M259 410 L374 331 L374 677 L573 873 L516 922 Q503 932 490 923 L176 772 L259 707 Z"/>
-    <!-- Central K: powerful straight vertical spine and lower diagonal -->
-    <path d="M373 389 L476 318 L476 614 L693 810 L609 890 L476 768 L476 900 L373 846 Z"/>
-    <!-- Main descending stroke: a broad independent geometric arm -->
-    <path d="M478 478 L570 478 Q588 478 604 496 L812 715 L731 801 L506 566 L478 566 Z"/>
-    <!-- Right-hand outer frame detached from the monogram -->
-    <path d="M848 363 L941 286 L941 740 Q941 760 925 773 L870 818 L848 796 Z"/>
-  </g>
-  <!-- Crimson ascending arm is the signature detail -->
-  <path fill="#A91B32" d="M476 432 L677 237 Q694 220 720 220 L931 220 L709 429 Q697 441 677 441 L476 441 Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" role="img" aria-labelledby="title desc"><title id="title">Kylix institutional K monogram</title><desc id="desc">Vector trace of third selected logo image, charcoal open angular frame and K with crimson diagonal upper stroke. Proportions derived from image, not a new redesign.</desc>
+<path fill="#A91B32" fill-rule="evenodd" d="M 963,355 L752,356 L734,362 L724,369 L676,415 L568,525 L518,579 L518,591 L674,591 L685,587 L852,446 Z"/>
+<path fill="#24282C" fill-rule="evenodd" d="M 987,448 L890,525 L882,533 L881,536 L882,783 L947,847 L964,838 L978,825 L983,816 L986,806 Z M 516,437 L400,514 L399,812 L314,871 L602,1052 L612,1055 L628,1055 L645,1048 L918,868 L922,864 L685,629 L677,625 L668,623 L517,623 Z M 518,654 L716,856 L519,991 L517,990 Z M 733,257 L641,203 L633,200 L626,201 L308,407 L281,426 L271,442 L267,458 L266,470 L265,805 L370,721 L370,498 L372,494 L525,393 L734,259 Z"/>
 </svg>
