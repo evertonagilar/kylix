@@ -2749,7 +2749,17 @@ member(X, Not, Y, At, Guard, Where) ->
                             Paren(Compare(X1, First) ++ lists:append([tokens([space, Or, space], At) ++ Compare(Again, I) || I <- More]));
                         false -> Negated(call(in, At, [X1, tight(level(Y, Guard, Where))]))
                     end;
-                _ when Guard -> fail(At, "in a guard, in needs what is written there: X in A..B, or X in [a, b]", []);
+                _ when Guard ->
+                    case strip(Y) of
+                        [{string, _, []}] -> tokens([Not], At);
+                        [{string, _, Str}] ->
+                            {Same, Or} = Not ? {'=/=', 'andalso'} : {'=:=', 'orelse'},
+                            Cs = lists:usort(Str),
+                            Compare = fun(V, C) -> V ++ tokens([space, Same, space], At) ++ [{raw, ["<<", io_lib:write_string([C]), "/utf8>>"]}] end,
+                            [First | More] = Cs,
+                            Paren(Compare(X1, First) ++ lists:append([tokens([space, Or, space], At) ++ Compare(Again, C) || C <- More]));
+                        _ -> fail(At, "in a guard, in needs what is written there: X in A..B, or X in [a, b]", [])
+                    end;
                 _ -> Negated(call(in, At, [X1, tight(level(Y, Guard, Where))]))
             end
     end.
@@ -3324,7 +3334,7 @@ walk_function(Form, S = #{specs := Specs}) ->
     case Rest of
         [{atom, _, F}, {group, {'(', _}, Args, _} | _] ->
             Arity = count(Args),
-            ArgTypes = case maps:find({F, Arity}, Specs) of
+            ArgTypes0 = case maps:find({F, Arity}, Specs) of
                 {ok, {Ts, _}} -> Ts;
                 error ->
                     case maps:find({base_fun_name(F), Arity}, Specs) of
@@ -3332,9 +3342,65 @@ walk_function(Form, S = #{specs := Specs}) ->
                         error -> lists:duplicate(Arity, any)
                     end
             end,
+            ArgTypes = infer_clause_arg_types(Rest, ArgTypes0),
             {Code, S1} = walk_clauses(Rest, ArgTypes, S),
             {[[text(E) || E <- Lead], Code], S1#{env := #{}}};
         _ -> walk(Form, S)
+    end.
+
+%% Without a -spec, infer string() for argument position I when at least one clause matches ""
+%% (empty string literal) at position I and NO clause matches [] at position I.
+-spec infer_clause_arg_types([element()], [static_type()]) -> [static_type()].
+infer_clause_arg_types(Es, ArgTypes) ->
+    Heads = collect_clause_args(Es),
+    [case T of
+        any ->
+            Col = [lists:nth(I, Ps) || Ps <- Heads, length(Ps) >= I],
+            HasStr = lists:any(fun is_empty_str_pat/1, Col),
+            HasNil = lists:any(fun is_nil_pat/1, Col),
+            HasStr andalso not HasNil ? string : any;
+        _ -> T
+    end || {I, T} <- lists:enumerate(ArgTypes)].
+
+-spec collect_clause_args([element()]) -> [[[element()]]].
+collect_clause_args([]) -> [];
+collect_clause_args(Es) ->
+    case lists:splitwith(E -> element(1, E) !== '->', Es) of
+        {Head, [_ | T]} ->
+            {_, Rest} = lists:splitwith(E -> element(1, E) !== ';' andalso element(1, E) !== dot, T),
+            Ps = case skip(Head) of
+                [{atom, _, _}, {group, {'(', _}, Args, _} | _] -> commas(Args, []);
+                [{var, _, _}, {group, {'(', _}, Args, _} | _] -> commas(Args, []);
+                [{group, {'(', _}, Args, _} | _] -> commas(Args, []);
+                _ -> []
+            end,
+            Next = case Rest of [_ | More] -> collect_clause_args(More); [] -> [] end,
+            Ps === [] ? Next : [Ps | Next];
+        _ -> []
+    end.
+
+-spec is_empty_str_pat([element()]) -> boolean().
+is_empty_str_pat(Pat) ->
+    case strip(Pat) of
+        [{string, _, []}] -> true;
+        [{group, {'(', _}, Inside, _}] -> is_empty_str_pat(Inside);
+        Es ->
+            case split_top_match(Es, []) of
+                {L, R} -> is_empty_str_pat(L) orelse is_empty_str_pat(R);
+                none -> false
+            end
+    end.
+
+-spec is_nil_pat([element()]) -> boolean().
+is_nil_pat(Pat) ->
+    case strip(Pat) of
+        [{group, {'[', _}, Inside, _}] -> skip(Inside) === [];
+        [{group, {'(', _}, Inside, _}] -> is_nil_pat(Inside);
+        Es ->
+            case split_top_match(Es, []) of
+                {L, R} -> is_nil_pat(L) orelse is_nil_pat(R);
+                none -> false
+            end
     end.
 
 -spec walk_clauses([element()], [static_type()], state()) -> {code(), state()}.
@@ -3343,19 +3409,263 @@ walk_clauses(Es, ArgTypes, S) ->
     case lists:splitwith(E -> element(1, E) !== '->', Es) of
         {Head, [Arrow | T]} ->
             {Body, Rest} = lists:splitwith(E -> element(1, E) !== ';' andalso element(1, E) !== dot, T),
-            Env = clause_env(Head, ArgTypes, #{}),
-            SHead0 = S#{env := Env},
-            {HeadCode, SHead1} = walk(Head, SHead0),
+            Env = clause_env(Head, ArgTypes, map_get(env, S)),
+            {Head1, Bindings, S0} = rewrite_head(Head, ArgTypes, S),
+            {Head2, BodyPre} = apply_cp_bindings(Head1, Bindings, map_get(env, S)),
+            SHead0 = S0#{env := Env},
+            {HeadCode, SHead1} = walk(Head2, SHead0),
             {BodyCode, SBody1} = walk_body(Body, SHead1),
             case Rest of
                 [Sep | More] ->
-                    {RestCode, SRest} = walk_clauses(More, ArgTypes, SBody1#{env := #{}}),
-                    {[HeadCode, text(Arrow), BodyCode, text(Sep), RestCode], SRest};
+                    {RestCode, SRest} = walk_clauses(More, ArgTypes, SBody1#{env := map_get(env, S)}),
+                    {[HeadCode, text(Arrow), BodyPre, BodyCode, text(Sep), RestCode], SRest};
                 [] ->
-                    {[HeadCode, text(Arrow), BodyCode], SBody1#{env := #{}}}
+                    {[HeadCode, text(Arrow), BodyPre, BodyCode], SBody1#{env := map_get(env, S)}}
             end;
         _ -> walk(Es, S)
     end.
+
+-spec rewrite_head([element()], [static_type()], state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_head(Head, ArgTypes, S) ->
+    {Lead, Rest} = lists:splitwith(fun is_space/1, Head),
+    case Rest of
+        [{atom, _, _} = Name, {group, {'(', _} = Open, Args, Close} | After] ->
+            {Args1, Bindings, S1} = rewrite_arg_list(Args, ArgTypes, S),
+            {Lead ++ [Name, {group, Open, Args1, Close} | After], Bindings, S1};
+        [{group, {'(', _} = Open, Args, Close} | After] ->
+            {Args1, Bindings, S1} = rewrite_arg_list(Args, ArgTypes, S),
+            {Lead ++ [{group, Open, Args1, Close} | After], Bindings, S1};
+        _ -> {Head, [], S}
+    end.
+
+-spec rewrite_arg_list([element()], [static_type()], state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_arg_list(Args, ArgTypes, S) ->
+    Pats = commas(Args, []),
+    case length(Pats) === length(ArgTypes) of
+        true ->
+            Comma = case lists:keyfind(',', 1, Args) of false -> token(',', {1, 1}); C -> C end,
+            {Rewritten, {Bindings, S1}} = lists:mapfoldl(fun({P, T}, {Bs, Sx}) ->
+                {P1, B1, Sy} = rewrite_pat(P, T, Sx),
+                {P1, {Bs ++ B1, Sy}}
+            end, {[], S}, lists:zip(Pats, ArgTypes)),
+            {lists:append(lists:join([Comma], Rewritten)), Bindings, S1};
+        false -> {Args, [], S}
+    end.
+
+%% Lower string sequence patterns ([H | T], [A, B | T], [A, B]) when T === string,
+%% and always lower string prefix patterns ("pre" ++ Rest) in any pattern position.
+%% Variable heads bind a 1-codepoint UTF-8 string via <<Cp/utf8>> while _ skips allocation.
+-spec rewrite_pat([element()], static_type(), state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_pat(Pat, T, S) ->
+    {Pre, Rest0} = lists:splitwith(fun is_space/1, Pat),
+    {PostRev, CoreRev} = lists:splitwith(fun is_space/1, lists:reverse(Rest0)),
+    Core = lists:reverse(CoreRev),
+    Post = lists:reverse(PostRev),
+    case Core of
+        [] -> {Pat, [], S};
+        _ ->
+            {Core1, Bs, S1} = rewrite_pat_core(Core, T, S),
+            {Pre ++ Core1 ++ Post, Bs, S1}
+    end.
+
+-spec rewrite_pat_core([element()], static_type(), state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_pat_core([{group, {'(', _} = O, Inside, C}], T, S) ->
+    {Inside1, Bs, S1} = rewrite_pat(Inside, T, S),
+    {[{group, O, Inside1, C}], Bs, S1};
+rewrite_pat_core([{group, {'[', _}, Inside, _} = G], string, S) ->
+    case lower_str_list_pat(Inside, S) of
+        {ok, BinPat, Bs, S1} -> {BinPat, Bs, S1};
+        no -> {[G], [], S}
+    end;
+rewrite_pat_core([{group, {'{', _} = O, Inside, C}], _, S) ->
+    {Inside1, Bs, S1} = rewrite_pat_items(Inside, S),
+    {[{group, O, Inside1, C}], Bs, S1};
+rewrite_pat_core([{group, {'[', _} = O, Inside, C}], _, S) ->
+    {Inside1, Bs, S1} = rewrite_pat_list_items(Inside, S),
+    {[{group, O, Inside1, C}], Bs, S1};
+rewrite_pat_core([{'#', _} = Hash, {group, {'{', _} = O, Inside, C}], _, S) ->
+    {Inside1, Bs, S1} = rewrite_pat_map_items(Inside, S),
+    {[Hash, {group, O, Inside1, C}], Bs, S1};
+rewrite_pat_core(Es, T, S) ->
+    case split_top_match(Es, []) of
+        {L, R} ->
+            T1 = pattern_type(L, pattern_type(R, T)),
+            {L1, BsL, S1} = rewrite_pat(L, T1, S),
+            {R1, BsR, S2} = rewrite_pat(R, T1, S1),
+            {L1 ++ [token('=', place(hd(Es))) | R1], BsL ++ BsR, S2};
+        none ->
+            case lower_str_prefix_pat(Es, S) of
+                {ok, BinPat, Bs, S1} -> {BinPat, Bs, S1};
+                no -> {Es, [], S}
+            end
+    end.
+
+-spec rewrite_pat_items([element()], state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_pat_items(Inside, S) ->
+    case skip(Inside) of
+        [] -> {Inside, [], S};
+        _ ->
+            Comma = case lists:keyfind(',', 1, Inside) of false -> token(',', {1, 1}); C -> C end,
+            {Items, {Bs, S1}} = lists:mapfoldl(fun(P, {BAcc, Sx}) ->
+                {P1, B1, Sy} = rewrite_pat(P, any, Sx),
+                {P1, {BAcc ++ B1, Sy}}
+            end, {[], S}, commas(Inside, [])),
+            {lists:append(lists:join([Comma], Items)), Bs, S1}
+    end.
+
+-spec rewrite_pat_list_items([element()], state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_pat_list_items(Inside, S) ->
+    case lists:any(fun(E) -> element(1, E) === '||' end, Inside) orelse query(Inside) of
+        true -> {Inside, [], S};
+        false ->
+            case lists:splitwith(fun(E) -> element(1, E) !== '|' end, Inside) of
+                {Heads, [Bar | Tail]} ->
+                    {H1, BsH, S1} = rewrite_pat_items(Heads, S),
+                    {T1, BsT, S2} = rewrite_pat(Tail, any, S1),
+                    {H1 ++ [Bar | T1], BsH ++ BsT, S2};
+                {Heads, []} -> rewrite_pat_items(Heads, S)
+            end
+    end.
+
+-spec rewrite_pat_map_items([element()], state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_pat_map_items(Inside, S) ->
+    case skip(Inside) of
+        [] -> {Inside, [], S};
+        _ ->
+            Comma = case lists:keyfind(',', 1, Inside) of false -> token(',', {1, 1}); C -> C end,
+            {Items, {Bs, S1}} = lists:mapfoldl(fun(P, {BAcc, Sx}) ->
+                case lists:splitwith(fun(E) -> element(1, E) !== ':=' end, P) of
+                    {K, [Op | V]} ->
+                        {V1, B1, Sy} = rewrite_pat(V, any, Sx),
+                        {K ++ [Op | V1], {BAcc ++ B1, Sy}};
+                    _ -> {P, {BAcc, Sx}}
+                end
+            end, {[], S}, commas(Inside, [])),
+            {lists:append(lists:join([Comma], Items)), Bs, S1}
+    end.
+
+-spec lower_str_list_pat([element()], state()) -> {ok, [element()], [{atom(), erlang:string()}], state()} | no.
+lower_str_list_pat(Inside, S) ->
+    case skip(Inside) of
+        [] -> no;
+        _ ->
+            case lists:any(fun(E) -> element(1, E) === '||' end, Inside) orelse query(Inside) of
+                true -> no;
+                false ->
+                    case lists:splitwith(fun(E) -> element(1, E) !== '|' end, Inside) of
+                        {Heads, [_ | Tail]} ->
+                            HeadPats = commas(Heads, []),
+                            case HeadPats !== [] andalso lower_str_heads(HeadPats, S, [], []) of
+                                {ok, HSegs, BsH, S1} ->
+                                    case tail_bin_seg(strip(Tail), S1) of
+                                        {ok, TSegs, BsT, S2} ->
+                                            {ok, [{raw, ["<<", lists:join(", ", HSegs ++ TSegs), ">>"]}], BsH ++ BsT, S2};
+                                        no -> no
+                                    end;
+                                _ -> no
+                            end;
+                        {Heads, []} ->
+                            HeadPats = commas(Heads, []),
+                            case HeadPats !== [] andalso lower_str_heads(HeadPats, S, [], []) of
+                                {ok, HSegs, BsH, S1} ->
+                                    {ok, [{raw, ["<<", lists:join(", ", HSegs), ">>"]}], BsH, S1};
+                                _ -> no
+                            end
+                    end
+            end
+    end.
+
+-spec lower_str_heads([[element()]], state(), [code()], [{atom(), erlang:string()}]) -> {ok, [code()], [{atom(), erlang:string()}], state()} | no.
+lower_str_heads([], S, Segs, Bs) -> {ok, lists:reverse(Segs), lists:reverse(Bs), S};
+lower_str_heads([H | Rest], S, Segs, Bs) ->
+    case strip(H) of
+        [{var, _, '_'}] -> lower_str_heads(Rest, S, ["_/utf8" | Segs], Bs);
+        [{var, _, V}] ->
+            {CpVar, S1} = variable(S),
+            CpStr = str(CpVar),
+            lower_str_heads(Rest, S1, [[CpStr, "/utf8"] | Segs], [{V, CpStr} | Bs]);
+        [{string, _, [_] = One}] ->
+            lower_str_heads(Rest, S, [[io_lib:write_string(One), "/utf8"] | Segs], Bs);
+        [{char, _, _} = C] ->
+            lower_str_heads(Rest, S, [[text(C), "/utf8"] | Segs], Bs);
+        [{integer, _, _} = I] ->
+            lower_str_heads(Rest, S, [[text(I), "/utf8"] | Segs], Bs);
+        _ -> no
+    end.
+
+-spec tail_bin_seg([element()], state()) -> {ok, [code()], [{atom(), erlang:string()}], state()} | no.
+tail_bin_seg([{var, _, _} = V], S) -> {ok, [[text(V), "/binary"]], [], S};
+tail_bin_seg([{string, _, []}], S) -> {ok, [], [], S};
+tail_bin_seg([{string, _, _} = Str], S) -> {ok, [[text(Str), "/utf8"]], [], S};
+tail_bin_seg([{group, {'[', _}, Inside, _}], S) ->
+    case lower_str_list_pat(Inside, S) of
+        {ok, [{raw, ["<<", Inner, ">>"]}], Bs, S1} -> {ok, [Inner], Bs, S1};
+        _ -> no
+    end;
+tail_bin_seg(_, _) -> no.
+
+%% Lower "prefix" ++ Rest (and "p1" ++ "p2" ++ Rest) in patterns to <<"prefix"/utf8, Rest/binary>>.
+-spec lower_str_prefix_pat([element()], state()) -> {ok, [element()], [{atom(), erlang:string()}], state()} | no.
+lower_str_prefix_pat(Es, S) ->
+    case split_prefix_concat(Es, []) of
+        {[_ | _] = Prefixes, Tail} ->
+            PSegs = [[text(Str), "/utf8"] || {string, _, Chars} = Str <- Prefixes, Chars !== []],
+            case tail_bin_seg(strip(Tail), S) of
+                {ok, TSegs, Bs, S1} ->
+                    Segs = PSegs ++ TSegs,
+                    {ok, [{raw, ["<<", lists:join(", ", Segs), ">>"]}], Bs, S1};
+                no -> no
+            end;
+        no -> no
+    end.
+
+-spec split_prefix_concat([element()], [element()]) -> {[element()], [element()]} | no.
+split_prefix_concat(Es, Acc) ->
+    case skip(Es) of
+        [{string, _, _} = S | After] ->
+            case skip(After) of
+                [{'++', _} | Rest] -> split_prefix_concat(Rest, [S | Acc]);
+                _ -> Acc === [] ? no : {lists:reverse(Acc), Es}
+            end;
+        _ -> Acc === [] ? no : {lists:reverse(Acc), Es}
+    end.
+
+%% Substitute codepoint-bound Head variables in clause guards with <<Cp/utf8>>,
+%% and emit `Head = <<Cp/utf8>>, ` at the start of the clause body (or add guard check if already bound).
+-spec apply_cp_bindings([element()], [{atom(), erlang:string()}], #{atom() => static_type()}) -> {[element()], code()}.
+apply_cp_bindings(Head, [], _) -> {Head, []};
+apply_cp_bindings(Head, Bindings, OuterEnv) ->
+    {Pat, Guard} = lists:splitwith(fun(E) -> element(1, E) !== 'when' end, Head),
+    HeadVars = pat_vars(Pat),
+    Map = maps:from_list(Bindings),
+    {BoundChecks, Fresh} = lists:partition(fun({V, _}) -> is_map_key(V, OuterEnv) orelse lists:member(V, HeadVars) end, Bindings),
+    Guard1 = case Guard of
+        [{'when', _} = W | G] -> [W | subst_cp_vars(G, Map)];
+        [] -> []
+    end,
+    ExtraChecks = [str(["<<", Cp, "/utf8>> =:= ", atom_to_list(V)]) || {V, Cp} <- BoundChecks],
+    Guard2 = case {Guard1, ExtraChecks} of
+        {_, []} -> Guard1;
+        {[], _} -> [{raw, [" when ", lists:join(", ", ExtraChecks)]}];
+        {_, _} -> Guard1 ++ [{raw, [", ", lists:join(", ", ExtraChecks)]}]
+    end,
+    BodyPre = [[atom_to_list(V), " = <<", Cp, "/utf8>>, "] || {V, Cp} <- Fresh],
+    {Pat ++ Guard2, BodyPre}.
+
+-spec pat_vars([element()]) -> [atom()].
+pat_vars([{var, _, '_'} | T]) -> pat_vars(T);
+pat_vars([{var, _, V} | T]) -> [V | pat_vars(T)];
+pat_vars([{group, _, Inside, _} | T]) -> pat_vars(Inside) ++ pat_vars(T);
+pat_vars([_ | T]) -> pat_vars(T);
+pat_vars([]) -> [].
+
+-spec subst_cp_vars([element()], #{atom() => erlang:string()}) -> [element()].
+subst_cp_vars([{var, _, V} | T], Map) when is_map_key(V, Map) ->
+    [{raw, ["<<", map_get(V, Map), "/utf8>>"]} | subst_cp_vars(T, Map)];
+subst_cp_vars([{group, O, Inside, C} | T], Map) ->
+    [{group, O, subst_cp_vars(Inside, Map), C} | subst_cp_vars(T, Map)];
+subst_cp_vars([E | T], Map) -> [E | subst_cp_vars(T, Map)];
+subst_cp_vars([], _) -> [].
 
 -spec walk_body([element()], state()) -> {code(), state()}.
 walk_body(Body, S) ->
@@ -3364,17 +3674,24 @@ walk_body(Body, S) ->
 -spec walk_body_parts([[element()]], state(), [code()]) -> {code(), state()}.
 walk_body_parts([], S, Acc) -> {lists:join(",", lists:reverse(Acc)), S};
 walk_body_parts([Part | Rest], S, Acc) ->
-    {Code, S1} = walk(Part, S),
-    Env1 = propagate_binding(Part, S1),
-    walk_body_parts(Rest, S1#{env := Env1}, [Code | Acc]).
+    {Part1, Bindings, Env1, S0} = rewrite_and_propagate(Part, S),
+    {Code, S1} = walk(Part1, S0),
+    Post = case Bindings of
+        [] -> [];
+        _ -> [", ", lists:join(", ", [[atom_to_list(V), " = <<", Cp, "/utf8>>"] || {V, Cp} <- Bindings])]
+    end,
+    walk_body_parts(Rest, S1#{env := Env1}, [[Code, Post] | Acc]).
 
--spec propagate_binding([element()], state()) -> #{atom() => static_type()}.
-propagate_binding(Part, S = #{env := Env}) ->
+-spec rewrite_and_propagate([element()], state()) -> {[element()], [{atom(), erlang:string()}], #{atom() => static_type()}, state()}.
+rewrite_and_propagate(Part, S = #{env := Env}) ->
     case split_top_match(Part, []) of
         {Lhs, Rhs} ->
-            T = infer_expr(Rhs, S),
-            bind_pattern(Lhs, T, Env);
-        none -> Env
+            {Rhs1, BsR, EnvR, S1} = rewrite_and_propagate(Rhs, S),
+            T = infer_expr(Rhs, S1#{env := EnvR}),
+            {Lhs1, BsL, S2} = rewrite_pat(Lhs, T, S1),
+            Env1 = bind_pattern(Lhs, T, EnvR),
+            {Lhs1 ++ [token('=', place(hd(Part))) | Rhs1], BsL ++ BsR, Env1, S2};
+        none -> {Part, [], Env, S}
     end.
 
 -spec split_top_match([element()], [element()]) -> none | {[element()], [element()]}.
@@ -3386,16 +3703,22 @@ split_top_match([], _) -> none.
 clause_env(Head, ArgTypes, Env0) ->
     case skip(Head) of
         [{atom, _, _}, {group, {'(', _}, Args, _} | After] ->
-            Pats = commas(Args, []),
-            Env1 = case length(Pats) === length(ArgTypes) of
-                true -> lists:foldl(fun({P, T}, E) -> bind_pattern(P, T, E) end, Env0, lists:zip(Pats, ArgTypes));
-                false -> lists:foldl(fun(P, E) -> bind_pattern(P, any, E) end, Env0, Pats)
-            end,
-            case skip(After) of
-                [{'when', _} | Guard] -> guard_env(Guard, Env1);
-                _ -> Env1
-            end;
+            clause_env_args(Args, After, ArgTypes, Env0);
+        [{group, {'(', _}, Args, _} | After] ->
+            clause_env_args(Args, After, ArgTypes, Env0);
         _ -> Env0
+    end.
+
+-spec clause_env_args([element()], [element()], [static_type()], #{atom() => static_type()}) -> #{atom() => static_type()}.
+clause_env_args(Args, After, ArgTypes, Env0) ->
+    Pats = commas(Args, []),
+    Env1 = case length(Pats) === length(ArgTypes) of
+        true -> lists:foldl(fun({P, T}, E) -> bind_pattern(P, T, E) end, Env0, lists:zip(Pats, ArgTypes));
+        false -> lists:foldl(fun(P, E) -> bind_pattern(P, any, E) end, Env0, Pats)
+    end,
+    case skip(After) of
+        [{'when', _} | Guard] -> guard_env(Guard, Env1);
+        _ -> Env1
     end.
 
 -spec bind_pattern([element()], static_type(), #{atom() => static_type()}) -> #{atom() => static_type()}.
@@ -3405,14 +3728,29 @@ bind_pattern(Pat, T, Env) ->
         [{var, _, '_'}] -> Env;
         [{var, _, V}] -> T === any ? Env : Env#{V => T};
         [{group, {'(', _}, Inside, _}] -> bind_pattern(Inside, T, Env);
+        [{group, {'[', _}, Inside, _}] when T === string -> bind_str_list_pat(Inside, Env);
         Es ->
             case split_top_match(Es, []) of
                 {L, R} ->
                     Inferred = pattern_type(L, pattern_type(R, T)),
                     Env1 = bind_pattern(L, Inferred, Env),
                     bind_pattern(R, Inferred, Env1);
-                none -> Env
+                none ->
+                    case split_prefix_concat(Es, []) of
+                        {[_ | _], Tail} -> bind_pattern(Tail, string, Env);
+                        no -> Env
+                    end
             end
+    end.
+
+-spec bind_str_list_pat([element()], #{atom() => static_type()}) -> #{atom() => static_type()}.
+bind_str_list_pat(Inside, Env) ->
+    case lists:splitwith(fun(E) -> element(1, E) !== '|' end, Inside) of
+        {Heads, [_ | Tail]} ->
+            Env1 = lists:foldl(fun(H, E) -> bind_pattern(H, string, E) end, Env, commas(Heads, [])),
+            bind_pattern(Tail, string, Env1);
+        {Heads, []} ->
+            lists:foldl(fun(H, E) -> bind_pattern(H, string, E) end, Env, commas(Heads, []))
     end.
 
 -spec pattern_type([element()], static_type()) -> static_type().
@@ -3471,7 +3809,28 @@ guard_test_type(_) -> none.
 
 -spec infer_expr([element()], state()) -> static_type().
 infer_expr(Es, S = #{env := Env, specs := Specs}) ->
-    case strip(Es) of
+    case split_top_match(Es, []) of
+        {_, Rhs} -> infer_expr(Rhs, S);
+        none ->
+            case split_top_concat(Es) of
+                [_ | [_ | _]] = Parts ->
+                    Ts = [infer_expr(P, S) || P <- Parts],
+                    lists:member(string, Ts) andalso not lists:member(list, Ts) ? string : any;
+                _ -> infer_simple_expr(strip(Es), S, Env, Specs)
+            end
+    end.
+
+-spec split_top_concat([element()]) -> [[element()]].
+split_top_concat(Es) -> split_top_concat(Es, [], []).
+
+-spec split_top_concat([element()], [element()], [[element()]]) -> [[element()]].
+split_top_concat([{'++', _} | T], Cur, Acc) -> split_top_concat(T, [], [lists:reverse(Cur) | Acc]);
+split_top_concat([E | T], Cur, Acc) -> split_top_concat(T, [E | Cur], Acc);
+split_top_concat([], Cur, Acc) -> lists:reverse([lists:reverse(Cur) | Acc]).
+
+-spec infer_simple_expr([element()], state(), #{atom() => static_type()}, #{{atom(), arity()} => {[static_type()], static_type()}}) -> static_type().
+infer_simple_expr(Stripped, S, Env, Specs) ->
+    case Stripped of
         [{var, _, V}] -> maps:get(V, Env, any);
         [{group, {'(', _}, Inside, _}] -> infer_expr(Inside, S);
         [{is, _, as, _, _, _, Type}] ->
@@ -3556,7 +3915,16 @@ walk([E | T] = Es, Start, Acc, S) ->
                     end;
                 _ ->
                     case operand(Es, S) of
-                        {Code, T1, S1} -> walk(T1, Start, [Code | Acc], S1);
+                        {Code, T1, S1} ->
+                            case skip(T1) of
+                                [{'++', _} | _] ->
+                                    Consumed = lists:sublist(Es, length(Es) - length(T1)),
+                                    case try_str_concat(Consumed, Code, T1, S, S1) of
+                                        {ok, BinCode, T2, S2} -> walk(T2, Start, [BinCode | Acc], S2);
+                                        no -> walk(T1, Start, [Code | Acc], S1)
+                                    end;
+                                _ -> walk(T1, Start, [Code | Acc], S1)
+                            end;
                         none -> walk(T, Start !== false andalso (starts(E) orelse inside), [text(E) | Acc], S)
                     end
             end
@@ -3717,9 +4085,166 @@ group({group, Open, Inside, Close} = G, S) ->
         {'<<', false} ->
             {Code, S1} = bitstring_inside(Inside, S),
             {[text(Open), Code, text(Close)], S1};
+        {'begin', _} ->
+            {Code, S1} = walk_body(Inside, S),
+            {[text(Open), Code, text(Close)], S1};
+        {'case', _} ->
+            {Code, S1} = walk_case(Inside, S),
+            {[text(Open), Code, text(Close)], S1};
+        {'fun', _} ->
+            {Code, S1} = walk_fun(Inside, S),
+            {[text(Open), Code, text(Close)], S1};
         {O, _} ->
             {Code, S1} = O in ['(', '[', '{'] ? inside(Inside, S) : walk(Inside, S),
             {[text(Open), Code, text(Close)], S1}
+    end.
+
+%% String ++ concatenation: fuses A ++ B ++ C into a single <<Seg1, Seg2, Seg3>> when
+%% at least one operand is statically string and none is statically list.
+-spec try_str_concat([element()], code(), [element()], state(), state()) -> {ok, code(), [element()], state()} | no.
+try_str_concat(FirstEs, FirstCode, Rest0, SOrig, S1) ->
+    case collect_concat_chain([{FirstEs, FirstCode}], Rest0, S1) of
+        {ok, Chain, FinalRest, SFinal} ->
+            Types = [infer_expr(E, SOrig) || {E, _} <- Chain],
+            case lists:member(string, Types) andalso not lists:member(list, Types) of
+                true ->
+                    Segs = lists:append([concat_seg(E, C) || {E, C} <- Chain]),
+                    BinCode = case Segs of
+                        [] -> "<<>>";
+                        _ -> ["<<", lists:join(", ", Segs), ">>"]
+                    end,
+                    {ok, BinCode, FinalRest, SFinal};
+                false -> no
+            end;
+        no -> no
+    end.
+
+-spec collect_concat_chain([{[element()], code()}], [element()], state()) -> {ok, [{[element()], code()}], [element()], state()} | no.
+collect_concat_chain(Acc, Rest, S) ->
+    {Space, AfterSpace} = lists:splitwith(fun is_space/1, Rest),
+    case AfterSpace of
+        [{'++', _} | AfterOp] ->
+            {Space2, AfterOp2} = lists:splitwith(fun is_space/1, AfterOp),
+            case operand(AfterOp2, S) of
+                {Code, NextRest, S1} ->
+                    case skip(NextRest) of
+                        [{Op, _} | _] when Op in ['+', '-', '*', '/', 'div', 'rem', 'band', 'bor', 'bxor', 'bsl', 'bsr'] -> no;
+                        _ ->
+                            Consumed = lists:sublist(AfterOp2, length(AfterOp2) - length(NextRest)),
+                            %% Preserve newlines from whitespace around ++
+                            Nls = lists:duplicate(lines([text(E) || E <- Space ++ Space2]), $\n),
+                            collect_concat_chain([{Consumed, [Nls, Code]} | Acc], NextRest, S1)
+                    end;
+                none -> no
+            end;
+        _ -> {ok, lists:reverse(Acc), Rest, S}
+    end.
+
+-spec concat_seg([element()], code()) -> [code()].
+concat_seg(Es, Code) ->
+    Nls = lists:duplicate(max(0, lines(Code) - lines(text_of(Es))), $\n),
+    case strip(Es) of
+        [{string, _, []}] -> Nls === [] ? [] : [];
+        [{string, _, _} = S] -> [[Nls, text(S), "/utf8"]];
+        _ -> [["(", Code, ")/binary"]]
+    end.
+
+%% case Expr of Pat1 [when G1] -> Body1; ... end
+-spec walk_case([element()], state()) -> {code(), state()}.
+walk_case(Inside, S) ->
+    case lists:splitwith(fun(E) -> element(1, E) !== 'of' end, Inside) of
+        {Expr, [Of | Clauses]} ->
+            ExprT0 = infer_expr(Expr, S),
+            ExprT = case ExprT0 of
+                any ->
+                    Pats = collect_case_pats(Clauses),
+                    lists:any(fun is_empty_str_pat/1, Pats) andalso not lists:any(fun is_nil_pat/1, Pats) ? string : any;
+                _ -> ExprT0
+            end,
+            {ExprCode, S1} = walk(Expr, S),
+            {ClausesCode, S2} = walk_case_clauses(Clauses, ExprT, S1),
+            {[ExprCode, text(Of), ClausesCode], S2};
+        _ -> walk(Inside, S)
+    end.
+
+-spec collect_case_pats([element()]) -> [[element()]].
+collect_case_pats([]) -> [];
+collect_case_pats(Es) ->
+    case lists:splitwith(fun(E) -> element(1, E) !== '->' end, Es) of
+        {Head, [_ | T]} ->
+            {_, Rest} = lists:splitwith(fun(E) -> element(1, E) !== ';' end, T),
+            {Pat, _} = lists:splitwith(fun(E) -> element(1, E) !== 'when' end, Head),
+            Next = case Rest of [_ | More] -> collect_case_pats(More); [] -> [] end,
+            [Pat | Next];
+        _ -> []
+    end.
+
+-spec walk_case_clauses([element()], static_type(), state()) -> {code(), state()}.
+walk_case_clauses([], _, S) -> {[], S};
+walk_case_clauses(Es, ExprT, S) ->
+    case lists:splitwith(fun(E) -> element(1, E) !== '->' end, Es) of
+        {Head, [Arrow | T]} ->
+            {Body, Rest} = lists:splitwith(fun(E) -> element(1, E) !== ';' end, T),
+            {Pat, Guard} = lists:splitwith(fun(E) -> element(1, E) !== 'when' end, Head),
+            {Pat1, Bindings, S0} = rewrite_pat(Pat, ExprT, S),
+            {Head2, BodyPre} = apply_cp_bindings(Pat1 ++ Guard, Bindings, map_get(env, S)),
+            Env1 = bind_pattern(Pat, ExprT, map_get(env, S)),
+            Env2 = case Guard of [{'when', _} | G] -> guard_env(G, Env1); _ -> Env1 end,
+            {HeadCode, S1} = walk(Head2, S0#{env := Env2}),
+            {BodyCode, S2} = walk_body(Body, S1),
+            case Rest of
+                [Sep | More] ->
+                    {RestCode, S3} = walk_case_clauses(More, ExprT, S2#{env := map_get(env, S)}),
+                    {[HeadCode, text(Arrow), BodyPre, BodyCode, text(Sep), RestCode], S3};
+                [] ->
+                    {[HeadCode, text(Arrow), BodyPre, BodyCode], S2#{env := map_get(env, S)}}
+            end;
+        _ -> walk(Es, S)
+    end.
+
+%% fun(...) -> ...; (...) -> ... end
+-spec walk_fun([element()], state()) -> {code(), state()}.
+walk_fun(Inside, S) ->
+    {Lead, Rest} = lists:splitwith(fun is_space/1, Inside),
+    case Rest of
+        [{var, _, _}, {group, {'(', _}, Args, _} | _] ->
+            Arity = count(Args),
+            ArgTypes = infer_clause_arg_types(Rest, lists:duplicate(Arity, any)),
+            {Code, S1} = walk_fun_clauses(Rest, ArgTypes, S),
+            {[[text(E) || E <- Lead], Code], S1};
+        [{group, {'(', _}, Args, _} | _] ->
+            Arity = count(Args),
+            ArgTypes = infer_clause_arg_types(Rest, lists:duplicate(Arity, any)),
+            {Code, S1} = walk_clauses(Rest, ArgTypes, S),
+            {[[text(E) || E <- Lead], Code], S1};
+        _ -> walk(Inside, S)
+    end.
+
+-spec walk_fun_clauses([element()], [static_type()], state()) -> {code(), state()}.
+walk_fun_clauses([], _, S) -> {[], S};
+walk_fun_clauses(Es, ArgTypes, S) ->
+    case lists:splitwith(fun(E) -> element(1, E) !== '->' end, Es) of
+        {Head, [Arrow | T]} ->
+            {Body, Rest} = lists:splitwith(fun(E) -> element(1, E) !== ';' end, T),
+            {Lead, HRest} = lists:splitwith(fun is_space/1, Head),
+            {Head1, Bindings, Env, S0} = case HRest of
+                [{var, _, _} = Name, {group, {'(', _} = O, Args, C} | After] ->
+                    {Args1, Bs, Sx} = rewrite_arg_list(Args, ArgTypes, S),
+                    {Lead ++ [Name, {group, O, Args1, C} | After], Bs,
+                     clause_env_args(Args, After, ArgTypes, map_get(env, S)), Sx};
+                _ -> {Head, [], map_get(env, S), S}
+            end,
+            {Head2, BodyPre} = apply_cp_bindings(Head1, Bindings, map_get(env, S)),
+            {HeadCode, S1} = walk(Head2, S0#{env := Env}),
+            {BodyCode, S2} = walk_body(Body, S1),
+            case Rest of
+                [Sep | More] ->
+                    {RestCode, S3} = walk_fun_clauses(More, ArgTypes, S2#{env := map_get(env, S)}),
+                    {[HeadCode, text(Arrow), BodyPre, BodyCode, text(Sep), RestCode], S3};
+                [] ->
+                    {[HeadCode, text(Arrow), BodyPre, BodyCode], S2#{env := map_get(env, S)}}
+            end;
+        _ -> walk(Es, S)
     end.
 
 -spec bitstring_inside([element()], state()) -> {code(), state()}.
@@ -4725,12 +5250,33 @@ sources([]) -> [].
 qualifiers([], Q, Acc, S) -> {Acc.reverse(), Q, S};
 qualifiers([{source, At, Pattern, From} | T], Q, Acc, S) ->
     (skip(Pattern) !== [] andalso skip(From) !== []) orelse fail(At, "from needs its in: from X in List", []),
-    {Code, S1} = case split_pair(Pattern) of
-        {K, V} -> {P1, Sa} = walk(K, S), {P2, Sb} = walk(V, Sa), {[P1, ":=", P2], Sb};
-        none -> walk(Pattern, S)
+    IsStrSource = infer_expr(From, S) === string andalso split_pair(Pattern) === none andalso
+        case strip(Pattern) of [G0] -> not is_group(G0, '<<'); _ -> true end,
+    {Code, Arrow, ExtraQual, S1} = case IsStrSource of
+        true ->
+            {Pre, Rest0} = lists:splitwith(fun is_space/1, Pattern),
+            {PostRev, CoreRev} = lists:splitwith(fun is_space/1, lists:reverse(Rest0)),
+            Core = lists:reverse(CoreRev),
+            Post = lists:reverse(PostRev),
+            case Core of
+                [{var, _, '_'}] ->
+                    {[[text(E) || E <- Pre], "<<_/utf8>>", [text(E) || E <- Post]], "<=", [], S};
+                _ ->
+                    {CpVar, Sa} = variable(S),
+                    {PCode, Sb} = walk(Core, Sa),
+                    Env1 = bind_pattern(Pattern, string, map_get(env, Sb)),
+                    {[[text(E) || E <- Pre], "<<", CpVar, "/utf8>>", [text(E) || E <- Post]], "<=",
+                     [[PCode, " <- [<<", CpVar, "/utf8>>]"]], Sb#{env := Env1}}
+            end;
+        false ->
+            {C0, Sa} = case split_pair(Pattern) of
+                {K, V} -> {P1, Sx} = walk(K, S), {P2, Sy} = walk(V, Sx), {[P1, ":=", P2], Sy};
+                none -> walk(Pattern, S)
+            end,
+            Arr = case strip(Pattern) of [G] -> is_group(G, '<<') ? "<=" : "<-"; _ -> "<-" end,
+            {C0, Arr, [], Sa}
     end,
-    Arrow = case strip(Pattern) of [G] -> is_group(G, '<<') ? "<=" : "<-"; _ -> "<-" end,
-    {Code1, S2} = case {strip(From), S} of
+    {Code1, S2} = case {strip(From), S1} of
         {[{atom, _, ets}, {group, {'(', _}, Tab, _}], #{functions := Fs}} when not is_map_key({ets, 1}, Fs) ->
             {TabCode, Sc} = inside(Tab, S1),
             Before = [text(E) || E <- lists:takewhile(fun is_space/1, From)],
@@ -4738,17 +5284,19 @@ qualifiers([{source, At, Pattern, From} | T], Q, Acc, S) ->
             {[Before, "ets:select(", TabCode, ", ", match_spec(Pattern, T), ")", After], Sc};
         _ -> inside(From, S1)
     end,
-    qualifiers(T, Q, [[Code, Arrow, Code1] | Acc], S2);
+    qualifiers(T, Q, ExtraQual ++ [[Code, Arrow, Code1] | Acc], S2);
 qualifiers([{where, At, Es} | T], Q, Acc, S) -> something(Es, where, At), {Code, S1} = walk(Es, S), qualifiers(T, Q, [Code | Acc], S1);
 qualifiers([{'let', At, Es} | T], Q, Acc, S) ->
     {Space, Rest} = lists:splitwith(fun is_space/1, Es),
     case Rest of
-        [{var, _, _} = V | T1] ->
+        [{var, _, VName} = V | T1] ->
             case lists:splitwith(fun is_space/1, T1) of
                 {Space1, [{'=', _} | Value]} ->
                     something(Value, 'let', At),
+                    ValType = infer_expr(Value, S),
                     {Code, S1} = walk(Value, S),
-                    qualifiers(T, Q, [[[text(E) || E <- Space], text(V), [text(E) || E <- Space1], "<- [", Code, "]"] | Acc], S1);
+                    Env1 = ValType === any ? map_get(env, S1) : (map_get(env, S1))#{VName => ValType},
+                    qualifiers(T, Q, [[[text(E) || E <- Space], text(V), [text(E) || E <- Space1], "<- [", Code, "]"] | Acc], S1#{env := Env1});
                 _ -> fail(At, "let is written as let Name = Value", [])
             end;
         _ -> fail(At, "let is written as let Name = Value", [])
@@ -5070,6 +5618,8 @@ helper({explicit, M, F, N}) ->
 helper(in) ->
     "'~in'(X, L) when is_list(L) -> lists:member(X, L);\n"
     "'~in'(X, M) when is_map(M) -> is_map_key(X, M);\n"
+    "'~in'(<<>>, B) when is_binary(B) -> true;\n"
+    "'~in'(X, B) when is_binary(B), is_integer(X), X >= 0, X =< 16#10FFFF -> binary:match(B, <<X/utf8>>) =/= nomatch;\n"
     "'~in'(X, B) when is_binary(B) -> binary:match(B, X) =/= nomatch.\n";
 helper(safe) ->
     "'~safe'({ok, _} = V) -> V;\n"

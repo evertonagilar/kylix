@@ -192,6 +192,27 @@ values() -> [
         {<<"abc">>, <<"42">>, <<"café"/utf8>>, "café", <<255>>}},
     {"<<255>> as string()", error},
     {"<<16#ED, 16#A0, 16#80>> as string()", error},
+    %% Sequence patterns, ++, in, and queries on string() (#153 Stage 3: Head & C are 1-codepoint strings!)
+    {"begin [H | T] = \"café\", [H2 | T2] = T, {H, H2, T2} end", {<<"c">>, <<"a">>, <<"fé"/utf8>>}},
+    {"begin [A, B | Rest] = \"Olá 🚀\", {A, B, Rest} end", {<<"O">>, <<"l">>, <<"á 🚀"/utf8>>}},
+    {"begin [A, B] = \"é!\", {A, B} end", {<<"é"/utf8>>, <<"!">>}},
+    {"begin H = \"c\", [H | T] = \"café\", T end", <<"afé"/utf8>>},
+    {"begin H = \"x\", [H | _] = \"café\", ok end", error},
+    {"begin \"Bearer \" ++ Tok = \"Bearer secret\", Tok end", <<"secret">>},
+    {"begin {ok, \"http://\" ++ Host} = {ok, \"http://kylix.dev\"}, Host end", <<"kylix.dev">>},
+    {"begin S = \"Olá, \" ++ Name ++ \"!\", [H | _] = S, {S, H} end", {<<"Olá, Zé <b>!"/utf8>>, <<"O">>}},
+    {"{\"a\" ++ \"b\" ++ \"c\", \"\" ++ Name, Name ++ \"\", [1, 2] ++ [3], [\"a\"] ++ [\"b\"], ~s\"a\" ++ ~s\"b\"}",
+        {<<"abc">>, <<"Zé <b>"/utf8>>, <<"Zé <b>"/utf8>>, [1, 2, 3], [<<"a">>, <<"b">>], "ab"}},
+    {"{\"é\" in \"café\", $é in \"café\", \"x\" in \"café\", \"x\" not in \"café\", \"🚀\" in \"Olá 🚀\", \"fé\" in \"café\", \"\" in \"café\", \"\" in \"\"}",
+        {true, true, false, true, true, true, true, true}},
+    {"(fun(C) when C in \"aeiou\" -> vowel; (C) when C not in \"xyz\" -> other; (_) -> xyz end)(\"e\")", vowel},
+    {"(fun(C) when C in \"aeiou\" -> vowel; (C) when C not in \"xyz\" -> other; (_) -> xyz end)(\"z\")", xyz},
+    {"[from C in \"café 🚀\" select C]", [<<"c">>, <<"a">>, <<"f">>, <<"é"/utf8>>, <<" ">>, <<"🚀"/utf8>>]},
+    {"[from C in \"banana\" where C in \"ab\" select C]", [<<"b">>, <<"a">>, <<"a">>, <<"a">>]},
+    {"<<from C in \"a b ç\" where C =/= \" \" select <<C/binary>>>>", <<"abç"/utf8>>},
+    {"(fun F(\"\") -> 0; F([_ | T]) -> 1 + F(T) end)(\"café 🚀\")", 6},
+    {"case \"café\" of \"\" -> empty; [\"c\", \"a\" | R] -> R; _ -> no end", <<"fé"/utf8>>},
+    {"[case X of [$.] -> charlist_dot; \".\" -> str_dot end || X <- [[$.], \".\"]]", [charlist_dot, str_dot]},
     {"{<<\"a\" \"b\">>, <<\"a\"\n \"é\"/utf8>>, <<1, \"x\" \"y\", 2>>}", {<<"ab">>, <<"aé"/utf8>>, <<1, "xy", 2>>}},
     %% What is not a sugar
     {"{\"~f{{a}}\", $~, '~f\"', \"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {<<"~f{{a}}">>, $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", <<"User.name">>}},
@@ -302,6 +323,26 @@ whole() ->
         "-spec raw(binary()) -> binary().\nraw(B) -> B.\n"
         "-spec legacy(charlist()) -> erlang:string().\nlegacy(L) -> L.\n"
         "-spec otp_path(file:filename()) -> ok.\notp_path(_) -> ok.\n", "ks_str_type"),
+    ok = load("-module(ks_str_seq).\n-export([count_spec/1, count_infer/1, count_tail/1, list_len/1, both_ambig/1, prefix_match/1, join_spec/2, vowels/1, case_infer/1]).\n"
+        "-spec count_spec(string()) -> non_neg_integer().\n"
+        "count_spec(\"\") -> 0;\ncount_spec([_ | T]) -> 1 + count_spec(T).\n"
+        "count_infer(\"\") -> 0;\ncount_infer([_ | T]) -> 1 + count_infer(T).\n"
+        "-spec count_tail(string()) -> non_neg_integer().\n"
+        "count_tail(S) -> count_tail(S, 0).\n"
+        "-spec count_tail(string(), non_neg_integer()) -> non_neg_integer().\n"
+        "count_tail(\"\", N) -> N;\ncount_tail([_ | T], N) -> count_tail(T, N + 1).\n"
+        "list_len([]) -> 0;\nlist_len([_ | T]) -> 1 + list_len(T).\n"
+        "both_ambig(\"\") -> str;\nboth_ambig([]) -> nil;\nboth_ambig([H | _]) -> {list, H}.\n"
+        "prefix_match(\"http://\" ++ Rest) -> {http, Rest};\n"
+        "prefix_match(\"https://\" ++ Rest) -> {https, Rest};\n"
+        "prefix_match(#{url := \"ws://\" ++ Rest}) -> {ws, Rest};\n"
+        "prefix_match(_) -> other.\n"
+        "-spec join_spec(string(), string()) -> string().\n"
+        "join_spec(A, B) -> A ++ \"-\" ++ B.\n"
+        "-spec vowels(string()) -> [string()].\n"
+        "vowels(S) -> [from C in S where C in \"aeiouáéíóú\" select C].\n"
+        "case_infer(X) -> case X of \"\" -> empty; [\"a\" | R] -> {a, R}; [C | R] when C in \"é\" -> {accent, C, R}; [C | R] -> {C, R} end.\n", "ks_str_seq"),
+    {ok, SeqCode} = kylix_ks:string("-module(m).\n-export([f/1, g/2, q/1]).\n-spec f(string()) -> integer().\nf(\"\") -> 0;\nf([_ | T]) -> 1 + f(T).\n-spec g(string(), string()) -> string().\ng(A, B) -> A ++ \"-\" ++ B.\n-spec q(string()) -> [string()].\nq(S) -> [from C in S select C].\n", "m.ks"),
     {ok, StrSpecErl} = kylix_ks:string("-module(ks_str_spec).\n-export([f/2]).\n-spec f(string(), charlist()) -> erlang:string().\nf(_, L) -> L.\n", "ks_str_spec.ks"),
     BadType = fun(F) -> try F() of V -> {ok, V} catch error:{badtype, #{type := T}} -> {badtype, T} end end,
     RouteTests = case code:which(kylix_request) of
@@ -353,6 +394,28 @@ whole() ->
        BadType(fun() -> ks_str_type:raw(<<255>>) end),
        BadType(fun() -> ks_str_type:legacy("abc") end),
        BadType(fun() -> ks_str_type:otp_path("foo/bar") end)]},
+     {"string() sequence patterns, ++, in, and query codegen",
+      {true, true, true, nomatch},
+      {string:find(SeqCode, "<<_/utf8, T/binary>>") =/= nomatch,
+       string:find(SeqCode, "<<(A)/binary, \"-\"/utf8, (B)/binary>>") =/= nomatch,
+       string:find(SeqCode, "/utf8>><=S") =/= nomatch orelse string:find(SeqCode, "/utf8>> <= S") =/= nomatch,
+       string:find(SeqCode, "characters_to_list")}},
+     {"string() sequence functions (spec, inferred, tail-recursive 10k, prefix, query)",
+      {0, 4, 5, 0, 5, 10000, 3, {str, nil, {list, 1}},
+       [{http, <<"a.com">>}, {https, <<"b.com">>}, {ws, <<"c.com">>}, other],
+       <<"olá-mundo"/utf8>>, [<<"a">>, <<"é"/utf8>>, <<"o">>], [empty, {a, <<"bc">>}, {accent, <<"é"/utf8>>, <<"!">>}, {<<"z">>, <<"!">>}]},
+      {ks_str_seq:count_spec(<<>>),
+       ks_str_seq:count_spec(<<"café"/utf8>>),
+       ks_str_seq:count_spec(<<"Olá 🚀"/utf8>>),
+       ks_str_seq:count_infer(<<>>),
+       ks_str_seq:count_infer(<<"Olá 🚀"/utf8>>),
+       ks_str_seq:count_tail(binary:copy(<<"é"/utf8>>, 10000)),
+       ks_str_seq:list_len([1, 2, 3]),
+       {ks_str_seq:both_ambig(<<>>), ks_str_seq:both_ambig([]), ks_str_seq:both_ambig([1, 2])},
+       [ks_str_seq:prefix_match(X) || X <- [<<"http://a.com">>, <<"https://b.com">>, #{url => <<"ws://c.com">>}, <<"ftp://x">>]],
+       ks_str_seq:join_spec(<<"olá"/utf8>>, <<"mundo">>),
+       ks_str_seq:vowels(<<"café-bom"/utf8>>),
+       [ks_str_seq:case_infer(X) || X <- [<<>>, <<"abc">>, <<"é!"/utf8>>, <<"z!">>]]}},
      {"string()/charlist() concrete Erlang spec emission", {true, true},
       {string:find(StrSpecErl, "unicode:unicode_binary()") =/= nomatch,
        string:find(StrSpecErl, "erlang:string()") =/= nomatch}},
@@ -398,6 +461,8 @@ unchanged(Root) ->
     Changed = [F || F <- Files, {ok, B} <- [file:read_file(F)], is_list(unicode:characters_to_list(B)),
         string:find(B, <<"~\"">>) =:= nomatch,
         string:find(B, <<"string()">>) =:= nomatch,
+        string:find(B, <<"++">>) =:= nomatch,
+        string:find(B, <<"\"\"">>) =:= nomatch,
         case kylix_ks:file(F) of
             {ok, Made} ->
                 [_, First] = binary:split(Made, <<"\n">>),
