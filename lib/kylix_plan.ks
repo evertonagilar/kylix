@@ -132,8 +132,8 @@ argument(A, _) -> A.
 %% The numbers of the calls, that are not the same in all the processors.
 numbers() ->
     Column = case erlang:system_info(system_architecture) of
-        "x86_64" ++ _ -> 2;
-        "aarch64" ++ _ -> 3
+        [$x, $8, $6, $_, $6, $4 | _] -> 2;
+        [$a, $a, $r, $c, $h, $6, $4 | _] -> 3
     end,
     #{element(1, Row) => element(Column, Row) || Row <- [
         {read, 0, 63}, {write, 1, 64}, {close, 3, 57}, {openat, 257, 56}, {dup3, 292, 24}, {fcntl, 72, 25}, {ioctl, 16, 29},

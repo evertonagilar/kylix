@@ -39,7 +39,7 @@ data(Id, IsFin, Data, Next0) ->
 info(_, ?MODULE, Next) -> {[{flow, ?ROOM}, {flow, -?ROOM}], Next};
 info(Id, {?MODULE, Total}, Next) ->
     case get({?MODULE, Id}) of
-        {Total, Held, _} -> put({?MODULE, Id}, {Total, ~"", none}), {[{data, nofin, Held}], Next};
+        {Total, Held, _} -> put({?MODULE, Id}, {Total, "", none}), {[{data, nofin, Held}], Next};
         _ -> {[], Next}
     end;
 info(Id, Info, Next0) ->
@@ -62,17 +62,17 @@ state() -> case get(?MODULE) of undefined -> {#{}, 0}; S -> S end.
 sent(_, []) -> [];
 sent(Id, Commands) -> case get({?MODULE, Id}) of whole -> Commands; _ -> lists:flatmap(C -> part(Id, C), Commands) end.
 
-part(Id, {headers, _, _} = C) -> put({?MODULE, Id}, {0, ~"", none}), [C];
+part(Id, {headers, _, _} = C) -> put({?MODULE, Id}, {0, "", none}), [C];
 part(Id, C) ->
     case get({?MODULE, Id}) of
         undefined -> [C];
         {Total, Held, Timer} ->
             case C of
-                {data, nofin, Data} when Data =:= ~""; Data =:= [] -> [];
+                {data, nofin, Data} when Data =:= ""; Data =:= [] -> [];
                 {data, nofin, Data} -> stopped(Timer), more(Id, Total, Held, iolist_to_binary(Data));
                 {data, fin, Data} -> stopped(Timer), [{data, fin, [Held, Data]}];
-                {_, _} when element(1, C) =:= trailers, Held =/= ~"" -> stopped(Timer), [{data, nofin, Held}, C];
-                {sendfile, _, _, _, _} when Held =/= ~"" -> stopped(Timer), put({?MODULE, Id}, {Total, ~"", none}), [{data, nofin, Held}, C];
+                {_, _} when element(1, C) =:= trailers, Held =/= "" -> stopped(Timer), [{data, nofin, Held}, C];
+                {sendfile, _, _, _, _} when Held =/= "" -> stopped(Timer), put({?MODULE, Id}, {Total, "", none}), [{data, nofin, Held}, C];
                 _ -> [C]
             end
     end.
@@ -80,8 +80,8 @@ part(Id, C) ->
 stopped(none) -> ok;
 stopped(Timer) -> _ = erlang:cancel_timer(Timer), ok.
 
-more(_, _, ~"", ~"") -> [];
-more(Id, Total, Held, ~"") -> put({?MODULE, Id}, {Total, ~"", none}), [{data, nofin, Held}];
+more(_, _, "", "") -> [];
+more(Id, Total, Held, "") -> put({?MODULE, Id}, {Total, "", none}), [{data, nofin, Held}];
 more(Id, Total0, Held, Data) ->
     Total = Total0 + byte_size(Data),
     %% The windows that programs choose are multiples of 1024, or of the 65535 of the protocol.
@@ -91,5 +91,5 @@ more(Id, Total0, Held, Data) ->
             <<First:Size/binary, Last/binary>> = Data,
             put({?MODULE, Id}, {Total, Last, erlang:send_after(?HELD, self(), {{self(), Id}, {?MODULE, Total}})}),
             [{data, nofin, [Held, First]}];
-        false -> put({?MODULE, Id}, {Total, ~"", none}), [{data, nofin, [Held, Data]}]
+        false -> put({?MODULE, Id}, {Total, "", none}), [{data, nofin, [Held, Data]}]
     end.

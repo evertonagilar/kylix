@@ -282,7 +282,7 @@ first({expand, F}) -> {expand, F, none};
 first({scan, F, Acc}) -> {scan, F, Acc};
 first({take, N}) -> {take, none, N};
 first({drop, N}) -> {drop, none, N};
-first({split, F}) -> {split, F, ~""};
+first({split, F}) -> {split, F, ""};
 first(lines) -> {lines, ?LONGEST, []};
 first({lines, Longest}) -> {lines, Longest, []};
 first({buffer, N}) -> {buffer, {N, infinity}, {[], 0, none}};
@@ -307,7 +307,7 @@ step(drop, _, N, Items, End, _) ->
     {lists:nthtail(min(N, Size), Items), max(0, N - Size), End};
 step(split, F, Rest, Items, End, _) ->
     {Out, Rest1} = F(iolist_to_binary([Rest | Items])),
-    End andalso Rest1 =/= ~"" ? {Out ++ [{rest, Rest1}], ~"", End} : {Out, Rest1, End};
+    End andalso Rest1 =/= "" ? {Out ++ [{rest, Rest1}], "", End} : {Out, Rest1, End};
 step(lines, Longest, Part, Items, End, _) ->
     {Out, Part1} = lists:foldl(fun(Data, {Acc, P}) -> lines(Data, P, Longest, Acc) end, {[], Part}, Items),
     Last = End andalso Part1 =/= [] ? [iolist_to_binary(Part1)] : [],
@@ -342,14 +342,14 @@ buffered(X, {Rest, Size, Timer}, _, _, _, Acc) -> {Acc, {[X | Rest], Size + 1, T
 
 %% Part has the pieces of a line that did not end: joined once, and not at each piece.
 lines(Data, Part, Longest, Acc) ->
-    case binary:split(Data, ~"\n", [global]) of
-        [~""] -> {Acc, Part};
+    case binary:split(Data, "\n", [global]) of
+        [""] -> {Acc, Part};
         [Piece] -> {Acc, short([Part, Piece], Longest)};
         [First | Rest] ->
             {Whole, [Last]} = lists:split(length(Rest) - 1, Rest),
             _ = [short(L, Longest) || L <- Whole],
             %% A copy, or this end would keep the whole piece of the file
-            {[[iolist_to_binary(short([Part, First], Longest)) | Whole] | Acc], Last === ~"" ? [] : [short(binary:copy(Last), Longest)]}
+            {[[iolist_to_binary(short([Part, First], Longest)) | Whole] | Acc], Last === "" ? [] : [short(binary:copy(Last), Longest)]}
     end.
 
 short(Line, Longest) -> iolist_size(Line) =< Longest ? Line : exit({long_line, Longest}).

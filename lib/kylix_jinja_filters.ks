@@ -14,16 +14,16 @@
 %% The parameters of each one, with their defaults. needed: there is no default. many: any arguments.
 filters() -> #{
     abs => [], attr => [{name, needed}], batch => [{linecount, needed}, {fill_with, null}], capitalize => [], center => [{width, 80}], count => [],
-    d => [{default_value, ~""}, {boolean, false}], default => [{default_value, ~""}, {boolean, false}],
-    dictsort => [{case_sensitive, false}, {by, ~"key"}, {reverse, false}], e => [], escape => [], filesizeformat => [{binary, false}], first => [],
+    d => [{default_value, ""}, {boolean, false}], default => [{default_value, ""}, {boolean, false}],
+    dictsort => [{case_sensitive, false}, {by, "key"}, {reverse, false}], e => [], escape => [], filesizeformat => [{binary, false}], first => [],
     float => [{default, 0.0}], forceescape => [], format => many, groupby => [{attribute, needed}, {default, null}, {case_sensitive, false}],
-    indent => [{width, 4}, {first, false}, {blank, false}], int => [{default, 0}, {base, 10}], items => [], join => [{d, ~""}, {attribute, null}],
+    indent => [{width, 4}, {first, false}, {blank, false}], int => [{default, 0}, {base, 10}], items => [], join => [{d, ""}, {attribute, null}],
     last => [], length => [], list => [], lower => [], map => many, max => [{case_sensitive, false}, {attribute, null}],
     min => [{case_sensitive, false}, {attribute, null}], pprint => [], random => [], reject => many, rejectattr => many,
-    replace => [{old, needed}, {new, needed}, {count, null}], reverse => [], round => [{precision, 0}, {method, ~"common"}], safe => [],
+    replace => [{old, needed}, {new, needed}, {count, null}], reverse => [], round => [{precision, 0}, {method, "common"}], safe => [],
     select => many, selectattr => many, slice => [{slices, needed}, {fill_with, null}],
     sort => [{reverse, false}, {case_sensitive, false}, {attribute, null}], string => [], striptags => [], sum => [{attribute, null}, {start, 0}],
-    title => [], tojson => [{indent, null}], trim => [{chars, null}], truncate => [{length, 255}, {killwords, false}, {'end', ~"..."}, {leeway, null}],
+    title => [], tojson => [{indent, null}], trim => [{chars, null}], truncate => [{length, 255}, {killwords, false}, {'end', "..."}, {leeway, null}],
     unique => [{case_sensitive, false}, {attribute, null}], upper => [], urlencode => [],
     urlize => [{trim_url_limit, null}, {nofollow, false}, {target, null}, {rel, null}, {extra_schemes, null}], wordcount => [],
     wordwrap => [{width, 79}, {break_long_words, true}, {wrapstring, null}, {break_on_hyphens, true}], xmlattr => [{autospace, true}]
@@ -84,7 +84,7 @@ do(lower, V, [], _) -> keep(V, fun lower/1);
 do(capitalize, V, [], _) -> keep(V, fun capital/1);
 do(title, V, [], _) ->
     %% The parts of a safe text are not safe any more, and so it is not here either.
-    iolist_to_binary([capital(Part) || Part <- re:split(str(V), ~"([-\\s({\\[<]+)", [unicode, ucp]), Part =/= <<>>]);
+    iolist_to_binary([capital(Part) || Part <- re:split(str(V), "([-\\s({\\[<]+)", [unicode, ucp]), Part =/= <<>>]);
 do(trim, V, [Chars], _) -> keep(V, T -> strip(T, Chars, both));
 do(center, V, [Width], _) -> keep(V, T -> center(T, Width, $\s));
 do(string, V, [], _) -> case V of {safe, _} -> V; _ -> str(V) end;
@@ -93,7 +93,7 @@ do(e, V, [], Auto) -> do(escape, V, [], Auto);
 do(escape, V, [], _) -> case V of {safe, _} -> V; _ -> {safe, escape(str(V))} end;
 do(forceescape, V, [], _) -> {safe, escape(str(V))};
 do(striptags, V, [], _) -> striptags(str(V));
-do(wordcount, V, [], _) -> case re:run(str(V), ~"\\w+", [global, unicode, ucp, {capture, first, index}]) of {match, L} -> length(L); nomatch -> 0 end;
+do(wordcount, V, [], _) -> case re:run(str(V), "\\w+", [global, unicode, ucp, {capture, first, index}]) of {match, L} -> length(L); nomatch -> 0 end;
 do(replace, S, [Old, New, Count], Auto) ->
     N = Count === null ? -1 : Count,
     case Auto andalso (is_safe(Old) orelse is_safe(New) orelse is_safe(S)) of
@@ -103,11 +103,11 @@ do(replace, S, [Old, New, Count], Auto) ->
 do(indent, S, [Width, First, Blank], _) ->
     text(indent, S),
     keep(S, fun(T) ->
-        Indent = is_integer(Width) ? binary:copy(~" ", max(0, Width)) : str(Width),
+        Indent = is_integer(Width) ? binary:copy(" ", max(0, Width)) : str(Width),
         Lines = lines(<<T/binary, "\n">>),
         Out = case is_true(Blank) of
-            true -> lists:join([~"\n", Indent], Lines);
-            false -> [hd(Lines) | [[~"\n", L === <<>> ? <<>> : [Indent, L]] || L <- tl(Lines)]]
+            true -> lists:join(["\n", Indent], Lines);
+            false -> [hd(Lines) | [["\n", L === <<>> ? <<>> : [Indent, L]] || L <- tl(Lines)]]
         end,
         iolist_to_binary([is_true(First) ? Indent : <<>>, Out])
     end);
@@ -120,12 +120,12 @@ do(truncate, S, [Length, KillWords, End, Leeway0], _) ->
         true -> S;
         false ->
             Cut = first_chars(str(S), Room),
-            Kept = is_true(KillWords) ? Cut : hd(string:split(Cut, ~" ", trailing)),
+            Kept = is_true(KillWords) ? Cut : hd(string:split(Cut, " ", trailing)),
             op('+', is_safe(S) ? {safe, Kept} : Kept, End)
     end;
 do(wordwrap, S, [Width, Long, Between0, Hyphens], _) ->
     text(wordwrap, S),
-    Between = Between0 === null ? ~"\n" : str(Between0),
+    Between = Between0 === null ? "\n" : str(Between0),
     iolist_to_binary(lists:join(Between, [lists:join(Between, wrap(L, Width, is_true(Long), is_true(Hyphens))) || L <- lines(str(S))]));
 do(urlencode, V, [], _) ->
     case is_string(V) orelse type(V) in [number, boolean, none] of
@@ -137,7 +137,7 @@ do(urlencode, V, [], _) ->
 do(xmlattr, V, [Space], Auto) ->
     is_map(V) orelse fail('TypeError', "xmlattr: a mapping is expected"),
     Pairs = [begin
-        re:run(str(K), ~"[\\s/>=]") === nomatch orelse fail('ValueError', ["Invalid character in attribute name: ", repr(K)]),
+        re:run(str(K), "[\\s/>=]") === nomatch orelse fail('ValueError', ["Invalid character in attribute name: ", repr(K)]),
         [html(K), "=\"", html(X), "\""]
     end || {K, X} <- pairs(V), X =/= null, not is_undefined(X)],
     Out = iolist_to_binary([Pairs =/= [] andalso is_true(Space) ? " " : "", lists:join(" ", Pairs)]),
@@ -146,8 +146,8 @@ do(urlize, V, [Limit, NoFollow, Target, Rel, Schemes], Auto) ->
     Out = urlize(html(V), Limit, is_true(NoFollow), Target, Rel === null ? <<>> : str(Rel), Schemes === null ? [] : [str(X) || X <- items(Schemes)]),
     Auto ? {safe, Out} : Out;
 do(tojson, V, [Indent], _) ->
-    Json = iolist_to_binary(json(V, Indent === null ? none : is_integer(Indent) ? binary:copy(~" ", Indent) : str(Indent), <<"\n">>)),
-    {safe, <<from <<C>> in Json select <<(case C of $< -> ~"\\u003c"; $> -> ~"\\u003e"; $& -> ~"\\u0026"; $' -> ~"\\u0027"; _ -> <<C>> end)/binary>>>>};
+    Json = iolist_to_binary(json(V, Indent === null ? none : is_integer(Indent) ? binary:copy(" ", Indent) : str(Indent), <<"\n">>)),
+    {safe, <<from <<C>> in Json select <<(case C of $< -> "\\u003c"; $> -> "\\u003e"; $& -> "\\u0026"; $' -> "\\u0027"; _ -> <<C>> end)/binary>>>>};
 do(pprint, V, [], _) -> repr(V);
 
 do(count, V, [], Auto) -> do(length, V, [], Auto);
@@ -180,12 +180,12 @@ do(slice, V, [N, Fill], _) ->
     Items = items(V),
     slices(Items, 0, N, length(Items) div N, length(Items) rem N, Fill);
 do(dictsort, V, [Case, By, Reverse], _) ->
-    Place = case str(By) of ~"key" -> 1; ~"value" -> 2; _ -> fail('FilterArgumentError', "You can only sort by either \"key\" or \"value\"") end,
+    Place = case str(By) of "key" -> 1; "value" -> 2; _ -> fail('FilterArgumentError', "You can only sort by either \"key\" or \"value\"") end,
     sorted(pairs(V), P -> without_case(element(Place, P), Case), Reverse);
 do(sort, V, [Reverse, Case, Attribute], _) ->
     Of = case Attribute of
         null -> [];
-        _ when is_binary(Attribute) -> string:split(Attribute, ~",", all);
+        _ when is_binary(Attribute) -> string:split(Attribute, ",", all);
         _ -> [Attribute]
     end,
     sorted(items(V), Of === [] ? (X -> without_case(X, Case)) : (X -> [without_case(part(X, A), Case) || A <- Of]), Reverse);
@@ -245,7 +245,7 @@ lower(T) -> string:lowercase(T).
 capital(<<>>) -> <<>>;
 capital(T) -> <<C/utf8, R/binary>> = T, iolist_to_binary([string:titlecase(<<C/utf8>>), lower(R)]).
 
-strip(T, null, Side) -> string:trim(T, Side, " \t\n\r\f\v" ++ [16#1c, 16#1d, 16#1e, 16#1f, 16#85, 16#a0, 16#1680, 16#2028, 16#2029, 16#202f, 16#205f, 16#3000 | lists:seq(16#2000, 16#200a)]);
+strip(T, null, Side) -> string:trim(T, Side, [$\s, $\t, $\n, $\r, $\f, $\v, 16#1c, 16#1d, 16#1e, 16#1f, 16#85, 16#a0, 16#1680, 16#2028, 16#2029, 16#202f, 16#205f, 16#3000 | lists:seq(16#2000, 16#200a)]);
 strip(T, Chars, Side) -> string:trim(T, Side, unicode:characters_to_list(str(Chars))).
 
 size_of(V) ->
@@ -292,24 +292,24 @@ before_each([], New, _) -> [New].
 %% The lines of a text, without what ends them
 lines(<<>>) -> [];
 lines(T) ->
-    All = re:split(T, ~"\r\n|[\n\r\\x0b\\x0c\\x1c-\\x1e\\x{85}\\x{2028}\\x{2029}]", [unicode]),
+    All = re:split(T, "\r\n|[\n\r\\x0b\\x0c\\x1c-\\x1e\\x{85}\\x{2028}\\x{2029}]", [unicode]),
     lists:last(All) === <<>> ? lists:droplast(All) : All.
 
 %% With its comments and tags out, and one space between words
 striptags(T) ->
-    Text = re:replace(re:replace(T, ~"<!--.*?-->", ~"", [global, dotall, unicode, {return, binary}]), ~"<.*?>", ~"", [global, dotall, unicode, {return, binary}]),
-    unescape(iolist_to_binary(lists:join(" ", [W || W <- re:split(Text, ~"\\s+", [unicode, ucp]), W =/= <<>>]))).
+    Text = re:replace(re:replace(T, "<!--.*?-->", "", [global, dotall, unicode, {return, binary}]), "<.*?>", "", [global, dotall, unicode, {return, binary}]),
+    unescape(iolist_to_binary(lists:join(" ", [W || W <- re:split(Text, "\\s+", [unicode, ucp]), W =/= <<>>]))).
 
 %% The characters of &amp; and of the others that are common
 unescape(T) ->
-    case re:run(T, ~"&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);", [{capture, all, binary}]) of
+    case re:run(T, "&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);", [{capture, all, binary}]) of
         nomatch -> T;
         {match, [Whole, Name]} ->
             [Before, After] = binary:split(T, Whole),
             One = case Name of
-                <<"#", X, Hex/binary>> when X in "xX" -> <<(binary_to_integer(Hex, 16))/utf8>>;
+                <<"#", X, Hex/binary>> when X in [$x, $X] -> <<(binary_to_integer(Hex, 16))/utf8>>;
                 <<"#", N/binary>> -> <<(binary_to_integer(N))/utf8>>;
-                _ -> maps:get(Name, #{~"amp" => ~"&", ~"lt" => ~"<", ~"gt" => ~">", ~"quot" => ~"\"", ~"apos" => ~"'", ~"nbsp" => ~"\x{a0}", ~"copy" => ~"\x{a9}"}, Whole)
+                _ -> maps:get(Name, #{"amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"", "apos" => "'", "nbsp" => "\x{a0}", "copy" => "\x{a9}"}, Whole)
             end,
             <<Before/binary, One/binary, (unescape(After))/binary>>
     end.
@@ -317,7 +317,7 @@ unescape(T) ->
 %% As the module textwrap of Python: words, and the parts of a word with hyphens, in lines of Width.
 wrap(Line, Width, Long, Hyphens) ->
     Width > 0 orelse fail('ValueError', "invalid width (must be > 0)"),
-    Pattern = Hyphens ? ~"(\\s+|[^\\s\\w]*\\w+[^0-9\\W]-(?=\\w+[^0-9\\W]))" : ~"(\\s+)",
+    Pattern = Hyphens ? "(\\s+|[^\\s\\w]*\\w+[^0-9\\W]-(?=\\w+[^0-9\\W]))" : "(\\s+)",
     wrap_line([P || P <- re:split(Line, Pattern, [unicode, ucp]), P =/= <<>>], [], 0, Width, Long, first).
 
 %% The parts of the line that is being made are in the opposite order.
@@ -341,14 +341,14 @@ wrapped(Made) ->
     Kept = case Made of [P | More] -> string:trim(P) === <<>> ? More : Made; [] -> [] end,
     Kept === [] ? [] : [iolist_to_binary(lists:reverse(Kept))].
 
-quote(T, Safe) -> uri_string:quote(T, Safe).
-query(T) -> binary:replace(quote(T, ""), ~"%20", ~"+", [global]).
+quote(T, Safe) -> uri_string:quote(T, unicode:characters_to_list(Safe)).
+query(T) -> binary:replace(quote(T, ""), "%20", "+", [global]).
 
 %% a.b.0 of an item; null is the item
 part(X, null) -> X;
 part(X, Attribute) when is_integer(Attribute) -> item(X, Attribute);
 part(X, Attribute) ->
-    lists:foldl(fun(P, V) -> item(V, try binary_to_integer(P) catch error:badarg -> P end) end, X, string:split(str(Attribute), ~".", all)).
+    lists:foldl(fun(P, V) -> item(V, try binary_to_integer(P) catch error:badarg -> P end) end, X, string:split(str(Attribute), ".", all)).
 
 with_default(V, null) -> V;
 with_default(V, Default) -> is_undefined(V) ? Default : V.
@@ -411,20 +411,20 @@ int(V, Default, Base) ->
 whole(<<"-", R/binary>>, Base) -> case whole(R, Base) of error -> error; N -> -N end;
 whole(<<"+", R/binary>>, Base) -> whole(R, Base);
 whole(T, Base) ->
-    Prefix = maps:get(Base, #{16 => ~"0x", 8 => ~"0o", 2 => ~"0b"}, ~"-"),
+    Prefix = maps:get(Base, #{16 => "0x", 8 => "0o", 2 => "0b"}, "-"),
     Digits = case lower(T) of <<Prefix:2/binary, R/binary>> -> R; Other -> Other end,
-    case re:run(Digits, ~"^[0-9a-z]+(_[0-9a-z]+)*$") of
+    case re:run(Digits, "^[0-9a-z]+(_[0-9a-z]+)*$") of
         nomatch -> error;
-        _ -> try binary_to_integer(binary:replace(Digits, ~"_", ~"", [global]), Base) catch error:badarg -> error end
+        _ -> try binary_to_integer(binary:replace(Digits, "_", "", [global]), Base) catch error:badarg -> error end
     end.
 
 to_float(V, _) when is_number(V) -> float(V);
 to_float(V, _) when is_boolean(V) -> V ? 1.0 : 0.0;
 to_float(V, Default) ->
     is_undefined(V) andalso op('+', V, 0),
-    case is_string(V) andalso re:run(strip(str(V), null, both), ~"^([-+]?)([0-9][0-9_]*)?(?:\\.([0-9_]*))?(?:[eE]([-+]?[0-9]+))?$", [{capture, all_but_first, binary}]) of
+    case is_string(V) andalso re:run(strip(str(V), null, both), "^([-+]?)([0-9][0-9_]*)?(?:\\.([0-9_]*))?(?:[eE]([-+]?[0-9]+))?$", [{capture, all_but_first, binary}]) of
         {match, [Sign | Parts0]} ->
-            [Whole, Part, E] = lists:sublist([binary:replace(P, ~"_", ~"", [global]) || P <- Parts0] ++ [<<>>, <<>>, <<>>], 3),
+            [Whole, Part, E] = lists:sublist([binary:replace(P, "_", "", [global]) || P <- Parts0] ++ [<<>>, <<>>, <<>>], 3),
             Whole === <<>> andalso Part === <<>> ? no_float(Default)
                 : binary_to_float(iolist_to_binary([Sign, Whole === <<>> ? "0" : Whole, ".", Part === <<>> ? "0" : Part, "e", E === <<>> ? "0" : E]));
         _ -> no_float(Default)
@@ -433,7 +433,7 @@ to_float(V, Default) ->
 no_float(fail) -> fail('ValueError', "could not convert string to float");
 no_float(Default) -> Default.
 
-rounded(V, Precision, ~"common") when is_integer(V) ->
+rounded(V, Precision, "common") when is_integer(V) ->
     case Precision >= 0 of
         true -> V;
         false ->
@@ -442,13 +442,13 @@ rounded(V, Precision, ~"common") when is_integer(V) ->
             Over = V - Down,
             2 * Over > Unit orelse (2 * Over === Unit andalso (Down div Unit) rem 2 =/= 0) ? Down + Unit : Down
     end;
-rounded(V, Precision, ~"common") when Precision >= 0 -> binary_to_float(iolist_to_binary([fixed(V, Precision), Precision === 0 ? ".0" : ""]));
-rounded(V, Precision, ~"common") -> float(rounded(trunc(V), Precision, ~"common"));
+rounded(V, Precision, "common") when Precision >= 0 -> binary_to_float(iolist_to_binary([fixed(V, Precision), Precision === 0 ? ".0" : ""]));
+rounded(V, Precision, "common") -> float(rounded(trunc(V), Precision, "common"));
 rounded(V, Precision, Method) ->
     Unit = op('**', 10, Precision),
     case Method of
-        ~"ceil" -> op('/', ceil(V * Unit), Unit);
-        ~"floor" -> op('/', floor(V * Unit), Unit);
+        "ceil" -> op('/', ceil(V * Unit), Unit);
+        "floor" -> op('/', floor(V * Unit), Unit);
         _ -> fail('FilterArgumentError', "method must be common, ceil or floor")
     end.
 
@@ -473,12 +473,12 @@ ratio(V) ->
     {Mantissa, Power} = E === 0 ? {M, -1074} : {M + (1 bsl 52), E - 1075},
     Power >= 0 ? {Mantissa bsl Power, 1} : {Mantissa, 1 bsl -Power}.
 
-file_size(Bytes, _) when Bytes == 1 -> ~"1 Byte";
+file_size(Bytes, _) when Bytes == 1 -> "1 Byte";
 file_size(Bytes, Binary) ->
     Base = Binary ? 1024 : 1000,
     case Bytes < Base of
         true -> <<(integer_to_binary(trunc(Bytes)))/binary, " Bytes">>;
-        false -> file_size(Bytes, Base * Base, Base, [<<P, (Binary ? ~"iB" : ~"B")/binary>> || P <- Binary ? "KMGTPEZY" : "kMGTPEZY"])
+        false -> file_size(Bytes, Base * Base, Base, [<<P, (Binary ? "iB" : "B")/binary>> || P <- Binary ? ~s"KMGTPEZY" : ~s"kMGTPEZY"])
     end.
 
 file_size(Bytes, Unit, Base, [Name | More]) when Bytes < Unit; More === [] -> <<(fixed(Base * Bytes / Unit, 1))/binary, " ", Name/binary>>;
@@ -492,7 +492,7 @@ json(true, _, _) -> "true";
 json(false, _, _) -> "false";
 json(V, Indent, Break) ->
     Inside = Indent === none ? <<>> : <<Break/binary, Indent/binary>>,
-    Comma = Indent === none ? ~", " : <<",", Inside/binary>>,
+    Comma = Indent === none ? ", " : <<",", Inside/binary>>,
     End = Indent === none ? <<>> : Break,
     case type(V) of
         none -> "null";
@@ -507,9 +507,9 @@ json(V, Indent, Break) ->
         T -> fail('TypeError', ["Object of type ", atom_to_list(T), " is not JSON serializable"])
     end.
 
-json_key(true) -> ~"true";
-json_key(false) -> ~"false";
-json_key(null) -> ~"null";
+json_key(true) -> "true";
+json_key(false) -> "false";
+json_key(null) -> "null";
 json_key(K) -> str(K).
 
 json_text(T) ->
@@ -529,19 +529,19 @@ json_text(T) ->
 %% ------------------------------------------------------------------------------------------------
 %% Addresses in a text, as links
 
--define(ADDRESS, ~"^((https?://|www\\.)(([\\w%-]+\\.)+)?([a-z]{2,63}|xn--[\\w%]{2,59})|([\\w%-]{2,63}\\.)+(com|net|int|edu|gov|org|info|mil)|(https?://)((([\\d]{1,3})(\\.[\\d]{1,3}){3})|(\\[([\\da-f]{0,4}:){2}([\\da-f]{0,4}:?){1,6}\\])))(?::[\\d]{1,5})?(?:[/?#]\\S*)?$").
--define(EMAIL, ~"^\\S+@\\w[\\w.-]*\\.\\w+$").
+-define(ADDRESS, "^((https?://|www\\.)(([\\w%-]+\\.)+)?([a-z]{2,63}|xn--[\\w%]{2,59})|([\\w%-]{2,63}\\.)+(com|net|int|edu|gov|org|info|mil)|(https?://)((([\\d]{1,3})(\\.[\\d]{1,3}){3})|(\\[([\\da-f]{0,4}:){2}([\\da-f]{0,4}:?){1,6}\\])))(?::[\\d]{1,5})?(?:[/?#]\\S*)?$").
+-define(EMAIL, "^\\S+@\\w[\\w.-]*\\.\\w+$").
 
 urlize(Text, Limit, NoFollow, Target, Rel, Schemes) ->
-    [re:run(X, ~"^([\\w.+-]{2,}:(/){0,2})$") === nomatch andalso fail('FilterArgumentError', [repr(X), " is not a valid URI scheme prefix."]) || X <- Schemes],
-    Rels = lists:usort([~"noopener" | [~"nofollow" || NoFollow]] ++ [R || R <- string:lexemes(Rel, " ")]),
+    [re:run(X, "^([\\w.+-]{2,}:(/){0,2})$") === nomatch andalso fail('FilterArgumentError', [repr(X), " is not a valid URI scheme prefix."]) || X <- Schemes],
+    Rels = lists:usort(["noopener" | ["nofollow" || NoFollow]] ++ [R || R <- string:lexemes(Rel, ~s" ")]),
     More = iolist_to_binary([" rel=\"", escape(iolist_to_binary(lists:join(" ", Rels))), "\"", Target === null ? "" : [" target=\"", escape(str(Target)), "\""]]),
-    iolist_to_binary([link(W, Limit, More, Schemes) || W <- re:split(Text, ~"(\\s+)", [unicode, ucp])]).
+    iolist_to_binary([link(W, Limit, More, Schemes) || W <- re:split(Text, "(\\s+)", [unicode, ucp])]).
 
 link(Word, Limit, More, Schemes) ->
-    {Head, Rest} = case re:run(Word, ~"^([(<]|&lt;)+") of {match, [{0, N} | _]} -> split_binary(Word, N); _ -> {<<>>, Word} end,
-    {Middle0, Tail0} = case re:run(Rest, ~"([)>.,\\n]|&gt;)+$") of {match, [{At, _} | _]} -> split_binary(Rest, At); _ -> {Rest, <<>>} end,
-    {Middle, Tail} = lists:foldl(fun balanced/2, {Middle0, Tail0}, [{~"(", ~")"}, {~"<", ~">"}, {~"&lt;", ~"&gt;"}]),
+    {Head, Rest} = case re:run(Word, "^([(<]|&lt;)+") of {match, [{0, N} | _]} -> split_binary(Word, N); _ -> {<<>>, Word} end,
+    {Middle0, Tail0} = case re:run(Rest, "([)>.,\\n]|&gt;)+$") of {match, [{At, _} | _]} -> split_binary(Rest, At); _ -> {Rest, <<>>} end,
+    {Middle, Tail} = lists:foldl(fun balanced/2, {Middle0, Tail0}, [{"(", ")"}, {"<", ">"}, {"&lt;", "&gt;"}]),
     Short = Limit =/= null andalso size_of(Middle) > Limit ? <<(first_chars(Middle, Limit))/binary, "...">> : Middle,
     Is = (Pattern -> re:run(Middle, Pattern, [caseless, unicode, ucp]) =/= nomatch),
     IsMail = (Address -> re:run(Address, ?EMAIL, [unicode, ucp]) =/= nomatch),
@@ -549,9 +549,9 @@ link(Word, Limit, More, Schemes) ->
         <<"mailto:", Mail/binary>> -> IsMail(Mail) ? ["<a href=\"", Middle, "\">", Mail, "</a>"] : Middle;
         _ ->
             case Is(?ADDRESS) of
-                true -> ["<a href=\"", re:run(Middle, ~"^https?://") === nomatch ? "https://" : "", Middle, "\"", More, ">", Short, "</a>"];
+                true -> ["<a href=\"", re:run(Middle, "^https?://") === nomatch ? "https://" : "", Middle, "\"", More, ">", Short, "</a>"];
                 false ->
-                    case binary:match(Middle, ~":") === nomatch andalso re:run(Middle, ~"^(@|www\\.)") === nomatch andalso IsMail(Middle) of
+                    case binary:match(Middle, ":") === nomatch andalso re:run(Middle, "^(@|www\\.)") === nomatch andalso IsMail(Middle) of
                         true -> ["<a href=\"mailto:", Middle, "\">", Middle, "</a>"];
                         false -> lists:any(X -> Middle =/= X andalso string:prefix(Middle, X) =/= nomatch, Schemes) ? ["<a href=\"", Middle, "\"", More, ">", Middle, "</a>"] : Middle
                     end
@@ -623,7 +623,7 @@ global(range, As, _) ->
 %% Text to fill a page that is being drawn: other words each time
 global(lipsum, As, Names) ->
     [N, Html, Min, Max] = bind(lipsum, [{n, 5}, {html, true}, {min, 20}, {max, 100}], As, Names),
-    Words = list_to_tuple(string:lexemes(~"lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua", " ")),
+    Words = list_to_tuple(string:lexemes("lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua", ~s" ")),
     Word = (() -> element(rand:uniform(tuple_size(Words)), Words)),
     Sentence = (Size -> [capital(Word()), [[" ", Word()] || _ <- lists:seq(2, Size)], "."]),
     Paragraph = (Size -> lists:join(" ", [Sentence(min(10, Size - Done)) || Done <- lists:seq(0, Size - 1, 10)])),
@@ -696,15 +696,15 @@ of_text(ljust, V, [Width | Fill], _) -> keep(V, T -> pad(T, Width, left, fill(Fi
 of_text(rjust, V, [Width | Fill], _) -> keep(V, T -> pad(T, Width, right, fill(Fill)));
 of_text(zfill, V, [Width], _) ->
     keep(V, fun
-        (<<Sign, R/binary>>) when Sign in "+-" -> <<Sign, (pad(R, Width - 1, right, $0))/binary>>;
+        (<<Sign, R/binary>>) when Sign in [$+, $-] -> <<Sign, (pad(R, Width - 1, right, $0))/binary>>;
         (T) -> pad(T, Width, right, $0)
     end);
-of_text(isdigit, V, [], _) -> all_of(V, ~"^\\p{Nd}+$");
-of_text(isdecimal, V, [], _) -> all_of(V, ~"^\\p{Nd}+$");
-of_text(isnumeric, V, [], _) -> all_of(V, ~"^\\p{N}+$");
-of_text(isalpha, V, [], _) -> all_of(V, ~"^\\p{L}+$");
-of_text(isalnum, V, [], _) -> all_of(V, ~"^[\\p{L}\\p{N}]+$");
-of_text(isspace, V, [], _) -> all_of(V, ~"^\\s+$");
+of_text(isdigit, V, [], _) -> all_of(V, "^\\p{Nd}+$");
+of_text(isdecimal, V, [], _) -> all_of(V, "^\\p{Nd}+$");
+of_text(isnumeric, V, [], _) -> all_of(V, "^\\p{N}+$");
+of_text(isalpha, V, [], _) -> all_of(V, "^\\p{L}+$");
+of_text(isalnum, V, [], _) -> all_of(V, "^[\\p{L}\\p{N}]+$");
+of_text(isspace, V, [], _) -> all_of(V, "^\\s+$");
 of_text(islower, V, [], _) -> is(lower, V, []);
 of_text(isupper, V, [], _) -> is(upper, V, []);
 of_text(format, V, As, Names) -> keep(V, T -> fields(T, list_to_tuple(As), Names, 0, is_safe(V)));
@@ -718,13 +718,13 @@ all_of(V, Pattern) -> re:run(str(V), Pattern, [unicode, ucp, dollar_endonly]) =/
 
 %% title() of Python: what comes after something that is not a letter is a capital.
 words(<<C/utf8, R/binary>>, Inside) ->
-    IsLetter = re:run(<<C/utf8>>, ~"\\p{L}", [unicode]) =/= nomatch,
+    IsLetter = re:run(<<C/utf8>>, "\\p{L}", [unicode]) =/= nomatch,
     <<(iolist_to_binary(Inside ? lower(<<C/utf8>>) : string:titlecase(<<C/utf8>>)))/binary, (words(R, IsLetter))/binary>>;
 words(<<>>, _) -> <<>>.
 
 split(T, null, N) ->
     Clean = strip(T, null, N < 0 ? both : leading),
-    Clean === <<>> ? [] : re:split(Clean, ~"\\s+", [unicode, ucp | [{parts, N + 1} || N >= 0]]);
+    Clean === <<>> ? [] : re:split(Clean, "\\s+", [unicode, ucp | [{parts, N + 1} || N >= 0]]);
 split(T, Sep, N) ->
     str(Sep) === <<>> andalso fail('ValueError', "empty separator"),
     re:split(T, <<"\\Q", (str(Sep))/binary, "\\E">>, [{parts, N < 0 ? infinity : N + 1}]).
@@ -740,13 +740,13 @@ format(V, Given) ->
     keep(V, T -> percents(T, Values, is_safe(V))).
 
 percents(T, Values, Safe) ->
-    case binary:split(T, ~"%") of
+    case binary:split(T, "%") of
         [T] ->
             is_list(Values) andalso Values =/= [] andalso fail('TypeError', "not all arguments converted during string formatting"),
             T;
         [Before, <<"%", R/binary>>] -> <<Before/binary, "%", (percents(R, Values, Safe))/binary>>;
         [Before, R] ->
-            case re:run(R, ~"^(?:\\(([^)]*)\\))?([-+ #0]*)([0-9]*|\\*)(?:\\.([0-9]*))?([a-zA-Z])", [{capture, all, binary}]) of
+            case re:run(R, "^(?:\\(([^)]*)\\))?([-+ #0]*)([0-9]*|\\*)(?:\\.([0-9]*))?([a-zA-Z])", [{capture, all, binary}]) of
                 nomatch -> fail('ValueError', "incomplete format");
                 {match, [All, Name, Flags, Width, Precision, Kind]} ->
                     {V, Left} = case {Name, Values} of
@@ -756,9 +756,9 @@ percents(T, Values, Safe) ->
                         {_, _} when is_map(Values) -> {in_map(Name, Values), Values};
                         _ -> fail('TypeError', "format requires a mapping")
                     end,
-                    HasPrecision = binary:match(All, ~".") =/= nomatch andalso Kind =/= <<>> andalso binary:match(binary:part(All, byte_size(Name), byte_size(All) - byte_size(Name)), ~".") =/= nomatch,
-                    Spec = #{fill => $\s, align => binary:match(Flags, ~"-") =/= nomatch ? $< : $>, zero => binary:match(Flags, ~"0") =/= nomatch, width => number_or(Width, 0),
-                        sign => binary:match(Flags, ~"+") =/= nomatch ? $+ : binary:match(Flags, ~" ") =/= nomatch ? $\s : $-, comma => false, alternate => binary:match(Flags, ~"#") =/= nomatch,
+                    HasPrecision = binary:match(All, ".") =/= nomatch andalso Kind =/= <<>> andalso binary:match(binary:part(All, byte_size(Name), byte_size(All) - byte_size(Name)), ".") =/= nomatch,
+                    Spec = #{fill => $\s, align => binary:match(Flags, "-") =/= nomatch ? $< : $>, zero => binary:match(Flags, "0") =/= nomatch, width => number_or(Width, 0),
+                        sign => binary:match(Flags, "+") =/= nomatch ? $+ : binary:match(Flags, " ") =/= nomatch ? $\s : $-, comma => false, alternate => binary:match(Flags, "#") =/= nomatch,
                         precision => HasPrecision ? number_or(Precision, 0) : none},
                     One = in_percent(Kind, V, Spec, Safe),
                     <<Before/binary, One/binary, (percents(binary:part(R, byte_size(All), byte_size(R) - byte_size(All)), Left, Safe))/binary>>
@@ -774,11 +774,11 @@ number_or(T, _) -> binary_to_integer(T).
 
 in_percent(Kind, V, Spec, Safe) ->
     case Kind of
-        ~"s" -> as_text(Safe ? html(V) : str(V), Spec);
-        ~"r" -> as_text(Safe ? escape(repr(V)) : repr(V), Spec);
-        ~"c" -> as_text(is_integer(V) ? <<V/utf8>> : str(V), Spec);
-        _ when Kind in [~"d", ~"i", ~"u"] -> as_number(~"d", trunc(real(Kind, V)), Spec);
-        _ when Kind in [~"x", ~"X", ~"o", ~"e", ~"E", ~"f", ~"F", ~"g", ~"G"] -> as_number(Kind, real(Kind, V), Spec);
+        "s" -> as_text(Safe ? html(V) : str(V), Spec);
+        "r" -> as_text(Safe ? escape(repr(V)) : repr(V), Spec);
+        "c" -> as_text(is_integer(V) ? <<V/utf8>> : str(V), Spec);
+        _ when Kind in ["d", "i", "u"] -> as_number("d", trunc(real(Kind, V)), Spec);
+        _ when Kind in ["x", "X", "o", "e", "E", "f", "F", "g", "G"] -> as_number(Kind, real(Kind, V), Spec);
         _ -> fail('ValueError', ["unsupported format character '", Kind, "'"])
     end.
 
@@ -794,21 +794,21 @@ aligned(T, Width, $^, Fill) -> N = max(0, Width - size_of(T)), pad(pad(T, size_o
 as_number(Kind, V, #{precision := P, width := Width, align := Align, fill := Fill, zero := Zero, sign := Sign, comma := Comma} = Spec) ->
     Abs = abs(V),
     Digits = case Kind of
-        ~"d" -> string:pad(integer_to_list(trunc(Abs)), P === none ? 0 : P, leading, $0);
-        ~"x" -> [Spec?.alternate === true ? "0x" : "", string:lowercase(integer_to_list(trunc(Abs), 16))];
-        ~"X" -> [Spec?.alternate === true ? "0X" : "", integer_to_list(trunc(Abs), 16)];
-        ~"o" -> [Spec?.alternate === true ? "0o" : "", integer_to_list(trunc(Abs), 8)];
-        ~"b" -> [Spec?.alternate === true ? "0b" : "", integer_to_list(trunc(Abs), 2)];
-        _ when Kind in [~"f", ~"F"] -> fixed(Abs, P === none ? 6 : P);
-        ~"%" -> [fixed(Abs * 100, P === none ? 6 : P), "%"];
-        ~"e" -> exponent(Abs, P === none ? 6 : P);
-        ~"E" -> string:uppercase(exponent(Abs, P === none ? 6 : P));
-        ~"g" -> general(Abs, P === none ? 6 : max(1, P));
-        ~"G" -> string:uppercase(general(Abs, P === none ? 6 : max(1, P)))
+        "d" -> string:pad(integer_to_list(trunc(Abs)), P === none ? 0 : P, leading, $0);
+        "x" -> [Spec?.alternate === true ? "0x" : "", string:lowercase(integer_to_list(trunc(Abs), 16))];
+        "X" -> [Spec?.alternate === true ? "0X" : "", integer_to_list(trunc(Abs), 16)];
+        "o" -> [Spec?.alternate === true ? "0o" : "", integer_to_list(trunc(Abs), 8)];
+        "b" -> [Spec?.alternate === true ? "0b" : "", integer_to_list(trunc(Abs), 2)];
+        _ when Kind in ["f", "F"] -> fixed(Abs, P === none ? 6 : P);
+        "%" -> [fixed(Abs * 100, P === none ? 6 : P), "%"];
+        "e" -> exponent(Abs, P === none ? 6 : P);
+        "E" -> string:uppercase(exponent(Abs, P === none ? 6 : P));
+        "g" -> general(Abs, P === none ? 6 : max(1, P));
+        "G" -> string:uppercase(general(Abs, P === none ? 6 : max(1, P)))
     end,
     Text0 = iolist_to_binary(Digits),
     Text = Comma === false ? Text0 : thousands(Text0, Comma),
-    Before = V < 0 ? ~"-" : Sign === $- ? <<>> : <<Sign>>,
+    Before = V < 0 ? "-" : Sign === $- ? <<>> : <<Sign>>,
     Zero andalso Align =/= $< ? <<Before/binary, (pad(Text, Width - byte_size(Before), right, $0))/binary>> : aligned(<<Before/binary, Text/binary>>, Width, Align, Fill).
 
 %% 12345 with P digits after the point is 1.2345e+04
@@ -832,20 +832,20 @@ scaled(V, E, P) ->
     R = N1 rem D1,
     integer_to_binary(2 * R > D1 orelse (2 * R === D1 andalso Q rem 2 === 1) ? Q + 1 : Q).
 
-general(V, _) when V == 0 -> ~"0";
+general(V, _) when V == 0 -> "0";
 general(V, P) ->
     Text = exponent(V, P - 1),
-    [_, E] = binary:split(Text, ~"e"),
+    [_, E] = binary:split(Text, "e"),
     N = binary_to_integer(E),
     case N < -4 orelse N >= P of
-        true -> [M, _] = binary:split(Text, ~"e"), <<(short(M))/binary, "e", E/binary>>;
+        true -> [M, _] = binary:split(Text, "e"), <<(short(M))/binary, "e", E/binary>>;
         false -> short(fixed(V, P - 1 - N))
     end.
 
-short(T) -> binary:match(T, ~".") === nomatch ? T : string:trim(string:trim(T, trailing, "0"), trailing, ".").
+short(T) -> binary:match(T, ".") === nomatch ? T : string:trim(string:trim(T, trailing, ~s"0"), trailing, ~s".").
 
 thousands(T, Comma) ->
-    [Whole | Part] = binary:split(T, ~"."),
+    [Whole | Part] = binary:split(T, "."),
     Grouped = lists:join(Comma, thirds(Whole)),
     iolist_to_binary([Grouped, [[".", P] || P <- Part]]).
 
@@ -854,7 +854,7 @@ thirds(T) -> N = byte_size(T) - 3, thirds(binary:part(T, 0, N)) ++ [binary:part(
 
 %% "{} is {0:>8} {name:.2f}".format(...)
 fields(T, As, Names, Next, Safe) ->
-    case re:run(T, ~"\\{\\{|\\}\\}|\\{([^{}!:]*)(?:!([rs]))?(?::([^{}]*))?\\}", [{capture, all, binary}, unicode]) of
+    case re:run(T, "\\{\\{|\\}\\}|\\{([^{}!:]*)(?:!([rs]))?(?::([^{}]*))?\\}", [{capture, all, binary}, unicode]) of
         nomatch -> T;
         {match, [Whole | Parts]} ->
             [Before, After] = binary:split(T, Whole),
@@ -863,7 +863,7 @@ fields(T, As, Names, Next, Safe) ->
                 [Name | More] ->
                     [How, Spec] = lists:sublist(More ++ [<<>>, <<>>], 2),
                     {V0, Next1} = field(Name, As, Names, Next),
-                    V = How === ~"r" ? repr(V0) : V0,
+                    V = How === "r" ? repr(V0) : V0,
                     One = in_field(V, Spec),
                     <<Before/binary, (Safe andalso not is_safe(V) ? escape(One) : One)/binary, (fields(After, As, Names, Next1, Safe))/binary>>
             end
@@ -871,7 +871,7 @@ fields(T, As, Names, Next, Safe) ->
 
 field(<<>>, As, _, Next) -> is_integer(Next) ? {place(As, Next), Next + 1} : numbers();
 field(Name, As, Names, Next) ->
-    [First | Path] = [P || P <- re:split(Name, ~"[.\\[\\]]+"), P =/= <<>>],
+    [First | Path] = [P || P <- re:split(Name, "[.\\[\\]]+"), P =/= <<>>],
     {V, Next1} = case string:to_integer(First) of
         {N, <<>>} -> Next === 0 orelse Next === given orelse numbers(), {place(As, N), given};
         _ -> {in_map(First, Names), Next}
@@ -885,23 +885,23 @@ place(As, N) -> N < tuple_size(As) ? element(N + 1, As) : fail('IndexError', "Re
 in_field(V, <<>>) -> str(V);
 in_field(V, Text) ->
     {match, [_, Fill, Align, Sign, Alternate, Zero, Width, Comma, Precision, Kind]} =
-        case re:run(Text, ~"^(?:(.)?([<>^=]))?([-+ ]?)(#?)(0?)([0-9]*)([,_]?)(?:\\.([0-9]+))?([a-zA-Z%]?)$", [{capture, all, binary}, unicode]) of
+        case re:run(Text, "^(?:(.)?([<>^=]))?([-+ ]?)(#?)(0?)([0-9]*)([,_]?)(?:\\.([0-9]+))?([a-zA-Z%]?)$", [{capture, all, binary}, unicode]) of
             nomatch -> fail('ValueError', "Invalid format specifier");
             Found -> Found
         end,
-    IsNumber = type(V) in [number, boolean] andalso Kind =/= ~"s",
-    Spec = #{fill => Fill === <<>> ? $\s : hd(unicode:characters_to_list(Fill)), align => Align === <<>> ? (IsNumber ? $> : $<) : Align === ~"=" ? $> : binary:first(Align),
-        zero => Zero === ~"0", width => number_or(Width, 0), sign => Sign === <<>> ? $- : binary:first(Sign), comma => Comma === <<>> ? false : Comma,
-        alternate => Alternate === ~"#", precision => Precision === <<>> ? none : binary_to_integer(Precision)},
+    IsNumber = type(V) in [number, boolean] andalso Kind =/= "s",
+    Spec = #{fill => Fill === <<>> ? $\s : hd(unicode:characters_to_list(Fill)), align => Align === <<>> ? (IsNumber ? $> : $<) : Align === "=" ? $> : binary:first(Align),
+        zero => Zero === "0", width => number_or(Width, 0), sign => Sign === <<>> ? $- : binary:first(Sign), comma => Comma === <<>> ? false : Comma,
+        alternate => Alternate === "#", precision => Precision === <<>> ? none : binary_to_integer(Precision)},
     case IsNumber of
-        false when Kind === <<>>; Kind === ~"s" -> as_text(str(V), Spec);
+        false when Kind === <<>>; Kind === "s" -> as_text(str(V), Spec);
         false -> fail('ValueError', ["Unknown format code '", Kind, "' for object of type '", type_name(V), "'"]);
         true ->
             N = op('+', V, 0),
             case Kind of
-                <<>> when is_integer(N) -> as_number(~"d", N, Spec#{precision := none});
+                <<>> when is_integer(N) -> as_number("d", N, Spec#{precision := none});
                 <<>> when Precision === <<>> -> as_text(str(N), Spec);
-                <<>> -> as_number(~"g", N, Spec);
+                <<>> -> as_number("g", N, Spec);
                 _ -> as_number(Kind, N, Spec)
             end
     end.

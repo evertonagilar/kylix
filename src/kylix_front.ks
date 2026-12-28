@@ -93,7 +93,7 @@ parse_abs_forms(AbsForms, Opts) ->
     Before = lists:takewhile(F -> not is_tuple(F) orelse element(1, F) =:= attribute andalso element(3, F) =/= module, AbsForms),
     File = case [F || {attribute, _, file, {F, _}} <- Before] of
         [F0 | _] -> F0;
-        [] -> "nofile"
+        [] -> binary_to_list("nofile")
     end,
     BaseMod = #{
         file => File,
@@ -263,36 +263,39 @@ single_tok($/) -> {ok, '/'};
 single_tok(_) -> error.
 
 -spec is_keyword(string()) -> boolean().
-is_keyword("after") -> true;
-is_keyword("and") -> true;
-is_keyword("andalso") -> true;
-is_keyword("band") -> true;
-is_keyword("begin") -> true;
-is_keyword("bnot") -> true;
-is_keyword("bor") -> true;
-is_keyword("bsl") -> true;
-is_keyword("bsr") -> true;
-is_keyword("bxor") -> true;
-is_keyword("case") -> true;
-is_keyword("catch") -> true;
-is_keyword("cond") -> true;
-is_keyword("div") -> true;
-is_keyword("else") -> true;
-is_keyword("end") -> true;
-is_keyword("fun") -> true;
-is_keyword("if") -> true;
-is_keyword("let") -> true;
-is_keyword("maybe") -> true;
-is_keyword("not") -> true;
-is_keyword("of") -> true;
-is_keyword("or") -> true;
-is_keyword("orelse") -> true;
-is_keyword("receive") -> true;
-is_keyword("rem") -> true;
-is_keyword("try") -> true;
-is_keyword("when") -> true;
-is_keyword("xor") -> true;
-is_keyword(_) -> false.
+is_keyword(S) ->
+    case unicode:characters_to_binary(S) of
+        "after" -> true;
+        "and" -> true;
+        "andalso" -> true;
+        "band" -> true;
+        "begin" -> true;
+        "bnot" -> true;
+        "bor" -> true;
+        "bsl" -> true;
+        "bsr" -> true;
+        "bxor" -> true;
+        "case" -> true;
+        "catch" -> true;
+        "cond" -> true;
+        "div" -> true;
+        "else" -> true;
+        "end" -> true;
+        "fun" -> true;
+        "if" -> true;
+        "let" -> true;
+        "maybe" -> true;
+        "not" -> true;
+        "of" -> true;
+        "or" -> true;
+        "orelse" -> true;
+        "receive" -> true;
+        "rem" -> true;
+        "try" -> true;
+        "when" -> true;
+        "xor" -> true;
+        _ -> false
+    end.
 
 -spec skip_comment(string(), line()) -> {string(), line()}.
 skip_comment([], Line) -> {[], Line};
@@ -535,7 +538,7 @@ scan_number(S, Line) ->
         [$., C | Rest2] when C in $0..$9 ->
             {FracPart, Rest3} = take_digits([C | Rest2], []),
             {ExpPart, Rest4} = take_exponent(Rest3),
-            FloatStr = IntPart ++ "." ++ FracPart ++ ExpPart,
+            FloatStr = IntPart ++ [$.] ++ FracPart ++ ExpPart,
             {ok, {float, Line, list_to_float(FloatStr)}, Rest4};
         _ ->
             {ok, {int, Line, list_to_integer(IntPart)}, Rest1}
@@ -575,14 +578,14 @@ is_base_digit(_, _) -> false.
 -spec take_exponent(string()) -> {string(), Rest :: string()}.
 take_exponent([E | T]) when E in [$e, $E] ->
     {Sign, T2} = case T of
-        [$+ | R] -> {"+", R};
-        [$- | R] -> {"-", R};
-        R -> {"", R}
+        [$+ | R] -> {[$+], R};
+        [$- | R] -> {[$-], R};
+        R -> {[], R}
     end,
     {Digs, Rest} = take_digits(T2, []),
     {[E | Sign] ++ Digs, Rest};
 take_exponent(Rest) ->
-    {"", Rest}.
+    {[], Rest}.
 
 -spec take_based_exp(string()) -> {integer(), Rest :: string()}.
 take_based_exp([$#, E | T]) when E in [$e, $E] ->
@@ -813,7 +816,7 @@ find_include(File, []) ->
         false -> error
     end;
 find_include(File, [Dir | Rest]) ->
-    Path = case Dir of "." -> File; _ -> filename:join(Dir, File) end,
+    Path = case Dir of [$.] -> File; "." -> File; _ -> filename:join(Dir, File) end,
     case filelib:is_regular(Path) of
         true -> {ok, Path};
         false -> find_include(File, Rest)
@@ -970,14 +973,14 @@ subst_macro([Tok | T], Map, L) ->
 
 -spec tokens_to_string(tokens()) -> string().
 tokens_to_string(Toks) ->
-    lists:flatten(lists:join(" ", [tok_str(T) || T <- Toks])).
+    unicode:characters_to_list(lists:join(" ", [tok_str(T) || T <- Toks])).
 
 -spec tok_str(token()) -> string().
 tok_str({atom, _, A}) -> atom_to_list(A);
 tok_str({var, _, V}) -> atom_to_list(V);
 tok_str({int, _, N}) -> integer_to_list(N);
 tok_str({float, _, F}) -> float_to_list(F);
-tok_str({str, _, S}) -> "\"" ++ S ++ "\"";
+tok_str({str, _, S}) -> [$"] ++ S ++ [$"];
 tok_str({Sym, _}) -> atom_to_list(Sym).
 
 -spec eval_pp_cond(tokens(), pp()) -> boolean().

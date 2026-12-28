@@ -3,7 +3,7 @@
 -module(kylix_h2spec).
 -export([run/0, index/1]).
 
-index(_) get, post "/" -> ~"hello world".
+index(_) get, post "/" -> "hello world".
 
 run() ->
     logger:set_primary_config(level, none),
@@ -12,7 +12,7 @@ run() ->
     %% It ends with 1 when a case fails: what it wrote says which ones.
     Me = self(),
     _ = kylix_stream:each([{program, os:find_executable("docker"), ["run", "--rm", "--network", "host", "summerwind/h2spec:latest", "-h", "127.0.0.1", "-p", integer_to_list(Port), "-t", "-k", "--timeout", "1"]}, lines],
-        L -> begin L.contains(~"×") andalso io:format("~ts~n", [L]), L.contains(~" tests, ") andalso (Me ! {last, L}) end),
-    Last = receive {last, L} -> L after 0 -> ~"it did not run" end,
+        L -> begin L.contains("×") andalso io:format("~ts~n", [L]), L.contains(" tests, ") andalso (Me ! {last, L}) end),
+    Last = receive {last, L} -> L after 0 -> "it did not run" end,
     io:format("h2spec: ~ts~n", [Last]),
-    halt(Last.contains(~" 0 failed") ? 0 : 1).
+    halt(Last.contains(" 0 failed") ? 0 : 1).

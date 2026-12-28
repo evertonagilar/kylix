@@ -62,13 +62,13 @@ close(C) ->
 
 %% One request and all of its answer, that has to fit in the memory.
 -spec request(connection(), iodata(), iodata(), headers(), iodata()) -> {ok, response()} | {error, Why :: term()}.
-request(C, Method, Path, Headers ?= [], Body ?= ~"") ->
+request(C, Method, Path, Headers ?= [], Body ?= "") ->
     Data = iolist_to_binary(Body),
-    Sized = Data === ~"" ? Headers : [{~"content-length", integer_to_binary(byte_size(Data))} | Headers],
-    case open(C, Method, Path, Sized, Data === ~"" ? fin : nofin) of
+    Sized = Data === "" ? Headers : [{"content-length", integer_to_binary(byte_size(Data))} | Headers],
+    case open(C, Method, Path, Sized, Data === "" ? fin : nofin) of
         {ok, S} ->
             %% The answer may come, and even refuse the body, before the body went out.
-            _ = Data === ~"" orelse (send(S, Data) === ok andalso finish(S)),
+            _ = Data === "" orelse (send(S, Data) === ok andalso finish(S)),
             case answer(S) of
                 {ok, Status, Hs} ->
                     case rest(S, []) of
@@ -159,8 +159,8 @@ cause(Why) -> Why.
 
 where(Url) ->
     case uri_string:parse(unicode:characters_to_binary(Url)) of
-        #{scheme := Scheme, host := Host} = Uri when Scheme in [~"http", ~"https"] ->
-            Usual = Scheme === ~"http" ? 80 : 443,
+        #{scheme := Scheme, host := Host} = Uri when Scheme in ["http", "https"] ->
+            Usual = Scheme === "http" ? 80 : 443,
             Port = Uri?.port ?? Usual,
             {Scheme, binary_to_list(Host), Port, Port === Usual ? Host : <<Host/binary, $:, (integer_to_binary(Port))/binary>>};
         _ -> error({bad_url, Url})
@@ -172,11 +172,11 @@ start(Owner, {Scheme, Host, Port, Authority}, Options) ->
     Time = Options?.timeout ?? 10000,
     Mode = [binary, {active, false}, {packet, raw}, {nodelay, true}, {buffer, 65536}],
     {Transport, Socket} = case Scheme of
-        ~"http" -> {gen_tcp, opened(gen_tcp:connect(address(Host), Port, Mode, Time))};
+        "http" -> {gen_tcp, opened(gen_tcp:connect(address(Host), Port, Mode, Time))};
         _ ->
             Tls = case Options?.tls ?? [] of Map when is_map(Map) -> maps:to_list(Map); List -> List end,
-            S = opened(ssl:connect(address(Host), Port, Mode ++ secure(Host, Tls) ++ [{alpn_advertised_protocols, [~"h2"]}], Time)),
-            ssl:negotiated_protocol(S) === {ok, ~"h2"} orelse exit({shutdown, not_http2}),
+            S = opened(ssl:connect(address(Host), Port, Mode ++ secure(Host, Tls) ++ [{alpn_advertised_protocols, ["h2"]}], Time)),
+            ssl:negotiated_protocol(S) === {ok, "h2"} orelse exit({shutdown, not_http2}),
             {ssl, S}
     end,
     Window = Options?.window ?? 262144,
@@ -192,7 +192,7 @@ start(Owner, {Scheme, Host, Port, Authority}, Options) ->
 
 %% An address goes as one, that no name server is asked for.
 address(Host) ->
-    Bare = string:trim(Host, both, "[]"),
+    Bare = string:trim(Host, both, ~s"[]"),
     case inet:parse_address(Bare) of {ok, Ip} -> Ip; _ -> Host end.
 
 secure(Host, Tls) ->
@@ -463,7 +463,7 @@ noted(_, S) -> S.
 joined(Headers) ->
     lists:foldl(fun({N, V}, Acc) ->
         case Acc of
-            #{N := Before} -> Acc#{N := <<Before/binary, (N === ~"set-cookie" ? ~"\n" : ~", ")/binary, V/binary>>};
+            #{N := Before} -> Acc#{N := <<Before/binary, (N === "set-cookie" ? "\n" : ", ")/binary, V/binary>>};
             _ -> Acc#{N => V}
         end
     end, #{}, Headers).

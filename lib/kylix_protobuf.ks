@@ -60,8 +60,8 @@ escaped($r) -> $\r;
 escaped(C) -> C.
 
 real(N) ->
-    [Whole | Rest] = binary:split(N, [~"e", ~"E"]),
-    Dotted = case binary:split(Whole, ~".") of [W, ~""] -> <<W/binary, ".0">>; [_, _] -> Whole; [W] -> <<W/binary, ".0">> end,
+    [Whole | Rest] = binary:split(N, ["e", "E"]),
+    Dotted = case binary:split(Whole, ".") of [W, ""] -> <<W/binary, ".0">>; [_, _] -> Whole; [W] -> <<W/binary, ".0">> end,
     binary_to_float(iolist_to_binary([Dotted | [[$e, E] || E <- Rest]])).
 
 %% ---- From the files to the schema
@@ -76,7 +76,7 @@ load(Path, Folders ?= []) ->
 
 %% The same from a text, that may import only what comes with Protocol Buffers.
 -spec schema(unicode:chardata()) -> {ok, schema()} | {error, Why :: term()}.
-schema(Text) -> build(unicode:characters_to_binary(Text), ~"the text", []).
+schema(Text) -> build(unicode:characters_to_binary(Text), "the text", []).
 
 build(Text, Path, Folders) ->
     try
@@ -96,7 +96,7 @@ files([{Path, Text} | T], Folders, Done) ->
     files([{I, import(I, Folders)} || I <- New] ++ T, Folders, Done#{Path => Parts}).
 
 import(<<"google/protobuf/", Name/binary>> = Path, Folders) ->
-    case known(Name) of none -> import_from(Path, Folders); Text -> iolist_to_binary([~"syntax = \"proto3\"; package google.protobuf;", Text]) end;
+    case known(Name) of none -> import_from(Path, Folders); Text -> iolist_to_binary(["syntax = \"proto3\"; package google.protobuf;", Text]) end;
 import(Path, Folders) -> import_from(Path, Folders).
 
 import_from(Path, Folders) ->
@@ -113,16 +113,16 @@ settled(#{fields := Fs0} = M, Enums) ->
     end || K := F <- Fs0},
     M#{fields := Fs, order => lists:sort(fun(A, B) -> A.number < B.number end, maps:values(Fs)), numbers := #{F.number => F || _ := F <- Fs}, defaults := #{K => F.default || K := F <- Fs, not F.presence}}.
 
-package(Parts) -> case [P || {package, P} <- Parts] of [P | _] -> P; [] -> ~"" end.
+package(Parts) -> case [P || {package, P} <- Parts] of [P | _] -> P; [] -> "" end.
 %% Whether a field without a label tells that it did not come, and whether numbers go together
 syntax(Parts) ->
     case [S || {syntax, _, _} = S <- Parts] of
-        [{_, ~"syntax", ~"proto3"} | _] -> #{presence => false, packed => true};
-        [{_, ~"edition", _} | _] -> #{presence => true, packed => true};
+        [{_, "syntax", "proto3"} | _] -> #{presence => false, packed => true};
+        [{_, "edition", _} | _] -> #{presence => true, packed => true};
         _ -> #{presence => true, packed => false}
     end.
 
-under(~"", Name) -> Name;
+under("", Name) -> Name;
 under(Scope, Name) -> <<Scope/binary, ".", Name/binary>>.
 
 declared(Scope, Parts) ->
@@ -160,9 +160,9 @@ fields(Body, Scope, How, Types) ->
 field({field, Label0, Type0, Name, Number, Settings}, Oneof, Scope, How, Types) ->
     Number in 1..536870911 orelse throw({bad_number, Scope, Name}),
     Type = case Type0 of {K, V} -> {map, resolve(K, Scope, Types), resolve(V, Scope, Types)}; _ -> resolve(Type0, Scope, Types) end,
-    Label = case Label0 of ~"repeated" -> repeated; ~"required" -> required; map -> map; _ -> one end,
-    Packed = case Settings === undefined orelse lists:keyfind(~"packed", 1, Settings) of {_, {word, W}} -> W === ~"true"; _ -> How.packed end,
-    Written = case Settings === undefined orelse lists:keyfind(~"default", 1, Settings) of {_, V1} -> [written(V1, Type)]; _ -> [] end,
+    Label = case Label0 of "repeated" -> repeated; "required" -> required; map -> map; _ -> one end,
+    Packed = case Settings === undefined orelse lists:keyfind("packed", 1, Settings) of {_, {word, W}} -> W === "true"; _ -> How.packed end,
+    Written = case Settings === undefined orelse lists:keyfind("default", 1, Settings) of {_, V1} -> [written(V1, Type)]; _ -> [] end,
     Presence = Label in [one, required] andalso Written === [] andalso (Oneof =/= none orelse Label0 =/= undefined orelse How.presence orelse is_message(Type)),
     Default = case {Label, Written} of {repeated, _} -> []; {map, _} -> #{}; {_, [D]} -> D; _ when Presence -> none; _ -> zero(Type) end,
     #{name => binary_to_atom(Name), number => Number, type => Type, label => Label, oneof => Oneof, presence => Presence, default => Default,
@@ -173,14 +173,14 @@ is_message(_) -> false.
 
 written({text, B}, _) -> B;
 written({word, W}, bool) -> binary_to_atom(W);
-written({word, ~"inf"}, _) -> infinity;
+written({word, "inf"}, _) -> infinity;
 written({word, W}, _) -> binary_to_atom(W);
 written(N, T) when T === double; T === float -> float(N);
 written(N, _) -> N.
 
 %% The first value of an enum is what 0 is in proto3.
-zero(string) -> ~"";
-zero(bytes) -> ~"";
+zero(string) -> "";
+zero(bytes) -> "";
 zero(bool) -> false;
 zero(double) -> 0.0;
 zero(float) -> 0.0;
@@ -189,8 +189,8 @@ zero(_) -> 0. % and of an enum, until settled/2
 resolve(T, Scope, Types) ->
     case T of
         <<".", Full/binary>> -> exists(Full, T, Types);
-        _ when T in [~"double", ~"float", ~"int32", ~"int64", ~"uint32", ~"uint64", ~"sint32", ~"sint64", ~"fixed32", ~"fixed64", ~"sfixed32", ~"sfixed64",
-            ~"bool", ~"string", ~"bytes"] -> binary_to_atom(T);
+        _ when T in ["double", "float", "int32", "int64", "uint32", "uint64", "sint32", "sint64", "fixed32", "fixed64", "sfixed32", "sfixed64",
+            "bool", "string", "bytes"] -> binary_to_atom(T);
         _ -> search(T, Scope, Types)
     end.
 
@@ -199,11 +199,11 @@ search(T, Scope, Types) ->
     Full = under(Scope, T),
     case Types of
         #{Full := Kind} -> {Kind, Full};
-        _ when Scope === ~"" -> throw({no_type, T});
+        _ when Scope === "" -> throw({no_type, T});
         _ -> search(T, outside(Scope), Types)
     end.
 exists(Full, T, Types) -> case Types of #{Full := Kind} -> {Kind, Full}; _ -> throw({no_type, T}) end.
-outside(Scope) -> iolist_to_binary(lists:join($., lists:droplast(binary:split(Scope, ~".", [global])))).
+outside(Scope) -> iolist_to_binary(lists:join($., lists:droplast(binary:split(Scope, ".", [global])))).
 
 %% SayHello is say_hello, and GetURL is get_url.
 snake(Name) -> snake(binary_to_list(Name), []).
@@ -405,18 +405,18 @@ signed(V, _) -> V.
 
 %% ---- What comes with Protocol Buffers
 
-known(~"any.proto") -> ~"message Any { string type_url = 1; bytes value = 2; }";
-known(~"timestamp.proto") -> ~"message Timestamp { int64 seconds = 1; int32 nanos = 2; }";
-known(~"duration.proto") -> ~"message Duration { int64 seconds = 1; int32 nanos = 2; }";
-known(~"empty.proto") -> ~"message Empty {}";
-known(~"field_mask.proto") -> ~"message FieldMask { repeated string paths = 1; }";
-known(~"struct.proto") -> ~"""
+known("any.proto") -> "message Any { string type_url = 1; bytes value = 2; }";
+known("timestamp.proto") -> "message Timestamp { int64 seconds = 1; int32 nanos = 2; }";
+known("duration.proto") -> "message Duration { int64 seconds = 1; int32 nanos = 2; }";
+known("empty.proto") -> "message Empty {}";
+known("field_mask.proto") -> "message FieldMask { repeated string paths = 1; }";
+known("struct.proto") -> """
     message Struct { map<string, Value> fields = 1; }
     enum NullValue { NULL_VALUE = 0; }
     message ListValue { repeated Value values = 1; }
     message Value { oneof kind { NullValue null_value = 1; double number_value = 2; string string_value = 3; bool bool_value = 4;
         Struct struct_value = 5; ListValue list_value = 6; } }
     """;
-known(~"wrappers.proto") -> iolist_to_binary([["message ", N, "Value { ", T, " value = 1; }\n"] || {N, T} <- [{"Double", "double"}, {"Float", "float"}, {"Int64", "int64"},
+known("wrappers.proto") -> iolist_to_binary([["message ", N, "Value { ", T, " value = 1; }\n"] || {N, T} <- [{"Double", "double"}, {"Float", "float"}, {"Int64", "int64"},
     {"UInt64", "uint64"}, {"Int32", "int32"}, {"UInt32", "uint32"}, {"Bool", "bool"}, {"String", "string"}, {"Bytes", "bytes"}]]);
 known(_) -> none.

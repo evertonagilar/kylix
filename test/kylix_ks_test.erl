@@ -32,7 +32,7 @@ values() -> [
     {"~f\"{{Price:.2f}} {{Age:.1f}} {{-Price:.0f}}\"", <<"19.90 41.0 -20">>}, {"~f\"{{Age:05d}} {{-Age:05d}} {{Age:01d}}\"", <<"00041 -0041 41">>},
     {"~f\"{{255:X}} {{255:x}} {{255:04X}} {{-255:06x}} {{5:b}} {{5:08b}}\"", <<"FF ff 00FF -000ff 101 00000101">>},
     {"~f\"[{{Name:<9}}] [{{Name:>9}}] [{{Name:<2}}] [{{Price:>8.2f}}] [{{Age:<4X}}]\"", <<"[Zé <b>   ] [   Zé <b>] [Zé <b>] [   19.90] [29  ]"/utf8>>},
-    {"~f\"{{ {a, \\\"b\\\", <<1>>}:p}} {{User.city:p}}\"", <<"{a,\"b\",<<1>>} #{name => <<\"Rio\">>}">>}, {"~f\"{{maps:size(User):03d}} {{lists:max([1, 2])}}\"", <<"005 2">>},
+    {"~f\"{{ {a, \\\"b\\\", <<1>>}:p}} {{User.city:p}}\"", <<"{a,<<\"b\">>,<<1>>} #{name => <<\"Rio\">>}">>}, {"~f\"{{maps:size(User):03d}} {{lists:max([1, 2])}}\"", <<"005 2">>},
     %% What has no text
     {"~f\"{{#{}}}\"", error}, {"~f\"{{{a, 1}}}\"", error}, {"~f\"{{self()}}\"", error}, {"~f\"{{Html}}\"", error}, {"~f\"{{[16#D800]}}\"", badarg}, {"~f\"{{[[<<255>>]]}}\"", badarg},
     %% HTML
@@ -42,7 +42,7 @@ values() -> [
     {"~h|{{Bad:<20}}{{ {'<'}:p}}{{Price:.2f}}|", {safe, <<"&lt;script&gt;&quot;&#39;&amp;         {&#39;&lt;&#39;}19.90">>}},
     {"~h|{{ {safe, [\"<\", <<\"b\">>]} }}|", {safe, <<"<b">>}}, {"~h|{{#{}}}|", error},
     %% Fields
-    {"User.name", <<"Ana">>}, {"User.city.name", <<"Rio">>}, {"User.'end'", 1}, {"User.end", 1}, {"User.name =:= ~\"Ana\"", true}, {"{User.end, User.city.name}", {1, <<"Rio">>}},
+    {"User.name", <<"Ana">>}, {"User.city.name", <<"Rio">>}, {"User.'end'", 1}, {"User.end", 1}, {"User.name =:= \"Ana\"", true}, {"{User.end, User.city.name}", {1, <<"Rio">>}},
     {"User.city#{name := 1}", #{name => 1}}, {"(User.f)(User.end)", 2}, {"(User.m):to_list(a)", error}, {"(User.m):max([1, 2])", 2},
     {"User.nothing", {badkey, nothing}}, {"?USER.name", <<"Ana">>}, {"if User.end =:= 1 -> yes; true -> no end", yes},
     {"(fun(R) -> {R#?REC.b, R#rec.b} end)({rec, 1, 2})", {2, 2}},
@@ -51,7 +51,7 @@ values() -> [
     {"{Age === 41, Age !== 41.0, Age != 41, 1 != 1.0, Age===41, Age!=1}", {true, true, false, true, true, true}},
     %% Keys that are texts, and what may not be there
     {"Json.\"nome\"", <<"Zé"/utf8>>}, {"Json.\"end\".\"cep é\"", 70}, {"Json.\"x\"", {badkey, <<"x">>}},
-    {"User.port ?? 8080", 8080}, {"User.end ?? 8080", 1}, {"Json.\"nada\" ?? ~\"d\"", <<"d">>}, {"undefined ?? a ?? b", a}, {"{undefined ?? undefined ?? -1, null ?? []}", {-1, []}},
+    {"User.port ?? 8080", 8080}, {"User.end ?? 8080", 1}, {"Json.\"nada\" ?? \"d\"", <<"d">>}, {"undefined ?? a ?? b", a}, {"{undefined ?? undefined ?? -1, null ?? []}", {-1, []}},
     {"User.x ?? 2 + User.end ?? 5 * 10", 12}, {"User.end ?? error(no)", 1}, {"catch User.x ?? throw(no)", no}, {"User.x ?? User.end", 1}, {"User.x ?? fun() -> 1 end =:= 1", false}, {"{(User.x ?? fun erlang:abs/1)(-3), (User.x ?? fun twice/1)(4), length([User.x ?? fun ?MODULE:f/0, 1])}", {3, 8, 2}},
     {"User?.city?.name", <<"Rio">>}, {"User?.town?.name", undefined}, {"User?.town?.name ?? ~f\"{{Age}}\"", <<"41">>}, {"Json?.\"nada\"?.\"x\"", undefined}, {"User?.end?.x", {badmap, 1}}, {"(User.city).name", <<"Rio">>},
     {"maps:get(city, User).name", <<"Rio">>}, {"#{a => #{b => 3}}.a.b", 3}, {"User.city.name?.x ?? 1", {badmap, <<"Rio">>}},
@@ -61,13 +61,13 @@ values() -> [
     {"lists:map(X -> case X of 1 -> one; Y when Y > 1, X > 1 -> many end, [1, 2])", [one, many]}, {"lists:map(fun(X) -> X end, [1])", [1]}, {"lists:map(_ -> 0, [1, 2])", [0, 0]},
     {"element(1, case Age of Z when Z > 1, Age -> {1, Z}; _ -> {2, 2} end)", 2}, {"?CLAUSE(Age)", ok},
     %% Value.function()
-    {"[3, 1, 2].sort().reverse().map(X -> X * 10)", [30, 20, 10]}, {"[1, 2, 3, 4].filter(X -> X rem 2 === 0).sum()", 6}, {"~\"  Ana@X.com \".trim().lowercase()", <<"ana@x.com">>},
-    {"#{a => 1, b => 2}.map((_, V) -> V + 1).values().sort()", [2, 3]}, {"[1, 2].fold(10, (X, Acc) -> X + Acc)", 13}, {"(fun(F, G, H) -> F(1) + G(2, 3) + H({4}) end)(X -> X, (X, Y) -> X * Y, {X} -> X)", 11}, {"[a, 1, ~\"é\", \"x\"].join(\", \")", <<"a, 1, é, x"/utf8>>},
-    {"Age.twice().twice()", 164}, {"Age.plus(1)", 42}, {"Age.m:max(1)", error}, {"[1, 2].lists:map(X -> X + 1)", [2, 3]}, {"~\" a \".string:trim()", <<"a">>}, {"User.maps:get('end', 0)", {badmap, 'end'}},
-    {"(120).clamp(0, 100).to_binary()", <<"100">>}, {"User.city.name.uppercase()", <<"RIO">>}, {"(1 + 2).is_odd()", true}, {"{[1, 2].contains(2), ~\"abc\".contains(~\"d\")}", {true, false}},
-    {"{[1].size(), #{}.size(), ~\"é\".size(), ~\"é\".length(), {a}.size()}", {1, 0, 2, 1, 1}}, {"[].first() ?? none", none}, {"[1, 2, 3].take(2).last()", 2}, {"[1, 2, 3].drop(5)", []}, {"[{1, b}, {2, a}].sort_by({_, X} -> X)", [{2, a}, {1, b}]},
-    {"[1, 2, 3].group_by(X -> X.is_odd())", #{true => [1, 3], false => [2]}}, {"[1, 2, 3].find(X -> X > 1)", 2}, {"~\"a,b\".split(~\",\")", [<<"a">>, <<"b">>]}, {"[1, #{'__type__' => x, a => null}].to_json().from_json()", [1, #{<<"a">> => null}]}, {"~\"a.b.c\".replace(~\".\", ~\"/\")", <<"a/b/c">>},
-    {"{~\"a, b\".split(\", \"), ~\"a.b\".replace(\".\", \"/\"), ~\"abc\".starts_with(\"ab\"), ~\"abc\".ends_with(\"bc\"), ~\"ab\".starts_with(~\"abc\")}", {[<<"a">>, <<"b">>], <<"a/b">>, true, true, false}},
+    {"[3, 1, 2].sort().reverse().map(X -> X * 10)", [30, 20, 10]}, {"[1, 2, 3, 4].filter(X -> X rem 2 === 0).sum()", 6}, {"\"  Ana@X.com \".trim().lowercase()", <<"ana@x.com">>},
+    {"#{a => 1, b => 2}.map((_, V) -> V + 1).values().sort()", [2, 3]}, {"[1, 2].fold(10, (X, Acc) -> X + Acc)", 13}, {"(fun(F, G, H) -> F(1) + G(2, 3) + H({4}) end)(X -> X, (X, Y) -> X * Y, {X} -> X)", 11}, {"[a, 1, \"é\", \"x\"].join(\", \")", <<"a, 1, é, x"/utf8>>},
+    {"Age.twice().twice()", 164}, {"Age.plus(1)", 42}, {"Age.m:max(1)", error}, {"[1, 2].lists:map(X -> X + 1)", [2, 3]}, {"\" a \".string:trim()", <<"a">>}, {"User.maps:get('end', 0)", {badmap, 'end'}},
+    {"(120).clamp(0, 100).to_binary()", <<"100">>}, {"User.city.name.uppercase()", <<"RIO">>}, {"(1 + 2).is_odd()", true}, {"{[1, 2].contains(2), \"abc\".contains(\"d\")}", {true, false}},
+    {"{[1].size(), #{}.size(), \"é\".size(), \"é\".length(), {a}.size()}", {1, 0, 2, 1, 1}}, {"[].first() ?? none", none}, {"[1, 2, 3].take(2).last()", 2}, {"[1, 2, 3].drop(5)", []}, {"[{1, b}, {2, a}].sort_by({_, X} -> X)", [{2, a}, {1, b}]},
+    {"[1, 2, 3].group_by(X -> X.is_odd())", #{true => [1, 3], false => [2]}}, {"[1, 2, 3].find(X -> X > 1)", 2}, {"\"a,b\".split(\",\")", [<<"a">>, <<"b">>]}, {"[1, #{'__type__' => x, a => null}].to_json().from_json()", [1, #{<<"a">> => null}]}, {"\"a.b.c\".replace(\".\", \"/\")", <<"a/b/c">>},
+    {"{\"a, b\".split(\", \"), \"a.b\".replace(\".\", \"/\"), \"abc\".starts_with(\"ab\"), \"abc\".ends_with(\"bc\"), \"ab\".starts_with(\"abc\")}", {[<<"a">>, <<"b">>], <<"a/b">>, true, true, false}},
     %% Chains, that are one loop
     {"(1..6).filter(X -> X rem 2 === 0).map(X -> X * 2).sum()", 24}, {"(1..3).map(X -> X + 1).map(X -> X * X).map(Z -> {Z, Age})", [{4, 41}, {9, 41}, {16, 41}]},
     {"(1..4).filter(X -> X > 1).map(Y -> Y * Age).filter(X -> X < 160)", [82, 123]}, {"(1..3).map(X -> [X, X].map(Y -> Y * X)).map(P -> P.sum())", [2, 8, 18]},
@@ -78,8 +78,8 @@ values() -> [
     %% A filter that fails is no false, and one of another type is an error.
     {"[a].filter(X -> X + 1 > 2)", badarith}, {"[1].filter(X -> X + 1).map(X -> X)", error}, {"[1, 2, 3].map(X -> X > 1 ? a : b).filter(X -> X === a).size()", 2},
     {"(1..5)\n  .filter(X -> X > 2) % one\n  .map(X ->\n     X * 3)\n  .map(Y -> Y - 1)\n  .sum()", 33}, {"(1..3).map(_ -> 0).map(X -> X + 1)", [1, 1, 1]},
-    {"[from B in [<<255, \"a,b\">>] select {B.split(~\",\"), B.replace(~\",\", ~\";\"), B.starts_with(<<255>>), B.ends_with(~\"b\")}]", [{[<<255, "a">>, <<"b">>], <<255, "a;b">>, true, true}]},
-    {"{~\"12\".to_integer(), ~\"1\".to_float(), ~\"1.5\".to_float(), Age.to_binary()}", {12, 1.0, 1.5, <<"41">>}}, {"{~\"abc\".starts_with(~\"ab\"), ~\"abc\".ends_with(~\"bc\"), ~\"abc\".ends_with(~\"xabc\")}", {true, true, false}},
+    {"[from B in [<<255, \"a,b\">>] select {B.split(\",\"), B.replace(\",\", \";\"), B.starts_with(<<255>>), B.ends_with(\"b\")}]", [{[<<255, "a">>, <<"b">>], <<255, "a;b">>, true, true}]},
+    {"{\"12\".to_integer(), \"1\".to_float(), \"1.5\".to_float(), Age.to_binary()}", {12, 1.0, 1.5, <<"41">>}}, {"{\"abc\".starts_with(\"ab\"), \"abc\".ends_with(\"bc\"), \"abc\".ends_with(\"xabc\")}", {true, true, false}},
     {"User.city.put(name, 1).merge(#{b => 2}).without([name])", #{b => 2}}, {"(3).times(I -> I * I)", [1, 4, 9]}, {"Age.trim()", error}, {"~f\"{{[1, 2].map(X -> X * 2).sum():03d}} {{User.x ?? 5}}\"", <<"006 5">>},
     {"[1, 2]\n        .map(X -> X + 1) % one\n        .sum()", 5}, {"{User.city.name, User.end}.size()", 2}, {"if Age.is_odd() =:= true -> 1 end", {error, "ks/ks_case.ks", {25, 8}}},
     %% Queries
@@ -88,7 +88,7 @@ values() -> [
     {"[from P in People orderby P.age desc, P.name desc select P.name]", [<<"c">>, <<"b">>, <<"a">>, <<"d">>]}, {"[from X in [3, 1, 2] orderby X offset 1 limit 1 select X]", [2]}, {"[from X in [1, 2, 3] offset 5 select X]", []},
     {"#{from P in People\n      groupby P.age\n      select P.name}", #{1 => [<<"d">>], 2 => [<<"a">>, <<"b">>], 3 => [<<"c">>]}}, {"#{from P in People orderby P.name desc groupby P.age select P.name}", #{1 => [<<"d">>], 2 => [<<"b">>, <<"a">>], 3 => [<<"c">>]}},
     {"#{from K => V in #{a => 1, b => 2} where V > 1 select K => V * 2}", #{b => 4}}, {"#{from X in [1, 2]\n select X => X.is_odd()}", #{1 => true, 2 => false}}, {"#{from X in [1, 2, 3] orderby X desc limit 2 select X => ok}", #{2 => ok, 3 => ok}}, {"[from K => _ in #{a => 1} select K]", [a]},
-    {"<<from <<C>> in ~\"abC\" where C >= $a select <<(C - 32)>>>>", <<"AB">>}, {"<<from X in [1, 2]\n select <<X:16>>>>", <<0, 1, 0, 2>>}, {"[from <<C:4>> in <<16#12>> select C]", [1, 2]}, {"<<from X in [3, 1, 2] orderby X limit 2 select <<X>>>>", <<1, 2>>},
+    {"<<from <<C>> in \"abC\" where C >= $a select <<(C - 32)>>>>", <<"AB">>}, {"<<from X in [1, 2]\n select <<X:16>>>>", <<0, 1, 0, 2>>}, {"[from <<C:4>> in <<16#12>> select C]", [1, 2]}, {"<<from X in [3, 1, 2] orderby X limit 2 select <<X>>>>", <<1, 2>>},
     {"[from X in [1, 2] select [from Y in [X, X + 1] select Y].sum()]", [3, 5]}, {"[from, bar]", [from, bar]}, {"[from {select, limit} in [{select, limit}] select limit]", [limit]}, {"[from X in [#{select => 1}] select X.select]", [1]},
     {"[from {K, V} in ets(Table) where K === b select V]", [2]}, {"[from {K, V} in ets(Table) where V >= 2 andalso K !== c select K]", [b]}, {"[from {K, _} in ets(Table) orderby K desc select K]", [c, b, a]}, {"[from {a, V} in ets(Table) select V]", [1]},
     {"[from N in [3, 1], {K, V} in ets(Table) where V === N select K]", [c, a]}, {"[from {K, V} in ets(Table) where K === a orelse V === 3 orderby K select K]", [a, c]}, {"[from {K, V} in ets(Table) where V === K select V]", []}, {"[from Row in ets(Table) where Row === {a, 1} select Row]", [{a, 1}]},
@@ -101,20 +101,20 @@ values() -> [
     {"[from X in [1, 2, 2.5, 3, 4] where X not in 2..3, X not in 4..<5 select X]", [1]}, {"case Age of N when N not in 1..9, N not in 60..<70, N not in [40, 42], N not in [] -> yes; _ -> no end", yes},
     {"{twice(2) in 1..4, twice(2) in 1..<4, twice(2) not in 1..4, Age + 1 in 42..42, not Age in 1..2}", {true, false, false, true, true}},
     {"{b in [a, b], c in [a, b], c not in [a, b], twice(2) in [4], Age in [twice(1), 41], Age in [], 1.0 in [1], -1 in [-1, 1]}", {true, false, true, true, true, false, false, true}},
-    {"{name in User, x in User, x not in User, ~\"scr\" in Bad, ~\"x\" not in Bad, 2 in [1, 2] ++ [3], $b in \"abc\", \"b\" in \"abc\"}", {true, false, true, true, true, true, true, false}},
+    {"{name in User, x in User, x not in User, \"scr\" in Bad, \"x\" not in Bad, 2 in [1, 2] ++ [3], \"b\" in \"abc\", \"z\" in \"abc\"}", {true, false, true, true, true, true, true, false}},
     {"{is_function(fun in/1), [from F in [fun select/1] select F(1)]}", {true, [1]}}, {"{(in), in, User.x ?? in, #{in => 1}.in, [in, out]}", {in, in, in, 1, [in, out]}},
     {"b in [a, b] andalso Age in 1..50 orelse error(no)", true}, {"b in [a] or c in [c]", true}, {"case Age in [41] of true -> 1; false -> 2 end", 1},
     {"if Age in 1..2 -> a; Age in [7, 41] -> b; true -> c end", b}, {"case Name of _ when User.'end' in 1..2, a not in [b, c] -> yes; _ -> no end", yes},
-    {"(fun(C) when C in \"aeiou\"; C in #{$x, $y} -> true; (_) -> false end)($y)", true}, {"case 3 of X when X + 1 in [2, 4] -> X end", 3}, {"case 3 of X when X in [] -> X; _ -> no end", no},
+    {"(fun(C) when C in [$a, $e, $i, $o, $u]; C in #{$x, $y} -> true; (_) -> false end)($y)", true}, {"case 3 of X when X + 1 in [2, 4] -> X end", 3}, {"case 3 of X when X in [] -> X; _ -> no end", no},
     {"{?NEAR(2), ?NEAR(9), ?SIGN(-2)}", {true, false, minus}},
     {"[from P in People where P.age in 2..3 orderby P.name select P.name]", [<<"a">>, <<"b">>, <<"c">>]}, {"[from X in [a, b], Y in 1..2 where X not in [b] let Z = {X, Y} select Z]", [{a, 1}, {a, 2}]},
-    {"begin ets:insert(Table, {<<\"k\">>, 7}), [from {K, V} in ets(Table) where K === ~\"k\" select V] end", [7]},
+    {"begin ets:insert(Table, {<<\"k\">>, 7}), [from {K, V} in ets(Table) where K === \"k\" select V] end", [7]},
     {"[from {K, V} in ets(Table) where K in [a, c] andalso V in 1..2 select K]", [a]}, {"[from {K, V} in ets(Table) where K === a ? true : V === 3 select K]", [a, c]},
     %% Cond ? A : B
     {"Age > 40 ? old : young", old}, {"{Age > 50 ? a : Age > 40 ? b : c, true ? false ? 1 : 2 : 3}", {b, 2}}, {"X = Age === 41 ? 1 : 2, X", 1}, {"twice(Age != 41 ? 1 : 2)", 4},
     {"User?.x ?? 0 > 1 ? a : b", b}, {"Age in [41] ? error : ok", error}, {"false ? error(no) : length([1])", 1}, {"true ? erlang:abs(-1) : lists:max([2])", 1}, {"1 ? a : b", error},
-    {"lists:map(X -> X > 1 ? big : small, [1, 2])", [small, big]}, {"#{a => true ? 1 : 2, b => [false ? 1 : 2]}", #{a => 1, b => [2]}}, {"true ? ?NUM : ?NUM + 1", 7}, {"\"a\" ?TEXT", "ab"},
-    {"Age > 1\n ? {a,\n 1}\n : b", {a, 1}}, {"~f|{{Age > 1 ? ~\"s\" : \"\"}} {{(Age > 1 ? 1 : 2):.1f}} {{Age > 1 ? #{a => #{}}.size() : 0}}|", <<"s 1.0 1">>}, {"~f\"{{Age > 1 ? 1.5 : 2:.2f}} {{Age > 1 ? a : Name:p}} {{Age in [41]}}\"", <<"1.50 a true">>},
+    {"lists:map(X -> X > 1 ? big : small, [1, 2])", [small, big]}, {"#{a => true ? 1 : 2, b => [false ? 1 : 2]}", #{a => 1, b => [2]}}, {"true ? ?NUM : ?NUM + 1", 7}, {"iolist_to_binary([\"a\", ?TEXT])", <<"ab">>},
+    {"Age > 1\n ? {a,\n 1}\n : b", {a, 1}}, {"~f|{{Age > 1 ? \"s\" : \"\"}} {{(Age > 1 ? 1 : 2):.1f}} {{Age > 1 ? #{a => #{}}.size() : 0}}|", <<"s 1.0 1">>}, {"~f\"{{Age > 1 ? 1.5 : 2:.2f}} {{Age > 1 ? a : Name:p}} {{Age in [41]}}\"", <<"1.50 a true">>},
     %% Sets
     {"#{a, b}", #{a => [], b => []}}, {"{#{a, twice(1)} =:= sets:from_list([a, 2]), #{X || X <- [1, 1]}, #{ {a, b} }, #{#{a}}}", {true, #{1 => []}, #{{a, b} => []}, #{#{a => []} => []}}},
     {"{a in #{a, b}, twice(1) in #{a, 2}, #{a, b}.size(), #{a, b}.keys().sort()}", {true, true, 2, [a, b]}}, {"{#{a, b}.union(#{c}), #{a, b}.intersect(#{b, c}), #{a, b}.diff(#{b}), #{a}.add(b), #{a, b}.remove(a)}", {#{a => [], b => [], c => []}, #{b => []}, #{a => []}, #{a => [], b => []}, #{b => []}}},
@@ -123,16 +123,19 @@ values() -> [
     {"{[1, undefined, 2, null].compact(), [a, b, a].tally(), [1, 2, 3, 4, 5].chunk(2), [1, 2].chunk(2), [].chunk(3)}", {[1, 2], #{a => 2, b => 1}, [[1, 2], [3, 4], [5]], [[1, 2]], []}}, {"[1].chunk(0)", badarg},
     {"{[1, 2].tap(L -> put(tap, L)).sum(), get(tap), (3).then(X -> X + 1), User.then(U -> U.end)}", {3, [1, 2], 4, 1}},
     {"{[3, 1, 2].min_by(X -> -X), [{a, 2}, {b, 2}, {c, 1}].max_by({_, V} -> V), [].min_by(X -> X), [1, 2, 3].count(X -> X > 1), [b, a, b].to_set()}", {3, {a, 2}, undefined, 2, #{a => [], b => []}}},
-    {"{~\"abc\".any(C -> C === $b), ~\"abc\".all(C -> C > $a), <<>>.any(_ -> true), <<>>.all(_ -> false), (<<1:3>>).any(_ -> true)}", error}, {"{~\"abc\".any(C -> C === $b), ~\"abc\".all(C -> C > $a), ~\"\".any(_ -> true), ~\"\".all(_ -> false)}", {true, false, false, true}},
+    {"{\"abc\".any(C -> C === $b), \"abc\".all(C -> C > $a), <<>>.any(_ -> true), <<>>.all(_ -> false), (<<1:3>>).any(_ -> true)}", error}, {"{\"abc\".any(C -> C === $b), \"abc\".all(C -> C > $a), \"\".any(_ -> true), \"\".all(_ -> false)}", {true, false, false, true}},
     {"{[1, 2, 3].drop(1), [1].drop(0), [].drop(2), #{}.is_subset(#{}), #{a}.is_subset(#{}), #{a, b}.is_subset(#{a, c, d}), (1..5).filter(X -> X > 3).size()}", {[2, 3], [1], [], true, false, false, 2}}, {"[1].drop(-1)", error}, {"[1].drop(a)", error},
     {"{[a, b, c].lists:keysort(1).size(), [{2, a}, {1, b}].lists:keysort(1), #{a => 1}.maps:get(a), [1].lists:foldl((X, A) -> X + A, 2)}", badarg}, {"{[{2, a}, {1, b}].lists:keysort(1), #{a => 1}.maps:get(a), [1].lists:foldl((X, A) -> X + A, 2)}", {[{1, b}, {2, a}], 1, 3}},
     %% A function that is written there has names of its own
     {"begin X = 5, {(3).then(X -> X + 1), X, (3).tap(X -> put(tap, X)), get(tap)} end", {4, 5, 3, 3}}, {"(3).then({A, _} -> A)", error}, {"[1, 2]\n  .then(L -> L.sum())", 3},
     {"{User.x ?? Age + 1, User.x ?? twice(4), (User.x ?? twice(4)).size() ?? 1}", error}, {"{User.x ?? twice(4), User.end ?? twice(4), Json.\"nada\" ?? twice(1), User.x ?? User.y ?? twice(3), twice(User.x ?? twice(2)) + 1}", {8, 1, 2, 6, 9}},
     {"{User.x ?? begin Y1 = 2, Y1 end, User.x ?? begin Y2 = 3, Y2 end}", {2, 3}}, {"{?PORT(User), ?PORT(Json)}", {82, 82}}, {"lists:map(U -> U.x ?? twice(1), [User, #{x => 9}])", [2, 9]},
-    %% Lists of parts
-    {"~i\"a {{Age}} {{Name}}{{Price:.1f}}{{[Age, \\\"b\\\"]}} {{ok}}\\n\"", [<<"a ">>, <<"41">>, <<" ">>, <<"Zé <b>"/utf8>>, <<"19.9">>, [41, "b"], <<" ">>, <<"ok">>, <<"\n">>]}, {"~i\"\"", []}, {"~i|{{Age:04d}}|", [<<"0041">>]}, {"~i\"{{User}}\"", error},
-    {"iolist_to_binary(~i\"\"\"\n  a {{Age}}\n  b\n  \"\"\")", <<"a 41\nb">>}, {"~f\"{{Name}}\".size()", 7}, {"{~f\"{{Age:X}}\", ~f\"{{-Age:b}}\", ~f\"{{Age:02d}}\", ~f\"{{Age + 1:x}}\"}", {<<"29">>, <<"-101001">>, <<"41">>, <<"2a">>}}, {"~f\"{{Name:X}}\"", badarg},
+    %% UTF-8 strings by default, adjacent strings, triple quotes, bitstrings, and ~r regex (#153 Stage 1)
+    {"{\"\", \"Olá\", \"a\" \"b\", \"x\"\n  \"y\", \"\"\"\n  hi\n  é\n  \"\"\"}", {<<>>, <<"Olá"/utf8>>, <<"ab">>, <<"xy">>, <<"hi\né"/utf8>>}},
+    {"{<<\"abc\">>, <<\"FOR1\", 1:8, \"BEAM\">>, <<(byte_size(\"abc\")):8>>, << <<C>> || <<C>> <= \"ab\" >>}", {<<"abc">>, <<"FOR1", 1, "BEAM">>, <<3>>, <<"ab">>}},
+    {"{~r\"^\\d+$\", ~r\"abc\"im, ~r|\"hi\"|}", {{regex, <<"^\\d+$">>, [unicode, ucp]}, {regex, <<"abc">>, [unicode, ucp, caseless, multiline]}, {regex, <<"\"hi\"">>, [unicode, ucp]}}},
+    {"begin {regex, Pat, Opts} = ~r\"^[a-z]+$\"i, re:run(\"AbC\", Pat, [{capture, none} | Opts]) end", match},
+    {"~f\"{{Name}}\".size()", 7}, {"{~f\"{{Age:X}}\", ~f\"{{-Age:b}}\", ~f\"{{Age:02d}}\", ~f\"{{Age + 1:x}}\"}", {<<"29">>, <<"-101001">>, <<"41">>, <<"2a">>}}, {"~f\"{{Name:X}}\"", badarg},
     %% The limit ends the search, and sorts are stable
     {"begin put(n, 0), {[from X in 1..100 where put(n, X) !== a, X.is_even() offset 1 limit 2 select X], get(n), length([K || {{T, _}, _} = K <- get(), T =:= element(1, {'~limit'})])} end", {[4, 6], 6, 0}},
     {"{[from X in [1, 2, 3] limit 0 select X], [from X in [1, 2, 3] limit 9 select X], [from X in 1..3, Y in 1..3 limit 4 select {X, Y}], [from X in [1, 2] limit 1 select [from Y in [X, 7] limit 1 select Y]]}", {[], [1, 2, 3], [{1, 1}, {1, 2}, {1, 3}, {2, 1}], [[1]]}},
@@ -141,59 +144,60 @@ values() -> [
     {"[from {K, V} in [{b, 1}, {a, 1}, {c, 2}, {a, 2}] orderby V desc select K]", [c, a, b, a]}, {"[from {K, V} in [{b, 1}, {a, 1}, {c, 2}, {a, 2}] orderby K desc, V desc select {K, V}]", [{c, 2}, {b, 1}, {a, 2}, {a, 1}]},
     {"[from {K, V} in [{b, 1}, {a, 1}, {c, 2}, {a, 2}] orderby K, V select {K, V}]", [{a, 1}, {a, 2}, {b, 1}, {c, 2}]}, {"[from {K, V} in [{b, 1}, {a, 1}, {c, 2}, {a, 2}] orderby V desc, K select {K, V}]", [{a, 2}, {c, 2}, {a, 1}, {b, 1}]},
     %% Keys that are texts, in any place of the pattern and of the condition
-    {"begin ets:insert(Table, [{<<\"k\">>, 7}, {{x, <<\"é\"/utf8>>}, 8}]), {[from {<<\"k\">>, V} in ets(Table) select V], [from {~\"k\", V} in ets(Table) select V], [from {{x, ~\"é\"}, V} in ets(Table) select V], [from {K, V} in ets(Table) where <<\"k\">> === K select V], [from {K, V} in ets(Table) where {x, ~\"é\"} === K select V], [from {K, V} in ets(Table) where 2 > V select K]} end", {[7], [7], [8], [7], [8], [a]}},
+    {"begin ets:insert(Table, [{<<\"k\">>, 7}, {{x, <<\"é\"/utf8>>}, 8}]), {[from {<<\"k\">>, V} in ets(Table) select V], [from {\"k\", V} in ets(Table) select V], [from {{x, \"é\"}, V} in ets(Table) select V], [from {K, V} in ets(Table) where <<\"k\">> === K select V], [from {K, V} in ets(Table) where {x, \"é\"} === K select V], [from {K, V} in ets(Table) where 2 > V select K]} end", {[7], [7], [8], [7], [8], [a]}},
     %% Changes in a map or record
-    {"#{n => 1, s => #{t => 5}}#{n += 2 * 3, s.t -= 1}", #{n => 7, s => #{t => 4}}}, {"begin M = #{a => 2, l => [1], ~\"k\" => 1, {x, 1} => 3}, M#{a *= M.a + 1, l ++= [2], ~\"k\" += 1, {x, 1} += 1, z => 0} end", #{a => 6, l => [1, 2], <<"k">> => 2, {x, 1} => 4, z => 0}},
+    {"#{n => 1, s => #{t => 5}}#{n += 2 * 3, s.t -= 1}", #{n => 7, s => #{t => 4}}}, {"begin M = #{a => 2, l => [1], \"k\" => 1, {x, 1} => 3}, M#{a *= M.a + 1, l ++= [2], \"k\" += 1, {x, 1} += 1, z => 0} end", #{a => 6, l => [1, 2], <<"k">> => 2, {x, 1} => 4, z => 0}},
     {"begin M = #{a => #{b => #{c => 1, d => 1}, e => 1}}, M#{a.b.c += 1, a.b.d := 5, a.e := 2, a.f => 3} end", #{a => #{b => #{c => 2, d => 5}, e => 2, f => 3}}},
     {"User#{x += 1}", {badkey, x}}, {"User#{city.name := a, f := 1}.city", #{name => a}}, {"User#{x.y := 1}", {badkey, x}}, {"Age#{x += 1}", {badmap, 41}}, {"begin P = #{id => k}, #{k => 1}#{P.id := 2} end", #{k => 2}},
     {"begin R = #rec{a = 1, b = #{c => 1}}, {R#rec{a += 1}, R#rec{b.c := 7, a = 3}, (R#rec{a -= 1})#rec.a} end", {{rec, 2, #{c => 1}}, {rec, 3, #{c => 7}}, 0}}, {"(User#{city.name := a}).city.name", a},
     {"[{?INC(X), ?INC(X)} || X <- [#{n => 1}]]", [{#{n => 2}, #{n => 2}}]}, {"{?INC(#{n => 1}), ?INC(#{n => 5})}", {#{n => 2}, #{n => 6}}},
-    {"User#{'end' += User.city.name === ~\"Rio\" ? 10 : 20}.'end'", 11}, {"#{n => 3}#{n += 1}.n", 4}, {"[#{n => N}#{n += N} || N <- [1, 2]]", [#{n => 2}, #{n => 4}]},
+    {"User#{'end' += User.city.name === \"Rio\" ? 10 : 20}.'end'", 11}, {"#{n => 3}#{n += 1}.n", 4}, {"[#{n => N}#{n += N} || N <- [1, 2]]", [#{n => 2}, #{n => 4}]},
     {"Json#{\"end\".\"cep é\" := 99}.\"end\".\"cep é\"", 99}, {"Json#{\"end\".\"cep é\" += 1}.\"end\".\"cep é\"", 71}, {"#{a => #{'end' => 2}}#{a.end := 5}.a.end", 5},
     {"#{a => #{b => 1, c => 2}}#{\"k\".\"x\" := 1}", {badkey, <<"k">>}},
     %% Map pattern matching by property paths (#150)
     {"begin #{city.name := C} = User, C end", <<"Rio">>},
     {"begin #{\"end\".\"cep é\" := Cep} = Json, Cep end", 70},
     {"begin #{a.b.c := V} = #{a => #{b => #{c => 9}}}, V end", 9},
-    {"begin #{environ.\"kaptain.secure\" := true, environ.\"PATH_INFO\" := P} = #{environ => #{~\"kaptain.secure\" => true, ~\"PATH_INFO\" => ~\"/v1\"}}, P end", <<"/v1">>},
-    {"begin #{\"metadata\".name := N, a.end.after := A} = #{~\"metadata\" => #{name => ok}, a => #{'end' => #{'after' => 7}}}, {N, A} end", {ok, 7}},
+    {"begin #{environ.\"kaptain.secure\" := true, environ.\"PATH_INFO\" := P} = #{environ => #{\"kaptain.secure\" => true, \"PATH_INFO\" => \"/v1\"}}, P end", <<"/v1">>},
+    {"begin #{\"metadata\".name := N, a.end.after := A} = #{\"metadata\" => #{name => ok}, a => #{'end' => #{'after' => 7}}}, {N, A} end", {ok, 7}},
     {"begin #{a.x := X, b := B, a.y := Y} = #{a => #{x => 1, y => 2}, b => 3}, {X, B, Y} end", {1, 3, 2}},
     {"begin #{a.b.c := C, a.b.d := D, a.e := E} = #{a => #{b => #{c => 1, d => 2}, e => 3}}, {C, D, E} end", {1, 2, 3}},
     {"begin #{city := Whole, city.name := N} = User, {Whole, N} end", {#{name => <<"Rio">>}, <<"Rio">>}},
     {"begin #{city.name := N, city := Whole} = User, {Whole, N} end", {#{name => <<"Rio">>}, <<"Rio">>}},
-    {"begin #{~\"end\" := EndMap, \"end\".\"cep é\" := Cep} = Json, {EndMap, Cep} end", {#{<<"cep é"/utf8>> => 70}, 70}},
+    {"begin #{\"end\" := EndMap, \"end\".\"cep é\" := Cep} = Json, {EndMap, Cep} end", {#{<<"cep é"/utf8>> => 70}, 70}},
     {"begin #{<<\"end\">> := EndMap, \"end\".\"cep é\" := Cep} = Json, {EndMap, Cep} end", {#{<<"cep é"/utf8>> => 70}, 70}},
-    {"begin #{a := #{id := Id} = Sub, a.name := N} = #{a => #{id => 1, name => ~\"x\"}}, {Id, N, maps:size(Sub)} end", {1, <<"x">>, 2}},
-    {"begin #{a.b := ~\"Ana\", a.b := N} = #{a => #{b => ~\"Ana\"}}, N end", <<"Ana">>},
+    {"begin #{a := #{id := Id} = Sub, a.name := N} = #{a => #{id => 1, name => \"x\"}}, {Id, N, maps:size(Sub)} end", {1, <<"x">>, 2}},
+    {"begin #{a.b := \"Ana\", a.b := N} = #{a => #{b => \"Ana\"}}, N end", <<"Ana">>},
     {"begin #{a.b := {X, Y}, a.b := Pair} = #{a => #{b => {1, 2}}}, {X, Y, Pair} end", {1, 2, {1, 2}}},
     {"begin #{a.b := #{}} = #{a => #{b => #{x => 1}}}, ok end", ok},
     {"begin #{a := #{}, a.b := X} = #{a => #{b => 5}}, X end", 5},
-    {"begin Expected = ~\"Rio\", #{city.name := Expected} = User, Expected end", <<"Rio">>},
+    {"begin Expected = \"Rio\", #{city.name := Expected} = User, Expected end", <<"Rio">>},
     {"begin #{city.name := _} = User, ok end", ok},
     {"begin #{city.missing := _} = User, ok end", error},
     {"begin #{name.sub := _} = User, ok end", error},
-    {"begin #{city.name := ~\"SP\"} = User, ok end", error},
-    {"case User of #{city.missing := X} -> X; #{name.sub := X} -> X; #{city.name := ~\"SP\"} -> sp; #{city.name := N} -> N end", <<"Rio">>},
-    {"(fun(#{city.name := ~\"SP\"}) -> sp; (#{city.name := N}) -> N end)(User)", <<"Rio">>},
-    {"[#{city => #{name => ~\"SP\"}}, User].map(#{city.name := N} -> N)", [<<"SP">>, <<"Rio">>]},
-    {"[#{city => #{name => ~\"SP\"}}, User].map((#{city.name := N}) -> N)", [<<"SP">>, <<"Rio">>]},
+    {"begin #{city.name := \"SP\"} = User, ok end", error},
+    {"case User of #{city.missing := X} -> X; #{name.sub := X} -> X; #{city.name := \"SP\"} -> sp; #{city.name := N} -> N end", <<"Rio">>},
+    {"(fun(#{city.name := \"SP\"}) -> sp; (#{city.name := N}) -> N end)(User)", <<"Rio">>},
+    {"[#{city => #{name => \"SP\"}}, User].map(#{city.name := N} -> N)", [<<"SP">>, <<"Rio">>]},
+    {"[#{city => #{name => \"SP\"}}, User].map((#{city.name := N}) -> N)", [<<"SP">>, <<"Rio">>]},
     {"[{#{a => #{b => 1}}, ok}, {#{a => #{b => 2}}, no}].map({#{a.b := N}, T} -> {N, T})", [{1, ok}, {2, no}]},
-    {"begin Nodes = [#{~\"metadata\" => #{~\"name\" => ~\"n1\"}, ~\"status\" => #{~\"capacity\" => #{~\"cpu\" => ~\"4\"}}}, #{~\"metadata\" => #{~\"name\" => ~\"n2\"}}, #{~\"metadata\" => 123, ~\"status\" => #{~\"capacity\" => #{}}}, not_a_map], #{Name => All || #{\"metadata\".\"name\" := Name, \"status\".\"capacity\" := All} <- Nodes} end", #{<<"n1">> => #{<<"cpu">> => <<"4">>}}},
-    {"[from #{\"metadata\".\"name\" := Name} in [#{~\"metadata\" => #{~\"name\" => ~\"a\"}}, #{~\"metadata\" => 1}, #{}, #{~\"metadata\" => #{~\"name\" => ~\"b\"}}] select Name]", [<<"a">>, <<"b">>]},
+    {"begin Nodes = [#{\"metadata\" => #{\"name\" => \"n1\"}, \"status\" => #{\"capacity\" => #{\"cpu\" => \"4\"}}}, #{\"metadata\" => #{\"name\" => \"n2\"}}, #{\"metadata\" => 123, \"status\" => #{\"capacity\" => #{}}}, not_a_map], #{Name => All || #{\"metadata\".\"name\" := Name, \"status\".\"capacity\" := All} <- Nodes} end", #{<<"n1">> => #{<<"cpu">> => <<"4">>}}},
+    {"[from #{\"metadata\".\"name\" := Name} in [#{\"metadata\" => #{\"name\" => \"a\"}}, #{\"metadata\" => 1}, #{}, #{\"metadata\" => #{\"name\" => \"b\"}}] select Name]", [<<"a">>, <<"b">>]},
     {"begin Key = #{id => name}, #{Key.id := V} = User, V end", <<"Ana">>},
     {"begin maybe {ok, #{city.name := C}} ?= {ok, User}, C end end", <<"Rio">>},
+    {"{<<\"a\" \"b\">>, <<\"a\"\n \"é\"/utf8>>, <<1, \"x\" \"y\", 2>>}", {<<"ab">>, <<"aé"/utf8>>, <<1, "xy", 2>>}},
     %% What is not a sugar
-    {"{\"~f{{a}}\", $~, '~f\"', ~\"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {"~f{{a}}", $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", "User.name"}},
-    {"\"\"\"\n  ~f\"{{x}}\"\n  \"\"\"", "~f\"{{x}}\""}, {"{1.5, #{a => 1}, $\\\", ~f\"a\"}", {1.5, #{a => 1}, $", <<"a">>}}
+    {"{\"~f{{a}}\", $~, '~f\"', \"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {<<"~f{{a}}">>, $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", <<"User.name">>}},
+    {"\"\"\"\n  ~f\"{{x}}\"\n  \"\"\"", <<"~f\"{{x}}\"">>}, {"{1.5, #{a => 1}, $\\\", ~f\"a\"}", {1.5, #{a => 1}, $", <<"a">>}}
 ].
 
 value(Text, Expected) ->
     Source = ["-module(ks_case).\n-export([f/0]).\n-define(NUM, 7). -define(INC(M), M#{n += 1}).\n-define(PORT(M), (M.port ?? twice(41))). -define(NAMED(X), ~f\"<{{X}}>\").\n-define(USER, User).\n-record(rec, {a, b}).\n-define(REC, rec).\n-define(SMALL, _ -> ok).\n-define(NEAR(X), X in 1..3).\n-define(SIGN(X), (X < 0 ? minus : plus)).\n-define(TEXT, \"b\").\n-define(PAIRS, a => 1, b => 2).\n-define(CLAUSE(X), case X of ?SMALL end).\n",
         "twice(X) -> X * 2.\nin(X) -> X.\nselect(X) -> X.\nplus(A, B) -> A + B.\n",
-        "f() ->\n    Name = ~\"Zé <b>\", Age = 41, Price = 19.9, Html = {safe, <<\"<i>\">>}, Bad = <<\"<script>\\\"'&\">>,\n",
+        "f() ->\n    Name = \"Zé <b>\", Age = 41, Price = 19.9, Html = {safe, <<\"<i>\">>}, Bad = <<\"<script>\\\"'&\">>,\n",
         "    User = #{name => <<\"Ana\">>, city => #{name => <<\"Rio\">>}, 'end' => 1, f => fun(X) -> X + 1 end, m => lists},\n",
-        "    Json = #{<<\"nome\">> => ~\"Zé\", <<\"end\">> => #{~\"cep é\" => 70}, <<\"nada\">> => null},\n",
-        "    People = [#{name => N, age => A} || {N, A} <- [{~\"a\", 2}, {~\"b\", 2}, {~\"c\", 3}, {~\"d\", 1}]],\n",
+        "    Json = #{<<\"nome\">> => \"Zé\", <<\"end\">> => #{\"cep é\" => 70}, <<\"nada\">> => null},\n",
+        "    People = [#{name => N, age => A} || {N, A} <- [{\"a\", 2}, {\"b\", 2}, {\"c\", 3}, {\"d\", 1}]],\n",
         "    Table = ets:new(t, [ordered_set]), ets:insert(Table, [{a, 1}, {b, 2}, {c, 3}]),\n",
         "    _ = {Name, Age, Price, Html, Bad, User, Json, People, Table},\n    ", Text, "\n    ."],
     Got = case load(Source, "ks_case") of
@@ -228,7 +232,7 @@ mistakes() -> [
     {"a() -> 1...3.", {1, 9, "there is no ..."}}, {"a() -> (1..).", {1, 10, "a range needs its two ends"}}, {"a(X) -> #{X, }.", {1, 10, "a value is missing"}},
     {"a(X ?= 1, Y) -> X.", {1, 2, "the arguments with ?= Value are the last"}}, {"a(1) -> 1; a(X ?= 1) -> X.", {1, 13, "?= goes only in the first"}}, {"a(X ?= 1) -> X; a(Y ?= 2) -> Y.", {1, 18, "?= goes only in the first"}}, {"a() -> 2. a(X ?= 1) -> X.", {1, 1, "a/0 is written here already"}},
     %% The routes beside the functions
-    {"-export([a/1]).\na(#{method := ~\"GET\"}) post \"/\" -> 1.", {2, 5, "the method is already given by post"}}, {"-export([a/1]).\na(R) get -> 1.", {2, 6, "the first clause of a needs the path"}},
+    {"-export([a/1]).\na(#{method := \"GET\"}) post \"/\" -> 1.", {2, 5, "the method is already given by post"}}, {"-export([a/1]).\na(R) get -> 1.", {2, 6, "the first clause of a needs the path"}},
     {"-export([a/1]).\na(1) -> 1;\na(R) get \"/\" -> 1.", {3, 6, "the first clause of a needs the path"}}, {"-export([a/1]).\na(1) get \"/\" -> 1;\na(R) post \"/\" -> 1.", {3, 6, "the path goes only in the first clause"}},
     {"a(R) pots \"/\" -> 1.", {1, 6, "there is no method pots"}}, {"a(R) get, pots \"/\" -> 1.", {1, 11, "there is no method pots"}}, {"a(R) get \"x\" -> 1.", {1, 10, "a path begins with /"}},
     {"-export([a/1]).\na(R) get, socket \"/\" -> 1.", {2, 6, "a is a socket, and answers no other method"}}, {"a(R) get \"/\", post -> 1.", {1, 13, "after a path goes a comma"}}, {"a(R) get \"/\" -> 1.", {1, 6, "a/1 answers a route, and is not in -export"}}, {"-export([a/2]).\na(R, S) get \"/\" -> 1.", {2, 2, "a function of a route has one argument"}},
@@ -238,7 +242,7 @@ mistakes() -> [
     {"a(#{cliente := 42, cliente.nome := N}) -> N.", {1, 5, "cliente cannot match both a map and 42"}},
     {"a(#{cliente := [], cliente.nome := N}) -> N.", {1, 5, "cliente cannot match both a map and []"}},
     {"a(#{cliente := {1, 2}, cliente.nome := N}) -> N.", {1, 5, "cliente cannot match both a map and {1, 2}"}},
-    {"a(#{~\"metadata\" := ~\"bad\", \"metadata\".\"name\" := N}) -> N.", {1, 5, "\"metadata\" cannot match both a map and ~\"bad\""}},
+    {"a(#{\"metadata\" := \"bad\", \"metadata\".\"name\" := N}) -> N.", {1, 5, "\"metadata\" cannot match both a map and \"bad\""}},
     {"a(#{a.b := 1, a.b := 2}) -> ok.", {1, 7, "conflicting patterns for b: 1 and 2"}},
     {"a(#{a.b := 1, a.b := 1.0}) -> ok.", {1, 7, "conflicting patterns for b: 1 and 1.0"}},
     {"a(#{a.b := [H | _], a.b := {X}}) -> {H, X}.", {1, 7, "conflicting patterns for b: [H | _] and {X}"}},
@@ -246,7 +250,12 @@ mistakes() -> [
     {"a(#{a.:= X}) -> X.", {1, 6, "invalid map pattern path"}},
     {"a(#{.a := X}) -> X.", {1, 5, "invalid map pattern path"}},
     {"a(#{a.b.:= X}) -> X.", {1, 8, "invalid map pattern path"}},
-    {"a(#{a.123 := X}) -> X.", {1, 6, "invalid map pattern path"}}].
+    {"a(#{a.123 := X}) -> X.", {1, 6, "invalid map pattern path"}},
+    %% Removed sigils & ~r diagnostics (#153 Stage 1)
+    {"a() -> ~\"abc\".", {1, 8, "~\"...\" was removed"}},
+    {"a() -> ~i\"abc\".", {1, 8, "~i\"...\" was removed"}},
+    {"a() -> ~r\"[unclosed\".", {1, 8, "invalid regex"}},
+    {"a() -> ~r\"abc\"z.", {1, 8, "unknown regex flag z in ~r"}}].
 
 mistake(Source) ->
     case kylix_ks:string(Source, "x.ks") of
@@ -269,15 +278,15 @@ whole() ->
     ok = load("-module(ks_defaults).\n-export([open/1, open/2, open/3, b/0, c/0, d/1, e/0]).\n-type day() :: 1..7.\n-type l() :: [a, ...].\n-spec d(day()) -> l().\nd(_) -> [a].\n"
         "%% One\n-spec open(any(), integer(), any()) -> tuple().\nopen(Host, Port ?= 5432, % the port\n     Limit ?= Port * 2) when Port in 1..9999 ->\n    {Host, Port, Limit}.\n"
         "b() -> {open(a), open(a, 1), open(a, 1, 1), a.open()}.\nc() -> pair().\npair({A, _} ?= {1, 2}, _ ?= 1 > 2 ? x : y) -> A.\nlen([], N ?= 0) -> N;\nlen([_ | T], N) when is_list(T); T =:= x -> len(T, N + 1).\ne() -> {len([]), len([a, b]), len([a], 5)}.\n", "ks_defaults"),
-    {ok, ByText} = kylix_ks:string("a(T) -> [from {K, V} in ets(T) where K === ~\"ana\" select V].", "x.ks"),
-    true = string:find(ByText, "{~\"ana\", ") =/= nomatch,
+    {ok, ByText} = kylix_ks:string("a(T) -> [from {K, V} in ets(T) where K === \"ana\" select V].", "x.ks"),
+    true = string:find(ByText, "{<<\"ana\"/utf8>>, ") =/= nomatch,
     {ok, Ranged} = kylix_ks:string("a(T) -> [from {K, V} in ets(T) where K in 1..9, V not in [a] select V].", "x.ks"),
     {ok, MapPathCode} = kylix_ks:string("a(#{cliente.endereco.cidade := C, \"metadata\".\"name\" := N}) -> {C, N}.", "x.ks"),
     ok = load("-module(ks_mappath).\n-export([head/1, kcenter_old/1, kcenter_new/1]).\n"
         "head(#{cliente.endereco.cidade := C}) -> {city, C};\n"
         "head(#{cliente := C}) -> {other_client, C};\n"
         "head(_) -> none.\n"
-        "kcenter_old(Nodes) -> #{Name => All || #{~\"metadata\" := #{~\"name\" := Name}, ~\"status\" := #{~\"capacity\" := All}} <- Nodes}.\n"
+        "kcenter_old(Nodes) -> #{Name => All || #{\"metadata\" := #{\"name\" := Name}, \"status\" := #{\"capacity\" := All}} <- Nodes}.\n"
         "kcenter_new(Nodes) -> #{Name => All || #{\"metadata\".\"name\" := Name, \"status\".\"capacity\" := All} <- Nodes}.\n", "ks_mappath"),
     RouteTests = case code:which(kylix_request) of
         non_existing -> [];
@@ -327,7 +336,7 @@ type_helpers() ->
     ok = load("-module(ks_shop).\n-export([a/0, b/0, c/0]).\n-use_helper([ks_order, ks_point]).\n-use_helper(ks_ints).\n"
         "a() -> O = ks_order:new(ana)\n    .add(10)\n    .add(5),\n  {O.client, O.total(), O.twice(), O.size(), [1].size()}.\n"
         "b() -> [ks_order:new(x).add(2), {point, 1, 2}, 7].map(X -> X.total()).\n"
-        "c() -> {(123).trim(), ~\" a \".trim()}.\n", "ks_shop"),
+        "c() -> {(123).trim(), \" a \".trim()}.\n", "ks_shop"),
     [{"helpers", {ana, 15, 30, 2, 1}, ks_shop:a()}, {"one function of many types", [2, 3, 7], ks_shop:b()}, {"a function that a type already had", {3, <<"a">>}, ks_shop:c()}].
 
 grammars() ->
@@ -346,18 +355,44 @@ lines() ->
         {"a(X) ->\n  #{from Y in X\n   groupby Y\n   select 1},\n  Z.", 8}, {"a(X) ->\n  _ = X.b\n   ?? {X},\n  Z.", 7},
         {"a(X) ->\n  _ = X > 1\n   ? a\n   : b,\n  Z.", 8}, {"a(X) ->\n  _ = X in [1,\n   2], _ = #{a, % x\n   b\n  },\n  Z.", 9}, {"a(X,\n  Y ?= {1,\n  2},\n  W ?= 3 % x\n  ) ->\n  {X, Y, W, Z}.", 9}, {"a(X) ->\n  defer\n   b(Y),\n  X.", 6}, {"a(X) ->\n  defer ok,\n  X,\n  Z.", 7}, {"a(X) safecall ->\n  defer ok,\n  X; %a\na(_) ->\n  Z.", 8}, {"a(X) when X\n  in 1..\n  2 ->\n  Z.", 7},
         {"a(X) ->\n  #{\n    a.x := One,\n    b := Two,\n    a.y := Three\n  } = X,\n  {One, Two, Three, Z}.", 10},
-        {"a(X) ->\n  #{\n    a.x := One,\n    a := Whole\n  } = X,\n  {One, Whole, Z}.", 9}]].
+        {"a(X) ->\n  #{\n    a.x := One,\n    a := Whole\n  } = X,\n  {One, Whole, Z}.", 9},
+        {"a(X) ->\n  _ = \"a\"\n    \"b\",\n  _ = ~r\"\"\"\n  ^\\d+$\n  \"\"\",\n  {X, Z}.", 10}]].
 
-%% Only the sugars change. One of each eight files of OTP, or all of them with KS_ALL. Not what kylix_ks itself made.
+%% Only the sugars (and UTF-8 string literals in .ks) change. One of each eight files of OTP, or all of them with KS_ALL.
 unchanged(Root) ->
     Every = case os:getenv("KS_ALL") of false -> 8; _ -> 1 end,
     Files = [F || {N, F} <- lists:enumerate(erl_files(Root)), N rem Every =:= 0],
     Changed = [F || F <- Files, {ok, B} <- [file:read_file(F)], is_list(unicode:characters_to_list(B)),
+        string:find(B, <<"~\"">>) =:= nomatch,
         case kylix_ks:file(F) of
-            {ok, Made} -> [_, First] = binary:split(Made, <<"\n">>), [_, Rest] = binary:split(First, <<"\n">>), Rest =/= <<B/binary, "\n">>;
+            {ok, Made} ->
+                [_, First] = binary:split(Made, <<"\n">>),
+                [_, Rest] = binary:split(First, <<"\n">>),
+                case {erl_scan:string(unicode:characters_to_list(B)), erl_scan:string(unicode:characters_to_list(Rest))} of
+                    {{ok, T1, _}, {ok, T2, _}} -> norm_tokens(T1) =/= norm_tokens(T2);
+                    _ -> true
+                end;
             _ -> true
         end],
     [{"files of Erlang", {true, []}, {length(Files) > 50, Changed}}].
+
+norm_tokens([]) -> [];
+norm_tokens([{'<<', _}, {'>>', _} | T]) -> [{str_lit, ""} | norm_tokens(T)];
+norm_tokens([{'<<', _}, {string, _, S}, {'/', _}, {atom, _, utf8} | T]) ->
+    {Str, Rest} = norm_utf8_bin(T, [S]),
+    [{str_lit, Str} | norm_tokens(Rest)];
+norm_tokens([{string, _, S} | T]) ->
+    {Str, Rest} = norm_adj_str(T, [S]),
+    [{str_lit, Str} | norm_tokens(Rest)];
+norm_tokens([{K, _, V} | T]) -> [{K, V} | norm_tokens(T)];
+norm_tokens([{K, _} | T]) -> [K | norm_tokens(T)].
+
+norm_utf8_bin([{',', _}, {string, _, S}, {'/', _}, {atom, _, utf8} | T], Acc) -> norm_utf8_bin(T, [S | Acc]);
+norm_utf8_bin([{'>>', _} | T], Acc) -> {lists:append(lists:reverse(Acc)), T};
+norm_utf8_bin(T, Acc) -> {lists:append(lists:reverse(Acc)), T}.
+
+norm_adj_str([{string, _, S} | T], Acc) -> norm_adj_str(T, [S | Acc]);
+norm_adj_str(T, Acc) -> {lists:append(lists:reverse(Acc)), T}.
 
 erl_files(Root) -> [F || D <- ["boot", "test", "build/otp/lib/*/src"], F <- filelib:wildcard(filename:join([Root, D, "*.erl"])),
     string:find(F, "/lib/kylix-") =:= nomatch].

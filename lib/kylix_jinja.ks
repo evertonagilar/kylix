@@ -153,16 +153,16 @@ after_value(A, After) ->
         ({test, At, No, N, As}, X) -> {test, At, X, No, N, As}
     end, A, After).
 
-integer_of(Digits, Base) -> binary_to_integer(binary:replace(Digits, ~"_", ~"", [global]), Base).
+integer_of(Digits, Base) -> binary_to_integer(binary:replace(Digits, "_", "", [global]), Base).
 
 float_of(Text) ->
-    [Mantissa | Exponent] = string:split(string:lowercase(binary:replace(Text, ~"_", ~"", [global])), ~"e"),
-    Point = binary:match(Mantissa, ~".") === nomatch ? <<Mantissa/binary, ".0">> : Mantissa,
-    binary_to_float(iolist_to_binary([Point | [[~"e", E] || E <- Exponent]])).
+    [Mantissa | Exponent] = string:split(string:lowercase(binary:replace(Text, "_", "", [global])), "e"),
+    Point = binary:match(Mantissa, ".") === nomatch ? <<Mantissa/binary, ".0">> : Mantissa,
+    binary_to_float(iolist_to_binary([Point | [["e", E] || E <- Exponent]])).
 
 %% The escapes of Python.
 -spec unescape(binary()) -> unicode:chardata().
-unescape(<<$\\, C, R/binary>>) when C in "\n" -> unescape(R);
+unescape(<<$\\, C, R/binary>>) when C === $\n -> unescape(R);
 unescape(<<"\\x", H:2/binary, R/binary>>) -> [binary_to_integer(H, 16) | unescape(R)];
 unescape(<<"\\u", H:4/binary, R/binary>>) -> [binary_to_integer(H, 16) | unescape(R)];
 unescape(<<"\\U", H:8/binary, R/binary>>) -> [binary_to_integer(H, 16) | unescape(R)];
@@ -205,7 +205,7 @@ block_end(<<>>, Options) -> Options?.trim_blocks === true ? <<"\n">> : <<>>;
 block_end(Sign, _) -> Sign.
 
 after_tag(T, <<"-">>, _) ->
-    Left = string:trim(T, leading, " \t\r\n\f\v"),
+    Left = string:trim(T, leading, ~s" \t\r\n\f\v"),
     Taken = byte_size(T) - byte_size(Left),
     {Left, Taken > 0 andalso binary:at(T, Taken - 1) === $\n};
 after_tag(<<"\n", T/binary>>, <<"\n">>, _) -> {T, true};
@@ -213,7 +213,7 @@ after_tag(T, _, Starts) -> {T, Starts}.
 
 before_tag(T, Starts, [Next | _], Options) when element(1, Next) =/= text ->
     case element(3, Next) of
-        <<"-">> -> string:trim(T, trailing, " \t\r\n\f\v");
+        <<"-">> -> string:trim(T, trailing, ~s" \t\r\n\f\v");
         <<>> when element(1, Next) =/= print -> Options?.lstrip_blocks === true ? without_indent(T, Starts) : T;
         _ -> T
     end;
@@ -221,7 +221,7 @@ before_tag(T, _, _, _) -> T.
 
 %% With lstrip_blocks, only spaces between the beginning of the line and the tag go away.
 without_indent(T, Starts) ->
-    {Lines, Last} = case string:split(T, ~"\n", trailing) of
+    {Lines, Last} = case string:split(T, "\n", trailing) of
         [One] -> {<<>>, One};
         [Before, After] -> {<<Before/binary, "\n">>, After}
     end,
@@ -300,7 +300,7 @@ code(Name, Given, Options) ->
     Text = source(Given, Options),
     case parse(template, Text) of
         {ok, Parts} ->
-            Lines = [byte_size(Text) - At || {At, _} <- binary:matches(Text, ~"\n")],
+            Lines = [byte_size(Text) - At || {At, _} <- binary:matches(Text, "\n")],
             try
                 {Nodes, _, _} = tree(spaces(Parts, Options), [], none),
                 Top = #{top => true, locals => {map, 1, []}, auto => {atom, 1, Options?.autoescape ?? false}, parent => none, output => true, block => none,
@@ -321,7 +321,7 @@ code(Name, Given, Options) ->
 
 %% Lines end with \n, and the last one is not of the page.
 source(Given, Options) ->
-    Text = re:replace(unicode:characters_to_binary(Given), ~"\r\n?", ~"\n", [global, {return, binary}]),
+    Text = re:replace(unicode:characters_to_binary(Given), "\r\n?", "\n", [global, {return, binary}]),
     case Options?.keep_trailing_newline === true orelse Text === <<>> orelse binary:last(Text) =/= $\n of
         true -> Text;
         false -> binary:part(Text, 0, byte_size(Text) - 1)
@@ -574,7 +574,7 @@ expr({test, At, E, No, Name, As}, S) ->
     No === true ? {op, 1, 'not', Test} : Test;
 expr({choice, At, Cond, Then, Else}, S0) ->
     S = inside_if(S0),
-    choice(At, Cond, [expr(Then, S)], [Else === undefined ? run(line(At, S.lines), undefined, [text(~"the inline if-expression evaluated to false and no else section was defined.")]) : expr(Else, S)], S);
+    choice(At, Cond, [expr(Then, S)], [Else === undefined ? run(line(At, S.lines), undefined, [text("the inline if-expression evaluated to false and no else section was defined.")]) : expr(Else, S)], S);
 expr({'and', At, A, B}, S) -> V = {var, 1, variable('And', At)}, {'case', 1, run(line(At, S.lines), is_true, [{match, 1, V, expr(A, S)}]), [{clause, 1, [{atom, 1, true}], [], [expr(B, S)]}, {clause, 1, [{atom, 1, false}], [], [V]}]};
 expr({'or', At, A, B}, S) -> V = {var, 1, variable('Or', At)}, {'case', 1, run(line(At, S.lines), is_true, [{match, 1, V, expr(A, S)}]), [{clause, 1, [{atom, 1, true}], [], [V]}, {clause, 1, [{atom, 1, false}], [], [expr(B, S)]}]};
 expr({'not', At, E}, S) -> {op, 1, 'not', run(line(At, S.lines), is_true, [expr(E, S)])};
@@ -649,4 +649,4 @@ text(T) -> erl_parse:abstract(T).
 list(Es) -> lists:foldr((E, T) -> {cons, 1, E, T}, {nil, 1}, Es).
 map(Line, Pairs) -> {map, Line, [{map_field_assoc, Line, {atom, Line, K}, V} || {K, V} <- Pairs]}.
 %% Each place of the template has its own variables.
-variable(Kind, At) -> list_to_atom(atom_to_list(Kind) ++ "@" ++ integer_to_list(At)).
+variable(Kind, At) -> list_to_atom(unicode:characters_to_list([atom_to_list(Kind), "@", integer_to_list(At)])).

@@ -6,16 +6,16 @@
 -export([run/0, run/1, only/1, server/1, echo/1, line/1, say/1, slow/1]).
 
 -define(CLIENTS, 50).
--define(DATA, ~"0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789").
+-define(DATA, "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789").
 
 echo(Req) post "/echo" -> Req.body().
 line(_) socket "/line" -> {ok, none}.
 line.binary(B, S) -> {send, {binary, B}, S}.
 %% For the client that does not read
-slow(_) get "/slow" -> {stream, [{unfold, fun(0) -> done; (N) -> {binary:copy(~"x", 65536), N - 1} end, 1600}]}.
+slow(_) get "/slow" -> {stream, [{unfold, fun(0) -> done; (N) -> {binary:copy("x", 65536), N - 1} end, 1600}]}.
 say(Message) -> Message.
 
-schema() -> {ok, S} = kylix_protobuf:schema(~"syntax = \"proto3\"; message M { bytes data = 1; } service Bench { rpc Say(M) returns (M); }"), S.
+schema() -> {ok, S} = kylix_protobuf:schema("syntax = \"proto3\"; message M { bytes data = 1; } service Bench { rpc Say(M) returns (M); }"), S.
 
 %% The program that is measured
 server([Port]) ->
@@ -28,7 +28,7 @@ server([Port]) ->
     {ok, _} = kylix_grpc:serve([{schema(), ?MODULE}], #{port => P + 3, name => d, tls => Tls}),
     io:format("ready ~s~n", [os:getpid()]).
 
-run() -> run(["5"]).
+run() -> run([~s"5"]).
 run([Seconds]) ->
     %% A client that fails ends everything.
     process_flag(trap_exit, false),
@@ -50,7 +50,7 @@ servers() -> case io:get_line("") of eof -> []; L -> case string:lexemes(L, " \n
 measure(Name, Erl, Time) ->
     Port = 21000,
     P = open_port({spawn_executable, Erl}, [{args, ["-noinput", "-s", "kylix_netbench", "server", integer_to_list(Port)]}, {line, 200}, exit_status]),
-    Pid = receive {P, {data, {eol, "ready " ++ X}}} -> X after 60000 -> exit(no_server) end,
+    Pid = receive {P, {data, {eol, ~s"ready " ++ X}}} -> X after 60000 -> exit(no_server) end,
     try
         io:format("~n~ts: when it starts, ~.1f MB~n", [Name, pss(Pid)]),
         io:format("~-20ts ~10ts ~9ts ~9ts ~9ts ~11ts ~9ts~n", ["", "calls/s", "p50 ms", "p95 ms", "p99 ms", "CPU us/call", "PSS MB"]),
@@ -65,12 +65,12 @@ measure(Name, Erl, Time) ->
         end || {What, F} <- cases(Port)],
         lazy(Pid, Port)
     after
-        os:cmd("kill " ++ Pid),
+        os:cmd(~s"kill " ++ Pid),
         receive {P, {exit_status, _}} -> ok after 5000 -> ok end
     end.
 
 %% Hundredths of a second of CPU, and MB
-cpu(Pid) -> {ok, B} = file:read_file(["/proc/", Pid, "/stat"]), [_, After] = string:split(B, ") ", trailing), L = binary:split(After, ~" ", [global]), binary_to_integer(lists:nth(12, L)) + binary_to_integer(lists:nth(13, L)).
+cpu(Pid) -> {ok, B} = file:read_file(["/proc/", Pid, "/stat"]), [_, After] = string:split(B, ") ", trailing), L = binary:split(After, " ", [global]), binary_to_integer(lists:nth(12, L)) + binary_to_integer(lists:nth(13, L)).
 pss(Pid) -> {ok, B} = file:read_file(["/proc/", Pid, "/smaps_rollup"]), {match, [N]} = re:run(B, "\nPss: *(\\d+)", [{capture, all_but_first, binary}]), binary_to_integer(N) / 1024.
 
 %% All the clients at the same time: how long each call took, in us. F opens and gives the function that calls.
@@ -100,30 +100,30 @@ plain(Port) -> {ok, S} = gen_tcp:connect("localhost", Port, [binary, {active, fa
 secure(Port) -> {ok, S} = ssl:connect("localhost", Port, [binary, {active, false}, {nodelay, true}, {cacertfile, "h2_cert.pem"}]), {ssl, S}.
 
 http1({M, S}) ->
-    Request = [~"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n", ?DATA],
-    fun() -> ok = M:send(S, Request), until_data(M, S, ~"") end.
+    Request = ["POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n", ?DATA],
+    fun() -> ok = M:send(S, Request), until_data(M, S, "") end.
 until_data(M, S, B) ->
     {ok, D} = M:recv(S, 0, 5000), All = <<B/binary, D/binary>>,
-    case binary:split(All, ~"\r\n\r\n") of [<<"HTTP/1.1 200", _/binary>>, ?DATA] -> ok; _ -> until_data(M, S, All) end.
+    case binary:split(All, "\r\n\r\n") of [<<"HTTP/1.1 200", _/binary>>, ?DATA] -> ok; _ -> until_data(M, S, All) end.
 
 http2(Url, Options) ->
     {ok, C} = kylix_http2:connect(Url, Options),
-    fun() -> {ok, #{status := 200, body := ?DATA}} = kylix_http2:request(C, ~"POST", ~"/echo", [], ?DATA) end.
+    fun() -> {ok, #{status := 200, body := ?DATA}} = kylix_http2:request(C, "POST", "/echo", [], ?DATA) end.
 
 socket({M, S}) ->
-    ok = M:send(S, ~"GET /line HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"),
+    ok = M:send(S, "GET /line HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"),
     {ok, <<"HTTP/1.1 101", _/binary>>} = M:recv(S, 0, 5000),
     Frame = <<1:1, 0:3, 2:4, 1:1, 100:7, 0:32, ?DATA/binary>>,
     fun() -> ok = M:send(S, Frame), {ok, <<_:2/binary, Back/binary>>} = M:recv(S, 102, 5000), Back = ?DATA end.
 
 grpc(Url, Options) ->
     {ok, C} = kylix_grpc:connect(Url, schema(), Options),
-    fun() -> {ok, #{data := ?DATA}} = kylix_grpc:call(C, ~"Bench/Say", #{data => ?DATA}) end.
+    fun() -> {ok, #{data := ?DATA}} = kylix_grpc:call(C, "Bench/Say", #{data => ?DATA}) end.
 
 %% 20 clients ask for 100 MB each and do not read
 lazy(Pid, Port) ->
     Before = pss(Pid),
-    L = [begin {_, S} = plain(Port), ok = gen_tcp:send(S, ~"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n"), S end || _ <- lists:seq(1, 20)],
+    L = [begin {_, S} = plain(Port), ok = gen_tcp:send(S, "GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n"), S end || _ <- lists:seq(1, 20)],
     timer:sleep(2000),
     After = pss(Pid),
     %% And it goes on for the others

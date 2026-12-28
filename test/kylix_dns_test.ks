@@ -2,7 +2,7 @@
 -module(kylix_dns_test).
 -export([run/0]).
 
--define(TEXT, ~"""
+-define(TEXT, """
 # The machines of the work
 10.20.0.10   intranet.trabalho.lab intranet
 10.20.0.11   git.trabalho.lab      # with a comment
@@ -11,22 +11,22 @@ fd00::20     intranet.trabalho.lab
 
 run() ->
     process_flag(trap_exit, true),
-    Hosts = kylix_dns:hosts(?TEXT, ~"trabalho.lab"),
+    Hosts = kylix_dns:hosts(?TEXT, "trabalho.lab"),
     Find = fun
-        (~"site.lab") -> {ok, [{cname, "web.lab"}]};
-        (~"web.lab") -> {ok, [{a, {10, 1, 1, 1}}, {a, {10, 1, 1, 2}}, {txt, ["v=1"]}, {mx, {10, "mail.lab"}}]};
-        (~"_sip._tcp.lab") -> {ok, [{srv, {0, 5, 5060, "web.lab"}}]};
-        (~"loop.lab") -> {ok, [{cname, "loop.lab"}]};
-        (~"away.lab") -> {ok, [{cname, "example.org"}]};
-        (~"large.lab") -> {ok, [{a, {10, 2, N div 256, N rem 256}} || N <- lists:seq(1, 300)]};
-        (~"middle.lab") -> {ok, [{a, {10, 2, 0, N}} || N <- lists:seq(1, 50)]};
-        (~"breaks.lab") -> error(on_purpose);
+        ("site.lab") -> {ok, [{cname, "web.lab"}]};
+        ("web.lab") -> {ok, [{a, {10, 1, 1, 1}}, {a, {10, 1, 1, 2}}, {txt, ["v=1"]}, {mx, {10, "mail.lab"}}]};
+        ("_sip._tcp.lab") -> {ok, [{srv, {0, 5, 5060, "web.lab"}}]};
+        ("loop.lab") -> {ok, [{cname, "loop.lab"}]};
+        ("away.lab") -> {ok, [{cname, "example.org"}]};
+        ("large.lab") -> {ok, [{a, {10, 2, N div 256, N rem 256}} || N <- lists:seq(1, 300)]};
+        ("middle.lab") -> {ok, [{a, {10, 2, 0, N}} || N <- lists:seq(1, 50)]};
+        ("breaks.lab") -> error(on_purpose);
         (Name) -> Hosts(Name)
     end,
-    {ok, Other} = kylix_dns:start_link(#{port => 0, find => kylix_dns:hosts(~"10.9.9.9 tv.casa.lab", ~"casa.lab")}),
+    {ok, Other} = kylix_dns:start_link(#{port => 0, find => kylix_dns:hosts("10.9.9.9 tv.casa.lab", "casa.lab")}),
     Away = kylix_dns:port(Other),
-    Outside = kylix_dns:route([{~"casa.lab", kylix_dns:forward([{tcp, {127, 0, 0, 1}, Away}])}, {~"udp.casa.lab", kylix_dns:forward([{{127, 0, 0, 1}, Away}])},
-        {~"dead.lab", kylix_dns:forward([{{127, 0, 0, 1}, 1}, {tcp, {127, 0, 0, 1}, 1}], 200)}], fun(_) -> none end),
+    Outside = kylix_dns:route([{"casa.lab", kylix_dns:forward([{tcp, {127, 0, 0, 1}, Away}])}, {"udp.casa.lab", kylix_dns:forward([{{127, 0, 0, 1}, Away}])},
+        {"dead.lab", kylix_dns:forward([{{127, 0, 0, 1}, 1}, {tcp, {127, 0, 0, 1}, 1}], 200)}], fun(_) -> none end),
     {ok, Server} = kylix_dns:start_link(#{port => 0, find => Find, outside => Outside, ttl => 60, connections => 2}),
     Port = kylix_dns:port(Server),
     A = fun(Name, Type) -> ask(Port, Name, Type, []) end,
@@ -54,15 +54,15 @@ run() ->
         {"without outside, it refuses", {error, {refused, 5}}, fun() -> code(Away, "example.org") end},
         {"a program that breaks does not take the server with it", {{error, timeout}, {ok, [{10, 20, 0, 10}]}}, fun() -> {ask(Port, "breaks.lab", a, [{timeout, 200}, {retry, 1}]), A("intranet.trabalho.lab", a)} end},
         {"many questions in one connection", [1, 2, 3], fun() ->
-            {ok, S} = gen_tcp:connect("127.0.0.1", Port, [binary, {packet, 2}, {active, false}]),
+            {ok, S} = gen_tcp:connect(~s"127.0.0.1", Port, [binary, {packet, 2}, {active, false}]),
             [ok = gen_tcp:send(S, <<N:16, (rest(question("git.trabalho.lab", a)))/binary>>) || N <- [1, 2, 3]],
             Ids = [begin {ok, <<Id:16, _/binary>>} = gen_tcp:recv(S, 0, 2000), Id end || _ <- [1, 2, 3]], gen_tcp:close(S), Ids end},
         {"more connections than the most: the third ends, and the place comes back", {{error, closed}, ok}, fun() ->
-            Open = fun() -> {ok, S} = gen_tcp:connect("127.0.0.1", Port, [binary, {packet, 2}, {active, false}]), S end,
+            Open = fun() -> {ok, S} = gen_tcp:connect(~s"127.0.0.1", Port, [binary, {packet, 2}, {active, false}]), S end,
             [One, Two] = [Open(), Open()], timer:sleep(50), Three = Open(), R = gen_tcp:recv(Three, 0, 2000), [gen_tcp:close(X) || X <- [One, Two, Three]], timer:sleep(50),
             _ = Open(), timer:sleep(50), {R, element(1, ask(Port, "git.trabalho.lab", a, [{usevc, true}]))} end},
         {"an answer has no answer", none, fun() -> <<Id:16, _:1, R/bits>> = question("git.trabalho.lab", a), kylix_dns:answer(<<Id:16, 1:1, R/bits>>, Find, Outside) end},
-        {"what is not a question", [none, none, {7, 1}], fun() -> [kylix_dns:answer(~"", Find, Outside), kylix_dns:answer(~"abc", Find, Outside), rcode(kylix_dns:answer(<<7:16, 0:16, 9:16, 0:48, "abc">>, Find, Outside))] end},
+        {"what is not a question", [none, none, {7, 1}], fun() -> [kylix_dns:answer("", Find, Outside), kylix_dns:answer("abc", Find, Outside), rcode(kylix_dns:answer(<<7:16, 0:16, 9:16, 0:48, "abc">>, Find, Outside))] end},
         {"what it does not do, it says", {9, 4}, fun() -> <<_:16, _:5, R/bits>> = question("git.trabalho.lab", a), rcode(kylix_dns:answer(<<9:16, 0:1, 2:4, R/bits>>, Find, Outside)) end},
         {"20000 broken questions: nothing breaks", ok, fun() -> Q = question("intranet.trabalho.lab", a), _ = rand:seed(exsss, {1, 2, 3}), [broken(Q, Hosts) || _ <- lists:seq(1, 20000)], ok end},
         {"200 at the same time", 200, fun() ->
@@ -76,11 +76,17 @@ run() ->
     halt(length(Bad)).
 
 ask(Port, Name, Type, Options) ->
-    case inet_res:resolve(Name, in, Type, [{nameservers, [{{127, 0, 0, 1}, Port}]} | Options], 5000) of
-        {ok, M} -> {ok, [inet_dns:rr(R, data) || R <- inet_dns:msg(M, anlist)]};
+    case inet_res:resolve(unicode:characters_to_list(Name), in, Type, [{nameservers, [{{127, 0, 0, 1}, Port}]} | Options], 5000) of
+        {ok, M} -> {ok, [norm_rr(inet_dns:rr(R, data)) || R <- inet_dns:msg(M, anlist)]};
         {error, {Why, _}} when is_atom(Why) -> {error, Why};
         E -> E
     end.
+
+norm_rr([C | _] = S) when is_integer(C) -> unicode:characters_to_binary(S);
+norm_rr([S | _] = L) when is_list(S) -> [norm_rr(X) || X <- L];
+norm_rr({A, B}) when is_list(B) -> {A, norm_rr(B)};
+norm_rr({A, B, C, D}) when is_list(D) -> {A, B, C, norm_rr(D)};
+norm_rr(V) -> V.
 
 code(Port, Name) -> <<_:28, Code:4, _/bits>> = udp(Port, question(Name, a)), Code =:= 5 ? {error, {refused, Code}} : Code.
 rcode(<<Id:16, _:12, Code:4, _/binary>>) -> {Id, Code}.
@@ -88,7 +94,7 @@ rest(<<_:16, R/binary>>) -> R.
 
 question(Name, Type) -> question(Name, Type, []).
 question(Name, Type, Opt) ->
-    inet_dns:encode(inet_dns:make_msg([{header, inet_dns:make_header([{id, 7}, {opcode, query}, {rd, true}])}, {qdlist, [inet_dns:make_dns_query([{domain, Name}, {type, Type}, {class, in}])]},
+    inet_dns:encode(inet_dns:make_msg([{header, inet_dns:make_header([{id, 7}, {opcode, query}, {rd, true}])}, {qdlist, [inet_dns:make_dns_query([{domain, unicode:characters_to_list(Name)}, {type, Type}, {class, in}])]},
         {arlist, [inet_dns:make_rr([{type, opt} | Opt]) || Opt =/= []]}])).
 
 udp(Port, Question) ->

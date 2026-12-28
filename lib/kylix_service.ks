@@ -15,7 +15,7 @@
 -export_type([spec/0, system/0, problem/0]).
 
 %% In the first line of what is ours. A unit without it is of another, and is not touched.
--define(MARK, ~"# Made by kylix_service").
+-define(MARK, "# Made by kylix_service").
 -define(BIN, "/usr/local/bin").
 -define(UNITS, "/etc/systemd/system").
 
@@ -49,23 +49,23 @@ system() ->
 unit(#{name := Name, program := Program} = Spec) ->
     is_name(Name) orelse throw({bad_name, Name}),
     is_name(Program) orelse throw({bad_name, Program}),
-    Helper = is_map_key(helper, Spec) ? [$\s, Name, ~"-helper.path"] : ~"",
+    Helper = is_map_key(helper, Spec) ? [$\s, Name, "-helper.path"] : "",
     iolist_to_binary([
         ?MARK, ~f". {{Program}} takes it away with its own command.\n",
-        ~"[Unit]\n",
+        "[Unit]\n",
         ~f"Description={{line(Spec?.description ?? Name)}}\n",
-        ~"After=network-online.target", Helper, ~"\nWants=network-online.target", Helper, $\n,
-        ~"\n[Service]\nType=exec\n",
-        ~"ExecStart=", command(Program, Spec?.args ?? []), $\n,
-        ~"Restart=on-failure\nRestartSec=2\n",
+        "After=network-online.target", Helper, "\nWants=network-online.target", Helper, $\n,
+        "\n[Service]\nType=exec\n",
+        "ExecStart=", command(Program, Spec?.args ?? []), $\n,
+        "Restart=on-failure\nRestartSec=2\n",
         [~f"Environment=\"{{K}}={{quoted(V)}}\"\n" || {K, V} <- lists:sort(maps:to_list(Spec?.env ?? #{}))],
         [~f"MemoryMax={{line(M)}}\n" || #{memory := M} <- [Spec]],
-        ~"\n# A user that only exists while the service runs\nDynamicUser=yes\n",
+        "\n# A user that only exists while the service runs\nDynamicUser=yes\n",
         [~f"StateDirectory={{Name}}\nStateDirectoryMode=0700\n" || has_state(Spec)],
         [~f"LoadCredential={{C}}:/etc/{{Name}}/{{C}}\n" || C <- credentials(Spec)],
-        [[~f"RuntimeDirectory={{Name}}\nRuntimeDirectoryMode=0755\n", ~"# As root, after the end\nExecStopPost=+", command(Program, Stop), $\n] || #{helper := #{stop := Stop}} <- [Spec]],
+        [[~f"RuntimeDirectory={{Name}}\nRuntimeDirectoryMode=0755\n", "# As root, after the end\nExecStopPost=+", command(Program, Stop), $\n] || #{helper := #{stop := Stop}} <- [Spec]],
         limits(Spec?.low_ports ?? false),
-        ~"\n[Install]\nWantedBy=multi-user.target\n"
+        "\n[Install]\nWantedBy=multi-user.target\n"
     ]).
 
 command(Program, Args) -> [?BIN, $/, Program, [[$\s, argument(A)] || A <- Args]].
@@ -74,36 +74,36 @@ command(Program, Args) -> [?BIN, $/, Program, [[$\s, argument(A)] || A <- Args]]
 helpers(#{name := Name, program := Program, helper := #{file := File, args := Args} = Helper}) -> [
     {<<Name/binary, "-helper.path">>, iolist_to_binary([?MARK, ~f"\n[Unit]\nDescription=The file of {{Name}} that its helper reads\nPartOf={{Name}}.service\n\n[Path]\nPathChanged=/run/{{Name}}/{{File}}\n"])},
     {<<Name/binary, "-helper.service">>, iolist_to_binary([?MARK, ~f"\n[Unit]\nDescription=What {{Name}} needs of root\nStartLimitIntervalSec=0\n\n[Service]\nType=oneshot\n",
-        ~"ExecStart=", binary:replace(iolist_to_binary(command(Program, Args)), ~"${RUNTIME_DIRECTORY}", ~f"/run/{{Name}}", [global]), $\n,
-        ~"ProtectSystem=strict\n", [~f"ReadWritePaths={{line(W)}}\n" || W <- Helper?.writes ?? []],
-        ~"CapabilityBoundingSet=", lists:join($\s, Helper?.capabilities ?? []), $\n,
-        ~"NoNewPrivileges=yes\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\nProtectKernelTunables=yes\nProtectControlGroups=yes\n",
-        ~"RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\nRestrictNamespaces=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\nMemoryMax=64M\n"])}];
+        "ExecStart=", binary:replace(iolist_to_binary(command(Program, Args)), "${RUNTIME_DIRECTORY}", ~f"/run/{{Name}}", [global]), $\n,
+        "ProtectSystem=strict\n", [~f"ReadWritePaths={{line(W)}}\n" || W <- Helper?.writes ?? []],
+        "CapabilityBoundingSet=", lists:join($\s, Helper?.capabilities ?? []), $\n,
+        "NoNewPrivileges=yes\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\nProtectKernelTunables=yes\nProtectControlGroups=yes\n",
+        "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\nRestrictNamespaces=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\nMemoryMax=64M\n"])}];
 helpers(_) -> [].
 
 %% MemoryDenyWriteExecute is not here: Kylix makes machine code while it runs.
 limits(LowPorts) -> [
-    ~"\n# What it may not do\n",
-    ~"NoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\n",
-    ~"ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\n",
-    ~"RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\nRestrictNamespaces=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n",
-    LowPorts ? ~"CapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n" : ~"CapabilityBoundingSet=\n"
+    "\n# What it may not do\n",
+    "NoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\n",
+    "ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\n",
+    "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\nRestrictNamespaces=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n",
+    LowPorts ? "CapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n" : "CapabilityBoundingSet=\n"
 ].
 
 %% In quotes, and with nothing that systemd would change
 argument(Arg) ->
-    Text = binary:replace(quoted(Arg), ~"$", ~"$$", [global]),
+    Text = binary:replace(quoted(Arg), "$", "$$", [global]),
     [$", lists:foldl(fun({Ours, Its}, T) -> binary:replace(T, Ours, Its, [global]) end, Text, folders()), $"].
-folders() -> [{~"{state}", ~"${STATE_DIRECTORY}"}, {~"{credentials}", ~"${CREDENTIALS_DIRECTORY}"}, {~"{runtime}", ~"${RUNTIME_DIRECTORY}"}].
+folders() -> [{"{state}", "${STATE_DIRECTORY}"}, {"{credentials}", "${CREDENTIALS_DIRECTORY}"}, {"{runtime}", "${RUNTIME_DIRECTORY}"}].
 
 quoted(Text) ->
-    Escapes = [{~"\\", ~"\\\\"}, {~"\"", ~"\\\""}, {~"%", ~"%%"}],
+    Escapes = [{"\\", "\\\\"}, {"\"", "\\\""}, {"%", "%%"}],
     lists:foldl(fun({From, To}, T) -> binary:replace(T, From, To, [global]) end, line(Text), Escapes).
 
-line(Text) -> case binary:match(Text, [~"\n", ~"\r", <<0>>]) of nomatch -> Text; _ -> throw({bad_text, Text}) end.
+line(Text) -> case binary:match(Text, ["\n", "\r", <<0>>]) of nomatch -> Text; _ -> throw({bad_text, Text}) end.
 
 -spec is_name(binary()) -> boolean().
-is_name(Name) -> re:run(Name, ~"^[a-z][a-z0-9-]{0,62}$", [{capture, none}, dollar_endonly]) =:= match.
+is_name(Name) -> re:run(Name, "^[a-z][a-z0-9-]{0,62}$", [{capture, none}, dollar_endonly]) =:= match.
 
 credentials(Spec) -> lists:sort(maps:keys(Spec?.credentials ?? #{})).
 has_state(Spec) -> (Spec?.state ?? false) =/= false.
@@ -163,13 +163,13 @@ args(Name, System) ->
     try
         is_name(Name) orelse throw({bad_name, Name}),
         owner(Name, System) =:= ours orelse throw(not_installed),
-        {match, [Line]} = re:run(read(unit_file(Name, System)), [~"^ExecStart=", ?BIN, ~"/[a-z0-9-]+(.*)$"], [multiline, {capture, [1], binary}]),
+        {match, [Line]} = re:run(read(unit_file(Name, System)), ["^ExecStart=", ?BIN, "/[a-z0-9-]+(.*)$"], [multiline, {capture, [1], binary}]),
         {ok, given(Line)}
     catch throw:Problem -> {error, Problem}
     end.
 
-given(~"") -> [];
-given(<<" \"", T/binary>>) -> {Arg, Rest} = given(T, ~""), [Arg | given(Rest)].
+given("") -> [];
+given(<<" \"", T/binary>>) -> {Arg, Rest} = given(T, ""), [Arg | given(Rest)].
 given(<<$", T/binary>>, Arg) -> {lists:foldl(fun({Ours, Its}, A) -> binary:replace(A, Its, Ours, [global]) end, Arg, folders()), T};
 given(<<$\\, C, T/binary>>, Arg) -> given(T, <<Arg/binary, C>>);
 given(<<"%%", T/binary>>, Arg) -> given(T, <<Arg/binary, $%>>);
@@ -196,7 +196,7 @@ remove(Name, Options) ->
             _ = file:del_dir_r(path(System, ["/etc/", Name])),
             systemctl(System, ["daemon-reload"]),
             _ = run(System, ["reset-failed", service(Name)]),
-            [remove_program(Program, System) || {match, [Program]} <- [re:run(Unit, [~"^ExecStart=", ?BIN, ~"/([a-z0-9-]+)"], [multiline, {capture, [1], list}])]]
+            [remove_program(Program, System) || {match, [Program]} <- [re:run(Unit, ["^ExecStart=", ?BIN, "/([a-z0-9-]+)"], [multiline, {capture, [1], list}])]]
         end,
         HadState = (Options?.state ?? false) andalso remove_state(Name, System),
         Owner =:= ours orelse HadState ? ok : {error, not_installed}
@@ -219,11 +219,11 @@ log(Name, Lines) -> element(2, execute("journalctl", ["-u", service(Name), "-n",
 %% The folder of the person, also when the command came by sudo, where HOME is the one of root.
 -spec home() -> string().
 home() ->
-    case {os:getenv("SUDO_USER"), os:getenv("HOME", "/")} of
+    case {os:getenv(~s"SUDO_USER"), os:getenv(~s"HOME", ~s"/")} of
         {false, Home} -> Home;
         {User, Home} ->
             case execute("getent", ["passwd", "--", User]) of
-                {0, Line} -> [_, _, _, _, _, Its | _] = binary:split(Line, ~":", [global]), unicode:characters_to_list(Its);
+                {0, Line} -> [_, _, _, _, _, Its | _] = binary:split(Line, ":", [global]), unicode:characters_to_list(Its);
                 _ -> Home
             end
     end.
@@ -231,7 +231,7 @@ home() ->
 %% --- Files ---
 
 path(#{root := Root}, Rest) -> unicode:characters_to_list([Root | Rest]).
-service(Name) -> binary_to_list(Name) ++ ".service".
+service(Name) -> unicode:characters_to_list([Name, ".service"]).
 unit_file(Name, System) -> path(System, [?UNITS, "/", service(Name)]).
 
 owner(Name, System) ->
@@ -252,7 +252,7 @@ copy_program(Program, #{program := Self} = System) ->
     To = path(System, [?BIN, "/", Program]),
     To =:= Self orelse begin
         ok(To, filelib:ensure_dir(To)),
-        New = To ++ ".new",
+        New = ~f"{{To}}.new",
         case file:copy(Self, New) of {ok, _} -> ok; {error, Why} -> throw({file, Self, Why}) end,
         ok(New, file:change_mode(New, 8#755)),
         ok(To, file:rename(New, To))
@@ -289,7 +289,7 @@ read(File) -> case file:read_file(File) of {ok, Data} -> Data; {error, Why} -> t
 write(File, Data, Mode) ->
     ok(File, filelib:ensure_dir(File)),
     New = unicode:characters_to_list([File, ".new"]),
-    ok(New, file:write_file(New, ~"")), ok(New, file:change_mode(New, Mode)), ok(New, file:write_file(New, Data)),
+    ok(New, file:write_file(New, "")), ok(New, file:change_mode(New, Mode)), ok(New, file:write_file(New, Data)),
     ok(File, file:rename(New, File)).
 
 delete(File) -> case file:delete(File) of ok -> ok; {error, enoent} -> ok; {error, Why} -> throw({file, File, Why}) end.
@@ -299,7 +299,7 @@ ok(File, {error, Why}) -> throw({file, File, Why}).
 %% --- systemd ---
 
 is_ready(#{root := Root} = System) ->
-    Root =/= "" orelse filelib:is_dir("/run/systemd/system") orelse throw(no_systemd),
+    Root =/= [] andalso Root =/= "" orelse filelib:is_dir("/run/systemd/system") orelse throw(no_systemd),
     Units = path(System, [?UNITS]),
     case file:read_file_info(Units) of
         {ok, Info} when element(4, Info) =:= read_write -> ok;
@@ -317,7 +317,7 @@ stays(Name, System, Left) ->
     case run(System, ["show", "-p", "ActiveState,NRestarts", service(Name)]) of
         {0, Text} ->
             Is = fun(X) -> binary:match(Text, X) =/= nomatch end,
-            Is(~"ActiveState=active") andalso Is(~"NRestarts=0") orelse begin
+            Is("ActiveState=active") andalso Is("NRestarts=0") orelse begin
                 _ = run(System, ["stop", service(Name)]),
                 throw({stopped, said(Name, System)})
             end,
@@ -326,15 +326,15 @@ stays(Name, System, Left) ->
     end.
 
 said(Name, #{root := ""}) -> log(Name, 10);
-said(_, _) -> ~"".
+said(_, _) -> "".
 
 systemctl(System, Args) -> case run(System, Args) of {0, _} -> ok; {_, Why} -> throw({systemctl, Args, Why}) end.
 run(#{systemctl := Do}, Args) -> Do(Args).
 
 execute(Program, Args) ->
-    case os:find_executable(Program) of
+    case os:find_executable(unicode:characters_to_list(Program)) of
         false -> {127, unicode:characters_to_binary([Program, " is not here"])};
-        Path -> collect(open_port({spawn_executable, Path}, [{args, Args}, binary, stderr_to_stdout, exit_status]), ~"")
+        Path -> collect(open_port({spawn_executable, Path}, [{args, Args}, binary, stderr_to_stdout, exit_status]), "")
     end.
 collect(Port, Text) ->
     receive

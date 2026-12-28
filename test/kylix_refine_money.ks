@@ -8,7 +8,7 @@
 
 -spec from_binary(binary()) -> {ok, money()} | {error, term()}.
 from_binary(Text) ->
-    case Text.split(~".") of
+    case Text.split(".") of
         [A, <<B:2/binary>>] -> {ok, {money, binary_to_integer(A) * 100 + binary_to_integer(B)}};
         _ -> {error, not_money}
     end.

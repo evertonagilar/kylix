@@ -434,7 +434,7 @@ lift_top(T, St) ->
 
 lift_inner({where, Base, Pred}, {N, Acc}) ->
     {Base1, {N1, Acc1}} = lift_inner(Base, {N, Acc}),
-    Name = list_to_atom("w_" ++ integer_to_list(N1)),
+    Name = list_to_atom([$w, $_ | integer_to_list(N1)]),
     {{named, Name}, {N1 + 1, [{Name, {where, Base1, Pred}} | Acc1]}};
 lift_inner({list, T}, St) ->
     {T1, St1} = lift_inner(T, St),
@@ -495,7 +495,7 @@ build_module(Types) ->
     HelperDecls = [io_lib:format("-type ~s() :: ~s.~n", [Name, fmt_type(HT)]) || {Name, HT} <- lists:reverse(HelpersRev)],
     Indexed = lists:enumerate(LiftedTypes),
     OrigIndexed = lists:enumerate(Types),
-    Exports = [lists:flatten([
+    Exports = [unicode:characters_to_list([
         io_lib:format("is_~p/1, not_~p/1", [I, I]),
         case guard_ok(T) of true -> io_lib:format(", g_~p/1", [I]); false -> "" end,
         case has_where(T) of true -> io_lib:format(", s_~p/1", [I]); false -> "" end
@@ -529,10 +529,10 @@ build_module(Types) ->
             Forms = [begin {ok, F} = erl_parse:parse_form(Ts), F end || Ts <- split(Tokens, [])],
             case compile:forms(Forms, [nowarn_unused_vars, nowarn_unused_function, nowarn_shadow_vars]) of
                 {ok, Mod, Beam} ->
-                    {module, Mod} = code:load_binary(Mod, "", Beam),
+                    {module, Mod} = code:load_binary(Mod, ~s"", Beam),
                     {Mod, Source};
                 {ok, Mod, Beam, _} ->
-                    {module, Mod} = code:load_binary(Mod, "", Beam),
+                    {module, Mod} = code:load_binary(Mod, ~s"", Beam),
                     {Mod, Source};
                 Err ->
                     _ = file:write_file("/tmp/kylix_refine_fuzz_fail.ks", Source),
@@ -642,14 +642,14 @@ check_all(Mod, Types, St, Checks, Fails) ->
     lists:foldl(fun({I, T}, {CAcc, FAcc, S}) ->
         {RandVals, S1} = lists:mapfoldl(fun(_, Si) -> gen_val_for(T, Si) end, S, lists:seq(1, ?RAND_VALS)),
         Vals = BaseVals ++ RandVals,
-        IsFn = list_to_atom("is_" ++ integer_to_list(I)),
-        NotFn = list_to_atom("not_" ++ integer_to_list(I)),
-        GFn = list_to_atom("g_" ++ integer_to_list(I)),
-        SFn = list_to_atom("s_" ++ integer_to_list(I)),
+        IsFn = list_to_atom(unicode:characters_to_list(["is_", integer_to_list(I)])),
+        NotFn = list_to_atom(unicode:characters_to_list(["not_", integer_to_list(I)])),
+        GFn = list_to_atom(unicode:characters_to_list(["g_", integer_to_list(I)])),
+        SFn = list_to_atom(unicode:characters_to_list(["s_", integer_to_list(I)])),
         DoG = guard_ok(T),
         DoS = has_where(T),
-        TStr = lists:flatten(fmt_type(T)),
-        Name = "t" ++ integer_to_list(I),
+        TStr = unicode:characters_to_list(fmt_type(T)),
+        Name = ~f"t{{I}}",
         {C1, F1} = lists:foldl(fun(V, {C, F}) ->
             Exp = eval_type(T, V),
             GotIs = Mod:IsFn(V),
