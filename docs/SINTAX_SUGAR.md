@@ -27,6 +27,7 @@ Quatro regras valem para tudo que está aqui:
 | `index.before(Req) -> ...` | a função `'index.before'/1`, um [evento](FLASH.md#eventos) de `index` |
 | `f(X) safecall -> ...` | `{ok, Valor}` ou `{error, Motivo}`, sem exceções |
 | `M#{n += 1, cfg.porta := 80}` | `M#{n := map_get(n, M) + 1, cfg := (map_get(cfg, M))#{porta := 80}}` |
+| `#{a.b := X, "k"."v" := Y}` | `#{a := #{b := X}, <<"k"/utf8>> := #{<<"v"/utf8>> := Y}}` |
 | `#{a, b}` | `#{a => [], b => []}`, um conjunto do módulo `sets` |
 | `f(X -> X * 2)` | `f(fun(X) -> X * 2 end)` |
 | `Lista.map(F).sum()` | `lists:sum(lists:map(F, Lista))` |
@@ -114,18 +115,39 @@ R#pedido{total *= 2, cliente.nome := Nome}               %% em records também
 
 - **`+=`, `-=`, `*=` e `++=`** leem o campo e gravam o resultado. O campo precisa existir: sem ele, o erro é `{badkey, visitas}`.
 - **`a.b.c := V`** muda um mapa dentro de outro. O último campo aceita `:=`, `=>` e os operadores acima. Os do caminho precisam existir.
-- **O caminho começa por um átomo.** `M#{P.id := 1}` continua sendo a chave que está em `P.id`.
+- **O caminho começa por um átomo ou texto entre aspas** (`M#{"metadata"."name" := Nome}`). `M#{P.id := 1}` continua sendo a chave que está em `P.id`.
 - **Cada campo aparece uma vez,** e os caminhos com o mesmo começo ficam juntos. Dois `n += 1` no mesmo `#{...}` são um erro de compilação, porque o segundo partiria do valor antigo.
 - **É a forma mais rápida.** Se ninguém mais usa o mapa antigo, a VM muda o valor no lugar: 32 ns, contra 52 de `maps:update_with/3`. No Erlang oficial, 72 e 54.
 
+### Casar campos por caminho
+
+Em qualquer padrão — atribuição, `case`, cabeçalho de função, `fun`, `maybe` ou compreensões — um caminho separado por `.` se desdobra em padrões de mapas aninhados nativos do Erlang:
+
+```erlang
+#{cliente.endereco.cidade := Cidade} = Pedido,
+
+Capacity = #{Name => All ||
+    #{"metadata"."name" := Name,
+      "status"."capacity" := All} <- Nodes},
+
+may(#{environ."kaptain.secure" := true} = Req) -> ...
+```
+
+- **Sem `map_get` nem custo extra.** O código gerado é o mesmo padrão aninhado que você escreveria à mão: chave ausente ou intermediário que não seja mapa dá `badmatch` em `=`, tenta a próxima cláusula em `case`/função e descarta o elemento em `<-`.
+- **Átomos e textos:** segmentos sem aspas são átomos; entre aspas são binários UTF-8. Os dois podem se misturar (`environ."PATH_INFO"`).
+- **Chaves dinâmicas continuam iguais:** um caminho estático começa por átomo ou texto. `#{P.id := V}` continua usando o valor de `P.id` como chave.
+- **Prefixos e sobreposições:** caminhos com o mesmo prefixo são agrupados mesmo quando não estão lado a lado (`#{a.x := X, b := B, a.y := Y}` vira `#{a := #{x := X, y := Y}, b := B}`). Misturar um intermediário com um subcaminho preserva as duas restrições com `=`: `#{cliente := C, cliente.nome := N}` vira `#{cliente := #{nome := N} = C}`.
+- **Conflitos impossíveis** são recusados ao compilar, como `#{cliente := 42, cliente.nome := N}` ou `#{a.b := 1, a.b := 2}`.
+
 ## 3. Funções curtas
 
-Dentro de `( )`, `[ ]` ou `{ }`, uma variável seguida de `->` começa uma função:
+Dentro de `( )`, `[ ]` ou `{ }`, uma variável ou padrão de tupla, lista ou mapa seguido de `->` começa uma função:
 
 ```erlang
 lists:map(X -> X * 2, Numeros)
 lists:foldl((X, Soma) -> X + Soma, 0, Numeros)
 lists:map({Nome, _} -> Nome, Pares)
+Nodes.map(#{"metadata"."name" := Nome} -> Nome)
 Dobro = (X -> X * 2)
 ```
 

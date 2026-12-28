@@ -149,6 +149,39 @@ values() -> [
     {"begin R = #rec{a = 1, b = #{c => 1}}, {R#rec{a += 1}, R#rec{b.c := 7, a = 3}, (R#rec{a -= 1})#rec.a} end", {{rec, 2, #{c => 1}}, {rec, 3, #{c => 7}}, 0}}, {"(User#{city.name := a}).city.name", a},
     {"[{?INC(X), ?INC(X)} || X <- [#{n => 1}]]", [{#{n => 2}, #{n => 2}}]}, {"{?INC(#{n => 1}), ?INC(#{n => 5})}", {#{n => 2}, #{n => 6}}},
     {"User#{'end' += User.city.name === ~\"Rio\" ? 10 : 20}.'end'", 11}, {"#{n => 3}#{n += 1}.n", 4}, {"[#{n => N}#{n += N} || N <- [1, 2]]", [#{n => 2}, #{n => 4}]},
+    {"Json#{\"end\".\"cep é\" := 99}.\"end\".\"cep é\"", 99}, {"Json#{\"end\".\"cep é\" += 1}.\"end\".\"cep é\"", 71}, {"#{a => #{'end' => 2}}#{a.end := 5}.a.end", 5},
+    {"#{a => #{b => 1, c => 2}}#{\"k\".\"x\" := 1}", {badkey, <<"k">>}},
+    %% Map pattern matching by property paths (#150)
+    {"begin #{city.name := C} = User, C end", <<"Rio">>},
+    {"begin #{\"end\".\"cep é\" := Cep} = Json, Cep end", 70},
+    {"begin #{a.b.c := V} = #{a => #{b => #{c => 9}}}, V end", 9},
+    {"begin #{environ.\"kaptain.secure\" := true, environ.\"PATH_INFO\" := P} = #{environ => #{~\"kaptain.secure\" => true, ~\"PATH_INFO\" => ~\"/v1\"}}, P end", <<"/v1">>},
+    {"begin #{\"metadata\".name := N, a.end.after := A} = #{~\"metadata\" => #{name => ok}, a => #{'end' => #{'after' => 7}}}, {N, A} end", {ok, 7}},
+    {"begin #{a.x := X, b := B, a.y := Y} = #{a => #{x => 1, y => 2}, b => 3}, {X, B, Y} end", {1, 3, 2}},
+    {"begin #{a.b.c := C, a.b.d := D, a.e := E} = #{a => #{b => #{c => 1, d => 2}, e => 3}}, {C, D, E} end", {1, 2, 3}},
+    {"begin #{city := Whole, city.name := N} = User, {Whole, N} end", {#{name => <<"Rio">>}, <<"Rio">>}},
+    {"begin #{city.name := N, city := Whole} = User, {Whole, N} end", {#{name => <<"Rio">>}, <<"Rio">>}},
+    {"begin #{~\"end\" := EndMap, \"end\".\"cep é\" := Cep} = Json, {EndMap, Cep} end", {#{<<"cep é"/utf8>> => 70}, 70}},
+    {"begin #{<<\"end\">> := EndMap, \"end\".\"cep é\" := Cep} = Json, {EndMap, Cep} end", {#{<<"cep é"/utf8>> => 70}, 70}},
+    {"begin #{a := #{id := Id} = Sub, a.name := N} = #{a => #{id => 1, name => ~\"x\"}}, {Id, N, maps:size(Sub)} end", {1, <<"x">>, 2}},
+    {"begin #{a.b := ~\"Ana\", a.b := N} = #{a => #{b => ~\"Ana\"}}, N end", <<"Ana">>},
+    {"begin #{a.b := {X, Y}, a.b := Pair} = #{a => #{b => {1, 2}}}, {X, Y, Pair} end", {1, 2, {1, 2}}},
+    {"begin #{a.b := #{}} = #{a => #{b => #{x => 1}}}, ok end", ok},
+    {"begin #{a := #{}, a.b := X} = #{a => #{b => 5}}, X end", 5},
+    {"begin Expected = ~\"Rio\", #{city.name := Expected} = User, Expected end", <<"Rio">>},
+    {"begin #{city.name := _} = User, ok end", ok},
+    {"begin #{city.missing := _} = User, ok end", error},
+    {"begin #{name.sub := _} = User, ok end", error},
+    {"begin #{city.name := ~\"SP\"} = User, ok end", error},
+    {"case User of #{city.missing := X} -> X; #{name.sub := X} -> X; #{city.name := ~\"SP\"} -> sp; #{city.name := N} -> N end", <<"Rio">>},
+    {"(fun(#{city.name := ~\"SP\"}) -> sp; (#{city.name := N}) -> N end)(User)", <<"Rio">>},
+    {"[#{city => #{name => ~\"SP\"}}, User].map(#{city.name := N} -> N)", [<<"SP">>, <<"Rio">>]},
+    {"[#{city => #{name => ~\"SP\"}}, User].map((#{city.name := N}) -> N)", [<<"SP">>, <<"Rio">>]},
+    {"[{#{a => #{b => 1}}, ok}, {#{a => #{b => 2}}, no}].map({#{a.b := N}, T} -> {N, T})", [{1, ok}, {2, no}]},
+    {"begin Nodes = [#{~\"metadata\" => #{~\"name\" => ~\"n1\"}, ~\"status\" => #{~\"capacity\" => #{~\"cpu\" => ~\"4\"}}}, #{~\"metadata\" => #{~\"name\" => ~\"n2\"}}, #{~\"metadata\" => 123, ~\"status\" => #{~\"capacity\" => #{}}}, not_a_map], #{Name => All || #{\"metadata\".\"name\" := Name, \"status\".\"capacity\" := All} <- Nodes} end", #{<<"n1">> => #{<<"cpu">> => <<"4">>}}},
+    {"[from #{\"metadata\".\"name\" := Name} in [#{~\"metadata\" => #{~\"name\" => ~\"a\"}}, #{~\"metadata\" => 1}, #{}, #{~\"metadata\" => #{~\"name\" => ~\"b\"}}] select Name]", [<<"a">>, <<"b">>]},
+    {"begin Key = #{id => name}, #{Key.id := V} = User, V end", <<"Ana">>},
+    {"begin maybe {ok, #{city.name := C}} ?= {ok, User}, C end end", <<"Rio">>},
     %% What is not a sugar
     {"{\"~f{{a}}\", $~, '~f\"', ~\"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {"~f{{a}}", $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", "User.name"}},
     {"\"\"\"\n  ~f\"{{x}}\"\n  \"\"\"", "~f\"{{x}}\""}, {"{1.5, #{a => 1}, $\\\", ~f\"a\"}", {1.5, #{a => 1}, $", <<"a">>}}
@@ -200,7 +233,20 @@ mistakes() -> [
     {"a(R) pots \"/\" -> 1.", {1, 6, "there is no method pots"}}, {"a(R) get, pots \"/\" -> 1.", {1, 11, "there is no method pots"}}, {"a(R) get \"x\" -> 1.", {1, 10, "a path begins with /"}},
     {"-export([a/1]).\na(R) get, socket \"/\" -> 1.", {2, 6, "a is a socket, and answers no other method"}}, {"a(R) get \"/\", post -> 1.", {1, 13, "after a path goes a comma"}}, {"a(R) get \"/\" -> 1.", {1, 6, "a/1 answers a route, and is not in -export"}}, {"-export([a/2]).\na(R, S) get \"/\" -> 1.", {2, 2, "a function of a route has one argument"}},
     {"a(R) -> 1.\na.befor(R) -> 1.", {2, 3, "there is no event befor"}}, {"a(R) -> 1.\na.after(R) -> 1.", {2, 1, "a.after takes 2 arguments"}}, {"a.close(W, R) -> 1.", {1, 1, "a.close is an event of a/1, that is not here"}},
-    {"-use_helper([ks_none]).", {1, 12, "there is no ks_none.ks"}}, {"-use_helper([lists]).", {1, 12, "lists has no -type_helper"}}].
+    {"-use_helper([ks_none]).", {1, 12, "there is no ks_none.ks"}}, {"-use_helper([lists]).", {1, 12, "lists has no -type_helper"}},
+    %% Map pattern path conflicts and invalid paths (#150)
+    {"a(#{cliente := 42, cliente.nome := N}) -> N.", {1, 5, "cliente cannot match both a map and 42"}},
+    {"a(#{cliente := [], cliente.nome := N}) -> N.", {1, 5, "cliente cannot match both a map and []"}},
+    {"a(#{cliente := {1, 2}, cliente.nome := N}) -> N.", {1, 5, "cliente cannot match both a map and {1, 2}"}},
+    {"a(#{~\"metadata\" := ~\"bad\", \"metadata\".\"name\" := N}) -> N.", {1, 5, "\"metadata\" cannot match both a map and ~\"bad\""}},
+    {"a(#{a.b := 1, a.b := 2}) -> ok.", {1, 7, "conflicting patterns for b: 1 and 2"}},
+    {"a(#{a.b := 1, a.b := 1.0}) -> ok.", {1, 7, "conflicting patterns for b: 1 and 1.0"}},
+    {"a(#{a.b := [H | _], a.b := {X}}) -> {H, X}.", {1, 7, "conflicting patterns for b: [H | _] and {X}"}},
+    {"a(#{a := #{id := 1}, a.id := 2}) -> ok.", {1, 12, "conflicting patterns for id: 1 and 2"}},
+    {"a(#{a.:= X}) -> X.", {1, 6, "invalid map pattern path"}},
+    {"a(#{.a := X}) -> X.", {1, 5, "invalid map pattern path"}},
+    {"a(#{a.b.:= X}) -> X.", {1, 8, "invalid map pattern path"}},
+    {"a(#{a.123 := X}) -> X.", {1, 6, "invalid map pattern path"}}].
 
 mistake(Source) ->
     case kylix_ks:string(Source, "x.ks") of
@@ -226,7 +272,39 @@ whole() ->
     {ok, ByText} = kylix_ks:string("a(T) -> [from {K, V} in ets(T) where K === ~\"ana\" select V].", "x.ks"),
     true = string:find(ByText, "{~\"ana\", ") =/= nomatch,
     {ok, Ranged} = kylix_ks:string("a(T) -> [from {K, V} in ets(T) where K in 1..9, V not in [a] select V].", "x.ks"),
+    {ok, MapPathCode} = kylix_ks:string("a(#{cliente.endereco.cidade := C, \"metadata\".\"name\" := N}) -> {C, N}.", "x.ks"),
+    ok = load("-module(ks_mappath).\n-export([head/1, kcenter_old/1, kcenter_new/1]).\n"
+        "head(#{cliente.endereco.cidade := C}) -> {city, C};\n"
+        "head(#{cliente := C}) -> {other_client, C};\n"
+        "head(_) -> none.\n"
+        "kcenter_old(Nodes) -> #{Name => All || #{~\"metadata\" := #{~\"name\" := Name}, ~\"status\" := #{~\"capacity\" := All}} <- Nodes}.\n"
+        "kcenter_new(Nodes) -> #{Name => All || #{\"metadata\".\"name\" := Name, \"status\".\"capacity\" := All} <- Nodes}.\n", "ks_mappath"),
+    RouteTests = case code:which(kylix_request) of
+        non_existing -> [];
+        _ ->
+            ok = load("-module(ks_mappath_route).\n-export([route_ok/1]).\n"
+                "route_ok(#{args.name := N}) get \"/items/<name>\" -> {get, N};\n"
+                "route_ok(#{args.name := N}) post -> {post, N}.\n", "ks_mappath_route"),
+            [{"map path in route clauses", [{get, <<"a">>}, {post, <<"b">>}],
+              [ks_mappath_route:route_ok(#{method => <<"GET">>, args => #{name => <<"a">>}}),
+               ks_mappath_route:route_ok(#{method => <<"POST">>, args => #{name => <<"b">>}})]}]
+    end,
+    KCenterNodes = [
+        #{<<"metadata">> => #{<<"name">> => <<"node-1">>}, <<"status">> => #{<<"capacity">> => #{<<"cpu">> => <<"4">>}}},
+        #{<<"metadata">> => #{<<"name">> => <<"node-2">>}, <<"status">> => #{}},
+        #{<<"metadata">> => <<"not_a_map">>, <<"status">> => #{<<"capacity">> => #{}}},
+        #{<<"status">> => #{<<"capacity">> => #{<<"cpu">> => <<"2">>}}},
+        #{<<"metadata">> => #{<<"name">> => <<"node-3">>}, <<"status">> => #{<<"capacity">> => #{<<"cpu">> => <<"8">>}}},
+        not_a_map
+    ],
     [{"defer", [{done, [open1, open2, work, done, close2, close1]}, {{badmatch, 1}, [open1, open2, work, two, close1]}], [ks_defer:a(X) || X <- [1, 2]]},
+     {"map path generated Erlang has no map_get", {true, true, nomatch},
+      {string:find(MapPathCode, "#{cliente := #{endereco := #{cidade := C}}") =/= nomatch,
+       string:find(MapPathCode, "<<\"metadata\"/utf8>> := #{<<\"name\"/utf8>> := N}") =/= nomatch,
+       string:find(MapPathCode, "map_get")}},
+     {"map path function heads", [{city, <<"Rio">>}, {other_client, #{}}, {other_client, 1}, none],
+      [ks_mappath:head(X) || X <- [#{cliente => #{endereco => #{cidade => <<"Rio">>}}}, #{cliente => #{}}, #{cliente => 1}, #{}]]},
+     {"map path KCenter measure/2 equivalence", ks_mappath:kcenter_old(KCenterNodes), ks_mappath:kcenter_new(KCenterNodes)},
      {"defer in a case", [{after_case, [in, one, after_case]}, {after_case, [other, after_case]}], [ks_defer:b(X) || X <- [1, 3]]},
      {"defer in a try", [{1, [d, c, 1, f]}, {e, [d, c, e, f]}], [ks_defer:c(X) || X <- [1, 2]]},
      {"safecall", [{ok, 12}, {error, badarg}, {ok, 2.0}, {error, badarith}, {ok, ok}, {error, error}, {error, x}], [ks_defer:n(X) || X <- [<<"12">>, <<"a">>, {4, 2}, {1, 0}, ok, error, x]]},
@@ -236,7 +314,7 @@ whole() ->
      {"a range of a table", [], [C || C <- ["{'>=', '$1', {const, 1}}", "{'=<', '$1', {const, 9}}", "{'=/=', '$2', {const, a}}"], string:find(Ranged, C) =:= nomatch]},
      {"what a table is asked for", match, re:run(Asked, "\\[\\{\\{\\{X, '\\$1'\\}, '\\$2'\\}, \\[\\{'>', '\\$2', \\{const, 1\\}\\}\\], \\['\\$_'\\]\\}\\]", [{capture, none}])},
      {"guards", [true, false, false], [ks_whole:adult(P) || P <- [#{age => 18, address => #{city => x}}, #{age => 3, address => #{city => x}}, #{}]]},
-     {"many lines", {5, {safe, <<"<a href=\"/\">\n  5\n</a>">>}}, ks_whole:page({r, 5})} | type_helpers() ++ grammars()].
+     {"many lines", {5, {safe, <<"<a href=\"/\">\n  5\n</a>">>}}, ks_whole:page({r, 5})} | RouteTests ++ type_helpers() ++ grammars()].
 
 %% Types of the program, in other modules, and the same function for some of them.
 type_helpers() ->
@@ -266,7 +344,9 @@ lines() ->
         {"a(X) ->\n  _ = ~f\"\"\"\n  a\n  b\\\\n\n  \"\"\",\n  {X, Y}.", 9}, {"a(X) ->\n  _ = ~f\"a\n b {{X}}\n\",\n  Y.", 8}, {"a(X) -> _ = ~f\"\\n\\n{{X}}\",\n  Y.", 5},
         {"a(X) ->\n  X.lists:map(Y -> Y)\n    .map(Y ->\n      Z).", 7}, {"a(X) ->\n  [from Y in X\n   where Z\n   select Y].", 6}, {"a(X) ->\n  [from Y in X\n   let W = Y\n   orderby W limit 1\n   select Z].", 8},
         {"a(X) ->\n  #{from Y in X\n   groupby Y\n   select 1},\n  Z.", 8}, {"a(X) ->\n  _ = X.b\n   ?? {X},\n  Z.", 7},
-        {"a(X) ->\n  _ = X > 1\n   ? a\n   : b,\n  Z.", 8}, {"a(X) ->\n  _ = X in [1,\n   2], _ = #{a, % x\n   b\n  },\n  Z.", 9}, {"a(X,\n  Y ?= {1,\n  2},\n  W ?= 3 % x\n  ) ->\n  {X, Y, W, Z}.", 9}, {"a(X) ->\n  defer\n   b(Y),\n  X.", 6}, {"a(X) ->\n  defer ok,\n  X,\n  Z.", 7}, {"a(X) safecall ->\n  defer ok,\n  X; %a\na(_) ->\n  Z.", 8}, {"a(X) when X\n  in 1..\n  2 ->\n  Z.", 7}]].
+        {"a(X) ->\n  _ = X > 1\n   ? a\n   : b,\n  Z.", 8}, {"a(X) ->\n  _ = X in [1,\n   2], _ = #{a, % x\n   b\n  },\n  Z.", 9}, {"a(X,\n  Y ?= {1,\n  2},\n  W ?= 3 % x\n  ) ->\n  {X, Y, W, Z}.", 9}, {"a(X) ->\n  defer\n   b(Y),\n  X.", 6}, {"a(X) ->\n  defer ok,\n  X,\n  Z.", 7}, {"a(X) safecall ->\n  defer ok,\n  X; %a\na(_) ->\n  Z.", 8}, {"a(X) when X\n  in 1..\n  2 ->\n  Z.", 7},
+        {"a(X) ->\n  #{\n    a.x := One,\n    b := Two,\n    a.y := Three\n  } = X,\n  {One, Two, Three, Z}.", 10},
+        {"a(X) ->\n  #{\n    a.x := One,\n    a := Whole\n  } = X,\n  {One, Whole, Z}.", 9}]].
 
 %% Only the sugars change. One of each eight files of OTP, or all of them with KS_ALL. Not what kylix_ks itself made.
 unchanged(Root) ->

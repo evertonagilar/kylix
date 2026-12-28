@@ -538,7 +538,9 @@ method_field([]) -> none.
 with_method(Inside, Value) ->
     case lists:splitwith(E -> element(1, E) !== '#', Inside) of
         {Before, [Hash, {group, {'{', _} = Open, Fields, Close} | T]} ->
-            Before ++ [Hash, {group, Open, [{raw, ["method := ", Value, [", " || skip(Fields) !== []]]} | Fields], Close} | T];
+            At = place(Open),
+            Head = skip(Fields) !== [] ? [{raw, ["method := ", Value]}, token(',', At), space()] : [{raw, ["method := ", Value]}],
+            Before ++ [Hash, {group, Open, Head ++ Fields, Close} | T];
         _ -> [{raw, ["#{method := ", Value, "} = "]} | Inside]
     end.
 
@@ -3230,28 +3232,41 @@ walk([E | T] = Es, Start, Acc, S) ->
 starts({O, _}) -> O === ',' orelse O === '=>' orelse O === '=';
 starts(_) -> false.
 
--spec arrow([element()]) -> no | {Params :: code(), Body :: [element()], Rest :: [element()]}.
+-spec arrow([element()]) -> no | {{boolean(), [element()], [element()]}, Body :: [element()], Rest :: [element()]}.
+arrow([{'#', _} = H, {group, {'{', _}, _, _} = G | T]) -> arrow_body(false, [H, G], T);
 arrow([P | T]) ->
     IsParams = case P of
         {var, _, _} -> true;
         {group, {O, _}, _, _} -> O in ['(', '[', '{'];
         _ -> false
     end,
-    case IsParams andalso skip(T) of
+    IsParams ? arrow_body(is_group(P, '('), [P], T) : no;
+arrow([]) -> no.
+
+-spec arrow_body(boolean(), [element()], [element()]) -> no | {{boolean(), [element()], [element()]}, [element()], [element()]}.
+arrow_body(Wrapped, Ps, T) ->
+    case skip(T) of
         [{'->', _} = A | T1] ->
             {Body, Rest} = lists:splitwith(E -> element(1, E) not in [',', '|', '||', '&&'], T1),
             skip(Body) !== [] orelse fail(place(A), "there is nothing after ->", []),
-            Params = is_group(P, '(') ? text(P) : ["(", text(P), ")"],
-            {[Params, [text(E) || E <- lists:takewhile(fun is_space/1, T)]], Body, Rest};
+            {{Wrapped, Ps, lists:takewhile(fun is_space/1, T)}, Body, Rest};
         _ -> no
     end.
 
 %% The end goes before the spaces and comments after the body.
--spec lambda(Params :: code(), [element()], state()) -> {code(), state()}.
-lambda(Params, Body, S) ->
+-spec lambda({boolean(), [element()], [element()]}, [element()], state()) -> {code(), state()}.
+lambda({Wrapped, Ps, Space}, Body, S) ->
+    {PCode, S0} = case Ps of
+        [{group, Open, Inside, Close}] when Wrapped ->
+            {Inner, Sx} = walk(Inside, S),
+            {[text(Open), Inner, text(Close)], Sx};
+        _ ->
+            {Inner, Sx} = walk(Ps, S),
+            {["(", Inner, ")"], Sx}
+    end,
     {After, Rest} = lists:splitwith(fun is_space/1, Body.reverse()),
-    {Code, S1} = walk(Rest.reverse(), true, [], S),
-    {["fun", Params, "->", Code, " end", [text(E) || E <- After.reverse()]], S1}.
+    {Code, S1} = walk(Rest.reverse(), true, [], S0),
+    {["fun", PCode, [text(E) || E <- Space], "->", Code, " end", [text(E) || E <- After.reverse()]], S1}.
 
 -spec inside([element()], state()) -> {code(), state()}.
 inside(Es, S) -> walk(Es, true, [], S).
@@ -3289,7 +3304,11 @@ base(_, _) -> none.
 record([{'#', _}, {group, {'{', _}, Inside, _} = G | T], S) ->
     case query(Inside) of
         true -> {Code, S1} = query(map, G, S), {Code, T, S1};
-        false -> {Code, S1} = group(G, S), {["#", Code], T, S1}
+        false ->
+            case has_pattern_paths(Inside) of
+                true -> {Code, S1} = map_pattern(G, S), {Code, T, S1};
+                false -> {Code, S1} = group(G, S), {["#", Code], T, S1}
+            end
     end;
 record([{'#', _} = H | T], S) ->
     {Name, T1} = lists:splitwith(E -> element(1, E) in ['?', atom, var, ':', white_space] orelse is_group(E, '('), T),
@@ -3379,11 +3398,12 @@ field(Es) ->
         {Key, [_ | V]} -> {Key, [], V}
     end.
 
-%% address.city: only from an atom, for Var.id is a key as any other.
+%% address.city or "metadata"."name": static path; Var.id is a key as any other.
 -spec path([element()]) -> none | {First :: element(), Rest :: [element()]}.
 path(Key) ->
     case strip(Key) of
-        [{atom, _, _} = K, {'.', _}, K1 | T] -> key(K1) === none orelse is_group_first(T) ? none : {K, [K1 | T]};
+        [K, {'.', _}, K1 | T] ->
+            key(K) === none orelse key(K1) === none orelse is_group_first(T) ? none : {K, [K1 | T]};
         _ -> none
     end.
 
@@ -3419,22 +3439,54 @@ together([F | T], Acc) ->
     Path = case field(F) of {Key, _, _} -> path(Key); none -> none end,
     case {Path, Acc} of
         {none, _} -> together(T, [F | Acc]);
-        {{{atom, _, A} = K, _}, [{{atom, _, A}, Fs} | Acc1]} -> together(T, [{K, Fs ++ [without_first(F)]} | Acc1]);
+        {{K, _}, [{K0, Fs} | Acc1]} ->
+            case key_id(K) =:= key_id(K0) of
+                true -> together(T, [{K0, Fs ++ [without_first(F)]} | Acc1]);
+                false -> together(T, [{K, [without_first(F)]} | Acc])
+            end;
         {{K, _}, _} -> together(T, [{K, [without_first(F)]} | Acc])
     end;
 together([], Acc) -> Acc.reverse().
 
 -spec without_first([element()]) -> [element()].
-without_first(F) -> {Space, [_, _ | T]} = lists:splitwith(fun is_space/1, F), Space ++ T.
+without_first(F) ->
+    {Space, [_, _ | T]} = lists:splitwith(fun is_space/1, F),
+    Space ++ case T of
+        [K | Rest] ->
+            IsMore = case Rest of [{'.', _} | _] -> true; _ -> false end,
+            case IsMore of
+                true -> T;
+                false ->
+                    case K of
+                        {string, _, _} -> [{raw, key(K)} | Rest];
+                        {Word, _} -> erl_scan:reserved_word(Word) ? [{raw, key(K)} | Rest] : T;
+                        _ -> T
+                    end
+            end;
+        _ -> T
+    end.
 
 %% Two changes of the same key would both start from the old value, and only the last one would stay.
 -spec once_each([[element()] | {element(), [[element()]]}]) -> [].
 once_each(Fields) ->
     Keys = [case F of
-        {K, _} -> {true, place(K), text_of([K])};
-        _ -> case field(F) of {Key, Signs, _} when Key !== [] -> {Signs !== [], place(hd(Key)), text_of(strip(Key))}; _ -> {false, none, none} end
+        {K, _} -> {true, place(K), key_id(K), text_of([K])};
+        _ -> case field(F) of {Key, Signs, _} when Key !== [] -> {Signs !== [], place(hd(Key)), field_key_id(strip(Key)), text_of(strip(Key))}; _ -> {false, none, none, none} end
     end || F <- Fields],
-    [fail(At, "~ts is here twice: write its changes only once, and together", [K]) || {true, At, K} <- Keys, length([1 || {_, _, K1} <- Keys, K1 === K]) > 1].
+    [fail(At, "~ts is here twice: write its changes only once, and together", [Label]) || {true, At, Id, Label} <- Keys, length([1 || {_, _, Id1, _} <- Keys, Id1 =:= Id]) > 1].
+
+-spec key_id(element()) -> term().
+key_id({atom, _, A}) -> {atom, A};
+key_id({string, _, S}) -> {binary, unicode:characters_to_binary(S)};
+key_id({Word, _}) -> erl_scan:reserved_word(Word) ? {atom, Word} : {other, Word};
+key_id(E) -> {other, text_of([E])}.
+
+-spec field_key_id([element()]) -> term().
+field_key_id(Ks) ->
+    case single_static_key(Ks) of
+        {ok, Id, _, _, _} -> Id;
+        none -> {other, text_of(Ks)}
+    end.
 
 -spec text_of([element()]) -> string().
 text_of(Es) -> lists:flatten([text(E) || E <- Es]).
@@ -3442,23 +3494,262 @@ text_of(Es) -> lists:flatten([text(E) || E <- Es]).
 -spec change_field([element()] | {element(), [[element()]]}, Map :: code(), Hash :: code(), state()) -> {code(), state()}.
 change_field({K, Fields}, Map, Hash, S) ->
     {Space, _} = lists:splitwith(fun is_space/1, hd(Fields)),
+    KCode = key(K),
     Open = {'{', element(2, token('{', place(K)))},
     Inside = lists:append(lists:join([token(',', place(K))], [skip(hd(Fields)) | tl(Fields)])),
-    {Code, S1} = change(value_of(text(K), Map, Hash), ["(", value_of(text(K), Map, Hash), ")"], "#", {group, Open, Inside, token('}', place(K))}, S),
-    {[[text(E) || E <- Space], text(K), sign(Hash), Code], S1};
+    {Code, S1} = change(value_of(KCode, Map, Hash), ["(", value_of(KCode, Map, Hash), ")"], "#", {group, Open, Inside, token('}', place(K))}, S),
+    {[[text(E) || E <- Space], KCode, sign(Hash), Code], S1};
 change_field(F, Map, Hash, S) ->
     case field(F) of
         {Key, [Sign], V} ->
             {Space, _} = lists:splitwith(fun is_space/1, Key),
             Key1 = strip(Key),
             Key1 !== [] andalso skip(V) !== [] orelse fail(place(hd(F)), "Key ~ts= Value has no ~ts", [Sign, Key1 === [] ? "key" : "value"]),
-            is_pure(Key1, S) orelse fail(place(hd(Key1)), "the key of ~ts= is read and written: put it in a variable first", [Sign]),
+            IsRawKey = case Key1 of [{raw, _}] -> true; _ -> false end,
+            IsRawKey orelse is_pure(Key1, S) orelse fail(place(hd(Key1)), "the key of ~ts= is read and written: put it in a variable first", [Sign]),
             {K, S1} = inside(Key1, S),
             {End, V1} = lists:splitwith(fun is_space/1, V.reverse()),
             {Code, S2} = inside(V1.reverse(), S1),
             {[[text(E) || E <- Space], K, sign(Hash), value_of(K, Map, Hash), " ", atom_to_list(Sign), " (", Code, ")", [text(E) || E <- End.reverse()]], S2};
         _ -> inside(F, S)
     end.
+
+%% -------------------------------------------------------------------
+%% #{cliente.endereco.cidade := Cidade, "metadata"."name" := Name}
+%%
+%% Expands static dot-paths in map patterns into native Erlang nested map
+%% patterns, grouping shared prefixes (adjacent or not), preserving overlaps
+%% with `=`, and rejecting provably incompatible patterns at compile time.
+%% -------------------------------------------------------------------
+
+-spec has_pattern_paths([element()]) -> boolean().
+has_pattern_paths(Inside) ->
+    skip(Inside) !== [] andalso not Inside.any(E -> element(1, E) === '||') andalso
+        commas(Inside, []).any(fun(F) ->
+            case pattern_field(F) of
+                {Key, _} -> pattern_key_path(Key) !== none;
+                none -> false
+            end
+        end).
+
+-spec pattern_field([element()]) -> none | {[element()], [element()]}.
+pattern_field(Es) ->
+    case lists:splitwith(E -> element(1, E) !== ':=', Es) of
+        {Key, [{':=', _} | Value]} -> {Key, Value};
+        _ -> none
+    end.
+
+-spec pattern_key_path([element()]) -> none | {path, [{term(), code(), string(), place()}]} | {error, place(), string()}.
+pattern_key_path(Key) ->
+    case strip(Key) of
+        [{D, _} = Dot | _] when D === '.'; D === dot -> {error, place(Dot), "invalid map pattern path"};
+        [K, {D, _} = Dot | Rest] when (element(1, K) === atom orelse element(1, K) === string), (D === '.' orelse D === dot) ->
+            Seg0 = {key_id(K), key(K), text_of([K]), place(K)},
+            parse_pattern_path(Rest, Dot, [Seg0]);
+        _ -> none
+    end.
+
+-spec parse_pattern_path([element()], element(), [{term(), code(), string(), place()}]) -> none | {path, [{term(), code(), string(), place()}]} | {error, place(), string()}.
+parse_pattern_path([], D, _) -> {error, place(D), "invalid map pattern path"};
+parse_pattern_path([Seg | Rest], D, Acc) ->
+    case key(Seg) of
+        none -> {error, place(D), "invalid map pattern path"};
+        Code ->
+            SegInfo = {key_id(Seg), Code, text_of([Seg]), place(Seg)},
+            case Rest of
+                [] -> {path, lists:reverse([SegInfo | Acc])};
+                [{D1, _} = Dot1 | More] when D1 === '.'; D1 === dot -> parse_pattern_path(More, Dot1, [SegInfo | Acc]);
+                [{group, {'(', _}, _, _} | _] -> none;
+                [{':', _} | _] -> none;
+                _ -> {error, place(Seg), "invalid map pattern path"}
+            end
+    end.
+
+-spec single_static_key([element()]) -> none | {ok, term(), code(), string(), place()}.
+single_static_key([{atom, _, A} = K]) -> {ok, {atom, A}, text(K), text(K), place(K)};
+single_static_key([{sigil_prefix, _, P} = A, {string, _, Str} = B, {sigil_suffix, _, ""} = C]) when P === ''; P === b; P === 'B' ->
+    {ok, {binary, unicode:characters_to_binary(Str)}, [text(A), text(B), text(C)], text(B), place(A)};
+single_static_key([{group, {'<<', _}, Inner, _} = G]) ->
+    case strip(Inner) of
+        [{string, _, Str}, {'/', _}, {atom, _, utf8}] ->
+            {ok, {binary, unicode:characters_to_binary(Str)}, text(G), text_of([G]), place(G)};
+        [{string, _, Str}] ->
+            case lists:all(C -> C =< 255, Str) of
+                true -> {ok, {binary, list_to_binary(Str)}, text(G), text_of([G]), place(G)};
+                false -> none
+            end;
+        _ -> none
+    end;
+single_static_key(_) -> none.
+
+-spec map_pattern(element(), state()) -> {code(), state()}.
+map_pattern({group, Open, Inside, Close}, S) ->
+    OrigLines = lines(text_of(Inside)),
+    {TrailRev, CoreRev} = lists:splitwith(fun is_space/1, Inside.reverse()),
+    Trail = TrailRev.reverse(),
+    Entries = insert_map_fields(commas(CoreRev.reverse(), []), []),
+    {Body, S1} = emit_map_entries(Entries, S),
+    TrailCode = [text(E) || E <- Trail],
+    EmittedLines = lines(lists:flatten([Body, TrailCode])),
+    Pad = OrigLines > EmittedLines ? lists:duplicate(OrigLines - EmittedLines, $\n) : "",
+    {["#", text(Open), Body, TrailCode, Pad, text(Close)], S1}.
+
+-spec insert_map_fields([[element()]], [term()]) -> [term()].
+insert_map_fields([], Entries) -> Entries;
+insert_map_fields([F | T], Entries) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, F),
+    Entries1 = case pattern_field(Rest) of
+        none -> Entries ++ [{raw_entry, F}];
+        {Key, Val} ->
+            case pattern_key_path(Key) of
+                {error, At, Msg} -> fail(At, Msg, []);
+                {path, Segs} -> insert_path(Segs, Space, Val, Entries);
+                none ->
+                    case single_static_key(strip(Key)) of
+                        {ok, Id, Code, Label, At} -> insert_path([{Id, Code, Label, At}], Space, Val, Entries);
+                        none -> Entries ++ [{raw_entry, F}]
+                    end
+            end
+    end,
+    insert_map_fields(T, Entries1).
+
+-spec insert_path([{term(), code(), string(), place()}], [element()], [element()], [term()]) -> [term()].
+insert_path([{Id, Code, Label, At} | Rest], Space, Val, Entries) ->
+    Update = fun(Node) ->
+        case Rest of
+            [] -> attach_pattern(Val, Node);
+            _ -> Node#{children := insert_path(Rest, [], Val, map_get(children, Node))}
+        end
+    end,
+    case find_key_entry(Id, Entries) of
+        true ->
+            %% Keep the extra entry's leading space on the leaf if merging into an existing prefix.
+            UpdateMerge = fun(Node) ->
+                case Rest of
+                    [] -> attach_pattern(Val, Node);
+                    _ -> Node#{children := insert_path(Rest, Space, Val, map_get(children, Node))}
+                end
+            end,
+            replace_key_entry(Id, UpdateMerge, Entries);
+        false ->
+            Node0 = #{label => Label, at => At, space => Space, has_map => false, aliases => [], children => []},
+            Entries ++ [{key_node, Id, Code, Update(Node0)}]
+    end.
+
+-spec find_key_entry(term(), [term()]) -> boolean().
+find_key_entry(Id, [{key_node, Id1, _, _} | _]) when Id =:= Id1 -> true;
+find_key_entry(Id, [_ | T]) -> find_key_entry(Id, T);
+find_key_entry(_, []) -> false.
+
+-spec replace_key_entry(term(), fun((map()) -> map()), [term()]) -> [term()].
+replace_key_entry(Id, Fun, [{key_node, Id1, Code, Node} | T]) when Id =:= Id1 -> [{key_node, Id1, Code, Fun(Node)} | T];
+replace_key_entry(Id, Fun, [H | T]) -> [H | replace_key_entry(Id, Fun, T)].
+
+-spec attach_pattern([element()], map()) -> map().
+attach_pattern(Val, Node) ->
+    lists:foldl(fun attach_conjunct/2, Node, split_matches(Val, [])).
+
+-spec attach_conjunct([element()], map()) -> map().
+attach_conjunct(Part, Node) ->
+    case strip(Part) of
+        [{group, {'(', _}, Inner, _}] -> attach_pattern(Inner, Node);
+        [{'#', _}, {group, {'{', _}, Inner, _}] ->
+            IsMapPat = not query(Inner) andalso not Inner.any(E -> element(1, E) in ['||', '=>'])
+                andalso (skip(Inner) === [] orelse not is_set(Inner)),
+            case IsMapPat of
+                true ->
+                    Node1 = Node#{has_map := true},
+                    skip(Inner) === [] ? Node1 : Node1#{children := insert_map_fields(commas(Inner, []), map_get(children, Node1))};
+                false -> Node#{aliases := map_get(aliases, Node) ++ [Part]}
+            end;
+        _ -> Node#{aliases := map_get(aliases, Node) ++ [Part]}
+    end.
+
+-spec split_matches([element()], [[element()]]) -> [[element()]].
+split_matches(Es, Acc) ->
+    case lists:splitwith(E -> element(1, E) !== '=', Es) of
+        {L, [_ | T]} -> split_matches(T, [L | Acc]);
+        {L, []} -> lists:reverse([L | Acc])
+    end.
+
+-spec emit_map_entries([term()], state()) -> {code(), state()}.
+emit_map_entries(Entries, S) ->
+    {Parts, S1} = lists:mapfoldl(fun emit_map_entry/2, S, Entries),
+    {lists:join(",", Parts), S1}.
+
+-spec emit_map_entry(term(), state()) -> {code(), state()}.
+emit_map_entry({raw_entry, F}, S) -> walk(F, S);
+emit_map_entry({key_node, _, Code, #{label := Label, at := At, space := Space, has_map := HasMap, aliases := Aliases, children := Children}}, S) ->
+    MustBeMap = HasMap orelse Children !== [],
+    validate_aliases(Label, At, MustBeMap, Aliases),
+    {MapPart, S1} = case MustBeMap of
+        true ->
+            {Inner, Sx} = emit_map_entries(Children, S),
+            {[["#{", Inner, "}"]], Sx};
+        false -> {[], S}
+    end,
+    {AliasParts, S2} = lists:mapfoldl(fun(A, Acc) ->
+        {C, Acc1} = walk(strip(A), Acc),
+        {C, Acc1}
+    end, S1, Aliases),
+    ValCode = lists:join(" = ", MapPart ++ AliasParts),
+    {[[text(E) || E <- Space], Code, " := ", ValCode], S2}.
+
+-spec validate_aliases(string(), place(), boolean(), [[element()]]) -> ok.
+validate_aliases(Label, At, MustBeMap, Aliases) ->
+    Classified = [{pat_class(strip(A)), strip(A)} || A <- Aliases],
+    case MustBeMap of
+        true ->
+            [fail(At, "~ts cannot match both a map and ~ts", [Label, text_of(P)]) || {Class, P} <- Classified, Class !== any];
+        false -> ok
+    end,
+    check_alias_pairs(Label, At, Classified).
+
+-spec check_alias_pairs(string(), place(), [{term(), [element()]}]) -> ok.
+check_alias_pairs(_, _, []) -> ok;
+check_alias_pairs(Label, At, [{C1, P1} | Rest]) ->
+    [patterns_compatible(C1, C2) orelse fail(At, "conflicting patterns for ~ts: ~ts and ~ts", [Label, text_of(P1), text_of(P2)]) || {C2, P2} <- Rest],
+    check_alias_pairs(Label, At, Rest).
+
+-spec pat_class([element()]) -> any | {lit, term()} | {ctor, tuple | list | binary}.
+pat_class([{group, {'(', _}, Inner, _}]) -> pat_class(strip(Inner));
+pat_class([{var, _, _}]) -> any;
+pat_class([{'?', _} | _]) -> any;
+pat_class([{integer, _, I}]) -> {lit, I};
+pat_class([{'-', _}, {integer, _, I}]) -> {lit, -I};
+pat_class([{'+', _}, {integer, _, I}]) -> {lit, I};
+pat_class([{float, _, F}]) -> {lit, F};
+pat_class([{'-', _}, {float, _, F}]) -> {lit, -F};
+pat_class([{'+', _}, {float, _, F}]) -> {lit, F};
+pat_class([{char, _, C}]) -> {lit, C};
+pat_class([{atom, _, A}]) -> {lit, A};
+pat_class([{string, _, Str}]) -> {lit, Str};
+pat_class([{sigil_prefix, _, P}, {string, _, Str}, {sigil_suffix, _, ""}]) when P === ''; P === b; P === 'B' ->
+    {lit, unicode:characters_to_binary(Str)};
+pat_class([{sigil_prefix, _, P}, {string, _, Str}, {sigil_suffix, _, ""}]) when P === s; P === 'S' ->
+    {lit, Str};
+pat_class([{group, {'{', _}, _, _}]) -> {ctor, tuple};
+pat_class([{'#', _}, {atom, _, _}, {group, {'{', _}, _, _}]) -> {ctor, tuple};
+pat_class([{group, {'[', _}, Inner, _}]) -> skip(Inner) === [] ? {lit, []} : {ctor, list};
+pat_class([{group, {'<<', _}, Inner, _}]) ->
+    case strip(Inner) of
+        [] -> {lit, <<>>};
+        [{string, _, Str}, {'/', _}, {atom, _, utf8}] -> {lit, unicode:characters_to_binary(Str)};
+        [{string, _, Str}] -> lists:all(C -> C =< 255, Str) ? {lit, list_to_binary(Str)} : {ctor, binary};
+        _ -> {ctor, binary}
+    end;
+pat_class(_) -> any.
+
+-spec patterns_compatible(term(), term()) -> boolean().
+patterns_compatible(any, _) -> true;
+patterns_compatible(_, any) -> true;
+patterns_compatible({lit, V1}, {lit, V2}) -> V1 =:= V2;
+patterns_compatible({ctor, C1}, {ctor, C2}) -> C1 === C2;
+patterns_compatible({lit, V}, {ctor, list}) -> is_list(V) andalso V !== [];
+patterns_compatible({ctor, list}, {lit, V}) -> is_list(V) andalso V !== [];
+patterns_compatible({lit, V}, {ctor, binary}) -> is_binary(V);
+patterns_compatible({ctor, binary}, {lit, V}) -> is_binary(V);
+patterns_compatible(_, _) -> false.
 
 -spec value_of(Key :: code(), Map :: code(), Hash :: code()) -> code().
 value_of(Key, Map, "#") -> ["map_get(", Key, ", ", Map, ")"];
