@@ -19,7 +19,7 @@
 -type scan_error() :: {error, {lex, line(), Reason :: term()}}.
 
 %% The syntax tree. A pattern is written as an expression, so it is one here too.
--type expr() :: {atom, line(), atom()} | {int, line(), integer()} | {float, line(), float()} | {str, line(), string()}
+-type expr() :: {atom, line(), atom()} | {int, line(), integer()} | {float, line(), float()} | {str, line(), charlist()}
     | {bin_lit, line(), binary()} | {nil, line()} | {var, line(), atom()} | {tuple, line(), [expr()]} | {cons, line(), expr(), expr()}
     | {map, line(), none | expr(), [map_field()]} | {bin, line(), [bin_elem()]}
     | {rec_make, line(), record_module(), atom(), [{atom(), expr()}]} | {rec_upd, line(), expr(), record_module(), atom(), [{atom(), expr()}]}
@@ -75,7 +75,7 @@ parse_file(File, Opts) ->
             {error, {file_read, File, Reason}}
     end.
 
--spec parse_string(string(), file:filename(), Opts :: [term()]) -> parsed().
+-spec parse_string(charlist(), file:filename(), Opts :: [term()]) -> parsed().
 parse_string(Src, File, Opts) ->
     case scan(Src) of
         {ok, Tokens} ->
@@ -123,11 +123,11 @@ parse_abs_forms(AbsForms, Opts) ->
 %% 1. Lexer / Scanner
 %% ===================================================================
 
--spec scan(string()) -> {ok, tokens()} | scan_error().
+-spec scan(charlist()) -> {ok, tokens()} | scan_error().
 scan(Src) ->
     scan_loop(Src, 1, []).
 
--spec scan_loop(string(), line(), tokens()) -> {ok, tokens()} | scan_error().
+-spec scan_loop(charlist(), line(), tokens()) -> {ok, tokens()} | scan_error().
 scan_loop([], Line, Acc) ->
     {ok, lists:reverse([{eof, Line} | Acc])};
 scan_loop([$\n | T], Line, Acc) ->
@@ -234,7 +234,7 @@ scan_loop([C | T], Line, Acc) ->
         error -> {error, {lex, Line, {unexpected_char, C}}}
     end.
 
--spec is_dot_end(string()) -> boolean().
+-spec is_dot_end(charlist()) -> boolean().
 is_dot_end([]) -> true;
 is_dot_end([C | _]) when C in [$\s, $\t, $\n, $\r, $\v, $\f, 160, $%] -> true;
 is_dot_end(_) -> false.
@@ -262,7 +262,7 @@ single_tok($*) -> {ok, '*'};
 single_tok($/) -> {ok, '/'};
 single_tok(_) -> error.
 
--spec is_keyword(string()) -> boolean().
+-spec is_keyword(charlist()) -> boolean().
 is_keyword(S) ->
     case unicode:characters_to_binary(S) of
         "after" -> true;
@@ -297,13 +297,13 @@ is_keyword(S) ->
         _ -> false
     end.
 
--spec skip_comment(string(), line()) -> {string(), line()}.
+-spec skip_comment(charlist(), line()) -> {charlist(), line()}.
 skip_comment([], Line) -> {[], Line};
 skip_comment([$\n | T], Line) -> {T, Line + 1};
 skip_comment([$\r, $\n | T], Line) -> {T, Line + 1};
 skip_comment([_ | T], Line) -> skip_comment(T, Line).
 
--spec take_ident(string(), string()) -> {string(), Rest :: string()}.
+-spec take_ident(charlist(), charlist()) -> {charlist(), Rest :: charlist()}.
 take_ident([C | T], Acc) when (C in $a..$z);
                                (C in $A..$Z);
                                (C in $0..$9);
@@ -313,7 +313,7 @@ take_ident([C | T], Acc) when (C in $a..$z);
 take_ident(Rest, Acc) ->
     {Acc.reverse(), Rest}.
 
--spec scan_char(string(), line()) -> {ok, char(), Rest :: string(), line()} | scan_error().
+-spec scan_char(charlist(), line()) -> {ok, char(), Rest :: charlist(), line()} | scan_error().
 scan_char([$\\ | T], Line) ->
     scan_escape(T, Line);
 scan_char([$\n | T], Line) ->
@@ -323,7 +323,7 @@ scan_char([C | T], Line) ->
 scan_char([], Line) ->
     {error, {lex, Line, eof_in_char}}.
 
--spec scan_escape(string(), line()) -> {ok, char(), Rest :: string(), line()} | scan_error().
+-spec scan_escape(charlist(), line()) -> {ok, char(), Rest :: charlist(), line()} | scan_error().
 scan_escape([$b | T], Line) -> {ok, $\b, T, Line};
 scan_escape([$d | T], Line) -> {ok, $\d, T, Line};
 scan_escape([$e | T], Line) -> {ok, $\e, T, Line};
@@ -354,7 +354,7 @@ scan_escape([$\n | T], Line) -> {ok, $\n, T, Line + 1};
 scan_escape([C | T], Line) -> {ok, C, T, Line};
 scan_escape([], Line) -> {error, {lex, Line, eof_in_escape}}.
 
--spec take_hex(string(), string()) -> {string(), Rest :: string()}.
+-spec take_hex(charlist(), charlist()) -> {charlist(), Rest :: charlist()}.
 take_hex([C | T], Acc) when (C in $0..$9);
                              (C in $a..$f);
                              (C in $A..$F) ->
@@ -362,13 +362,13 @@ take_hex([C | T], Acc) when (C in $0..$9);
 take_hex(Rest, Acc) ->
     {Acc.reverse(), Rest}.
 
--spec take_octal(string(), string(), Left :: 0..2) -> {string(), Rest :: string()}.
+-spec take_octal(charlist(), charlist(), Left :: 0..2) -> {charlist(), Rest :: charlist()}.
 take_octal([C | T], Acc, N) when N > 0, C in $0..$7 ->
     take_octal(T, [C | Acc], N - 1);
 take_octal(Rest, Acc, _) ->
     {Acc.reverse(), Rest}.
 
--spec scan_string(string(), Quote :: char(), line(), string()) -> {ok, string(), Rest :: string(), line()} | scan_error().
+-spec scan_string(charlist(), Quote :: char(), line(), charlist()) -> {ok, charlist(), Rest :: charlist(), line()} | scan_error().
 scan_string([], _Quote, Line, _Acc) ->
     {error, {lex, Line, unterminated_string}};
 scan_string([Q | T], Q, Line, Acc) ->
@@ -385,7 +385,7 @@ scan_string([$\r, $\n | T], Q, Line, Acc) ->
 scan_string([C | T], Q, Line, Acc) ->
     scan_string(T, Q, Line, [C | Acc]).
 
--spec scan_raw_string(string(), Quote :: char(), line(), string()) -> {ok, string(), Rest :: string(), line()} | scan_error().
+-spec scan_raw_string(charlist(), Quote :: char(), line(), charlist()) -> {ok, charlist(), Rest :: charlist(), line()} | scan_error().
 scan_raw_string([], _EndQ, Line, _Acc) ->
     {error, {lex, Line, unterminated_sigil}};
 scan_raw_string([Q | T], Q, Line, Acc) ->
@@ -398,21 +398,21 @@ scan_raw_string([C | T], Q, Line, Acc) ->
     scan_raw_string(T, Q, Line, [C | Acc]).
 
 %% Triple-quoted strings (EEP-64)
--spec scan_tq_string(string(), Quotes :: pos_integer(), line()) -> {ok, string(), Rest :: string(), line()} | scan_error().
+-spec scan_tq_string(charlist(), Quotes :: pos_integer(), line()) -> {ok, charlist(), Rest :: charlist(), line()} | scan_error().
 scan_tq_string([$" | T], N, Line) ->
     scan_tq_string(T, N + 1, Line);
 scan_tq_string(T, N, Line) ->
     {T2, Line2} = skip_ws_to_nl(T, Line),
     scan_tq_lines(T2, N, Line2, [], []).
 
--spec skip_ws_to_nl(string(), line()) -> {string(), line()}.
+-spec skip_ws_to_nl(charlist(), line()) -> {charlist(), line()}.
 skip_ws_to_nl([C | T], Line) when C in [$\s, $\t] ->
     skip_ws_to_nl(T, Line);
 skip_ws_to_nl([$\r, $\n | T], Line) -> {T, Line + 1};
 skip_ws_to_nl([$\n | T], Line) -> {T, Line + 1};
 skip_ws_to_nl(T, Line) -> {T, Line}.
 
--spec scan_tq_lines(string(), Quotes :: pos_integer(), line(), Current :: string(), Lines :: [string()]) -> {ok, string(), Rest :: string(), line()} | scan_error().
+-spec scan_tq_lines(charlist(), Quotes :: pos_integer(), line(), Current :: charlist(), Lines :: [charlist()]) -> {ok, charlist(), Rest :: charlist(), line()} | scan_error().
 scan_tq_lines([], _N, Line, _Cur, _Lines) ->
     {error, {lex, Line, unterminated_triple_quoted}};
 scan_tq_lines([$\r, $\n | T], N, Line, Cur, Lines) ->
@@ -430,7 +430,7 @@ scan_tq_lines([C | T] = All, N, Line, Cur, Lines) ->
             scan_tq_lines(T, N, Line, [C | Cur], Lines)
     end.
 
--spec check_tq_close(string(), Quotes :: pos_integer(), Current :: string()) -> {closed, Indent :: non_neg_integer(), Rest :: string()} | no.
+-spec check_tq_close(charlist(), Quotes :: pos_integer(), Current :: charlist()) -> {closed, Indent :: non_neg_integer(), Rest :: charlist()} | no.
 check_tq_close(All, N, Cur) ->
     case all_ws(Cur) of
         true ->
@@ -441,29 +441,29 @@ check_tq_close(All, N, Cur) ->
         false -> no
     end.
 
--spec all_ws(string()) -> boolean().
+-spec all_ws(charlist()) -> boolean().
 all_ws([]) -> true;
 all_ws([C | T]) when C in [$\s, $\t] -> all_ws(T);
 all_ws(_) -> false.
 
--spec take_n_quotes(string(), non_neg_integer()) -> {ok, Rest :: string()} | no.
+-spec take_n_quotes(charlist(), non_neg_integer()) -> {ok, Rest :: charlist()} | no.
 take_n_quotes(Rest, 0) -> {ok, Rest};
 take_n_quotes([$" | T], N) when N > 0 -> take_n_quotes(T, N - 1);
 take_n_quotes(_, _) -> no.
 
--spec strip_indent(string(), non_neg_integer()) -> string().
+-spec strip_indent(charlist(), non_neg_integer()) -> charlist().
 strip_indent([], _) -> [];
 strip_indent(L, 0) -> L;
 strip_indent([C | T], N) when C in [$\s, $\t] -> strip_indent(T, N - 1);
 strip_indent(L, _) -> L.
 
--spec join_lines([string()]) -> string().
+-spec join_lines([charlist()]) -> charlist().
 join_lines([]) -> [];
 join_lines([L]) -> L;
 join_lines([H | T]) -> H ++ [$\n | join_lines(T)].
 
 %% Sigils (EEP-66): ~"...", ~b"...", ~B"...", ~s"...", ~S"..."
--spec scan_sigil(string(), line()) -> {ok, token(), Rest :: string(), line()} | scan_error().
+-spec scan_sigil(charlist(), line()) -> {ok, token(), Rest :: charlist(), line()} | scan_error().
 scan_sigil(T, Line) ->
     {Type, Rest1} = case T of
         [$b | R] -> {bin_esc, R};
@@ -501,14 +501,14 @@ sigil_close(${) -> $};
 sigil_close($<) -> $>;
 sigil_close(C) -> C.
 
--spec make_sigil_tok(Kind :: atom(), string(), line(), Rest :: string(), line()) -> {ok, token(), Rest :: string(), line()}.
+-spec make_sigil_tok(Kind :: atom(), charlist(), line(), Rest :: charlist(), line()) -> {ok, token(), Rest :: charlist(), line()}.
 make_sigil_tok(str_esc, Str, Line, Rest, Line2) -> {ok, {str, Line, Str}, Rest, Line2};
 make_sigil_tok(str_raw, Str, Line, Rest, Line2) -> {ok, {str, Line, Str}, Rest, Line2};
 make_sigil_tok(_, Str, Line, Rest, Line2) ->
     {ok, {bin_lit, Line, unicode:characters_to_binary(Str)}, Rest, Line2}.
 
 %% Numbers: int, Base#Digits, float
--spec scan_number(string(), line()) -> {ok, token(), Rest :: string()} | scan_error().
+-spec scan_number(charlist(), line()) -> {ok, token(), Rest :: charlist()} | scan_error().
 scan_number(S, Line) ->
     {IntPart, Rest1} = take_digits(S, []),
     case Rest1 of
@@ -544,7 +544,7 @@ scan_number(S, Line) ->
             {ok, {int, Line, list_to_integer(IntPart)}, Rest1}
     end.
 
--spec take_digits(string(), string()) -> {string(), Rest :: string()}.
+-spec take_digits(charlist(), charlist()) -> {charlist(), Rest :: charlist()}.
 take_digits([C | T], Acc) when C in $0..$9 ->
     take_digits(T, [C | Acc]);
 take_digits([$_, C | T], Acc) when C in $0..$9 ->
@@ -552,7 +552,7 @@ take_digits([$_, C | T], Acc) when C in $0..$9 ->
 take_digits(Rest, Acc) ->
     {Acc.reverse(), Rest}.
 
--spec take_base_digits(string(), Base :: integer(), string()) -> {string(), Rest :: string()}.
+-spec take_base_digits(charlist(), Base :: integer(), charlist()) -> {charlist(), Rest :: charlist()}.
 take_base_digits([C | T], Base, Acc) ->
     case is_base_digit(C, Base) of
         true -> take_base_digits(T, Base, [C | Acc]);
@@ -575,7 +575,7 @@ is_base_digit(C, Base) when C in $a..$z -> (C - $a + 10) < Base;
 is_base_digit(C, Base) when C in $A..$Z -> (C - $A + 10) < Base;
 is_base_digit(_, _) -> false.
 
--spec take_exponent(string()) -> {string(), Rest :: string()}.
+-spec take_exponent(charlist()) -> {charlist(), Rest :: charlist()}.
 take_exponent([E | T]) when E in [$e, $E] ->
     {Sign, T2} = case T of
         [$+ | R] -> {[$+], R};
@@ -587,7 +587,7 @@ take_exponent([E | T]) when E in [$e, $E] ->
 take_exponent(Rest) ->
     {[], Rest}.
 
--spec take_based_exp(string()) -> {integer(), Rest :: string()}.
+-spec take_based_exp(charlist()) -> {integer(), Rest :: charlist()}.
 take_based_exp([$#, E | T]) when E in [$e, $E] ->
     {Sign, T2} = case T of
         [$+ | R] -> {1, R};
@@ -971,11 +971,11 @@ subst_macro([{var, _, V} | T], Map, L) ->
 subst_macro([Tok | T], Map, L) ->
     [setelement(2, Tok, L) | subst_macro(T, Map, L)].
 
--spec tokens_to_string(tokens()) -> string().
+-spec tokens_to_string(tokens()) -> charlist().
 tokens_to_string(Toks) ->
     unicode:characters_to_list(lists:join(" ", [tok_str(T) || T <- Toks])).
 
--spec tok_str(token()) -> string().
+-spec tok_str(token()) -> charlist().
 tok_str({atom, _, A}) -> atom_to_list(A);
 tok_str({var, _, V}) -> atom_to_list(V);
 tok_str({int, _, N}) -> integer_to_list(N);
@@ -1565,7 +1565,7 @@ parse_primary([Tok | _]) ->
 parse_primary([]) ->
     parse_error(0, unexpected_eof).
 
--spec concat_strings(tokens(), string()) -> {string(), Rest :: tokens()}.
+-spec concat_strings(tokens(), charlist()) -> {charlist(), Rest :: tokens()}.
 concat_strings([{str, _, S2} | Rest], S) ->
     {S3, Rest1} = concat_strings(Rest, S2),
     {S ++ S3, Rest1};

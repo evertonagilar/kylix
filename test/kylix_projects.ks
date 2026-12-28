@@ -14,9 +14,9 @@
 %% What builds, of what each Makefile has
 -define(BUILDS, ["all", "bin", "compile-tests"]).
 
--type project() :: #{name := string(), dir := file:filename(), copy := file:filename(), root := file:filename(), readme := binary(), targets := [binary()]}.
+-type project() :: #{name := charlist(), dir := file:filename(), copy := file:filename(), root := file:filename(), readme := binary(), targets := [binary()]}.
 
--spec run([string()]) -> no_return().
+-spec run([charlist()]) -> no_return().
 run([Root | Asked]) ->
     Work = filename:absname(~s"projects"), _ = file:del_dir_r(Work),
     All = [~s"kylix" | [filename:basename(filename:dirname(F)) || F <- lists:sort(filelib:wildcard(Root ++ ~s"/test/projects/*/README.md")), is_ours(F)]],
@@ -33,7 +33,7 @@ run([Root | Asked]) ->
 %% Those that are not ours stay as they are.
 is_ours(File) -> filename:basename(filename:dirname(File)) not in [~s"unb-servicos", ~s"ems-bus", ~s"k3s-replica"] andalso filelib:is_regular(filename:dirname(File) ++ ~s"/Makefile").
 
--spec project(string(), file:filename(), file:filename()) -> project().
+-spec project(charlist(), file:filename(), file:filename()) -> project().
 project(Name, Root, Work) ->
     Dir = Name =:= ~s"kylix" ? Root : filename:join([Root, ~s"test/projects", Name]),
     Copy = filename:join(Work, Name),

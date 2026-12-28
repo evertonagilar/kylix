@@ -51,7 +51,7 @@
 %% secret signs the session: the first key does it, and the others, older, are only accepted.
 %% templates and static are folders, instead of the ones of -templates and -static in a module of the application.
 %% prefix: where a proxy shows the application, as "/klink". url_for puts it before each address.
--type options() :: #{secret => binary() | [binary()], templates => file:name_all(), static => file:name_all(), prefix => string(),
+-type options() :: #{secret => binary() | [binary()], templates => file:name_all(), static => file:name_all(), prefix => unicode:chardata(),
     session_lifetime => Seconds :: pos_integer(), cookie_secure => boolean(), max_content_length => Bytes :: non_neg_integer(), atom() => term()}.
 
 -type part() :: binary() | {string | int | path, atom()}.
@@ -102,7 +102,7 @@ own_events(Functions) ->
     #{from {M, F} in Functions, {E, A} in [{before, 1}, {'after', 2}, {close, 2}, {text, 2}, {binary, 2}, {info, 2}, {timeout, 1}] let N = list_to_atom(unicode:characters_to_list([atom_to_list(F), ".", atom_to_list(E)])) where erlang:function_exported(M, N, A) select {{M, F}, E} => {M, N}}.
 
 %% The routes of a module, in the order in which they are written.
--spec routes(module()) -> [{Path :: string(), Methods :: [atom()], Function :: atom()}].
+-spec routes(module()) -> [{Path :: charlist(), Methods :: [atom()], Function :: atom()}].
 routes(Module) -> [R || {route, Rs} <- Module:module_info(attributes), R <- Rs].
 
 -spec route({Path :: unicode:chardata(), Methods :: [atom()], Function :: atom()}) -> route().
@@ -110,7 +110,7 @@ route({Path, Methods, Function}) ->
     [[] | Parts] = string:split(unicode:characters_to_list(Path), ~s"/", all),
     {Parts.map(P -> part(P, Path)), Methods.map(M -> atom_to_binary(M).string:uppercase()).lists:usort(), Function}.
 
--spec part(string(), string()) -> part().
+-spec part(charlist(), unicode:chardata()) -> part().
 part([$< | T], Path) ->
     case string:split(string:trim(T, trailing, ~s">"), ~s":") of
         [Name] -> {string, list_to_atom(Name)};
@@ -1056,7 +1056,7 @@ unquote_part(<<H, L, T/binary>>) when H =/= $+, H =/= $- ->
     end;
 unquote_part(_) -> throw({?MODULE, bad_path}).
 
--spec byte(string()) -> {ok, integer()} | {error, term()}.
+-spec byte(charlist()) -> {ok, integer()} | {error, term()}.
 byte(Digits) safecall -> list_to_integer(Digits, 16).
 
 %% ------------------------------------------------------------------------------------------------
@@ -1318,7 +1318,7 @@ connect(Url, F, Options ?= #{}) ->
     demonitor(Ref, [flush]),
     Result.
 
--spec address_of(unicode:chardata()) -> {tcp | tls, Host :: string(), inet:port_number(), Path :: binary(), Query :: binary()}.
+-spec address_of(unicode:chardata()) -> {tcp | tls, Host :: charlist(), inet:port_number(), Path :: binary(), Query :: binary()}.
 address_of(Url) ->
     case uri_string:parse(bytes(Url)) of
         #{scheme := Scheme, host := Host} = Uri when Scheme in ["ws", "wss"] ->

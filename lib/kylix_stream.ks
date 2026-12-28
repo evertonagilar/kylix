@@ -33,7 +33,7 @@
     | {every, Ms :: pos_integer()}          %% 1, 2, 3... Those that nobody asked for in time are not made
     | {tcp, gen_tcp:socket()}               %% passive, binary, and of who calls start/1. The stream closes it
     | {tcp, inet:hostname() | inet:ip_address(), inet:port_number()}
-    | {program, file:name_all(), [string() | binary()]}   %% what it writes. Another code than 0 is an error
+    | {program, file:name_all(), [unicode:chardata()]}   %% what it writes. Another code than 0 is an error
     | {inbox, fun(() -> term()), fun((Message :: term()) -> {ok, item()} | ignore | done)}
     | {merge, [pipeline()]}
     | {retry, Times :: non_neg_integer(), Ms :: pos_integer(), pipeline()}

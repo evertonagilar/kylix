@@ -185,6 +185,13 @@ values() -> [
     {"[from #{\"metadata\".\"name\" := Name} in [#{\"metadata\" => #{\"name\" => \"a\"}}, #{\"metadata\" => 1}, #{}, #{\"metadata\" => #{\"name\" => \"b\"}}] select Name]", [<<"a">>, <<"b">>]},
     {"begin Key = #{id => name}, #{Key.id := V} = User, V end", <<"Ana">>},
     {"begin maybe {ok, #{city.name := C}} ?= {ok, User}, C end end", <<"Rio">>},
+    %% Semantic string() vs binary() vs charlist() vs erlang:string() (#153 Stage 2)
+    {"{\"\" is string(), \"Olá 🚀\" is string(), <<255>> is string(), <<255>> is binary(), <<16#C0, 16#AF>> is string(), <<16#ED, 16#A0, 16#80>> is string(), <<16#C3>> is string(), <<16#F4, 16#90, 16#80, 16#80>> is string(), ~s\"abc\" is string(), ~s\"abc\" is charlist(), ~s\"abc\" is erlang:string()}",
+        {true, true, false, true, false, false, false, false, false, true, true}},
+    {"{\"abc\" as string(), 42 as string(), ~s\"café\" as string(), \"café\" as charlist(), <<255>> as binary()}",
+        {<<"abc">>, <<"42">>, <<"café"/utf8>>, "café", <<255>>}},
+    {"<<255>> as string()", error},
+    {"<<16#ED, 16#A0, 16#80>> as string()", error},
     {"{<<\"a\" \"b\">>, <<\"a\"\n \"é\"/utf8>>, <<1, \"x\" \"y\", 2>>}", {<<"ab">>, <<"aé"/utf8>>, <<1, "xy", 2>>}},
     %% What is not a sugar
     {"{\"~f{{a}}\", $~, '~f\"', \"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {<<"~f{{a}}">>, $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", <<"User.name">>}},
@@ -288,6 +295,15 @@ whole() ->
         "head(_) -> none.\n"
         "kcenter_old(Nodes) -> #{Name => All || #{\"metadata\" := #{\"name\" := Name}, \"status\" := #{\"capacity\" := All}} <- Nodes}.\n"
         "kcenter_new(Nodes) -> #{Name => All || #{\"metadata\".\"name\" := Name, \"status\".\"capacity\" := All} <- Nodes}.\n", "ks_mappath"),
+    ok = load("-module(ks_str_type).\n-export([greet/1, nonempty/1, raw/1, legacy/1, otp_path/1]).\n"
+        "-type non_empty_str() :: string() where byte_size(Value) > 0.\n"
+        "-spec greet(string()) -> string().\ngreet(S) -> S.\n"
+        "-spec nonempty(non_empty_str()) -> non_empty_str().\nnonempty(S) -> S.\n"
+        "-spec raw(binary()) -> binary().\nraw(B) -> B.\n"
+        "-spec legacy(charlist()) -> erlang:string().\nlegacy(L) -> L.\n"
+        "-spec otp_path(file:filename()) -> ok.\notp_path(_) -> ok.\n", "ks_str_type"),
+    {ok, StrSpecErl} = kylix_ks:string("-module(ks_str_spec).\n-export([f/2]).\n-spec f(string(), charlist()) -> erlang:string().\nf(_, L) -> L.\n", "ks_str_spec.ks"),
+    BadType = fun(F) -> try F() of V -> {ok, V} catch error:{badtype, #{type := T}} -> {badtype, T} end end,
     RouteTests = case code:which(kylix_request) of
         non_existing -> [];
         _ ->
@@ -323,6 +339,23 @@ whole() ->
      {"a range of a table", [], [C || C <- ["{'>=', '$1', {const, 1}}", "{'=<', '$1', {const, 9}}", "{'=/=', '$2', {const, a}}"], string:find(Ranged, C) =:= nomatch]},
      {"what a table is asked for", match, re:run(Asked, "\\[\\{\\{\\{X, '\\$1'\\}, '\\$2'\\}, \\[\\{'>', '\\$2', \\{const, 1\\}\\}\\], \\['\\$_'\\]\\}\\]", [{capture, none}])},
      {"guards", [true, false, false], [ks_whole:adult(P) || P <- [#{age => 18, address => #{city => x}}, #{age => 3, address => #{city => x}}, #{}]]},
+     {"string() spec UTF-8 boundary and OTP compatibility",
+      [{ok, <<"Olá 🚀"/utf8>>}, {badtype, <<"string()">>}, {badtype, <<"string()">>}, {badtype, <<"string()">>},
+       {ok, <<"a">>}, {badtype, <<"non_empty_str() where byte_size(Value) > 0">>}, {badtype, <<"string()">>},
+       {ok, <<255>>}, {ok, "abc"}, {ok, ok}],
+      [BadType(fun() -> ks_str_type:greet(<<"Olá 🚀"/utf8>>) end),
+       BadType(fun() -> ks_str_type:greet(<<255>>) end),
+       BadType(fun() -> ks_str_type:greet(<<16#ED, 16#A0, 16#80>>) end),
+       BadType(fun() -> ks_str_type:greet("abc") end),
+       BadType(fun() -> ks_str_type:nonempty(<<"a">>) end),
+       BadType(fun() -> ks_str_type:nonempty(<<>>) end),
+       BadType(fun() -> ks_str_type:nonempty(<<255>>) end),
+       BadType(fun() -> ks_str_type:raw(<<255>>) end),
+       BadType(fun() -> ks_str_type:legacy("abc") end),
+       BadType(fun() -> ks_str_type:otp_path("foo/bar") end)]},
+     {"string()/charlist() concrete Erlang spec emission", {true, true},
+      {string:find(StrSpecErl, "unicode:unicode_binary()") =/= nomatch,
+       string:find(StrSpecErl, "erlang:string()") =/= nomatch}},
      {"many lines", {5, {safe, <<"<a href=\"/\">\n  5\n</a>">>}}, ks_whole:page({r, 5})} | RouteTests ++ type_helpers() ++ grammars()].
 
 %% Types of the program, in other modules, and the same function for some of them.
@@ -364,6 +397,7 @@ unchanged(Root) ->
     Files = [F || {N, F} <- lists:enumerate(erl_files(Root)), N rem Every =:= 0],
     Changed = [F || F <- Files, {ok, B} <- [file:read_file(F)], is_list(unicode:characters_to_list(B)),
         string:find(B, <<"~\"">>) =:= nomatch,
+        string:find(B, <<"string()">>) =:= nomatch,
         case kylix_ks:file(F) of
             {ok, Made} ->
                 [_, First] = binary:split(Made, <<"\n">>),

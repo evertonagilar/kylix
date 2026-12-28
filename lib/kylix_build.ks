@@ -13,18 +13,18 @@
 %% The options of the command.
 -type options() :: #{files := [file()], paths := [file()], apps := [atom()], include := [file()], out => file(), start => string(),
     update => true, config => file(), target => Bytes :: pos_integer(), checks => kylix_ks:checks()}.
--type file() :: file:filename().
+-type file() :: file:filename_all().
 %% Name, address, and tag, branch or commit
--type dependency() :: {atom(), string(), string()}.
+-type dependency() :: {atom(), charlist(), charlist()}.
 %% What a -depends has, not checked yet: it should be a dependency().
 -type given() :: term().
 %% Who asked for it. A lower level decides: 1 is the program, 2 the other sources given, and 3 the libraries.
 -type declared() :: {Level :: 1..3, file(), given()}.
--type chosen() :: #{atom() => {Level :: 1..3, file(), Url :: string(), Ref :: string(), Commit :: string() | local}}.
+-type chosen() :: #{atom() => {Level :: 1..3, file(), Url :: charlist(), Ref :: charlist(), Commit :: charlist() | local}}.
 %% The commit of each dependency, of kylix.lock.
--type lock() :: update | #{dependency() => Commit :: string()}.
+-type lock() :: update | #{dependency() => Commit :: charlist()}.
 %% Where the source of a dependency is, and where its modules go.
--type to_install() :: {atom(), Ref :: string(), Source :: file(), Out :: file()}.
+-type to_install() :: {atom(), Ref :: charlist(), Source :: file(), Out :: file()}.
 
 -define(MAGIC, "KYLIXBN1").
 %% What a module needs to run. Attr is read by programs, as the routes of kylix_flash.
@@ -378,7 +378,7 @@ choose([{Level, File, {Name, Url, Ref} = D} | T], Chosen, Lock, New) ->
 choose([{_, File, D} | _], _, _, _) -> fail(~f"{{File}}: -depends has {{D:p}}, and not {name, \"https://address\", \"tag, branch or commit\"}").
 
 %% The address too, when it is not the same.
--spec version(Url :: string(), Other :: string(), Ref :: string()) -> iolist().
+-spec version(Url :: charlist(), Other :: charlist(), Ref :: charlist()) -> iolist().
 version(Url, Url, Ref) -> Ref;
 version(Url, _, Ref) -> [Ref, " of ", Url].
 
@@ -432,7 +432,7 @@ ours(Path) -> not lists:prefix(code:lib_dir(), Path) orelse lists:prefix(code:li
 %% The Sources: KYLIX_DEPS or ~/.cache/kylix/deps, name-commit/source
 %% -------------------------------------------------------------------
 
--spec source(atom(), string(), string(), lock()) -> {Commit :: string(), Source :: file()}.
+-spec source(atom(), charlist(), charlist(), lock()) -> {Commit :: charlist(), Source :: file()}.
 source(Name, Url, Ref, Lock) ->
     Names = filename:join([cache(), ~s"names", binary_to_list(binary:encode_hex(erlang:md5([Url, 0, Ref])))]),
     Known = case Lock of
@@ -465,7 +465,7 @@ source(Name, Url, Ref, Lock) ->
     end.
 
 %% A variable of the environment. An empty one is as one that is not there.
--spec variable(string()) -> undefined | string().
+-spec variable(unicode:chardata()) -> undefined | charlist().
 variable(Name) -> case os:getenv(unicode:characters_to_list(Name)) of Empty when Empty in [false, []] -> undefined; Value -> Value end.
 
 -spec cache() -> file().
@@ -477,14 +477,14 @@ cache() ->
         _ -> fail("no folder for what is downloaded: give one in KYLIX_DEPS")
     end.
 
--spec git(file(), [string()], atom()) -> string().
+-spec git(file(), [unicode:chardata()], atom()) -> charlist().
 git(Dir, Args, Name) ->
     Git = case os:find_executable(~s"git") of false -> fail(~f"git is needed to download {{Name}}: install it, or give the folder of the application with -pa"); G -> G end,
     Port = open_port({spawn_executable, Git}, [{args, ["-C", Dir | Args]}, {env, [{~s"GIT_TERMINAL_PROMPT", ~s"0"}, {~s"LC_ALL", ~s"C"}, {~s"GIT_DIR", false}, {~s"GIT_WORK_TREE", false}]},
         exit_status, stderr_to_stdout, binary]),
     output(Port, Name).
 
--spec output(port(), atom(), iodata()) -> string().
+-spec output(port(), atom(), iodata()) -> charlist().
 output(Port, Name, Acc ?= []) ->
     receive
         {Port, {data, D}} -> output(Port, Name, [Acc, D]);
@@ -501,7 +501,7 @@ read_lock(File) ->
     end.
 
 %% Git would take another thing for an option of its own, that may run a program.
--spec commit(term(), file()) -> string().
+-spec commit(term(), file()) -> charlist().
 commit(C, File) ->
     try true = lists:all(fun(X) -> X in $0..$9 orelse X in $a..$f end, C) andalso length(C) in [40, 64], C
     catch error:_ -> fail(~f"{{File}}: {{C:p}} is not a commit")
@@ -549,7 +549,7 @@ copy(Dir, To, F) ->
         false -> ok
     end.
 
--spec not_compiled(atom(), string()) -> no_return().
+-spec not_compiled(atom(), charlist()) -> no_return().
 not_compiled(Name, Ref) -> fail(~f"{{Name}} {{Ref}} was not compiled: build it with its own tools, and give its folder with -pa").
 
 -spec compile_app(to_install(), {application, atom(), [{atom(), term()}]}) -> ok.
@@ -609,7 +609,7 @@ compile_order(Files) ->
     Names = #{filename:basename(F, ~s".erl") => F || F <- Files},
     [map_get(N, Names) || N <- sorted(lists:sort(maps:keys(Names)), #{N => uses(F) || N := F <- Names})].
 
--spec uses(file()) -> [string()].
+-spec uses(file()) -> [charlist()].
 uses(File) ->
     case re:run(read(File), "^-\\s*(?:behaviou?r\\s*\\(\\s*|compile\\s*\\(\\s*\\[?\\s*\\{\\s*parse_transform\\s*,\\s*)'?(\\w+)", [multiline, global, {capture, all_but_first, list}]) of
         {match, Ns} -> lists:append(Ns);
@@ -629,7 +629,7 @@ visit(N, Needs, {Order, Seen}) when is_map_key(N, Needs), not is_map_key(N, Seen
 visit(_, _, Acc) -> Acc.
 
 %% The .app of the project, or what rebar3 (src/*.app.src) and erlang.mk (Makefile) make it from.
--spec resource(atom(), string(), file()) -> {application, atom(), [{atom(), term()}]}.
+-spec resource(atom(), charlist(), file()) -> {application, atom(), [{atom(), term()}]}.
 resource(Name, Ref, Dir) ->
     App = atom_to_list(Name),
     Vsn = fun([C | _] = V) when C in $0..$9 -> V; (_) -> string:trim(Ref, leading, ~s"v") end,
@@ -653,7 +653,7 @@ resource(Name, Ref, Dir) ->
                 {applications, [kernel, stdlib] ++ ((Atoms("LOCAL_DEPS") ++ Atoms("DEPS")) -- [kernel, stdlib])}, {env, Env} | Mod]}
     end.
 
--spec term(string()) -> term().
+-spec term(charlist()) -> term().
 term(Text) ->
     {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list([Text, "."])),
     {ok, Term} = erl_parse:parse_term(Tokens),
@@ -663,7 +663,7 @@ term(Text) ->
 %% The Executable
 %% -------------------------------------------------------------------
 
--spec write(file(), [{string(), iodata()}], Target :: non_neg_integer()) -> Size :: non_neg_integer().
+-spec write(file(), [{unicode:chardata(), iodata()}], Target :: non_neg_integer()) -> Size :: non_neg_integer().
 write(Out, Files, Target) ->
     Vm = executable(read(filename:join([code:root_dir(), ~f"erts-{{erlang:system_info(version)}}", "bin", "beam.smp"]))),
     {Data, {Index, End}} = lists:mapfoldl(fun({Name, Content}, {Index, At}) ->

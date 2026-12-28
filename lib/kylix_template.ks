@@ -15,7 +15,7 @@
 %% Templates that use each other, by name: #{~"base.html" => Text, ~"partials/menu.html" => Text}.
 -type files() :: #{binary() => unicode:chardata()}.
 %% As in kylix_grammar:format/2, with the name of the template in file
--type error() :: #{line := pos_integer(), column := pos_integer(), message := binary(), source := string(), file => binary(), expected => [binary()], found => binary()}.
+-type error() :: #{line := pos_integer(), column := pos_integer(), message := binary(), source := charlist(), file => binary(), expected => [binary()], found => binary()}.
 
 grammar
 vars     <- (dollar / var / <[^$]+>)* ;

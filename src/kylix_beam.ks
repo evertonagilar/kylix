@@ -113,7 +113,7 @@ as_tuple(I) when is_atom(I) -> {I};
 as_tuple({bif, raise, _Fail, [Stack, Reason], _Dst}) -> {raise, Stack, Reason};
 as_tuple(I) -> I.
 
--spec compile_string(string(), file:filename(), opts()) -> compiled().
+-spec compile_string(charlist(), file:filename(), opts()) -> compiled().
 compile_string(Src, File, Opts) ->
     case kylix_front:parse_string(Src, File, Opts) of
         {ok, ModAST} -> compile_ast(ModAST, Opts);
@@ -260,7 +260,7 @@ write_beam(Mod, BeamBin, Opts) ->
             end
     end.
 
--spec main([string()]) -> ok.
+-spec main([charlist()]) -> ok.
 main(Args) ->
     case [unicode:characters_to_binary(A) || A <- Args] of
         ["--version"] -> io:format("Kylix 1.0.5 (Erlang/OTP ~s compatible)~n", [erlang:system_info(otp_release)]);
@@ -276,7 +276,7 @@ main(Args) ->
             end
     end.
 
--spec parse_cli_args([string()], opts(), [string()]) -> {opts(), Files :: [string()]}.
+-spec parse_cli_args([charlist()], opts(), [charlist()]) -> {opts(), Files :: [charlist()]}.
 parse_cli_args([], Opts, Files) -> {Opts.reverse(), Files.reverse()};
 parse_cli_args([Flag, Dir | T], Opts, Files) when Flag =:= [$-, $o]; Flag =:= "-o" -> parse_cli_args(T, [{outdir, Dir} | Opts], Files);
 parse_cli_args([Flag, Dir | T], Opts, Files) when Flag =:= [$-, $I]; Flag =:= "-I" -> parse_cli_args(T, [{i, Dir} | Opts], Files);

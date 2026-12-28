@@ -33,14 +33,17 @@
 -define(MADE, "%% Made by kylix erl. Change the .ks instead.").
 -define(FORMAT, "^(.*):([<>]\\d+)?(p|\\.\\d+f|0\\d+[dxXb]|[dxXb])?$").
 
--type result() :: {ok, Erlang :: binary()} | {error, {Line :: pos_integer(), Column :: pos_integer(), string()}}.
+-type result() :: {ok, Erlang :: binary()} | {error, {Line :: pos_integer(), Column :: pos_integer(), erlang:string()}}.
 %% A token of erl_scan, or {group, Open, Inside, Close}.
 -type element() :: tuple().
 -type place() :: erl_anno:location().
 %% The Erlang that comes out.
 -type code() :: unicode:chardata().
+%% Static type tracked by the compile-time propagation engine (used by #153, #152, #154).
+-type static_type() :: string | binary | list | map | set | integer | float | atom | boolean | tuple | regex | {record, atom()} | any.
 %% See forms/2.
--type state() :: #{used := [term()], next := pos_integer(), params := [atom()], define := boolean(), functions := #{{atom(), arity()} => true}, helpers := [helper()]}.
+-type state() :: #{used := [term()], next := pos_integer(), params := [atom()], define := boolean(), functions := #{{atom(), arity()} => true}, helpers := [helper()],
+    specs := #{{atom(), arity()} => {[static_type()], static_type()}}, env := #{atom() => static_type()}}.
 %% L.map(X -> E).filter(Y -> C): the generators and filters, with a comma before each but the first, what goes to the list,
 %% and the variables. Effects: whether one of the functions may have them.
 -type chain() :: {chain, Parts :: code(), {var, atom()} | {value, code()}, Used :: [atom()], Effects :: boolean()}.
@@ -96,12 +99,22 @@ translated(Text, File, Options) ->
                 {Checked, Asked} = checked(Made, Plain, checks_of(Trees, Options)),
                 %% A module with routes has what the request and the answer of kylix_flash do.
                 {Type, Exports} = own_type(Forms),
+                Specs = module_specs(Plain),
                 S0 = #{used => Asked, next => 1, params => [], define => false, functions => maps:without(Exports, functions(Forms)),
-                    helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms]) ++ [type_helper(M, filename:dirname(File), {1, 1}) || IsWeb, M <- [kylix_request, kylix_response]]},
+                    helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms]) ++ [type_helper(M, filename:dirname(File), {1, 1}) || IsWeb, M <- [kylix_request, kylix_response]],
+                    specs => Specs, env => #{}},
                 memory(helpers, fun() -> map_get(helpers, S0) end),
-                Json = [N || F <- Trees, {{json, 0} = N, _} <- own_types(F)] === [],
-                %% For the compiler, json() is a binary().
-                Last = [Json ? concrete(F, (N, Args) -> N === json andalso Args === [] ? "binary()" : none) : F || F <- grammar_transform(Checked)],
+                OwnTypes = [N || F <- Trees, {N, _} <- own_types(F)],
+                HasJson = {json, 0} not in OwnTypes,
+                HasString = {string, 0} not in OwnTypes,
+                HasCharlist = {charlist, 0} not in OwnTypes,
+                %% For the Erlang compiler: json() -> binary(), string() -> unicode:unicode_binary(), charlist() -> erlang:string().
+                Last = [concrete(F, fun
+                    (json, []) when HasJson -> "binary()";
+                    (string, []) when HasString -> "unicode:unicode_binary()";
+                    (charlist, []) when HasCharlist -> "erlang:string()";
+                    (_, _) -> none
+                end) || F <- grammar_transform(Checked)],
                 {Code0, #{used := Used}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- Last]),
                 About = [about_types(Trees, Used), AboutNames],
                 Code = [case attribute(F) of {module, _, _, _} -> [Before, After] = string:split(C, ".", trailing), [Before, About, ".", After]; _ -> C end || {F, C} <- lists:zip(Last, Code0)],
@@ -112,7 +125,7 @@ translated(Text, File, Options) ->
         {error, {{L, C}, M, Why}} -> {error, {L, C, str(M:format_error(Why))}}
     end.
 
--spec str(unicode:chardata()) -> string().
+-spec str(unicode:chardata()) -> erlang:string().
 str(X) -> unicode:characters_to_list(X).
 
 -spec atom_join(unicode:chardata()) -> atom().
@@ -134,7 +147,7 @@ fail(At, Format, Args) -> throw({?MODULE, At, io_lib:format(Format, Args)}).
 %% the names come back after it, in the same order.
 %% -------------------------------------------------------------------
 
--spec scan(string()) -> {ok, [element()]} | {error, {place(), module(), term()}}.
+-spec scan(erlang:string()) -> {ok, [element()]} | {error, {place(), module(), term()}}.
 scan(Text) ->
     {Text1, {NamesB, NamesBigB}} = hide(str(Text), [], {[], []}),
     case erl_scan:string(Text1, {1, 1}, [text, return]) of
@@ -149,7 +162,7 @@ show([H | T], Bs, BigBs) -> [H | show(T, Bs, BigBs)];
 show([], _, _) -> [].
 
 %% Goes over comments, texts and characters, where a ~f is no sigil.
--spec hide(string(), Acc :: string(), {[atom()], [atom()]}) -> {string(), {[atom()], [atom()]}}.
+-spec hide(erlang:string(), Acc :: erlang:string(), {[atom()], [atom()]}) -> {erlang:string(), {[atom()], [atom()]}}.
 hide([$% | _] = Text, Acc, Names) ->
     {Comment, Rest} = lists:splitwith(C -> C !== $\n, Text),
     hide(Rest, lists:reverse(Comment, Acc), Names);
@@ -172,7 +185,7 @@ hide([C | _] = Text, Acc, Names) when C in [$", $'] -> hide_text(Text, true, Acc
 hide([C | T], Acc, Names) -> hide(T, [C | Acc], Names);
 hide([], Acc, {Bs, BigBs}) -> {Acc.reverse(), {Bs.reverse(), BigBs.reverse()}}.
 
--spec hide_text(string(), Escapes :: boolean(), Acc :: string(), {[atom()], [atom()]}) -> {string(), {[atom()], [atom()]}}.
+-spec hide_text(erlang:string(), Escapes :: boolean(), Acc :: erlang:string(), {[atom()], [atom()]}) -> {erlang:string(), {[atom()], [atom()]}}.
 hide_text([$", $", $" | _] = Text, _, Acc, Names) ->
     {Quotes, Rest} = lists:splitwith(C -> C === $", Text),
     {Inside, Rest1} = case re:run(Rest, ["^.*?\n[ \t]*", Quotes], [dotall, unicode, {capture, first, list}]) of
@@ -187,7 +200,7 @@ hide_text([D | T], Escapes, Acc, Names) ->
     end;
 hide_text([], _, Acc, Names) -> hide([], Acc, Names).
 
--spec inside(string(), End :: char(), Escapes :: boolean(), Acc :: string(), {[atom()], [atom()]}) -> {string(), {[atom()], [atom()]}}.
+-spec inside(erlang:string(), End :: char(), Escapes :: boolean(), Acc :: erlang:string(), {[atom()], [atom()]}) -> {erlang:string(), {[atom()], [atom()]}}.
 inside([$\\, C | T], End, true, Acc, Names) -> inside(T, End, true, [C, $\\ | Acc], Names);
 inside([End | T], End, _, Acc, Names) -> hide(T, [End | Acc], Names);
 inside([C | T], End, Escapes, Acc, Names) -> inside(T, End, Escapes, [C | Acc], Names);
@@ -311,6 +324,7 @@ form(Form, S) ->
             {[[text(E) || E <- Before], text(Open), Code, text(Close), [text(E) || E <- After]], S1#{params := [], define := false}};
         {Name, _, _, _} when Name in [include, include_lib, file, deprecated, compile, vsn, grammar, grammar_file, templates, static, route, depends, feature, module, export, export_type, import, behaviour, behavior, dialyzer, on_load, nifs, type_helper, use_helper, checks, optional_callbacks] ->
             {[text(E) || E <- Form], S};
+        none -> walk_function(Form, S);
         _ -> walk(Form, S)
     end.
 
@@ -342,7 +356,7 @@ functions(Forms) -> #{{N, count(Args)} => true || F <- Forms, [{atom, _, N}, {gr
 count(Es) -> case skip(Es) of [] -> 0; _ -> 1 + length([1 || {',', _} <- Es]) end.
 
 %% The text of a grammar needs three quotes. The lines are the same ones.
--spec grammar(string()) -> unicode:chardata().
+-spec grammar(erlang:string()) -> unicode:chardata().
 grammar(Text) ->
     case re:run(Text, "^grammar[ \t]*\r?$", [multiline, unicode, {capture, none}]) of
         match -> re:replace(Text, "^grammar[ \t]*(\r?\n.*?\n)end\\.", "-grammar(\"\"\"\\1\"\"\").", [multiline, dotall, unicode, global, {return, list}]);
@@ -379,7 +393,7 @@ grammar_transform(Forms) ->
 
 -define(EVENTS, [before, 'after', close, text, binary, info, timeout]).
 
--type directive() :: none | {place(), Methods :: [atom()], Paths :: [string()]}.
+-type directive() :: none | {place(), Methods :: [atom()], Paths :: [erlang:string()]}.
 %% What is before the arguments, the arguments, the methods, the guard, and the rest from the arrow on.
 -type route_clause() :: {[element()], element(), directive(), [element()], [element()]}.
 
@@ -462,7 +476,7 @@ has_type([{atom, _, T}, {'(', _}, {')', _} | _], T) -> true;
 has_type([_ | Es], T) -> has_type(Es, T);
 has_type([], _) -> false.
 
--spec route([element()]) -> {[element()], none | {Function :: atom(), place(), Methods :: [atom()], Paths :: [string()]}}.
+-spec route([element()]) -> {[element()], none | {Function :: atom(), place(), Methods :: [atom()], Paths :: [erlang:string()]}}.
 route(Form) ->
     case skip(Form) of
         [{atom, _, Name}, {group, {'(', _}, _, _} | _] ->
@@ -502,7 +516,7 @@ directive(After) ->
         _ -> {none, After}
     end.
 
--spec directive([element()], [atom()], [string()]) -> {[atom()], [string()]}.
+-spec directive([element()], [atom()], [erlang:string()]) -> {[atom()], [erlang:string()]}.
 directive([{atom, _, M} | T], Ms, []) when ?IS_METHOD(M) ->
     case T of
         [{',', _}, {atom, _, _} | _] -> directive(tl(T), [M | Ms], []);
@@ -541,7 +555,7 @@ route_clause({Before, {group, Open, Inside, Close} = Args, {At, Mine, _}, Guard,
     end.
 
 %% The variable that has the method in the pattern of a map.
--spec method_field([element()]) -> none | {var, string()}.
+-spec method_field([element()]) -> none | {var, erlang:string()}.
 method_field([{'#', _}, {group, {'{', _}, Fields, _} | T]) ->
     case [atom_to_list(V) || F <- commas(Fields, []), [{atom, _, method}, {':=', _}, {var, _, V}] <- [plain(F)], V !== '_'] of
         [V | _] -> {var, V};
@@ -585,7 +599,7 @@ fixed_method([], _) -> ok.
 -type endian() :: big | little | native.
 -type layout() :: {uint | int | float, Bits :: pos_integer(), endian()} | {bits, pos_integer()} | {proto, atom()}.
 %% The default is a text, as it is also in the attribute that other modules read.
--type protos() :: #{atom() => [{Field :: atom(), Default :: none | string(), layout()}]}.
+-type protos() :: #{atom() => [{Field :: atom(), Default :: none | erlang:string(), layout()}]}.
 
 -spec protos([[element()]], file:filename()) -> [[element()]].
 protos(Forms, File) ->
@@ -622,7 +636,7 @@ own_types(Form) ->
     end.
 
 %% The type of the fields, in what is for the compiler: u8() is 0..255.
--type concrete_type() :: fun((Name :: atom(), Args :: [element()]) -> none | string()).
+-type concrete_type() :: fun((Name :: atom(), Args :: [element()]) -> none | erlang:string()).
 -spec concrete([element()], concrete_type()) -> [element()].
 concrete(Form, Text) ->
     {Space, Rest} = lists:splitwith(fun is_space/1, Form),
@@ -665,7 +679,7 @@ number_layout(T, Args, E) ->
         _ -> none
     end.
 
--spec type_text(layout()) -> string().
+-spec type_text(layout()) -> erlang:string().
 type_text({uint, N, _}) -> str(["0..", integer_to_list(1 bsl N - 1)]);
 type_text({int, N, _}) -> str([integer_to_list(-(1 bsl (N - 1))), "..", integer_to_list(1 bsl (N - 1) - 1)]);
 type_text({float, _, _}) -> str("float()");
@@ -673,7 +687,7 @@ type_text({bits, N}) -> str(["<<_:", integer_to_list(N), ">>"]);
 type_text({proto, N}) -> str(["#", atom(N), "{}"]).
 
 %% {Name, Fields} of the value of a -proto.
--spec declared(element(), [{{atom(), arity()}, [element()]}]) -> {atom(), [{atom(), none | string(), layout()}]}.
+-spec declared(element(), [{{atom(), arity()}, [element()]}]) -> {atom(), [{atom(), none | erlang:string(), layout()}]}.
 declared({group, _, Inside, _} = G, Own) ->
     case [strip(P) || P <- commas(Inside, [])] of
         [[{atom, _, Name}], [{group, {'{', _}, Fields, _}] | Endian] ->
@@ -690,7 +704,7 @@ declared({group, _, Inside, _} = G, Own) ->
         _ -> fail(place(G), "-proto is written as -proto(name, {field :: u8(), ...})", [])
     end.
 
--spec declared_field([element()], endian(), [{{atom(), arity()}, [element()]}], place()) -> {atom(), none | string(), layout()}.
+-spec declared_field([element()], endian(), [{{atom(), arity()}, [element()]}], place()) -> {atom(), none | erlang:string(), layout()}.
 declared_field(Field, E, Own, At0) ->
     At = case strip(Field) of [First | _] -> place(First); [] -> At0 end,
     {Left, Right} = lists:splitwith(X -> element(1, X) !== '::', Field),
@@ -708,7 +722,7 @@ declared_field(Field, E, Own, At0) ->
     end.
 
 %% The text without its comments and ends of line.
--spec one_line([element()]) -> string().
+-spec one_line([element()]) -> erlang:string().
 one_line(Es) ->
     str(Es.map(fun
         ({group, Open, Inside, Close}) -> [text(Open), one_line(Inside), text(Close)];
@@ -736,7 +750,7 @@ layout_bits({proto, P}, Known, Seen, At) ->
     P in Seen andalso fail(At, "~ts has itself inside", [atom(P)]),
     lists:sum([layout_bits(L, Known, [P | Seen], At) || {_, _, L} <- fields(P, Known, At)]).
 
--spec fields(atom(), protos(), place()) -> [{atom(), none | string(), layout()}].
+-spec fields(atom(), protos(), place()) -> [{atom(), none | erlang:string(), layout()}].
 fields(P, Known, At) -> case Known of #{P := Fields} -> Fields; _ -> fail(At, "there is no -proto(~ts, ...)", [atom(P)]) end.
 
 %% The record in the place of the proto. Each field stays in its line, for the errors of the compiler.
@@ -761,7 +775,7 @@ proto_record({group, _, Inside, _} = G, Own) ->
     Lost = lines(text(G)) - lines([text(E) || E <- Head]),
     Head ++ [{raw, lists:duplicate(Lost, $\n)}].
 
--spec record_text({atom(), [{atom(), none | string(), layout()}]}) -> code().
+-spec record_text({atom(), [{atom(), none | erlang:string(), layout()}]}) -> code().
 record_text({Name, Fields}) ->
     ["-record(", atom(Name), ", {", lists:join(", ", [[atom(N), [[" = ", D] || D !== none], " :: ", type_text(L)] || {N, D, L} <- Fields, N !== '_']), "})"].
 
@@ -772,14 +786,14 @@ about({Name, _} = P) -> [". -compile({nowarn_unused_record, ", atom(Name), "}). 
 -spec newlines([element()]) -> element().
 newlines(Es) -> {white_space, erl_anno:set_text(newline_text(Es), erl_anno:new({1, 1})), ""}.
 
--spec newline_text([element()]) -> string().
+-spec newline_text([element()]) -> erlang:string().
 newline_text(Es) -> lists:duplicate(lines(text_of(Es)), $\n).
 
 %% -use_proto([a, b]): the protos of a.ks, beside this file, or of an installed module.
--spec used_protos(element(), file:filename()) -> [{atom(), [{atom(), none | string(), layout()}]}].
+-spec used_protos(element(), file:filename()) -> [{atom(), [{atom(), none | erlang:string(), layout()}]}].
 used_protos(G, File) -> lists:append([module_protos(M, filename:dirname(File), place(G)) || M <- case value(G) of L when is_list(L) -> L; M -> [M] end]).
 
--spec module_protos(term(), file:filename(), place()) -> [{atom(), [{atom(), none | string(), layout()}]}].
+-spec module_protos(term(), file:filename(), place()) -> [{atom(), [{atom(), none | erlang:string(), layout()}]}].
 module_protos(M, Dir, At) ->
     is_atom(M) orelse fail(At, "-use_proto takes names of modules: ~tp", [M]),
     Found = case file:read_file(filename:join(Dir, str([atom_to_list(M), ".ks"]))) of
@@ -1002,7 +1016,7 @@ info(What, P, Known, At) ->
     end.
 
 %% Of a text, all in one place.
--spec code_tokens(string(), place()) -> [element()].
+-spec code_tokens(erlang:string(), place()) -> [element()].
 code_tokens(Text, At) ->
     {ok, Tokens, _} = erl_scan:string(str(Text), At, [text, return]),
     tree([setelement(2, T, erl_anno:set_text(str(text(T)), erl_anno:new(At))) || T <- Tokens]).
@@ -1080,7 +1094,7 @@ pattern_fields(P, Given, Known, At) ->
     {proto, lists:append(Parts), lists:append(Wholes)}.
 
 %% The parts with a variable for each field, and the record of them.
--spec whole(atom(), string(), protos(), place()) -> {[{skip, pos_integer()} | [element()]], [element()]}.
+-spec whole(atom(), erlang:string(), protos(), place()) -> {[{skip, pos_integer()} | [element()]], [element()]}.
 whole(P, Prefix, Known, At) ->
     {Parts, Values} = lists:unzip([case L of
         _ when N === '_' -> {[{skip, layout_bits(L, Known, [], At)}], []};
@@ -1182,14 +1196,14 @@ sized(Value, Layout, At) ->
 
 -type shape() :: any | none | {value, atom() | integer()} | {range, integer(), integer()} | {basic, atom()} | {bits, non_neg_integer(), non_neg_integer()}
     | {list | nonempty, shape()} | {tuple, [shape()]} | {map, [{must | may, shape(), shape()}]} | {record, module() | self, atom(), [{atom(), shape()}]}
-    | {'fun', arity()} | {union, [shape()]} | {named, module() | self, atom(), [shape()]} | {unknown, string()}.
+    | {'fun', arity()} | {union, [shape()]} | {named, module() | self, atom(), [shape()]} | {unknown, erlang:string()}.
 %% An expression of a guard, as erl_parse gives it, or a boolean.
 -type expr() :: tuple() | boolean().
 %% The types of a module. The text has no macros. Where: the predicate as it is in the .ks, or made already.
--type about_types() :: #{types := #{{atom(), arity()} => {[atom()], Base :: string() | tuple(), Where :: none | {string(), [element()] | made, place()}}},
-    records := #{atom() => [{atom(), string() | tuple()}]}, helper := none | {atom(), [{atom(), arity()}]}, public := [{atom(), arity()}]}.
+-type about_types() :: #{types := #{{atom(), arity()} => {[atom()], Base :: erlang:string() | tuple(), Where :: none | {erlang:string(), [element()] | made, place()}}},
+    records := #{atom() => [{atom(), erlang:string() | tuple()}]}, helper := none | {atom(), [{atom(), arity()}]}, public := [{atom(), arity()}], is_ks := boolean()}.
 %% Of a type with where: what it adds to its base, whether it never fails in a guard, and what was written.
--type predicate() :: none | {expr(), Total :: boolean(), string()}.
+-type predicate() :: none | {expr(), Total :: boolean(), erlang:string()}.
 
 -define(VALUE, {var, 0, 'Value'}).
 -define(OPPOSITE, #{'=:=' => '=/=', '=/=' => '=:=', '==' => '/=', '/=' => '==', '<' => '>=', '>=' => '<', '>' => '=<', '=<' => '>'}).
@@ -1230,8 +1244,8 @@ where([E | T], Acc) -> where(T, [E | Acc]);
 where([], Acc) -> {Acc.reverse(), none}.
 
 %% What the source of a module says about its types.
--spec types_of([[element()]], file:filename()) -> about_types().
-types_of(Forms0, Dir) ->
+-spec types_of([[element()]], file:filename(), boolean()) -> about_types().
+types_of(Forms0, Dir, IsKs) ->
     Forms = Forms0 ++ included(Forms0, Dir),
     Macros = #{N => V || F <- Forms, {define, _, {group, _, Inside, _}, _} <- [attribute(F)], [{K, _, N}, {',', _} | V] <- [skip(Inside)], K === var orelse K === atom},
     Text = fun(Es) -> text_of(expand_macros(Es, Macros, 9)) end,
@@ -1240,9 +1254,9 @@ types_of(Forms0, Dir) ->
         || F <- Forms, {K, _, {group, _, Inside, _}, _} <- [attribute(F)], K === record orelse K === proto,
            [{atom, _, N} | T] <- [skip(Inside)], [{',', _} | T1] <- [skip(T)], [{group, {'{', _}, Fields, _} | _] <- [skip(T1)]],
     #{types => maps:from_list(Types.reverse()), records => maps:from_list(Records), helper => case own_type(Forms) of {[N | _], Fs} -> {N, Fs}; _ -> none end,
-      public => lists:append([names(plain([G])) || F <- Forms, {export_type, _, G, _} <- [attribute(F)]])}.
+      public => lists:append([names(plain([G])) || F <- Forms, {export_type, _, G, _} <- [attribute(F)]]), is_ks => IsKs}.
 
--spec typed_field([element()], fun(([element()]) -> string())) -> {atom(), string()}.
+-spec typed_field([element()], fun(([element()]) -> erlang:string())) -> {atom(), erlang:string()}.
 typed_field(Field, Text) ->
     {[{atom, _, N} | _], Type} = lists:splitwith(E -> element(1, E) !== '::', strip(Field)),
     {N, case Type of [] -> "any()"; [_ | T] -> Text(T) end}.
@@ -1286,8 +1300,8 @@ types_in(M) ->
     memory({types, M}, fun() ->
         Dir = memory(dir, fun() -> "." end),
         case M !== self andalso [F || E <- [".ks", ".erl"], F <- [filename:join(Dir, str([atom_to_list(M), E]))], filelib:is_regular(F)] of
-            false -> types_of(memory(own, fun() -> [] end), Dir);
-            [File | _] -> types_of(source(File), Dir);
+            false -> types_of(memory(own, fun() -> [] end), Dir, true);
+            [File | _] -> types_of(source(File), Dir, lists:suffix([$., $k, $s], str(File)));
             [] -> try types_of_beam(M) catch error:_ -> none end
         end
     end).
@@ -1305,11 +1319,18 @@ types_of_beam(M) ->
     {Forms, As} = beam_forms(M),
     Types = #{{N, length(Vars)} => {[V || {var, _, V} <- Vars], T, none} || {attribute, _, K, {N, T, Vars}} <- Forms, K === type orelse K === opaque orelse K === nominal},
     Refined = #{{N, length(Vars)} => {Vars, Base, str(P) === [$t, $r, $u, $e] ? none : {Text, made, P}} || {kylix_type, L} <- As, {N, Vars, Base, P, Text} <- L},
+    IsKs = lists:keymember(kylix_type, 1, As) orelse has_ks_file(Forms),
     #{types => maps:merge(Types, Refined), helper => case [N || {type_helper, [N]} <- As] of [N | _] -> {N, M:module_info(exports)}; [] -> none end, public => lists:append([L || {attribute, _, export_type, L} <- Forms]),
-      records => #{N => [case F of {typed_record_field, F1, T} -> {element(3, element(3, F1)), T}; _ -> {element(3, element(3, F)), "any()"} end || F <- Fields] || {attribute, _, record, {N, Fields}} <- Forms}}.
+      records => #{N => [case F of {typed_record_field, F1, T} -> {element(3, element(3, F1)), T}; _ -> {element(3, element(3, F)), "any()"} end || F <- Fields] || {attribute, _, record, {N, Fields}} <- Forms},
+      is_ks => IsKs}.
+
+-spec has_ks_file([tuple()]) -> boolean().
+has_ks_file([{attribute, _, file, {File, _}} | _]) when is_list(File) -> lists:suffix([$., $k, $s], File);
+has_ks_file([_ | T]) -> has_ks_file(T);
+has_ks_file([]) -> false.
 
 %% The text of a type as a shape. What is not known is one, and so a specification with it is only not checked there.
--spec shape(string() | tuple(), {module() | self, #{atom() => shape()}}) -> shape().
+-spec shape(erlang:string() | tuple(), {module() | self, #{atom() => shape()}}) -> shape().
 shape(T, C) when is_tuple(T) -> shaped(T, C);
 shape(Text, C) ->
     maybe
@@ -1337,6 +1358,8 @@ shaped({type, _, 'fun', [{type, _, product, As}, _]}, _) -> {'fun', length(As)};
 shaped({type, _, F, _}, _) when F === 'fun'; F === function -> {basic, function};
 shaped({type, _, binary, [B, U]}, _) -> {bits, integer_of(B), integer_of(U)};
 shaped({type, _, range, [A, B]}, _) -> {range, integer_of(A), integer_of(B)};
+shaped({remote_type, _, [{atom, _, erlang}, {atom, _, N}, As]}, C) ->
+    builtin(N, [shaped(A, C) || A <- As]);
 shaped({remote_type, _, [{atom, _, M}, {atom, _, N}, As]}, {From, _} = C) ->
     T = {named, M, N, [shaped(A, C) || A <- As]},
     case From !== M andalso types_in(M) of
@@ -1349,8 +1372,10 @@ shaped({K, _, N, As}, {M, _} = C) when K === type; K === user_type ->
     Key = {N, length(As)},
     case M !== erlang andalso types_in(M) of
         #{types := #{Key := _}} -> {named, M, N, Args};
+        #{is_ks := true} when K === type, Key === {string, 0} -> {basic, string};
         _ when K === type -> builtin(N, Args);
         _ when Key === {json, 0} -> {basic, json};
+        _ when Key === {charlist, 0} -> {list, {range, 0, 16#10FFFF}};
         _ ->
             case number_layout(N, As, big) of
                 {uint, Bits, _} -> {range, 0, 1 bsl Bits - 1};
@@ -1381,6 +1406,7 @@ builtin(N, []) ->
         nonempty_list -> {nonempty, any};
         nonempty_maybe_improper_list -> {nonempty, any};
         string -> {list, {range, 0, 16#10FFFF}};
+        charlist -> {list, {range, 0, 16#10FFFF}};
         nonempty_string -> {nonempty, {range, 0, 16#10FFFF}};
         iodata -> {union, [{basic, binary}, {basic, iolist}]};
         timeout -> {union, [{value, infinity}, {basic, non_neg_integer}]};
@@ -1410,6 +1436,7 @@ reach([{named, _, _, Args} = T | Ts], Seen) ->
     {Base, _} = Meaning = meaning(T),
     reach([Base | Args ++ Ts], Seen#{T => Meaning});
 reach([{basic, json} = T | Ts], Seen) -> reach(Ts, Seen#{T => {T, json}});
+reach([{basic, string} = T | Ts], Seen) -> reach(Ts, Seen#{T => {T, string}});
 reach([{unknown, _} = T | Ts], Seen) -> reach(Ts, Seen#{T => {T, none}});
 reach([{record, _, _, _} = T | Ts], Seen) when not is_map_key(T, Seen) ->
     case fields_of(T) of
@@ -1433,7 +1460,7 @@ fields_of({record, M, N, Given}) ->
     end.
 
 %% As it is written, and in one line.
--spec show(shape()) -> string().
+-spec show(shape()) -> erlang:string().
 show(T) -> str(shown(T)).
 
 -spec shown(shape()) -> code().
@@ -1464,7 +1491,7 @@ shown({unknown, Text}) -> Text.
 %% length of a list with another end, is told as not total.
 %% -------------------------------------------------------------------
 
--spec predicate({string(), [element()] | made, place() | string()}, shape(), shape()) -> predicate().
+-spec predicate({erlang:string(), [element()] | made, place() | erlang:string()}, shape(), shape()) -> predicate().
 predicate({Text, made, Code}, Base, _) -> {E, Total} = total(expression_of(Code, {1, 1}), true, Base, {1, 1}), {E, Total, Text};
 predicate({Text, Tokens, At}, Base, T) ->
     get({?MODULE, {making, T}}) === undefined orelse fail(At, "the predicate of ~ts asks for ~ts itself", [show(T), show(T)]),
@@ -1477,7 +1504,7 @@ predicate({Text, Tokens, At}, Base, T) ->
 %% The Erlang of a predicate, with its variable Value.
 -spec written([element()], place()) -> expr().
 written(Tokens, At) ->
-    {Code, _} = walk(level(Tokens, true, code), #{used => [], next => 1, params => [], define => false, functions => #{}, helpers => []}),
+    {Code, _} = walk(level(Tokens, true, code), #{used => [], next => 1, params => [], define => false, functions => #{}, helpers => [], specs => #{}, env => #{}}),
     expression_of(Code, At).
 
 -spec expression_of(code(), place()) -> expr().
@@ -1673,7 +1700,7 @@ kind_of(T, N) ->
         {value, _} -> atom;
         {range, _, _} -> integer;
         {basic, B} when B in [integer, pos_integer, non_neg_integer, neg_integer] -> integer;
-        {basic, B} when B === nonempty_binary; B === json -> binary;
+        {basic, B} when B === nonempty_binary; B === json; B === string -> binary;
         {basic, nonempty_bitstring} -> bitstring;
         {basic, B} when B in [atom, float, number, binary, bitstring, boolean, pid, port, reference, map, tuple, list, function] -> B;
         {basic, iolist} -> list;
@@ -1726,6 +1753,7 @@ tested({basic, N}, X, _, _) ->
         identifier -> {either(bif(is_pid, [X]), either(bif(is_port, [X]), bif(is_reference, [X]))), true, true};
         iolist -> {bif(is_list, [X]), false, true};
         json -> {bif(is_binary, [X]), false, true};
+        string -> {bif(is_binary, [X]), false, true};
         _ when N in [atom, integer, float, number, binary, bitstring, boolean, pid, port, reference, map, tuple, list, function] -> {bif(atom_join(["is_", atom_to_list(N)]), [X]), true, true};
         _ -> {true, false, true}
     end;
@@ -1830,7 +1858,7 @@ size_of({op, _, _, A}) -> size_of(A);
 size_of({call, _, _, _}) -> 1;
 size_of(_) -> 0.
 
--spec code_of(expr()) -> string().
+-spec code_of(expr()) -> erlang:string().
 code_of(E) when is_boolean(E) -> atom_to_list(E);
 code_of(E) -> str(re:replace(erl_pp:expr(E), "\n *", " ", [global, unicode, {return, list}])).
 
@@ -1838,7 +1866,7 @@ code_of(E) -> str(re:replace(erl_pp:expr(E), "\n *", " ", [global, unicode, {ret
 %% '~is T'(V) is a boolean, and '~type T'(V) is true or {Path, #{type, value}}
 %% -------------------------------------------------------------------
 
--spec function_name(is | type | as | to, shape()) -> string().
+-spec function_name(is | type | as | to, shape()) -> erlang:string().
 function_name(K, T) ->
     Name = str(["~", atom_to_list(K), " ", show(T)]),
     str(atom(list_to_atom(length(Name) =< 200 ? Name : str([Name.take(180), "... ", integer_to_list(erlang:phash2(T))])))).
@@ -1854,7 +1882,7 @@ type_functions([F | Used], Made) ->
     {Codes, is_type_function(F) ? Others : [F | Others]};
 type_functions([], _) -> {[], []}.
 
--spec type_function(is | type | as | to, Name :: string(), shape()) -> {code(), Needs :: [term()]}.
+-spec type_function(is | type | as | to, Name :: erlang:string(), shape()) -> {code(), Needs :: [term()]}.
 type_function(is, F, T) ->
     case test(T, {var, 0, 'V'}, any) of
         {E, true, _} when is_boolean(E) -> {[F, "(_) -> ", code_of(E), ".\n"], []};
@@ -1900,7 +1928,7 @@ words(T) ->
         _ -> show(T)
     end.
 
--spec parts_function(shape(), Name :: string(), Wrong :: code()) -> {code(), Needs :: [term()]}.
+-spec parts_function(shape(), Name :: erlang:string(), Wrong :: code()) -> {code(), Needs :: [term()]}.
 parts_function({named, _, _, _} = T, F, Wrong) ->
     case meaning(T) of
         {Base, none} -> {[F, "(V) -> ", function_name(type, Base), "(V).\n"], [{type, Base}]};
@@ -1965,6 +1993,8 @@ parts_function({union, Ts}, F, Wrong) ->
     end;
 parts_function({basic, json}, F, Wrong) ->
     {[F, "(V) when is_binary(V) -> case '~json'(V) of true -> true; _ -> ", Wrong, " end;\n", F, "(V) -> ", Wrong, ".\n"], [json]};
+parts_function({basic, string}, F, Wrong) ->
+    {[F, "(V) when is_binary(V) -> case '~utf8'(V) of true -> true; _ -> ", Wrong, " end;\n", F, "(V) -> ", Wrong, ".\n"], [utf8]};
 parts_function({basic, iolist}, F, Wrong) ->
     {[F, "(V) when is_list(V) -> try iolist_size(V) of _ -> true catch error:_ -> ", Wrong, " end;\n", F, "(V) -> ", Wrong, ".\n"], []};
 parts_function(_, F, _) -> {[F, "(_) -> true.\n"], []}.
@@ -2026,7 +2056,7 @@ known_type(Type, At) ->
 %% JSON for what has parts, and only in '~as T'.
 %% -------------------------------------------------------------------
 
--spec as_function(Name :: string(), shape()) -> {code(), Needs :: [term()]}.
+-spec as_function(Name :: erlang:string(), shape()) -> {code(), Needs :: [term()]}.
 as_function(F, T) ->
     To = function_name(to, T),
     Text = has_parts(T, 20),
@@ -2056,7 +2086,7 @@ conversions({named, M, N, _}) ->
     end);
 conversions(_) -> [].
 
--spec to_function(Name :: string(), shape()) -> {code(), Needs :: [term()]}.
+-spec to_function(Name :: erlang:string(), shape()) -> {code(), Needs :: [term()]}.
 to_function(F, T) ->
     {E, Exact, _} = test(T, {var, 0, 'V'}, any),
     Wrong = wrong(T),
@@ -2077,7 +2107,7 @@ to_function(F, T) ->
     end.
 
 %% What is not of the type yet.
--spec conversion(shape(), Name :: string(), Wrong :: code()) -> {code(), Needs :: [term()]}.
+-spec conversion(shape(), Name :: erlang:string(), Wrong :: code()) -> {code(), Needs :: [term()]}.
 conversion({named, _, _, _} = T, F, Wrong) ->
     {Base, P} = meaning(T),
     To = function_name(to, Base),
@@ -2092,6 +2122,9 @@ conversion({value, A}, F, Wrong) when is_atom(A) ->
 conversion({basic, json}, F, Wrong) ->
     {[F, "(V) when is_binary(V) -> case '~json'(V) of true -> {ok, V}; _ -> ", Wrong, " end;\n",
       F, "(V) -> try {ok, '.to_json'(V)} catch error:_ -> ", Wrong, " end.\n"], [json, {method, to_json, 0, [{N, M} || {N, M, Fs} <- memory(helpers, fun() -> [] end), {to_json, 1} in Fs]}]};
+conversion({basic, string}, F, Wrong) ->
+    {[F, "(V) when is_binary(V) -> case '~utf8'(V) of true -> {ok, V}; _ -> ", Wrong, " end;\n",
+      F, "(V) -> case '~to_binary'(V) of {ok, R} -> {ok, R}; _ -> ", Wrong, " end.\n"], [utf8, to_binary]};
 conversion({K, T} = Whole, F, Wrong) when K === list; K === nonempty ->
     case is_text(Whole) of
         true ->
@@ -2166,7 +2199,7 @@ map_field({value, K}, How, T) ->
     ["{", io_lib:format("~0tp", [K]), ", ", Text, ", ", How, ", fun ", function_name(to, T), "/1, ", described(T), "}"].
 
 %% As each_part/2. The new values are RV1, RV2...
--spec each_to([{Path :: code(), Var :: string(), shape()}], End :: code()) -> code().
+-spec each_to([{Path :: code(), Var :: erlang:string(), shape()}], End :: code()) -> code().
 each_to(Parts, End) ->
     lists:foldr(fun({Path, V, T}, Next) ->
         ["case ", function_name(to, T), "(", V, ") of\n    {ok, R", V, "} -> ", Next, ";\n    {P, W} -> {[", Path, " | P], W} end"]
@@ -2193,7 +2226,7 @@ erlang_type(Form) ->
         _ -> Form
     end.
 
--spec narrow(shape(), expr()) -> none | same | string().
+-spec narrow(shape(), expr()) -> none | same | erlang:string().
 narrow(Base, P) ->
     Parts = conjunction(P),
     Values = [Vs || E <- Parts, Vs <- [values(E)], Vs !== none],
@@ -2261,7 +2294,7 @@ is_true(E, V) -> try erl_eval:expr(E, #{'Value' => V}) of {value, R, _} -> R ===
 
 %% Whether a module may have a type with where. Of the installation, only those of Kylix.
 -spec may_refine(module() | self) -> boolean().
-may_refine(self) -> memory({refines, self}, fun() -> memory(own, fun() -> [] end).any(F -> case type_form(F) of {_, _, _, Base, Where, _} -> Where !== none orelse has_json(Base); _ -> false end) end);
+may_refine(self) -> memory({refines, self}, fun() -> memory(own, fun() -> [] end).any(F -> case type_form(F) of {_, _, _, Base, Where, _} -> Where !== none orelse has_refined_builtin(Base); _ -> false end) end);
 may_refine(M) ->
     memory({refines, M}, fun() ->
         case code:which(M) of
@@ -2274,18 +2307,18 @@ may_refine(M) ->
 %% A specification without a name of such a module is not read.
 -spec may_be_refined([element()]) -> boolean().
 may_be_refined([{atom, _, M}, {':', _}, {atom, _, _} | T]) -> may_refine(M) orelse may_be_refined(T);
-may_be_refined([{atom, _, json}, {group, {'(', _}, [], _} | _]) -> true;
+may_be_refined([{atom, _, N}, {group, {'(', _}, [], _} | _]) when N === json; N === string -> true;
 may_be_refined([{group, _, Inside, _} | T]) -> may_be_refined(Inside) orelse may_be_refined(T);
 may_be_refined([_ | T]) -> may_be_refined(T);
 may_be_refined([]) -> false.
 
-%% json(), that is not of a module.
--spec has_json([element()]) -> boolean().
-has_json([{':', _}, {atom, _, _} | T]) -> has_json(T);
-has_json([{atom, _, json}, {group, {'(', _}, [], _} | _]) -> true;
-has_json([{group, _, Inside, _} | T]) -> has_json(Inside) orelse has_json(T);
-has_json([_ | T]) -> has_json(T);
-has_json([]) -> false.
+%% json() or string(), that is not qualified by a module.
+-spec has_refined_builtin([element()]) -> boolean().
+has_refined_builtin([{':', _}, {atom, _, _} | T]) -> has_refined_builtin(T);
+has_refined_builtin([{atom, _, N}, {group, {'(', _}, [], _} | _]) when N === json; N === string -> true;
+has_refined_builtin([{group, _, Inside, _} | T]) -> has_refined_builtin(Inside) orelse has_refined_builtin(T);
+has_refined_builtin([_ | T]) -> has_refined_builtin(T);
+has_refined_builtin([]) -> false.
 
 %% The arguments and the result of each function whose specification has a type with where: none is one without it.
 -spec contracts([[element()]], Results :: boolean()) -> #{{atom(), arity()} => {[none | shape()], none | shape()}}.
@@ -2295,7 +2328,7 @@ contracts(Forms, Results) ->
 -spec is_spec([element()]) -> none | {spec, element(), [element()]}.
 is_spec(Form) -> case skip(Form) of [{'-', _}, {atom, _, spec} = A | T] -> {spec, A, T}; _ -> none end.
 
--spec contract_of(string(), boolean(), module() | self) -> [{{atom(), arity()}, {[none | shape()], none | shape()}}].
+-spec contract_of(erlang:string(), boolean(), module() | self) -> [{{atom(), arity()}, {[none | shape()], none | shape()}}].
 contract_of(Text, Results, M) ->
     maybe
         {ok, Tokens, _} ?= erl_scan:string(str([Text, "."])),
@@ -2497,7 +2530,7 @@ about_types(Forms, Used) ->
         #{types := Types} = types_in(self),
         {_, Base, _} = map_get({N, length(Vars)}, Types),
         {N, Vars, str(Base), code_of(E), Text}
-    end || F <- Forms, {_, N, Vars, Kept, Where, _} <- [type_form(F)], Where !== none orelse has_json(Kept)],
+    end || F <- Forms, {_, N, Vars, Kept, Where, _} <- [type_form(F)], Where !== none orelse has_refined_builtin(Kept)],
     Reached = maps:keys(reach([T || {K, T} <- Used, K in [is, type, as, to]], #{})),
     Types = lists:usort([{N, length(As)} || {named, self, N, As} <- Reached]),
     Records = lists:usort([N || {record, self, N, _} <- Reached]),
@@ -2922,7 +2955,7 @@ named_call({Names, Exports}, M, F, Name, {group, Open, Args, Close} = G, {_, Whe
     end.
 
 %% The arity that a call with these names is of.
--spec signature_for([{arity(), [{atom(), boolean()}]}], arity(), [tuple()], string(), place()) -> {arity(), [{atom(), boolean()}]}.
+-spec signature_for([{arity(), [{atom(), boolean()}]}], arity(), [tuple()], erlang:string(), place()) -> {arity(), [{atom(), boolean()}]}.
 signature_for([], _, _, F, At) -> fail(At, "the arguments of ~ts have no names here: they are in its -spec, as ~ts(Host :: binary()), or in its first clause with ?=", [F, F]);
 signature_for(Known, P, ByName, F, At) ->
     Given = [N || {_, {_, N, _, _}} <- ByName],
@@ -3209,6 +3242,288 @@ tails([]) -> [].
 strip_end(Es) -> skip(Es.reverse()).reverse().
 
 %% -------------------------------------------------------------------
+%% Static Type Inference and Propagation Engine (#153, #152, #154)
+%%
+%% Builds a conservative static type environment per function clause from:
+%%   1. Local -spec declarations (argument and return types)
+%%   2. Clause head patterns and guards (is_binary, is_list, literals, etc.)
+%%   3. Sequential bindings (Var = Expr) within clause bodies
+%%
+%% Only sound, unambiguous static types are propagated; heterogeneous unions
+%% fall back to 'any'.
+%% -------------------------------------------------------------------
+
+-spec module_specs([[element()]]) -> #{{atom(), arity()} => {[static_type()], static_type()}}.
+module_specs(Forms) ->
+    maps:from_list([Entry || F <- Forms, {spec, _, _} <- [is_spec(F)], Entry <- spec_static(text_of(lists:droplast(F)))]).
+
+-spec spec_static(erlang:string()) -> [{{atom(), arity()}, {[static_type()], static_type()}}].
+spec_static(Text) ->
+    maybe
+        {ok, Tokens, _} ?= erl_scan:string(str([Text, "."])),
+        {ok, {attribute, _, spec, {FA, Clauses}}} ?= erl_parse:parse_form(Tokens),
+        Shapes = [clause_shapes(C, self) || C <- Clauses],
+        Args = [join_static([shape_static(T) || T <- Col]) || Col <- columns([As || {As, _} <- Shapes])],
+        Ret = join_static([shape_static(R) || {_, R} <- Shapes]),
+        [{case FA of {_, F, A} -> {F, A}; _ -> FA end, {Args, Ret}}]
+    else
+        _ -> []
+    end.
+
+-spec shape_static(shape()) -> static_type().
+shape_static(T) -> shape_static(T, 20).
+
+-spec shape_static(shape(), non_neg_integer()) -> static_type().
+shape_static(_, 0) -> any;
+shape_static(T, N) ->
+    case real(T) of
+        {basic, string} -> string;
+        {basic, B} when B in [binary, nonempty_binary, json] -> binary;
+        {basic, B} when B in [integer, pos_integer, non_neg_integer, neg_integer] -> integer;
+        {range, _, _} -> integer;
+        {basic, float} -> float;
+        {basic, boolean} -> boolean;
+        {basic, atom} -> atom;
+        {basic, list} -> list;
+        {basic, iolist} -> list;
+        {basic, map} -> map;
+        {basic, tuple} -> tuple;
+        {list, _} -> list;
+        {nonempty, _} -> list;
+        {map, _} -> map;
+        {tuple, _} -> tuple;
+        {record, _, R, _} -> {record, R};
+        {value, V} when is_boolean(V) -> boolean;
+        {value, V} when is_integer(V) -> integer;
+        {value, []} -> list;
+        {value, V} when is_atom(V) -> atom;
+        {union, Ts} -> join_static([shape_static(S, N - 1) || S <- Ts]);
+        _ -> any
+    end.
+
+-spec join_static([static_type()]) -> static_type().
+join_static([]) -> any;
+join_static(Ts) ->
+    case lists:usort(Ts) of
+        [T] -> T;
+        [binary, string] -> binary;
+        _ -> any
+    end.
+
+-spec base_fun_name(atom()) -> atom().
+base_fun_name(F) ->
+    S = atom_to_list(F),
+    case lists:suffix([$., $b, $o, $d, $y], S) of
+        true -> list_to_atom(lists:sublist(S, length(S) - 5));
+        false -> F
+    end.
+
+-spec walk_function([element()], state()) -> {code(), state()}.
+walk_function(Form, S = #{specs := Specs}) ->
+    {Lead, Rest} = lists:splitwith(fun(E) -> is_space(E) orelse element(1, E) === raw end, Form),
+    case Rest of
+        [{atom, _, F}, {group, {'(', _}, Args, _} | _] ->
+            Arity = count(Args),
+            ArgTypes = case maps:find({F, Arity}, Specs) of
+                {ok, {Ts, _}} -> Ts;
+                error ->
+                    case maps:find({base_fun_name(F), Arity}, Specs) of
+                        {ok, {Ts, _}} -> Ts;
+                        error -> lists:duplicate(Arity, any)
+                    end
+            end,
+            {Code, S1} = walk_clauses(Rest, ArgTypes, S),
+            {[[text(E) || E <- Lead], Code], S1#{env := #{}}};
+        _ -> walk(Form, S)
+    end.
+
+-spec walk_clauses([element()], [static_type()], state()) -> {code(), state()}.
+walk_clauses([], _, S) -> {[], S};
+walk_clauses(Es, ArgTypes, S) ->
+    case lists:splitwith(E -> element(1, E) !== '->', Es) of
+        {Head, [Arrow | T]} ->
+            {Body, Rest} = lists:splitwith(E -> element(1, E) !== ';' andalso element(1, E) !== dot, T),
+            Env = clause_env(Head, ArgTypes, #{}),
+            SHead0 = S#{env := Env},
+            {HeadCode, SHead1} = walk(Head, SHead0),
+            {BodyCode, SBody1} = walk_body(Body, SHead1),
+            case Rest of
+                [Sep | More] ->
+                    {RestCode, SRest} = walk_clauses(More, ArgTypes, SBody1#{env := #{}}),
+                    {[HeadCode, text(Arrow), BodyCode, text(Sep), RestCode], SRest};
+                [] ->
+                    {[HeadCode, text(Arrow), BodyCode], SBody1#{env := #{}}}
+            end;
+        _ -> walk(Es, S)
+    end.
+
+-spec walk_body([element()], state()) -> {code(), state()}.
+walk_body(Body, S) ->
+    walk_body_parts(commas(Body, []), S, []).
+
+-spec walk_body_parts([[element()]], state(), [code()]) -> {code(), state()}.
+walk_body_parts([], S, Acc) -> {lists:join(",", lists:reverse(Acc)), S};
+walk_body_parts([Part | Rest], S, Acc) ->
+    {Code, S1} = walk(Part, S),
+    Env1 = propagate_binding(Part, S1),
+    walk_body_parts(Rest, S1#{env := Env1}, [Code | Acc]).
+
+-spec propagate_binding([element()], state()) -> #{atom() => static_type()}.
+propagate_binding(Part, S = #{env := Env}) ->
+    case split_top_match(Part, []) of
+        {Lhs, Rhs} ->
+            T = infer_expr(Rhs, S),
+            bind_pattern(Lhs, T, Env);
+        none -> Env
+    end.
+
+-spec split_top_match([element()], [element()]) -> none | {[element()], [element()]}.
+split_top_match([{'=', _} | Rhs], Lhs) -> {lists:reverse(Lhs), Rhs};
+split_top_match([E | T], Lhs) -> split_top_match(T, [E | Lhs]);
+split_top_match([], _) -> none.
+
+-spec clause_env([element()], [static_type()], #{atom() => static_type()}) -> #{atom() => static_type()}.
+clause_env(Head, ArgTypes, Env0) ->
+    case skip(Head) of
+        [{atom, _, _}, {group, {'(', _}, Args, _} | After] ->
+            Pats = commas(Args, []),
+            Env1 = case length(Pats) === length(ArgTypes) of
+                true -> lists:foldl(fun({P, T}, E) -> bind_pattern(P, T, E) end, Env0, lists:zip(Pats, ArgTypes));
+                false -> lists:foldl(fun(P, E) -> bind_pattern(P, any, E) end, Env0, Pats)
+            end,
+            case skip(After) of
+                [{'when', _} | Guard] -> guard_env(Guard, Env1);
+                _ -> Env1
+            end;
+        _ -> Env0
+    end.
+
+-spec bind_pattern([element()], static_type(), #{atom() => static_type()}) -> #{atom() => static_type()}.
+bind_pattern(Pat, T, Env) ->
+    case strip(Pat) of
+        [] -> Env;
+        [{var, _, '_'}] -> Env;
+        [{var, _, V}] -> T === any ? Env : Env#{V => T};
+        [{group, {'(', _}, Inside, _}] -> bind_pattern(Inside, T, Env);
+        Es ->
+            case split_top_match(Es, []) of
+                {L, R} ->
+                    Inferred = pattern_type(L, pattern_type(R, T)),
+                    Env1 = bind_pattern(L, Inferred, Env),
+                    bind_pattern(R, Inferred, Env1);
+                none -> Env
+            end
+    end.
+
+-spec pattern_type([element()], static_type()) -> static_type().
+pattern_type(Es, Fallback) ->
+    case strip(Es) of
+        [{string, _, _} | _] -> string;
+        [{sigil_prefix, _, r}, {string, _, _}, {sigil_suffix, _, _}] -> regex;
+        [{sigil_prefix, _, K}, {string, _, _}, {sigil_suffix, _, _}] when K === b; K === 'B' -> binary;
+        [{sigil_prefix, _, K}, {string, _, _}, {sigil_suffix, _, _}] when K === s; K === 'S' -> list;
+        [{group, {'<<', _}, _, _}] -> Fallback === string ? string : binary;
+        [{group, {'[', _}, _, _}] -> Fallback === string ? string : list;
+        [{group, {'{', _}, _, _}] -> tuple;
+        [{'#', _}, {group, {'{', _}, _, _}] -> map;
+        [{'#', _}, {atom, _, R}, {group, {'{', _}, _, _}] -> {record, R};
+        [{integer, _, _}] -> integer;
+        [{float, _, _}] -> float;
+        [{atom, _, B}] when is_boolean(B) -> boolean;
+        [{atom, _, _}] -> atom;
+        _ -> Fallback
+    end.
+
+-spec guard_env([element()], #{atom() => static_type()}) -> #{atom() => static_type()}.
+guard_env(Guard, Env) ->
+    Flat = [E || E <- Guard, not is_space(E)],
+    case lists:any(fun(E) -> element(1, E) in [';', 'orelse', 'or', 'not'] end, Flat) of
+        true -> Env;
+        false ->
+            lists:foldl(fun(Part, Acc) -> guard_term(strip(Part), Acc) end, Env, commas(Guard, []))
+    end.
+
+-spec guard_term([element()], #{atom() => static_type()}) -> #{atom() => static_type()}.
+guard_term([{atom, _, Test}, {group, {'(', _}, Inside, _}], Env) ->
+    case strip(Inside) of
+        [{var, _, V}] ->
+            case guard_test_type(Test) of
+                none -> Env;
+                binary -> maps:get(V, Env, any) === string ? Env : Env#{V => binary};
+                T -> Env#{V => T}
+            end;
+        _ -> Env
+    end;
+guard_term([{atom, _, erlang}, {':', _} | Rest], Env) -> guard_term(Rest, Env);
+guard_term([{group, {'(', _}, Inside, _}], Env) -> guard_env(Inside, Env);
+guard_term(_, Env) -> Env.
+
+-spec guard_test_type(atom()) -> none | static_type().
+guard_test_type(is_binary) -> binary;
+guard_test_type(is_list) -> list;
+guard_test_type(is_map) -> map;
+guard_test_type(is_integer) -> integer;
+guard_test_type(is_float) -> float;
+guard_test_type(is_boolean) -> boolean;
+guard_test_type(is_atom) -> atom;
+guard_test_type(is_tuple) -> tuple;
+guard_test_type(_) -> none.
+
+-spec infer_expr([element()], state()) -> static_type().
+infer_expr(Es, S = #{env := Env, specs := Specs}) ->
+    case strip(Es) of
+        [{var, _, V}] -> maps:get(V, Env, any);
+        [{group, {'(', _}, Inside, _}] -> infer_expr(Inside, S);
+        [{is, _, as, _, _, _, Type}] ->
+            try shape_static(shape(text_of(Type), {self, #{}})) catch _:_ -> any end;
+        [{is, _, _, _, _, _, _}] -> boolean;
+        [{string, _, _} | Rest] ->
+            case Rest of
+                [] -> string;
+                _ -> lists:all(fun(E) -> is_space(E) orelse element(1, E) === string end, Rest) ? string : any
+            end;
+        [{sigil_prefix, _, f}, {string, _, _}, {sigil_suffix, _, _}] -> string;
+        [{sigil_prefix, _, r}, {string, _, _}, {sigil_suffix, _, _}] -> regex;
+        [{sigil_prefix, _, K}, {string, _, _}, {sigil_suffix, _, _}] when K === b; K === 'B' -> binary;
+        [{sigil_prefix, _, K}, {string, _, _}, {sigil_suffix, _, _}] when K === s; K === 'S' -> list;
+        [{integer, _, _}] -> integer;
+        [{float, _, _}] -> float;
+        [{atom, _, B}] when is_boolean(B) -> boolean;
+        [{atom, _, _}] -> atom;
+        [{group, {'<<', _}, _, _}] -> binary;
+        [{group, {'[', _}, _, _}] -> list;
+        [{group, {'{', _}, _, _}] -> tuple;
+        [{'#', _}, {group, {'{', _}, Inside, _}] -> is_set_literal(Inside) ? set : map;
+        [{'#', _}, {atom, _, R}, {group, {'{', _}, _, _}] -> {record, R};
+        [{atom, _, F}, {group, {'(', _}, Args, _}] ->
+            case maps:find({F, count(Args)}, Specs) of
+                {ok, {_, Ret}} -> Ret;
+                error -> any
+            end;
+        [{atom, _, M}, {':', _}, {atom, _, F}, {group, {'(', _}, Args, _}] ->
+            remote_return_type(M, F, count(Args));
+        _ -> any
+    end.
+
+-spec is_set_literal([element()]) -> boolean().
+is_set_literal(Inside) ->
+    case skip(Inside) of
+        [] -> false;
+        _ -> not lists:any(fun(E) -> element(1, E) in ['=>', ':=', '||'] end, Inside)
+    end.
+
+-spec remote_return_type(module(), atom(), arity()) -> static_type().
+remote_return_type(kylix_string, F, _) when F in [upper, lower, capitalize, trim, trim_left, trim_right, replace, replace_first, reverse, pad_left, pad_right, repeat, slice, substring, join, concat, char_at] -> string;
+remote_return_type(kylix_string, F, _) when F in [length, byte_size, grapheme_length, count] -> integer;
+remote_return_type(kylix_string, F, _) when F in [contains, starts_with, ends_with, is_empty, is_blank, matches] -> boolean;
+remote_return_type(kylix_string, F, _) when F in [split, lines, words, chars, graphemes, to_charlist] -> list;
+remote_return_type(erlang, integer_to_binary, _) -> string;
+remote_return_type(erlang, float_to_binary, _) -> string;
+remote_return_type(erlang, atom_to_binary, _) -> string;
+remote_return_type(unicode, characters_to_binary, _) -> string;
+remote_return_type(_, _, _) -> any.
+
+%% -------------------------------------------------------------------
 %% Expressions
 %% -------------------------------------------------------------------
 
@@ -3374,7 +3689,7 @@ adjacent_strings(Es, Acc) ->
         _ -> {lists:reverse(Acc), Es}
     end.
 
--spec regex_literal(string(), code(), string(), place()) -> code().
+-spec regex_literal(erlang:string(), code(), erlang:string(), place()) -> code().
 regex_literal(Value, Source, Suffix, At) ->
     Flags = lists:usort([regex_flag(C, At) || C <- Suffix]),
     Opts = [unicode, ucp | Flags],
@@ -3474,9 +3789,9 @@ after_it(Code, Kind, Es, S = #{params := Params}) ->
                 {_, [{group, {'(', _}, _, _} | _]} -> fail(place(K), "?. is for fields: a function needs a value", []);
                 {Key, _} -> after_it(["'~get'(", Key, ", ", Value, ")"], sugar, T1, use(get, S))
             end;
-        [{'?', _}, {'?', _}, {var, _, X} | _] when Params !== [] ->
-            X in Params ? {Code, Es, S} : default(Kind, Value, tl(tl(T)), S);
-        [{'?', _}, {'?', _} | T1] -> default(Kind, Value, T1, S);
+        [{'?', _} = Q, {'?', _}, {var, _, X} | _] when Params !== [] ->
+            X in Params ? {Code, Es, S} : default(Kind, Value, place(Q), tl(tl(T)), S);
+        [{'?', _} = Q, {'?', _} | T1] -> default(Kind, Value, place(Q), T1, S);
         [{group, {'(', _}, _, _} = G | T1] -> {Args, S1} = group(G, S), after_it([Whole, Args], plain, T1, S1);
         [{'#', _} = H | T0] ->
             {Name, T1} = lists:splitwith(E -> not is_group(E, '{') andalso (is_space(E) orelse element(1, E) in ['?', atom, var, ':']), T0),
@@ -3607,7 +3922,7 @@ field_key_id(Ks) ->
         none -> {other, text_of(Ks)}
     end.
 
--spec text_of([element()]) -> string().
+-spec text_of([element()]) -> erlang:string().
 text_of(Es) -> str([text(E) || E <- Es]).
 
 -spec change_field([element()] | {element(), [[element()]]}, Map :: code(), Hash :: code(), state()) -> {code(), state()}.
@@ -3658,7 +3973,7 @@ pattern_field(Es) ->
         _ -> none
     end.
 
--spec pattern_key_path([element()]) -> none | {path, [{term(), code(), string(), place()}]} | {error, place(), string()}.
+-spec pattern_key_path([element()]) -> none | {path, [{term(), code(), erlang:string(), place()}]} | {error, place(), erlang:string()}.
 pattern_key_path(Key) ->
     case strip(Key) of
         [{D, _} = Dot | _] when D === '.'; D === dot -> {error, place(Dot), "invalid map pattern path"};
@@ -3668,7 +3983,7 @@ pattern_key_path(Key) ->
         _ -> none
     end.
 
--spec parse_pattern_path([element()], element(), [{term(), code(), string(), place()}]) -> none | {path, [{term(), code(), string(), place()}]} | {error, place(), string()}.
+-spec parse_pattern_path([element()], element(), [{term(), code(), erlang:string(), place()}]) -> none | {path, [{term(), code(), erlang:string(), place()}]} | {error, place(), erlang:string()}.
 parse_pattern_path([], D, _) -> {error, place(D), "invalid map pattern path"};
 parse_pattern_path([Seg | Rest], D, Acc) ->
     case key(Seg) of
@@ -3684,7 +3999,7 @@ parse_pattern_path([Seg | Rest], D, Acc) ->
             end
     end.
 
--spec single_static_key([element()]) -> none | {ok, term(), code(), string(), place()}.
+-spec single_static_key([element()]) -> none | {ok, term(), code(), erlang:string(), place()}.
 single_static_key([{atom, _, A} = K]) -> {ok, {atom, A}, text(K), text(K), place(K)};
 single_static_key([{string, _, Str} = K]) -> {ok, {binary, unicode:characters_to_binary(Str)}, utf8_string_one(K), text(K), place(K)};
 single_static_key([{sigil_prefix, _, P} = A, {string, _, Str} = B, {sigil_suffix, _, []} = C]) when P === b; P === 'B' ->
@@ -3733,7 +4048,7 @@ insert_map_fields([F | T], Entries) ->
     end,
     insert_map_fields(T, Entries1).
 
--spec insert_path([{term(), code(), string(), place()}], [element()], [element()], [term()]) -> [term()].
+-spec insert_path([{term(), code(), erlang:string(), place()}], [element()], [element()], [term()]) -> [term()].
 insert_path([{Id, Code, Label, At} | Rest], Space, Val, Entries) ->
     Update = fun(Node) ->
         case Rest of
@@ -3815,7 +4130,7 @@ emit_map_entry({key_node, _, Code, #{label := Label, at := At, space := Space, h
     ValCode = lists:join(" = ", MapPart ++ AliasParts),
     {[[text(E) || E <- Space], Code, " := ", ValCode], S2}.
 
--spec validate_aliases(string(), place(), boolean(), [[element()]]) -> ok.
+-spec validate_aliases(erlang:string(), place(), boolean(), [[element()]]) -> ok.
 validate_aliases(Label, At, MustBeMap, Aliases) ->
     Classified = [{pat_class(strip(A)), strip(A)} || A <- Aliases],
     case MustBeMap of
@@ -3825,7 +4140,7 @@ validate_aliases(Label, At, MustBeMap, Aliases) ->
     end,
     check_alias_pairs(Label, At, Classified).
 
--spec check_alias_pairs(string(), place(), [{term(), [element()]}]) -> ok.
+-spec check_alias_pairs(erlang:string(), place(), [{term(), [element()]}]) -> ok.
 check_alias_pairs(_, _, []) -> ok;
 check_alias_pairs(Label, At, [{C1, P1} | Rest]) ->
     [patterns_compatible(C1, C2) orelse fail(At, "conflicting patterns for ~ts: ~ts and ~ts", [Label, text_of(P1), text_of(P2)]) || {C2, P2} <- Rest],
@@ -3886,12 +4201,12 @@ key({Word, _} = K) -> erl_scan:reserved_word(Word) ? ["'", text(K), "'"] : none;
 key(_) -> none.
 
 %% Value ?? Default, only with the values at its sides. What is not simple is only evaluated when it is needed.
--spec default(plain | sugar | {field, code(), code()} | chain(), code(), [element()], state()) -> {code(), [element()], state()}.
-default(Kind, Value, Es, S) ->
+-spec default(plain | sugar | {field, code(), code()} | chain(), code(), place(), [element()], state()) -> {code(), [element()], state()}.
+default(Kind, Value, {QL, QC}, Es, S) ->
     {Space, T} = lists:splitwith(fun is_space/1, Es),
     {Minus, T1} = case T of [{'-', _} | T0] -> {"-", T0}; _ -> {"", T} end,
     case operand(T1, S) of
-        none -> fail(place(hd(T ++ Es ++ [{'??', {1, 1}}])), "there is no value after ??", []);
+        none -> fail(place(hd(T ++ Es ++ [{'??', {QL, QC + 2}}])), "there is no value after ??", []);
         {Code, Rest, S1} ->
             Value1 = case Kind of {field, Key, Map} -> ["maps:get(", Key, ", ", Map, ", undefined)" | tl(Value)]; _ -> Value end,
             Code1 = [[text(E) || E <- Space], Minus, Code],
@@ -4196,7 +4511,7 @@ test(T) ->
     end.
 
 %% What the types of Erlang have, by name and number of arguments: S is the value, and A and B the arguments.
--spec methods(atom(), non_neg_integer()) -> [{Types :: [atom()], Body :: string()}].
+-spec methods(atom(), non_neg_integer()) -> [{Types :: [atom()], Body :: erlang:string()}].
 methods(map, 1) -> [{[list], "lists:map(A, S)"}, {[map], "maps:map(A, S)"}];
 methods(filter, 1) -> [{[list], "lists:filter(A, S)"}, {[map], "maps:filter(A, S)"}];
 methods(foreach, 1) -> [{[list], "lists:foreach(A, S)"}, {[map], "maps:foreach(A, S)"}];
@@ -4366,7 +4681,7 @@ query(Kind, {group, Open, Inside, _}, S0) ->
             end
     end.
 
--spec item(Order :: none | {code(), [string()]}, Group :: none | code(), code()) -> code().
+-spec item(Order :: none | {code(), [erlang:string()]}, Group :: none | code(), code()) -> code().
 item(Order, Group, V) ->
     V1 = case Group of none -> V; _ -> [${, Group, ", ", V, $}] end,
     case Order of none -> V1; {K, _} -> [${, K, ", ", V1, $}] end.
@@ -4488,7 +4803,7 @@ commas(Es, Acc) ->
         {L, []} -> lists:reverse([L | Acc])
     end.
 
--spec direction([element()]) -> {[element()], string()}.
+-spec direction([element()]) -> {[element()], erlang:string()}.
 direction(Es) ->
     {Space, Rest} = lists:splitwith(fun is_space/1, Es.reverse()),
     case Rest of
@@ -4593,7 +4908,7 @@ pattern([E | T], Equal, Numbers) ->
 %% -------------------------------------------------------------------
 
 %% One binary, made at once. Source is how the text is written, that may have more lines than Value: """.
--spec interpolate(f | h, string(), Source :: string(), place(), state()) -> {code(), state()}.
+-spec interpolate(f | h, erlang:string(), Source :: erlang:string(), place(), state()) -> {code(), state()}.
 interpolate(Sigil, Value, Source, At, S) ->
     Lines = lines(Source),
     Before = case Source of [$", $", $" | _] -> 1; _ -> 0 end,
@@ -4613,7 +4928,7 @@ interpolate(Sigil, Value, Source, At, S) ->
 lines(Text) when is_binary(Text) -> length([1 || <<$\n>> <= Text]);
 lines(Text) -> length([1 || $\n <- str(Text)]).
 
--spec parts(string(), f | h, Same :: boolean(), place(), Acc, state()) -> {Acc, state()} when Acc :: [{text | value, code()}].
+-spec parts(erlang:string(), f | h, Same :: boolean(), place(), Acc, state()) -> {Acc, state()} when Acc :: [{text | value, code()}].
 parts(Text, Sigil, Same, At, Acc, S) ->
     case string:split(Text, "{{") of
         [Rest] -> {lists:reverse([{text, literal(Rest, Same)} || Rest !== []] ++ Acc), S};
@@ -4629,20 +4944,20 @@ parts(Text, Sigil, Same, At, Acc, S) ->
             parts(Rest, Sigil, Same, At, [{value, Code3} | [{text, literal(Before, Same)} || Before !== []] ++ Acc], S4)
     end.
 
--spec literal(string(), Same :: boolean()) -> code().
+-spec literal(erlang:string(), Same :: boolean()) -> code().
 literal(Text, true) ->
     [lists:join("\n", [quote(L) || L <- keep_lines(Text)]), "/utf8"];
 literal(Text, false) -> [quote(Text), "/utf8"].
 
--spec quote(string()) -> code().
+-spec quote(erlang:string()) -> code().
 quote(Text) -> [$", [case C of $" -> "\\\""; $\\ -> "\\\\"; $\n -> "\\n"; $\r -> "\\r"; _ when C < 32; C === 127 -> io_lib:format("\\x{~.16B}", [C]); _ -> C end || C <- Text], $"].
 
--spec keep_lines(string()) -> [string()].
+-spec keep_lines(erlang:string()) -> [erlang:string()].
 keep_lines(Text) ->
     case string:split(Text, "\n") of [Last] -> [Last]; [L, Rest] -> [L ++ [$\n] | keep_lines(Rest)] end.
 
 %% It ends in the first "}}" with which it is complete: {{#{a => #{b => 1}}}}.
--spec expression(string(), Before :: string(), place(), state()) -> {code(), Align :: string(), Format :: string(), Rest :: string(), state()}.
+-spec expression(erlang:string(), Before :: erlang:string(), place(), state()) -> {code(), Align :: erlang:string(), Format :: erlang:string(), Rest :: erlang:string(), state()}.
 expression(Text, Before, At, S) ->
     case string:split(Text, "}}") of
         [_] ->
@@ -4662,7 +4977,7 @@ expression(Text, Before, At, S) ->
     end.
 
 %% a:b alone means nothing in Erlang: it is a value and its format.
--spec complete(string(), place(), state()) -> no | {ok, code(), state()}.
+-spec complete(erlang:string(), place(), state()) -> no | {ok, code(), state()}.
 complete(Text, At, S) ->
     case parse(Text, At, S) of
         {ok, Code, [E], S1} -> is_format(E) ? no : {ok, Code, S1};
@@ -4676,7 +4991,7 @@ is_format({op, _, _, _, B}) -> is_format(B);
 is_format({'case', _, _, Clauses}) -> Clauses.any(({clause, _, _, _, Body}) -> is_format(lists:last(Body)));
 is_format(_) -> false.
 
--spec parse(string(), place(), state()) -> {ok, code(), [erl_parse:abstract_expr()], state()} | {error, code()}.
+-spec parse(erlang:string(), place(), state()) -> {ok, code(), [erl_parse:abstract_expr()], state()} | {error, code()}.
 parse(Text, At, S) ->
     case scan(Text) of
         {ok, Tokens} ->
@@ -4693,14 +5008,14 @@ parse(Text, At, S) ->
         {error, {_, M, Why}} -> {error, M:format_error(Why)}
     end.
 
--spec why(string(), place(), state()) -> code().
+-spec why(erlang:string(), place(), state()) -> code().
 why(Text, At, S) -> case parse(Text, At, S) of {error, Why} -> [" (", Why, ")"]; _ -> "" end.
 
 %% -------------------------------------------------------------------
 %% Formats: {{Value:Format}}
 %% -------------------------------------------------------------------
 
--spec format(string(), code(), state()) -> {code(), state()}.
+-spec format(erlang:string(), code(), state()) -> {code(), state()}.
 format([], Code, S) -> {Code, S};
 format([$p], Code, S) -> {["'~f'(io_lib:format(\"~tp\", [", Code, "]))"], use(f, S)};
 format([$. | Digits], Code, S) -> {["float_to_binary(float(", Code, "), [{decimals, ", lists:droplast(Digits), "}])"], S};
@@ -4713,11 +5028,11 @@ format(Format, Code, S) ->
         _ -> number(Width, Base, Code, S)
     end.
 
--spec number(Width :: string(), char(), code(), state()) -> {code(), state()}.
+-spec number(Width :: erlang:string(), char(), code(), state()) -> {code(), state()}.
 number(Width, Base, Code, S) ->
     {["'~d'(", Code, ", ", case Base of $d -> "10"; $b -> "2"; $X -> "16"; $x -> "-16" end, ", ", Width, ")"], use(d, S)}.
 
--spec align(string(), code(), state()) -> {code(), state()}.
+-spec align(erlang:string(), code(), state()) -> {code(), state()}.
 align([], Code, S) -> {Code, S};
 align([Side | Width], Code, S) -> {["'~a'(", Code, ", ", case Side of $< -> "trailing"; $> -> "leading" end, ", ", Width, ")"], use(a, S)}.
 
@@ -4738,7 +5053,7 @@ is_type_function({K, _}) -> K in [is, type, as, to];
 is_type_function(_) -> false.
 
 %% They take every type: that a module uses one with lists only is not something for Dialyzer to tell.
--spec quiet(string()) -> code().
+-spec quiet(erlang:string()) -> code().
 quiet(Text) ->
     {ok, Ts, _} = erl_scan:string(Text),
     Heads = lists:usort([io_lib:format("~tp/~p", [N, A]) || F <- forms(Ts, []), {ok, {function, _, N, A, _}} <- [erl_parse:parse_form(F)]]),
@@ -4768,6 +5083,13 @@ helper('of') ->
     "'~of'({ok, V}) -> V;\n"
     "'~of'({Path, W}) -> error({badtype, W#{path => Path}}).\n";
 %% The VM of Kylix has it ready. json:decode/3 makes no values here; the numbers are read, for a float may be too big.
+helper(utf8) ->
+    "'~utf8'(B) -> '~utf8'(B, kylix_helper).\n"
+    "'~utf8'(B, M) ->\n"
+    "    case erlang:function_exported(M, is_utf8, 1) of\n"
+    "        true -> M:is_utf8(B);\n"
+    "        false -> unicode:characters_to_binary(B) =:= B\n"
+    "    end.\n";
 helper(json) ->
     "'~json'(B) -> '~json'(B, kylix_helper).\n"
     "'~json'(B, M) ->\n"

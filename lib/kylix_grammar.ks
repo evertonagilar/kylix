@@ -17,17 +17,17 @@
 -export([parse_transform/2, compile/2, load/2, check/1, try_it/3, format/2, error_at/3, explain/3, read_expressions/2, format_error/1]).
 
 %% The label is what errors call it, instead of naming its parts.
--type rule() :: {Name :: atom(), Line :: pos_integer(), Label :: none | string(), expr()}.
--type expr() :: {lit, binary()} | {class, Negated :: boolean(), [range()], Text :: string()} | any | mark | {text | 'not' | 'and' | opt | star | plus, expr()}
+-type rule() :: {Name :: atom(), Line :: pos_integer(), Label :: none | charlist(), expr()}.
+-type expr() :: {lit, binary()} | {class, Negated :: boolean(), [range()], Text :: charlist()} | any | mark | {text | 'not' | 'and' | opt | star | plus, expr()}
     | {ref, atom(), Line :: non_neg_integer()} | {alt, [expr()]} | {seq, [{Variable :: none | atom(), expr()}], Action :: none | [code()]}
     | {own, expr()} | {part, atom()}.                 % only while the code is made
 -type range() :: {From :: char(), To :: char()}.
 %% The rules, as explain/3 needs them.
--type table() :: #{atom() => {none | string(), expr()}}.
+-type table() :: #{atom() => {none | charlist(), expr()}}.
 %% The value of a @ in a grammar: how many bytes there are from there to the end of the text.
 -type mark() :: non_neg_integer().
 %% An error of a parser: expected and found are only in those of parse/2.
--type error() :: #{line := pos_integer(), column := pos_integer(), message := binary(), source := string(), expected => [binary()], found => binary()}.
+-type error() :: #{line := pos_integer(), column := pos_integer(), message := binary(), source := charlist(), expected => [binary()], found => binary()}.
 %% An error of a grammar.
 -type wrong() :: {Line :: pos_integer(), Message :: binary()}.
 %% Forms and expressions, as erl_parse gives them. With the types of that module Dialyzer takes minutes here.
@@ -72,7 +72,7 @@ parse_transform(Forms, _Opts) ->
     end.
 
 %% With the file where each one is: it changes with -include and -file.
--spec grammars([form()], file:filename()) -> [{file:filename(), erl_anno:anno(), grammar | grammar_file, Given :: string() | binary()}].
+-spec grammars([form()], file:filename()) -> [{file:filename(), erl_anno:anno(), grammar | grammar_file, Given :: charlist() | binary()}].
 grammars([{attribute, _, file, {File, _}} | T], _) -> grammars(T, File);
 grammars([{attribute, L, Name, Given} | T], File) when Name in [grammar, grammar_file] -> [{File, L, Name, Given} | grammars(T, File)];
 grammars([_ | T], File) -> grammars(T, File);
@@ -128,7 +128,7 @@ load(Module, Text) ->
     end.
 
 %% An error of a parser, for people: file, line, column, and the line with a mark under the place.
--spec format(file:filename() | string(), error()) -> binary().
+-spec format(file:filename() | charlist(), error()) -> binary().
 format(File, #{line := Line, column := Column, message := Message, source := Source}) ->
     Under = string:slice(Source, 0, Column - 1).map(C -> (C === $\t ? $\t : $\s)),
     ~f"{{File}}:{{Line}}:{{Column}}: {{Message}}\n    {{Source}}\n    {{Under}}^\n".
@@ -145,7 +145,7 @@ error_at(Text, Mark, Message) ->
     #{line => 1 + length(binary:matches(Before, "\n")), column => 1 + length(chars(Own)),
       message => text(Message), source => chars(<<Own/binary, Tail/binary>>)}.
 
--spec format_error(unicode:chardata()) -> string().
+-spec format_error(unicode:chardata()) -> charlist().
 format_error(Why) -> unicode:characters_to_list(Why).
 
 -spec line(erl_anno:location()) -> erl_anno:line().
@@ -160,7 +160,7 @@ to_binary(T) when is_binary(T) -> T;
 to_binary(T) -> text(T).
 
 %% The characters of a text, or its bytes if it is not UTF-8.
--spec chars(binary()) -> string().
+-spec chars(binary()) -> charlist().
 chars(Bin) -> case unicode:characters_to_list(Bin) of L when is_list(L) -> L; _ -> binary_to_list(Bin) end.
 
 %% ===================================================================
@@ -243,7 +243,7 @@ farthest({L, New}, {L, Old}) -> {L, New ++ Old};
 farthest({L1, _} = New, {L2, _}) when L1 < L2 -> New;
 farthest(_, Old) -> Old.
 
--spec next({class, boolean(), [range()], string()}, binary()) -> false | binary().
+-spec next({class, boolean(), [range()], charlist()}, binary()) -> false | binary().
 next({class, Neg, Items, _}, In) ->
     Char = case is_wide(Items) of
         true -> case In of <<C/utf8, R/binary>> -> {C, R}; _ -> false end;
@@ -270,7 +270,7 @@ found(Bin) ->
         Word -> quote(lists:sublist(Word, 30))
     end.
 
--spec quote(binary() | string()) -> iolist().
+-spec quote(binary() | charlist()) -> iolist().
 quote(T) -> io_lib:format("~tp", [is_binary(T) ? chars(T) : T]).
 
 -spec is_word(char()) -> boolean().
@@ -282,7 +282,7 @@ is_word(C) -> C in $a..$z orelse C in $A..$Z orelse C in $0..$9 orelse C === $_.
 %% The functions of this part take the text that remains and its line, and give what they read, and what
 %% remains after it.
 
--spec rules(string(), pos_integer(), [rule()]) -> [rule()].
+-spec rules(charlist(), pos_integer(), [rule()]) -> [rule()].
 rules(S0, L0, Acc ?= []) ->
     case space(S0, L0) of
         {[], _} -> Acc.reverse();
@@ -298,7 +298,7 @@ rules(S0, L0, Acc ?= []) ->
             rules(expect(";", S6, L6), L6, [{Name, L, Label, E} | Acc])
     end.
 
--spec alternatives(string(), pos_integer()) -> {expr(), string(), pos_integer()}.
+-spec alternatives(charlist(), pos_integer()) -> {expr(), charlist(), pos_integer()}.
 alternatives(S0, L0) ->
     {E, S1, L1} = sequence(S0, L0),
     case S1 of
@@ -308,7 +308,7 @@ alternatives(S0, L0) ->
         _ -> {E, S1, L1}
     end.
 
--spec sequence(string(), pos_integer(), [{none | atom(), expr()}]) -> {expr(), string(), pos_integer()}.
+-spec sequence(charlist(), pos_integer(), [{none | atom(), expr()}]) -> {expr(), charlist(), pos_integer()}.
 sequence(S0, L0, Acc ?= []) ->
     case space(S0, L0) of
         {[$=, $> | S1], L} ->
@@ -346,7 +346,7 @@ applied(Items, Name, Count, L) ->
     {seq, Named, [{call, L, {atom, L, Name}, Args}]}.
 
 %% Variable:expression
--spec variable(string()) -> {none | atom(), string()}.
+-spec variable(charlist()) -> {none | atom(), charlist()}.
 variable([C | _] = S) when C in $A..$Z ->
     case identifier(S) of
         {Name, [$: | T]} -> {list_to_atom(Name), T};
@@ -354,7 +354,7 @@ variable([C | _] = S) when C in $A..$Z ->
     end;
 variable(S) -> {none, S}.
 
--spec prefix(string(), pos_integer()) -> {expr(), string(), pos_integer()}.
+-spec prefix(charlist(), pos_integer()) -> {expr(), charlist(), pos_integer()}.
 prefix(S0, L0) ->
     case space(S0, L0) of
         {[$! | S], L} -> {E, S1, L1} = postfix(S, L), {{'not', E}, S1, L1};
@@ -362,7 +362,7 @@ prefix(S0, L0) ->
         {S, L} -> postfix(S, L)
     end.
 
--spec postfix(string(), pos_integer()) -> {expr(), string(), pos_integer()}.
+-spec postfix(charlist(), pos_integer()) -> {expr(), charlist(), pos_integer()}.
 postfix(S0, L0) ->
     {S1, L1} = space(S0, L0),
     {E, S2, L2} = primary(S1, L1),
@@ -373,7 +373,7 @@ postfix(S0, L0) ->
         _ -> {E, S2, L2}
     end.
 
--spec primary(string(), pos_integer()) -> {expr(), string(), pos_integer()}.
+-spec primary(charlist(), pos_integer()) -> {expr(), charlist(), pos_integer()}.
 primary([$( | S], L) -> {E, S1, L1} = alternatives(S, L), {E, expect(")", S1, L1), L1};
 primary([$< | S], L) -> {E, S1, L1} = alternatives(S, L), {{text, E}, expect(">", S1, L1), L1};
 primary([Q | S], L) when Q in [$", $'] -> {Str, S1, L1} = string(S, Q, L), {{lit, text(Str)}, S1, L1};
@@ -388,10 +388,10 @@ primary(S, L) ->
         _ -> {{ref, Name, L}, S1, L}
     end.
 
--spec consumed(string(), string()) -> string().
+-spec consumed(charlist(), charlist()) -> charlist().
 consumed(S, Rest) -> lists:sublist(S, length(S) - length(Rest)).
 
--spec class(string(), pos_integer(), [range()]) -> {[range()], string()}.
+-spec class(charlist(), pos_integer(), [range()]) -> {[range()], charlist()}.
 class([], L, _Acc ?= []) -> throw({L, "[ without ]"});
 class([$\n | _], L, _) -> throw({L, "[ without ]"});
 class([$] | S], L, Acc) -> Acc !== [] orelse throw({L, "[] has no characters"}), {Acc.reverse(), S};
@@ -405,13 +405,13 @@ class(S, L, Acc) ->
         _ -> class(S1, L, [{A, A} | Acc])
     end.
 
--spec string(string(), Quote :: char(), pos_integer(), string()) -> {string(), string(), pos_integer()}.
+-spec string(charlist(), Quote :: char(), pos_integer(), charlist()) -> {charlist(), charlist(), pos_integer()}.
 string([Q | S], Q, L, Acc ?= []) -> {Acc.reverse(), S, L};
 string([], _, L, _) -> throw({L, "a string has no end"});
 string([$\n | _], _, L, _) -> throw({L, "a string has no end"});
 string(S, Q, L, Acc) -> {C, S1} = char(S), string(S1, Q, L, [C | Acc]).
 
--spec char(string()) -> {char(), string()}.
+-spec char(charlist()) -> {char(), charlist()}.
 char([$\\, $n | S]) -> {$\n, S};
 char([$\\, $r | S]) -> {$\r, S};
 char([$\\, $t | S]) -> {$\t, S};
@@ -421,7 +421,7 @@ char([$\\, C | S]) -> {C, S};
 char([C | S]) -> {C, S}.
 
 %% Erlang expressions, up to the first ; / or ) where they are complete: a division needs parentheses.
--spec action(string(), pos_integer(), string()) -> {[code()], string(), pos_integer()}.
+-spec action(charlist(), pos_integer(), charlist()) -> {[code()], charlist(), pos_integer()}.
 action(S, L, Before ?= []) ->
     {Text, Rest} = lists:splitwith(C -> C not in [$;, $/, $)], S),
     Whole = Before ++ Text,
@@ -437,7 +437,7 @@ action(S, L, Before ?= []) ->
     end.
 
 %% {ok, Expressions} | incomplete | {error, Line, Message}
--spec read_expressions(string(), pos_integer()) -> {ok, [code()]} | incomplete | {error, erl_anno:line(), string()}.
+-spec read_expressions(charlist(), pos_integer()) -> {ok, [code()]} | incomplete | {error, erl_anno:line(), charlist()}.
 read_expressions(Text, L) ->
     case erl_scan:string(unicode:characters_to_list([Text, "\n."]), L) of
         {ok, Tokens, _} ->
@@ -450,16 +450,16 @@ read_expressions(Text, L) ->
         {error, _, _} -> incomplete
     end.
 
--spec newlines(string()) -> non_neg_integer().
+-spec newlines(charlist()) -> non_neg_integer().
 newlines(S) -> length([C || C <- S, C === $\n]).
 
--spec space(string(), pos_integer()) -> {string(), pos_integer()}.
+-spec space(charlist(), pos_integer()) -> {charlist(), pos_integer()}.
 space([$\n | S], L) -> space(S, L + 1);
 space([C | S], L) when C in [$\s, $\t, $\r] -> space(S, L);
 space([$% | S], L) -> space(lists:dropwhile(C -> C !== $\n, S), L);
 space(S, L) -> {S, L}.
 
--spec name(string(), pos_integer(), What :: string()) -> {atom(), string()}.
+-spec name(charlist(), pos_integer(), What :: charlist()) -> {atom(), charlist()}.
 name([C | _] = S, _, _) when C in $a..$z; C === $_ -> {Name, S1} = identifier(S), {list_to_atom(Name), S1};
 name([C | _] = S, L, _) when C in $A..$Z ->
     {Name, _} = identifier(S),
@@ -467,11 +467,11 @@ name([C | _] = S, L, _) when C in $A..$Z ->
 name([], L, What) -> throw({L, ["expected ", What, ", found the end"]});
 name([C | _], L, What) -> throw({L, ["expected ", What, ", found ", [C]]}).
 
--spec identifier(string()) -> {string(), string()}.
+-spec identifier(charlist()) -> {charlist(), charlist()}.
 identifier(S) ->
     lists:splitwith(C -> is_word(C), S).
 
--spec expect(string(), string(), pos_integer()) -> string().
+-spec expect(charlist(), charlist(), pos_integer()) -> charlist().
 expect(What, S, L) ->
     W = unicode:characters_to_list(What),
     lists:prefix(W, S) orelse throw({L, ["expected ", What, ", found ", S === [] ? "the end" : [hd(S)]]}),

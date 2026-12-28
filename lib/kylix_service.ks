@@ -34,9 +34,9 @@
 %% file: in {runtime}, that everybody may read. What the service writes there may be anything, if it falls in bad hands.
 -type helper() :: #{file := binary(), args := [binary()], stop := [binary()], writes => [binary()], capabilities => [binary()]}.
 %% Where things are. The tests use another root and another systemctl.
--type system() :: #{root := string(), systemctl := fun(([string()]) -> {integer(), binary()}), program := string()}.
--type problem() :: not_root | no_systemd | {not_ours, string()} | {bad_name, binary()} | {bad_text, binary()}
-    | {file, file:name_all(), file:posix() | badarg | terminated} | {systemctl, [string()], binary()} | {stopped, binary()} | not_installed.
+-type system() :: #{root := unicode:chardata(), systemctl := fun(([unicode:chardata()]) -> {integer(), binary()}), program := unicode:chardata()}.
+-type problem() :: not_root | no_systemd | {not_ours, charlist()} | {bad_name, binary()} | {bad_text, binary()}
+    | {file, file:name_all(), file:posix() | badarg | terminated} | {systemctl, [unicode:chardata()], binary()} | {stopped, binary()} | not_installed.
 
 -spec system() -> system().
 system() ->
@@ -217,7 +217,7 @@ status(Name) ->
 log(Name, Lines) -> element(2, execute("journalctl", ["-u", service(Name), "-n", integer_to_list(Lines), "--no-pager", "-o", "cat"])).
 
 %% The folder of the person, also when the command came by sudo, where HOME is the one of root.
--spec home() -> string().
+-spec home() -> charlist().
 home() ->
     case {os:getenv(~s"SUDO_USER"), os:getenv(~s"HOME", ~s"/")} of
         {false, Home} -> Home;

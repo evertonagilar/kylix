@@ -231,10 +231,10 @@ fresh_vars(K, St) ->
     {[V | Vs], St2}.
 
 %% The names of the official compiler: -f/0-fun-0- is the first fun of f/0, and -f/0-Loop/1-0- one that is called Loop.
--spec fresh_lift_name(string(), state()) -> {atom(), state()}.
+-spec fresh_lift_name(charlist(), state()) -> {atom(), state()}.
 fresh_lift_name(Prefix, St) -> {lift_name(Prefix, St.next_lift, St), St#{next_lift => St.next_lift + 1}}.
 
--spec lift_name(string(), non_neg_integer(), state()) -> atom().
+-spec lift_name(charlist(), non_neg_integer(), state()) -> atom().
 lift_name(Prefix, N, St) ->
     {F, A} = St.function,
     list_to_atom(unicode:characters_to_list(["-", atom_to_list(F), "/", integer_to_list(A), "-", Prefix, "-", integer_to_list(N), "-"])).
@@ -2209,7 +2209,7 @@ call_text({erlang, F, A}) -> io_lib:format("~tw/~w", [F, A]);
 call_text({M, F, A}) -> io_lib:format("~tw:~tw/~w", [M, F, A]);
 call_text({F, A}) -> io_lib:format("~tw/~w", [F, A]).
 
--spec type_text(t()) -> string().
+-spec type_text(t()) -> charlist().
 type_text(T) ->
     Text = unicode:characters_to_list(string:replace(erl_types:t_to_string(T), "\n", "", all)),
     string:length(Text) > 200 ? unicode:characters_to_list([string:slice(Text, 0, 197), "..."]) : Text.
@@ -3084,7 +3084,7 @@ info_of_forms(Forms) ->
       exports => all}.
 
 %% The text of the predicate of a type, that kylix_ks wrote.
--spec predicate(string(), string()) -> none | {form(), string()}.
+-spec predicate(charlist(), charlist()) -> none | {form(), charlist()}.
 predicate(Text, Where) ->
     maybe
         {ok, Tokens, _} ?= erl_scan:string(unicode:characters_to_list([Text, "."])),
@@ -3288,13 +3288,13 @@ builtin(Name, []) ->
         node -> erl_types:t_atom();
         non_neg_integer -> erl_types:t_non_neg_integer();
         nonempty_list -> erl_types:t_nonempty_list();
-        nonempty_string -> erl_types:t_nonempty_string();
+        nonempty_string -> erl_types:t_nonempty_charlist();
         number -> erl_types:t_number();
         pid -> erl_types:t_pid();
         port -> erl_types:t_port();
         pos_integer -> erl_types:t_pos_integer();
         reference -> erl_types:t_reference();
-        string -> erl_types:t_string();
+        string -> erl_types:t_charlist();
         timeout -> erl_types:t_timeout();
         tuple -> erl_types:t_tuple();
         arity -> erl_types:t_byte();

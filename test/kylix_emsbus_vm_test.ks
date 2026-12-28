@@ -6,7 +6,7 @@
 -define(HTTP_PORT, 2301).
 -define(LDAP_PORT, 2389).
 
--spec run([string()]) -> no_return().
+-spec run([charlist()]) -> no_return().
 %% The answer goes to halt only when the VM has ended and its files are gone.
 run([KylixRoot]) ->
     _ = inets:start(),
