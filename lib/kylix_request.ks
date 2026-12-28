@@ -25,7 +25,7 @@ new(Method, Target, Options ?= #{}) ->
         #{session := Data} -> [{"cookie", ["session=", kylix_flash:sign(App.keys, "session", Data.to_json())]}];
         _ -> []
     end,
-    Environ = kylix_flash:environ(atom_to_binary(Method).uppercase(), Target, Type ++ Session ++ (Options?.headers ?? []), Body),
+    Environ = kylix_flash:environ(atom_to_binary(Method).upper(), Target, Type ++ Session ++ (Options?.headers ?? []), Body),
     Req = kylix_flash:received(App, Environ),
     Req#{args := Options?.args ?? #{}, query := kylix_flash:query(Environ."QUERY_STRING")}.
 

@@ -587,7 +587,7 @@ from_json(Text) safecall -> json:decode(Text).
 -spec content_type(request()) -> binary().
 content_type(Req) ->
     [Type | _] = (header("content-type", Req) ?? "").split(";"),
-    Type.trim().lowercase().
+    Type.trim().lower().
 
 -spec query(binary()) -> #{binary() => binary()}.
 query(Text) ->

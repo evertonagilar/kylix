@@ -3839,7 +3839,7 @@ infer_simple_expr(Stripped, S, Env, Specs) ->
         [{string, _, _} | Rest] ->
             case Rest of
                 [] -> string;
-                _ -> lists:all(fun(E) -> is_space(E) orelse element(1, E) === string end, Rest) ? string : any
+                _ -> lists:all(fun(E) -> is_space(E) orelse element(1, E) === string end, Rest) ? string : infer_method_chain(Stripped, S)
             end;
         [{sigil_prefix, _, f}, {string, _, _}, {sigil_suffix, _, _}] -> string;
         [{sigil_prefix, _, r}, {string, _, _}, {sigil_suffix, _, _}] -> regex;
@@ -3861,8 +3861,26 @@ infer_simple_expr(Stripped, S, Env, Specs) ->
             end;
         [{atom, _, M}, {':', _}, {atom, _, F}, {group, {'(', _}, Args, _}] ->
             remote_return_type(M, F, count(Args));
+        _ -> infer_method_chain(Stripped, S)
+    end.
+
+-spec infer_method_chain([element()], state()) -> static_type().
+infer_method_chain(Es, S) ->
+    case lists:reverse(Es) of
+        [{group, {'(', _}, Args, _}, {atom, _, F}, {'.', _} | RevRec] when RevRec !== [] ->
+            RecT = infer_expr(lists:reverse(RevRec), S),
+            method_return_type(F, count(Args), RecT);
         _ -> any
     end.
+
+-spec method_return_type(atom(), arity(), static_type()) -> static_type().
+method_return_type(F, _, _) when F in [upper, lower, capitalize, trim_start, trim_end, substring, replace_all, replace_first, repeat, concat, indent, tail, pad_start, pad_end, normalize, to_binary] -> string;
+method_return_type(F, _, string) when F in [trim, replace, reverse, take, drop] -> string;
+method_return_type(F, _, _) when F in [length, byte_size, grapheme_length, count, to_integer] -> integer;
+method_return_type(to_float, 0, _) -> float;
+method_return_type(F, _, _) when F in [is_empty, is_blank, contains, starts_with, ends_with, equals_ignore_case, matches] -> boolean;
+method_return_type(F, _, _) when F in [split, lines, words, chars, code_points, graphemes, to_charlist] -> list;
+method_return_type(_, _, _) -> any.
 
 -spec is_set_literal([element()]) -> boolean().
 is_set_literal(Inside) ->
@@ -3872,10 +3890,11 @@ is_set_literal(Inside) ->
     end.
 
 -spec remote_return_type(module(), atom(), arity()) -> static_type().
-remote_return_type(kylix_string, F, _) when F in [upper, lower, capitalize, trim, trim_left, trim_right, replace, replace_first, reverse, pad_left, pad_right, repeat, slice, substring, join, concat, char_at] -> string;
-remote_return_type(kylix_string, F, _) when F in [length, byte_size, grapheme_length, count] -> integer;
-remote_return_type(kylix_string, F, _) when F in [contains, starts_with, ends_with, is_empty, is_blank, matches] -> boolean;
-remote_return_type(kylix_string, F, _) when F in [split, lines, words, chars, graphemes, to_charlist] -> list;
+remote_return_type(kylix_string, F, _) when F in [upper, lower, capitalize, trim, trim_start, trim_end, substring, replace, replace_all, replace_first, repeat, concat, indent, reverse, tail, take, drop, pad_start, pad_end, normalize, join, to_binary] -> string;
+remote_return_type(kylix_string, F, _) when F in [length, byte_size, grapheme_length, count, compare_to, to_integer] -> integer;
+remote_return_type(kylix_string, to_float, 1) -> float;
+remote_return_type(kylix_string, F, _) when F in [contains, starts_with, ends_with, is_empty, is_blank, equals_ignore_case, matches] -> boolean;
+remote_return_type(kylix_string, F, _) when F in [split, lines, words, chars, code_points, graphemes, to_charlist] -> list;
 remote_return_type(erlang, integer_to_binary, _) -> string;
 remote_return_type(erlang, float_to_binary, _) -> string;
 remote_return_type(erlang, atom_to_binary, _) -> string;
@@ -4790,6 +4809,7 @@ method(F, Value, Args, At, S = #{functions := Functions, helpers := Helpers}) ->
                 _ -> fail(At, ".~ts() does not take ~w argument~ts, but ~ts", [atom(F), N, [$s || N !== 1], lists:join(" or ", [integer_to_list(K) || K <- Known])])
             end;
         {_, [{_, M}], []} -> {Call(remote(M, F)), S1};
+        {_, [], [{[binary], {kylix_string, Target}}]} -> {Call(remote(kylix_string, Target)), S1};
         {_, _, _} -> {Call(dispatch(F)), use({method, F, N, Ours}, S1)}
     end.
 
@@ -5024,8 +5044,12 @@ method_function(F, N, Ours) ->
     {Native, Tagged} = Own.partition(({T, _}) -> test(T) !== none),
     Clauses = lists:append([[[Head(["#{'__type__' := ", atom(T), "} = S"]), Call(M)], [Head("S"), " when element(1, S) =:= ", atom(T), Call(M)]] || {T, M} <- Tagged])
         ++ [[Head("S"), " when ", test(T), Call(M)] || {T, M} <- Native]
-        ++ [[Head("S"), " when ", lists:join("; ", [test(T) || T <- Left]), " -> ", Body] || {Ts, Body} <- methods(F, N), Left <- [Ts -- [T || {T, _} <- Native]], Left !== []],
+        ++ [[Head("S"), " when ", lists:join("; ", [test(T) || T <- Left]), " -> ", method_body(Body, Args)] || {Ts, Body} <- methods(F, N), Left <- [Ts -- [T || {T, _} <- Native]], Left !== []],
     [lists:join(";\n", Clauses), ".\n"].
+
+-spec method_body(code() | {module(), atom()}, [code()]) -> code().
+method_body({M, F}, Args) -> [remote(M, F), "(", lists:join(", ", ["S" | Args]), ")"];
+method_body(Body, _) -> Body.
 
 -spec test(atom()) -> none | code().
 test(any) -> "true";
@@ -5036,7 +5060,7 @@ test(T) ->
     end.
 
 %% What the types of Erlang have, by name and number of arguments: S is the value, and A and B the arguments.
--spec methods(atom(), non_neg_integer()) -> [{Types :: [atom()], Body :: erlang:string()}].
+-spec methods(atom(), non_neg_integer()) -> [{Types :: [atom()], Body :: code() | {module(), atom()}}].
 methods(map, 1) -> [{[list], "lists:map(A, S)"}, {[map], "maps:map(A, S)"}];
 methods(filter, 1) -> [{[list], "lists:filter(A, S)"}, {[map], "maps:filter(A, S)"}];
 methods(foreach, 1) -> [{[list], "lists:foreach(A, S)"}, {[map], "maps:foreach(A, S)"}];
@@ -5051,27 +5075,42 @@ methods(sort, 1) -> [{[list], "lists:sort(A, S)"}];
 methods(sort_by, 1) -> [{[list], "[V || {_, V} <- lists:keysort(1, [{A(V), V} || V <- S])]"}];
 methods(group_by, 1) -> [{[list], "'~group'([{A(V), V} || V <- S])"}];
 methods(unique, 0) -> [{[list], "lists:uniq(S)"}];
-methods(reverse, 0) -> [{[list], "lists:reverse(S)"}];
+methods(reverse, 0) -> [{[list], "lists:reverse(S)"}, {[binary], {kylix_string, reverse}}];
 methods(min_by, 1) -> [{[list], "'~best'(S, A, min)"}];
 methods(max_by, 1) -> [{[list], "'~best'(S, A, max)"}];
-methods(count, 1) -> [{[list], "length([V || V <- S, A(V)])"}];
+methods(count, 1) -> [{[list], "length([V || V <- S, A(V)])"}, {[binary], {kylix_string, count}}];
 methods(sum, 0) -> [{[list], "lists:sum(S)"}];
 methods(max, 0) -> [{[list], "lists:max(S)"}];
 methods(min, 0) -> [{[list], "lists:min(S)"}];
-methods(first, 0) -> [{[list], "case S of [V | _] -> V; [] -> undefined end"}];
-methods(last, 0) -> [{[list], "case S of [] -> undefined; _ -> lists:last(S) end"}];
+methods(first, 0) -> [{[list], "case S of [V | _] -> V; [] -> undefined end"}, {[binary], {kylix_string, first}}];
+methods(last, 0) -> [{[list], "case S of [] -> undefined; _ -> lists:last(S) end"}, {[binary], {kylix_string, last}}];
 methods(nth, 1) -> [{[list], "lists:nth(A, S)"}];
-methods(take, 1) -> [{[list], "lists:sublist(S, A)"}];
-methods(drop, 1) -> [{[list], "'~drop'(A, S)"}];
+methods(take, 1) -> [{[list], "lists:sublist(S, A)"}, {[binary], {kylix_string, take}}];
+methods(drop, 1) -> [{[list], "'~drop'(A, S)"}, {[binary], {kylix_string, drop}}];
 methods(append, 1) -> [{[list], "S ++ A"}];
 methods(zip, 1) -> [{[list], "lists:zip(S, A)"}];
 methods(enumerate, 0) -> [{[list], "lists:enumerate(S)"}];
 methods(join, 1) -> [{[list], "iolist_to_binary(lists:join('~f'(A), ['~f'(V) || V <- S]))"}];
-methods(contains, 1) -> [{[list], "lists:member(A, S)"}, {[binary], "binary:match(S, A) =/= nomatch"}];
+methods(contains, 1) -> [{[list], "lists:member(A, S)"}, {[binary], {kylix_string, contains}}];
 methods(size, 0) -> [{[list], "length(S)"}, {[map], "map_size(S)"}, {[binary], "byte_size(S)"}, {[tuple], "tuple_size(S)"}];
-methods(length, 0) -> [{[list], "length(S)"}, {[binary], "string:length(S)"}];
-methods(is_empty, 0) -> [{[list], "S =:= []"}, {[map], "map_size(S) =:= 0"}, {[binary], "S =:= <<>>"}];
-methods(trim, 0) -> [{[binary, list], "string:trim(S)"}];
+methods(length, 0) -> [{[list], "length(S)"}, {[binary], {kylix_string, length}}];
+methods(byte_size, 0) -> [{[binary], {kylix_string, byte_size}}];
+methods(grapheme_length, 0) -> [{[binary], {kylix_string, grapheme_length}}];
+methods(graphemes, 0) -> [{[binary], {kylix_string, graphemes}}];
+methods(is_empty, 0) -> [{[list], "S =:= []"}, {[map], "map_size(S) =:= 0"}, {[binary], {kylix_string, is_empty}}];
+methods(is_blank, 0) -> [{[binary], {kylix_string, is_blank}}];
+methods(char_at, 1) -> [{[binary], {kylix_string, char_at}}];
+methods(equals_ignore_case, 1) -> [{[binary], {kylix_string, equals_ignore_case}}];
+methods(compare_to, 1) -> [{[binary], {kylix_string, compare_to}}];
+methods(index_of, 1) -> [{[binary], {kylix_string, index_of}}];
+methods(last_index_of, 1) -> [{[binary], {kylix_string, last_index_of}}];
+methods(matches, 1) -> [{[binary], {kylix_string, matches}}];
+methods(trim, 0) -> [{[binary], {kylix_string, trim}}, {[list], "string:trim(S)"}];
+methods(trim, 1) -> [{[binary], {kylix_string, trim}}];
+methods(trim_start, 0) -> [{[binary], {kylix_string, trim_start}}];
+methods(trim_start, 1) -> [{[binary], {kylix_string, trim_start}}];
+methods(trim_end, 0) -> [{[binary], {kylix_string, trim_end}}];
+methods(trim_end, 1) -> [{[binary], {kylix_string, trim_end}}];
 methods(compact, 0) -> [{[list], "[V || V <- S, V =/= undefined, V =/= null]"}];
 methods(tally, 0) -> [{[list], "lists:foldl(fun(V, M) -> case M of #{V := N} -> M#{V := N + 1}; _ -> M#{V => 1} end end, #{}, S)"}];
 methods(chunk, 1) -> [{[list], "'~chunk'(A, A, S, [])"}];
@@ -5083,19 +5122,39 @@ methods(intersect, 1) -> [{[map], "maps:intersect(A, S)"}];
 methods(diff, 1) -> [{[map], "maps:without(maps:keys(A), S)"}];
 methods(add, 1) -> [{[map], "S#{A => []}"}];
 methods(is_subset, 1) -> [{[map], "map_size(S) =< map_size(A) andalso '~subset'(maps:next(maps:iterator(S)), A)"}];
-methods(uppercase, 0) -> [{[binary, list], "string:uppercase(S)"}];
-methods(lowercase, 0) -> [{[binary, list], "string:lowercase(S)"}];
-%% In a binary these look at the bytes, as binary:match/2 of `in` does: a text that came from outside may not be UTF-8.
-methods(split, 1) -> [{[binary], "binary:split(S, '~f'(A), [global])"}, {[list], "string:split(S, A, all)"}];
-methods(replace, 2) -> [{[binary], "binary:replace(S, '~f'(A), '~f'(B), [global])"}, {[list], "unicode:characters_to_list(string:replace(S, A, B, all))"}];
-methods(starts_with, 1) -> [{[binary], "case '~f'(A) of P -> case S of <<P:(byte_size(P))/binary, _/binary>> -> true; _ -> false end end"}, {[list], "string:prefix(S, A) =/= nomatch"}];
-methods(ends_with, 1) -> [{[binary], "case '~f'(A) of P -> binary:longest_common_suffix([S, P]) =:= byte_size(P) end"}, {[list], "lists:suffix(A, S)"}];
-methods(slice, 1) -> [{[binary, list], "string:slice(S, A)"}];
-methods(slice, 2) -> [{[binary, list], "string:slice(S, A, B)"}];
-methods(to_integer, 0) -> [{[binary], "binary_to_integer(S)"}, {[list], "list_to_integer(S)"}];
-methods(to_float, 0) -> [{[binary], "case string:to_integer(S) of {V, <<>>} -> float(V); _ -> binary_to_float(S) end"}, {[number], "float(S)"}];
+methods(upper, 0) -> [{[binary], {kylix_string, upper}}];
+methods(lower, 0) -> [{[binary], {kylix_string, lower}}];
+methods(capitalize, 0) -> [{[binary], {kylix_string, capitalize}}];
+methods(split, 1) -> [{[binary], {kylix_string, split}}, {[list], "string:split(S, A, all)"}];
+methods(split, 2) -> [{[binary], {kylix_string, split}}];
+methods(lines, 0) -> [{[binary], {kylix_string, lines}}];
+methods(words, 0) -> [{[binary], {kylix_string, words}}];
+methods(indent, 1) -> [{[binary], {kylix_string, indent}}];
+methods(replace, 2) -> [{[binary], {kylix_string, replace}}, {[list], "unicode:characters_to_list(string:replace(S, A, B, all))"}];
+methods(replace_all, 2) -> [{[binary], {kylix_string, replace_all}}];
+methods(replace_first, 2) -> [{[binary], {kylix_string, replace_first}}];
+methods(repeat, 1) -> [{[binary], {kylix_string, repeat}}];
+methods(concat, 1) -> [{[binary], {kylix_string, concat}}];
+methods(starts_with, 1) -> [{[binary], {kylix_string, starts_with}}, {[list], "string:prefix(S, A) =/= nomatch"}];
+methods(ends_with, 1) -> [{[binary], {kylix_string, ends_with}}, {[list], "lists:suffix(A, S)"}];
+methods(substring, 1) -> [{[binary], {kylix_string, substring}}];
+methods(substring, 2) -> [{[binary], {kylix_string, substring}}];
+methods(tail, 0) -> [{[binary], {kylix_string, tail}}];
+methods(pad_start, 1) -> [{[binary], {kylix_string, pad_start}}];
+methods(pad_start, 2) -> [{[binary], {kylix_string, pad_start}}];
+methods(pad_end, 1) -> [{[binary], {kylix_string, pad_end}}];
+methods(pad_end, 2) -> [{[binary], {kylix_string, pad_end}}];
+methods(normalize, 0) -> [{[binary], {kylix_string, normalize}}];
+methods(normalize, 1) -> [{[binary], {kylix_string, normalize}}];
+methods(chars, 0) -> [{[binary], {kylix_string, chars}}];
+methods(code_points, 0) -> [{[binary], {kylix_string, code_points}}];
+methods(to_charlist, 0) -> [{[binary], {kylix_string, to_charlist}}];
+methods(to_integer, 0) -> [{[binary], {kylix_string, to_integer}}, {[list], "list_to_integer(S)"}];
+methods(to_float, 0) -> [{[binary], {kylix_string, to_float}}, {[number], "float(S)"}];
 methods(to_binary, 0) -> [{[binary, number, atom, list], "'~f'(S)"}];
-methods(to_list, 0) -> [{[map], "maps:to_list(S)"}, {[binary], "unicode:characters_to_list(S)"}, {[tuple], "tuple_to_list(S)"}];
+methods(to_atom, 0) -> [{[binary], {kylix_string, to_atom}}];
+methods(to_existing_atom, 0) -> [{[binary], {kylix_string, to_existing_atom}}];
+methods(to_list, 0) -> [{[map], "maps:to_list(S)"}, {[tuple], "tuple_to_list(S)"}];
 methods(to_map, 0) -> [{[list], "maps:from_list(S)"}];
 methods(to_set, 0) -> [{[list], "#{V => [] || V <- S}"}];
 methods(is_even, 0) -> [{[integer], "S rem 2 =:= 0"}];
