@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">Kylix corporate K — geometric monogram study</title>
+  <desc id="desc">A bold charcoal K with a crimson rising upper arm, framed by independent asymmetric angular charcoal sections. Transparent background. Provisional vector reconstruction of concept three, not a pixel-perfect trace of the original generated raster.</desc>
+  <!-- Brand tokens: crimson #A91B32, charcoal #24282C. No raster, gradients or external resources. -->
+  <g fill="#24282C">
+    <!-- Upper-left angular frame: deliberately open, not a closed shield -->
+    <path d="M119 310 Q119 278 146 260 L439 62 Q451 54 463 62 L565 123 L246 341 Q229 353 229 371 L229 665 L119 755 Z"/>
+    <!-- Inner-left lower fold and triangular negative space -->
+    <path d="M259 410 L374 331 L374 677 L573 873 L516 922 Q503 932 490 923 L176 772 L259 707 Z"/>
+    <!-- Central K: powerful straight vertical spine and lower diagonal -->
+    <path d="M373 389 L476 318 L476 614 L693 810 L609 890 L476 768 L476 900 L373 846 Z"/>
+    <!-- Main descending stroke: a broad independent geometric arm -->
+    <path d="M478 478 L570 478 Q588 478 604 496 L812 715 L731 801 L506 566 L478 566 Z"/>
+    <!-- Right-hand outer frame detached from the monogram -->
+    <path d="M848 363 L941 286 L941 740 Q941 760 925 773 L870 818 L848 796 Z"/>
+  </g>
+  <!-- Crimson ascending arm is the signature detail -->
+  <path fill="#A91B32" d="M476 432 L677 237 Q694 220 720 220 L931 220 L709 429 Q697 441 677 441 L476 441 Z"/>
+</svg>
