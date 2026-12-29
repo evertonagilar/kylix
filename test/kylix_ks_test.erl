@@ -289,6 +289,15 @@ values() -> [
         {[<<"n1">>], [<<"n2">>]}},
     {"begin put(ex155, 0), R = exists (from X in [1, 2, 3, 4] where begin put(ex155, get(ex155) + 1), X === 2 end), {R, get(ex155)} end",
         {true, 2}},
+    %% Kylix Query Stage 3 (#155): GROUP BY ... INTO, HAVING, and Group aggregation API
+    {"#{from P in People group by P.age}", #{1 => [#{name => <<"d">>, age => 1}], 2 => [#{name => <<"a">>, age => 2}, #{name => <<"b">>, age => 2}], 3 => [#{name => <<"c">>, age => 3}]}},
+    {"#{from P in People group by P.age into G select G.count()}", #{1 => 1, 2 => 2, 3 => 1}},
+    {"#{from P in People group by P.age into G having G.count() > 1 select G.count()}", #{2 => 2}},
+    {"begin Cs = [#{node => \"n1\", cpu => 2}, #{node => \"n1\", cpu => 5}, #{node => \"n2\", cpu => 10}, #{node => \"n3\", cpu => 1}], "
+     "[from C in Cs group by C.node into G having G.sum(X -> X.cpu) >= 7 order by G.sum(X -> X.cpu) desc select #{node => G.key(), cpu => G.sum(X -> X.cpu), cnt => G.count(), avg => G.avg(X -> X.cpu), min => G.min(X -> X.cpu), max => G.max(X -> X.cpu), first => G.first().cpu, last => G.last().cpu, any5 => G.any(X -> X.cpu === 5), all_pos => G.all(X -> X.cpu > 0)}] end",
+        [#{node => <<"n2">>, cpu => 10, cnt => 1, avg => 10.0, min => 10, max => 10, first => 10, last => 10, any5 => false, all_pos => true},
+         #{node => <<"n1">>, cpu => 7, cnt => 2, avg => 3.5, min => 2, max => 5, first => 2, last => 5, any5 => true, all_pos => true}]},
+    {"#{from P in People group by P.age, P.name into G select G.count()}", #{{1, <<"d">>} => 1, {2, <<"a">>} => 1, {2, <<"b">>} => 1, {3, <<"c">>} => 1}},
     {"{<<\"a\" \"b\">>, <<\"a\"\n \"é\"/utf8>>, <<1, \"x\" \"y\", 2>>}", {<<"ab">>, <<"aé"/utf8>>, <<1, "xy", 2>>}},
     %% What is not a sugar
     {"{\"~f{{a}}\", $~, '~f\"', \"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {<<"~f{{a}}">>, $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", <<"User.name">>}},

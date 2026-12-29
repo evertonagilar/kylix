@@ -5444,8 +5444,8 @@ methods(filter, 1) -> [{[list], "lists:filter(A, S)"}, {[map], "maps:filter(A, S
 methods(foreach, 1) -> [{[list], "lists:foreach(A, S)"}, {[map], "maps:foreach(A, S)"}];
 methods(fold, 2) -> [{[list], "lists:foldl(B, A, S)"}, {[map], "maps:fold(B, A, S)"}];
 methods(flatmap, 1) -> [{[list], "lists:flatmap(A, S)"}];
-methods(any, 1) -> [{[list], "lists:any(A, S)"}, {[binary], "'~any'(A, S)"}];
-methods(all, 1) -> [{[list], "lists:all(A, S)"}, {[binary], "not '~any'(fun(C) -> not A(C) end, S)"}];
+methods(any, 1) -> [{[list], "lists:any(A, S)"}, {[binary], "'~any'(A, S)"}, {[map], "lists:any(A, map_get(items, S))"}];
+methods(all, 1) -> [{[list], "lists:all(A, S)"}, {[binary], "not '~any'(fun(C) -> not A(C) end, S)"}, {[map], "lists:all(A, map_get(items, S))"}];
 methods(find, 1) -> [{[list], "case lists:search(A, S) of {value, V} -> V; false -> undefined end"}];
 methods(partition, 1) -> [{[list], "lists:partition(A, S)"}];
 methods(sort, 0) -> [{[list], "lists:sort(S)"}];
@@ -5456,12 +5456,20 @@ methods(unique, 0) -> [{[list], "lists:uniq(S)"}];
 methods(reverse, 0) -> [{[list], "lists:reverse(S)"}, {[binary], {kylix_string, reverse}}];
 methods(min_by, 1) -> [{[list], "'~best'(S, A, min)"}];
 methods(max_by, 1) -> [{[list], "'~best'(S, A, max)"}];
-methods(count, 1) -> [{[list], "length([V || V <- S, A(V)])"}, {[binary], {kylix_string, count}}];
-methods(sum, 0) -> [{[list], "lists:sum(S)"}];
-methods(max, 0) -> [{[list], "lists:max(S)"}];
-methods(min, 0) -> [{[list], "lists:min(S)"}];
-methods(first, 0) -> [{[list], "case S of [V | _] -> V; [] -> undefined end"}, {[binary], {kylix_string, first}}];
-methods(last, 0) -> [{[list], "case S of [] -> undefined; _ -> lists:last(S) end"}, {[binary], {kylix_string, last}}];
+methods(count, 0) -> [{[map], "length(map_get(items, S))"}];
+methods(count, 1) -> [{[list], "length([V || V <- S, A(V)])"}, {[binary], {kylix_string, count}}, {[map], "length([V || V <- map_get(items, S), A(V)])"}];
+methods(key, 0) -> [{[map], "map_get(key, S)"}];
+methods(items, 0) -> [{[map], "map_get(items, S)"}];
+methods(sum, 0) -> [{[list], "lists:sum(S)"}, {[map], "lists:sum(map_get(items, S))"}];
+methods(sum, 1) -> [{[map], "lists:sum([A(V) || V <- map_get(items, S)])"}];
+methods(avg, 0) -> [{[list], "(lists:sum(S) / length(S))"}, {[map], "(lists:sum(map_get(items, S)) / length(map_get(items, S)))"}];
+methods(avg, 1) -> [{[map], "begin Vs@g = [A(V) || V <- map_get(items, S)], lists:sum(Vs@g) / length(Vs@g) end"}];
+methods(max, 0) -> [{[list], "lists:max(S)"}, {[map], "lists:max(map_get(items, S))"}];
+methods(max, 1) -> [{[map], "lists:max([A(V) || V <- map_get(items, S)])"}];
+methods(min, 0) -> [{[list], "lists:min(S)"}, {[map], "lists:min(map_get(items, S))"}];
+methods(min, 1) -> [{[map], "lists:min([A(V) || V <- map_get(items, S)])"}];
+methods(first, 0) -> [{[list], "case S of [V | _] -> V; [] -> undefined end"}, {[binary], {kylix_string, first}}, {[map], "case map_get(items, S) of [V | _] -> V; [] -> undefined end"}];
+methods(last, 0) -> [{[list], "case S of [] -> undefined; _ -> lists:last(S) end"}, {[binary], {kylix_string, last}}, {[map], "case map_get(items, S) of [] -> undefined; L -> lists:last(L) end"}];
 methods(nth, 1) -> [{[list], "lists:nth(A, S)"}];
 methods(take, 1) -> [{[list], "lists:sublist(S, A)"}, {[binary], {kylix_string, take}}];
 methods(drop, 1) -> [{[list], "'~drop'(A, S)"}, {[binary], {kylix_string, drop}}];
@@ -5567,7 +5575,7 @@ methods(_, _) -> [].
 %% lines. In one line, V goes to the front, as anyone would write it.
 %% -------------------------------------------------------------------
 
--define(WORDS, [from, in, where, 'let', orderby, groupby, limit, offset, select, by, join, left_join, right_join, full_join, cross_join, on]).
+-define(WORDS, [from, in, where, 'let', orderby, groupby, into, having, limit, offset, select, by, join, left_join, right_join, full_join, cross_join, on]).
 
 %% Two values together mean nothing in Erlang.
 -spec query([element()]) -> boolean().
@@ -5593,10 +5601,93 @@ query_exists({group, Open, Inside, _}, S0) ->
     {Found, S2} = variable(S1),
     {["'~exists'(fun(", Found, ") -> [", Found, "() || ", lists:join(",", Parts), "] end)"], use(exists, S2)}.
 -spec query(list | binary | map, element(), state()) -> {code(), state()}.
-query(Kind, {group, Open, Inside, _}, S0) ->
+query(Kind, {group, Open, Inside, _} = G, S0) ->
     At = place(Open),
     {Space, [_ | T]} = lists:splitwith(fun is_space/1, Inside),
     Clauses = sources(clauses(T, from, place(hd(skip(Inside))), [], false)),
+    HasIntoOrHaving = lists:any(fun(C) -> element(1, C) in [into, having] end, Clauses),
+    HasGroupBy = lists:any(fun(C) -> element(1, C) === groupby end, Clauses),
+    HasSelect = lists:any(fun(C) -> element(1, C) === select end, Clauses),
+    case HasGroupBy andalso (HasIntoOrHaving orelse not HasSelect) of
+        true -> query_grouped(Kind, At, Clauses, S0);
+        false ->
+            HasIntoOrHaving andalso fail(At, "into/having requires group by", []),
+            query_plain(Kind, G, Space, Clauses, S0)
+    end.
+
+-spec query_grouped(list | binary | map, place(), [part()], state()) -> {code(), state()}.
+query_grouped(binary, At, _, _) -> fail(At, "group by does not make a binary", []);
+query_grouped(Kind, At, Clauses, S0) ->
+    {Pre, [{groupby, GAt, GEs} | AfterGroup]} = lists:splitwith(fun(C) -> element(1, C) !== groupby end, Clauses),
+    something(GEs, groupby, GAt),
+    {GroupVar, Post} = case AfterGroup of
+        [{into, IntoAt, IntoEs} | Rest] ->
+            case strip(IntoEs) of
+                [{var, _, VName}] -> {atom_to_list(VName), Rest};
+                _ -> fail(IntoAt, "into needs a variable name: group by Key into Group", [])
+            end;
+        _ -> {none, AfterGroup}
+    end,
+    {PreParts, PreQ, S1} = qualifiers(Pre, #{order => none, group => none, take => none, select => none, by => none, distinct => false, vars => []}, [], S0),
+    KeyExprs = commas(GEs, []),
+    {KeyCodes, S2} = lists:mapfoldl(fun walk/2, S1, KeyExprs),
+    KeyTuple = case KeyCodes of
+        [OneK] -> OneK;
+        _ -> ["{", lists:join(", ", KeyCodes), "}"]
+    end,
+    RowVars = map_get(vars, PreQ),
+    RowExpr = case RowVars of
+        [] -> "ok";
+        [OneV] -> atom_to_list(OneV);
+        _ -> ["{", lists:join(", ", [atom_to_list(V) || V <- RowVars]), "}"]
+    end,
+    {GVar, S3} = case GroupVar of none -> variable(S2); _ -> {GroupVar, S2} end,
+    {KVar, S4} = variable(S3),
+    {IVar, S5} = variable(S4),
+    GroupsGen = [GVar, " <- [#{'__type__' => kylix_group, key => ", KVar, ", items => ", IVar, "} || {", KVar, ", ", IVar, "} <- '~group_list'([{", KeyTuple, ", ", RowExpr, "} || ", lists:join(",", PreParts), "])]"],
+    %% Post-group clauses operate only on the group variable (not raw row bindings).
+    GEnv = case GroupVar of none -> #{}; _ -> #{list_to_atom(GroupVar) => map} end,
+    {PostParts, PostQ, S6} = qualifiers(Post, #{order => none, group => none, take => none, select => none, by => none, distinct => false, vars => []}, [GroupsGen], use(group_list, S5#{env := GEnv})),
+    #{order := Order, take := Take, select := Select, by := By, distinct := Distinct} = PostQ,
+    Kind === list andalso Select === none andalso fail(At, "list query with group by needs select", []),
+    {Give, S7} = Order === none andalso not Distinct andalso Take !== none ? variable(S6) : {"", S6},
+    {Wrap, S8} = lists:foldl(fun
+        ({_, none}, Acc) -> Acc;
+        ({distinct, false}, Acc) -> Acc;
+        ({distinct, true}, {W, X}) -> {["'~distinct'(" | W], use(distinct, X)};
+        ({order, {_, Dirs}}, {W, X}) -> {["'~order'(", case lists:usort(Dirs) of [D] -> D; _ -> ["[", lists:join(", ", Dirs), "]"] end, ", " | W], use(order, X)};
+        ({take, {Offset, Limit}}, {W, X}) when Order === none, not Distinct, Limit !== "infinity" ->
+            {["'~limit'(", Offset, ", ", Limit, ", fun(", Give, ") -> " | W], use(limit, use(take, X))};
+        ({take, {Offset, Limit}}, {W, X}) -> {["'~take'(", Offset, ", ", Limit, ", " | W], use(take, X)}
+    end, {"", S7}, [{order, Order}, {distinct, Distinct}, {take, Take}]),
+    Ends = Order === none andalso not Distinct andalso is_tuple(Take) andalso element(2, Take) !== "infinity",
+    Closing = [[")" || Order !== none], [")" || Distinct], [Ends ? " end)" : ")" || Take !== none]],
+    Item = fun(V) -> (Ends ? [Give, "(", item(Order, none, V), ")"] : item(Order, none, V)) end,
+    Quals = lists:join(",", PostParts),
+    case {Kind, Select, By} of
+        {map, none, none} ->
+            {["#{map_get(key, ", GVar, ") => map_get(items, ", GVar, ") || ", Quals, "}"], S8#{env := map_get(env, S0)}};
+        {map, {_, SelEs}, none} ->
+            {SelCode, S9} = inside(SelEs, S8),
+            case Wrap of
+                "" -> {["#{map_get(key, ", GVar, ") => ", SelCode, " || ", Quals, "}"], S9#{env := map_get(env, S0)}};
+                _ -> {["maps:from_list(", Wrap, "[", Item(["{map_get(key, ", GVar, "), ", SelCode, "}"]), " || ", Quals, "]", Closing, ")"], S9#{env := map_get(env, S0)}}
+            end;
+        {map, {_, SelEs}, {_, ByEs}} ->
+            {KCode, S9} = inside(ByEs, S8),
+            {VCode, S10} = inside(SelEs, S9),
+            case Wrap of
+                "" -> {["#{", KCode, " => ", VCode, " || ", Quals, "}"], S10#{env := map_get(env, S0)}};
+                _ -> {["maps:from_list(", Wrap, "[", Item(["{", KCode, ", ", VCode, "}"]), " || ", Quals, "]", Closing, ")"], S10#{env := map_get(env, S0)}}
+            end;
+        {list, {_, SelEs}, none} ->
+            {SelCode, S9} = inside(SelEs, S8),
+            {[Wrap, "[", Item(SelCode), " || ", Quals, "]", Closing], S9#{env := map_get(env, S0)}}
+    end.
+
+-spec query_plain(list | binary | map, element(), [element()], [part()], state()) -> {code(), state()}.
+query_plain(Kind, {group, Open, Inside, _}, Space, Clauses, S0) ->
+    At = place(Open),
     Lines = lines([text(E) || E <- Inside]),
     {Parts, Q, S2} = qualifiers(Clauses, #{order => none, group => none, take => none, select => none, by => none, distinct => false, vars => []}, [], S0),
     #{order := Order, group := Group, take := Take, select := Select, by := By, distinct := Distinct} = Q,
@@ -5877,6 +5968,7 @@ qualifiers([{join, JKind, At, Pattern, From, Cond} | T], Q, Acc, S) when JKind =
     Vars1 = LVars ++ [V || V <- RVars, not lists:member(V, LVars)],
     qualifiers(T, Q#{vars := Vars1}, [JoinQual], use(HelperAtom, S3#{env := EnvR}));
 qualifiers([{where, At, Es} | T], Q, Acc, S) -> something(Es, where, At), {Code, S1} = walk(Es, S), qualifiers(T, Q, [Code | Acc], S1);
+qualifiers([{having, At, Es} | T], Q, Acc, S) -> something(Es, having, At), {Code, S1} = walk(Es, S), qualifiers(T, Q, [Code | Acc], S1);
 qualifiers([{'let', At, Es} | T], Q, Acc, S) ->
     {Space, Rest} = lists:splitwith(fun is_space/1, Es),
     case Rest of
@@ -6392,6 +6484,12 @@ helper(group) ->
     "'~group'(L) -> '~group'(lists:reverse(L), #{}).\n"
     "'~group'([{K, V} | T], M) -> case M of #{K := Vs} -> '~group'(T, M#{K := [V | Vs]}); _ -> '~group'(T, M#{K => [V]}) end;\n"
     "'~group'([], M) -> M.\n";
+helper(group_list) ->
+    "'~group_list'(L) ->\n"
+    "    {Order, Map} = lists:foldl(fun({K, V}, {Ord, M}) ->\n"
+    "        case M of #{K := Vs} -> {Ord, M#{K := [V | Vs]}}; _ -> {[K | Ord], M#{K => [V]}} end\n"
+    "    end, {[], #{}}, L),\n"
+    "    [{K, lists:reverse(map_get(K, Map))} || K <- lists:reverse(Order)].\n";
 helper(distinct) ->
     "'~distinct'(L) -> '~distinct'(L, #{}, []).\n"
     "'~distinct'([H | T], Seen, Acc) -> case Seen of #{H := _} -> '~distinct'(T, Seen, Acc); _ -> '~distinct'(T, Seen#{H => []}, [H | Acc]) end;\n"
