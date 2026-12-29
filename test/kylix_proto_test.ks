@@ -35,10 +35,10 @@
 -spec run() -> no_return().
 run() ->
     Tests = [
-        {~"the bytes", fun bytes/0}, {~"only the fields that are asked for", fun fields/0}, {~"a whole proto in every kind of pattern", fun wholes/0},
-        {~"every type, and its limits", fun types/0}, {~"what does not fit is an error", fun refused/0}, {~"size, bits and fields", fun info/0},
-        {~"an ordinary record", fun record/0}, {~"protos of another module", fun others/0}, {~"mistakes", fun mistakes/0}, {~"the lines of the source", fun lines/0},
-        {~"300 random protos, against another encoder", fun random/0}],
+        {"the bytes", fun bytes/0}, {"only the fields that are asked for", fun fields/0}, {"a whole proto in every kind of pattern", fun wholes/0},
+        {"every type, and its limits", fun types/0}, {"what does not fit is an error", fun refused/0}, {"size, bits and fields", fun info/0},
+        {"an ordinary record", fun record/0}, {"protos of another module", fun others/0}, {"mistakes", fun mistakes/0}, {"the lines of the source", fun lines/0},
+        {"300 random protos, against another encoder", fun random/0}],
     Failed = [Name || {Name, F} <- Tests, not passed(Name, F)],
     io:format("proto: ~b of ~b passed~n", [length(Tests) - length(Failed), length(Tests)]),
     halt(Failed === [] ? 0 : 1).
@@ -67,7 +67,7 @@ bytes() ->
 fields() ->
     Reply = <<7:16, 16#8183:16, 1:16, 2:16, 0:32, "more">>,
     <<#dns_header{id = Id, flags = #dns_flags{qr = 1, rcode = Code}, ancount = 2}/proto, Rest/binary>> = Reply,
-    {7, 3, ~"more"} = {Id, Code, Rest},
+    {7, 3, "more"} = {Id, Code, Rest},
     <<#dns_header{flags = Flags}/proto, _/binary>> = Reply,
     #dns_flags{qr = 1, rd = 1, ra = 1, rcode = 3} = Flags,
     <<_:dns_header/proto, "more">> = Reply,
@@ -76,7 +76,7 @@ fields() ->
     <<#http2_header{stream_id = 3}/proto>> = <<5:24, 0, 0, 1:1, 3:31>>,
     %% The length comes before the payload, in the same pattern
     <<H:http2_header/proto, Payload:(H#http2_header.length)/binary, Next/binary>> = <<3:24, 0, 0, 1:32, "abcdef">>,
-    {~"abc", ~"def"} = {Payload, Next},
+    {"abc", "def"} = {Payload, Next},
     ok.
 
 kind(<<#http2_header{type = 0}/proto>>) -> data;
@@ -87,7 +87,7 @@ kind(_) -> short.
 wholes() ->
     B = <<1, 0, 0, 3, 232, 2>>,
     P = #packet{id = 1000, flags = 2},
-    {P, ~"x"} = head(<<B/binary, "x">>),
+    {P, "x"} = head(<<B/binary, "x">>),
     low = head(<<1, 0, 0, 0, 1, 2>>),
     P = case B of <<A:packet/proto>> when A#packet.version === 2 -> {A, two}; <<C:packet/proto>> -> C end,
     F = fun Again(<<D:packet/proto, T/binary>>) -> [D | Again(T)]; Again(<<>>) -> [] end,
@@ -157,7 +157,7 @@ info() ->
 record() ->
     P = #packet{id = 1}, {packet, 1, 1, 0} = P,
     true = is_record(P, packet), [version, id, flags] = record_info(fields, packet), Q = P#packet{id = 2}, {1, 2} = {P#packet.id, Q#packet.id},
-    F = #frame{header = #http2_header{length = 1, type = 0, stream_id = 1}, payload = ~"a"}, 1 = (F#frame.header)#http2_header.length,
+    F = #frame{header = #http2_header{length = 1, type = 0, stream_id = 1}, payload = "a"}, 1 = (F#frame.header)#http2_header.length,
     T = ets:new(t, [{keypos, #packet.id}]), ets:insert(T, [P, Q]), [Q] = ets:lookup(T, 2), [1] = ets:select(T, [{{packet, '_', '$1', '_'}, [{'<', '$1', 2}], ['$1']}]),
     P = binary_to_term(term_to_binary(P)),
     ok.
@@ -174,13 +174,15 @@ others() ->
     ok.
 
 %% The source as a module that is loaded, or the error of the compiler.
--spec made(string(), string()) -> ok | term().
+-spec made(unicode:chardata(), unicode:chardata()) -> ok | term().
 made(Name, Source) ->
-    ok = file:write_file(Name ++ ".ks", Source),
-    case kylix_ks:file(Name ++ ".ks") of
+    KsFile = unicode:characters_to_list([Name, ".ks"]),
+    ErlFile = unicode:characters_to_list([Name, ".erl"]),
+    ok = file:write_file(KsFile, Source),
+    case kylix_ks:file(KsFile) of
         {ok, Erl} ->
-            ok = file:write_file(Name ++ ".erl", Erl),
-            case compile:file(Name, [return, warnings_as_errors]) of
+            ok = file:write_file(ErlFile, Erl),
+            case compile:file(unicode:characters_to_list(Name), [return, warnings_as_errors]) of
                 {ok, M, _} -> code:purge(M), {module, M} = code:load_file(M), ok;
                 {error, [{File, [E | _]} | _], _} -> {File, E};
                 {error, [], [{File, [E | _]} | _]} -> {File, E}
@@ -190,27 +192,28 @@ made(Name, Source) ->
 
 mistakes() ->
     Proto = "-proto(p, {a :: u8(), b = 1 :: i8(), c :: #q{}}). -proto(q, {d :: u16()}).\n",
-    [{_, {true, _}} = {Source, begin {error, {_, _, Text}} = kylix_ks:string(Source, "x.ks"), {string:find(Text, Why) =/= nomatch, Text} end} || {Source, Why} <- [
+    Cat = (S -> unicode:characters_to_list([Proto, S])),
+    [{_, {true, _}} = {Source, begin {error, {_, _, Text}} = kylix_ks:string(unicode:characters_to_list(Source), "x.ks"), {string:find(Text, Why) =/= nomatch, Text} end} || {Source, Why} <- [
         {"-proto(p, {a :: integer()}).", "integer() has no fixed size"}, {"-proto(p, {a :: binary()}).", "binary() has no fixed size"}, {"-proto(p, {a :: boolean()}).", "no fixed size"},
         {"-proto(p, {a :: bits(0)}).", "no fixed size"}, {"-proto(p, {a :: bits(N)}).", "no fixed size"}, {"-proto(p, {a :: u8(little)}).", "no fixed size"}, {"-proto(p, {a :: u16(middle)}).", "no fixed size"},
         {"-type t() :: t().\n-proto(p, {a :: t()}).", "no fixed size"}, {"-type t() :: 0..255.\n-proto(p, {a :: t()}).", "no fixed size"}, {"-proto(p, {a :: <<_:_*8>>}).", "no fixed size"},
         {"-proto(p, {a}).", "needs its type"}, {"-proto(p, {}).", "needs a field"}, {"-proto(p, {a :: u8(), a :: u8()}).", "the field a is there twice"}, {"-proto(p, {a :: u8()}, middle).", "only big, little or native"},
         {"-proto(p, {a :: #p{}}).", "p has itself inside"}, {"-proto(p, {a :: #q{}}). -proto(q, {a :: #p{}}).", "has itself inside"}, {"-proto(p, {a :: #q{}}).", "there is no -proto(q, ...)"}, {"-proto(p).", "-proto is written as"},
-        {Proto ++ "f() -> <<#p{a = 256, c = #q{d = 1}}/proto>>.", "256 does not fit in a of p, that is 0..255"}, {Proto ++ "f() -> <<#p{a = 1, b = -129, c = #q{d = 1}}/proto>>.", "-129 does not fit"},
-        {Proto ++ "f(<<#p{a = 300}/proto>>) -> ok.", "300 does not fit"}, {Proto ++ "f() -> <<#p{a = x, c = #q{d = 1}}/proto>>.", "x does not fit"},
-        {Proto ++ "f() -> <<#p{a = 1}/proto>>.", "the field c of p has no value, and no default"}, {Proto ++ "f() -> <<#p{z = 1}/proto>>.", "p has no field z"}, {Proto ++ "f() -> <<#p{a = 1, a = 2}/proto>>.", "a is there twice"},
-        {Proto ++ "f() -> <<#p{a = 1, c = g()}/proto>>.", "c is another proto"}, {Proto ++ "f(<<#p{c = 5}/proto>>) -> ok.", "c is a variable or #q{...}"}, {Proto ++ "f() -> <<(g()):p/proto>>.", "/proto comes after"},
-        {Proto ++ "f(X) -> <<X/proto>>.", "/proto comes after"}, {Proto ++ "f(X) -> <<X:z/proto>>.", "there is no -proto(z, ...)"},
-        {Proto ++ "f(B) -> <<X:p/proto>> = B.", "X is made after this match"}, {Proto ++ "f(B) -> g(<<X:p/proto>> = B), X.", "X is made after this match"}, {Proto ++ "f(X, <<X:p/proto>>) -> X.", "X is there twice"},
-        {Proto ++ "f(<<X:p/proto>>) when X#p.z > 1 -> X.", "p has no field z"}, {"-proto(h, {a :: bits(3)}).\nf() -> proto_info(size, h).", "h has 3 bits"}, {"-use_proto(pt_no).", "there is no pt_no.ks"}, {"-use_proto(lists).", "lists has no -proto"}]],
+        {Cat("f() -> <<#p{a = 256, c = #q{d = 1}}/proto>>."), "256 does not fit in a of p, that is 0..255"}, {Cat("f() -> <<#p{a = 1, b = -129, c = #q{d = 1}}/proto>>."), "-129 does not fit"},
+        {Cat("f(<<#p{a = 300}/proto>>) -> ok."), "300 does not fit"}, {Cat("f() -> <<#p{a = x, c = #q{d = 1}}/proto>>."), "x does not fit"},
+        {Cat("f() -> <<#p{a = 1}/proto>>."), "the field c of p has no value, and no default"}, {Cat("f() -> <<#p{z = 1}/proto>>."), "p has no field z"}, {Cat("f() -> <<#p{a = 1, a = 2}/proto>>."), "a is there twice"},
+        {Cat("f() -> <<#p{a = 1, c = g()}/proto>>."), "c is another proto"}, {Cat("f(<<#p{c = 5}/proto>>) -> ok."), "c is a variable or #q{...}"}, {Cat("f() -> <<(g()):p/proto>>."), "/proto comes after"},
+        {Cat("f(X) -> <<X/proto>>."), "/proto comes after"}, {Cat("f(X) -> <<X:z/proto>>."), "there is no -proto(z, ...)"},
+        {Cat("f(B) -> <<X:p/proto>> = B."), "X is made after this match"}, {Cat("f(B) -> g(<<X:p/proto>> = B), X."), "X is made after this match"}, {Cat("f(X, <<X:p/proto>>) -> X."), "X is there twice"},
+        {Cat("f(<<X:p/proto>>) when X#p.z > 1 -> X."), "p has no field z"}, {"-proto(h, {a :: bits(3)}).\nf() -> proto_info(size, h).", "h has 3 bits"}, {"-use_proto(pt_no).", "there is no pt_no.ks"}, {"-use_proto(lists).", "lists has no -proto"}]],
     ok.
 
 %% The errors of the compiler are in the lines of the source.
 lines() ->
     Head = "-module(pt_lines).\n-export([a/1]).\n-proto(p, {\n  a :: u8(), % one\n  _ :: u8(), % two\n\n  b = 1 ::\n    u8()\n}). % end\n",
-    [{T, {"pt_lines.ks", {L, _}}} = {T, begin {File, {At, _, _}} = made("pt_lines", Head ++ T), {File, At} end} || {T, L} <- [
+    [{T, {<<"pt_lines.ks">>, {L, _}}} = {T, begin {File, {At, _, _}} = made("pt_lines", [Head, T]), {unicode:characters_to_binary(File), At} end} || {T, L} <- [
         {"a(X) -> X + Y.", 10}, {"a(X) ->\n  <<#p{\n    a = X, % one\n    b = 2\n  }/proto, 1>>,\n  Y.", 15}, {"a(<<#p{\n  a = 1}/proto,\n  X:p/proto>>) ->\n  X, Y.", 13}]],
-    {"pt_lines.ks", {{8, _}, _, _}} = made("pt_lines", "-module(pt_lines).\n-export([a/1]).\n-proto(p, {\n  a :: u8(), % one\n  _ :: u8(), % two\n\n  c :: u8(),\n  b = x(1) ::\n    u8()\n}).\na(_) -> #p{a = 1, c = 1}.\n"),
+    {"pt_lines.ks", {{8, _}, _, _}} = begin {F0, E0} = made("pt_lines", "-module(pt_lines).\n-export([a/1]).\n-proto(p, {\n  a :: u8(), % one\n  _ :: u8(), % two\n\n  c :: u8(),\n  b = x(1) ::\n    u8()\n}).\na(_) -> #p{a = 1, c = 1}.\n"), {unicode:characters_to_binary(F0), E0} end,
     ok.
 
 %% -------------------------------------------------------------------
@@ -219,7 +222,7 @@ lines() ->
 
 random() ->
     _ = rand:seed(exsss, {1, 2, 3}),
-    Protos = [{list_to_atom("r" ++ integer_to_list(I)), [field(N) || N <- lists:seq(1, 1 + rand:uniform(8))]} || I <- lists:seq(1, 300)],
+    Protos = [{list_to_atom(unicode:characters_to_list(["r", integer_to_list(I)])), [field(N) || N <- lists:seq(1, 1 + rand:uniform(8))]} || I <- lists:seq(1, 300)],
     ok = made("pt_random", unicode:characters_to_list(["-module(pt_random).\n-export([w/1, r/2]).\n",
         [["-proto(", atom_to_list(P), ", {", lists:join(", ", [[atom_to_list(N), " :: ", T] || {N, T, _, _, _} <- Fs]), "}).\n"] || {P, Fs} <- Protos],
         lists:join(";\n", [["w(V) when element(1, V) =:= ", atom_to_list(P), " -> <<V:", atom_to_list(P), "/proto>>"] || {P, _} <- Protos]), ".\n",
@@ -239,7 +242,7 @@ random() ->
 
 -spec field(pos_integer()) -> {atom(), iolist(), Bits :: pos_integer(), Signed :: boolean(), big | little}.
 field(I) ->
-    N = list_to_atom("f" ++ integer_to_list(I)),
+    N = list_to_atom(unicode:characters_to_list(["f", integer_to_list(I)])),
     Whole = lists:nth(rand:uniform(4), [8, 16, 32, 64]),
     E = Whole > 8 ? lists:nth(rand:uniform(2), [big, little]) : big,
     Args = E === little ? "(little)" : "()",

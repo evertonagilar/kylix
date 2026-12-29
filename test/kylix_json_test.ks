@@ -43,9 +43,9 @@ cases() ->
 %% json:decode/1 and decode/3 without functions give the same. In Kylix the first one is of the VM, and the other in Erlang.
 one_of_two() ->
     _ = rand:seed(exsss, {1, 2, 3}),
-    Texts = [~B|{"a":1,"a":2,"b":{},"c":[],"\u00e9\ud83d\ude00":"x\n","":"\\/\b\f\r\t"}|, ~"[-0,-0.0,1e3,1E+2,123456789012345678901,123456789012345678,1.5e-3]",
+    Texts = [~B|{"a":1,"a":2,"b":{},"c":[],"\u00e9\ud83d\ude00":"x\n","":"\\/\b\f\r\t"}|, "[-0,-0.0,1e3,1E+2,123456789012345678901,123456789012345678,1.5e-3]",
         ~B| [ {"name":"a","long name of a key that is over thirty-two bytes":null,"x":true},{"name":"b","x":false},[[[]]],{"a":{"a":{"a":"é日本"}}} ] |,
-        iolist_to_binary(json:encode(#{integer_to_binary(I) => [I, #{~"k" => I / 3}] || I <- lists:seq(1, 200)}))],
+        iolist_to_binary(json:encode(#{integer_to_binary(I) => [I, #{"k" => I / 3}] || I <- lists:seq(1, 200)}))],
     Trim = fun Trim(<<C, R/binary>>) when C =:= $\s; C =:= $\n; C =:= $\t; C =:= $\r -> Trim(R); Trim(B) -> B end,
     lists:usort([begin
         One = dec(B),
@@ -57,8 +57,8 @@ one_of_two() ->
 written() ->
     _ = rand:seed(exsss, {4, 5, 6}),
     Of = fun(F) -> try iolist_to_binary(F()) catch C:R -> {C, R} end end,
-    Fixed = [ok, null, undefined, 'é "x"', true, 1 bsl 80, -(1 bsl 63), 0.1, 1.0e22, -0.0, 5.0e-324, <<0:3>>, <<255>>, <<"a", 16#C3>>, {a}, self() =:= x, [a | b], [], #{}, [[]], #{[] => 1}, #{{} => 1}, #{1.5 => a, 2 => b, ~"c\n" => c, d => #{}},
-        << <<C>> || C <- lists:seq(0, 127) >>, lists:foldl(fun(_, A) -> [A] end, [], lists:seq(1, 500)), #{1 => <<255>>}, [1, 2 | 3], lists:duplicate(300, ~"abcdefghij")],
+    Fixed = [ok, null, undefined, 'é "x"', true, 1 bsl 80, -(1 bsl 63), 0.1, 1.0e22, -0.0, 5.0e-324, <<0:3>>, <<255>>, <<"a", 16#C3>>, {a}, self() =:= x, [a | b], [], #{}, [[]], #{[] => 1}, #{{} => 1}, #{1.5 => a, 2 => b, "c\n" => c, d => #{}},
+        << <<C>> || C <- lists:seq(0, 127) >>, lists:foldl(fun(_, A) -> [A] end, [], lists:seq(1, 500)), #{1 => <<255>>}, [1, 2 | 3], lists:duplicate(300, "abcdefghij")],
     %% The order of the keys of a map is of each VM: here there is only one key, or the text is read again.
     Read = fun(B) when is_binary(B) -> try json:decode(B) catch _:_ -> B end; (E) -> E end,
     [begin
@@ -71,7 +71,7 @@ value(0) -> rand:uniform(1000) - 500;
 value(N) ->
     case rand:uniform(7) of
         1 -> [value(N - 1) || _ <- lists:seq(1, rand:uniform(4))];
-        2 -> maps:from_list([{lists:nth(rand:uniform(4), [K, integer_to_binary(K), K / 7, list_to_atom("a" ++ integer_to_list(K))]), value(N - 1)} || K <- lists:seq(1, rand:uniform(40))]);
+        2 -> maps:from_list([{lists:nth(rand:uniform(4), [K, integer_to_binary(K), K / 7, list_to_atom([$a | integer_to_list(K)])]), value(N - 1)} || K <- lists:seq(1, rand:uniform(40))]);
         3 -> rand:uniform() * math:pow(10, rand:uniform(40) - 20);
         4 -> unicode:characters_to_binary([lists:nth(rand:uniform(8), [$a, $", $\\, $\n, 1, 233, 16#65E5, 16#1F600]) || _ <- lists:seq(1, rand:uniform(20))]);
         5 -> lists:nth(rand:uniform(5), [true, false, null, some, 'with "']);
@@ -83,7 +83,7 @@ mutated(B, 0) -> B;
 mutated(B, N) when byte_size(B) > 0 ->
     P = rand:uniform(byte_size(B)) - 1,
     <<X:P/binary, C, Y/binary>> = B,
-    Other = lists:nth(rand:uniform(17), "{}[]\",:\\u019-e. "),
+    Other = binary:at("{}[]\",:\\u019-e. ", rand:uniform(17) - 1),
     mutated(case rand:uniform(4) of 1 -> <<X/binary, Y/binary>>; 2 -> <<X/binary, C, C, Y/binary>>; 3 -> <<X/binary, Other, Y/binary>>; 4 -> <<X/binary, C, Other, Y/binary>> end, N - 1);
 mutated(B, _) -> B.
 
@@ -92,26 +92,26 @@ mutated(B, _) -> B.
 %% ---------------------------------------------------------------------------
 
 numbers() ->
-    Big50 = binary:copy(~"9", 50),
-    Big200 = <<$1, (binary:copy(~"0", 199))/binary, $7>>,
-    ManyDigits = <<"0.", (binary:copy(~"1234567890", 50))/binary>>,
-    ManyExp = <<(binary:copy(~"12345", 100))/binary, "e-250">>,
-    ManyZeros = <<"1.", (binary:copy(~"0", 500))/binary, "1">>,
+    Big50 = binary:copy("9", 50),
+    Big200 = <<$1, (binary:copy("0", 199))/binary, $7>>,
+    ManyDigits = <<"0.", (binary:copy("1234567890", 50))/binary>>,
+    ManyExp = <<(binary:copy("12345", 100))/binary, "e-250">>,
+    ManyZeros = <<"1.", (binary:copy("0", 500))/binary, "1">>,
     Inputs = [
-        ~"0", ~"-0", ~"1", ~"-1", ~"42",
-        ~"9007199254740992", ~"-9007199254740993",
+        "0", "-0", "1", "-1", "42",
+        "9007199254740992", "-9007199254740993",
         Big50, <<$-, Big50/binary>>, Big200, <<$-, Big200/binary>>,
-        ~"0.0", ~"-0.0", ~"1.5", ~"-1.5",
-        ~"1e10", ~"1E-10", ~"1e308", ~"1.7976931348623157e308",
-        ~"5e-324", ~"2.2250738585072014e-308",
-        ~"1e400", ~"-1e400", ~"1E-400", ~"-1E-400",
-        ~"1e999999", ~"1e-999999",
+        "0.0", "-0.0", "1.5", "-1.5",
+        "1e10", "1E-10", "1e308", "1.7976931348623157e308",
+        "5e-324", "2.2250738585072014e-308",
+        "1e400", "-1e400", "1E-400", "-1E-400",
+        "1e999999", "1e-999999",
         ManyDigits, ManyExp, ManyZeros,
         %% Leading zeros and malformed numbers
-        ~"00", ~"01", ~"-00", ~"-01", ~"+1",
-        ~".5", ~"1.", ~"1e", ~"1e+", ~"1e-",
-        ~"-", ~"-.5", ~"01.5", ~"1.2.3",
-        ~"NaN", ~"Infinity", ~"-Infinity"
+        "00", "01", "-00", "-01", "+1",
+        ".5", "1.", "1e", "1e+", "1e-",
+        "-", "-.5", "01.5", "1.2.3",
+        "NaN", "Infinity", "-Infinity"
     ],
     [{In, dec(In)} || In <- Inputs].
 
@@ -121,16 +121,16 @@ numbers() ->
 
 strings() ->
     Inputs = [
-        ~"\"\"",
-        ~"\"hello world\"",
-        ~"\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"",
-        ~"\"\\u0000\\u001f\\u007f\\u00e9\\u4e2d\"",
+        "\"\"",
+        "\"hello world\"",
+        "\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"",
+        "\"\\u0000\\u001f\\u007f\\u00e9\\u4e2d\"",
         %% Valid surrogate pairs
-        ~"\"\\uD83D\\uDE00\"",
-        ~"\"\\uD834\\uDD1E\"",
-        ~"\"\\uD800\\uDC00\"",
-        ~"\"\\uDBFF\\uDFFF\"",
-        ~"\"a\\uD83D\\uDE00b\\uD834\\uDD1Ec\"",
+        "\"\\uD83D\\uDE00\"",
+        "\"\\uD834\\uDD1E\"",
+        "\"\\uD800\\uDC00\"",
+        "\"\\uDBFF\\uDFFF\"",
+        "\"a\\uD83D\\uDE00b\\uD834\\uDD1Ec\"",
         %% Control characters including \^@ (NUL = 0)
         <<$", 0, $">>,
         <<$", 1, $">>,
@@ -139,18 +139,18 @@ strings() ->
         <<$", 13, $">>,
         <<$", 31, $">>,
         %% Incomplete / invalid surrogates and escapes
-        ~"\"\\uD83D\"",
-        ~"\"\\uDE00\"",
-        ~"\"\\uD83D\\u0041\"",
-        ~"\"\\uD83D\\uD83D\"",
-        ~"\"\\uDE00\\uD83D\"",
-        ~"\"\\uD83D\\uDE0\"",
-        ~"\"\\u123\"",
-        ~"\"\\uZZZZ\"",
-        ~"\"\\x41\"",
-        ~"\"\\a\"",
-        ~"\"unclosed",
-        ~"\"unclosed\\",
+        "\"\\uD83D\"",
+        "\"\\uDE00\"",
+        "\"\\uD83D\\u0041\"",
+        "\"\\uD83D\\uD83D\"",
+        "\"\\uDE00\\uD83D\"",
+        "\"\\uD83D\\uDE0\"",
+        "\"\\u123\"",
+        "\"\\uZZZZ\"",
+        "\"\\x41\"",
+        "\"\\a\"",
+        "\"unclosed",
+        "\"unclosed\\",
         %% Invalid UTF-8 sequences inside JSON strings
         <<$", 16#80, $">>,
         <<$", 16#C0, 16#AF, $">>,
@@ -164,7 +164,7 @@ strings() ->
     [{In, dec(In)} || In <- Inputs].
 
 string_1mb() ->
-    Body = binary:copy(~"abcdefghij", 104857), % 1,048,570 bytes (~1 MB)
+    Body = binary:copy("abcdefghij", 104857), % 1,048,570 bytes (~1 MB)
     Json = <<$", Body/binary, $">>,
     Dec = json:decode(Json),
     true = (Dec =:= Body),
@@ -187,47 +187,47 @@ string_1mb() ->
 structure() ->
     Inputs = [
         %% Duplicate keys
-        ~"{\"a\":1,\"a\":2}",
-        ~"{\"a\":1,\"b\":2,\"a\":3,\"b\":4}",
-        ~"{\"x\":{\"k\":1,\"k\":2},\"x\":{\"k\":3}}",
+        "{\"a\":1,\"a\":2}",
+        "{\"a\":1,\"b\":2,\"a\":3,\"b\":4}",
+        "{\"x\":{\"k\":1,\"k\":2},\"x\":{\"k\":3}}",
         %% Trailing / extra commas
-        ~"[1,2,]",
-        ~"{\"a\":1,}",
-        ~"[,]",
-        ~"{,}",
-        ~"[1,,2]",
-        ~"{\"a\":1,,\"b\":2}",
+        "[1,2,]",
+        "{\"a\":1,}",
+        "[,]",
+        "{,}",
+        "[1,,2]",
+        "{\"a\":1,,\"b\":2}",
         %% Whitespace (valid and invalid)
-        ~" \t\r\n [ 1 , \t 2 \r\n ] \n ",
+        " \t\r\n [ 1 , \t 2 \r\n ] \n ",
         <<11, "1">>,
         <<12, "1">>,
         <<16#C2, 16#A0, "1">>,
         <<16#EF, 16#BB, 16#BF, "1">>,
         %% Trailing data after valid JSON value
-        ~"123 456",
-        ~"true false",
-        ~"\"a\"\"b\"",
-        ~"{} []",
-        ~"[] ,",
-        ~"null x",
-        ~"0a",
+        "123 456",
+        "true false",
+        "\"a\"\"b\"",
+        "{} []",
+        "[] ,",
+        "null x",
+        "0a",
         %% Empty / invalid literals
-        ~"",
-        ~"   \t\r\n  ",
-        ~"tru",
-        ~"truee",
-        ~"fals",
-        ~"nul",
-        ~"True",
-        ~"NULL",
-        ~"undefined"
+        "",
+        "   \t\r\n  ",
+        "tru",
+        "truee",
+        "fals",
+        "nul",
+        "True",
+        "NULL",
+        "undefined"
     ],
     [{In, dec(In)} || In <- Inputs].
 
 deep_100k() ->
     N = 100000,
-    Open = binary:copy(~"[", N),
-    Close = binary:copy(~"]", N),
+    Open = binary:copy("[", N),
+    Close = binary:copy("]", N),
     Closed = try
         V = json:decode(<<Open/binary, Close/binary>>),
         {ok, list_depth(V, 0)}
@@ -295,11 +295,11 @@ streaming_cuts() ->
 
 streaming_errors() ->
     BadSamples = [
-        ~"\"\\uD83D\"",
-        ~"\"\\uD83D\\u0041\"",
-        ~"1e+",
-        ~"[1,]",
-        ~"{\"a\":1,}",
+        "\"\\uD83D\"",
+        "\"\\uD83D\\u0041\"",
+        "1e+",
+        "[1,]",
+        "{\"a\":1,}",
         <<$", 16#ED, 16#A0, 16#80, $">>
     ],
     [begin
@@ -370,7 +370,7 @@ rand_leaf(6, St) ->
 
 rand_str(St) ->
     Alphabet = {
-        ~"a", ~"Z", ~"0", ~" ", ~"\"", ~"\\", ~"/", ~"\n", ~"\t",
+        "a", "Z", "0", " ", "\"", "\\", "/", "\n", "\t",
         <<"é"/utf8>>, <<"中"/utf8>>, <<"😀"/utf8>>
     },
     Size = tuple_size(Alphabet),
@@ -386,7 +386,7 @@ rand_str(St) ->
 %% ---------------------------------------------------------------------------
 
 large([OutFile]) ->
-    Path = "/tmp/kylix_json_10mb." ++ os:getpid() ++ ".json",
+    Path = ~f"/tmp/kylix_json_10mb.{{os:getpid()}}.json",
     try
         ok = write_10mb(Path),
         {ok, Bin} = file:read_file(Path),

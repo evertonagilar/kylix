@@ -84,7 +84,7 @@ state(Services, Options) ->
     {ok, H} = kylix_protobuf:schema(health()),
     Known = maps:keys(Own),
     Check = fun(#{service := Name}) ->
-        case Name === ~"" orelse lists:member(Name, Known) of true -> #{status => Health() ? 'SERVING' : 'NOT_SERVING'}; false -> {error, not_found, ~"unknown service"} end
+        case Name === "" orelse lists:member(Name, Known) of true -> #{status => Health() ? 'SERVING' : 'NOT_SERVING'}; false -> {error, not_found, "unknown service"} end
     end,
     All = maps:merge(#{N => {H, Check, Ms} || N := Ms <- kylix_protobuf:services(H)}, Own),
     #{services => All, max => Options?.max_message ?? ?MOST, compress => Options?.compress ?? false}.
@@ -92,7 +92,7 @@ state(Services, Options) ->
 -spec stop(Name :: term()) -> ok | {error, not_found}.
 stop(Name ?= ?MODULE) -> cowboy:stop_listener(Name).
 
-health() -> ~"""
+health() -> """
     syntax = "proto3";
     package grpc.health.v1;
     message HealthCheckRequest { string service = 1; }
@@ -106,16 +106,16 @@ health() -> ~"""
 %% The handler of Cowboy. A process of its own does the call: this one waits for it until the deadline, and ends it if the
 %% client gives up, when Cowboy ends this one.
 init(#{method := Method, version := Version} = Req, State) ->
-    Type = cowboy_req:header(~"content-type", Req, ~""),
+    Type = cowboy_req:header("content-type", Req, ""),
     case Type of
-        <<"application/grpc", _/binary>> when Method === ~"POST", Version === 'HTTP/2' -> {ok, serve_call(Req, State), State};
-        _ -> {ok, cowboy_req:reply(Version === 'HTTP/2' ? 415 : 505, #{}, ~"", Req), State}
+        <<"application/grpc", _/binary>> when Method === "POST", Version === 'HTTP/2' -> {ok, serve_call(Req, State), State};
+        _ -> {ok, cowboy_req:reply(Version === 'HTTP/2' ? 415 : 505, #{}, "", Req), State}
     end.
 
 serve_call(Req, State) ->
     process_flag(trap_exit, true),
     Me = self(),
-    Deadline = case cowboy_req:header(~"grpc-timeout", Req) of undefined -> infinity; T -> until(duration(T)) end,
+    Deadline = case cowboy_req:header("grpc-timeout", Req) of undefined -> infinity; T -> until(duration(T)) end,
     Pid = spawn_link(fun() -> do_call(Me, Req, State, Deadline) end),
     waits(Pid, Req, Deadline, false).
 
@@ -134,7 +134,7 @@ waits(Pid, Req, Deadline, HasBegun) ->
         Ref = monitor(process, Pid),
         exit(Pid, kill),
         receive {'DOWN', Ref, _, _, _} -> ok end,
-        ended(deadline_exceeded, ~"the deadline passed", Req, begun(Pid, HasBegun)),
+        ended(deadline_exceeded, "the deadline passed", Req, begun(Pid, HasBegun)),
         Req
     end.
 
@@ -143,30 +143,30 @@ begun(Pid, HasBegun) -> receive {Pid, begun} -> true after 0 -> HasBegun end.
 %% What the message of a call that failed says to the other side: of a defect, only that there was one.
 failure({?MODULE, Status, Text}) -> {Status, Text};
 failure({Why, [_ | _]}) -> failure(Why);
-failure({badmatch, {error, {Status, Text}}}) when is_atom(Status) -> Status in codes() ? {Status, Text} : {internal, ~"internal error"};
-failure(_) -> {internal, ~"internal error"}.
+failure({badmatch, {error, {Status, Text}}}) when is_atom(Status) -> Status in codes() ? {Status, Text} : {internal, "internal error"};
+failure(_) -> {internal, "internal error"}.
 
 -spec fails(status(), unicode:chardata()) -> no_return().
 fails(Status, Text) -> exit({?MODULE, Status, Text}).
 
 ended(Status, Text, Req, HasBegun) ->
-    Trailers = #{~"grpc-status" => integer_to_binary(code(Status)), ~"grpc-message" => quoted(Text)},
+    Trailers = #{"grpc-status" => integer_to_binary(code(Status)), "grpc-message" => quoted(Text)},
     case HasBegun of
         true -> cowboy_req:stream_trailers(Trailers, Req#{has_sent_resp => headers});
         %% With no body, the headers are the last ones too.
-        false -> _ = cowboy_req:reply(200, Trailers#{~"content-type" => ~"application/grpc"}, Req), ok
+        false -> _ = cowboy_req:reply(200, Trailers#{"content-type" => "application/grpc"}, Req), ok
     end.
 
 do_call(Parent, #{path := Path} = Req, #{services := Services, max := Max, compress := Compress}, Deadline) ->
-    {S, Where, #{function := F, in := In, out := Out, client_stream := Many, server_stream := Gives}} = case binary:split(Path, ~"/", [global]) of
+    {S, Where, #{function := F, in := In, out := Out, client_stream := Many, server_stream := Gives}} = case binary:split(Path, "/", [global]) of
         [_, Service, Name] ->
             case Services of
                 #{Service := {S0, W, #{Name := M}}} -> {S0, W, M};
-                _ -> fails(unimplemented, [~"no method ", Path])
+                _ -> fails(unimplemented, ["no method ", Path])
             end;
-        _ -> fails(unimplemented, [~"no method ", Path])
+        _ -> fails(unimplemented, ["no method ", Path])
     end,
-    Reader = {fun(R) -> body(R) end, Req, ~"", cowboy_req:header(~"grpc-encoding", Req), Max},
+    Reader = {fun(R) -> body(R) end, Req, "", cowboy_req:header("grpc-encoding", Req), Max},
     Pipe = [{unfold, fun(R) -> case message(R) of {ok, B, R1} -> {decoded(S, In, B), R1}; done -> done end end, Reader}],
     Argument = case Many of
         true -> Pipe;
@@ -179,37 +179,37 @@ do_call(Parent, #{path := Path} = Req, #{services := Services, max := Max, compr
             case {erlang:function_exported(Where, F, 2), erlang:function_exported(Where, F, 1)} of
                 {true, _} -> Where:F(Argument, Context);
                 {_, true} -> Where:F(Argument);
-                _ -> fails(unimplemented, [~"no method ", Path])
+                _ -> fails(unimplemented, ["no method ", Path])
             end
     end,
-    IsZipped = Compress andalso binary:match(cowboy_req:header(~"grpc-accept-encoding", Req, ~""), ~"gzip") =/= nomatch,
+    IsZipped = Compress andalso binary:match(cowboy_req:header("grpc-accept-encoding", Req, ""), "gzip") =/= nomatch,
     Begin = fun(More) ->
         Parent ! {self(), begun},
-        cowboy_req:stream_reply(200, maps:merge(#{K => coded(K, V) || K := V <- More}, #{~"content-type" => ~"application/grpc", ~"grpc-encoding" => IsZipped ? ~"gzip" : ~"identity",
-            ~"grpc-accept-encoding" => ~"gzip,identity"}), Req)
+        cowboy_req:stream_reply(200, maps:merge(#{K => coded(K, V) || K := V <- More}, #{"content-type" => "application/grpc", "grpc-encoding" => IsZipped ? "gzip" : "identity",
+            "grpc-accept-encoding" => "gzip,identity"}), Req)
     end,
     Put = fun(Map, R) -> cowboy_req:stream_body(framed(kylix_protobuf:encode(S, Out, Map), IsZipped), nofin, R), R end,
     case Result of
         {stream, Items} when Gives ->
             %% Few: each one may have megabytes, and the client may be slow.
             case kylix_stream:fold(Items, fun(Map, R) -> Put(Map, R === none ? Begin(#{}) : R) end, none, #{ahead => 8}) of
-                {ok, R} -> ended(ok, ~"", R === none ? Req : R, R =/= none);
+                {ok, R} -> ended(ok, "", R === none ? Req : R, R =/= none);
                 {error, Why} -> exit(Why)
             end;
         {error, {Status, Text}} -> fails(Status, Text);
-        {error, Status} when is_atom(Status) -> fails(Status, ~"");
+        {error, Status} when is_atom(Status) -> fails(Status, "");
         {error, Status, Text} -> fails(Status, Text);
-        {ok, Map, More} when not Gives -> ended(ok, ~"", Put(Map, Begin(More)), true);
-        {ok, Map} when not Gives -> ended(ok, ~"", Put(Map, Begin(#{})), true);
-        Map when is_map(Map), not Gives -> ended(ok, ~"", Put(Map, Begin(#{})), true)
+        {ok, Map, More} when not Gives -> ended(ok, "", Put(Map, Begin(More)), true);
+        {ok, Map} when not Gives -> ended(ok, "", Put(Map, Begin(#{})), true);
+        Map when is_map(Map), not Gives -> ended(ok, "", Put(Map, Begin(#{})), true)
     end.
 
-only({ok, Bytes, Reader}, S, Type) -> case message(Reader) of done -> decoded(S, Type, Bytes); _ -> fails(internal, ~"more than one message") end;
-only(done, _, _) -> fails(internal, ~"no message").
+only({ok, Bytes, Reader}, S, Type) -> case message(Reader) of done -> decoded(S, Type, Bytes); _ -> fails(internal, "more than one message") end;
+only(done, _, _) -> fails(internal, "no message").
 
 body(Req) ->
     case cowboy_req:read_body(Req, #{length => 1, period => 5000}) of
-        {ok, ~"", _} -> done;
+        {ok, "", _} -> done;
         {ok, Data, R} -> {Data, R};
         {more, Data, R} -> {Data, R}
     end.
@@ -224,28 +224,28 @@ message({Read, State, Buffer, Encoding, Max}) ->
         _ ->
             case Read(State) of
                 {Data, More} -> message({Read, More, <<Buffer/binary, Data/binary>>, Encoding, Max});
-                done when Buffer === ~"" -> done;
-                done -> fails(internal, ~"the body ended in the middle of a message")
+                done when Buffer === "" -> done;
+                done -> fails(internal, "the body ended in the middle of a message")
             end
     end.
 
 plain(0, _, Data, _) -> Data;
-plain(1, ~"gzip", Data, Max) ->
+plain(1, "gzip", Data, Max) ->
     Z = zlib:open(),
     try
         ok = zlib:inflateInit(Z, 31),
         inflated(Z, zlib:safeInflate(Z, Data), [], 0, Max)
-    catch error:_ -> fails(internal, ~"bad gzip")
+    catch error:_ -> fails(internal, "bad gzip")
     after zlib:close(Z)
     end;
-plain(_, _, _, _) -> fails(unimplemented, ~"only gzip and identity").
+plain(_, _, _, _) -> fails(unimplemented, "only gzip and identity").
 
 %% A few bytes may become very many: it stops at the most.
 inflated(Z, Step, Done, Size, Max) ->
     {Tag, Data} = Step,
     Size1 = Size + iolist_size(Data),
     if
-        Size1 > Max -> fails(resource_exhausted, ~"a message that is too big");
+        Size1 > Max -> fails(resource_exhausted, "a message that is too big");
         Tag === finished -> iolist_to_binary([Done, Data]);
         true -> inflated(Z, zlib:safeInflate(Z, []), [Done, Data], Size1, Max)
     end.
@@ -280,8 +280,8 @@ call(Client, Method, Map, Options ?= #{}) ->
             %% The server may refuse it before it has all: what it says is what counts.
             _ = send(Call, Map) === ok andalso finish(Call),
             Answer = case next(Call) of
-                {ok, M, Call1} -> case next(Call1) of done -> {ok, M}; {ok, _, _} -> {error, {internal, ~"more than one message"}}; Error -> Error end;
-                done -> {error, {internal, ~"no message"}};
+                {ok, M, Call1} -> case next(Call1) of done -> {ok, M}; {ok, _, _} -> {error, {internal, "more than one message"}}; Error -> Error end;
+                done -> {error, {internal, "no message"}};
                 Error -> Error
             end,
             cancel(Call),
@@ -292,16 +292,16 @@ call(Client, Method, Map, Options ?= #{}) ->
 %% A call where one of the sides, or both, have many messages.
 -spec open(client(), binary(), #{timeout => timeout(), metadata => map(), compress => boolean()}) -> {ok, call()} | failure().
 open(#{connection := C, schema := S, max := Max, metadata := Fixed}, Method, Options ?= #{}) ->
-    [Service, Name] = binary:split(Method, ~"/"),
+    [Service, Name] = binary:split(Method, "/"),
     #{in := In, out := Out} = case kylix_protobuf:method(S, Service, Name) of {ok, M} -> M; none -> error({no_method, Method}) end,
     Deadline = until(Options?.timeout ?? infinity),
     Compress = Options?.compress ?? false,
-    Headers = [{~"content-type", ~"application/grpc"}, {~"te", ~"trailers"}, {~"grpc-accept-encoding", ~"gzip,identity"}]
-        ++ [{~"grpc-encoding", ~"gzip"} || Compress]
-        ++ [{~"grpc-timeout", timeout_text(left(Deadline))} || Deadline =/= infinity]
+    Headers = [{"content-type", "application/grpc"}, {"te", "trailers"}, {"grpc-accept-encoding", "gzip,identity"}]
+        ++ [{"grpc-encoding", "gzip"} || Compress]
+        ++ [{"grpc-timeout", timeout_text(left(Deadline))} || Deadline =/= infinity]
         ++ [{K, coded(K, V)} || K := V <- maps:merge(Fixed, Options?.metadata ?? #{})],
-    case kylix_http2:open(C, ~"POST", [~"/", Method], Headers) of
-        {ok, Stream} -> {ok, #{stream => Stream, schema => S, in => In, out => Out, max => Max, deadline => Deadline, buffer => ~"", encoding => none, compress => Compress}};
+    case kylix_http2:open(C, "POST", ["/", Method], Headers) of
+        {ok, Stream} -> {ok, #{stream => Stream, schema => S, in => In, out => Out, max => Max, deadline => Deadline, buffer => "", encoding => none, compress => Compress}};
         {error, Why} -> lost(Why)
     end.
 
@@ -318,10 +318,10 @@ finish(#{stream := Stream}) -> case kylix_http2:finish(Stream) of ok -> ok; {err
 -spec next(call()) -> {ok, map(), call()} | done | failure().
 next(#{stream := Stream, encoding := none, deadline := Deadline} = Call) ->
     case kylix_http2:answer(Stream, left(Deadline)) of
-        {ok, 200, #{~"grpc-status" := _} = Hs} -> result(Hs);
-        {ok, 200, Hs} -> next(Call#{encoding := Hs?."grpc-encoding" ?? ~"identity"});
+        {ok, 200, #{"grpc-status" := _} = Hs} -> result(Hs);
+        {ok, 200, Hs} -> next(Call#{encoding := Hs?."grpc-encoding" ?? "identity"});
         {ok, Status, _} -> cancel(Call), {error, {case Status of 400 -> internal; 401 -> unauthenticated; 403 -> permission_denied; 404 -> unimplemented;
-            _ when Status in [429, 502, 503, 504] -> unavailable; _ -> unknown end, iolist_to_binary([~"HTTP status ", integer_to_binary(Status)])}};
+            _ when Status in [429, 502, 503, 504] -> unavailable; _ -> unknown end, iolist_to_binary(["HTTP status ", integer_to_binary(Status)])}};
         {error, Why} -> late(Why, Call)
     end;
 next(#{stream := Stream, schema := S, out := Out, max := Max, buffer := Buffer, encoding := Encoding, deadline := Deadline} = Call) ->
@@ -342,11 +342,11 @@ messages(Call) -> [{unfold, fun(C) -> case next(C) of {ok, M, C1} -> {M, C1}; do
 -spec cancel(call()) -> ok.
 cancel(#{stream := Stream}) -> kylix_http2:cancel(Stream).
 
-result(#{~"grpc-status" := ~"0"}) -> done;
-result(#{~"grpc-status" := N} = Hs) -> {error, {try status(binary_to_integer(N)) catch error:_ -> unknown end, plain_text(Hs?."grpc-message" ?? ~"")}};
-result(_) -> {error, {unknown, ~"the server gave no status"}}.
+result(#{"grpc-status" := "0"}) -> done;
+result(#{"grpc-status" := N} = Hs) -> {error, {try status(binary_to_integer(N)) catch error:_ -> unknown end, plain_text(Hs?."grpc-message" ?? "")}};
+result(_) -> {error, {unknown, "the server gave no status"}}.
 
-late(timeout, Call) -> cancel(Call), {error, {deadline_exceeded, ~"the deadline passed"}};
+late(timeout, Call) -> cancel(Call), {error, {deadline_exceeded, "the deadline passed"}};
 late(Why, _) -> lost(Why).
 lost(Why) -> {error, {unavailable, unicode:characters_to_binary(io_lib:format("~0tp", [Why]))}}.
 
@@ -355,8 +355,8 @@ lost(Why) -> {error, {unavailable, unicode:characters_to_binary(io_lib:format("~
 %% What is of the application, with the bytes of the names that end in -bin
 metadata(Headers) -> #{K => (is_binary_name(K) ? unbase(V) : V) || K := V <- Headers, not own(K)}.
 own(<<"grpc-", _/binary>>) -> true;
-own(K) -> K in [~"content-type", ~"te"].
-is_binary_name(K) -> byte_size(K) > 4 andalso binary:part(K, byte_size(K), -4) === ~"-bin".
+own(K) -> K in ["content-type", "te"].
+is_binary_name(K) -> byte_size(K) > 4 andalso binary:part(K, byte_size(K), -4) === "-bin".
 coded(K, V) -> is_binary_name(iolist_to_binary(K)) ? base64:encode(V, #{padding => false}) : iolist_to_binary(V).
 unbase(V) -> try base64:decode(V, #{padding => false}) catch error:_ -> try base64:decode(V) catch error:_ -> V end end.
 
@@ -377,6 +377,6 @@ duration(T) ->
     try
         {Digits, Unit} = split_binary(T, byte_size(T) - 1),
         N = binary_to_integer(Digits),
-        case Unit of ~"H" -> N * 3600000; ~"M" -> N * 60000; ~"S" -> N * 1000; ~"m" -> N; ~"u" -> N div 1000; ~"n" -> N div 1000000 end
+        case Unit of "H" -> N * 3600000; "M" -> N * 60000; "S" -> N * 1000; "m" -> N; "u" -> N div 1000; "n" -> N div 1000000 end
     catch error:_ -> infinity
     end.

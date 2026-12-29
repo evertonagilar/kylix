@@ -6,7 +6,7 @@
 -define(HTTP_PORT, 2301).
 -define(LDAP_PORT, 2389).
 
--spec run([string()]) -> no_return().
+-spec run([charlist()]) -> no_return().
 %% The answer goes to halt only when the VM has ended and its files are gone.
 run([KylixRoot]) ->
     _ = inets:start(),
@@ -29,7 +29,7 @@ live(KylixRoot) ->
     _ = file:del_dir_r(filename:join([EmsDir, "priv", "db"])),
     defer file:del_dir_r(ConfDirStr),
     ConfFile = write_config(ConfDirStr),
-    Ebins = filelib:wildcard(filename:join([EmsDir, "_build", "default", "lib", "*", "ebin"])),
+    Ebins = filelib:wildcard(unicode:characters_to_list(filename:join([EmsDir, "_build", "default", "lib", "*", "ebin"]))),
     PaArgs = lists:append([["-pa", D] || D <- Ebins]),
     Args = ["-sname", "emsbus_vm_test", "-setcookie", "erlangms", "-conf", ConfFile] ++ PaArgs ++
            ["-noinput", "-eval", "application:ensure_all_started(os_mon), ems_bus:start()"],
@@ -64,34 +64,34 @@ write_config(ConfDir) ->
     Users = filename:join(ConfDir, "users.json"),
     Conf = filename:join(ConfDir, "emsbus.conf"),
     ok = file:write_file(Clients,
-        ~"[\{\"id\":1,\"name\":\"kylix_app\",\"description\":\"Kylix Test Client\",\"secret\":\"kylix_secret\",\"redirect_uri\":\"http://127.0.0.1:2301/\",\"active\":true}]\n"),
+        "[\{\"id\":1,\"name\":\"kylix_app\",\"description\":\"Kylix Test Client\",\"secret\":\"kylix_secret\",\"redirect_uri\":\"http://127.0.0.1:2301/\",\"active\":true}]\n"),
     ok = file:write_file(Users,
-        ~"[\{\"id\":1,\"name\":\"Kylix Test User\",\"login\":\"kylix_user\",\"password\":\"kylix_pass\",\"passwd_crypto\":\"\",\"active\":true,\"admin\":true,\"type\":1,\"email\":\"kylix@unb.br\",\"type_email\":1}]\n"),
+        "[\{\"id\":1,\"name\":\"Kylix Test User\",\"login\":\"kylix_user\",\"password\":\"kylix_pass\",\"passwd_crypto\":\"\",\"active\":true,\"admin\":true,\"type\":1,\"email\":\"kylix@unb.br\",\"type_email\":1}]\n"),
     ok = file:write_file(Conf, iolist_to_binary([
-        ~"{\"enable_services\":[\"ems_ldap_server\"],\"disable_services\":[],",
-        ~"\"client_path_search\":\"", Clients, ~"\",",
-        ~"\"user_path_search\":\"", Users, ~"\",",
-        ~"\"tcp_listen_address\":[\"127.0.0.1\"],\"tcp_allowed_address\":[\"*.*.*.*\"],",
-        ~"\"ldap_admin\":\"uid=admin,dc=unb,dc=br\",\"ldap_password_admin\":\"kylix_ldap_pass\",",
-        ~"\"authorization\":\"oauth2\",\"oauth2_with_check_constraint\":false,\"oauth2_refresh_token\":7200,",
-        ~"\"auth_default_scope\":[\"user_fs\"],\"auth_default_scope_ldap\":[\"user_fs\"],",
-        ~"\"auth_password_check_between_scope\":true,\"sufixo_email_institucional\":\"@unb.br\",",
-        ~"\"force_https\":false,\"debug\":false}\n"
+        "{\"enable_services\":[\"ems_ldap_server\"],\"disable_services\":[],",
+        "\"client_path_search\":\"", Clients, "\",",
+        "\"user_path_search\":\"", Users, "\",",
+        "\"tcp_listen_address\":[\"127.0.0.1\"],\"tcp_allowed_address\":[\"*.*.*.*\"],",
+        "\"ldap_admin\":\"uid=admin,dc=unb,dc=br\",\"ldap_password_admin\":\"kylix_ldap_pass\",",
+        "\"authorization\":\"oauth2\",\"oauth2_with_check_constraint\":false,\"oauth2_refresh_token\":7200,",
+        "\"auth_default_scope\":[\"user_fs\"],\"auth_default_scope_ldap\":[\"user_fs\"],",
+        "\"auth_password_check_between_scope\":true,\"sufixo_email_institucional\":\"@unb.br\",",
+        "\"force_https\":false,\"debug\":false}\n"
     ])),
     Conf.
 
 wait_ready(0) ->
     throw({fail, "start", {listening, ?HTTP_PORT}, "nothing in 20 seconds"});
 wait_ready(N) ->
-    case httpc:request(get, {"http://127.0.0.1:2301/", []}, [{timeout, 1000}, {ssl, [{verify, verify_none}]}], [{body_format, binary}]) of
+    case httpc:request(get, {~s"http://127.0.0.1:2301/", []}, [{timeout, 1000}, {ssl, [{verify, verify_none}]}], [{body_format, binary}]) of
         {ok, _} -> timer:sleep(500), ok;
         _ -> timer:sleep(500), wait_ready(N - 1)
     end.
 
 http_req(Method, Path) ->
-    Url = "http://127.0.0.1:2301" ++ Path,
+    Url = unicode:characters_to_list(["http://127.0.0.1:2301", Path]),
     Req = case Method of
-        post -> {Url, [], "application/x-www-form-urlencoded", <<>>};
+        post -> {Url, [], ~s"application/x-www-form-urlencoded", <<>>};
         _ -> {Url, []}
     end,
     case httpc:request(Method, Req, [{timeout, 5000}, {ssl, [{verify, verify_none}]}], [{body_format, binary}]) of
@@ -114,25 +114,25 @@ expect_contains(Check, Needle, Haystack) ->
 check_1_root() ->
     {Code, _, Body} = http_req(get, "/"),
     expect_code("[1/10] GET /", 200, Code, Body),
-    expect_contains("[1/10] GET /", ~"It works", Body),
+    expect_contains("[1/10] GET /", "It works", Body),
     io:format("  [1/10] GET / -> HTTP 200 OK: ~ts~n", [string:trim(Body)]).
 
 check_2_404() ->
     {Code, _, Body} = http_req(get, "/unknown_route"),
     expect_code("[2/10] GET /unknown_route", 404, Code, Body),
-    expect_contains("[2/10] GET /unknown_route", ~"enoent_service_contract", Body),
+    expect_contains("[2/10] GET /unknown_route", "enoent_service_contract", Body),
     io:format("  [2/10] GET /unknown_route -> HTTP 404: ~ts~n", [string:trim(Body)]).
 
 check_3_oauth_metadata() ->
     {Code, _, Body} = http_req(get, "/.well-known/oauth-authorization-server"),
     expect_code("[3/10] OAuth2 metadata", 200, Code, Body),
-    expect_contains("[3/10] OAuth2 metadata", ~"authorization_endpoint", Body),
+    expect_contains("[3/10] OAuth2 metadata", "authorization_endpoint", Body),
     io:put_chars("  [3/10] GET /.well-known/oauth-authorization-server -> HTTP 200 OK (OAuth2 metadata)\n").
 
 check_4_robots() ->
     {Code, _, Body} = http_req(get, "/robots.txt"),
     expect_code("[4/10] GET /robots.txt", 200, Code, Body),
-    expect_contains("[4/10] GET /robots.txt", ~"User-agent", Body),
+    expect_contains("[4/10] GET /robots.txt", "User-agent", Body),
     io:put_chars("  [4/10] GET /robots.txt -> HTTP 200 OK (static text file)\n").
 
 check_5_favicon() ->
@@ -147,7 +147,7 @@ check_5_favicon() ->
 check_6_userinfo_401() ->
     {Code, _, Body} = http_req(get, "/userinfo"),
     expect_code("[6/10] GET /userinfo", 401, Code, Body),
-    expect_contains("[6/10] GET /userinfo", ~"invalid_token", Body),
+    expect_contains("[6/10] GET /userinfo", "invalid_token", Body),
     io:put_chars("  [6/10] GET /userinfo -> HTTP 401 Unauthorized (OAuth2 guard)\n").
 
 check_7_options_cors() ->
@@ -175,16 +175,16 @@ check_8_concurrent_5() ->
 check_9_oauth_authorize() ->
     {Code, _, Body} = http_req(post, "/authorize?grant_type=password&username=kylix_user&password=kylix_pass&client_id=1&client_secret=kylix_secret"),
     expect_code("[9/10] POST /authorize", 200, Code, Body),
-    expect_contains("[9/10] POST /authorize", ~"\"access_token\"", Body),
-    expect_contains("[9/10] POST /authorize", ~"\"kylix_user\"", Body),
+    expect_contains("[9/10] POST /authorize", "\"access_token\"", Body),
+    expect_contains("[9/10] POST /authorize", "\"kylix_user\"", Body),
     io:put_chars("  [9/10] POST /authorize (OAuth2 password grant) -> HTTP 200 OK (access_token minted for kylix_user)\n").
 
 check_10_ldap_bind() ->
-    R1 = ldap_bind(~"uid=admin,dc=unb,dc=br", ~"kylix_ldap_pass"),
+    R1 = ldap_bind("uid=admin,dc=unb,dc=br", "kylix_ldap_pass"),
     expect_contains("[10/10] LDAP admin bind", <<16#0a, 16#01, 16#00>>, R1),
-    R2 = ldap_bind(~"uid=kylix_user,dc=unb,dc=br", ~"kylix_pass"),
+    R2 = ldap_bind("uid=kylix_user,dc=unb,dc=br", "kylix_pass"),
     expect_contains("[10/10] LDAP user bind", <<16#0a, 16#01, 16#00>>, R2),
-    R3 = ldap_bind(~"uid=admin,dc=unb,dc=br", ~"wrong_pass"),
+    R3 = ldap_bind("uid=admin,dc=unb,dc=br", "wrong_pass"),
     expect_contains("[10/10] LDAP wrong_pass rejected", <<16#0a, 16#01, 16#32>>, R3),
     io:put_chars("  [10/10] LDAPv3 TCP :2389 -> BindResponse admin+user success (0x00) + wrong_pass rejected (0x32)\n").
 

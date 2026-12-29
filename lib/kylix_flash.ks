@@ -51,7 +51,7 @@
 %% secret signs the session: the first key does it, and the others, older, are only accepted.
 %% templates and static are folders, instead of the ones of -templates and -static in a module of the application.
 %% prefix: where a proxy shows the application, as "/klink". url_for puts it before each address.
--type options() :: #{secret => binary() | [binary()], templates => file:name_all(), static => file:name_all(), prefix => string(),
+-type options() :: #{secret => binary() | [binary()], templates => file:name_all(), static => file:name_all(), prefix => unicode:chardata(),
     session_lifetime => Seconds :: pos_integer(), cookie_secure => boolean(), max_content_length => Bytes :: non_neg_integer(), atom() => term()}.
 
 -type part() :: binary() | {string | int | path, atom()}.
@@ -99,22 +99,22 @@ app(Modules, Options) ->
 
 -spec own_events([own()]) -> #{{own(), Event :: atom()} => own()}.
 own_events(Functions) ->
-    #{from {M, F} in Functions, {E, A} in [{before, 1}, {'after', 2}, {close, 2}, {text, 2}, {binary, 2}, {info, 2}, {timeout, 1}] let N = list_to_atom(lists:concat([F, ".", E])) where erlang:function_exported(M, N, A) select {{M, F}, E} => {M, N}}.
+    #{from {M, F} in Functions, {E, A} in [{before, 1}, {'after', 2}, {close, 2}, {text, 2}, {binary, 2}, {info, 2}, {timeout, 1}] let N = list_to_atom(unicode:characters_to_list([atom_to_list(F), ".", atom_to_list(E)])) where erlang:function_exported(M, N, A) select {{M, F}, E} => {M, N}}.
 
 %% The routes of a module, in the order in which they are written.
--spec routes(module()) -> [{Path :: string(), Methods :: [atom()], Function :: atom()}].
+-spec routes(module()) -> [{Path :: charlist(), Methods :: [atom()], Function :: atom()}].
 routes(Module) -> [R || {route, Rs} <- Module:module_info(attributes), R <- Rs].
 
--spec route({Path :: string(), Methods :: [atom()], Function :: atom()}) -> route().
+-spec route({Path :: unicode:chardata(), Methods :: [atom()], Function :: atom()}) -> route().
 route({Path, Methods, Function}) ->
-    ["" | Parts] = string:split(Path, "/", all),
+    [[] | Parts] = string:split(unicode:characters_to_list(Path), ~s"/", all),
     {Parts.map(P -> part(P, Path)), Methods.map(M -> atom_to_binary(M).string:uppercase()).lists:usort(), Function}.
 
--spec part(string(), string()) -> part().
+-spec part(charlist(), unicode:chardata()) -> part().
 part([$< | T], Path) ->
-    case string:split(string:trim(T, trailing, ">"), ":") of
+    case string:split(string:trim(T, trailing, ~s">"), ~s":") of
         [Name] -> {string, list_to_atom(Name)};
-        [How, Name] when How in ["string", "int", "path"] -> {list_to_atom(How), list_to_atom(Name)};
+        [How, Name] when How in [~s"string", ~s"int", ~s"path"] -> {list_to_atom(How), list_to_atom(Name)};
         _ -> error({bad_route, Path})
     end;
 part(Text, Path) ->
@@ -143,7 +143,7 @@ is_number_text(_) -> false.
 -spec application(app(), environ(), start_response()) -> wsgi_body().
 application(App, Environ, StartResponse) ->
     Req0 = received(App, Environ),
-    {Function, Req1, Run} = case attempt(App, Req0, () -> found(App, Req0#{query := query(Environ?."QUERY_STRING" ?? ~"")})) of
+    {Function, Req1, Run} = case attempt(App, Req0, () -> found(App, Req0#{query := query(Environ?."QUERY_STRING" ?? "")})) of
         {value, Found} -> Found;
         {failed, Bad} -> {none, Req0, _ -> Bad}
     end,
@@ -155,10 +155,10 @@ application(App, Environ, StartResponse) ->
     {Status, Headers, Body} = (event(App, Function, 'after') ++ App.'after').fold(Answer, (F, Complete) -> changed(F, Complete, App, Req)),
     StartResponse(status(Status), Headers, undefined),
     %% The close of a socket is of one that was open.
-    Body1 = case App.routes.any(fun({_, Ms, Of}) -> Of === Function andalso ~"SOCKET" in Ms end) ? [] : event(App, Function, close) of [F] -> closing(F, Body, App, Req); [] -> Body end,
+    Body1 = case App.routes.any(fun({_, Ms, Of}) -> Of === Function andalso "SOCKET" in Ms end) ? [] : event(App, Function, close) of [F] -> closing(F, Body, App, Req); [] -> Body end,
     case {Environ."REQUEST_METHOD", Body1} of
-        {~"HEAD", {_, Close}} -> put({?MODULE, ended}, done), Close(), [];
-        {~"HEAD", _} -> [];
+        {"HEAD", {_, Close}} -> put({?MODULE, ended}, done), Close(), [];
+        {"HEAD", _} -> [];
         _ -> Body1
     end.
 
@@ -228,44 +228,44 @@ end.
 %% What the functions of this module and of kylix_request need, for this request.
 -spec received(app(), environ()) -> request().
 received(App, Environ) ->
-    Prefix = App?.prefix ?? ~"",
+    Prefix = App?.prefix ?? "",
     %% A proxy may take the prefix away or not.
-    Given = Environ?."PATH_INFO" ?? ~"",
+    Given = Environ?."PATH_INFO" ?? "",
     Path = case string:prefix(Given, Prefix) of
-        <<"/", _/binary>> = Inside when Prefix =/= ~"" -> Inside;
+        <<"/", _/binary>> = Inside when Prefix =/= "" -> Inside;
         _ -> Given
     end,
-    put(?MODULE, App#{script => <<(Environ?."SCRIPT_NAME" ?? ~"")/binary, Prefix/binary>>, environ => Environ, path => Path}),
+    put(?MODULE, App#{script => <<(Environ?."SCRIPT_NAME" ?? "")/binary, Prefix/binary>>, environ => Environ, path => Path}),
     erase({?MODULE, body}),
     #{'__type__' => request, environ => Environ, method => Environ."REQUEST_METHOD", path => Path, args => #{}, query => #{}}.
 
 %% The function of the route, or none, and what gives the answer
 -spec found(app(), request()) -> {own() | none, request(), fun((request()) -> response())}.
 found(#{routes := Routes} = App, #{method := Method, path := Path} = Req) ->
-    Parts = case Path of <<"/", P/binary>> -> binary:split(P, ~"/", [global]); _ -> [<<>>] end,
+    Parts = case Path of <<"/", P/binary>> -> binary:split(P, "/", [global]); _ -> [<<>>] end,
     All = [{Ms, F, Args} || {Ps, Ms, F} <- Routes, Args <- [match(Ps, Parts, #{})], Args !== none],
     %% socket is no method of HTTP: a request that has it as its method gets nothing.
-    {Sockets, Found} = lists:partition(fun({Ms, _, _}) -> ~"SOCKET" in Ms end, All),
-    Wanted = Method === ~"HEAD" ? [~"HEAD", ~"GET"] : [Method],
+    {Sockets, Found} = lists:partition(fun({Ms, _, _}) -> "SOCKET" in Ms end, All),
+    Wanted = Method === "HEAD" ? ["HEAD", "GET"] : [Method],
     case [{F, Args, Ms} || {Ms, F, Args} <- Found, Wanted.any(M -> M in Ms)] of
-        _ when Sockets !== [], is_map_key(~"kylix.upgrade", Req.environ) ->
+        _ when Sockets !== [], is_map_key("kylix.upgrade", Req.environ) ->
             [{_, F, Args} | _] = Sockets,
             {F, Req#{args := Args}, R -> upgrade(App, F, R)};
         [{static, #{filename := Name}, _} | _] when App.static =/= none -> {none, Req, R -> static(Name, R)};
         %% For a function that answers get, a HEAD is a get whose body no one sees.
-        [{{Module, F} = Own, Args, Ms} | _] -> {Own, Req#{args := Args, method := (Method in Ms ? Method : ~"GET")}, R -> Module:F(R)};
+        [{{Module, F} = Own, Args, Ms} | _] -> {Own, Req#{args := Args, method := (Method in Ms ? Method : "GET")}, R -> Module:F(R)};
         [] when Sockets !== [], Found === [] ->
-            {none, Req, _ -> {400, ~"This address is of a WebSocket\n"}};
+            {none, Req, _ -> {400, "This address is of a WebSocket\n"}};
         [] when Found !== [] ->
             Ms = lists:append([M || {M, _, _} <- Found]),
-            Allow = lists:usort([~"OPTIONS" | Ms] ++ [~"HEAD" || ~"GET" in Ms]),
-            Hs = [{~"Allow", iolist_to_binary(lists:join(", ", Allow))}],
-            {none, Req, _ -> (Method === ~"OPTIONS" ? {200, Hs, ~""} : throw({?MODULE, not_allowed, Hs, 405}))};
+            Allow = lists:usort(["OPTIONS" | Ms] ++ ["HEAD" || "GET" in Ms]),
+            Hs = [{"Allow", iolist_to_binary(lists:join(", ", Allow))}],
+            {none, Req, _ -> (Method === "OPTIONS" ? {200, Hs, ""} : throw({?MODULE, not_allowed, Hs, 405}))};
         [] ->
             %% As in Flask, "/a" goes to "/a/" if only this one exists.
             case Path !== <<>> andalso [1 || {Ps, _, _} <- Routes, match(Ps, Parts ++ [<<>>], #{}) !== none, lists:last(Ps) === <<>>] of
                 [_ | _] ->
-                    Query = case Req.environ?."QUERY_STRING" ?? ~"" of ~"" -> []; Q -> [$?, Q] end,
+                    Query = case Req.environ?."QUERY_STRING" ?? "" of "" -> []; Q -> [$?, Q] end,
                     {none, Req, _ -> redirect([get(?MODULE).script, quote_path(Path), $/, Query], 308)};
                 _ -> {none, Req, _ -> abort(404)}
             end
@@ -306,19 +306,19 @@ response({S, Hs, B}, _) when is_integer(S) ->
     Given = #{string:lowercase(N) || {N, _} <- Hs},
     {S, Hs ++ [H || {N, _} = H <- Hs1, string:lowercase(N) not in Given], Body};
 response(Map, S) when is_map(Map) -> response({S, json(Map)}, S);
-response({safe, Html}, S) -> response(Html, ~"text/html; charset=utf-8", S);
-response({Next, Close}, S) when is_function(Next) -> {S, content(~"text/plain; charset=utf-8"), {Next, Close}};
-response(Text, S) -> response(Text, ~"text/plain; charset=utf-8", S).
+response({safe, Html}, S) -> response(Html, "text/html; charset=utf-8", S);
+response({Next, Close}, S) when is_function(Next) -> {S, content("text/plain; charset=utf-8"), {Next, Close}};
+response(Text, S) -> response(Text, "text/plain; charset=utf-8", S).
 
 %% Without the second, a browser may look at the text and take it for HTML.
 -spec content(binary()) -> headers().
-content(Type) -> [{~"Content-Type", Type}, {~"X-Content-Type-Options", ~"nosniff"}].
+content(Type) -> [{"Content-Type", Type}, {"X-Content-Type-Options", "nosniff"}].
 
 -spec response(unicode:chardata(), Type :: binary(), status()) -> complete().
 response(Text, Type, S) ->
     B = bytes(Text),
-    {S, no_body(S) ? [] : content(Type) ++ [{~"Content-Length", integer_to_binary(byte_size(B))}],
-     B === ~"" ? [] : [B]}.
+    {S, no_body(S) ? [] : content(Type) ++ [{"Content-Length", integer_to_binary(byte_size(B))}],
+     B === "" ? [] : [B]}.
 
 -spec bytes(unicode:chardata()) -> binary().
 bytes(B) when is_binary(B) -> B;
@@ -341,7 +341,7 @@ render(Template, Values ?= #{}) ->
     Page = Module:render(Name, Values, globals(App)),
     %% Only HTML is escaped, so nothing else may go as HTML.
     case mime(filename:extension(Name)) of
-        ~"text/html; charset=utf-8" -> {safe, Page};
+        "text/html; charset=utf-8" -> {safe, Page};
         Type -> {200, content(Type), Page}
     end.
 
@@ -349,7 +349,7 @@ render(Template, Values ?= #{}) ->
 -spec globals(app()) -> kylix_template:values().
 globals(#{environ := Environ, path := Path} = App) ->
     #{url_for => {function, fun([Function], Args) -> url_for(kylix_jinja_run:str(Function), Args) end},
-      request => #{method => Environ."REQUEST_METHOD", path => Path, endpoint => App?.endpoint ?? none, args => query(Environ?."QUERY_STRING" ?? ~"")}}.
+      request => #{method => Environ."REQUEST_METHOD", path => Path, endpoint => App?.endpoint ?? none, args => query(Environ?."QUERY_STRING" ?? "")}}.
 
 %% kylix build makes a module of the templates of m, m_templates, and it is the one that a program that is ready uses.
 -spec templates(options(), [module()]) -> {folder, file:name_all()} | {compiled, module()} | none.
@@ -357,7 +357,7 @@ templates(#{templates := Dir}, _) -> {folder, Dir};
 templates(_, Modules) ->
     case declared(templates, Modules) of
         {M, Dir} ->
-            Made = list_to_atom(atom_to_list(M) ++ "_templates"),
+            Made = list_to_atom(unicode:characters_to_list([atom_to_list(M), "_templates"])),
             code:ensure_loaded(Made) =:= {module, Made} ? {compiled, Made} : {folder, Dir};
         none -> none
     end.
@@ -403,7 +403,7 @@ fresh(Dir) ->
 -spec compile_templates(file:name_all(), module(), Out :: file:name_all()) -> ok.
 compile_templates(Dir, Module, Out) ->
     case kylix_template:compile(Module, kylix_template:files(Dir)) of
-        {ok, Module, Beam} -> ok = file:write_file(filename:join(Out, atom_to_list(Module) ++ ".beam"), Beam);
+        {ok, Module, Beam} -> ok = file:write_file(filename:join(Out, ~f"{{Module}}.beam"), Beam);
         {error, E} -> error({template, kylix_template:format(E)})
     end.
 
@@ -429,14 +429,14 @@ url_for(Function, Args ?= #{}) ->
 is_named(Name, {_, Name}) -> true;
 is_named(Name, Name) -> true;
 is_named(Name, {M, F}) when is_binary(Name) -> Name === atom_to_binary(F) orelse Name === <<(atom_to_binary(M))/binary, ".", (atom_to_binary(F))/binary>>;
-is_named(Name, static) -> Name === ~"static";
+is_named(Name, static) -> Name === "static";
 is_named(_, _) -> false.
 
 -spec quote_path(binary()) -> iodata().
-quote_path(Path) -> lists:join($/, Path.split(~"/").map(P -> uri_string:quote(P))).
+quote_path(Path) -> lists:join($/, Path.split("/").map(P -> uri_string:quote(P))).
 
 -spec redirect(unicode:chardata(), status()) -> response().
-redirect(Location, Status ?= 302) -> {Status, [{~"Location", bytes(Location)}], ~""}.
+redirect(Location, Status ?= 302) -> {Status, [{"Location", bytes(Location)}], ""}.
 
 %% Leaves the function with this status, or with this answer.
 -spec abort(status() | not_allowed) -> no_return().
@@ -447,7 +447,7 @@ abort(Status, Response) -> throw({?MODULE, Status, response(Response, Status)}).
 
 -spec json(json:encode_value()) -> {200, headers(), binary()}.
 json(Value) ->
-    {200, [{~"Content-Type", ~"application/json"}], Value.to_json()}.
+    {200, [{"Content-Type", "application/json"}], Value.to_json()}.
 
 %% A body in parts: Next() -> {Data, Next} | done.
 -spec stream(next()) -> wsgi_body().
@@ -465,11 +465,11 @@ events(Step, State) ->
     {200, event_headers(), stream(Next(State))}.
 
 -spec event_headers() -> headers().
-event_headers() -> [{~"Content-Type", ~"text/event-stream"}, {~"Cache-Control", ~"no-cache"}, {~"X-Accel-Buffering", ~"no"}].
+event_headers() -> [{"Content-Type", "text/event-stream"}, {"Cache-Control", "no-cache"}, {"X-Accel-Buffering", "no"}].
 
 -spec event_text(unicode:chardata() | map()) -> binary().
 event_text(Map) when is_map(Map) -> event_text(Map.to_json());
-event_text(Data) -> iolist_to_binary([[["data: ", L, $\n] || L <- binary:split(bytes(Data), [~"\r\n", ~"\n", ~"\r"], [global])], $\n]).
+event_text(Data) -> iolist_to_binary([[["data: ", L, $\n] || L <- binary:split(bytes(Data), ["\r\n", "\n", "\r"], [global])], $\n]).
 
 %% The items of a kylix_stream as a body. The stream starts when the body is asked for, and stops with it.
 -spec from_stream(kylix_stream:pipeline(), fun(([term()]) -> iodata()), Ping :: none | pos_integer()) -> wsgi_body().
@@ -501,7 +501,7 @@ items({_, Ref} = Stream, {Window, Coming}, Format, Ping, Wait) -> fun() ->
         headers_now(),
         case Ping of
             none -> (items(Stream, {Window, Coming}, Format, none, infinity))();
-            _ -> {~":\n\n", items(Stream, {Window, Coming}, Format, Ping, Ping)}
+            _ -> {":\n\n", items(Stream, {Window, Coming}, Format, Ping, Ping)}
         end
     end
 end.
@@ -513,7 +513,7 @@ headers_now() -> case get({?MODULE, server}) of #{sent := false} -> send_headers
 -spec header(iodata(), request()) -> undefined | binary().
 header(Name, #{environ := E}) ->
     Key = variable(iolist_to_binary(Name)),
-    maps:get(Key in [~"CONTENT_TYPE", ~"CONTENT_LENGTH"] ? Key : <<"HTTP_", Key/binary>>, E, undefined).
+    maps:get(Key in ["CONTENT_TYPE", "CONTENT_LENGTH"] ? Key : <<"HTTP_", Key/binary>>, E, undefined).
 
 %% The name of a header as in Environ, without HTTP_
 -spec variable(binary()) -> binary().
@@ -521,8 +521,8 @@ variable(Name) -> <<from <<C>> in Name select <<(C === $- ? $_ : C in $a..$z ? C
 
 -spec cookie(iodata(), request()) -> undefined | binary().
 cookie(Name, #{environ := E}) ->
-    Pairs = [case binary:split(string:trim(P), ~"=") of [N, V] -> {N, string:trim(V, both, "\"")}; [V] -> {<<>>, V} end
-        || P <- (E?."HTTP_COOKIE" ?? ~"").split(~";")],
+    Pairs = [case binary:split(string:trim(P), "=") of [N, V] -> {N, string:trim(V, both, ~s"\"")}; [V] -> {<<>>, V} end
+        || P <- (E?."HTTP_COOKIE" ?? "").split(";")],
     proplists:get_value(iolist_to_binary(Name), Pairs).
 
 %% The body is read when it is asked for, and only once.
@@ -532,10 +532,10 @@ body(#{environ := E}) ->
     get({?MODULE, body}) ?? begin
         Max = get(?MODULE)?.max_content_length ?? (1 bsl 20),
         %% PEP 3333: it may be absent or empty.
-        Length = case E?."CONTENT_LENGTH" ?? ~"" of ~"" -> ~"0"; L -> L end,
+        Length = case E?."CONTENT_LENGTH" ?? "" of "" -> "0"; L -> L end,
         is_number_text(Length) orelse abort(400),
         binary_to_integer(Length) > Max andalso abort(413),
-        #{~"wsgi.input" := #{read := Read}} = E,
+        #{"wsgi.input" := #{read := Read}} = E,
         Body = Read(Max + 1),
         byte_size(Body) > Max andalso abort(413),
         put({?MODULE, body}, Body),
@@ -549,7 +549,7 @@ incoming(#{environ := E}) ->
     get({?MODULE, body}) === undefined orelse error(body_was_taken),
     put({?MODULE, body}, taken),
     case get({?MODULE, limit}) of undefined -> ok; Other -> Other ! {unlimited, self()} end,
-    #{~"wsgi.input" := #{source := Source}} = E,
+    #{"wsgi.input" := #{source := Source}} = E,
     [{unfold, fun part_of_body/1, Source}].
 
 -spec part_of_body(fun()) -> {binary(), fun()} | done.
@@ -563,12 +563,12 @@ part_of_body(Source) ->
 %% The fields of an HTML form: #{Name => Value}, the first one of each name.
 -spec form(request()) -> #{binary() => binary()}.
 form(Req) ->
-    content_type(Req) === ~"application/x-www-form-urlencoded" orelse abort(415),
+    content_type(Req) === "application/x-www-form-urlencoded" orelse abort(415),
     query(body(Req)).
 
 -spec json_body(request()) -> json:decode_value().
 json_body(Req) ->
-    content_type(Req) === ~"application/json" orelse abort(415),
+    content_type(Req) === "application/json" orelse abort(415),
     case from_json(body(Req)) of {ok, Value} -> Value; _ -> abort(400) end.
 
 %% The body as the type that To converts to: Req.json(vote()) is this. What does not fit is a 400 that says where.
@@ -578,7 +578,7 @@ json_body(Req, To) ->
         {ok, Value} -> Value;
         {Path, What} ->
             Names = Path.map(fun(P) when is_atom(P); is_binary(P); is_integer(P) -> P; (P) -> ~f"{{P:p}}" end),
-            abort(400, {json, (What.without([value, reason]))#{error => ~"badtype", path => Names}})
+            abort(400, {json, (What.without([value, reason]))#{error => "badtype", path => Names}})
     end.
 
 -spec from_json(binary()) -> {ok, json:decode_value()} | {error, term()}.
@@ -586,13 +586,13 @@ from_json(Text) safecall -> json:decode(Text).
 
 -spec content_type(request()) -> binary().
 content_type(Req) ->
-    [Type | _] = (header(~"content-type", Req) ?? ~"").split(~";"),
-    Type.trim().lowercase().
+    [Type | _] = (header("content-type", Req) ?? "").split(";"),
+    Type.trim().lower().
 
 -spec query(binary()) -> #{binary() => binary()}.
 query(Text) ->
     case dissected(Text) of
-        {ok, Pairs} -> #{from {K, V} in Pairs.reverse() select K => (V === true ? ~"" : V)};
+        {ok, Pairs} -> #{from {K, V} in Pairs.reverse() select K => (V === true ? "" : V)};
         _ -> abort(400)
     end.
 
@@ -612,8 +612,8 @@ add_header(Response, Name, Value) ->
 -spec set_cookie(response(), iodata(), iodata(), cookie_options()) -> complete().
 set_cookie(Response, Name, Value, Options ?= #{}) ->
     Free = fun(Text, Not) -> [C || <<C>> <= iolist_to_binary(Text), C not in 32..126 orelse C in Not] === [] end,
-    Free(Name, " \",;\\=") andalso Free(Value, " \",;\\") andalso Free([Options?.path ?? "", Options?.domain ?? ""], ";") orelse error({bad_cookie, Name}),
-    add_header(Response, ~"Set-Cookie", [Name, $=, Value, "; Path=", Options?.path ?? "/",
+    Free(Name, ~s" \",;\\=") andalso Free(Value, ~s" \",;\\") andalso Free([Options?.path ?? "", Options?.domain ?? ""], ~s";") orelse error({bad_cookie, Name}),
+    add_header(Response, "Set-Cookie", [Name, $=, Value, "; Path=", Options?.path ?? "/",
         case Options of #{domain := D} -> ["; Domain=", D]; _ -> [] end,
         case Options of #{max_age := A} -> ["; Max-Age=", integer_to_binary(A)]; _ -> [] end,
         Options?.secure === true ? "; Secure" : [],
@@ -621,16 +621,16 @@ set_cookie(Response, Name, Value, Options ?= #{}) ->
         case Options of #{same_site := H} -> ["; SameSite=", case H of lax -> "Lax"; strict -> "Strict"; none -> "None" end]; _ -> [] end]).
 
 -spec delete_cookie(response(), iodata()) -> complete().
-delete_cookie(Response, Name) -> set_cookie(Response, Name, ~"", #{max_age => 0}).
+delete_cookie(Response, Name) -> set_cookie(Response, Name, "", #{max_age => 0}).
 
 %% The session is a map with the types of JSON. Who has the cookie can read it, but not change it.
 -spec session(request()) -> #{binary() => json:decode_value()}.
 session(Req) ->
     #{keys := Keys} = App = get(?MODULE),
-    case cookie(~"session", Req) of
+    case cookie("session", Req) of
         undefined -> #{};
         Signed ->
-            case unsign(Keys, ~"session", App?.session_lifetime ?? ?MONTH, Signed) of
+            case unsign(Keys, "session", App?.session_lifetime ?? ?MONTH, Signed) of
                 {ok, Json} -> json:decode(Json);
                 error -> #{}
             end
@@ -638,16 +638,16 @@ session(Req) ->
 
 -spec set_session(response(), session()) -> complete().
 set_session(Response0, Session) ->
-    Response = add_header(Response0, ~"Vary", ~"Cookie"),
+    Response = add_header(Response0, "Vary", "Cookie"),
     #{keys := Keys} = App = get(?MODULE),
     Keys === [] andalso error(no_secret),
     Options = #{http_only => true, same_site => lax, secure => App?.cookie_secure ?? false},
     case map_size(Session) of
-        0 -> set_cookie(Response, ~"session", ~"", Options#{max_age => 0});
+        0 -> set_cookie(Response, "session", "", Options#{max_age => 0});
         _ ->
-            Signed = sign(Keys, ~"session", iolist_to_binary(json:encode(Session))),
+            Signed = sign(Keys, "session", iolist_to_binary(json:encode(Session))),
             byte_size(Signed) > 3800 andalso error(session_too_large),
-            set_cookie(Response, ~"session", Signed, Options#{max_age => App?.session_lifetime ?? ?MONTH})
+            set_cookie(Response, "session", Signed, Options#{max_age => App?.session_lifetime ?? ?MONTH})
     end.
 
 %% Data.Time.Signature. What the text is for takes part in the key: one cannot be used as another.
@@ -659,7 +659,7 @@ sign([Key | _], For, Data) ->
 -spec unsign(Keys :: [binary()], For :: binary(), MaxAge :: integer(), Signed :: binary()) -> {ok, binary()} | error.
 unsign(Keys, For, MaxAge, Signed) ->
     maybe
-        [Data, Time, Signature] ?= Signed.split(~"."),
+        [Data, Time, Signature] ?= Signed.split("."),
         {ok, S} ?= decode64(Signature),
         true ?= Keys.any(K -> byte_size(S) === 32 andalso crypto:hash_equals(S, signature(K, For, <<Data/binary, $., Time/binary>>))),
         true ?= os:system_time(second) - binary_to_integer(Time) =< MaxAge,
@@ -669,7 +669,7 @@ unsign(Keys, For, MaxAge, Signed) ->
     end.
 
 -spec signature(binary(), binary(), binary()) -> binary().
-signature(Key, For, Text) -> crypto:mac(hmac, sha256, crypto:mac(hmac, sha256, Key, [~"kylix_flash.", For]), Text).
+signature(Key, For, Text) -> crypto:mac(hmac, sha256, crypto:mac(hmac, sha256, Key, ["kylix_flash.", For]), Text).
 
 -spec encode64(binary()) -> binary().
 encode64(Data) -> base64:encode(Data, #{mode => urlsafe, padding => false}).
@@ -682,20 +682,20 @@ decode64(Text) safecall -> base64:decode(Text, #{mode => urlsafe, padding => fal
 
 -spec static(binary(), request()) -> response().
 static(Name, Req) ->
-    Bad = Name.split(~"/").any(P -> P in [~"", ~"..", ~"."]) orelse binary:match(Name, [<<0>>, ~"\\"]) !== nomatch,
+    Bad = Name.split("/").any(P -> P in ["", "..", "."]) orelse binary:match(Name, [<<0>>, "\\"]) !== nomatch,
     Path = filename:join(get(?MODULE).static, Name),
     case not Bad andalso regular(Path) of
         {ok, Info} ->
             {File, FileInfo, Coding} = encoded(Path, Info, Req),
             Tag = iolist_to_binary([$", integer_to_binary(version(File, FileInfo), 16), $-, integer_to_binary(element(2, FileInfo), 16), $"]),
-            Hs = [{~"ETag", Tag}, {~"Cache-Control", ~"no-cache"} | Coding],
+            Hs = [{"ETag", Tag}, {"Cache-Control", "no-cache"} | Coding],
             %% The browser may have more than one, and a proxy may write W/ before it.
-            case binary:match(header(~"if-none-match", Req) ?? ~"", Tag) of
+            case binary:match(header("if-none-match", Req) ?? "", Tag) of
                 nomatch ->
                     {ok, Open} = file:open(File, [read, raw, binary]),
                     Next = fun Next() -> case file:read(Open, ?CHUNK) of {ok, Data} -> {Data, Next}; eof -> done end end,
-                    {200, [{~"Content-Type", mime(filename:extension(Name))}, {~"Content-Length", integer_to_binary(element(2, FileInfo))} | Hs], {Next, () -> file:close(Open)}};
-                _ -> {304, Hs, ~""}
+                    {200, [{"Content-Type", mime(filename:extension(Name))}, {"Content-Length", integer_to_binary(element(2, FileInfo))} | Hs], {Next, () -> file:close(Open)}};
+                _ -> {304, Hs, ""}
             end;
         _ -> abort(404)
     end.
@@ -714,18 +714,18 @@ encoded(Path, Info, Req) ->
     Gz = <<(unicode:characters_to_binary(Path))/binary, ".gz">>,
     case regular(Gz) of
         {ok, GzInfo} when element(6, GzInfo) >= element(6, Info) ->
-            Vary = {~"Vary", ~"Accept-Encoding"},
-            accepts_gzip(header(~"accept-encoding", Req) ?? ~"") ? {Gz, GzInfo, [Vary, {~"Content-Encoding", ~"gzip"}]} : {Path, Info, [Vary]};
+            Vary = {"Vary", "Accept-Encoding"},
+            accepts_gzip(header("accept-encoding", Req) ?? "") ? {Gz, GzInfo, [Vary, {"Content-Encoding", "gzip"}]} : {Path, Info, [Vary]};
         _ -> {Path, Info, []}
     end.
 
 %% gzip;q=0 refuses it, and * is what is not named.
 -spec accepts_gzip(binary()) -> boolean().
-accepts_gzip(Header) -> accepts(~"gzip", Header) ?? accepts(~"\\*", Header) ?? false.
+accepts_gzip(Header) -> accepts("gzip", Header) ?? accepts("\\*", Header) ?? false.
 
 accepts(Coding, Header) ->
-    case re:run(Header, [~"(?:^|,)\\s*", Coding, ~"\\s*(?:;\\s*q\\s*=\\s*([0-9.]+)\\s*)?(?:,|$)"], [caseless, {capture, [1], binary}]) of
-        {match, [Q]} -> re:run(Q, ~"^0(\\.0*)?$") === nomatch;
+    case re:run(Header, ["(?:^|,)\\s*", Coding, "\\s*(?:;\\s*q\\s*=\\s*([0-9.]+)\\s*)?(?:,|$)"], [caseless, {capture, [1], binary}]) of
+        {match, [Q]} -> re:run(Q, "^0(\\.0*)?$") === nomatch;
         nomatch -> undefined
     end.
 
@@ -740,55 +740,55 @@ version(Path, Info) ->
     end.
 
 -spec mime(binary()) -> binary().
-mime(~".html") -> ~"text/html; charset=utf-8";
-mime(~".css") -> ~"text/css; charset=utf-8";
-mime(~".js") -> ~"text/javascript; charset=utf-8";
-mime(~".txt") -> ~"text/plain; charset=utf-8";
-mime(~".json") -> ~"application/json";
-mime(~".svg") -> ~"image/svg+xml";
-mime(~".png") -> ~"image/png";
-mime(~".jpg") -> ~"image/jpeg";
-mime(~".gif") -> ~"image/gif";
-mime(~".webp") -> ~"image/webp";
-mime(~".ico") -> ~"image/x-icon";
-mime(~".woff2") -> ~"font/woff2";
-mime(~".pdf") -> ~"application/pdf";
-mime(_) -> ~"application/octet-stream".
+mime(".html") -> "text/html; charset=utf-8";
+mime(".css") -> "text/css; charset=utf-8";
+mime(".js") -> "text/javascript; charset=utf-8";
+mime(".txt") -> "text/plain; charset=utf-8";
+mime(".json") -> "application/json";
+mime(".svg") -> "image/svg+xml";
+mime(".png") -> "image/png";
+mime(".jpg") -> "image/jpeg";
+mime(".gif") -> "image/gif";
+mime(".webp") -> "image/webp";
+mime(".ico") -> "image/x-icon";
+mime(".woff2") -> "font/woff2";
+mime(".pdf") -> "application/pdf";
+mime(_) -> "application/octet-stream".
 
 -spec status(status()) -> binary().
 status(Code) -> ~f"{{Code}} {{reason(Code)}}".
 
 -spec reason(status()) -> binary().
-reason(200) -> ~"OK";
-reason(201) -> ~"Created";
-reason(202) -> ~"Accepted";
-reason(204) -> ~"No Content";
-reason(206) -> ~"Partial Content";
-reason(301) -> ~"Moved Permanently";
-reason(302) -> ~"Found";
-reason(303) -> ~"See Other";
-reason(304) -> ~"Not Modified";
-reason(307) -> ~"Temporary Redirect";
-reason(308) -> ~"Permanent Redirect";
-reason(400) -> ~"Bad Request";
-reason(401) -> ~"Unauthorized";
-reason(403) -> ~"Forbidden";
-reason(404) -> ~"Not Found";
-reason(405) -> ~"Method Not Allowed";
-reason(406) -> ~"Not Acceptable";
-reason(409) -> ~"Conflict";
-reason(410) -> ~"Gone";
-reason(412) -> ~"Precondition Failed";
-reason(413) -> ~"Content Too Large";
-reason(415) -> ~"Unsupported Media Type";
-reason(422) -> ~"Unprocessable Content";
-reason(429) -> ~"Too Many Requests";
-reason(500) -> ~"Internal Server Error";
-reason(501) -> ~"Not Implemented";
-reason(502) -> ~"Bad Gateway";
-reason(503) -> ~"Service Unavailable";
-reason(504) -> ~"Gateway Timeout";
-reason(_) -> ~"Status".
+reason(200) -> "OK";
+reason(201) -> "Created";
+reason(202) -> "Accepted";
+reason(204) -> "No Content";
+reason(206) -> "Partial Content";
+reason(301) -> "Moved Permanently";
+reason(302) -> "Found";
+reason(303) -> "See Other";
+reason(304) -> "Not Modified";
+reason(307) -> "Temporary Redirect";
+reason(308) -> "Permanent Redirect";
+reason(400) -> "Bad Request";
+reason(401) -> "Unauthorized";
+reason(403) -> "Forbidden";
+reason(404) -> "Not Found";
+reason(405) -> "Method Not Allowed";
+reason(406) -> "Not Acceptable";
+reason(409) -> "Conflict";
+reason(410) -> "Gone";
+reason(412) -> "Precondition Failed";
+reason(413) -> "Content Too Large";
+reason(415) -> "Unsupported Media Type";
+reason(422) -> "Unprocessable Content";
+reason(429) -> "Too Many Requests";
+reason(500) -> "Internal Server Error";
+reason(501) -> "Not Implemented";
+reason(502) -> "Bad Gateway";
+reason(503) -> "Service Unavailable";
+reason(504) -> "Gateway Timeout";
+reason(_) -> "Status".
 
 %% ------------------------------------------------------------------------------------------------
 %% The side of the server of WSGI
@@ -796,7 +796,7 @@ reason(_) -> ~"Status".
 -spec serve(application(), environ(), out()) -> term().
 serve(App, Environ, Out) ->
     Key = {?MODULE, server},
-    put(Key, #{status => none, sent => false, left => infinity, out => Out, head => map_get(~"REQUEST_METHOD", Environ) === ~"HEAD"}),
+    put(Key, #{status => none, sent => false, left => infinity, out => Out, head => map_get("REQUEST_METHOD", Environ) === "HEAD"}),
     try
         Body = App(Environ, fun start_response/3),
         Watcher = watch(Body),
@@ -804,23 +804,23 @@ serve(App, Environ, Out) ->
         case get(Key) of
             #{sent := false} -> send_headers(0), Out(fin);
             #{left := Left, head := false} when is_integer(Left), Left > 0 ->
-                logger:error("~ts: the body has ~p bytes less than its Content-Length", [Environ?."PATH_INFO" ?? ~"", Left]),
+                logger:error("~ts: the body has ~p bytes less than its Content-Length", [Environ?."PATH_INFO" ?? "", Left]),
                 Out(abort);
             _ -> Out(fin)
         end
     catch
         throw:{?MODULE, too_long} ->
-            logger:error("~ts: the body is longer than its Content-Length", [Environ?."PATH_INFO" ?? ~""]),
+            logger:error("~ts: the body is longer than its Content-Length", [Environ?."PATH_INFO" ?? ""]),
             Out(fin);
         exit:{?MODULE, aborted} -> exit({?MODULE, aborted});
         throw:{?MODULE, upgrade, _, _, _} = Upgrade -> throw(Upgrade);
         C:R:St ->
-            logger:error("~ts: ~tp", [Environ?."PATH_INFO" ?? ~"", {C, R, St}]),
+            logger:error("~ts: ~tp", [Environ?."PATH_INFO" ?? "", {C, R, St}]),
             case get(Key) of
                 #{sent := true} -> Out(abort);
                 S ->
-                    Text = ~"Internal Server Error\n",
-                    put(Key, S#{status := {~"500 Internal Server Error", [{~"Content-Type", ~"text/plain"}]}, left := infinity}),
+                    Text = "Internal Server Error\n",
+                    put(Key, S#{status := {"500 Internal Server Error", [{"Content-Type", "text/plain"}]}, left := infinity}),
                     send_headers(byte_size(Text)),
                     data(Text),
                     Out(fin)
@@ -873,10 +873,10 @@ send_headers(Length) ->
     case Status of
         none -> ?BAD("start_response was not called");
         {Text, Headers} ->
-            Given = [binary_to_integer(V) || {N, V} <- Headers, string:lowercase(N) === ~"content-length"],
+            Given = [binary_to_integer(V) || {N, V} <- Headers, string:lowercase(N) === "content-length"],
             <<Code:3/binary, _/binary>> = Text,
             None = no_body(binary_to_integer(Code)),
-            All = case Given of [] when is_integer(Length), not None, not Head -> Headers ++ [{~"Content-Length", integer_to_binary(Length)}]; _ -> Headers end,
+            All = case Given of [] when is_integer(Length), not None, not Head -> Headers ++ [{"Content-Length", integer_to_binary(Length)}]; _ -> Headers end,
             put(Key, S#{sent := true, left := case Given of _ when None -> none; [N | _] -> N; [] -> infinity end}),
             Out({headers, Text, All})
     end.
@@ -927,10 +927,10 @@ check_start(Status, Headers, ExcInfo) ->
     is_list(Headers) orelse ?BAD("the headers have to be a list of {Name, Value}"),
     [case H of
         {N, V} when is_binary(N), is_binary(V), N !== <<>> ->
-            [?BAD(["bad name of header: ", N]) || <<C>> <= N, C =< 32 orelse C >= 127 orelse C in "()<>@,;:\\\"/[]?={}"],
+            [?BAD(["bad name of header: ", N]) || <<C>> <= N, C =< 32 orelse C >= 127 orelse C in [$(, $), $<, $>, $@, $,, $;, $:, $\\, $", $/, $[, $], $?, $=, ${, $}]],
             text(V, N),
-            string:lowercase(N) in [~"connection", ~"keep-alive", ~"proxy-authenticate",
-                ~"proxy-authorization", ~"te", ~"trailers", ~"transfer-encoding", ~"upgrade"] andalso ?BAD(["a header of the connection is for the server: ", N]);
+            string:lowercase(N) in ["connection", "keep-alive", "proxy-authenticate",
+                "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade"] andalso ?BAD(["a header of the connection is for the server: ", N]);
         _ -> ?BAD("a header has to be {Name, Value}, two binaries")
     end || H <- Headers],
     case ExcInfo of
@@ -980,7 +980,7 @@ fill(Source, N, Size, Parts) ->
 -spec line(term(), all | non_neg_integer()) -> binary().
 line(Key, N) ->
     {Buffer, Source} = get(Key),
-    case binary:match(Buffer, ~"\n") of
+    case binary:match(Buffer, "\n") of
         {At, 1} when is_integer(N) -> take(Key, min(N, At + 1));
         {At, 1} -> take(Key, At + 1);
         nomatch when is_integer(N), byte_size(Buffer) >= N -> take(Key, N);
@@ -1024,27 +1024,27 @@ request(App, Method, Target, Headers, Body) ->
 
 -spec environ(Method :: iodata(), Target :: iodata(), [{iodata(), iodata()}], Body :: binary()) -> environ().
 environ(Method, Target, Headers, Body) ->
-    {Path, Query} = case binary:split(iolist_to_binary(Target), ~"?") of [P, Q] -> {P, Q}; [P] -> {P, <<>>} end,
+    {Path, Query} = case binary:split(iolist_to_binary(Target), "?") of [P, Q] -> {P, Q}; [P] -> {P, <<>>} end,
     environment(iolist_to_binary(Method), Path, Query, [{string:lowercase(iolist_to_binary(N)), iolist_to_binary(V)} || {N, V} <- Headers]
-        ++ [{~"content-length", integer_to_binary(byte_size(Body))} || Body !== <<>>],
-        ~"http", ~"localhost", 80, ~"HTTP/1.1", ~"127.0.0.1", input(Body)).
+        ++ [{"content-length", integer_to_binary(byte_size(Body))} || Body !== <<>>],
+        "http", "localhost", 80, "HTTP/1.1", "127.0.0.1", input(Body)).
 
 -spec environment(binary(), binary(), binary(), headers(), binary(), binary(), inet:port_number(), binary(), none | binary(), #{atom() => fun()}) -> environ().
 environment(Method, Path, Query, Headers, Scheme, Host, Port, Version, Peer, Input) ->
     %% A name with "_" could pass for one with "-", and is left out as other servers do.
     Fields = #{from {N, V} in Headers
-        where ~"_" not in N andalso N !== ~"proxy"
-        let Prefix = N in [~"content-type", ~"content-length"] ? ~"" : ~"HTTP_"
+        where "_" not in N andalso N !== "proxy"
+        let Prefix = N in ["content-type", "content-length"] ? "" : "HTTP_"
         select <<Prefix/binary, (variable(N))/binary>> => V},
-    (Peer === none ? Fields : Fields#{~"REMOTE_ADDR" => Peer})#{
-        ~"REQUEST_METHOD" => Method, ~"SCRIPT_NAME" => <<>>, ~"PATH_INFO" => unquote(Path), ~"QUERY_STRING" => Query,
-        ~"SERVER_NAME" => (Host === ~"" ? ~"localhost" : Host), ~"SERVER_PORT" => integer_to_binary(Port),
-        ~"SERVER_PROTOCOL" => Version, ~"wsgi.version" => {1, 0}, ~"wsgi.url_scheme" => Scheme, ~"wsgi.input" => Input,
-        ~"wsgi.input_terminated" => true, ~"wsgi.errors" => errors(), ~"wsgi.multithread" => true, ~"wsgi.multiprocess" => false, ~"wsgi.run_once" => false}.
+    (Peer === none ? Fields : Fields#{"REMOTE_ADDR" => Peer})#{
+        "REQUEST_METHOD" => Method, "SCRIPT_NAME" => <<>>, "PATH_INFO" => unquote(Path), "QUERY_STRING" => Query,
+        "SERVER_NAME" => (Host === "" ? "localhost" : Host), "SERVER_PORT" => integer_to_binary(Port),
+        "SERVER_PROTOCOL" => Version, "wsgi.version" => {1, 0}, "wsgi.url_scheme" => Scheme, "wsgi.input" => Input,
+        "wsgi.input_terminated" => true, "wsgi.errors" => errors(), "wsgi.multithread" => true, "wsgi.multiprocess" => false, "wsgi.run_once" => false}.
 
 -spec unquote(binary()) -> binary().
 unquote(Path) ->
-    [First | Rest] = binary:split(Path, ~"%", [global]),
+    [First | Rest] = binary:split(Path, "%", [global]),
     iolist_to_binary([First | [unquote_part(P) || P <- Rest]]).
 
 %% What comes after a %.
@@ -1056,7 +1056,7 @@ unquote_part(<<H, L, T/binary>>) when H =/= $+, H =/= $- ->
     end;
 unquote_part(_) -> throw({?MODULE, bad_path}).
 
--spec byte(string()) -> {ok, integer()} | {error, term()}.
+-spec byte(charlist()) -> {ok, integer()} | {error, term()}.
 byte(Digits) safecall -> list_to_integer(Digits, 16).
 
 %% ------------------------------------------------------------------------------------------------
@@ -1122,7 +1122,7 @@ init(Req, {App, Extra, Limit} = State) ->
     Input = input(cowboy_req:has_body(Req) ? Source(Req) : (() -> eof)),
     try environment(Method, Path, Query, maps:to_list(Headers), Scheme, Host, Port, atom_to_binary(Version), address(Peer), Input) of
         Environ0 ->
-            Environ = maps:merge(cowboy_websocket:is_upgrade_request(Req) ? Environ0#{~"kylix.upgrade" => true} : Environ0, Extra),
+            Environ = maps:merge(cowboy_websocket:is_upgrade_request(Req) ? Environ0#{"kylix.upgrade" => true} : Environ0, Extra),
             Out = (M -> out(Key, M)),
             try
                 serve(App, Environ, case Limit of none -> Out; _ -> in_time(Limit, Environ, Out, () -> put(Key, Req)) end),
@@ -1130,7 +1130,7 @@ init(Req, {App, Extra, Limit} = State) ->
             catch
                 throw:{?MODULE, upgrade, SocketApp, Function, SocketReq} ->
                     Chosen = case SocketReq of
-                        #{protocol := Protocol} -> cowboy_req:set_resp_header(~"sec-websocket-protocol", Protocol, Req);
+                        #{protocol := Protocol} -> cowboy_req:set_resp_header("sec-websocket-protocol", Protocol, Req);
                         _ -> Req
                     end,
                     {cowboy_websocket, Chosen, {socket, SocketApp, Function, SocketReq}, #{compress => SocketApp?.compress ?? false, max_frame_size => SocketApp?.max_message ?? ?MESSAGE}}
@@ -1175,11 +1175,11 @@ in_time({Ms, Late}, Environ, Out, Prepare) ->
 %% A browser sends the cookies of the user with a connection that any other page asks for. So the page has to be of here.
 -spec upgrade(app(), own(), request()) -> no_return().
 upgrade(App, Function, Req) ->
-    Origin = header(~"origin", Req),
-    Host = header(~"host", Req),
+    Origin = header("origin", Req),
+    Host = header("host", Req),
     IsKnown = Origin === undefined orelse case App?.origins ?? [] of
         any -> true;
-        Known -> Origin in [bytes(K) || K <- Known] orelse lists:last(binary:split(Origin, ~"://")) === Host
+        Known -> Origin in [bytes(K) || K <- Known] orelse lists:last(binary:split(Origin, "://")) === Host
     end,
     IsKnown orelse abort(403),
     %% It is no request any more, that has to be answered in some time.
@@ -1201,11 +1201,11 @@ websocket_handle({Kind, Data}, S) when Kind === text; Kind === binary -> told(Ki
 websocket_handle(_, S) -> {[], S}.
 
 -spec websocket_info(term(), socket()) -> {list(), socket()}.
-websocket_info({?MODULE, ask}, S) -> _ = erlang:send_after(?ASK, self(), {?MODULE, ask}), {[{ping, ~""}], S};
+websocket_info({?MODULE, ask}, S) -> _ = erlang:send_after(?ASK, self(), {?MODULE, ask}), {[{ping, ""}], S};
 websocket_info({timeout, Timer, ?MODULE}, #{timer := Timer} = S) ->
     case event(S.app, S.function, timeout) of
         [{M, F}] -> handled(() -> M:F(S.state), S);
-        [] -> {[{close, 1000, ~""}], S}
+        [] -> {[{close, 1000, ""}], S}
     end;
 websocket_info({timeout, _, ?MODULE}, S) -> {[], S};
 websocket_info({stream, Ref, Items}, #{streams := Streams} = S) when is_map_key(Ref, Streams) ->
@@ -1256,12 +1256,12 @@ result(F, #{req := Req} = S) ->
             {_, Ref} = Stream = kylix_stream:start(Pipeline),
             kylix_stream:ask(Stream, 2),
             {[], S#{state := State, streams := S.streams.merge(#{Ref => Stream})}};
-        {close, State} -> {[{close, 1000, ~""}], S#{state := State}};
-        {close, Message, State} -> {[frame(Message), {close, 1000, ~""}], S#{state := State}}
+        {close, State} -> {[{close, 1000, ""}], S#{state := State}};
+        {close, Message, State} -> {[frame(Message), {close, 1000, ""}], S#{state := State}}
     end
     catch
-        throw:{?MODULE, _, _} -> {[{close, 1008, ~""}], S};
-        C:R:St -> logger:error("socket ~ts: ~tp", [Req.path, {C, R, St}]), {[{close, 1011, ~""}], S#{reason := {error, R}}}
+        throw:{?MODULE, _, _} -> {[{close, 1008, ""}], S};
+        C:R:St -> logger:error("socket ~ts: ~tp", [Req.path, {C, R, St}]), {[{close, 1011, ""}], S#{reason := {error, R}}}
     end.
 
 -spec in(pos_integer(), socket()) -> socket().
@@ -1318,11 +1318,11 @@ connect(Url, F, Options ?= #{}) ->
     demonitor(Ref, [flush]),
     Result.
 
--spec address_of(unicode:chardata()) -> {tcp | tls, Host :: string(), inet:port_number(), Path :: binary(), Query :: binary()}.
+-spec address_of(unicode:chardata()) -> {tcp | tls, Host :: charlist(), inet:port_number(), Path :: binary(), Query :: binary()}.
 address_of(Url) ->
     case uri_string:parse(bytes(Url)) of
-        #{scheme := Scheme, host := Host} = Uri when Scheme in [~"ws", ~"wss"] ->
-            {Scheme === ~"ws" ? tcp : tls, binary_to_list(Host), Uri?.port ?? (Scheme === ~"ws" ? 80 : 443), Uri.path === ~"" ? ~"/" : Uri.path, case Uri of #{query := Q} -> <<"?", Q/binary>>; _ -> ~"" end};
+        #{scheme := Scheme, host := Host} = Uri when Scheme in ["ws", "wss"] ->
+            {Scheme === "ws" ? tcp : tls, binary_to_list(Host), Uri?.port ?? (Scheme === "ws" ? 80 : 443), Uri.path === "" ? "/" : Uri.path, case Uri of #{query := Q} -> <<"?", Q/binary>>; _ -> "" end};
         _ -> error({bad_url, Url})
     end.
 
@@ -1332,7 +1332,7 @@ linked(Where, App, Function, Tell) ->
     IsOver = case dial(Where, App) of
         {ok, Line, Link} ->
             Again === undefined andalso Tell(ok),
-            _ = received(App#{late => false}, #{~"REQUEST_METHOD" => ~"GET"}),
+            _ = received(App#{late => false}, #{"REQUEST_METHOD" => "GET"}),
             _ = erlang:send_after(Line.ask, self(), {?MODULE, ask, Line.ref}),
             {Commands, S} = started(App, Function, Link),
             does(Commands, Line, S);
@@ -1408,7 +1408,7 @@ listen(#{gun := Gun, ref := Ref, monitor := Monitor, heard := IsHeard, listening
         {'DOWN', Monitor, _, _, Why} -> ended({error, Why}, Line, S);
         {?MODULE, ask, Ref} when IsHeard; not IsListening ->
             _ = erlang:send_after(Line.ask, self(), {?MODULE, ask, Ref}),
-            does([{ping, ~""}], Line#{heard := false}, S);
+            does([{ping, ""}], Line#{heard := false}, S);
         {?MODULE, ask, Ref} -> ended({error, silent}, Line, S);
         {?MODULE, ask, _} -> listen(Line, S);
         Message -> {Commands, S1} = websocket_info(Message, S), does(Commands, Line, S1)
@@ -1452,8 +1452,8 @@ address(Ip) -> case inet:ntoa(Ip) of {error, _} -> none; Text -> list_to_binary(
 out(Key, {headers, Status, Headers0}) ->
     Req = get(Key),
     Headers = [{string:lowercase(N), V} || {N, V} <- Headers0],
-    Cookies = [V || {~"set-cookie", V} <- Headers],
-    Joined = [H || {N, _} = H <- Headers, N !== ~"set-cookie"].fold(#{},
+    Cookies = [V || {"set-cookie", V} <- Headers],
+    Joined = [H || {N, _} = H <- Headers, N !== "set-cookie"].fold(#{},
         ({N, V}, M) -> M#{N => (N in M ? <<(map_get(N, M))/binary, ", ", V/binary>> : V)}),
     %% cowboy_req has only a function that writes the attributes by itself, and these are ready.
     Req1 = Cookies === [] ? Req : Req#{resp_cookies => maps:from_list(lists:enumerate(Cookies))},
@@ -1478,13 +1478,13 @@ validator(App) -> fun(Environ, StartResponse) ->
     is_function(StartResponse, 3) orelse ?BAD("StartResponse has to be a function of 3 arguments"),
     Key = {?MODULE, validator, make_ref()},
     put(Key, #{started => false, iterating => false, state => open}),
-    Body = App(Environ#{~"wsgi.input" := checked_input(map_get(~"wsgi.input", Environ))}, fun(Status, Headers, ExcInfo) ->
+    Body = App(Environ#{"wsgi.input" := checked_input(map_get("wsgi.input", Environ))}, fun(Status, Headers, ExcInfo) ->
         check_start(Status, Headers, ExcInfo),
         #{started := Started} = S = get(Key),
         Started andalso ExcInfo === undefined andalso ?BAD("start_response was called again, without exc_info"),
         <<Code:3/binary, _/binary>> = Status,
-        Type = Headers.any(({N, _}) -> string:lowercase(N) === ~"content-type"),
-        not Type andalso not no_body(binary_to_integer(Code)) andalso Code not in [~"301", ~"302", ~"303", ~"307", ~"308"] andalso ?BAD("there is no Content-Type"),
+        Type = Headers.any(({N, _}) -> string:lowercase(N) === "content-type"),
+        not Type andalso not no_body(binary_to_integer(Code)) andalso Code not in ["301", "302", "303", "307", "308"] andalso ?BAD("there is no Content-Type"),
         Type andalso no_body(binary_to_integer(Code)) andalso ?BAD(["status ", Code, " has no Content-Type"]),
         Write = StartResponse(Status, Headers, ExcInfo),
         is_function(Write, 1) orelse ?BAD("StartResponse did not give a function to write"),
@@ -1547,20 +1547,20 @@ checked_input(#{read := Read, readline := Line, readlines := Lines} = Input) ->
 -spec check_environ(environ()) -> ok.
 check_environ(E) ->
     is_map(E) orelse ?BAD("Environ has to be a map"),
-    [?BAD(["Environ has no ", K]) || K <- [~"REQUEST_METHOD", ~"SERVER_NAME", ~"SERVER_PORT", ~"wsgi.version", ~"wsgi.url_scheme", ~"wsgi.input",
-        ~"wsgi.errors", ~"wsgi.multithread", ~"wsgi.multiprocess", ~"wsgi.run_once"], not is_map_key(K, E)],
-    [?BAD(["Environ has ", K, ", that goes without HTTP_"]) || K <- [~"HTTP_CONTENT_TYPE", ~"HTTP_CONTENT_LENGTH"], K in E],
-    [?BAD(io_lib:format("not a binary in Environ: ~tp", [K])) || K := V <- E, not is_binary(K) orelse (binary:match(K, ~".") === nomatch andalso not is_binary(V))],
-    #{~"wsgi.version" := Version, ~"wsgi.url_scheme" := Scheme, ~"REQUEST_METHOD" := Method, ~"SERVER_NAME" := Name, ~"SERVER_PORT" := Port,
-      ~"wsgi.input" := Input, ~"wsgi.errors" := Errors} = E,
+    [?BAD(["Environ has no ", K]) || K <- ["REQUEST_METHOD", "SERVER_NAME", "SERVER_PORT", "wsgi.version", "wsgi.url_scheme", "wsgi.input",
+        "wsgi.errors", "wsgi.multithread", "wsgi.multiprocess", "wsgi.run_once"], not is_map_key(K, E)],
+    [?BAD(["Environ has ", K, ", that goes without HTTP_"]) || K <- ["HTTP_CONTENT_TYPE", "HTTP_CONTENT_LENGTH"], K in E],
+    [?BAD(io_lib:format("not a binary in Environ: ~tp", [K])) || K := V <- E, not is_binary(K) orelse (binary:match(K, ".") === nomatch andalso not is_binary(V))],
+    #{"wsgi.version" := Version, "wsgi.url_scheme" := Scheme, "REQUEST_METHOD" := Method, "SERVER_NAME" := Name, "SERVER_PORT" := Port,
+      "wsgi.input" := Input, "wsgi.errors" := Errors} = E,
     Version !== {1, 0} andalso ?BAD("wsgi.version has to be {1, 0}"),
-    Scheme !== ~"http" andalso Scheme !== ~"https" andalso ?BAD("wsgi.url_scheme has to be http or https"),
+    Scheme !== "http" andalso Scheme !== "https" andalso ?BAD("wsgi.url_scheme has to be http or https"),
     <<>> in [Method, Name, Port] andalso ?BAD("an empty variable that cannot be empty"),
     Has = fun(M, Fs) -> is_map(M) andalso Fs.all(({F, A}) -> is_function(maps:get(F, M, none), A)) end,
     Has(Input, [{read, 1}, {readline, 1}, {readlines, 1}, {next, 0}]) orelse ?BAD("wsgi.input lacks functions"),
     Has(Errors, [{write, 1}, {writelines, 1}, {flush, 0}]) orelse ?BAD("wsgi.errors lacks functions"),
-    Script = maps:get(~"SCRIPT_NAME", E, <<>>), Path = maps:get(~"PATH_INFO", E, <<>>),
-    Script === ~"/" andalso ?BAD("SCRIPT_NAME cannot be /"),
-    [?BAD([K, " has to start with /"]) || {K, V} <- [{~"SCRIPT_NAME", Script}, {~"PATH_INFO", Path}], V !== <<>>, binary:first(V) !== $/, V !== ~"*"],
-    [?BAD("a bad CONTENT_LENGTH") || #{~"CONTENT_LENGTH" := L} <- [E], not is_number_text(L)],
+    Script = maps:get("SCRIPT_NAME", E, <<>>), Path = maps:get("PATH_INFO", E, <<>>),
+    Script === "/" andalso ?BAD("SCRIPT_NAME cannot be /"),
+    [?BAD([K, " has to start with /"]) || {K, V} <- [{"SCRIPT_NAME", Script}, {"PATH_INFO", Path}], V !== <<>>, binary:first(V) !== $/, V !== "*"],
+    [?BAD("a bad CONTENT_LENGTH") || #{"CONTENT_LENGTH" := L} <- [E], not is_number_text(L)],
     ok.

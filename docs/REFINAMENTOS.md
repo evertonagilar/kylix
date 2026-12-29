@@ -50,7 +50,7 @@ configure(Port) when Port is port() -> {ok, Port};
 configure(_) -> {error, invalid_port}.
 
 Valid = [P || P <- Ports, P is port()],
-Text  = Config is deployment() ? ~"ok" : ~"erro".
+Text  = Config is deployment() ? "ok" : "erro".
 ```
 
 O tipo pode ser qualquer um: `X is integer()`, `X is [port()]`, `X is #server{}`, `X is calendar:datetime()`, `X is (atom() | port())`. Uma união precisa dos parênteses. O valor à esquerda é calculado uma vez só.
@@ -68,10 +68,10 @@ O tipo pode ser qualquer um: `X is integer()`, `X is [port()]`, `X is #server{}`
 ## Converter: `as`
 
 ```erlang
-Port   = ~"8080" as port().                                   %% 8080
-Listen = os:getenv("PORT", "8080") as port().
+Port   = "8080" as port().                                    %% 8080
+Listen = os:getenv("PORT".to_charlist(), "8080".to_charlist()) as port().
 Config = Text as deployment().                                %% de um texto JSON para o mapa do tipo
-Time   = {~"infinity" as timeout(), ~"50" as timeout()}.      %% {infinity, 50}
+Time   = {"infinity" as timeout(), "50" as timeout()}.        %% {infinity, 50}
 ```
 
 `X as tipo()` é o valor convertido, ou o erro `badtype` com o caminho até o que não serviu. Um valor que já é do tipo não muda, e **o resultado é sempre do tipo**, com a condição dele.
@@ -82,10 +82,11 @@ O que é convertido, sem perder nada pelo caminho:
 
 | Para | De |
 | :--- | :--- |
-| inteiro | texto (`~"80"`, `"80"`) e número decimal inteiro (`80.0`). `80.5` é erro |
+| inteiro | texto (`"80"`, charlist) e número decimal inteiro (`80.0`). `80.5` é erro |
 | decimal | texto e inteiro que cabe exato |
-| binário | átomo, número e texto do Erlang (`"abc"`). `undefined` e `null` são erro: são a falta de um valor |
-| `string()` | binário, átomo e número |
+| binário | átomo, número e charlist do Erlang. `undefined` e `null` são erro: são a falta de um valor |
+| `string()` | binário UTF-8 válido, átomo, número e charlist |
+| `charlist()` | `string()`, binário, átomo e número |
 | átomo | texto. Só entre os escritos no tipo ou, em `atom()`, entre os que já existem: nenhum é criado |
 | mapa | mapa, campo a campo. Uma chave em texto vira o átomo que o tipo pede |
 | record | mapa ou record. O campo que falta fica com o valor padrão, se ele for do tipo |
@@ -95,7 +96,7 @@ O que é convertido, sem perder nada pelo caminho:
 
 **Um texto só é lido como JSON quando o tipo tem partes** (mapa, lista, tupla ou record), e só no valor todo: um texto dentro do documento continua sendo um texto.
 
-Fora do `as`, nada é convertido. `listen(~"8080")` continua sendo um erro.
+Fora do `as`, nada é convertido. `listen("8080")` continua sendo um erro.
 
 ### Conversões do seu tipo
 
@@ -108,8 +109,8 @@ São as funções `from_binary/1`, `from_integer/1`, `from_float/1`, `from_atom/
 -export_type([money/0]).
 -type money() :: {money, Cents :: non_neg_integer()}.
 
-from_binary(Text) ->                                  %% ~"12.50" as money:money()
-    case Text.split(~".") of
+from_binary(Text) ->                                  %% "12.50" as money:money()
+    case Text.split(".") of
         [A, <<B:2/binary>>] -> {money, binary_to_integer(A) * 100 + binary_to_integer(B)};
         _ -> {error, not_money}
     end.
@@ -122,9 +123,9 @@ A função devolve o valor, `{ok, Valor}` ou `{error, Motivo}`. O motivo, ou o e
 `json()` é um binário com um documento JSON válido. Para o Erlang e para o Dialyzer é um `binary()`; um tipo `json()` do seu módulo tem preferência.
 
 ```erlang
-~'{"a": 1}' is json()              %% true: o texto todo é lido
-#{a => 1} as json()                %% ~'{"a":1}'
-~"abc" as json()                   %% erro: não é JSON
+"{\"a\": 1}" is json()              %% true: o texto todo é lido
+#{a => 1} as json()                %% "{\"a\":1}"
+"abc" as json()                    %% erro: não é JSON
 
 -spec publish(topic(), json()) -> ok.
 publish(Topic, Doc) -> ...
@@ -133,7 +134,7 @@ publish(votes, #{vote => cats})    %% o mapa é convertido ali
 publish(votes, Text)               %% o texto é conferido na entrada
 ```
 
-**Um texto nunca é convertido para JSON.** Ele já é um documento ou é um erro. Se dependesse do conteúdo, `~"5"` viraria o número 5 e `~"abc"` viraria um texto, e quem envia os dados escolheria qual. Para um texto como valor, use `Text.to_json()`.
+**Um texto nunca é convertido para JSON.** Ele já é um documento ou é um erro. Se dependesse do conteúdo, `"5"` viraria o número 5 e `"abc"` viraria um texto, e quem envia os dados escolheria qual. Para um texto como valor, use `Text.to_json()`.
 
 **A conversão sem `as` só acontece onde se vê, ao compilar, que o valor é um mapa ou uma lista:** escrito na chamada, ou em uma variável que recebeu um na mesma função. Vale para os argumentos de funções do módulo e de outro `.ks` da mesma pasta, e para a última expressão de uma função que devolve `json()`. Nos outros casos, escreva `as json()`.
 
@@ -225,7 +226,7 @@ Medido em 26/12/2026, por chamada, com 5 ns do laço de teste no Erlang oficial 
 | `#server{}` com três `port()`: sem e com | 30 e 109 ns | 4 e 4 ns |
 | `[port()]`, 1.000 elementos, por elemento: sem e com | 2,4 e 4,8 ns | 0,8 e 1,6 ns |
 
-| `8080 as port()` e `~"8080" as port()` | 7 e 40 ns | 5 e 11 ns |
+| `8080 as port()` e `"8080" as port()` | 7 e 40 ns | 5 e 11 ns |
 | `X is json()`, com 55 bytes e com 84 KB | 0,14 e 35 µs | 0,29 e 269 µs |
 | um mapa de três campos: `json:decode/1` e `Text as pod()` | 1,4 e 2,4 µs | 0,2 e 0,4 µs |
 

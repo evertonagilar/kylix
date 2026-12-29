@@ -46,21 +46,21 @@ run() ->
         {order_with_place, fun() -> traced(fun() -> head(trace(1), C := trace(3), B := trace(2)) end) end, {{1, 2, 3}, [1, 3, 2]}},
         {order_remote, fun() -> traced(fun() -> kylix_named_calls:open(Mode := trace(write), File := trace("a")) end) end, {{"a", write, {size, 10}}, [write, "a", {size, 10}]}},
         %% defaults
-        {left_out, fun() -> {send(a, ~"1"), send(a, ~"1", Retry := 5), send(a, ~"1", Wait := 7), send(Wait := 1, Body := ~"2", To := b)} end,
-            {{a, ~"1", 3, 30}, {a, ~"1", 5, 50}, {a, ~"1", 3, 7}, {b, ~"2", 3, 1}}},
-        {to_json, fun() -> send(a, Wait := 7, Body := #{x => 1}) end, {a, ~"{\"x\":1}", 3, 7}},
+        {left_out, fun() -> {send(a, "1"), send(a, "1", Retry := 5), send(a, "1", Wait := 7), send(Wait := 1, Body := "2", To := b)} end,
+            {{a, "1", 3, 30}, {a, "1", 5, 50}, {a, "1", 3, 7}, {b, "2", 3, 1}}},
+        {to_json, fun() -> send(a, Wait := 7, Body := #{x => 1}) end, {a, "{\"x\":1}", 3, 7}},
         {in_the_head, fun() -> {head(1), head(1, C := 9), head(A := 5, B := 6)} end, {{1, 2, 3}, {1, 2, 9}, {5, 6, 11}}},
         {arities, fun() -> {pick(A := 1), pick(1, C := 3, B := 2)} end, {{one, 1}, {three, 1, 2, 3}}},
-        {variable, fun() -> Secure = false, kylix_named_calls:connect(~"h", Secure := Secure) end, {~"h", 443, false}},
+        {variable, fun() -> Secure = false, kylix_named_calls:connect("h", Secure := Secure) end, {"h", 443, false}},
         %% other modules
-        {remote, fun() -> {kylix_named_calls:connect(~"h"), kylix_named_calls:connect(~"h", Port := 80), kylix_named_calls:connect(Secure := true, Host := ~"h"), kylix_named_calls:connect(~"h", Secure := true, Port := 81)} end,
-            {{~"h", 443, true}, {~"h", 80, false}, {~"h", 443, true}, {~"h", 81, true}}},
+        {remote, fun() -> {kylix_named_calls:connect("h"), kylix_named_calls:connect("h", Port := 80), kylix_named_calls:connect(Secure := true, Host := "h"), kylix_named_calls:connect("h", Secure := true, Port := 81)} end,
+            {{"h", 443, true}, {"h", 80, false}, {"h", 443, true}, {"h", 81, true}}},
         {remote_wrap, fun() -> kylix_named_calls:wrap(Times := 2, Value := x) end, [x, x]},
         {remote_only_by_name, fun() -> kylix_named_calls:open(File := "f", Size := 1) end, {"f", read, 1}},
         {otp, fun() -> {lists:seq(From := 1, To := 3), lists:nth(List := [a, b], N := 2)} end, {[1, 2, 3], b}},
         {module, fun() -> ?MODULE:itself(B := 1, A := 2) end, {2, 1}},
         %% what a type refuses is told as in any call
-        {badtype, fun() -> try kylix_named_calls:connect(~"h", Secure := true, Port := 1 - 1) catch error:{badtype, #{argument := 2}} -> refused; error:E -> E end end, refused},
+        {badtype, fun() -> try kylix_named_calls:connect("h", Secure := true, Port := 1 - 1) catch error:{badtype, #{argument := 2}} -> refused; error:E -> E end end, refused},
         {safecall, fun() -> {kylix_named_calls:risky(1, C := 2), kylix_named_calls:risky(1, C := 2, B := 3)} end, {{error, no_b}, {ok, {1, 3, 2}}}}
     ],
     Bad = [{Name, Got} || {Name, F, Expected} <- Tests, Got <- [try F() catch C:R:St -> {C, R, St} end], Got !== Expected],
@@ -79,11 +79,11 @@ traced(F) ->
 
 %% The column is of the name that is wrong, or of the function.
 translate(Call) ->
-    Head = ~"-module(m).\n-export([f/3, t/0]).\n-spec f(Host :: a(), Port :: b(), Time :: c() ?= 1) -> any().\nf(_, _, _) -> ok.\n-spec p(A :: a()) -> any().\np(_) -> ok.\n-spec p(A :: a(), B :: a(), C :: a()) -> any().\np(_, _, _) -> ok.\n-type a() :: any(). -type b() :: any(). -type c() :: any().\nno(_) -> ok.\nq(A, B ?= 1, C, D) -> {A, B, C, D}.\n",
-    Text = unicode:characters_to_list([binary:replace(Head, ~"q(A, B ?= 1, C, D) -> {A, B, C, D}.\n", <<>>), "t() -> ", Call, ".\n"]),
+    Head = "-module(m).\n-export([f/3, t/0]).\n-spec f(Host :: a(), Port :: b(), Time :: c() ?= 1) -> any().\nf(_, _, _) -> ok.\n-spec p(A :: a()) -> any().\np(_) -> ok.\n-spec p(A :: a(), B :: a(), C :: a()) -> any().\np(_, _, _) -> ok.\n-type a() :: any(). -type b() :: any(). -type c() :: any().\nno(_) -> ok.\nq(A, B ?= 1, C, D) -> {A, B, C, D}.\n",
+    Text = unicode:characters_to_list([binary:replace(Head, "q(A, B ?= 1, C, D) -> {A, B, C, D}.\n", <<>>), "t() -> ", Call, ".\n"]),
     case kylix_ks:string(Text, "/nowhere/m.ks") of
         {ok, _} -> ok;
-        {error, {11, C, Why}} -> {C - 8, Why};
+        {error, {11, C, Why}} -> {C - 8, unicode:characters_to_binary(Why)};
         {error, Other} -> Other
     end.
 

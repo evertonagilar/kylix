@@ -6,7 +6,7 @@
 
 run() ->
     {module, _} = code:ensure_loaded(kylix_stream),
-    Dir = "/tmp/kylix_stream." ++ os:getpid(),
+    Dir = ~f"/tmp/kylix_stream.{{os:getpid()}}",
     ok = file:make_dir(Dir),
     ok = file:set_cwd(Dir),
     Tests = [{"steps", fun steps/0}, {"lines", fun lines/0}, {"only what was asked for", fun demand/0}, {"next", fun next/0}, {"the option ahead", fun ahead/0},
@@ -65,18 +65,18 @@ steps() ->
 
 lines() ->
     T = fun(Pieces) -> {ok, R} = all([{list, Pieces}, lines]), R end,
-    [~"a", ~"", ~"bcd", ~"e"] = T([~"a\n\nb", ~"c", ~"d\ne"]),
-    [~"a"] = T([~"a\n"]),
-    [~""] = T([~"\n"]),
-    [~"ab", ~"c"] = T([~"a", ~"", ~"b\n", ~"c\n"]),
-    [] = T([~"", ~""]),
-    {error, {long_line, 3}} = all([{list, [~"abc\nabcd"]}, {lines, 3}]),
-    {error, {long_line, 3}} = all([{list, [~"ab", ~"cd"]}, {lines, 3}]),
+    ["a", "", "bcd", "e"] = T(["a\n\nb", "c", "d\ne"]),
+    ["a"] = T(["a\n"]),
+    [""] = T(["\n"]),
+    ["ab", "c"] = T(["a", "", "b\n", "c\n"]),
+    [] = T(["", ""]),
+    {error, {long_line, 3}} = all([{list, ["abc\nabcd"]}, {lines, 3}]),
+    {error, {long_line, 3}} = all([{list, ["ab", "cd"]}, {lines, 3}]),
     %% Records with their size first
     Records = fun Records(<<N, R:N/binary, Rest/binary>>) -> {L, Left} = Records(Rest), {[R | L], Left}; Records(Left) -> {[], Left} end,
     S = fun(Pieces) -> {ok, R} = all([{list, Pieces}, {split, Records}]), R end,
-    [~"ab", ~"c"] = S([<<2>>, ~"a", <<"b", 1, "c">>]),
-    [~"ab", {rest, <<3, "c">>}] = S([<<2, "ab", 3>>, ~"c"]),
+    ["ab", "c"] = S([<<2>>, "a", <<"b", 1, "c">>]),
+    ["ab", {rest, <<3, "c">>}] = S([<<2, "ab", 3>>, "c"]),
     ok.
 
 demand() ->
@@ -88,12 +88,12 @@ demand() ->
     [2] = items(Ref),
     none = items(Ref),
     %% One piece has 3 lines: the third waits here
-    {_, R2} = S2 = kylix_stream:start([{list, [~"a\nb\nc\n"]}, lines]),
+    {_, R2} = S2 = kylix_stream:start([{list, ["a\nb\nc\n"]}, lines]),
     kylix_stream:ask(S2, 2),
-    [~"a", ~"b"] = items(R2),
+    ["a", "b"] = items(R2),
     none = items(R2),
     kylix_stream:ask(S2, 5),
-    [~"c"] = items(R2),
+    ["c"] = items(R2),
     normal = ended(R2),
     kylix_stream:stop(S),
     2 = made(0),
@@ -109,7 +109,7 @@ next() ->
     ok.
 
 large() ->
-    Line = ~"some text of a line that is not very long\n",
+    Line = "some text of a line that is not very long\n",
     ok = file:write_file("large", [binary:copy(Line, 50000) || _ <- lists:seq(1, 20)]),
     {ok, 1000000} = kylix_stream:fold([{file, "large"}, lines], fun(L, N) -> 41 = byte_size(L), N + 1 end, 0),
     {ok, [First]} = all([{file, "large"}, lines, {take, 1}]),
@@ -159,7 +159,7 @@ tcp() ->
     Total = 30000000,
     Me = self(),
     Server = fun(Data) -> spawn(fun() -> {ok, C} = gen_tcp:accept(L), R = lists:foldl(fun(D, ok) -> gen_tcp:send(C, D) end, ok, Data), Me ! {sent, R}, gen_tcp:close(C) end) end,
-    Server(lists:duplicate(300, binary:copy(~"0123456789", Total div 3000))),
+    Server(lists:duplicate(300, binary:copy("0123456789", Total div 3000))),
     {ok, C} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
     {Pid, R} = S = kylix_stream:start([{tcp, C}]),
     kylix_stream:ask(S, 1),
@@ -169,8 +169,8 @@ tcp() ->
     {message_queue_len, 0} = process_info(Pid, message_queue_len),
     Total = rest(S, byte_size(First)),
     receive {sent, ok} -> ok end,
-    Server([~"a\nb\n"]),
-    {ok, [~"a", ~"b"]} = all([{tcp, {127, 0, 0, 1}, Port}, lines]),
+    Server(["a\nb\n"]),
+    {ok, ["a", "b"]} = all([{tcp, {127, 0, 0, 1}, Port}, lines]),
     receive {sent, ok} -> ok end,
     ok = gen_tcp:close(L),
     {error, econnrefused} = all([{tcp, {127, 0, 0, 1}, Port}]),
@@ -179,7 +179,7 @@ rest(S, N) -> case kylix_stream:next(S) of {ok, D} -> rest(S, N + byte_size(D));
 
 program() ->
     Sh = fun(Text) -> {program, "/bin/sh", ["-c", Text]} end,
-    {ok, [~"a", ~"b"]} = all([Sh("echo a; echo b"), lines]),
+    {ok, ["a", "b"]} = all([Sh("echo a; echo b"), lines]),
     {error, {exit_status, 3}} = all([Sh("echo a; exit 3")]),
     {error, enoent} = all([{program, "/none", []}]),
     {_, R} = S = kylix_stream:start([Sh("head -c 50000000 /dev/zero")]),
@@ -188,7 +188,7 @@ program() ->
     timer:sleep(300),
     50000000 = rest(S, byte_size(First)),
     %% One that never ends is told that nobody reads
-    {ok, [~"y", ~"y"]} = all([Sh("yes"), lines, {take, 2}]),
+    {ok, ["y", "y"]} = all([Sh("yes"), lines, {take, 2}]),
     ok.
 
 inbox() ->
@@ -314,12 +314,12 @@ follow() ->
             ok = file:write_file("log", "one\n"),
             {_, R} = S = kylix_stream:start([{follow, "log"}, lines]),
             kylix_stream:ask(S, 100),
-            [~"one"] = items(R),
+            ["one"] = items(R),
             none = items(R),
             ok = file:write_file("log", "two\nthr", [append]),
-            [~"two"] = items(R),
+            ["two"] = items(R),
             ok = file:write_file("log", "ee\n", [append]),
-            [~"three"] = items(R),
+            ["three"] = items(R),
             ok = file:delete("log"),
             normal = ended(R),
             stop_events();

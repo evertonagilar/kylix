@@ -15,11 +15,11 @@
 %% Templates that use each other, by name: #{~"base.html" => Text, ~"partials/menu.html" => Text}.
 -type files() :: #{binary() => unicode:chardata()}.
 %% As in kylix_grammar:format/2, with the name of the template in file
--type error() :: #{line := pos_integer(), column := pos_integer(), message := binary(), source := string(), file => binary(), expected => [binary()], found => binary()}.
+-type error() :: #{line := pos_integer(), column := pos_integer(), message := binary(), source := charlist(), file => binary(), expected => [binary()], found => binary()}.
 
 grammar
 vars     <- (dollar / var / <[^$]+>)* ;
-dollar   <- "$$" => ~"$" ;
+dollar   <- "$$" => "$" ;
 var      <- "$" At:@ Name:("{" name "}" / name) => {var, At, Name} ;
 name "a name" <- <[a-zA-Z_] [a-zA-Z0-9_]*> ;
 end.
@@ -41,7 +41,7 @@ prepare(Given, Options ?= #{}) ->
         {ok, Codes} ?= codes(Given, Options),
         Templates = #{Name => value(erl_eval:expr(Code, #{})) || {Name, Code} <- Codes},
         Load = (Name -> maps:get(Name, Templates, none)),
-        {ok, is_map(Given) ? ((Name, Values) -> kylix_jinja_run:render(Load, Name, Values, #{})) : (Values -> kylix_jinja_run:render(Load, ~"", Values, #{}))}
+        {ok, is_map(Given) ? ((Name, Values) -> kylix_jinja_run:render(Load, Name, Values, #{})) : (Values -> kylix_jinja_run:render(Load, "", Values, #{}))}
     end.
 
 value({value, V, _}) -> V.
@@ -54,7 +54,7 @@ compile(Module, Files, Options ?= #{}) ->
     maybe
         {ok, Codes} ?= codes(Files, Options),
         Numbered = lists:enumerate(Codes),
-        Function = (N -> list_to_atom("template_" ++ integer_to_list(N))),
+        Function = (N -> list_to_atom(unicode:characters_to_list(["template_", integer_to_list(N)]))),
         Text = (B -> erl_parse:abstract(B)),
         Call = ((M, F, As) -> {call, 1, {remote, 1, {atom, 1, M}, {atom, 1, F}}, As}),
         Var = (N -> {var, 1, N}),
@@ -80,11 +80,11 @@ load(Module, Files, Options ?= #{}) ->
 %% The templates of a folder and of the ones inside it. The name is the path: partials/menu.html. A file whose
 %% name begins with a point is not a template, and neither is what a link shows from out of the folder.
 -spec files(file:name_all()) -> files().
-files(Dir) -> #{Name => read(filename:join(Dir, Name)) || Name <- names(unicode:characters_to_binary(Dir), ~"")}.
+files(Dir) -> #{Name => read(filename:join(Dir, Name)) || Name <- names(unicode:characters_to_binary(Dir), "")}.
 
 names(Dir, Inside) ->
     Found = case file:list_dir(filename:join(Dir, Inside)) of {ok, Fs} -> Fs; {error, Why} -> error({template, 'TemplateNotFound', ~f"{{Dir}}: {{file:format_error(Why)}}"}) end,
-    [Name || File <- lists:sort(Found), hd(File) =/= $., Path <- [Inside === ~"" ? unicode:characters_to_binary(File) : <<Inside/binary, "/", (unicode:characters_to_binary(File))/binary>>],
+    [Name || File <- lists:sort(Found), hd(File) =/= $., Path <- [Inside === "" ? unicode:characters_to_binary(File) : <<Inside/binary, "/", (unicode:characters_to_binary(File))/binary>>],
         Name <- case file:read_link_info(filename:join(Dir, Path)) of
             {ok, Info} when element(3, Info) === directory -> names(Dir, Path);
             {ok, Info} when element(3, Info) === regular -> [Path];
@@ -95,21 +95,21 @@ read(File) -> {ok, Text} = file:read_file(File), Text.
 
 %% An error for people, with the place in the template
 -spec format(error()) -> binary().
-format(Error) -> kylix_grammar:format(Error?.file ?? ~"template", Error).
+format(Error) -> kylix_grammar:format(Error?.file ?? "template", Error).
 
 %% The code of each template, from the first that is wrong the error
 -spec codes(files() | unicode:chardata(), options()) -> {ok, [{binary(), tuple()}]} | {error, error()}.
 codes(Files, Options) when is_map(Files) -> codes(lists:sort(maps:to_list(Files)), Options, []);
-codes(Text, Options) -> codes([{~"", Text}], Options, []).
+codes(Text, Options) -> codes([{"", Text}], Options, []).
 
 codes([{Name, Text} | Rest], Options, Done) ->
-    Escapes = case Options?.autoescape ?? (Name === ~"" ? false : by_name) of
-        by_name -> filename:extension(Name) in [~".html", ~".htm", ~".xhtml", ~".xml", ~".svg"];
+    Escapes = case Options?.autoescape ?? (Name === "" ? false : by_name) of
+        by_name -> filename:extension(Name) in [".html", ".htm", ".xhtml", ".xml", ".svg"];
         Given -> Given
     end,
     case kylix_jinja:code(Name, Text, Options#{autoescape => Escapes}) of
         {ok, Code} -> codes(Rest, Options, [{Name, Code} | Done]);
-        {error, Error} -> {error, Name === ~"" ? Error : Error#{file => Name}}
+        {error, Error} -> {error, Name === "" ? Error : Error#{file => Name}}
     end;
 codes([], _, Done) -> {ok, lists:reverse(Done)}.
 
@@ -120,7 +120,7 @@ vars(Text, Names) ->
         {ok, Parts} ?= parse(vars, Text),
         [] ?= [kylix_grammar:error_at(Text, At, ["there is no $", N]) || {var, At, N} <- Parts, N not in Names],
         {ok, case Parts of
-            [] -> fun(_) -> ~"" end;
+            [] -> fun(_) -> "" end;
             [{var, _, N}] -> fun(#{N := V}) -> V end;
             [P] -> fun(_) -> P end;
             _ -> fun(Values) -> [case P of {var, _, N} -> map_get(N, Values); _ -> P end || P <- Parts] end

@@ -162,6 +162,8 @@ rr({Name, {Type, Data}}, Asked, Ttl) ->
     #dns_rr{domain = Name =:= name(Asked) ? Asked : binary_to_list(Name), type = Type, class = in, ttl = Ttl, data = text(Data)}.
 
 text(B) when is_binary(B) -> binary_to_list(B);
+text({P, Host}) when is_binary(Host) -> {P, binary_to_list(Host)};
+text({P, W, Port, Host}) when is_binary(Host) -> {P, W, Port, binary_to_list(Host)};
 text(T) -> T.
 
 says(Asked, Code, Answers) ->
@@ -187,7 +189,7 @@ refused(Question) -> case inet_dns:decode(Question, false) of {ok, Asked} -> ine
 name(Name) ->
     Small = string:lowercase(unicode:characters_to_binary(Name, latin1)),
     case byte_size(Small) of
-        N when N > 1, binary_part(Small, N - 1, 1) =:= ~"." -> binary_part(Small, 0, N - 1);
+        N when N > 1, binary_part(Small, N - 1, 1) =:= "." -> binary_part(Small, 0, N - 1);
         _ -> Small
     end.
 
@@ -195,19 +197,19 @@ name(Name) ->
 
 %% The format of /etc/hosts: an address and its names, in each line. The address also gives its first name back.
 -spec hosts(iodata()) -> find().
-hosts(Text) -> hosts(Text, ~"").
+hosts(Text) -> hosts(Text, "").
 
 %% The names under Domain, and Domain itself, are all here: one that is not in the text does not exist, and for others see outside.
 -spec hosts(iodata(), name()) -> find().
 hosts(Text, Domain) ->
-    Lines = [string:lexemes(hd(binary:split(L, ~"#")), " \t\r") || L <- binary:split(iolist_to_binary(Text), ~"\n", [global])],
+    Lines = [string:lexemes(hd(binary:split(L, "#")), ~s" \t\r") || L <- binary:split(iolist_to_binary(Text), "\n", [global])],
     Pairs = lists:append([machine(address(Ip), [name(N) || N <- Names]) || [Ip | [_ | _] = Names] <- Lines]),
     Known = maps:groups_from_list(fun({N, _}) -> N end, fun({_, R}) -> R end, Pairs),
     Own = name(Domain),
     fun(Name) ->
         case Known of
             #{Name := Records} -> {ok, Records};
-            #{} -> Own =/= ~"" andalso is_under(Name, Own) ? (Name =:= Own ? {ok, []} : not_found) : outside
+            #{} -> Own =/= "" andalso is_under(Name, Own) ? (Name =:= Own ? {ok, []} : not_found) : outside
         end
     end.
 
@@ -218,7 +220,7 @@ address(Text) -> case inet:parse_address(binary_to_list(Text)) of {ok, Ip} -> Ip
 back({A, B, C, D}) -> ~f"{{D}}.{{C}}.{{B}}.{{A}}.in-addr.arpa";
 back(Ip) ->
     Digits = lists:reverse([io_lib:format("~.16b", [N]) || <<N:4>> <= << <<W:16>> || W <- tuple_to_list(Ip) >>]),
-    iolist_to_binary([lists:join(~".", Digits), ~".ip6.arpa"]).
+    iolist_to_binary([lists:join(".", Digits), ".ip6.arpa"]).
 
 is_under(Name, Domain) -> Name =:= Domain orelse binary:longest_common_suffix([Name, <<".", Domain/binary>>]) =:= byte_size(Domain) + 1.
 

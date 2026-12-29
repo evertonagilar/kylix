@@ -32,7 +32,7 @@ put(Owner, Entries, File) ->
 -spec text(Owner :: binary(), [entry()], Old :: binary()) -> binary().
 text(Owner, Entries, Old) ->
     Rest = without(Owner, Old),
-    Taken = [string:lowercase(N) || Line <- binary:split(Rest, ~"\n", [global]), [_ | Names] <- [words(hd(binary:split(Line, ~"#")))], N <- Names],
+    Taken = [string:lowercase(N) || Line <- binary:split(Rest, "\n", [global]), [_ | Names] <- [words(hd(binary:split(Line, "#")))], N <- Names],
     Free = [{A, [N || N <- Names, not lists:member(N, Taken)]} || {A, Names} <- Entries],
     case [[A, $\s, lists:join($\s, Names), $\n] || {A, [_ | _] = Names} <- Free] of
         [] -> Rest;
@@ -53,12 +53,12 @@ without(Owner, Text) ->
         [_] -> Text
     end.
 
-ends_line(~"") -> ~"";
-ends_line(Text) -> binary:last(Text) =:= $\n ? ~"" : ~"\n".
-words(Line) -> [W || W <- re:split(Line, ~"[ \t\r]+"), W =/= ~""].
+ends_line("") -> "";
+ends_line(Text) -> binary:last(Text) =:= $\n ? "" : "\n".
+words(Line) -> [W || W <- re:split(Line, "[ \t\r]+"), W =/= ""].
 
 %% Nothing here may begin another line.
 is_entry({Address, [_ | _] = Names}) ->
     is_binary(Address) andalso element(1, inet:parse_strict_address(binary_to_list(Address))) =:= ok andalso lists:all(fun is_name/1, Names);
 is_entry(_) -> false.
-is_name(N) -> is_binary(N) andalso re:run(N, ~"^[a-z0-9_]([a-z0-9._-]{0,251}[a-z0-9_])?$", [{capture, none}, dollar_endonly]) =:= match.
+is_name(N) -> is_binary(N) andalso re:run(N, "^[a-z0-9_]([a-z0-9._-]{0,251}[a-z0-9_])?$", [{capture, none}, dollar_endonly]) =:= match.

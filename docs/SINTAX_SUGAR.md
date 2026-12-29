@@ -11,7 +11,8 @@ Quatro regras valem para tudo que está aqui:
 
 | Forma | Vira |
 | :--- | :--- |
-| `~f"Olá, {{Nome}}!"`, `~h"<b>{{Nome}}</b>"` | um binário, com os valores convertidos |
+| `"Olá"`, `~f"Olá, {{Nome}}!"`, `~h"<b>{{Nome}}</b>"`, `~r"^[a-z]+$"` | binário UTF-8 (`string()`); `~r` produz `{regex, Pattern, Opts}` |
+| `[H \| T] = "Olá"`, `"a" ++ "b"`, `[from C in S select C]` | padrão/concatenação/iteração por ponto de código UTF-8 |
 | `A != B`, `A !== B`, `A === B` | `A =/= B`, `A =/= B`, `A =:= B` |
 | `P.nome`, `Json."nome"` | `map_get(nome, P)`, `map_get(<<"nome"/utf8>>, Json)` |
 | `P?.cidade`, `P.porta ?? 8080` | `undefined` se não houver; um valor padrão |
@@ -27,6 +28,7 @@ Quatro regras valem para tudo que está aqui:
 | `index.before(Req) -> ...` | a função `'index.before'/1`, um [evento](FLASH.md#eventos) de `index` |
 | `f(X) safecall -> ...` | `{ok, Valor}` ou `{error, Motivo}`, sem exceções |
 | `M#{n += 1, cfg.porta := 80}` | `M#{n := map_get(n, M) + 1, cfg := (map_get(cfg, M))#{porta := 80}}` |
+| `#{a.b := X, "k"."v" := Y}` | `#{a := #{b := X}, <<"k"/utf8>> := #{<<"v"/utf8>> := Y}}` |
 | `#{a, b}` | `#{a => [], b => []}`, um conjunto do módulo `sets` |
 | `f(X -> X * 2)` | `f(fun(X) -> X * 2 end)` |
 | `Lista.map(F).sum()` | `lists:sum(lists:map(F, Lista))` |
@@ -34,7 +36,19 @@ Quatro regras valem para tudo que está aqui:
 | `grammar ... end.` | `-grammar("""...""")` |
 | `<<#p{id = Id}/proto, R/binary>>` | `<<_:8, Id:32, R/binary>>`, com os tamanhos de um `-proto(p, {tipo :: u8(), id :: u32()})` |
 
-Os textos `~f`, `~h` e `~i`, com os formatos como `{{Preco:.2f}}`, estão em [ARQUITETURA.md](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang).
+Os textos `~f` e `~h`, com os formatos como `{{Preco:.2f}}`, estão em [ARQUITETURA.md](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang).
+
+### Strings UTF-8, `string()` e `kylix_string`
+
+No `.ks`, literais entre aspas duplas (`"Olá"`) são **binários UTF-8** (`<<"Olá"/utf8>>`). Em `.erl`, nada muda (continuam listas de inteiros). Para expressões regulares, use `~r"padrao"` (com flags opcionais como `~r"abc"im`); para charlists explícitas de APIs legadas do OTP, use `.to_charlist()` ou `unicode:characters_to_list/1`.
+
+- **Tipo semântico `string()`:** representa um binário UTF-8 válido (distinto de `binary()` para bytes arbitrários e de `charlist()` para listas de inteiros). `X is string()` valida UTF-8 (acelerado em Rust na VM Kylix via `kylix_helper:is_utf8/1`).
+- **Sequências e operadores:** quando o valor é estaticamente conhecido como `string()`, `[H | T]` casa o primeiro ponto de código (como `string()` de 1 ponto de código) e o resto; `"prefixo" ++ Rest` casa prefixo; `A ++ B` concatena binários; `[from C in Texto select C]` itera pontos de código sem alocar charlist intermediária.
+- **API `kylix_string`:** métodos sobre `string()` resolvem automaticamente para `kylix_string` sem import obrigatório, com índices base 0 em pontos de código e fim exclusivo em `substring(Inicio, Fim)`:
+  - *Inspeção:* `length`, `byte_size`, `grapheme_length`, `graphemes`, `is_empty`, `is_blank`, `char_at`, `contains`, `starts_with`, `ends_with`, `equals_ignore_case`, `compare_to`, `index_of`, `last_index_of`, `matches`.
+  - *Transformação:* `upper`, `lower`, `capitalize`, `trim`, `trim_start`, `trim_end`, `substring`, `replace`, `replace_all`, `replace_first`, `repeat`, `concat`, `split`, `lines`, `words`, `indent`.
+  - *Complementares e conversões:* `reverse`, `first`, `last`, `tail`, `take`, `drop`, `pad_start`, `pad_end`, `count`, `normalize`, `chars`, `code_points`, `join`, `to_charlist`, `to_integer`, `to_float`, `to_binary`, `to_atom`, `to_existing_atom`.
+- **Aceleração Rust na VM:** na VM Kylix, as operações quentes de `kylix_string` (`length`, `char_at`, `substring`, `starts_with`, `ends_with`, `index_of`, `last_index_of`, `trim*`, `upper`/`lower` ASCII, `reverse`, `replace*`, `lines`, `words`, `count`, `take`, `drop`, `first`, `last`, `tail`) e `kylix_helper:is_utf8/1` executam em fast paths Rust com fatias zero-copy (com proteção contra retenção de buffers grandes) e fallback automático para Erlang/OTP acima de 1 MiB ou em casos especiais Unicode — atingindo **9,1x de ganho geométrico** sobre o OTP 29 nos benchmarks (`test/kylix_string_bench.ks`).
 
 ## 1. Comparações
 
@@ -66,18 +80,18 @@ Paginas   = (1..Total).map(P -> ~f"/pagina/{{P}}")
 | `A..B`, `A..<B` | Se está entre os dois. `8.5 in 7..9` é verdadeiro |
 | Lista | Se é um dos elementos. `8.5 in [7, 8, 9]` é falso |
 | Mapa ou conjunto | Se é uma das chaves |
-| Binário | Se o texto contém o outro: `~"erro" in Mensagem` |
+| Binário / `string()` | Se o texto contém o outro: `"erro" in Mensagem` |
 
-- **Em guardas,** o que vem depois do `in` precisa estar escrito ali: uma faixa, uma lista, um conjunto ou um texto, como em `C in "aeiou"`. Uma variável com a lista não é aceita, porque o Erlang não permite.
+- **Em guardas,** o que vem depois do `in` precisa estar escrito ali: uma faixa, uma lista ou um conjunto. Uma variável com a lista não é aceita, porque o Erlang não permite.
 - **Uma faixa sozinha é a lista dos números.** `5..1` é a lista vazia. Para chamar uma função, use parênteses: `(1..3).sum()`.
 - **As contas vêm antes:** `0..N - 1` é `0..(N - 1)`, e `X + 1 in 1..5` é `(X + 1) in 1..5`.
-- `"b" in "abc"` é falso, porque `"abc"` é uma lista de letras. Use `~"b" in ~"abc"`.
+- `"b" in "abc"` é verdadeiro (ambos são `string()` UTF-8).
 - Em uma `-define`, uma faixa só vale depois do `in`, porque `1..7` ali pode ser um tipo.
 
 ### Escolha: `Cond ? A : B`
 
 ```erlang
-Rotulo = Pedido.pago ? ~"Pago" : ~"Pendente",
+Rotulo = Pedido.pago ? "Pago" : "Pendente",
 Frete  = Total > 100 ? 0 : Peso > 10 ? 40 : 15
 ```
 
@@ -92,10 +106,11 @@ Frete  = Total > 100 ? 0 : Peso > 10 ? 40 : 15
 Cidade = Pessoa.endereco.cidade,        %% chaves que são átomos
 Nome   = Json."user"."name",            %% chaves que são textos, como as de json:decode/1
 Porta  = Config.porta ?? 8080,          %% o padrão, se faltar
-Rua    = Pessoa?.endereco?.rua ?? ~"?"  %% nem o endereço precisa existir
+Rua    = Pessoa?.endereco?.rua ?? "?"   %% nem o endereço precisa existir
 ```
 
 - **`.campo`** exige que a chave exista. Sem ela, o erro é `{badkey, campo}`. É aceito em guardas.
+- **Resolução estática de chaves JSON (`#152`):** quando o valor é estaticamente tipado como objeto JSON (`json()`, `json:decode_value()`, alias para `#{string() => ...}` ou elemento de `[json()]` em `-spec`, padrões ou `from ... in`), propriedades sem aspas (`Node.metadata.name`, `Node?.metadata?.name`, `Node#{metadata.name := V}` e `#{metadata.name := N} = Node`) são resolvidas em tempo de compilação como chaves binárias UTF-8 (`<<"metadata"/utf8>>`), sem busca dinâmica nem conversão de dados. Em mapas comuns, sem tipo ou em uniões ambíguas (`json() | map()`), o comportamento padrão de chave átomo é mantido; para acessar explicitamente uma chave átomo em um objeto JSON, use `maps:get(chave, Valor)`.
 - **`?.campo`** dá `undefined` se a chave faltar, ou se o que vem antes for `undefined` ou `null`. Se o que vem antes não for um mapa, continua sendo um erro.
 - **`A ?? B`** dá `B` quando `A` é `undefined`, `null` ou um campo que falta. `null` conta porque é assim que o JSON escreve a ausência.
 - **`??` une só os dois valores ao lado dele:** `P.frete ?? 0 + 10` é `(P.frete ?? 0) + 10`.
@@ -114,18 +129,39 @@ R#pedido{total *= 2, cliente.nome := Nome}               %% em records também
 
 - **`+=`, `-=`, `*=` e `++=`** leem o campo e gravam o resultado. O campo precisa existir: sem ele, o erro é `{badkey, visitas}`.
 - **`a.b.c := V`** muda um mapa dentro de outro. O último campo aceita `:=`, `=>` e os operadores acima. Os do caminho precisam existir.
-- **O caminho começa por um átomo.** `M#{P.id := 1}` continua sendo a chave que está em `P.id`.
+- **O caminho começa por um átomo ou texto entre aspas** (`M#{"metadata"."name" := Nome}`). `M#{P.id := 1}` continua sendo a chave que está em `P.id`.
 - **Cada campo aparece uma vez,** e os caminhos com o mesmo começo ficam juntos. Dois `n += 1` no mesmo `#{...}` são um erro de compilação, porque o segundo partiria do valor antigo.
 - **É a forma mais rápida.** Se ninguém mais usa o mapa antigo, a VM muda o valor no lugar: 32 ns, contra 52 de `maps:update_with/3`. No Erlang oficial, 72 e 54.
 
+### Casar campos por caminho
+
+Em qualquer padrão — atribuição, `case`, cabeçalho de função, `fun`, `maybe` ou compreensões — um caminho separado por `.` se desdobra em padrões de mapas aninhados nativos do Erlang:
+
+```erlang
+#{cliente.endereco.cidade := Cidade} = Pedido,
+
+Capacity = #{Name => All ||
+    #{"metadata"."name" := Name,
+      "status"."capacity" := All} <- Nodes},
+
+may(#{environ."kaptain.secure" := true} = Req) -> ...
+```
+
+- **Sem `map_get` nem custo extra.** O código gerado é o mesmo padrão aninhado que você escreveria à mão: chave ausente ou intermediário que não seja mapa dá `badmatch` em `=`, tenta a próxima cláusula em `case`/função e descarta o elemento em `<-`.
+- **Átomos e textos:** segmentos sem aspas são átomos; entre aspas são binários UTF-8. Os dois podem se misturar (`environ."PATH_INFO"`).
+- **Chaves dinâmicas continuam iguais:** um caminho estático começa por átomo ou texto. `#{P.id := V}` continua usando o valor de `P.id` como chave.
+- **Prefixos e sobreposições:** caminhos com o mesmo prefixo são agrupados mesmo quando não estão lado a lado (`#{a.x := X, b := B, a.y := Y}` vira `#{a := #{x := X, y := Y}, b := B}`). Misturar um intermediário com um subcaminho preserva as duas restrições com `=`: `#{cliente := C, cliente.nome := N}` vira `#{cliente := #{nome := N} = C}`.
+- **Conflitos impossíveis** são recusados ao compilar, como `#{cliente := 42, cliente.nome := N}` ou `#{a.b := 1, a.b := 2}`.
+
 ## 3. Funções curtas
 
-Dentro de `( )`, `[ ]` ou `{ }`, uma variável seguida de `->` começa uma função:
+Dentro de `( )`, `[ ]` ou `{ }`, uma variável ou padrão de tupla, lista ou mapa seguido de `->` começa uma função:
 
 ```erlang
 lists:map(X -> X * 2, Numeros)
 lists:foldl((X, Soma) -> X + Soma, 0, Numeros)
 lists:map({Nome, _} -> Nome, Pares)
+Nodes.map(#{"metadata"."name" := Nome} -> Nome)
 Dobro = (X -> X * 2)
 ```
 
@@ -171,8 +207,8 @@ conectar(Host, Porta, Limite) -> ...
 ### Argumentos com nome
 
 ```erlang
-conectar(~"db.local", Limite := 1000)              %% a porta fica com o seu padrão
-conectar(Limite := 1000, Host := ~"db.local")      %% em qualquer ordem
+conectar("db.local", Limite := 1000)               %% a porta fica com o seu padrão
+conectar(Limite := 1000, Host := "db.local")       %% em qualquer ordem
 estoque:reservar(Item, Quantidade := 2)            %% função de outro módulo
 lists:seq(From := 1, To := 10)                     %% e do Erlang/OTP
 ```
@@ -212,8 +248,8 @@ O que está no `defer` é feito quando o resto da função termina, com ou sem e
 ```erlang
 ler_numero(Texto) safecall -> binary_to_integer(Texto).
 
-ler_numero(~"12"),     %% {ok, 12}
-ler_numero(~"a")       %% {error, badarg}
+ler_numero("12"),      %% {ok, 12}
+ler_numero("a")        %% {error, badarg}
 ```
 
 Uma função com `safecall` devolve sempre `{ok, Valor}` ou `{error, Motivo}`. Se ela já devolver um dos dois, o resultado passa como está. Outros valores são embrulhados: `ok` vira `{ok, ok}`.
@@ -249,8 +285,7 @@ Para chamar uma função de um módulo qualquer, escreva o módulo: `Texto.strin
 | Tipo | Funções |
 | :--- | :--- |
 | Lista | `map` `filter` `flatmap` `foreach` `fold(Inicio, F)` `any` `all` `find` `partition` `sort()` `sort(F)` `sort_by(F)` `group_by(F)` `unique` `reverse` `sum` `max` `min` `first` `last` `nth` `take` `drop` `append` `zip` `enumerate` `join(Separador)` `contains` `size` `length` `is_empty` `to_map` `compact` `tally` `chunk(N)` `count(F)` `min_by(F)` `max_by(F)` `to_set` |
-| Texto (binário ou lista) | `trim` `uppercase` `lowercase` `split(Separador)` `replace(De, Para)` `starts_with` `ends_with` `slice` `to_integer` `to_binary` |
-| Só binário | `from_json()` `contains` `to_float` `to_list` `size` (bytes) `length` (caracteres) `is_empty` |
+| `string()` / binário | Todos os métodos de `kylix_string` (`length`, `byte_size`, `is_empty`, `is_blank`, `char_at`, `contains`, `starts_with`, `ends_with`, `index_of`, `last_index_of`, `matches`, `upper`, `lower`, `capitalize`, `trim*`, `substring`, `replace*`, `split`, `lines`, `words`, `reverse`, `take`, `drop`, `pad_*`, `count`, `normalize`, `to_charlist`, `to_integer`, `to_float`, `to_atom`...) além de `from_json()`, `size` (bytes), `to_list` |
 | Mapa | `map` `filter` `foreach` `fold` `keys` `values` `get(Chave)` `get(Chave, Padrao)` `put` `remove` `merge` `with` `without` `has_key` `size` `is_empty` `to_list` |
 | Número | `abs` `round` `clamp(Min, Max)` `to_float` `to_binary`; inteiros: `is_even` `is_odd` `times(F)` |
 | Tupla | `size` `to_list` |
@@ -260,12 +295,28 @@ Para chamar uma função de um módulo qualquer, escreva o módulo: `Texto.strin
 - `find`, `first` e `last` dão `undefined` quando não há nada.
 - `compact` tira `undefined` e `null`, `tally` conta quantas vezes cada valor aparece, e `chunk(N)` divide em partes de `N`.
 - `tap(F)` chama `F` com o valor e devolve o próprio valor, o que serve para mostrar algo no meio do caminho. `then(F)` devolve o que `F` devolver: `Pedido.total().then(T -> ~f"R$ {{T:.2f}}")`.
-- `to_json` e `from_json` usam o módulo `json` do OTP, e dão o mesmo que `json:encode/1` e `json:decode/1`. Por isso `"abc"`, sem o `~`, vira uma lista de números, `undefined` vira o texto `"undefined"` (o nulo é `null`), e uma tupla é um erro. A única diferença: a marca `'__type__'` de um [tipo seu](#5-seus-tipos--type_helper) não vai para o texto.
+- `to_json` e `from_json` usam o módulo `json` do OTP, e dão o mesmo que `json:encode/1` e `json:decode/1`. Em `.ks`, `"abc"` já é um binário UTF-8 e serializa diretamente como string JSON; `undefined` vira o texto `"undefined"` (o nulo é `null`), e uma tupla é um erro. A única diferença: a marca `'__type__'` de um [tipo seu](#5-seus-tipos--type_helper) não vai para o texto.
 - `join` aceita o mesmo que o `~f`: textos, números e átomos. O resultado é um binário.
 - Em mapas, a função de `map`, `filter` e `foreach` recebe a chave e o valor: `M.filter((_, V) -> V > 0)`.
 - **Um número escrito direto precisa de parênteses:** `(120).clamp(0, 100)`. O Erlang lê `120.c` como um número malformado.
 - **Uma função guardada em um mapa** se chama com parênteses: `(P.funcao)(1)`.
-- Um texto entre aspas é uma lista para o Erlang. `"abc".size()` funciona, mas `"abc".contains("b")` procura um elemento da lista. Prefira `~"abc"`.
+
+### Composição, projeção e exclusão de mapas (`#154`)
+
+Sem operador spread (`...`), você pode compor mapas, projetar ou excluir chaves e sobrescrever campos em uma única expressão `#{...}`, além dos métodos `Mapa.select(Chaves)` e `Mapa.exclude(Chaves)`:
+
+```erlang
+Config = #{Options, Tls, Base[ip, prefix], port => 443},
+SemSegredo = #{User[~password, ~token], active => true},
+Dinamico = #{User.select(Fields), role => admin}.
+```
+
+- **Mesclagem rasa da esquerda para a direita:** a última entrada prevalece; todas as expressões são avaliadas uma vez na ordem escrita.
+- **Projeção e exclusão:** `Mapa[a, b]` gera `maps:with([a, b], Mapa)`; `Mapa[~a, ~b]` gera `maps:without([a, b], Mapa)`; `Mapa[]` gera `maps:with([], Mapa)` (valida que é mapa e produz `#{}`). Misturar inclusão e exclusão (`~`) no mesmo colchete é erro de compilação.
+- **Chaves JSON:** quando o receptor é estaticamente `json()` (conforme `#152`), seletores sem aspas como `Deployment[~status]` e `Deployment.metadata[name, namespace]` usam chaves binárias UTF-8.
+- **Resolução entre composição de mapas e conjuntos (`sets` v2):**
+  - Presença de `=>` ou seletor `[...]` indica composição de mapa (e é erro se o contexto exigir `sets:set()`).
+  - Apenas entradas soltas `#{A, B}`: segue o tipo de retorno esperado (`map()` → composição; `sets:set(...)` → conjunto de mapas); sem tipo esperado, entradas todas comprovadamente `map()`/`json()` fazem composição, entradas não-mapa fazem conjunto (`#{a, b}`), e misturas ambíguas geram erro de compilação pedindo anotação explícita.
 
 ### Conjuntos
 
@@ -309,9 +360,9 @@ Quem usa declara quais quer:
 -export([exemplo/0]).
 
 exemplo() ->
-    Pedido = pedido_helper:novo(~"Ana", 25.0)
-        .adicionar(~"Teclado", 300.0)
-        .adicionar(~"Mouse", 120.0)
+    Pedido = pedido_helper:novo("Ana", 25.0)
+        .adicionar("Teclado", 300.0)
+        .adicionar("Mouse", 120.0)
         .pagar(),
     ~f"{{Pedido.cliente}}: R$ {{Pedido.total():.2f}}".     %% <<"Ana: R$ 445.00">>
 ```
@@ -363,12 +414,47 @@ Uma consulta é uma compreensão escrita na ordem em que se lê: de onde vêm os
 | `offset N`, `limit N` | Pula os primeiros, e quantos ficam |
 | `select Valor` | O que sai. É sempre a última parte |
 
-O delimitador diz o que a consulta produz:
+O delimitador e o `select` dizem o que a consulta produz:
 
 ```erlang
 #{from K => V in Mapa where V > 0 select K => V * 2}              %% um mapa
+#{from Node in Nodes select Node."metadata"."name"}               %% um conjunto (sets v2: #{Chave => []})
 #{from P in Pedidos groupby P.categoria select P.total}           %% #{livros => [80, 45], ...}
 <<from <<C>> in Texto where C != $\s select <<C>>>>               %% um binário
+```
+
+Em `#{from ...}`, `select Chave => Valor` ou `select Valor by Chave` (ou `#{from U in Users by U.id}`) gera uma *map comprehension* nativa (em chaves repetidas, prevalece o último valor produzido) e `select Valor` gera um conjunto na representação `sets` v2 (`#{Valor => [] || ...}`), eliminando duplicatas. Com padrões por caminho:
+
+```erlang
+Capacity = #{
+    from #{"metadata"."name" := Name, "status"."capacity" := All} in Nodes
+    select All by Name
+}.
+```
+
+### Kylix Query (`#155`): `join`, `exists`, `group by ... into`, `having`, `distinct` e operações de conjuntos
+
+As consultas suportam a forma de duas palavras (`order by`, `group by`), deduplicação, junções, subconsultas existenciais, agrupamento com agregações e operações de conjuntos:
+
+```erlang
+%% JOINs (join / inner join / left join / right join / full join / cross join) e EXISTS
+[from P in Pods
+ left join N in Nodes on P.node == N.name
+ where not exists (from B in Blocked where B.name == P.name)
+ order by P.name asc
+ select distinct #{pod => P.name, cpu => N?.cpu ?? 0}]
+
+%% GROUP BY ... INTO, HAVING e agregações de grupo (key, items, count, sum, avg, min, max, first, last, any, all)
+[from C in Containers
+ group by C.node into G
+ having G.sum(X -> X.cpu) >= 7
+ order by G.sum(X -> X.cpu) desc
+ select #{node => G.key(), cpu => G.sum(X -> X.cpu), cnt => G.count()}]
+
+%% UNION / INTERSECT / EXCEPT (com opcional ALL em listas; precedência SQL: intersect > union/except)
+[from X in A select X union all from Y in B select Y]
+#{from X in Prod select X.name except from Y in Homolog select Y.name}
+Resultado = ListaA union ListaB intersect ListaC.
 ```
 
 Uma consulta simples vira a compreensão que você escreveria à mão, com o mesmo custo. `orderby` e `groupby` trabalham sobre a lista já pronta. Um `limit` sem `orderby` para a busca quando já tem o que precisa: os 10 primeiros de 100 mil saem em 1 µs.
@@ -437,9 +523,9 @@ abrir(Porta) -> ...                       %% abrir(0) para na entrada e diz por 
 config(P) when P is porta() -> {ok, P};
 config(_) -> {error, porta_invalida}.
 
-Porta = ~"8080" as porta(),               %% 8080, ou um erro que diz por quê
+Porta = "8080" as porta(),                %% 8080, ou um erro que diz por quê
 Voto  = Texto as voto(),                  %% de JSON para o mapa do tipo
-Doc   = #{opcao => gatos} as json().      %% ~'{"opcao":"gatos"}'
+Doc   = #{opcao => gatos} as json().      %% "{\"opcao\":\"gatos\"}"
 ```
 
 Um valor constante errado é avisado ao compilar, e os outros são conferidos na entrada da função. O guia está em [REFINAMENTOS.md](REFINAMENTOS.md).
@@ -472,7 +558,6 @@ As medidas de uma chamada incluem 5 ns do próprio laço de teste, nos dois. Com
 | Macros como as do Elixir | Mudam o que o código significa. Os casos úteis já têm uma forma própria |
 | Classes com estado que muda | Quebra o modelo de processos do Erlang. Mapas, `-type_helper` e `gen_server` cobrem o uso |
 | `?=` em mapas, "só se a chave faltar" | `case M of #{K := V} -> ...; _ -> ... end` diz o mesmo e custa 31 ns |
-| `~r"..."` e `~p"..."`, já compilados | O Kylix guarda as expressões regulares que já compilou: com o texto custa 270 ns, e com `re:compile/2`, 171 |
 | `\|>` com `_` | `Valor.funcao()` já dá a mesma ordem de leitura |
 | `#{nome:, idade:}` | Esconde a ligação entre a chave `nome` e a variável `Nome` |
 | Nomes com `?` e `!` no fim | São as macros e o envio de mensagens do Erlang |

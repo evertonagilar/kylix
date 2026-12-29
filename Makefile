@@ -263,7 +263,7 @@ test-ks: vm build/erl/.ready ## A linguagem .ks
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_ks_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
-	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}]) || F <- ["../erl/kylix_ks.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../../test/kylix_ks_test.erl"]], halt().'
+	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}]) || F <- ["../erl/kylix_ks.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../../test/kylix_ks_test.erl"]], halt().'
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
 
 # The web framework of lib/, with Cowboy in the versions that RabbitMQ 4.4.2 uses, and with Gun for the client of a WebSocket.
@@ -280,7 +280,7 @@ test-flash: vm build/deps/.web ## kylix_flash
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_flash_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -eval "kylix_flash_test:run()."
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_template.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_jinja.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_jinja_run.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_jinja_filters.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_flow.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_template.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_jinja.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_jinja_run.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_jinja_filters.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_flow.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_flash.erl\", \"../../test/kylix_flash_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 100 $(OTHER) -noinput -eval "kylix_flash_test:run()."
 
 # The routes beside their functions, the methods of the request, the events, the limit of time, HTTPS, and both sides of a WebSocket
@@ -305,7 +305,7 @@ test-web: vm build/deps/.web ## Pedidos, respostas, sessões e WebSocket
 	./build/otp/bin/kylix erl -o build/test test/kylix_web_test.ks
 	KYLIX_TARGET=64MB ./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_web_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 100 ../otp/bin/erl -noinput -s kylix_web_test run
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_jinja\", \"kylix_jinja_run\", \"kylix_jinja_filters\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flow\", \"kylix_flash\"]] ++ [\"kylix_web_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_string\", \"kylix_grammar\", \"kylix_template\", \"kylix_jinja\", \"kylix_jinja_run\", \"kylix_jinja_filters\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flow\", \"kylix_flash\"]] ++ [\"kylix_web_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 100 $(OTHER) -noinput -s kylix_web_test run
 
 # HTTP/2: the client, with the server of kylix_flash and with one that writes its frames by hand, on Kylix and on the official Erlang.
@@ -315,7 +315,7 @@ test-http2: vm build/deps/.web ## kylix_http2
 	./build/otp/bin/kylix erl -o build/test test/kylix_http2_test.ks
 	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_http2_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 60 ../otp/bin/erl -noinput -s kylix_http2_test run
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_jinja\", \"kylix_jinja_run\", \"kylix_jinja_filters\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flow\", \"kylix_flash\", \"kylix_http2\"]] ++ [\"kylix_http2_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_string\", \"kylix_grammar\", \"kylix_template\", \"kylix_jinja\", \"kylix_jinja_run\", \"kylix_jinja_filters\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flow\", \"kylix_flash\", \"kylix_http2\"]] ++ [\"kylix_http2_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 60 $(OTHER) -noinput -s kylix_http2_test run
 
 # Programs of other languages: JSON-RPC and topics.
@@ -325,7 +325,7 @@ test-rpc: vm build/deps/.web ## kylix_rpc
 	./build/otp/bin/kylix erl -o build/test test/kylix_rpc_test.ks
 	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_rpc_test.erl
 	@cd build/test && ERL_LIBS=../deps timeout 60 ../otp/bin/erl -noinput -s kylix_rpc_test run
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_jinja\", \"kylix_jinja_run\", \"kylix_jinja_filters\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flow\", \"kylix_flash\", \"kylix_rpc\"]] ++ [\"kylix_rpc_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_string\", \"kylix_grammar\", \"kylix_template\", \"kylix_jinja\", \"kylix_jinja_run\", \"kylix_jinja_filters\", \"kylix_request\", \"kylix_response\", \"kylix_stream\", \"kylix_flow\", \"kylix_flash\", \"kylix_rpc\"]] ++ [\"kylix_rpc_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 60 $(OTHER) -noinput -s kylix_rpc_test run
 
 # With curl, and with websocat, by Docker.
@@ -343,7 +343,7 @@ test-grpc: vm build/deps/.web ## kylix_grpc
 	./build/otp/bin/erlc +type_errors -o build/test build/test/kylix_http2_test.erl build/test/kylix_grpc_test.erl
 	@cp test/shop.proto build/test/; cp test/shop.proto build/test/other/
 	@cd build/test && ERL_LIBS=../deps timeout 60 ../otp/bin/erl -noinput -s kylix_grpc_test run
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_grammar\", \"kylix_template\", \"kylix_jinja\", \"kylix_jinja_run\", \"kylix_jinja_filters\", \"kylix_flow\", \"kylix_flash\", \"kylix_stream\", \"kylix_http2\", \"kylix_protobuf\", \"kylix_grpc\"]] ++ [\"kylix_http2_test.erl\", \"kylix_grpc_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/\" ++ M ++ \".erl\" || M <- [\"kylix_string\", \"kylix_grammar\", \"kylix_template\", \"kylix_jinja\", \"kylix_jinja_run\", \"kylix_jinja_filters\", \"kylix_flow\", \"kylix_flash\", \"kylix_stream\", \"kylix_http2\", \"kylix_protobuf\", \"kylix_grpc\"]] ++ [\"kylix_http2_test.erl\", \"kylix_grpc_test.erl\"]], halt()."
 	@cd build/test/other && ERL_LIBS=../../deps timeout 60 $(OTHER) -noinput -s kylix_grpc_test run
 
 # With the clients of Go and of C++, and the server grpcbin. With Docker.
@@ -405,6 +405,25 @@ test-dns: vm ## kylix_dns
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -s kylix_dns_test run
 	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_dns.erl\", \"kylix_dns_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -s kylix_dns_test run
+
+.PHONY: test-string
+test-string: vm ## kylix_string
+	@mkdir -p build/test build/test/other
+	./build/otp/bin/kylix erl -o build/test test/kylix_string_test.ks
+	./build/otp/bin/erlc -o build/test build/test/kylix_string_test.erl
+	@cd build/test && timeout 100 ../otp/bin/erl -noinput -s kylix_string_test run
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"kylix_string_test.erl\"]], halt()."
+	@cd build/test/other && timeout 100 $(OTHER) -noinput -s kylix_string_test run
+
+.PHONY: bench-string
+bench-string: vm ## Benchmark de kylix_string (Kylix VM Rust vs Erlang oficial)
+	@mkdir -p build/bench/other
+	./build/otp/bin/kylix erl -o build/bench test/kylix_string_bench.ks
+	./build/otp/bin/erlc -o build/bench build/bench/kylix_string_bench.erl
+	@$(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir, "build/bench/other"}]) || F <- ["build/otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "build/bench/kylix_string_bench.erl"]], halt().'
+	@$(OTHER) -noinput -pa build/bench/other -eval 'kylix_string_bench:run("build/bench/otp29.bench"), halt().'
+	@./build/otp/bin/erl -noinput -pa build/bench -eval 'kylix_string_bench:run("build/bench/kylix_rust.bench"), halt().'
+	@$(OTHER) -noinput -pa build/bench/other -eval 'kylix_string_bench:table(["build/bench/otp29.bench", "build/bench/kylix_rust.bench"]), halt().'
 
 .PHONY: test-service
 test-service: vm ## kylix_service

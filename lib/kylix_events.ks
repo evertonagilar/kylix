@@ -89,15 +89,15 @@ events(<<Number:32/native-signed, Mask:32/native, _Cookie:32, Size:32/native, Fi
 events(<<>>, S) -> S.
 
 event(_, Mask, _, All, S) when Mask band 16#4000 =/= 0 ->
-    _ = [say(Sub, overflow, ~"") || _ := Subs <- All, Sub <- Subs],
+    _ = [say(Sub, overflow, "") || _ := Subs <- All, Sub <- Subs],
     S;
 event(Number, Mask, _, All, S) when Mask band 16#8000 =/= 0 ->
     Subs = maps:get(Number, All, []),
-    _ = [begin say(Sub, gone, ~""), erlang:demonitor(Sub#sub.ref, [flush]) end || Sub <- Subs],
+    _ = [begin say(Sub, gone, ""), erlang:demonitor(Sub#sub.ref, [flush]) end || Sub <- Subs],
     S#state{watches = maps:remove(Number, All)};
 event(Number, Mask, Name, All, S) ->
     _ = [say(Sub, Kind, Name) || Sub <- maps:get(Number, All, []), {Kind, Bit} <- bits(), Bit band Mask band Sub#sub.mask =/= 0],
     S.
 
 say(#sub{ref = Ref, pid = Pid, path = Path}, Kind, Name) ->
-    Pid ! {file_event, Ref, Kind, Name === ~"" ? Path : filename:join(Path, Name)}.
+    Pid ! {file_event, Ref, Kind, Name === "" ? Path : filename:join(Path, Name)}.

@@ -231,13 +231,13 @@ fresh_vars(K, St) ->
     {[V | Vs], St2}.
 
 %% The names of the official compiler: -f/0-fun-0- is the first fun of f/0, and -f/0-Loop/1-0- one that is called Loop.
--spec fresh_lift_name(string(), state()) -> {atom(), state()}.
+-spec fresh_lift_name(charlist(), state()) -> {atom(), state()}.
 fresh_lift_name(Prefix, St) -> {lift_name(Prefix, St.next_lift, St), St#{next_lift => St.next_lift + 1}}.
 
--spec lift_name(string(), non_neg_integer(), state()) -> atom().
+-spec lift_name(charlist(), non_neg_integer(), state()) -> atom().
 lift_name(Prefix, N, St) ->
     {F, A} = St.function,
-    list_to_atom(lists:concat(["-", F, "/", A, "-", Prefix, "-", N, "-"])).
+    list_to_atom(unicode:characters_to_list(["-", atom_to_list(F), "/", integer_to_list(A), "-", Prefix, "-", integer_to_list(N), "-"])).
 
 -spec add_lifted(ir_function(), state()) -> state().
 add_lifted(FnMap, St) ->
@@ -612,7 +612,7 @@ lower_expr({call, L, {local, record_info}, [{atom, _, fields}, {atom, _, Name}]}
 %% In a helper, inherited(...) calls the function that this one replaces.
 lower_expr({call, L, {local, inherited}, Args}, Env0, #{helper := Mod, function := {F, A}} = St) when Mod !== none ->
     length(Args) === A orelse throw({compile_error, {inherited_arity, L, {F, A}}}),
-    Name = list_to_atom("inherited " ++ atom_to_list(F)),
+    Name = list_to_atom(unicode:characters_to_list(["inherited ", atom_to_list(F)])),
     lower_expr({call, L, {remote, {atom, L, Mod}, {atom, L, Name}}, Args}, Env0, St);
 lower_expr({call, L, {local, F}, Args}, Env0, St0) ->
     Arity = length(Args),
@@ -1039,7 +1039,7 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
     SavedNextVar = St0.next_var,
     {PreName, St1} = case SelfName of
         none -> {none, St0};
-        _ -> {lift_name(lists:concat([SelfName, "/", Arity]), St0.next_named, St0), St0#{next_named => St0.next_named + 1}}
+        _ -> {lift_name(unicode:characters_to_list([atom_to_list(SelfName), "/", integer_to_list(Arity)]), St0.next_named, St0), St0#{next_named => St0.next_named + 1}}
     end,
     St2 = St1#{next_var => 1},
     {ArgParams, St3} = fresh_vars(Arity, St2),
@@ -2209,10 +2209,10 @@ call_text({erlang, F, A}) -> io_lib:format("~tw/~w", [F, A]);
 call_text({M, F, A}) -> io_lib:format("~tw:~tw/~w", [M, F, A]);
 call_text({F, A}) -> io_lib:format("~tw/~w", [F, A]).
 
--spec type_text(t()) -> string().
+-spec type_text(t()) -> charlist().
 type_text(T) ->
-    Text = lists:flatten(string:replace(erl_types:t_to_string(T), "\n", "", all)),
-    string:length(Text) > 200 ? string:slice(Text, 0, 197) ++ "..." : Text.
+    Text = unicode:characters_to_list(string:replace(erl_types:t_to_string(T), "\n", "", all)),
+    string:length(Text) > 200 ? unicode:characters_to_list([string:slice(Text, 0, 197), "..."]) : Text.
 
 -spec check_module([form()], Types :: boolean(), Slow :: boolean(), Missing :: boolean()) -> [{file:filename(), [{erl_anno:location(), module(), term()}]}].
 check_module(Forms, Types, Slow, Missing) ->
@@ -2235,7 +2235,7 @@ check_module(Forms, Types, Slow, Missing) ->
     end, undefined, Forms),
     [check_defaults(Name, Fields) || Types, {attribute, _, record, {Name, Fields}} <- Forms],
     [result_of(FA) || Types, {function, _, F, A, _} <- Forms, FA <- [{F, A}], FA not in Silent],
-    Methods = Slow andalso Forms.any(fun({function, _, F, _, _}) -> hd(atom_to_list(F) ++ " ") === $.; (_) -> false end),
+    Methods = Slow andalso Forms.any(fun({function, _, F, _, _}) -> hd(atom_to_list(F) ++ [$\s]) === $.; (_) -> false end),
     [slow_function({F, A}, Methods ? without_methods(Cs) : Cs) || Slow, {function, _, F, A, Cs} <- Forms, {F, A} not in Silent],
     Ws = lists:usort(get(types_warnings)),
     [{File, [W || {F, W} <- Ws, F === File]} || File <- lists:usort([F || {F, _} <- Ws])].
@@ -3022,7 +3022,7 @@ refuted_name(M, Name, Args, T, #{depth := D} = C) ->
     end.
 
 -spec erl_pp_type(form()) -> iodata().
-erl_pp_type(T) -> string:trim(string:slice(string:replace(lists:flatten(erl_pp:attribute({attribute, 0, type, {t, T, []}})), "\n", " ", all), length("-type t() :: ")), trailing, " .\n").
+erl_pp_type(T) -> string:trim(string:slice(string:replace(unicode:characters_to_list(erl_pp:attribute({attribute, 0, type, {t, T, []}})), "\n", " ", all), byte_size("-type t() :: ")), trailing, [$ , $., $\n]).
 
 %% The parts of a tuple of Size: of a record they are after its name.
 -spec refuted_parts([{term(), form()}], t(), Size :: arity(), context()) -> refuted().
@@ -3084,10 +3084,10 @@ info_of_forms(Forms) ->
       exports => all}.
 
 %% The text of the predicate of a type, that kylix_ks wrote.
--spec predicate(string(), string()) -> none | {form(), string()}.
+-spec predicate(charlist(), charlist()) -> none | {form(), charlist()}.
 predicate(Text, Where) ->
     maybe
-        {ok, Tokens, _} ?= erl_scan:string(Text ++ "."),
+        {ok, Tokens, _} ?= erl_scan:string(unicode:characters_to_list([Text, "."])),
         {ok, [E]} ?= erl_parse:parse_exprs(Tokens),
         %% One that has only json() inside has no condition.
         true ?= E /= {atom, 1, true},
@@ -3101,15 +3101,16 @@ predicate(Text, Where) ->
 -spec read_info(module()) -> info().
 read_info(Mod) ->
     Path = case code:which(Mod) of
-        preloaded -> filename:join([code:lib_dir(erts), "ebin", atom_to_list(Mod) ++ ".beam"]);
-        File when is_list(File), File !== "" -> File
+        preloaded -> filename:join([code:lib_dir(erts), "ebin", unicode:characters_to_list([atom_to_list(Mod), ".beam"])]);
+        File when is_list(File), File !== [] -> File
     end,
-    {ok, {Mod, [{"KSpc", Specs}, {exports, Exports}, {compile_info, Compile}]}} =
-        beam_lib:chunks(Path, ["KSpc", exports, compile_info], [allow_missing_chunks]),
+    KSpc = [$K, $S, $p, $c],
+    {ok, {Mod, [{KSpc, Specs}, {exports, Exports}, {compile_info, Compile}]}} =
+        beam_lib:chunks(Path, [KSpc, exports, compile_info], [allow_missing_chunks]),
     System = lists:prefix(code:root_dir(), filename:absname(Path)),
     Info = case Specs of
         missing_chunk ->
-            Source = proplists:get_value(source, Compile, ""),
+            Source = proplists:get_value(source, Compile, []),
             true = System orelse filelib:last_modified(Source) =< filelib:last_modified(Path),
             {ok, {Mod, [{abstract_code, Code}]}} = beam_lib:chunks(Path, [abstract_code]),
             case Code of {_, Forms} -> info_of_forms(Forms); _ -> info_of_forms([]) end;

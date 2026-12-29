@@ -16,7 +16,7 @@ new(Response) ->
 status(Self, Status) ->
     case kylix_flash:no_body(Status) of
         true ->
-            Rest = [H || {N, _} = H <- Self.headers, string:lowercase(N) not in [~"content-type", ~"content-length", ~"x-content-type-options"]],
+            Rest = [H || {N, _} = H <- Self.headers, string:lowercase(N) not in ["content-type", "content-length", "x-content-type-options"]],
             Self#{status := Status, headers := Rest, body := []};
         false -> Self#{status := Status}
     end.

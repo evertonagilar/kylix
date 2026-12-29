@@ -82,6 +82,7 @@ compile_file(File) ->
 compile_file(File, Opts) ->
     FilePath = resolve_erl_file(File),
     case filename:extension(FilePath) of
+        [$., $S] -> assemble_file(FilePath, Opts);
         ".S" -> assemble_file(FilePath, Opts);
         _ ->
             case kylix_front:parse_file(FilePath, Opts) of
@@ -112,7 +113,7 @@ as_tuple(I) when is_atom(I) -> {I};
 as_tuple({bif, raise, _Fail, [Stack, Reason], _Dst}) -> {raise, Stack, Reason};
 as_tuple(I) -> I.
 
--spec compile_string(string(), file:filename(), opts()) -> compiled().
+-spec compile_string(charlist(), file:filename(), opts()) -> compiled().
 compile_string(Src, File, Opts) ->
     case kylix_front:parse_string(Src, File, Opts) of
         {ok, ModAST} -> compile_ast(ModAST, Opts);
@@ -195,7 +196,7 @@ resolve_erl_file(File) when is_list(File) ->
     case filelib:is_regular(File) of
         true -> File;
         false ->
-            WithExt = File ++ ".erl",
+            WithExt = unicode:characters_to_list([File, ".erl"]),
             case filelib:is_regular(WithExt) of
                 true -> WithExt;
                 false -> File
@@ -250,8 +251,8 @@ write_beam(Mod, BeamBin, Opts) ->
     case binary in Opts of
         true -> {ok, Mod, BeamBin};
         false ->
-            OutDir = proplists:get_value(outdir, Opts, "."),
-            OutFile = filename:join(OutDir, atom_to_list(Mod) ++ ".beam"),
+            OutDir = proplists:get_value(outdir, Opts, [$.]),
+            OutFile = filename:join(OutDir, unicode:characters_to_list([atom_to_list(Mod), ".beam"])),
             ok = filelib:ensure_dir(OutFile),
             case file:write_file(OutFile, BeamBin) of
                 ok -> {ok, Mod};
@@ -259,27 +260,34 @@ write_beam(Mod, BeamBin, Opts) ->
             end
     end.
 
--spec main([string()]) -> ok.
-main(["--version"]) ->
-    io:format("Kylix 1.0.5 (Erlang/OTP ~s compatible)~n", [erlang:system_info(otp_release)]);
-main(["-v"]) ->
-    io:format("Kylix 1.0.5 (Erlang/OTP ~s compatible)~n", [erlang:system_info(otp_release)]);
+-spec main([charlist()]) -> ok.
 main(Args) ->
-    {Opts, Files} = parse_cli_args(Args, [], []),
-    Results = [compile_file(F, Opts) || F <- Files],
-    case [E || {error, _} = E <- Results] of
-        [] -> ok;
-        Errs ->
-            Errs.foreach(E -> io:format(standard_error, "kylix error: ~p~n", [E])),
-            halt(1)
+    case [unicode:characters_to_binary(A) || A <- Args] of
+        ["--version"] -> io:format("Kylix 1.0.5 (Erlang/OTP ~s compatible)~n", [erlang:system_info(otp_release)]);
+        ["-v"] -> io:format("Kylix 1.0.5 (Erlang/OTP ~s compatible)~n", [erlang:system_info(otp_release)]);
+        _ ->
+            {Opts, Files} = parse_cli_args(Args, [], []),
+            Results = [compile_file(F, Opts) || F <- Files],
+            case [E || {error, _} = E <- Results] of
+                [] -> ok;
+                Errs ->
+                    Errs.foreach(E -> io:format(standard_error, "kylix error: ~p~n", [E])),
+                    halt(1)
+            end
     end.
 
--spec parse_cli_args([string()], opts(), [string()]) -> {opts(), Files :: [string()]}.
+-spec parse_cli_args([charlist()], opts(), [charlist()]) -> {opts(), Files :: [charlist()]}.
 parse_cli_args([], Opts, Files) -> {Opts.reverse(), Files.reverse()};
-parse_cli_args(["-o", Dir | T], Opts, Files) -> parse_cli_args(T, [{outdir, Dir} | Opts], Files);
-parse_cli_args(["-I", Dir | T], Opts, Files) -> parse_cli_args(T, [{i, Dir} | Opts], Files);
-parse_cli_args(["-D" ++ Def | T], Opts, Files) ->
+parse_cli_args([Flag, Dir | T], Opts, Files) when Flag =:= [$-, $o]; Flag =:= "-o" -> parse_cli_args(T, [{outdir, Dir} | Opts], Files);
+parse_cli_args([Flag, Dir | T], Opts, Files) when Flag =:= [$-, $I]; Flag =:= "-I" -> parse_cli_args(T, [{i, Dir} | Opts], Files);
+parse_cli_args([[$-, $D | Def] | T], Opts, Files) ->
     Opt = case string:split(Def, "=") of
+        [K, V] -> {d, list_to_atom(K), V};
+        [K] -> {d, list_to_atom(K)}
+    end,
+    parse_cli_args(T, [Opt | Opts], Files);
+parse_cli_args([<<"-D", Def/binary>> | T], Opts, Files) ->
+    Opt = case string:split(unicode:characters_to_list(Def), "=") of
         [K, V] -> {d, list_to_atom(K), V};
         [K] -> {d, list_to_atom(K)}
     end,
@@ -3119,12 +3127,12 @@ assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, NumLabels, Opts) 
 
     NumFuncs = length(AsmFns),
     HighOp = Dict4.highest_op,
-    CodeChunk = iff_chunk(~"Code", <<16:32, 0:32, HighOp:32, NumLabels:32, NumFuncs:32>>, CodeBin),
+    CodeChunk = iff_chunk("Code", <<16:32, 0:32, HighOp:32, NumLabels:32, NumFuncs:32>>, CodeBin),
     AtomChunk = build_atom_chunk(Dict4),
     ImpChunk = build_import_chunk(Dict4),
     ExpChunk = build_export_chunk(Dict4),
     LocChunk = build_local_chunk(Dict4),
-    StrChunk = iff_chunk(~"StrT", Dict4.strings),
+    StrChunk = iff_chunk("StrT", Dict4.strings),
     FunChunk = build_fun_chunk(Dict4),
     LitChunk = build_lit_chunk(Dict4),
     LineChunk = build_line_chunk(Dict4),
@@ -3140,10 +3148,10 @@ assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, NumLabels, Opts) 
             <<VsnNum:128>> = MD5,
             [{vsn, [VsnNum]} | Attrs]
     end,
-    AttrChunk = iff_chunk(~"Attr", term_to_binary(AttrList, [{minor_version, 2}, deterministic])),
+    AttrChunk = iff_chunk("Attr", term_to_binary(AttrList, [{minor_version, 2}, deterministic])),
     %% As text, because the VM keeps this in memory: <<"append/2 rev/1">>
     Inlined = [{inlined, iolist_to_binary(lists:join(" ", [[atom_to_binary(F), $/, integer_to_list(A)] || {F, A} <- L]))} || {inlined, [_ | _] = L} <- Opts],
-    CInfChunk = iff_chunk(~"CInf", term_to_binary([{version, "kylix-1.0.5"} | CompileInfo ++ Inlined], [{minor_version, 2}, deterministic])),
+    CInfChunk = iff_chunk("CInf", term_to_binary([{version, binary_to_list("kylix-1.0.5")} | CompileInfo ++ Inlined], [{minor_version, 2}, deterministic])),
 
     AllChunks = iolist_to_binary([Essentials, LocChunk, AttrChunk, CInfChunk, LineChunk, Chunks]),
     Size = byte_size(AllChunks),
@@ -3428,26 +3436,26 @@ build_atom_chunk(D) ->
     Sorted = lists:keysort(2, D.atoms.to_list()),
     Num = length(Sorted),
     Body = [[enc_val(0, byte_size(B)), B] || {A, _} <- Sorted, B <- [atom_to_binary(A, utf8)]],
-    iff_chunk(~"AtU8", <<-Num:32>>, Body).
+    iff_chunk("AtU8", <<-Num:32>>, Body).
 
 -spec build_import_chunk(dict()) -> iolist().
 build_import_chunk(D) ->
     Sorted = lists:keysort(2, D.imports.to_list()),
     Num = length(Sorted),
     Body = [<<M:32, F:32, A:32>> || {{M, F, A}, _} <- Sorted],
-    iff_chunk(~"ImpT", <<Num:32>>, Body).
+    iff_chunk("ImpT", <<Num:32>>, Body).
 
 -spec build_export_chunk(dict()) -> iolist().
 build_export_chunk(D) ->
     Exps = D.exports.reverse(),
     Body = [<<F:32, A:32, L:32>> || {F, A, L} <- Exps],
-    iff_chunk(~"ExpT", <<(length(Exps)):32>>, Body).
+    iff_chunk("ExpT", <<(length(Exps)):32>>, Body).
 
 -spec build_local_chunk(dict()) -> iolist().
 build_local_chunk(D) ->
     Locs = D.locals.reverse(),
     Body = [<<F:32, A:32, L:32>> || {F, A, L} <- Locs],
-    iff_chunk(~"LocT", <<(length(Locs)):32>>, Body).
+    iff_chunk("LocT", <<(length(Locs)):32>>, Body).
 
 -spec build_fun_chunk(dict()) -> iolist().
 build_fun_chunk(D) ->
@@ -3460,7 +3468,7 @@ build_fun_chunk(D) ->
                 {F, A} = maps:get(Lbl, AllFns),
                 <<F:32, A:32, Lbl:32, Idx:32, NumFree:32, 0:32>>
             end || {Lbl, Idx, NumFree} <- Sorted],
-            iff_chunk(~"FunT", <<(length(Sorted)):32>>, Body)
+            iff_chunk("FunT", <<(length(Sorted)):32>>, Body)
     end.
 
 -spec build_lit_chunk(dict()) -> iolist().
@@ -3478,7 +3486,7 @@ build_lit_chunk(D) ->
                 [<<(byte_size(Bin)):32>>, Bin]
             end || {K, _} <- Sorted],
             %% OTP 28/29 uncompressed literal chunk format (0:32 header)
-            iff_chunk(~"LitT", <<0:32, Num:32>>, Body)
+            iff_chunk("LitT", <<0:32, Num:32>>, Body)
     end.
 
 -spec build_line_chunk(dict()) -> iolist().
@@ -3495,7 +3503,7 @@ build_line_chunk(D) ->
     LinesBin = iolist_to_binary(LineItems),
     Body = <<0:32, 0:32, NumLineInstrs:32, (length(LinesSorted)):32, (length(ExtraFnames)):32,
              LinesBin/binary, FnamesBin/binary>>,
-    iff_chunk(~"Line", Body).
+    iff_chunk("Line", Body).
 
 -spec enc_line_items([{non_neg_integer(), pos_integer()}], File :: non_neg_integer()) -> iolist().
 enc_line_items([], _) -> [];
@@ -3514,7 +3522,7 @@ build_recs_chunk(Recs, D0) ->
     end, D0, Recs),
     NumFields = lists:sum([length(Fs) || {_, _, Fs} <- Recs]),
     Body = <<0:32, (length(Recs)):32, NumFields:32, (iolist_to_binary(Encoded))/binary>>,
-    {iff_chunk(~"Recs", Body), D1}.
+    {iff_chunk("Recs", Body), D1}.
 
 -spec iff_chunk(binary(), iodata()) -> iolist().
 iff_chunk(Id, Content) ->

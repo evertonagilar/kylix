@@ -120,7 +120,7 @@ signed() ->
         [{2, length(string:split(Erl, "-spec g(", all)) - 1 - 1}, {3, length(string:split(Erl, "-spec h(", all)) - 2}] end}].
 
 contracts() ->
-    Bad = fun(F, Args) -> try apply(?MODULE, F, Args) of V -> {returned, V} catch error:{badtype, What}:Stack -> [{?MODULE, F1, Args, _} | _] = Stack, true = F1 in [F, list_to_atom(atom_to_list(F) ++ ".body")], maps:without([type], What) end end,
+    Bad = fun(F, Args) -> try apply(?MODULE, F, Args) of V -> {returned, V} catch error:{badtype, What}:Stack -> [{?MODULE, F1, Args, _} | _] = Stack, true = F1 in [F, list_to_atom(unicode:characters_to_list([atom_to_list(F), ".body"]))], maps:without([type], What) end end,
     Is = fun(F, Args) -> try apply(?MODULE, F, Args) catch error:{badtype, #{type := T}} -> T end end,
     [{"an argument", {{ok, 1}, {ok, 0}, {ok, 65535}}, {connect(<<>>, 1), connect(<<"a">>, 80), connect(<<"a">>, 65535)}},
      {"a wrong argument", [#{argument => 2, path => [], value => V} || V <- [0, 65536, 1.0, <<"80">>, undefined]], [Bad(connect, [<<>>, V]) || V <- [0, 65536, 1.0, <<"80">>, undefined]]},
@@ -192,7 +192,9 @@ types() ->
      {"inet:port_number()", fun(V) -> V is inet:port_number() end, fun(V) -> V is not inet:port_number() end, fun(V) -> is_integer(V) andalso V >= 0 andalso V =< 65535 end},
      {"calendar:datetime()", fun(V) -> V is calendar:datetime() end, fun(V) -> V is not calendar:datetime() end, fun({{Y, M, D}, {H, I, X}}) -> lists:all(fun is_integer/1, [Y, M, D, H, I, X]) andalso Y >= 0 andalso M in 1..12 andalso D in 1..31 andalso H in 0..23 andalso I in 0..59 andalso X in 0..59; (_) -> false end},
      {"iodata()", fun(V) -> V is iodata() end, fun(V) -> V is not iodata() end, Tested(fun(V) -> iolist_size(V) >= 0 end)},
-     {"string()", fun(V) -> V is string() end, fun(V) -> V is not string() end, fun(V) -> Proper(V) andalso lists:all(fun(C) -> is_integer(C) andalso C >= 0 andalso C =< 16#10FFFF end, V) end},
+     {"string()", fun(V) -> V is string() end, fun(V) -> V is not string() end, fun(V) -> is_binary(V) andalso unicode:characters_to_binary(V) =:= V end},
+     {"charlist()", fun(V) -> V is charlist() end, fun(V) -> V is not charlist() end, fun(V) -> Proper(V) andalso lists:all(fun(C) -> is_integer(C) andalso C >= 0 andalso C =< 16#10FFFF end, V) end},
+     {"erlang:string()", fun(V) -> V is erlang:string() end, fun(V) -> V is not erlang:string() end, fun(V) -> Proper(V) andalso lists:all(fun(C) -> is_integer(C) andalso C >= 0 andalso C =< 16#10FFFF end, V) end},
      {"timeout()", fun(V) -> V is timeout() end, fun(V) -> V is not timeout() end, fun(V) -> V =:= infinity orelse is_integer(V) andalso V >= 0 end},
      {"<<_:3, _:_*2>>", fun(V) -> V is <<_:3, _:_*2>> end, fun(V) -> V is not <<_:3, _:_*2>> end, fun(V) -> is_bitstring(V) andalso bit_size(V) >= 3 andalso bit_size(V) rem 2 =:= 1 end},
      {"fun((_, _) -> any())", fun(V) -> V is fun((_, _) -> any()) end, fun(V) -> V is not fun((_, _) -> any()) end, fun(V) -> is_function(V, 2) end},
@@ -279,54 +281,57 @@ keep(K, J) -> {K, J}.
 
 -spec page(integer()) -> json().
 page(0) -> [];
-page(N) when N === 1 -> M = #{a => N}, {x, ~"{}"} = keep(x, #{}), M#{b => 2};
-page(2) -> ~"[1]";
+page(N) when N === 1 -> M = #{a => N}, {x, "{}"} = keep(x, #{}), M#{b => 2};
+page(2) -> "[1]";
 page(N) when N > 2 -> #{n => N}.
 
 conversions() ->
     Wrong = fun(F) -> try F() catch error:{badtype, #{path := Path} = W} -> {Path, maps:keys(maps:without([path, type, value], W))} end end,
     Big = 1 bsl 70,
     X = #{b => 1},
-    [{"as " ++ integer_to_list(I), Expected, Wrong(F)} || {I, {Expected, F}} <- lists:enumerate([
-        {80, fun() -> 80 as port() end}, {8080, fun() -> ~"8080" as port() end}, {8080, fun() -> "8080" as port() end}, {80, fun() -> 80.0 as port() end},
-        {{[], []}, fun() -> 80.5 as port() end}, {{[], []}, fun() -> ~"0" as port() end}, {{[], []}, fun() -> ~"80x" as port() end}, {{[], []}, fun() -> [] as port() end},
-        {81, fun() -> 1 + (~"80" as port()) end}, {{add, subtract}, fun() -> {~"add" as action(), "subtract" as action()} end}, {{[], []}, fun() -> ~"multiply" as action() end},
-        {#{vote => cats, age => 42, birthday => {12, 25}}, fun() -> ~'{"vote": "cats", "age": "42", "birthday": [12, 25]}' as ballot() end},
-        {#{vote => dogs}, fun() -> #{vote => ~"dogs"} as ballot() end}, {{[vote], []}, fun() -> ~'{"vote": "birds"}' as ballot() end}, {{[vote], [missing]}, fun() -> ~"{}" as ballot() end},
-        {{[~"x"], [unknown]}, fun() -> ~'{"vote": "cats", "x": 1}' as ballot() end}, {{[], []}, fun() -> ~'{"vote":' as ballot() end}, {{[birthday, 1], []}, fun() -> #{vote => cats, birthday => [13, 1]} as ballot() end},
-        {{[vote], []}, fun() -> #{vote => ~"cats"} as #{vote := dogs} end},
-        {#{v => 1, kids => [#{v => 2, kids => []}]}, fun() -> ~'{"v":1,"kids":[{"v":2,"kids":[]}]}' as branch() end}, {{[kids, 2, v], []}, fun() -> ~'{"v":1,"kids":[{"v":2,"kids":[]},{"v":"x","kids":[]}]}' as branch() end},
-        {~'{"a":[1,2.5,"x"]}', fun() -> #{a => [1, 2.5, ~"x"]} as json() end}, {~'{"a": 1}', fun() -> ~'{"a": 1}' as json() end}, {{[], []}, fun() -> ~"abc" as json() end}, {{[], []}, fun() -> {a, 1} as json() end},
-        {~"[1,2]", fun() -> [1, 2] as short_doc() end}, {{[], []}, fun() -> (0 .. 20) as short_doc() end},
-        {#{name => ~"x", element => 3}, fun() -> ~'{"name":"x","element":"3"}' as tally() end}, {{[~"no atom of this name"], [unknown]}, fun() -> ~'{"name":"x","no atom of this name":"3"}' as tally() end},
-        {#{name => ~"x", ~"y" => ~"3"}, fun() -> ~'{"name":"x","y":"3"}' as loose() end}, {{[~"a"], [ambiguous]}, fun() -> #{name => ~"x", a => 1, ~"a" => 2} as tally() end},
-        {#host{name = ~"n"}, fun() -> #{name => ~"n"} as #host{} end}, {{[name], [missing]}, fun() -> #{port => 1} as #host{} end}, {{[port], []}, fun() -> #{port => 0, name => ~""} as #host{} end}, {{[~"cpu"], [unknown]}, fun() -> #{~"cpu" => 0, name => ~""} as #host{} end},
-        {#host{port = 99, name = ~"abc", load = 1.0}, fun() -> {host, ~"99", abc, 1} as #host{} end},
-        {{infinity, 50}, fun() -> {~"infinity" as timeout(), ~"50" as timeout()} end}, {50, fun() -> ~"50" as (integer() | float()) end}, {1.5, fun() -> ~"1.5" as number() end}, {{true, false}, fun() -> {~"true" as boolean(), "false" as boolean()} end},
-        {{[], [ambiguous]}, fun() -> 5 as (string() | binary()) end}, {{~"42", ~"0.1", ~"a", ~"\x{e9}"}, fun() -> {42 as binary(), 0.1 as binary(), a as binary(), [16#e9] as binary()} end}, {{[], []}, fun() -> undefined as binary() end},
-        {{"abc", "42", "x"}, fun() -> {~"abc" as string(), 42 as string(), "x" as string()} end}, {{[2], []}, fun() -> [~"1", y] as [integer()] end}, {[1, 2], fun() -> [~"1", 2] as [integer(), ...] end}, {{[], []}, fun() -> [] as [integer(), ...] end},
-        {float(Big), fun() -> Big as float() end}, {{[], []}, fun() -> Big + 1 as float() end}, {self(), fun() -> self() as pid() end}, {{[], []}, fun() -> ~"<0.1.0>" as pid() end},
-        {{[], []}, fun() -> ~"no atom of this name either" as atom() end}, {conversions, fun() -> ~"conversions" as atom() end},
-        {{money, 1250}, fun() -> ~"12.50" as kylix_refine_money:money() end}, {{money, 700}, fun() -> 7 as kylix_refine_money:money() end}, {{money, 7}, fun() -> {money, 7} as kylix_refine_money:money() end},
-        {{[], [reason]}, fun() -> ~"12,50" as kylix_refine_money:money() end}, {{[], []}, fun() -> ~"5000.00" as kylix_refine_money:money() end}, {{[2], []}, fun() -> 1.5 as kylix_refine_money:money() end}, {{[], [reason]}, fun() -> abc as kylix_refine_money:money() end},
-        {#{price => {money, 100}}, fun() -> #{~"price" => 1} as #{price := kylix_refine_money:money()} end},
-        {{true, false, false, false, true}, fun() -> {~"[1, 2]" is json(), ~"[1, 2" is json(), 1 is json(), ~"1" is not json(), ~"{}" is short_doc()} end},
-        {{a, ~'{"k":[1,"x"]}'}, fun() -> keep(a, #{k => [1, ~"x"]}) end}, {{b, ~'{"b":1}'}, fun() -> keep(b, X) end}, {{b, ~"[2,4]"}, fun() -> keep(b, [N * 2 || N <- [1, 2]]) end}, {{c, ~'{"b":2}'}, fun() -> keep(c, X#{b := 2}) end},
-        {[~"[]", 2, ~"[1]", ~'{"n":3}'], fun() -> [page(0), map_size(json:decode(page(1))), page(2), page(3)] end}, {ok, fun() -> kylix_refine_types:save(#{a => 1}) end}, {{[], [argument]}, fun() -> kylix_refine_types:save(~"{") end}])].
+    [{~f"as {{I}}", Expected, Wrong(F)} || {I, {Expected, F}} <- lists:enumerate([
+        {80, fun() -> 80 as port() end}, {8080, fun() -> "8080" as port() end}, {8080, fun() -> binary_to_list("8080") as port() end}, {80, fun() -> 80.0 as port() end},
+        {{[], []}, fun() -> 80.5 as port() end}, {{[], []}, fun() -> "0" as port() end}, {{[], []}, fun() -> "80x" as port() end}, {{[], []}, fun() -> [] as port() end},
+        {81, fun() -> 1 + ("80" as port()) end}, {{add, subtract}, fun() -> {"add" as action(), binary_to_list("subtract") as action()} end}, {{[], []}, fun() -> "multiply" as action() end},
+        {#{vote => cats, age => 42, birthday => {12, 25}}, fun() -> ~b'{"vote": "cats", "age": "42", "birthday": [12, 25]}' as ballot() end},
+        {#{vote => dogs}, fun() -> #{vote => "dogs"} as ballot() end}, {{[vote], []}, fun() -> ~b'{"vote": "birds"}' as ballot() end}, {{[vote], [missing]}, fun() -> "{}" as ballot() end},
+        {{["x"], [unknown]}, fun() -> ~b'{"vote": "cats", "x": 1}' as ballot() end}, {{[], []}, fun() -> ~b'{"vote":' as ballot() end}, {{[birthday, 1], []}, fun() -> #{vote => cats, birthday => [13, 1]} as ballot() end},
+        {{[vote], []}, fun() -> #{vote => "cats"} as #{vote := dogs} end},
+        {#{v => 1, kids => [#{v => 2, kids => []}]}, fun() -> ~b'{"v":1,"kids":[{"v":2,"kids":[]}]}' as branch() end}, {{[kids, 2, v], []}, fun() -> ~b'{"v":1,"kids":[{"v":2,"kids":[]},{"v":"x","kids":[]}]}' as branch() end},
+        {~b'{"a":[1,2.5,"x"]}', fun() -> #{a => [1, 2.5, "x"]} as json() end}, {~b'{"a": 1}', fun() -> ~b'{"a": 1}' as json() end}, {{[], []}, fun() -> "abc" as json() end}, {{[], []}, fun() -> {a, 1} as json() end},
+        {"[1,2]", fun() -> [1, 2] as short_doc() end}, {{[], []}, fun() -> (0 .. 20) as short_doc() end},
+        {#{name => "x", element => 3}, fun() -> ~b'{"name":"x","element":"3"}' as tally() end}, {{["no atom of this name"], [unknown]}, fun() -> ~b'{"name":"x","no atom of this name":"3"}' as tally() end},
+        {#{name => "x", "y" => "3"}, fun() -> ~b'{"name":"x","y":"3"}' as loose() end}, {{["a"], [ambiguous]}, fun() -> #{name => "x", a => 1, "a" => 2} as tally() end},
+        {#host{name = "n"}, fun() -> #{name => "n"} as #host{} end}, {{[name], [missing]}, fun() -> #{port => 1} as #host{} end}, {{[port], []}, fun() -> #{port => 0, name => ""} as #host{} end}, {{["cpu"], [unknown]}, fun() -> #{"cpu" => 0, name => ""} as #host{} end},
+        {#host{port = 99, name = "abc", load = 1.0}, fun() -> {host, "99", abc, 1} as #host{} end},
+        {{infinity, 50}, fun() -> {"infinity" as timeout(), "50" as timeout()} end}, {50, fun() -> "50" as (integer() | float()) end}, {1.5, fun() -> "1.5" as number() end}, {{true, false}, fun() -> {"true" as boolean(), "false" as boolean()} end},
+        {{[], [ambiguous]}, fun() -> 5 as (charlist() | binary()) end}, {"5", fun() -> 5 as (string() | binary()) end},
+        {{"42", "0.1", "a", "\x{e9}"}, fun() -> {42 as binary(), 0.1 as binary(), a as binary(), [16#e9] as binary()} end}, {{[], []}, fun() -> undefined as binary() end},
+        {{"abc", "42", "x", "café"}, fun() -> {"abc" as string(), 42 as string(), ~s"x" as string(), ~s"café" as string()} end},
+        {{[], []}, fun() -> <<255>> as string() end}, {{[], []}, fun() -> <<16#C0, 16#AF>> as string() end}, {{[], []}, fun() -> <<16#ED, 16#A0, 16#80>> as string() end}, {{[], []}, fun() -> <<16#C3>> as string() end}, {{[], []}, fun() -> undefined as string() end},
+        {{~s"abc", ~s"42", ~s"x"}, fun() -> {"abc" as charlist(), 42 as charlist(), ~s"x" as charlist()} end}, {{[2], []}, fun() -> ["1", y] as [integer()] end}, {[1, 2], fun() -> ["1", 2] as [integer(), ...] end}, {{[], []}, fun() -> [] as [integer(), ...] end},
+        {float(Big), fun() -> Big as float() end}, {{[], []}, fun() -> Big + 1 as float() end}, {self(), fun() -> self() as pid() end}, {{[], []}, fun() -> "<0.1.0>" as pid() end},
+        {{[], []}, fun() -> "no atom of this name either" as atom() end}, {conversions, fun() -> "conversions" as atom() end},
+        {{money, 1250}, fun() -> "12.50" as kylix_refine_money:money() end}, {{money, 700}, fun() -> 7 as kylix_refine_money:money() end}, {{money, 7}, fun() -> {money, 7} as kylix_refine_money:money() end},
+        {{[], [reason]}, fun() -> "12,50" as kylix_refine_money:money() end}, {{[], []}, fun() -> "5000.00" as kylix_refine_money:money() end}, {{[2], []}, fun() -> 1.5 as kylix_refine_money:money() end}, {{[], [reason]}, fun() -> abc as kylix_refine_money:money() end},
+        {#{price => {money, 100}}, fun() -> #{"price" => 1} as #{price := kylix_refine_money:money()} end},
+        {{true, false, false, false, true}, fun() -> {"[1, 2]" is json(), "[1, 2" is json(), 1 is json(), "1" is not json(), "{}" is short_doc()} end},
+        {{a, ~b'{"k":[1,"x"]}'}, fun() -> keep(a, #{k => [1, "x"]}) end}, {{b, ~b'{"b":1}'}, fun() -> keep(b, X) end}, {{b, "[2,4]"}, fun() -> keep(b, [N * 2 || N <- [1, 2]]) end}, {{c, ~b'{"b":2}'}, fun() -> keep(c, X#{b := 2}) end},
+        {["[]", 2, "[1]", ~b'{"n":3}'], fun() -> [page(0), map_size(json:decode(page(1))), page(2), page(3)] end}, {ok, fun() -> kylix_refine_types:save(#{a => 1}) end}, {{[], [argument]}, fun() -> kylix_refine_types:save("{") end}])].
 
 %% X is json() answers as json:decode/1 does: these documents, with some changes, of which one in ten is still JSON.
 texts() ->
     rand:seed(exsss, {1, 2, 3}),
-    Docs = [~'{"a":[1,-2.5e3,true,null,"x\n\u00e9\ud83d\ude00"],"b":{},"c":[]}', ~" [ 1 , 0.5 , -0 , 1E5, 1e+5, 1e-400 ] ", ~'{"k":{"k":[[[]]]}}', ~"1e308", ~'[false,"caf\x{e9}\x{1f600}"]'],
+    Docs = [~b'{"a":[1,-2.5e3,true,null,"x\n\u00e9\ud83d\ude00"],"b":{},"c":[]}', " [ 1 , 0.5 , -0 , 1E5, 1e+5, 1e-400 ] ", ~b'{"k":{"k":[[[]]]}}', "1e308", ~b'[false,"caf\x{e9}\x{1f600}"]'],
     Reads = fun(B) -> try json:decode(B) of _ -> true catch error:_ -> false end end,
-    Some = [~"", ~"01", ~"-", ~"1.", ~"1e", ~"1e999", ~B("\ud800"), ~B("\udc00"), ~B("\udbff\udfff"), ~B("\ud800\ud800"), ~'{"a":1,}', ~"[1,]", ~"{1:2}", ~"nul", ~"nullx", ~"1 2", <<"\"", 16#ED, 16#A0, 16#80, "\"">>, <<"\"", 16#C0, 16#80, "\"">>, <<16#EF, 16#BB, 16#BF, "1">>, <<"\"", 1, "\"">>, <<1:3>>],
+    Some = ["", "01", "-", "1.", "1e", "1e999", ~B("\ud800"), ~B("\udc00"), ~B("\udbff\udfff"), ~B("\ud800\ud800"), ~b'{"a":1,}', "[1,]", "{1:2}", "nul", "nullx", "1 2", <<"\"", 16#ED, 16#A0, 16#80, "\"">>, <<"\"", 16#C0, 16#80, "\"">>, <<16#EF, 16#BB, 16#BF, "1">>, <<"\"", 1, "\"">>, <<1:3>>],
     All = Some ++ Docs ++ [lists:foldl(fun(_, B) -> changed(B) end, D, lists:seq(1, rand:uniform(3))) || D <- Docs, _ <- lists:seq(1, 1500)],
     [{"texts", {[], true}, {[B || B <- All, (B is json()) =/= Reads(B)], length([B || B <- All, Reads(B)]) > 300}}].
 
 changed(B) ->
     P = rand:uniform(byte_size(B) + 1) - 1,
     <<A:P/binary, R/binary>> = B,
-    C = lists:nth(rand:uniform(34), "{}[]\",:\\ue0123456789dD8c-+.Etfn \n\t"),
+    C = binary:at("{}[]\",:\\ue0123456789dD8c-+.Etfn \n\t", rand:uniform(34) - 1),
     case {rand:uniform(5), R} of
         {1, <<_, T/binary>>} -> <<A/binary, T/binary>>;
         {2, <<_, T/binary>>} -> <<A/binary, C, T/binary>>;
@@ -338,7 +343,7 @@ changed(B) ->
 %% ------------------------------------------------------------------- what is not accepted
 
 mistakes() ->
-    Told = fun(Text) -> case kylix_ks:string("-module(m).\n" ++ Text, "m.ks") of {error, {L, _, Why}} -> {L, Why}; {ok, _} -> ok end end,
+    Told = fun(Text) -> case kylix_ks:string(unicode:characters_to_list(["-module(m).\n", Text]), "m.ks") of {error, {L, _, Why}} -> {L, Why}; {ok, _} -> ok end end,
     [{Text, {Line, match}, case Told(Text) of {L, Why} -> {L, case string:find(Why, Part) of nomatch -> Why; _ -> match end}; Other -> Other end} || {Text, Line, Part} <- [
         {"-type a() :: integer() where X > 1.\nf(V) -> V is a().", 2, "only the variable Value"},
         {"-type a() :: integer()\n where foo(Value).\nf(V) -> V is a().", 3, "foo/1 is not for a guard"},
@@ -372,11 +377,11 @@ mistakes() ->
 %% -checks(full), for the tests of a program, and -checks(off). The one of the module comes before the option.
 results() ->
     Of = fun(Attribute, Options) ->
-        Text = "-module(kylix_refine_made).\n-export([f/1, g/1]).\n" ++ Attribute ++ "\n-type small() :: integer() where Value < 10.\n-spec f(integer()) -> {ok, small()}.\nf(X) -> {ok, X}.\n-spec g(small()) -> term().\ng(X) -> {X, X is small()}.\n",
+        Text = unicode:characters_to_list(["-module(kylix_refine_made).\n-export([f/1, g/1]).\n", Attribute, "\n-type small() :: integer() where Value < 10.\n-spec f(integer()) -> {ok, small()}.\nf(X) -> {ok, X}.\n-spec g(small()) -> term().\ng(X) -> {X, X is small()}.\n"]),
         {ok, Erl} = kylix_ks:string(Text, "kylix_refine_made.ks", Options),
         {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Erl)),
         {ok, M, Beam} = compile:forms([begin {ok, F} = erl_parse:parse_form(Ts), F end || Ts <- split(Tokens, [])], []),
-        {module, M} = code:load_binary(M, "", Beam),
+        {module, M} = code:load_binary(M, ~s"", Beam),
         code:purge(M),
         [try F(X) catch error:{badtype, #{argument := A}} -> A end || {F, X} <- [{fun M:f/1, 9}, {fun M:f/1, 10}, {fun M:g/1, 9}, {fun M:g/1, 10}]]
     end,
@@ -386,7 +391,7 @@ results() ->
     [{{checks, A, O}, Expected, Of(A, O)} || {A, O, Expected} <- [
         {"", #{}, On}, {"", #{checks => full}, Full}, {"", #{checks => off}, Off},
         {"-checks(full).", #{}, Full}, {"-checks(off).", #{checks => full}, Off}, {"-checks(on).", #{checks => off}, On}]]
-    ++ [{"-checks(some)", {error, {2, 8, "-checks is only one, of full, on or off"}}, kylix_ks:string("-module(m).\n-checks(some).\n", "m.ks")}].
+    ++ [{"-checks(some)", {error, {2, 8, ~s"-checks is only one, of full, on or off"}}, kylix_ks:string("-module(m).\n-checks(some).\n", "m.ks")}].
 
 
 split([{dot, _} = D | T], Acc) -> [lists:reverse(Acc, [D]) | split(T, [])];

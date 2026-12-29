@@ -19,13 +19,13 @@ new(Method, Target, Options ?= #{}) ->
     {Type, Body} = case Options of
         #{form := Form} -> {[{"content-type", "application/x-www-form-urlencoded"}], iolist_to_binary(uri_string:compose_query(Form.to_list()))};
         #{json := Value} -> {[{"content-type", "application/json"}], Value.to_json()};
-        _ -> {[], Options?.body ?? ~""}
+        _ -> {[], Options?.body ?? ""}
     end,
     Session = case Options of
-        #{session := Data} -> [{"cookie", ["session=", kylix_flash:sign(App.keys, ~"session", Data.to_json())]}];
+        #{session := Data} -> [{"cookie", ["session=", kylix_flash:sign(App.keys, "session", Data.to_json())]}];
         _ -> []
     end,
-    Environ = kylix_flash:environ(atom_to_binary(Method).uppercase(), Target, Type ++ Session ++ (Options?.headers ?? []), Body),
+    Environ = kylix_flash:environ(atom_to_binary(Method).upper(), Target, Type ++ Session ++ (Options?.headers ?? []), Body),
     Req = kylix_flash:received(App, Environ),
     Req#{args := Options?.args ?? #{}, query := kylix_flash:query(Environ."QUERY_STRING")}.
 
@@ -40,7 +40,7 @@ body(Self) -> kylix_flash:body(Self).
 
 %% The protocols that a WebSocket offers. The one that f.before chooses goes back: {ok, Req#{protocol => P}}.
 -spec protocols(request()) -> [binary()].
-protocols(Self) -> [P.trim() || P <- (Self.header("sec-websocket-protocol") ?? ~"").split(~","), P !== ~""].
+protocols(Self) -> [P.trim() || P <- (Self.header("sec-websocket-protocol") ?? "").split(","), P !== ""].
 
 %% The source of a kylix_stream: kylix_stream:each(Req.incoming(), F).
 -spec incoming(request()) -> kylix_stream:pipeline().

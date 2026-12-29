@@ -41,7 +41,7 @@
 run(Interface, Options) ->
     [is_binary(N) andalso (is_function(F, 1) orelse is_function(F, 2)) orelse error({bad_service, N}) || N := F <- maps:merge(Interface?.topics ?? #{}, Interface?.methods ?? #{})],
     Own = Interface#{connections => counters:new(1, [])},
-    kylix_flash:run([?MODULE | Options?.modules ?? []], (Options.without([modules]))#{environ => (Options?.environ ?? #{})#{~"kylix.rpc" => Own}}).
+    kylix_flash:run([?MODULE | Options?.modules ?? []], (Options.without([modules]))#{environ => (Options?.environ ?? #{})#{"kylix.rpc" => Own}}).
 
 -spec stop(Name :: term()) -> term().
 stop(Name ?= kylix_flash) -> kylix_flash:stop(Name).
@@ -49,11 +49,11 @@ stop(Name ?= kylix_flash) -> kylix_flash:stop(Name).
 %% ---- HTTP
 
 rpc(Req) post "/rpc" ->
-    #{environ := #{~"kylix.rpc" := I}, who := Who} = Req,
-    case answers(Req.body(), I, Who) of none -> {204, ~""}; Answer -> {200, [{~"Content-Type", ~"application/json"}], Answer} end.
+    #{environ := #{"kylix.rpc" := I}, who := Who} = Req,
+    case answers(Req.body(), I, Who) of none -> {204, ""}; Answer -> {200, [{"Content-Type", "application/json"}], Answer} end.
 rpc.before(Req) -> entered(Req, false).
 
-line(#{environ := #{~"kylix.rpc" := I}, who := Who}) socket "/rpc" ->
+line(#{environ := #{"kylix.rpc" := I}, who := Who}) socket "/rpc" ->
     {ok, #{interface => I, who => Who, calls => #{}, next => 1, subscriptions => #{}}}.
 
 line.before(Req) -> entered(Req, true).
@@ -63,25 +63,25 @@ line.close(_, #{interface := I} = S) ->
     left(I);
 line.close(_, _) -> ok.
 
-topic(#{args := #{name := Name}, query := Q, environ := #{~"kylix.rpc" := I}, who := Who}) get "/topics/<name>" ->
+topic(#{args := #{name := Name}, query := Q, environ := #{"kylix.rpc" := I}, who := Who}) get "/topics/<name>" ->
     case I?.topics ?? #{} of
         #{Name := F} ->
             case applied(F, Q, Who) of
                 {ok, Flow} -> {events, Flow ++ [{map, fun json_text/1}]};
                 {error, Code, Text, _} -> {Code =:= -32603 ? 500 : 400, Text}
             end;
-        _ -> {404, ~"no such topic"}
+        _ -> {404, "no such topic"}
     end.
 topic.before(Req) -> entered(Req, true).
-topic.close(_, #{environ := #{~"kylix.rpc" := I}}) -> left(I).
+topic.close(_, #{environ := #{"kylix.rpc" := I}}) -> left(I).
 
 %% Who it is, and whether there is a place for one more that stays
-entered(#{environ := #{~"kylix.rpc" := I}} = Req, Stays) ->
+entered(#{environ := #{"kylix.rpc" := I}} = Req, Stays) ->
     case (I?.auth ?? fun(_) -> {ok, none} end)(Req) of
         {ok, Who} when Stays ->
             counters:add(I.connections, 1, 1),
             case counters:get(I.connections, 1) > (I?.max_connections ?? 10000) of
-                true -> left(I), {503, ~"too many connections"};
+                true -> left(I), {503, "too many connections"};
                 false -> {ok, Req#{who => Who}}
             end;
         {ok, Who} -> {ok, Req#{who => Who}};
@@ -98,9 +98,9 @@ answers(Text, I, Who) ->
     case parsed(Text) of
         {ok, [_ | _] = Calls} when length(Calls) =< ?LIST ->
             case [A || C <- Calls, A <- [answer(C, I, Who)], A =/= none] of [] -> none; L -> [$[, lists:join($,, L), $]] end;
-        {ok, L} when is_list(L) -> failed(null, -32600, L =:= [] ? ~"an empty list" : ~"too many calls in a list", none);
+        {ok, L} when is_list(L) -> failed(null, -32600, L =:= [] ? "an empty list" : "too many calls in a list", none);
         {ok, Call} -> answer(Call, I, Who);
-        error -> failed(null, -32700, ~"this is not JSON", none)
+        error -> failed(null, -32700, "this is not JSON", none)
     end.
 
 parsed(Text) -> try {ok, json:decode(Text)} catch error:_ -> error end.
@@ -110,22 +110,22 @@ answer(Call, I, Who) ->
         {ok, Id, Name, Params} ->
             Result = case I?.methods ?? #{} of
                 #{Name := F} -> in_time(F, Params, Who, I?.timeout ?? ?TIME);
-                _ -> {error, -32601, ~"no such method", none}
+                _ -> {error, -32601, "no such method", none}
             end,
             Id =:= none ? none : result(Id, Result);
         Bad -> Bad
     end.
 
 %% The id is none in a call that wants no answer.
-checked(#{~"jsonrpc" := ~"2.0", ~"method" := Name} = Call) when is_binary(Name) ->
+checked(#{"jsonrpc" := "2.0", "method" := Name} = Call) when is_binary(Name) ->
     Id = Call?."id" ?? none, Params = Call?."params" ?? [],
     if
-        not (is_binary(Id) orelse is_number(Id) orelse Id =:= null orelse Id =:= none) -> failed(null, -32600, ~"the id has to be a text or a number", none);
+        not (is_binary(Id) orelse is_number(Id) orelse Id =:= null orelse Id =:= none) -> failed(null, -32600, "the id has to be a text or a number", none);
         is_map(Params); is_list(Params) -> {ok, Id, Name, Params};
-        true -> failed(Id =:= none ? null : Id, -32600, ~"params has to be a list or an object", none)
+        true -> failed(Id =:= none ? null : Id, -32600, "params has to be a list or an object", none)
     end;
-checked(#{~"id" := Id}) when is_binary(Id); is_number(Id) -> failed(Id, -32600, ~"this is not a call of JSON-RPC 2.0", none);
-checked(_) -> failed(null, -32600, ~"this is not a call of JSON-RPC 2.0", none).
+checked(#{"id" := Id}) when is_binary(Id); is_number(Id) -> failed(Id, -32600, "this is not a call of JSON-RPC 2.0", none);
+checked(_) -> failed(null, -32600, "this is not a call of JSON-RPC 2.0", none).
 
 %% In a process of its own, that ends when the time does, and with this one
 in_time(F, Params, Who, Time) ->
@@ -133,12 +133,12 @@ in_time(F, Params, Who, Time) ->
     Traps = process_flag(trap_exit, true),
     Result = receive
         {'DOWN', Ref, _, _, {?MODULE, R}} -> R;
-        {'DOWN', Ref, _, _, Why} -> logger:error("kylix_rpc: ~tp", [Why]), {error, -32603, ~"internal error", none};
+        {'DOWN', Ref, _, _, Why} -> logger:error("kylix_rpc: ~tp", [Why]), {error, -32603, "internal error", none};
         %% Who asked is gone.
         {'EXIT', From, Why} when From =/= Pid -> exit(Pid, kill), exit(Why)
     after Time ->
         exit(Pid, kill), receive {'DOWN', Ref, _, _, _} -> ok end,
-        {error, -32000, ~"it took too long", none}
+        {error, -32000, "it took too long", none}
     end,
     process_flag(trap_exit, Traps), receive {'EXIT', Pid, _} -> ok after 0 -> ok end,
     Result.
@@ -151,39 +151,39 @@ applied(F, Params, Who) ->
         Value -> {ok, Value}
     catch
         error:{badtype, #{path := Path} = What} ->
-            {error, -32602, ~"a value of the wrong type", #{path => [is_atom(P) ? atom_to_binary(P) : P || P <- Path], type => unicode:characters_to_binary(io_lib:format("~ts", [What?.type ?? ""]))}};
+            {error, -32602, "a value of the wrong type", #{path => [is_atom(P) ? atom_to_binary(P) : P || P <- Path], type => unicode:characters_to_binary(io_lib:format("~ts", [What?.type ?? ""]))}};
         C:R:St ->
             case {R, St} of
                 %% None of the clauses of the function has these params: it did not even begin.
-                {function_clause, [{_, _, [Params | _], _} | _]} -> {error, -32602, ~"these params do not serve", none};
-                _ -> logger:error("kylix_rpc: ~tp", [{C, R, St}]), {error, -32603, ~"internal error", none}
+                {function_clause, [{_, _, [Params | _], _} | _]} -> {error, -32602, "these params do not serve", none};
+                _ -> logger:error("kylix_rpc: ~tp", [{C, R, St}]), {error, -32603, "internal error", none}
             end
     end.
 
 result(Id, {ok, Value}) ->
-    try json:encode(#{jsonrpc => ~"2.0", id => Id, result => Value})
-    catch error:R:St -> logger:error("kylix_rpc: the answer is not JSON: ~tp", [{R, St}]), failed(Id, -32603, ~"internal error", none)
+    try json:encode(#{jsonrpc => "2.0", id => Id, result => Value})
+    catch error:R:St -> logger:error("kylix_rpc: the answer is not JSON: ~tp", [{R, St}]), failed(Id, -32603, "internal error", none)
     end;
 result(Id, {error, Code, Text, Data}) -> failed(Id, Code, Text, Data).
 
 failed(Id, Code, Text, Data) ->
     E = #{code => Code, message => unicode:characters_to_binary(Text)},
-    json:encode(#{jsonrpc => ~"2.0", id => Id, error => Data =:= none ? E : E#{data => Data}}).
+    json:encode(#{jsonrpc => "2.0", id => Id, error => Data =:= none ? E : E#{data => Data}}).
 
 %% ---- WebSocket: a call does not wait for the ones before it
 
 line.text(Text, #{interface := I, who := Who, calls := Calls} = S) ->
     case parsed(Text) of
-        {ok, #{~"method" := Name} = Call} when Name =:= ~"subscribe"; Name =:= ~"unsubscribe" ->
+        {ok, #{"method" := Name} = Call} when Name =:= "subscribe"; Name =:= "unsubscribe" ->
             case checked(Call) of {ok, Id, _, Params} -> topics(Name, Id, Params, S); Bad -> {send, Bad, S} end;
         {ok, _} ->
             {Pid, Ref} = spawn_opt(fun() -> exit({?MODULE, answers(Text, I, Who)}) end, [monitor]),
             %% Who sends more than it may waits.
             map_size(Calls) + 1 =:= ?CALLS andalso kylix_flash:pause(),
             {ok, S#{calls := Calls#{Ref => Pid}}};
-        error -> {send, failed(null, -32700, ~"this is not JSON", none), S}
+        error -> {send, failed(null, -32700, "this is not JSON", none), S}
     end.
-line.binary(_, S) -> {send, failed(null, -32700, ~"the calls come in text", none), S}.
+line.binary(_, S) -> {send, failed(null, -32700, "the calls come in text", none), S}.
 
 line.info({'DOWN', Ref, _, _, Why}, #{calls := Calls, subscriptions := Subs} = S) ->
     case S of
@@ -197,7 +197,7 @@ line.info({'DOWN', Ref, _, _, Why}, #{calls := Calls, subscriptions := Subs} = S
             end;
         #{subscriptions := #{Ref := {N, _}}} ->
             Why =:= normal orelse logger:error("kylix_rpc: a topic ended: ~tp", [Why]),
-            {send, told(~"end", #{subscription => N, ok => Why =:= normal}), S#{subscriptions := maps:remove(Ref, Subs)}};
+            {send, told("end", #{subscription => N, ok => Why =:= normal}), S#{subscriptions := maps:remove(Ref, Subs)}};
         _ -> {ok, S}
     end;
 %% One is asked for when the one before went out: who reads slowly makes the source wait.
@@ -205,16 +205,16 @@ line.info({stream, Ref, Items}, #{subscriptions := Subs} = S) ->
     case Subs of
         #{Ref := {N, Stream}} ->
             kylix_stream:ask(Stream, length(Items)),
-            {send, told(~"event", #{subscription => N, data => hd(Items)}), S};
+            {send, told("event", #{subscription => N, data => hd(Items)}), S};
         _ -> {ok, S}
     end;
 line.info(_, S) -> {ok, S}.
 
-told(Method, Params) -> json:encode(#{jsonrpc => ~"2.0", method => Method, params => Params}).
+told(Method, Params) -> json:encode(#{jsonrpc => "2.0", method => Method, params => Params}).
 
-topics(~"subscribe", Id, #{~"topic" := Name} = P, #{interface := I, who := Who, subscriptions := Subs, next := N} = S) ->
+topics("subscribe", Id, #{"topic" := Name} = P, #{interface := I, who := Who, subscriptions := Subs, next := N} = S) ->
     case I?.topics ?? #{} of
-        _ when map_size(Subs) >= ?TOPICS -> replied(Id, {error, -32000, ~"too many subscriptions", none}, S);
+        _ when map_size(Subs) >= ?TOPICS -> replied(Id, {error, -32000, "too many subscriptions", none}, S);
         #{Name := F} ->
             case applied(F, P?."params" ?? #{}, Who) of
                 {ok, Flow} ->
@@ -223,14 +223,14 @@ topics(~"subscribe", Id, #{~"topic" := Name} = P, #{interface := I, who := Who, 
                     replied(Id, {ok, N}, S#{next := N + 1, subscriptions := Subs#{Ref => {N, Stream}}});
                 Error -> replied(Id, Error, S)
             end;
-        _ -> replied(Id, {error, -32601, ~"no such topic", none}, S)
+        _ -> replied(Id, {error, -32601, "no such topic", none}, S)
     end;
-topics(~"unsubscribe", Id, #{~"subscription" := N}, #{subscriptions := Subs} = S) ->
+topics("unsubscribe", Id, #{"subscription" := N}, #{subscriptions := Subs} = S) ->
     case [{R, Stream} || R := {M, Stream} <- Subs, M =:= N] of
         [{R, Stream}] -> kylix_stream:stop(Stream), replied(Id, {ok, true}, S#{subscriptions := maps:remove(R, Subs)});
         [] -> replied(Id, {ok, false}, S)
     end;
-topics(_, Id, _, S) -> replied(Id, {error, -32602, ~"the topic, or the subscription, is missing", none}, S).
+topics(_, Id, _, S) -> replied(Id, {error, -32602, "the topic, or the subscription, is missing", none}, S).
 
 replied(none, _, S) -> {ok, S};
 replied(Id, Result, S) -> {send, result(Id, Result), S}.

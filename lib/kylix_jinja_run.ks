@@ -203,7 +203,7 @@ unpack(V, N) ->
 global(namespace, As, Ns) -> {'$namespace', fresh(maps:merge(kylix_jinja_filters:global(dict, As, #{}), Ns))};
 global(cycler, [_ | _] = Items, _) -> {'$cycler', list_to_tuple(Items), fresh(0)};
 global(cycler, [], _) -> fail('RuntimeError', "at least one item has to be provided");
-global(joiner, As, Ns) -> {'$joiner', case As of [Sep | _] -> Sep; [] -> maps:get(sep, Ns, ~", ") end, fresh(first)};
+global(joiner, As, Ns) -> {'$joiner', case As of [Sep | _] -> Sep; [] -> maps:get(sep, Ns, ", ") end, fresh(first)};
 global(Name, As, Ns) -> kylix_jinja_filters:global(Name, As, Ns).
 
 %% ------------------------------------------------------------------------------------------------
@@ -365,16 +365,16 @@ flat(T) ->
 
 %% As repr() of Python: what is inside of a list or of a dict
 -spec repr(term()) -> binary().
-repr(true) -> ~"True";
-repr(false) -> ~"False";
-repr(V) when V === null; V === none -> ~"None";
+repr(true) -> "True";
+repr(false) -> "False";
+repr(V) when V === null; V === none -> "None";
 repr(V) when is_integer(V) -> integer_to_binary(V);
 repr(V) when is_float(V) -> decimal(V);
 repr({safe, T}) -> <<"Markup(", (quoted(flat(T)))/binary, ")">>;
 repr(V) ->
     case type(V) of
         string -> quoted(value(V));
-        undefined -> ~"Undefined";
+        undefined -> "Undefined";
         list -> iolist_to_binary(["[", lists:join(", ", [repr(E) || E <- proper(V)]), "]"]);
         tuple when tuple_size(V) === 1 -> iolist_to_binary(["(", repr(element(1, V)), ",)"]);
         tuple -> iolist_to_binary(["(", lists:join(", ", [repr(E) || E <- tuple_to_list(V)]), ")"]);
@@ -383,7 +383,7 @@ repr(V) ->
     end.
 
 quoted(T) ->
-    Q = binary:match(T, ~"'") =/= nomatch andalso binary:match(T, ~"\"") === nomatch ? $" : $',
+    Q = binary:match(T, "'") =/= nomatch andalso binary:match(T, "\"") === nomatch ? $" : $',
     unicode:characters_to_binary([Q, [if
         C === Q; C === $\\ -> [$\\, C];
         C === $\n -> "\\n";
@@ -396,7 +396,7 @@ quoted(T) ->
 
 %% The shortest text that gives the same number. Python has an exponent before 0.0001 and from 1e16 on.
 decimal(F) when F < 0; F === -0.0 -> <<"-", (decimal(-F))/binary>>;
-decimal(F) when F == 0 -> ~"0.0";
+decimal(F) when F == 0 -> "0.0";
 decimal(F) ->
     {Digits, Point} = digits(float_to_binary(F, [short])),
     N = byte_size(Digits),
@@ -412,12 +412,12 @@ decimal(F) ->
 
 %% 0.00123 is 123, with the point 2 places before it
 digits(Text) ->
-    [Mantissa | E] = binary:split(Text, ~"e"),
-    [Whole, Part] = binary:split(Mantissa, ~"."),
+    [Mantissa | E] = binary:split(Text, "e"),
+    [Whole, Part] = binary:split(Mantissa, "."),
     All = <<Whole/binary, Part/binary>>,
-    Left = string:trim(All, leading, "0"),
+    Left = string:trim(All, leading, ~s"0"),
     Point = byte_size(Whole) - (byte_size(All) - byte_size(Left)) + (case E of [X] -> binary_to_integer(X); [] -> 0 end),
-    {string:trim(Left, trailing, "0"), Point}.
+    {string:trim(Left, trailing, ~s"0"), Point}.
 
 %% ------------------------------------------------------------------------------------------------
 %% What goes to the page
@@ -437,7 +437,7 @@ escape(T) -> escape(T, 0, 0, T, []).
 
 %% Size bytes from At are as they were. What has nothing to change is not copied.
 escape(<<C, R/binary>>, At, Size, T, Done) ->
-    New = case C of $& -> ~"&amp;"; $< -> ~"&lt;"; $> -> ~"&gt;"; $" -> ~"&#34;"; $' -> ~"&#39;"; _ -> none end,
+    New = case C of $& -> "&amp;"; $< -> "&lt;"; $> -> "&gt;"; $" -> "&#34;"; $' -> "&#39;"; _ -> none end,
     New === none ? escape(R, At, Size + 1, T, Done) : escape(R, At + Size + 1, 0, T, [Done, binary:part(T, At, Size), New]);
 escape(<<>>, _, _, T, []) -> T;
 escape(<<>>, At, Size, T, Done) -> iolist_to_binary([Done, binary:part(T, At, Size)]).
