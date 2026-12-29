@@ -1,26 +1,33 @@
-# Silver & Crimson
+# Kylix Corporate Identity
 
-Identidade independente, inspirada em estética japonesa: carvão, pagoda distante, lua vermelha, prata e carmesim. A composição aprovada é a referência principal; os vetores funcionais são redesenhos sujeitos à aprovação.
+## Marca única
+
+A marca institucional é o monograma K definido em [reference/k-monogram-v2-proposal.svg](reference/k-monogram-v2-proposal.svg). Foi aprovado pelo mantenedor. Os **paths, recortes, proporções e espaços negativos são imutáveis**; versões derivadas devem manter exatamente a forma aprovada. Kylix, Kaptain, KLink, KProxy e KCenter compartilham esse símbolo.
 
 ## Paleta
-| Token | Hex |
-|---|---|
-| Carvão | #101418 |
-| Preto | #080B0E |
-| Prata clara | #E8ECF0 |
-| Prata metálica | #A7B0BA |
-| Carmesim | #D90429 |
-| Vermelho | #FF1828 |
 
-Tipografia: sans-serif de sistema para interfaces; wordmark vetorial em curvas serifadas, derivado funcional. Não há fontes distribuídas. Paleta proposta, não amostragem exata.
+| Elemento | HEX |
+|---|---|
+| Carmesim corporativo | `#A91B32` |
+| Carvão | `#24282C` |
+| Fundo claro | `#F7F7F6` |
+| Branco | `#FFFFFF` |
+| Borda de interface | `#D9DDDF` |
+
+A paleta está alinhada a [KCenter DESIGN.md](https://github.com/evertonagilar/kcenter/blob/main/docs/DESIGN.md), com referência ao estilo corporativo claro. Não usar o carmesim histórico `#D90429` na marca atual.
 
 ## Aplicação
-Arte signature para README, divulgação e login; horizontal para cabeçalhos; símbolo para ícones. Margem livre de 1/4 da altura do símbolo. Não distorcer nem recolorir arbitrariamente. Monocromático branco em fundo escuro, preto em fundo claro. Validar contraste WCAG AA e legibilidade a 16–64 px antes de publicar. Não usar cor como único indicador de estado. Tabler opcional; Flash agnóstico. Sem afiliação institucional à UnB ou CNCF.
 
-## Slogans
-- kylix: Simplicity is power.
-- klink: Connect beyond boundaries.
-- kproxy: Precision in every request.
-- kaptain: Take command of Kubernetes.
+- Priorizar o [símbolo original](identity/symbol.svg) sobre fundos claros.
+- Em fundo escuro utilizar [variante de contraste](identity/symbol-on-dark.svg).
+- Para impressão ou contextos monocromáticos usar [carvão](identity/symbol-mono-dark.svg) ou [branco](identity/symbol-mono-light.svg).
+- Manter área de respiro externa mínima de 1/8 da altura do símbolo ao compor layouts.
+- Não distorcer, girar, editar caminhos, aplicar gradientes, efeitos 3D, texturas ou sombras.
+- Tipografia de assinatura: `system-ui` ou sans-serif empresarial equivalente; sem serifas decorativas.
+- A assinatura pode usar os nomes individuais, mas nunca alterar o símbolo para distingui-los.
+- Verificar em 16, 24, 32, 48, 64, 128, 256 e 512 pixels. Aceitar o símbolo pequeno somente se permanecer distinguível.
+- Não usar apenas cor para comunicar estados de sistema; manter contraste WCAG AA na interface. O símbolo não substitui a nomenclatura de produto em acessibilidade.
 
-Kaptain aprovado; demais slogans propostos. Kylix é a fonte central; registrar commit de origem nos projetos consumidores. Verificar conflitos de marca antes de publicação.
+## Institucional
+
+Não declarar afiliação à Oracle, UnB, CNCF ou Kubernetes. A inspiração é apenas um padrão de sobriedade visual, não imitação de marca. Registrar avaliação jurídica de disponibilidade da marca antes de uso comercial.

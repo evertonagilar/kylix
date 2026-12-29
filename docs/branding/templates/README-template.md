@@ -1,13 +1,5 @@
-# Nome do projeto
+# [Nome do projeto]
 
-![Marca](docs/branding/PROJETO/signature/logo.png)
+![Kylix](../identity/symbol.svg)
 
-**Slogan**
-
-O que é, problema resolvido e diferencial.
-
-## Capacidades
-
-## Início rápido
-
-## Documentação
+Projeto da família Kylix. Utiliza o logotipo institucional único. Consulte [diretrizes](../BRAND_GUIDELINES.md).
