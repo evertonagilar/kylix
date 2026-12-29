@@ -48,6 +48,17 @@ copy(From, To) ->
     {ok, Names} = file:list_dir(From),
     [case file:read_link_info(F) of
         {ok, I} when element(3, I) =:= directory -> copy(F, filename:join(To, N));
+        {ok, I} when element(3, I) =:= symlink ->
+            %% Preserve command aliases such as kgrep -> kutils, never links outside the copy.
+            case file:read_link(F) of
+                {ok, Target} ->
+                    case filename:split(Target) of
+                        [Target] when Target =/= ~s"..", Target =/= ~s".", Target =/= ~s"/" ->
+                            ok = file:make_symlink(Target, filename:join(To, N));
+                        _ -> ok
+                    end;
+                _ -> ok
+            end;
         {ok, I} when element(3, I) =:= regular, element(2, I) < 5_000_000 -> {ok, _} = file:copy(F, filename:join(To, N)), ok = file:change_mode(filename:join(To, N), element(8, I) band 8#777);
         _ -> ok
     end || N <- Names, N not in [~s"build", ~s"_build", ~s"node_modules"], hd(N) =/= $., F <- [filename:join(From, N)]],
@@ -91,7 +102,7 @@ shape(#{readme := Text}) ->
         ++ [["there is no part called ", N] || N <- ?NEEDED, N not in Titles]
         ++ [io_lib:format("it has ~w lines: more than ~w is for docs/", [Count, ?LINES]) || Count > ?LINES].
 
-titles(Text) -> [string:trim(string:trim(L, leading, "#")) || <<$#, _/binary>> = L <- lines(prose(Text))].
+titles(Text) -> [string:trim(string:trim(L, leading, ~s"#")) || <<$#, _/binary>> = L <- lines(prose(Text))].
 
 %% make help is what who arrives asks first: each target says there what it does.
 helped(#{targets := Targets, dir := Dir}) ->
@@ -142,7 +153,7 @@ commands(#{name := Name, dir := Dir} = P) ->
     Sources = iolist_to_binary([element(2, file:read_file(F)) || F <- filelib:wildcard(Dir ++ (Name =:= ~s"kylix" ? ~s"/lib/kylix_{build,ks,grammar}.ks" : ~s"/src/*.ks"))]),
     Programs = [unicode:characters_to_binary(Name)] ++ [filename:basename(F, ".ks") || F <- [unicode:characters_to_binary(X) || X <- filelib:wildcard(Dir ++ ~s"/src/*.ks")]],
     Lines = [words(L) || Block <- blocks(P.readme), Block.language in ["sh", "bash"], L <- lines(re:replace(Block.text, "\\\\\\n", " ", [global, {return, binary}]))],
-    [[P1, ": it has no ", W] || [P1 | Args] <- lists:usort(Lines), P1 in Programs, W <- own(Args), binary:match(Sources, [<<"\"", (string:trim(W, leading, "-"))/binary, "\"">>, <<"\"", W/binary>>]) =:= nomatch].
+    [[P1, ": it has no ", W] || [P1 | Args] <- lists:usort(Lines), P1 in Programs, W <- own(Args), binary:match(Sources, [<<"\"", (string:trim(W, leading, ~s"-"))/binary, "\"">>, <<"\"", W/binary>>]) =:= nomatch].
 
 %% The name of the program without its folder, and what follows until a comment or another program
 words(Line) ->
