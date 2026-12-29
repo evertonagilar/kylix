@@ -4173,6 +4173,17 @@ operand(Es, S) ->
     end.
 
 -spec base([element()], state()) -> none | {code(), [element()], state()}.
+base([{atom, _, exists} = Ex | T], S) ->
+    case skip(T) of
+        [{group, {'(', _}, Inside, _} = G | T1] ->
+            case query(Inside) of
+                true ->
+                    {Code, S1} = query_exists(G, S),
+                    {Code, T1, S1};
+                false -> {text(Ex), T, S}
+            end;
+        _ -> {text(Ex), T, S}
+    end;
 base([{'~', _} = T | _], _) ->
     fail(place(T), "~~ is only for map exclusion inside #{Map[~~key]}", []);
 base([{sigil_prefix, _, ''} = A, {string, _, _}, {sigil_suffix, _, _} | _], _) ->
@@ -5556,7 +5567,7 @@ methods(_, _) -> [].
 %% lines. In one line, V goes to the front, as anyone would write it.
 %% -------------------------------------------------------------------
 
--define(WORDS, [from, in, where, 'let', orderby, groupby, limit, offset, select, by]).
+-define(WORDS, [from, in, where, 'let', orderby, groupby, limit, offset, select, by, join, left_join, right_join, full_join, cross_join, on]).
 
 %% Two values together mean nothing in Erlang.
 -spec query([element()]) -> boolean().
@@ -5572,13 +5583,22 @@ query(Inside) ->
         _ -> false
     end.
 
+-spec query_exists(element(), state()) -> {code(), state()}.
+query_exists({group, Open, Inside, _}, S0) ->
+    At = place(Open),
+    {_, [_ | T]} = lists:splitwith(fun is_space/1, Inside),
+    Clauses = sources(clauses(T, from, place(hd(skip(Inside))), [], false)),
+    {Parts, Q, S1} = qualifiers(Clauses, #{order => none, group => none, take => none, select => none, by => none, distinct => false, vars => []}, [], S0),
+    map_get(select, Q) !== none andalso fail(At, "exists subquery does not take select", []),
+    {Found, S2} = variable(S1),
+    {["'~exists'(fun(", Found, ") -> [", Found, "() || ", lists:join(",", Parts), "] end)"], use(exists, S2)}.
 -spec query(list | binary | map, element(), state()) -> {code(), state()}.
 query(Kind, {group, Open, Inside, _}, S0) ->
     At = place(Open),
     {Space, [_ | T]} = lists:splitwith(fun is_space/1, Inside),
     Clauses = sources(clauses(T, from, place(hd(skip(Inside))), [], false)),
     Lines = lines([text(E) || E <- Inside]),
-    {Parts, Q, S2} = qualifiers(Clauses, #{order => none, group => none, take => none, select => none, by => none, distinct => false}, [], S0),
+    {Parts, Q, S2} = qualifiers(Clauses, #{order => none, group => none, take => none, select => none, by => none, distinct => false, vars => []}, [], S0),
     #{order := Order, group := Group, take := Take, select := Select, by := By, distinct := Distinct} = Q,
     Kind !== map andalso By !== none andalso fail(element(1, By), "by makes a map: #{from ... by ...}", []),
     Group !== none andalso By !== none andalso fail(element(1, By), "cannot combine groupby and by", []),
@@ -5687,13 +5707,27 @@ clauses([E | T], Word, At, Acc, Ended) ->
             case skip(T) of [{atom, _, by} | Rest] -> {orderby, Rest}; _ -> none end;
         {true, {atom, _, group}} ->
             case skip(T) of [{atom, _, by} | Rest] -> {groupby, Rest}; _ -> none end;
+        {true, {atom, _, inner}} ->
+            case skip(T) of [{atom, _, join} | Rest] -> {join, Rest}; _ -> none end;
+        {true, {atom, _, left}} ->
+            case skip(T) of [{atom, _, join} | Rest] -> {left_join, Rest}; _ -> none end;
+        {true, {atom, _, right}} ->
+            case skip(T) of [{atom, _, join} | Rest] -> {right_join, Rest}; _ -> none end;
+        {true, {atom, _, full}} ->
+            case skip(T) of [{atom, _, join} | Rest] -> {full_join, Rest}; _ -> none end;
+        {true, {atom, _, cross}} ->
+            case skip(T) of [{atom, _, join} | Rest] -> {cross_join, Rest}; _ -> none end;
         _ -> none
     end,
     case TwoWord of
         {W2, Rest2} -> [{Word, At, Acc.reverse()} | clauses(Rest2, W2, place(E), [], false)];
         none ->
             Name = case E of {atom, _, A} -> A; {'let', _} -> 'let'; _ -> none end,
-            IsWord = Name !== in orelse Word === from orelse Word === in,
+            IsWord = case Name of
+                in -> Word in [from, in, join, left_join, right_join, full_join, cross_join];
+                on -> Word === in;
+                _ -> true
+            end,
             case Ended andalso IsWord andalso lists:member(Name, ?WORDS) of
                 true -> [{Word, At, Acc.reverse()} | clauses(T, Name, place(E), [], false)];
                 false -> clauses(T, Word, At, [E | Acc], is_space(E) ? Ended : ends(E))
@@ -5720,6 +5754,19 @@ sources([{from, At, Pattern}, {in, _, Es} | T]) ->
             [{source, At, Pattern, tl(Before).reverse()} | sources([{from, At1, Next} | T])];
         _ -> [{source, At, Pattern, Es} | sources(T)]
     end;
+sources([{cross_join, _, _}, {in, _, _}, {on, OnAt, _} | _]) ->
+    fail(OnAt, "cross join does not take an on condition", []);
+sources([{cross_join, At, Pattern}, {in, _, Es} | T]) ->
+    [{join, cross, At, Pattern, Es, none} | sources(T)];
+sources([{J, At, Pattern}, {in, _, Es}, {on, _, Cond} | T]) when J in [join, left_join, right_join, full_join] ->
+    Kind = case J of join -> inner; left_join -> left; right_join -> right; full_join -> full end,
+    [{join, Kind, At, Pattern, Es, Cond} | sources(T)];
+sources([{J, At, _} | _]) when J in [join, left_join, right_join, full_join] ->
+    fail(At, "join needs in and on: join Y in List on Cond", []);
+sources([{cross_join, At, _} | _]) ->
+    fail(At, "cross join needs in: cross join Y in List", []);
+sources([{on, At, _} | _]) ->
+    fail(At, "there is an on without its join", []);
 sources([{from, At, _} | _]) -> fail(At, "from needs its in: from X in List", []);
 sources([{in, At, _} | _]) -> fail(At, "there is an in without its from", []);
 sources([H | T]) -> [H | sources(T)];
@@ -5767,7 +5814,68 @@ qualifiers([{source, At, Pattern, From} | T], Q, Acc, S) ->
             {[Before, "ets:select(", TabCode, ", ", match_spec(Pattern, T), ")", After], Sc};
         _ -> inside(From, S1)
     end,
-    qualifiers(T, Q, ExtraQual ++ [[Code, Arrow, Code1] | Acc], S2);
+    PatVars = pattern_vars(Pattern),
+    Vars1 = map_get(vars, Q) ++ [V || V <- PatVars, not lists:member(V, map_get(vars, Q))],
+    qualifiers(T, Q#{vars := Vars1}, ExtraQual ++ [[Code, Arrow, Code1] | Acc], S2);
+qualifiers([{join, cross, At, Pattern, From, none} | T], Q, Acc, S) ->
+    qualifiers([{source, At, Pattern, From} | T], Q, Acc, S);
+qualifiers([{join, inner, At, Pattern, From, Cond} | T], Q, Acc, S) ->
+    something(Cond, on, At),
+    qualifiers([{source, At, Pattern, From}, {where, At, Cond} | T], Q, Acc, S);
+qualifiers([{join, left, At, Pattern, From, Cond} | T], Q, Acc, S) ->
+    (skip(Pattern) !== [] andalso skip(From) !== []) orelse fail(At, "left join needs Pattern in List on Cond", []),
+    something(Cond, on, At),
+    FromT = infer_expr(From, S),
+    ElemT = case FromT of {list, ET} -> ET; _ -> any end,
+    {Pat1, _, S0} = rewrite_pat(Pattern, ElemT, S),
+    {PatCode, S1} = walk(Pat1, S0),
+    {FromCode, S2} = inside(From, S1),
+    EnvR = bind_pattern(Pattern, ElemT, map_get(env, S2)),
+    {CondCode, S3} = walk(Cond, S2#{env := EnvR}),
+    {MsVar, S4} = variable(S3),
+    RVars = pattern_vars(Pattern),
+    JoinQual = case strip(Pat1) of
+        [{var, _, _}] ->
+            [PatCode, " <- case [", PatCode, " || ", PatCode, " <- ", FromCode, ", ", CondCode, "] of [] -> [undefined]; ", MsVar, " -> ", MsVar, " end"];
+        _ ->
+            EmptyTuple = ["{", lists:join(", ", lists:duplicate(length(RVars), "undefined")), "}"],
+            TupleVars = ["{", lists:join(", ", [atom_to_list(V) || V <- RVars]), "}"],
+            [TupleVars, " <- case [", TupleVars, " || ", PatCode, " <- ", FromCode, ", ", CondCode, "] of [] -> [", EmptyTuple, "]; ", MsVar, " -> ", MsVar, " end"]
+    end,
+    Vars1 = map_get(vars, Q) ++ [V || V <- RVars, not lists:member(V, map_get(vars, Q))],
+    qualifiers(T, Q#{vars := Vars1}, [JoinQual | Acc], S4#{env := EnvR});
+qualifiers([{join, JKind, At, Pattern, From, Cond} | T], Q, Acc, S) when JKind === right; JKind === full ->
+    (skip(Pattern) !== [] andalso skip(From) !== []) orelse fail(At, "~s join needs Pattern in List on Cond", [JKind]),
+    something(Cond, on, At),
+    FromT = infer_expr(From, S),
+    ElemT = case FromT of {list, ET} -> ET; _ -> any end,
+    {Pat1, _, S0} = rewrite_pat(Pattern, ElemT, S),
+    {PatCode, S1} = walk(Pat1, S0),
+    {FromCode, S2} = inside(From, S1),
+    EnvR = bind_pattern(Pattern, ElemT, map_get(env, S2)),
+    {CondCode, S3} = walk(Cond, S2#{env := EnvR}),
+    LVars = map_get(vars, Q),
+    RVars = pattern_vars(Pattern),
+    {LPat, EmptyL} = case LVars of
+        [SingleL] -> {atom_to_list(SingleL), "undefined"};
+        _ -> {["{", lists:join(", ", [atom_to_list(V) || V <- LVars]), "}"],
+              ["{", lists:join(", ", lists:duplicate(length(LVars), "undefined")), "}"]}
+    end,
+    RPatTuple = case strip(Pat1) of
+        [{var, _, _}] -> PatCode;
+        _ -> ["{", lists:join(", ", [atom_to_list(V) || V <- RVars]), "}"]
+    end,
+    LeftList = ["[", LPat, " || ", lists:join(",", lists:reverse(Acc)), "]"],
+    RightList = case strip(Pat1) of
+        [{var, _, _}] -> FromCode;
+        _ -> ["[", RPatTuple, " || ", PatCode, " <- ", FromCode, "]"]
+    end,
+    HelperAtom = JKind === right ? rjoin : fjoin,
+    HelperName = JKind === right ? "'~rjoin'" : "'~fjoin'",
+    MatchFun = ["fun(", LPat, ", ", RPatTuple, ") -> ", CondCode, "; (_, _) -> false end"],
+    JoinQual = ["{", LPat, ", ", RPatTuple, "} <- ", HelperName, "(", LeftList, ", ", RightList, ", ", EmptyL, ", ", MatchFun, ")"],
+    Vars1 = LVars ++ [V || V <- RVars, not lists:member(V, LVars)],
+    qualifiers(T, Q#{vars := Vars1}, [JoinQual], use(HelperAtom, S3#{env := EnvR}));
 qualifiers([{where, At, Es} | T], Q, Acc, S) -> something(Es, where, At), {Code, S1} = walk(Es, S), qualifiers(T, Q, [Code | Acc], S1);
 qualifiers([{'let', At, Es} | T], Q, Acc, S) ->
     {Space, Rest} = lists:splitwith(fun is_space/1, Es),
@@ -5779,7 +5887,8 @@ qualifiers([{'let', At, Es} | T], Q, Acc, S) ->
                     ValType = infer_expr(Value, S),
                     {Code, S1} = walk(Value, S),
                     Env1 = ValType === any ? map_get(env, S1) : (map_get(env, S1))#{VName => ValType},
-                    qualifiers(T, Q, [[[text(E) || E <- Space], text(V), [text(E) || E <- Space1], "<- [", Code, "]"] | Acc], S1#{env := Env1});
+                    Vars1 = lists:member(VName, map_get(vars, Q)) ? map_get(vars, Q) : map_get(vars, Q) ++ [VName],
+                    qualifiers(T, Q#{vars := Vars1}, [[[text(E) || E <- Space], text(V), [text(E) || E <- Space1], "<- [", Code, "]"] | Acc], S1#{env := Env1});
                 _ -> fail(At, "let is written as let Name = Value", [])
             end;
         _ -> fail(At, "let is written as let Name = Value", [])
@@ -5816,7 +5925,11 @@ qualifiers([{Word, At, Es} | T], Q = #{take := Take}, Acc, S) when Word in [limi
 qualifiers([{select, At, Es} | T], Q, Acc, S) ->
     once(select, select, At, Q),
     something(Es, select, At),
-    T === [] orelse (length(T) === 1 andalso element(1, hd(T)) === by) orelse fail(element(2, hd(T)), "select is the last part of a query", []),
+    case T of
+        [] -> ok;
+        [{by, _, _}] -> ok;
+        [{_, NextAt, _} | _] -> fail(NextAt, "select is the last part of a query", [])
+    end,
     {IsDistinct, SelEs} = case skip(Es) of
         [{atom, _, distinct}, {white_space, _, _} | Rest] ->
             skip(Rest) !== [] orelse fail(At, "select distinct needs an expression", []),
@@ -5832,6 +5945,19 @@ qualifiers([{by, _, _}, {_, At, _} | _], _, _, _) -> fail(At, "by is the last pa
 
 -spec something([element()], Word :: atom(), place()) -> true.
 something(Es, Word, At) -> skip(Es) !== [] orelse fail(At, "there is nothing after ~s", [Word]).
+
+-spec pattern_vars([element()]) -> [atom()].
+pattern_vars(Es) -> lists:reverse(pattern_vars(Es, [])).
+
+-spec pattern_vars([element()], [atom()]) -> [atom()].
+pattern_vars([], Acc) -> Acc;
+pattern_vars([{var, _, V} | T], Acc) when V !== '_' ->
+    case lists:member(V, Acc) of
+        true -> pattern_vars(T, Acc);
+        false -> pattern_vars(T, [V | Acc])
+    end;
+pattern_vars([{group, _, Inside, _} | T], Acc) -> pattern_vars(T, pattern_vars(Inside, Acc));
+pattern_vars([_ | T], Acc) -> pattern_vars(T, Acc).
 
 -spec once(Field :: atom(), Word :: atom(), place(), map()) -> true.
 once(Field, Word, At, Q) -> map_get(Field, Q) === none orelse fail(At, "there are two ~s", [Word]).
@@ -6270,6 +6396,22 @@ helper(distinct) ->
     "'~distinct'(L) -> '~distinct'(L, #{}, []).\n"
     "'~distinct'([H | T], Seen, Acc) -> case Seen of #{H := _} -> '~distinct'(T, Seen, Acc); _ -> '~distinct'(T, Seen#{H => []}, [H | Acc]) end;\n"
     "'~distinct'([], _, Acc) -> lists:reverse(Acc).\n";
+helper(exists) ->
+    "'~exists'(F) -> Tag = make_ref(), try F(fun() -> throw(Tag) end), false catch throw:Tag -> true end.\n";
+helper(rjoin) ->
+    "'~rjoin'(Ls, Rs, EmptyL, F) ->\n"
+    "    lists:append([case [L || L <- Ls, F(L, R)] of [] -> [{EmptyL, R}]; Ms -> [{L, R} || L <- Ms] end || R <- Rs]).\n";
+helper(fjoin) ->
+    "'~fjoin'(Ls, Rs, EmptyL, F) ->\n"
+    "    IdxRs = lists:enumerate(Rs),\n"
+    "    {LeftOut, Matched} = lists:foldl(fun(L, {Acc, M}) ->\n"
+    "        case [{I, R} || {I, R} <- IdxRs, F(L, R)] of\n"
+    "            [] -> {[{L, undefined} | Acc], M};\n"
+    "            Ms -> {lists:reverse([{L, R} || {_, R} <- Ms], Acc), lists:foldl(fun({I, _}, M1) -> M1#{I => true} end, M, Ms)}\n"
+    "        end\n"
+    "    end, {[], #{}}, Ls),\n"
+    "    RightUnmatched = [{EmptyL, R} || {I, R} <- IdxRs, not is_map_key(I, Matched)],\n"
+    "    lists:reverse(LeftOut) ++ RightUnmatched.\n";
 helper(best) ->
     "'~best'([V | T], F, Op) -> '~best'(T, F, Op, F(V), V);\n"
     "'~best'([], _, _) -> undefined.\n"

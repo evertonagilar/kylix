@@ -266,6 +266,29 @@ values() -> [
     {"#{from P in People group by P.age select P.name}", #{1 => [<<"d">>], 2 => [<<"a">>, <<"b">>], 3 => [<<"c">>]}},
     {"[from X in [1, 1.0, 2, 1, 3, 2] select distinct X]", [1, 1.0, 2, 3]},
     {"[from X in [1, 1, 2, 2, 3, 4] offset 1 limit 2 select distinct X]", [2, 3]},
+    %% Kylix Query Stage 2 (#155): JOINs (inner, left, right, full, cross) and EXISTS / NOT EXISTS
+    {"begin Pods = [#{name => \"p1\", node => \"n1\"}, #{name => \"p2\", node => \"n2\"}, #{name => \"p3\", node => \"n9\"}], "
+     "Nodes = [#{name => \"n1\", cpu => 4}, #{name => \"n2\", cpu => 8}, #{name => \"n3\", cpu => 2}], "
+     "{[from P in Pods join N in Nodes on P.node == N.name select {P.name, N.cpu}], "
+     "[from P in Pods inner join N in Nodes on P.node === N.name select {P.name, N.cpu}], "
+     "[from P in Pods left join N in Nodes on P.node == N.name select {P.name, N?.cpu ?? 0}], "
+     "[from P in Pods right join N in Nodes on P.node == N.name select {P?.name ?? \"none\", N.name}], "
+     "[from P in Pods full join N in Nodes on P.node == N.name select {P?.name ?? \"none\", N?.name ?? \"none\"}]} end",
+        {[{<<"p1">>, 4}, {<<"p2">>, 8}],
+         [{<<"p1">>, 4}, {<<"p2">>, 8}],
+         [{<<"p1">>, 4}, {<<"p2">>, 8}, {<<"p3">>, 0}],
+         [{<<"p1">>, <<"n1">>}, {<<"p2">>, <<"n2">>}, {<<"none">>, <<"n3">>}],
+         [{<<"p1">>, <<"n1">>}, {<<"p2">>, <<"n2">>}, {<<"p3">>, <<"none">>}, {<<"none">>, <<"n3">>}]}},
+    {"[from C in [red, blue] cross join S in [s, m] select {C, S}]", [{red, s}, {red, m}, {blue, s}, {blue, m}]},
+    {"[from A in [1, 1] join B in [1, 1, 1] on A == B select {A, B}]", [{1, 1}, {1, 1}, {1, 1}, {1, 1}, {1, 1}, {1, 1}]},
+    {"{[from A in [1] join B in [1.0] on A == B select {A, B}], [from A in [1] join B in [1.0] on A === B select {A, B}]}",
+        {[{1, 1.0}], []}},
+    {"begin Pods = [#{node => \"n1\"}], Nodes = [#{name => \"n1\"}, #{name => \"n2\"}], "
+     "{[from N in Nodes where exists (from P in Pods where P.node == N.name) select N.name], "
+     "[from N in Nodes where not exists (from P in Pods where P.node == N.name) select N.name]} end",
+        {[<<"n1">>], [<<"n2">>]}},
+    {"begin put(ex155, 0), R = exists (from X in [1, 2, 3, 4] where begin put(ex155, get(ex155) + 1), X === 2 end), {R, get(ex155)} end",
+        {true, 2}},
     {"{<<\"a\" \"b\">>, <<\"a\"\n \"é\"/utf8>>, <<1, \"x\" \"y\", 2>>}", {<<"ab">>, <<"aé"/utf8>>, <<1, "xy", 2>>}},
     %% What is not a sugar
     {"{\"~f{{a}}\", $~, '~f\"', \"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {<<"~f{{a}}">>, $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", <<"User.name">>}},
@@ -315,6 +338,8 @@ mistakes() -> [
     {"a(A) -> ~x.", {1, 9, "~ is only for map exclusion"}},
     {"-spec f(map(), map()) -> sets:set(map()).\nf(A, B) -> #{A[x], B}.", {2, 13, "map composition/projection cannot be used where a set is expected"}},
     {"a() -> M = #{a => 1}, #{M, 2}.", {1, 24, "ambiguous #{...}: mixes map and non-map values"}},
+    {"a(A, B) -> [from X in A cross join Y in B on X == Y select X].", {1, 43, "cross join does not take an on condition"}},
+    {"a(A, B) -> [from X in A join Y in B select X].", {1, 25, "join needs in and on"}},
     {"a(L) -> [from X in L limit 1 limit 2 select X].", {1, 30, "there are two limit"}}, {"a(L) -> [from X in L let {A} = X select A].", {1, 22, "let is written as"}},
     {"a(L) -> [from X in L select X where X].", {1, 31, "select is the last part"}}, {"a(L) -> [from X in L orderby , select X].", {1, 9, "the query has no select"}},
     {"a(X) when X in B -> 1.", {1, 13, "in a guard, in needs"}}, {"a(X) when X === 1..2 -> 1.", {1, 18, "a range in a guard needs in"}}, {"a(X) when X ? true : false -> 1.", {1, 13, "? is not for guards"}},
