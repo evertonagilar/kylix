@@ -1,0 +1,28 @@
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 940 518' role='img' aria-labelledby='title'>
+<title id='title'>Site e API JSON em Kylix</title>
+<rect width='940' height='518' rx='18' fill='#24282C'/>
+<g font-family='DejaVu Sans, sans-serif'>
+<g><g>
+<path fill='#F7F7F6' d='M18 0H922Q940 0 940 18V76H0V18Q0 0 18 0'/>
+<text x='30' y='48' font-size='26' font-weight='bold' fill='#24282C'>Site e API JSON</text>
+<text x='908' y='47' text-anchor='end' font-size='20' fill='#A91B32' font-weight='bold'>site.ks&#160;&#160; ·&#160;&#160; 05 / 05</text>
+<g font-family='DejaVu Sans Mono, monospace' font-size='22' style="white-space:pre" xml:space='preserve'>
+<text x='30' y='114' fill='#F4B9C2'>-module(site).</text>
+<text x='30' y='143' fill='#F4B9C2'>-export([main/1, inicio/1, soma/1]).</text>
+<text x='30' y='201' fill='#F7F7F6'>main(_) -></text>
+<text x='30' y='230' fill='#F7F7F6'>&#160;&#160;&#160;&#160;Opcoes = #{ip => {127, 0, 0, 1}, port => 8090},</text>
+<text x='30' y='259' fill='#F7F7F6'>&#160;&#160;&#160;&#160;kylix_flash:run(?MODULE, Opcoes),</text>
+<text x='30' y='288' fill='#F7F7F6'>&#160;&#160;&#160;&#160;timer:sleep(infinity).</text>
+<text x='30' y='346' fill='#F7F7F6'>inicio(_) get "/" -> ~h"&lt;h1>Olá, Kylix!&lt;/h1>".</text>
+<text x='30' y='375' fill='#F7F7F6'>soma(Req) get "/soma/&lt;int:a>/&lt;int:b>" -></text>
+<text x='30' y='404' fill='#F7F7F6'>&#160;&#160;&#160;&#160;#{soma => Req.args.a + Req.args.b}.</text>
+<rect x='22' y='448' width='896' height='52' rx='8' fill='#141719'/>
+<text x='42' y='481' fill='#F4B9C2'>» <tspan fill='#FFFFFF'>/soma/2/3&#160;&#160; →&#160;&#160; {"soma":5}</tspan></text>
+</g>
+<rect x='751' y='472' width='23' height='5' rx='2' fill='#61676A'/>
+<rect x='783' y='472' width='23' height='5' rx='2' fill='#61676A'/>
+<rect x='815' y='472' width='23' height='5' rx='2' fill='#61676A'/>
+<rect x='847' y='472' width='23' height='5' rx='2' fill='#61676A'/>
+<rect x='879' y='472' width='23' height='5' rx='2' fill='#FF99AC'/>
+</g>
+</g></g></svg>
