@@ -298,6 +298,19 @@ values() -> [
         [#{node => <<"n2">>, cpu => 10, cnt => 1, avg => 10.0, min => 10, max => 10, first => 10, last => 10, any5 => false, all_pos => true},
          #{node => <<"n1">>, cpu => 7, cnt => 2, avg => 3.5, min => 2, max => 5, first => 2, last => 5, any5 => true, all_pos => true}]},
     {"#{from P in People group by P.age, P.name into G select G.count()}", #{{1, <<"d">>} => 1, {2, <<"a">>} => 1, {2, <<"b">>} => 1, {3, <<"c">>} => 1}},
+    %% Kylix Query Stage 4 (#155): UNION, INTERSECT, EXCEPT and ALL (compound queries & direct operators)
+    {"begin A = [1, 1, 2, 3], B = [1, 2, 2, 4], "
+     "{A union B, A union all B, A intersect B, A intersect all B, A except B, A except all B} end",
+        {[1, 2, 3, 4], [1, 1, 2, 3, 1, 2, 2, 4], [1, 2], [1, 2], [3], [1, 3]}},
+    {"{[1, 1.0] union [1], [1, 1.0] intersect [1.0], [1, 1.0] except [1]}", {[1, 1.0], [1.0], [1.0]}},
+    {"[1, 2] union [2, 3] intersect [3, 4]", [1, 2, 3]},
+    {"([1, 2] union [2, 3]) intersect [3, 4]", [3]},
+    {"{#{a, b} union #{b, c}, #{a, b} intersect #{b, c}, #{a, b} except #{b, c}}",
+        {#{a => [], b => [], c => []}, #{b => []}, #{a => []}}},
+    {"[from X in [1, 2, 2] select X union from Y in [2, 3] select Y]", [1, 2, 3]},
+    {"[from X in [1, 2] select X union all from Y in [2, 3] select Y]", [1, 2, 2, 3]},
+    {"#{from X in [a, b, c] where X !== c select X except from Y in [b, d] select Y}", #{a => []}},
+    {"#{from X in [a, b, c] select X intersect from Y in [b, c, d] select Y}", #{b => [], c => []}},
     {"{<<\"a\" \"b\">>, <<\"a\"\n \"é\"/utf8>>, <<1, \"x\" \"y\", 2>>}", {<<"ab">>, <<"aé"/utf8>>, <<1, "xy", 2>>}},
     %% What is not a sugar
     {"{\"~f{{a}}\", $~, '~f\"', \"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {<<"~f{{a}}">>, $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", <<"User.name">>}},
@@ -349,6 +362,7 @@ mistakes() -> [
     {"a() -> M = #{a => 1}, #{M, 2}.", {1, 24, "ambiguous #{...}: mixes map and non-map values"}},
     {"a(A, B) -> [from X in A cross join Y in B on X == Y select X].", {1, 43, "cross join does not take an on condition"}},
     {"a(A, B) -> [from X in A join Y in B select X].", {1, 25, "join needs in and on"}},
+    {"a(A, B) -> #{from X in A select X union all from Y in B select Y}.", {1, 35, "union_all is not valid for a set query"}},
     {"a(L) -> [from X in L limit 1 limit 2 select X].", {1, 30, "there are two limit"}}, {"a(L) -> [from X in L let {A} = X select A].", {1, 22, "let is written as"}},
     {"a(L) -> [from X in L select X where X].", {1, 31, "select is the last part"}}, {"a(L) -> [from X in L orderby , select X].", {1, 9, "the query has no select"}},
     {"a(X) when X in B -> 1.", {1, 13, "in a guard, in needs"}}, {"a(X) when X === 1..2 -> 1.", {1, 18, "a range in a guard needs in"}}, {"a(X) when X ? true : false -> 1.", {1, 13, "? is not for guards"}},

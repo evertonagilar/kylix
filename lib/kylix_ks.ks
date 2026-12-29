@@ -2597,9 +2597,7 @@ deep([{group, {O, _} = Open, Inside, Close} | T], Guard, Where) ->
     Where1 = case Where of define -> define; _ when O === 'if' -> 'if'; _ -> code end,
     New = case query(Inside) of
         true ->
-            {Space, [From | Rest]} = lists:splitwith(fun is_space/1, Inside),
-            [{_, _, First} | Clauses] = clauses(Rest, from, place(From), [], false),
-            Space ++ [From | First] ++ lists:append([[token(W, At) | level(Es, false, Where1)] || {W, At, Es} <- Clauses]);
+            deep_query_branches(Inside, Where1);
         false when Where1 !== define, O !== '(', O !== '[', O !== '{', O !== '<<' -> level(defers(Inside, []), Guard orelse O === 'if', Where1);
         false -> level(Inside, Guard, Where1)
     end,
@@ -2683,13 +2681,93 @@ begins_type(E) -> element(1, E) === group.
 %% The whole list: there is nothing like it in a guard.
 -spec range([element()], Guard :: boolean(), where()) -> [element()].
 range(Es, Guard, Where) ->
-    case bounds(Es) of
-        {A, Op, B, At} when Where !== define ->
-            Guard andalso fail(At, "a range in a guard needs in: X in A..B", []),
-            {Before, A1} = lists:splitwith(fun is_space/1, A),
-            Before ++ call(range, At, [tight(deep(A1, false, Where)), limit(Op, tight(deep(B, false, Where)), At)]);
-        _ -> deep(Es, Guard, Where)
+    case (not Guard andalso Where !== define) ? split_infix_setops(Es) : none of
+        {ok, Parts} ->
+            fold_infix_setops(Parts, Where);
+        none ->
+            case bounds(Es) of
+                {A, Op, B, At} when Where !== define ->
+                    Guard andalso fail(At, "a range in a guard needs in: X in A..B", []),
+                    {Before, A1} = lists:splitwith(fun is_space/1, A),
+                    Before ++ call(range, At, [tight(deep(A1, false, Where)), limit(Op, tight(deep(B, false, Where)), At)]);
+                _ -> deep(Es, Guard, Where)
+            end
     end.
+
+-spec deep_query_branches([element()], where()) -> [element()].
+deep_query_branches(Inside, Where1) ->
+    case split_query_setops(Inside) of
+        [Single] -> deep_single_query(Single, Where1);
+        Parts ->
+            lists:append([case P of
+                {op, _, Toks} -> Toks;
+                Branch -> deep_single_query(Branch, Where1)
+            end || P <- Parts])
+    end.
+
+-spec deep_single_query([element()], where()) -> [element()].
+deep_single_query(Inside, Where1) ->
+    {Space, [From | Rest]} = lists:splitwith(fun is_space/1, Inside),
+    [{_, _, First} | Clauses] = clauses(Rest, from, place(From), [], false),
+    Space ++ [From | First] ++ lists:append([[token(W, At) | level(Es, false, Where1)] || {W, At, Es} <- Clauses]).
+
+%% Splits direct collection expressions by union [all], intersect [all], except [all].
+-spec split_infix_setops([element()]) -> none | {ok, [term()]}.
+split_infix_setops(Es) ->
+    Parts = scan_setops(Es, [], false, false, []),
+    case Parts of
+        [_] -> none;
+        _ -> {ok, Parts}
+    end.
+
+%% Splits compound query contents by union [all], intersect [all], except [all] followed by from.
+-spec split_query_setops([element()]) -> [term()].
+split_query_setops(Es) ->
+    scan_setops(Es, [], false, true, []).
+
+-spec scan_setops([element()], [element()], boolean(), boolean(), [term()]) -> [term()].
+scan_setops([], Cur, _, _, Acc) -> lists:reverse([lists:reverse(Cur) | Acc]);
+scan_setops([{atom, _, Word} = E | T], Cur, true, NeedFrom, Acc) when Word in [union, intersect, except] ->
+    {Sp1, AfterWord} = lists:splitwith(fun is_space/1, T),
+    {Op, Toks, Rest} = case AfterWord of
+        [{atom, _, all} = AllTok | T2] ->
+            {Sp2, AfterAll} = lists:splitwith(fun is_space/1, T2),
+            OpName = case Word of union -> union_all; intersect -> intersect_all; except -> except_all end,
+            {OpName, [E | Sp1] ++ [AllTok | Sp2], AfterAll};
+        _ ->
+            {Word, [E | Sp1], AfterWord}
+    end,
+    ValidNext = case {NeedFrom, Rest} of
+        {true, [{atom, _, from}, {white_space, _, _} | _]} -> true;
+        {false, [Next | _]} -> begins_type(Next) orelse element(1, Next) === var orelse element(1, Next) === string;
+        _ -> false
+    end,
+    case ValidNext of
+        true ->
+            scan_setops(Rest, [], false, NeedFrom, [{op, {Op, place(E)}, Toks}, lists:reverse(Cur) | Acc]);
+        false ->
+            scan_setops(T, [E | Cur], ends(E), NeedFrom, Acc)
+    end;
+scan_setops([E | T], Cur, Ended, NeedFrom, Acc) ->
+    scan_setops(T, [E | Cur], is_space(E) ? Ended : ends(E), NeedFrom, Acc).
+
+-spec fold_infix_setops([term()], where()) -> [element()].
+fold_infix_setops(Parts, Where) ->
+    Lowered = [case P of
+        {op, Info, _} -> {op, Info};
+        Expr -> tight(deep(Expr, false, Where))
+    end || P <- Parts],
+    Pass1 = fold_setop_level(Lowered, [intersect, intersect_all], fun(Op, At, L, R) -> call(Op, At, [L, R]) end),
+    [Final] = fold_setop_level(Pass1, [union, union_all, except, except_all], fun(Op, At, L, R) -> call(Op, At, [L, R]) end),
+    Final.
+
+-spec fold_setop_level([term()], [atom()], fun((atom(), place(), term(), term()) -> term())) -> [term()].
+fold_setop_level([L, {op, {Op, At}}, R | Rest], Ops, Combine) ->
+    case lists:member(Op, Ops) of
+        true -> fold_setop_level([Combine(Op, At, L, R) | Rest], Ops, Combine);
+        false -> [L, {op, {Op, At}} | fold_setop_level([R | Rest], Ops, Combine)]
+    end;
+fold_setop_level(Other, _, _) -> Other.
 
 -spec limit('..' | '..<', [element()], place()) -> [element()].
 limit('..', B, _) -> B;
@@ -5601,7 +5679,27 @@ query_exists({group, Open, Inside, _}, S0) ->
     {Found, S2} = variable(S1),
     {["'~exists'(fun(", Found, ") -> [", Found, "() || ", lists:join(",", Parts), "] end)"], use(exists, S2)}.
 -spec query(list | binary | map, element(), state()) -> {code(), state()}.
-query(Kind, {group, Open, Inside, _} = G, S0) ->
+query(Kind, {group, Open, Inside, Close} = G, S0) ->
+    case split_query_setops(Inside) of
+        [_] -> query_single(Kind, G, S0);
+        Parts ->
+            Kind === binary andalso fail(place(Open), "union/intersect/except does not make a binary", []),
+            {Lowered, S1} = lists:mapfoldl(fun
+                ({op, {Op, OpAt}, _}, Sx) ->
+                    Kind === map andalso Op in [union_all, intersect_all, except_all] andalso
+                        fail(OpAt, "~s is not valid for a set query #{...}: sets do not keep duplicates", [Op]),
+                    {{op, {Op, OpAt}}, use(Op, Sx)};
+                (Branch, Sx) ->
+                    query_single(Kind, {group, Open, Branch, Close}, Sx)
+            end, S0, Parts),
+            Combine = fun(Op, _, L, R) -> ["'~", atom_to_list(Op), "'(", L, ", ", R, ")"] end,
+            Pass1 = fold_setop_level(Lowered, [intersect, intersect_all], Combine),
+            [Final] = fold_setop_level(Pass1, [union, union_all, except, except_all], Combine),
+            {Final, S1}
+    end.
+
+-spec query_single(list | binary | map, element(), state()) -> {code(), state()}.
+query_single(Kind, {group, Open, Inside, _} = G, S0) ->
     At = place(Open),
     {Space, [_ | T]} = lists:splitwith(fun is_space/1, Inside),
     Clauses = sources(clauses(T, from, place(hd(skip(Inside))), [], false)),
@@ -6494,6 +6592,35 @@ helper(distinct) ->
     "'~distinct'(L) -> '~distinct'(L, #{}, []).\n"
     "'~distinct'([H | T], Seen, Acc) -> case Seen of #{H := _} -> '~distinct'(T, Seen, Acc); _ -> '~distinct'(T, Seen#{H => []}, [H | Acc]) end;\n"
     "'~distinct'([], _, Acc) -> lists:reverse(Acc).\n";
+helper(union) ->
+    "'~union'(A, B) when is_map(A), is_map(B) -> maps:merge(A, B);\n"
+    "'~union'(A, B) when is_list(A), is_list(B) -> '~union_l'(A ++ B, #{}, []).\n"
+    "'~union_l'([H | T], Seen, Acc) -> case Seen of #{H := _} -> '~union_l'(T, Seen, Acc); _ -> '~union_l'(T, Seen#{H => []}, [H | Acc]) end;\n"
+    "'~union_l'([], _, Acc) -> lists:reverse(Acc).\n";
+helper(union_all) ->
+    "'~union_all'(A, B) when is_list(A), is_list(B) -> A ++ B.\n";
+helper(intersect) ->
+    "'~intersect'(A, B) when is_map(A), is_map(B) -> #{K => [] || K := _ <- A, is_map_key(K, B)};\n"
+    "'~intersect'(A, B) when is_list(A), is_list(B) -> SetB = #{X => [] || X <- B}, '~inter_l'(A, SetB, #{}, []).\n"
+    "'~inter_l'([H | T], SetB, Seen, Acc) -> case {is_map_key(H, SetB), is_map_key(H, Seen)} of {true, false} -> '~inter_l'(T, SetB, Seen#{H => []}, [H | Acc]); _ -> '~inter_l'(T, SetB, Seen, Acc) end;\n"
+    "'~inter_l'([], _, _, Acc) -> lists:reverse(Acc).\n";
+helper(intersect_all) ->
+    "'~intersect_all'(A, B) when is_list(A), is_list(B) ->\n"
+    "    Cnt = lists:foldl(fun(X, M) -> M#{X => maps:get(X, M, 0) + 1} end, #{}, B),\n"
+    "    '~inter_all_l'(A, Cnt, []).\n"
+    "'~inter_all_l'([H | T], Cnt, Acc) -> case maps:get(H, Cnt, 0) of N when N > 0 -> '~inter_all_l'(T, Cnt#{H := N - 1}, [H | Acc]); _ -> '~inter_all_l'(T, Cnt, Acc) end;\n"
+    "'~inter_all_l'([], _, Acc) -> lists:reverse(Acc).\n";
+helper(except) ->
+    "'~except'(A, B) when is_map(A), is_map(B) -> maps:without(maps:keys(B), A);\n"
+    "'~except'(A, B) when is_list(A), is_list(B) -> SetB = #{X => [] || X <- B}, '~exc_l'(A, SetB, #{}, []).\n"
+    "'~exc_l'([H | T], SetB, Seen, Acc) -> case {is_map_key(H, SetB), is_map_key(H, Seen)} of {false, false} -> '~exc_l'(T, SetB, Seen#{H => []}, [H | Acc]); _ -> '~exc_l'(T, SetB, Seen, Acc) end;\n"
+    "'~exc_l'([], _, _, Acc) -> lists:reverse(Acc).\n";
+helper(except_all) ->
+    "'~except_all'(A, B) when is_list(A), is_list(B) ->\n"
+    "    Cnt = lists:foldl(fun(X, M) -> M#{X => maps:get(X, M, 0) + 1} end, #{}, B),\n"
+    "    '~exc_all_l'(A, Cnt, []).\n"
+    "'~exc_all_l'([H | T], Cnt, Acc) -> case maps:get(H, Cnt, 0) of N when N > 0 -> '~exc_all_l'(T, Cnt#{H := N - 1}, Acc); _ -> '~exc_all_l'(T, Cnt, [H | Acc]) end;\n"
+    "'~exc_all_l'([], _, Acc) -> lists:reverse(Acc).\n";
 helper(exists) ->
     "'~exists'(F) -> Tag = make_ref(), try F(fun() -> throw(Tag) end), false catch throw:Tag -> true end.\n";
 helper(rjoin) ->

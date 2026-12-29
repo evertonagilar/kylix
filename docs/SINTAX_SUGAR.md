@@ -423,13 +423,38 @@ O delimitador e o `select` dizem o que a consulta produz:
 <<from <<C>> in Texto where C != $\s select <<C>>>>               %% um binário
 ```
 
-Em `#{from ...}`, `select Chave => Valor` gera uma *map comprehension* nativa (em chaves repetidas, prevalece o último valor produzido) e `select Valor` gera um conjunto na representação `sets` v2 (`#{Valor => [] || ...}`), eliminando duplicatas. Com padrões por caminho:
+Em `#{from ...}`, `select Chave => Valor` ou `select Valor by Chave` (ou `#{from U in Users by U.id}`) gera uma *map comprehension* nativa (em chaves repetidas, prevalece o último valor produzido) e `select Valor` gera um conjunto na representação `sets` v2 (`#{Valor => [] || ...}`), eliminando duplicatas. Com padrões por caminho:
 
 ```erlang
 Capacity = #{
     from #{"metadata"."name" := Name, "status"."capacity" := All} in Nodes
-    select Name => All
+    select All by Name
 }.
+```
+
+### Kylix Query (`#155`): `join`, `exists`, `group by ... into`, `having`, `distinct` e operações de conjuntos
+
+As consultas suportam a forma de duas palavras (`order by`, `group by`), deduplicação, junções, subconsultas existenciais, agrupamento com agregações e operações de conjuntos:
+
+```erlang
+%% JOINs (join / inner join / left join / right join / full join / cross join) e EXISTS
+[from P in Pods
+ left join N in Nodes on P.node == N.name
+ where not exists (from B in Blocked where B.name == P.name)
+ order by P.name asc
+ select distinct #{pod => P.name, cpu => N?.cpu ?? 0}]
+
+%% GROUP BY ... INTO, HAVING e agregações de grupo (key, items, count, sum, avg, min, max, first, last, any, all)
+[from C in Containers
+ group by C.node into G
+ having G.sum(X -> X.cpu) >= 7
+ order by G.sum(X -> X.cpu) desc
+ select #{node => G.key(), cpu => G.sum(X -> X.cpu), cnt => G.count()}]
+
+%% UNION / INTERSECT / EXCEPT (com opcional ALL em listas; precedência SQL: intersect > union/except)
+[from X in A select X union all from Y in B select Y]
+#{from X in Prod select X.name except from Y in Homolog select Y.name}
+Resultado = ListaA union ListaB intersect ListaC.
 ```
 
 Uma consulta simples vira a compreensão que você escreveria à mão, com o mesmo custo. `orderby` e `groupby` trabalham sobre a lista já pronta. Um `limit` sem `orderby` para a busca quando já tem o que precisa: os 10 primeiros de 100 mil saem em 1 µs.
