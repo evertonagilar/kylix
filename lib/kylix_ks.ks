@@ -43,7 +43,7 @@
 -type static_type() :: string | binary | json | {list, static_type()} | list | map | set | integer | float | atom | boolean | {tuple, [static_type()]} | tuple | regex | {record, atom()} | {fun_ref, atom()} | any.
 %% See forms/2.
 -type state() :: #{used := [term()], next := pos_integer(), params := [atom()], define := boolean(), functions := #{{atom(), arity()} => true}, helpers := [helper()],
-    specs := #{{atom(), arity()} => {[static_type()], static_type()}}, env := #{atom() => static_type()}}.
+    specs := #{{atom(), arity()} => {[static_type()], static_type()}}, env := #{atom() => static_type()}, expect := static_type()}.
 %% L.map(X -> E).filter(Y -> C): the generators and filters, with a comma before each but the first, what goes to the list,
 %% and the variables. Effects: whether one of the functions may have them.
 -type chain() :: {chain, Parts :: code(), {var, atom()} | {value, code()}, Used :: [atom()], Effects :: boolean()}.
@@ -102,7 +102,7 @@ translated(Text, File, Options) ->
                 Specs = module_specs(Plain),
                 S0 = #{used => Asked, next => 1, params => [], define => false, functions => maps:without(Exports, functions(Forms)),
                     helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms]) ++ [type_helper(M, filename:dirname(File), {1, 1}) || IsWeb, M <- [kylix_request, kylix_response]],
-                    specs => Specs, env => #{}},
+                    specs => Specs, env => #{}, expect => any},
                 memory(helpers, fun() -> map_get(helpers, S0) end),
                 OwnTypes = [N || F <- Trees, {N, _} <- own_types(F)],
                 HasJson = {json, 0} not in OwnTypes,
@@ -158,6 +158,11 @@ scan(Text) ->
 -spec show([element()], [atom()], [atom()]) -> [element()].
 show([{sigil_prefix, A, b} | T], [Name | Bs], BigBs) -> [{sigil_prefix, A, Name} | show(T, Bs, BigBs)];
 show([{sigil_prefix, A, 'B'} | T], Bs, [Name | BigBs]) -> [{sigil_prefix, A, Name} | show(T, Bs, BigBs)];
+show([{atom, A, Name} = H | T], Bs, BigBs) ->
+    case atom_to_binary(Name, utf8) of
+        <<"$ktilde">> -> [{'~', erl_anno:set_text([$~], A)} | show(T, Bs, BigBs)];
+        _ -> [H | show(T, Bs, BigBs)]
+    end;
 show([H | T], Bs, BigBs) -> [H | show(T, Bs, BigBs)];
 show([], _, _) -> [].
 
@@ -170,17 +175,26 @@ hide([$$, $\\, C | T], Acc, Names) -> hide(T, [C, $\\, $$ | Acc], Names);
 hide([$$, C | T], Acc, Names) -> hide(T, [C, $$ | Acc], Names);
 hide([$~ | T], Acc, {Bs, BigBs}) ->
     {Name, Rest} = lists:splitwith(C -> C in $a..$z orelse C in $A..$Z, T),
-    {New, Names1} = case unicode:characters_to_binary(Name) of
-        <<"f">> -> {[$b], {[f | Bs], BigBs}};
-        <<"h">> -> {[$b], {[h | Bs], BigBs}};
-        <<"i">> -> {[$b], {[i | Bs], BigBs}};
-        <<"b">> -> {[$b], {[b | Bs], BigBs}};
-        <<"r">> -> {[$B], {Bs, [r | BigBs]}};
-        <<"B">> -> {[$B], {Bs, ['B' | BigBs]}};
-        _ -> {Name, {Bs, BigBs}}
+    IsSigilDelim = case Rest of
+        [D | _] -> lists:member(D, [$(, $[, ${, $<, $/, $|, $', $", $`, $#]);
+        [] -> false
     end,
-    Escapes = New === [] orelse New === [$b] orelse New === [$s],
-    hide_text(Rest, Escapes, lists:reverse(New, [$~ | Acc]), Names1);
+    case IsSigilDelim of
+        false ->
+            hide(T, lists:reverse([$', $$, $k, $t, $i, $l, $d, $e, $', $\s], Acc), {Bs, BigBs});
+        true ->
+            {New, Names1} = case unicode:characters_to_binary(Name) of
+                <<"f">> -> {[$b], {[f | Bs], BigBs}};
+                <<"h">> -> {[$b], {[h | Bs], BigBs}};
+                <<"i">> -> {[$b], {[i | Bs], BigBs}};
+                <<"b">> -> {[$b], {[b | Bs], BigBs}};
+                <<"r">> -> {[$B], {Bs, [r | BigBs]}};
+                <<"B">> -> {[$B], {Bs, ['B' | BigBs]}};
+                _ -> {Name, {Bs, BigBs}}
+            end,
+            Escapes = New === [] orelse New === [$b] orelse New === [$s],
+            hide_text(Rest, Escapes, lists:reverse(New, [$~ | Acc]), Names1)
+    end;
 hide([C | _] = Text, Acc, Names) when C in [$", $'] -> hide_text(Text, true, Acc, Names);
 hide([C | T], Acc, Names) -> hide(T, [C | Acc], Names);
 hide([], Acc, {Bs, BigBs}) -> {Acc.reverse(), {Bs.reverse(), BigBs.reverse()}}.
@@ -2577,9 +2591,8 @@ level([{atom, _, 'else'} = E | T], [_ | _] = Acc, Guard, Where) -> choice(Acc.re
 level([E | T], Acc, Guard, Where) -> level(T, [E | Acc], Guard, Where).
 
 -spec deep([element()], Guard :: boolean(), where()) -> [element()].
-deep([{'#', _} = H, {group, {'{', _}, Inside, _} = G | T], Guard, Where) ->
-    G1 = is_set(Inside) ? set(G) : G,
-    [H | deep([G1 | T], Guard, Where)];
+deep([{'#', _} = H, {group, {'{', _}, _, _} = G | T], Guard, Where) ->
+    [H | deep([G | T], Guard, Where)];
 deep([{group, {O, _} = Open, Inside, Close} | T], Guard, Where) ->
     Where1 = case Where of define -> define; _ when O === 'if' -> 'if'; _ -> code end,
     New = case query(Inside) of
@@ -3287,6 +3300,7 @@ shape_static(T) -> shape_static(T, 4).
 shape_static(_, 0) -> any;
 shape_static({named, _, json, []}, _) -> json;
 shape_static({named, json, decode_value, []}, _) -> json;
+shape_static({named, sets, set, _}, _) -> set;
 shape_static(T, N) ->
     case real(T) of
         {basic, string} -> string;
@@ -3360,17 +3374,17 @@ walk_function(Form, S = #{specs := Specs}) ->
     case Rest of
         [{atom, _, F}, {group, {'(', _}, Args, _} | _] ->
             Arity = count(Args),
-            ArgTypes0 = case maps:find({F, Arity}, Specs) of
-                {ok, {Ts, _}} -> Ts;
+            {ArgTypes0, RetType} = case maps:find({F, Arity}, Specs) of
+                {ok, {Ts, Rt}} -> {Ts, Rt};
                 error ->
                     case maps:find({base_fun_name(F), Arity}, Specs) of
-                        {ok, {Ts, _}} -> Ts;
-                        error -> lists:duplicate(Arity, any)
+                        {ok, {Ts, Rt}} -> {Ts, Rt};
+                        error -> {lists:duplicate(Arity, any), any}
                     end
             end,
             ArgTypes = infer_clause_arg_types(Rest, ArgTypes0),
-            {Code, S1} = walk_clauses(Rest, ArgTypes, S),
-            {[[text(E) || E <- Lead], Code], S1#{env := #{}}};
+            {Code, S1} = walk_clauses(Rest, ArgTypes, S#{expect := RetType}),
+            {[[text(E) || E <- Lead], Code], S1#{env := #{}, expect := any}};
         _ -> walk(Form, S)
     end.
 
@@ -3768,13 +3782,15 @@ walk_body(Body, S) ->
 -spec walk_body_parts([[element()]], state(), [code()]) -> {code(), state()}.
 walk_body_parts([], S, Acc) -> {lists:join(",", lists:reverse(Acc)), S};
 walk_body_parts([Part | Rest], S, Acc) ->
-    {Part1, Bindings, Env1, S0} = rewrite_and_propagate(Part, S),
-    {Code, S1} = walk(Part1, S0),
+    Expect = maps:get(expect, S, any),
+    PartExpect = Rest === [] ? Expect : any,
+    {Part1, Bindings, Env1, S0} = rewrite_and_propagate(Part, S#{expect => any}),
+    {Code, S1} = walk(Part1, S0#{expect => PartExpect}),
     Post = case Bindings of
         [] -> [];
         _ -> [", ", lists:join(", ", [[atom_to_list(V), " = <<", Cp, "/utf8>>"] || {V, Cp} <- Bindings])]
     end,
-    walk_body_parts(Rest, S1#{env := Env1}, [[Code, Post] | Acc]).
+    walk_body_parts(Rest, S1#{env => Env1, expect => Expect}, [[Code, Post] | Acc]).
 
 -spec rewrite_and_propagate([element()], state()) -> {[element()], [{atom(), erlang:string()}], #{atom() => static_type()}, state()}.
 rewrite_and_propagate(Part, S = #{env := Env}) ->
@@ -3974,7 +3990,7 @@ infer_simple_expr(Stripped, S, Env, Specs) ->
         [{group, {'<<', _}, _, _}] -> binary;
         [{group, {'[', _}, _, _}] -> list;
         [{group, {'{', _}, _, _}] -> tuple;
-        [{'#', _}, {group, {'{', _}, Inside, _}] -> is_set_literal(Inside) ? set : map;
+        [{'#', _}, {group, {'{', _}, Inside, _}] -> infer_brace_type(Inside, S);
         [{'#', _}, {atom, _, R}, {group, {'{', _}, _, _}] -> {record, R};
         [{atom, _, F}, {group, {'(', _}, Args, _}] ->
             case maps:find({F, count(Args)}, Specs) of
@@ -4008,13 +4024,32 @@ method_return_type(F, _, _) when F in [length, byte_size, grapheme_length, count
 method_return_type(to_float, 0, _) -> float;
 method_return_type(F, _, _) when F in [is_empty, is_blank, contains, starts_with, ends_with, equals_ignore_case, matches] -> boolean;
 method_return_type(F, _, _) when F in [split, lines, words, chars, code_points, graphemes, to_charlist] -> list;
+method_return_type(F, _, RecT) when F in [select, exclude, with, without, merge, put, remove] -> RecT === json ? json : map;
 method_return_type(_, _, _) -> any.
 
--spec is_set_literal([element()]) -> boolean().
-is_set_literal(Inside) ->
+-spec infer_brace_type([element()], state()) -> static_type().
+infer_brace_type(Inside, S) ->
     case skip(Inside) of
-        [] -> false;
-        _ -> not lists:any(fun(E) -> element(1, E) in ['=>', ':=', '||'] end, Inside)
+        [] -> map;
+        _ ->
+            case lists:any(fun(E) -> element(1, E) in ['=>', ':=', '||'] end, Inside) orelse query(Inside) of
+                true -> map;
+                false ->
+                    Items = commas(Inside, []),
+                    HasProj = lists:any(fun(I) -> split_map_selector(I) !== none end, Items),
+                    case HasProj of
+                        true -> map;
+                        false ->
+                            Ts = [infer_expr(I, S) || I <- Items],
+                            AllJson = lists:all(fun(X) -> X === json end, Ts),
+                            AllMap = lists:all(fun(X) -> X === map orelse X === json end, Ts),
+                            if
+                                AllJson -> json;
+                                AllMap -> map;
+                                true -> set
+                            end
+                    end
+            end
     end.
 
 -spec remote_return_type(module(), atom(), arity()) -> static_type().
@@ -4118,7 +4153,10 @@ lambda({Wrapped, Ps, Space}, Body, S) ->
     {["fun", PCode, [text(E) || E <- Space], "->", Code, " end", [text(E) || E <- After.reverse()]], S1}.
 
 -spec inside([element()], state()) -> {code(), state()}.
-inside(Es, S) -> walk(Es, true, [], S).
+inside(Es, S) ->
+    Expect = maps:get(expect, S, any),
+    {Code, S1} = walk(Es, true, [], S#{expect => any}),
+    {Code, S1#{expect => Expect}}.
 
 %% A value, with everything that is after it as part of it: {Code, Rest, S}, or none.
 -spec operand([element()], state()) -> none | {code(), [element()], state()}.
@@ -4135,6 +4173,8 @@ operand(Es, S) ->
     end.
 
 -spec base([element()], state()) -> none | {code(), [element()], state()}.
+base([{'~', _} = T | _], _) ->
+    fail(place(T), "~~ is only for map exclusion inside #{Map[~~key]}", []);
 base([{sigil_prefix, _, ''} = A, {string, _, _}, {sigil_suffix, _, _} | _], _) ->
     fail(place(A), "~~\"...\" was removed: double quotes \"...\" are UTF-8 binaries by default", []);
 base([{sigil_prefix, _, i} = A, {string, _, _}, {sigil_suffix, _, _} | _], _) ->
@@ -4166,12 +4206,15 @@ base(_, _) -> none.
 %% #{...}, #name{...} and #name.field; the name may be a macro, and the one of another module.
 -spec record([element()], state()) -> {code(), [element()], state()}.
 record([{'#', _}, {group, {'{', _}, Inside, _} = G | T], S) ->
+    Expect = maps:get(expect, S, any),
     case query(Inside) of
-        true -> {Code, S1} = query(map, G, S), {Code, T, S1};
+        true -> {Code, S1} = query(map, G, S#{expect => any}), {Code, T, S1#{expect => Expect}};
         false ->
             case has_pattern_paths(Inside) of
-                true -> {Code, S1} = map_pattern(G, S), {Code, T, S1};
-                false -> {Code, S1} = group(G, S), {["#", Code], T, S1}
+                true -> {Code, S1} = map_pattern(G, S#{expect => any}), {Code, T, S1#{expect => Expect}};
+                false ->
+                    {Code, S1} = map_or_set_brace(G, S),
+                    {Code, T, S1}
             end
     end;
 record([{'#', _} = H | T], S) ->
@@ -4185,6 +4228,180 @@ record([{'#', _} = H | T], S) ->
 -spec is_group(element(), Open :: atom()) -> boolean().
 is_group({group, {O, _}, _, _}, O) -> true;
 is_group(_, _) -> false.
+
+%% -------------------------------------------------------------------
+%% #{...} map composition, projection, exclusion, and contextual sets (#154)
+%% -------------------------------------------------------------------
+
+-spec map_or_set_brace(element(), state()) -> {code(), state()}.
+map_or_set_brace({group, Open, Inside, _} = G, S) ->
+    Expect = maps:get(expect, S, any),
+    S0 = S#{expect => any},
+    HasBar = lists:any(fun(E) -> element(1, E) === '||' end, Inside),
+    HasColon = lists:any(fun(E) -> element(1, E) === ':=' end, Inside),
+    HasRaw = lists:any(fun(E) -> element(1, E) === raw end, Inside),
+    Empty = skip(Inside) === [],
+    if
+        Empty; HasColon; HasRaw ->
+            {Code, S1} = group(G, S0),
+            {["#", Code], S1#{expect := Expect}};
+        HasBar ->
+            G1 = is_set(Inside) ? set(G) : G,
+            {Code, S1} = group(G1, S0),
+            {["#", Code], S1#{expect := Expect}};
+        true ->
+            Items = commas(Inside, []),
+            HasMacroOrUpdate = lists:any(fun(I) ->
+                case skip(I) of
+                    [{'?', _} | _] -> true;
+                    _ -> case field(I) of {_, [_], _} -> true; _ -> false end
+                end
+            end, Items),
+            case HasMacroOrUpdate of
+                true ->
+                    {Code, S1} = group(G, S0),
+                    {["#", Code], S1#{expect := Expect}};
+                false ->
+                    Classified = [classify_brace_item(I, place(Open)) || I <- Items],
+                    AllAssoc = lists:all(fun({K, _}) -> K === assoc end, Classified),
+                    AnyCompose = lists:any(fun({K, _}) -> K === assoc orelse K === proj end, Classified),
+                    if
+                        AllAssoc ->
+                            {Code, S1} = group(G, S0),
+                            {["#", Code], S1#{expect := Expect}};
+                        AnyCompose ->
+                            Expect === set andalso fail(place(Open), "map composition/projection cannot be used where a set is expected", []),
+                            {Code, S1} = emit_map_compose(Classified, S0),
+                            {Code, S1#{expect := Expect}};
+                        true ->
+                            %% All bare entries: resolve set vs map composition via context & static types.
+                            Ts = [infer_expr(Es, S0) || {bare, Es} <- Classified],
+                            AllMap = lists:all(fun(X) -> X === map orelse X === json end, Ts),
+                            AnyMap = lists:any(fun(X) -> X === map orelse X === json end, Ts),
+                            if
+                                Expect === set ->
+                                    {Code, S1} = group(set(G), S0),
+                                    {["#", Code], S1#{expect := Expect}};
+                                Expect === map; Expect === json ->
+                                    {Code, S1} = emit_map_compose(Classified, S0),
+                                    {Code, S1#{expect := Expect}};
+                                AllMap ->
+                                    {Code, S1} = emit_map_compose(Classified, S0),
+                                    {Code, S1#{expect := Expect}};
+                                not AnyMap ->
+                                    {Code, S1} = group(set(G), S0),
+                                    {["#", Code], S1#{expect := Expect}};
+                                true ->
+                                    fail(place(Open), "ambiguous #{...}: mixes map and non-map values; use => or annotate with map() or sets:set()", [])
+                            end
+                    end
+            end
+    end.
+
+-spec classify_brace_item([element()], place()) -> {assoc, [element()]} | {proj, {[element()], element()}} | {bare, [element()]}.
+classify_brace_item(Item, At) ->
+    skip(Item) !== [] orelse fail(At, "a value is missing: #{A, }", []),
+    case lists:any(fun(E) -> element(1, E) === '=>' end, Item) of
+        true -> {assoc, Item};
+        false ->
+            case split_map_selector(Item) of
+                {RecEs, SelGroup} -> {proj, {RecEs, SelGroup}};
+                none -> {bare, Item}
+            end
+    end.
+
+%% Splits `Rec[...]` where `[...]` is a trailing bracket group after a non-empty receiver expression.
+-spec split_map_selector([element()]) -> none | {[element()], element()}.
+split_map_selector(Item) ->
+    case lists:reverse(strip(Item)) of
+        [{group, {'[', _}, _, _} = Sel | RevRec] when RevRec !== [] ->
+            Rec = lists:reverse(RevRec),
+            case skip(Rec) of
+                [] -> none;
+                _ ->
+                    LastRec = hd(skip(RevRec)),
+                    IsReceiverEnd = case LastRec of
+                        {var, _, _} -> true;
+                        {atom, _, _} -> true;
+                        {string, _, _} -> true;
+                        {group, {O, _}, _, _} -> O in ['(', '{'];
+                        _ -> false
+                    end,
+                    IsReceiverEnd ? {Rec, Sel} : none
+            end;
+        _ -> none
+    end.
+
+-spec emit_map_compose([{assoc, [element()]} | {proj, {[element()], element()}} | {bare, [element()]}], state()) -> {code(), state()}.
+emit_map_compose(Entries, S) ->
+    Chunks = group_assoc_chunks(Entries, []),
+    {Codes, S1} = lists:mapfoldl(fun lower_compose_chunk/2, S, Chunks),
+    case {Chunks, Codes} of
+        {[{bare, _}], [C1]} -> {["maps:merge(#{}, ", C1, ")"], S1};
+        {_, [C1]} -> {C1, S1};
+        {_, [C1 | Rest]} ->
+            Merged = lists:foldl(fun(Next, Acc) -> ["maps:merge(", Acc, ", ", Next, ")"] end, C1, Rest),
+            {Merged, S1}
+    end.
+
+-spec group_assoc_chunks([term()], [term()]) -> [term()].
+group_assoc_chunks([], Acc) -> lists:reverse(Acc);
+group_assoc_chunks([{assoc, A} | T], [{assoc_group, As} | Acc]) ->
+    group_assoc_chunks(T, [{assoc_group, As ++ [A]} | Acc]);
+group_assoc_chunks([{assoc, A} | T], Acc) ->
+    group_assoc_chunks(T, [{assoc_group, [A]} | Acc]);
+group_assoc_chunks([Other | T], Acc) ->
+    group_assoc_chunks(T, [Other | Acc]).
+
+-spec lower_compose_chunk(term(), state()) -> {code(), state()}.
+lower_compose_chunk({assoc_group, Items}, S) ->
+    {Parts, S1} = lists:mapfoldl(fun inside/2, S, Items),
+    {["#{", lists:join(",", Parts), "}"], S1};
+lower_compose_chunk({bare, Es}, S) ->
+    inside(Es, S);
+lower_compose_chunk({proj, {RecEs, {group, Open, SelInside, _}}}, S) ->
+    RecT = infer_expr(RecEs, S),
+    IsJson = RecT === json,
+    {RecCode, S1} = inside(RecEs, S),
+    case skip(SelInside) of
+        [] ->
+            {["maps:with([], ", RecCode, ")"], S1};
+        _ ->
+            SelItems = commas(SelInside, []),
+            Parsed = [parse_selector_item(It, place(Open), IsJson) || It <- SelItems],
+            HasInc = lists:any(fun({Kind, _}) -> Kind === include end, Parsed),
+            HasExc = lists:any(fun({Kind, _}) -> Kind === exclude end, Parsed),
+            HasInc andalso HasExc andalso fail(place(Open), "cannot mix inclusion and exclusion (~~) in the same map selector", []),
+            FunName = HasExc ? "maps:without" : "maps:with",
+            {KeyCodes, S2} = lists:mapfoldl(fun({_, KeyEs}, Sx) -> inside(KeyEs, Sx) end, S1, Parsed),
+            KeysList = ["[", lists:join(", ", KeyCodes), "]"],
+            case is_pure(RecEs, S) orelse is_pure(SelInside, S) of
+                true -> {[FunName, "(", KeysList, ", ", RecCode, ")"], S2};
+                false ->
+                    {V, S3} = variable(S2),
+                    {["begin ", V, " = ", RecCode, ", ", FunName, "(", KeysList, ", ", V, ") end"], S3}
+            end
+    end.
+
+-spec parse_selector_item([element()], place(), boolean()) -> {include | exclude, [element()]}.
+parse_selector_item(Item, At, IsJson) ->
+    Core = strip(Item),
+    Core !== [] orelse fail(At, "empty key in map selector", []),
+    {Kind, KeyEs} = case Core of
+        [{'~', _} | Rest] ->
+            skip(Rest) !== [] orelse fail(At, "missing key after ~~ in map selector", []),
+            {exclude, strip(Rest)};
+        [{sigil_prefix, _, ''}, {string, _, _} = Str, {sigil_suffix, _, []}] ->
+            {exclude, [Str]};
+        _ ->
+            {include, Core}
+    end,
+    KeyEs1 = case {IsJson, KeyEs} of
+        {true, [{atom, Loc, A}]} -> [make_str_tok(Loc, A)];
+        {true, [{Word, Loc}]} -> erl_scan:reserved_word(Word) ? [make_str_tok(Loc, Word)] : KeyEs;
+        _ -> KeyEs
+    end,
+    {Kind, KeyEs1}.
 
 -spec utf8_string(element(), [element()]) -> {code(), [element()]}.
 utf8_string(First, T) ->
@@ -5318,6 +5535,8 @@ methods(values, 0) -> [{[map], "maps:values(S)"}];
 methods(merge, 1) -> [{[map], "maps:merge(S, A)"}];
 methods(with, 1) -> [{[map], "maps:with(A, S)"}];
 methods(without, 1) -> [{[map], "maps:without(A, S)"}];
+methods(select, 1) -> [{[map], "maps:with(A, S)"}];
+methods(exclude, 1) -> [{[map], "maps:without(A, S)"}];
 methods(has_key, 1) -> [{[map], "is_map_key(A, S)"}];
 methods(get, 1) -> [{[map], "map_get(A, S)"}];
 methods(get, 2) -> [{[map], "maps:get(A, S, B)"}];

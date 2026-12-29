@@ -301,6 +301,23 @@ Para chamar uma função de um módulo qualquer, escreva o módulo: `Texto.strin
 - **Um número escrito direto precisa de parênteses:** `(120).clamp(0, 100)`. O Erlang lê `120.c` como um número malformado.
 - **Uma função guardada em um mapa** se chama com parênteses: `(P.funcao)(1)`.
 
+### Composição, projeção e exclusão de mapas (`#154`)
+
+Sem operador spread (`...`), você pode compor mapas, projetar ou excluir chaves e sobrescrever campos em uma única expressão `#{...}`, além dos métodos `Mapa.select(Chaves)` e `Mapa.exclude(Chaves)`:
+
+```erlang
+Config = #{Options, Tls, Base[ip, prefix], port => 443},
+SemSegredo = #{User[~password, ~token], active => true},
+Dinamico = #{User.select(Fields), role => admin}.
+```
+
+- **Mesclagem rasa da esquerda para a direita:** a última entrada prevalece; todas as expressões são avaliadas uma vez na ordem escrita.
+- **Projeção e exclusão:** `Mapa[a, b]` gera `maps:with([a, b], Mapa)`; `Mapa[~a, ~b]` gera `maps:without([a, b], Mapa)`; `Mapa[]` gera `maps:with([], Mapa)` (valida que é mapa e produz `#{}`). Misturar inclusão e exclusão (`~`) no mesmo colchete é erro de compilação.
+- **Chaves JSON:** quando o receptor é estaticamente `json()` (conforme `#152`), seletores sem aspas como `Deployment[~status]` e `Deployment.metadata[name, namespace]` usam chaves binárias UTF-8.
+- **Resolução entre composição de mapas e conjuntos (`sets` v2):**
+  - Presença de `=>` ou seletor `[...]` indica composição de mapa (e é erro se o contexto exigir `sets:set()`).
+  - Apenas entradas soltas `#{A, B}`: segue o tipo de retorno esperado (`map()` → composição; `sets:set(...)` → conjunto de mapas); sem tipo esperado, entradas todas comprovadamente `map()`/`json()` fazem composição, entradas não-mapa fazem conjunto (`#{a, b}`), e misturas ambíguas geram erro de compilação pedindo anotação explícita.
+
 ### Conjuntos
 
 `#{a, b}` é um conjunto, no formato do módulo `sets` do Erlang:

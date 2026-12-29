@@ -244,6 +244,20 @@ values() -> [
     {"#{from Node in [#{}] select Node.\"metadata\".\"name\"}", {badkey, <<"metadata">>}},
     {"begin put(q151, []), Res = #{from X in [1, 2, 1] where begin put(q151, [X | get(q151)]), true end select X}, {Res, lists:reverse(get(q151))} end",
         {#{1 => [], 2 => []}, [1, 2, 1]}},
+    %% Map composition, projection, exclusion, and select/exclude (#154)
+    {"begin D = #{port => 8080, timeout => 5000, debug => false}, T = #{tls => true, port => 8443}, #{D, T, port => 443} end",
+        #{port => 443, timeout => 5000, debug => false, tls => true}},
+    {"begin A = #{x => 1, y => 2, z => 3}, B = #{z => 9, w => 4}, {#{A[x, y]}, #{A[~y]}, #{A[]}, #{A[x, y], B[z]}, #{A[~x], B, z => 10}} end",
+        {#{x => 1, y => 2}, #{x => 1, z => 3}, #{}, #{x => 1, y => 2, z => 9}, #{y => 2, z => 10, w => 4}}},
+    {"begin A = #{x => 1, y => 2, [k] => 99}, Fields = [x], {A.select(Fields), A.exclude(Fields), #{A[Fields]}, #{A.select([x]), y => 20}} end",
+        {#{x => 1}, #{y => 2, [k] => 99}, #{}, #{x => 1, y => 20}}},
+    {"begin A = #{[a, b] => 7, x => 1}, Fields = [a, b], #{A[Fields]} end", #{[a, b] => 7}},
+    {"begin Options = #{port => 80, host => \"a\"}, Tls = #{tls => true, port => 443}, Config = #{ip => \"1.2.3.4\", prefix => \"/v1\", extra => 1}, "
+     "#{Options, Tls, Config[ip, prefix]} =:= maps:merge(maps:merge(Options, Tls), maps:with([ip, prefix], Config)) end", true},
+    {"begin A = #{\"x\" => 1, \"y\" => 2}, #{A[~\"y\"]} end", #{<<"x">> => 1}},
+    {"begin put(c154, []), A = #{x => 1}, R = #{x => begin put(c154, [first | get(c154)]), 0 end, A, x => begin put(c154, [last | get(c154)]), 2 end}, {R, lists:reverse(get(c154))} end",
+        {#{x => 2}, [first, last]}},
+    {"begin NotMap = 42, #{NotMap[]} end", {badmap, 42}},
     {"{<<\"a\" \"b\">>, <<\"a\"\n \"é\"/utf8>>, <<1, \"x\" \"y\", 2>>}", {<<"ab">>, <<"aé"/utf8>>, <<1, "xy", 2>>}},
     %% What is not a sugar
     {"{\"~f{{a}}\", $~, '~f\"', \"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {<<"~f{{a}}">>, $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", <<"User.name">>}},
@@ -289,6 +303,10 @@ mistakes() -> [
     {"a(L) -> #{from X in L select}.", {1, 23, "there is nothing after select"}},
     {"a(L) -> #{from X in L select => 1}.", {1, 23, "select Key => Value needs both key and value"}},
     {"a(L) -> #{from X in L select X =>}.", {1, 23, "select Key => Value needs both key and value"}},
+    {"a(A) -> #{A[x, ~y]}.", {1, 12, "cannot mix inclusion and exclusion"}},
+    {"a(A) -> ~x.", {1, 9, "~ is only for map exclusion"}},
+    {"-spec f(map(), map()) -> sets:set(map()).\nf(A, B) -> #{A[x], B}.", {2, 13, "map composition/projection cannot be used where a set is expected"}},
+    {"a() -> M = #{a => 1}, #{M, 2}.", {1, 24, "ambiguous #{...}: mixes map and non-map values"}},
     {"a(L) -> [from X in L limit 1 limit 2 select X].", {1, 30, "there are two limit"}}, {"a(L) -> [from X in L let {A} = X select A].", {1, 22, "let is written as"}},
     {"a(L) -> [from X in L select X where X].", {1, 31, "select is the last part"}}, {"a(L) -> [from X in L orderby , select X].", {1, 9, "the query has no select"}},
     {"a(X) when X in B -> 1.", {1, 13, "in a guard, in needs"}}, {"a(X) when X === 1..2 -> 1.", {1, 18, "a range in a guard needs in"}}, {"a(X) when X ? true : false -> 1.", {1, 13, "? is not for guards"}},
@@ -412,6 +430,14 @@ whole() ->
         "-spec from_fn(N :: json()) -> term().\n"
         "from_fn(N) -> get_meta(N).name.\n", "ks_json_props"),
     {ok, JsonPropsErl} = file:read_file("ks/ks_json_props.erl"),
+    ok = load("-module(ks_map_compose).\n-checks(off).\n"
+        "-export([merge_maps/2, collect_maps/2, clone/2]).\n"
+        "-type json() :: #{string() => json()} | [json()] | string() | number() | boolean() | null.\n"
+        "-spec merge_maps(map(), map()) -> map().\nmerge_maps(A, B) -> #{A, B}.\n"
+        "-spec collect_maps(map(), map()) -> sets:set(map()).\ncollect_maps(A, B) -> #{A, B}.\n"
+        "-spec clone(Deployment :: json(), Name :: string()) -> json().\n"
+        "clone(Deployment, Name) ->\n"
+        "    #{Deployment[~status], \"metadata\" => #{Deployment.metadata[name, namespace, labels], \"name\" => Name}}.\n", "ks_map_compose"),
     BadType = fun(F) -> try F() of V -> {ok, V} catch error:{badtype, #{type := T}} -> {badtype, T} end end,
     RouteTests = case code:which(kylix_request) of
         non_existing -> [];
@@ -473,6 +499,14 @@ whole() ->
       {try ks_json_props:alias_node(#{}) of _ -> ok catch error:{badkey, <<"metadata">>} -> badkey end,
        try ks_json_props:alias_node(42) of _ -> ok catch error:{badmap, 42} -> badmap end,
        try ks_json_props:extract(42) of _ -> ok catch error:{badmatch, 42} -> badmatch end}},
+     {"map composition vs set contextual resolution and JSON clone (#154)",
+      {#{a => 1, b => 2},
+       #{#{a => 1} => [], #{b => 2} => []},
+       #{<<"kind">> => <<"Deployment">>, <<"metadata">> => #{<<"name">> => <<"app-v2">>, <<"namespace">> => <<"prod">>, <<"labels">> => #{<<"tier">> => <<"web">>}}}},
+      {ks_map_compose:merge_maps(#{a => 1}, #{b => 2}),
+       ks_map_compose:collect_maps(#{a => 1}, #{b => 2}),
+       ks_map_compose:clone(#{<<"kind">> => <<"Deployment">>, <<"status">> => #{<<"ready">> => 1},
+           <<"metadata">> => #{<<"name">> => <<"app-v1">>, <<"namespace">> => <<"prod">>, <<"labels">> => #{<<"tier">> => <<"web">>}, <<"uid">> => <<"123">>}}, <<"app-v2">>)}},
      {"defer in a case", [{after_case, [in, one, after_case]}, {after_case, [other, after_case]}], [ks_defer:b(X) || X <- [1, 3]]},
      {"defer in a try", [{1, [d, c, 1, f]}, {e, [d, c, e, f]}], [ks_defer:c(X) || X <- [1, 2]]},
      {"safecall", [{ok, 12}, {error, badarg}, {ok, 2.0}, {error, badarith}, {ok, ok}, {error, error}, {error, x}], [ks_defer:n(X) || X <- [<<"12">>, <<"a">>, {4, 2}, {1, 0}, ok, error, x]]},
