@@ -380,6 +380,38 @@ whole() ->
         "case_infer(X) -> case X of \"\" -> empty; [\"a\" | R] -> {a, R}; [C | R] when C in \"é\" -> {accent, C, R}; [C | R] -> {C, R} end.\n", "ks_str_seq"),
     {ok, SeqCode} = kylix_ks:string("-module(m).\n-export([f/1, g/2, q/1]).\n-spec f(string()) -> integer().\nf(\"\") -> 0;\nf([_ | T]) -> 1 + f(T).\n-spec g(string(), string()) -> string().\ng(A, B) -> A ++ \"-\" ++ B.\n-spec q(string()) -> [string()].\nq(S) -> [from C in S select C].\n", "m.ks"),
     {ok, StrSpecErl} = kylix_ks:string("-module(ks_str_spec).\n-export([f/2]).\n-spec f(string(), charlist()) -> erlang:string().\nf(_, L) -> L.\n", "ks_str_spec.ks"),
+    ok = load("-module(ks_json_props).\n-checks(off).\n"
+        "-export([capacities/1, extract/1, extract_nested/1, kcenter/1, opt_name/1, rename/2, bump/1, alias_node/1, ambig_union/1, untyped_read/1, both_keys/1, native_atom/1, from_fn/1]).\n"
+        "-type json() :: #{string() => json()} | [json()] | string() | number() | boolean() | null.\n"
+        "-type k8s_node() :: #{string() => term()}.\n"
+        "-spec capacities(Nodes :: [json()]) -> map().\n"
+        "capacities(Nodes) -> #{from Node in Nodes select Node.metadata.name => Node.status.capacity}.\n"
+        "-spec extract(Node :: json()) -> tuple().\n"
+        "extract(Node) -> #{metadata.name := Name, status.capacity := Resources} = Node, {Name, Resources}.\n"
+        "-spec extract_nested(Node :: json()) -> term().\n"
+        "extract_nested(Node) -> #{metadata := #{name := Name}} = Node, Name.\n"
+        "-spec kcenter(Nodes :: [json()]) -> map().\n"
+        "kcenter(Nodes) -> #{from #{metadata.name := Name, status.capacity := All} in Nodes select Name => All}.\n"
+        "-spec opt_name(Node :: json()) -> term().\n"
+        "opt_name(Node) -> Node?.metadata?.name ?? \"unknown\".\n"
+        "-spec rename(Node :: json(), string()) -> json().\n"
+        "rename(Node, NewName) -> Node#{metadata.name := NewName, updated => true}.\n"
+        "-spec bump(Obj :: json()) -> json().\n"
+        "bump(Obj) -> Obj#{count += 1}.\n"
+        "-spec alias_node(N :: k8s_node()) -> term().\n"
+        "alias_node(N) -> N.metadata.name.\n"
+        "-spec ambig_union(X :: json() | map()) -> term().\n"
+        "ambig_union(X) -> X.name.\n"
+        "untyped_read(M) -> M.name.\n"
+        "-spec both_keys(N :: json()) -> {term(), term()}.\n"
+        "both_keys(N) -> {N.name, maps:get(name, N)}.\n"
+        "-spec native_atom(N :: json()) -> term().\n"
+        "native_atom(N) -> maps:get(name, N).\n"
+        "-spec get_meta(N :: json()) -> json().\n"
+        "get_meta(N) -> N.metadata.\n"
+        "-spec from_fn(N :: json()) -> term().\n"
+        "from_fn(N) -> get_meta(N).name.\n", "ks_json_props"),
+    {ok, JsonPropsErl} = file:read_file("ks/ks_json_props.erl"),
     BadType = fun(F) -> try F() of V -> {ok, V} catch error:{badtype, #{type := T}} -> {badtype, T} end end,
     RouteTests = case code:which(kylix_request) of
         non_existing -> [];
@@ -407,6 +439,40 @@ whole() ->
      {"map path function heads", [{city, <<"Rio">>}, {other_client, #{}}, {other_client, 1}, none],
       [ks_mappath:head(X) || X <- [#{cliente => #{endereco => #{cidade => <<"Rio">>}}}, #{cliente => #{}}, #{cliente => 1}, #{}]]},
      {"map path KCenter measure/2 equivalence", ks_mappath:kcenter_old(KCenterNodes), ks_mappath:kcenter_new(KCenterNodes)},
+     {"json static property resolution (#152)",
+      {#{<<"node-1">> => #{<<"cpu">> => <<"4">>}, <<"node-3">> => #{<<"cpu">> => <<"8">>}},
+       {<<"node-1">>, #{<<"cpu">> => <<"4">>}},
+       <<"node-1">>,
+       ks_mappath:kcenter_old(KCenterNodes),
+       {<<"node-1">>, <<"unknown">>, <<"unknown">>},
+       #{<<"metadata">> => #{<<"name">> => <<"n9">>}, <<"status">> => #{<<"capacity">> => #{<<"cpu">> => <<"4">>}}, <<"updated">> => true},
+       #{<<"count">> => 2},
+       <<"node-1">>,
+       atom_val,
+       atom_val,
+       {bin_val, atom_val},
+       <<"node-1">>,
+       true,
+       true},
+      {ks_json_props:capacities([hd(KCenterNodes), lists:nth(5, KCenterNodes)]),
+       ks_json_props:extract(hd(KCenterNodes)),
+       ks_json_props:extract_nested(hd(KCenterNodes)),
+       ks_json_props:kcenter(KCenterNodes),
+       {ks_json_props:opt_name(hd(KCenterNodes)), ks_json_props:opt_name(#{}), ks_json_props:opt_name(undefined)},
+       ks_json_props:rename(hd(KCenterNodes), <<"n9">>),
+       ks_json_props:bump(#{<<"count">> => 1}),
+       ks_json_props:alias_node(hd(KCenterNodes)),
+       ks_json_props:ambig_union(#{name => atom_val, <<"name">> => bin_val}),
+       ks_json_props:untyped_read(#{name => atom_val, <<"name">> => bin_val}),
+       ks_json_props:both_keys(#{name => atom_val, <<"name">> => bin_val}),
+       ks_json_props:from_fn(hd(KCenterNodes)),
+       string:find(JsonPropsErl, "map_get(<<\"name\"/utf8>>, map_get(<<\"metadata\"/utf8>>, Node))") =/= nomatch,
+       string:find(JsonPropsErl, "#{<<\"metadata\"/utf8>> := #{<<\"name\"/utf8>> := Name}, <<\"status\"/utf8>> := #{<<\"capacity\"/utf8>> := Resources}}") =/= nomatch}},
+     {"json static property errors (badkey / badmap / badmatch)",
+      {badkey, badmap, badmatch},
+      {try ks_json_props:alias_node(#{}) of _ -> ok catch error:{badkey, <<"metadata">>} -> badkey end,
+       try ks_json_props:alias_node(42) of _ -> ok catch error:{badmap, 42} -> badmap end,
+       try ks_json_props:extract(42) of _ -> ok catch error:{badmatch, 42} -> badmatch end}},
      {"defer in a case", [{after_case, [in, one, after_case]}, {after_case, [other, after_case]}], [ks_defer:b(X) || X <- [1, 3]]},
      {"defer in a try", [{1, [d, c, 1, f]}, {e, [d, c, e, f]}], [ks_defer:c(X) || X <- [1, 2]]},
      {"safecall", [{ok, 12}, {error, badarg}, {ok, 2.0}, {error, badarith}, {ok, ok}, {error, error}, {error, x}], [ks_defer:n(X) || X <- [<<"12">>, <<"a">>, {4, 2}, {1, 0}, ok, error, x]]},

@@ -40,7 +40,7 @@
 %% The Erlang that comes out.
 -type code() :: unicode:chardata().
 %% Static type tracked by the compile-time propagation engine (used by #153, #152, #154).
--type static_type() :: string | binary | list | map | set | integer | float | atom | boolean | tuple | regex | {record, atom()} | any.
+-type static_type() :: string | binary | json | {list, static_type()} | list | map | set | integer | float | atom | boolean | {tuple, [static_type()]} | tuple | regex | {record, atom()} | {fun_ref, atom()} | any.
 %% See forms/2.
 -type state() :: #{used := [term()], next := pos_integer(), params := [atom()], define := boolean(), functions := #{{atom(), arity()} => true}, helpers := [helper()],
     specs := #{{atom(), arity()} => {[static_type()], static_type()}}, env := #{atom() => static_type()}}.
@@ -3281,14 +3281,17 @@ spec_static(Text) ->
     end.
 
 -spec shape_static(shape()) -> static_type().
-shape_static(T) -> shape_static(T, 20).
+shape_static(T) -> shape_static(T, 4).
 
 -spec shape_static(shape(), non_neg_integer()) -> static_type().
 shape_static(_, 0) -> any;
+shape_static({named, _, json, []}, _) -> json;
+shape_static({named, json, decode_value, []}, _) -> json;
 shape_static(T, N) ->
     case real(T) of
         {basic, string} -> string;
-        {basic, B} when B in [binary, nonempty_binary, json] -> binary;
+        {basic, json} -> json;
+        {basic, B} when B in [binary, nonempty_binary] -> binary;
         {basic, B} when B in [integer, pos_integer, non_neg_integer, neg_integer] -> integer;
         {range, _, _} -> integer;
         {basic, float} -> float;
@@ -3298,16 +3301,33 @@ shape_static(T, N) ->
         {basic, iolist} -> list;
         {basic, map} -> map;
         {basic, tuple} -> tuple;
+        {list, Elem} when N > 1 ->
+            case shape_static(Elem, N - 1) of
+                any -> list;
+                ET -> {list, ET}
+            end;
         {list, _} -> list;
+        {nonempty, Elem} when N > 1 ->
+            case shape_static(Elem, N - 1) of
+                any -> list;
+                ET -> {list, ET}
+            end;
         {nonempty, _} -> list;
+        {map, Pairs} when is_list(Pairs), Pairs !== [], length(Pairs) =< 8, N > 1 ->
+            AllBinKeys = lists:all(fun
+                ({_, K, _}) -> shape_static(K, N - 1) in [string, binary];
+                (_) -> false
+            end, Pairs),
+            AllBinKeys ? json : map;
         {map, _} -> map;
+        {tuple, Elems} when is_list(Elems), length(Elems) =< 4, N > 1 -> {tuple, [shape_static(E, N - 1) || E <- Elems]};
         {tuple, _} -> tuple;
         {record, _, R, _} -> {record, R};
         {value, V} when is_boolean(V) -> boolean;
         {value, V} when is_integer(V) -> integer;
         {value, []} -> list;
         {value, V} when is_atom(V) -> atom;
-        {union, Ts} -> join_static([shape_static(S, N - 1) || S <- Ts]);
+        {union, Ts} when length(Ts) =< 6, N > 1 -> join_static([shape_static(S, N - 1) || S <- Ts]);
         _ -> any
     end.
 
@@ -3317,8 +3337,14 @@ join_static(Ts) ->
     case lists:usort(Ts) of
         [T] -> T;
         [binary, string] -> binary;
+        [list, {list, _}] -> list;
         _ -> any
     end.
+
+-spec is_list_type(static_type()) -> boolean().
+is_list_type(list) -> true;
+is_list_type({list, _}) -> true;
+is_list_type(_) -> false.
 
 -spec base_fun_name(atom()) -> atom().
 base_fun_name(F) ->
@@ -3477,14 +3503,16 @@ rewrite_pat_core([{group, {'[', _}, Inside, _} = G], string, S) ->
         {ok, BinPat, Bs, S1} -> {BinPat, Bs, S1};
         no -> {[G], [], S}
     end;
-rewrite_pat_core([{group, {'{', _} = O, Inside, C}], _, S) ->
-    {Inside1, Bs, S1} = rewrite_pat_items(Inside, S),
+rewrite_pat_core([{group, {'{', _} = O, Inside, C}], T, S) ->
+    ElemTs = case T of {tuple, Ts} -> Ts; _ -> [] end,
+    {Inside1, Bs, S1} = rewrite_pat_tuple_items(Inside, ElemTs, S),
     {[{group, O, Inside1, C}], Bs, S1};
-rewrite_pat_core([{group, {'[', _} = O, Inside, C}], _, S) ->
-    {Inside1, Bs, S1} = rewrite_pat_list_items(Inside, S),
+rewrite_pat_core([{group, {'[', _} = O, Inside, C}], T, S) ->
+    ElemT = case T of {list, ET} -> ET; _ -> any end,
+    {Inside1, Bs, S1} = rewrite_pat_list_items(Inside, ElemT, T, S),
     {[{group, O, Inside1, C}], Bs, S1};
-rewrite_pat_core([{'#', _} = Hash, {group, {'{', _} = O, Inside, C}], _, S) ->
-    {Inside1, Bs, S1} = rewrite_pat_map_items(Inside, S),
+rewrite_pat_core([{'#', _} = Hash, {group, {'{', _} = O, Inside, C}], T, S) ->
+    {Inside1, Bs, S1} = rewrite_pat_map_items(Inside, T === json, S),
     {[Hash, {group, O, Inside1, C}], Bs, S1};
 rewrite_pat_core(Es, T, S) ->
     case split_top_match(Es, []) of
@@ -3500,48 +3528,114 @@ rewrite_pat_core(Es, T, S) ->
             end
     end.
 
--spec rewrite_pat_items([element()], state()) -> {[element()], [{atom(), erlang:string()}], state()}.
-rewrite_pat_items(Inside, S) ->
+-spec rewrite_pat_items([element()], static_type(), state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_pat_items(Inside, ElemT, S) ->
     case skip(Inside) of
         [] -> {Inside, [], S};
         _ ->
             Comma = case lists:keyfind(',', 1, Inside) of false -> token(',', {1, 1}); C -> C end,
             {Items, {Bs, S1}} = lists:mapfoldl(fun(P, {BAcc, Sx}) ->
-                {P1, B1, Sy} = rewrite_pat(P, any, Sx),
+                {P1, B1, Sy} = rewrite_pat(P, ElemT, Sx),
                 {P1, {BAcc ++ B1, Sy}}
             end, {[], S}, commas(Inside, [])),
             {lists:append(lists:join([Comma], Items)), Bs, S1}
     end.
 
--spec rewrite_pat_list_items([element()], state()) -> {[element()], [{atom(), erlang:string()}], state()}.
-rewrite_pat_list_items(Inside, S) ->
+-spec rewrite_pat_tuple_items([element()], [static_type()], state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_pat_tuple_items(Inside, ElemTs, S) ->
+    case skip(Inside) of
+        [] -> {Inside, [], S};
+        _ ->
+            Pats = commas(Inside, []),
+            Ts = length(Pats) === length(ElemTs) ? ElemTs : lists:duplicate(length(Pats), any),
+            Comma = case lists:keyfind(',', 1, Inside) of false -> token(',', {1, 1}); C -> C end,
+            {Items, {Bs, S1}} = lists:mapfoldl(fun({P, ET}, {BAcc, Sx}) ->
+                {P1, B1, Sy} = rewrite_pat(P, ET, Sx),
+                {P1, {BAcc ++ B1, Sy}}
+            end, {[], S}, lists:zip(Pats, Ts)),
+            {lists:append(lists:join([Comma], Items)), Bs, S1}
+    end.
+
+-spec rewrite_pat_list_items([element()], static_type(), static_type(), state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_pat_list_items(Inside, ElemT, ListT, S) ->
     case lists:any(fun(E) -> element(1, E) === '||' end, Inside) orelse query(Inside) of
         true -> {Inside, [], S};
         false ->
             case lists:splitwith(fun(E) -> element(1, E) !== '|' end, Inside) of
                 {Heads, [Bar | Tail]} ->
-                    {H1, BsH, S1} = rewrite_pat_items(Heads, S),
-                    {T1, BsT, S2} = rewrite_pat(Tail, any, S1),
+                    {H1, BsH, S1} = rewrite_pat_items(Heads, ElemT, S),
+                    {T1, BsT, S2} = rewrite_pat(Tail, ListT, S1),
                     {H1 ++ [Bar | T1], BsH ++ BsT, S2};
-                {Heads, []} -> rewrite_pat_items(Heads, S)
+                {Heads, []} -> rewrite_pat_items(Heads, ElemT, S)
             end
     end.
 
--spec rewrite_pat_map_items([element()], state()) -> {[element()], [{atom(), erlang:string()}], state()}.
-rewrite_pat_map_items(Inside, S) ->
+-spec rewrite_pat_map_items([element()], boolean(), state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_pat_map_items(Inside, IsJson, S) ->
     case skip(Inside) of
         [] -> {Inside, [], S};
         _ ->
             Comma = case lists:keyfind(',', 1, Inside) of false -> token(',', {1, 1}); C -> C end,
+            ValT = IsJson ? json : any,
             {Items, {Bs, S1}} = lists:mapfoldl(fun(P, {BAcc, Sx}) ->
                 case lists:splitwith(fun(E) -> element(1, E) !== ':=' end, P) of
                     {K, [Op | V]} ->
-                        {V1, B1, Sy} = rewrite_pat(V, any, Sx),
-                        {K ++ [Op | V1], {BAcc ++ B1, Sy}};
+                        K1 = IsJson ? rewrite_json_key_path(K) : K,
+                        {V1, B1, Sy} = rewrite_pat(V, ValT, Sx),
+                        {K1 ++ [Op | V1], {BAcc ++ B1, Sy}};
                     _ -> {P, {BAcc, Sx}}
                 end
             end, {[], S}, commas(Inside, [])),
             {lists:append(lists:join([Comma], Items)), Bs, S1}
+    end.
+
+-spec make_str_tok(erl_anno:anno(), atom()) -> element().
+make_str_tok(Loc, A) ->
+    Str = atom_to_list(A),
+    {string, erl_anno:set_text(lists:flatten(io_lib:write_string(Str)), Loc), Str}.
+
+%% Rewrite unquoted atom segments in a map key or dot-path to UTF-8 string tokens for JSON objects.
+-spec rewrite_json_key_path([element()]) -> [element()].
+rewrite_json_key_path(Key) ->
+    {Lead, Rest0} = lists:splitwith(fun is_space/1, Key),
+    {TrailRev, CoreRev} = lists:splitwith(fun is_space/1, lists:reverse(Rest0)),
+    Core = lists:reverse(CoreRev),
+    Trail = lists:reverse(TrailRev),
+    Core1 = case Core of
+        [{atom, Loc, A}] -> [make_str_tok(Loc, A)];
+        [{Word, Loc}] -> erl_scan:reserved_word(Word) ? [make_str_tok(Loc, Word)] : Core;
+        [First, {D, _} | _] when (element(1, First) === atom orelse element(1, First) === string), (D === '.' orelse D === dot) ->
+            rewrite_json_path_segs(Core);
+        _ -> Core
+    end,
+    Lead ++ Core1 ++ Trail.
+
+-spec rewrite_json_path_segs([element()]) -> [element()].
+rewrite_json_path_segs([]) -> [];
+rewrite_json_path_segs([{atom, Loc, A} | T]) -> [make_str_tok(Loc, A) | rewrite_json_path_segs(T)];
+rewrite_json_path_segs([{Word, Loc} = E | T]) ->
+    E1 = erl_scan:reserved_word(Word) ? make_str_tok(Loc, Word) : E,
+    [E1 | rewrite_json_path_segs(T)];
+rewrite_json_path_segs([E | T]) -> [E | rewrite_json_path_segs(T)].
+
+-spec rewrite_json_map_update([element()]) -> [element()].
+rewrite_json_map_update(Inside) ->
+    case skip(Inside) of
+        [] -> Inside;
+        _ ->
+            Comma = case lists:keyfind(',', 1, Inside) of false -> token(',', {1, 1}); C -> C end,
+            Items = [case lists:splitwith(fun(E) -> element(1, E) not in ['=>', ':=', '='] end, F) of
+                {_, []} -> F;
+                {Key, [{'=', _} = Eq | Val]} ->
+                    case lists:reverse(Key) of
+                        [{Sign, _} = Sgn | KRev] when Sign in ['+', '-', '*', '++'] ->
+                            rewrite_json_key_path(lists:reverse(KRev)) ++ [Sgn, Eq | Val];
+                        _ -> rewrite_json_key_path(Key) ++ [Eq | Val]
+                    end;
+                {Key, [Op | Val]} ->
+                    rewrite_json_key_path(Key) ++ [Op | Val]
+            end || F <- commas(Inside, [])],
+            lists:append(lists:join([Comma], Items))
     end.
 
 -spec lower_str_list_pat([element()], state()) -> {ok, [element()], [{atom(), erlang:string()}], state()} | no.
@@ -3684,15 +3778,20 @@ walk_body_parts([Part | Rest], S, Acc) ->
 
 -spec rewrite_and_propagate([element()], state()) -> {[element()], [{atom(), erlang:string()}], #{atom() => static_type()}, state()}.
 rewrite_and_propagate(Part, S = #{env := Env}) ->
-    case split_top_match(Part, []) of
-        {Lhs, Rhs} ->
+    case split_top_assign(Part, []) of
+        {Lhs, Op, Rhs} ->
             {Rhs1, BsR, EnvR, S1} = rewrite_and_propagate(Rhs, S),
             T = infer_expr(Rhs, S1#{env := EnvR}),
             {Lhs1, BsL, S2} = rewrite_pat(Lhs, T, S1),
             Env1 = bind_pattern(Lhs, T, EnvR),
-            {Lhs1 ++ [token('=', place(hd(Part))) | Rhs1], BsL ++ BsR, Env1, S2};
+            {Lhs1 ++ [Op | Rhs1], BsL ++ BsR, Env1, S2};
         none -> {Part, [], Env, S}
     end.
+
+-spec split_top_assign([element()], [element()]) -> none | {[element()], element(), [element()]}.
+split_top_assign([{Op, _} = Tok | Rhs], Lhs) when Op === '='; Op === '?=' -> {lists:reverse(Lhs), Tok, Rhs};
+split_top_assign([E | T], Lhs) -> split_top_assign(T, [E | Lhs]);
+split_top_assign([], _) -> none.
 
 -spec split_top_match([element()], [element()]) -> none | {[element()], [element()]}.
 split_top_match([{'=', _} | Rhs], Lhs) -> {lists:reverse(Lhs), Rhs};
@@ -3729,6 +3828,25 @@ bind_pattern(Pat, T, Env) ->
         [{var, _, V}] -> T === any ? Env : Env#{V => T};
         [{group, {'(', _}, Inside, _}] -> bind_pattern(Inside, T, Env);
         [{group, {'[', _}, Inside, _}] when T === string -> bind_str_list_pat(Inside, Env);
+        [{group, {'[', _}, Inside, _}] ->
+            case T of
+                {list, ET} -> bind_typed_list_pat(Inside, ET, T, Env);
+                _ -> Env
+            end;
+        [{group, {'{', _}, Inside, _}] ->
+            case T of
+                {tuple, Ts} ->
+                    Pats = commas(Inside, []),
+                    length(Pats) === length(Ts) ? lists:foldl(fun({P, ET}, E) -> bind_pattern(P, ET, E) end, Env, lists:zip(Pats, Ts)) : Env;
+                _ -> Env
+            end;
+        [{'#', _}, {group, {'{', _}, Inside, _}] when T === json ->
+            lists:foldl(fun(F, E) ->
+                case lists:splitwith(fun(El) -> element(1, El) !== ':=' end, F) of
+                    {_, [_ | V]} -> bind_pattern(V, json, E);
+                    _ -> E
+                end
+            end, Env, commas(Inside, []));
         Es ->
             case split_top_match(Es, []) of
                 {L, R} ->
@@ -3745,12 +3863,16 @@ bind_pattern(Pat, T, Env) ->
 
 -spec bind_str_list_pat([element()], #{atom() => static_type()}) -> #{atom() => static_type()}.
 bind_str_list_pat(Inside, Env) ->
+    bind_typed_list_pat(Inside, string, string, Env).
+
+-spec bind_typed_list_pat([element()], static_type(), static_type(), #{atom() => static_type()}) -> #{atom() => static_type()}.
+bind_typed_list_pat(Inside, ElemT, TailT, Env) ->
     case lists:splitwith(fun(E) -> element(1, E) !== '|' end, Inside) of
         {Heads, [_ | Tail]} ->
-            Env1 = lists:foldl(fun(H, E) -> bind_pattern(H, string, E) end, Env, commas(Heads, [])),
-            bind_pattern(Tail, string, Env1);
+            Env1 = lists:foldl(fun(H, E) -> bind_pattern(H, ElemT, E) end, Env, commas(Heads, [])),
+            bind_pattern(Tail, TailT, Env1);
         {Heads, []} ->
-            lists:foldl(fun(H, E) -> bind_pattern(H, string, E) end, Env, commas(Heads, []))
+            lists:foldl(fun(H, E) -> bind_pattern(H, ElemT, E) end, Env, commas(Heads, []))
     end.
 
 -spec pattern_type([element()], static_type()) -> static_type().
@@ -3815,7 +3937,7 @@ infer_expr(Es, S = #{env := Env, specs := Specs}) ->
             case split_top_concat(Es) of
                 [_ | [_ | _]] = Parts ->
                     Ts = [infer_expr(P, S) || P <- Parts],
-                    lists:member(string, Ts) andalso not lists:member(list, Ts) ? string : any;
+                    lists:member(string, Ts) andalso not lists:any(fun is_list_type/1, Ts) ? string : any;
                 _ -> infer_simple_expr(strip(Es), S, Env, Specs)
             end
     end.
@@ -3870,6 +3992,12 @@ infer_method_chain(Es, S) ->
         [{group, {'(', _}, Args, _}, {atom, _, F}, {'.', _} | RevRec] when RevRec !== [] ->
             RecT = infer_expr(lists:reverse(RevRec), S),
             method_return_type(F, count(Args), RecT);
+        [K, {'.', _}, {'?', _} | RevRec] when RevRec !== [] ->
+            key(K) !== none andalso infer_expr(lists:reverse(RevRec), S) === json ? json : any;
+        [K, {'.', _} | RevRec] when RevRec !== [] ->
+            key(K) !== none andalso infer_expr(lists:reverse(RevRec), S) === json ? json : any;
+        [{group, {'{', _}, _, _}, {'#', _} | RevRec] when RevRec !== [] ->
+            infer_expr(lists:reverse(RevRec), S) === json ? json : map;
         _ -> any
     end.
 
@@ -3996,7 +4124,13 @@ inside(Es, S) -> walk(Es, true, [], S).
 -spec operand([element()], state()) -> none | {code(), [element()], state()}.
 operand(Es, S) ->
     case base(Es, S) of
-        {Code, Rest, S1} -> after_it(Code, plain, Rest, S1);
+        {Code, Rest, S1} ->
+            Consumed = lists:sublist(Es, length(Es) - length(Rest)),
+            RecT = case strip(Consumed) of
+                [{atom, _, F}] -> {fun_ref, F};
+                _ -> infer_expr(Consumed, S)
+            end,
+            after_it(Code, plain, RecT, Rest, S1);
         none -> none
     end.
 
@@ -4125,7 +4259,7 @@ try_str_concat(FirstEs, FirstCode, Rest0, SOrig, S1) ->
     case collect_concat_chain([{FirstEs, FirstCode}], Rest0, S1) of
         {ok, Chain, FinalRest, SFinal} ->
             Types = [infer_expr(E, SOrig) || {E, _} <- Chain],
-            case lists:member(string, Types) andalso not lists:member(list, Types) of
+            case lists:member(string, Types) andalso not lists:any(fun is_list_type/1, Types) of
                 true ->
                     Segs = lists:append([concat_seg(E, C) || {E, C} <- Chain]),
                     BinCode = case Segs of
@@ -4311,50 +4445,66 @@ take_raw_strings(Es, Acc) ->
     end.
 
 %% Kind: plain, sugar, or one that is a sugar too: {field, Key, Map}, or a chain of each/5.
--spec after_it(code(), plain | sugar | {field, Key :: code(), Map :: code()} | chain(), [element()], state()) -> {code(), [element()], state()}.
-after_it(Code, Kind, Es, S = #{params := Params}) ->
+-spec after_it(code(), plain | sugar | {field, Key :: code(), Map :: code()} | chain(), static_type(), [element()], state()) -> {code(), [element()], state()}.
+after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
     {Space, T} = lists:splitwith(fun is_space/1, Es),
     Value = [Code | [text(E) || E <- Space]],
     %% A call can not be followed by these without parentheses.
     Whole = if Kind === plain -> Value; true -> ["(", Code, ")" | [text(E) || E <- Space]] end,
+    IsJson = RecT === json,
     case T of
         [{'.', _}, {atom, _, M}, {':', _}, {atom, _, F}, {group, {'(', _}, Args, _} | T1] ->
-            {Call, S1} = explicit(M, F, Value, Args, S), after_it(Call, sugar, T1, S1);
+            {Call, S1} = explicit(M, F, Value, Args, S), after_it(Call, sugar, any, T1, S1);
         [{'.', _}, {atom, _, F} = At, {group, {'(', _}, Args, _} | T1] ->
+            NextT = method_return_type(F, count(Args), RecT),
             case each(F, Kind, Value, Args, S) of
-                none -> {Call, S1} = straight(F, Kind, Value, Args, place(At), S), after_it(Call, sugar, T1, S1);
-                {Chain, S1} -> {All, S2} = comprehension(Chain, S1), after_it(All, Chain, T1, S2)
+                none -> {Call, S1} = straight(F, Kind, Value, Args, place(At), S), after_it(Call, sugar, NextT, T1, S1);
+                {Chain, S1} -> {All, S2} = comprehension(Chain, S1), after_it(All, Chain, NextT, T1, S2)
             end;
         [{'.', _}, K | T1] ->
-            case key(K) of none -> {Code, Es, S}; Key -> after_it(["map_get(", Key, ", ", Value, ")"], {field, Key, Value}, T1, S) end;
+            case key_for(K, IsJson) of none -> {Code, Es, S}; Key -> after_it(["map_get(", Key, ", ", Value, ")"], {field, Key, Value}, IsJson ? json : any, T1, S) end;
         [{'?', _}, {'.', _}, K | T1] ->
-            case {key(K), T1} of
+            case {key_for(K, IsJson), T1} of
                 {none, _} -> {Code, Es, S};
                 {_, [{group, {'(', _}, _, _} | _]} -> fail(place(K), "?. is for fields: a function needs a value", []);
-                {Key, _} -> after_it(["'~get'(", Key, ", ", Value, ")"], sugar, T1, use(get, S))
+                {Key, _} -> after_it(["'~get'(", Key, ", ", Value, ")"], sugar, IsJson ? json : any, T1, use(get, S))
             end;
         [{'?', _} = Q, {'?', _}, {var, _, X} | _] when Params !== [] ->
             X in Params ? {Code, Es, S} : default(Kind, Value, place(Q), tl(tl(T)), S);
         [{'?', _} = Q, {'?', _} | T1] -> default(Kind, Value, place(Q), T1, S);
-        [{group, {'(', _}, _, _} = G | T1] -> {Args, S1} = group(G, S), after_it([Whole, Args], plain, T1, S1);
+        [{group, {'(', _}, Args, _} = G | T1] ->
+            NextT = case RecT of
+                {fun_ref, F} -> case maps:find({F, count(Args)}, Specs) of {ok, {_, Ret}} -> Ret; error -> any end;
+                _ -> any
+            end,
+            {ArgsCode, S1} = group(G, S), after_it([Whole, ArgsCode], plain, NextT, T1, S1);
         [{'#', _} = H | T0] ->
             {Name, T1} = lists:splitwith(E -> not is_group(E, '{') andalso (is_space(E) orelse element(1, E) in ['?', atom, var, ':']), T0),
             case T1 of
-                [{group, {'{', _}, Inside, _} = G | T2] ->
-                    case changes(Inside) of
-                        true -> {Code1, S1} = change(Value, skip(Name) === [] ? "#" : [text(H), [text(E) || E <- Name]], G, S), after_it(Code1, sugar, T2, S1);
-                        false -> {Fields, T3, S1} = record(T, S), after_it([Whole, Fields], plain, T3, S1)
+                [{group, {'{', _} = Open, Inside, Close} | T2] ->
+                    IsJsonMap = IsJson andalso skip(Name) === [],
+                    Inside1 = IsJsonMap ? rewrite_json_map_update(Inside) : Inside,
+                    G1 = {group, Open, Inside1, Close},
+                    NextT = IsJsonMap ? json : any,
+                    case changes(Inside1) of
+                        true -> {Code1, S1} = change(Value, skip(Name) === [] ? "#" : [text(H), [text(E) || E <- Name]], G1, S), after_it(Code1, sugar, NextT, T2, S1);
+                        false -> {Fields, T3, S1} = record([H | Name] ++ [G1 | T2], S), after_it([Whole, Fields], plain, NextT, T3, S1)
                     end;
-                _ -> {Fields, T3, S1} = record(T, S), after_it([Whole, Fields], plain, T3, S1)
+                _ -> {Fields, T3, S1} = record(T, S), after_it([Whole, Fields], plain, any, T3, S1)
             end;
         [{':', _} | T1] ->
             {Space1, T2} = lists:splitwith(fun is_space/1, T1),
             case base(T2, S) of
-                {Name, T3, S1} -> after_it([Whole, ":", [text(E) || E <- Space1], Name], plain, T3, S1);
+                {Name, T3, S1} -> after_it([Whole, ":", [text(E) || E <- Space1], Name], plain, any, T3, S1);
                 none -> {[Whole], T, S}
             end;
         _ -> {Code, Es, S}
     end.
+
+-spec key_for(element(), boolean()) -> none | code().
+key_for({atom, _, A}, true) -> ["<<", io_lib:write_string(atom_to_list(A)), "/utf8>>"];
+key_for({Word, _}, true) -> erl_scan:reserved_word(Word) ? ["<<", io_lib:write_string(atom_to_list(Word)), "/utf8>>"] : none;
+key_for(K, _) -> key(K).
 
 %% -------------------------------------------------------------------
 %% Map#{n += 1, address.city := X}
@@ -5327,8 +5477,10 @@ sources([]) -> [].
 qualifiers([], Q, Acc, S) -> {Acc.reverse(), Q, S};
 qualifiers([{source, At, Pattern, From} | T], Q, Acc, S) ->
     (skip(Pattern) !== [] andalso skip(From) !== []) orelse fail(At, "from needs its in: from X in List", []),
-    IsStrSource = infer_expr(From, S) === string andalso split_pair(Pattern) === none andalso
+    FromT = infer_expr(From, S),
+    IsStrSource = FromT === string andalso split_pair(Pattern) === none andalso
         case strip(Pattern) of [G0] -> not is_group(G0, '<<'); _ -> true end,
+    ElemT = case FromT of {list, ET} -> ET; _ -> any end,
     {Code, Arrow, ExtraQual, S1} = case IsStrSource of
         true ->
             {Pre, Rest0} = lists:splitwith(fun is_space/1, Pattern),
@@ -5346,12 +5498,14 @@ qualifiers([{source, At, Pattern, From} | T], Q, Acc, S) ->
                      [[PCode, " <- [<<", CpVar, "/utf8>>]"]], Sb#{env := Env1}}
             end;
         false ->
-            {C0, Sa} = case split_pair(Pattern) of
-                {K, V} -> {P1, Sx} = walk(K, S), {P2, Sy} = walk(V, Sx), {[P1, ":=", P2], Sy};
-                none -> walk(Pattern, S)
+            {Pat1, _, S0} = rewrite_pat(Pattern, ElemT, S),
+            {C0, Sa} = case split_pair(Pat1) of
+                {K, V} -> {P1, Sx} = walk(K, S0), {P2, Sy} = walk(V, Sx), {[P1, ":=", P2], Sy};
+                none -> walk(Pat1, S0)
             end,
-            Arr = case strip(Pattern) of [G] -> is_group(G, '<<') ? "<=" : "<-"; _ -> "<-" end,
-            {C0, Arr, [], Sa}
+            Arr = case strip(Pat1) of [G] -> is_group(G, '<<') ? "<=" : "<-"; _ -> "<-" end,
+            Env1 = bind_pattern(Pattern, ElemT, map_get(env, Sa)),
+            {C0, Arr, [], Sa#{env := Env1}}
     end,
     {Code1, S2} = case {strip(From), S1} of
         {[{atom, _, ets}, {group, {'(', _}, Tab, _}], #{functions := Fs}} when not is_map_key({ets, 1}, Fs) ->

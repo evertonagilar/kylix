@@ -110,6 +110,7 @@ Rua    = Pessoa?.endereco?.rua ?? "?"   %% nem o endereço precisa existir
 ```
 
 - **`.campo`** exige que a chave exista. Sem ela, o erro é `{badkey, campo}`. É aceito em guardas.
+- **Resolução estática de chaves JSON (`#152`):** quando o valor é estaticamente tipado como objeto JSON (`json()`, `json:decode_value()`, alias para `#{string() => ...}` ou elemento de `[json()]` em `-spec`, padrões ou `from ... in`), propriedades sem aspas (`Node.metadata.name`, `Node?.metadata?.name`, `Node#{metadata.name := V}` e `#{metadata.name := N} = Node`) são resolvidas em tempo de compilação como chaves binárias UTF-8 (`<<"metadata"/utf8>>`), sem busca dinâmica nem conversão de dados. Em mapas comuns, sem tipo ou em uniões ambíguas (`json() | map()`), o comportamento padrão de chave átomo é mantido; para acessar explicitamente uma chave átomo em um objeto JSON, use `maps:get(chave, Valor)`.
 - **`?.campo`** dá `undefined` se a chave faltar, ou se o que vem antes for `undefined` ou `null`. Se o que vem antes não for um mapa, continua sendo um erro.
 - **`A ?? B`** dá `B` quando `A` é `undefined`, `null` ou um campo que falta. `null` conta porque é assim que o JSON escreve a ausência.
 - **`??` une só os dois valores ao lado dele:** `P.frete ?? 0 + 10` é `(P.frete ?? 0) + 10`.
