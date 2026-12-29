@@ -5556,7 +5556,7 @@ methods(_, _) -> [].
 %% lines. In one line, V goes to the front, as anyone would write it.
 %% -------------------------------------------------------------------
 
--define(WORDS, [from, in, where, 'let', orderby, groupby, limit, offset, select]).
+-define(WORDS, [from, in, where, 'let', orderby, groupby, limit, offset, select, by]).
 
 %% Two values together mean nothing in Erlang.
 -spec query([element()]) -> boolean().
@@ -5578,28 +5578,50 @@ query(Kind, {group, Open, Inside, _}, S0) ->
     {Space, [_ | T]} = lists:splitwith(fun is_space/1, Inside),
     Clauses = sources(clauses(T, from, place(hd(skip(Inside))), [], false)),
     Lines = lines([text(E) || E <- Inside]),
-    {Parts, Q, S2} = qualifiers(Clauses, #{order => none, group => none, take => none, select => none}, [], S0),
-    #{order := Order, group := Group, take := Take, select := Select} = Q,
-    {SelectAt, Selected} = case Select of none -> fail(At, "the query has no select", []); _ -> Select end,
+    {Parts, Q, S2} = qualifiers(Clauses, #{order => none, group => none, take => none, select => none, by => none, distinct => false}, [], S0),
+    #{order := Order, group := Group, take := Take, select := Select, by := By, distinct := Distinct} = Q,
+    Kind !== map andalso By !== none andalso fail(element(1, By), "by makes a map: #{from ... by ...}", []),
+    Group !== none andalso By !== none andalso fail(element(1, By), "cannot combine groupby and by", []),
+    {SelectAt, Selected} = case {Select, By} of
+        {none, none} -> fail(At, "the query has no select", []);
+        {none, {ByAt, _}} ->
+            case [P || {source, _, P, _} <- Clauses] of
+                [SinglePat] ->
+                    case strip(SinglePat) of
+                        [{var, _, _} = VarTok] -> {ByAt, [VarTok]};
+                        _ -> fail(ByAt, "by without select requires a simple variable in from, or add select", [])
+                    end;
+                _ -> fail(ByAt, "by without select requires a single from source, or add select", [])
+            end;
+        {Sel, _} -> Sel
+    end,
     Kind !== map andalso Group !== none andalso fail(At, "groupby makes a map: #{from ... groupby ... select ...}", []),
     Kind === binary andalso Group !== none andalso fail(At, "groupby makes a map", []),
-    {Give, S20} = Order === none andalso Take !== none ? variable(S2) : {"", S2},
+    {Give, S20} = Order === none andalso not Distinct andalso Take !== none ? variable(S2) : {"", S2},
     {Wrap, S3} = lists:foldl(fun
         ({_, none}, Acc) -> Acc;
+        ({distinct, false}, Acc) -> Acc;
+        ({distinct, true}, {W, X}) -> {["'~distinct'(" | W], use(distinct, X)};
         ({group, _}, {W, X}) -> {["'~group'(" | W], use(group, X)};
         ({order, {_, Dirs}}, {W, X}) -> {["'~order'(", case lists:usort(Dirs) of [D] -> D; _ -> ["[", lists:join(", ", Dirs), "]"] end, ", " | W], use(order, X)};
-        ({take, {Offset, Limit}}, {W, X}) when Order === none, Limit !== "infinity" ->
+        ({take, {Offset, Limit}}, {W, X}) when Order === none, not Distinct, Limit !== "infinity" ->
             {["'~limit'(", Offset, ", ", Limit, ", fun(", Give, ") -> " | W], use(limit, use(take, X))};
         ({take, {Offset, Limit}}, {W, X}) -> {["'~take'(", Offset, ", ", Limit, ", " | W], use(take, X)}
-    end, {"", S20}, [{order, Order}, {take, Take}, {group, Group}]),
-    %% With no order, the limit ends the search.
-    Ends = Order === none andalso is_tuple(Take) andalso element(2, Take) !== "infinity",
-    Closing = [[")" || Order !== none], [Ends ? " end)" : ")" || Take !== none], [")" || Group !== none]],
+    end, {"", S20}, [{order, Order}, {distinct, Distinct}, {take, Take}, {group, Group}]),
+    %% With no order or distinct, the limit ends the search.
+    Ends = Order === none andalso not Distinct andalso is_tuple(Take) andalso element(2, Take) !== "infinity",
+    Closing = [[")" || Order !== none], [")" || Distinct], [Ends ? " end)" : ")" || Take !== none], [")" || Group !== none]],
     Item = fun(V) -> (Ends ? [Give, "(", item(Order, Group, V), ")"] : item(Order, Group, V)) end,
     Short = Lines === 0 andalso Wrap === "",
     Pre = [text(E) || E <- Space],
     Quals = lists:join(",", Parts),
-    case split_pair(Selected) of
+    PairOrNone = case By of
+        {_, ByEs} ->
+            split_pair(Selected) !== none andalso fail(SelectAt, "cannot combine select Key => Value with by", []),
+            {ByEs, Selected};
+        none -> split_pair(Selected)
+    end,
+    case PairOrNone of
         {Key, Value} when Kind === map, Group === none ->
             (skip(Key) !== [] andalso skip(Value) !== []) orelse fail(SelectAt, "select Key => Value needs both key and value", []),
             {K, Sa} = inside(Key, S3), {V, Sb} = inside(Value, Sa),
@@ -5660,11 +5682,22 @@ item(Order, Group, V) ->
 %% [{Word, Place, Elements}]. A word is one of the query only after a value: P.select and {select, 1} are not.
 -spec clauses([element()], Word :: atom(), place(), Acc :: [element()], Ended :: boolean()) -> [part()].
 clauses([E | T], Word, At, Acc, Ended) ->
-    Name = case E of {atom, _, A} -> A; {'let', _} -> 'let'; _ -> none end,
-    IsWord = Name !== in orelse Word === from orelse Word === in,
-    case Ended andalso IsWord andalso lists:member(Name, ?WORDS) of
-        true -> [{Word, At, Acc.reverse()} | clauses(T, Name, place(E), [], false)];
-        false -> clauses(T, Word, At, [E | Acc], is_space(E) ? Ended : ends(E))
+    TwoWord = case {Ended, E} of
+        {true, {atom, _, order}} ->
+            case skip(T) of [{atom, _, by} | Rest] -> {orderby, Rest}; _ -> none end;
+        {true, {atom, _, group}} ->
+            case skip(T) of [{atom, _, by} | Rest] -> {groupby, Rest}; _ -> none end;
+        _ -> none
+    end,
+    case TwoWord of
+        {W2, Rest2} -> [{Word, At, Acc.reverse()} | clauses(Rest2, W2, place(E), [], false)];
+        none ->
+            Name = case E of {atom, _, A} -> A; {'let', _} -> 'let'; _ -> none end,
+            IsWord = Name !== in orelse Word === from orelse Word === in,
+            case Ended andalso IsWord andalso lists:member(Name, ?WORDS) of
+                true -> [{Word, At, Acc.reverse()} | clauses(T, Name, place(E), [], false)];
+                false -> clauses(T, Word, At, [E | Acc], is_space(E) ? Ended : ends(E))
+            end
     end;
 clauses([], Word, At, Acc, _) -> [{Word, At, Acc.reverse()}].
 
@@ -5780,8 +5813,22 @@ qualifiers([{Word, At, Es} | T], Q = #{take := Take}, Acc, S) when Word in [limi
     end,
     [Last | Acc1] = Acc,
     qualifiers(T, Q#{take := Take1}, [[Last | [text(E) || E <- Es, is_space(E)]] | Acc1], S1);
-qualifiers([{select, At, Es}], Q, Acc, S) -> something(Es, select, At), qualifiers([], Q#{select := {At, Es}}, Acc, S);
-qualifiers([{select, _, _}, {_, At, _} | _], _, _, _) -> fail(At, "select is the last part of a query", []).
+qualifiers([{select, At, Es} | T], Q, Acc, S) ->
+    once(select, select, At, Q),
+    something(Es, select, At),
+    T === [] orelse (length(T) === 1 andalso element(1, hd(T)) === by) orelse fail(element(2, hd(T)), "select is the last part of a query", []),
+    {IsDistinct, SelEs} = case skip(Es) of
+        [{atom, _, distinct}, {white_space, _, _} | Rest] ->
+            skip(Rest) !== [] orelse fail(At, "select distinct needs an expression", []),
+            {true, Rest};
+        _ -> {false, Es}
+    end,
+    qualifiers(T, Q#{select := {At, SelEs}, distinct := IsDistinct}, Acc, S);
+qualifiers([{by, At, Es}], Q, Acc, S) ->
+    once(by, by, At, Q),
+    something(Es, by, At),
+    qualifiers([], Q#{by := {At, Es}}, Acc, S);
+qualifiers([{by, _, _}, {_, At, _} | _], _, _, _) -> fail(At, "by is the last part of a query", []).
 
 -spec something([element()], Word :: atom(), place()) -> true.
 something(Es, Word, At) -> skip(Es) !== [] orelse fail(At, "there is nothing after ~s", [Word]).
@@ -6219,6 +6266,10 @@ helper(group) ->
     "'~group'(L) -> '~group'(lists:reverse(L), #{}).\n"
     "'~group'([{K, V} | T], M) -> case M of #{K := Vs} -> '~group'(T, M#{K := [V | Vs]}); _ -> '~group'(T, M#{K => [V]}) end;\n"
     "'~group'([], M) -> M.\n";
+helper(distinct) ->
+    "'~distinct'(L) -> '~distinct'(L, #{}, []).\n"
+    "'~distinct'([H | T], Seen, Acc) -> case Seen of #{H := _} -> '~distinct'(T, Seen, Acc); _ -> '~distinct'(T, Seen#{H => []}, [H | Acc]) end;\n"
+    "'~distinct'([], _, Acc) -> lists:reverse(Acc).\n";
 helper(best) ->
     "'~best'([V | T], F, Op) -> '~best'(T, F, Op, F(V), V);\n"
     "'~best'([], _, _) -> undefined.\n"

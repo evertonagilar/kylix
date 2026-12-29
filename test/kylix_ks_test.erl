@@ -258,6 +258,14 @@ values() -> [
     {"begin put(c154, []), A = #{x => 1}, R = #{x => begin put(c154, [first | get(c154)]), 0 end, A, x => begin put(c154, [last | get(c154)]), 2 end}, {R, lists:reverse(get(c154))} end",
         {#{x => 2}, [first, last]}},
     {"begin NotMap = 42, #{NotMap[]} end", {badmap, 42}},
+    %% Kylix Query Stage 1 (#155): order by, group by, by indexing, select distinct
+    {"#{from P in People by P.name}", #{<<"a">> => #{name => <<"a">>, age => 2}, <<"b">> => #{name => <<"b">>, age => 2}, <<"c">> => #{name => <<"c">>, age => 3}, <<"d">> => #{name => <<"d">>, age => 1}}},
+    {"#{from P in People select P.age by P.name}", #{<<"a">> => 2, <<"b">> => 2, <<"c">> => 3, <<"d">> => 1}},
+    {"#{from P in People where P.age >= 2 select P.name by P.age}", #{2 => <<"b">>, 3 => <<"c">>}},
+    {"[from P in People order by P.age desc, P.name asc select P.name]", [<<"c">>, <<"a">>, <<"b">>, <<"d">>]},
+    {"#{from P in People group by P.age select P.name}", #{1 => [<<"d">>], 2 => [<<"a">>, <<"b">>], 3 => [<<"c">>]}},
+    {"[from X in [1, 1.0, 2, 1, 3, 2] select distinct X]", [1, 1.0, 2, 3]},
+    {"[from X in [1, 1, 2, 2, 3, 4] offset 1 limit 2 select distinct X]", [2, 3]},
     {"{<<\"a\" \"b\">>, <<\"a\"\n \"é\"/utf8>>, <<1, \"x\" \"y\", 2>>}", {<<"ab">>, <<"aé"/utf8>>, <<1, "xy", 2>>}},
     %% What is not a sugar
     {"{\"~f{{a}}\", $~, '~f\"', \"{{a}}\", ~b\"\\\"~f\", ~B\"\\\", ~S(~h|), \"User.name\"} % ~f\" User.name", {<<"~f{{a}}">>, $~, '~f"', <<"{{a}}">>, <<"\"~f">>, <<"\\">>, "~h|", <<"User.name">>}},
