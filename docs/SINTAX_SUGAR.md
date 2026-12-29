@@ -396,12 +396,22 @@ Uma consulta é uma compreensão escrita na ordem em que se lê: de onde vêm os
 | `offset N`, `limit N` | Pula os primeiros, e quantos ficam |
 | `select Valor` | O que sai. É sempre a última parte |
 
-O delimitador diz o que a consulta produz:
+O delimitador e o `select` dizem o que a consulta produz:
 
 ```erlang
 #{from K => V in Mapa where V > 0 select K => V * 2}              %% um mapa
+#{from Node in Nodes select Node."metadata"."name"}               %% um conjunto (sets v2: #{Chave => []})
 #{from P in Pedidos groupby P.categoria select P.total}           %% #{livros => [80, 45], ...}
 <<from <<C>> in Texto where C != $\s select <<C>>>>               %% um binário
+```
+
+Em `#{from ...}`, `select Chave => Valor` gera uma *map comprehension* nativa (em chaves repetidas, prevalece o último valor produzido) e `select Valor` gera um conjunto na representação `sets` v2 (`#{Valor => [] || ...}`), eliminando duplicatas. Com padrões por caminho:
+
+```erlang
+Capacity = #{
+    from #{"metadata"."name" := Name, "status"."capacity" := All} in Nodes
+    select Name => All
+}.
 ```
 
 Uma consulta simples vira a compreensão que você escreveria à mão, com o mesmo custo. `orderby` e `groupby` trabalham sobre a lista já pronta. Um `limit` sem `orderby` para a busca quando já tem o que precisa: os 10 primeiros de 100 mil saem em 1 µs.

@@ -5196,7 +5196,7 @@ query(Inside) ->
         [{atom, _, from}, {white_space, _, _} | T] ->
             case skip(T) of
                 [{O, _} | _] -> O === '#';
-                [{K, _, _} | _] -> K === var orelse K === atom orelse K === integer;
+                [{K, _, _} | _] -> K in [var, atom, integer, float, char, string];
                 [{group, {O, _}, _, _} | _] -> O !== '(';
                 _ -> false
             end;
@@ -5232,6 +5232,7 @@ query(Kind, {group, Open, Inside, _}, S0) ->
     Quals = lists:join(",", Parts),
     case split_pair(Selected) of
         {Key, Value} when Kind === map, Group === none ->
+            (skip(Key) !== [] andalso skip(Value) !== []) orelse fail(SelectAt, "select Key => Value needs both key and value", []),
             {K, Sa} = inside(Key, S3), {V, Sb} = inside(Value, Sa),
             case Short of
                 true -> {["#{", string:trim(str(K)), " => ", string:trim(str(V)), " || ", Pre, Quals, "}"], Sb};
@@ -5244,8 +5245,25 @@ query(Kind, {group, Open, Inside, _}, S0) ->
                     end
             end;
         {_, _} -> fail(SelectAt, "only #{from ...} without groupby selects Key => Value", []);
-        none when Kind === map, Group === none -> fail(SelectAt, "a map needs select Key => Value, or a groupby", []);
+        none when Kind === map, Group === none ->
+            skip(Selected) !== [] orelse fail(SelectAt, "select needs an expression", []),
+            {V, Sa} = inside(Selected, S3),
+            Plain = string:trim(str(V)),
+            case Short of
+                true -> {["#{", Plain, " => [] || ", Pre, Quals, "}"], Sa};
+                false ->
+                    {V1, Sb} = variable(Sa),
+                    Last = [", ", V1, " <- [", V, "]"],
+                    case Wrap of
+                        "" -> {["#{", V1, " => [] || ", Pre, Quals, Last, "}"], Sb};
+                        _ ->
+                            {V2, Sc} = variable(Sb),
+                            List = [Wrap, "[", Item(V1), " || ", Pre, Quals, Last, "]", Closing],
+                            {["#{", V2, " => [] || ", V2, " <- ", List, "}"], Sc}
+                    end
+            end;
         none ->
+            skip(Selected) !== [] orelse fail(SelectAt, "select needs an expression", []),
             {V, Sa} = inside(Selected, S3),
             Plain = string:trim(str(V)),
             Bits = Kind === binary andalso Wrap === "",
