@@ -105,6 +105,17 @@ values() -> [
     {"begin {ok, L} = kylix_stream:to_list([lazy from X in [1, 2, 3, 4] let Y = X * X where Y > 4 select Y]), L end", [9, 16]},
     {"begin P = \"/tmp/kylix_lazy_178.txt\", ok = file:write_file(P, \"ok 1\\nERROR a\\nok 2\\nERROR b\\n\"), {ok, L} = kylix_stream:to_list(lazy from Line in file:lines(P) where Line.contains(\"ERROR\") select Line), file:delete(P), L end", [<<"ERROR a">>, <<"ERROR b">>]},
     {"{for, yield, lazy}", {for, yield, lazy}},
+    %% Simplified binary construction & binary query projections (#179)
+    {"binary {}", <<>>},
+    {"binary { \"hi\", $\s, 65, [66, <<\"!\">>] }", <<"hi AB!">>},
+    {"binary { from C in \"ab\\tc\".bytes() select C === $\\t ? \"^I\" : <<C>> }", <<"ab^Ic">>},
+    {"binary { from C in <<>>.bytes() select <<C>> }", <<>>},
+    {"binary { from X in [65, \"bc\", [68, <<\"ef\">>]] select X }", <<"AbcDef">>},
+    {"\"AB\".bytes()", [65, 66]},
+    {"binary { 256 }", error},
+    {"binary { -1 }", error},
+    {"binary { atom }", error},
+    {"byte_size(binary { from C in binary:copy(<<\"x\">>, 10000).bytes() select <<(C - 32)>> })", 10000},
     %% Functions
     {"lists:map(X -> X * 2, [1, 2])", [2, 4]}, {"lists:foldl((X, Acc) -> X + Acc, 0, [1, 2])", 3}, {"lists:map({K, V} -> {V, K}, [{a, 1}])", [{1, a}]}, {"(() -> 7)()", 7},
     {"(X -> Y -> X + Y)", function}, {"((X -> Y -> X + Y)(1))(2)", 3}, {"(#{f => X -> X + 1}.f)(1)", 2}, {"[X -> X, 2].size()", 2},

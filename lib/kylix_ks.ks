@@ -4865,6 +4865,7 @@ infer_simple_expr(Stripped, S, Env, Specs) ->
         [{float, _, _}] -> float;
         [{atom, _, B}] when is_boolean(B) -> boolean;
         [{atom, _, _}] -> atom;
+        [{atom, _, binary}, {group, {'{', _}, _, _}] -> binary;
         [{group, {'<<', _}, _, _}] -> binary;
         [{group, {'[', _}, _, _}] -> list;
         [{group, {'{', _}, _, _}] -> tuple;
@@ -4905,7 +4906,7 @@ method_return_type(F, _, string) when F in [trim, replace, reverse, take, drop] 
 method_return_type(F, _, _) when F in [length, byte_size, grapheme_length, count, to_integer] -> integer;
 method_return_type(to_float, 0, _) -> float;
 method_return_type(F, _, _) when F in [is_empty, is_blank, contains, starts_with, ends_with, equals_ignore_case, matches] -> boolean;
-method_return_type(F, _, _) when F in [split, lines, words, chars, code_points, graphemes, to_charlist] -> list;
+method_return_type(F, _, _) when F in [split, lines, words, chars, code_points, graphemes, to_charlist, bytes] -> list;
 method_return_type(F, _, RecT) when F in [select, exclude, with, without, merge, put, remove] -> RecT === json ? json : map;
 method_return_type(_, _, _) -> any.
 
@@ -5095,6 +5096,13 @@ operand(Es, S) ->
     end.
 
 -spec base([element()], state()) -> none | {code(), [element()], state()}.
+base([{atom, _, binary} = BinTok | T], S) ->
+    case skip(T) of
+        [{group, {'{', _} = Open, Inside, _} | T1] ->
+            {Code, S1} = binary_block(place(Open), Inside, S),
+            {Code, T1, S1};
+        _ -> {text(BinTok), T, S}
+    end;
 base([{atom, _, lazy} = Lazy | T], S) ->
     case query(T) of
         true ->
@@ -5425,6 +5433,83 @@ group({group, Open, Inside, Close} = G, S) ->
         {O, _} ->
             {Code, S1} = O in ['(', '[', '{'] ? inside(Inside, S) : walk(Inside, S),
             {[text(Open), Code, text(Close)], S1}
+    end.
+
+%% -------------------------------------------------------------------
+%% Simplified binary construction and binary query projections (#179):
+%%   binary { "a", 10, [<<"b">>, 67] }
+%%   binary { from C in P.bytes() select ... }
+%% -------------------------------------------------------------------
+
+-spec binary_block(place(), [element()], state()) -> {code(), state()}.
+binary_block(At, Inside, S) ->
+    case query(Inside) of
+        true ->
+            {Inside1, UsesFrag} = rewrite_binary_query(Inside, At),
+            S0 = UsesFrag ? use(bin_frag, S) : S,
+            query(binary, {group, token('<<', At), Inside1, token('>>', At)}, S0);
+        false ->
+            case skip(Inside) of
+                [] -> {"<<>>", S};
+                _ ->
+                    Frags = commas(Inside, []),
+                    {Parts, S1} = lists:mapfoldl(fun(F, Sx) ->
+                        {FC, Sy} = walk(F, Sx),
+                        {["('~bin_frag'(", FC, "))/binary"], use(bin_frag, Sy)}
+                    end, S, Frags),
+                    {["<<", lists:join(", ", Parts), ">>"], S1}
+            end
+    end.
+
+%% Rewrites `from Pat in Src.bytes()` -> `from <<Pat>> in Src` (zero intermediate list)
+%% and wraps `select Expr` as `select <<('~bin_frag'(Expr))/binary>>` (unless already <<...>>).
+-spec rewrite_binary_query([element()], place()) -> {[element()], boolean()}.
+rewrite_binary_query(Inside, At) ->
+    {Sp0, [From | Rest]} = lists:splitwith(fun is_space/1, Inside),
+    Clauses = clauses(Rest, from, place(From), [], false),
+    {Rewritten, UsesFrag} = rewrite_bq_clauses(Clauses, At, false),
+    {Sp0 ++ Rewritten, UsesFrag}.
+
+-spec rewrite_bq_clauses([{atom(), place(), [element()]}], place(), boolean()) -> {[element()], boolean()}.
+rewrite_bq_clauses([], _, Used) -> {[], Used};
+rewrite_bq_clauses([{from, At1, PatEs}, {in, At2, SrcEs} | Rest], TopAt, Used) ->
+    case strip_bytes_call(SrcEs) of
+        {ok, BaseSrc} ->
+            BinPat = case strip(PatEs) of
+                [{group, {'<<', _}, _, _}] -> PatEs;
+                _ -> [space(), {group, token('<<', At1), strip(PatEs), token('>>', At1)}, space()]
+            end,
+            {Rest1, Used1} = rewrite_bq_clauses(Rest, TopAt, Used),
+            {[token(from, At1) | BinPat] ++ [token(in, At2), space() | BaseSrc] ++ [space() | Rest1], Used1};
+        no ->
+            {Rest1, Used1} = rewrite_bq_clauses(Rest, TopAt, Used),
+            {[token(from, At1) | PatEs] ++ [token(in, At2) | SrcEs] ++ Rest1, Used1}
+    end;
+rewrite_bq_clauses([{select, At1, SelEs} | Rest], TopAt, Used) ->
+    {Sel1, Used1} = case strip(SelEs) of
+        [{group, {'<<', _}, _, _}] -> {SelEs, Used};
+        _ ->
+            Wrapped = [space(), {group, token('<<', At1),
+                [{group, token('(', At1),
+                    [{helper, erl_anno:set_text(str("'~bin_frag'"), erl_anno:new(At1)), bin_frag},
+                     {group, token('(', At1), strip(SelEs), token(')', At1)}],
+                    token(')', At1)},
+                 token('/', At1), token({atom, binary}, At1)],
+                token('>>', At1)}],
+            {Wrapped, true}
+    end,
+    {Rest1, Used2} = rewrite_bq_clauses(Rest, TopAt, Used1),
+    {[token(select, At1) | Sel1] ++ Rest1, Used2};
+rewrite_bq_clauses([{W, At1, Es} | Rest], TopAt, Used) ->
+    {Rest1, Used1} = rewrite_bq_clauses(Rest, TopAt, Used),
+    {[token(W, At1) | Es] ++ Rest1, Used1}.
+
+-spec strip_bytes_call([element()]) -> {ok, [element()]} | no.
+strip_bytes_call(SrcEs) ->
+    case lists:reverse(strip(SrcEs)) of
+        [{group, {'(', _}, Args, _}, {atom, _, bytes}, {'.', _} | RevBase] when RevBase !== [] ->
+            skip(Args) === [] ? {ok, lists:reverse(RevBase)} : no;
+        _ -> no
     end.
 
 %% -------------------------------------------------------------------
@@ -6859,6 +6944,7 @@ methods(normalize, 1) -> [{[binary], {kylix_string, normalize}}];
 methods(chars, 0) -> [{[binary], {kylix_string, chars}}];
 methods(code_points, 0) -> [{[binary], {kylix_string, code_points}}];
 methods(to_charlist, 0) -> [{[binary], {kylix_string, to_charlist}}];
+methods(bytes, 0) -> [{[binary], {binary, bin_to_list}}];
 methods(to_integer, 0) -> [{[binary], {kylix_string, to_integer}}, {[list], "list_to_integer(S)"}];
 methods(to_float, 0) -> [{[binary], {kylix_string, to_float}}, {[number], "float(S)"}];
 methods(to_binary, 0) -> [{[binary, number, atom, list], "'~f'(S)"}];
@@ -7834,6 +7920,11 @@ helper(drop) ->
 helper(subset) ->
     "'~subset'({K, _, I}, A) -> is_map_key(K, A) andalso '~subset'(maps:next(I), A);\n"
     "'~subset'(none, _) -> true.\n";
+helper(bin_frag) ->
+    "'~bin_frag'(B) when is_binary(B) -> B;\n"
+    "'~bin_frag'(C) when is_integer(C), C >= 0, C =< 255 -> <<C>>;\n"
+    "'~bin_frag'(L) when is_list(L) -> iolist_to_binary(L);\n"
+    "'~bin_frag'(Other) -> erlang:error({badbin, Other}).\n";
 helper(stream_src) ->
     "'~stream_src'([{Tag, _} | _] = P) when Tag =:= file; Tag =:= follow; Tag =:= list; Tag =:= every; Tag =:= tcp; Tag =:= merge; Tag =:= shared -> P;\n"
     "'~stream_src'([{Tag, _, _} | _] = P) when Tag =:= unfold; Tag =:= program; Tag =:= inbox -> P;\n"

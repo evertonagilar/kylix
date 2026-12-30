@@ -585,6 +585,25 @@ Erros = lazy from Line in file:lines(Path)
 
 ### Tabelas ETS
 
+### Construção e projeção binária: `binary { ... }` e `.bytes()` (`#179`)
+
+```erlang
+%% Montagem de fragmentos (binários, bytes 0..255 e iodata), em ordem esquerda -> direita
+Msg = binary { "GET ", Path, " HTTP/1.1\r\n", [<<"Host: ">>, Host, 13, 10] },
+
+%% Projeção sobre bytes de um binário (funde .bytes() diretamente em <<C>> <= P, sem lista intermediária)
+show(P, #how{Visible, Tabs}) ->
+    binary {
+        from C in P.bytes()
+        select C === $\t ? (Tabs ? "^I" : "\t") : Visible ? visible(C) : <<C>>
+    }.
+```
+
+- **Bytes vs pontos de código UTF-8:** `Bin.bytes()` opera sobre bytes (`0..255`); fora de `binary { ... }`, retorna `binary:bin_to_list(Bin)`. Para pontos de código UTF-8, use `.code_points()` ou `[from C in Texto select C]`.
+- **Fusão sem alocação intermediária:** `from C in P.bytes()` dentro de `binary { ... }` compila diretamente para o gerador binário nativo `<<C>> <= P` da BEAM.
+- **Tipos de fragmento aceitos:** `binary()`, inteiros `0..255` (como 1 byte) e listas `iodata()` (achatadas com `iolist_to_binary/1`). Inteiros fora de `0..255` ou outros termos lançam `{badbin, Valor}`.
+- **Compatibilidade:** a sintaxe de bits clássica `<<...>>` e `-proto` continuam intactos para controle em nível de bits.
+
 `ets(Tabela)` consulta uma tabela, sem trazê-la inteira para o processo:
 
 ```erlang
