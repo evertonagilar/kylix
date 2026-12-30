@@ -2996,7 +2996,8 @@ deep([{group, {O, _} = Open, Inside, Close} | T], Guard, Where) ->
     New = case query(Inside) of
         true ->
             deep_query_branches(Inside, Where1);
-        false when Where1 !== define, O !== '(', O !== '[', O !== '{', O !== '<<' -> level(defers(Inside, []), Guard orelse O === 'if', Where1);
+        false when Where1 !== define, O === 'maybe' -> level(defers(Inside, [], false), Guard, Where1);
+        false when Where1 !== define, O !== '(', O !== '[', O !== '{', O !== '<<' -> level(defers(Inside, [], true), Guard orelse O === 'if', Where1);
         false -> level(Inside, Guard, Where1)
     end,
     [{group, Open, New, Close} | deep(T, Guard, Where)];
@@ -3537,7 +3538,10 @@ constant_of(Es) ->
 %% defer Close, Rest is Defer@ = fun() -> Close end, try Rest after Defer@() end, so that the lines stay. Rest goes to
 %% the end of the body where it is: the one of a function, or of a clause of a case.
 -spec defers([element()], Acc :: [element()]) -> [element()].
-defers([{atom, _, defer} = E, Space | T] = Es, Acc) ->
+defers(Es, Acc) -> defers(Es, Acc, true).
+
+-spec defers([element()], Acc :: [element()], AllowMatchElse :: boolean()) -> [element()].
+defers([{atom, _, defer} = E, Space | T] = Es, Acc, AllowElse) ->
     Starts = case skip(Acc) of [] -> true; [{K, _} | _] -> K === ',' orelse K === '->'; _ -> false end,
     HasValue = case skip(T) of
         [{group, {O, _}, _, _} | _] -> O !== '(';
@@ -3549,31 +3553,123 @@ defers([{atom, _, defer} = E, Space | T] = Es, Acc) ->
         true ->
             {L, C} = At = place(E),
             {Close, After} = lists:splitwith(X -> element(1, X) not in [',', ';', dot, 'of', 'after'], T),
-            {Rest, Tail} = case After of [{',', _} | T1] -> body(T1, []); _ -> {[], []} end,
+            {Rest, Tail} = case After of [{',', _} | T1] -> body(T1, [], AllowElse); _ -> {[], []} end,
             {Spaces, Rest1} = lists:splitwith(fun is_space/1, Rest.reverse()),
             Rest1 !== [] orelse fail(At, "defer needs something after it: it is done when the rest ends", []),
             Var = {var, atom_join(["Defer@", integer_to_list(L), "@", integer_to_list(C)])},
             Fun = {group, token('fun', At), [none(At)] ++ tokens([space, '->'], At) ++ [Space | Close] ++ [space()], token('end', At)},
             Try = {group, token('try', At), lists:reverse(Rest1, tokens([space, 'after', space, Var], At) ++ [none(At), space()]), token('end', At)},
-            lists:reverse(Acc, tokens([Var, space, '='], At) ++ [space(), Fun, hd(After), space(), Try | Spaces.reverse()]) ++ defers(Tail, []);
-        false -> defers(tl(Es), [E | Acc])
+            lists:reverse(Acc, tokens([Var, space, '='], At) ++ [space(), Fun, hd(After), space(), Try | Spaces.reverse()]) ++ defers(Tail, [], AllowElse);
+        false -> defers(tl(Es), [E | Acc], AllowElse)
     end;
-defers([E | T], Acc) -> defers(T, [E | Acc]);
-defers([], Acc) -> Acc.reverse().
+defers([E | T] = Es, Acc, true) ->
+    Starts = case skip(Acc) of [] -> true; [{K, _} | _] -> K in [',', '->', ';', 'of', 'catch', 'after']; _ -> false end,
+    case Starts andalso not is_space(E) of
+        true ->
+            case try_match_else(Es) of
+                {ok, At, Pat, Expr, ElseClauses, AfterClause} ->
+                    {L, C} = At,
+                    {CaseNode, Tail} = case AfterClause of
+                        [{',', _} | T1] ->
+                            {Rest, Tail1} = body(T1, [], true),
+                            {SpacesRev, RestRev} = lists:splitwith(fun is_space/1, Rest.reverse()),
+                            Inside = [space()] ++ strip(Expr) ++ tokens([space, 'of', space], At)
+                                ++ strip(Pat) ++ tokens([space, '->', space], At) ++ lists:reverse(RestRev)
+                                ++ tokens([';', space], At) ++ ElseClauses ++ [space()],
+                            {[{group, token('case', At), Inside, token('end', At)}, space() | SpacesRev.reverse()], Tail1};
+                        _ ->
+                            Var = {var, atom_join(["Match@", integer_to_list(L), "@", integer_to_list(C)])},
+                            Inside = [space()] ++ strip(Expr) ++ tokens([space, 'of', space], At)
+                                ++ strip(Pat) ++ tokens([space, '=', space, Var, space, '->', space, Var, ';', space], At)
+                                ++ ElseClauses ++ [space()],
+                            {[{group, token('case', At), Inside, token('end', At)}, space()], AfterClause}
+                    end,
+                    lists:reverse(Acc, CaseNode) ++ defers(Tail, [], true);
+                no -> defers(T, [E | Acc], true)
+            end;
+        false -> defers(T, [E | Acc], true)
+    end;
+defers([E | T], Acc, AllowElse) -> defers(T, [E | Acc], AllowElse);
+defers([], Acc, _) -> Acc.reverse().
+
+%% Pat = Expr else ElsePat [when Guard] -> ElseBody   (or else { Clause1; Clause2 }) (#173).
+-spec try_match_else([element()]) -> no | {ok, place(), [element()], [element()], [element()], [element()]}.
+try_match_else(Es) ->
+    case split_at_stmt_else(Es, []) of
+        no -> no;
+        {BeforeElse, ElseTok, AfterElse} ->
+            case lists:splitwith(X -> element(1, X) !== '=', BeforeElse) of
+                {Pat, [{'=', _} | Expr]} ->
+                    case skip(Pat) !== [] andalso skip(Expr) !== [] of
+                        true ->
+                            At = place(ElseTok),
+                            {ElseClauses, AfterClause} = parse_match_else_clauses(AfterElse, At),
+                            {ok, At, Pat, Expr, ElseClauses, AfterClause};
+                        false -> no
+                    end;
+                _ -> no
+            end
+    end.
+
+-spec is_else_tok(element()) -> boolean().
+is_else_tok({'else', _}) -> true;
+is_else_tok({atom, _, 'else'}) -> true;
+is_else_tok(_) -> false.
+
+-spec split_at_stmt_else([element()], [element()]) -> no | {[element()], element(), [element()]}.
+split_at_stmt_else([], _) -> no;
+split_at_stmt_else([E | T], Acc) ->
+    case is_else_tok(E) of
+        true -> {Acc.reverse(), E, T};
+        false ->
+            case element(1, E) of
+                K when K in [',', ';', dot, 'of', 'after', 'catch', '->'] -> no;
+                _ -> split_at_stmt_else(T, [E | Acc])
+            end
+    end.
+
+-spec parse_match_else_clauses([element()], place()) -> {[element()], [element()]}.
+parse_match_else_clauses(AfterElse, At) ->
+    IsBlock = case skip(AfterElse) of
+        [{group, {'{', _}, _, {'}', _}} | Rest0] ->
+            case skip(Rest0) of
+                [{'->', _} | _] -> false;
+                [{'when', _} | _] -> false;
+                _ -> true
+            end;
+        _ -> false
+    end,
+    case IsBlock of
+        true ->
+            [{group, {'{', _}, Inside, {'}', _}} | Rest] = skip(AfterElse),
+            lists:keymember('->', 1, Inside) orelse fail(At, "else { ... } needs at least one clause: Pat -> Body", []),
+            {strip(Inside), Rest};
+        false ->
+            {Clause, Rest} = lists:splitwith(X -> element(1, X) not in [',', ';', dot, 'of', 'after', 'catch'], AfterElse),
+            case lists:splitwith(X -> element(1, X) !== '->', Clause) of
+                {ElsePat, [{'->', _} | ElseBody]} ->
+                    skip(ElsePat) !== [] andalso skip(ElseBody) !== []
+                        orelse fail(At, "else after = needs a clause: Pat = Expr else ElsePat -> Body", []),
+                    {strip(Clause), Rest};
+                _ ->
+                    fail(At, "else after = needs a clause: Pat = Expr else ElsePat -> Body", [])
+            end
+    end.
 
 -spec none(place()) -> element().
 none(At) -> {group, token('(', At), [], token(')', At)}.
 
 %% What is left of a body, and what is after it. A catch after a comma is of an expression.
--spec body([element()], Acc :: [element()]) -> {[element()], [element()]}.
-body([{K, _} | _] = Es, Acc) when K in [';', dot, 'of', 'after', 'else'] -> {Acc.reverse(), Es};
-body([{'catch', _} = E | T] = Es, Acc) ->
+-spec body([element()], Acc :: [element()], AllowMatchElse :: boolean()) -> {[element()], [element()]}.
+body([{K, _} | _] = Es, Acc, _) when K in [';', dot, 'of', 'after'] -> {Acc.reverse(), Es};
+body([{'else', _} | _] = Es, Acc, false) -> {Acc.reverse(), Es};
+body([{'catch', _} = E | T] = Es, Acc, AllowElse) ->
     case skip(Acc) of
-        [Last | _] -> ends(Last) ? {Acc.reverse(), Es} : body(T, [E | Acc]);
-        [] -> body(T, [E | Acc])
+        [Last | _] -> ends(Last) ? {Acc.reverse(), Es} : body(T, [E | Acc], AllowElse);
+        [] -> body(T, [E | Acc], AllowElse)
     end;
-body([E | T], Acc) -> body(T, [E | Acc]);
-body([], Acc) -> {Acc.reverse(), []}.
+body([E | T], Acc, AllowElse) -> body(T, [E | Acc], AllowElse);
+body([], Acc, _) -> {Acc.reverse(), []}.
 
 %% f(X) safecall -> Body. It is for all the clauses, and is written in the first.
 -spec is_safe([element()]) -> boolean().

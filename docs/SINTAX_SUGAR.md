@@ -260,6 +260,32 @@ O que está no `defer` é feito quando o resto da função termina, com ou sem e
 - **Não use em um laço de servidor,** como `loop(S) -> defer ..., loop(S)`. O resto nunca termina, e a memória cresce a cada volta.
 - Se o processo for morto com `exit(Pid, kill)`, o `defer` não é feito. Arquivos e sockets o Erlang fecha sozinho nesse caso.
 
+### Casamento com `else` e falha antecipada (`#173`)
+
+```erlang
+open(File) ->
+    {ok, Input} = kutils:open(File) else {error, Why} -> kutils:die(File, Why),
+    defer kutils:close(Input),
+    read(Input).
+```
+
+Para múltiplas cláusulas de falha, use chaves `else { ... }`:
+
+```erlang
+load(File) ->
+    {ok, Bin} = file:read_file(File) else {
+        {error, enoent} -> <<>>;
+        {error, Why}    -> error({read_failed, Why})
+    },
+    parse(Bin).
+```
+
+- **Semântica:** seguido de `, Resto`, reduz para `case Expr of Pat -> Resto; ElseClauses end`. Como última expressão do corpo, retorna o próprio valor casado (`case Expr of Pat = Match -> Match; ElseClauses end`).
+- **Avaliação única e escopo:** `Expr` é avaliada uma única vez. Variáveis de `Pat` só existem no restante do corpo; variáveis do `else` só existem no ramo `else`. Valores que não casam nem `Pat` nem `else` lançam `{case_clause, Valor}`.
+- **Integração com `defer`:** um `defer` declarado antes executa também se o ramo `else` for tomado; um `defer` declarado depois só executa se `Pat` casar.
+- **Compatibilidade com `maybe`:** dentro de `maybe ... else ... end`, o `else` no nível de topo continua pertencendo ao `maybe` do Erlang.
+- **Erros negativos:** `Pat = Expr else` sem `->` ou `else {}` vazio falham em compilação na linha e coluna do `else`.
+
 ### Erros como resultado: `safecall`
 
 ```erlang

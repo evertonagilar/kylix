@@ -68,6 +68,20 @@ values() -> [
     {"begin put(ix2, 0), F = fun() -> put(ix2, get(ix2) + 1), #{a => 1} end, {F()[b] ?? 7, get(ix2)} end", {7, 1}},
     {"if #{a => 5}[a] =:= 5 -> yes; true -> no end", yes},
     {"if {10, 20}[2] =:= 20 -> yes; true -> no end", yes},
+    %% Match with else (#173)
+    {"begin {ok, V} = {ok, 42} else {error, _} -> 0, V + 1 end", 43},
+    {"begin {ok, V} = {error, boom} else {error, Why} -> {failed, Why}, V + 1 end", {failed, boom}},
+    {"begin {ok, V} = {ok, 7} else _ -> 0 end", {ok, 7}},
+    {"begin {ok, V} = {error, no} else {error, R} -> R end", no},
+    {"begin {ok, V} = {error, enoent} else { {error, enoent} -> missing; {error, R} -> R }, V end", missing},
+    {"begin {ok, V} = {error, eacces} else { {error, enoent} -> missing; {error, R} -> {other, R} }, V end", {other, eacces}},
+    {"begin {ok, V} = {error, 5} else {error, N} when N > 3 -> big, V end", big},
+    {"begin {ok, V} = unexpected else {error, R} -> R, V end", error},
+    {"begin put(me_n, 0), F = fun() -> put(me_n, get(me_n) + 1), {ok, 9} end, {ok, V} = F() else _ -> 0, {V, get(me_n)} end", {9, 1}},
+    {"begin put(me_d, []), R = (fun() -> defer put(me_d, [outer | get(me_d)]), {ok, X} = {error, stop} else {error, W} -> W, defer put(me_d, [inner | get(me_d)]), X end)(), {R, get(me_d)} end", {stop, [outer]}},
+    {"begin put(me_d2, []), R = (fun() -> defer put(me_d2, [outer | get(me_d2)]), {ok, X} = {ok, 10} else _ -> 0, defer put(me_d2, [inner | get(me_d2)]), X * 2 end)(), {R, get(me_d2)} end", {20, [outer, inner]}},
+    {"maybe {ok, X} ?= {ok, 5}, Y = X + 1 else {error, E} -> E end", 6},
+    {"maybe {ok, X} ?= {error, bad}, Y = X + 1 else {error, E} -> {caught, E} end", {caught, bad}},
     %% Functions
     {"lists:map(X -> X * 2, [1, 2])", [2, 4]}, {"lists:foldl((X, Acc) -> X + Acc, 0, [1, 2])", 3}, {"lists:map({K, V} -> {V, K}, [{a, 1}])", [{1, a}]}, {"(() -> 7)()", 7},
     {"(X -> Y -> X + Y)", function}, {"((X -> Y -> X + Y)(1))(2)", 3}, {"(#{f => X -> X + 1}.f)(1)", 2}, {"[X -> X, 2].size()", 2},
@@ -697,6 +711,9 @@ native_ast() ->
     true = string:find(IxListCode, <<"lists:nth(3, lists:nth(2, Mat))">>) =/= nomatch,
     {ok, IxOptMapCode} = kylix_ks:string("-module(ix_om).\n-spec f(#{atom() => integer()}, atom()) -> integer().\nf(M, K) -> M[K] ?? 0.\n", "ix_om.ks"),
     true = string:find(IxOptMapCode, <<"maps:get(K, M, undefined)">>) =/= nomatch,
+    %% Negative diagnostics for match-else (#173)
+    {error, {1, 21, _}} = kylix_ks:string("f(X) -> {ok, V} = X else bad.\n", "me1.ks"),
+    {error, {1, 21, _}} = kylix_ks:string("f(X) -> {ok, V} = X else {}.\n", "me2.ks"),
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",
