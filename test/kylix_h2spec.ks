@@ -1,10 +1,13 @@
 %% The official conformance of HTTP/2, h2spec, against the server of kylix_flash. It needs Docker, and the image
 %% summerwind/h2spec. Not in `make test`.
 -module(kylix_h2spec).
+-route({"/", [get, post], index}).
 -export([run/0, index/1]).
 
-index(_) get, post "/" -> "hello world".
+-spec index(request()) -> response().
+index(_) -> "hello world".
 
+-spec run() -> no_return().
 run() ->
     logger:set_primary_config(level, none),
     ok = kylix_http2_test:certificates(),
