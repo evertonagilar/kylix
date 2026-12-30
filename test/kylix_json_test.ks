@@ -10,6 +10,7 @@ main([run, File]) ->
 main([large, File]) ->
     large([File]).
 
+-spec compare([atom() | charlist()]) -> no_return().
 compare([A, B]) ->
     [Fa, Fb] = [begin {ok, X} = file:read_file(F), binary_to_term(X) end || F <- [A, B]],
     Bad = [{K, V, W} || {{K, V}, {K, W}} <- lists:zip(Fa, Fb), V =/= W],
@@ -386,6 +387,7 @@ rand_str(St) ->
 %% 6. 10 MB file: time and peak memory (run with KYLIX_TARGET=8MB vs official)
 %% ---------------------------------------------------------------------------
 
+-spec large([atom() | charlist()]) -> no_return().
 large([OutFile]) ->
     Path = ~f"/tmp/kylix_json_10mb.{{os:getpid()}}.json",
     try

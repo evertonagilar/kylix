@@ -25,6 +25,7 @@ head(A, B ?= 2, C ?= A + B) -> {A, B, C}.
 -spec itself(A :: T, B :: U) -> {T, U} when T :: term(), U :: term().
 itself(A, B) -> {A, B}.
 
+-spec run() -> no_return().
 run() ->
     Tests = [
         %% by place, by name, and out of order

@@ -4,16 +4,20 @@
 -route({"/", [socket], echo}).
 -export([run/0, run/1, echo/1, turn/1]).
 
+-spec echo(request()) -> {ok, none}.
 echo(_) -> {ok, none}.
 echo.text(T, S) -> {send, T, S}.
 echo.binary(B, S) -> {send, {binary, B}, S}.
 
+-spec turn(map()) -> {ok, pid()}.
 turn(#{args := Pid}) -> {ok, Pid}.
 turn.text(T, Pid) -> Pid ! {text, T}, {send, T, Pid}.
 turn.binary(B, Pid) -> {send, {binary, B}, Pid}.
 turn.close(_, Pid) -> Pid ! over.
 
+-spec run() -> no_return().
 run() -> run([server, client]).
+-spec run([server | client]) -> no_return().
 run(Sides) ->
     logger:set_primary_config(level, none),
     {ok, Dir} = file:get_cwd(),

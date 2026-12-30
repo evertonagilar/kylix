@@ -6,8 +6,10 @@
 
 -type item() :: #{name := binary(), many => 1..10}.
 
+-spec subtract([number()] | #{binary() => number()}) -> number().
 subtract([A, B]) -> A - B;
 subtract(#{"minuend" := A, "subtrahend" := B}) -> A - B.
+-spec item(map()) -> item().
 item(P) -> P as item().
 
 interface() -> #{
@@ -28,8 +30,10 @@ trace(What) -> case whereis(rpc_test) of undefined -> ok; Pid -> Pid ! {trace, W
 traces(Ms) -> receive {trace, W} -> [W | traces(Ms)] after Ms -> [] end.
 
 %% For the programs of make test-rpc-others
+-spec serve(inet:port_number()) -> {ok, inet:port_number()}.
 serve(Port) -> kylix_rpc:run((interface()).without([max_connections]), #{port => Port, ip => {127, 0, 0, 1}, origins => any}).
 
+-spec run() -> no_return().
 run() ->
     logger:set_primary_config(level, none),
     register(rpc_test, self()),
@@ -81,6 +85,7 @@ tests() -> [
 
 %% ---- WebSocket, with the client of kylix_flash
 
+-spec ear(map()) -> {ok, pid()}.
 ear(#{args := Pid}) -> {ok, Pid}.
 ear.text(T, Pid) -> Pid ! {heard, json:decode(T)}, {ok, Pid}.
 ear.info({say, T}, Pid) -> {send, T, Pid};

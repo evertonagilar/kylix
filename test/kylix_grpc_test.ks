@@ -6,7 +6,9 @@
 
 %% ---- The service
 
+-spec place_order(map()) -> map().
 place_order(Order) -> Order.
+-spec find(map(), map()) -> {ok, map(), map()} | map() | {error, atom(), iodata()}.
 find(#{id := 1}, #{metadata := M}) -> {ok, #{id => 1, note => M?."x-who" ?? "nobody"}, #{"x-from" => "shop", "x-raw-bin" => <<0, 255>>}};
 find(#{id := 2}, #{metadata := #{"x-raw-bin" := Raw}}) -> #{note => binary:encode_hex(Raw)};
 find(#{id := 3}, _) -> timer:sleep(3000), #{};
@@ -15,25 +17,31 @@ find(#{id := 5}, _) -> #{id => "not a number"};
 find(#{id := 6}, #{deadline := D}) -> #{id => D - erlang:monotonic_time(millisecond)};
 find(#{id := Id}, _) -> {error, not_found, ["não há 100% ", integer_to_binary(Id)]}.
 
+-spec watch(map(), map()) -> {stream, kylix_stream:pipeline()}.
 watch(#{id := 0}, _) -> {stream, [{list, []}]};
 watch(#{id := -1}, _) -> {stream, [{unfold, fun(3) -> exit(broken); (N) -> {#{text => integer_to_binary(N)}, N + 1} end, 1}]};
 watch(#{id := -2}, _) -> trace({watching, self()}), {stream, [{unfold, fun(N) -> timer:sleep(20), {#{text => "tic"}, N} end, 1}]};
 watch(#{id := N}, _) -> {stream, [{list, lists:seq(1, N)}, {map, I -> #{text => binary:copy("x", I)}}]}.
 
+-spec sum(kylix_stream:pipeline()) -> #{id := integer()}.
 sum(Ids) -> {ok, N} = kylix_stream:fold(Ids, fun(#{id := I}, Sum) -> I < 0 ? exit({kylix_grpc, invalid_argument, "negative"}) : Sum + I end, 0), #{id => N}.
+-spec talk(kylix_stream:pipeline()) -> {stream, kylix_stream:pipeline()}.
 talk(Texts) -> {stream, Texts ++ [{map, fun(#{text := T}) -> #{text => ["<", T, ">"]} end}]}.
 
 trace(What) -> case whereis(grpc_test) of undefined -> ok; Pid -> Pid ! {trace, What} end.
 
+-spec index(request()) -> response().
 index(_) -> "site".
 
 schema() -> {ok, S} = kylix_protobuf:load("shop.proto"), S.
 
 %% For the programs of make test-grpc-others
+-spec serve() -> ok.
 serve() ->
     {ok, _} = kylix_grpc:serve([{schema(), ?MODULE}], #{port => 50051, compress => true}),
     io:format("ready~n").
 
+-spec run() -> no_return().
 run() ->
     logger:set_primary_config(level, none),
     register(grpc_test, self()),

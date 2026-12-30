@@ -684,6 +684,7 @@ serve_fake_k8s(Sock) ->
 
 %% --- Provider & stream callback implementations ---
 
+-spec describe(map(), kylix_query_provider:context()) -> {ok, kylix_query_provider:schema()} | {error, atom() | tuple()}.
 describe(Src, _Ctx) ->
     case kylix_query_provider:args_of(Src) of
         {mock_sql, Dialect, Table, _Creds} ->
@@ -710,11 +711,13 @@ describe(Src, _Ctx) ->
             }}
     end.
 
+-spec capabilities(map()) -> kylix_query_provider:capabilities().
 capabilities(#{remote := true}) ->
     (kylix_query_provider:default_capabilities())#{filter => true, project => true, limit => true};
 capabilities(_) ->
     kylix_query_provider:default_capabilities().
 
+-spec plan(map(), kylix_query_provider:logical_plan(), kylix_query_provider:context()) -> {ok, kylix_query_provider:plan_result()} | {error, atom() | tuple()}.
 plan(Src, Ops, _Ctx) ->
     case kylix_query_provider:args_of(Src) of
         {mock_sql, _Dialect, Table, _Creds} ->
@@ -741,6 +744,7 @@ plan(Src, Ops, _Ctx) ->
             {ok, Src, Ops, #{ordered => true, distinct => false, bounded => true}}
     end.
 
+-spec execute(kylix_query_provider:physical_plan(), [atom() | number() | binary() | boolean()], kylix_query_provider:context()) -> {ok, kylix_stream:pipeline()} | {error, atom() | tuple()}.
 execute(Src, _Bound, _Ctx) ->
     case kylix_query_provider:args_of(Src) of
         {inventory, Rows} -> {ok, [{list, Rows}]};
@@ -748,9 +752,11 @@ execute(Src, _Bound, _Ctx) ->
         _ -> {error, not_executable}
     end.
 
+-spec open({non_neg_integer(), atom()}) -> {ok, {pos_integer(), non_neg_integer(), atom()}}.
 open({Total, Counter}) ->
     {ok, {1, Total, Counter}}.
 
+-spec pull({pos_integer(), non_neg_integer(), atom()}) -> done | {items, [map()], {pos_integer(), non_neg_integer(), atom()}}.
 pull({Next, Total, _Counter}) when Next > Total ->
     done;
 pull({Next, Total, Counter}) ->
@@ -758,8 +764,10 @@ pull({Next, Total, Counter}) ->
     atomics:add(Counter, 2, 1),
     {items, [#{"id" => Next}], {Next + 1, Total, Counter}}.
 
+-spec message(atom() | tuple(), {pos_integer(), non_neg_integer(), atom()}) -> ignore.
 message(_, _) -> ignore.
 
+-spec close({pos_integer(), non_neg_integer(), atom()}) -> ok.
 close({_Next, _Total, Counter}) ->
     atomics:add(Counter, 3, 1),
     ok.

@@ -11,16 +11,21 @@
 -define(CLIENTS, 50).
 -define(DATA, "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789").
 
+-spec echo(request()) -> response().
 echo(Req) -> Req.body().
+-spec line(request()) -> {ok, none}.
 line(_) -> {ok, none}.
 line.binary(B, S) -> {send, {binary, B}, S}.
 %% For the client that does not read
+-spec slow(request()) -> response().
 slow(_) -> {stream, [{unfold, fun(0) -> done; (N) -> {binary:copy("x", 65536), N - 1} end, 1600}]}.
+-spec say(T) -> T when T :: term().
 say(Message) -> Message.
 
 schema() -> {ok, S} = kylix_protobuf:schema("syntax = \"proto3\"; message M { bytes data = 1; } service Bench { rpc Say(M) returns (M); }"), S.
 
 %% The program that is measured
+-spec server([atom() | charlist()]) -> ok.
 server([Port]) ->
     logger:set_primary_config(level, none),
     P = list_to_integer(atom_to_list(Port)),
@@ -31,7 +36,9 @@ server([Port]) ->
     {ok, _} = kylix_grpc:serve([{schema(), ?MODULE}], #{port => P + 3, name => d, tls => Tls}),
     io:format("ready ~s~n", [os:getpid()]).
 
+-spec run() -> no_return().
 run() -> run([~s"5"]).
+-spec run([atom() | charlist()]) -> no_return().
 run([Seconds]) ->
     %% A client that fails ends everything.
     process_flag(trap_exit, false),
@@ -43,6 +50,7 @@ run([Seconds]) ->
     halt().
 
 %% One case, for so many seconds, with a server that is already there: for who looks into it
+-spec only([atom() | charlist()]) -> no_return().
 only([Case, Seconds, Port]) ->
     {_, F} = lists:nth(list_to_integer(atom_to_list(Case)), cases(list_to_integer(atom_to_list(Port)))),
     {Times, _Counts} = load(F, 1000 * list_to_integer(atom_to_list(Seconds))),

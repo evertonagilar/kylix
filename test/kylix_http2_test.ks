@@ -9,22 +9,29 @@
 -route({"/turns", [post], turns}).
 -export([run/0, certificates/0, hello/1, echo/1, big/1, size/1, slow/1, turns/1]).
 
+-spec hello(request()) -> response().
 hello(#{method := "GET"} = Req) -> Req.reply(["hello ", Req.args.name, " ", Req.header("x-a") ?? "-"]).add_header("X-Version", Req.environ."SERVER_PROTOCOL");
 hello(#{method := "PUT"} = Req) -> Req.reply(Req.body()).
 
 %% Each part goes back when it comes.
+-spec echo(request()) -> response().
 echo(Req) -> {stream, Req.incoming() ++ [{map, D -> ["<", D, ">"]}]}.
 echo.close(Why, _) -> trace({echo, Why}).
+-spec big(request()) -> response().
 big(#{args := #{n := N}}) -> {stream, [{unfold, fun(0) -> done; (I) -> {binary:copy("b", 65536), I - 1} end, N}]}.
 big.close(Why, _) -> trace({big, Why}).
+-spec size(request()) -> response().
 size(Req) -> Ms = Req.query?."fast" === undefined ? 1 : 0, {ok, N} = kylix_stream:fold(Req.incoming(), fun(D, Sum) -> timer:sleep(Ms), Sum + byte_size(D) end, 0), N.to_binary().
+-spec slow(request()) -> response().
 slow(#{args := #{ms := Ms}}) -> timer:sleep(Ms), "late".
 %% The answer before the body of the request
+-spec turns(request()) -> response().
 turns(_) -> {413, "no"}.
 
 trace(What) -> case whereis(http2_test) of undefined -> ok; Pid -> Pid ! {trace, What} end.
 traced(Time ?= 2000) -> receive {trace, What} -> What after Time -> none end.
 
+-spec run() -> no_return().
 run() ->
     logger:set_primary_config(level, none),
     register(http2_test, self()),
@@ -177,6 +184,7 @@ plain_tls() ->
     kylix_http2:connect(["https://localhost:", integer_to_list(Port)], #{tls => #{cacertfile => "h2_cert.pem"}}).
 
 %% One for localhost, that signs itself
+-spec certificates() -> ok | {error, atom()}.
 certificates() ->
     Hash = [{digest, sha256}, {key, {namedCurve, secp256r1}}],
     #{server_config := Server, client_config := Client} = public_key:pkix_test_data(#{

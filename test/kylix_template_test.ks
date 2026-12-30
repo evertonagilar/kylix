@@ -27,6 +27,7 @@ cases() ->
     io:format("jinja: ~w of ~w cases are as the original, and ~w are different for a reason~n", [length(Results) - length(Different), length(Results), map_size(Known)]),
     New === [] andalso Gone === [] ? ok : failed.
 
+-spec show(binary()) -> iodata().
 show(Part) ->
     [case outcome(Case) of
         same -> ok;
@@ -147,9 +148,12 @@ tests() -> [
     end}
 ].
 
+-spec boxed(binary() | integer() | atom()) -> binary().
 boxed(V) -> ~f"[{{V}}]".
+-spec long(binary(), non_neg_integer()) -> boolean().
 long(V, N) -> byte_size(V) > N.
 
+-spec speed() -> ok.
 speed() ->
     Files = #{"base" => "<title>{% block title %}{% endblock %}</title><ul>{% block body %}{% endblock %}</ul>",
         "page" => "{% extends 'base' %}{% block title %}{{ title }}{% endblock %}{% block body %}{% for d in devices %}<li class=\"{{ loop.index }}\">{{ d.name|upper }} {% if d.online %}on{% else %}off{% endif %}</li>\n{% endfor %}{% endblock %}"},

@@ -277,13 +277,17 @@ own() ->
     receive closed -> ok end,
     {error, bad} = all([{?MODULE, bad}]),
     ok.
+-spec open(bad | {non_neg_integer(), pid()}) -> {ok, {non_neg_integer(), pid()}} | {error, bad}.
 open(bad) -> {error, bad};
 open(State) -> {ok, State}.
+-spec pull({non_neg_integer(), pid()}) -> done | {wait, {non_neg_integer(), pid()}} | {items, [non_neg_integer()], {non_neg_integer(), pid()}}.
 pull({0, _}) -> done;
 pull({N, _} = S) when N rem 2 === 0 -> self() ! go, {wait, S};
 pull({N, To}) -> {items, [N], {N - 1, To}}.
+-spec message(atom() | tuple(), {non_neg_integer(), pid()}) -> {items, [non_neg_integer()], {non_neg_integer(), pid()}} | ignore.
 message(go, {N, To}) -> {items, [N], {N - 1, To}};
 message(_, _) -> ignore.
+-spec close({non_neg_integer(), pid()}) -> closed.
 close({_, To}) -> To ! closed.
 
 owner() ->
