@@ -557,6 +557,22 @@ Os tipos, a ordem dos bytes e os protos de outros módulos estão em [PROTO.md](
 
 ## 9. Tipos com condição e conversões: `where`, `is` e `as`
 
+### Tipos de função simplificados (`#174`)
+
+Em `-type`, `-opaque`, `-spec`, `-callback` e `-record`, tipos de função podem ser escritos sem o envoltório `fun((...) -> ...)`:
+
+```erlang
+-type where() :: {At :: non_neg_integer(), Length :: non_neg_integer()}.
+-type find()  :: (Data: binary, From: non_neg_integer) -> where | nomatch.
+-type cb()    :: (path, json) -> term.
+-type opt()   :: ((integer) -> ok) | none.
+```
+
+- **Equivalência exata:** traduz diretamente para `fun((Data :: binary(), From :: non_neg_integer()) -> where() | nomatch)`, preservando 100% de compatibilidade com Dialyzer, `kylix erl` e a sintaxe antiga `fun((...) -> ...)`.
+- **Parâmetros nomeados:** aceita `Nome: Tipo` e `Nome :: Tipo`.
+- **Tipos sem parênteses vs átomos literais:** nomes de tipos embutidos (`binary`, `integer`, `non_neg_integer`, `string`, `json`, `term`, etc.), tipos remotos (`mod:tipo`) e tipos 0-ários declarados no módulo (`where`, `path`) são resolvidos como tipos (`where()`). Átomos que não são tipos (`nomatch`, `ok`, `error`, `none`, `undefined`) permanecem átomos literais. Usar um tipo parametrizado sem argumentos (`box` quando existe `-type box(T)`) gera erro de compilação.
+- **Precedência de união:** `|` tem precedência menor que o corpo de retorno (`(A: binary) -> where | nomatch` retorna `where() | nomatch`). Para unir um tipo de função com outro tipo, use parênteses: `((integer) -> ok) | none`.
+
 ```erlang
 -type porta() :: u16() where Value in 1..65535.
 

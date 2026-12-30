@@ -714,6 +714,21 @@ native_ast() ->
     %% Negative diagnostics for match-else (#173)
     {error, {1, 21, _}} = kylix_ks:string("f(X) -> {ok, V} = X else bad.\n", "me1.ks"),
     {error, {1, 21, _}} = kylix_ks:string("f(X) -> {ok, V} = X else {}.\n", "me2.ks"),
+    %% Simplified function type declarations (#174)
+    {ok, Ft1} = kylix_ks:string("-module(ft1).\n-type where() :: {non_neg_integer(), non_neg_integer()}.\n-type find() :: (Data: binary, From: non_neg_integer) -> where | nomatch.\n", "ft1.ks"),
+    true = string:find(Ft1, <<"fun((Data :: binary(), From :: non_neg_integer()) -> where() | nomatch)">>) =/= nomatch,
+    {ok, Ft2} = kylix_ks:string("-module(ft2).\n-type path() :: string().\n-type cb() :: (path, json) -> term.\n", "ft2.ks"),
+    true = string:find(Ft2, <<"fun((path(), (binary())) -> term())">>) =/= nomatch,
+    {ok, Ft3} = kylix_ks:string("-module(ft3).\n-type curried() :: (integer) -> (binary) -> ok.\n-type maybe_fn() :: ((integer) -> ok) | none.\n", "ft3.ks"),
+    true = string:find(Ft3, <<"fun((integer()) -> fun((binary()) -> ok))">>) =/= nomatch,
+    true = string:find(Ft3, <<"(fun((integer()) -> ok)) | none">>) =/= nomatch,
+    {ok, Ft4} = kylix_ks:string("-module(ft4).\n-export([apply_fn/2]).\n-spec apply_fn((integer) -> binary, integer()) -> binary().\napply_fn(F, X) -> F(X).\n", "ft4.ks"),
+    true = string:find(Ft4, <<"-spec apply_fn(fun((integer()) -> binary()), integer()) -> binary().">>) =/= nomatch,
+    {ok, FtOld} = kylix_ks:string("-module(ft5).\n-type old() :: fun((integer()) -> ok).\n", "ft5.ks"),
+    true = string:find(FtOld, <<"fun((integer()) -> ok)">>) =/= nomatch,
+    %% Negative diagnostics for #174
+    {error, {3, _, _}} = kylix_ks:string("-module(ft_err1).\n-type box(T) :: {T}.\n-type bad() :: (box) -> ok.\n", "ft_err1.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-module(ft_err2).\n-type bad() :: (X: ) -> ok.\n", "ft_err2.ks"),
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",

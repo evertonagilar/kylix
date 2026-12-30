@@ -95,7 +95,7 @@ translated(Text, File, Options) ->
         {ok, Tokens} ->
             try
                 Trees = [tree(F) || F <- forms(Tokens, [])],
-                Routed = routes(Trees),
+                Routed = fun_types(routes(Trees)),
                 IsWeb = Routed !== Trees orelse Trees.any(F -> case attribute(F) of {route, _, _, _} -> true; _ -> false end),
                 Dir = filename:dirname(File),
                 memory(dir, fun() -> Dir end),
@@ -2306,6 +2306,180 @@ each_to(Parts, End) ->
     lists:foldr(fun({Path, V, T}, Next) ->
         ["case ", function_name(to, T), "(", V, ") of\n    {ok, R", V, "} -> ", Next, ";\n    {P, W} -> {[", Path, " | P], W} end"]
     end, End, Parts).
+
+%% -------------------------------------------------------------------
+%% Simplified function type declarations (#174):
+%%   -type find() :: (Data: binary, From: non_neg_integer) -> where | nomatch.
+%%   -spec apply((integer) -> binary, integer()) -> binary().
+%% Lowers to standard Erlang fun((Data :: binary(), From :: non_neg_integer()) -> where() | nomatch).
+%% -------------------------------------------------------------------
+
+-define(BUILTIN_TYPES, [any, term, atom, boolean, byte, char, number, integer, neg_integer, non_neg_integer, pos_integer,
+    float, binary, bitstring, string, charlist, json, iolist, iodata, list, nonempty_list, maybe_improper_list,
+    nonempty_improper_list, map, tuple, pid, port, reference, function, module, mfa, arity, identifier, node, timeout,
+    no_return, dynamic]).
+
+-spec fun_types([[element()]]) -> [[element()]].
+fun_types(Forms) ->
+    OwnTypes = [FA || F <- Forms, {FA, _} <- own_types(F)],
+    [fun_type_form(F, OwnTypes) || F <- Forms].
+
+-spec fun_type_form([element()], [{atom(), arity()}]) -> [element()].
+fun_type_form(Form, OwnTypes) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, Form),
+    case Rest of
+        [{'-', _} = M, {atom, _, K} = A | T] when K in [type, opaque] ->
+            case lists:splitwith(E -> element(1, E) !== '::', T) of
+                {Head, [Colons | RHS]} -> Space ++ [M, A | Head] ++ [Colons | rewrite_type_expr(RHS, OwnTypes)];
+                _ -> Form
+            end;
+        [{'-', _} = M, {atom, _, K} = A | T] when K in [spec, callback] ->
+            Space ++ [M, A | rewrite_spec_clauses(T, OwnTypes)];
+        [{'-', _} = M, {atom, _, record} = A | T] ->
+            Space ++ [M, A | rewrite_record_types(T, OwnTypes)];
+        _ -> Form
+    end.
+
+-spec rewrite_spec_clauses([element()], [{atom(), arity()}]) -> [element()].
+rewrite_spec_clauses(Es, OwnTypes) ->
+    {Prefix, Rest} = lists:splitwith(E -> not is_group(E, '('), Es),
+    case Rest of
+        [{group, Open, Params, Close} | After] ->
+            Params1 = rewrite_type_expr(Params, OwnTypes),
+            {RetAndRest, More} = lists:splitwith(E -> element(1, E) !== ';', After),
+            Ret1 = rewrite_type_expr(RetAndRest, OwnTypes),
+            case More of
+                [Semi | T] -> Prefix ++ [{group, Open, Params1, Close} | Ret1] ++ [Semi | rewrite_spec_clauses(T, OwnTypes)];
+                [] -> Prefix ++ [{group, Open, Params1, Close} | Ret1]
+            end;
+        _ -> Es
+    end.
+
+-spec rewrite_record_types([element()], [{atom(), arity()}]) -> [element()].
+rewrite_record_types([{group, Open, Inside, Close} | T], OwnTypes) ->
+    [{group, Open, rewrite_type_expr(Inside, OwnTypes), Close} | rewrite_record_types(T, OwnTypes)];
+rewrite_record_types([E | T], OwnTypes) -> [E | rewrite_record_types(T, OwnTypes)];
+rewrite_record_types([], _) -> [].
+
+-spec rewrite_type_expr([element()], [{atom(), arity()}]) -> [element()].
+rewrite_type_expr(Es, OwnTypes) -> rewrite_type_expr(Es, none, OwnTypes).
+
+-spec rewrite_type_expr([element()], Prev :: atom(), [{atom(), arity()}]) -> [element()].
+rewrite_type_expr([], _, _) -> [];
+rewrite_type_expr([{'fun', _} = Fun | T], _, OwnTypes) ->
+    {Sp, T1} = lists:splitwith(fun is_space/1, T),
+    case T1 of
+        [{group, {'(', _} = Open, Inside, Close} | T2] ->
+            Inside1 = case skip(Inside) of
+                [{group, {'(', _} = POpen, PIn, PClose} | AfterP] ->
+                    {SpP, AfterP1} = lists:splitwith(fun is_space/1, AfterP),
+                    case AfterP1 of
+                        [{'->', _} = Arrow | Ret] ->
+                            LeadingSp = lists:takewhile(fun is_space/1, Inside),
+                            LeadingSp ++ [{group, POpen, rewrite_type_expr(PIn, none, OwnTypes), PClose} | SpP] ++ [Arrow | rewrite_type_expr(Ret, none, OwnTypes)];
+                        _ -> rewrite_type_expr(Inside, none, OwnTypes)
+                    end;
+                _ -> rewrite_type_expr(Inside, none, OwnTypes)
+            end,
+            [Fun | Sp] ++ [{group, Open, Inside1, Close} | rewrite_type_expr(T2, group, OwnTypes)];
+        _ -> [Fun | rewrite_type_expr(T, 'fun', OwnTypes)]
+    end;
+rewrite_type_expr([{group, {'(', _} = Open, Params, Close} | T], Prev, OwnTypes) when Prev !== atom, Prev !== var, Prev !== ':' ->
+    {Sp, T1} = lists:splitwith(fun is_space/1, T),
+    case T1 of
+        [{'->', _} = Arrow | T2] ->
+            {Ret, Rest} = split_fun_return(T2, []),
+            skip(Ret) !== [] orelse fail(place(Arrow), "a function type needs a return type after ->", []),
+            At = place(Open),
+            Params1 = case skip(Params) of
+                [] -> Params;
+                _ -> lists:append(lists:join([token(',', At)], [rewrite_fun_param(P, OwnTypes) || P <- commas(Params, [])]))
+            end,
+            Ret1 = normalize_short_type(Ret, OwnTypes),
+            FunGroup = {group, token('(', At), [{group, Open, Params1, Close} | Sp] ++ [Arrow | Ret1], token(')', At)},
+            [token('fun', At), FunGroup | rewrite_type_expr(Rest, group, OwnTypes)];
+        _ ->
+            [{group, Open, rewrite_type_expr(Params, none, OwnTypes), Close} | rewrite_type_expr(T, group, OwnTypes)]
+    end;
+rewrite_type_expr([{group, Open, Inside, Close} | T], _, OwnTypes) ->
+    [{group, Open, rewrite_type_expr(Inside, none, OwnTypes), Close} | rewrite_type_expr(T, group, OwnTypes)];
+rewrite_type_expr([E | T], Prev, OwnTypes) ->
+    NextPrev = is_space(E) ? Prev : element(1, E),
+    [E | rewrite_type_expr(T, NextPrev, OwnTypes)].
+
+-spec split_fun_return([element()], [element()]) -> {[element()], [element()]}.
+split_fun_return([], Acc) -> {Acc.reverse(), []};
+split_fun_return([{K, _} | _] = Es, Acc) when K in [',', ';', dot, 'when'] -> {Acc.reverse(), Es};
+split_fun_return([{atom, _, where} = E | T] = Es, Acc) ->
+    IsRefine = skip(Acc) !== [] andalso case skip(T) of
+        [] -> false;
+        [{K, _} | _] when K in ['|', ',', ';', dot, ')', ']', '}'] -> false;
+        [{group, {'(', _}, _, _} | _] -> false;
+        _ -> true
+    end,
+    case IsRefine of
+        true -> {Acc.reverse(), Es};
+        false -> split_fun_return(T, [E | Acc])
+    end;
+split_fun_return([E | T], Acc) -> split_fun_return(T, [E | Acc]).
+
+-spec rewrite_fun_param([element()], [{atom(), arity()}]) -> [element()].
+rewrite_fun_param(P, OwnTypes) ->
+    {Sp0, Rest0} = lists:splitwith(fun is_space/1, P),
+    case Rest0 of
+        [{var, _, _} = V | AfterV] ->
+            {Sp1, Rest1} = lists:splitwith(fun is_space/1, AfterV),
+            case Rest1 of
+                [{':', At} | TypeEs] ->
+                    skip(TypeEs) !== [] orelse fail(erl_scan:location({':', At}), "a parameter type is missing after :", []),
+                    Pad = Sp1 === [] ? [space()] : Sp1,
+                    Sp0 ++ [V | Pad] ++ [token('::', erl_scan:location({':', At})) | normalize_short_type(TypeEs, OwnTypes)];
+                [{'::', _} = Colons | TypeEs] ->
+                    Sp0 ++ [V | Sp1] ++ [Colons | normalize_short_type(TypeEs, OwnTypes)];
+                _ -> normalize_short_type(P, OwnTypes)
+            end;
+        _ -> normalize_short_type(P, OwnTypes)
+    end.
+
+-spec normalize_short_type([element()], [{atom(), arity()}]) -> [element()].
+normalize_short_type(Es, OwnTypes) ->
+    normalize_short_toks(rewrite_type_expr(Es, none, OwnTypes), none, OwnTypes).
+
+-spec normalize_short_toks([element()], Prev :: atom(), [{atom(), arity()}]) -> [element()].
+normalize_short_toks([], _, _) -> [];
+normalize_short_toks([{atom, _, _} = M, {':', _} = C, {atom, _, _} = T | Rest], Prev, OwnTypes) when Prev !== ':' ->
+    case skip(Rest) of
+        [{group, {'(', _}, _, _} | _] -> [M, C, T | normalize_short_toks(Rest, atom, OwnTypes)];
+        _ ->
+            At = place(T),
+            [M, C, T, {group, token('(', At), [], token(')', At)} | normalize_short_toks(Rest, group, OwnTypes)]
+    end;
+normalize_short_toks([{atom, _, A} = Tok | Rest], Prev, OwnTypes) when Prev !== ':', Prev !== '#', Prev !== '.' ->
+    Next = skip(Rest),
+    IsCall = case Next of [{group, {'(', _}, _, _} | _] -> true; _ -> false end,
+    IsMapKey = case Next of [{K, _} | _] when K in ['=>', ':='] -> true; _ -> false end,
+    case IsCall orelse IsMapKey of
+        true -> [Tok | normalize_short_toks(Rest, atom, OwnTypes)];
+        false ->
+            IsKnown0 = lists:member(A, ?BUILTIN_TYPES) orelse lists:member({A, 0}, OwnTypes),
+            case IsKnown0 of
+                true ->
+                    At = place(Tok),
+                    [Tok, {group, token('(', At), [], token(')', At)} | normalize_short_toks(Rest, group, OwnTypes)];
+                false ->
+                    case lists:keyfind(A, 1, OwnTypes) of
+                        {A, Arity} when Arity > 0 ->
+                            fail(place(Tok), "type ~ts/~w expects ~w type argument(s)", [atom(A), Arity, Arity]);
+                        _ ->
+                            [Tok | normalize_short_toks(Rest, atom, OwnTypes)]
+                    end
+            end
+    end;
+normalize_short_toks([{group, Open, Inside, Close} | T], _, OwnTypes) ->
+    [{group, Open, normalize_short_toks(Inside, none, OwnTypes), Close} | normalize_short_toks(T, group, OwnTypes)];
+normalize_short_toks([E | T], Prev, OwnTypes) ->
+    NextPrev = is_space(E) ? Prev : element(1, E),
+    [E | normalize_short_toks(T, NextPrev, OwnTypes)].
 
 %% -------------------------------------------------------------------
 %% The -type of Erlang, and the arguments of a -spec
