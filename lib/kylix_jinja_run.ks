@@ -482,6 +482,7 @@ markup(Out, false) -> flat(Out).
 escape(T) -> escape(T, 0, 0, T, []).
 
 %% Size bytes from At are as they were. What has nothing to change is not copied.
+-spec escape(binary(), non_neg_integer(), non_neg_integer(), binary(), iodata()) -> binary().
 escape(<<C, R/binary>>, At, Size, T, Done) ->
     New = case C of $& -> "&amp;"; $< -> "&lt;"; $> -> "&gt;"; $" -> "&#34;"; $' -> "&#39;"; _ -> none end,
     New === none ? escape(R, At, Size + 1, T, Done) : escape(R, At + Size + 1, 0, T, [Done, binary:part(T, At, Size), New]);

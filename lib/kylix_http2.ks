@@ -103,6 +103,7 @@ rest(S, Parts) ->
 -spec open(connection(), iodata(), iodata(), headers()) -> {ok, stream()} | {error, Why :: h2_error()}.
 open(C, Method, Path, Headers ?= []) -> open(C, Method, Path, Headers, nofin).
 
+-spec open(connection(), iodata(), iodata(), headers(), fin | nofin) -> {ok, stream()} | {error, Why :: h2_error()}.
 open(C, Method, Path, Headers, IsFin) ->
     Hs = [{string:lowercase(iolist_to_binary(N)), iolist_to_binary(V)} || {N, V} <- Headers],
     call(C, {open, self(), iolist_to_binary(Method), iolist_to_binary(Path), Hs, IsFin}).

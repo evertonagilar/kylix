@@ -258,24 +258,33 @@ known_methods() ->
         ++ [{method_template_scope, Text} || not Compiles].
 
 strict_contracts() ->
-    %% Direct any()/term() rejected in -spec, -type, -opaque, -record in strict .ks
-    BadSpec = kylix_ks:string("-module(s1).\n-export([f/1]).\n-spec f(any()) -> integer().\nf(_) -> 1.\n", "types/s1.ks", #{strict_types => true}),
-    BadType = kylix_ks:string("-module(s2).\n-strict_types(on).\n-type t() :: term().\n", "types/s2.ks"),
-    BadRecord = kylix_ks:string("-module(s3).\n-strict_types(on).\n-record(r, {x :: any()}).\n", "types/s3.ks"),
-    %% Polymorphic when T :: term() allowed
-    GoodPoly = kylix_ks:string("-module(s4).\n-strict_types(on).\n-export([id/1]).\n-spec id(T) -> T when T :: term().\nid(X) -> X.\n", "types/s4.ks"),
-    %% Exported function without -spec rejected; private without -spec allowed
-    MissingExport = kylix_ks:string("-module(s5).\n-strict_types(on).\n-export([pub/1]).\npub(X) -> priv(X).\npriv(X) -> X.\n", "types/s5.ks"),
-    GoodPriv = kylix_ks:string("-module(s6).\n-strict_types(on).\n-export([pub/1]).\n-spec pub(integer()) -> integer().\npub(X) -> priv(X).\npriv(X) -> X.\n", "types/s6.ks"),
-    %% .erl files remain unaffected even with strict_types => true
-    ErlOk = kylix_ks:string("-module(s7).\n-export([f/1]).\n-spec f(any()) -> term().\nf(X) -> X.\n", "types/s7.erl", #{strict_types => true}),
+    %% Mandatory typing in .ks without flags (#165):
+    %% Direct any()/term() rejected in -spec, -type, -opaque, -record
+    BadSpec = kylix_ks:string("-module(s1).\n-export([f/1]).\n-spec f(any()) -> integer().\nf(_) -> 1.\n", "types/s1.ks"),
+    BadType = kylix_ks:string("-module(s2).\n-type t() :: term().\n", "types/s2.ks"),
+    BadRecord = kylix_ks:string("-module(s3).\n-record(r, {x :: any()}).\n", "types/s3.ks"),
+    %% Polymorphic when T :: term() allowed (with -spec on all named functions)
+    GoodPoly = kylix_ks:string("-module(s4).\n-export([id/1]).\n-spec id(T) -> T when T :: term().\nid(X) -> X.\n", "types/s4.ks"),
+    %% Public AND private functions without -spec rejected
+    MissingExport = kylix_ks:string("-module(s5).\n-export([pub/1]).\npub(X) -> priv(X).\n-spec priv(integer()) -> integer().\npriv(X) -> X.\n", "types/s5.ks"),
+    MissingPriv = kylix_ks:string("-module(s6).\n-export([pub/1]).\n-spec pub(integer()) -> integer().\npub(X) -> priv(X).\npriv(X) -> X.\n", "types/s6.ks"),
+    %% Both public and private with -spec accepted
+    GoodBoth = kylix_ks:string("-module(s7).\n-export([pub/1]).\n-spec pub(integer()) -> integer().\npub(X) -> priv(X).\n-spec priv(integer()) -> integer().\npriv(X) -> X.\n", "types/s7.ks"),
+    %% Old -strict_types directive and strict_types option rejected
+    OldDir = kylix_ks:string("-module(s8).\n-strict_types(on).\n", "types/s8.ks"),
+    OldOpt = kylix_ks:string("-module(s9).\n", "types/s9.ks", #{strict_types => true}),
+    %% .erl files remain unaffected
+    ErlOk = kylix_ks:string("-module(s10).\n-export([f/1]).\n-spec f(any()) -> term().\nf(X) -> X.\n", "types/s10.erl"),
     Checks = [
         {bad_spec, case BadSpec of {error, {3, 9, _}} -> true; _ -> false end},
-        {bad_type, case BadType of {error, {3, 14, _}} -> true; _ -> false end},
-        {bad_record, case BadRecord of {error, {3, 18, _}} -> true; _ -> false end},
+        {bad_type, case BadType of {error, {2, 14, _}} -> true; _ -> false end},
+        {bad_record, case BadRecord of {error, {2, 18, _}} -> true; _ -> false end},
         {good_poly, case GoodPoly of {ok, B} -> string:find(unicode:characters_to_list(B), "-compile(type_errors).") =/= nomatch; _ -> false end},
-        {missing_export, case MissingExport of {error, {4, 1, _}} -> true; _ -> false end},
-        {good_priv, element(1, GoodPriv) =:= ok},
+        {missing_export, case MissingExport of {error, {3, 1, _}} -> true; _ -> false end},
+        {missing_priv, case MissingPriv of {error, {5, 1, _}} -> true; _ -> false end},
+        {good_both, element(1, GoodBoth) =:= ok},
+        {old_directive_rejected, element(1, OldDir) =:= error},
+        {old_option_rejected, element(1, OldOpt) =:= error},
         {erl_unaffected, element(1, ErlOk) =:= ok}
     ],
     [{strict_contracts, Name} || {Name, false} <- Checks].

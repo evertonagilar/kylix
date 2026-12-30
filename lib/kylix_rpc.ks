@@ -58,13 +58,16 @@ stop(Name ?= kylix_flash) -> kylix_flash:stop(Name).
 rpc(Req) ->
     #{environ."kylix.rpc" := I, who := Who} = Req,
     case answers(Req.body(), I, Who) of none -> {204, ""}; Answer -> {200, [{"Content-Type", "application/json"}], Answer} end.
+-spec 'rpc.before'(kylix_flash:request()) -> {ok, kylix_flash:request()} | kylix_flash:response().
 rpc.before(Req) -> entered(Req, false).
 
 -spec line(kylix_flash:request()) -> {ok, state()}.
 line(#{environ."kylix.rpc" := I, who := Who}) ->
     {ok, #{interface => I, who => Who, calls => #{}, next => 1, subscriptions => #{}}}.
 
+-spec 'line.before'(kylix_flash:request()) -> {ok, kylix_flash:request()} | kylix_flash:response().
 line.before(Req) -> entered(Req, true).
+-spec 'line.close'(atom() | tuple(), state()) -> ok.
 line.close(_, #{interface := I} = S) ->
     [exit(P, kill) || P <- maps:values(S.calls)],
     [kylix_stream:stop(Stream) || {_, Stream} <- maps:values(S.subscriptions)],
@@ -81,7 +84,9 @@ topic(#{args.name := Name, query := Q, environ."kylix.rpc" := I, who := Who}) ->
             end;
         _ -> {404, "no such topic"}
     end.
+-spec 'topic.before'(kylix_flash:request()) -> {ok, kylix_flash:request()} | kylix_flash:response().
 topic.before(Req) -> entered(Req, true).
+-spec 'topic.close'(atom() | tuple(), kylix_flash:request()) -> ok.
 topic.close(_, #{environ."kylix.rpc" := I}) -> left(I).
 
 %% Who it is, and whether there is a place for one more that stays
@@ -193,6 +198,7 @@ failed(Id, Code, Text, Data) ->
 
 %% ---- WebSocket: a call does not wait for the ones before it
 
+-spec 'line.text'(binary(), state()) -> {ok, state()} | {send, binary(), state()}.
 line.text(Text, #{interface := I, who := Who, calls := Calls} = S) ->
     case parsed(Text) of
         {ok, #{"method" := Name} = Call} when Name === "subscribe"; Name === "unsubscribe" ->
@@ -204,8 +210,10 @@ line.text(Text, #{interface := I, who := Who, calls := Calls} = S) ->
             {ok, S#{calls := Calls#{Ref => Pid}}};
         error -> {send, failed(null, -32700, "this is not JSON", none), S}
     end.
+-spec 'line.binary'(binary(), state()) -> {send, binary(), state()}.
 line.binary(_, S) -> {send, failed(null, -32700, "the calls come in text", none), S}.
 
+-spec 'line.info'(tuple() | atom(), state()) -> {ok, state()} | {send, binary(), state()}.
 line.info({'DOWN', Ref, _, _, Why}, #{calls := Calls, subscriptions := Subs} = S) ->
     case S of
         #{calls := #{Ref := _}} ->

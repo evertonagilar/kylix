@@ -31,7 +31,6 @@ O módulo `kylix_vfs` também pode ser usado diretamente por qualquer aplicaçã
 | `--config Arquivo` | O `sys.config` do programa |
 | `--app Nome` | Inclui mais uma aplicação, quando ela só é chamada por um nome montado durante a execução |
 | `--checks full\|on\|off` | O que conferir das `-spec` durante a execução: entrada e resultado, só a entrada (o padrão) ou nada |
-| `--strict-types` | Recusa `any()`/`term()`, exige `-spec` nos exports e avisa sobre `list()`/`map()`/`tuple()` sem forma em `.ks` |
 | `--update` | Procura de novo as versões do `-depends` |
 
 **Onde o executável roda:** Linux x86-64 com glibc 2.34 ou mais nova (Debian 12, Ubuntu 22.04, RHEL 9). O Alpine não serve. Programas com `crypto` ou `ssl` pedem `libssl3`, e os que usam `httpc`, `ca-certificates`.

@@ -76,7 +76,7 @@
 -spec file(file:filename()) -> result().
 file(File) -> file(File, #{}).
 
--spec file(file:filename(), #{checks => checks(), strict_types => boolean()}) -> result().
+-spec file(file:filename(), #{checks => checks()}) -> result().
 file(File, Options) ->
     case file:read_file(File) of
         {ok, B} ->
@@ -90,12 +90,12 @@ file(File, Options) ->
 -spec string(unicode:chardata(), unicode:chardata()) -> result().
 string(Text, File) -> string(Text, File, #{}).
 
--spec string(unicode:chardata(), unicode:chardata(), #{checks => checks(), strict_types => boolean()}) -> result().
+-spec string(unicode:chardata(), unicode:chardata(), #{checks => checks()}) -> result().
 string(Text, File, Options) ->
     forget(),
     try translated(Text, File, Options) after forget() end.
 
--spec translated(unicode:chardata(), unicode:chardata(), #{checks => checks(), strict_types => boolean()}) -> result().
+-spec translated(unicode:chardata(), unicode:chardata(), #{checks => checks()}) -> result().
 translated(Text, File, Options) ->
     case scan(grammar(Text)) of
         {ok, Tokens} ->
@@ -118,8 +118,8 @@ translated(Text, File, Options) ->
                 %% A module with routes has what the request and the answer of kylix_flash do.
                 {Type, Exports} = own_type(Forms),
                 Specs = module_specs(Plain),
-                Strict = strict_types_of(Trees, File, Options),
-                Strict andalso check_strict_contracts(Trees, Made, Specs, File),
+                IsKs = reject_strict_types_flag(Trees, File, Options),
+                IsKs andalso check_strict_contracts(Trees, Made, Specs, File),
                 S0 = #{used => Asked, next => 1, params => [], define => false, functions => maps:without(Exports, functions(Forms)),
                     helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms]) ++ [type_helper(M, filename:dirname(File), {1, 1}) || IsWeb, M <- [kylix_request, kylix_response]],
                     specs => Specs, env => #{}, expect => any},
@@ -138,7 +138,7 @@ translated(Text, File, Options) ->
                 PropUsed = [{prop_setter, Owner, K} || {Owner, Fields} <- maps:to_list(OwnProps), {K, #{has_setter := true}} <- maps:to_list(Fields)],
                 {Code0, #{used := Used0}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- Last]),
                 Used = PropUsed ++ Used0,
-                About = [about_types(TreesNoProps, Used, OwnProps), AboutNames, Strict ? ".\n-compile(type_errors)" : ""],
+                About = [about_types(TreesNoProps, Used, OwnProps), AboutNames, IsKs ? ".\n-compile(type_errors)" : ""],
                 Code = [case attribute(F) of {module, _, _, _} -> [Before, After] = string:split(C, ".", trailing), [Before, About, ".", After]; _ -> C end || {F, C} <- lists:zip(Last, Code0)],
                 First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, str(File)]),
                 {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
@@ -4062,7 +4062,7 @@ json_group({group, Open, Inside, Close}, {Asked, _}, Known, Own) ->
 
 
 
--spec checks_of([[element()]], #{checks => checks(), strict_types => boolean()}) -> checks().
+-spec checks_of([[element()]], #{checks => checks()}) -> checks().
 checks_of(Forms, Options) ->
     case [{value(G), place(G)} || F <- Forms, {checks, _, G, _} <- [attribute(F)]] of
         [] -> maps:get(checks, Options, on);
@@ -4070,30 +4070,31 @@ checks_of(Forms, Options) ->
         Bad -> {_, At} = lists:last(Bad), fail(At, "-checks is only one, of full, on or off", [])
     end.
 
--spec strict_types_of([[element()]], unicode:chardata(), #{checks => checks(), strict_types => boolean()}) -> boolean().
-strict_types_of(Forms, File, Options) ->
-    case lists:suffix([$., $k, $s], str(File)) of
+-spec reject_strict_types_flag([[element()]], unicode:chardata(), #{checks => checks()}) -> boolean().
+reject_strict_types_flag(Forms, File, Options) ->
+    IsKs = lists:suffix([$., $k, $s], str(File)),
+    case IsKs of
         false -> false;
         true ->
-            case [{value(G), place(G)} || F <- Forms, {strict_types, _, G, _} <- [attribute(F)]] of
-                [] -> maps:get(strict_types, Options, false);
-                [{on, _}] -> true;
-                [{off, _}] -> false;
-                Bad -> {_, At} = lists:last(Bad), fail(At, "-strict_types is only one, of on or off", [])
+            case [place(G) || F <- Forms, {strict_types, _, G, _} <- [attribute(F)]] of
+                [At | _] -> fail(At, "-strict_types was removed; typing is now mandatory in all .ks modules without directives or flags", []);
+                [] -> ok
+            end,
+            case is_map_key(strict_types, Options) of
+                true -> fail({1, 1}, "option strict_types was removed; typing is now mandatory in all .ks modules without options or flags", []);
+                false -> true
             end
     end.
 
 -spec check_strict_contracts([[element()]], [{boolean(), boolean(), [element()]}], #{{atom(), arity()} => {[static_type()], static_type()}}, unicode:chardata()) -> ok.
 check_strict_contracts(Trees, Made, Specs, File) ->
     lists:foreach(fun(Form) -> check_strict_type_form(Form, File) end, Trees),
-    Forms = [F || {_, _, F} <- Made],
-    Exports = exports(Forms),
     lists:foreach(fun
         ({false, _, F}) ->
             case head_of(F) of
                 {Name, Arity, At} ->
-                    case (Exports === all orelse is_exported({Name, Arity}, Exports)) andalso not is_map_key({Name, Arity}, Specs) of
-                        true -> fail(At, "exported function ~ts/~w must have a -spec", [atom(Name), Arity]);
+                    case not is_prop_helper_name(Name) andalso not is_map_key({Name, Arity}, Specs) of
+                        true -> fail(At, "function ~ts/~w must have a -spec (mandatory for public and private functions in .ks)", [atom(Name), Arity]);
                         false -> ok
                     end;
                 none -> ok

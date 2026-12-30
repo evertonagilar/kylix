@@ -200,6 +200,7 @@ octal(_, _) -> 0.
 -spec spaces([ast()], options()) -> [ast()].
 spaces(Parts, Options) -> spaces(Parts, <<>>, true, Options).
 
+-spec spaces([ast()], binary(), boolean(), options()) -> [ast()].
 spaces([{text, At, T} | Rest], Before, Starts, Options) ->
     {Left, Starts1} = after_tag(T, Before, Starts),
     [{text, At, before_tag(Left, Starts1, Rest, Options)} | spaces(Rest, <<>>, false, Options)];
