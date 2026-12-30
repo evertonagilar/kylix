@@ -1,16 +1,8 @@
-# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/imagens/kylix-readme-symbol-dark.png"><img src="docs/imagens/kylix-readme-symbol-light.png" width="64" align="middle" alt=""></picture> Kylix
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/imagens/kylix-readme-lockup-dark.png"><img src="docs/imagens/kylix-readme-lockup-light.png" width="180" alt="Kylix"></picture>
 
-**Uma linguagem para a internet, com a simplicidade de um único executável.**
+**Uma linguagem para a internet. Um único executável.**
 
-A distribuição de um serviço de software costuma exigir mais do que o próprio código. É preciso preparar o ambiente de execução, instalar bibliotecas e garantir que as versões sejam compatíveis. O Kylix parte de outra proposta: reunir o programa, suas bibliotecas e a máquina virtual em um mesmo arquivo executável para Linux.
-
-De código aberto, o projeto combina um compilador, uma linguagem baseada em Erlang e uma [máquina virtual escrita em Rust](docs/ARQUITETURA.md). Foi concebido para o desenvolvimento de serviços de rede, aplicações web e ferramentas de infraestrutura, com atenção especial à expressividade do código e à simplicidade da distribuição.
-
-## Uma linguagem que aproxima o código do problema
-
-Quem desenvolve sistemas distribuídos trabalha diariamente com informações que chegam de diferentes fontes, protocolos de rede e serviços que precisam responder a eventos. No Kylix, parte dessa complexidade encontra lugar na própria linguagem.
-
-Uma consulta a uma coleção de pods, por exemplo, pode cruzar informações com os nós do cluster usando `join` e agrupar os resultados com `group by`. Uma função pode declarar sua rota HTTP e o tipo de JSON que aceita. O cabeçalho de um protocolo binário pode ser descrito com o tamanho exato de seus campos, sem repetir o layout toda vez que os dados forem lidos ou escritos.
+O Kylix é uma linguagem de código aberto baseada em Erlang, com uma máquina virtual escrita em Rust. Criado para serviços de rede, aplicações web e ferramentas de infraestrutura, reúne código, bibliotecas e ambiente de execução em um único executável Linux.
 
 <details open name="kylix-showcase">
 <summary>01. Consultas que parecem SQL</summary>
@@ -333,60 +325,41 @@ Uma consulta a uma coleção de pods, por exemplo, pode cruzar informações com
 
 </details>
 
-[Arquivos-fonte dos 25 programas e instruções de execução](docs/EXEMPLOS.md).
+[Arquivos-fonte e instruções dos 25 exemplos](docs/EXEMPLOS.md).
 
-Essas extensões convivem com características do Erlang, como processos leves, troca de mensagens, supervisão e pattern matching. Arquivos `.ks` e `.erl` podem fazer parte de um mesmo projeto, e a VM executa bytecode BEAM, inclusive o produzido pelo compilador oficial do Erlang. Assim, o Kylix procura ampliar a experiência de desenvolvimento sem abandonar o modelo de concorrência que tornou o Erlang conhecido.
+Kylix preserva processos leves, troca de mensagens, supervisão e pattern matching do Erlang. Arquivos `.ks` e `.erl` podem coexistir no mesmo projeto, e a VM executa bytecode BEAM.
 
-[Explore a linguagem](docs/SINTAX_SUGAR.md) · [Tipos e validação](docs/REFINAMENTOS.md) · [Desenvolvimento web](docs/FLASH.md) · [Streaming](docs/STREAM.md) · [Protocolos](docs/PROTO.md)
+[Consultas e sintaxe](docs/SINTAX_SUGAR.md) · [Tipos e validação](docs/REFINAMENTOS.md) · [Web](docs/FLASH.md) · [Streaming](docs/STREAM.md) · [Protocolos](docs/PROTO.md)
 
 ## Do código ao executável
 
-O compilador gera bytecode BEAM. O comando `kylix build` reúne esse código, as bibliotecas necessárias e a máquina virtual em um arquivo que pode ser executado em outro Linux compatível, sem instalar Kylix ou Erlang no destino.
+O comando `kylix build` gera executáveis que dispensam a instalação do Kylix e do Erlang no destino. Em [medições documentadas](docs/EXECUTAVEL.md), um programa simples ocupou 5,6 MB e iniciou em 0,1 segundo; a aplicação web de votação gerou um executável de 10 MB. São resultados de exemplos específicos.
 
-Em uma [medição documentada em 25 de dezembro de 2026](docs/EXECUTAVEL.md), um programa simples ocupou 5,6 MB e iniciou em 0,1 segundo. A aplicação de votação do projeto, que utiliza Cowboy e um cliente RabbitMQ, gerou um executável de 10 MB. São resultados de exemplos específicos, não garantias para qualquer aplicação.
+A VM usa um orçamento de memória configurável (8 MB por padrão) e pode recorrer ao disco. O alvo atual é Linux x86-64 com glibc 2.34 ou posterior, em um núcleo. Algumas funcionalidades exigem bibliotecas do sistema. Consulte os [limites conhecidos](docs/USO.md#limites-conhecidos).
 
-A VM foi projetada para operar com um orçamento de memória configurável, de 8 MB por padrão, e pode recorrer ao disco quando os dados excedem esse orçamento. Atualmente, tem como alvo Linux x86-64 com glibc 2.34 ou posterior e executa em um núcleo. Algumas funcionalidades, como criptografia, TLS e zstd, dependem de bibliotecas do sistema. A [documentação de uso](docs/USO.md#limites-conhecidos) descreve os limites de compatibilidade.
+## Ecossistema
 
-## Uma linguagem colocada à prova
+O Kylix já é utilizado em projetos de infraestrutura e aplicações web:
 
-O Kylix serve de base para projetos que enfrentam problemas concretos de infraestrutura. Em vez de avaliar a linguagem apenas com pequenos programas, seu ecossistema reúne aplicações que exercitam a rede, a concorrência, os protocolos e a distribuição de executáveis.
+- [Kaptain](https://github.com/evertonagilar/kaptain) — clusters locais compatíveis com parte da API Kubernetes, com [kcri](https://github.com/evertonagilar/kcri) e [kcni](https://github.com/evertonagilar/kcni) para contêineres e rede.
+- [KCenter](https://github.com/evertonagilar/kcenter) — acompanhamento de recursos e conectividade dos clusters.
+- [KLink](https://github.com/evertonagilar/klink) e [KProxy](https://github.com/evertonagilar/kproxy) — conectividade entre máquinas e encaminhamento HTTP.
+- [kutils](https://github.com/evertonagilar/kutils) e [Voting App](https://github.com/evertonagilar/kylix_voting_app) — utilitários de terminal e uma aplicação web integrada a RabbitMQ e CouchDB.
 
-O [Kaptain](https://github.com/evertonagilar/kaptain) permite executar clusters locais compatíveis com parte da API do Kubernetes e utiliza os projetos [kcri](https://github.com/evertonagilar/kcri) e [kcni](https://github.com/evertonagilar/kcni) para contêineres e rede. O [KCenter](https://github.com/evertonagilar/kcenter) acompanha os recursos e a conectividade desses clusters em uma interface central.
+## Experimente
 
-Na área de redes, o [KLink](https://github.com/evertonagilar/klink) conecta serviços TCP entre máquinas e o [KProxy](https://github.com/evertonagilar/kproxy) encaminha requisições HTTP. O ecossistema inclui ainda o [kutils](https://github.com/evertonagilar/kutils), com utilitários de terminal, e o [Voting App](https://github.com/evertonagilar/kylix_voting_app), uma aplicação web integrada a RabbitMQ e CouchDB.
-
-## Início rápido
-
-Para experimentar o Kylix, prepare um Linux x86-64 com glibc 2.34 ou mais recente, Git, Make e Docker.
+Em Linux x86-64 com glibc 2.34 ou posterior, Git, Make e Docker:
 
 ```sh
 git clone --recurse-submodules https://github.com/evertonagilar/kylix
 cd kylix
 make vm
 export PATH="$PWD/build/otp/bin:$PATH"
-```
-
-O primeiro exemplo consulta uma coleção de pedidos, selecionando compras de pelo menos R$ 100 e ordenando os clientes pelo valor:
-
-```sh
 kylix build examples/pedidos.ks
 ./pedidos
 ```
 
-A saída apresenta `Lia` e `Ana`, uma por linha. Para explorar o desenvolvimento web, o [exemplo de site e API](examples/site.ks) atende requisições HTML e JSON:
-
-```erlang
-inicio(_) get "/" -> ~h"<h1>Olá, Kylix!</h1>".
-soma(Req) get "/soma/<int:a>/<int:b>" ->
-    #{soma => Req.args.a + Req.args.b}.
-```
-
-```sh
-kylix build examples/site.ks
-./site
-```
-
-Abra [a página inicial](http://127.0.0.1:8090/) ou [a API de soma](http://127.0.0.1:8090/soma/2/3), que responde `{"soma":5}`. Na primeira compilação, poderá ser necessário acesso à internet para baixar as dependências. Encerre o servidor com Ctrl+C.
+O programa imprime `Lia` e `Ana`, uma por linha. Para desenvolvimento web, experimente também o [exemplo de site e API](examples/site.ks) com `kylix build examples/site.ks` e `./site` (porta 8090; encerre com Ctrl+C). A primeira compilação pode precisar de internet para baixar dependências.
 
 ## Documentação
 
@@ -394,6 +367,4 @@ Abra [a página inicial](http://127.0.0.1:8090/) ou [a API de soma](http://127.0
 
 ## Licença
 
-[Apache License 2.0](LICENSE).
-
-As bibliotecas do Erlang/OTP e os dados Unicode têm licenças próprias. Ao redistribuir a imagem, mantenha os avisos de `/opt/kylix/licenses/OTP/`.
+[Apache License 2.0](LICENSE). As bibliotecas Erlang/OTP e os dados Unicode têm licenças próprias. Ao redistribuir a imagem, mantenha os avisos de `/opt/kylix/licenses/OTP/`.
