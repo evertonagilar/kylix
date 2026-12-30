@@ -5286,7 +5286,8 @@ otp_charlist_arg(_, _, _) -> false.
 remote_return_type(M, F, _Args, _S)
   when (M === kylix_yaml orelse M === kylix_json orelse M === kylix_csv) andalso (F === file orelse F === files);
        M === kylix_http_query andalso F === json;
-       M === kylix_k8s_query andalso F in [resource, pods, deployments, services, watch] ->
+       M === kylix_k8s_query andalso F in [resource, pods, deployments, services, watch];
+       M === kylix_db andalso F === table ->
     {list, json};
 remote_return_type(M, F, Args, S) ->
     A = count(Args),
@@ -7644,7 +7645,8 @@ wrap_query_src(From, FromT, RawCode, S) ->
         [{atom, _, M}, {':', _}, {atom, _, F}, {group, {'(', _}, _, _}]
           when (M === kylix_yaml orelse M === kylix_json orelse M === kylix_csv) andalso (F === file orelse F === files);
                M === kylix_http_query andalso F === json;
-               M === kylix_k8s_query andalso F in [resource, pods, deployments, services, watch] ->
+               M === kylix_k8s_query andalso F in [resource, pods, deployments, services, watch];
+               M === kylix_db andalso F === table ->
             {["'~query_src'(", RawCode, ")"], use(query_src, S)};
         _ when FromT === string; FromT === binary; FromT === set ->
             {RawCode, S};
