@@ -150,7 +150,14 @@ parse_url_scheme(Url) when is_list(Url) ->
 parse_url_scheme(Url) when is_binary(Url) ->
     case binary:split(Url, <<"://">>) of
         [Scheme, _] when byte_size(Scheme) > 0 -> {ok, string:lowercase(Scheme)};
-        _ -> error
+        _ ->
+            %% SQLx-compatible SQLite short forms: "sqlite::memory:" and "sqlite:path/to/db.sqlite"
+            Low = string:lowercase(Url),
+            case Low of
+                <<"sqlite::memory:">> -> {ok, <<"sqlite">>};
+                <<"sqlite:", Rest/binary>> when byte_size(Rest) > 0 -> {ok, <<"sqlite">>};
+                _ -> error
+            end
     end.
 
 %% Strip userinfo (`user:pass@`) before putting any URL in diagnostics or logs.

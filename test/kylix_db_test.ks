@@ -128,30 +128,52 @@ test_transactions_commit_rollback() ->
     %% Rollback on exception
     {error, {tx_rolled_back, error, boom}} = kylix_db:transaction(Conn, fun(_Tx) -> error(boom) end),
     {2, 1, 1} = {atomics:get(Log, 1), atomics:get(Log, 2), atomics:get(Log, 3)},
+    %% Rollback on {error, Reason} return (never accidentally commits errors!)
+    {error, {tx_rolled_back, error, constraint_violation}} = kylix_db:transaction(Conn, fun(_Tx) -> {error, constraint_violation} end),
+    {3, 1, 2} = {atomics:get(Log, 1), atomics:get(Log, 2), atomics:get(Log, 3)},
+    %% SQLx short forms sqlite::memory: and sqlite:knote.db accepted
+    {ok, MemConn} = kylix_db:connect("sqlite::memory:", #{drivers => [sqlite], adapter => Adapter}),
+    sqlite = MemConn.dialect,
+    {ok, ShortConn} = kylix_db:connect("sqlite:knote.db", #{drivers => [sqlite], adapter => Adapter}),
+    sqlite = ShortConn.dialect,
     %% Empty SQL rejected
     {error, empty_sql} = kylix_db:query_sql(Conn, "   ", []),
     ok.
 
 test_query_and_cursor_lifecycle() ->
     Closes = atomics:new(1, []),
+    Fetches = atomics:new(1, []),
     Rows = [
         #{"name" => "api", "active" => true},
         #{"name" => "old", "active" => false},
         #{"name" => "web", "active" => true}
     ],
-    Adapter = fun(_Conn, Op, _Payload) ->
+    Adapter = fun(_Conn, Op, Payload) ->
         case Op of
+            open_cursor -> {ok, cur_42};
+            fetch_cursor ->
+                #{cursor_id := cur_42} = Payload,
+                Step = atomics:add_get(Fetches, 1, 1),
+                case Step of
+                    1 -> {ok, [hd(Rows)], false};
+                    2 -> {ok, tl(Rows), true};
+                    _ -> {ok, [], true}
+                end;
             query -> {ok, Rows};
-            close_cursor -> atomics:add(Closes, 1, 1), ok
+            close_cursor ->
+                case Payload of #{cursor_id := cur_42} -> atomics:add(Closes, 1, 1); _ -> ok end,
+                ok
         end
     end,
     {ok, Conn} = kylix_db:connect("postgres://localhost/empresa", #{adapter => Adapter}),
     Table = kylix_db:table(Conn, "pods"),
-    %% Direct Kylix Query with #152 binary-key dot access
+    %% Direct Kylix Query with incremental cursor_id delivery
     Active = [from P in Table where P.active === true orderby P.name select P.name],
     ["api", "web"] = Active,
-    %% Early take on lazy stream closes cursor once
+    %% Early take on lazy stream closes exact cursor_id without fetching remaining pages
+    atomics:put(Fetches, 1, 0),
     Lazy = lazy from P in Table limit 1 select P.name,
     {ok, ["api"]} = kylix_stream:to_list(Lazy),
-    true = atomics:get(Closes, 1) >= 1,
+    1 = atomics:get(Fetches, 1),
+    true = atomics:get(Closes, 1) >= 2,
     ok.

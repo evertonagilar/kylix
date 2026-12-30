@@ -253,10 +253,12 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
             {"program", []}
     end,
     StdPrivFiles = HasStdResources ? standard_priv_files(StdResourcesDir, ProgDir) : [],
+    DbManifest = db_driver_manifest(Called, Files, ProgDir),
     Content = [{"args", lists:join("\n", Args)}, {"bin/no_dot_erlang.boot", read(filename:join([code:root_dir(), "bin", "no_dot_erlang.boot"]))}] ++ Config
         ++ ProgAppFile
         ++ [{~f"lib/{{ProgDir}}/ebin/{{M}}.beam", strip(B)} || {M, B} <- Modules]
         ++ StdPrivFiles
+        ++ DbManifest
         ++ [File || {M, Beam} <- Written, {static, Dir} <- attributes(Beam), File <- static(M, resolve_dir(Root, Dir))]
         ++ (IsStd ? standard_static_assets(Root) : embedded_assets(Root))
         ++ lists:append([application_files(A) || A <- Apps]),
@@ -301,6 +303,24 @@ discover_sources(Root) ->
             Erl = [F || F <- lists:usort(Prefix(~s"src/*.erl") ++ Prefix(~s"src/**/*.erl")),
                 not sets:is_element(filename:rootname(F), KsBases), not kylix_ks:is_made(F)],
             Ks ++ Erl
+    end.
+
+%% Compile-time DB driver manifest (#166 Stage A): emitted only when the application imports kylix_db.
+-spec db_driver_manifest([module()], [charlist()], file()) -> [{file(), binary()}].
+db_driver_manifest(Called, Files, ProgDir) ->
+    case lists:member(kylix_db, Called) of
+        false -> [];
+        true ->
+            case kylix_native_deps:analyze_project(Files, #{}) of
+                {ok, Findings} ->
+                    case kylix_native_deps:resolve(Findings, #{}) of
+                        {ok, #{drivers := Drivers}} when Drivers !== [] ->
+                            ManifestBin = unicode_binary(io_lib:format("~tp.~n", [#{drivers => Drivers}])),
+                            [{~f"lib/{{ProgDir}}/priv/kylix_db_drivers.term", ManifestBin}];
+                        _ -> []
+                    end;
+                _ -> []
+            end
     end.
 
 %% Pack src/main/resources/** into lib/<ProgDir>/priv/** (preserving placeholders in application.yaml).

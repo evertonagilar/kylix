@@ -50,7 +50,10 @@ connect(Url) -> connect(Url, #{}).
 -spec connect(binary() | charlist(), map()) -> {ok, conn()} | {error, term()}.
 connect(Url, Opts) when is_map(Opts) ->
     BinUrl = to_bin(Url),
-    CompiledDrivers = Opts?.drivers ?? maps:keys(kylix_native_deps:known_drivers()),
+    CompiledDrivers = case maps:find(drivers, Opts) of
+        {ok, Ds} -> Ds;
+        error -> embedded_drivers()
+    end,
     case kylix_native_deps:check_url_allowed(BinUrl, CompiledDrivers) of
         {error, _} = Err -> Err;
         ok ->
@@ -67,11 +70,33 @@ connect(Url, Opts) when is_map(Opts) ->
                 none -> Base;
                 Ad -> Base#{adapter => Ad}
             end,
-            Final = case Opts?.state ?? none of
+            Final0 = case Opts?.state ?? none of
                 none -> WithAdapter;
                 St -> WithAdapter#{state => St}
             end,
-            {ok, Final}
+            %% If adapter supports open_connection, verify real connection opening.
+            case Final0?.adapter ?? none of
+                none -> {ok, Final0};
+                _ ->
+                    case invoke_adapter_opt(Final0, open_connection, #{url => BinUrl, dialect => Driver}) of
+                        {ok, ConnState} -> {ok, Final0#{state => ConnState}};
+                        ok -> {ok, Final0};
+                        {error, unsupported_op} -> {ok, Final0};
+                        {error, _} = OpenErr -> OpenErr
+                    end
+            end
+    end.
+
+-spec embedded_drivers() -> [atom()].
+embedded_drivers() ->
+    Manifests = filelib:wildcard(filename:join([code:root_dir(), ~s"lib", ~s"*", ~s"priv", ~s"kylix_db_drivers.term"])),
+    case Manifests of
+        [File | _] ->
+            case file:consult(File) of
+                {ok, [#{drivers := Ds}]} when is_list(Ds) -> Ds;
+                _ -> maps:keys(kylix_native_deps:known_drivers())
+            end;
+        [] -> maps:keys(kylix_native_deps:known_drivers())
     end.
 
 -spec redact_conn(conn()) -> map().
@@ -336,19 +361,31 @@ transaction(Conn, Fun) when is_map(Conn), is_function(Fun, 1) ->
     case invoke_adapter(Conn, begin_tx, #{}) of
         {ok, TxState} ->
             TxConn = Conn#{state => TxState},
-            try
-                Res = Fun(TxConn),
-                case invoke_adapter(TxConn, commit, #{}) of
-                    ok -> {ok, Res};
-                    {ok, _} -> {ok, Res};
-                    {error, _} = Err -> Err
-                end
+            try Fun(TxConn) of
+                {error, Why} ->
+                    _ = invoke_adapter(TxConn, rollback, #{reason => {error_return, Why}}),
+                    {error, {tx_rolled_back, error, Why}};
+                Res ->
+                    case invoke_adapter(TxConn, commit, #{}) of
+                        ok -> {ok, Res};
+                        {ok, _} -> {ok, Res};
+                        {error, CommitErr} ->
+                            _ = invoke_adapter(TxConn, rollback, #{reason => {commit_failed, CommitErr}}),
+                            {error, {commit_failed, CommitErr}}
+                    end
             catch
                 Class:Reason ->
                     _ = invoke_adapter(TxConn, rollback, #{reason => {Class, Reason}}),
                     {error, {tx_rolled_back, Class, Reason}}
             end;
         {error, _} = Err -> Err
+    end.
+
+invoke_adapter_opt(Conn, Op, Payload) ->
+    try invoke_adapter(Conn, Op, Payload)
+    catch
+        error:{case_clause, Op} -> {error, unsupported_op};
+        error:function_clause -> {error, unsupported_op}
     end.
 
 invoke_adapter(Conn, Op, Payload) ->
@@ -411,20 +448,44 @@ execute(#{'__type__' := kylix_query_source} = Src, _BoundParams, _Ctx) ->
         {error, _} = Err -> Err
     end.
 
-%% --- kylix_stream callbacks (cursor-style row delivery with close hook) ---
+%% --- kylix_stream callbacks (incremental cursor delivery with opaque cursor_id and close hook) ---
 
 -record state {
     conn: map = #{},
+    cursor_id: term = none,
+    batch_size: pos_integer = 64,
     rows: [map] | none = none,
+    eof: boolean = false,
     sql: binary = <<>>,
     params: [term] = []
 }.
 
 -spec open(term()) -> {ok, #state{}} | {error, term()}.
 open({cursor, Conn, Sql, Params}) ->
-    {ok, #state{conn = Conn, sql = Sql, params = Params, rows = none}}.
+    BatchSize = maps:get(batch_size, Conn?.policy ?? #{}, 64),
+    case invoke_adapter_opt(Conn, open_cursor, #{sql => Sql, params => Params, batch_size => BatchSize}) of
+        {ok, CursorId} ->
+            {ok, #state{conn = Conn, cursor_id = CursorId, batch_size = BatchSize, rows = [], eof = false, sql = Sql, params = Params}};
+        {error, unsupported_op} ->
+            {ok, #state{conn = Conn, cursor_id = none, batch_size = BatchSize, rows = none, eof = false, sql = Sql, params = Params}};
+        {error, {no_database_adapter, _}} ->
+            {ok, #state{conn = Conn, cursor_id = none, batch_size = BatchSize, rows = none, eof = false, sql = Sql, params = Params}};
+        {error, _} = Err -> Err
+    end.
 
 -spec pull(#state{}) -> kylix_stream:answer().
+pull(#state{cursor_id = Cid, rows = [Row | Rest]} = S) when Cid =/= none ->
+    {items, [Row], S#state{rows = Rest}};
+pull(#state{cursor_id = Cid, rows = [], eof = true}) when Cid =/= none ->
+    done;
+pull(#state{cursor_id = Cid, rows = [], eof = false, conn = Conn, batch_size = BS} = S) when Cid =/= none ->
+    case invoke_adapter(Conn, fetch_cursor, #{cursor_id => Cid, batch_size => BS}) of
+        {ok, [], true} -> done;
+        {ok, [First | Rest], Eof} -> {items, [First], S#state{rows = Rest, eof = Eof}};
+        {ok, []} -> done;
+        {ok, [First | Rest]} -> {items, [First], S#state{rows = Rest, eof = false}};
+        {error, _} = Err -> Err
+    end;
 pull(#state{rows = none, conn = Conn, sql = Sql, params = Params} = S) ->
     case query_sql(Conn, Sql, Params) of
         {ok, []} -> done;
@@ -440,10 +501,13 @@ pull(#state{rows = [Row | Rest]} = S) ->
 message(_, _) -> ignore.
 
 -spec close(#state{}) -> ok.
-close(#state{conn = Conn}) ->
+close(#state{conn = Conn, cursor_id = Cid}) ->
     case Conn?.adapter ?? none of
         none -> ok;
-        _ -> _ = invoke_adapter(Conn, close_cursor, #{}), ok
+        _ ->
+            Payload = Cid === none ? #{} : #{cursor_id => Cid},
+            _ = invoke_adapter(Conn, close_cursor, Payload),
+            ok
     end.
 
 to_bin(A) when is_atom(A) -> atom_to_binary(A);

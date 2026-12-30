@@ -96,6 +96,10 @@ test_odbc_external_contract() ->
 
 test_runtime_url_guard_and_redact() ->
     ok = kylix_native_deps:check_url_allowed("postgres://u:p@localhost/db", [postgres]),
+    ok = kylix_native_deps:check_url_allowed("sqlite::memory:", [sqlite]),
+    ok = kylix_native_deps:check_url_allowed("sqlite:knote.db", [sqlite]),
+    {error, {driver_not_compiled, sqlite, "sqlite", [postgres]}} =
+        kylix_native_deps:check_url_allowed("sqlite::memory:", [postgres]),
     {error, {driver_not_compiled, mysql, "mysql", [postgres]}} =
         kylix_native_deps:check_url_allowed("mysql://u:p@localhost/db", [postgres]),
     "postgres://[REDACTED]@host:5432/db" = kylix_native_deps:redact_url("postgres://admin:topsecret@host:5432/db"),
