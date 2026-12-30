@@ -36,38 +36,48 @@ run([Seconds]) ->
     [application:ensure_all_started(A) || A <- [ssl, crypto]],
     ok = kylix_http2_test:certificates(),
     Time = 1000 * (is_atom(Seconds) ? list_to_integer(atom_to_list(Seconds)) : list_to_integer(Seconds)),
-    [measure(Name, Erl, Time) || [Name, Erl] <- servers()],
+    [measure(S, Time) || S <- servers()],
     halt().
 
 %% One case, for so many seconds, with a server that is already there: for who looks into it
 only([Case, Seconds, Port]) ->
     {_, F} = lists:nth(list_to_integer(atom_to_list(Case)), cases(list_to_integer(atom_to_list(Port)))),
-    Times = load(F, 1000 * list_to_integer(atom_to_list(Seconds))),
+    {Times, _Counts} = load(F, 1000 * list_to_integer(atom_to_list(Seconds))),
     io:format("~w calls/s~n", [length(Times) div list_to_integer(atom_to_list(Seconds))]), halt().
 
-servers() -> case io:get_line("") of eof -> []; L -> case string:lexemes(L, " \n".to_charlist()) of [_, _] = S -> [S | servers()]; _ -> servers() end end.
+servers() -> case io:get_line("") of eof -> []; L -> case string:lexemes(L, " \n".to_charlist()) of [Name, Erl | Extra] -> [{Name, Erl, Extra} | servers()]; _ -> servers() end end.
 
-measure(Name, Erl, Time) ->
+measure({Name, Erl, ExtraArgs}, Time) ->
     Port = 21000,
-    P = open_port({spawn_executable, Erl}, [{args, ["-noinput", "-s", "kylix_netbench", "server", integer_to_list(Port)]}, {line, 200}, exit_status]),
+    P = open_port({spawn_executable, Erl}, [{args, ExtraArgs ++ ["-noinput", "-s", "kylix_netbench", "server", integer_to_list(Port)]}, {line, 200}, exit_status]),
     Pid = receive {P, {data, {eol, ~s"ready " ++ X}}} -> X after 60000 -> exit(no_server) end,
     try
         io:format("~n~ts: when it starts, ~.1f MB~n", [Name, pss(Pid)]),
-        io:format("~-20ts ~10ts ~9ts ~9ts ~9ts ~11ts ~9ts~n", ["", "calls/s", "p50 ms", "p95 ms", "p99 ms", "CPU us/call", "PSS MB"]),
+        io:format("~-20ts ~10ts ~9ts ~9ts ~9ts ~11ts ~9ts ~8ts ~11ts~n", ["", "calls/s", "p50 ms", "p95 ms", "p99 ms", "CPU us/call", "PSS MB", "Jain", "min/max"]),
         [begin
             _ = load(F, 500),
             C0 = cpu(Pid),
-            Times = load(F, Time),
+            {Times, Counts} = load(F, Time),
             Cpu = cpu(Pid) - C0,
             Sorted = list_to_tuple(lists:sort(Times)), N = tuple_size(Sorted),
             At = fun(Part) -> element(max(1, ceil(N * Part)), Sorted) / 1000 end,
-            io:format("~-20ts ~10w ~9.2f ~9.2f ~9.2f ~11.1f ~9.1f~n", [What, N * 1000 div Time, At(0.5), At(0.95), At(0.99), Cpu * 10000 / N, pss(Pid)])
+            Jain = jain_fairness(Counts),
+            MinC = lists:min(Counts),
+            MaxC = lists:max(Counts),
+            io:format("~-20ts ~10w ~9.2f ~9.2f ~9.2f ~11.1f ~9.1f ~8.4f ~4w/~-6w~n", [What, N * 1000 div Time, At(0.5), At(0.95), At(0.99), Cpu * 10000 / N, pss(Pid), Jain, MinC, MaxC])
         end || {What, F} <- cases(Port)],
         lazy(Pid, Port)
     after
         os:cmd(~s"kill " ++ Pid),
         receive {P, {exit_status, _}} -> ok after 5000 -> ok end
     end.
+
+jain_fairness([]) -> 0.0;
+jain_fairness(Counts) ->
+    N = length(Counts),
+    Sum = lists:sum(Counts),
+    SumSq = lists:sum([C * C || C <- Counts]),
+    SumSq =:= 0 ? 0.0 : (Sum * Sum) / (N * SumSq).
 
 %% Hundredths of a second of CPU, and MB
 cpu(Pid) -> {ok, B} = file:read_file(iolist_to_binary(["/proc/", Pid, "/stat"])), [_, After] = string:split(B, ") ", trailing), L = binary:split(After, " ", [global]), binary_to_integer(lists:nth(12, L)) + binary_to_integer(lists:nth(13, L)).
@@ -79,7 +89,8 @@ load(F, Time) ->
     Pids = [spawn_link(fun() -> Call = F(), Me ! {self(), open}, receive go -> ok end, Me ! {self(), calls(Call, erlang:monotonic_time(millisecond) + Time, [])} end) || _ <- lists:seq(1, ?CLIENTS)],
     [receive {Pid, open} -> ok end || Pid <- Pids],
     [Pid ! go || Pid <- Pids],
-    lists:append([receive {Pid, L} -> L end || Pid <- Pids]).
+    Lists = [receive {Pid, L} -> L end || Pid <- Pids],
+    {lists:append(Lists), [length(L) || L <- Lists]}.
 
 calls(Call, End, L) ->
     T = erlang:monotonic_time(microsecond),
@@ -127,6 +138,8 @@ lazy(Pid, Port) ->
     timer:sleep(2000),
     After = pss(Pid),
     %% And it goes on for the others
-    Times = lists:sort(load(fun() -> http1(plain(Port)) end, 1000)),
-    io:format("20 clients that do not read 100 MB: ~.1f MB, and it was ~.1f; for the others p99 is ~.2f ms~n", [After, Before, lists:nth(ceil(length(Times) * 0.99), Times) / 1000]),
+    {Times0, Counts0} = load(fun() -> http1(plain(Port)) end, 1000),
+    Times = lists:sort(Times0),
+    io:format("20 clients that do not read 100 MB: ~.1f MB, and it was ~.1f; for the others p99 is ~.2f ms, Jain ~.4f~n",
+        [After, Before, lists:nth(ceil(length(Times) * 0.99), Times) / 1000, jain_fairness(Counts0)]),
     [gen_tcp:close(S) || S <- L].
