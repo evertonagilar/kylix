@@ -2,7 +2,7 @@
 
 O **Kylix Semantic Engine** expõe o conhecimento semântico do compilador — módulos, funções, contratos `-spec`, tipos, rotas `-route`, referências, dependências, diagnósticos estruturados, efeitos, contratos comportamentais e contratos de mailbox — como uma interface única, determinística e somente leitura para humanos, IDEs, CI e agentes de IA.
 
-> Épico: [kylix#188](https://github.com/evertonagilar/kylix/issues/188)
+> Épico: [kylix#188](https://github.com/evertonagilar/kylix/issues/188) · Guias dedicados: [DIAGNOSTICOS.md](DIAGNOSTICOS.md) · [MCP.md](MCP.md)
 
 ## Módulos
 

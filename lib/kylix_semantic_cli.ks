@@ -289,9 +289,63 @@ impact_to_json(I) ->
 -spec format_output(#{binary() => json_val()}, cli_format()) -> binary().
 format_output(Map, json) ->
     iolist_to_binary([json:encode(Map), <<"\n">>]);
+format_output(#{<<"error">> := Err} = Map, human) ->
+    Detail = case maps:find(<<"symbol">>, Map) of
+        {ok, S} -> [<<": ">>, S];
+        error -> case maps:find(<<"detail">>, Map) of {ok, D} -> [<<": ">>, D]; error -> [] end
+    end,
+    iolist_to_binary([<<"error: ">>, Err, Detail, <<"\n">>]);
+format_output(#{<<"calls">> := Calls, <<"callers">> := Callers, <<"routes">> := Routes} = Map, human) ->
+    Sym = maps:get(<<"symbol">>, Map),
+    Vis = maps:get(<<"visibility">>, Map),
+    File = maps:get(<<"file">>, Map),
+    Line = integer_to_binary(maps:get(<<"line">>, Map)),
+    Status = maps:get(<<"spec_status">>, Map),
+    Params = iolist_to_binary(lists:join(<<", ">>, maps:get(<<"params">>, Map, []))),
+    Ret = maps:get(<<"returns">>, Map, <<>>),
+    RouteLines = [[<<"  Rota: ">>, string:uppercase(maps:get(<<"method">>, R)), <<" ">>, maps:get(<<"path">>, R), <<"\n">>] || R <- Routes],
+    CallList = [case maps:get(<<"target">>, C) of null -> <<"<unknown>">>; T -> T end || C <- Calls],
+    CallerList = [maps:get(<<"source">>, C) || C <- Callers],
+    iolist_to_binary([
+        Sym, <<"  ">>, Vis, <<"\n">>,
+        <<"  Fonte: ">>, File, <<":">>, Line, <<"\n">>,
+        <<"  Contrato (">>, Status, <<"): (">>, Params, <<") -> ">>, Ret, <<"\n">>,
+        RouteLines,
+        <<"  Chamadas: ">>, lists:join(<<", ">>, lists:usort(CallList)), <<"\n">>,
+        <<"  Chamadores: ">>, lists:join(<<", ">>, lists:usort(CallerList)), <<"\n">>
+    ]);
+format_output(#{<<"direct_dependents">> := Direct, <<"transitive_dependents">> := Trans} = Map, human) ->
+    Sym = maps:get(<<"symbol">>, Map),
+    Unk = integer_to_binary(maps:get(<<"unknown_count">>, Map, 0)),
+    DLines = [[<<"  [direto] ">>, maps:get(<<"symbol">>, I), <<"\n">>] || I <- Direct],
+    TLines = [[<<"  [transitivo d=">>, integer_to_binary(maps:get(<<"depth">>, I)), <<"] ">>, maps:get(<<"symbol">>, I), <<"\n">>] || I <- Trans],
+    iolist_to_binary([
+        <<"Impacto de ">>, Sym, <<" (unknown: ">>, Unk, <<")\n">>,
+        DLines, TLines
+    ]);
+format_output(#{<<"evidence">> := Ev} = Map, human) ->
+    Sym = maps:get(<<"symbol">>, Map),
+    ELines = [[<<"  - ">>, maps:get(<<"fact">>, E), <<": ">>,
+               format_ev_val(maps:get(<<"value">>, E)),
+               <<" [">>, maps:get(<<"certainty">>, E), <<"]\n">>] || E <- Ev],
+    iolist_to_binary([<<"Explicação de ">>, Sym, <<"\n">>, ELines]);
+format_output(#{<<"status">> := Status, <<"diagnostic_count">> := DC} = Map, human) ->
+    iolist_to_binary([
+        <<"check: ">>, Status,
+        <<" (modules=">>, integer_to_binary(maps:get(<<"module_count">>, Map, 0)),
+        <<" functions=">>, integer_to_binary(maps:get(<<"function_count">>, Map, 0)),
+        <<" routes=">>, integer_to_binary(maps:get(<<"route_count">>, Map, 0)),
+        <<" unknown=">>, integer_to_binary(maps:get(<<"unknown_count">>, Map, 0)),
+        <<" diagnostics=">>, integer_to_binary(DC), <<")\n">>
+    ]);
 format_output(Map, human) ->
     Lines = [io_lib:format("~ts: ~tp~n", [K, V]) || {K, V} <- lists:sort(maps:to_list(Map))],
     iolist_to_binary(Lines).
+
+-spec format_ev_val(json_val()) -> binary().
+format_ev_val(B) when is_binary(B) -> B;
+format_ev_val(I) when is_integer(I) -> integer_to_binary(I);
+format_ev_val(V) -> iolist_to_binary(io_lib:format("~tp", [V])).
 
 -spec to_bin(string() | erlang:string()) -> binary().
 to_bin(X) when is_binary(X) -> X;

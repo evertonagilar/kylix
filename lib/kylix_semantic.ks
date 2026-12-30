@@ -629,15 +629,22 @@ build_references(Entries, _Modules, Funcs, Routes) ->
 
 -spec normalize_ref(reference_info(), #{symbol_id() => function_info()}) -> reference_info().
 normalize_ref(#{certainty := unknown} = R, _Funcs) -> R;
-normalize_ref(#{target := {M, _F, _A} = T} = R, Funcs) ->
+normalize_ref(#{target := {M, F, A} = T} = R, Funcs) ->
     case maps:is_key(T, Funcs) of
         true -> R;
         false ->
-            %% Keep external/stdlib target resolved by identity only if module is known or remote.
             case R.kind of
-                local_call -> R#{target => none, certainty => unknown, reason => unresolved_module};
-                fun_ref -> R#{target => none, certainty => unknown, reason => unresolved_module};
-                _ -> R#{target => {M, element(2, T), element(3, T)}}
+                local_call ->
+                    case erlang:is_builtin(erlang, F, A) orelse erl_internal:bif(F, A) of
+                        true -> R#{target => {erlang, F, A}, kind => remote_call, certainty => resolved, reason => none};
+                        false -> R#{target => none, certainty => unknown, reason => unresolved_module}
+                    end;
+                fun_ref ->
+                    case erlang:is_builtin(erlang, F, A) orelse erl_internal:bif(F, A) of
+                        true -> R#{target => {erlang, F, A}, kind => remote_fun_ref, certainty => resolved, reason => none};
+                        false -> R#{target => none, certainty => unknown, reason => unresolved_module}
+                    end;
+                _ -> R#{target => {M, F, A}}
             end
     end;
 normalize_ref(R, _) -> R.

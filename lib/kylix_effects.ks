@@ -104,6 +104,19 @@ known_effects(kylix_db, F, _) when F in [query, find, all, read] ->
     {known, [database_read], non_deterministic, partial};
 known_effects(kylix_db, F, _) when F in [exec, insert, update, delete, tx, transaction] ->
     {known, [database_write], non_deterministic, partial};
+known_effects(kylix_http_query, _, _) -> {known, [network], non_deterministic, partial};
+known_effects(kylix_k8s_query, _, _) -> {known, [network], non_deterministic, partial};
+known_effects(kylix_json, file, _) -> {known, [filesystem_read], non_deterministic, partial};
+known_effects(kylix_json, files, _) -> {known, [filesystem_read], non_deterministic, partial};
+known_effects(kylix_yaml, file, _) -> {known, [filesystem_read], non_deterministic, partial};
+known_effects(kylix_yaml, files, _) -> {known, [filesystem_read], non_deterministic, partial};
+known_effects(kylix_csv, file, _) -> {known, [filesystem_read], non_deterministic, partial};
+known_effects(kylix_csv, files, _) -> {known, [filesystem_read], non_deterministic, partial};
+known_effects(gen_server, F, _) when F in [call, cast, send_request] ->
+    {known, [process_send], non_deterministic, partial};
+known_effects(gen_server, F, _) when F in [start, start_link, start_monitor] ->
+    {known, [process_spawn], non_deterministic, partial};
+known_effects(httpc, _, _) -> {known, [network], non_deterministic, partial};
 known_effects(erlang, send, _) -> {known, [process_send], non_deterministic, partial};
 known_effects(erlang, spawn, _) -> {known, [process_spawn], non_deterministic, partial};
 known_effects(erlang, spawn_link, _) -> {known, [process_spawn], non_deterministic, partial};
