@@ -2165,6 +2165,10 @@ type_warnings(Forms, Opts) ->
             end
     end.
 
+-spec path_text(term()) -> iodata().
+path_text(an_element) -> [$", "an element", $"];
+path_text(P) -> io_lib:format("~0tp", [P]).
+
 -spec format_error(term()) -> iolist().
 format_error({argument, F, N, Expected, Got}) ->
     io_lib:format("argument ~w of ~ts expects ~ts, but it is ~ts", [N, call_text(F), type_text(Expected), type_text(Got)]);
@@ -2182,7 +2186,8 @@ format_error({refuted, What, {Path, Type, Got}}) ->
         {return, {F, A}} -> io_lib:format("what ~tw/~w returns here", [F, A]);
         {field, Record, Field} -> io_lib:format("field ~tw of the record ~tw", [Field, Record])
     end,
-    io_lib:format("~ts~ts is ~ts, and that is not ~ts", [[io_lib:format("~0tp of ", [P]) || P <- Path.reverse()], Place, type_text(Got), Type]);
+    Prefix = [io_lib:format("~ts of ", [path_text(P)]) || P <- Path.reverse()],
+    io_lib:format("~ts~ts is ~ts, and that is not ~ts", [Prefix, Place, type_text(Got), Type]);
 format_error({pattern, Got}) ->
     io_lib:format("this pattern never matches: the value is ~ts", [type_text(Got)]);
 format_error({missing, T}) ->
@@ -2914,8 +2919,13 @@ call_type(M, F, Args, Ts, Call) ->
             end;
         true ->
             case spec_of(M, {F, Arity}) of
-                none when Own -> is_map_key({F, Arity}, get(types_functions)) ? result_of({F, Arity}) : ?ANY;
-                none -> ?ANY;
+                none ->
+                    case missing_bif(M, F, Arity) of
+                        {Expected, Result} ->
+                            case mismatch(Mfa, Args, Expected, Ts) of ok -> Result; warned -> ?ANY end;
+                        none when Own -> is_map_key({F, Arity}, get(types_functions)) ? result_of({F, Arity}) : ?ANY;
+                        none -> ?ANY
+                    end;
                 Spec ->
                     Name = Own ? {F, Arity} : Mfa,
                     case [R || {As, R} <- Spec, As.zip(Ts).all(({A, T}) -> erl_types:t_inf(A, T) !== ?NONE)] of
@@ -2930,6 +2940,11 @@ call_type(M, F, Args, Ts, Call) ->
                     end
             end
     end.
+
+-spec missing_bif(module(), atom(), arity()) -> none | {[t()], t()}.
+missing_bif(erlang, atom_to_list, 1) -> {[erl_types:t_atom()], erl_types:t_string()};
+missing_bif(erlang, integer_to_list, 1) -> {[erl_types:t_integer()], erl_types:t_string()};
+missing_bif(_, _, _) -> none.
 
 -spec mismatch(mfa() | fa(), [form()], Expected :: [t()], [t()]) -> ok | warned.
 mismatch(F, Args, Expected, Ts) ->
@@ -2992,7 +3007,7 @@ refuted({type, _, map, Fields}, T, C) when is_list(Fields) ->
     Parts = [{element(3, K), X, erl_types:t_map_get(type(K, C), T)} || erl_types:t_is_map(T), {type, _, map_field_exact, [K, X]} <- Fields, element(1, K) === atom],
     first_refuted([{Key, X, V} || {Key, X, V} <- Parts], C);
 refuted({type, _, L, [X]}, T, C) when L === list; L === nonempty_list ->
-    first_refuted([{"an element", X, erl_types:t_list_elements(T)} || erl_types:t_is_cons(T)], C);
+    first_refuted([{an_element, X, erl_types:t_list_elements(T)} || erl_types:t_is_cons(T)], C);
 refuted({type, _, Name, Args}, T, #{module := M} = C) ->
     case info(M) of #{types := Types} when is_map_key({Name, length(Args)}, Types), M !== erlang -> refuted_name(M, Name, Args, T, C); _ -> none end;
 refuted({user_type, _, Name, Args}, T, #{module := M} = C) -> refuted_name(M, Name, Args, T, C);

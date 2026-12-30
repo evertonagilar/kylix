@@ -10,7 +10,7 @@
 
 main([Other]) ->
     ok = filelib:ensure_dir("types/x"),
-    Wrong = lists:append([check(C) || C <- cases()]) ++ options() ++ sources() ++ official(Other) ++ dialyzer(Other),
+    Wrong = lists:append([check(C) || C <- cases()]) ++ options() ++ kspc() ++ remote_specs() ++ zero_arity_specs() ++ known_methods() ++ sources() ++ official(Other) ++ dialyzer(Other),
     [io:format("FAIL ~tp~n", [W]) || W <- Wrong],
     Wrong =:= [] andalso io:format("types: all equal, ~w cases~n", [length(cases())]),
     halt(min(1, length(Wrong))).
@@ -173,6 +173,74 @@ options() ->
         {official_as_errors, error =:= element(1, compile("f() -> {a, b}, ok.\n", [warnings_as_errors, return_warnings]))}
     ],
     [{option, Name} || {Name, false} <- Checks].
+
+kspc() ->
+    Source = "-module(kspc).\n-export([f/1, identity/1]).\n-export_type([value/0]).\n"
+        "-type value() :: integer().\n-type private() :: atom().\n"
+        "-spec f(value()) -> value().\n-spec hidden() -> atom().\n"
+        "-spec identity(T) -> T when T :: term().\nidentity(X) -> X.\n"
+        "-record(meta, {id}).\nf(X) -> X.\nhidden() -> ok.\n",
+    ok = file:write_file("types/kspc.ks", Source),
+    {ok, Forms} = epp:parse_file("types/kspc.ks", []),
+    {ok, Beam} = kylix_beam:erl_module(Forms, [], [], []),
+    {ok, {kspc, [{"KSpc", Data}]}} = beam_lib:chunks(Beam, ["KSpc"]),
+    Kept = binary_to_term(Data),
+    [{attribute, 0, kylix_interface, {true, Hash}}] = [F || {attribute, _, kylix_interface, _} = F <- Kept],
+    Checks = [
+        {interface_hash, is_binary(Hash) andalso byte_size(Hash) =:= 16},
+        {exported_spec, lists:any(fun({attribute, _, spec, {{f, 1}, _}}) -> true; (_) -> false end, Kept)},
+        {generic_spec_saved, lists:any(fun({attribute, _, spec, {{identity, 1}, _}}) -> true; (_) -> false end, Kept)},
+        {private_spec_omitted, not lists:any(fun({attribute, _, spec, {{hidden, 0}, _}}) -> true; (_) -> false end, Kept)},
+        {types_saved, lists:any(fun({attribute, _, type, {value, _, _}}) -> true; (_) -> false end, Kept)},
+        {record_saved, lists:any(fun({attribute, _, record, {meta, _}}) -> true; (_) -> false end, Kept)}
+    ],
+    [{kspc, Name} || {Name, false} <- Checks].
+
+remote_specs() ->
+    Local = "-module(local_contract).\n-export([value/0]).\n-spec value() -> string().\nvalue() -> <<\"ok\">>.\n",
+    {ok, LocalCode} = kylix_ks:string(Local, "types/local_contract.ks"),
+    HasLocalSpec = string:find(unicode:characters_to_list(LocalCode), "unicode:unicode_binary()") =/= nomatch,
+    Source = "-module(remote_contract).\n-export([value/0, identity/1]).\n-spec value() -> atom().\nvalue() -> ok.\n"
+        "-spec identity(T) -> T when T :: term().\nidentity(X) -> X.\n",
+    ok = file:write_file("types/remote_contract.erl", Source),
+    {ok, remote_contract, Beam} = compile:file("types/remote_contract.erl", [binary]),
+    ok = file:write_file("types/remote_contract.beam", Beam),
+    {module, remote_contract} = code:load_binary(remote_contract, "types/remote_contract.beam", Beam),
+    ok = file:delete("types/remote_contract.erl"),
+    Found = warnings("f() -> remote_contract:value() + 1.", []),
+    HasRemoteSpec = lists:any(fun({_, kylix_mid, W}) ->
+        string:find(lists:flatten(kylix_mid:format_error(W)), "atom()") =/= nomatch;
+        (_) -> false
+    end, Found),
+    Caller = "-module(remote_caller).\n-export([f/0]).\nf() -> remote_contract:identity(1).\n",
+    {ok, CallerCode} = kylix_ks:string(Caller, "types/remote_caller.ks"),
+    HasGenericSpec = string:find(unicode:characters_to_list(CallerCode), "remote_contract:identity(1)") =/= nomatch,
+    [{local_spec_translation, unicode:characters_to_list(LocalCode)} || not HasLocalSpec]
+        ++ [{remote_contract_spec, Found} || not HasRemoteSpec]
+        ++ [{remote_generic_spec, unicode:characters_to_list(CallerCode)} || not HasGenericSpec].
+
+zero_arity_specs() ->
+    Source = "-module(zero_arity_contract).\n-export([f/0]).\n-spec zero() -> integer().\nzero() -> 1.\nf() -> zero().\n",
+    {ok, Code} = kylix_ks:string(Source, "types/zero_arity_contract.ks"),
+    HasCall = string:find(unicode:characters_to_list(Code), "f() -> zero()") =/= nomatch,
+    [{zero_arity_spec, unicode:characters_to_list(Code)} || not HasCall].
+
+known_methods() ->
+    Source = "-module(method_known).\n-export([f/0, g/0, h/1]).\nf() -> [1, 2].map(fun erlang:abs/1).\ng() -> [1, 2].chunk(1).\nh(V) -> V.first().\n",
+    {ok, Code} = kylix_ks:string(Source, "types/method_known.ks"),
+    Text = unicode:characters_to_list(Code),
+    HasDirectCall = string:find(Text, "f() -> lists:map(") =/= nomatch,
+    HasTemplateHelper = string:find(Text, "'~chunk'(") =/= nomatch,
+    ok = file:write_file("types/method_known.erl", Code),
+    Compiles = case compile:file("types/method_known.erl", [binary]) of
+        {ok, method_known, Beam} ->
+            {module, method_known} = code:load_binary(method_known, "types/method_known.erl", Beam),
+            apply(method_known, h, [[1, 2]]) =:= 1;
+        _ -> false
+    end,
+    [{known_list_method, Text} || not HasDirectCall]
+        ++ [{method_template_helper, Text} || not HasTemplateHelper]
+        ++ [{method_template_scope, Text} || not Compiles].
 
 %% An Erlang without the application that has the algebra of types.
 without_dialyzer(F) ->

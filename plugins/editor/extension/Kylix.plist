@@ -33,7 +33,7 @@
 				</dict>
 				<dict>
 					<key>name</key><string>keyword.control.kylix</string>
-					<key>match</key><string>(?&lt;![:.@?])\b(?:defer|safecall|grammar|from|where|select|in|is)\b(?!\()</string>
+					<key>match</key><string>(?&lt;![:.@?])\b(?:defer|safecall|grammar|from|where|select|in|is|as|let|orderby|groupby|limit|offset|distinct|union|intersect|except|join|inner|left|right|full|cross|on|having|into|by|asc|desc|all|exists|order(?=\s+by\b)|group(?=\s+by\b))\b(?!\()</string>
 				</dict>
 				<dict>
 					<key>name</key><string>keyword.other.route.kylix</string>

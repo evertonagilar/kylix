@@ -816,7 +816,10 @@ find_include(File, []) ->
         false -> error
     end;
 find_include(File, [Dir | Rest]) ->
-    Path = case Dir of [$.] -> File; "." -> File; _ -> filename:join(Dir, File) end,
+    Path = case Dir === [$.] orelse Dir === "." of
+        true -> File;
+        false -> filename:join(Dir, File)
+    end,
     case filelib:is_regular(Path) of
         true -> {ok, Path};
         false -> find_include(File, Rest)

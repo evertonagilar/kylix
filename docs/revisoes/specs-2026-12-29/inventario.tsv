@@ -1,0 +1,2704 @@
+projeto	arquivo	linha	funcao_aridade	escopo	visibilidade	spec	linha_spec
+kaptain	src/kaptain.ks	10	main/1	produto	exportada	declarada	9
+kaptain	src/kaptain.ks	13	text/1	produto	local	ausente	
+kaptain	src/kaptain.ks	16	run_main/1	produto	local	ausente	
+kaptain	src/kaptain.ks	125	began/2	produto	local	declarada	124
+kaptain	src/kaptain.ks	137	first_reason/1	produto	local	ausente	
+kaptain	src/kaptain.ks	145	until_told/1	produto	local	declarada	144
+kaptain	src/kaptain.ks	153	init/1	produto	exportada	ausente	
+kaptain	src/kaptain.ks	155	handle_event/2	produto	exportada	ausente	
+kaptain	src/kaptain.ks	158	handle_call/2	produto	exportada	ausente	
+kaptain	src/kaptain.ks	161	enter/0	produto	local	declarada	160
+kaptain	src/kaptain.ks	168	usage/0	produto	local	declarada	167
+kaptain	src/kaptain.ks	189	maybe_start_dist/1	produto	local	declarada	188
+kaptain	src/kaptain.ks	202	parse_server_args/2	produto	local	declarada	201
+kaptain	src/kaptain.ks	231	ingress_ports/1	produto	local	ausente	
+kaptain	src/kaptain.ks	238	parse_agent_args/2	produto	local	declarada	237
+kaptain	src/kaptain.ks	249	unknown/1	produto	local	declarada	248
+kaptain	src/kaptain.ks	253	with_containers/1	produto	local	declarada	252
+kaptain	src/kaptain.ks	261	add_image_map/2	produto	local	declarada	260
+kaptain	src/kaptain_access.ks	16	start/0	produto	exportada	declarada	15
+kaptain	src/kaptain_access.ks	25	root_ca/0	produto	exportada	declarada	24
+kaptain	src/kaptain_access.ks	28	tls/0	produto	exportada	declarada	27
+kaptain	src/kaptain_access.ks	32	secure/0	produto	exportada	declarada	31
+kaptain	src/kaptain_access.ks	38	token/2	produto	exportada	declarada	37
+kaptain	src/kaptain_access.ks	44	part/1	produto	local	ausente	
+kaptain	src/kaptain_access.ks	45	encode/1	produto	local	ausente	
+kaptain	src/kaptain_access.ks	46	sign/1	produto	local	ausente	
+kaptain	src/kaptain_access.ks	49	user/1	produto	local	declarada	48
+kaptain	src/kaptain_access.ks	66	may/1	produto	exportada	declarada	65
+kaptain	src/kaptain_access.ks	78	refusal/2	produto	local	ausente	
+kaptain	src/kaptain_access.ks	89	action/1	produto	local	declarada	88
+kaptain	src/kaptain_access.ks	108	place/2	produto	local	ausente	
+kaptain	src/kaptain_access.ks	113	named/2	produto	local	ausente	
+kaptain	src/kaptain_access.ks	119	allowed/2	produto	exportada	declarada	118
+kaptain	src/kaptain_access.ks	124	is_public/1	produto	local	ausente	
+kaptain	src/kaptain_access.ks	126	is_of/2	produto	local	ausente	
+kaptain	src/kaptain_access.ks	134	gives/3	produto	local	ausente	
+kaptain	src/kaptain_access.ks	138	rules/3	produto	local	ausente	
+kaptain	src/kaptain_access.ks	152	covers/2	produto	local	ausente	
+kaptain	src/kaptain_access.ks	162	has/2	produto	local	ausente	
+kaptain	src/kaptain_access.ks	166	has_subresource/2	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	15	start/1	produto	exportada	declarada	14
+kaptain	src/kaptain_apiserver.ks	22	start_secure/0	produto	exportada	declarada	21
+kaptain	src/kaptain_apiserver.ks	25	may/1	produto	exportada	ausente	
+kaptain	src/kaptain_apiserver.ks	28	stop/0	produto	exportada	declarada	27
+kaptain	src/kaptain_apiserver.ks	33	wsgi/0	produto	exportada	declarada	32
+kaptain	src/kaptain_apiserver.ks	39	healthz/1	produto	exportada	declarada	38
+kaptain	src/kaptain_apiserver.ks	46	version/1	produto	exportada	declarada	45
+kaptain	src/kaptain_apiserver.ks	55	api_discovery/1	produto	exportada	declarada	54
+kaptain	src/kaptain_apiserver.ks	64	group_resources/1	produto	exportada	declarada	63
+kaptain	src/kaptain_apiserver.ks	75	resource_entry/1	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	86	subresources/1	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	96	apis_discovery/1	produto	exportada	declarada	95
+kaptain	src/kaptain_apiserver.ks	101	api_groups/0	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	103	api_group/1	produto	exportada	ausente	
+kaptain	src/kaptain_apiserver.ks	110	make_api_group/2	produto	local	declarada	109
+kaptain	src/kaptain_apiserver.ks	118	openapi_v2/1	produto	exportada	declarada	117
+kaptain	src/kaptain_apiserver.ks	122	openapi_index/1	produto	exportada	declarada	121
+kaptain	src/kaptain_apiserver.ks	125	openapi_group/1	produto	exportada	declarada	124
+kaptain	src/kaptain_apiserver.ks	134	dashboard/1	produto	exportada	declarada	133
+kaptain	src/kaptain_apiserver.ks	138	apply_resource/1	produto	exportada	declarada	137
+kaptain	src/kaptain_apiserver.ks	150	apply_one/2	produto	exportada	declarada	149
+kaptain	src/kaptain_apiserver.ks	167	with_resource/2	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	174	place/2	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	181	collection/1	produto	exportada	declarada	180
+kaptain	src/kaptain_apiserver.ks	194	api_version/1	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	197	delete_collection/3	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	209	item/1	produto	exportada	declarada	208
+kaptain	src/kaptain_apiserver.ks	236	with_body/5	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	258	delete/4	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	268	delete_options/1	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	278	dry_run/1	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	280	not_found/2	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	287	metrics_nodes/1	produto	exportada	declarada	286
+kaptain	src/kaptain_apiserver.ks	291	metrics_node/1	produto	exportada	declarada	290
+kaptain	src/kaptain_apiserver.ks	298	metrics_pods/1	produto	exportada	declarada	297
+kaptain	src/kaptain_apiserver.ks	306	metrics_pod/1	produto	exportada	declarada	305
+kaptain	src/kaptain_apiserver.ks	314	status/1	produto	exportada	declarada	313
+kaptain	src/kaptain_apiserver.ks	332	save_status/3	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	338	scale/1	produto	exportada	declarada	337
+kaptain	src/kaptain_apiserver.ks	354	scale_view/1	produto	local	declarada	353
+kaptain	src/kaptain_apiserver.ks	362	pod_logs/1	produto	exportada	declarada	361
+kaptain	src/kaptain_apiserver.ks	383	next_log/2	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	390	last_lines/2	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	399	container/3	produto	exportada	declarada	398
+kaptain	src/kaptain_apiserver.ks	414	handle_list_or_watch/5	produto	local	declarada	413
+kaptain	src/kaptain_apiserver.ks	474	next_watch_chunk/3	produto	local	declarada	473
+kaptain	src/kaptain_apiserver.ks	493	wants_table/1	produto	local	declarada	492
+kaptain	src/kaptain_apiserver.ks	500	format_table/3	produto	local	declarada	499
+kaptain	src/kaptain_apiserver.ks	513	listed/2	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	518	col/2	produto	local	declarada	517
+kaptain	src/kaptain_apiserver.ks	522	table_schema/1	produto	local	declarada	521
+kaptain	src/kaptain_apiserver.ks	700	format_svc_ports/1	produto	local	declarada	699
+kaptain	src/kaptain_apiserver.ks	713	age_str/1	produto	local	declarada	712
+kaptain	src/kaptain_apiserver.ks	727	age_between/2	produto	local	declarada	726
+kaptain	src/kaptain_apiserver.ks	741	decode_body/1	produto	local	declarada	740
+kaptain	src/kaptain_apiserver.ks	760	patch/4	produto	local	declarada	759
+kaptain	src/kaptain_apiserver.ks	777	patched/4	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	786	is_apply/1	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	793	apply_field_selector/2	produto	local	declarada	792
+kaptain	src/kaptain_apiserver.ks	801	parse_field_pred/1	produto	local	declarada	800
+kaptain	src/kaptain_apiserver.ks	816	eval_field_pred/2	produto	local	declarada	815
+kaptain	src/kaptain_apiserver.ks	825	get_field_path/2	produto	local	declarada	824
+kaptain	src/kaptain_apiserver.ks	840	decode_json_body/1	produto	local	declarada	839
+kaptain	src/kaptain_apiserver.ks	851	save/4	produto	local	declarada	850
+kaptain	src/kaptain_apiserver.ks	881	missing_namespace/1	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	893	with_class/1	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	901	saved/4	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	913	warning/1	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	915	first_status/1	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	919	with_name/1	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	923	invalid/2	produto	local	ausente	
+kaptain	src/kaptain_apiserver.ks	937	k8s_error/3	produto	exportada	declarada	936
+kaptain	src/kaptain_apiserver.ks	947	resolve_kubelet_target/1	produto	exportada	declarada	946
+kaptain	src/kaptain_containers.ks	11	start_runtime/2	produto	exportada	declarada	10
+kaptain	src/kaptain_containers.ks	23	lock/1	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	36	delete_volume/2	produto	exportada	declarada	35
+kaptain	src/kaptain_containers.ks	46	reset/1	produto	exportada	declarada	45
+kaptain	src/kaptain_containers.ks	65	all_containers/1	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	69	missing/1	produto	exportada	declarada	68
+kaptain	src/kaptain_containers.ks	73	is_tuple_ok/1	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	78	pull/1	produto	exportada	declarada	77
+kaptain	src/kaptain_containers.ks	91	start/3	produto	exportada	declarada	90
+kaptain	src/kaptain_containers.ks	138	api_address/1	produto	local	declarada	137
+kaptain	src/kaptain_containers.ks	142	api_port/0	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	148	account/3	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	160	safe/1	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	165	expanded/2	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	169	patch_ip_env/3	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	184	user/3	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	196	capabilities/1	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	202	limits/1	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	205	amount/2	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	210	names/6	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	226	resolver/2	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	239	format_host_aliases/1	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	247	mounts/6	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	251	mount/7	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	265	volume/6	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	303	write_items/3	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	314	shared_folder/1	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	320	files/6	produto	local	ausente	
+kaptain	src/kaptain_containers.ks	345	stop/1	produto	exportada	declarada	344
+kaptain	src/kaptain_containers.ks	353	clean/1	produto	exportada	declarada	352
+kaptain	src/kaptain_containers.ks	363	exec/3	produto	exportada	declarada	362
+kaptain	src/kaptain_containers.ks	371	probe/2	produto	exportada	declarada	370
+kaptain	src/kaptain_controllers.ks	20	start_link/0	produto	exportada	declarada	19
+kaptain	src/kaptain_controllers.ks	23	start_link/1	produto	exportada	declarada	22
+kaptain	src/kaptain_controllers.ks	27	stop/0	produto	exportada	declarada	26
+kaptain	src/kaptain_controllers.ks	32	reconcile_now/0	produto	exportada	declarada	31
+kaptain	src/kaptain_controllers.ks	37	init/1	produto	exportada	declarada	36
+kaptain	src/kaptain_controllers.ks	47	keys/1	produto	exportada	declarada	46
+kaptain	src/kaptain_controllers.ks	51	event/2	produto	exportada	declarada	50
+kaptain	src/kaptain_controllers.ks	58	concerned/1	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	78	owners/2	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	87	key/1	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	90	failed/3	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	96	reconcile/2	produto	exportada	declarada	95
+kaptain	src/kaptain_controllers.ks	120	reconcile_pvc/1	produto	local	declarada	119
+kaptain	src/kaptain_controllers.ks	149	reconcile_namespace/2	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	168	mark_erlnode_down/1	produto	local	declarada	167
+kaptain	src/kaptain_controllers.ks	181	reconcile_node/2	produto	local	declarada	180
+kaptain	src/kaptain_controllers.ks	191	mark_node_not_ready/1	produto	local	declarada	190
+kaptain	src/kaptain_controllers.ks	203	evict_pods_on_node/1	produto	local	declarada	202
+kaptain	src/kaptain_controllers.ks	222	reconcile_deployment/1	produto	local	declarada	221
+kaptain	src/kaptain_controllers.ks	244	reconcile_paused_deployment/4	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	287	update_deployment_status/5	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	353	min_available/2	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	363	parse_rfc3339/2	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	370	max_revision/2	produto	local	declarada	369
+kaptain	src/kaptain_controllers.ks	374	obj_revision/1	produto	local	declarada	373
+kaptain	src/kaptain_controllers.ks	382	ensure_target_rs/7	produto	local	declarada	381
+kaptain	src/kaptain_controllers.ks	441	ensure_dep_revision/2	produto	local	declarada	440
+kaptain	src/kaptain_controllers.ks	452	apply_strategy/4	produto	local	declarada	451
+kaptain	src/kaptain_controllers.ks	464	rolling_bounds/3	produto	local	declarada	463
+kaptain	src/kaptain_controllers.ks	474	int_or_percent/3	produto	local	declarada	473
+kaptain	src/kaptain_controllers.ks	490	reconcile_recreate/3	produto	local	declarada	489
+kaptain	src/kaptain_controllers.ks	504	reconcile_rolling/5	produto	local	declarada	503
+kaptain	src/kaptain_controllers.ks	535	ready_kept/1	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	538	scale_down_old_rs/2	produto	local	declarada	537
+kaptain	src/kaptain_controllers.ks	554	set_rs_replicas/2	produto	local	declarada	553
+kaptain	src/kaptain_controllers.ks	564	cleanup_old_rs/3	produto	local	declarada	563
+kaptain	src/kaptain_controllers.ks	578	template_hash/1	produto	local	declarada	577
+kaptain	src/kaptain_controllers.ks	583	owned/3	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	598	reconcile_rs/1	produto	local	declarada	597
+kaptain	src/kaptain_controllers.ks	631	create_pod_from_template/2	produto	local	declarada	630
+kaptain	src/kaptain_controllers.ks	648	pod_delete_priority/1	produto	local	declarada	647
+kaptain	src/kaptain_controllers.ks	656	reconcile_service_endpoints/1	produto	local	declarada	655
+kaptain	src/kaptain_controllers.ks	670	port_of/2	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	680	address_of/1	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	685	slices/1	produto	local	ausente	
+kaptain	src/kaptain_controllers.ks	699	write_if_new/5	produto	local	ausente	
+kaptain	src/kaptain_ctl.ks	5	run/1	produto	exportada	declarada	4
+kaptain	src/kaptain_ctl.ks	11	text/1	produto	local	ausente	
+kaptain	src/kaptain_ctl.ks	15	default_server/0	produto	local	declarada	14
+kaptain	src/kaptain_ctl.ks	22	parse_flags/2	produto	local	declarada	21
+kaptain	src/kaptain_ctl.ks	61	dispatch/2	produto	local	declarada	60
+kaptain	src/kaptain_ctl.ks	107	cmd_apply/2	produto	local	declarada	106
+kaptain	src/kaptain_ctl.ks	124	ensure_ns/2	produto	local	declarada	123
+kaptain	src/kaptain_ctl.ks	136	post_apply/2	produto	local	declarada	135
+kaptain	src/kaptain_ctl.ks	149	shown/1	produto	local	ausente	
+kaptain	src/kaptain_ctl.ks	157	cmd_get/3	produto	local	declarada	156
+kaptain	src/kaptain_ctl.ks	191	cmd_delete/3	produto	local	declarada	190
+kaptain	src/kaptain_ctl.ks	206	cmd_scale/2	produto	local	declarada	205
+kaptain	src/kaptain_ctl.ks	224	cmd_logs/2	produto	local	declarada	223
+kaptain	src/kaptain_ctl.ks	236	cmd_create_secret/2	produto	local	declarada	235
+kaptain	src/kaptain_ctl.ks	250	cmd_create_configmap/2	produto	local	declarada	249
+kaptain	src/kaptain_ctl.ks	259	parse_literals/1	produto	local	declarada	258
+kaptain	src/kaptain_ctl.ks	267	parse_env_file/1	produto	local	declarada	266
+kaptain	src/kaptain_ctl.ks	286	print_table/2	produto	local	declarada	285
+kaptain	src/kaptain_ctl.ks	310	http_get/1	produto	local	declarada	309
+kaptain	src/kaptain_ctl.ks	317	http_post/2	produto	local	declarada	316
+kaptain	src/kaptain_ctl.ks	324	http_put/2	produto	local	declarada	323
+kaptain	src/kaptain_ctl.ks	331	http_delete/1	produto	local	declarada	330
+kaptain	src/kaptain_dns.ks	7	start_link/1	produto	exportada	declarada	6
+kaptain	src/kaptain_dns.ks	10	stop/0	produto	exportada	declarada	9
+kaptain	src/kaptain_dns.ks	13	port/0	produto	exportada	declarada	12
+kaptain	src/kaptain_dns.ks	16	find/1	produto	local	declarada	15
+kaptain	src/kaptain_dns.ks	26	service/2	produto	local	ausente	
+kaptain	src/kaptain_dns.ks	33	endpoints/2	produto	local	ausente	
+kaptain	src/kaptain_dns.ks	39	found/1	produto	local	ausente	
+kaptain	src/kaptain_downward.ks	13	valid_field_path/2	produto	exportada	declarada	12
+kaptain	src/kaptain_downward.ks	31	ends_quote/1	produto	local	ausente	
+kaptain	src/kaptain_downward.ks	40	valid_resource/1	produto	exportada	declarada	39
+kaptain	src/kaptain_downward.ks	47	field/2	produto	exportada	declarada	46
+kaptain	src/kaptain_downward.ks	76	extract_key/1	produto	local	ausente	
+kaptain	src/kaptain_downward.ks	84	format_map/1	produto	local	ausente	
+kaptain	src/kaptain_downward.ks	88	quoted/1	produto	local	ausente	
+kaptain	src/kaptain_downward.ks	94	resource/4	produto	exportada	declarada	93
+kaptain	src/kaptain_downward.ks	129	find_container/3	produto	local	ausente	
+kaptain	src/kaptain_downward.ks	141	volume_items/4	produto	exportada	declarada	140
+kaptain	src/kaptain_downward.ks	159	expand/2	produto	exportada	declarada	158
+kaptain	src/kaptain_downward.ks	162	expand_loop/3	produto	local	ausente	
+kaptain	src/kaptain_downward.ks	179	machine_capacity/0	produto	exportada	declarada	178
+kaptain	src/kaptain_ingress.ks	11	install/1	produto	exportada	declarada	10
+kaptain	src/kaptain_ingress.ks	20	manifest/1	produto	exportada	declarada	19
+kaptain	src/kaptain_jobs.ks	19	start_link/0	produto	exportada	declarada	18
+kaptain	src/kaptain_jobs.ks	23	stop/0	produto	exportada	declarada	22
+kaptain	src/kaptain_jobs.ks	27	reconcile_now/0	produto	exportada	declarada	26
+kaptain	src/kaptain_jobs.ks	32	init/1	produto	exportada	declarada	31
+kaptain	src/kaptain_jobs.ks	37	keys/1	produto	exportada	declarada	36
+kaptain	src/kaptain_jobs.ks	41	event/2	produto	exportada	declarada	40
+kaptain	src/kaptain_jobs.ks	50	owners/2	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	56	key/1	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	58	failed/3	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	62	reconcile/2	produto	exportada	declarada	61
+kaptain	src/kaptain_jobs.ks	76	reconcile_job/1	produto	local	declarada	75
+kaptain	src/kaptain_jobs.ks	176	job_status/6	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	188	is_job_finished/1	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	194	is_job_succeeded/1	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	198	ttl_wake/6	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	212	delete_pods/2	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	215	create_job_pod/3	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	243	reconcile_cronjob/1	produto	local	declarada	242
+kaptain	src/kaptain_jobs.ks	302	find_due_and_next/4	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	307	find_near/4	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	313	find_due_loop/5	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	323	create_cron_job/4	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	343	prune_jobs/3	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	353	last_successful_time/2	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	360	update_cj_status/5	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	375	parse_cron/1	produto	exportada	declarada	374
+kaptain	src/kaptain_jobs.ks	404	month_names/0	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	408	dow_names/0	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	411	parse_field/4	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	418	parse_part/4	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	440	parse_num/2	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	451	next_run/2	produto	exportada	declarada	450
+kaptain	src/kaptain_jobs.ks	454	next_run/3	produto	exportada	declarada	453
+kaptain	src/kaptain_jobs.ks	467	search_date/9	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	484	search_time/9	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	501	day_matches/4	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	508	dow/3	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	510	next_ge/2	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	518	zone/1	produto	exportada	declarada	517
+kaptain	src/kaptain_jobs.ks	522	load_tz/1	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	535	parse_tzif/1	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	554	tz_offset/2	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	558	tz_offset_loop/3	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	565	to_local/2	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	569	local_to_utc/3	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	586	iso8601/1	produto	local	ausente	
+kaptain	src/kaptain_jobs.ks	589	parse_iso8601/2	produto	local	ausente	
+kaptain	src/kaptain_kubelet.ks	29	start_link/1	produto	exportada	declarada	28
+kaptain	src/kaptain_kubelet.ks	33	stop/0	produto	exportada	declarada	32
+kaptain	src/kaptain_kubelet.ks	39	init/1	produto	exportada	declarada	38
+kaptain	src/kaptain_kubelet.ks	70	handle_call/3	produto	exportada	declarada	68
+kaptain	src/kaptain_kubelet.ks	79	handle_cast/2	produto	exportada	declarada	78
+kaptain	src/kaptain_kubelet.ks	82	handle_info/2	produto	exportada	declarada	81
+kaptain	src/kaptain_kubelet.ks	131	terminate/2	produto	exportada	declarada	130
+kaptain	src/kaptain_kubelet.ks	138	store_call/2	produto	local	declarada	137
+kaptain	src/kaptain_kubelet.ks	144	start_watch/1	produto	local	declarada	143
+kaptain	src/kaptain_kubelet.ks	157	machine/0	produto	local	declarada	156
+kaptain	src/kaptain_kubelet.ks	168	version/0	produto	exportada	declarada	167
+kaptain	src/kaptain_kubelet.ks	171	register_node/1	produto	local	declarada	170
+kaptain	src/kaptain_kubelet.ks	205	sync_existing_pods/1	produto	local	declarada	204
+kaptain	src/kaptain_kubelet.ks	219	handle_pod_event/2	produto	local	declarada	218
+kaptain	src/kaptain_kubelet.ks	230	look_for/2	produto	local	declarada	229
+kaptain	src/kaptain_kubelet.ks	238	ensure_pod_running/2	produto	local	declarada	237
+kaptain	src/kaptain_kubelet.ks	254	stop_pod/2	produto	local	declarada	253
+kaptain	src/kaptain_kubelet.ks	261	pod_key/1	produto	local	declarada	260
+kaptain	src/kaptain_metrics.ks	14	nodes/0	produto	exportada	declarada	13
+kaptain	src/kaptain_metrics.ks	25	node/1	produto	exportada	declarada	24
+kaptain	src/kaptain_metrics.ks	36	pods/2	produto	exportada	declarada	35
+kaptain	src/kaptain_metrics.ks	51	pod/2	produto	exportada	declarada	50
+kaptain	src/kaptain_metrics.ks	63	collect_nodes/1	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	92	fetch_host/1	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	105	sample_host/0	produto	exportada	declarada	104
+kaptain	src/kaptain_metrics.ks	113	filter_pods/2	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	125	collect_pods/1	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	169	pod_containers/1	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	183	fetch_containers/2	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	193	sample_containers/1	produto	exportada	declarada	191
+kaptain	src/kaptain_metrics.ks	197	sample_one/3	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	214	nano_cores/3	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	219	read_int/1	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	228	read_kv/2	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	234	parse_kv/2	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	242	host_mem_bytes/0	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	252	meminfo_kb/2	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	260	host_cpu_usec/0	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	279	proc_rss_bytes/1	produto	local	ausente	
+kaptain	src/kaptain_metrics.ks	290	proc_cpu_usec/1	produto	local	ausente	
+kaptain	src/kaptain_net.ks	13	start/1	produto	exportada	declarada	12
+kaptain	src/kaptain_net.ks	23	attach/3	produto	exportada	declarada	22
+kaptain	src/kaptain_net.ks	42	detach/1	produto	exportada	declarada	41
+kaptain	src/kaptain_net.ks	55	free_address/1	produto	local	ausente	
+kaptain	src/kaptain_net.ks	62	address/1	produto	exportada	declarada	61
+kaptain	src/kaptain_net.ks	70	connect/3	produto	exportada	declarada	69
+kaptain	src/kaptain_net.ks	81	local/3	produto	exportada	declarada	80
+kaptain	src/kaptain_net.ks	92	route/1	produto	exportada	declarada	91
+kaptain	src/kaptain_net.ks	104	service/2	produto	local	ausente	
+kaptain	src/kaptain_net.ks	129	endpoints/2	produto	local	ausente	
+kaptain	src/kaptain_net.ks	136	target/3	produto	local	ausente	
+kaptain	src/kaptain_net.ks	152	dns/1	produto	exportada	declarada	151
+kaptain	src/kaptain_net.ks	154	name/1	produto	local	ausente	
+kaptain	src/kaptain_net.ks	164	service_addresses/2	produto	local	ausente	
+kaptain	src/kaptain_net.ks	171	found/1	produto	local	ausente	
+kaptain	src/kaptain_net.ks	175	outside/1	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	11	json/2	produto	exportada	declarada	10
+kaptain	src/kaptain_patch.ks	18	step/2	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	33	fail/1	produto	local	declarada	32
+kaptain	src/kaptain_patch.ks	36	path/1	produto	local	declarada	35
+kaptain	src/kaptain_patch.ks	42	at/3	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	58	add/3	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	68	replace/3	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	69	remove/2	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	72	missing/1	produto	local	declarada	71
+kaptain	src/kaptain_patch.ks	74	get/2	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	80	index/2	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	91	merge/2	produto	exportada	declarada	90
+kaptain	src/kaptain_patch.ks	101	strategic/3	produto	exportada	declarada	100
+kaptain	src/kaptain_patch.ks	124	field_type/2	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	132	field/3	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	141	item/4	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	151	order/3	produto	local	ausente	
+kaptain	src/kaptain_patch.ks	156	value/2	produto	local	ausente	
+kaptain	src/kaptain_pod.ks	7	ready/1	produto	exportada	declarada	6
+kaptain	src/kaptain_pod.ks	11	condition/2	produto	exportada	declarada	10
+kaptain	src/kaptain_pod.ks	19	set_condition/2	produto	exportada	declarada	18
+kaptain	src/kaptain_pod.ks	29	ready_count/1	produto	exportada	declarada	28
+kaptain	src/kaptain_pod.ks	34	restarts/1	produto	exportada	declarada	33
+kaptain	src/kaptain_pod.ks	39	reason/1	produto	exportada	declarada	38
+kaptain	src/kaptain_pod.ks	53	requests/1	produto	exportada	declarada	52
+kaptain	src/kaptain_pod.ks	72	owner/2	produto	exportada	declarada	71
+kaptain	src/kaptain_pod.ks	80	controller/1	produto	exportada	declarada	79
+kaptain	src/kaptain_pod.ks	87	owned_by/2	produto	exportada	declarada	86
+kaptain	src/kaptain_pod.ks	94	event/5	produto	exportada	declarada	93
+kaptain	src/kaptain_pod.ks	106	timestamp/0	produto	exportada	declarada	105
+kaptain	src/kaptain_proto.ks	8	decode/1	produto	exportada	declarada	7
+kaptain	src/kaptain_proto.ks	25	fields/1	produto	local	ausente	
+kaptain	src/kaptain_proto.ks	33	message/2	produto	local	ausente	
+kaptain	src/kaptain_proto.ks	37	message/4	produto	local	ausente	
+kaptain	src/kaptain_proto.ks	46	add/4	produto	local	ausente	
+kaptain	src/kaptain_proto.ks	61	value/2	produto	local	ausente	
+kaptain	src/kaptain_proto.ks	87	signed/1	produto	local	ausente	
+kaptain	src/kaptain_proto.ks	91	get_bin/3	produto	local	declarada	90
+kaptain	src/kaptain_proto.ks	100	decode_fields/2	produto	exportada	declarada	99
+kaptain	src/kaptain_proto.ks	139	decode_varint/1	produto	local	declarada	138
+kaptain	src/kaptain_proto.ks	142	decode_varint/3	produto	local	declarada	141
+kaptain	src/kaptain_proxy.ks	27	start_link/0	produto	exportada	declarada	26
+kaptain	src/kaptain_proxy.ks	30	start_link/1	produto	exportada	declarada	29
+kaptain	src/kaptain_proxy.ks	34	stop/0	produto	exportada	declarada	33
+kaptain	src/kaptain_proxy.ks	38	active_listeners/0	produto	exportada	declarada	37
+kaptain	src/kaptain_proxy.ks	42	init/1	produto	exportada	declarada	41
+kaptain	src/kaptain_proxy.ks	55	handle_call/3	produto	exportada	declarada	54
+kaptain	src/kaptain_proxy.ks	63	handle_cast/2	produto	exportada	declarada	62
+kaptain	src/kaptain_proxy.ks	66	handle_info/2	produto	exportada	declarada	65
+kaptain	src/kaptain_proxy.ks	73	terminate/2	produto	exportada	declarada	72
+kaptain	src/kaptain_proxy.ks	84	sync_all/1	produto	local	declarada	83
+kaptain	src/kaptain_proxy.ks	135	load_endpoints/0	produto	local	declarada	134
+kaptain	src/kaptain_proxy.ks	143	accept_loop/5	produto	local	declarada	142
+kaptain	src/kaptain_proxy.ks	153	handle_client/5	produto	local	declarada	152
+kaptain	src/kaptain_proxy.ks	172	resolve_target_port/3	produto	local	ausente	
+kaptain	src/kaptain_proxy.ks	188	join/2	produto	exportada	declarada	187
+kaptain	src/kaptain_proxy.ks	196	pick_endpoint/3	produto	local	declarada	195
+kaptain	src/kaptain_proxy.ks	204	relay/2	produto	local	declarada	202
+kaptain	src/kaptain_proxy.ks	218	to_target_port/1	produto	local	declarada	217
+kaptain	src/kaptain_proxy.ks	224	to_port/1	produto	local	declarada	223
+kaptain	src/kaptain_runtime.ks	17	start_container/3	produto	exportada	declarada	16
+kaptain	src/kaptain_runtime.ks	44	stop_container/1	produto	exportada	declarada	43
+kaptain	src/kaptain_runtime.ks	66	append_log/2	produto	exportada	declarada	65
+kaptain	src/kaptain_runtime.ks	79	run_probe/1	produto	exportada	declarada	78
+kaptain	src/kaptain_runtime.ks	131	wait_exec_probe/2	produto	exportada	declarada	130
+kaptain	src/kaptain_runtime.ks	144	resolve_command/2	produto	local	declarada	143
+kaptain	src/kaptain_runtime.ks	174	find_exe/1	produto	local	declarada	173
+kaptain	src/kaptain_runtime.ks	186	probe_port/1	produto	local	declarada	185
+kaptain	src/kaptain_runtime.ks	190	build_http_probe_req/4	produto	local	declarada	189
+kaptain	src/kaptain_runtime.ks	200	send_and_check/4	produto	local	declarada	199
+kaptain	src/kaptain_runtime.ks	213	to_str/1	produto	local	declarada	212
+kaptain	src/kaptain_scheduler.ks	12	start_link/0	produto	exportada	declarada	11
+kaptain	src/kaptain_scheduler.ks	16	stop/0	produto	exportada	declarada	15
+kaptain	src/kaptain_scheduler.ks	20	schedule_now/0	produto	exportada	declarada	19
+kaptain	src/kaptain_scheduler.ks	25	init/1	produto	exportada	declarada	24
+kaptain	src/kaptain_scheduler.ks	31	keys/1	produto	exportada	declarada	30
+kaptain	src/kaptain_scheduler.ks	34	event/2	produto	exportada	declarada	33
+kaptain	src/kaptain_scheduler.ks	38	reconcile/2	produto	exportada	declarada	37
+kaptain	src/kaptain_scheduler.ks	43	schedule_pending/0	produto	local	declarada	42
+kaptain	src/kaptain_scheduler.ks	65	is_unscheduled/1	produto	local	declarada	64
+kaptain	src/kaptain_scheduler.ks	74	used/1	produto	local	declarada	73
+kaptain	src/kaptain_scheduler.ks	83	reserve/3	produto	local	declarada	82
+kaptain	src/kaptain_scheduler.ks	90	pick_node/3	produto	local	declarada	89
+kaptain	src/kaptain_scheduler.ks	102	refusals/4	produto	local	ausente	
+kaptain	src/kaptain_scheduler.ks	115	no_place/2	produto	local	declarada	114
+kaptain	src/kaptain_scheduler.ks	126	bind_pod/2	produto	local	declarada	125
+kaptain	src/kaptain_schema.ks	17	resources/0	produto	exportada	declarada	16
+kaptain	src/kaptain_schema.ks	51	res/7	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	57	find/1	produto	exportada	declarada	56
+kaptain	src/kaptain_schema.ks	62	served/3	produto	exportada	declarada	61
+kaptain	src/kaptain_schema.ks	66	kind/1	produto	exportada	declarada	65
+kaptain	src/kaptain_schema.ks	68	first/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	72	api_version/1	produto	local	declarada	71
+kaptain	src/kaptain_schema.ks	77	type/1	produto	exportada	declarada	76
+kaptain	src/kaptain_schema.ks	85	check/2	produto	exportada	declarada	83
+kaptain	src/kaptain_schema.ks	97	check/3	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	115	stored/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	146	walk/5	produto	local	declarada	145
+kaptain	src/kaptain_schema.ks	202	wrong/5	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	206	json_name/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	213	go_name/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	226	join/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	230	missing/3	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	243	each/3	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	247	required/1	produto	local	declarada	246
+kaptain	src/kaptain_schema.ks	248	invalid/3	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	249	forbidden/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	251	encode/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	260	metadata/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	271	name/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	277	dns/5	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	283	matches/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	285	labels/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	292	is_qualified/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	300	rules/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	338	job/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	348	selected/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	365	strategy/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	371	not_supported/3	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	375	one_of/4	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	381	not_negative/3	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	384	pod_spec/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	409	host_alias_rules/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	430	container/3	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	446	downward_env_rules/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	458	downward_volume_rules/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	467	downward_items_rules/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	482	resources/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	490	probe/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	498	port/3	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	504	protocol/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	506	service/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	519	repeated/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	524	changes/3	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	541	fixed/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	551	quantity/1	produto	exportada	declarada	550
+kaptain	src/kaptain_schema.ks	571	millis/1	produto	exportada	declarada	570
+kaptain	src/kaptain_schema.ks	573	scale/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	591	power/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	594	pow/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	602	openapi_index/0	produto	exportada	declarada	601
+kaptain	src/kaptain_schema.ks	606	version/0	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	608	group_path/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	613	openapi/1	produto	exportada	declarada	612
+kaptain	src/kaptain_schema.ks	627	reach/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	635	refs/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	642	docs/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	651	type_schema/3	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	658	untyped/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	662	gvks/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	668	gvk/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	670	schema/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	682	paths/1	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	697	operation/3	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	702	body/2	produto	local	ausente	
+kaptain	src/kaptain_schema.ks	704	query/1	produto	local	ausente	
+kaptain	src/kaptain_schema_data.ks	9	types/0	produto	exportada	declarada	8
+kaptain	src/kaptain_schema_data.ks	1421	numbers/0	produto	exportada	declarada	1420
+kaptain	src/kaptain_schema_data.ks	1687	docs/0	produto	exportada	declarada	1686
+kaptain	src/kaptain_selector.ks	27	parse_selector/1	produto	exportada	declarada	26
+kaptain	src/kaptain_selector.ks	32	matches/2	produto	exportada	declarada	31
+kaptain	src/kaptain_selector.ks	38	matches_spec/2	produto	exportada	declarada	37
+kaptain	src/kaptain_selector.ks	56	eval_req/2	produto	local	declarada	55
+kaptain	src/kaptain_selector.ks	72	eval_expr/2	produto	local	declarada	71
+kaptain	src/kaptain_sets.ks	17	start_link/0	produto	exportada	declarada	16
+kaptain	src/kaptain_sets.ks	21	stop/0	produto	exportada	declarada	20
+kaptain	src/kaptain_sets.ks	25	reconcile_now/0	produto	exportada	declarada	24
+kaptain	src/kaptain_sets.ks	30	init/1	produto	exportada	declarada	29
+kaptain	src/kaptain_sets.ks	35	keys/1	produto	exportada	declarada	34
+kaptain	src/kaptain_sets.ks	39	event/2	produto	exportada	declarada	38
+kaptain	src/kaptain_sets.ks	50	owners/2	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	56	key/1	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	58	failed/3	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	62	reconcile/2	produto	exportada	declarada	61
+kaptain	src/kaptain_sets.ks	73	reconcile_statefulset/1	produto	local	declarada	72
+kaptain	src/kaptain_sets.ks	159	scale_up/7	produto	local	declarada	158
+kaptain	src/kaptain_sets.ks	174	scale_up_ordered/7	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	189	rolling_update/6	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	207	is_pod_ready/1	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	210	pod_rev/1	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	214	pod_ordinal/2	produto	local	declarada	213
+kaptain	src/kaptain_sets.ks	230	ensure_revision/4	produto	local	declarada	229
+kaptain	src/kaptain_sets.ks	275	prune_revisions/4	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	291	template_hash/1	produto	local	declarada	290
+kaptain	src/kaptain_sets.ks	298	ensure_pvcs/4	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	326	create_sts_pod/5	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	360	attach_vct_volumes/4	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	375	reconcile_daemonset/1	produto	local	declarada	374
+kaptain	src/kaptain_sets.ks	453	node_eligible/2	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	458	tolerates_all/2	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	467	tolerates/2	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	481	ds_max_unavail/2	produto	local	ausente	
+kaptain	src/kaptain_sets.ks	492	create_ds_pod/5	produto	local	ausente	
+kaptain	src/kaptain_spdy.ks	20	new/0	produto	exportada	declarada	19
+kaptain	src/kaptain_spdy.ks	29	read/2	produto	exportada	declarada	28
+kaptain	src/kaptain_spdy.ks	31	frames/3	produto	local	ausente	
+kaptain	src/kaptain_spdy.ks	37	frame/4	produto	local	ausente	
+kaptain	src/kaptain_spdy.ks	46	headers/2	produto	local	ausente	
+kaptain	src/kaptain_spdy.ks	51	inflated/3	produto	local	ausente	
+kaptain	src/kaptain_spdy.ks	62	pairs/2	produto	local	ausente	
+kaptain	src/kaptain_spdy.ks	67	reply/2	produto	exportada	declarada	66
+kaptain	src/kaptain_spdy.ks	72	data/3	produto	exportada	declarada	71
+kaptain	src/kaptain_spdy.ks	76	dictionary/0	produto	exportada	declarada	75
+kaptain	src/kaptain_store.ks	39	start_link/0	produto	exportada	declarada	38
+kaptain	src/kaptain_store.ks	42	start_link/1	produto	exportada	declarada	41
+kaptain	src/kaptain_store.ks	46	stop/0	produto	exportada	declarada	45
+kaptain	src/kaptain_store.ks	50	get/3	produto	exportada	declarada	49
+kaptain	src/kaptain_store.ks	54	list/1	produto	exportada	declarada	53
+kaptain	src/kaptain_store.ks	57	list/2	produto	exportada	declarada	56
+kaptain	src/kaptain_store.ks	60	list/3	produto	exportada	declarada	59
+kaptain	src/kaptain_store.ks	64	create/1	produto	exportada	declarada	63
+kaptain	src/kaptain_store.ks	68	create/2	produto	exportada	declarada	67
+kaptain	src/kaptain_store.ks	72	put/1	produto	exportada	declarada	71
+kaptain	src/kaptain_store.ks	75	put/2	produto	exportada	declarada	74
+kaptain	src/kaptain_store.ks	79	delete/3	produto	exportada	declarada	78
+kaptain	src/kaptain_store.ks	84	delete/4	produto	exportada	declarada	82
+kaptain	src/kaptain_store.ks	89	collect/0	produto	exportada	declarada	88
+kaptain	src/kaptain_store.ks	95	suffix/1	produto	exportada	declarada	94
+kaptain	src/kaptain_store.ks	100	watch/1	produto	exportada	declarada	99
+kaptain	src/kaptain_store.ks	104	unwatch/1	produto	exportada	declarada	103
+kaptain	src/kaptain_store.ks	108	resource_version/0	produto	exportada	declarada	107
+kaptain	src/kaptain_store.ks	112	stats/0	produto	exportada	declarada	111
+kaptain	src/kaptain_store.ks	118	init/1	produto	exportada	declarada	117
+kaptain	src/kaptain_store.ks	140	handle_call/3	produto	exportada	declarada	138
+kaptain	src/kaptain_store.ks	152	idle/1	produto	local	ausente	
+kaptain	src/kaptain_store.ks	155	sync/1	produto	local	ausente	
+kaptain	src/kaptain_store.ks	162	op/2	produto	local	declarada	161
+kaptain	src/kaptain_store.ks	253	start_watch/4	produto	local	ausente	
+kaptain	src/kaptain_store.ks	260	find/2	produto	local	ausente	
+kaptain	src/kaptain_store.ks	270	write/5	produto	local	ausente	
+kaptain	src/kaptain_store.ks	315	with_pvc_protection/1	produto	local	ausente	
+kaptain	src/kaptain_store.ks	326	with_type/1	produto	local	ausente	
+kaptain	src/kaptain_store.ks	334	with_address/4	produto	local	ausente	
+kaptain	src/kaptain_store.ks	347	free_address/2	produto	local	ausente	
+kaptain	src/kaptain_store.ks	353	with_ports/4	produto	local	ausente	
+kaptain	src/kaptain_store.ks	366	free_port/2	produto	local	ausente	
+kaptain	src/kaptain_store.ks	370	remove/2	produto	local	ausente	
+kaptain	src/kaptain_store.ks	385	owner_uids/1	produto	local	ausente	
+kaptain	src/kaptain_store.ks	387	remove_all/3	produto	local	ausente	
+kaptain	src/kaptain_store.ks	406	without_dead_owners/2	produto	local	ausente	
+kaptain	src/kaptain_store.ks	419	exists/3	produto	local	ausente	
+kaptain	src/kaptain_store.ks	426	without_owners/3	produto	local	ausente	
+kaptain	src/kaptain_store.ks	438	new_event/2	produto	local	ausente	
+kaptain	src/kaptain_store.ks	447	old_events/2	produto	local	ausente	
+kaptain	src/kaptain_store.ks	454	handle_cast/2	produto	exportada	declarada	453
+kaptain	src/kaptain_store.ks	465	handle_info/2	produto	exportada	declarada	464
+kaptain	src/kaptain_store.ks	472	terminate/2	produto	exportada	declarada	471
+kaptain	src/kaptain_store.ks	477	extract_key/1	produto	local	declarada	476
+kaptain	src/kaptain_store.ks	489	check_version/2	produto	local	declarada	488
+kaptain	src/kaptain_store.ks	500	make_uid/0	produto	local	declarada	499
+kaptain	src/kaptain_store.ks	505	iso_now/0	produto	local	declarada	504
+kaptain	src/kaptain_store.ks	510	record_and_notify/3	produto	local	declarada	509
+kaptain	src/kaptain_store.ks	527	notify/5	produto	local	ausente	
+kaptain	src/kaptain_store.ks	551	matches_watch/2	produto	local	declarada	550
+kaptain	src/kaptain_store.ks	565	persist_op/2	produto	local	declarada	564
+kaptain	src/kaptain_store.ks	580	open_wal/1	produto	local	ausente	
+kaptain	src/kaptain_store.ks	587	sync_folder/1	produto	local	ausente	
+kaptain	src/kaptain_store.ks	594	write_snapshot/3	produto	local	declarada	593
+kaptain	src/kaptain_store.ks	604	load_from_disk/2	produto	local	declarada	603
+kaptain	src/kaptain_store.ks	618	replay_wal/3	produto	local	declarada	617
+kaptain	src/kaptain_store.ks	638	records/1	produto	local	declarada	637
+kaptain	src/kaptain_streams.ks	19	without_websocket/1	produto	exportada	ausente	
+kaptain	src/kaptain_streams.ks	25	opened/2	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	39	local_handle/3	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	47	waits/2	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	50	taken/2	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	56	exec/1	produto	exportada	ausente	
+kaptain	src/kaptain_streams.ks	66	'exec.before'/1	produto	exportada	ausente	
+kaptain	src/kaptain_streams.ks	79	is_yes/1	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	81	'exec.binary'/2	produto	exportada	ausente	
+kaptain	src/kaptain_streams.ks	89	'exec.info'/2	produto	exportada	ausente	
+kaptain	src/kaptain_streams.ks	98	failed/2	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	102	ended/2	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	105	writer/3	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	119	portforward/1	produto	exportada	ausente	
+kaptain	src/kaptain_streams.ks	123	'portforward.before'/1	produto	exportada	ausente	
+kaptain	src/kaptain_streams.ks	125	'portforward.binary'/2	produto	exportada	ausente	
+kaptain	src/kaptain_streams.ks	130	'portforward.info'/2	produto	exportada	ausente	
+kaptain	src/kaptain_streams.ks	138	sent/2	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	141	forward/2	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	171	connection/5	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	182	to_port/3	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	194	drained/2	produto	local	ausente	
+kaptain	src/kaptain_streams.ks	201	reader/5	produto	local	ausente	
+kaptain	src/kaptain_sup.ks	7	start_server/1	produto	exportada	declarada	6
+kaptain	src/kaptain_sup.ks	11	start_agent/1	produto	exportada	declarada	10
+kaptain	src/kaptain_sup.ks	15	init/1	produto	exportada	declarada	14
+kaptain	src/kaptain_ui.ks	5	dashboard/1	produto	exportada	declarada	4
+kaptain	src/kaptain_ui.ks	74	symbol/0	produto	local	declarada	73
+kaptain	src/kaptain_ui.ks	80	node_row/1	produto	local	declarada	79
+kaptain	src/kaptain_ui.ks	90	deploy_row/1	produto	local	declarada	89
+kaptain	src/kaptain_ui.ks	98	pod_row/1	produto	local	declarada	97
+kaptain	src/kaptain_ui.ks	109	svc_row/1	produto	local	declarada	108
+kaptain	src/kaptain_ui.ks	117	event_row/1	produto	local	declarada	116
+kaptain	src/kaptain_ui.ks	129	format_ports/1	produto	local	declarada	128
+kaptain	src/kaptain_worker.ks	57	start_link/2	produto	exportada	declarada	56
+kaptain	src/kaptain_worker.ks	61	stop/2	produto	exportada	declarada	60
+kaptain	src/kaptain_worker.ks	63	init/1	produto	exportada	ausente	
+kaptain	src/kaptain_worker.ks	72	handle_continue/2	produto	exportada	ausente	
+kaptain	src/kaptain_worker.ks	82	handle_call/3	produto	exportada	ausente	
+kaptain	src/kaptain_worker.ks	85	handle_cast/2	produto	exportada	ausente	
+kaptain	src/kaptain_worker.ks	103	ask/4	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	114	handle_info/2	produto	exportada	ausente	
+kaptain	src/kaptain_worker.ks	182	terminate/2	produto	exportada	ausente	
+kaptain	src/kaptain_worker.ks	189	find/2	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	192	keep/2	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	195	owner/2	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	198	waiting/3	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	200	longer/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	202	policy/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	205	advance/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	216	name/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	219	turn/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	227	can_start/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	230	finished/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	238	start/2	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	255	reason/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	258	later/2	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	262	ended/3	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	291	turn_over/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	296	ending/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	304	ask_to_end/2	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	314	end_signal/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	319	signal/2	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	322	end_now/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	331	tell/3	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	337	told_end/2	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	348	first_probe/3	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	358	probe/3	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	360	answer_of/4	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	376	hook/3	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	382	hook_failed/4	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	388	numbered/2	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	395	probed/4	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	424	warn/4	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	426	unhealthy/4	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	433	written/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	442	write/5	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	453	summary/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	466	phase/4	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	476	status/1	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	489	pod_status/2	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	502	event/4	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	506	store_call/2	produto	local	ausente	
+kaptain	src/kaptain_worker.ks	511	resolve_env/4	produto	local	declarada	510
+kaptain	src/kaptain_worker.ks	554	to_bin/1	produto	local	declarada	553
+kaptain	src/kaptain_worker.ks	559	fetch_secret_pairs/3	produto	local	declarada	558
+kaptain	src/kaptain_worker.ks	571	fetch_cm_pairs/3	produto	local	declarada	570
+kaptain	src/kaptain_worker.ks	580	to_str/1	produto	local	declarada	579
+kaptain	src/kaptain_yaml.ks	38	parse_file/1	produto	exportada	declarada	37
+kaptain	src/kaptain_yaml.ks	45	parse_docs/1	produto	exportada	declarada	44
+kaptain	src/kaptain_yaml.ks	60	decode_json_doc/1	produto	local	declarada	59
+kaptain	src/kaptain_yaml.ks	69	parse_doc_list/2	produto	local	declarada	68
+kaptain	src/kaptain_yaml.ks	87	split_lines/1	produto	local	declarada	86
+kaptain	src/kaptain_yaml.ks	92	number_lines/3	produto	local	declarada	91
+kaptain	src/kaptain_yaml.ks	98	strip_cr/1	produto	local	declarada	97
+kaptain	src/kaptain_yaml.ks	106	split_yaml_docs/1	produto	local	declarada	105
+kaptain	src/kaptain_yaml.ks	111	split_yaml_docs/3	produto	local	declarada	109
+kaptain	src/kaptain_yaml.ks	122	is_doc_sep/1	produto	local	declarada	121
+kaptain	src/kaptain_yaml.ks	129	strip_empty_and_comments/1	produto	local	declarada	128
+kaptain	src/kaptain_yaml.ks	137	is_blank_or_comment/1	produto	local	declarada	136
+kaptain	src/kaptain_yaml.ks	145	indent_of/1	produto	local	declarada	144
+kaptain	src/kaptain_yaml.ks	148	indent_of/2	produto	local	declarada	147
+kaptain	src/kaptain_yaml.ks	152	parse_node/1	produto	local	declarada	151
+kaptain	src/kaptain_yaml.ks	173	is_seq_line/1	produto	local	declarada	172
+kaptain	src/kaptain_yaml.ks	179	parse_seq/3	produto	local	declarada	177
+kaptain	src/kaptain_yaml.ks	205	parse_seq_nested/3	produto	local	declarada	203
+kaptain	src/kaptain_yaml.ks	222	parse_seq_inline/6	produto	local	declarada	220
+kaptain	src/kaptain_yaml.ks	256	parse_map/3	produto	local	declarada	254
+kaptain	src/kaptain_yaml.ks	283	parse_map_val/6	produto	local	declarada	281
+kaptain	src/kaptain_yaml.ks	303	parse_map_nested/4	produto	local	declarada	301
+kaptain	src/kaptain_yaml.ks	322	is_block_scalar_header/1	produto	local	declarada	321
+kaptain	src/kaptain_yaml.ks	332	read_block_scalar/4	produto	local	declarada	330
+kaptain	src/kaptain_yaml.ks	353	collect_block_lines/4	produto	local	declarada	351
+kaptain	src/kaptain_yaml.ks	382	split_key_val/1	produto	local	declarada	380
+kaptain	src/kaptain_yaml.ks	387	find_colon/3	produto	local	declarada	386
+kaptain	src/kaptain_yaml.ks	423	strip_inline_comment/1	produto	local	declarada	422
+kaptain	src/kaptain_yaml.ks	427	strip_comment_loop/3	produto	local	declarada	426
+kaptain	src/kaptain_yaml.ks	456	parse_scalar/1	produto	exportada	declarada	455
+kaptain	src/kaptain_yaml.ks	467	decode_bare/1	produto	local	declarada	466
+kaptain	src/kaptain_yaml.ks	495	unquote_key/1	produto	local	declarada	494
+kaptain	src/kaptain_yaml.ks	508	trim_left/1	produto	local	declarada	507
+kaptain	src/kaptain_yaml.ks	513	trim_ws/1	produto	local	declarada	512
+kaptain	src/kaptain_yaml.ks	516	trim_trailing_newlines/1	produto	local	declarada	515
+kaptain	src/kaptain_yaml.ks	524	join_bins/2	produto	local	declarada	523
+kaptain	test/kaptain_apps_test.ks	7	run/0	teste	exportada	declarada	6
+kaptain	test/kaptain_apps_test.ks	12	do_run/0	teste	local	declarada	11
+kaptain	test/kaptain_apps_test.ks	111	stub_main/1	teste	exportada	declarada	110
+kaptain	test/kaptain_apps_test.ks	112	stub/1	teste	local	ausente	
+kaptain	test/kaptain_apps_test.ks	124	serve_http/2	teste	local	declarada	123
+kaptain	test/kaptain_apps_test.ks	129	accept_http/2	teste	local	declarada	128
+kaptain	test/kaptain_apps_test.ks	147	make_kylix_launcher/5	teste	local	declarada	146
+kaptain	test/kaptain_apps_test.ks	155	kctl/3	teste	local	declarada	154
+kaptain	test/kaptain_apps_test.ks	160	collect/2	teste	local	declarada	159
+kaptain	test/kaptain_apps_test.ks	169	http_get/1	teste	local	declarada	168
+kaptain	test/kaptain_apps_test.ks	176	wait_http/2	teste	local	declarada	175
+kaptain	test/kaptain_apps_test.ks	184	has/2	teste	local	declarada	183
+kaptain	test/kaptain_apps_test.ks	187	cleanup/3	teste	local	declarada	186
+kaptain	test/kaptain_base_test.ks	11	run/0	teste	exportada	declarada	10
+kaptain	test/kaptain_base_test.ks	30	soon/3	teste	local	ausente	
+kaptain	test/kaptain_base_test.ks	32	passed/1	teste	local	ausente	
+kaptain	test/kaptain_base_test.ks	35	does_not_start/0	teste	local	ausente	
+kaptain	test/kaptain_base_test.ks	47	quantities/0	teste	local	ausente	
+kaptain	test/kaptain_base_test.ks	56	patches/0	teste	local	ausente	
+kaptain	test/kaptain_base_test.ks	100	deployment/2	teste	local	ausente	
+kaptain	test/kaptain_base_test.ks	106	validation/0	teste	local	ausente	
+kaptain	test/kaptain_base_test.ks	133	owners/0	teste	local	ausente	
+kaptain	test/kaptain_base_test.ks	168	old_watch/0	teste	local	ausente	
+kaptain	test/kaptain_base_test.ks	187	store_dies/0	teste	local	ausente	
+kaptain	test/kaptain_base_test.ks	229	quiet_connection/0	teste	local	ausente	
+kaptain	test/kaptain_base_test.ks	258	with_kubectl/1	teste	local	ausente	
+kaptain	test/kaptain_conformance.ks	16	run/0	teste	exportada	declarada	15
+kaptain	test/kaptain_conformance.ks	27	fetch/1	teste	local	declarada	26
+kaptain	test/kaptain_conformance.ks	37	download/1	teste	local	declarada	36
+kaptain	test/kaptain_conformance.ks	47	sha256/1	teste	local	declarada	46
+kaptain	test/kaptain_conformance.ks	52	sha256/2	teste	local	ausente	
+kaptain	test/kaptain_conformance.ks	60	cases/2	teste	local	declarada	59
+kaptain	test/kaptain_containers_test.ks	10	run/0	teste	exportada	declarada	9
+kaptain	test/kaptain_containers_test.ks	77	reset/3	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	88	image/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	105	manifest/0	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	254	wait/3	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	257	field/3	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	259	service/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	266	sees/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	271	volumes/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	275	names/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	279	rights/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	287	jobs/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	296	alone/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	304	ends/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	309	again/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	313	no_image/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	316	same_address/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	323	logs/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	336	server/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	340	output/2	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	341	output/3	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	349	shell/4	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	353	exec/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	374	terminal/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	390	running/2	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	393	type/3	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	398	seen/3	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	404	cp/2	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	412	forward/1	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	435	statefulset_disk/2	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	497	top_metrics/2	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	550	downward_test/3	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	687	pvc_delete_test/2	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	734	node_ip_test/4	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	813	host_non_loopback_ip/0	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	825	wait_banner/2	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	838	host_aliases_test/3	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	902	dns_config_test/3	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	925	gone/2	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	933	api_test/2	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	995	probes_test/2	teste	local	ausente	
+kaptain	test/kaptain_containers_test.ks	1026	hooks_test/2	teste	local	ausente	
+kaptain	test/kaptain_dist_test.ks	5	run/0	teste	exportada	declarada	4
+kaptain	test/kaptain_dist_test.ks	10	do_run/0	teste	local	declarada	9
+kaptain	test/kaptain_dist_test.ks	117	spawn_bin/2	teste	local	declarada	116
+kaptain	test/kaptain_dist_test.ks	123	kill_proc/2	teste	local	declarada	122
+kaptain	test/kaptain_dist_test.ks	132	run_cmd/2	teste	local	declarada	131
+kaptain	test/kaptain_dist_test.ks	137	collect/2	teste	local	declarada	136
+kaptain	test/kaptain_dist_test.ks	146	http_get/1	teste	local	declarada	145
+kaptain	test/kaptain_dist_test.ks	153	wait_http/2	teste	local	declarada	152
+kaptain	test/kaptain_dist_test.ks	161	wait_cond/2	teste	local	declarada	160
+kaptain	test/kaptain_dist_test.ks	164	wait_cond/3	teste	local	declarada	163
+kaptain	test/kaptain_dist_test.ks	172	has/2	teste	local	declarada	171
+kaptain	test/kaptain_echo.ks	5	main/1	teste	exportada	ausente	
+kaptain	test/kaptain_echo.ks	9	schema/0	teste	exportada	ausente	
+kaptain	test/kaptain_echo.ks	18	pod/0	teste	local	ausente	
+kaptain	test/kaptain_echo.ks	20	page/1	teste	exportada	ausente	
+kaptain	test/kaptain_echo.ks	21	secure/1	teste	exportada	ausente	
+kaptain	test/kaptain_echo.ks	23	chat/1	teste	exportada	ausente	
+kaptain	test/kaptain_echo.ks	24	'chat.text'/2	teste	exportada	ausente	
+kaptain	test/kaptain_echo.ks	26	say/1	teste	exportada	ausente	
+kaptain	test/kaptain_ingress_test.ks	14	run/0	teste	exportada	declarada	13
+kaptain	test/kaptain_ingress_test.ks	58	routes/2	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	69	shown/2	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	75	https/2	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	84	socket/2	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	90	chat/1	teste	exportada	ausente	
+kaptain	test/kaptain_ingress_test.ks	91	'chat.text'/2	teste	exportada	ausente	
+kaptain	test/kaptain_ingress_test.ks	94	heard/0	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	96	grpc/2	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	109	changes/2	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	118	asks/3	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	123	gone/2	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	130	ask_or/2	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	133	ask/2	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	142	certificate/1	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	153	image/2	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	167	manifest/0	teste	local	ausente	
+kaptain	test/kaptain_ingress_test.ks	191	program/2	teste	local	ausente	
+kaptain	test/kaptain_kubectl_test.ks	5	run/0	teste	exportada	declarada	4
+kaptain	test/kaptain_kubectl_test.ks	16	run_with/1	teste	local	declarada	15
+kaptain	test/kaptain_kubectl_test.ks	304	find_kubectl/0	teste	local	declarada	303
+kaptain	test/kaptain_kubectl_test.ks	316	cmd_ok/3	teste	local	declarada	315
+kaptain	test/kaptain_kubectl_test.ks	326	collect_port/2	teste	local	declarada	325
+kaptain	test/kaptain_kubectl_test.ks	336	drain_port/3	teste	local	declarada	335
+kaptain	test/kaptain_kubectl_test.ks	344	wait_http/2	teste	local	declarada	343
+kaptain	test/kaptain_kubectl_test.ks	352	wait_running_pods/5	teste	local	declarada	351
+kaptain	test/kaptain_kubectl_test.ks	362	assert_contains/2	teste	local	declarada	361
+kaptain	test/kaptain_kubectl_test.ks	369	cleanup/3	teste	local	declarada	368
+kaptain	test/kaptain_local.ks	17	main/1	teste	exportada	declarada	16
+kaptain	test/kaptain_local.ks	26	free/1	teste	local	ausente	
+kaptain	test/kaptain_local.ks	33	cluster/1	teste	local	ausente	
+kaptain	test/kaptain_local.ks	69	wait/2	teste	local	ausente	
+kaptain	test/kaptain_local.ks	75	ended/1	teste	local	ausente	
+kaptain	test/kaptain_local.ks	85	images/1	teste	local	ausente	
+kaptain	test/kaptain_local.ks	104	docker_id/1	teste	local	ausente	
+kaptain	test/kaptain_local.ks	116	ready/1	teste	local	ausente	
+kaptain	test/kaptain_local.ks	120	page/2	teste	local	ausente	
+kaptain	test/kaptain_local.ks	127	recreated/2	teste	local	ausente	
+kaptain	test/kaptain_local.ks	135	vote/0	teste	local	ausente	
+kaptain	test/kaptain_local.ks	141	groups/1	teste	local	ausente	
+kaptain	test/kaptain_local.ks	146	memory/1	teste	local	ausente	
+kaptain	test/kaptain_local.ks	150	lines/1	teste	local	ausente	
+kaptain	test/kaptain_stress.erl	4	run/0	teste	exportada	ausente	
+kaptain	test/kaptain_stress.erl	76	heavy/0	teste	exportada	ausente	
+kaptain	test/kaptain_stress.erl	149	watcher_loop/2	teste	local	ausente	
+kaptain	test/kaptain_stress.erl	153	watcher_recv/3	teste	local	ausente	
+kaptain	test/kaptain_stress.erl	161	wait_until/2	teste	local	ausente	
+kaptain	test/kaptain_stress.erl	165	wait_until_loop/2	teste	local	ausente	
+kaptain	test/kaptain_stress.erl	175	read_rss_kb/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	4	run/0	teste	exportada	ausente	
+kaptain	test/kaptain_test.erl	31	test_selector/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	50	test_yaml_basic/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	83	test_yaml_real_manifests/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	121	test_store_crud_and_watch/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	162	test_store_persistence/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	187	test_apiserver_wsgi/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	219	test_kubectl_compat/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	285	test_kubelet_proc_and_env/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	331	test_deployment_scheduler_and_self_heal/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	393	test_proxy_and_dns/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	501	test_deployment_revisions_and_strategy/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	661	test_jobs_and_cronjobs/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	803	test_statefulsets/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	953	test_downward_api/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	1021	test_daemonsets/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	1080	test_pvc_protection/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	1111	test_deployment_available_and_deadline/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	1154	test_probes_https_and_headers/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	1246	tls_probe_loop/1	teste	local	ausente	
+kaptain	test/kaptain_test.erl	1270	read_http_lines/2	teste	local	ausente	
+kaptain	test/kaptain_test.erl	1278	wait_until/2	teste	local	ausente	
+kaptain	test/kaptain_test.erl	1282	wait_until_loop/2	teste	local	ausente	
+kaptain	test/kaptain_test.erl	1295	test_node_port/0	teste	local	ausente	
+kaptain	test/kaptain_test.erl	1312	question/1	teste	local	ausente	
+kaptain	test/kaptain_test_lib.ks	10	start/2	teste	exportada	declarada	9
+kaptain	test/kaptain_test_lib.ks	15	stop/1	teste	exportada	declarada	14
+kaptain	test/kaptain_test_lib.ks	27	exited/2	teste	local	ausente	
+kaptain	test/kaptain_test_lib.ks	35	run/3	teste	exportada	declarada	34
+kaptain	test/kaptain_test_lib.ks	39	run/4	teste	exportada	declarada	38
+kaptain	test/kaptain_test_lib.ks	44	collect/4	teste	local	ausente	
+kaptain	test/kaptain_test_lib.ks	54	ok/3	teste	exportada	declarada	53
+kaptain	test/kaptain_test_lib.ks	62	get/1	teste	exportada	declarada	61
+kaptain	test/kaptain_test_lib.ks	70	until/3	teste	exportada	declarada	69
+kaptain	test/kaptain_test_lib.ks	79	tmp/1	teste	exportada	declarada	78
+kaptain	test/kaptain_test_lib.ks	86	tool/1	teste	exportada	declarada	85
+kaptain	test/kaptain_test_lib.ks	93	has/2	teste	exportada	declarada	92
+kaptain	test/kaptain_test_server.ks	5	address/1	teste	exportada	ausente	
+kaptain	test/kaptain_test_server.ks	7	address/2	teste	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	17	main/1	ferramenta	exportada	declarada	16
+kaptain	tools/kaptain_schema_gen.ks	44	reach/3	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	54	refs/1	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	61	short/1	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	63	short/2	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	66	type/1	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	91	type_text/2	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	96	field/1	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	98	text/1	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	105	doc_text/2	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	109	line/1	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	114	messages/1	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	127	field_line/2	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	131	numbers/4	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	142	number_text/2	ferramenta	local	ausente	
+kaptain	tools/kaptain_schema_gen.ks	145	number_field/1	ferramenta	local	ausente	
+kcenter	frontend/controllers/kcenter_clusters_controller.ks	5	menu/0	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_clusters_controller.ks	7	clusters/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_clusters_controller.ks	15	cluster/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_clusters_controller.ks	26	summary/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	8	menu/0	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	10	nodes/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	15	namespaces/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	17	workloads/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	20	pods/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	25	kind_card/2	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	26	attention/1	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	29	list/3	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	38	resource/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	50	pods_of/4	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	52	known/4	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_explorer_controller.ks	54	cards/2	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	5	menu/0	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	7	links/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	14	devices/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	21	permissions/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	27	connections/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	34	summary/0	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	36	show/3	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	41	asked/1	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	43	found/2	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	44	count/2	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	48	klink/1	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	61	device/3	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	70	permission/3	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	80	connection/1	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	83	size_text/1	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	85	in_unit/2	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	98	topology/1	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	107	at_side/3	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	113	below/5	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	117	box/4	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_links_controller.ks	118	short/2	produto	local	ausente	
+kcenter	frontend/controllers/kcenter_overview_controller.ks	7	menu/0	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_overview_controller.ks	10	overview/1	produto	exportada	ausente	
+kcenter	frontend/controllers/kcenter_overview_controller.ks	24	links/1	produto	local	ausente	
+kcenter	src/kcenter.ks	7	usage/0	produto	local	ausente	
+kcenter	src/kcenter.ks	16	main/1	produto	exportada	declarada	15
+kcenter	src/kcenter.ks	18	dispatch/1	produto	local	ausente	
+kcenter	src/kcenter.ks	24	options/2	produto	local	ausente	
+kcenter	src/kcenter.ks	31	folder/1	produto	local	ausente	
+kcenter	src/kcenter.ks	34	lives/1	produto	local	ausente	
+kcenter	src/kcenter.ks	47	failed/1	produto	local	declarada	46
+kcenter	src/kcenter_cluster.ks	18	every/0	produto	exportada	declarada	17
+kcenter	src/kcenter_cluster.ks	21	start_link/2	produto	exportada	declarada	20
+kcenter	src/kcenter_cluster.ks	25	ask/2	produto	exportada	declarada	24
+kcenter	src/kcenter_cluster.ks	28	init/1	produto	exportada	ausente	
+kcenter	src/kcenter_cluster.ks	32	handle_continue/2	produto	exportada	ausente	
+kcenter	src/kcenter_cluster.ks	33	handle_info/2	produto	exportada	ausente	
+kcenter	src/kcenter_cluster.ks	52	handle_call/3	produto	exportada	ausente	
+kcenter	src/kcenter_cluster.ks	53	handle_cast/2	produto	exportada	ausente	
+kcenter	src/kcenter_cluster.ks	54	terminate/2	produto	exportada	ausente	
+kcenter	src/kcenter_cluster.ks	56	connect/1	produto	local	ausente	
+kcenter	src/kcenter_cluster.ks	67	checked/1	produto	local	ausente	
+kcenter	src/kcenter_cluster.ks	70	lost/2	produto	local	ausente	
+kcenter	src/kcenter_cluster.ks	76	let_go/1	produto	local	ausente	
+kcenter	src/kcenter_cluster.ks	84	becomes/3	produto	local	ausente	
+kcenter	src/kcenter_cluster.ks	88	changed/1	produto	local	ausente	
+kcenter	src/kcenter_cluster.ks	91	reason/1	produto	local	ausente	
+kcenter	src/kcenter_cluster.ks	101	measure/2	produto	local	ausente	
+kcenter	src/kcenter_cluster.ks	112	total/2	produto	local	ausente	
+kcenter	src/kcenter_cluster.ks	116	follow/3	produto	local	ausente	
+kcenter	src/kcenter_cluster.ks	122	go_on/4	produto	local	ausente	
+kcenter	src/kcenter_clusters.ks	27	start_link/1	produto	exportada	declarada	26
+kcenter	src/kcenter_clusters.ks	31	add/2	produto	exportada	declarada	30
+kcenter	src/kcenter_clusters.ks	41	remove/1	produto	exportada	declarada	40
+kcenter	src/kcenter_clusters.ks	43	is_name/1	produto	local	ausente	
+kcenter	src/kcenter_clusters.ks	45	address/1	produto	local	ausente	
+kcenter	src/kcenter_clusters.ks	54	answers/1	produto	local	ausente	
+kcenter	src/kcenter_clusters.ks	66	all/0	produto	exportada	declarada	65
+kcenter	src/kcenter_clusters.ks	69	one/1	produto	exportada	declarada	68
+kcenter	src/kcenter_clusters.ks	73	rows/2	produto	exportada	declarada	72
+kcenter	src/kcenter_clusters.ks	76	row/4	produto	exportada	declarada	75
+kcenter	src/kcenter_clusters.ks	80	shown/2	produto	exportada	declarada	79
+kcenter	src/kcenter_clusters.ks	94	usage/1	produto	exportada	declarada	93
+kcenter	src/kcenter_clusters.ks	98	watch/0	produto	exportada	declarada	97
+kcenter	src/kcenter_clusters.ks	100	tell/0	produto	exportada	declarada	99
+kcenter	src/kcenter_clusters.ks	105	is_now/2	produto	exportada	declarada	104
+kcenter	src/kcenter_clusters.ks	110	keep/2	produto	exportada	declarada	109
+kcenter	src/kcenter_clusters.ks	114	keep_all/3	produto	exportada	declarada	113
+kcenter	src/kcenter_clusters.ks	121	forget/4	produto	exportada	declarada	120
+kcenter	src/kcenter_clusters.ks	124	used/2	produto	exportada	declarada	123
+kcenter	src/kcenter_clusters.ks	130	init/1	produto	exportada	ausente	
+kcenter	src/kcenter_clusters.ks	142	handle_call/3	produto	exportada	ausente	
+kcenter	src/kcenter_clusters.ks	163	handle_cast/2	produto	exportada	ausente	
+kcenter	src/kcenter_clusters.ks	165	appears/2	produto	local	ausente	
+kcenter	src/kcenter_clusters.ks	169	written/1	produto	local	ausente	
+kcenter	src/kcenter_details.ks	13	of_object/4	produto	exportada	declarada	12
+kcenter	src/kcenter_details.ks	24	details/2	produto	local	declarada	23
+kcenter	src/kcenter_details.ks	29	containers/3	produto	local	ausente	
+kcenter	src/kcenter_details.ks	35	image/1	produto	local	ausente	
+kcenter	src/kcenter_details.ks	37	container/2	produto	local	ausente	
+kcenter	src/kcenter_details.ks	47	events/4	produto	local	ausente	
+kcenter	src/kcenter_details.ks	61	event/1	produto	local	ausente	
+kcenter	src/kcenter_details.ks	65	word/1	produto	local	ausente	
+kcenter	src/kcenter_details.ks	74	pods/4	produto	exportada	declarada	73
+kcenter	src/kcenter_klink.ks	18	connect/1	produto	exportada	declarada	17
+kcenter	src/kcenter_klink.ks	30	close/1	produto	exportada	declarada	29
+kcenter	src/kcenter_klink.ks	34	ask/2	produto	exportada	gerada	
+kcenter	src/kcenter_klink.ks	34	ask/3	produto	exportada	declarada	33
+kcenter	src/kcenter_klink.ks	45	answered/2	produto	local	ausente	
+kcenter	src/kcenter_klink.ks	57	body/3	produto	local	ausente	
+kcenter	src/kcenter_klink.ks	64	left/1	produto	local	ausente	
+kcenter	src/kcenter_klink.ks	68	events/1	produto	exportada	declarada	67
+kcenter	src/kcenter_klink.ks	82	next/2	produto	exportada	declarada	81
+kcenter	src/kcenter_klink.ks	90	authorization/1	produto	local	ausente	
+kcenter	src/kcenter_kube.ks	14	connect/1	produto	exportada	declarada	13
+kcenter	src/kcenter_kube.ks	17	close/1	produto	exportada	declarada	16
+kcenter	src/kcenter_kube.ks	21	version/1	produto	exportada	declarada	20
+kcenter	src/kcenter_kube.ks	29	get/2	produto	exportada	declarada	28
+kcenter	src/kcenter_kube.ks	37	text/2	produto	exportada	declarada	36
+kcenter	src/kcenter_kube.ks	46	answered/2	produto	local	ausente	
+kcenter	src/kcenter_kube.ks	57	body/3	produto	local	ausente	
+kcenter	src/kcenter_kube.ks	64	left/1	produto	local	ausente	
+kcenter	src/kcenter_kube.ks	67	message/1	produto	local	ausente	
+kcenter	src/kcenter_kube.ks	71	list/2	produto	exportada	declarada	70
+kcenter	src/kcenter_kube.ks	81	watch/4	produto	exportada	declarada	80
+kcenter	src/kcenter_kube.ks	93	changes/4	produto	local	ausente	
+kcenter	src/kcenter_kube.ks	105	each/3	produto	local	ausente	
+kcenter	src/kcenter_kube.ks	118	path/3	produto	exportada	declarada	117
+kcenter	src/kcenter_links.ks	25	start_link/1	produto	exportada	declarada	24
+kcenter	src/kcenter_links.ks	29	register/2	produto	exportada	declarada	28
+kcenter	src/kcenter_links.ks	40	forget/0	produto	exportada	declarada	39
+kcenter	src/kcenter_links.ks	43	seen/0	produto	exportada	declarada	42
+kcenter	src/kcenter_links.ks	46	address/1	produto	local	ausente	
+kcenter	src/kcenter_links.ks	55	is_key/1	produto	local	ausente	
+kcenter	src/kcenter_links.ks	57	answers/1	produto	local	ausente	
+kcenter	src/kcenter_links.ks	70	told/1	produto	local	ausente	
+kcenter	src/kcenter_links.ks	75	init/1	produto	exportada	ausente	
+kcenter	src/kcenter_links.ks	85	handle_call/3	produto	exportada	ausente	
+kcenter	src/kcenter_links.ks	94	handle_cast/2	produto	exportada	ausente	
+kcenter	src/kcenter_links.ks	96	handle_info/2	produto	exportada	ausente	
+kcenter	src/kcenter_links.ks	107	terminate/2	produto	exportada	ausente	
+kcenter	src/kcenter_links.ks	109	begins/2	produto	local	ausente	
+kcenter	src/kcenter_links.ks	114	let_go/1	produto	local	ausente	
+kcenter	src/kcenter_links.ks	118	is_now/3	produto	local	ausente	
+kcenter	src/kcenter_links.ks	124	written/2	produto	local	ausente	
+kcenter	src/kcenter_links.ks	130	reason/1	produto	local	ausente	
+kcenter	src/kcenter_links.ks	141	hand/1	produto	local	ausente	
+kcenter	src/kcenter_links.ks	153	reads/3	produto	local	ausente	
+kcenter	src/kcenter_links.ks	161	waited/1	produto	local	ausente	
+kcenter	src/kcenter_links.ks	167	drained/1	produto	local	ausente	
+kcenter	src/kcenter_links.ks	169	all_of/1	produto	local	ausente	
+kcenter	src/kcenter_links.ks	181	left/1	produto	local	ausente	
+kcenter	src/kcenter_menu.ks	13	modules/0	produto	exportada	declarada	12
+kcenter	src/kcenter_menu.ks	16	items/0	produto	local	ausente	
+kcenter	src/kcenter_menu.ks	27	groups/0	produto	exportada	declarada	26
+kcenter	src/kcenter_menu.ks	33	place/1	produto	exportada	declarada	32
+kcenter	src/kcenter_resources.ks	11	kinds/0	produto	exportada	declarada	10
+kcenter	src/kcenter_resources.ks	14	base/1	produto	exportada	declarada	13
+kcenter	src/kcenter_resources.ks	18	is_kind/1	produto	exportada	declarada	17
+kcenter	src/kcenter_resources.ks	20	is_workload/1	produto	exportada	declarada	19
+kcenter	src/kcenter_resources.ks	23	row/2	produto	exportada	declarada	22
+kcenter	src/kcenter_resources.ks	27	more/2	produto	local	declarada	26
+kcenter	src/kcenter_resources.ks	43	ready/2	produto	local	ausente	
+kcenter	src/kcenter_resources.ks	46	in_bytes/1	produto	local	ausente	
+kcenter	src/kcenter_resources.ks	54	pod_state/3	produto	local	ausente	
+kcenter	src/kcenter_resources.ks	63	reasons/1	produto	local	ausente	
+kcenter	src/kcenter_resources.ks	70	is_well/1	produto	exportada	declarada	69
+kcenter	src/kcenter_resources.ks	76	age/2	produto	exportada	declarada	75
+kcenter	src/kcenter_resources.ks	87	amount/1	produto	exportada	declarada	86
+kcenter	src/kcenter_resources.ks	94	selector/1	produto	exportada	declarada	93
+kcenter	src/kcenter_resources.ks	99	rule/1	produto	local	ausente	
+kcenter	src/kcenter_sup.ks	9	start/2	produto	exportada	ausente	
+kcenter	src/kcenter_sup.ks	10	stop/1	produto	exportada	ausente	
+kcenter	src/kcenter_sup.ks	12	init/1	produto	exportada	ausente	
+kcenter	src/kcenter_sup.ks	21	child/2	produto	local	ausente	
+kcenter	src/kcenter_sup.ks	24	begin_cluster/2	produto	exportada	declarada	23
+kcenter	src/kcenter_sup.ks	26	end_cluster/1	produto	exportada	declarada	25
+kcenter	src/kcenter_view.ks	12	page/3	produto	exportada	declarada	11
+kcenter	src/kcenter_view.ks	20	url/3	produto	local	ausente	
+kcenter	src/kcenter_view.ks	26	contexts/2	produto	local	ausente	
+kcenter	src/kcenter_view.ks	32	clusters/0	produto	exportada	ausente	
+kcenter	src/kcenter_view.ks	35	cluster/1	produto	exportada	ausente	
+kcenter	src/kcenter_view.ks	38	context/1	produto	exportada	ausente	
+kcenter	src/kcenter_view.ks	40	readable/1	produto	local	ausente	
+kcenter	src/kcenter_view.ks	44	time/1	produto	exportada	declarada	43
+kcenter	src/kcenter_view.ks	47	rows/2	produto	exportada	ausente	
+kcenter	src/kcenter_view.ks	51	shown/2	produto	local	ausente	
+kcenter	src/kcenter_view.ks	54	bad/1	produto	exportada	ausente	
+kcenter	src/kcenter_view.ks	59	count_well/1	produto	exportada	ausente	
+kcenter	src/kcenter_view.ks	62	card/3	produto	exportada	ausente	
+kcenter	src/kcenter_view.ks	69	usage/1	produto	exportada	ausente	
+kcenter	src/kcenter_view.ks	75	percent/1	produto	local	ausente	
+kcenter	src/kcenter_view.ks	78	chart/1	produto	local	ausente	
+kcenter	src/kcenter_web.ks	19	start_link/1	produto	exportada	declarada	18
+kcenter	src/kcenter_web.ks	21	init/1	produto	exportada	ausente	
+kcenter	src/kcenter_web.ks	27	handle_call/3	produto	exportada	ausente	
+kcenter	src/kcenter_web.ks	28	handle_cast/2	produto	exportada	ausente	
+kcenter	src/kcenter_web.ks	29	handle_info/2	produto	exportada	ausente	
+kcenter	src/kcenter_web.ks	30	terminate/2	produto	exportada	ausente	
+kcenter	src/kcenter_web.ks	32	interface/0	produto	local	ausente	
+kcenter	src/kcenter_web.ks	47	allowed/1	produto	local	ausente	
+kcenter	src/kcenter_web.ks	49	done/1	produto	local	ausente	
+kcenter	src/kcenter_web.ks	53	guard/1	produto	exportada	ausente	
+kcenter	src/kcenter_web.ks	57	secure/2	produto	exportada	ausente	
+kcenter	src/kcenter_web.ks	61	health/1	produto	exportada	ausente	
+kcenter	src/kcenter_web.ks	62	missing/1	produto	exportada	ausente	
+kcenter	test/kcenter_browser.ks	6	close/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	8	open/3	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	18	address/1	teste	local	ausente	
+kcenter	test/kcenter_browser.ks	21	browser/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	22	'browser.text'/2	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	29	'browser.info'/2	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	32	errors/0	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	34	ask/2	teste	local	ausente	
+kcenter	test/kcenter_browser.ks	39	js/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	44	wait/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	45	wait/2	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	49	go/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	55	contrast/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	61	is_there/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	62	text/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	64	click/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	67	type/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	68	key/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	71	screen/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	72	screen/2	teste	local	ausente	
+kcenter	test/kcenter_browser.ks	74	picture/1	teste	exportada	ausente	
+kcenter	test/kcenter_browser.ks	77	pictures/1	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	9	start/2	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	15	stop/2	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	19	cluster/2	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	20	cluster/3	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	26	center/1	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	32	klink/1	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	33	klink/2	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	41	klink_admin/2	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	44	device/3	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	49	agent/3	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	52	echo/0	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	56	echoes/1	teste	local	ausente	
+kcenter	test/kcenter_lab.ks	57	gives/1	teste	local	ausente	
+kcenter	test/kcenter_lab.ks	60	held/1	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	61	pass/1	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	63	run/2	teste	local	ausente	
+kcenter	test/kcenter_lab.ks	69	kill/1	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	72	freeze/1	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	73	go_on/1	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	74	signal/2	teste	local	ausente	
+kcenter	test/kcenter_lab.ks	76	kubectl_ok/2	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	77	kubectl/2	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	80	once/2	teste	local	ausente	
+kcenter	test/kcenter_lab.ks	81	ended/2	teste	local	ausente	
+kcenter	test/kcenter_lab.ks	85	rpc/3	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	90	page/2	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	91	get/3	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	94	address/2	teste	local	ausente	
+kcenter	test/kcenter_lab.ks	99	check/2	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	103	passes/3	teste	local	ausente	
+kcenter	test/kcenter_lab.ks	111	until/1	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	112	until/2	teste	exportada	ausente	
+kcenter	test/kcenter_lab.ks	119	free/0	teste	exportada	ausente	
+kcenter	test/kcenter_links_test.ks	7	run/1	teste	exportada	ausente	
+kcenter	test/kcenter_links_test.ks	21	tests/3	teste	local	ausente	
+kcenter	test/kcenter_links_test.ks	68	wrong/2	teste	local	ausente	
+kcenter	test/kcenter_links_test.ks	74	grants/2	teste	local	ausente	
+kcenter	test/kcenter_links_test.ks	76	register/3	teste	local	ausente	
+kcenter	test/kcenter_links_test.ks	77	has/2	teste	local	ausente	
+kcenter	test/kcenter_links_test.ks	78	is_away/1	teste	local	ausente	
+kcenter	test/kcenter_links_test.ks	82	devices/1	teste	local	ausente	
+kcenter	test/kcenter_links_test.ks	83	permissions/1	teste	local	ausente	
+kcenter	test/kcenter_links_test.ks	84	connections/1	teste	local	ausente	
+kcenter	test/kcenter_links_test.ks	85	found/2	teste	local	ausente	
+kcenter	test/kcenter_links_test.ks	87	has_traffic/2	teste	local	ausente	
+kcenter	test/kcenter_links_test.ks	90	is_same/2	teste	local	ausente	
+kcenter	test/kcenter_page_test.ks	9	run/1	teste	exportada	ausente	
+kcenter	test/kcenter_page_test.ks	21	some/2	teste	local	ausente	
+kcenter	test/kcenter_page_test.ks	24	prepare/2	teste	local	ausente	
+kcenter	test/kcenter_page_test.ks	30	klink/1	teste	local	ausente	
+kcenter	test/kcenter_page_test.ks	40	tests/5	teste	local	ausente	
+kcenter	test/kcenter_page_test.ks	99	pages/1	teste	local	ausente	
+kcenter	test/kcenter_page_test.ks	102	little_contrast/1	teste	local	ausente	
+kcenter	test/kcenter_page_test.ks	108	fill/2	teste	local	ausente	
+kcenter	test/kcenter_page_test.ks	111	enter/2	teste	local	ausente	
+kcenter	test/kcenter_page_test.ks	113	follow/1	teste	local	ausente	
+kcenter	test/kcenter_page_test.ks	114	ask_to_remove/0	teste	local	ausente	
+kcenter	test/kcenter_page_test.ks	118	lab/1	teste	exportada	ausente	
+kcenter	test/kcenter_test.ks	7	run/1	teste	exportada	ausente	
+kcenter	test/kcenter_test.ks	18	tests/4	teste	local	ausente	
+kcenter	test/kcenter_test.ks	79	wrong/2	teste	local	ausente	
+kcenter	test/kcenter_test.ks	82	refusals/0	teste	local	ausente	
+kcenter	test/kcenter_test.ks	84	add/3	teste	local	ausente	
+kcenter	test/kcenter_test.ks	85	url/1	teste	local	ausente	
+kcenter	test/kcenter_test.ks	86	has/2	teste	local	ausente	
+kcenter	test/kcenter_test.ks	88	make_things/1	teste	local	ausente	
+kcenter	test/kcenter_test.ks	95	rows/3	teste	local	ausente	
+kcenter	test/kcenter_test.ks	96	rows/4	teste	local	ausente	
+kcenter	test/kcenter_test.ks	97	rows_in/1	teste	local	ausente	
+kcenter	test/kcenter_test.ks	102	pods_of/3	teste	local	ausente	
+kcenter	test/kcenter_test.ks	105	are_same/2	teste	local	ausente	
+kcenter	test/kcenter_test.ks	106	is_same/2	teste	local	ausente	
+kcenter	test/kcenter_test.ks	108	differences/2	teste	local	ausente	
+kcenter	test/kcenter_test.ks	113	by_kubectl/2	teste	local	ausente	
+kcenter	test/kcenter_test.ks	117	state_of/1	teste	local	ausente	
+kcenter	test/kcenter_test.ks	119	table/2	teste	local	ausente	
+kcenter	test/kcenter_test.ks	123	main_of/1	teste	local	ausente	
+kcenter	test/kcenter_test.ks	125	state/2	teste	local	ausente	
+kcenter	test/kcenter_test.ks	130	events/1	teste	local	ausente	
+kcni	src/kcni_ipam.ks	5	main/1	produto	exportada	ausente	
+kcni	src/kcni_ipam.ks	29	getenv/1	produto	local	ausente	
+kcni	src/kcni_ipam.ks	35	read_config/1	produto	local	ausente	
+kcni	src/kcni_ipam.ks	42	fail/2	produto	local	ausente	
+kcni	src/kcni_ipam.ks	48	execute/2	produto	exportada	declarada	47
+kcni	src/kcni_ipam.ks	57	execute_v1/2	produto	local	declarada	56
+kcni	src/kcni_ipam.ks	75	validate/1	produto	local	declarada	74
+kcni	src/kcni_netns.ks	17	mark/0	produto	exportada	declarada	16
+kcni	src/kcni_netns.ks	24	create/3	produto	exportada	declarada	23
+kcni	src/kcni_netns.ks	45	checked/2	produto	local	ausente	
+kcni	src/kcni_netns.ks	56	opened/2	produto	local	ausente	
+kcni	src/kcni_netns.ks	62	delete/1	produto	exportada	declarada	61
+kcni	src/kcni_netns.ks	68	up/0	produto	local	ausente	
+kcni	src/kcni_netns.ks	74	netlink/3	produto	local	ausente	
+kcni	src/kcni_netns.ks	79	message/3	produto	local	ausente	
+kcni	src/kcni_netns.ks	83	attr/2	produto	local	ausente	
+kcni	src/kcni_netns.ks	89	address/1	produto	local	ausente	
+kcni	src/kcni_netns.ks	92	route/1	produto	local	ausente	
+kcni	src/kcni_netns.ks	97	rules/2	produto	local	ausente	
+kcni	src/kcni_netns.ks	113	batch/1	produto	local	ausente	
+kcni	src/kcni_netns.ks	114	nft/3	produto	local	ausente	
+kcni	src/kcni_netns.ks	115	expression/2	produto	local	ausente	
+kcni	src/kcni_netns.ks	118	meta/1	produto	local	ausente	
+kcni	src/kcni_netns.ks	119	payload/3	produto	local	ausente	
+kcni	src/kcni_netns.ks	120	equal/1	produto	local	ausente	
+kcni	src/kcni_proxy.ks	24	start_link/1	produto	exportada	declarada	23
+kcni	src/kcni_proxy.ks	26	init/1	produto	exportada	ausente	
+kcni	src/kcni_proxy.ks	37	handle_call/3	produto	exportada	ausente	
+kcni	src/kcni_proxy.ks	38	handle_cast/2	produto	exportada	ausente	
+kcni	src/kcni_proxy.ks	41	handle_info/2	produto	exportada	ausente	
+kcni	src/kcni_proxy.ks	52	accept/2	produto	local	ausente	
+kcni	src/kcni_proxy.ks	66	connection/2	produto	local	ausente	
+kcni	src/kcni_proxy.ks	80	destination/1	produto	exportada	declarada	79
+kcni	src/kcni_proxy.ks	89	open/3	produto	exportada	declarada	88
+kcni	src/kcni_proxy.ks	95	options/0	produto	local	ausente	
+kcni	src/kcni_proxy.ks	99	relay/2	produto	exportada	declarada	98
+kcni	src/kcni_proxy.ks	110	copy/2	produto	local	ausente	
+kcni	test/kcni_ipam_test.ks	9	run/0	teste	exportada	declarada	8
+kcni	test/kcni_ipam_test.ks	38	config/1	teste	local	declarada	37
+kcni	test/kcni_ipam_test.ks	43	decode/1	teste	local	declarada	42
+kcni	test/kcni_ipam_test.ks	45	refused/4	teste	local	ausente	
+kcni	test/kcni_ipam_test.ks	49	call/3	teste	local	ausente	
+kcni	test/kcni_ipam_test.ks	52	call/4	teste	local	ausente	
+kcni	test/kcni_net_test.ks	11	catch_error/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	14	run/0	teste	exportada	declarada	13
+kcni	test/kcni_net_test.ks	46	routes/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	47	route/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	50	dns/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	59	in/2	teste	local	ausente	
+kcni	test/kcni_net_test.ks	60	in/3	teste	local	ausente	
+kcni	test/kcni_net_test.ks	67	server/4	teste	local	ausente	
+kcni	test/kcni_net_test.ks	78	who/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	82	sees/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	90	interfaces/0	teste	local	ausente	
+kcni	test/kcni_net_test.ks	92	pods/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	100	service/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	114	outside/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	121	itself/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	128	refused/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	142	names/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	147	half/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	158	many/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	180	speed/1	teste	local	ausente	
+kcni	test/kcni_net_test.ks	200	again/1	teste	local	ausente	
+kcni	test/kcni_test_lib.ks	10	start/2	teste	exportada	declarada	9
+kcni	test/kcni_test_lib.ks	15	stop/1	teste	exportada	declarada	14
+kcni	test/kcni_test_lib.ks	27	exited/2	teste	local	ausente	
+kcni	test/kcni_test_lib.ks	35	run/3	teste	exportada	declarada	34
+kcni	test/kcni_test_lib.ks	39	run/4	teste	exportada	declarada	38
+kcni	test/kcni_test_lib.ks	44	collect/4	teste	local	ausente	
+kcni	test/kcni_test_lib.ks	54	ok/3	teste	exportada	declarada	53
+kcni	test/kcni_test_lib.ks	62	get/1	teste	exportada	declarada	61
+kcni	test/kcni_test_lib.ks	70	until/3	teste	exportada	declarada	69
+kcni	test/kcni_test_lib.ks	79	tmp/1	teste	exportada	declarada	78
+kcni	test/kcni_test_lib.ks	86	tool/1	teste	exportada	declarada	85
+kcni	test/kcni_test_lib.ks	93	has/2	teste	exportada	declarada	92
+kcri	src/kcri.ks	5	main/1	produto	exportada	declarada	4
+kcri	src/kcri.ks	16	dir/0	produto	local	ausente	
+kcri	src/kcri.ks	22	main/2	produto	local	ausente	
+kcri	src/kcri.ks	42	options/3	produto	local	ausente	
+kcri	src/kcri.ks	49	usage/0	produto	local	ausente	
+kcri	src/kcri.ks	61	run/4	produto	local	ausente	
+kcri	src/kcri.ks	89	output/1	produto	local	ausente	
+kcri	src/kcri.ks	95	auth/0	produto	local	ausente	
+kcri	src/kcri.ks	101	good/1	produto	local	ausente	
+kcri	src/kcri.ks	108	hint/2	produto	exportada	declarada	107
+kcri	src/kcri.ks	114	done/1	produto	local	ausente	
+kcri	src/kcri.ks	115	text/1	produto	local	ausente	
+kcri	src/kcri_container.ks	50	capabilities/0	produto	exportada	declarada	49
+kcri	src/kcri_container.ks	52	all_capabilities/0	produto	exportada	declarada	51
+kcri	src/kcri_container.ks	58	start/1	produto	exportada	declarada	57
+kcri	src/kcri_container.ks	74	start_with/1	produto	local	ausente	
+kcri	src/kcri_container.ks	103	step/1	produto	local	ausente	
+kcri	src/kcri_container.ks	113	enter/3	produto	exportada	declarada	109
+kcri	src/kcri_container.ks	133	with_path/1	produto	local	ausente	
+kcri	src/kcri_container.ks	137	become/3	produto	local	ausente	
+kcri	src/kcri_container.ks	147	output/1	produto	local	ausente	
+kcri	src/kcri_container.ks	153	network/1	produto	local	ausente	
+kcri	src/kcri_container.ks	158	up/1	produto	local	ausente	
+kcri	src/kcri_container.ks	167	root/1	produto	local	ausente	
+kcri	src/kcri_container.ks	183	escaped/1	produto	local	ausente	
+kcri	src/kcri_container.ks	186	folder/1	produto	local	ausente	
+kcri	src/kcri_container.ks	191	mount/2	produto	local	ausente	
+kcri	src/kcri_container.ks	206	put_tree/2	produto	local	ausente	
+kcri	src/kcri_container.ks	208	devices/0	produto	local	ausente	
+kcri	src/kcri_container.ks	210	devices_folder/0	produto	local	ausente	
+kcri	src/kcri_container.ks	223	detached/3	produto	local	ausente	
+kcri	src/kcri_container.ks	228	system_folders/1	produto	local	ausente	
+kcri	src/kcri_container.ks	250	rights/1	produto	local	ausente	
+kcri	src/kcri_container.ks	268	seccomp_step/1	produto	local	ausente	
+kcri	src/kcri_container.ks	277	prepare_cgroup/1	produto	exportada	declarada	276
+kcri	src/kcri_container.ks	280	limits/2	produto	local	ausente	
+kcri	src/kcri_container.ks	294	signal/2	produto	exportada	declarada	293
+kcri	src/kcri_container.ks	301	kill/1	produto	exportada	declarada	300
+kcri	src/kcri_container.ks	304	freeze/2	produto	exportada	declarada	303
+kcri	src/kcri_container.ks	307	usage/1	produto	exportada	declarada	306
+kcri	src/kcri_container.ks	320	remove_cgroup/1	produto	exportada	declarada	319
+kcri	src/kcri_container.ks	322	remove_cgroup/2	produto	local	ausente	
+kcri	src/kcri_host.ks	18	enter/1	produto	exportada	declarada	17
+kcri	src/kcri_host.ks	33	root/0	produto	local	ausente	
+kcri	src/kcri_host.ks	40	rootless/0	produto	exportada	declarada	39
+kcri	src/kcri_host.ks	45	data_dir/1	produto	exportada	declarada	44
+kcri	src/kcri_host.ks	56	profile/1	produto	exportada	declarada	55
+kcri	src/kcri_host.ks	64	scope/2	produto	local	ausente	
+kcri	src/kcri_host.ks	70	env/1	produto	local	ausente	
+kcri	src/kcri_host.ks	74	strings/1	produto	local	ausente	
+kcri	src/kcri_host.ks	81	cgroup/0	produto	exportada	declarada	80
+kcri	src/kcri_host.ks	99	divide/1	produto	local	ausente	
+kcri	src/kcri_host.ks	105	namespace/0	produto	local	ausente	
+kcri	src/kcri_host.ks	113	allowed/0	produto	local	ausente	
+kcri	src/kcri_host.ks	119	make_namespace/0	produto	local	ausente	
+kcri	src/kcri_host.ks	144	users/1	produto	local	ausente	
+kcri	src/kcri_host.ks	155	map/5	produto	local	ausente	
+kcri	src/kcri_host.ks	174	reserved/2	produto	local	ausente	
+kcri	src/kcri_image.ks	17	pull/3	produto	exportada	declarada	16
+kcri	src/kcri_image.ks	27	named/1	produto	local	ausente	
+kcri	src/kcri_image.ks	33	each/6	produto	local	ausente	
+kcri	src/kcri_image.ks	49	new_layer/3	produto	local	ausente	
+kcri	src/kcri_image.ks	63	unpack/3	produto	local	ausente	
+kcri	src/kcri_image.ks	71	gunzip/3	produto	local	ausente	
+kcri	src/kcri_image.ks	79	unzstd/3	produto	local	ausente	
+kcri	src/kcri_image.ks	90	open_zstd/1	produto	local	ausente	
+kcri	src/kcri_image.ks	96	plain/2	produto	local	ausente	
+kcri	src/kcri_image.ks	103	inflated/3	produto	local	ausente	
+kcri	src/kcri_image.ks	106	zstd_plain/3	produto	local	ausente	
+kcri	src/kcri_image.ks	115	zstd_step/4	produto	local	ausente	
+kcri	src/kcri_image.ks	120	zstd_end/3	produto	local	ausente	
+kcri	src/kcri_image.ks	123	given/2	produto	local	ausente	
+kcri	src/kcri_image.ks	129	all/3	produto	local	ausente	
+kcri	src/kcri_image.ks	138	load/2	produto	exportada	declarada	137
+kcri	src/kcri_image.ks	148	load_all/4	produto	local	ausente	
+kcri	src/kcri_image.ks	162	load_layers/2	produto	local	ausente	
+kcri	src/kcri_image.ks	171	inside/2	produto	local	ausente	
+kcri	src/kcri_image.ks	178	from_file/3	produto	local	ausente	
+kcri	src/kcri_image.ks	196	file_pieces/1	produto	local	ausente	
+kcri	src/kcri_image.ks	205	save/5	produto	local	ausente	
+kcri	src/kcri_image.ks	213	image_file/2	produto	local	ausente	
+kcri	src/kcri_image.ks	216	layer/2	produto	local	declarada	215
+kcri	src/kcri_image.ks	220	hexes/1	produto	local	declarada	219
+kcri	src/kcri_image.ks	226	is_digest/1	produto	local	ausente	
+kcri	src/kcri_image.ks	230	list/1	produto	exportada	declarada	229
+kcri	src/kcri_image.ks	234	find/2	produto	exportada	declarada	233
+kcri	src/kcri_image.ks	246	remove/2	produto	exportada	declarada	245
+kcri	src/kcri_image.ks	256	layers/2	produto	exportada	declarada	255
+kcri	src/kcri_image.ks	260	program/3	produto	exportada	declarada	259
+kcri	src/kcri_image.ks	273	user/3	produto	exportada	declarada	272
+kcri	src/kcri_image.ks	298	home/3	produto	exportada	declarada	297
+kcri	src/kcri_image.ks	307	top_file/2	produto	local	ausente	
+kcri	src/kcri_registry.ks	16	parse/1	produto	exportada	declarada	15
+kcri	src/kcri_registry.ks	30	filled/1	produto	local	ausente	
+kcri	src/kcri_registry.ks	35	name/1	produto	exportada	declarada	34
+kcri	src/kcri_registry.ks	40	manifest/2	produto	exportada	declarada	39
+kcri	src/kcri_registry.ks	42	manifest/4	produto	local	ausente	
+kcri	src/kcri_registry.ks	65	processor/0	produto	local	ausente	
+kcri	src/kcri_registry.ks	71	digest/1	produto	local	ausente	
+kcri	src/kcri_registry.ks	77	blob/3	produto	exportada	declarada	75
+kcri	src/kcri_registry.ks	92	pieces/2	produto	local	ausente	
+kcri	src/kcri_registry.ks	103	checked/3	produto	exportada	declarada	102
+kcri	src/kcri_registry.ks	105	checked/5	produto	local	ausente	
+kcri	src/kcri_registry.ks	118	stop/1	produto	local	ausente	
+kcri	src/kcri_registry.ks	123	piece/1	produto	local	ausente	
+kcri	src/kcri_registry.ks	135	whole/3	produto	local	ausente	
+kcri	src/kcri_registry.ks	151	get/3	produto	local	ausente	
+kcri	src/kcri_registry.ks	169	scheme/1	produto	local	ausente	
+kcri	src/kcri_registry.ks	172	authorization/1	produto	local	ausente	
+kcri	src/kcri_registry.ks	177	request/3	produto	local	ausente	
+kcri	src/kcri_registry.ks	186	request/4	produto	local	ausente	
+kcri	src/kcri_registry.ks	209	same_host/2	produto	local	ausente	
+kcri	src/kcri_registry.ks	213	token/2	produto	local	ausente	
+kcri	src/kcri_registry.ks	232	read_token/3	produto	local	ausente	
+kcri	src/kcri_seccomp.ks	54	arch/0	produto	exportada	declarada	53
+kcri	src/kcri_seccomp.ks	62	plan/1	produto	exportada	declarada	61
+kcri	src/kcri_seccomp.ks	68	filter/2	produto	exportada	declarada	67
+kcri	src/kcri_seccomp.ks	144	ld/1	produto	local	ausente	
+kcri	src/kcri_seccomp.ks	145	jeq/2	produto	local	ausente	
+kcri	src/kcri_seccomp.ks	147	emit/5	produto	local	ausente	
+kcri	src/kcri_seccomp.ks	160	jump/5	produto	local	ausente	
+kcri	src/kcri_seccomp.ks	165	bpf/4	produto	local	ausente	
+kcri	src/kcri_seccomp.ks	168	special_nrs/1	produto	local	ausente	
+kcri	src/kcri_seccomp.ks	173	blocked_syscalls/2	produto	local	ausente	
+kcri	src/kcri_seccomp.ks	204	syscall_numbers/1	produto	local	ausente	
+kcri	src/kcri_service.ks	7	serve/1	produto	exportada	ausente	
+kcri	src/kcri_service.ks	22	init/2	produto	exportada	ausente	
+kcri	src/kcri_service.ks	36	request/1	produto	local	ausente	
+kcri	src/kcri_service.ks	47	rpc/2	produto	local	ausente	
+kcri	src/kcri_service.ks	56	condition/2	produto	local	ausente	
+kcri	src/kcri_service.ks	61	field/2	produto	local	ausente	
+kcri	src/kcri_tar.ks	29	extract/2	produto	exportada	declarada	28
+kcri	src/kcri_tar.ks	44	entries/3	produto	local	ausente	
+kcri	src/kcri_tar.ks	74	allowed/1	produto	local	ausente	
+kcri	src/kcri_tar.ks	79	to_the_end/1	produto	local	ausente	
+kcri	src/kcri_tar.ks	82	entry/4	produto	local	ausente	
+kcri	src/kcri_tar.ks	110	folder/3	produto	local	ausente	
+kcri	src/kcri_tar.ks	126	regular/4	produto	local	ausente	
+kcri	src/kcri_tar.ks	133	copy/3	produto	local	ausente	
+kcri	src/kcri_tar.ks	147	written/1	produto	local	ausente	
+kcri	src/kcri_tar.ks	152	made/3	produto	local	ausente	
+kcri	src/kcri_tar.ks	165	pending/1	produto	local	ausente	
+kcri	src/kcri_tar.ks	169	attributes/3	produto	local	ausente	
+kcri	src/kcri_tar.ks	181	link/3	produto	local	ausente	
+kcri	src/kcri_tar.ks	185	time/2	produto	local	ausente	
+kcri	src/kcri_tar.ks	192	place/2	produto	local	ausente	
+kcri	src/kcri_tar.ks	194	walk/4	produto	local	ausente	
+kcri	src/kcri_tar.ks	218	place_of_file/2	produto	local	ausente	
+kcri	src/kcri_tar.ks	227	mark/2	produto	local	ausente	
+kcri	src/kcri_tar.ks	239	opaque/1	produto	local	ausente	
+kcri	src/kcri_tar.ks	243	plan/1	produto	local	ausente	
+kcri	src/kcri_tar.ks	253	small/2	produto	local	ausente	
+kcri	src/kcri_tar.ks	258	take/2	produto	local	ausente	
+kcri	src/kcri_tar.ks	268	skip/2	produto	local	ausente	
+kcri	src/kcri_tar.ks	269	skip_padding/2	produto	local	ausente	
+kcri	src/kcri_tar.ks	271	drop/2	produto	local	ausente	
+kcri	src/kcri_tar.ks	280	pax/1	produto	local	ausente	
+kcri	src/kcri_tar.ks	295	number/1	produto	local	ausente	
+kcri	src/kcri_tar.ks	302	text/1	produto	local	ausente	
+kcri	src/kcri_wire.ks	6	decode/2	produto	exportada	declarada	5
+kcri	src/kcri_wire.ks	45	decode_varint/1	produto	local	declarada	44
+kcri	src/kcri_wire.ks	48	decode_varint/3	produto	local	declarada	47
+kcri	test/kcri_container_test.ks	12	run/0	teste	exportada	declarada	11
+kcri	test/kcri_container_test.ks	42	image/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	60	spec/3	teste	local	ausente	
+kcri	test/kcri_container_test.ks	67	sh/2	teste	local	ausente	
+kcri	test/kcri_container_test.ks	68	sh/3	teste	local	ausente	
+kcri	test/kcri_container_test.ks	76	wait/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	77	wait/2	teste	local	ausente	
+kcri	test/kcri_container_test.ks	84	lines/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	86	sees/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	97	layers/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	106	many_layers/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	115	links/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	129	mounts/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	139	rights/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	150	seccomp/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	213	closed/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	223	errors/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	231	limits/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	242	inside/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	267	frozen/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	286	nothing_left/1	teste	local	ausente	
+kcri	test/kcri_container_test.ks	292	many/1	teste	local	ausente	
+kcri	test/kcri_hub_test.ks	6	run/1	teste	exportada	declarada	5
+kcri	test/kcri_hub_test.ks	24	output/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	11	run/0	teste	exportada	declarada	10
+kcri	test/kcri_image_test.ks	41	names/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	57	files/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	78	long/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	102	inside/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	136	again/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	148	removed/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	162	opaque/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	169	broken/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	181	pieces/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	191	pull/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	218	wrong/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	232	common/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	245	load/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	272	program/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	295	big/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	312	zstd_layers/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	397	info/2	teste	local	ausente	
+kcri	test/kcri_image_test.ks	401	fresh/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	404	extract/2	teste	local	ausente	
+kcri	test/kcri_image_test.ks	408	source/2	teste	local	ausente	
+kcri	test/kcri_image_test.ks	416	tar/4	teste	local	ausente	
+kcri	test/kcri_image_test.ks	426	pax/2	teste	local	ausente	
+kcri	test/kcri_image_test.ks	431	digest/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	435	registry/2	teste	local	ausente	
+kcri	test/kcri_image_test.ks	464	asked/1	teste	local	ausente	
+kcri	test/kcri_image_test.ks	466	accept/2	teste	local	ausente	
+kcri	test/kcri_image_test.ks	473	served/2	teste	local	ausente	
+kcri	test/kcri_image_test.ks	485	headers/2	teste	local	ausente	
+kcri	test/kcri_image_test.ks	492	answer/4	teste	local	ausente	
+kcri	test/kcri_image_test.ks	509	page/4	teste	local	ausente	
+kcri	test/kcri_service_test.ks	7	run/0	teste	exportada	declarada	6
+kcri	test/kcri_test_lib.ks	10	start/2	teste	exportada	declarada	9
+kcri	test/kcri_test_lib.ks	15	stop/1	teste	exportada	declarada	14
+kcri	test/kcri_test_lib.ks	27	exited/2	teste	local	ausente	
+kcri	test/kcri_test_lib.ks	35	run/3	teste	exportada	declarada	34
+kcri	test/kcri_test_lib.ks	39	run/4	teste	exportada	declarada	38
+kcri	test/kcri_test_lib.ks	44	collect/4	teste	local	ausente	
+kcri	test/kcri_test_lib.ks	54	ok/3	teste	exportada	declarada	53
+kcri	test/kcri_test_lib.ks	62	get/1	teste	exportada	declarada	61
+kcri	test/kcri_test_lib.ks	70	until/3	teste	exportada	declarada	69
+kcri	test/kcri_test_lib.ks	79	tmp/1	teste	exportada	declarada	78
+kcri	test/kcri_test_lib.ks	86	tool/1	teste	exportada	declarada	85
+kcri	test/kcri_test_lib.ks	93	has/2	teste	exportada	declarada	92
+klink	frontend/controllers/klink_audit_controller.ks	7	audit/1	produto	exportada	ausente	
+klink	frontend/controllers/klink_auth_controller.ks	7	guard/1	produto	exportada	ausente	
+klink	frontend/controllers/klink_auth_controller.ks	11	enter/1	produto	exportada	ausente	
+klink	frontend/controllers/klink_auth_controller.ks	14	login/1	produto	exportada	ausente	
+klink	frontend/controllers/klink_auth_controller.ks	21	logout/1	produto	exportada	ausente	
+klink	frontend/controllers/klink_connections_controller.ks	4	connections/1	produto	exportada	ausente	
+klink	frontend/controllers/klink_devices_controller.ks	4	devices/1	produto	exportada	ausente	
+klink	frontend/controllers/klink_devices_controller.ks	6	day/1	produto	local	ausente	
+klink	frontend/controllers/klink_overview_controller.ks	7	overview/1	produto	exportada	ausente	
+klink	frontend/controllers/klink_overview_controller.ks	15	with_links/3	produto	local	ausente	
+klink	frontend/controllers/klink_permissions_controller.ks	4	permissions/1	produto	exportada	ausente	
+klink	frontend/controllers/klink_system_controller.ks	4	system/1	produto	exportada	ausente	
+klink	src/klink.ks	8	usage/0	produto	local	ausente	
+klink	src/klink.ks	52	main/1	produto	exportada	declarada	51
+klink	src/klink.ks	61	options/3	produto	local	ausente	
+klink	src/klink.ks	77	command/2	produto	local	ausente	
+klink	src/klink.ks	157	through/2	produto	local	ausente	
+klink	src/klink.ks	161	ready_text/1	produto	local	ausente	
+klink	src/klink.ks	174	updated/2	produto	local	ausente	
+klink	src/klink.ks	182	server_folder/1	produto	local	ausente	
+klink	src/klink.ks	185	shows_access/1	produto	local	ausente	
+klink	src/klink.ks	193	failed/1	produto	local	declarada	192
+klink	src/klink.ks	194	text/1	produto	local	ausente	
+klink	src/klink.ks	197	lives/3	produto	local	ausente	
+klink	src/klink.ks	207	why/1	produto	local	ausente	
+klink	src/klink.ks	219	server/1	produto	local	ausente	
+klink	src/klink.ks	230	found_name/1	produto	local	ausente	
+klink	src/klink.ks	242	server_name/1	produto	local	ausente	
+klink	src/klink.ks	248	agent/1	produto	local	ausente	
+klink	src/klink.ks	259	accepts/1	produto	local	ausente	
+klink	src/klink.ks	267	device/1	produto	local	ausente	
+klink	src/klink.ks	272	service/1	produto	local	ausente	
+klink	src/klink.ks	276	checked/2	produto	local	ausente	
+klink	src/klink.ks	283	with_names/1	produto	local	ausente	
+klink	src/klink.ks	286	done_quiet/1	produto	local	ausente	
+klink	src/klink.ks	288	done/1	produto	local	ausente	
+klink	src/klink.ks	292	folder/1	produto	local	ausente	
+klink	src/klink.ks	300	data/1	produto	local	ausente	
+klink	src/klink.ks	304	network/1	produto	local	ausente	
+klink	src/klink.ks	306	number/1	produto	local	ausente	
+klink	src/klink.ks	309	offers/1	produto	local	ausente	
+klink	src/klink.ks	312	serves/1	produto	local	ausente	
+klink	src/klink.ks	324	opens/1	produto	local	ausente	
+klink	src/klink.ks	333	ask/3	produto	local	ausente	
+klink	src/klink_address.ks	13	find/0	produto	exportada	declarada	12
+klink	src/klink_address.ks	22	text/1	produto	local	ausente	
+klink	src/klink_address.ks	26	kind/1	produto	exportada	declarada	25
+klink	src/klink_address.ks	36	names/0	produto	exportada	declarada	35
+klink	src/klink_address.ks	38	amazon/0	produto	local	ausente	
+klink	src/klink_address.ks	47	cloud/1	produto	local	ausente	
+klink	src/klink_address.ks	53	ask/2	produto	local	ausente	
+klink	src/klink_address.ks	65	all_of/2	produto	local	ausente	
+klink	src/klink_admin.ks	20	add_device/2	produto	exportada	declarada	19
+klink	src/klink_admin.ks	33	revoke/1	produto	exportada	declarada	32
+klink	src/klink_admin.ks	42	allow/2	produto	exportada	declarada	41
+klink	src/klink_admin.ks	44	deny/2	produto	exportada	declarada	43
+klink	src/klink_admin.ks	46	change_grant/4	produto	local	ausente	
+klink	src/klink_admin.ks	57	each/3	produto	local	ausente	
+klink	src/klink_admin.ks	61	here/0	produto	local	ausente	
+klink	src/klink_admin.ks	64	devices/0	produto	exportada	declarada	63
+klink	src/klink_admin.ks	71	state/2	produto	local	ausente	
+klink	src/klink_admin.ks	75	grants/0	produto	exportada	declarada	74
+klink	src/klink_admin.ks	77	grant/3	produto	local	ausente	
+klink	src/klink_admin.ks	80	works/3	produto	local	ausente	
+klink	src/klink_admin.ks	97	status/0	produto	exportada	declarada	96
+klink	src/klink_agent.ks	22	start_link/1	produto	exportada	declarada	21
+klink	src/klink_agent.ks	25	status/0	produto	exportada	declarada	24
+klink	src/klink_agent.ks	27	init/1	produto	exportada	ausente	
+klink	src/klink_agent.ks	41	listening/2	produto	local	ausente	
+klink	src/klink_agent.ks	50	accepts/2	produto	local	ausente	
+klink	src/klink_agent.ks	62	asks/2	produto	local	ausente	
+klink	src/klink_agent.ks	70	opened/2	produto	local	ausente	
+klink	src/klink_agent.ks	78	answers/4	produto	local	ausente	
+klink	src/klink_agent.ks	96	place/2	produto	exportada	declarada	95
+klink	src/klink_agent.ks	109	outside/2	produto	local	ausente	
+klink	src/klink_agent.ks	124	handle_call/3	produto	exportada	ausente	
+klink	src/klink_agent.ks	132	handle_cast/2	produto	exportada	ausente	
+klink	src/klink_agent.ks	134	handle_info/2	produto	exportada	ausente	
+klink	src/klink_agent.ks	151	terminate/2	produto	exportada	ausente	
+klink	src/klink_agent.ks	153	connected/1	produto	local	ausente	
+klink	src/klink_agent.ks	155	later/1	produto	local	ausente	
+klink	src/klink_agent.ks	158	control/4	produto	local	ausente	
+klink	src/klink_agent.ks	164	beats/2	produto	local	ausente	
+klink	src/klink_agent.ks	166	heard/4	produto	local	ausente	
+klink	src/klink_audit.ks	12	start_link/1	produto	exportada	ausente	
+klink	src/klink_audit.ks	15	log/2	produto	exportada	declarada	14
+klink	src/klink_audit.ks	19	last/1	produto	exportada	declarada	18
+klink	src/klink_audit.ks	23	watch/0	produto	exportada	declarada	22
+klink	src/klink_audit.ks	25	init/1	produto	exportada	ausente	
+klink	src/klink_audit.ks	30	opened/1	produto	local	ausente	
+klink	src/klink_audit.ks	32	handle_call/3	produto	exportada	ausente	
+klink	src/klink_audit.ks	35	handle_cast/2	produto	exportada	ausente	
+klink	src/klink_audit.ks	42	handle_info/2	produto	exportada	ausente	
+klink	src/klink_audit.ks	44	turned/1	produto	local	ausente	
+klink	src/klink_core.ks	13	new/0	produto	exportada	declarada	12
+klink	src/klink_core.ks	16	is_name/1	produto	exportada	declarada	15
+klink	src/klink_core.ks	21	secret/0	produto	exportada	declarada	19
+klink	src/klink_core.ks	24	hash/1	produto	exportada	declarada	23
+klink	src/klink_core.ks	28	add_device/4	produto	exportada	declarada	27
+klink	src/klink_core.ks	37	join/4	produto	exportada	declarada	36
+klink	src/klink_core.ks	46	revoke/2	produto	exportada	declarada	45
+klink	src/klink_core.ks	53	allow/3	produto	exportada	declarada	52
+klink	src/klink_core.ks	60	deny/3	produto	exportada	declarada	59
+klink	src/klink_core.ks	68	enter/4	produto	exportada	declarada	67
+klink	src/klink_core.ks	81	may/3	produto	exportada	declarada	80
+klink	src/klink_core.ks	86	still/3	produto	exportada	declarada	85
+klink	src/klink_core.ks	91	ways/2	produto	exportada	declarada	90
+klink	src/klink_core.ks	97	to_json/1	produto	exportada	declarada	96
+klink	src/klink_core.ks	101	from_json/1	produto	exportada	declarada	100
+klink	src/klink_core.ks	105	some/1	produto	local	ausente	
+klink	src/klink_core.ks	107	some_time/1	produto	local	ausente	
+klink	src/klink_grpc.ks	6	connect/2	produto	exportada	ausente	
+klink	src/klink_grpc.ks	18	is_here/1	produto	local	ausente	
+klink	src/klink_grpc.ks	20	close/1	produto	exportada	ausente	
+klink	src/klink_grpc.ks	21	join/2	produto	exportada	ausente	
+klink	src/klink_grpc.ks	23	open/2	produto	exportada	ausente	
+klink	src/klink_grpc.ks	27	send/2	produto	exportada	ausente	
+klink	src/klink_grpc.ks	30	next/1	produto	exportada	ausente	
+klink	src/klink_grpc.ks	31	finish/1	produto	exportada	ausente	
+klink	src/klink_grpc.ks	32	cancel/1	produto	exportada	ausente	
+klink	src/klink_hub.ks	21	start_link/0	produto	exportada	ausente	
+klink	src/klink_hub.ks	25	enter/1	produto	exportada	declarada	24
+klink	src/klink_hub.ks	35	no/0	produto	local	ausente	
+klink	src/klink_hub.ks	39	session/2	produto	exportada	declarada	38
+klink	src/klink_hub.ks	41	hello/2	produto	exportada	declarada	40
+klink	src/klink_hub.ks	43	refuse/3	produto	exportada	declarada	42
+klink	src/klink_hub.ks	47	call/2	produto	exportada	declarada	46
+klink	src/klink_hub.ks	50	answer/2	produto	exportada	declarada	49
+klink	src/klink_hub.ks	54	check/0	produto	exportada	declarada	53
+klink	src/klink_hub.ks	57	status/0	produto	exportada	declarada	56
+klink	src/klink_hub.ks	60	init/1	produto	exportada	ausente	
+klink	src/klink_hub.ks	64	handle_call/3	produto	exportada	ausente	
+klink	src/klink_hub.ks	108	handle_cast/2	produto	exportada	ausente	
+klink	src/klink_hub.ks	125	handle_info/2	produto	exportada	ausente	
+klink	src/klink_hub.ks	150	checked/1	produto	local	ausente	
+klink	src/klink_hub.ks	159	told/3	produto	local	ausente	
+klink	src/klink_hub.ks	170	tells/1	produto	local	ausente	
+klink	src/klink_invite.ks	14	prepare/2	produto	exportada	declarada	13
+klink	src/klink_invite.ks	30	authority/2	produto	local	ausente	
+klink	src/klink_invite.ks	41	here/1	produto	exportada	declarada	40
+klink	src/klink_invite.ks	48	address/2	produto	exportada	declarada	47
+klink	src/klink_invite.ks	53	code/2	produto	exportada	declarada	52
+klink	src/klink_invite.ks	57	split/1	produto	exportada	declarada	56
+klink	src/klink_invite.ks	61	access/1	produto	exportada	declarada	60
+klink	src/klink_invite.ks	70	is_any/1	produto	local	ausente	
+klink	src/klink_names.ks	13	apply/1	produto	exportada	declarada	12
+klink	src/klink_names.ks	28	clear/0	produto	exportada	declarada	27
+klink	src/klink_names.ks	34	read/1	produto	exportada	declarada	33
+klink	src/klink_names.ks	47	is_ours/1	produto	local	ausente	
+klink	src/klink_names.ks	51	called/1	produto	exportada	declarada	50
+klink	src/klink_names.ks	60	lead/1	produto	local	ausente	
+klink	src/klink_names.ks	72	said/1	produto	local	ausente	
+klink	src/klink_names.ks	76	no_iptables/1	produto	local	ausente	
+klink	src/klink_names.ks	82	tool/0	produto	local	ausente	
+klink	src/klink_names.ks	85	run/2	produto	local	ausente	
+klink	src/klink_names.ks	86	collect/2	produto	local	ausente	
+klink	src/klink_pipe.ks	13	start/0	produto	exportada	gerada	
+klink	src/klink_pipe.ks	13	start/1	produto	exportada	declarada	12
+klink	src/klink_pipe.ks	17	tie/2	produto	exportada	declarada	16
+klink	src/klink_pipe.ks	20	put/2	produto	exportada	declarada	19
+klink	src/klink_pipe.ks	22	get/1	produto	exportada	gerada	
+klink	src/klink_pipe.ks	22	get/2	produto	exportada	declarada	21
+klink	src/klink_pipe.ks	25	finish/1	produto	exportada	declarada	24
+klink	src/klink_pipe.ks	28	break/2	produto	exportada	declarada	27
+klink	src/klink_pipe.ks	31	info/1	produto	exportada	declarada	30
+klink	src/klink_pipe.ks	33	call/3	produto	local	ausente	
+klink	src/klink_pipe.ks	48	size_of/1	produto	local	ausente	
+klink	src/klink_pipe.ks	52	loop/1	produto	local	ausente	
+klink	src/klink_pipe.ks	77	given/1	produto	local	ausente	
+klink	src/klink_rule.ks	17	known/0	produto	local	ausente	
+klink	src/klink_rule.ks	21	parse/1	produto	exportada	declarada	20
+klink	src/klink_rule.ks	33	ports/2	produto	local	ausente	
+klink	src/klink_rule.ks	41	listed/3	produto	local	ausente	
+klink	src/klink_rule.ks	46	port_text/1	produto	local	ausente	
+klink	src/klink_rule.ks	55	text/1	produto	exportada	declarada	54
+klink	src/klink_rule.ks	60	what/1	produto	exportada	declarada	59
+klink	src/klink_rule.ks	65	port/1	produto	exportada	declarada	64
+klink	src/klink_rule.ks	74	matches/2	produto	exportada	declarada	73
+klink	src/klink_rule.ks	85	way/1	produto	exportada	declarada	84
+klink	src/klink_rule.ks	94	use/1	produto	exportada	declarada	93
+klink	src/klink_rule.ks	110	is_name/1	produto	exportada	declarada	109
+klink	src/klink_rule.ks	116	is_host/1	produto	exportada	declarada	115
+klink	src/klink_service.ks	6	schema/0	produto	exportada	declarada	5
+klink	src/klink_service.ks	12	handlers/0	produto	exportada	ausente	
+klink	src/klink_service.ks	14	join/1	produto	exportada	ausente	
+klink	src/klink_service.ks	16	control/2	produto	exportada	ausente	
+klink	src/klink_service.ks	17	carry/2	produto	exportada	ausente	
+klink	src/klink_service.ks	21	streamed/1	produto	local	ausente	
+klink	src/klink_service.ks	24	credential/1	produto	local	ausente	
+klink	src/klink_service.ks	28	proto/0	produto	exportada	declarada	27
+klink	src/klink_side.ks	13	join/1	produto	exportada	declarada	12
+klink	src/klink_side.ks	21	control/2	produto	exportada	declarada	20
+klink	src/klink_side.ks	38	heard/3	produto	local	ausente	
+klink	src/klink_side.ks	44	accepts/1	produto	local	ausente	
+klink	src/klink_side.ks	52	carry/3	produto	exportada	declarada	51
+klink	src/klink_side.ks	67	passes/2	produto	local	ausente	
+klink	src/klink_side.ks	75	asked/2	produto	local	ausente	
+klink	src/klink_side.ks	80	items/1	produto	local	ausente	
+klink	src/klink_splice.ks	21	run/3	produto	exportada	gerada	
+klink	src/klink_splice.ks	21	run/4	produto	exportada	declarada	20
+klink	src/klink_splice.ks	44	up/1	produto	local	ausente	
+klink	src/klink_splice.ks	46	waits/1	produto	local	ausente	
+klink	src/klink_splice.ks	57	finished/1	produto	local	ausente	
+klink	src/klink_splice.ks	65	sends/2	produto	local	ausente	
+klink	src/klink_splice.ks	68	repeats/2	produto	local	ausente	
+klink	src/klink_splice.ks	70	keep/2	produto	local	ausente	
+klink	src/klink_splice.ks	76	begins/6	produto	local	ausente	
+klink	src/klink_splice.ks	86	down/4	produto	local	ausente	
+klink	src/klink_store.ks	9	start_link/1	produto	exportada	declarada	8
+klink	src/klink_store.ks	12	read/0	produto	exportada	declarada	11
+klink	src/klink_store.ks	16	change/1	produto	exportada	declarada	15
+klink	src/klink_store.ks	18	init/1	produto	exportada	ausente	
+klink	src/klink_store.ks	28	handle_call/3	produto	exportada	ausente	
+klink	src/klink_store.ks	34	handle_cast/2	produto	exportada	ausente	
+klink	src/klink_store.ks	37	written/2	produto	local	ausente	
+klink	src/klink_store.ks	45	private/2	produto	exportada	declarada	44
+klink	src/klink_sup.ks	9	start/2	produto	exportada	ausente	
+klink	src/klink_sup.ks	11	stop/1	produto	exportada	ausente	
+klink	src/klink_sup.ks	14	server/1	produto	exportada	declarada	13
+klink	src/klink_sup.ks	16	agent/1	produto	exportada	declarada	15
+klink	src/klink_sup.ks	18	init/1	produto	exportada	ausente	
+klink	src/klink_systemd.ks	12	data/0	produto	exportada	declarada	11
+klink	src/klink_systemd.ks	16	device/0	produto	exportada	declarada	15
+klink	src/klink_systemd.ks	20	can_install/0	produto	exportada	declarada	19
+klink	src/klink_systemd.ks	24	name/1	produto	local	declarada	23
+klink	src/klink_systemd.ks	28	spec/2	produto	exportada	declarada	27
+klink	src/klink_systemd.ks	43	option/1	produto	local	ausente	
+klink	src/klink_systemd.ks	46	given/2	produto	local	ausente	
+klink	src/klink_systemd.ks	47	plain/1	produto	local	ausente	
+klink	src/klink_systemd.ks	48	is_low/1	produto	local	ausente	
+klink	src/klink_systemd.ks	52	install/2	produto	exportada	declarada	51
+klink	src/klink_systemd.ks	58	next/2	produto	local	ausente	
+klink	src/klink_systemd.ks	66	installed/1	produto	exportada	declarada	65
+klink	src/klink_systemd.ks	74	met/1	produto	local	ausente	
+klink	src/klink_systemd.ks	84	closed_or/1	produto	local	ausente	
+klink	src/klink_systemd.ks	93	remove/2	produto	exportada	declarada	92
+klink	src/klink_systemd.ks	103	status/0	produto	exportada	declarada	102
+klink	src/klink_systemd.ks	106	names/0	produto	local	ausente	
+klink	src/klink_systemd.ks	112	line/2	produto	local	ausente	
+klink	src/klink_systemd.ks	115	problem/2	produto	local	ausente	
+klink	src/klink_transport.ks	29	module_for/1	produto	exportada	declarada	28
+klink	src/klink_transport.ks	34	unreached/2	produto	exportada	declarada	33
+klink	src/klink_ways.ks	17	file/0	produto	exportada	declarada	16
+klink	src/klink_ways.ks	19	network/0	produto	exportada	declarada	18
+klink	src/klink_ways.ks	23	start_link/2	produto	exportada	declarada	22
+klink	src/klink_ways.ks	27	set/1	produto	exportada	declarada	26
+klink	src/klink_ways.ks	32	addresses/1	produto	exportada	declarada	31
+klink	src/klink_ways.ks	38	free/2	produto	local	ausente	
+klink	src/klink_ways.ks	43	called/1	produto	local	ausente	
+klink	src/klink_ways.ks	45	init/1	produto	exportada	ausente	
+klink	src/klink_ways.ks	52	handle_call/3	produto	exportada	ausente	
+klink	src/klink_ways.ks	55	handle_cast/2	produto	exportada	ausente	
+klink	src/klink_ways.ks	56	handle_info/2	produto	exportada	ausente	
+klink	src/klink_ways.ks	59	is_way/1	produto	local	ausente	
+klink	src/klink_ways.ks	61	written/2	produto	local	ausente	
+klink	src/klink_ways.ks	69	accepts/2	produto	local	ausente	
+klink	src/klink_ways.ks	80	leads/2	produto	local	ausente	
+klink	src/klink_web.ks	21	start_link/1	produto	exportada	declarada	20
+klink	src/klink_web.ks	23	port/0	produto	exportada	declarada	22
+klink	src/klink_web.ks	25	init/1	produto	exportada	ausente	
+klink	src/klink_web.ks	40	handle_call/3	produto	exportada	ausente	
+klink	src/klink_web.ks	47	handle_cast/2	produto	exportada	ausente	
+klink	src/klink_web.ks	48	handle_info/2	produto	exportada	ausente	
+klink	src/klink_web.ks	49	terminate/2	produto	exportada	ausente	
+klink	src/klink_web.ks	53	admin_token/1	produto	exportada	declarada	52
+klink	src/klink_web.ks	65	new_key/1	produto	exportada	declarada	64
+klink	src/klink_web.ks	72	own/0	produto	exportada	declarada	71
+klink	src/klink_web.ks	75	is_admin/1	produto	exportada	declarada	74
+klink	src/klink_web.ks	79	enter/0	produto	exportada	declarada	78
+klink	src/klink_web.ks	85	leave/1	produto	exportada	declarada	84
+klink	src/klink_web.ks	87	is_in/1	produto	exportada	declarada	86
+klink	src/klink_web.ks	88	session_id/1	produto	local	ausente	
+klink	src/klink_web.ks	90	is_open/2	produto	exportada	declarada	89
+klink	src/klink_web.ks	94	interface/0	produto	local	ausente	
+klink	src/klink_web.ks	108	allowed/1	produto	local	ausente	
+klink	src/klink_web.ks	120	count/1	produto	local	ausente	
+klink	src/klink_web.ks	124	add/1	produto	local	ausente	
+klink	src/klink_web.ks	128	done/1	produto	local	ausente	
+klink	src/klink_web.ks	141	health/1	produto	exportada	ausente	
+klink	src/klink_web.ks	143	metrics/1	produto	exportada	ausente	
+klink	src/klink_web.ks	153	secure/2	produto	exportada	ausente	
+klink	test/klink_kaptain_test.ks	17	run/1	teste	exportada	ausente	
+klink	test/klink_kaptain_test.ks	26	test_in_cluster/2	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	42	test_klink/1	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	54	checks/1	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	70	start_cluster/1	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	76	remove_images/1	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	79	show_cluster/1	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	84	env/0	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	85	pods/0	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	87	kubectl/2	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	88	try_kubectl/2	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	92	install_server/1	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	100	join/2	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	105	install_agent/1	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	113	admin_ok/2	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	114	try_admin/2	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	116	are_connected/1	teste	local	ausente	
+klink	test/klink_kaptain_test.ks	120	is_page_open/1	teste	local	ausente	
+klink	test/klink_lab.ks	19	run/1	teste	exportada	ausente	
+klink	test/klink_lab.ks	48	built/2	teste	local	ausente	
+klink	test/klink_lab.ks	66	agent/3	teste	local	ausente	
+klink	test/klink_lab.ks	79	way/0	teste	local	ausente	
+klink	test/klink_lab.ks	93	checks/3	teste	local	ausente	
+klink	test/klink_lab.ks	113	connected/2	teste	local	ausente	
+klink	test/klink_lab.ks	115	is_site_open/0	teste	local	ausente	
+klink	test/klink_lab.ks	122	panel/3	teste	local	ausente	
+klink	test/klink_lab.ks	129	keep/1	teste	local	ausente	
+klink	test/klink_lab.ks	138	pin/1	teste	local	ausente	
+klink	test/klink_lab.ks	143	shows/0	teste	local	ausente	
+klink	test/klink_lab.ks	149	images/3	teste	local	ausente	
+klink	test/klink_lab.ks	159	clean/3	teste	local	ausente	
+klink	test/klink_lab.ks	166	place/2	teste	local	ausente	
+klink	test/klink_lab.ks	167	api/1	teste	exportada	ausente	
+klink	test/klink_lab.ks	168	k/2	teste	exportada	ausente	
+klink	test/klink_lab.ks	169	kubectl/0	teste	local	ausente	
+klink	test/klink_lab.ks	170	admin/3	teste	local	ausente	
+klink	test/klink_lab_remote.ks	18	keys/1	teste	exportada	ausente	
+klink	test/klink_lab_remote.ks	35	machines/1	teste	local	ausente	
+klink	test/klink_lab_remote.ks	39	zone/1	teste	exportada	ausente	
+klink	test/klink_lab_remote.ks	41	computer/2	teste	exportada	ausente	
+klink	test/klink_lab_remote.ks	53	computer/6	teste	local	ausente	
+klink	test/klink_lab_remote.ks	94	checks/3	teste	exportada	ausente	
+klink	test/klink_lab_remote.ks	133	audited/1	teste	exportada	ausente	
+klink	test/klink_lab_remote.ks	139	both/0	teste	local	ausente	
+klink	test/klink_lab_remote.ks	142	person/2	teste	local	ausente	
+klink	test/klink_lab_remote.ks	143	person_ok/2	teste	local	ausente	
+klink	test/klink_lab_remote.ks	146	ssh/2	teste	local	ausente	
+klink	test/klink_lab_remote.ks	153	name/1	teste	local	ausente	
+klink	test/klink_lab_remote.ks	155	copies/3	teste	local	ausente	
+klink	test/klink_lab_remote.ks	158	sends/3	teste	local	ausente	
+klink	test/klink_lab_remote.ks	161	is_same/3	teste	local	ausente	
+klink	test/klink_lab_remote.ks	163	nslookup/2	teste	local	ausente	
+klink	test/klink_lab_remote.ks	167	dig/2	teste	local	ausente	
+klink	test/klink_lab_remote.ks	168	status/2	teste	local	ausente	
+klink	test/klink_lab_remote.ks	175	grant/4	teste	local	ausente	
+klink	test/klink_lab_remote.ks	182	rule/1	teste	local	ausente	
+klink	test/klink_lab_remote.ks	184	deny/4	teste	local	ausente	
+klink	test/klink_lab_remote.ks	189	row/2	teste	local	ausente	
+klink	test/klink_lab_remote.ks	190	has_rule/2	teste	local	ausente	
+klink	test/klink_memory.ks	7	connect/2	teste	exportada	ausente	
+klink	test/klink_memory.ks	8	close/1	teste	exportada	ausente	
+klink	test/klink_memory.ks	9	join/2	teste	exportada	ausente	
+klink	test/klink_memory.ks	11	open/2	teste	exportada	ausente	
+klink	test/klink_memory.ks	33	send/2	teste	exportada	ausente	
+klink	test/klink_memory.ks	34	next/1	teste	exportada	ausente	
+klink	test/klink_memory.ks	35	finish/1	teste	exportada	ausente	
+klink	test/klink_memory.ks	36	cancel/1	teste	exportada	ausente	
+klink	test/klink_memory.ks	38	failed/1	teste	local	ausente	
+klink	test/klink_own_test.ks	11	run/1	teste	exportada	ausente	
+klink	test/klink_own_test.ks	70	server_words/3	teste	local	ausente	
+klink	test/klink_own_test.ks	71	is_connected/1	teste	local	ausente	
+klink	test/klink_own_test.ks	72	certificate/1	teste	local	ausente	
+klink	test/klink_own_test.ks	73	lacks/2	teste	local	ausente	
+klink	test/klink_page_test.ks	12	run/1	teste	exportada	ausente	
+klink	test/klink_page_test.ks	43	held/1	teste	local	ausente	
+klink	test/klink_page_test.ks	45	pass/1	teste	local	ausente	
+klink	test/klink_page_test.ks	48	options/1	teste	local	ausente	
+klink	test/klink_page_test.ks	49	choose/2	teste	exportada	ausente	
+klink	test/klink_page_test.ks	50	seen/2	teste	local	ausente	
+klink	test/klink_page_test.ks	52	tests/4	teste	local	ausente	
+klink	test/klink_page_test.ks	168	open_browser/3	teste	exportada	ausente	
+klink	test/klink_page_test.ks	178	address/1	teste	local	ausente	
+klink	test/klink_page_test.ks	181	browser/1	teste	exportada	ausente	
+klink	test/klink_page_test.ks	182	'browser.text'/2	teste	exportada	ausente	
+klink	test/klink_page_test.ks	189	'browser.info'/2	teste	exportada	ausente	
+klink	test/klink_page_test.ks	192	errors/0	teste	local	ausente	
+klink	test/klink_page_test.ks	194	ask/2	teste	local	ausente	
+klink	test/klink_page_test.ks	199	js/1	teste	local	ausente	
+klink	test/klink_page_test.ks	204	wait/1	teste	exportada	ausente	
+klink	test/klink_page_test.ks	205	wait/2	teste	local	ausente	
+klink	test/klink_page_test.ks	209	go/1	teste	exportada	ausente	
+klink	test/klink_page_test.ks	215	contrast/1	teste	local	ausente	
+klink	test/klink_page_test.ks	221	is_there/1	teste	local	ausente	
+klink	test/klink_page_test.ks	222	text/1	teste	exportada	ausente	
+klink	test/klink_page_test.ks	224	click/1	teste	exportada	ausente	
+klink	test/klink_page_test.ks	227	type/1	teste	exportada	ausente	
+klink	test/klink_page_test.ks	228	key/1	teste	exportada	ausente	
+klink	test/klink_page_test.ks	231	screen/1	teste	local	ausente	
+klink	test/klink_page_test.ks	232	screen/2	teste	local	ausente	
+klink	test/klink_page_test.ks	234	picture/1	teste	exportada	ausente	
+klink	test/klink_page_test.ks	237	pictures/1	teste	local	ausente	
+klink	test/klink_programs.ks	9	run/2	teste	exportada	gerada	
+klink	test/klink_programs.ks	9	run/3	teste	exportada	ausente	
+klink	test/klink_programs.ks	12	ok/2	teste	exportada	gerada	
+klink	test/klink_programs.ks	12	ok/3	teste	exportada	ausente	
+klink	test/klink_programs.ks	19	start/2	teste	exportada	gerada	
+klink	test/klink_programs.ks	19	start/3	teste	exportada	ausente	
+klink	test/klink_programs.ks	24	stop/1	teste	exportada	ausente	
+klink	test/klink_programs.ks	31	tool/1	teste	exportada	ausente	
+klink	test/klink_programs.ks	37	collect/2	teste	local	ausente	
+klink	test/klink_programs.ks	44	wait_end/1	teste	local	ausente	
+klink	test/klink_programs.ks	51	words/1	teste	local	ausente	
+klink	test/klink_proxy_test.ks	6	run/1	teste	exportada	ausente	
+klink	test/klink_proxy_test.ks	27	tests/4	teste	local	ausente	
+klink	test/klink_test.ks	10	run/0	teste	exportada	ausente	
+klink	test/klink_test.ks	19	part/1	teste	exportada	ausente	
+klink	test/klink_test.ks	30	rules/0	teste	local	ausente	
+klink	test/klink_test.ks	87	quiet/0	teste	local	ausente	
+klink	test/klink_test.ks	98	spliced/3	teste	local	ausente	
+klink	test/klink_test.ks	103	given_back/1	teste	local	ausente	
+klink	test/klink_test.ks	114	proxy/2	teste	local	ausente	
+klink	test/klink_test.ks	120	send/2	teste	exportada	ausente	
+klink	test/klink_test.ks	121	next/1	teste	exportada	ausente	
+klink	test/klink_test.ks	122	finish/1	teste	exportada	ausente	
+klink	test/klink_test.ks	123	cancel/1	teste	exportada	ausente	
+klink	test/klink_test.ks	125	everything/1	teste	local	ausente	
+klink	test/klink_test.ks	129	contracts/1	teste	local	ausente	
+klink	test/klink_test.ks	144	hostile/3	teste	local	ausente	
+klink	test/klink_test.ks	163	tools/3	teste	local	ausente	
+klink	test/klink_test.ks	183	contract/2	teste	local	ausente	
+klink	test/klink_test.ks	223	first/3	teste	local	ausente	
+klink	test/klink_test.ks	224	rest/2	teste	local	ausente	
+klink	test/klink_test.ks	225	joined/2	teste	local	ausente	
+klink	test/klink_test.ks	226	is_error/1	teste	local	ausente	
+klink	test/klink_test.ks	231	program/1	teste	local	ausente	
+klink	test/klink_test.ks	289	page/3	teste	local	ausente	
+klink	test/klink_test.ks	328	has_event/4	teste	exportada	ausente	
+klink	test/klink_test.ks	335	json/1	teste	local	ausente	
+klink	test/klink_test.ks	336	mode/1	teste	exportada	ausente	
+klink	test/klink_test.ks	339	start/1	teste	exportada	ausente	
+klink	test/klink_test.ks	343	keeps/2	teste	local	ausente	
+klink	test/klink_test.ks	352	printed/1	teste	exportada	ausente	
+klink	test/klink_test.ks	353	printed_by/1	teste	exportada	ausente	
+klink	test/klink_test.ks	354	kill/1	teste	exportada	ausente	
+klink	test/klink_test.ks	357	once/1	teste	exportada	ausente	
+klink	test/klink_test.ks	358	collects/2	teste	local	ausente	
+klink	test/klink_test.ks	360	until/1	teste	exportada	ausente	
+klink	test/klink_test.ks	361	until/2	teste	local	ausente	
+klink	test/klink_test.ks	364	is_port_open/1	teste	exportada	ausente	
+klink	test/klink_test.ks	365	free/0	teste	exportada	ausente	
+klink	test/klink_test.ks	368	echo/0	teste	exportada	ausente	
+klink	test/klink_test.ks	372	echoes/1	teste	local	ausente	
+klink	test/klink_test.ks	373	gives/1	teste	local	ausente	
+klink	test/klink_test.ks	376	talk/2	teste	exportada	ausente	
+klink	test/klink_test.ks	380	hears/2	teste	local	ausente	
+klink	test/klink_test.ks	382	together/2	teste	exportada	ausente	
+klink	test/klink_test.ks	384	certificates/2	teste	exportada	ausente	
+klink	test/lab/klink_lab_dns.ks	12	main/1	teste	exportada	ausente	
+klink	test/lab/klink_lab_dns.ks	23	other/1	teste	local	ausente	
+kproxy	src/kproxy.ks	15	main/0	produto	exportada	declarada	14
+kproxy	src/kproxy.ks	18	main/1	produto	exportada	declarada	17
+kproxy	src/kproxy.ks	35	die/1	produto	local	declarada	34
+kproxy	src/kproxy.ks	38	say/1	produto	local	declarada	37
+kproxy	src/kproxy.ks	41	start/1	produto	exportada	declarada	40
+kproxy	src/kproxy.ks	57	reload/0	produto	exportada	declarada	56
+kproxy	src/kproxy.ks	60	stop/0	produto	exportada	declarada	59
+kproxy	src/kproxy.ks	63	call/1	produto	local	declarada	62
+kproxy	src/kproxy.ks	73	loop/2	produto	local	declarada	72
+kproxy	src/kproxy.ks	87	load/1	produto	local	gerada	
+kproxy	src/kproxy.ks	87	load/2	produto	local	declarada	86
+kproxy	src/kproxy.ks	101	listens/1	produto	local	declarada	100
+kproxy	src/kproxy.ks	107	open/1	produto	local	gerada	
+kproxy	src/kproxy.ks	107	open/2	produto	local	declarada	106
+kproxy	src/kproxy.ks	116	close/1	produto	local	declarada	115
+kproxy	src/kproxy.ks	120	accept/2	produto	local	declarada	119
+kproxy	src/kproxy.ks	123	accepting/2	produto	local	declarada	122
+kproxy	src/kproxy.ks	132	init/1	produto	exportada	declarada	131
+kproxy	src/kproxy.ks	135	handle_event/2	produto	exportada	declarada	134
+kproxy	src/kproxy.ks	146	handle_call/2	produto	exportada	declarada	145
+kproxy	src/kproxy_conf.ks	48	read/1	produto	exportada	declarada	47
+kproxy	src/kproxy_conf.ks	56	collect/1	produto	local	gerada	
+kproxy	src/kproxy_conf.ks	56	collect/2	produto	local	declarada	55
+kproxy	src/kproxy_conf.ks	63	child/1	produto	exportada	declarada	62
+kproxy	src/kproxy_conf.ks	77	compile/1	produto	exportada	declarada	76
+kproxy	src/kproxy_conf.ks	90	check/2	produto	local	declarada	89
+kproxy	src/kproxy_conf.ks	104	wrong/2	produto	local	declarada	103
+kproxy	src/kproxy_conf.ks	107	same_twice/2	produto	local	declarada	106
+kproxy	src/kproxy_conf.ks	115	context/3	produto	local	declarada	114
+kproxy	src/kproxy_conf.ks	125	unknown/1	produto	local	declarada	124
+kproxy	src/kproxy_conf.ks	132	headers/2	produto	local	declarada	131
+kproxy	src/kproxy_conf.ks	137	header/3	produto	local	declarada	136
+kproxy	src/kproxy_conf.ks	144	server/3	produto	local	declarada	143
+kproxy	src/kproxy_conf.ks	155	some/3	produto	local	declarada	154
+kproxy	src/kproxy_conf.ks	160	listen/3	produto	local	declarada	159
+kproxy	src/kproxy_conf.ks	171	ip/2	produto	local	declarada	170
+kproxy	src/kproxy_conf.ks	178	port/2	produto	local	declarada	177
+kproxy	src/kproxy_conf.ks	185	number/1	produto	local	declarada	184
+kproxy	src/kproxy_conf.ks	188	name_of/2	produto	local	declarada	187
+kproxy	src/kproxy_conf.ks	193	location/4	produto	local	declarada	192
+kproxy	src/kproxy_conf.ks	216	proxy/3	produto	local	declarada	215
+kproxy	src/kproxy_conf.ks	226	return/3	produto	local	declarada	225
+kproxy	src/kproxy_conf.ks	237	parts/1	produto	local	declarada	236
+kproxy	src/kproxy_conf.ks	257	forms/1	produto	local	declarada	256
+kproxy	src/kproxy_conf.ks	283	route/2	produto	local	declarada	282
+kproxy	src/kproxy_conf.ks	287	clause/2	produto	local	declarada	286
+kproxy	src/kproxy_conf.ks	290	abstract/1	produto	local	declarada	289
+kproxy	src/kproxy_conf.ks	293	any/0	produto	local	declarada	292
+kproxy	src/kproxy_conf.ks	296	request/0	produto	local	declarada	295
+kproxy	src/kproxy_conf.ks	299	tuple/1	produto	local	declarada	298
+kproxy	src/kproxy_conf.ks	302	list/1	produto	local	declarada	301
+kproxy	src/kproxy_conf.ks	305	text/1	produto	local	declarada	304
+kproxy	src/kproxy_conf.ks	308	prefix/1	produto	local	declarada	307
+kproxy	src/kproxy_conf.ks	311	bytes/1	produto	local	declarada	310
+kproxy	src/kproxy_conf.ks	314	value/1	produto	local	declarada	313
+kproxy	src/kproxy_http.ks	28	serve/2	produto	exportada	declarada	27
+kproxy	src/kproxy_http.ks	36	requests/3	produto	local	gerada	
+kproxy	src/kproxy_http.ks	36	requests/4	produto	local	gerada	
+kproxy	src/kproxy_http.ks	36	requests/5	produto	local	declarada	35
+kproxy	src/kproxy_http.ks	48	hang_up/1	produto	local	declarada	47
+kproxy	src/kproxy_http.ks	53	linger/1	produto	local	declarada	52
+kproxy	src/kproxy_http.ks	59	drain/1	produto	local	gerada	
+kproxy	src/kproxy_http.ks	59	drain/2	produto	local	declarada	58
+kproxy	src/kproxy_http.ks	70	prepare/0	produto	local	declarada	69
+kproxy	src/kproxy_http.ks	88	free_of/2	produto	local	declarada	87
+kproxy	src/kproxy_http.ks	94	known/0	produto	local	declarada	93
+kproxy	src/kproxy_http.ks	103	lower/1	produto	local	declarada	102
+kproxy	src/kproxy_http.ks	108	head/3	produto	local	gerada	
+kproxy	src/kproxy_http.ks	108	head/4	produto	local	declarada	106
+kproxy	src/kproxy_http.ks	124	request/4	produto	local	declarada	122
+kproxy	src/kproxy_http.ks	135	request/3	produto	local	declarada	134
+kproxy	src/kproxy_http.ks	155	headers/1	produto	local	gerada	
+kproxy	src/kproxy_http.ks	155	headers/2	produto	local	declarada	154
+kproxy	src/kproxy_http.ks	167	header_name/1	produto	local	declarada	166
+kproxy	src/kproxy_http.ks	174	is_token/1	produto	local	declarada	173
+kproxy	src/kproxy_http.ks	177	is_text/1	produto	local	declarada	176
+kproxy	src/kproxy_http.ks	181	trim/1	produto	local	declarada	180
+kproxy	src/kproxy_http.ks	185	trim_end/2	produto	local	declarada	184
+kproxy	src/kproxy_http.ks	189	values/2	produto	local	declarada	188
+kproxy	src/kproxy_http.ks	193	words/2	produto	local	declarada	192
+kproxy	src/kproxy_http.ks	196	words/1	produto	local	declarada	195
+kproxy	src/kproxy_http.ks	200	target/1	produto	local	declarada	199
+kproxy	src/kproxy_http.ks	212	host/3	produto	local	declarada	211
+kproxy	src/kproxy_http.ks	219	without_port/1	produto	local	declarada	218
+kproxy	src/kproxy_http.ks	223	path/1	produto	local	declarada	222
+kproxy	src/kproxy_http.ks	236	decode/1	produto	local	gerada	
+kproxy	src/kproxy_http.ks	236	decode/2	produto	local	declarada	235
+kproxy	src/kproxy_http.ks	247	hex/1	produto	local	declarada	246
+kproxy	src/kproxy_http.ks	253	dots/1	produto	local	gerada	
+kproxy	src/kproxy_http.ks	253	dots/2	produto	local	declarada	252
+kproxy	src/kproxy_http.ks	265	encode/1	produto	local	declarada	264
+kproxy	src/kproxy_http.ks	268	encode_byte/1	produto	local	declarada	267
+kproxy	src/kproxy_http.ks	273	body/2	produto	local	declarada	272
+kproxy	src/kproxy_http.ks	282	length_of/1	produto	local	declarada	281
+kproxy	src/kproxy_http.ks	286	number/1	produto	local	declarada	285
+kproxy	src/kproxy_http.ks	289	digits/1	produto	local	gerada	
+kproxy	src/kproxy_http.ks	289	digits/2	produto	local	declarada	288
+kproxy	src/kproxy_http.ks	295	keeps/2	produto	local	declarada	294
+kproxy	src/kproxy_http.ks	304	vars/0	produto	exportada	declarada	303
+kproxy	src/kproxy_http.ks	309	var/2	produto	exportada	declarada	308
+kproxy	src/kproxy_http.ks	327	answer/4	produto	local	declarada	326
+kproxy	src/kproxy_http.ks	337	answer_own/5	produto	local	gerada	
+kproxy	src/kproxy_http.ks	337	answer_own/6	produto	local	declarada	336
+kproxy	src/kproxy_http.ks	344	own/4	produto	local	declarada	343
+kproxy	src/kproxy_http.ks	357	connection/1	produto	local	declarada	356
+kproxy	src/kproxy_http.ks	360	reason/1	produto	local	declarada	359
+kproxy	src/kproxy_http.ks	368	proxy/7	produto	local	declarada	367
+kproxy	src/kproxy_http.ks	388	up/2	produto	local	declarada	387
+kproxy	src/kproxy_http.ks	397	failed/6	produto	local	declarada	396
+kproxy	src/kproxy_http.ks	404	new_uri/2	produto	local	declarada	403
+kproxy	src/kproxy_http.ks	412	hop/1	produto	local	declarada	411
+kproxy	src/kproxy_http.ks	417	request_headers/2	produto	local	declarada	416
+kproxy	src/kproxy_http.ks	426	lines/1	produto	local	gerada	
+kproxy	src/kproxy_http.ks	426	lines/2	produto	local	declarada	425
+kproxy	src/kproxy_http.ks	429	framing/1	produto	local	declarada	428
+kproxy	src/kproxy_http.ks	436	ask/5	produto	local	declarada	434
+kproxy	src/kproxy_http.ks	451	answer_head/2	produto	local	gerada	
+kproxy	src/kproxy_http.ks	451	answer_head/3	produto	local	declarada	450
+kproxy	src/kproxy_http.ks	463	pass/7	produto	local	declarada	462
+kproxy	src/kproxy_http.ks	484	pass_body/10	produto	local	declarada	482
+kproxy	src/kproxy_http.ks	507	answer_body/3	produto	local	declarada	506
+kproxy	src/kproxy_http.ks	523	send/2	produto	local	declarada	522
+kproxy	src/kproxy_http.ks	527	more/1	produto	local	gerada	
+kproxy	src/kproxy_http.ks	527	more/2	produto	local	declarada	526
+kproxy	src/kproxy_http.ks	534	copy/5	produto	local	declarada	533
+kproxy	src/kproxy_http.ks	545	to_the_end/5	produto	local	declarada	544
+kproxy	src/kproxy_http.ks	556	piece/2	produto	local	declarada	555
+kproxy	src/kproxy_http.ks	561	last/4	produto	local	declarada	560
+kproxy	src/kproxy_http.ks	566	chunks/5	produto	local	declarada	565
+kproxy	src/kproxy_http.ks	585	chunk/6	produto	local	declarada	584
+kproxy	src/kproxy_http.ks	605	chunk_size/1	produto	local	gerada	
+kproxy	src/kproxy_http.ks	605	chunk_size/2	produto	local	gerada	
+kproxy	src/kproxy_http.ks	605	chunk_size/3	produto	local	declarada	604
+kproxy	src/kproxy_http.ks	616	trailers/5	produto	local	declarada	615
+kproxy	src/kproxy_http.ks	626	tunnel/2	produto	local	declarada	625
+kproxy	src/kproxy_http.ks	633	pipe/2	produto	local	declarada	632
+kproxy	test/kproxy_test.erl	5	run/0	teste	exportada	ausente	
+kproxy	test/kproxy_test.erl	13	test/1	teste	local	ausente	
+kproxy	test/kproxy_test.erl	19	t/1	teste	local	ausente	
+kproxy	test/kproxy_test.erl	264	conf_error/1	teste	local	ausente	
+kproxy	test/kproxy_test.erl	266	file/0	teste	local	ausente	
+kproxy	test/kproxy_test.erl	267	free/0	teste	local	ausente	
+kproxy	test/kproxy_test.erl	268	start/1	teste	local	ausente	
+kproxy	test/kproxy_test.erl	269	again/1	teste	local	ausente	
+kproxy	test/kproxy_test.erl	270	again/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	271	write/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	272	proxy/0	teste	local	ausente	
+kproxy	test/kproxy_test.erl	274	until/1	teste	local	ausente	
+kproxy	test/kproxy_test.erl	275	until/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	277	connect/1	teste	local	ausente	
+kproxy	test/kproxy_test.erl	278	connect/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	279	send/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	280	ask/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	281	get/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	282	get_body/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	283	body/1	teste	local	ausente	
+kproxy	test/kproxy_test.erl	284	value/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	285	uri/1	teste	local	ausente	
+kproxy	test/kproxy_test.erl	286	read/1	teste	local	ausente	
+kproxy	test/kproxy_test.erl	289	read/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	297	head/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	305	take/3	teste	local	ausente	
+kproxy	test/kproxy_test.erl	308	chunks/3	teste	local	ausente	
+kproxy	test/kproxy_test.erl	314	all/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	315	count/3	teste	local	ausente	
+kproxy	test/kproxy_test.erl	321	backend/1	teste	exportada	ausente	
+kproxy	test/kproxy_test.erl	326	back_accept/1	teste	local	ausente	
+kproxy	test/kproxy_test.erl	328	back/2	teste	local	ausente	
+kproxy	test/kproxy_test.erl	339	behave/4	teste	local	ausente	
+kproxy	test/kproxy_test.erl	359	echo/1	teste	local	ausente	
+kutils	src/kcat.ks	11	main/1	produto	exportada	declarada	10
+kutils	src/kcat.ks	31	pieces/3	produto	local	gerada	
+kutils	src/kcat.ks	31	pieces/4	produto	local	declarada	30
+kutils	src/kcat.ks	43	prefix/3	produto	local	declarada	42
+kutils	src/kcat.ks	48	show/2	produto	local	declarada	47
+kutils	src/kcat.ks	53	visible/1	produto	local	declarada	52
+kutils	src/kgrep.ks	13	main/1	produto	exportada	declarada	12
+kutils	src/kgrep.ks	45	tree/1	produto	local	declarada	44
+kutils	src/kgrep.ks	63	finder/2	produto	local	declarada	62
+kutils	src/kgrep.ks	81	expression/1	produto	local	declarada	80
+kutils	src/kgrep.ks	92	escape/1	produto	local	declarada	91
+kutils	src/kgrep.ks	99	one/3	produto	local	declarada	98
+kutils	src/kgrep.ks	111	blocks/3	produto	local	gerada	
+kutils	src/kgrep.ks	111	blocks/4	produto	local	gerada	
+kutils	src/kgrep.ks	111	blocks/5	produto	local	declarada	110
+kutils	src/kgrep.ks	125	search/4	produto	local	declarada	124
+kutils	src/kgrep.ks	135	matching/8	produto	local	declarada	134
+kutils	src/kgrep.ks	151	line_at/4	produto	local	declarada	150
+kutils	src/kgrep.ks	156	others/8	produto	local	declarada	155
+kutils	src/kgrep.ks	165	show/5	produto	local	declarada	164
+kutils	src/kgrep.ks	176	pieces/3	produto	local	declarada	175
+kutils	src/kjq.ks	26	main/1	produto	exportada	declarada	25
+kutils	src/kjq.ks	66	exit_status/1	produto	local	declarada	65
+kutils	src/kjq.ks	71	not_an_option/1	produto	local	declarada	70
+kutils	src/kjq.ks	75	filter_and_files/2	produto	local	declarada	74
+kutils	src/kjq.ks	86	indent/1	produto	local	declarada	85
+kutils	src/kjq.ks	91	writer/1	produto	local	declarada	90
+kutils	src/kjq.ks	102	named/3	produto	local	declarada	101
+kutils	src/kjq.ks	110	contents/1	produto	local	declarada	109
+kutils	src/kjq.ks	114	failed/1	produto	local	declarada	113
+kutils	src/kjq.ks	128	template/2	produto	local	declarada	127
+kutils	src/kjq.ks	139	names_of/1	produto	local	declarada	138
+kutils	src/kjq.ks	144	plain/1	produto	local	declarada	143
+kutils	src/kjq.ks	152	each_value/1	produto	local	declarada	151
+kutils	src/kjq.ks	159	all_values/0	produto	local	gerada	
+kutils	src/kjq.ks	159	all_values/1	produto	local	declarada	158
+kutils	src/kjq.ks	166	all_text/1	produto	local	declarada	165
+kutils	src/kjq.ks	172	next_value/0	produto	exportada	declarada	171
+kutils	src/kjq.ks	207	go_on/1	produto	local	declarada	206
+kutils	src/kjq.ks	211	decode/2	produto	local	declarada	210
+kutils	src/kjq.ks	215	value/2	produto	local	declarada	214
+kutils	src/kjq.ks	223	problem/1	produto	local	declarada	222
+kutils	src/kjq.ks	231	spaces/1	produto	local	declarada	230
+kutils	src/kjq.ks	236	callbacks/0	produto	local	declarada	235
+kutils	src/kjq.ks	243	values_of/2	produto	local	declarada	242
+kutils	src/kjq.ks	251	one_value/2	produto	local	declarada	250
+kutils	src/kjq.ks	258	from_json/1	produto	exportada	declarada	257
+kutils	src/kjq.ks	268	float/1	produto	exportada	declarada	267
+kutils	src/kjq.ks	275	to_float/1	produto	local	declarada	274
+kutils	src/kjq.ks	281	object/1	produto	exportada	declarada	280
+kutils	src/kjq.ks	284	set/3	produto	local	declarada	283
+kutils	src/kjq.ks	288	without/2	produto	local	declarada	287
+kutils	src/kjq.ks	291	pairs/1	produto	exportada	declarada	290
+kutils	src/kjq.ks	298	json/1	produto	local	declarada	297
+kutils	src/kjq.ks	301	compact/1	produto	exportada	declarada	300
+kutils	src/kjq.ks	305	json/3	produto	local	declarada	304
+kutils	src/kjq.ks	328	written/1	produto	local	declarada	327
+kutils	src/kjq.ks	332	color/3	produto	local	declarada	331
+kutils	src/kjq.ks	352	text/1	produto	local	declarada	351
+kutils	src/kjq.ks	363	ascii/1	produto	local	declarada	362
+kutils	src/kjq.ks	368	escape/1	produto	local	declarada	367
+kutils	src/kjq.ks	379	hex/1	produto	local	declarada	378
+kutils	src/kjq.ks	383	number/1	produto	local	declarada	382
+kutils	src/kjq.ks	406	leading/1	produto	local	gerada	
+kutils	src/kjq.ks	406	leading/2	produto	local	declarada	405
+kutils	src/kjq.ks	411	trailing/1	produto	local	declarada	410
+kutils	src/kjq.ks	417	fail/1	produto	exportada	declarada	416
+kutils	src/kjq.ks	420	off/2	produto	exportada	declarada	419
+kutils	src/kjq.ks	424	on/2	produto	local	declarada	423
+kutils	src/kjq.ks	429	eval/5	produto	exportada	declarada	428
+kutils	src/kjq.ks	540	truth/5	produto	local	declarada	539
+kutils	src/kjq.ks	544	undefined/1	produto	exportada	declarada	543
+kutils	src/kjq.ks	548	below/4	produto	local	declarada	547
+kutils	src/kjq.ks	551	arguments/6	produto	local	declarada	550
+kutils	src/kjq.ks	557	collect/3	produto	exportada	declarada	556
+kutils	src/kjq.ks	563	bound/4	produto	local	declarada	562
+kutils	src/kjq.ks	567	build/5	produto	local	declarada	566
+kutils	src/kjq.ks	576	strings/5	produto	local	declarada	575
+kutils	src/kjq.ks	579	fill/6	produto	local	declarada	578
+kutils	src/kjq.ks	584	alternatives/6	produto	local	declarada	583
+kutils	src/kjq.ks	589	nulls/2	produto	local	declarada	588
+kutils	src/kjq.ks	593	names/1	produto	local	declarada	592
+kutils	src/kjq.ks	599	bind/5	produto	local	declarada	598
+kutils	src/kjq.ks	606	bind_all/5	produto	local	declarada	605
+kutils	src/kjq.ks	618	iterate/3	produto	local	declarada	617
+kutils	src/kjq.ks	628	update/6	produto	local	declarada	627
+kutils	src/kjq.ks	644	change/3	produto	local	declarada	643
+kutils	src/kjq.ks	647	first/3	produto	local	declarada	646
+kutils	src/kjq.ks	653	paths/3	produto	exportada	declarada	652
+kutils	src/kjq.ks	663	get_path/2	produto	exportada	declarada	662
+kutils	src/kjq.ks	668	put_path/3	produto	exportada	declarada	667
+kutils	src/kjq.ks	672	put_index/3	produto	local	declarada	671
+kutils	src/kjq.ks	692	delete_paths/2	produto	exportada	declarada	691
+kutils	src/kjq.ks	697	delete_path/2	produto	local	declarada	696
+kutils	src/kjq.ks	707	delete_index/2	produto	local	declarada	706
+kutils	src/kjq.ks	723	without_item/2	produto	local	declarada	722
+kutils	src/kjq.ks	729	type/1	produto	exportada	declarada	728
+kutils	src/kjq.ks	738	true/1	produto	exportada	declarada	737
+kutils	src/kjq.ks	742	described/1	produto	exportada	declarada	741
+kutils	src/kjq.ks	745	brief/1	produto	local	declarada	744
+kutils	src/kjq.ks	751	whole/1	produto	local	declarada	750
+kutils	src/kjq.ks	754	index/2	produto	exportada	declarada	753
+kutils	src/kjq.ks	774	no_index/2	produto	local	declarada	773
+kutils	src/kjq.ks	779	item/2	produto	local	declarada	778
+kutils	src/kjq.ks	786	range/2	produto	local	declarada	785
+kutils	src/kjq.ks	800	order/1	produto	exportada	declarada	799
+kutils	src/kjq.ks	813	operation/3	produto	exportada	declarada	812
+kutils	src/kjq.ks	854	no_operation/3	produto	local	declarada	853
+kutils	src/kjq.ks	859	whole/3	produto	local	declarada	858
+kutils	src/kjq.ks	868	merge/2	produto	local	declarada	867
+kutils	src/kjq.ks	878	environment/0	produto	exportada	declarada	877
+kutils	src/kjq.ks	891	format/2	produto	exportada	declarada	890
+kutils	src/kjq.ks	931	html/1	produto	local	declarada	930
+kutils	src/kjq.ks	939	uri/1	produto	local	declarada	938
+kutils	src/kjq.ks	943	tsv/1	produto	local	declarada	942
+kutils	src/kjq.ks	950	base64/1	produto	local	declarada	949
+kutils	src/kjq.ks	954	readable/1	produto	local	declarada	953
+kutils	src/kjq.ks	961	row/4	produto	local	declarada	960
+kutils	src/kjq_filter.ks	99	filter/1	produto	exportada	declarada	98
+kutils	src/kjq_filter.ks	107	tail/3	produto	local	declarada	106
+kutils	src/kjq_filter.ks	110	changed/2	produto	local	declarada	109
+kutils	src/kjq_filter.ks	114	as/2	produto	local	declarada	113
+kutils	src/kjq_filter.ks	119	left/2	produto	local	declarada	118
+kutils	src/kjq_filter.ks	122	operations/2	produto	local	declarada	121
+kutils	src/kjq_filter.ks	125	suffixes/2	produto	local	declarada	124
+kutils	src/kjq_filter.ks	135	defs/2	produto	local	declarada	134
+kutils	src/kjq_filter.ks	138	call/2	produto	local	declarada	137
+kutils	src/kjq_filter.ks	146	format/2	produto	local	declarada	145
+kutils	src/kjq_filter.ks	151	number/1	produto	local	declarada	150
+kutils	src/kjq_filter.ks	159	exponent/1	produto	local	declarada	158
+kutils	src/kjq_filter.ks	163	integer/1	produto	local	declarada	162
+kutils	src/kjq_filter.ks	167	character/1	produto	local	declarada	166
+kutils	src/kjq_filter.ks	171	pair/2	produto	local	declarada	170
+kutils	src/kjq_lib.ks	17	call/6	produto	exportada	declarada	16
+kutils	src/kjq_lib.ks	75	values/4	produto	local	gerada	
+kutils	src/kjq_lib.ks	75	values/5	produto	local	declarada	74
+kutils	src/kjq_lib.ks	79	range/5	produto	local	declarada	78
+kutils	src/kjq_lib.ks	87	keyed/3	produto	local	declarada	86
+kutils	src/kjq_lib.ks	92	groups/1	produto	local	declarada	91
+kutils	src/kjq_lib.ks	96	least/1	produto	local	declarada	95
+kutils	src/kjq_lib.ks	100	add/1	produto	local	declarada	99
+kutils	src/kjq_lib.ks	108	add_each/1	produto	local	declarada	107
+kutils	src/kjq_lib.ks	114	value/3	produto	local	declarada	113
+kutils	src/kjq_lib.ks	277	sorted/1	produto	local	declarada	276
+kutils	src/kjq_lib.ks	281	any_of/2	produto	local	declarada	280
+kutils	src/kjq_lib.ks	286	number/1	produto	local	declarada	285
+kutils	src/kjq_lib.ks	293	math/2	produto	local	declarada	292
+kutils	src/kjq_lib.ks	302	characters/1	produto	local	gerada	
+kutils	src/kjq_lib.ks	302	characters/2	produto	local	declarada	301
+kutils	src/kjq_lib.ks	309	trim/2	produto	local	declarada	308
+kutils	src/kjq_lib.ks	314	split/2	produto	exportada	declarada	313
+kutils	src/kjq_lib.ks	319	flatten/2	produto	local	declarada	318
+kutils	src/kjq_lib.ks	324	contains/2	produto	local	declarada	323
+kutils	src/kjq_lib.ks	332	indices/2	produto	exportada	declarada	331
+kutils	src/kjq_lib.ks	340	found/2	produto	local	gerada	
+kutils	src/kjq_lib.ks	340	found/3	produto	local	gerada	
+kutils	src/kjq_lib.ks	340	found/4	produto	local	declarada	339
+kutils	src/kjq_lib.ks	350	tails/1	produto	local	gerada	
+kutils	src/kjq_lib.ks	350	tails/2	produto	local	declarada	349
+kutils	src/kjq_lib.ks	354	prefix/2	produto	local	declarada	353
+kutils	src/kjq_lib.ks	363	expression/1	produto	local	declarada	362
+kutils	src/kjq_lib.ks	369	flags/1	produto	local	declarada	368
+kutils	src/kjq_lib.ks	374	matches/3	produto	local	declarada	373
+kutils	src/kjq_lib.ks	379	matches/4	produto	local	declarada	378
+kutils	src/kjq_lib.ks	392	compiled/2	produto	local	declarada	391
+kutils	src/kjq_lib.ks	402	option/2	produto	local	declarada	401
+kutils	src/kjq_lib.ks	409	described_matches/4	produto	local	gerada	
+kutils	src/kjq_lib.ks	409	described_matches/5	produto	local	gerada	
+kutils	src/kjq_lib.ks	409	described_matches/6	produto	local	declarada	408
+kutils	src/kjq_lib.ks	419	group/4	produto	local	declarada	418
+kutils	src/kjq_lib.ks	424	part/4	produto	local	declarada	423
+kutils	src/kjq_lib.ks	430	names/1	produto	local	declarada	429
+kutils	src/kjq_lib.ks	441	class/1	produto	local	gerada	
+kutils	src/kjq_lib.ks	441	class/2	produto	local	declarada	440
+kutils	src/kjq_lib.ks	450	pieces/2	produto	local	declarada	449
+kutils	src/kjq_lib.ks	458	substitute/8	produto	local	declarada	457
+kutils	src/kjq_lib.ks	466	replace/6	produto	local	declarada	465
+kutils	src/kjq_lib.ks	479	broken/1	produto	local	declarada	478
+kutils	src/kjq_lib.ks	486	seconds/2	produto	local	declarada	485
+kutils	src/kjq_lib.ks	493	offset/1	produto	local	declarada	492
+kutils	src/kjq_lib.ks	498	zone/1	produto	local	declarada	497
+kutils	src/kjq_lib.ks	501	two/1	produto	local	declarada	500
+kutils	src/kjq_lib.ks	504	days/0	produto	local	declarada	503
+kutils	src/kjq_lib.ks	507	months/0	produto	local	declarada	506
+kutils	src/kjq_lib.ks	510	strftime/4	produto	local	declarada	509
+kutils	src/kjq_lib.ks	556	strptime/2	produto	local	declarada	555
+kutils	src/kjq_lib.ks	568	parsed/2	produto	local	declarada	567
+kutils	src/kjq_lib.ks	571	parse/3	produto	local	declarada	570
+kutils	src/kjq_lib.ks	615	spaces/1	produto	local	declarada	614
+kutils	src/kjq_lib.ks	619	digits/2	produto	local	gerada	
+kutils	src/kjq_lib.ks	619	digits/3	produto	local	gerada	
+kutils	src/kjq_lib.ks	619	digits/4	produto	local	declarada	618
+kutils	src/kjq_lib.ks	623	letters/1	produto	local	gerada	
+kutils	src/kjq_lib.ks	623	letters/2	produto	local	declarada	622
+kutils	src/kjq_lib.ks	627	name/2	produto	local	declarada	626
+kutils	src/kjq_lib.ks	636	defined/2	produto	local	declarada	635
+kutils	src/kjq_lib.ks	643	read/1	produto	local	declarada	642
+kutils	src/kjq_lib.ks	649	text/1	produto	local	declarada	648
+kutils	src/kless.ks	17	main/1	produto	exportada	declarada	16
+kutils	src/kless.ks	23	show/3	produto	local	declarada	22
+kutils	src/kless.ks	41	terminal/1	produto	local	declarada	40
+kutils	src/kless.ks	55	files/5	produto	local	declarada	54
+kutils	src/kless.ks	80	first_page/2	produto	local	declarada	79
+kutils	src/kless.ks	88	start/2	produto	local	declarada	87
+kutils	src/kless.ks	93	screen/0	produto	local	declarada	92
+kutils	src/kless.ks	105	source/1	produto	local	declarada	104
+kutils	src/kless.ks	111	source/2	produto	local	declarada	110
+kutils	src/kless.ks	115	until/1	produto	local	declarada	114
+kutils	src/kless.ks	127	all/0	produto	local	declarada	126
+kutils	src/kless.ks	131	from/1	produto	local	declarada	130
+kutils	src/kless.ks	148	row/1	produto	local	declarada	147
+kutils	src/kless.ks	151	row/5	produto	local	declarada	150
+kutils	src/kless.ks	163	character/2	produto	local	declarada	162
+kutils	src/kless.ks	171	width/1	produto	local	declarada	170
+kutils	src/kless.ks	177	line_end/1	produto	local	declarada	176
+kutils	src/kless.ks	188	line_start/1	produto	local	declarada	187
+kutils	src/kless.ks	199	back/2	produto	local	declarada	198
+kutils	src/kless.ks	206	row_before/2	produto	local	declarada	205
+kutils	src/kless.ks	214	page/2	produto	local	gerada	
+kutils	src/kless.ks	214	page/3	produto	local	declarada	213
+kutils	src/kless.ks	222	last_page/0	produto	local	declarada	221
+kutils	src/kless.ks	228	less/1	produto	local	gerada	
+kutils	src/kless.ks	228	less/2	produto	local	declarada	227
+kutils	src/kless.ks	241	shine/2	produto	local	declarada	240
+kutils	src/kless.ks	254	status/1	produto	local	declarada	253
+kutils	src/kless.ks	264	move/4	produto	local	declarada	263
+kutils	src/kless.ks	298	down/3	produto	local	declarada	297
+kutils	src/kless.ks	308	opposite/1	produto	local	declarada	307
+kutils	src/kless.ks	312	found/2	produto	local	declarada	311
+kutils	src/kless.ks	320	more/2	produto	local	declarada	319
+kutils	src/kless.ks	332	more_key/1	produto	local	declarada	331
+kutils	src/kless.ks	352	search/3	produto	local	declarada	351
+kutils	src/kless.ks	360	again/2	produto	local	declarada	359
+kutils	src/kless.ks	365	look_after/2	produto	local	declarada	364
+kutils	src/kless.ks	378	first/3	produto	local	declarada	377
+kutils	src/kless.ks	382	look_before/2	produto	local	declarada	381
+kutils	src/kless.ks	393	matches/2	produto	local	declarada	392
+kutils	src/kless.ks	399	read_key/0	produto	local	declarada	398
+kutils	src/kless.ks	402	key/0	produto	local	declarada	401
+kutils	src/kless.ks	411	sequence/1	produto	local	declarada	410
+kutils	src/kless.ks	420	ask/1	produto	local	gerada	
+kutils	src/kless.ks	420	ask/2	produto	local	declarada	419
+kutils	src/kless.ks	430	erase_last/1	produto	local	declarada	429
+kutils	src/ksort.ks	27	main/1	produto	exportada	declarada	26
+kutils	src/ksort.ks	44	sort/3	produto	local	declarada	43
+kutils	src/ksort.ks	58	size/0	produto	local	declarada	57
+kutils	src/ksort.ks	66	flags/1	produto	local	declarada	65
+kutils	src/ksort.ks	69	separator/1	produto	local	declarada	68
+kutils	src/ksort.ks	75	open/1	produto	local	declarada	74
+kutils	src/ksort.ks	82	key/2	produto	local	declarada	81
+kutils	src/ksort.ks	89	parse_key/1	produto	local	declarada	88
+kutils	src/ksort.ks	100	place/1	produto	local	declarada	99
+kutils	src/ksort.ks	107	integer/1	produto	local	declarada	106
+kutils	src/ksort.ks	112	split_digits/2	produto	local	declarada	111
+kutils	src/ksort.ks	118	item/3	produto	local	declarada	117
+kutils	src/ksort.ks	128	value/4	produto	local	declarada	127
+kutils	src/ksort.ks	145	upper/1	produto	local	declarada	144
+kutils	src/ksort.ks	149	inverted/1	produto	local	declarada	148
+kutils	src/ksort.ks	152	at/5	produto	local	declarada	151
+kutils	src/ksort.ks	157	field_start/3	produto	local	declarada	156
+kutils	src/ksort.ks	163	field_end/3	produto	local	declarada	162
+kutils	src/ksort.ks	167	nth_match/3	produto	local	declarada	166
+kutils	src/ksort.ks	172	blank_end/2	produto	local	gerada	
+kutils	src/ksort.ks	172	blank_end/3	produto	local	declarada	171
+kutils	src/ksort.ks	176	blanks_end/2	produto	local	declarada	175
+kutils	src/ksort.ks	180	text_end/2	produto	local	declarada	179
+kutils	src/ksort.ks	184	skip/1	produto	local	declarada	183
+kutils	src/ksort.ks	189	numeric/1	produto	local	declarada	188
+kutils	src/ksort.ks	193	digits/1	produto	local	gerada	
+kutils	src/ksort.ks	193	digits/2	produto	local	declarada	192
+kutils	src/ksort.ks	198	fraction/3	produto	local	declarada	197
+kutils	src/ksort.ks	207	parts/3	produto	local	declarada	206
+kutils	src/ksort.ks	228	items/3	produto	local	gerada	
+kutils	src/ksort.ks	228	items/4	produto	local	gerada	
+kutils	src/ksort.ks	228	items/5	produto	local	declarada	227
+kutils	src/ksort.ks	233	sorted/2	produto	local	declarada	232
+kutils	src/ksort.ks	241	line/1	produto	local	declarada	240
+kutils	src/ksort.ks	246	write/1	produto	local	declarada	245
+kutils	src/ksort.ks	256	written/2	produto	local	declarada	255
+kutils	src/ksort.ks	261	blocks/2	produto	local	declarada	260
+kutils	src/ksort.ks	268	block/3	produto	local	declarada	267
+kutils	src/ksort.ks	272	output/2	produto	local	declarada	271
+kutils	src/ksort.ks	288	finish/3	produto	local	declarada	287
+kutils	src/ksort.ks	296	groups/2	produto	local	declarada	295
+kutils	src/ksort.ks	305	merge/3	produto	local	declarada	304
+kutils	src/ksort.ks	310	merge/4	produto	local	declarada	309
+kutils	src/ksort.ks	329	next/4	produto	local	declarada	328
+kutils	src/ksort.ks	339	unique/3	produto	local	declarada	338
+kutils	src/ksort.ks	343	unique/4	produto	local	declarada	342
+kutils	src/ksort.ks	348	same/3	produto	local	declarada	347
+kutils	src/ksort.ks	356	check/2	produto	local	declarada	355
+kutils	src/ksort.ks	370	in_order/3	produto	local	declarada	369
+kutils	src/ktext.ks	11	main/1	produto	exportada	declarada	10
+kutils	src/ktext.ks	27	count_options/1	produto	local	declarada	26
+kutils	src/ktext.ks	32	part/3	produto	local	declarada	31
+kutils	src/ktext.ks	42	titles/2	produto	local	declarada	41
+kutils	src/ktext.ks	53	head/1	produto	local	declarada	52
+kutils	src/ktext.ks	61	head/2	produto	local	declarada	60
+kutils	src/ktext.ks	68	head_lines/2	produto	local	declarada	67
+kutils	src/ktext.ks	82	after_lines/2	produto	local	declarada	81
+kutils	src/ktext.ks	89	head_bytes/2	produto	local	declarada	88
+kutils	src/ktext.ks	99	all_but_bytes/2	produto	local	gerada	
+kutils	src/ktext.ks	99	all_but_bytes/3	produto	local	declarada	98
+kutils	src/ktext.ks	111	all_but_lines/3	produto	local	declarada	110
+kutils	src/ktext.ks	123	tail/1	produto	local	declarada	122
+kutils	src/ktext.ks	132	follow/2	produto	local	declarada	131
+kutils	src/ktext.ks	141	follow/3	produto	local	declarada	140
+kutils	src/ktext.ks	151	tail/2	produto	local	declarada	150
+kutils	src/ktext.ks	186	forget/3	produto	local	declarada	185
+kutils	src/ktext.ks	191	back/4	produto	local	declarada	190
+kutils	src/ktext.ks	202	skip_bytes/2	produto	local	declarada	201
+kutils	src/ktext.ks	211	skip_lines/2	produto	local	declarada	210
+kutils	src/ktext.ks	226	uniq/1	produto	local	declarada	225
+kutils	src/ktext.ks	246	repeated/3	produto	local	declarada	245
+kutils	src/ktext.ks	252	lower/1	produto	local	declarada	251
+kutils	src/ktext.ks	260	cut/1	produto	local	declarada	259
+kutils	src/ktext.ks	275	bytes/2	produto	local	declarada	274
+kutils	src/ktext.ks	281	fields/4	produto	local	declarada	280
+kutils	src/ktext.ks	288	pick/3	produto	local	declarada	287
+kutils	src/ktext.ks	295	ranges/1	produto	local	declarada	294
+kutils	src/ktext.ks	304	range/1	produto	local	declarada	303
+kutils	src/ktext.ks	311	join_ranges/1	produto	local	declarada	310
+kutils	src/ktext.ks	319	tr/1	produto	local	declarada	318
+kutils	src/ktext.ks	340	changer/3	produto	local	declarada	339
+kutils	src/ktext.ks	350	squeeze/4	produto	local	declarada	349
+kutils	src/ktext.ks	356	fit/2	produto	local	declarada	355
+kutils	src/ktext.ks	361	set/1	produto	local	declarada	360
+kutils	src/ktext.ks	364	members/1	produto	local	declarada	363
+kutils	src/ktext.ks	379	character/1	produto	local	declarada	378
+kutils	src/ktext.ks	386	class/1	produto	local	declarada	385
+kutils	src/ktext.ks	404	tee/1	produto	local	declarada	403
+kutils	src/kutils.ks	25	start_bundle/0	produto	exportada	declarada	24
+kutils	src/kutils.ks	41	start_escript/2	produto	exportada	declarada	40
+kutils	src/kutils.ks	46	to_str/1	produto	local	declarada	45
+kutils	src/kutils.ks	50	dispatch/2	produto	local	declarada	49
+kutils	src/kutils.ks	64	invoked_name/0	produto	local	declarada	63
+kutils	src/kutils.ks	76	prepare/1	produto	local	declarada	75
+kutils	src/kutils.ks	85	work/2	produto	local	declarada	84
+kutils	src/kutils.ks	93	module/1	produto	local	declarada	92
+kutils	src/kutils.ks	98	main/1	produto	exportada	declarada	97
+kutils	src/kutils.ks	104	undefined_function/3	produto	exportada	declarada	103
+kutils	src/kutils.ks	108	undefined_lambda/3	produto	exportada	declarada	107
+kutils	src/kutils.ks	112	load/1	produto	local	declarada	111
+kutils	src/kutils.ks	123	name/0	produto	exportada	declarada	122
+kutils	src/kutils.ks	127	out/1	produto	exportada	declarada	126
+kutils	src/kutils.ks	130	err/1	produto	exportada	declarada	129
+kutils	src/kutils.ks	133	port/2	produto	local	declarada	132
+kutils	src/kutils.ks	140	flush/0	produto	exportada	declarada	139
+kutils	src/kutils.ks	143	wait/1	produto	local	declarada	142
+kutils	src/kutils.ks	151	warn/2	produto	exportada	declarada	150
+kutils	src/kutils.ks	156	die/1	produto	exportada	declarada	155
+kutils	src/kutils.ks	161	die/2	produto	exportada	declarada	160
+kutils	src/kutils.ks	164	fail/0	produto	exportada	declarada	163
+kutils	src/kutils.ks	167	status/1	produto	exportada	declarada	166
+kutils	src/kutils.ks	170	chars/1	produto	exportada	declarada	169
+kutils	src/kutils.ks	174	reason/1	produto	exportada	declarada	173
+kutils	src/kutils.ks	186	open/1	produto	exportada	declarada	185
+kutils	src/kutils.ks	199	stdin/0	produto	exportada	declarada	198
+kutils	src/kutils.ks	212	position/1	produto	local	gerada	
+kutils	src/kutils.ks	212	position/2	produto	local	declarada	211
+kutils	src/kutils.ks	218	size/1	produto	exportada	declarada	217
+kutils	src/kutils.ks	226	read/1	produto	exportada	declarada	225
+kutils	src/kutils.ks	235	close/1	produto	exportada	declarada	234
+kutils	src/kutils.ks	240	each_file/2	produto	exportada	declarada	239
+kutils	src/kutils.ks	245	fold_files/3	produto	exportada	declarada	244
+kutils	src/kutils.ks	255	chunks/3	produto	exportada	declarada	254
+kutils	src/kutils.ks	264	copy/1	produto	exportada	declarada	263
+kutils	src/kutils.ks	268	lines/3	produto	exportada	declarada	267
+kutils	src/kutils.ks	271	lines/4	produto	local	declarada	270
+kutils	src/kutils.ks	279	next_lines/2	produto	exportada	declarada	278
+kutils	src/kutils.ks	292	join/2	produto	local	declarada	291
+kutils	src/kutils.ks	296	last/2	produto	local	declarada	295
+kutils	src/kutils.ks	301	split/2	produto	exportada	declarada	300
+kutils	src/kutils.ks	304	cut/3	produto	local	declarada	303
+kutils	src/kutils.ks	310	last_end/1	produto	exportada	declarada	309
+kutils	src/kutils.ks	313	last_end/2	produto	local	declarada	312
+kutils	src/kutils.ks	318	temporary/1	produto	exportada	declarada	317
+kutils	src/kutils.ks	331	options/3	produto	exportada	declarada	330
+kutils	src/kutils.ks	334	options/5	produto	local	declarada	333
+kutils	src/kutils.ks	360	takes/2	produto	local	declarada	359
+kutils	src/kutils.ks	366	usage/1	produto	local	declarada	365
+kutils	src/kutils.ks	370	value/2	produto	exportada	gerada	
+kutils	src/kutils.ks	370	value/3	produto	exportada	declarada	369
+kutils	src/kutils.ks	374	number/1	produto	exportada	declarada	373
+kutils	src/kutils.ks	382	split_digits/2	produto	local	declarada	381
+kutils	src/kutils.ks	387	pad/2	produto	exportada	declarada	386
+kutils	src/kutils.ks	393	run/1	produto	exportada	declarada	392
+kutils	src/kutils.ks	396	collect/2	produto	local	declarada	395
+kutils	src/kutils_boot.ks	9	fast_bundle/1	produto	exportada	declarada	8
+kutils	src/kutils_boot.ks	53	parse_index/1	produto	local	ausente	
+kutils	src/kutils_boot.ks	58	escript/1	produto	exportada	declarada	57
+kutils	src/kwc.ks	10	main/1	produto	exportada	declarada	9
+kutils	src/kwc.ks	27	totals/2	produto	local	declarada	26
+kutils	src/kwc.ks	34	count/2	produto	local	declarada	33
+kutils	src/kwc.ks	40	result/2	produto	local	declarada	39
+kutils	src/kwc.ks	45	step/3	produto	local	declarada	44
+kutils	src/kwc.ks	56	gaps/5	produto	local	declarada	55
+kutils	src/kwc.ks	64	pattern/2	produto	local	declarada	63
+kutils	src/kwc.ks	71	widths/3	produto	local	declarada	70
+kutils	test/kutils_test.erl	6	run/0	teste	exportada	ausente	
+kutils	test/kutils_test.erl	7	run/1	teste	exportada	ausente	
+kutils	test/kutils_test.erl	27	jq_cases/0	teste	local	ausente	
+kutils	test/kutils_test.erl	38	template_cases/0	teste	local	ausente	
+kutils	test/kutils_test.erl	46	less_cases/0	teste	local	ausente	
+kutils	test/kutils_test.erl	59	root/1	teste	local	ausente	
+kutils	test/kutils_test.erl	62	root/0	teste	local	ausente	
+kutils	test/kutils_test.erl	64	links/0	teste	local	ausente	
+kutils	test/kutils_test.erl	73	gnu_links/0	teste	local	ausente	
+kutils	test/kutils_test.erl	81	same/1	teste	local	ausente	
+kutils	test/kutils_test.erl	109	short/1	teste	local	ausente	
+kutils	test/kutils_test.erl	112	shell/1	teste	local	ausente	
+kutils	test/kutils_test.erl	118	data/0	teste	local	ausente	
+kylix_voting_app	couchdb/src/b64url.erl	6	encode/1	produto	exportada	declarada	5
+kylix_voting_app	couchdb/src/b64url.erl	9	decode/1	produto	exportada	declarada	8
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	8	less/2	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	16	less_json_ids/2	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	22	less_json/2	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	25	get_icu_version/0	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	26	get_uca_version/0	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	27	get_collator_version/0	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	29	rank/1	produto	local	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	38	same/3	produto	local	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	44	order/2	produto	local	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	48	lists/2	produto	local	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	53	props/2	produto	local	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	63	strings/2	produto	local	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	68	weights/1	produto	local	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	75	accents/1	produto	local	ausente	
+kylix_voting_app	couchdb/src/couch_ejson_compare.erl	79	weight/1	produto	local	ausente	
+kylix_voting_app	couchdb/src/couch_quickjs.erl	5	mainjs_cmd/0	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/couch_quickjs.erl	6	coffee_cmd/0	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/couchdb_boot.erl	7	start/0	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/couchdb_boot.erl	20	load/2	produto	local	ausente	
+kylix_voting_app	couchdb/src/couchdb_boot.erl	28	admin/2	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	28	xxhash128/1	produto	exportada	declarada	27
+kylix_voting_app	couchdb/src/exxhash.erl	32	hash/2	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	65	mix/3	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	73	finish/2	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	77	blocks/3	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	82	stripes/4	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	86	stripe/3	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	92	lane/3	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	94	scramble/1	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	97	merge/3	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	101	fold/2	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	103	avalanche/1	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	105	avalanche64/1	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	110	secret/1	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	111	secret32/1	produto	local	ausente	
+kylix_voting_app	couchdb/src/exxhash.erl	112	secret_from/1	produto	local	ausente	
+kylix_voting_app	couchdb/src/jiffy.erl	6	decode/1	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/jiffy.erl	8	decode/2	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/jiffy.erl	33	push/3	produto	local	ausente	
+kylix_voting_app	couchdb/src/jiffy.erl	36	last/3	produto	local	ausente	
+kylix_voting_app	couchdb/src/jiffy.erl	43	encode/1	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/jiffy.erl	45	encode/2	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/jiffy.erl	64	object/3	produto	local	ausente	
+kylix_voting_app	couchdb/src/jiffy.erl	67	pair/3	produto	local	ausente	
+kylix_voting_app	couchdb/src/jiffy.erl	73	invalid_string/2	produto	local	ausente	
+kylix_voting_app	couchdb/src/snappy.erl	6	compress/1	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/snappy.erl	7	decompress/1	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/snappy.erl	8	uncompressed_length/1	produto	exportada	ausente	
+kylix_voting_app	couchdb/src/snappy.erl	9	is_valid/1	produto	exportada	ausente	
+kylix_voting_app	src/health.ks	8	main/1	produto	exportada	declarada	7
+kylix_voting_app	src/health.ks	18	ask/2	produto	local	declarada	17
+kylix_voting_app	src/result.ks	14	index/1	produto	exportada	declarada	13
+kylix_voting_app	src/result.ks	18	scores/1	produto	exportada	declarada	17
+kylix_voting_app	src/result.ks	21	health/1	produto	exportada	declarada	20
+kylix_voting_app	src/result.ks	25	events/1	produto	exportada	declarada	24
+kylix_voting_app	src/result.ks	32	current/0	produto	local	declarada	31
+kylix_voting_app	src/result.ks	35	percentages/1	produto	local	declarada	34
+kylix_voting_app	src/result.ks	47	start_link/0	produto	exportada	declarada	46
+kylix_voting_app	src/result.ks	50	init/1	produto	exportada	declarada	49
+kylix_voting_app	src/result.ks	55	handle_call/3	produto	exportada	declarada	54
+kylix_voting_app	src/result.ks	61	handle_cast/2	produto	exportada	declarada	60
+kylix_voting_app	src/result.ks	64	handle_info/2	produto	exportada	declarada	63
+kylix_voting_app	src/vote.ks	10	index/1	produto	exportada	declarada	9
+kylix_voting_app	src/vote.ks	21	health/1	produto	exportada	declarada	20
+kylix_voting_app	src/vote.ks	25	voter/1	produto	local	declarada	24
+kylix_voting_app	src/vote.ks	29	chosen/1	produto	local	declarada	28
+kylix_voting_app	src/vote.ks	32	page/4	produto	local	gerada	
+kylix_voting_app	src/vote.ks	32	page/5	produto	local	declarada	31
+kylix_voting_app	src/votes_db.ks	17	setup/0	produto	exportada	declarada	16
+kylix_voting_app	src/votes_db.ks	28	store/1	produto	exportada	declarada	27
+kylix_voting_app	src/votes_db.ks	42	newest/2	produto	local	declarada	41
+kylix_voting_app	src/votes_db.ks	46	doc/2	produto	local	declarada	45
+kylix_voting_app	src/votes_db.ks	55	scores/0	produto	exportada	declarada	54
+kylix_voting_app	src/votes_db.ks	65	refused/1	produto	local	declarada	64
+kylix_voting_app	src/votes_db.ks	69	request/2	produto	local	gerada	
+kylix_voting_app	src/votes_db.ks	69	request/3	produto	local	declarada	68
+kylix_voting_app	src/votes_db.ks	81	decoded/1	produto	local	declarada	80
+kylix_voting_app	src/votes_queue.ks	14	start_link/0	produto	exportada	declarada	13
+kylix_voting_app	src/votes_queue.ks	17	publish/1	produto	exportada	declarada	16
+kylix_voting_app	src/votes_queue.ks	21	connected/0	produto	exportada	declarada	20
+kylix_voting_app	src/votes_queue.ks	24	state/0	produto	local	declarada	23
+kylix_voting_app	src/votes_queue.ks	27	name/0	produto	exportada	declarada	26
+kylix_voting_app	src/votes_queue.ks	33	open/0	produto	exportada	declarada	32
+kylix_voting_app	src/votes_queue.ks	43	connection/0	produto	local	declarada	42
+kylix_voting_app	src/votes_queue.ks	50	channel/1	produto	local	declarada	49
+kylix_voting_app	src/votes_queue.ks	58	close/1	produto	exportada	declarada	57
+kylix_voting_app	src/votes_queue.ks	64	init/1	produto	exportada	declarada	63
+kylix_voting_app	src/votes_queue.ks	69	handle_call/3	produto	exportada	declarada	68
+kylix_voting_app	src/votes_queue.ks	80	handle_cast/2	produto	exportada	declarada	79
+kylix_voting_app	src/votes_queue.ks	83	handle_info/2	produto	exportada	declarada	82
+kylix_voting_app	src/votes_queue.ks	105	publisher/0	produto	local	declarada	104
+kylix_voting_app	src/votes_queue.ks	114	answer/4	produto	local	declarada	113
+kylix_voting_app	src/voting.ks	11	main/1	produto	exportada	declarada	10
+kylix_voting_app	src/voting.ks	20	start/2	produto	exportada	declarada	19
+kylix_voting_app	src/voting.ks	25	stop/1	produto	exportada	declarada	24
+kylix_voting_app	src/voting.ks	29	init/1	produto	exportada	declarada	28
+kylix_voting_app	src/voting.ks	33	children/1	produto	local	declarada	32
+kylix_voting_app	src/voting.ks	39	web/2	produto	exportada	declarada	38
+kylix_voting_app	src/voting.ks	46	secret/0	produto	local	declarada	45
+kylix_voting_app	src/voting.ks	54	options/0	produto	exportada	declarada	53
+kylix_voting_app	src/voting.ks	58	env/1	produto	exportada	gerada	
+kylix_voting_app	src/voting.ks	58	env/2	produto	exportada	declarada	57
+kylix_voting_app	src/worker.ks	9	start_link/0	produto	exportada	declarada	8
+kylix_voting_app	src/worker.ks	12	init/0	produto	exportada	declarada	11
+kylix_voting_app	src/worker.ks	19	connect/0	produto	local	declarada	18
+kylix_voting_app	src/worker.ks	28	loop/2	produto	local	declarada	27
+kylix_voting_app	src/worker.ks	48	more/2	produto	local	gerada	
+kylix_voting_app	src/worker.ks	48	more/3	produto	local	declarada	47
+kylix_voting_app	src/worker.ks	56	forget/0	produto	local	declarada	55
+kylix_voting_app	src/worker.ks	60	vote/1	produto	local	declarada	59
+kylix_voting_app	src/worker.ks	67	decoded/1	produto	local	declarada	66
+kylix_voting_app	src/worker.ks	71	until_ok/2	produto	local	declarada	70
+kylix_voting_app	test/alone.escript	6	main/1	teste	exportada	ausente	
+kylix_voting_app	test/alone.escript	12	test/1	teste	local	ausente	
+kylix_voting_app	test/alone.escript	26	start/2	teste	local	ausente	
+kylix_voting_app	test/alone.escript	31	again/0	teste	local	ausente	
+kylix_voting_app	test/alone.escript	36	healthy/1	teste	local	ausente	
+kylix_voting_app	test/alone.escript	43	client/1	teste	local	ausente	
+kylix_voting_app	test/alone.escript	46	sh/1	teste	local	ausente	
+kylix_voting_app	test/alone.escript	50	output/3	teste	local	ausente	
+kylix_voting_app	test/alone.escript	57	clean/0	teste	local	ausente	
+kylix_voting_app	test/couchdb_check.erl	8	main/1	teste	exportada	ausente	
+kylix_voting_app	test/couchdb_check.erl	27	requests/0	teste	local	ausente	
+kylix_voting_app	test/couchdb_check.erl	119	answer/2	teste	local	ausente	
+kylix_voting_app	test/couchdb_check.erl	135	clean/1	teste	local	ausente	
+kylix_voting_app	test/couchdb_check.erl	139	clean/2	teste	local	ausente	
+kylix_voting_app	test/couchdb_check.erl	143	request/4	teste	local	ausente	
+kylix_voting_app	test/couchdb_check.erl	152	load/3	teste	local	ausente	
+kylix_voting_app	test/couchdb_check.erl	162	one/2	teste	local	ausente	
+kylix_voting_app	test/e2e.escript	9	main/1	teste	exportada	ausente	
+kylix_voting_app	test/e2e.escript	35	wait/3	teste	local	ausente	
+kylix_voting_app	test/e2e.escript	47	voter/2	teste	local	ausente	
+kylix_voting_app	test/e2e.escript	55	choice/0	teste	local	ausente	
+kylix_voting_app	test/e2e.escript	58	send/4	teste	local	ausente	
+kylix_voting_app	test/e2e.escript	69	cookie/1	teste	local	ausente	
+kylix_voting_app	test/e2e.escript	71	scores/1	teste	local	ausente	
+kylix_voting_app	test/e2e.escript	76	until/3	teste	local	ausente	
+kylix_voting_app	test/rabbitmq_load.erl	8	main/1	teste	exportada	ausente	
+kylix_voting_app	test/rabbitmq_load.erl	21	run/5	teste	local	ausente	
+kylix_voting_app	test/rabbitmq_load.erl	39	receive_all/3	teste	local	ausente	
+kylix_voting_app	tools/build.escript	9	main/1	ferramenta	exportada	ausente	
+kylix_voting_app	tools/build.escript	14	application/5	ferramenta	local	ausente	
+kylix_voting_app	tools/build.escript	28	copy/3	ferramenta	local	ausente	
+kylix_voting_app	tools/build.escript	36	options/2	ferramenta	local	ausente	
+kylix_voting_app	tools/build.escript	46	compile/3	ferramenta	local	ausente	
+kylix_voting_app	tools/build.escript	53	order/1	ferramenta	local	ausente	
+kylix_voting_app	tools/build.escript	58	visit/3	ferramenta	local	ausente	
+kylix_voting_app	tools/build.escript	66	needs/1	ferramenta	local	ausente	
+kylix_voting_app	tools/build.escript	74	resource/4	ferramenta	local	ausente	
+kylix_voting_app	tools/build.escript	96	term/1	ferramenta	local	ausente	

@@ -5,7 +5,7 @@ Edite arquivos `.ks` com destaque de sintaxe, indentação, fechamento de pares 
 ## Início rápido
 
 1. Abra **Extensões** e escolha **Install from VSIX…** no menu de opções.
-2. Selecione o arquivo [kylix-0.1.0.vsix](https://github.com/evertonagilar/kylix/blob/v1.0.6/plugins/editor/kylix-0.1.0.vsix).
+2. Selecione o arquivo [kylix-0.1.1.vsix](https://github.com/evertonagilar/kylix/blob/v1.0.6/plugins/editor/kylix-0.1.1.vsix).
 3. Abra um arquivo `.ks` e confira se a barra de status mostra **Kylix**.
 
 Digite `kopt`, pressione Ctrl+Espaço e aceite a sugestão. Use Tab para percorrer os campos de `Config?.porta ?? 8080`. A expressão usa a porta configurada ou o valor padrão se ela estiver ausente.
