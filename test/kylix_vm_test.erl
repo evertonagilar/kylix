@@ -22,6 +22,7 @@ run(Wanted) ->
         {processes_ring, fun test_processes/0},
         {funs_closures, fun test_funs/0},
         {maps, fun test_maps/0},
+        {erts_debug_map_size, fun test_erts_debug_map_size/0},
         {binaries_utf, fun test_binaries/0},
         {records_trad, fun test_records/0},
         {fields_in_place, fun test_fields_in_place/0},
@@ -1678,3 +1679,24 @@ load_version(V) ->
         ["-module(kylix_vm_test_version).", "-export([made/0]).", "made() -> fun(X) -> {" ++ integer_to_list(V) ++ ", X} end."]],
     {ok, M, Beam} = compile:forms(Forms),
     {module, M} = code:load_binary(M, "made", Beam).
+
+test_erts_debug_map_size() ->
+    %% 0 and 32 match OTP 29 flatmap exact word counts; 33, 1000, 100000 work without crashing;
+    %% shared map {M, M} counts M once (size({M, M}) == size(M) + 3).
+    3 = erts_debug:size(#{}),
+    6 = erts_debug:size({#{}, #{}}),
+    M32 = maps:from_list([{I, I} || I <- lists:seq(1, 32)]),
+    68 = erts_debug:size(M32),
+    71 = erts_debug:size({M32, M32}),
+    lists:foreach(fun(N) ->
+        M = maps:from_list([{I, I} || I <- lists:seq(1, N)]),
+        S = erts_debug:size(M),
+        true = is_integer(S) andalso S > N * 2,
+        Pair = erts_debug:size({M, M}),
+        true = Pair =:= S + 3,
+        Flat = erts_debug:flat_size(M),
+        true = Flat =:= S
+    end, [33, 1000, 100000]),
+    M33 = maps:from_list([{I, I} || I <- lists:seq(1, 33)]),
+    33 = length(erts_internal:map_hashmap_children(M33)),
+    ok.

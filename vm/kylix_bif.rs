@@ -235,6 +235,10 @@ pub fn try_bif(
                 Term::Map(m) => Ok(Term::tuple(m.keys().map(|k| k.0.clone()).collect())),
                 t => Err(vm.make_error_tuple("badmap", t.clone())),
             }),
+            ("map_hashmap_children", 1) => Some(match &args[0] {
+                Term::Map(m) => Ok(Term::list(m.iter().map(|(k, v)| Term::cons(k.0.clone(), v.clone())).collect())),
+                t => Err(vm.make_error_tuple("badmap", t.clone())),
+            }),
             ("dynamic_node_name", 0) => Some(Ok(b_atom(vm, false))),
             ("dynamic_node_name", 1) => match is_true(&vm.atoms, &args[0]) {
                 Some(_) => Some(Ok(b_atom(vm, false))),
@@ -5049,6 +5053,48 @@ fn process_words(p: &Process) -> usize {
 /// Heap words of a term.
 fn term_words(t: &Term) -> usize { words_within(vec![t.clone()], usize::MAX) }
 
+/// Heap words of a term, counting shared heap subterms (maps, tuples, funs, bigints, handles) once.
+fn term_words_shared(root: &Term) -> usize {
+    let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut pending = vec![root.clone()];
+    let mut words = 0usize;
+    while let Some(t) = pending.pop() {
+        words += match &t {
+            Term::Int(n) if (-(1i128 << 59)..1 << 59).contains(&(*n as i128)) => 0,
+            Term::Int(_) => 2,
+            Term::Float(_) => 2,
+            Term::Cons(_) => {
+                let (mut n, mut l) = (0, t.cells());
+                for x in &mut l { n += 2; if !x.is_plain() { pending.push((*x).clone()); } }
+                pending.push(l.rest().clone());
+                n
+            }
+            Term::Tuple(v) => {
+                if v.is_empty() || !seen.insert(v.as_ptr() as usize) { 0 } else {
+                    pending.extend(v.iter().cloned());
+                    v.len() + 1
+                }
+            }
+            Term::Map(m) => {
+                if !seen.insert(Rc::as_ptr(m) as usize) { 0 } else {
+                    for (k, v) in m.iter() {
+                        if !k.0.is_plain() { pending.push(k.0.clone()); }
+                        if !v.is_plain() { pending.push(v.clone()); }
+                    }
+                    if m.len() <= 32 { 4 + 2 * m.len() - (m.is_empty() as usize) } else { 2 + 3 * m.len() }
+                }
+            }
+            Term::Bin(b) => if b.bit_len() <= 512 { 2 + b.bit_len().div_ceil(64) } else { 8 },
+            Term::Ref(_) => 3,
+            Term::Handle(h) => if seen.insert(Rc::as_ptr(h) as usize) { 3 } else { 0 },
+            Term::Fun(f) => if seen.insert(Rc::as_ptr(f) as usize) { 3 } else { 0 },
+            Term::BigInt(b) => if seen.insert(Rc::as_ptr(b) as usize) { 4 } else { 0 },
+            _ => 0,
+        };
+    }
+    words
+}
+
 /// Heap words of some terms, until there are `most`.
 fn words_within(mut pending: Vec<Term>, most: usize) -> usize {
     let mut words = 0;
@@ -5588,7 +5634,8 @@ fn ber_encode(t: &Term, out: &mut Vec<u8>) -> Option<()> {
 
 fn bif_erts_debug(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
     Some(match (f, args.len()) {
-        ("flat_size" | "size_shared", 1) => Ok(Term::int(term_words(&args[0]) as i128)),
+        ("flat_size", 1) => Ok(Term::int(term_words(&args[0]) as i128)),
+        ("size" | "size_shared", 1) => Ok(Term::int(term_words_shared(&args[0]) as i128)),
         ("same", 2) => Ok(b_atom(vm, term_cmp(&args[0], &args[1], true) == std::cmp::Ordering::Equal)),
         ("map_info", 1) => match &args[0] {
             Term::Map(_) => Err(vm.make_error("badarg")),
