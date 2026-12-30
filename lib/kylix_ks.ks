@@ -40,7 +40,7 @@
 %% The Erlang that comes out.
 -type code() :: unicode:chardata().
 %% Static type tracked by the compile-time propagation engine (used by #153, #152, #154).
--type static_type() :: string | binary | json | {list, static_type()} | list | {map, #{atom() | binary() => static_type()}} | map | set | integer | float | atom | boolean | {tuple, [static_type()]} | tuple | regex | {record, atom()} | {fun_ref, atom()} | {remote_ref, module(), atom()} | {typevar, atom()} | any.
+-type static_type() :: string | binary | json | {list, static_type()} | list | {map, #{atom() | binary() => static_type()}} | {typed_map, module() | self, atom()} | map | set | integer | float | atom | boolean | {tuple, [static_type()]} | tuple | regex | {record, atom()} | {fun_ref, atom()} | {remote_ref, module(), atom()} | {typevar, atom()} | any.
 %% See forms/2.
 -type state() :: #{used := [term()], next := pos_integer(), params := [atom()], define := boolean(), functions := #{{atom(), arity()} => true}, helpers := [helper()],
     specs := #{{atom(), arity()} => {[static_type()], static_type()}}, env := #{atom() => static_type()}, expect := static_type()}.
@@ -95,7 +95,9 @@ translated(Text, File, Options) ->
         {ok, Tokens} ->
             try
                 Trees = [tree(F) || F <- forms(Tokens, [])],
-                Routed = fun_types(routes(Trees)),
+                {TreesNoProps, PropForms, OwnProps} = extract_properties(routes(Trees)),
+                memory(own_props, fun() -> OwnProps end),
+                Routed = fun_types(TreesNoProps ++ PropForms),
                 IsWeb = Routed !== Trees orelse Trees.any(F -> case attribute(F) of {route, _, _, _} -> true; _ -> false end),
                 Dir = filename:dirname(File),
                 memory(dir, fun() -> Dir end),
@@ -127,8 +129,10 @@ translated(Text, File, Options) ->
                     (charlist, []) when HasCharlist -> "erlang:string()";
                     (_, _) -> none
                 end) || F <- grammar_transform(Checked)],
-                {Code0, #{used := Used}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- Last]),
-                About = [about_types(Trees, Used), AboutNames, Strict ? "\n-compile(type_errors)." : ""],
+                PropUsed = [{prop_setter, Owner, K} || {Owner, Fields} <- maps:to_list(OwnProps), {K, #{has_setter := true}} <- maps:to_list(Fields)],
+                {Code0, #{used := Used0}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- Last]),
+                Used = PropUsed ++ Used0,
+                About = [about_types(TreesNoProps, Used, OwnProps), AboutNames, Strict ? "\n-compile(type_errors)." : ""],
                 Code = [case attribute(F) of {module, _, _, _} -> [Before, After] = string:split(C, ".", trailing), [Before, About, ".", After]; _ -> C end || {F, C} <- lists:zip(Last, Code0)],
                 First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, str(File)]),
                 {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
@@ -1402,6 +1406,7 @@ sized(Value, Layout, At) ->
 %% The types of a module. The text has no macros. Where: the predicate as it is in the .ks, or made already.
 -type about_types() :: #{types := #{{atom(), arity()} => {[atom()], Base :: erlang:string() | tuple(), Where :: none | {erlang:string(), [element()] | made, place()}}},
     records := #{atom() => [{atom(), erlang:string() | tuple()}]},
+    props := #{term() => #{term() => map()}},
     specs := #{{atom(), arity()} => {[static_type()], static_type()}}, helper := none | {atom(), [{atom(), arity()}]}, public := [{atom(), arity()}],
     is_ks := boolean(), interface_hash := none | binary()}.
 %% Of a type with where: what it adds to its base, whether it never fails in a guard, and what was written.
@@ -1448,14 +1453,20 @@ where([], Acc) -> {Acc.reverse(), none}.
 %% What the source of a module says about its types.
 -spec types_of([[element()]], file:filename(), boolean(), module() | self) -> about_types().
 types_of(Forms0, Dir, IsKs, M) ->
-    Forms = Forms0 ++ included(Forms0, Dir),
+    {FormsClean, Props0} = case M of
+        self -> {Forms0, memory(own_props, fun() -> #{} end)};
+        _ ->
+            {Stripped, _, Extracted} = extract_properties(Forms0),
+            {fun_types(Stripped), Extracted}
+    end,
+    Forms = FormsClean ++ included(FormsClean, Dir),
     Macros = #{N => V || F <- Forms, {define, _, {group, _, Inside, _}, _} <- [attribute(F)], [{K, _, N}, {',', _} | V] <- [skip(Inside)], K === var orelse K === atom},
     Text = fun(Es) -> text_of(expand_macros(Es, Macros, 9)) end,
     Types = [{{N, length(Vars)}, {Vars, string:trim(Text(Base)), case Where of none -> none; {At, P} -> {string:trim(one_line(P)), expand_macros(P, Macros, 9), At} end}} || F <- Forms, {_, N, Vars, Base, Where, _} <- [type_form(F)]],
     Records = [{N, [typed_field(Field, Text) || Field <- commas(Fields, []), Es <- [strip(Field)], Es !== [], element(1, hd(Es)) !== var]}
         || F <- Forms, {K, _, {group, _, Inside, _}, _} <- [attribute(F)], K === record orelse K === proto,
            [{atom, _, N} | T] <- [skip(Inside)], [{',', _} | T1] <- [skip(T)], [{group, {'{', _}, Fields, _} | _] <- [skip(T1)]],
-    Base = #{types => maps:from_list(Types.reverse()), records => maps:from_list(Records), specs => #{},
+    Base = #{types => maps:from_list(Types.reverse()), records => maps:from_list(Records), props => Props0, specs => #{},
         helper => case own_type(Forms) of {[N | _], Fs} -> {N, Fs}; _ -> none end,
         public => lists:append([names(plain([G])) || F <- Forms, {export_type, _, G, _} <- [attribute(F)]]), is_ks => IsKs, interface_hash => none},
     with_partial_types(M, Base, fun() -> Base#{specs := exported_specs(Forms, module_specs(Forms, M))} end).
@@ -1576,9 +1587,10 @@ types_of_beam(M) ->
         _ -> {lists:keymember(kylix_type, 1, As) orelse has_ks_file(Forms), none}
     end,
     Records = #{N => [case F of {typed_record_field, F1, T} -> {element(3, element(3, F1)), T}; _ -> {element(3, element(3, F)), "any()"} end || F <- Fields] || {attribute, _, record, {N, Fields}} <- Forms},
+    Props = maps:from_list([{Owner, #{K => #{kind => Kind, field_type => FT, has_getter => HG, has_setter => HS, getter_fun => GF, setter_fun => SF, setter_raw_fun => SRF} || {K, {Kind, FT, HG, HS, GF, SF, SRF}} <- maps:to_list(FMap)}} || {kylix_props, L} <- As, {Owner, FMap} <- L]),
     Helper = case [N || {type_helper, [N]} <- As] of [N | _] -> {N, M:module_info(exports)}; [] -> none end,
     Public = lists:append([L || {attribute, _, export_type, L} <- Forms]),
-    Base = #{types => maps:merge(Types, Refined), specs => #{}, helper => Helper, public => Public, records => Records, is_ks => IsKs, interface_hash => Hash},
+    Base = #{types => maps:merge(Types, Refined), specs => #{}, helper => Helper, public => Public, records => Records, props => Props, is_ks => IsKs, interface_hash => Hash},
     Specs = with_partial_types(M, Base, fun() -> abstract_specs(Forms, M, FromKSpc) end),
     Base#{specs := Specs}.
 
@@ -2188,6 +2200,10 @@ type_functions([{K, T} = F | Used], Made) when (K === is orelse K === type orels
     {Code, More} = type_function(K, function_name(K, T), T),
     {Codes, Others} = type_functions(More ++ Used, Made#{F => true}),
     {[Code | Codes], Others};
+type_functions([{prop_setter, Owner, Key} = F | Used], Made) when not is_map_key(F, Made) ->
+    {Code, More} = prop_setter_function(Owner, Key),
+    {Codes, Others} = type_functions(More ++ Used, Made#{F => true}),
+    {[Code | Codes], Others};
 type_functions([{method_template, _} | Used], Made) ->
     type_functions(Used, Made);
 type_functions([F | Used], Made) ->
@@ -2407,7 +2423,7 @@ to_function(F, T) ->
         {[], _} when Exact, E === true -> {[F, "(V) -> {ok, V}.\n"], []};
         {[], _} ->
             {Code, Needs} = conversion(T, F, Wrong),
-            {[[[F, "(V) when ", code_of(E), " -> {ok, V};\n"] || Exact, E !== false, is_flat(T, 20)], Code], Needs};
+            {[[[F, "(V) when ", code_of(E), " -> {ok, V};\n"] || Exact, E !== false, is_flat(T, 20), not type_has_props(T)], Code], Needs};
         {Fs, _} ->
             {Code, Needs} = conversion(T, str([F, "@"]), Wrong),
             Is = function_name(type, T),
@@ -2421,13 +2437,19 @@ to_function(F, T) ->
 
 %% What is not of the type yet.
 -spec conversion(shape(), Name :: erlang:string(), Wrong :: code()) -> {code(), Needs :: [term()]}.
-conversion({named, _, _, _} = T, F, Wrong) ->
+conversion({named, M, N, Args} = T, F, Wrong) ->
     {Base, P} = meaning(T),
-    To = function_name(to, Base),
-    Mine = ["{[], W} -> {[], W#{type => ", described(T), "}}; "],
-    case P of
-        none -> {[F, "(V) -> case ", To, "(V) of ", Mine, "R -> R end.\n"], [{to, Base}]};
-        {E, _, _} -> {[F, "(V) -> case ", To, "(V) of {ok, R} -> if ", code_of(value_in(E, {var, 0, 'R'})), " -> {ok, R}; true -> ", Wrong, " end; ", Mine, "R -> R end.\n"], [{to, Base}]}
+    Props = Args === [] ? props_of(M, {type, N}) : #{},
+    case {Base, map_size(Props) > 0} of
+        {{map, Ps}, true} ->
+            conversion_prop_map(M, Ps, P, Props, T, F, Wrong);
+        _ ->
+            To = function_name(to, Base),
+            Mine = ["{[], W} -> {[], W#{type => ", described(T), "}}; "],
+            case P of
+                none -> {[F, "(V) -> case ", To, "(V) of ", Mine, "R -> R end.\n"], [{to, Base}]};
+                {E, _, _} -> {[F, "(V) -> case ", To, "(V) of {ok, R} -> if ", code_of(value_in(E, {var, 0, 'R'})), " -> {ok, R}; true -> ", Wrong, " end; ", Mine, "R -> R end.\n"], [{to, Base}]}
+            end
     end;
 conversion({value, A}, F, Wrong) when is_atom(A) ->
     Text = atom_to_list(A),
@@ -2457,14 +2479,20 @@ conversion({record, M, N, _} = T, F, Wrong) ->
     case fields_of(T) of
         none -> {[F, "(V) -> ", Wrong, ".\n"], []};
         Fields ->
+            Props = props_of(M, {record, N}),
             Vars = [str(["V", integer_to_list(I)]) || {I, _} <- lists:enumerate(Fields)],
             Name = atom(N),
             Default = fun(K) -> M === self ? ["{default, (#", Name, "{})#", Name, ".", atom(K), "}"] : "must" end,
-            {[F, "({", lists:join(", ", [Name | Vars]), "}) ->\n    ", each_to([{atom(K), V, S} || {V, {K, S}} <- lists:zip(Vars, Fields)], ["{ok, {", lists:join(", ", [Name | [str(["R", V]) || V <- Vars]]), "}}"]), ";\n",
-                F, "(V) when is_map(V) ->\n    case '~fields'([", lists:join(", ", [map_field({value, K}, Default(K), S) || {K, S} <- Fields]), "], V, #{}) of\n",
+            {FieldSpecs, FieldNeeds} = lists:unzip([rec_or_map_field(M, {value, K}, Default(K), S, Props) || {K, S} <- Fields]),
+            {TupleParts, TupleNeeds} = lists:unzip([rec_tuple_part(M, K, V, S, Props) || {V, {K, S}} <- lists:zip(Vars, Fields)]),
+            CompChecks = computed_input_checks(Props, T),
+            MapBody = ["case '~fields'([", lists:join(", ", FieldSpecs), "], V, #{}) of\n",
                 "        {ok, R, L} when map_size(L) =:= 0 -> {ok, list_to_tuple([", Name, " | [map_get(K, R) || K <- [", lists:join(", ", [atom(K) || {K, _} <- Fields]), "]]])};\n",
-                "        {ok, _, L} -> {[hd(maps:keys(L))], #{type => ", described(T), ", unknown => true}};\n        W -> W\n    end;\n", F, "(V) -> ", Wrong, ".\n"],
-             [fields | [{to, S} || {_, S} <- Fields]]}
+                "        {ok, _, L} -> {[hd(maps:keys(L))], #{type => ", described(T), ", unknown => true}};\n        W -> W\n    end"],
+            {[F, "({", lists:join(", ", [Name | Vars]), "}) ->\n    ", each_to_prop(TupleParts, ["{ok, {", lists:join(", ", [Name | [str(["R", V]) || V <- Vars]]), "}}"]), ";\n",
+                F, "(V) when is_map(V) ->\n    ", wrap_computed_checks(CompChecks, MapBody), ";\n",
+                F, "(V) -> ", Wrong, ".\n"],
+             [fields | lists:append(FieldNeeds) ++ lists:append(TupleNeeds)]}
     end;
 conversion({map, Ps} = T, F, Wrong) ->
     Known = [P || {_, {value, _}, _} = P <- Ps],
@@ -2504,6 +2532,81 @@ conversion(T, F, Wrong) ->
             {[F, "(V) -> case '~", atom_to_list(How), "'(V) of {ok, R} when ", code_of(E), " -> {ok, R}; _ -> ", Wrong, " end.\n"], [How]};
         _ -> {[F, "(V) -> case ", function_name(type, T), "(V) of true -> {ok, V}; W -> W end.\n"], [{type, T}]}
     end.
+
+-spec conversion_prop_map(module() | self, [{must | may, shape(), shape()}], predicate(), #{term() => map()}, shape(), erlang:string(), code()) -> {code(), [term()]}.
+conversion_prop_map(M, Ps, Pred, Props, T, F, Wrong) ->
+    Known = [P || {_, {value, _}, _} = P <- Ps],
+    Others = Ps -- Known,
+    Must = [K || {must, K, _} <- Others] !== [],
+    {FieldSpecs, FieldNeeds} = lists:unzip([rec_or_map_field(M, K, atom(How), S, Props) || {How, K, S} <- Known]),
+    Finish = fun(MapVar) ->
+        case Pred of
+            none -> ["{ok, ", MapVar, "}"];
+            {E, _, _} -> ["if ", code_of(value_in(E, {var, 0, atom_join(MapVar)})), " -> {ok, ", MapVar, "}; true -> ", Wrong, " end"]
+        end
+    end,
+    Left = case Others of
+        [{may, any, any}] -> ["{ok, R, L} -> R1 = maps:merge(L, R), ", Finish("R1")];
+        [] -> ["{ok, R, L} when map_size(L) =:= 0 -> ", Finish("R"), ";\n        {ok, _, L} -> {[hd(maps:keys(L))], #{type => ", described(T), ", unknown => true}}"];
+        _ ->
+            More = ["'~others'(maps:next(maps:iterator(L)), [", lists:join(", ", [["{fun ", function_name(to, A), "/1, fun ", function_name(to, B), "/1}"] || {_, A, B} <- Others]), "], R, ", described(T), ")"],
+            ["{ok, R, L} -> ", Must ? ["case ", More, " of {ok, M} -> case ", function_name(type, {map, Ps}), "(M) of true -> ", Finish("M"), "; W -> W end; W -> W end"] : ["case ", More, " of {ok, M} -> ", Finish("M"), "; W -> W end"]]
+    end,
+    CompChecks = computed_input_checks(Props, T),
+    Body = ["case '~fields'([", lists:join(", ", FieldSpecs), "], V, #{}) of\n        ", Left, ";\n        W -> W\n    end"],
+    {[F, "(V) when is_map(V) ->\n    ", wrap_computed_checks(CompChecks, Body), ";\n", F, "(V) -> ", Wrong, ".\n"],
+     [fields] ++ lists:append(FieldNeeds) ++ [{type, {map, Ps}} || Must] ++ lists:append([[others, {to, A}, {to, B}] || {_, A, B} <- Others, Others !== [{may, any, any}]])}.
+
+-spec rec_or_map_field(module() | self, shape(), code(), shape(), #{term() => map()}) -> {code(), [term()]}.
+rec_or_map_field(M, {value, K} = KeyShape, How, S, Props) ->
+    case Props of
+        #{K := #{has_setter := true, setter_fun := SF}} ->
+            BaseS = base_without_where(S),
+            Text = is_atom(K) ? ["<<", io_lib:write_string(atom_to_list(K)), "/utf8>>"] : io_lib:format("~0tp", [K]),
+            KeyLit = io_lib:format("~0tp", [K]),
+            SetRef = M === self ? ["fun ", atom(SF), "/2"] : ["fun ", atom(M), ":", atom(SF), "/2"],
+            ConvFun = ["fun(X@) -> case ", function_name(to, BaseS), "(X@) of {ok, C@} -> '~prop_apply'(", SetRef, ", undefined, C@, ", KeyLit, "); E@ -> E@ end end"],
+            {["{", KeyLit, ", ", Text, ", ", How, ", ", ConvFun, ", ", described(S), "}"], [prop_apply, {to, BaseS}]};
+        _ ->
+            {map_field(KeyShape, How, S), [{to, S}]}
+    end.
+
+-spec rec_tuple_part(module() | self, atom(), erlang:string(), shape(), #{term() => map()}) -> {{code(), erlang:string(), code()}, [term()]}.
+rec_tuple_part(M, K, V, S, Props) ->
+    case Props of
+        #{K := #{has_setter := true, setter_fun := SF}} ->
+            BaseS = base_without_where(S),
+            KeyLit = io_lib:format("~0tp", [K]),
+            SetRef = M === self ? ["fun ", atom(SF), "/2"] : ["fun ", atom(M), ":", atom(SF), "/2"],
+            Call = ["case ", function_name(to, BaseS), "(", V, ") of {ok, C", V, "} -> '~prop_apply'(", SetRef, ", undefined, C", V, ", ", KeyLit, "); E", V, " -> E", V, " end"],
+            {{atom(K), V, Call}, [prop_apply, {to, BaseS}]};
+        _ ->
+            {{atom(K), V, [function_name(to, S), "(", V, ")"]}, [{to, S}]}
+    end.
+
+-spec each_to_prop([{code(), erlang:string(), code()}], code()) -> code().
+each_to_prop(Parts, End) ->
+    lists:foldr(fun({Path, V, Call}, Next) ->
+        ["case ", Call, " of\n    {ok, R", V, "} -> ", Next, ";\n    {P, W} -> {[", Path, " | P], W} end"]
+    end, End, Parts).
+
+-spec computed_input_checks(#{term() => map()}, shape()) -> [{atom() | binary(), code()}].
+computed_input_checks(Props, T) ->
+    [{K, ["{[", io_lib:format("~0tp", [K]), "], #{type => ", described(T), ", reason => computed_property_read_only}}"]}
+        || {K, #{kind := computed}} <- maps:to_list(Props)].
+
+-spec wrap_computed_checks([{atom() | binary(), code()}], code()) -> code().
+wrap_computed_checks([], Body) -> Body;
+wrap_computed_checks(Checks, Body) ->
+    Conds = [begin
+        KeyLit = io_lib:format("~0tp", [K]),
+        Cond = case is_atom(K) of
+            true -> ["is_map_key(", KeyLit, ", V) orelse is_map_key(<<", io_lib:write_string(atom_to_list(K)), "/utf8>>, V)"];
+            false -> ["is_map_key(", KeyLit, ", V)"]
+        end,
+        [Cond, " -> ", Err]
+    end || {K, Err} <- Checks],
+    ["if ", lists:join("; ", Conds), "; true -> ", Body, " end"].
 
 %% For '~fields': the key, its text, must | may | {default, Value}, how to convert, and what to tell.
 -spec map_field(shape(), How :: code(), shape()) -> code().
@@ -2576,6 +2679,618 @@ parse_enum_members([Item | Rest], EnumName, Seen) ->
         [Tok | _] -> fail(place(Tok), "enum members must be atoms", []);
         [] -> fail({1, 1}, "empty member in enum ~ts", [atom(EnumName)])
     end.
+
+%% -------------------------------------------------------------------
+%% Kylix Typed Properties (#185):
+%%   Stored properties:   field := Type { setter(Old, New) -> ...; getter(Val) -> ... }
+%%   Computed properties: field :: Type { getter(Self) -> ... }
+%%   Record properties:   field: Type = Default { setter(...) -> ...; getter(...) -> ... }
+%%                        field :: Type { getter(Self) -> ... }
+%% -------------------------------------------------------------------
+
+-spec is_prop_helper_name(atom()) -> boolean().
+is_prop_helper_name(N) ->
+    S = atom_to_list(N),
+    lists:prefix([$~, $p, $r, $o, $p, $_], S) orelse lists:prefix([$~, $r, $e, $c, $_], S).
+
+-spec prop_key_str(atom() | binary()) -> erlang:string().
+prop_key_str(K) when is_atom(K) -> atom_to_list(K);
+prop_key_str(K) when is_binary(K) -> [$b, $: | str(K)].
+
+-spec prop_fun_name(type | record, get | set | set_raw, atom(), atom() | binary()) -> atom().
+prop_fun_name(OwnerKind, Hook, OwnerName, Key) ->
+    Prefix = case {OwnerKind, Hook} of
+        {type, get} -> "~prop_get ";
+        {type, set} -> "~prop_set ";
+        {type, set_raw} -> "~prop_set_raw ";
+        {record, get} -> "~rec_get ";
+        {record, set} -> "~rec_set ";
+        {record, set_raw} -> "~rec_set_raw "
+    end,
+    atom_join([Prefix, atom_to_list(OwnerName), ".", prop_key_str(Key)]).
+
+-spec props_of(module() | self, {type | record, atom()}) -> #{atom() | binary() => map()}.
+props_of(M, Owner) ->
+    case types_in(M) of
+        #{props := #{Owner := FMap}} -> FMap;
+        _ -> #{}
+    end.
+
+-spec prop_of(module() | self, {type | record, atom()}, atom() | binary()) -> none | map().
+prop_of(M, Owner, Key) ->
+    case props_of(M, Owner) of
+        #{Key := Info} -> Info;
+        _ -> none
+    end.
+
+-spec type_has_props(shape()) -> boolean().
+type_has_props(T) ->
+    memory({type_has_props, T}, fun() -> type_has_props(T, #{}) end).
+
+-spec type_has_props(shape(), #{shape() => true}) -> boolean().
+type_has_props({named, M, N, []} = T, Seen) ->
+    case is_map_key(T, Seen) of
+        true -> false;
+        false ->
+            case props_of(M, {type, N}) of
+                P when map_size(P) > 0 -> true;
+                _ ->
+                    {Base, _} = meaning(T),
+                    type_has_props(Base, Seen#{T => true})
+            end
+    end;
+type_has_props({record, M, N, _} = T, Seen) ->
+    case is_map_key(T, Seen) of
+        true -> false;
+        false ->
+            case props_of(M, {record, N}) of
+                P when map_size(P) > 0 -> true;
+                _ ->
+                    case fields_of(T) of
+                        none -> false;
+                        Fields -> lists:any(fun({_, FT}) -> type_has_props(FT, Seen#{T => true}) end, Fields)
+                    end
+            end
+    end;
+type_has_props({map, Ps}, Seen) ->
+    lists:any(fun({_, _, VT}) -> type_has_props(VT, Seen) end, Ps);
+type_has_props({K, Elem}, Seen) when K === list; K === nonempty ->
+    type_has_props(Elem, Seen);
+type_has_props({tuple, Ts}, Seen) ->
+    lists:any(fun(S) -> type_has_props(S, Seen) end, Ts);
+type_has_props({union, Ts}, Seen) ->
+    lists:any(fun(S) -> type_has_props(S, Seen) end, Ts);
+type_has_props(_, _) -> false.
+
+-spec extract_properties([[element()]]) -> {[[element()]], [[element()]], #{term() => #{term() => map()}}}.
+extract_properties(Forms) ->
+    OwnTypes = [NT || F <- Forms, NT <- collect_own_type_names(F)],
+    {Forms1, {PropFormsRev, PropsMap}} = lists:mapfoldl(fun(F, {PFs, PM}) ->
+        case extract_form_properties(F, OwnTypes) of
+            none -> {F, {PFs, PM}};
+            {F1, Owner, OwnerProps, GenForms} ->
+                check_computed_cycles(Owner, OwnerProps),
+                CleanProps = maps:from_list([{K, maps:without([getter_clauses, setter_clauses, at], V)} || {K, V} <- maps:to_list(OwnerProps)]),
+                {F1, {lists:reverse(GenForms) ++ PFs, PM#{Owner => CleanProps}}}
+        end
+    end, {[], #{}}, Forms),
+    {Forms1, lists:reverse(PropFormsRev), PropsMap}.
+
+-spec collect_own_type_names([element()]) -> [{atom(), arity()}].
+collect_own_type_names(Form) ->
+    case skip(Form) of
+        [{'-', _}, {atom, _, K} | T] when K in [type, opaque, nominal] ->
+            case skip(T) of
+                [{atom, _, N}, {group, {'(', _}, Args, _} | _] -> [{N, count(Args)}];
+                [{atom, _, N} | After] ->
+                    case skip(After) of
+                        [{'::', _} | _] -> [{N, 0}];
+                        _ -> []
+                    end;
+                _ -> []
+            end;
+        _ -> []
+    end.
+
+-spec extract_form_properties([element()], [{atom(), arity()}]) -> none | {[element()], {type | record, atom()}, #{term() => map()}, [[element()]]}.
+extract_form_properties(Form, OwnTypes) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, Form),
+    case Rest of
+        [{'-', _} = M, {atom, _, K} = A | T] when K in [type, opaque, nominal] ->
+            extract_type_properties(Space, M, A, T, OwnTypes);
+        [{'-', _} = M, {atom, _, record} = A | T] ->
+            extract_record_properties(Space, M, A, T, OwnTypes);
+        _ -> none
+    end.
+
+-spec extract_type_properties([element()], element(), element(), [element()], [{atom(), arity()}]) -> none | {[element()], {type, atom()}, #{term() => map()}, [[element()]]}.
+extract_type_properties(Space, M, A, T, OwnTypes) ->
+    {LeadSp, Rest0} = lists:splitwith(fun is_space/1, T),
+    case Rest0 of
+        [{atom, _, TypeName} = NameTok | AfterName] ->
+            {SpName, Rest1} = lists:splitwith(fun is_space/1, AfterName),
+            {IsShort, ParamsPart, AfterParams} = case Rest1 of
+                [{group, {'(', _}, Params, _} = PG | AfterP] ->
+                    case count(Params) of
+                        0 -> {false, [PG], AfterP};
+                        _ -> {false, none, []}
+                    end;
+                [{'::', _} | _] -> {true, [], Rest1};
+                _ -> {false, none, []}
+            end,
+            case ParamsPart of
+                none -> none;
+                _ ->
+                    {SpCol, Rest2} = lists:splitwith(fun is_space/1, AfterParams),
+                    case Rest2 of
+                        [{'::', _} = Colons | RHS] ->
+                            Dot = lists:last(RHS),
+                            Body0 = lists:droplast(RHS),
+                            {BasePart, WherePart} = split_type_where(Body0),
+                            {BaseSp, BaseCore} = lists:splitwith(fun is_space/1, BasePart),
+                            {BaseTrailRev, BaseInnerRev} = lists:splitwith(fun is_space/1, lists:reverse(BaseCore)),
+                            case lists:reverse(BaseInnerRev) of
+                                [{'#', _} = Hash, {group, {'{', _} = Open, Inside, Close}] ->
+                                    case extract_map_prop_fields(TypeName, Inside, IsShort, OwnTypes) of
+                                        {_, Props} when map_size(Props) =:= 0 -> none;
+                                        {NewInside, Props} ->
+                                            NewForm = Space ++ [M, A | LeadSp] ++ [NameTok | SpName] ++ ParamsPart ++ SpCol ++ [Colons | BaseSp]
+                                                ++ [Hash, {group, Open, NewInside, Close}] ++ lists:reverse(BaseTrailRev) ++ WherePart ++ [Dot],
+                                            GenForms = build_prop_forms({type, TypeName}, Props),
+                                            {NewForm, {type, TypeName}, Props, GenForms}
+                                    end;
+                                _ -> none
+                            end;
+                        _ -> none
+                    end
+            end;
+        _ -> none
+    end.
+
+-spec extract_map_prop_fields(atom(), [element()], boolean(), [{atom(), arity()}]) -> {[element()], #{term() => map()}}.
+extract_map_prop_fields(TypeName, Inside, IsShort, OwnTypes) ->
+    case skip(Inside) of
+        [] -> {Inside, #{}};
+        _ ->
+            Items = commas(Inside, []),
+            {KeptRev, Props} = lists:foldl(fun(Item, {Acc, PMap}) ->
+                case parse_map_prop_item(TypeName, Item, IsShort, OwnTypes) of
+                    {keep, Item1} -> {[Item1 | Acc], PMap};
+                    {keep_prop, Item1, Key, Prop} ->
+                        is_map_key(Key, PMap) andalso fail(map_get(at, Prop), "duplicate property ~ts in ~ts", [prop_key_str(Key), atom(TypeName)]),
+                        {[Item1 | Acc], PMap#{Key => Prop}};
+                    {drop_prop, Pad, Key, Prop} ->
+                        is_map_key(Key, PMap) andalso fail(map_get(at, Prop), "duplicate property ~ts in ~ts", [prop_key_str(Key), atom(TypeName)]),
+                        case Acc of
+                            [] -> {Acc, PMap#{Key => Prop}};
+                            [Prev | RestAcc] -> {[Prev ++ Pad | RestAcc], PMap#{Key => Prop}}
+                        end
+                end
+            end, {[], #{}}, Items),
+            Kept = lists:reverse(KeptRev),
+            NewInside = case Kept of
+                [] -> [];
+                _ -> lists:append(lists:join([token(',', {1, 1})], Kept))
+            end,
+            {NewInside, Props}
+    end.
+
+-spec parse_map_prop_item(atom(), [element()], boolean(), [{atom(), arity()}]) ->
+    {keep, [element()]} | {keep_prop, [element()], atom() | binary(), map()} | {drop_prop, [element()], atom() | binary(), map()}.
+parse_map_prop_item(TypeName, Item, IsShort, OwnTypes) ->
+    {Sp0, Rest0} = lists:splitwith(fun is_space/1, Item),
+    case split_map_field_op(Rest0, []) of
+        none -> {keep, Item};
+        {KeyToks, OpTok, ValToks} ->
+            Op = element(1, OpTok),
+            case Op of
+                '::' ->
+                    {Key, KeyAt} = parse_prop_key(KeyToks, place(OpTok)),
+                    case split_trailing_prop_block(ValToks) of
+                        none ->
+                            fail(KeyAt, "computed property ~ts must define a { getter(Self) -> ... } block", [prop_key_str(Key)]);
+                        {TypeToks, Block, TrailSp} ->
+                            skip(TypeToks) === [] andalso fail(KeyAt, "computed property ~ts is missing a return type before { ... }", [prop_key_str(Key)]),
+                            {Getters, Setters} = parse_prop_block(Block, computed, Key, KeyAt),
+                            Setters !== [] andalso fail(KeyAt, "computed property ~ts is read-only and cannot define a setter", [prop_key_str(Key)]),
+                            Getters === [] andalso fail(KeyAt, "computed property ~ts must define getter(Self) -> ...", [prop_key_str(Key)]),
+                            NormType = norm_prop_field_type(TypeToks, IsShort, OwnTypes),
+                            Prop = #{
+                                kind => computed,
+                                field_type => string:trim(text_of(NormType)),
+                                has_getter => true,
+                                has_setter => false,
+                                getter_fun => prop_fun_name(type, get, TypeName, Key),
+                                setter_fun => none,
+                                setter_raw_fun => none,
+                                getter_clauses => Getters,
+                                setter_clauses => [],
+                                at => KeyAt
+                            },
+                            Pad = newline_padding(Item) ++ TrailSp,
+                            {drop_prop, Pad, Key, Prop}
+                    end;
+                _ when Op === ':='; Op === '=>' ->
+                    case split_trailing_prop_block(ValToks) of
+                        none -> {keep, Item};
+                        {TypeToks, Block, TrailSp} ->
+                            {Key, KeyAt} = parse_prop_key(KeyToks, place(OpTok)),
+                            {Getters, Setters} = parse_prop_block(Block, stored, Key, KeyAt),
+                            NormType = norm_prop_field_type(TypeToks, IsShort, OwnTypes),
+                            Prop = #{
+                                kind => stored,
+                                field_type => string:trim(text_of(NormType)),
+                                has_getter => Getters !== [],
+                                has_setter => Setters !== [],
+                                getter_fun => prop_fun_name(type, get, TypeName, Key),
+                                setter_fun => prop_fun_name(type, set, TypeName, Key),
+                                setter_raw_fun => prop_fun_name(type, set_raw, TypeName, Key),
+                                getter_clauses => Getters,
+                                setter_clauses => Setters,
+                                at => KeyAt
+                            },
+                            CleanItem = Sp0 ++ KeyToks ++ [OpTok | TypeToks] ++ newline_padding([Block]) ++ TrailSp,
+                            {keep_prop, CleanItem, Key, Prop}
+                    end
+            end
+    end.
+
+-spec split_map_field_op([element()], [element()]) -> none | {[element()], element(), [element()]}.
+split_map_field_op(Es, _Acc) ->
+    case split_map_op_kind(Es, [':=', '=>'], []) of
+        none -> split_map_op_kind(Es, ['::'], []);
+        Found -> Found
+    end.
+
+-spec split_map_op_kind([element()], [atom()], [element()]) -> none | {[element()], element(), [element()]}.
+split_map_op_kind([E | T], Ops, Acc) ->
+    case lists:member(element(1, E), Ops) of
+        true -> {lists:reverse(Acc), E, T};
+        false -> split_map_op_kind(T, Ops, [E | Acc])
+    end;
+split_map_op_kind([], _, _) -> none.
+
+-spec parse_prop_key([element()], place()) -> {atom() | binary(), place()}.
+parse_prop_key(KeyToks, FallbackAt) ->
+    case strip(KeyToks) of
+        [{atom, _, A} = Tok] -> {A, place(Tok)};
+        [{string, _, Str} = Tok] -> {unicode:characters_to_binary(Str), place(Tok)};
+        [{group, {'<<', _} = O, Inner, _}] ->
+            case strip(Inner) of
+                [{string, _, Str} | _] -> {unicode:characters_to_binary(Str), place(O)};
+                _ -> fail(place(O), "property key must be an atom or binary string", [])
+            end;
+        [{Word, _} = Tok] ->
+            erl_scan:reserved_word(Word) ? {Word, place(Tok)} : fail(place(Tok), "property key must be an atom or string", []);
+        _ -> fail(FallbackAt, "property key must be an atom or string", [])
+    end.
+
+-spec split_trailing_prop_block([element()]) -> none | {[element()], element(), [element()]}.
+split_trailing_prop_block(Toks) ->
+    {TrailRev, CoreRev} = lists:splitwith(fun is_space/1, lists:reverse(Toks)),
+    case CoreRev of
+        [{group, {'{', _}, _, _} = Block | BeforeRev] ->
+            case skip(BeforeRev) of
+                [] -> none;
+                [{Op, _} | _] when Op in ['#', '=', '|', ':', '::', ',', '->', '=>', ':='] -> none;
+                [{atom, _, _} | AfterAtom] ->
+                    case skip(AfterAtom) of
+                        [{'#', _} | _] -> none;
+                        [{':', _} | AfterColon] ->
+                            case skip(AfterColon) of
+                                [{atom, _, _} | AfterMod] ->
+                                    case skip(AfterMod) of
+                                        [{'#', _} | _] -> none;
+                                        _ -> {lists:reverse(BeforeRev), Block, lists:reverse(TrailRev)}
+                                    end;
+                                _ -> {lists:reverse(BeforeRev), Block, lists:reverse(TrailRev)}
+                            end;
+                        _ -> {lists:reverse(BeforeRev), Block, lists:reverse(TrailRev)}
+                    end;
+                _ -> {lists:reverse(BeforeRev), Block, lists:reverse(TrailRev)}
+            end;
+        _ -> none
+    end.
+
+-spec norm_prop_field_type([element()], boolean(), [{atom(), arity()}]) -> [element()].
+norm_prop_field_type(TypeToks, true, OwnTypes) -> normalize_short_type(strip(TypeToks), OwnTypes, true);
+norm_prop_field_type(TypeToks, false, OwnTypes) -> rewrite_type_expr(strip(TypeToks), OwnTypes).
+
+-spec newline_padding([element()]) -> [element()].
+newline_padding(Es) ->
+    Text = text_of(Es),
+    N = length([C || C <- Text, C =:= $\n]),
+    N > 0 ? [{white_space, {1, 1}, lists:duplicate(N, $\n)}] : [].
+
+-spec extract_record_properties([element()], element(), element(), [element()], [{atom(), arity()}]) -> none | {[element()], {record, atom()}, #{term() => map()}, [[element()]]}.
+extract_record_properties(Space, M, A, T, OwnTypes) ->
+    {LeadSp, Rest0} = lists:splitwith(fun is_space/1, T),
+    case Rest0 of
+        [{atom, _, RecName} = NameTok | AfterName] ->
+            %% Modern record: -record name { ... }.
+            {SpName, Rest1} = lists:splitwith(fun is_space/1, AfterName),
+            case Rest1 of
+                [{group, {'{', _} = Open, Fields, Close}, {dot, _} = Dot] ->
+                    case extract_record_prop_fields(RecName, Fields, true, OwnTypes) of
+                        {_, Props} when map_size(Props) =:= 0 -> none;
+                        {NewFields, Props} ->
+                            NewForm = Space ++ [M, A | LeadSp] ++ [NameTok | SpName] ++ [{group, Open, NewFields, Close}, Dot],
+                            GenForms = build_prop_forms({record, RecName}, Props),
+                            {NewForm, {record, RecName}, Props, GenForms}
+                    end;
+                _ -> none
+            end;
+        [{group, {'(', _} = POpen, Inside, PClose}, {dot, _} = Dot] ->
+            %% Traditional record: -record(name, { ... }).
+            {InSp, InRest} = lists:splitwith(fun is_space/1, Inside),
+            case InRest of
+                [{atom, _, RecName} = NameTok | AfterN] ->
+                    {SpC, RestC} = lists:splitwith(fun is_space/1, AfterN),
+                    case RestC of
+                        [{',', _} = Comma | AfterComma] ->
+                            {SpF, RestF} = lists:splitwith(fun is_space/1, AfterComma),
+                            case RestF of
+                                [{group, {'{', _} = Open, Fields, Close} | Tail] ->
+                                    case extract_record_prop_fields(RecName, Fields, false, OwnTypes) of
+                                        {_, Props} when map_size(Props) =:= 0 -> none;
+                                        {NewFields, Props} ->
+                                            NewInside = InSp ++ [NameTok | SpC] ++ [Comma | SpF] ++ [{group, Open, NewFields, Close} | Tail],
+                                            NewForm = Space ++ [M, A | LeadSp] ++ [{group, POpen, NewInside, PClose}, Dot],
+                                            GenForms = build_prop_forms({record, RecName}, Props),
+                                            {NewForm, {record, RecName}, Props, GenForms}
+                                    end;
+                                _ -> none
+                            end;
+                        _ -> none
+                    end;
+                _ -> none
+            end;
+        _ -> none
+    end.
+
+-spec extract_record_prop_fields(atom(), [element()], boolean(), [{atom(), arity()}]) -> {[element()], #{term() => map()}}.
+extract_record_prop_fields(RecName, Fields, IsModern, OwnTypes) ->
+    case skip(Fields) of
+        [] -> {Fields, #{}};
+        _ ->
+            Items = commas(Fields, []),
+            {KeptRev, Props} = lists:foldl(fun(Field, {Acc, PMap}) ->
+                case parse_record_prop_field(RecName, Field, IsModern, OwnTypes) of
+                    {keep, F1} -> {[F1 | Acc], PMap};
+                    {keep_prop, F1, Key, Prop} ->
+                        is_map_key(Key, PMap) andalso fail(map_get(at, Prop), "duplicate property ~ts in record ~ts", [atom(Key), atom(RecName)]),
+                        {[F1 | Acc], PMap#{Key => Prop}};
+                    {drop_prop, Pad, Key, Prop} ->
+                        is_map_key(Key, PMap) andalso fail(map_get(at, Prop), "duplicate property ~ts in record ~ts", [atom(Key), atom(RecName)]),
+                        case Acc of
+                            [] -> {Acc, PMap#{Key => Prop}};
+                            [Prev | RestAcc] -> {[Prev ++ Pad | RestAcc], PMap#{Key => Prop}}
+                        end
+                end
+            end, {[], #{}}, Items),
+            Kept = lists:reverse(KeptRev),
+            NewFields = case Kept of
+                [] -> [];
+                _ -> lists:append(lists:join([token(',', {1, 1})], Kept))
+            end,
+            {NewFields, Props}
+    end.
+
+-spec parse_record_prop_field(atom(), [element()], boolean(), [{atom(), arity()}]) ->
+    {keep, [element()]} | {keep_prop, [element()], atom(), map()} | {drop_prop, [element()], atom(), map()}.
+parse_record_prop_field(RecName, Field, IsModern, OwnTypes) ->
+    {Sp0, Rest0} = lists:splitwith(fun is_space/1, Field),
+    case Rest0 of
+        [{atom, _, Key} = NameTok | AfterName] ->
+            KeyAt = place(NameTok),
+            {Sp1, Rest1} = lists:splitwith(fun is_space/1, AfterName),
+            case {IsModern, Rest1} of
+                {true, [{'::', _} | AfterColons]} ->
+                    %% Computed property in modern record: field :: Type { getter(Self) -> ... }
+                    case split_trailing_prop_block(AfterColons) of
+                        none ->
+                            fail(KeyAt, "computed record property ~ts must define a { getter(Self) -> ... } block", [atom(Key)]);
+                        {TypeToks, Block, TrailSp} ->
+                            lists:keymember('=', 1, TypeToks) andalso fail(KeyAt, "computed record property ~ts cannot have a default value", [atom(Key)]),
+                            {Getters, Setters} = parse_prop_block(Block, computed, Key, KeyAt),
+                            Setters !== [] andalso fail(KeyAt, "computed record property ~ts is read-only and cannot define a setter", [atom(Key)]),
+                            Getters === [] andalso fail(KeyAt, "computed record property ~ts must define getter(Self) -> ...", [atom(Key)]),
+                            NormType = normalize_short_type(strip(TypeToks), OwnTypes),
+                            Prop = #{
+                                kind => computed,
+                                field_type => string:trim(text_of(NormType)),
+                                has_getter => true,
+                                has_setter => false,
+                                getter_fun => prop_fun_name(record, get, RecName, Key),
+                                setter_fun => none,
+                                setter_raw_fun => none,
+                                getter_clauses => Getters,
+                                setter_clauses => [],
+                                at => KeyAt
+                            },
+                            {drop_prop, newline_padding(Field) ++ TrailSp, Key, Prop}
+                    end;
+                {true, [{':', _} = Colon | TypeAndDef]} ->
+                    case split_trailing_prop_block(TypeAndDef) of
+                        none -> {keep, Field};
+                        {BeforeBlock, Block, TrailSp} ->
+                            {TypePart, _} = lists:splitwith(E -> element(1, E) !== '=', BeforeBlock),
+                            {Getters, Setters} = parse_prop_block(Block, stored, Key, KeyAt),
+                            NormType = normalize_short_type(strip(TypePart), OwnTypes),
+                            Prop = #{
+                                kind => stored,
+                                field_type => string:trim(text_of(NormType)),
+                                has_getter => Getters !== [],
+                                has_setter => Setters !== [],
+                                getter_fun => prop_fun_name(record, get, RecName, Key),
+                                setter_fun => prop_fun_name(record, set, RecName, Key),
+                                setter_raw_fun => prop_fun_name(record, set_raw, RecName, Key),
+                                getter_clauses => Getters,
+                                setter_clauses => Setters,
+                                at => KeyAt
+                            },
+                            CleanField = Sp0 ++ [NameTok | Sp1] ++ [Colon | BeforeBlock] ++ newline_padding([Block]) ++ TrailSp,
+                            {keep_prop, CleanField, Key, Prop}
+                    end;
+                {false, _} ->
+                    case split_trailing_prop_block(Rest1) of
+                        none -> {keep, Field};
+                        {BeforeBlock, Block, TrailSp} ->
+                            TypeStr = case lists:splitwith(E -> element(1, E) !== '::', BeforeBlock) of
+                                {_, [{'::', _} | TPart]} -> string:trim(text_of(rewrite_type_expr(strip(TPart), OwnTypes)));
+                                _ -> "any()"
+                            end,
+                            {Getters, Setters} = parse_prop_block(Block, stored, Key, KeyAt),
+                            Prop = #{
+                                kind => stored,
+                                field_type => TypeStr,
+                                has_getter => Getters !== [],
+                                has_setter => Setters !== [],
+                                getter_fun => prop_fun_name(record, get, RecName, Key),
+                                setter_fun => prop_fun_name(record, set, RecName, Key),
+                                setter_raw_fun => prop_fun_name(record, set_raw, RecName, Key),
+                                getter_clauses => Getters,
+                                setter_clauses => Setters,
+                                at => KeyAt
+                            },
+                            CleanField = Sp0 ++ [NameTok | Sp1] ++ BeforeBlock ++ newline_padding([Block]) ++ TrailSp,
+                            {keep_prop, CleanField, Key, Prop}
+                    end;
+                _ -> {keep, Field}
+            end;
+        _ -> {keep, Field}
+    end.
+
+-spec parse_prop_block(element(), stored | computed, atom() | binary(), place()) -> {[[element()]], [[element()]]}.
+parse_prop_block({group, {'{', _}, Inside, _}, _Kind, Key, At) ->
+    case skip(Inside) of
+        [] -> fail(At, "property block for ~ts cannot be empty: define getter/1 and/or setter/2", [prop_key_str(Key)]);
+        _ ->
+            Clauses = split_semi(Inside, [], []),
+            {GettersRev, SettersRev} = lists:foldl(fun(C, {Gs, Ss}) ->
+                case strip(C) of
+                    [] -> {Gs, Ss};
+                    [{atom, _, getter} = H, {group, {'(', _}, Args, _} | Rest] ->
+                        Arity = count(Args),
+                        Arity =:= 1 orelse fail(place(H), "getter for ~ts must have arity 1, got ~w", [prop_key_str(Key), Arity]),
+                        lists:keymember('->', 1, Rest) orelse fail(place(H), "getter clause for ~ts is missing ->", [prop_key_str(Key)]),
+                        {[C | Gs], Ss};
+                    [{atom, _, setter} = H, {group, {'(', _}, Args, _} | Rest] ->
+                        Arity = count(Args),
+                        Arity =:= 2 orelse fail(place(H), "setter for ~ts must have arity 2 (OldValue, NewValue), got ~w", [prop_key_str(Key), Arity]),
+                        lists:keymember('->', 1, Rest) orelse fail(place(H), "setter clause for ~ts is missing ->", [prop_key_str(Key)]),
+                        {Gs, [C | Ss]};
+                    [{atom, _, Other} = H | _] ->
+                        fail(place(H), "invalid property hook ~ts in ~ts: expected getter/1 or setter/2", [atom(Other), prop_key_str(Key)]);
+                    [Tok | _] ->
+                        fail(place(Tok), "invalid clause in property block for ~ts: expected getter(Value) -> ... or setter(Old, New) -> ...", [prop_key_str(Key)])
+                end
+            end, {[], []}, Clauses),
+            {lists:reverse(GettersRev), lists:reverse(SettersRev)}
+    end.
+
+-spec split_semi([element()], [element()], [[element()]]) -> [[element()]].
+split_semi([{';', _} | T], Cur, Acc) -> split_semi(T, [], [lists:reverse(Cur) | Acc]);
+split_semi([E | T], Cur, Acc) -> split_semi(T, [E | Cur], Acc);
+split_semi([], Cur, Acc) -> lists:reverse([lists:reverse(Cur) | Acc]).
+
+-spec check_computed_cycles({type | record, atom()}, #{term() => map()}) -> ok.
+check_computed_cycles(_Owner, Props) ->
+    ComputedKeys = [K || {K, #{kind := computed}} <- maps:to_list(Props)],
+    DepsMap = maps:from_list([{K, computed_deps(map_get(getter_clauses, map_get(K, Props)), ComputedKeys)} || K <- ComputedKeys]),
+    lists:foreach(fun(K) ->
+        dfs_cycle(K, DepsMap, [K], map_get(at, map_get(K, Props)))
+    end, ComputedKeys),
+    ok.
+
+-spec computed_deps([[element()]], [atom() | binary()]) -> [atom() | binary()].
+computed_deps(Clauses, ComputedKeys) ->
+    lists:usort(lists:append([clause_self_refs(C, ComputedKeys) || C <- Clauses])).
+
+-spec clause_self_refs([element()], [atom() | binary()]) -> [atom() | binary()].
+clause_self_refs(Clause, ComputedKeys) ->
+    case strip(Clause) of
+        [{atom, _, getter}, {group, {'(', _}, Args, _} | Rest] ->
+            case strip(Args) of
+                [{var, _, SelfVar}] when SelfVar !== '_' ->
+                    collect_var_field_refs(Rest, SelfVar, ComputedKeys);
+                _ -> []
+            end;
+        _ -> []
+    end.
+
+-spec collect_var_field_refs([element()], atom(), [atom() | binary()]) -> [atom() | binary()].
+collect_var_field_refs([{var, _, V}, {'.', _}, {atom, _, Field} | T], V, Keys) ->
+    [Field || Field in Keys] ++ collect_var_field_refs(T, V, Keys);
+collect_var_field_refs([{var, _, V}, {'?', _}, {'.', _}, {atom, _, Field} | T], V, Keys) ->
+    [Field || Field in Keys] ++ collect_var_field_refs(T, V, Keys);
+collect_var_field_refs([{var, _, V}, {'.', _}, {string, _, Str} | T], V, Keys) ->
+    B = unicode:characters_to_binary(Str),
+    [B || B in Keys] ++ collect_var_field_refs(T, V, Keys);
+collect_var_field_refs([{group, _, Inside, _} | T], V, Keys) ->
+    collect_var_field_refs(Inside, V, Keys) ++ collect_var_field_refs(T, V, Keys);
+collect_var_field_refs([_ | T], V, Keys) -> collect_var_field_refs(T, V, Keys);
+collect_var_field_refs([], _, _) -> [].
+
+-spec dfs_cycle(atom() | binary(), #{term() => [term()]}, [term()], place()) -> ok.
+dfs_cycle(Node, DepsMap, Path, At) ->
+    lists:foreach(fun(Next) ->
+        case lists:member(Next, Path) of
+            true ->
+                Cycle = lists:reverse([Next | lists:takewhile(fun(X) -> X =/= Next end, Path)]) ++ [Next],
+                CycleStr = lists:join(" -> ", [prop_key_str(X) || X <- [Next | tl(Cycle)]]),
+                fail(At, "cyclic computed property dependency: ~ts", [CycleStr]);
+            false ->
+                dfs_cycle(Next, DepsMap, [Next | Path], At)
+        end
+    end, maps:get(Node, DepsMap, [])),
+    ok.
+
+-spec build_prop_forms({type | record, atom()}, #{term() => map()}) -> [[element()]].
+build_prop_forms(Owner, Props) ->
+    SelfTypeStr = case Owner of
+        {type, TN} -> str([atom(TN), "()"]);
+        {record, RN} -> str(["#", atom(RN), "{}"])
+    end,
+    lists:append([build_one_prop_forms(SelfTypeStr, Prop) || Prop <- maps:values(Props)]).
+
+-spec build_one_prop_forms(erlang:string(), map()) -> [[element()]].
+build_one_prop_forms(SelfTypeStr, #{kind := Kind, field_type := FT, has_getter := HG, has_setter := HS,
+        getter_fun := GF, setter_raw_fun := SRF, getter_clauses := GCs, setter_clauses := SCs, at := At}) ->
+    GForms = case HG of
+        true ->
+            ArgType = Kind === computed ? SelfTypeStr : FT,
+            GSpec = parse_synth_form(str(["-spec ", atom(GF), "(", ArgType, ") -> ", FT, "."]), At),
+            GFun = rename_prop_clauses(GCs, GF, At),
+            GSpec ++ [GFun];
+        false -> []
+    end,
+    SForms = case HS of
+        true ->
+            %% NewValue gets the declared FieldType statically (e.g. string() -> .trim() works!),
+            %% while OldValue is any() (may be undefined on initialization).
+            SSpec = parse_synth_form(str(["-spec ", atom(SRF), "(any(), ", FT, ") -> any()."]), At),
+            SFun = rename_prop_clauses(SCs, SRF, At),
+            SSpec ++ [SFun];
+        false -> []
+    end,
+    GForms ++ SForms.
+
+-spec parse_synth_form(erlang:string(), place()) -> [[element()]].
+parse_synth_form(Text, _At) ->
+    case scan(Text) of
+        {ok, Tokens} -> [tree(F) || F <- forms(Tokens, [])];
+        _ -> []
+    end.
+
+-spec rename_prop_clauses([[element()]], atom(), place()) -> [element()].
+rename_prop_clauses(Clauses, FunName, At) ->
+    NameTok = {atom, erl_anno:set_text(str(atom(FunName)), erl_anno:new(At)), FunName},
+    Renamed = [begin
+        {Sp, [_OldName | Rest]} = lists:splitwith(fun is_space/1, C),
+        Sp ++ [NameTok | Rest]
+    end || C <- Clauses],
+    lists:append(lists:join([token(';', At), space()], Renamed)) ++ [{dot, erl_anno:set_text([$., $\n], erl_anno:new(At))}].
 
 -spec fun_type_form([element()], [{atom(), arity()}]) -> [element()].
 fun_type_form(Form, OwnTypes) ->
@@ -2823,7 +3538,7 @@ normalize_short_toks([{atom, _, A} = Tok | Rest], Prev, OwnTypes, Strict) when P
     case IsCall orelse is_quoted_atom(Tok) of
         true -> [Tok | normalize_short_toks(Rest, atom, OwnTypes, Strict)];
         false ->
-            IsKnown0 = lists:member(A, ?BUILTIN_TYPES) orelse (not IsMapKey andalso lists:member({A, 0}, OwnTypes)),
+            IsKnown0 = (not IsMapKey) andalso (lists:member(A, ?BUILTIN_TYPES) orelse lists:member({A, 0}, OwnTypes)),
             case IsKnown0 of
                 true ->
                     At = place(Tok),
@@ -3198,7 +3913,7 @@ checked(Forms, Attributes, Checks) ->
                 Result !== none orelse Args.any(T -> T !== none andalso not element(2, test(T, ?VALUE, total)))],
             {New, Used} = lists:mapfoldl(fun({Made, Safe, F}, Acc) ->
                 F1 = Made orelse element(1, hd(skip(F))) === '-' ? F : to_body(F, Split, none),
-                Of = case skip(F) of [{atom, _, N}, {group, {'(', _}, Args, _} | _] when not Made -> {N, count(Args)}; _ -> none end,
+                Of = case skip(F) of [{atom, _, N}, {group, {'(', _}, Args, _} | _] when not Made -> is_prop_helper_name(N) ? none : {N, count(Args)}; _ -> none end,
                 case Contracts of
                     #{Of := Contract} ->
                         {F2, Used1} = contract(Of, Contract, Of in Split, Safe, F1),
@@ -3249,8 +3964,8 @@ contract({F, N}, {Types, Result}, Split, Safe, Form) ->
     {Space ++ [{raw, [Entry, Body]} | Clauses], [badtype | [{type, T} || {_, _, T} <- Args] ++ [{type, Result} || Result !== none]]}.
 
 %% After -module: the types with where, for the compiler and for other modules; and what is only used inside of a test.
--spec about_types([[element()]], Used :: [term()]) -> code().
-about_types(Forms, Used) ->
+-spec about_types([[element()]], Used :: [term()], #{term() => #{term() => map()}}) -> code().
+about_types(Forms, Used, OwnProps) ->
     Own = [begin
         T = {named, self, N, [{unknown, atom_to_list(V)} || V <- Vars]},
         {E, Text} = case meaning(T) of {_, {E0, _, Text0}} -> {E0, Text0}; _ -> {true, ""} end,
@@ -3261,7 +3976,26 @@ about_types(Forms, Used) ->
     Reached = maps:keys(reach([T || {K, T} <- Used, K in [is, type, as, to]], #{})),
     Types = lists:usort([{N, length(As)} || {named, self, N, As} <- Reached]),
     Records = lists:usort([N || {record, self, N, _} <- Reached]),
+    PropsAttr = [{Owner, maps:from_list([{K, {Kind, FT, HG, HS, GF, SF, SRF}} || {K, #{kind := Kind, field_type := FT, has_getter := HG, has_setter := HS, getter_fun := GF, setter_fun := SF, setter_raw_fun := SRF}} <- maps:to_list(FMap)])} || {Owner, FMap} <- maps:to_list(OwnProps)],
+    PublicTypes = lists:append([names(plain([G])) || F <- Forms, {export_type, _, G, _} <- [attribute(F)]]),
+    PropExports = lists:usort(lists:append([
+        lists:append([
+            [{GF, 1} || HG] ++ [{SF, 2} || HS]
+            || #{has_getter := HG, has_setter := HS, getter_fun := GF, setter_fun := SF} <- maps:values(FMap)
+        ])
+        || {{type, TN}, FMap} <- maps:to_list(OwnProps), {TN, 0} in PublicTypes
+    ])),
+    PropNoWarn = lists:usort(lists:append([
+        lists:append([
+            [{GF, 1} || HG] ++ [{SRF, 2} || HS]
+            || #{has_getter := HG, has_setter := HS, getter_fun := GF, setter_raw_fun := SRF} <- maps:values(FMap)
+        ])
+        || {_, FMap} <- maps:to_list(OwnProps)
+    ])),
     [[". -kylix_type([", lists:join(", ", [io_lib:format("~0tp", [T]) || T <- Own]), "])"] || Own !== []]
+        ++ [[". -kylix_props([", lists:join(", ", [io_lib:format("~0tp", [P]) || P <- PropsAttr]), "])"] || PropsAttr !== []]
+        ++ [[". -export([", lists:join(", ", [io_lib:format("~tp/~p", [F, A]) || {F, A} <- PropExports]), "])"] || PropExports !== []]
+        ++ [[". -dialyzer({nowarn_function, [", lists:join(", ", [io_lib:format("~tp/~p", [F, A]) || {F, A} <- PropNoWarn]), "]}). -compile({nowarn_unused_function, [", lists:join(", ", [io_lib:format("~tp/~p", [F, A]) || {F, A} <- PropNoWarn]), "]})"] || PropNoWarn !== []]
         ++ [[". -compile({nowarn_redefined_builtin_type, ", io_lib:format("~0tp", [[{N, length(Vs)} || {N, Vs, _, _, _} <- Own, erl_internal:is_type(N, length(Vs))]]), "})"] || Own !== []]
         ++ [[". -compile({nowarn_unused_type, ", io_lib:format("~0tp", [Types]), "})"] || Types !== []]
         ++ [[". -compile({nowarn_unused_record, ", io_lib:format("~0tp", [Records]), "})"] || Records !== []].
@@ -4392,8 +5126,20 @@ shape_static(_, 0) -> any;
 shape_static({named, _, json, []}, _) -> json;
 shape_static({named, json, decode_value, []}, _) -> json;
 shape_static({named, sets, set, _}, _) -> set;
+shape_static({named, M, N, []} = T, Depth) ->
+    case real(T) of
+        {map, _} ->
+            case type_has_props(T) of
+                true -> {typed_map, M, N};
+                false -> shape_static_real(T, Depth)
+            end;
+        _ -> shape_static_real(T, Depth)
+    end;
 shape_static({typevar, V}, _) -> {typevar, V};
-shape_static(T, N) ->
+shape_static(T, N) -> shape_static_real(T, N).
+
+-spec shape_static_real(shape(), non_neg_integer()) -> static_type().
+shape_static_real(T, N) ->
     case real(T) of
         {basic, string} -> string;
         {basic, json} -> json;
@@ -4433,7 +5179,16 @@ shape_static(T, N) ->
         {value, V} when is_integer(V) -> integer;
         {value, []} -> list;
         {value, V} when is_atom(V) -> atom;
-        {union, Ts} when length(Ts) =< 6, N > 1 -> join_static([shape_static(S, N - 1) || S <- Ts]);
+        {union, Ts} when length(Ts) =< 6, N > 1 ->
+            case [S || S <- Ts, S =/= {value, undefined}, S =/= {value, null}] of
+                [One] when length(Ts) > 1 ->
+                    case shape_static(One, N - 1) of
+                        {typed_map, _, _} = TM -> TM;
+                        {record, _} = RT -> RT;
+                        _ -> join_static([shape_static(S, N - 1) || S <- Ts])
+                    end;
+                _ -> join_static([shape_static(S, N - 1) || S <- Ts])
+            end;
         _ -> any
     end.
 
@@ -5220,6 +5975,45 @@ infer_list_type(Inside, S) ->
         _ -> list
     end.
 
+-spec typed_field_static_type(static_type(), atom() | binary()) -> static_type().
+typed_field_static_type({typed_map, M, TN}, Key) ->
+    case prop_of(M, {type, TN}, Key) of
+        #{field_type := FT} -> shape_static(shape(FT, {M, #{}}));
+        none ->
+            case real({named, M, TN, []}) of
+                {map, Ps} ->
+                    case [VT || {_, {value, K}, VT} <- Ps, K =:= Key] of
+                        [VT | _] -> shape_static(VT);
+                        [] -> any
+                    end;
+                _ -> any
+            end
+    end;
+typed_field_static_type({record, RN}, Key) when is_atom(Key) ->
+    case prop_of(self, {record, RN}, Key) of
+        #{field_type := FT} -> shape_static(shape(FT, {self, #{}}));
+        none ->
+            case fields_of({record, self, RN, []}) of
+                none -> any;
+                Fields ->
+                    case lists:keyfind(Key, 1, Fields) of
+                        {_, VT} -> shape_static(VT);
+                        false -> any
+                    end
+            end
+    end;
+typed_field_static_type(_, _) -> any.
+
+-spec elem_prop_key(element()) -> none | atom() | binary().
+elem_prop_key({atom, _, A}) -> A;
+elem_prop_key({string, _, Str}) -> unicode:characters_to_binary(Str);
+elem_prop_key({Word, _}) -> erl_scan:reserved_word(Word) ? Word : none;
+elem_prop_key(_) -> none.
+
+-spec remote_prop(module() | self, atom()) -> code().
+remote_prop(self, F) -> atom(F);
+remote_prop(M, F) -> [atom(M), ":", atom(F)].
+
 -spec infer_method_chain([element()], state()) -> static_type().
 infer_method_chain(Es, S) ->
     case lists:reverse(Es) of
@@ -5227,15 +6021,32 @@ infer_method_chain(Es, S) ->
             RecT = infer_expr(lists:reverse(RevRec), S),
             method_return_type(F, count(Args), RecT);
         [K, {'.', _}, {'?', _} | RevRec] when RevRec !== [] ->
-            key(K) !== none andalso infer_expr(lists:reverse(RevRec), S) === json ? json : any;
+            RecT = infer_expr(lists:reverse(RevRec), S),
+            case {RecT, elem_prop_key(K)} of
+                {json, _} -> key(K) !== none ? json : any;
+                {{typed_map, _, _}, PK} when PK !== none -> typed_field_static_type(RecT, PK);
+                {{record, _}, PK} when is_atom(PK) -> typed_field_static_type(RecT, PK);
+                _ -> any
+            end;
         [K, {'.', _} | RevRec] when RevRec !== [] ->
-            key(K) !== none andalso infer_expr(lists:reverse(RevRec), S) === json ? json : any;
+            RecT = infer_expr(lists:reverse(RevRec), S),
+            case {RecT, elem_prop_key(K)} of
+                {json, _} -> key(K) !== none ? json : any;
+                {{typed_map, _, _}, PK} when PK !== none -> typed_field_static_type(RecT, PK);
+                {{record, _}, PK} when is_atom(PK) -> typed_field_static_type(RecT, PK);
+                {{map, Fields}, PK} when PK !== none -> maps:get(PK, Fields, any);
+                _ -> any
+            end;
         [{group, {'{', _}, _, _}, {atom, _, R}, {'#', _} | RevRec] when RevRec !== [] ->
             {record, R};
+        [{group, {'{', _}, _, _}, {'#', _} | RevRec] when RevRec !== [] ->
+            case infer_expr(lists:reverse(RevRec), S) of
+                json -> json;
+                {typed_map, _, _} = TM -> TM;
+                _ -> map
+            end;
         [{group, {'{', _}, _, _} | RevRec] when RevRec !== [] ->
             case infer_expr(lists:reverse(RevRec), S) of {record, _} = RT -> RT; _ -> any end;
-        [{group, {'{', _}, _, _}, {'#', _} | RevRec] when RevRec !== [] ->
-            infer_expr(lists:reverse(RevRec), S) === json ? json : map;
         _ -> any
     end.
 
@@ -5252,6 +6063,7 @@ method_return_type(_, _, _) -> any.
 -spec is_map_static(static_type()) -> boolean().
 is_map_static(map) -> true;
 is_map_static({map, _}) -> true;
+is_map_static({typed_map, _, _}) -> true;
 is_map_static(_) -> false.
 
 -spec infer_brace_type([element()], state()) -> static_type().
@@ -6327,13 +7139,13 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
             end,
             {Call, S2} = case IsCoalesce of
                 true -> {"", S1};
-                false -> index_code(strict, RecT, IdxCode, Value, S1)
+                false -> index_code_typed(strict, RecT, Inside, IdxCode, Value, S1)
             end,
             NextT = index_return_type(RecT, Inside),
             after_it(Call, {index, IdxCode, Value, RecT}, NextT, T1, S2);
         [{'?', _}, {group, {'[', _} = Open, Inside, _} | T1] ->
             {IdxCode, S1} = index_expr(Inside, place(Open), S),
-            {Call, S2} = index_code(optional, RecT, IdxCode, Value, S1),
+            {Call, S2} = index_code_typed(optional, RecT, Inside, IdxCode, Value, S1),
             NextT = index_return_type(RecT, Inside),
             after_it(Call, sugar, NextT, T1, S2);
         [{'.', _}, {atom, _, M}, {':', _}, {atom, _, F}, {group, {'(', _}, Args, _} | T1] ->
@@ -6346,20 +7158,70 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
             end;
         [{'.', _}, {atom, _, Field} | T1] when element(1, RecT) === record ->
             {record, RecName} = RecT,
-            after_it([Whole, "#", atom(RecName), ".", atom(Field)], plain, any, T1, S);
+            NextT = typed_field_static_type(RecT, Field),
+            case prop_of(self, {record, RecName}, Field) of
+                #{kind := computed, getter_fun := GF} ->
+                    after_it([atom(GF), "(", Value, ")"], sugar, NextT, T1, S);
+                #{kind := stored, has_getter := true, getter_fun := GF} ->
+                    after_it([atom(GF), "(", Whole, "#", atom(RecName), ".", atom(Field), ")"], sugar, NextT, T1, S);
+                _ ->
+                    after_it([Whole, "#", atom(RecName), ".", atom(Field)], plain, NextT, T1, S)
+            end;
         [{'.', _}, K | T1] ->
+            PK = elem_prop_key(K),
             FieldT = case {RecT, K} of
                 {json, _} -> json;
+                {{typed_map, _, _}, _} when PK !== none -> typed_field_static_type(RecT, PK);
                 {{map, Fields}, {atom, _, A}} -> maps:get(A, Fields, any);
                 {{map, Fields}, {string, _, Str}} -> maps:get(unicode:characters_to_binary(Str), Fields, any);
                 _ -> any
             end,
-            case key_for(K, IsJson) of none -> {Code, Es, S}; Key -> after_it(["map_get(", Key, ", ", Value, ")"], {field, Key, Value}, FieldT, T1, S) end;
+            case {RecT, PK} of
+                {{typed_map, PM, TN}, _} when PK !== none ->
+                    case prop_of(PM, {type, TN}, PK) of
+                        #{kind := computed, getter_fun := GF} ->
+                            after_it([remote_prop(PM, GF), "(", Value, ")"], sugar, FieldT, T1, S);
+                        #{kind := stored, has_getter := true, getter_fun := GF} ->
+                            case key_for(K, IsJson) of
+                                none -> {Code, Es, S};
+                                Key -> after_it([remote_prop(PM, GF), "(map_get(", Key, ", ", Value, "))"], {field, Key, Value}, FieldT, T1, S)
+                            end;
+                        _ ->
+                            case key_for(K, IsJson) of none -> {Code, Es, S}; Key -> after_it(["map_get(", Key, ", ", Value, ")"], {field, Key, Value}, FieldT, T1, S) end
+                    end;
+                _ ->
+                    case key_for(K, IsJson) of none -> {Code, Es, S}; Key -> after_it(["map_get(", Key, ", ", Value, ")"], {field, Key, Value}, FieldT, T1, S) end
+            end;
         [{'?', _}, {'.', _}, K | T1] ->
+            PK = elem_prop_key(K),
             case {key_for(K, IsJson), T1} of
                 {none, _} -> {Code, Es, S};
                 {_, [{group, {'(', _}, _, _} | _]} -> fail(place(K), "?. is for fields: a function needs a value", []);
-                {Key, _} -> after_it(["'~get'(", Key, ", ", Value, ")"], sugar, IsJson ? json : any, T1, use(get, S))
+                {Key, _} ->
+                    case {RecT, PK} of
+                        {{record, RecName}, _} when is_atom(PK) ->
+                            NextT = typed_field_static_type(RecT, PK),
+                            case prop_of(self, {record, RecName}, PK) of
+                                #{kind := computed, getter_fun := GF} ->
+                                    after_it(["'~prop_opt_computed'(fun ", atom(GF), "/1, ", Value, ")"], sugar, NextT, T1, use(prop_opt_computed, S));
+                                #{kind := stored, has_getter := true, getter_fun := GF} ->
+                                    after_it(["'~prop_opt_computed'(fun(R@) -> ", atom(GF), "(R@#", atom(RecName), ".", atom(PK), ") end, ", Value, ")"], sugar, NextT, T1, use(prop_opt_computed, S));
+                                _ ->
+                                    after_it(["'~prop_opt_computed'(fun(R@) -> R@#", atom(RecName), ".", atom(PK), " end, ", Value, ")"], sugar, NextT, T1, use(prop_opt_computed, S))
+                            end;
+                        {{typed_map, PM, TN}, _} when PK !== none ->
+                            NextT = typed_field_static_type(RecT, PK),
+                            case prop_of(PM, {type, TN}, PK) of
+                                #{kind := computed, getter_fun := GF} ->
+                                    after_it(["'~prop_opt_computed'(fun ", remote_prop(PM, GF), "/1, ", Value, ")"], sugar, NextT, T1, use(prop_opt_computed, S));
+                                #{kind := stored, has_getter := true, getter_fun := GF} ->
+                                    after_it(["'~prop_opt_stored'(", Key, ", fun ", remote_prop(PM, GF), "/1, ", Value, ")"], sugar, NextT, T1, use(prop_opt_stored, S));
+                                _ ->
+                                    after_it(["'~get'(", Key, ", ", Value, ")"], sugar, NextT, T1, use(get, S))
+                            end;
+                        _ ->
+                            after_it(["'~get'(", Key, ", ", Value, ")"], sugar, IsJson ? json : any, T1, use(get, S))
+                    end
             end;
         [{'?', _} = Q, {'?', _}, {var, _, X} | _] when Params !== [] ->
             X in Params ? {Code, Es, S} : default(Kind, Value, place(Q), tl(tl(T)), S);
@@ -6368,9 +7230,10 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
             case RecT of
                 {record, RecName} ->
                     Hash = ["#", atom(RecName)],
-                    case changes(Inside) of
+                    HasRecProps = map_size(props_of(self, {record, RecName})) > 0,
+                    case HasRecProps orelse changes(Inside) of
                         true ->
-                            {Code1, S1} = change(Value, Hash, G, S),
+                            {Code1, S1} = HasRecProps ? change_typed(Value, Hash, G, {record, RecName}, S) : change(Value, Hash, G, S),
                             after_it(Code1, sugar, {record, RecName}, T1, S1);
                         false ->
                             {Fields, S1} = group(G, S),
@@ -6401,10 +7264,29 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
                     IsJsonMap = IsJson andalso skip(Name) === [],
                     Inside1 = IsJsonMap ? rewrite_json_map_update(Inside) : Inside,
                     G1 = {group, Open, Inside1, Close},
-                    NextT = IsJsonMap ? json : any,
-                    case changes(Inside1) of
-                        true -> {Code1, S1} = change(Value, skip(Name) === [] ? "#" : [text(H), [text(E) || E <- Name]], G1, S), after_it(Code1, sugar, NextT, T2, S1);
-                        false -> {Fields, T3, S1} = record([H | Name] ++ [G1 | T2], S), after_it([Whole, Fields], plain, NextT, T3, S1)
+                    RecUpdateT = case {skip(Name), RecT} of
+                        {[{atom, _, RName}], _} ->
+                            map_size(props_of(self, {record, RName})) > 0 ? {record, RName} : none;
+                        {[], {typed_map, _, _} = TM} -> TM;
+                        _ -> none
+                    end,
+                    NextT = case {IsJsonMap, RecUpdateT, skip(Name)} of
+                        {true, _, _} -> json;
+                        {_, {typed_map, _, _} = TM1, _} -> TM1;
+                        {_, {record, RName1}, _} -> {record, RName1};
+                        {_, _, [{atom, _, RName2}]} -> {record, RName2};
+                        _ -> any
+                    end,
+                    Hash = skip(Name) === [] ? "#" : [text(H), [text(E) || E <- Name]],
+                    case RecUpdateT !== none of
+                        true ->
+                            {Code1, S1} = change_typed(Value, Hash, G1, RecUpdateT, S),
+                            after_it(Code1, sugar, NextT, T2, S1);
+                        false ->
+                            case changes(Inside1) of
+                                true -> {Code1, S1} = change(Value, Hash, G1, S), after_it(Code1, sugar, NextT, T2, S1);
+                                false -> {Fields, T3, S1} = record([H | Name] ++ [G1 | T2], S), after_it([Whole, Fields], plain, NextT, T3, S1)
+                            end
                     end;
                 _ -> {Fields, T3, S1} = record(T, S), after_it([Whole, Fields], plain, any, T3, S1)
             end;
@@ -6437,9 +7319,28 @@ index_expr(Inside, At, S) ->
     {IdxCode, S1} = walk(Inside, false, [], S#{expect => any}),
     {IdxCode, S1#{expect => Expect}}.
 
+-spec index_code_typed(strict | optional, static_type(), [element()], code(), code(), state()) -> {code(), state()}.
+index_code_typed(Mode, {typed_map, PM, TN}, Inside, Idx, Value, S) ->
+    PK = case strip(Inside) of [KTok] -> elem_prop_key(KTok); _ -> none end,
+    case PK !== none andalso prop_of(PM, {type, TN}, PK) of
+        #{kind := computed, getter_fun := GF} ->
+            case Mode of
+                strict -> {[remote_prop(PM, GF), "(", Value, ")"], S};
+                optional -> {["'~prop_opt_computed'(fun ", remote_prop(PM, GF), "/1, ", Value, ")"], use(prop_opt_computed, S)}
+            end;
+        #{kind := stored, has_getter := true, getter_fun := GF} ->
+            case Mode of
+                strict -> {[remote_prop(PM, GF), "(map_get(", Idx, ", ", Value, "))"], S};
+                optional -> {["'~prop_opt_stored'(", Idx, ", fun ", remote_prop(PM, GF), "/1, ", Value, ")"], use(prop_opt_stored, S)}
+            end;
+        _ -> index_code(Mode, map, Idx, Value, S)
+    end;
+index_code_typed(Mode, RecT, _, Idx, Value, S) -> index_code(Mode, RecT, Idx, Value, S).
+
 -spec index_code(strict | optional, static_type(), code(), code(), state()) -> {code(), state()}.
 index_code(strict, map, Idx, Value, S) -> {["map_get(", Idx, ", ", Value, ")"], S};
 index_code(strict, {map, _}, Idx, Value, S) -> {["map_get(", Idx, ", ", Value, ")"], S};
+index_code(strict, {typed_map, _, _}, Idx, Value, S) -> {["map_get(", Idx, ", ", Value, ")"], S};
 index_code(strict, list, Idx, Value, S) -> {["lists:nth(", Idx, ", ", Value, ")"], S};
 index_code(strict, {list, _}, Idx, Value, S) -> {["lists:nth(", Idx, ", ", Value, ")"], S};
 index_code(strict, tuple, Idx, Value, S) -> {["element(", Idx, ", ", Value, ")"], S};
@@ -6449,6 +7350,7 @@ index_code(strict, string, Idx, Value, S) -> {["binary:at(", Value, ", ", Idx, "
 index_code(strict, _, Idx, Value, S) -> {["'~at'(", Idx, ", ", Value, ")"], use(at, S)};
 index_code(optional, map, Idx, Value, S) -> {["maps:get(", Idx, ", ", Value, ", undefined)"], S};
 index_code(optional, {map, _}, Idx, Value, S) -> {["maps:get(", Idx, ", ", Value, ", undefined)"], S};
+index_code(optional, {typed_map, _, _}, Idx, Value, S) -> {["maps:get(", Idx, ", ", Value, ", undefined)"], S};
 index_code(optional, _, Idx, Value, S) -> {["'~at_opt'(", Idx, ", ", Value, ")"], use(at_opt, S)}.
 
 -spec index_return_type(static_type(), [element()]) -> static_type().
@@ -6456,6 +7358,11 @@ index_return_type(json, _) -> json;
 index_return_type({list, ElemT}, _) -> ElemT;
 index_return_type(binary, _) -> integer;
 index_return_type(string, _) -> integer;
+index_return_type({typed_map, _, _} = TM, Inside) ->
+    case strip(Inside) of
+        [KTok] -> case elem_prop_key(KTok) of none -> any; PK -> typed_field_static_type(TM, PK) end;
+        _ -> any
+    end;
 index_return_type({map, Fields}, Inside) ->
     case strip(Inside) of
         [{atom, _, A}] -> maps:get(A, Fields, any);
@@ -6603,6 +7510,173 @@ change_field(F, Map, Hash, S) ->
             {Code, S2} = inside(V1.reverse(), S1),
             {[[text(E) || E <- Space], K, sign(Hash), value_of(K, Map, Hash), " ", atom_to_list(Sign), " (", Code, ")", [text(E) || E <- End.reverse()]], S2};
         _ -> inside(F, S)
+    end.
+
+-spec change_typed(Value :: code(), Hash :: code(), element(), {typed_map, module() | self, atom()} | {record, atom()}, state()) -> {code(), state()}.
+change_typed(Value, Hash, G, RecT, S) ->
+    Text = str(Value),
+    case re:run(Text, "^[A-Z_][A-Za-z0-9_@]*\\s*$", [{capture, none}]) of
+        match -> change_typed_body(string:trim(Text), Value, Hash, G, RecT, S);
+        nomatch ->
+            {V, S1} = variable(S),
+            {Code, S2} = change_typed_body(V, V, Hash, G, RecT, S1),
+            S.define ? {["(fun(", V, ") -> ", Code, " end)(", Value, ")"], S2} : {["case ", Value, " of ", V, " -> ", Code, " end"], S2}
+    end.
+
+-spec change_typed_body(Map :: code(), Whole :: code(), Hash :: code(), element(), {typed_map, module() | self, atom()} | {record, atom()}, state()) -> {code(), state()}.
+change_typed_body(Map, Whole, Hash, {group, Open, Inside, Close}, RecT, S) ->
+    Fields = together(commas(Inside, []), []),
+    once_each(Fields),
+    {Code, S1} = lists:mapfoldl((F, Acc) -> change_typed_field(F, Map, Hash, RecT, Acc), S, Fields),
+    Updated = [Whole, Hash, text(Open), lists:join(",", Code), text(Close)],
+    %% If the compound map type has a top-level where predicate, validate atomically after update.
+    case RecT of
+        {typed_map, M, TN} ->
+            ShapeT = {named, M, TN, []},
+            case meaning(ShapeT) of
+                {_, Pred} when Pred !== none ->
+                    {RV, S2} = variable(S1),
+                    {PV, S3} = variable(S2),
+                    {WV, S4} = variable(S3),
+                    CheckCode = ["case ", Updated, " of ", RV, " -> case ", function_name(type, ShapeT), "(", RV, ") of true -> ", RV, "; {", PV, ", ", WV, "} -> error({badtype, ", WV, "#{path => ", PV, "}}) end end"],
+                    {CheckCode, use({type, ShapeT}, S4)};
+                _ -> {Updated, S1}
+            end;
+        _ -> {Updated, S1}
+    end.
+
+-spec lookup_prop_info({typed_map, module() | self, atom()} | {record, atom()}, atom() | binary()) -> none | {module() | self, map()}.
+lookup_prop_info({typed_map, M, TN}, Key) ->
+    case prop_of(M, {type, TN}, Key) of
+        none -> none;
+        Info -> {M, Info}
+    end;
+lookup_prop_info({record, RN}, Key) when is_atom(Key) ->
+    case prop_of(self, {record, RN}, Key) of
+        none -> none;
+        Info -> {self, Info}
+    end;
+lookup_prop_info(_, _) -> none.
+
+-spec field_op_code([element()], code()) -> code().
+field_op_code(F, Hash) ->
+    case lists:splitwith(E -> element(1, E) not in ['=>', ':=', '='], F) of
+        {_, [{Op, _} | _]} -> [" ", atom_to_list(Op), " "];
+        _ -> sign(Hash)
+    end.
+
+-spec change_typed_field([element()] | {element(), [[element()]]}, Map :: code(), Hash :: code(), {typed_map, module() | self, atom()} | {record, atom()}, state()) -> {code(), state()}.
+change_typed_field({K, Fields}, Map, Hash, RecT, S) ->
+    {Space, _} = lists:splitwith(fun is_space/1, hd(Fields)),
+    KCode = key(K),
+    PK = elem_prop_key(K),
+    case PK !== none andalso lookup_prop_info(RecT, PK) of
+        {_, #{kind := computed}} ->
+            fail(place(K), "cannot assign to read-only computed property ~ts", [prop_key_str(PK)]);
+        PropMatch ->
+            SubT = PK !== none ? typed_field_static_type(RecT, PK) : any,
+            Open = {'{', element(2, token('{', place(K)))},
+            Inside = lists:append(lists:join([token(',', place(K))], [skip(hd(Fields)) | tl(Fields)])),
+            SubGroup = {group, Open, Inside, token('}', place(K))},
+            OldSub = value_of(KCode, Map, Hash),
+            {NewSub, S1} = case SubT of
+                {typed_map, _, _} -> change_typed(OldSub, "#", SubGroup, SubT, S);
+                {record, RN} -> change_typed(OldSub, ["#", atom(RN)], SubGroup, SubT, S);
+                _ -> change(OldSub, ["(", OldSub, ")"], "#", SubGroup, S)
+            end,
+            FinalSub = case PropMatch of
+                {PM, #{has_setter := true, setter_fun := SF}} ->
+                    [remote_prop(PM, SF), "(", OldSub, ", ", NewSub, ")"];
+                _ -> NewSub
+            end,
+            {[[text(E) || E <- Space], KCode, sign(Hash), FinalSub], S1}
+    end;
+change_typed_field(F, Map, Hash, RecT, S) ->
+    case field(F) of
+        {Key, [Sign], V} ->
+            {Space, _} = lists:splitwith(fun is_space/1, Key),
+            Key1 = strip(Key),
+            Key1 !== [] andalso skip(V) !== [] orelse fail(place(hd(F)), "Key ~ts= Value has no ~ts", [Sign, Key1 === [] ? "key" : "value"]),
+            IsRawKey = case Key1 of [{raw, _}] -> true; _ -> false end,
+            IsRawKey orelse is_pure(Key1, S) orelse fail(place(hd(Key1)), "the key of ~ts= is read and written: put it in a variable first", [Sign]),
+            PK = case Key1 of [KTok] -> elem_prop_key(KTok); _ -> none end,
+            PropMatch = PK !== none ? lookup_prop_info(RecT, PK) : none,
+            case PropMatch of
+                {_, #{kind := computed}} ->
+                    fail(place(hd(Key1)), "cannot assign to read-only computed property ~ts", [prop_key_str(PK)]);
+                _ ->
+                    {K, S1} = inside(Key1, S),
+                    {End, V1} = lists:splitwith(fun is_space/1, V.reverse()),
+                    {Code, S2} = inside(V1.reverse(), S1),
+                    OldRaw = value_of(K, Map, Hash),
+                    OldLogical = case PropMatch of
+                        {PM0, #{has_getter := true, getter_fun := GF}} -> [remote_prop(PM0, GF), "(", OldRaw, ")"];
+                        _ -> OldRaw
+                    end,
+                    Candidate = [OldLogical, " ", atom_to_list(Sign), " (", Code, ")"],
+                    FinalVal = case PropMatch of
+                        {PM1, #{has_setter := true, setter_fun := SF}} ->
+                            [remote_prop(PM1, SF), "(", OldRaw, ", ", Candidate, ")"];
+                        _ -> Candidate
+                    end,
+                    {[[text(E) || E <- Space], K, sign(Hash), FinalVal, [text(E) || E <- End.reverse()]], S2}
+            end;
+        {Key, [], V} ->
+            {Space, _} = lists:splitwith(fun is_space/1, Key),
+            Key1 = strip(Key),
+            PK = case Key1 of [KTok] -> elem_prop_key(KTok); _ -> none end,
+            PropMatch = PK !== none ? lookup_prop_info(RecT, PK) : none,
+            case PropMatch of
+                {_, #{kind := computed}} ->
+                    fail(place(hd(Key1)), "cannot assign to read-only computed property ~ts", [prop_key_str(PK)]);
+                {PM, #{has_setter := true, setter_fun := SF}} ->
+                    {K, S1} = inside(Key1, S),
+                    {End, V1} = lists:splitwith(fun is_space/1, V.reverse()),
+                    {Code, S2} = inside(V1.reverse(), S1),
+                    OpCode = field_op_code(F, Hash),
+                    OldRaw = case Hash of
+                        "#" -> ["maps:get(", K, ", ", Map, ", undefined)"];
+                        _ -> value_of(K, Map, Hash)
+                    end,
+                    FinalVal = [remote_prop(PM, SF), "(", OldRaw, ", ", Code, ")"],
+                    {[[text(E) || E <- Space], K, OpCode, FinalVal, [text(E) || E <- End.reverse()]], S2};
+                _ ->
+                    %% Check if this field has a refined type (even without setter) in a typed map
+                    case {RecT, PK} of
+                        {{typed_map, PM, TN}, _} when PK !== none ->
+                            case typed_field_shape(PM, TN, PK) of
+                                {ok, FieldShape} ->
+                                    case is_refined(FieldShape) of
+                                        true ->
+                                            {K, S1} = inside(Key1, S),
+                                            {End, V1} = lists:splitwith(fun is_space/1, V.reverse()),
+                                            {Code, S2} = inside(V1.reverse(), S1),
+                                            OpCode = field_op_code(F, Hash),
+                                            {RV, S3} = variable(S2),
+                                            {PV, S4} = variable(S3),
+                                            {WV, S5} = variable(S4),
+                                            KeyLit = io_lib:format("~0tp", [PK]),
+                                            CheckedVal = ["case ", Code, " of ", RV, " -> case ", function_name(type, FieldShape), "(", RV, ") of true -> ", RV, "; {", PV, ", ", WV, "} -> error({badtype, ", WV, "#{path => [", KeyLit, " | ", PV, "]}}) end end"],
+                                            {[[text(E) || E <- Space], K, OpCode, CheckedVal, [text(E) || E <- End.reverse()]], use({type, FieldShape}, S5)};
+                                        false -> inside(F, S)
+                                    end;
+                                none -> inside(F, S)
+                            end;
+                        _ -> inside(F, S)
+                    end
+            end;
+        none -> inside(F, S)
+    end.
+
+-spec typed_field_shape(module() | self, atom(), atom() | binary()) -> none | {ok, shape()}.
+typed_field_shape(M, TN, Key) ->
+    case real({named, M, TN, []}) of
+        {map, Ps} ->
+            case [VT || {_, {value, K}, VT} <- Ps, K =:= Key] of
+                [VT | _] -> {ok, VT};
+                [] -> none
+            end;
+        _ -> none
     end.
 
 %% -------------------------------------------------------------------
@@ -8174,8 +9248,36 @@ helpers(Used) ->
         All -> [quiet(All), All]
     end.
 
+-spec prop_setter_function({type | record, atom()}, atom() | binary()) -> {code(), Needs :: [term()]}.
+prop_setter_function(Owner, Key) ->
+    #{field_type := FT, setter_fun := SF, setter_raw_fun := SRF} = prop_of(self, Owner, Key),
+    FieldShape = shape(FT, {self, #{}}),
+    KeyLit = io_lib:format("~0tp", [Key]),
+    RawCall = ["R = try ", atom(SRF), "(Old, New)\n"
+        "        catch error:function_clause ->\n"
+        "            error({badtype, #{type => ", described(FieldShape), ", value => New, path => [", KeyLit, "], hook => setter, reason => setter_rejected}})\n"
+        "        end"],
+    case FieldShape of
+        any ->
+            {[atom(SF), "(Old, New) ->\n    ", RawCall, ",\n    R.\n"], []};
+        _ ->
+            {[atom(SF), "(Old, New) ->\n    ", RawCall, ",\n    case ", function_name(type, FieldShape), "(R) of\n"
+                "        true -> R;\n"
+                "        {P, W} -> error({badtype, W#{path => [", KeyLit, " | P], hook => setter}})\n"
+                "    end.\n"], [{type, FieldShape}]}
+    end.
+
+-spec base_without_where(shape()) -> shape().
+base_without_where({named, _, _, _} = T) ->
+    case meaning(T) of
+        {_, none} -> T;
+        {Base, _} -> base_without_where(Base)
+    end;
+base_without_where(T) -> T.
+
 -spec is_type_function(term()) -> boolean().
 is_type_function({K, _}) -> K in [is, type, as, to];
+is_type_function({prop_setter, _, _}) -> true;
 is_type_function(_) -> false.
 
 %% They take every type: that a module uses one with lists only is not something for Dialyzer to tell.
@@ -8237,6 +9339,29 @@ helper(converted) ->
     "        {R} -> case Is(R) of true -> {ok, R}; W -> W end;\n"
     "        W -> {[], W}\n"
     "    catch error:Why -> {[], Wrong#{reason => Why}} end.\n";
+helper(prop_opt_computed) ->
+    "'~prop_opt_computed'(_, undefined) -> undefined;\n"
+    "'~prop_opt_computed'(_, null) -> undefined;\n"
+    "'~prop_opt_computed'(F, V) -> F(V).\n";
+helper(prop_opt_stored) ->
+    "'~prop_opt_stored'(_, _, undefined) -> undefined;\n"
+    "'~prop_opt_stored'(_, _, null) -> undefined;\n"
+    "'~prop_opt_stored'(K, F, M) when is_map(M) ->\n"
+    "    case maps:find(K, M) of\n"
+    "        {ok, Val} -> F(Val);\n"
+    "        error -> undefined\n"
+    "    end;\n"
+    "'~prop_opt_stored'(_, _, _) -> undefined.\n";
+helper(prop_apply) ->
+    "'~prop_apply'(F, Old, Val, Key) ->\n"
+    "    try {ok, F(Old, Val)}\n"
+    "    catch\n"
+    "        error:{badtype, #{path := P} = W} ->\n"
+    "            P1 = case P of [Key | Rest] -> Rest; _ -> P end,\n"
+    "            {P1, maps:remove(path, W)};\n"
+    "        error:{badtype, W} -> {[], W};\n"
+    "        error:Why -> {[], #{reason => Why, value => Val, hook => setter}}\n"
+    "    end.\n";
 helper(fields) ->
     "'~fields'([{K, Text, How, To, Type} | T] = L, V, M) ->\n"
     "    case V of\n"
@@ -8245,7 +9370,7 @@ helper(fields) ->
     "        _ when How =:= may -> '~fields'(T, V, M);\n"
     "        _ ->\n"
     "            case How of\n"
-    "                {default, D} -> case To(D) of {ok, D} -> '~fields'(T, V, M#{K => D}); _ -> {[K], #{type => Type, missing => true}} end;\n"
+    "                {default, D} -> case To(D) of {ok, D1} -> '~fields'(T, V, M#{K => D1}); _ -> {[K], #{type => Type, missing => true}} end;\n"
     "                must -> {[K], #{type => Type, missing => true}}\n"
     "            end\n"
     "    end;\n"

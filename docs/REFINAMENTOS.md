@@ -262,6 +262,10 @@ Quem muda um tipo deve recompilar os módulos que o usam, como com um `.hrl`.
 | Sem uma marca de "já conferido" no binário | Era a ideia inicial. Com a conferência na VM a 0,4 ns por byte, não compensa |
 | Chave a mais em um mapa não é do tipo | É o sentido do Erlang e do Dialyzer |
 
+## Veja também
+
+- [Kylix Typed Properties (`docs/PROPERTIES.md`)](PROPERTIES.md): `getter/1`, `setter/2` e propriedades calculadas (`::`) em mapas e records integradas ao pipeline de `as` e `where`.
+
 ## O que ainda não existe
 
-Parâmetros que são valores (`fixed_binary(32)`), funções comuns no predicado e provas entre expressões, como `(Id + 1) band 16#FFFF` caber em `u16()`.
+Funções comuns no predicado `where` e provas entre expressões, como `(Id + 1) band 16#FFFF` caber em `u16()`.

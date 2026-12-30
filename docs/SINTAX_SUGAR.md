@@ -757,3 +757,7 @@ As medidas de uma chamada incluem 5 ns do próprio laço de teste, nos dois. Com
 | `L[1:5]` | Listas começam em 1 e binários em 0. Use `take`, `drop` e `slice` |
 | `with`, e funções sem `()` | Escondem de onde vem um campo, e que há código sendo executado |
 | `pub` | O `-export` no começo do módulo mostra tudo que ele oferece |
+
+## Veja também
+
+- [Kylix Typed Properties (`docs/PROPERTIES.md`)](PROPERTIES.md): `getter/1`, `setter/2` e propriedades calculadas (`::`) em mapas e records nativos.
