@@ -440,6 +440,7 @@ mod memory {
                         let others = OTHERS.min(n / 5 * 2);
                         let n = ((n - others) / PAGE).min(parts).max(LEAST);
                         self.target = n * PAGE + others;
+                        self.others = others;
                         (n, n.min(FIRST))
                     }
                     // The system would not refuse: it would end processes, of anybody, to have the memory.
@@ -1417,10 +1418,32 @@ mod memory {
             if !attr.is_null() && posix_spawnattr_getflags(attr, &mut flags) == 0 { posix_spawnattr_setflags(attr, flags | 0x80); }
             attr
         }
+        #[no_mangle]
+        unsafe extern "C" fn preadv64v2(fd: c_int, v: *const Part, n: c_int, at: i64, flags: c_int) -> isize {
+            static REAL: AtomicUsize = AtomicUsize::new(0);
+            let mut real = REAL.load(Relaxed);
+            if real == 0 {
+                real = dlsym(-1isize as *mut c_void, c"preadv64v2".as_ptr()) as usize;
+                REAL.store(real, Relaxed);
+            }
+            let real: unsafe extern "C" fn(c_int, *const Part, c_int, i64, c_int) -> isize = std::mem::transmute(real);
+            loop {
+                let faults = ready(|touch| {
+                    touch(v.cast(), n as usize * std::mem::size_of::<Part>());
+                    parts(v, n, touch);
+                });
+                let count = parts(v, n, &|_, _| ());
+                let mut first = if n > 0 { *v } else { Part { base: null(), len: 0 } };
+                let (iov, count) = if n > 0 && some(first.len) < first.len {
+                    first.len = some(first.len);
+                    (&first as *const Part, 1)
+                } else { (v, count) };
+                if FAULTS.load(Relaxed) == faults { return real(fd, iov, count, at, flags); }
+            }
+        }
         calls! {
             fn read(fd: c_int, b: B, n: usize) -> isize { |t| t(b, some(n)); fd, b, some(n) }
             fn write(fd: c_int, b: B, n: usize) -> isize { |t| t(b, some(n)); fd, b, some(n) }
-            fn preadv64v2(fd: c_int, v: *const Part, n: c_int, at: i64, flags: c_int) -> isize { |t| { t(v.cast(), n as usize * 16); parts(v, n, t); }; fd, if n > 0 && some((*v).len) < (*v).len { &Part { base: (*v).base, len: some((*v).len) } } else { v }, parts(v, n, &|_, _| ()), at, flags }
             fn pread64(fd: c_int, b: B, n: usize, at: i64) -> isize { |t| t(b, some(n)); fd, b, some(n), at }
             fn pwrite64(fd: c_int, b: B, n: usize, at: i64) -> isize { |t| t(b, some(n)); fd, b, some(n), at }
             fn recv(fd: c_int, b: B, n: usize, flags: c_int) -> isize { |t| t(b, some(n)); fd, b, some(n), flags }

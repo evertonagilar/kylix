@@ -10,5 +10,12 @@ ola(P) get "/" ->
 filtra(L) -> [from X in L where X !== 0 select X].
 %             ^^^^ keyword.control.kylix
 %                                 ^^^ keyword.operator.kylix
+ordena(L) -> [from X in L order by X desc select X].
+%                         ^^^^^ keyword.control.kylix
+%                               ^^ keyword.control.kylix
+%                                   ^^^^ keyword.control.kylix
+opcional(P) -> P?.nome ?? "sem nome".
+%               ^^ keyword.operator.kylix
+%                      ^^ keyword.operator.kylix
 % defer ??
 % ^^^^^ comment.line.percentage.erlang

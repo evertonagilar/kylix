@@ -25,8 +25,7 @@ build_erts() ->
     [begin
         {ok,M} = kylix_beam:compile_file(erts_source(M), Opts),
         Beam = Dir ++ "/" ++ atom_to_list(M) ++ ".beam",
-        {ok,Bin} = file:read_file(Beam),
-        filename:extension(erts_source(M)) =:= ".S" orelse (ok = file:write_file(Beam, with_specs(erts_source(M), Bin, Opts)))
+        filename:extension(erts_source(M)) =:= ".S" orelse assert_kspc(Beam)
      end || M <- erlang:pre_loaded()],
     [{ok,M} = kylix_beam:compile_file("erl/" ++ atom_to_list(M) ++ ".erl", Opts) || M <- [kylix_boot,kylix_helper]],
     {ok,_} = file:copy(code:lib_dir(erts) ++ "/ebin/erts.app", Dir ++ "/erts.app").
@@ -34,6 +33,12 @@ build_erts() ->
 erts_source(M) ->
     Base = filename:join([code:lib_dir(erts), "src", atom_to_list(M)]),
     hd([F || E <- [".S",".erl"], F <- [Base ++ E], filelib:is_regular(F)]).
+
+assert_kspc(Beam) ->
+    {ok,{_,[{"KSpc",Data}]}} = beam_lib:chunks(Beam, ["KSpc"]),
+    [{attribute,0,kylix_interface,{false,Hash}} | _] = binary_to_term(Data),
+    true = is_binary(Hash),
+    ok.
 
 %% The rest of an installation: boot files, version files and Kylix as the compiler.
 build_tree() ->
@@ -129,23 +134,12 @@ build_app(App) ->
             true -> ok;
             false -> error({exports,M,{missing,Expected--Actual},{extra,Actual--Expected}})
         end,
-        ok = file:write_file(Ebin ++ "/" ++ atom_to_list(M) ++ ".beam", with_specs(F, Bin, Opts)),
+        {ok, {M, [{"KSpc", KSpcBin}]}} = beam_lib:chunks(Bin, ["KSpc"]),
+        [{attribute, 0, kylix_interface, {false, Hash}} | _] = binary_to_term(KSpcBin),
+        true = is_binary(Hash),
+        ok = file:write_file(Ebin ++ "/" ++ atom_to_list(M) ++ ".beam", Bin),
         {M,App,Expected}
     end || F <- Src].
-
-%% The types that a module declares go in a chunk of its own, for the compiler to check the calls (kylix_mid).
-with_specs(F, Bin, Opts) ->
-    {ok,Forms} = epp:parse_file(F, [{includes,[D || {i,D} <- Opts]}, {macros,[{K,V} || {d,K,V} <- Opts]}]),
-    {ok,{M,[{exports,Exports}]}} = beam_lib:chunks(Bin, [exports]),
-    Keep = [erl_parse:map_anno(fun(_) -> 0 end, A) || {attribute,_,Kind,Value}=A <- Forms, keep(Kind, Value, M, Exports)],
-    {ok,M,Chunks} = beam_lib:all_chunks(Bin),
-    {ok,New} = beam_lib:build_module([{"KSpc",term_to_binary(Keep, [compressed,deterministic])} | Chunks]),
-    New.
-
-keep(export_type, _, _, _) -> true;
-keep(spec, {{F,A},_}, _, Exports) -> lists:member({F,A}, Exports);
-keep(spec, {{M,F,A},_}, M, Exports) -> lists:member({F,A}, Exports);
-keep(Kind, _, _, _) -> lists:member(Kind, [type,opaque,nominal,record,kylix_type]).
 
 %% OTP's compile module with Kylix in the place of the passes that generate code. It goes on
 %% using the original ones to list their results, as in erlc -S.

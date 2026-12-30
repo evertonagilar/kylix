@@ -86,9 +86,21 @@ compile_file(File, Opts) ->
         ".S" -> assemble_file(FilePath, Opts);
         _ ->
             case kylix_front:parse_file(FilePath, Opts) of
-                {ok, ModAST} -> compile_ast(ModAST, Opts);
+                {ok, ModAST} ->
+                    case filename:extension(FilePath) of
+                        ".erl" -> compile_erl_file(ModAST, FilePath, Opts);
+                        [$., $e, $r, $l] -> compile_erl_file(ModAST, FilePath, Opts);
+                        _ -> compile_ast(ModAST, Opts)
+                    end;
                 Err -> Err
             end
+    end.
+
+-spec compile_erl_file(kylix_front:module_ast(), file:filename(), opts()) -> compiled().
+compile_erl_file(ModAST, File, Opts) ->
+    case epp:parse_file(File, epp_opts(Opts)) of
+        {ok, Forms} -> compile_ast(ModAST, with_kspc_opts(Forms, Opts));
+        {error, Reason} -> {error, {parse_kspc, File, Reason}}
     end.
 
 %% BEAM assembly, as in erlc +from_asm.
@@ -133,23 +145,61 @@ erl_file(File, Opts0) ->
     Opts = normalize_opts(Opts0),
     FilePath = resolve_erl_file(File),
     Res = compile_file(FilePath, Opts),
-    format_compile_res(Res, FilePath, Opts).
+    format_compile_res(Res, unicode:characters_to_list(FilePath), Opts).
 
 -spec erl_forms([tuple()], term()) -> otp_result().
 erl_forms(AbsForms, Opts0) ->
     Opts = [binary | normalize_opts(Opts0)],
     Res = compile_forms(AbsForms, Opts),
-    format_compile_res(Res, "nofile", Opts).
+    format_compile_res(Res, [$n, $o, $f, $i, $l, $e], Opts).
 
 %% The code generator behind OTP's own compile module, which has done the rest:
 %% options, preprocessor, parse transforms, lint and the additional chunks.
 -spec erl_module([tuple()], Chunks :: [{binary(), binary()}], CompileInfo :: [term()], opts()) -> {ok, binary() | asm_module()} | {error, Reason :: term()}.
 erl_module(Forms, Chunks, CompileInfo, Opts0) ->
-    Opts = [binary, {kylix_chunks, Chunks, CompileInfo} | [O || O <- Opts0, not is_tuple(O) orelse element(1, O) !== parse_transform]],
+    AllChunks = with_kspc_chunks(Forms, Chunks),
+    Opts = [binary, {kylix_chunks, AllChunks, CompileInfo} | [O || O <- Opts0, not is_tuple(O) orelse element(1, O) !== parse_transform]],
     case compile_forms(Forms, Opts) of
         {ok, _, Bin} -> {ok, Bin};
         {error, _} = Err -> Err
     end.
+
+-spec epp_opts(opts()) -> [term()].
+epp_opts(Opts) ->
+    Includes = [Dir || {i, Dir} <- Opts],
+    Macros = [{Name, Value} || {d, Name, Value} <- Opts] ++ [Name || {d, Name} <- Opts],
+    [{includes, Includes}, {macros, Macros}].
+
+-spec with_kspc_chunks([tuple()], [{binary() | erlang:string(), binary()}]) -> [{binary(), binary()}].
+with_kspc_chunks(Forms, Chunks) ->
+    Chunk = {<<"KSpc">>, term_to_binary(kspc(Forms), [compressed, deterministic])},
+    [Chunk | [C || {Id, _} = C <- Chunks, Id !== <<"KSpc">>, Id !== "KSpc"]].
+
+-spec with_kspc_opts([tuple()], opts()) -> opts().
+with_kspc_opts(Forms, Opts) ->
+    Chunk = {<<"KSpc">>, term_to_binary(kspc(Forms), [compressed, deterministic])},
+    case lists:keyfind(kylix_chunks, 1, Opts) of
+        {kylix_chunks, Chunks, CompileInfo} ->
+            [{kylix_chunks, [Chunk | [C || {Id, _} = C <- Chunks, Id !== <<"KSpc">>, Id !== "KSpc"]], CompileInfo} |
+                lists:keydelete(kylix_chunks, 1, Opts)];
+        false -> [{kylix_chunks, [Chunk], []} | Opts]
+    end.
+
+-spec kspc([tuple()]) -> [tuple()].
+kspc(Forms) ->
+    Exports = lists:append([FAs || {attribute, _, export, FAs} <- Forms]),
+    Kept = [erl_parse:map_anno(fun(_) -> 0 end, Form) || {attribute, _, Kind, Value} = Form <- Forms, kspc_keep(Kind, Value, Exports)],
+    IsKs = lists:any(fun
+        ({attribute, _, file, {File, _}}) when is_list(File) -> lists:suffix([$., $k, $s], File);
+        (_) -> false
+    end, Forms),
+    Hash = erlang:md5(term_to_binary({Exports, Kept}, [deterministic])),
+    [{attribute, 0, kylix_interface, {IsKs, Hash}} | Kept].
+
+-spec kspc_keep(atom(), term(), [fa()]) -> boolean().
+kspc_keep(export_type, _, _) -> true;
+kspc_keep(spec, {{F, A}, _}, Exports) -> {F, A} in Exports;
+kspc_keep(Kind, _, _) -> Kind in [type, opaque, nominal, record, kylix_type, type_helper].
 
 %% What the official compiler finds after erl_lint, with its own passes, and what the types say. Nobody pays for it
 %% when the warnings are not wanted, as when a program compiles something while it runs.

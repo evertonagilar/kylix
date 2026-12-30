@@ -82,6 +82,10 @@ flowchart TB
 
 **Compatibilidade com Erlang/OTP.** A VM Kylix executa bytecode BEAM, inclusive módulos compilados pelo `erlc` oficial. Assim, você pode combinar arquivos `.ks` e `.erl` no mesmo projeto e aproveitar bibliotecas e supervisores do ecossistema OTP. Confira os [limites de compatibilidade](docs/USO.md#limites-conhecidos) e a [arquitetura interna](docs/ARQUITETURA.md).
 
+## Limites atuais
+
+A VM roda em um núcleo e tem como alvo Linux x86-64. Alguns recursos, como `crypto`, TLS e `zstd`, dependem de bibliotecas do sistema; consulte os [limites conhecidos](docs/USO.md#limites-conhecidos) antes de escolher o ambiente de destino.
+
 ## Feito com o Kylix
 
 - [Kaptain](https://github.com/evertonagilar/kaptain) executa clusters locais com [kcri](https://github.com/evertonagilar/kcri) e [kcni](https://github.com/evertonagilar/kcni). O [KCenter](https://github.com/evertonagilar/kcenter) acompanha vários clusters em uma tela.

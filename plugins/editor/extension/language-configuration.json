@@ -23,18 +23,11 @@
     [ "\"", "\"" ]
   ],
   "indentationRules": {
-    // Indent if a line ends brackets, "->" or most keywords. Also if prefixed
-    // with "||". This should work with most formatting models.
-    // The ((?!%).)* is to ensure this doesn't match inside comments.
-    "increaseIndentPattern": "^((?!%).)*([{([]|->|after|begin|case|catch|fun|if|of|try|when|maybe|else|(\\|\\|.*))\\s*$",
-    // Dedent after brackets, end or lone "->". The latter happens in a spec
-    // with indented types, typically after "when". Only do this if it's _only_
-    // preceded by whitespace.
-    "decreaseIndentPattern": "^\\s*([)}\\]]|end|else|->\\s*$)",
-    // Indent if after an incomplete map association operator, list
-    // comprehension and type specifier. But only once, then return to the
-    // previous indent.
-    "indentNextLinePattern": "^((?!%).)*(::|=>|:=|<-)\\s*$"
+    // Keep multiline Kylix queries and Erlang-style clauses aligned.
+    "increaseIndentPattern": "^((?!%).)*(?:\\{|\\[|\\(|->|\\b(?:after|begin|case|catch|fun|if|of|try|when|maybe|safecall)\\b)\\s*(?:%.*)?$|^((?!%).)*\\|\\|.*$",
+    "decreaseIndentPattern": "^\\s*(?:[)}\\]]|(?:end|else)\\b)\\s*[.,;]?\\s*(?:%.*)?$|^\\s*->\\s*(?:%.*)?$",
+    // Continue an incomplete type, map association, generator or query source.
+    "indentNextLinePattern": "^((?!%).)*(?:::|=>|:=|<-|\\bin\\b|\\b(?:from|where|select|on|having)\\b|\\b(?:order|group)\\s+by\\b)\\s*(?:%.*)?$"
   },
   "onEnterRules": [
     {
