@@ -10,8 +10,8 @@ Um **plano** é uma lista de chamadas ao kernel, que um processo novo faz antes 
 P = kylix_plan:open([
     call(unshare, [16#24000000]),             % processos e nome próprios
     fork,                                     % o resto é feito por um filho
-    call(sethostname, [~"caixa", 5]),
-    exec(~"/bin/sh", [~"-c", ~"hostname; echo $$"], [~"PATH=/bin"])
+    call(sethostname, ["caixa", 5]),
+    exec("/bin/sh", ["-c", "hostname; echo $$"], ["PATH=/bin"])
 ], [binary, exit_status]).
 ```
 
@@ -70,7 +70,7 @@ O código de saída só chega depois do fim das duas saídas. Com `pty`, comece 
 `open/2` só volta depois que o programa começou ou que um passo falhou. No segundo caso levanta `{plan, Passo, Motivo}`, com o passo e o erro do kernel:
 
 ```erlang
-error:{plan, {call, execve, [~"/bin/nada" | _]}, enoent}
+error:{plan, {call, execve, ["/bin/nada" | _]}, enoent}
 ```
 
 **A VM espera o plano,** então ele deve ser curto. Um passo que demora segura todos os processos.

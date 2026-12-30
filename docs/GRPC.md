@@ -26,10 +26,10 @@ service Loja {
 -export([run/0, place_order/1, watch/1]).
 
 run() ->
-    {ok, S} = kylix_protobuf:load(~"loja.proto"),
+    {ok, S} = kylix_protobuf:load("loja.proto"),
     kylix_grpc:serve([{S, loja}], #{port => 50051}).
 
-place_order(#{item := ~""}) -> {error, invalid_argument, ~"falta o item"};
+place_order(#{item := ""}) -> {error, invalid_argument, "falta o item"};
 place_order(#{id := Id}) -> #{texto => ~f"pedido {{Id}} aceito"}.
 
 watch(#{id := Id}) -> {stream, [{every, 1000}, {map, N -> #{texto => ~f"pedido {{Id}}, passo {{N}}"}}, {take, 5}]}.
@@ -64,10 +64,10 @@ Uma chamada tem um processo só dela. Ele termina quando o prazo do cliente pass
 ## Cliente
 
 ```erlang
-{ok, S} = kylix_protobuf:load(~"loja.proto"),
-{ok, C} = kylix_grpc:connect(~"http://localhost:50051", S),
-{ok, #{texto := T}} = kylix_grpc:call(C, ~"loja.Loja/PlaceOrder", #{id => 7, item => ~"chá"}, #{timeout => 1000}),
-{error, {invalid_argument, _}} = kylix_grpc:call(C, ~"loja.Loja/PlaceOrder", #{id => 8}).
+{ok, S} = kylix_protobuf:load("loja.proto"),
+{ok, C} = kylix_grpc:connect("http://localhost:50051", S),
+{ok, #{texto := T}} = kylix_grpc:call(C, "loja.Loja/PlaceOrder", #{id => 7, item => "chá"}, #{timeout => 1000}),
+{error, {invalid_argument, _}} = kylix_grpc:call(C, "loja.Loja/PlaceOrder", #{id => 8}).
 ```
 
 Vários processos podem usar a mesma conexão. As opções de `connect/3` são as do [`kylix_http2`](HTTP2.md), mais `max_message` e `metadata`. As de uma chamada são `timeout`, `metadata` e `compress`.
@@ -75,7 +75,7 @@ Vários processos podem usar a mesma conexão. As opções de `connect/3` são a
 Quando um dos lados tem muitas mensagens:
 
 ```erlang
-{ok, Call} = kylix_grpc:open(C, ~"loja.Loja/Watch"),
+{ok, Call} = kylix_grpc:open(C, "loja.Loja/Watch"),
 ok = kylix_grpc:send(Call, #{id => 7}),
 ok = kylix_grpc:finish(Call),
 kylix_stream:each(kylix_grpc:messages(Call), fun(#{texto := T}) -> io:format("~ts~n", [T]) end).
@@ -88,8 +88,8 @@ kylix_stream:each(kylix_grpc:messages(Call), fun(#{texto := T}) -> io:format("~t
 O `kylix_protobuf` serve também sem gRPC:
 
 ```erlang
-Bytes = kylix_protobuf:encode(S, ~"loja.Pedido", #{id => 7}),
-{ok, #{id := 7, item := ~""}} = kylix_protobuf:decode(S, ~"loja.Pedido", iolist_to_binary(Bytes)).
+Bytes = kylix_protobuf:encode(S, "loja.Pedido", #{id => 7}),
+{ok, #{id := 7, item := ""}} = kylix_protobuf:decode(S, "loja.Pedido", iolist_to_binary(Bytes)).
 ```
 
 | No `.proto` | No Kylix |
@@ -101,7 +101,7 @@ Bytes = kylix_protobuf:encode(S, ~"loja.Pedido", #{id => 7}),
 | Mensagem, `optional`, `oneof` | Só está no mapa se veio |
 | Os outros campos | Sempre no mapa, com o valor padrão se não vieram |
 
-Ao escrever, um campo que não existe ou um valor que não cabe é um erro que diz o caminho, como `{bad_field, [items, price], ~"x"}`. Os átomos vêm só do `.proto`, nunca dos bytes recebidos.
+Ao escrever, um campo que não existe ou um valor que não cabe é um erro que diz o caminho, como `{bad_field, [items, price], "x"}`. Os átomos vêm só do `.proto`, nunca dos bytes recebidos.
 
 ## Verificação
 

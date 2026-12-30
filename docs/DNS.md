@@ -3,10 +3,10 @@
 Um servidor de DNS, em UDP e em TCP. O programa diz o que cada nome é, e o módulo cuida do protocolo. Fica em [`lib/kylix_dns.ks`](../lib/kylix_dns.ks) e roda também no Erlang oficial. O Kaptain o usa para os nomes dos Services.
 
 ```erlang
-Maquinas = kylix_dns:hosts(~"""
+Maquinas = kylix_dns:hosts("""
     10.20.0.10  intranet.trabalho.lab  intranet
     10.20.0.11  git.trabalho.lab
-    """, ~"trabalho.lab"),
+    """, "trabalho.lab"),
 {ok, _} = kylix_dns:start_link(#{port => 5353, find => Maquinas}).
 ```
 
@@ -45,7 +45,7 @@ Tipos: os que o `inet_dns` do Erlang escreve, como `a`, `aaaa`, `cname`, `ptr`, 
 ```erlang
 Trabalho = kylix_dns:forward([{tcp, {127, 0, 0, 1}, 5354}]),    % por um túnel, que só leva TCP
 Geral    = kylix_dns:forward([{{10, 0, 0, 2}, 53}, {{10, 0, 0, 3}, 53}]),
-#{find => Maquinas, outside => kylix_dns:route([{~"trabalho.lab", Trabalho}], Geral)}
+#{find => Maquinas, outside => kylix_dns:route([{"trabalho.lab", Trabalho}], Geral)}
 ```
 
 `forward` usa o primeiro servidor que responder, e avisa a falha (`SERVFAIL`) quando nenhum responde. `route` escolhe pelo domínio, e o mais preciso vale.

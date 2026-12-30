@@ -495,7 +495,7 @@ test-refine: vm build/erl/.ready ## Tipos com condição
 	./build/otp/bin/kylix erl -o build/test/refine test/kylix_refine_money.ks test/kylix_refine_types.ks test/kylix_refine_test.ks
 	./build/otp/bin/erlc +nowarn_types -I test -o build/test/refine build/test/refine/kylix_refine_money.erl build/test/refine/kylix_refine_types.erl build/test/refine/kylix_refine_test.erl
 	@cd build/test/refine && KYLIX_TARGET=128MB timeout 100 ../../otp/bin/erl -noinput -s kylix_refine_test run
-	@cd build/test/refine && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"../other/refine\"}, {i,\"../../../test\"}, debug_info]) || F <- [\"../../erl/kylix_ks.erl\", \"kylix_refine_money.erl\", \"kylix_refine_types.erl\", \"kylix_refine_test.erl\"]], halt()."
+	@cd build/test/refine && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"../other/refine\"}, {i,\"../../../test\"}, debug_info]) || F <- [\"../../erl/kylix_ks.erl\", \"../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"kylix_refine_money.erl\", \"kylix_refine_types.erl\", \"kylix_refine_test.erl\"]], halt()."
 	@cd build/test/other/refine && timeout 100 $(OTHER) -noinput -s kylix_refine_test run
 
 test-refine-fuzz: vm build/erl/.ready ## Tipos com condição, sorteados

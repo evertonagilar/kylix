@@ -5,7 +5,7 @@ Dados que chegam aos poucos, passam por etapas e saem no ritmo de quem os usa. F
 ```erlang
 %% Quantas linhas de um arquivo de qualquer tamanho têm "error"
 {ok, N} = kylix_stream:fold(
-    [{file, ~"/var/log/syslog"}, lines, {filter, L -> binary:match(L, ~"error") =/= nomatch}],
+    [{file, "/var/log/syslog"}, lines, {filter, L -> binary:match(L, "error") =/= nomatch}],
     fun(_, N) -> N + 1 end, 0).
 ```
 
@@ -81,7 +81,7 @@ Recarregar a configuração uma vez só, depois que o editor terminar:
 
 ```erlang
 kylix_stream:each(
-    [{inbox, fun() -> kylix_events:watch(~"/etc/app", [close_write, moved_to]) end,
+    [{inbox, fun() -> kylix_events:watch("/etc/app", [close_write, moved_to]) end,
              fun({file_event, _, _, _}) -> {ok, mudou}; (_) -> ignore end},
      {debounce, 200}],
     fun(_) -> recarregar() end).

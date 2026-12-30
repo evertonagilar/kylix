@@ -9,7 +9,7 @@ O `kylix_flash` é um microframework web no estilo do Flask. Fica em [`lib/kylix
 -templates("templates").
 -static("static").
 
-index(Req) get "/" -> Req.render(index, #{name => ~"Ana"}).
+index(Req) get "/" -> Req.render(index, #{name => "Ana"}).
 item(#{method := M, args := #{id := Id}}) get, delete "/item/<int:id>" -> #{method => M, id => Id}.
 ```
 
@@ -25,12 +25,12 @@ Depois dos argumentos da função vêm os métodos HTTP e o caminho. A função 
 index(Req) get "/" -> ...;
 index(Req) post -> ...
 
-healthz(_) get "/healthz", "/livez", "/readyz" -> ~"ok".
+healthz(_) get "/healthz", "/livez", "/readyz" -> "ok".
 ```
 
 - O caminho vai na primeira cláusula e vale para todas. As outras dizem só o método.
 - Uma cláusula sem método atende qualquer um dos métodos da função.
-- O método não pode estar também no padrão com um valor fixo: `index(#{method := ~"GET"}) post` não compila. Em uma variável, como em `item`, pode.
+- O método não pode estar também no padrão com um valor fixo: `index(#{method := "GET"}) post` não compila. Em uma variável, como em `item`, pode.
 - São aceitos `get`, `post`, `put`, `patch`, `delete`, `head` e `options`.
 - `kylix_flash:routes(Módulo)` lista as rotas.
 
@@ -72,7 +72,7 @@ Isto vale nos arquivos `.ks`. Em um `.erl`, ou para juntar todas no topo, use o 
 ```erlang
 -type voto() :: #{opcao := gatos | cachorros, peso => 1..10}.
 
-votar(Req) post "/voto" -> Voto = Req.json(voto()), gravar(Voto.opcao, Voto?.peso ?? 1), {201, ~"ok"}.
+votar(Req) post "/voto" -> Voto = Req.json(voto()), gravar(Voto.opcao, Voto?.peso ?? 1), {201, "ok"}.
 ```
 
 ```text
@@ -131,12 +131,12 @@ enviar(Req) put "/arquivos/<name>" ->
     {ok, F} = file:open(destino(Req), [write, raw]),
     defer file:close(F),
     ok = kylix_stream:each(Req.incoming(), Pedaco -> ok = file:write(F, Pedaco)),
-    {201, ~""}.
+    {201, ""}.
 ```
 
 | Forma | Efeito |
 |---|---|
-| `{stream, Fluxo}` | Os itens, que são textos ou bytes, um depois do outro. É texto puro, a não ser que os cabeçalhos digam outra coisa: `{200, [{~"Content-Type", ~"video/mp4"}], {stream, Fluxo}}` |
+| `{stream, Fluxo}` | Os itens, que são textos ou bytes, um depois do outro. É texto puro, a não ser que os cabeçalhos digam outra coisa: `{200, [{"Content-Type", "video/mp4"}], {stream, Fluxo}}` |
 | `{events, Fluxo}` | *Server-sent events*. Um item é um texto, ou um mapa, que vai como JSON. Depois de 15 segundos sem nada, sai um comentário que o navegador ignora, para a conexão não ser fechada no caminho |
 | `Req.incoming()` | O corpo do pedido como a fonte de um fluxo. Aceita passos: `Req.incoming() ++ [lines]` |
 
@@ -158,7 +158,7 @@ Um evento de uma rota tem o nome da função, um ponto e o nome do evento. Os do
 -before(autorizar).
 -export([autorizar/1, conta/1]).
 
-autorizar(Req) -> Req.session()?."user" === undefined ? {401, ~"entre primeiro"} : ok.
+autorizar(Req) -> Req.session()?."user" === undefined ? {401, "entre primeiro"} : ok.
 
 conta(Req) get "/conta" -> Req.render(conta, Req.dados).
 conta.before(Req) -> {ok, Req#{dados => contas:ler(Req.session()."user")}}.
@@ -209,8 +209,8 @@ conversa.close(_, Id) -> salas:sair(Id, self()).
 
 - **Quem envia rápido demais espera.** A próxima mensagem só é lida quando o evento anterior termina, e a memória não cresce.
 - **Parar de ouvir:** quando o evento só repassa a mensagem a outro processo, e ele não dá conta, `kylix_flash:pause()` faz o cliente esperar, e `kylix_flash:resume()` volta a ouvir. As duas são chamadas dentro de um evento. O envio continua, e o que já tinha chegado ainda vem.
-- **Recusar:** `f.before` e `-before` rodam antes de a conexão abrir, e podem devolver uma resposta comum, como `{403, ~"não"}`. Nesse caso `close` não é chamada.
-- **Outros sites:** o navegador envia os cookies do usuário também quando a conexão é pedida por uma página de outro site. Por isso só é aceito o `Origin` do próprio endereço. Para aceitar outros, use a opção `origins => [~"https://outro.com"]`, ou `any`. Atrás de um proxy que troca o `Host`, ela também é necessária.
+- **Recusar:** `f.before` e `-before` rodam antes de a conexão abrir, e podem devolver uma resposta comum, como `{403, "não"}`. Nesse caso `close` não é chamada.
+- **Outros sites:** o navegador envia os cookies do usuário também quando a conexão é pedida por uma página de outro site. Por isso só é aceito o `Origin` do próprio endereço. Para aceitar outros, use a opção `origins => ["https://outro.com"]`, ou `any`. Atrás de um proxy que troca o `Host`, ela também é necessária.
 - **Subprotocolo:** `Req.protocols()` dá os que o cliente oferece. Para escolher um, `f.before` devolve `{ok, Req#{protocol => P}}`.
 - Uma conexão quieta não cai: a cada 25 segundos o servidor pergunta se o cliente ainda está lá. Ele tem 60 segundos para dar algum sinal.
 - **Compressão:** desligada por padrão, porque gasta processador e memória. Com `compress => true`, o limite de tamanho vale para a mensagem já aberta.
@@ -286,7 +286,7 @@ O módulo diz onde estão os templates e os arquivos do site:
 -static("frontend/static").
 
 index(Req) get "/" -> Req.render(devices, #{devices => devices()}).
-users(Req) get "/admin/users" -> Req.render(~"admin/users.html", #{users => users()}).
+users(Req) get "/admin/users" -> Req.render("admin/users.html", #{users => users()}).
 ```
 
 ```html
@@ -297,7 +297,7 @@ users(Req) get "/admin/users" -> Req.render(~"admin/users.html", #{users => user
 {% endblock %}
 ```
 
-- `Req.render(devices, Valores)` mostra `devices.html`. Um template em outra pasta vai como texto: `~"admin/users.html"`.
+- `Req.render(devices, Valores)` mostra `devices.html`. Um template em outra pasta vai como texto: `"admin/users.html"`.
 - Nos templates `.html`, todo valor é escapado. Os outros saem como são, com o tipo da extensão, e nunca como HTML.
 - Todo template vê `url_for` e `request` (`method`, `path`, `args`, os da consulta, e `endpoint`, o nome da função que atende).
 - `url_for('show', id=3)` procura a função nas rotas. Se dois módulos têm uma `show`, escreva `url_for('devices.show', id=3)`; no Erlang, `Req.url_for({devices, show}, #{id => 3})`.
@@ -355,7 +355,7 @@ Se a resposta falhar depois de começar, a conexão é derrubada, para o cliente
 `kylix_request:new` faz um pedido sem servidor, e a função é chamada como qualquer outra:
 
 ```erlang
-{201, _} = vote:index(kylix_request:new(post, "/", #{form => #{~"vote" => ~"a"}})).
+{201, _} = vote:index(kylix_request:new(post, "/", #{form => #{"vote" => "a"}})).
 ```
 
 As opções são `form`, `json`, `body`, `headers`, `session`, `args`, `module` (o das rotas, para `url_for`) e as do `run`.

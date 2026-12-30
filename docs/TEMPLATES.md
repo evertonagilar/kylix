@@ -12,7 +12,7 @@ O Kylix traz a linguagem de templates do [Jinja 3.1](https://jinja.palletsprojec
 ```
 
 ```erlang
-{ok, Html} = kylix_template:render(Texto, #{title => ~"Rede", devices => [#{name => ~"casa", enabled => true, online => true}]}).
+{ok, Html} = kylix_template:render(Texto, #{title => "Rede", devices => [#{name => "casa", enabled => true, online => true}]}).
 ```
 
 Quem escreve um site usa os templates pelo [Flash](FLASH.md#templates). Este documento mostra a linguagem, a API e o que é diferente do original.
@@ -50,7 +50,7 @@ O nome de um template é o caminho a partir da pasta deles, também dentro de um
 | `render(Texto, Valores, Opções)` | Um texto usado uma vez: `{ok, Iodata}` ou `{error, Erro}` |
 | `prepare(Texto, Opções)` | Lê o texto uma vez e devolve `{ok, Fun}`. `Fun(Valores)` dá a página |
 | `prepare(Arquivos, Opções)` | O mesmo para vários templates: `Fun(Nome, Valores)` |
-| `files(Pasta)` | Os templates de uma pasta e das que estão dentro dela: `#{~"base.html" => Texto}` |
+| `files(Pasta)` | Os templates de uma pasta e das que estão dentro dela: `#{"base.html" => Texto}` |
 | `load(Módulo, Arquivos, Opções)` | Cria e carrega um módulo com `render(Nome, Valores)`. É cerca de 20 vezes mais rápido que `prepare` |
 | `compile(Módulo, Arquivos, Opções)` | O mesmo, mas devolve o `.beam`, para gravar |
 | `format(Erro)` | O erro para pessoas, com o arquivo, a linha e a coluna |
@@ -62,18 +62,18 @@ As opções, todas opcionais:
 |---|---|
 | `autoescape` | `true`, `false` ou `by_name`: só nos templates `.html`, `.htm`, `.xhtml`, `.xml` e `.svg`. O padrão é `false` para um texto solto e `by_name` para arquivos |
 | `trim_blocks`, `lstrip_blocks`, `keep_trailing_newline` | As do Jinja, para o espaço em volta das tags |
-| `filters`, `tests` | Os do programa: `#{~"money" => {shop, money}}`. `{{ x\|money(2) }}` chama `shop:money(X, 2)` |
+| `filters`, `tests` | Os do programa: `#{"money" => {shop, money}}`. `{{ x\|money(2) }}` chama `shop:money(X, 2)` |
 
 ### Os valores
 
 | Kylix | No template |
 |---|---|
-| `~"texto"` (binário) e átomos | texto. `online` é igual a `"online"` |
+| `"texto"` (binário UTF-8) e átomos | texto. `online` é igual a `"online"` |
 | inteiro, `float`, `true`, `false` | o mesmo |
 | `null`, `none` | `none` |
 | `undefined` | um nome que não existe |
-| lista e tupla | o mesmo. **`"abc"` é uma lista de números**: escreva `~"abc"` |
-| mapa | dicionário. `d.nome` procura a chave `nome` e depois `~"nome"`; com as duas, vale o átomo |
+| lista e tupla | o mesmo. Em `.ks`, `"abc"` já é texto UTF-8 (use `~s"abc"` para lista de códigos) |
+| mapa | dicionário. `d.nome` procura a chave `nome` e depois `"nome"`; com as duas, vale o átomo |
 | `{safe, Html}` | HTML pronto, que não é escapado |
 | função | função. `{function, fun(Args, Nomes) -> … end}` recebe também os argumentos com nome |
 
@@ -89,7 +89,7 @@ devices.html:12:9: expected an expression, found "%}"
           ^
 ```
 
-O que dá errado com os valores é uma exceção: `error:{template, 'UndefinedError', ~"'dict object' has no attribute 'b'"}`. O nome é o que o Jinja usa. Em um template compilado, o rastro mostra o arquivo e a linha dele.
+O que dá errado com os valores é uma exceção: `error:{template, 'UndefinedError', "'dict object' has no attribute 'b'"}`. O nome é o que o Jinja usa. Em um template compilado, o rastro mostra o arquivo e a linha dele.
 
 ## Segurança
 
@@ -145,7 +145,7 @@ O que é diferente:
 | Flask | Kylix |
 |---|---|
 | `render_template("devices.html", devices=d)` | `Req.render(devices, #{devices => d})` |
-| `render_template("admin/users.html")` | `Req.render(~"admin/users.html")` |
+| `render_template("admin/users.html")` | `Req.render("admin/users.html")` |
 | pasta `templates/` | `-templates("templates").` no módulo |
 | `url_for("static", filename="css/a.css")` | o mesmo, no template |
 | `url_for("users.show", id=3)`, com *blueprint* | `url_for("users.show", id=3)`, com o módulo |

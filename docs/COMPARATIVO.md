@@ -11,7 +11,7 @@ Os números do Kylix foram medidos e estão nos documentos citados. Os das outra
 | **CPU pura (JIT)** | Interpretado, com código de máquina para o que mais executa | JIT (OTP 24+) | Interpretado (+ C) | YJIT | HotSpot JIT |
 | **SO / Arquitetura** | Só Linux x86-64 (glibc ≥ 2.34) | Todos | Todos | Todos | Todos |
 | **Checagem de tipos** | Integrada na compilação | Gradual (em evolução) | Externa (`mypy`/`pyright`) | Externa (`Sorbet`) | Estática forte |
-| **Strings** | `"..."` lista / `~"..."` UTF-8 | `"#{...}"` UTF-8 nativo | `f"{...}"` nativo | `"#{...}"` nativo | Sem interpolação estável |
+| **Strings** | `"..."` UTF-8 nativo + `~f"{{...}}"` | `"#{...}"` UTF-8 nativo | `f"{...}"` nativo | `"#{...}"` nativo | Sem interpolação estável |
 | **Ecossistema / IDE** | Herda Erlang puro | Grande (Phoenix/Ecto) | Gigante (IA/dados) | Maduro (Rails) | Gigante (enterprise) |
 
 ## Onde o Kylix se destaca
@@ -26,4 +26,4 @@ Os números do Kylix foram medidos e estão nos documentos citados. Os das outra
 - **Um único núcleo e só Linux x86-64.** A VM não escala em múltiplos núcleos (para usar vários núcleos, é preciso subir vários processos do SO) e não roda em macOS, Windows, ARM64 nem Alpine (`musl`).
 - **Velocidade de CPU pura.** O JIT do Kylix trata só os casos comuns, e laços intensivos em CPU ficam atrás da BEAM oficial e da JVM HotSpot (em [LISTAS.md](LISTAS.md), percorrer 1.000 itens leva 2,0 µs no Kylix contra 0,8 µs no Erlang 29).
 - **Ecossistema e NIFs nativos.** Ecossistema menor que Python, Java, Ruby e Elixir; não carrega NIFs em C arbitrários de terceiros e ainda faltam `net` e parte do `socket`.
-- **Ergonomia e observabilidade.** Herda as peculiaridades sintáticas do Erlang (`"..."` como lista, variáveis maiúsculas, separadores `;`/`,`/`.` e ferramentas de IDE menos maduras) e ainda não suporta `trace`, `seq_trace` nem `system_monitor`.
+- **Ergonomia e observabilidade.** Herda algumas peculiaridades sintáticas do Erlang (variáveis maiúsculas, separadores `;`/`,`/`.` e ferramentas de IDE menos maduras) e ainda não suporta `trace`, `seq_trace` nem `system_monitor`.
