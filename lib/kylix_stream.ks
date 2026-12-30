@@ -134,6 +134,7 @@ fold(Pipeline, F, Acc, Options) ->
     catch C:Why:At -> stop(Stream), erlang:raise(C, Why, At)
     end.
 
+-spec folded(stream(), fun((item(), Acc) -> Acc), Acc, non_neg_integer(), pos_integer()) -> {ok, Acc} | {error, reason()} when Acc :: term().
 folded({_, Ref} = Stream, F, Acc, Coming, Window) ->
     receive
         {stream, Ref, Items} ->
@@ -156,11 +157,13 @@ each(Pipeline, F, Options) ->
 to_list(Pipeline) ->
     case fold(Pipeline, fun(X, Xs) -> [X | Xs] end, []) of {ok, Xs} -> {ok, lists:reverse(Xs)}; Error -> Error end.
 
+-spec result(normal | reason(), R) -> R | {error, reason()} when R :: term().
 result(normal, Done) -> Done;
 result(Why, _) -> {error, Why}.
 
 %% --- The process of a stream ---
 
+-spec init(source(), [step()], pid()) -> no_return().
 init(Source, Steps, Owner) ->
     receive
         {go, _, {error, Why}} -> exit(Why);
@@ -173,6 +176,7 @@ init(Source, Steps, Owner) ->
         end
     end.
 
+-spec settings([step()], #s{}) -> #s{}.
 settings(Steps, S) ->
     {S1, _} = lists:foldl(fun
         ({timeout, Ms}, {A, I}) -> {A#s{timeout = Ms}, I};
@@ -182,6 +186,7 @@ settings(Steps, S) ->
     S1#s{steps = lists:reverse(S1#s.steps)}.
 
 %% First what is ready goes out, then the messages that came, and only then more is read.
+-spec loop(#s{}) -> no_return().
 loop(S0) ->
     S = deliver(S0),
     case S of
@@ -195,6 +200,7 @@ loop(S0) ->
 
 %% While nobody asks, what a cold source sent stays in the mailbox. There the VM sees that this process is late,
 %% and makes a program wait.
+-spec wait(#s{}, timeout()) -> #s{}.
 wait(#s{Phase, Hot} = S, Ms) when Phase === waiting andalso S.asked !== 0; Hot andalso (Phase === ready orelse Phase === waiting) ->
     receive M -> message(M, S) after Ms -> no_message(S) end;
 wait(#s{ref = Ref, owner = Owner} = S, Ms) ->
@@ -206,9 +212,11 @@ wait(#s{ref = Ref, owner = Owner} = S, Ms) ->
     after Ms -> no_message(S)
     end.
 
+-spec no_message(#s{}) -> #s{}.
 no_message(#s{phase = ready, module = Module, source = State} = S) -> answered(guarded(fun() -> pull(Module, State) end), S);
 no_message(S) -> ended(timeout, S).
 
+-spec message(sval(), #s{}) -> #s{}.
 message({ask, Ref, N}, #s{ref = Ref, asked = Asked} = S) -> S#s{asked = Asked + N, since = Asked === 0 ? now_ms() : S#s.since};
 message({stop, Ref}, #s{ref = Ref} = S) -> _ = close(S), exit(normal);
 message({'DOWN', Owner, _, _, _}, #s{owner = Owner} = S) -> _ = close(S), exit(normal);
@@ -222,17 +230,21 @@ message(M, #s{module = Module, source = State} = S) ->
         Answer -> answered(Answer, S)
     end.
 
+-spec answered(answer(), #s{}) -> #s{}.
 answered({items, Items, State}, S) -> through(Items, false, [], S#s.steps, S#s{source = State, phase = ready});
 answered({wait, State}, S) -> S#s{source = State, phase = waiting};
 answered(done, S) -> through([], true, [], S#s.steps, S#s{phase = ready});
 answered({error, Why}, S) -> ended(Why, S).
 
+-spec ended(reason(), #s{}) -> #s{}.
 ended(Why, S) -> _ = close(S), S#s{phase = {ended, Why}, module = ?MODULE, source = none}.
 
 %% What a function of who uses it raises is the end of the stream, with the same reason that a process would have.
+-spec guarded(fun(() -> R)) -> R | {error, reason()} when R :: term().
 guarded(F) -> try F() catch throw:Why:At -> {error, {{nocatch, Why}, At}}; error:Why:At -> {error, {Why, At}}; exit:Why -> {error, Why} end.
 
 %% Items, and maybe the end, through the steps that are left. Before has the others, from the last to the first.
+-spec through([item()], boolean(), [{pos_integer(), atom(), sval(), sval()}], [{pos_integer(), atom(), sval(), sval()}], #s{}) -> #s{}.
 through(Items, End, Before, Steps, S) ->
     case guarded(fun() -> run(Items, End, Steps, Before) end) of
         {error, Why} -> ended(Why, S);
@@ -241,16 +253,19 @@ through(Items, End, Before, Steps, S) ->
             Last andalso not is_tuple(S1#s.phase) ? ended(normal, S1) : S1
     end.
 
+-spec run([item()], boolean(), [{pos_integer(), atom(), sval(), sval()}], [{pos_integer(), atom(), sval(), sval()}]) -> {[item()], boolean(), [{pos_integer(), atom(), sval(), sval()}]}.
 run([], false, Steps, Before) -> {[], false, lists:reverse(Before, Steps)};
 run(Items, End, [], Before) -> {Items, End, lists:reverse(Before)};
 run(Items, End, [{I, Name, Arg, State} | Steps], Before) ->
     {Items1, State1, End1} = step(Name, Arg, State, Items, End, I),
     run(Items1, End1, Steps, [{I, Name, Arg, State1} | Before]).
 
+-spec queued([item()], #s{}) -> #s{}.
 queued([], S) -> S;
 queued(Items, #s{queue = Q, hot = false} = S) -> S#s{queue = queue:join(Q, queue:from_list(Items))};
 queued(Items, S) -> lists:foldl(fun keep/2, S, Items).
 
+-spec keep(item(), #s{}) -> #s{}.
 keep(Item, #s{queue = Q, room = Room, policy = Policy, lost = Lost} = S) ->
     case S#s.asked === 0 andalso queue:len(Q) >= Room of
         false -> S#s{queue = queue:in(Item, Q)};
@@ -261,6 +276,7 @@ keep(Item, #s{queue = Q, room = Room, policy = Policy, lost = Lost} = S) ->
 
 %% --- To who asked ---
 
+-spec deliver(#s{}) -> #s{}.
 deliver(#s{asked = 0} = S) -> S;
 %% The old ones that were lost came before all that is here, and the new ones after it
 deliver(#s{lost = Lost, policy = drop_old} = S) when Lost > 0 -> deliver(S#s{queue = queue:in_r({lost, Lost}, S#s.queue), lost = 0});
@@ -274,10 +290,12 @@ deliver(#s{queue = Q, asked = Asked, to = To, ref = Ref} = S) ->
             S#s{queue = Later, asked = max(0, Asked - N), since = now_ms()}
     end.
 
+-spec now_ms() -> integer().
 now_ms() -> erlang:monotonic_time(millisecond).
 
 %% --- Steps: what they keep, what they do with some items (and the end), and with their timer ---
 
+-spec first(step()) -> {atom(), sval(), sval()}.
 first({map, F}) -> {map, F, none};
 first({filter, F}) -> {filter, F, none};
 first({expand, F}) -> {expand, F, none};
@@ -293,6 +311,7 @@ first({debounce, Ms}) -> {debounce, Ms, none};
 first({throttle, Ms}) -> {throttle, Ms, none};
 first(Other) -> exit({unknown_step, Other}).
 
+-spec step(atom(), sval(), sval(), [item()], boolean(), pos_integer()) -> {[item()], sval(), boolean()}.
 step(map, F, none, Items, End, _) -> {[F(X) || X <- Items], none, End};
 step(filter, F, none, Items, End, _) -> {[X || X <- Items, F(X)], none, End};
 step(expand, F, none, Items, End, _) -> {lists:append([F(X) || X <- Items]), none, End};
@@ -331,18 +350,22 @@ step(throttle, Ms, Until, [X | _], End, _) ->
 step(throttle, _, Until, [], End, _) -> {[], Until, End}.
 
 %% One that was already sent does not have the timer that the step has now.
+-spec tick(atom(), reference(), sval()) -> {[item()], sval()}.
 tick(buffer, Timer, {Rest, _, Timer}) -> {[lists:reverse(Rest)], {[], 0, none}};
 tick(debounce, Timer, {Last, Timer}) -> {[Last], none};
 tick(_, _, State) -> {[], State}.
 
+-spec cancelled(none | reference()) -> ok | non_neg_integer() | false.
 cancelled(none) -> ok;
 cancelled(Timer) -> erlang:cancel_timer(Timer).
 
+-spec buffered(item(), {[item()], non_neg_integer(), none | reference()}, pos_integer(), timeout(), pos_integer(), [[item()]]) -> {[[item()]], {[item()], non_neg_integer(), none | reference()}}.
 buffered(X, {Rest, Size, Timer}, N, _, _, Acc) when Size + 1 === N -> _ = cancelled(Timer), {[lists:reverse([X | Rest]) | Acc], {[], 0, none}};
 buffered(X, {[], 0, none}, _, Ms, I, Acc) when is_integer(Ms) -> {Acc, {[X], 1, erlang:start_timer(Ms, self(), {step, I})}};
 buffered(X, {Rest, Size, Timer}, _, _, _, Acc) -> {Acc, {[X | Rest], Size + 1, Timer}}.
 
 %% Part has the pieces of a line that did not end: joined once, and not at each piece.
+-spec lines(binary(), iodata(), pos_integer(), [[binary()]]) -> {[[binary()]], iodata()}.
 lines(Data, Part, Longest, Acc) ->
     case binary:split(Data, "\n", [global]) of
         [""] -> {Acc, Part};
@@ -354,22 +377,28 @@ lines(Data, Part, Longest, Acc) ->
             {[[iolist_to_binary(short([Part, First], Longest)) | Whole] | Acc], Last === "" ? [] : [short(binary:copy(Last), Longest)]}
     end.
 
+-spec short(iodata(), pos_integer()) -> iodata().
 short(Line, Longest) -> iolist_size(Line) =< Longest ? Line : exit({long_line, Longest}).
 
 %% --- Where the data comes from ---
 
+-spec module(source()) -> {module(), sval()}.
 module({tcp, Host, Port}) -> {kylix_stream, {connect, Host, Port}};
 module({Name, _} = Source) when Name in [file, follow, list, every, tcp, merge, shared] -> {kylix_stream, Source};
 module({Module, Args}) when is_atom(Module) -> {Module, Args};
 module(Source) when element(1, Source) in [unfold, program, inbox, retry] -> {kylix_stream, Source};
 module(Source) -> exit({unknown_source, Source}).
 
+-spec open(module(), sval()) -> {ok | hot, sval()} | {error, reason()}.
 open(kylix_stream, Source) -> open(Source);
 open(Module, Args) -> guarded(fun() -> Module:open(Args) end).
+-spec received(module(), sval(), sval()) -> answer() | ignore.
 received(kylix_stream, M, State) -> received(M, State);
 received(Module, M, State) -> Module:message(M, State).
+-spec pull(module(), sval()) -> answer().
 pull(kylix_stream, State) -> pull(State);
 pull(Module, State) -> Module:pull(State).
+-spec close(#s{} | sval()) -> sval().
 close(#s{module = kylix_stream, source = State}) -> close(State);
 close(#s{module = Module, source = State}) -> guarded(fun() -> Module:close(State) end);
 
@@ -382,6 +411,7 @@ close({retry, Kid, _, _, _}) -> _ = Kid !== none andalso stop(Kid);
 close({shared, Pid, Ref, _}) -> Pid ! {leave, Ref};
 close(_) -> ok.
 
+-spec open(sval()) -> {ok | hot, sval()} | {error, reason()}.
 open({file, Path}) ->
     maybe {ok, F} ?= file:open(Path, [read, raw, binary]), {ok, {file, F}} end;
 open({follow, Path}) ->
@@ -408,6 +438,7 @@ open({shared, Pid}) ->
 %% list, unfold and tcp have nothing to open
 open(Source) -> {ok, Source}.
 
+-spec pull(sval()) -> answer().
 pull({file, F} = S) ->
     case file:read(F, ?PIECE) of {ok, Data} -> {items, [Data], S}; eof -> done; Error -> Error end;
 pull({follow, F, _, Path} = S) ->
@@ -433,12 +464,15 @@ pull({retry, Kid, 0, Plan, Left}) when Kid !== none -> {wait, {retry, Kid, more(
 pull({shared, Pid, Ref, Left}) when Left =< 0 -> Pid ! {ask, Ref, ?AHEAD}, {wait, {shared, Pid, Ref, Left + ?AHEAD}};
 pull(S) -> {wait, S}.
 
+-spec length_over([item()], non_neg_integer()) -> boolean().
 length_over([], _) -> false;
 length_over(_, 0) -> true;
 length_over([_ | T], N) -> length_over(T, N - 1).
 
+-spec more(stream()) -> pos_integer().
 more(Stream) -> ask(Stream, ?AHEAD), ?AHEAD.
 
+-spec received(sval(), sval()) -> answer() | ignore.
 received({tcp, Socket, Data}, {tcp, Socket} = S) -> {items, [Data], S};
 received({tcp_closed, Socket}, {tcp, Socket}) -> done;
 received({tcp_error, Socket, Why}, {tcp, Socket}) -> {error, Why};
@@ -487,6 +521,7 @@ unshare(Pid) ->
     receive {'DOWN', Ref, _, _, _} -> ok end.
 
 %% Coming: the items asked for that did not come. Readers: how many each one still wants.
+-spec shared(stream(), reference(), non_neg_integer(), [{reference(), pid(), non_neg_integer()}]) -> ok.
 shared({_, Ref} = Stream, Owner, Coming, Readers) ->
     Wanted = lists:min([?AHEAD | maps:values(maps:map(fun(_, {_, N}) -> N end, Readers))]),
     Coming1 = case Coming === 0 andalso Wanted > 0 andalso map_size(Readers) > 0 of true -> ask(Stream, Wanted), Wanted; false -> Coming end,

@@ -140,6 +140,7 @@ watch(Conn, Kind, Opts) when is_map(Conn), is_map(Opts) ->
         name => Name
     }).
 
+-spec resolve_resource(atom() | binary() | #{api_path := binary(), plural := binary(), namespaced := boolean()}) -> #{api_path := binary(), plural := binary(), namespaced := boolean()}.
 resolve_resource(pods) -> #{api_path => <<"/api/v1">>, plural => <<"pods">>, namespaced => true};
 resolve_resource(services) -> #{api_path => <<"/api/v1">>, plural => <<"services">>, namespaced => true};
 resolve_resource(configmaps) -> #{api_path => <<"/api/v1">>, plural => <<"configmaps">>, namespaced => true};
@@ -339,6 +340,7 @@ build_url(Conn, Spec, Opts) ->
             ~f"{{Path}}?{{Query}}"
     end.
 
+-spec build_http_opts(map(), map()) -> #{headers := [{binary(), binary()}], timeout := pos_integer(), max_bytes := pos_integer()}.
 build_http_opts(Conn, Opts) ->
     Headers0 = Opts?.headers ?? [],
     Headers = case Conn?.token ?? none of
@@ -351,6 +353,7 @@ build_http_opts(Conn, Opts) ->
         max_bytes => Opts?.max_bytes ?? (Conn?.max_bytes ?? ?DEFAULT_MAX_BYTES)
     }.
 
+-spec fetch_watch_ndjson(binary(), map()) -> {ok, [map()]} | {error, {atom(), binary() | atom(), integer() | binary() | string()} | {atom(), binary(), atom(), pos_integer()}}.
 fetch_watch_ndjson(Url, HttpOpts) ->
     _ = application:ensure_all_started(ssl),
     _ = application:ensure_all_started(inets),
@@ -371,10 +374,12 @@ fetch_watch_ndjson(Url, HttpOpts) ->
             {error, {http_error, SafeUrl, kylix_query_provider:redact(Reason)}}
     end.
 
+-spec decode_ndjson(binary(), [map()]) -> {ok, [map()]} | {error, {k8s_watch_decode, atom() | tuple()}}.
 decode_ndjson(Body, Acc) ->
     Lines = [L.trim() || L <- binary:split(Body, <<"\n">>, [global]), L.trim() !== <<>>],
     parse_ndjson_lines(Lines, Acc).
 
+-spec parse_ndjson_lines([binary()], [map()]) -> {ok, [map()]} | {error, {k8s_watch_decode, atom() | tuple()}}.
 parse_ndjson_lines([], Acc) -> {ok, lists:reverse(Acc)};
 parse_ndjson_lines([Line | Rest], Acc) ->
     case kylix_json:decode(Line) of
@@ -382,6 +387,7 @@ parse_ndjson_lines([Line | Rest], Acc) ->
         {error, Reason} -> {error, {k8s_watch_decode, Reason}}
     end.
 
+-spec latest_rv([map()], binary() | none) -> binary() | none.
 latest_rv([], Default) -> Default;
 latest_rv([E | Rest], Default) ->
     RV = case E?."object"?."metadata"?."resourceVersion" ?? none of
@@ -390,25 +396,31 @@ latest_rv([E | Rest], Default) ->
     end,
     latest_rv(Rest, RV).
 
+-spec merge_selector(binary() | none, [binary()]) -> binary() | none.
 merge_selector(none, []) -> none;
 merge_selector(Base, []) -> Base;
 merge_selector(none, List) -> iolist_to_binary(lists:join(<<",">>, List));
 merge_selector(Base, List) -> iolist_to_binary(lists:join(<<",">>, [to_bin(Base) | List])).
 
+-spec url_encode(binary()) -> binary().
 url_encode(Bin) when is_binary(Bin) ->
     iolist_to_binary([encode_byte(C) || <<C>> <= Bin]).
 
+-spec encode_byte(byte()) -> byte() | iodata().
 encode_byte(C) when (C >= $a andalso C =< $z); (C >= $A andalso C =< $Z); (C >= $0 andalso C =< $9);
                     C === $-; C === $_; C === $.; C === $~ -> C;
 encode_byte(C) ->
     io_lib:format("%~2.16.0B", [C]).
 
+-spec strip_trailing_slash(binary()) -> binary().
 strip_trailing_slash(B) ->
     S = byte_size(B),
     (S > 0 andalso binary:at(B, S - 1) === $/) ? binary:part(B, 0, S - 1) : B.
 
+-spec to_bin(binary() | charlist()) -> binary().
 to_bin(B) when is_binary(B) -> B;
 to_bin(L) when is_list(L) -> unicode:characters_to_binary(L).
 
+-spec to_charlist(binary() | charlist()) -> charlist().
 to_charlist(L) when is_list(L) -> L;
 to_charlist(B) when is_binary(B) -> unicode:characters_to_list(B).

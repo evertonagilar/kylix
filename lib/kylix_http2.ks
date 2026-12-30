@@ -90,6 +90,7 @@ request(C, Method, Path, Headers ?= [], Body ?= "") ->
         Error -> Error
     end.
 
+-spec rest(stream(), [binary()]) -> {ok, binary()} | {error, h2_error()}.
 rest(S, Parts) ->
     case next(S) of
         {ok, Data} -> rest(S, [Data | Parts]);
@@ -110,6 +111,7 @@ open(C, Method, Path, Headers, IsFin) ->
 -spec send(stream(), iodata()) -> ok | {error, Why :: h2_error()}.
 send(S, Data) -> send_parts(S, iolist_to_binary(Data)).
 
+-spec send_parts(stream(), binary()) -> ok | {error, h2_error()}.
 send_parts({C, Ref} = S, <<Part:?PENDING/binary, Rest/binary>>) when Rest !== <<>> ->
     case call(C, {send, Ref, nofin, Part}) of ok -> send_parts(S, Rest); Error -> Error end;
 send_parts(_, <<>>) -> ok;
@@ -144,6 +146,7 @@ cancel({C, Ref}) -> C ! {cancel, Ref}, ok.
 info(C) -> call(C, info).
 
 %% One answer comes, always. After the time the question is taken back, but if the answer was on its way it is the one that counts.
+-spec call(connection(), tuple() | atom(), timeout()) -> ok | done | {ok, binary() | stream() | pos_integer()} | {ok, pos_integer(), #{binary() => binary()}} | #{binary() => binary() | non_neg_integer()} | {error, h2_error()}.
 call(C, What, Timeout ?= infinity) ->
     Ref = monitor(process, C),
     C ! {ask, {self(), Ref}, What},
@@ -160,6 +163,7 @@ call(C, What, Timeout ?= infinity) ->
     demonitor(Ref, [flush]),
     Answer.
 
+-spec cause(h2_error()) -> h2_error().
 cause({shutdown, Why}) -> Why;
 cause(noproc) -> closed;
 cause(normal) -> closed;
@@ -167,6 +171,7 @@ cause(Why) -> Why.
 
 %% ---- The connection
 
+-spec where(unicode:chardata()) -> {binary(), charlist(), inet:port_number(), binary()}.
 where(Url) ->
     case uri_string:parse(unicode:characters_to_binary(Url)) of
         #{scheme := Scheme, host := Host} = Uri when Scheme in ["http", "https"] ->
@@ -176,6 +181,7 @@ where(Url) ->
         _ -> error({bad_url, Url})
     end.
 
+-spec start(pid(), {binary(), charlist(), inet:port_number(), binary()}, map()) -> no_return().
 start(Owner, {Scheme, Host, Port, Authority}, Options) ->
     process_flag(trap_exit, true),
     _ = monitor(process, Owner),
@@ -211,10 +217,12 @@ start(Owner, {Scheme, Host, Port, Authority}, Options) ->
     loop(active(S1)).
 
 %% An address goes as one, that no name server is asked for.
+-spec address(charlist()) -> inet:ip_address() | charlist().
 address(Host) ->
     Bare = string:trim(Host, both, ~s"[]"),
     case inet:parse_address(Bare) of {ok, Ip} -> Ip; _ -> Host end.
 
+-spec secure(charlist(), [tuple()]) -> [tuple()].
 secure(Host, Tls) ->
     case lists:keymember(verify, 1, Tls) of
         true -> Tls;
@@ -224,10 +232,12 @@ secure(Host, Tls) ->
             [{verify, verify_peer}, {customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}] ++ Roots ++ Name ++ Tls
     end.
 
+-spec opened({ok, h2_state_val()} | {error, h2_error()}) -> h2_state_val().
 opened({ok, Socket}) -> Socket;
 opened({error, Why}) -> exit({shutdown, Why}).
 
 %% The socket may not take more now, and what comes still has to be read: if both sides only wrote, none would go on.
+-spec write(module(), h2_state_val(), pid()) -> ok.
 write(Transport, Socket, Connection) ->
     receive
         {write, Data, Size} ->
@@ -238,14 +248,17 @@ write(Transport, Socket, Connection) ->
         stop -> ok
     end.
 
+-spec out(state(), iodata()) -> state().
 out(S, Data) ->
     Size = iolist_size(Data),
     S.writer ! {write, Data, Size},
     S#{unsent := S.unsent + Size}.
 
+-spec active(state()) -> state().
 active(#{transport := gen_tcp, socket := Socket} = S) -> _ = inet:setopts(Socket, [{active, once}]), S;
 active(#{socket := Socket} = S) -> _ = ssl:setopts(Socket, [{active, once}]), S.
 
+-spec loop(state()) -> no_return().
 loop(#{writer := Writer, socket := Socket} = S) ->
     receive
         {Tag, Socket, Data} when Tag === tcp; Tag === ssl ->
@@ -286,6 +299,7 @@ bye(S) -> _ = goodbye(S, no_error), ended(S, closed).
 broken(#{opening := Owner} = S, _) when Owner !== none -> ended(S, not_http2);
 broken(S, Why) -> _ = goodbye(S, Why), ended(S, Why).
 
+-spec goodbye(state(), atom()) -> ok.
 goodbye(#{writer := Writer} = S, Why) ->
     _ = S.out(cow_http2:goaway(0, Why, <<>>)),
     Writer ! stop,
@@ -298,10 +312,12 @@ ended(#{transport := Transport, socket := Socket} = S, Why) ->
     [reply(From, {error, Why}) || {_, From, _} <- queue:to_list(S.late)],
     exit({shutdown, Why}).
 
+-spec reply({pid(), reference()}, ok | done | tuple() | map()) -> ok.
 reply({Pid, Ref}, Answer) -> Pid ! {Ref, Answer}, ok.
 
 %% ---- What is asked for
 
+-spec asked(tuple() | atom(), {pid(), reference()}, state()) -> state().
 asked({open, _, _, _, _, _}, From, #{leaving := Why} = S) when Why !== false -> reply(From, {error, Why}), S;
 asked({open, Pid, _, _, _, _} = Open, From, S) ->
     S.with_late({monitor(process, Pid), From, Open}).admit();
@@ -314,6 +330,7 @@ asked(What, From, S) ->
         _ -> reply(From, {error, cancelled}), S
     end.
 
+-spec asked(tuple(), {pid(), reference()}, pos_integer(), side(), state()) -> state().
 asked({trailers, _}, From, _, Side, S) -> reply(From, Side.trailers), S;
 asked({How, _}, From, Id, Side, S) -> given(Id, Side#{asks := Side.asks ++ [{How, From}]}, S);
 asked({send, _, _, _}, From, _, #{ended := {error, Why}}, S) -> reply(From, {error, Why}), S;
@@ -328,6 +345,7 @@ asked({send, _, IsFin, Data}, From, Id, Side, S) ->
     end.
 
 %% One of these at most is in the connection for each question.
+-spec unasked({pid(), reference()}, state()) -> state().
 unasked(From, S) ->
     Late = [Id || {Id, #{asks := Asks}} <- maps:to_list(S.sides), {_, F} <- Asks, F === From],
     case Late of
@@ -338,11 +356,14 @@ unasked(From, S) ->
         [] -> S
     end.
 
+-spec with_late(state(), tuple()) -> state().
 with_late(S, Open) -> S#{late := queue:in(Open, S.late)}.
 
+-spec side(state(), pos_integer(), side()) -> state().
 side(S, Id, Side) -> S#{sides := (S.sides)#{Id => Side}}.
 
 %% Those that wait for a place in the connection
+-spec admit(state()) -> state().
 admit(S) ->
     case queue:is_empty(S.late) orelse cow_http2_machine:is_remote_concurrency_limit_reached(S.machine) of
         true -> S;
@@ -358,6 +379,7 @@ admit(S) ->
     end.
 
 %% What there is, for who asked. It was waited for in order.
+-spec given(pos_integer(), side(), state()) -> state().
 given(Id, #{asks := [{How, From} | Asks]} = Side, S) ->
     Next = Side#{asks := Asks},
     case {How, Side.head, Side.ended} of
@@ -374,6 +396,7 @@ given(Id, #{asks := [{How, From} | Asks]} = Side, S) ->
 given(Id, Side, S) -> S.side(Id, Side).
 
 %% The server may send again what was read, in parts that are worth a frame.
+-spec taken(pos_integer(), non_neg_integer(), side(), state()) -> state().
 taken(Id, Size, Side, S) ->
     Taken = Side.taken + Size,
     case Side.ended === false andalso Taken * 2 >= S.window of
@@ -383,6 +406,7 @@ taken(Id, Size, Side, S) ->
         false -> given(Id, Side#{taken := Taken}, S)
     end.
 
+-spec cancelled(reference(), state()) -> state().
 cancelled(Ref, S) ->
     case S.ids of
         #{Ref := Id} ->
@@ -405,6 +429,7 @@ leave(S) -> S.
 
 %% ---- What goes out
 
+-spec sent({ok, h2_state_val()} | {send, [tuple()], h2_state_val()}, state()) -> state().
 sent({ok, M}, S) -> S#{machine := M};
 sent({send, All, M}, S) ->
     lists:foldl(fun({Id, IsFin, Parts}, Acc) ->
@@ -414,6 +439,7 @@ sent({send, All, M}, S) ->
     end, S#{machine := M}, All).
 
 %% Who waits in send/2 goes on when little of it is still here.
+-spec senders(state()) -> state().
 senders(S) when S.unsent > ?UNSENT -> S;
 senders(S) ->
     maps:fold(fun
@@ -427,6 +453,7 @@ senders(S) ->
 
 %% ---- What comes
 
+-spec frames(state(), binary()) -> state().
 frames(S, Data) ->
     case cow_http2:parse(Data, 16384) of
         {ok, Frame, Rest} -> frames(framed(cow_http2_machine:frame(Frame, S.machine), Frame, S), Rest);
@@ -440,6 +467,7 @@ frames(S, Data) ->
         more -> S#{buffer := Data}
     end.
 
+-spec framed(tuple(), tuple(), state()) -> state().
 framed({ok, M}, Frame, S) -> admit(noted(Frame, S#{machine := M}));
 framed({ok, {headers, Id, IsFin, Hs, #{status := Status}, _}, M}, _, S) ->
     %% 100 to 199 are news about an answer that still comes.
@@ -473,6 +501,7 @@ framed({error, {stream_error, Id, Why, _}, M}, _, S) -> failed(Id, Why, true, S#
 framed({error, {connection_error, Why, _}, _}, _, S) -> broken(S, Why).
 
 %% With the first ones it is known that the server speaks HTTP/2, and how many streams it takes.
+-spec noted(tuple(), state()) -> state().
 noted({settings, _}, #{opening := Owner} = S) ->
     Owner === none orelse (Owner ! {?MODULE, self(), ok}),
     out(S#{opening := none}, cow_http2:settings_ack());
@@ -480,6 +509,7 @@ noted({ping, Data}, S) -> out(S, cow_http2:ping_ack(Data));
 noted(_, S) -> S.
 
 %% A header that comes many times is one, with commas, but for the cookies.
+-spec joined([{binary(), binary()}]) -> #{binary() => binary()}.
 joined(Headers) ->
     lists:foldl(fun({N, V}, Acc) ->
         case Acc of
@@ -488,6 +518,7 @@ joined(Headers) ->
         end
     end, #{}, Headers).
 
+-spec come(pos_integer(), fin | nofin, fun((side()) -> side()), state()) -> state().
 come(Id, IsFin, Change, S) ->
     case S.sides of
         #{Id := Side} ->
@@ -497,6 +528,7 @@ come(Id, IsFin, Change, S) ->
     end.
 
 %% IsOurs: the server still has to know.
+-spec failed(pos_integer(), atom(), boolean(), state()) -> state().
 failed(Id, Why, IsOurs, S0) ->
     S = case IsOurs of
         true ->

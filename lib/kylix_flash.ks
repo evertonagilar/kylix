@@ -742,6 +742,7 @@ encoded(Path, Info, Req) ->
 -spec accepts_gzip(binary()) -> boolean().
 accepts_gzip(Header) -> accepts("gzip", Header) ?? accepts("\\*", Header) ?? false.
 
+-spec accepts(binary(), binary()) -> boolean() | undefined.
 accepts(Coding, Header) ->
     case re:run(Header, ["(?:^|,)\\s*", Coding, "\\s*(?:;\\s*q\\s*=\\s*([0-9.]+)\\s*)?(?:,|$)"], [caseless, {capture, [1], binary}]) of
         {match, [Q]} -> re:run(Q, "^0(\\.0*)?$") === nomatch;

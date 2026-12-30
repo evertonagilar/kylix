@@ -291,6 +291,7 @@ expand_glob(Pattern, Opts) ->
             end
     end.
 
+-spec walk_glob(charlist(), [charlist()], [binary()], boolean(), pos_integer(), sets:set(charlist()), [binary()]) -> {ok, [binary()]} | {error, tuple()}.
 walk_glob(Dir, [], Exts, _Follow, MaxFiles, _Seen, Acc) ->
     case filelib:is_regular(Dir) andalso matches_ext(Dir, Exts) of
         true -> add_file(to_bin_path(Dir), MaxFiles, Acc);
@@ -353,18 +354,21 @@ walk_glob(Dir, [Seg | Rest], Exts, Follow, MaxFiles, Seen, Acc0) ->
             end, {ok, Acc0}, Matched)
     end.
 
+-spec add_file(binary(), pos_integer(), [binary()]) -> {ok, [binary()]} | {error, {yaml_limit, max_files, pos_integer()}}.
 add_file(Path, MaxFiles, Acc) ->
     case length(Acc) >= MaxFiles of
         true -> {error, {yaml_limit, max_files, MaxFiles}};
         false -> {ok, [Path | Acc]}
     end.
 
+-spec list_dir_sorted(charlist()) -> {ok, [charlist()]} | {error, {dir, binary(), atom()}}.
 list_dir_sorted(Dir) ->
     case file:list_dir(Dir) of
         {ok, Entries} -> {ok, lists:sort(Entries)};
         {error, Reason} -> {error, {dir, to_bin_path(Dir), Reason}}
     end.
 
+-spec is_dir_safe(charlist(), boolean()) -> boolean().
 is_dir_safe(Path, true) -> filelib:is_dir(Path);
 is_dir_safe(Path, false) ->
     case file:read_link_info(Path) of
@@ -372,14 +376,17 @@ is_dir_safe(Path, false) ->
         _ -> false
     end.
 
+-spec canonical_dir(charlist()) -> charlist().
 canonical_dir(Dir) ->
     case filename:absname(Dir) of
         Abs -> Abs
     end.
 
+-spec has_glob_meta(charlist()) -> boolean().
 has_glob_meta(Str) ->
     lists:any(fun(C) -> C === $* orelse C === $? end, Str).
 
+-spec glob_segment_to_regex(charlist()) -> charlist().
 glob_segment_to_regex(Seg) ->
     Body = lists:flatmap(fun
         ($*) -> "[^/]*".to_charlist();
@@ -389,18 +396,22 @@ glob_segment_to_regex(Seg) ->
     end, Seg),
     [$^ | Body] ++ [$$].
 
+-spec matches_ext(charlist() | binary(), [binary()]) -> boolean().
 matches_ext(Path, Exts) ->
     Ext = unicode:characters_to_binary(string:lowercase(filename:extension(Path))),
     lists:member(Ext, Exts).
 
+-spec is_json_path(binary() | charlist()) -> boolean().
 is_json_path(Path) ->
     string:lowercase(filename:extension(Path)) === <<".json">>.
 
+-spec to_bin_path(binary() | charlist()) -> binary().
 to_bin_path(P) when is_binary(P) -> P;
 to_bin_path(P) when is_list(P) -> unicode:characters_to_binary(P).
 
 %% --- YAML decoder internals ---
 
+-spec decode_json_doc(binary()) -> {ok, [yaml_val()]} | {error, {json, atom() | tuple()}}.
 decode_json_doc(Bin) ->
     try json:decode(Bin) of
         Val when is_list(Val) -> {ok, Val};
@@ -409,6 +420,7 @@ decode_json_doc(Bin) ->
         _:Reason -> {error, {json, Reason}}
     end.
 
+-spec parse_doc_list([[{pos_integer(), binary()}]], pos_integer(), pos_integer(), non_neg_integer(), [yaml_val()]) -> {ok, [yaml_val()]} | {error, tuple()}.
 parse_doc_list([], _, _, _, Acc) -> {ok, lists:reverse(Acc)};
 parse_doc_list([Lines | Rest], MaxDocs, MaxDepth, Count, Acc) ->
     NonEmpty = strip_empty_and_comments(Lines),
@@ -429,20 +441,25 @@ parse_doc_list([Lines | Rest], MaxDocs, MaxDepth, Count, Acc) ->
             end
     end.
 
+-spec split_lines(binary()) -> [binary()].
 split_lines(Bin) ->
     number_lines(binary:split(Bin, <<"\n">>, [global]), 1, []).
 
+-spec number_lines([binary()], pos_integer(), [{pos_integer(), binary()}]) -> [{pos_integer(), binary()}].
 number_lines([], _, Acc) -> lists:reverse(Acc);
 number_lines([L | Rest], N, Acc) ->
     number_lines(Rest, N + 1, [{N, strip_cr(L)} | Acc]).
 
+-spec strip_cr(binary()) -> binary().
 strip_cr(B) ->
     S = byte_size(B),
     (S > 0 andalso binary:at(B, S - 1) === $\r) ? binary:part(B, 0, S - 1) : B.
 
+-spec split_yaml_docs([{pos_integer(), binary()}]) -> [[{pos_integer(), binary()}]].
 split_yaml_docs(Lines) ->
     split_yaml_docs(Lines, [], []).
 
+-spec split_yaml_docs([{pos_integer(), binary()}], [{pos_integer(), binary()}], [[{pos_integer(), binary()}]]) -> [[{pos_integer(), binary()}]].
 split_yaml_docs([], Cur, Docs) ->
     lists:reverse([lists:reverse(Cur) | Docs]);
 split_yaml_docs([{_, Line} = Item | Rest], Cur, Docs) ->
@@ -451,16 +468,19 @@ split_yaml_docs([{_, Line} = Item | Rest], Cur, Docs) ->
         false -> split_yaml_docs(Rest, [Item | Cur], Docs)
     end.
 
+-spec is_doc_sep(binary()) -> boolean().
 is_doc_sep(<<"---">>) -> true;
 is_doc_sep(<<"--- ", _/binary>>) -> true;
 is_doc_sep(<<"...">>) -> true;
 is_doc_sep(<<"... ", _/binary>>) -> true;
 is_doc_sep(_) -> false.
 
+-spec strip_empty_and_comments([{pos_integer(), binary()}]) -> [{pos_integer(), binary()}].
 strip_empty_and_comments([]) -> [];
 strip_empty_and_comments([{_, L} = H | T]) ->
     is_blank_or_comment(L) ? strip_empty_and_comments(T) : [H | T].
 
+-spec is_blank_or_comment(binary()) -> boolean().
 is_blank_or_comment(Line) ->
     case trim_left(Line) of
         <<>> -> true;
@@ -468,10 +488,13 @@ is_blank_or_comment(Line) ->
         _ -> false
     end.
 
+-spec indent_of(binary()) -> non_neg_integer().
 indent_of(Line) -> indent_of(Line, 0).
+-spec indent_of(binary(), non_neg_integer()) -> non_neg_integer().
 indent_of(<<" ", Rest/binary>>, N) -> indent_of(Rest, N + 1);
 indent_of(_, N) -> N.
 
+-spec parse_node([{pos_integer(), binary()}], non_neg_integer()) -> {ok, yaml_val(), [{pos_integer(), binary()}]} | {error, tuple()}.
 parse_node(_, 0) ->
     {error, {yaml_limit, max_depth, ?DEFAULT_MAX_DEPTH}};
 parse_node(Lines0, Depth) ->
@@ -498,14 +521,17 @@ parse_node(Lines0, Depth) ->
             end
     end.
 
+-spec is_unsafe_tag(binary()) -> boolean().
 is_unsafe_tag(<<"!!", _/binary>>) -> true;
 is_unsafe_tag(<<"!", Rest/binary>>) -> byte_size(Rest) > 0;
 is_unsafe_tag(_) -> false.
 
+-spec is_seq_line(binary()) -> boolean().
 is_seq_line(<<"-">>) -> true;
 is_seq_line(<<"- ", _/binary>>) -> true;
 is_seq_line(_) -> false.
 
+-spec parse_seq([{pos_integer(), binary()}], non_neg_integer(), non_neg_integer(), [yaml_val()]) -> {ok, [yaml_val()], [{pos_integer(), binary()}]} | {error, tuple()}.
 parse_seq(Lines0, Indent, Depth, Acc) ->
     case strip_empty_and_comments(Lines0) of
         [] -> {ok, lists:reverse(Acc), []};
@@ -530,6 +556,7 @@ parse_seq(Lines0, Indent, Depth, Acc) ->
             end
     end.
 
+-spec parse_seq_nested([{pos_integer(), binary()}], non_neg_integer(), non_neg_integer(), [yaml_val()]) -> {ok, [yaml_val()], [{pos_integer(), binary()}]} | {error, tuple()}.
 parse_seq_nested(Rest, Indent, Depth, Acc) ->
     case strip_empty_and_comments(Rest) of
         [] -> {ok, lists:reverse([null | Acc]), []};
@@ -545,6 +572,7 @@ parse_seq_nested(Rest, Indent, Depth, Acc) ->
             end
     end.
 
+-spec parse_seq_inline(pos_integer(), binary(), non_neg_integer(), [{pos_integer(), binary()}], non_neg_integer(), non_neg_integer(), [yaml_val()]) -> {ok, [yaml_val()], [{pos_integer(), binary()}]} | {error, tuple()}.
 parse_seq_inline(Ln, After, ItemIndent, Rest, Indent, Depth, Acc) ->
     case is_block_scalar_header(After) of
         {ok, Style, Chomp} ->
@@ -581,6 +609,7 @@ parse_seq_inline(Ln, After, ItemIndent, Rest, Indent, Depth, Acc) ->
             end
     end.
 
+-spec parse_map([{pos_integer(), binary()}], non_neg_integer(), non_neg_integer(), map()) -> {ok, map(), [{pos_integer(), binary()}]} | {error, tuple()}.
 parse_map(Lines0, Indent, Depth, Acc) ->
     case strip_empty_and_comments(Lines0) of
         [] -> {ok, Acc, []};
@@ -608,6 +637,7 @@ parse_map(Lines0, Indent, Depth, Acc) ->
             end
     end.
 
+-spec parse_map_val(pos_integer(), binary(), binary(), [{pos_integer(), binary()}], non_neg_integer(), non_neg_integer(), map()) -> {ok, map(), [{pos_integer(), binary()}]} | {error, tuple()}.
 parse_map_val(Ln, Key, ValRaw, Rest, Indent, Depth, Acc) ->
     CleanVal = strip_inline_comment(ValRaw),
     case CleanVal of
@@ -630,6 +660,7 @@ parse_map_val(Ln, Key, ValRaw, Rest, Indent, Depth, Acc) ->
             end
     end.
 
+-spec parse_map_nested(binary(), [{pos_integer(), binary()}], non_neg_integer(), non_neg_integer(), map()) -> {ok, map(), [{pos_integer(), binary()}]} | {error, tuple()}.
 parse_map_nested(Key, Rest, Indent, Depth, Acc) ->
     case strip_empty_and_comments(Rest) of
         [] -> {ok, Acc#{Key => null}, []};
@@ -648,6 +679,7 @@ parse_map_nested(Key, Rest, Indent, Depth, Acc) ->
             end
     end.
 
+-spec is_block_scalar_header(binary()) -> none | {ok, literal | folded, clip | strip | keep}.
 is_block_scalar_header(<<"|">>) -> {ok, literal, clip};
 is_block_scalar_header(<<"|-">>) -> {ok, literal, strip};
 is_block_scalar_header(<<"|+">>) -> {ok, literal, keep};
@@ -656,6 +688,7 @@ is_block_scalar_header(<<">-">>) -> {ok, folded, strip};
 is_block_scalar_header(<<">+">>) -> {ok, folded, keep};
 is_block_scalar_header(_) -> none.
 
+-spec read_block_scalar([{pos_integer(), binary()}], non_neg_integer(), literal | folded, clip | strip | keep) -> {binary(), [{pos_integer(), binary()}]}.
 read_block_scalar(Lines, ParentIndent, Style, Chomp) ->
     {Collected, Rem} = collect_block_lines(Lines, ParentIndent, undefined, []),
     RawLines = lists:reverse(Collected),
@@ -672,6 +705,7 @@ read_block_scalar(Lines, ParentIndent, Style, Chomp) ->
     end,
     {Final, Rem}.
 
+-spec collect_block_lines([{pos_integer(), binary()}], non_neg_integer(), none | non_neg_integer(), [binary()]) -> {[binary()], [{pos_integer(), binary()}]}.
 collect_block_lines([], _, _, Acc) -> {Acc, []};
 collect_block_lines([{_, Line} | Rest] = All, ParentIndent, BlockIndent, Acc) ->
     case Line.trim() of
@@ -697,9 +731,11 @@ collect_block_lines([{_, Line} | Rest] = All, ParentIndent, BlockIndent, Acc) ->
             end
     end.
 
+-spec split_key_val(binary()) -> none | {binary(), binary()}.
 split_key_val(<<C, _/binary>>) when C === $[; C === ${ -> none;
 split_key_val(Line) -> find_colon(Line, 0, none).
 
+-spec find_colon(binary(), non_neg_integer(), none | double | single) -> none | {binary(), binary()}.
 find_colon(Line, Pos, _) when Pos >= byte_size(Line) -> none;
 find_colon(Line, Pos, none) ->
     case binary:at(Line, Pos) of
@@ -730,9 +766,11 @@ find_colon(Line, Pos, single) ->
         _ -> find_colon(Line, Pos + 1, single)
     end.
 
+-spec strip_inline_comment(binary()) -> binary().
 strip_inline_comment(Bin) ->
     (strip_comment_loop(Bin, 0, none)).trim().
 
+-spec strip_comment_loop(binary(), non_neg_integer(), none | double | single) -> binary().
 strip_comment_loop(Bin, Pos, _) when Pos >= byte_size(Bin) -> Bin;
 strip_comment_loop(Bin, Pos, none) ->
     case binary:at(Bin, Pos) of
@@ -757,6 +795,7 @@ strip_comment_loop(Bin, Pos, single) ->
         _ -> strip_comment_loop(Bin, Pos + 1, single)
     end.
 
+-spec parse_scalar(binary()) -> {ok, yaml_val()} | {error, tuple()}.
 parse_scalar(<<>>) -> {ok, null};
 parse_scalar(Bin) ->
     case Bin of
@@ -767,6 +806,7 @@ parse_scalar(Bin) ->
         _ -> {ok, decode_bare(Bin)}
     end.
 
+-spec parse_flow(binary()) -> {ok, yaml_val()} | {error, tuple()}.
 parse_flow(Bin) ->
     try parse(flow, Bin) of
         {ok, Val} -> {ok, Val};
@@ -775,6 +815,7 @@ parse_flow(Bin) ->
         throw:{duplicate_key, K} -> {error, ~f"duplicate key: {{K}}"}
     end.
 
+-spec build_flow_map([{yaml_val(), yaml_val()}]) -> {ok, map()} | {error, tuple()}.
 build_flow_map(Pairs) ->
     lists:foldl(fun({K, V}, Acc) ->
         case maps:is_key(K, Acc) of
@@ -783,6 +824,7 @@ build_flow_map(Pairs) ->
         end
     end, #{}, Pairs).
 
+-spec decode_bare(binary()) -> yaml_val().
 decode_bare(Raw) ->
     S = Raw.trim(),
     case S of
@@ -810,22 +852,26 @@ decode_bare(Raw) ->
             end
     end.
 
+-spec unquote_key(binary()) -> binary().
 unquote_key(<<"\"", _/binary>> = K) ->
     case parse(flow, dquote, K) of {ok, V} -> V; _ -> K end;
 unquote_key(<<"'", _/binary>> = K) ->
     case parse(flow, squote, K) of {ok, V} -> V; _ -> K end;
 unquote_key(K) -> K.
 
+-spec trim_left(binary()) -> binary().
 trim_left(<<" ", R/binary>>) -> trim_left(R);
 trim_left(<<"\t", R/binary>>) -> trim_left(R);
 trim_left(B) -> B.
 
+-spec trim_trailing_newlines(binary()) -> binary().
 trim_trailing_newlines(B) ->
     S = byte_size(B),
     (S > 0 andalso binary:at(B, S - 1) === $\n) ?
         trim_trailing_newlines(binary:part(B, 0, S - 1))
     : B.
 
+-spec join_bins([binary()], binary()) -> binary().
 join_bins([], _) -> <<>>;
 join_bins([H], _) -> H;
 join_bins([H | T], Sep) ->

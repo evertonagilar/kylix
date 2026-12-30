@@ -38,12 +38,16 @@
     buffer := binary(), encoding := none | binary(), compress := boolean()}.
 -type failure() :: {error, {status(), Text :: binary()}}.
 
+-spec codes() -> [ok | status()].
 codes() -> [ok, cancelled, unknown, invalid_argument, deadline_exceeded, not_found, already_exists, permission_denied, resource_exhausted, failed_precondition,
     aborted, out_of_range, unimplemented, internal, unavailable, data_loss, unauthenticated].
+-spec code(ok | status()) -> 0..16.
 code(Status) -> code(Status, codes(), 0).
+-spec code(ok | status(), [ok | status()], non_neg_integer()) -> 0..16.
 code(S, [S | _], N) -> N;
 code(S, [_ | T], N) -> code(S, T, N + 1);
 code(_, [], _) -> 2.
+-spec status(integer()) -> ok | status().
 status(N) when N in 0..16 -> lists:nth(N + 1, codes());
 status(_) -> unknown.
 
@@ -78,6 +82,7 @@ handlers(Services, Options) ->
     #{services := All} = State = state(Services, Options),
     [{<<"/", Name/binary, "/[...]">>, ?MODULE, State} || Name := _ <- All].
 
+-spec state([{kylix_protobuf:schema(), module()}], map()) -> #{services := map(), max := pos_integer(), compress := boolean()}.
 state(Services, Options) ->
     Health = Options?.health ?? fun() -> true end,
     Own = #{Name => {S, M, Methods} || {S, M} <- Services, Name := Methods <- kylix_protobuf:services(S)},
@@ -93,6 +98,7 @@ state(Services, Options) ->
 -spec stop(Name :: server_name()) -> ok | {error, not_found}.
 stop(Name ?= ?MODULE) -> cowboy:stop_listener(Name).
 
+-spec health() -> binary().
 health() -> """
     syntax = "proto3";
     package grpc.health.v1;
@@ -114,6 +120,7 @@ init(#{method := Method, version := Version} = Req, State) ->
         _ -> {ok, cowboy_req:reply(Version === 'HTTP/2' ? 415 : 505, #{}, "", Req), State}
     end.
 
+-spec serve_call(cowboy_req:req(), #{services := map(), max := pos_integer(), compress := boolean()}) -> cowboy_req:req().
 serve_call(Req, State) ->
     process_flag(trap_exit, true),
     Me = self(),
@@ -121,6 +128,7 @@ serve_call(Req, State) ->
     Pid = spawn_link(fun() -> do_call(Me, Req, State, Deadline) end),
     waits(Pid, Req, Deadline, false).
 
+-spec waits(pid(), cowboy_req:req(), integer() | infinity, boolean()) -> cowboy_req:req().
 waits(Pid, Req, Deadline, HasBegun) ->
     receive
         {Pid, begun} -> waits(Pid, Req, Deadline, true);
@@ -140,9 +148,11 @@ waits(Pid, Req, Deadline, HasBegun) ->
         Req
     end.
 
+-spec begun(pid(), boolean()) -> boolean().
 begun(Pid, HasBegun) -> receive {Pid, begun} -> true after 0 -> HasBegun end.
 
 %% What the message of a call that failed says to the other side: of a defect, only that there was one.
+-spec failure(tuple() | atom()) -> {status(), unicode:chardata()}.
 failure({?MODULE, Status, Text}) -> {Status, Text};
 failure({Why, [_ | _]}) -> failure(Why);
 failure({badmatch, {error, {Status, Text}}}) when is_atom(Status) -> Status in codes() ? {Status, Text} : {internal, "internal error"};
@@ -151,6 +161,7 @@ failure(_) -> {internal, "internal error"}.
 -spec fails(status(), unicode:chardata()) -> no_return().
 fails(Status, Text) -> exit({?MODULE, Status, Text}).
 
+-spec ended(ok | status(), unicode:chardata(), cowboy_req:req(), boolean()) -> ok | cowboy_req:req().
 ended(Status, Text, Req, HasBegun) ->
     Trailers = #{"grpc-status" => integer_to_binary(code(Status)), "grpc-message" => quoted(Text)},
     case HasBegun of
@@ -159,6 +170,7 @@ ended(Status, Text, Req, HasBegun) ->
         false -> _ = cowboy_req:reply(200, Trailers#{"content-type" => "application/grpc"}, Req), ok
     end.
 
+-spec do_call(pid(), cowboy_req:req(), #{services := map(), max := pos_integer(), compress := boolean()}, integer() | infinity) -> ok | cowboy_req:req().
 do_call(Parent, #{path := Path} = Req, #{services := Services, max := Max, compress := Compress}, Deadline) ->
     {S, Where, #{function := F, in := In, out := Out, client_stream := Many, server_stream := Gives}} = case binary:split(Path, "/", [global]) of
         [_, Service, Name] ->
@@ -206,9 +218,11 @@ do_call(Parent, #{path := Path} = Req, #{services := Services, max := Max, compr
         Map when is_map(Map), not Gives -> ended(ok, "", Put(Map, Begin(#{})), true)
     end.
 
+-spec only({ok, binary(), tuple()} | done, kylix_protobuf:schema(), binary()) -> map().
 only({ok, Bytes, Reader}, S, Type) -> case message(Reader) of done -> decoded(S, Type, Bytes); _ -> fails(internal, "more than one message") end;
 only(done, _, _) -> fails(internal, "no message").
 
+-spec body(cowboy_req:req()) -> done | {binary(), cowboy_req:req()}.
 body(Req) ->
     case cowboy_req:read_body(Req, #{length => 1, period => 5000}) of
         {ok, "", _} -> done;
@@ -219,6 +233,7 @@ body(Req) ->
 %% ---- Messages in a body: a byte that tells whether it is compressed, 4 of its size, and the bytes
 
 %% From {Read, State, Buffer, Encoding, Max}. Read(State) gives {Data, State} or done.
+-spec message({fun(), cowboy_req:req() | kylix_http2:stream(), binary(), none | undefined | binary(), pos_integer()}) -> done | {ok, binary(), tuple()}.
 message({Read, State, Buffer, Encoding, Max}) ->
     case Buffer of
         <<_, N:32, _/binary>> when N > Max -> fails(resource_exhausted, io_lib:format("a message of ~w bytes, and the most is ~w", [N, Max]));
@@ -231,6 +246,7 @@ message({Read, State, Buffer, Encoding, Max}) ->
             end
     end.
 
+-spec plain(0..255, none | undefined | binary(), binary(), pos_integer()) -> binary().
 plain(0, _, Data, _) -> Data;
 plain(1, "gzip", Data, Max) ->
     Z = zlib:open(),
@@ -243,6 +259,7 @@ plain(1, "gzip", Data, Max) ->
 plain(_, _, _, _) -> fails(unimplemented, "only gzip and identity").
 
 %% A few bytes may become very many: it stops at the most.
+-spec inflated(zlib:zstream(), {continue | finished, iodata()}, iodata(), non_neg_integer(), pos_integer()) -> binary().
 inflated(Z, Step, Done, Size, Max) ->
     {Tag, Data} = Step,
     Size1 = Size + iolist_size(Data),
@@ -252,9 +269,11 @@ inflated(Z, Step, Done, Size, Max) ->
         true -> inflated(Z, zlib:safeInflate(Z, []), [Done, Data], Size1, Max)
     end.
 
+-spec framed(binary(), boolean()) -> iodata().
 framed(Data, IsZipped) when IsZipped, byte_size(Data) > 200 -> Z = zlib:gzip(Data), [<<1, (byte_size(Z)):32>>, Z];
 framed(Data, _) -> [<<0, (byte_size(Data)):32>>, Data].
 
+-spec decoded(kylix_protobuf:schema(), binary(), binary()) -> map().
 decoded(S, Type, Bytes) ->
     case kylix_protobuf:decode(S, Type, Bytes) of
         {ok, Map} -> Map;
@@ -344,37 +363,51 @@ messages(Call) -> [{unfold, fun(C) -> case next(C) of {ok, M, C1} -> {M, C1}; do
 -spec cancel(call()) -> ok.
 cancel(#{stream := Stream}) -> kylix_http2:cancel(Stream).
 
+-spec result(map()) -> done | failure().
 result(#{"grpc-status" := "0"}) -> done;
 result(#{"grpc-status" := N} = Hs) -> {error, {try status(binary_to_integer(N)) catch error:_ -> unknown end, plain_text(Hs?."grpc-message" ?? "")}};
 result(_) -> {error, {unknown, "the server gave no status"}}.
 
+-spec late(timeout | atom() | tuple(), call()) -> failure().
 late(timeout, Call) -> cancel(Call), {error, {deadline_exceeded, "the deadline passed"}};
 late(Why, _) -> lost(Why).
+-spec lost(atom() | tuple()) -> failure().
 lost(Why) -> {error, {unavailable, unicode:characters_to_binary(io_lib:format("~0tp", [Why]))}}.
 
 %% ---- Headers
 
 %% What is of the application, with the bytes of the names that end in -bin
+-spec metadata(metadata()) -> metadata().
 metadata(Headers) -> #{K => (is_binary_name(K) ? unbase(V) : V) || K := V <- Headers, not own(K)}.
+-spec own(binary()) -> boolean().
 own(<<"grpc-", _/binary>>) -> true;
 own(K) -> K in ["content-type", "te"].
+-spec is_binary_name(binary()) -> boolean().
 is_binary_name(K) -> byte_size(K) > 4 andalso binary:part(K, byte_size(K), -4) === "-bin".
+-spec coded(iodata(), iodata()) -> binary().
 coded(K, V) -> is_binary_name(iolist_to_binary(K)) ? base64:encode(V, #{padding => false}) : iolist_to_binary(V).
+-spec unbase(binary()) -> binary().
 unbase(V) -> try base64:decode(V, #{padding => false}) catch error:_ -> try base64:decode(V) catch error:_ -> V end end.
 
+-spec quoted(unicode:chardata()) -> binary().
 quoted(Text) -> binary { from C in (unicode:characters_to_binary(Text)).bytes() select C >= 32 andalso C =< 126 andalso C !== $% ? <<C>> : <<$%, (binary:encode_hex(<<C>>))/binary>> }.
+-spec plain_text(binary()) -> binary().
 plain_text(<<$%, H:2/binary, T/binary>>) -> try <<(binary:decode_hex(H))/binary, (plain_text(T))/binary>> catch error:_ -> <<$%, H/binary, (plain_text(T))/binary>> end;
 plain_text(<<C, T/binary>>) -> <<C, (plain_text(T))/binary>>;
 plain_text(<<>>) -> <<>>.
 
+-spec until(timeout()) -> integer() | infinity.
 until(infinity) -> infinity;
 until(Ms) -> erlang:monotonic_time(millisecond) + Ms.
+-spec left(integer() | infinity) -> non_neg_integer() | infinity.
 left(infinity) -> infinity;
 left(Deadline) -> max(0, Deadline - erlang:monotonic_time(millisecond)).
 
 %% At most 8 digits and a unit
+-spec timeout_text(non_neg_integer()) -> binary().
 timeout_text(Ms) when Ms < 100000000 -> <<(integer_to_binary(Ms))/binary, "m">>;
 timeout_text(Ms) -> <<(integer_to_binary(min(Ms div 1000, 99999999)))/binary, "S">>.
+-spec duration(binary()) -> non_neg_integer() | infinity.
 duration(T) ->
     try
         {Digits, Unit} = split_binary(T, byte_size(T) - 1),

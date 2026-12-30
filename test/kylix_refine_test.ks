@@ -21,16 +21,17 @@
 -type matrix() :: [row3()] where length(Value) === 3.
 -type operation() :: atom() where Value in [add, subtract].
 %% The predicate fails for most of the values, and then they are not of the type.
--type first_one() :: any() where hd(Value) === 1.
--type not_first_one() :: any() where not (hd(Value) === 1).
--type six_or_x() :: any() where byte_size(Value) === 6 orelse Value === x.
--type ratio() :: any() where 10 div Value > 2.
+-type test_val() :: integer() | float() | atom() | binary() | bitstring() | list() | tuple() | map() | pid() | reference() | function().
+-type first_one() :: test_val() where hd(Value) === 1.
+-type not_first_one() :: test_val() where not (hd(Value) === 1).
+-type six_or_x() :: test_val() where byte_size(Value) === 6 orelse Value === x.
+-type ratio() :: test_val() where 10 div Value > 2.
 -type pointed() :: tuple() where element(1, Value) in [a, b].
--type nested() :: any() where Value.port is port().
+-type nested() :: test_val() where Value.port is port().
 -type big_map() :: map() where map_size(Value) > 1.
 -type tree() :: leaf | {tree(), percentage(), tree()}.
 -type auto() :: #limits{} where Value#limits.low =< Value#limits.high.
--type open() :: #{port := port(), any() => any()}.
+-type open() :: #{port := port(), atom() | binary() => test_val()}.
 -type deployment() :: #{min := non_neg_integer(), max := pos_integer(), replicas := non_neg_integer(), name => username()}
     where Value.min =< Value.max andalso Value.replicas in Value.min..Value.max.
 -type tags() :: #{port := port(), atom() => percentage()}.
@@ -57,13 +58,13 @@ row([A, B, C]) -> A + B + C.
 -spec configure(#server{}) -> integer().
 configure(Config) -> Config#server.port.
 
--spec settings(undefined | deployment()) -> term().
+-spec settings(undefined | deployment()) -> undefined | deployment().
 settings(Value) -> Value.
 
--spec safe(port()) -> {ok, integer()} | {error, term()}.
+-spec safe(port()) -> {ok, integer()} | {error, badarith | {badtype, map()}}.
 safe(P) safecall -> 65535 div (P - 1).
 
--spec start(port(), [port()]) -> term().
+-spec start(port(), [port()]) -> {port(), [port()]}.
 start(P, Others ?= [P + 1]) -> {P, Others}.
 
 -spec count([port()], non_zero()) -> integer().
@@ -97,15 +98,17 @@ calculate(add, A, B) -> A + B;
 calculate(multiply, A, B) -> A * B.
 
 %% The names are of the specification, and not of the clauses; and a default is evaluated only when it is used.
--spec buffer(Size :: pos_integer(), pos_integer() ?= noted(Size) > 4 ? 1 : 2) -> term().
+-spec buffer(Size :: pos_integer(), pos_integer() ?= noted(Size) > 4 ? 1 : 2) -> {pos_integer(), pos_integer()}.
 buffer(Other, Size) -> {Other, Size}.
+-spec noted(pos_integer()) -> pos_integer().
 noted(N) -> put(noted, [N | get(noted) ?? []]), N.
 
--spec first(port() ?= 5) -> {ok, port()} | {error, term()}.
+-spec first(port() ?= 5) -> {ok, port()} | {error, badarith | {badtype, map()}}.
 first(X) safecall -> X.
 
 -spec only(X, [X] ?= []) -> [X].
 only(X, L) -> [X | L].
+-spec only() -> [integer()].
 only() -> only(1).
 
 signed() ->
@@ -273,7 +276,7 @@ places() ->
 -type branch() :: #{v := integer(), kids := [branch()]}.
 -type short_doc() :: json() where byte_size(Value) < 20.
 -type tally() :: #{name := binary(), atom() => integer()}.
--type loose() :: #{name := binary(), any() => any()}.
+-type loose() :: #{name := binary(), atom() | binary() => test_val()}.
 -record(host, {port = 8080 :: port(), name :: binary(), load = 0.5 :: float()}).
 
 -spec keep(atom(), json()) -> {atom(), json()}.
@@ -398,6 +401,7 @@ split([{dot, _} = D | T], Acc) -> [lists:reverse(Acc, [D]) | split(T, [])];
 split([H | T], Acc) -> split(T, [H | Acc]);
 split([], _) -> [].
 
+-spec run() -> no_return().
 run() ->
     Tests = is_types() ++ conversions() ++ texts() ++ contracts() ++ signed() ++ places() ++ mistakes() ++ results(),
     Wrong = [T || {_, Expected, Found} = T <- Tests, Expected =/= Found],

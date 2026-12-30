@@ -210,6 +210,7 @@ compile_sql(Dialect, Table, Ops) ->
             end
     end.
 
+-spec partition_ops(kylix_query_provider:logical_plan()) -> {kylix_query_provider:logical_plan(), kylix_query_provider:logical_plan(), kylix_query_provider:logical_plan(), kylix_query_provider:logical_plan(), kylix_query_provider:logical_plan(), kylix_query_provider:logical_plan(), none | {'limit', non_neg_integer()}, kylix_query_provider:logical_plan(), none | {'offset', non_neg_integer()}, kylix_query_provider:logical_plan(), boolean(), kylix_query_provider:logical_plan()}.
 partition_ops(Ops) ->
     {PF, RF, PP, RP, PS, RS, PL, RL, PO, RO, PD, Oth} = lists:foldl(fun(Op, {PF0, RF0, PP0, RP0, PS0, RS0, PL0, RL0, PO0, RO0, PD0, Oth0}) ->
         case Op of
@@ -243,16 +244,19 @@ partition_ops(Ops) ->
     {lists:reverse(PF), lists:reverse(RF), PP, lists:reverse(RP), PS, lists:reverse(RS),
      PL, RL, PO, RO, PD, lists:reverse(Oth)}.
 
+-spec is_col_name(binary() | charlist() | atom()) -> boolean().
 is_col_name(C) when is_binary(C); is_list(C); is_atom(C) ->
     case validate_ident(C) of {ok, _} -> true; _ -> false end;
 is_col_name(_) -> false.
 
+-spec is_sql_pred(tuple() | atom()) -> boolean().
 is_sql_pred({Op, Col, _}) when Op in [eq, neq, gt, gte, lt, lte] -> is_col_name(Col);
 is_sql_pred({Op, Col}) when Op in [is_null, is_not_null] -> is_col_name(Col);
 is_sql_pred({'in', Col, Vals}) when is_list(Vals) -> is_col_name(Col);
 is_sql_pred({'and', Cs}) when is_list(Cs), Cs !== [] -> lists:all(fun is_sql_pred/1, Cs);
 is_sql_pred(_) -> false.
 
+-spec build_select(dialect(), kylix_query_provider:logical_plan(), boolean(), boolean()) -> {ok, binary(), kylix_query_provider:logical_plan()} | {error, db_error()}.
 build_select(_Dialect, _Proj, Distinct, true) ->
     %% Keep all columns when residual local filters need fields not yet projected
     Prefix = Distinct ? <<"SELECT DISTINCT *">> : <<"SELECT *">>,
@@ -268,6 +272,7 @@ build_select(Dialect, [{'project', Cols} = Op], Distinct, false) ->
         {error, _} = Err -> Err
     end.
 
+-spec quote_all(dialect(), [binary() | charlist() | atom()], [binary()]) -> {ok, [binary()]} | {error, db_error()}.
 quote_all(_Dialect, [], Acc) -> {ok, lists:reverse(Acc)};
 quote_all(Dialect, [C | Rest], Acc) ->
     case quote_ident(Dialect, C) of
@@ -275,6 +280,7 @@ quote_all(Dialect, [C | Rest], Acc) ->
         {error, _} = Err -> Err
     end.
 
+-spec build_where(dialect(), kylix_query_provider:logical_plan(), pos_integer(), [binary()], [db_param()]) -> {ok, binary(), [db_param()], pos_integer()} | {error, db_error()}.
 build_where(_Dialect, [], Idx, [], Params) ->
     {ok, <<>>, Params, Idx};
 build_where(_Dialect, [], Idx, Clauses, Params) ->
@@ -286,6 +292,7 @@ build_where(Dialect, [{'filter', Pred} | Rest], Idx, Clauses, Params) ->
         {error, _} = Err -> Err
     end.
 
+-spec compile_pred(dialect(), tuple(), pos_integer(), [db_param()]) -> {ok, binary(), pos_integer(), [db_param()]} | {error, db_error()}.
 compile_pred(Dialect, {'and', Cs}, Idx, Params) ->
     compile_and(Dialect, Cs, Idx, [], Params);
 compile_pred(Dialect, {is_null, Col}, Idx, Params) ->
@@ -329,6 +336,7 @@ compile_pred(Dialect, {Op, Col, Val}, Idx, Params) ->
         Err -> Err
     end.
 
+-spec compile_and(dialect(), [tuple()], pos_integer(), [binary()], [db_param()]) -> {ok, binary(), pos_integer(), [db_param()]} | {error, db_error()}.
 compile_and(_Dialect, [], Idx, Acc, Params) ->
     {ok, iolist_to_binary(lists:join(<<" AND ">>, lists:reverse(Acc))), Idx, Params};
 compile_and(Dialect, [C | Rest], Idx, Acc, Params) ->
@@ -337,6 +345,7 @@ compile_and(Dialect, [C | Rest], Idx, Acc, Params) ->
         Err -> Err
     end.
 
+-spec build_order(dialect(), kylix_query_provider:logical_plan()) -> {ok, binary()} | {error, db_error()}.
 build_order(_Dialect, []) -> {ok, <<>>};
 build_order(Dialect, [{'sort', Keys}]) ->
     case build_order_items(Dialect, Keys, []) of
@@ -344,6 +353,7 @@ build_order(Dialect, [{'sort', Keys}]) ->
         Err -> Err
     end.
 
+-spec build_order_items(dialect(), [{binary() | charlist() | atom(), asc | desc}], [binary()]) -> {ok, [binary()]} | {error, db_error()}.
 build_order_items(_Dialect, [], Acc) -> {ok, lists:reverse(Acc)};
 build_order_items(Dialect, [{Col, Dir} | Rest], Acc) ->
     case quote_ident(Dialect, Col) of
@@ -353,16 +363,19 @@ build_order_items(Dialect, [{Col, Dir} | Rest], Acc) ->
         Err -> Err
     end.
 
+-spec build_limit(dialect(), none | {'limit', non_neg_integer()}, pos_integer(), [db_param()]) -> {binary(), [db_param()], pos_integer()}.
 build_limit(_Dialect, none, Idx, Params) -> {<<>>, Params, Idx};
 build_limit(Dialect, {'limit', N}, Idx, Params) ->
     Ph = placeholder(Dialect, Idx),
     {<<" LIMIT ", Ph/binary>>, [N | Params], Idx + 1}.
 
+-spec build_offset(dialect(), none | {'offset', non_neg_integer()}, pos_integer(), [db_param()]) -> {binary(), [db_param()], pos_integer()}.
 build_offset(_Dialect, none, Idx, Params) -> {<<>>, Params, Idx};
 build_offset(Dialect, {'offset', N}, Idx, Params) ->
     Ph = placeholder(Dialect, Idx),
     {<<" OFFSET ", Ph/binary>>, [N | Params], Idx + 1}.
 
+-spec placeholder(dialect(), pos_integer()) -> binary().
 placeholder(postgres, N) -> ~f"${{N}}";
 placeholder(_, _N) -> <<"?">>.
 
@@ -409,6 +422,7 @@ transaction(Conn, Fun) when is_map(Conn), is_function(Fun, 1) ->
         {error, _} = Err -> Err
     end.
 
+-spec invoke_adapter_opt(conn(), atom(), map() | tuple()) -> ok | {ok, map() | binary() | atom() | non_neg_integer()} | {error, db_error()}.
 invoke_adapter_opt(Conn, Op, Payload) ->
     try invoke_adapter(Conn, Op, Payload)
     catch
@@ -416,6 +430,7 @@ invoke_adapter_opt(Conn, Op, Payload) ->
         error:function_clause -> {error, unsupported_op}
     end.
 
+-spec invoke_adapter(conn(), atom(), map() | tuple()) -> ok | {ok, map() | [map()] | binary() | atom() | non_neg_integer()} | {ok, [map()], boolean()} | {error, db_error()}.
 invoke_adapter(Conn, Op, Payload) ->
     case Conn?.adapter ?? none of
         none -> {error, {no_database_adapter, Conn.dialect}};
@@ -538,6 +553,7 @@ close(#state{conn = Conn, cursor_id = Cid}) ->
             ok
     end.
 
+-spec to_bin(atom() | binary() | charlist()) -> binary().
 to_bin(A) when is_atom(A) -> atom_to_binary(A);
 to_bin(B) when is_binary(B) -> B;
 to_bin(L) when is_list(L) -> unicode:characters_to_binary(L).

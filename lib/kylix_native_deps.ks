@@ -210,6 +210,7 @@ analyze_source(FileBin, SourceBin) when is_binary(FileBin), is_binary(SourceBin)
     Findings = collect_db_calls(Lines, FileBin, Consts, []),
     {ok, lists:reverse(Findings)}.
 
+-spec collect_url_constants([{pos_integer(), binary()}], #{binary() => binary()}) -> #{binary() => binary()}.
 collect_url_constants([], Acc) -> Acc;
 collect_url_constants([{_, Line} | Rest], Acc) ->
     Acc1 = case re:run(Line, "([A-Z_][A-Za-z0-9_]*)\\s*=\\s*\"([a-zA-Z][a-zA-Z0-9+.-]*://[^\"]*)\"", [{capture, all_but_first, binary}]) of
@@ -222,6 +223,7 @@ collect_url_constants([{_, Line} | Rest], Acc) ->
     end,
     collect_url_constants(Rest, Acc2).
 
+-spec collect_db_calls([{pos_integer(), binary()}], binary(), #{binary() => binary()}, [finding()]) -> [finding()].
 collect_db_calls([], _, _, Acc) -> Acc;
 collect_db_calls([{Ln, Line} | Rest], FileBin, Consts, Acc) ->
     Trimmed = Line.trim(),
@@ -239,6 +241,7 @@ collect_db_calls([{Ln, Line} | Rest], FileBin, Consts, Acc) ->
             end
     end.
 
+-spec classify_connect_arg(binary(), pos_integer(), db | kylix_db, binary(), #{binary() => binary()}) -> finding().
 classify_connect_arg(FileBin, Ln, Mod, Arg, Consts) ->
     Resolved = case re:run(Arg, "^\"([^\"]+)\"$", [{capture, all_but_first, binary}]) of
         {match, [Lit]} -> {static, Lit};
@@ -319,6 +322,7 @@ resolve(Findings, Config) when is_list(Findings), is_map(Config) ->
             end
     end.
 
+-spec validate_declared_drivers([driver_id()], [driver_id()]) -> {ok, [driver_id()]} | {error, dep_error()}.
 validate_declared_drivers([], Acc) -> {ok, lists:reverse(Acc)};
 validate_declared_drivers([D | Rest], Acc) ->
     case driver_info(D) of
@@ -326,6 +330,7 @@ validate_declared_drivers([D | Rest], Acc) ->
         {error, _} = Err -> Err
     end.
 
+-spec check_findings([finding()], [driver_id()]) -> {ok, [driver_id()]} | {error, dep_error()}.
 check_findings(Findings, Declared) ->
     lists:foldl(fun(F, State) ->
         case State of
@@ -345,6 +350,7 @@ check_findings(Findings, Declared) ->
         end
     end, {ok, []}, Findings).
 
+-spec validate_targets_and_deps([driver_id()], binary(), map()) -> {ok, [binary()], [map()], boolean()} | {error, dep_error()}.
 validate_targets_and_deps(Drivers, Target, Config) ->
     AvailExt = Config?.external_libs ?? [],
     Res = lists:foldl(fun(D, State) ->
@@ -379,6 +385,7 @@ validate_targets_and_deps(Drivers, Target, Config) ->
         Err -> Err
     end.
 
+-spec check_lock_and_offline(boolean(), boolean(), none | #{lock_digest := binary()}, binary(), [binary()], map()) -> ok | {error, dep_error()}.
 check_lock_and_offline(false, false, _, _, _, _) -> ok;
 check_lock_and_offline(true, _, none, _, _, _) ->
     {error, {missing_lockfile, 'KYLIX-E0404'}};
@@ -390,6 +397,7 @@ check_lock_and_offline(_, true, _, _, Features, Config) ->
     Missing === [] ? ok : {error, {offline_missing_dependency, 'KYLIX-E0404', Missing}};
 check_lock_and_offline(_, _, _, _, _, _) -> ok.
 
+-spec compute_lock_digest([driver_id()], [binary()], binary()) -> binary().
 compute_lock_digest(Drivers, Features, Target) ->
     Payload = [
         <<"drivers=">>, lists:join(<<",">>, [atom_to_binary(D) || D <- lists:usort(Drivers)]), <<"\n">>,

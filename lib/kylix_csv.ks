@@ -213,12 +213,15 @@ close(_) -> ok.
 
 %% --- RFC 4180 CSV parser internals ---
 
+-spec strip_bom(binary()) -> binary().
 strip_bom(<<16#EF, 16#BB, 16#BF, Rest/binary>>) -> Rest;
 strip_bom(B) -> B.
 
+-spec parse_records(binary(), byte(), non_neg_integer(), pos_integer()) -> {ok, [[binary()]]} | {error, {atom(), atom() | pos_integer(), integer() | string()}}.
 parse_records(Bin, Delim, MaxRows, LineNo) ->
     parse_records(Bin, Delim, MaxRows, LineNo, 0, []).
 
+-spec parse_records(binary(), byte(), non_neg_integer(), pos_integer(), non_neg_integer(), [[binary()]]) -> {ok, [[binary()]]} | {error, {atom(), atom() | pos_integer(), integer() | string()}}.
 parse_records(<<>>, _Delim, _MaxRows, _LineNo, _Count, Acc) ->
     {ok, lists:reverse(Acc)};
 parse_records(Bin, Delim, MaxRows, LineNo, Count, Acc) ->
@@ -231,6 +234,7 @@ parse_records(Bin, Delim, MaxRows, LineNo, Count, Acc) ->
         {error, _} = Err -> Err
     end.
 
+-spec parse_record(binary(), byte(), pos_integer(), [binary()]) -> {ok, [binary()], binary(), pos_integer()} | {error, {csv, pos_integer(), string()}}.
 parse_record(Bin, Delim, LineNo, Acc) ->
     case Bin of
         <<$", Rest/binary>> ->
@@ -244,6 +248,7 @@ parse_record(Bin, Delim, LineNo, Acc) ->
             after_field(After, Delim, NextLine, [Field | Acc])
     end.
 
+-spec after_field(binary(), byte(), pos_integer(), [binary()]) -> {ok, [binary()], binary(), pos_integer()} | {error, {csv, pos_integer(), string()}}.
 after_field(<<>>, _Delim, LineNo, Acc) ->
     {ok, lists:reverse(Acc), <<>>, LineNo};
 after_field(<<C, Rest/binary>>, Delim, LineNo, Acc) when C === Delim ->
@@ -257,6 +262,7 @@ after_field(<<"\r", Rest/binary>>, _Delim, LineNo, Acc) ->
 after_field(_Other, _Delim, LineNo, _Acc) ->
     {error, {csv, LineNo, "unexpected character after quoted field"}}.
 
+-spec parse_quoted(binary(), pos_integer(), iodata()) -> {ok, binary(), binary(), pos_integer()} | {error, {csv, pos_integer(), string()}}.
 parse_quoted(<<>>, LineNo, _Acc) ->
     {error, {csv, LineNo, "unterminated quoted field"}};
 parse_quoted(<<"\"\"", Rest/binary>>, LineNo, Acc) ->
@@ -270,6 +276,7 @@ parse_quoted(<<"\n", Rest/binary>>, LineNo, Acc) ->
 parse_quoted(<<C, Rest/binary>>, LineNo, Acc) ->
     parse_quoted(Rest, LineNo, [C | Acc]).
 
+-spec parse_unquoted(binary(), byte(), pos_integer(), [byte()]) -> {binary(), binary(), pos_integer()}.
 parse_unquoted(<<>>, _Delim, LineNo, Acc) ->
     {iolist_to_binary(lists:reverse(Acc)), <<>>, LineNo};
 parse_unquoted(<<C, _/binary>> = Bin, Delim, LineNo, Acc) when C === Delim ->
@@ -283,12 +290,14 @@ parse_unquoted(<<"\r", _/binary>> = Bin, _Delim, LineNo, Acc) ->
 parse_unquoted(<<C, Rest/binary>>, Delim, LineNo, Acc) ->
     parse_unquoted(Rest, Delim, LineNo, [C | Acc]).
 
+-spec rows_from_header([binary()], [[binary()]], boolean(), pos_integer(), [#{binary() => binary() | integer() | float() | null}]) -> [#{binary() => binary() | integer() | float() | null}].
 rows_from_header(_Header, [], _ParseNums, _LineNo, Acc) ->
     lists:reverse(Acc);
 rows_from_header(Header, [Row | Rest], ParseNums, LineNo, Acc) ->
     Map = zip_row(Header, Row, ParseNums, #{}),
     rows_from_header(Header, Rest, ParseNums, LineNo + 1, [Map | Acc]).
 
+-spec zip_row([binary()], [binary()], boolean(), #{binary() => binary() | integer() | float() | null}) -> #{binary() => binary() | integer() | float() | null}.
 zip_row([], _Vals, _ParseNums, Acc) -> Acc;
 zip_row([K | Ks], [], ParseNums, Acc) ->
     zip_row(Ks, [], ParseNums, Acc#{K => null});
@@ -296,6 +305,7 @@ zip_row([K | Ks], [V | Vs], ParseNums, Acc) ->
     Val = ParseNums ? coerce_val(V) : V,
     zip_row(Ks, Vs, ParseNums, Acc#{K => Val}).
 
+-spec coerce_val(binary()) -> binary() | integer() | float() | null.
 coerce_val(<<>>) -> null;
 coerce_val(Bin) ->
     try binary_to_integer(Bin) of
@@ -307,5 +317,6 @@ coerce_val(Bin) ->
         end
     end.
 
+-spec to_bin_path(binary() | charlist()) -> binary().
 to_bin_path(P) when is_binary(P) -> P;
 to_bin_path(P) when is_list(P) -> unicode:characters_to_binary(P).

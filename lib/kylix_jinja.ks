@@ -123,27 +123,35 @@ _        <- [ \t\r\n\x0b\x0c]* ;
 end.
 
 %% One value, or many with a comma between them.
+-spec tuple(non_neg_integer(), ast(), [ast()], binary()) -> ast().
 tuple(_, A, [], <<>>) -> A;
 tuple(At, A, B, _) -> {tuple, At, [A | B]}.
 
+-spec targets(non_neg_integer(), ast(), [ast()], binary()) -> ast().
 targets(_, A, [], <<>>) -> A;
 targets(At, A, B, _) -> {tuple, At, [A | B]}.
 
+-spec step(undefined | [] | ast()) -> undefined | ast().
 step(undefined) -> undefined;
 step([]) -> undefined;
 step(E) -> E.
 
+-spec left(ast(), [{atom(), non_neg_integer(), ast()}]) -> ast().
 left(A, Rest) -> lists:foldl(fun({Op, At, X}, Left) -> {Op, At, Left, X} end, A, Rest).
 
+-spec conditions(ast(), [{non_neg_integer(), ast(), ast()}]) -> ast().
 conditions(A, Ifs) -> lists:foldl(fun({At, Cond, Else}, Then) -> {choice, At, Cond, Then, Else} end, A, Ifs).
 
+-spec compare(non_neg_integer(), ast(), [{atom(), ast()}]) -> ast().
 compare(_, A, []) -> A;
 compare(At, A, Ops) -> {compare, At, A, Ops}.
 
+-spec joined(non_neg_integer(), ast(), [ast()]) -> ast().
 joined(_, A, []) -> A;
 joined(At, A, Rest) -> {joined, At, [A | Rest]}.
 
 %% What comes after a value: .name [item] (call) |filter is test
+-spec after_value(ast(), [tuple()]) -> ast().
 after_value(A, After) ->
     lists:foldl(fun
         ({attr, At, N}, X) -> {attr, At, X, N};
@@ -153,8 +161,10 @@ after_value(A, After) ->
         ({test, At, No, N, As}, X) -> {test, At, X, No, N, As}
     end, A, After).
 
+-spec integer_of(binary(), 2..16) -> integer().
 integer_of(Digits, Base) -> binary_to_integer(binary:replace(Digits, "_", "", [global]), Base).
 
+-spec float_of(binary()) -> float().
 float_of(Text) ->
     [Mantissa | Exponent] = string:split(string:lowercase(binary:replace(Text, "_", "", [global])), "e"),
     Point = binary:match(Mantissa, ".") === nomatch ? <<Mantissa/binary, ".0">> : Mantissa,
@@ -177,6 +187,7 @@ unescape(<<$\\, C, R/binary>>) ->
 unescape(<<C/utf8, R/binary>>) -> [C | unescape(R)];
 unescape(<<>>) -> [].
 
+-spec octal(binary(), 0..3) -> 0..3.
 octal(<<C, R/binary>>, N) when N > 0, C in $0..$7 -> 1 + octal(R, N - 1);
 octal(_, _) -> 0.
 
@@ -201,9 +212,11 @@ spaces([{tag, _, _, C, S} | Rest], _, _, Options) -> [S | spaces(Rest, block_end
 spaces([], _, _, _) -> [].
 
 %% With trim_blocks a tag takes the end of its line.
+-spec block_end(binary(), options()) -> binary().
 block_end(<<>>, Options) -> Options?.trim_blocks === true ? <<"\n">> : <<>>;
 block_end(Sign, _) -> Sign.
 
+-spec after_tag(binary(), binary(), boolean()) -> {binary(), boolean()}.
 after_tag(T, <<"-">>, _) ->
     Left = string:trim(T, leading, ~s" \t\r\n\f\v"),
     Taken = byte_size(T) - byte_size(Left),
@@ -211,6 +224,7 @@ after_tag(T, <<"-">>, _) ->
 after_tag(<<"\n", T/binary>>, <<"\n">>, _) -> {T, true};
 after_tag(T, _, Starts) -> {T, Starts}.
 
+-spec before_tag(binary(), boolean(), [ast()], options()) -> binary().
 before_tag(T, Starts, [Next | _], Options) when element(1, Next) =/= text ->
     case element(3, Next) of
         <<"-">> -> string:trim(T, trailing, ~s" \t\r\n\f\v");
@@ -220,6 +234,7 @@ before_tag(T, Starts, [Next | _], Options) when element(1, Next) =/= text ->
 before_tag(T, _, _, _) -> T.
 
 %% With lstrip_blocks, only spaces between the beginning of the line and the tag go away.
+-spec without_indent(binary(), boolean()) -> binary().
 without_indent(T, Starts) ->
     {Lines, Last} = case string:split(T, "\n", trailing) of
         [One] -> {<<>>, One};
@@ -243,6 +258,7 @@ tree([Node | Rest], Ends, Open) ->
     end.
 
 %% A node with what is inside of it.
+-spec whole(ast(), [ast()], [atom()]) -> {ast(), [ast()]}.
 whole({'if', At, Cond} = Node, Rest, _) ->
     {Then, End, Rest1} = tree(Rest, [elif, 'else', endif], Node),
     {Else, Rest2} = case End of
@@ -278,14 +294,19 @@ whole({Kind, At} = End, _, Ends) when Kind =/= text -> throw({At, ["{% ", tag_na
 whole({elif, At, _}, _, Ends) -> throw({At, ["{% elif %} is out of an {% if %}" | expected(Ends)]});
 whole(Node, Rest, _) -> {Node, Rest}.
 
+-spec inside([ast()], atom(), ast()) -> {[ast()], [ast()]}.
 inside(Rest, End, Open) -> {Body, _, Rest1} = tree(Rest, [End], Open), {Body, Rest1}.
 
+-spec expected([atom()]) -> iodata().
 expected([]) -> [];
 expected(Ends) -> [": {% ", one_of(Ends), " %} is expected"].
 
+-spec one_of([atom()]) -> iodata().
 one_of(Names) -> lists:join(" or ", [atom_to_list(N) || N <- Names]).
+-spec tag_name(ast()) -> charlist().
 tag_name(Node) -> atom_to_list(element(1, Node)).
 
+-spec is_blank(ast()) -> boolean().
 is_blank({text, _, T}) -> string:trim(T) === <<>>;
 is_blank(_) -> false.
 
@@ -320,6 +341,7 @@ code(Name, Given, Options) ->
     end.
 
 %% Lines end with \n, and the last one is not of the page.
+-spec source(binary(), options()) -> binary().
 source(Given, Options) ->
     Text = re:replace(unicode:characters_to_binary(Given), "\r\n?", "\n", [global, {return, binary}]),
     case Options?.keep_trailing_newline === true orelse Text === <<>> orelse binary:last(Text) =/= $\n of
@@ -327,16 +349,20 @@ source(Given, Options) ->
         false -> binary:part(Text, 0, byte_size(Text) - 1)
     end.
 
+-spec with_lines(iodata() | [atom() | tuple() | iodata()], [non_neg_integer()]) -> iodata().
 with_lines(Why, Lines) -> [case W of {line, At} -> integer_to_list(line(At, Lines)); _ -> W end || W <- lists:flatten([Why])].
 
+-spec line(non_neg_integer(), [non_neg_integer()]) -> pos_integer().
 line(At, Lines) -> 1 + length([L || L <- Lines, L > At]).
 
 %% All the blocks of a template, also those inside of others.
+-spec blocks([ast()] | ast() | atom() | binary() | integer()) -> [ast()].
 blocks(Nodes) when is_list(Nodes) -> lists:flatmap(fun blocks/1, Nodes);
 blocks({block, _, _, _, _, Body} = B) -> [B | blocks(Body)];
 blocks(Node) when is_tuple(Node) -> blocks(tuple_to_list(Node));
 blocks(_) -> [].
 
+-spec block_code(ast(), scope()) -> {atom(), code()}.
 block_code({block, At, Name, _, _, Body}, Top) ->
     {Code, _} = body(Body, Top#{top := false, locals := {var, 1, 'L'}, output := false, block := Name}),
     {'fun', line(At, Top.lines), {clauses, [{clause, 1, [{var, 1, 'T'}, {var, 1, 'L'}, {var, 1, '_Level'}], [], in_page(Code, Out -> Out)}]}}.
@@ -354,9 +380,11 @@ body(Nodes, S0) ->
         ({_, Out}, Tail) -> {cons, 1, Out, Tail}
     end, {nil, 1}, Written)}, S1}.
 
+-spec in_page({[code()], code()}, fun((code()) -> code())) -> [code()].
 in_page({Steps, Out}, Last) -> Steps ++ [Last(Out)].
 
 %% A value of the page in its own variable: things happen in the order of the template.
+-spec written(non_neg_integer(), code(), scope()) -> code().
 written(At, Code, S) ->
     V = {var, line(At, S.lines), variable('Out', At)},
     {[{match, 1, V, Code}], V}.
@@ -476,16 +504,20 @@ node_code({autoescape, At, E, Body}, S) ->
     {{Steps, Out}, S1} = body(Body, (inner(S))#{auto := Auto}),
     {Before ++ Steps, Out, S#{parent := S1.parent}}.
 
+-spec inside_if(scope()) -> scope().
 inside_if(S) -> S#{in_if => true}.
 
 %% A scope whose new names nobody sees from out of it.
+-spec inner(scope()) -> scope().
 inner(S) -> (maps:remove(in_if, S))#{top := false}.
 
 %% What some nodes write, as a value.
+-spec captured(non_neg_integer(), [ast()], scope()) -> code().
 captured(At, Body, S) ->
     {Code, _} = body(Body, (inner(S))#{output := false}),
     run(line(At, S.lines), markup, [{block, 1, in_page(Code, O -> O)}, S.auto]).
 
+-spec import(non_neg_integer(), atom(), code(), scope()) -> {[code()], none, scope()}.
 import(_, Name, Value, #{top := true} = S) -> {[run(1, import_name, [t(), {atom, 1, Name}, Value])], none, S};
 import(At, Name, Value, S) -> {Steps, S1} = assign({name, At, Name}, Value, S), {Steps, none, S1}.
 
@@ -504,10 +536,12 @@ assign({tuple, At, Targets}, Value, S) ->
     {Steps, S1} = lists:mapfoldl(({T, P}, Scope) -> assign(T, P, Scope), S, lists:zip(Targets, Parts)),
     {[Unpack | lists:append(Steps)], S1}.
 
+-spec put_name(atom(), code(), code()) -> code().
 put_name(Name, Value, Locals) -> {map, 1, Locals, [{map_field_assoc, 1, {atom, 1, Name}, Value}]}.
 
 %% A macro is {name, its parameters with their defaults, its body, the special names that it uses}. The body is
 %% a function of the map with the arguments.
+-spec macro(non_neg_integer(), atom(), [{non_neg_integer(), atom(), undefined | ast()}], [ast()], scope()) -> {[code()], none, scope()}.
 macro(At, Name, Params, Body, S) ->
     Line = line(At, S.lines),
     Special = [N || N <- [varargs, kwargs, caller], uses(N, Body), not lists:keymember(N, 2, Params)],
@@ -522,23 +556,27 @@ macro(At, Name, Params, Body, S) ->
     Around = S.top ? {atom, 1, none} : S.locals,
     run(Line, macro, [{atom, 1, Name}, list(Defaults), Function, list([{atom, 1, N} || N <- Special]), Around, S.auto]).
 
+-spec in_order([{non_neg_integer(), atom(), undefined | ast()}]) -> ok.
 in_order([{_, _, D}, {At, _, undefined} | _]) when D =/= undefined -> throw({At, "a parameter without a value comes after one that has it"});
 in_order([_ | Rest]) -> in_order(Rest);
 in_order([]) -> ok.
 
 %% Whether a name is in some nodes.
+-spec uses(atom(), ast() | [ast()] | atom() | binary() | integer() | float() | boolean()) -> boolean().
 uses(Name, {name, _, Name}) -> true;
 uses(_, {block, _, _, _, _, _}) -> false;
 uses(Name, T) when is_tuple(T) -> uses(Name, tuple_to_list(T));
 uses(Name, [H | T]) -> uses(Name, H) orelse uses(Name, T);
 uses(_, _) -> false.
 
+-spec uses_names(ast() | [ast()] | atom() | binary() | integer() | float() | boolean()) -> boolean().
 uses_names({name, _, _}) -> true;
 uses_names(T) when is_tuple(T) -> uses_names(tuple_to_list(T));
 uses_names([H | T]) -> uses_names(H) orelse uses_names(T);
 uses_names(_) -> false.
 
 %% Whether there is something that gives all the names to others.
+-spec has_scoped(ast() | [ast()] | atom() | binary() | integer() | float() | boolean()) -> boolean().
 has_scoped({block, _, _, Scoped, _, Body}) -> Scoped orelse has_scoped(Body);
 has_scoped(T) when is_tuple(T) -> has_scoped(tuple_to_list(T));
 has_scoped([H | T]) -> has_scoped(H) orelse has_scoped(T);
@@ -593,17 +631,22 @@ expr({positive, At, E}, S) -> run(line(At, S.lines), positive, [expr(E, S)]);
 expr({slice, At, _, _, _}, _) -> throw({At, "a slice is only for one dimension"});
 expr({Op, At, A, B}, S) -> run(line(At, S.lines), op, [{atom, 1, binary_to_atom(Op)}, expr(A, S), expr(B, S)]).
 
+-spec optional(undefined | ast(), scope()) -> code().
 optional(undefined, _) -> {atom, 1, null};
 optional(E, S) -> expr(E, S).
 
+-spec choice(non_neg_integer(), ast(), ast(), ast(), scope()) -> code().
 choice(At, Cond, Then, Else, S) ->
     {'case', 1, run(line(At, S.lines), is_true, [expr(Cond, S)]), [{clause, 1, [{atom, 1, true}], [], Then}, {clause, 1, [{atom, 1, false}], [], Else}]}.
 
 %% The filter or test of the program with this name
+-spec of_program(filters | tests, binary(), scope()) -> undefined | {module(), atom()}.
 of_program(Kind, Name, S) -> maps:get(Name, maps:get(Kind, S.options, #{}), undefined).
 
+-spec filters([ast()], code(), scope()) -> code().
 filters(Filters, Value, S) -> lists:foldl(({filter, At, Name, As}, V) -> filter(At, Name, As, V, S), Value, Filters).
 
+-spec filter(non_neg_integer(), binary(), [ast()], code(), scope()) -> code().
 filter(At, Name, As, Value, S) ->
     Line = line(At, S.lines),
     case of_program(filters, Name, S) of
@@ -618,6 +661,7 @@ filter(At, Name, As, Value, S) ->
     end.
 
 %% Inside of an {% if %} it is wrong only when the page comes there: {% if "money" is filter %}{{ x|money }}{% endif %}
+-spec missing(non_neg_integer(), filter | test, binary(), scope()) -> no_return().
 missing(At, Kind, Name, S) ->
     Why = iolist_to_binary(["there is no ", Kind, " ", Name]),
     S?.in_if === true orelse throw({At, Why}),
@@ -643,10 +687,16 @@ arguments(As, S) ->
 %% ------------------------------------------------------------------------------------------------
 %% Pieces of code
 
+-spec run(pos_integer(), atom(), [code()]) -> code().
 run(Line, F, As) -> {call, Line, {remote, Line, {atom, Line, kylix_jinja_run}, {atom, Line, F}}, As}.
+-spec t() -> code().
 t() -> {var, 1, 'T'}.
+-spec text(binary() | atom() | integer() | float() | boolean() | [ast()]) -> code().
 text(T) -> erl_parse:abstract(T).
+-spec list([code()]) -> code().
 list(Es) -> lists:foldr((E, T) -> {cons, 1, E, T}, {nil, 1}, Es).
+-spec map(pos_integer(), [{atom(), code()}]) -> code().
 map(Line, Pairs) -> {map, Line, [{map_field_assoc, Line, {atom, Line, K}, V} || {K, V} <- Pairs]}.
 %% Each place of the template has its own variables.
+-spec variable(atom(), non_neg_integer()) -> atom().
 variable(Kind, At) -> list_to_atom(unicode:characters_to_list([atom_to_list(Kind), "@", integer_to_list(At)])).

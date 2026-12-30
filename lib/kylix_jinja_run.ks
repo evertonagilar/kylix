@@ -21,6 +21,7 @@
 %% For the filters
 -export([value/1, is_undefined/1, no_value/1, is_string/1, str/1, repr/1, escape/1, items/1, pairs/1, key/1, equal/2, less/2, type/1]).
 
+-type jval() :: atom() | number() | bitstring() | fun() | [jval()] | tuple() | map().
 -type template() :: #{name := binary(), root := (page) -> iodata, blocks := #{atom() => (page, map, pos_integer) -> iodata}}.
 %% The key of a template that is being used
 -type page() :: {'$jinja', non_neg_integer()}.
@@ -59,20 +60,24 @@ fail(Class, Why) -> error({template, Class, unicode:characters_to_binary(Why)}).
 %% Templates
 %% ================================================================================================
 
+-spec root(template(), load(), map(), map()) -> iodata().
 root(Template, Load, Vars, Globals) ->
     {_, Out} = page(Template, Load, Vars, Globals),
     Out.
 
+-spec page(template(), load(), map(), map()) -> {page(), iodata()}.
 page(#{root := Root, blocks := Blocks}, Load, Vars, Globals) ->
     T = fresh(#page{vars = Vars, globals = Globals, load = Load, blocks = #{N => [B] || N := B <- Blocks}}),
     {T, deeper(fun() -> Root(T) end)}.
 
+-spec fresh(#page{} | map() | tuple() | non_neg_integer() | atom()) -> page().
 fresh(Value) ->
     N = get('$jinja'),
     put('$jinja', N + 1),
     put({'$jinja', N}, Value),
     {'$jinja', N}.
 
+-spec deeper(fun(() -> R)) -> R when R :: term().
 deeper(F) ->
     Deep = get('$jinja_deep'),
     Deep < ?DEEPEST orelse fail('RecursionError', "templates, macros or blocks call each other without end"),
@@ -81,6 +86,7 @@ deeper(F) ->
     put('$jinja_deep', Deep),
     Out.
 
+-spec loaded(load(), binary()) -> template().
 loaded(Load, Name) ->
     case Load(Name) of
         none -> fail('TemplateNotFound', Name);
@@ -88,11 +94,13 @@ loaded(Load, Name) ->
     end.
 
 %% Only {% include %} takes a list of names.
+-spec one_template(load(), jval()) -> template().
 one_template(Load, Given) ->
     type(Given) === list andalso fail('TypeError', "the name of a template is a text, not a list"),
     find_template(Load, Given).
 
 %% A template, or the first that exists of a list.
+-spec find_template(load(), jval()) -> template().
 find_template(Load, Given) ->
     case type(Given) of
         string -> loaded(Load, str(Given));
@@ -183,6 +191,7 @@ name(Name, Locals, T) ->
             end
     end.
 
+-spec find(atom() | binary(), map()) -> {ok, jval()} | error.
 find(Name, Map) ->
     case Map of
         #{Name := V} -> {ok, V};
@@ -214,6 +223,7 @@ unpack(V, N) ->
     end.
 
 %% The functions of Jinja that keep something for later. The other ones are in kylix_jinja_filters.
+-spec global(atom(), [jval()], map()) -> jval().
 global(namespace, As, Ns) -> {'$namespace', fresh(maps:merge(kylix_jinja_filters:global(dict, As, #{}), Ns))};
 global(cycler, [_ | _] = Items, _) -> {'$cycler', list_to_tuple(Items), fresh(0)};
 global(cycler, [], _) -> fail('RuntimeError', "at least one item has to be provided");
@@ -227,6 +237,7 @@ global(Name, As, Ns) -> kylix_jinja_filters:global(Name, As, Ns).
 -spec for(atom(), jval(), jval(), fun(), jval(), boolean()) -> iodata() | [jval()].
 for(Kind, Given, Test, Turn, None, Auto) -> turns(Kind, Given, Test, Turn, None, Auto, 0).
 
+-spec turns(atom(), jval(), none | fun(), fun(), fun(), boolean(), non_neg_integer()) -> iodata().
 turns(Kind, Given, Test, Turn, None, Auto, Depth) ->
     All = items(Given),
     case Test === all ? All : [I || I <- All, Test(I)] of
@@ -238,11 +249,13 @@ turns(Kind, Given, Test, Turn, None, Auto, Depth) ->
             turn(Items, Loop, Turn)
     end.
 
+-spec turn([jval()], #'$loop'{}, fun()) -> iodata().
 turn([Item | Rest], #'$loop'{index0 = N} = Loop, Turn) ->
     Out = Turn(Item, case Rest of [Next | _] -> Loop#'$loop'{next = Next}; [] -> Loop end),
     [Out | turn(Rest, Loop#'$loop'{index0 = N + 1, previous = Item}, Turn)];
 turn([], _, _) -> [].
 
+-spec loop(#'$loop'{}, atom()) -> jval().
 loop(#'$loop'{index0 = N, size = Size, depth0 = D} = L, Name) ->
     case Name of
         index -> N + 1;
@@ -265,6 +278,7 @@ loop(#'$loop'{index0 = N, size = Size, depth0 = D} = L, Name) ->
 -spec macro(atom(), [{atom(), none | fun((map()) -> jval())}], fun((map()) -> iodata()), [atom()], none | map(), boolean()) -> #'$macro'{}.
 macro(Name, Params, Body, Special, Around, Auto) -> #'$macro'{name = Name, params = Params, body = Body, special = Special, around = Around, auto = Auto}.
 
+-spec call_macro(#'$macro'{}, [jval()], map()) -> iodata().
 call_macro(#'$macro'{name = Name, params = Params, body = Body, special = Special, around = Around, auto = Auto} = Macro, As, Names) ->
     %% A macro sees the names of the scope where it is, and itself.
     Scope = case Around of
@@ -288,6 +302,7 @@ call_macro(#'$macro'{name = Name, params = Params, body = Body, special = Specia
     markup(deeper(fun() -> Body(maps:merge(Given, maps:with(Special, All))) end), Auto).
 
 %% The parameters, in order: a default may use the ones before it.
+-spec bind([{atom(), none | fun()}], [jval()], map(), map(), #'$macro'{}) -> {map(), [jval()]}.
 bind([{P, Default} | Params], As, Names, Scope, Macro) ->
     {V, As1} = case {As, Names} of
         {[_ | _], #{P := _}} -> fail('TypeError', ["macro '", atom_to_list(Macro), "' got multiple values for argument '", atom_to_list(P), "'"]);
@@ -348,6 +363,7 @@ type(V) when is_function(V) -> function;
 type(_) -> other.
 
 %% The name of the type in the errors, as in Python
+-spec python(jval()) -> binary().
 python(V) when is_integer(V) -> "int";
 python(V) when is_float(V) -> "float";
 python({safe, _}) -> "Markup";
@@ -380,6 +396,7 @@ str({'$module', _, Out}) -> flat(Out);
 str({'$joiner', _, _} = J) -> str(call(J, [], #{}));
 str(V) -> is_string(V) ? value(V) : repr(V).
 
+-spec flat(iodata()) -> binary().
 flat(T) when is_binary(T) -> T;
 flat(T) ->
     case unicode:characters_to_binary(T) of
@@ -406,6 +423,7 @@ repr(V) ->
         _ -> unicode:characters_to_binary(io_lib:format("~0tp", [V]))
     end.
 
+-spec quoted(binary()) -> binary().
 quoted(T) ->
     Q = binary:match(T, "'") !== nomatch andalso binary:match(T, "\"") === nomatch ? $" : $',
     unicode:characters_to_binary([Q, [if
@@ -419,6 +437,7 @@ quoted(T) ->
     end || <<C/utf8>> <= T], Q]).
 
 %% The shortest text that gives the same number. Python has an exponent before 0.0001 and from 1e16 on.
+-spec decimal(float()) -> binary().
 decimal(F) when F < 0; F === -0.0 -> <<"-", (decimal(-F))/binary>>;
 decimal(F) when F == 0 -> "0.0";
 decimal(F) ->
@@ -435,6 +454,7 @@ decimal(F) ->
     end.
 
 %% 0.00123 is 123, with the point 2 places before it
+-spec digits(charlist()) -> charlist().
 digits(Text) ->
     [Mantissa | E] = binary:split(Text, "e"),
     [Whole, Part] = binary:split(Mantissa, "."),
@@ -491,6 +511,7 @@ items(V) ->
         _ -> fail('TypeError', ["'", python(V), "' object is not iterable"])
     end.
 
+-spec proper(jval()) -> [jval()].
 proper(L) -> try length(L) of _ -> L catch error:badarg -> fail('TypeError', "the list has a tail that is not a list") end.
 
 %% The keys are texts, also those that are atoms, and come in order: a map does not know the one in which it was made.
@@ -515,6 +536,7 @@ more_names(Names, V) ->
     end.
 
 %% A name that no template has can not be the one of a parameter: it stays a binary.
+-spec name_atom(binary()) -> atom() | binary().
 name_atom(K) -> try binary_to_existing_atom(K) catch error:badarg -> K end.
 
 %% a.name
@@ -546,6 +568,7 @@ attr({Grouper, List}, list) when Grouper !== safe -> List;
 attr(undefined, _) -> no_value(undefined);
 attr(V, Name) -> no_attribute(V, atom_to_list(Name)).
 
+-spec no_attribute(jval(), atom() | binary()) -> {'$undefined', binary()}.
 no_attribute(V, Name) -> undefined(["'", python(V), " object' has no attribute '", Name, "'"]).
 
 %% a[I]
@@ -640,6 +663,7 @@ call(V, Name, As, Names) ->
 %% Operators
 
 %% There is no infinity in Erlang.
+-spec finite(fun(() -> number())) -> number().
 finite(F) -> try F() catch error:badarith -> fail('OverflowError', "the number is too large") end.
 
 -spec op(atom(), jval(), jval()) -> jval().
@@ -676,16 +700,20 @@ op(Op, A, B) ->
         _ -> fail('TypeError', ["unsupported operand type(s) for ", atom_to_list(Op), ": '", python(A), "' and '", python(B), "'"])
     end.
 
+-spec add_text(jval(), jval()) -> {safe, iodata()} | binary().
 add_text({safe, A}, B) -> {safe, [A, out(B, true)]};
 add_text(A, {safe, B}) -> {safe, [out(A, true), B]};
 add_text(A, B) -> <<(str(A))/binary, (str(B))/binary>>.
 
+-spec times(jval(), integer()) -> {safe, binary()} | binary().
 times({safe, T}, N) -> {safe, times(flat(T), N)};
 times(T, N) -> binary:copy(str(T), max(0, N)).
 
+-spec floor_div(integer(), integer()) -> integer().
 floor_div(A, B) when A rem B !== 0, (A < 0) !== (B < 0) -> A div B - 1;
 floor_div(A, B) -> A div B.
 
+-spec power(integer(), non_neg_integer()) -> integer().
 power(_, 0) -> 1;
 power(A, N) when N rem 2 === 0 -> power(A * A, N div 2);
 power(A, N) -> A * power(A, N - 1).
@@ -735,9 +763,11 @@ equal(A, B) ->
         _ -> A === B
     end.
 
+-spec same([jval()], [jval()]) -> boolean().
 same([A | As], [B | Bs]) -> equal(A, B) andalso same(As, Bs);
 same(As, Bs) -> As === Bs.
 
+-spec number(boolean() | number()) -> number().
 number(true) -> 1;
 number(false) -> 0;
 number(N) -> N.
@@ -756,6 +786,7 @@ less(A, B) ->
         _ -> fail('TypeError', ["'<' not supported between instances of '", python(A), "' and '", python(B), "'"])
     end.
 
+-spec less_parts([jval()], [jval()]) -> boolean().
 less_parts([A | As], [B | Bs]) -> equal(A, B) ? less_parts(As, Bs) : less(A, B);
 less_parts([], Bs) -> Bs !== [];
 less_parts(_, []) -> false.
