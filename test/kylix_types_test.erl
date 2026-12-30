@@ -213,17 +213,26 @@ remote_specs() ->
         string:find(lists:flatten(kylix_mid:format_error(W)), "atom()") =/= nomatch;
         (_) -> false
     end, Found),
-    Caller = "-module(remote_caller).\n-export([f/0, g/0]).\n"
-        "f() -> X = remote_contract:identity([1, 2]), X.map(fun erlang:abs/1).\n"
-        "g() -> Y = remote_contract:reverse_list([1, 2]), Y.map(fun erlang:abs/1).\n",
+    Caller = "-module(remote_caller).\n-export([f/0, g/0, h/0, m/0, tm/1]).\n"
+        "f() -> remote_contract:identity([1, 2]).map(fun erlang:abs/1).\n"
+        "g() -> remote_contract:reverse_list([1, 2]).map(fun erlang:abs/1).\n"
+        "h() -> X = remote_contract:identity([1, 2]), X.map(fun erlang:abs/1).\n"
+        "m() -> M = #{itens => [1, 2]}, M.itens.map(fun erlang:abs/1).\n"
+        "tm(S) -> try maybe A = S?.a ?? #{}, B = #{x => 1}, #{A, B} end catch _:_ -> #{} end.\n",
     {ok, CallerCode} = kylix_ks:string(Caller, "types/remote_caller.ks"),
     CallerText = unicode:characters_to_list(CallerCode),
-    HasGenericSpec = string:find(CallerText, "X = remote_contract:identity([1, 2]), lists:map(") =/= nomatch,
-    HasNestedGenericSpec = string:find(CallerText, "Y = remote_contract:reverse_list([1, 2]), lists:map(") =/= nomatch,
+    HasGenericSpec = string:find(CallerText, "f() -> lists:map(") =/= nomatch,
+    HasNestedGenericSpec = string:find(CallerText, "g() -> lists:map(") =/= nomatch,
+    HasVarGenericSpec = string:find(CallerText, "X = remote_contract:identity([1, 2]), lists:map(") =/= nomatch,
+    HasMapFieldMethod = string:find(CallerText, "M = #{itens => [1, 2]}, lists:map(") =/= nomatch,
+    HasTryMaybeMapMerge = string:find(CallerText, "maps:merge(A,") =/= nomatch,
     [{local_spec_translation, unicode:characters_to_list(LocalCode)} || not HasLocalSpec]
         ++ [{remote_contract_spec, Found} || not HasRemoteSpec]
         ++ [{remote_generic_spec, CallerText} || not HasGenericSpec]
-        ++ [{remote_nested_generic_spec, CallerText} || not HasNestedGenericSpec].
+        ++ [{remote_nested_generic_spec, CallerText} || not HasNestedGenericSpec]
+        ++ [{remote_var_generic_spec, CallerText} || not HasVarGenericSpec]
+        ++ [{map_field_method, CallerText} || not HasMapFieldMethod]
+        ++ [{try_maybe_map_merge, CallerText} || not HasTryMaybeMapMerge].
 
 zero_arity_specs() ->
     Source = "-module(zero_arity_contract).\n-export([f/0]).\n-spec zero() -> integer().\nzero() -> 1.\nf() -> zero().\n",
