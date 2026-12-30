@@ -308,7 +308,7 @@ asked(info, From, S) ->
     reply(From, #{streams => map_size(S.sides), waiting => queue:len(S.late), held => Held, unsent => S.unsent}), S;
 asked(What, From, S) ->
     case S.ids of
-        #{element(2, What) := Id} -> asked(What, From, Id, map_get(Id, S.sides), S);
+        #{element(2, What) := Id} -> asked(What, From, Id, S.sides[Id], S);
         _ -> reply(From, {error, cancelled}), S
     end.
 
@@ -331,7 +331,7 @@ unasked(From, S) ->
     case Late of
         [Id] ->
             reply(From, {error, timeout}),
-            Side = map_get(Id, S.sides),
+            Side = S.sides[Id],
             S.side(Id, Side#{asks := [A || {_, F} = A <- Side.asks, F !== From]});
         [] -> S
     end.
@@ -384,7 +384,7 @@ taken(Id, Size, Side, S) ->
 cancelled(Ref, S) ->
     case S.ids of
         #{Ref := Id} ->
-            #{owner := Owner, asks := Asks, sending := Sending} = map_get(Id, S.sides),
+            #{Owner, Asks, Sending} = S.sides[Id],
             demonitor(Owner, [flush]),
             [reply(From, {error, cancelled}) || From <- [F || {_, F} <- Asks] ++ (Sending === none ? [] : [element(1, Sending)])],
             S1 = S#{ids := maps:remove(Ref, S.ids), sides := maps:remove(Id, S.sides)},

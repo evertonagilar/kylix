@@ -24,8 +24,8 @@
 -type name() :: binary().
 %% {a, {10, 0, 0, 1}}, {aaaa, _}, {cname, "other.name"}, {ptr, "name"}, {txt, ["text"]}, {mx, {10, "name"}}, {srv, {0, 0, Port, "name"}}
 -type entry() :: {Type :: atom(), Data :: term()}.
--type find() :: fun((name()) -> {ok, [entry()]} | not_found | outside).
--type outside() :: fun((Question :: binary()) -> binary() | none).
+-type find() :: (name) -> {ok, [entry]} | not_found | outside.
+-type outside() :: (Question: binary) -> binary | none.
 -type server() :: {inet:ip_address(), inet:port_number()} | {tcp, inet:ip_address(), inet:port_number()}.
 -type options() :: #{
     find := find(),

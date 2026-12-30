@@ -395,7 +395,7 @@ module(File, Include, Checks, Strict) ->
     end.
 
 %% A .ks becomes Erlang in a temporary file. F has it, and where the include files of the source are.
--spec with_erlang(file(), kylix_ks:checks(), boolean(), fun((file(), Include :: [file()]) -> Result)) -> Result.
+-spec with_erlang(file(), kylix_ks:checks(), boolean(), (file, Include: [file]) -> Result) -> Result.
 with_erlang(File, Checks, Strict, F) ->
     case unicode:characters_to_binary(filename:extension(File)) of
         ".ks" ->
@@ -724,7 +724,7 @@ install(Apps) ->
         true = code:add_pathz(unicode:characters_to_list(filename:join(Out, "ebin")))
     end || {Name, _, Source, Out} <- Apps],
     Needs = #{Name => proplists:get_value(applications, Keys, []) || Name := {_, _, Keys} <- Resources},
-    [compile_app(App, map_get(element(1, App), Resources)) || Name <- sorted([N || {N, _, _, _} <- Apps], Needs), App <- [lists:keyfind(Name, 1, Apps)]],
+    [compile_app(App, Resources[element(1, App)]) || Name <- sorted([N || {N, _, _, _} <- Apps], Needs), App <- [lists:keyfind(Name, 1, Apps)]],
     ok.
 
 -spec ready(atom(), file()) -> boolean().
@@ -801,7 +801,7 @@ compile_options(Dir) ->
 -spec compile_order([file()]) -> [file()].
 compile_order(Files) ->
     Names = #{filename:basename(filename:rootname(F)) => F || F <- Files},
-    [map_get(N, Names) || N <- sorted(lists:sort(maps:keys(Names)), #{N => uses(F) || N := F <- Names})].
+    [Names[N] || N <- sorted(lists:sort(maps:keys(Names)), #{N => uses(F) || N := F <- Names})].
 
 -spec uses(file()) -> [charlist()].
 uses(File) ->
@@ -818,7 +818,7 @@ sorted(Names, Needs) ->
 
 -spec visit(Name, #{Name => [Name]}, {[Name], #{Name => true}}) -> {[Name], #{Name => true}}.
 visit(N, Needs, {Order, Seen}) when is_map_key(N, Needs), not is_map_key(N, Seen) ->
-    {Order1, Seen1} = lists:foldl((M, Acc) -> visit(M, Needs, Acc), {Order, Seen#{N => true}}, map_get(N, Needs)),
+    {Order1, Seen1} = lists:foldl((M, Acc) -> visit(M, Needs, Acc), {Order, Seen#{N => true}}, Needs[N]),
     {[N | Order1], Seen1};
 visit(_, _, Acc) -> Acc.
 

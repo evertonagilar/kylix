@@ -36,20 +36,20 @@
 -callback event(Message :: term(), Ctx :: term()) -> [key()].
 -callback reconcile(key(), Ctx :: term()) -> ok | {again, non_neg_integer()} | {error, term()}.
 
--record(state, {
-    module :: module(),
-    ctx :: term(),
-    options :: map(),
-    queue = queue:new() :: queue:queue(key()),
-    queued = #{} :: #{key() => true},
-    running = #{} :: #{reference() => key()},
-    busy = #{} :: #{key() => Dirty :: boolean()},
-    failures = #{} :: #{key() => pos_integer()},
-    timers = #{} :: #{key() => reference()},
-    wake :: reference() | undefined,
-    waiting = [] :: [gen_server:from()],
-    turns = 0 :: non_neg_integer()
-}).
+-record state {
+    module: module,
+    ctx: term,
+    options: map,
+    queue: queue:queue(key()) = queue:new(),
+    queued: #{key() => true} = #{},
+    running: #{reference() => key()} = #{},
+    busy: #{key() => Dirty :: boolean()} = #{},
+    failures: #{key() => pos_integer()} = #{},
+    timers: #{key() => reference()} = #{},
+    wake: reference | undefined,
+    waiting: [gen_server:from()] = [],
+    turns: non_neg_integer = 0
+}.
 
 %% --- What the others call ---
 

@@ -25,13 +25,13 @@
 -type json() :: term().
 -type params() :: #{binary() => json()} | [json()].
 %% The value of the answer, or {error, Code, Text} or {error, Code, Text, Data}. With a second argument it gets who calls.
--type method() :: fun((params()) -> json()) | fun((params(), Who :: term()) -> json()).
+-type method() :: ((params) -> json) | ((params, Who: term) -> json).
 %% Its items become JSON.
--type topic() :: fun((params()) -> flow()) | fun((params(), Who :: term()) -> flow()).
+-type topic() :: ((params) -> flow) | ((params, Who: term) -> flow).
 -type flow() :: kylix_stream:pipeline() | {error, Code :: integer(), Text :: unicode:chardata()}.
 %% auth: who it is, {ok, Who}, or an answer of kylix_flash, as {401, ~"no"}. timeout: of one call, in ms.
 %% max_connections: of WebSocket and of topics
--type interface() :: #{methods => #{binary() => method()}, topics => #{binary() => topic()}, auth => fun((request()) -> {ok, Who :: term()} | term()),
+-type interface() :: #{methods => #{binary() => method()}, topics => #{binary() => topic()}, auth => (request) -> {ok, Who: term} | term,
     timeout => pos_integer(), max_connections => pos_integer()}.
 %% subscriptions: the stream of each one. calls: the processes that work
 -type state() :: #{interface := interface(), who := term(), calls := #{reference() => pid()}, next := pos_integer(), subscriptions := #{reference() => {pos_integer(), kylix_stream:stream()}}}.

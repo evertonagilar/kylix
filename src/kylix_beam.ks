@@ -1907,7 +1907,7 @@ calls_to(Ls, Codes, Inner, Done0, Calls0) ->
 only_binaries(Params, Calls) ->
     Left = lists:foldl(fun({From, To, Kinds}, Acc) ->
         Mine = maps:get(From, Acc, []),
-        Acc#{To := [N || N <- map_get(To, Acc), case maps:get(N, Kinds, false) of {param, V} -> V in Mine; Is -> Is end]}
+        Acc#{To := [N || N <- Acc[To], case maps:get(N, Kinds, false) of {param, V} -> V in Mine; Is -> Is end]}
     end, Params, Calls),
     case Left of
         Params -> Params;
@@ -2976,7 +2976,7 @@ rewrite([{I0, F, _Live, Kept} | T], R0, Valid0, Acc0) ->
     end,
     R = R0#{at := lists:foldl(fun(L, At) ->
         case At of #{L := V} -> At#{L := maps:intersect(Valid, V)}; _ -> At#{L => Valid} end
-    end, map_get(at, R0), jumps(I))},
+    end, R0.at, jumps(I))},
     rewrite(T, R, falls(I) ? Valid.merge(New) : dead, finish(I1, F, R) ++ Acc).
 
 %% Every register below the highest one in use has to hold a term.

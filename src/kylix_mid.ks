@@ -372,7 +372,7 @@ copy_clauses([], _, _, {_, Next}) -> {[], Next}.
 copy_pat({Op} = P, S) when Op === p_wild -> {P, S};
 copy_pat({p_lit, _} = P, S) -> {P, S};
 copy_pat({p_var, V}, {Env, N}) -> {{p_var, N}, {Env#{V => {var, N}}, N + 1}};
-copy_pat({p_bound, V}, {Env, _} = S) -> {{p_bound, element(2, map_get(V, Env))}, S};
+copy_pat({p_bound, V}, {Env, _} = S) -> {{p_bound, element(2, Env[V])}, S};
 copy_pat({p_tuple, Ps0}, S0) -> {Ps, S} = lists:mapfoldl(fun copy_pat/2, S0, Ps0), {{p_tuple, Ps}, S};
 copy_pat({Op, A0, B0}, S0) when Op in [p_cons, p_alias] ->
     {A, S1} = copy_pat(A0, S0),
@@ -382,7 +382,7 @@ copy_pat(_, _) -> throw(too_much).
 
 -spec copy_guard(ir_guard(), #{var_id() => ir()}) -> ir_guard().
 copy_guard({g_lit, _} = G, _) -> G;
-copy_guard({g_var, V}, Env) -> {Op, E} = map_get(V, Env), {case Op of var -> g_var; lit -> g_lit end, E};
+copy_guard({g_var, V}, Env) -> {Op, E} = Env[V], {case Op of var -> g_var; lit -> g_lit end, E};
 copy_guard({g_tuple, Gs}, Env) -> {g_tuple, [copy_guard(G, Env) || G <- Gs]};
 copy_guard({g_bif, F, Gs}, Env) -> {g_bif, F, [copy_guard(G, Env) || G <- Gs]};
 copy_guard({Op, A, B}, Env) when Op in [g_cons, g_andalso, g_orelse] -> {Op, copy_guard(A, Env), copy_guard(B, Env)};
@@ -407,7 +407,7 @@ copy_body(E, _, _, {Env, _} = S) -> {copy_value(E, Env), S}.
 
 -spec copy_value(ir(), #{var_id() => ir()}) -> ir().
 copy_value({lit, _} = E, _) -> E;
-copy_value({var, V}, Env) when is_map_key(V, Env) -> map_get(V, Env);
+copy_value({var, V}, Env) when is_map_key(V, Env) -> Env[V];
 copy_value({tuple, Es}, Env) -> {tuple, [copy_value(E, Env) || E <- Es]};
 copy_value({cons, H, T}, Env) -> {cons, copy_value(H, Env), copy_value(T, Env)};
 copy_value({call_ext, L, erlang, F, [_, _] = Es}, Env) when F in ['=:=', '=/=', '==', '/=', '<', '>', '=<', '>='] ->
@@ -2271,7 +2271,7 @@ result_of(FA) ->
             put({types_result, FA}, ?ANY),
             Before = {get(types_function), get(types_silent)},
             put(types_function, FA), put(types_silent, false),
-            Result = check_function(FA, map_get(FA, get(types_functions))),
+            Result = check_function(FA, (get(types_functions))[FA]),
             {Function, Silent} = Before,
             put(types_function, Function), put(types_silent, Silent),
             put({types_result, FA}, Result),
@@ -2544,7 +2544,7 @@ guard({call, _, {atom, _, is_function}, [{var, _, V}, {integer, _, N}]}, Env, tr
     refine(V, erl_types:t_inf(maps:get(V, Env), erl_types:t_fun(N, ?ANY)), Env);
 guard({call, _, {atom, _, Test}, [{var, _, V} | More]}, Env, Answer) when is_map_key(Test, ?TESTS), is_map_key(V, Env) ->
     T = maps:get(V, Env),
-    Shape = builtin(map_get(Test, ?TESTS), []),
+    Shape = builtin((?TESTS)[Test], []),
     case Answer of
         true -> refine(V, erl_types:t_inf(T, Shape), Env);
         false when More === [] -> refine(V, erl_types:t_subtract(T, Shape), Env);
@@ -3021,7 +3021,7 @@ refuted_name(M, Name, Args, T, #{depth := D} = C) ->
         #{types := #{Key := {Vars, Form}}, refined := Refined} ->
             Named = io_lib:format("~tw(~ts)", [Name, lists:join(", ", [erl_pp_type(A) || A <- Args])]),
             %% The arguments of a type belong to who wrote them: they are only read in the same module.
-            Bound = M === map_get(module, C) ? #{V => {form, A} || {V, A} <- Vars.zip(Args)} : #{},
+            Bound = M === C.module ? #{V => {form, A} || {V, A} <- Vars.zip(Args)} : #{},
             Inside = refuted(Form, T, #{module => M, vars => Bound, depth => D - 1}),
             case Refined of
                 #{Key := {Test, Where}} ->

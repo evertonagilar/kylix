@@ -664,7 +664,7 @@ by_byte(Bytes, Known, Rest, Mode, In, L) ->
 first_byte({lit, <<C, _/binary>>}) -> C;
 first_byte({seq, [{_, E} | _], _}) -> first_byte(E);
 first_byte({alt, [E | Es]}) -> C = first_byte(E), Es.all(X -> first_byte(X) === C) ? C : none;
-first_byte({ref, N, _}) -> {_, _, Rules} = get(kylix_grammar), first_byte(map_get(N, Rules));
+first_byte({ref, N, _}) -> {_, _, Rules} = get(kylix_grammar), first_byte(Rules[N]);
 first_byte({Op, E}) when Op === text; Op === plus -> first_byte(E);
 first_byte(_) -> none.
 

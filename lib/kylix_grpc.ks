@@ -53,7 +53,7 @@ status(_) -> unknown.
 %% gzip to who takes it, and health => fun/0, that tells whether it can work. The health check of gRPC, that Kubernetes
 %% uses, answers by itself.
 -spec serve([{kylix_protobuf:schema(), module()}], #{port => inet:port_number(), ip => inet:ip_address(), tls => map(), name => term(), max_message => pos_integer(),
-    compress => boolean(), health => fun(() -> boolean())}) -> {ok, inet:port_number()}.
+    compress => boolean(), health => () -> boolean}) -> {ok, inet:port_number()}.
 serve(Services, Options) ->
     {ok, _} = application:ensure_all_started([crypto, cowboy]),
     State = state(Services, Options),
@@ -72,7 +72,7 @@ serve(Services, Options) ->
 
 %% The same services inside the server of kylix_flash:run/2, in its port, with its option handlers. A call that has to last
 %% more than a minute in silence needs cowboy => #{idle_timeout => infinity} there.
--spec handlers([{kylix_protobuf:schema(), module()}], #{max_message => pos_integer(), compress => boolean(), health => fun(() -> boolean())}) -> [{iodata(), module(), map()}].
+-spec handlers([{kylix_protobuf:schema(), module()}], #{max_message => pos_integer(), compress => boolean(), health => () -> boolean}) -> [{iodata(), module(), map()}].
 handlers(Services, Options) ->
     #{services := All} = State = state(Services, Options),
     [{<<"/", Name/binary, "/[...]">>, ?MODULE, State} || Name := _ <- All].

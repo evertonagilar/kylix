@@ -21,19 +21,19 @@
 %% For the filters
 -export([value/1, is_undefined/1, no_value/1, is_string/1, str/1, repr/1, escape/1, items/1, pairs/1, key/1, equal/2, less/2, type/1]).
 
--type template() :: #{name := binary(), root := fun((page()) -> iodata()), blocks := #{atom() => fun((page(), map(), pos_integer()) -> iodata())}}.
+-type template() :: #{name := binary(), root := (page) -> iodata, blocks := #{atom() => (page, map, pos_integer) -> iodata}}.
 %% The key of a template that is being used
 -type page() :: {'$jinja', non_neg_integer()}.
 %% Gives a template from its name
--type load() :: fun((binary()) -> template() | none).
+-type load() :: (binary) -> template | none.
 
 %% vars: the names of the top. own: the ones that this template gave itself, and who imports it sees.
 %% blocks: for each name, the block of the template that is the last one, and then the ones of its parents.
--record(page, {vars = #{} :: map(), own = #{} :: #{atom() => []}, globals = #{} :: map(), blocks = #{} :: map(), parent = none :: none | template(), load :: load()}).
--record('$loop', {index0 :: non_neg_integer(), size :: non_neg_integer(), previous :: term(), next :: term(), depth0 :: non_neg_integer(), key :: page(),
-    recur :: none | fun((term(), non_neg_integer()) -> iodata()), auto :: boolean()}).
--record('$macro', {name :: atom(), params :: [{atom(), none | fun((map()) -> term())}], body :: fun((map()) -> iodata()), special :: [atom()],
-    around :: none | map(), auto :: boolean()}).
+-record page { vars: map = #{}, own: #{atom() => []} = #{}, globals: map = #{}, blocks: map = #{}, parent: none | template = none, load: load }.
+-record '$loop' { index0: non_neg_integer, size: non_neg_integer, previous: term, next: term, depth0: non_neg_integer, key: page,
+    recur: none | ((term, non_neg_integer) -> iodata), auto: boolean }.
+-record '$macro' { name: atom, params: [{atom(), none | ((map) -> term)}], body: (map) -> iodata, special: [atom],
+    around: none | map, auto: boolean }.
 
 %% Includes, macros and blocks one inside the other. More than this is a template that never ends.
 -define(DEEPEST, 400).

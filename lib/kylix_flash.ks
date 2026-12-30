@@ -22,15 +22,15 @@
 %% ------------------------------------------------------------------------------------------------
 %% The contract of WSGI
 
--type application() :: fun((environ(), start_response()) -> wsgi_body()).
+-type application() :: (environ, start_response) -> wsgi_body.
 %% The keys of PEP 3333: "REQUEST_METHOD", "PATH_INFO", "HTTP_...", "wsgi.input"...
 -type environ() :: #{binary() => term()}.
--type start_response() :: fun((Status :: binary(), headers(), exc_info()) -> Write :: fun((binary()) -> ok)).
+-type start_response() :: (Status: binary, headers, exc_info) -> Write :: (binary) -> ok.
 -type headers() :: [{binary(), binary()}].
 -type exc_info() :: undefined | {error | exit | throw, Reason :: term(), erlang:stacktrace()}.
 %% The parts of the body. The server calls Close at the end, whatever happens.
--type wsgi_body() :: [binary()] | {next(), Close :: fun(() -> term())}.
--type next() :: fun(() -> {binary(), next()} | done).
+-type wsgi_body() :: [binary()] | {next(), Close :: () -> term}.
+-type next() :: () -> {binary, next} | done.
 
 %% ------------------------------------------------------------------------------------------------
 %% What the functions of the routes receive and give
@@ -61,7 +61,7 @@
 -type app() :: #{routes := [route()], keys := [binary()], error_handlers := #{status() => own()},
     before := [own()], 'after' := [own()], events := #{{own(), Event :: atom()} => own()}, atom() => term()}.
 %% What the server does with an answer. abort: it cannot be completed, and the connection has to close.
--type out() :: fun(({headers, Status :: binary(), headers()} | {data, binary()} | fin | abort) -> term()).
+-type out() :: ({headers, Status: binary, headers} | {data, binary} | fin | abort) -> term.
 
 -define(CHUNK, 65536).
 -define(MONTH, 2678400).
@@ -418,7 +418,7 @@ url_for(Function, Args ?= #{}) ->
     #{routes := Routes, script := Script} = get(?MODULE),
     case [Ps || {Ps, _, Own} <- Routes, is_named(Function, Own), Ps.all(fun({_, N}) -> N in Args; (_) -> true end)] of
         [Ps | _] ->
-            Text = (Name -> bytes(kylix_jinja_run:str(map_get(Name, Args)))),
+            Text = (Name -> bytes(kylix_jinja_run:str(Args[Name]))),
             Path = Ps.map(fun
                 ({path, N}) -> [$/, quote_path(Text(N))];
                 ({_, N}) -> [$/, uri_string:quote(Text(N))];
@@ -800,7 +800,7 @@ reason(_) -> "Status".
 -spec serve(application(), environ(), out()) -> term().
 serve(App, Environ, Out) ->
     Key = {?MODULE, server},
-    put(Key, #{status => none, sent => false, left => infinity, out => Out, head => map_get("REQUEST_METHOD", Environ) === "HEAD"}),
+    put(Key, #{status => none, sent => false, left => infinity, out => Out, head => Environ["REQUEST_METHOD"] === "HEAD"}),
     try
         Body = App(Environ, fun start_response/3),
         Watcher = watch(Body),
@@ -1145,7 +1145,7 @@ init(Req, {App, Extra, Limit} = State) ->
 
 %% Another process gives the answer when this one takes too long, and ends it. Before the headers go out this one asks
 %% whether it still may: there is only one answer.
--spec in_time({pos_integer(), application()}, environ(), out(), fun(() -> term())) -> out().
+-spec in_time({pos_integer(), application()}, environ(), out(), () -> term) -> out().
 in_time({Ms, Late}, Environ, Out, Prepare) ->
     Me = self(),
     Other = spawn(fun() ->
@@ -1213,7 +1213,7 @@ websocket_info({timeout, Timer, ?MODULE}, #{timer := Timer} = S) ->
     end;
 websocket_info({timeout, _, ?MODULE}, S) -> {[], S};
 websocket_info({stream, Ref, Items}, #{streams := Streams} = S) when is_map_key(Ref, Streams) ->
-    kylix_stream:ask(map_get(Ref, Streams), length(Items)),
+    kylix_stream:ask(Streams[Ref], length(Items)),
     {[frame(I) || I <- Items], S};
 websocket_info({'DOWN', Ref, _, _, Why}, #{streams := Streams} = S) when is_map_key(Ref, Streams) ->
     told(info, {stream, Why === normal ? done : {error, Why}}, S#{streams := maps:remove(Ref, Streams)});
@@ -1458,7 +1458,7 @@ out(Key, {headers, Status, Headers0}) ->
     Headers = [{string:lowercase(N), V} || {N, V} <- Headers0],
     Cookies = [V || {"set-cookie", V} <- Headers],
     Joined = [H || {N, _} = H <- Headers, N !== "set-cookie"].fold(#{},
-        ({N, V}, M) -> M#{N => (N in M ? <<(map_get(N, M))/binary, ", ", V/binary>> : V)}),
+        ({N, V}, M) -> M#{N => (N in M ? <<(M[N])/binary, ", ", V/binary>> : V)}),
     %% cowboy_req has only a function that writes the attributes by itself, and these are ready.
     Req1 = Cookies === [] ? Req : Req#{resp_cookies => maps:from_list(lists:enumerate(Cookies))},
     put(Key, cowboy_req:stream_reply(Status, Joined, Req1)), ok;
@@ -1482,7 +1482,7 @@ validator(App) -> fun(Environ, StartResponse) ->
     is_function(StartResponse, 3) orelse ?BAD("StartResponse has to be a function of 3 arguments"),
     Key = {?MODULE, validator, make_ref()},
     put(Key, #{started => false, iterating => false, state => open}),
-    Body = App(Environ#{"wsgi.input" := checked_input(map_get("wsgi.input", Environ))}, fun(Status, Headers, ExcInfo) ->
+    Body = App(Environ#{"wsgi.input" := checked_input(Environ["wsgi.input"])}, fun(Status, Headers, ExcInfo) ->
         check_start(Status, Headers, ExcInfo),
         #{started := Started} = S = get(Key),
         Started andalso ExcInfo === undefined andalso ?BAD("start_response was called again, without exc_info"),
@@ -1495,7 +1495,7 @@ validator(App) -> fun(Environ, StartResponse) ->
         put(Key, S#{started := true}),
         fun(Data) ->
             is_binary(Data) orelse ?BAD("write needs a binary"),
-            map_get(iterating, get(Key)) andalso ?BAD("write was called while the body was being read"),
+            (get(Key))[iterating] andalso ?BAD("write was called while the body was being read"),
             Write(Data)
         end
     end),

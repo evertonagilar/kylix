@@ -54,7 +54,7 @@ form(Self) -> kylix_flash:form(Self).
 json(Self) -> kylix_flash:json_body(Self).
 
 %% Req.json(vote()), with a type, is this one.
--spec json(request(), fun((json:decode_value()) -> {ok, T} | {[term()], #{}})) -> T.
+-spec json(request(), (json:decode_value) -> {ok, T} | {[term], #{}}) -> T.
 json(Self, To) -> kylix_flash:json_body(Self, To).
 
 -spec session(request()) -> #{binary() => json:decode_value()}.

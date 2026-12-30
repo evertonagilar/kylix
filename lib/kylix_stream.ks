@@ -29,25 +29,25 @@
     {file, file:name_all()}                 %% its bytes, in pieces
     | {follow, file:name_all()}             %% the same, and what is written to it from then on. Only on Kylix
     | {list, [item()]}
-    | {unfold, fun((State :: term()) -> {item(), State :: term()} | done), State :: term()}
+    | {unfold, (State: term) -> {item, State: term} | done, State :: term()}
     | {every, Ms :: pos_integer()}          %% 1, 2, 3... Those that nobody asked for in time are not made
     | {tcp, gen_tcp:socket()}               %% passive, binary, and of who calls start/1. The stream closes it
     | {tcp, inet:hostname() | inet:ip_address(), inet:port_number()}
     | {program, file:name_all(), [unicode:chardata()]}   %% what it writes. Another code than 0 is an error
-    | {inbox, fun(() -> term()), fun((Message :: term()) -> {ok, item()} | ignore | done)}
+    | {inbox, () -> term, (Message: term) -> {ok, item} | ignore | done}
     | {merge, [pipeline()]}
     | {retry, Times :: non_neg_integer(), Ms :: pos_integer(), pipeline()}
     | {shared, pid()}                       %% of share/1
     | {module(), Args :: term()}.
 -type step() ::
-    {map, fun((item()) -> item())}
-    | {filter, fun((item()) -> boolean())}
-    | {expand, fun((item()) -> [item()])}
-    | {scan, fun((item(), Acc :: term()) -> Acc :: term()), Acc :: term()}
+    {map, (item) -> item}
+    | {filter, (item) -> boolean}
+    | {expand, (item) -> [item]}
+    | {scan, (item, Acc: term) -> Acc: term, Acc :: term()}
     | {take, non_neg_integer()} | {drop, non_neg_integer()}
     %% Records of any format: from the bytes that came, those that are whole, and the bytes that are left for later.
     %% The last item is {rest, Bytes} if some are left at the end
-    | {split, fun((binary()) -> {[item()], Rest :: binary()})}
+    | {split, (binary) -> {[item], Rest: binary}}
     | lines | {lines, Longest :: pos_integer()}
     | {buffer, pos_integer()} | {buffer, pos_integer(), Ms :: pos_integer()}
     | {debounce, Ms :: pos_integer()}       %% only the last one, when no other comes for this time
@@ -64,23 +64,23 @@
 -callback message(Message :: term(), State :: term()) -> answer() | ignore.
 -callback close(State :: term()) -> term().
 
--record(s, {
-    owner :: reference(),
-    ref :: reference(),
-    to :: pid(),
-    module :: module(),
-    source :: term(),
-    hot :: boolean(),
-    phase = ready :: ready | waiting | {ended, Why :: term()},
-    steps :: [{pos_integer(), atom(), term(), term()}],
-    asked = 0 :: non_neg_integer(),
-    queue = queue:new() :: queue:queue(item()),
-    room = 1000 :: pos_integer(),
-    policy = fail :: fail | drop_old | drop_new,
-    lost = 0 :: non_neg_integer(),
-    timeout = infinity :: timeout(),
-    since = 0 :: integer()
-}).
+-record s {
+    owner: reference,
+    ref: reference,
+    to: pid,
+    module: module,
+    source: term,
+    hot: boolean,
+    phase: ready | waiting | {ended, Why :: term()} = ready,
+    steps: [{pos_integer(), atom(), term(), term()}],
+    asked: non_neg_integer = 0,
+    queue: queue:queue(item()) = queue:new(),
+    room: pos_integer = 1000,
+    policy: fail | drop_old | drop_new = fail,
+    lost: non_neg_integer = 0,
+    timeout: timeout = infinity,
+    since: integer = 0
+}.
 
 %% --- Who uses a stream ---
 
@@ -119,11 +119,11 @@ next({_, Ref} = Stream) ->
     end.
 
 %% All of it, in this process: what the function raises is raised here, after the stream is closed.
--spec fold(pipeline(), fun((item(), Acc) -> Acc), Acc) -> {ok, Acc} | {error, Why :: term()}.
+-spec fold(pipeline(), (item, Acc) -> Acc, Acc) -> {ok, Acc} | {error, Why :: term()}.
 fold(Pipeline, F, Acc) -> fold(Pipeline, F, Acc, #{}).
 
 %% ahead: how many items may be on their way while F works. The memory has at most these: less when each one is large.
--spec fold(pipeline(), fun((item(), Acc) -> Acc), Acc, #{ahead => pos_integer()}) -> {ok, Acc} | {error, Why :: term()}.
+-spec fold(pipeline(), (item, Acc) -> Acc, Acc, #{ahead => pos_integer()}) -> {ok, Acc} | {error, Why :: term()}.
 fold(Pipeline, F, Acc, Options) ->
     Window = Options?.ahead ?? ?WINDOW,
     Stream = start(Pipeline),
@@ -143,10 +143,10 @@ folded({_, Ref} = Stream, F, Acc, Coming, Window) ->
         {'DOWN', Ref, _, _, Why} -> result(Why, {ok, Acc})
     end.
 
--spec each(pipeline(), fun((item()) -> term())) -> ok | {error, Why :: term()}.
+-spec each(pipeline(), (item) -> term) -> ok | {error, Why :: term()}.
 each(Pipeline, F) -> each(Pipeline, F, #{}).
 
--spec each(pipeline(), fun((item()) -> term()), #{ahead => pos_integer()}) -> ok | {error, Why :: term()}.
+-spec each(pipeline(), (item) -> term, #{ahead => pos_integer()}) -> ok | {error, Why :: term()}.
 each(Pipeline, F, Options) ->
     case fold(Pipeline, fun(X, _) -> F(X), ok end, ok, Options) of {ok, ok} -> ok; Error -> Error end.
 

@@ -34,7 +34,7 @@
 %% file: in {runtime}, that everybody may read. What the service writes there may be anything, if it falls in bad hands.
 -type helper() :: #{file := binary(), args := [binary()], stop := [binary()], writes => [binary()], capabilities => [binary()]}.
 %% Where things are. The tests use another root and another systemctl.
--type system() :: #{root := unicode:chardata(), systemctl := fun(([unicode:chardata()]) -> {integer(), binary()}), program := unicode:chardata()}.
+-type system() :: #{root := unicode:chardata(), systemctl := ([unicode:chardata]) -> {integer, binary}, program := unicode:chardata()}.
 -type problem() :: not_root | no_systemd | {not_ours, charlist()} | {bad_name, binary()} | {bad_text, binary()}
     | {file, file:name_all(), file:posix() | badarg | terminated} | {systemctl, [unicode:chardata()], binary()} | {stopped, binary()} | not_installed.
 

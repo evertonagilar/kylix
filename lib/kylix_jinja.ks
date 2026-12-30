@@ -362,7 +362,7 @@ written(At, Code, S) ->
     {[{match, 1, V, Code}], V}.
 
 %% Whether the page takes what is written here. With an {% extends %} only the blocks matter.
--spec if_written(ast(), scope(), fun(() -> code())) -> {[code()], code() | none, scope()}.
+-spec if_written(ast(), scope(), () -> code) -> {[code()], code() | none, scope()}.
 if_written(_, #{output := true, parent := known} = S, _) -> {[], none, S};
 if_written(Node, #{output := true, parent := perhaps} = S, Code) ->
     At = element(2, Node),

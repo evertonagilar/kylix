@@ -2522,6 +2522,14 @@ normalize_short_type(Es, OwnTypes) ->
 
 -spec normalize_short_toks([element()], Prev :: atom(), [{atom(), arity()}]) -> [element()].
 normalize_short_toks([], _, _) -> [];
+normalize_short_toks([{var, _, _} = V | Rest], _, OwnTypes) ->
+    {Sp, Rest1} = lists:splitwith(fun is_space/1, Rest),
+    case Rest1 of
+        [{':', At} | T] ->
+            Pad = Sp === [] ? [space()] : Sp,
+            [V | Pad] ++ [token('::', erl_scan:location({':', At})) | normalize_short_toks(T, '::', OwnTypes)];
+        _ -> [V | normalize_short_toks(Rest, var, OwnTypes)]
+    end;
 normalize_short_toks([{atom, _, _} = M, {':', _} = C, {atom, _, _} = T | Rest], Prev, OwnTypes) when Prev !== ':' ->
     case skip(Rest) of
         [{group, {'(', _}, _, _} | _] -> [M, C, T | normalize_short_toks(Rest, atom, OwnTypes)];

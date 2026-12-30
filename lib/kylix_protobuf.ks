@@ -108,7 +108,7 @@ import_from(Path, Folders) ->
 %% The default of an enum is its first value, that may be written after who uses it.
 settled(#{fields := Fs0} = M, Enums) ->
     Fs = #{K => case F of
-        #{type := {enum, E}, label := one, presence := false, default := 0} -> F#{default := (map_get(E, Enums)).first};
+        #{type := {enum, E}, label := one, presence := false, default := 0} -> F#{default := Enums[E].first};
         _ -> F
     end || K := F <- Fs0},
     M#{fields := Fs, order => lists:sort(fun(A, B) -> A.number < B.number end, maps:values(Fs)), numbers := #{F.number => F || _ := F <- Fs}, defaults := #{K => F.default || K := F <- Fs, not F.presence}}.
@@ -267,7 +267,7 @@ wire(bytes) -> 2;
 wire({message, _}) -> 2;
 wire(_) -> 0.
 
-put_value({message, Name}, V, #{messages := Ms} = S, Path) -> iolist_to_binary(put_message(V, map_get(Name, Ms), S, Path));
+put_value({message, Name}, V, #{messages := Ms} = S, Path) -> iolist_to_binary(put_message(V, Ms[Name], S, Path));
 put_value({enum, _} = T, V, S, Path) -> varint(number(T, V, S, Path) band 16#FFFFFFFFFFFFFFFF);
 put_value(int32, V, _, _) when V in -16#80000000..16#7FFFFFFF -> varint(V band 16#FFFFFFFFFFFFFFFF);
 put_value(int64, V, _, _) when V in -16#8000000000000000..16#7FFFFFFFFFFFFFFF -> varint(V band 16#FFFFFFFFFFFFFFFF);
@@ -295,7 +295,7 @@ special('-infinity', _, B, _) -> B;
 special(nan, _, _, B) -> B.
 
 number(_, V, _, _) when V in -16#80000000..16#7FFFFFFF -> V;
-number({enum, Name}, V, #{enums := Es}, Path) -> case map_get(Name, Es) of #{numbers := #{V := I}} -> I; _ -> error({bad_field, lists:reverse(Path), V}) end.
+number({enum, Name}, V, #{enums := Es}, Path) -> case Es[Name] of #{numbers := #{V := I}} -> I; _ -> error({bad_field, lists:reverse(Path), V}) end.
 
 zigzag(V) when V >= 0 -> V bsl 1;
 zigzag(V) -> -V bsl 1 - 1.
@@ -363,7 +363,7 @@ set(#{label := map, name := K, type := {map, KT, VT}}, 2, V, S, Map, Deep) ->
     One = #{label => one, presence => true, oneof => none, default => none},
     Entry = #{repeated => [], numbers => #{1 => One#{name => key, number => 1, type => KT}, 2 => One#{name => value, number => 2, type => VT}}},
     Pair = take_message(V, Entry, S, #{}, Deep - 1),
-    Default = fun(Type) -> case Type of {message, N} -> (map_get(N, S.messages)).defaults; {enum, _} -> value(#{}, Type, 0, 0, S, none, Deep); _ -> zero(Type) end end,
+    Default = fun(Type) -> case Type of {message, N} -> S.messages[N].defaults; {enum, _} -> value(#{}, Type, 0, 0, S, none, Deep); _ -> zero(Type) end end,
     Map#{K := Old#{(Pair?.key ?? Default(KT)) => (Pair?.value ?? Default(VT))}};
 set(#{label := map}, _, _, _, _, _) -> bad(bad_wire_type);
 set(#{name := K, type := T, oneof := none} = F, W, V, S, Map, Deep) -> Map#{K => value(F, T, W, V, S, maps:get(K, Map, none), Deep)};
@@ -381,8 +381,8 @@ together(T, B, S, L) ->
 value(_, T, W, V, S, Old, Deep) ->
     wire(T) === W orelse bad(bad_wire_type),
     case T of
-        {message, Name} -> M = map_get(Name, S.messages), take_message(V, M, S, Old === none ? M.defaults : Old, Deep - 1);
-        {enum, Name} -> I = signed(V band 16#FFFFFFFF, 32), case map_get(Name, S.enums) of #{names := #{I := A}} -> A; _ -> I end;
+        {message, Name} -> M = S.messages[Name], take_message(V, M, S, Old === none ? M.defaults : Old, Deep - 1);
+        {enum, Name} -> I = signed(V band 16#FFFFFFFF, 32), case S.enums[Name] of #{names := #{I := A}} -> A; _ -> I end;
         int32 -> signed(V band 16#FFFFFFFF, 32);
         int64 -> signed(V, 64);
         uint32 -> V band 16#FFFFFFFF;

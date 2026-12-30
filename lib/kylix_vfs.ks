@@ -174,13 +174,13 @@ pack(Entries, Opts) ->
     %% Build String Table, Dir Entries Table, and Directory Inodes.
     {StrTabRev, _StrMap, StrEnd, DirEntriesRev, DirInodesRev, DirEntryCount} = lists:foldl(
         fun(DirParts, {SAcc, SMap, SOff, DAcc, IAcc, DIdx}) ->
-            Children = lists:sort(maps:to_list(map_get(DirParts, Tree))),
+            Children = lists:sort(maps:to_list(Tree[DirParts])),
             Count = length(Children),
             {SAcc1, SMap1, SOff1, DAcc1} = lists:foldl(fun({Name, Kind}, {SA, SM, SO, DA}) ->
                 {NameOff, SA1, SM1, SO1} = intern_string(Name, SA, SM, SO),
                 ChildInode = case Kind of
-                    {dir, ChildParts} -> map_get(ChildParts, DirIds);
-                    {file, FullPath} -> map_get(FullPath, FileIds)
+                    {dir, ChildParts} -> DirIds[ChildParts];
+                    {file, FullPath} -> FileIds[FullPath]
                 end,
                 Entry = <<NameOff:32/little, (byte_size(Name)):16/little, 0:16/little, ChildInode:32/little>>,
                 {SA1, SM1, SO1, [Entry | DA]}
@@ -272,7 +272,7 @@ read(File, TargetPath) ->
         Parts = binary:split(normalize_path(TargetPath), <<"/">>, [global, trim_all]),
         case lookup_inode(Fd, Base, Meta, 0, Parts) of
             {ok, {file, Comp, DataOff, StoredSize, RawSize}} ->
-                read_file_data(Fd, Base + DataOff, Comp, StoredSize, RawSize, map_get(block_size, Meta));
+                read_file_data(Fd, Base + DataOff, Comp, StoredSize, RawSize, Meta.block_size);
             {ok, {dir, _, _}} -> {error, eisdir};
             {error, _} = E -> E
         end
@@ -372,7 +372,7 @@ to_bin(IO) -> iolist_to_binary(IO).
 %% Internal: Demand-loaded reader in Kylix
 %% -------------------------------------------------------------------
 
--spec with_open(path(), fun((file:io_device(), non_neg_integer(), map()) -> Result)) -> Result | {error, term()}.
+-spec with_open(path(), (file:io_device, non_neg_integer, map) -> Result) -> Result | {error, term()}.
 with_open(File, Fun) ->
     case file:open(File, [read, binary, raw]) of
         {ok, Fd} ->

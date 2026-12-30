@@ -16,8 +16,8 @@
 
 -type kind() :: modify | attrib | close_write | moved_from | moved_to | create | delete | delete_self | move_self.
 
--record(sub, {ref :: reference(), pid :: pid(), mask :: non_neg_integer(), path :: binary()}).
--record(state, {port :: port(), watches = #{} :: #{integer() => [#sub{}]}}).
+-record sub { ref: reference, pid: pid, mask: non_neg_integer, path: binary }.
+-record state { port: port, watches: #{integer() => [#sub{}]} = #{} }.
 
 %% The process that calls gets {file_event, Ref, What, Path}, until unwatch/1 or its end. What is one of Kinds, or:
 %%   overflow  the kernel lost events, of this or of another one: look at everything

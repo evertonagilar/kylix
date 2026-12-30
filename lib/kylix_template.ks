@@ -35,7 +35,7 @@ render(Text, Values, Options ?= #{}) ->
 
 %% The text is read once, and there is no module nor need of the compiler. That of load/2 is faster.
 %% With many templates the function takes the name of one: Render(~"page.html", Values).
--spec prepare(unicode:chardata(), options()) -> {ok, fun((values()) -> iodata())} | {error, error()}; (files(), options()) -> {ok, fun((binary(), values()) -> iodata())} | {error, error()}.
+-spec prepare(unicode:chardata(), options()) -> {ok, (values) -> iodata} | {error, error()}; (files(), options()) -> {ok, (binary, values) -> iodata} | {error, error()}.
 prepare(Given, Options ?= #{}) ->
     maybe
         {ok, Codes} ?= codes(Given, Options),
@@ -114,7 +114,7 @@ codes([{Name, Text} | Rest], Options, Done) ->
 codes([], _, Done) -> {ok, lists:reverse(Done)}.
 
 %% For a text with $names, all of them in Names.
--spec vars(unicode:chardata(), Names :: [binary()]) -> {ok, fun((#{binary() => iodata()}) -> iodata())} | {error, error()}.
+-spec vars(unicode:chardata(), Names :: [binary()]) -> {ok, (#{binary() => iodata()}) -> iodata} | {error, error()}.
 vars(Text, Names) ->
     maybe
         {ok, Parts} ?= parse(vars, Text),
@@ -123,7 +123,7 @@ vars(Text, Names) ->
             [] -> fun(_) -> "" end;
             [{var, _, N}] -> fun(#{N := V}) -> V end;
             [P] -> fun(_) -> P end;
-            _ -> fun(Values) -> [case P of {var, _, N} -> map_get(N, Values); _ -> P end || P <- Parts] end
+            _ -> fun(Values) -> [case P of {var, _, N} -> Values[N]; _ -> P end || P <- Parts] end
         end}
     else
         [Error | _] -> {error, Error};
