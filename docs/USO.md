@@ -5,12 +5,21 @@ O [README](../README.md) mostra como preparar o Kylix e compilar o primeiro prog
 ## Comandos
 
 ```text
-kylix build [opções] programa.ks [outro.ks | outro.erl | outro.beam]...
+kylix build [opções] [pasta | programa.ks | outro.erl | outro.beam]...
 kylix build [opções] --start aplicação
 kylix erl programa.ks                        o Erlang gerado
 kylix grammar check arquivo.kg               confere uma gramática
 kylix grammar test arquivo.kg texto          mostra o que ela lê de um texto
+kylix vfs create saida.kvfs fonte...         empacota pastas/arquivos em um .kvfs
+kylix vfs info arquivo.kvfs                  mostra resumo da imagem .kvfs
+kylix vfs list arquivo.kvfs [pasta]          lista arquivos do .kvfs
+kylix vfs read arquivo.kvfs caminho          imprime um arquivo do .kvfs
+kylix vfs mount arquivo.kvfs ponto_montagem  monta o .kvfs no Linux via FUSE
 ```
+
+Quando recebe uma pasta (como `kylix build .`) ou nenhum arquivo, o `kylix build` entra em **modo projeto**: descobre automaticamente `src/*.ks`, `src/*.erl`, `src/*.app.src`, resolve dependências `-depends`, compila templates e gera uma imagem de filesystem virtual (`.kvfs`, via módulo `kylix_vfs`) contendo apenas o necessário para execução (`bin`, `lib`, `static`, `templates`, `args`, `sys.config`), embutida no executável final com carregamento sob demanda via `mmap`. Pastas auxiliares do projeto (como `docs/`, `test/`, `.git/`) não entram na imagem.
+
+O módulo `kylix_vfs` também pode ser usado diretamente por qualquer aplicação Kylix para criar e ler imagens `.kvfs` (`kylix_vfs:create/2,3`, `kylix_vfs:info/1`, `kylix_vfs:list/1,2`, `kylix_vfs:read/2`, `kylix_vfs:embed/4`). Ver [VFS.md](VFS.md).
 
 | Opção do `build` | Efeito |
 | :--- | :--- |

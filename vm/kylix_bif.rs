@@ -5679,7 +5679,7 @@ pub mod file_nif {
             }
         }
     }
-    fn file_handle(vm: &mut Vm, pid: u64, file: File) -> Term {
+    fn file_handle(vm: &mut Vm, pid: u64, file: bundle::OpenFile) -> Term {
         let term = vm.make_handle(Resource::File(RefCell::new(Some(file))));
         vm.mark_owner(pid);
         let own = vm.files.0.entry(pid).or_default();
@@ -5688,7 +5688,7 @@ pub mod file_nif {
         if let Term::Handle(h) = &term { own.push(Rc::downgrade(h)); }
         term
     }
-    fn file_cell(t: &Term) -> Res<&RefCell<Option<File>>> {
+    fn file_cell(t: &Term) -> Res<&RefCell<Option<bundle::OpenFile>>> {
         match t {
             Term::Handle(h) => match &h.resource { Resource::File(file) => Ok(file), _ => Err(Badarg) },
             _ => Err(Badarg),
@@ -5837,17 +5837,6 @@ pub mod file_nif {
     fn open(path: &[u8], modes: &[&str]) -> Res<File> {
         let has = |m| modes.contains(&m);
         let write = has("write") || has("append") || has("exclusive");
-        if let Some(name) = bundle::name(path) {
-            if write { return Err(Posix(EROFS)); }
-            // A file in memory, so that everything works as in the others.
-            let data = bundle::read(&name)?;
-            let fd = unsafe { memfd_create(c"kylix".as_ptr(), 1) };
-            if fd < 0 { return Err(Error::last_os_error().into()); }
-            let mut file = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
-            file.write_all(&data)?;
-            file.rewind()?;
-            return Ok(file);
-        }
         let read = has("read") || !write;
         let mut flags = if write { O_CREAT } else { 0 };
         if write && !read && !has("append") { flags |= O_TRUNC; }
@@ -5893,8 +5882,60 @@ pub mod file_nif {
         let on_file = matches!(name, "read_nif" | "write_nif" | "pread_nif" | "pwrite_nif" | "seek_nif" | "sync_nif" | "truncate_nif"
             | "allocate_nif" | "advise_nif" | "read_handle_info_nif" | "ipread_s32bu_p32bu_nif" | "get_handle_nif");
         if on_file {
-            let open = file_cell(&args[0])?.borrow();
-            let mut file = open.as_ref().ok_or(Posix(EINVAL))?;
+            let mut open = file_cell(&args[0])?.borrow_mut();
+            let entry = open.as_mut().ok_or(Posix(EINVAL))?;
+            if let bundle::OpenFile::Vfs(vfs) = entry {
+                return match name {
+                    "read_nif" => {
+                        let size = natural(&args[1])?;
+                        let data = bundle::read_handle(vfs, None, size)?;
+                        if size == 0 { bytes(vm, data) } else { bytes_or_eof(vm, data) }
+                    }
+                    "pread_nif" => {
+                        let (offset, size) = (number(&args[1]), number(&args[2]));
+                        if matches!(offset, Err(Badarg)) || matches!(size, Err(Badarg)) { return Err(Badarg); }
+                        let (offset, size) = (natural(&args[1])?, natural(&args[2])?);
+                        if size == 0 { Ok(atom(vm, "eof")) } else { bytes_or_eof(vm, bundle::read_handle(vfs, Some(offset), size)?) }
+                    }
+                    "ipread_s32bu_p32bu_nif" => {
+                        let (offset, max) = (natural(&args[1])?, number(&args[2])?);
+                        if max >= 1 << 31 { return Err(Posix(EINVAL)); }
+                        let head = bundle::read_handle(vfs, Some(offset), 8)?;
+                        let Ok(head) = <[u8; 8]>::try_from(head) else { return Ok(atom(vm, "eof")) };
+                        let head = u64::from_be_bytes(head);
+                        let (size, at) = (head >> 32, head & 0xffff_ffff);
+                        if size as i64 > max { return Ok(atom(vm, "eof")); }
+                        let data = bundle::read_handle(vfs, Some(at), size)?;
+                        let data = if data.is_empty() { atom(vm, "eof") } else { binary(data) };
+                        ok(vm, Term::tuple(vec![Term::int(size.into()), Term::int(at.into()), data]))
+                    }
+                    "seek_nif" => {
+                        let offset = exact::<i64>(&args[2])?;
+                        let Term::Atom(from) = args[1] else { return Err(Badarg) };
+                        let base: i128 = match vm.atoms.get(from) {
+                            "bof" => 0,
+                            "cur" => vfs.pos as i128,
+                            "eof" => vfs.raw_size as i128,
+                            _ => return Err(Badarg),
+                        };
+                        let next = base + offset as i128;
+                        if next < 0 { return Err(Posix(EINVAL)); }
+                        vfs.pos = next as u64;
+                        ok(vm, Term::int(vfs.pos.into()))
+                    }
+                    "read_handle_info_nif" => {
+                        let Term::Tuple(info) = file_info(vm, &fs::metadata("/proc/self/exe")?, "read") else { return Err(Badarg) };
+                        let mut info = info.to_vec();
+                        (info[1], info[2]) = (Term::int(vfs.raw_size as i128), Term::Atom(vm.intern("regular")));
+                        info[7] = Term::int(0o100444);
+                        Ok(Term::tuple(info))
+                    }
+                    "sync_nif" | "advise_nif" => Ok(atom(vm, "ok")),
+                    "write_nif" | "pwrite_nif" | "truncate_nif" | "allocate_nif" => Err(Posix(EROFS)),
+                    _ => Err(Posix(ENOTSUP)),
+                };
+            }
+            let bundle::OpenFile::Os(file) = entry else { unreachable!() };
             let raw = file.as_raw_fd();
             return match name {
                 "read_nif" => read(vm, file, None, natural(&args[1])?),
@@ -5968,7 +6009,12 @@ pub mod file_nif {
                 let modes = args[1].to_vec().ok_or(Badarg)?;
                 let modes: Vec<&str> = modes.iter().filter_map(|m| match m { Term::Atom(a) => Some(vm.atoms.get(*a)), _ => None }).collect();
                 let path = path(&args[0])?;
-                let made = move |vm: &mut Vm, file| { let handle = file_handle(vm, pid, file); Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), handle])) };
+                if let Some(name) = bundle::name(&path) {
+                    if modes.iter().any(|m| matches!(*m, "write" | "append" | "exclusive")) { return Err(Posix(EROFS)); }
+                    let handle = file_handle(vm, pid, bundle::OpenFile::Vfs(bundle::open_handle(&name)?));
+                    return ok(vm, handle);
+                }
+                let made = move |vm: &mut Vm, file| { let handle = file_handle(vm, pid, bundle::OpenFile::Os(file)); Ok(Term::tuple(vec![Term::Atom(vm.intern("ok")), handle])) };
                 if !waits(&path) { return made(vm, open(&path, &modes)?); }
                 let (path, modes) = memory::outside(|| (path.clone(), modes.iter().map(|m| m.to_string()).collect::<Vec<_>>()));
                 aside(vm, move || open(&path, &modes.iter().map(|m| &m[..]).collect::<Vec<_>>()), made)
@@ -5977,7 +6023,7 @@ pub mod file_nif {
                 let fd: i32 = exact(&args[0])?;
                 if fd < 0 || fs::symlink_metadata(format!("/proc/self/fd/{fd}")).is_err() { return Err(Posix(9)); }
                 let file = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
-                let handle = file_handle(vm, pid, file);
+                let handle = file_handle(vm, pid, bundle::OpenFile::Os(file));
                 ok(vm, handle)
             }
             "close_nif" | "delayed_close_nif" => {

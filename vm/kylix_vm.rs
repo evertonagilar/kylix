@@ -3715,7 +3715,7 @@ pub enum Resource {
     /// A socket of the prim_socket / socket module.
     PrimSocket(Rc<RefCell<socket_nif::Sock>>),
     /// A raw file, until it is closed.
-    File(RefCell<Option<std::fs::File>>),
+    File(RefCell<Option<crate::bundle::OpenFile>>),
     /// The bytes read ahead of a file.
     Buffer(RefCell<file_nif::Buffer>),
 }
@@ -12105,6 +12105,24 @@ const ERTS: &str = "erts-17.1.4";
 fn main() {
     // Before there is another thread: some of the calls of a plan ask for that.
     if env::args_os().next().is_some_and(|a| a == port_program::PLAN) { port_program::run_plan(); }
+    {
+        let argv: Vec<String> = env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
+        let prog = argv.first().map(|s| s.rsplit('/').next().unwrap_or("")).unwrap_or("");
+        let vfs_mount = if argv.get(1).is_some_and(|a| a == "--vfs-mount") && argv.len() == 4 {
+            Some((argv[2].as_str(), argv[3].as_str()))
+        } else if prog == "kylix" && argv.get(1).is_some_and(|a| a == "vfs") && argv.get(2).is_some_and(|a| a == "mount") && argv.len() == 5 {
+            Some((argv[3].as_str(), argv[4].as_str()))
+        } else {
+            None
+        };
+        if let Some((kvfs, mnt)) = vfs_mount {
+            if let Err(e) = bundle::mount_fuse(kvfs, mnt) {
+                eprintln!("kylix vfs mount: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
     let vm = std::thread::spawn(start);
     // Signals interrupt the wait of the VM, not this one.
     signals::block();
@@ -12197,46 +12215,300 @@ fn run_program() {
 
 /// A program made by `kylix build`: this executable with the files of the program after it. They are
 /// the ones that Erlang code finds in the folder ROOT, and are only read.
+/// Virtual filesystem embedded in a standalone executable (`KYLIXFS1`, with `KYLIXBN1` fallback).
 ///
-/// Each file is compressed. Then comes the index, also compressed: for each file, in order, the
-/// size of its name (u16), the name, the place (u64) and the sizes compressed and original (u32).
+/// `KYLIXFS1` is mapped read-only via `mmap(PROT_READ, MAP_PRIVATE)` directly from `/proc/self/exe`:
+///   - Zero heap allocation for the index at startup (inodes, dir entries and strings stay in mmap).
+///   - O(log K) binary search per path component and O(K) direct `list_dir`.
+///   - Per-file storage: RAW (zero-copy from mmap), ZLIB (single stream <= 64 KiB), or ZLIB_BLOCKS
+///     (64 KiB blocks decompressed on demand for `pread`/`seek`).
 pub mod bundle {
     use crate::kylix_bif::zlib_nif::uncompress;
-    use std::{collections::BTreeMap, fs::File, io, os::unix::fs::FileExt, sync::OnceLock};
+    use std::{collections::BTreeMap, fs::File, io, os::fd::AsRawFd, os::unix::fs::FileExt, ptr::null_mut, sync::OnceLock};
+
+    extern "C" {
+        fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
+    }
 
     pub const ROOT: &str = "/@kylix";
     /// The arguments of the VM, one in each line.
     pub const ARGS: &str = "args";
-    const MAGIC: &[u8; 8] = b"KYLIXBN1";
+    const MAGIC_V1: &[u8; 8] = b"KYLIXBN1";
+    const MAGIC_V2: &[u8; 8] = b"KYLIXFS1";
+    const RAW_FLAG: u32 = 0x8000_0000;
 
-    /// The last 32 bytes: place of the index, its size, memory for the VM (0: the usual) and MAGIC.
-    pub struct Footer { exe: File, index: u64, size: u64, pub target: u64 }
+    /// An open file in `prim_file`: either an OS file descriptor or a lazy VFS handle (no memfd).
+    pub enum OpenFile {
+        Os(File),
+        Vfs(VfsHandle),
+    }
+
+    pub struct VfsHandle {
+        pub inode: u32,
+        pub raw_size: u64,
+        pub pos: u64,
+        /// Cached decompressed block `(block_index, data)` for sequential reads on compressed files.
+        cached: Option<(u32, Vec<u8>)>,
+        /// Fallback for legacy KYLIXBN1 bundles.
+        legacy: Option<Vec<u8>>,
+    }
+
+    enum FooterKind {
+        V1 { index: u64, size: u64 },
+        V2 { image_size: u64, file_len: u64 },
+    }
+
+    pub struct Footer { exe: File, kind: FooterKind, pub target: u64 }
     impl Footer {
         pub fn read() -> Option<Footer> {
             let exe = File::open("/proc/self/exe").ok()?;
-            let mut b = [0; 32];
-            exe.read_exact_at(&mut b, exe.metadata().ok()?.len().checked_sub(32)?).ok()?;
-            let n = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
-            (b[24..] == *MAGIC).then(|| Footer { exe, index: n(0), size: n(8), target: n(16) })
+            let file_len = exe.metadata().ok()?.len();
+            let u64_le = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+            // Check KYLIXFS1 (64-byte footer) first.
+            if file_len >= 80 {
+                let mut b = [0u8; 64];
+                if exe.read_exact_at(&mut b, file_len - 64).is_ok() && b[56..64] == *MAGIC_V2 {
+                    let image_size = u64_le(&b, 0);
+                    let target = u64_le(&b, 48);
+                    if image_size >= 80 && image_size <= file_len {
+                        return Some(Footer { exe, kind: FooterKind::V2 { image_size, file_len }, target });
+                    }
+                }
+            }
+            // Fallback to legacy KYLIXBN1 (32-byte footer).
+            if file_len >= 32 {
+                let mut b = [0u8; 32];
+                if exe.read_exact_at(&mut b, file_len - 32).is_ok() && b[24..32] == *MAGIC_V1 {
+                    return Some(Footer { exe, kind: FooterKind::V1 { index: u64_le(&b, 0), size: u64_le(&b, 8) }, target: u64_le(&b, 16) });
+                }
+            }
+            None
         }
     }
 
-    struct Bundle { exe: File, files: BTreeMap<String, (u64, usize, usize)> }
+    struct VfsImage {
+        _exe: File,
+        data: &'static [u8],
+        block_size: usize,
+        inode_off: usize,
+        inode_count: u32,
+        dir_off: usize,
+        dir_count: u32,
+        str_off: usize,
+        str_size: usize,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Inode {
+        kind: u8,
+        comp: u8,
+        data_off: usize,
+        stored_size: usize,
+        raw_size: usize,
+    }
+
+    enum Bundle {
+        V2(VfsImage),
+        V1 { exe: File, files: BTreeMap<String, (u64, usize, usize)> },
+    }
+
     static BUNDLE: OnceLock<Option<Bundle>> = OnceLock::new();
 
-    fn open() -> Option<Bundle> {
-        let Footer { exe, index, size, .. } = Footer::read()?;
-        let index = part(&exe, index, size as usize).ok()?;
-        let (mut files, mut at) = (BTreeMap::new(), &index[..]);
-        fn take<'a>(at: &mut &'a [u8], n: usize) -> Option<&'a [u8]> { let (a, b) = at.split_at_checked(n)?; *at = b; Some(a) }
-        while !at.is_empty() {
-            let n = u16::from_le_bytes(take(&mut at, 2)?.try_into().ok()?) as usize;
-            let name = String::from_utf8(take(&mut at, n)?.to_vec()).ok()?;
-            let place = u64::from_le_bytes(take(&mut at, 8)?.try_into().ok()?);
-            let mut size = || Some(u32::from_le_bytes(take(&mut at, 4)?.try_into().ok()?) as usize);
-            files.insert(name, (place, size()?, size()?));
+    fn u16_le(b: &[u8], i: usize) -> u16 { u16::from_le_bytes(b[i..i + 2].try_into().unwrap()) }
+    fn u32_le(b: &[u8], i: usize) -> u32 { u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) }
+    fn u64_le(b: &[u8], i: usize) -> u64 { u64::from_le_bytes(b[i..i + 8].try_into().unwrap()) }
+
+    impl VfsImage {
+        fn open(exe: File, image_size: u64, file_len: u64) -> Option<VfsImage> {
+            let base = file_len.checked_sub(image_size)?;
+            let map_off = base & !4095u64;
+            let delta = (base - map_off) as usize;
+            let img_len = usize::try_from(image_size).ok()?;
+            let map_len = delta.checked_add(img_len)?;
+            let ptr = unsafe { mmap(null_mut(), map_len, 1, 2, exe.as_raw_fd(), map_off as i64) };
+            if ptr == (-1isize as *mut u8) || ptr.is_null() { return None; }
+            let data: &'static [u8] = unsafe { std::slice::from_raw_parts(ptr.add(delta), img_len) };
+            if data.len() < 80 || &data[0..8] != MAGIC_V2 || u32_le(data, 8) != 1 { return None; }
+            let block_size = u32_le(data, 12) as usize;
+            if block_size == 0 { return None; }
+            let f = &data[data.len() - 64..];
+            let inode_off = usize::try_from(u64_le(f, 8)).ok()?;
+            let inode_count = u32_le(f, 16);
+            let dir_count = u32_le(f, 20);
+            let dir_off = usize::try_from(u64_le(f, 24)).ok()?;
+            let str_off = usize::try_from(u64_le(f, 32)).ok()?;
+            let str_size = usize::try_from(u64_le(f, 40)).ok()?;
+            if inode_off.checked_add(inode_count as usize * 32)? > data.len() - 64 { return None; }
+            if dir_off.checked_add(dir_count as usize * 12)? > data.len() - 64 { return None; }
+            if str_off.checked_add(str_size)? > data.len() - 64 { return None; }
+            Some(VfsImage { _exe: exe, data, block_size, inode_off, inode_count, dir_off, dir_count, str_off, str_size })
         }
-        Some(Bundle { exe, files })
+
+        fn inode(&self, id: u32) -> Option<Inode> {
+            if id >= self.inode_count { return None; }
+            let o = self.inode_off + id as usize * 32;
+            Some(Inode {
+                kind: self.data[o],
+                comp: self.data[o + 1],
+                data_off: u64_le(self.data, o + 8) as usize,
+                stored_size: u64_le(self.data, o + 16) as usize,
+                raw_size: u64_le(self.data, o + 24) as usize,
+            })
+        }
+
+        fn dir_entry(&self, idx: usize) -> Option<(&'static [u8], u32)> {
+            if idx >= self.dir_count as usize { return None; }
+            let o = self.dir_off + idx * 12;
+            let name_off = u32_le(self.data, o) as usize;
+            let name_len = u16_le(self.data, o + 4) as usize;
+            let child = u32_le(self.data, o + 8);
+            let end = name_off.checked_add(name_len)?;
+            if end > self.str_size { return None; }
+            Some((&self.data[self.str_off + name_off..self.str_off + end], child))
+        }
+
+        fn lookup(&self, path: &str) -> io::Result<(u32, Inode)> {
+            let mut cur = 0u32;
+            let mut inode = self.inode(0).ok_or_else(missing)?;
+            if path.is_empty() { return Ok((cur, inode)); }
+            for seg in path.split('/') {
+                if seg.is_empty() { continue; }
+                if inode.kind != 1 { return Err(io::Error::from_raw_os_error(20)); }
+                let first = inode.data_off;
+                let count = inode.stored_size;
+                let target = seg.as_bytes();
+                let (mut lo, mut hi) = (0usize, count);
+                let mut found = None;
+                while lo < hi {
+                    let mid = lo + ((hi - lo) >> 1);
+                    let (name, child) = self.dir_entry(first + mid).ok_or(io::ErrorKind::InvalidData)?;
+                    match name.cmp(target) {
+                        std::cmp::Ordering::Equal => { found = Some(child); break; }
+                        std::cmp::Ordering::Less => lo = mid + 1,
+                        std::cmp::Ordering::Greater => hi = mid,
+                    }
+                }
+                cur = found.ok_or_else(missing)?;
+                inode = self.inode(cur).ok_or(io::ErrorKind::InvalidData)?;
+            }
+            Ok((cur, inode))
+        }
+
+        fn read_block(&self, inode: Inode, block_idx: u32) -> io::Result<Vec<u8>> {
+            let t_off = inode.data_off + (block_idx as usize) * 8;
+            if t_off + 8 > self.data.len() { return Err(io::ErrorKind::InvalidData.into()); }
+            let rel_off = u32_le(self.data, t_off) as usize;
+            let size_field = u32_le(self.data, t_off + 4);
+            let is_raw = (size_field & RAW_FLAG) != 0;
+            let len = (size_field & !RAW_FLAG) as usize;
+            let start = inode.data_off.checked_add(rel_off).ok_or(io::ErrorKind::InvalidData)?;
+            let end = start.checked_add(len).ok_or(io::ErrorKind::InvalidData)?;
+            if end > self.data.len() { return Err(io::ErrorKind::InvalidData.into()); }
+            let slice = &self.data[start..end];
+            if is_raw {
+                Ok(slice.to_vec())
+            } else {
+                uncompress(slice, self.block_size).map(|d| d.0).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+            }
+        }
+
+        fn read_all(&self, inode: Inode) -> io::Result<Vec<u8>> {
+            if inode.raw_size == 0 { return Ok(Vec::new()); }
+            let end = inode.data_off.checked_add(inode.stored_size).ok_or(io::ErrorKind::InvalidData)?;
+            if end > self.data.len() { return Err(io::ErrorKind::InvalidData.into()); }
+            match inode.comp {
+                0 => Ok(self.data[inode.data_off..end].to_vec()),
+                1 => uncompress(&self.data[inode.data_off..end], inode.raw_size).map(|d| d.0)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+                2 => {
+                    let num_blocks = inode.raw_size.div_ceil(self.block_size);
+                    let mut out = Vec::with_capacity(inode.raw_size);
+                    for b in 0..num_blocks {
+                        out.extend_from_slice(&self.read_block(inode, b as u32)?);
+                    }
+                    Ok(out)
+                }
+                _ => Err(io::ErrorKind::InvalidData.into()),
+            }
+        }
+
+        fn read_range(&self, inode: Inode, offset: u64, len: usize, cached: &mut Option<(u32, Vec<u8>)>) -> io::Result<Vec<u8>> {
+            if offset >= inode.raw_size as u64 || len == 0 { return Ok(Vec::new()); }
+            let start = offset as usize;
+            let avail = (inode.raw_size - start).min(len);
+            match inode.comp {
+                0 => {
+                    let s = inode.data_off + start;
+                    Ok(self.data[s..s + avail].to_vec())
+                }
+                1 => {
+                    let data = match cached {
+                        Some((0, buf)) => buf.as_slice(),
+                        _ => {
+                            let all = self.read_all(inode)?;
+                            *cached = Some((0, all));
+                            cached.as_ref().unwrap().1.as_slice()
+                        }
+                    };
+                    Ok(data[start..start + avail].to_vec())
+                }
+                2 => {
+                    let mut out = Vec::with_capacity(avail);
+                    let mut cur = start;
+                    let target_end = start + avail;
+                    while cur < target_end {
+                        let blk = (cur / self.block_size) as u32;
+                        let in_blk = cur % self.block_size;
+                        let need = (target_end - cur).min(self.block_size - in_blk);
+                        let data = match cached {
+                            Some((b, buf)) if *b == blk => buf.as_slice(),
+                            _ => {
+                                let buf = self.read_block(inode, blk)?;
+                                *cached = Some((blk, buf));
+                                cached.as_ref().unwrap().1.as_slice()
+                            }
+                        };
+                        let take = need.min(data.len().saturating_sub(in_blk));
+                        out.extend_from_slice(&data[in_blk..in_blk + take]);
+                        cur += take;
+                        if take == 0 { break; }
+                    }
+                    Ok(out)
+                }
+                _ => Err(io::ErrorKind::InvalidData.into()),
+            }
+        }
+
+        fn list_dir(&self, inode: Inode) -> io::Result<Vec<String>> {
+            if inode.kind != 1 { return Err(io::Error::from_raw_os_error(20)); }
+            let mut out = Vec::with_capacity(inode.stored_size);
+            for i in 0..inode.stored_size {
+                let (name, _) = self.dir_entry(inode.data_off + i).ok_or(io::ErrorKind::InvalidData)?;
+                let s = std::str::from_utf8(name).map_err(|_| io::ErrorKind::InvalidData)?;
+                out.push(s.to_string());
+            }
+            Ok(out)
+        }
+    }
+
+    fn open() -> Option<Bundle> {
+        let Footer { exe, kind, .. } = Footer::read()?;
+        match kind {
+            FooterKind::V2 { image_size, file_len } => Some(Bundle::V2(VfsImage::open(exe, image_size, file_len)?)),
+            FooterKind::V1 { index, size } => {
+                let index = part(&exe, index, size as usize).ok()?;
+                let (mut files, mut at) = (BTreeMap::new(), &index[..]);
+                fn take<'a>(at: &mut &'a [u8], n: usize) -> Option<&'a [u8]> { let (a, b) = at.split_at_checked(n)?; *at = b; Some(a) }
+                while !at.is_empty() {
+                    let n = u16::from_le_bytes(take(&mut at, 2)?.try_into().ok()?) as usize;
+                    let name = String::from_utf8(take(&mut at, n)?.to_vec()).ok()?;
+                    let place = u64::from_le_bytes(take(&mut at, 8)?.try_into().ok()?);
+                    let mut size = || Some(u32::from_le_bytes(take(&mut at, 4)?.try_into().ok()?) as usize);
+                    files.insert(name, (place, size()?, size()?));
+                }
+                Some(Bundle::V1 { exe, files })
+            }
+        }
     }
 
     fn part(exe: &File, at: u64, size: usize) -> io::Result<Vec<u8>> {
@@ -12259,25 +12531,336 @@ pub mod bundle {
         Some(parts.join("/"))
     }
 
+    /// Open a lazy VFS handle (zero I/O, zero decompression, no memfd).
+    pub fn open_handle(name: &str) -> io::Result<VfsHandle> {
+        match BUNDLE.get_or_init(open).as_ref().ok_or(io::ErrorKind::InvalidData)? {
+            Bundle::V2(vfs) => {
+                let (id, inode) = vfs.lookup(name)?;
+                if inode.kind == 1 { return Err(io::Error::from_raw_os_error(21)); }
+                Ok(VfsHandle { inode: id, raw_size: inode.raw_size as u64, pos: 0, cached: None, legacy: None })
+            }
+            Bundle::V1 { .. } => {
+                let data = read(name)?;
+                let len = data.len() as u64;
+                Ok(VfsHandle { inode: 0, raw_size: len, pos: 0, cached: None, legacy: Some(data) })
+            }
+        }
+    }
+
+    /// Demand-loaded read from an open VFS handle (`at = None` updates `pos`, `at = Some(off)` is `pread`).
+    pub fn read_handle(h: &mut VfsHandle, at: Option<u64>, size: u64) -> io::Result<Vec<u8>> {
+        let offset = at.unwrap_or(h.pos);
+        let req = usize::try_from(size.min(h.raw_size.saturating_sub(offset))).unwrap_or(0);
+        let out = if let Some(ref data) = h.legacy {
+            if offset >= data.len() as u64 || req == 0 { Vec::new() } else { data[offset as usize..offset as usize + req].to_vec() }
+        } else {
+            let Some(Bundle::V2(vfs)) = BUNDLE.get_or_init(open).as_ref() else { return Err(io::ErrorKind::InvalidData.into()); };
+            let inode = vfs.inode(h.inode).ok_or(io::ErrorKind::InvalidData)?;
+            vfs.read_range(inode, offset, req, &mut h.cached)?
+        };
+        if at.is_none() { h.pos = offset.saturating_add(out.len() as u64); }
+        Ok(out)
+    }
+
     pub fn read(name: &str) -> io::Result<Vec<u8>> {
-        let bundle = BUNDLE.get_or_init(open).as_ref().ok_or(io::ErrorKind::InvalidData)?;
-        let Some((at, size, _)) = bundle.files.get(name) else { return Err(if list(name).is_ok() { io::Error::from_raw_os_error(21) } else { missing() }) };
-        part(&bundle.exe, *at, *size)
+        match BUNDLE.get_or_init(open).as_ref().ok_or(io::ErrorKind::InvalidData)? {
+            Bundle::V2(vfs) => {
+                let (_, inode) = vfs.lookup(name)?;
+                if inode.kind == 1 { return Err(io::Error::from_raw_os_error(21)); }
+                vfs.read_all(inode)
+            }
+            Bundle::V1 { exe, files } => {
+                let Some((at, size, _)) = files.get(name) else { return Err(if list(name).is_ok() { io::Error::from_raw_os_error(21) } else { missing() }) };
+                part(exe, *at, *size)
+            }
+        }
     }
 
     /// The size, or None for a folder.
     pub fn size(name: &str) -> io::Result<Option<usize>> {
-        let file = BUNDLE.get_or_init(open).as_ref().and_then(|b| b.files.get(name));
-        file.map_or_else(|| list(name).map(|_| None), |f| Ok(Some(f.2)))
+        match BUNDLE.get_or_init(open).as_ref().ok_or_else(missing)? {
+            Bundle::V2(vfs) => {
+                let (_, inode) = vfs.lookup(name)?;
+                Ok(if inode.kind == 1 { None } else { Some(inode.raw_size) })
+            }
+            Bundle::V1 { files, .. } => {
+                files.get(name).map_or_else(|| list(name).map(|_| None), |f| Ok(Some(f.2)))
+            }
+        }
     }
 
     pub fn list(name: &str) -> io::Result<Vec<String>> {
-        let bundle = BUNDLE.get_or_init(open).as_ref().ok_or_else(missing)?;
-        let dir = if name.is_empty() { String::new() } else { format!("{name}/") };
-        let mut names: Vec<String> = bundle.files.range(dir.clone()..).map_while(|(k, _)| k.strip_prefix(&dir))
-            .map(|k| k.split('/').next().unwrap().into()).collect();
-        names.dedup();
-        if names.is_empty() { Err(if bundle.files.contains_key(name) { io::Error::from_raw_os_error(20) } else { missing() }) } else { Ok(names) }
+        match BUNDLE.get_or_init(open).as_ref().ok_or_else(missing)? {
+            Bundle::V2(vfs) => {
+                let (_, inode) = vfs.lookup(name)?;
+                vfs.list_dir(inode)
+            }
+            Bundle::V1 { files, .. } => {
+                let dir = if name.is_empty() { String::new() } else { format!("{name}/") };
+                let mut names: Vec<String> = files.range(dir.clone()..).map_while(|(k, _)| k.strip_prefix(&dir))
+                    .map(|k| k.split('/').next().unwrap().into()).collect();
+                names.dedup();
+                if names.is_empty() { Err(if files.contains_key(name) { io::Error::from_raw_os_error(20) } else { missing() }) } else { Ok(names) }
+            }
+        }
+    }
+
+    /// Open a standalone `.kvfs` file (or executable with embedded KYLIXFS1) for read-only access.
+    fn open_file(path: &str) -> io::Result<(VfsImage, u64)> {
+        let exe = File::open(path)?;
+        let meta = exe.metadata()?;
+        let file_len = meta.len();
+        let mtime = std::os::unix::fs::MetadataExt::mtime(&meta).max(0) as u64;
+        if file_len < 80 { return Err(io::Error::new(io::ErrorKind::InvalidData, "not a KYLIXFS1 image")); }
+        let mut b = [0u8; 64];
+        exe.read_exact_at(&mut b, file_len - 64)?;
+        if b[56..64] != *MAGIC_V2 { return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid KYLIXFS1 magic")); }
+        let image_size = u64_le(&b, 0);
+        if image_size < 80 || image_size > file_len { return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid KYLIXFS1 size")); }
+        let img = VfsImage::open(exe, image_size, file_len).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "corrupt KYLIXFS1 image"))?;
+        Ok((img, mtime))
+    }
+
+    /// Mount a `.kvfs` (or embedded executable) read-only on Linux via `/dev/fuse` (`fusermount3`).
+    pub fn mount_fuse(kvfs_path: &str, mountpoint: &str) -> io::Result<()> {
+        use std::{ffi::c_int, os::fd::FromRawFd, os::unix::process::CommandExt, process::Command};
+
+        #[repr(C)]
+        struct IoVec { base: *mut u8, len: usize }
+        #[repr(C)]
+        struct MsgHdr {
+            name: *mut u8, namelen: u32, _p0: u32,
+            iov: *mut IoVec, iovlen: usize,
+            control: *mut u8, controllen: usize,
+            flags: c_int, _p1: u32,
+        }
+        extern "C" {
+            fn socketpair(domain: c_int, ty: c_int, proto: c_int, sv: *mut c_int) -> c_int;
+            fn recvmsg(fd: c_int, msg: *mut MsgHdr, flags: c_int) -> isize;
+            fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+            fn close(fd: c_int) -> c_int;
+            fn read(fd: c_int, buf: *mut u8, count: usize) -> isize;
+            fn write(fd: c_int, buf: *const u8, count: usize) -> isize;
+            fn getuid() -> u32;
+            fn getgid() -> u32;
+        }
+
+        let (vfs, mtime) = open_file(kvfs_path)?;
+        if !std::path::Path::new(mountpoint).is_dir() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{mountpoint}: not a directory")));
+        }
+
+        let mut sv = [-1i32; 2];
+        if unsafe { socketpair(1, 5, 0, sv.as_mut_ptr()) } < 0 { return Err(io::Error::last_os_error()); }
+        let (parent_sock, child_sock) = (sv[0], sv[1]);
+        unsafe { fcntl(child_sock, 2, 0); } // clear FD_CLOEXEC so fusermount3 inherits it
+
+        let fm = if std::path::Path::new("/usr/bin/fusermount3").exists() || std::path::Path::new("/bin/fusermount3").exists() {
+            "fusermount3"
+        } else {
+            "fusermount"
+        };
+        let mut child = unsafe {
+            Command::new(fm)
+                .env("_FUSE_COMMFD", child_sock.to_string())
+                .args(["-o", "ro,fsname=kylix_vfs,subtype=kvfs", "--", mountpoint])
+                .pre_exec(move || { fcntl(child_sock, 2, 0); Ok(()) })
+                .spawn()?
+        };
+        unsafe { close(child_sock); }
+
+        // Receive /dev/fuse fd over SCM_RIGHTS.
+        let mut dummy = [0u8; 1];
+        let mut iov = IoVec { base: dummy.as_mut_ptr(), len: 1 };
+        let mut cbuf = [0u64; 8];
+        let mut msg = MsgHdr {
+            name: null_mut(), namelen: 0, _p0: 0,
+            iov: &mut iov, iovlen: 1,
+            control: cbuf.as_mut_ptr() as *mut u8, controllen: std::mem::size_of_val(&cbuf),
+            flags: 0, _p1: 0,
+        };
+        let n = unsafe { recvmsg(parent_sock, &mut msg, 0) };
+        unsafe { close(parent_sock); }
+        let status = child.wait()?;
+        if n < 0 || !status.success() {
+            return Err(io::Error::new(io::ErrorKind::Other, format!("{fm} failed to mount {mountpoint}")));
+        }
+        // cmsghdr on 64-bit Linux: cmsg_len: usize (8), cmsg_level: i32 (4), cmsg_type: i32 (4), data: i32 at offset 16.
+        let cbytes = unsafe { std::slice::from_raw_parts(cbuf.as_ptr() as *const u8, msg.controllen) };
+        if cbytes.len() < 20 { return Err(io::Error::new(io::ErrorKind::InvalidData, "missing /dev/fuse fd")); }
+        let fuse_fd = i32::from_ne_bytes(cbytes[16..20].try_into().unwrap());
+        let _fuse_file = unsafe { File::from_raw_fd(fuse_fd) };
+
+        let (uid, gid) = unsafe { (getuid(), getgid()) };
+        let write_attr = |out: &mut Vec<u8>, nodeid: u64, inode: Inode| {
+            let is_dir = inode.kind == 1;
+            let size = if is_dir { 0u64 } else { inode.raw_size as u64 };
+            let blocks = size.div_ceil(512);
+            let mode: u32 = if is_dir { 0o040555 } else { 0o100444 };
+            let nlink: u32 = if is_dir { 2 } else { 1 };
+            out.extend_from_slice(&nodeid.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&blocks.to_le_bytes());
+            out.extend_from_slice(&mtime.to_le_bytes());
+            out.extend_from_slice(&mtime.to_le_bytes());
+            out.extend_from_slice(&mtime.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes()); // atimensec
+            out.extend_from_slice(&0u32.to_le_bytes()); // mtimensec
+            out.extend_from_slice(&0u32.to_le_bytes()); // ctimensec
+            out.extend_from_slice(&mode.to_le_bytes());
+            out.extend_from_slice(&nlink.to_le_bytes());
+            out.extend_from_slice(&uid.to_le_bytes());
+            out.extend_from_slice(&gid.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes()); // rdev
+            out.extend_from_slice(&4096u32.to_le_bytes()); // blksize
+            out.extend_from_slice(&0u32.to_le_bytes()); // flags
+        };
+        let reply = |unique: u64, err: i32, body: &[u8]| {
+            let total = (16 + body.len()) as u32;
+            let mut pkt = Vec::with_capacity(total as usize);
+            pkt.extend_from_slice(&total.to_le_bytes());
+            pkt.extend_from_slice(&err.to_le_bytes());
+            pkt.extend_from_slice(&unique.to_le_bytes());
+            pkt.extend_from_slice(body);
+            let _ = unsafe { write(fuse_fd, pkt.as_ptr(), pkt.len()) };
+        };
+
+        let mut buf = vec![0u8; 135168];
+        let mut cached: Option<(u32, u32, Vec<u8>)> = None; // (inode_id, block_idx, data)
+        loop {
+            let n = unsafe { read(fuse_fd, buf.as_mut_ptr(), buf.len()) };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted { continue; }
+                if e.raw_os_error() == Some(19) { break; } // ENODEV: unmounted
+                return Err(e);
+            }
+            let n = n as usize;
+            if n < 40 { continue; }
+            let opcode = u32_le(&buf, 4);
+            let unique = u64_le(&buf, 8);
+            let nodeid = u64_le(&buf, 16);
+            let body = &buf[40..n];
+            let vfs_id = nodeid.saturating_sub(1) as u32;
+
+            match opcode {
+                26 => { // FUSE_INIT
+                    let mut out = vec![0u8; 64];
+                    out[0..4].copy_from_slice(&7u32.to_le_bytes());
+                    out[4..8].copy_from_slice(&23u32.to_le_bytes());
+                    out[8..12].copy_from_slice(&131072u32.to_le_bytes()); // max_readahead
+                    out[20..24].copy_from_slice(&65536u32.to_le_bytes()); // max_write
+                    out[24..28].copy_from_slice(&1u32.to_le_bytes()); // time_gran
+                    reply(unique, 0, &out);
+                }
+                2 | 42 => {} // FUSE_FORGET / FUSE_BATCH_FORGET (no reply)
+                38 => { reply(unique, 0, &[]); break; } // FUSE_DESTROY
+                1 => { // FUSE_LOOKUP
+                    let name = body.split(|&b| b == 0).next().unwrap_or(&[]);
+                    let Some(parent) = vfs.inode(vfs_id) else { reply(unique, -2, &[]); continue; };
+                    if parent.kind != 1 { reply(unique, -20, &[]); continue; }
+                    let (mut lo, mut hi) = (0usize, parent.stored_size);
+                    let mut found = None;
+                    while lo < hi {
+                        let mid = lo + ((hi - lo) >> 1);
+                        let Some((ename, cid)) = vfs.dir_entry(parent.data_off + mid) else { break; };
+                        match ename.cmp(name) {
+                            std::cmp::Ordering::Equal => { found = Some(cid); break; }
+                            std::cmp::Ordering::Less => lo = mid + 1,
+                            std::cmp::Ordering::Greater => hi = mid,
+                        }
+                    }
+                    let Some(cid) = found else { reply(unique, -2, &[]); continue; };
+                    let Some(cinode) = vfs.inode(cid) else { reply(unique, -2, &[]); continue; };
+                    let cnode = cid as u64 + 1;
+                    let mut out = Vec::with_capacity(128);
+                    out.extend_from_slice(&cnode.to_le_bytes());
+                    out.extend_from_slice(&1u64.to_le_bytes()); // generation
+                    out.extend_from_slice(&3600u64.to_le_bytes()); // entry_valid
+                    out.extend_from_slice(&3600u64.to_le_bytes()); // attr_valid
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                    write_attr(&mut out, cnode, cinode);
+                    reply(unique, 0, &out);
+                }
+                3 => { // FUSE_GETATTR
+                    let Some(inode) = vfs.inode(vfs_id) else { reply(unique, -2, &[]); continue; };
+                    let mut out = Vec::with_capacity(104);
+                    out.extend_from_slice(&3600u64.to_le_bytes());
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                    write_attr(&mut out, nodeid, inode);
+                    reply(unique, 0, &out);
+                }
+                14 | 27 => { // FUSE_OPEN / FUSE_OPENDIR
+                    let mut out = Vec::with_capacity(16);
+                    out.extend_from_slice(&nodeid.to_le_bytes());
+                    out.extend_from_slice(&1u32.to_le_bytes()); // FOPEN_KEEP_CACHE
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                    reply(unique, 0, &out);
+                }
+                15 => { // FUSE_READ
+                    if body.len() < 20 { reply(unique, -22, &[]); continue; }
+                    let offset = u64_le(body, 8);
+                    let size = u32_le(body, 16) as usize;
+                    let Some(inode) = vfs.inode(vfs_id) else { reply(unique, -2, &[]); continue; };
+                    let mut blk_cache = match cached.take() {
+                        Some((id, blk, data)) if id == vfs_id => Some((blk, data)),
+                        _ => None,
+                    };
+                    match vfs.read_range(inode, offset, size, &mut blk_cache) {
+                        Ok(data) => {
+                            if let Some((blk, bdata)) = blk_cache { cached = Some((vfs_id, blk, bdata)); }
+                            reply(unique, 0, &data);
+                        }
+                        Err(_) => reply(unique, -5, &[]),
+                    }
+                }
+                28 => { // FUSE_READDIR
+                    if body.len() < 20 { reply(unique, -22, &[]); continue; }
+                    let offset = u64_le(body, 8) as usize;
+                    let size = u32_le(body, 16) as usize;
+                    let Some(inode) = vfs.inode(vfs_id) else { reply(unique, -2, &[]); continue; };
+                    if inode.kind != 1 { reply(unique, -20, &[]); continue; }
+                    let mut out = Vec::new();
+                    let total_entries = 2 + inode.stored_size;
+                    for idx in offset..total_entries {
+                        let (ino, ty, name): (u64, u32, &[u8]) = if idx == 0 {
+                            (nodeid, 4, b".")
+                        } else if idx == 1 {
+                            (1, 4, b"..")
+                        } else {
+                            let Some((ename, cid)) = vfs.dir_entry(inode.data_off + (idx - 2)) else { break; };
+                            let ty = vfs.inode(cid).map_or(8, |c| if c.kind == 1 { 4 } else { 8 });
+                            (cid as u64 + 1, ty, ename)
+                        };
+                        let ent_len = (24 + name.len() + 7) & !7;
+                        if out.len() + ent_len > size { break; }
+                        out.extend_from_slice(&ino.to_le_bytes());
+                        out.extend_from_slice(&((idx + 1) as u64).to_le_bytes());
+                        out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+                        out.extend_from_slice(&ty.to_le_bytes());
+                        out.extend_from_slice(name);
+                        out.resize(out.len() + (ent_len - 24 - name.len()), 0);
+                    }
+                    reply(unique, 0, &out);
+                }
+                17 => { // FUSE_STATFS
+                    let mut out = vec![0u8; 80];
+                    let blocks = (vfs.data.len() as u64).div_ceil(4096);
+                    out[0..8].copy_from_slice(&blocks.to_le_bytes());
+                    out[24..32].copy_from_slice(&(vfs.inode_count as u64).to_le_bytes());
+                    out[40..44].copy_from_slice(&4096u32.to_le_bytes());
+                    out[44..48].copy_from_slice(&255u32.to_le_bytes());
+                    out[48..52].copy_from_slice(&4096u32.to_le_bytes());
+                    reply(unique, 0, &out);
+                }
+                18 | 29 | 25 | 20 | 34 => reply(unique, 0, &[]), // RELEASE/RELEASEDIR/FLUSH/FSYNC/ACCESS
+                4 | 8 | 9 | 10 | 11 | 12 | 13 | 16 | 21 | 35 | 47 => reply(unique, -30, &[]), // write ops -> EROFS
+                _ => reply(unique, -38, &[]), // ENOSYS (causes kernel fallback e.g. READDIRPLUS -> READDIR)
+            }
+        }
+        Ok(())
     }
 }
 

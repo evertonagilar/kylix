@@ -14,29 +14,33 @@
 -type options() :: #{files := [file()], paths := [file()], apps := [atom()], include := [file()], out => file(), start => string(),
     update => true, config => file(), target => Bytes :: pos_integer(), checks => kylix_ks:checks(), strict_types => boolean()}.
 -type file() :: file:filename_all().
-%% Name, address, and tag, branch or commit
--type dependency() :: {atom(), charlist(), charlist()}.
+%% Name, address, and tag, branch or commit (with optional subdir for monorepos)
+-type dependency() :: {atom(), charlist(), charlist()} | {atom(), charlist(), charlist(), charlist()}.
 %% What a -depends has, not checked yet: it should be a dependency().
 -type given() :: term().
 %% Who asked for it. A lower level decides: 1 is the program, 2 the other sources given, and 3 the libraries.
 -type declared() :: {Level :: 1..3, file(), given()}.
--type chosen() :: #{atom() => {Level :: 1..3, file(), Url :: charlist(), Ref :: charlist(), Commit :: charlist() | local}}.
+-type chosen() :: #{atom() => {Level :: 1..3, file(), Url :: charlist(), Ref :: charlist(), Subdir :: charlist(), Commit :: charlist() | local}}.
 %% The commit of each dependency, of kylix.lock.
 -type lock() :: update | #{dependency() => Commit :: charlist()}.
 %% Where the source of a dependency is, and where its modules go.
 -type to_install() :: {atom(), Ref :: charlist(), Source :: file(), Out :: file()}.
 
--define(MAGIC, "KYLIXBN1").
 %% What a module needs to run. Attr is read by programs, as the routes of kylix_flash.
 -define(CHUNKS, ["AtU8", "Code", "StrT", "ImpT", "ExpT", "FunT", "LitT", "Line", "Attr", "CInf"]).
 
 -spec usage() -> string().
 usage() ->
-    "usage: kylix build [options] program.erl [other.erl | other.ks | other.beam]...\n"
+    "usage: kylix build [options] [folder | program.erl | program.ks | other.beam]...\n"
     "       kylix build [options] --start application\n"
     "       kylix erl [-o folder] [--checks Mode] [--strict-types] file.ks...    the Erlang of these files (default: build/erl)\n"
     "       kylix grammar check file.kg           whether a grammar is well written\n"
     "       kylix grammar test file.kg text [rule]    what it reads from a text, without its actions\n"
+    "       kylix vfs create out.kvfs source...   pack folders/files into a .kvfs virtual filesystem\n"
+    "       kylix vfs info file.kvfs              show summary of a .kvfs image\n"
+    "       kylix vfs list file.kvfs [dir]        list files in a .kvfs image\n"
+    "       kylix vfs read file.kvfs path         print a file from a .kvfs image\n"
+    "       kylix vfs mount file.kvfs mountpoint  mount a .kvfs image read-only in Linux (FUSE)\n"
     "  -o File        the executable (default: the name of the program)\n"
     "  -pa Folder     modules to include; with a .app file, also the priv folder of the application\n"
     "  -I Folder      include files\n"
@@ -71,7 +75,34 @@ command(["grammar", "test", File, Text | Rule]) when length(Rule) =< 1 ->
         {error, Errors} when is_list(Errors) -> {error, wrong(File, Errors)};
         {error, Error} -> {error, kylix_grammar:format("text", Error)}
     end;
-command(["build" | Args]) when Args !== [] -> build(options(Args, #{files => [], paths => [], apps => [], include => []}));
+command(["vfs", "create", Out | Sources]) when Sources !== [] ->
+    case kylix_vfs:create(Out, Sources) of
+        {ok, Size} -> {made, [~f"{{Out}}: {{Size}} bytes"]};
+        {error, Reason} -> {error, ~f"{{Out}}: {{Reason:p}}"}
+    end;
+command(["vfs", "info", File]) ->
+    case kylix_vfs:info(File) of
+        {ok, #{files := F, dirs := D, size := S, block_size := BS}} ->
+            {made, [~f"{{File}}: {{S}} bytes, {{F}} files, {{D}} dirs, block_size={{BS}}"]};
+        {error, Reason} -> {error, ~f"{{File}}: {{Reason:p}}"}
+    end;
+command(["vfs", "list", File | Dir]) when length(Dir) =< 1 ->
+    Target = case Dir of [] -> ""; [D] -> D end,
+    case kylix_vfs:list(File, Target) of
+        {ok, Names} -> {made, Names};
+        {error, Reason} -> {error, ~f"{{File}}: {{Reason:p}}"}
+    end;
+command(["vfs", "read", File, Path]) ->
+    case kylix_vfs:read(File, Path) of
+        {ok, Bin} -> io:put_chars(Bin), halt(0);
+        {error, Reason} -> {error, ~f"{{File}}: {{Reason:p}}"}
+    end;
+command(["vfs", "mount", File, MountPoint]) ->
+    case kylix_vfs:mount(File, MountPoint) of
+        ok -> {made, []};
+        {error, Reason} -> {error, Reason}
+    end;
+command(["build" | Args]) -> build(options(Args, #{files => [], paths => [], apps => [], include => []}));
 command(_) -> {error, usage()}.
 
 -spec wrong(file(), [{pos_integer(), iodata()}]) -> iodata().
@@ -122,19 +153,35 @@ read(File) ->
 
 -spec build(options()) -> {ok, #{file := file(), size := non_neg_integer(), apps := [atom()], unknown := [module()]}}.
 build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0}) ->
-    Files = [unicode:characters_to_list(F) || F <- Files0],
-    Paths = [unicode:characters_to_list(D) || D <- Paths0],
-    Include = [unicode:characters_to_list(D) || D <- Include0],
+    {Auto, Root} = case {Files0, start in O} of
+        {[], false} -> {true, ~s"."};
+        {[One], false} ->
+            Dir = unicode:characters_to_list(One),
+            case filelib:is_dir(Dir) of true -> {true, Dir}; false -> {false, ~s"."} end;
+        _ -> {false, ~s"."}
+    end,
+    Files = case Auto of
+        true -> discover_sources(Root);
+        false -> [unicode:characters_to_list(F) || F <- Files0]
+    end,
+    Paths = [unicode:characters_to_list(D) || D <- Paths0] ++ (Auto ? erl_libs_paths() : []),
+    ProjIncludes = Auto ? [D || D <- [filename:join(Root, ~s"include"), filename:join(Root, ~s"src")], filelib:is_dir(D)] : [],
+    Include = [unicode:characters_to_list(D) || D <- Include0] ++ ProjIncludes,
     [filelib:is_dir(D) orelse fail(~f"{{D}}: not a folder") || D <- Paths],
-    Files === [] andalso start not in O andalso fail("nothing to start: give a module with main/1, or --start"),
+    Files === [] andalso start not in O andalso fail("nothing to start: give a folder, a module with main/1, or --start"),
     Files.foreach(F -> conflict(F)),
     [case code:add_pathz(unicode:characters_to_list(filename:absname(D))) of true -> ok; _ -> fail(~f"{{D}}: not a folder of modules") end || D <- Paths],
-    LockFile = filename:join(case Files of [F1 | _] -> filename:dirname(F1); [] -> "." end, "kylix.lock"),
+    LockFile = filename:join(case Auto of true -> Root; false -> case Files of [F1 | _] -> filename:dirname(F1); [] -> "." end end, "kylix.lock"),
     Lock = case O of #{update := true} -> update; _ -> read_lock(LockFile) end,
     %% The program may need the include files of what it depends on, so those come before it is compiled.
     Deps0 = depend([{L, F, D} || {L, F} <- lists:zip([1 || _ <- lists:sublist(Files, 1)] ++ [2 || _ <- lists:nthtail(min(1, length(Files)), Files)], Files),
         D <- declared(F, Include)], #{}, Lock),
-    Own = [module(F, Include, maps:get(checks, O, on), maps:get(strict_types, O, false)) || F <- Files],
+    %% Add include folders of installed dependencies so -include_lib works across deps.
+    DepIncludes = dep_include_paths(),
+    Own0 = [module(F, Include ++ DepIncludes, maps:get(checks, O, on), maps:get(strict_types, O, false)) || F <- (Auto ? compile_order(Files) : Files)],
+    ProjApp = Auto ? project_app(Root) : none,
+    DefaultOut = case ProjApp of {ok, AppName, _} -> atom_to_list(AppName); none -> none end,
+    Own = Auto ? put_main_first(Own0, maps:get(out, O, DefaultOut)) : Own0,
     Main = case {O, Own} of
         {#{start := App}, _} -> ["-s", "kylix_boot", "start", App];
         {_, [{M, Beam} | _]} ->
@@ -145,7 +192,7 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
     {Folders, Loose} = lists:partition(D -> filelib:wildcard(~s"*.app", D) !== [], Paths),
     Given = [list_to_atom(filename:basename(A, ~s".app")) || D <- Folders, A <- filelib:wildcard(~s"*.app", D)],
     Written = Own ++ [module(filename:join(D, F), [], on, false) || D <- Loose, F <- filelib:wildcard(~s"*.beam", D)],
-    Modules = Written ++ [templates(M, Dir) || {M, Beam} <- Written, {templates, Dir} <- attributes(Beam)],
+    Modules = Written ++ [templates(M, resolve_dir(Root, Dir)) || {M, Beam} <- Written, {templates, Dir} <- attributes(Beam)],
     Called = lists:usort([I || B <- [B || {_, B} <- Modules] ++ [read(filename:join(D, F)) || D <- Folders, F <- filelib:wildcard(~s"*.beam", D)], I <- imports(B)]),
     %% Then what the libraries that it calls depend on.
     InFolders = [{case O of #{start := A} -> list_to_atom(unicode:characters_to_list(A)) in [list_to_atom(filename:basename(X, ~s".app")) || X <- filelib:wildcard(~s"*.app", D)]; _ -> false end,
@@ -154,9 +201,12 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
         ++ [{Started ? 1 : 3, F, D} || {Started, F} <- InFolders, D <- attribute(read(F))], Deps0, Lock),
     Deps = depend(libraries(Called, []), Deps1, Lock),
     write_lock(LockFile, Deps),
+    ProjAppName = case ProjApp of {ok, AN, _} -> AN; none -> none end,
+    ProjExtraApps = case ProjApp of {ok, _, Keys} -> proplists:get_value(applications, Keys, []); none -> [] end,
     Places = [{M, code:which(M)} || M <- Called, not lists:keymember(M, 1, Modules)],
-    Apps = applications([kernel, stdlib] ++ Given ++ Named ++ maps:keys(Deps) ++ lists:usort([A || {_, P} <- Places, {ok, A} <- [application_of(P)]]), uses_compiler(Modules, Folders), []),
-    Out = maps:get(out, O, case Own of [{M1, _} | _] -> atom_to_list(M1); [] -> maps:get(start, O) end),
+    Apps0 = applications([kernel, stdlib] ++ ProjExtraApps ++ Given ++ Named ++ maps:keys(Deps) ++ lists:usort([A || {_, P} <- Places, {ok, A} <- [application_of(P)]]), uses_compiler(Modules, Folders), []),
+    Apps = [A || A <- Apps0, A =/= ProjAppName],
+    Out = maps:get(out, O, case ProjApp of {ok, AN2, _} -> atom_to_list(AN2); none -> case Own of [{M1, _} | _] -> atom_to_list(M1); [] -> maps:get(start, O) end end),
     {Config, ConfigFlags} = case O of
         #{config := C} -> {[{"sys.config", config(C)}], ["-config", "/@kylix/sys"]};
         _ -> {[], []}
@@ -165,12 +215,138 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
     %% The name of the module is the first argument of kylix_boot:main/0. Those of the program follow.
     First = case {Main, Own} of {[], [{M2, _} | _]} -> [atom_to_list(M2)]; _ -> [] end,
     Args = ["-noshell", "-boot", "no_dot_erlang"] ++ ConfigFlags ++ Start ++ ["-extra"] ++ First,
+    {ProgDir, ProgAppFile} = case ProjApp of
+        {ok, PName, PKeys} ->
+            PModList = lists:sort([M || {M, _} <- Modules]),
+            PAppTerm = {application, PName, lists:keystore(modules, 1, PKeys, {modules, PModList})},
+            PAppBin = unicode_binary(io_lib:format("~tp.~n", [PAppTerm])),
+            {atom_to_list(PName), [{~f"lib/{{PName}}/ebin/{{PName}}.app", PAppBin}]};
+        none ->
+            {"program", []}
+    end,
     Content = [{"args", lists:join("\n", Args)}, {"bin/no_dot_erlang.boot", read(filename:join([code:root_dir(), "bin", "no_dot_erlang.boot"]))}] ++ Config
-        ++ [{~f"lib/program/ebin/{{M}}.beam", strip(B)} || {M, B} <- Modules]
-        ++ [File || {M, Beam} <- Written, {static, Dir} <- attributes(Beam), File <- static(M, Dir)]
+        ++ ProgAppFile
+        ++ [{~f"lib/{{ProgDir}}/ebin/{{M}}.beam", strip(B)} || {M, B} <- Modules]
+        ++ [File || {M, Beam} <- Written, {static, Dir} <- attributes(Beam), File <- static(M, resolve_dir(Root, Dir))]
+        ++ embedded_assets(Root)
         ++ lists:append([application_files(A) || A <- Apps]),
     Size = write(Out, Content, maps:get(target, O, 0)),
-    {ok, #{file => Out, size => Size, apps => Apps, unknown => [M || {M, non_existing} <- Places]}}.
+    ReportApps = case ProjAppName of none -> Apps; _ -> [ProjAppName | Apps] end,
+    {ok, #{file => Out, size => Size, apps => ReportApps, unknown => [M || {M, non_existing} <- Places]}}.
+
+%% Project auto-discovery when `kylix build` or `kylix build <dir>` is invoked.
+-spec discover_sources(file()) -> [charlist()].
+discover_sources(Root) ->
+    Prefix = fun(Pattern) ->
+        case Root of
+            ~s"." -> filelib:wildcard(Pattern);
+            _ -> [filename:join(Root, F) || F <- filelib:wildcard(Pattern, Root)]
+        end
+    end,
+    Ks = lists:usort(Prefix(~s"src/*.ks") ++ Prefix(~s"src/**/*.ks") ++ Prefix(~s"frontend/controllers/*.ks")),
+    KsBases = sets:from_list([filename:rootname(F) || F <- Ks]),
+    Erl = [F || F <- lists:usort(Prefix(~s"src/*.erl") ++ Prefix(~s"src/**/*.erl")),
+        not sets:is_element(filename:rootname(F), KsBases), not kylix_ks:is_made(F)],
+    Ks ++ Erl.
+
+-spec resolve_dir(file(), file()) -> file().
+resolve_dir(~s".", Dir) -> Dir;
+resolve_dir(Root, Dir) ->
+    D = unicode:characters_to_list(Dir),
+    case filename:pathtype(D) of
+        absolute -> Dir;
+        _ ->
+            Cand = filename:join(Root, D),
+            case filelib:is_dir(Cand) of true -> Cand; false -> Dir end
+    end.
+
+-spec project_app(file()) -> {ok, atom(), [{atom(), term()}]} | none.
+project_app(Root) ->
+    Cands = filelib:wildcard(filename:join([Root, ~s"src", ~s"*.app.src"]))
+        ++ filelib:wildcard(filename:join([Root, ~s"src", ~s"*.app.src.script"]))
+        ++ filelib:wildcard(filename:join([Root, ~s"ebin", ~s"*.app"])),
+    case Cands of
+        [File | _] ->
+            case read_app_term(File) of
+                {ok, {application, Name, Keys}} -> {ok, Name, Keys};
+                _ -> none
+            end;
+        [] -> none
+    end.
+
+-spec read_app_term(file()) -> {ok, {application, atom(), [{atom(), term()}]}} | error.
+read_app_term(File) ->
+    case lists:suffix(~s".script", unicode:characters_to_list(File)) of
+        true ->
+            case file:script(File, [{'SCRIPT', unicode:characters_to_list(File)}, {'CONFIG', []}]) of
+                {ok, [{application, _, _} = App]} -> {ok, App};
+                {ok, {application, _, _} = App} -> {ok, App};
+                _ -> error
+            end;
+        false ->
+            case file:consult(File) of
+                {ok, [{application, _, _} = App]} -> {ok, App};
+                _ -> error
+            end
+    end.
+
+-spec dep_include_paths() -> [charlist()].
+dep_include_paths() ->
+    lists:usort([Inc || P <- code:get_path(), is_list(P), filename:basename(P) === ~s"ebin",
+        Inc <- [filename:join(filename:dirname(P), ~s"include"), filename:dirname(filename:dirname(P))],
+        filelib:is_dir(Inc)]).
+
+-spec erl_libs_paths() -> [charlist()].
+erl_libs_paths() ->
+    case os:getenv(~s"ERL_LIBS") of
+        false -> [];
+        Value ->
+            Dirs = string:lexemes(Value, ~s":"),
+            lists:usort([D || Base <- Dirs, D <- filelib:wildcard(filename:join([Base, ~s"*", ~s"ebin"])), filelib:is_dir(D)])
+    end.
+
+-spec put_main_first([{module(), binary()}], none | file()) -> [{module(), binary()}].
+put_main_first(Mods, OutOpt) ->
+    Preferred = case OutOpt of
+        none -> none;
+        OutPath -> binary_to_atom(unicode:characters_to_binary(filename:basename(OutPath)))
+    end,
+    ExportsOf = fun({_, Beam}) ->
+        case beam_lib:chunks(Beam, [exports]) of
+            {ok, {_, [{exports, Exports}]}} -> Exports;
+            _ -> []
+        end
+    end,
+    HasMain = fun(Entry) -> {main, 1} in ExportsOf(Entry) end,
+    case lists:partition(HasMain, Mods) of
+        {[], Rest} -> Rest;
+        {Mains, Rest} ->
+            Score = fun({M, _} = E) ->
+                Ex = ExportsOf(E),
+                {M === Preferred ? 0 : 1, {start, 2} in Ex ? 0 : 1, M}
+            end,
+            Sorted = lists:sort(fun(A, B) -> Score(A) =< Score(B) end, Mains),
+            Sorted ++ Rest
+    end.
+
+%% Automatically embeds local static/ and templates/ folders into the binary's /@kylix virtual filesystem.
+-spec embedded_assets(file()) -> [{file(), binary()}].
+embedded_assets(Root) ->
+    StaticDir = filename:join(Root, ~s"static"),
+    TemplatesDir = filename:join(Root, ~s"templates"),
+    Static = case filelib:is_dir(StaticDir) of
+        true ->
+            Files = kylix_template:files(StaticDir),
+            [{filename:join([~s"static", unicode:characters_to_list(Name)]), Data} || {Name, Data} <- lists:sort(maps:to_list(maps:merge(compressed(Files), Files)))];
+        false -> []
+    end,
+    Templates = case filelib:is_dir(TemplatesDir) of
+        true ->
+            TFiles = kylix_template:files(TemplatesDir),
+            [{filename:join([~s"templates", unicode:characters_to_list(Name)]), Data} || {Name, Data} <- lists:sort(maps:to_list(TFiles))];
+        false -> []
+    end,
+    Static ++ Templates.
 
 %% What kylix_flash uses in the place of -templates("folder") and -static("folder") of a module. The folders are
 %% looked for from where the command runs, as those of -pa.
@@ -356,29 +532,36 @@ depend(Declared, Chosen, Lock) ->
 
 -spec choose([declared()], chosen(), lock(), [to_install()]) -> {[to_install()], chosen()}.
 choose([], Chosen, _, New) -> {New, Chosen};
-choose([{Level, File, {Name, Url, Ref} = D} | T], Chosen, Lock, New) ->
-    is_dependency(D) orelse fail(~f"{{File}}: -depends has {{D:p}}, and not {name, \"https://address\", \"tag, branch or commit\"}"),
+choose([{Level, File, D0} | T], Chosen, Lock, New) ->
+    D = norm_dep(D0),
+    is_dependency(D) orelse fail(~f"{{File}}: -depends has {{D0:p}}, and not {name, \"https://address\", \"tag, branch or commit\"}"),
+    {Name, Url, Ref, Subdir} = D,
     case Chosen of
-        #{Name := {_, _, _, _, local}} -> choose(T, Chosen, Lock, New);
-        #{Name := {_, _, Url, Ref, _}} -> choose(T, Chosen, Lock, New);
-        #{Name := {Level1, File1, Url1, Ref1, _}} when Level1 < Level ->
+        #{Name := {_, _, _, _, _, local}} -> choose(T, Chosen, Lock, New);
+        #{Name := {_, _, Url, Ref, Subdir, _}} -> choose(T, Chosen, Lock, New);
+        #{Name := {Level1, File1, Url1, Ref1, _, _}} when Level1 < Level ->
             io:format(standard_error, "Warning: ~ts ~ts (~ts) is used, but ~ts asks for ~ts~n", [Name, version(Url1, Url, Ref1), File1, File, version(Url, Url1, Ref)]),
             choose(T, Chosen, Lock, New);
-        #{Name := {_, File1, Url1, Ref1, _}} ->
+        #{Name := {_, File1, Url1, Ref1, _, _}} ->
             Choice = io_lib:format("{~tw, \"~ts\", \"~ts\"}", [Name, Url1, Ref1]),
             fail(~f"two versions of {{Name}}: {{version(Url1, Url, Ref1)}} in {{File1}}, and {{version(Url, Url1, Ref)}} in {{File}}\nChoose one in the program: -depends([{{Choice}}]).");
         _ ->
             case code:where_is_file(unicode:characters_to_list([atom_to_list(Name), ".app"])) of
                 non_existing ->
-                    {Commit, Source} = source(Name, Url, Ref, Lock),
-                    Out = filename:join([filename:dirname(Source), ~f"otp{{erlang:system_info(otp_release)}}", atom_to_list(Name)]),
+                    {Commit, RepoDir} = source(Name, Url, Ref, Subdir, Lock),
+                    Source = case Subdir of [] -> RepoDir; _ -> filename:join(RepoDir, Subdir) end,
+                    Out = filename:join([filename:dirname(RepoDir), ~f"otp{{erlang:system_info(otp_release)}}", atom_to_list(Name)]),
                     %% What it declares itself.
                     More = [{3, F, D1} || F <- filelib:wildcard(unicode:characters_to_list(filename:join(Source, "src/**/*.{erl,ks}"))), D1 <- declared(F, [])],
-                    choose(T ++ More, Chosen#{Name => {Level, File, Url, Ref, Commit}}, Lock, [{Name, Ref, Source, Out} | New]);
-                _ -> choose(T, Chosen#{Name => {Level, File, Url, Ref, local}}, Lock, New)
+                    choose(T ++ More, Chosen#{Name => {Level, File, Url, Ref, Subdir, Commit}}, Lock, [{Name, Ref, Source, Out} | New]);
+                _ -> choose(T, Chosen#{Name => {Level, File, Url, Ref, Subdir, local}}, Lock, New)
             end
-    end;
-choose([{_, File, D} | _], _, _, _) -> fail(~f"{{File}}: -depends has {{D:p}}, and not {name, \"https://address\", \"tag, branch or commit\"}").
+    end.
+
+-spec norm_dep(term()) -> term().
+norm_dep({Name, Url, Ref}) -> {Name, Url, Ref, ~s""};
+norm_dep({Name, Url, Ref, Subdir}) -> {Name, Url, Ref, Subdir};
+norm_dep(Other) -> Other.
 
 %% The address too, when it is not the same.
 -spec version(Url :: charlist(), Other :: charlist(), Ref :: charlist()) -> iolist().
@@ -387,11 +570,13 @@ version(Url, _, Ref) -> [Ref, " of ", Url].
 
 %% The name goes into a path, and the others into the arguments of git.
 -spec is_dependency(term()) -> boolean().
-is_dependency({Name, Url, Ref}) ->
-    is_atom(Name) andalso io_lib:char_list(Url) andalso io_lib:char_list(Ref) andalso
+is_dependency({Name, Url, Ref, Subdir}) ->
+    is_atom(Name) andalso io_lib:char_list(Url) andalso io_lib:char_list(Ref) andalso io_lib:char_list(Subdir) andalso
         re:run(atom_to_list(Name), "^[a-z][a-zA-Z0-9_]*$", [{capture, none}]) === match andalso
         re:run(Url, "^(https://|ssh://|file://|git@|/)[^\\s]+$", [{capture, none}]) === match andalso
-        re:run(Ref, "^[a-zA-Z0-9_][^\\s:]*$", [{capture, none}]) === match.
+        re:run(Ref, "^[a-zA-Z0-9_][^\\s:]*$", [{capture, none}]) === match andalso
+        (Subdir === [] orelse re:run(Subdir, "^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$", [{capture, none}]) === match andalso string:find(Subdir, "..") === nomatch);
+is_dependency(_) -> false.
 
 %% The attribute in a source, that may not compile yet, or in a module.
 -spec declared(file(), [file()]) -> [given()].
@@ -402,7 +587,7 @@ declared(File, Include) ->
             case binary:match(Text, "-depends") of
                 nomatch -> [];
                 _ ->
-                    {ok, Forms} = with_erlang(File, on, false, (F, Is) -> epp:parse_file(F, [{includes, Is ++ Include}])),
+                    {ok, Forms} = with_erlang(File, on, false, (F, Is) -> epp:parse_file(unicode:characters_to_list(F), [{includes, [unicode:characters_to_list(D) || D <- Is ++ Include]}])),
                     lists:append([list(D) || {attribute, _, depends, D} <- Forms])
             end;
         _ -> attribute(read(File))
@@ -435,15 +620,17 @@ ours(Path) -> not lists:prefix(code:lib_dir(), Path) orelse lists:prefix(code:li
 %% The Sources: KYLIX_DEPS or ~/.cache/kylix/deps, name-commit/source
 %% -------------------------------------------------------------------
 
--spec source(atom(), charlist(), charlist(), lock()) -> {Commit :: charlist(), Source :: file()}.
-source(Name, Url, Ref, Lock) ->
+-spec source(atom(), charlist(), charlist(), charlist(), lock()) -> {Commit :: charlist(), Source :: file()}.
+source(Name, Url, Ref, Subdir, Lock) ->
     Names = filename:join([cache(), ~s"names", binary_to_list(binary:encode_hex(erlang:md5([Url, 0, Ref])))]),
     Known = case Lock of
+        #{{Name, Url, Ref, Subdir} := C} -> C;
         #{{Name, Url, Ref} := C} -> C;
         update -> none;
         _ -> case file:read_file(Names) of {ok, B} -> binary_to_list(B); _ -> none end
     end,
-    Dir = fun(C) -> filename:join([cache(), unicode:characters_to_list([atom_to_list(Name), "-", lists:sublist(C, 12)]), ~s"source"]) end,
+    RepoSlug = case Subdir of [] -> atom_to_list(Name); _ -> binary_to_list(binary:encode_hex(erlang:md5(Url))) end,
+    Dir = fun(C) -> filename:join([cache(), unicode:characters_to_list([RepoSlug, "-", lists:sublist(C, 12)]), ~s"source"]) end,
     case Known !== none andalso filelib:is_dir(Dir(Known)) of
         true -> {Known, Dir(Known)};
         false ->
@@ -498,7 +685,10 @@ output(Port, Name, Acc ?= []) ->
 -spec read_lock(file()) -> lock().
 read_lock(File) ->
     case file:consult(File) of
-        {ok, Ts} -> #{{N, U, R} => commit(C, File) || {N, U, R, C} <- Ts};
+        {ok, Ts} -> maps:from_list([case T of
+            {N, U, R, S, C} -> {{N, U, R, S}, commit(C, File)};
+            {N, U, R, C} -> {{N, U, R, ~s""}, commit(C, File)}
+        end || T <- Ts]);
         {error, enoent} -> #{};
         {error, E} -> fail(~f"{{File}}: {{file:format_error(E)}}")
     end.
@@ -513,8 +703,8 @@ commit(C, File) ->
 -spec write_lock(file(), chosen()) -> ok.
 write_lock(File, Deps) ->
     New = unicode_binary(["%% The commit of each dependency, written by kylix build. Keep it with the program; --update makes another.\n",
-        [io_lib:format("~tp.~n", [{N, U, R, C}]) || {N, {_, _, U, R, C}} <- lists:sort(maps:to_list(Deps)), C !== local]]),
-    Some = Deps.values().any(({_, _, _, _, C}) -> C !== local),
+        [io_lib:format("~tp.~n", [case S of [] -> {N, U, R, C}; _ -> {N, U, R, S, C} end]) || {N, {_, _, U, R, S, C}} <- lists:sort(maps:to_list(Deps)), C !== local]]),
+    Some = Deps.values().any(({_, _, _, _, _, C}) -> C !== local),
     case Some andalso file:read_file(File) !== {ok, New} andalso file:write_file(File, New) of
         {error, E} -> fail(~f"{{File}}: {{file:format_error(E)}}");
         _ -> ok
@@ -577,7 +767,8 @@ compile_app({Name, Ref, Source, Out}, {application, _, Keys}) ->
                     To
                 end || F <- filelib:wildcard(unicode:characters_to_list(filename:join(Source, "src/**/*.ks")))],
             Written = [F || F <- filelib:wildcard(unicode:characters_to_list(filename:join(Source, "src/**/*.erl"))), filename:basename(F) not in [filename:basename(G) || G <- Generated]],
-            Options = [{outdir, Ebin}, report_errors, debug_info | compile_options(Source)] ++ [{i, unicode:characters_to_list(D)} || D <- [filename:join(Source, "include"), filename:join(Source, "src"), Source]],
+            Options = [{outdir, Ebin}, report_errors, debug_info | compile_options(Source)]
+                ++ [{i, unicode:characters_to_list(D)} || D <- [filename:join(Source, "include"), filename:join(Source, "src"), Source, filename:dirname(Source), filename:dirname(Out)] ++ dep_include_paths()],
             Modules = [case compile:file(unicode:characters_to_list(F), Options) of {ok, M} -> M; _ -> not_compiled(Name, Ref) end || F <- compile_order(Generated ++ Written)],
             %% The last one, so that an application with it is complete.
             App = {application, Name, lists:keystore(modules, 1, Keys, {modules, lists:sort(Modules)})},
@@ -609,7 +800,7 @@ compile_options(Dir) ->
 %% A behaviour and a parse transform are compiled before the modules that use them.
 -spec compile_order([file()]) -> [file()].
 compile_order(Files) ->
-    Names = #{filename:basename(F, ~s".erl") => F || F <- Files},
+    Names = #{filename:basename(filename:rootname(F)) => F || F <- Files},
     [map_get(N, Names) || N <- sorted(lists:sort(maps:keys(Names)), #{N => uses(F) || N := F <- Names})].
 
 -spec uses(file()) -> [charlist()].
@@ -636,7 +827,7 @@ visit(_, _, Acc) -> Acc.
 resource(Name, Ref, Dir) ->
     App = atom_to_list(Name),
     Vsn = fun([C | _] = V) when C in $0..$9 -> V; (_) -> string:trim(Ref, leading, ~s"v") end,
-    case [T || F <- [~f"ebin/{{App}}.app", ~f"src/{{App}}.app.src"], {ok, [T]} <- [file:consult(filename:join(Dir, F))]] of
+    case [T || F <- [~f"ebin/{{App}}.app", ~f"src/{{App}}.app.src", ~f"src/{{App}}.app.src.script"], {ok, T} <- [read_app_term(filename:join(Dir, F))]] of
         [{application, _, Keys} | _] -> {application, Name, lists:keystore(vsn, 1, Keys, {vsn, Vsn(proplists:get_value(vsn, Keys))})};
         [] ->
             Text = case file:read_file(filename:join(Dir, "Makefile")) of
@@ -669,22 +860,16 @@ term(Text) ->
 -spec write(file(), [{unicode:chardata(), iodata()}], Target :: non_neg_integer()) -> Size :: non_neg_integer().
 write(Out, Files, Target) ->
     Vm = executable(read(filename:join([code:root_dir(), ~f"erts-{{erlang:system_info(version)}}", "bin", "beam.smp"]))),
-    {Data, {Index, End}} = lists:mapfoldl(fun({Name, Content}, {Index, At}) ->
-        Raw = unicode_binary(Content),
-        Z = zlib:compress(Raw),
-        N = unicode:characters_to_binary(Name),
-        {Z, {[Index, <<(byte_size(N)):16/little, N/binary, At:64/little, (byte_size(Z)):32/little, (byte_size(Raw)):32/little>>], At + byte_size(Z)}}
-    end, {[], byte_size(Vm)}, Files),
-    I = zlib:compress(iolist_to_binary(Index)),
-    New = ~f"{{Out}}.new",
-    %% The old one may be running: it is not changed, but replaced.
-    maybe
-        ok ?= file:write_file(New, [Vm, Data, I, <<End:64/little, (byte_size(I)):64/little, Target:64/little, (?MAGIC)/binary>>]),
-        ok ?= file:change_mode(New, 8#755),
-        ok ?= file:rename(New, Out),
-        End + byte_size(I) + 32
-    else
-        {error, E} -> fail(~f"{{Out}}: {{file:format_error(E)}}")
+    KvfsFile = ~f"{{Out}}.kvfs",
+    defer file:delete(KvfsFile),
+    Sources = [{Name, {data, Content}} || {Name, Content} <- Files],
+    case kylix_vfs:create(KvfsFile, Sources, #{target => Target}) of
+        {ok, _} ->
+            case kylix_vfs:embed(Out, Vm, KvfsFile, Target) of
+                {ok, Size} -> Size;
+                {error, E} -> fail(~f"{{Out}}: {{file:format_error(E)}}")
+            end;
+        {error, E} -> fail(~f"{{KvfsFile}}: {{E:p}}")
     end.
 
 -spec unicode_binary(unicode:chardata()) -> binary().

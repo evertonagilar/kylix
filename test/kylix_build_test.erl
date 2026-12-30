@@ -8,7 +8,7 @@
 
 run() ->
     ok = filelib:ensure_dir("exe/x"),
-    Tests = tool() ++ service() ++ website() ++ mistakes() ++ sources() ++ dependencies(),
+    Tests = tool() ++ service() ++ website() ++ mistakes() ++ sources() ++ dependencies() ++ vfs_and_project(),
     [io:format("FAIL ~ts~n  expected ~tp~n  got      ~tp~n", [N, E, G]) || {N, E, G} <- Tests, E =/= G],
     Failed = length([N || {N, E, G} <- Tests, E =/= G]),
     io:format("build: ~w of ~w passed~n", [length(Tests) - Failed, length(Tests)]),
@@ -176,7 +176,7 @@ mistakes() ->
         {"unknown option", [], Is(build("--none tool.erl"), ["--none: not an option", "usage:", "rc=1"])},
         {"wrong target", [], Is(build("--target 8 tool.erl"), ["8: a size is as", "rc=1"])},
         {"without arguments", [], Is(sh(filename:join([code:root_dir(), "bin", "kylix"])), ["usage:", "rc=1"])},
-        {"damaged", [], Is(sh("{ head -c 5000000 tool; tail -c 32 tool; } > cut; chmod +x cut; ./cut args"), ["the files of the program are not valid", "rc=1"])}
+        {"damaged", [], Is(sh("{ head -c 5000000 tool; tail -c 64 tool; } > cut; chmod +x cut; ./cut args"), ["the files of the program are not valid", "rc=1"])}
     ].
 
 %% -------------------------------------------------------------------
@@ -320,3 +320,63 @@ repository(Name, Tag, Files) ->
     Git = "git -c user.name=t -c user.email=t@localhost ",
     _ = os:cmd("cd exe/deps/repo/" ++ Name ++ " && git init -q . 2>&1; git add -A && " ++ Git ++ "commit -qm " ++ Tag ++ " && " ++ Git ++ "tag -a -m x " ++ Tag),
     ok.
+
+%% -------------------------------------------------------------------
+%% Virtual Filesystem (kylix_vfs / KYLIXFS1) & Project Mode (`kylix build .`)
+%% -------------------------------------------------------------------
+
+vfs_and_project() ->
+    _ = os:cmd("rm -rf exe/proj exe/vfs_src exe/build.kvfs"),
+    %% 1. Standalone kylix_vfs:create/info/list/read (.kvfs) with RAW, ZLIB and ZLIB_BLOCKS (>64 KiB)
+    BigText = binary:copy(<<"0123456789abcdef\n">>, 10000), %% 170 KB -> ZLIB_BLOCKS
+    RawGz = zlib:gzip(<<"hello compressed">>),
+    file("vfs_src/static/app.js", "console.log('ok');"),
+    file("vfs_src/static/big.txt", BigText),
+    ok = file:write_file("exe/vfs_src/static/raw.gz", RawGz),
+    file("vfs_src/templates/index.html", "<h1>Hi</h1>"),
+    {ok, KvfsSize} = kylix_vfs:create("exe/build.kvfs", [
+        {"static", "exe/vfs_src/static"},
+        {"templates", "exe/vfs_src/templates"},
+        {"meta/version.txt", {data, <<"1.0.7">>}}
+    ]),
+    {ok, KvfsInfo} = kylix_vfs:info("exe/build.kvfs"),
+    {ok, KvfsRoot} = kylix_vfs:list("exe/build.kvfs"),
+    {ok, ReadBig} = kylix_vfs:read("exe/build.kvfs", "static/big.txt"),
+    {ok, ReadRaw} = kylix_vfs:read("exe/build.kvfs", "static/raw.gz"),
+    {ok, ReadMeta} = kylix_vfs:read("exe/build.kvfs", "meta/version.txt"),
+    %% 2. Project Mode: `kylix build .` with .app.src, static/, templates/, and ignored docs/
+    file("proj/src/demo.app.src", "{application, demo, [{vsn, \"1.0.0\"}, {applications, [kernel, stdlib]}]}.\n"),
+    file("proj/src/demo.ks",
+        "-module(demo).\n"
+        "-export([main/1]).\n"
+        "main(_) ->\n"
+        "    {ok, Root} = file:list_dir(\"/@kylix\"),\n"
+        "    {ok, BigFd} = file:open(\"/@kylix/static/big.txt\", [read, raw, binary]),\n"
+        "    {ok, Mid} = file:pread(BigFd, 70000, 17),\n"
+        "    {ok, 10} = file:position(BigFd, {bof, 10}),\n"
+        "    {ok, Seq} = file:read(BigFd, 6),\n"
+        "    {ok, Info} = file:read_file_info(\"/@kylix/static/big.txt\"),\n"
+        "    ok = file:close(BigFd),\n"
+        "    Erofs = file:open(\"/@kylix/static/big.txt\", [write, raw, binary]),\n"
+        "    HasDocs = filelib:is_dir(\"/@kylix/docs\"),\n"
+        "    ok = application:load(demo),\n"
+        "    {ok, AppVsn} = application:get_key(demo, vsn),\n"
+        "    io:format(\"~0p~n\", [{lists:sort(Root), Mid, Seq, element(2, Info), Erofs, HasDocs, AppVsn}]).\n"),
+    file("proj/static/big.txt", BigText),
+    file("proj/templates/page.html", "<p>ok</p>"),
+    file("proj/docs/secret.md", "should not be embedded"),
+    K = filename:join([code:root_dir(), "bin", "kylix"]),
+    ProjBuilt = sh("cd proj && " ++ K ++ " build ."),
+    ProjRan = sh("cd proj && env -i ./demo"),
+    ExpectedMid = binary:part(BigText, 70000, 17),
+    ExpectedSeq = binary:part(BigText, 10, 6),
+    ExpectedOut = lists:flatten(io_lib:format("~0p~nrc=0~n", [
+        {["args", "bin", "lib", "static", "templates"], ExpectedMid, ExpectedSeq, byte_size(BigText), {error, erofs}, false, "1.0.0"}
+    ])),
+    [
+        {"kvfs create & info", {true, 5, 4}, {KvfsSize > 0, maps:get(files, KvfsInfo), maps:get(dirs, KvfsInfo)}},
+        {"kvfs list root", [<<"meta">>, <<"static">>, <<"templates">>], KvfsRoot},
+        {"kvfs read blocks/raw/data", {BigText, RawGz, <<"1.0.7">>}, {ReadBig, ReadRaw, ReadMeta}},
+        {"project mode build .", {true, true}, {has(ProjBuilt, "demo:"), has(ProjBuilt, "rc=0")}},
+        {"project mode VFS pread/seek/erofs/no-docs", ExpectedOut, ProjRan}
+    ].
