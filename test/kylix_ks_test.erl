@@ -813,6 +813,15 @@ native_ast() ->
     {error, {2, _, _}} = kylix_ks:string("-module(en_err1).\n-type bad :: strng.\n", "en_err1.ks"),
     {error, {2, _, _}} = kylix_ks:string("-module(en_err2).\n-enum dup { a, b, a }.\n", "en_err2.ks"),
     {error, {2, _, _}} = kylix_ks:string("-module(en_err3).\n-enum empty {}.\n", "en_err3.ks"),
+    %% OTP string() vs charlist() boundary checks (#165)
+    {error, {2, _, _}} = kylix_ks:string("-module(b1).\nf() -> os:cmd(\"echo hi\").\n", "b1.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-module(b2).\nf() -> inet:parse_ipv4_address(\"127.0.0.1\").\n", "b2.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-module(b3).\nf() -> inet:parse_address(\"127.0.0.1\").\n", "b3.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-module(b4).\nf() -> list_to_integer(\"42\").\n", "b4.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-module(b5).\nf() -> erlang:list_to_atom(<<\"abc\">>).\n", "b5.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(b6).\n-spec f(string()) -> term().\nf(S) -> os:cmd(S).\n", "b6.ks"),
+    {ok, _} = kylix_ks:string("-module(b_ok1).\nf(S) -> os:cmd(S.to_charlist()).\n", "b_ok1.ks"),
+    {ok, _} = kylix_ks:string("-module(b_ok2).\nlist_to_integer(S) -> binary_to_integer(S).\nf() -> list_to_integer(\"42\").\n", "b_ok2.ks"),
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",

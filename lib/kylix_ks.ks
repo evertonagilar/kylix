@@ -5213,6 +5213,34 @@ static_map_entry(Item, S) ->
         _ -> []
     end.
 
+-spec check_otp_string_boundary(module(), atom(), [element()], place(), state()) -> ok.
+check_otp_string_boundary(M, F, Args, At, S) ->
+    Arity = count(Args),
+    case otp_charlist_arg(M, F, Arity) of
+        false -> ok;
+        Hint ->
+            [Arg1 | _] = commas(Args, []),
+            case infer_expr(Arg1, S) of
+                T when T === string; T === binary ->
+                    fail(At, "~ts:~w/~w expects a charlist(), got ~ts() (~ts)", [atom(M), F, Arity, atom(T), Hint]);
+                _ -> ok
+            end
+    end.
+
+-spec otp_charlist_arg(module(), atom(), arity()) -> false | erlang:string().
+otp_charlist_arg(os, cmd, 1) -> "use .to_charlist()";
+otp_charlist_arg(os, find_executable, A) when A === 1; A === 2 -> "use .to_charlist()";
+otp_charlist_arg(inet, parse_ipv4_address, 1) -> "use .to_charlist()";
+otp_charlist_arg(inet, parse_ipv6_address, 1) -> "use .to_charlist()";
+otp_charlist_arg(inet, parse_address, 1) -> "use .to_charlist()";
+otp_charlist_arg(erlang, list_to_integer, A) when A === 1; A === 2 -> "use binary_to_integer or .to_charlist()";
+otp_charlist_arg(erlang, list_to_float, 1) -> "use binary_to_float or .to_charlist()";
+otp_charlist_arg(erlang, list_to_atom, 1) -> "use binary_to_atom or .to_charlist()";
+otp_charlist_arg(erlang, list_to_existing_atom, 1) -> "use binary_to_existing_atom or .to_charlist()";
+otp_charlist_arg(erlang, list_to_binary, 1) -> "argument is already a binary/string";
+otp_charlist_arg(erlang, list_to_tuple, 1) -> "use .to_charlist() or a list";
+otp_charlist_arg(_, _, _) -> false.
+
 -spec remote_return_type(module(), atom(), [element()], state()) -> static_type().
 remote_return_type(M, F, Args, S) ->
     A = count(Args),
@@ -6252,8 +6280,16 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
             end;
         [{group, {'(', _}, Args, _} = G | T1] ->
             NextT = case RecT of
-                {fun_ref, F} -> case maps:find({F, count(Args)}, Specs) of {ok, {SpecArgs, Ret}} -> instantiate_spec(SpecArgs, Ret, Args, S); error -> any end;
-                {remote_ref, M, F} -> remote_return_type(M, F, Args, S);
+                {fun_ref, F} ->
+                    Arity = count(Args),
+                    case maps:is_key({F, Arity}, maps:get(functions, S, #{})) of
+                        true -> ok;
+                        false -> check_otp_string_boundary(erlang, F, Args, place(G), S)
+                    end,
+                    case maps:find({F, Arity}, Specs) of {ok, {SpecArgs, Ret}} -> instantiate_spec(SpecArgs, Ret, Args, S); error -> any end;
+                {remote_ref, M, F} ->
+                    check_otp_string_boundary(M, F, Args, place(G), S),
+                    remote_return_type(M, F, Args, S);
                 _ -> any
             end,
             {ArgsCode, S1} = group(G, S), after_it([Whole, ArgsCode], plain, NextT, T1, S1);
