@@ -166,8 +166,8 @@ erl_module(Forms, Chunks, CompileInfo, Opts0) ->
 
 -spec epp_opts(opts()) -> [term()].
 epp_opts(Opts) ->
-    Includes = [Dir || {i, Dir} <- Opts],
-    Macros = [{Name, Value} || {d, Name, Value} <- Opts] ++ [Name || {d, Name} <- Opts],
+    Includes = [from {i, Dir} in Opts select Dir],
+    Macros = [from {d, Name, Value} in Opts select {Name, Value}] ++ [from {d, Name} in Opts select Name],
     [{includes, Includes}, {macros, Macros}].
 
 -spec with_kspc_chunks([tuple()], [{binary() | erlang:string(), binary()}]) -> [{binary(), binary()}].
@@ -187,9 +187,11 @@ with_kspc_opts(Forms, Opts) ->
 
 -spec kspc([tuple()]) -> [tuple()].
 kspc(Forms) ->
-    Mod = case [M || {attribute, _, module, M} <- Forms] of [M | _] -> M; [] -> undefined end,
-    Exports = lists:append([FAs || {attribute, _, export, FAs} <- Forms]),
-    Kept = [erl_parse:map_anno(fun(_) -> 0 end, Form) || {attribute, _, Kind, Value} = Form <- Forms, kspc_keep(Kind, Value, Mod, Exports)],
+    Mod = case [from {attribute, _, module, M} in Forms select M] of [M | _] -> M; [] -> undefined end,
+    Exports = lists:append([from {attribute, _, export, FAs} in Forms select FAs]),
+    Kept = [from {attribute, _, Kind, Value} = Form in Forms
+            where kspc_keep(Kind, Value, Mod, Exports)
+            select erl_parse:map_anno(fun(_) -> 0 end, Form)],
     IsKs = lists:any(fun
         ({attribute, _, file, {File, _}}) when is_list(File) -> lists:suffix([$., $k, $s], File);
         (_) -> false

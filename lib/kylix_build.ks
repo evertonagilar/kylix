@@ -165,7 +165,7 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
         false -> [unicode:characters_to_list(F) || F <- Files0]
     end,
     Paths = [unicode:characters_to_list(D) || D <- Paths0] ++ (Auto ? erl_libs_paths() : []),
-    ProjIncludes = Auto ? [D || D <- [filename:join(Root, ~s"include"), filename:join(Root, ~s"src")], filelib:is_dir(D)] : [],
+    ProjIncludes = Auto ? [from D in [filename:join(Root, ~s"include"), filename:join(Root, ~s"src")] where filelib:is_dir(D) select D] : [],
     Include = [unicode:characters_to_list(D) || D <- Include0] ++ ProjIncludes,
     [filelib:is_dir(D) orelse fail(~f"{{D}}: not a folder") || D <- Paths],
     Files === [] andalso start not in O andalso fail("nothing to start: give a folder, a module with main/1, or --start"),
@@ -190,7 +190,7 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
             []
     end,
     {Folders, Loose} = lists:partition(D -> filelib:wildcard(~s"*.app", D) !== [], Paths),
-    Given = [list_to_atom(filename:basename(A, ~s".app")) || D <- Folders, A <- filelib:wildcard(~s"*.app", D)],
+    Given = [from D in Folders, A in filelib:wildcard(~s"*.app", D) select list_to_atom(filename:basename(A, ~s".app"))],
     Written = Own ++ [module(filename:join(D, F), [], on, false) || D <- Loose, F <- filelib:wildcard(~s"*.beam", D)],
     Modules = Written ++ [templates(M, resolve_dir(Root, Dir)) || {M, Beam} <- Written, {templates, Dir} <- attributes(Beam)],
     Called = lists:usort([I || B <- [B || {_, B} <- Modules] ++ [read(filename:join(D, F)) || D <- Folders, F <- filelib:wildcard(~s"*.beam", D)], I <- imports(B)]),
