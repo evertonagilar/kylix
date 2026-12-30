@@ -798,6 +798,21 @@ native_ast() ->
     %% Negative diagnostics for lazy queries (#178)
     {error, {1, _, _}} = kylix_ks:string("f(L) -> lazy from X in L orderby X select X.\n", "lazy_err1.ks"),
     {error, {1, _, _}} = kylix_ks:string("f(L) -> lazy from X in L groupby X select X.\n", "lazy_err2.ks"),
+    %% Declared enums (-enum) and strict parenthesis-free -type (#180)
+    {ok, En1} = kylix_ks:string(
+        "-module(en1).\n"
+        "-enum part_kind { string, int, path }.\n"
+        "-type part :: binary | {part_kind, atom}.\n"
+        "-type res :: {ok, part} | {error, 'custom_tag'} | none.\n"
+        "-type port_num :: integer where Value > 0.\n", "en1.ks"),
+    true = string:find(En1, <<"-type part_kind() :: string | int | path.">>) =/= nomatch,
+    true = string:find(En1, <<"-type part() :: binary() | {part_kind(), atom()}.">>) =/= nomatch,
+    true = string:find(En1, <<"-type res() :: {ok, part()} | {error, 'custom_tag'} | none.">>) =/= nomatch,
+    true = string:find(En1, <<"-type port_num() :: pos_integer().">>) =/= nomatch,
+    %% Negative diagnostics for #180: typo / undeclared atom, duplicate enum member, empty enum
+    {error, {2, _, _}} = kylix_ks:string("-module(en_err1).\n-type bad :: strng.\n", "en_err1.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-module(en_err2).\n-enum dup { a, b, a }.\n", "en_err2.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-module(en_err3).\n-enum empty {}.\n", "en_err3.ks"),
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",

@@ -22,15 +22,15 @@
 %% ------------------------------------------------------------------------------------------------
 %% The contract of WSGI
 
--type application() :: (environ, start_response) -> wsgi_body.
+-type application :: (environ, start_response) -> wsgi_body.
 %% The keys of PEP 3333: "REQUEST_METHOD", "PATH_INFO", "HTTP_...", "wsgi.input"...
--type environ() :: #{binary() => term()}.
--type start_response() :: (Status: binary, headers, exc_info) -> Write :: (binary) -> ok.
--type headers() :: [{binary(), binary()}].
--type exc_info() :: undefined | {error | exit | throw, Reason :: term(), erlang:stacktrace()}.
+-type environ :: #{binary => term}.
+-type start_response :: (Status: binary, headers, exc_info) -> Write: (binary) -> ok.
+-type headers :: [{binary, binary}].
+-type exc_info :: undefined | {'error' | 'exit' | 'throw', Reason: term, erlang:stacktrace}.
 %% The parts of the body. The server calls Close at the end, whatever happens.
--type wsgi_body() :: [binary()] | {next(), Close :: () -> term}.
--type next() :: () -> {binary, next} | done.
+-type wsgi_body :: [binary] | {next, Close: () -> term}.
+-type next :: () -> {binary, next} | 'done'.
 
 %% ------------------------------------------------------------------------------------------------
 %% What the functions of the routes receive and give
@@ -43,21 +43,23 @@
 -type reply() :: #{'__type__' := response, status := status(), headers := headers(), body := wsgi_body()}.
 %% {events, Pipeline}: each item is a text, or a map that goes as JSON.
 -type content() :: reply() | {json, json:encode_value()} | {stream | events, kylix_stream:pipeline()} | {safe, iodata()} | unicode:chardata() | #{} | wsgi_body().
--type status() :: 100..599.
--type complete() :: {status(), headers(), wsgi_body()}.
--type session() :: #{binary() | atom() => json:encode_value()}.
--type cookie_options() :: #{max_age => integer(), path => iodata(), domain => iodata(), secure => boolean(), http_only => boolean(),
-    same_site => lax | strict | none}.
+-enum same_site { lax, strict, none }.
+-type status :: 100..599.
+-type complete :: {status, headers, wsgi_body}.
+-type session :: #{binary | atom => json:encode_value}.
+-type cookie_options :: #{max_age => integer, path => iodata, domain => iodata, secure => boolean, http_only => boolean,
+    same_site => same_site}.
 %% secret signs the session: the first key does it, and the others, older, are only accepted.
 %% templates and static are folders, instead of the ones of -templates and -static in a module of the application.
 %% prefix: where a proxy shows the application, as "/klink". url_for puts it before each address.
 -type options() :: #{secret => binary() | [binary()], templates => file:name_all(), static => file:name_all(), prefix => unicode:chardata(),
     session_lifetime => Seconds :: pos_integer(), cookie_secure => boolean(), max_content_length => Bytes :: non_neg_integer(), atom() => term()}.
 
--type part() :: binary() | {string | int | path, atom()}.
--type route() :: {[part()], Methods :: [binary()], Function :: own() | static}.
+-enum part_kind { string, int, path }.
+-type part :: binary | {part_kind, atom}.
+-type route :: {[part], Methods: [binary], Function: own | 'static'}.
 %% A function of a module of the application
--type own() :: {module(), Function :: atom()}.
+-type own :: {module, Function: atom}.
 -type app() :: #{routes := [route()], keys := [binary()], error_handlers := #{status() => own()},
     before := [own()], 'after' := [own()], events := #{{own(), Event :: atom()} => own()}, atom() => term()}.
 %% What the server does with an answer. abort: it cannot be completed, and the connection has to close.

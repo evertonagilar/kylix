@@ -673,6 +673,21 @@ Em `-type`, `-opaque`, `-spec`, `-callback` e `-record`, tipos de função podem
 - **Tipos sem parênteses vs átomos literais:** nomes de tipos embutidos (`binary`, `integer`, `non_neg_integer`, `string`, `json`, `term`, etc.), tipos remotos (`mod:tipo`) e tipos 0-ários declarados no módulo (`where`, `path`) são resolvidos como tipos (`where()`). Átomos que não são tipos (`nomatch`, `ok`, `error`, `none`, `undefined`) permanecem átomos literais. Usar um tipo parametrizado sem argumentos (`box` quando existe `-type box(T)`) gera erro de compilação.
 - **Precedência de união:** `|` tem precedência menor que o corpo de retorno (`(A: binary) -> where | nomatch` retorna `where() | nomatch`). Para unir um tipo de função com outro tipo, use parênteses: `((integer) -> ok) | none`.
 
+### Enums declarados (`-enum`) e tipos estritos sem `()` (`#180`)
+
+Para eliminar erros silenciosos de digitação em tipos e evitar colisões entre tipos e átomos literais:
+
+```erlang
+-enum part_kind { string, int, path }.
+-type part :: binary | {part_kind, atom}.
+-type resultado :: {ok, part} | {error, 'motivo_externo'} | none.
+```
+
+- **`-enum nome { membro1, membro2, ... }.`** declara um conjunto fechado de símbolos e traduz diretamente para `-type nome() :: membro1 | membro2 | ... .` (zero custo em runtime, 100% compatível com Dialyzer e `warn_missing_clauses`). Membros duplicados ou enum vazio falham em compilação.
+- **`-type nome :: ...` e `-opaque nome :: ...` (sem `()`):** todo identificador solto em posição de tipo resolve para um tipo (`binary`, `string`, `part`, `part_kind`, `mod:tipo`).
+- **Controle de declaração (anti-typo):** em `-type nome :: ...` / `-opaque nome :: ...`, qualquer identificador solto que **não** seja um tipo embutido, um `-type`/`-enum` declarado no módulo nem um átomo universal do prelúdio BEAM (`ok`, `error`, `true`, `false`, `undefined`, `none`, `null`, `eof`, `nomatch`, `infinity`, `normal`, `shutdown`) gera erro de compilação. Para átomos literais externos do OTP, use aspas simples explícitas (`'static'`, `'done'`).
+- **Compatibilidade:** a sintaxe clássica `-type nome() :: ...` e arquivos `.erl` permanecem intactos.
+
 ```erlang
 -type porta() :: u16() where Value in 1..65535.
 

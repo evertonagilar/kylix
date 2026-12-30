@@ -680,6 +680,11 @@ own_types(Form) ->
         [{'-', _}, {atom, _, K}, _ | T] when K in [type, opaque, nominal] ->
             case skip(T) of
                 [{atom, _, N}, {group, _, Args, _} | T1] -> [{{N, count(Args)}, plain(element(1, where(lists:droplast(T1), [])))}];
+                [{atom, _, N} | T1] ->
+                    case skip(T1) of
+                        [{'::', _} | T2] -> [{{N, 0}, plain(element(1, where(lists:droplast(T2), [])))}];
+                        _ -> []
+                    end;
                 _ -> []
             end;
         _ -> []
@@ -2343,19 +2348,82 @@ each_to(Parts, End) ->
     nonempty_improper_list, map, tuple, pid, port, reference, function, module, mfa, arity, identifier, node, timeout,
     no_return, dynamic]).
 
+%% Universal BEAM atoms allowed bare in strict parenthesis-free -type/-opaque (#180).
+-define(PRELUDE_ATOMS, [ok, error, true, false, undefined, none, null, eof, nomatch, infinity, normal, shutdown]).
+
 -spec fun_types([[element()]]) -> [[element()]].
-fun_types(Forms) ->
+fun_types(Forms0) ->
+    Forms = [expand_enum_form(F) || F <- Forms0],
     OwnTypes = [FA || F <- Forms, {FA, _} <- own_types(F)],
     [fun_type_form(F, OwnTypes) || F <- Forms].
+
+%% -enum Name { member1, member2, ... }. -> -type Name() :: member1 | member2 | ... . (#180)
+-spec expand_enum_form([element()]) -> [element()].
+expand_enum_form(Form) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, Form),
+    case Rest of
+        [{'-', _} = M, {atom, _, enum} = EnumTok | T] ->
+            case skip(T) of
+                [{atom, _, Name} = NameTok | AfterName] ->
+                    case skip(AfterName) of
+                        [{group, {'{', _} = Open, Inside, _}, {dot, _} = Dot] ->
+                            At = place(NameTok),
+                            skip(Inside) !== [] orelse fail(place(Open), "enum ~ts needs at least one member", [atom(Name)]),
+                            Members = parse_enum_members(commas(Inside, []), Name, []),
+                            Union = lists:append(lists:join([space(), token('|', At), space()], Members)),
+                            Space ++ [M, token({atom, type}, place(EnumTok)), space(), NameTok,
+                                {group, token('(', At), [], token(')', At)}, space(), token('::', At), space() | Union] ++ [Dot];
+                        _ -> fail(place(NameTok), "enum syntax is: -enum name { member1, member2 }.", [])
+                    end;
+                _ -> fail(place(EnumTok), "enum syntax is: -enum name { member1, member2 }.", [])
+            end;
+        _ -> Form
+    end.
+
+-spec parse_enum_members([[element()]], atom(), [atom()]) -> [[element()]].
+parse_enum_members([], _, _) -> [];
+parse_enum_members([Item | Rest], EnumName, Seen) ->
+    case strip(Item) of
+        [{atom, _, A} = Tok] ->
+            A in Seen andalso fail(place(Tok), "duplicate enum member ~ts in ~ts", [atom(A), atom(EnumName)]),
+            [[Tok] | parse_enum_members(Rest, EnumName, [A | Seen])];
+        [{Word, _} = Tok] ->
+            erl_scan:reserved_word(Word) orelse fail(place(Tok), "enum members must be atoms", []),
+            Word in Seen andalso fail(place(Tok), "duplicate enum member ~ts in ~ts", [atom(Word), atom(EnumName)]),
+            [[event_atom(Word, place(Tok))] | parse_enum_members(Rest, EnumName, [Word | Seen])];
+        [Tok | _] -> fail(place(Tok), "enum members must be atoms", []);
+        [] -> fail({1, 1}, "empty member in enum ~ts", [atom(EnumName)])
+    end.
 
 -spec fun_type_form([element()], [{atom(), arity()}]) -> [element()].
 fun_type_form(Form, OwnTypes) ->
     {Space, Rest} = lists:splitwith(fun is_space/1, Form),
     case Rest of
         [{'-', _} = M, {atom, _, K} = A | T] when K in [type, opaque] ->
-            case lists:splitwith(E -> element(1, E) !== '::', T) of
-                {Head, [Colons | RHS]} -> Space ++ [M, A | Head] ++ [Colons | rewrite_type_expr(RHS, OwnTypes)];
-                _ -> Form
+            case skip(T) of
+                [{atom, _, _} = NameTok | AfterName] ->
+                    {SpName, RestName} = lists:splitwith(fun is_space/1, AfterName),
+                    case RestName of
+                        [{'::', _} = Colons | RHS] ->
+                            %% Modern parenthesis-free -type name :: ... (#180)
+                            At = place(NameTok),
+                            LeadSp = lists:takewhile(fun is_space/1, T),
+                            {Base, WherePart} = split_type_where(lists:droplast(RHS)),
+                            Dot = lists:last(RHS),
+                            NormBase = normalize_short_type(Base, OwnTypes, true),
+                            Space ++ [M, A | LeadSp] ++ [NameTok, {group, token('(', At), [], token(')', At)} | SpName]
+                                ++ [Colons | NormBase] ++ WherePart ++ [Dot];
+                        _ ->
+                            case lists:splitwith(E -> element(1, E) !== '::', T) of
+                                {Head, [Colons | RHS]} -> Space ++ [M, A | Head] ++ [Colons | rewrite_type_expr(RHS, OwnTypes)];
+                                _ -> Form
+                            end
+                    end;
+                _ ->
+                    case lists:splitwith(E -> element(1, E) !== '::', T) of
+                        {Head, [Colons | RHS]} -> Space ++ [M, A | Head] ++ [Colons | rewrite_type_expr(RHS, OwnTypes)];
+                        _ -> Form
+                    end
             end;
         [{'-', _} = M, {atom, _, K} = A | T] when K in [spec, callback] ->
             Space ++ [M, A | rewrite_spec_clauses(T, OwnTypes)];
@@ -2459,7 +2527,7 @@ rewrite_type_expr([{'fun', _} = Fun | T], _, OwnTypes) ->
             [Fun | Sp] ++ [{group, Open, Inside1, Close} | rewrite_type_expr(T2, group, OwnTypes)];
         _ -> [Fun | rewrite_type_expr(T, 'fun', OwnTypes)]
     end;
-rewrite_type_expr([{group, {'(', _} = Open, Params, Close} | T], Prev, OwnTypes) when Prev !== atom, Prev !== var, Prev !== ':' ->
+rewrite_type_expr([{group, {'(', _} = Open, Params, Close} | T], Prev, OwnTypes) when Prev !== atom, Prev !== var ->
     {Sp, T1} = lists:splitwith(fun is_space/1, T),
     case T1 of
         [{'->', _} = Arrow | T2] ->
@@ -2516,53 +2584,87 @@ rewrite_fun_param(P, OwnTypes) ->
         _ -> normalize_short_type(P, OwnTypes)
     end.
 
+-spec split_type_where([element()]) -> {[element()], [element()]}.
+split_type_where(Es) -> split_type_where(Es, []).
+
+-spec split_type_where([element()], [element()]) -> {[element()], [element()]}.
+split_type_where([], Acc) -> {Acc.reverse(), []};
+split_type_where([{atom, _, where} = E | T] = Es, Acc) ->
+    IsRefine = skip(Acc) !== [] andalso case skip(T) of
+        [] -> false;
+        [{K, _} | _] when K in ['|', ',', ';', dot, ')', ']', '}'] -> false;
+        [{group, {'(', _}, _, _} | _] -> false;
+        _ -> true
+    end,
+    case IsRefine of
+        true -> {Acc.reverse(), Es};
+        false -> split_type_where(T, [E | Acc])
+    end;
+split_type_where([E | T], Acc) -> split_type_where(T, [E | Acc]).
+
 -spec normalize_short_type([element()], [{atom(), arity()}]) -> [element()].
 normalize_short_type(Es, OwnTypes) ->
-    normalize_short_toks(rewrite_type_expr(Es, none, OwnTypes), none, OwnTypes).
+    normalize_short_type(Es, OwnTypes, false).
 
--spec normalize_short_toks([element()], Prev :: atom(), [{atom(), arity()}]) -> [element()].
-normalize_short_toks([], _, _) -> [];
-normalize_short_toks([{var, _, _} = V | Rest], _, OwnTypes) ->
+-spec normalize_short_type([element()], [{atom(), arity()}], Strict :: boolean()) -> [element()].
+normalize_short_type(Es, OwnTypes, Strict) ->
+    normalize_short_toks(rewrite_type_expr(Es, none, OwnTypes), none, OwnTypes, Strict).
+
+-spec is_quoted_atom(element()) -> boolean().
+is_quoted_atom(Tok) ->
+    case erl_scan:text(Tok) of
+        [$' | _] -> true;
+        _ -> false
+    end.
+
+-spec normalize_short_toks([element()], Prev :: atom(), [{atom(), arity()}], Strict :: boolean()) -> [element()].
+normalize_short_toks([], _, _, _) -> [];
+normalize_short_toks([{var, _, _} = V | Rest], _, OwnTypes, Strict) ->
     {Sp, Rest1} = lists:splitwith(fun is_space/1, Rest),
     case Rest1 of
         [{':', At} | T] ->
             Pad = Sp === [] ? [space()] : Sp,
-            [V | Pad] ++ [token('::', erl_scan:location({':', At})) | normalize_short_toks(T, '::', OwnTypes)];
-        _ -> [V | normalize_short_toks(Rest, var, OwnTypes)]
+            [V | Pad] ++ [token('::', erl_scan:location({':', At})) | normalize_short_toks(T, '::', OwnTypes, Strict)];
+        _ -> [V | normalize_short_toks(Rest, var, OwnTypes, Strict)]
     end;
-normalize_short_toks([{atom, _, _} = M, {':', _} = C, {atom, _, _} = T | Rest], Prev, OwnTypes) when Prev !== ':' ->
+normalize_short_toks([{atom, _, _} = M, {':', _} = C, {atom, _, _} = T | Rest], Prev, OwnTypes, Strict) when Prev !== ':' ->
     case skip(Rest) of
-        [{group, {'(', _}, _, _} | _] -> [M, C, T | normalize_short_toks(Rest, atom, OwnTypes)];
+        [{group, {'(', _}, _, _} | _] -> [M, C, T | normalize_short_toks(Rest, atom, OwnTypes, Strict)];
         _ ->
             At = place(T),
-            [M, C, T, {group, token('(', At), [], token(')', At)} | normalize_short_toks(Rest, group, OwnTypes)]
+            [M, C, T, {group, token('(', At), [], token(')', At)} | normalize_short_toks(Rest, group, OwnTypes, Strict)]
     end;
-normalize_short_toks([{atom, _, A} = Tok | Rest], Prev, OwnTypes) when Prev !== ':', Prev !== '#', Prev !== '.' ->
+normalize_short_toks([{atom, _, A} = Tok | Rest], Prev, OwnTypes, Strict) when Prev !== ':', Prev !== '#', Prev !== '.' ->
     Next = skip(Rest),
     IsCall = case Next of [{group, {'(', _}, _, _} | _] -> true; _ -> false end,
     IsMapKey = case Next of [{K, _} | _] when K in ['=>', ':='] -> true; _ -> false end,
-    case IsCall orelse IsMapKey of
-        true -> [Tok | normalize_short_toks(Rest, atom, OwnTypes)];
+    case IsCall orelse is_quoted_atom(Tok) of
+        true -> [Tok | normalize_short_toks(Rest, atom, OwnTypes, Strict)];
         false ->
             IsKnown0 = lists:member(A, ?BUILTIN_TYPES) orelse lists:member({A, 0}, OwnTypes),
             case IsKnown0 of
                 true ->
                     At = place(Tok),
-                    [Tok, {group, token('(', At), [], token(')', At)} | normalize_short_toks(Rest, group, OwnTypes)];
+                    [Tok, {group, token('(', At), [], token(')', At)} | normalize_short_toks(Rest, group, OwnTypes, Strict)];
                 false ->
                     case lists:keyfind(A, 1, OwnTypes) of
                         {A, Arity} when Arity > 0 ->
                             fail(place(Tok), "type ~ts/~w expects ~w type argument(s)", [atom(A), Arity, Arity]);
+                        _ when Strict, not IsMapKey ->
+                            case lists:member(A, ?PRELUDE_ATOMS) of
+                                true -> [Tok | normalize_short_toks(Rest, atom, OwnTypes, Strict)];
+                                false -> fail(place(Tok), "unknown type or undeclared atom '~ts': declare it with -enum, quote it as '~ts', or define -type ~ts", [atom(A), atom(A), atom(A)])
+                            end;
                         _ ->
-                            [Tok | normalize_short_toks(Rest, atom, OwnTypes)]
+                            [Tok | normalize_short_toks(Rest, atom, OwnTypes, Strict)]
                     end
             end
     end;
-normalize_short_toks([{group, Open, Inside, Close} | T], _, OwnTypes) ->
-    [{group, Open, normalize_short_toks(Inside, none, OwnTypes), Close} | normalize_short_toks(T, group, OwnTypes)];
-normalize_short_toks([E | T], Prev, OwnTypes) ->
+normalize_short_toks([{group, Open, Inside, Close} | T], _, OwnTypes, Strict) ->
+    [{group, Open, normalize_short_toks(Inside, none, OwnTypes, Strict), Close} | normalize_short_toks(T, group, OwnTypes, Strict)];
+normalize_short_toks([E | T], Prev, OwnTypes, Strict) ->
     NextPrev = is_space(E) ? Prev : element(1, E),
-    [E | normalize_short_toks(T, NextPrev, OwnTypes)].
+    [E | normalize_short_toks(T, NextPrev, OwnTypes, Strict)].
 
 %% -------------------------------------------------------------------
 %% The -type of Erlang, and the arguments of a -spec
