@@ -2888,11 +2888,70 @@ operator(Op, Es, Ts) ->
         Expected ->
             Bad = [{E, N, X, T} || {N, {E, X, T}} <- lists:enumerate(lists:zip3(Es, Expected, Ts)), erl_types:t_inf(X, T) === ?NONE],
             case Bad of
-                [] -> known(erl_bif_types:type(erlang, Op, Arity, Ts));
+                [] -> refine_op_type(Op, Ts, known(erl_bif_types:type(erlang, Op, Arity, Ts)));
                 [{E, N, X, T} | _] ->
                     Side = if Arity === 1 -> ""; N === 1 -> " on the left"; true -> " on the right" end,
                     warn(anno(E), {operator, Op, Side, X, T})
             end
+    end.
+
+%% Conservative static interval proofs for integer arithmetic and bitmasks (#130 §4).
+%% Never assumes unproven ranges; intersects with erl_bif_types result to preserve soundness.
+-spec refine_op_type(atom(), [t()], t()) -> t().
+refine_op_type('band', [T1, T2], Base) ->
+    case {int_bounds(T1), int_bounds(T2)} of
+        {_, {M, M}} when is_integer(M), M >= 0 ->
+            %% For any integer X and constant mask M >= 0: 0 =< (X band M) =< M.
+            Upper = case int_bounds(T1) of {A, B} when is_integer(A), A >= 0, is_integer(B) -> min(B, M); _ -> M end,
+            narrow_known(Base, erl_types:t_from_range(0, Upper));
+        {{M, M}, _} when is_integer(M), M >= 0 ->
+            Upper = case int_bounds(T2) of {A, B} when is_integer(A), A >= 0, is_integer(B) -> min(B, M); _ -> M end,
+            narrow_known(Base, erl_types:t_from_range(0, Upper));
+        _ -> Base
+    end;
+refine_op_type('rem', [T1, T2], Base) ->
+    case {int_bounds(T1), int_bounds(T2)} of
+        {{A, B}, {D, D}} when is_integer(D), D > 0 ->
+            Lo = is_integer(A) andalso A >= 0 ? 0 : -(D - 1),
+            Hi = is_integer(B) andalso B >= 0 ? min(B, D - 1) : (D - 1),
+            narrow_known(Base, erl_types:t_from_range(Lo, Hi));
+        _ -> Base
+    end;
+refine_op_type('bsr', [T1, T2], Base) ->
+    case {int_bounds(T1), int_bounds(T2)} of
+        {{A, B}, {K, K}} when is_integer(A), A >= 0, is_integer(B), is_integer(K), K >= 0 ->
+            narrow_known(Base, erl_types:t_from_range(A bsr K, B bsr K));
+        _ -> Base
+    end;
+refine_op_type('+', [T1, T2], Base) ->
+    case {int_bounds(T1), int_bounds(T2)} of
+        {{A1, B1}, {A2, B2}} when is_integer(A1), is_integer(B1), is_integer(A2), is_integer(B2) ->
+            narrow_known(Base, erl_types:t_from_range(A1 + A2, B1 + B2));
+        _ -> Base
+    end;
+refine_op_type('-', [T1, T2], Base) ->
+    case {int_bounds(T1), int_bounds(T2)} of
+        {{A1, B1}, {A2, B2}} when is_integer(A1), is_integer(B1), is_integer(A2), is_integer(B2) ->
+            narrow_known(Base, erl_types:t_from_range(A1 - B2, B1 - A2));
+        _ -> Base
+    end;
+refine_op_type(_, _, Base) -> Base.
+
+-spec int_bounds(t()) -> {integer() | neg_inf, integer() | pos_inf} | none.
+int_bounds(T) ->
+    case erl_types:t_is_subtype(T, erl_types:t_integer()) of
+        true ->
+            Lo = erl_types:number_min(T),
+            Hi = erl_types:number_max(T),
+            {Lo, Hi};
+        false -> none
+    end.
+
+-spec narrow_known(t(), t()) -> t().
+narrow_known(Base, Refined) ->
+    case erl_types:t_inf(Base, Refined) of
+        ?NONE -> Base;
+        Narrowed -> Narrowed
     end.
 
 -spec known(t()) -> t().

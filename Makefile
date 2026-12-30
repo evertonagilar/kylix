@@ -539,11 +539,14 @@ test-named: vm build/erl/.ready ## Argumentos pelo nome
 .PHONY: test-refine test-refine-fuzz
 test-refine: vm build/erl/.ready ## Tipos com condição
 	@mkdir -p build/test/refine build/test/other/refine
-	./build/otp/bin/kylix erl -o build/test/refine test/kylix_refine_money.ks test/kylix_refine_types.ks test/kylix_refine_test.ks
+	./build/otp/bin/kylix erl -o build/test/refine test/kylix_refine_money.ks test/kylix_refine_types.ks test/kylix_refine_test.ks test/kylix_refine_ext_test.ks
 	./build/otp/bin/erlc +nowarn_types -I test -o build/test/refine build/test/refine/kylix_refine_money.erl build/test/refine/kylix_refine_types.erl build/test/refine/kylix_refine_test.erl
+	./build/otp/bin/erlc -o build/test/refine build/test/refine/kylix_refine_ext_test.erl
 	@cd build/test/refine && KYLIX_TARGET=128MB timeout 100 ../../otp/bin/erl -noinput -s kylix_refine_test run
-	@cd build/test/refine && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"../other/refine\"}, {i,\"../../../test\"}, debug_info]) || F <- [\"../../erl/kylix_ks.erl\", \"../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"kylix_refine_money.erl\", \"kylix_refine_types.erl\", \"kylix_refine_test.erl\"]], halt()."
+	@cd build/test/refine && KYLIX_TARGET=128MB timeout 100 ../../otp/bin/erl -noinput -eval "kylix_refine_ext_test:run(), halt()."
+	@cd build/test/refine && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"../other/refine\"}, {i,\"../../../test\"}, debug_info]) || F <- [\"../../erl/kylix_ks.erl\", \"../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"kylix_refine_money.erl\", \"kylix_refine_types.erl\", \"kylix_refine_test.erl\", \"kylix_refine_ext_test.erl\"]], halt()."
 	@cd build/test/other/refine && timeout 100 $(OTHER) -noinput -s kylix_refine_test run
+	@cd build/test/other/refine && timeout 100 $(OTHER) -noinput -eval "kylix_refine_ext_test:run(), halt()."
 
 test-refine-fuzz: vm build/erl/.ready ## Tipos com condição, sorteados
 	@mkdir -p build/test/refine build/test/other/refine

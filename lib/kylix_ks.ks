@@ -1784,14 +1784,15 @@ predicate({Text, Tokens, At}, Base, T, VarMap) ->
     get({?MODULE, {making, T}}) === undefined orelse fail(At, "the predicate of ~ts asks for ~ts itself", [show(T), show(T)]),
     put({?MODULE, {making, T}}, true),
     skip(Tokens) !== [] orelse fail(At, "there is nothing after where", []),
-    {E, Total} = total(written(Tokens, At, VarMap), true, Base, At),
+    {E, Total} = total(written(Tokens, Base, At, VarMap), true, Base, At),
     erase({?MODULE, {making, T}}),
     {E, Total, Text}.
 
 %% The Erlang of a predicate, with its variable Value (and bound value params from -type name(N)).
--spec written([element()], place(), #{atom() => shape()}) -> expr().
-written(Tokens, At, VarMap) ->
-    {Code, _} = walk(level(Tokens, true, code), #{used => [], next => 1, params => [], define => false, functions => #{}, helpers => [], specs => #{}, env => #{}, expect => any}),
+-spec written([element()], shape(), place(), #{atom() => shape()}) -> expr().
+written(Tokens, Base, At, VarMap) ->
+    Env0 = #{'Value' => shape_static(Base)},
+    {Code, _} = walk(level(Tokens, true, code), #{used => [], next => 1, params => [], define => false, functions => #{}, helpers => [], specs => #{}, env => Env0, expect => any}),
     expression_of(Code, At, VarMap).
 
 -spec expression_of(code(), place(), #{atom() => shape()}) -> expr().
@@ -1835,7 +1836,7 @@ tokens_use_vars([_ | T], Vars) -> tokens_use_vars(T, Vars).
 underscore_type_vars([], _) -> [];
 underscore_type_vars([{group, {'(', _} = O, Inside, C} | T], Vars) ->
     Inside1 = [case E of
-        {var, At, V} -> lists:member(V, Vars) ? {var, At, list_to_atom([$_ | atom_to_list(V)])} : E;
+        {var, At, V} -> lists:member(V, Vars) ? {var, erl_anno:set_text([$_ | atom_to_list(V)], At), list_to_atom([$_ | atom_to_list(V)])} : E;
         _ -> E
     end || E <- Inside],
     [{group, O, Inside1, C} | T];
@@ -1920,14 +1921,25 @@ part({record_field, _, E, N, {atom, _, F}}, Base, At) ->
         [] -> fail(At, "the record ~ts has no field ~ts", [atom(N), atom(F)])
     end;
 part({call, L, {remote, _, {atom, _, erlang}, {atom, _, F}}, Args}, Base, At) -> part({call, L, {atom, L, F}, Args}, Base, At);
-part({call, _, {atom, _, F}, Args}, Base, At) ->
-    erl_internal:guard_bif(F, length(Args)) orelse erl_internal:type_test(F, length(Args))
-        orelse fail(At, "~ts/~w is not for a guard, and the predicate of a type has only what a guard has", [atom(F), length(Args)]),
-    {Args1, Shapes, Needs, Total} = parts_of(Args, Base, At),
-    E = bif(F, Args1),
-    Given = [kind_of(S) || S <- Shapes],
-    {Shape, Needs1, Total1} = asks(F, Args1, Given, Shapes),
-    {E, Shape, also(Needs, Needs1), Total andalso Total1};
+part({call, L, {remote, _, {atom, _, M}, {atom, _, F}}, Args}, Base, At) ->
+    Arity = length(Args),
+    check_pure_predicate_call(M, F, Arity, At),
+    {Args1, _Shapes, Needs, _Total} = parts_of(Args, Base, At),
+    {{call, L, {remote, L, {atom, L, M}, {atom, L, F}}, Args1}, {basic, boolean}, Needs, false};
+part({call, L, {atom, _, F}, Args}, Base, At) ->
+    Arity = length(Args),
+    case erl_internal:guard_bif(F, Arity) orelse erl_internal:type_test(F, Arity) of
+        true ->
+            {Args1, Shapes, Needs, Total} = parts_of(Args, Base, At),
+            E = bif(F, Args1),
+            Given = [kind_of(S) || S <- Shapes],
+            {Shape, Needs1, Total1} = asks(F, Args1, Given, Shapes),
+            {E, Shape, also(Needs, Needs1), Total andalso Total1};
+        false ->
+            check_pure_predicate_call(self, F, Arity, At),
+            {Args1, _Shapes, Needs, _Total} = parts_of(Args, Base, At),
+            {{call, L, {atom, L, F}, Args1}, {basic, boolean}, Needs, false}
+    end;
 part({op, L, Op, A}, Base, At) ->
     {A1, S, Needs, Total} = part(A, Base, At),
     Is = is_integer_kind(kind_of(S)),
@@ -1958,6 +1970,160 @@ part({op, L, Op, A, B}, Base, At) ->
     end;
 part({map, _, _} = E, _, _) -> {E, {basic, map}, true, true};
 part(E, _, At) -> fail(At, "~ts is not for a guard, and the predicate of a type has only what a guard has", [code_of(E)]).
+
+%% -------------------------------------------------------------------
+%% Conservative purity and termination check for common functions in `where` (#130 §3).
+%% Allows:
+%%   1. Verified pure stdlib functions (kylix_string, lists:member/prefix/suffix, binary:match, maps:is_key/size, string:is_empty/length, re:run)
+%%   2. Local or sibling-module non-recursive pure functions (including -grammar match/2,3 validators)
+%% Rejects: I/O, network, process dictionary, message passing, clocks, randomness, recursion, unknown calls.
+%% -------------------------------------------------------------------
+
+-spec is_guard_safe(expr()) -> boolean().
+is_guard_safe({call, _, {remote, _, {atom, _, erlang}, {atom, _, F}}, Args}) ->
+    (erl_internal:guard_bif(F, length(Args)) orelse erl_internal:type_test(F, length(Args)))
+        andalso lists:all(fun is_guard_safe/1, Args);
+is_guard_safe({call, _, {remote, _, _, _}, _}) -> false;
+is_guard_safe({call, _, {atom, _, F}, Args}) ->
+    (erl_internal:guard_bif(F, length(Args)) orelse erl_internal:type_test(F, length(Args)))
+        andalso lists:all(fun is_guard_safe/1, Args);
+is_guard_safe({call, _, _, _}) -> false;
+is_guard_safe(T) when is_tuple(T) -> lists:all(fun is_guard_safe/1, tuple_to_list(T));
+is_guard_safe(L) when is_list(L) -> lists:all(fun is_guard_safe/1, L);
+is_guard_safe(_) -> true.
+
+-spec is_whitelisted_pure_remote(module(), atom(), arity()) -> boolean().
+is_whitelisted_pure_remote(kylix_string, F, 1) -> F in [is_empty, is_blank, length, grapheme_length, byte_size, trim, lower, upper];
+is_whitelisted_pure_remote(kylix_string, F, 2) -> F in [starts_with, ends_with, contains, matches, equals_ignore_case];
+is_whitelisted_pure_remote(string, F, 1) -> F in [is_empty, length, trim, lowercase, uppercase];
+is_whitelisted_pure_remote(lists, F, 2) -> F in [member, prefix, suffix];
+is_whitelisted_pure_remote(binary, match, 2) -> true;
+is_whitelisted_pure_remote(binary, match, 3) -> true;
+is_whitelisted_pure_remote(maps, is_key, 2) -> true;
+is_whitelisted_pure_remote(maps, size, 1) -> true;
+is_whitelisted_pure_remote(re, run, A) -> A === 2 orelse A === 3;
+is_whitelisted_pure_remote(unicode, characters_to_binary, 1) -> true;
+is_whitelisted_pure_remote(unicode, characters_to_list, 1) -> true;
+is_whitelisted_pure_remote(_, _, _) -> false.
+
+-spec is_impure_module(module()) -> boolean().
+is_impure_module(M) ->
+    M in [io, file, filelib, os, ets, dets, mnesia, gen_tcp, gen_udp, ssl, httpc, rand, crypto, timer, sys, code, init, net_kernel, rpc, global, persistent_term, counters, atomics].
+
+-spec is_impure_erlang_bif(atom()) -> boolean().
+is_impure_erlang_bif(F) ->
+    F in [put, get, erase, send, spawn, spawn_link, spawn_monitor, spawn_opt, register, unregister, whereis,
+          now, system_time, monotonic_time, unique_integer, make_ref, process_flag, exit, throw, halt, open_port, port_command].
+
+-spec check_pure_predicate_call(module() | self, atom(), arity(), place()) -> ok.
+check_pure_predicate_call(M, F, Arity, At) when M !== self ->
+    case is_whitelisted_pure_remote(M, F, Arity) of
+        true -> ok;
+        false ->
+            is_impure_module(M) andalso fail(At, "function ~ts:~ts/~w is not allowed in where predicate: side effects are forbidden", [atom(M), atom(F), Arity]),
+            Dir = memory(dir, fun() -> "." end),
+            File = filename:join(Dir, str([atom_to_list(M), ".ks"])),
+            case filelib:is_regular(File) of
+                true ->
+                    ModForms = source(File),
+                    check_user_fun_pure(ModForms, M, F, Arity, At, []);
+                false ->
+                    fail(At, "function ~ts:~ts/~w cannot be verified as pure for a where predicate", [atom(M), atom(F), Arity])
+            end
+    end;
+check_pure_predicate_call(self, F, Arity, At) ->
+    is_impure_erlang_bif(F) andalso fail(At, "function ~ts/~w is not allowed in where predicate: side effects are forbidden", [atom(F), Arity]),
+    %% Allow generated -grammar match/2,3 validators directly
+    case (F === match andalso (Arity === 2 orelse Arity === 3)) orelse (F === parse andalso Arity === 1) of
+        true ->
+            HasGrammar = lists:any(fun(Form) ->
+                case attribute(Form) of {grammar, _, _, _} -> true; {grammar_file, _, _, _} -> true; _ -> false end
+            end, memory(own, fun() -> [] end)),
+            case HasGrammar of
+                true -> ok;
+                false -> check_user_fun_pure(memory(own, fun() -> [] end), self, F, Arity, At, [])
+            end;
+        false ->
+            check_user_fun_pure(memory(own, fun() -> [] end), self, F, Arity, At, [])
+    end.
+
+-spec check_user_fun_pure([[element()]], module() | self, atom(), arity(), place(), [{module() | self, atom(), arity()}]) -> ok.
+check_user_fun_pure(ModForms, Mod, F, Arity, At, Seen) ->
+    Key = {Mod, F, Arity},
+    lists:member(Key, Seen) andalso fail(At, "function ~ts/~w in where predicate is recursive: recursive functions are not allowed in where predicates", [atom(F), Arity]),
+    length(Seen) > 8 andalso fail(At, "function ~ts/~w in where predicate exceeds purity call depth limit", [atom(F), Arity]),
+    case find_fun_form(ModForms, F, Arity) of
+        none ->
+            Label = Mod === self ? str([atom(F), "/", integer_to_list(Arity)]) : str([atom(Mod), ":", atom(F), "/", integer_to_list(Arity)]),
+            fail(At, "~ts is not for a guard and cannot be verified as a pure predicate function", [Label]);
+        Form ->
+            scan_pure_tokens(Form, ModForms, Mod, F, Arity, At, [Key | Seen])
+    end.
+
+-spec find_fun_form([[element()]], atom(), arity()) -> none | [element()].
+find_fun_form([], _, _) -> none;
+find_fun_form([Form | Rest], F, Arity) ->
+    case skip(Form) of
+        [{atom, _, F}, {group, {'(', _}, Args, _} | _] ->
+            case count(Args) === Arity of
+                true -> Form;
+                false -> find_fun_form(Rest, F, Arity)
+            end;
+        _ -> find_fun_form(Rest, F, Arity)
+    end.
+
+-spec scan_pure_tokens([element()], [[element()]], module() | self, atom(), arity(), place(), [{module() | self, atom(), arity()}]) -> ok.
+scan_pure_tokens([], _, _, _, _, _, _) -> ok;
+scan_pure_tokens([{'receive', _} | _], _, _, F, Arity, At, _) ->
+    fail(At, "function ~ts/~w in where predicate cannot use receive (side effects forbidden)", [atom(F), Arity]);
+scan_pure_tokens([{'!', _} | _], _, _, F, Arity, At, _) ->
+    fail(At, "function ~ts/~w in where predicate cannot send messages with ! (side effects forbidden)", [atom(F), Arity]);
+scan_pure_tokens([{atom, _, M}, {':', _}, {atom, _, Callee}, {group, {'(', _}, Args, _} | T], ModForms, Mod, F, Arity, At, Seen) ->
+    CA = count(Args),
+    case M === erlang andalso (erl_internal:guard_bif(Callee, CA) orelse erl_internal:type_test(Callee, CA)) of
+        true -> ok;
+        false ->
+            case is_whitelisted_pure_remote(M, Callee, CA) of
+                true -> ok;
+                false ->
+                    is_impure_module(M) andalso fail(At, "function ~ts/~w in where predicate calls impure ~ts:~ts/~w", [atom(F), Arity, atom(M), atom(Callee), CA]),
+                    fail(At, "function ~ts/~w in where predicate calls unverified ~ts:~ts/~w", [atom(F), Arity, atom(M), atom(Callee), CA])
+            end
+    end,
+    scan_pure_tokens(Args, ModForms, Mod, F, Arity, At, Seen),
+    scan_pure_tokens(T, ModForms, Mod, F, Arity, At, Seen);
+scan_pure_tokens([{'.', _}, {atom, _, Method}, {group, {'(', _}, Args, _} | T], ModForms, Mod, F, Arity, At, Seen) ->
+    MA = count(Args) + 1,
+    case is_whitelisted_pure_remote(kylix_string, Method, MA) of
+        true -> ok;
+        false -> fail(At, "function ~ts/~w in where predicate calls unverified method .~ts/~w", [atom(F), Arity, atom(Method), count(Args)])
+    end,
+    scan_pure_tokens(Args, ModForms, Mod, F, Arity, At, Seen),
+    scan_pure_tokens(T, ModForms, Mod, F, Arity, At, Seen);
+scan_pure_tokens([{atom, _, Callee}, {group, {'(', _}, Args, _} | T], ModForms, Mod, F, Arity, At, Seen) ->
+    CA = count(Args),
+    %% Skip the function head itself (Callee === F andalso CA === Arity when before '->')
+    IsHead = Callee === F andalso CA === Arity andalso case skip(T) of [{'->', _} | _] -> true; [{'when', _} | _] -> true; _ -> false end,
+    case IsHead of
+        true -> ok;
+        false ->
+            case erl_internal:guard_bif(Callee, CA) orelse erl_internal:type_test(Callee, CA) of
+                true -> ok;
+                false ->
+                    is_impure_erlang_bif(Callee) andalso fail(At, "function ~ts/~w in where predicate calls impure ~ts/~w", [atom(F), Arity, atom(Callee), CA]),
+                    case (Callee === match andalso (CA === 2 orelse CA === 3)) orelse (Callee === parse andalso CA === 1) of
+                        true -> ok;
+                        false -> check_user_fun_pure(ModForms, Mod, Callee, CA, At, Seen)
+                    end
+            end
+    end,
+    scan_pure_tokens(Args, ModForms, Mod, F, Arity, At, Seen),
+    scan_pure_tokens(T, ModForms, Mod, F, Arity, At, Seen);
+scan_pure_tokens([{group, _, Inside, _} | T], ModForms, Mod, F, Arity, At, Seen) ->
+    scan_pure_tokens(Inside, ModForms, Mod, F, Arity, At, Seen),
+    scan_pure_tokens(T, ModForms, Mod, F, Arity, At, Seen);
+scan_pure_tokens([_ | T], ModForms, Mod, F, Arity, At, Seen) ->
+    scan_pure_tokens(T, ModForms, Mod, F, Arity, At, Seen).
 
 -spec parts([expr()], shape(), place()) -> {[expr()], Needs :: expr(), Total :: boolean()}.
 parts(Es, Base, At) -> {Es1, _, Needs, Total} = parts_of(Es, Base, At), {Es1, Needs, Total}.
@@ -2124,9 +2290,16 @@ tested({named, _, _, _} = T, X, Mode, Seen) ->
             {E, Exact, Total} = test(Base, X, Mode, [T | Seen]),
             case P of
                 none -> {E, Exact, Total};
-                {_, true, _} when Exact -> {short(T, Base, P, X), true, Total};
-                {_, false, _} when Mode === total -> {E, false, Total};
-                {Q, PTotal, _} -> {also(E, value_in(Q, X)), Exact, Total andalso PTotal}
+                {Q, _, _} ->
+                    case is_guard_safe(Q) of
+                        false -> {E, false, false};
+                        true ->
+                            case P of
+                                {_, true, _} when Exact -> {short(T, Base, P, X), true, Total};
+                                {_, false, _} when Mode === total -> {E, false, Total};
+                                {_, PTotal, _} -> {also(E, value_in(Q, X)), Exact, Total andalso PTotal}
+                            end
+                    end
             end
     end.
 
@@ -2262,7 +2435,11 @@ parts_function({named, _, _, _} = T, F, Wrong) ->
     case meaning(T) of
         {Base, none} -> {[F, "(V) -> ", function_name(type, Base), "(V).\n"], [{type, Base}]};
         {Base, {P, _, _}} ->
-            {[F, "(V) ->\n    case ", function_name(type, Base), "(V) of\n        true -> if ", code_of(value_in(P, {var, 0, 'V'})), " -> true; true -> ", Wrong, " end;\n        W -> W\n    end.\n"], [{type, Base}]}
+            Check = case is_guard_safe(P) of
+                true -> ["if ", code_of(value_in(P, {var, 0, 'V'})), " -> true; true -> ", Wrong, " end"];
+                false -> ["try (", code_of(value_in(P, {var, 0, 'V'})), ") =:= true of true -> true; _ -> ", Wrong, " catch _:_ -> ", Wrong, " end"]
+            end,
+            {[F, "(V) ->\n    case ", function_name(type, Base), "(V) of\n        true -> ", Check, ";\n        W -> W\n    end.\n"], [{type, Base}]}
     end;
 parts_function({K, T}, F, Wrong) when K === list; K === nonempty ->
     {E, Exact, _} = test(T, {var, 0, 'H'}, any),
@@ -2448,7 +2625,12 @@ conversion({named, M, N, Args} = T, F, Wrong) ->
             Mine = ["{[], W} -> {[], W#{type => ", described(T), "}}; "],
             case P of
                 none -> {[F, "(V) -> case ", To, "(V) of ", Mine, "R -> R end.\n"], [{to, Base}]};
-                {E, _, _} -> {[F, "(V) -> case ", To, "(V) of {ok, R} -> if ", code_of(value_in(E, {var, 0, 'R'})), " -> {ok, R}; true -> ", Wrong, " end; ", Mine, "R -> R end.\n"], [{to, Base}]}
+                {E, _, _} ->
+                    Check = case is_guard_safe(E) of
+                        true -> ["if ", code_of(value_in(E, {var, 0, 'R'})), " -> {ok, R}; true -> ", Wrong, " end"];
+                        false -> ["try (", code_of(value_in(E, {var, 0, 'R'})), ") =:= true of true -> {ok, R}; _ -> ", Wrong, " catch _:_ -> ", Wrong, " end"]
+                    end,
+                    {[F, "(V) -> case ", To, "(V) of {ok, R} -> ", Check, "; ", Mine, "R -> R end.\n"], [{to, Base}]}
             end
     end;
 conversion({value, A}, F, Wrong) when is_atom(A) ->

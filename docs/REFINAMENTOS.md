@@ -262,10 +262,49 @@ Quem muda um tipo deve recompilar os módulos que o usam, como com um `.hrl`.
 | Sem uma marca de "já conferido" no binário | Era a ideia inicial. Com a conferência na VM a 0,4 ns por byte, não compensa |
 | Chave a mais em um mapa não é do tipo | É o sentido do Erlang e do Dialyzer |
 
+## Extensões de refinamento (`#130`)
+
+### Parâmetros de valor (`fixed_binary(N)`)
+
+Tipos refinados aceitam parâmetros inteiros/atômicos estáticos no predicado `where`:
+
+```erlang
+-type fixed_binary(N) :: binary() where byte_size(Value) === N.
+
+-spec hash(fixed_binary(32)) -> ok.
+hash(_) -> ok.
+```
+
+O parâmetro `N` precisa estar vinculado a um valor constante na aplicação do tipo (ex: `fixed_binary(32)`). Variáveis não vinculadas são rejeitadas ao compilar.
+
+### Mapas fechados com até 5 campos opcionais em guardas
+
+Em guardas Erlang (`when X is cfg()`), mapas fechados suportam verificação exata com até **5 campos opcionais** (`=>`). Com 6 ou mais campos opcionais, a verificação continua funcionando normalmente no corpo da função (`X is cfg()`), mas é recusada em guarda para evitar explosão combinatória ($2^N$).
+
+### Funções puras nos predicados `where`
+
+Além de expressões de guarda, predicados `where` aceitam funções verificadas como puras e terminantes:
+
+```erlang
+-type email() :: string() where is_valid_email(Value).
+-type proj_name() :: string() where Value.starts_with("proj_") andalso byte_size(Value) in 6..32.
+-type slug_str() :: string() where match(slug, Value).
+```
+
+Política conservadora:
+- **Permitidas:** funções puras da biblioteca padrão (`kylix_string`, `string:is_empty/length`, `lists:member/prefix/suffix`, `binary:match`, `maps:is_key/size`, `re:run`), validadores `-grammar` (`match/2,3`) e funções locais/vizinhas não-recursivas cuja análise estática não encontra efeitos colaterais.
+- **Rejeitadas ao compilar:** I/O, rede, processo/dicionário (`io:*`, `file:*`, `os:*`, `ets:*`, `put/2`, `receive`, `!`), funções recursivas e chamadas externas não verificáveis.
+- **Semântica:** o tipo base é sempre conferido antes; o retorno é testado estritamente com `=:= true`; exceções em runtime resultam em `false` (em `is`) ou `{badtype, ...}` (em `as`/contratos). Predicados com funções comuns são recusados em guardas Erlang (use no corpo).
+
+### Provas estáticas entre expressões (`kylix_mid`)
+
+O verificador de tipos em `src/kylix_mid.ks` propaga intervalos inteiros conservadores para `band` com máscara constante não-negativa, `rem` com divisor constante positivo, `bsr`, `+` e `-`:
+
+```erlang
+-spec next_id(u16()) -> u16().
+next_id(Id) -> (Id + 1) band 16#FFFF.  %% provado em 0..65535 sem avisos
+```
+
 ## Veja também
 
 - [Kylix Typed Properties (`docs/PROPERTIES.md`)](PROPERTIES.md): `getter/1`, `setter/2` e propriedades calculadas (`::`) em mapas e records integradas ao pipeline de `as` e `where`.
-
-## O que ainda não existe
-
-Funções comuns no predicado `where` e provas entre expressões, como `(Id + 1) band 16#FFFF` caber em `u16()`.
