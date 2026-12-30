@@ -45,7 +45,7 @@ only([Case, Seconds, Port]) ->
     Times = load(F, 1000 * list_to_integer(atom_to_list(Seconds))),
     io:format("~w calls/s~n", [length(Times) div list_to_integer(atom_to_list(Seconds))]), halt().
 
-servers() -> case io:get_line("") of eof -> []; L -> case string:lexemes(L, " \n") of [_, _] = S -> [S | servers()]; _ -> servers() end end.
+servers() -> case io:get_line("") of eof -> []; L -> case string:lexemes(L, " \n".to_charlist()) of [_, _] = S -> [S | servers()]; _ -> servers() end end.
 
 measure(Name, Erl, Time) ->
     Port = 21000,
@@ -70,8 +70,8 @@ measure(Name, Erl, Time) ->
     end.
 
 %% Hundredths of a second of CPU, and MB
-cpu(Pid) -> {ok, B} = file:read_file(["/proc/", Pid, "/stat"]), [_, After] = string:split(B, ") ", trailing), L = binary:split(After, " ", [global]), binary_to_integer(lists:nth(12, L)) + binary_to_integer(lists:nth(13, L)).
-pss(Pid) -> {ok, B} = file:read_file(["/proc/", Pid, "/smaps_rollup"]), {match, [N]} = re:run(B, "\nPss: *(\\d+)", [{capture, all_but_first, binary}]), binary_to_integer(N) / 1024.
+cpu(Pid) -> {ok, B} = file:read_file(iolist_to_binary(["/proc/", Pid, "/stat"])), [_, After] = string:split(B, ") ", trailing), L = binary:split(After, " ", [global]), binary_to_integer(lists:nth(12, L)) + binary_to_integer(lists:nth(13, L)).
+pss(Pid) -> {ok, B} = file:read_file(iolist_to_binary(["/proc/", Pid, "/smaps_rollup"])), {match, [N]} = re:run(B, "\nPss: *(\\d+)", [{capture, all_but_first, binary}]), binary_to_integer(N) / 1024.
 
 %% All the clients at the same time: how long each call took, in us. F opens and gives the function that calls.
 load(F, Time) ->
@@ -96,8 +96,8 @@ cases(Port) ->
      {"WebSocket", fun() -> socket(plain(Port)) end}, {"WebSocket TLS", fun() -> socket(secure(Port + 1)) end},
      {"gRPC", fun() -> grpc(Url("http", 2), #{}) end}, {"gRPC TLS", fun() -> grpc(Url("https", 3), Ca) end}].
 
-plain(Port) -> {ok, S} = gen_tcp:connect("localhost", Port, [binary, {active, false}, {nodelay, true}]), {gen_tcp, S}.
-secure(Port) -> {ok, S} = ssl:connect("localhost", Port, [binary, {active, false}, {nodelay, true}, {cacertfile, "h2_cert.pem"}]), {ssl, S}.
+plain(Port) -> {ok, S} = gen_tcp:connect("localhost".to_charlist(), Port, [binary, {active, false}, {nodelay, true}]), {gen_tcp, S}.
+secure(Port) -> {ok, S} = ssl:connect("localhost".to_charlist(), Port, [binary, {active, false}, {nodelay, true}, {cacertfile, "h2_cert.pem"}]), {ssl, S}.
 
 http1({M, S}) ->
     Request = ["POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n", ?DATA],
