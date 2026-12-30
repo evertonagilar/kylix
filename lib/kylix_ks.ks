@@ -7686,7 +7686,14 @@ qualifiers([{source, At, Pattern, From} | T], Q, Acc, S) ->
                 {K, V} -> {P1, Sx} = walk(K, S0), {P2, Sy} = walk(V, Sx), {[P1, ":=", P2], Sy};
                 none -> walk(Pat1, S0)
             end,
-            Arr = case strip(Pat1) of [G] -> is_group(G, '<<') ? "<=" : "<-"; _ -> "<-" end,
+            Arr = case strip(Pat1) of
+                [G] ->
+                    case is_group(G, '<<') andalso (FromT === binary orelse FromT === string orelse FromT === any) of
+                        true -> "<=";
+                        false -> "<-"
+                    end;
+                _ -> "<-"
+            end,
             Env1 = bind_pattern(Pattern, ElemT, map_get(env, Sa)),
             {C0, Arr, [], Sa#{env := Env1}}
     end,

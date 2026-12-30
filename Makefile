@@ -388,7 +388,15 @@ test-reconcile: vm ## kylix_reconcile
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_reconcile_test:run()."
 
 # Streams, on Kylix and on the official Erlang.
-.PHONY: test-stream test-json test-query-provider
+.PHONY: test-stream test-json test-query-provider test-native-deps
+test-native-deps: vm build/erl/.ready ## kylix_native_deps (#166)
+	@mkdir -p build/test build/test/other
+	./build/otp/bin/kylix erl -o build/test test/kylix_native_deps_test.ks
+	./build/otp/bin/erlc -o build/test build/test/kylix_native_deps_test.erl
+	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_native_deps_test:run()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_native_deps.erl\", \"kylix_native_deps_test.erl\"]], halt()."
+	@cd build/test && timeout 100 $(OTHER) -noinput -pa other -eval "kylix_native_deps_test:run()."
+
 test-query-provider: vm build/erl/.ready ## kylix_query_provider, kylix_yaml e kylix_json
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_query_provider_test.ks
@@ -630,7 +638,7 @@ JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto tes
 test-jit: vm ## As mesmas suítes, com código de máquina para tudo
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-native-deps test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
 
 clean: ## Apaga o que foi compilado
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db

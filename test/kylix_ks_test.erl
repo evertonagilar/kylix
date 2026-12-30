@@ -822,6 +822,9 @@ native_ast() ->
     {error, {3, _, _}} = kylix_ks:string("-module(b6).\n-spec f(string()) -> term().\nf(S) -> os:cmd(S).\n", "b6.ks"),
     {ok, _} = kylix_ks:string("-module(b_ok1).\nf(S) -> os:cmd(S.to_charlist()).\n", "b_ok1.ks"),
     {ok, _} = kylix_ks:string("-module(b_ok2).\nlist_to_integer(S) -> binary_to_integer(S).\nf() -> list_to_integer(\"42\").\n", "b_ok2.ks"),
+    %% Binary pattern inside list query emits `<-` when source is a list
+    {ok, BinQ} = kylix_ks:string("-module(binq).\n-spec f([binary()]) -> [binary()].\nf(Ds) -> [from <<\"sha256:\", H/binary>> in Ds select H].\n", "binq.ks"),
+    true = string:find(BinQ, <<"<- Ds">>) =/= nomatch,
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",
