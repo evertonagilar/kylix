@@ -4,13 +4,18 @@ O `kylix_flash` é um microframework web no estilo do Flask. Fica em [`lib/kylix
 
 ```erlang
 -module(hello).
+-route({"/", [get], index}).
+-route({"/item/<int:id>", [get, delete], item}).
 -export([index/1, item/1]).
 
 -templates("templates").
 -static("static").
 
-index(Req) get "/" -> Req.render(index, #{name => "Ana"}).
-item(#{method := M, args := #{id := Id}}) get, delete "/item/<int:id>" -> #{method => M, id => Id}.
+-spec index(request()) -> response().
+index(Req) -> Req.render(index, #{name => "Ana"}).
+
+-spec item(request()) -> response().
+item(#{method := M, args := #{id := Id}}) -> #{method => M, id => Id}.
 ```
 
 ```erlang
@@ -19,26 +24,29 @@ item(#{method := M, args := #{id := Id}}) get, delete "/item/<int:id>" -> #{meth
 
 ## Rotas
 
-Depois dos argumentos da função vêm os métodos HTTP e o caminho. A função é exportada e recebe um argumento, o pedido.
+As rotas são declaradas exclusivamente no cabeçalho do módulo com o atributo `-route({Caminho, Métodos, Função}).` (ou `-route([...]).`), antes das definições de funções (`#187`). A função deve existir com aridade `1` e estar em `-export`.
 
 ```erlang
-index(Req) get "/" -> ...;
-index(Req) post -> ...
-
-healthz(_) get "/healthz", "/livez", "/readyz" -> "ok".
-```
-
-- O caminho vai na primeira cláusula e vale para todas. As outras dizem só o método.
-- Uma cláusula sem método atende qualquer um dos métodos da função.
-- O método não pode estar também no padrão com um valor fixo: `index(#{method := "GET"}) post` não compila. Em uma variável, como em `item`, pode.
-- São aceitos `get`, `post`, `put`, `patch`, `delete`, `head` e `options`.
-- `kylix_flash:routes(Módulo)` lista as rotas.
-
-Isto vale nos arquivos `.ks`. Em um `.erl`, ou para juntar todas no topo, use o atributo `-route({Caminho, Métodos, Função})`. É nele que a primeira forma se transforma:
-
-```erlang
+-module(api).
+-route({"/", [get, post], index}).
+-route({"/healthz", [get], healthz}).
+-route({"/livez", [get], healthz}).
+-route({"/readyz", [get], healthz}).
 -route({"/item/<int:id>", [get, delete], item}).
+-export([index/1, healthz/1, item/1]).
+
+-spec index(request()) -> response().
+index(#{method := "GET"} = Req) -> ...;
+index(#{method := "POST"} = Req) -> ... .
+
+-spec healthz(request()) -> response().
+healthz(_) -> "ok".
 ```
+
+- O compilador valida `-route` em tempo de compilação: posição no cabeçalho, sintaxe do caminho, lista não vazia de métodos válidos, handler existente/exportado de aridade 1 e conflitos de rotas duplicadas no mesmo módulo.
+- São aceitos `get`, `post`, `put`, `patch`, `delete`, `head`, `options` e `socket` (`socket` não pode ser combinado com outros métodos na mesma rota).
+- `kylix_flash:routes(Módulo)` lista as rotas.
+- A antiga sintaxe inline (`index(Req) get "/" -> ...`) foi removida; o compilador rejeita seu uso e orienta a migração para `-route`.
 
 | Parte do caminho | Aceita | Valor em `args` |
 |---|---|---|
@@ -70,9 +78,11 @@ Isto vale nos arquivos `.ks`. Em um `.erl`, ou para juntar todas no topo, use o 
 **O corpo com um tipo.** O que não serve recebe 400, com o caminho do erro, e a função nem continua:
 
 ```erlang
+-route({"/voto", [post], votar}).
 -type voto() :: #{opcao := gatos | cachorros, peso => 1..10}.
 
-votar(Req) post "/voto" -> Voto = Req.json(voto()), gravar(Voto.opcao, Voto?.peso ?? 1), {201, "ok"}.
+-spec votar(request()) -> response().
+votar(Req) -> Voto = Req.json(voto()), gravar(Voto.opcao, Voto?.peso ?? 1), {201, "ok"}.
 ```
 
 ```text
@@ -81,7 +91,7 @@ votar(Req) post "/voto" -> Voto = Req.json(voto()), gravar(Voto.opcao, Voto?.pes
 
 Uma chave que falta vem com `"missing":true`, e uma que o tipo não tem, com `"unknown":true`. O valor recebido não é repetido na resposta. O que cada tipo aceita está em [Converter](REFINAMENTOS.md#converter-as).
 
-Um módulo com rotas já tem estes métodos e os da resposta. Um módulo sem rotas os pede com `-use_helper([kylix_request, kylix_response])`. Com as rotas junto das funções, `request()` e `response()` servem nos `-spec` sem declarar nada.
+Um módulo com `-route` já tem estes métodos e os da resposta, e `request()`/`response()` servem nos `-spec` sem declarar nada. Um módulo sem rotas os pede com `-use_helper([kylix_request, kylix_response])`.
 
 **Uma função do próprio módulo tem preferência.** Se ele tiver uma `session/1`, `Req.session()` a chama, e o compilador avisa.
 
@@ -120,14 +130,18 @@ Um erro no programa vira 500, sem detalhes para o cliente, e vai para o log.
 Um [fluxo do `kylix_stream`](STREAM.md) envia ou recebe dados de qualquer tamanho sem guardá-los na memória.
 
 ```erlang
+-route({"/pods/<name>/log", [get], logs}).
+-route({"/placar", [get], placar}).
+-route({"/arquivos/<name>", [put], enviar}).
+
 %% Para o cliente: um log que continua
-logs(#{args := #{name := Nome}}) get "/pods/<name>/log" -> {stream, [{follow, arquivo(Nome)}]}.
+logs(#{args := #{name := Nome}}) -> {stream, [{follow, arquivo(Nome)}]}.
 
 %% Para o navegador: cada item vira um evento do EventSource
-placar(_) get "/placar" -> {events, [{shared, votos:placar()}]}.
+placar(_) -> {events, [{shared, votos:placar()}]}.
 
 %% Do cliente: um arquivo de qualquer tamanho
-enviar(Req) put "/arquivos/<name>" ->
+enviar(Req) ->
     {ok, F} = file:open(destino(Req), [write, raw]),
     defer file:close(F),
     ok = kylix_stream:each(Req.incoming(), Pedaco -> ok = file:write(F, Pedaco)),
@@ -155,12 +169,13 @@ Um evento de uma rota tem o nome da função, um ponto e o nome do evento. Os do
 ```
 
 ```erlang
+-route({"/conta", [get], conta}).
 -before(autorizar).
 -export([autorizar/1, conta/1]).
 
 autorizar(Req) -> Req.session()?."user" === undefined ? {401, "entre primeiro"} : ok.
 
-conta(Req) get "/conta" -> Req.render(conta, Req.dados).
+conta(Req) -> Req.render(conta, Req.dados).
 conta.before(Req) -> {ok, Req#{dados => contas:ler(Req.session()."user")}}.
 conta.after(Resposta, _) -> Resposta.add_header("Cache-Control", "no-store").
 ```
@@ -184,7 +199,9 @@ Cada pedido já roda em um processo seu, criado pelo Cowboy, e os eventos são c
 Uma função com o método `socket` abre uma conexão que fica, com um processo e um estado seus, como em um `gen_server`. O que chega são os eventos dela.
 
 ```erlang
-conversa(#{args := #{id := Id}}) socket "/salas/<int:id>/chat" -> salas:entrar(Id, self()), {ok, Id}.
+-route({"/salas/<int:id>/chat", [socket], conversa}).
+
+conversa(#{args := #{id := Id}}) -> salas:entrar(Id, self()), {ok, Id}.
 
 conversa.text(Texto, Id) -> salas:dizer(Id, Texto), {ok, Id}.
 conversa.info({sala, Texto}, Id) -> {send, Texto, Id}.
@@ -282,11 +299,13 @@ São os do Jinja, a linguagem de templates do Flask: `{{ valor }}`, `{% if %}`, 
 O módulo diz onde estão os templates e os arquivos do site:
 
 ```erlang
+-route({"/", [get], index}).
+-route({"/admin/users", [get], users}).
 -templates("frontend/templates").
 -static("frontend/static").
 
-index(Req) get "/" -> Req.render(devices, #{devices => devices()}).
-users(Req) get "/admin/users" -> Req.render("admin/users.html", #{users => users()}).
+index(Req) -> Req.render(devices, #{devices => devices()}).
+users(Req) -> Req.render("admin/users.html", #{users => users()}).
 ```
 
 ```html

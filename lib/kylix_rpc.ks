@@ -13,6 +13,9 @@
 %%   WebSocket /rpc        calls, whose answers come when they are ready, and subscribe and unsubscribe for the topics
 %%   GET /topics/<name>    the items of a topic, for the EventSource of a browser. The query is its params
 -module(kylix_rpc).
+-route({"/rpc", [post], rpc}).
+-route({"/rpc", [socket], line}).
+-route({"/topics/<name>", [get], topic}).
 -export([run/2, stop/0, stop/1, rpc/1, line/1, topic/1]).
 -export_type([interface/0, json/0, params/0, method/0, topic/0]).
 
@@ -48,12 +51,12 @@ stop(Name ?= kylix_flash) -> kylix_flash:stop(Name).
 
 %% ---- HTTP
 
-rpc(Req) post "/rpc" ->
+rpc(Req) ->
     #{environ."kylix.rpc" := I, who := Who} = Req,
     case answers(Req.body(), I, Who) of none -> {204, ""}; Answer -> {200, [{"Content-Type", "application/json"}], Answer} end.
 rpc.before(Req) -> entered(Req, false).
 
-line(#{environ."kylix.rpc" := I, who := Who}) socket "/rpc" ->
+line(#{environ."kylix.rpc" := I, who := Who}) ->
     {ok, #{interface => I, who => Who, calls => #{}, next => 1, subscriptions => #{}}}.
 
 line.before(Req) -> entered(Req, true).
@@ -63,7 +66,7 @@ line.close(_, #{interface := I} = S) ->
     left(I);
 line.close(_, _) -> ok.
 
-topic(#{args.name := Name, query := Q, environ."kylix.rpc" := I, who := Who}) get "/topics/<name>" ->
+topic(#{args.name := Name, query := Q, environ."kylix.rpc" := I, who := Who}) ->
     case I?.topics ?? #{} of
         #{Name := F} ->
             case applied(F, Q, Who) of

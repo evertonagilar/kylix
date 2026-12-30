@@ -1,48 +1,72 @@
-%% The routes beside their functions, and the methods of the request and of the answer. On Kylix and on the official Erlang.
+%% Explicit -route attributes and the methods of the request and of the answer. On Kylix and on the official Erlang.
 -module(kylix_web_test).
+-route({"/", [get, post], index}).
+-route({"/item/<int:id>", [get, delete, put], item}).
+-route({"/thing/<int:id>", [get, delete, put], item}).
+-route({"/ballot", [put], ballot}).
+-route({"/health", [get], health}).
+-route({"/livez", [get], health}).
+-route({"/near/<int:n>", [get, put, post], near}).
+-route({"/given", [get, post], given}).
+-route({"/old", [get], old}).
+-route({"/only", [get], only}).
+-route({"/page", [get], page}).
+-route({"/me", [get], me}).
+-route({"/enter/<who>", [get], enter}).
+-route({"/list", [delete], list}).
+-route({"/size", [post], thing}).
+-route({"/told", [get], told}).
+-route({"/parts", [get], parts}).
+-route({"/slow", [get], slow}).
+-route({"/flow", [get], flow}).
+-route({"/live", [get], live}).
+-route({"/quiet", [get], quiet}).
+-route({"/big", [get], big}).
+-route({"/upload", [post, put], upload}).
+-route({"/chat/<int:id>", [socket], chat}).
+-route({"/feed", [socket], feed}).
+-route({"/bare", [get], bare}).
+-route({"/bare", [socket], raw}).
+-route({"/raw", [socket], raw}).
 -export([run/0, index/1, item/1, health/1, near/1, only/1, given/1, page/1, me/1, enter/1, list/1, thing/1, old/1, gate/1, stamp/2, told/1, parts/1, slow/1]).
 -before(gate).
 -after(stamp).
 -errorhandler({410, gone}).
 -export([gone/1, flow/1, live/1, upload/1, quiet/1, big/1, chat/1, bare/1, raw/1, canal/1, feed/1, ballot/1]).
 -type ballot() :: #{vote := cats | dogs, weight => 1..10}.
-%% The attribute is the same thing, and a function may only take GET: it answers HEAD too.
--route({"/old", [get], old}).
--route({"/only", [get], only}).
 
 -spec index(request()) -> response().
-index(Req) get "/" -> Req.reply("get").add_header("X-A", "1");
-index(Req) post ->
+index(#{method := "GET"} = Req) -> Req.reply("get").add_header("X-A", "1");
+index(#{method := "POST"} = Req) ->
     Vote = Req.form()?."vote",
     Vote in ["a", "b"] orelse Req.abort(400),
     {201, #{vote => Vote}}.
 
 %% More than one method, and more than one path
-item(#{method := M, args := #{id := Id}}) get, delete "/item/<int:id>", "/thing/<int:id>" -> {json, [M, Id]};
-item(Req) put -> Req.json().
+item(#{method := M, args := #{id := Id}}) when M === "GET" orelse M === "DELETE" -> {json, [M, Id]};
+item(#{method := "PUT"} = Req) -> Req.json().
 
 %% The body as a type: what does not fit is a 400.
-ballot(Req) put "/ballot" -> Ballot = Req.json(ballot()), {json, [Ballot.vote === cats, Ballot?.weight ?? 0]}.
+ballot(Req) -> Ballot = Req.json(ballot()), {json, [Ballot.vote === cats, Ballot?.weight ?? 0]}.
 
-health(_) get "/health", %% the second one is in another line
-    "/livez" -> "ok".
+health(_) -> "ok".
 
 %% The guard is still the one that was written, for each method of the clause.
-near(#{args := #{n := N}}) get, put "/near/<int:n>" when N > 5; N < 2 -> "far";
-near(#{}) get, put -> "near";
-near(_) post -> "post".
+near(#{method := M, args := #{n := N}}) when (M === "GET" orelse M === "PUT"), (N > 5 orelse N < 2) -> "far";
+near(#{method := M}) when M === "GET" orelse M === "PUT" -> "near";
+near(#{method := "POST"}) -> "post".
 
 %% A clause without a method is for all of them.
-given(#{query := #{"a" := A}}) get, post "/given" -> A;
+given(#{query := #{"a" := A}}) -> A;
 given(_) -> "none".
 
 only(#{method := "GET"}) -> "only".
 
-page(Req) get "/page" -> Req.render(web, #{name => "<Ana>"}).status(503).set_cookie("c", "1").delete_cookie("d").
-me(Req) get "/me" -> [Req.session()?."who" ?? "nobody", $\s, Req.header("x-b") ?? "", $\s, Req.cookie("z") ?? ""].
-enter(#{args := #{who := Who}} = Req) get "/enter/<who>" -> Req.redirect(Req.url_for(me)).set_session(#{who => Who}).
-list(Req) delete "/list" -> Req.reply("it goes").status(204).
-thing(Req) post "/size" -> Req.body().size().to_binary().
+page(Req) -> Req.render(web, #{name => "<Ana>"}).status(503).set_cookie("c", "1").delete_cookie("d").
+me(Req) -> [Req.session()?."who" ?? "nobody", $\s, Req.header("x-b") ?? "", $\s, Req.cookie("z") ?? ""].
+enter(#{args := #{who := Who}} = Req) -> Req.redirect(Req.url_for(me)).set_session(#{who => Who}).
+list(Req) -> Req.reply("it goes").status(204).
+thing(Req) -> Req.body().size().to_binary().
 old(Req) -> Req.url_for(item, #{id => 3, q => 1}).
 
 %% Events. Those of the module, that here only act on the requests that say so
@@ -58,7 +82,7 @@ gate(Req) ->
     end.
 stamp(Response, Req) -> Req.header("x-stamp") === undefined ? Response : Response.add_header("X-Stamp", [integer_to_binary(Response.status), " ", Req?.more ?? "none"]).
 
-told(Req) get "/told" -> trace(told), ["told ", Req.more].
+told(Req) -> trace(told), ["told ", Req.more].
 -spec told.before(request()) -> ok | {ok, request()} | response().
 told.before(#{query := #{"stop" := _}}) -> trace(stop), {403, "stopped"};
 told.before(Req) when Req.path === "/told"; Req.path === "/none" -> trace(before), Req?.more === undefined ? {ok, Req#{more => "by before"}} : ok.
@@ -66,31 +90,31 @@ told.after(Response, Req) -> trace('after'), Req.query?."crash" === undefined ? 
 told.close(Reason, Req) -> trace({Reason, Req.more}).
 
 %% A body in parts, that may fail or never end
-parts(#{query := Q}) get "/parts" -> kylix_flash:stream(part(1, Q?."how" ?? "end")).
+parts(#{query := Q}) -> kylix_flash:stream(part(1, Q?."how" ?? "end")).
 parts.close(Reason, Req) -> trace({Reason, Req.path}).
 part(3, "fail") -> fun() -> error(broken) end;
 part(3, "end") -> fun() -> done end;
 part(N, How) -> fun() -> timer:sleep(How === "long" ? 20 : 0), {integer_to_binary(N), part(N + 1, How)} end.
 
-slow(#{query := #{"ms" := Ms}}) get "/slow" -> timer:sleep(Ms.to_integer()), "done".
+slow(#{query := #{"ms" := Ms}}) -> timer:sleep(Ms.to_integer()), "done".
 slow.close(Reason, _) -> trace({slow, Reason}).
 gone(#{query := #{"page" := _}} = Req) -> Req.reply("a page");
 gone(Req) -> "gone ".then(T -> <<T/binary, (Req.path)/binary>>).
 
 %% Streams
-flow(_) get "/flow" -> {stream, [{list, ["a", "b", "c"]}, {map, X -> [X, "\n"]}]}.
+flow(_) -> {stream, [{list, ["a", "b", "c"]}, {map, X -> [X, "\n"]}]}.
 flow.close(Reason, _) -> trace({flow, Reason}).
-live(#{query := Q}) get "/live" -> {events, [{list, ["one", "two\nlines", #{n => 1}]}] ++ [{map, fun(X) when is_map(X) -> error(broken); (X) -> X end} || is_map_key("fail", Q)]}.
-quiet(_) get "/quiet" -> {stream, [{inbox, () -> ok, _ -> ignore}]}.
+live(#{query := Q}) -> {events, [{list, ["one", "two\nlines", #{n => 1}]}] ++ [{map, fun(X) when is_map(X) -> error(broken); (X) -> X end} || is_map_key("fail", Q)]}.
+quiet(_) -> {stream, [{inbox, () -> ok, _ -> ignore}]}.
 quiet.close(Reason, _) -> trace({quiet, Reason}).
-big(_) get "/big" -> {200, [{"Content-Type", "a/b"}], {stream, [{unfold, fun(0) -> done; (N) -> {binary:copy("x", 65536), N - 1} end, 800}]}}.
-upload(Req) post "/upload" ->
+big(_) -> {200, [{"Content-Type", "a/b"}], {stream, [{unfold, fun(0) -> done; (N) -> {binary:copy("x", 65536), N - 1} end, 800}]}}.
+upload(#{method := "POST"} = Req) ->
     {ok, {Size, Sum}} = kylix_stream:fold(Req.incoming(), fun(B, {N, C}) -> {N + byte_size(B), erlang:crc32(C, B)} end, {0, 0}),
     {json, [Size, Sum]};
-upload(Req) put -> _ = Req.body(), kylix_stream:to_list(Req.incoming()).
+upload(#{method := "PUT"} = Req) -> _ = Req.body(), kylix_stream:to_list(Req.incoming()).
 
 %% A socket that echoes, and does what the text says
-chat(#{args := #{id := Id}} = Req) socket "/chat/<int:id>" ->
+chat(#{args := #{id := Id}} = Req) ->
     trace({chat, self()}),
     Id === 9 ? {send, ["by ", Req?.more ?? "none"], Id} : {ok, Id}.
 chat.before(#{args := #{id := 0}}) -> {403, "not you"};
@@ -122,15 +146,15 @@ canal.info(crash, _) -> error(oops);
 canal.info(stop, N) -> {close, "last", N}.
 canal.close(Reason, N) -> trace({closed, Reason, N}).
 %% Who hears slowly, who sends without end, and who counts
-feed(#{query := Q} = Req) socket "/feed" -> trace({feed, self(), Req.header("authorization")}),
+feed(#{query := Q} = Req) -> trace({feed, self(), Req.header("authorization")}),
     case Q of #{"n" := N} -> {stream, [{unfold, fun(0) -> done; (I) -> {{binary, binary:copy("z", 65536)}, I - 1} end, N.to_integer()}], 0}; _ -> {ok, 0} end.
 feed.binary(B, N) -> timer:sleep(2), {ok, N + byte_size(B)}.
 feed.info(drop, _) -> exit(self(), kill), {ok, 0};
 feed.info({stream, done}, N) -> {close, N}.
 feed.close(Reason, N) -> trace({feed, Reason, N}).
 %% Without events, and with a page in the same address
-bare(_) get "/bare" -> "page".
-raw(_) socket "/bare", "/raw" -> {ok, none}.
+bare(_) -> "page".
+raw(_) -> {ok, none}.
 
 trace(What) -> web_test ! {trace, What}.
 traces(Ms) -> receive {trace, W} -> [W | traces(Ms)] after Ms -> [] end.

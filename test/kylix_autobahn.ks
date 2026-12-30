@@ -1,9 +1,10 @@
 %% The conformance of WebSocket, by Autobahn, with Docker: its client with our server, and its server with our client.
 %% Not in `make test`: each half takes some seven minutes, nearly all of Autobahn itself. For one of them: run server, or run client.
 -module(kylix_autobahn).
+-route({"/", [socket], echo}).
 -export([run/0, run/1, echo/1, turn/1]).
 
-echo(_) socket "/" -> {ok, none}.
+echo(_) -> {ok, none}.
 echo.text(T, S) -> {send, T, S}.
 echo.binary(B, S) -> {send, {binary, B}, S}.
 

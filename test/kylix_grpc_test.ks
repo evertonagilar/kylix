@@ -1,6 +1,7 @@
 %% Protocol Buffers and gRPC: kylix_protobuf with bytes known from its documentation, and the client and the server of
 %% kylix_grpc, one with the other. On Kylix and on the official Erlang. With other implementations: make test-grpc-others.
 -module(kylix_grpc_test).
+-route({"/", [get], index}).
 -export([run/0, serve/0, place_order/1, find/2, watch/2, sum/1, talk/1, index/1]).
 
 %% ---- The service
@@ -24,7 +25,7 @@ talk(Texts) -> {stream, Texts ++ [{map, fun(#{text := T}) -> #{text => ["<", T, 
 
 trace(What) -> case whereis(grpc_test) of undefined -> ok; Pid -> Pid ! {trace, What} end.
 
-index(_) get "/" -> "site".
+index(_) -> "site".
 
 schema() -> {ok, S} = kylix_protobuf:load("shop.proto"), S.
 

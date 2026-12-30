@@ -1,20 +1,26 @@
 %% HTTP/2: the client of kylix_http2 with the server of kylix_flash, and with a server that writes its frames by hand for
 %% what a good one does not do. On Kylix and on the official Erlang.
 -module(kylix_http2_test).
+-route({"/hello/<name>", [get, put], hello}).
+-route({"/echo", [post], echo}).
+-route({"/big/<int:n>", [get], big}).
+-route({"/size", [post], size}).
+-route({"/slow/<int:ms>", [get], slow}).
+-route({"/turns", [post], turns}).
 -export([run/0, certificates/0, hello/1, echo/1, big/1, size/1, slow/1, turns/1]).
 
-hello(Req) get "/hello/<name>" -> Req.reply(["hello ", Req.args.name, " ", Req.header("x-a") ?? "-"]).add_header("X-Version", Req.environ."SERVER_PROTOCOL");
-hello(Req) put -> Req.reply(Req.body()).
+hello(#{method := "GET"} = Req) -> Req.reply(["hello ", Req.args.name, " ", Req.header("x-a") ?? "-"]).add_header("X-Version", Req.environ."SERVER_PROTOCOL");
+hello(#{method := "PUT"} = Req) -> Req.reply(Req.body()).
 
 %% Each part goes back when it comes.
-echo(Req) post "/echo" -> {stream, Req.incoming() ++ [{map, D -> ["<", D, ">"]}]}.
+echo(Req) -> {stream, Req.incoming() ++ [{map, D -> ["<", D, ">"]}]}.
 echo.close(Why, _) -> trace({echo, Why}).
-big(#{args := #{n := N}}) get "/big/<int:n>" -> {stream, [{unfold, fun(0) -> done; (I) -> {binary:copy("b", 65536), I - 1} end, N}]}.
+big(#{args := #{n := N}}) -> {stream, [{unfold, fun(0) -> done; (I) -> {binary:copy("b", 65536), I - 1} end, N}]}.
 big.close(Why, _) -> trace({big, Why}).
-size(Req) post "/size" -> Ms = Req.query?."fast" === undefined ? 1 : 0, {ok, N} = kylix_stream:fold(Req.incoming(), fun(D, Sum) -> timer:sleep(Ms), Sum + byte_size(D) end, 0), N.to_binary().
-slow(#{args := #{ms := Ms}}) get "/slow/<int:ms>" -> timer:sleep(Ms), "late".
+size(Req) -> Ms = Req.query?."fast" === undefined ? 1 : 0, {ok, N} = kylix_stream:fold(Req.incoming(), fun(D, Sum) -> timer:sleep(Ms), Sum + byte_size(D) end, 0), N.to_binary().
+slow(#{args := #{ms := Ms}}) -> timer:sleep(Ms), "late".
 %% The answer before the body of the request
-turns(_) post "/turns" -> {413, "no"}.
+turns(_) -> {413, "no"}.
 
 trace(What) -> case whereis(http2_test) of undefined -> ok; Pid -> Pid ! {trace, What} end.
 traced(Time ?= 2000) -> receive {trace, What} -> What after Time -> none end.

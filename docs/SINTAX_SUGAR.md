@@ -24,7 +24,7 @@ Quatro regras valem para tudo que está aqui:
 | `-spec f(X :: a(), Y :: b() ?= 1) -> c().` | a `-spec` do Erlang, e `f(X) -> f(X, 1).` com a sua |
 | `f(Y := 2, X := 1)` | `f(1, 2)`, com os nomes da `-spec` |
 | `defer file:close(F), ...` | `try ... after file:close(F) end` |
-| `index(Req) get "/" -> ...` | `-route([{"/", [get], index}]).` e a função ([FLASH.md](FLASH.md#rotas)) |
+| `-route({"/", [get], index}).` | declaração obrigatória de rota no cabeçalho, validada em compilação ([FLASH.md](FLASH.md#rotas)) |
 | `index.before(Req) -> ...` | a função `'index.before'/1`, um [evento](FLASH.md#eventos) de `index` |
 | `f(X) safecall -> ...` | `{ok, Valor}` ou `{error, Motivo}`, sem exceções |
 | `M#{n += 1, cfg.porta := 80}` | `M#{n := map_get(n, M) + 1, cfg := (map_get(cfg, M))#{porta := 80}}` |

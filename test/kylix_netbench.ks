@@ -3,16 +3,19 @@
 %%
 %%     erl -s kylix_netbench run [Seconds of each case] < one line for each server: NAME PATH-OF-ERL
 -module(kylix_netbench).
+-route({"/echo", [post], echo}).
+-route({"/line", [socket], line}).
+-route({"/slow", [get], slow}).
 -export([run/0, run/1, only/1, server/1, echo/1, line/1, say/1, slow/1]).
 
 -define(CLIENTS, 50).
 -define(DATA, "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789").
 
-echo(Req) post "/echo" -> Req.body().
-line(_) socket "/line" -> {ok, none}.
+echo(Req) -> Req.body().
+line(_) -> {ok, none}.
 line.binary(B, S) -> {send, {binary, B}, S}.
 %% For the client that does not read
-slow(_) get "/slow" -> {stream, [{unfold, fun(0) -> done; (N) -> {binary:copy("x", 65536), N - 1} end, 1600}]}.
+slow(_) -> {stream, [{unfold, fun(0) -> done; (N) -> {binary:copy("x", 65536), N - 1} end, 1600}]}.
 say(Message) -> Message.
 
 schema() -> {ok, S} = kylix_protobuf:schema("syntax = \"proto3\"; message M { bytes data = 1; } service Bench { rpc Say(M) returns (M); }"), S.

@@ -430,11 +430,18 @@ mistakes() -> [
     {"a(X) -> X ? 1.", {1, 11, "? needs its :"}}, {"a(X) -> X ? : 1.", {1, 11, "a value is missing"}}, {"a(X) -> defer b(X).", {1, 9, "defer needs something after it"}}, {"a(1) -> 1; a(X) safecall -> X.", {1, 17, "safecall is for all the clauses"}}, {"a(X) safecall -> .", {1, 6, "there is nothing after safecall"}},
     {"a() -> 1...3.", {1, 9, "there is no ..."}}, {"a() -> (1..).", {1, 10, "a range needs its two ends"}}, {"a(X) -> #{X, }.", {1, 10, "a value is missing"}},
     {"a(X ?= 1, Y) -> X.", {1, 2, "the arguments with ?= Value are the last"}}, {"a(1) -> 1; a(X ?= 1) -> X.", {1, 13, "?= goes only in the first"}}, {"a(X ?= 1) -> X; a(Y ?= 2) -> Y.", {1, 18, "?= goes only in the first"}}, {"a() -> 2. a(X ?= 1) -> X.", {1, 1, "a/0 is written here already"}},
-    %% The routes beside the functions
-    {"-export([a/1]).\na(#{method := \"GET\"}) post \"/\" -> 1.", {2, 5, "the method is already given by post"}}, {"-export([a/1]).\na(R) get -> 1.", {2, 6, "the first clause of a needs the path"}},
-    {"-export([a/1]).\na(1) -> 1;\na(R) get \"/\" -> 1.", {3, 6, "the first clause of a needs the path"}}, {"-export([a/1]).\na(1) get \"/\" -> 1;\na(R) post \"/\" -> 1.", {3, 6, "the path goes only in the first clause"}},
-    {"a(R) pots \"/\" -> 1.", {1, 6, "there is no method pots"}}, {"a(R) get, pots \"/\" -> 1.", {1, 11, "there is no method pots"}}, {"a(R) get \"x\" -> 1.", {1, 10, "a path begins with /"}},
-    {"-export([a/1]).\na(R) get, socket \"/\" -> 1.", {2, 6, "a is a socket, and answers no other method"}}, {"a(R) get \"/\", post -> 1.", {1, 13, "after a path goes a comma"}}, {"a(R) get \"/\" -> 1.", {1, 6, "a/1 answers a route, and is not in -export"}}, {"-export([a/2]).\na(R, S) get \"/\" -> 1.", {2, 2, "a function of a route has one argument"}},
+    %% Routes: inline syntax removed (#187) & -route attribute validation
+    {"-export([a/1]).\na(R) get \"/\" -> 1.", {2, 6, "inline route syntax on a/1 was removed"}},
+    {"-export([a/1]).\na(R) pots \"/\" -> 1.", {2, 6, "inline route syntax on a/1 was removed"}},
+    {"-export([a/1]).\na(R) -> 1.\n-route({\"/\", [get], a}).", {3, 1, "-route must be declared in the module header"}},
+    {"-route(bad).\n-export([a/1]).\na(R) -> 1.", {1, 1, "malformed -route attribute"}},
+    {"-route({\"/\", [], a}).\n-export([a/1]).\na(R) -> 1.", {1, 8, "-route methods list cannot be empty"}},
+    {"-route({\"/\", [pots], a}).\n-export([a/1]).\na(R) -> 1.", {1, 8, "there is no method pots"}},
+    {"-route({\"/\", [get, socket], a}).\n-export([a/1]).\na(R) -> 1.", {1, 8, "a is a socket, and answers no other method"}},
+    {"-route({\"x\", [get], a}).\n-export([a/1]).\na(R) -> 1.", {1, 8, "a -route path must begin with /"}},
+    {"-route({\"/\", [get], missing}).\n-export([a/1]).\na(R) -> 1.", {1, 8, "-route handler missing/1 is not defined"}},
+    {"-route({\"/\", [get], a}).\na(R) -> 1.", {1, 8, "a/1 answers a route, and is not in -export"}},
+    {"-route({\"/items/<int:id>\", [get], a}).\n-route({\"/items/<int:other>\", [get], a}).\n-export([a/1]).\na(R) -> 1.", {2, 8, "duplicate -route for get /items/<int:other>"}},
     {"a(R) -> 1.\na.befor(R) -> 1.", {2, 3, "there is no event befor"}}, {"a(R) -> 1.\na.after(R) -> 1.", {2, 1, "a.after takes 2 arguments"}}, {"a.close(W, R) -> 1.", {1, 1, "a.close is an event of a/1, that is not here"}},
     {"-use_helper([ks_none]).", {1, 12, "there is no ks_none.ks"}}, {"-use_helper([lists]).", {1, 12, "lists has no -type_helper"}},
     %% Map pattern path conflicts and invalid paths (#150)
@@ -559,9 +566,9 @@ whole() ->
     RouteTests = case code:which(kylix_request) of
         non_existing -> [];
         _ ->
-            ok = load("-module(ks_mappath_route).\n-export([route_ok/1]).\n"
-                "route_ok(#{args.name := N}) get \"/items/<name>\" -> {get, N};\n"
-                "route_ok(#{args.name := N}) post -> {post, N}.\n", "ks_mappath_route"),
+            ok = load("-module(ks_mappath_route).\n-route({\"/items/<name>\", [get, post], route_ok}).\n-export([route_ok/1]).\n"
+                "route_ok(#{method := \"GET\", args.name := N}) -> {get, N};\n"
+                "route_ok(#{method := \"POST\", args.name := N}) -> {post, N}.\n", "ks_mappath_route"),
             [{"map path in route clauses", [{get, <<"a">>}, {post, <<"b">>}],
               [ks_mappath_route:route_ok(#{method => <<"GET">>, args => #{name => <<"a">>}}),
                ks_mappath_route:route_ok(#{method => <<"POST">>, args => #{name => <<"b">>}})]}]

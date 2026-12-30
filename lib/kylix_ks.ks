@@ -16,7 +16,7 @@
 %%%   connect(Host, Secure := true)       an argument by its name, in any order
 %%%   defer file:close(F), ...            try ... after file:close(F) end
 %%%   f(X) safecall -> ...                {ok, Value} or {error, Reason}, and never an exception
-%%%   index(Req) get "/" -> ...            -route({"/", [get], index}). and the function
+%%%   -route({"/", [get], index}).         validated at compile time (header-only)
 %%%   <<#packet{id = Id}/proto, T/binary>>  the fields of a -proto(packet, {id :: u32(), ...})
 %%%   -type t() :: T where Value > 0.      a type with a test, that a -spec asks of the arguments
 %%%   X is port()   X is not port()       whether a value is of a type
@@ -577,11 +577,10 @@ grammar_transform(Forms) ->
 %%
 %%   index(Req) get "/" -> ...;
 %%   index(Req) post -> ...
-%%   item(#{method := M}) get, delete "/item/<int:id>", "/old/<int:id>" -> ...
-%%
-%% It becomes -route([{"/", [get, post], index}]) after -module, and a
-%% clause that is not for all the methods of its function gets its own in
-%% the pattern. A clause without the word is for any of them, as in Erlang.
+%% -route({"/", [get, post], index}). (or -route([...])) is the only way
+%% to declare Flash routes in .ks modules (#187). Routes must appear in
+%% the module header before any function definitions and are validated at
+%% compile time (path syntax, methods, exported arity-1 handler, conflicts).
 %%
 %% index.before(Req) -> ... is the function 'index.before'/1, exported, that
 %% kylix_flash looks for.
@@ -592,28 +591,24 @@ grammar_transform(Forms) ->
 
 -define(EVENTS, [before, 'after', close, text, binary, info, timeout]).
 
--type directive() :: none | {place(), Methods :: [atom()], Paths :: [erlang:string()]}.
-%% What is before the arguments, the arguments, the methods, the guard, and the rest from the arrow on.
--type route_clause() :: {[element()], element(), directive(), [element()], [element()]}.
-
 -spec routes([[element()]]) -> [[element()]].
 routes(Forms0) ->
     Forms = Forms0.map(F -> event_names(F)),
     Functions = functions(Forms),
     Events = lists:usort([{atom_join([N, ".", E]), Arity} || {F, Arity} <- Functions.keys(), [N, E] <- [string:split(atom_to_list(F), ".")], N !== []]),
     [event(E, At, Functions) || Forms !== Forms0, F <- Forms, [{atom, _, N} = Name, {group, {'(', _}, Args, _} | _] <- [skip(F)], E <- [{N, count(Args)}], E in Events, At <- [place(Name)]],
-    Done = Forms.map(F -> route(F)),
-    case [R || {_, {_, _, _, _} = R} <- Done] of
-        [] when Events === []; Forms === Forms0 -> Forms;
-        Routes ->
-            Attributes = [{N, plain([G])} || F <- Forms, {N, _, G, _} <- [attribute(F)]],
-            All = [1 || {compile, G} <- Attributes, {atom, _, export_all} <- G] !== [],
-            Exports = lists:append([names(G) || {export, G} <- Attributes]),
-            [All orelse {N, 1} in Exports orelse fail(At, "~ts/1 answers a route, and is not in -export", [atom(N)]) || {N, At, _, _} <- Routes],
+    [reject_inline_routes(F) || F <- Forms],
+    ExplicitRoutes = validate_route_attrs(Forms, Functions),
+    case {ExplicitRoutes, Events} of
+        {[], []} -> Forms;
+        _ ->
             Types = [[". -type ", T, "() :: kylix_flash:", T, "()"] || T <- ["request", "response"], uses_type(Forms, atom_join(T))],
-            Text = [[io_lib:format(". -route(~0tp)", [[{P, Ms, N} || {N, _, Ms, Ps} <- Routes, P <- Ps]]) || Routes !== []],
-                [[". -export([", lists:join(", ", [[atom(N), "/", integer_to_list(A)] || {N, A} <- Events]), "])"] || Events !== []]],
-            [case attribute(F) of {module, _, _, _} -> lists:droplast(F) ++ [{raw, [Text, Types]}, lists:last(F)]; _ -> F end || {F, _} <- Done]
+            ExportEvents = [[". -export([", lists:join(", ", [[atom(N), "/", integer_to_list(A)] || {N, A} <- Events]), "])"] || Events !== []],
+            case {Types, ExportEvents} of
+                {[], []} -> Forms;
+                _ ->
+                    [case attribute(F) of {module, _, _, _} -> lists:droplast(F) ++ [{raw, [ExportEvents, Types]}, lists:last(F)]; _ -> F end || F <- Forms]
+            end
     end.
 
 %% index.before( at the beginning of a function, of its next clauses and of its -spec; and -after(f), that is a word of Erlang.
@@ -675,116 +670,166 @@ has_type([{atom, _, T}, {'(', _}, {')', _} | _], T) -> true;
 has_type([_ | Es], T) -> has_type(Es, T);
 has_type([], _) -> false.
 
--spec route([element()]) -> {[element()], none | {Function :: atom(), place(), Methods :: [atom()], Paths :: [erlang:string()]}}.
-route(Form) ->
+%% Reject the removed inline route syntax (e.g. `index(Req) get "/" -> ...`) with actionable guidance (#187).
+-spec reject_inline_routes([element()]) -> ok.
+reject_inline_routes(Form) ->
     case skip(Form) of
         [{atom, _, Name}, {group, {'(', _}, _, _} | _] ->
-            Clauses = route_clauses(Form),
-            case [D || {_, _, D, _, _} <- Clauses, D !== none] of
-                [] -> {Form, none};
-                [{At, _, Paths} | More] ->
-                    element(3, hd(Clauses)) !== none andalso Paths !== [] orelse fail(At, "the first clause of ~ts needs the path: get \"/...\"", [atom(Name)]),
-                    [Ps === [] orelse fail(A, "the path goes only in the first clause, and is for all of them", []) || {A, _, Ps} <- More],
-                    Methods = lists:uniq(lists:append([Ms || {_, _, {_, Ms, _}, _, _} <- Clauses])),
-                    socket in Methods andalso Methods !== [socket] andalso fail(At, "~ts is a socket, and answers no other method", [atom(Name)]),
-                    {lists:append([route_clause(C, Methods) || C <- Clauses]), {Name, At, Methods, Paths}}
-            end;
-        _ -> {Form, none}
-    end.
-
--spec route_clauses([element()]) -> [route_clause()].
-route_clauses(Form) ->
-    {Head, T} = lists:splitwith(E -> element(1, E) !== '->', Form),
-    {Body, Rest} = lists:splitwith(E -> element(1, E) !== ';', T),
-    case lists:splitwith(E -> element(1, E) !== group, Head) of
-        {Before, [Args | After]} when T !== [] ->
-            {Directive, Guard} = directive(After),
-            [{Before, Args, Directive, Guard, Body} | route_clauses(Rest)];
-        _ -> []
-    end.
-
-%% The methods and the paths that are after the arguments. Their lines stay.
--spec directive([element()]) -> {directive(), [element()]}.
-directive(After) ->
-    {Words, Guard} = lists:splitwith(E -> element(1, E) !== 'when' andalso not (element(1, E) === atom andalso element(3, E) === safecall), After),
-    case plain(Words) of
-        [{atom, _, W} = E, Next | _] when not ?IS_METHOD(W), element(1, Next) === string -> fail(place(E), "there is no method ~ts: it is one of ~ts", [atom(W), lists:join(", ", [atom(M) || M <- ?METHODS])]);
-        [{atom, _, W} = E | _] = Es when ?IS_METHOD(W) ->
-            {Methods, Paths} = directive(Es, [], []),
-            {{place(E), Methods, Paths}, [newlines(Words), space() | Guard]};
-        _ -> {none, After}
-    end.
-
--spec directive([element()], [atom()], [erlang:string()]) -> {[atom()], [erlang:string()]}.
-directive([{atom, _, M} | T], Ms, []) when ?IS_METHOD(M) ->
-    case T of
-        [{',', _}, {atom, _, _} | _] -> directive(tl(T), [M | Ms], []);
-        [{string, _, _} | _] -> directive(T, [M | Ms], []);
-        [] -> {lists:reverse(Ms, [M]), []};
-        [E | _] -> fail(place(E), "after a method goes a comma and another one, or the path as a text", [])
-    end;
-directive([{string, _, [$/ | _] = Path} | T], Ms, Ps) ->
-    case T of
-        [{',', _}, {string, _, _} | _] -> directive(tl(T), Ms, [Path | Ps]);
-        [] -> {Ms.reverse(), lists:reverse(Ps, [Path])};
-        [E | _] -> fail(place(E), "after a path goes a comma and another one, or ->", [])
-    end;
-directive([{string, _, _} = E | _], _, _) -> fail(place(E), "a path begins with /", []);
-directive([E | _], _, _) -> fail(place(E), "there is no method ~ts: it is one of ~ts", [text(E), lists:join(", ", [atom(M) || M <- ?METHODS])]).
-
--spec route_clause(route_clause(), [atom()]) -> [element()].
-route_clause({Before, Args, none, Guard, Body}, _) -> Before ++ [Args | Guard] ++ Body;
-route_clause({Before, {group, Open, Inside, Close} = Args, {At, Mine, _}, Guard, Body}, Methods) ->
-    count(Inside) === 1 orelse fail(place(Args), "a function of a route has one argument, the request", []),
-    fixed_method(Inside, Mine),
-    Names = Mine.map(M -> ["<<\"", atom_to_list(M).string:uppercase(), "\">>"]),
-    With = fun(Pattern) -> Before ++ [{group, Open, Pattern, Close}] end,
-    Guarded = fun(Var) ->
-        Test = {raw, ["(", lists:join(" orelse ", [[Var, " =:= ", N] || N <- Names]), ")"]},
-        case lists:splitwith(E -> element(1, E) !== 'when', Guard) of
-            {Space, []} -> Space ++ tokens(['when', space], At) ++ [Test, space()];
-            {Space, [When | T]} -> Space ++ [When, space(), Test, token(',', At)] ++ T.flatmap(fun({';', _} = E) -> [E, space(), Test, token(',', At)]; (E) -> [E] end)
-        end
-    end,
-    case {length(Mine) === length(Methods), Names, method_field(Inside)} of
-        {true, _, _} -> Before ++ [Args | Guard] ++ Body;
-        {_, _, {var, Var}} -> With(Inside) ++ Guarded(Var) ++ Body;
-        {_, [One], _} -> With(with_method(Inside, One)) ++ Guard ++ Body;
-        _ -> With(with_method(Inside, "Method@")) ++ Guarded("Method@") ++ Body
-    end.
-
-%% The variable that has the method in the pattern of a map.
--spec method_field([element()]) -> none | {var, erlang:string()}.
-method_field([{'#', _}, {group, {'{', _}, Fields, _} | T]) ->
-    case [atom_to_list(V) || F <- commas(Fields, []), [{atom, _, method}, {':=', _}, {var, _, V}] <- [plain(F)], V !== '_'] of
-        [V | _] -> {var, V};
-        [] -> method_field(T)
-    end;
-method_field([_ | T]) -> method_field(T);
-method_field([]) -> none.
-
-%% In the map that is written there, or beside a variable.
--spec with_method([element()], code()) -> [element()].
-with_method(Inside, Value) ->
-    case lists:splitwith(E -> element(1, E) !== '#', Inside) of
-        {Before, [Hash, {group, {'{', _} = Open, Fields, Close} | T]} ->
-            At = place(Open),
-            Head = skip(Fields) !== [] ? [{raw, ["method := ", Value]}, token(',', At), space()] : [{raw, ["method := ", Value]}],
-            Before ++ [Hash, {group, Open, Head ++ Fields, Close} | T];
-        _ -> [{raw, ["#{method := ", Value, "} = "]} | Inside]
-    end.
-
-%% In two places, the method could be two: such a clause would never run.
--spec fixed_method([element()], [atom()]) -> ok.
-fixed_method([{'#', _}, {group, {'{', _}, Fields, _} | T], Methods) ->
-    [case plain(F) of
-        [{atom, _, method}, {':=', _}, {var, _, _}] -> ok;
-        [{atom, _, method} = E, {':=', _} | _] -> fail(place(E), "the method is already given by ~ts, after the arguments: take it out of the pattern", [lists:join(", ", [atom(M) || M <- Methods])]);
+            check_inline_clauses(Form, Name);
         _ -> ok
-    end || F <- commas(Fields, [])],
-    fixed_method(T, Methods);
-fixed_method([_ | T], Methods) -> fixed_method(T, Methods);
-fixed_method([], _) -> ok.
+    end.
+
+-spec check_inline_clauses([element()], atom()) -> ok.
+check_inline_clauses(Form, Name) ->
+    {Head, T} = lists:splitwith(E -> element(1, E) !== '->', Form),
+    {_Body, Rest} = lists:splitwith(E -> element(1, E) !== ';', T),
+    case lists:splitwith(E -> element(1, E) !== group, Head) of
+        {_Before, [_Args | After]} when T !== [] ->
+            {Words, _Guard} = lists:splitwith(E -> element(1, E) !== 'when' andalso not (element(1, E) === atom andalso element(3, E) === safecall), After),
+            case plain(Words) of
+                [{atom, _, W} = E | _] when ?IS_METHOD(W) ->
+                    fail(place(E), "inline route syntax on ~ts/1 was removed; declare -route({Path, Methods, ~ts}). in the module header and write a normal function with -spec", [atom(Name), atom(Name)]);
+                [{atom, _, _} = E, Next | _] when element(1, Next) === string ->
+                    fail(place(E), "inline route syntax on ~ts/1 was removed; declare -route({Path, Methods, ~ts}). in the module header and write a normal function with -spec", [atom(Name), atom(Name)]);
+                _ ->
+                    case Rest of
+                        [] -> ok;
+                        [_Semi | More] -> check_inline_clauses(More, Name)
+                    end
+            end;
+        _ -> ok
+    end.
+
+%% Validate all explicit -route(...) attributes in the module (#187):
+%% 1. Must appear in the module header before any function definitions.
+%% 2. Must be {Path, Methods, Handler} or a list of such tuples.
+%% 3. Path syntax, valid non-empty methods, exported arity-1 handler, no conflicting duplicates.
+-spec validate_route_attrs([[element()]], #{{atom(), arity()} => true}) -> [{erlang:string(), [atom()], atom()}].
+validate_route_attrs(Forms, Functions) ->
+    Attributes = [{N, plain([G])} || F <- Forms, {N, _, G, _} <- [attribute(F)]],
+    All = [1 || {compile, G} <- Attributes, {atom, _, export_all} <- G] !== [],
+    Exports = lists:append([names(G) || {export, G} <- Attributes]),
+    {Routes, _SeenFun, _SeenKeys} = lists:foldl(fun(Form, {Acc, SeenFun, SeenKeys}) ->
+        case attribute(Form) of
+            {route, AttrHead, {group, {'(', _}, Inner, _}, _} ->
+                At = place(hd(skip(AttrHead))),
+                SeenFun andalso fail(At, "-route must be declared in the module header before function definitions", []),
+                Entries = parse_route_attr(skip(Inner), At),
+                {Acc1, SeenKeys1} = lists:foldl(fun({EntryAt, Path, Methods, Handler}, {A0, SK0}) ->
+                    validate_route_path(Path, EntryAt),
+                    validate_route_methods(Methods, Handler, EntryAt),
+                    {Handler, 1} in Functions orelse fail(EntryAt, "-route handler ~ts/1 is not defined in this module", [atom(Handler)]),
+                    (All orelse {Handler, 1} in Exports) orelse fail(EntryAt, "~ts/1 answers a route, and is not in -export", [atom(Handler)]),
+                    NormPath = normalize_route_path(Path),
+                    SK1 = lists:foldl(fun(M, SK) ->
+                        Key = {NormPath, M},
+                        case maps:is_key(Key, SK) of
+                            true -> fail(EntryAt, "duplicate -route for ~ts ~ts in this module", [atom(M), Path]);
+                            false -> SK#{Key => true}
+                        end
+                    end, SK0, Methods),
+                    {[{Path, Methods, Handler} | A0], SK1}
+                end, {Acc, SeenKeys}, Entries),
+                {Acc1, SeenFun, SeenKeys1};
+            none ->
+                IsFun = case skip(Form) of
+                    [{atom, _, _}, {group, {'(', _}, _, _} | _] -> true;
+                    _ -> false
+                end,
+                {Acc, SeenFun orelse IsFun, SeenKeys};
+            _ ->
+                {Acc, SeenFun, SeenKeys}
+        end
+    end, {[], false, #{}}, Forms),
+    lists:reverse(Routes).
+
+-spec parse_route_attr([element()], place()) -> [{place(), erlang:string(), [atom()], atom()}].
+parse_route_attr([{group, {'{', _}, _, _} = Tuple], _At) ->
+    [parse_route_tuple(Tuple)];
+parse_route_attr([{group, {'[', _}, Inside, _}], At) ->
+    Items = commas(Inside, []),
+    Items !== [] orelse fail(At, "-route list cannot be empty", []),
+    [case skip(Item) of
+        [{group, {'{', _}, _, _} = T] -> parse_route_tuple(T);
+        _ -> fail(At, "malformed -route entry; expected {Path, [Methods], Handler}", [])
+    end || Item <- Items];
+parse_route_attr(_, At) ->
+    fail(At, "malformed -route attribute; expected -route({Path, [Methods], Handler}).", []).
+
+-spec parse_route_tuple(element()) -> {place(), erlang:string(), [atom()], atom()}.
+parse_route_tuple({group, {'{', _} = Open, Inside, _}) ->
+    At = place(Open),
+    case commas(Inside, []) of
+        [PathPart, MethodsPart, HandlerPart] ->
+            Path = case skip(PathPart) of
+                [{string, _, P}] -> P;
+                _ -> fail(At, "-route path must be a string literal starting with '/'", [])
+            end,
+            Methods = case skip(MethodsPart) of
+                [{group, {'[', _}, MInside, _}] ->
+                    case skip(MInside) of
+                        [] -> [];
+                        _ ->
+                            [case skip(M) of
+                                [{atom, _, MA}] -> MA;
+                                _ -> fail(At, "-route methods must be a list of method atoms", [])
+                            end || M <- commas(MInside, [])]
+                    end;
+                _ -> fail(At, "-route methods must be a non-empty list such as [get]", [])
+            end,
+            Handler = case skip(HandlerPart) of
+                [{atom, _, H}] -> H;
+                _ -> fail(At, "-route handler must be a function name atom", [])
+            end,
+            {At, Path, Methods, Handler};
+        _ ->
+            fail(At, "malformed -route tuple; expected {Path, [Methods], Handler}", [])
+    end.
+
+-spec validate_route_path(erlang:string(), place()) -> ok.
+validate_route_path([$/ | _] = Path, At) ->
+    [_ | Parts] = string:split(Path, ~s"/", all),
+    [validate_route_part(P, Path, At) || P <- Parts],
+    ok;
+validate_route_path(_, At) ->
+    fail(At, "a -route path must begin with /", []).
+
+-spec validate_route_part(erlang:string(), erlang:string(), place()) -> ok.
+validate_route_part([$< | T], Path, At) ->
+    case lists:reverse(T) of
+        [$> | RevInner] when RevInner !== [] ->
+            Inner = lists:reverse(RevInner),
+            case string:split(Inner, ~s":") of
+                [Name] when Name !== [] -> ok;
+                [Kind, Name] when Name !== [], Kind in [~s"string", ~s"int", ~s"path"] -> ok;
+                _ -> fail(At, "invalid -route parameter in path ~ts", [Path])
+            end;
+        _ -> fail(At, "unclosed parameter in -route path ~ts", [Path])
+    end;
+validate_route_part(Part, Path, At) ->
+    (lists:member($<, Part) orelse lists:member($>, Part)) andalso fail(At, "invalid -route path segment in ~ts", [Path]),
+    ok.
+
+-spec validate_route_methods([atom()], atom(), place()) -> ok.
+validate_route_methods([], _Handler, At) ->
+    fail(At, "-route methods list cannot be empty", []);
+validate_route_methods(Methods, Handler, At) ->
+    [?IS_METHOD(M) orelse fail(At, "there is no method ~ts: it is one of ~ts", [atom(M), lists:join(", ", [atom(X) || X <- ?METHODS])]) || M <- Methods],
+    (socket in Methods andalso Methods !== [socket]) andalso fail(At, "~ts is a socket, and answers no other method", [atom(Handler)]),
+    ok.
+
+-spec normalize_route_path(erlang:string()) -> [erlang:string()].
+normalize_route_path(Path) ->
+    [_ | Parts] = string:split(Path, ~s"/", all),
+    [case P of
+        [$< | T] ->
+            Inner = string:trim(T, trailing, ~s">"),
+            case string:split(Inner, ~s":") of
+                [_] -> ~s"<string>";
+                [Kind, _] -> ~s"<" ++ Kind ++ ~s">"
+            end;
+        _ -> P
+    end || P <- Parts].
 
 %% -------------------------------------------------------------------
 %% -proto(packet, {version :: u8(), id = 0 :: u32(), _ :: bits(3), ...}).
@@ -2369,10 +2414,15 @@ function_name(K, T) ->
 
 %% All that Used asks for, and what those ask for.
 -spec type_functions([term()], Made :: #{term() => true}) -> {code(), Helpers :: [term()]}.
-type_functions([{K, T} = F | Used], Made) when (K === is orelse K === type orelse K === as orelse K === to), not is_map_key(F, Made) ->
-    {Code, More} = type_function(K, function_name(K, T), T),
-    {Codes, Others} = type_functions(More ++ Used, Made#{F => true}),
-    {[Code | Codes], Others};
+type_functions([{K, T} | Used], Made) when K === is orelse K === type orelse K === as orelse K === to ->
+    Name = function_name(K, T),
+    case is_map_key(Name, Made) of
+        true -> type_functions(Used, Made);
+        false ->
+            {Code, More} = type_function(K, Name, T),
+            {Codes, Others} = type_functions(More ++ Used, Made#{Name => true}),
+            {[Code | Codes], Others}
+    end;
 type_functions([{prop_setter, Owner, Key} = F | Used], Made) when not is_map_key(F, Made) ->
     {Code, More} = prop_setter_function(Owner, Key),
     {Codes, Others} = type_functions(More ++ Used, Made#{F => true}),
@@ -2433,7 +2483,13 @@ words(T) ->
 -spec parts_function(shape(), Name :: erlang:string(), Wrong :: code()) -> {code(), Needs :: [term()]}.
 parts_function({named, _, _, _} = T, F, Wrong) ->
     case meaning(T) of
-        {Base, none} -> {[F, "(V) -> ", function_name(type, Base), "(V).\n"], [{type, Base}]};
+        {Base, none} when Base =:= T -> {[F, "(_) -> true.\n"], []};
+        {Base, none} ->
+            BaseName = function_name(type, Base),
+            case BaseName =:= F of
+                true -> {[F, "(_) -> true.\n"], []};
+                false -> {[F, "(V) -> ", BaseName, "(V).\n"], [{type, Base}]}
+            end;
         {Base, {P, _, _}} ->
             Check = case is_guard_safe(P) of
                 true -> ["if ", code_of(value_in(P, {var, 0, 'V'})), " -> true; true -> ", Wrong, " end"];
