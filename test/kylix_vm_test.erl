@@ -1,5 +1,5 @@
 -module(kylix_vm_test).
--export([main/1, run/0, pools_child/0, file_child/0, target_child/0, programs_child/0, machine_code_child/0, descriptor_child/0, undefined_function/3, ring_node/2, twice_of/1,
+-export([main/1, run/0, pools_child/0, file_child/0, target_child/0, programs_child/0, machine_code_child/0, descriptor_child/0, quiet_child/0, undefined_function/3, ring_node/2, twice_of/1,
          init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2,
          sup_init/1, worker_start/1]).
 
@@ -997,7 +997,10 @@ test_target() ->
     {_, 16.0, 16.0, 0} = Run("KYLIX_POOLS=8", ""),
     {_, 0.6, 0.6, 0} = Run("", " -target 1MB"),
     %% Programs started while the pages of their arguments come and go. It could wait for ever.
-    "programs ok" ++ _ = os:cmd("timeout -s KILL 60 " ++ Erl ++ " -target 1MB -pa " ++ filename:dirname(code:which(?MODULE)) ++ " -noinput -run kylix_vm_test programs_child 2>&1"),
+    ProgramsOut = os:cmd("timeout -s KILL 60 " ++ Erl ++ " -target 1MB -pa " ++ filename:dirname(code:which(?MODULE)) ++ " -noinput -run kylix_vm_test programs_child 2>&1"),
+    {match, _} = re:run(ProgramsOut, "programs ok"),
+    %% With a tiny 1MB target under paging pressure, the VM emits a one-time thrashing warning (#149).
+    {match, _} = re:run(ProgramsOut, "swapping pages.*KYLIX_TARGET"),
     [{match, _} = re:run(os:cmd(Erl ++ " -target " ++ Bad ++ " -noinput -eval 'halt().' 2>&1"), "is a size as") || Bad <- ["x", "0", "8XB", "-8"]],
     ok.
 
@@ -1437,20 +1440,11 @@ program_end(P, Out) ->
     end.
 
 %% To wait for the end of a program is no work: the VM sleeps. And each program has its own session.
+%% Measure sleep wakeups in a fresh VM so swap pages and iou-wrk threads left by memory_limit/pools do not pollute the count (#140).
 test_quiet_program() ->
-    Turns = fun() ->
-        lists:sum([begin
-            {match, [N]} = re:run(element(2, file:read_file(F)), "\nvoluntary_ctxt_switches:\\s+(\\d+)", [{capture, all_but_first, list}]),
-            list_to_integer(N)
-        end || F <- filelib:wildcard("/proc/self/task/*/status")])
-    end,
-    P = open_port({spawn, "sh -c 'sleep 1; exit 4'"}, [exit_status, binary]),
-    timer:sleep(100),
-    Before = Turns(),
-    timer:sleep(600),
-    Woke = Turns() - Before,
-    {true, Woke} = {Woke < 30, Woke},   %% the error shows the number (#140)
-    {4, <<>>} = program_end(P),
+    Erl = filename:join([code:root_dir(), "bin", "erl"]),
+    Dir = filename:dirname(code:which(?MODULE)),
+    "quiet ok\n" = os:cmd(Erl ++ " -pa " ++ Dir ++ " -noinput -run kylix_vm_test quiet_child 2>&1"),
     Session = fun(Pid) -> {ok, B} = file:read_file("/proc/" ++ Pid ++ "/stat"), lists:nth(4, string:lexemes(lists:last(binary:split(B, <<") ">>)), " ")) end,
     Q = open_port({spawn, "sleep 5"}, []),
     {os_pid, Other} = erlang:port_info(Q, os_pid),
@@ -1459,6 +1453,34 @@ test_quiet_program() ->
     true = Own =/= Session("self"),
     true = port_close(Q),
     ok.
+
+quiet_child() ->
+    Turns = fun() ->
+        maps:from_list([begin
+            Tid = filename:basename(filename:dirname(F)),
+            {ok, Status} = file:read_file(F),
+            {match, [N]} = re:run(Status, "\nvoluntary_ctxt_switches:\\s+(\\d+)", [{capture, all_but_first, list}]),
+            Name = case re:run(Status, "^Name:\\s+(\\S+)", [{capture, all_but_first, binary}]) of
+                {match, [B]} -> B;
+                nomatch -> <<"?">>
+            end,
+            {Tid, {Name, list_to_integer(N)}}
+        end || F <- filelib:wildcard("/proc/self/task/*/status")])
+    end,
+    P = open_port({spawn, "sh -c 'sleep 1; exit 4'"}, [exit_status, binary]),
+    timer:sleep(100),
+    Before = Turns(),
+    timer:sleep(600),
+    After = Turns(),
+    Deltas = [{Name, Tid, N - element(2, maps:get(Tid, Before, {Name, N}))} || {Tid, {Name, N}} <- maps:to_list(After)],
+    Woke = lists:sum([D || {_, _, D} <- Deltas]),
+    case Woke < 30 of
+        true -> ok;
+        false -> error({quiet_program_woke, Woke, lists:filter(fun({_, _, D}) -> D > 0 end, Deltas)})
+    end,
+    {4, <<>>} = program_end(P),
+    io:put_chars("quiet ok\n"),
+    halt().
 
 %% open_port({fd,In,Out}, ...): all that is written gets to a slow reader, also what is in the queue
 %% when the VM halts, and the writer waits for it. Input ends with eof, or closes the port.
