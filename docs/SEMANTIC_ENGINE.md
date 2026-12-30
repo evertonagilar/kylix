@@ -1,43 +1,80 @@
 # Kylix Semantic Engine
 
-O **Kylix Semantic Engine** (`kylix_semantic`) expõe os fatos semânticos do compilador — módulos, funções, contratos `-spec`, tipos, rotas `-route`, referências/chamadas e dependências — como um snapshot determinístico e somente leitura, reutilizável por humanos, ferramentas, IDEs e agentes de IA.
+O **Kylix Semantic Engine** expõe o conhecimento semântico do compilador — módulos, funções, contratos `-spec`, tipos, rotas `-route`, referências, dependências, diagnósticos estruturados, efeitos, contratos comportamentais e contratos de mailbox — como uma interface única, determinística e somente leitura para humanos, IDEs, CI e agentes de IA.
 
-> Épico arquitetural: [kylix#188](https://github.com/evertonagilar/kylix/issues/188) · Fase 1: [kylix#189](https://github.com/evertonagilar/kylix/issues/189)
+> Épico: [kylix#188](https://github.com/evertonagilar/kylix/issues/188)
+
+## Módulos
+
+| Fase | Issue | Módulo | Responsabilidade |
+|---|---|---|---|
+| 1 | #189 | `lib/kylix_semantic.ks` + `kylix_ks:facts/1,2` | Snapshot semântico, símbolos, tipos, rotas `-route`, grafo de referências e leitura pura de BEAM (`KSpc`/`abstract_code`/`exports`) |
+| 2 | #190 | `lib/kylix_diag.ks` | Diagnósticos estruturados com códigos `KYLIX-*` estáveis, ranges 1-based, redaction de segredos, `fixes` com SHA-256, renderização humana e JSON |
+| 3 | #191 | `lib/kylix_semantic_provider.ks` | `-behaviour(kylix_query_provider)` sobre snapshots (`modules`, `functions`, `types`, `references`, `calls`, `dependencies`, `routes`, `diagnostics`) |
+| 4 | #192 | `lib/kylix_semantic_cli.ks` | CLI `inspect`, `impact`, `explain` e `check` com saída humana e `--format=json`, travessia reversa com detecção de ciclos |
+| 5 | #193 | `lib/kylix_semantic_mcp.ks` | Servidor MCP local (JSON-RPC 2.0 sobre stdio), somente leitura, allowlist fixa de tools e sem criação arbitrária de átomos |
+| 6 | #194 | `lib/kylix_effects.ks` | Análise conservadora monotônica de efeitos em 3 eixos (`effects`, `determinism`, `totality`) com fixpoint limitado sobre o grafo |
+| 7 | #195 | `lib/kylix_contracts.ks` | Verificador de contratos relacionais `requires`/`ensures` sobre parâmetros nomeados e `Result` (contraexemplo constante, escopo, pureza) |
+| 8 | #196 | `lib/kylix_mailbox.ks` | Modelo e verificador de `pid(MsgType)` / contratos de mailbox com fronteiras explícitas `typed | untyped | unknown` |
 
 ## Princípios
 
-1. **Fonte única de verdade:** reaproveita `kylix_ks` (`scan/1`, `grammar/1`, `forms/2`, `tree/1`, `parse_route_attr/2`) e os chunks BEAM (`exports`, `KSpc`, `abstract_code`, `attributes`). Não cria segundo parser nem segunda álgebra de tipos.
-2. **Incerteza explícita:** distingue origem (`authored`, `generated`, `imported`, `external`) e certeza (`declared`, `resolved`, `unknown`). Chamadas dinâmicas (`apply/2,3`, `M:Var(...)`, `Var:F(...)`) e dependências BEAM sem `KSpc`/`abstract_code` são reportadas como `unknown`.
-3. **Somente leitura e seguro:** não executa código do projeto, não chama `M:module_info/1`, não abre rede e ignora `.env`, `.pem`, `.key`, `.db`, `build/`, `_build/`, `node_modules/`, `deps/` e symlinks que apontem para fora da raiz.
-4. **Determinístico:** `snapshot_id` é um SHA-256 derivado de `schema_version`, versão do compilador, `KYLIX_TARGET` e hashes dos arquivos indexados.
+1. **Fonte única de verdade:** reaproveita `kylix_ks` e chunks BEAM (`exports`, `KSpc`, `abstract_code`, `attributes`). Não cria segundo parser nem segunda álgebra de tipos.
+2. **Incerteza explícita:** distingue `declared`, `proven`, `inferred`, `resolved` e `unknown`. Chamadas dinâmicas (`apply/2,3`, `Var:F`, `M:Var`) e BEAMs sem metadados nunca são tratados como provados.
+3. **Somente leitura e seguro:** não executa código do projeto, não chama `M:module_info/1`, não abre rede, ignora `.env`, `.pem`, `.key`, `.db`, `build/`, `_build/`, `node_modules/`, `deps/` e symlinks fora da raiz.
+4. **Sem nova sintaxe definitiva nas Fases 6–8:** a análise e as APIs (`kylix_effects`, `kylix_contracts`, `kylix_mailbox`) estão prontas e testadas; as diretivas `-effect`, `requires`/`ensures` e `-mailbox`/`pid(T)` permanecem como proposta aguardando revisão/aprovação do mantenedor antes de alterar a gramática `.ks`.
 
-## API (`lib/kylix_semantic.ks`)
+## Exemplos de uso
 
+### Snapshot semântico (#189)
 ```erlang
 {ok, Snap} = kylix_semantic:project("."),
-{ok, Mod}  = kylix_semantic:module(Snap, knote_web),
 {ok, Fn}   = kylix_semantic:function(Snap, {knote_web, get_note, 1}),
 {ok, Refs} = kylix_semantic:references(Snap, {knote_web, get_note, 1}),
-Routes     = kylix_semantic:routes(Snap),
-Summary    = kylix_semantic:to_map(Snap).
+Routes     = kylix_semantic:routes(Snap).
 ```
 
-### Opções de `kylix_semantic:project/2`
-
-| Opção | Padrão | Descrição |
-|---|---|---|
-| `beam_paths` | `[]` | Pastas ou arquivos `.beam` externos a inspecionar via `beam_lib:chunks/3` |
-| `include_tests` | `true` | Inclui arquivos sob `test/` |
-| `include_deps` | `false` | Descobre `.beam` em `build/deps` e `deps/` |
-
-### Extração de fatos no compilador (`lib/kylix_ks.ks`)
-
+### Diagnósticos estruturados (#190)
 ```erlang
-{ok, Facts} = kylix_ks:facts("src/meu_modulo.ks").
-{ok, Facts} = kylix_ks:facts_string(Source, "meu_modulo.ks", #{}).
+Diag  = kylix_diag:from_ks_error({12, 4, "function foo/1 must have a -spec"}, "src/foo.ks"),
+Human = kylix_diag:render_human(Diag),
+Json  = kylix_diag:to_json(Diag).
 ```
 
-Quando um arquivo `.ks` contém erro de sintaxe ou função sem `-spec`, `facts/1,2` preserva os fatos coletados e registra os problemas em `errors` com `completeness => partial` (o compilador normal continua rejeitando falta de `-spec` conforme `#165`).
+### Query Provider (#191)
+```erlang
+Desc = kylix_semantic_provider:source(Snap, routes),
+GetRoutes = kylix_semantic_provider:query(Snap, routes, #{method => get}).
+```
+
+### CLI (#192)
+```erlang
+{0, Json} = kylix_semantic_cli:run(["inspect", "s_api:create/1", ".", "--format=json"]).
+{0, Json} = kylix_semantic_cli:run(["impact", "s_util:trim/1", ".", "--format=json"]).
+{0, Json} = kylix_semantic_cli:run(["explain", "s_api:create/1", ".", "--format=json"]).
+{0, Json} = kylix_semantic_cli:run(["check", ".", "--format=json"]).
+```
+
+### MCP local somente leitura (#193)
+```erlang
+%% Via stdio (JSON-RPC 2.0):
+kylix_semantic_mcp:serve("/caminho/autorizado/do/projeto").
+```
+Tools expostas: `semantic_project`, `semantic_inspect`, `semantic_impact`, `semantic_explain`, `semantic_diagnostics`, `semantic_references`, `semantic_check`.
+
+### Efeitos (#194), Contratos (#195) e Mailbox (#196)
+```erlang
+{ok, Eff} = kylix_effects:function_effects(Snap, {s_api, create, 1}),
+{error, _} = kylix_effects:check_declared(Snap, {s_api, create, 1}, pure).
+
+C = kylix_contracts:new({event, make_interval, 2}, ['Start', 'Finish'],
+    [{op, '<', {var, 'Start'}, {var, 'Finish'}}],
+    [{op, '===', {field, {var, 'Result'}, start}, {var, 'Start'}}]),
+{error, _} = kylix_contracts:check_call(C, #{'Start' => 20, 'Finish' => 10}).
+
+Mbox = kylix_mailbox:register({counter, loop, 1}, {union, [{lit, increment}, {tuple, [{lit, add}, integer]}]}, typed),
+{error, _} = kylix_mailbox:check_send(Mbox, {add, <<"10">>}, false).
+```
 
 ## Testes
 
@@ -45,17 +82,4 @@ Quando um arquivo `.ks` contém erro de sintaxe ou função sem `-spec`, `facts/
 make test-semantic
 ```
 
-Executa `test/kylix_semantic_test.ks` cobrindo:
-- fixtures `.ks`, `.erl` e `.beam` sem `KSpc`/`debug_info`;
-- rotas `-route`, chamadas locais, remotas, `fun M:F/A` e `apply` dinâmico (`unknown`);
-- determinismo e invalidação de `snapshot_id`;
-- análise parcial com `-spec` ausente;
-- colisão de módulos homônimos e raiz inválida;
-- indexação real read-only de `knote` e `klink` (quando presentes em `test/projects/`).
-
-## Limitações da Fase 1 (`#189`)
-
-- Inferência de tipos refinados/fluxo completo e efeitos colaterais serão conectados nas fases `#194`–`#196`.
-- Diagnósticos estruturados com códigos estáveis e sugestões verificáveis entram na `#190`.
-- `Project.functions`/`Query Provider` entram na `#191`; CLI (`inspect`/`impact`/`explain`/`check`) na `#192`; MCP local na `#193`.
-- A extração inicial de `calls` percorre o corpo da função após `->` a partir da árvore de tokens do `kylix_ks`; chamadas indiretas por variáveis ou `fun` passadas como argumento são marcadas como `unknown` ou não expandidas.
+Executa `test/kylix_semantic_test.ks` e `test/kylix_semantic_suite_test.ks`, validando fixtures sintéticas e projetos reais (`knote`, `klink`).
