@@ -38,7 +38,7 @@ RUN set -e; cd /usr/local/lib/erlang; T=/kylix/build/otp; \
 # compile_file/2 only makes code: that they are right is checked by the official compiler.
 COPY lib/ libs/
 RUN set -e; L=otp/lib/kylix-1.0.5; mkdir -p $L/ebin $L/src; cp libs/*.ks erl/kylix_ks.erl $L/src; cp libs/kylix.app $L/ebin; \
-    for m in kylix_ks kylix_string kylix_grammar kylix_template kylix_jinja kylix_jinja_run kylix_jinja_filters kylix_request kylix_response kylix_flash kylix_reconcile kylix_plan kylix_events kylix_stream kylix_flow kylix_http2 kylix_protobuf kylix_grpc kylix_rpc kylix_dns kylix_service kylix_hosts kylix_cert kylix_vfs kylix_new kylix_build kylix_query_provider kylix_yaml kylix_json kylix_csv kylix_http_query kylix_k8s_query kylix_db kylix_native_deps kylix_env kylix_config; do erl -pa stage2 -pa $L/ebin -noshell -eval " \
+    for m in kylix_ks kylix_string kylix_grammar kylix_template kylix_jinja kylix_jinja_run kylix_jinja_filters kylix_request kylix_response kylix_flash kylix_reconcile kylix_plan kylix_events kylix_stream kylix_flow kylix_http2 kylix_protobuf kylix_grpc kylix_rpc kylix_dns kylix_service kylix_hosts kylix_cert kylix_vfs kylix_new kylix_build kylix_query_provider kylix_yaml kylix_json kylix_csv kylix_http_query kylix_k8s_query kylix_native_deps kylix_db_port kylix_db kylix_env kylix_config; do erl -pa stage2 -pa $L/ebin -noshell -eval " \
       Ks = \"$L/src/$m.ks\", Erl = \"$L/src/$m.erl\", \
       filelib:is_regular(Erl) orelse case kylix_ks:file(Ks) of \
         {ok, Text} -> ok = file:write_file(Erl, Text); \
@@ -61,9 +61,17 @@ ADD --checksum=sha256:19850dec5188e6deeca4d9eb024485b4d363e4a46d60c2f61e1b6966e6
 RUN gcc -O2 -D_GNU_SOURCE -DUNIX -D_REENTRANT -DHAVE_STRUCT_SOCKADDR_IN6_SIN6_ADDR -I/ei/include \
     -o /odbcserver /src/odbcserver.c -L/ei/lib -lei -lodbc -lpthread
 
+# External native SQLx SQLite helper (outside VM, bundled only for apps that import kylix_db, #166).
+FROM rust:1-slim-bookworm AS db-helper
+WORKDIR /helper
+COPY native/kylix-db-helper/Cargo.toml ./
+COPY native/kylix-db-helper/src/ src/
+RUN cargo build --release && cp target/release/kylix-db-helper /kylix-db-helper
+
 FROM scratch AS otp-runtime
 COPY --from=otp-tree /kylix/build/otp/ /
 COPY --from=odbc /odbcserver /lib/odbc-2.17.3/priv/bin/odbcserver
+COPY --from=db-helper /kylix-db-helper /lib/kylix-1.0.5/priv/bin/kylix-db-helper
 
 # The pieces of machine code of the JIT: a module of the VM that rustc compiles apart, for boot/kylix_stencils.erl to take
 # them out of the object file. They use a calling convention that rustc has only with RUSTC_BOOTSTRAP. It has to be the same rustc as below: both see the same structures.

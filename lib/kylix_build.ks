@@ -311,7 +311,7 @@ db_driver_manifest(Called, Files, ProgDir) ->
     case lists:member(kylix_db, Called) of
         false -> [];
         true ->
-            case kylix_native_deps:analyze_project(Files, #{}) of
+            Manifest = case kylix_native_deps:analyze_project(Files, #{}) of
                 {ok, Findings} ->
                     case kylix_native_deps:resolve(Findings, #{}) of
                         {ok, #{drivers := Drivers}} when Drivers !== [] ->
@@ -320,7 +320,13 @@ db_driver_manifest(Called, Files, ProgDir) ->
                         _ -> []
                     end;
                 _ -> []
-            end
+            end,
+            Helper = case kylix_db_port:helper_path() of
+                {ok, ExePath} ->
+                    [{~f"lib/kylix-1.0.5/priv/bin/kylix-db-helper", read(ExePath)}];
+                error -> []
+            end,
+            Manifest ++ Helper
     end.
 
 %% Pack src/main/resources/** into lib/<ProgDir>/priv/** (preserving placeholders in application.yaml).
@@ -615,8 +621,10 @@ application_files(A) ->
     Ebin = filename:dirname(File),
     Dir = filename:dirname(filename:absname(Ebin)),
     Name = ~f"lib/{{filename:basename(Dir)}}",
-    %% The programs of os_mon are the virtual machine.
-    Priv = [F || A !== os_mon, F <- filelib:wildcard(binary_to_list("priv/**"), unicode:characters_to_list(Dir)), filelib:is_regular(filename:join(Dir, F))],
+    %% The programs of os_mon are the virtual machine; kylix-db-helper is only bundled when kylix_db is called.
+    Priv = [F || A !== os_mon, F <- filelib:wildcard(binary_to_list("priv/**"), unicode:characters_to_list(Dir)),
+        filelib:is_regular(filename:join(Dir, F)),
+        not (A === kylix andalso filename:basename(F) === ~s"kylix-db-helper")],
     [{~f"{{Name}}/ebin/{{filename:basename(File)}}", read(File)}]
         ++ [{~f"{{Name}}/ebin/{{F}}", strip(read(filename:join(Ebin, F)))} || F <- filelib:wildcard(binary_to_list("*.beam"), unicode:characters_to_list(Ebin))]
         ++ [{~f"{{Name}}/{{F}}", read(filename:join(Dir, F))} || F <- Priv].

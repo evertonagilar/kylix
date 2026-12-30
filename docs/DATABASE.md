@@ -50,12 +50,20 @@ Rows = lazy from P in kylix_db:table(Conn, "pods")
 end).
 ```
 
-Exceções dentro da função disparam `ROLLBACK` automático e devolvem `{error, {tx_rolled_back, Class, Reason}}`.
+Exceções ou retornos `{error, Reason}` dentro da função disparam `ROLLBACK` automático e devolvem `{error, {tx_rolled_back, Class, Reason}}`.
 
-## 4. Testes
+## 4. Driver nativo SQLite via SQLx (`kylix-db-helper`)
+
+O backend nativo SQLite é fornecido pelo binário auxiliar externo `native/kylix-db-helper` (~1,7 MB, SQLx + SQLite bundled, compilado fora da VM preservando zero crates em `vm/`), integrado via Erlang Port binário (`lib/kylix_db_port.ks`):
+
+- **Zero configuração para SQLite:** `kylix_db:connect("sqlite::memory:")` e `kylix_db:connect("sqlite:///caminho/app.db")` selecionam `kylix_db_port` automaticamente.
+- **`sqlite::memory:` persistente na sessão:** mantém uma única conexão persistente na vida do processo worker, permitindo que todas as requisições HTTP (ex: KNote) compartilhem o mesmo banco em memória.
+- **Empacotamento condicional no `kylix build`:** `kylix-db-helper` e o manifesto `priv/kylix_db_drivers.term` só são embutidos no executável quando a aplicação importa `kylix_db`. Aplicações sem banco permanecem leves.
+- **Streaming incremental:** `open_cursor` / `fetch_cursor` / `close_cursor` com `cursor_id` opaco e fechamento imediato em `eof` ou `limit`/`take` antecipado.
+
+## 5. Testes
 
 ```bash
-make test-db
+make test-db       # 8 suítes do provider/dialeto SQL (VM Kylix + Erlang/OTP oficial)
+make test-sqlite   # 3 suítes de integração real contra SQLite (:memory:, arquivo persistente e executável standalone em diretório vazio)
 ```
-
-Executa as 8 suítes em `test/kylix_db_test.ks` na VM Kylix e no Erlang/OTP oficial.

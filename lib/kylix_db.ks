@@ -9,10 +9,10 @@
 -behaviour(kylix_stream).
 
 -export([
-    connect/1, connect/2, redact_conn/1,
+    connect/1, connect/2, close_conn/1, redact_conn/1,
     table/2, table/3,
     compile_sql/3, quote_ident/2, validate_ident/1,
-    query_sql/3, transaction/2,
+    query_sql/3, exec_sql/3, transaction/2,
     %% kylix_query_provider callbacks
     describe/2, capabilities/1, plan/3, execute/3,
     %% kylix_stream callbacks
@@ -67,7 +67,11 @@ connect(Url, Opts) when is_map(Opts) ->
                 policy => Opts?.policy ?? #{}
             },
             WithAdapter = case Opts?.adapter ?? none of
-                none -> Base;
+                none ->
+                    case Driver === sqlite andalso kylix_db_port:is_available() of
+                        true -> Base#{adapter => kylix_db_port};
+                        false -> Base
+                    end;
                 Ad -> Base#{adapter => Ad}
             end,
             Final0 = case Opts?.state ?? none of
@@ -97,6 +101,18 @@ embedded_drivers() ->
                 _ -> maps:keys(kylix_native_deps:known_drivers())
             end;
         [] -> maps:keys(kylix_native_deps:known_drivers())
+    end.
+
+-spec close_conn(conn()) -> ok | {error, term()}.
+close_conn(Conn) when is_map(Conn) ->
+    case Conn?.adapter ?? none of
+        none -> ok;
+        _ ->
+            case invoke_adapter_opt(Conn, close_connection, #{}) of
+                ok -> ok;
+                {error, unsupported_op} -> ok;
+                {error, _} = Err -> Err
+            end
     end.
 
 -spec redact_conn(conn()) -> map().
@@ -354,6 +370,14 @@ query_sql(Conn, Sql, Params) when is_map(Conn), is_list(Params) ->
     case SqlBin of
         <<>> -> {error, empty_sql};
         _ -> invoke_adapter(Conn, query, {SqlBin, Params})
+    end.
+
+-spec exec_sql(conn(), binary() | charlist(), [term()]) -> {ok, map()} | {error, term()}.
+exec_sql(Conn, Sql, Params) when is_map(Conn), is_list(Params) ->
+    SqlBin = string:trim(to_bin(Sql)),
+    case SqlBin of
+        <<>> -> {error, empty_sql};
+        _ -> invoke_adapter(Conn, exec, {SqlBin, Params})
     end.
 
 -spec transaction(conn(), fun((conn()) -> term())) -> {ok, term()} | {error, term()}.

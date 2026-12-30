@@ -10,6 +10,8 @@
 !shim/compile.erl
 !vm/
 !vm/*.rs
+!native/kylix-db-helper/Cargo.toml
+!native/kylix-db-helper/src/**
 !test/projects/erlangms/ems-bus/rebar.config
 !test/projects/erlangms/ems-bus/rebar.lock
 !test/projects/erlangms/ems-bus/src/**

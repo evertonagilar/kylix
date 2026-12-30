@@ -1,0 +1,229 @@
+%% Native Erlang Port adapter for Kylix DB (SQLx SQLite helper, RFC #166).
+%%
+%% Speaks framed 4-byte big-endian JSON ({packet, 4}) to `kylix-db-helper`.
+%% Automatically locates the helper via `code:priv_dir(kylix)/bin/kylix-db-helper`
+%% (extracting atomically from /@kylix VFS to a 0700 temp executable when bundled).
+%% Never blocks unrelated Kylix processes: only the caller waiting on Port I/O suspends.
+-module(kylix_db_port).
+
+-export([
+    helper_path/0,
+    is_available/0,
+    db_exec/3
+]).
+
+-define(DEFAULT_TIMEOUT, 30000).
+
+-spec is_available() -> boolean().
+is_available() ->
+    case helper_path() of
+        {ok, _} -> true;
+        error -> false
+    end.
+
+-spec helper_path() -> {ok, charlist()} | error.
+helper_path() ->
+    case os:getenv(~s"KYLIX_DB_HELPER") of
+        EnvPath when is_list(EnvPath), EnvPath =/= [] ->
+            case filelib:is_regular(EnvPath) of
+                true -> {ok, EnvPath};
+                false -> error
+            end;
+        _ ->
+            PrivDir = case code:priv_dir(kylix) of
+                {error, _} -> filename:join([code:root_dir(), ~s"lib", ~s"kylix-1.0.5", ~s"priv"]);
+                D -> D
+            end,
+            Cand = filename:join([PrivDir, ~s"bin", ~s"kylix-db-helper"]),
+            case filelib:is_regular(Cand) of
+                true -> materialize_executable(Cand);
+                false ->
+                    %% Fallback to build/kylix-db-helper during local repo tests
+                    Local = filename:join([code:root_dir(), ~s"..", ~s"kylix-db-helper"]),
+                    case filelib:is_regular(Local) of
+                        true -> {ok, Local};
+                        false -> error
+                    end
+            end
+    end.
+
+%% If Path lives inside the virtual /@kylix filesystem, extract once atomically to /tmp with 0700.
+-spec materialize_executable(charlist()) -> {ok, charlist()} | error.
+materialize_executable(Path) ->
+    case lists:prefix(~s"/@kylix", Path) of
+        false -> {ok, Path};
+        true ->
+            case file:read_file(Path) of
+                {ok, Bin} ->
+                    Tag = integer_to_list(byte_size(Bin)) ++ ~s"-" ++ integer_to_list(erlang:phash2(Bin, 1 bsl 32)),
+                    TmpDir = case os:getenv(~s"TMPDIR") of
+                        L when is_list(L), L =/= [] -> L;
+                        _ -> ~s"/tmp"
+                    end,
+                    Dest = filename:join(TmpDir, ~s"kylix-db-helper-" ++ Tag),
+                    case filelib:is_regular(Dest) of
+                        true -> {ok, Dest};
+                        false ->
+                            Stage = Dest ++ ~s"." ++ integer_to_list(erlang:unique_integer([positive])),
+                            case file:write_file(Stage, Bin) of
+                                ok ->
+                                    ok = file:change_mode(Stage, 8#700),
+                                    case file:rename(Stage, Dest) of
+                                        ok -> {ok, Dest};
+                                        {error, _} ->
+                                            _ = file:delete(Stage),
+                                            case filelib:is_regular(Dest) of
+                                                true -> {ok, Dest};
+                                                false -> error
+                                            end
+                                    end;
+                                {error, _} -> error
+                            end
+                    end;
+                {error, _} -> error
+            end
+    end.
+
+%% Adapter entrypoint called by kylix_db.
+-spec db_exec(map(), atom(), term()) -> term().
+db_exec(_Conn, open_connection, #{url := Url}) ->
+    case helper_path() of
+        error -> {error, {helper_not_found, <<"kylix-db-helper">>}};
+        {ok, Exe} ->
+            Parent = self(),
+            Pid = spawn(fun() ->
+                Port = open_port({spawn_executable, Exe}, [{packet, 4}, binary, use_stdio, exit_status]),
+                Parent ! {port_ready, self(), Port},
+                worker_loop(Port, undefined)
+            end),
+            receive
+                {port_ready, Pid, _Port} ->
+                    case rpc_call(Pid, #{<<"op">> => <<"open">>, <<"url">> => Url}) of
+                        {ok, #{<<"conn_id">> := ConnId}} ->
+                            {ok, #{worker => Pid, conn_id => ConnId}};
+                        {error, _} = Err ->
+                            Pid ! stop,
+                            Err
+                    end
+            after 10000 ->
+                exit(Pid, kill),
+                {error, helper_start_timeout}
+            end
+    end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, close_connection, _Payload) ->
+    Res = rpc_call(Pid, #{<<"op">> => <<"close">>, <<"conn_id">> => ConnId}),
+    Pid ! stop,
+    case Res of
+        {ok, _} -> ok;
+        {error, _} = Err -> Err
+    end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, query, {Sql, Params}) ->
+    case rpc_call(Pid, #{<<"op">> => <<"query">>, <<"conn_id">> => ConnId, <<"sql">> => Sql, <<"params">> => encode_params(Params)}) of
+        {ok, #{<<"rows">> := Rows}} -> {ok, Rows};
+        {error, _} = Err -> Err
+    end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, exec, {Sql, Params}) ->
+    case rpc_call(Pid, #{<<"op">> => <<"exec">>, <<"conn_id">> => ConnId, <<"sql">> => Sql, <<"params">> => encode_params(Params)}) of
+        {ok, Resp} ->
+            {ok, #{
+                rows_affected => maps:get(<<"rows_affected">>, Resp, 0),
+                last_insert_rowid => maps:get(<<"last_insert_rowid">>, Resp, 0)
+            }};
+        {error, _} = Err -> Err
+    end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId} = St}, begin_tx, _Payload) ->
+    case rpc_call(Pid, #{<<"op">> => <<"begin_tx">>, <<"conn_id">> => ConnId}) of
+        {ok, _} -> {ok, St};
+        {error, _} = Err -> Err
+    end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, commit, _Payload) ->
+    case rpc_call(Pid, #{<<"op">> => <<"commit">>, <<"conn_id">> => ConnId}) of
+        {ok, _} -> ok;
+        {error, _} = Err -> Err
+    end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, rollback, _Payload) ->
+    case rpc_call(Pid, #{<<"op">> => <<"rollback">>, <<"conn_id">> => ConnId}) of
+        {ok, _} -> ok;
+        {error, _} = Err -> Err
+    end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, open_cursor, #{sql := Sql, params := Params, batch_size := BS}) ->
+    case rpc_call(Pid, #{<<"op">> => <<"open_cursor">>, <<"conn_id">> => ConnId, <<"sql">> => Sql, <<"params">> => encode_params(Params), <<"batch_size">> => BS}) of
+        {ok, #{<<"cursor_id">> := Cid}} -> {ok, Cid};
+        {error, _} = Err -> Err
+    end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, fetch_cursor, #{cursor_id := Cid, batch_size := BS}) ->
+    case rpc_call(Pid, #{<<"op">> => <<"fetch_cursor">>, <<"conn_id">> => ConnId, <<"cursor_id">> => Cid, <<"batch_size">> => BS}) of
+        {ok, #{<<"rows">> := Rows, <<"eof">> := Eof}} -> {ok, Rows, Eof};
+        {error, _} = Err -> Err
+    end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, close_cursor, #{cursor_id := Cid}) ->
+    case rpc_call(Pid, #{<<"op">> => <<"close_cursor">>, <<"conn_id">> => ConnId, <<"cursor_id">> => Cid}) of
+        {ok, _} -> ok;
+        {error, _} = Err -> Err
+    end;
+db_exec(_Conn, close_cursor, _) ->
+    ok;
+db_exec(_Conn, Op, _Payload) ->
+    {error, {unsupported_op, Op}}.
+
+%% --- Port worker process (serializes requests per connection, non-blocking to other processes) ---
+
+-spec rpc_call(pid(), map()) -> {ok, map()} | {error, term()}.
+rpc_call(Pid, ReqMap) ->
+    Ref = monitor(process, Pid),
+    Pid ! {call, self(), Ref, ReqMap},
+    receive
+        {reply, Ref, Resp} ->
+            demonitor(Ref, [flush]),
+            Resp;
+        {'DOWN', Ref, process, Pid, Reason} ->
+            {error, {helper_down, Reason}}
+    after ?DEFAULT_TIMEOUT ->
+        demonitor(Ref, [flush]),
+        {error, helper_timeout}
+    end.
+
+-spec worker_loop(port(), term()) -> ok.
+worker_loop(Port, _State) ->
+    receive
+        stop ->
+            try port_close(Port) catch _:_ -> ok end,
+            ok;
+        {call, From, Ref, ReqMap} ->
+            Payload = iolist_to_binary(json:encode(ReqMap)),
+            true = port_command(Port, Payload),
+            Resp = receive
+                {Port, {data, Bin}} ->
+                    try json:decode(Bin) of
+                        #{<<"ok">> := true} = Map -> {ok, Map};
+                        #{<<"ok">> := false, <<"error">> := Msg} -> {error, {db_error, Msg}};
+                        Other -> {error, {unexpected_helper_reply, Other}}
+                    catch _:_ -> {error, invalid_helper_json}
+                    end;
+                {Port, {exit_status, Code}} ->
+                    {error, {helper_exited, Code}}
+            after ?DEFAULT_TIMEOUT ->
+                {error, helper_timeout}
+            end,
+            From ! {reply, Ref, Resp},
+            case Resp of
+                {error, {helper_exited, _}} -> ok;
+                _ -> worker_loop(Port, _State)
+            end;
+        {Port, {exit_status, _Code}} ->
+            ok
+    end.
+
+-spec encode_params([term()]) -> [term()].
+encode_params(Params) ->
+    [encode_param(P) || P <- Params].
+
+-spec encode_param(term()) -> term().
+encode_param(undefined) -> null;
+encode_param(null) -> null;
+encode_param(B) when is_boolean(B) -> B;
+encode_param(N) when is_integer(N); is_float(N) -> N;
+encode_param(B) when is_binary(B) -> B;
+encode_param(A) when is_atom(A) -> atom_to_binary(A, utf8);
+encode_param(L) when is_list(L) -> unicode:characters_to_binary(L);
+encode_param(Other) -> unicode:characters_to_binary(io_lib:format("~tp", [Other])).

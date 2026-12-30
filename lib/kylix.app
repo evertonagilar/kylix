@@ -1,7 +1,7 @@
 {application, kylix, [
     {description, "Libraries of Kylix: grammars, templates, web applications and executables"},
     {vsn, "1.0.5"},
-    {modules, [kylix_grammar, kylix_template, kylix_jinja, kylix_jinja_run, kylix_jinja_filters, kylix_flash, kylix_request, kylix_response, kylix_reconcile, kylix_plan, kylix_events, kylix_stream, kylix_flow, kylix_http2, kylix_protobuf, kylix_grpc, kylix_rpc, kylix_dns, kylix_service, kylix_hosts, kylix_cert, kylix_ks, kylix_string, kylix_vfs, kylix_new, kylix_build, kylix_query_provider, kylix_yaml, kylix_json, kylix_csv, kylix_http_query, kylix_k8s_query, kylix_db, kylix_native_deps, kylix_env, kylix_config]},
+    {modules, [kylix_grammar, kylix_template, kylix_jinja, kylix_jinja_run, kylix_jinja_filters, kylix_flash, kylix_request, kylix_response, kylix_reconcile, kylix_plan, kylix_events, kylix_stream, kylix_flow, kylix_http2, kylix_protobuf, kylix_grpc, kylix_rpc, kylix_dns, kylix_service, kylix_hosts, kylix_cert, kylix_ks, kylix_string, kylix_vfs, kylix_new, kylix_build, kylix_query_provider, kylix_yaml, kylix_json, kylix_csv, kylix_http_query, kylix_k8s_query, kylix_db_port, kylix_db, kylix_native_deps, kylix_env, kylix_config]},
     {registered, []},
     {applications, [kernel, stdlib, compiler]},
     %% Only for kylix_grammar:load and kylix_template:load. See uses_compiler in kylix_build.
