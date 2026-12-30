@@ -73,6 +73,8 @@ Para fontes paginadas ou contínuas, implemente `-behaviour(kylix_stream)` (`ope
 |---|---|---|
 | `kylix_yaml` | `decode/1,2`, `decode_all/1,2`, `read/1,2`, `read_all/1,2`, `file/1,2`, `files/1,2`, `expand_glob/2` | Chaves binárias UTF-8 (zero criação de átomos), rejeita chaves duplicadas e tags `!`/`!!`, limites `max_bytes` (16 MiB), `max_docs` (10.000), `max_depth` (64), `max_files` (10.000), glob `**` determinístico sem shell e com proteção contra ciclos de symlink. Opção `provenance => true` anexa `path` e `index` sem sobrescrever campos do documento. |
 | `kylix_json` | `decode/1`, `encode/1`, `read/1`, `read_docs/1,2`, `file/1,2`, `files/1,2` | Mantém o módulo `json` do OTP intacto; aplica `max_bytes`, glob `**` determinístico e opção `provenance => true`. |
+| `kylix_csv` | `decode/1,2`, `read/1,2`, `file/1,2`, `files/1,2` | Parser RFC 4180 com suporte a BOM UTF-8, aspas/escapes `""`, quebras de linha em campos, delimitador configurável, `parse_numbers => true \| false` (padrão `false`), chaves binárias UTF-8, `max_bytes`/`max_rows`/`max_files`, glob `**` e `provenance => true`. |
+| `kylix_http_query` | `json/1,2`, `get_json/1,2`, `next_link/1`, `redact_url/1`, `redact_headers/1` | Provider remoto (`remote => true`) sobre `inets`/`httpc` + `ssl` sem dependências externas; exige status `2xx`, suporta `items_path` (ex.: `<<"items">>` para envelopes Kubernetes/REST), paginação `Link: rel="next"` ou callback `next_page`, limites `timeout`/`max_bytes`/`max_pages`, rejeição com `allow_local => false` e redação de URL/headers sensíveis. |
 
 ## 4. `explain/3` (sem execução)
 

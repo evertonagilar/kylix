@@ -21,9 +21,9 @@ NamesById = #{from U in Users select U.name by U.id}.
 
 Cláusulas suportadas: `from`, `join` / `inner join` / `left join` / `right join` / `full join` / `cross join`, `on`, `let`, `where`, `groupby ... into`, `having`, `orderby ... asc/desc`, `offset`, `limit`, `select [distinct]`, `by`, `exists` / `not exists`, `union [all]`, `intersect [all]`, `except [all]`.
 
-## 2. Consultas sobre arquivos YAML e JSON
+## 2. Consultas sobre arquivos YAML, JSON, CSV e HTTP REST
 
-Os módulos [`kylix_yaml`](../lib/kylix_yaml.ks) e [`kylix_json`](../lib/kylix_json.ks) implementam o contrato [`kylix_query_provider`](QUERY_PROVIDERS.md). A inferência de tipos propaga automaticamente o tipo `json` para as linhas, ativando acesso estático a chaves binárias UTF-8 (`#152`):
+Os módulos [`kylix_yaml`](../lib/kylix_yaml.ks), [`kylix_json`](../lib/kylix_json.ks), [`kylix_csv`](../lib/kylix_csv.ks) e [`kylix_http_query`](../lib/kylix_http_query.ks) implementam o contrato [`kylix_query_provider`](QUERY_PROVIDERS.md). A inferência de tipos propaga automaticamente o tipo `json` para as linhas, ativando acesso estático a chaves binárias UTF-8 (`#152`):
 
 ```erlang
 %% A. Todos os Deployments em YAML multi-documento

@@ -31,7 +31,9 @@ run() ->
             {lazy_yaml_query, fun() -> test_lazy_yaml_query(Tmp) end},
             {provenance_metadata, fun() -> test_provenance_metadata(Tmp) end},
             {eager_error_not_empty, fun test_eager_error_not_empty/0},
-            {native_queries_unchanged, fun test_native_queries_unchanged/0}
+            {native_queries_unchanged, fun test_native_queries_unchanged/0},
+            {csv_provider_and_bounds, fun() -> test_csv_provider_and_bounds(Tmp) end},
+            {http_json_provider_paginated, fun test_http_json_provider_paginated/0}
         ],
         lists:foreach(fun({Name, Fn}) ->
             Fn(),
@@ -439,6 +441,124 @@ test_native_queries_unchanged() ->
     M = #{from X in [1, 2] select X * 10 by X},
     #{1 := 10, 2 := 20} = M,
     ok.
+
+%% --- CSV provider (#181 Stage E) ---
+
+test_csv_provider_and_bounds(Tmp) ->
+    Csv = <<16#EF, 16#BB, 16#BF,
+            "name,namespace,replicas,note\r\n"
+            "pessoa-api,pessoa-api,3,\"line1\nline2, \"\"quoted\"\"\"\r\n"
+            "discente-api,discente-api,2,ok\r\n"
+            "publico,,1,plain\r\n">>,
+    Path = write_fixture(Tmp, "csv/pods.csv", Csv),
+    %% String preservation (parse_numbers => false by default) + #152 binary-key dot access
+    Rows = [from R in kylix_csv:file(Path) where R.replicas === "3" select R],
+    [#{<<"name">> := "pessoa-api", <<"replicas">> := "3", <<"note">> := "line1\nline2, \"quoted\""}] = Rows,
+    %% Numeric coercion option + lazy stream
+    NumRows = [from R in kylix_csv:file(Path, #{parse_numbers => true})
+               where R.replicas >= 2
+               orderby R.name
+               select #{name => R.name, replicas => R.replicas}],
+    [#{name := "discente-api", replicas := 2}, #{name := "pessoa-api", replicas := 3}] = NumRows,
+    Lazy = lazy from R in kylix_csv:file(Path, #{parse_numbers => true})
+           where R.replicas >= 2
+           limit 1
+           select R.name,
+    {ok, ["pessoa-api"]} = kylix_stream:to_list(Lazy),
+    %% Provenance wrapper without overwriting fields
+    [P1 | _] = [from E in kylix_csv:file(Path, #{provenance => true}) select E],
+    1 = maps:get(index, P1),
+    #{"name" := "pessoa-api"} = maps:get(row, P1),
+    %% No atom creation from CSV headers
+    UniqueHdr = ~f"kylix_csv_hdr_{{os:getpid()}}_{{erlang:unique_integer([positive])}}",
+    {ok, [#{UniqueHdr := "v"}]} = kylix_csv:decode(~f"{{UniqueHdr}}\nv\n"),
+    badarg = try binary_to_existing_atom(UniqueHdr) catch error:E -> E end,
+    %% Bounds & malformed quotes
+    {error, {csv_limit, max_bytes, 5}} = kylix_csv:decode("a,b\n1,2\n", #{max_bytes => 5}),
+    {error, {csv_limit, max_rows, 2}} = kylix_csv:decode("a\n1\n2\n3\n", #{max_rows => 2}),
+    {error, {csv, 1, _}} = kylix_csv:decode("\"unterminated"),
+    ok.
+
+%% --- HTTP JSON provider (#181 Stage E, local loopback server) ---
+
+test_http_json_provider_paginated() ->
+    {ok, LSock} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}, {ip, {127, 0, 0, 1}}]),
+    {ok, Port} = inet:port(LSock),
+    Base = ~f"http://127.0.0.1:{{Port}}",
+    Server = spawn_link(fun() -> fake_http_loop(LSock, Base) end),
+    try
+        %% Paginated endpoint using Link: rel="next" and items_path => <<"items">>
+        Src = kylix_http_query:json(~f"{{Base}}/page1", #{items_path => <<"items">>}),
+        Active = [from R in Src where R.active === true orderby R.name select R.name],
+        ["api", "web"] = Active,
+        %% Non-2xx fails explicitly, never returning []
+        ErrSrc = kylix_http_query:json(~f"{{Base}}/fail"),
+        {query_error, {http_status, 503, _}} =
+            try [from R in ErrSrc select R] catch error:E1 -> E1 end,
+        %% Direct get_json returns explicit http_status
+        {error, {http_status, 503, _}} = kylix_http_query:get_json(~f"{{Base}}/fail"),
+        %% Remote policy rejection when allow_local => false
+        Strict = kylix_http_query:json(~f"{{Base}}/page1", #{policy => #{allow_local => false}}),
+        {error, {unsupported_plan, kylix_http_query, residual_on_remote, _}} =
+            kylix_query_provider:plan_query(Strict, [{'filter', {eq, "active", true}}], #{}),
+        %% Secret redaction in URLs and headers
+        "http://[REDACTED]@127.0.0.1/x" = kylix_http_query:redact_url("http://u:secret@127.0.0.1/x"),
+        [{<<"Authorization">>, <<"[REDACTED]">>}, {<<"Accept">>, <<"application/json">>}] =
+            kylix_http_query:redact_headers([{"Authorization", "Bearer topsecret"}, {"Accept", "application/json"}]),
+        %% max_pages bound enforced
+        Capped = kylix_http_query:json(~f"{{Base}}/page1", #{items_path => <<"items">>, max_pages => 1}),
+        {ok, CPipe} = kylix_query_provider:to_pipeline(Capped),
+        {error, {http_limit, _, max_pages, 1}} = kylix_stream:to_list(CPipe),
+        %% Explain never leaks credentials or executes HTTP
+        {ok, Ex} = kylix_query_provider:explain(
+            kylix_http_query:json(~f"http://admin:pw@127.0.0.1:{{Port}}/fail"),
+            [{'filter', {eq, "active", true}}], #{}),
+        true = Ex.contains("http_json"),
+        false = Ex.contains("pw"),
+        ok
+    after
+        unlink(Server),
+        exit(Server, kill),
+        _ = gen_tcp:close(LSock)
+    end.
+
+fake_http_loop(LSock, Base) ->
+    case gen_tcp:accept(LSock) of
+        {ok, Sock} ->
+            spawn(fun() -> serve_fake_http(Sock, Base) end),
+            fake_http_loop(LSock, Base);
+        {error, _} -> ok
+    end.
+
+serve_fake_http(Sock, Base) ->
+    case gen_tcp:recv(Sock, 0, 5000) of
+        {ok, Req} ->
+            Path = case binary:split(Req, <<" ">>) of
+                [_, Rest | _] -> hd(binary:split(Rest, <<" ">>));
+                _ -> <<"/">>
+            end,
+            Resp = case Path of
+                <<"/page1">> ->
+                    Body = <<"{\"items\":[{\"name\":\"api\",\"active\":true},{\"name\":\"old\",\"active\":false}]}">>,
+                    Link = ~f"Link: <{{Base}}/page2>; rel=\"next\"\r\n",
+                    http_resp("200 OK", Link, Body);
+                <<"/page2">> ->
+                    Body = <<"{\"items\":[{\"name\":\"web\",\"active\":true}]}">>,
+                    http_resp("200 OK", "", Body);
+                <<"/fail">> ->
+                    http_resp("503 Service Unavailable", "", <<"down">>);
+                _ ->
+                    http_resp("404 Not Found", "", <<"not found">>)
+            end,
+            _ = gen_tcp:send(Sock, Resp),
+            _ = gen_tcp:close(Sock);
+        {error, _} ->
+            _ = gen_tcp:close(Sock)
+    end.
+
+http_resp(Status, ExtraHeaders, Body) ->
+    [<<"HTTP/1.1 ">>, Status, <<"\r\nContent-Type: application/json\r\nContent-Length: ">>,
+     integer_to_binary(byte_size(Body)), <<"\r\nConnection: close\r\n">>, ExtraHeaders, <<"\r\n">>, Body].
 
 %% --- Provider & stream callback implementations ---
 
