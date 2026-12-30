@@ -1,8 +1,4 @@
-<p align="center">
-  <img src="docs/imagens/kylix-readme-logo.png" width="144" alt="Monograma Kylix">
-</p>
-
-# Kylix
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/branding/identity/symbol-on-dark.svg"><img src="docs/branding/identity/symbol.svg" width="60" height="60" align="middle" alt=""></picture> Kylix
 
 **Uma linguagem para a internet, com a simplicidade de um único executável.**
 
