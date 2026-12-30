@@ -49,11 +49,11 @@ stop(Name ?= kylix_flash) -> kylix_flash:stop(Name).
 %% ---- HTTP
 
 rpc(Req) post "/rpc" ->
-    #{environ := #{"kylix.rpc" := I}, who := Who} = Req,
+    #{environ."kylix.rpc" := I, who := Who} = Req,
     case answers(Req.body(), I, Who) of none -> {204, ""}; Answer -> {200, [{"Content-Type", "application/json"}], Answer} end.
 rpc.before(Req) -> entered(Req, false).
 
-line(#{environ := #{"kylix.rpc" := I}, who := Who}) socket "/rpc" ->
+line(#{environ."kylix.rpc" := I, who := Who}) socket "/rpc" ->
     {ok, #{interface => I, who => Who, calls => #{}, next => 1, subscriptions => #{}}}.
 
 line.before(Req) -> entered(Req, true).
@@ -63,7 +63,7 @@ line.close(_, #{interface := I} = S) ->
     left(I);
 line.close(_, _) -> ok.
 
-topic(#{args := #{name := Name}, query := Q, environ := #{"kylix.rpc" := I}, who := Who}) get "/topics/<name>" ->
+topic(#{args.name := Name, query := Q, environ."kylix.rpc" := I, who := Who}) get "/topics/<name>" ->
     case I?.topics ?? #{} of
         #{Name := F} ->
             case applied(F, Q, Who) of
@@ -73,10 +73,10 @@ topic(#{args := #{name := Name}, query := Q, environ := #{"kylix.rpc" := I}, who
         _ -> {404, "no such topic"}
     end.
 topic.before(Req) -> entered(Req, true).
-topic.close(_, #{environ := #{"kylix.rpc" := I}}) -> left(I).
+topic.close(_, #{environ."kylix.rpc" := I}) -> left(I).
 
 %% Who it is, and whether there is a place for one more that stays
-entered(#{environ := #{"kylix.rpc" := I}} = Req, Stays) ->
+entered(#{environ."kylix.rpc" := I} = Req, Stays) ->
     case (I?.auth ?? fun(_) -> {ok, none} end)(Req) of
         {ok, Who} when Stays ->
             counters:add(I.connections, 1, 1),

@@ -72,7 +72,7 @@ cat > venda.ks <<'FIM'
 -depends([{jsx, "https://github.com/talentdeficit/jsx", "v3.1.0"}]).
 
 main(_) ->
-    Cliente = #{nome => ~"Ana", cidade => ~"Brasília"},
+    Cliente = #{nome => "Ana", cidade => "Brasília"},
     io:put_chars(~f"{{jsx:encode(Cliente)}}\n").
 FIM
 

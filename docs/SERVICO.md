@@ -3,10 +3,10 @@
 Um programa que se instala como serviço do Linux, e que se retira. Fica em [`lib/kylix_service.ks`](../lib/kylix_service.ks), roda também no Erlang oficial e precisa do systemd. O KLink o usa no `klink service install`.
 
 ```erlang
-Spec = #{name => ~"site", program => ~"site", args => [~"--port", ~"8080", ~"--data", ~"{state}"], state => true},
+Spec = #{name => "site", program => "site", args => ["--port", "8080", "--data", "{state}"], state => true},
 {ok, installed} = kylix_service:install(Spec),
-~"active" = kylix_service:status(~"site"),
-ok = kylix_service:remove(~"site").
+"active" = kylix_service:status("site"),
+ok = kylix_service:remove("site").
 ```
 
 O programa é o próprio executável, feito com `kylix build`. `install` o copia para `/usr/local/bin`, escreve a unidade em `/etc/systemd/system`, inicia o serviço e confere por dois segundos se ele continua de pé. Precisa de root; o serviço, não.
@@ -29,7 +29,7 @@ O programa é o próprio executável, feito com `kylix build`. `install` o copia
 | `args` | Os argumentos. `{state}`, `{credentials}` e `{runtime}` viram as pastas do serviço |
 | `state` | `true` cria `/var/lib/NOME`. Com o nome de uma pasta, começa com uma cópia dela |
 | `credentials` | `#{Nome => Arquivo}`. São copiados para `/etc/NOME`, que só o root lê, e o systemd os entrega ao serviço |
-| `env`, `memory`, `description` | Variáveis, o limite de memória (`~"64M"`) e a descrição |
+| `env`, `memory`, `description` | Variáveis, o limite de memória (`"64M"`) e a descrição |
 | `low_ports` | `true` para escutar em portas abaixo de 1024 |
 | `helper` | O que só o root pode fazer. Veja abaixo |
 
@@ -38,8 +38,8 @@ O programa é o próprio executável, feito com `kylix build`. `install` o copia
 Alguns serviços precisam de uma coisa que só o root faz, como pôr um nome no `/etc/hosts`. O serviço continua sem privilégios: ele escreve um pedido em `{runtime}`, e o systemd roda o mesmo programa, por um instante, como root.
 
 ```erlang
-helper => #{file => ~"names", args => [~"names", ~"{runtime}"], stop => [~"names", ~"clear"],
-            writes => [~"/etc"], capabilities => [~"CAP_NET_ADMIN"]}
+helper => #{file => "names", args => ["names", "{runtime}"], stop => ["names", "clear"],
+            writes => ["/etc"], capabilities => ["CAP_NET_ADMIN"]}
 ```
 
 `args` roda a cada vez que o serviço escreve `file`. `stop` roda quando ele termina, também se cair. O ajudante só escreve nas pastas de `writes` e só tem as permissões de `capabilities`. **Ele deve desconfiar do que lê:** quem invadir o serviço escreve o que quiser nesse arquivo.

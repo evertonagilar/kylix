@@ -61,7 +61,7 @@
 -spec file(file:filename()) -> result().
 file(File) -> file(File, #{}).
 
--spec file(file:filename(), #{checks => checks()}) -> result().
+-spec file(file:filename(), #{checks => checks(), strict_types => boolean()}) -> result().
 file(File, Options) ->
     case file:read_file(File) of
         {ok, B} ->
@@ -75,12 +75,12 @@ file(File, Options) ->
 -spec string(unicode:chardata(), unicode:chardata()) -> result().
 string(Text, File) -> string(Text, File, #{}).
 
--spec string(unicode:chardata(), unicode:chardata(), #{checks => checks()}) -> result().
+-spec string(unicode:chardata(), unicode:chardata(), #{checks => checks(), strict_types => boolean()}) -> result().
 string(Text, File, Options) ->
     forget(),
     try translated(Text, File, Options) after forget() end.
 
--spec translated(unicode:chardata(), unicode:chardata(), #{checks => checks()}) -> result().
+-spec translated(unicode:chardata(), unicode:chardata(), #{checks => checks(), strict_types => boolean()}) -> result().
 translated(Text, File, Options) ->
     case scan(grammar(Text)) of
         {ok, Tokens} ->
@@ -101,6 +101,8 @@ translated(Text, File, Options) ->
                 %% A module with routes has what the request and the answer of kylix_flash do.
                 {Type, Exports} = own_type(Forms),
                 Specs = module_specs(Plain),
+                Strict = strict_types_of(Trees, File, Options),
+                Strict andalso check_strict_contracts(Trees, Made, Specs),
                 S0 = #{used => Asked, next => 1, params => [], define => false, functions => maps:without(Exports, functions(Forms)),
                     helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms]) ++ [type_helper(M, filename:dirname(File), {1, 1}) || IsWeb, M <- [kylix_request, kylix_response]],
                     specs => Specs, env => #{}, expect => any},
@@ -117,7 +119,7 @@ translated(Text, File, Options) ->
                     (_, _) -> none
                 end) || F <- grammar_transform(Checked)],
                 {Code0, #{used := Used}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- Last]),
-                About = [about_types(Trees, Used), AboutNames],
+                About = [about_types(Trees, Used), AboutNames, Strict ? "\n-compile(type_errors)." : ""],
                 Code = [case attribute(F) of {module, _, _, _} -> [Before, After] = string:split(C, ".", trailing), [Before, About, ".", After]; _ -> C end || {F, C} <- lists:zip(Last, Code0)],
                 First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, str(File)]),
                 {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
@@ -337,7 +339,7 @@ form(Form, S) ->
             Params = case skip(Inside) of [_, {group, {'(', _}, Ps, _} | _] -> [N || {var, _, N} <- Ps]; _ -> [] end,
             {Code, S1} = walk(Inside, S#{params := Params, define := true}),
             {[[text(E) || E <- Before], text(Open), Code, text(Close), [text(E) || E <- After]], S1#{params := [], define := false}};
-        {Name, _, _, _} when Name in [include, include_lib, file, deprecated, compile, vsn, grammar, grammar_file, templates, static, route, depends, feature, module, export, export_type, import, behaviour, behavior, dialyzer, on_load, nifs, type_helper, use_helper, checks, optional_callbacks] ->
+        {Name, _, _, _} when Name in [include, include_lib, file, deprecated, compile, vsn, grammar, grammar_file, templates, static, route, depends, feature, module, export, export_type, import, behaviour, behavior, dialyzer, on_load, nifs, type_helper, use_helper, checks, strict_types, optional_callbacks] ->
             {[text(E) || E <- Form], S};
         none -> walk_function(Form, S);
         _ -> walk(Form, S)
@@ -1333,24 +1335,56 @@ types_in(M) ->
             Dir = memory(dir, fun() -> "." end),
             case M !== self andalso [F || E <- [".ks", ".erl"], F <- [filename:join(Dir, str([atom_to_list(M), E]))], filelib:is_regular(F)] of
                 false -> types_of(memory(own, fun() -> [] end), Dir, true, M);
-                [File | _] -> types_of(source(File), Dir, lists:suffix([$., $k, $s], str(File)), M);
+                [File | _] ->
+                    IsKs = lists:suffix([$., $k, $s], str(File)),
+                    case not IsKs andalso beam_up_to_date(M, File) of
+                        true -> try types_of_beam(M) catch error:_ -> types_of(source(File), Dir, false, M) end;
+                        false -> types_of(source(File), Dir, IsKs, M)
+                    end;
                 [] -> try types_of_beam(M) catch error:_ -> none end
             end
         end);
         Partial -> Partial
     end.
 
+-spec beam_up_to_date(module(), file:filename()) -> boolean().
+beam_up_to_date(M, File) ->
+    case beam_path(M) of
+        none -> false;
+        Path ->
+            case lists:prefix(code:root_dir(), Path) of
+                true -> true;
+                false ->
+                    case {filelib:last_modified(Path), filelib:last_modified(File)} of
+                        {BT, FT} when is_tuple(BT), is_tuple(FT) -> BT >= FT;
+                        _ -> false
+                    end
+            end
+    end.
+
+-spec beam_path(module()) -> none | file:filename().
+beam_path(M) ->
+    case code:which(M) of
+        preloaded -> filename:join([code:lib_dir(erts), "ebin", str([atom_to_list(M), ".beam"])]);
+        P when is_list(P) -> P;
+        _ -> none
+    end.
+
 %% The specifications and types that a .beam has, and its attributes.
--spec beam_forms(module()) -> {[tuple()], [{atom(), [term()]}]}.
+-spec beam_forms(module()) -> {[tuple()], [{atom(), [term()]}], boolean()}.
 beam_forms(M) ->
-    Path = case code:which(M) of preloaded -> filename:join([code:lib_dir(erts), "ebin", str([atom_to_list(M), ".beam"])]); P when is_list(P) -> P end,
+    Path = beam_path(M),
     KSpc = [$K, $S, $p, $c],
     {ok, {M, [{KSpc, Kept}, {abstract_code, Code}, {attributes, As}]}} = beam_lib:chunks(Path, [KSpc, abstract_code, attributes], [allow_missing_chunks]),
-    {case {Kept, Code} of {B, _} when is_binary(B) -> binary_to_term(B); {_, {_, Fs}} -> Fs; _ -> [] end, As}.
+    case {Kept, Code} of
+        {B, _} when is_binary(B) -> {binary_to_term(B), As, true};
+        {_, {_, Fs}} -> {Fs, As, false};
+        _ -> {[], As, false}
+    end.
 
 -spec types_of_beam(module()) -> about_types().
 types_of_beam(M) ->
-    {Forms, As} = beam_forms(M),
+    {Forms, As, FromKSpc} = beam_forms(M),
     Types = #{{N, length(Vars)} => {[V || {var, _, V} <- Vars], T, none} || {attribute, _, K, {N, T, Vars}} <- Forms, K === type orelse K === opaque orelse K === nominal},
     Refined = #{{N, length(Vars)} => {Vars, Base, str(P) === [$t, $r, $u, $e] ? none : {Text, made, P}} || {kylix_type, L} <- As, {N, Vars, Base, P, Text} <- L},
     Interface = [Info || {attribute, _, kylix_interface, Info} <- Forms],
@@ -1362,13 +1396,13 @@ types_of_beam(M) ->
     Helper = case [N || {type_helper, [N]} <- As] of [N | _] -> {N, M:module_info(exports)}; [] -> none end,
     Public = lists:append([L || {attribute, _, export_type, L} <- Forms]),
     Base = #{types => maps:merge(Types, Refined), specs => #{}, helper => Helper, public => Public, records => Records, is_ks => IsKs, interface_hash => Hash},
-    Specs = with_partial_types(M, Base, fun() -> abstract_specs(Forms, M) end),
+    Specs = with_partial_types(M, Base, fun() -> abstract_specs(Forms, M, FromKSpc) end),
     Base#{specs := Specs}.
 
--spec abstract_specs([tuple()], module()) -> #{{atom(), arity()} => {[static_type()], static_type()}}.
-abstract_specs(Forms, M) ->
+-spec abstract_specs([tuple()], module(), boolean()) -> #{{atom(), arity()} => {[static_type()], static_type()}}.
+abstract_specs(Forms, M, FromKSpc) ->
     Exports = lists:append([L || {attribute, _, export, L} <- Forms]),
-    ExportAll = lists:any(fun({attribute, _, compile, Options}) -> lists:member(export_all, case is_list(Options) of true -> Options; false -> [Options] end); (_) -> false end, Forms),
+    ExportAll = FromKSpc orelse lists:any(fun({attribute, _, compile, Options}) -> lists:member(export_all, case is_list(Options) of true -> Options; false -> [Options] end); (_) -> false end, Forms),
     maps:from_list([Entry || {attribute, _, spec, {FA, Clauses}} <- Forms, Entry <- abstract_spec(FA, Clauses, M),
         ExportAll orelse lists:member(element(1, Entry), Exports)]).
 
@@ -2513,12 +2547,78 @@ json_group({group, Open, Inside, Close}, {Asked, _}, Known, Own) ->
 
 
 
--spec checks_of([[element()]], #{checks => checks()}) -> checks().
+-spec checks_of([[element()]], #{checks => checks(), strict_types => boolean()}) -> checks().
 checks_of(Forms, Options) ->
     case [{value(G), place(G)} || F <- Forms, {checks, _, G, _} <- [attribute(F)]] of
         [] -> maps:get(checks, Options, on);
         [{C, _}] when C === full; C === on; C === off -> C;
         Bad -> {_, At} = lists:last(Bad), fail(At, "-checks is only one, of full, on or off", [])
+    end.
+
+-spec strict_types_of([[element()]], unicode:chardata(), #{checks => checks(), strict_types => boolean()}) -> boolean().
+strict_types_of(Forms, File, Options) ->
+    case lists:suffix([$., $k, $s], str(File)) of
+        false -> false;
+        true ->
+            case [{value(G), place(G)} || F <- Forms, {strict_types, _, G, _} <- [attribute(F)]] of
+                [] -> maps:get(strict_types, Options, false);
+                [{on, _}] -> true;
+                [{off, _}] -> false;
+                Bad -> {_, At} = lists:last(Bad), fail(At, "-strict_types is only one, of on or off", [])
+            end
+    end.
+
+-spec check_strict_contracts([[element()]], [{boolean(), boolean(), [element()]}], #{{atom(), arity()} => {[static_type()], static_type()}}) -> ok.
+check_strict_contracts(Trees, Made, Specs) ->
+    lists:foreach(fun check_strict_type_form/1, Trees),
+    Forms = [F || {_, _, F} <- Made],
+    Exports = exports(Forms),
+    lists:foreach(fun
+        ({false, _, F}) ->
+            case head_of(F) of
+                {Name, Arity, At} ->
+                    case (Exports === all orelse is_exported({Name, Arity}, Exports)) andalso not is_map_key({Name, Arity}, Specs) of
+                        true -> fail(At, "exported function ~ts/~w must have a -spec", [atom(Name), Arity]);
+                        false -> ok
+                    end;
+                none -> ok
+            end;
+        (_) -> ok
+    end, Made),
+    ok.
+
+-spec head_of([element()]) -> none | {atom(), arity(), place()}.
+head_of(Form) ->
+    case skip(Form) of
+        [{atom, _, Name} = A, {group, {'(', _}, Args, _} | _] -> {Name, count(Args), place(A)};
+        _ -> none
+    end.
+
+-spec check_strict_type_form([element()]) -> ok.
+check_strict_type_form(Form) ->
+    case skip(Form) of
+        [{'-', _}, {atom, _, spec} | Rest] ->
+            {Head, _} = lists:splitwith(E -> element(1, E) !== 'when', Rest),
+            forbid_any_term(Head, none);
+        [{'-', _}, {atom, _, Kind} | Rest] when Kind in [type, opaque, nominal, record] ->
+            forbid_any_term(Rest, none);
+        _ -> ok
+    end.
+
+-spec forbid_any_term([element()], atom()) -> ok.
+forbid_any_term([], _) -> ok;
+forbid_any_term([{atom, _, Name} = A, {group, {'(', _}, Inside, _} | Rest], Prev) when (Name === any orelse Name === term), Prev !== ':' ->
+    case skip(Inside) of
+        [] -> fail(place(A), "~ts() is not allowed in .ks; use a concrete type or a type variable", [atom(Name)]);
+        _ -> forbid_any_term(Inside, none), forbid_any_term(Rest, group)
+    end;
+forbid_any_term([{group, _, Inside, _} | Rest], _) ->
+    forbid_any_term(Inside, none),
+    forbid_any_term(Rest, group);
+forbid_any_term([E | Rest], Prev) ->
+    case is_space(E) of
+        true -> forbid_any_term(Rest, Prev);
+        false -> forbid_any_term(Rest, element(1, E))
     end.
 
 %% f(A, B) when not (A is a port) -> error(...); before the clauses of f. A type with parts that a guard can not see, as a
@@ -3032,7 +3132,7 @@ names_in(M) ->
 
 -spec names_of_beam(module()) -> {names(), exported()}.
 names_of_beam(M) ->
-    {Forms, As} = beam_forms(M),
+    {Forms, As, _} = beam_forms(M),
     Name = fun({ann_type, _, [{var, _, N} | _]}) -> N; ({var, _, N}) -> N; (_) -> '_' end,
     Specs = [{case FA of {_, F, A} -> {F, A}; _ -> FA end, [{Name(P), false} || P <- Ps]} || {attribute, _, spec, {FA, [C | _]}} <- Forms,
         {type, _, 'fun', [{type, _, product, Ps}, _]} <- [case C of {type, _, bounded_fun, [Fun, _]} -> Fun; _ -> C end]],
@@ -4201,6 +4301,9 @@ instantiate_spec(SpecArgs, Return, Args, S) ->
 
 -spec bind_typevars(static_type(), static_type(), #{atom() => static_type()}) -> #{atom() => static_type()}.
 bind_typevars({typevar, V}, Actual, Bindings) -> Bindings#{V => Actual};
+bind_typevars({list, E}, {list, A}, Bindings) -> bind_typevars(E, A, Bindings);
+bind_typevars({tuple, Es}, {tuple, As}, Bindings) when length(Es) === length(As) ->
+    lists:foldl(fun({E, A}, Acc) -> bind_typevars(E, A, Acc) end, Bindings, lists:zip(Es, As));
 bind_typevars(_, _, Bindings) -> Bindings.
 
 -spec resolve_typevars(static_type(), #{atom() => static_type()}) -> static_type().
@@ -5326,14 +5429,14 @@ method(F, Value, Args, At, RecT, S = #{functions := Functions, helpers := Helper
     Call = fun(Name) -> [Name, "(", Value, [", " || N > 0], Code, ")"] end,
     AllOurs = [{Type, M} || {Type, M, Fs} <- Helpers, {F, N + 1} in Fs],
     AllMethods = methods(F, N),
-    {Ours, Native} = case receiver_types(RecT) of
-        none -> {AllOurs, AllMethods};
+    {Known, Ours, Native} = case receiver_types(RecT) of
+        none -> {false, AllOurs, AllMethods};
         Types ->
             Ours1 = [{T, M} || {T, M} <- AllOurs, T in Types],
             Native1 = [Method || {Supported, _} = Method <- AllMethods, lists:any(fun(T) -> T in Types end, Supported)],
             case {Ours1, Native1} of
-                {[], []} -> {AllOurs, AllMethods};
-                _ -> {Ours1, Native1}
+                {[], []} -> {false, AllOurs, AllMethods};
+                _ -> {true, Ours1, Native1}
             end
     end,
     case {is_map_key({F, N + 1}, Functions), Ours, Native} of
@@ -5342,14 +5445,15 @@ method(F, Value, Args, At, RecT, S = #{functions := Functions, helpers := Helper
             Hidden = [M || {_, M} <- Ours, M === kylix_request orelse M === kylix_response],
             {Call(atom(F)), Hidden === [] ? S1 : use({hidden, F, N, hd(Hidden), At}, S1)};
         {_, [], []} ->
-            Known = [Ar || Ar <- lists:seq(0, 3), methods(F, Ar) !== [] orelse Helpers.any(({_, _, Fs}) -> {F, Ar + 1} in Fs)],
-            case Known of
+            KnownArities = [Ar || Ar <- lists:seq(0, 3), methods(F, Ar) !== [] orelse Helpers.any(({_, _, Fs}) -> {F, Ar + 1} in Fs)],
+            case KnownArities of
                 [] -> fail(At, "no function ~ts/~w here, and no type has .~ts()", [atom(F), N + 1, atom(F)]);
-                _ -> fail(At, ".~ts() does not take ~w argument~ts, but ~ts", [atom(F), N, [$s || N !== 1], lists:join(" or ", [integer_to_list(K) || K <- Known])])
+                _ -> fail(At, ".~ts() does not take ~w argument~ts, but ~ts", [atom(F), N, [$s || N !== 1], lists:join(" or ", [integer_to_list(K) || K <- KnownArities])])
             end;
         {_, [{_, M}], []} -> {Call(remote(M, F)), S1};
-        {_, [], [{_, {M, Target}}]} -> {Call(remote(M, Target)), S1};
-        {_, [], [{_, Body}]} when N =< 1 ->
+        {_, [], [{[binary], {kylix_string, Target}}]} -> {Call(remote(kylix_string, Target)), S1};
+        {_, [], [{_, {M, Target}}]} when Known -> {Call(remote(M, Target)), S1};
+        {_, [], [{_, Body}]} when Known, N =< 1 ->
             case direct_method_body(Body, Value, N === 1 ? [Code] : []) of
                 none -> {Call(dispatch(F)), use({method, F, N, Ours}, S1)};
                 Direct -> {Direct, use({method_template, Body}, S1)}
@@ -5364,12 +5468,23 @@ direct_method_body(Body, Value, Args) when is_list(Body); is_binary(Body) ->
         Values = maps:from_list(lists:zip(lists:sublist(['S', 'A', 'B'], length(Args) + 1), [Value | Args])),
         case lists:any(fun({var, _, V}) -> V !== '_' andalso not is_map_key(V, Values); (_) -> false end, Tokens) of
             true -> none;
-            false -> text_of([case E of {var, _, V} when is_map_key(V, Values) -> {raw, ["(", map_get(V, Values), ")"]}; _ -> E end || E <- Tokens])
+            false ->
+                Rendered = text_of([case E of {var, _, V} when is_map_key(V, Values) -> {raw, ["(", map_get(V, Values), ")"]}; _ -> E end || E <- Tokens]),
+                is_direct_call_tokens(Tokens) ? Rendered : ["(", Rendered, ")"]
         end
     else
         _ -> none
     end;
 direct_method_body(_, _, _) -> none.
+
+-spec is_direct_call_tokens([tuple()]) -> boolean().
+is_direct_call_tokens(Tokens) ->
+    Clean = [T || T <- Tokens, element(1, T) !== white_space],
+    case Clean of
+        [{atom, _, _}, {':', _}, {atom, _, _}, {'(', _} | _] -> element(1, lists:last(Clean)) === ')';
+        [{atom, _, _}, {'(', _} | _] -> element(1, lists:last(Clean)) === ')';
+        _ -> false
+    end.
 
 -spec receiver_types(static_type()) -> none | [atom()].
 receiver_types(string) -> [binary];

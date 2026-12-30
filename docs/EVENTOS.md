@@ -3,9 +3,9 @@
 O kernel avisa quando um arquivo muda, e o aviso chega como mensagem. Nenhum processo precisa olhar de tempos em tempos. Fica em [`lib/kylix_events.ks`](../lib/kylix_events.ks), funciona só no Linux e só na VM do Kylix.
 
 ```erlang
-{ok, Ref} = kylix_events:watch(~"/etc/app", [close_write, moved_to]),
+{ok, Ref} = kylix_events:watch("/etc/app", [close_write, moved_to]),
 receive
-    {file_event, Ref, _, ~"/etc/app/app.conf"} -> recarregar()
+    {file_event, Ref, _, "/etc/app/app.conf"} -> recarregar()
 end.
 ```
 

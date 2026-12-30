@@ -10,7 +10,7 @@
 
 main([Other]) ->
     ok = filelib:ensure_dir("types/x"),
-    Wrong = lists:append([check(C) || C <- cases()]) ++ options() ++ kspc() ++ remote_specs() ++ zero_arity_specs() ++ known_methods() ++ sources() ++ official(Other) ++ dialyzer(Other),
+    Wrong = lists:append([check(C) || C <- cases()]) ++ options() ++ kspc() ++ remote_specs() ++ zero_arity_specs() ++ known_methods() ++ strict_contracts() ++ sources() ++ official(Other) ++ dialyzer(Other),
     [io:format("FAIL ~tp~n", [W]) || W <- Wrong],
     Wrong =:= [] andalso io:format("types: all equal, ~w cases~n", [length(cases())]),
     halt(min(1, length(Wrong))).
@@ -200,8 +200,9 @@ remote_specs() ->
     Local = "-module(local_contract).\n-export([value/0]).\n-spec value() -> string().\nvalue() -> <<\"ok\">>.\n",
     {ok, LocalCode} = kylix_ks:string(Local, "types/local_contract.ks"),
     HasLocalSpec = string:find(unicode:characters_to_list(LocalCode), "unicode:unicode_binary()") =/= nomatch,
-    Source = "-module(remote_contract).\n-export([value/0, identity/1]).\n-spec value() -> atom().\nvalue() -> ok.\n"
-        "-spec identity(T) -> T when T :: term().\nidentity(X) -> X.\n",
+    Source = "-module(remote_contract).\n-export([value/0, identity/1, reverse_list/1]).\n-spec value() -> atom().\nvalue() -> ok.\n"
+        "-spec identity(T) -> T when T :: term().\nidentity(X) -> X.\n"
+        "-spec reverse_list([T]) -> [T] when T :: term().\nreverse_list(Xs) -> lists:reverse(Xs).\n",
     ok = file:write_file("types/remote_contract.erl", Source),
     {ok, remote_contract, Beam} = compile:file("types/remote_contract.erl", [binary]),
     ok = file:write_file("types/remote_contract.beam", Beam),
@@ -212,12 +213,17 @@ remote_specs() ->
         string:find(lists:flatten(kylix_mid:format_error(W)), "atom()") =/= nomatch;
         (_) -> false
     end, Found),
-    Caller = "-module(remote_caller).\n-export([f/0]).\nf() -> remote_contract:identity(1).\n",
+    Caller = "-module(remote_caller).\n-export([f/0, g/0]).\n"
+        "f() -> X = remote_contract:identity([1, 2]), X.map(fun erlang:abs/1).\n"
+        "g() -> Y = remote_contract:reverse_list([1, 2]), Y.map(fun erlang:abs/1).\n",
     {ok, CallerCode} = kylix_ks:string(Caller, "types/remote_caller.ks"),
-    HasGenericSpec = string:find(unicode:characters_to_list(CallerCode), "remote_contract:identity(1)") =/= nomatch,
+    CallerText = unicode:characters_to_list(CallerCode),
+    HasGenericSpec = string:find(CallerText, "X = remote_contract:identity([1, 2]), lists:map(") =/= nomatch,
+    HasNestedGenericSpec = string:find(CallerText, "Y = remote_contract:reverse_list([1, 2]), lists:map(") =/= nomatch,
     [{local_spec_translation, unicode:characters_to_list(LocalCode)} || not HasLocalSpec]
         ++ [{remote_contract_spec, Found} || not HasRemoteSpec]
-        ++ [{remote_generic_spec, unicode:characters_to_list(CallerCode)} || not HasGenericSpec].
+        ++ [{remote_generic_spec, CallerText} || not HasGenericSpec]
+        ++ [{remote_nested_generic_spec, CallerText} || not HasNestedGenericSpec].
 
 zero_arity_specs() ->
     Source = "-module(zero_arity_contract).\n-export([f/0]).\n-spec zero() -> integer().\nzero() -> 1.\nf() -> zero().\n",
@@ -241,6 +247,29 @@ known_methods() ->
     [{known_list_method, Text} || not HasDirectCall]
         ++ [{method_template_helper, Text} || not HasTemplateHelper]
         ++ [{method_template_scope, Text} || not Compiles].
+
+strict_contracts() ->
+    %% Direct any()/term() rejected in -spec, -type, -opaque, -record in strict .ks
+    BadSpec = kylix_ks:string("-module(s1).\n-export([f/1]).\n-spec f(any()) -> integer().\nf(_) -> 1.\n", "types/s1.ks", #{strict_types => true}),
+    BadType = kylix_ks:string("-module(s2).\n-strict_types(on).\n-type t() :: term().\n", "types/s2.ks"),
+    BadRecord = kylix_ks:string("-module(s3).\n-strict_types(on).\n-record(r, {x :: any()}).\n", "types/s3.ks"),
+    %% Polymorphic when T :: term() allowed
+    GoodPoly = kylix_ks:string("-module(s4).\n-strict_types(on).\n-export([id/1]).\n-spec id(T) -> T when T :: term().\nid(X) -> X.\n", "types/s4.ks"),
+    %% Exported function without -spec rejected; private without -spec allowed
+    MissingExport = kylix_ks:string("-module(s5).\n-strict_types(on).\n-export([pub/1]).\npub(X) -> priv(X).\npriv(X) -> X.\n", "types/s5.ks"),
+    GoodPriv = kylix_ks:string("-module(s6).\n-strict_types(on).\n-export([pub/1]).\n-spec pub(integer()) -> integer().\npub(X) -> priv(X).\npriv(X) -> X.\n", "types/s6.ks"),
+    %% .erl files remain unaffected even with strict_types => true
+    ErlOk = kylix_ks:string("-module(s7).\n-export([f/1]).\n-spec f(any()) -> term().\nf(X) -> X.\n", "types/s7.erl", #{strict_types => true}),
+    Checks = [
+        {bad_spec, case BadSpec of {error, {3, 9, _}} -> true; _ -> false end},
+        {bad_type, case BadType of {error, {3, 14, _}} -> true; _ -> false end},
+        {bad_record, case BadRecord of {error, {3, 18, _}} -> true; _ -> false end},
+        {good_poly, case GoodPoly of {ok, B} -> string:find(unicode:characters_to_list(B), "-compile(type_errors).") =/= nomatch; _ -> false end},
+        {missing_export, case MissingExport of {error, {4, 1, _}} -> true; _ -> false end},
+        {good_priv, element(1, GoodPriv) =:= ok},
+        {erl_unaffected, element(1, ErlOk) =:= ok}
+    ],
+    [{strict_contracts, Name} || {Name, false} <- Checks].
 
 %% An Erlang without the application that has the algebra of types.
 without_dialyzer(F) ->

@@ -22,8 +22,8 @@ Cada parte volta assim que chega.
 `kylix_http2` precisa do `cowlib` no programa (o Cowboy já o traz).
 
 ```erlang
-{ok, C} = kylix_http2:connect(~"https://api.exemplo.br"),
-{ok, R} = kylix_http2:request(C, ~"GET", ~"/pedidos/7", [{~"accept", ~"application/json"}]),
+{ok, C} = kylix_http2:connect("https://api.exemplo.br"),
+{ok, R} = kylix_http2:request(C, "GET", "/pedidos/7", [{"accept", "application/json"}]),
 200 = R.status,
 Pedido = R.body.from_json().
 ```
@@ -42,7 +42,7 @@ Vários processos podem usar a mesma conexão ao mesmo tempo.
 ### Corpos aos poucos
 
 ```erlang
-{ok, S} = kylix_http2:open(C, ~"POST", ~"/envio", [{~"content-type", ~"text/csv"}]),
+{ok, S} = kylix_http2:open(C, "POST", "/envio", [{"content-type", "text/csv"}]),
 ok = kylix_http2:send(S, Parte1),
 ok = kylix_http2:send(S, Parte2),
 ok = kylix_http2:finish(S),

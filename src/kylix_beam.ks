@@ -187,8 +187,9 @@ with_kspc_opts(Forms, Opts) ->
 
 -spec kspc([tuple()]) -> [tuple()].
 kspc(Forms) ->
+    Mod = case [M || {attribute, _, module, M} <- Forms] of [M | _] -> M; [] -> undefined end,
     Exports = lists:append([FAs || {attribute, _, export, FAs} <- Forms]),
-    Kept = [erl_parse:map_anno(fun(_) -> 0 end, Form) || {attribute, _, Kind, Value} = Form <- Forms, kspc_keep(Kind, Value, Exports)],
+    Kept = [erl_parse:map_anno(fun(_) -> 0 end, Form) || {attribute, _, Kind, Value} = Form <- Forms, kspc_keep(Kind, Value, Mod, Exports)],
     IsKs = lists:any(fun
         ({attribute, _, file, {File, _}}) when is_list(File) -> lists:suffix([$., $k, $s], File);
         (_) -> false
@@ -196,10 +197,11 @@ kspc(Forms) ->
     Hash = erlang:md5(term_to_binary({Exports, Kept}, [deterministic])),
     [{attribute, 0, kylix_interface, {IsKs, Hash}} | Kept].
 
--spec kspc_keep(atom(), term(), [fa()]) -> boolean().
-kspc_keep(export_type, _, _) -> true;
-kspc_keep(spec, {{F, A}, _}, Exports) -> {F, A} in Exports;
-kspc_keep(Kind, _, _) -> Kind in [type, opaque, nominal, record, kylix_type, type_helper].
+-spec kspc_keep(atom(), term(), module(), [fa()]) -> boolean().
+kspc_keep(export_type, _, _, _) -> true;
+kspc_keep(spec, {{F, A}, _}, _, Exports) -> {F, A} in Exports;
+kspc_keep(spec, {{M, F, A}, _}, M, Exports) -> {F, A} in Exports;
+kspc_keep(Kind, _, _, _) -> Kind in [type, opaque, nominal, record, kylix_type, type_helper].
 
 %% What the official compiler finds after erl_lint, with its own passes, and what the types say. Nobody pays for it
 %% when the warnings are not wanted, as when a program compiles something while it runs.

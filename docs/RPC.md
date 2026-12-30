@@ -10,8 +10,8 @@ O `kylix_rpc` deixa um programa em Python, JavaScript, Go ou qualquer outra ling
 
 run() ->
     kylix_rpc:run(#{
-        methods => #{~"estoque.ver" => fun ?MODULE:ver/1},
-        topics => #{~"precos" => fun ?MODULE:precos/1}
+        methods => #{"estoque.ver" => fun ?MODULE:ver/1},
+        topics => #{"precos" => fun ?MODULE:precos/1}
     }, #{port => 8080}).
 
 ver(P) -> #{item := Item} = P as busca(), #{item => Item, resta => 3}.
@@ -66,7 +66,7 @@ Uma função de tópico devolve um [fluxo](STREAM.md). O próximo item só é pe
 | Chave da interface | O que faz |
 |---|---|
 | `methods`, `topics` | O nome e a função de cada um |
-| `auth` | `fun(Req)` que devolve `{ok, Quem}`, ou uma resposta como `{401, ~"não"}`. Vale para os três endereços. Sem ela, todos entram |
+| `auth` | `fun(Req)` que devolve `{ok, Quem}`, ou uma resposta como `{401, "não"}`. Vale para os três endereços. Sem ela, todos entram |
 | `timeout` | O tempo de uma chamada, em milissegundos. O padrão é 30 segundos |
 | `max_connections` | Quantos WebSockets e tópicos ao mesmo tempo. O padrão é 10.000; além disso, 503 |
 

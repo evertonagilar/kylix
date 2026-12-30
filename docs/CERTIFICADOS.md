@@ -3,8 +3,8 @@
 Certificados para um programa que é a própria autoridade, quando não há uma pública. Fica em [`lib/kylix_cert.ks`](../lib/kylix_cert.ks) e roda também no Erlang oficial. O KLink e o Kaptain o usam.
 
 ```erlang
-Ca  = kylix_cert:authority(~"meu site"),
-Meu = kylix_cert:server([~"site.lan", ~"10.0.0.5"], Ca),
+Ca  = kylix_cert:authority("meu site"),
+Meu = kylix_cert:server(["site.lan", "10.0.0.5"], Ca),
 {Certificado, Chave} = kylix_cert:to_pem(Meu),
 Digital = kylix_cert:fingerprint(Ca).
 ```

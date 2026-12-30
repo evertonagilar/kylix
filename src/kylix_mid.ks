@@ -614,6 +614,13 @@ lower_expr({call, L, {local, inherited}, Args}, Env0, #{helper := Mod, function 
     length(Args) === A orelse throw({compile_error, {inherited_arity, L, {F, A}}}),
     Name = list_to_atom(unicode:characters_to_list(["inherited ", atom_to_list(F)])),
     lower_expr({call, L, {remote, {atom, L, Mod}, {atom, L, Name}}, Args}, Env0, St);
+%% length([E || ...]) and [E || ...] =:= [] count, with no list.
+lower_expr({call, L, {local, F}, [{comp, _, list, _, _} = List]}, Env, St) when F === length; F === '.sum' ->
+    case resolve_local_call(L, F, 1, [], St) of
+        {call_ext, _, erlang, length, _} -> lower_total(L, count, List, Env, St);
+        {call_local, _, '.sum', _, _} -> lower_total(L, sum, List, Env, St);
+        _ -> {ListIR, _, St1} = lower_expr(List, Env, St), {resolve_local_call(L, F, 1, [ListIR], St1), Env, St1}
+    end;
 lower_expr({call, L, {local, F}, Args}, Env0, St0) ->
     Arity = length(Args),
     case F === apply andalso resolve_local_call(L, F, Arity, [], St0) of
@@ -642,13 +649,6 @@ lower_expr({call, L, {remote, ModE, FunE}, Args}, Env0, St0) ->
             {IR, St4} = tuple_call(L, M1, F1, ArgsIR, St3),
             {IR, Env3, St4};
         _ -> {{apply_dyn, L, M1, F1, ArgsIR}, Env3, St3}
-    end;
-%% length([E || ...]) and [E || ...] =:= [] count, with no list.
-lower_expr({call, L, {local, F}, [{comp, _, list, _, _} = List]}, Env, St) when F === length; F === '.sum' ->
-    case resolve_local_call(L, F, 1, [], St) of
-        {call_ext, _, erlang, length, _} -> lower_total(L, count, List, Env, St);
-        {call_local, _, '.sum', _, _} -> lower_total(L, sum, List, Env, St);
-        _ -> {ListIR, _, St1} = lower_expr(List, Env, St), {resolve_local_call(L, F, 1, [ListIR], St1), Env, St1}
     end;
 %% A fun with a name that calls itself, and F = fun() -> ... end, F(), need no fun for it.
 lower_expr({call, L, {expr, {var, _, Name}}, Args}, Env0, St0)
