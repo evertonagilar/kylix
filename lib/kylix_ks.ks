@@ -5157,8 +5157,8 @@ take_raw_strings(Es, Acc) ->
         _ -> {lists:reverse(Acc), Es}
     end.
 
-%% Kind: plain, sugar, or one that is a sugar too: {field, Key, Map}, or a chain of each/5.
--spec after_it(code(), plain | sugar | {field, Key :: code(), Map :: code()} | chain(), static_type(), [element()], state()) -> {code(), [element()], state()}.
+%% Kind: plain, sugar, or one that is a sugar too: {field, Key, Map}, {index, Idx, Container, RecT}, or a chain of each/5.
+-spec after_it(code(), plain | sugar | {field, Key :: code(), Map :: code()} | {index, Idx :: code(), Container :: code(), static_type()} | chain(), static_type(), [element()], state()) -> {code(), [element()], state()}.
 after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
     {Space, T} = lists:splitwith(fun is_space/1, Es),
     Value = [Code | [text(E) || E <- Space]],
@@ -5166,6 +5166,24 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
     Whole = if Kind === plain -> Value; true -> ["(", Code, ")" | [text(E) || E <- Space]] end,
     IsJson = RecT === json,
     case T of
+        [{group, {'[', _} = Open, Inside, _} | T1] when Space === [] ->
+            {IdxCode, S1} = index_expr(Inside, place(Open), S),
+            IsCoalesce = case skip(T1) of
+                [{'?', _}, {'?', _}, {var, _, X} | _] when Params !== [] -> not (X in Params);
+                [{'?', _}, {'?', _} | _] -> true;
+                _ -> false
+            end,
+            {Call, S2} = case IsCoalesce of
+                true -> {"", S1};
+                false -> index_code(strict, RecT, IdxCode, Value, S1)
+            end,
+            NextT = index_return_type(RecT, Inside),
+            after_it(Call, {index, IdxCode, Value, RecT}, NextT, T1, S2);
+        [{'?', _}, {group, {'[', _} = Open, Inside, _} | T1] ->
+            {IdxCode, S1} = index_expr(Inside, place(Open), S),
+            {Call, S2} = index_code(optional, RecT, IdxCode, Value, S1),
+            NextT = index_return_type(RecT, Inside),
+            after_it(Call, sugar, NextT, T1, S2);
         [{'.', _}, {atom, _, M}, {':', _}, {atom, _, F}, {group, {'(', _}, Args, _} | T1] ->
             {Call, S1} = explicit(M, F, Value, Args, S), after_it(Call, sugar, any, T1, S1);
         [{'.', _}, {atom, _, F} = At, {group, {'(', _}, Args, _} | T1] ->
@@ -5230,6 +5248,48 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
 key_for({atom, _, A}, true) -> ["<<", io_lib:write_string(atom_to_list(A)), "/utf8>>"];
 key_for({Word, _}, true) -> erl_scan:reserved_word(Word) ? ["<<", io_lib:write_string(atom_to_list(Word)), "/utf8>>"] : none;
 key_for(K, _) -> key(K).
+
+%% Structured indexed access: Expr[Index] and Expr?[Index] (#172).
+-spec index_expr([element()], place(), state()) -> {code(), state()}.
+index_expr(Inside, At, S) ->
+    skip(Inside) === [] andalso fail(At, "an index is missing inside []", []),
+    (lists:keymember('||', 1, Inside) orelse query(Inside)) andalso fail(At, "a comprehension cannot be used as an index: put a space or parentheses", []),
+    (lists:keymember(',', 1, Inside) orelse lists:keymember('|', 1, Inside)) andalso fail(At, "an index must be a single expression: X[Key]", []),
+    Expect = maps:get(expect, S, any),
+    {IdxCode, S1} = walk(Inside, false, [], S#{expect => any}),
+    {IdxCode, S1#{expect => Expect}}.
+
+-spec index_code(strict | optional, static_type(), code(), code(), state()) -> {code(), state()}.
+index_code(strict, map, Idx, Value, S) -> {["map_get(", Idx, ", ", Value, ")"], S};
+index_code(strict, {map, _}, Idx, Value, S) -> {["map_get(", Idx, ", ", Value, ")"], S};
+index_code(strict, list, Idx, Value, S) -> {["lists:nth(", Idx, ", ", Value, ")"], S};
+index_code(strict, {list, _}, Idx, Value, S) -> {["lists:nth(", Idx, ", ", Value, ")"], S};
+index_code(strict, tuple, Idx, Value, S) -> {["element(", Idx, ", ", Value, ")"], S};
+index_code(strict, {tuple, _}, Idx, Value, S) -> {["element(", Idx, ", ", Value, ")"], S};
+index_code(strict, binary, Idx, Value, S) -> {["binary:at(", Value, ", ", Idx, ")"], S};
+index_code(strict, string, Idx, Value, S) -> {["binary:at(", Value, ", ", Idx, ")"], S};
+index_code(strict, _, Idx, Value, S) -> {["'~at'(", Idx, ", ", Value, ")"], use(at, S)};
+index_code(optional, map, Idx, Value, S) -> {["maps:get(", Idx, ", ", Value, ", undefined)"], S};
+index_code(optional, {map, _}, Idx, Value, S) -> {["maps:get(", Idx, ", ", Value, ", undefined)"], S};
+index_code(optional, _, Idx, Value, S) -> {["'~at_opt'(", Idx, ", ", Value, ")"], use(at_opt, S)}.
+
+-spec index_return_type(static_type(), [element()]) -> static_type().
+index_return_type(json, _) -> json;
+index_return_type({list, ElemT}, _) -> ElemT;
+index_return_type(binary, _) -> integer;
+index_return_type(string, _) -> integer;
+index_return_type({map, Fields}, Inside) ->
+    case strip(Inside) of
+        [{atom, _, A}] -> maps:get(A, Fields, any);
+        [{string, _, Str}] -> maps:get(unicode:characters_to_binary(Str), Fields, any);
+        _ -> any
+    end;
+index_return_type({tuple, Elems}, Inside) ->
+    case strip(Inside) of
+        [{integer, _, I}] when I >= 1, I =< length(Elems) -> lists:nth(I, Elems);
+        _ -> any
+    end;
+index_return_type(_, _) -> any.
 
 %% -------------------------------------------------------------------
 %% Map#{n += 1, address.city := X}
@@ -5624,22 +5684,28 @@ key({Word, _} = K) -> erl_scan:reserved_word(Word) ? ["'", text(K), "'"] : none;
 key(_) -> none.
 
 %% Value ?? Default, only with the values at its sides. What is not simple is only evaluated when it is needed.
--spec default(plain | sugar | {field, code(), code()} | chain(), code(), place(), [element()], state()) -> {code(), [element()], state()}.
+-spec default(plain | sugar | {field, code(), code()} | {index, code(), code(), static_type()} | chain(), code(), place(), [element()], state()) -> {code(), [element()], state()}.
 default(Kind, Value, {QL, QC}, Es, S) ->
     {Space, T} = lists:splitwith(fun is_space/1, Es),
     {Minus, T1} = case T of [{'-', _} | T0] -> {"-", T0}; _ -> {"", T} end,
     case operand(T1, S) of
         none -> fail(place(hd(T ++ Es ++ [{'??', {QL, QC + 2}}])), "there is no value after ??", []);
         {Code, Rest, S1} ->
-            Value1 = case Kind of {field, Key, Map} -> ["maps:get(", Key, ", ", Map, ", undefined)" | tl(Value)]; _ -> Value end,
+            {Value1, S1a} = case Kind of
+                {field, Key, Map} -> {["maps:get(", Key, ", ", Map, ", undefined)" | tl(Value)], S1};
+                {index, Idx, Container, RecT} ->
+                    {OptCode, Sx} = index_code(optional, RecT, Idx, Container, S1),
+                    {[OptCode | tl(Value)], Sx};
+                _ -> {Value, S1}
+            end,
             Code1 = [[text(E) || E <- Space], Minus, Code],
             Used = T1.take(length(T1) - length(Rest)),
             %% A macro may be twice in a function, and the variables of the default are only its own.
-            case is_simple(Used) ? simple : S.define orelse may_bind(Used) of
-                simple -> {["'~or'(", Value1, ", ", Code1, ")"], Rest, use('or', S1)};
-                true -> {["'~else'(", Value1, ", fun() -> ", Code1, " end)"], Rest, use('else', S1)};
+            case is_simple(Used) ? simple : S1a.define orelse may_bind(Used) of
+                simple -> {["'~or'(", Value1, ", ", Code1, ")"], Rest, use('or', S1a)};
+                true -> {["'~else'(", Value1, ", fun() -> ", Code1, " end)"], Rest, use('else', S1a)};
                 false ->
-                    {V, S2} = variable(S1),
+                    {V, S2} = variable(S1a),
                     {["case ", Value1, " of ", V, " when ", V, " =/= undefined, ", V, " =/= null -> ", V, "; _ -> ", Code1, " end"], Rest, S2}
             end
     end.
@@ -7021,6 +7087,26 @@ helper(get) ->
     "'~get'(_, undefined) -> undefined;\n"
     "'~get'(_, null) -> undefined;\n"
     "'~get'(K, M) -> maps:get(K, M, undefined).\n";
+helper(at) ->
+    "'~at'(K, M) when is_map(M) -> map_get(K, M);\n"
+    "'~at'(I, L) when is_list(L), is_integer(I), I >= 1 -> lists:nth(I, L);\n"
+    "'~at'(I, T) when is_tuple(T), is_integer(I), I >= 1, I =< tuple_size(T) -> element(I, T);\n"
+    "'~at'(I, B) when is_binary(B), is_integer(I), I >= 0, I < byte_size(B) -> binary:at(B, I);\n"
+    "'~at'(I, C) -> erlang:error({badindex, C, I}).\n";
+helper(at_opt) ->
+    "'~at_opt'(_, undefined) -> undefined;\n"
+    "'~at_opt'(_, null) -> undefined;\n"
+    "'~at_opt'(K, M) when is_map(M) -> maps:get(K, M, undefined);\n"
+    "'~at_opt'(I, L) when is_list(L), is_integer(I), I >= 1 -> '~nth_opt'(I, L);\n"
+    "'~at_opt'(I, L) when is_list(L), is_integer(I) -> undefined;\n"
+    "'~at_opt'(I, T) when is_tuple(T), is_integer(I), I >= 1, I =< tuple_size(T) -> element(I, T);\n"
+    "'~at_opt'(I, T) when is_tuple(T), is_integer(I) -> undefined;\n"
+    "'~at_opt'(I, B) when is_binary(B), is_integer(I), I >= 0, I < byte_size(B) -> binary:at(B, I);\n"
+    "'~at_opt'(I, B) when is_binary(B), is_integer(I) -> undefined;\n"
+    "'~at_opt'(I, C) -> erlang:error({badindex, C, I}).\n"
+    "'~nth_opt'(1, [H | _]) -> H;\n"
+    "'~nth_opt'(N, [_ | T]) -> '~nth_opt'(N - 1, T);\n"
+    "'~nth_opt'(_, []) -> undefined.\n";
 helper('or') ->
     "'~or'(undefined, D) -> D;\n"
     "'~or'(null, D) -> D;\n"

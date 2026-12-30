@@ -55,6 +55,19 @@ values() -> [
     {"User.x ?? 2 + User.end ?? 5 * 10", 12}, {"User.end ?? error(no)", 1}, {"catch User.x ?? throw(no)", no}, {"User.x ?? User.end", 1}, {"User.x ?? fun() -> 1 end =:= 1", false}, {"{(User.x ?? fun erlang:abs/1)(-3), (User.x ?? fun twice/1)(4), length([User.x ?? fun ?MODULE:f/0, 1])}", {3, 8, 2}},
     {"User?.city?.name", <<"Rio">>}, {"User?.town?.name", undefined}, {"User?.town?.name ?? ~f\"{{Age}}\"", <<"41">>}, {"Json?.\"nada\"?.\"x\"", undefined}, {"User?.end?.x", {badmap, 1}}, {"(User.city).name", <<"Rio">>},
     {"maps:get(city, User).name", <<"Rio">>}, {"#{a => #{b => 3}}.a.b", 3}, {"User.city.name?.x ?? 1", {badmap, <<"Rio">>}},
+    %% Indexed access (#172)
+    {"User[name]", <<"Ana">>}, {"User[city][name]", <<"Rio">>}, {"Json[\"nome\"]", <<"Zé"/utf8>>},
+    {"[10, 20, 30][2]", 20}, {"[[1, 2], [3, 4]][2][1]", 3}, {"{a, b, c}[2]", b}, {"\"abc\"[1]", $b},
+    {"User[missing] ?? 0", 0}, {"User['end'] ?? 0", 1}, {"[10, 20][5] ?? 99", 99}, {"[10, 20][0] ?? 99", 99},
+    {"{a, b}[5] ?? none", none}, {"\"ab\"[5] ?? -1", -1},
+    {"User?[city]?[name]", <<"Rio">>}, {"User?[town]?[name]", undefined}, {"User?[town]?[name] ?? \"none\"", <<"none">>},
+    {"[10, 20]?[2]", 20}, {"[10, 20]?[9]", undefined}, {"undefined?[1] ?? ok", ok},
+    {"User[missing]", {badkey, missing}}, {"\"ab\"[9]", badarg},
+    {"begin K = name, User[K] end", <<"Ana">>},
+    {"begin put(ix, 0), F = fun() -> put(ix, get(ix) + 1), [10, 20] end, {F()[2], get(ix)} end", {20, 1}},
+    {"begin put(ix2, 0), F = fun() -> put(ix2, get(ix2) + 1), #{a => 1} end, {F()[b] ?? 7, get(ix2)} end", {7, 1}},
+    {"if #{a => 5}[a] =:= 5 -> yes; true -> no end", yes},
+    {"if {10, 20}[2] =:= 20 -> yes; true -> no end", yes},
     %% Functions
     {"lists:map(X -> X * 2, [1, 2])", [2, 4]}, {"lists:foldl((X, Acc) -> X + Acc, 0, [1, 2])", 3}, {"lists:map({K, V} -> {V, K}, [{a, 1}])", [{1, a}]}, {"(() -> 7)()", 7},
     {"(X -> Y -> X + Y)", function}, {"((X -> Y -> X + Y)(1))(2)", 3}, {"(#{f => X -> X + 1}.f)(1)", 2}, {"[X -> X, 2].size()", 2},
@@ -673,6 +686,17 @@ native_ast() ->
     {error, {1, 2, _}} = kylix_ks:parse_expr("1..10", #{guard => true}),
     {error, {1, 2, _}} = kylix_ks:parse_expr("1...10"),
     {error, {1, 3, _}} = kylix_ks:parse_expr("X in andalso true"),
+    %% Negative diagnostics for indexed access (#172)
+    {error, {1, 10, _}} = kylix_ks:string("f(X) -> X[].\n", "ix1.ks"),
+    {error, {1, 10, _}} = kylix_ks:string("f(X) -> X[1, 2].\n", "ix2.ks"),
+    {error, {1, 10, _}} = kylix_ks:string("f(X) -> X[A || A <- [1]].\n", "ix3.ks"),
+    %% Static dispatch verification for #172
+    {ok, IxMapCode} = kylix_ks:string("-module(ix_m).\n-spec f(#{atom() => integer()}, atom()) -> integer().\nf(M, K) -> M[K].\n", "ix_m.ks"),
+    true = string:find(IxMapCode, <<"map_get(K, M)">>) =/= nomatch,
+    {ok, IxListCode} = kylix_ks:string("-module(ix_l).\n-spec f([[integer()]]) -> integer().\nf(Mat) -> Mat[2][3].\n", "ix_l.ks"),
+    true = string:find(IxListCode, <<"lists:nth(3, lists:nth(2, Mat))">>) =/= nomatch,
+    {ok, IxOptMapCode} = kylix_ks:string("-module(ix_om).\n-spec f(#{atom() => integer()}, atom()) -> integer().\nf(M, K) -> M[K] ?? 0.\n", "ix_om.ks"),
+    true = string:find(IxOptMapCode, <<"maps:get(K, M, undefined)">>) =/= nomatch,
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",

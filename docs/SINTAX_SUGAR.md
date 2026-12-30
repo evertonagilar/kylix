@@ -119,6 +119,23 @@ Rua    = Pessoa?.endereco?.rua ?? "?"   %% nem o endereço precisa existir
 
 O campo pode vir depois de qualquer valor: `buscar(Id).nome`, `(Lista ++ Outra).size()`.
 
+### Acesso indexado: `Valor[Chave]` e `Valor?[Chave]` (`#172`)
+
+```erlang
+Total   = Counts[O],                 %% mapa: map_get(O, Counts)
+Segundo = Numbers[2],                %% lista (base 1): lists:nth(2, Numbers)
+Celula  = Matrix[2][3],              %% encadeado, com despacho estático
+Byte    = Bin[0],                    %% binário (base 0): binary:at(Bin, 0)
+Seguro  = Counts[O] ?? 0,            %% chave ausente -> valor padrão
+Opcional = User?[city]?[name] ?? "?" %% propaga undefined/null e índice fora da faixa
+```
+
+- **Sem espaço antes de `[`:** `Counts[O]` é indexação; `atom [1, 2]` (com espaço) não é interpretado como indexação, evitando ambiguidade com literais de lista e macros.
+- **Bases de índice consistentes com as APIs do Erlang:** listas e tuplas são **1-based** (`lists:nth/2`, `element/2`); binários são **0-based** (`binary:at/2`); mapas usam a chave exata (preservando chaves binárias em JSON).
+- **Despacho estático:** quando o tipo do receptor é conhecido em compilação (por `-spec`, literal ou propagação), gera diretamente `map_get/2`, `lists:nth/2`, `element/2` ou `binary:at/2` (em guardas, `map_get/2` e `element/2` são válidos diretamente). Para tipos desconhecidos ou `json()`, despacha em `'~at'/2` (ou `'~at_opt'/2` para `?[...]` e `[...] ?? Default`).
+- **Avaliação única:** tanto o receptor quanto o índice são avaliados exatamente uma vez.
+- **Erros estritos e negativos:** `X[]`, `X[1, 2]`, `X[A | B]` e compreensões `X[A || ...]` são rejeitados em compilação com diagnóstico preciso. Em execução, chave/índice ausente em `X[I]` lança `{badkey, K}`, `badarg`, `function_clause` ou `{badindex, C, I}`.
+
 ### Mudar um campo
 
 ```erlang
