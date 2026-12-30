@@ -23,6 +23,11 @@ values() -> [
     {"~f\"á\\n\\t\\\\ \\\" \\x{E9} } }} { %\"", <<"á\n\t\\ \" é } }} { %"/utf8>>},
     {"~f(a \"{{Age}}\")", <<"a \"41\"">>}, {"~f|{{maps:get(name, User)}}|", <<"Ana">>}, {"~f'{{Age}}'", <<"41">>},
     {"~f\"\"\"\n  a {{Age}}\n    \"b\"\n  \"\"\"", <<"a 41\n  \"b\"">>},
+    %% Interpolated multiline strings for scripts, YAML, SQL, HTML (#177)
+    {"~f\"\"\"\n    #!/usr/bin/env {{ok}}\n    %%! -noinput -pa /tmp/{{Age}}\n    main(Args) -> kutils:start(Args).\n\n    \"\"\"", <<"#!/usr/bin/env ok\n%%! -noinput -pa /tmp/41\nmain(Args) -> kutils:start(Args).\n">>},
+    {"~f\"\"\"\n  name: {{User.name}}\n  city: \"{{User.city.name}}\"\n  age: {{Age}}\n  \"\"\"", <<"name: Ana\ncity: \"Rio\"\nage: 41">>},
+    {"~f\"\"\"\n  SELECT id, \"{{User.name}}\"\n  FROM users\n  WHERE age >= {{Age}}\n  \"\"\"", <<"SELECT id, \"Ana\"\nFROM users\nWHERE age >= 41">>},
+    {"~h\"\"\"\n  <div class=\"card\">\n    <h1>{{Name}}</h1>\n  </div>\n  \"\"\"", {safe, <<"<div class=\"card\">\n  <h1>Zé &lt;b&gt;</h1>\n</div>"/utf8>>}},
     {"~f\"a\n{{Age}}\n\"", <<"a\n41\n">>},
     %% Where an expression ends
     {"~f\"{{map_size(#{a => #{b => 1}})}}\"", <<"1">>}, {"~f\"{{ element(1, {a, {b}}) }}\"", <<"a">>}, {"~f\"{{\\\"}}\\\"}}\"", <<"}}">>}, {"~f\"{{\\\"{{\\\"}}\"", <<"{{">>},
@@ -766,6 +771,8 @@ native_ast() ->
     true = string:find(Sh1, <<"\"first_name\"/utf8>> := FirstName">>) =/= nomatch,
     %% Reject underscore shorthand (#176)
     {error, {2, _, _}} = kylix_ks:string("-module(sh_err).\nf(#{_Name}) -> ok.\n", "sh_err.ks"),
+    %% Source spans preserved across multiline ~f"""...""" (#177)
+    {error, {3, _, _}} = kylix_ks:string("-module(ml_err).\nf(X) ->\n    ~f\"\"\"\n    line1\n    {{X + }}\n    \"\"\".\n", "ml_err.ks"),
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",

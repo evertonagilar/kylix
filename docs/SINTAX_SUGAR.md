@@ -50,6 +50,24 @@ No `.ks`, literais entre aspas duplas (`"Olá"`) são **binários UTF-8** (`<<"O
   - *Complementares e conversões:* `reverse`, `first`, `last`, `tail`, `take`, `drop`, `pad_start`, `pad_end`, `count`, `normalize`, `chars`, `code_points`, `join`, `to_charlist`, `to_integer`, `to_float`, `to_binary`, `to_atom`, `to_existing_atom`.
 - **Aceleração Rust na VM:** na VM Kylix, as operações quentes de `kylix_string` (`length`, `char_at`, `substring`, `starts_with`, `ends_with`, `index_of`, `last_index_of`, `trim*`, `upper`/`lower` ASCII, `reverse`, `replace*`, `lines`, `words`, `count`, `take`, `drop`, `first`, `last`, `tail`) e `kylix_helper:is_utf8/1` executam em fast paths Rust com fatias zero-copy (com proteção contra retenção de buffers grandes) e fallback automático para Erlang/OTP acima de 1 MiB ou em casos especiais Unicode — atingindo **9,1x de ganho geométrico** sobre o OTP 29 nos benchmarks (`test/kylix_string_bench.ks`).
 
+### Strings multilinha interpoladas: `~f"""..."""` e `~h"""..."""` (`#177`)
+
+`~f` e `~h` aceitam aspas triplas (`"""..."""`), ideais para gerar scripts, YAML, SQL e HTML preservando indentação, aspas internas e números de linha:
+
+```erlang
+Body = ~f"""
+    #!{{EscriptBin}}
+    %%! -noinput -pa {{BuildDir}}
+    main(Args) -> kutils:start_escript(escript:script_name(), Args).
+
+    """,
+```
+
+- **Indentação:** segue a regra do OTP 27+ para strings com aspas triplas — os espaços/tabs da linha do `"""` de fechamento são removidos automaticamente do início de cada linha.
+- **Quebra de linha final:** a quebra de linha imediatamente antes do `"""` de fechamento não entra no binário; para incluir `\n` ao final de scripts gerados, deixe uma linha em branco antes do `"""`.
+- **Aspas, escapes e UTF-8:** aspas duplas internas (`"..."`), diretivas (`%%!`, `#!`) e caracteres UTF-8 não precisam de escape; escapes `\n`, `\t`, `\x{...}` continuam suportados em `~f` e `~h`.
+- **Preservação de linhas:** cada linha do texto permanece na mesma linha no `.erl` gerado, mantendo diagnósticos e stacktraces alinhados com o `.ks`.
+
 ## 1. Comparações
 
 `===` é "exatamente igual", `!==` e `!=` são "diferente". Eles comparam também o tipo: `1 != 1.0` é verdadeiro. O `==` e o `/=` do Erlang, que tratam `1` e `1.0` como iguais, continuam existindo.
