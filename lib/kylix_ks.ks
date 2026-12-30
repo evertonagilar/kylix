@@ -5122,7 +5122,7 @@ infer_simple_expr(Stripped, S, Env, Specs) ->
         [{atom, _, _}] -> atom;
         [{atom, _, binary}, {group, {'{', _}, _, _}] -> binary;
         [{group, {'<<', _}, _, _}] -> binary;
-        [{group, {'[', _}, _, _}] -> list;
+        [{group, {'[', _}, Inside, _}] -> infer_list_type(Inside, S);
         [{group, {'{', _}, _, _}] -> tuple;
         [{'#', _}, {group, {'{', _}, Inside, _}] -> infer_brace_type(Inside, S);
         [{'#', _}, {atom, _, R}, {group, {'{', _}, _, _}] -> {record, R};
@@ -5134,6 +5134,47 @@ infer_simple_expr(Stripped, S, Env, Specs) ->
         [{atom, _, M}, {':', _}, {atom, _, F}, {group, {'(', _}, Args, _}] ->
             remote_return_type(M, F, Args, S);
         _ -> infer_method_chain(Stripped, S)
+    end.
+
+-spec infer_list_type([element()], state()) -> static_type().
+infer_list_type(Inside, S) ->
+    case skip(Inside) of
+        [{atom, _, from} | Rest] ->
+            try
+                Clauses = sources(clauses(Rest, from, expr_place(Inside), [], false)),
+                Env1 = lists:foldl(fun
+                    ({source, _, Pat, Src}, E) ->
+                        ST = infer_expr(Src, S#{env := E}),
+                        ET = case ST of {list, T} -> T; json -> json; _ -> any end,
+                        bind_pattern(Pat, ET, E);
+                    ({'let', _, Es}, E) ->
+                        case skip(Es) of
+                            [{var, _, V} | T1] ->
+                                case skip(T1) of
+                                    [{'=', _} | Val] ->
+                                        VT = infer_expr(Val, S#{env := E}),
+                                        VT === any ? E : E#{V => VT};
+                                    _ -> E
+                                end;
+                            _ -> E
+                        end;
+                    (_, E) -> E
+                end, map_get(env, S), Clauses),
+                case [Sel || {select, _, Sel} <- Clauses] of
+                    [SelEs | _] ->
+                        case strip(SelEs) of
+                            [{atom, _, distinct}, {white_space, _, _} | SelBody] ->
+                                SelT = infer_expr(SelBody, S#{env := Env1}),
+                                SelT === any ? list : {list, SelT};
+                            _ ->
+                                SelT = infer_expr(SelEs, S#{env := Env1}),
+                                SelT === any ? list : {list, SelT}
+                        end;
+                    [] -> list
+                end
+            catch _:_ -> list
+            end;
+        _ -> list
     end.
 
 -spec infer_method_chain([element()], state()) -> static_type().
@@ -5242,6 +5283,8 @@ otp_charlist_arg(erlang, list_to_tuple, 1) -> "use .to_charlist() or a list";
 otp_charlist_arg(_, _, _) -> false.
 
 -spec remote_return_type(module(), atom(), [element()], state()) -> static_type().
+remote_return_type(M, F, _Args, _S) when (M === kylix_yaml orelse M === kylix_json) andalso (F === file orelse F === files) ->
+    {list, json};
 remote_return_type(M, F, Args, S) ->
     A = count(Args),
     case types_in(M) of
@@ -5896,15 +5939,19 @@ lazy_query(At, QEs, S) ->
     Clauses = pair_lazy_sources(RawClauses, At),
     case Clauses of
         [{lazy_src, _, Pat0Es, Src0Es} | MoreClauses] ->
-            {Pat0Rew, _, S0} = rewrite_pat(Pat0Es, any, S),
+            Src0T = infer_expr(Src0Es, S),
+            Elem0T = case Src0T of {list, ET} -> ET; json -> json; _ -> any end,
+            {Pat0Rew, _, S0} = rewrite_pat(Pat0Es, Elem0T, S),
             {Pat0Code, S1} = walk(Pat0Rew, S0),
             {Src0Code, S2} = stream_source_code(Src0Es, S1),
+            Env1 = bind_pattern(Pat0Es, Elem0T, map_get(env, S2)),
             {Steps1, _FinalPat, S3} = lists:foldl(fun(Cl, {AccSteps, CPat, Sx}) ->
                 lazy_clause(Cl, CPat, AccSteps, Sx)
-            end, {[], Pat0Code, S2}, MoreClauses),
+            end, {[], Pat0Code, S2#{env := Env1}}, MoreClauses),
+            S4 = S3#{env := map_get(env, S)},
             case Steps1 of
-                [] -> {Src0Code, S3};
-                _ -> {["(", Src0Code, " ++ [", lists:join(", ", lists:reverse(Steps1)), "])"], S3}
+                [] -> {Src0Code, S4};
+                _ -> {["(", Src0Code, " ++ [", lists:join(", ", lists:reverse(Steps1)), "])"], S4}
             end;
         _ -> fail(At, "lazy from needs Pattern in Source", [])
     end.
@@ -5932,7 +5979,9 @@ pair_lazy_comma_in(_, _, At, _) ->
 
 -spec add_lazy_nested([element()], [element()], code(), [code()], state()) -> {[code()], code(), state()}.
 add_lazy_nested(PEs, SEs, CurPat, AccSteps, S) ->
-    {PRew, _, S0} = rewrite_pat(PEs, any, S),
+    ST = infer_expr(SEs, S),
+    ET = case ST of {list, T} -> T; json -> json; _ -> any end,
+    {PRew, _, S0} = rewrite_pat(PEs, ET, S),
     {PCode, S1} = walk(PRew, S0),
     {SCode, S2} = case bounds(strip(SEs)) of
         {A, Op, B, _} ->
@@ -5944,7 +5993,8 @@ add_lazy_nested(PEs, SEs, CurPat, AccSteps, S) ->
             {SC, Sa} = walk(SEs, S1),
             {["'~stream_list'(", SC, ")"], use(stream_src, use(stream_list, Sa))}
     end,
-    {OuterV, S3} = variable(S2),
+    Env1 = bind_pattern(PEs, ET, map_get(env, S2)),
+    {OuterV, S3} = variable(S2#{env := Env1}),
     NewPat = ["{", CurPat, ", ", PCode, "}"],
     Step = ["{expand, fun(", CurPat, " = ", OuterV, ") -> [{", OuterV, ", ", PCode, "} || ", PCode, " <- ", SCode, "] end}"],
     {[Step | AccSteps], NewPat, S3}.
@@ -7584,6 +7634,28 @@ sources([{in, At, _} | _]) -> fail(At, "there is an in without its from", []);
 sources([H | T]) -> [H | sources(T)];
 sources([]) -> [].
 
+-spec wrap_query_src([element()], static_type(), code(), state()) -> {code(), state()}.
+wrap_query_src(From, FromT, RawCode, S) ->
+    case strip(From) of
+        [{group, {'[', _}, _, _}] -> {RawCode, S};
+        [{atom, _, M}, {':', _}, {atom, _, F}, {group, {'(', _}, _, _}]
+          when (M === kylix_yaml orelse M === kylix_json) andalso (F === file orelse F === files) ->
+            {["'~query_src'(", RawCode, ")"], use(query_src, S)};
+        _ when FromT === string; FromT === binary; FromT === set ->
+            {RawCode, S};
+        _ ->
+            case FromT of
+                {list, json} -> {["'~query_src'(", RawCode, ")"], use(query_src, S)};
+                {list, _} -> {RawCode, S};
+                list -> {RawCode, S};
+                _ ->
+                    case bounds(strip(From)) of
+                        none -> {["'~query_src'(", RawCode, ")"], use(query_src, S)};
+                        _ -> {RawCode, S}
+                    end
+            end
+    end.
+
 -spec qualifiers([part()], map(), Acc :: [code()], state()) -> {[code()], map(), state()}.
 qualifiers([], Q, Acc, S) -> {Acc.reverse(), Q, S};
 qualifiers([{source, At, Pattern, From} | T], Q, Acc, S) ->
@@ -7591,7 +7663,7 @@ qualifiers([{source, At, Pattern, From} | T], Q, Acc, S) ->
     FromT = infer_expr(From, S),
     IsStrSource = FromT === string andalso split_pair(Pattern) === none andalso
         case strip(Pattern) of [G0] -> not is_group(G0, '<<'); _ -> true end,
-    ElemT = case FromT of {list, ET} -> ET; _ -> any end,
+    ElemT = case FromT of {list, ET} -> ET; json -> json; _ -> any end,
     {Code, Arrow, ExtraQual, S1} = case IsStrSource of
         true ->
             {Pre, Rest0} = lists:splitwith(fun is_space/1, Pattern),
@@ -7624,7 +7696,12 @@ qualifiers([{source, At, Pattern, From} | T], Q, Acc, S) ->
             Before = [text(E) || E <- lists:takewhile(fun is_space/1, From)],
             After = [text(E) || E <- lists:takewhile(fun is_space/1, From.reverse()).reverse()],
             {[Before, "ets:select(", TabCode, ", ", match_spec(Pattern, T), ")", After], Sc};
-        _ -> inside(From, S1)
+        _ ->
+            {RawCode, Sc} = inside(From, S1),
+            case Arrow === "<-" andalso split_pair(Pattern) === none of
+                true -> wrap_query_src(From, FromT, RawCode, Sc);
+                false -> {RawCode, Sc}
+            end
     end,
     PatVars = pattern_vars(Pattern),
     Vars1 = map_get(vars, Q) ++ [V || V <- PatVars, not lists:member(V, map_get(vars, Q))],
@@ -7638,12 +7715,13 @@ qualifiers([{join, left, At, Pattern, From, Cond} | T], Q, Acc, S) ->
     (skip(Pattern) !== [] andalso skip(From) !== []) orelse fail(At, "left join needs Pattern in List on Cond", []),
     something(Cond, on, At),
     FromT = infer_expr(From, S),
-    ElemT = case FromT of {list, ET} -> ET; _ -> any end,
+    ElemT = case FromT of {list, ET} -> ET; json -> json; _ -> any end,
     {Pat1, _, S0} = rewrite_pat(Pattern, ElemT, S),
     {PatCode, S1} = walk(Pat1, S0),
-    {FromCode, S2} = inside(From, S1),
-    EnvR = bind_pattern(Pattern, ElemT, map_get(env, S2)),
-    {CondCode, S3} = walk(Cond, S2#{env := EnvR}),
+    {FromCode0, S2} = inside(From, S1),
+    {FromCode, S2b} = wrap_query_src(From, FromT, FromCode0, S2),
+    EnvR = bind_pattern(Pattern, ElemT, map_get(env, S2b)),
+    {CondCode, S3} = walk(Cond, S2b#{env := EnvR}),
     {MsVar, S4} = variable(S3),
     RVars = pattern_vars(Pattern),
     JoinQual = case strip(Pat1) of
@@ -7660,12 +7738,13 @@ qualifiers([{join, JKind, At, Pattern, From, Cond} | T], Q, Acc, S) when JKind =
     (skip(Pattern) !== [] andalso skip(From) !== []) orelse fail(At, "~s join needs Pattern in List on Cond", [JKind]),
     something(Cond, on, At),
     FromT = infer_expr(From, S),
-    ElemT = case FromT of {list, ET} -> ET; _ -> any end,
+    ElemT = case FromT of {list, ET} -> ET; json -> json; _ -> any end,
     {Pat1, _, S0} = rewrite_pat(Pattern, ElemT, S),
     {PatCode, S1} = walk(Pat1, S0),
-    {FromCode, S2} = inside(From, S1),
-    EnvR = bind_pattern(Pattern, ElemT, map_get(env, S2)),
-    {CondCode, S3} = walk(Cond, S2#{env := EnvR}),
+    {FromCode0, S2} = inside(From, S1),
+    {FromCode, S2b} = wrap_query_src(From, FromT, FromCode0, S2),
+    EnvR = bind_pattern(Pattern, ElemT, map_get(env, S2b)),
+    {CondCode, S3} = walk(Cond, S2b#{env := EnvR}),
     LVars = map_get(vars, Q),
     RVars = pattern_vars(Pattern),
     {LPat, EmptyL} = case LVars of
@@ -8216,7 +8295,12 @@ helper(bin_frag) ->
     "'~bin_frag'(C) when is_integer(C), C >= 0, C =< 255 -> <<C>>;\n"
     "'~bin_frag'(L) when is_list(L) -> iolist_to_binary(L);\n"
     "'~bin_frag'(Other) -> erlang:error({badbin, Other}).\n";
+helper(query_src) ->
+    "'~query_src'(L) when is_list(L) -> L;\n"
+    "'~query_src'(#{'__type__' := kylix_query_source} = S) -> case kylix_query_provider:collect(S) of {ok, R} -> R; {error, Why} -> erlang:error({query_error, Why}) end;\n"
+    "'~query_src'(X) -> X.\n";
 helper(stream_src) ->
+    "'~stream_src'(#{'__type__' := kylix_query_source} = S) -> case kylix_query_provider:to_pipeline(S) of {ok, P} -> P; {error, Why} -> erlang:error({query_error, Why}) end;\n"
     "'~stream_src'([{Tag, _} | _] = P) when Tag =:= file; Tag =:= follow; Tag =:= list; Tag =:= every; Tag =:= tcp; Tag =:= merge; Tag =:= shared -> P;\n"
     "'~stream_src'([{Tag, _, _} | _] = P) when Tag =:= unfold; Tag =:= program; Tag =:= inbox -> P;\n"
     "'~stream_src'([{Tag, _, _, _} | _] = P) when Tag =:= tcp; Tag =:= retry -> P;\n"

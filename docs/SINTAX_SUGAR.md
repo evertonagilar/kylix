@@ -32,7 +32,7 @@ Quatro regras valem para tudo que está aqui:
 | `#{a, b}` | `#{a => [], b => []}`, um conjunto do módulo `sets` |
 | `f(X -> X * 2)` | `f(fun(X) -> X * 2 end)` |
 | `Lista.map(F).sum()` | `lists:sum(lists:map(F, Lista))` |
-| `[from X in L where X > 0 select X]` | `[X \|\| X <- L, X > 0]` |
+| `[from X in L where X > 0 select X]` | `[X \|\| X <- L, X > 0]` ([QUERY.md](QUERY.md), [QUERY_PROVIDERS.md](QUERY_PROVIDERS.md)) |
 | `grammar ... end.`, `-grammar(nome, {...}).` | `-grammar("""...""")` / gramáticas nomeadas com `parse/2,3` e `match/2,3` |
 | `<<#p{id = Id}/proto, R/binary>>` | `<<_:8, Id:32, R/binary>>`, com os tamanhos de um `-proto(p, {tipo :: u8(), id :: u32()})` |
 
