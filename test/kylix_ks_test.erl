@@ -8,7 +8,7 @@
 %% Root: the folder of Kylix, with files of Erlang that have to stay as they are.
 run(Root) ->
     ok = filelib:ensure_dir("ks/x"),
-    Tests = [value(E, V) || {E, V} <- values()] ++ [{S, E, mistake(S)} || {S, E} <- mistakes()] ++ whole() ++ lines() ++ unchanged(Root),
+    Tests = [value(E, V) || {E, V} <- values()] ++ [{S, E, mistake(S)} || {S, E} <- mistakes()] ++ whole() ++ lines() ++ native_ast() ++ unchanged(Root),
     [io:format("FAIL ~ts~n  expected ~tp~n  got      ~tp~n", [N, E, G]) || {N, E, G} <- Tests, E =/= G],
     Failed = length([N || {N, E, G} <- Tests, E =/= G]),
     io:format("ks: ~w of ~w passed~n", [length(Tests) - Failed, length(Tests)]),
@@ -647,6 +647,40 @@ lines() ->
         {"a(X) ->\n  _ = \"a\"\n    \"b\",\n  _ = ~r\"\"\"\n  ^\\d+$\n  \"\"\",\n  {X, Z}.", 10}]].
 
 %% Only the sugars (and UTF-8 string literals in .ks) change. One of each eight files of OTP, or all of them with KS_ALL.
+native_ast() ->
+    ErlOps = ['?=', '=', '!', 'orelse', 'andalso', '==', '/=', '=<', '<', '>=', '>', '=:=', '=/=',
+              '++', '--', '+', '-', 'bor', 'bxor', 'bsl', 'bsr', 'or', 'xor', '*', '/', 'div', 'rem', 'band', 'and'],
+    FrontCheck = case code:ensure_loaded(kylix_front) of
+        {module, kylix_front} ->
+            case erlang:function_exported(kylix_front, infix_info, 1) of
+                true -> [{Op, kylix_front:infix_info(Op), kylix_ks:infix_info(Op)} || Op <- ErlOps, kylix_front:infix_info(Op) =/= kylix_ks:infix_info(Op)];
+                false -> []
+            end;
+        _ -> []
+    end,
+    {ok, {ks_ternary, {1, 3}, _, _, _, {ks_ternary, {1, 11}, _, _, _, _, _}, _}} = kylix_ks:parse_expr("A ? B : C ? D : E"),
+    {ok, {ks_setop, {1, 3}, union, {ks_tokens, {1, 1}, _}, {ks_setop, {1, 11}, intersect, {ks_tokens, {1, 9}, _}, {ks_tokens, {1, 21}, _}}}} = kylix_ks:parse_expr("A union B intersect C"),
+    {ok, {ks_ternary, {1, 35}, _, {ks_compare_chain, {1, 1}, {ks_in, {1, 3}, false, _, _, _, _}, [{{'andalso', _}, {ks_is, {1, 22}, false, false, code, _, _, _, _}}]}, {ks_setop, _, union, _, {ks_setop, _, intersect, _, _}}, {ks_range, _, '..<', _, _, _}, _}} =
+        kylix_ks:parse_expr("A in 1..10 andalso B is integer() ? L1 union L2 intersect L3 : 1..<5"),
+    %% Grammar ambiguity: remote call a:b() inside ternary, macro ?B after string, not X vs X not in L
+    {ok, {ks_tokens, {1, 1}, _}} = kylix_ks:parse_expr("\"a\" ?B"),
+    {ok, {ks_ternary, _, _, _, _, _, _}} = kylix_ks:parse_expr("Ok ? a:b() : c:d()"),
+    {ok, {ks_compare_chain, _, {ks_tokens, _, _}, [{{'not', _}, {ks_tokens, _, _}}]}} = kylix_ks:parse_expr("not X"),
+    {ok, {ks_in, {1, 3}, true, _, _, _, _}} = kylix_ks:parse_expr("X not in [1, 2]"),
+    %% Negative diagnostics with exact {Line, Col}
+    {error, {1, 3, _}} = kylix_ks:parse_expr("A ? B"),
+    {error, {1, 3, _}} = kylix_ks:parse_expr("A ? B : C", #{guard => true}),
+    {error, {1, 2, _}} = kylix_ks:parse_expr("1..10", #{guard => true}),
+    {error, {1, 2, _}} = kylix_ks:parse_expr("1...10"),
+    {error, {1, 3, _}} = kylix_ks:parse_expr("X in andalso true"),
+    [
+        {"native AST precedence matches kylix_front", [], FrontCheck},
+        {"native AST kylix precedence lattice",
+            {{25, right}, {50, left}, {55, left}, {57, left}, {62, left}, {65, right}},
+            {kylix_ks:infix_info('?'), kylix_ks:infix_info('in'), kylix_ks:infix_info('union'),
+             kylix_ks:infix_info('intersect'), kylix_ks:infix_info('..'), kylix_ks:infix_info('??')}}
+    ].
+
 unchanged(Root) ->
     Every = case os:getenv("KS_ALL") of false -> 8; _ -> 1 end,
     Files = [F || {N, F} <- lists:enumerate(erl_files(Root)), N rem Every =:= 0],

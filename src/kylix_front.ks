@@ -3,7 +3,7 @@
 %%% Full Erlang/OTP 29 syntax support, self-contained.
 %%%-------------------------------------------------------------------
 -module(kylix_front).
--export([parse_file/2, parse_string/3, parse_abs_forms/2, lint_forms/1, scan/1]).
+-export([parse_file/2, parse_string/3, parse_abs_forms/2, lint_forms/1, scan/1, infix_info/1]).
 -export_type([line/0, fa/0, expr/0, clause/0, map_field/0, bin_elem/0, qualifier/0, record_module/0, field_defs/0, module_ast/0]).
 
 %% ===================================================================

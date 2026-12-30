@@ -27,8 +27,8 @@
 %%% too, and each line stays in its place. See docs/ARQUITETURA.md, 4.4.
 %%%-------------------------------------------------------------------
 -module(kylix_ks).
--export([file/1, file/2, string/2, string/3, is_made/1]).
--export_type([checks/0]).
+-export([file/1, file/2, string/2, string/3, is_made/1, parse_expr/1, parse_expr/2, infix_info/1]).
+-export_type([checks/0, ks_expr/0]).
 
 -define(MADE, "%% Made by kylix erl. Change the .ks instead.").
 -define(FORMAT, "^(.*):([<>]\\d+)?(p|\\.\\d+f|0\\d+[dxXb]|[dxXb])?$").
@@ -50,6 +50,15 @@
 -type helper() :: {Type :: atom(), module() | self, [{atom(), arity()}]}.
 %% What is around: in a macro there are fewer forms, and in an if the ; begins another guard.
 -type where() :: code | define | 'if'.
+%% Structured Kylix expression AST produced by the native Pratt/recursive-descent parser (#171).
+-type ks_expr() ::
+    {ks_tokens, place(), [element()]}
+  | {ks_ternary, place(), [element()], ks_expr(), ks_expr(), ks_expr(), [element()]}
+  | {ks_compare_chain, place(), ks_expr(), [{element(), ks_expr()}]}
+  | {ks_in, place(), boolean(), [element()], ks_expr(), ks_expr(), [element()]}
+  | {ks_is, place(), boolean() | as, boolean(), where(), [element()], ks_expr(), [element()], [element()]}
+  | {ks_setop, place(), atom(), ks_expr(), ks_expr()}
+  | {ks_range, place(), '..' | '..<', [element()], ks_expr(), ks_expr()}.
 %% Of a query: {Word, Place, Elements} or {source, Place, Pattern, List}.
 -type part() :: {atom(), place(), [element()]} | {source, place(), [element()], [element()]}
     | {join, cross | inner | left | right | full, place(), [element()], [element()], none | [element()]}.
@@ -2735,17 +2744,249 @@ infix(Form) ->
 level(Es, Guard, Where) -> level(Es, [], Guard, Where).
 
 -spec level([element()], Acc :: [element()], Guard :: boolean(), where()) -> [element()].
-level([], Acc, Guard, Where) -> choice(Acc.reverse(), Guard, Where);
+level([], Acc, Guard, Where) -> lower_ks_expr(parse_ks_expr(Acc.reverse(), Guard, Where), Guard, Where);
 level([{K, _} = E | T], Acc, Guard, Where) ->
     case lists:member(K, ?ENDS) of
         true ->
             Next = case K of 'when' -> true; '->' -> false; ';' when Where === 'if' -> true; _ -> Guard end,
-            choice(Acc.reverse(), Guard, Where) ++ [E | level(T, [], Next, Where)];
+            lower_ks_expr(parse_ks_expr(Acc.reverse(), Guard, Where), Guard, Where) ++ [E | level(T, [], Next, Where)];
         false -> level(T, [E | Acc], Guard, Where)
     end;
 %% The else of a maybe is an atom in some versions of Erlang.
-level([{atom, _, 'else'} = E | T], [_ | _] = Acc, Guard, Where) -> choice(Acc.reverse(), Guard, Where) ++ [E | level(T, [], Guard, Where)];
+level([{atom, _, 'else'} = E | T], [_ | _] = Acc, Guard, Where) -> lower_ks_expr(parse_ks_expr(Acc.reverse(), Guard, Where), Guard, Where) ++ [E | level(T, [], Guard, Where)];
 level([E | T], Acc, Guard, Where) -> level(T, [E | Acc], Guard, Where).
+
+%% -------------------------------------------------------------------
+%% Shared Pratt precedence table & structured native expression AST (#171).
+%%
+%% Precedence levels match kylix_front:infix_info/1 for all Erlang operators,
+%% with Kylix operators slotted cleanly into the same lattice:
+%%   18: ?= (right)
+%%   20: = ! (right)
+%%   25: ? : (right, ternary)
+%%   30: orelse (left)
+%%   40: andalso (left)
+%%   50: == /= =< < >= > =:= =/= in not_in is as (left/non-assoc)
+%%   55: union union_all except except_all (left)
+%%   57: intersect intersect_all (left)
+%%   60: ++ -- (right)
+%%   62: .. ..< (non-assoc)
+%%   65: ?? (right)
+%%   70: + - bor bxor bsl bsr or xor (left)
+%%   80: * / div rem band and (left)
+%% -------------------------------------------------------------------
+
+-spec infix_info(atom()) -> {Precedence :: pos_integer(), left | right} | none.
+infix_info('?=')            -> {18, right};
+infix_info('=')             -> {20, right};
+infix_info('!')             -> {20, right};
+infix_info('?')             -> {25, right};
+infix_info('orelse')        -> {30, left};
+infix_info('andalso')       -> {40, left};
+infix_info('==')            -> {50, left};
+infix_info('/=')            -> {50, left};
+infix_info('=<')            -> {50, left};
+infix_info('<')             -> {50, left};
+infix_info('>=')            -> {50, left};
+infix_info('>')             -> {50, left};
+infix_info('=:=')           -> {50, left};
+infix_info('=/=')           -> {50, left};
+infix_info('in')            -> {50, left};
+infix_info('not_in')        -> {50, left};
+infix_info('is')            -> {50, left};
+infix_info('as')            -> {50, left};
+infix_info('union')         -> {55, left};
+infix_info('union_all')     -> {55, left};
+infix_info('except')        -> {55, left};
+infix_info('except_all')    -> {55, left};
+infix_info('intersect')     -> {57, left};
+infix_info('intersect_all') -> {57, left};
+infix_info('++')            -> {60, right};
+infix_info('--')            -> {60, right};
+infix_info('..')            -> {62, left};
+infix_info('..<')           -> {62, left};
+infix_info('??')            -> {65, right};
+infix_info('+')             -> {70, left};
+infix_info('-')             -> {70, left};
+infix_info('bor')           -> {70, left};
+infix_info('bxor')          -> {70, left};
+infix_info('bsl')           -> {70, left};
+infix_info('bsr')           -> {70, left};
+infix_info('or')            -> {70, left};
+infix_info('xor')           -> {70, left};
+infix_info('*')             -> {80, left};
+infix_info('/')             -> {80, left};
+infix_info('div')           -> {80, left};
+infix_info('rem')           -> {80, left};
+infix_info('band')          -> {80, left};
+infix_info('and')           -> {80, left};
+infix_info(_)               -> none.
+
+%% Public structured AST parser for a single Kylix expression (used by tests & tools).
+-spec parse_expr(unicode:chardata()) -> {ok, ks_expr()} | {error, {pos_integer(), pos_integer(), erlang:string()}}.
+parse_expr(Text) -> parse_expr(Text, #{}).
+
+-spec parse_expr(unicode:chardata(), #{guard => boolean(), where => where()}) -> {ok, ks_expr()} | {error, {pos_integer(), pos_integer(), erlang:string()}}.
+parse_expr(Text, Opts) ->
+    Guard = maps:get(guard, Opts, false),
+    Where = maps:get(where, Opts, code),
+    case scan(Text) of
+        {ok, Tokens} ->
+            try {ok, parse_ks_expr(tree(Tokens), Guard, Where)}
+            catch throw:{?MODULE, {L, C}, Why} -> {error, {L, C, str(Why)}}
+            end;
+        {error, {{L, C}, M, Why}} -> {error, {L, C, str(M:format_error(Why))}}
+    end.
+
+-spec expr_place([element()]) -> place().
+expr_place(Es) ->
+    case skip(Es) of
+        [H | _] -> place(H);
+        [] -> case Es of [H | _] -> place(H); [] -> {1, 1} end
+    end.
+
+-spec parse_ks_expr([element()], Guard :: boolean(), where()) -> ks_expr().
+parse_ks_expr(Es, Guard, Where) ->
+    parse_ks_ternary(Es, Guard, Where).
+
+%% Right-associative ternary: Cond ? Then : Else (precedence 25).
+-spec parse_ks_ternary([element()], Guard :: boolean(), where()) -> ks_expr().
+parse_ks_ternary(Es, Guard, Where) ->
+    case mark('?', Es, 0) of
+        none -> parse_ks_compare(Es, Guard, Where);
+        {Cond, At, T} ->
+            Guard andalso fail(At, "? is not for guards: use andalso and orelse", []),
+            case mark(':', T, 0) of
+                none -> fail(At, "? needs its :, with a space at each side: Condition ? A : B", []);
+                {A, _, B} ->
+                    [skip(X) !== [] orelse fail(At, "a value is missing: Condition ? A : B", []) || X <- [Cond, A, B]],
+                    {Before, Cond1} = lists:splitwith(fun is_space/1, Cond),
+                    {AfterRev, B1Rev} = lists:splitwith(fun is_space/1, B.reverse()),
+                    {ks_ternary, At, Before,
+                        parse_ks_ternary(Cond1, false, Where),
+                        parse_ks_ternary(A, false, Where),
+                        parse_ks_ternary(B1Rev.reverse(), false, Where),
+                        AfterRev.reverse()}
+            end
+    end.
+
+%% Comparisons, boolean connectives, membership (in / not in), and type checks (is / is not / as).
+-spec parse_ks_compare([element()], Guard :: boolean(), where()) -> ks_expr().
+parse_ks_compare(Es, Guard, Where) ->
+    case parse_ks_compare_items(Es, [], Guard, Where) of
+        [{expr, Single}] -> Single;
+        [{expr, First} | Rest] ->
+            {ks_compare_chain, expr_place(Es), First, pair_compare_ops(Rest)};
+        [] -> {ks_tokens, expr_place(Es), []}
+    end.
+
+-spec pair_compare_ops([term()]) -> [{element(), ks_expr()}].
+pair_compare_ops([{op, OpTok}, {expr, E} | T]) -> [{OpTok, E} | pair_compare_ops(T)];
+pair_compare_ops([]) -> [].
+
+-spec parse_ks_compare_items([element()], Acc :: [element()], Guard :: boolean(), where()) -> [term()].
+parse_ks_compare_items([{K, _} = E | T], Acc, Guard, Where) ->
+    case lists:member(K, ?COMPARE) of
+        true when K === 'not' ->
+            case {skip(Acc), skip(T)} of
+                {[Last | _], [{atom, _, in} | T1]} ->
+                    case ends(Last) of
+                        true -> parse_ks_membership(Acc.reverse(), true, place(E), T1, Guard, Where);
+                        false -> [{expr, parse_ks_setop(Acc.reverse(), Guard, Where)}, {op, E} | parse_ks_compare_items(T, [], Guard, Where)]
+                    end;
+                _ -> [{expr, parse_ks_setop(Acc.reverse(), Guard, Where)}, {op, E} | parse_ks_compare_items(T, [], Guard, Where)]
+            end;
+        true -> [{expr, parse_ks_setop(Acc.reverse(), Guard, Where)}, {op, E} | parse_ks_compare_items(T, [], Guard, Where)];
+        false -> parse_ks_compare_items(T, [E | Acc], Guard, Where)
+    end;
+parse_ks_compare_items([{atom, _, Word} = E | T], Acc, Guard, Where) when Word === is; Word === as ->
+    {Mode, T1} = case skip(T) of [{'not', _} | T0] when Word === is -> {true, skip(T0)}; T0 -> {Word === as ? as : false, T0} end,
+    case {skip(Acc), T1} of
+        {[Last | _], [Next | _]} ->
+            case ends(Last) andalso begins_type(Next) of
+                true ->
+                    {Type, Rest} = lists:splitwith(X -> tuple_size(X) !== 2 orelse not lists:member(element(1, X), ?COMPARE), T1),
+                    {AfterRev, TypeRev} = lists:splitwith(fun is_space/1, Type.reverse()),
+                    {Before, X1} = lists:splitwith(fun is_space/1, Acc.reverse()),
+                    Node = {ks_is, place(E), Mode, Guard, Where, Before, parse_ks_setop(X1, Guard, Where), TypeRev.reverse(), AfterRev.reverse()},
+                    case Rest of
+                        [] -> [{expr, Node}];
+                        [OpTok | Rest1] -> [{expr, Node}, {op, OpTok} | parse_ks_compare_items(Rest1, [], Guard, Where)]
+                    end;
+                false -> parse_ks_compare_items(T, [E | Acc], Guard, Where)
+            end;
+        _ -> parse_ks_compare_items(T, [E | Acc], Guard, Where)
+    end;
+parse_ks_compare_items([{atom, _, in} = E | T], Acc, Guard, Where) ->
+    case {skip(Acc), skip(T)} of
+        {[Last | _], [_ | _]} ->
+            case ends(Last) of
+                true -> parse_ks_membership(Acc.reverse(), false, place(E), T, Guard, Where);
+                false -> parse_ks_compare_items(T, [E | Acc], Guard, Where)
+            end;
+        _ -> parse_ks_compare_items(T, [E | Acc], Guard, Where)
+    end;
+parse_ks_compare_items([E | T], Acc, Guard, Where) -> parse_ks_compare_items(T, [E | Acc], Guard, Where);
+parse_ks_compare_items([], Acc, Guard, Where) -> [{expr, parse_ks_setop(Acc.reverse(), Guard, Where)}].
+
+-spec parse_ks_membership([element()], Not :: boolean(), place(), [element()], Guard :: boolean(), where()) -> [term()].
+parse_ks_membership(X, Not, At, T, Guard, Where) ->
+    {Y, Rest} = lists:splitwith(E -> tuple_size(E) !== 2 orelse not lists:member(element(1, E), ?COMPARE), T),
+    skip(Y) !== [] orelse fail(At, "there is nothing after in", []),
+    {Before, X1} = lists:splitwith(fun is_space/1, X),
+    {AfterRev, Y1Rev} = lists:splitwith(fun is_space/1, Y.reverse()),
+    Node = {ks_in, At, Not, Before, {ks_tokens, expr_place(X1), X1}, {ks_tokens, expr_place(Y1Rev.reverse()), Y1Rev.reverse()}, AfterRev.reverse()},
+    case Rest of
+        [] -> [{expr, Node}];
+        [OpTok | Rest1] -> [{expr, Node}, {op, OpTok} | parse_ks_compare_items(Rest1, [], Guard, Where)]
+    end.
+
+%% Set operators: intersect/intersect_all (57) bind tighter than union/union_all/except/except_all (55).
+-spec parse_ks_setop([element()], Guard :: boolean(), where()) -> ks_expr().
+parse_ks_setop(Es, Guard, Where) ->
+    case (not Guard andalso Where !== define) ? split_infix_setops(Es) : none of
+        {ok, Parts} ->
+            Nodes = [case P of
+                {op, Info, _} -> {op, Info};
+                Expr -> parse_ks_range(Expr, false, Where)
+            end || P <- Parts],
+            Pass1 = fold_setop_level(Nodes, [intersect, intersect_all], fun(Op, At, L, R) -> {ks_setop, At, Op, L, R} end),
+            [Final] = fold_setop_level(Pass1, [union, union_all, except, except_all], fun(Op, At, L, R) -> {ks_setop, At, Op, L, R} end),
+            Final;
+        none ->
+            parse_ks_range(Es, Guard, Where)
+    end.
+
+%% Range expressions: A..B and A..<B (precedence 62).
+-spec parse_ks_range([element()], Guard :: boolean(), where()) -> ks_expr().
+parse_ks_range(Es, Guard, Where) ->
+    case bounds(Es) of
+        {A, Op, B, At} when Where !== define ->
+            Guard andalso fail(At, "a range in a guard needs in: X in A..B", []),
+            {Before, A1} = lists:splitwith(fun is_space/1, A),
+            {ks_range, At, Op, Before, {ks_tokens, expr_place(A1), A1}, {ks_tokens, expr_place(B), B}};
+        _ ->
+            {ks_tokens, expr_place(Es), Es}
+    end.
+
+%% Structured AST lowering back to token elements (preserving exact spans & comments).
+-spec lower_ks_expr(ks_expr(), Guard :: boolean(), where()) -> [element()].
+lower_ks_expr({ks_ternary, At, Before, Cond, Then, Else, After}, _, Where) ->
+    [C2, A2, B2] = [tight(lower_ks_expr(X, false, Where)) || X <- [Cond, Then, Else]],
+    Inside = [space()] ++ C2 ++ tokens([space, 'of', space, true, space, '->', space], At) ++ A2 ++ tokens([';', space, false, space, '->', space], At) ++ B2 ++ [space()],
+    Before ++ [{group, token('case', At), Inside, token('end', At)} | After];
+lower_ks_expr({ks_compare_chain, _, First, Rest}, Guard, Where) ->
+    lower_ks_expr(First, Guard, Where) ++ lists:append([[OpTok | lower_ks_expr(E, Guard, Where)] || {OpTok, E} <- Rest]);
+lower_ks_expr({ks_in, At, Not, Before, {ks_tokens, _, X1}, {ks_tokens, _, Y1}, After}, Guard, Where) ->
+    Before ++ member(X1, Not, open(Y1), At, Guard, Where) ++ After;
+lower_ks_expr({ks_is, At, Mode, Guard, Where, Before, Expr, Type, After}, _, _) ->
+    Before ++ [{is, At, Mode, Guard, Where, tight(lower_ks_expr(Expr, Guard, Where)), Type} | After];
+lower_ks_expr({ks_setop, At, Op, L, R}, _, Where) ->
+    call(Op, At, [tight(lower_ks_expr(L, false, Where)), tight(lower_ks_expr(R, false, Where))]);
+lower_ks_expr({ks_range, At, Op, Before, {ks_tokens, _, A1}, {ks_tokens, _, B}}, _, Where) ->
+    Before ++ call(range, At, [tight(deep(A1, false, Where)), limit(Op, tight(deep(B, false, Where)), At)]);
+lower_ks_expr({ks_tokens, _, Es}, Guard, Where) ->
+    deep(Es, Guard, Where).
 
 -spec deep([element()], Guard :: boolean(), where()) -> [element()].
 deep([{'#', _} = H, {group, {'{', _}, _, _} = G | T], Guard, Where) ->
@@ -2762,25 +3003,6 @@ deep([{group, {O, _} = Open, Inside, Close} | T], Guard, Where) ->
 deep([E | T], Guard, Where) -> [E | deep(T, Guard, Where)];
 deep([], _, _) -> [].
 
-%% With a space at each side: "a" ?B is a text and a macro, and a:b() a function of a module.
--spec choice([element()], Guard :: boolean(), where()) -> [element()].
-choice(Es, Guard, Where) ->
-    case mark('?', Es, 0) of
-        none -> compare(Es, [], Guard, Where);
-        {Cond, At, T} ->
-            Guard andalso fail(At, "? is not for guards: use andalso and orelse", []),
-            case mark(':', T, 0) of
-                none -> fail(At, "? needs its :, with a space at each side: Condition ? A : B", []);
-                {A, _, B} ->
-                    [skip(X) !== [] orelse fail(At, "a value is missing: Condition ? A : B", []) || X <- [Cond, A, B]],
-                    {Before, Cond1} = lists:splitwith(fun is_space/1, Cond),
-                    {After, B1} = lists:splitwith(fun is_space/1, B.reverse()),
-                    [C2, A2, B2] = [tight(choice(X, false, Where)) || X <- [Cond1, A, B1.reverse()]],
-                    Inside = [space()] ++ C2 ++ tokens([space, 'of', space, true, space, '->', space], At) ++ A2 ++ tokens([';', space, false, space, '->', space], At) ++ B2 ++ [space()],
-                    Before ++ [{group, token('case', At), Inside, token('end', At)} | After.reverse()]
-            end
-    end.
-
 %% {Before, Place, After} of the first one, that is not of a ? : inside of this one.
 -spec mark(atom(), [element()], Depth :: integer()) -> none | {[element()], place(), [element()]}.
 mark(K, Es, Depth) -> mark(K, Es, Depth, []).
@@ -2795,61 +3017,11 @@ mark(K, [Sp, {M, _} = E, Sp1 | T], Depth, Acc) when M in ['?', ':'] ->
 mark(K, [E | T], Depth, Acc) -> mark(K, T, Depth, [E | Acc]);
 mark(_, [], _, _) -> none.
 
-%% What is between comparisons, andalso and orelse.
--spec compare([element()], Acc :: [element()], Guard :: boolean(), where()) -> [element()].
-compare([{K, _} = E | T], Acc, Guard, Where) ->
-    case lists:member(K, ?COMPARE) of
-        true when K === 'not' ->
-            case {skip(Acc), skip(T)} of
-                {[Last | _], [{atom, _, in} | T1]} -> case ends(Last) of true -> membership(Acc.reverse(), true, place(E), T1, Guard, Where); false -> range(Acc.reverse(), Guard, Where) ++ [E | compare(T, [], Guard, Where)] end;
-                _ -> range(Acc.reverse(), Guard, Where) ++ [E | compare(T, [], Guard, Where)]
-            end;
-        true -> range(Acc.reverse(), Guard, Where) ++ [E | compare(T, [], Guard, Where)];
-        false -> compare(T, [E | Acc], Guard, Where)
-    end;
-compare([{atom, _, Word} = E | T], Acc, Guard, Where) when Word === is; Word === as ->
-    {Not, T1} = case skip(T) of [{'not', _} | T0] when Word === is -> {true, skip(T0)}; T0 -> {Word === as ? as : false, T0} end,
-    case {skip(Acc), T1} of
-        {[Last | _], [Next | _]} ->
-            case ends(Last) andalso begins_type(Next) of
-                true ->
-                    {Type, Rest} = lists:splitwith(X -> tuple_size(X) !== 2 orelse not lists:member(element(1, X), ?COMPARE), T1),
-                    {After, Type1} = lists:splitwith(fun is_space/1, Type.reverse()),
-                    {Before, X1} = lists:splitwith(fun is_space/1, Acc.reverse()),
-                    Before ++ [{is, place(E), Not, Guard, Where, tight(deep(X1, Guard, Where)), Type1.reverse()} | After.reverse()] ++ compare(Rest, [], Guard, Where);
-                false -> compare(T, [E | Acc], Guard, Where)
-            end;
-        _ -> compare(T, [E | Acc], Guard, Where)
-    end;
-compare([{atom, _, in} = E | T], Acc, Guard, Where) ->
-    case {skip(Acc), skip(T)} of
-        {[Last | _], [_ | _]} -> ends(Last) ? membership(Acc.reverse(), false, place(E), T, Guard, Where) : compare(T, [E | Acc], Guard, Where);
-        _ -> compare(T, [E | Acc], Guard, Where)
-    end;
-compare([E | T], Acc, Guard, Where) -> compare(T, [E | Acc], Guard, Where);
-compare([], Acc, Guard, Where) -> range(Acc.reverse(), Guard, Where).
-
 %% An atom, a value, ( ), [ ], { }, #{ }, << >>, fun( ) or a macro.
 -spec begins_type(element()) -> boolean().
 begins_type({K, _, _}) -> K in [atom, integer, char];
 begins_type({K, _}) -> K in ['#', '-', '?', 'fun'];
 begins_type(E) -> element(1, E) === group.
-
-%% The whole list: there is nothing like it in a guard.
--spec range([element()], Guard :: boolean(), where()) -> [element()].
-range(Es, Guard, Where) ->
-    case (not Guard andalso Where !== define) ? split_infix_setops(Es) : none of
-        {ok, Parts} ->
-            fold_infix_setops(Parts, Where);
-        none ->
-            case bounds(Es) of
-                {A, Op, B, At} when Where !== define ->
-                    Guard andalso fail(At, "a range in a guard needs in: X in A..B", []),
-                    {Before, A1} = lists:splitwith(fun is_space/1, A),
-                    Before ++ call(range, At, [tight(deep(A1, false, Where)), limit(Op, tight(deep(B, false, Where)), At)]);
-                _ -> deep(Es, Guard, Where)
-            end
-    end.
 
 -spec deep_query_branches([element()], where()) -> [element()].
 deep_query_branches(Inside, Where1) ->
@@ -2908,16 +3080,6 @@ scan_setops([{atom, _, Word} = E | T], Cur, true, NeedFrom, Acc) when Word in [u
 scan_setops([E | T], Cur, Ended, NeedFrom, Acc) ->
     scan_setops(T, [E | Cur], is_space(E) ? Ended : ends(E), NeedFrom, Acc).
 
--spec fold_infix_setops([term()], where()) -> [element()].
-fold_infix_setops(Parts, Where) ->
-    Lowered = [case P of
-        {op, Info, _} -> {op, Info};
-        Expr -> tight(deep(Expr, false, Where))
-    end || P <- Parts],
-    Pass1 = fold_setop_level(Lowered, [intersect, intersect_all], fun(Op, At, L, R) -> call(Op, At, [L, R]) end),
-    [Final] = fold_setop_level(Pass1, [union, union_all, except, except_all], fun(Op, At, L, R) -> call(Op, At, [L, R]) end),
-    Final.
-
 -spec fold_setop_level([term()], [atom()], fun((atom(), place(), term(), term()) -> term())) -> [term()].
 fold_setop_level([L, {op, {Op, At}}, R | Rest], Ops, Combine) ->
     case lists:member(Op, Ops) of
@@ -2937,15 +3099,6 @@ bounds(Es) ->
         {A, [{Op, _} = E | B]} -> skip(A) !== [] andalso skip(B) !== [] orelse fail(place(E), "a range needs its two ends: A..B", []), {A, Op, B, place(E)};
         _ -> none
     end.
-
-%% X in Y. The comparisons are written there when X may be written many times; if not, a function does them.
--spec membership([element()], Not :: boolean(), place(), [element()], Guard :: boolean(), where()) -> [element()].
-membership(X, Not, At, T, Guard, Where) ->
-    {Y, Rest} = lists:splitwith(E -> tuple_size(E) !== 2 orelse not lists:member(element(1, E), ?COMPARE), T),
-    skip(Y) !== [] orelse fail(At, "there is nothing after in", []),
-    {Before, X1} = lists:splitwith(fun is_space/1, X),
-    {After, Y1} = lists:splitwith(fun is_space/1, Y.reverse()),
-    Before ++ member(X1, Not, open(Y1.reverse()), At, Guard, Where) ++ After.reverse() ++ compare(Rest, [], Guard, Where).
 
 %% Without the one space that is at a side.
 -spec tight([element()]) -> [element()].
