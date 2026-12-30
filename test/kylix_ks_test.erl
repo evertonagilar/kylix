@@ -729,6 +729,25 @@ native_ast() ->
     %% Negative diagnostics for #174
     {error, {3, _, _}} = kylix_ks:string("-module(ft_err1).\n-type box(T) :: {T}.\n-type bad() :: (box) -> ok.\n", "ft_err1.ks"),
     {error, {2, _, _}} = kylix_ks:string("-module(ft_err2).\n-type bad() :: (X: ) -> ok.\n", "ft_err2.ks"),
+    %% Modern records: declaration, typed field access, immutable update (#175)
+    {ok, Rec1} = kylix_ks:string(
+        "-module(rec1).\n"
+        "-export([run/0, check/1]).\n"
+        "-record state { next: pos_integer = 1, blanks: non_neg_integer = 0, start: boolean = true }.\n"
+        "-spec check(#state{}) -> boolean().\n"
+        "check(S) when S.start =:= true -> S.next > 0;\n"
+        "check(_) -> false.\n"
+        "-spec run() -> {pos_integer(), non_neg_integer(), boolean(), boolean()}.\n"
+        "run() ->\n"
+        "    S0 = #state{},\n"
+        "    S1 = S0{next = 5, blanks = 2},\n"
+        "    S2 = S1{next += 1},\n"
+        "    {S2.next, S2.blanks, S2.start, check(S2)}.\n", "rec1.ks"),
+    true = string:find(Rec1, <<"-record(state,">>) =/= nomatch,
+    true = string:find(Rec1, <<"S#state.start">>) =/= nomatch,
+    true = string:find(Rec1, <<"S0#state{next = 5, blanks = 2}">>) =/= nomatch,
+    %% Reject ambiguous record update when type is not statically known (#175)
+    {error, {2, 10, _}} = kylix_ks:string("-module(rec_err).\nf(X) -> X{a = 1}.\n", "rec_err.ks"),
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",

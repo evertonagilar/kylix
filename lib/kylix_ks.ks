@@ -2336,7 +2336,18 @@ fun_type_form(Form, OwnTypes) ->
         [{'-', _} = M, {atom, _, K} = A | T] when K in [spec, callback] ->
             Space ++ [M, A | rewrite_spec_clauses(T, OwnTypes)];
         [{'-', _} = M, {atom, _, record} = A | T] ->
-            Space ++ [M, A | rewrite_record_types(T, OwnTypes)];
+            case skip(T) of
+                [{atom, _, _} = NameTok | AfterName] ->
+                    case skip(AfterName) of
+                        [{group, {'{', _} = BOpen, Fields, BClose}, {dot, _} = Dot] ->
+                            At = place(NameTok),
+                            Fields1 = rewrite_modern_record_fields(Fields, OwnTypes, At),
+                            Inner = [NameTok, token(',', At), space(), {group, BOpen, Fields1, BClose}],
+                            Space ++ [M, A, {group, token('(', At), Inner, token(')', At)}, Dot];
+                        _ -> Space ++ [M, A | rewrite_record_types(T, OwnTypes)]
+                    end;
+                _ -> Space ++ [M, A | rewrite_record_types(T, OwnTypes)]
+            end;
         _ -> Form
     end.
 
@@ -2360,6 +2371,46 @@ rewrite_record_types([{group, Open, Inside, Close} | T], OwnTypes) ->
     [{group, Open, rewrite_type_expr(Inside, OwnTypes), Close} | rewrite_record_types(T, OwnTypes)];
 rewrite_record_types([E | T], OwnTypes) -> [E | rewrite_record_types(T, OwnTypes)];
 rewrite_record_types([], _) -> [].
+
+%% Modern record field syntax (#175):
+%%   field: Type = Default  ->  field = Default :: Type'
+%%   field: Type            ->  field :: Type'
+%%   field = Default :: T   ->  field = Default :: T'
+-spec rewrite_modern_record_fields([element()], [{atom(), arity()}], place()) -> [element()].
+rewrite_modern_record_fields(Fields, OwnTypes, At) ->
+    case skip(Fields) of
+        [] -> Fields;
+        _ ->
+            Items = [rewrite_modern_record_field(F, OwnTypes) || F <- commas(Fields, [])],
+            lists:append(lists:join([token(',', At)], Items))
+    end.
+
+-spec rewrite_modern_record_field([element()], [{atom(), arity()}]) -> [element()].
+rewrite_modern_record_field(Field, OwnTypes) ->
+    {Sp0, Rest0} = lists:splitwith(fun is_space/1, Field),
+    case Rest0 of
+        [{atom, _, _} = Name | AfterName] ->
+            {Sp1, Rest1} = lists:splitwith(fun is_space/1, AfterName),
+            case Rest1 of
+                [{':', CAt} | TypeAndMaybeDefault] ->
+                    At = erl_scan:location({':', CAt}),
+                    {TypePart, DefaultPart} = lists:splitwith(E -> element(1, E) !== '=', TypeAndMaybeDefault),
+                    skip(TypePart) !== [] orelse fail(At, "a field type is missing after :", []),
+                    NormType = normalize_short_type(strip(TypePart), OwnTypes),
+                    case DefaultPart of
+                        [{'=', _} = Eq | DefExpr] ->
+                            skip(DefExpr) !== [] orelse fail(place(Eq), "a default value is missing after =", []),
+                            {DefTrailRev, DefCoreRev} = lists:splitwith(fun is_space/1, DefExpr.reverse()),
+                            Sp0 ++ [Name, space(), Eq, space()] ++ strip(DefCoreRev.reverse())
+                                ++ [space(), token('::', At), space()] ++ NormType ++ DefTrailRev.reverse();
+                        [] ->
+                            {TrailRev, _} = lists:splitwith(fun is_space/1, TypePart.reverse()),
+                            Sp0 ++ [Name | Sp1] ++ [space(), token('::', At), space()] ++ NormType ++ TrailRev.reverse()
+                    end;
+                _ -> rewrite_type_expr(Field, OwnTypes)
+            end;
+        _ -> rewrite_type_expr(Field, OwnTypes)
+    end.
 
 -spec rewrite_type_expr([element()], [{atom(), arity()}]) -> [element()].
 rewrite_type_expr(Es, OwnTypes) -> rewrite_type_expr(Es, none, OwnTypes).
@@ -4688,6 +4739,10 @@ infer_method_chain(Es, S) ->
             key(K) !== none andalso infer_expr(lists:reverse(RevRec), S) === json ? json : any;
         [K, {'.', _} | RevRec] when RevRec !== [] ->
             key(K) !== none andalso infer_expr(lists:reverse(RevRec), S) === json ? json : any;
+        [{group, {'{', _}, _, _}, {atom, _, R}, {'#', _} | RevRec] when RevRec !== [] ->
+            {record, R};
+        [{group, {'{', _}, _, _} | RevRec] when RevRec !== [] ->
+            case infer_expr(lists:reverse(RevRec), S) of {record, _} = RT -> RT; _ -> any end;
         [{group, {'{', _}, _, _}, {'#', _} | RevRec] when RevRec !== [] ->
             infer_expr(lists:reverse(RevRec), S) === json ? json : map;
         _ -> any
@@ -5462,6 +5517,9 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
                 none -> {Call, S1} = straight(F, Kind, Value, Args, place(At), RecT, S), after_it(Call, sugar, NextT, T1, S1);
                 {Chain, S1} -> {All, S2} = comprehension(Chain, S1), after_it(All, Chain, NextT, T1, S2)
             end;
+        [{'.', _}, {atom, _, Field} | T1] when element(1, RecT) === record ->
+            {record, RecName} = RecT,
+            after_it([Whole, "#", atom(RecName), ".", atom(Field)], plain, any, T1, S);
         [{'.', _}, K | T1] ->
             FieldT = case {RecT, K} of
                 {json, _} -> json;
@@ -5479,6 +5537,21 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
         [{'?', _} = Q, {'?', _}, {var, _, X} | _] when Params !== [] ->
             X in Params ? {Code, Es, S} : default(Kind, Value, place(Q), tl(tl(T)), S);
         [{'?', _} = Q, {'?', _} | T1] -> default(Kind, Value, place(Q), T1, S);
+        [{group, {'{', _} = Open, Inside, _} = G | T1] when Space === [] ->
+            case RecT of
+                {record, RecName} ->
+                    Hash = ["#", atom(RecName)],
+                    case changes(Inside) of
+                        true ->
+                            {Code1, S1} = change(Value, Hash, G, S),
+                            after_it(Code1, sugar, {record, RecName}, T1, S1);
+                        false ->
+                            {Fields, S1} = group(G, S),
+                            after_it([Whole, Hash, Fields], plain, {record, RecName}, T1, S1)
+                    end;
+                _ ->
+                    fail(place(Open), "cannot update record without #name{...}: the record type of this value is not statically known", [])
+            end;
         [{group, {'(', _}, Args, _} = G | T1] ->
             NextT = case RecT of
                 {fun_ref, F} -> case maps:find({F, count(Args)}, Specs) of {ok, {SpecArgs, Ret}} -> instantiate_spec(SpecArgs, Ret, Args, S); error -> any end;

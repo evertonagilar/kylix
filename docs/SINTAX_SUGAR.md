@@ -138,6 +138,24 @@ Opcional = User?[city]?[name] ?? "?" %% propaga undefined/null e índice fora da
 
 ### Mudar um campo
 
+### Records modernos (`#175`)
+
+```erlang
+-record state {
+    next: pos_integer = 1,
+    blanks: non_neg_integer = 0,
+    start: boolean = true
+}.
+
+-spec avancar(#state{}) -> #state{}.
+avancar(S) when S.start ->
+    S{next = S.next + 1, blanks += 1}.
+```
+
+- **Declaração:** `-record nome { campo: tipo = padrao, ... }.` reduz diretamente para `-record(nome, { campo = padrao :: tipo(), ... }).`, preservando o layout de tupla do Erlang, valores padrão, compatibilidade com Dialyzer e a sintaxe clássica `-record(nome, { ... }).`.
+- **Acesso a campo sem `#nome`:** quando o tipo do valor é estaticamente conhecido como `#nome{}` (por `-spec`, construção `#nome{}` ou padrão `#nome{}`), `Valor.campo` gera `Valor#nome.campo` (válido inclusive em guardas), sem adivinhação em tempo de execução. Em mapas, JSON ou valores de tipo desconhecido, `.campo` continua acessando mapa/JSON.
+- **Atualização imutável sem `#nome`:** quando o tipo é estaticamente conhecido como `#nome{}`, `Valor{campo = Novo, cont += 1}` gera `Valor#nome{...}`. Se o tipo do record não for estaticamente conhecido, o compilador rejeita `Valor{...}` com erro explícito (sem adivinhação em runtime).
+
 ```erlang
 Estado#{visitas += 1, saldo -= Valor, itens ++= [Novo]}
 Estado#{cfg.porta := 8080, cfg.tls.ativo := true, stats.erros += 1}
