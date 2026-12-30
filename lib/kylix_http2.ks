@@ -42,12 +42,20 @@
 %% Options: tls (options of ssl), timeout to connect (10000), window, how much of a body may come before someone reads it
 %% (256 KB for each stream), and ping => Milliseconds: after two of them without a sign of the server, the connection ends
 %% (30000). It ends with who called this too. http:// is HTTP/2 without TLS, for a server that is known to take it.
--spec connect(unicode:chardata(), #{tls => list() | map(), timeout => timeout(), window => pos_integer(), ping => pos_integer()}) -> {ok, connection()} | {error, Why :: term()}.
+-spec connect(unicode:chardata(), #{tls => list() | map(), timeout => timeout(), window => pos_integer(), ping => pos_integer(), socket => inet:socket()}) -> {ok, connection()} | {error, Why :: term()}.
 connect(Url, Options ?= #{}) ->
     {ok, _} = application:ensure_all_started([crypto, ssl]),
     Where = where(Url),
     Me = self(),
     {Pid, Ref} = spawn_monitor(fun() -> start(Me, Where, Options) end),
+    case Options of
+        #{socket := Sock} ->
+            case gen_tcp:controlling_process(Sock, Pid) of
+                ok -> Pid ! {?MODULE, socket_ready};
+                {error, _} = E -> exit(Pid, kill), receive {'DOWN', Ref, _, _, _} -> E end
+            end;
+        _ -> ok
+    end,
     receive
         {?MODULE, Pid, ok} -> demonitor(Ref, [flush]), {ok, Pid};
         {'DOWN', Ref, _, _, Why} -> {error, cause(Why)}
@@ -171,8 +179,18 @@ start(Owner, {Scheme, Host, Port, Authority}, Options) ->
     _ = monitor(process, Owner),
     Time = Options?.timeout ?? 10000,
     Mode = [binary, {active, false}, {packet, raw}, {nodelay, true}, {buffer, 65536}],
-    {Transport, Socket} = case Scheme of
-        "http" -> {gen_tcp, opened(gen_tcp:connect(address(Host), Port, Mode, Time))};
+    {Transport, Socket} = case {Scheme, Options} of
+        {"http", #{socket := Sock}} ->
+            receive {?MODULE, socket_ready} -> ok end,
+            ok = inet:setopts(Sock, Mode),
+            {gen_tcp, Sock};
+        {"http", _} -> {gen_tcp, opened(gen_tcp:connect(address(Host), Port, Mode, Time))};
+        {_, #{socket := Sock}} ->
+            receive {?MODULE, socket_ready} -> ok end,
+            Tls = case Options?.tls ?? [] of Map when is_map(Map) -> maps:to_list(Map); List -> List end,
+            S = opened(ssl:connect(Sock, Mode ++ secure(Host, Tls) ++ [{alpn_advertised_protocols, ["h2"]}], Time)),
+            ssl:negotiated_protocol(S) === {ok, "h2"} orelse exit({shutdown, not_http2}),
+            {ssl, S};
         _ ->
             Tls = case Options?.tls ?? [] of Map when is_map(Map) -> maps:to_list(Map); List -> List end,
             S = opened(ssl:connect(address(Host), Port, Mode ++ secure(Host, Tls) ++ [{alpn_advertised_protocols, ["h2"]}], Time)),
