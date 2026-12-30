@@ -362,8 +362,16 @@ templates(_, Modules) ->
             Made = list_to_atom(unicode:characters_to_list([atom_to_list(M), "_templates"])),
             code:ensure_loaded(Made) === {module, Made} ? {compiled, Made} : {folder, Dir};
         none ->
-            Inside = filename:join(code:root_dir(), ~s"templates"),
-            filelib:is_dir(Inside) ? {folder, Inside} : none
+            case code:ensure_loaded(kylix_project_templates) of
+                {module, kylix_project_templates} -> {compiled, kylix_project_templates};
+                _ ->
+                    Inside = filename:join(code:root_dir(), ~s"templates"),
+                    StdDir = ~s"src/main/resources/templates",
+                    case filelib:is_dir(Inside) of
+                        true -> {folder, Inside};
+                        false -> filelib:is_dir(StdDir) ? {folder, StdDir} : none
+                    end
+            end
     end.
 
 %% In a program made by kylix build the files are inside of it.
@@ -376,7 +384,11 @@ static_folder(_, Modules) ->
             filelib:is_dir(Inside) ? Inside : Dir;
         none ->
             Inside = filename:join(code:root_dir(), ~s"static"),
-            filelib:is_dir(Inside) ? Inside : none
+            StdDir = ~s"src/main/resources/static",
+            case filelib:is_dir(Inside) of
+                true -> Inside;
+                false -> filelib:is_dir(StdDir) ? StdDir : none
+            end
     end.
 
 -spec declared(templates | static, [module()]) -> {module(), file:name_all()} | none.

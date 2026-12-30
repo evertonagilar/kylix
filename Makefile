@@ -388,7 +388,13 @@ test-reconcile: vm ## kylix_reconcile
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_reconcile_test:run()."
 
 # Streams, on Kylix and on the official Erlang.
-.PHONY: test-stream test-json test-query-provider test-native-deps test-db test-properties test-config
+.PHONY: test-stream test-json test-query-provider test-native-deps test-db test-properties test-config test-layout
+test-layout: vm build/erl/.ready ## Standard Project Layout (#183) + kylix new (#184) + Config executável (#182)
+	@mkdir -p build/test
+	./build/otp/bin/kylix erl -o build/test test/kylix_layout_test.ks
+	./build/otp/bin/erlc -o build/test build/test/kylix_layout_test.erl
+	@cd build/test && timeout 180 ../otp/bin/erl -noinput -eval "kylix_layout_test:run(), halt()."
+
 test-config: vm build/erl/.ready ## Kylix Config (#182): application.yaml, envfile, placeholders e Typed Properties
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_config_test.ks
@@ -663,7 +669,7 @@ JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto tes
 test-jit: vm ## As mesmas suítes, com código de máquina para tudo
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-native-deps test-db test-properties test-config test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
+test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-native-deps test-db test-properties test-config test-layout test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
 
 clean: ## Apaga o que foi compilado
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
