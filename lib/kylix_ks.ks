@@ -406,12 +406,157 @@ functions(Forms) -> #{{N, count(Args)} => true || F <- Forms, [{atom, _, N}, {gr
 count(Es) -> case skip(Es) of [] -> 0; _ -> 1 + length([1 || {',', _} <- Es]) end.
 
 %% The text of a grammar needs three quotes. The lines are the same ones.
--spec grammar(erlang:string()) -> unicode:chardata().
-grammar(Text) ->
-    case re:run(Text, "^grammar[ \t]*\r?$", [multiline, unicode, {capture, none}]) of
-        match -> re:replace(Text, "^grammar[ \t]*(\r?\n.*?\n)end\\.", "-grammar(\"\"\"\\1\"\"\").", [multiline, dotall, unicode, global, {return, list}]);
-        nomatch -> Text
+%% Supports both legacy `grammar ... end.` and named `-grammar(name, { ... }).` / `-grammar_file(name, "path.kg").` (#170).
+-spec grammar(unicode:chardata()) -> unicode:chardata().
+grammar(Text0) ->
+    Text1 = extract_named_grammars(str(Text0), true, []),
+    case re:run(Text1, "^grammar[ \t]*\r?$", [multiline, unicode, {capture, none}]) of
+        match -> re:replace(Text1, "^grammar[ \t]*(\r?\n.*?\n)end\\.", "-grammar(\"\"\"\\1\"\"\").", [multiline, dotall, unicode, global, {return, list}]);
+        nomatch -> Text1
     end.
+
+-spec extract_named_grammars(erlang:string(), AtLineStart :: boolean(), Acc :: erlang:string()) -> erlang:string().
+extract_named_grammars([], _, Acc) -> Acc.reverse();
+extract_named_grammars([$% | _] = S, _, Acc) ->
+    {Comment, Rest} = lists:splitwith(C -> C !== $\n, S),
+    extract_named_grammars(Rest, false, lists:reverse(Comment, Acc));
+extract_named_grammars([$\n | T], _, Acc) ->
+    extract_named_grammars(T, true, [$\n | Acc]);
+extract_named_grammars([C | T], true, Acc) when C === $\s; C === $\t ->
+    extract_named_grammars(T, true, [C | Acc]);
+extract_named_grammars([$-, $g, $r, $a, $m, $m, $a, $r, $( | T] = All, true, Acc) ->
+    case try_named_grammar(T) of
+        {ok, Replacement, Rest} ->
+            extract_named_grammars(Rest, false, lists:reverse(Replacement, Acc));
+        no ->
+            extract_named_grammars(tl(All), false, [$- | Acc])
+    end;
+extract_named_grammars([$-, $g, $r, $a, $m, $m, $a, $r, $_, $f, $i, $l, $e, $( | T] = All, true, Acc) ->
+    case try_named_grammar_file(T) of
+        {ok, Replacement, Rest} ->
+            extract_named_grammars(Rest, false, lists:reverse(Replacement, Acc));
+        no ->
+            extract_named_grammars(tl(All), false, [$- | Acc])
+    end;
+extract_named_grammars([C | T], _, Acc) ->
+    extract_named_grammars(T, false, [C | Acc]).
+
+-spec try_named_grammar(erlang:string()) -> {ok, erlang:string(), erlang:string()} | no.
+try_named_grammar(S0) ->
+    S1 = lists:dropwhile(C -> C in [$\s, $\t], S0),
+    case take_grammar_atom(S1) of
+        {ok, NameStr, S2} ->
+            S3 = lists:dropwhile(C -> C in [$\s, $\t], S2),
+            case S3 of
+                [$, | S4] ->
+                    S5 = lists:dropwhile(C -> C in [$\s, $\t], S4),
+                    case S5 of
+                        [${ | BodyStart] ->
+                            case scan_peg_body(BodyStart, 0, []) of
+                                {ok, Body, AfterBrace} ->
+                                    S6 = lists:dropwhile(C -> C in [$\s, $\t, $\r], AfterBrace),
+                                    case S6 of
+                                        [$), $. | Rest] ->
+                                            Quoted = encode_grammar_body(Body),
+                                            Repl = str(["-grammar({", NameStr, ", ", Quoted, "})."]),
+                                            {ok, Repl, Rest};
+                                        _ -> no
+                                    end;
+                                no -> no
+                            end;
+                        _ -> no
+                    end;
+                _ -> no
+            end;
+        no -> no
+    end.
+
+-spec try_named_grammar_file(erlang:string()) -> {ok, erlang:string(), erlang:string()} | no.
+try_named_grammar_file(S0) ->
+    S1 = lists:dropwhile(C -> C in [$\s, $\t], S0),
+    case take_grammar_atom(S1) of
+        {ok, NameStr, S2} ->
+            S3 = lists:dropwhile(C -> C in [$\s, $\t], S2),
+            case S3 of
+                [$, | S4] ->
+                    S5 = lists:dropwhile(C -> C in [$\s, $\t], S4),
+                    case S5 of
+                        [$" | StrRest] ->
+                            case take_simple_str(StrRest, $", [$"]) of
+                                {ok, PathLit, AfterStr} ->
+                                    S6 = lists:dropwhile(C -> C in [$\s, $\t], AfterStr),
+                                    case S6 of
+                                        [$), $. | Rest] ->
+                                            Repl = str(["-grammar_file({", NameStr, ", ", PathLit, "})."]),
+                                            {ok, Repl, Rest};
+                                        _ -> no
+                                    end;
+                                no -> no
+                            end;
+                        _ -> no
+                    end;
+                _ -> no
+            end;
+        no -> no
+    end.
+
+-spec take_grammar_atom(erlang:string()) -> {ok, erlang:string(), erlang:string()} | no.
+take_grammar_atom([C | _] = S) when C >= $a, C =< $z ->
+    {Word, Rest} = lists:splitwith(X -> (X >= $a andalso X =< $z) orelse (X >= $A andalso X =< $Z) orelse (X >= $0 andalso X =< $9) orelse X === $_, S),
+    {ok, Word, Rest};
+take_grammar_atom([$' | T]) ->
+    take_simple_str(T, $', [$']);
+take_grammar_atom(_) -> no.
+
+-spec take_simple_str(erlang:string(), char(), erlang:string()) -> {ok, erlang:string(), erlang:string()} | no.
+take_simple_str([], _, _) -> no;
+take_simple_str([$\\, C | T], End, Acc) -> take_simple_str(T, End, [C, $\\ | Acc]);
+take_simple_str([Q | T], End, Acc) ->
+    case Q === End of
+        true -> {ok, lists:reverse([Q | Acc]), T};
+        false -> take_simple_str(T, End, [Q | Acc])
+    end.
+
+%% Structured PEG body scanner: tracks PEG strings "...", '...', char classes [...],
+%% comments %..., and nested { ... } (in repetitions and Erlang actions).
+-spec scan_peg_body(erlang:string(), Depth :: non_neg_integer(), Acc :: erlang:string()) -> {ok, erlang:string(), erlang:string()} | no.
+scan_peg_body([], _, _) -> no;
+scan_peg_body([$} | T], 0, Acc) -> {ok, Acc.reverse(), T};
+scan_peg_body([$} | T], D, Acc) -> scan_peg_body(T, D - 1, [$} | Acc]);
+scan_peg_body([${ | T], D, Acc) -> scan_peg_body(T, D + 1, [${ | Acc]);
+scan_peg_body([$% | _] = S, D, Acc) ->
+    {Comment, Rest} = lists:splitwith(C -> C !== $\n, S),
+    scan_peg_body(Rest, D, lists:reverse(Comment, Acc));
+scan_peg_body([Q | T], D, Acc) when Q === $"; Q === $' ->
+    case scan_peg_quoted(T, Q, [Q | Acc]) of
+        {ok, Acc1, Rest} -> scan_peg_body(Rest, D, Acc1);
+        no -> no
+    end;
+scan_peg_body([$[ | T], D, Acc) ->
+    case scan_peg_class(T, [$[ | Acc]) of
+        {ok, Acc1, Rest} -> scan_peg_body(Rest, D, Acc1);
+        no -> no
+    end;
+scan_peg_body([C | T], D, Acc) -> scan_peg_body(T, D, [C | Acc]).
+
+-spec scan_peg_quoted(erlang:string(), char(), erlang:string()) -> {ok, erlang:string(), erlang:string()} | no.
+scan_peg_quoted([], _, _) -> no;
+scan_peg_quoted([$\\, C | T], Q, Acc) -> scan_peg_quoted(T, Q, [C, $\\ | Acc]);
+scan_peg_quoted([Q | T], Q, Acc) -> {ok, [Q | Acc], T};
+scan_peg_quoted([C | T], Q, Acc) -> scan_peg_quoted(T, Q, [C | Acc]).
+
+-spec scan_peg_class(erlang:string(), erlang:string()) -> {ok, erlang:string(), erlang:string()} | no.
+scan_peg_class([], _) -> no;
+scan_peg_class([$\\, C | T], Acc) -> scan_peg_class(T, [C, $\\ | Acc]);
+scan_peg_class([$] | T], Acc) -> {ok, [$] | Acc], T};
+scan_peg_class([$\n | _] = S, Acc) -> {ok, Acc, S};
+scan_peg_class([C | T], Acc) -> scan_peg_class(T, [C | Acc]).
+
+%% Preserve exact line count: single-line uses string literal, multiline uses string + preserved newlines.
+-spec encode_grammar_body(erlang:string()) -> erlang:string().
+encode_grammar_body(Body) ->
+    N = length([1 || $\n <- Body]),
+    str([io_lib:write_string(Body), lists:duplicate(N, $\n)]).
 
 %% -grammar and -grammar_file need the module that compiles them.
 -spec grammar_transform([[element()]]) -> [[element()]].

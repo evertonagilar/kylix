@@ -19,6 +19,7 @@
 %% The label is what errors call it, instead of naming its parts.
 -type rule() :: {Name :: atom(), Line :: pos_integer(), Label :: none | charlist(), expr()}.
 -type expr() :: {lit, binary()} | {class, Negated :: boolean(), [range()], Text :: charlist()} | any | mark | {text | 'not' | 'and' | opt | star | plus, expr()}
+    | {repeat, Min :: non_neg_integer(), Max :: non_neg_integer() | infinity, expr()}
     | {ref, atom(), Line :: non_neg_integer()} | {alt, [expr()]} | {seq, [{Variable :: none | atom(), expr()}], Action :: none | [code()]}
     | {own, expr()} | {part, atom()}.                 % only while the code is made
 -type range() :: {From :: char(), To :: char()}.
@@ -49,26 +50,99 @@
 parse_transform(Forms, _Opts) ->
     case grammars(Forms, ~s"nofile") of
         [] -> Forms;
-        [{File, L, Name, Given}] ->
+        Found ->
+            Named = [G || {_, _, _, {N, _}} = G <- Found, is_atom(N)],
+            Anon = [G || G <- Found, not (is_tuple(element(4, G)) andalso tuple_size(element(4, G)) === 2 andalso is_atom(element(1, element(4, G))))],
+            case {Named, Anon} of
+                {[_ | _], [{File, L, _, _} | _]} ->
+                    {error, [{File, [{erl_anno:line(L), ?MODULE, "cannot mix anonymous grammar with named -grammar(Name, {...}) in the same module"}]}], []};
+                {[], [{File, L, Name, Given}]} ->
+                    transform_legacy(Forms, File, L, Name, Given);
+                {[], [_, {File, L, _, _} | _]} ->
+                    {error, [{File, [{erl_anno:line(L), ?MODULE, "a module can have only one anonymous grammar; use -grammar(name, {...}) for multiple grammars"}]}], []};
+                {[_ | _], []} ->
+                    transform_named(Forms, Named)
+            end
+    end.
+
+-spec transform_legacy([form()], file:filename(), erl_anno:anno(), grammar | grammar_file, term()) -> [form()] | {error, list(), list()}.
+transform_legacy(Forms, File, L, Name, Given) ->
+    UserFuns = user_functions(Forms),
+    case [FA || FA <- [{parse, 1}, {parse, 2}], lists:member(FA, UserFuns)] of
+        [{F, A} | _] ->
+            {error, [{File, [{erl_anno:line(L), ?MODULE, io_lib:format("grammar conflicts with existing function ~ts/~w", [F, A])}]}], []};
+        [] ->
+            HasMatch = not lists:member({match, 1}, UserFuns) andalso not lists:member({match, 2}, UserFuns),
             try
-                %% The text begins in the line after the three quotes.
                 {From, Text, Line} = case Name of
                     grammar -> {File, Given, erl_anno:line(L) + 1};
                     grammar_file -> {filename:join(filename:dirname(File), Given), none, 1}
                 end,
-                {From, generate(rules_of(case Text of none -> read(From); _ -> Text end, Line), Line)}
+                {From, generate_legacy(rules_of(case Text of none -> read(From); _ -> Text end, Line), Line, HasMatch)}
             of
                 {Place, Functions} ->
                     Made = [{attribute, 1, file, {Place, 1}} || Place !== File] ++ Functions,
                     {Before, [Module | After]} = lists:splitwith(F -> element(3, F) !== module, Forms),
                     {Own, Eof} = lists:splitwith(F -> element(1, F) !== eof, After),
-                    Before ++ [Module, exports() | [F || F <- Own, element(3, F) !== Name]] ++ Made ++ Eof
+                    Exp = HasMatch ? {attribute, 1, export, [{parse, 1}, {parse, 2}, {match, 1}, {match, 2}]} : exports(),
+                    Before ++ [Module, Exp | [F || F <- Own, element(3, F) !== Name]] ++ Made ++ Eof
             catch
                 throw:{At, Why} when Name === grammar -> {error, [{File, [{At, ?MODULE, Why}]}], []};
                 throw:{unread, Why} -> {error, [{File, [{erl_anno:line(L), ?MODULE, Why}]}], []};
                 throw:{At, Why} -> {error, [{filename:join(filename:dirname(File), Given), [{At, ?MODULE, Why}]}], []}
-            end;
-        [_, {File, L, _, _} | _] -> {error, [{File, [{erl_anno:line(L), ?MODULE, "a module can have only one grammar"}]}], []}
+            end
+    end.
+
+-spec transform_named([form()], [{file:filename(), erl_anno:anno(), grammar | grammar_file, {atom(), term()}}]) -> [form()] | {error, list(), list()}.
+transform_named(Forms, Named) ->
+    UserFuns = user_functions(Forms),
+    [{FirstFile, FirstL, _, _} | _] = Named,
+    case [FA || FA <- [{parse, 2}, {parse, 3}, {match, 2}, {match, 3}], lists:member(FA, UserFuns)] of
+        [{F, A} | _] ->
+            {error, [{FirstFile, [{erl_anno:line(FirstL), ?MODULE, io_lib:format("named grammar conflicts with existing function ~ts/~w", [F, A])}]}], []};
+        [] ->
+            case check_dup_grammars(Named, []) of
+                {error, Err} -> {error, Err, []};
+                ok ->
+                    case compile_named_grammars(Named, []) of
+                        {error, Err} -> {error, Err, []};
+                        {ok, Compiled} ->
+                            Dispatch = named_entries(Compiled, erl_anno:line(FirstL)),
+                            AllFuns = Dispatch ++ lists:append([Funs || {_, _, _, _, Funs} <- Compiled]),
+                            {Before, [Module | After]} = lists:splitwith(F -> element(3, F) !== module, Forms),
+                            {Own, Eof} = lists:splitwith(F -> element(1, F) !== eof, After),
+                            Exp = {attribute, 1, export, [{parse, 2}, {parse, 3}, {match, 2}, {match, 3}]},
+                            Before ++ [Module, Exp | [F || F <- Own, not (element(1, F) === attribute andalso element(3, F) in [grammar, grammar_file])]] ++ AllFuns ++ Eof
+                    end
+            end
+    end.
+
+-spec user_functions([form()]) -> [{atom(), arity()}].
+user_functions(Forms) -> [{N, A} || {function, _, N, A, _} <- Forms].
+
+-spec check_dup_grammars([{file:filename(), erl_anno:anno(), grammar | grammar_file, {atom(), term()}}], [atom()]) -> ok | {error, list()}.
+check_dup_grammars([], _) -> ok;
+check_dup_grammars([{File, L, _, {GName, _}} | T], Seen) ->
+    case lists:member(GName, Seen) of
+        true -> {error, [{File, [{erl_anno:line(L), ?MODULE, io_lib:format("grammar ~ts is declared more than once", [GName])}]}]};
+        false -> check_dup_grammars(T, [GName | Seen])
+    end.
+
+-spec compile_named_grammars([{file:filename(), erl_anno:anno(), grammar | grammar_file, {atom(), term()}}], list()) -> {ok, list()} | {error, list()}.
+compile_named_grammars([], Acc) -> {ok, Acc.reverse()};
+compile_named_grammars([{File, L, AttrName, {GName, Given}} | T], Acc) ->
+    try
+        {Text, Line} = case AttrName of
+            grammar -> {Given, erl_anno:line(L)};
+            grammar_file -> {read(filename:join(filename:dirname(File), Given)), 1}
+        end,
+        Rules = rules_of(Text, Line),
+        {First, Names, Table, Funs} = generate_ns(GName, Rules),
+        compile_named_grammars(T, [{GName, First, Names, Table, Funs} | Acc])
+    catch
+        throw:{At, Why} when AttrName === grammar -> {error, [{File, [{At, ?MODULE, Why}]}]};
+        throw:{unread, Why} -> {error, [{File, [{erl_anno:line(L), ?MODULE, Why}]}]};
+        throw:{At, Why} -> {error, [{filename:join(filename:dirname(File), Given), [{At, ?MODULE, Why}]}]}
     end.
 
 %% With the file where each one is: it changes with -include and -file.
@@ -212,6 +286,8 @@ follow({star, E}, In, Rules, N) ->
     case follow(E, In, Rules, N) of {false, N1} -> {In, N1}; {R, N1} -> follow({star, E}, R, Rules, N1) end;
 follow({plus, E}, In, Rules, N) ->
     case follow(E, In, Rules, N) of {false, N1} -> {false, N1}; {R, N1} -> follow({star, E}, R, Rules, N1) end;
+follow({repeat, Min, Max, E}, In, Rules, N) ->
+    follow_repeat(E, 0, Min, Max, In, Rules, N);
 follow({alt, []}, _, _, N) -> {false, N};
 follow({alt, [E | Es]}, In, Rules, N) ->
     case follow(E, In, Rules, N) of {false, N1} -> follow({alt, Es}, In, Rules, N1); Ok -> Ok end;
@@ -232,6 +308,15 @@ follow({ref, Name, _}, In, Rules, N) ->
                 R !== false, Left >= byte_size(R) -> N;
                 true -> farthest(Inside, N)
             end}
+    end.
+
+-spec follow_repeat(expr(), non_neg_integer(), non_neg_integer(), non_neg_integer() | infinity, binary(), table(), noted()) -> {false | binary(), noted()}.
+follow_repeat(_, Count, _, Max, In, _, N) when Max !== infinity, Count === Max -> {In, N};
+follow_repeat(E, Count, Min, Max, In, Rules, N) ->
+    case follow(E, In, Rules, N) of
+        {false, N1} when Count >= Min -> {In, N1};
+        {false, N1} -> {false, N1};
+        {R, N1} -> follow_repeat(E, Count + 1, Min, Max, R, Rules, N1)
     end.
 
 -spec note(binary(), iodata(), noted()) -> noted().
@@ -370,7 +455,37 @@ postfix(S0, L0) ->
         [$* | S] -> {{star, E}, S, L2};
         [$+ | S] -> {{plus, E}, S, L2};
         [$? | S] -> {{opt, E}, S, L2};
+        [${ | S] -> parse_repeat(E, S, L2);
         _ -> {E, S2, L2}
+    end.
+
+-define(MAX_REPEAT, 1000000).
+
+-spec parse_repeat(expr(), charlist(), pos_integer()) -> {expr(), charlist(), pos_integer()}.
+parse_repeat(E, S0, L) ->
+    {MinStr, S1} = lists:splitwith(C -> C in $0..$9, S0),
+    MinStr !== [] orelse throw({L, "repeat count must be a non-negative integer: A{n}, A{min,max}, or A{min,}"}),
+    Min = list_to_integer(MinStr),
+    Min =< ?MAX_REPEAT orelse throw({L, io_lib:format("repeat lower bound ~w exceeds maximum ~w", [Min, ?MAX_REPEAT])}),
+    case S1 of
+        [$} | Rest] ->
+            {{repeat, Min, Min, E}, Rest, L};
+        [$, | S2] ->
+            case S2 of
+                [$} | Rest] ->
+                    {{repeat, Min, infinity, E}, Rest, L};
+                _ ->
+                    {MaxStr, S3} = lists:splitwith(C -> C in $0..$9, S2),
+                    MaxStr !== [] orelse throw({L, "repeat upper bound must be a non-negative integer"}),
+                    Max = list_to_integer(MaxStr),
+                    Max >= Min orelse throw({L, io_lib:format("repeat upper bound ~w is less than lower bound ~w", [Max, Min])}),
+                    Max =< ?MAX_REPEAT orelse throw({L, io_lib:format("repeat upper bound ~w exceeds maximum ~w", [Max, ?MAX_REPEAT])}),
+                    case S3 of
+                        [$} | Rest] -> {{repeat, Min, Max, E}, Rest, L};
+                        _ -> throw({L, "expected } to close repeat quantifier"})
+                    end
+            end;
+        _ -> throw({L, "expected , or } in repeat quantifier"})
     end.
 
 -spec primary(charlist(), pos_integer()) -> {expr(), charlist(), pos_integer()}.
@@ -491,6 +606,8 @@ possible(Rules) ->
     Empty = empty_rules(Map, #{}),
     [throw({L, ["in ", atom_to_list(N), ", what repeats can match nothing, and would never end"]})
      || {N, L, _, E} <- Rules, {Op, X} <- parts(E), Op in [star, plus], is_empty(X, Empty)],
+    [throw({L, ["in ", atom_to_list(N), ", bounded repetition of nullable expression with upper bound > 0 is not allowed"]})
+     || {N, L, _, E} <- Rules, {repeat, _, Max, X} <- parts(E), Max === infinity orelse Max > 0, is_empty(X, Empty)],
     First = #{N => first(E, Empty) || N := E <- Map},
     [left_recursion([N], L, First) || {N, L, _, _} <- Rules],
     ok.
@@ -499,6 +616,7 @@ possible(Rules) ->
 parts(E) -> [E | case E of
     {seq, Items, _} -> [P || {_, X} <- Items, P <- parts(X)];
     {alt, Es} -> [P || X <- Es, P <- parts(X)];
+    {repeat, _, _, X} -> parts(X);
     {Op, X} when Op !== lit -> parts(X);
     _ -> []
 end].
@@ -519,6 +637,8 @@ is_empty({ref, N, _}, Known) -> is_map_key(N, Known);
 is_empty({seq, Items, _}, Known) -> Items.all(({_, E}) -> is_empty(E, Known));
 is_empty({alt, Es}, Known) -> Es.any(E -> is_empty(E, Known));
 is_empty({Op, E}, Known) when Op in [text, plus] -> is_empty(E, Known);
+is_empty({repeat, 0, _, _}, _) -> true;
+is_empty({repeat, _, _, E}, Known) -> is_empty(E, Known);
 is_empty(_, _) -> true.
 
 %% The rules that an expression calls before consuming anything.
@@ -528,6 +648,8 @@ first({alt, Es}, Known) -> Es.flatmap(E -> first(E, Known));
 first({seq, [], _}, _) -> [];
 first({seq, [{_, E} | T], A}, Known) ->
     first(E, Known) ++ (is_empty(E, Known) ? first({seq, T, A}, Known) : []);
+first({repeat, _, 0, _}, _) -> [];
+first({repeat, _, _, E}, Known) -> first(E, Known);
 first({Op, E}, Known) when Op !== lit -> first(E, Known);
 first(_, _) -> [].
 
@@ -553,6 +675,11 @@ rules_of(Text, Line) ->
 
 -spec generate([rule()], pos_integer()) -> [form()].
 generate(Rules, Line) ->
+    generate_legacy(Rules, Line, false).
+
+-spec generate_legacy([rule()], pos_integer(), boolean()) -> [form()].
+generate_legacy(Rules, Line, HasMatch) ->
+    put(kylix_grammar_ns, none),
     put(kylix_grammar, {1, [], #{N => E || {N, _, _, E} <- Rules}}),
     put(kylix_grammar_sure, sure(Rules, #{})),
     try
@@ -560,10 +687,101 @@ generate(Rules, Line) ->
         {_, Functions, _} = get(kylix_grammar),
         Table = #{N => {Label, without_actions(E)} || {N, _, Label, E} <- Rules},
         [{First, _, _, _} | _] = Rules,
-        entry(First, [N || {N, _, _, _} <- Rules], Table, Line) ++ used(Functions, [function(N, value) || {N, _, _, _} <- Rules])
+        Names = [N || {N, _, _, _} <- Rules],
+        Roots = [function(N, value) || N <- Names] ++ [function(N, skip) || HasMatch, N <- Names],
+        entry(First, Names, Table, Line)
+            ++ (HasMatch ? legacy_match_entry(First, Names, Line) : [])
+            ++ used(Functions, Roots)
     after
-        erase(kylix_grammar), erase(kylix_grammar_sure)
+        erase(kylix_grammar), erase(kylix_grammar_sure), erase(kylix_grammar_ns)
     end.
+
+-spec generate_ns(atom(), [rule()]) -> {atom(), [atom()], table(), [form()]}.
+generate_ns(GName, Rules) ->
+    put(kylix_grammar_ns, GName),
+    put(kylix_grammar, {1, [], #{N => E || {N, _, _, E} <- Rules}}),
+    put(kylix_grammar_sure, sure(Rules, #{})),
+    try
+        [begin rule(R, value), rule(R, skip) end || R <- Rules],
+        {_, Functions, _} = get(kylix_grammar),
+        Table = #{N => {Label, without_actions(E)} || {N, _, Label, E} <- Rules},
+        [{First, _, _, _} | _] = Rules,
+        Names = [N || {N, _, _, _} <- Rules],
+        Roots = [function(N, value) || N <- Names] ++ [function(N, skip) || N <- Names],
+        {First, Names, Table, used(Functions, Roots)}
+    after
+        erase(kylix_grammar), erase(kylix_grammar_sure), erase(kylix_grammar_ns)
+    end.
+
+-spec ns_prefix() -> charlist().
+ns_prefix() ->
+    case get(kylix_grammar_ns) of
+        none -> [];
+        undefined -> [];
+        GName -> atom_to_list(GName) ++ [$@]
+    end.
+
+-spec ns_function(atom(), atom(), mode()) -> atom().
+ns_function(GName, RuleName, Mode) ->
+    list_to_atom(unicode:characters_to_list([atom_to_list(GName), "@", atom_to_list(RuleName), Mode === value ? "@" : "@skip"])).
+
+-spec legacy_match_entry(atom(), [atom()], pos_integer()) -> [form()].
+legacy_match_entry(First, Names, L) ->
+    V = fun(N) -> {var, L, N} end,
+    Bin = call(L, unicode, characters_to_binary, [V('Text')]),
+    [{function, L, match, 1, [{clause, L, [V('Text')], [], [{call, L, {atom, L, match}, [{atom, L, First}, V('Text')]}]}]},
+     {function, L, match, 2, [
+        {clause, L, [V('Rule'), V('Text')], [[{call, L, {atom, L, is_list}, [V('Text')]}]], [{call, L, {atom, L, match}, [V('Rule'), Bin]}]},
+        {clause, L, [V('Rule'), V('Text')], [[{call, L, {atom, L, is_binary}, [V('Text')]}]], [
+            {'case', L, {'case', L, V('Rule'),
+                [{clause, L, [{atom, L, N}], [], [{call, L, {atom, L, function(N, skip)}, [V('Text')]}]} || N <- Names]
+                ++ [{clause, L, [V('Other')], [], [call(L, erlang, error, [{tuple, L, [{atom, L, unknown_rule}, V('Other')]}])]}]}, [
+                {clause, L, [{bin, L, []}], [], [{atom, L, true}]},
+                {clause, L, [V('_')], [], [{atom, L, false}]}]}]},
+        {clause, L, [V('_'), V('_')], [], [call(L, erlang, error, [{atom, L, badarg}])]}]}].
+
+%% Public API for named grammars: parse/2, parse/3, match/2, match/3 (#170).
+-spec named_entries([{atom(), atom(), [atom()], table(), [form()]}], pos_integer()) -> [form()].
+named_entries(Compiled, L) ->
+    V = fun(N) -> {var, L, N} end,
+    Bin = call(L, unicode, characters_to_binary, [V('Text')]),
+    Parse2Clauses = [{clause, L, [{atom, L, GName}, V('Text')], [], [{call, L, {atom, L, parse}, [{atom, L, GName}, {atom, L, First}, V('Text')]}]}
+                     || {GName, First, _, _, _} <- Compiled]
+        ++ [{clause, L, [V('G'), V('_')], [], [call(L, erlang, error, [{tuple, L, [{atom, L, unknown_grammar}, V('G')]}])]}],
+    Match2Clauses = [{clause, L, [{atom, L, GName}, V('Text')], [], [{call, L, {atom, L, match}, [{atom, L, GName}, {atom, L, First}, V('Text')]}]}
+                     || {GName, First, _, _, _} <- Compiled]
+        ++ [{clause, L, [V('G'), V('_')], [], [call(L, erlang, error, [{tuple, L, [{atom, L, unknown_grammar}, V('G')]}])]}],
+    Parse3ListClause = {clause, L, [V('G'), V('Rule'), V('Text')], [[{call, L, {atom, L, is_list}, [V('Text')]}]],
+                        [{call, L, {atom, L, parse}, [V('G'), V('Rule'), Bin]}]},
+    Parse3Clauses = [Parse3ListClause]
+        ++ [{clause, L, [{atom, L, GName}, V('Rule'), V('Text')], [[{call, L, {atom, L, is_binary}, [V('Text')]}]], [
+            {'case', L, {'case', L, V('Rule'),
+                [{clause, L, [{atom, L, N}], [], [{call, L, {atom, L, ns_function(GName, N, value)}, [V('Text')]}]} || N <- Names]
+                ++ [{clause, L, [V('BadR')], [], [call(L, erlang, error, [{tuple, L, [{atom, L, unknown_rule}, {atom, L, GName}, V('BadR')]}])]}]}, [
+                {clause, L, [{tuple, L, [V('Value'), {bin, L, []}]}], [], [{tuple, L, [{atom, L, ok}, V('Value')]}]},
+                {clause, L, [V('_')], [], [{tuple, L, [{atom, L, error},
+                    call(L, ?MODULE, explain, [erl_parse:abstract(Table, L), V('Rule'), V('Text')])]}]}]}]}
+            || {GName, _, Names, Table, _} <- Compiled]
+        ++ [{clause, L, [V('G'), V('_'), V('Text')], [[{call, L, {atom, L, is_binary}, [V('Text')]}]],
+             [call(L, erlang, error, [{tuple, L, [{atom, L, unknown_grammar}, V('G')]}])]},
+            {clause, L, [V('_'), V('_'), V('_')], [], [call(L, erlang, error, [{atom, L, badarg}])]}],
+    Match3ListClause = {clause, L, [V('G'), V('Rule'), V('Text')], [[{call, L, {atom, L, is_list}, [V('Text')]}]],
+                        [{call, L, {atom, L, match}, [V('G'), V('Rule'), Bin]}]},
+    Match3Clauses = [Match3ListClause]
+        ++ [{clause, L, [{atom, L, GName}, V('Rule'), V('Text')], [[{call, L, {atom, L, is_binary}, [V('Text')]}]], [
+            {'case', L, {'case', L, V('Rule'),
+                [{clause, L, [{atom, L, N}], [], [{call, L, {atom, L, ns_function(GName, N, skip)}, [V('Text')]}]} || N <- Names]
+                ++ [{clause, L, [V('BadR')], [], [call(L, erlang, error, [{tuple, L, [{atom, L, unknown_rule}, {atom, L, GName}, V('BadR')]}])]}]}, [
+                {clause, L, [{bin, L, []}], [], [{atom, L, true}]},
+                {clause, L, [V('_')], [], [{atom, L, false}]}]}]}
+            || {GName, _, Names, _, _} <- Compiled]
+        ++ [{clause, L, [V('G'), V('_'), V('Text')], [[{call, L, {atom, L, is_binary}, [V('Text')]}]],
+             [call(L, erlang, error, [{tuple, L, [{atom, L, unknown_grammar}, V('G')]}])]},
+            {clause, L, [V('_'), V('_'), V('_')], [], [call(L, erlang, error, [{atom, L, badarg}])]}],
+    [{function, L, parse, 2, Parse2Clauses},
+     {function, L, parse, 3, Parse3Clauses},
+     {function, L, match, 2, Match2Clauses},
+     {function, L, match, 3, Match3Clauses}].
 
 -spec exports() -> form().
 exports() -> {attribute, 1, export, [{parse, 1}, {parse, 2}]}.
@@ -600,6 +818,7 @@ called(_) -> [].
 -spec without_actions(expr()) -> expr().
 without_actions({seq, Items, _}) -> {seq, [{none, without_actions(E)} || {_, E} <- Items], none};
 without_actions({alt, Es}) -> {alt, [without_actions(E) || E <- Es]};
+without_actions({repeat, Min, Max, E}) -> {repeat, Min, Max, without_actions(E)};
 without_actions({Op, E}) when Op !== lit -> {Op, without_actions(E)};
 without_actions(E) -> E.
 
@@ -609,7 +828,7 @@ rule({Name, L, _, E}, Mode) ->
     add({function, L, function(Name, Mode), 1, [{clause, L, [In], [], whole(E, Mode, In, L)}]}).
 
 -spec function(atom(), mode()) -> atom().
-function(Name, Mode) -> list_to_atom(unicode:characters_to_list([atom_to_list(Name), Mode === value ? "@" : "@skip"])).
+function(Name, Mode) -> list_to_atom(unicode:characters_to_list([ns_prefix(), atom_to_list(Name), Mode === value ? "@" : "@skip"])).
 
 -spec new(line()) -> code().
 new(L) -> {N, Fs, Rules} = get(kylix_grammar), put(kylix_grammar, {N + 1, Fs, Rules}), {var, L, list_to_atom(unicode:characters_to_list(["_@", integer_to_list(N)]))}.
@@ -621,7 +840,7 @@ add(F) -> {N, Fs, Rules} = get(kylix_grammar), put(kylix_grammar, {N, [F | Fs], 
 -spec helper(expr(), mode(), line()) -> atom().
 helper(E, Mode, L) ->
     In = {var, _, V} = new(L),
-    Name = list_to_atom(unicode:characters_to_list(["part", atom_to_list(V)])),
+    Name = list_to_atom(unicode:characters_to_list([ns_prefix(), "part", atom_to_list(V)])),
     add({function, L, Name, 1, [{clause, L, [In], [], whole(E, Mode, In, L)}]}),
     Name.
 
@@ -637,6 +856,10 @@ whole({alt, [E | Es] = All}, Mode, In, L) ->
 whole({own, E}, Mode, In, L) -> [{call, L, {atom, L, helper(E, Mode, L)}, [In]}];
 whole({star, E}, value, In, L) -> [{call, L, {atom, L, loop(E, value, L)}, [In, {nil, L}]}];
 whole({star, E}, skip, In, L) -> [{call, L, {atom, L, loop(E, skip, L)}, [In]}];
+whole({repeat, 0, 0, _}, value, In, L) -> [{tuple, L, [{nil, L}, In]}];
+whole({repeat, 0, 0, _}, skip, In, _) -> [In];
+whole({repeat, Min, Max, E}, value, In, L) -> [{call, L, {atom, L, rep_loop(E, Min, Max, value, L)}, [In, {integer, L, 0}, {nil, L}]}];
+whole({repeat, Min, Max, E}, skip, In, L) -> [{call, L, {atom, L, rep_loop(E, Min, Max, skip, L)}, [In, {integer, L, 0}]}];
 whole({part, Name}, _, In, L) -> [{call, L, {atom, L, Name}, [In]}];
 whole(E, value, In, L) -> code(E, value, In, L, (V, R) -> [{tuple, L, [V, R]}]);
 whole(E, skip, In, L) -> code(E, skip, In, L, (_, R) -> [R]).
@@ -666,6 +889,7 @@ first_byte({seq, [{_, E} | _], _}) -> first_byte(E);
 first_byte({alt, [E | Es]}) -> C = first_byte(E), Es.all(X -> first_byte(X) === C) ? C : none;
 first_byte({ref, N, _}) -> {_, _, Rules} = get(kylix_grammar), first_byte(Rules[N]);
 first_byte({Op, E}) when Op === text; Op === plus -> first_byte(E);
+first_byte({repeat, Min, _, E}) when Min > 0 -> first_byte(E);
 first_byte(_) -> none.
 
 %% The variables of an action can not meet those of another.
@@ -710,6 +934,14 @@ code({star, E}, value, In, L, K) ->
 code({star, E}, skip, In, L, K) ->
     R = new(L),
     [{match, L, R, hd(whole({star, E}, skip, In, L))} | K(R, R)];
+code({repeat, 0, 0, _}, value, In, L, K) -> K({nil, L}, In);
+code({repeat, 0, 0, _}, skip, In, _, K) -> K(In, In);
+code({repeat, 0, Max, E}, value, In, L, K) ->
+    {V, R} = {new(L), new(L)},
+    [{match, L, {tuple, L, [V, R]}, hd(whole({repeat, 0, Max, E}, value, In, L))} | K(V, R)];
+code({repeat, 0, Max, E}, skip, In, L, K) ->
+    R = new(L),
+    [{match, L, R, hd(whole({repeat, 0, Max, E}, skip, In, L))} | K(R, R)];
 code({plus, E}, Mode, In, L, K) ->
     %% Written once if it is not short.
     E1 = simple(E) ? E : {part, helper(E, Mode, L)},
@@ -750,6 +982,8 @@ can_fail({lit, <<>>}, _) -> false;
 can_fail(mark, _) -> false;
 can_fail({opt, _}, _) -> false;
 can_fail({star, _}, _) -> false;
+can_fail({repeat, 0, _, _}, _) -> false;
+can_fail({repeat, _, _, E}, Sure) -> can_fail(E, Sure);
 can_fail({text, E}, Sure) -> can_fail(E, Sure);
 can_fail({own, E}, Sure) -> can_fail(E, Sure);
 can_fail({ref, N, _}, Sure) -> not is_map_key(N, Sure);
@@ -800,7 +1034,7 @@ simple(E) -> E === any.
 loop(E, Mode, L) ->
     {In, Acc} = {new(L), new(L)},
     {var, _, V} = In,
-    Name = {atom, L, F} = {atom, L, list_to_atom(unicode:characters_to_list(["loop", atom_to_list(V)]))},
+    Name = {atom, L, F} = {atom, L, list_to_atom(unicode:characters_to_list([ns_prefix(), "loop", atom_to_list(V)]))},
     Again = fun(X, R) -> [{call, L, Name, case Mode of value -> [R, {cons, L, X, Acc}]; skip -> [R] end}] end,
     End = case Mode of value -> [{tuple, L, [call(L, lists, reverse, [Acc]), In]}]; skip -> [In] end,
     Head = fun(P) -> case Mode of value -> [P, Acc]; skip -> [P] end end,
@@ -816,6 +1050,35 @@ loop(E, Mode, L) ->
                 {clause, L, [{atom, L, false}], [], End}, {clause, L, [Pattern], [], Again(X, R)}]}]}]
     end,
     add({function, L, F, length(Head(In)), Clauses}),
+    F.
+
+%% Compact bounded repetition loop for A{n}, A{min,max}, A{min,} (#170).
+-spec rep_loop(expr(), non_neg_integer(), non_neg_integer() | infinity, mode(), line()) -> atom().
+rep_loop(E, Min, Max, Mode, L) ->
+    {In, Count, Acc} = {new(L), new(L), new(L)},
+    {var, _, V} = In,
+    Name = {atom, L, F} = {atom, L, list_to_atom(unicode:characters_to_list([ns_prefix(), "rep", atom_to_list(V)]))},
+    NextCount = {op, L, '+', Count, {integer, L, 1}},
+    Again = fun(X, R) -> [{call, L, Name, case Mode of value -> [R, NextCount, {cons, L, X, Acc}]; skip -> [R, NextCount] end}] end,
+    Done = case Mode of value -> [{tuple, L, [call(L, lists, reverse, [Acc]), In]}]; skip -> [In] end,
+    FailOrDone = case Min of
+        0 -> Done;
+        _ -> [{'case', L, {op, L, '>=', Count, {integer, L, Min}}, [
+                {clause, L, [{atom, L, true}], [], Done},
+                {clause, L, [{atom, L, false}], [], [{atom, L, false}]}]}]
+    end,
+    Head = fun(P, C) -> case Mode of value -> [P, C, Acc]; skip -> [P, C] end end,
+    MaxClause = case Max of
+        infinity -> [];
+        _ -> [{clause, L, Head(In, {integer, L, Max}), [], Done}]
+    end,
+    {X, R} = {new(L), new(L)},
+    Pattern = case Mode of value -> {tuple, L, [X, R]}; skip -> R end,
+    StepClause = {clause, L, Head(In, Count), [], [
+        {'case', L, block(L, whole(own(E, Mode), Mode, In, L)), [
+            {clause, L, [{atom, L, false}], [], FailOrDone},
+            {clause, L, [Pattern], [], Again(X, R)}]}]},
+    add({function, L, F, length(Head(In, Count)), MaxClause ++ [StepClause]}),
     F.
 
 -spec one(Negated :: boolean(), [range()], code(), line(), next()) -> [code()].

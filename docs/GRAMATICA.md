@@ -2,7 +2,39 @@
 
 O Kylix traz um módulo para quem precisa ler uma linguagem: `kylix_grammar`. Os templates do [`kylix_template`](TEMPLATES.md) são lidos por uma gramática dele. Eles ficam em [`lib/`](../lib), fora do compilador e da VM, e formam a aplicação `kylix`, que já vem instalada. Os fontes são `.ks`, que viram Erlang comum, e por isso também funcionam no Erlang oficial.
 
-## Uma gramática em um módulo
+## Múltiplas gramáticas nomeadas (`-grammar`)
+
+Em um mesmo módulo `.ks`, é possível declarar várias gramáticas independentes usando `-grammar(nome, { ... }).` (ou `-grammar_file(nome, "caminho.kg").`):
+
+```erlang
+-module(dsl).
+-export([eval/1, valid/1]).
+
+-grammar(calc, {
+    expr <- L:term (("+" / "-") term)* ;
+    term <- N:num  (("*" / "/") num)* ;
+    num  <- <[0-9]+> => binary_to_integer ;
+    _    <- [ \t]* ;
+}).
+
+-grammar(pin, {
+    code <- <[0-9]{4}> ;
+}).
+
+eval(Txt)  -> parse(calc, Txt).
+valid(Txt) -> match(pin, Txt).
+```
+
+O módulo ganha e exporta quatro funções:
+
+- `parse(Grammar, Texto)` / `parse(Grammar, Regra, Texto)` — executam as ações semânticas e devolvem `{ok, Valor}` ou `{error, Erro}`.
+- `match(Grammar, Texto)` / `match(Grammar, Regra, Texto)` — apenas reconhecem a entrada (devolvem `ok` ou `{error, Erro}`), **sem executar nenhuma ação semântica**.
+
+Se a gramática ou a regra não existir, é levantada exceção `{unknown_grammar, G}` ou `{unknown_rule, G, R}` (`badarg` se os argumentos não forem átomos). O compilador também recusa nomes de gramática duplicados, mistura de `-grammar` nomeada com `grammar ... end.` legado no mesmo módulo e colisão com funções já definidas pelo usuário (`parse/2,3`, `match/2,3`).
+
+## Uma gramática em um módulo (legado)
+
+A forma anônima continua funcionando sem alterações:
 
 ```erlang
 -module(conf).
@@ -20,12 +52,10 @@ node(N, As, none) -> {N, As};
 node(N, As, Block) -> {N, As, Block}.
 ```
 
-O módulo ganha e exporta duas funções:
+O módulo ganha e exporta:
 
-- `conf:parse(Texto)` começa pela primeira regra.
-- `conf:parse(Regra, Texto)` começa pela regra indicada.
-
-As duas devolvem `{ok, Valor}` ou `{error, Erro}`. O texto tem de ser lido até o fim.
+- `conf:parse(Texto)` / `conf:parse(Regra, Texto)` — devolvem `{ok, Valor}` ou `{error, Erro}`.
+- `conf:match(Texto)` / `conf:match(Regra, Texto)` — apenas reconhecem, sem executar ações (quando não há colisão com funções do usuário).
 
 ```erlang
 1> conf:parse("server { listen 80; }").
@@ -58,6 +88,7 @@ Uma regra é `nome <- expressão ;`. O nome começa com letra minúscula ou `_`.
 | `A B` | um depois do outro | veja abaixo |
 | `A / B` | `A`; se não servir, `B` | o da que serviu |
 | `A*`, `A+` | repetição, zero ou uma vez no mínimo | lista |
+| `A{n}`, `A{min,max}`, `A{min,}` | repetição limitada (máx. 1.000.000) | lista |
 | `A?` | opcional | o valor, ou `undefined` |
 | `!A`, `&A` | exige que `A` não venha, ou que venha, sem consumir nada | nenhum |
 | `<A>` | o texto lido por `A` | binário, sem cópia se for longo |
@@ -74,7 +105,7 @@ Uma regra é `nome <- expressão ;`. O nome começa com letra minúscula ou `_`.
 - **Escapes** nos textos e nas listas: `\n`, `\r`, `\t`, `\0`, `\xHH`, e `\` antes de qualquer outro caractere.
 - **UTF-8.** `.` e `[^x]` leem bytes, o que serve bem dentro de `<...>`. Uma lista com caracteres fora do ASCII, como `[é€]`, lê caracteres inteiros.
 
-O compilador da gramática recusa o que nunca funcionaria: regra que não existe ou está repetida, regra que chama a si mesma antes de ler algo (recursão à esquerda) e repetição de algo que pode ser vazio.
+O compilador da gramática recusa o que nunca funcionaria: regra que não existe ou está repetida, regra que chama a si mesma antes de ler algo (recursão à esquerda), repetição de algo que pode ser vazio (exceto `A{0}`) e limites inválidos em `A{min,max}` (como `min > max` ou acima de 1.000.000).
 
 ## Erros
 

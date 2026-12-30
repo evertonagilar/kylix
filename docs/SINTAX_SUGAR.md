@@ -33,7 +33,7 @@ Quatro regras valem para tudo que está aqui:
 | `f(X -> X * 2)` | `f(fun(X) -> X * 2 end)` |
 | `Lista.map(F).sum()` | `lists:sum(lists:map(F, Lista))` |
 | `[from X in L where X > 0 select X]` | `[X \|\| X <- L, X > 0]` |
-| `grammar ... end.` | `-grammar("""...""")` |
+| `grammar ... end.`, `-grammar(nome, {...}).` | `-grammar("""...""")` / gramáticas nomeadas com `parse/2,3` e `match/2,3` |
 | `<<#p{id = Id}/proto, R/binary>>` | `<<_:8, Id:32, R/binary>>`, com os tamanhos de um `-proto(p, {tipo :: u8(), id :: u32()})` |
 
 Os textos `~f` e `~h`, com os formatos como `{{Preco:.2f}}`, estão em [ARQUITETURA.md](ARQUITETURA.md#44-fontes-ks-açúcares-que-viram-erlang).
@@ -615,7 +615,21 @@ O padrão e as condições simples (uma variável do padrão comparada com um va
 
 ## 7. Gramáticas
 
-O bloco `grammar ... end.` põe um leitor no módulo, sem aspas nem `-compile`. A sintaxe das regras está em [GRAMATICA.md](GRAMATICA.md).
+Em um `.ks`, você pode declarar uma ou mais gramáticas nomeadas com `-grammar(nome, { ... }).` (ou `-grammar_file(nome, "arquivo.kg").`), e também usar repetições limitadas (`{n}`, `{min,max}`, `{min,}`):
+
+```erlang
+-module(validacao).
+-export([ler_pin/1, validar_pin/1]).
+
+-grammar(pin, {
+    code <- <[0-9]{4}> ;
+}).
+
+ler_pin(Txt)     -> parse(pin, Txt).   %% {ok, <<"1234">>} | {error, Erro}
+validar_pin(Txt) -> match(pin, Txt).   %% ok | {error, Erro} (sem executar ações)
+```
+
+O bloco legado `grammar ... end.` continua funcionando para gramáticas anônimas únicas no módulo:
 
 ```erlang
 -module(conf).

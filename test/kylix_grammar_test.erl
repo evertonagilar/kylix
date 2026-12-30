@@ -44,7 +44,8 @@ text(C) when C >= 16#D800, C =< 16#DFFF -> throw(surrogate);
 text(C) -> <<C/utf8>>.
 
 run() ->
-    Tests = [json, broken_json, nginx, values, errors, bad_grammars, own_module, own_file, functions, loaded, vars, alternatives],
+    Tests = [json, broken_json, nginx, values, errors, bad_grammars, own_module, own_file, functions, loaded, vars, alternatives,
+             named_grammars, match_isolation, bounded_repeat, calc_dsl, named_errors],
     Failed = [T || T <- Tests, not try test(T), io:format("  ok ~p~n", [T]), true
                                    catch C:R:St -> io:format("  FAILED ~p: ~p~n", [T, {C, R, St}]), false end],
     io:format("grammar: ~p of ~p passed~n", [length(Tests) - length(Failed), length(Tests)]),
@@ -175,7 +176,146 @@ test(vars) ->
     <<"http://ha/x$">> = iolist_to_binary(F(#{<<"host">> => "h", <<"uri">> => <<"/x">>})),
     {ok, G} = kylix_template:vars("$host", Names), "h" = G(#{<<"host">> => "h"}),
     {1, 4, <<"there is no $foo">>} = message(kylix_template:vars("a $foo", Names)),
-    {1, 8, <<"expected \"}\", found end of input">>} = message(kylix_template:vars("a ${uri", Names)).
+    {1, 8, <<"expected \"}\", found end of input">>} = message(kylix_template:vars("a ${uri", Names));
+test(named_grammars) ->
+    ok = filelib:ensure_dir("g/x"),
+    Src =
+        "-module(g_validators).\n"
+        "-grammar(email, {\n"
+        "    address <- User:user \"@\" Domain:domain => #{user => User, domain => Domain} ;\n"
+        "    user    <- <[a-zA-Z0-9._+-]+> ;\n"
+        "    domain  <- <label (\".\" label)+> ;\n"
+        "    label   <- [a-zA-Z0-9-]+ ;\n"
+        "}).\n"
+        "-grammar(ipv4, {\n"
+        "    address <- A:octet \".\" B:octet \".\" C:octet \".\" D:octet => {A, B, C, D} ;\n"
+        "    octet   <- N:<[0-9]{1,3}> => binary_to_integer(N) ;\n"
+        "}).\n"
+        "-grammar(braces, {\n"
+        "    object <- \"{\" K:key \":\" V:value \"}\" => #{K => {value, V}} ;\n"
+        "    key    <- <[a-z]{1,8}> ;\n"
+        "    value  <- <[^}]+> ;\n"
+        "}).\n",
+    {ok, Erl} = kylix_ks:string(Src, "g/g_validators.ks"),
+    ok = file:write_file("g/g_validators.erl", Erl),
+    {ok, g_validators, Beam} = compile:file("g/g_validators.erl", [binary, return_errors]),
+    {module, g_validators} = code:load_binary(g_validators, "g_validators", Beam),
+    {ok, #{user := <<"everton">>, domain := <<"unb.br">>}} = g_validators:parse(email, "everton@unb.br"),
+    {ok, {192, 168, 1, 10}} = g_validators:parse(ipv4, "192.168.1.10"),
+    {ok, <<"unb.br">>} = g_validators:parse(email, domain, "unb.br"),
+    {ok, 123} = g_validators:parse(ipv4, octet, "123"),
+    true = g_validators:match(email, "everton@unb.br"),
+    false = g_validators:match(email, "everton@"),
+    false = g_validators:match(email, "everton@unb.br extra"),
+    true = g_validators:match(email, domain, "unb.br"),
+    true = g_validators:match(ipv4, "192.168.1.10"),
+    {ok, #{<<"a">> := {value, <<"b">>}}} = g_validators:parse(braces, "{a:b}"),
+    true = g_validators:match(braces, "{abc:123}"),
+    %% Named external -grammar_file(name, "path.kg").
+    ok = file:write_file("g/ext_num.kg", <<"num <- N:<[0-9]{2,4}> => binary_to_integer(N) ;\n">>),
+    ExtSrc = "-module(g_ext_named).\n-grammar_file(nums, \"ext_num.kg\").\n",
+    {ok, ExtErl} = kylix_ks:string(ExtSrc, "g/g_ext_named.ks"),
+    ok = file:write_file("g/g_ext_named.erl", ExtErl),
+    {ok, g_ext_named, ExtBeam} = compile:file("g/g_ext_named.erl", [binary, return_errors]),
+    {module, g_ext_named} = code:load_binary(g_ext_named, "g_ext_named", ExtBeam),
+    {ok, 42} = g_ext_named:parse(nums, "42"),
+    true = g_ext_named:match(nums, "1234"),
+    false = g_ext_named:match(nums, "12345"),
+    %% Unknown grammar / rule / badarg raise exceptions distinct from false
+    {'EXIT', {{unknown_grammar, nope}, _}} = (catch g_validators:match(nope, "x")),
+    {'EXIT', {{unknown_rule, email, nope}, _}} = (catch g_validators:match(email, nope, "x")),
+    {'EXIT', {badarg, _}} = (catch g_validators:match(email, 123)), ok;
+test(match_isolation) ->
+    %% match/2,3 must NEVER execute semantic actions (even ones that throw or send messages)
+    Src =
+        "-module(g_iso).\n"
+        "-grammar(boom, {\n"
+        "    top <- A:part+ => begin self() ! ran_top, error(should_not_run) end ;\n"
+        "    part <- N:<[0-9]+> => begin self() ! ran_part, binary_to_integer(N) end ;\n"
+        "}).\n",
+    {ok, Erl} = kylix_ks:string(Src, "g/g_iso.ks"),
+    ok = file:write_file("g/g_iso.erl", Erl),
+    {ok, g_iso, Beam} = compile:file("g/g_iso.erl", [binary, return_errors]),
+    {module, g_iso} = code:load_binary(g_iso, "g_iso", Beam),
+    true = g_iso:match(boom, "12345"),
+    false = g_iso:match(boom, "123x"),
+    receive Msg -> error({action_executed_in_match, Msg}) after 0 -> ok end,
+    {'EXIT', {should_not_run, _}} = (catch g_iso:parse(boom, "123")),
+    receive ran_part -> ok after 100 -> error(missing_part_msg) end,
+    receive ran_top -> ok after 100 -> error(missing_top_msg) end, ok;
+test(bounded_repeat) ->
+    ok = kylix_grammar:load(g_rep,
+        "exact0 <- \"a\"{0} ;\n"
+        "exact2 <- <[a-z]{2}> ;\n"
+        "range  <- <\"a\"{1,3}> ;\n"
+        "atleast <- <\"x\"{2,}> ;\n"
+        "greedy <- \"a\"{1,3} \"a\" ;\n"
+        "date   <- Y:year \"-\" M:month \"-\" D:day => {Y, M, D} ;\n"
+        "year   <- N:<[0-9]{4}> => binary_to_integer(N) ;\n"
+        "month  <- N:<[0-9]{2}> => binary_to_integer(N) ;\n"
+        "day    <- N:<[0-9]{2}> => binary_to_integer(N) ;\n"),
+    {ok, []} = g_rep:parse(exact0, ""),
+    {error, _} = g_rep:parse(exact0, "a"),
+    {ok, <<"ab">>} = g_rep:parse(exact2, "ab"),
+    {error, _} = g_rep:parse(exact2, "a"),
+    {error, _} = g_rep:parse(exact2, "abc"),
+    {ok, <<"a">>} = g_rep:parse(range, "a"),
+    {ok, <<"aaa">>} = g_rep:parse(range, "aaa"),
+    {error, _} = g_rep:parse(range, "aaaa"),
+    {ok, <<"xxxx">>} = g_rep:parse(atleast, "xxxx"),
+    {error, _} = g_rep:parse(atleast, "x"),
+    %% Greedy possessive: "a"{1,3} "a" rejects "aaa" and accepts "aaaa"
+    {error, _} = g_rep:parse(greedy, "aaa"),
+    {ok, _} = g_rep:parse(greedy, "aaaa"),
+    {ok, {2026, 12, 30}} = g_rep:parse(date, "2026-12-30"),
+    {error, _} = g_rep:parse(date, "26-12-30"),
+    %% Invalid repeat bounds
+    {error, _} = kylix_grammar:check("a <- \"x\"{3,2} ;"),
+    {error, _} = kylix_grammar:check("a <- \"x\"{-1} ;"),
+    {error, _} = kylix_grammar:check("a <- (\"x\"?){1,} ;"),
+    {error, _} = kylix_grammar:check("a <- (\"x\"?){1,3} ;"),
+    ok = kylix_grammar:check("a <- (\"x\"?){0} ;"), ok;
+test(calc_dsl) ->
+    Src =
+        "-module(g_calc).\n"
+        "-export([eval/1]).\n"
+        "-grammar(arithmetic, {\n"
+        "    expr   <- First:term Rest:((Op:addop R:term => {Op, R})*) => fold_ops(First, Rest) ;\n"
+        "    term   <- First:factor Rest:((Op:mulop R:factor => {Op, R})*) => fold_ops(First, Rest) ;\n"
+        "    factor <- number / \"(\" E:expr \")\" => E ;\n"
+        "    number <- N:<[0-9]+> => {number, binary_to_integer(N)} ;\n"
+        "    addop  <- <\"+\" / \"-\"> ;\n"
+        "    mulop  <- <\"*\" / \"/\"> ;\n"
+        "}).\n"
+        "fold_ops(First, Rest) -> lists:foldl(fun({Op, Right}, Left) -> {Op, Left, Right} end, First, Rest).\n"
+        "eval({number, N}) -> N;\n"
+        "eval({\"+\", A, B}) -> eval(A) + eval(B);\n"
+        "eval({\"-\", A, B}) -> eval(A) - eval(B);\n"
+        "eval({\"*\", A, B}) -> eval(A) * eval(B);\n"
+        "eval({\"/\", A, B}) -> eval(A) / eval(B).\n",
+    {ok, Erl} = kylix_ks:string(Src, "g/g_calc.ks"),
+    ok = file:write_file("g/g_calc.erl", Erl),
+    {ok, g_calc, Beam} = compile:file("g/g_calc.erl", [binary, return_errors]),
+    {module, g_calc} = code:load_binary(g_calc, "g_calc", Beam),
+    {ok, Ast1} = g_calc:parse(arithmetic, "2+3*4"), 14 = g_calc:eval(Ast1),
+    {ok, Ast2} = g_calc:parse(arithmetic, "8-3-2"), 3 = g_calc:eval(Ast2),
+    {ok, Ast3} = g_calc:parse(arithmetic, "(2+3)*4"), 20 = g_calc:eval(Ast3),
+    false = g_calc:match(arithmetic, "2+"),
+    true = g_calc:match(arithmetic, "1/0"), ok;
+test(named_errors) ->
+    CheckFail = fun(Name, Src) ->
+        {ok, Erl} = kylix_ks:string(Src, "g/" ++ Name ++ ".ks"),
+        ok = file:write_file("g/" ++ Name ++ ".erl", Erl),
+        {error, _, _} = compile:file("g/" ++ Name ++ ".erl", [binary, return_errors])
+    end,
+    %% Duplicate grammar name
+    CheckFail("g_dup", "-module(g_dup).\n-grammar(a, { r <- \"x\" ; }).\n-grammar(a, { r <- \"y\" ; }).\n"),
+    %% Cross-grammar rule reference without local declaration
+    CheckFail("g_cross", "-module(g_cross).\n-grammar(a, { r1 <- \"x\" ; }).\n-grammar(b, { r2 <- r1 ; }).\n"),
+    %% Mixing legacy anonymous and named grammar
+    CheckFail("g_mix", "-module(g_mix).\n-grammar(\"r <- \\\"x\\\" ;\").\n-grammar(a, { r <- \"y\" ; }).\n"),
+    %% Function name collision
+    CheckFail("g_col", "-module(g_col).\n-grammar(a, { r <- \"x\" ; }).\nmatch(_, _) -> ok.\n"), ok.
 
 damage(B, 0) -> B;
 damage(B, N) ->
