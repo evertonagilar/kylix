@@ -817,6 +817,10 @@ native_ast() ->
     {error, {2, _, _}} = kylix_ks:string("-module(b1).\nf() -> os:cmd(\"echo hi\").\n", "b1.ks"),
     {error, {2, _, _}} = kylix_ks:string("-module(b2).\nf() -> inet:parse_ipv4_address(\"127.0.0.1\").\n", "b2.ks"),
     {error, {2, _, _}} = kylix_ks:string("-module(b3).\nf() -> inet:parse_address(\"127.0.0.1\").\n", "b3.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-module(b3b).\nf() -> inet:parse_ipv4strict_address(\"127.0.0.1\").\n", "b3b.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-module(b3c).\nf() -> inet:parse_ipv6strict_address(\"::1\").\n", "b3c.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-module(b3d).\nf() -> inet:getaddr(\"127.0.0.1\", inet).\n", "b3d.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-module(b3e).\nf() -> filelib:wildcard(\"*.yaml\").\n", "b3e.ks"),
     {error, {2, _, _}} = kylix_ks:string("-module(b4).\nf() -> list_to_integer(\"42\").\n", "b4.ks"),
     {error, {2, _, _}} = kylix_ks:string("-module(b5).\nf() -> erlang:list_to_atom(<<\"abc\">>).\n", "b5.ks"),
     {error, {3, _, _}} = kylix_ks:string("-module(b6).\n-spec f(string()) -> term().\nf(S) -> os:cmd(S).\n", "b6.ks"),
@@ -841,6 +845,13 @@ native_ast() ->
         "-module(fb_err).\n"
         "-type bad_t(N) :: binary() where byte_size(Value) === M.\n"
         "f(X) -> X is bad_t(4).\n", "fb_err.ks"),
+    %% Exact guard check for maps with 4 optional keys (#130, previously capped at 3)
+    {ok, OptMap} = kylix_ks:string(
+        "-module(optm).\n"
+        "-type cfg() :: #{a => integer(), b => integer(), c => integer(), d => integer()}.\n"
+        "-spec ok_cfg(cfg()) -> boolean().\n"
+        "ok_cfg(X) -> X is cfg().\n", "optm.ks"),
+    true = string:find(OptMap, <<"map_size(V) =:= 4">>) =/= nomatch,
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",

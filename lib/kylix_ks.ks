@@ -2095,8 +2095,8 @@ tested({map, Ps}, X, Mode, Seen) ->
     case {Others, May} of
         {[{_, any, any}], _} -> {E1, Exact1, Total1};
         {[], []} -> {also(E1, Size(N)), Exact1, Total1};
-        %% How many of the keys that may be there are there.
-        {[], _} when length(May) =< 3 ->
+        %% How many of the keys that may be there are there (exact in guards up to 5 optional keys).
+        {[], _} when length(May) =< 5 ->
             Sets = lists:foldl(fun({K, _}, L) -> [Ks1 || Ks <- L, Ks1 <- [Ks, [K | Ks]]] end, [[]], May),
             {also(E1, lists:foldr(fun either/2, false, [lists:foldr(fun also/2, Size(N + length(Ks)), [bif(is_map_key, [K, X]) || K <- Ks]) || Ks <- Sets])), Exact1, Total1};
         _ -> {E1, false, Total1}
@@ -5316,7 +5316,11 @@ otp_charlist_arg(os, cmd, 1) -> "use .to_charlist()";
 otp_charlist_arg(os, find_executable, A) when A === 1; A === 2 -> "use .to_charlist()";
 otp_charlist_arg(inet, parse_ipv4_address, 1) -> "use .to_charlist()";
 otp_charlist_arg(inet, parse_ipv6_address, 1) -> "use .to_charlist()";
+otp_charlist_arg(inet, parse_ipv4strict_address, 1) -> "use .to_charlist()";
+otp_charlist_arg(inet, parse_ipv6strict_address, 1) -> "use .to_charlist()";
 otp_charlist_arg(inet, parse_address, 1) -> "use .to_charlist()";
+otp_charlist_arg(inet, getaddr, 2) -> "use .to_charlist()";
+otp_charlist_arg(filelib, wildcard, A) when A === 1; A === 2 -> "use .to_charlist()";
 otp_charlist_arg(erlang, list_to_integer, A) when A === 1; A === 2 -> "use binary_to_integer or .to_charlist()";
 otp_charlist_arg(erlang, list_to_float, 1) -> "use binary_to_float or .to_charlist()";
 otp_charlist_arg(erlang, list_to_atom, 1) -> "use binary_to_atom or .to_charlist()";
