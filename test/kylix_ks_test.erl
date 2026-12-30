@@ -826,6 +826,23 @@ native_ast() ->
     {error, {3, _, _}} = kylix_ks:string("-module(b6).\n-spec f(string()) -> term().\nf(S) -> os:cmd(S).\n", "b6.ks"),
     {ok, _} = kylix_ks:string("-module(b_ok1).\nf(S) -> os:cmd(S.to_charlist()).\n", "b_ok1.ks"),
     {ok, _} = kylix_ks:string("-module(b_ok2).\nlist_to_integer(S) -> binary_to_integer(S).\nf() -> list_to_integer(\"42\").\n", "b_ok2.ks"),
+    %% Structured map field, record field, and optional union field inference across OTP boundary (#165)
+    {error, {4, _, _}} = kylix_ks:string(
+        "-module(b_map_bad).\n"
+        "-type endpoint() :: #{host := string(), port := 1..65535}.\n"
+        "-spec parse(endpoint()) -> term().\n"
+        "parse(Cfg) -> inet:parse_address(Cfg.host).\n", "b_map_bad.ks"),
+    {ok, MapTrim} = kylix_ks:string(
+        "-module(b_map_ok).\n"
+        "-type endpoint() :: #{host := string(), port := 1..65535}.\n"
+        "-spec parse(endpoint()) -> term().\n"
+        "parse(Cfg) -> inet:parse_address(Cfg.host.trim().to_charlist()).\n", "b_map_ok.ks"),
+    true = string:find(MapTrim, <<"kylix_string:trim">>) =/= nomatch,
+    {error, {4, _, _}} = kylix_ks:string(
+        "-module(b_rec_bad).\n"
+        "-record ep { host: string, port: integer }.\n"
+        "-spec parse(#ep{}) -> term().\n"
+        "parse(R) -> inet:parse_address(R.host).\n", "b_rec_bad.ks"),
     %% Binary pattern inside list query emits `<-` when source is a list
     {ok, BinQ} = kylix_ks:string("-module(binq).\n-spec f([binary()]) -> [binary()].\nf(Ds) -> [from <<\"sha256:\", H/binary>> in Ds select H].\n", "binq.ks"),
     true = string:find(BinQ, <<"<- Ds">>) =/= nomatch,

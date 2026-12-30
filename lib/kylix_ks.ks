@@ -5347,12 +5347,18 @@ shape_static_real(T, N) ->
                 ET -> {list, ET}
             end;
         {nonempty, _} -> list;
-        {map, Pairs} when is_list(Pairs), Pairs !== [], length(Pairs) =< 8, N > 1 ->
+        {map, Pairs} when is_list(Pairs), Pairs !== [], length(Pairs) =< 16, N > 1 ->
             AllBinKeys = lists:all(fun
                 ({_, K, _}) -> shape_static(K, N - 1) in [string, binary];
                 (_) -> false
             end, Pairs),
-            AllBinKeys ? json : map;
+            case AllBinKeys of
+                true -> json;
+                false ->
+                    Fields = maps:from_list([{A, FT} || {_, {value, A}, VT} <- Pairs, is_atom(A),
+                        FT <- [shape_static(VT, N - 1)], FT =/= any]),
+                    map_size(Fields) > 0 ? {map, Fields} : map
+            end;
         {map, _} -> map;
         {tuple, Elems} when is_list(Elems), length(Elems) =< 4, N > 1 -> {tuple, [shape_static(E, N - 1) || E <- Elems]};
         {tuple, _} -> tuple;
@@ -5366,6 +5372,7 @@ shape_static_real(T, N) ->
                 [One] when length(Ts) > 1 ->
                     case shape_static(One, N - 1) of
                         {typed_map, _, _} = TM -> TM;
+                        {map, _} = MP -> MP;
                         {record, _} = RT -> RT;
                         _ -> join_static([shape_static(S, N - 1) || S <- Ts])
                     end;
@@ -6225,6 +6232,7 @@ infer_method_chain(Es, S) ->
             case infer_expr(lists:reverse(RevRec), S) of
                 json -> json;
                 {typed_map, _, _} = TM -> TM;
+                {map, _} = MP -> MP;
                 _ -> map
             end;
         [{group, {'{', _}, _, _} | RevRec] when RevRec !== [] ->
