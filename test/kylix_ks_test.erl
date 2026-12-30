@@ -94,6 +94,17 @@ values() -> [
     {"begin #{Name, Age} = #{name => Name, age => Age}, {Name, Age} end", {<<"Zé <b>"/utf8>>, 41}},
     {"[from #{Title, Score} in [#{title => a, score => 1}, #{title => b, score => 2}] where Score > 1 select Title]", [b]},
     {"#{a, b} =:= #{a => [], b => []}", true},
+    %% Native generators (for/yield) and lazy queries integrated with kylix_stream (#178)
+    {"begin {ok, L} = kylix_stream:to_list((for N in 1..1000000 do yield N * 2 end) ++ [{take, 4}]), L end", [2, 4, 6, 8]},
+    {"begin {ok, L} = kylix_stream:to_list(for N in 1..<5 do yield N end), L end", [1, 2, 3, 4]},
+    {"begin {ok, L} = kylix_stream:to_list(for X in [1, 2, 3] do case X > 1 of true -> yield X, yield X * 10; false -> ok end end), L end", [2, 20, 3, 30]},
+    {"begin {ok, L} = kylix_stream:to_list(lazy from N in 1..1000000 where N rem 2 === 0 offset 1 limit 3 select N * 10), L end", [40, 60, 80]},
+    {"begin {ok, L} = kylix_stream:to_list(lazy from X in 1..2 from Y in [a, b] select {X, Y}), L end", [{1, a}, {1, b}, {2, a}, {2, b}]},
+    {"begin {ok, L} = kylix_stream:to_list([lazy from X in 1..2, Y in [a, b] select {X, Y}]), L end", [{1, a}, {1, b}, {2, a}, {2, b}]},
+    {"begin Inf = {unfold, N -> {N, N + 1}, 10}, {ok, L} = kylix_stream:to_list(lazy from X in Inf where X rem 3 === 0 limit 3 select X), L end", [12, 15, 18]},
+    {"begin {ok, L} = kylix_stream:to_list([lazy from X in [1, 2, 3, 4] let Y = X * X where Y > 4 select Y]), L end", [9, 16]},
+    {"begin P = \"/tmp/kylix_lazy_178.txt\", ok = file:write_file(P, \"ok 1\\nERROR a\\nok 2\\nERROR b\\n\"), {ok, L} = kylix_stream:to_list(lazy from Line in file:lines(P) where Line.contains(\"ERROR\") select Line), file:delete(P), L end", [<<"ERROR a">>, <<"ERROR b">>]},
+    {"{for, yield, lazy}", {for, yield, lazy}},
     %% Functions
     {"lists:map(X -> X * 2, [1, 2])", [2, 4]}, {"lists:foldl((X, Acc) -> X + Acc, 0, [1, 2])", 3}, {"lists:map({K, V} -> {V, K}, [{a, 1}])", [{1, a}]}, {"(() -> 7)()", 7},
     {"(X -> Y -> X + Y)", function}, {"((X -> Y -> X + Y)(1))(2)", 3}, {"(#{f => X -> X + 1}.f)(1)", 2}, {"[X -> X, 2].size()", 2},
@@ -773,6 +784,9 @@ native_ast() ->
     {error, {2, _, _}} = kylix_ks:string("-module(sh_err).\nf(#{_Name}) -> ok.\n", "sh_err.ks"),
     %% Source spans preserved across multiline ~f"""...""" (#177)
     {error, {3, _, _}} = kylix_ks:string("-module(ml_err).\nf(X) ->\n    ~f\"\"\"\n    line1\n    {{X + }}\n    \"\"\".\n", "ml_err.ks"),
+    %% Negative diagnostics for lazy queries (#178)
+    {error, {1, _, _}} = kylix_ks:string("f(L) -> lazy from X in L orderby X select X.\n", "lazy_err1.ks"),
+    {error, {1, _, _}} = kylix_ks:string("f(L) -> lazy from X in L groupby X select X.\n", "lazy_err2.ks"),
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",

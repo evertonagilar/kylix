@@ -553,6 +553,36 @@ Resultado = ListaA union ListaB intersect ListaC.
 
 Uma consulta simples vira a compreensão que você escreveria à mão, com o mesmo custo. `orderby` e `groupby` trabalham sobre a lista já pronta. Um `limit` sem `orderby` para a busca quando já tem o que precisa: os 10 primeiros de 100 mil saem em 1 µs.
 
+### Geradores (`for ... yield`) e consultas preguiçosas (`lazy from`) (`#178`)
+
+Geradores nativos e consultas `lazy from` produzem diretamente um *pipeline* de [`kylix_stream`](STREAM.md) com *pull*, *backpressure* e memória limitada (sem alterar as consultas ansiosas `[from ... select ...]`):
+
+```erlang
+%% Faixa preguiçosa em memória O(1) — não aloca lista de 1 milhão de elementos
+Stream = for N in 1..1000000 do yield N * 2 end,
+{ok, [2, 4, 6, 8]} = kylix_stream:to_list(Stream ++ [{take, 4}]),
+
+%% Múltiplos yields por iteração (com suporte a case/if/defer)
+Multi = for X in Lista do
+    case X > 0 of
+        true -> yield X, yield X * 10;
+        false -> ok
+    end
+end,
+
+%% Consulta preguiçosa sobre arquivo, fluxo infinito ou cursor customizado
+Erros = lazy from Line in file:lines(Path)
+        where Line.contains("ERROR")
+        limit 20
+        select Line,
+{ok, Primeiros20} = kylix_stream:to_list(Erros).
+```
+
+- **Integração direta com `kylix_stream`:** aceita listas, faixas (`A..B`, `A..<B` como `{unfold, ...}` O(1)), `file:lines(Path)` (`[{file, Path}, lines]`), qualquer fonte/pipeline de `kylix_stream` (inclusive fluxos infinitos `{unfold, ...}`, `{every, Ms}` e cursores de banco de dados `{Modulo, Args}`).
+- **Geradores aninhados / produto cartesiano:** `lazy from X in S1, Y in S2 select {X, Y}` expande cada item de `S1` sob demanda via `{expand, ...}`.
+- **Garantia de memória limitada:** `limit N` (`{take, N}`) fecha a fonte assim que `N` itens são entregues. Cláusulas que exigem materialização completa (`orderby`, `groupby`, `join`, `having`, `distinct`) são rejeitadas em compilação em `lazy from` — materialize explicitamente com `kylix_stream:to_list/1` ou use `[from ...]`.
+- **Compatibilidade:** os átomos `for`, `yield` e `lazy` continuam funcionando normalmente fora dessas formas.
+
 ### Tabelas ETS
 
 `ets(Tabela)` consulta uma tabela, sem trazê-la inteira para o processo:

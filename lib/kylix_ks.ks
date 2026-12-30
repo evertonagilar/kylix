@@ -291,7 +291,8 @@ kind({')', _}, _) -> {close, ['(']};
 kind({']', _}, _) -> {close, ['[']};
 kind({'}', _}, _) -> {close, ['{']};
 kind({'>>', _}, _) -> {close, ['<<']};
-kind({'end', _}, _) -> {close, ['begin', 'case', 'if', 'receive', 'try', 'fun', 'maybe']};
+kind({'end', _}, _) -> {close, ['begin', 'case', 'if', 'receive', 'try', 'fun', 'maybe', 'for']};
+kind({atom, _, 'for'}, T) -> is_for_opener(T) ? open : other;
 %% Not fun name/1 nor fun((A) -> B), a type: that one finds no end.
 kind({'fun', _}, T) ->
     case skip(T) of
@@ -307,7 +308,30 @@ kind(H, T) ->
     end.
 
 -spec word(element()) -> atom().
-word(T) -> case str(text(T)) of [$m, $a, $y, $b, $e] -> 'maybe'; _ -> element(1, T) end.
+word(T) ->
+    case T of
+        {atom, _, 'for'} -> 'for';
+        _ -> case str(text(T)) of [$m, $a, $y, $b, $e] -> 'maybe'; _ -> element(1, T) end
+    end.
+
+%% True only for generator syntax: for Pat in Source do ... end (not atom 'for' or for(X)).
+-spec is_for_opener([element()]) -> boolean().
+is_for_opener(T) ->
+    case T of
+        [Sp | Rest] -> is_space(Sp) andalso has_in_do(Rest, false, 0);
+        _ -> false
+    end.
+
+-spec has_in_do([element()], SeenIn :: boolean(), Depth :: non_neg_integer()) -> boolean().
+has_in_do([], _, _) -> false;
+has_in_do([{atom, _, in} | T], false, 0) -> has_in_do(T, true, 0);
+has_in_do([{atom, _, do} | _], true, 0) -> true;
+has_in_do([{K, _} | _], _, 0) when K in [';', dot, 'end'] -> false;
+has_in_do([{O, _} | T], SeenIn, D) when O in ['(', '[', '{', '<<', 'begin', 'case', 'if', 'receive', 'try', 'maybe'] ->
+    has_in_do(T, SeenIn, D + 1);
+has_in_do([{C, _} | T], SeenIn, D) when C in [')', ']', '}', '>>', 'end'], D > 0 ->
+    has_in_do(T, SeenIn, D - 1);
+has_in_do([_ | T], SeenIn, D) -> has_in_do(T, SeenIn, D).
 
 -spec is_space(element()) -> boolean().
 is_space(E) -> element(1, E) === white_space orelse element(1, E) === comment.
@@ -2979,6 +3003,15 @@ level([{K, _} = E | T], Acc, Guard, Where) ->
     end;
 %% The else of a maybe is an atom in some versions of Erlang.
 level([{atom, _, 'else'} = E | T], [_ | _] = Acc, Guard, Where) -> lower_ks_expr(parse_ks_expr(Acc.reverse(), Guard, Where), Guard, Where) ++ [E | level(T, [], Guard, Where)];
+level([{atom, _, lazy} = Lazy | T], Acc, Guard, Where) ->
+    case query(T) of
+        true ->
+            {QEs, Rest} = take_lazy_query(T, []),
+            lower_ks_expr(parse_ks_expr(Acc.reverse(), Guard, Where), Guard, Where)
+                ++ deep_lazy_query([Lazy | QEs], Where)
+                ++ level(Rest, [], Guard, Where);
+        false -> level(T, [Lazy | Acc], Guard, Where)
+    end;
 level([E | T], Acc, Guard, Where) -> level(T, [E | Acc], Guard, Where).
 
 %% -------------------------------------------------------------------
@@ -3072,7 +3105,44 @@ expr_place(Es) ->
 
 -spec parse_ks_expr([element()], Guard :: boolean(), where()) -> ks_expr().
 parse_ks_expr(Es, Guard, Where) ->
-    parse_ks_ternary(Es, Guard, Where).
+    case is_lazy_query(Es) of
+        true -> {ks_tokens, expr_place(Es), deep_lazy_query(Es, Where)};
+        false -> parse_ks_ternary(Es, Guard, Where)
+    end.
+
+-spec is_lazy_query([element()]) -> boolean().
+is_lazy_query(Es) ->
+    case skip(Es) of
+        [{atom, _, lazy} | T] -> query(T);
+        _ -> false
+    end.
+
+-spec deep_lazy_query([element()], where()) -> [element()].
+deep_lazy_query(Es, Where) ->
+    {Sp0, [Lazy | Rest0]} = lists:splitwith(fun is_space/1, Es),
+    {Sp1, [From | Rest]} = lists:splitwith(fun is_space/1, Rest0),
+    Clauses = clauses(Rest, from, place(From), [], false),
+    Lowered = lists:append([case W of
+        from -> [token(W, At) | C];
+        in ->
+            case bounds(strip(C)) of
+                {_, _, _, _} -> [token(W, At) | C];
+                none -> [token(W, At) | deep(C, false, Where)]
+            end;
+        _ -> [token(W, At) | level(C, false, Where)]
+    end || {W, At, C} <- Clauses]),
+    Sp0 ++ [Lazy | Sp1] ++ Lowered.
+
+-spec deep_lazy_from([element()], where()) -> [element()].
+deep_lazy_from(Es, Where) ->
+    case lists:splitwith(E -> not (element(1, E) === atom andalso element(3, E) === in), Es) of
+        {Pat, [In | Src]} ->
+            case bounds(strip(Src)) of
+                {_, _, _, _} -> Pat ++ [In | Src];
+                none -> Pat ++ [In | deep(Src, false, Where)]
+            end;
+        _ -> Es
+    end.
 
 %% Right-associative ternary: Cond ? Then : Else (precedence 25).
 -spec parse_ks_ternary([element()], Guard :: boolean(), where()) -> ks_expr().
@@ -3216,11 +3286,21 @@ lower_ks_expr({ks_tokens, _, Es}, Guard, Where) ->
 -spec deep([element()], Guard :: boolean(), where()) -> [element()].
 deep([{'#', _} = H, {group, {'{', _}, _, _} = G | T], Guard, Where) ->
     [H | deep([G | T], Guard, Where)];
+deep([{group, {atom, _, 'for'} = Open, Inside, Close} | T], Guard, Where) ->
+    Where1 = Where === define ? define : code,
+    New = case lists:splitwith(E -> not (element(1, E) === atom andalso element(3, E) === do), Inside) of
+        {Header, [Do | Body]} ->
+            deep_lazy_from(Header, Where1) ++ [Do | level(defers(Body, [], true), false, Where1)];
+        _ -> Inside
+    end,
+    [{group, Open, New, Close} | deep(T, Guard, Where)];
 deep([{group, {O, _} = Open, Inside, Close} | T], Guard, Where) ->
     Where1 = case Where of define -> define; _ when O === 'if' -> 'if'; _ -> code end,
     New = case query(Inside) of
         true ->
             deep_query_branches(Inside, Where1);
+        false when O === '[' ->
+            is_lazy_query(Inside) ? deep_lazy_query(Inside, Where1) : level(Inside, Guard, Where1);
         false when Where1 !== define, O === 'maybe' -> level(defers(Inside, [], false), Guard, Where1);
         false when Where1 !== define, O !== '(', O !== '[', O !== '{', O !== '<<' -> level(defers(Inside, [], true), Guard orelse O === 'if', Where1);
         false -> level(Inside, Guard, Where1)
@@ -5015,6 +5095,14 @@ operand(Es, S) ->
     end.
 
 -spec base([element()], state()) -> none | {code(), [element()], state()}.
+base([{atom, _, lazy} = Lazy | T], S) ->
+    case query(T) of
+        true ->
+            {QEs, Rest} = take_lazy_query(T, []),
+            {Code, S1} = lazy_query(place(Lazy), QEs, S),
+            {Code, Rest, S1};
+        false -> {text(Lazy), T, S}
+    end;
 base([{atom, _, exists} = Ex | T], S) ->
     case skip(T) of
         [{group, {'(', _}, Inside, _} = G | T1] ->
@@ -5301,9 +5389,20 @@ regex_flag($u, _) -> ungreedy;
 regex_flag(C, At) -> fail(At, "unknown regex flag ~c in ~~r (valid: i, m, s, x, u)", [C]).
 
 -spec group(element(), state()) -> {code(), state()}.
+group({group, {atom, _, 'for'} = Open, Inside, _}, S) ->
+    for_generator(place(Open), Inside, S);
 group({group, Open, Inside, Close} = G, S) ->
     case {element(1, Open), query(Inside)} of
         {'[', true} -> query(list, G, S);
+        {'[', false} ->
+            case is_lazy_query(Inside) of
+                true ->
+                    [{atom, _, lazy} = Lazy | T] = skip(Inside),
+                    lazy_query(place(Lazy), T, S);
+                false ->
+                    {Code, S1} = inside(Inside, S),
+                    {[text(Open), Code, text(Close)], S1}
+            end;
         {'<<', true} -> query(binary, G, S);
         {'<<', false} ->
             {Code, S1} = bitstring_inside(Inside, S),
@@ -5327,6 +5426,194 @@ group({group, Open, Inside, Close} = G, S) ->
             {Code, S1} = O in ['(', '[', '{'] ? inside(Inside, S) : walk(Inside, S),
             {[text(Open), Code, text(Close)], S1}
     end.
+
+%% -------------------------------------------------------------------
+%% Native generators (for Pat in Source do ... yield ... end) and
+%% lazy Kylix Query (lazy from ... select ...) integrated with kylix_stream (#178).
+%% -------------------------------------------------------------------
+
+-spec take_lazy_query([element()], [element()]) -> {[element()], [element()]}.
+take_lazy_query(Es, Acc) -> take_lazy_query(Es, false, Acc).
+
+-spec take_lazy_query([element()], SeenSelect :: boolean(), [element()]) -> {[element()], [element()]}.
+take_lazy_query([], _, Acc) -> {Acc.reverse(), []};
+take_lazy_query([{',', _} | _] = Es, true, Acc) -> {Acc.reverse(), Es};
+take_lazy_query([{K, _} | _] = Es, _, Acc) when K in [';', dot, 'of', 'after', 'catch', 'end', ')', ']', '}'] ->
+    {Acc.reverse(), Es};
+take_lazy_query([{atom, _, select} = E | T], _, Acc) -> take_lazy_query(T, true, [E | Acc]);
+take_lazy_query([E | T], SeenSelect, Acc) -> take_lazy_query(T, SeenSelect, [E | Acc]).
+
+-spec stream_source_code([element()], state()) -> {code(), state()}.
+stream_source_code(SrcEs, S) ->
+    Stripped = strip(SrcEs),
+    case bounds(Stripped) of
+        {A, Op, B, _} ->
+            {ACode, S1} = walk(A, S),
+            {BCode, S2} = walk(B, S1),
+            {EndV, S3} = variable(S2),
+            {NV, S4} = variable(S3),
+            Cmp = Op === '..' ? "=<" : "<",
+            Code = ["(fun(", EndV, ") -> [{unfold, fun(", NV, ") when ", NV, " ", Cmp, " ", EndV,
+                    " -> {", NV, ", ", NV, " + 1}; (_) -> done end, ", ACode, "}] end)(", BCode, ")"],
+            {Code, S4};
+        none ->
+            case Stripped of
+                [{atom, _, file}, {':', _}, {atom, _, lines}, {group, {'(', _}, PathEs, _}] ->
+                    {PathCode, S1} = walk(PathEs, S),
+                    {["[{file, ", PathCode, "}, lines]"], S1};
+                _ ->
+                    {SrcCode, S1} = walk(SrcEs, S),
+                    {["'~stream_src'(", SrcCode, ")"], use(stream_src, S1)}
+            end
+    end.
+
+-spec for_generator(place(), [element()], state()) -> {code(), state()}.
+for_generator(At, Inside, S) ->
+    case lists:splitwith(E -> not (element(1, E) === atom andalso element(3, E) === do), Inside) of
+        {Header, [_ | Body]} ->
+            case lists:splitwith(E -> not (element(1, E) === atom andalso element(3, E) === in), Header) of
+                {PatEs, [_ | SrcEs]} ->
+                    skip(PatEs) !== [] andalso skip(SrcEs) !== []
+                        orelse fail(At, "for needs pattern and source: for X in Source do yield X end", []),
+                    {Pat1, _, S0} = rewrite_pat(PatEs, any, S),
+                    {PatCode, S1} = walk(Pat1, S0),
+                    {SrcCode, S2} = stream_source_code(SrcEs, S1),
+                    case strip(Body) of
+                        [{atom, _, yield} | YieldEs] ->
+                            skip(YieldEs) !== [] orelse fail(At, "yield needs a value: yield Expr", []),
+                            case has_yield(YieldEs) orelse lists:keymember(',', 1, YieldEs) of
+                                false ->
+                                    {YCode, S3} = walk(YieldEs, S2),
+                                    {["(", SrcCode, " ++ [{map, fun(", PatCode, ") -> ", YCode, " end}])"], S3};
+                                true ->
+                                    for_generator_expand(At, PatCode, SrcCode, Body, S2)
+                            end;
+                        _ ->
+                            for_generator_expand(At, PatCode, SrcCode, Body, S2)
+                    end;
+                _ -> fail(At, "for needs in: for X in Source do yield X end", [])
+            end;
+        _ -> fail(At, "for needs do ... end: for X in Source do yield X end", [])
+    end.
+
+-spec for_generator_expand(place(), code(), code(), [element()], state()) -> {code(), state()}.
+for_generator_expand(At, PatCode, SrcCode, Body, S) ->
+    {YieldVar, S1} = variable(S),
+    Body1 = rewrite_yields(Body, YieldVar, At),
+    {BodyCode, S2} = walk_body(Body1, S1),
+    Code = ["(", SrcCode, " ++ [{expand, fun(", PatCode, ") -> '~gen'(fun(", YieldVar, ") -> ", BodyCode, " end) end}])"],
+    {Code, use(gen, S2)}.
+
+-spec has_yield([element()]) -> boolean().
+has_yield([{atom, _, yield} | _]) -> true;
+has_yield([{group, _, Inside, _} | T]) -> has_yield(Inside) orelse has_yield(T);
+has_yield([_ | T]) -> has_yield(T);
+has_yield([]) -> false.
+
+-spec rewrite_yields([element()], code(), place()) -> [element()].
+rewrite_yields([], _, _) -> [];
+rewrite_yields([{atom, _, yield} = Y | T], YieldVar, At) ->
+    {Expr, Rest} = lists:splitwith(E -> element(1, E) not in [',', ';', dot, 'of', 'after', 'catch', 'end'], T),
+    skip(Expr) !== [] orelse fail(place(Y), "yield needs a value: yield Expr", []),
+    Expr1 = rewrite_yields(Expr, YieldVar, At),
+    [token({var, atom_join(YieldVar)}, place(Y)), {group, token('(', At), strip(Expr1), token(')', At)} | rewrite_yields(Rest, YieldVar, At)];
+rewrite_yields([{group, Open, Inside, Close} | T], YieldVar, At) ->
+    [{group, Open, rewrite_yields(Inside, YieldVar, At), Close} | rewrite_yields(T, YieldVar, At)];
+rewrite_yields([E | T], YieldVar, At) -> [E | rewrite_yields(T, YieldVar, At)].
+
+-spec lazy_query(place(), [element()], state()) -> {code(), state()}.
+lazy_query(At, QEs, S) ->
+    [{atom, _, from} = From | Rest] = skip(QEs),
+    RawClauses = clauses(Rest, from, place(From), [], false),
+    Clauses = pair_lazy_sources(RawClauses, At),
+    case Clauses of
+        [{lazy_src, _, Pat0Es, Src0Es} | MoreClauses] ->
+            {Pat0Rew, _, S0} = rewrite_pat(Pat0Es, any, S),
+            {Pat0Code, S1} = walk(Pat0Rew, S0),
+            {Src0Code, S2} = stream_source_code(Src0Es, S1),
+            {Steps1, _FinalPat, S3} = lists:foldl(fun(Cl, {AccSteps, CPat, Sx}) ->
+                lazy_clause(Cl, CPat, AccSteps, Sx)
+            end, {[], Pat0Code, S2}, MoreClauses),
+            case Steps1 of
+                [] -> {Src0Code, S3};
+                _ -> {["(", Src0Code, " ++ [", lists:join(", ", lists:reverse(Steps1)), "])"], S3}
+            end;
+        _ -> fail(At, "lazy from needs Pattern in Source", [])
+    end.
+
+-spec pair_lazy_sources([{atom(), place(), [element()]}], place()) -> [term()].
+pair_lazy_sources([], _) -> [];
+pair_lazy_sources([{from, At, PatEs}, {in, _, SrcEs} | Rest], TopAt) ->
+    case commas(SrcEs, []) of
+        [Src0] -> [{lazy_src, At, PatEs, Src0} | pair_lazy_sources(Rest, TopAt)];
+        [Src0 | ExtraPats] ->
+            [{lazy_src, At, PatEs, Src0} | pair_lazy_comma_in(ExtraPats, Rest, At, TopAt)]
+    end;
+pair_lazy_sources([{from, At, _} | _], _) ->
+    fail(At, "lazy from needs Pattern in Source", []);
+pair_lazy_sources([Other | Rest], TopAt) ->
+    [Other | pair_lazy_sources(Rest, TopAt)].
+
+-spec pair_lazy_comma_in([[element()]], [{atom(), place(), [element()]}], place(), place()) -> [term()].
+pair_lazy_comma_in([PatEs], [{in, At, SrcEs} | Rest], _, TopAt) ->
+    pair_lazy_sources([{from, At, PatEs}, {in, At, SrcEs} | Rest], TopAt);
+pair_lazy_comma_in([PatEs | More], [{in, At, SrcEs} | Rest], _, TopAt) ->
+    [{lazy_src, At, PatEs, SrcEs} | pair_lazy_comma_in(More, Rest, At, TopAt)];
+pair_lazy_comma_in(_, _, At, _) ->
+    fail(At, "lazy from needs Pattern in Source", []).
+
+-spec add_lazy_nested([element()], [element()], code(), [code()], state()) -> {[code()], code(), state()}.
+add_lazy_nested(PEs, SEs, CurPat, AccSteps, S) ->
+    {PRew, _, S0} = rewrite_pat(PEs, any, S),
+    {PCode, S1} = walk(PRew, S0),
+    {SCode, S2} = case bounds(strip(SEs)) of
+        {A, Op, B, _} ->
+            {ACode, Sa} = walk(A, S1),
+            {BCode, Sb} = walk(B, Sa),
+            EndCode = Op === '..' ? BCode : ["(", BCode, ") - 1"],
+            {["'~range'(", ACode, ", ", EndCode, ")"], use(range, Sb)};
+        none ->
+            {SC, Sa} = walk(SEs, S1),
+            {["'~stream_list'(", SC, ")"], use(stream_src, use(stream_list, Sa))}
+    end,
+    {OuterV, S3} = variable(S2),
+    NewPat = ["{", CurPat, ", ", PCode, "}"],
+    Step = ["{expand, fun(", CurPat, " = ", OuterV, ") -> [{", OuterV, ", ", PCode, "} || ", PCode, " <- ", SCode, "] end}"],
+    {[Step | AccSteps], NewPat, S3}.
+
+-spec lazy_clause(term(), code(), [code()], state()) -> {[code()], code(), state()}.
+lazy_clause({lazy_src, _, PEs, SEs}, CurPat, AccSteps, S) ->
+    add_lazy_nested(PEs, SEs, CurPat, AccSteps, S);
+lazy_clause({where, _, Es}, CurPat, AccSteps, S) ->
+    lists:foldl(fun(CondEs, {Acc, CPat, Sx}) ->
+        {CCode, Sy} = walk(CondEs, Sx),
+        {[["{filter, fun(", CPat, ") -> ", CCode, " end}"] | Acc], CPat, Sy}
+    end, {AccSteps, CurPat, S}, commas(Es, []));
+lazy_clause({'let', At, Es}, CurPat, AccSteps, S) ->
+    lists:foldl(fun(BindEs, {Acc, CPat, Sx}) ->
+        case lists:splitwith(E -> element(1, E) !== '=', BindEs) of
+            {Lhs, [_ | Rhs]} ->
+                {LCode, Sy} = walk(Lhs, Sx),
+                {RCode, Sz} = walk(Rhs, Sy),
+                {OuterV, Sw} = variable(Sz),
+                Step = ["{map, fun(", CPat, " = ", OuterV, ") -> {", OuterV, ", ", RCode, "} end}"],
+                {[Step | Acc], ["{", CPat, ", ", LCode, "}"], Sw};
+            _ -> fail(At, "let needs Pattern = Expr", [])
+        end
+    end, {AccSteps, CurPat, S}, commas(Es, []));
+lazy_clause({offset, _, Es}, CurPat, AccSteps, S) ->
+    {OCode, S1} = walk(Es, S),
+    {[["{drop, ", OCode, "}"] | AccSteps], CurPat, S1};
+lazy_clause({limit, _, Es}, CurPat, AccSteps, S) ->
+    {LCode, S1} = walk(Es, S),
+    {[["{take, ", LCode, "}"] | AccSteps], CurPat, S1};
+lazy_clause({select, _, Es}, CurPat, AccSteps, S) ->
+    {SCode, S1} = walk(Es, S),
+    {[["{map, fun(", CurPat, ") -> ", SCode, " end}"] | AccSteps], CurPat, S1};
+lazy_clause({Word, At, _}, _, _, _) when Word in [orderby, groupby, join, having, distinct] ->
+    fail(At, "~ts requires materialization and is not allowed in lazy from: materialize with kylix_stream:to_list/1 or use eager [from ...]", [Word]);
+lazy_clause({Word, At, _}, _, _, _) ->
+    fail(At, "unsupported clause ~ts in lazy from", [Word]).
 
 %% String ++ concatenation: fuses A ++ B ++ C into a single <<Seg1, Seg2, Seg3>> when
 %% at least one operand is statically string and none is statically list.
@@ -7547,6 +7834,18 @@ helper(drop) ->
 helper(subset) ->
     "'~subset'({K, _, I}, A) -> is_map_key(K, A) andalso '~subset'(maps:next(I), A);\n"
     "'~subset'(none, _) -> true.\n";
+helper(stream_src) ->
+    "'~stream_src'([{Tag, _} | _] = P) when Tag =:= file; Tag =:= follow; Tag =:= list; Tag =:= every; Tag =:= tcp; Tag =:= merge; Tag =:= shared -> P;\n"
+    "'~stream_src'([{Tag, _, _} | _] = P) when Tag =:= unfold; Tag =:= program; Tag =:= inbox -> P;\n"
+    "'~stream_src'([{Tag, _, _, _} | _] = P) when Tag =:= tcp; Tag =:= retry -> P;\n"
+    "'~stream_src'([H | _] = P) when is_tuple(H), tuple_size(H) =:= 2, is_atom(element(1, H)) -> P;\n"
+    "'~stream_src'(L) when is_list(L) -> [{list, L}];\n"
+    "'~stream_src'(T) when is_tuple(T) -> [T].\n";
+helper(stream_list) ->
+    "'~stream_list'(L) when is_list(L) -> case '~stream_src'(L) of [{list, L}] -> L; Pipe -> {ok, Res} = kylix_stream:to_list(Pipe), Res end;\n"
+    "'~stream_list'(Pipe) -> {ok, Res} = kylix_stream:to_list('~stream_src'(Pipe)), Res.\n";
+helper(gen) ->
+    "'~gen'(F) -> K = {'~gen', make_ref()}, put(K, []), try F(fun(V) -> put(K, [V | get(K)]) end), lists:reverse(get(K)) after erase(K) end.\n";
 helper(limit) ->
     %% F gives each value to a fun, that ends all when there are enough. What is not a number is for '~take' to tell.
     "'~limit'(O, N, F) when is_integer(O), O >= 0, is_integer(N), N > 0 ->\n"
