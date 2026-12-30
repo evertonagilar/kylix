@@ -361,6 +361,10 @@ mod memory {
             window: *mut u8,
             disk: Disk,
             seen: Seen,
+            last_total: u64,
+            last_pauses: u64,
+            thrash_streak: u8,
+            thrash_warned: bool,
         }
 
         #[derive(Clone, Copy)]
@@ -372,6 +376,7 @@ mod memory {
             swap_hand: 0, scratch: null_mut(), table: null_mut(), window: null_mut(),
             disk: Disk { fd: -1, ring: -1, sq: null_mut(), cq: null_mut(), entries: null_mut(), off: [0; 18], buffers: null_mut(), has: [NOBODY; BUFFERS], going: [false; BUFFERS], missed: [NOBODY; QUEUE], last: [0; BUFFERS], time: 0, filling: 0, filled: PART, live: null_mut(), needed: 0, hand: 0, after: null_mut(), free: NOBODY, free_len: 0, end: 0 },
             seen: Seen { touched: 0, packed: 0, bytes: 0, unpacked: 0, written: 0, direct: 0, read: 0, moved: 0, pauses: 0, longest: 0, total: 0 },
+            last_total: 0, last_pauses: 0, thrash_streak: 0, thrash_warned: false,
         }));
         /// The pager never touches the memory that it manages, so who has the lock does not fault.
         static LOCK: AtomicBool = AtomicBool::new(false);
@@ -711,7 +716,7 @@ mod memory {
 
             /// Once a second. What was not used for long goes to the file now, a part each time, so
             /// that it is not in the way when memory is short.
-            unsafe fn second(&mut self) {
+            unsafe fn second(&mut self) -> Option<(u64, u64, usize)> {
                 self.seconds += 1;
                 let mut n = 0;
                 for b in 0..self.blocks {
@@ -729,6 +734,23 @@ mod memory {
                     self.hide(self.deepest, (end - self.deepest) as usize);
                     self.deepest = end;
                 }
+                // Warn once if paging pauses consume most of the time for two consecutive seconds (#149).
+                let dt = self.seen.total.saturating_sub(self.last_total);
+                let dp = self.seen.pauses.saturating_sub(self.last_pauses);
+                self.last_total = self.seen.total;
+                self.last_pauses = self.seen.pauses;
+                if self.target > 0 && !self.thrash_warned {
+                    if dt >= 500_000_000 {
+                        self.thrash_streak = self.thrash_streak.saturating_add(1);
+                        if self.thrash_streak >= 2 {
+                            self.thrash_warned = true;
+                            return Some((dt / 1_000_000, dp, self.target));
+                        }
+                    } else {
+                        self.thrash_streak = 0;
+                    }
+                }
+                None
             }
 
             /// Pages that change leave holes in the file. The ones that are still needed of some parts go to
@@ -1694,7 +1716,10 @@ mod memory {
                     let mut n = s.split(' ').map(|n| n.parse::<usize>().unwrap_or(0));
                     Some(n.nth(1)?.saturating_sub(n.next()?) * 4096)
                 });
-                locked(|p| { p.fit(used.unwrap_or(p.others)); p.second() })
+                if let Some((ms, faults, target)) = locked(|p| { p.fit(used.unwrap_or(p.others)); p.second() }) {
+                    let mb = target as f64 / (1 << 20) as f64;
+                    eprintln!("kylix: warning: spending {ms} ms/s swapping pages ({faults} faults/s) with target {mb:.0} MB; increase KYLIX_TARGET or --target");
+                }
             }
 
             /// A block with this size, a multiple of 16, aligned to 16. Null if there is none.
