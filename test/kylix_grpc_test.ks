@@ -28,11 +28,13 @@ sum(Ids) -> {ok, N} = kylix_stream:fold(Ids, fun(#{id := I}, Sum) -> I < 0 ? exi
 -spec talk(kylix_stream:pipeline()) -> {stream, kylix_stream:pipeline()}.
 talk(Texts) -> {stream, Texts ++ [{map, fun(#{text := T}) -> #{text => ["<", T, ">"]} end}]}.
 
+-spec trace({watching, pid()}) -> ok | {trace, {watching, pid()}}.
 trace(What) -> case whereis(grpc_test) of undefined -> ok; Pid -> Pid ! {trace, What} end.
 
 -spec index(request()) -> response().
 index(_) -> "site".
 
+-spec schema() -> kylix_protobuf:schema().
 schema() -> {ok, S} = kylix_protobuf:load("shop.proto"), S.
 
 %% For the programs of make test-grpc-others
@@ -52,6 +54,7 @@ run() ->
 
 %% ---- Protocol Buffers
 
+-spec protobuf(kylix_protobuf:schema()) -> [{charlist(), tuple() | list() | map() | boolean(), fun(() -> tuple() | list() | map() | boolean())}].
 protobuf(S) ->
     Two = fun(Text) -> {ok, X} = kylix_protobuf:schema(["syntax = \"proto3\"; ", Text]), X end,
     E = fun(X, Map) -> binary:encode_hex(iolist_to_binary(kylix_protobuf:encode(X, "T", Map))) end,
@@ -89,6 +92,7 @@ protobuf(S) ->
 
 %% ---- gRPC
 
+-spec with(fun((kylix_grpc:client()) -> R), map()) -> R when R :: term().
 with(F, Options ?= #{}) ->
     {ok, Port} = kylix_grpc:serve([{schema(), ?MODULE}], maps:merge(#{port => 0, ip => {127, 0, 0, 1}}, Options)),
     try
@@ -97,8 +101,10 @@ with(F, Options ?= #{}) ->
         try F(C) after kylix_grpc:close(C) end
     after kylix_grpc:stop() end.
 
+-spec all(kylix_grpc:call()) -> [map() | done | {error, tuple()}].
 all(Call) -> case kylix_grpc:next(Call) of {ok, M, Next} -> [M | all(Next)]; Other -> [Other] end.
 
+-spec grpc(kylix_protobuf:schema()) -> [{charlist(), tuple() | list() | map() | boolean() | atom() | binary(), fun(() -> tuple() | list() | map() | boolean() | atom() | binary())}].
 grpc(S) ->
     Find = fun(C, Id, Options) -> kylix_grpc:call(C, "shop.v1.Shop/Find", #{id => Id}, Options) end,
     Open = fun(C, Name, Messages) -> {ok, Call} = kylix_grpc:open(C, <<"shop.v1.Shop/", Name/binary>>, #{}), [ok = kylix_grpc:send(Call, M) || M <- Messages], Call end,

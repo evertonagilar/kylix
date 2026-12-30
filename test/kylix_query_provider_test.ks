@@ -49,17 +49,20 @@ run() ->
 
 %% --- Fixture setup ---
 
+-spec make_tmp_dir() -> binary().
 make_tmp_dir() ->
     Base = ~f"/tmp/kylix_qp_test_{{erlang:unique_integer([positive])}}",
     ok = filelib:ensure_dir(filename:join(Base, "x")),
     Base.
 
+-spec write_fixture(binary(), charlist(), iodata()) -> binary().
 write_fixture(Base, Rel, Content) ->
     Path = filename:join(Base, Rel),
     ok = filelib:ensure_dir(Path),
     ok = file:write_file(Path, Content),
     Path.
 
+-spec setup_k8s_fixtures(binary()) -> ok.
 setup_k8s_fixtures(Tmp) ->
     write_fixture(Tmp, "manifests/pessoa-api/deployment.yaml", ~f"""
         apiVersion: apps/v1
@@ -141,6 +144,7 @@ setup_k8s_fixtures(Tmp) ->
 
 %% --- Tests A–G from #181 Section 4 ---
 
+-spec test_k8s_yaml_manifests(binary()) -> ok.
 test_k8s_yaml_manifests(Tmp) ->
     setup_k8s_fixtures(Tmp),
     Pattern = filename:join(Tmp, "manifests/**/*.yaml"),
@@ -213,6 +217,7 @@ test_k8s_yaml_manifests(Tmp) ->
     ] = Kinds,
     ok.
 
+-spec test_k8s_json_equivalence(binary()) -> ok.
 test_k8s_json_equivalence(Tmp) ->
     YamlPath = write_fixture(Tmp, "single/deploy.yaml", ~f"""
         apiVersion: apps/v1
@@ -240,6 +245,7 @@ test_k8s_json_equivalence(Tmp) ->
     [#{name := "pessoa-api", replicas := 3}] = FromJson,
     ok.
 
+-spec test_glob_deterministic(binary()) -> ok.
 test_glob_deterministic(Tmp) ->
     Pattern = filename:join(Tmp, "manifests/**/*.yaml"),
     {ok, First} = kylix_yaml:expand_glob(Pattern, #{}),
@@ -249,6 +255,7 @@ test_glob_deterministic(Tmp) ->
     5 = length(First),
     ok.
 
+-spec test_yaml_security_bounds(binary()) -> ok.
 test_yaml_security_bounds(Tmp) ->
     %% Duplicate keys in block mapping rejected
     {error, {yaml, 2, _}} = kylix_yaml:decode("a: 1\na: 2\n"),
@@ -276,6 +283,7 @@ test_yaml_security_bounds(Tmp) ->
 
 %% --- Custom {list, Rows} provider (no grammar change!) ---
 
+-spec test_custom_list_provider() -> ok.
 test_custom_list_provider() ->
     Rows = [
         #{"name" => "api", "active" => true},
@@ -289,6 +297,7 @@ test_custom_list_provider() ->
 
 %% --- Custom paged stream provider (open/pull/message/close counters) ---
 
+-spec test_custom_paged_provider() -> ok.
 test_custom_paged_provider() ->
     Counter = atomics:new(3, []), %% 1=pulls, 2=items, 3=closes
     Source = kylix_query_provider:source(?MODULE, {paged, 100, Counter}, #{schema => json, name => "paged_items"}),
@@ -303,6 +312,7 @@ test_custom_paged_provider() ->
 
 %% --- Mock remote SQL provider (#166 contract on top of #181) ---
 
+-spec test_remote_sql_pushdown() -> ok.
 test_remote_sql_pushdown() ->
     %% Parameterized SQL pushdown with hostile value kept strictly bound
     Hostile = "production'; DROP TABLE pods; --",
@@ -331,6 +341,7 @@ test_remote_sql_pushdown() ->
     false = lists:any(fun({'limit', _}) -> true; (_) -> false end, MixedPlan.pushed),
     ok.
 
+-spec test_remote_policy_rejection() -> ok.
 test_remote_policy_rejection() ->
     SqlSrc = kylix_query_provider:source(?MODULE, {mock_sql, postgres, "pods", #{}}, #{
         schema => json,
@@ -343,6 +354,7 @@ test_remote_policy_rejection() ->
         kylix_query_provider:plan_query(SqlSrc, MixedOps, #{}),
     ok.
 
+-spec test_explain_and_redaction() -> ok.
 test_explain_and_redaction() ->
     Counter = atomics:new(3, []),
     SqlSrc = kylix_query_provider:source(?MODULE, {mock_sql, postgres, "pods", #{
@@ -370,6 +382,7 @@ test_explain_and_redaction() ->
     #{auth := #{authorization := "[REDACTED]", ok := 1}} = Redacted,
     ok.
 
+-spec test_budget_enforcement() -> ok.
 test_budget_enforcement() ->
     Big = [#{"id" => I} || I <- lists:seq(1, 50)],
     Src = kylix_query_provider:source(?MODULE, {inventory, Big}, #{schema => json}),
@@ -379,6 +392,7 @@ test_budget_enforcement() ->
     {error, {unbounded_source, "events"}} = kylix_query_provider:collect(Unbounded, #{max_rows => infinity}),
     ok.
 
+-spec test_cross_source_left_join(binary()) -> ok.
 test_cross_source_left_join(Tmp) ->
     Pattern = filename:join(Tmp, "manifests/**/*.yaml"),
     Desired = [from D in kylix_yaml:files(Pattern) where D.kind === "Deployment" select D],
@@ -406,6 +420,7 @@ test_cross_source_left_join(Tmp) ->
     ] = Diff,
     ok.
 
+-spec test_lazy_yaml_query(binary()) -> ok.
 test_lazy_yaml_query(Tmp) ->
     Pattern = filename:join(Tmp, "manifests/**/*.yaml"),
     Stream = lazy from D in kylix_yaml:files(Pattern)
@@ -417,6 +432,7 @@ test_lazy_yaml_query(Tmp) ->
     true = lists:all(fun is_binary/1, Two),
     ok.
 
+-spec test_provenance_metadata(binary()) -> ok.
 test_provenance_metadata(Tmp) ->
     Path = write_fixture(Tmp, "prov.yaml", "kind: Service\n---\nkind: Ingress\n"),
     PathBin = unicode:characters_to_binary(Path),
@@ -430,11 +446,13 @@ test_provenance_metadata(Tmp) ->
     2 = maps:get(index, R2),
     ok.
 
+-spec test_eager_error_not_empty() -> ok.
 test_eager_error_not_empty() ->
     Missing = kylix_yaml:file("/tmp/definitely_does_not_exist_kylix_qp.yaml"),
     {query_error, _} = try [from D in Missing select D] catch error:E -> E end,
     ok.
 
+-spec test_native_queries_unchanged() -> ok.
 test_native_queries_unchanged() ->
     L = [1, 2, 3, 4, 5],
     [2, 4] = [from X in L where X rem 2 === 0 select X],
@@ -446,6 +464,7 @@ test_native_queries_unchanged() ->
 
 %% --- CSV provider (#181 Stage E) ---
 
+-spec test_csv_provider_and_bounds(binary()) -> ok.
 test_csv_provider_and_bounds(Tmp) ->
     Csv = <<16#EF, 16#BB, 16#BF,
             "name,namespace,replicas,note\r\n"
@@ -483,6 +502,7 @@ test_csv_provider_and_bounds(Tmp) ->
 
 %% --- HTTP JSON provider (#181 Stage E, local loopback server) ---
 
+-spec test_http_json_provider_paginated() -> ok.
 test_http_json_provider_paginated() ->
     {ok, LSock} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}, {ip, {127, 0, 0, 1}}]),
     {ok, Port} = inet:port(LSock),
@@ -524,6 +544,7 @@ test_http_json_provider_paginated() ->
         _ = gen_tcp:close(LSock)
     end.
 
+-spec fake_http_loop(gen_tcp:socket(), binary()) -> ok.
 fake_http_loop(LSock, Base) ->
     case gen_tcp:accept(LSock) of
         {ok, Sock} ->
@@ -532,6 +553,7 @@ fake_http_loop(LSock, Base) ->
         {error, _} -> ok
     end.
 
+-spec serve_fake_http(gen_tcp:socket(), binary()) -> ok.
 serve_fake_http(Sock, Base) ->
     case gen_tcp:recv(Sock, 0, 5000) of
         {ok, Req} ->
@@ -558,12 +580,14 @@ serve_fake_http(Sock, Base) ->
             _ = gen_tcp:close(Sock)
     end.
 
+-spec http_resp(charlist(), iodata(), binary()) -> iodata().
 http_resp(Status, ExtraHeaders, Body) ->
     [<<"HTTP/1.1 ">>, Status, <<"\r\nContent-Type: application/json\r\nContent-Length: ">>,
      integer_to_binary(byte_size(Body)), <<"\r\nConnection: close\r\n">>, ExtraHeaders, <<"\r\n">>, Body].
 
 %% --- Kubernetes API & Watch provider (#181 Stages F–G, loopback fake API server) ---
 
+-spec test_k8s_api_provider_and_watch(binary()) -> ok.
 test_k8s_api_provider_and_watch(Tmp) ->
     {ok, LSock} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}, {ip, {127, 0, 0, 1}}]),
     {ok, Port} = inet:port(LSock),
@@ -642,6 +666,7 @@ test_k8s_api_provider_and_watch(Tmp) ->
         _ = gen_tcp:close(LSock)
     end.
 
+-spec fake_k8s_loop(gen_tcp:socket()) -> ok.
 fake_k8s_loop(LSock) ->
     case gen_tcp:accept(LSock) of
         {ok, Sock} ->
@@ -650,6 +675,7 @@ fake_k8s_loop(LSock) ->
         {error, _} -> ok
     end.
 
+-spec serve_fake_k8s(gen_tcp:socket()) -> ok.
 serve_fake_k8s(Sock) ->
     case gen_tcp:recv(Sock, 0, 5000) of
         {ok, Req} ->
@@ -772,6 +798,7 @@ close({_Next, _Total, Counter}) ->
     atomics:add(Counter, 3, 1),
     ok.
 
+-spec cleanup_dir(binary() | charlist()) -> ok.
 cleanup_dir(Dir) ->
     case file:list_dir(Dir) of
         {ok, Entries} ->

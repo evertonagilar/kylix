@@ -14,6 +14,7 @@ run() ->
 %% ------------------------------------------------------------------------------------------------
 %% The same as the original
 
+-spec cases() -> ok | failed.
 cases() ->
     Known = known(),
     Results = [{File, Name, outcome(Case)} || {File, #{"name" := Name} = Case} <- all_cases()],
@@ -35,16 +36,21 @@ show(Part) ->
     end || {File, #{"name" := Name} = Case} <- all_cases(), string:find(<<File/binary, ": ", Name/binary>>, Part) =/= nomatch],
     halt().
 
+-spec folder() -> charlist().
 folder() -> filename:join(os:getenv(~s"KYLIX_HOME", ~s"."), ~s"test/jinja").
 
+-spec all_cases() -> [{binary(), map()}].
 all_cases() -> [{unicode:characters_to_binary(filename:basename(File, ~s".json")), Case} || File <- filelib:wildcard(filename:join(folder(), ~s"cases/*.json")), Case <- json:decode(read(File))].
 
 %% The cases that are different on purpose: [{"file", "name", "why"}]
+-spec known() -> #{{binary(), binary()} => binary()}.
 known() ->
     #{{F, N} => W || #{"file" := F, "name" := N, "why" := W} <- json:decode(read(filename:join(folder(), "known.json")))}.
 
+-spec read(file:filename_all()) -> binary().
 read(File) -> {ok, B} = file:read_file(File), B.
 
+-spec outcome(map()) -> same | {different, iodata()}.
 outcome(#{"template" := Text} = Case) ->
     Files = maps:put("main", Text, maps:get("files", Case, #{})),
     Options = #{binary_to_atom(K) => V || K := V <- maps:merge(#{"autoescape" => true}, maps:get("options", Case, #{}))},
@@ -57,6 +63,7 @@ outcome(#{"template" := Text} = Case) ->
         _ -> {different, io_lib:format("  template  ~0tp~n  jinja     ~0tp~n  evaluated ~0tp~n  compiled  ~0tp", [Text, Want, Evaluated, Compiled === Evaluated ? same : Compiled])}
     end.
 
+-spec guarded(fun(() -> iodata() | {error, map()})) -> binary() | {error, atom(), none | pos_integer(), binary()} | {crash, atom(), atom() | tuple(), [tuple()]}.
 guarded(F) ->
     try F() of
         {error, #{line := Line, message := Why}} -> {error, syntax, Line, Why};
@@ -66,11 +73,13 @@ guarded(F) ->
         Class:Why:Stack -> {crash, Class, Why, lists:sublist(Stack, 3)}
     end.
 
+-spec agree(binary() | tuple() | list() | map() | number() | boolean() | null, binary() | tuple()) -> boolean().
 agree({error, Class, _}, {error, syntax, _, _}) -> Class in ["TemplateSyntaxError", "TemplateAssertionError"];
 agree({error, Class, _}, {error, Mine, _, _}) -> Class === atom_to_binary(Mine);
 agree(Want, Out) -> Want === Out.
 
 %% What JSON does not have
+-spec given(T) -> T | tuple() | map() | list() when T :: term().
 given(#{"$tuple" := L}) -> list_to_tuple(given(L));
 given(#{"$safe" := T}) -> {safe, T};
 given(M) when is_map(M) -> #{K => given(V) || K := V <- M};
@@ -80,13 +89,16 @@ given(V) -> V.
 %% ------------------------------------------------------------------------------------------------
 %% What only Kylix has
 
+-spec own({charlist(), fun(() -> ok | binary() | integer() | boolean() | list() | map())}) -> ok | failed.
 own({Name, F}) ->
     try F(), io:format("  ~ts: passed~n", [Name]), ok
     catch Class:Why:Stack -> io:format("  ~ts: FAILED ~p:~p~n    ~p~n", [Name, Class, Why, lists:sublist(Stack, 3)]), failed
     end.
 
+-spec text(binary(), map(), map()) -> binary().
 text(Text, Values, Options ?= #{}) -> {ok, Out} = kylix_template:render(Text, Values, Options), unicode:characters_to_binary(Out).
 
+-spec tests() -> [{charlist(), fun(() -> ok | binary() | integer() | boolean() | list() | map())}].
 tests() -> [
     {"the values of Kylix: atoms, keys of the two kinds, undefined, functions", fun() ->
         "Ana online None " = text("{{ name }} {{ state }} {{ a }} {{ b }}", #{name => "Ana", state => online, a => null, b => undefined}),

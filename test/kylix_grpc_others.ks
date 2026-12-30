@@ -21,13 +21,17 @@ run() ->
     io:format("grpc with others: ~w of ~w passed~n", [length(Checks) - length(Failed), length(Checks)]),
     halt(length(Failed)).
 
+-spec docker(charlist(), charlist(), [charlist()]) -> binary().
 docker(Dir, Image, Args) ->
     P = open_port({spawn_executable, os:find_executable(~s"docker")}, [{args, ["run", "--rm", "--network", "host", "-v", ~f"{{Dir}}:/w:ro", "-w", "/w", Image] ++ Args}, exit_status, stderr_to_stdout, binary]),
     out(P, []).
+-spec out(port(), iodata()) -> binary().
 out(P, L) -> receive {P, {data, D}} -> out(P, [L, D]); {P, {exit_status, _}} -> iolist_to_binary(L) after 60000 -> "no answer" end.
 
+-spec has(charlist(), binary(), [binary()]) -> {charlist(), boolean(), binary()}.
 has(Name, Text, Parts) -> {Name, lists:all(P -> binary:match(Text, P) =/= nomatch, Parts), Text}.
 
+-spec server(fun(([charlist()]) -> binary()), fun(([charlist()]) -> binary()), binary(), binary()) -> [{charlist(), boolean(), binary()}].
 server(Go, Cpp, At, Order) ->
     Placed = Go(["-d", Order, At, "shop.v1.Shop/PlaceOrder"]),
     [
@@ -43,6 +47,7 @@ server(Go, Cpp, At, Order) ->
     has("C++: many from the server", Cpp(["shop.v1.Shop.Watch", "id: 3"]), ["\"x\"", "\"xxx\""]),
     has("C++: an error", Cpp(["shop.v1.Shop.Find", "id: 99"]), ["99"])].
 
+-spec client() -> [{charlist() | iodata(), boolean(), tuple() | map() | binary()}].
 client() ->
     {ok, S} = kylix_protobuf:schema("""
         syntax = "proto2";
@@ -85,6 +90,7 @@ client() ->
             || {N, Gs, Least} <- [{"LotsOfReplies", ["a"], 2}, {"LotsOfGreetings", ["a", "b"], 1}, {"BidiHello", ["a", "b"], 2}], R <- [Hello(N, Gs)]]
     after os:cmd(~s"docker kill " ++ Id) end.
 
+-spec connected(iodata(), kylix_protobuf:schema(), non_neg_integer()) -> kylix_grpc:client().
 connected(Url, S, N) ->
     case kylix_grpc:connect(Url, S) of
         {ok, C} -> C;

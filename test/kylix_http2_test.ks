@@ -16,9 +16,11 @@ hello(#{method := "PUT"} = Req) -> Req.reply(Req.body()).
 %% Each part goes back when it comes.
 -spec echo(request()) -> response().
 echo(Req) -> {stream, Req.incoming() ++ [{map, D -> ["<", D, ">"]}]}.
+-spec 'echo.close'(atom() | tuple(), none | map()) -> ok | {trace, tuple()}.
 echo.close(Why, _) -> trace({echo, Why}).
 -spec big(request()) -> response().
 big(#{args := #{n := N}}) -> {stream, [{unfold, fun(0) -> done; (I) -> {binary:copy("b", 65536), I - 1} end, N}]}.
+-spec 'big.close'(atom() | tuple(), none | map()) -> ok | {trace, tuple()}.
 big.close(Why, _) -> trace({big, Why}).
 -spec size(request()) -> response().
 size(Req) -> Ms = Req.query?."fast" === undefined ? 1 : 0, {ok, N} = kylix_stream:fold(Req.incoming(), fun(D, Sum) -> timer:sleep(Ms), Sum + byte_size(D) end, 0), N.to_binary().
@@ -28,7 +30,9 @@ slow(#{args := #{ms := Ms}}) -> timer:sleep(Ms), "late".
 -spec turns(request()) -> response().
 turns(_) -> {413, "no"}.
 
+-spec trace(tuple()) -> ok | {trace, tuple()}.
 trace(What) -> case whereis(http2_test) of undefined -> ok; Pid -> Pid ! {trace, What} end.
+-spec traced(timeout()) -> none | tuple().
 traced(Time ?= 2000) -> receive {trace, What} -> What after Time -> none end.
 
 -spec run() -> no_return().
@@ -40,17 +44,22 @@ run() ->
     io:format("http2: ~w of ~w passed~n", [length(Tests) - length(Failed), length(Tests)]),
     halt(length(Failed)).
 
+-spec with(fun((iodata()) -> R), map()) -> R when R :: term().
 with(F, Options ?= #{}) ->
     {ok, Port} = kylix_flash:run(kylix_http2_test, maps:merge(#{port => 0, ip => {127, 0, 0, 1}}, Options)),
     Url = [Options?.tls === undefined ? "http" : "https", "://localhost:", integer_to_list(Port)],
     try F(Url) after kylix_flash:stop(kylix_flash) end.
 
 %% With a connection too
+-spec linked(fun((kylix_http2:connection()) -> R), map()) -> R when R :: term().
 linked(F, Options ?= #{}) -> with(fun(Url) -> {ok, C} = kylix_http2:connect(Url, Options), try F(C) after kylix_http2:close(C) end end).
 
+-spec read(kylix_http2:stream()) -> non_neg_integer() | {error, atom() | tuple()}.
 read(S) -> case kylix_http2:next(S) of {ok, D} -> byte_size(D) + read(S); done -> 0; E -> E end.
+-spec text(kylix_http2:stream()) -> binary().
 text(S) -> case kylix_http2:next(S) of {ok, D} -> <<D/binary, (text(S))/binary>>; done -> "" end.
 
+-spec tests() -> [{charlist(), tuple() | list() | atom() | non_neg_integer(), fun(() -> tuple() | list() | atom() | non_neg_integer())}].
 tests() -> [
     {"requests and answers", [{200, "hello ana 1", "HTTP/2"}, {200, "abc", none}, {200, "", "HTTP/2"}, {404, true, none}, {405, true, none}], () -> linked(fun(C) ->
         R = fun(M, P, Hs, B) -> {ok, A} = kylix_http2:request(C, M, P, Hs, B), {A.status, A.status < 400 ? A.body : A.body !== "", A.headers?."x-version" ?? none} end,
@@ -147,6 +156,7 @@ tests() -> [
 
 %% ---- A server by hand: the first frames, and then what the test wants
 
+-spec raw(none | fun((gen_tcp:socket(), kylix_http2:connection()) -> R), map(), map(), none | iodata()) -> R | {error, atom() | tuple()} when R :: term().
 raw(F, Settings ?= #{}, Options ?= #{}, First ?= none) ->
     {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
     {ok, Port} = inet:port(L),
@@ -164,20 +174,25 @@ raw(F, Settings ?= #{}, Options ?= #{}, First ?= none) ->
         Error -> Error
     end.
 
+-spec send(gen_tcp:socket(), iodata()) -> ok.
 send(S, Frames) -> ok = gen_tcp:send(S, Frames).
+-spec block(pos_integer(), fin | nofin, [{binary(), binary()}]) -> iodata().
 block(Id, IsFin, Headers) ->
     {Block, E} = cow_hpack:encode(Headers, get(encoder)), put(encoder, E),
     cow_http2:headers(Id, IsFin, Block).
 
 %% The next frame of this kind: its size
+-spec heard(gen_tcp:socket(), data | headers | settings_ack) -> non_neg_integer().
 heard(S, Kind) ->
     {ok, <<Size:24, Type, Flags, _:32>>} = gen_tcp:recv(S, 9, 3000),
     _ = Size > 0 andalso gen_tcp:recv(S, Size, 3000),
     Is = case {Type, Flags band 1} of {0, _} -> data; {1, _} -> headers; {4, 1} -> settings_ack; _ -> other end,
     Is === Kind ? Size : heard(S, Kind).
+-spec heard_all(gen_tcp:socket(), non_neg_integer()) -> 65521.
 heard_all(_, 0) -> 65521;
 heard_all(S, Left) -> heard_all(S, Left - heard(S, data)).
 
+-spec plain_tls() -> {ok, kylix_http2:connection()} | {error, atom() | tuple()}.
 plain_tls() ->
     {ok, L} = ssl:listen(0, [{certfile, "h2_cert.pem"}, {keyfile, "h2_key.pem"}, {ip, {127, 0, 0, 1}}]), {ok, {_, Port}} = ssl:sockname(L),
     spawn_link(fun() -> {ok, H} = ssl:transport_accept(L), _ = ssl:handshake(H), timer:sleep(infinity) end),

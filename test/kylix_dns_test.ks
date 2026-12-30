@@ -76,6 +76,7 @@ run() ->
     io:format("dns: ~p of ~p passed~n", [length(Tests) - length(Bad), length(Tests)]),
     halt(length(Bad)).
 
+-spec ask(inet:port_number(), binary(), atom(), [tuple()]) -> {ok, [tuple() | binary() | [binary()]]} | {error, atom()}.
 ask(Port, Name, Type, Options) ->
     case inet_res:resolve(unicode:characters_to_list(Name), in, Type, [{nameservers, [{{127, 0, 0, 1}, Port}]} | Options], 5000) of
         {ok, M} -> {ok, [norm_rr(inet_dns:rr(R, data)) || R <- inet_dns:msg(M, anlist)]};
@@ -83,30 +84,39 @@ ask(Port, Name, Type, Options) ->
         E -> E
     end.
 
+-spec norm_rr(T) -> T | binary() | [binary()] | tuple() when T :: term().
 norm_rr([C | _] = S) when is_integer(C) -> unicode:characters_to_binary(S);
 norm_rr([S | _] = L) when is_list(S) -> [norm_rr(X) || X <- L];
 norm_rr({A, B}) when is_list(B) -> {A, norm_rr(B)};
 norm_rr({A, B, C, D}) when is_list(D) -> {A, B, C, norm_rr(D)};
 norm_rr(V) -> V.
 
+-spec code(inet:port_number(), binary()) -> {error, {refused, 5}} | 0..15.
 code(Port, Name) -> <<_:28, Code:4, _/bits>> = udp(Port, question(Name, a)), Code =:= 5 ? {error, {refused, Code}} : Code.
+-spec rcode(binary()) -> {0..65535, 0..15}.
 rcode(<<Id:16, _:12, Code:4, _/binary>>) -> {Id, Code}.
+-spec rest(binary()) -> binary().
 rest(<<_:16, R/binary>>) -> R.
 
+-spec question(binary(), atom()) -> binary().
 question(Name, Type) -> question(Name, Type, []).
+-spec question(binary(), atom(), [tuple()]) -> binary().
 question(Name, Type, Opt) ->
     inet_dns:encode(inet_dns:make_msg([{header, inet_dns:make_header([{id, 7}, {opcode, query}, {rd, true}])}, {qdlist, [inet_dns:make_dns_query([{domain, unicode:characters_to_list(Name)}, {type, Type}, {class, in}])]},
         {arlist, [inet_dns:make_rr([{type, opt} | Opt]) || Opt =/= []]}])).
 
+-spec udp(inet:port_number(), binary()) -> binary().
 udp(Port, Question) ->
     {ok, S} = gen_udp:open(0, [binary, {active, false}]),
     ok = gen_udp:send(S, {127, 0, 0, 1}, Port, Question),
     {ok, {_, _, Answer}} = gen_udp:recv(S, 0, 2000), gen_udp:close(S), Answer.
 
 %% Whether it was cut, and how many answers came
+-spec size_of(inet:port_number(), binary(), [tuple()]) -> {boolean(), non_neg_integer()}.
 size_of(Port, Name, Opt) ->
     <<_:22, Cut:1, _:25, N:16, _/binary>> = udp(Port, question(Name, a, Opt)), {Cut =:= 1, N}.
 
+-spec broken(binary(), fun((binary()) -> {ok, [tuple()]} | none)) -> ok.
 broken(Question, Find) ->
     At = rand:uniform(byte_size(Question)) - 1,
     <<A:At/binary, _, B/binary>> = Question,

@@ -13,12 +13,14 @@ run() ->
     io:format("kylix_service: ~s~n", [Failed =:= [] ? "all passed" : "FAILED"]),
     halt(Failed =:= [] ? 0 : 1).
 
+-spec passes(charlist(), fun(() -> ok | {error, tuple()}), charlist()) -> boolean().
 passes(Name, Test, Root) ->
     fresh(Root),
     Result = try Test() catch C:R:St -> {C, R, St} end,
     Result =:= ok orelse io:format("FAILED ~ts~n  ~0tp~n", [Name, Result]),
     Result =:= ok.
 
+-spec tests(charlist()) -> [{charlist(), fun(() -> ok | {error, tuple()})}].
 tests(Root) -> [
     {"the unit: arguments in quotes, and nothing that systemd would change", fun unit/0},
     {"a line more in a text is refused, and a bad name", fun refused/0},
@@ -34,6 +36,7 @@ tests(Root) -> [
     {"who is not root is told so", fun() -> not_root(Root) end}
 ].
 
+-spec unit() -> ok | {missing, binary(), binary()}.
 unit() ->
     Text = kylix_service:unit((spec())#{args => ["--dir", "{state}", "a b", "100%", "$HOME", "say \"x\" \\"], env => #{"A" => "1 $2"}, memory => "64M"}),
     ok = has(Text, "ExecStart=/usr/local/bin/tool \"--dir\" \"${STATE_DIRECTORY}\" \"a b\" \"100%%\" \"$$HOME\" \"say \\\"x\\\" \\\\\"\n"),
@@ -43,17 +46,20 @@ unit() ->
     ok = has(Text, "StateDirectory=kylix-test\n"),
     has(Text, "LoadCredential=secret:/etc/kylix-test/secret\n").
 
+-spec refused() -> ok.
 refused() ->
     {bad_text, _} = catch_throw(fun() -> kylix_service:unit((spec())#{args => ["a\nExecStartPre=/bin/x"]}) end),
     {bad_text, _} = catch_throw(fun() -> kylix_service:unit((spec())#{description => "a\nUser=root"}) end),
     [{bad_name, N} = catch_throw(fun() -> kylix_service:unit((spec())#{name := N}) end) || N <- ["", "../a", "A", "a b", "a\n", "-a"]],
     ok.
 
+-spec low_ports() -> ok | {missing, binary(), binary()}.
 low_ports() ->
     ok = has(kylix_service:unit((spec())#{low_ports => true}), "AmbientCapabilities=CAP_NET_BIND_SERVICE\n"),
     nomatch = binary:match(kylix_service:unit(spec()), "Ambient"),
     has(kylix_service:unit(spec()), "\nCapabilityBoundingSet=\n").
 
+-spec life(charlist()) -> ok.
 life(Root) ->
     System = system(Root),
     {ok, installed} = kylix_service:install(spec(), System),
@@ -75,6 +81,7 @@ life(Root) ->
     {error, not_installed} = kylix_service:remove(?NAME, #{system => System}),
     ok.
 
+-spec comes_back(charlist()) -> ok.
 comes_back(Root) ->
     System = system(Root), All = fun() -> [{F, file(Root, F)} || F <- ["/etc/systemd/system/kylix-test.service", "/usr/local/bin/tool", "/etc/kylix-test/secret"]] end,
     {ok, installed} = kylix_service:install(spec(), System),
@@ -87,13 +94,16 @@ comes_back(Root) ->
     {ok, [~s"kylix-test.service"]} = file:list_dir(join(Root, "/etc/systemd/system")),
     file:delete("service-new").
 
+-spec args(charlist()) -> ok.
 args(Root) ->
     System = system(Root), Args = ["--dir", "{state}", "{credentials}/ca.pem", "a b", "100%", "$HOME", "say \"x\" \\", ""],
     {error, not_installed} = kylix_service:args(?NAME, System),
     [begin {ok, _} = kylix_service:install((spec())#{args := A}, System), {ok, A} = kylix_service:args(?NAME, System) end || A <- [Args, []]],
     ok.
 
+-spec with_helper() -> map().
 with_helper() -> (spec())#{helper => #{file => "wish", args => ["help", "{runtime}"], stop => ["help", "clear"], writes => ["/etc"], capabilities => ["CAP_NET_ADMIN"]}}.
+-spec helper(charlist()) -> ok.
 helper(Root) ->
     System = system(Root), Units = join(Root, "/etc/systemd/system"),
     {ok, installed} = kylix_service:install(with_helper(), System),
@@ -109,6 +119,7 @@ helper(Root) ->
     {ok, []} = file:list_dir(Units),
     ok.
 
+-spec state(charlist()) -> ok.
 state(Root) ->
     System = system(Root), Data = join(Root, "/var/lib/kylix-test/data"),
     ok = filelib:ensure_path("service-from"), ok = file:write_file("service-from/data", "one"),
@@ -124,6 +135,7 @@ state(Root) ->
     _ = file:del_dir_r("service-from"),
     ok.
 
+-spec of_another(charlist()) -> ok.
 of_another(Root) ->
     System = system(Root), Unit = join(Root, "/etc/systemd/system/kylix-test.service"),
     ok = file:write_file(Unit, "[Service]\n"),
@@ -136,6 +148,7 @@ of_another(Root) ->
     {error, {not_ours, Its}} = kylix_service:install(spec(), System),
     ok.
 
+-spec falls(charlist()) -> ok.
 falls(Root) ->
     Bad = (system(Root))#{systemctl := fun(["show" | _]) -> {0, "NRestarts=1\nActiveState=activating"}; (_) -> {0, ""} end},
     {error, {stopped, _}} = kylix_service:install(spec(), Bad),
@@ -147,11 +160,13 @@ falls(Root) ->
     {error, {systemctl, ["enable" | _], "no"}} = kylix_service:install(spec(), Bad#{systemctl := fun(["enable" | _]) -> {1, "no"}; (_) -> {0, ""} end}),
     ok.
 
+-spec missing(charlist()) -> ok.
 missing(Root) ->
     {error, {file, "not-there", enoent}} = kylix_service:install((spec())#{credentials := #{"key" => "not-there"}}, system(Root)),
     false = filelib:is_file(join(Root, "/usr/local/bin/tool")),
     ok.
 
+-spec not_root(charlist()) -> ok.
 not_root(Root) ->
     Units = join(Root, "/etc/systemd/system"),
     ok = file:change_mode(Units, 8#500),
@@ -163,8 +178,10 @@ not_root(Root) ->
 
 %% ---
 
+-spec spec() -> map().
 spec() -> #{name => ?NAME, program => "tool", args => ["serve"], credentials => #{"secret" => "service-root/secret"}, state => true}.
 
+-spec system(charlist()) -> map().
 system(Root) ->
     Me = self(),
     #{root => Root, program => join(Root, "/program"), systemctl => fun
@@ -172,15 +189,22 @@ system(Root) ->
         (Args) -> Me ! {asked, iolist_to_binary(lists:join(" ", Args))}, {0, ""}
     end}.
 
+-spec fresh(charlist()) -> ok.
 fresh(Root) ->
     _ = file:del_dir_r(Root),
     ok = filelib:ensure_path(join(Root, "/etc/systemd/system")),
     ok = file:write_file(join(Root, "/program"), "the program"),
     ok = file:write_file(join(Root, "/secret"), "hidden").
 
+-spec asked(non_neg_integer()) -> [binary() | none].
 asked(N) -> [receive {asked, A} -> A after 0 -> none end || _ <- lists:seq(1, N)].
+-spec join(charlist(), binary() | charlist()) -> charlist().
 join(A, B) -> unicode:characters_to_list([A, B]).
+-spec file(charlist(), binary() | charlist()) -> {binary(), non_neg_integer()}.
 file(Root, Name) -> {ok, Text} = file:read_file(join(Root, Name)), {Text, mode(join(Root, Name))}.
+-spec mode(charlist()) -> non_neg_integer().
 mode(File) -> {ok, Info} = file:read_file_info(File), element(8, Info) band 8#777.
+-spec has(binary(), binary()) -> ok | {missing, binary(), binary()}.
 has(Text, Part) -> case binary:match(Text, Part) of nomatch -> {missing, Part, Text}; _ -> ok end.
+-spec catch_throw(fun(() -> binary())) -> binary() | tuple().
 catch_throw(F) -> try F() catch throw:Why -> Why end.

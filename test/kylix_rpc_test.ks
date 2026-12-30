@@ -12,6 +12,7 @@ subtract(#{"minuend" := A, "subtrahend" := B}) -> A - B.
 -spec item(map()) -> item().
 item(P) -> P as item().
 
+-spec interface() -> map().
 interface() -> #{
     timeout => 300,
     max_connections => 3,
@@ -26,7 +27,9 @@ interface() -> #{
         "ticks" => fun(_) -> trace({ticks, self()}), [{every, 20}] end, "breaks" => fun(_) -> [{unfold, fun(2) -> error(oops); (N) -> {N, N + 1} end, 1}] end,
         "closed" => fun(_) -> {error, 1, "closed"} end}}.
 
+-spec trace(tuple()) -> ok | {trace, tuple()}.
 trace(What) -> case whereis(rpc_test) of undefined -> ok; Pid -> Pid ! {trace, What} end.
+-spec traces(timeout()) -> [tuple()].
 traces(Ms) -> receive {trace, W} -> [W | traces(Ms)] after Ms -> [] end.
 
 %% For the programs of make test-rpc-others
@@ -43,20 +46,27 @@ run() ->
     io:format("rpc: ~w of ~w passed~n", [length(Tests) - length(Failed), length(Tests)]),
     halt(length(Failed)).
 
+-spec with(fun((inet:port_number()) -> R)) -> R when R :: term().
 with(F) -> {ok, Port} = kylix_rpc:run(interface(), #{port => 0, ip => {127, 0, 0, 1}, origins => any}), try F(Port) after kylix_rpc:stop() end.
 
+-spec post(inet:port_number(), iodata(), [{charlist(), charlist()}]) -> {pos_integer(), map() | list() | binary()}.
 post(Port, Body, More ?= []) ->
     {ok, {{_, Status, _}, _, Answer}} = httpc:request(post, {~f"http://127.0.0.1:{{Port}}/rpc", More, ~s"application/json", iolist_to_binary(Body)}, [], [{body_format, binary}]),
     {Status, try json:decode(Answer) catch error:_ -> Answer end}.
+-spec get(inet:port_number(), binary()) -> {pos_integer(), binary()}.
 get(Port, Path) -> {ok, {{_, Status, _}, _, Answer}} = httpc:request(get, {~f"http://127.0.0.1:{{Port}}{{Path}}", []}, [], [{body_format, binary}]), {Status, Answer}.
 
+-spec ok(integer() | binary() | null, integer() | binary() | boolean() | list()) -> map().
 ok(Id, V) -> #{"jsonrpc" => "2.0", "id" => Id, "result" => V}.
 %% Without the text, that is for people
+-spec bad(integer() | binary() | null, integer()) -> {integer() | binary() | null, integer()}.
 bad(Id, Code) -> {Id, Code}.
+-spec short(T) -> T | {integer() | binary() | null, integer()} | list() when T :: term().
 short(#{"id" := Id, "error" := #{"code" := C}}) -> {Id, C};
 short(L) when is_list(L) -> lists:map(fun short/1, L);
 short(X) -> X.
 
+-spec tests() -> [{charlist(), list() | tuple(), fun(() -> list() | tuple())}].
 tests() -> [
     {"the examples of the specification", [
         {200, ok(1, 19)}, {200, ok(2, -19)}, {200, ok(3, 19)}, {204, ""}, {200, bad("1", -32601)}, {200, bad(null, -32700)}, {200, bad(null, -32600)}, {200, bad(null, -32700)}, {200, bad(null, -32600)},
@@ -87,14 +97,20 @@ tests() -> [
 
 -spec ear(map()) -> {ok, pid()}.
 ear(#{args := Pid}) -> {ok, Pid}.
+-spec 'ear.text'(binary(), pid()) -> {ok, pid()}.
 ear.text(T, Pid) -> Pid ! {heard, json:decode(T)}, {ok, Pid}.
+-spec 'ear.info'({say, map() | binary()} | bye, pid()) -> {send, map() | binary(), pid()} | {close, pid()}.
 ear.info({say, T}, Pid) -> {send, T, Pid};
 ear.info(bye, Pid) -> {close, Pid}.
 
+-spec heard(timeout()) -> none | map().
 heard(Ms ?= 2000) -> receive {heard, X} -> X after Ms -> none end.
+-spec line(inet:port_number()) -> pid().
 line(Port) -> {ok, P} = kylix_flash:connect(["ws://127.0.0.1:", integer_to_list(Port), "/rpc"], fun ?MODULE:ear/1, #{args => self()}), P.
+-spec call(pid(), integer(), binary(), list() | map()) -> {say, map()}.
 call(P, Id, M, Ps) -> P ! {say, #{jsonrpc => "2.0", id => Id, method => M, params => Ps}}.
 
+-spec sockets() -> [{charlist(), list() | tuple() | boolean(), fun(() -> list() | tuple() | boolean())}].
 sockets() -> [
     {"a slow call does not hold the others", [ok(2, 3), ok(1, 100)], () -> with(fun(Port) ->
         P = line(Port), call(P, 1, "slow", [100]), call(P, 2, "sum", [1, 2]), R = [heard(), heard()], P ! bye, _ = traces(50), R end)},

@@ -30,11 +30,13 @@ run() ->
         cleanup_dir(Tmp)
     end.
 
+-spec test_no_db_zero_features() -> ok.
 test_no_db_zero_features() ->
     {ok, []} = kylix_native_deps:analyze_source("app.ks", "-module(app).\nf(X) -> X + 1.\n"),
     {ok, #{drivers := [], features := [], self_contained := true}} = kylix_native_deps:resolve([], #{}),
     ok.
 
+-spec test_literal_postgres_only() -> ok.
 test_literal_postgres_only() ->
     Src = "-module(app).\nconn() -> db:connect(\"postgres://user:secret@localhost/empresa\").\n",
     {ok, [F]} = kylix_native_deps:analyze_source("app.ks", Src),
@@ -44,6 +46,7 @@ test_literal_postgres_only() ->
         kylix_native_deps:resolve([F], #{}),
     ok.
 
+-spec test_constant_propagation() -> ok.
 test_constant_propagation() ->
     Src = "-module(app).\n-define(DB_URL, \"sqlite:///var/data/app.db\").\nconn() -> db:connect(?DB_URL).\n"
           "other() ->\n  Url = \"mysql://root:pw@db/main\",\n  kylix_db:connect(Url).\n",
@@ -52,6 +55,7 @@ test_constant_propagation() ->
         kylix_native_deps:resolve(Findings, #{}),
     ok.
 
+-spec test_multiple_drivers_and_config() -> ok.
 test_multiple_drivers_and_config() ->
     Src = "-module(app).\nconn() -> db:connect(os:getenv(\"DATABASE_URL\")).\n",
     {ok, [F]} = kylix_native_deps:analyze_source("app.ks", Src),
@@ -60,6 +64,7 @@ test_multiple_drivers_and_config() ->
         kylix_native_deps:resolve([F], #{drivers => [postgres, sqlite]}),
     ok.
 
+-spec test_dynamic_unresolved_fails() -> ok.
 test_dynamic_unresolved_fails() ->
     Src = "-module(app).\nconn() -> db:connect(os:getenv(\"DATABASE_URL\")).\n",
     {ok, [F]} = kylix_native_deps:analyze_source("app.ks", Src),
@@ -69,6 +74,7 @@ test_dynamic_unresolved_fails() ->
     true = Msg.contains("KYLIX-E0401"),
     ok.
 
+-spec test_unknown_driver_and_scheme() -> ok.
 test_unknown_driver_and_scheme() ->
     {error, {unknown_driver, 'KYLIX-E0402', _}} = kylix_native_deps:resolve([], #{drivers => [oracle_magic]}),
     Src = "-module(app).\nconn() -> db:connect(\"bogusdb://localhost/x\").\n",
@@ -77,11 +83,13 @@ test_unknown_driver_and_scheme() ->
         kylix_native_deps:resolve([F], #{}),
     ok.
 
+-spec test_incompatible_target_fails() -> ok.
 test_incompatible_target_fails() ->
     {error, {incompatible_target, 'KYLIX-E0403', postgres, "wasm32-unknown-unknown"}} =
         kylix_native_deps:resolve([], #{drivers => [postgres], target => "wasm32-unknown-unknown"}),
     ok.
 
+-spec test_odbc_external_contract() -> ok.
 test_odbc_external_contract() ->
     {ok, #{drivers := [odbc], self_contained := false, external_deps := [Ext]}} =
         kylix_native_deps:resolve([], #{drivers => [odbc]}),
@@ -95,6 +103,7 @@ test_odbc_external_contract() ->
         kylix_native_deps:resolve([], #{drivers => [odbc], verify_external => true, external_libs => [<<"libodbc.so">>]}),
     ok.
 
+-spec test_runtime_url_guard_and_redact() -> ok.
 test_runtime_url_guard_and_redact() ->
     ok = kylix_native_deps:check_url_allowed("postgres://u:p@localhost/db", [postgres]),
     ok = kylix_native_deps:check_url_allowed("sqlite::memory:", [sqlite]),
@@ -106,6 +115,7 @@ test_runtime_url_guard_and_redact() ->
     "postgres://[REDACTED]@host:5432/db" = kylix_native_deps:redact_url("postgres://admin:topsecret@host:5432/db"),
     ok.
 
+-spec test_lockfile_and_offline(binary()) -> ok.
 test_lockfile_and_offline(Tmp) ->
     {ok, Res} = kylix_native_deps:resolve([], #{drivers => [postgres, sqlite]}),
     LockPath = filename:join(Tmp, "kylix.lock"),
@@ -125,6 +135,7 @@ test_lockfile_and_offline(Tmp) ->
         kylix_native_deps:resolve([], #{drivers => [postgres, sqlite], offline => true, offline_features => [<<"db-postgres">>, <<"db-sqlite">>]}),
     ok.
 
+-spec test_runtime_cache_lifecycle(binary()) -> ok.
 test_runtime_cache_lifecycle(Tmp) ->
     CacheRoot = filename:join(Tmp, "cache"),
     Spec1 = #{
@@ -156,6 +167,7 @@ test_runtime_cache_lifecycle(Tmp) ->
     {miss, corrupt} = kylix_native_deps:cache_lookup(Spec1, CacheRoot),
     ok.
 
+-spec cleanup_dir(binary() | charlist()) -> ok.
 cleanup_dir(Dir) ->
     case file:list_dir(Dir) of
         {ok, Entries} ->

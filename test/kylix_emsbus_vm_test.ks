@@ -17,6 +17,7 @@ run([KylixRoot]) ->
     end,
     halt(Status).
 
+-spec live(charlist()) -> ok.
 live(KylixRoot) ->
     io:put_chars("=== Kylix VM Live Test: erlangMS/ems-bus HTTP + OAuth2 + LDAP (ZERO erl/beam.smp) ===\n"),
     check_port_free(?HTTP_PORT),
@@ -51,6 +52,7 @@ live(KylixRoot) ->
     check_10_ldap_bind(),
     io:put_chars("=== Kylix VM Live Test (ems-bus HTTP + OAuth2 + LDAP, 10/10 checks): PASSED ===\n").
 
+-spec check_port_free(inet:port_number()) -> ok.
 check_port_free(PortNum) ->
     case gen_tcp:connect({127, 0, 0, 1}, PortNum, [binary, {active, false}], 500) of
         {ok, S} ->
@@ -59,6 +61,7 @@ check_port_free(PortNum) ->
         {error, _} -> ok
     end.
 
+-spec write_config(charlist()) -> charlist().
 write_config(ConfDir) ->
     Clients = filename:join(ConfDir, "clients.json"),
     Users = filename:join(ConfDir, "users.json"),
@@ -80,6 +83,7 @@ write_config(ConfDir) ->
     ])),
     Conf.
 
+-spec wait_ready(non_neg_integer()) -> ok.
 wait_ready(0) ->
     throw({fail, "start", {listening, ?HTTP_PORT}, "nothing in 20 seconds"});
 wait_ready(N) ->
@@ -88,6 +92,7 @@ wait_ready(N) ->
         _ -> timer:sleep(500), wait_ready(N - 1)
     end.
 
+-spec http_req(get | post | options, charlist()) -> {pos_integer(), [{charlist(), charlist()}], binary()}.
 http_req(Method, Path) ->
     Url = unicode:characters_to_list(["http://127.0.0.1:2301", Path]),
     Req = case Method of
@@ -99,42 +104,49 @@ http_req(Method, Path) ->
         {error, Reason} -> throw({fail, Path, http_ok, {error, Reason}})
     end.
 
+-spec expect_code(charlist(), pos_integer(), pos_integer(), binary()) -> ok.
 expect_code(Check, Expected, Got, Body) ->
     case Got =:= Expected of
         true -> ok;
         false -> throw({fail, Check, {http_status, Expected}, {http_status, Got, Body}})
     end.
 
+-spec expect_contains(charlist(), binary(), binary()) -> ok.
 expect_contains(Check, Needle, Haystack) ->
     case binary:match(Haystack, Needle) of
         nomatch -> throw({fail, Check, {contains, Needle}, Haystack});
         _ -> ok
     end.
 
+-spec check_1_root() -> ok.
 check_1_root() ->
     {Code, _, Body} = http_req(get, "/"),
     expect_code("[1/10] GET /", 200, Code, Body),
     expect_contains("[1/10] GET /", "It works", Body),
     io:format("  [1/10] GET / -> HTTP 200 OK: ~ts~n", [string:trim(Body)]).
 
+-spec check_2_404() -> ok.
 check_2_404() ->
     {Code, _, Body} = http_req(get, "/unknown_route"),
     expect_code("[2/10] GET /unknown_route", 404, Code, Body),
     expect_contains("[2/10] GET /unknown_route", "enoent_service_contract", Body),
     io:format("  [2/10] GET /unknown_route -> HTTP 404: ~ts~n", [string:trim(Body)]).
 
+-spec check_3_oauth_metadata() -> ok.
 check_3_oauth_metadata() ->
     {Code, _, Body} = http_req(get, "/.well-known/oauth-authorization-server"),
     expect_code("[3/10] OAuth2 metadata", 200, Code, Body),
     expect_contains("[3/10] OAuth2 metadata", "authorization_endpoint", Body),
     io:put_chars("  [3/10] GET /.well-known/oauth-authorization-server -> HTTP 200 OK (OAuth2 metadata)\n").
 
+-spec check_4_robots() -> ok.
 check_4_robots() ->
     {Code, _, Body} = http_req(get, "/robots.txt"),
     expect_code("[4/10] GET /robots.txt", 200, Code, Body),
     expect_contains("[4/10] GET /robots.txt", "User-agent", Body),
     io:put_chars("  [4/10] GET /robots.txt -> HTTP 200 OK (static text file)\n").
 
+-spec check_5_favicon() -> ok.
 check_5_favicon() ->
     {Code, _, Body} = http_req(get, "/favicon.ico"),
     expect_code("[5/10] GET /favicon.ico", 200, Code, Body),
@@ -144,12 +156,14 @@ check_5_favicon() ->
         false -> throw({fail, "[5/10] GET /favicon.ico", {size, 1406}, {size, Sz}})
     end.
 
+-spec check_6_userinfo_401() -> ok.
 check_6_userinfo_401() ->
     {Code, _, Body} = http_req(get, "/userinfo"),
     expect_code("[6/10] GET /userinfo", 401, Code, Body),
     expect_contains("[6/10] GET /userinfo", "invalid_token", Body),
     io:put_chars("  [6/10] GET /userinfo -> HTTP 401 Unauthorized (OAuth2 guard)\n").
 
+-spec check_7_options_cors() -> ok.
 check_7_options_cors() ->
     {Code, Headers, Body} = http_req(options, "/"),
     expect_code("[7/10] OPTIONS /", 200, Code, Body),
@@ -159,6 +173,7 @@ check_7_options_cors() ->
         false -> throw({fail, "[7/10] OPTIONS /", {header, "access-control-allow-methods"}, Headers})
     end.
 
+-spec check_8_concurrent_5() -> ok.
 check_8_concurrent_5() ->
     Self = self(),
     Pids = [spawn(fun() ->
@@ -172,6 +187,7 @@ check_8_concurrent_5() ->
         false -> throw({fail, "[8/10] concurrent GET /", {ok_count, 5}, {ok_count, OkCount, Codes}})
     end.
 
+-spec check_9_oauth_authorize() -> ok.
 check_9_oauth_authorize() ->
     {Code, _, Body} = http_req(post, "/authorize?grant_type=password&username=kylix_user&password=kylix_pass&client_id=1&client_secret=kylix_secret"),
     expect_code("[9/10] POST /authorize", 200, Code, Body),
@@ -179,6 +195,7 @@ check_9_oauth_authorize() ->
     expect_contains("[9/10] POST /authorize", "\"kylix_user\"", Body),
     io:put_chars("  [9/10] POST /authorize (OAuth2 password grant) -> HTTP 200 OK (access_token minted for kylix_user)\n").
 
+-spec check_10_ldap_bind() -> ok.
 check_10_ldap_bind() ->
     R1 = ldap_bind("uid=admin,dc=unb,dc=br", "kylix_ldap_pass"),
     expect_contains("[10/10] LDAP admin bind", <<16#0a, 16#01, 16#00>>, R1),
@@ -188,6 +205,7 @@ check_10_ldap_bind() ->
     expect_contains("[10/10] LDAP wrong_pass rejected", <<16#0a, 16#01, 16#32>>, R3),
     io:put_chars("  [10/10] LDAPv3 TCP :2389 -> BindResponse admin+user success (0x00) + wrong_pass rejected (0x32)\n").
 
+-spec ldap_bind(binary(), binary()) -> binary().
 ldap_bind(Dn, Pw) ->
     BindBody = <<2, 1, 3, 4, (byte_size(Dn)), Dn/binary, 16#80, (byte_size(Pw)), Pw/binary>>,
     BindReq = <<16#60, (byte_size(BindBody)), BindBody/binary>>,
@@ -205,6 +223,7 @@ ldap_bind(Dn, Pw) ->
             throw({fail, "[10/10] LDAP connect", connected, {error, Why}})
     end.
 
+-spec stop_vm(port(), non_neg_integer()) -> ok.
 stop_vm(Port, OsPid) ->
     Gone = monitor(port, Port),
     [kylix_plan:run([kylix_plan:call(kill, [OsPid, 9])]) || OsPid > 0],

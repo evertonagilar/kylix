@@ -41,6 +41,8 @@ run(Seed) ->
             halt(1)
     end.
 
+-type rval() :: atom() | number() | bitstring() | [rval()] | tuple() | map().
+-spec vm_name() -> charlist().
 vm_name() ->
     case erlang:is_builtin(kylix_helper, list, 0) of
         true -> "kylix";
@@ -51,6 +53,7 @@ vm_name() ->
 %% 1. Independent reference interpreter
 %% ===================================================================
 
+-spec eval_type(atom() | tuple(), rval()) -> boolean().
 eval_type(any, _) -> true;
 eval_type(integer, V) -> is_integer(V);
 eval_type(neg_integer, V) -> is_integer(V) andalso V < 0;
@@ -102,24 +105,29 @@ eval_type({union, Ts}, V) ->
 eval_type({where, Base, Pred}, V) ->
     eval_type(Base, V) andalso eval_pred(Pred, V).
 
+-spec is_proper_list(rval()) -> boolean().
 is_proper_list([]) -> true;
 is_proper_list([_ | T]) -> is_proper_list(T);
 is_proper_list(_) -> false.
 
+-spec rec_size(r1 | r2) -> 3 | 4.
 rec_size(r1) -> 3;
 rec_size(r2) -> 4.
 
+-spec rec_idx(r1 | r2, atom()) -> 2..4.
 rec_idx(r1, a) -> 2;
 rec_idx(r1, b) -> 3;
 rec_idx(r2, x) -> 2;
 rec_idx(r2, y) -> 3;
 rec_idx(r2, z) -> 4.
 
+-spec eval_pred(tuple(), rval()) -> boolean().
 eval_pred({andalso_p, P1, P2}, V) -> eval_pred(P1, V) andalso eval_pred(P2, V);
 eval_pred({orelse_p, P1, P2}, V) -> eval_pred(P1, V) orelse eval_pred(P2, V);
 eval_pred({not_p, P}, V) -> not eval_pred(P, V);
 eval_pred(P, V) -> try eval_atom_pred(P, V) =:= true catch _:_ -> false end.
 
+-spec eval_atom_pred(tuple(), rval()) -> boolean().
 eval_atom_pred({cmp, Op, C}, V) -> eval_cmp(Op, V, C);
 eval_atom_pred({in_range, Lo, Hi}, V) -> is_integer(V) andalso V >= Lo andalso V =< Hi;
 eval_atom_pred({in_list, Ls}, V) -> lists:member(V, Ls);
@@ -144,6 +152,7 @@ eval_atom_pred({rec_rel, R, F1, Op, F2}, V) ->
     true = (is_tuple(V) andalso tuple_size(V) =:= rec_size(R) andalso element(1, V) =:= R),
     eval_cmp(Op, element(rec_idx(R, F1), V), element(rec_idx(R, F2), V)).
 
+-spec eval_cmp(atom(), rval(), rval()) -> boolean().
 eval_cmp('<', A, B) -> A < B;
 eval_cmp('=<', A, B) -> A =< B;
 eval_cmp('>', A, B) -> A > B;
@@ -156,11 +165,13 @@ eval_cmp('!=', A, B) -> A =/= B.
 %% 2. Random type generator (guaranteed satisfiable so kylix_ks accepts)
 %% ===================================================================
 
+-spec gen_types(non_neg_integer(), rand:state(), [atom() | tuple()]) -> {[atom() | tuple()], rand:state()}.
 gen_types(0, St, Acc) -> {lists:reverse(Acc), St};
 gen_types(N, St, Acc) ->
     {T, St1} = gen_top_type(St),
     gen_types(N - 1, St1, [T | Acc]).
 
+-spec gen_top_type(rand:state()) -> {atom() | tuple(), rand:state()}.
 gen_top_type(St) ->
     {Kind, St1} = rand:uniform_s(10, St),
     case Kind of
@@ -172,6 +183,7 @@ gen_top_type(St) ->
             {{union, [T1, T2]}, St3}
     end.
 
+-spec gen_type(non_neg_integer(), rand:state()) -> {atom() | tuple(), rand:state()}.
 gen_type(0, St) ->
     gen_leaf(St);
 gen_type(Depth, St) ->
@@ -182,6 +194,7 @@ gen_type(Depth, St) ->
         true -> gen_compound(Depth - 1, St1)
     end.
 
+-spec gen_leaf(rand:state()) -> {atom() | tuple(), rand:state()}.
 gen_leaf(St) ->
     {K, St1} = rand:uniform_s(13, St),
     case K of
@@ -208,6 +221,7 @@ gen_leaf(St) ->
         13 -> {empty_list, St1}
     end.
 
+-spec gen_compound(non_neg_integer(), rand:state()) -> {tuple(), rand:state()}.
 gen_compound(Depth, St) ->
     {K, St1} = rand:uniform_s(6, St),
     case K of
@@ -231,6 +245,7 @@ gen_compound(Depth, St) ->
             {{union, [T1, T2]}, St3}
     end.
 
+-spec gen_map_type(non_neg_integer(), rand:state()) -> {tuple(), rand:state()}.
 gen_map_type(Depth, St) ->
     {OpenI, St1} = rand:uniform_s(2, St),
     Open = OpenI =:= 1,
@@ -243,6 +258,7 @@ gen_map_type(Depth, St) ->
         3 -> {{map, [{a, Ta}, {b, Tb}], [], Open}, St4}
     end.
 
+-spec gen_record_type(non_neg_integer(), rand:state()) -> {tuple(), rand:state()}.
 gen_record_type(Depth, St) ->
     {Which, St1} = rand:uniform_s(2, St),
     case Which of
@@ -255,6 +271,7 @@ gen_record_type(Depth, St) ->
             {{record, r2, [{x, Tx}, {y, Ty}]}, St3}
     end.
 
+-spec gen_refined(non_neg_integer(), rand:state()) -> {tuple(), rand:state()}.
 gen_refined(Depth, St) ->
     {K, St1} = rand:uniform_s(14, St),
     case K of
@@ -330,6 +347,7 @@ gen_refined(Depth, St) ->
             {{where, any, P}, St2}
     end.
 
+-spec gen_int_pred(rand:state()) -> {tuple(), rand:state()}.
 gen_int_pred(St) ->
     {K, St1} = rand:uniform_s(6, St),
     case K of
@@ -353,6 +371,7 @@ gen_int_pred(St) ->
             {{andalso_p, {cmp, '>=', -4}, {cmp, '=<', 6}}, St1}
     end.
 
+-spec pick(tuple(), rand:state()) -> {atom() | tuple(), rand:state()}.
 pick(Tuple, St) ->
     {I, St1} = rand:uniform_s(tuple_size(Tuple), St),
     {element(I, Tuple), St1}.
@@ -361,6 +380,7 @@ pick(Tuple, St) ->
 %% 3. Pretty-printer to .ks syntax & properties
 %% ===================================================================
 
+-spec has_where(atom() | tuple()) -> boolean().
 has_where({where, _, _}) -> true;
 has_where({list, T}) -> has_where(T);
 has_where({nonempty_list, T}) -> has_where(T);
@@ -373,6 +393,7 @@ has_where(_) -> false.
 
 %% Conservative check for types that Erlang guards accept (no list traversal,
 %% no closed-map unknown-key scan, no open-map traversal).
+-spec guard_ok(atom() | tuple()) -> boolean().
 guard_ok({list, any}) -> true;
 guard_ok({list, _}) -> false;
 guard_ok({nonempty_list, _}) -> false;
@@ -383,6 +404,7 @@ guard_ok({union, Ts}) -> lists:all(fun guard_ok/1, Ts);
 guard_ok({where, Base, Pred}) -> guard_ok(Base) andalso pred_guard_ok(Pred);
 guard_ok(_) -> true.
 
+-spec pred_guard_ok(tuple()) -> boolean().
 pred_guard_ok({length_cmp, _, _}) -> false;
 pred_guard_ok({length_in, _, _}) -> false;
 pred_guard_ok({hd_eq, _}) -> false;
@@ -392,6 +414,7 @@ pred_guard_ok({orelse_p, A, B}) -> pred_guard_ok(A) andalso pred_guard_ok(B);
 pred_guard_ok({not_p, A}) -> pred_guard_ok(A);
 pred_guard_ok(_) -> true.
 
+-spec fmt_type(atom() | tuple()) -> iodata().
 fmt_type({named, Name}) -> [atom_to_list(Name), "()"];
 fmt_type(any) -> "any()";
 fmt_type(integer) -> "integer()";
@@ -428,12 +451,14 @@ fmt_type({where, Base, Pred}) ->
 
 %% Lift nested {where, _, _} inside compound types to named -type w_K() aliases,
 %% since where is only allowed at the top level of a -type declaration.
+-spec lift_top(atom() | tuple(), {pos_integer(), [{atom(), tuple()}]}) -> {atom() | tuple(), {pos_integer(), [{atom(), tuple()}]}}.
 lift_top({where, Base, Pred}, St) ->
     {Base1, St1} = lift_inner(Base, St),
     {{where, Base1, Pred}, St1};
 lift_top(T, St) ->
     lift_inner(T, St).
 
+-spec lift_inner(atom() | tuple(), {pos_integer(), [{atom(), tuple()}]}) -> {atom() | tuple(), {pos_integer(), [{atom(), tuple()}]}}.
 lift_inner({where, Base, Pred}, {N, Acc}) ->
     {Base1, {N1, Acc1}} = lift_inner(Base, {N, Acc}),
     Name = list_to_atom([$w, $_ | integer_to_list(N1)]),
@@ -460,10 +485,12 @@ lift_inner({union, Ts}, St) ->
 lift_inner(T, St) ->
     {T, St}.
 
+-spec fmt_type_atom(atom() | tuple()) -> iodata().
 fmt_type_atom({union, _} = T) -> ["(", fmt_type(T), ")"];
 fmt_type_atom({where, _, _} = T) -> ["(", fmt_type(T), ")"];
 fmt_type_atom(T) -> fmt_type(T).
 
+-spec fmt_pred(tuple()) -> iodata().
 fmt_pred({cmp, Op, C}) -> io_lib:format("(Value ~s ~p)", [Op, C]);
 fmt_pred({in_range, Lo, Hi}) -> io_lib:format("(Value in ~p..~p)", [Lo, Hi]);
 fmt_pred({in_list, Ls}) -> io_lib:format("(Value in ~p)", [Ls]);
@@ -491,6 +518,7 @@ fmt_pred({not_p, A}) -> ["(not ", fmt_pred(A), ")"].
 %% 4. Generate, translate, compile and load one .ks module
 %% ===================================================================
 
+-spec build_module([atom() | tuple()]) -> {module(), binary()}.
 build_module(Types) ->
     Mod = kylix_refine_fuzz_gen,
     {LiftedTypes, {_, HelpersRev}} = lists:mapfoldl(fun lift_top/2, {1, []}, Types),
@@ -546,6 +574,7 @@ build_module(Types) ->
             error({ks_failed, Err})
     end.
 
+-spec split([tuple()], [tuple()]) -> [[tuple()]].
 split([{dot, _} = D | T], Acc) -> [lists:reverse(Acc, [D]) | split(T, [])];
 split([H | T], Acc) -> split(T, [H | Acc]);
 split([], _) -> [].
@@ -554,6 +583,7 @@ split([], _) -> [].
 %% 5. Value generation (boundary + targeted random) and checking
 %% ===================================================================
 
+-spec boundary_values() -> [rval()].
 boundary_values() ->
     [
         -10, -5, -2, -1, 0, 1, 2, 3, 5, 6, 10, 15,
@@ -567,6 +597,7 @@ boundary_values() ->
         {r2, 1, 2, <<>>}, {r2, 3, 1, <<>>}, {r2, 2, 2, <<"x">>}
     ].
 
+-spec gen_val_for(atom() | tuple(), rand:state()) -> {rval(), rand:state()}.
 gen_val_for(any, St) -> gen_any_val(St);
 gen_val_for(integer, St) -> {N, St1} = rand:uniform_s(21, St), {N - 11, St1};
 gen_val_for(neg_integer, St) -> {N, St1} = rand:uniform_s(10, St), {-N, St1};
@@ -634,11 +665,13 @@ gen_val_for({union, Ts}, St) ->
 gen_val_for({where, Base, _}, St) ->
     gen_val_for(Base, St).
 
+-spec gen_any_val(rand:state()) -> {rval(), rand:state()}.
 gen_any_val(St) ->
     B = boundary_values(),
     {I, St1} = rand:uniform_s(length(B), St),
     {lists:nth(I, B), St1}.
 
+-spec check_all(module(), [atom() | tuple()], rand:state(), non_neg_integer(), [tuple()]) -> {non_neg_integer(), [tuple()], rand:state()}.
 check_all(Mod, Types, St, Checks, Fails) ->
     BaseVals = boundary_values(),
     lists:foldl(fun({I, T}, {CAcc, FAcc, S}) ->

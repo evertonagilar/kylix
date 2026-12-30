@@ -98,22 +98,27 @@ stamp(Response, Req) -> Req.header("x-stamp") === undefined ? Response : Respons
 
 -spec told(request()) -> response().
 told(Req) -> trace(told), ["told ", Req.more].
--spec told.before(request()) -> ok | {ok, request()} | response().
+-spec 'told.before'(request()) -> ok | {ok, request()} | response().
 told.before(#{query := #{"stop" := _}}) -> trace(stop), {403, "stopped"};
 told.before(Req) when Req.path === "/told"; Req.path === "/none" -> trace(before), Req?.more === undefined ? {ok, Req#{more => "by before"}} : ok.
+-spec 'told.after'(response(), request()) -> response().
 told.after(Response, Req) -> trace('after'), Req.query?."crash" === undefined ? Response.add_header("X-Told", "1") : error(oops).
+-spec 'told.close'(atom() | tuple(), request()) -> ok | {trace, tuple()}.
 told.close(Reason, Req) -> trace({Reason, Req.more}).
 
 %% A body in parts, that may fail or never end
 -spec parts(request()) -> response().
 parts(#{query := Q}) -> kylix_flash:stream(part(1, Q?."how" ?? "end")).
+-spec 'parts.close'(atom() | tuple(), request()) -> ok | {trace, tuple()}.
 parts.close(Reason, Req) -> trace({Reason, Req.path}).
+-spec part(pos_integer(), binary()) -> fun(() -> done | {binary(), fun()}).
 part(3, "fail") -> fun() -> error(broken) end;
 part(3, "end") -> fun() -> done end;
 part(N, How) -> fun() -> timer:sleep(How === "long" ? 20 : 0), {integer_to_binary(N), part(N + 1, How)} end.
 
 -spec slow(request()) -> response().
 slow(#{query := #{"ms" := Ms}}) -> timer:sleep(Ms.to_integer()), "done".
+-spec 'slow.close'(atom() | tuple(), request()) -> ok | {trace, tuple()}.
 slow.close(Reason, _) -> trace({slow, Reason}).
 -spec gone(request()) -> response().
 gone(#{query := #{"page" := _}} = Req) -> Req.reply("a page");
@@ -122,11 +127,13 @@ gone(Req) -> "gone ".then(T -> <<T/binary, (Req.path)/binary>>).
 %% Streams
 -spec flow(request()) -> response().
 flow(_) -> {stream, [{list, ["a", "b", "c"]}, {map, X -> [X, "\n"]}]}.
+-spec 'flow.close'(atom() | tuple(), request()) -> ok | {trace, tuple()}.
 flow.close(Reason, _) -> trace({flow, Reason}).
 -spec live(request()) -> response().
 live(#{query := Q}) -> {events, [{list, ["one", "two\nlines", #{n => 1}]}] ++ [{map, fun(X) when is_map(X) -> error(broken); (X) -> X end} || is_map_key("fail", Q)]}.
 -spec quiet(request()) -> response().
 quiet(_) -> {stream, [{inbox, () -> ok, _ -> ignore}]}.
+-spec 'quiet.close'(atom() | tuple(), request()) -> ok | {trace, tuple()}.
 quiet.close(Reason, _) -> trace({quiet, Reason}).
 -spec big(request()) -> response().
 big(_) -> {200, [{"Content-Type", "a/b"}], {stream, [{unfold, fun(0) -> done; (N) -> {binary:copy("x", 65536), N - 1} end, 800}]}}.
@@ -141,8 +148,10 @@ upload(#{method := "PUT"} = Req) -> _ = Req.body(), kylix_stream:to_list(Req.inc
 chat(#{args := #{id := Id}} = Req) ->
     trace({chat, self()}),
     Id === 9 ? {send, ["by ", Req?.more ?? "none"], Id} : {ok, Id}.
+-spec 'chat.before'(request()) -> ok | {ok, request()} | response().
 chat.before(#{args := #{id := 0}}) -> {403, "not you"};
 chat.before(Req) -> "v2" in Req.protocols() ? {ok, Req#{protocol => "v2"}} : ok.
+-spec 'chat.text'(binary(), integer()) -> {ok, integer()} | {ok, integer(), timeout()} | {close, binary(), integer()} | {send, iodata() | map(), integer()} | {stream, kylix_stream:pipeline(), integer()}.
 chat.text("wait", Id) -> {ok, Id, 50};
 chat.text("bye", Id) -> {close, "ok bye", Id};
 chat.text("crash", _) -> error(oops);
@@ -151,17 +160,24 @@ chat.text("json", Id) -> {send, #{id => Id}, Id};
 chat.text("many", Id) -> {stream, [{unfold, fun(0) -> done; (N) -> {integer_to_binary(N), N - 1} end, 40}], Id};
 chat.text("quiet", Id) -> {stream, [{inbox, () -> ok, _ -> ignore}], Id};
 chat.text(T, Id) -> {send, [T, "!"], Id + 1}.
+-spec 'chat.binary'(binary(), integer()) -> {send, {binary, iodata()}, integer()}.
 chat.binary(B, Id) -> {send, {binary, [integer_to_binary(Id), B]}, Id}.
+-spec 'chat.info'(atom() | tuple(), integer()) -> {send, iodata(), integer()}.
 chat.info(resume, Id) -> kylix_flash:resume(), {send, "on", Id};
 chat.info({stream, Why}, Id) -> {send, ["end ", atom_to_binary(Why)], Id};
 chat.info({say, T}, Id) -> {send, T, Id}.
+-spec 'chat.timeout'(integer()) -> {send, binary(), integer()}.
 chat.timeout(Id) -> {send, "late", Id}.
+-spec 'chat.close'(atom() | tuple(), integer()) -> ok | {trace, tuple()}.
 chat.close(Reason, Id) -> trace({Reason, Id}).
 %% The other side: a client with the same events
 -spec canal(map()) -> {ok, non_neg_integer()} | {send, binary(), non_neg_integer()}.
 canal(#{args := Args} = Link) -> trace({canal, self(), Link.path, Link.protocol}), Args?.first === undefined ? {ok, 0} : {send, Args.first, 0}.
+-spec 'canal.text'(binary(), non_neg_integer()) -> {ok, non_neg_integer()}.
 canal.text(T, N) -> trace({text, T}), {ok, N + 1}.
+-spec 'canal.binary'(binary(), non_neg_integer()) -> {ok, non_neg_integer()}.
 canal.binary(B, N) -> trace({binary, byte_size(B)}), {ok, N + 1}.
+-spec 'canal.info'(atom() | tuple(), non_neg_integer()) -> {ok, non_neg_integer()} | {send, binary() | map() | tuple(), non_neg_integer()} | {stream, kylix_stream:pipeline(), non_neg_integer()} | {close, binary(), non_neg_integer()}.
 canal.info({say, M}, N) -> {send, M, N};
 canal.info({pour, F}, N) -> {stream, F, N};
 canal.info({stream, Why}, N) -> trace({poured, Why}), {ok, N};
@@ -169,14 +185,18 @@ canal.info(pause, N) -> kylix_flash:pause(), {ok, N};
 canal.info(resume, N) -> kylix_flash:resume(), {ok, N};
 canal.info(crash, _) -> error(oops);
 canal.info(stop, N) -> {close, "last", N}.
+-spec 'canal.close'(atom() | tuple(), non_neg_integer()) -> ok | {trace, tuple()}.
 canal.close(Reason, N) -> trace({closed, Reason, N}).
 %% Who hears slowly, who sends without end, and who counts
 -spec feed(request()) -> {ok, non_neg_integer()} | {stream, kylix_stream:pipeline(), non_neg_integer()}.
 feed(#{query := Q} = Req) -> trace({feed, self(), Req.header("authorization")}),
     case Q of #{"n" := N} -> {stream, [{unfold, fun(0) -> done; (I) -> {{binary, binary:copy("z", 65536)}, I - 1} end, N.to_integer()}], 0}; _ -> {ok, 0} end.
+-spec 'feed.binary'(binary(), non_neg_integer()) -> {ok, non_neg_integer()}.
 feed.binary(B, N) -> timer:sleep(2), {ok, N + byte_size(B)}.
+-spec 'feed.info'(drop | {stream, done}, non_neg_integer()) -> {ok, non_neg_integer()} | {close, non_neg_integer()}.
 feed.info(drop, _) -> exit(self(), kill), {ok, 0};
 feed.info({stream, done}, N) -> {close, N}.
+-spec 'feed.close'(atom() | tuple(), non_neg_integer()) -> ok | {trace, tuple()}.
 feed.close(Reason, N) -> trace({feed, Reason, N}).
 %% Without events, and with a page in the same address
 -spec bare(request()) -> response().
@@ -184,7 +204,9 @@ bare(_) -> "page".
 -spec raw(request()) -> {ok, none}.
 raw(_) -> {ok, none}.
 
+-spec trace(atom() | tuple()) -> {trace, atom() | tuple()}.
 trace(What) -> web_test ! {trace, What}.
+-spec traces(timeout()) -> [atom() | tuple()].
 traces(Ms) -> receive {trace, W} -> [W | traces(Ms)] after Ms -> [] end.
 
 
@@ -200,14 +222,22 @@ run() ->
     halt(length(Failed)).
 
 %% {Status, Body} of a request, that goes through the validator of the contract too
+-spec ask(binary(), binary(), [{binary(), binary()}], iodata()) -> {binary(), binary()}.
 ask(Method, Path, Headers ?= [], Body ?= "") -> {S, _, B} = whole(Method, Path, Headers, Body), {binary:part(S, 0, 3), B}.
+-spec whole(binary(), binary(), [{binary(), binary()}], iodata()) -> tuple().
 whole(Method, Path, Headers, Body) -> kylix_flash:request(app(), Method, Path, Headers, Body).
+-spec app() -> fun().
 app() -> kylix_flash:validator(kylix_flash:wsgi(kylix_web_test, #{secret => "0123456789abcdef", templates => "web"})).
+-spec values(binary(), [{binary(), binary()}]) -> [binary()].
 values(Name, Headers) -> proplists:get_all_values(Name, Headers).
+-spec vote(iodata()) -> {binary(), binary()}.
 vote(Body) -> ask("POST", "/", [{"Content-Type", "application/x-www-form-urlencoded"}], Body).
+-spec put_json(iodata()) -> {binary(), binary()}.
 put_json(Body) -> put_json("/item/1", Body).
+-spec put_json(binary(), iodata()) -> {binary(), binary()}.
 put_json(Path, Body) -> ask("PUT", Path, [{"Content-Type", "application/json"}], Body).
 
+-spec tests() -> [{charlist(), tuple() | list() | atom() | boolean(), fun(() -> tuple() | list() | atom() | boolean())}].
 tests() -> [
     {"a method for each clause", [{"200", "get"}, {"201", "{\"vote\":\"a\"}"}, {"405", true}],
         () -> [ask("GET", "/"), vote("vote=a"), case ask("PUT", "/") of {S, B} -> {S, B.contains("Not Allowed")} end]},
@@ -263,11 +293,13 @@ tests() -> [
     {"what comes in pieces", [{"200", "[5,3421846044]"}, {"200", "[0,0]"}, {"500", true}], fun() -> _ = traces(50),
         [ask("POST", "/upload", [], "12345"), ask("POST", "/upload"), case ask("PUT", "/upload", [], "1") of {S, B} -> {S, B.contains("500")} end] end}].
 
+-spec event(binary(), binary(), charlist()) -> {binary(), [binary()]}.
 event(Method, Path, Gate) ->
     {S, Hs, _} = whole(Method, Path, [{"x-stamp", "1"} | [{"x-gate", Gate} || Gate !== []]], ""),
     {binary:part(S, 0, 3), values("X-Stamp", Hs)}.
 
 %% With the server
+-spec network() -> [{charlist(), tuple() | list() | binary() | boolean(), fun(() -> tuple() | list() | binary() | boolean())}].
 network() -> [
     {"the client is gone", [{gone, "/parts"}], () -> with(#{}, fun(Port) ->
         S = connect(Port, "/parts?how=long"), {ok, _} = gen_tcp:recv(S, 0, 3000), ok = gen_tcp:close(S), receive {trace, W} -> [W] after 5000 -> none end end)},
@@ -309,6 +341,7 @@ network() -> [
     {"a certificate that is not there", {tls, "web/none.pem", enoent}, () -> try kylix_flash:run(kylix_web_test, #{port => 0, tls => #{cert => "web/none.pem", key => "web/key.pem"}}) catch error:E -> E end}].
 
 %% WebSocket, with the frames of cowlib
+-spec sockets() -> [{charlist(), tuple() | list(), fun(() -> tuple() | list())}].
 sockets() -> [
     {"a socket", {[{text, "hi!"}, {text, "{\"id\":2}"}, {binary, <<"2", 0, 255>>}, {text, "told"}, {text, "late"}, {text, "ok bye"}, {close, 1000, ""}], [{done, 2}]}, () -> talk("/chat/1", fun(S, Pid) ->
         A = [say(S, {text, "hi"}), say(S, {text, "json"}), say(S, {binary, <<0, 255>>})],
@@ -337,18 +370,24 @@ sockets() -> [
         {R ++ No, traces(200)} end)},
     {"the limit is not for a socket", {{text, "hi!"}, [{gone, 2}]}, () -> talk("/chat/1", fun(S, _) -> timer:sleep(400), say(S, {text, "hi"}) end, #{timeout => 150})}].
 
+-spec talk(binary(), fun((gen_tcp:socket(), pid()) -> R), map()) -> {R, [atom() | tuple()]} when R :: term().
 talk(Path, F, Options ?= #{}) -> with(Options, fun(Port) ->
     {S, Head} = open(Port, Path, ""),
     Pid = receive {trace, {chat, P}} -> P after 1000 -> error({not_open, Head}) end,
     R = F(S, Pid), gen_tcp:close(S), {R, traces(300)} end).
+-spec open(inet:port_number(), binary(), iodata()) -> {gen_tcp:socket(), binary()}.
 open(Port, Path, More) ->
     {ok, S} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
     ok = gen_tcp:send(S, ["GET ", Path, " HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n", More, "\r\n"]),
     {S, head(S, "")}.
+-spec head(gen_tcp:socket(), binary()) -> binary().
 head(S, Got) -> Got.ends_with("\r\n\r\n") ? Got : (case gen_tcp:recv(S, 1, 3000) of {ok, B} -> head(S, <<Got/binary, B/binary>>); _ -> Got end).
+-spec send(gen_tcp:socket(), tuple()) -> ok.
 send(S, Frame) -> ok = gen_tcp:send(S, cow_ws:masked_frame(Frame, #{})).
+-spec say(gen_tcp:socket(), tuple()) -> tuple().
 say(S, Frame) -> send(S, Frame), hear(S).
 %% The frames of a server have no mask, and Cowboy does not divide them.
+-spec hear(gen_tcp:socket()) -> tuple().
 hear(S) ->
     {ok, <<_:4, Op:4, 0:1, L:7>>} = gen_tcp:recv(S, 2, 3000),
     Size = case L of 126 -> {ok, <<N:16>>} = gen_tcp:recv(S, 2), N; 127 -> {ok, <<N:64>>} = gen_tcp:recv(S, 8), N; _ -> L end,
@@ -356,6 +395,7 @@ hear(S) ->
     case Op of 1 -> {text, Data}; 2 -> {binary, Data}; 8 -> <<Code:16, Why/binary>> = Data, {close, Code, Why}; 9 -> {ping, Data}; 10 -> {pong, Data} end.
 
 %% The client, with the server of here
+-spec clients() -> [{charlist(), tuple() | list(), fun(() -> tuple() | list())}].
 clients() -> [
     {"a client", {[{text, "first!"}, {text, "{\"a\":1}!"}, {binary, 3}, {text, "ok bye"}, {closed, done, 4}], false}, () -> with(#{}, fun(Port) ->
         {ok, Pid} = kylix_flash:connect(url(Port, "/chat/1"), fun ?MODULE:canal/1, #{args => #{first => "first"}}),
@@ -413,25 +453,36 @@ clients() -> [
             A = receive {trace, {text, T}} -> {text, T} after 3000 -> none end, Pid ! stop, _ = traces(300),
             No = kylix_flash:connect(Url, fun ?MODULE:canal/1, #{tls => #{cacerts => []}}), {A, case No of {error, {tls_alert, {unknown_ca, _}}} -> true; _ -> No end} end) end}].
 
+-spec module(charlist()) -> ok.
 module(Text) ->
     {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list([Text, " "])),
     Forms = (fun Split(Ts) -> case lists:splitwith(T -> element(1, T) !== dot, Ts) of {F, [Dot | More]} -> {ok, Form} = erl_parse:parse_form(F ++ [Dot]), [Form | Split(More)]; {[], []} -> [] end end)(Tokens),
     {ok, M, Beam} = compile:forms(Forms), {module, M} = code:load_binary(M, ~s"none", Beam), ok.
+-spec most(fun((non_neg_integer()) -> non_neg_integer())) -> non_neg_integer().
 most(F) -> F(0).
+-spec url(inet:port_number(), binary()) -> iodata().
 url(Port, Path) -> ["ws://127.0.0.1:", integer_to_list(Port), Path].
 
 %% TLS 1.3 does not take the defaults of this function.
+-spec chain([tuple()]) -> map().
 chain(More) -> P = [{digest, sha256}, {key, {namedCurve, secp256r1}}], #{root => P, intermediates => [], peer => P ++ More}.
+-spec with(map(), fun((inet:port_number()) -> R)) -> R when R :: term().
 with(Options, F) ->
     {ok, Port} = kylix_flash:run(kylix_web_test, maps:merge(#{port => 0, ip => {127, 0, 0, 1}, secret => "0123456789abcdef", templates => "web"}, Options)),
     try F(Port) after kylix_flash:stop(kylix_flash) end.
+-spec connect(inet:port_number(), binary()) -> gen_tcp:socket().
 connect(Port, Path) ->
     {ok, S} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
     ok = gen_tcp:send(S, ["GET ", Path, " HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"]),
     S.
+-spec get_status(inet:port_number(), binary()) -> closed | binary().
 get_status(Port, Path) -> S = connect(Port, Path), get_status_of(read(() -> gen_tcp:recv(S, 0, 3000))).
+-spec ssl_get(ssl:sslsocket(), binary()) -> binary().
 ssl_get(S, Path) -> ok = ssl:send(S, ["GET ", Path, " HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"]), read(() -> ssl:recv(S, 0, 3000)).
+-spec get_status_of(binary()) -> closed | binary().
 get_status_of("") -> closed;
 get_status_of(<<"HTTP/1.1 ", Status:3/binary, _/binary>>) -> Status.
+-spec read(fun(() -> {ok, binary()} | {error, atom()})) -> binary().
 read(Recv) -> case Recv() of {ok, Data} -> <<Data/binary, (read(Recv))/binary>>; {error, _} -> "" end.
+-spec count(gen_tcp:socket(), non_neg_integer()) -> non_neg_integer().
 count(S, N) -> case gen_tcp:recv(S, 0, 3000) of {ok, D} -> count(S, N + byte_size(D)); {error, closed} -> N end.

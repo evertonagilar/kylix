@@ -19,15 +19,19 @@ compare([A, B]) ->
     io:format("json: ~p of ~p equal~n", [length(Fa) - length(Bad), length(Fa)]),
     halt(min(1, length(Bad))).
 
+-type jval() :: null | boolean() | number() | binary() | [jval()] | map().
+-spec t(fun(() -> jval() | tuple() | list() | map())) -> {ok, jval() | tuple() | list() | map()} | {atom(), atom() | tuple()} | hung.
 t(F) ->
     {_, M} = spawn_monitor(fun() -> exit(try {ok, F()} catch C:R -> {C, R} end) end),
     receive {'DOWN', M, _, _, V} -> V after 60000 -> hung end.
 
+-spec dec(binary()) -> {ok, jval()} | {atom(), atom() | tuple()}.
 dec(Bin) ->
     try {ok, json:decode(Bin)}
     catch C:R -> {C, R}
     end.
 
+-spec cases() -> [{atom(), tuple() | hung}].
 cases() ->
     [
         {numbers, t(fun numbers/0)},
@@ -43,6 +47,7 @@ cases() ->
     ].
 
 %% json:decode/1 and decode/3 without functions give the same. In Kylix the first one is of the VM, and the other in Erlang.
+-spec one_of_two() -> [true | {binary(), tuple(), tuple()}].
 one_of_two() ->
     _ = rand:seed(exsss, {1, 2, 3}),
     Texts = [~B|{"a":1,"a":2,"b":{},"c":[],"\u00e9\ud83d\ude00":"x\n","":"\\/\b\f\r\t"}|, "[-0,-0.0,1e3,1E+2,123456789012345678901,123456789012345678,1.5e-3]",
@@ -56,6 +61,7 @@ one_of_two() ->
     end || T <- Texts, N <- lists:seq(1, 1500), B <- [mutated(T, N rem 4)]]).
 
 %% json:encode/1 and encode/2, that is in Erlang, give the same text, and the same error.
+-spec written() -> [jval() | tuple()].
 written() ->
     _ = rand:seed(exsss, {4, 5, 6}),
     Of = fun(F) -> try iolist_to_binary(F()) catch C:R -> {C, R} end end,
@@ -69,6 +75,7 @@ written() ->
         Read(One)
     end || T <- Fixed ++ [value(5) || _ <- lists:seq(1, 1000)]].
 
+-spec value(non_neg_integer()) -> jval().
 value(0) -> rand:uniform(1000) - 500;
 value(N) ->
     case rand:uniform(7) of
@@ -81,6 +88,7 @@ value(N) ->
         7 -> value(0)
     end.
 
+-spec mutated(binary(), non_neg_integer()) -> binary().
 mutated(B, 0) -> B;
 mutated(B, N) when byte_size(B) > 0 ->
     P = rand:uniform(byte_size(B)) - 1,
@@ -93,6 +101,7 @@ mutated(B, _) -> B.
 %% 1. Numbers
 %% ---------------------------------------------------------------------------
 
+-spec numbers() -> [{binary(), tuple()}].
 numbers() ->
     Big50 = binary:copy("9", 50),
     Big200 = <<$1, (binary:copy("0", 199))/binary, $7>>,
@@ -121,6 +130,7 @@ numbers() ->
 %% 2. Strings: escapes, \^@, surrogates, invalid UTF-8, 1 MB string
 %% ---------------------------------------------------------------------------
 
+-spec strings() -> [{binary(), tuple()}].
 strings() ->
     Inputs = [
         "\"\"",
@@ -165,6 +175,7 @@ strings() ->
     ],
     [{In, dec(In)} || In <- Inputs].
 
+-spec string_1mb() -> {non_neg_integer(), binary(), non_neg_integer(), binary()}.
 string_1mb() ->
     Body = binary:copy("abcdefghij", 104857), % 1,048,570 bytes (~1 MB)
     Json = <<$", Body/binary, $">>,
@@ -186,6 +197,7 @@ string_1mb() ->
 %% 3. Structure: 100k nesting, duplicate keys, trailing commas, spaces, rest
 %% ---------------------------------------------------------------------------
 
+-spec structure() -> [{binary(), tuple()}].
 structure() ->
     Inputs = [
         %% Duplicate keys
@@ -226,6 +238,7 @@ structure() ->
     ],
     [{In, dec(In)} || In <- Inputs].
 
+-spec deep_100k() -> {tuple(), tuple()}.
 deep_100k() ->
     N = 100000,
     Open = binary:copy("[", N),
@@ -242,6 +255,7 @@ deep_100k() ->
     end,
     {Closed, Unclosed}.
 
+-spec list_depth(jval(), non_neg_integer()) -> non_neg_integer().
 list_depth([Inner], Acc) -> list_depth(Inner, Acc + 1);
 list_depth([], Acc) -> Acc + 1;
 list_depth(_, Acc) -> Acc.
@@ -250,6 +264,7 @@ list_depth(_, Acc) -> Acc.
 %% 4. Streaming: decode_start / decode_continue cut at EVERY byte position
 %% ---------------------------------------------------------------------------
 
+-spec stream_chunks([binary()]) -> tuple().
 stream_chunks(Chunks) ->
     try
         [First | Rest] = Chunks,
@@ -258,6 +273,7 @@ stream_chunks(Chunks) ->
     catch C:R -> {C, R}
     end.
 
+-spec stream_loop([binary()], tuple()) -> tuple().
 stream_loop([], {continue, Cont}) ->
     case json:decode_continue(end_of_input, Cont) of
         {Val, ok, Rest} -> {ok, Val, Rest};
@@ -273,6 +289,7 @@ stream_loop(Rest, {Val, ok, Left}) ->
         _ -> {trailing, Val, Rem}
     end.
 
+-spec streaming_cuts() -> {pos_integer(), boolean(), boolean(), jval()}.
 streaming_cuts() ->
     Sample = <<"{\"n\":-12345.67e+8,\"z\":-0.0,\"b\":[true,false,null],"
                "\"s\":\"hello\\n\\t\\\"\\\\\\u00e9\\uD83D\\uDE00\","
@@ -295,6 +312,7 @@ streaming_cuts() ->
     end,
     {Len + 1, AllOk, OneOk, Expected}.
 
+-spec streaming_errors() -> [{binary(), [tuple()]}].
 streaming_errors() ->
     BadSamples = [
         "\"\\uD83D\"",
@@ -317,6 +335,7 @@ streaming_errors() ->
 %% 5. Random round-trip with fixed seed (printed on failure)
 %% ---------------------------------------------------------------------------
 
+-spec random_roundtrip() -> binary().
 random_roundtrip() ->
     Seed = {123456, 789012, 345678},
     S0 = rand:seed_s(exsss, Seed),
@@ -335,6 +354,7 @@ random_roundtrip() ->
     end, S0, lists:seq(1, 200)),
     crypto:hash(sha256, Hashes).
 
+-spec rand_val(non_neg_integer(), rand:state()) -> {jval(), rand:state()}.
 rand_val(0, St) ->
     {Kind, St1} = rand:uniform_s(6, St),
     rand_leaf(Kind, St1);
@@ -356,6 +376,7 @@ rand_val(Depth, St) ->
             rand_leaf(Kind, St1)
     end.
 
+-spec rand_leaf(1..6, rand:state()) -> {jval(), rand:state()}.
 rand_leaf(1, St) -> {null, St};
 rand_leaf(2, St) -> {true, St};
 rand_leaf(3, St) -> {false, St};
@@ -370,6 +391,7 @@ rand_leaf(5, St) ->
 rand_leaf(6, St) ->
     rand_str(St).
 
+-spec rand_str(rand:state()) -> {binary(), rand:state()}.
 rand_str(St) ->
     Alphabet = {
         "a", "Z", "0", " ", "\"", "\\", "/", "\n", "\t",
@@ -408,12 +430,14 @@ large([OutFile]) ->
     end,
     halt().
 
+-spec vm_name() -> charlist().
 vm_name() ->
     case erlang:is_builtin(kylix_helper, list, 0) of
         true -> "kylix";
         false -> "official"
     end.
 
+-spec write_10mb(binary()) -> ok.
 write_10mb(Path) ->
     %% ~147 bytes per object x 72,000 items ~= 10.6 MB
     Item = <<"{\"id\":123456,\"name\":\"item_alpha_beta_gamma\",\"ok\":true,"
@@ -425,6 +449,7 @@ write_10mb(Path) ->
     ok = file:write(Fd, <<"]">>),
     ok = file:close(Fd).
 
+-spec write_items(file:io_device(), binary(), non_neg_integer(), boolean()) -> ok.
 write_items(_Fd, _Item, 0, _First) ->
     ok;
 write_items(Fd, Item, N, true) ->
@@ -439,6 +464,7 @@ write_items(Fd, Item, N, false) ->
 %% Decode the 10 MB array incrementally in 64 KB chunks using json:decode_start/3
 %% and json:decode_continue/2 with custom array_push so peak memory stays bounded
 %% even under KYLIX_TARGET=8MB.
+-spec stream_decode_file(binary()) -> {non_neg_integer(), binary()}.
 stream_decode_file(Path) ->
     {ok, Fd} = file:open(Path, [read, raw, binary]),
     try
@@ -465,6 +491,7 @@ stream_decode_file(Path) ->
         _ = file:close(Fd)
     end.
 
+-spec stream_file_loop(file:io_device(), tuple()) -> {non_neg_integer(), binary()}.
 stream_file_loop(Fd, {continue, Cont}) ->
     case file:read(Fd, 65536) of
         {ok, Chunk} ->
@@ -476,6 +503,7 @@ stream_file_loop(Fd, {continue, Cont}) ->
 stream_file_loop(_Fd, {{N, Hash}, ok, _}) ->
     {N, Hash}.
 
+-spec proc_vm_hwm_kb() -> non_neg_integer().
 proc_vm_hwm_kb() ->
     case file:read_file("/proc/self/status") of
         {ok, Bin} ->

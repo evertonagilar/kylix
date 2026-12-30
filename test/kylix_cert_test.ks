@@ -22,15 +22,18 @@ run() ->
     io:format("kylix_cert: ~s~n", [Failed =:= [] ? "all passed" : "FAILED"]),
     halt(Failed =:= [] ? 0 : 1).
 
+-spec is(charlist(), ok | 43 | map() | {error, atom()}, fun(() -> ok | 43 | map() | {error, atom()})) -> boolean().
 is(Name, Want, Test) ->
     Got = try Test() catch C:R:St -> {C, R, St} end,
     Got =:= Want orelse io:format("FAILED ~ts~n  ~0tp~n", [Name, Got]),
     Got =:= Want.
 
+-spec bad(ok | {error, atom() | tuple()}) -> ok | {error, refused}.
 bad(ok) -> ok;
 bad({error, _}) -> {error, refused}.
 
 %% A server that shows Mine and then Ca, and a client that only knows the fingerprint
+-spec meets(map(), map(), binary(), binary()) -> ok | {error, atom() | tuple()}.
 meets(#{cert := Cert, key := Key}, #{cert := Root}, Print, Host) ->
     logger:set_primary_config(level, none),
     {ok, L} = ssl:listen(0, [{certs_keys, [#{cert => [Cert, Root], key => {'ECPrivateKey', public_key:der_encode('ECPrivateKey', Key)}}]}, {ip, {127, 0, 0, 1}}, {reuseaddr, true}]),
@@ -44,6 +47,7 @@ meets(#{cert := Cert, key := Key}, #{cert := Root}, Print, Host) ->
     exit(Server, kill), ssl:close(L),
     Result.
 
+-spec openssl(map(), map()) -> ok | charlist().
 openssl(Ca, Mine) ->
     case os:find_executable(~s"openssl") of
         false -> ok;

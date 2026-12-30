@@ -49,6 +49,7 @@ passed(Name, F) ->
     catch C:E:Stack -> io:format("FAIL ~ts~n  ~tp~n  ~tp~n", [Name, {C, E}, Stack]), false
     end.
 
+-spec bytes() -> ok.
 bytes() ->
     <<1, 0, 0, 3, 232, 2>> = <<#packet{id = 1000, flags = 2}/proto>>,
     P = #packet{id = 1000, flags = 2},
@@ -64,6 +65,7 @@ bytes() ->
     <<20:32/native, 18:16/native, 16#301:16/native, 9:32/native, 0:32>> = <<#netlink_header{len = 20, type = 18, flags = 16#301, seq = 9}/proto>>,
     ok.
 
+-spec fields() -> ok.
 fields() ->
     Reply = <<7:16, 16#8183:16, 1:16, 2:16, 0:32, "more">>,
     <<#dns_header{id = Id, flags = #dns_flags{qr = 1, rcode = Code}, ancount = 2}/proto, Rest/binary>> = Reply,
@@ -79,11 +81,13 @@ fields() ->
     {"abc", "def"} = {Payload, Next},
     ok.
 
+-spec kind(binary()) -> data | headers | other | short.
 kind(<<#http2_header{type = 0}/proto>>) -> data;
 kind(<<#http2_header{type = 1}/proto>>) -> headers;
 kind(<<_:http2_header/proto>>) -> other;
 kind(_) -> short.
 
+-spec wholes() -> ok.
 wholes() ->
     B = <<1, 0, 0, 3, 232, 2>>,
     P = #packet{id = 1000, flags = 2},
@@ -108,9 +112,11 @@ wholes() ->
     <<16#8180:16>> = begin Fl = N#dns_header.flags, <<Fl:dns_flags/proto>> end,
     ok.
 
+-spec head(binary()) -> {#packet{}, binary()} | low.
 head(<<P:packet/proto, Rest/binary>>) when P#packet.id > 5, is_record(P, packet) -> {P, Rest};
 head(<<_:packet/proto, _/binary>>) -> low.
 
+-spec types() -> ok.
 types() ->
     [begin
         B = <<V:all/proto>>,
@@ -131,6 +137,7 @@ types() ->
 -spec all(float()) -> #all{}.
 all(X) -> #all{a = 0, b = 0, c = 0, d = X, e = X, f = X, g = 0, h = <<0:5>>, i = 0, j = 0, k = 0, l = 0, m = 0}.
 
+-spec refused() -> ok.
 refused() ->
     Id = fun(V) -> <<#packet{id = V}/proto>> end,
     [{badproto, packet, id, V} = reason(fun() -> Id(V) end) || V <- [-1, 1 bsl 32, a, 1.0, undefined, 1 bsl 80]],
@@ -145,6 +152,7 @@ refused() ->
 -spec reason(fun(() -> R)) -> R | atom() | tuple() when R :: term().
 reason(F) -> try F() catch error:E -> E end.
 
+-spec info() -> ok.
 info() ->
     {6, 12, 2, 9, 2, 16, 16} = {proto_info(size, packet), proto_info(size, dns_header), proto_info(size, dns_flags), proto_info(size, http2_header), proto_info(size, ws_prefix), proto_info(size, inotify_header), proto_info(size, netlink_header)},
     72 = proto_info(bits, http2_header),
@@ -154,6 +162,7 @@ info() ->
     ok.
 
 %% What Erlang does with records is what it does with a proto.
+-spec record() -> ok.
 record() ->
     P = #packet{id = 1}, {packet, 1, 1, 0} = P,
     true = is_record(P, packet), [version, id, flags] = record_info(fields, packet), Q = P#packet{id = 2}, {1, 2} = {P#packet.id, Q#packet.id},
@@ -162,6 +171,7 @@ record() ->
     P = binary_to_term(term_to_binary(P)),
     ok.
 
+-spec others() -> ok.
 others() ->
     ok = file:write_file("pt_wire.ks", "-module(pt_wire).\n-export([a/0]).\n-type small() :: bits(4).\n-proto(half, {a = 1 :: small(), b = $a :: small()}).\n-proto(pair, {x = #half{b = 2} :: #half{}, _ :: u8(), y = [] =:= [] :: u8()}).\na() -> ok.\n"),
     User = "-module(pt_user).\n-use_proto(pt_wire).\n-export([a/1]).\na(<<#half{b = B}/proto>>) -> <<#pair{x = #half{b = B}, y = 9}/proto>>.\n",
@@ -190,6 +200,7 @@ made(Name, Source) ->
         Error -> Error
     end.
 
+-spec mistakes() -> ok.
 mistakes() ->
     Proto = "-proto(p, {a :: u8(), b = 1 :: i8(), c :: #q{}}). -proto(q, {d :: u16()}).\n",
     Cat = (S -> unicode:characters_to_list([Proto, S])),
@@ -209,6 +220,7 @@ mistakes() ->
     ok.
 
 %% The errors of the compiler are in the lines of the source.
+-spec lines() -> ok.
 lines() ->
     Head = "-module(pt_lines).\n-export([a/1]).\n-proto(p, {\n  a :: u8(), % one\n  _ :: u8(), % two\n\n  b = 1 ::\n    u8()\n}). % end\n",
     [{T, {<<"pt_lines.ks">>, {L, _}}} = {T, begin {File, {At, _, _}} = made("pt_lines", [Head, T]), {unicode:characters_to_binary(File), At} end} || {T, L} <- [
@@ -220,6 +232,7 @@ lines() ->
 %% Protos made by chance. What is expected comes from numbers alone, without the bit syntax of Erlang.
 %% -------------------------------------------------------------------
 
+-spec random() -> ok.
 random() ->
     _ = rand:seed(exsss, {1, 2, 3}),
     Protos = [{list_to_atom(unicode:characters_to_list(["r", integer_to_list(I)])), [field(N) || N <- lists:seq(1, 1 + rand:uniform(8))]} || I <- lists:seq(1, 300)],

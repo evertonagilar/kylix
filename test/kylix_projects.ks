@@ -31,6 +31,7 @@ run([Root | Asked]) ->
     halt(min(1, Bad)).
 
 %% Those that are not ours stay as they are.
+-spec is_ours(file:filename()) -> boolean().
 is_ours(File) -> filename:basename(filename:dirname(File)) not in [~s"unb-servicos", ~s"ems-bus", ~s"k3s-replica"] andalso filelib:is_regular(filename:dirname(File) ++ ~s"/Makefile").
 
 -spec project(charlist(), file:filename(), file:filename()) -> project().
@@ -43,6 +44,7 @@ project(Name, Root, Work) ->
     #{name => Name, dir => Dir, copy => Copy, root => Root, readme => Readme, targets => targets(Dir)}.
 
 %% Without what was made there, nor the data of who uses it
+-spec copy(file:filename(), file:filename()) -> ok.
 copy(From, To) ->
     ok = filelib:ensure_path(To),
     {ok, Names} = file:list_dir(From),
@@ -74,20 +76,24 @@ checks(#{name := Name} = P) ->
 
 %% ---- The builds
 
+-spec builds(project()) -> [iodata()].
 builds(#{targets := Targets} = P) ->
     case [T || T <- ?BUILDS, T in Targets] of
         [] -> ["the Makefile has no target all, that compiles the project"];
         Ts -> lists:append([ran(sh(P, ["make -s KYLIX=", P.root, " ", T], 240000), ["make ", T]) || T <- Ts])
     end.
 
+-spec ran({non_neg_integer() | timeout, binary()}, iodata()) -> [iodata()].
 ran({0, _}, _) -> [];
 ran({Status, Text}, What) -> [[What, ": ", io_lib:format("~0tp", [Status]), "\n", [["           ", L, $\n] || L <- last(8, lines(Text))]]].
 
 %% Each command in a shell of its own, in the copy. PATH has the Kylix that is being tested. timeout ends the shell and all that it started.
+-spec sh(project(), iodata(), pos_integer()) -> {non_neg_integer() | timeout, binary()}.
 sh(P, Command, Timeout) ->
     Port = open_port({spawn_executable, ~s"/usr/bin/timeout"}, [{args, [integer_to_list(Timeout div 1000), ~s"/bin/bash", ~s"-ec", unicode:characters_to_binary(Command)]}, {cd, P.copy}, {env, [{~s"PATH", P.root ++ ~s"/build/otp/bin:" ++ os:getenv(~s"PATH")}, {~s"MAKEFLAGS", false}, {~s"KYLIX", P.root}]},
         binary, exit_status, stderr_to_stdout, use_stdio]),
     hears(Port, "").
+-spec hears(port(), binary()) -> {non_neg_integer() | timeout, binary()}.
 hears(Port, Text) ->
     receive
         {Port, {data, D}} -> hears(Port, <<Text/binary, D/binary>>);
@@ -96,21 +102,25 @@ hears(Port, Text) ->
 
 %% ---- What the README.md says
 
+-spec shape(project()) -> [iodata()].
 shape(#{readme := Text}) ->
     Titles = titles(Text), Count = length(lines(Text)),
     ["it does not start with # and the name" || binary:first(Text) =/= $#]
         ++ [["there is no part called ", N] || N <- ?NEEDED, N not in Titles]
         ++ [io_lib:format("it has ~w lines: more than ~w is for docs/", [Count, ?LINES]) || Count > ?LINES].
 
+-spec titles(binary()) -> [binary()].
 titles(Text) -> [string:trim(string:trim(L, leading, ~s"#")) || <<$#, _/binary>> = L <- lines(prose(Text))].
 
 %% make help is what who arrives asks first: each target says there what it does.
+-spec helped(project()) -> [iodata()].
 helped(#{targets := Targets, dir := Dir}) ->
     {ok, Text} = file:read_file(Dir ++ ~s"/Makefile"),
     Said = [T || [T] <- all(Text, "(?m)^([a-z][a-z0-9-]*):.*## ")],
     ["there is no make help" || "help" not in Targets] ++ [["make help does not say what is ", T] || T <- Targets, re:run(T, "^[a-z][a-z0-9-]*$") =/= nomatch, T not in Said, T =/= "kylix"].
 
 %% The links to files and to titles, of the README.md and of docs/. Those to our repositories are looked for here.
+-spec links(project()) -> [iodata()].
 links(#{dir := Dir} = P) ->
     lists:append([begin
         {ok, Text} = file:read_file(F),
@@ -118,6 +128,7 @@ links(#{dir := Dir} = P) ->
             ++ [[string:prefix(F, Dir ++ ~s"/"), ": an image without a text: ", To] || [To] <- all(prose(Text), "!\\[\\]\\(([^)\\s]+)\\)")]
     end || F <- [Dir ++ ~s"/README.md" | lists:sort(filelib:wildcard(Dir ++ ~s"/docs/*.md"))]]).
 
+-spec is_there(binary(), file:filename(), project()) -> boolean().
 is_there(<<"#", Title/binary>>, File, _) -> {ok, Text} = file:read_file(File), Title in anchors(Text);
 is_there(<<"https://github.com/evertonagilar/", Rest/binary>>, _, #{root := Root}) ->
     case binary:split(Rest, "/", [global]) of
@@ -130,6 +141,7 @@ is_there(<<"http", _/binary>>, _, _) -> true;
 is_there(<<"mailto:", _/binary>>, _, _) -> true;
 is_there(To, File, _) -> is_file(filename:join(filename:dirname(File), To)).
 
+-spec is_file(binary() | charlist()) -> boolean().
 is_file(Path) ->
     case binary:split(unicode:characters_to_binary(Path), "#") of
         [F] -> filelib:is_file(F);
@@ -137,18 +149,22 @@ is_file(Path) ->
     end.
 
 %% As GitHub names them
+-spec anchors(binary()) -> [binary()].
 anchors(Text) -> [re:replace(re:replace(string:lowercase(T), "[^\\p{L}\\p{N} _-]", "", [global, unicode, {return, binary}]), " ", "-", [global, {return, binary}]) || T <- titles(Text)].
 
 %% `make x`, in a block or in the middle of a text. In the repository of Kylix or in the one of the project.
+-spec made(project()) -> [iodata()].
 made(#{readme := Text, targets := Targets, root := Root}) ->
     Known = Targets ++ targets(Root),
     [["make ", T, ": there is no such target"] || T <- lists:usort([T || Code <- code(Text), [_, T] <- all(Code, "(^|[\\s`;&])make(?: -C \\S+)? ([a-z][a-z0-9-]*)(?![=\\w])")]), T not in Known].
 
+-spec targets(file:filename()) -> [binary()].
 targets(Dir) ->
     {ok, Text} = file:read_file(Dir ++ ~s"/Makefile"),
     lists:usort([T || [Ts] <- all(Text, "(?m)^([a-zA-Z0-9_. -]+):(?!=)"), T <- binary:split(Ts, " ", [global, trim_all]), binary:first(T) =/= $.]).
 
 %% The words and the options that the program of the project gets have to be in its source.
+-spec commands(project()) -> [iodata()].
 commands(#{name := Name, dir := Dir} = P) ->
     Sources = iolist_to_binary([element(2, file:read_file(F)) || F <- filelib:wildcard(Dir ++ (Name =:= ~s"kylix" ? ~s"/lib/kylix_{build,ks,grammar}.ks" : ~s"/src/*.ks"))]),
     Programs = [unicode:characters_to_binary(Name)] ++ [filename:basename(F, ".ks") || F <- [unicode:characters_to_binary(X) || X <- filelib:wildcard(Dir ++ ~s"/src/*.ks")]],
@@ -156,16 +172,19 @@ commands(#{name := Name, dir := Dir} = P) ->
     [[P1, ": it has no ", W] || [P1 | Args] <- lists:usort(Lines), P1 in Programs, W <- own(Args), binary:match(Sources, [<<"\"", (string:trim(W, leading, ~s"-"))/binary, "\"">>, <<"\"", W/binary>>]) =:= nomatch].
 
 %% The name of the program without its folder, and what follows until a comment or another program
+-spec words(binary()) -> [binary()].
 words(Line) ->
     case [W || W <- binary:split(re:replace(Line, "((^|\\s)#|[|;>&]).*", "", [{return, binary}]), " ", [global, trim_all]), not lists:member(W, ["$", "sudo", "time"]), re:run(W, "^[A-Z_]+=") =:= nomatch] of
         [P | Args] -> [filename:basename(P) | Args];
         [] -> []
     end.
+-spec own([binary()]) -> [binary()].
 own([W | Args]) -> [W || re:run(W, "^[a-z][a-z-]+$") =/= nomatch] ++ [O || O <- Args, re:run(O, "^--[a-z]") =/= nomatch];
 own([]) -> [].
 
 %% ---- The examples that run
 
+-spec examples(project()) -> [iodata()].
 examples(#{readme := Text} = P) ->
     lists:append([case sh(P, B.text, 60000) of
         {0, Got} -> [["the example at the line ", integer_to_binary(B.line), " did not write ", W, "\n           but ", Got] || W <- [B.wants], binary:match(Got, W) =:= nomatch];
@@ -177,6 +196,7 @@ examples(#{readme := Text} = P) ->
 %% The blocks of code. wants: what the comment before it asks for
 -spec blocks(binary()) -> [#{language := binary(), text := binary(), line := pos_integer(), wants := none | binary()}].
 blocks(Text) -> blocks(lines(Text), 1, none).
+-spec blocks([binary()], pos_integer(), none | binary()) -> [#{language := binary(), text := binary(), line := pos_integer(), wants := none | binary()}].
 blocks([<<"```", Language/binary>> | Ls], N, Wants) ->
     {Inside, After} = lists:splitwith(fun(L) -> string:prefix(L, "```") =:= nomatch end, Ls),
     [#{language => string:trim(Language), text => iolist_to_binary(lists:join($\n, Inside)), line => N, wants => Wants} | blocks(case After of [_ | T] -> T; [] -> [] end, N + length(Inside) + 2, none)];
@@ -185,9 +205,14 @@ blocks([L | Ls], N, _) ->
 blocks([], _, _) -> [].
 
 %% Without the blocks, and all that is code
+-spec prose(binary()) -> binary().
 prose(Text) -> re:replace(Text, "(?ms)^```.*?^```", "", [global, {return, binary}]).
+-spec code(binary()) -> [binary()].
 code(Text) -> [B.text || B <- blocks(Text)] ++ [C || [C] <- all(prose(Text), "`([^`\\n]+)`")].
 
+-spec all(binary(), charlist()) -> [[binary()]].
 all(Text, Expression) -> case re:run(Text, Expression, [global, unicode, {capture, all_but_first, binary}]) of {match, Ms} -> Ms; nomatch -> [] end.
+-spec lines(binary()) -> [binary()].
 lines(Text) -> binary:split(Text, "\n", [global]).
+-spec last(non_neg_integer(), [T]) -> [T] when T :: term().
 last(N, L) -> lists:nthtail(max(0, length(L) - N), L).

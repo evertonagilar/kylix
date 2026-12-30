@@ -23,6 +23,7 @@ run() ->
     halt(length(Bad)).
 
 %% After each one no process, port or message is left.
+-spec one(charlist(), fun(() -> ok | boolean() | integer() | {error, tuple()})) -> boolean().
 one(Name, F) ->
     {_, M} = spawn_monitor(fun() ->
         Before = {processes(), erlang:ports()},
@@ -33,21 +34,29 @@ one(Name, F) ->
     receive {'DOWN', M, _, _, Why} -> Why === normal orelse begin io:format("  FAILED ~s: ~P~n", [Name, Why, 25]), false end
     after 60000 -> io:format("  FAILED ~s: too long~n", [Name]), false end.
 
+-spec until(fun(() -> boolean())) -> boolean().
 until(F) -> until(F, 100).
+-spec until(fun(() -> boolean()), non_neg_integer()) -> boolean().
 until(F, N) -> F() orelse (N > 0 andalso begin timer:sleep(20), until(F, N - 1) end).
 
 %% While the first item is not done, only the asked ones are made.
+-spec ahead() -> ok.
 ahead() ->
     Made = counters:new(1, []),
     Source = {unfold, fun(20) -> done; (N) -> counters:add(Made, 1, 1), {N, N + 1} end, 0},
     {ok, {3, 190}} = kylix_stream:fold([Source], fun(N, {none, Sum}) -> timer:sleep(50), {counters:get(Made, 1), Sum + N}; (N, {M, Sum}) -> {M, Sum + N} end, {none, 0}, #{ahead => 3}),
     ok = kylix_stream:each([Source], fun(_) -> ok end, #{ahead => 1}).
 
+-spec all(kylix_stream:pipeline()) -> {ok, [kylix_stream:item()]} | {error, atom() | tuple()}.
 all(P) -> kylix_stream:to_list(P).
+-spec items(reference()) -> none | [kylix_stream:item()].
 items(Ref) -> receive {stream, Ref, L} -> L after 100 -> none end.
+-spec ended(reference()) -> none | atom() | tuple().
 ended(Ref) -> receive {'DOWN', Ref, _, _, Why} -> Why after 2000 -> none end.
+-spec numbers() -> kylix_stream:source().
 numbers() -> {unfold, fun(N) -> {N, N + 1} end, 1}.
 
+-spec steps() -> ok.
 steps() ->
     L = lists:seq(1, 200),
     {ok, L} = all([{list, L}]),
@@ -64,6 +73,7 @@ steps() ->
     {ok, 5050} = kylix_stream:fold([numbers(), {take, 100}], fun(X, A) -> X + A end, 0),
     ok = kylix_stream:each([{list, L}], fun(X) -> true = is_integer(X) end).
 
+-spec lines() -> ok.
 lines() ->
     T = fun(Pieces) -> {ok, R} = all([{list, Pieces}, lines]), R end,
     ["a", "", "bcd", "e"] = T(["a\n\nb", "c", "d\ne"]),
@@ -80,6 +90,7 @@ lines() ->
     ["ab", {rest, <<3, "c">>}] = S([<<2, "ab", 3>>, "c"]),
     ok.
 
+-spec demand() -> ok.
 demand() ->
     Me = self(),
     {_, Ref} = S = kylix_stream:start([{unfold, fun(N) -> Me ! {made, N}, {N, N + 1} end, 1}]),
@@ -99,8 +110,10 @@ demand() ->
     kylix_stream:stop(S),
     2 = made(0),
     ok.
+-spec made(non_neg_integer()) -> non_neg_integer().
 made(N) -> receive {made, _} -> made(N + 1) after 0 -> N end.
 
+-spec next() -> ok.
 next() ->
     S = kylix_stream:start([{list, [a, b]}]),
     {ok, a} = kylix_stream:next(S),
@@ -109,6 +122,7 @@ next() ->
     {error, enoent} = kylix_stream:next(kylix_stream:start([{file, "none"}])),
     ok.
 
+-spec large() -> ok | {error, atom()}.
 large() ->
     Line = "some text of a line that is not very long\n",
     ok = file:write_file("large", [binary:copy(Line, 50000) || _ <- lists:seq(1, 20)]),
@@ -117,6 +131,7 @@ large() ->
     41 = byte_size(First),
     file:delete("large").
 
+-spec times() -> ok.
 times() ->
     {ok, [1, 2, 3]} = all([{every, 10}, {take, 3}]),
     {ok, [[1, 2] | _]} = all([{every, 40}, {take, 3}, {buffer, 100, 60}]),
@@ -127,6 +142,7 @@ times() ->
     {ok, [1, 4]} = all([In, {throttle, 60}]),
     ok.
 
+-spec timeouts() -> ok.
 timeouts() ->
     {error, timeout} = all([{inbox, fun() -> ok end, fun(_) -> ignore end}, {timeout, 50}]),
     {ok, [1, 2]} = all([{every, 30}, {take, 2}, {timeout, 500}]),
@@ -137,6 +153,7 @@ timeouts() ->
     [1] = items(R),
     kylix_stream:stop(S).
 
+-spec failures() -> ok.
 failures() ->
     {error, enoent} = all([{file, "none"}]),
     {error, {function_clause, _}} = all([{list, [1, 2]}, {map, fun(2) -> 2 end}]),
@@ -154,6 +171,7 @@ failures() ->
     {three, _} = ended(R),
     ok.
 
+-spec tcp() -> ok.
 tcp() ->
     {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
     {ok, Port} = inet:port(L),
@@ -176,8 +194,10 @@ tcp() ->
     ok = gen_tcp:close(L),
     {error, econnrefused} = all([{tcp, {127, 0, 0, 1}, Port}]),
     ok.
+-spec rest(kylix_stream:stream(), non_neg_integer()) -> non_neg_integer().
 rest(S, N) -> case kylix_stream:next(S) of {ok, D} -> rest(S, N + byte_size(D)); done -> N end.
 
+-spec program() -> ok.
 program() ->
     Sh = fun(Text) -> {program, "/bin/sh", ["-c", Text]} end,
     {ok, ["a", "b"]} = all([Sh("echo a; echo b"), lines]),
@@ -192,6 +212,7 @@ program() ->
     {ok, ["y", "y"]} = all([Sh("yes"), lines, {take, 2}]),
     ok.
 
+-spec inbox() -> ok.
 inbox() ->
     Me = self(),
     In = {inbox, fun() -> Me ! {is, self()} end, fun({x, X}) -> {ok, X}; (_) -> ignore end},
@@ -213,6 +234,7 @@ inbox() ->
     {overflow, 3} = ended(R3),
     ok.
 
+-spec merge() -> ok.
 merge() ->
     {ok, L} = all([{merge, [[{list, lists:seq(1, 300)}], [{list, lists:seq(301, 600)}], [{list, []}]]}]),
     true = lists:sort(L) === lists:seq(1, 600),
@@ -223,6 +245,7 @@ merge() ->
     {error, enoent} = all([{merge, [[{every, 1000}], [{file, "none"}]]}]),
     ok.
 
+-spec retry() -> ok.
 retry() ->
     N = counters:new(1, []),
     Fails = fun(Times) -> {unfold, fun(I) ->
@@ -238,6 +261,7 @@ retry() ->
     3 = counters:get(N, 1),
     ok.
 
+-spec share() -> ok.
 share() ->
     P = kylix_stream:share([{list, lists:seq(1, 1000)}]),
     [_, _] = Both = [kylix_stream:start([{shared, P}]) || _ <- [1, 2]],
@@ -267,9 +291,11 @@ share() ->
     [{ok, _} = kylix_stream:next(C) || _ <- lists:seq(1, 500)],
     kylix_stream:stop(C),
     kylix_stream:unshare(Q).
+-spec collect(kylix_stream:stream(), [kylix_stream:item()]) -> [kylix_stream:item()].
 collect({_, R} = S, Acc) -> receive {stream, R, L} -> L ++ collect(S, Acc) after 200 -> Acc end.
 
 %% A source of its own: counts down, and tells when it is closed
+-spec own() -> ok.
 own() ->
     {ok, [3, 2, 1]} = all([{?MODULE, {3, self()}}]),
     receive closed -> ok end,
@@ -290,6 +316,7 @@ message(_, _) -> ignore.
 -spec close({non_neg_integer(), pid()}) -> closed.
 close({_, To}) -> To ! closed.
 
+-spec owner() -> ok.
 owner() ->
     Me = self(),
     {P, M} = spawn_monitor(fun() ->
@@ -305,6 +332,7 @@ owner() ->
     true = until(fun() -> not is_process_alive(Stream) end),
     ok.
 
+-spec stopped() -> ok.
 stopped() ->
     {_, _} = S = kylix_stream:start([{?MODULE, {1001, self()}}]),
     kylix_stream:ask(S, 1),
@@ -313,6 +341,7 @@ stopped() ->
     receive closed -> ok after 0 -> error(open) end,
     ok = kylix_stream:stop(S).
 
+-spec follow() -> ok.
 follow() ->
     case events() of
         true ->
@@ -330,5 +359,7 @@ follow() ->
             stop_events();
         _ -> ok
     end.
+-spec events() -> boolean().
 events() -> try port_close(apply(erlang, open_port, [{events, inotify}, [binary]])) catch _:_ -> false end.
+-spec stop_events() -> ok.
 stop_events() -> gen_server:stop(kylix_events).

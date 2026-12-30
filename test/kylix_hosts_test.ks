@@ -12,6 +12,7 @@ run() ->
     io:format("kylix_hosts: ~s~n", [Failed =:= [] ? "all passed" : "FAILED"]),
     halt(Failed =:= [] ? 0 : 1).
 
+-spec tests() -> [{charlist(), tuple() | boolean(), fun(() -> tuple() | boolean())}].
 tests() -> [
     {"the block goes after what was there, and goes away without a trace", {true, true, true}, fun() ->
         New = text([{"127.80.0.1", ["casa.klink", "casa"]}], ?OLD),
@@ -33,5 +34,7 @@ tests() -> [
             {ok, Text} =:= file:read_file(?HOSTS), kylix_hosts:put("klink", [], "not-there")} end}
 ].
 
+-spec text([{binary(), [binary()]}], binary()) -> binary().
 text(Entries, Old) -> kylix_hosts:text("klink", Entries, Old).
+-spec has(binary(), binary()) -> boolean().
 has(Text, Part) -> binary:match(Text, Part) =/= nomatch.

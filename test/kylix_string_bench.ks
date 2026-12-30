@@ -58,11 +58,14 @@ run(File) ->
     ok = file:write_file(File, [io_lib:format("~p.~n", [T]) || T <- Times]),
     ok.
 
+-spec is_valid_str(binary()) -> boolean().
 is_valid_str(X) -> X is string().
 
+-spec measure(fun(() -> ok)) -> non_neg_integer().
 measure(F) ->
     garbage_collect(),
     element(1, timer:tc(F)).
 
+-spec rep(non_neg_integer(), fun(() -> ok | boolean() | integer() | binary() | [binary()] | {boolean(), boolean()})) -> ok.
 rep(0, _) -> ok;
 rep(N, F) -> F(), rep(N - 1, F).

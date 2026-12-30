@@ -20,6 +20,7 @@ pick(A) -> {one, A}.
 -spec pick(A :: T, B :: U, C :: V) -> {T, U, V} when T :: term(), U :: term(), V :: term().
 pick(A, B, C) -> {three, A, B, C}.
 
+-spec head(A :: T, B :: U, C :: V) -> {T, U, V} when T :: term(), U :: term(), V :: term().
 head(A, B ?= 2, C ?= A + B) -> {A, B, C}.
 
 -spec itself(A :: T, B :: U) -> {T, U} when T :: term(), U :: term().
@@ -71,14 +72,17 @@ run() ->
     io:format("named: ~w of ~w passed~n", [N - length(Bad) - length(Errors), N]),
     halt(Bad === [] andalso Errors === [] ? 0 : 1).
 
+-spec trace(T) -> T when T :: term().
 trace(X) -> kylix_named_calls:trace(X).
 
+-spec traced(fun(() -> R)) -> {R, [atom() | integer() | binary() | tuple()]} when R :: term().
 traced(F) ->
     erase(trace),
     R = F(),
     {R, lists:reverse(erase(trace))}.
 
 %% The column is of the name that is wrong, or of the function.
+-spec translate(charlist()) -> ok | {integer(), binary()} | {error, tuple()}.
 translate(Call) ->
     Head = "-module(m).\n-export([f/3, t/0]).\n-spec f(Host :: a(), Port :: b(), Time :: c() ?= 1) -> any().\nf(_, _, _) -> ok.\n-spec p(A :: a()) -> any().\np(_) -> ok.\n-spec p(A :: a(), B :: a(), C :: a()) -> any().\np(_, _, _) -> ok.\n-type a() :: any(). -type b() :: any(). -type c() :: any().\nno(_) -> ok.\nq(A, B ?= 1, C, D) -> {A, B, C, D}.\n",
     Text = unicode:characters_to_list([binary:replace(Head, "q(A, B ?= 1, C, D) -> {A, B, C, D}.\n", <<>>), "t() -> ", Call, ".\n"]),
@@ -88,6 +92,7 @@ translate(Call) ->
         {error, Other} -> Other
     end.
 
+-spec errors() -> [{charlist(), ok | {integer(), binary()}}].
 errors() -> [
     {"f(1, Port := 2)", ok},
     {"f(1, Prt := 2)", {5, "f/3 has no argument Prt: it has Host, Port, Time"}},

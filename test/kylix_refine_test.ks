@@ -111,6 +111,7 @@ only(X, L) -> [X | L].
 -spec only() -> [integer()].
 only() -> only(1).
 
+-spec signed() -> [{charlist(), tuple() | list(), tuple() | list()}].
 signed() ->
     erase(noted),
     [{"the defaults of a specification", {{<<>>, 443, 886}, {<<>>, 80, 160}, {<<>>, 80, 1}}, {open(<<>>), open(<<>>, 80), open(<<>>, 80, 1)}},
@@ -122,6 +123,7 @@ signed() ->
         {ok, Erl} = kylix_ks:string("-module(m).\n-spec f(A :: integer(), B :: integer() ?= 1, C :: a ?= a) -> A when A :: integer().\nf(_, B, _) -> B.\n-spec g(A :: integer(), B :: b ?= b) -> {A :: a, b}.\ng(A, _) -> A.\n-spec h(x, a ?= a) -> y.\nh(_, _) -> y.", "m.ks"),
         [{2, length(string:split(Erl, "-spec g(", all)) - 1 - 1}, {3, length(string:split(Erl, "-spec h(", all)) - 2}] end}].
 
+-spec contracts() -> [{charlist(), tuple() | list() | atom(), tuple() | list() | atom()}].
 contracts() ->
     Bad = fun(F, Args) -> try apply(?MODULE, F, Args) of V -> {returned, V} catch error:{badtype, What}:Stack -> [{?MODULE, F1, Args, _} | _] = Stack, true = F1 in [F, list_to_atom(unicode:characters_to_list([atom_to_list(F), ".body"]))], maps:without([type], What) end end,
     Is = fun(F, Args) -> try apply(?MODULE, F, Args) catch error:{badtype, #{type := T}} -> T end end,
@@ -148,6 +150,7 @@ contracts() ->
 %% ------------------------------------------------------------------- X is T
 
 %% {Name, Test in a body, the same with is not, the reference}
+-spec types() -> [{charlist(), fun((test_val()) -> boolean()), fun((test_val()) -> boolean()), fun((test_val()) -> boolean())}].
 types() ->
     Proper = fun(L) -> is_list(L) andalso (try length(L) of _ -> true catch _:_ -> false end) end,
     Port = fun(V) -> is_integer(V) andalso V >= 1 andalso V =< 65535 end,
@@ -206,6 +209,7 @@ types() ->
      {"none()", fun(V) -> V is none() end, fun(V) -> V is not none() end, fun(_) -> false end}].
 
 %% The same types in guards.
+-spec kind(test_val()) -> atom().
 kind(V) when V is privileged() -> privileged;
 kind(V) when V is port(), V is not percentage() -> port;
 kind(V) when V is operation() orelse V is mac() -> operation_or_mac;
@@ -214,11 +218,13 @@ kind(V) when V is not even(), V is not (atom() | tuple() | map() | list() | bits
 kind(V) when V is even() -> even;
 kind(_) -> none.
 
+-spec kind_too(test_val()) -> atom().
 kind_too(V) ->
     [Port, Privileged, Percentage, Operation, Mac, Deployment, Auto, Even] = [begin {_, _, _, F} = lists:keyfind(N, 1, types()), F(V) end || N <- ["port()", "privileged()", "percentage()", "operation()", "mac()", "deployment()", "auto()", "even()"]],
     if Privileged -> privileged; Port, not Percentage -> port; Operation; Mac -> operation_or_mac; Deployment; Auto -> limits;
         not Even, not is_atom(V), not is_tuple(V), not is_map(V), not is_list(V), not is_bitstring(V) -> other; Even -> even; true -> none end.
 
+-spec values() -> [test_val()].
 values() ->
     Simple = [0, 1, 2, 3, 4, 5, 7, 8, 80, 99, 100, 101, 1023, 1024, 65534, 65535, 65536, 1 bsl 64, 1 bsl 64 + 1, -1, -2, -(1 bsl 70), 0.0, -0.0, 1.0, 0.5, -3.0, 1.0e300, add, subtract, a, x, leaf, infinity, none, true, undefined, '',
         <<>>, <<"ab">>, <<"abc">>, <<1:7>>, <<1:3>>, <<1:44>>, <<1:48>>, binary:copy(<<"a">>, 32), binary:copy(<<"a">>, 33), [], "abc", [1], [1, 2, 3], [1, 2.0, 3], [1, 2 | 3], [1 | 2], [[1, 2, 3], [1, 2, 3], [4, 5, 6]], [[1, 2, 3], [1, 2, 3], [4, 5]],
@@ -229,6 +235,7 @@ values() ->
     rand:seed(exsss, {1, 2, 3}),
     Simple ++ [random(3) || _ <- lists:seq(1, 1500)].
 
+-spec random(non_neg_integer()) -> test_val().
 random(0) -> case rand:uniform(6) of 1 -> rand:uniform(130) - 10; 2 -> rand:uniform(70000); 3 -> lists:nth(rand:uniform(6), [leaf, a, add, x, ok, none]); 4 -> binary:copy(<<"z">>, rand:uniform(8)); 5 -> rand:uniform() * 4 - 2; 6 -> 1 bsl rand:uniform(70) end;
 random(N) ->
     case rand:uniform(6) of
@@ -240,6 +247,7 @@ random(N) ->
         6 -> random(0)
     end.
 
+-spec is_types() -> [{charlist(), [], [test_val() | tuple() | charlist()]}].
 is_types() ->
     Values = values(),
     [{Name, [], [V || V <- Values, Yes(V) =/= Reference(V) orelse No(V) =:= Reference(V)]} || {Name, Yes, No, Reference} <- types()]
@@ -250,6 +258,7 @@ is_types() ->
 
 -define(PORT(X), X is port()).
 
+-spec places() -> [{charlist(), tuple() | list() | binary(), tuple() | list() | binary()}].
 places() ->
     put(n, 0),
     Once = fun() -> put(n, get(n) + 1), get(n) end,
@@ -288,6 +297,7 @@ page(N) when N === 1 -> M = #{a => N}, {x, "{}"} = keep(x, #{}), M#{b => 2};
 page(2) -> "[1]";
 page(N) when N > 2 -> #{n => N}.
 
+-spec conversions() -> [{binary(), test_val(), test_val()}].
 conversions() ->
     Wrong = fun(F) -> try F() catch error:{badtype, #{path := Path} = W} -> {Path, maps:keys(maps:without([path, type, value], W))} end end,
     Big = 1 bsl 70,
@@ -323,6 +333,7 @@ conversions() ->
         {["[]", 2, "[1]", ~b'{"n":3}'], fun() -> [page(0), map_size(json:decode(page(1))), page(2), page(3)] end}, {ok, fun() -> kylix_refine_types:save(#{a => 1}) end}, {{[], [argument]}, fun() -> kylix_refine_types:save("{") end}])].
 
 %% X is json() answers as json:decode/1 does: these documents, with some changes, of which one in ten is still JSON.
+-spec texts() -> [{charlist(), {[], true}, {[binary()], boolean()}}].
 texts() ->
     rand:seed(exsss, {1, 2, 3}),
     Docs = [~b'{"a":[1,-2.5e3,true,null,"x\n\u00e9\ud83d\ude00"],"b":{},"c":[]}', " [ 1 , 0.5 , -0 , 1E5, 1e+5, 1e-400 ] ", ~b'{"k":{"k":[[[]]]}}', "1e308", ~b'[false,"caf\x{e9}\x{1f600}"]'],
@@ -331,6 +342,7 @@ texts() ->
     All = Some ++ Docs ++ [lists:foldl(fun(_, B) -> changed(B) end, D, lists:seq(1, rand:uniform(3))) || D <- Docs, _ <- lists:seq(1, 1500)],
     [{"texts", {[], true}, {[B || B <- All, (B is json()) =/= Reads(B)], length([B || B <- All, Reads(B)]) > 300}}].
 
+-spec changed(binary()) -> binary().
 changed(B) ->
     P = rand:uniform(byte_size(B) + 1) - 1,
     <<A:P/binary, R/binary>> = B,
@@ -345,6 +357,7 @@ changed(B) ->
 
 %% ------------------------------------------------------------------- what is not accepted
 
+-spec mistakes() -> [{charlist(), ok | {pos_integer(), match}, ok | {pos_integer(), match | charlist()}}].
 mistakes() ->
     Told = fun(Text) -> case kylix_ks:string(unicode:characters_to_list(["-module(m).\n", Text]), "m.ks") of {error, {L, _, Why}} -> {L, Why}; {ok, _} -> ok end end,
     [{Text, {Line, match}, case Told(Text) of {L, Why} -> {L, case string:find(Why, Part) of nomatch -> Why; _ -> match end}; Other -> Other end} || {Text, Line, Part} <- [
@@ -378,6 +391,7 @@ mistakes() ->
         "-spec f(?X) -> ok.\nf(_) -> ok.", "f(is, X) -> X =:= is.", "f(as, X) -> {as, [as], X =:= as}."]].
 
 %% -checks(full), for the tests of a program, and -checks(off). The one of the module comes before the option.
+-spec results() -> [{tuple() | charlist(), list() | {error, tuple()}, list() | {error, tuple()}}].
 results() ->
     Of = fun(Attribute, Options) ->
         Text = unicode:characters_to_list(["-module(kylix_refine_made).\n-export([f/1, g/1]).\n", Attribute, "\n-type small() :: integer() where Value < 10.\n-spec f(integer()) -> {ok, small()}.\nf(X) -> {ok, X}.\n-spec g(small()) -> term().\ng(X) -> {X, X is small()}.\n"]),
@@ -397,6 +411,7 @@ results() ->
     ++ [{"-checks(some)", {error, {2, 8, ~s"-checks is only one, of full, on or off"}}, kylix_ks:string("-module(m).\n-checks(some).\n", "m.ks")}].
 
 
+-spec split([tuple()], [tuple()]) -> [[tuple()]].
 split([{dot, _} = D | T], Acc) -> [lists:reverse(Acc, [D]) | split(T, [])];
 split([H | T], Acc) -> split(T, [H | Acc]);
 split([], _) -> [].

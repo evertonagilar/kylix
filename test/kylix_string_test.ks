@@ -23,6 +23,7 @@ run() ->
     io:format("string: ~w of ~w passed~n", [length(Tests) - length(Bad), length(Tests)]),
     halt(length(Bad)).
 
+-spec one(charlist(), fun(() -> ok)) -> boolean().
 one(Name, F) ->
     try F(), true
     catch C:R:St ->
@@ -30,6 +31,7 @@ one(Name, F) ->
         false
     end.
 
+-spec test_lengths() -> ok.
 test_lengths() ->
     0 = "".length(),
     0 = "".byte_size(),
@@ -54,6 +56,7 @@ test_lengths() ->
     5 = kylix_string:byte_size("café"),
     ok.
 
+-spec test_access() -> ok.
 test_access() ->
     true = "".is_empty(),
     false = " ".is_empty(),
@@ -79,6 +82,7 @@ test_access() ->
     "" = "🚀".tail(),
     ok.
 
+-spec test_checks() -> ok.
 test_checks() ->
     true = "café".contains(""),
     true = "".contains(""),
@@ -101,6 +105,7 @@ test_checks() ->
     -1 = "é".compare_to("🚀"),
     ok.
 
+-spec test_indices() -> ok.
 test_indices() ->
     0 = "café".index_of(""),
     0 = "".index_of(""),
@@ -120,6 +125,7 @@ test_indices() ->
     2 = "é-é".count("é"),
     ok.
 
+-spec test_matches() -> ok.
 test_matches() ->
     true = "12345".matches(~r"^[0-9]+$"),
     false = "123a5".matches(~r"^[0-9]+$"),
@@ -132,8 +138,10 @@ test_matches() ->
     rejected = try "abc".matches(NotRegex) catch error:function_clause -> rejected end,
     ok.
 
+-spec opaque_val(T) -> T when T :: term().
 opaque_val(X) -> X.
 
+-spec test_case_trim() -> ok.
 test_case_trim() ->
     "CAFÉ" = "café".upper(),
     "café" = "CAFÉ".lower(),
@@ -148,6 +156,7 @@ test_case_trim() ->
     "---olá" = "---olá---".trim_end("-"),
     ok.
 
+-spec test_slices() -> ok.
 test_slices() ->
     %% 0-based, end-exclusive [Start, End)
     "af" = "café".substring(1, 3),
@@ -169,6 +178,7 @@ test_slices() ->
     "" = "café".drop(10),
     ok.
 
+-spec test_replace() -> ok.
 test_replace() ->
     "a-b-c" = "a b c".replace(" ", "-"),
     "a-b-c" = "a b c".replace_all(" ", "-"),
@@ -179,6 +189,7 @@ test_replace() ->
     "X-X" = "é-É".replace(~r"é"i, "X"),
     ok.
 
+-spec test_split_lines() -> ok.
 test_split_lines() ->
     ["a", "b", "c"] = "a,b,c".split(","),
     ["a", "b,c"] = "a,b,c".split(",", 2),
@@ -201,6 +212,7 @@ test_split_lines() ->
     "a\nb\n" = " a\n\tb".indent(-4),
     ok.
 
+-spec test_complementary() -> ok.
 test_complementary() ->
     "" = "".reverse(),
     "🚀 éfac" = "café 🚀".reverse(),
@@ -221,6 +233,7 @@ test_complementary() ->
     "fi" = "\x{FB01}".normalize(nfkc),
     ok.
 
+-spec test_conversions() -> ok.
 test_conversions() ->
     ["c", "a", "f", "é"] = "café".chars(),
     [$c, $a, $f, $é] = "café".code_points(),
@@ -242,6 +255,7 @@ normalize_name(Raw) ->
     [H | T] = Clean,
     H.upper() ++ T.
 
+-spec test_chains() -> ok.
 test_chains() ->
     "everton_agilar" = "  Everton Agilar  ".trim().lower().replace(" ", "_"),
     "Everton_agilar" = normalize_name("  Everton Agilar  "),

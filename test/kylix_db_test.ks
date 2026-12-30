@@ -21,6 +21,7 @@ run() ->
     io:format("db: ~B of ~B passed~n", [length(Tests), length(Tests)]),
     halt(0).
 
+-spec test_postgres_dialect_and_params() -> ok.
 test_postgres_dialect_and_params() ->
     Ops = [
         {'filter', {eq, "namespace", "production"}},
@@ -40,6 +41,7 @@ test_postgres_dialect_and_params() ->
     [] = Plan.residual,
     ok.
 
+-spec test_sqlite_and_mysql_dialects() -> ok.
 test_sqlite_and_mysql_dialects() ->
     Ops = [
         {'filter', {gte, "age", 18}},
@@ -55,6 +57,7 @@ test_sqlite_and_mysql_dialects() ->
     [18, 5] = My.params,
     ok.
 
+-spec test_injection_and_identifier_safety() -> ok.
 test_injection_and_identifier_safety() ->
     Hostile = "production'; DROP TABLE pods; --",
     {ok, Plan} = kylix_db:compile_sql(postgres, "pods", [{'filter', {eq, "namespace", Hostile}}]),
@@ -71,6 +74,7 @@ test_injection_and_identifier_safety() ->
     [{'filter', {eq, "a OR 1=1", 1}}] = SafeF.residual,
     ok.
 
+-spec test_partial_pushdown_and_residuals() -> ok.
 test_partial_pushdown_and_residuals() ->
     LocalFn = fun(R) -> R end,
     Ops = [
@@ -88,6 +92,7 @@ test_partial_pushdown_and_residuals() ->
     false = lists:any(fun({'limit', _}) -> true; (_) -> false end, Plan.pushed),
     ok.
 
+-spec test_remote_policy_and_explain() -> ok.
 test_remote_policy_and_explain() ->
     {ok, Conn} = kylix_db:connect("postgres://admin:topsecret@db.local/empresa", #{policy => #{allow_local => false}}),
     #{url := "postgres://[REDACTED]@db.local/empresa"} = kylix_db:redact_conn(Conn),
@@ -104,12 +109,14 @@ test_remote_policy_and_explain() ->
     false = Ex.contains("topsecret"),
     ok.
 
+-spec test_runtime_driver_guard() -> ok.
 test_runtime_driver_guard() ->
     {error, {driver_not_compiled, mysql, "mysql", [postgres]}} =
         kylix_db:connect("mysql://u:p@localhost/db", #{drivers => [postgres]}),
     {ok, _} = kylix_db:connect("postgres://u:p@localhost/db", #{drivers => [postgres]}),
     ok.
 
+-spec test_transactions_commit_rollback() -> ok.
 test_transactions_commit_rollback() ->
     Log = atomics:new(3, []), %% 1=begin, 2=commit, 3=rollback
     Adapter = fun(_Conn, Op, _Payload) ->
@@ -141,6 +148,7 @@ test_transactions_commit_rollback() ->
     {error, empty_sql} = kylix_db:query_sql(Conn, "   ", []),
     ok.
 
+-spec test_query_and_cursor_lifecycle() -> ok.
 test_query_and_cursor_lifecycle() ->
     Closes = atomics:new(1, []),
     Fetches = atomics:new(1, []),

@@ -25,9 +25,11 @@ run() ->
     io:format("rpc with others: ~w of ~w passed~n", [length(Checks) - length(Failed), length(Checks)]),
     halt(length(Failed)).
 
+-spec has(charlist(), binary(), [binary()]) -> {charlist(), boolean(), binary()}.
 has(Name, Text, Parts) -> {Name, lists:all(P -> binary:match(Text, P) =/= nomatch, Parts), Text}.
 
 %% What it writes, until it ends or is quiet for two seconds
+-spec program(charlist(), [binary()], binary()) -> binary().
 program(Name, Args, Input) ->
     P = open_port({spawn_executable, os:find_executable(Name)}, [{args, Args}, exit_status, stderr_to_stdout, binary]),
     Input =:= "" orelse port_command(P, Input),
