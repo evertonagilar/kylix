@@ -2641,7 +2641,7 @@ normalize_short_toks([{atom, _, A} = Tok | Rest], Prev, OwnTypes, Strict) when P
     case IsCall orelse is_quoted_atom(Tok) of
         true -> [Tok | normalize_short_toks(Rest, atom, OwnTypes, Strict)];
         false ->
-            IsKnown0 = lists:member(A, ?BUILTIN_TYPES) orelse lists:member({A, 0}, OwnTypes),
+            IsKnown0 = lists:member(A, ?BUILTIN_TYPES) orelse (not IsMapKey andalso lists:member({A, 0}, OwnTypes)),
             case IsKnown0 of
                 true ->
                     At = place(Tok),
