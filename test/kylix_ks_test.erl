@@ -82,6 +82,13 @@ values() -> [
     {"begin put(me_d2, []), R = (fun() -> defer put(me_d2, [outer | get(me_d2)]), {ok, X} = {ok, 10} else _ -> 0, defer put(me_d2, [inner | get(me_d2)]), X * 2 end)(), {R, get(me_d2)} end", {20, [outer, inner]}},
     {"maybe {ok, X} ?= {ok, 5}, Y = X + 1 else {error, E} -> E end", 6},
     {"maybe {ok, X} ?= {error, bad}, Y = X + 1 else {error, E} -> {caught, E} end", {caught, bad}},
+    %% Implicit field bindings in map & record patterns (#176)
+    {"begin #{City} = User, City.name end", <<"Rio">>},
+    {"case #{first_name => \"Ada\", years => 36, user_id => 7} of #{FirstName, Years, UserID} when Years >= 18 -> {FirstName, UserID} end", {<<"Ada">>, 7}},
+    {"begin #{City, name := N} = User, {N, City.name} end", {<<"Ana">>, <<"Rio">>}},
+    {"begin #{Name, Age} = #{name => Name, age => Age}, {Name, Age} end", {<<"Zé <b>"/utf8>>, 41}},
+    {"[from #{Title, Score} in [#{title => a, score => 1}, #{title => b, score => 2}] where Score > 1 select Title]", [b]},
+    {"#{a, b} =:= #{a => [], b => []}", true},
     %% Functions
     {"lists:map(X -> X * 2, [1, 2])", [2, 4]}, {"lists:foldl((X, Acc) -> X + Acc, 0, [1, 2])", 3}, {"lists:map({K, V} -> {V, K}, [{a, 1}])", [{1, a}]}, {"(() -> 7)()", 7},
     {"(X -> Y -> X + Y)", function}, {"((X -> Y -> X + Y)(1))(2)", 3}, {"(#{f => X -> X + 1}.f)(1)", 2}, {"[X -> X, 2].size()", 2},
@@ -748,6 +755,17 @@ native_ast() ->
     true = string:find(Rec1, <<"S0#state{next = 5, blanks = 2}">>) =/= nomatch,
     %% Reject ambiguous record update when type is not statically known (#175)
     {error, {2, 10, _}} = kylix_ks:string("-module(rec_err).\nf(X) -> X{a = 1}.\n", "rec_err.ks"),
+    %% Implicit field bindings in record & JSON map patterns (#176)
+    {ok, Sh1} = kylix_ks:string(
+        "-module(sh1).\n"
+        "-record how { visible: boolean, tabs: boolean }.\n"
+        "f(#how{Visible, Tabs}) -> {Visible, Tabs}.\n"
+        "-spec g(json()) -> {json(), json()}.\n"
+        "g(#{FirstName, Age}) -> {FirstName, Age}.\n", "sh1.ks"),
+    true = string:find(Sh1, <<"#how{visible = Visible, tabs = Tabs}">>) =/= nomatch,
+    true = string:find(Sh1, <<"\"first_name\"/utf8>> := FirstName">>) =/= nomatch,
+    %% Reject underscore shorthand (#176)
+    {error, {2, _, _}} = kylix_ks:string("-module(sh_err).\nf(#{_Name}) -> ok.\n", "sh_err.ks"),
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",

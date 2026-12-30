@@ -4242,6 +4242,12 @@ rewrite_pat_core([{group, {'[', _} = O, Inside, C}], T, S) ->
 rewrite_pat_core([{'#', _} = Hash, {group, {'{', _} = O, Inside, C}], T, S) ->
     {Inside1, Bs, S1} = rewrite_pat_map_items(Inside, T === json, S),
     {[Hash, {group, O, Inside1, C}], Bs, S1};
+rewrite_pat_core([{'#', _} = Hash, {atom, _, _} = RecName, {group, {'{', _} = O, Inside, C}], _, S) ->
+    {Inside1, Bs, S1} = rewrite_pat_rec_items(Inside, S),
+    {[Hash, RecName, {group, O, Inside1, C}], Bs, S1};
+rewrite_pat_core([{'#', _} = Hash, {atom, _, _} = Mod, {':', _} = Col, {atom, _, _} = RecName, {group, {'{', _} = O, Inside, C}], _, S) ->
+    {Inside1, Bs, S1} = rewrite_pat_rec_items(Inside, S),
+    {[Hash, Mod, Col, RecName, {group, O, Inside1, C}], Bs, S1};
 rewrite_pat_core(Es, T, S) ->
     case split_top_match(Es, []) of
         {L, R} ->
@@ -4311,11 +4317,76 @@ rewrite_pat_map_items(Inside, IsJson, S) ->
                         K1 = IsJson ? rewrite_json_key_path(K) : K,
                         {V1, B1, Sy} = rewrite_pat(V, ValT, Sx),
                         {K1 ++ [Op | V1], {BAcc ++ B1, Sy}};
-                    _ -> {P, {BAcc, Sx}}
+                    _ ->
+                        case expand_shorthand_field(P, map, IsJson) of
+                            {ok, Expanded} -> {Expanded, {BAcc, Sx}};
+                            no -> {P, {BAcc, Sx}}
+                        end
                 end
             end, {[], S}, commas(Inside, [])),
             {lists:append(lists:join([Comma], Items)), Bs, S1}
     end.
+
+%% Implicit field bindings in record patterns: #how{Visible, Tabs} -> #how{visible = Visible, tabs = Tabs} (#176).
+-spec rewrite_pat_rec_items([element()], state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_pat_rec_items(Inside, S) ->
+    case skip(Inside) of
+        [] -> {Inside, [], S};
+        _ ->
+            Comma = case lists:keyfind(',', 1, Inside) of false -> token(',', {1, 1}); C -> C end,
+            {Items, {Bs, S1}} = lists:mapfoldl(fun(P, {BAcc, Sx}) ->
+                case lists:splitwith(fun(E) -> element(1, E) !== '=' end, P) of
+                    {K, [Eq | V]} ->
+                        {V1, B1, Sy} = rewrite_pat(V, any, Sx),
+                        {K ++ [Eq | V1], {BAcc ++ B1, Sy}};
+                    _ ->
+                        case expand_shorthand_field(P, record, false) of
+                            {ok, Expanded} -> {Expanded, {BAcc, Sx}};
+                            no -> {P, {BAcc, Sx}}
+                        end
+                end
+            end, {[], S}, commas(Inside, [])),
+            {lists:append(lists:join([Comma], Items)), Bs, S1}
+    end.
+
+-spec expand_shorthand_field([element()], map | record, boolean()) -> {ok, [element()]} | no.
+expand_shorthand_field(P, Kind, IsJson) ->
+    {Lead, Rest0} = lists:splitwith(fun is_space/1, P),
+    {TrailRev, CoreRev} = lists:splitwith(fun is_space/1, lists:reverse(Rest0)),
+    case lists:reverse(CoreRev) of
+        [{var, Loc, V} = VarTok] ->
+            At = erl_scan:location(VarTok),
+            FieldAtom = var_to_field_name(V, At),
+            Op = Kind === record ? '=' : ':=',
+            KeyTok = case Kind === map andalso IsJson of
+                true -> make_str_tok(Loc, FieldAtom);
+                false -> token({atom, FieldAtom}, At)
+            end,
+            {ok, Lead ++ [KeyTok, space(), token(Op, At), space(), VarTok] ++ lists:reverse(TrailRev)};
+        _ -> no
+    end.
+
+%% Convert a PascalCase/CamelCase variable name to snake_case field atom (#176).
+%% Visible -> visible, FirstName -> first_name, UserID -> user_id, HTTPStatus -> http_status.
+-spec var_to_field_name(atom(), place()) -> atom().
+var_to_field_name(V, At) ->
+    Chars = atom_to_list(V),
+    case Chars of
+        [$_ | _] -> fail(At, "implicit field binding cannot start with _: write field = ~ts explicitly", [Chars]);
+        _ -> list_to_atom(camel_to_snake(Chars, none, []))
+    end.
+
+-spec camel_to_snake(erlang:string(), Prev :: none | lower | upper | sep, erlang:string()) -> erlang:string().
+camel_to_snake([], _, Acc) -> lists:reverse(Acc);
+camel_to_snake([$_ | T], _, Acc) -> camel_to_snake(T, sep, [$_ | Acc]);
+camel_to_snake([C | T], Prev, Acc) when C >= $A, C =< $Z ->
+    Low = C + 32,
+    NextIsLower = case T of [N | _] when N >= $a, N =< $z -> true; _ -> false end,
+    NeedSep = (Prev === lower) orelse (Prev === upper andalso NextIsLower),
+    Acc1 = NeedSep ? [Low, $_ | Acc] : [Low | Acc],
+    camel_to_snake(T, upper, Acc1);
+camel_to_snake([C | T], _, Acc) ->
+    camel_to_snake(T, lower, [C | Acc]).
 
 -spec make_str_tok(erl_anno:anno(), atom()) -> element().
 make_str_tok(Loc, A) ->

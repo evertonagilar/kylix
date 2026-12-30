@@ -170,6 +170,21 @@ R#pedido{total *= 2, cliente.nome := Nome}               %% em records também
 
 ### Casar campos por caminho
 
+### Bindings implícitos em padrões de records e mapas (`#176`)
+
+Em contextos de padrão (cabeçalhos de função, `case`, `=`, `?=`, consultas `from ... in` e compreensões), variáveis isoladas dentro de `#record{...}` ou `#{...}` ligam automaticamente o campo correspondente em `snake_case`:
+
+```erlang
+show(P, #how{Visible, Tabs}) -> ...          %% #how{visible = Visible, tabs = Tabs}
+#{Name, Age, Email} = Person,                %% #{name := Name, age := Age, email := Email} = Person
+#{FirstName, age := A} = User,               %% mistura explícito e implícito
+g(#{FirstName, UserID}) -> ...               %% em json(): <<"first_name"/utf8>> := FirstName, <<"user_id"/utf8>> := UserID
+```
+
+- **Restrito a contextos de padrão:** em expressões, `#{a, b}` e `#{X, Y}` continuam sendo literais de conjunto (`#{a => [], b => []}`).
+- **Conversão de nomes:** `Visible` → `visible`, `FirstName` → `first_name`, `UserID` → `user_id`, `HTTPStatus` → `http_status`. Variáveis iniciadas por `_` (`_` ou `_Nome`) são rejeitadas com erro de compilação.
+- **Variáveis já ligadas e guardas:** seguem a semântica padrão do Erlang (`Name = "Ana", #{Name} = User` compara o campo `name` com `Name`).
+
 Em qualquer padrão — atribuição, `case`, cabeçalho de função, `fun`, `maybe` ou compreensões — um caminho separado por `.` se desdobra em padrões de mapas aninhados nativos do Erlang:
 
 ```erlang
