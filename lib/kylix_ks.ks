@@ -1696,8 +1696,9 @@ meaning({named, M, N, Args} = T) ->
         Key = {N, length(Args)},
         case types_in(M) of
             #{types := #{Key := {Vars, Base, Where}}} ->
-                S = shape(Base, {M, maps:from_list(lists:zip(Vars, Args))}),
-                {S, Where === none ? none : predicate(Where, S, T)};
+                VarMap = maps:from_list(lists:zip(Vars, Args)),
+                S = shape(Base, {M, VarMap}),
+                {S, Where === none ? none : predicate(Where, S, T, VarMap)};
             _ -> {{unknown, show(T)}, none}
         end
     end).
@@ -1765,32 +1766,68 @@ shown({unknown, Text}) -> Text.
 %% length of a list with another end, is told as not total.
 %% -------------------------------------------------------------------
 
--spec predicate({erlang:string(), [element()] | made, place() | erlang:string()}, shape(), shape()) -> predicate().
-predicate({Text, made, Code}, Base, _) -> {E, Total} = total(expression_of(Code, {1, 1}), true, Base, {1, 1}), {E, Total, Text};
-predicate({Text, Tokens, At}, Base, T) ->
+-spec predicate({erlang:string(), [element()] | made, place() | erlang:string()}, shape(), shape(), #{atom() => shape()}) -> predicate().
+predicate({Text, made, Code}, Base, _, VarMap) -> {E, Total} = total(expression_of(Code, {1, 1}, VarMap), true, Base, {1, 1}), {E, Total, Text};
+predicate({Text, Tokens, At}, Base, T, VarMap) ->
     get({?MODULE, {making, T}}) === undefined orelse fail(At, "the predicate of ~ts asks for ~ts itself", [show(T), show(T)]),
     put({?MODULE, {making, T}}, true),
     skip(Tokens) !== [] orelse fail(At, "there is nothing after where", []),
-    {E, Total} = total(written(Tokens, At), true, Base, At),
+    {E, Total} = total(written(Tokens, At, VarMap), true, Base, At),
     erase({?MODULE, {making, T}}),
     {E, Total, Text}.
 
-%% The Erlang of a predicate, with its variable Value.
--spec written([element()], place()) -> expr().
-written(Tokens, At) ->
+%% The Erlang of a predicate, with its variable Value (and bound value params from -type name(N)).
+-spec written([element()], place(), #{atom() => shape()}) -> expr().
+written(Tokens, At, VarMap) ->
     {Code, _} = walk(level(Tokens, true, code), #{used => [], next => 1, params => [], define => false, functions => #{}, helpers => [], specs => #{}, env => #{}, expect => any}),
-    expression_of(Code, At).
+    expression_of(Code, At, VarMap).
 
--spec expression_of(code(), place()) -> expr().
-expression_of(Code, At) ->
+-spec expression_of(code(), place(), #{atom() => shape()}) -> expr().
+expression_of(Code, At, VarMap) ->
     maybe
         {ok, Tokens, _} ?= erl_scan:string(unicode:characters_to_list([Code, "."])),
         {ok, [E]} ?= erl_parse:parse_exprs(Tokens),
-        [fail(At, "the predicate of a type has only the variable Value, and not ~ts", [V]) || {var, _, V} <- Tokens, V !== 'Value'],
-        E
+        [case maps:find(V, VarMap) of
+            {ok, {value, _}} -> ok;
+            _ -> fail(At, "the predicate of a type has only the variable Value, and not ~ts", [V])
+         end || {var, _, V} <- Tokens, V !== 'Value'],
+        subst_value_vars(E, VarMap)
     else
         _ -> fail(At, "the predicate of a type is one expression, of those that a guard has: Value in 1..100", [])
     end.
+
+-spec subst_value_vars(term(), #{atom() => shape()}) -> term().
+subst_value_vars({var, L, V} = Node, VarMap) when V !== 'Value' ->
+    case maps:find(V, VarMap) of
+        {ok, {value, Val}} -> erl_parse:map_anno(fun(_) -> L end, erl_parse:abstract(Val));
+        _ -> Node
+    end;
+subst_value_vars(T, VarMap) when is_tuple(T) ->
+    list_to_tuple([subst_value_vars(X, VarMap) || X <- tuple_to_list(T)]);
+subst_value_vars(L, VarMap) when is_list(L) ->
+    [subst_value_vars(X, VarMap) || X <- L];
+subst_value_vars(Other, _) -> Other.
+
+-spec where_uses_vars([atom()], none | {place(), [element()]}) -> boolean().
+where_uses_vars([], _) -> false;
+where_uses_vars(_, none) -> false;
+where_uses_vars(Vars, {_, Tokens}) -> tokens_use_vars(Tokens, Vars).
+
+-spec tokens_use_vars([element()], [atom()]) -> boolean().
+tokens_use_vars([], _) -> false;
+tokens_use_vars([{var, _, V} | T], Vars) -> lists:member(V, Vars) orelse tokens_use_vars(T, Vars);
+tokens_use_vars([{group, _, Inside, _} | T], Vars) -> tokens_use_vars(Inside, Vars) orelse tokens_use_vars(T, Vars);
+tokens_use_vars([_ | T], Vars) -> tokens_use_vars(T, Vars).
+
+-spec underscore_type_vars([element()], [atom()]) -> [element()].
+underscore_type_vars([], _) -> [];
+underscore_type_vars([{group, {'(', _} = O, Inside, C} | T], Vars) ->
+    Inside1 = [case E of
+        {var, At, V} -> lists:member(V, Vars) ? {var, At, list_to_atom([$_ | atom_to_list(V)])} : E;
+        _ -> E
+    end || E <- Inside],
+    [{group, O, Inside1, C} | T];
+underscore_type_vars([E | T], Vars) -> [E | underscore_type_vars(T, Vars)].
 
 -spec also(expr(), expr()) -> expr().
 also(true, E) -> E;
@@ -2820,15 +2857,21 @@ normalize_short_toks([E | T], Prev, OwnTypes, Strict) ->
 erlang_type(Form) ->
     case type_form(Form) of
         {Head, N, Vars, Base, {At, _} = Where, Dot} ->
-            T = {named, self, N, [any || _ <- Vars]},
-            {S, {P, _, _}} = meaning(T),
-            New = case narrow(S, P) of
-                none -> fail(At, "no value is a ~ts: its predicate is never true", [show(T)]);
-                same -> strip_end(Base);
-                Text -> [{raw, [" ", Text]}]
-            end,
-            Lost = lines(text_of(Base)) - lines(text_of(New)) + lines(text_of(element(2, Where))),
-            Head ++ New ++ [{raw, lists:duplicate(Lost, $\n)}, Dot];
+            case where_uses_vars(Vars, Where) of
+                true ->
+                    Lost = lines(text_of(element(2, Where))),
+                    underscore_type_vars(Head, Vars) ++ strip_end(Base) ++ [{raw, lists:duplicate(Lost, $\n)}, Dot];
+                false ->
+                    T = {named, self, N, [any || _ <- Vars]},
+                    {S, {P, _, _}} = meaning(T),
+                    New = case narrow(S, P) of
+                        none -> fail(At, "no value is a ~ts: its predicate is never true", [show(T)]);
+                        same -> strip_end(Base);
+                        Text -> [{raw, [" ", Text]}]
+                    end,
+                    Lost = lines(text_of(Base)) - lines(text_of(New)) + lines(text_of(element(2, Where))),
+                    Head ++ New ++ [{raw, lists:duplicate(Lost, $\n)}, Dot]
+            end;
         _ -> Form
     end.
 
@@ -3214,7 +3257,7 @@ about_types(Forms, Used) ->
         #{types := Types} = types_in(self),
         {_, Base, _} = map_get({N, length(Vars)}, Types),
         {N, Vars, str(Base), code_of(E), Text}
-    end || F <- Forms, {_, N, Vars, Kept, Where, _} <- [type_form(F)], Where !== none orelse has_refined_builtin(Kept)],
+    end || F <- Forms, {_, N, Vars, Kept, Where, _} <- [type_form(F)], (Where !== none orelse has_refined_builtin(Kept)) andalso not where_uses_vars(Vars, Where)],
     Reached = maps:keys(reach([T || {K, T} <- Used, K in [is, type, as, to]], #{})),
     Types = lists:usort([{N, length(As)} || {named, self, N, As} <- Reached]),
     Records = lists:usort([N || {record, self, N, _} <- Reached]),
@@ -3352,11 +3395,11 @@ parse_expr(Text, Opts) ->
     end.
 
 -spec expr_place([element()]) -> place().
-expr_place(Es) ->
-    case skip(Es) of
-        [H | _] -> place(H);
-        [] -> case Es of [H | _] -> place(H); [] -> {1, 1} end
-    end.
+expr_place([{raw, _} | T]) -> expr_place(T);
+expr_place([{white_space, _, _} | T]) -> expr_place(T);
+expr_place([{comment, _, _} | T]) -> expr_place(T);
+expr_place([H | _]) -> place(H);
+expr_place([]) -> {1, 1}.
 
 -spec parse_ks_expr([element()], Guard :: boolean(), where()) -> ks_expr().
 parse_ks_expr(Es, Guard, Where) ->

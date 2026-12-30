@@ -825,6 +825,22 @@ native_ast() ->
     %% Binary pattern inside list query emits `<-` when source is a list
     {ok, BinQ} = kylix_ks:string("-module(binq).\n-spec f([binary()]) -> [binary()].\nf(Ds) -> [from <<\"sha256:\", H/binary>> in Ds select H].\n", "binq.ks"),
     true = string:find(BinQ, <<"<- Ds">>) =/= nomatch,
+    %% Value-parameterized refined type (#130): -type fixed_binary(N) :: binary() where byte_size(Value) === N.
+    {ok, Fb} = kylix_ks:string(
+        "-module(fb).\n"
+        "-type fixed_binary(N) :: binary() where byte_size(Value) === N.\n"
+        "-spec check(binary()) -> boolean().\n"
+        "check(X) -> X is fixed_binary(4).\n"
+        "-spec hash(fixed_binary(32)) -> ok.\n"
+        "hash(_) -> ok.\n", "fb.ks"),
+    true = string:find(Fb, <<"is_binary(V) andalso byte_size(V) =:= 4">>) =/= nomatch,
+    true = string:find(Fb, <<"byte_size(V@1) =/= 32">>) =/= nomatch,
+    true = string:find(Fb, <<"is_binary(V) andalso byte_size(V) =:= 32">>) =/= nomatch,
+    %% Unbound variable inside where (not Value and not a type value param) is still rejected
+    {error, {2, _, _}} = kylix_ks:string(
+        "-module(fb_err).\n"
+        "-type bad_t(N) :: binary() where byte_size(Value) === M.\n"
+        "f(X) -> X is bad_t(4).\n", "fb_err.ks"),
     [
         {"native AST precedence matches kylix_front", [], FrontCheck},
         {"native AST kylix precedence lattice",
