@@ -41,8 +41,14 @@
 -type code() :: unicode:chardata().
 %% Static type tracked by the compile-time propagation engine (used by #153, #152, #154).
 -type static_type() :: string | binary | json | {list, static_type()} | list | {map, #{atom() | binary() => static_type()}} | {typed_map, module() | self, atom()} | map | set | integer | float | atom | boolean | {tuple, [static_type()]} | tuple | regex | {record, atom()} | {fun_ref, atom()} | {remote_ref, module(), atom()} | {typevar, atom()} | any.
+-type ks_val() :: atom() | number() | bitstring() | [ks_val()] | tuple() | #{ks_val() => ks_val()}.
+-type helper_key() :: atom() | tuple().
+-type prop_owner() :: {type | record, atom()}.
+-type prop_key() :: atom() | binary().
+-type prop_map() :: #{prop_key() => map()}.
+-type prop_table() :: #{prop_owner() => prop_map()}.
 %% See forms/2.
--type state() :: #{used := [term()], next := pos_integer(), params := [atom()], define := boolean(), functions := #{{atom(), arity()} => true}, helpers := [helper()],
+-type state() :: #{used := [helper_key()], next := pos_integer(), params := [atom()], define := boolean(), functions := #{{atom(), arity()} => true}, helpers := [helper()],
     specs := #{{atom(), arity()} => {[static_type()], static_type()}}, env := #{atom() => static_type()}, expect := static_type()}.
 %% L.map(X -> E).filter(Y -> C): the generators and filters, with a comma before each but the first, what goes to the list,
 %% and the variables. Effects: whether one of the functions may have them.
@@ -132,7 +138,7 @@ translated(Text, File, Options) ->
                 PropUsed = [{prop_setter, Owner, K} || {Owner, Fields} <- maps:to_list(OwnProps), {K, #{has_setter := true}} <- maps:to_list(Fields)],
                 {Code0, #{used := Used0}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- Last]),
                 Used = PropUsed ++ Used0,
-                About = [about_types(TreesNoProps, Used, OwnProps), AboutNames, Strict ? "\n-compile(type_errors)." : ""],
+                About = [about_types(TreesNoProps, Used, OwnProps), AboutNames, Strict ? ".\n-compile(type_errors)" : ""],
                 Code = [case attribute(F) of {module, _, _, _} -> [Before, After] = string:split(C, ".", trailing), [Before, About, ".", After]; _ -> C end || {F, C} <- lists:zip(Last, Code0)],
                 First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, str(File)]),
                 {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
@@ -152,7 +158,7 @@ atom_join(X) -> list_to_atom(str(X)).
 is_made(File) ->
     case file:read_file(File) of {ok, B} -> string:prefix(B, ?MADE) !== nomatch; _ -> false end.
 
--spec fail(place(), io:format(), [term()]) -> no_return().
+-spec fail(place(), io:format(), [ks_val()]) -> no_return().
 fail(At, Format, Args) -> throw({?MODULE, At, io_lib:format(Format, Args)}).
 
 %% -------------------------------------------------------------------
@@ -163,7 +169,7 @@ fail(At, Format, Args) -> throw({?MODULE, At, io_lib:format(Format, Args)}).
 %% the names come back after it, in the same order.
 %% -------------------------------------------------------------------
 
--spec scan(erlang:string()) -> {ok, [element()]} | {error, {place(), module(), term()}}.
+-spec scan(erlang:string()) -> {ok, [element()]} | {error, {place(), module(), ks_val()}}.
 scan(Text) ->
     {Text1, {NamesB, NamesBigB}} = hide(str(Text), [], {[], []}),
     case erl_scan:string(Text1, {1, 1}, [text, return]) of
@@ -358,7 +364,7 @@ place({group, Open, _, _}) -> erl_scan:location(Open);
 place({is, At, _, _, _, _, _}) -> At;
 place(Token) -> erl_scan:location(Token).
 
--spec use(Function :: term(), state()) -> state().
+-spec use(Function :: helper_key(), state()) -> state().
 use(Function, S = #{used := Used}) -> S#{used := [Function | Used]}.
 
 -spec variable(state()) -> {code(), state()}.
@@ -392,7 +398,7 @@ attribute(Form) ->
     end.
 
 %% The value of an attribute.
--spec value(element()) -> term().
+-spec value(element()) -> ks_val().
 value({group, _, Inside, _} = G) ->
     case erl_parse:parse_term(plain(Inside) ++ [{dot, place(G)}]) of
         {ok, V} -> V;
@@ -1029,7 +1035,7 @@ record_text({Name, Fields}) ->
     ["-record(", atom(Name), ", {", lists:join(", ", [[atom(N), [[" = ", D] || D !== none], " :: ", type_text(L)] || {N, D, L} <- Fields, N !== '_']), "})"].
 
 %% After -module: what other modules read; and a record that is only used in /proto is not one without use.
--spec about({atom(), term()}) -> code().
+-spec about({atom(), ks_val()}) -> code().
 about({Name, _} = P) -> [". -compile({nowarn_unused_record, ", atom(Name), "}). -kylix_proto(", io_lib:format("~0tp", [P]), ")"].
 
 -spec newlines([element()]) -> element().
@@ -1042,7 +1048,7 @@ newline_text(Es) -> lists:duplicate(lines(text_of(Es)), $\n).
 -spec used_protos(element(), file:filename()) -> [{atom(), [{atom(), none | erlang:string(), layout()}]}].
 used_protos(G, File) -> lists:append([module_protos(M, filename:dirname(File), place(G)) || M <- case value(G) of L when is_list(L) -> L; M -> [M] end]).
 
--spec module_protos(term(), file:filename(), place()) -> [{atom(), [{atom(), none | erlang:string(), layout()}]}].
+-spec module_protos(atom() | ks_val(), file:filename(), place()) -> [{atom(), [{atom(), none | erlang:string(), layout()}]}].
 module_protos(M, Dir, At) ->
     is_atom(M) orelse fail(At, "-use_proto takes names of modules: ~tp", [M]),
     Found = case file:read_file(filename:join(Dir, str([atom_to_list(M), ".ks"]))) of
@@ -1451,7 +1457,7 @@ sized(Value, Layout, At) ->
 %% The types of a module. The text has no macros. Where: the predicate as it is in the .ks, or made already.
 -type about_types() :: #{types := #{{atom(), arity()} => {[atom()], Base :: erlang:string() | tuple(), Where :: none | {erlang:string(), [element()] | made, place()}}},
     records := #{atom() => [{atom(), erlang:string() | tuple()}]},
-    props := #{term() => #{term() => map()}},
+    props := prop_table(),
     specs := #{{atom(), arity()} => {[static_type()], static_type()}}, helper := none | {atom(), [{atom(), arity()}]}, public := [{atom(), arity()}],
     is_ks := boolean(), interface_hash := none | binary()}.
 %% Of a type with where: what it adds to its base, whether it never fails in a guard, and what was written.
@@ -1462,7 +1468,7 @@ sized(Value, Layout, At) ->
 %% More tests than this are left to a function.
 -define(GUARD_SIZE, 300).
 
--spec memory(term(), fun(() -> T)) -> T.
+-spec memory(ks_val(), fun(() -> T)) -> T when T :: term().
 memory(Key, F) ->
     case get({?MODULE, Key}) of
         {value, V} -> V;
@@ -1610,7 +1616,7 @@ beam_path(M) ->
     end.
 
 %% The specifications and types that a .beam has, and its attributes.
--spec beam_forms(module()) -> {[tuple()], [{atom(), [term()]}], boolean()}.
+-spec beam_forms(module()) -> {[tuple()], [{atom(), [ks_val()]}], boolean()}.
 beam_forms(M) ->
     Path = beam_path(M),
     KSpc = [$K, $S, $p, $c],
@@ -1761,7 +1767,7 @@ meaning({named, M, N, Args} = T) ->
     end).
 
 %% The names inside, with what they stand for.
--spec reach([shape()], #{shape() => term()}) -> #{shape() => {shape(), predicate()}}.
+-spec reach([shape()], #{shape() => ks_val()}) -> #{shape() => {shape(), predicate()}}.
 reach([{named, _, _, _} = T | Ts], Seen) when is_map_key(T, Seen) -> reach(Ts, Seen);
 reach([{named, _, _, Args} = T | Ts], Seen) ->
     map_size(Seen) < 1000 orelse fail({1, 1}, "the type ~ts never ends: each time it has another one inside", [show(T)]),
@@ -1854,7 +1860,7 @@ expression_of(Code, At, VarMap) ->
         _ -> fail(At, "the predicate of a type is one expression, of those that a guard has: Value in 1..100", [])
     end.
 
--spec subst_value_vars(term(), #{atom() => shape()}) -> term().
+-spec subst_value_vars(T, #{atom() => shape()}) -> T when T :: term().
 subst_value_vars({var, L, V} = Node, VarMap) when V !== 'Value' ->
     case maps:find(V, VarMap) of
         {ok, {value, Val}} -> erl_parse:map_anno(fun(_) -> L end, erl_parse:abstract(Val));
@@ -2387,13 +2393,13 @@ keys_of(Ps) ->
 tupled(T) -> is_tuple(T) ? T : {T}.
 
 %% The expression with X in the place of Value.
--spec value_in(term(), X :: expr()) -> term().
+-spec value_in(T, X :: expr()) -> T when T :: term().
 value_in({var, _, 'Value'}, X) -> X;
 value_in(E, X) when is_tuple(E) -> list_to_tuple([value_in(P, X) || P <- tuple_to_list(E)]);
 value_in([H | T], X) -> [value_in(H, X) | value_in(T, X)];
 value_in(E, _) -> E.
 
--spec size_of(term()) -> non_neg_integer().
+-spec size_of(ks_val()) -> non_neg_integer().
 size_of({op, _, _, A, B}) -> 1 + size_of(A) + size_of(B);
 size_of({op, _, _, A}) -> size_of(A);
 size_of({call, _, _, _}) -> 1;
@@ -2413,7 +2419,7 @@ function_name(K, T) ->
     str(atom(list_to_atom(length(Name) =< 200 ? Name : str([Name.take(180), "... ", integer_to_list(erlang:phash2(T))])))).
 
 %% All that Used asks for, and what those ask for.
--spec type_functions([term()], Made :: #{term() => true}) -> {code(), Helpers :: [term()]}.
+-spec type_functions([helper_key()], Made :: #{helper_key() => true}) -> {code(), Helpers :: [helper_key()]}.
 type_functions([{K, T} | Used], Made) when K === is orelse K === type orelse K === as orelse K === to ->
     Name = function_name(K, T),
     case is_map_key(Name, Made) of
@@ -2434,7 +2440,7 @@ type_functions([F | Used], Made) ->
     {Codes, is_type_function(F) ? Others : [F | Others]};
 type_functions([], _) -> {[], []}.
 
--spec type_function(is | type | as | to, Name :: erlang:string(), shape()) -> {code(), Needs :: [term()]}.
+-spec type_function(is | type | as | to, Name :: erlang:string(), shape()) -> {code(), Needs :: [helper_key()]}.
 type_function(is, F, T) ->
     case test(T, {var, 0, 'V'}, any) of
         {E, true, _} when is_boolean(E) -> {[F, "(_) -> ", code_of(E), ".\n"], []};
@@ -2480,7 +2486,7 @@ words(T) ->
         _ -> show(T)
     end.
 
--spec parts_function(shape(), Name :: erlang:string(), Wrong :: code()) -> {code(), Needs :: [term()]}.
+-spec parts_function(shape(), Name :: erlang:string(), Wrong :: code()) -> {code(), Needs :: [helper_key()]}.
 parts_function({named, _, _, _} = T, F, Wrong) ->
     case meaning(T) of
         {Base, none} when Base =:= T -> {[F, "(_) -> true.\n"], []};
@@ -2618,7 +2624,7 @@ known_type(Type, At) ->
 %% JSON for what has parts, and only in '~as T'.
 %% -------------------------------------------------------------------
 
--spec as_function(Name :: erlang:string(), shape()) -> {code(), Needs :: [term()]}.
+-spec as_function(Name :: erlang:string(), shape()) -> {code(), Needs :: [helper_key()]}.
 as_function(F, T) ->
     To = function_name(to, T),
     Text = has_parts(T, 20),
@@ -2648,7 +2654,7 @@ conversions({named, M, N, _}) ->
     end);
 conversions(_) -> [].
 
--spec to_function(Name :: erlang:string(), shape()) -> {code(), Needs :: [term()]}.
+-spec to_function(Name :: erlang:string(), shape()) -> {code(), Needs :: [helper_key()]}.
 to_function(F, T) ->
     {E, Exact, _} = test(T, {var, 0, 'V'}, any),
     Wrong = wrong(T),
@@ -2669,7 +2675,7 @@ to_function(F, T) ->
     end.
 
 %% What is not of the type yet.
--spec conversion(shape(), Name :: erlang:string(), Wrong :: code()) -> {code(), Needs :: [term()]}.
+-spec conversion(shape(), Name :: erlang:string(), Wrong :: code()) -> {code(), Needs :: [helper_key()]}.
 conversion({named, M, N, Args} = T, F, Wrong) ->
     {Base, P} = meaning(T),
     Props = Args === [] ? props_of(M, {type, N}) : #{},
@@ -2771,7 +2777,7 @@ conversion(T, F, Wrong) ->
         _ -> {[F, "(V) -> case ", function_name(type, T), "(V) of true -> {ok, V}; W -> W end.\n"], [{type, T}]}
     end.
 
--spec conversion_prop_map(module() | self, [{must | may, shape(), shape()}], predicate(), #{term() => map()}, shape(), erlang:string(), code()) -> {code(), [term()]}.
+-spec conversion_prop_map(module() | self, [{must | may, shape(), shape()}], predicate(), prop_map(), shape(), erlang:string(), code()) -> {code(), [helper_key()]}.
 conversion_prop_map(M, Ps, Pred, Props, T, F, Wrong) ->
     Known = [P || {_, {value, _}, _} = P <- Ps],
     Others = Ps -- Known,
@@ -2795,7 +2801,7 @@ conversion_prop_map(M, Ps, Pred, Props, T, F, Wrong) ->
     {[F, "(V) when is_map(V) ->\n    ", wrap_computed_checks(CompChecks, Body), ";\n", F, "(V) -> ", Wrong, ".\n"],
      [fields] ++ lists:append(FieldNeeds) ++ [{type, {map, Ps}} || Must] ++ lists:append([[others, {to, A}, {to, B}] || {_, A, B} <- Others, Others !== [{may, any, any}]])}.
 
--spec rec_or_map_field(module() | self, shape(), code(), shape(), #{term() => map()}) -> {code(), [term()]}.
+-spec rec_or_map_field(module() | self, shape(), code(), shape(), prop_map()) -> {code(), [helper_key()]}.
 rec_or_map_field(M, {value, K} = KeyShape, How, S, Props) ->
     case Props of
         #{K := #{has_setter := true, setter_fun := SF}} ->
@@ -2809,7 +2815,7 @@ rec_or_map_field(M, {value, K} = KeyShape, How, S, Props) ->
             {map_field(KeyShape, How, S), [{to, S}]}
     end.
 
--spec rec_tuple_part(module() | self, atom(), erlang:string(), shape(), #{term() => map()}) -> {{code(), erlang:string(), code()}, [term()]}.
+-spec rec_tuple_part(module() | self, atom(), erlang:string(), shape(), prop_map()) -> {{code(), erlang:string(), code()}, [helper_key()]}.
 rec_tuple_part(M, K, V, S, Props) ->
     case Props of
         #{K := #{has_setter := true, setter_fun := SF}} ->
@@ -2828,7 +2834,7 @@ each_to_prop(Parts, End) ->
         ["case ", Call, " of\n    {ok, R", V, "} -> ", Next, ";\n    {P, W} -> {[", Path, " | P], W} end"]
     end, End, Parts).
 
--spec computed_input_checks(#{term() => map()}, shape()) -> [{atom() | binary(), code()}].
+-spec computed_input_checks(prop_map(), shape()) -> [{prop_key(), code()}].
 computed_input_checks(Props, T) ->
     [{K, ["{[", io_lib:format("~0tp", [K]), "], #{type => ", described(T), ", reason => computed_property_read_only}}"]}
         || {K, #{kind := computed}} <- maps:to_list(Props)].
@@ -3000,7 +3006,7 @@ type_has_props({union, Ts}, Seen) ->
     lists:any(fun(S) -> type_has_props(S, Seen) end, Ts);
 type_has_props(_, _) -> false.
 
--spec extract_properties([[element()]]) -> {[[element()]], [[element()]], #{term() => #{term() => map()}}}.
+-spec extract_properties([[element()]]) -> {[[element()]], [[element()]], prop_table()}.
 extract_properties(Forms) ->
     OwnTypes = [NT || F <- Forms, NT <- collect_own_type_names(F)],
     {Forms1, {PropFormsRev, PropsMap}} = lists:mapfoldl(fun(F, {PFs, PM}) ->
@@ -3030,7 +3036,7 @@ collect_own_type_names(Form) ->
         _ -> []
     end.
 
--spec extract_form_properties([element()], [{atom(), arity()}]) -> none | {[element()], {type | record, atom()}, #{term() => map()}, [[element()]]}.
+-spec extract_form_properties([element()], [{atom(), arity()}]) -> none | {[element()], prop_owner(), prop_map(), [[element()]]}.
 extract_form_properties(Form, OwnTypes) ->
     {Space, Rest} = lists:splitwith(fun is_space/1, Form),
     case Rest of
@@ -3041,7 +3047,7 @@ extract_form_properties(Form, OwnTypes) ->
         _ -> none
     end.
 
--spec extract_type_properties([element()], element(), element(), [element()], [{atom(), arity()}]) -> none | {[element()], {type, atom()}, #{term() => map()}, [[element()]]}.
+-spec extract_type_properties([element()], element(), element(), [element()], [{atom(), arity()}]) -> none | {[element()], {type, atom()}, prop_map(), [[element()]]}.
 extract_type_properties(Space, M, A, T, OwnTypes) ->
     {LeadSp, Rest0} = lists:splitwith(fun is_space/1, T),
     case Rest0 of
@@ -3085,7 +3091,7 @@ extract_type_properties(Space, M, A, T, OwnTypes) ->
         _ -> none
     end.
 
--spec extract_map_prop_fields(atom(), [element()], boolean(), [{atom(), arity()}]) -> {[element()], #{term() => map()}}.
+-spec extract_map_prop_fields(atom(), [element()], boolean(), [{atom(), arity()}]) -> {[element()], prop_map()}.
 extract_map_prop_fields(TypeName, Inside, IsShort, OwnTypes) ->
     case skip(Inside) of
         [] -> {Inside, #{}};
@@ -3240,7 +3246,7 @@ newline_padding(Es) ->
     N = length([C || C <- Text, C =:= $\n]),
     N > 0 ? [{white_space, {1, 1}, lists:duplicate(N, $\n)}] : [].
 
--spec extract_record_properties([element()], element(), element(), [element()], [{atom(), arity()}]) -> none | {[element()], {record, atom()}, #{term() => map()}, [[element()]]}.
+-spec extract_record_properties([element()], element(), element(), [element()], [{atom(), arity()}]) -> none | {[element()], {record, atom()}, prop_map(), [[element()]]}.
 extract_record_properties(Space, M, A, T, OwnTypes) ->
     {LeadSp, Rest0} = lists:splitwith(fun is_space/1, T),
     case Rest0 of
@@ -3286,7 +3292,7 @@ extract_record_properties(Space, M, A, T, OwnTypes) ->
         _ -> none
     end.
 
--spec extract_record_prop_fields(atom(), [element()], boolean(), [{atom(), arity()}]) -> {[element()], #{term() => map()}}.
+-spec extract_record_prop_fields(atom(), [element()], boolean(), [{atom(), arity()}]) -> {[element()], prop_map()}.
 extract_record_prop_fields(RecName, Fields, IsModern, OwnTypes) ->
     case skip(Fields) of
         [] -> {Fields, #{}};
@@ -3432,7 +3438,7 @@ split_semi([{';', _} | T], Cur, Acc) -> split_semi(T, [], [lists:reverse(Cur) | 
 split_semi([E | T], Cur, Acc) -> split_semi(T, [E | Cur], Acc);
 split_semi([], Cur, Acc) -> lists:reverse([lists:reverse(Cur) | Acc]).
 
--spec check_computed_cycles({type | record, atom()}, #{term() => map()}) -> ok.
+-spec check_computed_cycles(prop_owner(), prop_map()) -> ok.
 check_computed_cycles(_Owner, Props) ->
     ComputedKeys = [K || {K, #{kind := computed}} <- maps:to_list(Props)],
     DepsMap = maps:from_list([{K, computed_deps(map_get(getter_clauses, map_get(K, Props)), ComputedKeys)} || K <- ComputedKeys]),
@@ -3470,7 +3476,7 @@ collect_var_field_refs([{group, _, Inside, _} | T], V, Keys) ->
 collect_var_field_refs([_ | T], V, Keys) -> collect_var_field_refs(T, V, Keys);
 collect_var_field_refs([], _, _) -> [].
 
--spec dfs_cycle(atom() | binary(), #{term() => [term()]}, [term()], place()) -> ok.
+-spec dfs_cycle(prop_key(), #{prop_key() => [prop_key()]}, [prop_key()], place()) -> ok.
 dfs_cycle(Node, DepsMap, Path, At) ->
     lists:foreach(fun(Next) ->
         case lists:member(Next, Path) of
@@ -3484,7 +3490,7 @@ dfs_cycle(Node, DepsMap, Path, At) ->
     end, maps:get(Node, DepsMap, [])),
     ok.
 
--spec build_prop_forms({type | record, atom()}, #{term() => map()}) -> [[element()]].
+-spec build_prop_forms(prop_owner(), prop_map()) -> [[element()]].
 build_prop_forms(Owner, Props) ->
     SelfTypeStr = case Owner of
         {type, TN} -> str([atom(TN), "()"]);
@@ -3890,7 +3896,7 @@ interval({named, _, _, _} = T, N) when N > 0 ->
 interval(_, _) -> none.
 
 %% The value of a predicate, that has only what a guard has.
--spec is_true(expr(), term()) -> boolean().
+-spec is_true(expr(), ks_val()) -> boolean().
 is_true(E, _) when is_boolean(E) -> E;
 is_true(E, V) -> try erl_eval:expr(E, #{'Value' => V}) of {value, R, _} -> R === true catch _:_ -> false end.
 
@@ -4034,7 +4040,7 @@ as_json(Es) ->
     Open = {group, token('(', At), [], token(')', At)},
     Before ++ [setelement(3, Open, E1.reverse()), space(), token({atom, as}, At), space(), token({atom, json}, At), Open | After.reverse()].
 
--spec json_calls([element()], Before :: term(), [atom()], asked()) -> [element()].
+-spec json_calls([element()], Before :: atom() | none, [atom()], asked()) -> [element()].
 json_calls([{atom, _, M} = A, {':', _} = C, {atom, _, F} = B, {group, _, Args, _} = G | T], Before, Known, Own) when Before !== 'fun', Before !== '.' ->
     Asked = may_refine(M) ? asked_of(M) : #{},
     [A, C, B, json_group(G, maps:get(asked_name(F, count(Args)), Asked, none), Known, Own) | json_calls(T, group, Known, Own)];
@@ -4141,7 +4147,7 @@ forbid_any_term([E | Rest], Prev, File) ->
 %% f(A, B) when not (A is a port) -> error(...); before the clauses of f. A type with parts that a guard can not see, as a
 %% list of ports, is looked at only when the call comes from outside: f is then a function that does it and calls 'f.body',
 %% where the calls of the module go. Made: the functions of ?=, that others call.
--spec checked([{Made :: boolean(), Safe :: boolean(), [element()]}], [[element()]], checks()) -> {[[element()]], Used :: [term()]}.
+-spec checked([{Made :: boolean(), Safe :: boolean(), [element()]}], [[element()]], checks()) -> {[[element()]], Used :: [helper_key()]}.
 checked(Forms, Attributes, Checks) ->
     case Checks === off ? #{} : contracts(Attributes, Checks === full) of
         None when map_size(None) === 0 -> {[F || {_, _, F} <- Forms], []};
@@ -4173,7 +4179,7 @@ exports(Forms) ->
 -spec body_name(atom()) -> atom().
 body_name(F) -> atom_join([atom_to_list(F), ".body"]).
 
--spec to_body([element()], [{atom(), arity()}], Before :: term()) -> [element()].
+-spec to_body([element()], [{atom(), arity()}], Before :: atom() | none) -> [element()].
 to_body([{atom, At, F} = E, {group, {'(', _} = Open, Args, Close} | T], Split, Before) ->
     New = Before not in [':', '.', '?', '#', 'fun'] andalso {F, count(Args)} in Split ? {atom, erl_anno:set_text(str(atom(body_name(F))), At), body_name(F)} : E,
     [New, {group, Open, to_body(Args, Split, none), Close} | to_body(T, Split, group)];
@@ -4181,7 +4187,7 @@ to_body([{group, Open, Inside, Close} | T], Split, _) -> [{group, Open, to_body(
 to_body([E | T], Split, Before) -> [E | to_body(T, Split, is_space(E) ? Before : element(1, E))];
 to_body([], _, _) -> [].
 
--spec contract({atom(), arity()}, {[none | shape()], none | shape()}, Split :: boolean(), Safe :: boolean(), [element()]) -> {[element()], Used :: [term()]}.
+-spec contract({atom(), arity()}, {[none | shape()], none | shape()}, Split :: boolean(), Safe :: boolean(), [element()]) -> {[element()], Used :: [helper_key()]}.
 contract({F, N}, {Types, Result}, Split, Safe, Form) ->
     {Space, Clauses} = lists:splitwith(fun is_space/1, Form),
     Vars = [str(["V@", integer_to_list(I)]) || I <- lists:seq(1, N)],
@@ -4202,7 +4208,7 @@ contract({F, N}, {Types, Result}, Split, Safe, Form) ->
     {Space ++ [{raw, [Entry, Body]} | Clauses], [badtype | [{type, T} || {_, _, T} <- Args] ++ [{type, Result} || Result !== none]]}.
 
 %% After -module: the types with where, for the compiler and for other modules; and what is only used inside of a test.
--spec about_types([[element()]], Used :: [term()], #{term() => #{term() => map()}}) -> code().
+-spec about_types([[element()]], Used :: [helper_key()], prop_table()) -> code().
 about_types(Forms, Used, OwnProps) ->
     Own = [begin
         T = {named, self, N, [{unknown, atom_to_list(V)} || V <- Vars]},
@@ -4445,11 +4451,11 @@ parse_ks_compare(Es, Guard, Where) ->
         [] -> {ks_tokens, expr_place(Es), []}
     end.
 
--spec pair_compare_ops([term()]) -> [{element(), ks_expr()}].
+-spec pair_compare_ops([ks_val()]) -> [{element(), ks_expr()}].
 pair_compare_ops([{op, OpTok}, {expr, E} | T]) -> [{OpTok, E} | pair_compare_ops(T)];
 pair_compare_ops([]) -> [].
 
--spec parse_ks_compare_items([element()], Acc :: [element()], Guard :: boolean(), where()) -> [term()].
+-spec parse_ks_compare_items([element()], Acc :: [element()], Guard :: boolean(), where()) -> [ks_val()].
 parse_ks_compare_items([{K, _} = E | T], Acc, Guard, Where) ->
     case lists:member(K, ?COMPARE) of
         true when K === 'not' ->
@@ -4494,7 +4500,7 @@ parse_ks_compare_items([{atom, _, in} = E | T], Acc, Guard, Where) ->
 parse_ks_compare_items([E | T], Acc, Guard, Where) -> parse_ks_compare_items(T, [E | Acc], Guard, Where);
 parse_ks_compare_items([], Acc, Guard, Where) -> [{expr, parse_ks_setop(Acc.reverse(), Guard, Where)}].
 
--spec parse_ks_membership([element()], Not :: boolean(), place(), [element()], Guard :: boolean(), where()) -> [term()].
+-spec parse_ks_membership([element()], Not :: boolean(), place(), [element()], Guard :: boolean(), where()) -> [ks_val()].
 parse_ks_membership(X, Not, At, T, Guard, Where) ->
     {Y, Rest} = lists:splitwith(E -> tuple_size(E) !== 2 orelse not lists:member(element(1, E), ?COMPARE), T),
     skip(Y) !== [] orelse fail(At, "there is nothing after in", []),
@@ -4617,7 +4623,7 @@ deep_single_query(Inside, Where1) ->
     Space ++ [From | First] ++ lists:append([[token(W, At) | level(Es, false, Where1)] || {W, At, Es} <- Clauses]).
 
 %% Splits direct collection expressions by union [all], intersect [all], except [all].
--spec split_infix_setops([element()]) -> none | {ok, [term()]}.
+-spec split_infix_setops([element()]) -> none | {ok, [ks_val()]}.
 split_infix_setops(Es) ->
     Parts = scan_setops(Es, [], false, false, []),
     case Parts of
@@ -4626,11 +4632,11 @@ split_infix_setops(Es) ->
     end.
 
 %% Splits compound query contents by union [all], intersect [all], except [all] followed by from.
--spec split_query_setops([element()]) -> [term()].
+-spec split_query_setops([element()]) -> [ks_val()].
 split_query_setops(Es) ->
     scan_setops(Es, [], false, true, []).
 
--spec scan_setops([element()], [element()], boolean(), boolean(), [term()]) -> [term()].
+-spec scan_setops([element()], [element()], boolean(), boolean(), [ks_val()]) -> [ks_val()].
 scan_setops([], Cur, _, _, Acc) -> lists:reverse([lists:reverse(Cur) | Acc]);
 scan_setops([{atom, _, Word} = E | T], Cur, true, NeedFrom, Acc) when Word in [union, intersect, except] ->
     {Sp1, AfterWord} = lists:splitwith(fun is_space/1, T),
@@ -4656,7 +4662,7 @@ scan_setops([{atom, _, Word} = E | T], Cur, true, NeedFrom, Acc) when Word in [u
 scan_setops([E | T], Cur, Ended, NeedFrom, Acc) ->
     scan_setops(T, [E | Cur], is_space(E) ? Ended : ends(E), NeedFrom, Acc).
 
--spec fold_setop_level([term()], [atom()], fun((atom(), place(), term(), term()) -> term())) -> [term()].
+-spec fold_setop_level([ks_val()], [atom()], fun((atom(), place(), ks_val(), ks_val()) -> ks_val())) -> [ks_val()].
 fold_setop_level([L, {op, {Op, At}}, R | Rest], Ops, Combine) ->
     case lists:member(Op, Ops) of
         true -> fold_setop_level([Combine(Op, At, L, R) | Rest], Ops, Combine);
@@ -4782,10 +4788,10 @@ call(Function, At, Args) ->
     Name = {helper, erl_anno:set_text(str(["'~", atom_to_list(Function), "'"]), erl_anno:new(At)), Function},
     [Name, {group, token('(', At), lists:append(lists:join(tokens([',', space], At), Args)), token(')', At)}].
 
--spec tokens([term()], place()) -> [element()].
+-spec tokens([ks_val()], place()) -> [element()].
 tokens(Ts, At) -> [token(T, At) || T <- Ts].
 
--spec token(term(), place()) -> element().
+-spec token(ks_val(), place()) -> element().
 token(space, _) -> space();
 token({var, N}, At) -> {var, erl_anno:set_text(atom_to_list(N), erl_anno:new(At)), N};
 token({K, V}, At) -> {K, erl_anno:set_text(case K of char -> io_lib:write_char(V); _ -> str(io_lib:write(V)) end, erl_anno:new(At)), V};
@@ -4875,7 +4881,7 @@ names_of_beam(M) ->
         {type, _, 'fun', [{type, _, product, Ps}, _]} <- [case C of {type, _, bounded_fun, [Fun, _]} -> Fun; _ -> C end]],
     {joined(maps:from_list(Specs), #{{F, N} => Ps || {kylix_args, L} <- As, {F, N, Ps} <- L}), M:module_info(exports)}.
 
--spec named_calls([element()], Before :: term(), {names(), code | define}) -> [element()].
+-spec named_calls([element()], Before :: atom() | none, {names(), code | define}) -> [element()].
 named_calls([{'?', _} = Q, {var, _, 'MODULE'} = A, {':', _} = C, {atom, _, F} = B, {group, {'(', _}, _, _} = G | T], _, In) ->
     named_call(names_in(self), [Q, A, C], F, B, G, In) ++ named_calls(T, group, In);
 named_calls([{atom, _, M} = A, {':', _} = C, {atom, _, F} = B, {group, {'(', _}, Args, _} = G | T], Before, In) when Before !== 'fun', Before !== '.', Before !== '?' ->
@@ -5100,7 +5106,7 @@ check_signature(Params, At0) ->
     end || {I, {A, V}} <- lists:enumerate(Params), V !== none],
     [].
 
--spec constant_of([element()]) -> {ok, term()} | none.
+-spec constant_of([element()]) -> {ok, ks_val()} | none.
 constant_of(Es) ->
     maybe
         {ok, Tokens, _} ?= erl_scan:string(str([text_of(Es), "."])),
@@ -6728,7 +6734,7 @@ emit_map_compose(Entries, S) ->
             {Merged, S1}
     end.
 
--spec group_assoc_chunks([term()], [term()]) -> [term()].
+-spec group_assoc_chunks([ks_val()], [ks_val()]) -> [ks_val()].
 group_assoc_chunks([], Acc) -> lists:reverse(Acc);
 group_assoc_chunks([{assoc, A} | T], [{assoc_group, As} | Acc]) ->
     group_assoc_chunks(T, [{assoc_group, As ++ [A]} | Acc]);
@@ -6737,7 +6743,7 @@ group_assoc_chunks([{assoc, A} | T], Acc) ->
 group_assoc_chunks([Other | T], Acc) ->
     group_assoc_chunks(T, [Other | Acc]).
 
--spec lower_compose_chunk(term(), state()) -> {code(), state()}.
+-spec lower_compose_chunk(ks_val(), state()) -> {code(), state()}.
 lower_compose_chunk({assoc_group, Items}, S) ->
     {Parts, S1} = lists:mapfoldl(fun inside/2, S, Items),
     {["#{", lists:join(",", Parts), "}"], S1};
@@ -7065,7 +7071,7 @@ lazy_query(At, QEs, S) ->
         _ -> fail(At, "lazy from needs Pattern in Source", [])
     end.
 
--spec pair_lazy_sources([{atom(), place(), [element()]}], place()) -> [term()].
+-spec pair_lazy_sources([{atom(), place(), [element()]}], place()) -> [ks_val()].
 pair_lazy_sources([], _) -> [];
 pair_lazy_sources([{from, At, PatEs}, {in, _, SrcEs} | Rest], TopAt) ->
     case commas(SrcEs, []) of
@@ -7078,7 +7084,7 @@ pair_lazy_sources([{from, At, _} | _], _) ->
 pair_lazy_sources([Other | Rest], TopAt) ->
     [Other | pair_lazy_sources(Rest, TopAt)].
 
--spec pair_lazy_comma_in([[element()]], [{atom(), place(), [element()]}], place(), place()) -> [term()].
+-spec pair_lazy_comma_in([[element()]], [{atom(), place(), [element()]}], place(), place()) -> [ks_val()].
 pair_lazy_comma_in([PatEs], [{in, At, SrcEs} | Rest], _, TopAt) ->
     pair_lazy_sources([{from, At, PatEs}, {in, At, SrcEs} | Rest], TopAt);
 pair_lazy_comma_in([PatEs | More], [{in, At, SrcEs} | Rest], _, TopAt) ->
@@ -7108,7 +7114,7 @@ add_lazy_nested(PEs, SEs, CurPat, AccSteps, S) ->
     Step = ["{expand, fun(", CurPat, " = ", OuterV, ") -> [{", OuterV, ", ", PCode, "} || ", PCode, " <- ", SCode, "] end}"],
     {[Step | AccSteps], NewPat, S3}.
 
--spec lazy_clause(term(), code(), [code()], state()) -> {[code()], code(), state()}.
+-spec lazy_clause(ks_val(), code(), [code()], state()) -> {[code()], code(), state()}.
 lazy_clause({lazy_src, _, PEs, SEs}, CurPat, AccSteps, S) ->
     add_lazy_nested(PEs, SEs, CurPat, AccSteps, S);
 lazy_clause({where, _, Es}, CurPat, AccSteps, S) ->
@@ -7719,13 +7725,13 @@ once_each(Fields) ->
     end || F <- Fields],
     [fail(At, "~ts is here twice: write its changes only once, and together", [Label]) || {true, At, Id, Label} <- Keys, length([1 || {_, _, Id1, _} <- Keys, Id1 =:= Id]) > 1].
 
--spec key_id(element()) -> term().
+-spec key_id(element()) -> ks_val().
 key_id({atom, _, A}) -> {atom, A};
 key_id({string, _, S}) -> {binary, unicode:characters_to_binary(S)};
 key_id({Word, _}) -> erl_scan:reserved_word(Word) ? {atom, Word} : {other, Word};
 key_id(E) -> {other, text_of([E])}.
 
--spec field_key_id([element()]) -> term().
+-spec field_key_id([element()]) -> ks_val().
 field_key_id(Ks) ->
     case single_static_key(Ks) of
         {ok, Id, _, _, _} -> Id;
@@ -7950,7 +7956,7 @@ pattern_field(Es) ->
         _ -> none
     end.
 
--spec pattern_key_path([element()]) -> none | {path, [{term(), code(), erlang:string(), place()}]} | {error, place(), erlang:string()}.
+-spec pattern_key_path([element()]) -> none | {path, [{ks_val(), code(), erlang:string(), place()}]} | {error, place(), erlang:string()}.
 pattern_key_path(Key) ->
     case strip(Key) of
         [{D, _} = Dot | _] when D === '.'; D === dot -> {error, place(Dot), "invalid map pattern path"};
@@ -7960,7 +7966,7 @@ pattern_key_path(Key) ->
         _ -> none
     end.
 
--spec parse_pattern_path([element()], element(), [{term(), code(), erlang:string(), place()}]) -> none | {path, [{term(), code(), erlang:string(), place()}]} | {error, place(), erlang:string()}.
+-spec parse_pattern_path([element()], element(), [{ks_val(), code(), erlang:string(), place()}]) -> none | {path, [{ks_val(), code(), erlang:string(), place()}]} | {error, place(), erlang:string()}.
 parse_pattern_path([], D, _) -> {error, place(D), "invalid map pattern path"};
 parse_pattern_path([Seg | Rest], D, Acc) ->
     case key(Seg) of
@@ -7976,7 +7982,7 @@ parse_pattern_path([Seg | Rest], D, Acc) ->
             end
     end.
 
--spec single_static_key([element()]) -> none | {ok, term(), code(), erlang:string(), place()}.
+-spec single_static_key([element()]) -> none | {ok, ks_val(), code(), erlang:string(), place()}.
 single_static_key([{atom, _, A} = K]) -> {ok, {atom, A}, text(K), text(K), place(K)};
 single_static_key([{string, _, Str} = K]) -> {ok, {binary, unicode:characters_to_binary(Str)}, utf8_string_one(K), text(K), place(K)};
 single_static_key([{sigil_prefix, _, P} = A, {string, _, Str} = B, {sigil_suffix, _, []} = C]) when P === b; P === 'B' ->
@@ -8006,11 +8012,11 @@ map_pattern({group, Open, Inside, Close}, S) ->
     Pad = OrigLines > EmittedLines ? lists:duplicate(OrigLines - EmittedLines, $\n) : "",
     {["#", text(Open), Body, TrailCode, Pad, text(Close)], S1}.
 
--spec insert_map_fields([[element()]], [term()]) -> [term()].
+-spec insert_map_fields([[element()]], [ks_val()]) -> [ks_val()].
 insert_map_fields(Fields, Entries) ->
     lists:reverse(insert_map_fields_rev(Fields, lists:reverse(Entries))).
 
--spec insert_map_fields_rev([[element()]], [term()]) -> [term()].
+-spec insert_map_fields_rev([[element()]], [ks_val()]) -> [ks_val()].
 insert_map_fields_rev([], Entries) -> Entries;
 insert_map_fields_rev([F | T], Entries) ->
     {Space, Rest} = lists:splitwith(fun is_space/1, F),
@@ -8029,7 +8035,7 @@ insert_map_fields_rev([F | T], Entries) ->
     end,
     insert_map_fields_rev(T, Entries1).
 
--spec insert_path_rev([{term(), code(), erlang:string(), place()}], [element()], [element()], [term()]) -> [term()].
+-spec insert_path_rev([{ks_val(), code(), erlang:string(), place()}], [element()], [element()], [ks_val()]) -> [ks_val()].
 insert_path_rev([{Id, Code, Label, At} | Rest], Space, Val, Entries) ->
     Update = fun(Node) ->
         case Rest of
@@ -8052,12 +8058,12 @@ insert_path_rev([{Id, Code, Label, At} | Rest], Space, Val, Entries) ->
             [{key_node, Id, Code, Update(Node0)} | Entries]
     end.
 
--spec find_key_entry(term(), [term()]) -> boolean().
+-spec find_key_entry(ks_val(), [ks_val()]) -> boolean().
 find_key_entry(Id, [{key_node, Id1, _, _} | _]) when Id =:= Id1 -> true;
 find_key_entry(Id, [_ | T]) -> find_key_entry(Id, T);
 find_key_entry(_, []) -> false.
 
--spec replace_key_entry(term(), fun((map()) -> map()), [term()]) -> [term()].
+-spec replace_key_entry(ks_val(), fun((map()) -> map()), [ks_val()]) -> [ks_val()].
 replace_key_entry(Id, Fun, [{key_node, Id1, Code, Node} | T]) when Id =:= Id1 -> [{key_node, Id1, Code, Fun(Node)} | T];
 replace_key_entry(Id, Fun, [H | T]) -> [H | replace_key_entry(Id, Fun, T)].
 
@@ -8088,12 +8094,12 @@ split_matches(Es, Acc) ->
         {L, []} -> lists:reverse([L | Acc])
     end.
 
--spec emit_map_entries([term()], state()) -> {code(), state()}.
+-spec emit_map_entries([ks_val()], state()) -> {code(), state()}.
 emit_map_entries(Entries, S) ->
     {Parts, S1} = lists:mapfoldl(fun emit_map_entry/2, S, Entries),
     {lists:join(",", Parts), S1}.
 
--spec emit_map_entry(term(), state()) -> {code(), state()}.
+-spec emit_map_entry(ks_val(), state()) -> {code(), state()}.
 emit_map_entry({raw_entry, F}, S) -> walk(F, S);
 emit_map_entry({key_node, _, Code, #{label := Label, at := At, space := Space, has_map := HasMap, aliases := Aliases, children := Children}}, S) ->
     MustBeMap = HasMap orelse Children !== [],
@@ -8121,13 +8127,13 @@ validate_aliases(Label, At, MustBeMap, Aliases) ->
     end,
     check_alias_pairs(Label, At, Classified).
 
--spec check_alias_pairs(erlang:string(), place(), [{term(), [element()]}]) -> ok.
+-spec check_alias_pairs(erlang:string(), place(), [{ks_val(), [element()]}]) -> ok.
 check_alias_pairs(_, _, []) -> ok;
 check_alias_pairs(Label, At, [{C1, P1} | Rest]) ->
     [patterns_compatible(C1, C2) orelse fail(At, "conflicting patterns for ~ts: ~ts and ~ts", [Label, text_of(P1), text_of(P2)]) || {C2, P2} <- Rest],
     check_alias_pairs(Label, At, Rest).
 
--spec pat_class([element()]) -> any | {lit, term()} | {ctor, tuple | list | binary}.
+-spec pat_class([element()]) -> any | {lit, ks_val()} | {ctor, tuple | list | binary}.
 pat_class([{group, {'(', _}, Inner, _}]) -> pat_class(strip(Inner));
 pat_class([{var, _, _}]) -> any;
 pat_class([{'?', _} | _]) -> any;
@@ -8156,7 +8162,7 @@ pat_class([{group, {'<<', _}, Inner, _}]) ->
     end;
 pat_class(_) -> any.
 
--spec patterns_compatible(term(), term()) -> boolean().
+-spec patterns_compatible(ks_val(), ks_val()) -> boolean().
 patterns_compatible(any, _) -> true;
 patterns_compatible(_, any) -> true;
 patterns_compatible({lit, V1}, {lit, V2}) -> V1 =:= V2;
@@ -8321,7 +8327,7 @@ receiver_types(_) -> none.
 %% of them may do more than compute. With begin, a filter that fails is an error.
 %% -------------------------------------------------------------------
 
--spec each(atom(), Kind :: term(), Value :: code(), [element()], state()) -> none | {chain(), state()}.
+-spec each(atom(), Kind :: ks_val(), Value :: code(), [element()], state()) -> none | {chain(), state()}.
 each(F, Kind, Value, Args, S) when F === map; F === filter ->
     {Before, T} = lists:splitwith(fun is_space/1, Args),
     Ours = is_own(F, 2, S),
@@ -8345,7 +8351,7 @@ each(F, Kind, Value, Args, S) when F === map; F === filter ->
 each(_, _, _, _, _) -> none.
 
 %% With a function written there, .then() and .tap() only call it; and a chain is a list, whose size the compiler counts.
--spec straight(atom(), Kind :: term(), Value :: code(), [element()], place(), static_type(), state()) -> {code(), state()}.
+-spec straight(atom(), Kind :: ks_val(), Value :: code(), [element()], place(), static_type(), state()) -> {code(), state()}.
 straight(F, Kind, Value, Args, At, RecT, S) ->
     N = count(Args),
     IsHere = N === 1 andalso F in [then, tap] andalso is_function_here(Args) andalso lines(Value) === 0,
@@ -8380,7 +8386,7 @@ is_function_here(Es) ->
 
 %% The chain with a variable that has the value for this body: the one that is there, or another. If the two may not be
 %% one loop, a new chain from this value.
--spec next(Kind :: term(), Value :: code(), atom(), [element()], state()) -> {Parts :: code(), atom(), Used :: [atom()], Effects :: boolean(), state()}.
+-spec next(Kind :: ks_val(), Value :: code(), atom(), [element()], state()) -> {Parts :: code(), atom(), Used :: [atom()], Effects :: boolean(), state()}.
 next(Kind, Value, X, Body, S) ->
     Pure = is_pure(Body, S),
     New = {[atom_to_list(X), " <- ", Value], X, [X], not Pure, S},
@@ -8499,7 +8505,7 @@ type_helpers(Form, File) ->
         _ -> []
     end.
 
--spec type_helper(term(), file:filename(), place()) -> helper().
+-spec type_helper(module() | ks_val(), file:filename(), place()) -> helper().
 type_helper(M, Dir, At) ->
     is_atom(M) orelse fail(At, "-use_helper takes names of modules: ~tp", [M]),
     Sources = [F || E <- [".ks", ".erl"], F <- [filename:join(Dir, str([atom_to_list(M), E]))], filelib:is_regular(F)],
@@ -9481,7 +9487,7 @@ align([], Code, S) -> {Code, S};
 align([Side | Width], Code, S) -> {["'~a'(", Code, ", ", case Side of $< -> "trailing"; $> -> "leading" end, ", ", Width, ")"], use(a, S)}.
 
 %% The functions go inside the module: what is made needs nothing of Kylix. ~f is used by others.
--spec helpers([term()]) -> code().
+-spec helpers([helper_key()]) -> code().
 helpers(Used) ->
     Others = [drop, subset, chunk, group, best, any, to_integer],
     Templates = [str(Body) || {method_template, Body} <- Used],
@@ -9494,7 +9500,7 @@ helpers(Used) ->
         All -> [quiet(All), All]
     end.
 
--spec prop_setter_function({type | record, atom()}, atom() | binary()) -> {code(), Needs :: [term()]}.
+-spec prop_setter_function(prop_owner(), prop_key()) -> {code(), Needs :: [helper_key()]}.
 prop_setter_function(Owner, Key) ->
     #{field_type := FT, setter_fun := SF, setter_raw_fun := SRF} = prop_of(self, Owner, Key),
     FieldShape = shape(FT, {self, #{}}),
@@ -9521,7 +9527,7 @@ base_without_where({named, _, _, _} = T) ->
     end;
 base_without_where(T) -> T.
 
--spec is_type_function(term()) -> boolean().
+-spec is_type_function(helper_key()) -> boolean().
 is_type_function({K, _}) -> K in [is, type, as, to];
 is_type_function({prop_setter, _, _}) -> true;
 is_type_function(_) -> false.
@@ -9534,7 +9540,7 @@ quiet(Text) ->
     ["-dialyzer({nowarn_function, [", lists:join(", ", Heads), "]}).\n"].
 
 
--spec helper(term()) -> code().
+-spec helper(helper_key()) -> code().
 helper({method, F, N, Ours}) -> method_function(F, N, Ours);
 helper({hidden, F, N, M, {L, _}}) ->
     io_lib:format("-warning(\"line ~w: .~ts() calls ~ts/~w of this module, and not the one of ~ts\").\n", [L, atom(F), atom(F), N + 1, M]);

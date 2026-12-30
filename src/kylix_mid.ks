@@ -20,7 +20,12 @@
 %% A variable of the program is a number, that no other variable of the function has.
 -type var_id() :: non_neg_integer().
 
--type ir() :: {lit, term()} | {var, var_id()} | {tuple, [ir()]} | {cons, ir(), ir()} | {bin_build, line(), [segment()]}
+-type compile_opt() :: atom() | {atom(), atom() | integer() | boolean() | binary() | charlist() | [atom() | tuple()] | tuple()}.
+-type literal_val() :: atom() | number() | bitstring() | [literal_val()] | tuple() | #{literal_val() => literal_val()}.
+-type error_reason() :: atom() | binary() | charlist() | tuple().
+-type erl_type() :: erl_types:erl_type().
+
+-type ir() :: {lit, literal_val()} | {var, var_id()} | {tuple, [ir()]} | {cons, ir(), ir()} | {bin_build, line(), [segment()]}
     | {map_new, line(), [{assoc | exact, ir(), ir()}]} | {map_put, line(), ir(), [{assoc | exact, ir(), ir()}]}
     | {rec_new, line(), record_id(), [{atom(), ir()}]} | {rec_upd, line(), ir(), record_id(), [{atom(), ir()}]} | {rec_get, line(), ir(), record_id(), atom()}
     | {trad_rec_upd, line(), atom(), Size :: pos_integer(), ir(), [{Index :: pos_integer(), ir()}]}
@@ -33,10 +38,10 @@
 %% The error when no clause matches.
 -type fail_kind() :: function_clause | case_clause | if_clause | else_clause | try_clause.
 %% p_var binds a variable, and p_bound compares with one that has a value.
--type ir_pattern() :: {p_wild} | {p_var, var_id()} | {p_bound, var_id()} | {p_lit, term()} | {p_tuple, [ir_pattern()]} | {p_cons, ir_pattern(), ir_pattern()}
+-type ir_pattern() :: {p_wild} | {p_var, var_id()} | {p_bound, var_id()} | {p_lit, literal_val()} | {p_tuple, [ir_pattern()]} | {p_cons, ir_pattern(), ir_pattern()}
     | {p_alias, ir_pattern(), ir_pattern()} | {p_map, [{Key :: ir(), ir_pattern()}]} | {p_nrec, record_id(), [{atom(), ir_pattern()}]}
     | {p_bin, [{p_bin_seg, line(), ir_pattern(), Size :: ir(), bin_spec()}]}.
--type ir_guard() :: {g_lit, term()} | {g_var, var_id()} | {g_tuple, [ir_guard()]} | {g_cons, ir_guard(), ir_guard()}
+-type ir_guard() :: {g_lit, literal_val()} | {g_var, var_id()} | {g_tuple, [ir_guard()]} | {g_cons, ir_guard(), ir_guard()}
     | {g_map, none | ir_guard(), [{assoc | exact, ir_guard(), ir_guard()}]} | {g_bin, [{g_bin_seg, line(), ir_guard(), Size :: ir_guard(), bin_spec()}]}
     | {g_bif, atom(), [ir_guard()]} | {g_andalso, ir_guard(), ir_guard()} | {g_orelse, ir_guard(), ir_guard()}
     | {g_trad_rec_get, ir_guard(), atom(), Size :: pos_integer(), Index :: pos_integer()} | {g_nrec_get, ir_guard(), record_id(), atom()}.
@@ -44,8 +49,8 @@
 -type bin_spec() :: #{type := atom(), unit := pos_integer(), endian := big | little | native, signed := signed | unsigned, is_str := boolean()}.
 -type record_id() :: wildcard | {local, atom()} | {remote, module(), atom()}.
 -type ir_function() :: #{name := atom(), arity := arity(), line := line(), params := [var_id()], body := ir(), file => file:filename()}.
--type ir_module() :: #{module := module(), file := file:filename(), exports := [fa()], attrs := [{atom(), term()}],
-    native_records := [{atom(), Exported :: boolean(), [{atom(), Default :: term()}]}], on_load := undefined | fa(), nifs := [fa()], inlined := [fa()],
+-type ir_module() :: #{module := module(), file := file:filename(), exports := [fa()], attrs := [{atom(), literal_val()}],
+    native_records := [{atom(), Exported :: boolean(), [{atom(), Default :: literal_val()}]}], on_load := undefined | fa(), nifs := [fa()], inlined := [fa()],
     functions := [ir_function()]}.
 
 %% The names in scope. {outer, Name} is a variable from outside with the name of a new one: see shadow/2.
@@ -65,7 +70,7 @@
 %% In the checks of types and of slow constructions, the program is as the OTP gives it (erl_parse).
 -type form() :: tuple().
 %% One of erl_types, or none when there is no value.
--type t() :: none | term().
+-type t() :: none | erl_type().
 -type types() :: #{Variable :: atom() => t()}.
 %% The function whose result the expression is, with what its specification says.
 -type tail() :: none | {fa(), t()}.
@@ -74,15 +79,15 @@
 -type context() :: #{module := module(), vars := #{atom() => {form, form()} | {type, t()}}, depth := integer()}.
 -type info() :: #{types := map(), records := map(), refined := map(), specs := map(), exports := all | [fa()]}.
 %% Where a value is wrong, the type as it was written, and what is there.
--type refuted() :: none | {Path :: [term()], Type :: iodata(), t()}.
+-type refuted() :: none | {Path :: [literal_val()], Type :: iodata(), t()}.
 %% What was evaluated before an expression, the last one first.
--type seen() :: [term()].
+-type seen() :: [form() | tuple() | [[form()]]].
 
 %% ===================================================================
 %% Public API
 %% ===================================================================
 
--spec lower(kylix_front:module_ast(), Opts :: [term()]) -> {ok, ir_module()} | {error, Reason :: term()}.
+-spec lower(kylix_front:module_ast(), Opts :: [compile_opt()]) -> {ok, ir_module()} | {error, Reason :: error_reason()}.
 lower(ModAST, Opts) ->
     Mod = ModAST.module,
     case Mod of
@@ -95,7 +100,7 @@ lower(ModAST, Opts) ->
             end
     end.
 
--spec lower_module(kylix_front:module_ast(), Opts :: [term()]) -> {ok, ir_module()}.
+-spec lower_module(kylix_front:module_ast(), Opts :: [compile_opt()]) -> {ok, ir_module()}.
 lower_module(ModAST, Opts) ->
     Mod = ModAST.module,
     File = ModAST.file,
@@ -155,11 +160,11 @@ lower_module(ModAST, Opts) ->
         functions => AllFns
     }}.
 
--spec eval_rec_def(none | expr()) -> term().
+-spec eval_rec_def(none | expr()) -> literal_val().
 eval_rec_def(none) -> none;
 eval_rec_def(AST) -> eval_const(AST).
 
--spec eval_const(expr()) -> term().
+-spec eval_const(expr()) -> literal_val().
 eval_const({atom, _, A}) -> A;
 eval_const({int, _, N}) -> N;
 eval_const({float, _, F}) -> F;
@@ -200,7 +205,7 @@ build_import_map(Imports) ->
         FAs.fold(Acc, (FA, M) -> M#{FA => Mod})
     end, #{}, Imports).
 
--spec collect_no_auto_import(Opts :: [term()]) -> no_auto().
+-spec collect_no_auto_import(Opts :: [compile_opt()]) -> no_auto().
 collect_no_auto_import(Opts) ->
     lists:foldl(fun
         (no_auto_import, _) -> all;
@@ -256,7 +261,7 @@ without_funs1(T, Used) when is_tuple(T) -> list_to_tuple(without_funs1(tuple_to_
 without_funs1(E, _) -> E.
 
 %% The variables that some code uses.
--spec used_ids(term(), #{var_id() => []}) -> #{var_id() => []}.
+-spec used_ids(ir() | [ir()] | tuple(), #{var_id() => []}) -> #{var_id() => []}.
 used_ids({make_fun, _, _, _, Ids}, Acc) -> Ids.fold(Acc, (Id, A) -> A#{Id => []});
 used_ids({Op, _}, Acc) when Op === lit; Op === p_lit; Op === g_lit; Op === p_var -> Acc;
 used_ids({_, Id}, Acc) when is_integer(Id) -> Acc#{Id => []};
@@ -758,7 +763,7 @@ guard_operation(Op, Args) ->
     end.
 
 %% -1 or 60 * 1000. What fails does it when the program runs, and a number that takes much space is not kept.
--spec computed(atom(), [term()]) -> {ok, number()} | false.
+-spec computed(atom(), [literal_val()]) -> {ok, number()} | false.
 computed(Op, [A]) when Op in ['-', '+'], is_number(A) -> {ok, erlang:Op(A)};
 computed('bnot', [A]) when is_integer(A) -> {ok, bnot A};
 computed(Op, [A, B]) when Op in ['+', '-', '*'], is_integer(A), is_integer(B) -> small(erlang:Op(A, B));
@@ -816,7 +821,7 @@ lower_bin_elems([{bin_elem, L, Val, Size, Types} | Rest], Env0, St0) ->
     {Rest1, Env3, St3} = lower_bin_elems(Rest, Env2, St2),
     {[{bin_seg, L, ValIR, SizeIR, Spec} | Rest1], Env3, St3}.
 
--spec normalize_bin_spec(Types :: default | [term()], expr()) -> {bin_spec(), DefaultSize :: ir()}.
+-spec normalize_bin_spec(Types :: default | [atom() | {unit, pos_integer()}], expr()) -> {bin_spec(), DefaultSize :: ir()}.
 normalize_bin_spec(default, {str, _, _}) ->
     {#{type => integer, unit => 1, endian => big, signed => unsigned, is_str => true}, {lit, 8}};
 normalize_bin_spec(default, _) ->
@@ -1075,7 +1080,7 @@ lower_lambda(L, SelfName, Clauses, Env0, St0) ->
     {{make_fun, L, LiftName, Arity, FreeVarIds}, Env0, St7}.
 
 %% Whether a variable may be used in some code.
--spec uses(var_id(), term()) -> boolean().
+-spec uses(var_id(), ir() | [ir()] | [ir_clause()] | tuple()) -> boolean().
 uses(Id, {make_fun, _, _, _, Ids}) -> Id in Ids;
 uses(Id, {_, Id}) -> true;
 uses(Id, [H | T]) -> uses(Id, H) orelse uses(Id, T);
@@ -2147,7 +2152,7 @@ is_erlang_auto_bif(_, _) -> false.
     is_port => port, is_reference => reference, is_tuple => tuple}).
 
 %% [{File, [{Location, Module, Description}]}], as erl_lint does. Those of slow constructions are {slow, What, Where}.
--spec type_warnings([form()], Opts :: [term()]) -> [{file:filename(), [{erl_anno:location(), module(), term()}]}].
+-spec type_warnings([form()], Opts :: [compile_opt()]) -> [{file:filename(), [{erl_anno:location(), module(), error_reason()}]}].
 type_warnings(Forms, Opts) ->
     AllOpts = Opts ++ lists:flatten([O || {attribute, _, compile, O} <- Forms]),
     Types = nowarn_types not in AllOpts andalso code:ensure_loaded(erl_types) === {module, erl_types},
@@ -2165,11 +2170,11 @@ type_warnings(Forms, Opts) ->
             end
     end.
 
--spec path_text(term()) -> iodata().
+-spec path_text(literal_val()) -> iodata().
 path_text(an_element) -> [$", "an element", $"];
 path_text(P) -> io_lib:format("~0tp", [P]).
 
--spec format_error(term()) -> iolist().
+-spec format_error(error_reason()) -> iolist().
 format_error({argument, F, N, Expected, Got}) ->
     io_lib:format("argument ~w of ~ts expects ~ts, but it is ~ts", [N, call_text(F), type_text(Expected), type_text(Got)]);
 format_error({arguments, F, Got}) ->
@@ -2219,7 +2224,7 @@ type_text(T) ->
     Text = unicode:characters_to_list(string:replace(erl_types:t_to_string(T), "\n", "", all)),
     string:length(Text) > 200 ? unicode:characters_to_list([string:slice(Text, 0, 197), "..."]) : Text.
 
--spec check_module([form()], Types :: boolean(), Slow :: boolean(), Missing :: boolean()) -> [{file:filename(), [{erl_anno:location(), module(), term()}]}].
+-spec check_module([form()], Types :: boolean(), Slow :: boolean(), Missing :: boolean()) -> [{file:filename(), [{erl_anno:location(), module(), error_reason()}]}].
 check_module(Forms, Types, Slow, Missing) ->
     {attribute, _, module, Mod} = lists:keyfind(module, 3, Forms),
     Functions = #{{F, A} => {L, Cs} || {function, L, F, A, Cs} <- Forms},
@@ -2246,17 +2251,17 @@ check_module(Forms, Types, Slow, Missing) ->
     [{File, [W || {F, W} <- Ws, F === File]} || File <- lists:usort([F || {F, _} <- Ws])].
 
 %% The functions about which the module asks function_exported/3: it knows that they may not exist.
--spec asked(term(), [mfa()]) -> [mfa()].
+-spec asked(form() | [form()] | tuple(), [mfa()]) -> [mfa()].
 asked({call, _, {remote, _, {atom, _, erlang}, {atom, _, function_exported}}, [{atom, _, M}, {atom, _, F}, {integer, _, A}]}, Acc) ->
     [{M, F, A} | Acc];
 asked([H | T], Acc) -> asked(T, asked(H, Acc));
 asked(T, Acc) when is_tuple(T) -> asked(tuple_to_list(T), Acc);
 asked(_, Acc) -> Acc.
 
--spec warn(erl_anno:anno(), term()) -> t().
+-spec warn(erl_anno:anno(), error_reason()) -> t().
 warn(Anno, What) -> report(Anno, What), ?ANY.
 
--spec report(erl_anno:anno(), term()) -> term().
+-spec report(erl_anno:anno(), error_reason()) -> ok | [tuple()].
 report(Anno, What) ->
     case erl_anno:generated(Anno) orelse get(types_silent) === true of
         true -> ok;
@@ -2324,7 +2329,7 @@ check_clauses(Clauses, Types, Env, Tail, Source) ->
 
 %% With warn_missing_clauses: the forms of the value that no clause takes, when there are clauses for others. One clause
 %% alone is an assertion. Not by default: in Erlang it is usual to let a case that nobody expects end the process.
--spec missing(form(), [form()], [t()], types()) -> term().
+-spec missing(form(), [form()], [t()], types()) -> ok | boolean() | [ok].
 missing(E, [_, _ | _] = Clauses, Types, Env) ->
     Before = put(types_silent, true),
     Left = [{N, V} || get(types_missing), {N, T} <- lists:enumerate(Types), V <- variants(T),
@@ -2361,7 +2366,7 @@ check_if([{clause, _, [], Guards, Body} | Cs], Env, Tail) ->
     Others = case Guards of [[Test]] -> guard(Test, Env, false); _ -> Env end,
     [First | case Others of none -> []; _ -> check_if(Cs, Others, Tail) end].
 
--spec warn_pattern([form()], [t()], types()) -> term().
+-spec warn_pattern([form()], [t()], types()) -> [ok] | ok | t().
 warn_pattern(Pats, Types, Env) ->
     case [{P, T} || {P, T} <- Pats.zip(Types), bind(P, T, Env) === none] of
         [{P, T} | _] -> warn(element(2, P), {pattern, T});
@@ -2640,7 +2645,7 @@ check_expr(E, Env, Tail) ->
 anno({op, _, _, A, _}) -> anno(A);
 anno(E) -> element(2, E).
 
--spec check_maybe([form()], types()) -> term().
+-spec check_maybe([form()], types()) -> types() | t() | ok.
 check_maybe([], _) -> ok;
 check_maybe([{maybe_match, _, P, E} | Es], Env) ->
     {T, Env1} = check_expr(E, Env, none),
@@ -2802,7 +2807,7 @@ map_fields(Fields, T0, Env0) ->
     end, {T0, Env0}, Fields).
 
 %% The values that a record has when nobody gives others.
--spec check_defaults(atom(), [form()]) -> term().
+-spec check_defaults(atom(), [form()]) -> [ok] | ok | {types(), types()}.
 check_defaults(Name, Fields) ->
     put(types_function, {record, Name}),
     record_values(Name, [F || {typed_record_field, {record_field, _, _, _} = F, _} <- Fields], record_fields(Name), #{}).
@@ -2840,7 +2845,7 @@ closure(Clauses, Arity, Env0) ->
     {T, _} = check_clauses(Clauses, lists:duplicate(Arity, ?ANY), Env, none, none),
     erl_types:t_fun(Arity, case T of ?NONE -> ?ANY; _ -> erl_types:t_limit(T, 4) end).
 
--spec variables(term()) -> [atom()].
+-spec variables(form() | [form()] | tuple()) -> [atom()].
 variables({var, _, V}) -> [V];
 variables(T) when is_tuple(T) -> variables(tuple_to_list(T));
 variables([H | T]) -> variables(H) ++ variables(T);
@@ -3037,7 +3042,7 @@ clause_forms({type, _, bounded_fun, [Fun, Constraints]}, M) ->
     {Args, R, C#{vars := #{V => {form, T} || {type, _, constraint, [{atom, _, is_subtype}, [{var, _, V}, T]]} <- Constraints}}};
 clause_forms({type, _, 'fun', [{type, _, product, Args}, R]}, M) -> {Args, R, #{module => M, vars => #{}, depth => 6}}.
 
--spec warn_refuted(erl_anno:anno(), term(), form(), t(), context()) -> boolean().
+-spec warn_refuted(erl_anno:anno(), error_reason(), form(), t(), context()) -> boolean().
 warn_refuted(Anno, What, Form, T, C) ->
     case refuted(Form, T, C) of none -> false; Refuted -> report(Anno, {refuted, What, Refuted}), true end.
 
@@ -3099,7 +3104,7 @@ refuted_name(M, Name, Args, T, #{depth := D} = C) ->
 erl_pp_type(T) -> string:trim(string:slice(string:replace(unicode:characters_to_list(erl_pp:attribute({attribute, 0, type, {t, T, []}})), "\n", " ", all), byte_size("-type t() :: ")), trailing, [$ , $., $\n]).
 
 %% The parts of a tuple of Size: of a record they are after its name.
--spec refuted_parts([{term(), form()}], t(), Size :: arity(), context()) -> refuted().
+-spec refuted_parts([{literal_val(), form()}], t(), Size :: arity(), context()) -> refuted().
 refuted_parts(Parts, T, Size, C) ->
     case erl_types:t_is_tuple(T) andalso erl_types:t_tuple_subtypes(T) of
         [One] ->
@@ -3108,7 +3113,7 @@ refuted_parts(Parts, T, Size, C) ->
         _ -> none
     end.
 
--spec first_refuted([{term(), form(), t()}], context()) -> refuted().
+-spec first_refuted([{literal_val(), form(), t()}], context()) -> refuted().
 first_refuted([{Key, X, T} | Parts], #{depth := D} = C) ->
     case refuted(X, T, C#{depth := D - 1}) of none -> first_refuted(Parts, C); {Path, Text, V} -> {[Key | Path], Text, V} end;
 first_refuted([], _) -> none.
@@ -3377,7 +3382,7 @@ builtin(Name, []) ->
 builtin(_, _) -> ?ANY.
 
 %% A part of a binary: what it accepts (any), or what it gives in a pattern (value).
--spec segment_type(default | [term()], any | value) -> t().
+-spec segment_type(default | [atom() | {unit, pos_integer()}], any | value) -> t().
 segment_type(Types, Use) ->
     Has = fun(Names) -> is_list(Types) andalso Names.any(N -> N in Types) end,
     case {Has([binary, bytes]), Has([bitstring, bits]), Has([float]), Has([signed])} of
@@ -3426,7 +3431,7 @@ without_methods(T) when is_tuple(T) -> list_to_tuple(without_methods(tuple_to_li
 without_methods(T) -> T.
 
 %% The loops inside the function: funs and comprehensions.
--spec slow_inside(term()) -> ok.
+-spec slow_inside(form() | [form()] | tuple()) -> ok.
 slow_inside({named_fun, _, Name, [{clause, _, Ps, _, _} | _] = Cs}) ->
     slow_loop({var, Name}, length(Ps), Cs),
     slow_inside(Cs);
@@ -3454,14 +3459,14 @@ written({string, _, _}) -> true;
 written(_) -> false.
 
 %% The accumulator is the last argument in all of the folds.
--spec slow_fold(form()) -> [term()].
+-spec slow_fold(form()) -> [ok | tuple()].
 slow_fold({clause, _, [], _, _}) -> [];
 slow_fold({clause, _, Ps, _, Body}) ->
     P = lists:last(Ps),
     [grows(P, E, Seen, true, 3) || {E, Seen} <- tails(Body, [])].
 
 %% What is repeated goes through a list that comes from outside, always the same.
--spec slow_outer([form()]) -> [term()].
+-spec slow_outer([form()]) -> [ok | tuple() | [tuple()]].
 slow_outer(Es) ->
     Inside = bound(Es, []),
     [report(L, {slow, Walk, V}) || {L, Walk, V} <- walks(Es, []), V not in Inside].
@@ -3482,7 +3487,7 @@ slow_loop(Name, Arity, Clauses) ->
         end
     end, Loops).
 
--spec slow_turn([form()], [form()], Guards :: [{[form()], term()}], seen()) -> [ok].
+-spec slow_turn([form()], [form()], Guards :: [{[form()], [[form()]]}], seen()) -> [ok].
 slow_turn(Ps, Args, Guards, Seen) ->
     Pairs = Ps.zip(Args),
     Walking = Pairs.any(({P, Arg}) -> advances(P, Arg)),
@@ -3498,7 +3503,7 @@ slow_turn(Ps, Args, Guards, Seen) ->
     end, [{Ps, [Args | Seen]} | Guards]) || Walking, 'receive' not in Seen].
 
 %% f([H | T]) -> f(T) ++ [H].
--spec slow_result(form(), {atom | var, atom()}, arity(), [form()], seen()) -> term().
+-spec slow_result(form(), {atom | var, atom()}, arity(), [form()], seen()) -> ok | boolean() | [ok].
 slow_result(E, Name, Arity, Ps, Seen) ->
     maybe
         {L, Left, Right} ?= append_of(E),
@@ -3508,7 +3513,7 @@ slow_result(E, Name, Arity, Ps, Seen) ->
         report(L, {slow, result, get(types_function)})
     end.
 
--spec calls_itself(term(), {atom | var, atom()}, arity()) -> boolean().
+-spec calls_itself(form() | [form()] | tuple(), {atom | var, atom()}, arity()) -> boolean().
 calls_itself(E, Name, Arity) ->
     self_call(E, Name, Arity) !== false orelse case E of
         [H | T] -> calls_itself(H, Name, Arity) orelse calls_itself(T, Name, Arity);
@@ -3516,12 +3521,12 @@ calls_itself(E, Name, Arity) ->
         _ -> false
     end.
 
--spec self_call(term(), {atom | var, atom()}, arity()) -> {true, [form()]} | false.
+-spec self_call(form() | tuple(), {atom | var, atom()}, arity()) -> {true, [form()]} | false.
 self_call({call, _, {Kind, _, Name}, Args}, {Kind, Name}, Arity) when length(Args) === Arity -> {true, Args};
 self_call(_, _, _) -> false.
 
 %% Each clause with the guards that were tried before it, each with its arguments.
--spec with_guards([form()], [{[form()], term()}]) -> [{clause, erl_anno:anno(), [form()], term(), [form()], [{[form()], term()}]}].
+-spec with_guards([form()], [{[form()], [[form()]]}]) -> [{clause, erl_anno:anno(), [form()], [[form()]], [form()], [{[form()], [[form()]]}]}].
 with_guards([{clause, L, Ps, Gs, Body} | Cs], Before) ->
     Tried = [G || {Ps1, _} = G <- Before, not Ps1.zip(Ps).any(({P1, P}) -> clash(P1, P))],
     [{clause, L, Ps, Gs, Body, Tried} | with_guards(Cs, [{Ps, Gs} | Before])];
@@ -3557,7 +3562,7 @@ resolve(E, _) -> E.
 
 %% Warns when the next value of an accumulator copies the one it has. Walking: the loop goes through something. Without
 %% that, what is added has to come from outside, and a binary may be the digits of a number.
--spec grows(form(), form(), seen(), Walking :: boolean(), Depth :: non_neg_integer()) -> term().
+-spec grows(form(), form(), seen(), Walking :: boolean(), Depth :: non_neg_integer()) -> ok | boolean() | [ok].
 grows(_, _, _, _, 0) -> ok;
 grows({tuple, _, Ps}, {tuple, _, Es}, Seen, Walking, Depth) when length(Ps) === length(Es) ->
     [grows(P, E, Seen, Walking, Depth) || {P, E} <- Ps.zip(Es)];
@@ -3595,14 +3600,14 @@ append_of({call, L, {remote, _, {atom, _, lists}, {atom, _, append}}, [A, B]}) -
 append_of({call, L, {remote, _, {atom, _, lists}, {atom, _, append}}, [{cons, _, A, B}]}) -> {L, A, B};
 append_of(_) -> false.
 
--spec calls(term()) -> boolean().
+-spec calls(form() | [form()] | tuple()) -> boolean().
 calls({call, _, _, _}) -> true;
 calls([H | T]) -> calls(H) orelse calls(T);
 calls(T) when is_tuple(T) -> calls(tuple_to_list(T));
 calls(_) -> false.
 
 %% The calls that go through a list held by a variable.
--spec walks(term(), [{erl_anno:anno(), length | last | nth, atom()}]) -> [{erl_anno:anno(), length | last | nth, atom()}].
+-spec walks(form() | [form()] | tuple(), [{erl_anno:anno(), length | last | nth, atom()}]) -> [{erl_anno:anno(), length | last | nth, atom()}].
 walks({call, L, F, Args} = Call, Acc) ->
     Acc1 = case {F, Args} of
         {{atom, _, length}, [{var, _, V}]} ->
@@ -3618,7 +3623,7 @@ walks(T, Acc) when is_tuple(T) -> walks(tuple_to_list(T), Acc);
 walks(_, Acc) -> Acc.
 
 %% The variables of all patterns.
--spec bound(term(), [atom()]) -> [atom()].
+-spec bound(form() | [form()] | tuple(), [atom()]) -> [atom()].
 bound({match, _, P, E}, Acc) -> bound(E, variables(P, Acc));
 bound({clause, _, Ps, Gs, Body}, Acc) -> bound([Gs, Body], variables(Ps, Acc));
 bound({G, _, P, E}, Acc) when G in [generate, b_generate, m_generate, generate_strict, b_generate_strict, m_generate_strict] -> bound(E, variables(P, Acc));
@@ -3626,7 +3631,7 @@ bound([H | T], Acc) -> bound(T, bound(H, Acc));
 bound(T, Acc) when is_tuple(T) -> bound(tuple_to_list(T), Acc);
 bound(_, Acc) -> Acc.
 
--spec variables(term(), [atom()]) -> [atom()].
+-spec variables(form() | [form()] | tuple(), [atom()]) -> [atom()].
 variables({var, _, V}, Acc) -> [V | Acc];
 variables([H | T], Acc) -> variables(T, variables(H, Acc));
 variables(T, Acc) when is_tuple(T) -> variables(tuple_to_list(T), Acc);

@@ -14,6 +14,14 @@
 
 -define(DEFAULT_TIMEOUT, 30000).
 
+-type db_error() :: atom() | {atom(), binary() | integer() | atom() | map() | list() | tuple()}.
+-type json_scalar() :: null | boolean() | number() | binary().
+-type db_result() ::
+    ok
+    | {ok, map() | [map()] | binary() | integer()}
+    | {ok, [map()], boolean()}
+    | {error, db_error()}.
+
 -spec is_available() -> boolean().
 is_available() ->
     case helper_path() of
@@ -85,7 +93,7 @@ materialize_executable(Path) ->
     end.
 
 %% Adapter entrypoint called by kylix_db.
--spec db_exec(map(), atom(), term()) -> term().
+-spec db_exec(map(), atom(), Payload) -> db_result() when Payload :: term().
 db_exec(_Conn, open_connection, #{url := Url}) ->
     case helper_path() of
         error -> {error, {helper_not_found, <<"kylix-db-helper">>}};
@@ -168,7 +176,7 @@ db_exec(_Conn, Op, _Payload) ->
 
 %% --- Port worker process (serializes requests per connection, non-blocking to other processes) ---
 
--spec rpc_call(pid(), map()) -> {ok, map()} | {error, term()}.
+-spec rpc_call(pid(), map()) -> {ok, map()} | {error, db_error()}.
 rpc_call(Pid, ReqMap) ->
     Ref = monitor(process, Pid),
     Pid ! {call, self(), Ref, ReqMap},
@@ -183,7 +191,7 @@ rpc_call(Pid, ReqMap) ->
         {error, helper_timeout}
     end.
 
--spec worker_loop(port(), term()) -> ok.
+-spec worker_loop(port(), undefined) -> ok.
 worker_loop(Port, _State) ->
     receive
         stop ->
@@ -214,11 +222,11 @@ worker_loop(Port, _State) ->
             ok
     end.
 
--spec encode_params([term()]) -> [term()].
+-spec encode_params([T]) -> [json_scalar()] when T :: term().
 encode_params(Params) ->
     [encode_param(P) || P <- Params].
 
--spec encode_param(term()) -> term().
+-spec encode_param(T) -> json_scalar() when T :: term().
 encode_param(undefined) -> null;
 encode_param(null) -> null;
 encode_param(B) when is_boolean(B) -> B;

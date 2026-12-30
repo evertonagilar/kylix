@@ -7,7 +7,8 @@
 -export([render/2, render/3, prepare/1, prepare/2, compile/2, compile/3, load/2, load/3, files/1, vars/2, format/1]).
 
 %% What a template shows: #{title => ~"Devices"}. The keys may be texts too.
--type values() :: #{atom() | binary() => term()}.
+-type value() :: binary() | charlist() | number() | boolean() | atom() | [value()] | #{atom() | binary() => value()} | tuple() | function().
+-type values() :: #{atom() | binary() => value()}.
 %% autoescape: every value is escaped for HTML. by_name: only in the templates whose name ends with .html, .htm, .xml or .svg.
 %% The others are the ones of Jinja; filters and tests of the program are #{~"money" => {Module, Function}}.
 -type options() :: #{autoescape => boolean() | by_name, trim_blocks => boolean(), lstrip_blocks => boolean(), keep_trailing_newline => boolean(),
@@ -44,6 +45,7 @@ prepare(Given, Options ?= #{}) ->
         {ok, is_map(Given) ? ((Name, Values) -> kylix_jinja_run:render(Load, Name, Values, #{})) : (Values -> kylix_jinja_run:render(Load, "", Values, #{}))}
     end.
 
+-spec value({value, V, map()}) -> V when V :: term().
 value({value, V, _}) -> V.
 
 %% A module with all the templates: render(Name, Values), or render(Name, Values, Globals) with the names that
@@ -82,6 +84,7 @@ load(Module, Files, Options ?= #{}) ->
 -spec files(file:name_all()) -> files().
 files(Dir) -> #{Name => read(filename:join(Dir, Name)) || Name <- names(unicode:characters_to_binary(Dir), "")}.
 
+-spec names(binary(), binary()) -> [binary()].
 names(Dir, Inside) ->
     Found = case file:list_dir(filename:join(Dir, Inside)) of {ok, Fs} -> Fs; {error, Why} -> error({template, 'TemplateNotFound', ~f"{{Dir}}: {{file:format_error(Why)}}"}) end,
     [Name || File <- lists:sort(Found), hd(File) !== $., Path <- [Inside === "" ? unicode:characters_to_binary(File) : <<Inside/binary, "/", (unicode:characters_to_binary(File))/binary>>],
@@ -91,6 +94,7 @@ names(Dir, Inside) ->
             _ -> []
         end].
 
+-spec read(file:name_all()) -> binary().
 read(File) -> {ok, Text} = file:read_file(File), Text.
 
 %% An error for people, with the place in the template
@@ -102,6 +106,7 @@ format(Error) -> kylix_grammar:format(Error?.file ?? "template", Error).
 codes(Files, Options) when is_map(Files) -> codes(lists:sort(maps:to_list(Files)), Options, []);
 codes(Text, Options) -> codes([{"", Text}], Options, []).
 
+-spec codes([{binary(), unicode:chardata()}], options(), [{binary(), tuple()}]) -> {ok, [{binary(), tuple()}]} | {error, error()}.
 codes([{Name, Text} | Rest], Options, Done) ->
     Escapes = case Options?.autoescape ?? (Name === "" ? false : by_name) of
         by_name -> filename:extension(Name) in [".html", ".htm", ".xhtml", ".xml", ".svg"];

@@ -123,7 +123,7 @@ known_drivers() ->
         }
     }.
 
--spec driver_info(atom() | binary()) -> {ok, feature_spec()} | {error, term()}.
+-spec driver_info(atom() | binary()) -> {ok, feature_spec()} | {error, {unknown_driver, atom(), binary()}}.
 driver_info(Name) when is_binary(Name) ->
     try binary_to_existing_atom(Name) of
         A -> driver_info(A)
@@ -173,7 +173,8 @@ redact_url(Url) when is_binary(Url) ->
     end.
 
 %% Runtime guard: rejects any connection URL whose scheme is outside the compiled driver set.
--spec check_url_allowed(binary() | charlist(), [atom()]) -> ok | {error, term()}.
+-type dep_error() :: atom() | tuple().
+-spec check_url_allowed(binary() | charlist(), [atom()]) -> ok | {error, dep_error()}.
 check_url_allowed(Url, CompiledDrivers) ->
     BinUrl = is_binary(Url) ? Url : unicode:characters_to_binary(Url),
     case parse_url_scheme(BinUrl) of
@@ -193,14 +194,14 @@ check_url_allowed(Url, CompiledDrivers) ->
 
 %% --- Static source analysis for database driver inference ---
 
--spec analyze_file(file:filename_all()) -> {ok, [finding()]} | {error, term()}.
+-spec analyze_file(file:filename_all()) -> {ok, [finding()]} | {error, dep_error()}.
 analyze_file(File) ->
     case file:read_file(File) of
         {ok, Bin} -> analyze_source(unicode:characters_to_binary(File), Bin);
         {error, Reason} -> {error, {file, File, Reason}}
     end.
 
--spec analyze_source(binary(), binary()) -> {ok, [finding()]} | {error, term()}.
+-spec analyze_source(binary(), binary()) -> {ok, [finding()]} | {error, dep_error()}.
 analyze_source(FileBin, SourceBin) when is_binary(FileBin), is_binary(SourceBin) ->
     Lines = lists:enumerate(binary:split(SourceBin, <<"\n">>, [global])),
     %% Pass 1: collect literal string constants (`Var = "scheme://..."` and `-define(NAME, "scheme://...")`)
@@ -268,7 +269,7 @@ classify_connect_arg(FileBin, Ln, Mod, Arg, Consts) ->
               kind => 'dynamic', expr => Arg}
     end.
 
--spec analyze_project([file:filename_all()], map()) -> {ok, [finding()]} | {error, term()}.
+-spec analyze_project([file:filename_all()], map()) -> {ok, [finding()]} | {error, dep_error()}.
 analyze_project(Files, _Opts) ->
     lists:foldl(fun(F, AccRes) ->
         case AccRes of
@@ -283,7 +284,7 @@ analyze_project(Files, _Opts) ->
 
 %% --- Dependency resolution (merges inferred + declared drivers, validates target & lockfile) ---
 
--spec resolve([finding()], map()) -> {ok, resolution()} | {error, term()}.
+-spec resolve([finding()], map()) -> {ok, resolution()} | {error, dep_error()}.
 resolve(Findings, Config) when is_list(Findings), is_map(Config) ->
     Target = Config?.target ?? <<"x86_64-unknown-linux-gnu">>,
     Declared0 = Config?.drivers ?? [],
@@ -430,7 +431,7 @@ cache_key(Spec) when is_map(Spec) ->
 cache_path(Key, Root) ->
     filename:join(Root, unicode:characters_to_list(Key)).
 
--spec cache_publish(cache_spec(), binary(), file:filename_all(), map()) -> {ok, binary(), file:filename_all()} | {error, term()}.
+-spec cache_publish(cache_spec(), binary(), file:filename_all(), map()) -> {ok, binary(), file:filename_all()} | {error, dep_error()}.
 cache_publish(Spec, ArtifactBytes, Root, ExtraMeta) when is_binary(ArtifactBytes) ->
     Key = cache_key(Spec),
     Dir = cache_path(Key, Root),
@@ -483,7 +484,7 @@ cache_lookup(Spec, Root) ->
 
 %% --- Deterministic lockfile ---
 
--spec write_lock(file:filename_all(), resolution()) -> ok | {error, term()}.
+-spec write_lock(file:filename_all(), resolution()) -> ok | {error, dep_error()}.
 write_lock(Path, Res) ->
     Entry = #{
         version => 1,
@@ -495,7 +496,7 @@ write_lock(Path, Res) ->
     },
     file:write_file(Path, io_lib:format("~tp.~n", [Entry])).
 
--spec read_lock(file:filename_all()) -> {ok, map()} | {error, term()}.
+-spec read_lock(file:filename_all()) -> {ok, map()} | {error, dep_error()}.
 read_lock(Path) ->
     case file:consult(Path) of
         {ok, [Map]} when is_map(Map) -> {ok, Map};
@@ -505,7 +506,7 @@ read_lock(Path) ->
 
 %% --- Diagnostics ---
 
--spec format_error(term()) -> binary().
+-spec format_error(dep_error()) -> binary().
 format_error({unresolved_driver, Code, File, Ln, Expr}) ->
     ~f"{{atom_to_binary(Code)}}: Unresolved database driver at {{File}}:{{Ln}} for dynamic expression '{{Expr}}'; declare drivers in project configuration";
 format_error({unknown_driver, Code, Name}) ->

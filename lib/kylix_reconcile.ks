@@ -20,7 +20,10 @@
 
 -export_type([key/0, server/0, options/0]).
 
--type key() :: term().
+-type key() :: binary() | atom() | integer() | tuple() | charlist() | map() | reference() | pid().
+-type ctx() :: map() | tuple() | atom() | pid() | reference() | list() | binary() | integer().
+-type reason() :: atom() | binary() | tuple() | map() | list() | integer().
+-type message() :: tuple() | atom() | binary() | map() | list() | integer() | reference() | pid().
 -type server() :: gen_server:server_ref().
 -type options() :: #{
     workers => pos_integer(),        %% keys that may have a turn at the same time (4)
@@ -28,17 +31,17 @@
     min_backoff => pos_integer(),    %% ms after the first failure, that doubles (100)
     max_backoff => pos_integer(),    %% and the most that it waits (30000)
     resync => timeout(),             %% ms between two readings of keys/1 (infinity)
-    on_error => (key, Why: term, Failures: pos_integer) -> term
+    on_error => (key, Why: reason, Failures: pos_integer) -> ok | atom | binary | integer | tuple | map | list
 }.
 
--callback init(Args :: term()) -> {ok, Ctx :: term()} | {stop, Why :: term()}.
--callback keys(Ctx :: term()) -> [key()].
--callback event(Message :: term(), Ctx :: term()) -> [key()].
--callback reconcile(key(), Ctx :: term()) -> ok | {again, non_neg_integer()} | {error, term()}.
+-callback init(Args :: ctx()) -> {ok, Ctx :: ctx()} | {stop, Why :: reason()}.
+-callback keys(Ctx :: ctx()) -> [key()].
+-callback event(Message :: message(), Ctx :: ctx()) -> [key()].
+-callback reconcile(key(), Ctx :: ctx()) -> ok | {again, non_neg_integer()} | {error, reason()}.
 
 -record state {
     module: module,
-    ctx: term,
+    ctx: ctx,
     options: map,
     queue: queue:queue(key()) = queue:new(),
     queued: #{key() => true} = #{},
@@ -53,11 +56,11 @@
 
 %% --- What the others call ---
 
--spec start_link(module(), term(), options()) -> gen_server:start_ret().
+-spec start_link(module(), Args, options()) -> gen_server:start_ret() when Args :: term().
 start_link(Module, Args, Options) ->
     gen_server:start_link(?MODULE, {Module, Args, Options}, []).
 
--spec start_link(gen_server:server_name(), module(), term(), options()) -> gen_server:start_ret().
+-spec start_link(gen_server:server_name(), module(), Args, options()) -> gen_server:start_ret() when Args :: term().
 start_link(Name, Module, Args, Options) ->
     gen_server:start_link(Name, ?MODULE, {Module, Args, Options}, []).
 
@@ -81,6 +84,7 @@ info(Server) -> gen_server:call(Server, info).
 
 %% --- The server ---
 
+-spec init({module(), ctx(), options()}) -> {ok, #state{}} | {stop, reason()}.
 init({Module, Args, Options0}) ->
     Options = maps:merge(#{workers => 4, delay => 10, min_backoff => 100, max_backoff => 30000,
                            resync => infinity, on_error => fun log/3}, Options0),
@@ -89,6 +93,8 @@ init({Module, Args, Options0}) ->
         {stop, Why} -> {stop, Why}
     end.
 
+-spec handle_call(settle | info, gen_server:from(), #state{}) ->
+    {noreply, #state{}} | {reply, #{queued | running | failing | sleeping | turns => non_neg_integer()}, #state{}}.
 handle_call(settle, From, #state{waiting = Waiting} = S) ->
     {noreply, settled(run(S#state{waiting = [From | Waiting]}))};
 handle_call(info, _From, S) ->
@@ -96,9 +102,11 @@ handle_call(info, _From, S) ->
               failing => map_size(S#state.failures), sleeping => map_size(S#state.timers),
               turns => S#state.turns}, S}.
 
+-spec handle_cast({add, key()} | resync, #state{}) -> {noreply, #state{}}.
 handle_cast({add, Key}, S) -> {noreply, soon(enqueue(Key, S))};
 handle_cast(resync, S) -> {noreply, all(S)}.
 
+-spec handle_info(message(), #state{}) -> {noreply, #state{}}.
 handle_info({'$kylix_reconcile', run}, S) ->
     {noreply, settled(run(S#state{wake = undefined}))};
 handle_info({'$kylix_reconcile', resync}, S) ->
@@ -115,23 +123,27 @@ handle_info({'DOWN', Mon, process, _, Why} = Message, #state{running = Running} 
     end;
 handle_info(Message, S) -> {noreply, event(Message, S)}.
 
+-spec event(message(), #state{}) -> #state{}.
 event(Message, #state{module = Module, ctx = Ctx} = S) ->
     case Module:event(Message, Ctx) of
         [] -> S;
         Keys -> soon(lists:foldl(fun enqueue/2, S, Keys))
     end.
 
+-spec next_resync(#state{}) -> #state{}.
 next_resync(#state{options = #{resync := infinity}} = S) -> S;
 next_resync(#state{options = #{resync := Every}} = S) ->
     _ = erlang:send_after(Every, self(), {'$kylix_reconcile', resync}),
     S.
 
+-spec all(#state{}) -> #state{}.
 all(#state{module = Module, ctx = Ctx} = S) ->
     soon(lists:foldl(fun enqueue/2, S, Module:keys(Ctx))).
 
 %% --- The queue ---
 
 %% A key that has a turn now gets another one after it, because what it read may be old.
+-spec enqueue(key(), #state{}) -> #state{}.
 enqueue(Key, #state{queued = Queued, busy = Busy} = S0) ->
     S = no_timer(Key, S0),
     case {Busy, Queued} of
@@ -141,10 +153,12 @@ enqueue(Key, #state{queued = Queued, busy = Busy} = S0) ->
     end.
 
 %% Events come in groups: the turns start a little later, once for all of them.
+-spec soon(#state{}) -> #state{}.
 soon(#state{wake = undefined, queued = Queued, options = #{delay := Delay}} = S) when map_size(Queued) > 0 ->
     S#state{wake = erlang:send_after(Delay, self(), {'$kylix_reconcile', run})};
 soon(S) -> S.
 
+-spec run(#state{}) -> #state{}.
 run(#state{running = Running, options = #{workers := Most}} = S) when map_size(Running) >= Most -> S;
 run(#state{module = Module, ctx = Ctx, queue = Queue} = S) ->
     case queue:out(Queue) of
@@ -155,6 +169,7 @@ run(#state{module = Module, ctx = Ctx, queue = Queue} = S) ->
                         running = (S#state.running)#{Mon => Key}, busy = (S#state.busy)#{Key => false}})
     end.
 
+-spec turn(module(), key(), ctx()) -> ok | {again, non_neg_integer()} | {error, reason()}.
 turn(Module, Key, Ctx) ->
     try Module:reconcile(Key, Ctx) of
         ok -> ok;
@@ -165,6 +180,7 @@ turn(Module, Key, Ctx) ->
         Class:Why:Stack -> {error, {Class, Why, Stack}}
     end.
 
+-spec ended(key(), reason(), #state{}) -> #state{}.
 ended(Key, Why, #state{busy = Busy, failures = Failures} = S0) ->
     {Dirty, Busy1} = maps:take(Key, Busy),
     S1 = S0#state{busy = Busy1},
@@ -179,24 +195,29 @@ ended(Key, Why, #state{busy = Busy, failures = Failures} = S0) ->
 
 %% The next turn is already sure, so an event that came during this one does not bring it forward:
 %% it may be the work of the turn itself, that would then fail again and again without a pause.
+-spec failed(key(), reason(), #state{}) -> #state{}.
 failed(Key, Why, #state{failures = Failures, options = #{min_backoff := Min, max_backoff := Max, on_error := Tell}} = S) ->
     N = maps:get(Key, Failures, 0) + 1,
     _ = try Tell(Key, Why, N) catch _:_ -> ok end,
     timer(Key, min(Max, Min bsl min(N - 1, 20)), S#state{failures = Failures#{Key => N}}).
 
+-spec timer(key(), non_neg_integer(), #state{}) -> #state{}.
 timer(Key, Ms, #state{timers = Timers} = S) ->
     Ref = make_ref(),
     _ = erlang:send_after(Ms, self(), {'$kylix_reconcile', Ref, Key}),
     S#state{timers = Timers#{Key => Ref}}.
 
 %% The message of the timer still comes, and is ignored by its reference.
+-spec no_timer(key(), #state{}) -> #state{}.
 no_timer(Key, #state{timers = Timers} = S) -> S#state{timers = maps:remove(Key, Timers)}.
 
+-spec settled(#state{}) -> #state{}.
 settled(#state{waiting = [_ | _] = Waiting, queued = Queued, running = Running} = S)
   when map_size(Queued) === 0, map_size(Running) === 0 ->
     _ = [gen_server:reply(From, ok) || From <- Waiting],
     S#state{waiting = []};
 settled(S) -> S.
 
+-spec log(key(), reason(), pos_integer()) -> ok.
 log(Key, Why, N) ->
     logger:warning("~tp not reconciled (~b): ~tp", [Key, N, Why]).

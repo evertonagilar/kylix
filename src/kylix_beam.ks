@@ -16,13 +16,16 @@
 %% g_test: a test that a `case` becomes, whose operands are in their places already.
 -type ir_guard() :: kylix_mid:ir_guard() | {g_test, atom(), [operand()]}.
 -type ir_pattern() :: kylix_mid:ir_pattern().
--type opts() :: [term()].
+-type compile_opt() :: atom() | {atom(), atom() | integer() | boolean() | binary() | charlist() | [atom() | tuple()] | tuple()} | {kylix_chunks, [{binary(), binary()}], [literal_val()]}.
+-type literal_val() :: atom() | number() | bitstring() | [literal_val()] | tuple() | #{literal_val() => literal_val()}.
+-type error_reason() :: atom() | binary() | charlist() | tuple().
+-type opts() :: [compile_opt()].
 %% With to_asm, what beam_validator reads takes the place of the binary.
--type asm_module() :: {module(), [fa()], [{atom(), term()}], map(), [tuple()], label()}.
--type compiled() :: {ok, module()} | {ok, module(), binary() | asm_module()} | {error, Reason :: term()}.
+-type asm_module() :: {module(), [fa()], [{atom(), literal_val()}], map(), [tuple()], label()}.
+-type compiled() :: {ok, module()} | {ok, module(), binary() | asm_module()} | {error, Reason :: error_reason()}.
 %% As compile:file/2 of the OTP.
 -type otp_result() :: {ok, module()} | {ok, module(), binary() | asm_module() | []} | {ok, module(), binary() | asm_module(), []}
-    | {error, [{file:filename(), [{pos_integer(), module(), term()}]}], []} | error.
+    | {error, [{file:filename(), [{pos_integer(), module(), error_reason()}]}], []} | error.
 
 -type label() :: non_neg_integer().
 %% An instruction of the BEAM, or one of those that exist only until `finish`: moves, no_clause, protect, deallocate_f...
@@ -30,7 +33,7 @@
 -type code() :: [instr()].
 %% The generator gives each value a Y register of its own: a number, or {tmp_y, N}. Those of a `try` are {try_y, Depth}.
 -type value() :: integer() | {tmp_y, integer()}.
--type operand() :: nil | {atom(), term()}.
+-type operand() :: nil | {atom(), literal_val()}.
 %% Where the clauses of a `case` meet: the label, and the register with their result.
 -type meeting() :: {label(), value()}.
 %% The state of the generator. The code is there in reverse order, until the function ends.
@@ -40,12 +43,12 @@
 -type function_code() :: {function, atom(), arity(), Entry :: label(), code()}.
 
 %% What the tests have found out: see "What the tests before have found out".
--type facts() :: #{term() => term()}.
--type position() :: [term()].
--type known() :: {Depth :: non_neg_integer(), facts(), Before :: none | known(), {Matching :: term(), position(), #{term() => position() | true}}}.
+-type facts() :: #{literal_val() => literal_val()}.
+-type position() :: [literal_val()].
+-type known() :: {Depth :: non_neg_integer(), facts(), Before :: none | known(), {Matching :: literal_val(), position(), #{literal_val() => position() | true}}}.
 -type known_at() :: #{label() => known()}.
 %% The code after each label, where each register is read, and the options of known_facts/2.
--type code_at() :: #{term() => term()}.
+-type code_at() :: #{literal_val() => literal_val()}.
 %% The parameters that a function takes as a match context, by its label.
 -type params() :: #{label() => [arity()]}.
 -type call() :: {From :: label(), To :: label(), #{arity() => boolean() | {param, arity()}}}.
@@ -140,14 +143,14 @@ compile_forms(AbsForms, Opts) ->
     end.
 
 %% Standard OTP compile:file/2 & compile:forms/2 compatible return values (for rebar3 / erlc / qlc)
--spec erl_file(file:filename() | module(), term()) -> otp_result().
+-spec erl_file(file:filename() | module(), opts() | compile_opt()) -> otp_result().
 erl_file(File, Opts0) ->
     Opts = normalize_opts(Opts0),
     FilePath = resolve_erl_file(File),
     Res = compile_file(FilePath, Opts),
     format_compile_res(Res, unicode:characters_to_list(FilePath), Opts).
 
--spec erl_forms([tuple()], term()) -> otp_result().
+-spec erl_forms([tuple()], opts() | compile_opt()) -> otp_result().
 erl_forms(AbsForms, Opts0) ->
     Opts = [binary | normalize_opts(Opts0)],
     Res = compile_forms(AbsForms, Opts),
@@ -155,7 +158,7 @@ erl_forms(AbsForms, Opts0) ->
 
 %% The code generator behind OTP's own compile module, which has done the rest:
 %% options, preprocessor, parse transforms, lint and the additional chunks.
--spec erl_module([tuple()], Chunks :: [{binary(), binary()}], CompileInfo :: [term()], opts()) -> {ok, binary() | asm_module()} | {error, Reason :: term()}.
+-spec erl_module([tuple()], Chunks :: [{binary(), binary()}], CompileInfo :: [literal_val()], opts()) -> {ok, binary() | asm_module()} | {error, Reason :: error_reason()}.
 erl_module(Forms, Chunks, CompileInfo, Opts0) ->
     AllChunks = with_kspc_chunks(Forms, Chunks),
     Opts = [binary, {kylix_chunks, AllChunks, CompileInfo} | [O || O <- Opts0, not is_tuple(O) orelse element(1, O) !== parse_transform]],
@@ -164,7 +167,7 @@ erl_module(Forms, Chunks, CompileInfo, Opts0) ->
         {error, _} = Err -> Err
     end.
 
--spec epp_opts(opts()) -> [term()].
+-spec epp_opts(opts()) -> [compile_opt()].
 epp_opts(Opts) ->
     Includes = [from {i, Dir} in Opts select Dir],
     Macros = [from {d, Name, Value} in Opts select {Name, Value}] ++ [from {d, Name} in Opts select Name],
@@ -199,7 +202,7 @@ kspc(Forms) ->
     Hash = erlang:md5(term_to_binary({Exports, Kept}, [deterministic])),
     [{attribute, 0, kylix_interface, {IsKs, Hash}} | Kept].
 
--spec kspc_keep(atom(), term(), module(), [fa()]) -> boolean().
+-spec kspc_keep(atom(), literal_val(), module(), [fa()]) -> boolean().
 kspc_keep(export_type, _, _, _) -> true;
 kspc_keep(spec, {{F, A}, _}, _, Exports) -> {F, A} in Exports;
 kspc_keep(spec, {{M, F, A}, _}, M, Exports) -> {F, A} in Exports;
@@ -228,7 +231,7 @@ core_warnings(Forms, Opts) ->
     catch _:_ -> []
     end.
 
--spec line(erl_anno:location() | term()) -> term().
+-spec line(erl_anno:location() | integer()) -> erl_anno:location() | integer().
 line({L, _}) -> L;
 line(L) -> L.
 
@@ -239,7 +242,7 @@ werror(Warnings, Opts) ->
     {Types, Others} = lists:append([Ws || {_, Ws} <- Warnings]).partition(({_, M, _}) -> M === kylix_mid),
     [W || {_, _, D} = W <- Types, element(1, D) not in [slow, missing]] !== [] andalso type_errors in Opts orelse Others !== [] andalso warnings_as_errors in Opts.
 
--spec format_error(term()) -> iolist().
+-spec format_error(error_reason()) -> iolist().
 format_error(Reason) ->
     io_lib:format("~p", [Reason]).
 
@@ -257,7 +260,7 @@ resolve_erl_file(File) when is_list(File) ->
             end
     end.
 
--spec normalize_opts(term()) -> opts().
+-spec normalize_opts(opts() | compile_opt()) -> opts().
 normalize_opts(Opts) when is_list(Opts) -> Opts;
 normalize_opts(Opt) -> [Opt].
 
@@ -527,7 +530,7 @@ var_y(VarId, St) ->
             {Y, St#{var_map => VM#{VarId => Y}, next_y => Y + 1}}
     end.
 
--spec lit_op(term()) -> operand().
+-spec lit_op(literal_val()) -> operand().
 lit_op([]) -> nil;
 lit_op(A) when is_atom(A) -> {atom, A};
 lit_op(N) when is_integer(N) -> {integer, N};
@@ -1144,7 +1147,7 @@ same_put(Rest, _, Acc) -> {Acc, Rest}.
 is_const({y, _}) -> false;
 is_const(_) -> true.
 
--spec const_value(operand()) -> term().
+-spec const_value(operand()) -> literal_val().
 const_value({_, V}) -> V;
 const_value(nil) -> [].
 
@@ -1161,7 +1164,7 @@ rec_id_op({remote, Mod, Name}) -> {literal, {Mod, Name}};
 rec_id_op(wildcard) -> {atom, '_'}.
 
 %% Binary Construction Segments
--spec eval_bin_build_segs([kylix_mid:segment()], pos_integer(), gen(), [[term()]]) -> {[term()], gen()}.
+-spec eval_bin_build_segs([kylix_mid:segment()], pos_integer(), gen(), [[literal_val()]]) -> {[literal_val()], gen()}.
 eval_bin_build_segs([], _Idx, St, Acc) ->
     {lists:append(Acc.reverse()), St};
 eval_bin_build_segs([{bin_seg, _L, {lit, Str}, {lit, 8}, #{type := integer, is_str := true, endian := big, unit := 1}} | Rest], Idx, St, Acc)
@@ -1449,7 +1452,7 @@ gen_pat_match({p_bin, Segs}, ValY, Fail, St0) ->
     PostMatches.fold(St3, ({SubPat, SegY}, S) -> gen_pat_match(SubPat, SegY, Fail, S)).
 
 %% Different constant keys are read together, the others one by one.
--spec same_gets([{term(), ir_pattern(), value()}], [term()]) -> [[term()]].
+-spec same_gets([{literal_val(), ir_pattern(), value()}], [literal_val()]) -> [[literal_val()]].
 same_gets([], []) -> [];
 same_gets([], Es) -> [lists:append(Es.reverse())];
 same_gets([{K, _, Y} | Rest], Es) ->
@@ -1795,7 +1798,7 @@ gen_guard_vals([G | Rest], Fail, St0) ->
     {Ys, St2} = gen_guard_vals(Rest, Fail, St1),
     {[Y | Ys], St2}.
 
--spec eval_guard_bin_segs([tuple()], pos_integer(), Fail :: label(), gen(), [[term()]]) -> {[term()], gen()}.
+-spec eval_guard_bin_segs([tuple()], pos_integer(), Fail :: label(), gen(), [[literal_val()]]) -> {[literal_val()], gen()}.
 eval_guard_bin_segs([], _Idx, _Fail, St, Acc) ->
     {lists:append(Acc.reverse()), St};
 eval_guard_bin_segs([{g_bin_seg, _L, {g_lit, Str}, {g_lit, 8}, #{type := integer, is_str := true, endian := big, unit := 1}} | Rest], Idx, Fail, St, Acc)
@@ -1860,7 +1863,7 @@ is_gc_guard_bif(_, _) -> true.
 %%
 %% The fourth part of a state is not a fact, for it changes: the pattern of a
 %% binary that is being matched, how far it is, and where each context is.
--spec known_facts(code(), #{atom() => term()}) -> code().
+-spec known_facts(code(), #{atom() => literal_val()}) -> code().
 known_facts(Code, Opts) ->
     Started = maps:from_list([{{started, V}, true} || {test, bs_start_match3, _, _, [{y, V}], _} <- Code]),
     known_facts(Code, {0, #{}, none, {none, [], #{}}}, #{}, code_at(Code, none, Opts.merge(Started))).
@@ -2085,7 +2088,7 @@ known_facts_1([I | T], S0, Ls0, At) ->
     Ls = jumps(I).fold(Ls0, (L, Acc) -> reach(L, S, Acc)),
     [I | known_facts(T, falls(I) ? S : dead, Ls, At)].
 
--spec part(instr(), Key :: term(), value(), code(), known(), known_at(), code_at()) -> code().
+-spec part(instr(), Key :: literal_val(), value(), code(), known(), known_at(), code_at()) -> code().
 part(I, Key, D, T, {_, Facts, _, _} = S, Ls, At) ->
     case Facts of
         #{Key := R} -> [{move, {y, R}, {y, D}} | known_facts(T, learn({alias, D}, R, S), Ls, At)];
@@ -2100,7 +2103,7 @@ moved({D, Facts, Up, {_, _, At}}) -> {D, Facts, Up, {none, [], At.filter((K, _) 
 -spec started(value(), known()) -> known().
 started(V, {_, _, _, {X, P, At}} = S) -> matching(X, P, At#{{started, V} => true}, S).
 
--spec is_started(term()) -> boolean().
+-spec is_started(literal_val()) -> boolean().
 is_started({started, _}) -> true;
 is_started(_) -> false.
 
@@ -2172,7 +2175,7 @@ bin_step({test, Op, {f, L}, Live, [{y, X} | Args], {y, D}}, {_, _, _, {X, P, _}}
     bin_read(Op, Args, D, C -> {test, Op, {f, L}, Live, [{y, C} | Args], {y, D}}, L, X, P, S);
 bin_step(_, _) -> none.
 
--spec bin_read(atom(), [term()], none | value(), fun((value()) -> instr()), label(), value(), position(), known()) -> {true, code(), known()} | {false, label()} | {unknown, code(), instr(), label(), Failed :: known(), Passed :: known()}.
+-spec bin_read(atom(), [literal_val()], none | value(), fun((value()) -> instr()), label(), value(), position(), known()) -> {true, code(), known()} | {false, label()} | {unknown, code(), instr(), label(), Failed :: known(), Passed :: known()}.
 bin_read(Op, Args, D, Instr, L, X, P, {_, Facts, _, {_, _, At}} = S) ->
     {C, V} = context(X, S),
     {Size, P1} = after_read(Op, Args, P, Facts),
@@ -2197,7 +2200,7 @@ bin_read(Op, Args, D, Instr, L, X, P, {_, Facts, _, {_, _, At}} = S) ->
     end.
 
 %% The size of a read in bits, if it is known, and the position after it
--spec after_read(atom(), [term()], position(), facts()) -> {Bits :: none | integer(), position()}.
+-spec after_read(atom(), [literal_val()], position(), facts()) -> {Bits :: none | integer(), position()}.
 after_read(bs_match_string, [Bits, _], P, _) -> {Bits, add_bits(Bits, P)};
 after_read(_, [{integer, N}, Unit, _], P, _) when N >= 0 -> {N * Unit, add_bits(N * Unit, P)};
 after_read(_, [{y, Y}, Unit, _], P, Facts) -> {none, [{alias(Y, Facts), Unit} | P]};
@@ -2211,7 +2214,7 @@ add_bits(N, P) -> {N0, P1} = split(P), [N0 + N | P1].
 split([N | P]) when is_integer(N) -> {N, P};
 split(P) -> {0, P}.
 
--spec matching(term(), position(), #{term() => position() | true}, known()) -> known().
+-spec matching(literal_val(), position(), #{literal_val() => position() | true}, known()) -> known().
 matching(X, P, At, S) -> setelement(4, S, {X, P, At}).
 
 -spec context(value(), known()) -> {Context :: value(), Value :: value()}.
@@ -2254,10 +2257,10 @@ known_as(A, _) -> A.
 
 %% Where a parameter is no binary, the end of the function that others reach with
 %% a context has to be apart: only there its value is as it came.
--spec is_param([term()], code_at()) -> boolean().
+-spec is_param([literal_val()], code_at()) -> boolean().
 is_param([{y, V}], #{mine := Mine}) -> V in Mine.
 
--spec is_always([term()], code_at()) -> boolean().
+-spec is_always([literal_val()], code_at()) -> boolean().
 is_always([{y, V}], #{always := Always}) -> V in Always.
 
 -spec last_steps(code(), non_neg_integer(), code()) -> code() | false.
@@ -2304,12 +2307,12 @@ whole(I, {_, Facts, _, _} = S, #{mine := Mine, next_y := NextY}) ->
                         {Seek, Sa} = seek(C, V, [], S0),
                         {Seek ++ [{bs_get_tail, {y, C}, {y, NextY + V}, 1}], add_fact({whole, V}, true, Sa)}
                 end,
-                {Is ++ Is1, replace({y, V}, {y, NextY + V}, I0), S1};
+                {lists:reverse(Is1, Is), replace({y, V}, {y, NextY + V}, I0), S1};
             _ -> throw({not_a_context, V})
         end
     end, {[], I, S}, [V || V <- Mine, {y, V} in Uses]).
 
--spec replace(term(), term(), T) -> T when T :: term().
+-spec replace(literal_val(), literal_val(), T) -> T when T :: term().
 replace(A, B, A) -> B;
 replace(A, B, T) when is_tuple(T) -> list_to_tuple(replace(A, B, tuple_to_list(T)));
 replace(A, B, [H | T]) -> [replace(A, B, H) | replace(A, B, T)];
@@ -2357,18 +2360,18 @@ follow([I | T], L, S, At, N) when N > 0 ->
     end;
 follow(_, L, _, _, _) -> L.
 
--spec alias(term(), facts()) -> term().
+-spec alias(T, facts()) -> T when T :: term().
 alias(Y, Facts) ->
     case Facts of
         #{{alias, Y} := V} -> V;
         _ -> Y
     end.
 
--spec learn(term(), term(), known()) -> known().
+-spec learn(literal_val(), literal_val(), known()) -> known().
 learn(Key, Value, {_, Facts, _, _} = S) when map_size(Facts) < 64 -> add_fact(Key, Value, S);
 learn(_, _, S) -> S.
 
--spec add_fact(term(), term(), known()) -> known().
+-spec add_fact(literal_val(), literal_val(), known()) -> known().
 add_fact(Key, Value, {Depth, Facts, _, Match} = S) -> {Depth + 1, Facts#{Key => Value}, S, Match}.
 
 -spec reach(label(), known(), known_at()) -> known_at().
@@ -2391,7 +2394,7 @@ common_facts({D1, _, _, _} = S1, {D2, _, Up, _}) when D1 < D2 -> common_facts(S1
 common_facts({_, _, Up1, _}, {_, _, Up2, _}) -> common_facts(Up1, Up2).
 
 %% After a test that did not jump
--spec passed(atom(), term(), [term()], known()) -> known().
+-spec passed(atom(), literal_val(), [literal_val()], known()) -> known().
 passed(test_arity, V, [N], S) -> learn({arity, V}, N, S);
 passed(is_eq_exact, V, [Lit], S) ->
     case class(Lit) of
@@ -2412,13 +2415,13 @@ passed(Op, V, [], S) ->
     end;
 passed(_, _, _, S) -> S.
 
--spec class(term()) -> is_atom | is_integer | is_nil | unknown.
+-spec class(literal_val()) -> is_atom | is_integer | is_nil | unknown.
 class({atom, _}) -> is_atom;
 class({integer, _}) -> is_integer;
 class(nil) -> is_nil;
 class(_) -> unknown.
 
--spec answer(atom(), term(), [term()], facts()) -> term().
+-spec answer(atom(), literal_val(), [literal_val()], facts()) -> literal_val().
 answer(Op, V, More, Facts) ->
     case Facts of
         #{{Op, V, More} := Known} -> Known;
@@ -2626,7 +2629,7 @@ map_labels(F, I) ->
     end.
 
 %% What an instruction reads and writes
--spec uses_defs(instr()) -> {Uses :: [term()], Defs :: [term()]}.
+-spec uses_defs(instr()) -> {Uses :: [literal_val()], Defs :: [literal_val()]}.
 uses_defs({moves, Ms}) -> lists:unzip(Ms);
 uses_defs({move, S, D}) -> {[S], [D]};
 uses_defs({get_list, S, H, T}) -> {[S], [H, T]};
@@ -2672,7 +2675,7 @@ uses_defs(build_stacktrace) -> {[{x, 0}], [{x, 0}]};
 uses_defs(raw_raise) -> {first_x(3), [{x, 0}]};
 uses_defs(_) -> {[], []}.
 
--spec keys_values([term()]) -> {[term()], [term()]}.
+-spec keys_values([literal_val()]) -> {[literal_val()], [literal_val()]}.
 keys_values([K, V | T]) ->
     {Ks, Vs} = keys_values(T),
     {[K | Ks], [V | Vs]};
@@ -2701,7 +2704,7 @@ kills_x(raw_raise) -> true;
 kills_x(_) -> false.
 
 %% The registers of a list of operands, as numbers for Y and {x, N} for X
--spec regs([term()]) -> [reg()].
+-spec regs([literal_val()]) -> [reg()].
 regs([{x, _} = X | T]) -> [X | regs(T)];
 regs([{y, {try_y, _}} | T]) -> regs(T);
 regs([{y, Y} | T]) -> [reg_id(Y) | regs(T)];
@@ -3026,7 +3029,7 @@ frame_size(#{slots := Slots, tags := Tags}) -> Slots + Tags.
 real_registers(I, F, R) when is_tuple(I) -> list_to_tuple([real_register(E, F, R) || E <- tuple_to_list(I)]);
 real_registers(I, _, _) -> I.
 
--spec real_register(term(), Frame :: boolean(), registers()) -> term().
+-spec real_register(T, Frame :: boolean(), registers()) -> T when T :: term().
 real_register({y, {try_y, D}}, _, #{slots := Slots, tags := Tags}) -> {y, Slots + Tags - 1 - D};
 real_register({try_y, _} = Tag, F, R) -> real_register({y, Tag}, F, R);
 real_register({y, Y}, F, #{x := Xs, y := Ys, stack := Stack}) ->
@@ -3166,7 +3169,7 @@ chain(L, R, Class, At, Seen) ->
 %% 2. BEAM Bytecode Encoder & IFF File Assembler (OTP 29 Format)
 %% ===================================================================
 
--spec assemble_module(module(), file:filename(), [fa()], Attrs :: [{atom(), term()}], NativeRecs :: [tuple()], [function_code()], label(), opts()) -> binary().
+-spec assemble_module(module(), file:filename(), [fa()], Attrs :: [{atom(), literal_val()}], NativeRecs :: [tuple()], [function_code()], label(), opts()) -> binary().
 assemble_module(Mod, File, Exports, Attrs, NativeRecs, AsmFns, NumLabels, Opts) ->
     {Chunks, CompileInfo} = case lists:keyfind(kylix_chunks, 1, Opts) of
         {_, Chunks0, CompileInfo0} -> {[iff_chunk(Id, Data) || {Id, Data} <- Chunks0], CompileInfo0};
@@ -3290,7 +3293,7 @@ dict_lambda(Lbl, NumFree, D) ->
             {Idx, D#{lambda_map => LMap#{Lbl => Idx}, lambdas => Lams, next_lambda => Idx + 1}}
     end.
 
--spec dict_literal(term(), dict()) -> {non_neg_integer(), dict()}.
+-spec dict_literal(literal_val(), dict()) -> {non_neg_integer(), dict()}.
 dict_literal(Lit, D) ->
     Key = case is_float(Lit) of
         true -> {bin, term_to_binary(Lit, [{minor_version, 2}, deterministic])};
@@ -3377,20 +3380,20 @@ encode_instr(Tuple, D) when is_tuple(Tuple) ->
     [Name | Args] = tuple_to_list(Tuple),
     enc_op(Name, Args, D).
 
--spec enc_op(atom(), [term()], dict()) -> {iolist(), dict()}.
+-spec enc_op(atom(), [literal_val()], dict()) -> {iolist(), dict()}.
 enc_op(Name, Args, D0) ->
     OpNum = opcode(Name, length(Args)),
     D1 = dict_op(OpNum, D0),
     enc_args(Args, D1, [OpNum]).
 
--spec enc_args([term()], dict(), iolist()) -> {iolist(), dict()}.
+-spec enc_args([literal_val()], dict(), iolist()) -> {iolist(), dict()}.
 enc_args([], D, Acc) -> {Acc, D};
 enc_args([A | Rest], D0, Acc) ->
     {Enc, D1} = enc_arg(A, D0),
     enc_args(Rest, D1, [Acc, Enc]).
 
 %% BEAM Operand Tag Encoding: u=0, i=1, a=2, x=3, y=4, f=5, z=7
--spec enc_arg(term(), dict()) -> {iodata(), dict()}.
+-spec enc_arg(literal_val(), dict()) -> {iodata(), dict()}.
 enc_arg({x, X}, D) -> {enc_val(3, X), D};
 enc_arg({y, Y}, D) -> {enc_val(4, Y), D};
 enc_arg({f, F}, D) -> {enc_val(5, F), D};
@@ -3426,12 +3429,12 @@ enc_arg({field_flags, Flags}, D) ->
 enc_arg(N, D) when is_integer(N) ->
     {enc_val(0, N), D}.
 
--spec enc_lit(term(), dict()) -> {iolist(), dict()}.
+-spec enc_lit(literal_val(), dict()) -> {iolist(), dict()}.
 enc_lit(Term, D0) ->
     {Idx, D1} = dict_literal(Term, D0),
     {[enc_val(7, 4), enc_val(0, Idx)], D1}.
 
--spec enc_list([term()], dict(), iolist()) -> {iolist(), dict()}.
+-spec enc_list([literal_val()], dict(), iolist()) -> {iolist(), dict()}.
 enc_list([], D, Acc) -> {Acc.reverse(), D};
 enc_list([H | T], D0, Acc) ->
     {Enc, D1} = enc_arg(H, D0),

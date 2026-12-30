@@ -25,19 +25,22 @@
 -define(LIST, 100).
 -define(TIME, 30000).
 
--type json() :: term().
--type params() :: #{binary() => json()} | [json()].
+-type json() :: json:encode_value().
+-type who() :: none | atom() | binary() | integer() | map() | tuple() | list() | pid() | reference().
+-type rpc_result() :: json() | {error, integer(), unicode:chardata()} | {error, integer(), unicode:chardata(), json()}.
+-type rpc_id() :: null | binary() | number().
+-type params() :: #{binary() => json:decode_value()} | [json:decode_value()].
 %% The value of the answer, or {error, Code, Text} or {error, Code, Text, Data}. With a second argument it gets who calls.
--type method() :: ((params) -> json) | ((params, Who: term) -> json).
+-type method() :: ((params) -> rpc_result) | ((params, Who: who) -> rpc_result).
 %% Its items become JSON.
--type topic() :: ((params) -> flow) | ((params, Who: term) -> flow).
+-type topic() :: ((params) -> flow) | ((params, Who: who) -> flow).
 -type flow() :: kylix_stream:pipeline() | {error, Code :: integer(), Text :: unicode:chardata()}.
 %% auth: who it is, {ok, Who}, or an answer of kylix_flash, as {401, ~"no"}. timeout: of one call, in ms.
 %% max_connections: of WebSocket and of topics
--type interface() :: #{methods => #{binary() => method()}, topics => #{binary() => topic()}, auth => (request) -> {ok, Who: term} | term,
+-type interface() :: #{methods => #{binary() => method()}, topics => #{binary() => topic()}, auth => (kylix_flash:request()) -> {ok, Who: who} | kylix_flash:response(),
     timeout => pos_integer(), max_connections => pos_integer()}.
 %% subscriptions: the stream of each one. calls: the processes that work
--type state() :: #{interface := interface(), who := term(), calls := #{reference() => pid()}, next := pos_integer(), subscriptions := #{reference() => {pos_integer(), kylix_stream:stream()}}}.
+-type state() :: #{interface := interface(), who := who(), calls := #{reference() => pid()}, next := pos_integer(), subscriptions := #{reference() => {pos_integer(), kylix_stream:stream()}}}.
 
 %% Options: the ones of kylix_flash:run/2. modules => [Module], to have other routes in the same server.
 -spec run(interface(), map()) -> {ok, inet:port_number()}.
@@ -46,16 +49,18 @@ run(Interface, Options) ->
     Own = Interface#{connections => counters:new(1, [])},
     kylix_flash:run([?MODULE | Options?.modules ?? []], (Options.without([modules]))#{environ => (Options?.environ ?? #{})#{"kylix.rpc" => Own}}).
 
--spec stop(Name :: term()) -> term().
+-spec stop(Name :: atom()) -> ok | {error, atom()}.
 stop(Name ?= kylix_flash) -> kylix_flash:stop(Name).
 
 %% ---- HTTP
 
+-spec rpc(kylix_flash:request()) -> kylix_flash:response().
 rpc(Req) ->
     #{environ."kylix.rpc" := I, who := Who} = Req,
     case answers(Req.body(), I, Who) of none -> {204, ""}; Answer -> {200, [{"Content-Type", "application/json"}], Answer} end.
 rpc.before(Req) -> entered(Req, false).
 
+-spec line(kylix_flash:request()) -> {ok, state()}.
 line(#{environ."kylix.rpc" := I, who := Who}) ->
     {ok, #{interface => I, who => Who, calls => #{}, next => 1, subscriptions => #{}}}.
 
@@ -66,6 +71,7 @@ line.close(_, #{interface := I} = S) ->
     left(I);
 line.close(_, _) -> ok.
 
+-spec topic(kylix_flash:request()) -> kylix_flash:response().
 topic(#{args.name := Name, query := Q, environ."kylix.rpc" := I, who := Who}) ->
     case I?.topics ?? #{} of
         #{Name := F} ->
@@ -79,6 +85,7 @@ topic.before(Req) -> entered(Req, true).
 topic.close(_, #{environ."kylix.rpc" := I}) -> left(I).
 
 %% Who it is, and whether there is a place for one more that stays
+-spec entered(kylix_flash:request(), boolean()) -> {ok, kylix_flash:request()} | kylix_flash:response().
 entered(#{environ."kylix.rpc" := I} = Req, Stays) ->
     case (I?.auth ?? fun(_) -> {ok, none} end)(Req) of
         {ok, Who} when Stays ->
@@ -90,13 +97,17 @@ entered(#{environ."kylix.rpc" := I} = Req, Stays) ->
         {ok, Who} -> {ok, Req#{who => Who}};
         Other -> Other
     end.
+
+-spec left(map()) -> ok.
 left(I) -> counters:sub(I.connections, 1, 1).
 
+-spec json_text(json()) -> iodata().
 json_text(Item) -> json:encode(Item).
 
 %% ---- JSON-RPC
 
 %% What goes back for the text of a request. Nothing, when nobody waits for an answer.
+-spec answers(binary(), map(), who()) -> none | iodata().
 answers(Text, I, Who) ->
     case parsed(Text) of
         {ok, [_ | _] = Calls} when length(Calls) =< ?LIST ->
@@ -106,8 +117,10 @@ answers(Text, I, Who) ->
         error -> failed(null, -32700, "this is not JSON", none)
     end.
 
+-spec parsed(binary()) -> {ok, json:decode_value()} | error.
 parsed(Text) -> try {ok, json:decode(Text)} catch error:_ -> error end.
 
+-spec answer(json:decode_value(), map(), who()) -> none | iodata().
 answer(Call, I, Who) ->
     case checked(Call) of
         {ok, Id, Name, Params} ->
@@ -120,6 +133,7 @@ answer(Call, I, Who) ->
     end.
 
 %% The id is none in a call that wants no answer.
+-spec checked(json:decode_value()) -> {ok, none | rpc_id(), binary(), params()} | iodata().
 checked(#{"jsonrpc" := "2.0", "method" := Name} = Call) when is_binary(Name) ->
     Id = Call?."id" ?? none, Params = Call?."params" ?? [],
     if
@@ -131,6 +145,7 @@ checked(#{"id" := Id}) when is_binary(Id); is_number(Id) -> failed(Id, -32600, "
 checked(_) -> failed(null, -32600, "this is not a call of JSON-RPC 2.0", none).
 
 %% In a process of its own, that ends when the time does, and with this one
+-spec in_time(method(), params(), who(), pos_integer()) -> {ok, json()} | {error, integer(), unicode:chardata(), none | json()}.
 in_time(F, Params, Who, Time) ->
     {Pid, Ref} = spawn_opt(fun() -> exit({?MODULE, applied(F, Params, Who)}) end, [monitor, link]),
     Traps = process_flag(trap_exit, true),
@@ -147,6 +162,7 @@ in_time(F, Params, Who, Time) ->
     Result.
 
 %% The text of who fails is only for the log.
+-spec applied(method() | topic(), params(), who()) -> {ok, json() | kylix_stream:pipeline()} | {error, integer(), unicode:chardata(), none | json()}.
 applied(F, Params, Who) ->
     try is_function(F, 1) ? F(Params) : F(Params, Who) of
         {error, Code, Text} when is_integer(Code) -> {error, Code, Text, none};
@@ -163,12 +179,14 @@ applied(F, Params, Who) ->
             end
     end.
 
+-spec result(rpc_id(), {ok, json()} | {error, integer(), unicode:chardata(), none | json()}) -> iodata().
 result(Id, {ok, Value}) ->
     try json:encode(#{jsonrpc => "2.0", id => Id, result => Value})
     catch error:R:St -> logger:error("kylix_rpc: the answer is not JSON: ~tp", [{R, St}]), failed(Id, -32603, "internal error", none)
     end;
 result(Id, {error, Code, Text, Data}) -> failed(Id, Code, Text, Data).
 
+-spec failed(rpc_id(), integer(), unicode:chardata(), none | json()) -> iodata().
 failed(Id, Code, Text, Data) ->
     E = #{code => Code, message => unicode:characters_to_binary(Text)},
     json:encode(#{jsonrpc => "2.0", id => Id, error => Data === none ? E : E#{data => Data}}).
@@ -213,8 +231,10 @@ line.info({stream, Ref, Items}, #{subscriptions := Subs} = S) ->
     end;
 line.info(_, S) -> {ok, S}.
 
+-spec told(binary(), map()) -> iodata().
 told(Method, Params) -> json:encode(#{jsonrpc => "2.0", method => Method, params => Params}).
 
+-spec topics(binary(), none | rpc_id(), params(), state()) -> {ok, state()} | {send, iodata(), state()}.
 topics("subscribe", Id, #{"topic" := Name} = P, #{interface := I, who := Who, subscriptions := Subs, next := N} = S) ->
     case I?.topics ?? #{} of
         _ when map_size(Subs) >= ?TOPICS -> replied(Id, {error, -32000, "too many subscriptions", none}, S);
@@ -235,5 +255,6 @@ topics("unsubscribe", Id, #{"subscription" := N}, #{subscriptions := Subs} = S) 
     end;
 topics(_, Id, _, S) -> replied(Id, {error, -32602, "the topic, or the subscription, is missing", none}, S).
 
+-spec replied(none | rpc_id(), {ok, json()} | {error, integer(), unicode:chardata(), none | json()}, state()) -> {ok, state()} | {send, iodata(), state()}.
 replied(none, _, S) -> {ok, S};
 replied(Id, Result, S) -> {send, result(Id, Result), S}.

@@ -22,9 +22,13 @@
     is_valid_var_name/1
 ]).
 
--export_type([source/0, snapshot/0, options/0]).
+-export_type([source/0, snapshot/0, options/0, env_error/0]).
 
 -enum source { environment, envfile }.
+-type env_error() ::
+    {envfile, atom()}
+    | {envfile, binary(), atom() | tuple()}
+    | {cli, duplicate_envfile | empty_envfile_path | missing_envfile_path}.
 -type snapshot :: #{
     env := #{string() => string()},
     envfile := #{string() => string()},
@@ -36,7 +40,7 @@
     args => [string | charlist],
     max_bytes => pos_integer,
     max_vars => pos_integer,
-    any() => any()
+    path => string
 }.
 
 -define(DEFAULT_MAX_BYTES, 1048576). %% 1 MiB
@@ -44,11 +48,11 @@
 
 %% --- Public API ---
 
--spec snapshot() -> {ok, snapshot()} | {error, term()}.
+-spec snapshot() -> {ok, snapshot()} | {error, env_error()}.
 snapshot() ->
     snapshot(#{}).
 
--spec snapshot(options()) -> {ok, snapshot()} | {error, term()}.
+-spec snapshot(options()) -> {ok, snapshot()} | {error, env_error()}.
 snapshot(Opts) when is_map(Opts) ->
     EnvMap = case maps:find(env, Opts) of
         {ok, M} when is_map(M) -> normalize_env_map(M);
@@ -90,15 +94,15 @@ get_value(Name, Snap, Default) ->
 
 %% Parse --envfile=PATH or --envfile PATH from CLI arguments.
 %% Rejects duplicate --envfile flags, empty paths, or missing values.
--spec parse_args([string() | charlist()]) -> {ok, {string() | none, [string()]}} | {error, term()}.
+-spec parse_args([string() | charlist()]) -> {ok, {string() | none, [string()]}} | {error, env_error()}.
 parse_args(Args) when is_list(Args) ->
     parse_args_loop([to_bin(A) || A <- Args], none, []).
 
--spec parse_envfile(string() | charlist()) -> {ok, #{string() => string()}} | {error, term()}.
+-spec parse_envfile(string() | charlist()) -> {ok, #{string() => string()}} | {error, env_error()}.
 parse_envfile(Path) ->
     parse_envfile(Path, #{}).
 
--spec parse_envfile(string() | charlist(), map()) -> {ok, #{string() => string()}} | {error, term()}.
+-spec parse_envfile(string() | charlist(), map()) -> {ok, #{string() => string()}} | {error, env_error()}.
 parse_envfile(Path, Opts) ->
     PathBin = to_bin(Path),
     case byte_size(PathBin) =:= 0 of
@@ -116,11 +120,11 @@ parse_envfile(Path, Opts) ->
             end
     end.
 
--spec decode_envfile(binary() | charlist()) -> {ok, #{string() => string()}} | {error, term()}.
+-spec decode_envfile(binary() | charlist()) -> {ok, #{string() => string()}} | {error, env_error()}.
 decode_envfile(Text) ->
     decode_envfile(Text, #{}).
 
--spec decode_envfile(binary() | charlist(), map()) -> {ok, #{string() => string()}} | {error, term()}.
+-spec decode_envfile(binary() | charlist(), map()) -> {ok, #{string() => string()}} | {error, env_error()}.
 decode_envfile(Text, Opts) ->
     PathBin = maps:get(path, Opts, <<"<envfile>">>),
     MaxBytes = maps:get(max_bytes, Opts, ?DEFAULT_MAX_BYTES),
@@ -152,7 +156,7 @@ is_valid_var_rest(<<C, Rest/binary>>) when (C >= $A andalso C =< $Z) orelse (C >
     is_valid_var_rest(Rest);
 is_valid_var_rest(_) -> false.
 
--spec validate_envfile_entries([{term(), term()}], binary(), #{binary() => binary()}) -> {ok, #{binary() => binary()}} | {error, term()}.
+-spec validate_envfile_entries([{K, V}], binary(), #{binary() => binary()}) -> {ok, #{binary() => binary()}} | {error, env_error()} when K :: term(), V :: term().
 validate_envfile_entries([], _, Acc) -> {ok, Acc};
 validate_envfile_entries([{K, V} | Rest], PathBin, Acc) ->
     case is_binary(K) andalso is_valid_var_name(K) of
@@ -167,7 +171,7 @@ validate_envfile_entries([{K, V} | Rest], PathBin, Acc) ->
             end
     end.
 
--spec resolve_envfile_path(map()) -> {ok, string() | none} | {error, term()}.
+-spec resolve_envfile_path(map()) -> {ok, string() | none} | {error, env_error()}.
 resolve_envfile_path(Opts) ->
     FromOpt = maps:get(envfile, Opts, none),
     FromArgs = case maps:find(args, Opts) of
@@ -185,7 +189,7 @@ resolve_envfile_path(Opts) ->
         {_, {ok, _}} -> {error, {envfile, duplicate_envfile}}
     end.
 
--spec parse_args_loop([binary()], binary() | none, [binary()]) -> {ok, {binary() | none, [binary()]}} | {error, term()}.
+-spec parse_args_loop([binary()], binary() | none, [binary()]) -> {ok, {binary() | none, [binary()]}} | {error, env_error()}.
 parse_args_loop([], Found, Acc) ->
     {ok, {Found, lists:reverse(Acc)}};
 parse_args_loop([<<"--envfile=", Path/binary>> | Rest], Found, Acc) ->

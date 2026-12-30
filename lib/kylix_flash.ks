@@ -24,19 +24,20 @@
 
 -type application :: (environ, start_response) -> wsgi_body.
 %% The keys of PEP 3333: "REQUEST_METHOD", "PATH_INFO", "HTTP_...", "wsgi.input"...
--type environ :: #{binary => term}.
+-type environ :: #{binary() => any_val()}.
+-type any_val() :: atom() | number() | bitstring() | pid() | reference() | port() | fun() | [any_val()] | tuple() | #{any_val() => any_val()}.
 -type start_response :: (Status: binary, headers, exc_info) -> Write: (binary) -> ok.
 -type headers :: [{binary, binary}].
--type exc_info :: undefined | {'error' | 'exit' | 'throw', Reason: term, erlang:stacktrace}.
+-type exc_info :: undefined | {'error' | 'exit' | 'throw', Reason: any_val(), erlang:stacktrace}.
 %% The parts of the body. The server calls Close at the end, whatever happens.
--type wsgi_body :: [binary] | {next, Close: () -> term}.
+-type wsgi_body :: [binary] | {next, Close: () -> any_val()}.
 -type next :: () -> {binary, next} | 'done'.
 
 %% ------------------------------------------------------------------------------------------------
 %% What the functions of the routes receive and give
 
 %% What it does is in kylix_request and kylix_response.
--type request() :: #{'__type__' := request, environ := environ(), method := binary(), path := binary(), args := #{atom() => binary() | integer()}, query := #{binary() => binary()}}.
+-type request() :: #{'__type__' := request, environ := environ(), method := binary(), path := binary(), args := #{atom() => binary() | integer()}, query := #{binary() => binary()}, atom() => any_val()}.
 %% {safe, Html}, a text, a map (JSON) or parts; also with a status, and with headers. A text is no HTML: a
 %% value of the user in it would be read as such.
 -type response() :: content() | {status(), response()} | {status(), headers(), response()}.
@@ -53,7 +54,7 @@
 %% templates and static are folders, instead of the ones of -templates and -static in a module of the application.
 %% prefix: where a proxy shows the application, as "/klink". url_for puts it before each address.
 -type options() :: #{secret => binary() | [binary()], templates => file:name_all(), static => file:name_all(), prefix => unicode:chardata(),
-    session_lifetime => Seconds :: pos_integer(), cookie_secure => boolean(), max_content_length => Bytes :: non_neg_integer(), atom() => term()}.
+    session_lifetime => Seconds :: pos_integer(), cookie_secure => boolean(), max_content_length => Bytes :: non_neg_integer(), atom() => any_val()}.
 
 -enum part_kind { string, int, path }.
 -type part :: binary | {part_kind, atom}.
@@ -61,7 +62,7 @@
 %% A function of a module of the application
 -type own :: {module, Function: atom}.
 -type app() :: #{routes := [route()], keys := [binary()], error_handlers := #{status() => own()},
-    before := [own()], 'after' := [own()], events := #{{own(), Event :: atom()} => own()}, atom() => term()}.
+    before := [own()], 'after' := [own()], events := #{{own(), Event :: atom()} => own()}, atom() => any_val()}.
 %% What the server does with an answer. abort: it cannot be completed, and the connection has to close.
 -type out() :: ({headers, Status: binary, headers} | {data, binary} | fin | abort) -> term.
 
@@ -218,7 +219,7 @@ closing({M, F}, Body, App, Req) ->
         try Close() after attempt(App, Req, () -> M:F(Reason, Req)) end
     end}.
 
--spec ending(term(), next()) -> next().
+-spec ending(any_val(), next()) -> next().
 ending(Key, Next) -> fun() ->
     try Next() of
         {Data, More} -> {Data, ending(Key, More)};
@@ -427,7 +428,7 @@ compile_templates(Dir, Module, Out) ->
 
 %% The address of a function of a route: show, or {items, show} when more than one module has it. A template writes
 %% 'show' and 'items.show'. What is not part of the path goes to the query.
--spec url_for(Function :: atom() | {module(), atom()} | binary(), #{atom() => term()}) -> binary().
+-spec url_for(Function :: atom() | {module(), atom()} | binary(), #{atom() => any_val()}) -> binary().
 url_for(Function, Args ?= #{}) ->
     #{routes := Routes, script := Script} = get(?MODULE),
     case [Ps || {Ps, _, Own} <- Routes, is_named(Function, Own), Ps.all(fun({_, N}) -> N in Args; (_) -> true end)] of
@@ -525,7 +526,7 @@ items({_, Ref} = Stream, {Window, Coming}, Format, Ping, Wait) -> fun() ->
 end.
 
 %% With the server of this module, that runs in the same process
--spec headers_now() -> term().
+-spec headers_now() -> any_val().
 headers_now() -> case get({?MODULE, server}) of #{sent := false} -> send_headers(unknown); _ -> ok end.
 
 -spec header(iodata(), request()) -> undefined | binary().
@@ -599,7 +600,7 @@ json_body(Req, To) ->
             abort(400, {json, (What.without([value, reason]))#{error => "badtype", path => Names}})
     end.
 
--spec from_json(binary()) -> {ok, json:decode_value()} | {error, term()}.
+-spec from_json(binary()) -> {ok, json:decode_value()} | {error, atom() | tuple()}.
 from_json(Text) safecall -> json:decode(Text).
 
 -spec content_type(request()) -> binary().
@@ -615,7 +616,7 @@ query(Text) ->
     end.
 
 %% Some errors are given, and others are exceptions.
--spec dissected(binary()) -> {ok, [{binary(), binary() | true}]} | {error, term()}.
+-spec dissected(binary()) -> {ok, [{binary(), binary() | true}]} | {error, atom() | tuple()}.
 dissected(Text) safecall -> case uri_string:dissect_query(Text) of Pairs when is_list(Pairs) -> Pairs end.
 
 %% ------------------------------------------------------------------------------------------------
@@ -692,7 +693,7 @@ signature(Key, For, Text) -> crypto:mac(hmac, sha256, crypto:mac(hmac, sha256, K
 -spec encode64(binary()) -> binary().
 encode64(Data) -> base64:encode(Data, #{mode => urlsafe, padding => false}).
 
--spec decode64(binary()) -> {ok, binary()} | {error, term()}.
+-spec decode64(binary()) -> {ok, binary()} | {error, atom() | tuple()}.
 decode64(Text) safecall -> base64:decode(Text, #{mode => urlsafe, padding => false}).
 
 %% ------------------------------------------------------------------------------------------------
@@ -811,7 +812,7 @@ reason(_) -> "Status".
 %% ------------------------------------------------------------------------------------------------
 %% The side of the server of WSGI
 
--spec serve(application(), environ(), out()) -> term().
+-spec serve(application(), environ(), out()) -> any_val().
 serve(App, Environ, Out) ->
     Key = {?MODULE, server},
     put(Key, #{status => none, sent => false, left => infinity, out => Out, head => Environ["REQUEST_METHOD"] === "HEAD"}),
@@ -873,7 +874,7 @@ parts(Next) ->
         done -> ok
     end.
 
--spec send(binary(), size | unknown) -> term().
+-spec send(binary(), size | unknown) -> any_val().
 send(Data, _) when not is_binary(Data) -> ?BAD("a part of the body is not a binary");
 send(<<>>, _) -> ok;
 send(Data, Length) ->
@@ -884,7 +885,7 @@ send(Data, Length) ->
     data(Data).
 
 %% The headers wait for the first data. Length is that of the whole body, or unknown.
--spec send_headers(Length :: unknown | non_neg_integer()) -> term().
+-spec send_headers(Length :: unknown | non_neg_integer()) -> any_val().
 send_headers(Length) ->
     Key = {?MODULE, server},
     #{status := Status, out := Out, head := Head} = S = get(Key),
@@ -899,7 +900,7 @@ send_headers(Length) ->
             Out({headers, Text, All})
     end.
 
--spec data(binary()) -> term().
+-spec data(binary()) -> any_val().
 data(Data) ->
     Key = {?MODULE, server},
     #{left := Left, out := Out, head := Head} = S = get(Key),
@@ -927,7 +928,7 @@ watch({_, Close}) ->
     Pid;
 watch(_) -> none.
 
--spec close(wsgi_body(), none | pid()) -> term().
+-spec close(wsgi_body(), none | pid()) -> any_val().
 close({_, Close}, Watcher) ->
     Watcher ! {closed, self()},
     receive {'DOWN', _, process, Watcher, _} -> ok end,
@@ -978,7 +979,7 @@ input(Source) ->
       end end,
       next => fun Next() -> case Line(all) of <<>> -> done; L -> {L, Next} end end}.
 
--spec read(term(), all | non_neg_integer()) -> binary().
+-spec read(any_val(), all | non_neg_integer()) -> binary().
 read(Key, N) ->
     case get(Key) of
         {Buffer, _} when is_integer(N), byte_size(Buffer) >= N -> take(Key, N);
@@ -995,7 +996,7 @@ fill(Source, N, Size, Parts) ->
         eof -> {iolist_to_binary(Parts.reverse()), eof}
     end.
 
--spec line(term(), all | non_neg_integer()) -> binary().
+-spec line(any_val(), all | non_neg_integer()) -> binary().
 line(Key, N) ->
     {Buffer, Source} = get(Key),
     case binary:match(Buffer, "\n") of
@@ -1006,14 +1007,14 @@ line(Key, N) ->
         nomatch -> more(Key), line(Key, N)
     end.
 
--spec take(term(), non_neg_integer()) -> binary().
+-spec take(any_val(), non_neg_integer()) -> binary().
 take(Key, N) ->
     {Buffer, Source} = get(Key),
     <<Data:N/binary, Rest/binary>> = Buffer,
     put(Key, {Rest, Source}),
     Data.
 
--spec more(term()) -> term().
+-spec more(any_val()) -> any_val().
 more(Key) ->
     {Buffer, Source} = get(Key),
     put(Key, case Source() of {Data, Next} -> {<<Buffer/binary, Data/binary>>, Next}; eof -> {Buffer, eof} end).
@@ -1026,7 +1027,7 @@ errors() ->
 %% ------------------------------------------------------------------------------------------------
 %% A server without a network, for tests: {Status, Headers, Body}
 
--spec request(application(), Method :: iodata(), Target :: iodata(), [{iodata(), iodata()}], Body :: binary()) -> {none | binary(), headers(), binary()} | {aborted, none | binary(), headers(), binary()} | {down, term()}.
+-spec request(application(), Method :: iodata(), Target :: iodata(), [{iodata(), iodata()}], Body :: binary()) -> {none | binary(), headers(), binary()} | {aborted, none | binary(), headers(), binary()} | {down, any_val()}.
 request(App, Method, Target, Headers, Body) ->
     Me = self(),
     {Pid, Ref} = spawn_monitor(() -> serve(App, environ(Method, Target, Headers, Body), fun(M) -> Me ! {self(), M}, ok end)),
@@ -1074,7 +1075,7 @@ unquote_part(<<H, L, T/binary>>) when H !== $+, H !== $- ->
     end;
 unquote_part(_) -> throw({?MODULE, bad_path}).
 
--spec byte(charlist()) -> {ok, integer()} | {error, term()}.
+-spec byte(charlist()) -> {ok, integer()} | {error, atom() | tuple()}.
 byte(Digits) safecall -> list_to_integer(Digits, 16).
 
 %% ------------------------------------------------------------------------------------------------
@@ -1113,14 +1114,14 @@ run(App, Late, Options) ->
     {ok, ranch:get_port(Name)}.
 
 %% ssl would only tell of a missing file in the first connection.
--spec tls(#{atom() => term()}) -> [{atom(), term()}].
+-spec tls(#{atom() => any_val()}) -> [{atom(), any_val()}].
 tls(#{cert := Cert, key := Key} = Tls) when not is_tuple(Key) ->
     [case file:read_file(F) of {ok, _} -> ok; {error, E} -> error({tls, F, E}) end || F <- [Cert, Key]],
     [{certfile, Cert}, {keyfile, Key} | Tls.without([cert, key]).to_list()];
 %% The options of ssl, with a key that is in no file.
 tls(Tls) -> maps:to_list(Tls).
 
--spec stop(Name :: term()) -> ok | {error, not_found}.
+-spec stop(Name :: atom() | tuple()) -> ok | {error, not_found}.
 stop(Name) -> cowboy:stop_listener(Name).
 
 %% The handler
@@ -1187,8 +1188,8 @@ in_time({Ms, Late}, Environ, Out, Prepare) ->
 -define(ASK, 25000).
 
 -type message() :: unicode:chardata() | map() | {text | binary, iodata()}.
--type socket() :: #{app := app(), function := own(), req := request() | link(), state := term(), timer := none | reference(),
-    streams := #{reference() => kylix_stream:stream()}, reason := none | {error, term()}}.
+-type socket() :: #{app := app(), function := own(), req := request() | link(), state := any_val(), timer := none | reference(),
+    streams := #{reference() => kylix_stream:stream()}, reason := none | {error, any_val()}}.
 
 %% A browser sends the cookies of the user with a connection that any other page asks for. So the page has to be of here.
 -spec upgrade(app(), own(), request()) -> no_return().
@@ -1218,7 +1219,7 @@ started(App, {M, F} = Function, Req) ->
 websocket_handle({Kind, Data}, S) when Kind === text; Kind === binary -> told(Kind, Data, S);
 websocket_handle(_, S) -> {[], S}.
 
--spec websocket_info(term(), socket()) -> {list(), socket()}.
+-spec websocket_info(any_val(), socket()) -> {list(), socket()}.
 websocket_info({?MODULE, ask}, S) -> _ = erlang:send_after(?ASK, self(), {?MODULE, ask}), {[{ping, ""}], S};
 websocket_info({timeout, Timer, ?MODULE}, #{timer := Timer} = S) ->
     case event(S.app, S.function, timeout) of
@@ -1234,7 +1235,7 @@ websocket_info({'DOWN', Ref, _, _, Why}, #{streams := Streams} = S) when is_map_
 websocket_info(Message, S) -> told(info, Message, S).
 
 %% For who has no function for the event, nothing happened.
--spec told(text | binary | info, term(), socket()) -> {list(), socket()}.
+-spec told(text | binary | info, any_val(), socket()) -> {list(), socket()}.
 told(Event, What, #{app := App, function := Function, state := State} = S) ->
     case event(App, Function, Event) of
         [{M, F}] -> handled(() -> M:F(What, State), S);
@@ -1292,7 +1293,7 @@ frame(Map) when is_map(Map) -> {text, Map.to_json()};
 frame(Text) -> {text, bytes(Text)}.
 
 %% Cowboy calls it at the end of any request.
--spec terminate(term(), term(), term()) -> ok.
+-spec terminate(any_val(), any_val(), any_val()) -> ok.
 terminate(Why, _, #{app := App, function := Function, state := State, streams := Streams, reason := Reason, req := Req}) ->
     Streams.values().foreach(S -> kylix_stream:stop(S)),
     Told = case Why of
@@ -1312,7 +1313,7 @@ terminate(_, _, _) -> ok.
 %% here, and the events run in a process that is linked to who calls.
 
 %% What F takes. headers: those of the answer of the server; args: the option of this name
--type link() :: #{path := binary(), headers := #{binary() => binary()}, protocol := undefined | binary(), args := term()}.
+-type link() :: #{path := binary(), headers := #{binary() => binary()}, protocol := undefined | binary(), args := any_val()}.
 -type line() :: #{gun := pid(), ref := reference(), monitor := reference(), sent := non_neg_integer(), heard := boolean(), ask := pos_integer(), listening := boolean(), owed := non_neg_integer()}.
 
 %% Gun takes what it has to send in its mailbox. After this many bytes, wait until they went out.
@@ -1320,7 +1321,7 @@ terminate(_, _, _) -> ok.
 
 %% Options: headers, protocols, args, tls (options of ssl), timeout to open, max_message, ping, and retry => Milliseconds, to
 %% open it again, always, until F or an event of it gives close. With retry it does not wait for the connection.
--spec connect(unicode:chardata(), (link) -> term, options()) -> {ok, pid()} | {error, Reason :: term()}.
+-spec connect(unicode:chardata(), (link) -> any_val, options()) -> {ok, pid()} | {error, Reason :: any_val()}.
 connect(Url, F, Options ?= #{}) ->
     [external, Module, Function] = [element(2, erlang:fun_info(F, I)) || I <- [type, module, name]],
     {module, _} = code:ensure_loaded(Module),
@@ -1362,7 +1363,7 @@ linked(Where, App, Function, Tell) ->
         false -> timer:sleep(Again), linked(Where, App, Function, Tell)
     end.
 
--spec dial(tuple(), app()) -> {ok, line(), link()} | {error, term()}.
+-spec dial(tuple(), app()) -> {ok, line(), link()} | {error, any_val()}.
 dial({Transport, Host, Port, Path, Query}, App) ->
     Time = App?.timeout ?? 10000,
     Protocols = [bytes(P) || P <- App?.protocols ?? []],
@@ -1391,7 +1392,7 @@ dial({Transport, Host, Port, Path, Query}, App) ->
     element(1, Opened) === error andalso hang(Gun, Monitor),
     Opened.
 
--spec cause(term()) -> term().
+-spec cause(any_val()) -> any_val().
 cause({shutdown, Why}) -> cause(Why);
 cause(Why) -> Why.
 
@@ -1456,7 +1457,7 @@ does(Frames, #{gun := Gun, ref := Ref, monitor := Monitor, sent := Sent0} = Line
             listen(Line#{sent := (Sent < ?WAITING ? Sent : 0)}, S)
     end.
 
--spec ended(term(), line(), socket()) -> false.
+-spec ended(any_val(), line(), socket()) -> false.
 ended(Why, #{gun := Gun, monitor := Monitor}, #{timer := Timer} = S) ->
     Timer === none orelse erlang:cancel_timer(Timer),
     hang(Gun, Monitor),
@@ -1466,7 +1467,7 @@ ended(Why, #{gun := Gun, monitor := Monitor}, #{timer := Timer} = S) ->
 -spec address(inet:ip_address()) -> none | binary().
 address(Ip) -> case inet:ntoa(Ip) of {error, _} -> none; Text -> list_to_binary(Text) end.
 
--spec out(term(), {headers, binary(), headers()} | {data, binary()} | fin | abort) -> term().
+-spec out(any_val(), {headers, binary(), headers()} | {data, binary()} | fin | abort) -> any_val().
 out(Key, {headers, Status, Headers0}) ->
     Req = get(Key),
     Headers = [{string:lowercase(N), V} || {N, V} <- Headers0],
@@ -1532,10 +1533,10 @@ from_list([H | T]) -> fun() -> {H, from_list(T)} end;
 from_list(_) -> ?BAD("the body has to be a proper list").
 
 %% The process that closes may be another one, when this one was killed.
--spec get_or(term()) -> map().
+-spec get_or(any_val()) -> map().
 get_or(Key) -> case get(Key) of undefined -> #{state => open}; S -> S end.
 
--spec checked_next(term(), next()) -> next().
+-spec checked_next(any_val(), next()) -> next().
 checked_next(Key, Next) -> fun() ->
     #{state := State} = S = get(Key),
     State !== open andalso ?BAD(["the body was asked for more after being ", atom_to_list(State)]),

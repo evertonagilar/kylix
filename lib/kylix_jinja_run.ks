@@ -106,34 +106,41 @@ find_template(Load, Given) ->
         _ -> fail('TypeError', "the name of a template is a text")
     end.
 
+-spec extends(reference(), jval()) -> #page{} | undefined.
 extends(T, Name) ->
     #page{load = Load, blocks = Blocks, parent = Before} = P = get(T),
     Before === none orelse fail('TemplateRuntimeError', "extended multiple times"),
     #{blocks := More} = Parent = one_template(Load, Name),
     put(T, P#page{parent = Parent, blocks = maps:fold(fun(N, B, All) -> All#{N => maps:get(N, All, []) ++ [B]} end, Blocks, More)}).
 
+-spec has_parent(page()) -> boolean().
 has_parent(T) -> (get(T))#page.parent !== none.
 
 %% The end of a template: with a parent, it is the page of the parent that comes now, with the same names.
+-spec finish(page(), iodata()) -> iodata().
 finish(T, Out) ->
     case get(T) of
         #page{parent = none} -> Out;
         #page{parent = #{root := Root}} = P -> put(T, P#page{parent = none}), [Out | deeper(fun() -> Root(T) end)]
     end.
 
+-spec block(page(), atom(), map(), boolean()) -> iodata().
 block(T, Name, Locals, Required) ->
     #page{blocks = #{Name := All}} = get(T),
     Required andalso tl(All) === [] andalso fail('TemplateRuntimeError', ["Required block '", atom_to_list(Name), "' not found"]),
     deeper(fun() -> (hd(All))(T, Locals, 1) end).
 
+-spec self(page(), boolean()) -> {'$self', page(), boolean()}.
 self(T, Auto) -> {'$self', T, Auto}.
 
 %% The same block in the parent. It is a value: super() is its text, and super.super the one of the next.
+-spec super(page(), atom(), non_neg_integer(), map(), boolean()) -> {'$super', page(), atom(), pos_integer(), map(), boolean()} | {'$undefined', binary()}.
 super(T, Name, Level, Locals, Auto) ->
     #page{blocks = Blocks} = get(T),
     length(maps:get(Name, Blocks, [])) > Level ? {'$super', T, Name, Level + 1, Locals, Auto}
         : undefined(["there is no parent block called '", atom_to_list(Name), "'."]).
 
+-spec include(page(), jval(), boolean(), none | map()) -> iodata().
 include(T, Name, IfMissing, Locals) ->
     #page{load = Load, vars = Vars, globals = Globals} = get(T),
     try find_template(Load, Name) of
@@ -142,12 +149,14 @@ include(T, Name, IfMissing, Locals) ->
         error:{template, Class, _} when IfMissing, Class in ['TemplateNotFound', 'TemplatesNotFound'] -> []
     end.
 
+-spec import(page(), jval(), none | map()) -> {'$module', page(), iodata()}.
 import(T, Name, Locals) ->
     #page{load = Load, vars = Vars, globals = Globals} = get(T),
     {T1, Out} = page(one_template(Load, Name), Load, Locals === none ? #{} : maps:merge(Vars, Locals), Globals),
     {'$module', T1, Out}.
 
 %% A name that a template gives to who imports it.
+-spec member({'$module', page(), iodata()}, atom()) -> jval().
 member({'$module', T, _}, Name) ->
     case get(T) of
         #page{own = #{Name := _}, vars = #{Name := V}} -> V;
@@ -158,6 +167,7 @@ member({'$module', T, _}, Name) ->
 %% Names
 
 %% In the scope, in the template, in the ones of the program, or in the ones of Jinja.
+-spec name(atom(), map(), page()) -> jval().
 name(Name, Locals, T) ->
     case Locals of
         #{Name := V} -> value(V);
@@ -179,18 +189,22 @@ find(Name, Map) ->
         _ -> maps:find(atom_to_binary(Name), Map)
     end.
 
+-spec set(page(), atom(), jval()) -> jval().
 set(T, Name, V) ->
     #page{vars = Vars, own = Own} = P = get(T),
     put(T, P#page{vars = Vars#{Name => V}, own = hd(atom_to_list(Name)) === $_ ? Own : Own#{Name => []}}).
 
+-spec import_name(page(), atom(), jval()) -> jval().
 import_name(T, Name, V) ->
     #page{vars = Vars, own = Own} = P = get(T),
     put(T, P#page{vars = Vars#{Name => V}, own = maps:remove(Name, Own)}).
 
 %% {% set space.name = V %}
+-spec set_in(jval(), atom(), jval()) -> jval().
 set_in({'$namespace', Key}, Name, V) -> put(Key, (get(Key))#{Name => V});
 set_in(_, _, _) -> fail('TemplateRuntimeError', "cannot assign attribute on non-namespace object").
 
+-spec unpack(jval(), non_neg_integer()) -> [jval()].
 unpack(V, N) ->
     Parts = items(V),
     case length(Parts) of
@@ -210,6 +224,7 @@ global(Name, As, Ns) -> kylix_jinja_filters:global(Name, As, Ns).
 %% Loops
 
 %% Kind: plain if nobody looks at the variable loop, and recursive if it may be called.
+-spec for(atom(), jval(), jval(), fun(), jval(), boolean()) -> iodata() | [jval()].
 for(Kind, Given, Test, Turn, None, Auto) -> turns(Kind, Given, Test, Turn, None, Auto, 0).
 
 turns(Kind, Given, Test, Turn, None, Auto, Depth) ->
@@ -247,6 +262,7 @@ loop(#'$loop'{index0 = N, size = Size, depth0 = D} = L, Name) ->
 %% ------------------------------------------------------------------------------------------------
 %% Macros
 
+-spec macro(atom(), [{atom(), none | fun((map()) -> jval())}], fun((map()) -> iodata()), [atom()], none | map(), boolean()) -> #'$macro'{}.
 macro(Name, Params, Body, Special, Around, Auto) -> #'$macro'{name = Name, params = Params, body = Body, special = Special, around = Around, auto = Auto}.
 
 call_macro(#'$macro'{name = Name, params = Params, body = Body, special = Special, around = Around, auto = Auto} = Macro, As, Names) ->
@@ -288,6 +304,7 @@ bind([], More, _, Scope, _) -> {Scope, More}.
 %% ================================================================================================
 
 %% A value of the program, as the template sees it.
+-spec value(jval()) -> jval().
 value(V) when is_atom(V) ->
     case V of
         true -> true;
@@ -299,15 +316,19 @@ value(V) when is_atom(V) ->
     end;
 value(V) -> V.
 
+-spec undefined(unicode:chardata()) -> {'$undefined', binary()}.
 undefined(Why) -> {'$undefined', unicode:characters_to_binary(Why)}.
 
+-spec is_undefined(jval()) -> boolean().
 is_undefined({'$undefined', _}) -> true;
 is_undefined(V) -> V === undefined.
 
 %% What does not exist may be written, tested and compared. The rest is an error.
+-spec no_value(jval()) -> no_return().
 no_value({'$undefined', Why}) -> fail('UndefinedError', Why);
 no_value(_) -> fail('UndefinedError', "the value is undefined").
 
+-spec type(jval()) -> atom().
 type(V) when is_binary(V) -> string;
 type(V) when is_integer(V) -> number;
 type(V) when is_float(V) -> number;
@@ -333,8 +354,10 @@ python({safe, _}) -> "Markup";
 python(V) ->
     case type(V) of string -> "str"; boolean -> "bool"; none -> "NoneType"; undefined -> "Undefined"; T -> atom_to_list(T) end.
 
+-spec is_string(jval()) -> boolean().
 is_string(V) -> type(V) === string.
 
+-spec is_true(jval()) -> boolean().
 is_true(V) when is_boolean(V) -> V;
 is_true(V) when V === null; V === none; V === undefined; V === <<>>; V === []; V === {}; V == 0 -> false;
 is_true({'$undefined', _}) -> false;
@@ -344,7 +367,8 @@ is_true(V) when is_map(V) -> map_size(V) > 0;
 is_true(_) -> true.
 
 %% The text of a value, as str() of Python
--spec str(term()) -> binary().
+-type jval() :: atom() | number() | bitstring() | boolean() | null | undefined | fun() | [jval()] | tuple() | #{jval() => jval()}.
+-spec str(jval()) -> binary().
 str(V) when is_binary(V) -> V;
 str(V) when is_integer(V) -> integer_to_binary(V);
 str({safe, T}) -> flat(T);
@@ -364,7 +388,7 @@ flat(T) ->
     end.
 
 %% As repr() of Python: what is inside of a list or of a dict
--spec repr(term()) -> binary().
+-spec repr(jval()) -> binary().
 repr(true) -> "True";
 repr(false) -> "False";
 repr(V) when V === null; V === none -> "None";
@@ -422,6 +446,7 @@ digits(Text) ->
 %% ------------------------------------------------------------------------------------------------
 %% What goes to the page
 
+-spec out(jval(), boolean()) -> iodata().
 out(V, Auto) when is_binary(V) -> Auto ? escape(V) : V;
 out(V, _) when is_integer(V) -> integer_to_binary(V);
 out({safe, T}, _) -> T;
@@ -429,6 +454,7 @@ out({'$module', _, T}, _) -> T;
 out(V, Auto) -> Auto ? escape(str(V)) : str(V).
 
 %% What a macro or a {% set %}...{% endset %} wrote. With autoescape it was escaped already.
+-spec markup(iodata(), boolean()) -> {safe, iodata()} | binary().
 markup(Out, true) -> {safe, Out};
 markup(Out, false) -> flat(Out).
 
@@ -443,6 +469,7 @@ escape(<<>>, _, _, T, []) -> T;
 escape(<<>>, At, Size, T, Done) -> iolist_to_binary([Done, binary:part(T, At, Size)]).
 
 %% a ~ b: with something that is safe, the rest is escaped, and all of it is safe.
+-spec join([jval()], boolean()) -> binary() | {safe, iodata()}.
 join(Vs, Auto) ->
     case Auto andalso lists:any(fun({safe, _}) -> true; (_) -> false end, Vs) of
         true -> {safe, [out(V, true) || V <- Vs]};
@@ -453,7 +480,7 @@ join(Vs, Auto) ->
 %% Parts of a value
 
 %% What a {% for %} goes through
--spec items(term()) -> [term()].
+-spec items(jval()) -> [jval()].
 items(V) when is_list(V) -> [value(E) || E <- proper(V)];
 items(V) when is_map(V) -> [K || {K, _} <- pairs(V)];
 items(V) ->
@@ -467,15 +494,18 @@ items(V) ->
 proper(L) -> try length(L) of _ -> L catch error:badarg -> fail('TypeError', "the list has a tail that is not a list") end.
 
 %% The keys are texts, also those that are atoms, and come in order: a map does not know the one in which it was made.
--spec pairs(map()) -> [{Key :: term(), Value :: term()}].
+-spec pairs(map()) -> [{Key :: jval(), Value :: jval()}].
 pairs(Map) -> lists:keysort(1, [{key(K), value(V)} || K := V <- Map]).
 
+-spec key(jval()) -> jval().
 key({safe, T}) -> flat(T);
 key(K) -> value(K).
 
+-spec dict([{jval(), jval()}]) -> #{jval() => jval()}.
 dict(Pairs) -> #{key(K) => V || {K, V} <- Pairs}.
 
 %% f(**names)
+-spec more_names(map(), jval()) -> map().
 more_names(Names, V) ->
     is_map(V) orelse fail('TypeError', "argument after ** must be a mapping"),
     More = #{name_atom(K) => X || {K, X} <- pairs(V)},
@@ -488,6 +518,7 @@ more_names(Names, V) ->
 name_atom(K) -> try binary_to_existing_atom(K) catch error:badarg -> K end.
 
 %% a.name
+-spec attr(jval(), atom()) -> jval().
 attr(V, Name) when is_map(V) ->
     case find(Name, V) of
         {ok, X} -> value(X);
@@ -518,6 +549,7 @@ attr(V, Name) -> no_attribute(V, atom_to_list(Name)).
 no_attribute(V, Name) -> undefined(["'", python(V), " object' has no attribute '", Name, "'"]).
 
 %% a[I]
+-spec item(jval(), jval()) -> jval().
 item(V, {safe, T}) -> item(V, flat(T));
 item(V, I) when is_map(V), is_binary(I) ->
     Atom = name_atom(I),
@@ -548,6 +580,7 @@ item(V, I) when is_binary(I) ->
 item(V, I) -> is_undefined(V) ? no_value(V) : no_attribute(V, repr(I)).
 
 %% a[From:To:Step]
+-spec slice(jval(), jval(), jval(), jval()) -> jval().
 slice(V, From0, To0, Step0) ->
     Type = type(V),
     Type === undefined andalso no_value(V),
@@ -571,6 +604,7 @@ slice(V, From0, To0, Step0) ->
 %% ------------------------------------------------------------------------------------------------
 %% Calls
 
+-spec call(jval(), [jval()], map()) -> jval().
 call(#'$macro'{} = M, As, Names) -> call_macro(M, As, Names);
 call({function, F}, As, Names) when is_function(F, 2) -> value(F(As, Names));
 call(F, As, Names) when is_function(F, length(As)), map_size(Names) === 0 -> value(apply(F, As));
@@ -584,6 +618,7 @@ call({'$joiner', Separator, Key}, [], _) -> put(Key, more) === first ? <<>> : Se
 call(V, _, _) -> is_undefined(V) ? no_value(V) : fail('TypeError', ["'", python(V), "' object is not callable"]).
 
 %% V.name(...)
+-spec call(jval(), atom(), [jval()], map()) -> jval().
 call(#'$loop'{index0 = N}, cycle, As, _) ->
     As === [] andalso fail('TypeError', "no items for cycling given"),
     lists:nth(N rem length(As) + 1, As);
@@ -607,6 +642,7 @@ call(V, Name, As, Names) ->
 %% There is no infinity in Erlang.
 finite(F) -> try F() catch error:badarith -> fail('OverflowError', "the number is too large") end.
 
+-spec op(atom(), jval(), jval()) -> jval().
 op(Op, true, B) -> op(Op, 1, B);
 op(Op, false, B) -> op(Op, 0, B);
 op(Op, A, true) -> op(Op, A, 1);
@@ -654,14 +690,17 @@ power(_, 0) -> 1;
 power(A, N) when N rem 2 === 0 -> power(A * A, N div 2);
 power(A, N) -> A * power(A, N - 1).
 
+-spec negative(jval()) -> number().
 negative(V) when is_number(V) -> -V;
 negative(V) when is_boolean(V) -> V ? -1 : 0;
 negative(V) -> is_undefined(V) ? no_value(V) : fail('TypeError', ["bad operand type for unary -: '", python(V), "'"]).
 
+-spec positive(jval()) -> number().
 positive(V) when is_number(V) -> V;
 positive(V) when is_boolean(V) -> V ? 1 : 0;
 positive(V) -> is_undefined(V) ? no_value(V) : fail('TypeError', ["bad operand type for unary +: '", python(V), "'"]).
 
+-spec compare(atom(), jval(), jval()) -> boolean().
 compare('==', A, B) -> equal(A, B);
 compare('!=', A, B) -> not equal(A, B);
 compare('<', A, B) -> less(A, B);
@@ -681,7 +720,7 @@ compare(in, A, B) ->
     end.
 
 %% Numbers and booleans are compared as numbers, and texts as texts. Others are equal only to their kind.
--spec equal(term(), term()) -> boolean().
+-spec equal(jval(), jval()) -> boolean().
 equal(A, B) when is_number(A), is_number(B) -> A == B;
 equal(A, B) when is_binary(A), is_binary(B) -> A === B;
 equal(A, B) ->
@@ -703,7 +742,7 @@ number(true) -> 1;
 number(false) -> 0;
 number(N) -> N.
 
--spec less(term(), term()) -> boolean().
+-spec less(jval(), jval()) -> boolean().
 less(A, B) when is_number(A), is_number(B) -> A < B;
 less(A, B) when is_binary(A), is_binary(B) -> A < B;
 less(A, B) ->

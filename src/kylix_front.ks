@@ -13,10 +13,16 @@
 -type line() :: non_neg_integer().
 -type fa() :: {Function :: atom(), arity()}.
 
+-type compile_opt() :: atom() | {atom(), atom() | integer() | boolean() | binary() | charlist() | [atom() | tuple()] | tuple()}.
+-type literal_val() :: atom() | number() | bitstring() | [literal_val()] | tuple() | #{literal_val() => literal_val()}.
+-type error_reason() :: atom() | binary() | charlist() | tuple().
+-type token_val() :: atom() | integer() | float() | charlist() | binary().
+-type macro_name() :: atom() | charlist().
+
 %% From the scanner. Those without a value are the symbols and the reserved words: {'(', 3}.
--type token() :: {atom(), line()} | {atom | var | int | float | str | bin_lit, line(), term()}.
+-type token() :: {atom(), line()} | {atom | var | int | float | str | bin_lit, line(), token_val()}.
 -type tokens() :: [token()].
--type scan_error() :: {error, {lex, line(), Reason :: term()}}.
+-type scan_error() :: {error, {lex, line(), Reason :: error_reason()}}.
 
 %% The syntax tree. A pattern is written as an expression, so it is one here too.
 -type expr() :: {atom, line(), atom()} | {int, line(), integer()} | {float, line(), float()} | {str, line(), charlist()}
@@ -46,17 +52,17 @@
 %% The module: what its attributes say and its functions.
 -type module_ast() :: #{file := file:filename(), module := undefined | module(), exports := [fa()], imports := [{module(), [fa()]}],
     records := #{atom() => field_defs()}, native_records := [{atom(), Exported :: boolean(), field_defs()}], export_records := [atom()],
-    attrs := [{atom(), term()}], raw_attrs := [{atom(), term()}], compile_opts := [term()], on_load := undefined | fa(), nifs := [fa()], unsafe := [term()],
+    attrs := [{atom(), literal_val()}], raw_attrs := [{atom(), literal_val()}], compile_opts := [compile_opt()], on_load := undefined | fa(), nifs := [fa()], unsafe := [atom() | tuple()],
     functions := [function_ast()], callbacks => [fa()], optional_callbacks => [fa()],
     now => file:filename(), files => #{fa() => file:filename()}}.   % -file(...): the file of what comes now, and the functions that are of another one
 
--type parsed() :: {ok, module_ast()} | {error, Reason :: term()}.
+-type parsed() :: {ok, module_ast()} | {error, Reason :: error_reason()}.
 
 %% The preprocessor. A macro without parameters has the arity none, and only the tokens in its value.
--type macros() :: #{{Name :: term(), none | arity()} => tokens() | {Params :: [atom()], tokens()}}.
--type pp() :: #{macros := macros(), file := file:filename(), includes := [file:filename()], cond_stack := [{Active :: boolean(), Taken :: term()}],
+-type macros() :: #{{Name :: macro_name(), none | arity()} => tokens() | {Params :: [atom()], tokens()}}.
+-type pp() :: #{macros := macros(), file := file:filename(), includes := [file:filename()], cond_stack := [{Active :: boolean(), Taken :: boolean()}],
     module := undefined | module()}.
--type pp_error() :: {error, {pp, Reason :: term()} | {pp, Reason :: term(), token()} | {lex, line(), Reason :: term()} | term()}.
+-type pp_error() :: {error, {pp, Reason :: error_reason()} | {pp, Reason :: error_reason(), token()} | {lex, line(), Reason :: error_reason()} | error_reason()}.
 
 %% The format of the OTP, in erl_parse, for the parse transforms.
 -type abs() :: tuple().
@@ -65,7 +71,7 @@
 %% Public API
 %% ===================================================================
 
--spec parse_file(file:filename(), Opts :: [term()]) -> parsed().
+-spec parse_file(file:filename(), Opts :: [compile_opt()]) -> parsed().
 parse_file(File, Opts) ->
     case file:read_file(File) of
         {ok, Bin} ->
@@ -75,7 +81,7 @@ parse_file(File, Opts) ->
             {error, {file_read, File, Reason}}
     end.
 
--spec parse_string(charlist(), file:filename(), Opts :: [term()]) -> parsed().
+-spec parse_string(charlist(), file:filename(), Opts :: [compile_opt()]) -> parsed().
 parse_string(Src, File, Opts) ->
     case scan(Src) of
         {ok, Tokens} ->
@@ -87,7 +93,7 @@ parse_string(Src, File, Opts) ->
         Err -> Err
     end.
 
--spec parse_abs_forms([abs()], Opts :: [term()]) -> parsed().
+-spec parse_abs_forms([abs()], Opts :: [compile_opt()]) -> parsed().
 parse_abs_forms(AbsForms, Opts) ->
     %% A -file after the -module is only for what comes after it.
     Before = lists:takewhile(F -> not is_tuple(F) orelse element(1, F) =:= attribute andalso element(3, F) =/= module, AbsForms),
@@ -603,7 +609,7 @@ take_based_exp(Rest) ->
 %% 2. Preprocessor (Macros, Includes, Conditionals)
 %% ===================================================================
 
--spec preprocess(tokens(), file:filename(), Opts :: [term()]) -> {ok, [tokens()]} | pp_error().
+-spec preprocess(tokens(), file:filename(), Opts :: [compile_opt()]) -> {ok, [tokens()]} | pp_error().
 preprocess(Tokens, File, Opts) ->
     Includes = [P || {i, P} <- Opts],
     PreDefs = init_macros(File, Opts),
@@ -617,7 +623,7 @@ preprocess(Tokens, File, Opts) ->
     RawForms = split_forms(Tokens, [], []),
     pp_forms(RawForms, State, []).
 
--spec init_macros(file:filename(), Opts :: [term()]) -> macros().
+-spec init_macros(file:filename(), Opts :: [compile_opt()]) -> macros().
 init_macros(File, Opts) ->
     OtpRel = try list_to_integer(erlang:system_info(otp_release)) catch _:_ -> 29 end,
     Base = #{
@@ -631,7 +637,7 @@ init_macros(File, Opts) ->
         (_, M) -> M
     end, Base, Opts).
 
--spec term_to_tokens(term(), line()) -> tokens().
+-spec term_to_tokens(literal_val(), line()) -> tokens().
 term_to_tokens(A, L) when is_atom(A) -> [{atom, L, A}];
 term_to_tokens(N, L) when is_integer(N) -> [{int, L, N}];
 term_to_tokens(F, L) when is_float(F) -> [{float, L, F}];
@@ -742,7 +748,7 @@ pp_active_form(Form, Rest, St, Acc) ->
     end.
 
 %% The forms of a header, between the -file of the header and the one of who includes it.
--spec pp_include(include | include_lib, file:filename(), file:filename(), line(), [tokens()], pp(), [tokens()]) -> {ok, [tokens()]} | {error, term()}.
+-spec pp_include(include | include_lib, file:filename(), file:filename(), line(), [tokens()], pp(), [tokens()]) -> {ok, [tokens()]} | {error, error_reason()}.
 pp_include(Kind, Name, Path, L, Rest, St, Acc) ->
     maybe
         {ok, Bin} ?= file:read_file(Path),
@@ -771,12 +777,12 @@ maybe_update_module_macro([{'-', _}, {atom, _, module}, {'(', _}, {atom, L, Mod}
     St#{module => Mod, macros => M2};
 maybe_update_module_macro(_, St) -> St.
 
--spec macro_name_tok(token()) -> term().
+-spec macro_name_tok(token()) -> macro_name().
 macro_name_tok({atom, _, A}) -> A;
 macro_name_tok({var, _, V}) -> V;
 macro_name_tok({Kw, _}) when is_atom(Kw) -> Kw.
 
--spec is_macro_defined(Name :: term(), pp()) -> boolean().
+-spec is_macro_defined(Name :: macro_name(), pp()) -> boolean().
 is_macro_defined(Name, #{macros := Macros}) ->
     Macros.keys().any(({N, _}) -> N === Name).
 
@@ -788,7 +794,7 @@ strip_closing_paren_dot(Toks) ->
         _ -> Toks
     end.
 
--spec parse_define(tokens()) -> {ok, {Name :: term(), none | arity()}, tokens() | {[atom()], tokens()}} | pp_error().
+-spec parse_define(tokens()) -> {ok, {Name :: macro_name(), none | arity()}, tokens() | {[atom()], tokens()}} | pp_error().
 parse_define([NameTok, {',', _} | Repl]) ->
     {ok, {macro_name_tok(NameTok), none}, Repl};
 parse_define([NameTok, {'(', _} | Rest]) ->
@@ -998,7 +1004,7 @@ eval_pp_cond(Toks, St) ->
         _ -> false
     end.
 
--spec eval_const_guard(expr(), pp()) -> term().
+-spec eval_const_guard(expr(), pp()) -> literal_val().
 eval_const_guard({atom, _, A}, _) -> A;
 eval_const_guard({int, _, N}, _) -> N;
 eval_const_guard({float, _, F}, _) -> F;
@@ -1026,7 +1032,7 @@ eval_const_guard(_, _) -> false.
 %% 3. Parser (Recursive Descent + Pratt Expression Parser)
 %% ===================================================================
 
--spec parse_module([tokens()], file:filename(), Opts :: [term()]) -> parsed().
+-spec parse_module([tokens()], file:filename(), Opts :: [compile_opt()]) -> parsed().
 parse_module(Forms, File, Opts) ->
     Mod0 = #{
         file => File,
@@ -1096,7 +1102,7 @@ callback_arity([{K, _} | T], D, N) when K in [')', '}', ']', '>>'] ->
 callback_arity([_ | T], D, N) -> callback_arity(T, D, N);
 callback_arity([], _, _) -> parse_error(0, bad_callback).
 
--spec parse_error(line(), Reason :: term()) -> no_return().
+-spec parse_error(line(), Reason :: error_reason()) -> no_return().
 parse_error(L, Reason) ->
     throw({parse_error, {parse, L, Reason}}).
 
@@ -1792,7 +1798,7 @@ parse_bin_val_infix(LHS, [{Op, L} | Rest] = All, MinPrec) when Op !== '/' ->
     end;
 parse_bin_val_infix(LHS, Rest, _) -> {LHS, Rest}.
 
--spec parse_bin_types(tokens(), [term()]) -> {[atom() | {unit, pos_integer()}], Rest :: tokens()}.
+-spec parse_bin_types(tokens(), [atom() | {unit, pos_integer()}]) -> {[atom() | {unit, pos_integer()}], Rest :: tokens()}.
 parse_bin_types([{atom, _, T}, {':', _}, {int, _, N} | Rest], Acc) ->
     parse_bin_types_more(Rest, [{T, N} | Acc]);
 parse_bin_types([{atom, _, T} | Rest], Acc) ->
@@ -1800,7 +1806,7 @@ parse_bin_types([{atom, _, T} | Rest], Acc) ->
 parse_bin_types([Tok | _], _) ->
     parse_error(element(2, Tok), {bad_bin_type, Tok}).
 
--spec parse_bin_types_more(tokens(), [term()]) -> {[atom() | {unit, pos_integer()}], Rest :: tokens()}.
+-spec parse_bin_types_more(tokens(), [atom() | {unit, pos_integer()}]) -> {[atom() | {unit, pos_integer()}], Rest :: tokens()}.
 parse_bin_types_more([{'-', _} | Rest], Acc) ->
     parse_bin_types(Rest, Acc);
 parse_bin_types_more(Rest, Acc) ->
@@ -1967,7 +1973,7 @@ parse_fun_clauses(Toks, ExpectedName, Acc) ->
     end.
 
 %% Convert constant AST expression to Erlang term (for module attributes)
--spec ast_to_term(expr()) -> term().
+-spec ast_to_term(expr()) -> literal_val().
 ast_to_term({atom, _, A}) -> A;
 ast_to_term({int, _, N}) -> N;
 ast_to_term({float, _, F}) -> F;
@@ -1988,7 +1994,7 @@ ast_to_term(Other) -> Other.
 %% Supports exprecs, qlc_pt, ms_transform, eunit, etc.
 %% ===================================================================
 
--spec apply_parse_transforms(module_ast(), Opts :: [term()]) -> module_ast().
+-spec apply_parse_transforms(module_ast(), Opts :: [compile_opt()]) -> module_ast().
 apply_parse_transforms(ModAST, Opts) ->
     AllOpts = ModAST.compile_opts ++ Opts,
     PTs = [PT || {parse_transform, PT} <- AllOpts],
@@ -2173,7 +2179,7 @@ abs_form_to_mod({attribute, _, Attr, Val}, Mod) -> add_attribute(Attr, Val, Mod)
 abs_form_to_mod(_, Mod) -> Mod.
 
 %% An attribute of the user, for module_info(attributes).
--spec add_attribute(atom(), term(), module_ast()) -> module_ast().
+-spec add_attribute(atom(), literal_val(), module_ast()) -> module_ast().
 add_attribute(behavior, Val, Mod) -> add_attribute(behaviour, Val, Mod);
 add_attribute(Attr, Val, Mod) ->
     Vals = if is_list(Val) -> Val; true -> [Val] end,
@@ -2187,14 +2193,14 @@ lint_forms(Forms) ->
         false -> Forms
     end.
 
--spec hide_inherited(term()) -> term().
+-spec hide_inherited(T) -> T when T :: term().
 hide_inherited({call, L, {atom, A, inherited}, Args}) ->
     {call, L, {remote, A, {atom, A, inherited}, {atom, A, inherited}}, hide_inherited(Args)};
 hide_inherited(T) when is_tuple(T) -> list_to_tuple(hide_inherited(tuple_to_list(T)));
 hide_inherited([H | T]) -> [hide_inherited(H) | hide_inherited(T)];
 hide_inherited(T) -> T.
 
--spec abs_line(erl_anno:anno() | term()) -> line().
+-spec abs_line(erl_anno:anno() | integer() | {integer(), integer()}) -> line().
 abs_line(L) when is_integer(L) -> L;
 abs_line({L, _}) when is_integer(L) -> L;
 abs_line(_) -> 1.

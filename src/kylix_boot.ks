@@ -28,5 +28,5 @@ start([App]) ->
     end.
 
 %% Where the VM starts a process whose initial function is a BIF or undefined.
--spec apply(module(), atom(), [term()]) -> term().
+-spec apply(module(), atom(), [Arg]) -> Result when Arg :: term(), Result :: term().
 apply(M, F, Args) -> erlang:apply(M, F, Args).

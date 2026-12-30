@@ -68,9 +68,11 @@ unit(#{name := Name, program := Program} = Spec) ->
         "\n[Install]\nWantedBy=multi-user.target\n"
     ]).
 
+-spec command(binary(), [binary()]) -> iodata().
 command(Program, Args) -> [?BIN, $/, Program, [[$\s, argument(A)] || A <- Args]].
 
 %% The two of the helper: one waits for the file, and the other one runs.
+-spec helpers(spec()) -> [{binary(), binary()}].
 helpers(#{name := Name, program := Program, helper := #{file := File, args := Args} = Helper}) -> [
     {<<Name/binary, "-helper.path">>, iolist_to_binary([?MARK, ~f"\n[Unit]\nDescription=The file of {{Name}} that its helper reads\nPartOf={{Name}}.service\n\n[Path]\nPathChanged=/run/{{Name}}/{{File}}\n"])},
     {<<Name/binary, "-helper.service">>, iolist_to_binary([?MARK, ~f"\n[Unit]\nDescription=What {{Name}} needs of root\nStartLimitIntervalSec=0\n\n[Service]\nType=oneshot\n",
@@ -82,6 +84,7 @@ helpers(#{name := Name, program := Program, helper := #{file := File, args := Ar
 helpers(_) -> [].
 
 %% MemoryDenyWriteExecute is not here: Kylix makes machine code while it runs.
+-spec limits(boolean()) -> [binary()].
 limits(LowPorts) -> [
     "\n# What it may not do\n",
     "NoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\n",
@@ -91,21 +94,29 @@ limits(LowPorts) -> [
 ].
 
 %% In quotes, and with nothing that systemd would change
+-spec argument(binary()) -> iodata().
 argument(Arg) ->
     Text = binary:replace(quoted(Arg), "$", "$$", [global]),
     [$", lists:foldl(fun({Ours, Its}, T) -> binary:replace(T, Ours, Its, [global]) end, Text, folders()), $"].
+
+-spec folders() -> [{binary(), binary()}].
 folders() -> [{"{state}", "${STATE_DIRECTORY}"}, {"{credentials}", "${CREDENTIALS_DIRECTORY}"}, {"{runtime}", "${RUNTIME_DIRECTORY}"}].
 
+-spec quoted(binary()) -> binary().
 quoted(Text) ->
     Escapes = [{"\\", "\\\\"}, {"\"", "\\\""}, {"%", "%%"}],
     lists:foldl(fun({From, To}, T) -> binary:replace(T, From, To, [global]) end, line(Text), Escapes).
 
+-spec line(binary()) -> binary().
 line(Text) -> case binary:match(Text, ["\n", "\r", <<0>>]) of nomatch -> Text; _ -> throw({bad_text, Text}) end.
 
 -spec is_name(binary()) -> boolean().
 is_name(Name) -> re:run(Name, "^[a-z][a-z0-9-]{0,62}$", [{capture, none}, dollar_endonly]) === match.
 
+-spec credentials(spec()) -> [binary()].
 credentials(Spec) -> lists:sort(maps:keys(Spec?.credentials ?? #{})).
+
+-spec has_state(spec()) -> boolean().
 has_state(Spec) -> (Spec?.state ?? false) !== false.
 
 %% --- Install and remove ---
@@ -143,10 +154,16 @@ install(#{name := Name, program := Program} = Spec, System) ->
     catch throw:Problem -> {error, Problem}
     end.
 
+-spec helper_files(binary(), system()) -> [charlist()].
 helper_files(Name, System) -> [path(System, [?UNITS, "/", Name, End]) || End <- ["-helper.path", "-helper.service"]].
+
+-spec in_folder(charlist()) -> [charlist()].
 in_folder(Folder) -> case file:list_dir(Folder) of {ok, Files} -> [filename:join(Folder, F) || F <- Files]; {error, _} -> [] end.
+
+-spec saved([charlist()]) -> [{charlist(), binary(), non_neg_integer()}].
 saved(Files) -> [{F, Data, element(8, Info) band 8#777} || F <- Files, {ok, Data} <- [file:read_file(F)], {ok, Info} <- [file:read_file_info(F)]].
 
+-spec comes_back(binary(), charlist(), [{charlist(), binary()}], [{charlist(), binary(), non_neg_integer()}], system()) -> {integer(), binary()}.
 comes_back(Name, Folder, Units, Old, System) ->
     _ = file:del_dir_r(Folder),
     [delete(F) || {F, _} <- Units, not lists:keymember(F, 1, Old)],
@@ -168,8 +185,11 @@ args(Name, System) ->
     catch throw:Problem -> {error, Problem}
     end.
 
+-spec given(binary()) -> [binary()].
 given("") -> [];
 given(<<" \"", T/binary>>) -> {Arg, Rest} = given(T, ""), [Arg | given(Rest)].
+
+-spec given(binary(), binary()) -> {binary(), binary()}.
 given(<<$", T/binary>>, Arg) -> {lists:foldl(fun({Ours, Its}, A) -> binary:replace(A, Its, Ours, [global]) end, Arg, folders()), T};
 given(<<$\\, C, T/binary>>, Arg) -> given(T, <<Arg/binary, C>>);
 given(<<"%%", T/binary>>, Arg) -> given(T, <<Arg/binary, $%>>);
@@ -230,10 +250,16 @@ home() ->
 
 %% --- Files ---
 
+-spec path(system(), [unicode:chardata()]) -> charlist().
 path(#{root := Root}, Rest) -> unicode:characters_to_list([Root | Rest]).
+
+-spec service(binary()) -> charlist().
 service(Name) -> unicode:characters_to_list([Name, ".service"]).
+
+-spec unit_file(binary(), system()) -> charlist().
 unit_file(Name, System) -> path(System, [?UNITS, "/", service(Name)]).
 
+-spec owner(binary(), system()) -> ours | none.
 owner(Name, System) ->
     File = unit_file(Name, System), Size = byte_size(?MARK),
     case file:read_file(File) of
@@ -248,6 +274,7 @@ owner(Name, System) ->
     end.
 
 %% Changed at once: the one that runs goes on with the old file until it begins again.
+-spec copy_program(binary(), system()) -> ok | true.
 copy_program(Program, #{program := Self} = System) ->
     To = path(System, [?BIN, "/", Program]),
     To === Self orelse begin
@@ -259,12 +286,14 @@ copy_program(Program, #{program := Self} = System) ->
     end.
 
 %% Another service may use the same one.
+-spec remove_program(binary() | charlist(), system()) -> ok | false.
 remove_program(Program, System) ->
     Line = iolist_to_binary(["ExecStart=", ?BIN, "/", Program, " "]),
     Others = [F || F <- filelib:wildcard(path(System, [?UNITS, "/*.service"])), {ok, Text} <- [file:read_file(F)], binary:match(Text, Line) !== nomatch],
     Others === [] andalso delete(path(System, [?BIN, "/", Program])).
 
 %% The folder is of root now. systemd takes it to /var/lib/private and gives it to the user of the service.
+-spec begin_state(binary(), boolean() | file:name_all(), system()) -> ok | true | [ok].
 begin_state(Name, From, System) when is_list(From); is_binary(From) ->
     To = path(System, ["/var/lib/", Name]),
     filelib:is_dir(To) orelse begin
@@ -275,6 +304,7 @@ begin_state(Name, From, System) when is_list(From); is_binary(From) ->
     end;
 begin_state(_, _, _) -> ok.
 
+-spec remove_state(binary(), system()) -> boolean().
 remove_state(Name, System) ->
     Link = path(System, ["/var/lib/", Name]), Folder = path(System, ["/var/lib/private/", Name]),
     Had = filelib:is_dir(Link) orelse filelib:is_dir(Folder),
@@ -282,22 +312,30 @@ remove_state(Name, System) ->
     _ = file:del_dir_r(Folder),
     Had.
 
+-spec make_folder(charlist()) -> ok.
 make_folder(Dir) -> ok(Dir, filelib:ensure_path(Dir)), ok(Dir, file:change_mode(Dir, 8#700)).
+
+-spec read(file:name_all()) -> binary().
 read(File) -> case file:read_file(File) of {ok, Data} -> Data; {error, Why} -> throw({file, File, Why}) end.
 
 %% It is closed to the others before it has anything.
+-spec write(charlist(), iodata(), non_neg_integer()) -> ok.
 write(File, Data, Mode) ->
     ok(File, filelib:ensure_dir(File)),
     New = unicode:characters_to_list([File, ".new"]),
     ok(New, file:write_file(New, "")), ok(New, file:change_mode(New, Mode)), ok(New, file:write_file(New, Data)),
     ok(File, file:rename(New, File)).
 
+-spec delete(charlist()) -> ok.
 delete(File) -> case file:delete(File) of ok -> ok; {error, enoent} -> ok; {error, Why} -> throw({file, File, Why}) end.
+
+-spec ok(file:name_all(), ok | {error, file:posix() | badarg | terminated}) -> ok.
 ok(_, ok) -> ok;
 ok(File, {error, Why}) -> throw({file, File, Why}).
 
 %% --- systemd ---
 
+-spec is_ready(system()) -> ok.
 is_ready(#{root := Root} = System) ->
     Root !== [] andalso Root !== "" orelse filelib:is_dir("/run/systemd/system") orelse throw(no_systemd),
     Units = path(System, [?UNITS]),
@@ -307,11 +345,13 @@ is_ready(#{root := Root} = System) ->
         {error, Why} -> throw({file, Units, Why})
     end.
 
+-spec begins(binary(), system()) -> ok.
 begins(Name, System) ->
     [systemctl(System, Args) || Args <- [["daemon-reload"], ["enable", service(Name)], ["restart", service(Name)]]],
     stays(Name, System, 20).
 
 %% One that ends right after it began says why: a port in use, a file that is not there.
+-spec stays(binary(), system(), non_neg_integer()) -> ok.
 stays(_, _, 0) -> ok;
 stays(Name, System, Left) ->
     case run(System, ["show", "-p", "ActiveState,NRestarts", service(Name)]) of
@@ -325,17 +365,24 @@ stays(Name, System, Left) ->
         {_, Why} -> throw({systemctl, ["show"], Why})
     end.
 
+-spec said(binary(), system()) -> binary().
 said(Name, #{root := ""}) -> log(Name, 10);
 said(_, _) -> "".
 
+-spec systemctl(system(), [unicode:chardata()]) -> ok.
 systemctl(System, Args) -> case run(System, Args) of {0, _} -> ok; {_, Why} -> throw({systemctl, Args, Why}) end.
+
+-spec run(system(), [unicode:chardata()]) -> {integer(), binary()}.
 run(#{systemctl := Do}, Args) -> Do(Args).
 
+-spec execute(unicode:chardata(), [unicode:chardata()]) -> {integer(), binary()}.
 execute(Program, Args) ->
     case os:find_executable(unicode:characters_to_list(Program)) of
         false -> {127, unicode:characters_to_binary([Program, " is not here"])};
         Path -> collect(open_port({spawn_executable, Path}, [{args, Args}, binary, stderr_to_stdout, exit_status]), "")
     end.
+
+-spec collect(port(), binary()) -> {integer(), binary()}.
 collect(Port, Text) ->
     receive
         {Port, {data, More}} -> collect(Port, <<Text/binary, More/binary>>);

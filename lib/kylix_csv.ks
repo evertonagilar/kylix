@@ -47,10 +47,12 @@
 
 %% --- Public document API ---
 
--spec decode(binary() | charlist()) -> {ok, [row()]} | {error, term()}.
+-type csv_error() :: atom() | tuple().
+-type csv_param() :: atom() | number() | binary() | charlist() | boolean() | [csv_param()] | map().
+-spec decode(binary() | charlist()) -> {ok, [row()]} | {error, csv_error()}.
 decode(Text) -> decode(Text, #{}).
 
--spec decode(binary() | charlist(), options()) -> {ok, [row()]} | {error, term()}.
+-spec decode(binary() | charlist(), options()) -> {ok, [row()]} | {error, csv_error()}.
 decode(Text, Opts) when is_list(Text) ->
     decode(unicode:characters_to_binary(Text), Opts);
 decode(Bin, Opts) when is_binary(Bin), is_map(Opts) ->
@@ -79,10 +81,10 @@ decode(Bin, Opts) when is_binary(Bin), is_map(Opts) ->
             end
     end.
 
--spec read(file:filename_all()) -> {ok, [row()]} | {error, term()}.
+-spec read(file:filename_all()) -> {ok, [row()]} | {error, csv_error()}.
 read(Path) -> read(Path, #{}).
 
--spec read(file:filename_all(), options()) -> {ok, [row()]} | {error, term()}.
+-spec read(file:filename_all(), options()) -> {ok, [row()]} | {error, csv_error()}.
 read(Path, Opts) when is_map(Opts) ->
     MaxBytes = Opts?.max_bytes ?? ?DEFAULT_MAX_BYTES,
     case file:read_file_info(Path) of
@@ -163,7 +165,7 @@ capabilities(_Meta) ->
 plan(Src, LogicalOps, _Context) ->
     {ok, Src, LogicalOps, #{ordered => true, distinct => false, bounded => true}}.
 
--spec execute(kylix_query_provider:physical_plan(), [term()], kylix_query_provider:context()) ->
+-spec execute(kylix_query_provider:physical_plan(), [csv_param()], kylix_query_provider:context()) ->
     {ok, kylix_stream:pipeline()}.
 execute(Src, _BoundParams, _Context) ->
     {ok, [{?MODULE, kylix_query_provider:args_of(Src)}]}.
@@ -176,7 +178,7 @@ execute(Src, _BoundParams, _Context) ->
     opts: map = #{}
 }.
 
--spec open({'file' | 'files', binary(), options()}) -> {ok, #state{}} | {error, term()}.
+-spec open({'file' | 'files', binary(), options()}) -> {ok, #state{}} | {error, csv_error()}.
 open({file, Path, Opts}) ->
     {ok, #state{files = [Path], opts = Opts}};
 open({files, Pattern, Opts}) ->
@@ -203,7 +205,7 @@ pull(#state{files = [Path | RestFiles], opts = Opts} = S) ->
         {error, _} = Err -> Err
     end.
 
--spec message(term(), #state{}) -> ignore.
+-spec message(csv_param() | tuple(), #state{}) -> ignore.
 message(_, _) -> ignore.
 
 -spec close(#state{}) -> ok.

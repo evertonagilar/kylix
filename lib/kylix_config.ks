@@ -68,22 +68,24 @@ load(App, Opts) ->
         {error, Reason} -> error({config_error, Reason})
     end.
 
--spec load_safe(atom()) -> {ok, map()} | {error, term()}.
+-type config_error() :: atom() | tuple().
+-type config_val() :: binary() | charlist() | number() | boolean() | atom() | [config_val()] | #{binary() | atom() => config_val()}.
+-spec load_safe(atom()) -> {ok, map()} | {error, config_error()}.
 load_safe(App) ->
     load_safe(App, #{}).
 
--spec load_safe(atom(), options()) -> {ok, map()} | {error, term()}.
+-spec load_safe(atom(), options()) -> {ok, map()} | {error, config_error()}.
 load_safe(App, Opts) ->
     case load_with_origins(App, Opts) of
         {ok, Config, _Origins} -> {ok, Config};
         {error, _} = Err -> Err
     end.
 
--spec load_with_origins(atom()) -> {ok, map(), #{[binary()] => origin()}} | {error, term()}.
+-spec load_with_origins(atom()) -> {ok, map(), #{[binary()] => origin()}} | {error, config_error()}.
 load_with_origins(App) ->
     load_with_origins(App, #{}).
 
--spec load_with_origins(atom(), options()) -> {ok, map(), #{[binary()] => origin()}} | {error, term()}.
+-spec load_with_origins(atom(), options()) -> {ok, map(), #{[binary()] => origin()}} | {error, config_error()}.
 load_with_origins(App, Opts) when is_atom(App), is_map(Opts) ->
     case read_app_yaml(App, Opts) of
         {ok, YamlBin} ->
@@ -92,22 +94,22 @@ load_with_origins(App, Opts) when is_atom(App), is_map(Opts) ->
     end.
 
 %% Pure YAML decoder + placeholder resolver (ideal for unit tests with injected env map).
--spec from_yaml(binary() | charlist()) -> {ok, map()} | {error, term()}.
+-spec from_yaml(binary() | charlist()) -> {ok, map()} | {error, config_error()}.
 from_yaml(YamlText) ->
     from_yaml(YamlText, #{}).
 
--spec from_yaml(binary() | charlist(), options()) -> {ok, map()} | {error, term()}.
+-spec from_yaml(binary() | charlist(), options()) -> {ok, map()} | {error, config_error()}.
 from_yaml(YamlText, Opts) ->
     case from_yaml_with_origins(YamlText, Opts) of
         {ok, Config, _Origins} -> {ok, Config};
         {error, _} = Err -> Err
     end.
 
--spec from_yaml_with_origins(binary() | charlist()) -> {ok, map(), #{[binary()] => origin()}} | {error, term()}.
+-spec from_yaml_with_origins(binary() | charlist()) -> {ok, map(), #{[binary()] => origin()}} | {error, config_error()}.
 from_yaml_with_origins(YamlText) ->
     from_yaml_with_origins(YamlText, #{}).
 
--spec from_yaml_with_origins(binary() | charlist(), options()) -> {ok, map(), #{[binary()] => origin()}} | {error, term()}.
+-spec from_yaml_with_origins(binary() | charlist(), options()) -> {ok, map(), #{[binary()] => origin()}} | {error, config_error()}.
 from_yaml_with_origins(YamlText, Opts) when is_map(Opts) ->
     MaxBytes = maps:get(max_bytes, Opts, ?DEFAULT_MAX_BYTES),
     MaxDepth = maps:get(max_depth, Opts, ?DEFAULT_MAX_DEPTH),
@@ -152,7 +154,7 @@ redact(Config, Paths) when is_map(Config), is_list(Paths) ->
 
 %% --- Resource loading ---
 
--spec read_app_yaml(atom(), map()) -> {ok, binary()} | {error, term()}.
+-spec read_app_yaml(atom(), map()) -> {ok, binary()} | {error, config_error()}.
 read_app_yaml(App, Opts) ->
     case maps:find(yaml, Opts) of
         {ok, Bin} when is_binary(Bin) -> {ok, Bin};
@@ -172,7 +174,7 @@ read_app_yaml(App, Opts) ->
             end
     end.
 
--spec read_yaml_file(binary() | charlist()) -> {ok, binary()} | {error, term()}.
+-spec read_yaml_file(binary() | charlist()) -> {ok, binary()} | {error, config_error()}.
 read_yaml_file(Path) ->
     PathList = case is_binary(Path) of
         true -> unicode:characters_to_list(Path);
@@ -193,7 +195,7 @@ resolve_map(Map, Path, Visiting, Ctx0) ->
         {AccMap#{K => V1}, CtxNext}
     end, {#{}, Ctx0}, maps:to_list(Map)).
 
--spec resolve_list([term()], [binary()], [[binary()]], map()) -> {[term()], map()}.
+-spec resolve_list([config_val()], [binary()], [[binary()]], map()) -> {[config_val()], map()}.
 resolve_list(List, Path, Visiting, Ctx0) ->
     {RevItems, Ctx1} = lists:foldl(fun({Idx, Item}, {Acc, CtxAcc}) ->
         ChildPath = Path ++ [integer_to_binary(Idx)],
@@ -202,7 +204,7 @@ resolve_list(List, Path, Visiting, Ctx0) ->
     end, {[], Ctx0}, lists:enumerate(List)),
     {lists:reverse(RevItems), Ctx1}.
 
--spec resolve_value(term(), [binary()], [[binary()]], map()) -> {term(), map()}.
+-spec resolve_value(config_val(), [binary()], [[binary()]], map()) -> {config_val(), map()}.
 resolve_value(V, Path, Visiting, Ctx) when is_map(V) ->
     resolve_map(V, Path, Visiting, Ctx);
 resolve_value(V, Path, Visiting, Ctx) when is_list(V) ->
@@ -375,7 +377,7 @@ resolve_property_ref(RefPath, HasDefault, DefaultRaw, FromPath, Visiting, Ctx) -
             end
     end.
 
--spec lookup_in_root(term(), [binary()]) -> {ok, term()} | error.
+-spec lookup_in_root(config_val(), [binary()]) -> {ok, config_val()} | error.
 lookup_in_root(Val, []) -> {ok, Val};
 lookup_in_root(Map, [K | Rest]) when is_map(Map) ->
     case maps:find(K, Map) of
@@ -384,7 +386,7 @@ lookup_in_root(Map, [K | Rest]) when is_map(Map) ->
     end;
 lookup_in_root(_, _) -> error.
 
--spec scalar_to_bin(term()) -> {ok, binary()} | error.
+-spec scalar_to_bin(config_val()) -> {ok, binary()} | error.
 scalar_to_bin(V) when is_binary(V) -> {ok, V};
 scalar_to_bin(V) when is_integer(V) -> {ok, integer_to_binary(V)};
 scalar_to_bin(V) when is_float(V) -> {ok, float_to_binary(V, [short])};
@@ -412,7 +414,7 @@ redact_path(Map, [Key | Rest]) when is_map(Map) ->
     end;
 redact_path(Other, _) -> Other.
 
--spec find_matching_key(map(), atom() | binary()) -> {ok, term()} | error.
+-spec find_matching_key(map(), atom() | binary()) -> {ok, atom() | binary()} | error.
 find_matching_key(Map, Key) ->
     case maps:is_key(Key, Map) of
         true -> {ok, Key};

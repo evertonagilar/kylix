@@ -15,10 +15,12 @@
 -module(kylix_plan).
 
 -export([open/2, end_of_input/1, window/3, more/2, run/1, replace/1, call/2, attempt/2, named/2, exec/3, default_signals/0, write/2, file/3, strings/1]).
--export_type([plan/0, step/0, argument/0, option/0]).
+-export_type([plan/0, step/0, step_name/0, argument/0, option/0]).
 
--type argument() :: integer() | binary() | {result, term()} | {struct, [binary() | {at, binary()}]}.
--type step() :: fork | {call | attempt, atom(), [argument()]} | {named, term(), step()}.
+-type step_name() :: atom() | reference() | binary() | integer().
+-type argument() :: integer() | binary() | {result, step_name()} | {struct, [binary() | {at, binary()}]}.
+-type ready_arg() :: integer() | binary() | {result, pos_integer()} | {struct, [binary() | {at, binary()}]}.
+-type step() :: fork | {call | attempt, atom(), [argument()]} | {named, step_name(), step()}.
 -type plan() :: [step() | plan()].
 %% stderr      the error output comes apart, as {P, {stderr, Binary}}
 %% {pty, File}  the program gets a terminal, made by this ptmx, usually /dev/ptmx
@@ -36,7 +38,7 @@ call(Name, Args) -> {call, Name, Args}.
 attempt(Name, Args) -> {attempt, Name, Args}.
 
 %% The result of the step is {result, Name} for the ones after it.
--spec named(term(), step()) -> step().
+-spec named(step_name(), step()) -> step().
 named(Name, Step) -> {named, Name, Step}.
 
 %% The process becomes this program. It gets the arguments and the environment ("NAME=value") given here
@@ -63,6 +65,7 @@ write(Path, Data) -> put(Path, 8#1, 0, Data).
 -spec file(binary(), non_neg_integer(), binary()) -> plan().
 file(Path, Mode, Data) -> put(Path, 8#1101, Mode, Data).
 
+-spec put(binary(), non_neg_integer(), non_neg_integer(), binary()) -> plan().
 put(Path, Flags, Mode, Data) ->
     Fd = make_ref(),
     [named(Fd, call(openat, [-100, Path, Flags bor 8#2000000, Mode])),
@@ -95,6 +98,7 @@ window(P, Rows, Columns) -> control(P, 2, <<Rows:16, Columns:16>>).
 more(P, N) -> control(P, 3, <<N:32>>).
 
 %% Who still has messages of the program to read cannot know that it ended, so that is no error.
+-spec control(port(), pos_integer(), iodata()) -> ok.
 control(P, What, Data) ->
     try erlang:port_control(P, What, Data) of _ -> ok
     catch error:badarg -> erlang:port_info(P, id) === undefined orelse error(badarg), ok
@@ -117,19 +121,24 @@ run(Plan) ->
 -spec replace(plan()) -> no_return().
 replace(Plan) -> open(Plan, [replace]), error(replaced).
 
+-spec names([step()], pos_integer(), #{step_name() => pos_integer()}) -> #{step_name() => pos_integer()}.
 names([], _, Acc) -> Acc;
 names([{named, Name, _} | Rest], N, Acc) -> names(Rest, N + 1, Acc#{Name => N});
 names([_ | Rest], N, Acc) -> names(Rest, N + 1, Acc).
 
+-spec ready(step(), #{atom() => non_neg_integer()}, #{step_name() => pos_integer()}) ->
+    fork | {syscall | 'try', non_neg_integer(), [ready_arg()]}.
 ready(fork, _, _) -> fork;
 ready({named, _, Step}, Table, Names) -> ready(Step, Table, Names);
 ready({Kind, Name, Args}, Table, Names) ->
     {Kind === call ? syscall : 'try', maps:get(Name, Table), [argument(A, Names) || A <- Args]}.
 
+-spec argument(argument(), #{step_name() => pos_integer()}) -> ready_arg().
 argument({result, Name}, Names) -> {result, maps:get(Name, Names)};
 argument(A, _) -> A.
 
 %% The numbers of the calls, that are not the same in all the processors.
+-spec numbers() -> #{atom() => non_neg_integer()}.
 numbers() ->
     Column = case erlang:system_info(system_architecture) of
         [$x, $8, $6, $_, $6, $4 | _] -> 2;

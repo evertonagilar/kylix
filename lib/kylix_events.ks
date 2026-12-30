@@ -34,16 +34,19 @@ unwatch(Ref) ->
     (fun Clean() -> receive {file_event, Ref, _, _} -> Clean() after 0 -> ok end end)().
 
 %% It starts with the first one that needs it, and is not a child of who calls.
+-spec server() -> pid().
 server() ->
     case gen_server:start({local, ?MODULE}, ?MODULE, [], []) of
         {ok, Pid} -> Pid;
         {error, {already_started, Pid}} -> Pid
     end.
 
+-spec bits() -> [{kind(), pos_integer()}].
 bits() ->
     [{modify, 2}, {attrib, 4}, {close_write, 8}, {moved_from, 16#40}, {moved_to, 16#80}, {create, 16#100}, {delete, 16#200},
      {delete_self, 16#400}, {move_self, 16#800}].
 
+-spec bit(kind()) -> pos_integer().
 bit(Kind) ->
     case lists:keyfind(Kind, 1, bits()) of
         {_, Bit} -> Bit;
@@ -53,8 +56,11 @@ bit(Kind) ->
 %% --- The process ---
 
 %% The official type of open_port/2 does not have {events, _}, that is only of Kylix.
+-spec init([]) -> {ok, #state{}}.
 init([]) -> {ok, #state{port = apply(erlang, open_port, [{events, inotify}, [binary]])}}.
 
+-spec handle_call({watch, pid(), non_neg_integer(), binary()} | {unwatch, reference()}, gen_server:from(), #state{}) ->
+    {reply, {ok, reference()} | {error, atom()} | ok, #state{}}.
 handle_call({watch, Pid, Mask, Path}, _, #state{port = Port, watches = All} = S) ->
     %% The same file has only one watch, that has to keep what the others asked for: IN_MASK_ADD
     try erlang:port_control(Port, 4, [<<(Mask bor 16#20000000):32>>, Path]) of
@@ -65,11 +71,15 @@ handle_call({watch, Pid, Mask, Path}, _, #state{port = Port, watches = All} = S)
     end;
 handle_call({unwatch, Ref}, _, S) -> {reply, ok, without(Ref, S)}.
 
+-spec handle_cast(Msg, #state{}) -> {noreply, #state{}} when Msg :: term().
 handle_cast(_, S) -> {noreply, S}.
 
+-spec handle_info({port(), {data, binary()}} | {'DOWN', reference(), process, pid(), Reason}, #state{}) ->
+    {noreply, #state{}} when Reason :: term().
 handle_info({Port, {data, Data}}, #state{port = Port} = S) -> {noreply, events(Data, S)};
 handle_info({'DOWN', Ref, process, _, _}, S) -> {noreply, without(Ref, S)}.
 
+-spec without(reference(), #state{}) -> #state{}.
 without(Ref, #state{port = Port, watches = All} = S) ->
     _ = erlang:demonitor(Ref, [flush]),
     case [{N, Subs} || N := Subs <- All, lists:keymember(Ref, #sub.ref, Subs)] of
@@ -83,11 +93,13 @@ without(Ref, #state{port = Port, watches = All} = S) ->
     end.
 
 %% struct inotify_event: the watch, the mask, a number that joins the two sides of a move, and the name, with zeros
+-spec events(binary(), #state{}) -> #state{}.
 events(<<Number:32/native-signed, Mask:32/native, _Cookie:32, Size:32/native, Field:Size/binary, Rest/binary>>, #state{watches = All} = S) ->
     [Name | _] = binary:split(Field, <<0>>),
     events(Rest, event(Number, Mask, Name, All, S));
 events(<<>>, S) -> S.
 
+-spec event(integer(), non_neg_integer(), binary(), #{integer() => [#sub{}]}, #state{}) -> #state{}.
 event(_, Mask, _, All, S) when Mask band 16#4000 !== 0 ->
     _ = [say(Sub, overflow, "") || _ := Subs <- All, Sub <- Subs],
     S;
@@ -99,5 +111,6 @@ event(Number, Mask, Name, All, S) ->
     _ = [say(Sub, Kind, Name) || Sub <- All[Number] ?? [], {Kind, Bit} <- bits(), Bit band Mask band Sub#sub.mask !== 0],
     S.
 
+-spec say(#sub{}, kind() | overflow | gone, binary()) -> {file_event, reference(), kind() | overflow | gone, binary()}.
 say(#sub{ref = Ref, pid = Pid, path = Path}, Kind, Name) ->
     Pid ! {file_event, Ref, Kind, Name === "" ? Path : filename:join(Path, Name)}.

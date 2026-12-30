@@ -30,10 +30,12 @@
 -type response() :: #{status := pos_integer(), headers := #{binary() => binary()}, body := binary(), trailers := #{binary() => binary()}}.
 -type from() :: reference().
 %% queue: data that nobody took. taken: how much of the window has to be given back. asks: who waits for the headers or for data
--type side() :: #{ref := reference(), owner := reference(), head := none | {pos_integer(), #{binary() => binary()}}, queue := queue:queue(binary()),
-    taken := non_neg_integer(), trailers := #{binary() => binary()}, ended := false | done | {error, term()}, asks := [{answer | next, from()}], sending := none | {from(), fin | nofin}}.
--type state() :: #{socket := term(), transport := module(), writer := pid(), unsent := non_neg_integer(), machine := term(), buffer := binary(), sides := #{pos_integer() => side()},
-    ids := #{reference() => pos_integer()}, late := queue:queue(tuple()), authority := binary(), scheme := binary(), window := pos_integer(), leaving := false | term(), ping := pos_integer(), heard := boolean(),
+-type h2_error() :: atom() | tuple().
+-type h2_state_val() :: atom() | tuple() | map() | port() | pid() | reference().
+-type side() :: #{ref := reference(), owner := reference(), head := none | {pos_integer(), #{binary() => binary()}}, queue := queue:queue(binary()), asked := boolean(),
+    taken := non_neg_integer(), trailers := #{binary() => binary()}, ended := false | done | {error, h2_error()}, asks := [{answer | next, from()}], sending := none | {from(), fin | nofin}}.
+-type state() :: #{socket := h2_state_val(), transport := module(), writer := pid(), unsent := non_neg_integer(), machine := h2_state_val(), buffer := binary(), sides := #{pos_integer() => side()},
+    ids := #{reference() => pos_integer()}, late := queue:queue(tuple()), authority := binary(), scheme := binary(), window := pos_integer(), leaving := false | h2_error(), ping := pos_integer(), heard := boolean(),
     %% who waits for the first word of the server
     opening := none | pid()}.
 
@@ -42,7 +44,7 @@
 %% Options: tls (options of ssl), timeout to connect (10000), window, how much of a body may come before someone reads it
 %% (256 KB for each stream), and ping => Milliseconds: after two of them without a sign of the server, the connection ends
 %% (30000). It ends with who called this too. http:// is HTTP/2 without TLS, for a server that is known to take it.
--spec connect(unicode:chardata(), #{tls => list() | map(), timeout => timeout(), window => pos_integer(), ping => pos_integer(), socket => inet:socket()}) -> {ok, connection()} | {error, Why :: term()}.
+-spec connect(unicode:chardata(), #{tls => list() | map(), timeout => timeout(), window => pos_integer(), ping => pos_integer(), socket => inet:socket()}) -> {ok, connection()} | {error, Why :: h2_error()}.
 connect(Url, Options ?= #{}) ->
     {ok, _} = application:ensure_all_started([crypto, ssl]),
     Where = where(Url),
@@ -69,7 +71,7 @@ close(C) ->
     receive {'DOWN', Ref, _, _, _} -> ok end.
 
 %% One request and all of its answer, that has to fit in the memory.
--spec request(connection(), iodata(), iodata(), headers(), iodata()) -> {ok, response()} | {error, Why :: term()}.
+-spec request(connection(), iodata(), iodata(), headers(), iodata()) -> {ok, response()} | {error, Why :: h2_error()}.
 request(C, Method, Path, Headers ?= [], Body ?= "") ->
     Data = iolist_to_binary(Body),
     Sized = Data === "" ? Headers : [{"content-length", integer_to_binary(byte_size(Data))} | Headers],
@@ -97,7 +99,7 @@ rest(S, Parts) ->
 
 %% A request with the body to be sent. It is of who calls: when this process ends, it is cancelled. If the server does not
 %% take one more now, it waits for its turn.
--spec open(connection(), iodata(), iodata(), headers()) -> {ok, stream()} | {error, Why :: term()}.
+-spec open(connection(), iodata(), iodata(), headers()) -> {ok, stream()} | {error, Why :: h2_error()}.
 open(C, Method, Path, Headers ?= []) -> open(C, Method, Path, Headers, nofin).
 
 open(C, Method, Path, Headers, IsFin) ->
@@ -105,7 +107,7 @@ open(C, Method, Path, Headers, IsFin) ->
     call(C, {open, self(), iolist_to_binary(Method), iolist_to_binary(Path), Hs, IsFin}).
 
 %% It returns when the connection has room for more.
--spec send(stream(), iodata()) -> ok | {error, Why :: term()}.
+-spec send(stream(), iodata()) -> ok | {error, Why :: h2_error()}.
 send(S, Data) -> send_parts(S, iolist_to_binary(Data)).
 
 send_parts({C, Ref} = S, <<Part:?PENDING/binary, Rest/binary>>) when Rest !== <<>> ->
@@ -114,15 +116,15 @@ send_parts(_, <<>>) -> ok;
 send_parts({C, Ref}, Data) -> call(C, {send, Ref, nofin, Data}).
 
 %% The end of the body of the request. The answer still comes.
--spec finish(stream()) -> ok | {error, Why :: term()}.
+-spec finish(stream()) -> ok | {error, Why :: h2_error()}.
 finish({C, Ref}) -> call(C, {send, Ref, fin, <<>>}).
 
 %% The status and the headers. After a timeout it can be asked for again.
--spec answer(stream(), timeout()) -> {ok, Status :: pos_integer(), #{binary() => binary()}} | {error, Why :: term()}.
+-spec answer(stream(), timeout()) -> {ok, Status :: pos_integer(), #{binary() => binary()}} | {error, Why :: h2_error()}.
 answer({C, Ref}, Timeout ?= infinity) -> call(C, {answer, Ref}, Timeout).
 
 %% The next part of the body, as it came. Not before answer/1 is what is usual, but it can be.
--spec next(stream(), timeout()) -> {ok, binary()} | done | {error, Why :: term()}.
+-spec next(stream(), timeout()) -> {ok, binary()} | done | {error, Why :: h2_error()}.
 next({C, Ref}, Timeout ?= infinity) -> call(C, {next, Ref}, Timeout).
 
 %% The headers after the body, that gRPC has. After done.
@@ -138,7 +140,7 @@ body(S) -> [{unfold, fun(X) -> case next(X) of {ok, Data} -> {Data, X}; done -> 
 cancel({C, Ref}) -> C ! {cancel, Ref}, ok.
 
 %% streams: how many are open; waiting: those that wait for a place; held: bytes that came and nobody took
--spec info(connection()) -> #{streams := non_neg_integer(), waiting := non_neg_integer(), held := non_neg_integer(), unsent := non_neg_integer()} | {error, term()}.
+-spec info(connection()) -> #{streams := non_neg_integer(), waiting := non_neg_integer(), held := non_neg_integer(), unsent := non_neg_integer()} | {error, h2_error()}.
 info(C) -> call(C, info).
 
 %% One answer comes, always. After the time the question is taken back, but if the answer was on its way it is the one that counts.
@@ -289,7 +291,7 @@ goodbye(#{writer := Writer} = S, Why) ->
     Writer ! stop,
     receive {'EXIT', Writer, _} -> ok after 1000 -> ok end.
 
--spec ended(state(), term()) -> no_return().
+-spec ended(state(), h2_error()) -> no_return().
 ended(#{transport := Transport, socket := Socket} = S, Why) ->
     _ = Transport:close(Socket),
     [reply(From, {error, Why}) || #{asks := Asks, sending := Sending} <- maps:values(S.sides), From <- [F || {_, F} <- Asks] ++ (Sending === none ? [] : [element(1, Sending)])],

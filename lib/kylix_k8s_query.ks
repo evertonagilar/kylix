@@ -206,7 +206,8 @@ plan(Src, LogicalOps, _Context) ->
             {ok, WatchArgs, LogicalOps, #{ordered => true, distinct => false, bounded => false}}
     end.
 
--spec execute(kylix_query_provider:physical_plan(), [term()], kylix_query_provider:context()) ->
+-type k8s_param() :: atom() | number() | binary() | charlist() | boolean() | [k8s_param()] | map().
+-spec execute(kylix_query_provider:physical_plan(), [k8s_param()], kylix_query_provider:context()) ->
     {ok, kylix_stream:pipeline()}.
 execute(#{'__type__' := kylix_query_source} = Src, _Bound, _Ctx) ->
     {ok, [{?MODULE, kylix_query_provider:args_of(Src)}]};
@@ -230,7 +231,7 @@ execute(Phys, _Bound, _Ctx) ->
     opts: map = #{}
 }.
 
--spec open(term()) -> {ok, #state{}}.
+-spec open(map() | tuple()) -> {ok, #state{}}.
 open({list, Conn, Spec, Ns, LSel, FSel, Opts}) ->
     {ok, #state{
         mode = 'list',
@@ -310,7 +311,7 @@ pull(#state{mode = 'watch', conn = Conn, spec = Spec, namespace = Ns,
             {error, Reason}
     end.
 
--spec message(term(), #state{}) -> ignore.
+-spec message(k8s_param() | tuple(), #state{}) -> ignore.
 message(_, _) -> ignore.
 
 -spec close(#state{}) -> ok.

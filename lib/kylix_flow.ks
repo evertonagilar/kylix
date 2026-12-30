@@ -21,11 +21,13 @@
 
 %% In the dictionary of the process of the connection: the streams that wait, and the bytes that came since the last time.
 %% And, for each answer in parts, how much was sent and the byte that is held.
+-spec init(pos_integer(), map(), map()) -> {[tuple()], Next} when Next :: term().
 init(Id, Req, Options) ->
     case Req of #{version := 'HTTP/2'} -> ok; _ -> put({?MODULE, Id}, whole) end,
     {Commands, Next} = cowboy_stream:init(Id, Req, Options),
     {sent(Id, Commands), Next}.
 
+-spec data(pos_integer(), fin | nofin, binary(), Next0) -> {[tuple()], Next} when Next0 :: term(), Next :: term().
 data(Id, IsFin, Data, Next0) ->
     {Waits, Came0} = state(),
     Others = maps:remove(Id, Waits), Came = Came0 + byte_size(Data),
@@ -36,6 +38,7 @@ data(Id, IsFin, Data, Next0) ->
     {Commands, Next} = cowboy_stream:data(Id, IsFin, Data, Next0),
     {sent(Id, Commands), Next}.
 
+-spec info(pos_integer(), Info, Next0) -> {[tuple()], Next} when Info :: term(), Next0 :: term(), Next :: term().
 info(_, ?MODULE, Next) -> {[{flow, ?ROOM}, {flow, -?ROOM}], Next};
 info(Id, {?MODULE, Total}, Next) ->
     case get({?MODULE, Id}) of
@@ -50,18 +53,24 @@ info(Id, Info, Next0) ->
     {Commands, Next} = cowboy_stream:info(Id, Info, Next0),
     {sent(Id, Commands), Next}.
 
+-spec terminate(pos_integer(), Reason, Next) -> Res when Reason :: term(), Next :: term(), Res :: term().
 terminate(Id, Why, Next) ->
     {Waits, Came} = state(),
     put(?MODULE, {maps:remove(Id, Waits), Came}),
     case erase({?MODULE, Id}) of {_, _, Timer} -> stopped(Timer); _ -> ok end,
     cowboy_stream:terminate(Id, Why, Next).
+
+-spec early_error(pos_integer(), Reason, map(), tuple(), map()) -> tuple() when Reason :: term().
 early_error(Id, Why, Partial, Resp, Options) -> cowboy_stream:early_error(Id, Why, Partial, Resp, Options).
 
+-spec state() -> {#{pos_integer() => true}, non_neg_integer()}.
 state() -> case get(?MODULE) of undefined -> {#{}, 0}; S -> S end.
 
+-spec sent(pos_integer(), [tuple()]) -> [tuple()].
 sent(_, []) -> [];
 sent(Id, Commands) -> case get({?MODULE, Id}) of whole -> Commands; _ -> lists:flatmap(C -> part(Id, C), Commands) end.
 
+-spec part(pos_integer(), tuple()) -> [tuple()].
 part(Id, {headers, _, _} = C) -> put({?MODULE, Id}, {0, "", none}), [C];
 part(Id, C) ->
     case get({?MODULE, Id}) of
@@ -77,9 +86,11 @@ part(Id, C) ->
             end
     end.
 
+-spec stopped(none | reference()) -> ok.
 stopped(none) -> ok;
 stopped(Timer) -> _ = erlang:cancel_timer(Timer), ok.
 
+-spec more(pos_integer(), non_neg_integer(), binary(), binary()) -> [tuple()].
 more(_, _, "", "") -> [];
 more(Id, Total, Held, "") -> put({?MODULE, Id}, {Total, "", none}), [{data, nofin, Held}];
 more(Id, Total0, Held, Data) ->

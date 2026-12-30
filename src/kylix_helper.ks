@@ -3,7 +3,7 @@
 -module(kylix_helper).
 -export([load/1, unload/1, list/0, json/1]).
 
--type reason() :: {mfa(), Why :: atom()} | term().
+-type reason() :: {mfa(), Why :: atom()} | {atom(), atom()} | atom().
 
 %% ok | {error, {{Module, Function, Arity}, Why}} | {error, Why}. All of its functions, or none.
 -spec load(module()) -> ok | {error, reason()}.
@@ -18,7 +18,7 @@ load(Helper) ->
 unload(Helper) -> drop(Helper).
 
 %% [{{Module, Function, Arity}, Helper, replaced | added | waiting | {ignored, Why}}]
--spec list() -> [{mfa(), module(), replaced | added | waiting | {ignored, term()}}].
+-spec list() -> [{mfa(), module(), replaced | added | waiting | {ignored, atom()}}].
 list() -> erlang:nif_error(undefined).
 
 %% In kylix_bif.rs.

@@ -39,9 +39,13 @@ text(Owner, Entries, Old) ->
         Lines -> iolist_to_binary([Rest, ends_line(Rest), first(Owner), $\n, Lines, last(Owner), $\n])
     end.
 
+-spec first(binary()) -> binary().
 first(Owner) -> ~f"# {{Owner}}: begin. This part is written by a program".
+
+-spec last(binary()) -> binary().
 last(Owner) -> ~f"# {{Owner}}: end".
 
+-spec without(binary(), binary()) -> binary().
 without(Owner, Text) ->
     case binary:split(Text, <<(first(Owner))/binary, "\n">>) of
         [Before, After] ->
@@ -53,12 +57,18 @@ without(Owner, Text) ->
         [_] -> Text
     end.
 
+-spec ends_line(binary()) -> binary().
 ends_line("") -> "";
 ends_line(Text) -> binary:last(Text) === $\n ? "" : "\n".
+
+-spec words(binary()) -> [binary()].
 words(Line) -> [W || W <- re:split(Line, "[ \t\r]+"), W !== ""].
 
 %% Nothing here may begin another line.
+-spec is_entry(T) -> boolean() when T :: term().
 is_entry({Address, [_ | _] = Names}) ->
     is_binary(Address) andalso element(1, inet:parse_strict_address(binary_to_list(Address))) === ok andalso lists:all(fun is_name/1, Names);
 is_entry(_) -> false.
+
+-spec is_name(T) -> boolean() when T :: term().
 is_name(N) -> is_binary(N) andalso re:run(N, "^[a-z0-9_]([a-z0-9._-]{0,251}[a-z0-9_])?$", [{capture, none}, dollar_endonly]) === match.

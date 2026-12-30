@@ -17,7 +17,7 @@
 %% Name, address, and tag, branch or commit (with optional subdir for monorepos)
 -type dependency() :: {atom(), charlist(), charlist()} | {atom(), charlist(), charlist(), charlist()}.
 %% What a -depends has, not checked yet: it should be a dependency().
--type given() :: term().
+-type given() :: atom() | number() | bitstring() | [given()] | tuple() | map().
 %% Who asked for it. A lower level decides: 1 is the program, 2 the other sources given, and 3 the libraries.
 -type declared() :: {Level :: 1..3, file(), given()}.
 -type chosen() :: #{atom() => {Level :: 1..3, file(), Url :: charlist(), Ref :: charlist(), Subdir :: charlist(), Commit :: charlist() | local}}.
@@ -384,7 +384,7 @@ resolve_dir(Root, Dir) ->
             case filelib:is_dir(Cand) of true -> Cand; false -> Dir end
     end.
 
--spec project_app(file()) -> {ok, atom(), [{atom(), term()}]} | none.
+-spec project_app(file()) -> {ok, atom(), [{atom(), given()}]} | none.
 project_app(Root) ->
     Cands = case is_standard_layout(Root) of
         true ->
@@ -404,7 +404,7 @@ project_app(Root) ->
         [] -> none
     end.
 
--spec read_app_term(file()) -> {ok, {application, atom(), [{atom(), term()}]}} | error.
+-spec read_app_term(file()) -> {ok, {application, atom(), [{atom(), given()}]}} | error.
 read_app_term(File) ->
     case lists:suffix(~s".script", unicode:characters_to_list(File)) of
         true ->
@@ -546,10 +546,10 @@ erlang_of(File, Checks, Strict) ->
     end.
 
 %% name.ks and name.erl would be the same module.
--spec conflict(file()) -> term().
+-spec conflict(file()) -> false | no_return().
 conflict(File) ->
     Other = ~f"{{filename:rootname(File)}}.erl",
-    unicode:characters_to_binary(filename:extension(File)) === ".ks" andalso filelib:is_regular(Other) andalso not kylix_ks:is_made(Other) andalso
+    unicode:characters_to_binary(filename:extension(File)) === ".ks" andalso filelib:is_regular(Other) andalso not kylix_ks:is_made(Other.to_charlist()) andalso
         fail(~f"{{File}} and {{Other}} are the same module: keep one of them").
 
 %% The command kylix erl.
@@ -690,7 +690,7 @@ choose([{Level, File, D0} | T], Chosen, Lock, New) ->
             end
     end.
 
--spec norm_dep(term()) -> term().
+-spec norm_dep(given()) -> given().
 norm_dep({Name, Url, Ref}) -> {Name, Url, Ref, ~s""};
 norm_dep({Name, Url, Ref, Subdir}) -> {Name, Url, Ref, Subdir};
 norm_dep(Other) -> Other.
@@ -701,7 +701,7 @@ version(Url, Url, Ref) -> Ref;
 version(Url, _, Ref) -> [Ref, " of ", Url].
 
 %% The name goes into a path, and the others into the arguments of git.
--spec is_dependency(term()) -> boolean().
+-spec is_dependency(given()) -> boolean().
 is_dependency({Name, Url, Ref, Subdir}) ->
     is_atom(Name) andalso io_lib:char_list(Url) andalso io_lib:char_list(Ref) andalso io_lib:char_list(Subdir) andalso
         re:run(atom_to_list(Name), "^[a-z][a-zA-Z0-9_]*$", [{capture, none}]) === match andalso
@@ -728,7 +728,7 @@ declared(File, Include) ->
 -spec attribute(binary()) -> [given()].
 attribute(Beam) -> lists:append([list(D) || {depends, D} <- attributes(Beam)]).
 
--spec attributes(binary()) -> [{atom(), term()}].
+-spec attributes(binary()) -> [{atom(), given()}].
 attributes(Beam) -> case beam_lib:chunks(Beam, [attributes]) of {ok, {_, [{attributes, As}]}} -> As; _ -> [] end.
 
 -spec list(T | [T]) -> [T].
@@ -826,7 +826,7 @@ read_lock(File) ->
     end.
 
 %% Git would take another thing for an option of its own, that may run a program.
--spec commit(term(), file()) -> charlist().
+-spec commit(given(), file()) -> charlist().
 commit(C, File) ->
     try true = lists:all(fun(X) -> X in $0..$9 orelse X in $a..$f end, C) andalso length(C) in [40, 64], C
     catch error:_ -> fail(~f"{{File}}: {{C:p}} is not a commit")
@@ -900,7 +900,7 @@ copy_to(FromRoot, ToRoot, F) ->
 -spec not_compiled(atom(), charlist()) -> no_return().
 not_compiled(Name, Ref) -> fail(~f"{{Name}} {{Ref}} was not compiled: build it with its own tools, and give its folder with -pa").
 
--spec compile_app(to_install(), {application, atom(), [{atom(), term()}]}) -> ok.
+-spec compile_app(to_install(), {application, atom(), [{atom(), given()}]}) -> ok.
 compile_app({Name, Ref, Source, Out}, {application, _, Keys}) ->
     case ready(Name, Out) of
         true -> ok;
@@ -979,7 +979,7 @@ visit(N, Needs, {Order, Seen}) when is_map_key(N, Needs), not is_map_key(N, Seen
 visit(_, _, Acc) -> Acc.
 
 %% The .app of the project, or what rebar3 (src/*.app.src) and erlang.mk (Makefile) make it from.
--spec resource(atom(), charlist(), file()) -> {application, atom(), [{atom(), term()}]}.
+-spec resource(atom(), charlist(), file()) -> {application, atom(), [{atom(), given()}]}.
 resource(Name, Ref, Dir) ->
     App = atom_to_list(Name),
     Vsn = fun([C | _] = V) when C in $0..$9 -> V; (_) -> string:trim(Ref, leading, ~s"v") end,
@@ -1003,7 +1003,7 @@ resource(Name, Ref, Dir) ->
                 {applications, [kernel, stdlib] ++ ((Atoms("LOCAL_DEPS") ++ Atoms("DEPS")) -- [kernel, stdlib])}, {env, Env} | Mod]}
     end.
 
--spec term(charlist()) -> term().
+-spec term(charlist()) -> given().
 term(Text) ->
     {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list([Text, "."])),
     {ok, Term} = erl_parse:parse_term(Tokens),

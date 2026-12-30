@@ -23,8 +23,17 @@
 
 -type name() :: binary().
 %% {a, {10, 0, 0, 1}}, {aaaa, _}, {cname, "other.name"}, {ptr, "name"}, {txt, ["text"]}, {mx, {10, "name"}}, {srv, {0, 0, Port, "name"}}
--type entry() :: {Type :: atom(), Data :: term()}.
--type find() :: (name) -> {ok, [entry]} | not_found | outside.
+-type rdata() ::
+    inet:ip_address()
+    | binary()
+    | charlist()
+    | [binary() | charlist()]
+    | {non_neg_integer(), binary() | charlist()}
+    | {non_neg_integer(), non_neg_integer(), inet:port_number(), binary() | charlist()}
+    | tuple().
+-type entry() :: {Type :: atom(), Data :: rdata()}.
+-type server_state() :: #{options := options(), udp := gen_udp:socket(), tcp := gen_tcp:socket(), port := inet:port_number()}.
+-type find() :: fun((name()) -> {ok, [entry()]} | not_found | outside).
 -type outside() :: (Question: binary) -> binary | none.
 -type server() :: {inet:ip_address(), inet:port_number()} | {tcp, inet:ip_address(), inet:port_number()}.
 -type options() :: #{
@@ -50,6 +59,7 @@ port(Server) -> gen_server:call(Server, port).
 -spec stop(gen_server:server_ref()) -> ok.
 stop(Server) -> gen_server:stop(Server).
 
+-spec init(options()) -> {ok, server_state()} | {stop, inet:posix()}.
 init(#{find := Find} = O) when is_function(Find, 1) ->
     Ip = O?.ip ?? {127, 0, 0, 1},
     maybe
@@ -63,6 +73,7 @@ init(#{find := Find} = O) when is_function(Find, 1) ->
     end.
 
 %% The same port in both. One that the system chose for UDP may have someone in TCP: then it chooses another.
+-spec open(inet:ip_address(), inet:port_number(), pos_integer()) -> {ok, gen_udp:socket(), gen_tcp:socket()} | {error, inet:posix()}.
 open(Ip, Port, Times) ->
     Family = tuple_size(Ip) === 8 ? inet6 : inet,
     maybe
@@ -75,18 +86,24 @@ open(Ip, Port, Times) ->
         end
     end.
 
+-spec handle_call(port, gen_server:from(), server_state()) -> {reply, inet:port_number(), server_state()}.
 handle_call(port, _, S) -> {reply, S.port, S}.
+
+-spec handle_cast(Msg, server_state()) -> {noreply, server_state()} when Msg :: term().
 handle_cast(_, S) -> {noreply, S}.
 
 %% A question that takes long, or breaks, does not hold the others.
+-spec handle_info(Msg, server_state()) -> {noreply, server_state()} when Msg :: term().
 handle_info({udp, Udp, From, Port, Question}, #{udp := Udp} = S) ->
     _ = spawn(fun() -> case reply(Question, S.options, udp) of none -> ok; A -> gen_udp:send(Udp, From, Port, A) end end),
     {noreply, S};
 handle_info({udp_passive, Udp}, S) -> ok = inet:setopts(Udp, [{active, 100}]), {noreply, S};
 handle_info(_, S) -> {noreply, S}.
 
+-spec terminate(Reason, server_state()) -> ok when Reason :: term().
 terminate(_, S) -> gen_udp:close(S.udp), gen_tcp:close(S.tcp).
 
+-spec accept(gen_tcp:socket(), options(), counters:counters_ref()) -> ok.
 accept(Tcp, O, Left) ->
     case gen_tcp:accept(Tcp) of
         {ok, Socket} ->
@@ -104,8 +121,10 @@ accept(Tcp, O, Left) ->
     end.
 
 %% The places of the ones that ended are free again.
+-spec ended(counters:counters_ref()) -> ok.
 ended(Left) -> receive {'DOWN', _, process, _, _} -> counters:add(Left, 1, 1), ended(Left) after 0 -> ok end.
 
+-spec connection(gen_tcp:socket(), options()) -> ok.
 connection(Socket, O) ->
     maybe
         {ok, Question} ?= gen_tcp:recv(Socket, 0, ?IDLE),
@@ -117,6 +136,7 @@ connection(Socket, O) ->
         _ -> gen_tcp:close(Socket)
     end.
 
+-spec reply(binary(), options(), udp | tcp) -> binary() | none.
 reply(Question, O, Way) -> answer(Question, O.find, #{outside => O?.outside ?? fun refused/1, ttl => O?.ttl ?? 5, way => Way}).
 
 %% --- A question and its answer ---
@@ -140,6 +160,7 @@ answer(Bytes, Find, O) ->
     end.
 
 %% What a name has of this type. A name that exists without it is no error: to say so would end the search of the other types.
+-spec records(name(), atom(), find(), non_neg_integer()) -> outside | {non_neg_integer(), [{name(), entry()}]}.
 records(Name, Type, Find, Times) ->
     case Find(Name) of
         {ok, All} ->
@@ -158,19 +179,23 @@ records(Name, Type, Find, Times) ->
     end.
 
 %% The name goes back as it was written, with its large letters.
+-spec rr({name(), entry()}, charlist(), non_neg_integer()) -> #dns_rr{}.
 rr({Name, {Type, Data}}, Asked, Ttl) ->
     #dns_rr{domain = Name === name(Asked) ? Asked : binary_to_list(Name), type = Type, class = in, ttl = Ttl, data = text(Data)}.
 
+-spec text(rdata()) -> rdata().
 text(B) when is_binary(B) -> binary_to_list(B);
 text({P, Host}) when is_binary(Host) -> {P, binary_to_list(Host)};
 text({P, W, Port, Host}) when is_binary(Host) -> {P, W, Port, binary_to_list(Host)};
 text(T) -> T.
 
+-spec says(#dns_rec{}, non_neg_integer(), [#dns_rr{}]) -> #dns_rec{}.
 says(Asked, Code, Answers) ->
     H = Asked#dns_rec.header,
     Asked#dns_rec{header = H#dns_header{qr = true, aa = Code in [?NOERROR, ?NXDOMAIN], tc = false, ra = true, pr = false, rcode = Code}, anlist = Answers, nslist = [],
         arlist = [#dns_rr_opt{udp_payload_size = ?MOST_UDP} || #dns_rr_opt{} <- Asked#dns_rec.arlist]}.
 
+-spec fits(#dns_rec{}, #dns_rec{}, udp | tcp) -> binary().
 fits(Answer, Asked, Way) ->
     Bytes = inet_dns:encode(Answer),
     Most = case [N || #dns_rr_opt{udp_payload_size = N} <- Asked#dns_rec.arlist] of [N | _] -> min(?MOST_UDP, max(?UDP, N)); [] -> ?UDP end,
@@ -180,12 +205,14 @@ fits(Answer, Asked, Way) ->
     end.
 
 %% Something else came, but with the number of a question: it is told that it could not be read.
+-spec wrong(binary()) -> binary() | none.
 wrong(<<Id:16, 0:1, Opcode:4, _:2, Rd:1, _:72, _/binary>>) -> <<Id:16, 1:1, Opcode:4, 0:2, Rd:1, 0:4, ?FORMERR:4, 0:64>>;
 wrong(_) -> none.
 
 -spec refused(binary()) -> binary() | none.
 refused(Question) -> case inet_dns:decode(Question, false) of {ok, Asked} -> inet_dns:encode(says(Asked, ?REFUSED, [])); {error, _} -> none end.
 
+-spec name(binary() | charlist()) -> name().
 name(Name) ->
     Small = string:lowercase(unicode:characters_to_binary(Name, latin1)),
     case byte_size(Small) of
@@ -213,15 +240,19 @@ hosts(Text, Domain) ->
         end
     end.
 
+-spec machine(inet:ip_address(), [name(), ...]) -> [{name(), entry()}].
 machine(Ip, [First | _] = Names) -> [{back(Ip), {ptr, First}} | [{N, {tuple_size(Ip) === 4 ? a : aaaa, Ip}} || N <- Names]].
 
+-spec address(binary()) -> inet:ip_address().
 address(Text) -> case inet:parse_address(binary_to_list(Text)) of {ok, Ip} -> Ip; {error, _} -> error({bad_address, Text}) end.
 
+-spec back(inet:ip_address()) -> name().
 back({A, B, C, D}) -> ~f"{{D}}.{{C}}.{{B}}.{{A}}.in-addr.arpa";
 back(Ip) ->
     Digits = lists:reverse([io_lib:format("~.16b", [N]) || <<N:4>> <= << <<W:16>> || W <- tuple_to_list(Ip) >>]),
     iolist_to_binary([lists:join(".", Digits), ".ip6.arpa"]).
 
+-spec is_under(name(), name()) -> boolean().
 is_under(Name, Domain) -> Name === Domain orelse binary:longest_common_suffix([Name, <<".", Domain/binary>>]) === byte_size(Domain) + 1.
 
 %% --- The questions that go to another server ---
@@ -247,10 +278,12 @@ route(Ways, Default) ->
     end.
 
 %% With no answer from any, it says that it failed: silence would make who asked wait for nothing.
+-spec first([server()], binary(), timeout()) -> binary() | none.
 first([], Question, _) -> case inet_dns:decode(Question, false) of {ok, Asked} -> inet_dns:encode(says(Asked, ?SERVFAIL, [])); {error, _} -> none end;
 first([Server | Rest], Question, Time) -> case ask(Server, Question, Time) of {ok, Answer} -> Answer; {error, _} -> first(Rest, Question, Time) end.
 
 %% The socket only takes what comes from this server, and an answer has the number of its question.
+-spec ask(server(), binary(), timeout()) -> {ok, binary()} | {error, inet:posix() | timeout}.
 ask({tcp, Ip, Port}, Question, Time) ->
     maybe
         {ok, Socket} ?= gen_tcp:connect(Ip, Port, [binary, {active, false}, {packet, 2}], Time),
@@ -267,6 +300,7 @@ ask({Ip, Port}, <<Id:2/binary, _/binary>> = Question, Time) ->
         waits(Socket, Id, erlang:monotonic_time(millisecond) + Time)
     end.
 
+-spec waits(gen_udp:socket(), binary(), integer()) -> {ok, binary()} | {error, inet:posix() | timeout}.
 waits(Socket, Id, End) ->
     case gen_udp:recv(Socket, 0, max(0, End - erlang:monotonic_time(millisecond))) of
         {ok, {_, _, <<Id:2/binary, 1:1, _/bits>> = Answer}} -> {ok, Answer};

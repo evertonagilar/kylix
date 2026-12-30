@@ -7,8 +7,10 @@
 
 -type request() :: kylix_flash:request().
 -type reply() :: kylix_flash:reply().
+-type arg_value() :: binary() | integer() | float() | atom() | charlist().
+-type option_value() :: binary() | integer() | float() | boolean() | atom() | list() | map() | tuple() | function() | pid() | reference().
 -type options() :: #{module => module(), form => #{binary() => binary()}, json => json:encode_value(), body => binary(), headers => [{iodata(), iodata()}],
-    session => kylix_flash:session(), args => #{atom() => term()}, atom() => term()}.
+    session => kylix_flash:session(), args => #{atom() => arg_value()}, atom() => option_value()}.
 
 %% A request for a test, without a server: vote:index(kylix_request:new(post, "/", #{form => #{~"vote" => ~"a"}})).
 %% With module, url_for knows its routes; the other options are those of kylix_flash:run/2.
@@ -54,7 +56,7 @@ form(Self) -> kylix_flash:form(Self).
 json(Self) -> kylix_flash:json_body(Self).
 
 %% Req.json(vote()), with a type, is this one.
--spec json(request(), (json:decode_value) -> {ok, T} | {[term], #{}}) -> T.
+-spec json(request(), (json:decode_value) -> {ok, T} | {[E], #{}}) -> T when T :: term(), E :: term().
 json(Self, To) -> kylix_flash:json_body(Self, To).
 
 -spec session(request()) -> #{binary() => json:decode_value()}.
@@ -79,5 +81,5 @@ abort(_, Status) -> kylix_flash:abort(Status).
 -spec abort(request(), kylix_flash:status(), kylix_flash:response()) -> no_return().
 abort(_, Status, Response) -> kylix_flash:abort(Status, Response).
 
--spec url_for(request(), Function :: atom() | {module(), atom()}, #{atom() => term()}) -> binary().
+-spec url_for(request(), Function :: atom() | {module(), atom()}, #{atom() => arg_value()}) -> binary().
 url_for(_, Function, Args ?= #{}) -> kylix_flash:url_for(Function, Args).

@@ -65,7 +65,8 @@ parse_transform(Forms, _Opts) ->
             end
     end.
 
--spec transform_legacy([form()], file:filename(), erl_anno:anno(), grammar | grammar_file, term()) -> [form()] | {error, list(), list()}.
+-type gval() :: atom() | number() | bitstring() | [gval()] | tuple() | map().
+-spec transform_legacy([form()], file:filename(), erl_anno:anno(), grammar | grammar_file, gval()) -> [form()] | {error, list(), list()}.
 transform_legacy(Forms, File, L, Name, Given) ->
     UserFuns = user_functions(Forms),
     case [FA || FA <- [{parse, 1}, {parse, 2}], lists:member(FA, UserFuns)] of
@@ -93,7 +94,7 @@ transform_legacy(Forms, File, L, Name, Given) ->
             end
     end.
 
--spec transform_named([form()], [{file:filename(), erl_anno:anno(), grammar | grammar_file, {atom(), term()}}]) -> [form()] | {error, list(), list()}.
+-spec transform_named([form()], [{file:filename(), erl_anno:anno(), grammar | grammar_file, {atom(), gval()}}]) -> [form()] | {error, list(), list()}.
 transform_named(Forms, Named) ->
     UserFuns = user_functions(Forms),
     [{FirstFile, FirstL, _, _} | _] = Named,
@@ -120,7 +121,7 @@ transform_named(Forms, Named) ->
 -spec user_functions([form()]) -> [{atom(), arity()}].
 user_functions(Forms) -> [{N, A} || {function, _, N, A, _} <- Forms].
 
--spec check_dup_grammars([{file:filename(), erl_anno:anno(), grammar | grammar_file, {atom(), term()}}], [atom()]) -> ok | {error, list()}.
+-spec check_dup_grammars([{file:filename(), erl_anno:anno(), grammar | grammar_file, {atom(), gval()}}], [atom()]) -> ok | {error, list()}.
 check_dup_grammars([], _) -> ok;
 check_dup_grammars([{File, L, _, {GName, _}} | T], Seen) ->
     case lists:member(GName, Seen) of
@@ -128,7 +129,7 @@ check_dup_grammars([{File, L, _, {GName, _}} | T], Seen) ->
         false -> check_dup_grammars(T, [GName | Seen])
     end.
 
--spec compile_named_grammars([{file:filename(), erl_anno:anno(), grammar | grammar_file, {atom(), term()}}], list()) -> {ok, list()} | {error, list()}.
+-spec compile_named_grammars([{file:filename(), erl_anno:anno(), grammar | grammar_file, {atom(), gval()}}], list()) -> {ok, list()} | {error, list()}.
 compile_named_grammars([], Acc) -> {ok, Acc.reverse()};
 compile_named_grammars([{File, L, AttrName, {GName, Given}} | T], Acc) ->
     try
@@ -165,7 +166,7 @@ check(Text) ->
     try generate(rules_of(Text, 1), 1) of _ -> ok catch throw:{Line, Why} -> {error, [{Line, text(Why)}]} end.
 
 %% What a grammar reads from a text, without its actions. Rule: where it begins, or first.
--spec try_it(unicode:chardata(), first | atom(), unicode:chardata()) -> {ok, term()} | {error, [wrong()] | error()}.
+-spec try_it(unicode:chardata(), first | atom(), unicode:chardata()) -> {ok, gval()} | {error, [wrong()] | error()}.
 try_it(Grammar, Rule, Text) ->
     try
         Rules = [{N, L, Label, without_actions(E)} || {N, L, Label, E} <- rules_of(Grammar, 1)],
@@ -653,7 +654,7 @@ first({repeat, _, _, E}, Known) -> first(E, Known);
 first({Op, E}, Known) when Op !== lit -> first(E, Known);
 first(_, _) -> [].
 
--spec left_recursion([atom(), ...], pos_integer(), #{atom() => [atom()]}) -> term().
+-spec left_recursion([atom(), ...], pos_integer(), #{atom() => [atom()]}) -> [atom()] | ok.
 left_recursion([N | _] = Path, L, First) ->
     [case lists:last(Path) of
         M -> throw({L, ["the rule ", atom_to_list(M), " calls itself before reading anything: ",
@@ -809,7 +810,7 @@ used(Functions, Start) ->
     Seen = Start.fold(#{}, Reach),
     [F || {function, _, N, _, _} = F <- Functions.reverse(), is_map_key(N, Seen)].
 
--spec called(term()) -> [atom()].
+-spec called(gval()) -> [atom()].
 called({call, _, {atom, _, N}, Args}) -> [N | called(Args)];
 called(T) when is_tuple(T) -> called(tuple_to_list(T));
 called([H | T]) -> called(H) ++ called(T);
@@ -822,7 +823,7 @@ without_actions({repeat, Min, Max, E}) -> {repeat, Min, Max, without_actions(E)}
 without_actions({Op, E}) when Op !== lit -> {Op, without_actions(E)};
 without_actions(E) -> E.
 
--spec rule(rule(), mode()) -> term().
+-spec rule(rule(), mode()) -> gval().
 rule({Name, L, _, E}, Mode) ->
     In = new(L),
     add({function, L, function(Name, Mode), 1, [{clause, L, [In], [], whole(E, Mode, In, L)}]}).

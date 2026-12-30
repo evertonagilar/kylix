@@ -78,10 +78,12 @@
 
 %% --- Public document API ---
 
--spec decode(binary() | charlist()) -> {ok, yaml_val()} | {error, term()}.
+-type yaml_error() :: atom() | tuple().
+-type yaml_param() :: atom() | number() | binary() | charlist() | boolean() | [yaml_param()] | map().
+-spec decode(binary() | charlist()) -> {ok, yaml_val()} | {error, yaml_error()}.
 decode(Text) -> decode(Text, #{}).
 
--spec decode(binary() | charlist(), options()) -> {ok, yaml_val()} | {error, term()}.
+-spec decode(binary() | charlist(), options()) -> {ok, yaml_val()} | {error, yaml_error()}.
 decode(Text, Opts) ->
     case decode_all(Text, Opts) of
         {ok, []} -> {ok, null};
@@ -90,10 +92,10 @@ decode(Text, Opts) ->
         {error, _} = Err -> Err
     end.
 
--spec decode_all(binary() | charlist()) -> {ok, [yaml_val()]} | {error, term()}.
+-spec decode_all(binary() | charlist()) -> {ok, [yaml_val()]} | {error, yaml_error()}.
 decode_all(Text) -> decode_all(Text, #{}).
 
--spec decode_all(binary() | charlist(), options()) -> {ok, [yaml_val()]} | {error, term()}.
+-spec decode_all(binary() | charlist(), options()) -> {ok, [yaml_val()]} | {error, yaml_error()}.
 decode_all(Text, Opts) when is_list(Text) ->
     decode_all(unicode:characters_to_binary(Text), Opts);
 decode_all(Bin, Opts) when is_binary(Bin), is_map(Opts) ->
@@ -115,10 +117,10 @@ decode_all(Bin, Opts) when is_binary(Bin), is_map(Opts) ->
             end
     end.
 
--spec read(file:filename_all()) -> {ok, yaml_val()} | {error, term()}.
+-spec read(file:filename_all()) -> {ok, yaml_val()} | {error, yaml_error()}.
 read(Path) -> read(Path, #{}).
 
--spec read(file:filename_all(), options()) -> {ok, yaml_val()} | {error, term()}.
+-spec read(file:filename_all(), options()) -> {ok, yaml_val()} | {error, yaml_error()}.
 read(Path, Opts) ->
     case read_all(Path, Opts) of
         {ok, []} -> {ok, null};
@@ -127,10 +129,10 @@ read(Path, Opts) ->
         {error, _} = Err -> Err
     end.
 
--spec read_all(file:filename_all()) -> {ok, [yaml_val()]} | {error, term()}.
+-spec read_all(file:filename_all()) -> {ok, [yaml_val()]} | {error, yaml_error()}.
 read_all(Path) -> read_all(Path, #{}).
 
--spec read_all(file:filename_all(), options()) -> {ok, [yaml_val()]} | {error, term()}.
+-spec read_all(file:filename_all(), options()) -> {ok, [yaml_val()]} | {error, yaml_error()}.
 read_all(Path, Opts) ->
     MaxBytes = Opts?.max_bytes ?? ?DEFAULT_MAX_BYTES,
     case file:read_file_info(Path) of
@@ -210,7 +212,7 @@ capabilities(_Meta) ->
 plan(Src, LogicalOps, _Context) ->
     {ok, Src, LogicalOps, #{ordered => true, distinct => false, bounded => true}}.
 
--spec execute(kylix_query_provider:physical_plan(), [term()], kylix_query_provider:context()) ->
+-spec execute(kylix_query_provider:physical_plan(), [yaml_param()], kylix_query_provider:context()) ->
     {ok, kylix_stream:pipeline()}.
 execute(Src, _BoundParams, _Context) ->
     {ok, [{?MODULE, kylix_query_provider:args_of(Src)}]}.
@@ -223,7 +225,7 @@ execute(Src, _BoundParams, _Context) ->
     opts: map = #{}
 }.
 
--spec open({'file' | 'files', binary(), options()}) -> {ok, #state{}} | {error, term()}.
+-spec open({'file' | 'files', binary(), options()}) -> {ok, #state{}} | {error, yaml_error()}.
 open({file, Path, Opts}) ->
     {ok, #state{files = [Path], opts = Opts}};
 open({files, Pattern, Opts}) ->
@@ -254,7 +256,7 @@ pull(#state{files = [Path | RestFiles], opts = Opts} = S) ->
         {error, _} = Err -> Err
     end.
 
--spec message(term(), #state{}) -> ignore.
+-spec message(yaml_param() | tuple(), #state{}) -> ignore.
 message(_, _) -> ignore.
 
 -spec close(#state{}) -> ok.
@@ -262,7 +264,7 @@ close(_) -> ok.
 
 %% --- Deterministic, shell-free glob expansion (supports **) ---
 
--spec expand_glob(binary() | charlist(), options()) -> {ok, [binary()]} | {error, term()}.
+-spec expand_glob(binary() | charlist(), options()) -> {ok, [binary()]} | {error, yaml_error()}.
 expand_glob(Pattern, Opts) ->
     PatStr = unicode:characters_to_list(Pattern),
     MaxFiles = Opts?.max_files ?? ?DEFAULT_MAX_FILES,

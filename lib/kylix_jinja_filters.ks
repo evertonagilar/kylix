@@ -5,7 +5,8 @@
 -export([filter/5, is_filter/1, test/4, is_test/1, global/3, is_global/1, method/4, format/2, all/0]).
 -import(kylix_jinja_run, [fail/2, value/1, is_undefined/1, is_string/1, is_true/1, str/1, repr/1, escape/1, items/1, pairs/1, equal/2, less/2, type/1, undefined/1, item/2, op/3, compare/3]).
 
--type names() :: #{atom() | binary() => term()}.
+-type jval() :: atom() | number() | bitstring() | boolean() | null | undefined | fun() | [jval()] | tuple() | #{jval() => jval()}.
+-type names() :: #{atom() | binary() => jval()}.
 
 %% ================================================================================================
 %% Filters
@@ -39,15 +40,19 @@ tests() -> #{
 globals() -> [range, dict, namespace, cycler, joiner, lipsum].
 
 %% For the documentation and the tests
+-spec all() -> #{filters := [atom()], tests := [atom()], globals := [atom()]}.
 all() -> #{filters => maps:keys(filters()), tests => maps:keys(tests()), globals => globals()}.
 
+-spec is_filter(binary()) -> boolean().
 is_filter(Name) -> known(Name, filters()).
+-spec is_test(binary()) -> boolean().
 is_test(Name) -> known(Name, tests()).
+-spec is_global(atom()) -> boolean().
 is_global(Name) -> Name in globals().
 
 known(Name, Table) -> try is_map_key(binary_to_existing_atom(Name), Table) catch error:badarg -> false end.
 
--spec filter(atom(), term(), [term()], names(), Auto :: boolean()) -> term().
+-spec filter(atom(), jval(), [jval()], names(), Auto :: boolean()) -> jval().
 filter(Name, V, As, Names, Auto) ->
     case filters() of
         #{Name := []} when As === [], map_size(Names) === 0 -> do(Name, V, [], Auto);
@@ -78,7 +83,7 @@ text(Name, V) ->
     is_string(V) orelse fail('TypeError', [atom_to_list(Name), ": a text is expected, not ", type_name(V)]), V.
 type_name(V) -> atom_to_list(type(V)).
 
--spec do(atom(), term(), [term()], boolean()) -> term().
+-spec do(atom(), jval(), [jval()], boolean()) -> jval().
 do(upper, V, [], _) -> keep(V, fun string:uppercase/1);
 do(lower, V, [], _) -> keep(V, fun lower/1);
 do(capitalize, V, [], _) -> keep(V, fun capital/1);
@@ -571,7 +576,7 @@ move(N, Close, Middle, Tail) -> [A, B] = binary:split(Tail, Close), move(N - 1, 
 %% Tests
 %% ================================================================================================
 
--spec test(atom(), term(), [term()], names()) -> boolean().
+-spec test(atom(), jval(), [jval()], names()) -> boolean().
 test(Name, V, As, Names) ->
     #{Name := Params} = tests(),
     is(Name, V, bind(Name, [{P, needed} || P <- Params], As, Names)).
@@ -609,7 +614,7 @@ is(Name, V, [X]) ->
 %% Functions
 %% ================================================================================================
 
--spec global(atom(), [term()], names()) -> term().
+-spec global(atom(), [jval()], names()) -> jval().
 global(range, As, _) ->
     lists:all(fun is_integer/1, As) orelse fail('TypeError', "range: integers are expected"),
     case As of
@@ -639,7 +644,7 @@ global(dict, _, _) -> fail('TypeError', "dict expected at most 1 argument").
 %% ================================================================================================
 
 %% The ones of str, dict and list of Python that do not change the value: none if there is no such method.
--spec method(term(), atom(), [term()], names()) -> {ok, term()} | none.
+-spec method(jval(), atom(), [jval()], names()) -> {ok, jval()} | none.
 method(V, Name, As, Names) ->
     Result = case type(V) of
         dict -> of_dict(Name, V, As);
@@ -734,7 +739,7 @@ split(T, Sep, N) ->
 %% ================================================================================================
 
 %% "%s has %d" % (Name, N), and with names: "%(n).2f" % {"n": 1.5}. In a text that is safe the values are escaped.
--spec format(term(), term()) -> term().
+-spec format(jval(), jval()) -> jval().
 format(V, Given) ->
     Values = is_map(Given) ? Given : is_tuple(Given) andalso type(Given) === tuple ? tuple_to_list(Given) : [Given],
     keep(V, T -> percents(T, Values, is_safe(V))).

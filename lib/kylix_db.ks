@@ -23,13 +23,17 @@
 
 -enum dialect { postgres, sqlite, mysql, odbc }.
 
+-type db_error() :: atom() | tuple().
+-type db_param() :: atom() | number() | binary() | charlist() | boolean() | null | undefined | [db_param()] | map() | tuple().
+-type db_state() :: #{worker := pid(), conn_id := non_neg_integer()} | map() | tuple() | atom().
+
 -type conn() :: #{
     '__type__' := 'kylix_db_conn',
     url := binary(),
     dialect := dialect(),
     drivers := [atom()],
     adapter => module() | fun(),
-    state => term(),
+    state => db_state(),
     policy => kylix_query_provider:policy()
 }.
 
@@ -37,17 +41,17 @@
     dialect := dialect(),
     table := binary(),
     sql := binary(),
-    params := [term()],
+    params := [db_param()],
     pushed := kylix_query_provider:logical_plan(),
     residual := kylix_query_provider:logical_plan()
 }.
 
 %% --- Connection & table descriptors ---
 
--spec connect(binary() | charlist()) -> {ok, conn()} | {error, term()}.
+-spec connect(binary() | charlist()) -> {ok, conn()} | {error, db_error()}.
 connect(Url) -> connect(Url, #{}).
 
--spec connect(binary() | charlist(), map()) -> {ok, conn()} | {error, term()}.
+-spec connect(binary() | charlist(), map()) -> {ok, conn()} | {error, db_error()}.
 connect(Url, Opts) when is_map(Opts) ->
     BinUrl = to_bin(Url),
     CompiledDrivers = case maps:find(drivers, Opts) of
@@ -103,7 +107,7 @@ embedded_drivers() ->
         [] -> maps:keys(kylix_native_deps:known_drivers())
     end.
 
--spec close_conn(conn()) -> ok | {error, term()}.
+-spec close_conn(conn()) -> ok | {error, db_error()}.
 close_conn(Conn) when is_map(Conn) ->
     case Conn?.adapter ?? none of
         none -> ok;
@@ -136,7 +140,7 @@ table(Conn, Table, Opts) when is_map(Conn), is_map(Opts) ->
 
 %% --- Identifier validation & dialect quoting ---
 
--spec validate_ident(binary() | charlist() | atom()) -> {ok, binary()} | {error, term()}.
+-spec validate_ident(binary() | charlist() | atom()) -> {ok, binary()} | {error, db_error()}.
 validate_ident(Ident) ->
     Bin = to_bin(Ident),
     case re:run(Bin, "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)?$", [{capture, none}]) of
@@ -144,7 +148,7 @@ validate_ident(Ident) ->
         nomatch -> {error, {invalid_identifier, Bin}}
     end.
 
--spec quote_ident(dialect(), binary() | charlist() | atom()) -> {ok, binary()} | {error, term()}.
+-spec quote_ident(dialect(), binary() | charlist() | atom()) -> {ok, binary()} | {error, db_error()}.
 quote_ident(Dialect, Ident) ->
     case validate_ident(Ident) of
         {ok, Bin} ->
@@ -158,7 +162,7 @@ quote_ident(Dialect, Ident) ->
 %% --- Parameterized SQL compiler (conservative pushdown) ---
 
 -spec compile_sql(dialect(), binary() | charlist() | atom(), kylix_query_provider:logical_plan()) ->
-    {ok, sql_plan()} | {error, term()}.
+    {ok, sql_plan()} | {error, db_error()}.
 compile_sql(Dialect, Table, Ops) ->
     case quote_ident(Dialect, Table) of
         {error, _} = Err -> Err;
@@ -364,7 +368,7 @@ placeholder(_, _N) -> <<"?">>.
 
 %% --- Explicit SQL escape hatch & transactions ---
 
--spec query_sql(conn(), binary() | charlist(), [term()]) -> {ok, [map()]} | {error, term()}.
+-spec query_sql(conn(), binary() | charlist(), [db_param()]) -> {ok, [map()]} | {error, db_error()}.
 query_sql(Conn, Sql, Params) when is_map(Conn), is_list(Params) ->
     SqlBin = (to_bin(Sql)).trim(),
     case SqlBin of
@@ -372,7 +376,7 @@ query_sql(Conn, Sql, Params) when is_map(Conn), is_list(Params) ->
         _ -> invoke_adapter(Conn, query, {SqlBin, Params})
     end.
 
--spec exec_sql(conn(), binary() | charlist(), [term()]) -> {ok, map()} | {error, term()}.
+-spec exec_sql(conn(), binary() | charlist(), [db_param()]) -> {ok, map()} | {error, db_error()}.
 exec_sql(Conn, Sql, Params) when is_map(Conn), is_list(Params) ->
     SqlBin = string:trim(to_bin(Sql)),
     case SqlBin of
@@ -380,7 +384,7 @@ exec_sql(Conn, Sql, Params) when is_map(Conn), is_list(Params) ->
         _ -> invoke_adapter(Conn, exec, {SqlBin, Params})
     end.
 
--spec transaction(conn(), fun((conn()) -> term())) -> {ok, term()} | {error, term()}.
+-spec transaction(conn(), fun((conn()) -> R)) -> {ok, R} | {error, db_error()} when R :: term().
 transaction(Conn, Fun) when is_map(Conn), is_function(Fun, 1) ->
     case invoke_adapter(Conn, begin_tx, #{}) of
         {ok, TxState} ->
@@ -449,7 +453,7 @@ capabilities(_Meta) ->
 
 -spec plan(kylix_query_provider:source_descriptor(), kylix_query_provider:logical_plan(), kylix_query_provider:context()) ->
     {ok, kylix_query_provider:physical_plan(), kylix_query_provider:logical_plan(), kylix_query_provider:guarantees()}
-    | {error, term()}.
+    | {error, db_error()}.
 plan(Src, LogicalOps, _Context) ->
     {table, Conn, Table, _Opts} = kylix_query_provider:args_of(Src),
     case compile_sql(Conn.dialect, Table, LogicalOps) of
@@ -461,8 +465,8 @@ plan(Src, LogicalOps, _Context) ->
         {error, _} = Err -> Err
     end.
 
--spec execute(kylix_query_provider:physical_plan(), [term()], kylix_query_provider:context()) ->
-    {ok, kylix_stream:pipeline()} | {error, term()}.
+-spec execute(kylix_query_provider:physical_plan(), [db_param()], kylix_query_provider:context()) ->
+    {ok, kylix_stream:pipeline()} | {error, db_error()}.
 execute({sql_exec, Conn, SqlPlan}, _BoundParams, _Ctx) ->
     {ok, [{?MODULE, {cursor, Conn, SqlPlan.sql, SqlPlan.params}}]};
 execute(#{'__type__' := kylix_query_source} = Src, _BoundParams, _Ctx) ->
@@ -484,7 +488,7 @@ execute(#{'__type__' := kylix_query_source} = Src, _BoundParams, _Ctx) ->
     params: [term] = []
 }.
 
--spec open(term()) -> {ok, #state{}} | {error, term()}.
+-spec open(map() | tuple()) -> {ok, #state{}} | {error, db_error()}.
 open({cursor, Conn, Sql, Params}) ->
     BatchSize = maps:get(batch_size, Conn?.policy ?? #{}, 64),
     case invoke_adapter_opt(Conn, open_cursor, #{sql => Sql, params => Params, batch_size => BatchSize}) of
@@ -521,7 +525,7 @@ pull(#state{rows = []}) ->
 pull(#state{rows = [Row | Rest]} = S) ->
     {items, [Row], S#state{rows = Rest}}.
 
--spec message(term(), #state{}) -> ignore.
+-spec message(db_param(), #state{}) -> ignore.
 message(_, _) -> ignore.
 
 -spec close(#state{}) -> ok.

@@ -34,17 +34,19 @@
 -type source() :: path() | {path(), path()} | {path(), {data, iodata()}}.
 -type entry() :: {path(), iodata()}.
 -type options() :: #{target => non_neg_integer(), block_size => pos_integer(), compress => boolean()}.
+-type file_error() :: file:posix() | badarg | terminated | system_limit.
+-type vfs_error() :: file_error() | {charlist(), file_error()} | invalid_kvfs | invalid_kvfs_header | invalid_kvfs_footer | invalid_inode.
 
 %% Already-compressed formats are stored RAW (zero-copy from mmap, zero CPU on read).
 -define(RAW_EXTS, [".gz", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".woff", ".woff2",
     ".mp4", ".webm", ".zip", ".zst", ".br", ".xz", ".bz2", ".pdf", ".ico", ".ogg", ".mp3"]).
 
 %% Create a .kvfs file on disk from a list of folders, files, or {MountPath, {data, Bin}} entries.
--spec create(path(), [source()]) -> {ok, non_neg_integer()} | {error, term()}.
+-spec create(path(), [source()]) -> {ok, non_neg_integer()} | {error, vfs_error()}.
 create(OutFile, Sources) ->
     create(OutFile, Sources, #{}).
 
--spec create(path(), [source()], options()) -> {ok, non_neg_integer()} | {error, term()}.
+-spec create(path(), [source()], options()) -> {ok, non_neg_integer()} | {error, vfs_error()}.
 create(OutFile, Sources, Opts) ->
     case collect(Sources) of
         {ok, Entries} ->
@@ -66,7 +68,7 @@ create(OutFile, Sources, Opts) ->
     end.
 
 %% Collect disk files/folders and in-memory entries into a normalized [{VfsPath, Binary}] list.
--spec collect([source()]) -> {ok, [{binary(), binary()}]} | {error, term()}.
+-spec collect([source()]) -> {ok, [{binary(), binary()}]} | {error, vfs_error()}.
 collect(Sources) ->
     try
         Entries = lists:append([collect_one(S) || S <- Sources]),
@@ -205,7 +207,7 @@ pack(Entries, Opts) ->
     iolist_to_binary([Header, Payloads, StrTab, DirEntries, Inodes, Footer]).
 
 %% Embed a .kvfs image (file path or binary) into a stripped ELF executable, page-aligned to 4 KiB.
--spec embed(path(), binary(), path() | binary(), non_neg_integer()) -> {ok, non_neg_integer()} | {error, term()}.
+-spec embed(path(), binary(), path() | binary(), non_neg_integer()) -> {ok, non_neg_integer()} | {error, vfs_error()}.
 embed(OutExe, ElfBin, <<Magic:8/binary, _/binary>> = KvfsBin, Target) when Magic === ?MAGIC ->
     KvfsFinal = set_target(KvfsBin, Target),
     PadLen = (?PAGE_SIZE - (byte_size(ElfBin) rem ?PAGE_SIZE)) rem ?PAGE_SIZE,
@@ -242,7 +244,7 @@ set_target(KvfsBin, Target) ->
 %% Reading / Inspecting a .kvfs file on demand
 %% -------------------------------------------------------------------
 
--spec info(path()) -> {ok, map()} | {error, term()}.
+-spec info(path()) -> {ok, map()} | {error, vfs_error()}.
 info(File) ->
     with_open(File, fun(Fd, Base, Meta) ->
         #{image_size := ImgSize, inode_count := InodeCount, inode_off := InodeOff, target := Target, block_size := BS} = Meta,
@@ -250,10 +252,10 @@ info(File) ->
         {ok, #{files => Files, dirs => Dirs, size => ImgSize, block_size => BS, target => Target}}
     end).
 
--spec list(path()) -> {ok, [binary()]} | {error, term()}.
+-spec list(path()) -> {ok, [binary()]} | {error, vfs_error()}.
 list(File) -> list(File, <<>>).
 
--spec list(path(), path()) -> {ok, [binary()]} | {error, term()}.
+-spec list(path(), path()) -> {ok, [binary()]} | {error, vfs_error()}.
 list(File, DirPath) ->
     with_open(File, fun(Fd, Base, Meta) ->
         Parts = binary:split(normalize_path(DirPath), <<"/">>, [global, trim_all]),
@@ -266,7 +268,7 @@ list(File, DirPath) ->
         end
     end).
 
--spec read(path(), path()) -> {ok, binary()} | {error, term()}.
+-spec read(path(), path()) -> {ok, binary()} | {error, vfs_error()}.
 read(File, TargetPath) ->
     with_open(File, fun(Fd, Base, Meta) ->
         Parts = binary:split(normalize_path(TargetPath), <<"/">>, [global, trim_all]),
@@ -372,7 +374,7 @@ to_bin(IO) -> iolist_to_binary(IO).
 %% Internal: Demand-loaded reader in Kylix
 %% -------------------------------------------------------------------
 
--spec with_open(path(), (file:io_device, non_neg_integer, map) -> Result) -> Result | {error, term()}.
+-spec with_open(path(), (file:io_device, non_neg_integer, map) -> Result) -> Result | {error, vfs_error()} when Result :: term().
 with_open(File, Fun) ->
     case file:open(File, [read, binary, raw]) of
         {ok, Fd} ->
@@ -387,7 +389,7 @@ with_open(File, Fun) ->
         {error, _} = E -> E
     end.
 
--spec read_meta(file:io_device()) -> {ok, non_neg_integer(), map()} | {error, term()}.
+-spec read_meta(file:io_device()) -> {ok, non_neg_integer(), map()} | {error, vfs_error()}.
 read_meta(Fd) ->
     case file:position(Fd, eof) of
         {ok, FileLen} when FileLen >= 80 ->
@@ -409,7 +411,7 @@ read_meta(Fd) ->
     end.
 
 -spec read_inode(file:io_device(), non_neg_integer(), map(), non_neg_integer()) ->
-    {ok, {dir, non_neg_integer(), non_neg_integer()} | {file, non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer()}} | {error, term()}.
+    {ok, {dir, non_neg_integer(), non_neg_integer()} | {file, non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer()}} | {error, vfs_error()}.
 read_inode(Fd, Base, #{inode_off := IOff, inode_count := ICount}, Id) when Id < ICount ->
     case file:pread(Fd, Base + IOff + Id * 32, 32) of
         {ok, <<1:8, _:8, _:16, _:32, First:64/little, Count:64/little, _:64>>} -> {ok, {dir, First, Count}};
@@ -418,7 +420,7 @@ read_inode(Fd, Base, #{inode_off := IOff, inode_count := ICount}, Id) when Id < 
     end;
 read_inode(_, _, _, _) -> {error, enoent}.
 
--spec lookup_inode(file:io_device(), non_neg_integer(), map(), non_neg_integer(), [binary()]) -> {ok, tuple()} | {error, term()}.
+-spec lookup_inode(file:io_device(), non_neg_integer(), map(), non_neg_integer(), [binary()]) -> {ok, tuple()} | {error, vfs_error()}.
 lookup_inode(Fd, Base, Meta, Id, []) ->
     read_inode(Fd, Base, Meta, Id);
 lookup_inode(Fd, Base, Meta, Id, [Seg | Rest]) ->
@@ -454,7 +456,7 @@ read_dir_names(Fd, Base, #{dir_off := DOff, str_off := SOff}, First, Count) ->
         Name
     end || <<NameOff:32/little, NameLen:16/little, _:16, _Child:32/little>> <= EntriesBin].
 
--spec read_file_data(file:io_device(), non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer(), pos_integer()) -> {ok, binary()} | {error, term()}.
+-spec read_file_data(file:io_device(), non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer(), pos_integer()) -> {ok, binary()} | {error, vfs_error()}.
 read_file_data(_Fd, _Off, _Comp, 0, 0, _BS) -> {ok, <<>>};
 read_file_data(Fd, Off, 0, Stored, _Raw, _BS) ->
     file:pread(Fd, Off, Stored);

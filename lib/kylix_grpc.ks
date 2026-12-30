@@ -52,7 +52,8 @@ status(_) -> unknown.
 %% Options: port (0 is any), ip, tls => #{cert, key}, name (to stop it), max_message (4 MB), compress => true to send with
 %% gzip to who takes it, and health => fun/0, that tells whether it can work. The health check of gRPC, that Kubernetes
 %% uses, answers by itself.
--spec serve([{kylix_protobuf:schema(), module()}], #{port => inet:port_number(), ip => inet:ip_address(), tls => map(), name => term(), max_message => pos_integer(),
+-type server_name() :: atom() | tuple().
+-spec serve([{kylix_protobuf:schema(), module()}], #{port => inet:port_number(), ip => inet:ip_address(), tls => map(), name => server_name(), max_message => pos_integer(),
     compress => boolean(), health => () -> boolean}) -> {ok, inet:port_number()}.
 serve(Services, Options) ->
     {ok, _} = application:ensure_all_started([crypto, cowboy]),
@@ -89,7 +90,7 @@ state(Services, Options) ->
     All = maps:merge(#{N => {H, Check, Ms} || N := Ms <- kylix_protobuf:services(H)}, Own),
     #{services => All, max => Options?.max_message ?? ?MOST, compress => Options?.compress ?? false}.
 
--spec stop(Name :: term()) -> ok | {error, not_found}.
+-spec stop(Name :: server_name()) -> ok | {error, not_found}.
 stop(Name ?= ?MODULE) -> cowboy:stop_listener(Name).
 
 health() -> """
@@ -105,6 +106,7 @@ health() -> """
 
 %% The handler of Cowboy. A process of its own does the call: this one waits for it until the deadline, and ends it if the
 %% client gives up, when Cowboy ends this one.
+-spec init(cowboy_req:req(), #{atom() => module() | map() | pos_integer() | tuple()}) -> {ok, cowboy_req:req(), #{atom() => module() | map() | pos_integer() | tuple()}}.
 init(#{method := Method, version := Version} = Req, State) ->
     Type = cowboy_req:header("content-type", Req, ""),
     case Type of
@@ -262,7 +264,7 @@ decoded(S, Type, Bytes) ->
 %% ---- The client
 
 %% Options: the ones of kylix_http2:connect/2, max_message, and metadata for all the calls.
--spec connect(unicode:chardata(), kylix_protobuf:schema(), map()) -> {ok, client()} | {error, term()}.
+-spec connect(unicode:chardata(), kylix_protobuf:schema(), map()) -> {ok, client()} | {error, atom() | tuple()}.
 connect(Url, Schema, Options ?= #{}) ->
     case kylix_http2:connect(Url, maps:without([max_message, metadata], Options)) of
         {ok, C} -> {ok, #{connection => C, schema => Schema, max => Options?.max_message ?? ?MOST, metadata => Options?.metadata ?? #{}}};

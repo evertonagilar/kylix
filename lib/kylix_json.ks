@@ -18,30 +18,53 @@
     %% kylix_stream callbacks
     open/1, pull/1, message/2, close/1
 ]).
+-export_type([json_value/0, json_encodable/0, read_opts/0, json_error/0]).
+
+-type json_value() :: null | boolean() | number() | binary() | [json_value()] | #{binary() => json_value()}.
+-type json_encodable() :: null | boolean() | number() | binary() | atom() | [json_encodable()] | #{binary() | atom() => json_encodable()}.
+-type provenance_doc() :: #{doc := json_value(), path := binary(), index := pos_integer()}.
+-type read_opts() :: #{
+    max_bytes => pos_integer(),
+    array_as_rows => boolean(),
+    provenance => boolean(),
+    policy => kylix_query_provider:policy(),
+    extensions => [binary()],
+    max_files => pos_integer(),
+    max_depth => non_neg_integer(),
+    follow_symlinks => boolean(),
+    root => file:filename_all()
+}.
+-type decode_error() :: {json, atom() | tuple()}.
+-type file_error() :: {file, file:filename_all(), file:posix() | badarg | terminated | system_limit}.
+-type json_error() :: decode_error()
+    | file_error()
+    | {json, file:filename_all(), decode_error()}
+    | {json_limit, file:filename_all(), max_bytes, pos_integer()}
+    | {atom(), binary() | atom() | tuple()}.
 
 -define(DEFAULT_MAX_BYTES, 16777216). %% 16 MiB
 
--spec decode(binary()) -> {ok, term()} | {error, term()}.
+-spec decode(binary()) -> {ok, json_value()} | {error, decode_error()}.
 decode(Bin) when is_binary(Bin) ->
     try {ok, json:decode(Bin)}
     catch _:Reason -> {error, {json, Reason}}
     end.
 
--spec encode(term()) -> binary().
+-spec encode(json_encodable()) -> binary().
 encode(Val) ->
     iolist_to_binary(json:encode(Val)).
 
--spec read(file:filename_all()) -> {ok, term()} | {error, term()}.
+-spec read(file:filename_all()) -> {ok, json_value()} | {error, decode_error() | file_error()}.
 read(Path) ->
     case file:read_file(Path) of
         {ok, Bin} -> decode(Bin);
         {error, Reason} -> {error, {file, Path, Reason}}
     end.
 
--spec read_docs(file:filename_all()) -> {ok, [term()]} | {error, term()}.
+-spec read_docs(file:filename_all()) -> {ok, [json_value()]} | {error, json_error()}.
 read_docs(Path) -> read_docs(Path, #{}).
 
--spec read_docs(file:filename_all(), map()) -> {ok, [term()]} | {error, term()}.
+-spec read_docs(file:filename_all(), read_opts()) -> {ok, [json_value()]} | {error, json_error()}.
 read_docs(Path, Opts) when is_map(Opts) ->
     MaxBytes = Opts?.max_bytes ?? ?DEFAULT_MAX_BYTES,
     case file:read_file_info(Path) of
@@ -73,7 +96,7 @@ read_docs(Path, Opts) when is_map(Opts) ->
 -spec file(file:filename_all()) -> kylix_query_provider:source_descriptor().
 file(Path) -> file(Path, #{}).
 
--spec file(file:filename_all(), map()) -> kylix_query_provider:source_descriptor().
+-spec file(file:filename_all(), read_opts()) -> kylix_query_provider:source_descriptor().
 file(Path, Opts) when is_map(Opts) ->
     BinPath = to_bin_path(Path),
     kylix_query_provider:source(?MODULE, {file, BinPath, Opts}, #{
@@ -88,7 +111,7 @@ file(Path, Opts) when is_map(Opts) ->
 -spec files(file:filename_all()) -> kylix_query_provider:source_descriptor().
 files(Pattern) -> files(Pattern, #{}).
 
--spec files(file:filename_all(), map()) -> kylix_query_provider:source_descriptor().
+-spec files(file:filename_all(), read_opts()) -> kylix_query_provider:source_descriptor().
 files(Pattern, Opts) when is_map(Opts) ->
     BinPat = to_bin_path(Pattern),
     kylix_query_provider:source(?MODULE, {files, BinPat, Opts}, #{
@@ -125,8 +148,8 @@ capabilities(_Meta) ->
 plan(Src, LogicalOps, _Context) ->
     {ok, Src, LogicalOps, #{ordered => true, distinct => false, bounded => true}}.
 
--spec execute(kylix_query_provider:physical_plan(), [term()], kylix_query_provider:context()) ->
-    {ok, kylix_stream:pipeline()}.
+-spec execute(kylix_query_provider:physical_plan(), [P], kylix_query_provider:context()) ->
+    {ok, kylix_stream:pipeline()} when P :: term().
 execute(Src, _BoundParams, _Context) ->
     {ok, [{?MODULE, kylix_query_provider:args_of(Src)}]}.
 
@@ -134,11 +157,11 @@ execute(Src, _BoundParams, _Context) ->
 
 -record state {
     files: [binary] = [],
-    pending: [term] = [],
-    opts: map = #{}
+    pending: [json_value | provenance_doc] = [],
+    opts: read_opts = #{}
 }.
 
--spec open({'file' | 'files', binary(), map()}) -> {ok, #state{}} | {error, term()}.
+-spec open({'file' | 'files', binary(), read_opts()}) -> {ok, #state{}} | {error, json_error()}.
 open({file, Path, Opts}) ->
     {ok, #state{files = [Path], opts = Opts}};
 open({files, Pattern, Opts}) ->
@@ -165,11 +188,12 @@ pull(#state{files = [Path | RestFiles], opts = Opts} = S) ->
         {error, _} = Err -> Err
     end.
 
--spec message(term(), #state{}) -> ignore.
+-spec message(Msg, #state{}) -> ignore when Msg :: term().
 message(_, _) -> ignore.
 
 -spec close(#state{}) -> ok.
 close(_) -> ok.
 
+-spec to_bin_path(file:filename_all()) -> binary().
 to_bin_path(P) when is_binary(P) -> P;
 to_bin_path(P) when is_list(P) -> unicode:characters_to_binary(P).

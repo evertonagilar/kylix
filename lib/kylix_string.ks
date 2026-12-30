@@ -41,6 +41,7 @@
 -spec length(string()) -> non_neg_integer().
 length(S) when is_binary(S) -> length_cp(S, 0).
 
+-spec length_cp(string(), non_neg_integer()) -> non_neg_integer().
 length_cp(<<_/utf8, Rest/binary>>, N) -> length_cp(Rest, N + 1);
 length_cp(<<>>, N) -> N.
 
@@ -56,6 +57,7 @@ grapheme_length(S) when is_binary(S) -> string:length(S).
 -spec graphemes(string()) -> [string()].
 graphemes(S) when is_binary(S) -> graphemes_acc(S, []).
 
+-spec graphemes_acc(string(), [string()]) -> [string()].
 graphemes_acc(<<>>, Acc) -> lists:reverse(Acc);
 graphemes_acc(S, Acc) ->
     case string:next_grapheme(S) of
@@ -76,6 +78,7 @@ is_blank(S) when is_binary(S) -> trim_start_ws(S) === <<>>.
 char_at(S, I) when is_binary(S), is_integer(I), I >= 0 -> char_at_loop(S, I);
 char_at(S, I) when is_binary(S), is_integer(I) -> undefined.
 
+-spec char_at_loop(string(), non_neg_integer()) -> string() | undefined.
 char_at_loop(<<C/utf8, _/binary>>, 0) -> <<C/utf8>>;
 char_at_loop(<<_/utf8, Rest/binary>>, I) -> char_at_loop(Rest, I - 1);
 char_at_loop(<<>>, _) -> undefined.
@@ -131,6 +134,7 @@ last_index_of(S, Sub) when is_binary(S), is_binary(Sub) ->
         BytePos -> length_cp(binary:part(S, 0, BytePos), 0)
     end.
 
+-spec last_match_pos(string(), string(), non_neg_integer(), non_neg_integer(), non_neg_integer() | undefined) -> non_neg_integer() | undefined.
 last_match_pos(S, Sub, Start, Total, Best) when Start =< Total ->
     case binary:match(S, Sub, [{scope, {Start, Total - Start}}]) of
         nomatch -> Best;
@@ -184,6 +188,7 @@ trim_end(S, Chars) when is_binary(S), is_binary(Chars) ->
     unicode:characters_to_binary(string:trim(S, trailing, unicode:characters_to_list(Chars))).
 
 %% Unicode White_Space property (25 code points — matches Rust char::is_whitespace).
+-spec is_ws(char()) -> boolean().
 is_ws(C) when C === 16#20; (C >= 16#09 andalso C =< 16#0D);
               C === 16#85; C === 16#A0; C === 16#1680;
               (C >= 16#2000 andalso C =< 16#200A);
@@ -191,6 +196,7 @@ is_ws(C) when C === 16#20; (C >= 16#09 andalso C =< 16#0D);
               C === 16#205F; C === 16#3000 -> true;
 is_ws(_) -> false.
 
+-spec trim_start_ws(string()) -> string().
 trim_start_ws(<<C/utf8, Rest/binary>> = S) ->
     case is_ws(C) of
         true -> trim_start_ws(Rest);
@@ -198,8 +204,10 @@ trim_start_ws(<<C/utf8, Rest/binary>> = S) ->
     end;
 trim_start_ws(<<>>) -> <<>>.
 
+-spec trim_end_ws(string()) -> string().
 trim_end_ws(S) -> trim_end_at(S, erlang:byte_size(S)).
 
+-spec trim_end_at(string(), non_neg_integer()) -> string().
 trim_end_at(_, 0) -> <<>>;
 trim_end_at(S, End) ->
     B = binary:at(S, End - 1),
@@ -217,6 +225,7 @@ trim_end_at(S, End) ->
             end
     end.
 
+-spec utf8_char_start(string(), non_neg_integer()) -> non_neg_integer().
 utf8_char_start(S, I) when I > 0 ->
     case binary:at(S, I) band 16#C0 of
         16#80 -> utf8_char_start(S, I - 1);
@@ -241,15 +250,18 @@ substring(S, Start, End) when is_binary(S), is_integer(Start), is_integer(End) -
             take_cp_bytes(From, End - Start0, 0, From)
     end.
 
+-spec skip_cp(string(), non_neg_integer()) -> string().
 skip_cp(S, 0) -> S;
 skip_cp(<<>>, _) -> <<>>;
 skip_cp(<<_/utf8, Rest/binary>>, N) -> skip_cp(Rest, N - 1).
 
+-spec take_cp_bytes(string(), non_neg_integer(), non_neg_integer(), string()) -> string().
 take_cp_bytes(_, 0, Bytes, Orig) -> binary:part(Orig, 0, Bytes);
 take_cp_bytes(<<>>, _, Bytes, Orig) -> binary:part(Orig, 0, Bytes);
 take_cp_bytes(<<C/utf8, Rest/binary>>, N, Bytes, Orig) ->
     take_cp_bytes(Rest, N - 1, Bytes + cp_bytes(C), Orig).
 
+-spec cp_bytes(char()) -> 1..4.
 cp_bytes(C) when C < 16#80 -> 1;
 cp_bytes(C) when C < 16#800 -> 2;
 cp_bytes(C) when C < 16#10000 -> 3;
@@ -295,11 +307,13 @@ split(S, <<>>, Limit) when is_binary(S), is_integer(Limit), Limit > 1 ->
 split(S, Sep, Limit) when is_binary(S), is_binary(Sep), is_integer(Limit), Limit > 1 ->
     split_lit_limit(S, Sep, Limit, []).
 
+-spec split_chars_limit(string(), pos_integer(), [string()]) -> [string()].
 split_chars_limit(<<>>, _, Acc) -> lists:reverse(Acc);
 split_chars_limit(S, 1, Acc) -> lists:reverse([S | Acc]);
 split_chars_limit(<<C/utf8, Rest/binary>>, Limit, Acc) ->
     split_chars_limit(Rest, Limit - 1, [<<C/utf8>> | Acc]).
 
+-spec split_lit_limit(string(), string(), pos_integer(), [string()]) -> [string()].
 split_lit_limit(S, _, 1, Acc) -> lists:reverse([S | Acc]);
 split_lit_limit(S, Sep, Limit, Acc) ->
     case binary:split(S, Sep) of
@@ -323,6 +337,7 @@ lines(S) when is_binary(S) ->
 words(S) when is_binary(S) ->
     words_skip_ws(S, 0, S, []).
 
+-spec words_skip_ws(string(), non_neg_integer(), string(), [string()]) -> [string()].
 words_skip_ws(<<C/utf8, Rest/binary>>, Pos, Orig, Acc) ->
     Next = Pos + cp_bytes(C),
     case is_ws(C) of
@@ -332,6 +347,7 @@ words_skip_ws(<<C/utf8, Rest/binary>>, Pos, Orig, Acc) ->
 words_skip_ws(<<>>, _, _, Acc) ->
     lists:reverse(Acc).
 
+-spec words_take(string(), non_neg_integer(), non_neg_integer(), string(), [string()]) -> [string()].
 words_take(<<C/utf8, Rest/binary>>, Start, Pos, Orig, Acc) ->
     Next = Pos + cp_bytes(C),
     case is_ws(C) of
@@ -361,6 +377,7 @@ indent(S, N) when is_binary(S), is_integer(N) ->
     end,
     iolist_to_binary([[L, "\n"] || L <- Adjusted]).
 
+-spec strip_indent(string(), non_neg_integer()) -> string().
 strip_indent(S, 0) -> S;
 strip_indent(<<" ", Rest/binary>>, N) -> strip_indent(Rest, N - 1);
 strip_indent(<<"\t", Rest/binary>>, N) -> strip_indent(Rest, N - 1);
@@ -374,6 +391,7 @@ strip_indent(S, _) -> S.
 reverse(S) when is_binary(S) ->
     iolist_to_binary(reverse_cp(S, [])).
 
+-spec reverse_cp(string(), [string()]) -> [string()].
 reverse_cp(<<C/utf8, Rest/binary>>, Acc) -> reverse_cp(Rest, [<<C/utf8>> | Acc]);
 reverse_cp(<<>>, Acc) -> Acc.
 
@@ -385,6 +403,7 @@ first(<<>>) -> undefined.
 last(<<>>) -> undefined;
 last(S) when is_binary(S) -> last_cp(S, undefined).
 
+-spec last_cp(string(), char() | undefined) -> string().
 last_cp(<<C/utf8, Rest/binary>>, _) -> last_cp(Rest, C);
 last_cp(<<>>, C) -> <<C/utf8>>.
 
@@ -426,6 +445,7 @@ pad_end(S, Width, Pad) when is_binary(S), is_integer(Width), is_binary(Pad) ->
         _ -> S
     end.
 
+-spec pad_fill(string(), pos_integer()) -> string().
 pad_fill(<<>>, _) -> <<>>;
 pad_fill(Pad, Need) ->
     PadLen = length_cp(Pad, 0),

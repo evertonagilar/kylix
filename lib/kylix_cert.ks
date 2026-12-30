@@ -41,6 +41,7 @@ server([_ | _] = Names, #{cert := Ca, key := CaKey}) ->
         extension(?'id-ce-subjectAltName', true, [alternative(N) || N <- Names])
     ]).
 
+-spec alternative(binary()) -> {iPAddress, binary()} | {dNSName, charlist()}.
 alternative(Name) ->
     Text = binary_to_list(Name),
     case inet:parse_strict_address(Text) of
@@ -74,9 +75,11 @@ pinned(Fingerprint) ->
 
 %% ---
 
+-spec new_key() -> #'ECPrivateKey'{}.
 new_key() -> public_key:generate_key({namedCurve, secp256r1}).
 
 %% It begins a day before, for clocks that are late.
+-spec sign(#'ECPrivateKey'{}, {rdnSequence, [[#'AttributeTypeAndValue'{}]]}, {rdnSequence, [[#'AttributeTypeAndValue'{}]]}, #'ECPrivateKey'{}, [#'Extension'{}]) -> pair().
 sign(#'ECPrivateKey'{publicKey = Public} = Key, Subject, Issuer, #'ECPrivateKey'{publicKey = Signer} = SignerKey, Extensions) ->
     {Today, _} = calendar:universal_time(),
     Day = calendar:date_to_gregorian_days(Today),
@@ -94,9 +97,11 @@ sign(#'ECPrivateKey'{publicKey = Public} = Key, Subject, Issuer, #'ECPrivateKey'
     }, SignerKey),
     #{cert => Cert, key => Key}.
 
+-spec extension(tuple(), boolean(), Value) -> #'Extension'{} when Value :: term().
 extension(Id, Critical, Value) -> #'Extension'{extnID = Id, critical = Critical, extnValue = Value}.
 
 %% RFC 5280: with two digits in the year until 2049
+-spec date(non_neg_integer()) -> {utcTime | generalTime, charlist()}.
 date(Day) ->
     {Y, M, D} = calendar:gregorian_days_to_date(Day),
     Rest = io_lib:format("~2..0w~2..0w000000Z", [M, D]),

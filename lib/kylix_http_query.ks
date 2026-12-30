@@ -28,7 +28,14 @@
     open/1, pull/1, message/2, close/1
 ]).
 
--export_type([options/0]).
+-export_type([options/0, http_error/0]).
+
+-type json_value() :: kylix_json:json_value().
+-type http_error() ::
+    {http_limit, binary(), max_bytes | max_pages, pos_integer()}
+    | {http_json_decode, binary(), tuple()}
+    | {http_status, pos_integer(), binary()}
+    | {http_error, binary(), atom() | binary() | tuple()}.
 
 -type options() :: #{
     headers => [{binary() | charlist(), binary() | charlist()}],
@@ -37,7 +44,7 @@
     max_pages => pos_integer(),
     items_path => binary() | [binary()],
     array_as_rows => boolean(),
-    next_page => fun((term(), [{binary(), binary()}]) -> {ok, binary()} | done),
+    next_page => fun((json_value(), [{binary(), binary()}]) -> {ok, binary() | charlist()} | done),
     policy => kylix_query_provider:policy()
 }.
 
@@ -65,10 +72,10 @@ json(Url, Opts) when is_map(Opts) ->
 
 %% --- Direct single-request JSON fetch ---
 
--spec get_json(binary() | charlist()) -> {ok, term(), [{binary(), binary()}]} | {error, term()}.
+-spec get_json(binary() | charlist()) -> {ok, json_value(), [{binary(), binary()}]} | {error, http_error()}.
 get_json(Url) -> get_json(Url, #{}).
 
--spec get_json(binary() | charlist(), options()) -> {ok, term(), [{binary(), binary()}]} | {error, term()}.
+-spec get_json(binary() | charlist(), options()) -> {ok, json_value(), [{binary(), binary()}]} | {error, http_error()}.
 get_json(Url, Opts) when is_map(Opts) ->
     ensure_httpc(),
     BinUrl = to_bin(Url),
@@ -120,8 +127,8 @@ capabilities(_Meta) ->
 plan(Src, LogicalOps, _Context) ->
     {ok, Src, LogicalOps, #{ordered => false, distinct => false, bounded => true}}.
 
--spec execute(kylix_query_provider:physical_plan(), [term()], kylix_query_provider:context()) ->
-    {ok, kylix_stream:pipeline()}.
+-spec execute(kylix_query_provider:physical_plan(), [P], kylix_query_provider:context()) ->
+    {ok, kylix_stream:pipeline()} when P :: term().
 execute(Src, _BoundParams, _Context) ->
     {ok, [{?MODULE, kylix_query_provider:args_of(Src)}]}.
 
@@ -129,10 +136,10 @@ execute(Src, _BoundParams, _Context) ->
 
 -record state {
     next_url: binary | done = done,
-    pending: [term] = [],
+    pending: [json_value] = [],
     pages: non_neg_integer = 0,
     max_pages: pos_integer = 100,
-    opts: map = #{}
+    opts: options = #{}
 }.
 
 -spec open({'http_json', binary(), options()}) -> {ok, #state{}}.
@@ -165,7 +172,7 @@ pull(#state{next_url = Url, pages = Pages, opts = Opts} = S) ->
             Err
     end.
 
--spec message(term(), #state{}) -> ignore.
+-spec message(Msg, #state{}) -> ignore when Msg :: term().
 message(_, _) -> ignore.
 
 -spec close(#state{}) -> ok.
@@ -173,6 +180,7 @@ close(_) -> ok.
 
 %% --- Helpers ---
 
+-spec extract_rows(json_value(), options()) -> [json_value()].
 extract_rows(Val, Opts) ->
     case Opts?.items_path ?? none of
         none ->
@@ -186,6 +194,7 @@ extract_rows(Val, Opts) ->
             extract_rows_path(Val, Path)
     end.
 
+-spec extract_rows_path(json_value(), [binary()]) -> [json_value()].
 extract_rows_path(Val, []) ->
     is_list(Val) ? Val : [Val];
 extract_rows_path(Val, [Key | Rest]) when is_map(Val) ->
@@ -196,6 +205,7 @@ extract_rows_path(Val, [Key | Rest]) when is_map(Val) ->
 extract_rows_path(_, _) ->
     [].
 
+-spec next_page_url(json_value(), [{binary(), binary()}], options()) -> binary() | done.
 next_page_url(Val, Headers, Opts) ->
     case Opts?.next_page ?? none of
         Fn when is_function(Fn, 2) ->
@@ -216,6 +226,7 @@ next_link(Headers) ->
     Links = [V || {K, V} <- Headers, string:lowercase(to_bin(K)) === <<"link">>],
     find_next_link(Links).
 
+-spec find_next_link([binary()]) -> {ok, binary()} | none.
 find_next_link([]) -> none;
 find_next_link([Header | Rest]) ->
     Parts = binary:split(Header, <<",">>, [global]),
@@ -240,13 +251,16 @@ redact_headers(Headers) ->
         {KB, Sensitive ? <<"[REDACTED]">> : to_bin(V)}
      end || {K, V} <- Headers].
 
+-spec ensure_httpc() -> ok.
 ensure_httpc() ->
     _ = application:ensure_all_started(ssl),
     _ = application:ensure_all_started(inets),
     ok.
 
+-spec to_bin(binary() | charlist()) -> binary().
 to_bin(B) when is_binary(B) -> B;
 to_bin(L) when is_list(L) -> unicode:characters_to_binary(L).
 
+-spec to_charlist(binary() | charlist()) -> charlist().
 to_charlist(L) when is_list(L) -> L;
 to_charlist(B) when is_binary(B) -> unicode:characters_to_list(B).
