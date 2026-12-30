@@ -2,6 +2,7 @@
 -module(kylix_json_test).
 -export([main/1, compare/1, large/1]).
 
+-spec main([atom() | charlist()]) -> no_return().
 main([run, File]) ->
     Results = cases(),
     ok = file:write_file(File, term_to_binary(Results)),

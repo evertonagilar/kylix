@@ -142,7 +142,7 @@ refused() ->
         {2, a, 1 bsl 64}, {3, b, 1 bsl 63}, {4, c, 128}, {5, d, 1.0e39}, {5, d, -1.0e39}, {5, d, a}, {6, e, 1 bsl 2000}, {9, h, <<0:4>>}, {9, h, 0}, {10, i, -32769}, {12, k, 8}, {14, m, 1 bsl 100}]],
     ok.
 
--spec reason(fun(() -> term())) -> term().
+-spec reason(fun(() -> R)) -> R | atom() | tuple() when R :: term().
 reason(F) -> try F() catch error:E -> E end.
 
 info() ->
@@ -174,7 +174,7 @@ others() ->
     ok.
 
 %% The source as a module that is loaded, or the error of the compiler.
--spec made(unicode:chardata(), unicode:chardata()) -> ok | term().
+-spec made(unicode:chardata(), unicode:chardata()) -> ok | {error, atom() | tuple()} | binary().
 made(Name, Source) ->
     KsFile = unicode:characters_to_list([Name, ".ks"]),
     ErlFile = unicode:characters_to_list([Name, ".erl"]),

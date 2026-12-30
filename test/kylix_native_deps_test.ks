@@ -2,6 +2,7 @@
 -module(kylix_native_deps_test).
 -export([run/0]).
 
+-spec run() -> ok.
 run() ->
     Tmp = ~f"/tmp/kylix_nd_test_{{os:getpid()}}_{{erlang:unique_integer([positive])}}",
     ok = filelib:ensure_dir(filename:join(Tmp, "x")),

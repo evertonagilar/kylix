@@ -2,6 +2,7 @@
 -module(kylix_db_test).
 -export([run/0]).
 
+-spec run() -> ok.
 run() ->
     Tests = [
         {postgres_dialect_and_params, fun test_postgres_dialect_and_params/0},

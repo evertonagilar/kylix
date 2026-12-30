@@ -7,6 +7,7 @@
 -define(NUM_TYPES, 150).
 -define(RAND_VALS, 24).
 
+-spec run() -> no_return().
 run() ->
     Seed = case os:getenv("REFINE_SEED") of
         false -> ?DEFAULT_SEED;
@@ -17,6 +18,7 @@ run() ->
     end,
     run(Seed).
 
+-spec run(integer() | [atom() | charlist()]) -> no_return().
 run(Seed) ->
     T0 = erlang:monotonic_time(millisecond),
     S0 = rand:seed_s(exsss, Seed),

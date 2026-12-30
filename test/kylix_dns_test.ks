@@ -9,6 +9,7 @@
 fd00::20     intranet.trabalho.lab
 """).
 
+-spec run() -> no_return().
 run() ->
     process_flag(trap_exit, true),
     Hosts = kylix_dns:hosts(?TEXT, "trabalho.lab"),

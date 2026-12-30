@@ -37,14 +37,14 @@
 is_valid_email(S) ->
     byte_size(S) >= 5 andalso kylix_string:contains(S, "@") andalso kylix_string:contains(S, ".").
 
--spec non_bool_or_crash(string()) -> term().
+-spec non_bool_or_crash(string()) -> atom() | integer() | binary().
 non_bool_or_crash("crash") -> hd([]);
 non_bool_or_crash("notbool") -> ok;
 non_bool_or_crash("yes") -> true;
 non_bool_or_crash(_) -> false.
 
 %% Guard with exactly 5 optional map keys
--spec is_cfg5_guard(term()) -> boolean().
+-spec is_cfg5_guard(map() | atom() | integer() | binary()) -> boolean().
 is_cfg5_guard(X) when X is cfg5() -> true;
 is_cfg5_guard(_) -> false.
 

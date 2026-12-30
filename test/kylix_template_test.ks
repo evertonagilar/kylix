@@ -5,6 +5,7 @@
 -module(kylix_template_test).
 -export([run/0, show/1, speed/0, boxed/1, long/2]).
 
+-spec run() -> no_return().
 run() ->
     Failed = [F || F <- [cases() | [own(T) || T <- tests()]], F =/= ok],
     io:format("template: ~s~n", [Failed === [] ? "all passed" : "FAILED"]),

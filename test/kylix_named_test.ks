@@ -8,21 +8,21 @@
 -spec area(Width :: number(), Height :: number()) -> {number(), number()}.
 area(W, H) -> {W, H}.
 
--spec same(A :: term(), B :: term()) -> term().
+-spec same(A :: T, B :: U) -> {T, U} when T :: term(), U :: term().
 same(A, B) -> {A, B}.
 
--spec send(To :: term(), Body :: json(), Retry :: non_neg_integer() ?= 3, Wait :: pos_integer() ?= Retry * 10) -> term().
+-spec send(To :: binary(), Body :: json(), Retry :: non_neg_integer() ?= 3, Wait :: pos_integer() ?= Retry * 10) -> {binary(), json(), non_neg_integer(), pos_integer()}.
 send(To, Body, Retry, Wait) -> {To, Body, Retry, Wait}.
 
 %% Two arities that are not of ?=.
--spec pick(A :: term()) -> term().
+-spec pick(A :: T) -> T when T :: term().
 pick(A) -> {one, A}.
--spec pick(A :: term(), B :: term(), C :: term()) -> term().
+-spec pick(A :: T, B :: U, C :: V) -> {T, U, V} when T :: term(), U :: term(), V :: term().
 pick(A, B, C) -> {three, A, B, C}.
 
 head(A, B ?= 2, C ?= A + B) -> {A, B, C}.
 
--spec itself(A :: term(), B :: term()) -> term().
+-spec itself(A :: T, B :: U) -> {T, U} when T :: term(), U :: term().
 itself(A, B) -> {A, B}.
 
 run() ->

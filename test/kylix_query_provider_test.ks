@@ -13,6 +13,7 @@
     open/1, pull/1, message/2, close/1
 ]).
 
+-spec run() -> ok.
 run() ->
     Tmp = make_tmp_dir(),
     try

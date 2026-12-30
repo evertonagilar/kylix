@@ -2,6 +2,7 @@
 -module(kylix_cert_test).
 -export([run/0]).
 
+-spec run() -> no_return().
 run() ->
     {ok, _} = application:ensure_all_started(ssl),
     Ca = kylix_cert:authority("test"), Other = kylix_cert:authority("test"),

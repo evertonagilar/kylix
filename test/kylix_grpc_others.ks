@@ -3,6 +3,7 @@
 -module(kylix_grpc_others).
 -export([run/0]).
 
+-spec run() -> no_return().
 run() ->
     logger:set_primary_config(level, none),
     {ok, Dir} = file:get_cwd(),

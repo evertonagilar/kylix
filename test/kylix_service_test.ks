@@ -5,6 +5,7 @@
 
 -define(NAME, "kylix-test").
 
+-spec run() -> no_return().
 run() ->
     Root = filename:absname(~s"service-root"),
     Failed = [Name || {Name, Test} <- tests(Root), not passes(Name, Test, Root)],

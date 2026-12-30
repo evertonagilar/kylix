@@ -3,6 +3,7 @@
 -module(kylix_string_test).
 -export([run/0]).
 
+-spec run() -> no_return().
 run() ->
     Tests = [
         {"inspection: length, byte_size, graphemes", fun test_lengths/0},

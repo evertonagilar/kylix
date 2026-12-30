@@ -5,6 +5,7 @@
 -define(HOSTS, "hosts-of-the-test").
 -define(OLD, "127.0.0.1 localhost\n10.0.0.1\tServer  web # trabalho\n").
 
+-spec run() -> no_return().
 run() ->
     Failed = [Name || {Name, Want, Test} <- tests(), Got <- [try Test() catch C:R:St -> {C, R, St} end], Got =/= Want, ok =:= io:format("FAILED ~ts~n  ~0tp~n", [Name, Got])],
     _ = file:delete(?HOSTS),

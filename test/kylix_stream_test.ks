@@ -4,6 +4,7 @@
 -export([run/0]).
 -export([open/1, pull/1, message/2, close/1]).
 
+-spec run() -> no_return().
 run() ->
     {module, _} = code:ensure_loaded(kylix_stream),
     Dir = ~f"/tmp/kylix_stream.{{os:getpid()}}",

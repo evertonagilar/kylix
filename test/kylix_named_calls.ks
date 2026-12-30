@@ -12,7 +12,7 @@ connect(Host, Port, Secure) -> {Host, Port, Secure}.
 open(File, Mode ?= read, Size ?= trace({size,
     10})) -> {File, Mode, Size}.
 
--spec wrap(Value :: term(), Times :: integer()) -> [term()].
+-spec wrap(Value :: T, Times :: integer()) -> [T] when T :: term().
 wrap(V, N) -> lists:duplicate(N, V).
 
 plain(A, B) -> {A, B}.
