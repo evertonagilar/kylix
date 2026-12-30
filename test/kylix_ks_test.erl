@@ -142,7 +142,7 @@ values() -> [
     {"[from B in [<<255, \"a,b\">>] select {B.split(\",\"), B.replace(\",\", \";\"), B.starts_with(<<255>>), B.ends_with(\"b\")}]", [{[<<255, "a">>, <<"b">>], <<255, "a;b">>, true, true}]},
     {"{\"12\".to_integer(), \"1\".to_float(), \"1.5\".to_float(), Age.to_binary()}", {12, 1.0, 1.5, <<"41">>}}, {"{\"abc\".starts_with(\"ab\"), \"abc\".ends_with(\"bc\"), \"abc\".ends_with(\"xabc\")}", {true, true, false}},
     {"User.city.put(name, 1).merge(#{b => 2}).without([name])", #{b => 2}}, {"(3).times(I -> I * I)", [1, 4, 9]}, {"Age.trim()", error}, {"~f\"{{[1, 2].map(X -> X * 2).sum():03d}} {{User.x ?? 5}}\"", <<"006 5">>},
-    {"[1, 2]\n        .map(X -> X + 1) % one\n        .sum()", 5}, {"{User.city.name, User.end}.size()", 2}, {"if Age.is_odd() =:= true -> 1 end", {error, "ks/ks_case.ks", {25, 8}}},
+    {"[1, 2]\n        .map(X -> X + 1) % one\n        .sum()", 5}, {"{User.city.name, User.end}.size()", 2}, {"if Age.is_odd() =:= true -> 1 end", {error, "ks/ks_case.ks", {30, 8}}},
     %% Queries
     {"[from X in [1, 2, 3] where X > 1 select X * 2]", [4, 6]}, {"[from X in [1, 2], Y in [a, b] select {X, Y}]", [{1, a}, {1, b}, {2, a}, {2, b}]}, {"[from X in [1, 2] from Y in [a] select {X, Y}]", [{1, a}, {2, a}]},
     {"[from P in People\n      where P.age > 1\n      let N = P.name\n      orderby P.age desc, N\n      limit 2\n      select N]", [<<"c">>, <<"a">>]},
@@ -380,8 +380,8 @@ values() -> [
 
 value(Text, Expected) ->
     Source = ["-module(ks_case).\n-export([f/0]).\n-define(NUM, 7). -define(INC(M), M#{n += 1}).\n-define(PORT(M), (M.port ?? twice(41))). -define(NAMED(X), ~f\"<{{X}}>\").\n-define(USER, User).\n-record(rec, {a, b}).\n-define(REC, rec).\n-define(SMALL, _ -> ok).\n-define(NEAR(X), X in 1..3).\n-define(SIGN(X), (X < 0 ? minus : plus)).\n-define(TEXT, \"b\").\n-define(PAIRS, a => 1, b => 2).\n-define(CLAUSE(X), case X of ?SMALL end).\n",
-        "twice(X) -> X * 2.\nin(X) -> X.\nselect(X) -> X.\nplus(A, B) -> A + B.\n",
-        "f() ->\n    Name = \"Zé <b>\", Age = 41, Price = 19.9, Html = {safe, <<\"<i>\">>}, Bad = <<\"<script>\\\"'&\">>,\n",
+        "-spec twice(number()) -> number().\ntwice(X) -> X * 2.\n-spec in(T) -> T when T :: term().\nin(X) -> X.\n-spec select(T) -> T when T :: term().\nselect(X) -> X.\n-spec plus(number(), number()) -> number().\nplus(A, B) -> A + B.\n",
+        "-spec f() -> R when R :: term().\nf() ->\n    Name = \"Zé <b>\", Age = 41, Price = 19.9, Html = {safe, <<\"<i>\">>}, Bad = <<\"<script>\\\"'&\">>,\n",
         "    User = #{name => <<\"Ana\">>, city => #{name => <<\"Rio\">>}, 'end' => 1, f => fun(X) -> X + 1 end, m => lists},\n",
         "    Json = #{<<\"nome\">> => \"Zé\", <<\"end\">> => #{\"cep é\" => 70}, <<\"nada\">> => null},\n",
         "    People = [#{name => N, age => A} || {N, A} <- [{\"a\", 2}, {\"b\", 2}, {\"c\", 3}, {\"d\", 1}]],\n",
@@ -397,7 +397,7 @@ load(Source, Name) ->
     case kylix_ks:string(lists:flatten(Source), "ks/" ++ Name ++ ".ks") of
         {ok, Erlang} ->
             ok = file:write_file("ks/" ++ Name ++ ".erl", Erlang),
-            case compile:file("ks/" ++ Name ++ ".erl", [binary, return, {i, "ks"}, nowarn_unused_vars, nowarn_unused_function]) of
+            case compile:file("ks/" ++ Name ++ ".erl", [binary, return, {i, "ks"}, nowarn_unused_vars, nowarn_unused_function, nowarn_types]) of
                 {ok, M, Beam, _} -> code:purge(M), {module, M} = code:load_binary(M, Name, Beam), ok;
                 {error, [{File, [{At, _, _} | _]} | _], _} -> {error, File, At}
             end;
@@ -471,28 +471,32 @@ mistake(Source) ->
 
 %% A module with guards, records, macros and a text of many lines.
 whole() ->
-    {ok, Asked} = kylix_ks:string("a(T, X) -> [from {{K, I}, V} in ets(T) where K === X andalso V > 1, I !== V select V].", "x.ks"),
+    {ok, Asked} = kylix_ks:string("-spec a(ets:tid(), K) -> [V] when K :: term(), V :: term().\na(T, X) -> [from {{K, I}, V} in ets(T) where K === X andalso V > 1, I !== V select V].", "x.ks"),
     ok = load("%% A comment: ~f\"{{x}}\n-module(ks_whole).\n-export([adult/1, page/1]).\n-record(r, {a :: integer()}).\n-spec adult(map()) -> boolean().\n"
         "adult(P) when P.age >= 18, P.address.city =/= none -> true;\nadult(_) -> false.\n"
+        "-spec page(#r{}) -> {integer(), {safe, binary()}}.\n"
         "page(R) -> {R#r.a, ~h\"\"\"\n    <a href=\"/\">\n      {{R#r.a}}\n    </a>\n    \"\"\"}.\n", "ks_whole"),
-    ok = load("-module(ks_defer).\n-export([a/1, b/1, c/1, n/1, m/1, m/2, l/1, defer/1]).\ndefer(X) -> defer (X), [defer, X].\nlog(X) -> put(log, [X | get(log)]), X.\nrun(F) -> put(log, []), R = (catch F()), {case R of {'EXIT', {E, _}} -> E; _ -> R end, lists:reverse(get(log))}.\n"
-        "a(X) -> run(fun() -> a1(X) end).\na1(X) ->\n    log(open1),\n    defer log(close1), % first\n    log(open2),\n    defer log(X in [2] ? two : close2),\n    catch log(work),\n    X = 1,\n    log(done)\n    % the end\n    .\n"
-        "b(X) -> run(fun() -> case X of 1 when X in 1..2 -> defer log(one), log(in), y; _ -> defer log(other), z end, log(after_case) end).\n"
-        "c(X) -> run(fun() -> try defer log(c), log(d), X = 1 of V -> log(V) catch _:_ -> log(e) after log(f) end end).\n"
-        "n(B) when is_binary(B) safecall -> binary_to_integer(B);\nn({A, B}) -> A / B;\nn(X) when X in [ok, error] -> {X, X};\nn(X) -> throw(X).\n"
-        "m(X, Y ?= 2) safecall ->\n    defer put(n, closed),\n    X / Y.\nl(X) safecall when X > 1 -> X.\n", "ks_defer"),
+    ok = load("-module(ks_defer).\n-export([a/1, b/1, c/1, n/1, m/1, m/2, l/1, defer/1]).\n-spec defer(X) -> [atom() | X] when X :: term().\ndefer(X) -> defer (X), [defer, X].\n-spec log(X) -> X when X :: term().\nlog(X) -> put(log, [X | get(log)]), X.\n-spec run(fun(() -> R)) -> {R2, list()} when R :: term(), R2 :: term().\nrun(F) -> put(log, []), R = (catch F()), {case R of {'EXIT', {E, _}} -> E; _ -> R end, lists:reverse(get(log))}.\n"
+        "-spec a(integer()) -> {R, list()} when R :: term().\na(X) -> run(fun() -> a1(X) end).\n-spec a1(integer()) -> atom().\na1(X) ->\n    log(open1),\n    defer log(close1), % first\n    log(open2),\n    defer log(X in [2] ? two : close2),\n    catch log(work),\n    X = 1,\n    log(done)\n    % the end\n    .\n"
+        "-spec b(integer()) -> {atom(), list()}.\nb(X) -> run(fun() -> case X of 1 when X in 1..2 -> defer log(one), log(in), y; _ -> defer log(other), z end, log(after_case) end).\n"
+        "-spec c(integer()) -> {integer() | atom(), list()}.\nc(X) -> run(fun() -> try defer log(c), log(d), X = 1 of V -> log(V) catch _:_ -> log(e) after log(f) end end).\n"
+        "-spec n(X) -> {ok, R} | {error, E} when X :: term(), R :: term(), E :: term().\nn(B) when is_binary(B) safecall -> binary_to_integer(B);\nn({A, B}) -> A / B;\nn(X) when X in [ok, error] -> {X, X};\nn(X) -> throw(X).\n"
+        "-spec m(number(), number()) -> {ok, float()} | {error, atom()}.\nm(X, Y ?= 2) safecall ->\n    defer put(n, closed),\n    X / Y.\n-spec l(number()) -> {ok, number()} | {error, atom()}.\nl(X) safecall when X > 1 -> X.\n", "ks_defer"),
     ok = load("-module(ks_defaults).\n-export([open/1, open/2, open/3, b/0, c/0, d/1, e/0]).\n-type day() :: 1..7.\n-type l() :: [a, ...].\n-spec d(day()) -> l().\nd(_) -> [a].\n"
-        "%% One\n-spec open(any(), integer(), any()) -> tuple().\nopen(Host, Port ?= 5432, % the port\n     Limit ?= Port * 2) when Port in 1..9999 ->\n    {Host, Port, Limit}.\n"
-        "b() -> {open(a), open(a, 1), open(a, 1, 1), a.open()}.\nc() -> pair().\npair({A, _} ?= {1, 2}, _ ?= 1 > 2 ? x : y) -> A.\nlen([], N ?= 0) -> N;\nlen([_ | T], N) when is_list(T); T =:= x -> len(T, N + 1).\ne() -> {len([]), len([a, b]), len([a], 5)}.\n", "ks_defaults"),
-    {ok, ByText} = kylix_ks:string("a(T) -> [from {K, V} in ets(T) where K === \"ana\" select V].", "x.ks"),
+        "%% One\n-spec open(H, integer(), L) -> {H, integer(), L} when H :: term(), L :: term().\nopen(Host, Port ?= 5432, % the port\n     Limit ?= Port * 2) when Port in 1..9999 ->\n    {Host, Port, Limit}.\n"
+        "-spec b() -> tuple().\nb() -> {open(a), open(a, 1), open(a, 1, 1), a.open()}.\n-spec c() -> integer().\nc() -> pair().\n-spec pair({A, B}, C) -> A when A :: term(), B :: term(), C :: term().\npair({A, _} ?= {1, 2}, _ ?= 1 > 2 ? x : y) -> A.\n-spec len(list(), non_neg_integer()) -> non_neg_integer().\nlen([], N ?= 0) -> N;\nlen([_ | T], N) when is_list(T); T =:= x -> len(T, N + 1).\n-spec e() -> {non_neg_integer(), non_neg_integer(), non_neg_integer()}.\ne() -> {len([]), len([a, b]), len([a], 5)}.\n", "ks_defaults"),
+    {ok, ByText} = kylix_ks:string("-spec a(ets:tid()) -> [V] when V :: term().\na(T) -> [from {K, V} in ets(T) where K === \"ana\" select V].", "x.ks"),
     true = string:find(ByText, "{<<\"ana\"/utf8>>, ") =/= nomatch,
-    {ok, Ranged} = kylix_ks:string("a(T) -> [from {K, V} in ets(T) where K in 1..9, V not in [a] select V].", "x.ks"),
-    {ok, MapPathCode} = kylix_ks:string("a(#{cliente.endereco.cidade := C, \"metadata\".\"name\" := N}) -> {C, N}.", "x.ks"),
+    {ok, Ranged} = kylix_ks:string("-spec a(ets:tid()) -> [V] when V :: term().\na(T) -> [from {K, V} in ets(T) where K in 1..9, V not in [a] select V].", "x.ks"),
+    {ok, MapPathCode} = kylix_ks:string("-spec a(map()) -> {C, N} when C :: term(), N :: term().\na(#{cliente.endereco.cidade := C, \"metadata\".\"name\" := N}) -> {C, N}.", "x.ks"),
     ok = load("-module(ks_mappath).\n-export([head/1, kcenter_old/1, kcenter_new/1]).\n"
+        "-spec head(map()) -> {city, C} | {other_client, C} | none when C :: term().\n"
         "head(#{cliente.endereco.cidade := C}) -> {city, C};\n"
         "head(#{cliente := C}) -> {other_client, C};\n"
         "head(_) -> none.\n"
+        "-spec kcenter_old([R]) -> map() when R :: term().\n"
         "kcenter_old(Nodes) -> #{Name => All || #{\"metadata\" := #{\"name\" := Name}, \"status\" := #{\"capacity\" := All}} <- Nodes}.\n"
+        "-spec kcenter_new([R]) -> map() when R :: term().\n"
         "kcenter_new(Nodes) -> #{Name => All || #{\"metadata\".\"name\" := Name, \"status\".\"capacity\" := All} <- Nodes}.\n", "ks_mappath"),
     ok = load("-module(ks_str_type).\n-export([greet/1, nonempty/1, raw/1, legacy/1, otp_path/1]).\n"
         "-type non_empty_str() :: string() where byte_size(Value) > 0.\n"
@@ -504,13 +508,17 @@ whole() ->
     ok = load("-module(ks_str_seq).\n-export([count_spec/1, count_infer/1, count_tail/1, list_len/1, both_ambig/1, prefix_match/1, join_spec/2, vowels/1, case_infer/1]).\n"
         "-spec count_spec(string()) -> non_neg_integer().\n"
         "count_spec(\"\") -> 0;\ncount_spec([_ | T]) -> 1 + count_spec(T).\n"
+        "-spec count_infer(string()) -> non_neg_integer().\n"
         "count_infer(\"\") -> 0;\ncount_infer([_ | T]) -> 1 + count_infer(T).\n"
         "-spec count_tail(string()) -> non_neg_integer().\n"
         "count_tail(S) -> count_tail(S, 0).\n"
         "-spec count_tail(string(), non_neg_integer()) -> non_neg_integer().\n"
         "count_tail(\"\", N) -> N;\ncount_tail([_ | T], N) -> count_tail(T, N + 1).\n"
+        "-spec list_len(list()) -> non_neg_integer().\n"
         "list_len([]) -> 0;\nlist_len([_ | T]) -> 1 + list_len(T).\n"
+        "-spec both_ambig(string() | [H]) -> str | nil | {list, H} when H :: term().\n"
         "both_ambig(\"\") -> str;\nboth_ambig([]) -> nil;\nboth_ambig([H | _]) -> {list, H}.\n"
+        "-spec prefix_match(string() | map()) -> {http | https | ws, string()} | other.\n"
         "prefix_match(\"http://\" ++ Rest) -> {http, Rest};\n"
         "prefix_match(\"https://\" ++ Rest) -> {https, Rest};\n"
         "prefix_match(#{url := \"ws://\" ++ Rest}) -> {ws, Rest};\n"
@@ -519,39 +527,41 @@ whole() ->
         "join_spec(A, B) -> A ++ \"-\" ++ B.\n"
         "-spec vowels(string()) -> [string()].\n"
         "vowels(S) -> [from C in S where C in \"aeiouáéíóú\" select C].\n"
+        "-spec case_infer(string()) -> empty | {a, string()} | {accent, string(), string()} | {string(), string()}.\n"
         "case_infer(X) -> case X of \"\" -> empty; [\"a\" | R] -> {a, R}; [C | R] when C in \"é\" -> {accent, C, R}; [C | R] -> {C, R} end.\n", "ks_str_seq"),
     {ok, SeqCode} = kylix_ks:string("-module(m).\n-export([f/1, g/2, q/1]).\n-spec f(string()) -> integer().\nf(\"\") -> 0;\nf([_ | T]) -> 1 + f(T).\n-spec g(string(), string()) -> string().\ng(A, B) -> A ++ \"-\" ++ B.\n-spec q(string()) -> [string()].\nq(S) -> [from C in S select C].\n", "m.ks"),
     {ok, StrSpecErl} = kylix_ks:string("-module(ks_str_spec).\n-export([f/2]).\n-spec f(string(), charlist()) -> erlang:string().\nf(_, L) -> L.\n", "ks_str_spec.ks"),
     ok = load("-module(ks_json_props).\n-checks(off).\n"
         "-export([capacities/1, extract/1, extract_nested/1, kcenter/1, opt_name/1, rename/2, bump/1, alias_node/1, ambig_union/1, untyped_read/1, both_keys/1, native_atom/1, from_fn/1]).\n"
         "-type json() :: #{string() => json()} | [json()] | string() | number() | boolean() | null.\n"
-        "-type k8s_node() :: #{string() => term()}.\n"
+        "-type k8s_node() :: #{string() => json()}.\n"
         "-spec capacities(Nodes :: [json()]) -> map().\n"
         "capacities(Nodes) -> #{from Node in Nodes select Node.metadata.name => Node.status.capacity}.\n"
         "-spec extract(Node :: json()) -> tuple().\n"
         "extract(Node) -> #{metadata.name := Name, status.capacity := Resources} = Node, {Name, Resources}.\n"
-        "-spec extract_nested(Node :: json()) -> term().\n"
+        "-spec extract_nested(Node :: json()) -> R when R :: term().\n"
         "extract_nested(Node) -> #{metadata := #{name := Name}} = Node, Name.\n"
         "-spec kcenter(Nodes :: [json()]) -> map().\n"
         "kcenter(Nodes) -> #{from #{metadata.name := Name, status.capacity := All} in Nodes select Name => All}.\n"
-        "-spec opt_name(Node :: json()) -> term().\n"
+        "-spec opt_name(Node :: json()) -> R when R :: term().\n"
         "opt_name(Node) -> Node?.metadata?.name ?? \"unknown\".\n"
         "-spec rename(Node :: json(), string()) -> json().\n"
         "rename(Node, NewName) -> Node#{metadata.name := NewName, updated => true}.\n"
         "-spec bump(Obj :: json()) -> json().\n"
         "bump(Obj) -> Obj#{count += 1}.\n"
-        "-spec alias_node(N :: k8s_node()) -> term().\n"
+        "-spec alias_node(N :: k8s_node()) -> R when R :: term().\n"
         "alias_node(N) -> N.metadata.name.\n"
-        "-spec ambig_union(X :: json() | map()) -> term().\n"
+        "-spec ambig_union(X :: json() | map()) -> R when R :: term().\n"
         "ambig_union(X) -> X.name.\n"
+        "-spec untyped_read(map()) -> R when R :: term().\n"
         "untyped_read(M) -> M.name.\n"
-        "-spec both_keys(N :: json()) -> {term(), term()}.\n"
+        "-spec both_keys(N :: json()) -> {A, B} when A :: term(), B :: term().\n"
         "both_keys(N) -> {N.name, maps:get(name, N)}.\n"
-        "-spec native_atom(N :: json()) -> term().\n"
+        "-spec native_atom(N :: json()) -> R when R :: term().\n"
         "native_atom(N) -> maps:get(name, N).\n"
         "-spec get_meta(N :: json()) -> json().\n"
         "get_meta(N) -> N.metadata.\n"
-        "-spec from_fn(N :: json()) -> term().\n"
+        "-spec from_fn(N :: json()) -> R when R :: term().\n"
         "from_fn(N) -> get_meta(N).name.\n", "ks_json_props"),
     {ok, JsonPropsErl} = file:read_file("ks/ks_json_props.erl"),
     ok = load("-module(ks_map_compose).\n-checks(off).\n"
@@ -567,6 +577,7 @@ whole() ->
         non_existing -> [];
         _ ->
             ok = load("-module(ks_mappath_route).\n-route({\"/items/<name>\", [get, post], route_ok}).\n-export([route_ok/1]).\n"
+                "-spec route_ok(map()) -> {get | post, binary()}.\n"
                 "route_ok(#{method := \"GET\", args.name := N}) -> {get, N};\n"
                 "route_ok(#{method := \"POST\", args.name := N}) -> {post, N}.\n", "ks_mappath_route"),
             [{"map path in route clauses", [{get, <<"a">>}, {post, <<"b">>}],
@@ -683,27 +694,30 @@ whole() ->
 
 %% Types of the program, in other modules, and the same function for some of them.
 type_helpers() ->
-    Order = "-module(ks_order).\n-type_helper(order).\n-export([new/1, add/2, total/1, twice/1, size/1]).\nnew(C) -> #{'__type__' => order, client => C, items => []}.\n"
-        "add(Self, P) -> Self#{items := [P | Self.items]}.\ntotal(Self) -> Self.items.sum().\ntwice(Self) -> Self.total() * 2.\nsize(Self) -> Self.items.size().\n",
-    Point = "-module(ks_point).\n-type_helper(point).\n-export([total/1]).\n-record(point, {x, y}).\ntotal(Self) -> Self#point.x + Self#point.y.\n",
-    Ints = "-module(ks_ints).\n-type_helper(integer).\n-export([total/1, trim/1]).\ntotal(Self) -> Self.\ntrim(Self) -> Self rem 10.\n",
+    Order = "-module(ks_order).\n-type_helper(order).\n-type order() :: #{'__type__' := order, client := atom(), items := [number()]}.\n-export([new/1, add/2, total/1, twice/1, size/1]).\n-spec new(atom()) -> order().\nnew(C) -> #{'__type__' => order, client => C, items => []}.\n"
+        "-spec add(order(), number()) -> order().\nadd(Self, P) -> Self#{items := [P | Self.items]}.\n-spec total(order()) -> number().\ntotal(Self) -> Self.items.sum().\n-spec twice(order()) -> number().\ntwice(Self) -> Self.total() * 2.\n-spec size(order()) -> non_neg_integer().\nsize(Self) -> Self.items.size().\n",
+    Point = "-module(ks_point).\n-type_helper(point).\n-export([total/1]).\n-record(point, {x, y}).\n-spec total(#point{}) -> number().\ntotal(Self) -> Self#point.x + Self#point.y.\n",
+    Ints = "-module(ks_ints).\n-type_helper(integer).\n-export([total/1, trim/1]).\n-spec total(integer()) -> integer().\ntotal(Self) -> Self.\n-spec trim(integer()) -> integer().\ntrim(Self) -> Self rem 10.\n",
     [ok = file:write_file("ks/" ++ N ++ ".ks", unicode:characters_to_binary(T)) || {N, T} <- [{"ks_order", Order}, {"ks_point", Point}, {"ks_ints", Ints}]],
     [ok = load(T, N) || {N, T} <- [{"ks_order", Order}, {"ks_point", Point}, {"ks_ints", Ints}]],
     ok = load("-module(ks_shop).\n-export([a/0, b/0, c/0]).\n-use_helper([ks_order, ks_point]).\n-use_helper(ks_ints).\n"
-        "a() -> O = ks_order:new(ana)\n    .add(10)\n    .add(5),\n  {O.client, O.total(), O.twice(), O.size(), [1].size()}.\n"
-        "b() -> [ks_order:new(x).add(2), {point, 1, 2}, 7].map(X -> X.total()).\n"
-        "c() -> {(123).trim(), \" a \".trim()}.\n", "ks_shop"),
+        "-spec a() -> {atom(), number(), number(), non_neg_integer(), non_neg_integer()}.\na() -> O = ks_order:new(ana)\n    .add(10)\n    .add(5),\n  {O.client, O.total(), O.twice(), O.size(), [1].size()}.\n"
+        "-spec b() -> [number()].\nb() -> [ks_order:new(x).add(2), {point, 1, 2}, 7].map(X -> X.total()).\n"
+        "-spec c() -> {integer(), string()}.\nc() -> {(123).trim(), \" a \".trim()}.\n", "ks_shop"),
     [{"helpers", {ana, 15, 30, 2, 1}, ks_shop:a()}, {"one function of many types", [2, 3, 7], ks_shop:b()}, {"a function that a type already had", {3, <<"a">>}, ks_shop:c()}].
 
 grammars() ->
-    ok = load("-module(ks_grammar).\n-export([sum/2]).\n\ngrammar\n    add <- A:num \"+\" B:num => sum(A, B) ;\n    num <- N:<[0-9]+> => binary_to_integer(N) ;\nend.\n\nsum(A, B) -> A + B.\n", "ks_grammar"),
+    ok = load("-module(ks_grammar).\n-export([sum/2]).\n\ngrammar\n    add <- A:num \"+\" B:num => sum(A, B) ;\n    num <- N:<[0-9]+> => binary_to_integer(N) ;\nend.\n\n-spec sum(integer(), integer()) -> integer().\nsum(A, B) -> A + B.\n", "ks_grammar"),
     Bad = load("-module(ks_grammar).\n\ngrammar\n  a <- b ;\nend.\n", "ks_grammar"),
     [{"grammar", {ok, 5}, ks_grammar:parse("2+3")}, {"an error in the line of the grammar", {error, "ks/ks_grammar.ks", 4}, Bad}].
 
 %% The errors of the compiler are in the lines of the .ks.
 lines() ->
-    Head = "-module(ks_lines).\n-export([a/1]).\n%% ~f\n",
-    Line = fun(Text) -> case load(Head ++ Text, "ks_lines") of {error, File, {L, _}} -> {File, L}; Other -> Other end end,
+    Head = "-module(ks_lines).\n-export([a/1]).\n-spec a(X) -> R when X :: term(), R :: term(). %% ~f\n",
+    Line = fun(Text) ->
+        Spec = case string:find(Text, "W ?= 3") of nomatch -> ""; _ -> "-spec a(X, Y, W) -> R when X :: term(), Y :: term(), W :: term(), R :: term(). " end,
+        case load(Head ++ Spec ++ Text, "ks_lines") of {error, File, {L, _}} -> {File, L}; Other -> Other end
+    end,
     [{T, {"ks/ks_lines.ks", L}, Line(T)} || {T, L} <- [
         {"a(X) -> X + Y.", 4}, {"a(X) ->\n  ~f\"{{X}} {{Y}}\".", 5}, {"a(X) ->\n  ~h\"\"\"\n  a\n  {{X}}\n  {{Y}}\n  \"\"\".", 8},
         {"a(X) ->\n  _ = ~f\"\"\"\n  a\n  b\\\\n\n  \"\"\",\n  {X, Y}.", 9}, {"a(X) ->\n  _ = ~f\"a\n b {{X}}\n\",\n  Y.", 8}, {"a(X) -> _ = ~f\"\\n\\n{{X}}\",\n  Y.", 5},
@@ -742,9 +756,9 @@ native_ast() ->
     {error, {1, 2, _}} = kylix_ks:parse_expr("1...10"),
     {error, {1, 3, _}} = kylix_ks:parse_expr("X in andalso true"),
     %% Negative diagnostics for indexed access (#172)
-    {error, {1, 10, _}} = kylix_ks:string("f(X) -> X[].\n", "ix1.ks"),
-    {error, {1, 10, _}} = kylix_ks:string("f(X) -> X[1, 2].\n", "ix2.ks"),
-    {error, {1, 10, _}} = kylix_ks:string("f(X) -> X[A || A <- [1]].\n", "ix3.ks"),
+    {error, {2, 10, _}} = kylix_ks:string("-spec f(list()) -> ok.\nf(X) -> X[].\n", "ix1.ks"),
+    {error, {2, 10, _}} = kylix_ks:string("-spec f(list()) -> ok.\nf(X) -> X[1, 2].\n", "ix2.ks"),
+    {error, {2, 10, _}} = kylix_ks:string("-spec f(list()) -> ok.\nf(X) -> X[A || A <- [1]].\n", "ix3.ks"),
     %% Static dispatch verification for #172
     {ok, IxMapCode} = kylix_ks:string("-module(ix_m).\n-spec f(#{atom() => integer()}, atom()) -> integer().\nf(M, K) -> M[K].\n", "ix_m.ks"),
     true = string:find(IxMapCode, <<"map_get(K, M)">>) =/= nomatch,
@@ -753,13 +767,13 @@ native_ast() ->
     {ok, IxOptMapCode} = kylix_ks:string("-module(ix_om).\n-spec f(#{atom() => integer()}, atom()) -> integer().\nf(M, K) -> M[K] ?? 0.\n", "ix_om.ks"),
     true = string:find(IxOptMapCode, <<"maps:get(K, M, undefined)">>) =/= nomatch,
     %% Negative diagnostics for match-else (#173)
-    {error, {1, 21, _}} = kylix_ks:string("f(X) -> {ok, V} = X else bad.\n", "me1.ks"),
-    {error, {1, 21, _}} = kylix_ks:string("f(X) -> {ok, V} = X else {}.\n", "me2.ks"),
+    {error, {2, 21, _}} = kylix_ks:string("-spec f(tuple()) -> ok.\nf(X) -> {ok, V} = X else bad.\n", "me1.ks"),
+    {error, {2, 21, _}} = kylix_ks:string("-spec f(tuple()) -> ok.\nf(X) -> {ok, V} = X else {}.\n", "me2.ks"),
     %% Simplified function type declarations (#174)
     {ok, Ft1} = kylix_ks:string("-module(ft1).\n-type where() :: {non_neg_integer(), non_neg_integer()}.\n-type find() :: (Data: binary, From: non_neg_integer) -> where | nomatch.\n", "ft1.ks"),
     true = string:find(Ft1, <<"fun((Data :: binary(), From :: non_neg_integer()) -> where() | nomatch)">>) =/= nomatch,
-    {ok, Ft2} = kylix_ks:string("-module(ft2).\n-type path() :: string().\n-type cb() :: (path, json) -> term.\n", "ft2.ks"),
-    true = string:find(Ft2, <<"fun((path(), (binary())) -> term())">>) =/= nomatch,
+    {ok, Ft2} = kylix_ks:string("-module(ft2).\n-type path() :: string().\n-type cb() :: (path, json) -> ok.\n", "ft2.ks"),
+    true = string:find(Ft2, <<"fun((path(), (binary())) -> ok)">>) =/= nomatch,
     {ok, Ft3} = kylix_ks:string("-module(ft3).\n-type curried() :: (integer) -> (binary) -> ok.\n-type maybe_fn() :: ((integer) -> ok) | none.\n", "ft3.ks"),
     true = string:find(Ft3, <<"fun((integer()) -> fun((binary()) -> ok))">>) =/= nomatch,
     true = string:find(Ft3, <<"(fun((integer()) -> ok)) | none">>) =/= nomatch,
@@ -788,23 +802,24 @@ native_ast() ->
     true = string:find(Rec1, <<"S#state.start">>) =/= nomatch,
     true = string:find(Rec1, <<"S0#state{next = 5, blanks = 2}">>) =/= nomatch,
     %% Reject ambiguous record update when type is not statically known (#175)
-    {error, {2, 10, _}} = kylix_ks:string("-module(rec_err).\nf(X) -> X{a = 1}.\n", "rec_err.ks"),
+    {error, {3, 10, _}} = kylix_ks:string("-module(rec_err).\n-spec f(map()) -> map().\nf(X) -> X{a = 1}.\n", "rec_err.ks"),
     %% Implicit field bindings in record & JSON map patterns (#176)
     {ok, Sh1} = kylix_ks:string(
         "-module(sh1).\n"
         "-record how { visible: boolean, tabs: boolean }.\n"
+        "-spec f(#how{}) -> {boolean(), boolean()}.\n"
         "f(#how{Visible, Tabs}) -> {Visible, Tabs}.\n"
         "-spec g(json()) -> {json(), json()}.\n"
         "g(#{FirstName, Age}) -> {FirstName, Age}.\n", "sh1.ks"),
     true = string:find(Sh1, <<"#how{visible = Visible, tabs = Tabs}">>) =/= nomatch,
     true = string:find(Sh1, <<"\"first_name\"/utf8>> := FirstName">>) =/= nomatch,
     %% Reject underscore shorthand (#176)
-    {error, {2, _, _}} = kylix_ks:string("-module(sh_err).\nf(#{_Name}) -> ok.\n", "sh_err.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(sh_err).\n-spec f(map()) -> ok.\nf(#{_Name}) -> ok.\n", "sh_err.ks"),
     %% Source spans preserved across multiline ~f"""...""" (#177)
-    {error, {3, _, _}} = kylix_ks:string("-module(ml_err).\nf(X) ->\n    ~f\"\"\"\n    line1\n    {{X + }}\n    \"\"\".\n", "ml_err.ks"),
+    {error, {4, _, _}} = kylix_ks:string("-module(ml_err).\n-spec f(integer()) -> binary().\nf(X) ->\n    ~f\"\"\"\n    line1\n    {{X + }}\n    \"\"\".\n", "ml_err.ks"),
     %% Negative diagnostics for lazy queries (#178)
-    {error, {1, _, _}} = kylix_ks:string("f(L) -> lazy from X in L orderby X select X.\n", "lazy_err1.ks"),
-    {error, {1, _, _}} = kylix_ks:string("f(L) -> lazy from X in L groupby X select X.\n", "lazy_err2.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-spec f(list()) -> list().\nf(L) -> lazy from X in L orderby X select X.\n", "lazy_err1.ks"),
+    {error, {2, _, _}} = kylix_ks:string("-spec f(list()) -> list().\nf(L) -> lazy from X in L groupby X select X.\n", "lazy_err2.ks"),
     %% Declared enums (-enum) and strict parenthesis-free -type (#180)
     {ok, En1} = kylix_ks:string(
         "-module(en1).\n"
@@ -821,34 +836,34 @@ native_ast() ->
     {error, {2, _, _}} = kylix_ks:string("-module(en_err2).\n-enum dup { a, b, a }.\n", "en_err2.ks"),
     {error, {2, _, _}} = kylix_ks:string("-module(en_err3).\n-enum empty {}.\n", "en_err3.ks"),
     %% OTP string() vs charlist() boundary checks (#165)
-    {error, {2, _, _}} = kylix_ks:string("-module(b1).\nf() -> os:cmd(\"echo hi\").\n", "b1.ks"),
-    {error, {2, _, _}} = kylix_ks:string("-module(b2).\nf() -> inet:parse_ipv4_address(\"127.0.0.1\").\n", "b2.ks"),
-    {error, {2, _, _}} = kylix_ks:string("-module(b3).\nf() -> inet:parse_address(\"127.0.0.1\").\n", "b3.ks"),
-    {error, {2, _, _}} = kylix_ks:string("-module(b3b).\nf() -> inet:parse_ipv4strict_address(\"127.0.0.1\").\n", "b3b.ks"),
-    {error, {2, _, _}} = kylix_ks:string("-module(b3c).\nf() -> inet:parse_ipv6strict_address(\"::1\").\n", "b3c.ks"),
-    {error, {2, _, _}} = kylix_ks:string("-module(b3d).\nf() -> inet:getaddr(\"127.0.0.1\", inet).\n", "b3d.ks"),
-    {error, {2, _, _}} = kylix_ks:string("-module(b3e).\nf() -> filelib:wildcard(\"*.yaml\").\n", "b3e.ks"),
-    {error, {2, _, _}} = kylix_ks:string("-module(b4).\nf() -> list_to_integer(\"42\").\n", "b4.ks"),
-    {error, {2, _, _}} = kylix_ks:string("-module(b5).\nf() -> erlang:list_to_atom(<<\"abc\">>).\n", "b5.ks"),
-    {error, {3, _, _}} = kylix_ks:string("-module(b6).\n-spec f(string()) -> term().\nf(S) -> os:cmd(S).\n", "b6.ks"),
-    {ok, _} = kylix_ks:string("-module(b_ok1).\nf(S) -> os:cmd(S.to_charlist()).\n", "b_ok1.ks"),
-    {ok, _} = kylix_ks:string("-module(b_ok2).\nlist_to_integer(S) -> binary_to_integer(S).\nf() -> list_to_integer(\"42\").\n", "b_ok2.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(b1).\n-spec f() -> charlist().\nf() -> os:cmd(\"echo hi\").\n", "b1.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(b2).\n-spec f() -> {ok, tuple()} | {error, einval}.\nf() -> inet:parse_ipv4_address(\"127.0.0.1\").\n", "b2.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(b3).\n-spec f() -> {ok, tuple()} | {error, einval}.\nf() -> inet:parse_address(\"127.0.0.1\").\n", "b3.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(b3b).\n-spec f() -> {ok, tuple()} | {error, einval}.\nf() -> inet:parse_ipv4strict_address(\"127.0.0.1\").\n", "b3b.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(b3c).\n-spec f() -> {ok, tuple()} | {error, einval}.\nf() -> inet:parse_ipv6strict_address(\"::1\").\n", "b3c.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(b3d).\n-spec f() -> {ok, tuple()} | {error, einval}.\nf() -> inet:getaddr(\"127.0.0.1\", inet).\n", "b3d.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(b3e).\n-spec f() -> [charlist()].\nf() -> filelib:wildcard(\"*.yaml\").\n", "b3e.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(b4).\n-spec f() -> integer().\nf() -> list_to_integer(\"42\").\n", "b4.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(b5).\n-spec f() -> atom().\nf() -> erlang:list_to_atom(<<\"abc\">>).\n", "b5.ks"),
+    {error, {3, _, _}} = kylix_ks:string("-module(b6).\n-spec f(string()) -> R when R :: term().\nf(S) -> os:cmd(S).\n", "b6.ks"),
+    {ok, _} = kylix_ks:string("-module(b_ok1).\n-spec f(string()) -> charlist().\nf(S) -> os:cmd(S.to_charlist()).\n", "b_ok1.ks"),
+    {ok, _} = kylix_ks:string("-module(b_ok2).\n-spec list_to_integer(string()) -> integer().\nlist_to_integer(S) -> binary_to_integer(S).\n-spec f() -> integer().\nf() -> list_to_integer(\"42\").\n", "b_ok2.ks"),
     %% Structured map field, record field, and optional union field inference across OTP boundary (#165)
     {error, {4, _, _}} = kylix_ks:string(
         "-module(b_map_bad).\n"
         "-type endpoint() :: #{host := string(), port := 1..65535}.\n"
-        "-spec parse(endpoint()) -> term().\n"
+        "-spec parse(endpoint()) -> R when R :: term().\n"
         "parse(Cfg) -> inet:parse_address(Cfg.host).\n", "b_map_bad.ks"),
     {ok, MapTrim} = kylix_ks:string(
         "-module(b_map_ok).\n"
         "-type endpoint() :: #{host := string(), port := 1..65535}.\n"
-        "-spec parse(endpoint()) -> term().\n"
+        "-spec parse(endpoint()) -> R when R :: term().\n"
         "parse(Cfg) -> inet:parse_address(Cfg.host.trim().to_charlist()).\n", "b_map_ok.ks"),
     true = string:find(MapTrim, <<"kylix_string:trim">>) =/= nomatch,
     {error, {4, _, _}} = kylix_ks:string(
         "-module(b_rec_bad).\n"
         "-record ep { host: string, port: integer }.\n"
-        "-spec parse(#ep{}) -> term().\n"
+        "-spec parse(#ep{}) -> R when R :: term().\n"
         "parse(R) -> inet:parse_address(R.host).\n", "b_rec_bad.ks"),
     %% Binary pattern inside list query emits `<-` when source is a list
     {ok, BinQ} = kylix_ks:string("-module(binq).\n-spec f([binary()]) -> [binary()].\nf(Ds) -> [from <<\"sha256:\", H/binary>> in Ds select H].\n", "binq.ks"),

@@ -119,7 +119,6 @@ translated(Text, File, Options) ->
                 {Type, Exports} = own_type(Forms),
                 Specs = module_specs(Plain),
                 IsKs = reject_strict_types_flag(Trees, File, Options),
-                IsKs andalso check_strict_contracts(Trees, Made, Specs, File),
                 S0 = #{used => Asked, next => 1, params => [], define => false, functions => maps:without(Exports, functions(Forms)),
                     helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms]) ++ [type_helper(M, filename:dirname(File), {1, 1}) || IsWeb, M <- [kylix_request, kylix_response]],
                     specs => Specs, env => #{}, expect => any},
@@ -137,8 +136,9 @@ translated(Text, File, Options) ->
                 end) || F <- grammar_transform(Checked)],
                 PropUsed = [{prop_setter, Owner, K} || {Owner, Fields} <- maps:to_list(OwnProps), {K, #{has_setter := true}} <- maps:to_list(Fields)],
                 {Code0, #{used := Used0}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- Last]),
+                IsKs andalso check_strict_contracts(Trees, Made, Specs, File),
                 Used = PropUsed ++ Used0,
-                About = [about_types(TreesNoProps, Used, OwnProps), AboutNames, IsKs ? ".\n-compile(type_errors)" : ""],
+                About = [about_types(TreesNoProps, Used, OwnProps), AboutNames, IsKs ? ". -compile(type_errors)" : ""],
                 Code = [case attribute(F) of {module, _, _, _} -> [Before, After] = string:split(C, ".", trailing), [Before, About, ".", After]; _ -> C end || {F, C} <- lists:zip(Last, Code0)],
                 First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, str(File)]),
                 {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
@@ -1817,6 +1817,7 @@ shown({record, M, N, Given}) -> [[[atom(M), ":"] || M !== self], "#", atom(N), "
 shown({'fun', N}) -> ["fun((", lists:join(", ", lists:duplicate(N, "_")), ") -> any())"];
 shown({union, Ts}) -> lists:join(" | ", [shown(T) || T <- Ts]);
 shown({named, M, N, Args}) -> [[[atom(M), ":"] || M !== self], atom(N), "(", lists:join(", ", [shown(T) || T <- Args]), ")"];
+shown({typevar, N}) -> atom(N);
 shown({unknown, Text}) -> Text.
 
 %% -------------------------------------------------------------------
@@ -2279,6 +2280,7 @@ test(T, X, Mode, Seen) ->
 
 -spec tested(shape(), expr(), total | any, [shape()]) -> {expr(), boolean(), boolean()}.
 tested(any, _, _, _) -> {true, true, true};
+tested({typevar, _}, _, _, _) -> {true, true, true};
 tested(none, _, _, _) -> {false, true, true};
 tested({unknown, _}, _, _, _) -> {true, false, true};
 tested({value, V}, X, _, _) -> {op('=:=', X, erl_parse:abstract(V, 0)), true, true};
@@ -8250,6 +8252,7 @@ method(F, Value, Args, At, RecT, S = #{functions := Functions, helpers := Helper
     AllMethods = methods(F, N),
     {Known, Ours, Native} = case receiver_types(RecT) of
         none -> {false, AllOurs, AllMethods};
+        [map] when AllOurs !== [] -> {false, AllOurs, AllMethods};
         Types ->
             Ours1 = [{T, M} || {T, M} <- AllOurs, T in Types],
             Native1 = [Method || {Supported, _} = Method <- AllMethods, lists:any(fun(T) -> T in Types end, Supported)],
