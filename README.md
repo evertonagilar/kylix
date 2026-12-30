@@ -18,8 +18,10 @@ Uma consulta a uma coleção de pods, por exemplo, pode cruzar informações com
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/imagens/exemplo-destaque.svg">
-  <img src="docs/imagens/exemplos.svg" width="940" alt="Exemplos de Kylix Query, APIs tipadas, streaming sob demanda e protocolos binários.">
+  <img src="docs/imagens/exemplos.svg" width="940" alt="Quinze exemplos de código Kylix: consultas, APIs, tipos, mapas, streaming, gramáticas, processos e redes.">
 </picture>
+
+**[Explore os 15 exemplos de código](docs/EXEMPLOS.md)** — todos os trechos do slider com entradas e resultados esperados, para ler e copiar sem esperar pela animação.
 
 Essas extensões convivem com características do Erlang, como processos leves, troca de mensagens, supervisão e pattern matching. Arquivos `.ks` e `.erl` podem fazer parte de um mesmo projeto, e a VM executa bytecode BEAM, inclusive o produzido pelo compilador oficial do Erlang. Assim, o Kylix procura ampliar a experiência de desenvolvimento sem abandonar o modelo de concorrência que tornou o Erlang conhecido.
 
