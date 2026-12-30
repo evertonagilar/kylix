@@ -397,12 +397,12 @@ test-native-deps: vm build/erl/.ready ## kylix_native_deps (#166)
 	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_native_deps.erl\", \"kylix_native_deps_test.erl\"]], halt()."
 	@cd build/test && timeout 100 $(OTHER) -noinput -pa other -eval "kylix_native_deps_test:run()."
 
-test-query-provider: vm build/erl/.ready ## kylix_query_provider, kylix_yaml, kylix_json, kylix_csv e kylix_http_query
+test-query-provider: vm build/erl/.ready ## kylix_query_provider, yaml, json, csv, http_query e k8s_query
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_query_provider_test.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_query_provider_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_query_provider_test:run()."
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_native_deps.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_yaml.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_json.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_csv.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_http_query.erl\", \"kylix_query_provider_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_native_deps.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_yaml.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_json.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_csv.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_http_query.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_k8s_query.erl\", \"kylix_query_provider_test.erl\"]], halt()."
 	@cd build/test && timeout 100 $(OTHER) -noinput -pa other -eval "kylix_query_provider_test:run()."
 
 test-stream: vm ## kylix_stream

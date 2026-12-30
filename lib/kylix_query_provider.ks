@@ -442,15 +442,20 @@ apply_residuals(Pipeline, Residuals) ->
 
 -spec collect(source_descriptor() | kylix_stream:pipeline() | list()) -> {ok, [term()]} | {error, term()}.
 collect(Src) ->
-    Pol = is_source(Src) ? policy_of(Src) : default_policy(),
-    collect(Src, Pol).
+    case is_source(Src) andalso Src.bounded === unbounded of
+        true -> {error, {unbounded_source, Src.name}};
+        false ->
+            Pol = is_source(Src) ? policy_of(Src) : default_policy(),
+            collect(Src, Pol)
+    end.
 
 -spec collect(source_descriptor() | kylix_stream:pipeline() | list(), policy()) -> {ok, [term()]} | {error, term()}.
 collect(Src, Policy0) ->
     Policy = maps:merge(default_policy(), Policy0),
     MaxRows = Policy?.max_rows ?? infinity,
     MaxBytes = Policy?.max_bytes ?? infinity,
-    case is_source(Src) andalso Src.bounded === unbounded andalso MaxRows === infinity of
+    ExplicitBound = case Policy0 of #{max_rows := N} when is_integer(N), N >= 0 -> true; _ -> false end,
+    case is_source(Src) andalso Src.bounded === unbounded andalso (not ExplicitBound orelse MaxRows === infinity) of
         true -> {error, {unbounded_source, Src.name}};
         false ->
             case to_pipeline(Src) of

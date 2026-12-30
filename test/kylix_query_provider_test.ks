@@ -33,7 +33,8 @@ run() ->
             {eager_error_not_empty, fun test_eager_error_not_empty/0},
             {native_queries_unchanged, fun test_native_queries_unchanged/0},
             {csv_provider_and_bounds, fun() -> test_csv_provider_and_bounds(Tmp) end},
-            {http_json_provider_paginated, fun test_http_json_provider_paginated/0}
+            {http_json_provider_paginated, fun test_http_json_provider_paginated/0},
+            {k8s_api_provider_and_watch, fun() -> test_k8s_api_provider_and_watch(Tmp) end}
         ],
         lists:foreach(fun({Name, Fn}) ->
             Fn(),
@@ -559,6 +560,126 @@ serve_fake_http(Sock, Base) ->
 http_resp(Status, ExtraHeaders, Body) ->
     [<<"HTTP/1.1 ">>, Status, <<"\r\nContent-Type: application/json\r\nContent-Length: ">>,
      integer_to_binary(byte_size(Body)), <<"\r\nConnection: close\r\n">>, ExtraHeaders, <<"\r\n">>, Body].
+
+%% --- Kubernetes API & Watch provider (#181 Stages F–G, loopback fake API server) ---
+
+test_k8s_api_provider_and_watch(Tmp) ->
+    {ok, LSock} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}, {ip, {127, 0, 0, 1}}]),
+    {ok, Port} = inet:port(LSock),
+    Base = ~f"http://127.0.0.1:{{Port}}",
+    Server = spawn_link(fun() -> fake_k8s_loop(LSock) end),
+    try
+        Conn = kylix_k8s_query:connect(Base, #{token => "k8s-super-secret", page_size => 1}),
+        %% Token redacted in inspect/explain
+        #{token := <<"[REDACTED]">>} = kylix_k8s_query:redact_conn(Conn),
+        {ok, Ex} = kylix_query_provider:explain(
+            kylix_k8s_query:pods(Conn),
+            [{'filter', {'label_selector', "app=api"}}, {'filter', {'local_pred', 1}}], #{}),
+        true = Ex.contains("kubernetes"),
+        false = Ex.contains("k8s-super-secret"),
+        %% Paginated pods with continue token (page_size=1, 2 pages total)
+        Pods = [from P in kylix_k8s_query:pods(Conn)
+                where P.status.phase !== "Running"
+                select #{name => P.metadata.name, status => P.status.phase}],
+        [#{name := "worker-bad", status := "Pending"}] = Pods,
+        %% Selector pushdown splits label_selector from residual filter
+        {ok, Plan} = kylix_query_provider:plan_query(
+            kylix_k8s_query:pods(Conn),
+            [{'filter', {'label_selector', "app=api"}}, {'filter', {'local_only', true}}], #{}),
+        [{'filter', {'label_selector', "app=api"}}] = Plan.pushed,
+        [{'filter', {'local_only', true}}] = Plan.residual,
+        %% Remote policy rejects residual when allow_local => false
+        Strict = kylix_k8s_query:pods(Conn, #{policy => #{allow_local => false}}),
+        {error, {unsupported_plan, kylix_k8s_query, residual_on_remote, _}} =
+            kylix_query_provider:plan_query(Strict, [{'filter', {'local_only', true}}], #{}),
+        %% Cross-source YAML vs live Deployment left join
+        YamlPath = write_fixture(Tmp, "k8s_live/desired.yaml", ~f"""
+            apiVersion: apps/v1
+            kind: Deployment
+            metadata:
+              name: pessoa-api
+              namespace: pessoa-api
+            spec:
+              replicas: 3
+            ---
+            apiVersion: apps/v1
+            kind: Deployment
+            metadata:
+              name: missing-api
+              namespace: default
+            spec:
+              replicas: 2
+            """),
+        Desired = [from D in kylix_yaml:file(YamlPath) where D.kind === "Deployment" select D],
+        Live = kylix_k8s_query:deployments(Conn),
+        Diff = [from D in Desired
+                left join R in Live
+                    on D.metadata.name === R.metadata.name
+                where (D.spec?.replicas ?? 1) !== R?.spec?.replicas
+                orderby D.metadata.name
+                select #{name => D.metadata.name, desired => D.spec.replicas, actual => R?.spec?.replicas}],
+        [
+            #{name := "missing-api", desired := 2, actual := undefined},
+            #{name := "pessoa-api", desired := 3, actual := 1}
+        ] = Diff,
+        %% 410 Gone continue token expired reported explicitly
+        {query_error, {k8s_continue_expired, _}} =
+            try [from X in kylix_k8s_query:resource(Conn, "expired") select X] catch error:E -> E end,
+        %% Unbounded watch refuses eager collection
+        {query_error, {unbounded_source, <<"k8s:watch:pods">>}} =
+            try [from E in kylix_k8s_query:watch(Conn, pods) select E] catch error:E2 -> E2 end,
+        %% Watch works cleanly with lazy from + limit
+        Events = lazy from E in kylix_k8s_query:watch(Conn, pods, #{max_pages => 1})
+                 where E.type === "MODIFIED"
+                 limit 1
+                 select #{pod => E.object.metadata.name, status => E.object.status.phase},
+        {ok, [#{pod := "api-1", status := "Running"}]} = kylix_stream:to_list(Events),
+        ok
+    after
+        unlink(Server),
+        exit(Server, kill),
+        _ = gen_tcp:close(LSock)
+    end.
+
+fake_k8s_loop(LSock) ->
+    case gen_tcp:accept(LSock) of
+        {ok, Sock} ->
+            spawn(fun() -> serve_fake_k8s(Sock) end),
+            fake_k8s_loop(LSock);
+        {error, _} -> ok
+    end.
+
+serve_fake_k8s(Sock) ->
+    case gen_tcp:recv(Sock, 0, 5000) of
+        {ok, Req} ->
+            Target = case binary:split(Req, <<" ">>) of
+                [_, Rest | _] -> hd(binary:split(Rest, <<" ">>));
+                _ -> <<"/">>
+            end,
+            Resp = case Target of
+                <<"/api/v1/pods?limit=1&continue=tok2">> ->
+                    http_resp("200 OK", "",
+                        <<"{\"metadata\":{},\"items\":[{\"metadata\":{\"name\":\"worker-bad\"},\"status\":{\"phase\":\"Pending\"}}]}">>);
+                <<"/api/v1/pods?watch=true", _/binary>> ->
+                    Ndjson = <<"{\"type\":\"ADDED\",\"object\":{\"metadata\":{\"name\":\"api-1\",\"resourceVersion\":\"10\"},\"status\":{\"phase\":\"Pending\"}}}\n"
+                               "{\"type\":\"MODIFIED\",\"object\":{\"metadata\":{\"name\":\"api-1\",\"resourceVersion\":\"11\"},\"status\":{\"phase\":\"Running\"}}}\n">>,
+                    http_resp("200 OK", "", Ndjson);
+                <<"/api/v1/pods", _/binary>> ->
+                    http_resp("200 OK", "",
+                        <<"{\"metadata\":{\"continue\":\"tok2\"},\"items\":[{\"metadata\":{\"name\":\"api-ok\"},\"status\":{\"phase\":\"Running\"}}]}">>);
+                <<"/apis/apps/v1/deployments", _/binary>> ->
+                    http_resp("200 OK", "",
+                        <<"{\"metadata\":{},\"items\":[{\"metadata\":{\"name\":\"pessoa-api\",\"namespace\":\"pessoa-api\"},\"spec\":{\"replicas\":1}}]}">>);
+                <<"/api/v1/expired", _/binary>> ->
+                    http_resp("410 Gone", "", <<"{\"kind\":\"Status\",\"code\":410}">>);
+                _ ->
+                    http_resp("404 Not Found", "", <<"not found">>)
+            end,
+            _ = gen_tcp:send(Sock, Resp),
+            _ = gen_tcp:close(Sock);
+        {error, _} ->
+            _ = gen_tcp:close(Sock)
+    end.
 
 %% --- Provider & stream callback implementations ---
 
