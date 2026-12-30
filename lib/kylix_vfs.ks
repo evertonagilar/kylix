@@ -150,7 +150,7 @@ pack(Entries, Opts) ->
     BlockSize = maps:get(block_size, Opts, ?DEFAULT_BLOCK_SIZE),
     Target = maps:get(target, Opts, 0),
     Compress = maps:get(compress, Opts, true),
-    Norm = dedup_entries([{normalize_path(P), to_bin(C)} || {P, C} <- Entries, normalize_path(P) =/= <<>>]),
+    Norm = dedup_entries([{normalize_path(P), to_bin(C)} || {P, C} <- Entries, normalize_path(P) !== <<>>]),
     %% Build directory tree: #{DirParts => #{Name => {dir, ChildParts} | {file, FullPath, Bin}}}
     Tree = lists:foldl(fun({Path, Bin}, Acc) ->
         Parts = binary:split(Path, <<"/">>, [global, trim_all]),
@@ -206,7 +206,7 @@ pack(Entries, Opts) ->
 
 %% Embed a .kvfs image (file path or binary) into a stripped ELF executable, page-aligned to 4 KiB.
 -spec embed(path(), binary(), path() | binary(), non_neg_integer()) -> {ok, non_neg_integer()} | {error, term()}.
-embed(OutExe, ElfBin, <<Magic:8/binary, _/binary>> = KvfsBin, Target) when Magic =:= ?MAGIC ->
+embed(OutExe, ElfBin, <<Magic:8/binary, _/binary>> = KvfsBin, Target) when Magic === ?MAGIC ->
     KvfsFinal = set_target(KvfsBin, Target),
     PadLen = (?PAGE_SIZE - (byte_size(ElfBin) rem ?PAGE_SIZE)) rem ?PAGE_SIZE,
     Pad = <<0:(PadLen * 8)>>,
@@ -235,7 +235,7 @@ set_target(KvfsBin, Target) ->
     Size = byte_size(KvfsBin),
     PrefixLen = Size - 16,
     <<Prefix:PrefixLen/binary, _OldTarget:64/little, Magic:8/binary>> = KvfsBin,
-    Magic =:= ?MAGIC orelse error(bad_kvfs_magic),
+    Magic === ?MAGIC orelse error(bad_kvfs_magic),
     <<Prefix/binary, Target:64/little, Magic/binary>>.
 
 %% -------------------------------------------------------------------
@@ -394,10 +394,10 @@ read_meta(Fd) ->
             case file:pread(Fd, FileLen - 64, 64) of
                 {ok, <<ImgSize:64/little, InodeOff:64/little, InodeCount:32/little, DirCount:32/little,
                         DirOff:64/little, StrOff:64/little, StrSize:64/little, Target:64/little, Magic:8/binary>>}
-                        when Magic =:= ?MAGIC, ImgSize =< FileLen ->
+                        when Magic === ?MAGIC, ImgSize =< FileLen ->
                     Base = FileLen - ImgSize,
                     case file:pread(Fd, Base, 16) of
-                        {ok, <<HMagic:8/binary, ?VERSION:32/little, BlockSize:32/little>>} when HMagic =:= ?MAGIC ->
+                        {ok, <<HMagic:8/binary, ?VERSION:32/little, BlockSize:32/little>>} when HMagic === ?MAGIC ->
                             {ok, Base, #{image_size => ImgSize, inode_off => InodeOff, inode_count => InodeCount,
                                 dir_count => DirCount, dir_off => DirOff, str_off => StrOff, str_size => StrSize,
                                 target => Target, block_size => BlockSize}};
@@ -440,7 +440,7 @@ find_dir_entry(Fd, Base, #{dir_off := DOff, str_off := SOff} = Meta, Lo, Hi, Tar
     {ok, <<NameOff:32/little, NameLen:16/little, _:16, ChildId:32/little>>} = file:pread(Fd, Base + DOff + Mid * 12, 12),
     {ok, Name} = file:pread(Fd, Base + SOff + NameOff, NameLen),
     if
-        Name =:= Target -> {ok, ChildId};
+        Name === Target -> {ok, ChildId};
         Name < Target -> find_dir_entry(Fd, Base, Meta, Mid + 1, Hi, Target);
         true -> find_dir_entry(Fd, Base, Meta, Lo, Mid - 1, Target)
     end.
@@ -468,7 +468,7 @@ read_file_data(Fd, Off, 2, _Stored, Raw, BS) ->
     case file:pread(Fd, Off, NumBlocks * 8) of
         {ok, Table} ->
             Chunks = [begin
-                IsRaw = (SizeField band ?RAW_FLAG) =/= 0,
+                IsRaw = (SizeField band ?RAW_FLAG) !== 0,
                 Len = SizeField band (bnot ?RAW_FLAG),
                 {ok, Data} = file:pread(Fd, Off + RelOff, Len),
                 case IsRaw of true -> Data; false -> zlib:uncompress(Data) end

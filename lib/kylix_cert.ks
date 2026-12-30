@@ -68,7 +68,7 @@ fingerprint(Der) -> base64:encode(crypto:hash(sha256, Der), #{mode => urlsafe, p
 -spec pinned(fingerprint()) -> [ssl:tls_client_option()].
 pinned(Fingerprint) ->
     Trusted = fun(Chain) ->
-        case [Der || Der <- Chain, fingerprint(Der) =:= Fingerprint] of [Der | _] -> {trusted_ca, Der}; [] -> unknown_ca end
+        case [Der || Der <- Chain, fingerprint(Der) === Fingerprint] of [Der | _] -> {trusted_ca, Der}; [] -> unknown_ca end
     end,
     [{cacerts, []}, {partial_chain, Trusted}].
 

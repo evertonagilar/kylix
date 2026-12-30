@@ -64,13 +64,13 @@ init(#{find := Find} = O) when is_function(Find, 1) ->
 
 %% The same port in both. One that the system chose for UDP may have someone in TCP: then it chooses another.
 open(Ip, Port, Times) ->
-    Family = tuple_size(Ip) =:= 8 ? inet6 : inet,
+    Family = tuple_size(Ip) === 8 ? inet6 : inet,
     maybe
         {ok, Udp} ?= gen_udp:open(Port, [Family, binary, {ip, Ip}, {active, 100}]),
         {ok, Real} = inet:port(Udp),
         case gen_tcp:listen(Real, [Family, binary, {ip, Ip}, {active, false}, {packet, 2}, {reuseaddr, true}, {nodelay, true}]) of
             {ok, Tcp} -> {ok, Udp, Tcp};
-            {error, eaddrinuse} when Port =:= 0, Times > 1 -> gen_udp:close(Udp), open(Ip, Port, Times - 1);
+            {error, eaddrinuse} when Port === 0, Times > 1 -> gen_udp:close(Udp), open(Ip, Port, Times - 1);
             {error, Why} -> gen_udp:close(Udp), {error, Why}
         end
     end.
@@ -143,7 +143,7 @@ answer(Bytes, Find, O) ->
 records(Name, Type, Find, Times) ->
     case Find(Name) of
         {ok, All} ->
-            case {[{Name, R} || {T, _} = R <- All, T =:= Type orelse Type =:= any], lists:keyfind(cname, 1, All)} of
+            case {[{Name, R} || {T, _} = R <- All, T === Type orelse Type === any], lists:keyfind(cname, 1, All)} of
                 {[], {cname, Other} = Alias} when Times > 0 ->
                     %% The other name may be of who is outside. Who asked goes on from here.
                     case records(name(Other), Type, Find, Times - 1) of
@@ -159,7 +159,7 @@ records(Name, Type, Find, Times) ->
 
 %% The name goes back as it was written, with its large letters.
 rr({Name, {Type, Data}}, Asked, Ttl) ->
-    #dns_rr{domain = Name =:= name(Asked) ? Asked : binary_to_list(Name), type = Type, class = in, ttl = Ttl, data = text(Data)}.
+    #dns_rr{domain = Name === name(Asked) ? Asked : binary_to_list(Name), type = Type, class = in, ttl = Ttl, data = text(Data)}.
 
 text(B) when is_binary(B) -> binary_to_list(B);
 text({P, Host}) when is_binary(Host) -> {P, binary_to_list(Host)};
@@ -174,7 +174,7 @@ says(Asked, Code, Answers) ->
 fits(Answer, Asked, Way) ->
     Bytes = inet_dns:encode(Answer),
     Most = case [N || #dns_rr_opt{udp_payload_size = N} <- Asked#dns_rec.arlist] of [N | _] -> min(?MOST_UDP, max(?UDP, N)); [] -> ?UDP end,
-    case Way =:= tcp orelse byte_size(Bytes) =< Most of
+    case Way === tcp orelse byte_size(Bytes) =< Most of
         true -> Bytes;
         false -> H = Answer#dns_rec.header, inet_dns:encode(Answer#dns_rec{header = H#dns_header{tc = true}, anlist = []})
     end.
@@ -189,7 +189,7 @@ refused(Question) -> case inet_dns:decode(Question, false) of {ok, Asked} -> ine
 name(Name) ->
     Small = string:lowercase(unicode:characters_to_binary(Name, latin1)),
     case byte_size(Small) of
-        N when N > 1, binary_part(Small, N - 1, 1) =:= "." -> binary_part(Small, 0, N - 1);
+        N when N > 1, binary_part(Small, N - 1, 1) === "." -> binary_part(Small, 0, N - 1);
         _ -> Small
     end.
 
@@ -209,11 +209,11 @@ hosts(Text, Domain) ->
     fun(Name) ->
         case Known of
             #{Name := Records} -> {ok, Records};
-            #{} -> Own =/= "" andalso is_under(Name, Own) ? (Name =:= Own ? {ok, []} : not_found) : outside
+            #{} -> Own !== "" andalso is_under(Name, Own) ? (Name === Own ? {ok, []} : not_found) : outside
         end
     end.
 
-machine(Ip, [First | _] = Names) -> [{back(Ip), {ptr, First}} | [{N, {tuple_size(Ip) =:= 4 ? a : aaaa, Ip}} || N <- Names]].
+machine(Ip, [First | _] = Names) -> [{back(Ip), {ptr, First}} | [{N, {tuple_size(Ip) === 4 ? a : aaaa, Ip}} || N <- Names]].
 
 address(Text) -> case inet:parse_address(binary_to_list(Text)) of {ok, Ip} -> Ip; {error, _} -> error({bad_address, Text}) end.
 
@@ -222,7 +222,7 @@ back(Ip) ->
     Digits = lists:reverse([io_lib:format("~.16b", [N]) || <<N:4>> <= << <<W:16>> || W <- tuple_to_list(Ip) >>]),
     iolist_to_binary([lists:join(".", Digits), ".ip6.arpa"]).
 
-is_under(Name, Domain) -> Name =:= Domain orelse binary:longest_common_suffix([Name, <<".", Domain/binary>>]) =:= byte_size(Domain) + 1.
+is_under(Name, Domain) -> Name === Domain orelse binary:longest_common_suffix([Name, <<".", Domain/binary>>]) === byte_size(Domain) + 1.
 
 %% --- The questions that go to another server ---
 
@@ -259,7 +259,7 @@ ask({tcp, Ip, Port}, Question, Time) ->
         Answer
     end;
 ask({Ip, Port}, <<Id:2/binary, _/binary>> = Question, Time) ->
-    {ok, Socket} = gen_udp:open(0, [binary, {active, false}, tuple_size(Ip) =:= 8 ? inet6 : inet]),
+    {ok, Socket} = gen_udp:open(0, [binary, {active, false}, tuple_size(Ip) === 8 ? inet6 : inet]),
     defer gen_udp:close(Socket),
     maybe
         ok ?= gen_udp:connect(Socket, Ip, Port),

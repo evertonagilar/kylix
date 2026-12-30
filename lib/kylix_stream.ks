@@ -193,7 +193,7 @@ loop(S0) ->
 
 %% While nobody asks, what a cold source sent stays in the mailbox. There the VM sees that this process is late,
 %% and makes a program wait.
-wait(#s{phase = Phase, hot = Hot} = S, Ms) when Phase === waiting andalso S#s.asked =/= 0; Hot andalso (Phase === ready orelse Phase === waiting) ->
+wait(#s{Phase, Hot} = S, Ms) when Phase === waiting andalso S.asked !== 0; Hot andalso (Phase === ready orelse Phase === waiting) ->
     receive M -> message(M, S) after Ms -> no_message(S) end;
 wait(#s{ref = Ref, owner = Owner} = S, Ms) ->
     receive
@@ -211,7 +211,7 @@ message({ask, Ref, N}, #s{ref = Ref, asked = Asked} = S) -> S#s{asked = Asked + 
 message({stop, Ref}, #s{ref = Ref} = S) -> _ = close(S), exit(normal);
 message({'DOWN', Owner, _, _, _}, #s{owner = Owner} = S) -> _ = close(S), exit(normal);
 message({timeout, Timer, {step, I}}, #s{steps = Steps} = S) ->
-    {Before, [{I, Name, Arg, State} | After]} = lists:splitwith(fun({J, _, _, _}) -> J =/= I end, Steps),
+    {Before, [{I, Name, Arg, State} | After]} = lists:splitwith(fun({J, _, _, _}) -> J !== I end, Steps),
     {Items, State1} = tick(Name, Timer, State),
     through(Items, false, [{I, Name, Arg, State1} | Before], After, S);
 message(M, #s{module = Module, source = State} = S) ->
@@ -307,10 +307,10 @@ step(drop, _, N, Items, End, _) ->
     {lists:nthtail(min(N, Size), Items), max(0, N - Size), End};
 step(split, F, Rest, Items, End, _) ->
     {Out, Rest1} = F(iolist_to_binary([Rest | Items])),
-    End andalso Rest1 =/= "" ? {Out ++ [{rest, Rest1}], "", End} : {Out, Rest1, End};
+    End andalso Rest1 !== "" ? {Out ++ [{rest, Rest1}], "", End} : {Out, Rest1, End};
 step(lines, Longest, Part, Items, End, _) ->
     {Out, Part1} = lists:foldl(fun(Data, {Acc, P}) -> lines(Data, P, Longest, Acc) end, {[], Part}, Items),
-    Last = End andalso Part1 =/= [] ? [iolist_to_binary(Part1)] : [],
+    Last = End andalso Part1 !== [] ? [iolist_to_binary(Part1)] : [],
     {lists:append(lists:reverse([Last | Out])), End ? [] : Part1, End};
 step(buffer, {N, Ms}, State, Items, End, I) ->
     {Out, {Rest, Size, Timer}} = lists:foldl(fun(X, {Acc, Now}) -> buffered(X, Now, N, Ms, I, Acc) end, {[], State}, Items),
@@ -376,7 +376,7 @@ close({follow, F, Watch, _}) -> kylix_events:unwatch(Watch), file:close(F);
 close({tcp, Socket}) -> gen_tcp:close(Socket);
 close({program, Port}) -> try port_close(Port) catch error:_ -> ok end;
 close({merge, Kids}) -> [stop({Pid, Ref}) || Ref := {Pid, _} <- Kids];
-close({retry, Kid, _, _, _}) -> _ = Kid =/= none andalso stop(Kid);
+close({retry, Kid, _, _, _}) -> _ = Kid !== none andalso stop(Kid);
 close({shared, Pid, Ref, _}) -> Pid ! {leave, Ref};
 close(_) -> ok.
 
@@ -426,7 +426,7 @@ pull({every, _, At, _} = S) -> _ = erlang:send_after(At, self(), every, [{abs, t
 pull({merge, Kids}) when map_size(Kids) === 0 -> done;
 pull({merge, Kids}) ->
     {wait, {merge, #{Ref => {Pid, Left === 0 ? more({Pid, Ref}) : Left} || Ref := {Pid, Left} <- Kids}}};
-pull({retry, Kid, 0, Plan, Left}) when Kid =/= none -> {wait, {retry, Kid, more(Kid), Plan, Left}};
+pull({retry, Kid, 0, Plan, Left}) when Kid !== none -> {wait, {retry, Kid, more(Kid), Plan, Left}};
 %% Less than 0: those that were on their way when it came were not asked for by it
 pull({shared, Pid, Ref, Left}) when Left =< 0 -> Pid ! {ask, Ref, ?AHEAD}, {wait, {shared, Pid, Ref, Left + ?AHEAD}};
 pull(S) -> {wait, S}.
@@ -448,7 +448,7 @@ received(every, {every, Ms, At, N}) ->
     {items, [N], {every, Ms, max(At + Ms, now_ms()), N + 1}};
 %% Without its name nobody writes to it any more. While it is open here the kernel only says that something changed.
 received({file_event, Watch, What, _}, {follow, F, Watch, Path}) ->
-    Gone = What === gone orelse Path === gone orelse What =/= modify andalso not filelib:is_file(Path),
+    Gone = What === gone orelse Path === gone orelse What !== modify andalso not filelib:is_file(Path),
     {items, [], {follow, F, Watch, Gone ? gone : Path}};
 received(M, {inbox, Read} = S) ->
     case Read(M) of {ok, Item} -> {items, [Item], S}; ignore -> ignore; done -> done end;
@@ -502,6 +502,6 @@ shared({_, Ref} = Stream, Owner, Coming, Readers) ->
             shared(Stream, Owner, Coming1 - N, Left);
         {'DOWN', Ref, _, _, Why} -> exit(Why);
         {'DOWN', Owner, _, _, _} -> stop(Stream);
-        {'DOWN', _, _, Pid, _} -> shared(Stream, Owner, Coming1, maps:filter(fun(_, {P, _}) -> P =/= Pid end, Readers));
+        {'DOWN', _, _, Pid, _} -> shared(Stream, Owner, Coming1, maps:filter(fun(_, {P, _}) -> P !== Pid end, Readers));
         unshare -> stop(Stream)
     end.

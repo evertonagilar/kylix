@@ -21,7 +21,7 @@ put(Owner, Entries, File) ->
         true ?= lists:all(fun is_entry/1, Entries) orelse {error, bad_entry},
         {ok, Old} ?= file:read_file(File),
         New = text(Owner, Entries, Old),
-        false ?= New =:= Old andalso ok,
+        false ?= New === Old andalso ok,
         Next = unicode:characters_to_list([File, ".", Owner]),
         ok ?= file:write_file(Next, New),
         ok ?= file:change_mode(Next, 8#644),
@@ -54,11 +54,11 @@ without(Owner, Text) ->
     end.
 
 ends_line("") -> "";
-ends_line(Text) -> binary:last(Text) =:= $\n ? "" : "\n".
-words(Line) -> [W || W <- re:split(Line, "[ \t\r]+"), W =/= ""].
+ends_line(Text) -> binary:last(Text) === $\n ? "" : "\n".
+words(Line) -> [W || W <- re:split(Line, "[ \t\r]+"), W !== ""].
 
 %% Nothing here may begin another line.
 is_entry({Address, [_ | _] = Names}) ->
-    is_binary(Address) andalso element(1, inet:parse_strict_address(binary_to_list(Address))) =:= ok andalso lists:all(fun is_name/1, Names);
+    is_binary(Address) andalso element(1, inet:parse_strict_address(binary_to_list(Address))) === ok andalso lists:all(fun is_name/1, Names);
 is_entry(_) -> false.
-is_name(N) -> is_binary(N) andalso re:run(N, "^[a-z0-9_]([a-z0-9._-]{0,251}[a-z0-9_])?$", [{capture, none}, dollar_endonly]) =:= match.
+is_name(N) -> is_binary(N) andalso re:run(N, "^[a-z0-9_]([a-z0-9._-]{0,251}[a-z0-9_])?$", [{capture, none}, dollar_endonly]) === match.

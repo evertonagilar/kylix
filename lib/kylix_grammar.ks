@@ -39,7 +39,7 @@
 %% Whether the value of an expression is wanted.
 -type mode() :: value | skip.
 %% Makes the code that follows a match, from the value and the rest of the text.
--type next() :: fun((Value :: code(), Rest :: code()) -> [code()]).
+-type next() :: (Value: code, Rest: code) -> [code].
 
 %% ===================================================================
 %% Interface

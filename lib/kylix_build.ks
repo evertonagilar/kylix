@@ -205,7 +205,7 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
     ProjExtraApps = case ProjApp of {ok, _, Keys} -> proplists:get_value(applications, Keys, []); none -> [] end,
     Places = [{M, code:which(M)} || M <- Called, not lists:keymember(M, 1, Modules)],
     Apps0 = applications([kernel, stdlib] ++ ProjExtraApps ++ Given ++ Named ++ maps:keys(Deps) ++ lists:usort([A || {_, P} <- Places, {ok, A} <- [application_of(P)]]), uses_compiler(Modules, Folders), []),
-    Apps = [A || A <- Apps0, A =/= ProjAppName],
+    Apps = [A || A <- Apps0, A !== ProjAppName],
     Out = maps:get(out, O, case ProjApp of {ok, AN2, _} -> atom_to_list(AN2); none -> case Own of [{M1, _} | _] -> atom_to_list(M1); [] -> maps:get(start, O) end end),
     {Config, ConfigFlags} = case O of
         #{config := C} -> {[{"sys.config", config(C)}], ["-config", "/@kylix/sys"]};

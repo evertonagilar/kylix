@@ -97,7 +97,7 @@ find_template(Load, Given) ->
     case type(Given) of
         string -> loaded(Load, str(Given));
         list ->
-            case [Found || One <- Given, is_string(One), Found <- [Load(str(One))], Found =/= none] of
+            case [Found || One <- Given, is_string(One), Found <- [Load(str(One))], Found !== none] of
                 [First | _] -> First;
                 [] when Given === [] -> fail('TemplatesNotFound', "Tried to select from an empty list of templates");
                 [] -> fail('TemplatesNotFound', ["none of the templates given were found: ", lists:join(", ", [str(N) || N <- Given])])
@@ -112,7 +112,7 @@ extends(T, Name) ->
     #{blocks := More} = Parent = one_template(Load, Name),
     put(T, P#page{parent = Parent, blocks = maps:fold(fun(N, B, All) -> All#{N => maps:get(N, All, []) ++ [B]} end, Blocks, More)}).
 
-has_parent(T) -> (get(T))#page.parent =/= none.
+has_parent(T) -> (get(T))#page.parent !== none.
 
 %% The end of a template: with a parent, it is the page of the parent that comes now, with the same names.
 finish(T, Out) ->
@@ -260,7 +260,7 @@ call_macro(#'$macro'{name = Name, params = Params, body = Body, special = Specia
     Known = [P || {P, _} <- Params],
     Extra = maps:without(Known, Names),
     TakesNames = kwargs in Special,
-    More =/= [] andalso varargs not in Special andalso
+    More !== [] andalso varargs not in Special andalso
         fail('TypeError', ["macro '", atom_to_list(Name), "' takes not more than ", integer_to_list(length(Params)), " argument(s)"]),
     case maps:keys(maps:remove(caller, Extra)) of
         [First | _] when not TakesNames -> fail('TypeError', ["macro '", atom_to_list(Name), "' takes no keyword argument '", str(First), "'"]);
@@ -383,7 +383,7 @@ repr(V) ->
     end.
 
 quoted(T) ->
-    Q = binary:match(T, "'") =/= nomatch andalso binary:match(T, "\"") === nomatch ? $" : $',
+    Q = binary:match(T, "'") !== nomatch andalso binary:match(T, "\"") === nomatch ? $" : $',
     unicode:characters_to_binary([Q, [if
         C === Q; C === $\\ -> [$\\, C];
         C === $\n -> "\\n";
@@ -510,8 +510,8 @@ attr(#'$macro'{name = N, params = Ps, special = Special}, Name) ->
         _ -> undefined("a macro has no such attribute")
     end;
 %% What groupby gives
-attr({Grouper, _}, grouper) when Grouper =/= safe -> Grouper;
-attr({Grouper, List}, list) when Grouper =/= safe -> List;
+attr({Grouper, _}, grouper) when Grouper !== safe -> Grouper;
+attr({Grouper, List}, list) when Grouper !== safe -> List;
 attr(undefined, _) -> no_value(undefined);
 attr(V, Name) -> no_attribute(V, atom_to_list(Name)).
 
@@ -587,7 +587,7 @@ call(V, _, _) -> is_undefined(V) ? no_value(V) : fail('TypeError', ["'", python(
 call(#'$loop'{index0 = N}, cycle, As, _) ->
     As === [] andalso fail('TypeError', "no items for cycling given"),
     lists:nth(N rem length(As) + 1, As);
-call(#'$loop'{key = Key}, changed, As, _) -> put(Key, {last, As}) =/= {last, As};
+call(#'$loop'{key = Key}, changed, As, _) -> put(Key, {last, As}) !== {last, As};
 call({'$cycler', Items, Key}, next, [], _) ->
     N = get(Key),
     put(Key, (N + 1) rem tuple_size(Items)),
@@ -619,7 +619,7 @@ op('/', A, B) when is_number(A), is_number(B) -> finite(fun() -> A / B end);
 op('//', A, B) when is_integer(A), is_integer(B) -> floor_div(A, B);
 op('//', A, B) when is_number(A), is_number(B) -> math:floor(A / B);
 op('%', A, B) when is_integer(A), is_integer(B) -> A - B * floor_div(A, B);
-op('%', A, B) when is_number(A), is_number(B) -> R = math:fmod(A, B), abs(R) > 0 andalso (R < 0) =/= (B < 0) ? R + B : R;
+op('%', A, B) when is_number(A), is_number(B) -> R = math:fmod(A, B), abs(R) > 0 andalso (R < 0) !== (B < 0) ? R + B : R;
 op('**', A, B) when is_integer(A), is_integer(B), B >= 0 -> power(A, B);
 op('**', A, B) when is_number(A), is_number(B) ->
     A == 0 andalso fail('ZeroDivisionError', "0.0 cannot be raised to a negative power"),
@@ -647,7 +647,7 @@ add_text(A, B) -> <<(str(A))/binary, (str(B))/binary>>.
 times({safe, T}, N) -> {safe, times(flat(T), N)};
 times(T, N) -> binary:copy(str(T), max(0, N)).
 
-floor_div(A, B) when A rem B =/= 0, (A < 0) =/= (B < 0) -> A div B - 1;
+floor_div(A, B) when A rem B !== 0, (A < 0) !== (B < 0) -> A div B - 1;
 floor_div(A, B) -> A div B.
 
 power(_, 0) -> 1;
@@ -674,7 +674,7 @@ compare(in, A, B) ->
         string ->
             is_string(A) orelse fail('TypeError', ["'in <string>' requires string as left operand, not ", python(A)]),
             Part = str(A),
-            Part === <<>> orelse binary:match(str(B), Part) =/= nomatch;
+            Part === <<>> orelse binary:match(str(B), Part) !== nomatch;
         dict when is_binary(A) -> is_map_key(A, B) orelse is_map_key(name_atom(A), B);
         dict -> is_map_key(key(A), B);
         _ -> lists:any(fun(E) -> equal(A, E) end, items(B))
@@ -718,5 +718,5 @@ less(A, B) ->
     end.
 
 less_parts([A | As], [B | Bs]) -> equal(A, B) ? less_parts(As, Bs) : less(A, B);
-less_parts([], Bs) -> Bs =/= [];
+less_parts([], Bs) -> Bs !== [];
 less_parts(_, []) -> false.

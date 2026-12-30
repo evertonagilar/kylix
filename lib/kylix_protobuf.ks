@@ -151,7 +151,7 @@ fields(Body, Scope, How, Types) ->
         ({oneof, N, Fs}) -> [field(F, binary_to_atom(N), Scope, How, Types) || {field, _, _, _, _, _} = F <- Fs];
         (_) -> []
     end, Body),
-    Fields = [F#{rivals => [G.name || G <- Fields0, F.oneof =/= none, G.oneof === F.oneof, G.name =/= F.name]} || F <- Fields0],
+    Fields = [F#{rivals => [G.name || G <- Fields0, F.oneof !== none, G.oneof === F.oneof, G.name !== F.name]} || F <- Fields0],
     length(lists:uniq([F.number || F <- Fields])) === length(Fields) orelse throw({same_number, Scope}),
     #{fields => #{F.name => F || F <- Fields}, numbers => #{F.number => F || F <- Fields},
       repeated => [F.name || F <- Fields, F.label === repeated],
@@ -163,7 +163,7 @@ field({field, Label0, Type0, Name, Number, Settings}, Oneof, Scope, How, Types) 
     Label = case Label0 of "repeated" -> repeated; "required" -> required; map -> map; _ -> one end,
     Packed = case Settings === undefined orelse lists:keyfind("packed", 1, Settings) of {_, {word, W}} -> W === "true"; _ -> How.packed end,
     Written = case Settings === undefined orelse lists:keyfind("default", 1, Settings) of {_, V1} -> [written(V1, Type)]; _ -> [] end,
-    Presence = Label in [one, required] andalso Written === [] andalso (Oneof =/= none orelse Label0 =/= undefined orelse How.presence orelse is_message(Type)),
+    Presence = Label in [one, required] andalso Written === [] andalso (Oneof !== none orelse Label0 !== undefined orelse How.presence orelse is_message(Type)),
     Default = case {Label, Written} of {repeated, _} -> []; {map, _} -> #{}; {_, [D]} -> D; _ when Presence -> none; _ -> zero(Type) end,
     #{name => binary_to_atom(Name), number => Number, type => Type, label => Label, oneof => Oneof, presence => Presence, default => Default,
       packed => Packed andalso Label === repeated andalso not is_message(Type) andalso Type not in [string, bytes]}.
@@ -208,8 +208,8 @@ outside(Scope) -> iolist_to_binary(lists:join($., lists:droplast(binary:split(Sc
 %% SayHello is say_hello, and GetURL is get_url.
 snake(Name) -> snake(binary_to_list(Name), []).
 snake([], Done) -> list_to_atom(string:lowercase(lists:reverse(Done)));
-snake([C | T], [P | _] = Done) when C in $A..$Z, P =/= $_ ->
-    IsWord = P in $a..$z orelse P in $0..$9 orelse (T =/= [] andalso hd(T) in $a..$z),
+snake([C | T], [P | _] = Done) when C in $A..$Z, P !== $_ ->
+    IsWord = P in $a..$z orelse P in $0..$9 orelse (T !== [] andalso hd(T) in $a..$z),
     snake(T, IsWord ? [C, $_ | Done] : [C | Done]);
 snake([C | T], Done) -> snake(T, [C | Done]).
 
@@ -234,7 +234,7 @@ encode(#{messages := Ms} = S, Name, Map) ->
 
 put_message(Map, #{fields := Fields, order := Order}, S, Path) when is_map(Map) ->
     [error({no_field, lists:reverse([K | Path])}) || K := _ <- Map, not is_map_key(K, Fields)],
-    [put_field(F, V, S, [K | Path]) || #{name := K} = F <- Order, #{K := V} <- [Map], V =/= undefined];
+    [put_field(F, V, S, [K | Path]) || #{name := K} = F <- Order, #{K := V} <- [Map], V !== undefined];
 put_message(V, _, _, Path) -> error({bad_field, lists:reverse(Path), V}).
 
 put_field(#{label := repeated, packed := true, number := N, type := T}, [_ | _] = L, S, Path) ->
@@ -251,7 +251,7 @@ put_field(#{presence := false, default := D}, D, _, _) -> [];
 put_field(#{presence := false, label := one, type := {enum, _} = T, default := D, number := N}, V, S, Path) ->
     I = number(T, V, S, Path),
     I === number(T, D, S, Path) ? [] : put_one(N, T, I, S, Path);
-put_field(#{label := L, number := N, type := T}, V, S, Path) when L =/= repeated, L =/= map -> put_one(N, T, V, S, Path);
+put_field(#{label := L, number := N, type := T}, V, S, Path) when L !== repeated, L !== map -> put_one(N, T, V, S, Path);
 put_field(_, V, _, Path) -> error({bad_field, lists:reverse(Path), V}).
 
 put_one(N, T, V, S, Path) ->
@@ -357,7 +357,7 @@ get_varint(<<>>, _, _) -> bad(truncated).
 set(#{label := repeated, name := K, type := T} = F, W, V, S, Map, Deep) ->
     #{K := L} = Map,
     %% Numbers may come together, whatever the schema says.
-    Map#{K := (W === 2 andalso wire(T) =/= 2 ? together(T, V, S, L) : [value(F, T, W, V, S, none, Deep) | L])};
+    Map#{K := (W === 2 andalso wire(T) !== 2 ? together(T, V, S, L) : [value(F, T, W, V, S, none, Deep) | L])};
 set(#{label := map, name := K, type := {map, KT, VT}}, 2, V, S, Map, Deep) ->
     #{K := Old} = Map,
     One = #{label => one, presence => true, oneof => none, default => none},
@@ -389,7 +389,7 @@ value(_, T, W, V, S, Old, Deep) ->
         uint64 -> V;
         sint32 -> unzigzag(V band 16#FFFFFFFF);
         sint64 -> unzigzag(V);
-        bool -> V =/= 0;
+        bool -> V !== 0;
         string -> case unicode:characters_to_binary(V) of V -> V; _ -> bad(bad_utf8) end;
         bytes -> V;
         fixed32 -> <<I:32/little>> = V, I;

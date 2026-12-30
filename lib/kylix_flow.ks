@@ -68,11 +68,11 @@ part(Id, C) ->
         undefined -> [C];
         {Total, Held, Timer} ->
             case C of
-                {data, nofin, Data} when Data =:= ""; Data =:= [] -> [];
+                {data, nofin, Data} when Data === ""; Data === [] -> [];
                 {data, nofin, Data} -> stopped(Timer), more(Id, Total, Held, iolist_to_binary(Data));
                 {data, fin, Data} -> stopped(Timer), [{data, fin, [Held, Data]}];
-                {_, _} when element(1, C) =:= trailers, Held =/= "" -> stopped(Timer), [{data, nofin, Held}, C];
-                {sendfile, _, _, _, _} when Held =/= "" -> stopped(Timer), put({?MODULE, Id}, {Total, "", none}), [{data, nofin, Held}, C];
+                {_, _} when element(1, C) === trailers, Held !== "" -> stopped(Timer), [{data, nofin, Held}, C];
+                {sendfile, _, _, _, _} when Held !== "" -> stopped(Timer), put({?MODULE, Id}, {Total, "", none}), [{data, nofin, Held}, C];
                 _ -> [C]
             end
     end.
@@ -85,7 +85,7 @@ more(Id, Total, Held, "") -> put({?MODULE, Id}, {Total, "", none}), [{data, nofi
 more(Id, Total0, Held, Data) ->
     Total = Total0 + byte_size(Data),
     %% The windows that programs choose are multiples of 1024, or of the 65535 of the protocol.
-    case Total rem 1024 =:= 0 orelse Total rem 65535 =:= 0 of
+    case Total rem 1024 === 0 orelse Total rem 65535 === 0 of
         true ->
             Size = byte_size(Data) - 1,
             <<First:Size/binary, Last/binary>> = Data,

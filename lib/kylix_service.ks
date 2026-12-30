@@ -103,10 +103,10 @@ quoted(Text) ->
 line(Text) -> case binary:match(Text, ["\n", "\r", <<0>>]) of nomatch -> Text; _ -> throw({bad_text, Text}) end.
 
 -spec is_name(binary()) -> boolean().
-is_name(Name) -> re:run(Name, "^[a-z][a-z0-9-]{0,62}$", [{capture, none}, dollar_endonly]) =:= match.
+is_name(Name) -> re:run(Name, "^[a-z][a-z0-9-]{0,62}$", [{capture, none}, dollar_endonly]) === match.
 
 credentials(Spec) -> lists:sort(maps:keys(Spec?.credentials ?? #{})).
-has_state(Spec) -> (Spec?.state ?? false) =/= false.
+has_state(Spec) -> (Spec?.state ?? false) !== false.
 
 %% --- Install and remove ---
 
@@ -124,22 +124,22 @@ install(#{name := Name, program := Program} = Spec, System) ->
         %% All is read before anything is written.
         Secrets = [{C, read(File)} || C := File <- Spec?.credentials ?? #{}],
         Folder = path(System, ["/etc/", Name]),
-        Before =:= none andalso filelib:is_dir(Folder) andalso throw({not_ours, Folder}),
+        Before === none andalso filelib:is_dir(Folder) andalso throw({not_ours, Folder}),
         HadState = filelib:is_dir(path(System, ["/var/lib/", Name])),
         Units = [{unit_file(Name, System), Unit} | [{path(System, [?UNITS, "/", N]), Text} || {N, Text} <- helpers(Spec)]],
-        Old = Before =:= ours ? saved([path(System, [?BIN, "/", Program]), unit_file(Name, System) | helper_files(Name, System)] ++ in_folder(Folder)) : [],
+        Old = Before === ours ? saved([path(System, [?BIN, "/", Program]), unit_file(Name, System) | helper_files(Name, System)] ++ in_folder(Folder)) : [],
         copy_program(Program, System),
         _ = file:del_dir_r(Folder),
-        Secrets =:= [] orelse begin make_folder(Folder), [write(filename:join(Folder, C), Data, 8#600) || {C, Data} <- Secrets] end,
+        Secrets === [] orelse begin make_folder(Folder), [write(filename:join(Folder, C), Data, 8#600) || {C, Data} <- Secrets] end,
         begin_state(Name, Spec?.state ?? false, System),
         [delete(F) || F <- helper_files(Name, System), not lists:keymember(F, 1, Units)],
         [write(F, Text, 8#644) || {F, Text} <- Units],
         try begins(Name, System)
         catch throw:Why ->
-            Before =:= none ? remove(Name, #{state => not HadState, system => System}) : comes_back(Name, Folder, Units, Old, System),
+            Before === none ? remove(Name, #{state => not HadState, system => System}) : comes_back(Name, Folder, Units, Old, System),
             throw(Why)
         end,
-        {ok, Before =:= none ? installed : updated}
+        {ok, Before === none ? installed : updated}
     catch throw:Problem -> {error, Problem}
     end.
 
@@ -150,7 +150,7 @@ saved(Files) -> [{F, Data, element(8, Info) band 8#777} || F <- Files, {ok, Data
 comes_back(Name, Folder, Units, Old, System) ->
     _ = file:del_dir_r(Folder),
     [delete(F) || {F, _} <- Units, not lists:keymember(F, 1, Old)],
-    [make_folder(Folder) || lists:any(fun({F, _, _}) -> filename:dirname(F) =:= Folder end, Old)],
+    [make_folder(Folder) || lists:any(fun({F, _, _}) -> filename:dirname(F) === Folder end, Old)],
     [write(F, Data, Mode) || {F, Data, Mode} <- Old],
     _ = run(System, ["daemon-reload"]), run(System, ["restart", service(Name)]).
 
@@ -162,7 +162,7 @@ args(Name) -> args(Name, system()).
 args(Name, System) ->
     try
         is_name(Name) orelse throw({bad_name, Name}),
-        owner(Name, System) =:= ours orelse throw(not_installed),
+        owner(Name, System) === ours orelse throw(not_installed),
         {match, [Line]} = re:run(read(unit_file(Name, System)), ["^ExecStart=", ?BIN, "/[a-z0-9-]+(.*)$"], [multiline, {capture, [1], binary}]),
         {ok, given(Line)}
     catch throw:Problem -> {error, Problem}
@@ -187,7 +187,7 @@ remove(Name, Options) ->
         is_name(Name) orelse throw({bad_name, Name}),
         is_ready(System),
         Owner = owner(Name, System),
-        Owner =:= ours andalso begin
+        Owner === ours andalso begin
             {ok, Unit} = file:read_file(unit_file(Name, System)),
             systemctl(System, ["disable", "--now", service(Name)]),
             Helpers = helper_files(Name, System),
@@ -199,7 +199,7 @@ remove(Name, Options) ->
             [remove_program(Program, System) || {match, [Program]} <- [re:run(Unit, ["^ExecStart=", ?BIN, "/([a-z0-9-]+)"], [multiline, {capture, [1], list}])]]
         end,
         HadState = (Options?.state ?? false) andalso remove_state(Name, System),
-        Owner =:= ours orelse HadState ? ok : {error, not_installed}
+        Owner === ours orelse HadState ? ok : {error, not_installed}
     catch throw:Problem -> {error, Problem}
     end.
 
@@ -237,7 +237,7 @@ unit_file(Name, System) -> path(System, [?UNITS, "/", service(Name)]).
 owner(Name, System) ->
     File = unit_file(Name, System), Size = byte_size(?MARK),
     case file:read_file(File) of
-        {ok, <<Begin:Size/binary, _/binary>>} when Begin =:= ?MARK -> ours;
+        {ok, <<Begin:Size/binary, _/binary>>} when Begin === ?MARK -> ours;
         {ok, _} -> throw({not_ours, File});
         {error, enoent} ->
             %% One of the distribution, that ours would hide
@@ -250,7 +250,7 @@ owner(Name, System) ->
 %% Changed at once: the one that runs goes on with the old file until it begins again.
 copy_program(Program, #{program := Self} = System) ->
     To = path(System, [?BIN, "/", Program]),
-    To =:= Self orelse begin
+    To === Self orelse begin
         ok(To, filelib:ensure_dir(To)),
         New = ~f"{{To}}.new",
         case file:copy(Self, New) of {ok, _} -> ok; {error, Why} -> throw({file, Self, Why}) end,
@@ -261,8 +261,8 @@ copy_program(Program, #{program := Self} = System) ->
 %% Another service may use the same one.
 remove_program(Program, System) ->
     Line = iolist_to_binary(["ExecStart=", ?BIN, "/", Program, " "]),
-    Others = [F || F <- filelib:wildcard(path(System, [?UNITS, "/*.service"])), {ok, Text} <- [file:read_file(F)], binary:match(Text, Line) =/= nomatch],
-    Others =:= [] andalso delete(path(System, [?BIN, "/", Program])).
+    Others = [F || F <- filelib:wildcard(path(System, [?UNITS, "/*.service"])), {ok, Text} <- [file:read_file(F)], binary:match(Text, Line) !== nomatch],
+    Others === [] andalso delete(path(System, [?BIN, "/", Program])).
 
 %% The folder is of root now. systemd takes it to /var/lib/private and gives it to the user of the service.
 begin_state(Name, From, System) when is_list(From); is_binary(From) ->
@@ -299,10 +299,10 @@ ok(File, {error, Why}) -> throw({file, File, Why}).
 %% --- systemd ---
 
 is_ready(#{root := Root} = System) ->
-    Root =/= [] andalso Root =/= "" orelse filelib:is_dir("/run/systemd/system") orelse throw(no_systemd),
+    Root !== [] andalso Root !== "" orelse filelib:is_dir("/run/systemd/system") orelse throw(no_systemd),
     Units = path(System, [?UNITS]),
     case file:read_file_info(Units) of
-        {ok, Info} when element(4, Info) =:= read_write -> ok;
+        {ok, Info} when element(4, Info) === read_write -> ok;
         {ok, _} -> throw(not_root);
         {error, Why} -> throw({file, Units, Why})
     end.
@@ -316,7 +316,7 @@ stays(_, _, 0) -> ok;
 stays(Name, System, Left) ->
     case run(System, ["show", "-p", "ActiveState,NRestarts", service(Name)]) of
         {0, Text} ->
-            Is = fun(X) -> binary:match(Text, X) =/= nomatch end,
+            Is = fun(X) -> binary:match(Text, X) !== nomatch end,
             Is("ActiveState=active") andalso Is("NRestarts=0") orelse begin
                 _ = run(System, ["stop", service(Name)]),
                 throw({stopped, said(Name, System)})

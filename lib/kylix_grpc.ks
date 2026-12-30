@@ -182,7 +182,7 @@ do_call(Parent, #{path := Path} = Req, #{services := Services, max := Max, compr
                 _ -> fails(unimplemented, ["no method ", Path])
             end
     end,
-    IsZipped = Compress andalso binary:match(cowboy_req:header("grpc-accept-encoding", Req, ""), "gzip") =/= nomatch,
+    IsZipped = Compress andalso binary:match(cowboy_req:header("grpc-accept-encoding", Req, ""), "gzip") !== nomatch,
     Begin = fun(More) ->
         Parent ! {self(), begun},
         cowboy_req:stream_reply(200, maps:merge(#{K => coded(K, V) || K := V <- More}, #{"content-type" => "application/grpc", "grpc-encoding" => IsZipped ? "gzip" : "identity",
@@ -193,7 +193,7 @@ do_call(Parent, #{path := Path} = Req, #{services := Services, max := Max, compr
         {stream, Items} when Gives ->
             %% Few: each one may have megabytes, and the client may be slow.
             case kylix_stream:fold(Items, fun(Map, R) -> Put(Map, R === none ? Begin(#{}) : R) end, none, #{ahead => 8}) of
-                {ok, R} -> ended(ok, "", R === none ? Req : R, R =/= none);
+                {ok, R} -> ended(ok, "", R === none ? Req : R, R !== none);
                 {error, Why} -> exit(Why)
             end;
         {error, {Status, Text}} -> fails(Status, Text);
@@ -298,7 +298,7 @@ open(#{connection := C, schema := S, max := Max, metadata := Fixed}, Method, Opt
     Compress = Options?.compress ?? false,
     Headers = [{"content-type", "application/grpc"}, {"te", "trailers"}, {"grpc-accept-encoding", "gzip,identity"}]
         ++ [{"grpc-encoding", "gzip"} || Compress]
-        ++ [{"grpc-timeout", timeout_text(left(Deadline))} || Deadline =/= infinity]
+        ++ [{"grpc-timeout", timeout_text(left(Deadline))} || Deadline !== infinity]
         ++ [{K, coded(K, V)} || K := V <- maps:merge(Fixed, Options?.metadata ?? #{})],
     case kylix_http2:open(C, "POST", ["/", Method], Headers) of
         {ok, Stream} -> {ok, #{stream => Stream, schema => S, in => In, out => Out, max => Max, deadline => Deadline, buffer => "", encoding => none, compress => Compress}};
@@ -360,7 +360,7 @@ is_binary_name(K) -> byte_size(K) > 4 andalso binary:part(K, byte_size(K), -4) =
 coded(K, V) -> is_binary_name(iolist_to_binary(K)) ? base64:encode(V, #{padding => false}) : iolist_to_binary(V).
 unbase(V) -> try base64:decode(V, #{padding => false}) catch error:_ -> try base64:decode(V) catch error:_ -> V end end.
 
-quoted(Text) -> << <<(if C >= 32, C =< 126, C =/= $% -> <<C>>; true -> <<$%, (binary:encode_hex(<<C>>))/binary>> end)/binary>> || <<C>> <= unicode:characters_to_binary(Text) >>.
+quoted(Text) -> binary { from C in (unicode:characters_to_binary(Text)).bytes() select C >= 32 andalso C =< 126 andalso C !== $% ? <<C>> : <<$%, (binary:encode_hex(<<C>>))/binary>> }.
 plain_text(<<$%, H:2/binary, T/binary>>) -> try <<(binary:decode_hex(H))/binary, (plain_text(T))/binary>> catch error:_ -> <<$%, H/binary, (plain_text(T))/binary>> end;
 plain_text(<<C, T/binary>>) -> <<C, (plain_text(T))/binary>>;
 plain_text(<<>>) -> <<>>.

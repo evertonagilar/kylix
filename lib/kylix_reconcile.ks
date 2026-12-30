@@ -28,7 +28,7 @@
     min_backoff => pos_integer(),    %% ms after the first failure, that doubles (100)
     max_backoff => pos_integer(),    %% and the most that it waits (30000)
     resync => timeout(),             %% ms between two readings of keys/1 (infinity)
-    on_error => fun((key(), Why :: term(), Failures :: pos_integer()) -> term())
+    on_error => (key, Why: term, Failures: pos_integer) -> term
 }.
 
 -callback init(Args :: term()) -> {ok, Ctx :: term()} | {stop, Why :: term()}.
@@ -193,7 +193,7 @@ timer(Key, Ms, #state{timers = Timers} = S) ->
 no_timer(Key, #state{timers = Timers} = S) -> S#state{timers = maps:remove(Key, Timers)}.
 
 settled(#state{waiting = [_ | _] = Waiting, queued = Queued, running = Running} = S)
-  when map_size(Queued) =:= 0, map_size(Running) =:= 0 ->
+  when map_size(Queued) === 0, map_size(Running) === 0 ->
     _ = [gen_server:reply(From, ok) || From <- Waiting],
     S#state{waiting = []};
 settled(S) -> S.

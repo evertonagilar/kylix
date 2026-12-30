@@ -84,7 +84,7 @@ files(Dir) -> #{Name => read(filename:join(Dir, Name)) || Name <- names(unicode:
 
 names(Dir, Inside) ->
     Found = case file:list_dir(filename:join(Dir, Inside)) of {ok, Fs} -> Fs; {error, Why} -> error({template, 'TemplateNotFound', ~f"{{Dir}}: {{file:format_error(Why)}}"}) end,
-    [Name || File <- lists:sort(Found), hd(File) =/= $., Path <- [Inside === "" ? unicode:characters_to_binary(File) : <<Inside/binary, "/", (unicode:characters_to_binary(File))/binary>>],
+    [Name || File <- lists:sort(Found), hd(File) !== $., Path <- [Inside === "" ? unicode:characters_to_binary(File) : <<Inside/binary, "/", (unicode:characters_to_binary(File))/binary>>],
         Name <- case file:read_link_info(filename:join(Dir, Path)) of
             {ok, Info} when element(3, Info) === directory -> names(Dir, Path);
             {ok, Info} when element(3, Info) === regular -> [Path];

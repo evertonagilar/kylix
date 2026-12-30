@@ -68,7 +68,7 @@ topic(#{args.name := Name, query := Q, environ."kylix.rpc" := I, who := Who}) ge
         #{Name := F} ->
             case applied(F, Q, Who) of
                 {ok, Flow} -> {events, Flow ++ [{map, fun json_text/1}]};
-                {error, Code, Text, _} -> {Code =:= -32603 ? 500 : 400, Text}
+                {error, Code, Text, _} -> {Code === -32603 ? 500 : 400, Text}
             end;
         _ -> {404, "no such topic"}
     end.
@@ -97,8 +97,8 @@ json_text(Item) -> json:encode(Item).
 answers(Text, I, Who) ->
     case parsed(Text) of
         {ok, [_ | _] = Calls} when length(Calls) =< ?LIST ->
-            case [A || C <- Calls, A <- [answer(C, I, Who)], A =/= none] of [] -> none; L -> [$[, lists:join($,, L), $]] end;
-        {ok, L} when is_list(L) -> failed(null, -32600, L =:= [] ? "an empty list" : "too many calls in a list", none);
+            case [A || C <- Calls, A <- [answer(C, I, Who)], A !== none] of [] -> none; L -> [$[, lists:join($,, L), $]] end;
+        {ok, L} when is_list(L) -> failed(null, -32600, L === [] ? "an empty list" : "too many calls in a list", none);
         {ok, Call} -> answer(Call, I, Who);
         error -> failed(null, -32700, "this is not JSON", none)
     end.
@@ -112,7 +112,7 @@ answer(Call, I, Who) ->
                 #{Name := F} -> in_time(F, Params, Who, I?.timeout ?? ?TIME);
                 _ -> {error, -32601, "no such method", none}
             end,
-            Id =:= none ? none : result(Id, Result);
+            Id === none ? none : result(Id, Result);
         Bad -> Bad
     end.
 
@@ -120,9 +120,9 @@ answer(Call, I, Who) ->
 checked(#{"jsonrpc" := "2.0", "method" := Name} = Call) when is_binary(Name) ->
     Id = Call?."id" ?? none, Params = Call?."params" ?? [],
     if
-        not (is_binary(Id) orelse is_number(Id) orelse Id =:= null orelse Id =:= none) -> failed(null, -32600, "the id has to be a text or a number", none);
+        not (is_binary(Id) orelse is_number(Id) orelse Id === null orelse Id === none) -> failed(null, -32600, "the id has to be a text or a number", none);
         is_map(Params); is_list(Params) -> {ok, Id, Name, Params};
-        true -> failed(Id =:= none ? null : Id, -32600, "params has to be a list or an object", none)
+        true -> failed(Id === none ? null : Id, -32600, "params has to be a list or an object", none)
     end;
 checked(#{"id" := Id}) when is_binary(Id); is_number(Id) -> failed(Id, -32600, "this is not a call of JSON-RPC 2.0", none);
 checked(_) -> failed(null, -32600, "this is not a call of JSON-RPC 2.0", none).
@@ -135,7 +135,7 @@ in_time(F, Params, Who, Time) ->
         {'DOWN', Ref, _, _, {?MODULE, R}} -> R;
         {'DOWN', Ref, _, _, Why} -> logger:error("kylix_rpc: ~tp", [Why]), {error, -32603, "internal error", none};
         %% Who asked is gone.
-        {'EXIT', From, Why} when From =/= Pid -> exit(Pid, kill), exit(Why)
+        {'EXIT', From, Why} when From !== Pid -> exit(Pid, kill), exit(Why)
     after Time ->
         exit(Pid, kill), receive {'DOWN', Ref, _, _, _} -> ok end,
         {error, -32000, "it took too long", none}
@@ -168,18 +168,18 @@ result(Id, {error, Code, Text, Data}) -> failed(Id, Code, Text, Data).
 
 failed(Id, Code, Text, Data) ->
     E = #{code => Code, message => unicode:characters_to_binary(Text)},
-    json:encode(#{jsonrpc => "2.0", id => Id, error => Data =:= none ? E : E#{data => Data}}).
+    json:encode(#{jsonrpc => "2.0", id => Id, error => Data === none ? E : E#{data => Data}}).
 
 %% ---- WebSocket: a call does not wait for the ones before it
 
 line.text(Text, #{interface := I, who := Who, calls := Calls} = S) ->
     case parsed(Text) of
-        {ok, #{"method" := Name} = Call} when Name =:= "subscribe"; Name =:= "unsubscribe" ->
+        {ok, #{"method" := Name} = Call} when Name === "subscribe"; Name === "unsubscribe" ->
             case checked(Call) of {ok, Id, _, Params} -> topics(Name, Id, Params, S); Bad -> {send, Bad, S} end;
         {ok, _} ->
             {Pid, Ref} = spawn_opt(fun() -> exit({?MODULE, answers(Text, I, Who)}) end, [monitor]),
             %% Who sends more than it may waits.
-            map_size(Calls) + 1 =:= ?CALLS andalso kylix_flash:pause(),
+            map_size(Calls) + 1 === ?CALLS andalso kylix_flash:pause(),
             {ok, S#{calls := Calls#{Ref => Pid}}};
         error -> {send, failed(null, -32700, "this is not JSON", none), S}
     end.
@@ -188,7 +188,7 @@ line.binary(_, S) -> {send, failed(null, -32700, "the calls come in text", none)
 line.info({'DOWN', Ref, _, _, Why}, #{calls := Calls, subscriptions := Subs} = S) ->
     case S of
         #{calls := #{Ref := _}} ->
-            map_size(Calls) =:= ?CALLS andalso kylix_flash:resume(),
+            map_size(Calls) === ?CALLS andalso kylix_flash:resume(),
             S1 = S#{calls := maps:remove(Ref, Calls)},
             case Why of
                 {?MODULE, none} -> {ok, S1};
@@ -196,8 +196,8 @@ line.info({'DOWN', Ref, _, _, Why}, #{calls := Calls, subscriptions := Subs} = S
                 _ -> {ok, S1}
             end;
         #{subscriptions := #{Ref := {N, _}}} ->
-            Why =:= normal orelse logger:error("kylix_rpc: a topic ended: ~tp", [Why]),
-            {send, told("end", #{subscription => N, ok => Why =:= normal}), S#{subscriptions := maps:remove(Ref, Subs)}};
+            Why === normal orelse logger:error("kylix_rpc: a topic ended: ~tp", [Why]),
+            {send, told("end", #{subscription => N, ok => Why === normal}), S#{subscriptions := maps:remove(Ref, Subs)}};
         _ -> {ok, S}
     end;
 %% One is asked for when the one before went out: who reads slowly makes the source wait.
@@ -226,7 +226,7 @@ topics("subscribe", Id, #{"topic" := Name} = P, #{interface := I, who := Who, su
         _ -> replied(Id, {error, -32601, "no such topic", none}, S)
     end;
 topics("unsubscribe", Id, #{"subscription" := N}, #{subscriptions := Subs} = S) ->
-    case [{R, Stream} || R := {M, Stream} <- Subs, M =:= N] of
+    case [{R, Stream} || R := {M, Stream} <- Subs, M === N] of
         [{R, Stream}] -> kylix_stream:stop(Stream), replied(Id, {ok, true}, S#{subscriptions := maps:remove(R, Subs)});
         [] -> replied(Id, {ok, false}, S)
     end;

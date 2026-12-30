@@ -86,7 +86,7 @@ app(Modules, Options) ->
     Attributes = [{N, {M, V}} || M <- Modules, {N, Vs} <- M:module_info(attributes), V <- Vs],
     Own = [{Parts, Ms, {M, F}} || {route, {M, R}} <- Attributes, {Parts, Ms, F} <- [route(R)]],
     Folders = #{templates => templates(Options, Modules), static => static_folder(Options, Modules)},
-    Static = Folders.static =/= none ? [route({"/static/<path:filename>", [get], static})] : [],
+    Static = Folders.static !== none ? [route({"/static/<path:filename>", [get], static})] : [],
     Routes = (Static ++ Own).sort_by(R -> weight(R)),
     [Before, After] = [[F || {N, F} <- Attributes, N === Name] || Name <- [before, 'after']],
     [erlang:function_exported(M, F, A) orelse error({not_exported, {M, F, A}}) || {{M, F}, A} <- [{F, 1} || {_, _, F} <- Own] ++ [{F, 1} || F <- Before] ++ [{F, 2} || F <- After]],
@@ -95,7 +95,7 @@ app(Modules, Options) ->
     case Folders of #{templates := {folder, Dir}} -> fresh(Dir); _ -> ok end,
     (maps:merge(Options, Folders))#{prefix => bytes(Options?.prefix ?? ""), routes => Routes, keys => Keys, before => Before, 'after' => After, events => own_events([F || {_, _, F} <- Own]),
         cookie_secure => Options?.cookie_secure ?? (tls in Options),
-        error_handlers => #{from {errorhandler, {M, {Code, F}}} in lists:reverse(Attributes) select Code => {M, F}}}.
+        error_handlers => #{from {errorhandler, {M, {Code, F}}} in Attributes.reverse() select Code => {M, F}}}.
 
 -spec own_events([own()]) -> #{{own(), Event :: atom()} => own()}.
 own_events(Functions) ->
@@ -167,7 +167,7 @@ application(App, Environ, StartResponse) ->
 event(#{events := Events}, Function, Event) -> case Events of #{{Function, Event} := F} -> [F]; _ -> [] end.
 
 %% Runs what is of the application: what leaves it by abort or by an error is an answer too.
--spec attempt(app(), request(), fun(() -> T)) -> {value, T} | {failed, complete()}.
+-spec attempt(app(), request(), () -> T) -> {value, T} | {failed, complete()}.
 attempt(App, #{path := Path} = Req, F) ->
     try {value, F()}
     catch
@@ -180,11 +180,11 @@ attempt(App, #{path := Path} = Req, F) ->
             {failed, failed(App, Req, 500, [])}
     end.
 
--spec answer(app(), request(), fun((request()) -> response())) -> complete().
+-spec answer(app(), request(), (request) -> response) -> complete().
 answer(App, Req, Run) -> {_, Complete} = attempt(App, Req, () -> response(Run(Req), 200)), Complete.
 
 %% Each one gives ok, {ok, Req} with something more in it, or the answer; and then nothing else runs.
--spec before([own()], app(), request(), fun((request()) -> response())) -> {request(), complete()}.
+-spec before([own()], app(), request(), (request) -> response) -> {request(), complete()}.
 before([], App, Req, Run) -> {Req, answer(App, Req, Run)};
 before([{M, F} | T], App, Req, Run) ->
     case attempt(App, Req, () -> M:F(Req)) of
@@ -232,7 +232,7 @@ received(App, Environ) ->
     %% A proxy may take the prefix away or not.
     Given = Environ?."PATH_INFO" ?? "",
     Path = case string:prefix(Given, Prefix) of
-        <<"/", _/binary>> = Inside when Prefix =/= "" -> Inside;
+        <<"/", _/binary>> = Inside when Prefix !== "" -> Inside;
         _ -> Given
     end,
     put(?MODULE, App#{script => <<(Environ?."SCRIPT_NAME" ?? "")/binary, Prefix/binary>>, environ => Environ, path => Path}),
@@ -240,7 +240,7 @@ received(App, Environ) ->
     #{'__type__' => request, environ => Environ, method => Environ."REQUEST_METHOD", path => Path, args => #{}, query => #{}}.
 
 %% The function of the route, or none, and what gives the answer
--spec found(app(), request()) -> {own() | none, request(), fun((request()) -> response())}.
+-spec found(app(), request()) -> {own() | none, request(), (request) -> response}.
 found(#{routes := Routes} = App, #{method := Method, path := Path} = Req) ->
     Parts = case Path of <<"/", P/binary>> -> binary:split(P, "/", [global]); _ -> [<<>>] end,
     All = [{Ms, F, Args} || {Ps, Ms, F} <- Routes, Args <- [match(Ps, Parts, #{})], Args !== none],
@@ -251,7 +251,7 @@ found(#{routes := Routes} = App, #{method := Method, path := Path} = Req) ->
         _ when Sockets !== [], is_map_key("kylix.upgrade", Req.environ) ->
             [{_, F, Args} | _] = Sockets,
             {F, Req#{args := Args}, R -> upgrade(App, F, R)};
-        [{static, #{filename := Name}, _} | _] when App.static =/= none -> {none, Req, R -> static(Name, R)};
+        [{static, #{filename := Name}, _} | _] when App.static !== none -> {none, Req, R -> static(Name, R)};
         %% For a function that answers get, a HEAD is a get whose body no one sees.
         [{{Module, F} = Own, Args, Ms} | _] -> {Own, Req#{args := Args, method := (Method in Ms ? Method : "GET")}, R -> Module:F(R)};
         [] when Sockets !== [], Found === [] ->
@@ -358,7 +358,7 @@ templates(_, Modules) ->
     case declared(templates, Modules) of
         {M, Dir} ->
             Made = list_to_atom(unicode:characters_to_list([atom_to_list(M), "_templates"])),
-            code:ensure_loaded(Made) =:= {module, Made} ? {compiled, Made} : {folder, Dir};
+            code:ensure_loaded(Made) === {module, Made} ? {compiled, Made} : {folder, Dir};
         none ->
             Inside = filename:join(code:root_dir(), ~s"templates"),
             filelib:is_dir(Inside) ? {folder, Inside} : none
@@ -458,7 +458,7 @@ json(Value) ->
 stream(Next) -> {Next, () -> ok}.
 
 %% Server-sent events: Step(State) -> {Data, State} | stop. Data goes to EventSource.onmessage.
--spec events(fun((State) -> {unicode:chardata(), State} | stop), State) -> response().
+-spec events((State) -> {unicode:chardata, State} | stop, State) -> response().
 events(Step, State) ->
     Next = fun Next(S) -> fun() ->
         case Step(S) of
@@ -476,7 +476,7 @@ event_text(Map) when is_map(Map) -> event_text(Map.to_json());
 event_text(Data) -> iolist_to_binary([[["data: ", L, $\n] || L <- binary:split(bytes(Data), ["\r\n", "\n", "\r"], [global])], $\n]).
 
 %% The items of a kylix_stream as a body. The stream starts when the body is asked for, and stops with it.
--spec from_stream(kylix_stream:pipeline(), fun(([term()]) -> iodata()), Ping :: none | pos_integer()) -> wsgi_body().
+-spec from_stream(kylix_stream:pipeline(), ([term]) -> iodata, Ping :: none | pos_integer()) -> wsgi_body().
 from_stream(Pipeline, Format, Ping) ->
     Key = {?MODULE, make_ref()},
     {fun() ->
@@ -490,7 +490,7 @@ from_stream(Pipeline, Format, Ping) ->
 
 %% Window: how many items may be on their way, and how many are. Small ones go many at a time, and of large ones only two
 %% are in the memory.
--spec items(kylix_stream:stream(), Window :: {pos_integer(), non_neg_integer()}, fun(([term()]) -> iodata()), Ping :: none | pos_integer(), timeout()) -> next().
+-spec items(kylix_stream:stream(), Window :: {pos_integer(), non_neg_integer()}, ([term]) -> iodata, Ping :: none | pos_integer(), timeout()) -> next().
 items({_, Ref} = Stream, {Window, Coming}, Format, Ping, Wait) -> fun() ->
     receive
         {stream, Ref, Items} ->
@@ -517,7 +517,7 @@ headers_now() -> case get({?MODULE, server}) of #{sent := false} -> send_headers
 -spec header(iodata(), request()) -> undefined | binary().
 header(Name, #{environ := E}) ->
     Key = variable(iolist_to_binary(Name)),
-    maps:get(Key in ["CONTENT_TYPE", "CONTENT_LENGTH"] ? Key : <<"HTTP_", Key/binary>>, E, undefined).
+    E?[Key in ["CONTENT_TYPE", "CONTENT_LENGTH"] ? Key : <<"HTTP_", Key/binary>>].
 
 %% The name of a header as in Environ, without HTTP_
 -spec variable(binary()) -> binary().
@@ -576,7 +576,7 @@ json_body(Req) ->
     case from_json(body(Req)) of {ok, Value} -> Value; _ -> abort(400) end.
 
 %% The body as the type that To converts to: Req.json(vote()) is this. What does not fit is a 400 that says where.
--spec json_body(request(), fun((json:decode_value()) -> {ok, T} | {[term()], #{}})) -> T.
+-spec json_body(request(), (json:decode_value) -> {ok, T} | {[term], #{}}) -> T.
 json_body(Req, To) ->
     case To(json_body(Req)) of
         {ok, Value} -> Value;
@@ -737,7 +737,7 @@ accepts(Coding, Header) ->
 %% each one is read once for this.
 -spec version(file:name_all(), tuple()) -> non_neg_integer().
 version(Path, Info) ->
-    case string:prefix(unicode:characters_to_list(Path), "/@kylix/") =/= nomatch andalso persistent_term:get({?MODULE, Path}, none) of
+    case string:prefix(unicode:characters_to_list(Path), "/@kylix/") !== nomatch andalso persistent_term:get({?MODULE, Path}, none) of
         false -> element(6, Info);
         none -> {ok, Data} = file:read_file(Path), Crc = erlang:crc32(Data), persistent_term:put({?MODULE, Path}, Crc), Crc;
         Crc -> Crc
@@ -833,7 +833,7 @@ serve(App, Environ, Out) ->
         erase(Key)
     end.
 
--spec start_response(binary(), headers(), exc_info()) -> fun((binary()) -> ok).
+-spec start_response(binary(), headers(), exc_info()) -> (binary) -> ok.
 start_response(Status, Headers, ExcInfo) ->
     Key = {?MODULE, server},
     check_start(Status, Headers, ExcInfo),
@@ -947,7 +947,7 @@ check_start(Status, Headers, ExcInfo) ->
 text(Text, Name) -> [?BAD(["a control character in ", Name]) || <<C>> <= Text, C < 32 orelse C === 127], ok.
 
 %% wsgi.input: it ends where the body ends. Source() -> {Data, Source} | eof.
--spec input(binary() | fun(() -> {binary(), fun()} | eof)) -> #{atom() => fun()}.
+-spec input(binary() | (() -> {binary, fun()} | eof)) -> #{atom() => fun()}.
 input(Body) when is_binary(Body) -> input(() -> {Body, fun() -> eof end});
 input(Source) ->
     Key = {?MODULE, make_ref()},
@@ -978,7 +978,7 @@ fill(Source, N, Size, Parts) ->
     case Source() of
         {Data, Next} when is_integer(N), Size + byte_size(Data) >= N -> {iolist_to_binary(lists:reverse(Parts, [Data])), Next};
         {Data, Next} -> fill(Next, N, Size + byte_size(Data), [Data | Parts]);
-        eof -> {iolist_to_binary(lists:reverse(Parts)), eof}
+        eof -> {iolist_to_binary(Parts.reverse()), eof}
     end.
 
 -spec line(term(), all | non_neg_integer()) -> binary().
@@ -1053,7 +1053,7 @@ unquote(Path) ->
 
 %% What comes after a %.
 -spec unquote_part(binary()) -> iolist().
-unquote_part(<<H, L, T/binary>>) when H =/= $+, H =/= $- ->
+unquote_part(<<H, L, T/binary>>) when H !== $+, H !== $- ->
     case byte([H, L]) of
         {ok, B} -> [B, T];
         _ -> throw({?MODULE, bad_path})
@@ -1242,14 +1242,14 @@ listening() -> case erase({?MODULE, listening}) of
 end.
 
 %% What an event gives, as a command of Cowboy. An error is told to the program, in close, and not to the client.
--spec handled(fun(() -> term()), socket()) -> {list(), socket()}.
+-spec handled(() -> term, socket()) -> {list(), socket()}.
 handled(F, #{timer := Timer} = S0) ->
     Timer === none orelse erlang:cancel_timer(Timer),
     S = S0#{timer := none},
     {Commands, S1} = result(F, S),
     {listening() ++ Commands, S1}.
 
--spec result(fun(() -> term()), socket()) -> {list(), socket()}.
+-spec result(() -> term, socket()) -> {list(), socket()}.
 result(F, #{req := Req} = S) ->
     try case F() of
         {ok, State} -> {[], S#{state := State}};
@@ -1306,7 +1306,7 @@ terminate(_, _, _) -> ok.
 
 %% Options: headers, protocols, args, tls (options of ssl), timeout to open, max_message, ping, and retry => Milliseconds, to
 %% open it again, always, until F or an event of it gives close. With retry it does not wait for the connection.
--spec connect(unicode:chardata(), fun((link()) -> term()), options()) -> {ok, pid()} | {error, Reason :: term()}.
+-spec connect(unicode:chardata(), (link) -> term, options()) -> {ok, pid()} | {error, Reason :: term()}.
 connect(Url, F, Options ?= #{}) ->
     [external, Module, Function] = [element(2, erlang:fun_info(F, I)) || I <- [type, module, name]],
     {module, _} = code:ensure_loaded(Module),
@@ -1330,7 +1330,7 @@ address_of(Url) ->
         _ -> error({bad_url, Url})
     end.
 
--spec linked(tuple(), app(), own(), fun((ok | {error, term()}) -> term())) -> ok.
+-spec linked(tuple(), app(), own(), (ok | {error, term}) -> term) -> ok.
 linked(Where, App, Function, Tell) ->
     Again = App?.retry,
     IsOver = case dial(Where, App) of
@@ -1560,10 +1560,10 @@ check_environ(E) ->
     Version !== {1, 0} andalso ?BAD("wsgi.version has to be {1, 0}"),
     Scheme !== "http" andalso Scheme !== "https" andalso ?BAD("wsgi.url_scheme has to be http or https"),
     <<>> in [Method, Name, Port] andalso ?BAD("an empty variable that cannot be empty"),
-    Has = fun(M, Fs) -> is_map(M) andalso Fs.all(({F, A}) -> is_function(maps:get(F, M, none), A)) end,
+    Has = fun(M, Fs) -> is_map(M) andalso Fs.all(({F, A}) -> is_function(M[F] ?? none, A)) end,
     Has(Input, [{read, 1}, {readline, 1}, {readlines, 1}, {next, 0}]) orelse ?BAD("wsgi.input lacks functions"),
     Has(Errors, [{write, 1}, {writelines, 1}, {flush, 0}]) orelse ?BAD("wsgi.errors lacks functions"),
-    Script = maps:get("SCRIPT_NAME", E, <<>>), Path = maps:get("PATH_INFO", E, <<>>),
+    Script = E["SCRIPT_NAME"] ?? <<>>, Path = E["PATH_INFO"] ?? <<>>,
     Script === "/" andalso ?BAD("SCRIPT_NAME cannot be /"),
     [?BAD([K, " has to start with /"]) || {K, V} <- [{"SCRIPT_NAME", Script}, {"PATH_INFO", Path}], V !== <<>>, binary:first(V) !== $/, V !== "*"],
     [?BAD("a bad CONTENT_LENGTH") || #{"CONTENT_LENGTH" := L} <- [E], not is_number_text(L)],

@@ -69,7 +69,7 @@ is_empty(<<>>) -> true;
 is_empty(S) when is_binary(S) -> false.
 
 -spec is_blank(string()) -> boolean().
-is_blank(S) when is_binary(S) -> trim_start_ws(S) =:= <<>>.
+is_blank(S) when is_binary(S) -> trim_start_ws(S) === <<>>.
 
 %% 0-based code point access returning a 1-codepoint string(), or undefined if out of bounds.
 -spec char_at(string(), integer()) -> string() | undefined.
@@ -82,8 +82,8 @@ char_at_loop(<<>>, _) -> undefined.
 
 -spec contains(string(), string() | char()) -> boolean().
 contains(S, <<>>) when is_binary(S) -> true;
-contains(S, Sub) when is_binary(S), is_binary(Sub) -> binary:match(S, Sub) =/= nomatch;
-contains(S, C) when is_binary(S), is_integer(C), C >= 0, C =< 16#10FFFF -> binary:match(S, <<C/utf8>>) =/= nomatch.
+contains(S, Sub) when is_binary(S), is_binary(Sub) -> binary:match(S, Sub) !== nomatch;
+contains(S, C) when is_binary(S), is_integer(C), C >= 0, C =< 16#10FFFF -> binary:match(S, <<C/utf8>>) !== nomatch.
 
 -spec starts_with(string(), string()) -> boolean().
 starts_with(S, <<>>) when is_binary(S) -> true;
@@ -97,11 +97,11 @@ starts_with(S, Prefix) when is_binary(S), is_binary(Prefix) ->
 -spec ends_with(string(), string()) -> boolean().
 ends_with(S, <<>>) when is_binary(S) -> true;
 ends_with(S, Suffix) when is_binary(S), is_binary(Suffix) ->
-    binary:longest_common_suffix([S, Suffix]) =:= erlang:byte_size(Suffix).
+    binary:longest_common_suffix([S, Suffix]) === erlang:byte_size(Suffix).
 
 -spec equals_ignore_case(string(), string()) -> boolean().
 equals_ignore_case(A, B) when is_binary(A), is_binary(B) ->
-    unicode:characters_to_binary(string:casefold(A)) =:= unicode:characters_to_binary(string:casefold(B)).
+    unicode:characters_to_binary(string:casefold(A)) === unicode:characters_to_binary(string:casefold(B)).
 
 %% Lexicographic code-point comparison: -1 | 0 | 1.
 %% For valid UTF-8 binaries, unsigned byte order equals Unicode code point order.
@@ -143,7 +143,7 @@ last_match_pos(_, _, _, _, Best) -> Best.
 %% Regex match — requires an explicit ~r"..." value ({regex, Pattern, Opts}).
 -spec matches(string(), regex()) -> boolean().
 matches(S, {regex, Pat, Opts}) when is_binary(S), is_binary(Pat), is_list(Opts) ->
-    re:run(S, Pat, [{capture, none} | Opts]) =:= match.
+    re:run(S, Pat, [{capture, none} | Opts]) === match.
 
 %% -------------------------------------------------------------------
 %% Transformation
@@ -184,11 +184,11 @@ trim_end(S, Chars) when is_binary(S), is_binary(Chars) ->
     unicode:characters_to_binary(string:trim(S, trailing, unicode:characters_to_list(Chars))).
 
 %% Unicode White_Space property (25 code points — matches Rust char::is_whitespace).
-is_ws(C) when C =:= 16#20; (C >= 16#09 andalso C =< 16#0D);
-              C =:= 16#85; C =:= 16#A0; C =:= 16#1680;
+is_ws(C) when C === 16#20; (C >= 16#09 andalso C =< 16#0D);
+              C === 16#85; C === 16#A0; C === 16#1680;
               (C >= 16#2000 andalso C =< 16#200A);
-              C =:= 16#2028; C =:= 16#2029; C =:= 16#202F;
-              C =:= 16#205F; C =:= 16#3000 -> true;
+              C === 16#2028; C === 16#2029; C === 16#202F;
+              C === 16#205F; C === 16#3000 -> true;
 is_ws(_) -> false.
 
 trim_start_ws(<<C/utf8, Rest/binary>> = S) ->
@@ -204,7 +204,7 @@ trim_end_at(_, 0) -> <<>>;
 trim_end_at(S, End) ->
     B = binary:at(S, End - 1),
     if
-        B =:= 16#20; (B >= 16#09 andalso B =< 16#0D) ->
+        B === 16#20; (B >= 16#09 andalso B =< 16#0D) ->
             trim_end_at(S, End - 1);
         B < 16#80 ->
             binary:part(S, 0, End);
