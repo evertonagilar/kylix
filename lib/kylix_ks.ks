@@ -27,8 +27,8 @@
 %%% too, and each line stays in its place. See docs/ARQUITETURA.md, 4.4.
 %%%-------------------------------------------------------------------
 -module(kylix_ks).
--export([file/1, file/2, string/2, string/3, is_made/1, parse_expr/1, parse_expr/2, infix_info/1]).
--export_type([checks/0, ks_expr/0]).
+-export([file/1, file/2, string/2, string/3, facts/1, facts/2, facts_string/2, facts_string/3, is_made/1, parse_expr/1, parse_expr/2, infix_info/1]).
+-export_type([checks/0, ks_expr/0, module_facts/0]).
 
 -define(MADE, "%% Made by kylix erl. Change the .ks instead.").
 -define(FORMAT, "^(.*):([<>]\\d+)?(p|\\.\\d+f|0\\d+[dxXb]|[dxXb])?$").
@@ -72,6 +72,25 @@
 %% What a running program checks of a -spec whose types have where: the arguments and the results, the arguments, or nothing.
 %% The -checks(...) of a module is for it alone, and comes before the option.
 -type checks() :: full | on | off.
+-type pos_map() :: #{line := pos_integer(), column := pos_integer()}.
+-type call_fact() :: #{kind := local | remote | dynamic | fun_ref | remote_fun_ref,
+    module := atom() | self | none, name := atom() | none, arity := non_neg_integer() | none,
+    line := pos_integer(), column := pos_integer(),
+    certainty := resolved | unknown, reason := none | dynamic_apply | dynamic_callee}.
+-type type_fact() :: #{name := atom(), arity := non_neg_integer(), kind := type | opaque | nominal | enum,
+    line := pos_integer(), column := pos_integer(), exported := boolean(), text := erlang:string()}.
+-type route_fact() :: #{path := erlang:string(), methods := [atom()], handler := atom(),
+    line := pos_integer(), column := pos_integer()}.
+-type func_fact() :: #{name := atom(), arity := non_neg_integer(), visibility := public | private,
+    origin := authored | generated, line := pos_integer(), column := pos_integer(),
+    spec_status := declared | missing, spec_params := [erlang:string()], spec_returns := erlang:string(),
+    calls := [call_fact()]}.
+-type error_fact() :: #{line := pos_integer(), column := pos_integer(), message := erlang:string()}.
+-type module_facts() :: #{module := atom() | none, file := erlang:string(), language := ks | erl,
+    exports := all | [{atom(), arity()}], export_types := [{atom(), arity()}],
+    includes := [erlang:string()], attributes := [{atom(), pos_map()}],
+    routes := [route_fact()], types := [type_fact()], functions := [func_fact()],
+    errors := [error_fact()], completeness := complete | partial}.
 
 -spec file(file:filename()) -> result().
 file(File) -> file(File, #{}).
@@ -9866,3 +9885,334 @@ helper(d) ->
     "    case Width - byte_size(B) of N when N > 0 -> <<(binary:copy(<<\"0\">>, N))/binary, B/binary>>; _ -> B end.\n";
 helper(a) ->
     "'~a'(V, Side, Width) -> unicode:characters_to_binary(string:pad('~f'(V), Width, Side)).\n".
+
+%% -------------------------------------------------------------------
+%% Semantic facts extraction (#189)
+%% Reuses scan/1, grammar/1, forms/2, tree/1, attribute/1 and route
+%% parsing without executing any project code.
+%% -------------------------------------------------------------------
+
+-spec facts(file:filename()) -> {ok, module_facts()} | {error, error_fact()}.
+facts(File) -> facts(File, #{}).
+
+-spec facts(file:filename(), #{checks => checks()}) -> {ok, module_facts()} | {error, error_fact()}.
+facts(File, Options) ->
+    case file:read_file(File) of
+        {ok, B} ->
+            case unicode:characters_to_list(B) of
+                Text when is_list(Text) -> facts_string(Text, File, Options);
+                _ -> {error, #{line => 1, column => 1, message => "the file is not UTF-8"}}
+            end;
+        {error, E} -> {error, #{line => 1, column => 1, message => file:format_error(E)}}
+    end.
+
+-spec facts_string(unicode:chardata(), unicode:chardata()) -> {ok, module_facts()} | {error, error_fact()}.
+facts_string(Text, File) -> facts_string(Text, File, #{}).
+
+-spec facts_string(unicode:chardata(), unicode:chardata(), #{checks => checks()}) -> {ok, module_facts()} | {error, error_fact()}.
+facts_string(Text, File, _Options) ->
+    FileStr = str(File),
+    Lang = lists:suffix(~s".ks", FileStr) ? ks : erl,
+    forget(),
+    try
+        case scan(grammar(Text)) of
+            {ok, Tokens} ->
+                RawForms = forms(Tokens, []),
+                Trees = [tree(F) || F <- RawForms],
+                {ModName, Exports, ExportTypes, Includes, Attrs, Routes, Types, SpecTexts, Errors0} = collect_header_facts(Trees),
+                Functions = collect_function_facts(Trees, Exports, SpecTexts),
+                Errors = Errors0 ++ [#{line => F.line, column => F.column,
+                    message => str(io_lib:format("function ~ts/~w missing -spec", [atom(F.name), F.arity]))}
+                    || Lang === ks, F <- Functions, F.spec_status === missing],
+                Completeness = case Errors of [] -> complete; _ -> partial end,
+                {ok, #{module => ModName, file => FileStr, language => Lang,
+                    exports => Exports, export_types => ExportTypes,
+                    includes => Includes, attributes => Attrs,
+                    routes => Routes, types => Types, functions => Functions,
+                    errors => Errors, completeness => Completeness}};
+            {error, {{L, C}, M, Why}} ->
+                {ok, #{module => none, file => FileStr, language => Lang,
+                    exports => [], export_types => [],
+                    includes => [], attributes => [],
+                    routes => [], types => [], functions => [],
+                    errors => [#{line => L, column => C, message => str(M:format_error(Why))}],
+                    completeness => partial}}
+        end
+    catch
+        throw:{?MODULE, {EL, EC}, EWhy} ->
+            {ok, #{module => none, file => FileStr, language => Lang,
+                exports => [], export_types => [],
+                includes => [], attributes => [],
+                routes => [], types => [], functions => [],
+                errors => [#{line => EL, column => EC, message => str(EWhy)}],
+                completeness => partial}}
+    after
+        forget()
+    end.
+
+-spec fact_pos(place()) -> pos_map().
+fact_pos({L, C}) when is_integer(L), L > 0, is_integer(C), C > 0 -> #{line => L, column => C};
+fact_pos(L) when is_integer(L), L > 0 -> #{line => L, column => 1};
+fact_pos(_) -> #{line => 1, column => 1}.
+
+-spec collect_header_facts([[element()]]) ->
+    {atom() | none, all | [{atom(), arity()}], [{atom(), arity()}], [erlang:string()],
+     [{atom(), pos_map()}], [route_fact()], [type_fact()],
+     #{{atom(), arity()} => {[erlang:string()], erlang:string()}}, [error_fact()]}.
+collect_header_facts(Trees) ->
+    {Mod, Exports, ExpAll, ExpTypes, Includes, Attrs, Routes, Types0, Specs, Errors} =
+        lists:foldl(fun(Form, {M0, Ex0, All0, ET0, Inc0, At0, R0, T0, Sp0, Er0}) ->
+            case attribute(Form) of
+                none ->
+                    case skip(Form) of
+                        [{'-', _}, {atom, _, spec} | SpecRest] ->
+                            Sp1 = fact_spec_entry(SpecRest, Sp0),
+                            {M0, Ex0, All0, ET0, Inc0, At0, R0, T0, Sp1, Er0};
+                        [{'-', _}, {atom, _, TK} = TTok | TypeRest] when TK === type; TK === opaque; TK === nominal; TK === enum ->
+                            P = fact_pos(place(TTok)),
+                            T1 = case fact_type_entry(TK, TypeRest, P) of
+                                none -> T0;
+                                Entry -> [Entry | T0]
+                            end,
+                            {M0, Ex0, All0, ET0, Inc0, [{TK, P} | At0], R0, T1, Sp0, Er0};
+                        _ ->
+                            {M0, Ex0, All0, ET0, Inc0, At0, R0, T0, Sp0, Er0}
+                    end;
+                {compile, _, G, _} ->
+                    All1 = All0 orelse is_export_all(G),
+                    {M0, Ex0, All1, ET0, Inc0, [{compile, fact_pos(place(G))} | At0], R0, T0, Sp0, Er0};
+                {module, _, {group, {'(', _}, Inner, _} = G, _} ->
+                    M1 = case skip(Inner) of [{atom, _, Name} | _] -> Name; _ -> M0 end,
+                    {M1, Ex0, All0, ET0, Inc0, [{module, fact_pos(place(G))} | At0], R0, T0, Sp0, Er0};
+                {export, _, {group, {'(', _}, Inner, _} = G, _} ->
+                    FAs = fact_fa_list(Inner),
+                    {M0, FAs ++ Ex0, All0, ET0, Inc0, [{export, fact_pos(place(G))} | At0], R0, T0, Sp0, Er0};
+                {export_type, _, {group, {'(', _}, Inner, _} = G, _} ->
+                    FAs = fact_fa_list(Inner),
+                    {M0, Ex0, All0, FAs ++ ET0, Inc0, [{export_type, fact_pos(place(G))} | At0], R0, T0, Sp0, Er0};
+                {IncKind, _, {group, {'(', _}, Inner, _} = G, _} when IncKind === include; IncKind === include_lib ->
+                    Inc1 = case skip(Inner) of [{string, _, Path} | _] -> [Path | Inc0]; _ -> Inc0 end,
+                    {M0, Ex0, All0, ET0, Inc1, [{IncKind, fact_pos(place(G))} | At0], R0, T0, Sp0, Er0};
+                {route, _, {group, {'(', _}, Inner, _} = G, _} ->
+                    At = place(G),
+                    try
+                        Parsed = parse_route_attr(skip(Inner), At),
+                        RFacts = [#{path => P, methods => Ms, handler => H,
+                            line => (fact_pos(EAt)).line, column => (fact_pos(EAt)).column}
+                            || {EAt, P, Ms, H} <- Parsed],
+                        {M0, Ex0, All0, ET0, Inc0, [{route, fact_pos(At)} | At0], RFacts ++ R0, T0, Sp0, Er0}
+                    catch throw:{?MODULE, {EL, EC}, EWhy} ->
+                        {M0, Ex0, All0, ET0, Inc0, [{route, fact_pos(At)} | At0], R0, T0, Sp0,
+                            [#{line => EL, column => EC, message => str(EWhy)} | Er0]}
+                    end;
+                {TK, _, Rest, _} when TK === type; TK === opaque; TK === nominal; TK === enum ->
+                    P = fact_pos(place(hd(skip(Form)))),
+                    T1 = case fact_type_entry(TK, Rest, P) of
+                        none -> T0;
+                        Entry -> [Entry | T0]
+                    end,
+                    {M0, Ex0, All0, ET0, Inc0, [{TK, P} | At0], R0, T1, Sp0, Er0};
+                {spec, _, Rest, _} ->
+                    Sp1 = fact_spec_entry(Rest, Sp0),
+                    {M0, Ex0, All0, ET0, Inc0, At0, R0, T0, Sp1, Er0};
+                {AttrName, _, G, _} ->
+                    P = fact_pos(place(G)),
+                    {M0, Ex0, All0, ET0, Inc0, [{AttrName, P} | At0], R0, T0, Sp0, Er0}
+            end
+        end, {none, [], false, [], [], [], [], [], #{}, []}, Trees),
+    ExpFinal = ExpAll ? all : lists:usort(Exports),
+    ExpSet = sets:from_list(ExpTypes),
+    Types = [T#{exported => sets:is_element({T.name, T.arity}, ExpSet)} || T <- lists:reverse(Types0)],
+    {Mod, ExpFinal, lists:usort(ExpTypes), lists:reverse(Includes), lists:reverse(Attrs),
+     lists:reverse(Routes), Types, Specs, lists:reverse(Errors)}.
+
+-spec is_export_all(element()) -> boolean().
+is_export_all({group, {'(', _}, Inner, _}) ->
+    case skip(Inner) of
+        [{atom, _, export_all} | _] -> true;
+        [{group, {'[', _}, Items, _}] ->
+            lists:any(fun(E) -> case skip(E) of [{atom, _, export_all} | _] -> true; _ -> false end end, commas(Items, []));
+        _ -> false
+    end;
+is_export_all(_) -> false.
+
+-spec fact_fa_list([element()]) -> [{atom(), arity()}].
+fact_fa_list(Inner) ->
+    case skip(Inner) of
+        [{group, {'[', _}, Items, _}] ->
+            lists:filtermap(fun(Item) ->
+                case skip(Item) of
+                    [{atom, _, N}, {'/', _}, {integer, _, A}] when A >= 0 -> {true, {N, A}};
+                    _ -> false
+                end
+            end, commas(Items, []));
+        _ -> []
+    end.
+
+-spec fact_type_entry(type | opaque | nominal | enum, [element()] | element(), pos_map()) -> none | type_fact().
+fact_type_entry(TK, {group, {'(', _}, Inner, _}, P) ->
+    fact_type_entry(TK, Inner, P);
+fact_type_entry(TK, Es, P) when is_list(Es) ->
+    case skip(Es) of
+        [{atom, _, Name}, {group, {'(', _}, Args, _} | _] ->
+            #{name => Name, arity => count(Args), kind => TK,
+              line => P.line, column => P.column, exported => false,
+              text => str(string:trim(str(raw_tokens_text(Es))))};
+        [{atom, _, Name} | _] ->
+            #{name => Name, arity => 0, kind => TK,
+              line => P.line, column => P.column, exported => false,
+              text => str(string:trim(str(raw_tokens_text(Es))))};
+        _ -> none
+    end;
+fact_type_entry(_, _, _) -> none.
+
+-spec fact_spec_entry([element()] | element(), #{{atom(), arity()} => {[erlang:string()], erlang:string()}}) ->
+    #{{atom(), arity()} => {[erlang:string()], erlang:string()}}.
+fact_spec_entry({group, {'(', _}, Inner, _}, Specs) -> fact_spec_entry(Inner, Specs);
+fact_spec_entry(Es, Specs) when is_list(Es) ->
+    case skip(Es) of
+        [{atom, _, Name} | Rest1] ->
+            case skip(Rest1) of
+                [{group, {'(', _}, Args, _} | Rest2] ->
+                    case skip(Rest2) of
+                        [{'->', _} | RetEs] ->
+                            Params = case skip(Args) of
+                                [] -> [];
+                                _ -> [str(string:trim(str(raw_tokens_text(A)))) || A <- commas(Args, [])]
+                            end,
+                            Ret = str(string:trim(str(raw_tokens_text(RetEs)))),
+                            Specs#{{Name, count(Args)} => {Params, Ret}};
+                        _ -> Specs
+                    end;
+                _ -> Specs
+            end;
+        _ -> Specs
+    end;
+fact_spec_entry(_, Specs) -> Specs.
+
+-spec raw_tokens_text([element()]) -> code().
+raw_tokens_text(Es) ->
+    [case E of
+        {group, {O, _}, In, {Cl, _}} -> [atom_to_list(O), raw_tokens_text(In), atom_to_list(Cl)];
+        {atom, _, A} -> io_lib:format("~tp", [A]);
+        {var, _, V} -> atom_to_list(V);
+        {integer, _, I} -> integer_to_list(I);
+        {float, _, F} -> float_to_list(F);
+        {string, _, S} -> io_lib:format("~tp", [S]);
+        {white_space, _, W} -> W;
+        {comment, _, _} -> "";
+        {dot, _} -> "";
+        {Op, _} -> atom_to_list(Op);
+        _ -> ""
+    end || E <- Es].
+
+-spec collect_function_facts([[element()]], all | [{atom(), arity()}],
+    #{{atom(), arity()} => {[erlang:string()], erlang:string()}}) -> [func_fact()].
+collect_function_facts(Trees, Exports, SpecTexts) ->
+    Raw = lists:foldl(fun(Form, Acc) ->
+        case attribute(Form) of
+            none ->
+                case skip(Form) of
+                    [{'-', _} | _] -> Acc;
+                    _ ->
+                        case head_of(Form) of
+                            {Name, Arity, At} ->
+                                BodyCalls = collect_calls_in_form(Form),
+                                case maps:find({Name, Arity}, Acc) of
+                                    {ok, Prev} ->
+                                        Acc#{{Name, Arity} => Prev#{calls => lists:usort(Prev.calls ++ BodyCalls)}};
+                                    error ->
+                                        P = fact_pos(At),
+                                        Vis = case Exports of
+                                            all -> public;
+                                            L -> {Name, Arity} in L ? public : private
+                                        end,
+                                        Origin = is_prop_helper_name(Name) ? generated : authored,
+                                        {SpecStatus, Params, Ret} = case maps:find({Name, Arity}, SpecTexts) of
+                                            {ok, {Ps, R}} -> {declared, Ps, R};
+                                            error -> {missing, [], ~s""}
+                                        end,
+                                        Acc#{{Name, Arity} => #{name => Name, arity => Arity,
+                                            visibility => Vis, origin => Origin,
+                                            line => P.line, column => P.column,
+                                            spec_status => SpecStatus, spec_params => Params, spec_returns => Ret,
+                                            calls => lists:usort(BodyCalls)}}
+                                end;
+                            none -> Acc
+                        end
+                end;
+            _ -> Acc
+        end
+    end, #{}, Trees),
+    [V || {_, V} <- lists:sort(maps:to_list(Raw))].
+
+-spec collect_calls_in_form([element()]) -> [call_fact()].
+collect_calls_in_form(Form) ->
+    Body = case split_arrow(Form) of
+        none -> [];
+        B -> B
+    end,
+    scan_calls(Body, []).
+
+-spec split_arrow([element()]) -> none | [element()].
+split_arrow([]) -> none;
+split_arrow([{'->', _} | Rest]) -> Rest;
+split_arrow([_ | Rest]) -> split_arrow(Rest).
+
+-spec scan_calls([element()], [call_fact()]) -> [call_fact()].
+scan_calls([], Acc) -> lists:reverse(Acc);
+scan_calls([{'fun', _} | Rest0], Acc) ->
+    case skip(Rest0) of
+        [{atom, _, M}, {':', _}, {atom, _, F} = FTok, {'/', _}, {integer, _, A} | Rest] ->
+            P = fact_pos(place(FTok)),
+            Call = #{kind => remote_fun_ref, module => M, name => F, arity => A,
+                line => P.line, column => P.column, certainty => resolved, reason => none},
+            scan_calls(Rest, [Call | Acc]);
+        [{atom, _, F} = FTok, {'/', _}, {integer, _, A} | Rest] ->
+            P = fact_pos(place(FTok)),
+            Call = #{kind => fun_ref, module => self, name => F, arity => A,
+                line => P.line, column => P.column, certainty => resolved, reason => none},
+            scan_calls(Rest, [Call | Acc]);
+        _ ->
+            scan_calls(Rest0, Acc)
+    end;
+scan_calls([{atom, _, apply} = FTok, {group, {'(', _}, Args, _} = G | Rest], Acc) ->
+    P = fact_pos(place(FTok)),
+    A = count(Args),
+    Call = #{kind => dynamic, module => none, name => apply, arity => A,
+        line => P.line, column => P.column, certainty => unknown, reason => dynamic_apply},
+    scan_calls(Rest, scan_group_calls(G, [Call | Acc]));
+scan_calls([{atom, _, erlang}, {':', _}, {atom, _, apply} = FTok, {group, {'(', _}, Args, _} = G | Rest], Acc) ->
+    P = fact_pos(place(FTok)),
+    A = count(Args),
+    Call = #{kind => dynamic, module => erlang, name => apply, arity => A,
+        line => P.line, column => P.column, certainty => unknown, reason => dynamic_apply},
+    scan_calls(Rest, scan_group_calls(G, [Call | Acc]));
+scan_calls([{atom, _, M}, {':', _}, {atom, _, F} = FTok, {group, {'(', _}, Args, _} = G | Rest], Acc) ->
+    P = fact_pos(place(FTok)),
+    Call = #{kind => remote, module => M, name => F, arity => count(Args),
+        line => P.line, column => P.column, certainty => resolved, reason => none},
+    scan_calls(Rest, scan_group_calls(G, [Call | Acc]));
+scan_calls([{var, _, _} = VTok, {':', _}, {atom, _, F}, {group, {'(', _}, Args, _} = G | Rest], Acc) ->
+    P = fact_pos(place(VTok)),
+    Call = #{kind => dynamic, module => none, name => F, arity => count(Args),
+        line => P.line, column => P.column, certainty => unknown, reason => dynamic_callee},
+    scan_calls(Rest, scan_group_calls(G, [Call | Acc]));
+scan_calls([{atom, _, M}, {':', _}, {var, _, _} = VTok, {group, {'(', _}, Args, _} = G | Rest], Acc) ->
+    P = fact_pos(place(VTok)),
+    Call = #{kind => dynamic, module => M, name => none, arity => count(Args),
+        line => P.line, column => P.column, certainty => unknown, reason => dynamic_callee},
+    scan_calls(Rest, scan_group_calls(G, [Call | Acc]));
+scan_calls([{atom, _, F} = FTok, {group, {'(', _}, Args, _} = G | Rest], Acc) ->
+    P = fact_pos(place(FTok)),
+    Call = #{kind => local, module => self, name => F, arity => count(Args),
+        line => P.line, column => P.column, certainty => resolved, reason => none},
+    scan_calls(Rest, scan_group_calls(G, [Call | Acc]));
+scan_calls([{group, _, _, _} = G | Rest], Acc) ->
+    scan_calls(Rest, scan_group_calls(G, Acc));
+scan_calls([_ | Rest], Acc) ->
+    scan_calls(Rest, Acc).
+
+-spec scan_group_calls(element(), [call_fact()]) -> [call_fact()].
+scan_group_calls({group, _, Inside, _}, Acc) ->
+    lists:reverse(scan_calls(Inside, lists:reverse(Acc))).

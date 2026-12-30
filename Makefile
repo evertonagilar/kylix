@@ -266,6 +266,12 @@ test-ks: vm build/erl/.ready ## A linguagem .ks
 	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}]) || F <- ["../erl/kylix_ks.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl", "../../test/kylix_ks_test.erl"]], halt().'
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval 'kylix_ks_test:run("$(KYLIX_ROOT)").'
 
+test-semantic: vm build/erl/.ready ## Semantic Engine (#189)
+	@mkdir -p build/test/semantic
+	./build/otp/bin/kylix erl -o build/test/semantic lib/kylix_semantic.ks test/kylix_semantic_test.ks
+	./build/otp/bin/erlc -o build/test/semantic build/test/semantic/kylix_semantic.erl build/test/semantic/kylix_semantic_test.erl
+	@cd build/test/semantic && KYLIX_TARGET=128MB timeout 100 ../../otp/bin/erl -noinput -eval 'kylix_semantic_test:run("$(KYLIX_ROOT)"), halt().'
+
 # The web framework of lib/, with Cowboy in the versions that RabbitMQ 4.4.2 uses, and with Gun for the client of a WebSocket.
 # Again after a change in the compiler: what it generated before may be wrong.
 build/deps/.web: src/kylix_beam.ks src/kylix_mid.ks | vm
