@@ -1,0 +1,5 @@
+syntax = "proto3";
+package loja;
+message Pedido { int64 id = 1; string item = 2; }
+message Situacao { string texto = 1; }
+service Loja { rpc PlaceOrder(Pedido) returns (Situacao); }

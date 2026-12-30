@@ -1,4 +1,4 @@
-# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/branding/identity/symbol-on-dark.svg"><img src="docs/branding/identity/symbol.svg" width="60" height="60" align="middle" alt=""></picture> Kylix
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/imagens/kylix-readme-symbol-dark.png"><img src="docs/imagens/kylix-readme-symbol-light.png" width="64" align="middle" alt=""></picture> Kylix
 
 **Uma linguagem para a internet, com a simplicidade de um único executável.**
 
@@ -12,12 +12,14 @@ Quem desenvolve sistemas distribuídos trabalha diariamente com informações qu
 
 Uma consulta a uma coleção de pods, por exemplo, pode cruzar informações com os nós do cluster usando `join` e agrupar os resultados com `group by`. Uma função pode declarar sua rota HTTP e o tipo de JSON que aceita. O cabeçalho de um protocolo binário pode ser descrito com o tamanho exato de seus campos, sem repetir o layout toda vez que os dados forem lidos ou escritos.
 
-<picture>
+<a href="docs/showcase/01.md"><picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/imagens/exemplo-destaque.svg">
-  <img src="docs/imagens/exemplos.svg" width="940" alt="Quinze exemplos de código Kylix: consultas, APIs, tipos, mapas, streaming, gramáticas, processos e redes.">
-</picture>
+  <img src="docs/imagens/exemplos.svg" width="940" alt="25 programas Kylix. Clique para abrir a navegação manual.">
+</picture></a>
 
-**[Explore os 15 exemplos de código](docs/EXEMPLOS.md)** — todos os trechos do slider com entradas e resultados esperados, para ler e copiar sem esperar pela animação.
+**[Abrir navegação manual](docs/showcase/01.md)** · **[Ver os 25 programas e instruções](docs/EXEMPLOS.md)**
+
+[01](docs/showcase/01.md) · [02](docs/showcase/02.md) · [03](docs/showcase/03.md) · [04](docs/showcase/04.md) · [05](docs/showcase/05.md) · [06](docs/showcase/06.md) · [07](docs/showcase/07.md) · [08](docs/showcase/08.md) · [09](docs/showcase/09.md) · [10](docs/showcase/10.md) · [11](docs/showcase/11.md) · [12](docs/showcase/12.md) · [13](docs/showcase/13.md) · [14](docs/showcase/14.md) · [15](docs/showcase/15.md) · [16](docs/showcase/16.md) · [17](docs/showcase/17.md) · [18](docs/showcase/18.md) · [19](docs/showcase/19.md) · [20](docs/showcase/20.md) · [21](docs/showcase/21.md) · [22](docs/showcase/22.md) · [23](docs/showcase/23.md) · [24](docs/showcase/24.md) · [25](docs/showcase/25.md)
 
 Essas extensões convivem com características do Erlang, como processos leves, troca de mensagens, supervisão e pattern matching. Arquivos `.ks` e `.erl` podem fazer parte de um mesmo projeto, e a VM executa bytecode BEAM, inclusive o produzido pelo compilador oficial do Erlang. Assim, o Kylix procura ampliar a experiência de desenvolvimento sem abandonar o modelo de concorrência que tornou o Erlang conhecido.
 
