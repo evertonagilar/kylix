@@ -369,19 +369,29 @@ test_mailbox(Snap) ->
 
 -spec test_real_projects(erlang:string()) -> ok.
 test_real_projects(Root) ->
-    lists:foreach(fun(Name) ->
+    Results = lists:map(fun(Name) ->
         Dir = filename:join([Root, ~s"test", ~s"projects", Name]),
-        case filelib:is_dir(Dir) of
-            false -> ok;
-            true ->
+        KsFiles = case filelib:is_dir(Dir) of
+            true -> filelib:wildcard(filename:join([Dir, ~s"**", ~s"*.ks"]));
+            false -> []
+        end,
+        case KsFiles of
+            [] ->
+                io:format("  [check:~s] [NOT RUN] submodule not initialized (~s); run: git submodule update --init --recursive~n", [Name, Dir]),
+                not_run;
+            _ ->
                 {T, {0, Out}} = timer:tc(fun() -> kylix_semantic_cli:run([~s"check", Dir, ~s"--format=json"]) end),
                 Map = json:decode(Out),
-                io:format("  [check:~s] modules=~p functions=~p routes=~p unknown=~p diags=~p time=~.1fms~n",
+                io:format("  [check:~s] [PASS] modules=~p functions=~p routes=~p unknown=~p diags=~p time=~.1fms~n",
                     [Name, maps:get(<<"module_count">>, Map), maps:get(<<"function_count">>, Map),
                      maps:get(<<"route_count">>, Map), maps:get(<<"unknown_count">>, Map),
                      maps:get(<<"diagnostic_count">>, Map), T / 1000.0]),
                 true = maps:get(<<"module_count">>, Map) > 0,
-                true = maps:get(<<"function_count">>, Map) > 0
+                true = maps:get(<<"function_count">>, Map) > 0,
+                passed
         end
     end, [~s"knote", ~s"klink", ~s"kaptain", ~s"kcri", ~s"kcenter"]),
+    Ran = length([X || X <- Results, X === passed]),
+    Skipped = length([X || X <- Results, X === not_run]),
+    io:format("  real_projects check summary: ~p passed, ~p not_run~n", [Ran, Skipped]),
     ok.
