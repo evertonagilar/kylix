@@ -22,6 +22,7 @@
     {"invalid/spec_vague_type.ks", "SEM-TYPE-002", {error, 3, "term() is not allowed"}},
     {"invalid/spec_route_inline.ks", "SEM-ROUTE-001", {error, 4, "inline route syntax on run/1 was removed"}},
     {"invalid/spec_route_empty.ks", "SEM-ROUTE-001", {error, 2, "methods list cannot be empty"}},
+    {"invalid/spec_non_web_helper.ks", "SEM-ROUTE-001", {error, 5, "no function header/2 here"}},
     {"invalid/spec_charlist.ks", "SEM-STR-001", {error, 4, "expects a charlist()"}},
     {"invalid/spec_lazy_sort.ks", "SEM-QUERY-002", {error, 4, "requires materialization"}},
     {"invalid/spec_removed_tilde_str.ks", "LEX-004", {error, 4, "was removed"}},
