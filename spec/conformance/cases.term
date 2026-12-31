@@ -45,5 +45,10 @@
     {"invalid/spec_sql_dup_col.ks", "SEM-SQL-001", {error, 2, "duplicate SQL projection column"}},
     {"invalid/spec_sql_param_from.ks", "SEM-SQL-001", {error, 2, "cannot be used in structural FROM position"}},
     {"invalid/spec_sql_multi_stmt.ks", "SEM-SQL-001", {error, 2, "multiple SQL statements are not allowed"}},
+    {"invalid/spec_sql_removed_query_sql.ks", "SEM-SQL-002", {error, 4, "kylix_db:query_sql/3 was removed"}},
+    {"invalid/spec_sql_removed_exec_sql.ks", "SEM-SQL-002", {error, 4, "kylix_db:exec_sql/3 was removed"}},
+    {"invalid/spec_sql_removed_fun_ref.ks", "SEM-SQL-002", {error, 4, "kylix_db:query_sql/3 was removed"}},
+    {"invalid/spec_sql_removed_apply.ks", "SEM-SQL-002", {error, 4, "kylix_db:exec_sql/3 was removed"}},
+    {"invalid/spec_sql_removed_import.ks", "SEM-SQL-002", {mid_error, 5}},
     {"legacy/spec_otp.erl", "SEM-OTP-001", {legacy, true}}
 ].

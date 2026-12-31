@@ -6556,6 +6556,33 @@ static_map_entry(Item, S) ->
         _ -> []
     end.
 
+%% What was taken out of the libraries, and what to use in its place (SEM-SQL-002). A call that is only known when the
+%% program runs finds no function.
+-spec removed_api(module(), atom(), place()) -> ok.
+removed_api(kylix_db, query_sql, At) ->
+    fail(At, "kylix_db:query_sql/3 was removed; declare a native -sql query and call kylix_db:query/2,3 (or use Kylix Query, kylix_db_migration, or typed admin APIs in kylix_db)", []);
+removed_api(kylix_db, exec_sql, At) ->
+    fail(At, "kylix_db:exec_sql/3 was removed; declare a native -sql command and call kylix_db:exec/2,3 (or use kylix_db_migration or typed admin APIs in kylix_db)", []);
+removed_api(_, _, _) ->
+    ok.
+
+-spec check_removed_api(module(), atom(), [element()], place()) -> ok.
+check_removed_api(erlang, apply, Args, At) ->
+    case [strip(A) || A <- commas(Args, [])] of
+        [[{atom, _, M}], [{atom, _, F}] | _] -> removed_api(M, F, At);
+        _ -> ok
+    end;
+check_removed_api(M, F, _Args, At) ->
+    removed_api(M, F, At).
+
+%% fun module:name/Arity
+-spec check_removed_ref([element()], place()) -> ok.
+check_removed_ref(Name, At) ->
+    case [E || E <- Name, not is_space(E)] of
+        [{atom, _, M}, {':', _}, {atom, _, F} | _] -> removed_api(M, F, At);
+        _ -> ok
+    end.
+
 -spec check_otp_string_boundary(module(), atom(), [element()], place(), state()) -> ok.
 check_otp_string_boundary(M, F, Args, At, S) ->
     Arity = count(Args),
@@ -6652,7 +6679,7 @@ walk([E | T] = Es, Start, Acc, S) ->
                     {Space, T1} = lists:splitwith(fun is_space/1, T),
                     case T1 of
                         [{group, {'(', _}, Inside, _} | T2] -> {Code, S1} = walk(Inside, S), walk(T2, Start, [["fun", [text(X) || X <- Space], "(", Code, ")"] | Acc], S1);
-                        _ -> walk(T, Start, ["fun" | Acc], S)
+                        _ -> check_removed_ref(lists:sublist(T1, 8), place(E)), walk(T, Start, ["fun" | Acc], S)
                     end;
                 _ ->
                     case operand(Es, S) of
@@ -6783,7 +6810,9 @@ base([{K, _, _} = V | T], S) when K in [var, atom, integer, float, char] -> {tex
 %% fun name/1 and fun module:name/1. The ones with a body are groups.
 base([{'fun', _} = H | T], S) ->
     case lists:splitwith(E -> element(1, E) in ['?', atom, var, ':', white_space], T) of
-        {[_ | _] = Name, [{'/', _} = Slash, {K, _, _} = Arity | T1]} when K === integer; K === var -> {[text(E) || E <- [H | Name] ++ [Slash, Arity]], T1, S};
+        {[_ | _] = Name, [{'/', _} = Slash, {K, _, _} = Arity | T1]} when K === integer; K === var ->
+            check_removed_ref(Name, place(H)),
+            {[text(E) || E <- [H | Name] ++ [Slash, Arity]], T1, S};
         _ -> none
     end;
 base(_, _) -> none.
@@ -7695,10 +7724,13 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
                     Arity = count(Args),
                     case maps:is_key({F, Arity}, maps:get(functions, S, #{})) of
                         true -> ok;
-                        false -> check_otp_string_boundary(erlang, F, Args, place(G), S)
+                        false ->
+                            check_removed_api(erlang, F, Args, place(G)),
+                            check_otp_string_boundary(erlang, F, Args, place(G), S)
                     end,
                     case maps:find({F, Arity}, Specs) of {ok, {SpecArgs, Ret}} -> instantiate_spec(SpecArgs, Ret, Args, S); error -> any end;
                 {remote_ref, M, F} ->
+                    check_removed_api(M, F, Args, place(G)),
                     check_otp_string_boundary(M, F, Args, place(G), S),
                     remote_return_type(M, F, Args, S);
                 _ -> any

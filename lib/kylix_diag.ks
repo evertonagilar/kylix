@@ -95,6 +95,8 @@ catalog() ->
           summary => "Syntax error while scanning or parsing source"},
         #{code => "KYLIX-E0401", phase => build, severity => error,
           summary => "Dynamic database URL or missing native driver dependency (#166)"},
+        #{code => "KYLIX-SQL-REMOVED-API", phase => resolve, severity => error,
+          summary => "Textual SQL API removed; use -sql, Kylix Query, kylix_db_migration or the typed admin API (#239)"},
         #{code => "KYLIX-REF-UNKNOWN", phase => resolve, severity => warning,
           summary => "Dynamic or unresolved reference cannot be verified statically"},
         #{code => "KYLIX-EFFECT-MISMATCH", phase => effect, severity => error,
@@ -191,6 +193,14 @@ from_ks_error({Line, Col, MsgChars}, File0) ->
 
 -spec classify_message(string()) -> {string(), phase(), severity(), [fix_action()]}.
 classify_message(Msg) ->
+    case has(Msg, "query_sql/3 was removed") orelse has(Msg, "exec_sql/3 was removed") of
+        true -> {"KYLIX-SQL-REMOVED-API", resolve, error,
+                 [manual_fix("Declare the statement with -sql and call kylix_db:query/2,3 or kylix_db:exec/2,3")]};
+        false -> classify_other(Msg)
+    end.
+
+-spec classify_other(string()) -> {string(), phase(), severity(), [fix_action()]}.
+classify_other(Msg) ->
     case true of
         _ when Msg =:= <<>> ->
             {"KYLIX-DIAG-GENERAL", lint, warning, []};

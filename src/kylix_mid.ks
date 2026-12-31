@@ -2201,6 +2201,10 @@ format_error({expects, What, Expected, Got}) ->
     io_lib:format("~s expects ~ts, but it is ~ts", [What, type_text(Expected), type_text(Got)]);
 format_error({undefined, M, F, A}) ->
     io_lib:format("function ~tw:~tw/~w does not exist", [M, F, A]);
+format_error({removed_api, kylix_db, query_sql, A}) ->
+    io_lib:format("kylix_db:query_sql/~w was removed; declare a native -sql query and call kylix_db:query/2,3 (or use Kylix Query, kylix_db_migration, or typed admin APIs in kylix_db)", [A]);
+format_error({removed_api, kylix_db, exec_sql, A}) ->
+    io_lib:format("kylix_db:exec_sql/~w was removed; declare a native -sql command and call kylix_db:exec/2,3 (or use kylix_db_migration or typed admin APIs in kylix_db)", [A]);
 format_error({slow, append, V}) ->
     io_lib:format("this '++' copies all of ~ts in each turn of the loop: use [X | ~ts], and lists:reverse/1 at the end", [V, V]);
 format_error({slow, prepend, V}) ->
@@ -3200,6 +3204,9 @@ read_info(Mod) ->
 
 %% Only the installation is certain to be the one that the program will use.
 -spec exists(module(), atom(), arity(), erl_anno:anno()) -> boolean().
+exists(kylix_db, F, A, Anno) when F === query_sql; F === exec_sql ->
+    warn(Anno, {removed_api, kylix_db, F, A}),
+    false;
 exists(M, F, A, Anno) ->
     case M !== get(types_module) andalso info(M) of
         #{exports := Exports} when is_list(Exports) ->
