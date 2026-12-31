@@ -2297,20 +2297,21 @@ reader(_, _, _) -> none.
 whole(I, S, #{mine := []}) -> {[], I, S};
 whole(I, {_, Facts, _, _} = S, #{mine := Mine, next_y := NextY}) ->
     {Uses, _} = uses_defs(I),
-    lists:foldl(fun(V, {Is, I0, S0}) ->
+    {IsRev, I1, S1} = lists:foldl(fun(V, {Is, I0, S0}) ->
         case Facts of
             #{{ctx, V} := false} -> {Is, I0, S0};
             #{{ctx, V} := C, {at, V, []} := _} ->
-                {Is1, S1} = case element(2, S0) of
+                {Is1, Sa} = case element(2, S0) of
                     #{{whole, V} := _} -> {[], S0};
                     _ ->
-                        {Seek, Sa} = seek(C, V, [], S0),
-                        {Seek ++ [{bs_get_tail, {y, C}, {y, NextY + V}, 1}], add_fact({whole, V}, true, Sa)}
+                        {Seek, Sb} = seek(C, V, [], S0),
+                        {Seek ++ [{bs_get_tail, {y, C}, {y, NextY + V}, 1}], add_fact({whole, V}, true, Sb)}
                 end,
-                {lists:reverse(Is1, Is), replace({y, V}, {y, NextY + V}, I0), S1};
+                {lists:reverse(Is1, Is), replace({y, V}, {y, NextY + V}, I0), Sa};
             _ -> throw({not_a_context, V})
         end
-    end, {[], I, S}, [V || V <- Mine, {y, V} in Uses]).
+    end, {[], I, S}, [V || V <- Mine, {y, V} in Uses]),
+    {lists:reverse(IsRev), I1, S1}.
 
 -spec replace(literal_val(), literal_val(), T) -> T when T :: term().
 replace(A, B, A) -> B;

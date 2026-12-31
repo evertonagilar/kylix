@@ -694,7 +694,7 @@ bad_key(M) -> M#{missing := 1}.
 test_binaries() ->
     Src = "
 -module(__MOD__).
--export([make_bin/2, parse_bin/1, bit_level/0, utf_ops/0, dyn_len/1, float_bin/1]).
+-export([make_bin/2, parse_bin/1, bit_level/0, utf_ops/0, dyn_len/1, float_bin/1, split_backtrack/1]).
 
 make_bin(A, B) ->
     <<A:8, A:16/little, -5:8/signed, B/binary, \"ok\">>.
@@ -723,6 +723,15 @@ float_bin(F) ->
     B = <<F:64/float, F:32/little-float>>,
     <<F1:64/float, F2:32/little-float>> = B,
     {F1, round(F2 * 100)}.
+
+split_backtrack(Bin) ->
+    Records = fun Records(<<N, R:N/binary, Rest/binary>>) ->
+                      {L, Left} = Records(Rest),
+                      {[R | L], Left};
+                  Records(Left) ->
+                      {[], Left}
+              end,
+    Records(Bin).
 ",
     diff_test("t_bin", Src, [
         {make_bin, [16#AB, <<"xy">>]},
@@ -733,7 +742,9 @@ float_bin(F) ->
         {utf_ops, []},
         {dyn_len, [<<3, "abc", "def">>]},
         {dyn_len, [<<10, "short">>]},
-        {float_bin, [3.25]}
+        {float_bin, [3.25]},
+        {split_backtrack, [<<2, "ab", 3, "c">>]},
+        {split_backtrack, [<<5, "hi">>]}
     ]).
 
 %% ===================================================================
