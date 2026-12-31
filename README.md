@@ -370,3 +370,8 @@
 </details>
 
 </details>
+
+
+## Especificação da linguagem
+
+[Gramática EBNF e regras semânticas](spec/README.md) (edição candidata); `make test-spec` para conformidade.

@@ -1,0 +1,2 @@
+-module(spec_duplicate_enum).
+-enum principal_kind { user, user }.

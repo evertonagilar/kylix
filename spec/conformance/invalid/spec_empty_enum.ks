@@ -1,0 +1,2 @@
+-module(spec_empty_enum).
+-enum principal_kind {}.

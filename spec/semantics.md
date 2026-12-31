@@ -1,0 +1,6 @@
+# Semântica operacional
+SEM-VALUE-001: BEAM valores funcionais/imutáveis; estrutura raw, não instância de classe; otimização não muda efeito observável. Avaliação conforme lowering, curto-circuito, lazy escopo. 
+SEM-FAIL-001: distinguir falha léxica/sintática, nome/contrato/guard no tradutor, lint/tipagem no mid/BEAM, exceção runtime (error, throw, exit), erro de serviço. Fixture inválida precisa da fase/motivo esperado; erro alheio não conta. is/as, hooks e specs não provam autenticidade/autorizações/efeitos.
+SEM-DIAG-001: spans 1-based do fonte conforme tradutor, códigos KYLIX-* quando disponíveis; não inventar código onde só há texto. Semantic Engine consulta snapshot de fatos/diagnósticos, não executa código do projeto. Unknown ≠ proven.
+SEM-ANALYSIS-001: #194–#196 APIs de efeito, contratos e mailbox existem. docs/SEMANTIC_ENGINE.md afirma que -effect, requires/ensures e -mailbox/pid(T) ainda aguardam aprovação de sintaxe; fora da gramática oficial. Nenhuma promessa de prova completa.
+SEM-SEC-001: -auth/-policy/-route map futuras (#198–204); enum/spec/getter/rota não são autorização. Config/Query Providers são bibliotecas com fronteiras tipadas. Não presumir suportado por aprovação conceitual.
