@@ -16,6 +16,7 @@
     {"valid/spec_macros_otp.ks", "LEX-001", {run, {42, <<"olá"/utf8>>}}},
     {"valid/spec_types_expr.ks", "SEM-TYPE-001", {run, {10, true}}},
     {"valid/spec_map_record.ks", "SEM-MAP-001", {run, {4, 10, #{a => 1, c => 3}}}},
+    {"valid/spec_map_text_keys.ks", "SEM-MAP-001", {run, {y, 3, 0, x, x, x, #{<<"a">> => #{first => z}}, <<"web">>}}},
     {"valid/spec_query_advanced.ks", "SEM-QUERY-001", {run, {[2, 4], true}}},
     {"valid/spec_concurrency.ks", "SEM-PROC-001", {run, 42}},
     {"invalid/spec_empty_enum.ks", "SEM-ENUM-001", {error, 2, "needs at least one member"}},
