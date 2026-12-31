@@ -375,3 +375,7 @@
 ## Especificação da linguagem
 
 [Gramática EBNF e regras semânticas](spec/README.md) (edição candidata); `make test-spec` para conformidade.
+
+## Banco de dados e Kylix SQL
+
+Consultas e comandos SQL declarativos com `-sql`, tipos derivados sem ORM/DTO e SQLite nativo: [docs/DATABASE.md](docs/DATABASE.md); `make test-db`, `make test-sqlite` e `make test-sql`.

@@ -1,0 +1,2 @@
+-module(spec_sql_param_from).
+-sql bad :: #{ SELECT id FROM :tbl }.

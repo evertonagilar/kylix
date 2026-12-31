@@ -61,9 +61,33 @@ O backend nativo SQLite é fornecido pelo binário auxiliar externo `native/kyli
 - **Empacotamento condicional no `kylix build`:** `kylix-db-helper` e o manifesto `priv/kylix_db_drivers.term` só são embutidos no executável quando a aplicação importa `kylix_db`. Aplicações sem banco permanecem leves.
 - **Streaming incremental:** `open_cursor` / `fetch_cursor` / `close_cursor` com `cursor_id` opaco e fechamento imediato em `eof` ou `limit`/`take` antecipado.
 
-## 5. Testes
+## 5. Kylix SQL (`-sql`) e tipos derivados (`#236`)
+
+Consultas e comandos SQL podem ser declarados diretamente no cabeçalho do módulo com `-sql`, sem ORM, DTO obrigatório ou `-schema`:
+
+```erlang
+-sql contact :: #{
+    SELECT c.id, c.name, e.nr_fone AS telefone
+    FROM contacts c
+    LEFT JOIN events e ON e.contact_id = c.id
+    WHERE c.user_id = :user_id
+}.
+
+-spec list_contacts(kylix_db:conn(), integer()) ->
+    {ok, [contact()]} | {error, kylix_db:db_error()}.
+list_contacts(Db, UserId) ->
+    kylix_db:query(Db, contact(), #{user_id => UserId}).
+```
+
+- **Maps tipados (`#{ ... }`):** gera automaticamente o tipo derivado `contact/0` com shape fechado (chaves átomo estáticas, dot access `Row.telefone`, zero criação dinâmica de átomos) e valida parâmetros nomeados `:user_id` em compile-time e runtime.
+- **Records tipados (`#record{ ... }`):** valida colunas contra o `-record` alvo em compile-time e materializa registros respeitando defaults e validação de tipos.
+- **Comandos DML/DDL (`{ ... }`):** executados com `kylix_db:exec/2,3` retornando `{ok, #{rows_affected := N, last_insert_rowid => Id}}`. DML com `RETURNING` usa `#{ ... }` ou `#record{ ... }` mantendo `effect => write`.
+- **Preparação preguiçosa e cache:** na primeira execução (ou via `kylix_db:prepare(Db, contact())`), o driver SQLite executa `describe` (`sqlite3_prepare_v2`) sem rodar o comando nem inferir da primeira linha, armazena metadados no cache isolado da conexão e invalida automaticamente quando `PRAGMA schema_version` muda.
+
+## 6. Testes
 
 ```bash
 make test-db       # 8 suítes do provider/dialeto SQL (VM Kylix + Erlang/OTP oficial)
 make test-sqlite   # 3 suítes de integração real contra SQLite (:memory:, arquivo persistente e executável standalone em diretório vazio)
+make test-sql      # Suíte Kylix SQL (-sql): parser, tipos derivados, SQLite real, SQL Injection, records, DML/RETURNING, DDL e schema drift
 ```

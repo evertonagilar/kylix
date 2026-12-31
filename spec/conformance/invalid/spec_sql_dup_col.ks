@@ -1,0 +1,2 @@
+-module(spec_sql_dup_col).
+-sql bad :: #{ SELECT c.id, e.id FROM contacts c JOIN events e ON e.id = c.id }.

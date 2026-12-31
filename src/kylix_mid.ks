@@ -2990,7 +2990,8 @@ call_type(M, F, Args, Ts, Call) ->
                         none when Own -> is_map_key({F, Arity}, get(types_functions)) ? result_of({F, Arity}) : ?ANY;
                         none -> ?ANY
                     end;
-                Spec ->
+                Spec0 ->
+                    Spec = instantiated_spec(M, {F, Arity}, Ts, Spec0),
                     Name = Own ? {F, Arity} : Mfa,
                     case [R || {As, R} <- Spec, As.zip(Ts).all(({A, T}) -> erl_types:t_inf(A, T) !== ?NONE)] of
                         [] when Known; Own ->
@@ -3231,6 +3232,120 @@ spec_clause({type, _, bounded_fun, [Fun, Constraints]}, C) ->
     Vars = #{V => {form, T} || {type, _, constraint, [{atom, _, is_subtype}, [{var, _, V}, T]]} <- Constraints},
     spec_clause(Fun, C#{vars := Vars});
 spec_clause({type, _, 'fun', [{type, _, product, As}, R]}, C) -> {[type(A, C) || A <- As], type(R, C)}.
+
+%% Instantiate type variables in polymorphic specs (e.g. kylix_db:query/2,3) from call arguments.
+%% Only activates when a type variable is bound structurally (e.g. inside sql_query(Row, Params))
+%% or flows to the return type, preventing spurious narrowing of unconstrained `f(T, T)` specs.
+-spec instantiated_spec(module(), fa(), [t()], spec()) -> spec().
+instantiated_spec(M, FA, Ts, DefaultSpec) ->
+    case info(M) of
+        #{specs := #{FA := Clauses}} ->
+            case lists:any(fun clause_needs_instantiation/1, Clauses) of
+                false -> DefaultSpec;
+                true ->
+                    [begin
+                        {ArgForms, RetForm, C0} = clause_forms(Cl, M),
+                        BoundRaw = match_arg_vars(ArgForms, Ts, C0, #{}),
+                        Bound = #{V => {type, T} || {V, {_, T}} <- maps:to_list(BoundRaw)},
+                        C1 = C0#{vars := maps:merge(C0.vars, Bound)},
+                        {[type(A, C1) || A <- ArgForms], type(RetForm, C1)}
+                    end || Cl <- Clauses]
+            end;
+        _ -> DefaultSpec
+    end.
+
+-spec clause_needs_instantiation(form()) -> boolean().
+clause_needs_instantiation({type, _, bounded_fun, [Fun, _]}) ->
+    clause_needs_instantiation(Fun);
+clause_needs_instantiation({type, _, 'fun', [{type, _, product, As}, _Ret]}) ->
+    lists:any(fun has_structural_type_var/1, As);
+clause_needs_instantiation(_) -> false.
+
+-spec has_structural_type_var(form()) -> boolean().
+has_structural_type_var({ann_type, _, [_, Inner]}) -> has_structural_type_var(Inner);
+has_structural_type_var({paren_type, _, [Inner]}) -> has_structural_type_var(Inner);
+has_structural_type_var({type, _, union, Ts}) -> lists:any(fun has_structural_type_var/1, Ts);
+has_structural_type_var({user_type, _, _, Args}) when is_list(Args), Args !== [] -> form_has_type_var(Args);
+has_structural_type_var({remote_type, _, [_, _, Args]}) when is_list(Args), Args !== [] -> form_has_type_var(Args);
+has_structural_type_var(_) -> false.
+
+-spec form_has_type_var(form() | [form()] | tuple()) -> boolean().
+form_has_type_var({var, _, V}) when V !== '_' -> true;
+form_has_type_var([H | T]) -> form_has_type_var(H) orelse form_has_type_var(T);
+form_has_type_var(T) when is_tuple(T) -> form_has_type_var(tuple_to_list(T));
+form_has_type_var(_) -> false.
+
+-spec match_arg_vars([form()], [t()], context(), #{atom() => {strict | loose, t()}}) -> #{atom() => {strict | loose, t()}}.
+match_arg_vars([], [], _C, Bound) -> Bound;
+match_arg_vars([AF | AFs], [AT | ATs], C, Bound) ->
+    Bound1 = match_form_vars(AF, AT, C, false, Bound),
+    match_arg_vars(AFs, ATs, C, Bound1);
+match_arg_vars(_, _, _C, Bound) -> Bound.
+
+-spec match_form_vars(form(), t(), context(), boolean(), #{atom() => {strict | loose, t()}}) -> #{atom() => {strict | loose, t()}}.
+match_form_vars(_, T, #{depth := D}, _InStruct, Bound) when D < 1; T === ?NONE -> Bound;
+match_form_vars({ann_type, _, [_, Inner]}, T, C, InStruct, Bound) -> match_form_vars(Inner, T, C, InStruct, Bound);
+match_form_vars({paren_type, _, [Inner]}, T, C, InStruct, Bound) -> match_form_vars(Inner, T, C, InStruct, Bound);
+match_form_vars({var, _, '_'}, _T, _C, _InStruct, Bound) -> Bound;
+match_form_vars({var, _, V}, T, _C, InStruct, Bound) ->
+    case maps:find(V, Bound) of
+        {ok, {strict, _}} -> Bound;
+        {ok, {loose, OldT}} ->
+            InStruct ? Bound#{V => {strict, T}} : Bound#{V => {loose, erl_types:t_sup(OldT, T)}};
+        error ->
+            Bound#{V => {InStruct ? strict : loose, T}}
+    end;
+match_form_vars({type, _, union, Ts}, T, C, InStruct, Bound) ->
+    lists:foldl(fun(Sub, Acc) -> match_form_vars(Sub, T, C, InStruct, Acc) end, Bound, Ts);
+match_form_vars({type, _, list, [ElemForm]}, T, C, _InStruct, Bound) ->
+    case erl_types:t_is_list(T) of
+        true -> match_form_vars(ElemForm, erl_types:t_list_elements(T), C#{depth := C.depth - 1}, true, Bound);
+        false -> Bound
+    end;
+match_form_vars({type, _, map, Fields}, T, C, _InStruct, Bound) when is_list(Fields) ->
+    case erl_types:t_is_map(T) of
+        false -> Bound;
+        true ->
+            lists:foldl(fun
+                ({type, _, _, [KForm, VForm]}, Acc) ->
+                    KType = type(KForm, C),
+                    case erl_types:t_is_singleton(KType) of
+                        true ->
+                            case erl_types:t_map_get(KType, T) of
+                                ?NONE -> Acc;
+                                VT -> match_form_vars(VForm, VT, C#{depth := C.depth - 1}, true, Acc)
+                            end;
+                        false -> Acc
+                    end;
+                (_, Acc) -> Acc
+            end, Bound, Fields)
+    end;
+match_form_vars({type, _, Name, Args}, T, #{module := M} = C, _InStruct, Bound) when is_list(Args), Args !== [] ->
+    match_named_vars(M, Name, Args, T, C, Bound);
+match_form_vars({user_type, _, Name, Args}, T, #{module := M} = C, _InStruct, Bound) when is_list(Args), Args !== [] ->
+    match_named_vars(M, Name, Args, T, C, Bound);
+match_form_vars({remote_type, _, [{atom, _, TM}, {atom, _, Name}, Args]}, T, C, _InStruct, Bound) when is_list(Args), Args !== [] ->
+    match_named_vars(TM, Name, Args, T, C, Bound);
+match_form_vars(_, _, _, _, Bound) -> Bound.
+
+-spec match_named_vars(module(), atom(), [form()], t(), context(), #{atom() => {strict | loose, t()}}) -> #{atom() => {strict | loose, t()}}.
+match_named_vars(TM, Name, Args, T, #{depth := D} = C, Bound) when D > 0 ->
+    Key = {Name, length(Args)},
+    case info(TM) of
+        #{types := #{Key := {ParamVars, BodyForm}}} ->
+            Subst = maps:from_list(lists:zip(ParamVars, Args)),
+            BodySub = subst_type_vars(BodyForm, Subst),
+            match_form_vars(BodySub, T, C#{module => TM, depth := D - 1}, true, Bound);
+        _ -> Bound
+    end;
+match_named_vars(_, _, _, _, _, Bound) -> Bound.
+
+-spec subst_type_vars(form() | [form()] | tuple(), #{atom() => form()}) -> form() | [form()] | tuple().
+subst_type_vars({var, _, V} = Orig, Subst) -> maps:get(V, Subst, Orig);
+subst_type_vars([H | T], Subst) -> [subst_type_vars(H, Subst) | subst_type_vars(T, Subst)];
+subst_type_vars(Tuple, Subst) when is_tuple(Tuple) ->
+    list_to_tuple([subst_type_vars(E, Subst) || E <- tuple_to_list(Tuple)]);
+subst_type_vars(Other, _Subst) -> Other.
 
 -spec record_fields(atom()) -> [{atom(), t()}] | none.
 record_fields(Name) ->

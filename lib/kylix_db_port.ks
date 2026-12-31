@@ -94,7 +94,7 @@ materialize_executable(Path) ->
 
 %% Adapter entrypoint called by kylix_db.
 -spec db_exec(map(), atom(), Payload) -> db_result() when Payload :: term().
-db_exec(_Conn, open_connection, #{url := Url}) ->
+    db_exec(_Conn, open_connection, #{url := Url}) ->
     case helper_path() of
         error -> {error, {helper_not_found, <<"kylix-db-helper">>}};
         {ok, Exe} ->
@@ -102,7 +102,7 @@ db_exec(_Conn, open_connection, #{url := Url}) ->
             Pid = spawn(fun() ->
                 Port = open_port({spawn_executable, Exe}, [{packet, 4}, binary, use_stdio, exit_status]),
                 Parent ! {port_ready, self(), Port},
-                worker_loop(Port, undefined)
+                worker_loop(Port, #{})
             end),
             receive
                 {port_ready, Pid, _Port} ->
@@ -164,6 +164,27 @@ db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, fetch_cursor, #{cursor_
         {ok, #{<<"rows">> := Rows, <<"eof">> := Eof}} -> {ok, Rows, Eof};
         {error, _} = Err -> Err
     end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, prepare, #{sql := Sql}) ->
+    case rpc_call(Pid, #{<<"op">> => <<"prepare">>, <<"conn_id">> => ConnId, <<"sql">> => Sql}) of
+        {ok, Resp} ->
+            {ok, #{
+                columns => maps:get(<<"columns">>, Resp, []),
+                param_count => maps:get(<<"param_count">>, Resp, 0),
+                schema_version => maps:get(<<"schema_version">>, Resp, 0)
+            }};
+        {error, _} = Err -> Err
+    end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, schema_version, _Payload) ->
+    case rpc_call(Pid, #{<<"op">> => <<"schema_version">>, <<"conn_id">> => ConnId}) of
+        {ok, #{<<"schema_version">> := Ver}} -> {ok, Ver};
+        {error, _} = Err -> Err
+    end;
+db_exec(#{state := #{worker := Pid}}, cache_get, #{key := Key}) ->
+    worker_cache_call(Pid, {cache_get, Key});
+db_exec(#{state := #{worker := Pid}}, cache_put, #{key := Key, value := Val}) ->
+    worker_cache_call(Pid, {cache_put, Key, Val});
+db_exec(#{state := #{worker := Pid}}, cache_clear, _Payload) ->
+    worker_cache_call(Pid, cache_clear);
 db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, close_cursor, #{cursor_id := Cid}) ->
     case rpc_call(Pid, #{<<"op">> => <<"close_cursor">>, <<"conn_id">> => ConnId, <<"cursor_id">> => Cid}) of
         {ok, _} -> ok;
@@ -191,12 +212,45 @@ rpc_call(Pid, ReqMap) ->
         {error, helper_timeout}
     end.
 
--spec worker_loop(port(), undefined) -> ok.
-worker_loop(Port, _State) ->
+-spec worker_cache_call(pid(), {cache_get, tuple()} | {cache_put, tuple(), map()} | cache_clear) ->
+    ok | {ok, map() | atom() | tuple()} | {error, db_error()}.
+worker_cache_call(Pid, Cmd) ->
+    Ref = monitor(process, Pid),
+    Pid ! {cache_cmd, self(), Ref, Cmd},
+    receive
+        {reply, Ref, Resp} ->
+            demonitor(Ref, [flush]),
+            Resp;
+        {'DOWN', Ref, process, Pid, Reason} ->
+            {error, {helper_down, Reason}}
+    after ?DEFAULT_TIMEOUT ->
+        demonitor(Ref, [flush]),
+        {error, helper_timeout}
+    end.
+
+-spec worker_loop(port(), map()) -> ok.
+worker_loop(Port, Cache) ->
     receive
         stop ->
             try port_close(Port) catch _:_ -> ok end,
             ok;
+        {cache_cmd, From, Ref, {cache_get, Key}} ->
+            Resp = case maps:find(Key, Cache) of
+                {ok, Val} -> {ok, {hit, Val}};
+                error -> {ok, miss}
+            end,
+            From ! {reply, Ref, Resp},
+            worker_loop(Port, Cache);
+        {cache_cmd, From, Ref, {cache_put, Key, Val}} ->
+            Cache1 = case maps:size(Cache) >= 512 of
+                true -> #{Key => Val};
+                false -> Cache#{Key => Val}
+            end,
+            From ! {reply, Ref, ok},
+            worker_loop(Port, Cache1);
+        {cache_cmd, From, Ref, cache_clear} ->
+            From ! {reply, Ref, ok},
+            worker_loop(Port, #{});
         {call, From, Ref, ReqMap} ->
             Payload = iolist_to_binary(json:encode(ReqMap)),
             true = port_command(Port, Payload),
@@ -216,7 +270,7 @@ worker_loop(Port, _State) ->
             From ! {reply, Ref, Resp},
             case Resp of
                 {error, {helper_exited, _}} -> ok;
-                _ -> worker_loop(Port, _State)
+                _ -> worker_loop(Port, Cache)
             end;
         {Port, {exit_status, _Code}} ->
             ok

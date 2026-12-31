@@ -12,6 +12,7 @@
     {"valid/spec_proto.ks", "SEM-PROTO-001", {run, <<1:8, 42:32>>}},
     {"valid/spec_route_valid.ks", "SEM-ROUTE-001", lower},
     {"valid/spec_security_dsl.ks", "SEM-SEC-001", lower},
+    {"valid/spec_sql_valid.ks", "SEM-SQL-001", lower},
     {"valid/spec_macros_otp.ks", "LEX-001", {run, {42, <<"olá"/utf8>>}}},
     {"valid/spec_types_expr.ks", "SEM-TYPE-001", {run, {10, true}}},
     {"valid/spec_map_record.ks", "SEM-MAP-001", {run, {4, 10, #{a => 1, c => 3}}}},
@@ -40,5 +41,9 @@
     {"invalid/spec_removed_tilde_str.ks", "LEX-004", {error, 4, "was removed"}},
     {"invalid/spec_removed_tilde_i.ks", "LEX-004", {error, 4, "was removed"}},
     {"invalid/spec_proto_var_size.ks", "SEM-PROTO-001", {error, 2, "has no fixed size"}},
+    {"invalid/spec_sql_star.ks", "SEM-SQL-001", {error, 2, "SELECT * is not allowed"}},
+    {"invalid/spec_sql_dup_col.ks", "SEM-SQL-001", {error, 2, "duplicate SQL projection column"}},
+    {"invalid/spec_sql_param_from.ks", "SEM-SQL-001", {error, 2, "cannot be used in structural FROM position"}},
+    {"invalid/spec_sql_multi_stmt.ks", "SEM-SQL-001", {error, 2, "multiple SQL statements are not allowed"}},
     {"legacy/spec_otp.erl", "SEM-OTP-001", {legacy, true}}
 ].
