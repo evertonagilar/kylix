@@ -287,7 +287,10 @@ test(calc_dsl) ->
         "    addop  <- <\"+\" / \"-\"> ;\n"
         "    mulop  <- <\"*\" / \"/\"> ;\n"
         "}).\n"
+        "-type ast() :: {number, integer()} | {binary(), ast(), ast()}.\n"
+        "-spec fold_ops(ast(), [{binary(), ast()}]) -> ast().\n"
         "fold_ops(First, Rest) -> lists:foldl(fun({Op, Right}, Left) -> {Op, Left, Right} end, First, Rest).\n"
+        "-spec eval(ast()) -> number().\n"
         "eval({number, N}) -> N;\n"
         "eval({\"+\", A, B}) -> eval(A) + eval(B);\n"
         "eval({\"-\", A, B}) -> eval(A) - eval(B);\n"
@@ -315,7 +318,7 @@ test(named_errors) ->
     %% Mixing legacy anonymous and named grammar
     CheckFail("g_mix", "-module(g_mix).\n-grammar(\"r <- \\\"x\\\" ;\").\n-grammar(a, { r <- \"y\" ; }).\n"),
     %% Function name collision
-    CheckFail("g_col", "-module(g_col).\n-grammar(a, { r <- \"x\" ; }).\nmatch(_, _) -> ok.\n"), ok.
+    CheckFail("g_col", "-module(g_col).\n-grammar(a, { r <- \"x\" ; }).\n-spec match(atom(), binary()) -> ok.\nmatch(_, _) -> ok.\n"), ok.
 
 damage(B, 0) -> B;
 damage(B, N) ->
