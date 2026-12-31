@@ -32,9 +32,9 @@ Sua proposta é elevar responsabilidades tradicionalmente distribuídas entre fr
 
 ## Kylix em código
 
-### Mapas e records diretamente a partir de consultas
+### Tipos de dados derivados de consultas
 
-Declare estruturas de dados a partir da própria consulta. Com Kylix SQL (`-sql`), o tipo de um mapa é derivado automaticamente das colunas selecionadas, ou os resultados são materializados em um record tipado já declarado. Os metadados disponíveis no SGBD são resolvidos na preparação da consulta, sem exigir um dump de schema no compilador.
+Declare a estrutura dos dados na própria consulta SQL. O Kylix deriva os tipos dos mapas a partir das colunas selecionadas e permite retornar os resultados diretamente em records tipados, sem código de mapeamento manual.
 
 ```erlang
 -sql contact :: #{
@@ -51,7 +51,7 @@ list_contacts(Db, UserId) ->
     kylix_db:query(Db, contact(), #{user_id => UserId}).
 ```
 
-A consulta passa a definir também o contrato dos dados de retorno. Os parâmetros nomeados são vinculados pelo driver, sem concatenar strings SQL nem exigir um ORM ou DTO para cada projeção.
+O compilador verifica a consulta e seus parâmetros. Os metadados dos tipos são resolvidos na preparação da consulta pelo driver, que vincula os valores na execução. Não é necessário criar um DTO para cada projeção.
 
 [Saiba mais sobre Kylix SQL e datasources](docs/DATABASE.md) · [Teste real com SQLite](test/kylix_sql_test.ks)
 
