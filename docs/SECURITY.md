@@ -16,6 +16,8 @@ Autenticação, autorização de recurso e administração de identidades são c
 | `kylix_oauth2` | Provider `oauth2` único (`#201`), para EMSBus, Keycloak e KAuth: token JWT ou introspecção. |
 | `kylix_issuer` | O servidor de autorização: metadados (RFC 8414 e OpenID Connect), chaves e pedidos por TLS. |
 | `kylix_jwt` | Assinar e verificar JWT (RFC 7515 a 7519) com `crypto` e `public_key` do OTP. |
+| `kylix_login` | Os endereços `/auth/...` do login em um navegador, o cookie e a conferência da origem (`#202`). |
+| `kylix_oidc`, `kylix_session` | O OpenID Connect desse login, e as sessões dele na memória do programa. |
 | `kylix_local_auth` | Provider `local` (`#203`): contas, grupos e sessões de um programa autônomo. |
 | `kylix_local_store` | O SQLite dessas contas, com as migrações e a permissão do arquivo. |
 | `kylix_password` | Como uma senha é guardada (PBKDF2-HMAC-SHA256) e quantas são conferidas por vez. |
@@ -74,7 +76,8 @@ Uma opção desconhecida, inválida ou que o modo escolhido não usa é erro no 
 | `token-types` | `at+jwt`, `jwt` | Só `at+jwt` exige o perfil da RFC 9068. O Keycloak usa `JWT`. |
 | `jwks-uri` | do discovery | Para um servidor sem discovery. |
 | `hs256-secret` | | Segredo compartilhado, de 32 bytes ou mais. Exclui as chaves públicas. |
-| `client-id`, `client-secret` | | A credencial desta API na introspecção. |
+| `client-id`, `client-secret` | | A credencial desta API na introspecção e no login pelo navegador. |
+| `browser-login` e as opções dele | | Veja [Login pelo navegador](#login-pelo-navegador-202). |
 | `introspection-uri`, `introspection-cache` | do discovery, `0` | O cache, em segundos, é a janela em que um token revogado ainda vale. |
 | `groups-claim`, `roles-claim`, `permissions-claim` | `groups`, `roles`, `permissions` | Nome ou caminho, como `realm_access.roles`. `scope` é separado por espaços. |
 | `role-map` | | Só os papéis desta tabela passam, com o nome novo. |
@@ -145,7 +148,8 @@ main(["create-admin"]) -> {ok, _} = kylix_local_auth:bootstrap_terminal(accounts
 | `kdf-iterations` | `600000` | Iterações do PBKDF2-HMAC-SHA256: o que a OWASP recomenda, e também o mínimo em arquivo. |
 | `kdf-workers`, `kdf-queue` | metade dos processadores, `64` | Quantas senhas são conferidas por vez e quantas esperam. As outras recebem `unavailable`. |
 | `password-min` | `15` | Caracteres. É o que o NIST SP 800-63B pede quando a senha é o único fator; o mínimo aceito é 8. |
-| `session-ttl`, `session-idle` | `43200`, `3600` | Segundos desde o login e desde o último uso. |
+| `session.absolute-timeout`, `session.idle-timeout` | `28800`, `1800` | Segundos desde o login e desde o último uso. |
+| `browser-login` | | `form` liga o [login pelo navegador](#login-pelo-navegador-202). |
 
 **Funções**
 
@@ -179,6 +183,90 @@ main(["create-admin"]) -> {ok, _} = kylix_local_auth:bootstrap_terminal(accounts
 **Em produção:** ponha o arquivo em um disco local do serviço, com um usuário só dele; sirva o login por HTTPS; crie um segundo administrador; faça backup.
 
 Medido em uma máquina de 16 threads: um login leva 52 ms, e conferir uma sessão, 0,1 ms. Com 40 logins ao mesmo tempo e 2 workers, conferir uma sessão continuou em 0,1 ms na mediana e 1,8 ms no percentil 99.
+
+## Login pelo navegador (`#202`)
+
+Uma pessoa entra pelo navegador, e as requisições seguintes têm uma sessão. A aplicação não escreve rotas de login: com `browser-login`, o Flash responde em `/auth/...` e entrega o principal às rotas, como faria com um token. As duas formas valem juntas: uma API continua recebendo `Authorization: Bearer`, sem ser redirecionada.
+
+Com um servidor de identidade (OpenID Connect, código de autorização com PKCE):
+
+```yaml
+security:
+  authentication:
+    provider: oauth2
+    issuer: "${AUTH_ISSUER}"
+    audience: loja-api
+    browser-login: oidc
+    client-id: loja
+    client-secret: "${AUTH_CLIENT_SECRET}"
+    redirect-uri: https://loja.example.com/auth/callback
+  session:
+    idle-timeout: 1800
+    absolute-timeout: 28800
+```
+
+Com as contas do próprio programa, a senha é pedida em uma página da aplicação, que tem uma rota pública:
+
+```yaml
+security:
+  authentication:
+    provider: local
+    browser-login: form
+  storage:
+    driver: sqlite
+    path: "${IDENTITY_DB_PATH}"
+  session:
+    login-page: /login
+```
+
+```html
+<form method="post" action="/auth/login">
+  <input name="username" autocomplete="username">
+  <input name="password" type="password" autocomplete="current-password">
+  <input name="next" type="hidden" value="{{ next }}">
+  <button>Entrar</button>
+</form>
+```
+
+| Endereço | O que faz |
+|---|---|
+| `GET /auth/login?next=/notas` | Vai para o servidor de identidade, ou para a `login-page`, e depois volta para `next`. |
+| `POST /auth/login` | Só com `form`: `username`, `password` e `next`, de um formulário ou em JSON. Um erro volta para a `login-page` com `?error=invalid_credentials` ou `unavailable`; em JSON, é 401 ou 503. |
+| `GET /auth/callback` | A volta do servidor de identidade. |
+| `GET /auth/session` | `{"user": {"id", "issuer", "kind", "name", "groups", "roles", "permissions"}}`, ou 401. |
+| `POST /auth/logout` | Encerra a sessão. Um formulário segue para a saída do servidor de identidade; com `Accept: application/json`, a resposta é `{"redirect": endereço ou null}`. |
+
+Uma rota da aplicação em um desses endereços é erro no início (`reserved_route`). Quem abre uma página protegida sem ter entrado vai para o login; um `fetch` ou outro programa recebe 401.
+
+| Opção | Padrão | O que é |
+|---|---|---|
+| `browser-login` | | `oidc` no `oauth2`; `form` no `local`. |
+| `redirect-uri` | obrigatória em `oidc` | O endereço registrado no servidor, terminado em `/auth/callback`. HTTPS, ou HTTP só nesta máquina. |
+| `post-logout-redirect-uri` | | Para onde o servidor devolve quem saiu. |
+| `scope` | `openid profile` | Precisa ter `openid`. |
+| `session.idle-timeout`, `session.absolute-timeout` | `1800`, `28800` | Segundos desde o último uso e desde o login. |
+| `session.cookie-name` | `kylix_session` | Para dois programas no mesmo endereço. |
+| `session.login-page` | `/login` | Só com `form`. |
+| `session.origin` | | Só com `form`: `https://loja.example.com`, se um proxy recebe o HTTPS ou muda o `Host`. Com `oidc`, vem de `redirect-uri`. |
+
+**Garantias**
+
+- O navegador recebe um texto aleatório de 256 bits em um cookie `HttpOnly` e `SameSite=Lax`. Com HTTPS, ele é `Secure` e tem o prefixo `__Host-`. Os tokens do servidor ficam no programa, e nunca vão para o navegador, um log ou uma página. A única exceção é o ID token no endereço de saída, que o OpenID Connect pede.
+- `state`, `nonce` e o segredo do PKCE são novos a cada login, valem 10 minutos e uma vez, e ficam presos ao navegador que começou. Do ID token são conferidos assinatura, `iss`, `aud`, `azp`, `exp`, `iat`, `nonce` e `at_hash`; do retorno, o `iss` da RFC 9207.
+- O access token é conferido com as mesmas regras de um que chega no cabeçalho, inclusive a audiência. Assim, uma pessoa tem os mesmos direitos pelos dois caminhos.
+- Cada login cria uma sessão nova e encerra a anterior daquele navegador.
+- Uma requisição com o cookie que não seja `GET`, `HEAD` ou `OPTIONS`, ou que abra um WebSocket, precisa vir de uma página do mesmo endereço (`Sec-Fetch-Site`, ou `Origin` nos navegadores antigos). Senão recebe 403, sem executar o handler. Por isso, não mude nada em um `GET`.
+- `next` só aceita um caminho deste mesmo endereço.
+- O access token é renovado perto do fim, uma vez só, mesmo com muitas requisições ao mesmo tempo. Se o servidor recusa, a sessão acaba. Se ele não responde, a sessão vale enquanto o token valer; depois, a resposta é 503 até ele voltar.
+- Quem sai deixa de receber o que estava aberto. Um WebSocket confere a sessão a cada 25 segundos e fecha com o código 1008. Um stream a confere antes de mandar uma parte, se já passaram 25 segundos da última vez.
+- Uma resposta a quem entrou pelo cookie leva `Cache-Control: no-store`, a não ser que a aplicação diga outra coisa.
+
+**Limites**
+
+- As sessões do `oidc` ficam na memória: acabam com o programa, e com várias réplicas cada navegador precisa ir sempre à mesma. São até 100.000. As do `local` ficam no SQLite.
+- Sair encerra a sessão deste programa e, se o servidor oferecer, o refresh token e a sessão de lá. Sair em outra aplicação não encerra a daqui: não há back-channel logout. Com `token-validation: introspection`, isso é visto na requisição seguinte.
+- O token da pessoa é para este programa. Não há token exchange (RFC 8693) para chamar outra API em nome dela, e o ID token não serve para isso.
+- O EMSBus não oferece OpenID Connect, então não atende `browser-login`.
 
 ## Auditoria (`#204`)
 

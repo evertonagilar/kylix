@@ -15,6 +15,8 @@
 -export([websocket_init/1, websocket_handle/2, websocket_info/2, terminate/3]).
 -export([render/1, render/2, compile_templates/3, url_for/1, url_for/2, redirect/1, redirect/2, abort/1, abort/2, json/1, events/2, stream/1]).
 -export([header/2, cookie/2, body/1, form/1, json_body/1, json_body/2, session/1, incoming/1]).
+%% For kylix_login.
+-export([security/0, authenticated/1, script/0, is_cookie_secure/0]).
 -export([add_header/3, set_cookie/3, set_cookie/4, delete_cookie/2, set_session/2, sign/3, unsign/4]).
 
 -export_type([application/0, environ/0, start_response/0, headers/0, wsgi_body/0, next/0, request/0, response/0, reply/0, complete/0, status/0, session/0, cookie_options/0, options/0]).
@@ -72,6 +74,8 @@
 -define(MESSAGE, 1000000).
 %% Of silence in {events, _}: what is between the server and the browser closes a connection that seems dead.
 -define(PING, 15000).
+%% Of a stream: after how long who receives it is looked at again. The session may have ended.
+-define(LOOK, 25000).
 -define(BAD(Text), error({wsgi, Text})).
 
 %% ------------------------------------------------------------------------------------------------
@@ -87,12 +91,16 @@ wsgi(Modules, Options ?= #{}) ->
 app(Module, Options) when is_atom(Module) -> app([Module], Options);
 app(Modules, Options) ->
     Attributes = [{N, {M, V}} || M <- Modules, {N, Vs} <- M:module_info(attributes), V <- Vs],
-    ParsedOwn = [{M, route_entry(R)} || {route, {M, R}} <- Attributes],
+    Web = kylix_login:web(authenticator(Options)),
+    Login = Web === none ? [] : [{kylix_login, route_entry(#{path => P, methods => Ms, handler => F, policy => public})} || {P, Ms, F} <- kylix_login:paths()],
+    Declared = [{M, route_entry(R)} || {route, {M, R}} <- Attributes],
+    [error({reserved_route, {M, F}}) || {M, {Parts, _, F, _}} <- Declared, {_, {Reserved, _, _, _}} <- Login, Parts === Reserved],
+    ParsedOwn = Declared ++ Login,
     Own = [{Parts, Ms, {M, F}} || {M, {Parts, Ms, F, _Pol}} <- ParsedOwn],
     Folders = #{templates => templates(Options, Modules), static => static_folder(Options, Modules)},
     Static = Folders.static !== none ? [route({"/static/<path:filename>", [get], static})] : [],
     Routes = (Static ++ Own).sort_by(R -> weight(R)),
-    Security = build_security(Attributes, ParsedOwn, Options),
+    Security = (build_security(Attributes, ParsedOwn, Options))#{web => Web},
     [Before, After] = [[F || {N, F} <- Attributes, N === Name] || Name <- [before, 'after']],
     [erlang:function_exported(M, F, A) orelse error({not_exported, {M, F, A}}) || {{M, F}, A} <- [{F, 1} || {_, _, F} <- Own] ++ [{F, 1} || F <- Before] ++ [{F, 2} || F <- After]],
     Keys = case Options of #{secret := K} when is_binary(K) -> [K]; #{secret := Ks} -> Ks; _ -> [] end,
@@ -124,6 +132,9 @@ route_entry(#{path := Path, methods := Methods, handler := Function} = Map) ->
 route_entry({Path, Methods, Function}) ->
     [[] | Parts] = string:split(unicode:characters_to_list(Path), ~s"/", all),
     {Parts.map(P -> part(P, Path)), Methods.map(M -> atom_to_binary(M).string:uppercase()).lists:usort(), Function, none}.
+
+-spec authenticator(options()) -> kylix_security:provider_handle() | none.
+authenticator(Options) -> maps:get(authenticator, Options, maps:get(authenticator, Options?.security ?? #{}, none)).
 
 -spec build_security([{atom(), {module(), any_val()}}], [{module(), {[part()], [binary()], atom(), atom() | none}}], options()) -> #{atom() => any_val()}.
 build_security(Attributes, ParsedOwn, Options) ->
@@ -178,7 +189,7 @@ build_security(Attributes, ParsedOwn, Options) ->
         policies => Policies,
         route_policies => RoutePolicies,
         static_policy => StaticPolicy,
-        authenticator => maps:get(authenticator, Options, maps:get(authenticator, SecOpt, none)),
+        authenticator => authenticator(Options),
         credential_extractor => maps:get(credential_extractor, Options, maps:get(credential_extractor, SecOpt, none)),
         auth_timeout => maps:get(auth_timeout, Options, maps:get(auth_timeout, SecOpt, 5000))
     }.
@@ -232,10 +243,11 @@ application(App, Environ, StartResponse) ->
                     {Req1, {DStatus, DHeaders, DBody}, true}
             end
     end,
-    {Status, Headers, Body} = case Denied of
+    {Status, Headers0, Body0} = case Denied of
         true -> Answer;
         false -> (event(App, Function, 'after') ++ App.'after').fold(Answer, (F, Complete) -> changed(F, Complete, App, Req))
     end,
+    {Headers, Body} = of_somebody(Req, Headers0, Body0),
     StartResponse(status(Status), Headers, undefined),
     %% The close of a socket is of one that was open.
     Body1 = case App.routes.any(fun({_, Ms, Of}) -> Of === Function andalso "SOCKET" in Ms end) ? [] : event(App, Function, close) of [F] -> closing(F, Body, App, Req); [] -> Body end,
@@ -244,6 +256,29 @@ application(App, Environ, StartResponse) ->
         {"HEAD", _} -> [];
         _ -> Body1
     end.
+
+%% What was made for who came in is not kept by the browser for the next one, unless the application says otherwise; and a stream
+%% ends with the session of who receives it.
+-spec of_somebody(request(), headers(), wsgi_body()) -> {headers(), wsgi_body()}.
+of_somebody(#{still_in := StillIn, by_cookie := ByCookie}, Headers, Body) ->
+    IsSaid = Headers.any(fun({N, _}) -> string:lowercase(N) === "cache-control" end),
+    {ByCookie andalso not IsSaid ? Headers ++ [{"Cache-Control", "no-store"}] : Headers,
+     case Body of {Next, Close} -> {while_in(StillIn, Next, erlang:monotonic_time(millisecond)), Close}; _ -> Body end};
+of_somebody(_, Headers, Body) -> {Headers, Body}.
+
+%% It is looked at after the wait for the next part, and before it goes.
+-spec while_in(() -> boolean(), next(), integer()) -> next().
+while_in(StillIn, Next, Looked) -> fun() ->
+    case Next() of
+        done -> done;
+        {Data, More} ->
+            Now = erlang:monotonic_time(millisecond),
+            if
+                Now - Looked < ?LOOK -> {Data, while_in(StillIn, More, Looked)};
+                true -> StillIn() ? {Data, while_in(StillIn, More, Now)} : done
+            end
+    end
+end.
 
 -spec enforce_security(app(), own() | none, request()) -> {allow, request()} | {deny, status(), headers(), binary()}.
 enforce_security(#{security := #{protected := true} = Sec}, Function, Req) ->
@@ -310,16 +345,15 @@ enforce_named_policy(Sec, PolName, PolSpec, Req) ->
             {deny, 503, [{"content-type", "text/plain"}], <<"Authenticator unavailable">>};
         AuthnHandle ->
             Cred = extract_credential(Sec, Req),
-            ReqCtx = #{
-                method => method_to_atom(maps:get(method, Req, <<"GET">>)),
-                path => maps:get(path, Req, <<"/">>),
-                %% Of the connection: what a header says is of who sends it.
-                remote_addr => maps:get("REMOTE_ADDR", maps:get(environ, Req, #{}), <<>>)
-            },
+            ReqCtx = context(Req),
             Timeout = maps:get(auth_timeout, Sec, 5000),
-            case kylix_security:authenticate_with_timeout(AuthnHandle, Cred, ReqCtx, Timeout) of
+            Authenticate = fun() -> kylix_security:authenticate_with_timeout(AuthnHandle, Cred, ReqCtx, Timeout) end,
+            ByCookie = maps:get(kind, Cred) === session andalso header("authorization", Req) === undefined,
+            Web = maps:get(web, Sec, none),
+            case ByCookie andalso Web =/= none andalso is_change(Req) andalso not kylix_login:is_same_origin(Req, Web) ? {error, other_origin} : Authenticate() of
                 {ok, Principal} ->
-                    AuthReq = kylix_security:attach_principal(Req, Principal),
+                    StillIn = fun() -> element(1, Authenticate()) === ok end,
+                    AuthReq = (kylix_security:attach_principal(Req, Principal))#{still_in => StillIn, by_cookie => ByCookie},
                     AuthzCtx = #{
                         principal => Principal,
                         policy => PolName,
@@ -335,22 +369,57 @@ enforce_named_policy(Sec, PolName, PolSpec, Req) ->
                         {error, _Err} ->
                             {deny, 503, [{"content-type", "text/plain"}], <<"Authorization unavailable">>}
                     end;
+                {error, other_origin} ->
+                    {deny, 403, [{"content-type", "text/plain"}], <<"This request comes from another site.">>};
                 {error, unavailable} ->
                     {deny, 503, [{"content-type", "text/plain"}], <<"Authentication unavailable">>};
                 {error, _AuthnErr} ->
-                    {deny, 401, [{"content-type", "text/plain"}, {"www-authenticate", "Bearer"}], <<"Unauthorized">>}
+                    case kylix_login:challenge(Web, Req) of
+                        {redirect, Url} -> {deny, 303, [{"location", Url}, {"cache-control", "no-store"}], <<>>};
+                        none -> {deny, 401, [{"content-type", "text/plain"}, {"www-authenticate", "Bearer"}], <<"Unauthorized">>}
+                    end
             end
     end.
+
+-spec context(request()) -> kylix_security:request_context().
+context(#{environ := Environ, method := Method, path := Path}) ->
+    #{
+        method => method_to_atom(Method),
+        path => Path,
+        %% Of the connection: what a header says is of who sends it.
+        remote_addr => maps:get("REMOTE_ADDR", Environ, <<>>)
+    }.
+
+%% A request that may change something, or that opens a socket, that stays open.
+-spec is_change(request()) -> boolean().
+is_change(#{environ := Environ}) -> Environ."REQUEST_METHOD" not in ["GET", "HEAD", "OPTIONS"] orelse is_map_key("kylix.upgrade", Environ).
+
+-spec security() -> #{authenticator := kylix_security:provider_handle(), web := kylix_login:web(), atom() => any_val()}.
+security() -> (get(?MODULE)).security.
+
+%% Who asks, in a route that is for everybody.
+-spec authenticated(request()) -> kylix_security:authn_result().
+authenticated(Req) ->
+    Sec = security(),
+    kylix_security:authenticate_with_timeout(Sec.authenticator, extract_credential(Sec, Req), context(Req), Sec.auth_timeout).
+
+%% What comes before the paths of the application in the addresses of the browser.
+-spec script() -> binary().
+script() -> (get(?MODULE)).script.
+
+-spec is_cookie_secure() -> boolean().
+is_cookie_secure() -> (get(?MODULE))?.cookie_secure ?? false.
 
 -spec extract_credential(#{atom() => any_val()}, request()) -> kylix_security:credential().
 extract_credential(#{credential_extractor := Ext}, Req) when is_function(Ext, 1) ->
     try Ext(Req) catch _:_ -> #{kind => none} end;
-extract_credential(_Sec, Req) ->
+extract_credential(Sec, Req) ->
     case header("authorization", Req) of
         <<"Bearer ", Token/binary>> when Token =/= <<>> ->
             #{kind => bearer, token => string:trim(Token), scheme => <<"Bearer">>};
         <<"bearer ", Token/binary>> when Token =/= <<>> ->
             #{kind => bearer, token => string:trim(Token), scheme => <<"Bearer">>};
+        undefined -> kylix_login:credential(maps:get(web, Sec, none), Req);
         _ ->
             #{kind => none}
     end.
@@ -1422,7 +1491,11 @@ websocket_handle({Kind, Data}, S) when Kind === text; Kind === binary -> told(Ki
 websocket_handle(_, S) -> {[], S}.
 
 -spec websocket_info(any_val(), socket()) -> {list(), socket()}.
-websocket_info({?MODULE, ask}, S) -> _ = erlang:send_after(?ASK, self(), {?MODULE, ask}), {[{ping, ""}], S};
+websocket_info({?MODULE, ask}, S) ->
+    case S.req of
+        #{still_in := StillIn} -> StillIn() ? asked(S) : {[{close, 1008, "the session ended"}], S};
+        _ -> asked(S)
+    end;
 websocket_info({timeout, Timer, ?MODULE}, #{timer := Timer} = S) ->
     case event(S.app, S.function, timeout) of
         [{M, F}] -> handled(() -> M:F(S.state), S);
@@ -1435,6 +1508,11 @@ websocket_info({stream, Ref, Items}, #{streams := Streams} = S) when is_map_key(
 websocket_info({'DOWN', Ref, _, _, Why}, #{streams := Streams} = S) when is_map_key(Ref, Streams) ->
     told(info, {stream, Why === normal ? done : {error, Why}}, S#{streams := maps:remove(Ref, Streams)});
 websocket_info(Message, S) -> told(info, Message, S).
+
+-spec asked(socket()) -> {list(), socket()}.
+asked(S) ->
+    _ = erlang:send_after(?ASK, self(), {?MODULE, ask}),
+    {[{ping, ""}], S}.
 
 %% For who has no function for the event, nothing happened.
 -spec told(text | binary | info, any_val(), socket()) -> {list(), socket()}.

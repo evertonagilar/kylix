@@ -131,7 +131,7 @@ test_options() ->
         %% The weak parameters are only for the accounts of a test.
         {#{driver => sqlite, path => path("options"), kdf_iterations => 599999}, {invalid_option, "kdf_iterations"}},
         {#{driver => memory, password_min => 7}, {invalid_option, "password_min"}},
-        {#{driver => memory, session_ttl => 0}, {invalid_option, "session_ttl"}},
+        {#{driver => memory, absolute_timeout => 0}, {invalid_option, "absolute_timeout"}},
         {#{driver => sqlite, path => "/proc/nothing/identity.db"}, {unavailable, "storage"}}
     ],
     [{error, Why} = kylix_local_auth:init(Options) || {Options, Why} <- Bad],
@@ -240,10 +240,10 @@ test_sessions() ->
 %% By the time since the login, and by the time since the last use.
 -spec test_session_ends() -> ok.
 test_session_ends() ->
-    Short = memory(#{session_ttl => 2}),
+    Short = memory(#{absolute_timeout => 2}),
     _ = with_admin(Short),
     {ok, #{token := A}} = kylix_local_auth:login(Short, "admin", ?ADMIN, #{}),
-    Idle = memory(#{session_idle => 3}),
+    Idle = memory(#{idle_timeout => 3}),
     _ = with_admin(Idle),
     [{ok, #{token := B}}, {ok, #{token := C}}] = [kylix_local_auth:login(Idle, "admin", ?ADMIN, #{}) || _ <- [1, 2]],
     {ok, _} = kylix_local_auth:verify_session(Short, A),

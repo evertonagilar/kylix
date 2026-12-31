@@ -11,7 +11,7 @@
 %% does not pass by it.
 -module(kylix_issuer).
 -behaviour(gen_server).
--export([start_link/1, stop/1, connect/1, keys/2, endpoint/2, post/4, recall/2, keep/4, check_metadata/2, is_allowed/2]).
+-export([start_link/1, stop/1, connect/1, keys/2, endpoint/2, says/2, lists/2, post/4, recall/2, keep/4, check_metadata/2, is_allowed/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 -export_type([issuer/0, options/0, fault/0]).
 
@@ -98,6 +98,18 @@ endpoint(#{table := Table} = Issuer, Name) ->
                 ok -> ets:member(Table, metadata) ? endpoint(Issuer, Name) : {error, missing};
                 Error -> Error
             end
+    end.
+
+%% If the metadata says true to it.
+-spec says(issuer(), binary()) -> boolean().
+says(#{table := Table}, Name) -> case ets:lookup(Table, metadata) of [{metadata, #{Name := true}}] -> true; _ -> false end.
+
+%% A list of texts of the metadata, as "scopes_supported".
+-spec lists(issuer(), binary()) -> {ok, [binary()]} | none.
+lists(#{table := Table}, Name) ->
+    case ets:lookup(Table, metadata) of
+        [{metadata, #{Name := List}}] when is_list(List) -> {ok, [T || T <- List, is_binary(T)]};
+        _ -> none
     end.
 
 %% A form to an address of the server, by who called: it does not wait for the others.

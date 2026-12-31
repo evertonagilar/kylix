@@ -341,6 +341,8 @@ A sessão fica no navegador, em um cookie assinado com HMAC-SHA256, com data e v
 
 `sign/3` e `unsign/4` assinam outros dados do mesmo jeito.
 
+Esta sessão guarda dados do programa, e não diz quem é a pessoa. O login, com contas próprias ou com um servidor de identidade, está em [SECURITY.md](SECURITY.md#login-pelo-navegador-202): com ele, `Req.principal()` é quem entrou, e as rotas `/auth/login`, `/auth/callback`, `/auth/session` e `/auth/logout` são do framework.
+
 ## WSGI
 
 Entre a aplicação e o servidor vale o contrato do WSGI 1.0 ([PEP 3333](https://peps.python.org/pep-3333/)), escrito em Erlang. Ele não executa programas Python.

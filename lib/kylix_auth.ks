@@ -16,18 +16,47 @@
 %% "client-id". storage is where the local accounts are. The error has the name of the option that is wrong, and never what is in it.
 -spec start(section()) -> {ok, kylix_security:provider_handle()} | {error, fault()}.
 start(#{"authentication" := #{"provider" := Name} = Chosen} = Security) ->
-    Given = maps:remove("provider", Chosen),
-    Rest = maps:remove("authentication", Security),
     case Name of
-        "oauth2" -> started(oauth2, kylix_oauth2, options(Given, "", kylix_oauth2:names()), left(Rest, []));
-        "local" ->
-            Storage = maps:get("storage", Rest, #{}),
-            Where = is_map(Storage) ? options(Storage, "storage.", [driver, path]) : {error, {invalid_option, "storage"}},
-            started(local, kylix_local_auth, both(options(Given, "", kylix_local_auth:names()), Where), left(maps:remove("storage", Rest), ["local"]));
+        "oauth2" -> started(oauth2, kylix_oauth2, maps:remove("provider", Chosen), [session], [], Security);
+        "local" -> started(local, kylix_local_auth, maps:remove("provider", Chosen), [session, storage], ["local"], Security);
         _ when is_binary(Name) -> {error, {unknown_provider, Name}};
         _ -> {error, {invalid_option, "provider"}}
     end;
 start(_) -> {error, {missing_option, "authentication.provider"}}.
+
+%% The options of the provider are in the section authentication and in Sections, that it knows by name. In the other ones there is
+%% only which provider they have.
+-spec started(oauth2 | local, module(), section(), Sections :: [atom()], Managers :: [binary()], section()) -> {ok, kylix_security:provider_handle()} | {error, fault()}.
+started(Id, Module, Chosen, Sections, Managers, Security) ->
+    Names = [atom_to_binary(S) || S <- Sections],
+    maybe
+        ok ?= left(maps:without(["authentication" | Names], Security), Managers),
+        {ok, Own} ?= options(Chosen, "", names(Id, authentication)),
+        {ok, More} ?= sections(Sections, Id, Security, Own),
+        ok = kylix_security:register_provider(authenticator, Id, Module),
+        case kylix_security:start_provider(authenticator, Id, More) of
+            {error, Why} when is_atom(Why) -> {error, {Why, atom_to_binary(Id)}};
+            Other -> Other
+        end
+    end.
+
+-spec sections([atom()], oauth2 | local, section(), map()) -> {ok, map()} | {error, fault()}.
+sections([], _, _, Options) -> {ok, Options};
+sections([Section | Rest], Id, Security, Options) ->
+    Name = atom_to_binary(Section),
+    case maps:get(Name, Security, #{}) of
+        Given when is_map(Given) ->
+            case options(Given, <<Name/binary, ".">>, names(Id, Section)) of
+                {ok, More} -> sections(Rest, Id, Security, maps:merge(Options, More));
+                {error, _} = Err -> Err
+            end;
+        _ -> {error, {invalid_option, Name}}
+    end.
+
+%% Called by their names: it is how kylix build knows that the two providers, and what they use, go in the executable.
+-spec names(oauth2 | local, authentication | session | storage) -> [atom()].
+names(oauth2, Section) when Section !== storage -> kylix_oauth2:names(Section);
+names(local, Section) -> kylix_local_auth:names(Section).
 
 -spec stop(kylix_security:provider_handle()) -> ok.
 stop(Authenticator) -> kylix_security:stop_provider(Authenticator).
@@ -57,20 +86,12 @@ options(Given, Prefix, Names) ->
     Known = #{binary:replace(atom_to_binary(N), "_", "-", [global]) => N || N <- Names},
     case [K || K := _ <- Given, not is_map_key(K, Known)] of
         [K | _] -> {error, {unknown_option, is_binary(K) ? <<Prefix/binary, K/binary>> : "?"}};
-        [] -> {ok, #{map_get(K, Known) => V || K := V <- Given}}
+        [] -> {ok, #{map_get(K, Known) => value(map_get(K, Known), V) || K := V <- Given}}
     end.
 
--spec both({ok, map()} | {error, fault()}, {ok, map()} | {error, fault()}) -> {ok, map()} | {error, fault()}.
-both({ok, A}, {ok, B}) -> {ok, maps:merge(A, B)};
-both({ok, _}, Err) -> Err;
-both(Err, _) -> Err.
-
--spec started(atom(), module(), {ok, map()} | {error, fault()}, ok | {error, fault()}) -> {ok, kylix_security:provider_handle()} | {error, fault()}.
-started(Id, Module, {ok, Options}, ok) ->
-    ok = kylix_security:register_provider(authenticator, Id, Module),
-    case kylix_security:start_provider(authenticator, Id, Options) of
-        {error, Why} when is_atom(Why) -> {error, {Why, atom_to_binary(Id)}};
-        Other -> Other
-    end;
-started(_, _, {error, _} = Err, _) -> Err;
-started(_, _, _, Err) -> Err.
+%% What comes from the environment, as "${SESSION_TIME:1800}", is a text.
+-spec value(atom(), kylix_security:sec_val()) -> kylix_security:sec_val().
+value(Name, V) when is_binary(V) ->
+    IsNumber = Name in [clock_skew, timeout, refresh, max_age, wait, introspection_cache, idle_timeout, absolute_timeout, kdf_iterations, kdf_workers, kdf_queue, password_min],
+    IsNumber andalso re:run(V, "^[0-9]{1,12}$", [{capture, none}, dollar_endonly]) === match ? binary_to_integer(V) : V;
+value(_, V) -> V.

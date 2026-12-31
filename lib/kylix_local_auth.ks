@@ -12,7 +12,7 @@
 -module(kylix_local_auth).
 -behaviour(kylix_authenticator).
 
--export([init/1, close/1, capabilities/1, authenticate/3, names/0]).
+-export([init/1, close/1, capabilities/1, authenticate/3, names/1, web/1, logout/2]).
 -export([bootstrap_admin/4, bootstrap_terminal/1, needs_bootstrap/1]).
 -export([login/4, verify_login/3, verify_login/4, change_password/4]).
 -export([create_session/2, verify_session/2, rotate_session/2, revoke_session/2, revoke_user_sessions/3]).
@@ -22,7 +22,9 @@
 
 %% driver: sqlite, with the path of its file, or memory, that is for tests: the accounts end with the program.
 %% kdf_iterations: of PBKDF2-HMAC-SHA256. kdf_workers and kdf_queue: how many passwords are checked at a time, and how many wait.
-%% session_ttl and session_idle: seconds since the login, and since the last use.
+%% absolute_timeout and idle_timeout: seconds since the login, and since the last use.
+%% browser_login: the endpoints of kylix_login. The others are of it: login_page is the one of the application that has the form,
+%% and origin the address of the browser, when a proxy changes the header Host.
 -type options() :: #{
     driver := sqlite | memory | binary(),
     path => binary(),
@@ -31,11 +33,15 @@
     kdf_workers => pos_integer(),
     kdf_queue => non_neg_integer(),
     password_min => pos_integer(),
-    session_ttl => pos_integer(),
-    session_idle => pos_integer()
+    absolute_timeout => pos_integer(),
+    idle_timeout => pos_integer(),
+    browser_login => form | binary(),
+    login_page => binary(),
+    cookie_name => binary(),
+    origin => binary()
 }.
 -type accounts() :: #{store := kylix_local_store:store(), gate := kylix_password:gate(), attempts := ets:table(), settings := map()}.
--type login() :: #{token := binary(), principal := kylix_security:principal(), expires_at := integer()}.
+-type login() :: kylix_authenticator:login().
 -type user() :: kylix_identity_manager:user_record().
 -type caller() :: kylix_security:principal().
 -type fault() :: kylix_security:identity_error().
@@ -45,7 +51,7 @@
 -define(MIN_ITERATIONS, 600000).
 %% NIST SP 800-63B: the size of a password that is the only factor.
 -define(DEFAULTS, #{issuer => "kylix:local", kdf_iterations => ?MIN_ITERATIONS, kdf_queue => 64, password_min => 15,
-    session_ttl => 43200, session_idle => 3600}).
+    absolute_timeout => 28800, idle_timeout => 1800, login_page => "/login", cookie_name => "kylix_session"}).
 -define(MAX_SESSIONS, 20).
 %% In a window, how many wrong passwords: of an account from one address, of an account, and from one address. The first one is
 %% small. The second is not, for nobody to keep the owner of an account out of it.
@@ -60,9 +66,11 @@
 %% The provider
 %% ------------------------------------------------------------------
 
-%% The options of security.authentication. The driver and the path are in security.storage.
--spec names() -> [atom()].
-names() -> [issuer, kdf_iterations, kdf_workers, kdf_queue, password_min, session_ttl, session_idle].
+%% The options of each section of security: in application.yaml.
+-spec names(authentication | session | storage) -> [atom()].
+names(authentication) -> [issuer, kdf_iterations, kdf_workers, kdf_queue, password_min, browser_login];
+names(session) -> [idle_timeout, absolute_timeout, cookie_name, login_page, origin];
+names(storage) -> [driver, path].
 
 -spec init(options()) -> {ok, accounts()} | {error, {atom(), binary()}}.
 init(Given) when is_map(Given) ->
@@ -95,14 +103,19 @@ place(_) -> {error, {missing_option, "driver"}}.
 
 -spec settings(options(), kylix_local_store:place()) -> {ok, map()} | {error, {atom(), binary()}}.
 settings(Given0, Place) ->
-    Given = maps:without([driver, path], Given0),
+    Given = case maps:without([driver, path], Given0) of #{browser_login := "form"} = G -> G#{browser_login := form}; G -> G end,
     %% Half of the processors, for the rest of the program to go on.
     Workers = max(1, erlang:system_info(schedulers_online) div 2),
     All = maps:merge(maps:merge(#{kdf_workers => Workers}, ?DEFAULTS), Given),
     Bad = [N || N := V <- maps:iterator(All, ordered), not is_valid(N, V, Place)],
-    case {[N || N := _ <- maps:iterator(Given, ordered), N not in names()], Bad} of
+    case {[N || N := _ <- maps:iterator(Given, ordered), N not in names(authentication), N not in names(session)], Bad} of
         {[Name | _], _} -> {error, {unknown_option, atom_to_binary(Name)}};
         {[], [Name | _]} -> {error, {invalid_option, atom_to_binary(Name)}};
+        {[], []} when not is_map_key(browser_login, Given) ->
+            case [N || N <- [cookie_name, login_page, origin], is_map_key(N, Given)] of
+                [] -> {ok, All};
+                [Name | _] -> {error, {option_not_used, ~f"{{Name}} without browser_login"}}
+            end;
         {[], []} -> {ok, All}
     end.
 
@@ -113,6 +126,10 @@ is_valid(kdf_iterations, V, _) -> is_integer(V) andalso V >= ?MIN_ITERATIONS and
 is_valid(kdf_workers, V, _) -> is_integer(V) andalso V >= 1 andalso V =< 1024;
 is_valid(kdf_queue, V, _) -> is_integer(V) andalso V >= 0 andalso V =< 10000;
 is_valid(password_min, V, _) -> is_integer(V) andalso V >= 8 andalso V =< 128;
+is_valid(browser_login, V, _) -> V === form;
+is_valid(login_page, V, _) -> is_binary(V) andalso re:run(V, "^/[A-Za-z0-9_-][A-Za-z0-9/_.-]*$", [{capture, none}, dollar_endonly]) === match;
+is_valid(cookie_name, V, _) -> is_binary(V) andalso re:run(V, "^[A-Za-z0-9_-]{1,64}$", [{capture, none}, dollar_endonly]) === match;
+is_valid(origin, V, _) -> is_binary(V) andalso re:run(V, "^https?://[A-Za-z0-9.:\\[\\]-]+$", [{capture, none}, dollar_endonly]) === match;
 is_valid(_, V, _) -> is_integer(V) andalso V > 0.
 
 -spec stored(kylix_local_store:place()) -> {ok, kylix_local_store:store()} | {error, {atom(), binary()}}.
@@ -125,6 +142,14 @@ stored(Place) ->
 -spec capabilities(accounts()) -> kylix_security:provider_capabilities().
 capabilities(_) ->
     #{bearer => false, session => true, login_flow => true, read_users => true, write_users => true, read_groups => true, write_groups => true}.
+
+-spec web(accounts()) -> kylix_login:web() | none.
+web(#{settings := #{browser_login := form, login_page := Page, cookie_name := Cookie} = Settings}) ->
+    maps:merge(#{login => form, login_page => Page, cookie => Cookie}, maps:with([origin], Settings));
+web(_) -> none.
+
+-spec logout(accounts(), Token :: binary()) -> ok | {error, unavailable}.
+logout(Accounts, Token) -> revoke_session(Accounts, Token).
 
 -spec authenticate(accounts(), kylix_security:credential(), kylix_security:request_context()) -> kylix_security:authn_result().
 authenticate(_, #{kind := none}, _) -> {error, missing_credentials};
@@ -344,12 +369,12 @@ create_session(#{store := Store} = Accounts, Username) ->
 new_session(#{store := Store, settings := Settings} = Accounts, Id, Action) ->
     Token = new_token(),
     Now = now_s(),
-    Expires = Now + Settings.session_ttl,
+    Expires = Now + Settings.absolute_timeout,
     Added = kylix_local_store:change(Store, Conn ->
         case with_grants(Conn, Id) of
             {ok, #{enabled := true} = Account, Grants} ->
                 kylix_local_store:add_session(Conn, #{token_hash => hash_of(Token), account_id => Id, created_at => Now, expires_at => Expires}),
-                kylix_local_store:purge(Conn, #{now => Now, idle_since => Now - Settings.session_idle}, {Id, ?MAX_SESSIONS}),
+                kylix_local_store:purge(Conn, #{now => Now, idle_since => Now - Settings.idle_timeout}, {Id, ?MAX_SESSIONS}),
                 noted(Conn, Id, Action, Id, ""),
                 {Account, Grants};
             _ -> {error, not_found}
@@ -369,7 +394,7 @@ verify_session(#{store := Store, settings := Settings} = Accounts, Token) ->
         case kylix_local_store:session(Conn, Hash, times(Settings, Now)) of
             {ok, #{enabled := true, id := Id} = Account, #{seen_at := Seen}} ->
                 %% Not in every request: a minute, or less when a session ends soon.
-                Now - Seen < min(60, Settings.session_idle div 10) orelse kylix_local_store:touch(Conn, Hash, Now),
+                Now - Seen < min(60, Settings.idle_timeout div 10) orelse kylix_local_store:touch(Conn, Hash, Now),
                 {found, Account, kylix_local_store:grants(Conn, Id)};
             {error, expired} -> expired;
             _ -> invalid
@@ -655,7 +680,7 @@ paged({ok, All}, Name, Options) ->
     {ok, #{items => Items, total => Total, has_more => Offset + length(Items) < Total}}.
 
 -spec times(map(), integer()) -> #{now := integer(), idle_since := integer()}.
-times(Settings, Now) -> #{now => Now, idle_since => Now - Settings.session_idle}.
+times(Settings, Now) -> #{now => Now, idle_since => Now - Settings.idle_timeout}.
 
 %% Of an account, a group or a role: some text, without control characters.
 -spec is_name(kylix_security:sec_val()) -> boolean().

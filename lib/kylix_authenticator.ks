@@ -16,14 +16,27 @@
 -callback authenticate(kylix_security:sec_val(), kylix_security:credential(), kylix_security:request_context()) ->
     kylix_security:authn_result().
 
-%% Optional web interactive login/callback/logout callbacks (for OIDC / local web apps).
--callback login_url(kylix_security:sec_val(), kylix_security:request_context()) ->
-    {ok, binary(), #{atom() => kylix_security:sec_val()}} | {error, atom()}.
+-export_type([login/0]).
 
--callback handle_callback(kylix_security:sec_val(), kylix_security:request_context()) ->
-    kylix_security:authn_result().
+%% The token goes in the cookie, and comes back as the credential of kind session.
+-type login() :: #{token := binary(), principal := kylix_security:principal(), expires_at := integer()}.
 
--callback logout(kylix_security:sec_val(), kylix_security:request_context()) ->
-    ok | {ok, binary()} | {error, atom()}.
+%% The login in a browser, for kylix_login: none when it is not configured.
+-callback web(kylix_security:sec_val()) -> kylix_login:web() | none.
 
--optional_callbacks([login_url/2, handle_callback/2, logout/2]).
+%% form: the name and the password are given here.
+-callback login(kylix_security:sec_val(), Username :: binary(), Password :: binary(), kylix_security:request_context()) ->
+    {ok, login()} | {error, kylix_security:authn_error()}.
+
+%% redirect: the address of the server, and what the browser keeps, that only the provider reads, until it comes back.
+-callback login_url(kylix_security:sec_val(), Next :: binary()) ->
+    {ok, Url :: binary(), Sealed :: binary()} | {error, unavailable}.
+
+-callback handle_callback(kylix_security:sec_val(), Query :: #{binary() => binary()}, Sealed :: binary() | undefined) ->
+    {ok, login(), Next :: binary()} | {error, unavailable | invalid_callback | denied | forbidden}.
+
+%% Ends the session. With an address, the browser goes on to it, to leave the server too; the second one is for JavaScript.
+-callback logout(kylix_security:sec_val(), Token :: binary()) ->
+    ok | {ok, Url :: binary(), WithoutHint :: binary()} | {error, unavailable}.
+
+-optional_callbacks([web/1, login/4, login_url/2, handle_callback/3, logout/2]).

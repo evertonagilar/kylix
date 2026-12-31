@@ -1,7 +1,12 @@
 %% The authenticator oauth2 (#201) with a real Keycloak, that `make test-keycloak` starts for this test and throws away.
 %% The realm, the clients and the user are made here, by its API of administration. Nothing here is of a real place.
 -module(kylix_keycloak_test).
--export([run/1]).
+-use_helper([kylix_request]).
+-export([run/1, who_am_i/1]).
+
+-auth(#{default => deny}).
+-policy({signed, #{authenticated => true}}).
+-route(#{path => "/who", methods => [get], handler => who_am_i, policy => signed}).
 
 -define(AUDIENCE, "loja-api").
 
@@ -21,7 +26,8 @@ run(Base) ->
         {"the token of a service", () -> service(Base, Issuer)},
         {"what is refused", () -> refused(Base, Issuer)},
         {"a new key of the realm", () -> rotation(Base, Admin, Issuer)},
-        {"introspection and the end of the session", () -> introspection(Base, Issuer)}
+        {"introspection and the end of the session", () -> introspection(Base, Issuer)},
+        {"a browser, by its page of login (#202)", () -> browser(Issuer)}
     ],
     Failed = [N || {N, F} <- Tests, not passed(N, F)],
     io:format("keycloak: ~w of ~w passed~n", [length(Tests) - length(Failed), length(Tests)]),
@@ -103,6 +109,75 @@ introspection(Base, Issuer) ->
     {error, invalid_credentials} = who(State, access(Tokens)),
     ok = kylix_oauth2:close(Wrong),
     kylix_oauth2:close(State).
+
+%% ------------------------------------------------------------------
+%% A person with a browser: the page of Keycloak is filled in as a browser would do it
+%% ------------------------------------------------------------------
+
+-type jar() :: #{binary() => binary()}.
+
+-spec who_am_i(kylix_flash:request()) -> binary().
+who_am_i(Req) -> Req.principal().display_name.
+
+-spec browser(binary()) -> ok.
+browser(Issuer) ->
+    Back = "http://127.0.0.1:18099/auth/callback",
+    {ok, Provider} = kylix_auth:start(#{"authentication" => #{"provider" => "oauth2", "issuer" => Issuer, "audience" => ?AUDIENCE, "browser-login" => "oidc",
+        "client-id" => "web", "client-secret" => "secret-of-the-web", "redirect-uri" => Back}}),
+    Wsgi = kylix_flash:wsgi(?MODULE, #{authenticator => Provider}),
+    {303, _, #{"location" := "/auth/login?next=%2Fwho"}} = here(Wsgi, "GET", "/who", #{}),
+    {303, Jar, #{"location" := To}} = here(Wsgi, "GET", "/auth/login?next=/who", #{}),
+    {200, There, _, Page} = there(get, To, #{}, ""),
+    {match, [Action]} = re:run(Page, "action=\"([^\"]+)\"", [{capture, all_but_first, binary}]),
+    {302, There2, #{"location" := <<"http://127.0.0.1:18099", Path/binary>>}, _} = there(post, binary:replace(Action, "&amp;", "&", [global]), There, "username=ana&password=password-of-ana"),
+    {303, In, #{"location" := "/who"}} = here(Wsgi, "GET", Path, Jar),
+    {200, _, #{body := "ana"}} = here(Wsgi, "GET", "/who", In),
+    {400, _, _} = here(Wsgi, "GET", Path, Jar),
+    %% The person is still in there: the second login does not ask for the password.
+    {303, Jar2, #{"location" := To2}} = here(Wsgi, "GET", "/auth/login", #{}),
+    {302, _, #{"location" := <<"http://127.0.0.1:18099", Path2/binary>>}, _} = there(get, To2, There2, ""),
+    {303, In2, _} = here(Wsgi, "GET", Path2, Jar2),
+    {303, Out, #{"location" := Leave}} = here(Wsgi, "POST", "/auth/logout", In2),
+    0 = map_size(Out),
+    {303, _, _} = here(Wsgi, "GET", "/who", In2),
+    {Left, _, _, _} = there(get, Leave, There2, ""),
+    true = Left < 400,
+    %% And after leaving there it asks again.
+    {303, _, #{"location" := To3}} = here(Wsgi, "GET", "/auth/login", #{}),
+    {200, _, _, _} = there(get, To3, There2, ""),
+    kylix_auth:stop(Provider).
+
+-spec here(kylix_flash:application(), binary(), binary(), jar()) -> {100..599, jar(), #{binary() | atom() => binary()}}.
+here(Wsgi, Method, Path, Jar) ->
+    {Me, Ref} = {self(), make_ref()},
+    Headers = [{"cookie", cookies(Jar)}, {"accept", "text/html"}, {"sec-fetch-site", "same-origin"}],
+    Body = iolist_to_binary(Wsgi(kylix_flash:environ(Method, Path, Headers, ""), fun(Status, Got, _) -> Me ! {Ref, Status, Got}, fun(_) -> ok end end)),
+    receive {Ref, <<Code:3/binary, _/binary>>, Got} ->
+        Pairs = [{string:lowercase(iolist_to_binary(N)), iolist_to_binary(V)} || {N, V} <- Got],
+        {binary_to_integer(Code), kept(Pairs, Jar), (maps:from_list(Pairs))#{body => Body}}
+    after 1000 -> error(no_answer)
+    end.
+
+-spec there(get | post, binary(), jar(), binary()) -> {100..599, jar(), #{binary() => binary()}, binary()}.
+there(Method, Url, Jar, Form) ->
+    Headers = [{~s"cookie", (cookies(Jar)).to_charlist()}],
+    Request = Method === get ? {Url.to_charlist(), Headers} : {Url.to_charlist(), Headers, ~s"application/x-www-form-urlencoded", Form},
+    {ok, {{_, Status, _}, Got, Body}} = httpc:request(Method, Request, [{autoredirect, false}, {timeout, 30000}], [{body_format, binary}]),
+    Pairs = [{list_to_binary(N), list_to_binary(V)} || {N, V} <- Got],
+    {Status, kept(Pairs, Jar), maps:from_list(Pairs), Body}.
+
+-spec cookies(jar()) -> binary().
+cookies(Jar) -> iolist_to_binary(lists:join("; ", [[N, "=", V] || N := V <- Jar])).
+
+-spec kept([{binary(), binary()}], jar()) -> jar().
+kept(Pairs, Jar) ->
+    lists:foldl(fun
+        ({"set-cookie", Cookie}, J) ->
+            [Pair | Rest] = binary:split(Cookie, [";", "; "], [global]),
+            [Name, Value] = binary:split(Pair, "="),
+            [M || M <- Rest, string:lowercase(M) === "max-age=0"] === [] ? J#{Name => Value} : maps:remove(Name, J);
+        (_, J) -> J
+    end, Jar, Pairs).
 
 %% ------------------------------------------------------------------
 %% Keycloak
