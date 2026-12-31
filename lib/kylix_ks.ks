@@ -120,10 +120,11 @@ translated(Text, File, Options) ->
         {ok, Tokens} ->
             try
                 Trees = [tree(F) || F <- forms(Tokens, [])],
-                {TreesNoProps, PropForms, OwnProps} = extract_properties(routes(Trees)),
+                RoutesTrees = routes(Trees),
+                IsWeb = RoutesTrees !== Trees orelse Trees.any(F -> case attribute(F) of {route, _, _, _} -> true; _ -> false end),
+                {TreesNoProps, PropForms, OwnProps} = extract_properties(RoutesTrees),
                 memory(own_props, fun() -> OwnProps end),
                 Routed = fun_types(TreesNoProps ++ PropForms),
-                IsWeb = Routed !== Trees orelse Trees.any(F -> case attribute(F) of {route, _, _, _} -> true; _ -> false end),
                 Dir = filename:dirname(File),
                 memory(dir, fun() -> Dir end),
                 memory(own, fun() -> Routed end),
