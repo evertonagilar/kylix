@@ -76,7 +76,7 @@ build/kylix_vm: build/otp/.ready $(VM_SRCS) boot/kylix_stencils.erl
 ifdef FAST
 	RUSTC_BOOTSTRAP=1 $(RUSTC) --edition 2021 -O -C codegen-units=1 -C panic=abort -C relocation-model=static -C no-redzone=yes --cfg stencils --crate-type=lib --emit=obj vm/kylix_vm.rs -o build/stencils.o
 	erlc -o build boot/kylix_stencils.erl && erl -noinput -pa build -eval 'kylix_stencils:main(["build/stencils.o", "build/stencils.bin"]), halt().'
-	$(RUSTC) --edition 2021 -O -C codegen-units=1 -C lto=fat vm/kylix_vm.rs -o $@
+	$(RUSTC) --edition 2021 -O -C codegen-units=1 -C panic=abort -C lto=fat vm/kylix_vm.rs -o $@
 else
 	docker build --target vm-program --output type=local,dest=build/vm .
 	@cp --remove-destination build/vm/kylix_vm $@ && touch $@
@@ -283,7 +283,7 @@ test-security: vm build/erl/.ready ## Kylix Security core contracts, DSL e provi
 	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_security_test:run()."
 	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_security_dsl_test:run()."
 	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_security_providers_test:run()."
-	@cd build/test/security && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"../other/security"}, nowarn_types]) || F <- ["../../erl/kylix_ks.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_template.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_run.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_filters.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_flow.erl", "kylix_security.erl", "kylix_authenticator.erl", "kylix_authorizer.erl", "kylix_identity_manager.erl", "kylix_oauth2.erl", "kylix_local_auth.erl", "kylix_request.erl", "kylix_flash.erl", "kylix_security_test.erl", "kylix_security_dsl_test.erl", "kylix_security_providers_test.erl"]], halt().'
+	@cd build/test/security && $(OTHER) -noinput -eval 'code:add_patha("../other/security"), [{ok,_} = compile:file(F, [{outdir,"../other/security"}, nowarn_types]) || F <- ["../../erl/kylix_ks.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_template.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_run.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_filters.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_flow.erl", "kylix_security.erl", "kylix_authenticator.erl", "kylix_authorizer.erl", "kylix_identity_manager.erl", "kylix_oauth2.erl", "kylix_local_auth.erl", "kylix_request.erl", "kylix_flash.erl", "kylix_security_test.erl", "kylix_security_dsl_test.erl", "kylix_security_providers_test.erl"]], halt().'
 	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_security_test:run()."
 	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_security_dsl_test:run()."
 	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_security_providers_test:run()."
@@ -449,7 +449,7 @@ test-properties: vm build/erl/.ready ## Typed Properties (#185): getters, setter
 	./build/otp/bin/kylix erl -o build/test test/kylix_properties_test.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_properties_mod.erl build/test/kylix_properties_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_properties_test:run(), kylix_properties_test:bench(), halt()."
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}, nowarn_types]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_ks.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"kylix_properties_mod.erl\", \"kylix_properties_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}, debug_info, nowarn_types]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_ks.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"kylix_properties_mod.erl\", \"kylix_properties_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_properties_test:run(), halt()."
 
 test-db: vm build/erl/.ready ## kylix_db (#166, #181 Stage D)
