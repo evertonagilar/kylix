@@ -87,16 +87,19 @@ wsgi(Modules, Options ?= #{}) ->
 app(Module, Options) when is_atom(Module) -> app([Module], Options);
 app(Modules, Options) ->
     Attributes = [{N, {M, V}} || M <- Modules, {N, Vs} <- M:module_info(attributes), V <- Vs],
-    Own = [{Parts, Ms, {M, F}} || {route, {M, R}} <- Attributes, {Parts, Ms, F} <- [route(R)]],
+    ParsedOwn = [{M, route_entry(R)} || {route, {M, R}} <- Attributes],
+    Own = [{Parts, Ms, {M, F}} || {M, {Parts, Ms, F, _Pol}} <- ParsedOwn],
     Folders = #{templates => templates(Options, Modules), static => static_folder(Options, Modules)},
     Static = Folders.static !== none ? [route({"/static/<path:filename>", [get], static})] : [],
     Routes = (Static ++ Own).sort_by(R -> weight(R)),
+    Security = build_security(Attributes, ParsedOwn, Options),
     [Before, After] = [[F || {N, F} <- Attributes, N === Name] || Name <- [before, 'after']],
     [erlang:function_exported(M, F, A) orelse error({not_exported, {M, F, A}}) || {{M, F}, A} <- [{F, 1} || {_, _, F} <- Own] ++ [{F, 1} || F <- Before] ++ [{F, 2} || F <- After]],
     Keys = case Options of #{secret := K} when is_binary(K) -> [K]; #{secret := Ks} -> Ks; _ -> [] end,
     Keys.all(K -> byte_size(K) >= 16) orelse error(short_secret),
     case Folders of #{templates := {folder, Dir}} -> fresh(Dir); _ -> ok end,
     (maps:merge(Options, Folders))#{prefix => bytes(Options?.prefix ?? ""), routes => Routes, keys => Keys, before => Before, 'after' => After, events => own_events([F || {_, _, F} <- Own]),
+        security => Security,
         cookie_secure => Options?.cookie_secure ?? (tls in Options),
         error_handlers => #{from {errorhandler, {M, {Code, F}}} in Attributes.reverse() select Code => {M, F}}}.
 
@@ -105,13 +108,71 @@ own_events(Functions) ->
     #{from {M, F} in Functions, {E, A} in [{before, 1}, {'after', 2}, {close, 2}, {text, 2}, {binary, 2}, {info, 2}, {timeout, 1}] let N = list_to_atom(unicode:characters_to_list([atom_to_list(F), ".", atom_to_list(E)])) where erlang:function_exported(M, N, A) select {{M, F}, E} => {M, N}}.
 
 %% The routes of a module, in the order in which they are written.
--spec routes(module()) -> [{Path :: charlist(), Methods :: [atom()], Function :: atom()}].
+-spec routes(module()) -> [{Path :: charlist() | binary(), Methods :: [atom()], Function :: atom()} | #{atom() => any_val()}].
 routes(Module) -> [R || {route, Rs} <- Module:module_info(attributes), R <- Rs].
 
--spec route({Path :: unicode:chardata(), Methods :: [atom()], Function :: atom()}) -> route().
-route({Path, Methods, Function}) ->
+-spec route({Path :: unicode:chardata(), Methods :: [atom()], Function :: atom()} | #{atom() => any_val()}) -> route().
+route(Entry) ->
+    {Parts, Ms, F, _Pol} = route_entry(Entry),
+    {Parts, Ms, F}.
+
+-spec route_entry({Path :: unicode:chardata(), Methods :: [atom()], Function :: atom()} | #{atom() => any_val()}) -> {[part()], [binary()], own() | 'static' | atom(), atom() | none}.
+route_entry(#{path := Path, methods := Methods, handler := Function} = Map) ->
+    Pol = maps:get(policy, Map, none),
     [[] | Parts] = string:split(unicode:characters_to_list(Path), ~s"/", all),
-    {Parts.map(P -> part(P, Path)), Methods.map(M -> atom_to_binary(M).string:uppercase()).lists:usort(), Function}.
+    {Parts.map(P -> part(P, Path)), Methods.map(M -> atom_to_binary(M).string:uppercase()).lists:usort(), Function, Pol};
+route_entry({Path, Methods, Function}) ->
+    [[] | Parts] = string:split(unicode:characters_to_list(Path), ~s"/", all),
+    {Parts.map(P -> part(P, Path)), Methods.map(M -> atom_to_binary(M).string:uppercase()).lists:usort(), Function, none}.
+
+-spec build_security([{atom(), {module(), any_val()}}], [{module(), {[part()], [binary()], atom(), atom() | none}}], options()) -> #{atom() => any_val()}.
+build_security(Attributes, ParsedOwn, Options) ->
+    Auths = [V || {auth, {_, V}} <- Attributes],
+    RawPolicies = [{M, Name, Spec} || {policy, {M, {Name, Spec}}} <- Attributes],
+    HasRoutePol = lists:any(fun({_, {_, _, _, Pol}}) -> Pol !== none end, ParsedOwn),
+    SecOpt = maps:get(security, Options, #{}),
+    Protected = Auths !== [] orelse RawPolicies !== [] orelse HasRoutePol orelse maps:get(protected, SecOpt, false) === true orelse maps:is_key(authenticator, Options),
+    Policies = lists:foldl(fun({M, Name, Spec}, Acc) ->
+        NormSpec0 = case Spec of
+            #{authorize := Fun} when is_atom(Fun) -> Spec#{authorize => {M, Fun}};
+            _ -> Spec
+        end,
+        NormSpec1 = case maps:find(roles, NormSpec0) of
+            {ok, Rs} when is_list(Rs) -> NormSpec0#{roles => [bytes(R) || R <- Rs]};
+            _ -> NormSpec0
+        end,
+        NormSpec = case maps:find(permissions, NormSpec1) of
+            {ok, Ps} when is_list(Ps) -> NormSpec1#{permissions => [bytes(P) || P <- Ps]};
+            _ -> NormSpec1
+        end,
+        Acc#{Name => NormSpec}
+    end, maps:get(policies, SecOpt, #{}), RawPolicies),
+    RoutePolicies = lists:foldl(fun({M, {Parts, _Ms, F, Pol}}, Acc) ->
+        case Protected of
+            true ->
+                case Pol of
+                    none -> error({security_error, {missing_policy, {M, F}}});
+                    public -> Acc#{{{M, F}, Parts} => public};
+                    deny -> Acc#{{{M, F}, Parts} => deny};
+                    Name ->
+                        maps:is_key(Name, Policies) orelse error({security_error, {unknown_policy, Name, {M, F}}}),
+                        Acc#{{{M, F}, Parts} => Name}
+                end;
+            false ->
+                Acc
+        end
+    end, #{}, ParsedOwn),
+    StaticPolicy = maps:get(static_policy, Options, maps:get(static_policy, SecOpt, deny)),
+    #{
+        protected => Protected,
+        default => deny,
+        policies => Policies,
+        route_policies => RoutePolicies,
+        static_policy => StaticPolicy,
+        authenticator => maps:get(authenticator, Options, maps:get(authenticator, SecOpt, none)),
+        credential_extractor => maps:get(credential_extractor, Options, maps:get(credential_extractor, SecOpt, none)),
+        auth_timeout => maps:get(auth_timeout, Options, maps:get(auth_timeout, SecOpt, 5000))
+    }.
 
 -spec part(charlist(), unicode:chardata()) -> part().
 part([$< | T], Path) ->
@@ -145,7 +206,7 @@ is_number_text(_) -> false.
 %% -before, f.before, f, f.after, -after; and f.close when all of the body is out.
 -spec application(app(), environ(), start_response()) -> wsgi_body().
 application(App, Environ, StartResponse) ->
-    Req0 = received(App, Environ),
+    Req0 = kylix_security:strip_forged_principal(received(App, Environ)),
     {Function, Req1, Run} = case attempt(App, Req0, () -> found(App, Req0#{query := query(Environ?."QUERY_STRING" ?? "")})) of
         {value, Found} -> Found;
         {failed, Bad} -> {none, Req0, _ -> Bad}
@@ -153,7 +214,11 @@ application(App, Environ, StartResponse) ->
     put(?MODULE, (get(?MODULE))#{endpoint => (case Function of {_, Name} -> Name; none -> none end)}),
     {Req, Answer} = case App of
         #{late := true} -> {Req1, answer(App, Req1, _ -> abort(503))};
-        _ -> before(App.before ++ event(App, Function, before), App, Req1, Run)
+        _ ->
+            case enforce_security(App, Function, Req1) of
+                {allow, Req2} -> before(App.before ++ event(App, Function, before), App, Req2, Run);
+                {deny, DStatus, DHeaders, DBody} -> {Req1, {DStatus, DHeaders, DBody}}
+            end
     end,
     {Status, Headers, Body} = (event(App, Function, 'after') ++ App.'after').fold(Answer, (F, Complete) -> changed(F, Complete, App, Req)),
     StartResponse(status(Status), Headers, undefined),
@@ -164,6 +229,99 @@ application(App, Environ, StartResponse) ->
         {"HEAD", _} -> [];
         _ -> Body1
     end.
+
+-spec enforce_security(app(), own() | none, request()) -> {allow, request()} | {deny, status(), headers(), binary()}.
+enforce_security(#{security := #{protected := true} = Sec}, Function, Req) ->
+    CleanReq = kylix_security:strip_forged_principal(Req),
+    Policy = resolve_request_policy(Sec, Function, CleanReq),
+    case Policy of
+        none -> {allow, CleanReq};
+        public -> {allow, CleanReq};
+        deny -> {deny, 403, [{"content-type", "text/plain"}], <<"Forbidden">>};
+        PolName ->
+            case maps:find(PolName, maps:get(policies, Sec, #{})) of
+                error ->
+                    {deny, 503, [{"content-type", "text/plain"}], <<"Security policy unavailable">>};
+                {ok, PolSpec} ->
+                    enforce_named_policy(Sec, PolName, PolSpec, CleanReq)
+            end
+    end;
+enforce_security(_, _Function, Req) ->
+    {allow, Req}.
+
+-spec resolve_request_policy(#{atom() => any_val()}, own() | none, request()) -> atom() | none.
+resolve_request_policy(#{static_policy := StaticPol}, none, #{matched_static := true}) ->
+    StaticPol;
+resolve_request_policy(_Sec, none, _Req) ->
+    none;
+resolve_request_policy(#{route_policies := RoutePolicies}, Function, #{matched_parts := Parts}) ->
+    maps:get({Function, Parts}, RoutePolicies, deny);
+resolve_request_policy(#{route_policies := RoutePolicies}, Function, _Req) ->
+    case [Pol || {{F, _}, Pol} <- maps:to_list(RoutePolicies), F === Function] of
+        [Pol | _] -> Pol;
+        [] -> deny
+    end.
+
+-spec enforce_named_policy(#{atom() => any_val()}, atom(), kylix_security:policy_spec(), request()) ->
+    {allow, request()} | {deny, status(), headers(), binary()}.
+enforce_named_policy(Sec, PolName, PolSpec, Req) ->
+    case maps:get(authenticator, Sec, none) of
+        none ->
+            {deny, 503, [{"content-type", "text/plain"}], <<"Authenticator unavailable">>};
+        AuthnHandle ->
+            Cred = extract_credential(Sec, Req),
+            ReqCtx = #{
+                method => method_to_atom(maps:get(method, Req, <<"GET">>)),
+                path => maps:get(path, Req, <<"/">>)
+            },
+            Timeout = maps:get(auth_timeout, Sec, 5000),
+            case kylix_security:authenticate_with_timeout(AuthnHandle, Cred, ReqCtx, Timeout) of
+                {ok, Principal} ->
+                    AuthReq = kylix_security:attach_principal(Req, Principal),
+                    AuthzCtx = #{
+                        principal => Principal,
+                        policy => PolName,
+                        policy_spec => PolSpec,
+                        action => maps:get(method, Req, <<"GET">>),
+                        request => ReqCtx
+                    },
+                    case kylix_security:authorize_policy(PolSpec, AuthzCtx) of
+                        allow ->
+                            {allow, AuthReq};
+                        {deny, _Reason} ->
+                            {deny, 403, [{"content-type", "text/plain"}], <<"Forbidden">>};
+                        {error, _Err} ->
+                            {deny, 503, [{"content-type", "text/plain"}], <<"Authorization unavailable">>}
+                    end;
+                {error, unavailable} ->
+                    {deny, 503, [{"content-type", "text/plain"}], <<"Authentication unavailable">>};
+                {error, _AuthnErr} ->
+                    {deny, 401, [{"content-type", "text/plain"}, {"www-authenticate", "Bearer"}], <<"Unauthorized">>}
+            end
+    end.
+
+-spec extract_credential(#{atom() => any_val()}, request()) -> kylix_security:credential().
+extract_credential(#{credential_extractor := Ext}, Req) when is_function(Ext, 1) ->
+    try Ext(Req) catch _:_ -> #{kind => none} end;
+extract_credential(_Sec, Req) ->
+    case header("authorization", Req) of
+        <<"Bearer ", Token/binary>> when Token =/= <<>> ->
+            #{kind => bearer, token => string:trim(Token), scheme => <<"Bearer">>};
+        <<"bearer ", Token/binary>> when Token =/= <<>> ->
+            #{kind => bearer, token => string:trim(Token), scheme => <<"Bearer">>};
+        _ ->
+            #{kind => none}
+    end.
+
+-spec method_to_atom(binary()) -> atom().
+method_to_atom(<<"GET">>) -> get;
+method_to_atom(<<"POST">>) -> post;
+method_to_atom(<<"PUT">>) -> put;
+method_to_atom(<<"PATCH">>) -> patch;
+method_to_atom(<<"DELETE">>) -> delete;
+method_to_atom(<<"HEAD">>) -> head;
+method_to_atom(<<"OPTIONS">>) -> options;
+method_to_atom(_) -> get.
 
 %% The function that Module has for this event of the one of the route
 -spec event(app(), own() | none, Event :: atom()) -> [own()].
@@ -246,21 +404,21 @@ received(App, Environ) ->
 -spec found(app(), request()) -> {own() | none, request(), (request) -> response}.
 found(#{routes := Routes} = App, #{method := Method, path := Path} = Req) ->
     Parts = case Path of <<"/", P/binary>> -> binary:split(P, "/", [global]); _ -> [<<>>] end,
-    All = [{Ms, F, Args} || {Ps, Ms, F} <- Routes, Args <- [match(Ps, Parts, #{})], Args !== none],
+    All = [{Ps, Ms, F, Args} || {Ps, Ms, F} <- Routes, Args <- [match(Ps, Parts, #{})], Args !== none],
     %% socket is no method of HTTP: a request that has it as its method gets nothing.
-    {Sockets, Found} = lists:partition(fun({Ms, _, _}) -> "SOCKET" in Ms end, All),
+    {Sockets, Found} = lists:partition(fun({_, Ms, _, _}) -> "SOCKET" in Ms end, All),
     Wanted = Method === "HEAD" ? ["HEAD", "GET"] : [Method],
-    case [{F, Args, Ms} || {Ms, F, Args} <- Found, Wanted.any(M -> M in Ms)] of
+    case [{Ps, F, Args, Ms} || {Ps, Ms, F, Args} <- Found, Wanted.any(M -> M in Ms)] of
         _ when Sockets !== [], is_map_key("kylix.upgrade", Req.environ) ->
-            [{_, F, Args} | _] = Sockets,
-            {F, Req#{args := Args}, R -> upgrade(App, F, R)};
-        [{static, #{filename := Name}, _} | _] when App.static !== none -> {none, Req, R -> static(Name, R)};
+            [{Ps, _, F, Args} | _] = Sockets,
+            {F, Req#{args := Args, matched_parts => Ps}, R -> upgrade(App, F, R)};
+        [{_, static, #{filename := Name}, _} | _] when App.static !== none -> {none, Req#{matched_static => true}, R -> static(Name, R)};
         %% For a function that answers get, a HEAD is a get whose body no one sees.
-        [{{Module, F} = Own, Args, Ms} | _] -> {Own, Req#{args := Args, method := (Method in Ms ? Method : "GET")}, R -> Module:F(R)};
+        [{Ps, {Module, F} = Own, Args, Ms} | _] -> {Own, Req#{args := Args, matched_parts => Ps, method := (Method in Ms ? Method : "GET")}, R -> Module:F(R)};
         [] when Sockets !== [], Found === [] ->
             {none, Req, _ -> {400, "This address is of a WebSocket\n"}};
         [] when Found !== [] ->
-            Ms = lists:append([M || {M, _, _} <- Found]),
+            Ms = lists:append([M || {_, M, _, _} <- Found]),
             Allow = lists:usort(["OPTIONS" | Ms] ++ ["HEAD" || "GET" in Ms]),
             Hs = [{"Allow", iolist_to_binary(lists:join(", ", Allow))}],
             {none, Req, _ -> (Method === "OPTIONS" ? {200, Hs, ""} : throw({?MODULE, not_allowed, Hs, 405}))};

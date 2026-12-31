@@ -276,13 +276,15 @@ test-spec: vm build/erl/.ready ## Gramática EBNF e casos de conformidade da lin
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval 'kylix_spec_test:run("$(KYLIX_ROOT)").'
 
 .PHONY: test-security
-test-security: vm build/erl/.ready ## Kylix Security core contracts, registry, lifecycle e redaction (#199)
+test-security: vm build/erl/.ready ## Kylix Security core contracts e DSL -auth/-policy/-route (#199, #200)
 	@mkdir -p build/test/security build/test/other/security
-	./build/otp/bin/kylix erl -o build/test/security lib/kylix_security.ks lib/kylix_authenticator.ks lib/kylix_authorizer.ks lib/kylix_identity_manager.ks test/kylix_security_test.ks
-	./build/otp/bin/erlc -o build/test/security build/test/security/kylix_security.erl build/test/security/kylix_authenticator.erl build/test/security/kylix_authorizer.erl build/test/security/kylix_identity_manager.erl build/test/security/kylix_security_test.erl
+	./build/otp/bin/kylix erl -o build/test/security lib/kylix_security.ks lib/kylix_authenticator.ks lib/kylix_authorizer.ks lib/kylix_identity_manager.ks lib/kylix_request.ks lib/kylix_flash.ks test/kylix_security_test.ks test/kylix_security_dsl_test.ks
+	./build/otp/bin/erlc -o build/test/security build/test/security/kylix_security.erl build/test/security/kylix_authenticator.erl build/test/security/kylix_authorizer.erl build/test/security/kylix_identity_manager.erl build/test/security/kylix_request.erl build/test/security/kylix_flash.erl build/test/security/kylix_security_test.erl build/test/security/kylix_security_dsl_test.erl
 	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_security_test:run()."
-	@cd build/test/security && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"../other/security"}, nowarn_types]) || F <- ["../../erl/kylix_ks.erl", "kylix_security.erl", "kylix_authenticator.erl", "kylix_authorizer.erl", "kylix_identity_manager.erl", "kylix_security_test.erl"]], halt().'
+	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_security_dsl_test:run()."
+	@cd build/test/security && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"../other/security"}, nowarn_types]) || F <- ["../../erl/kylix_ks.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_template.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_run.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_filters.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_flow.erl", "kylix_security.erl", "kylix_authenticator.erl", "kylix_authorizer.erl", "kylix_identity_manager.erl", "kylix_request.erl", "kylix_flash.erl", "kylix_security_test.erl", "kylix_security_dsl_test.erl"]], halt().'
 	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_security_test:run()."
+	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_security_dsl_test:run()."
 
 test-semantic: vm build/erl/.ready ## Semantic Engine (#189-#196)
 	@mkdir -p build/test/semantic

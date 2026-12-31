@@ -5,7 +5,7 @@
 module-file = { preprocessor-form }, module-declaration, { modern-form }, "<eof>" ;
 legacy-module-file = { preprocessor-form }, module-declaration, { modern-form | legacy-form }, "<eof>" ;
 module-declaration = "-module", "(", atom-name, ")", "." ;
-modern-form = enum-declaration | type-declaration | spec-declaration | modern-record | proto-declaration | grammar-declaration | route-declaration | helper-declaration | function-definition | otp-attribute | preprocessor-form ;
+modern-form = enum-declaration | type-declaration | spec-declaration | modern-record | proto-declaration | grammar-declaration | auth-declaration | policy-declaration | route-declaration | helper-declaration | function-definition | otp-attribute | preprocessor-form ;
 legacy-form = legacy-type | nominal-type | legacy-record | legacy-grammar ;
 preprocessor-form = "<otp-preprocessor-form>" ;
 otp-attribute = "-", "<other-attribute-name>", [ "(", otp-attribute-argument, ")" ], "." ;
@@ -61,8 +61,12 @@ proto-field = ( atom-name | "_" ), [ "=", expression ], "::", type-expression, [
 endian = "big" | "little" | "native" ;
 helper-declaration = ( "-type_helper", "(", atom-name, ")" | "-use_helper", "(", module-list, ")" | "-use_proto", "(", module-list, ")" ), "." ;
 module-list = "[", atom-name, { ",", atom-name }, "]" ;
+auth-declaration = "-auth", "(", "#{", "default", "=>", "deny", "}", ")", "." ;
+policy-declaration = "-policy", "(", "{", atom-name, ",", "#{", policy-entry, { ",", policy-entry }, "}", "}", ")", "." ;
+policy-entry = "authenticated", "=>", ( "true" | "false" ) | "principals", "=>", "[", atom-name, { ",", atom-name }, "]" | ( "roles" | "permissions" ), "=>", "[", [ string-literal, { ",", string-literal } ], "]" | "authorizer", "=>", atom-name | "authorize", "=>", ( atom-name | "{", atom-name, ",", atom-name, "}" ) ;
 route-declaration = "-route", "(", ( route-entry | "[", route-entry, { ",", route-entry }, "]" ), ")", "." ;
-route-entry = "{", string-literal, ",", "[", method, { ",", method }, "]", ",", atom-name, "}" ;
+route-entry = "{", string-literal, ",", "[", method, { ",", method }, "]", ",", atom-name, "}" | "#{", route-map-entry, { ",", route-map-entry }, "}" ;
+route-map-entry = "path", "=>", string-literal | "methods", "=>", "[", method, { ",", method }, "]" | "handler", "=>", atom-name | "policy", "=>", atom-name ;
 method = "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "socket" ;
 grammar-declaration = "-grammar", "(", atom-name, ",", "{", peg-rule, { peg-rule }, "}", ")", "." | "-grammar_file", "(", atom-name, ",", string-literal, ")", "." ;
 legacy-grammar = "grammar", peg-rule, { peg-rule }, "end", "." | "-grammar_file", "(", string-literal, ")", "." ;

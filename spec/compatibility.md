@@ -17,7 +17,7 @@ Base `f8b0396` (pós #206, #207, #208, #209, #210, #211, #215) + #212. T = teste
 | grammar ... end. e grammar_file anônimo | L | `docs/SINTAX_SUGAR.md` |
 | -route tupla/lista inicial | T | #187/#207/#210, `test-ks`, `test-flash` (24/24), `test-spec` |
 | inline route, -strict_types, ~"...", ~i"..." | R/T | `test-spec` (casos negativos rastreados) |
-| -auth/-policy/-route map | P | #198–200, ainda não incluído na norma vigente |
+| -auth/-policy/-route map | T | #199–#200, `lib/kylix_ks.ks`, `lib/kylix_flash.ks`, `test-security`, `test-spec` |
 | Semantic facts/diag/CLI/MCP | T | #189–193/#211, `test-semantic` (com `[NOT RUN]` explícito sem submódulos) |
 | APIs efeitos/contratos/mailbox | A | #194–196, `docs/SEMANTIC_ENGINE.md` |
 | -effect/requires/ensures/-mailbox/pid(T) como sintaxe nova | P | `docs/SEMANTIC_ENGINE.md` princípio 4 |

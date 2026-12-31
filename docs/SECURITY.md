@@ -21,10 +21,30 @@ Autenticação, autorização de recurso e administração de identidades são c
 - **Fail-closed:** ausência de credencial, erro de provider, timeout, exceção ou retorno fora do contrato nunca viram `allow`. Listas de `roles` e `permissions` em políticas exigem **todos** os itens por padrão.
 - **Redação:** `redact/1` remove recursivamente `authorization`, `token`, `password`, `client_secret`, `cookie`, `api_key`, `private_key` e similares antes de logs ou auditoria.
 
+## DSL declarativa e integração fail-closed ao Kylix Flash (`#200`)
+
+Módulos web protegidos declaram segurança no cabeçalho usando a gramática normativa do Kylix (`spec/kylix.ebnf`):
+
+```erlang
+-module(my_api).
+-auth(#{default => deny}).
+
+-policy({notes_read, #{
+    principals => [user, agent],
+    permissions => ["notes:read"]
+}}).
+
+-route(#{path => "/healthz", methods => [get], handler => healthz, policy => public}).
+-route(#{path => "/notes", methods => [get], handler => notes, policy => notes_read}).
+```
+
+- **Validação em compilação (`lib/kylix_ks.ks`):** `-auth`, `-policy` e `-route` precisam estar no cabeçalho antes das funções; `-auth` aceita apenas `default => deny`; `-policy` rejeita nomes reservados (`public`, `deny`), chaves desconhecidas e valores fora do enum fechado `principal_kind` (`user | service | agent | service_account`); em módulos protegidos toda rota exige `policy` explícita e declarada.
+- **Execução fail-closed (`lib/kylix_flash.ks`):** antes de qualquer hook `-before`, `f.before`, upgrade WebSocket ou handler, o Flash remove `principal` forjado, autentica via `authenticator` configurado (com timeout), anexa o `principal` verificado (`Req.principal()`) e avalia a política. Credencial ausente/inválida/expirada retorna `401 Unauthorized` (`WWW-Authenticate: Bearer`), acesso negado retorna `403 Forbidden`, e indisponibilidade ou erro de provider/authorizer retorna `503 Service Unavailable`, sem executar `-before` nem o handler.
+
 ## Validação
 
 ```sh
 make test-security
+make test-spec
+make test-flash
 ```
-
-> Nota: este módulo entrega os contratos centrais (`#199`). A DSL `-auth`/`-policy`/`-route` (`#200`), os providers `oauth2` (`#201`) e local (`#203`) e a auditoria no Semantic Engine (`#204`) são entregues nas issues seguintes do épico `#198`.
