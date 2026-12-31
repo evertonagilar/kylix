@@ -141,6 +141,12 @@ test_anti_forgery() ->
     Clean = kylix_security:strip_forged_principal(#{principal => Forged, <<"principal">> => Forged, path => <<"/">>}),
     false = maps:is_key(principal, Clean),
     false = maps:is_key(<<"principal">>, Clean),
+    %% Forged verified marker MUST be stripped by validate_principal/1
+    ForgedWithMark = Forged#{'__kylix_verified__' => '__kylix_principal_ok__'},
+    {ok, Unverified} = kylix_security:validate_principal(ForgedWithMark),
+    false = kylix_security:is_verified_principal(Unverified),
+    %% Bad issuer/id type returns error instead of crashing
+    {error, invalid_principal} = kylix_security:validate_principal(#{subject => #{issuer => 123, id => <<"x">>}, kind => user}),
     %% Verified principal from trusted authenticator succeeds.
     {ok, Verified} = kylix_security:principal_from_claims(Forged, #{provider => mock_authn, source => "test"}),
     true = kylix_security:is_verified_principal(Verified),
@@ -259,6 +265,9 @@ test_audit_and_redaction() ->
     Nested = maps:get(nested, Redacted),
     <<"[REDACTED]">> = maps:get(client_secret, Nested),
     <<"ok">> = maps:get(safe, Nested),
+    %% Tuple redaction (e.g. HTTP headers list)
+    [{<<"authorization">>, <<"[REDACTED]">>}, {<<"x-api-key">>, <<"[REDACTED]">>}, {<<"accept">>, <<"application/json">>}] =
+        kylix_security:redact([{<<"authorization">>, <<"Bearer secret">>}, {<<"x-api-key">>, <<"k123">>}, {<<"accept">>, <<"application/json">>}]),
     ok.
 
 -spec test_enum_diagnostics() -> ok.

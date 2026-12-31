@@ -108,6 +108,9 @@ test_oauth2_introspection() ->
     {ok, _} = kylix_oauth2:validate_discovery(#{<<"issuer">> => Iss, <<"jwks_uri">> => <<"https://kauth.local/jwks">>}, Iss),
     {error, issuer_mismatch} = kylix_oauth2:validate_discovery(#{<<"issuer">> => <<"https://other">>, <<"jwks_uri">> => <<"https://other/jwks">>}, Iss),
     {error, invalid_endpoint} = kylix_oauth2:validate_discovery(#{<<"issuer">> => Iss, <<"jwks_uri">> => <<"http://evil.example/jwks">>}, Iss),
+    {error, invalid_endpoint} = kylix_oauth2:validate_discovery(#{<<"issuer">> => Iss, <<"jwks_uri">> => <<"http://localhost.evil.com/jwks">>}, Iss),
+    {error, invalid_endpoint} = kylix_oauth2:validate_discovery(#{<<"issuer">> => Iss, <<"jwks_uri">> => <<"http://127.0.0.1.evil.com/jwks">>}, Iss),
+    {ok, _} = kylix_oauth2:validate_discovery(#{<<"issuer">> => Iss, <<"jwks_uri">> => <<"http://127.0.0.1:8443/jwks">>}, Iss),
     ok = kylix_security:stop_provider(Handle),
     ok.
 

@@ -201,19 +201,19 @@ bfs_impact([{_Sym, Depth, _Path} | Rest], Rev, MaxDepth, Visited, Acc) when Dept
     bfs_impact(Rest, Rev, MaxDepth, Visited, Acc);
 bfs_impact([{Sym, Depth, Path} | Rest], Rev, MaxDepth, Visited, Acc) ->
     Incoming = maps:get(Sym, Rev, []),
-    {NextQ, NextV, NextAcc} = lists:foldl(fun(R, {Q0, V0, A0}) ->
+    {NewNodesRev, NextV, NextAcc} = lists:foldl(fun(R, {N0, V0, A0}) ->
         Src = R.source,
         case maps:is_key(Src, V0) of
-            true -> {Q0, V0, A0};
+            true -> {N0, V0, A0};
             false ->
                 SrcBin = sym_to_bin(Src),
                 NewPath = Path ++ [SrcBin],
                 Item = #{symbol => SrcBin, kind => R.kind, certainty => R.certainty,
                          depth => Depth + 1, path => NewPath},
-                {[{Src, Depth + 1, NewPath} | Q0], V0#{Src => true}, [Item | A0]}
+                {[{Src, Depth + 1, NewPath} | N0], V0#{Src => true}, [Item | A0]}
         end
-    end, {Rest, Visited, Acc}, Incoming),
-    bfs_impact(NextQ, Rev, MaxDepth, NextV, NextAcc).
+    end, {[], Visited, Acc}, Incoming),
+    bfs_impact(Rest ++ lists:reverse(NewNodesRev), Rev, MaxDepth, NextV, NextAcc).
 
 %% -------------------------------------------------------------------
 %% Helpers & formatting

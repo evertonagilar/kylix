@@ -324,11 +324,9 @@ validate_principal(#{subject := #{issuer := Issuer, id := Id}, kind := Kind} = M
                         {ok, Prov} when is_map(Prov) -> Base2#{provenance => Prov};
                         _ -> Base2
                     end,
-                    Base4 = case maps:find(?VERIFIED_KEY, Map) of
-                        {ok, ?VERIFIED_MARK} -> Base3#{?VERIFIED_KEY => ?VERIFIED_MARK};
-                        _ -> Base3
-                    end,
-                    {ok, Base4}
+                    %% Never preserve '__kylix_verified__' from untrusted input;
+                    %% only principal_from_claims/2 may attach the verified marker.
+                    {ok, Base3}
             end
     end;
 validate_principal(_) ->
@@ -729,6 +727,13 @@ redact(Map) when is_map(Map) ->
             false -> Acc#{K => redact(V)}
         end
     end, #{}, Map);
+redact({K, V}) ->
+    case is_sensitive_key(K) of
+        true -> {K, <<"[REDACTED]">>};
+        false -> {K, redact(V)}
+    end;
+redact(Tup) when is_tuple(Tup) ->
+    list_to_tuple([redact(E) || E <- tuple_to_list(Tup)]);
 redact(List) when is_list(List) ->
     case io_lib:printable_unicode_list(List) of
         true -> List;
@@ -779,10 +784,11 @@ is_sensitive_key(_) ->
 
 -spec is_sensitive_bin(binary()) -> boolean().
 is_sensitive_bin(B) ->
-    B in [<<"authorization">>, <<"token">>, <<"access_token">>, <<"id_token">>,
-          <<"refresh_token">>, <<"secret">>, <<"client_secret">>, <<"password">>,
-          <<"passwd">>, <<"cookie">>, <<"set-cookie">>, <<"credential">>,
-          <<"credentials">>, <<"api_key">>, <<"private_key">>].
+    B in [<<"authorization">>, <<"proxy-authorization">>, <<"token">>, <<"access_token">>,
+          <<"id_token">>, <<"refresh_token">>, <<"secret">>, <<"client_secret">>,
+          <<"client_assertion">>, <<"password">>, <<"passwd">>, <<"cookie">>, <<"set-cookie">>,
+          <<"credential">>, <<"credentials">>, <<"api_key">>, <<"x-api-key">>,
+          <<"private_key">>, <<"session">>, <<"session_id">>, <<"jwt">>, <<"bearer">>].
 
 -spec redact_scalar_map(#{string() | binary() | atom() => sec_scalar()}) -> #{string() => sec_scalar()}.
 redact_scalar_map(Map) ->
@@ -804,14 +810,16 @@ format_key(B) when is_binary(B) -> B;
 format_key(L) when is_list(L) -> to_str(L);
 format_key(_) -> <<"unknown">>.
 
--spec to_str(binary() | charlist() | atom()) -> binary().
+-spec to_str(sec_val()) -> binary().
 to_str(B) when is_binary(B) -> B;
 to_str(A) when is_atom(A) -> atom_to_binary(A, utf8);
 to_str(L) when is_list(L) ->
     case unicode:characters_to_binary(L) of
         Bin when is_binary(Bin) -> Bin;
         _ -> <<>>
-    end.
+    end;
+to_str(_) ->
+    <<>>.
 
 -spec to_bin(binary() | charlist() | atom()) -> binary().
 to_bin(Val) -> to_str(Val).

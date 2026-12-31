@@ -259,6 +259,10 @@ test_runtime_enforcement() ->
     %% 11. Explicit policy => deny -> 403; handler NEVER executes even for admin
     {<<"403 Forbidden">>, _, _} = call_wsgi(Wsgi, <<"GET">>, <<"/locked">>, [{<<"authorization">>, <<"Bearer user-admin">>}]),
     0 = count(locked_runs),
+    %% 12. OPTIONS on protected route must NOT leak Allow header (fail-closed 403)
+    {<<"403 Forbidden">>, _, _} = call_wsgi(Wsgi, <<"OPTIONS">>, <<"/notes">>, []),
+    %% 13. OPTIONS on public route still returns 200 OK
+    {<<"200 OK">>, _, _} = call_wsgi(Wsgi, <<"OPTIONS">>, <<"/healthz">>, []),
     ok = kylix_security:stop_provider(AuthnH),
     ok.
 

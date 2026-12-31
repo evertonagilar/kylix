@@ -263,8 +263,12 @@ validate_discovery(_, _) ->
 
 -spec valid_endpoint_url(binary()) -> boolean().
 valid_endpoint_url(<<"https://", Rest/binary>>) when Rest =/= <<>> -> true;
-valid_endpoint_url(<<"http://127.0.0.1", _/binary>>) -> true;
-valid_endpoint_url(<<"http://localhost", _/binary>>) -> true;
+valid_endpoint_url(<<"http://127.0.0.1/", _/binary>>) -> true;
+valid_endpoint_url(<<"http://127.0.0.1:", _/binary>>) -> true;
+valid_endpoint_url(<<"http://127.0.0.1">>) -> true;
+valid_endpoint_url(<<"http://localhost/", _/binary>>) -> true;
+valid_endpoint_url(<<"http://localhost:", _/binary>>) -> true;
+valid_endpoint_url(<<"http://localhost">>) -> true;
 valid_endpoint_url(_) -> false.
 
 %% ------------------------------------------------------------------

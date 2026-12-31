@@ -19,12 +19,13 @@
 -define(DEFAULT_ITERATIONS, 100000).
 -define(MAX_FAILURES, 5).
 -define(LOCKOUT_MS, 60000).
+-define(MAX_ATTEMPT_ENTRIES, 10000).
 -define(SESSION_TTL_MS, 3600000).
+-define(DUMMY_SALT, <<"kylix-dummy-salt">>).
 
 -type local_state :: #{
     issuer := binary,
     users_tab := ets:tid(),
-    groups_tab := ets:tid(),
     sessions_tab := ets:tid(),
     attempts_tab := ets:tid(),
     iterations := pos_integer,
@@ -43,7 +44,6 @@ init(Opts) when is_map(Opts) ->
             {ok, #{
                 issuer => Issuer,
                 users_tab => ets:new(kylix_local_users, [set, public]),
-                groups_tab => ets:new(kylix_local_groups, [set, public]),
                 sessions_tab => ets:new(kylix_local_sessions, [set, public]),
                 attempts_tab => ets:new(kylix_local_attempts, [set, public]),
                 iterations => Iters,
@@ -54,8 +54,8 @@ init(_) ->
     {error, invalid_config}.
 
 -spec close(local_state()) -> ok.
-close(#{users_tab := U, groups_tab := G, sessions_tab := S, attempts_tab := A}) ->
-    [try ets:delete(T) catch _:_ -> ok end || T <- [U, G, S, A]],
+close(#{users_tab := U, sessions_tab := S, attempts_tab := A}) ->
+    [try ets:delete(T) catch _:_ -> ok end || T <- [U, S, A]],
     ok.
 
 -spec capabilities(local_state()) -> kylix_security:provider_capabilities().
@@ -153,7 +153,7 @@ authenticate(_, _, _) ->
     {error, unsupported_credential}.
 
 -spec verify_login(local_state(), binary(), binary()) -> kylix_security:authn_result().
-verify_login(#{users_tab := UTab, attempts_tab := ATab, issuer := Iss}, Username, Password) ->
+verify_login(#{users_tab := UTab, attempts_tab := ATab, issuer := Iss, iterations := Iters}, Username, Password) ->
     Now = erlang:system_time(millisecond),
     case is_locked(ATab, Username, Now) of
         true ->
@@ -170,6 +170,8 @@ verify_login(#{users_tab := UTab, attempts_tab := ATab, issuer := Iss}, Username
                             {error, invalid_credentials}
                     end;
                 _ ->
+                    %% Equalize KDF work for unknown/disabled accounts to prevent username timing oracle.
+                    _ = crypto:pbkdf2_hmac(sha256, Password, ?DUMMY_SALT, Iters, 32),
                     record_failure(ATab, Username, Now),
                     {error, invalid_credentials}
             end
@@ -356,12 +358,11 @@ is_locked(ATab, Username, Now) ->
 
 -spec record_failure(ets:tid(), binary(), integer()) -> ok.
 record_failure(ATab, Username, Now) ->
-    case ets:lookup(ATab, Username) of
-        [{Username, Count, _}] ->
-            ets:insert(ATab, {Username, Count + 1, Now + ?LOCKOUT_MS});
-        [] ->
-            ets:insert(ATab, {Username, 1, Now + ?LOCKOUT_MS})
+    case ets:info(ATab, size) >= ?MAX_ATTEMPT_ENTRIES andalso not ets:member(ATab, Username) of
+        true -> ets:delete_all_objects(ATab);
+        false -> ok
     end,
+    _ = ets:update_counter(ATab, Username, [{2, 1}, {3, 0, 0, Now + ?LOCKOUT_MS}], {Username, 0, Now + ?LOCKOUT_MS}),
     ok.
 
 -spec paginate([kylix_identity_manager:user_record() | kylix_identity_manager:group_record()], kylix_identity_manager:list_options()) ->
