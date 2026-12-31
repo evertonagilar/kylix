@@ -22,3 +22,9 @@
 [submodule "test/projects/kcenter"]
 	path = test/projects/kcenter
 	url = git@github.com:evertonagilar/kcenter.git
+[submodule "test/projects/knote"]
+	path = test/projects/knote
+	url = git@github.com:evertonagilar/knote.git
+[submodule "test/projects/kauth"]
+	path = test/projects/kauth
+	url = git@github.com:evertonagilar/kauth.git
