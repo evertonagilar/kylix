@@ -123,7 +123,7 @@
     roles := [string],
     permissions := [string],
     display_name => string,
-    attributes => #{string => sec_scalar},
+    attributes => #{string() => sec_scalar},
     provenance => provenance,
     '__kylix_verified__' => '__kylix_principal_ok__'
 }.
@@ -132,17 +132,17 @@
     kind := credential_kind,
     token => binary,
     scheme => binary,
-    attributes => #{string => sec_scalar}
+    attributes => #{string() => sec_scalar}
 }.
 
 -type request_context :: #{
     method => atom,
     path => binary,
-    headers => #{binary => binary},
+    headers => #{binary() => binary},
     remote_addr => binary,
     listener => atom,
     correlation_id => binary,
-    attributes => #{string => sec_scalar}
+    attributes => #{string() => sec_scalar}
 }.
 
 -type policy_spec :: #{
@@ -160,9 +160,9 @@
     policy := atom,
     policy_spec => policy_spec,
     action := binary | atom,
-    resource => #{string => sec_scalar},
+    resource => #{string() => sec_scalar},
     request => request_context,
-    attributes => #{string => sec_scalar}
+    attributes => #{string() => sec_scalar}
 }.
 
 -type authn_result :: {ok, principal} | {error, authn_error}.
@@ -522,7 +522,7 @@ list_providers(Kind) ->
     ensure_registry(),
     [{Id, Mod} || {{K, Id}, Mod} <- ets:tab2list(?REGISTRY_TABLE), K === Kind].
 
--spec start_provider(provider_kind(), atom(), #{atom() => sec_val()}) -> {ok, provider_handle()} | {error, atom()}.
+-spec start_provider(provider_kind(), atom(), #{atom() => sec_val()}) -> {ok, provider_handle()} | {error, atom() | {atom(), string()}}.
 start_provider(Kind, Id, Opts) when is_map(Opts) ->
     case lookup_provider(Kind, Id) of
         {ok, Mod} ->
@@ -543,6 +543,8 @@ start_provider(Kind, Id, Opts) when is_map(Opts) ->
                         }};
                     {error, Reason} when is_atom(Reason) ->
                         {error, Reason};
+                    {error, {What, Which}} when is_atom(What), is_binary(Which) ->
+                        {error, {What, Which}};
                     _ ->
                         {error, init_failed}
                 end

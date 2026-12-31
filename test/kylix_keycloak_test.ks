@@ -1,0 +1,178 @@
+%% The authenticator oauth2 (#201) with a real Keycloak, that `make test-keycloak` starts for this test and throws away.
+%% The realm, the clients and the user are made here, by its API of administration. Nothing here is of a real place.
+-module(kylix_keycloak_test).
+-export([run/1]).
+
+-define(AUDIENCE, "loja-api").
+
+-type json() :: kylix_jwt:json().
+
+-spec run(Base :: binary()) -> no_return().
+run(Base) ->
+    {ok, _} = application:ensure_all_started([inets, ssl]),
+    ok = logger:set_primary_config(level, none),
+    ok = up(Base, 120),
+    Admin = admin(Base),
+    ok = realm(Base, Admin, "loja"),
+    ok = realm(Base, Admin, "other"),
+    Issuer = <<Base/binary, "/realms/loja">>,
+    Tests = [
+        {"the token of a user, with groups and roles", () -> user(Base, Issuer)},
+        {"the token of a service", () -> service(Base, Issuer)},
+        {"what is refused", () -> refused(Base, Issuer)},
+        {"a new key of the realm", () -> rotation(Base, Admin, Issuer)},
+        {"introspection and the end of the session", () -> introspection(Base, Issuer)}
+    ],
+    Failed = [N || {N, F} <- Tests, not passed(N, F)],
+    io:format("keycloak: ~w of ~w passed~n", [length(Tests) - length(Failed), length(Tests)]),
+    halt(Failed === [] ? 0 : 1).
+
+-spec passed(binary(), fun(() -> ok)) -> boolean().
+passed(Name, F) ->
+    try F() of ok -> io:format("  ok ~ts~n", [Name]), true
+    catch C:R:Stack -> io:format("FAIL ~ts: ~p:~0p~n~p~n", [Name, C, R, lists:sublist(Stack, 4)]), false
+    end.
+
+-spec options(binary()) -> #{atom() => kylix_security:sec_val()}.
+options(Issuer) ->
+    #{issuer => Issuer, audience => ?AUDIENCE, roles_claim => "realm_access.roles", role_map => #{"operator" => "operator"}, permissions_claim => "scope",
+      client_kinds => #{"backup" => service}, wait => 0}.
+
+-spec user(binary(), binary()) -> ok.
+user(Base, Issuer) ->
+    {ok, State} = kylix_oauth2:init(options(Issuer)),
+    {ok, P} = who(State, access(of_user(Base, "loja"))),
+    #{kind := user, groups := ["/devops"], roles := ["operator"], display_name := "ana", subject := #{issuer := Issuer}, permissions := Scopes} = P,
+    true = "profile" in Scopes,
+    kylix_oauth2:close(State).
+
+-spec service(binary(), binary()) -> ok.
+service(Base, Issuer) ->
+    {ok, State} = kylix_oauth2:init(options(Issuer)),
+    {ok, #{kind := service, attributes := #{"client_id" := "backup"}}} = who(State, access(of_client(Base, "loja"))),
+    kylix_oauth2:close(State).
+
+-spec refused(binary(), binary()) -> ok.
+refused(Base, Issuer) ->
+    {ok, State} = kylix_oauth2:init(options(Issuer)),
+    #{"id_token" := Id, "refresh_token" := Refresh} = Tokens = of_user(Base, "loja"),
+    {error, invalid_credentials} = who(State, Id),
+    {error, invalid_credentials} = who(State, Refresh),
+    %% The other realm has other keys: its name is not even read.
+    {error, invalid_credentials} = who(State, access(of_user(Base, "other"))),
+    {ok, Elsewhere} = kylix_oauth2:init((options(Issuer))#{audience => "another-api"}),
+    {error, audience_mismatch} = who(Elsewhere, access(Tokens)),
+    {ok, Few} = kylix_oauth2:init((options(Issuer))#{allowed_clients => ["backup"]}),
+    {error, invalid_credentials} = who(Few, access(Tokens)),
+    %% The same server by another name says that it is of the first one, when its name is fixed; here it follows who asks.
+    {ok, Renamed} = kylix_oauth2:init(options(binary:replace(Issuer, "127.0.0.1", "localhost"))),
+    {error, issuer_mismatch} = who(Renamed, access(Tokens)),
+    [ok = kylix_oauth2:close(S) || S <- [State, Elsewhere, Few, Renamed]],
+    ok.
+
+-spec rotation(binary(), binary(), binary()) -> ok.
+rotation(Base, Admin, Issuer) ->
+    {ok, State} = kylix_oauth2:init(options(Issuer)),
+    Before = access(of_user(Base, "loja")),
+    {ok, _} = who(State, Before),
+    #{"id" := Realm} = got(call(get, <<Base/binary, "/admin/realms/loja">>, Admin, none)),
+    {201, _} = call(post, <<Base/binary, "/admin/realms/loja/components">>, Admin, #{"name" => "new-key", "providerId" => "rsa-generated", "providerType" => "org.keycloak.keys.KeyProvider",
+        "parentId" => Realm, "config" => #{"priority" => ["1000"], "active" => ["true"], "enabled" => ["true"], "algorithm" => ["RS256"], "keySize" => ["2048"]}}),
+    After = access(of_user(Base, "loja")),
+    true = kid(Before) !== kid(After),
+    {ok, _} = who(State, After),
+    %% The old key is still in the set: its tokens are good until they expire.
+    {ok, _} = who(State, Before),
+    kylix_oauth2:close(State).
+
+-spec introspection(binary(), binary()) -> ok.
+introspection(Base, Issuer) ->
+    Options = maps:merge(options(Issuer), #{token_validation => introspection, client_id => "loja-api", client_secret => "secret-of-the-api"}),
+    {ok, State} = kylix_oauth2:init(Options),
+    #{"refresh_token" := Refresh} = Tokens = of_user(Base, "loja"),
+    {ok, #{groups := ["/devops"], roles := ["operator"], display_name := "ana"}} = who(State, access(Tokens)),
+    {error, invalid_credentials} = who(State, "not-a-token"),
+    {ok, Local} = kylix_oauth2:init(options(Issuer)),
+    {ok, Kept} = kylix_oauth2:init(Options#{introspection_cache => 60}),
+    Time = fun(S) -> {ok, _} = who(S, access(Tokens)), {T, _} = timer:tc(fun() -> [{ok, _} = who(S, access(Tokens)) || _ <- lists:seq(1, 100)] end), T div 100 end,
+    io:format("  one token: ~w us by its signature, ~w us by introspection, ~w us by introspection with cache~n", [Time(Local), Time(State), Time(Kept)]),
+    [ok = kylix_oauth2:close(S) || S <- [Local, Kept]],
+    {ok, Wrong} = kylix_oauth2:init(Options#{client_secret => "wrong"}),
+    {error, unavailable} = who(Wrong, access(Tokens)),
+    {204, _} = form(<<Issuer/binary, "/protocol/openid-connect/logout">>, [{"client_id", "web"}, {"client_secret", "secret-of-the-web"}, {"refresh_token", Refresh}]),
+    {error, invalid_credentials} = who(State, access(Tokens)),
+    ok = kylix_oauth2:close(Wrong),
+    kylix_oauth2:close(State).
+
+%% ------------------------------------------------------------------
+%% Keycloak
+%% ------------------------------------------------------------------
+
+-spec who(kylix_oauth2:state(), binary()) -> kylix_security:authn_result().
+who(State, Token) -> kylix_oauth2:authenticate(State, #{kind => bearer, token => Token}, #{}).
+
+-spec access(#{binary() => json()}) -> binary().
+access(#{"access_token" := Token}) when is_binary(Token) -> Token.
+
+-spec kid(binary()) -> json().
+kid(Token) -> {ok, #{header := #{"kid" := Kid}}} = kylix_jwt:decode(Token), Kid.
+
+-spec up(binary(), non_neg_integer()) -> ok.
+up(Base, Left) when Left > 0 ->
+    case call(get, <<Base/binary, "/realms/master">>, none, none) of
+        {200, _} -> ok;
+        _ -> timer:sleep(1000), up(Base, Left - 1)
+    end.
+
+-spec admin(binary()) -> binary().
+admin(Base) ->
+    {200, Tokens} = form(<<Base/binary, "/realms/master/protocol/openid-connect/token">>, [{"grant_type", "password"}, {"client_id", "admin-cli"}, {"username", "admin"}, {"password", "admin"}]),
+    access(Tokens).
+
+%% web: where people come in. loja-api: this program, that asks about tokens. backup: a service.
+-spec realm(binary(), binary(), binary()) -> ok.
+realm(Base, Admin, Name) ->
+    _ = call(delete, <<Base/binary, "/admin/realms/", Name/binary>>, Admin, none),
+    Mapper = fun(N, Type, Config) -> #{"name" => N, "protocol" => "openid-connect", "protocolMapper" => Type, "config" => Config#{"access.token.claim" => "true", "introspection.token.claim" => "true"}} end,
+    Mappers = [Mapper("audience", "oidc-audience-mapper", #{"included.client.audience" => ?AUDIENCE}),
+        Mapper("groups", "oidc-group-membership-mapper", #{"claim.name" => "groups", "full.path" => "true"})],
+    Client = fun(Id, Secret, More) -> maps:merge(#{"clientId" => Id, "secret" => Secret, "publicClient" => false, "protocolMappers" => Mappers, "standardFlowEnabled" => false}, More) end,
+    {201, _} = call(post, <<Base/binary, "/admin/realms">>, Admin, #{
+        "realm" => Name, "enabled" => true, "sslRequired" => "none",
+        "roles" => #{"realm" => [#{"name" => "operator"}]},
+        "groups" => [#{"name" => "devops"}],
+        "clients" => [
+            Client(?AUDIENCE, "secret-of-the-api", #{}),
+            Client("web", "secret-of-the-web", #{"directAccessGrantsEnabled" => true, "standardFlowEnabled" => true, "redirectUris" => ["http://127.0.0.1:*"]}),
+            Client("backup", "secret-of-the-backup", #{"serviceAccountsEnabled" => true})],
+        "users" => [#{"username" => "ana", "enabled" => true, "email" => "ana@example.com", "emailVerified" => true, "firstName" => "Ana", "lastName" => "Teste",
+            "credentials" => [#{"type" => "password", "value" => "password-of-ana"}], "realmRoles" => ["operator"], "groups" => ["/devops"]}]}),
+    ok.
+
+%% With the password, only to have a token of a user without a browser. The provider does not know this way.
+-spec of_user(binary(), binary()) -> #{binary() => json()}.
+of_user(Base, Realm) ->
+    got(form(<<Base/binary, "/realms/", Realm/binary, "/protocol/openid-connect/token">>,
+        [{"grant_type", "password"}, {"client_id", "web"}, {"client_secret", "secret-of-the-web"}, {"username", "ana"}, {"password", "password-of-ana"}, {"scope", "openid"}])).
+
+-spec of_client(binary(), binary()) -> #{binary() => json()}.
+of_client(Base, Realm) ->
+    got(form(<<Base/binary, "/realms/", Realm/binary, "/protocol/openid-connect/token">>, [{"grant_type", "client_credentials"}, {"client_id", "backup"}, {"client_secret", "secret-of-the-backup"}])).
+
+-spec got({integer(), json()}) -> #{binary() => json()}.
+got({200, #{} = Json}) -> Json.
+
+-spec form(binary(), [{binary(), binary()}]) -> {integer(), json()}.
+form(Url, Fields) -> sent(post, {Url.to_charlist(), [], ~s"application/x-www-form-urlencoded", iolist_to_binary(uri_string:compose_query(Fields))}).
+
+-spec call(get | post | delete, binary(), binary() | none, #{binary() => json()} | none) -> {integer(), json()}.
+call(Method, Url, Token, Body) ->
+    Headers = [{~s"authorization", (<<"Bearer ", T/binary>>).to_charlist()} || T <- [Token], T !== none],
+    sent(Method, Body === none ? {Url.to_charlist(), Headers} : {Url.to_charlist(), Headers, ~s"application/json", iolist_to_binary(json:encode(Body))}).
+
+-spec sent(get | post | delete, {charlist(), [{charlist(), charlist()}]} | {charlist(), [{charlist(), charlist()}], charlist(), binary()}) -> {integer(), json()}.
+sent(Method, Request) ->
+    case httpc:request(Method, Request, [{timeout, 30000}], [{body_format, binary}]) of
+        {ok, {{_, Status, _}, _, Body}} -> {Status, try json:decode(Body) catch error:_ -> null end};
+        {error, _} -> {0, null}
+    end.

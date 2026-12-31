@@ -7,7 +7,7 @@
 -behaviour(kylix_authenticator).
 
 -export([
-    init/1, close/1, capabilities/1, authenticate/3,
+    init/1, close/1, capabilities/1, authenticate/3, names/0,
     hash_password/1, hash_password/2, verify_password/2,
     bootstrap_admin/4,
     verify_login/3,
@@ -53,6 +53,10 @@ init(Opts) when is_map(Opts) ->
 init(_) ->
     {error, invalid_config}.
 
+%% The options, for kylix_auth.
+-spec names() -> [atom()].
+names() -> [issuer, kdf_iterations, session_ttl_ms].
+
 -spec close(local_state()) -> ok.
 close(#{users_tab := U, sessions_tab := S, attempts_tab := A}) ->
     [try ets:delete(T) catch _:_ -> ok end || T <- [U, S, A]],
@@ -82,8 +86,8 @@ hash_password(Password) ->
 hash_password(Password, Iterations) when is_binary(Password), byte_size(Password) >= 8, is_integer(Iterations), Iterations >= 1000 ->
     Salt = crypto:strong_rand_bytes(16),
     Hash = crypto:pbkdf2_hmac(sha256, Password, Salt, Iterations, 32),
-    SaltB64 = kylix_oauth2:b64url_encode(Salt),
-    HashB64 = kylix_oauth2:b64url_encode(Hash),
+    SaltB64 = kylix_jwt:encode64(Salt),
+    HashB64 = kylix_jwt:encode64(Hash),
     IterBin = integer_to_binary(Iterations),
     <<"pbkdf2-sha256$", IterBin/binary, "$", SaltB64/binary, "$", HashB64/binary>>.
 
@@ -93,8 +97,8 @@ verify_password(Password, Stored) when is_binary(Password), is_binary(Stored) ->
         [<<"pbkdf2-sha256">>, IterBin, SaltB64, HashB64] ->
             try
                 Iters = binary_to_integer(IterBin),
-                {ok, Salt} = kylix_oauth2:b64url_decode(SaltB64),
-                {ok, Expected} = kylix_oauth2:b64url_decode(HashB64),
+                {ok, Salt} = kylix_jwt:decode64(SaltB64),
+                {ok, Expected} = kylix_jwt:decode64(HashB64),
                 Derived = crypto:pbkdf2_hmac(sha256, Password, Salt, Iters, byte_size(Expected)),
                 byte_size(Derived) === byte_size(Expected) andalso crypto:hash_equals(Derived, Expected)
             catch
@@ -185,7 +189,7 @@ verify_login(#{users_tab := UTab, attempts_tab := ATab, issuer := Iss, iteration
 create_session(#{users_tab := UTab, sessions_tab := STab, session_ttl_ms := DefaultTtl}, Username, TtlOpt) ->
     case ets:lookup(UTab, Username) of
         [{Username, #{enabled := true}}] ->
-            RawToken = kylix_oauth2:b64url_encode(crypto:strong_rand_bytes(32)),
+            RawToken = kylix_jwt:encode64(crypto:strong_rand_bytes(32)),
             TokenHash = crypto:hash(sha256, RawToken),
             Ttl = case TtlOpt of default -> DefaultTtl; Ms when is_integer(Ms), Ms > 0 -> Ms end,
             Exp = erlang:system_time(millisecond) + Ttl,
@@ -376,7 +380,7 @@ paginate(Items, Opts) ->
 
 -spec gen_id(binary()) -> binary().
 gen_id(Prefix) ->
-    Hex = kylix_oauth2:b64url_encode(crypto:strong_rand_bytes(9)),
+    Hex = kylix_jwt:encode64(crypto:strong_rand_bytes(9)),
     <<Prefix/binary, Hex/binary>>.
 
 -spec to_bin(binary() | charlist() | atom()) -> binary().

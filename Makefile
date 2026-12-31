@@ -279,15 +279,26 @@ test-spec: vm build/erl/.ready ## Gramática EBNF e casos de conformidade da lin
 .PHONY: test-security
 test-security: vm build/erl/.ready ## Kylix Security core contracts, DSL e providers oauth2/local (#199-#203)
 	@mkdir -p build/test/security build/test/other/security
-	./build/otp/bin/kylix erl -o build/test/security lib/kylix_security.ks lib/kylix_authenticator.ks lib/kylix_authorizer.ks lib/kylix_identity_manager.ks lib/kylix_oauth2.ks lib/kylix_local_auth.ks lib/kylix_request.ks lib/kylix_flash.ks test/kylix_security_test.ks test/kylix_security_dsl_test.ks test/kylix_security_providers_test.ks
-	./build/otp/bin/erlc -o build/test/security build/test/security/kylix_security.erl build/test/security/kylix_authenticator.erl build/test/security/kylix_authorizer.erl build/test/security/kylix_identity_manager.erl build/test/security/kylix_oauth2.erl build/test/security/kylix_local_auth.erl build/test/security/kylix_request.erl build/test/security/kylix_flash.erl build/test/security/kylix_security_test.erl build/test/security/kylix_security_dsl_test.erl build/test/security/kylix_security_providers_test.erl
+	./build/otp/bin/kylix erl -o build/test/security lib/kylix_security.ks lib/kylix_authenticator.ks lib/kylix_authorizer.ks lib/kylix_identity_manager.ks lib/kylix_jwt.ks lib/kylix_issuer.ks lib/kylix_oauth2.ks lib/kylix_local_auth.ks lib/kylix_auth.ks lib/kylix_request.ks lib/kylix_flash.ks test/kylix_security_test.ks test/kylix_security_dsl_test.ks test/kylix_security_providers_test.ks test/kylix_oauth2_test.ks
+	./build/otp/bin/erlc -o build/test/security build/test/security/kylix_security.erl build/test/security/kylix_authenticator.erl build/test/security/kylix_authorizer.erl build/test/security/kylix_identity_manager.erl build/test/security/kylix_jwt.erl build/test/security/kylix_issuer.erl build/test/security/kylix_oauth2.erl build/test/security/kylix_local_auth.erl build/test/security/kylix_auth.erl build/test/security/kylix_request.erl build/test/security/kylix_flash.erl build/test/security/kylix_security_test.erl build/test/security/kylix_security_dsl_test.erl build/test/security/kylix_security_providers_test.erl build/test/security/kylix_oauth2_test.erl
 	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_security_test:run()."
 	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_security_dsl_test:run()."
 	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_security_providers_test:run()."
-	@cd build/test/security && $(OTHER) -noinput -eval 'code:add_patha("../other/security"), [{ok,_} = compile:file(F, [{outdir,"../other/security"}, nowarn_types]) || F <- ["../../erl/kylix_ks.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_template.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_run.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_filters.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_flow.erl", "kylix_security.erl", "kylix_authenticator.erl", "kylix_authorizer.erl", "kylix_identity_manager.erl", "kylix_oauth2.erl", "kylix_local_auth.erl", "kylix_request.erl", "kylix_flash.erl", "kylix_security_test.erl", "kylix_security_dsl_test.erl", "kylix_security_providers_test.erl"]], halt().'
+	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_oauth2_test:run()."
+	@cd build/test/security && $(OTHER) -noinput -eval 'code:add_patha("../other/security"), [{ok,_} = compile:file(F, [{outdir,"../other/security"}, nowarn_types]) || F <- ["../../erl/kylix_ks.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_template.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_run.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_filters.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_flow.erl", "kylix_security.erl", "kylix_authenticator.erl", "kylix_authorizer.erl", "kylix_identity_manager.erl", "kylix_jwt.erl", "kylix_issuer.erl", "kylix_oauth2.erl", "kylix_local_auth.erl", "kylix_auth.erl", "kylix_request.erl", "kylix_flash.erl", "kylix_security_test.erl", "kylix_security_dsl_test.erl", "kylix_security_providers_test.erl", "kylix_oauth2_test.erl"]], halt().'
 	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_security_test:run()."
 	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_security_dsl_test:run()."
 	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_security_providers_test:run()."
+	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_oauth2_test:run()."
+
+KEYCLOAK ?= quay.io/keycloak/keycloak:26.4
+.PHONY: test-keycloak
+test-keycloak: vm ## O provider oauth2 com um Keycloak de verdade, em um contêiner só deste teste
+	@mkdir -p build/test/keycloak
+	./build/otp/bin/kylix erl -o build/test/keycloak test/kylix_keycloak_test.ks
+	./build/otp/bin/erlc -o build/test/keycloak build/test/keycloak/kylix_keycloak_test.erl
+	@docker run -d --rm --name kylix-keycloak-test -p 127.0.0.1:18081:8080 -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin $(KEYCLOAK) start-dev >/dev/null
+	@cd build/test/keycloak && timeout 200 ../../otp/bin/erl -pa . -noinput -eval 'kylix_keycloak_test:run(<<"http://127.0.0.1:18081">>).'; Status=$$?; docker stop kylix-keycloak-test >/dev/null; exit $$Status
 
 test-semantic: vm build/erl/.ready ## Semantic Engine (#189-#196)
 	@mkdir -p build/test/semantic

@@ -240,9 +240,10 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
     ProjAppName = case ProjApp of {ok, AN, _} -> AN; none -> none end,
     ProjExtraApps = case ProjApp of {ok, _, Keys} -> proplists:get_value(applications, Keys, []); none -> [] end,
     Places = [{M, code:which(M)} || M <- Called, not lists:keymember(M, 1, Modules)],
-    %% kylix.app does not have crypto among its applications, because few of its modules ask for it: these are the ones called.
-    Crypto = [crypto || lists:any(({_, P}) -> application_of(P) === {ok, kylix} andalso crypto in imports(read(P)), Places)],
-    Apps0 = applications([kernel, stdlib] ++ ProjExtraApps ++ Given ++ Named ++ Crypto ++ maps:keys(Deps) ++ lists:usort([A || {_, P} <- Places, {ok, A} <- [application_of(P)]]), uses_compiler(Modules, Folders), []),
+    %% kylix.app does not have among its applications what only some of its modules call, as crypto and inets: these are the ones
+    %% that this program reaches. The compiler has its own rule.
+    ByKylix = lists:usort([A || M <- through_kylix(Called, []), {ok, A} <- [application_of(code:which(M))], A not in [kylix, compiler, parsetools]]),
+    Apps0 = applications([kernel, stdlib] ++ ProjExtraApps ++ Given ++ Named ++ maps:keys(Deps) ++ lists:usort([A || {_, P} <- Places, {ok, A} <- [application_of(P)]]) ++ ByKylix, uses_compiler(Modules, Folders), []),
     Apps = [A || A <- Apps0, A !== ProjAppName],
     BaseOutName = case ProjApp of {ok, AN2, _} -> atom_to_list(AN2); none -> case Own of [{M1, _} | _] -> atom_to_list(M1); [] -> maps:get(start, O) end end,
     DefaultOutPath = IsStd ? filename:join([Root, ~s"build", BaseOutName]) : BaseOutName,
@@ -763,6 +764,17 @@ libraries([M | T], Seen) ->
     case is_list(Path) andalso Path !== [] andalso M not in Seen andalso ours(Path) of
         true -> Beam = read(Path), [{3, atom_to_list(M), D} || D <- attribute(Beam)] ++ libraries(imports(Beam) ++ T, [M | Seen]);
         false -> libraries(T, Seen)
+    end.
+
+%% The modules that these reach by the libraries of Kylix.
+-spec through_kylix([module()], Seen :: [module()]) -> [module()].
+through_kylix([], Seen) -> Seen;
+through_kylix([M | T], Seen) ->
+    Path = code:which(M),
+    case M in Seen of
+        true -> through_kylix(T, Seen);
+        false when is_list(Path) andalso Path !== [] -> through_kylix((lists:prefix(code:lib_dir(kylix), Path) ? imports(read(Path)) : []) ++ T, [M | Seen]);
+        false -> through_kylix(T, Seen)
     end.
 
 -spec ours(file()) -> boolean().

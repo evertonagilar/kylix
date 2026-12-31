@@ -355,7 +355,7 @@ build_http_opts(Conn, Opts) ->
 
 -spec fetch_watch_ndjson(binary(), map()) -> {ok, [map()]} | {error, {atom(), binary() | atom(), integer() | binary() | string()} | {atom(), binary(), atom(), pos_integer()}}.
 fetch_watch_ndjson(Url, HttpOpts) ->
-    _ = application:ensure_all_started(ssl),
+    ok = ssl:start(),
     _ = application:ensure_all_started(inets),
     SafeUrl = kylix_http_query:redact_url(Url),
     Timeout = HttpOpts?.timeout ?? ?DEFAULT_TIMEOUT,

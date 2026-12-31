@@ -8,7 +8,7 @@
 
 run() ->
     ok = filelib:ensure_dir("exe/x"),
-    Tests = tool() ++ service() ++ website() ++ mistakes() ++ sources() ++ dependencies() ++ vfs_and_project(),
+    Tests = tool() ++ provider() ++ service() ++ website() ++ mistakes() ++ sources() ++ dependencies() ++ vfs_and_project(),
     [io:format("FAIL ~ts~n  expected ~tp~n  got      ~tp~n", [N, E, G]) || {N, E, G} <- Tests, E =/= G],
     Failed = length([N || {N, E, G} <- Tests, E =/= G]),
     io:format("build: ~w of ~w passed~n", [length(Tests) - Failed, length(Tests)]),
@@ -65,6 +65,19 @@ tool() ->
         {"files", "{true,true,true,[\"args\",\"bin\",\"lib\"],{error,enoent},{error,eisdir},{error,erofs},{error,enotdir},true,ok,{ok,<<\"abc\">>}}\nrc=0\n", Run("files")},
         {"other folder and name", "[]\nrc=0\n", sh("cp tool /tmp/kylix_tool && cd / && env -i /tmp/kylix_tool args; rm /tmp/kylix_tool")},
         {"target", {true, true}, {has(alone("KYLIX_TARGET=nothing ./tool args"), "8MB"), has(alone("KYLIX_TARGET=16MB ./tool args"), "rc=0")}}
+    ].
+
+%% What a library of Kylix calls goes too: here the client of HTTP and TLS, that the program does not name.
+provider() ->
+    file("provider.erl", "-module(provider).\n-export([main/1]).\nmain(_) ->\n"
+        "    S = #{<<\"provider\">> => <<\"oauth2\">>, <<\"audience\">> => <<\"a\">>, <<\"timeout\">> => 300},\n"
+        "    {ok, A} = kylix_auth:start(S#{<<\"issuer\">> => <<\"https://127.0.0.1:1\">>}),\n"
+        "    {ok, _} = kylix_auth:start(S#{<<\"issuer\">> => <<\"i\">>, <<\"hs256-secret\">> => binary:copy(<<\"a\">>, 32)}),\n"
+        "    io:format(\"~p~n\", [kylix_auth:stop(A)]).\n"),
+    Built = build("-o provider provider.erl"),
+    [
+        {"build of what the libraries call", true, lists:all(fun(A) -> has(Built, A) end, ["kylix", "crypto", "inets", "ssl", "public_key"])},
+        {"a provider chosen by its name", true, has(alone("./provider 2>/dev/null"), "ok\nrc=0")}
     ].
 
 has(Text, Part) -> string:find(Text, Part) =/= nomatch.

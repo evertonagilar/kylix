@@ -6,7 +6,7 @@
 -module(kylix_authenticator).
 
 -callback init(#{atom() => kylix_security:sec_val()}) ->
-    {ok, kylix_security:sec_val()} | {error, atom()}.
+    {ok, kylix_security:sec_val()} | {error, atom() | {atom(), binary()}}.
 
 -callback close(kylix_security:sec_val()) -> ok.
 

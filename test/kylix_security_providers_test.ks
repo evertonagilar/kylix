@@ -1,4 +1,4 @@
-%% Tests for Kylix Security providers: kylix_oauth2 (#201) and kylix_local_auth (#203).
+%% Tests for the local provider of Kylix Security, kylix_local_auth (#203). kylix_oauth2_test has the ones of oauth2.
 -module(kylix_security_providers_test).
 
 -export([run/0]).
@@ -6,8 +6,6 @@
 -spec run() -> no_return().
 run() ->
     Tests = [
-        {"oauth2_jwt_valid_and_negative", fun test_oauth2_jwt/0},
-        {"oauth2_introspection_and_discovery", fun test_oauth2_introspection/0},
         {"local_kdf_and_sessions", fun test_local_kdf_and_sessions/0},
         {"local_identity_manager_authorization", fun test_local_identity_manager/0}
     ],
@@ -29,90 +27,6 @@ run_one(Name, Fun) ->
             io:format("FAIL ~ts: ~p:~p~n~p~n", [Name, Class, Reason, Stack]),
             {fail, Name}
     end.
-
--spec test_oauth2_jwt() -> ok.
-test_oauth2_jwt() ->
-    Secret = <<"super-secret-signing-key-32bytes!">>,
-    Iss = <<"https://kauth.local">>,
-    Aud = <<"kaptain-api">>,
-    %% Reject insecure alg=none in config
-    {error, insecure_algorithm} = kylix_oauth2:init(#{issuer => Iss, audience => Aud, allowed_algs => [<<"none">>]}),
-    ok = kylix_security:register_provider(authenticator, oauth2, kylix_oauth2),
-    {ok, Handle} = kylix_security:start_provider(authenticator, oauth2, #{
-        issuer => Iss,
-        audience => Aud,
-        mode => jwt,
-        allowed_algs => [<<"HS256">>],
-        hs256_secret => Secret
-    }),
-    Now = erlang:system_time(second),
-    %% Valid JWT
-    Tok = kylix_oauth2:sign_hs256(#{
-        <<"iss">> => Iss,
-        <<"sub">> => <<"u-100">>,
-        <<"aud">> => Aud,
-        <<"exp">> => Now + 300,
-        <<"groups">> => [<<"devops">>],
-        <<"roles">> => [<<"operator">>],
-        <<"permissions">> => [<<"clusters:read">>]
-    }, Secret, #{}),
-    {ok, P} = kylix_security:authenticate(Handle, #{kind => bearer, token => Tok}, #{}),
-    true = kylix_security:is_verified_principal(P),
-    #{issuer := Iss, id := <<"u-100">>} = P.subject,
-    [<<"devops">>] = P.groups,
-    %% Expired JWT rejected
-    ExpTok = kylix_oauth2:sign_hs256(#{
-        <<"iss">> => Iss, <<"sub">> => <<"u-100">>, <<"aud">> => Aud, <<"exp">> => Now - 120
-    }, Secret, #{}),
-    {error, expired_credentials} = kylix_security:authenticate(Handle, #{kind => bearer, token => ExpTok}, #{}),
-    %% Wrong issuer rejected
-    BadIss = kylix_oauth2:sign_hs256(#{
-        <<"iss">> => <<"https://evil.idp">>, <<"sub">> => <<"u-100">>, <<"aud">> => Aud, <<"exp">> => Now + 300
-    }, Secret, #{}),
-    {error, issuer_mismatch} = kylix_security:authenticate(Handle, #{kind => bearer, token => BadIss}, #{}),
-    %% Wrong audience rejected
-    BadAud = kylix_oauth2:sign_hs256(#{
-        <<"iss">> => Iss, <<"sub">> => <<"u-100">>, <<"aud">> => <<"other-api">>, <<"exp">> => Now + 300
-    }, Secret, #{}),
-    {error, audience_mismatch} = kylix_security:authenticate(Handle, #{kind => bearer, token => BadAud}, #{}),
-    %% alg=none forged JWT rejected
-    NoneH = kylix_oauth2:b64url_encode(<<"{\"alg\":\"none\",\"typ\":\"JWT\"}">>),
-    NoneP = kylix_oauth2:b64url_encode(iolist_to_binary(json:encode(#{<<"iss">> => Iss, <<"sub">> => <<"root">>, <<"aud">> => Aud, <<"exp">> => Now + 300}))),
-    NoneTok = <<NoneH/binary, ".", NoneP/binary, ".sig">>,
-    {error, invalid_credentials} = kylix_security:authenticate(Handle, #{kind => bearer, token => NoneTok}, #{}),
-    ok = kylix_security:stop_provider(Handle),
-    ok.
-
--spec test_oauth2_introspection() -> ok.
-test_oauth2_introspection() ->
-    Iss = <<"https://kauth.local">>,
-    Aud = <<"kaptain-api">>,
-    Now = erlang:system_time(second),
-    Introspect = fun
-        (<<"opaque-ok">>) ->
-            {ok, #{<<"active">> => true, <<"iss">> => Iss, <<"sub">> => <<"svc-9">>, <<"aud">> => Aud, <<"exp">> => Now + 60, <<"principal_kind">> => <<"service">>}};
-        (<<"opaque-revoked">>) ->
-            {ok, #{<<"active">> => false}};
-        (_) ->
-            {error, timeout}
-    end,
-    ok = kylix_security:register_provider(authenticator, oauth2_introspect, kylix_oauth2),
-    {ok, Handle} = kylix_security:start_provider(authenticator, oauth2_introspect, #{
-        issuer => Iss, audience => Aud, mode => introspection, introspect_fn => Introspect
-    }),
-    {ok, P} = kylix_security:authenticate(Handle, #{kind => bearer, token => <<"opaque-ok">>}, #{}),
-    service = P.kind,
-    {error, invalid_credentials} = kylix_security:authenticate(Handle, #{kind => bearer, token => <<"opaque-revoked">>}, #{}),
-    {error, unavailable} = kylix_security:authenticate(Handle, #{kind => bearer, token => <<"opaque-down">>}, #{}),
-    %% Discovery validation
-    {ok, _} = kylix_oauth2:validate_discovery(#{<<"issuer">> => Iss, <<"jwks_uri">> => <<"https://kauth.local/jwks">>}, Iss),
-    {error, issuer_mismatch} = kylix_oauth2:validate_discovery(#{<<"issuer">> => <<"https://other">>, <<"jwks_uri">> => <<"https://other/jwks">>}, Iss),
-    {error, invalid_endpoint} = kylix_oauth2:validate_discovery(#{<<"issuer">> => Iss, <<"jwks_uri">> => <<"http://evil.example/jwks">>}, Iss),
-    {error, invalid_endpoint} = kylix_oauth2:validate_discovery(#{<<"issuer">> => Iss, <<"jwks_uri">> => <<"http://localhost.evil.com/jwks">>}, Iss),
-    {error, invalid_endpoint} = kylix_oauth2:validate_discovery(#{<<"issuer">> => Iss, <<"jwks_uri">> => <<"http://127.0.0.1.evil.com/jwks">>}, Iss),
-    {ok, _} = kylix_oauth2:validate_discovery(#{<<"issuer">> => Iss, <<"jwks_uri">> => <<"http://127.0.0.1:8443/jwks">>}, Iss),
-    ok = kylix_security:stop_provider(Handle),
-    ok.
 
 -spec test_local_kdf_and_sessions() -> ok.
 test_local_kdf_and_sessions() ->

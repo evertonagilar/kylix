@@ -254,7 +254,7 @@ redact_headers(Headers) ->
 
 -spec ensure_httpc() -> ok.
 ensure_httpc() ->
-    _ = application:ensure_all_started(ssl),
+    ok = ssl:start(),
     _ = application:ensure_all_started(inets),
     ok.
 
