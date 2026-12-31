@@ -237,7 +237,7 @@ global(Name, As, Ns) -> kylix_jinja_filters:global(Name, As, Ns).
 -spec for(atom(), jval(), jval(), fun(), jval(), boolean()) -> iodata() | [jval()].
 for(Kind, Given, Test, Turn, None, Auto) -> turns(Kind, Given, Test, Turn, None, Auto, 0).
 
--spec turns(atom(), jval(), none | fun(), fun(), fun(), boolean(), non_neg_integer()) -> iodata().
+-spec turns(atom(), jval(), all | fun(), fun(), fun(), boolean(), non_neg_integer()) -> iodata().
 turns(Kind, Given, Test, Turn, None, Auto, Depth) ->
     All = items(Given),
     case Test === all ? All : [I || I <- All, Test(I)] of
@@ -302,7 +302,7 @@ call_macro(#'$macro'{name = Name, params = Params, body = Body, special = Specia
     markup(deeper(fun() -> Body(maps:merge(Given, maps:with(Special, All))) end), Auto).
 
 %% The parameters, in order: a default may use the ones before it.
--spec bind([{atom(), none | fun()}], [jval()], map(), map(), #'$macro'{}) -> {map(), [jval()]}.
+-spec bind([{atom(), none | fun()}], [jval()], map(), map(), atom()) -> {map(), [jval()]}.
 bind([{P, Default} | Params], As, Names, Scope, Macro) ->
     {V, As1} = case {As, Names} of
         {[_ | _], #{P := _}} -> fail('TypeError', ["macro '", atom_to_list(Macro), "' got multiple values for argument '", atom_to_list(P), "'"]);
@@ -363,7 +363,7 @@ type(V) when is_function(V) -> function;
 type(_) -> other.
 
 %% The name of the type in the errors, as in Python
--spec python(jval()) -> binary().
+-spec python(jval()) -> unicode:chardata().
 python(V) when is_integer(V) -> "int";
 python(V) when is_float(V) -> "float";
 python({safe, _}) -> "Markup";
@@ -568,7 +568,7 @@ attr({Grouper, List}, list) when Grouper !== safe -> List;
 attr(undefined, _) -> no_value(undefined);
 attr(V, Name) -> no_attribute(V, atom_to_list(Name)).
 
--spec no_attribute(jval(), atom() | binary()) -> {'$undefined', binary()}.
+-spec no_attribute(jval(), unicode:chardata()) -> {'$undefined', binary()}.
 no_attribute(V, Name) -> undefined(["'", python(V), " object' has no attribute '", Name, "'"]).
 
 %% a[I]

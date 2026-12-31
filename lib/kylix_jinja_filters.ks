@@ -352,7 +352,7 @@ wrap(Line, Width, Long, Hyphens) ->
     wrap_line([P || P <- re:split(Line, Pattern, [unicode, ucp]), P !== <<>>], [], 0, Width, Long, first).
 
 %% The parts of the line that is being made are in the opposite order.
--spec wrap_line([binary()], [binary()], non_neg_integer(), pos_integer(), boolean(), first | more) -> [binary()].
+-spec wrap_line([binary()], [binary()], non_neg_integer(), pos_integer(), boolean(), first | next) -> [binary()].
 wrap_line([], Made, _, _, _, _) -> wrapped(Made);
 wrap_line([P | Rest], [], 0, Width, Long, Place) when Place !== first ->
     string:trim(P) === <<>> ? wrap_line(Rest, [], 0, Width, Long, Place) : wrap_line([P | Rest], [], 0, Width, Long, first);
@@ -907,7 +907,7 @@ exponent(V, P) ->
     iolist_to_binary([First, P === 0 ? "" : [".", More], E < 0 ? "e-" : "e+", string:pad(integer_to_list(abs(E)), 2, leading, $0)]).
 
 %% The digits of V / 10^(E - P), rounded
--spec scaled(number(), integer(), non_neg_integer()) -> {binary(), integer()}.
+-spec scaled(number(), integer(), non_neg_integer()) -> binary().
 scaled(V, E, P) ->
     {N, D} = ratio(V),
     {N1, D1} = E >= P ? {N, D * op('**', 10, E - P)} : {N * op('**', 10, P - E), D},

@@ -521,7 +521,7 @@ unshare(Pid) ->
     receive {'DOWN', Ref, _, _, _} -> ok end.
 
 %% Coming: the items asked for that did not come. Readers: how many each one still wants.
--spec shared(stream(), reference(), non_neg_integer(), [{reference(), pid(), non_neg_integer()}]) -> ok.
+-spec shared(stream(), reference(), non_neg_integer(), #{reference() => {pid(), integer()}}) -> ok.
 shared({_, Ref} = Stream, Owner, Coming, Readers) ->
     Wanted = lists:min([?AHEAD | maps:values(maps:map(fun(_, {_, N}) -> N end, Readers))]),
     Coming1 = case Coming === 0 andalso Wanted > 0 andalso map_size(Readers) > 0 of true -> ask(Stream, Wanted), Wanted; false -> Coming end,

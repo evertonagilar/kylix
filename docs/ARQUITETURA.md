@@ -1310,6 +1310,7 @@ make stage3
 | `make test-refine` | Os tipos com `where`: 45 tipos contra funções de referência, no corpo e em guardas, as conversões, o JSON, os argumentos das `-spec` e os erros, no Kylix e no Erlang oficial ([REFINAMENTOS.md](REFINAMENTOS.md)) |
 | `make test-proto` | O `-proto`: bytes de protocolos reais, limites, erros e formatos sorteados, no Kylix e no Erlang oficial ([PROTO.md](PROTO.md)) |
 | `make test-types` | Os erros de tipo, os avisos de desempenho e os demais avisos ao compilar, comparados com o `erlc` e o Dialyzer oficiais ([TIPOS.md](TIPOS.md)). Também exige que toda função de `src/` tenha `-spec` e a cumpra |
+| `make test-lib-types` | Os contratos `-spec` das bibliotecas de `lib/`: o `make vm` as compila sem olhar os tipos, e aqui um contrato errado é um erro |
 | `make test-jit` | As suítes de compatibilidade, BIFs, fuzz, rede e projetos com código de máquina para tudo (seção 7.6). Fica fora do `make test`, que já usa o JIT no modo normal |
 | `make bench` | O tempo de 30 programas pequenos (seção 7.5), contra o Erlang de `OTHER=` e, com `BEFORE=pasta/otp`, contra outro Kylix, como o de um pacote. Não é uma suíte: rode com o computador parado |
 | `make dialyzer` | O compilador e as bibliotecas de `lib/` no Dialyzer oficial, que vai mais fundo do que a verificação do Kylix. Precisa do Docker e fica fora do `make test`. Rode ao mudar um tipo ou uma `-spec` |
