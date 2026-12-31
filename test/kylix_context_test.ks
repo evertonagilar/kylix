@@ -406,7 +406,8 @@ writers() ->
         true ->
             [not_allowed = reason(F) || F <- [
                 fun() -> kylix_context:install(ktx_many, [{config, #{}}]) end, fun() -> kylix_context:install(ktx_new, []) end,
-                fun() -> kylix_context:remove(ktx_many) end, fun() -> apply(kylix_context, bind, [#{}]) end, fun() -> kylix_context:unbind() end]],
+                fun() -> kylix_context:remove(ktx_many) end, fun() -> apply(kylix_context, bind, [#{}, none]) end, fun() -> kylix_context:unbind() end,
+                fun() -> kylix_context:bound() end, fun() -> apply(kylix_context, rebind, [#{}]) end]],
             [] = [K || {{kylix_context, _} = K, _} <- persistent_term:get()];
         false -> installed = reason(() -> kylix_context:install(ktx_many, []))
     end,

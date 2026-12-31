@@ -1,4 +1,4 @@
-%% Where the local accounts and their sessions are: a SQLite database of their own, apart from the one of the application (#203).
+%% Where the local accounts are: a SQLite database of their own, apart from the one of the application (#203).
 %%
 %% One process has the connection, and runs one piece of work at a time: a transaction is of the whole connection, and nobody may
 %% read or write in the middle of it. If the database goes away, the work fails and the next one opens it again. What was in
@@ -9,9 +9,9 @@
 -behaviour(gen_server).
 -export([start_link/1, stop/1, read/2, change/2]).
 -export([find/2, find_id/2, count/1, all/1, insert/2, set_password/4, replace_password/4, set_enabled/4, grants/2, set_grants/5, admins/1]).
--export([add_session/2, session/3, touch/3, drop_session/2, drop_sessions/2, purge/3, note/2, notes/3, backup/2]).
+-export([drop_sessions/2, note/2, notes/3, backup/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
--export_type([store/0, place/0, account/0, grant/0, session/0, note/0]).
+-export_type([store/0, place/0, account/0, grant/0, note/0]).
 
 -include("kylix_db.hrl").
 -include_lib("kernel/include/file.hrl").
@@ -19,10 +19,11 @@
 -type store() :: pid().
 -type place() :: memory | {file, binary()}.
 -type conn() :: kylix_db:conn().
--type account() :: #{id := binary(), username := binary(), display_name := binary(), kind := binary(), enabled := boolean(), password_hash := binary()}.
+%% sessions_from: a session is of this account only while it has the same number (kylix_local_auth).
+-type account() :: #{id := binary(), username := binary(), display_name := binary(), kind := binary(), enabled := boolean(), password_hash := binary(),
+    sessions_from := pos_integer()}.
 -type grant() :: group | role | permission.
 %% Times are in seconds.
--type session() :: #{token_hash := binary(), account_id := binary(), created_at := integer(), expires_at := integer()}.
 -type note() :: #{at := integer(), actor := binary(), action := binary(), target := binary(), detail := binary()}.
 -type state() :: #{place := place(), conn := conn() | none}.
 
@@ -31,9 +32,9 @@
 -define(MAX_NOTES, 100000).
 
 -sql count_accounts :: #{ SELECT COUNT(*) AS total FROM accounts }.
--sql all_accounts :: #{ SELECT id, username, display_name, kind, enabled, password_hash FROM accounts ORDER BY username_key }.
--sql account_by_name :: #{ SELECT id, username, display_name, kind, enabled, password_hash FROM accounts WHERE username_key = :key }.
--sql account_by_id :: #{ SELECT id, username, display_name, kind, enabled, password_hash FROM accounts WHERE id = :id }.
+-sql all_accounts :: #{ SELECT id, username, display_name, kind, enabled, password_hash, sessions_from FROM accounts ORDER BY username_key }.
+-sql account_by_name :: #{ SELECT id, username, display_name, kind, enabled, password_hash, sessions_from FROM accounts WHERE username_key = :key }.
+-sql account_by_id :: #{ SELECT id, username, display_name, kind, enabled, password_hash, sessions_from FROM accounts WHERE id = :id }.
 -sql insert_account :: {
     INSERT INTO accounts (id, username, username_key, display_name, kind, enabled, password_hash, created_at, updated_at)
     VALUES (:id, :username, :key, :display_name, :kind, 1, :password_hash, :now, :now)
@@ -49,21 +50,7 @@
     SELECT DISTINCT a.id FROM accounts a JOIN grants g ON g.account_id = a.id
     WHERE a.enabled = 1 AND ((g.type = 'role' AND g.name = 'admin') OR (g.type = 'permission' AND g.name = 'identity:admin'))
 }.
--sql insert_session :: {
-    INSERT INTO sessions (token_hash, account_id, created_at, seen_at, expires_at) VALUES (:token_hash, :account_id, :created_at, :created_at, :expires_at)
-}.
--sql session_account :: #{
-    SELECT a.id, a.username, a.display_name, a.kind, a.enabled, a.password_hash, s.created_at, s.seen_at, s.expires_at
-    FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = :token_hash
-}.
--sql see_session :: { UPDATE sessions SET seen_at = :now WHERE token_hash = :token_hash }.
--sql delete_session :: { DELETE FROM sessions WHERE token_hash = :token_hash }.
--sql delete_sessions :: { DELETE FROM sessions WHERE account_id = :id }.
--sql delete_ended :: { DELETE FROM sessions WHERE expires_at <= :now OR seen_at <= :idle_since }.
--sql delete_excess :: {
-    DELETE FROM sessions WHERE account_id = :id AND token_hash NOT IN
-        (SELECT token_hash FROM sessions WHERE account_id = :id ORDER BY created_at DESC, rowid DESC LIMIT :keep)
-}.
+-sql end_sessions :: { UPDATE accounts SET sessions_from = sessions_from + 1 WHERE id = :id }.
 -sql insert_note :: { INSERT INTO notes (at, actor, action, target, detail) VALUES (:at, :actor, :action, :target, :detail) }.
 -sql delete_notes :: { DELETE FROM notes WHERE id <= (SELECT MAX(id) FROM notes) - :keep }.
 -sql last_notes :: #{ SELECT at, actor, action, target, detail FROM notes ORDER BY id DESC LIMIT :limit OFFSET :offset }.
@@ -105,6 +92,11 @@ scripts() -> [{"V1__local_accounts.sql", """
         target TEXT NOT NULL,
         detail TEXT NOT NULL
     );
+    """},
+    %% The sessions are with kylix_session (#255). The ones of before end.
+    {"V2__sessions_apart.sql", """
+    ALTER TABLE accounts ADD COLUMN sessions_from INTEGER NOT NULL DEFAULT 1;
+    DROP TABLE sessions;
     """}].
 
 %% ------------------------------------------------------------------
@@ -290,8 +282,8 @@ one([Row]) -> {ok, account(Row)};
 one([]) -> error.
 
 -spec account(map()) -> account().
-account(#{id := Id, username := Username, display_name := Name, kind := Kind, enabled := Enabled, password_hash := Hash}) ->
-    #{id => Id, username => Username, display_name => Name, kind => Kind, enabled => Enabled === 1, password_hash => Hash}.
+account(#{id := Id, username := Username, display_name := Name, kind := Kind, enabled := Enabled, password_hash := Hash, sessions_from := From}) ->
+    #{id => Id, username => Username, display_name => Name, kind => Kind, enabled => Enabled === 1, password_hash => Hash, sessions_from => From}.
 
 -spec insert(conn(), account()) -> ok.
 insert(Conn, #{id := Id, username := Username, display_name := Name, kind := Kind, password_hash := Hash}) ->
@@ -333,42 +325,10 @@ set_grants(Conn, Id, Type0, Names, Now) ->
 -spec admins(conn()) -> [binary()].
 admins(Conn) -> [R.id || R <- rows(kylix_db:query(Conn, enabled_admins()))].
 
--spec add_session(conn(), session()) -> ok.
-add_session(Conn, Session) ->
-    done(kylix_db:exec(Conn, insert_session(), Session)),
-    ok.
-
-%% The account of a session that did not end.
--spec session(conn(), TokenHash :: binary(), #{now := integer(), idle_since := integer()}) ->
-    {ok, account(), #{created_at := integer(), seen_at := integer(), expires_at := integer()}} | {error, expired | not_found}.
-session(Conn, TokenHash, #{now := Now, idle_since := IdleSince}) ->
-    case rows(kylix_db:query(Conn, session_account(), #{token_hash => TokenHash})) of
-        [#{created_at := Created, seen_at := Seen, expires_at := Expires} = Row] when Expires > Now, Seen > IdleSince ->
-            {ok, account(Row), #{created_at => Created, seen_at => Seen, expires_at => Expires}};
-        [_] -> {error, expired};
-        [] -> {error, not_found}
-    end.
-
--spec touch(conn(), TokenHash :: binary(), Now :: integer()) -> ok.
-touch(Conn, TokenHash, Now) ->
-    done(kylix_db:exec(Conn, see_session(), #{token_hash => TokenHash, now => Now})),
-    ok.
-
--spec drop_session(conn(), TokenHash :: binary()) -> ok.
-drop_session(Conn, TokenHash) ->
-    done(kylix_db:exec(Conn, delete_session(), #{token_hash => TokenHash})),
-    ok.
-
+%% With the change that is the reason of it, in one transaction: all of the sessions that there are end.
 -spec drop_sessions(conn(), Id :: binary()) -> ok.
 drop_sessions(Conn, Id) ->
-    done(kylix_db:exec(Conn, delete_sessions(), #{id => Id})),
-    ok.
-
-%% The ones that ended, of everybody, and the oldest of this account when it has more than Keep.
--spec purge(conn(), #{now := integer(), idle_since := integer()}, {Id :: binary(), Keep :: non_neg_integer()}) -> ok.
-purge(Conn, Times, {Id, Keep}) ->
-    done(kylix_db:exec(Conn, delete_ended(), Times)),
-    done(kylix_db:exec(Conn, delete_excess(), #{id => Id, keep => Keep})),
+    done(kylix_db:exec(Conn, end_sessions(), #{id => Id})),
     ok.
 
 -spec note(conn(), note()) -> ok.

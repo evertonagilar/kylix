@@ -14,7 +14,7 @@
     kylix_security:provider_capabilities().
 
 -callback authenticate(kylix_security:sec_val(), kylix_security:credential(), kylix_security:request_context()) ->
-    kylix_security:authn_result().
+    kylix_security:authn_result() | {ok, kylix_security:principal(), kylix_session:bound()}.
 
 -export_type([login/0]).
 

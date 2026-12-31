@@ -5410,24 +5410,26 @@ pub struct RareFields {
     pub flags: BTreeMap<AtomId, Term>,
     /// Who asks, while a request that was authenticated is answered. A new process does not have it.
     pub principal: Option<Term>,
+    /// The session of that request, for kylix_session: {what the application sees, where it is}.
+    pub session: Option<Term>,
 }
 
 struct Unset(RareFields);
 // SAFETY: it is empty and never changes.
 unsafe impl Sync for Unset {}
-static UNSET: Unset = Unset(RareFields { monitors: BTreeMap::new(), monitored_by: BTreeMap::new(), aliases: Vec::new(), suspended: 0, flags: BTreeMap::new(), principal: None });
+static UNSET: Unset = Unset(RareFields { monitors: BTreeMap::new(), monitored_by: BTreeMap::new(), aliases: Vec::new(), suspended: 0, flags: BTreeMap::new(), principal: None, session: None });
 
 impl Rare {
     /// Give the memory back if nothing is left.
     fn trim(&mut self) {
         let Some(r) = &self.0 else { return };
-        if r.monitors.is_empty() && r.monitored_by.is_empty() && r.aliases.is_empty() && r.suspended == 0 && r.flags.is_empty() && r.principal.is_none() { self.0 = None; }
+        if r.monitors.is_empty() && r.monitored_by.is_empty() && r.aliases.is_empty() && r.suspended == 0 && r.flags.is_empty() && r.principal.is_none() && r.session.is_none() { self.0 = None; }
     }
 }
 
 impl Rare {
     pub fn clear_principal(&mut self) {
-        if let Some(r) = &mut self.0 { r.principal = None; }
+        if let Some(r) = &mut self.0 { r.principal = None; r.session = None; }
         self.trim();
     }
 }
@@ -5440,7 +5442,7 @@ impl std::ops::Deref for Rare {
 
 impl std::ops::DerefMut for Rare {
     fn deref_mut(&mut self) -> &mut RareFields {
-        self.0.get_or_insert_with(|| Box::new(RareFields { monitors: BTreeMap::new(), monitored_by: BTreeMap::new(), aliases: Vec::new(), suspended: 0, flags: BTreeMap::new(), principal: None }))
+        self.0.get_or_insert_with(|| Box::new(RareFields { monitors: BTreeMap::new(), monitored_by: BTreeMap::new(), aliases: Vec::new(), suspended: 0, flags: BTreeMap::new(), principal: None, session: None }))
     }
 }
 

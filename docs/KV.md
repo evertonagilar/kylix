@@ -94,7 +94,7 @@ kv:
   products:
     provider: sqlite
     url: "${PRODUCTS_URL:sqlite://./data/products.db}"
-  sessions:
+  carts:
     provider: redis
     url: "${REDIS_URL}"
     password: "${REDIS_PASSWORD}"

@@ -255,13 +255,14 @@ test_contexts(Tmp) ->
     Write = fun(Name, Text) -> File = filename:join(Dir, Name), ok = filelib:ensure_dir(File), ok = file:write_file(File, Text) end,
     Write(~s"src/main/kylix/shop.ks", ["-module(shop).\n-export([main/1]).\n-type app_config :: #{server := #{port := pos_integer}, password := string}.\n-type limits :: #{max := pos_integer}.\n",
         "-configfile(config, app_config).\n-configfile(limits, limits, \"limits.json\").\n-spec 'config.loaded'(app_config()) -> ok.\nconfig.loaded(_) -> ok.\n-spec main([charlist()]) -> ok.\nmain(_) -> ok.\n"]),
-    Write(~s"src/main/kylix/shop_web.ks", "-module(shop_web).\n-export([port/0]).\n-type item :: #{name := string}.\n-kv(items, string, item).\n-kv(times, kylix_duration:duration(), integer).\n-spec port() -> pos_integer().\nport() -> _ = kylix_kv:get(items, \"a\"), config.server.port.\n"),
+    Write(~s"src/main/kylix/shop_web.ks", "-module(shop_web).\n-export([port/0]).\n-type item :: #{name := string}.\n-kv(items, string, item).\n-kv(times, kylix_duration:duration(), integer).\n-type kept :: #{theme => string}.\n-session(kept).\n-spec port() -> pos_integer().\nport() -> _ = kylix_kv:get(items, \"a\"), config.server.port.\n"),
     Write(~s"src/main/resources/application.yaml", "server:\n  port: 8080\npassword: segredo\n"),
     {ok, Project} = kylix_semantic_provider:open(Dir, #{check => true}),
     [] = [from D in Project.diagnostics select {D.code, D.file, D.line, D.message}],
     [{"shop:config", app_config, "application.yaml", true, 5}, {"shop:limits", limits, "limits.json", false, 6}] =
         [from C in Project.contexts order by C.name select {C.id, C.type, C.resource, C.hook, C.line}],
     [{"shop_web:items", "string()", "item()", 4}, {"shop_web:times", "kylix_duration:duration()", "integer()", 5}] = [from C in Project.stores order by C.name select {C.id, C.key, C.value, C.line}],
+    [{"shop_web", kept, 7}] = [from C in Project.sessions select {C.id, C.type, C.line}],
     {ok, Found} = kylix_semantic_provider:search(Project.snapshot, #{"source" => "contexts"}),
     nomatch = binary:match(iolist_to_binary(json:encode(Found)), "segredo"),
     Write(~s"src/main/kylix/shop_web.ks", "-module(shop_web).\n-export([port/0]).\n-spec port() -> pos_integer().\nport() -> config.server.prt.\n"),
@@ -273,7 +274,7 @@ test_contexts(Tmp) ->
 -spec test_provider(kylix_semantic:project_snapshot()) -> ok.
 test_provider(Snap) ->
     %% All of the sources execute cleanly through the provider contract
-    Sources = [modules, functions, types, references, calls, dependencies, routes, policies, security, contexts, stores, sqls, tests, diagnostics],
+    Sources = [modules, functions, types, references, calls, dependencies, routes, policies, security, contexts, stores, sessions, sqls, tests, diagnostics],
     lists:foreach(fun(Kind) ->
         Desc = kylix_semantic_provider:source(Snap, Kind),
         true = kylix_query_provider:is_source(Desc),

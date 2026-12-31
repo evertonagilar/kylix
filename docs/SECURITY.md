@@ -17,7 +17,8 @@ Autenticação, autorização de recurso e administração de identidades são c
 | `kylix_issuer` | O servidor de autorização: metadados (RFC 8414 e OpenID Connect), chaves e pedidos por TLS. |
 | `kylix_jwt` | Assinar e verificar JWT (RFC 7515 a 7519) com `crypto` e `public_key` do OTP. |
 | `kylix_login` | Os endereços `/auth/...` do login em um navegador, o cookie e a conferência da origem (`#202`). |
-| `kylix_oidc`, `kylix_session` | O OpenID Connect desse login, e as sessões dele na memória do programa. |
+| `kylix_oidc` | O OpenID Connect desse login. |
+| `kylix_session` | As sessões, de quem entra por um servidor de identidade ou com as contas locais, em memória, SQLite ou Redis (`#255`). |
 | `kylix_local_auth` | Provider `local` (`#203`): contas, grupos e sessões de um programa autônomo. |
 | `kylix_local_store` | O SQLite dessas contas, com as migrações e a permissão do arquivo. |
 | `kylix_password` | Como uma senha é guardada (PBKDF2-HMAC-SHA256) e quantas são conferidas por vez. |
@@ -166,7 +167,7 @@ main(["create-admin"]) -> {ok, _} = kylix_local_auth:bootstrap_terminal(accounts
 | `kdf-iterations` | `600000` | Iterações do PBKDF2-HMAC-SHA256: o que a OWASP recomenda, e também o mínimo em arquivo. |
 | `kdf-workers`, `kdf-queue` | metade dos processadores, `64` | Quantas senhas são conferidas por vez e quantas esperam. As outras recebem `unavailable`. |
 | `password-min` | `15` | Caracteres. É o que o NIST SP 800-63B pede quando a senha é o único fator; o mínimo aceito é 8. |
-| `session.absolute-timeout`, `session.idle-timeout` | `28800`, `1800` | Segundos desde o login e desde o último uso. |
+| `session.*` | | O tempo de uma [sessão](#sessões-255) e onde ela fica. |
 | `browser-login` | | `form` liga o [login pelo navegador](#login-pelo-navegador-202). |
 
 **Funções**
@@ -182,8 +183,8 @@ main(["create-admin"]) -> {ok, _} = kylix_local_auth:bootstrap_terminal(accounts
 **Garantias**
 
 - Cada senha tem o seu salt, e as iterações ficam junto do hash. Se `kdf-iterations` aumentar, o hash é refeito no próximo login da pessoa.
-- Uma sessão é um token aleatório de 256 bits. O banco só tem o SHA-256 dele. As sessões continuam depois de reiniciar o programa; são no máximo 20 por conta, e a mais antiga sai.
-- Trocar a senha ou desabilitar a conta encerra todas as sessões dela. Grupos e papéis são lidos a cada requisição, então uma mudança vale na hora.
+- As sessões ficam no arquivo das contas, a não ser que `session.provider` diga outro lugar, e continuam depois de reiniciar o programa.
+- Trocar a senha ou desabilitar a conta encerra todas as sessões dela, na mesma transação e onde quer que as sessões estejam. Grupos e papéis são lidos a cada requisição, então uma mudança vale na hora.
 - Nome errado, senha errada e conta desabilitada têm a mesma resposta e custam o mesmo trabalho.
 - Em um minuto, são aceitas 5 senhas erradas para uma conta vindas de um endereço, 50 para uma conta e 50 de um endereço. O limite por conta é maior para que um estranho não tranque o dono. O endereço é o da conexão; cabeçalhos não contam.
 - Só quem tem o papel `admin` ou a permissão `identity:admin` administra, e isso é conferido no banco na hora da mudança. A última conta que administra não pode ser desabilitada nem perder o direito.
@@ -219,8 +220,8 @@ security:
     client-secret: "${AUTH_CLIENT_SECRET}"
     redirect-uri: https://loja.example.com/auth/callback
   session:
-    idle-timeout: 1800
-    absolute-timeout: 28800
+    idle-timeout: 30m
+    absolute-timeout: 8h
 ```
 
 Com as contas do próprio programa, a senha é pedida em uma página da aplicação, que tem uma rota pública:
@@ -252,7 +253,7 @@ security:
 | `POST /auth/login` | Só com `form`: `username`, `password` e `next`, de um formulário ou em JSON. Um erro volta para a `login-page` com `?error=invalid_credentials` ou `unavailable`; em JSON, é 401 ou 503. |
 | `GET /auth/callback` | A volta do servidor de identidade. |
 | `GET /auth/session` | `{"user": {"id", "issuer", "kind", "name", "groups", "roles", "permissions"}}`, ou 401. |
-| `POST /auth/logout` | Encerra a sessão. Um formulário segue para a saída do servidor de identidade; com `Accept: application/json`, a resposta é `{"redirect": endereço ou null}`. |
+| `POST /auth/logout` | Encerra a sessão, ou responde 503 e deixa o cookie se não conseguiu encerrá-la. Um formulário segue para a saída do servidor de identidade; com `Accept: application/json`, a resposta é `{"redirect": endereço ou null}`. |
 
 Uma rota da aplicação em um desses endereços é erro no início (`reserved_route`). Quem abre uma página protegida sem ter entrado vai para o login; um `fetch` ou outro programa recebe 401.
 
@@ -262,7 +263,6 @@ Uma rota da aplicação em um desses endereços é erro no início (`reserved_ro
 | `redirect-uri` | obrigatória em `oidc` | O endereço registrado no servidor, terminado em `/auth/callback`. HTTPS, ou HTTP só nesta máquina. |
 | `post-logout-redirect-uri` | | Para onde o servidor devolve quem saiu. |
 | `scope` | `openid profile` | Precisa ter `openid`. |
-| `session.idle-timeout`, `session.absolute-timeout` | `1800`, `28800` | Segundos desde o último uso e desde o login. |
 | `session.cookie-name` | `kylix_session` | Para dois programas no mesmo endereço. |
 | `session.login-page` | `/login` | Só com `form`. |
 | `session.origin` | | Só com `form`: `https://loja.example.com`, se um proxy recebe o HTTPS ou muda o `Host`. Com `oidc`, vem de `redirect-uri`. |
@@ -281,10 +281,77 @@ Uma rota da aplicação em um desses endereços é erro no início (`reserved_ro
 
 **Limites**
 
-- As sessões do `oidc` ficam na memória: acabam com o programa, e com várias réplicas cada navegador precisa ir sempre à mesma. São até 100.000. As do `local` ficam no SQLite.
+- Sem `session.provider`, as sessões do `oidc` ficam na memória: acabam com o programa, e com várias réplicas cada navegador precisa ir sempre à mesma. Com `redis`, qualquer réplica atende.
 - Sair encerra a sessão deste programa e, se o servidor oferecer, o refresh token e a sessão de lá. Sair em outra aplicação não encerra a daqui: não há back-channel logout. Com `token-validation: introspection`, isso é visto na requisição seguinte.
 - O token da pessoa é para este programa. Não há token exchange (RFC 8693) para chamar outra API em nome dela, e o ID token não serve para isso.
 - O EMSBus não oferece OpenID Connect, então não atende `browser-login`.
+
+## Sessões (`#255`)
+
+Quem entra pelo navegador tem uma sessão, e a aplicação pode guardar dados nela. Um módulo da aplicação diz quais:
+
+```erlang
+-type user_session :: #{theme => string, cart => [string]}.
+-session(user_session).
+```
+
+Todas as chaves são opcionais (`=>`), porque uma sessão começa vazia. Em uma função que atende uma requisição autenticada, qualquer módulo da aplicação lê e muda a sessão:
+
+```erlang
+-spec theme() -> string().
+theme() -> session.data?.theme ?? "light".
+
+-spec choose(string()) -> ok | {error, kylix_session:session_error()}.
+choose(Theme) -> kylix_session:update(#{theme => Theme}).
+```
+
+| Nome | O que é |
+|---|---|
+| `session.id` | Um nome para o log. Não é o token e não abre nada. |
+| `session.subject` | Quem entrou: `issuer` e `id`, como em `principal.subject`. |
+| `session.created_at`, `session.expires_at`, `session.last_accessed` | Em milissegundos desde 1970. |
+| `session.data` | O que a aplicação guarda, com o tipo da `-session`. |
+
+`session` é um record, `#session{}`, que o Kylix dá aos módulos que o usam. Um campo que não existe e um valor de outro tipo são erros de compilação.
+
+- `kylix_session:update/1` troca as chaves que recebe e mantém as outras. Duas requisições ao mesmo tempo, cada uma com a sua chave, não perdem nada. Os dados têm até 64 KB.
+- `kylix_session:revoke/0` encerra a sessão. A requisição atual termina, e a próxima com esse cookie é de ninguém.
+- Os erros são `not_found` (a sessão acabou no meio), `unavailable` (nada mudou), `timeout` (não se sabe), `full`, `too_large` e `invalid_data`.
+- Fora de uma requisição com sessão, em um processo que o handler cria ou com um token no cabeçalho, ler `session` é o erro `{no_context, session}`.
+- Um WebSocket ou um stream vê os dados de quando começou, e o que ele mesmo mudar.
+- Se uma versão nova do programa muda o tipo, os dados que não servem mais começam vazios, e a sessão continua.
+
+### Onde as sessões ficam
+
+```yaml
+security:
+  session:
+    provider: redis
+    url: "${REDIS_URL}"
+    password: "${REDIS_PASSWORD}"
+    idle-timeout: 30m
+    absolute-timeout: 8h
+```
+
+| Opção | Padrão | O que é |
+|---|---|---|
+| `session.idle-timeout`, `session.absolute-timeout` | `30m`, `8h` | O tempo desde o último uso e desde o login. |
+| `session.provider` | | `memory`, `sqlite`, `redis` ou o nome de um módulo, como em [KV.md](KV.md). Sem ele, as sessões do `oauth2` ficam em memória, e as do `local`, com as contas. |
+| `session.url`, `session.username`, `session.password`, `session.timeout`, `session.max-entries` | | As do provider. |
+| `session.namespace` | o emissor, e o `client-id` no `oauth2` | Separa as aplicações que usam o mesmo servidor. Todas as réplicas têm o mesmo. |
+
+Com `redis`, qualquer réplica atende qualquer navegador, e sair em uma encerra em todas.
+
+**Garantias**
+
+- O token tem 256 bits aleatórios e só está no cookie. O provider recebe o SHA-256 dele e um texto cifrado (AES-256-GCM) com uma chave que vem do token. Quem copia o banco não entra, e não lê os tokens do servidor de identidade nem os dados.
+- Uma sessão que acabou e uma que nunca existiu têm a mesma resposta. O prazo não depende de limpeza.
+- Uma pessoa tem no máximo 20 sessões. A mais antiga sai.
+- O access token é renovado por uma réplica só, e as outras usam a resposta dela.
+- Se o provider não responde, uma rota protegida responde 503. Sair também: a pessoa não é avisada de que saiu se a sessão pode estar lá.
+- O último uso é gravado no máximo uma vez por minuto, ou por décimo do `idle-timeout`, para uma leitura não virar uma gravação.
+
+As sessões não são uma store de `-kv`: a aplicação não as lista nem as lê pela chave.
 
 ## Auditoria (`#204`)
 

@@ -281,12 +281,17 @@ while_in(StillIn, Next, Looked) -> fun() ->
 end.
 
 %% principal.subject.id, in what the application runs for a request that a -policy let in (#251). It ends with the call, however it
-%% ends, and the processes that the call starts do not have it.
+%% ends, and the processes that the call starts do not have it. The session is there too (#255), and what one part of the request
+%% changes in it is seen by the next one.
 -spec in_name_of(request(), () -> T) -> T.
-in_name_of(#{principal := Principal}, F) ->
+in_name_of(#{principal := Principal, session_of := {Request, Session}}, F) ->
     kylix_security:is_verified_principal(Principal) orelse error({security_violation, unverified_principal}),
-    ok = kylix_context:bind(Principal),
-    try F() after ok = kylix_context:unbind() end;
+    ok = kylix_context:bind(Principal, case get({?MODULE, session}) of {Request, Now} -> Now(); _ -> Session() end),
+    try F()
+    after
+        Left = kylix_context:unbind(),
+        Left === none orelse put({?MODULE, session}, {Request, () -> Left})
+    end;
 in_name_of(_, F) -> F().
 
 -spec in_name_of_next(request(), next()) -> next().
@@ -361,13 +366,15 @@ enforce_named_policy(Sec, PolName, PolSpec, Req) ->
             Cred = extract_credential(Sec, Req),
             ReqCtx = context(Req),
             Timeout = maps:get(auth_timeout, Sec, 5000),
-            Authenticate = fun() -> kylix_security:authenticate_with_timeout(AuthnHandle, Cred, ReqCtx, Timeout) end,
+            Authenticate = fun() -> kylix_security:identify_with_timeout(AuthnHandle, Cred, ReqCtx, Timeout) end,
             ByCookie = maps:get(kind, Cred) === session andalso header("authorization", Req) === undefined,
             Web = maps:get(web, Sec, none),
             case ByCookie andalso Web =/= none andalso is_change(Req) andalso not kylix_login:is_same_origin(Req, Web) ? {error, other_origin} : Authenticate() of
-                {ok, Principal} ->
+                {ok, Principal, Session} ->
                     StillIn = fun() -> element(1, Authenticate()) === ok end,
-                    AuthReq = (kylix_security:attach_principal(Req, Principal))#{still_in => StillIn, by_cookie => ByCookie},
+                    AuthReq = (kylix_security:attach_principal(Req, Principal))#{still_in => StillIn, by_cookie => ByCookie,
+                        %% A function, for a request that is printed not to have what opens the session.
+                        session_of => {make_ref(), () -> Session}},
                     AuthzCtx = #{
                         principal => Principal,
                         policy => PolName,

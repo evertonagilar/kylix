@@ -1226,7 +1226,7 @@ Cada template vira um mapa: `#{name, root => fun(T), blocks => #{title => fun(T,
 
 **Dono e fim.** Só `kylix_config` publica, e só uma vez por aplicação; a segunda é o erro `installed`. O valor não é de nenhum processo: ele fica enquanto a aplicação ou alguém que o leu tiver uma referência, e o fim de um processo só devolve a dele. Uma aplicação do OTP que parte de novo troca o valor (`restart/3`): quem leu antes continua com o valor antigo, inteiro, e quem lê depois vê o novo. Não há troca enquanto a aplicação roda, e trocar o código de um módulo não relê o arquivo.
 
-**Quem pede.** O principal é um campo do próprio processo (`RareFields.principal`), que o Flash põe e tira ([SECURITY.md](SECURITY.md)). Ele não está no dicionário do processo, em `process_info/1` nem nos processos criados.
+**Quem pede.** O principal é um campo do próprio processo (`RareFields.principal`), que o Flash põe e tira ([SECURITY.md](SECURITY.md)). Ele não está no dicionário do processo, em `process_info/1` nem nos processos criados. A sessão é o campo ao lado (`RareFields.session`): um par com o que a aplicação vê e com o lugar e a chave dela, que só `kylix_session` recebe.
 
 **O que não protege.** Os valores dos contextos podem ir para o disco com as outras páginas, e um despejo da memória os mostra. A proteção de segredos é a issue #226.
 
@@ -1264,6 +1264,24 @@ Dez mil processos que leem a configuração usam menos de 800 bytes cada um. O c
 **Os índices do Redis.** As chaves estão também em um conjunto ordenado, para as páginas, e em outro pela hora do fim. O servidor apaga o que venceu, mas não tira dos conjuntos; a cada 30 segundos cada programa tira, vigiando a chave, para não perder uma que voltou.
 
 **Os tipos.** O nome vira `'products.store'/0`, com `kylix_kv:store(Chave, Valor)` na `-spec`. O valor é um mapa com duas funções de teste, geradas de `V is tipo()`. `kylix build` lê a seção `kv` do arquivo para saber se o executável leva o SQLite; um provider que vem do ambiente leva todos.
+
+### 8.11 Sessões: um serviço sobre os providers
+
+`kylix_session` serve ao login por um servidor de identidade e às contas locais ([SECURITY.md](SECURITY.md#sessões-255)). Ele usa os providers de `kylix_kv_provider` com um espaço de nomes seu, que não é uma store da aplicação.
+
+| Entrada | O que tem |
+|---|---|
+| `s` + SHA-256 do token | A sessão cifrada: `#session{}`, o que o login guarda e quantas vezes foi renovado |
+| `u` + SHA-256 de quem entrou | Os hashes das sessões da pessoa, da mais nova para a mais antiga |
+| `l` + SHA-256 do token | Quem renova o access token agora; vence em 30 segundos |
+
+**Nada volta.** Toda mudança de uma sessão diz a versão que leu. Uma requisição que grava o último uso enquanto outra sai recebe `conflict` ou `not_found`, e a sessão continua encerrada.
+
+**Uma renovação.** Quem pega a entrada `l` pergunta ao servidor. Os outros esperam e veem, pelo contador, que o trabalho já foi feito. Um processo à parte faz isso: se a requisição desiste no meio, o token novo não se perde.
+
+**As contas locais** têm um número por conta, `sessions_from`, que a sessão copia ao nascer. Trocar a senha soma um na mesma transação, e todas as sessões antigas deixam de valer sem que o provider delas seja consultado. O número é lido antes de a senha ser conferida: uma troca no meio do login encerra também essa sessão.
+
+**O compilador.** `-session(tipo)` dá o record `#session{}` aos módulos que usam `session`, com o tipo em `data`. `session.data` vira `'session.value'()`, e `kylix_session:update(X)` vira `'session.update'(X)`, com o tipo na `-spec`.
 
 ## 9. Como o projeto se constrói
 

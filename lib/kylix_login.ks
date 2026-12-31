@@ -114,12 +114,15 @@ logout(Req) ->
                 _ -> ok
             end,
             Answer = case {Left, IsJson} of
+                %% The session is there, so the cookie stays: who thinks that it ended leaves the computer open.
+                {{error, _}, true} -> no_store({503, {json, #{"error" => "unavailable"}}});
+                {{error, _}, false} -> plain(503, "The session could not be ended. Try again in a moment.\n");
                 {{ok, _, Url}, true} -> {200, {json, #{"redirect" => Url}}};
                 {_, true} -> {200, {json, #{"redirect" => null}}};
                 {{ok, Url, _}, false} -> to(Url);
                 {_, false} -> to(home())
             end,
-            kylix_flash:set_cookie(no_store(Answer), cookie_name(Web, Req), "", (cookie_options(Web, Req))#{max_age => 0})
+            Left === {error, unavailable} ? Answer : kylix_flash:set_cookie(no_store(Answer), cookie_name(Web, Req), "", (cookie_options(Web, Req))#{max_age => 0})
     end.
 
 %% ------------------------------------------------------------------

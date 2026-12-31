@@ -249,8 +249,8 @@ test_session_ends() ->
     {ok, _} = kylix_local_auth:verify_session(Short, A),
     Used = [begin timer:sleep(1000), element(1, kylix_local_auth:verify_session(Idle, B)) end || _ <- lists:seq(1, 5)],
     [ok, ok, ok, ok, ok] = Used,
-    {error, expired_credentials} = kylix_local_auth:verify_session(Idle, C),
-    {error, expired_credentials} = kylix_local_auth:verify_session(Short, A),
+    {error, invalid_credentials} = kylix_local_auth:verify_session(Idle, C),
+    {error, invalid_credentials} = kylix_local_auth:verify_session(Short, A),
     {error, invalid_credentials} = kylix_local_auth:rotate_session(Short, A),
     kylix_local_auth:close(Short),
     kylix_local_auth:close(Idle).

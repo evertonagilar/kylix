@@ -98,6 +98,7 @@ catalog() ->
         {"KYLIX-REF-UNDEFINED", resolve, error, "Call of a function that does not exist", none},
         {"KYLIX-ENUM-INVALID", parse, error, "Malformed -enum declaration", none},
         {"KYLIX-CONTEXT-INVALID", resolve, error, "Malformed -configfile, or a context used where it cannot be (#251, #252)", "Declare it once, in the module with main/1 or start/2, and write 'name' for the atom"},
+        {"KYLIX-SESSION-INVALID", resolve, error, "Malformed -session, or a field that the session does not have (#255)", "Declare it once in the application, with a map whose keys are all optional; change it with kylix_session:update(#{key => Value})"},
         {"KYLIX-KV-INVALID", resolve, error, "Malformed -kv, or a store used where it cannot be (#253)", "Declare it once in the application, with types that have a name; read it with kylix_kv:get(name, Key), and write 'name' for the atom"},
         {"KYLIX-PROPERTY-INVALID", parse, error, "Malformed or misused property of a type or record (#185)", none},
         {"KYLIX-ROUTE-INLINE", parse, error, "Inline route syntax removed; declare -route in module header (#187)", "Move the route declaration to -route({\"/path\", [method], handler}). in the module header"},

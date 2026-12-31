@@ -4662,10 +4662,11 @@ fn bif_records(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>>
 }
 
 /// The contexts of the applications, that are installed once and never change, and who is asking in the process that calls.
-/// Only the module that loads the configuration installs, and only the one that authenticates says who asks.
+/// Only the module that loads the configuration installs, only the one that authenticates says who asks, and only the one of the
+/// sessions gives another value to the session.
 fn bif_context(vm: &mut Vm, idx: usize, f: &str, args: &[Term]) -> Result<Term, Exc> {
     let ok = Term::Atom(vm.intern("ok"));
-    let writer = match f { "install" | "remove" => "kylix_config", "bind" | "unbind" => "kylix_flash", _ => "" };
+    let writer = match f { "install" | "remove" => "kylix_config", "bind" | "unbind" => "kylix_flash", "bound" | "rebind" => "kylix_session", _ => "" };
     if !writer.is_empty() && vm.atoms.get(vm.modules[vm.procs[idx].mod_id].name) != writer { return Err(vm.make_error("not_allowed")); }
     match (f, args) {
         ("value", [app, name]) => {
@@ -4682,8 +4683,22 @@ fn bif_context(vm: &mut Vm, idx: usize, f: &str, args: &[Term]) -> Result<Term, 
         ("remove", [Term::Atom(app)]) => { vm.contexts.retain(|c| c.0 != *app); Ok(ok) }
         ("is_installed", [Term::Atom(app)]) => { let is = vm.contexts.iter().any(|c| c.0 == *app); Ok(b_atom(vm, is)) }
         ("principal", []) => { let what = Term::Atom(vm.intern("principal")); Err(vm.make_error_tuple("no_context", what)) }
-        ("bind", [who]) => { vm.procs[idx].rare.principal = Some(who.clone()); Ok(ok) }
-        ("unbind", []) => { vm.procs[idx].rare.clear_principal(); Ok(ok) }
+        ("bind", [who, session]) => {
+            vm.procs[idx].rare.principal = Some(who.clone());
+            vm.procs[idx].rare.session = matches!(session, Term::Tuple(_)).then(|| session.clone());
+            Ok(ok)
+        }
+        ("session" | "bound", []) => match &vm.procs[idx].rare.session {
+            Some(both) if f == "bound" => Ok(both.clone()),
+            Some(Term::Tuple(both)) => Ok(both[0].clone()),
+            _ => { let what = Term::Atom(vm.intern("session")); Err(vm.make_error_tuple("no_context", what)) }
+        },
+        ("rebind", [session]) if vm.procs[idx].rare.session.is_some() => { vm.procs[idx].rare.session = Some(session.clone()); Ok(ok) }
+        ("unbind", []) => {
+            let session = vm.procs[idx].rare.session.clone();
+            vm.procs[idx].rare.clear_principal();
+            Ok(session.unwrap_or_else(|| Term::Atom(vm.intern("none"))))
+        }
         _ => Err(vm.make_error("badarg")),
     }
 }
@@ -9208,7 +9223,7 @@ pub mod otp_native {
                 | ("whereis", 0)
                 | ("xregs_count", 1)),
             "kylix_helper" => matches!((function, arity), ("list", 0) | ("use" | "drop" | "json" | "is_utf8", 1)),
-            "kylix_context" => matches!((function, arity), ("value" | "install", 2) | ("remove" | "is_installed" | "bind", 1) | ("unbind" | "principal", 0)),
+            "kylix_context" => matches!((function, arity), ("value" | "install" | "bind", 2) | ("remove" | "is_installed" | "rebind", 1) | ("unbind" | "principal" | "session" | "bound", 0)),
             "gen_tcp" => matches!((function, arity), ("relay", 2)),
             "error_logger" => matches!((function, arity),
                 ("warning_map", 0)),

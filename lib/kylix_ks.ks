@@ -23,6 +23,7 @@
 %%%   grammar ... end.                    -grammar(...) of kylix_grammar
 %%%   -configfile(config, app_config).    config.server.port in all the modules of the application
 %%%   -kv(products, string, product).     kylix_kv:get(products, "P-1") in all the modules of the application
+%%%   -session(user_session).             session.data.theme, and kylix_session:update(#{theme => "dark"}), in the same functions as principal
 %%%   principal.subject.id                who asks, in a function that a request of a -policy runs
 %%%
 %%% It becomes Erlang, that any Erlang/OTP 27 or later compiles. Only these
@@ -111,11 +112,13 @@
 -type context_fact() :: #{name := atom(), type := atom(), resource := erlang:string(), hook := boolean(), line := pos_integer(), column := pos_integer()}.
 %% A -kv (#253): the store and its types. Where the entries are is of the configuration.
 -type store_fact() :: #{name := atom(), key := binary(), value := binary(), line := pos_integer(), column := pos_integer()}.
+%% A -session (#255): the type of what the application keeps, and never what is kept.
+-type session_fact() :: #{type := atom(), line := pos_integer(), column := pos_integer()}.
 -type module_facts() :: #{module := atom() | none, file := erlang:string(), language := ks | erl,
     exports := all | [{atom(), arity()}], export_types := [{atom(), arity()}],
     includes := [erlang:string()], attributes := [{atom(), pos_map()}],
     routes := [route_fact()], types := [type_fact()], functions := [func_fact()],
-    sqls => [sql_fact()], policies => [policy_fact()], protected => boolean(), behaviours => [atom()], contexts => [context_fact()], stores => [store_fact()],
+    sqls => [sql_fact()], policies => [policy_fact()], protected => boolean(), behaviours => [atom()], contexts => [context_fact()], stores => [store_fact()], sessions => [session_fact()],
     errors := [error_fact()], completeness := complete | partial}.
 
 -spec file(file:filename()) -> result().
@@ -242,6 +245,7 @@ families() ->
      {"KYLIX-SQL-INVALID", ["SQL", "-sql", "SELECT", "INSERT", "UPDATE", "DDL", "DML", "CREATE", "DROP"]},
      {"KYLIX-TYPE-REFINED", ["predicate", "no value is a "]},
      {"KYLIX-KV-INVALID", ["-kv", "the store ~ts", "is the name of a store"]},
+     {"KYLIX-SESSION-INVALID", ["-session", "session: "]},
      {"KYLIX-CONTEXT-INVALID", ["-configfile", "is the name of a context", "context ~ts", "a hook of "]},
      {"KYLIX-ENUM-INVALID", ["enum "]},
      {"KYLIX-PROPERTY-INVALID", ["property", "getter", "setter"]},
@@ -680,6 +684,12 @@ grammar_transform(Forms) ->
 %% The name is of a store, that any module of the application may declare: kylix_kv:get(products, Key), and from P in products.
 %% It becomes a call of 'products.store'/0, that says which store it is and has the types of the key and of the value. The module
 %% with the -configfile opens all of the stores, or the one with main/1 or start/2 when there is no -configfile.
+%%
+%% -session(user_session).                                                                                               (#255)
+%%
+%% What the application keeps of who came in: a map whose keys are all optional, because a session begins empty. session is a
+%% record of Kylix, #session{id, subject, created_at, expires_at, last_accessed, data}, that the modules that use it get with the
+%% type of data. It is a value where principal is, and kylix_session:update(#{theme => "dark"}) becomes 'session.update'/1.
 %% -------------------------------------------------------------------
 
 %% app: the module that declares it
@@ -687,16 +697,19 @@ grammar_transform(Forms) ->
 %% A type with a name: of the module that declares the store, of another one, or of Erlang.
 -type kv_type() :: {self | basic | module(), atom()}.
 -type kv_store() :: #{store := true, app := module() | self, key := kv_type(), value := kv_type(), at := place()}.
+%% app: none when no module has a -session. Then there are only the fields that every session has.
+-type session() :: #{session := true, app := module() | self | none, type := atom(), at := place()}.
 %% Where no context can be read
 -type places() :: #{Name :: atom() => {pattern | guard, context | store}}.
--type contexts() :: #{Name :: atom() => context() | kv_store() | principal}.
+-type contexts() :: #{Name :: atom() => context() | kv_store() | session() | principal}.
 
 -spec contexts([[element()]], file:filename()) -> [[element()]].
 contexts(Forms, File) ->
     Own = own_contexts(Forms),
     OwnStores = own_stores(Forms),
     IsTest = is_of_tests(File),
-    {Shared, SharedStores} = shared(File),
+    OwnSession = own_session(Forms),
+    {Shared, SharedStores, SharedSession} = shared(File),
     %% A module of src/test reads the ones of the application, or has its own.
     Others = map_size(Own) > 0 andalso IsTest ? #{} : Shared,
     OtherStores = map_size(OwnStores) > 0 andalso IsTest ? #{} : SharedStores,
@@ -708,36 +721,52 @@ contexts(Forms, File) ->
     Stores = maps:merge(OwnStores, OtherStores),
     Known = maps:merge(Own, Others),
     [is_map_key(N, Known) andalso fail(C.app === self ? C.at : {1, 1}, "-kv ~ts: there is a -configfile with this name", [atom(N)]) || N := C <- Stores],
+    Session = case {OwnSession, SharedSession} of
+        {#{app := none}, _} -> SharedSession;
+        {_, #{app := none}} -> OwnSession;
+        _ when IsTest -> OwnSession;
+        {#{at := SessionAt}, #{app := Declared}} -> fail(SessionAt, "-session: the one of this application is in ~ts", [atom(Declared)])
+    end,
+    IsOwnSession = map_get(app, Session) === self,
     %% The library of Kylix reads the principal by its functions.
-    All = (maps:merge(Known, Stores))#{principal => principal},
+    All = (maps:merge(Known, Stores))#{principal => principal, session => Session},
     Dir = filename:dirname(File),
     memory(dir, fun() -> Dir end),
-    case map_size(Own) of
-        0 -> ok;
-        _ ->
+    case map_size(Own) > 0 orelse IsOwnSession of
+        false -> ok;
+        true ->
             {Stripped, _, Props} = extract_properties([F || F <- Forms, element(1, hd(skip(F))) === '-']),
             memory(own_props, fun() -> Props end),
             Typed = fun_types(Stripped),
             memory(own, fun() -> Typed end)
     end,
     New = [case attribute(F) of
-        {configfile, _, _, _} -> [];
-        {kv, _, _, _} -> [];
+        {K, _, _, _} when K === configfile; K === kv; K === session -> only_lines(F, K);
         _ -> case skip(F) of [{'-', _} | T] -> hook_spec(F, T, Own); _ -> in_clauses(hook(F, Own), head, head, All) end
     end || F <- Forms],
+    IsOwnSession andalso begins_empty(Session),
     Uses = [N || N <- maps:keys(All), lists:any(F -> uses_context(F, N), New)],
+    Record = str(session_record(Session, session in Uses, New, Dir)),
     %% Who opens the stores: the one with the -configfile, or the ones where the program begins.
     Starts = map_size(Own) > 0
         orelse map_size(Stores) > 0 andalso map_size(Known) === 0 andalso (not IsTest orelse map_size(OwnStores) > 0) andalso beginnings(New) !== [],
     Made = [accessor(N, map_get(N, All), Forms) || N <- Uses] ++ [startup(Own, Stores, New) || Starts],
     forget(),
     memory(contexts, fun() -> All end),
-    case Made =:= [] andalso map_size(OwnStores) =:= 0 of
+    case Made =:= [] andalso map_size(OwnStores) =:= 0 andalso Record =:= [] andalso not IsOwnSession of
         true -> New;
         false ->
             Begun = Starts ? started(New) : New,
-            [F || F <- told(Begun, Own, OwnStores), F !== []] ++ Made.flatmap(T -> parse_synth_form(str(T), {1, 1}))
+            [F || F <- told(Begun, Own, OwnStores, IsOwnSession ? [map_get(type, Session)] : [], Record), F !== []] ++ Made.flatmap(T -> parse_synth_form(str(T), {1, 1}))
     end.
+
+%% A declaration that was read already. The lines after it are still the ones of the source.
+-spec only_lines([element()], configfile | kv | session) -> [element()].
+only_lines(Form, What) ->
+    {Space, [{'-', _} = Dash | Rest]} = lists:splitwith(fun is_space/1, Form),
+    At = place(Dash),
+    Lines = [$\n || E <- lists:droplast(Rest), $\n <- str(text(E))],
+    Space ++ [Dash, event_atom(kylix_declares, At), {group, token('(', At), [event_atom(What, At)], token(')', At)}, {raw, Lines}, lists:last(Form)].
 
 %% The -kv(name, Key, Value) of a module.
 -spec own_stores([[element()]]) -> #{atom() => kv_store()}.
@@ -758,6 +787,71 @@ own_stores(Forms) ->
             end, #{}, Found)
     end.
 
+%% The -session(type) of a module.
+-spec own_session([[element()]]) -> session().
+own_session(Forms) ->
+    case [{place(G), strip(Es)} || F <- Forms, {session, _, {group, _, Es, _} = G, _} <- [attribute(F)]] of
+        [] -> #{session => true, app => none, type => none, at => {1, 1}};
+        [{At, [{atom, _, Type} | Rest]}] ->
+            case Rest of
+                [] -> ok;
+                [{group, {'(', _}, Args, _}] -> skip(Args) === [] orelse fail(At, "-session takes a type without arguments", []);
+                _ -> fail(At, "-session takes the name of a type of this module: -session(user_session)", [])
+            end,
+            #{session => true, app => self, type => Type, at => At};
+        [{At, _}] -> fail(At, "-session takes the name of a type of this module: -session(user_session)", []);
+        [_, {At, _} | _] -> fail(At, "-session is there twice", [])
+    end.
+
+%% Nobody writes in a session before it is there, and an older one does not have the new keys.
+-spec begins_empty(session()) -> ok.
+begins_empty(#{type := Type, at := At}) ->
+    case real({named, self, Type, []}) of
+        {unknown, _} -> fail(At, "-session: there is no type ~ts in this module", [atom(Type)]);
+        {map, Ps} ->
+            [case P of
+                {may, {value, K}, _} when is_atom(K) -> ok;
+                {must, {value, K}, _} -> fail(At, "-session: a session begins empty, so ~ts of ~ts is optional: write ~ts => and not :=", [show({value, K}), atom(Type), show({value, K})]);
+                _ -> fail(At, "-session: ~ts takes any key: write the ones that there are", [atom(Type)])
+            end || P <- Ps],
+            ok;
+        _ -> fail(At, "-session: ~ts is not a map with the keys that there are", [atom(Type)])
+    end.
+
+%% As kylix_session.hrl has it, with the type of this application in data. A module of the library includes that one.
+-spec session_record(session(), IsUsed :: boolean(), [[element()]], file:filename()) -> code().
+session_record(#{app := App, type := Type}, IsUsed, Forms, Dir) ->
+    HasOwn = has_session_record(Forms) orelse has_session_record(included(Forms, Dir)),
+    if
+        IsUsed, HasOwn -> fail({1, 1}, "session: this module has a record session of its own, that is the name of the one of Kylix: give it another name", []);
+        HasOwn -> "";
+        true ->
+            case IsUsed orelse lists:any(F -> makes_session(F), Forms) of
+                false -> "";
+                true ->
+                    Data = case App of none -> "#{}"; self -> [atom(Type), "()"]; _ -> [atom(App), ":", atom(Type), "()"] end,
+                    ["-record(session, {id :: binary(), subject :: kylix_security:subject(), created_at :: non_neg_integer(), ",
+                        "expires_at :: non_neg_integer(), last_accessed :: non_neg_integer(), data = #{} :: ", Data, "}). "]
+            end
+    end.
+
+-spec has_session_record([[element()]]) -> boolean().
+has_session_record(Forms) ->
+    lists:any(F -> case attribute(F) of {record, _, {group, _, Es, _}, _} -> case skip(Es) of [{atom, _, session} | _] -> true; _ -> false end; _ -> false end, Forms).
+
+%% #session{...}
+-spec makes_session([element()]) -> boolean().
+makes_session([{'#', _}, {atom, _, session} | _]) -> true;
+makes_session([{group, _, Inside, _} | T]) -> makes_session(Inside) orelse makes_session(T);
+makes_session([_ | T]) -> makes_session(T);
+makes_session([]) -> false.
+
+-spec session_shape(session()) -> shape().
+session_shape(#{app := App, type := Type}) ->
+    Time = {basic, non_neg_integer},
+    {map, [{must, {value, id}, {basic, binary}}, {must, {value, subject}, {named, kylix_security, subject, []}}, {must, {value, created_at}, Time},
+        {must, {value, expires_at}, Time}, {must, {value, last_accessed}, Time}, {must, {value, data}, App === none ? {map, []} : {named, App, Type, []}}]}.
+
 -spec kv_type([element()], Own :: [atom()], place()) -> kv_type().
 kv_type(Es, Own, At) ->
     {Type, Rest} = case Es of
@@ -776,17 +870,22 @@ kv_type(Es, Own, At) ->
     Type.
 
 %% The ones that the other modules of the application declare. Each file is read once.
--spec shared(file:filename()) -> {contexts(), #{atom() => kv_store()}}.
+-spec shared(file:filename()) -> {contexts(), #{atom() => kv_store()}, session()}.
 shared(File) ->
     Me = filename:absname(str(File)),
-    Found = [{list_to_atom(filename:basename(F, ~s".ks")), own_contexts(Forms), own_stores(Forms)} || F <- application_sources(Me), F !== Me, not is_of_tests(F),
-        {ok, Text} <- [file:read_file(F)], binary:match(Text, [<<"-configfile(">>, <<"-kv(">>]) !== nomatch, Forms <- [source(F)]],
-    Contexts = case [{A, C} || {A, C, _} <- Found, map_size(C) > 0] of
+    Found = [{list_to_atom(filename:basename(F, ~s".ks")), own_contexts(Forms), own_stores(Forms), own_session(Forms)} || F <- application_sources(Me), F !== Me, not is_of_tests(F),
+        {ok, Text} <- [file:read_file(F)], binary:match(Text, [<<"-configfile(">>, <<"-kv(">>, <<"-session(">>]) !== nomatch, Forms <- [source(F)]],
+    Contexts = case [{A, C} || {A, C, _, _} <- Found, map_size(C) > 0] of
         [] -> #{};
         [{App, Cs}] -> #{N => C#{app := App} || N := C <- Cs};
         More -> fail({1, 1}, "-configfile is in more than one module of this application: ~ts", [lists:join(", ", [atom(A) || {A, _} <- More])])
     end,
-    {Contexts, lists:foldl(({App, _, Stores}, Acc) -> maps:fold((N, C, Acc1) -> with_store(N, C, App, Acc1), Acc, Stores), #{}, Found)}.
+    Session = case [C#{app := A} || {A, _, _, #{app := self} = C} <- Found] of
+        [] -> own_session([]);
+        [Only] -> Only;
+        Many -> fail({1, 1}, "-session is in more than one module of this application: ~ts", [lists:join(", ", [atom(C.app) || C <- Many])])
+    end,
+    {Contexts, lists:foldl(({App, _, Stores, _}, Acc) -> maps:fold((N, C, Acc1) -> with_store(N, C, App, Acc1), Acc, Stores), #{}, Found), Session}.
 
 -spec with_store(atom(), kv_store(), module(), #{atom() => kv_store()}) -> #{atom() => kv_store()}.
 with_store(Name, Store, App, Acc) ->
@@ -867,6 +966,14 @@ hook_clauses(Es, N) ->
 
 %% Its name, or an interpolation that may have it.
 -spec uses_context([element()], atom()) -> boolean().
+uses_context(Es, session) ->
+    lists:any(E -> case E of
+        %% Not as atoms here: this module would use a session too.
+        {atom, _, A} -> A === atom_join(["session", ".value"]) orelse A === atom_join(["session", ".update"]);
+        {string, _, Text} -> string:find(Text, "{{") !== nomatch andalso (string:find(Text, "session.") !== nomatch orelse string:find(Text, "session?.") !== nomatch);
+        {group, _, Inside, _} -> uses_context(Inside, session);
+        _ -> false
+    end, Es);
 uses_context(Es, N) ->
     lists:any(E -> case E of
         {atom, _, A} -> A === atom_join([atom_to_list(N), ".value"]) orelse A === atom_join([atom_to_list(N), ".store"]);
@@ -875,7 +982,13 @@ uses_context(Es, N) ->
         _ -> false
     end, Es).
 
--spec accessor(atom(), context() | kv_store() | principal, [[element()]]) -> code().
+-spec accessor(atom(), context() | kv_store() | session() | principal, [[element()]]) -> code().
+accessor(session, #{app := App, type := Type}, _) ->
+    Data = [App === self ? "" : [atom(App), ":"], atom(Type), "()"],
+    Is = App === none ? "fun(V) -> V =:= #{} end" : ["fun(V) -> V is ", Data, " end"],
+    ["-compile({nowarn_unused_function, [{'session.value', 0}, {'session.update', 1}]}).\n-spec 'session.value'() -> #session{}.\n",
+        "'session.value'() -> kylix_session:seen(", Is, ", kylix_context:session()).\n",
+        [["-spec 'session.update'(", Data, ") -> ok | {error, kylix_session:session_error()}.\n'session.update'(Patch) -> kylix_session:change(", Is, ", Patch).\n"] || App !== none]];
 accessor(principal, _, _) ->
     ["-compile({nowarn_unused_function, [{'principal.value', 0}]}).\n-spec 'principal.value'() -> kylix_security:principal().\n'principal.value'() -> kylix_context:principal().\n"];
 accessor(Name, #{store := true, app := App, key := Key, value := Value}, Forms) ->
@@ -934,17 +1047,18 @@ kv_section(Shape, At) ->
             ["fun(", Head, ") when is_map(X) -> X; (_) -> none end"]
     end.
 
-%% The other modules have the types of the contexts and of the stores in their -spec, and kylix build looks for the files.
--spec told([[element()]], contexts(), #{atom() => kv_store()}) -> [[element()]].
-told(Forms, Own, Stores) ->
+%% The other modules have the types of the contexts, of the stores and of the session in their -spec, and kylix build looks for the files.
+-spec told([[element()]], contexts(), #{atom() => kv_store()}, OfSession :: [atom()], Record :: erlang:string()) -> [[element()]].
+told(Forms, Own, Stores, OfSession, Record) ->
     Public = lists:append([names(plain([G])) || F <- Forms, {export_type, _, G, _} <- [attribute(F)]]),
     OfStores = [N || C <- maps:values(Stores), {self, N} <- [C.key, C.value]],
-    Types = [T || T <- lists:usort([C.type || C <- maps:values(Own)] ++ OfStores), {T, 0} not in Public],
+    Types = [T || T <- lists:usort([C.type || C <- maps:values(Own)] ++ OfStores ++ OfSession), {T, 0} not in Public],
     Files = [["{", atom(N), ", ", io_lib:write_string(C.file), "}"] || N := C <- maps:iterator(Own, ordered)],
     About = [[[". -export_type([", lists:join(", ", [[atom(T), "/0"] || T <- Types]), "])"] || Types !== []],
         [[". -kylix_configfile([", lists:join(", ", Files), "])"] || Files !== []],
         [[". -kylix_kv([", lists:join(", ", [atom(N) || N <- lists:sort(maps:keys(Stores))]), "])"] || map_size(Stores) > 0]],
-    [case attribute(F) of {module, _, _, _} -> lists:droplast(F) ++ [{raw, About}, lists:last(F)]; _ -> F end || F <- Forms].
+    %% The record is a form, for the types to know it.
+    Forms.flatmap(F -> case attribute(F) of {module, _, _, _} -> [lists:droplast(F) ++ [{raw, About}, lists:last(F)] | parse_synth_form(Record, {1, 1})]; _ -> [F] end).
 
 -spec is_application([[element()]]) -> boolean().
 is_application(Forms) -> [1 || F <- Forms, {K, _, {group, _, Es, _}, _} <- [attribute(F)], K === behaviour orelse K === behavior, [{atom, _, application}] <- [strip(Es)]] !== [].
@@ -1089,9 +1203,14 @@ in_argument(Es, Cs) ->
 %% The atom would be taken for the value, or the value for the atom: who writes says which.
 -spec in_pattern([element()], contexts()) -> [element()].
 in_pattern(Es, Cs) ->
-    in_expression(Es, #{N => {pattern, kind_of_name(C)} || N := C <- Cs, C !== principal}).
+    in_expression(Es, #{N => {pattern, kind_of_name(C)} || N := C <- Cs, not is_only_read(C)}).
 
--spec kind_of_name(context() | kv_store() | {pattern | guard, context | store}) -> context | store.
+%% Its name alone is the atom: only what comes after the dot says that it is the value.
+-spec is_only_read(context() | kv_store() | session() | principal | {pattern | guard, context | store}) -> boolean().
+is_only_read(#{session := true, app := none}) -> true;
+is_only_read(C) -> C === principal.
+
+-spec kind_of_name(context() | kv_store() | session() | {pattern | guard, context | store}) -> context | store.
 kind_of_name({_, Kind}) -> Kind;
 kind_of_name(C) -> is_map_key(store, C) ? store : context.
 
@@ -1109,6 +1228,10 @@ in_expression([{'#', _} = H | T], _, Cs) ->
         [{'.', _} = D, K | T2] -> [H | Name] ++ [D, K | in_expression(T2, none, Cs)];
         _ -> [H | Name] ++ in_expression(T1, none, Cs)
     end;
+in_expression([{atom, _, kylix_session} = A, {':', _}, {atom, _, update}, {group, {'(', _}, _, _} = G | T], _, #{session := #{app := App}} = Cs) ->
+    At = place(A),
+    App === none andalso fail(At, "session: no module of this application says what a session keeps: write -session(user_session)", []),
+    [event_atom(atom_join(["session", ".update"]), At) | in_expression([G | T], none, Cs)];
 in_expression([{atom, _, N} = A | T], Before, Cs) when is_map_key(N, Cs) ->
     case is_quoted_atom(A) orelse is_name(Before, T, map_get(N, Cs)) of
         true -> [A | in_expression(T, A, Cs)];
@@ -1122,6 +1245,7 @@ in_expression([{atom, _, N} = A | T], Before, Cs) when is_map_key(N, Cs) ->
                 {pattern, _} -> fail(At, "~ts is the name of a context, that is not a pattern: for the atom, write '~ts'", [atom(N), atom_to_list(N)]);
                 {guard, _} -> fail(At, "the context ~ts cannot be read in a guard: put what it has in a variable before", [atom(N)]);
                 principal -> ".value";
+                #{session := true} = Session -> known_path(T, session_shape(Session), ~s"session"), ".value";
                 #{app := App, type := Type} -> known_path(T, {named, App, Type, []}, atom_to_list(N)), ".value"
             end,
             [event_atom(atom_join([atom_to_list(N), Suffix]), At), {group, token('(', At), [], token(')', At)} | in_expression(T, none, Cs)]
@@ -1149,10 +1273,10 @@ in_expression([], _, _) -> [].
 
 %% The after of a receive takes any expression.
 -spec in_guards([element()], head | guard | timeout, contexts()) -> [element()].
-in_guards(Es, As, Cs) -> in_expression(Es, As === timeout ? Cs : #{N => {guard, kind_of_name(C)} || N := C <- Cs, C !== principal}).
+in_guards(Es, As, Cs) -> in_expression(Es, As === timeout ? Cs : #{N => {guard, kind_of_name(C)} || N := C <- Cs, not is_only_read(C)}).
 
 %% config(X), config:f(), M:config(), fun config/1, #{config => 1}, X.config, ?config, X as config() and f(config := 1)
--spec is_name(element() | none, After :: [element()], context() | kv_store() | principal | {pattern | guard, context | store}) -> boolean().
+-spec is_name(element() | none, After :: [element()], context() | kv_store() | session() | principal | {pattern | guard, context | store}) -> boolean().
 is_name(Before, T, C) ->
     IsAfter = Before !== none andalso (element(1, Before) in ['.', '?', 'fun'] orelse element(1, Before) === atom andalso element(3, Before) in [is, as]),
     IsAfter orelse case {T, skip(T)} of
@@ -1163,7 +1287,7 @@ is_name(Before, T, C) ->
         {[{'/', _}, {integer, _, _} | _], _} -> true;
         {_, [{K, _} | _]} when K === '=>'; K === ':=' -> true;
         %% Alone, it is the atom.
-        _ -> C === principal
+        _ -> is_only_read(C)
     end.
 
 -spec in_fields([element()], contexts() | places()) -> [element()].
@@ -1233,8 +1357,17 @@ known_path([{'.', _}, {_, _, K} = E | T], Shape, Path) when is_atom(K) ->
     case Fields === none orelse lists:keyfind(K, 1, Fields) of
         true -> ok;
         {_, Next} -> known_path(T, Next, str([Path, ".", atom_to_list(K)]));
-        false -> fail(place(E), "the context ~ts has no ~ts: it has ~ts", [Path, atom(K), lists:join(", ", [atom(F) || {F, _} <- Fields, is_atom(F)])])
+        false when Path === ~s"session.data", Fields === [] ->
+            fail(place(E), "session: no module of this application says what a session keeps: write -session(user_session)", []);
+        false ->
+            Has = lists:join(", ", [atom(F) || {F, _} <- Fields, is_atom(F)]),
+            case hd(string:split(Path, ~s".")) of
+                ~s"session" -> fail(place(E), "session: ~ts has no ~ts: it has ~ts", [Path, atom(K), Has]);
+                _ -> fail(place(E), "the context ~ts has no ~ts: it has ~ts", [Path, atom(K), Has])
+            end
     end;
+%% config.server?.port
+known_path([{'?', _} | [{'.', _} | _] = T], Shape, Path) -> known_path(T, Shape, Path);
 known_path(_, _, _) -> ok.
 
 %% -------------------------------------------------------------------
@@ -2354,9 +2487,10 @@ types_of(Forms0, Dir, IsKs, M) ->
         public => lists:append([names(plain([G])) || F <- Forms, {export_type, _, G, _} <- [attribute(F)]]) ++ told_types(Forms), is_ks => IsKs, interface_hash => none},
     with_partial_types(M, Base, fun() -> Base#{specs := exported_specs(Forms, module_specs(Forms, M))} end).
 
-%% The ones of a -configfile and of a -kv are for the other modules, as told/3 writes.
+%% The ones of a -configfile, of a -kv and of a -session are for the other modules, as told/3 writes.
 -spec told_types([[element()]]) -> [{atom(), arity()}].
 told_types(Forms) ->
+    [{N, 0} || F <- Forms, {session, _, {group, _, Inside, _}, _} <- [attribute(F)], [{atom, _, N} | _] <- [strip(Inside)]] ++
     [{N, 0} || F <- Forms, {K, _, {group, _, Inside, _}, _} <- [attribute(F)], K === configfile orelse K === kv, [_ | Args] <- [commas(Inside, [])],
         A <- lists:sublist(Args, K === kv ? 2 : 1), {atom, _, N} <- [hd(strip(A) ++ [none])]].
 
@@ -3397,15 +3531,15 @@ parts_function({K, T}, F, Wrong) when K === list; K === nonempty ->
         F, "([], _) -> true;\n", F, "(V, _) -> {[], #{type => <<\"the end of a proper list\">>, value => V}}.\n"],
      [{type, T} || E !== true orelse not Exact]};
 parts_function({tuple, Ts}, F, Wrong) ->
-    Vars = [T === any ? "_" : str(["V", integer_to_list(I)]) || {I, T} <- lists:enumerate(Ts)],
-    {[F, "({", lists:join(", ", Vars), "}) ->\n    ", each_part([{integer_to_list(I), V, T} || {I, {V, T}} <- lists:enumerate(lists:zip(Vars, Ts))], "true"), ";\n", F, "(V) -> ", Wrong, ".\n"], [{type, T} || T <- Ts, T !== any]};
+    Vars = [is_anything(T) ? "_" : str(["V", integer_to_list(I)]) || {I, T} <- lists:enumerate(Ts)],
+    {[F, "({", lists:join(", ", Vars), "}) ->\n    ", each_part([{integer_to_list(I), V, T} || {I, {V, T}} <- lists:enumerate(lists:zip(Vars, Ts))], "true"), ";\n", F, "(V) -> ", Wrong, ".\n"], [{type, T} || T <- Ts, not is_anything(T)]};
 parts_function({record, _, N, _} = T, F, Wrong) ->
     case fields_of(T) of
         none -> {[F, "(V) when is_tuple(V) -> true;\n", F, "(V) -> ", Wrong, ".\n"], []};
         Fields ->
-            Vars = [S === any ? "_" : str(["V", integer_to_list(I)]) || {I, {_, S}} <- lists:enumerate(Fields)],
+            Vars = [is_anything(S) ? "_" : str(["V", integer_to_list(I)]) || {I, {_, S}} <- lists:enumerate(Fields)],
             {[F, "({", lists:join(", ", [atom(N) | Vars]), "}) ->\n    ", each_part([{atom(A), V, S} || {V, {A, S}} <- lists:zip(Vars, Fields)], "true"), ";\n", F, "(V) -> ", Wrong, ".\n"],
-             [{type, S} || {_, S} <- Fields, S !== any]}
+             [{type, S} || {_, S} <- Fields, not is_anything(S)]}
     end;
 parts_function({map, Ps} = T, F, Wrong) ->
     {Must, May, Others} = keys_of(Ps),
@@ -3433,7 +3567,7 @@ parts_function({map, Ps} = T, F, Wrong) ->
     end || Others !== [], Others !== [{may, any, any}]],
     {[[[F, "(V) when is_map(V), not is_map_key(", code_of(K), ", V) -> {[", code_of(K), "], #{type => ", described(S), ", missing => true}};\n"] || {K, S} <- Must],
         F, "(V) when is_map(V) ->\n    ", each_part(Each, End), ";\n", F, "(V) -> ", Wrong, ".\n", Loop],
-     [{type, S} || {_, S} <- Known, S !== any] ++ lists:append([[{type, K}, {type, S}] || Loop !== [], {_, K, S} <- Others])};
+     [{type, S} || {_, S} <- Known, not is_anything(S)] ++ lists:append([[{type, K}, {type, S}] || Loop !== [], {_, K, S} <- Others])};
 parts_function({union, Ts}, F, Wrong) ->
     Tests = [{T, test(T, {var, 0, 'V'}, any)} || T <- Ts],
     Sure = lists:foldr(fun either/2, false, [E || {_, {E, true, _}} <- Tests]),
@@ -3455,11 +3589,18 @@ parts_function(_, F, _) -> {[F, "(_) -> true.\n"], []}.
 %% case '~type T'(V1) of true -> the next ones; ... end
 -spec each_part([{Path :: code(), Value :: code() | {code(), code(), code()}, shape()}], End :: code()) -> code().
 each_part(Parts, End) ->
-    lists:foldr(fun({_, _, any}, Next) -> Next;
-        ({Path, V, T}, Next) ->
+    lists:foldr(fun({Path, V, T}, Next) ->
             Asked = case V of {Before, V1, After} -> [Before, function_name(type, T), "(", V1, ")", After]; _ -> [function_name(type, T), "(", V, ")"] end,
             ["case ", Asked, " of\n    true -> ", Next, ";\n    {P, W} -> {[", Path, " | P], W} end"]
-    end, End, Parts).
+    end, End, [P || {_, _, T} = P <- Parts, not is_anything(T)]).
+
+%% dynamic(), or a name for it: there is nothing to look at.
+-spec is_anything(shape()) -> boolean().
+is_anything(T) -> is_anything(T, 20).
+
+-spec is_anything(shape(), Left :: integer()) -> boolean().
+is_anything({named, _, _, _} = T, N) when N > 0 -> case meaning(T) of {Base, none} -> is_anything(Base, N - 1); _ -> false end;
+is_anything(T, _) -> T === any.
 
 %% -------------------------------------------------------------------
 %% X is T
@@ -8463,7 +8604,7 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
                     remote_return_type(M, F, Args, S);
                 _ -> any
             end,
-            {ArgsCode, S1} = group(G, S), after_it([Whole, ArgsCode], plain, NextT, T1, S1);
+            {ArgsCode, S1} = group(G, S), after_it([Whole, ArgsCode], sugar, NextT, T1, S1);
         [{'#', _} = H | T0] ->
             {Name, T1} = lists:splitwith(E -> not is_group(E, '{') andalso (is_space(E) orelse element(1, E) in ['?', atom, var, ':']), T0),
             case T1 of
@@ -10864,14 +11005,15 @@ facts_string(Text, File, _Options) ->
                 Functions = collect_function_facts(Trees, Exports, SpecTexts),
                 {Contexts, ContextErrors} = context_facts(Trees),
                 {Stores, StoreErrors} = store_facts(Trees),
-                Errors = Errors0 ++ SqlErrors ++ ContextErrors ++ StoreErrors ++ [error_fact(F.line, F.column, "KYLIX-SPEC-MISSING", str(io_lib:format("function ~ts/~w missing -spec", [atom(F.name), F.arity])))
+                {Sessions, SessionErrors} = session_facts(Trees),
+                Errors = Errors0 ++ SqlErrors ++ ContextErrors ++ StoreErrors ++ SessionErrors ++ [error_fact(F.line, F.column, "KYLIX-SPEC-MISSING", str(io_lib:format("function ~ts/~w missing -spec", [atom(F.name), F.arity])))
                     || Lang === ks, F <- Functions, F.spec_status === missing],
                 Completeness = case Errors of [] -> complete; _ -> partial end,
                 {ok, #{module => ModName, file => FileStr, language => Lang,
                     exports => Exports, export_types => ExportTypes,
                     includes => Includes, attributes => Attrs,
                     routes => Routes, types => Types, functions => Functions,
-                    sqls => SqlFacts, policies => Policies, protected => Protected, behaviours => Behaviours, contexts => Contexts, stores => Stores,
+                    sqls => SqlFacts, policies => Policies, protected => Protected, behaviours => Behaviours, contexts => Contexts, stores => Stores, sessions => Sessions,
                     errors => Errors, completeness => Completeness}};
             {error, {{L, C}, M, Why}} ->
                 {ok, #{module => none, file => FileStr, language => Lang,
@@ -10986,6 +11128,14 @@ context_facts(Forms) ->
 store_facts(Forms) ->
     Type = fun({M, N}) -> unicode_text(M in [self, basic] ? [atom(N), "()"] : [atom(M), ":", atom(N), "()"]) end,
     try {[maps:merge(#{name => N, key => Type(C.key), value => Type(C.value)}, fact_pos(C.at)) || N := C <- maps:iterator(own_stores(Forms), ordered)], []}
+    catch throw:{?MODULE, {L, C}, Code, Why} -> {[], [error_fact(L, C, Code, str(Why))]}
+    end.
+
+-spec session_facts([[element()]]) -> {[session_fact()], [error_fact()]}.
+session_facts(Forms) ->
+    try own_session(Forms) of
+        #{app := none} -> {[], []};
+        #{type := Type, at := At} -> {[maps:merge(#{type => Type}, fact_pos(At))], []}
     catch throw:{?MODULE, {L, C}, Code, Why} -> {[], [error_fact(L, C, Code, str(Why))]}
     end.
 

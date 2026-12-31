@@ -16,7 +16,7 @@
     authorize_policy/2,
     register_provider/3, unregister_provider/2, lookup_provider/2, list_providers/1,
     start_provider/3, stop_provider/1,
-    authenticate/3, authenticate_with_timeout/4,
+    authenticate/3, authenticate_with_timeout/4, identify_with_timeout/4,
     authorize/2, authorize_with_timeout/3,
     validate_config/1,
     audit_event/5, redact/1,
@@ -30,7 +30,7 @@
     sec_scalar/0, sec_val/0,
     subject/0, provenance/0, principal/0, credential/0,
     request_context/0, policy_spec/0, authorization_context/0,
-    authn_result/0, decision/0, authenticated_request/0,
+    authn_result/0, identified/0, decision/0, authenticated_request/0,
     provider_handle/0, provider_capabilities/0,
     security_config/0, audit_event/0
 ]).
@@ -166,6 +166,8 @@
 }.
 
 -type authn_result :: {ok, principal} | {error, authn_error}.
+%% With the session that the credential is of, for kylix_flash.
+-type identified :: {ok, principal, kylix_session:bound() | none} | {error, authn_error}.
 
 -type decision :: allow_decision
                 | {deny_tag, denial_reason}
@@ -573,16 +575,25 @@ stop_provider(_) ->
 %% ------------------------------------------------------------------
 
 -spec authenticate(provider_handle(), credential(), request_context()) -> authn_result().
-authenticate(#{'__type__' := 'kylix_security_provider', kind := authenticator, id := Id, module := Mod, state := State}, Cred, ReqCtx) ->
+authenticate(Handle, Cred, ReqCtx) -> without_session(identify(Handle, Cred, ReqCtx)).
+
+-spec without_session(identified()) -> authn_result().
+without_session({ok, Principal, _}) -> {ok, Principal};
+without_session({error, Why}) -> {error, Why}.
+
+-spec identify(provider_handle(), credential(), request_context()) -> identified().
+identify(#{'__type__' := 'kylix_security_provider', kind := authenticator, id := Id, module := Mod, state := State}, Cred, ReqCtx) ->
     try
         case Mod:authenticate(State, Cred, ReqCtx) of
+            {ok, Principal, Session} ->
+                is_verified_principal(Principal) ? {ok, Principal, Session} : {error, invalid_credentials};
             {ok, Principal} ->
                 case is_verified_principal(Principal) of
                     true ->
-                        {ok, Principal};
+                        {ok, Principal, none};
                     false ->
                         case principal_from_claims(Principal, #{provider => Id, source => atom_to_binary(Mod, utf8)}) of
-                            {ok, Verified} -> {ok, Verified};
+                            {ok, Verified} -> {ok, Verified, none};
                             {error, _} -> {error, invalid_credentials}
                         end
                 end;
@@ -594,15 +605,18 @@ authenticate(#{'__type__' := 'kylix_security_provider', kind := authenticator, i
     catch
         _:_ -> {error, unavailable}
     end;
-authenticate(_, _, _) ->
+identify(_, _, _) ->
     {error, unavailable}.
 
 -spec authenticate_with_timeout(provider_handle(), credential(), request_context(), pos_integer()) -> authn_result().
-authenticate_with_timeout(Handle, Cred, ReqCtx, TimeoutMs) when is_integer(TimeoutMs), TimeoutMs > 0 ->
+authenticate_with_timeout(Handle, Cred, ReqCtx, TimeoutMs) -> without_session(identify_with_timeout(Handle, Cred, ReqCtx, TimeoutMs)).
+
+-spec identify_with_timeout(provider_handle(), credential(), request_context(), pos_integer()) -> identified().
+identify_with_timeout(Handle, Cred, ReqCtx, TimeoutMs) when is_integer(TimeoutMs), TimeoutMs > 0 ->
     Parent = self(),
     Ref = make_ref(),
     {Pid, Mon} = spawn_monitor(fun() ->
-        Res = authenticate(Handle, Cred, ReqCtx),
+        Res = identify(Handle, Cred, ReqCtx),
         Parent ! {Ref, Res}
     end),
     receive

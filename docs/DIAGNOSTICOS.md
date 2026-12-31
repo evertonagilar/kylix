@@ -66,6 +66,7 @@ O compilador para no primeiro erro de tradução de um módulo. Os outros módul
 | `KYLIX-REF-UNDEFINED` | `resolve` | `error` | Chamada de uma função que não existe |
 | `KYLIX-ENUM-INVALID` | `parse` | `error` | `-enum` malformado |
 | `KYLIX-KV-INVALID` | `resolve` | `error` | `-kv` malformado, ou uma store onde ela não pode estar (`#253`) |
+| `KYLIX-SESSION-INVALID` | `resolve` | `error` | `-session` malformada, ou um campo que a sessão não tem (`#255`) |
 | `KYLIX-CONTEXT-INVALID` | `resolve` | `error` | `-configfile` malformado, ou um contexto onde ele não pode estar (`#251`, `#252`) |
 | `KYLIX-PROPERTY-INVALID` | `parse` | `error` | Propriedade de tipo ou registro malformada (`#185`) |
 | `KYLIX-ROUTE-INLINE` | `parse` | `error` | Sintaxe inline de rota removida; usar `-route` no topo (`#187`) |

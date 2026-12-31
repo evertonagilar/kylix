@@ -46,8 +46,13 @@ sections([Section | Rest], Id, Security, Options) ->
     Name = atom_to_binary(Section),
     case maps:get(Name, Security, #{}) of
         Given when is_map(Given) ->
-            case options(Given, <<Name/binary, ".">>, names(Id, Section)) of
-                {ok, More} -> sections(Rest, Id, Security, maps:merge(Options, More));
+            Store = Section === session ? kylix_session:names() : [],
+            case options(Given, <<Name/binary, ".">>, names(Id, Section) ++ Store) of
+                {ok, More} ->
+                    %% Where the sessions are: its timeout is not the one of the server of identity.
+                    Own = maps:without(Store, More),
+                    Kept = maps:with(Store, More),
+                    sections(Rest, Id, Security, maps:merge(Options, map_size(Kept) > 0 ? Own#{session_store => Kept} : Own));
                 {error, _} = Err -> Err
             end;
         _ -> {error, {invalid_option, Name}}
@@ -89,9 +94,11 @@ options(Given, Prefix, Names) ->
         [] -> {ok, #{map_get(K, Known) => value(map_get(K, Known), V) || K := V <- Given}}
     end.
 
-%% What comes from the environment, as "${SESSION_TIME:1800}", is a text.
+%% What comes from the environment, as "${SESSION_TIME:1800}", is a text. A time of a session may have its unit, as 30m.
 -spec value(atom(), kylix_security:sec_val()) -> kylix_security:sec_val().
+value(Name, V) when is_binary(V), Name === idle_timeout orelse Name === absolute_timeout ->
+    case kylix_duration:from_binary(V) of {ok, Seconds} -> Seconds; {error, _} -> V end;
 value(Name, V) when is_binary(V) ->
-    IsNumber = Name in [clock_skew, timeout, refresh, max_age, wait, introspection_cache, idle_timeout, absolute_timeout, kdf_iterations, kdf_workers, kdf_queue, password_min],
+    IsNumber = Name in [clock_skew, timeout, refresh, max_age, max_entries, wait, introspection_cache, kdf_iterations, kdf_workers, kdf_queue, password_min],
     IsNumber andalso re:run(V, "^[0-9]{1,12}$", [{capture, none}, dollar_endonly]) === match ? binary_to_integer(V) : V;
 value(_, V) -> V.

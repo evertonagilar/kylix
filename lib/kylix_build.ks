@@ -330,17 +330,18 @@ discover_sources(Root) ->
             Ks ++ Erl
     end.
 
-%% The providers of Kylix that the stores of -kv have (#253), for what they need. They are in the section kv of a file of
-%% -configfile; one that comes from the environment may be any of them.
+%% The providers of Kylix that the stores of -kv have (#253), and the sessions (#255), for what they need. They are in the section
+%% kv and in security.session of a file of -configfile; one that comes from the environment may be any of them.
 -spec store_providers([{module(), binary()}], file()) -> [module()].
 store_providers(Modules, ResDir) ->
-    case [1 || {_, Beam} <- Modules, {kylix_kv, _} <- attributes(Beam)] of
+    case [1 || {_, Beam} <- Modules, {kylix_configfile, _} <- attributes(Beam)] of
         [] -> [];
         _ ->
             Files = [filename:join(ResDir, R) || {_, Beam} <- Modules, {kylix_configfile, Rs} <- attributes(Beam), {_, R} <- Rs],
             %% JSON is YAML too.
-            Names = [Name || F <- Files, {ok, Text} <- [file:read_file(F)], {ok, #{"kv" := #{} = Kv}} <- [kylix_yaml:decode(Text)],
-                #{"provider" := Name} <- maps:values(Kv), is_binary(Name)],
+            Given = [G || F <- Files, {ok, Text} <- [file:read_file(F)], {ok, #{} = G} <- [kylix_yaml:decode(Text)]],
+            Sections = lists:append([maps:values(Kv) || #{"kv" := #{} = Kv} <- Given]) ++ [Session || #{"security" := #{"session" := Session}} <- Given],
+            Names = [Name || #{"provider" := Name} <- Sections, is_binary(Name)],
             [M || {Name, M} <- [{"sqlite", kylix_kv_sqlite}, {"redis", kylix_kv_redis}], lists:any(N -> N === Name orelse binary:match(N, "${") !== nomatch, Names)]
     end.
 

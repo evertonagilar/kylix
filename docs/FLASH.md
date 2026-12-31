@@ -329,9 +329,9 @@ users(Req) -> Req.render("admin/users.html", #{users => users()}).
 
 Os arquivos de `static` saem em `/static/`, com o tipo da extensão, `nosniff` e um `ETag`: o navegador pergunta a cada vez, e só recebe de novo o que mudou. Um caminho com `..` recebe 404. Se ao lado de `x.css` houver um `x.css.gz`, que não seja mais antigo, ele é o que sai para quem aceita gzip (`Accept-Encoding`), com o seu próprio `ETag`. O `kylix build` cria o `.gz` dos arquivos de texto de 1 KB ou mais, quando ficam menores; fora dele, crie com `gzip -k`. Nada é comprimido durante o pedido. As páginas nunca são comprimidas: elas têm dados da sessão, e o tamanho da resposta ajudaria a adivinhá-los (o ataque BREACH).
 
-## Sessão
+## Sessão em um cookie
 
-A sessão fica no navegador, em um cookie assinado com HMAC-SHA256, com data e validade.
+Esta sessão (`Req.session()`) fica no navegador, em um cookie assinado com HMAC-SHA256, com data e validade.
 
 - **Assinada, não cifrada.** O usuário consegue ler o conteúdo, mas não alterar. Não guarde segredos nela.
 - **Chave:** a opção `secret`, com 16 bytes ou mais. Uma lista permite trocar de chave: a primeira assina, e as outras ainda são aceitas.
@@ -341,7 +341,7 @@ A sessão fica no navegador, em um cookie assinado com HMAC-SHA256, com data e v
 
 `sign/3` e `unsign/4` assinam outros dados do mesmo jeito.
 
-Esta sessão guarda dados do programa, e não diz quem é a pessoa. O login, com contas próprias ou com um servidor de identidade, está em [SECURITY.md](SECURITY.md#login-pelo-navegador-202): com ele, `Req.principal()` é quem entrou, e as rotas `/auth/login`, `/auth/callback`, `/auth/session` e `/auth/logout` são do framework.
+Esta sessão guarda dados do programa, e não diz quem é a pessoa. O login, com contas próprias ou com um servidor de identidade, está em [SECURITY.md](SECURITY.md#login-pelo-navegador-202): com ele, `Req.principal()` é quem entrou, [`session`](SECURITY.md#sessões-255) guarda dados no servidor e pode ser encerrada, e as rotas `/auth/login`, `/auth/callback`, `/auth/session` e `/auth/logout` são do framework.
 
 ## WSGI
 

@@ -8,6 +8,7 @@
 %% docs/SECURITY.md has the options. One that is not known is an error, and so is one that the way of validation does not use.
 -module(kylix_oauth2).
 -behaviour(kylix_authenticator).
+-include("kylix_session.hrl").
 -export([init/1, close/1, capabilities/1, authenticate/3, verify_jwt/2, names/1]).
 -export([web/1, login_url/2, handle_callback/3, logout/2]).
 -export_type([options/0, state/0, claim/0]).
@@ -34,6 +35,7 @@
     idle_timeout => pos_integer(),
     absolute_timeout => pos_integer(),
     cookie_name => string(),
+    session_store => kylix_session:store(),
     algorithms => [string()],
     token_types => [string()],
     clock_skew => 0..300,
@@ -61,6 +63,7 @@
 -type browser() :: #{client := kylix_oidc:client(), sessions := kylix_session:sessions(), web := kylix_login:web()}.
 %% What a session has. until and renew_at are of its access token, in the seconds of the system.
 -type kept() :: #{tokens := kylix_oidc:tokens(), principal := kylix_security:principal(), until := number(), renew_at := number()}.
+-type identified() :: kylix_security:authn_result() | {ok, kylix_security:principal(), kylix_session:bound()}.
 -type config_error() :: {atom(), binary()}.
 
 -define(NAMES, [issuer, audience, token_validation, client_id, client_secret, algorithms, token_types, clock_skew, jwks_uri, jwks, hs256_secret,
@@ -69,7 +72,7 @@
 -define(SESSION_NAMES, [idle_timeout, absolute_timeout, cookie_name]).
 -define(ONLY_JWT, [algorithms, token_types, jwks_uri, jwks, hs256_secret, max_age, refresh]).
 -define(ONLY_INTROSPECTION, [introspection_uri, introspection_cache]).
--define(ONLY_BROWSER, [redirect_uri, post_logout_redirect_uri, scope, idle_timeout, absolute_timeout, cookie_name]).
+-define(ONLY_BROWSER, [redirect_uri, post_logout_redirect_uri, scope, idle_timeout, absolute_timeout, cookie_name, session_store]).
 -define(DEFAULTS, #{token_validation => jwt, clock_skew => 60, token_types => ["at+jwt", "jwt"], introspection_cache => 0,
     groups_claim => "groups", roles_claim => "roles", permissions_claim => "permissions", kind => user,
     scope => "openid profile", idle_timeout => 1800, absolute_timeout => 28800, cookie_name => "kylix_session"}).
@@ -108,7 +111,7 @@ names(authentication) -> ?NAMES;
 names(session) -> ?SESSION_NAMES.
 
 -spec known(#{atom() => kylix_security:sec_val()}) -> ok | {error, config_error()}.
-known(Given) -> case [K || K := _ <- Given, K not in ?NAMES, K not in ?SESSION_NAMES] of [] -> ok; [K | _] -> {error, {unknown_option, atom_to_binary(K)}} end.
+known(Given) -> case [K || K := _ <- Given, K not in ?NAMES, K not in ?SESSION_NAMES, K =/= session_store] of [] -> ok; [K | _] -> {error, {unknown_option, atom_to_binary(K)}} end.
 
 -spec used(#{atom() => kylix_security:sec_val()}, token_validation()) -> ok | {error, config_error()}.
 used(Given, How) ->
@@ -133,13 +136,15 @@ browser_used(Given) ->
 %% The process of the issuer was started, and ends if the rest does not.
 -spec with_browser(state()) -> {ok, state()} | {error, config_error()}.
 with_browser(#{options := #{browser_login := oidc} = Options, keys := {issuer, Issuer}} = State) ->
-    case kylix_oidc:started(Issuer, Options, Options.algorithms) of
-        {ok, Client} ->
-            {ok, Sessions} = kylix_session:start_link(maps:with([idle_timeout, absolute_timeout], Options)),
-            %% As a browser writes it: without the port that the scheme already has.
-            {match, [Origin]} = re:run(uri_string:normalize(Options.redirect_uri), "^https?://[^/]+", [{capture, first, binary}]),
-            {ok, State#{browser => #{client => Client, sessions => Sessions, web => #{login => redirect, cookie => Options.cookie_name, origin => Origin}}}};
-        {error, Why} -> ok = kylix_issuer:stop(Issuer), {error, Why}
+    maybe
+        {ok, Client} ?= kylix_oidc:started(Issuer, Options, Options.algorithms),
+        Limits = (maps:with([idle_timeout, absolute_timeout], Options))#{namespace => ~f"{{Options.issuer}}#{{Options.client_id}}"},
+        {ok, Sessions} ?= kylix_session:open(maps:get(session_store, Options, #{}), Limits),
+        %% As a browser writes it: without the port that the scheme already has.
+        {match, [Origin]} = re:run(uri_string:normalize(Options.redirect_uri), "^https?://[^/]+", [{capture, first, binary}]),
+        {ok, State#{browser => #{client => Client, sessions => Sessions, web => #{login => redirect, cookie => Options.cookie_name, origin => Origin}}}}
+    else
+        {error, Why} -> ok = kylix_issuer:stop(Issuer), {error, is_binary(Why) ? {invalid_session_store, Why} : Why}
     end;
 with_browser(State) -> {ok, State}.
 
@@ -155,6 +160,7 @@ checked(Options) ->
 -spec is_right(atom(), kylix_security:sec_val()) -> boolean().
 is_right(audience, V) -> is_text(V) orelse V !== [] andalso is_texts(V);
 is_right(token_validation, V) -> V in [jwt, introspection];
+is_right(session_store, V) -> is_map(V);
 is_right(browser_login, V) -> V === oidc;
 is_right(cookie_name, V) -> is_binary(V) andalso re:run(V, "^[A-Za-z0-9_-]{1,64}$", [{capture, none}, dollar_endonly]) === match;
 is_right(clock_skew, V) -> is_integer(V) andalso V >= 0 andalso V =< 300;
@@ -223,7 +229,7 @@ able(Issuer, #{token_validation := How}) ->
 
 -spec close(state()) -> ok.
 close(#{browser := #{sessions := Sessions}} = State) ->
-    ok = kylix_session:stop(Sessions),
+    ok = kylix_session:close(Sessions),
     close(maps:remove(browser, State));
 close(#{keys := {issuer, Issuer}}) -> kylix_issuer:stop(Issuer);
 close(_) -> ok.
@@ -237,7 +243,7 @@ capabilities(#{options := #{token_validation := How}} = State) ->
 %% A token
 %% ------------------------------------------------------------------
 
--spec authenticate(state(), kylix_security:credential(), kylix_security:request_context()) -> kylix_security:authn_result().
+-spec authenticate(state(), kylix_security:credential(), kylix_security:request_context()) -> identified().
 authenticate(_, #{kind := none}, _) -> {error, missing_credentials};
 authenticate(State, #{kind := bearer, token := Token}, _) when Token !== "" ->
     maybe
@@ -268,18 +274,22 @@ handle_callback(#{browser := #{client := Client, sessions := Sessions}, options 
     maybe
         {ok, Tokens, Next} ?= kylix_oidc:callback(Client, Query, Sealed),
         {ok, #{principal := Principal} = Kept} ?= kept(Tokens, State),
-        {ok, #{token := Token, expires_at := Until}} ?= kylix_session:create(Sessions, Kept),
-        {ok, #{token => Token, principal => Principal, expires_at => Until}, Next}
+        {ok, #{token := Token, session := #session{expires_at = Until}}} ?= created(Sessions, Kept),
+        {ok, #{token => Token, principal => Principal, expires_at => Until div 1000}, Next}
     else
-        {error, Why} when Why === invalid_callback; Why === denied -> {error, Why};
-        {error, Why} when Why === unavailable; Why === full -> {error, unavailable};
+        {error, Why} when Why === invalid_callback; Why === denied; Why === unavailable -> {error, Why};
         {error, Why} ->
             logger:warning("kylix_oauth2: the login by ~ts gave a token that is not for this application: ~w", [Options.issuer, Why]),
             {error, forbidden}
     end.
 
+%% The reason is of the store, that says it in the log.
+-spec created(kylix_session:sessions(), kept()) -> {ok, #{token := binary(), session := kylix_session:session()}} | {error, unavailable}.
+created(Sessions, #{principal := #{subject := Subject}} = Kept) ->
+    case kylix_session:create(Sessions, Subject, Kept) of {ok, Login} -> {ok, Login}; {error, _} -> {error, unavailable} end.
+
 %% Where to leave the server too: for the browser to go to, and for JavaScript, without a token in it.
--spec logout(state(), Token :: binary()) -> ok | {ok, Url :: binary(), WithoutHint :: binary()}.
+-spec logout(state(), Token :: binary()) -> ok | {ok, Url :: binary(), WithoutHint :: binary()} | {error, unavailable}.
 logout(#{browser := #{client := Client, sessions := Sessions}}, Token) ->
     case kylix_session:drop(Sessions, Token) of
         {ok, #{tokens := Tokens}} ->
@@ -288,7 +298,8 @@ logout(#{browser := #{client := Client, sessions := Sessions}}, Token) ->
                 {{ok, Url}, {ok, Plain}} -> {ok, Url, Plain};
                 _ -> ok
             end;
-        none -> ok
+        none -> ok;
+        {error, Why} -> {error, Why}
     end.
 
 %% It is renewed a little before the access token ends: nobody has rights for longer than the server gave.
@@ -304,12 +315,12 @@ kept(#{access := Access, sub := Sub} = Tokens, State) ->
         _ -> {error, invalid_credentials}
     end.
 
--spec of_session(binary(), state()) -> kylix_security:authn_result().
+-spec of_session(binary(), state()) -> identified().
 of_session(Token, #{browser := #{sessions := Sessions, client := Client}} = State) ->
     Now = erlang:system_time(second),
     case kylix_session:find(Sessions, Token) of
-        {ok, #{renew_at := At} = Kept, _} when Now < At -> still_good(Token, Kept, State);
-        {ok, #{until := Until} = Kept, Seen} ->
+        {ok, #{private := #{renew_at := At} = Kept, bound := Bound}} when Now < At -> still_good(Token, Kept, Bound, State);
+        {ok, #{private := #{until := Until} = Kept, bound := Bound} = Found} ->
             Renew = fun(#{tokens := Tokens}) ->
                 maybe
                     {ok, New} ?= kylix_oidc:refreshed(Client, Tokens),
@@ -319,22 +330,22 @@ of_session(Token, #{browser := #{sessions := Sessions, client := Client}} = Stat
                     _ -> {error, ended}
                 end
             end,
-            case kylix_session:renew(Sessions, Token, Seen, Renew) of
-                {ok, #{principal := Principal}} -> {ok, Principal};
-                {error, unavailable} when Now < Until -> still_good(Token, Kept, State);
+            case kylix_session:renew(Sessions, Token, Found, Renew) of
+                {ok, #{principal := Principal}} -> {ok, Principal, Bound};
+                {error, unavailable} when Now < Until -> still_good(Token, Kept, Bound, State);
                 {error, unavailable} -> {error, unavailable};
                 {error, not_found} -> {error, expired_credentials}
             end;
-        {error, expired} -> {error, expired_credentials};
+        {error, unavailable} -> {error, unavailable};
         {error, not_found} -> {error, invalid_credentials}
     end.
 
 %% With introspection the server is asked about each request, as with a token that comes in it.
--spec still_good(binary(), kept(), state()) -> kylix_security:authn_result().
-still_good(_, #{principal := Principal}, #{options := #{token_validation := jwt}}) -> {ok, Principal};
-still_good(Token, #{tokens := #{access := Access, sub := Sub}}, #{browser := #{sessions := Sessions}} = State) ->
+-spec still_good(binary(), kept(), kylix_session:bound(), state()) -> identified().
+still_good(_, #{principal := Principal}, Bound, #{options := #{token_validation := jwt}}) -> {ok, Principal, Bound};
+still_good(Token, #{tokens := #{access := Access, sub := Sub}}, Bound, #{browser := #{sessions := Sessions}} = State) ->
     case introspected(Access, State) of
-        {ok, #{"sub" := Sub} = Claims} -> principal(Claims, State);
+        {ok, #{"sub" := Sub} = Claims} -> case principal(Claims, State) of {ok, Principal} -> {ok, Principal, Bound}; {error, Why} -> {error, Why} end;
         {error, unavailable} -> {error, unavailable};
         _ ->
             _ = kylix_session:drop(Sessions, Token),

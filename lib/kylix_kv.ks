@@ -17,9 +17,11 @@
 -export([scan/1, scan/2, entries/1, rows/1, watch/1, unwatch/2, change_of/2, capabilities/1]).
 %% For kylix_config
 -export([open/3, close/1]).
+%% For kylix_session, that has a store of its own, out of the reach of the application
+-export([connected/1]).
 %% For the compiler
 -export([store/4]).
--export_type([store/2, version/0, kv_error/0, put_options/0, scan_options/0, page/2, change/2, config/0, store_config/0]).
+-export_type([store/2, version/0, kv_error/0, put_options/0, scan_options/0, page/2, change/2, config/0, store_config/0, opened/0]).
 
 %% Made by the compiler, of a -kv.
 -type store(K, V) :: #{
@@ -343,12 +345,14 @@ start(App, Name, Config) ->
     end.
 
 -spec started(module(), atom(), store_config()) -> {ok, opened()} | {error, string()}.
-started(App, Name, #{provider := Given} = Config) ->
+started(App, Name, Config) -> connected(maps:merge(#{namespace => ~f"{{App}}/{{Name}}"}, Config)).
+
+-spec connected(store_config()) -> {ok, opened()} | {error, string()}.
+connected(#{provider := Given, namespace := Namespace} = Config) ->
     maybe
         {ok, Provider} ?= provider(Given),
         Options = maps:without([provider, ttl, max_rows, namespace], Config),
         [] ?= lists:sort(maps:keys(Options)) -- Provider:options(),
-        Namespace = maps:get(namespace, Config, ~f"{{App}}/{{Name}}"),
         {ok, State} ?= Provider:open(Options#{namespace => Namespace}),
         {ok, #{provider => Provider, state => State, ttl => maps:get(ttl, Config, none), max_rows => maps:get(max_rows, Config, ?MAX_ROWS)}}
     else

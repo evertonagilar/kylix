@@ -7,10 +7,12 @@
 %% It is chosen in the configuration, and is never what is used when a server of identity does not answer. It is not an
 %% authorization server: there are no tokens for other programs.
 %%
-%% Three things together: the rows (kylix_local_store), the work of the passwords (kylix_password), and here the rules. Who
+%% Four things together: the rows (kylix_local_store), the work of the passwords (kylix_password), the sessions (kylix_session), and
+%% here the rules. Who
 %% manages the accounts gives the principal of the caller, and each change is made with its note, or is not made.
 -module(kylix_local_auth).
 -behaviour(kylix_authenticator).
+-include("kylix_session.hrl").
 
 -export([init/1, close/1, capabilities/1, authenticate/3, names/1, web/1, logout/2]).
 -export([bootstrap_admin/4, bootstrap_terminal/1, needs_bootstrap/1]).
@@ -23,6 +25,7 @@
 %% driver: sqlite, with the path of its file, or memory, that is for tests: the accounts end with the program.
 %% kdf_iterations: of PBKDF2-HMAC-SHA256. kdf_workers and kdf_queue: how many passwords are checked at a time, and how many wait.
 %% absolute_timeout and idle_timeout: seconds since the login, and since the last use.
+%% session_store: where the sessions are. If nothing is said, they are with the accounts.
 %% browser_login: the endpoints of kylix_login. The others are of it: login_page is the one of the application that has the form,
 %% and origin the address of the browser, when a proxy changes the header Host.
 -type options() :: #{
@@ -38,9 +41,10 @@
     browser_login => form | binary(),
     login_page => binary(),
     cookie_name => binary(),
-    origin => binary()
+    origin => binary(),
+    session_store => kylix_session:store()
 }.
--type accounts() :: #{store := kylix_local_store:store(), gate := kylix_password:gate(), attempts := ets:table(), settings := map()}.
+-type accounts() :: #{store := kylix_local_store:store(), gate := kylix_password:gate(), attempts := ets:table(), sessions := kylix_session:sessions(), settings := map()}.
 -type login() :: kylix_authenticator:login().
 -type user() :: kylix_identity_manager:user_record().
 -type caller() :: kylix_security:principal().
@@ -52,7 +56,6 @@
 %% NIST SP 800-63B: the size of a password that is the only factor.
 -define(DEFAULTS, #{issuer => "kylix:local", kdf_iterations => ?MIN_ITERATIONS, kdf_queue => 64, password_min => 15,
     absolute_timeout => 28800, idle_timeout => 1800, login_page => "/login", cookie_name => "kylix_session"}).
--define(MAX_SESSIONS, 20).
 %% In a window, how many wrong passwords: of an account from one address, of an account, and from one address. The first one is
 %% small. The second is not, for nobody to keep the owner of an account out of it.
 -define(WINDOW_MS, 60000).
@@ -78,14 +81,16 @@ init(Given) when is_map(Given) ->
         {ok, Place} ?= place(Given),
         {ok, Settings} ?= settings(Given, Place),
         {ok, Store} ?= stored(Place),
+        {ok, Sessions} ?= sessions(Settings, Place, Store),
         {ok, Gate} = kylix_password:start_link(#{workers => Settings.kdf_workers, queue => Settings.kdf_queue}),
-        {ok, #{store => Store, gate => Gate, settings => Settings,
+        {ok, #{store => Store, gate => Gate, sessions => Sessions, settings => Settings,
             attempts => ets:new(kylix_local_attempts, [public, {write_concurrency, true}])}}
     end.
 
 -spec close(accounts()) -> ok.
-close(#{store := Store, gate := Gate, attempts := Attempts}) ->
+close(#{store := Store, gate := Gate, sessions := Sessions, attempts := Attempts}) ->
     ok = kylix_password:stop(Gate),
+    ok = kylix_session:close(Sessions),
     ok = kylix_local_store:stop(Store),
     ets:delete(Attempts),
     ok.
@@ -108,7 +113,7 @@ settings(Given0, Place) ->
     Workers = max(1, erlang:system_info(schedulers_online) div 2),
     All = maps:merge(maps:merge(#{kdf_workers => Workers}, ?DEFAULTS), Given),
     Bad = [N || N := V <- maps:iterator(All, ordered), not is_valid(N, V, Place)],
-    case {[N || N := _ <- maps:iterator(Given, ordered), N not in names(authentication), N not in names(session)], Bad} of
+    case {[N || N := _ <- maps:iterator(Given, ordered), N not in names(authentication), N not in names(session), N =/= session_store], Bad} of
         {[Name | _], _} -> {error, {unknown_option, atom_to_binary(Name)}};
         {[], [Name | _]} -> {error, {invalid_option, atom_to_binary(Name)}};
         {[], []} when not is_map_key(browser_login, Given) ->
@@ -119,13 +124,14 @@ settings(Given0, Place) ->
         {[], []} -> {ok, All}
     end.
 
--spec is_valid(atom(), binary() | integer(), kylix_local_store:place()) -> boolean().
+-spec is_valid(atom(), binary() | integer() | map(), kylix_local_store:place()) -> boolean().
 is_valid(issuer, V, _) -> is_binary(V) andalso V =/= <<>>;
 is_valid(kdf_iterations, V, memory) -> is_integer(V) andalso V >= 1000 andalso V =< 10000000;
 is_valid(kdf_iterations, V, _) -> is_integer(V) andalso V >= ?MIN_ITERATIONS andalso V =< 10000000;
 is_valid(kdf_workers, V, _) -> is_integer(V) andalso V >= 1 andalso V =< 1024;
 is_valid(kdf_queue, V, _) -> is_integer(V) andalso V >= 0 andalso V =< 10000;
 is_valid(password_min, V, _) -> is_integer(V) andalso V >= 8 andalso V =< 128;
+is_valid(session_store, V, _) -> is_map(V);
 is_valid(browser_login, V, _) -> V === form;
 is_valid(login_page, V, _) -> is_binary(V) andalso re:run(V, "^/[A-Za-z0-9_-][A-Za-z0-9/_.-]*$", [{capture, none}, dollar_endonly]) === match;
 is_valid(cookie_name, V, _) -> is_binary(V) andalso re:run(V, "^[A-Za-z0-9_-]{1,64}$", [{capture, none}, dollar_endonly]) === match;
@@ -137,6 +143,23 @@ stored(Place) ->
     case kylix_local_store:start_link(Place) of
         {ok, Store} -> {ok, Store};
         {error, Why} -> {error, {Why, "storage"}}
+    end.
+
+%% After the accounts, that make the file only for its owner.
+-spec sessions(map(), kylix_local_store:place(), kylix_local_store:store()) -> {ok, kylix_session:sessions()} | {error, {atom(), binary()}}.
+sessions(#{issuer := Issuer} = Settings, Place, Store) ->
+    WithAccounts = case Place of
+        memory -> #{provider => "memory"};
+        %% Called by its name: it is how kylix build knows that this provider goes in the executable.
+        {file, Path} -> #{durable := true} = kylix_kv_sqlite:capabilities(), #{provider => "sqlite", url => ~f"sqlite://{{Path}}"}
+    end,
+    Given = maps:get(session_store, Settings, #{}),
+    Limits = (maps:with([idle_timeout, absolute_timeout], Settings))#{namespace => Issuer},
+    case kylix_session:open(is_map_key(provider, Given) ? Given : maps:merge(WithAccounts, Given), Limits) of
+        {ok, Sessions} -> {ok, Sessions};
+        {error, Why} ->
+            ok = kylix_local_store:stop(Store),
+            {error, {invalid_session_store, Why}}
     end.
 
 -spec capabilities(accounts()) -> kylix_security:provider_capabilities().
@@ -151,9 +174,9 @@ web(_) -> none.
 -spec logout(accounts(), Token :: binary()) -> ok | {error, unavailable}.
 logout(Accounts, Token) -> revoke_session(Accounts, Token).
 
--spec authenticate(accounts(), kylix_security:credential(), kylix_security:request_context()) -> kylix_security:authn_result().
+-spec authenticate(accounts(), kylix_security:credential(), kylix_security:request_context()) -> kylix_security:authn_result() | {ok, caller(), kylix_session:bound()}.
 authenticate(_, #{kind := none}, _) -> {error, missing_credentials};
-authenticate(Accounts, #{kind := session, token := Token}, _) when is_binary(Token), Token =/= <<>> -> verify_session(Accounts, Token);
+authenticate(Accounts, #{kind := session, token := Token}, _) when is_binary(Token), Token =/= <<>> -> identified(Accounts, Token);
 authenticate(Accounts, #{kind := basic, attributes := #{"username" := Name, "password" := Password}}, Context) when is_binary(Name), is_binary(Password) ->
     verify_login(Accounts, Name, Password, Context);
 authenticate(_, _, _) -> {error, unsupported_credential}.
@@ -212,7 +235,8 @@ bootstrap_terminal(#{settings := Settings} = Accounts) ->
 login(Accounts, Username, Password, Context) ->
     maybe
         {ok, Account} ?= checked(Accounts, Username, Password, Context),
-        {ok, Session} ?= new_session(Accounts, Account.id, "login"),
+        %% As it was before the password was checked: one that changed in the meantime ends this session too.
+        {ok, Session} ?= new_session(Accounts, Account, "login"),
         {ok, Session}
     else
         {error, not_found} -> {error, invalid_credentials};
@@ -354,79 +378,68 @@ forgiven(#{attempts := Table}, Keys) ->
     ok.
 
 %% ------------------------------------------------------------------
-%% Sessions. The token is given once, and only its SHA-256 is kept.
+%% Sessions. They are with kylix_session, and what there is of them in the accounts is a number, that grows when all of the sessions
+%% of an account end: with the change of the password, in the same transaction, and wherever the sessions are.
 %% ------------------------------------------------------------------
 
 -spec create_session(accounts(), Username :: binary()) -> {ok, login()} | {error, not_found | unavailable}.
 create_session(#{store := Store} = Accounts, Username) ->
     case kylix_local_store:read(Store, Conn -> kylix_local_store:find(Conn, Username)) of
-        {ok, {ok, #{id := Id}}} -> new_session(Accounts, Id, "session");
+        {ok, {ok, Account}} -> new_session(Accounts, Account, "session");
         {ok, error} -> {error, not_found};
         {error, _} = Err -> Err
     end.
 
--spec new_session(accounts(), Id :: binary(), Action :: binary()) -> {ok, login()} | {error, not_found | unavailable}.
-new_session(#{store := Store, settings := Settings} = Accounts, Id, Action) ->
-    Token = new_token(),
-    Now = now_s(),
-    Expires = Now + Settings.absolute_timeout,
-    Added = kylix_local_store:change(Store, Conn ->
-        case with_grants(Conn, Id) of
-            {ok, #{enabled := true} = Account, Grants} ->
-                kylix_local_store:add_session(Conn, #{token_hash => hash_of(Token), account_id => Id, created_at => Now, expires_at => Expires}),
-                kylix_local_store:purge(Conn, #{now => Now, idle_since => Now - Settings.idle_timeout}, {Id, ?MAX_SESSIONS}),
-                noted(Conn, Id, Action, Id, ""),
-                {Account, Grants};
-            _ -> {error, not_found}
-        end),
-    maybe
-        {ok, {Account, Grants}} ?= Added,
-        {ok, Principal} = principal(Accounts, Account, Grants),
-        {ok, #{token => Token, principal => Principal, expires_at => Expires}}
+-spec new_session(accounts(), kylix_local_store:account(), Action :: binary()) -> {ok, login()} | {error, not_found | unavailable}.
+new_session(#{store := Store, sessions := Sessions, settings := Settings} = Accounts, #{id := Id, sessions_from := From}, Action) ->
+    case kylix_session:create(Sessions, kylix_security:subject(Settings.issuer, Id), #{sessions_from => From}) of
+        {ok, #{token := Token, session := #session{expires_at = Until}}} ->
+            Noted = kylix_local_store:change(Store, Conn ->
+                case with_grants(Conn, Id) of
+                    {ok, #{enabled := true, sessions_from := From} = Account, Grants} -> noted(Conn, Id, Action, Id, ""), {Account, Grants};
+                    _ -> {error, not_found}
+                end),
+            maybe
+                {ok, {Account, Grants}} ?= Noted,
+                {ok, Principal} = principal(Accounts, Account, Grants),
+                {ok, #{token => Token, principal => Principal, expires_at => Until div 1000}}
+            else
+                {error, _} = Err -> _ = kylix_session:drop(Sessions, Token), Err
+            end;
+        {error, _} -> {error, unavailable}
     end.
 
-%% The groups and roles are the ones of now, and not the ones of the login.
 -spec verify_session(accounts(), Token :: binary()) -> kylix_security:authn_result().
-verify_session(#{store := Store, settings := Settings} = Accounts, Token) ->
-    Hash = hash_of(Token),
-    Now = now_s(),
-    Found = kylix_local_store:read(Store, Conn ->
-        case kylix_local_store:session(Conn, Hash, times(Settings, Now)) of
-            {ok, #{enabled := true, id := Id} = Account, #{seen_at := Seen}} ->
-                %% Not in every request: a minute, or less when a session ends soon.
-                Now - Seen < min(60, Settings.idle_timeout div 10) orelse kylix_local_store:touch(Conn, Hash, Now),
-                {found, Account, kylix_local_store:grants(Conn, Id)};
-            {error, expired} -> expired;
-            _ -> invalid
-        end),
-    case Found of
-        {ok, {found, Account, Grants}} -> principal(Accounts, Account, Grants);
-        {ok, expired} -> {error, expired_credentials};
-        {ok, invalid} -> {error, invalid_credentials};
-        {error, unavailable} -> {error, unavailable}
+verify_session(Accounts, Token) ->
+    case identified(Accounts, Token) of {ok, Principal, _} -> {ok, Principal}; {error, Why} -> {error, Why} end.
+
+%% The groups and roles are the ones of now, and not the ones of the login.
+-spec identified(accounts(), Token :: binary()) -> {ok, caller(), kylix_session:bound()} | {error, kylix_security:authn_error()}.
+identified(#{store := Store, sessions := Sessions} = Accounts, Token) ->
+    maybe
+        {ok, #{session := #session{subject = #{id := Id}}, private := #{sessions_from := From}, bound := Bound}} ?= kylix_session:find(Sessions, Token),
+        {ok, {ok, #{enabled := true, sessions_from := From} = Account, Grants}} ?= kylix_local_store:read(Store, Conn -> with_grants(Conn, Id)),
+        {ok, Principal} ?= principal(Accounts, Account, Grants),
+        {ok, Principal, Bound}
+    else
+        {error, unavailable} -> {error, unavailable};
+        _ -> {error, invalid_credentials}
     end.
 
 %% Another token for the same session, that ends when it would. The one before stops working.
 -spec rotate_session(accounts(), Token :: binary()) -> {ok, binary()} | {error, kylix_security:authn_error()}.
-rotate_session(#{store := Store, settings := Settings}, Token) ->
-    Old = hash_of(Token),
-    New = new_token(),
-    Now = now_s(),
-    Changed = kylix_local_store:change(Store, Conn ->
-        case kylix_local_store:session(Conn, Old, times(Settings, Now)) of
-            {ok, #{enabled := true, id := Id}, #{expires_at := Expires}} ->
-                kylix_local_store:drop_session(Conn, Old),
-                kylix_local_store:add_session(Conn, #{token_hash => hash_of(New), account_id => Id, created_at => Now, expires_at => Expires});
-            _ -> {error, invalid_credentials}
-        end),
-    case Changed of
-        {ok, _} -> {ok, New};
-        {error, Why} -> {error, Why}
+rotate_session(#{sessions := Sessions} = Accounts, Token) ->
+    maybe
+        {ok, _, _} ?= identified(Accounts, Token),
+        {ok, New} ?= kylix_session:rotate(Sessions, Token),
+        {ok, New}
+    else
+        {error, Why} -> {error, Why in [invalid_credentials, not_found] ? invalid_credentials : unavailable}
     end.
 
 -spec revoke_session(accounts(), Token :: binary()) -> ok | {error, unavailable}.
-revoke_session(#{store := Store}, Token) ->
-    as_ok(kylix_local_store:read(Store, Conn -> kylix_local_store:drop_session(Conn, hash_of(Token)))).
+revoke_session(#{sessions := Sessions}, Token) ->
+    case kylix_session:drop(Sessions, Token) of {error, Why} -> {error, Why}; _ -> ok end.
 
 -spec revoke_user_sessions(accounts(), caller(), Username :: binary()) -> ok | {error, fault()}.
 revoke_user_sessions(Accounts, Caller, Username) ->
@@ -679,9 +692,6 @@ paged({ok, All}, Name, Options) ->
     Items = lists:sublist(lists:nthtail(min(Offset, Total), Wanted), maps:get(limit, Options, 50)),
     {ok, #{items => Items, total => Total, has_more => Offset + length(Items) < Total}}.
 
--spec times(map(), integer()) -> #{now := integer(), idle_since := integer()}.
-times(Settings, Now) -> #{now => Now, idle_since => Now - Settings.idle_timeout}.
-
 %% Of an account, a group or a role: some text, without control characters.
 -spec is_name(kylix_security:sec_val()) -> boolean().
 is_name(Name) when is_binary(Name), Name =/= <<>>, byte_size(Name) =< ?MAX_NAME ->
@@ -690,12 +700,6 @@ is_name(Name) when is_binary(Name), Name =/= <<>>, byte_size(Name) =< ?MAX_NAME 
         _ -> false
     end;
 is_name(_) -> false.
-
--spec new_token() -> binary().
-new_token() -> kylix_jwt:encode64(crypto:strong_rand_bytes(32)).
-
--spec hash_of(binary()) -> binary().
-hash_of(Token) -> kylix_jwt:encode64(crypto:hash(sha256, Token)).
 
 -spec now_s() -> integer().
 now_s() -> erlang:system_time(second).

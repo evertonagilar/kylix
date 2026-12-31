@@ -10,7 +10,7 @@ O **Kylix Semantic Engine** expõe o conhecimento semântico do compilador — m
 |---|---|---|---|
 | 1 | #189 | `lib/kylix_semantic.ks` + `kylix_ks:facts/1,2` | Snapshot semântico, símbolos, tipos, rotas `-route`, grafo de referências e leitura pura de BEAM (`KSpc`/`abstract_code`/`exports`) |
 | 2 | #190 | `lib/kylix_diag.ks` + `lib/kylix_check.ks` | A compilação em memória do projeto, e os diagnósticos estruturados com códigos `KYLIX-*` estáveis, ranges 1-based, redaction de segredos, `fixes` com SHA-256, renderização humana e JSON |
-| 3 | #191 | `lib/kylix_semantic_provider.ks` | `-behaviour(kylix_query_provider)` sobre snapshots (`modules`, `functions`, `types`, `references`, `calls`, `dependencies`, `routes`, `policies`, `security`, `contexts`, `stores`, `sqls`, `tests`, `diagnostics`) |
+| 3 | #191 | `lib/kylix_semantic_provider.ks` | `-behaviour(kylix_query_provider)` sobre snapshots (`modules`, `functions`, `types`, `references`, `calls`, `dependencies`, `routes`, `policies`, `security`, `contexts`, `stores`, `sessions`, `sqls`, `tests`, `diagnostics`) |
 | 4 | #192 | `lib/kylix_semantic_cli.ks` | CLI `inspect`, `impact`, `explain`, `check`, `diff` e `query` com saída humana e `--format=json`, travessia reversa com detecção de ciclos |
 | 5 | #193 | `lib/kylix_semantic_mcp.ks` | Servidor MCP local (JSON-RPC 2.0 sobre stdio), somente leitura, allowlist fixa de tools e sem criação arbitrária de átomos |
 | 6 | #194 | `lib/kylix_effects.ks` | Análise conservadora monotônica de efeitos em 3 eixos (`effects`, `determinism`, `totality`) com fixpoint limitado sobre o grafo |

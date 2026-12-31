@@ -81,7 +81,7 @@ options() ->
     {invalid_option, "scope"} = Wrong(#{"scope" => "profile"}),
     {invalid_option, "browser_login"} = Wrong(#{"browser-login" => "saml"}),
     {invalid_option, "post_logout_redirect_uri"} = Wrong(#{"post-logout-redirect-uri" => "http://app.example.com/"}),
-    [{error, {_, _}} = kylix_auth:start(#{"authentication" => Good, "session" => S}) || S <- [#{"idle-timeout" => 0}, #{"idle-timeout" => "2s"}, #{"cookie-name" => "a b"}, #{"other" => 1}, "x"]],
+    [{error, {_, _}} = kylix_auth:start(#{"authentication" => Good, "session" => S}) || S <- [#{"idle-timeout" => 0}, #{"idle-timeout" => "2x"}, #{"cookie-name" => "a b"}, #{"other" => 1}, "x"]],
     {error, {option_not_used, _}} = kylix_auth:start(#{"authentication" => #{"provider" => "oauth2", "issuer" => Idp.url, "audience" => ?AUDIENCE}, "session" => #{"idle-timeout" => 5}}),
     ets:insert(Idp.table, {without, "token_endpoint"}),
     {missing_oidc, "token_endpoint"} = Wrong(#{}),

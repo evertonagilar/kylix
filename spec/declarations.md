@@ -76,6 +76,27 @@ price(Id) -> maybe {ok, P} ?= kylix_kv:get(products, Id), {ok, P.price} end.
 
 Evidência: `lib/kylix_ks.ks` (`own_stores/1`, `startup/3`), `lib/kylix_kv.ks`, `lib/kylix_kv_provider.ks`, [KV.md](../docs/KV.md), `test/kylix_kv_test.ks` e os casos `spec_kv*`.
 
+## SEM-SESSION-001 — a sessão de quem entrou (`-session`, `session`) (#255)
+`-session(tipo).` diz o que a aplicação guarda na sessão de quem entrou pelo navegador. `session` é o valor dela, um record do Kylix com o tipo em `data`.
+```erlang
+-module(shop).
+-export([theme/0, choose/1]).
+-type user_session :: #{theme => string}.
+-session(user_session).
+-spec theme() -> string().
+theme() -> session.data?.theme ?? "light".
+-spec choose(string()) -> ok | {error, kylix_session:session_error()}.
+choose(Theme) -> kylix_session:update(#{theme => Theme}).
+```
+- Só um módulo da aplicação declara, uma vez, e qualquer módulo usa. O tipo é do próprio módulo, sem argumentos: um mapa de chaves conhecidas, todas opcionais (`=>`). Ele passa a ser exportado.
+- O record é `#session{id, subject, created_at, expires_at, last_accessed, data}`. Um módulo que usa `session.campo` ou `#session{...}` o recebe do compilador; se já tem um record `session` seu e lê a sessão, é erro. Um campo que não existe é erro.
+- Com uma `-session` na aplicação, `session` em uma expressão é o valor. Em um pattern ou em uma guarda é erro, com as exceções de `SEM-CONTEXT-001`, e `'session'` é o átomo. Sem ela, `session` sozinho é o átomo, e só `session.campo` lê, sem nada em `data`.
+- `kylix_session:update(Mapa)` troca as chaves do mapa nos dados e mantém as outras. O argumento é do tipo declarado. Sem `-session`, é erro de compilação.
+- A sessão existe onde `principal` existe, se quem pediu entrou com uma sessão. Fora disso, ler, mudar e encerrar são o erro `{no_context, session}`.
+- Em `.erl` não há `session`.
+
+Evidência: `lib/kylix_ks.ks` (`own_session/1`, `session_record/4`, `accessor/3`), `lib/kylix_session.ks`, `lib/kylix_flash.ks` (`in_name_of/2`), `vm/kylix_bif.rs` (`bif_context`), [SECURITY.md](../docs/SECURITY.md#sessões-255), `test/kylix_session_test.ks` e os casos `spec_session*`.
+
 ## SEM-SQL-001 — declarações SQL nativas (`-sql`) (#236)
 A declaração `-sql nome :: <bloco>.` define SQL declarativo no cabeçalho do módulo com palavras-chave SQL estritamente contextuais (nunca reservadas globalmente):
 - `#{ SELECT ... }` (ou DML com `RETURNING`) gera o tipo de linha derivado `nome/0` (mapa fechado com campos conhecidos; colunas cujo tipo depende do SGBD usam `kylix_db:sql_value()`, sem `any()`/`term()`), a função descritora pura `nome/0` (`kylix_db:sql_query(nome(), Params)`) e o atributo `-kylix_sql(...)`.
