@@ -272,7 +272,7 @@ test-spec: vm build/erl/.ready ## Gramática EBNF e casos de conformidade da lin
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/erlc -o build/test test/kylix_spec_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval 'kylix_spec_test:run("$(KYLIX_ROOT)").'
-	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}]) || F <- ["../erl/kylix_ks.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl", "../../test/kylix_spec_test.erl"]], halt().'
+	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}, nowarn_types]) || F <- ["../erl/kylix_ks.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_request.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_response.erl", "../../test/kylix_spec_test.erl"]], halt().'
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval 'kylix_spec_test:run("$(KYLIX_ROOT)").'
 
 test-semantic: vm build/erl/.ready ## Semantic Engine (#189-#196)

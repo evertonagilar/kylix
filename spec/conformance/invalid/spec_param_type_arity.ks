@@ -1,0 +1,3 @@
+-module(spec_param_type_arity).
+-type box(T) :: {ok, T}.
+-type broken :: #{item := box}.

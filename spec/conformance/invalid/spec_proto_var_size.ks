@@ -1,0 +1,2 @@
+-module(spec_proto_var_size).
+-proto(bad, {x :: binary()}).

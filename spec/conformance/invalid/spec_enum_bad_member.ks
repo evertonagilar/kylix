@@ -1,0 +1,2 @@
+-module(spec_enum_bad_member).
+-enum bad { 123 }.

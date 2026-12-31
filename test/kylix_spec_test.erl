@@ -60,18 +60,18 @@ name_char(C) -> (C >= $a andalso C =< $z) orelse
 
 alternative(Tokens) ->
     {Refs, Rest} = sequence(Tokens),
-    alt_tail(Rest, Refs).
-alt_tail([$| | Tail], Refs) ->
+    alt_tail(Rest, [Refs]).
+alt_tail([$| | Tail], Acc) ->
     {More, Rest} = sequence(Tail),
-    alt_tail(Rest, Refs ++ More);
-alt_tail(Rest, Refs) -> {Refs, Rest}.
+    alt_tail(Rest, [More | Acc]);
+alt_tail(Rest, Acc) -> {lists:append(lists:reverse(Acc)), Rest}.
 sequence(Tokens) ->
     {Refs, Rest} = factor(Tokens),
-    seq_tail(Rest, Refs).
-seq_tail([$, | Tail], Refs) ->
+    seq_tail(Rest, [Refs]).
+seq_tail([$, | Tail], Acc) ->
     {More, Rest} = factor(Tail),
-    seq_tail(Rest, Refs ++ More);
-seq_tail(Rest, Refs) -> {Refs, Rest}.
+    seq_tail(Rest, [More | Acc]);
+seq_tail(Rest, Acc) -> {lists:append(lists:reverse(Acc)), Rest}.
 factor([{name, Name} | Rest]) -> {[Name], Rest};
 factor([{terminal, _} | Rest]) -> {[], Rest};
 factor([40 | Rest]) -> group(Rest, 41);
