@@ -139,6 +139,16 @@ verify({error, {Line, Col, Message}}, _, {error, Line, Fragment}) ->
 verify({ok, Code}, _, lower) ->
     true = is_binary(Code),
     true = byte_size(Code) > 0;
+verify({ok, Code}, Path, {mid_error, Line}) ->
+    Output = filename:join("spec-generated", filename:basename(Path, ".ks") ++ ".erl"),
+    ok = filelib:ensure_dir(Output),
+    ok = file:write_file(Output, Code),
+    case code:which(kylix_mid) of
+        non_existing -> ok;
+        _ ->
+            {error, _, [{_, Errors}]} = compile:file(Output, [binary, return_errors, return_warnings]),
+            true = lists:any(fun({{L, _}, kylix_mid, _}) -> L =:= Line; (_) -> false end, Errors)
+    end;
 verify({ok, Code}, Path, {run, Value}) ->
     Output = filename:join("spec-generated", filename:basename(Path, ".ks") ++ ".erl"),
     ok = filelib:ensure_dir(Output),
