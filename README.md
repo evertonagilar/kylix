@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/imagens/kylix-readme-lockup-dark.png">
-    <img src="docs/imagens/kylix-readme-lockup-light.png" width="245" alt="Kylix">
+    <img src="docs/imagens/kylix-readme-lockup-light.png" width="420" alt="Kylix">
   </picture>
 </p>
 
@@ -59,7 +59,9 @@ O SQL deixa de ser uma string montada na aplicação. Parâmetros são vinculado
 
 ### Uma linguagem de consulta para diferentes fontes
 
-O Kylix Query não se limita a bancos relacionais. A mesma sintaxe é utilizada sobre coleções, documentos, APIs e providers. Por exemplo, consulte manifestos Kubernetes em YAML:
+O Kylix Query oferece uma interface universal de consulta a dados, permitindo trabalhar com coleções, documentos, APIs e bancos de dados por meio de uma sintaxe declarativa única, independentemente da origem ou do formato dos dados.
+
+Por exemplo, consulte manifestos Kubernetes em YAML:
 
 ```erlang
 Summary = [
