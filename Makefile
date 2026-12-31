@@ -292,7 +292,7 @@ test-semantic: vm build/erl/.ready ## Semantic Engine (#189-#196)
 	@mkdir -p build/test/semantic
 	./build/otp/bin/kylix erl -o build/test/semantic lib/kylix_semantic.ks lib/kylix_diag.ks lib/kylix_semantic_provider.ks lib/kylix_semantic_cli.ks lib/kylix_semantic_mcp.ks lib/kylix_effects.ks lib/kylix_contracts.ks lib/kylix_mailbox.ks test/kylix_semantic_test.ks test/kylix_semantic_suite_test.ks
 	./build/otp/bin/erlc -o build/test/semantic build/test/semantic/kylix_semantic.erl build/test/semantic/kylix_diag.erl build/test/semantic/kylix_semantic_provider.erl build/test/semantic/kylix_semantic_cli.erl build/test/semantic/kylix_semantic_mcp.erl build/test/semantic/kylix_effects.erl build/test/semantic/kylix_contracts.erl build/test/semantic/kylix_mailbox.erl build/test/semantic/kylix_semantic_test.erl build/test/semantic/kylix_semantic_suite_test.erl
-	@cd build/test/semantic && KYLIX_TARGET=128MB timeout 100 ../../otp/bin/erl -noinput -eval 'kylix_semantic_test:run("$(KYLIX_ROOT)"), kylix_semantic_suite_test:run("$(KYLIX_ROOT)"), halt().'
+	@cd build/test/semantic && KYLIX_TARGET=128MB timeout 100 ../../otp/bin/erl -pa . -noinput -eval 'kylix_semantic_test:run("$(KYLIX_ROOT)"), kylix_semantic_suite_test:run("$(KYLIX_ROOT)"), halt().'
 
 # The web framework of lib/, with Cowboy in the versions that RabbitMQ 4.4.2 uses, and with Gun for the client of a WebSocket.
 # Again after a change in the compiler: what it generated before may be wrong.

@@ -132,6 +132,7 @@ extract_rows(Snap, routes) ->
           path => unicode:characters_to_binary(R.path),
           method => R.method,
           handler => iolist_to_binary([atom_to_binary(HM), <<":">>, atom_to_binary(HF), <<"/">>, integer_to_binary(HA)]),
+          policy => R.policy,
           resolution => R.resolution,
           file => unicode:characters_to_binary(R.span.file),
           line => R.span.line}

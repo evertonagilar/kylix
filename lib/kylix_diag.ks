@@ -210,20 +210,38 @@ classify_message(Msg) ->
                                     {"KYLIX-ROUTE-INLINE", parse, error,
                                      [manual_fix("Move the route declaration to -route({\"/path\", [method], handler}). in the module header")]};
                                 false ->
-                                    case has(Msg, "-route") of
-                                        true -> {"KYLIX-ROUTE-INVALID", resolve, error, []};
+                                    case has(Msg, "requires an explicit policy") of
+                                        true -> {"KYLIX-SEC-MISSING-POLICY", resolve, error,
+                                                 [manual_fix("Add an explicit policy => public | deny | <policy_name> to -route")]};
                                         false ->
-                                            case has(Msg, "E0401") of
-                                                true -> {"KYLIX-E0401", build, error, []};
+                                            case has(Msg, "unknown -policy") of
+                                                true -> {"KYLIX-SEC-UNKNOWN-POLICY", resolve, error, []};
                                                 false ->
-                                                    case has(Msg, "charlist") of
-                                                        true ->
-                                                            {"KYLIX-TYPE-STRING-BOUNDARY", type, error,
-                                                             [manual_fix("Convert UTF-8 string() with .to_charlist() when calling OTP APIs expecting charlist()")]};
+                                                    case has(Msg, "invalid principal_kind") of
+                                                        true -> {"KYLIX-SEC-INVALID-PRINCIPAL", resolve, error,
+                                                                 [manual_fix("Use a valid principal_kind: user, service, agent, or service_account")]};
                                                         false ->
-                                                            case has(Msg, "syntax error") of
-                                                                true -> {"KYLIX-PARSE-ERROR", parse, error, []};
-                                                                false -> {"KYLIX-DIAG-GENERAL", lint, error, []}
+                                                            case has(Msg, "-auth") orelse has(Msg, "-policy") of
+                                                                true -> {"KYLIX-SEC-INVALID-ATTR", parse, error, []};
+                                                                false ->
+                                                                    case has(Msg, "-route") of
+                                                                        true -> {"KYLIX-ROUTE-INVALID", resolve, error, []};
+                                                                        false ->
+                                                                            case has(Msg, "E0401") of
+                                                                                true -> {"KYLIX-E0401", build, error, []};
+                                                                                false ->
+                                                                                    case has(Msg, "charlist") of
+                                                                                        true ->
+                                                                                            {"KYLIX-TYPE-STRING-BOUNDARY", type, error,
+                                                                                             [manual_fix("Convert UTF-8 string() with .to_charlist() when calling OTP APIs expecting charlist()")]};
+                                                                                        false ->
+                                                                                            case has(Msg, "syntax error") of
+                                                                                                true -> {"KYLIX-PARSE-ERROR", parse, error, []};
+                                                                                                false -> {"KYLIX-DIAG-GENERAL", lint, error, []}
+                                                                                            end
+                                                                                    end
+                                                                            end
+                                                                    end
                                                             end
                                                     end
                                             end
@@ -269,7 +287,8 @@ redact_opt(S) -> redact_text(S).
 redact_text(Bin) ->
     R1 = re:replace(Bin, "([a-zA-Z][a-zA-Z0-9+.-]*://[^:/@\\s]+:)[^@\\s]+(@)", "\\1<redacted>\\2", [global, {return, binary}]),
     R2 = re:replace(R1, "(?i)(password|passwd|secret|token|api_key)\\s*[:=]\\s*[^\\s,;'\"]+", "\\1=<redacted>", [global, {return, binary}]),
-    R2.
+    R3 = re:replace(R2, "(?i)(Bearer\\s+)[^\\s,;'\"]+", "\\1<redacted>", [global, {return, binary}]),
+    R3.
 
 %% -------------------------------------------------------------------
 %% Filtering, rendering, and JSON serialization
