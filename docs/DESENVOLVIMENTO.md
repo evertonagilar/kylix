@@ -157,7 +157,7 @@ Com Docker, BuildKit, Compose v2 ou superior, Git e Make, execute na raiz do pro
 
 ```bash
 make docker-image
-docker run --rm evertonagilar/kylix:1.0.5
+docker run --rm evertonagilar/kylix:1.0.8
 
 # Compilar o ems-bus, iniciar o serviço e aguardar o healthcheck
 make docker-up

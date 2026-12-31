@@ -167,7 +167,7 @@ check_6_userinfo_401() ->
 check_7_options_cors() ->
     {Code, Headers, Body} = http_req(options, "/"),
     expect_code("[7/10] OPTIONS /", 200, Code, Body),
-    HasCors = lists:any(fun({K, _}) -> string:lowercase(K) =:= "access-control-allow-methods" end, Headers),
+    HasCors = lists:any(fun({K, _}) -> string:lowercase(K) =:= ~s"access-control-allow-methods" end, Headers),
     case HasCors of
         true -> io:put_chars("  [7/10] OPTIONS / -> HTTP 200 OK (CORS preflight)\n");
         false -> throw({fail, "[7/10] OPTIONS /", {header, "access-control-allow-methods"}, Headers})

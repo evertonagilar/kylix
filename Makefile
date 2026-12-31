@@ -219,7 +219,7 @@ test-fuzz: bootstrap vm ## Programas sorteados, contra o erlc oficial
 test-valid: bootstrap ## Os módulos do OTP passam no validador
 	@mkdir -p build/test
 	erlc -o build/test test/kylix_valid_test.erl
-	erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_valid_test:run([stdlib, kernel, compiler, ssl, public_key, crypto, inets, mnesia, sasl, asn1, xmerl, ssh, parsetools, tools, syntax_tools]).'
+	KYLIX_TARGET=256MB erl -pa build/stage2 -pa build/test -noshell -eval 'kylix_valid_test:run([stdlib, kernel, compiler, ssl, public_key, crypto, inets, mnesia, sasl, asn1, xmerl, ssh, parsetools, tools, syntax_tools]).'
 
 test-bifs: bootstrap vm ## As funções internas, contra o Erlang oficial
 	@mkdir -p build/test build/bif_test
@@ -733,7 +733,7 @@ test-aside: vm ## O que a VM faz fora do seu núcleo
 	@mkdir -p build/test
 	./build/otp/bin/erlc -o build/test test/kylix_aside_test.erl
 	@cd build/test && run() { timeout 100 $$1 -noinput -s kylix_aside_test run; } && \
-		run $(OTHER) && KYLIX_TARGET=256MB run $(KYLIX_ERL) && KYLIX_TARGET=8MB run $(KYLIX_ERL)
+		KYLIX_TARGET=256MB run $(OTHER) && KYLIX_TARGET=256MB run $(KYLIX_ERL) && KYLIX_TARGET=8MB run $(KYLIX_ERL)
 
 test-socket: vm ## socket
 	@mkdir -p build/test
