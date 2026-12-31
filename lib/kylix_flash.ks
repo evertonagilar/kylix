@@ -145,24 +145,33 @@ build_security(Attributes, ParsedOwn, Options) ->
             {ok, Ps} when is_list(Ps) -> NormSpec1#{permissions => [bytes(P) || P <- Ps]};
             _ -> NormSpec1
         end,
-        Acc#{Name => NormSpec}
+        Acc#{{M, Name} => NormSpec, Name => NormSpec}
     end, maps:get(policies, SecOpt, #{}), RawPolicies),
-    RoutePolicies = lists:foldl(fun({M, {Parts, _Ms, F, Pol}}, Acc) ->
+    RoutePolicies = lists:foldl(fun({M, {Parts, Ms, F, Pol}}, Acc) ->
         case Protected of
             true ->
                 case Pol of
                     none -> error({security_error, {missing_policy, {M, F}}});
-                    public -> Acc#{{{M, F}, Parts} => public};
-                    deny -> Acc#{{{M, F}, Parts} => deny};
+                    public ->
+                        lists:foldl(fun(Meth, A) -> A#{{{M, F}, Parts, Meth} => public} end, Acc, Ms);
+                    deny ->
+                        lists:foldl(fun(Meth, A) -> A#{{{M, F}, Parts, Meth} => deny} end, Acc, Ms);
                     Name ->
-                        maps:is_key(Name, Policies) orelse error({security_error, {unknown_policy, Name, {M, F}}}),
-                        Acc#{{{M, F}, Parts} => Name}
+                        (maps:is_key({M, Name}, Policies) orelse maps:is_key(Name, Policies)) orelse error({security_error, {unknown_policy, Name, {M, F}}}),
+                        lists:foldl(fun(Meth, A) -> A#{{{M, F}, Parts, Meth} => Name} end, Acc, Ms)
                 end;
             false ->
                 Acc
         end
     end, #{}, ParsedOwn),
     StaticPolicy = maps:get(static_policy, Options, maps:get(static_policy, SecOpt, deny)),
+    case Protected of
+        true ->
+            (StaticPolicy === public orelse StaticPolicy === deny orelse maps:is_key(StaticPolicy, Policies))
+                orelse error({security_error, {unknown_static_policy, StaticPolicy}});
+        false ->
+            ok
+    end,
     #{
         protected => Protected,
         default => deny,
@@ -212,15 +221,21 @@ application(App, Environ, StartResponse) ->
         {failed, Bad} -> {none, Req0, _ -> Bad}
     end,
     put(?MODULE, (get(?MODULE))#{endpoint => (case Function of {_, Name} -> Name; none -> none end)}),
-    {Req, Answer} = case App of
-        #{late := true} -> {Req1, answer(App, Req1, _ -> abort(503))};
+    {Req, Answer, Denied} = case App of
+        #{late := true} -> {Req1, answer(App, Req1, _ -> abort(503)), false};
         _ ->
             case enforce_security(App, Function, Req1) of
-                {allow, Req2} -> before(App.before ++ event(App, Function, before), App, Req2, Run);
-                {deny, DStatus, DHeaders, DBody} -> {Req1, {DStatus, DHeaders, DBody}}
+                {allow, Req2} ->
+                    {R2, A2} = before(App.before ++ event(App, Function, before), App, Req2, Run),
+                    {R2, A2, false};
+                {deny, DStatus, DHeaders, DBody} ->
+                    {Req1, {DStatus, DHeaders, DBody}, true}
             end
     end,
-    {Status, Headers, Body} = (event(App, Function, 'after') ++ App.'after').fold(Answer, (F, Complete) -> changed(F, Complete, App, Req)),
+    {Status, Headers, Body} = case Denied of
+        true -> Answer;
+        false -> (event(App, Function, 'after') ++ App.'after').fold(Answer, (F, Complete) -> changed(F, Complete, App, Req))
+    end,
     StartResponse(status(Status), Headers, undefined),
     %% The close of a socket is of one that was open.
     Body1 = case App.routes.any(fun({_, Ms, Of}) -> Of === Function andalso "SOCKET" in Ms end) ? [] : event(App, Function, close) of [F] -> closing(F, Body, App, Req); [] -> Body end,
@@ -239,7 +254,17 @@ enforce_security(#{security := #{protected := true} = Sec}, Function, Req) ->
         public -> {allow, CleanReq};
         deny -> {deny, 403, [{"content-type", "text/plain"}], <<"Forbidden">>};
         PolName ->
-            case maps:find(PolName, maps:get(policies, Sec, #{})) of
+            Policies = maps:get(policies, Sec, #{}),
+            PolLookup = case Function of
+                {M, _} ->
+                    case maps:find({M, PolName}, Policies) of
+                        {ok, _} = Hit -> Hit;
+                        error -> maps:find(PolName, Policies)
+                    end;
+                _ ->
+                    maps:find(PolName, Policies)
+            end,
+            case PolLookup of
                 error ->
                     {deny, 503, [{"content-type", "text/plain"}], <<"Security policy unavailable">>};
                 {ok, PolSpec} ->
@@ -252,12 +277,27 @@ enforce_security(_, _Function, Req) ->
 -spec resolve_request_policy(#{atom() => any_val()}, own() | none, request()) -> atom() | none.
 resolve_request_policy(#{static_policy := StaticPol}, none, #{matched_static := true}) ->
     StaticPol;
+resolve_request_policy(#{route_policies := RoutePolicies}, none, #{matched_methods_routes := Candidates}) ->
+    %% Unmatched method (e.g. OPTIONS / 405) on a matching path: if all matched
+    %% routes on this path are public, allow; otherwise fail-closed (deny).
+    AllPublic = Candidates !== [] andalso lists:all(fun({F, Ps, M}) ->
+        maps:get({F, Ps, M}, RoutePolicies, deny) === public
+    end, Candidates),
+    AllPublic ? public : deny;
 resolve_request_policy(_Sec, none, _Req) ->
     none;
-resolve_request_policy(#{route_policies := RoutePolicies}, Function, #{matched_parts := Parts}) ->
-    maps:get({Function, Parts}, RoutePolicies, deny);
+resolve_request_policy(#{route_policies := RoutePolicies}, Function, #{matched_parts := Parts, method := Method}) ->
+    case maps:find({Function, Parts, Method}, RoutePolicies) of
+        {ok, Pol} -> Pol;
+        error ->
+            %% HEAD falls back to GET route policy when GET answers HEAD
+            case Method of
+                <<"HEAD">> -> maps:get({Function, Parts, <<"GET">>}, RoutePolicies, deny);
+                _ -> deny
+            end
+    end;
 resolve_request_policy(#{route_policies := RoutePolicies}, Function, _Req) ->
-    case [Pol || {{F, _}, Pol} <- maps:to_list(RoutePolicies), F === Function] of
+    case [Pol || {{F, _, _}, Pol} <- maps:to_list(RoutePolicies), F === Function] of
         [Pol | _] -> Pol;
         [] -> deny
     end.
@@ -419,9 +459,10 @@ found(#{routes := Routes} = App, #{method := Method, path := Path} = Req) ->
             {none, Req, _ -> {400, "This address is of a WebSocket\n"}};
         [] when Found !== [] ->
             Ms = lists:append([M || {_, M, _, _} <- Found]),
+            Candidates = [{F, Ps, M} || {Ps, RouteMs, F, _} <- Found, M <- RouteMs],
             Allow = lists:usort(["OPTIONS" | Ms] ++ ["HEAD" || "GET" in Ms]),
             Hs = [{"Allow", iolist_to_binary(lists:join(", ", Allow))}],
-            {none, Req, _ -> (Method === "OPTIONS" ? {200, Hs, ""} : throw({?MODULE, not_allowed, Hs, 405}))};
+            {none, Req#{matched_methods_routes => Candidates}, _ -> (Method === "OPTIONS" ? {200, Hs, ""} : throw({?MODULE, not_allowed, Hs, 405}))};
         [] ->
             %% As in Flask, "/a" goes to "/a/" if only this one exists.
             case Path !== <<>> andalso [1 || {Ps, _, _} <- Routes, match(Ps, Parts ++ [<<>>], #{}) !== none, lists:last(Ps) === <<>>] of

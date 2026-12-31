@@ -339,10 +339,21 @@ related_to_map(R) ->
 
 -spec fix_to_map(fix_action()) -> #{binary() => json_val()}.
 fix_to_map(F) ->
+    RangeJson = case F.range of
+        none -> null;
+        R ->
+            S = R.start,
+            E = R.'end',
+            #{
+                <<"start">> => #{<<"line">> => S.line, <<"column">> => S.column},
+                <<"end">> => #{<<"line">> => E.line, <<"column">> => E.column}
+            }
+    end,
     #{
         <<"kind">> => atom_to_binary(F.kind),
         <<"message">> => F.message,
         <<"file">> => F.file,
+        <<"range">> => RangeJson,
         <<"replacement">> => opt_to_json(F.replacement),
         <<"content_hash">> => opt_to_json(F.content_hash)
     }.
