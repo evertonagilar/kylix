@@ -3525,7 +3525,7 @@ build_one_prop_forms(SelfTypeStr, #{kind := Kind, field_type := FT, has_getter :
     GForms = case HG of
         true ->
             ArgType = Kind === computed ? SelfTypeStr : FT,
-            GSpec = parse_synth_form(str(["-spec ", atom(GF), "(", ArgType, ") -> ", FT, "."]), At),
+            GSpec = parse_synth_form(str(["-spec ", atom(GF), "(", ArgType, ") -> ", FT, ".\n"]), At),
             GFun = rename_prop_clauses(GCs, GF, At),
             GSpec ++ [GFun];
         false -> []
@@ -3534,7 +3534,7 @@ build_one_prop_forms(SelfTypeStr, #{kind := Kind, field_type := FT, has_getter :
         true ->
             %% NewValue gets the declared FieldType statically (e.g. string() -> .trim() works!),
             %% while OldValue is any() (may be undefined on initialization).
-            SSpec = parse_synth_form(str(["-spec ", atom(SRF), "(any(), ", FT, ") -> any()."]), At),
+            SSpec = parse_synth_form(str(["-spec ", atom(SRF), "(any(), ", FT, ") -> any().\n"]), At),
             SFun = rename_prop_clauses(SCs, SRF, At),
             SSpec ++ [SFun];
         false -> []
