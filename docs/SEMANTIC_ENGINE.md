@@ -76,10 +76,27 @@ Mbox = kylix_mailbox:register({counter, loop, 1}, {union, [{lit, increment}, {tu
 {error, _} = kylix_mailbox:check_send(Mbox, {add, <<"10">>}, false).
 ```
 
+## Fluxo recomendado para agentes de IA
+
+Antes de alterar código em um projeto Kylix:
+
+1. **Validar estado atual:** `kylix semantic check [root] --format=json` (ou tool MCP `semantic_check`).
+2. **Avaliar impacto antes de editar:** `kylix semantic impact mod:fun/arity [root] --format=json` (identifica chamadores diretos, transitivos, ciclos e `unknown_count`).
+3. **Inspecionar contrato e evidências:** `kylix semantic inspect mod:fun/arity [root] --format=json` e `explain`.
+4. **Tratar `unknown` com cautela:** chamadas dinâmicas (`apply`, `Var:F`, `M:Var`) e BEAMs sem metadados nunca significam "sem impacto" ou "função pura".
+
+### Códigos de saída da CLI
+
+| Código | Significado |
+|---|---|
+| `0` | Comando executado com sucesso (inclusive `check` — inspecione `status` e `diagnostics` no JSON) |
+| `1` | Erro de projeto inválido, símbolo malformado ou símbolo não encontrado |
+| `2` | Uso/argumentos inválidos |
+
 ## Testes
 
 ```sh
 make test-semantic
 ```
 
-Executa `test/kylix_semantic_test.ks` e `test/kylix_semantic_suite_test.ks`, validando fixtures sintéticas e projetos reais (`knote`, `klink`).
+Executa `test/kylix_semantic_test.ks` e `test/kylix_semantic_suite_test.ks`, validando fixtures sintéticas e projetos reais (`knote`, `klink`, `kaptain`, `kcri`, `kcenter`).

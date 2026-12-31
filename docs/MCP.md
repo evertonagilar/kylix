@@ -32,6 +32,19 @@ O módulo [kylix_semantic_mcp.ks](../lib/kylix_semantic_mcp.ks) expõe o **Kylix
 | `semantic_references` | `symbol` | Referências `outgoing` e `incoming` |
 | `semantic_check` | `{}` | Validação estática sem gerar artefatos de build |
 
+## Configuração de cliente MCP (exemplo)
+
+```json
+{
+  "mcpServers": {
+    "kylix-semantic": {
+      "command": "kylix",
+      "args": ["semantic", "mcp", "/caminho/autorizado/do/projeto"]
+    }
+  }
+}
+```
+
 ## Exemplo de execução e interação
 
 ```sh
@@ -45,7 +58,14 @@ erl -noshell -s kylix_build main -extra semantic mcp /caminho/do/projeto
 
 Requisição:
 ```json
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"semantic_inspect","arguments":{"symbol":"knote_web:get_note/1"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"semantic_check","arguments":{}}}
 ```
+
+Resposta real (`knote`):
+```json
+{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"completeness\":\"partial\",\"diagnostic_count\":0,\"diagnostics\":[],\"function_count\":157,\"module_count\":7,\"route_count\":29,\"schema_version\":1,\"snapshot_id\":\"06d46c7014ce70f601f6687ab7cbc377833a4b5ba59a17473d22b912c42df736\",\"status\":\"ok\",\"unknown_count\":38}","type":"text"}],"isError":false,"structuredContent":{"completeness":"partial","diagnostic_count":0,"diagnostics":[],"function_count":157,"module_count":7,"route_count":29,"schema_version":1,"snapshot_id":"06d46c7014ce70f601f6687ab7cbc377833a4b5ba59a17473d22b912c42df736","status":"ok","unknown_count":38}}}
+```
+
+> **Nota para agentes:** `isError: false` em `semantic_check` significa que a inspeção foi concluída; verifique `structuredContent.status` (`"ok"` vs `"errors"`), `diagnostic_count` e `unknown_count` (quando > 0, `completeness` é `"partial"`).
 
 Testes de protocolo (roundtrip `initialize`, `tools/list`, `tools/call`, tool proibida, JSON inválido e método desconhecido) estão em [test/kylix_semantic_suite_test.ks](../test/kylix_semantic_suite_test.ks).
