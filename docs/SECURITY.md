@@ -43,6 +43,25 @@ Módulos web protegidos declaram segurança no cabeçalho usando a gramática no
 - **Validação em compilação (`lib/kylix_ks.ks`):** `-auth`, `-policy` e `-route` precisam estar no cabeçalho antes das funções; `-auth` aceita apenas `default => deny`; `-policy` rejeita nomes reservados (`public`, `deny`), chaves desconhecidas e valores fora do enum fechado `principal_kind` (`user | service | agent | service_account`); em módulos protegidos toda rota exige `policy` explícita e declarada.
 - **Execução fail-closed (`lib/kylix_flash.ks`):** antes de qualquer hook `-before`, `f.before`, upgrade WebSocket ou handler, o Flash remove `principal` forjado, autentica via `authenticator` configurado (com timeout), anexa o `principal` verificado (`Req.principal()`) e avalia a política. Credencial ausente/inválida/expirada retorna `401 Unauthorized` (`WWW-Authenticate: Bearer`), acesso negado retorna `403 Forbidden`, e indisponibilidade ou erro de provider/authorizer retorna `503 Service Unavailable`, sem executar `-before` nem o handler.
 
+## Auditoria (`#204`)
+
+O Semantic Engine lê as rotas e as políticas do fonte, sem executar o programa e sem consultar um provedor de identidade:
+
+```sh
+kylix semantic query routes policy=public --select=method,path,handler
+kylix semantic query policies "permissions~=clusters:delete" --select=id,routes
+kylix semantic query security without_policy=1
+kylix semantic impact policy:clusters:cluster_admin    # rotas, handlers e callback
+kylix semantic check                                   # rota sem política, política desconhecida
+```
+
+- Um callback de outro repositório aparece como `unresolved`: não está no projeto, mas pode existir.
+- Só o que está escrito no fonte é conhecido. Se um grupo não existe no provedor de identidade, a auditoria não tem como saber.
+- Ausência de erro não prova que a aplicação é segura.
+- Usuários, tokens, senhas e arquivos de ambiente não são lidos nem mostrados.
+
+As mesmas consultas, pela linguagem, estão em [SEMANTIC_ENGINE.md](SEMANTIC_ENGINE.md).
+
 ## Validação
 
 ```sh

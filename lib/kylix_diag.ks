@@ -6,15 +6,15 @@
 %%%-------------------------------------------------------------------
 -module(kylix_diag).
 -export([
-    new/1, from_semantic_diag/2, from_ks_error/2,
+    new/1, from_error/3, from_compiler/2, with_range/3,
     render_human/1, to_map/1, to_json/1,
     filter/2, catalog/0, redact_text/1,
-    content_hash/1, make_fix/4
+    content_hash/1, make_fix/4, apply_fix/2
 ]).
 -export_type([
     severity/0, phase/0, certainty/0, range/0,
     related_span/0, fix_kind/0, fix_action/0,
-    diagnostic/0, diag_filter/0, catalog_entry/0
+    diagnostic/0, diag_filter/0, catalog_entry/0, error_fact/0, extra/0
 ]).
 
 -define(SCHEMA_VERSION, 1).
@@ -66,8 +66,14 @@
     code := string(),
     phase := phase(),
     severity := severity(),
-    summary := string()
+    summary := string(),
+    help := string() | none
 }.
+%% The error of kylix_ks. The message may be a list of characters.
+-type error_fact() :: #{code := string(), line := pos_integer(), column := pos_integer(), message := unicode:chardata()}.
+-type extra() :: #{symbol => string() | none, expected => string() | none, actual => string() | none, certainty => certainty(),
+    related => [related_span()], fixes => [fix_action()], snapshot_id => string() | none, callee => mfa() | {atom(), arity()} | none}.
+-type reason() :: atom() | tuple() | unicode:chardata().
 -type json_val() :: binary() | integer() | boolean() | null | [json_val()] | #{binary() => json_val()}.
 
 %% -------------------------------------------------------------------
@@ -76,38 +82,50 @@
 
 -spec catalog() -> [catalog_entry()].
 catalog() ->
-    [
-        #{code => "KYLIX-SPEC-MISSING", phase => type, severity => error,
-          summary => "Function is missing a mandatory -spec annotation (#165)"},
-        #{code => "KYLIX-TYPE-FORBIDDEN", phase => type, severity => error,
-          summary => "Direct any() or term() is forbidden in .ks contracts (#165)"},
-        #{code => "KYLIX-TYPE-ARG", phase => type, severity => error,
-          summary => "Argument type does not match callee contract"},
-        #{code => "KYLIX-TYPE-STRING-BOUNDARY", phase => type, severity => error,
-          summary => "UTF-8 string() passed where OTP charlist() is required"},
-        #{code => "KYLIX-TYPE-RETURN", phase => type, severity => error,
-          summary => "Function return value does not match declared -spec"},
-        #{code => "KYLIX-ROUTE-INLINE", phase => parse, severity => error,
-          summary => "Inline route syntax removed; declare -route in module header (#187)"},
-        #{code => "KYLIX-ROUTE-INVALID", phase => resolve, severity => error,
-          summary => "Malformed or duplicate -route attribute or missing handler"},
-        #{code => "KYLIX-PARSE-ERROR", phase => parse, severity => error,
-          summary => "Syntax error while scanning or parsing source"},
-        #{code => "KYLIX-E0401", phase => build, severity => error,
-          summary => "Dynamic database URL or missing native driver dependency (#166)"},
-        #{code => "KYLIX-SQL-REMOVED-API", phase => resolve, severity => error,
-          summary => "Textual SQL API removed; use -sql, Kylix Query, kylix_db_migration or the typed admin API (#239)"},
-        #{code => "KYLIX-REF-UNKNOWN", phase => resolve, severity => warning,
-          summary => "Dynamic or unresolved reference cannot be verified statically"},
-        #{code => "KYLIX-EFFECT-MISMATCH", phase => effect, severity => error,
-          summary => "Declared effect does not cover observed or transitive effects (#194)"},
-        #{code => "KYLIX-CONTRACT-FALSE", phase => contract, severity => error,
-          summary => "Precondition or postcondition is provably false (#195)"},
-        #{code => "KYLIX-MAILBOX-MISMATCH", phase => mailbox, severity => error,
-          summary => "Message sent to typed pid does not match mailbox contract (#196)"},
-        #{code => "KYLIX-DIAG-GENERAL", phase => lint, severity => warning,
-          summary => "General compiler or semantic diagnostic"}
-    ].
+    [#{code => Code, phase => Phase, severity => Severity, summary => Summary, help => Help}
+     || {Code, Phase, Severity, Summary, Help} <- [
+        {"KYLIX-SPEC-MISSING", type, error, "Function is missing a mandatory -spec annotation (#165)", "Add a concrete -spec annotation (avoid direct any()/term())"},
+        {"KYLIX-TYPE-FORBIDDEN", type, error, "Direct any() or term() is forbidden in .ks contracts (#165)", "Replace direct any()/term() with a concrete type or polymorphic 'when T :: term()'"},
+        {"KYLIX-TYPE-UNKNOWN", type, error, "A type that is not declared, or with the wrong number of arguments", "Declare it with -type or -enum, or correct its name"},
+        {"KYLIX-TYPE-ARG", type, error, "Argument type does not match callee contract", "Validate or convert the value before the call"},
+        {"KYLIX-TYPE-STRING-BOUNDARY", type, error, "UTF-8 string() passed where OTP charlist() is required", "Convert UTF-8 string() with .to_charlist() when calling OTP APIs expecting charlist()"},
+        {"KYLIX-TYPE-RETURN", type, error, "Function return value does not match declared -spec", none},
+        {"KYLIX-TYPE-FIELD", type, error, "Value does not match the type of a record field", none},
+        {"KYLIX-TYPE-OPERATOR", type, error, "Operand does not have the type that an operator or construction expects", none},
+        {"KYLIX-TYPE-PATTERN", type, error, "Pattern that never matches the value", none},
+        {"KYLIX-TYPE-REFINED", refinement, error, "Value or predicate that does not agree with a refined type (where)", none},
+        {"KYLIX-TYPE-MISSING-CLAUSE", type, warning, "No clause for a value that the type allows", none},
+        {"KYLIX-REF-UNDEFINED", resolve, error, "Call of a function that does not exist", none},
+        {"KYLIX-ENUM-INVALID", parse, error, "Malformed -enum declaration", none},
+        {"KYLIX-PROPERTY-INVALID", parse, error, "Malformed or misused property of a type or record (#185)", none},
+        {"KYLIX-ROUTE-INLINE", parse, error, "Inline route syntax removed; declare -route in module header (#187)", "Move the route declaration to -route({\"/path\", [method], handler}). in the module header"},
+        {"KYLIX-ROUTE-INVALID", resolve, error, "Malformed or duplicate -route attribute or missing handler", none},
+        {"KYLIX-SEC-MISSING-POLICY", resolve, error, "Route without a policy in a protected module (#200)", "Add an explicit policy => public | deny | <policy_name> to -route"},
+        {"KYLIX-SEC-UNKNOWN-POLICY", resolve, error, "Route with a policy that the module does not declare (#200)", none},
+        {"KYLIX-SEC-INVALID-PRINCIPAL", resolve, error, "Unknown kind of principal in -policy (#200)", "Use a valid principal_kind: user, service, agent, or service_account"},
+        {"KYLIX-SEC-INVALID-ATTR", parse, error, "Malformed -auth or -policy attribute (#200)", none},
+        {"KYLIX-SQL-REMOVED-API", resolve, error, "Textual SQL API removed; use -sql, Kylix Query, kylix_db_migration or the typed admin API (#239)", "Declare the statement with -sql and call kylix_db:query/2,3 or kylix_db:exec/2,3"},
+        {"KYLIX-SQL-INVALID", parse, error, "Invalid -sql declaration", none},
+        {"KYLIX-SYNTAX", parse, error, "Construction of Kylix written in a way that has no meaning", none},
+        {"KYLIX-PARSE-ERROR", parse, error, "Syntax error while scanning or parsing source", none},
+        {"KYLIX-FILE", build, error, "A source or module that cannot be read", none},
+        {"KYLIX-INCLUDE", build, warning, "Include file that is not here: the types of the module were not checked", "Bring the dependencies of the project, or give the folder of the file"},
+        {"KYLIX-LINT", lint, error, "Error of the Erlang rules: variable, function or record that is not defined, and others", none},
+        {"KYLIX-LINT-WARNING", lint, warning, "Warning of the Erlang compiler", none},
+        {"KYLIX-PERF-LOOP", lint, warning, "Construction that goes through all of a value in each turn of a loop", none},
+        {"KYLIX-E0401", build, error, "Dynamic database URL or missing native driver dependency (#166)", none},
+        {"KYLIX-REF-UNKNOWN", resolve, warning, "Dynamic or unresolved reference cannot be verified statically", none},
+        {"KYLIX-EFFECT-MISMATCH", effect, error, "Declared effect does not cover observed or transitive effects (#194)", none},
+        {"KYLIX-CONTRACT-FALSE", contract, error, "Precondition or postcondition is provably false (#195)", none},
+        {"KYLIX-MAILBOX-MISMATCH", mailbox, error, "Message sent to typed pid does not match mailbox contract (#196)", none},
+        {"KYLIX-DIAG-GENERAL", lint, warning, "General compiler or semantic diagnostic", none}
+    ]].
+
+%% The entry of a code. One that is not in the catalog is a defect here.
+-spec entry(string()) -> catalog_entry().
+entry(Code) ->
+    [Entry] = [E || E <- catalog(), E.code === Code],
+    Entry.
 
 %% -------------------------------------------------------------------
 %% Constructors
@@ -129,7 +147,8 @@ catalog() ->
     certainty => certainty(),
     related => [related_span()],
     fixes => [fix_action()],
-    snapshot_id => string() | none
+    snapshot_id => string() | none,
+    callee => mfa() | {atom(), arity()} | none
 }) -> diagnostic().
 new(Spec) ->
     Line = Spec.line,
@@ -156,114 +175,66 @@ new(Spec) ->
         snapshot_id => maps:get(snapshot_id, Spec, none)
     }.
 
--spec from_semantic_diag(#{file := erlang:string(), line := pos_integer(), column := pos_integer(), message := erlang:string()}, string() | none) -> diagnostic().
-from_semantic_diag(D, SnapId) ->
-    Msg = unicode:characters_to_binary(D.message),
-    File = unicode:characters_to_binary(D.file),
-    {Code, Phase, Sev, Fixes} = classify_message(Msg),
-    new(#{
+%% From an error that has its code: of kylix_ks:translate/3, of the facts of a module or of describe/2.
+-spec from_error(error_fact(), File :: string() | erlang:string(), extra()) -> diagnostic().
+from_error(#{code := Code, line := Line, column := Col, message := Message}, File, Extra) ->
+    Entry = entry(Code),
+    new(maps:merge(Extra, #{
         code => Code,
-        severity => Sev,
-        phase => Phase,
-        message => Msg,
-        file => File,
-        line => D.line,
-        column => D.column,
-        certainty => inferred,
-        fixes => Fixes,
-        snapshot_id => SnapId
-    }).
-
--spec from_ks_error({pos_integer(), pos_integer(), erlang:string()}, string() | erlang:string()) -> diagnostic().
-from_ks_error({Line, Col, MsgChars}, File0) ->
-    Msg = unicode:characters_to_binary(MsgChars),
-    File = unicode:characters_to_binary(File0),
-    {Code, Phase, Sev, Fixes} = classify_message(Msg),
-    new(#{
-        code => Code,
-        severity => Sev,
-        phase => Phase,
-        message => Msg,
-        file => File,
+        severity => Entry.severity,
+        phase => Entry.phase,
+        message => unicode:characters_to_binary(Message),
+        file => unicode:characters_to_binary(File),
         line => Line,
         column => Col,
-        certainty => proven,
-        fixes => Fixes
-    }).
+        fixes => case Entry.help of none -> []; Help -> [manual_fix(Help)] end ++ maps:get(fixes, Extra, [])
+    })).
 
--spec classify_message(string()) -> {string(), phase(), severity(), [fix_action()]}.
-classify_message(Msg) ->
-    case has(Msg, "query_sql/3 was removed") orelse has(Msg, "exec_sql/3 was removed") of
-        true -> {"KYLIX-SQL-REMOVED-API", resolve, error,
-                 [manual_fix("Declare the statement with -sql and call kylix_db:query/2,3 or kylix_db:exec/2,3")]};
-        false -> classify_other(Msg)
+%% What the compiler returns, {Location, Module, Reason}, with the two types when it is about them. Is it an error there?
+-spec from_compiler({erl_anno:location() | none, module(), reason()}, error | warning) -> {error_fact(), extra()}.
+from_compiler({At, Module, Reason}, Level) ->
+    {Line, Col} = case At of {L, C} -> {L, C}; L when is_integer(L), L > 0 -> {L, 1}; _ -> {1, 1} end,
+    About = case {Module, Reason} of
+        {kylix_mid, _} -> kylix_mid:describe_error(Reason);
+        {epp, {include, _, _}} -> #{code => "KYLIX-INCLUDE"};
+        {epp, _} -> #{code => "KYLIX-PARSE-ERROR"};
+        {erl_parse, _} -> #{code => "KYLIX-PARSE-ERROR"};
+        {erl_scan, _} -> #{code => "KYLIX-PARSE-ERROR"};
+        _ -> #{code => Level === error ? "KYLIX-LINT" : "KYLIX-LINT-WARNING"}
+    end,
+    {#{code => About.code, line => Line, column => Col, message => lists:flatten(io_lib:format("~ts", [Module:format_error(Reason)]))},
+     #{certainty => proven,
+       expected => text_of(expected, About),
+       actual => text_of(actual, About),
+       callee => maps:get(function, About, none)}}.
+
+-spec text_of(expected | actual, #{atom() => T}) -> string() | none when T :: term().
+text_of(Key, About) ->
+    case About of #{Key := Text} -> unicode:characters_to_binary(Text); _ -> none end.
+
+%% Until where the diagnostic goes, by the text of its file: the word or the text that starts there. In a line without a
+%% known column it is all of the line.
+-spec with_range(diagnostic(), Source :: binary(), exact | line) -> diagnostic().
+with_range(D, Source, Precision) ->
+    Start = D.range.start,
+    Lines = binary:split(Source, "\n", [global]),
+    case Start.line =< length(Lines) of
+        false -> D;
+        true ->
+            Text = string:trim(lists:nth(Start.line, Lines), trailing),
+            {From, Length} = case Precision of
+                line -> Indent = string:length(Text) - string:length(string:trim(Text, leading)), {Indent + 1, string:length(Text) - Indent};
+                exact -> {Start.column, word_length(string:slice(Text, Start.column - 1))}
+            end,
+            D#{range => #{start => #{line => Start.line, column => From}, 'end' => #{line => Start.line, column => From + Length}}}
     end.
 
--spec classify_other(string()) -> {string(), phase(), severity(), [fix_action()]}.
-classify_other(Msg) ->
-    case true of
-        _ when Msg =:= <<>> ->
-            {"KYLIX-DIAG-GENERAL", lint, warning, []};
-        _ ->
-            case has(Msg, "missing -spec") orelse has(Msg, "must have a -spec") of
-                true ->
-                    {"KYLIX-SPEC-MISSING", type, error,
-                     [manual_fix("Add a concrete -spec annotation (avoid direct any()/term())")]};
-                false ->
-                    case has(Msg, "not allowed in .ks") of
-                        true ->
-                            {"KYLIX-TYPE-FORBIDDEN", type, error,
-                             [manual_fix("Replace direct any()/term() with a concrete type or polymorphic 'when T :: term()'")]};
-                        false ->
-                            case has(Msg, "inline route syntax") of
-                                true ->
-                                    {"KYLIX-ROUTE-INLINE", parse, error,
-                                     [manual_fix("Move the route declaration to -route({\"/path\", [method], handler}). in the module header")]};
-                                false ->
-                                    case has(Msg, "requires an explicit policy") of
-                                        true -> {"KYLIX-SEC-MISSING-POLICY", resolve, error,
-                                                 [manual_fix("Add an explicit policy => public | deny | <policy_name> to -route")]};
-                                        false ->
-                                            case has(Msg, "unknown -policy") of
-                                                true -> {"KYLIX-SEC-UNKNOWN-POLICY", resolve, error, []};
-                                                false ->
-                                                    case has(Msg, "invalid principal_kind") of
-                                                        true -> {"KYLIX-SEC-INVALID-PRINCIPAL", resolve, error,
-                                                                 [manual_fix("Use a valid principal_kind: user, service, agent, or service_account")]};
-                                                        false ->
-                                                            case has(Msg, "-auth") orelse has(Msg, "-policy") of
-                                                                true -> {"KYLIX-SEC-INVALID-ATTR", parse, error, []};
-                                                                false ->
-                                                                    case has(Msg, "-route") of
-                                                                        true -> {"KYLIX-ROUTE-INVALID", resolve, error, []};
-                                                                        false ->
-                                                                            case has(Msg, "E0401") of
-                                                                                true -> {"KYLIX-E0401", build, error, []};
-                                                                                false ->
-                                                                                    case has(Msg, "charlist") of
-                                                                                        true ->
-                                                                                            {"KYLIX-TYPE-STRING-BOUNDARY", type, error,
-                                                                                             [manual_fix("Convert UTF-8 string() with .to_charlist() when calling OTP APIs expecting charlist()")]};
-                                                                                        false ->
-                                                                                            case has(Msg, "syntax error") of
-                                                                                                true -> {"KYLIX-PARSE-ERROR", parse, error, []};
-                                                                                                false -> {"KYLIX-DIAG-GENERAL", lint, error, []}
-                                                                                            end
-                                                                                    end
-                                                                            end
-                                                                    end
-                                                            end
-                                                    end
-                                            end
-                                    end
-                            end
-                    end
-            end
+-spec word_length(string()) -> non_neg_integer().
+word_length(Text) ->
+    case re:run(Text, "^(?:\"(?:[^\"\\\\]|\\\\.)*\"|[\\w@]+|\\S)", [unicode, {capture, first, binary}]) of
+        {match, [Word]} -> string:length(Word);
+        nomatch -> 0
     end.
-
--spec has(string(), string()) -> boolean().
-has(Haystack, Needle) ->
-    binary:match(Haystack, Needle) =/= nomatch.
 
 -spec manual_fix(string()) -> fix_action().
 manual_fix(Msg) ->
@@ -279,6 +250,39 @@ make_fix(Kind, Msg, File, Opts) ->
         replacement => redact_text(Opts.replacement),
         content_hash => content_hash(Opts.content)
     }.
+
+%% The text with the change made. Nothing is written: who asks decides that. A text that is not the one that the fix saw, or
+%% a range that it does not have, is refused.
+-spec apply_fix(fix_action(), binary()) -> {ok, binary()} | {error, manual | stale | bad_range}.
+apply_fix(#{range := Range, replacement := New, content_hash := Hash}, Content) when is_map(Range), is_binary(New), is_binary(Hash) ->
+    case content_hash(Content) === Hash of
+        false -> {error, stale};
+        true ->
+            maybe
+                {ok, From} ?= offset(Content, Range.start),
+                {ok, To} ?= offset(Content, Range.'end'),
+                true ?= From =< To,
+                {ok, <<(binary:part(Content, 0, From))/binary, New/binary, (binary:part(Content, To, byte_size(Content) - To))/binary>>}
+            else
+                _ -> {error, bad_range}
+            end
+    end;
+apply_fix(_, _) -> {error, manual}.
+
+%% The byte where a position is. The columns count characters, as the ones of the compiler.
+-spec offset(binary(), pos()) -> {ok, non_neg_integer()} | error.
+offset(Content, #{line := Line, column := Col}) ->
+    Lines = binary:split(Content, "\n", [global]),
+    case Line =< length(Lines) of
+        false -> error;
+        true ->
+            {Before, [Text | _]} = lists:split(Line - 1, Lines),
+            case unicode:characters_to_list(Text) of
+                Chars when is_list(Chars), Col - 1 =< length(Chars) ->
+                    {ok, lists:sum([byte_size(B) + 1 || B <- Before]) + byte_size(unicode:characters_to_binary(lists:sublist(Chars, Col - 1)))};
+                _ -> error
+            end
+    end.
 
 -spec content_hash(binary()) -> string().
 content_hash(Bin) ->

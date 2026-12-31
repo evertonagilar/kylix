@@ -27,7 +27,7 @@
 %%% too, and each line stays in its place. See docs/ARQUITETURA.md, 4.4.
 %%%-------------------------------------------------------------------
 -module(kylix_ks).
--export([file/1, file/2, string/2, string/3, facts/1, facts/2, facts_string/2, facts_string/3, is_made/1, parse_expr/1, parse_expr/2, infix_info/1, infix_operators/0]).
+-export([file/1, file/2, string/2, string/3, translate/3, facts/1, facts/2, facts_string/2, facts_string/3, is_made/1, parse_expr/1, parse_expr/2, infix_info/1, infix_operators/0]).
 -export_type([checks/0, ks_expr/0, module_facts/0]).
 
 -define(MADE, "%% Made by kylix erl. Change the .ks instead.").
@@ -86,7 +86,8 @@
     origin := authored | generated, line := pos_integer(), column := pos_integer(),
     spec_status := declared | missing, spec_params := [erlang:string()], spec_returns := erlang:string(),
     calls := [call_fact()]}.
--type error_fact() :: #{line := pos_integer(), column := pos_integer(), message := erlang:string()}.
+%% The code is stable, and is of the catalog of kylix_diag.
+-type error_fact() :: #{line := pos_integer(), column := pos_integer(), code := binary(), message := erlang:string()}.
 -type sql_fact() :: #{
     name := atom(),
     kind := sql_kind(),
@@ -100,11 +101,14 @@
     line := pos_integer(),
     column := pos_integer()
 }.
+%% What a -policy asks for. A callback of this module has no module here.
+-type policy_fact() :: #{name := atom(), authenticated := boolean(), principals := [atom()], roles := [binary()], permissions := [binary()],
+    authorizer := atom(), authorize := none | atom() | {module(), atom()}, line := pos_integer(), column := pos_integer()}.
 -type module_facts() :: #{module := atom() | none, file := erlang:string(), language := ks | erl,
     exports := all | [{atom(), arity()}], export_types := [{atom(), arity()}],
     includes := [erlang:string()], attributes := [{atom(), pos_map()}],
     routes := [route_fact()], types := [type_fact()], functions := [func_fact()],
-    sqls => [sql_fact()],
+    sqls => [sql_fact()], policies => [policy_fact()], protected => boolean(), behaviours => [atom()],
     errors := [error_fact()], completeness := complete | partial}.
 
 -spec file(file:filename()) -> result().
@@ -126,10 +130,18 @@ string(Text, File) -> string(Text, File, #{}).
 
 -spec string(unicode:chardata(), unicode:chardata(), #{checks => checks()}) -> result().
 string(Text, File, Options) ->
+    case translate(Text, File, Options) of
+        {error, #{line := L, column := C, message := Why}} -> {error, {L, C, Why}};
+        Made -> Made
+    end.
+
+%% As string/3, and the error has its code too.
+-spec translate(unicode:chardata(), unicode:chardata(), #{checks => checks()}) -> {ok, binary()} | {error, error_fact()}.
+translate(Text, File, Options) ->
     forget(),
     try translated(Text, File, Options) after forget() end.
 
--spec translated(unicode:chardata(), unicode:chardata(), #{checks => checks()}) -> result().
+-spec translated(unicode:chardata(), unicode:chardata(), #{checks => checks()}) -> {ok, binary()} | {error, error_fact()}.
 translated(Text, File, Options) ->
     case scan(sql_preprocess(grammar(Text))) of
         {ok, Tokens} ->
@@ -178,10 +190,13 @@ translated(Text, File, Options) ->
                 Code = [case attribute(F) of {module, _, _, _} -> [Before, After] = string:split(C, ".", trailing), [Before, About, ".", After]; _ -> C end || {F, C} <- lists:zip(Last, Code0)],
                 First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, str(File)]),
                 {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
-            catch throw:{?MODULE, {L, C}, Why} -> {error, {L, C, str(Why)}}
+            catch throw:{?MODULE, {L, C}, ErrorCode, Why} -> {error, error_fact(L, C, ErrorCode, str(Why))}
             end;
-        {error, {{L, C}, M, Why}} -> {error, {L, C, str(M:format_error(Why))}}
+        {error, {{L, C}, M, Why}} -> {error, error_fact(L, C, "KYLIX-PARSE-ERROR", str(M:format_error(Why)))}
     end.
+
+-spec error_fact(pos_integer(), pos_integer(), binary(), erlang:string()) -> error_fact().
+error_fact(L, C, Code, Message) -> #{line => L, column => C, code => Code, message => Message}.
 
 -spec str(unicode:chardata()) -> erlang:string().
 str(X) -> unicode:characters_to_list(X).
@@ -195,7 +210,33 @@ is_made(File) ->
     case file:read_file(File) of {ok, B} -> string:prefix(B, ?MADE) !== nomatch; _ -> false end.
 
 -spec fail(place(), io:format(), [ks_val()]) -> no_return().
-fail(At, Format, Args) -> throw({?MODULE, At, io_lib:format(Format, Args)}).
+fail(At, Format, Args) -> throw({?MODULE, At, error_code(Format), io_lib:format(Format, Args)}).
+
+%% The code of an error is of its format, that only this file writes: a name of the program cannot change it.
+%% The first text that the format has decides.
+-spec error_code(io:format()) -> binary().
+error_code(Format) ->
+    Text = unicode:characters_to_binary(Format),
+    [Code | _] = [C || {C, Words} <- families(), lists:any(W -> binary:match(Text, W) !== nomatch, Words)] ++ ["KYLIX-SYNTAX"],
+    Code.
+
+-spec families() -> [{Code :: binary(), [binary()]}].
+families() ->
+    [{"KYLIX-SQL-REMOVED-API", ["_sql/3 was removed"]},
+     {"KYLIX-SPEC-MISSING", ["must have a -spec"]},
+     {"KYLIX-TYPE-FORBIDDEN", ["() is not allowed in .ks", "strict_types was removed"]},
+     {"KYLIX-TYPE-STRING-BOUNDARY", ["expects a charlist()"]},
+     {"KYLIX-ROUTE-INLINE", ["inline route syntax"]},
+     {"KYLIX-SEC-MISSING-POLICY", ["requires an explicit policy"]},
+     {"KYLIX-SEC-UNKNOWN-POLICY", ["references unknown -policy"]},
+     {"KYLIX-SEC-INVALID-PRINCIPAL", ["invalid principal_kind"]},
+     {"KYLIX-ROUTE-INVALID", ["-route", "answers a route"]},
+     {"KYLIX-SEC-INVALID-ATTR", ["-auth", "-policy"]},
+     {"KYLIX-SQL-INVALID", ["SQL", "-sql", "SELECT", "INSERT", "UPDATE", "DDL", "DML", "CREATE", "DROP"]},
+     {"KYLIX-TYPE-REFINED", ["predicate", "no value is a "]},
+     {"KYLIX-ENUM-INVALID", ["enum "]},
+     {"KYLIX-PROPERTY-INVALID", ["property", "getter", "setter"]},
+     {"KYLIX-TYPE-UNKNOWN", ["unknown type", "there is no type", "expects ~w type argument"]}].
 
 %% -------------------------------------------------------------------
 %% ~f and ~h with the escapes of ~b: \n, \", \x{E9}; ~r verbatim as ~B.
@@ -4597,7 +4638,7 @@ parse_expr(Text, Opts) ->
     case scan(Text) of
         {ok, Tokens} ->
             try {ok, parse_ks_expr(tree(Tokens), Guard, Where)}
-            catch throw:{?MODULE, {L, C}, Why} -> {error, {L, C, str(Why)}}
+            catch throw:{?MODULE, {L, C}, _, Why} -> {error, {L, C, str(Why)}}
             end;
         {error, {{L, C}, M, Why}} -> {error, {L, C, str(M:format_error(Why))}}
     end.
@@ -9757,7 +9798,7 @@ parse(Text, At, S) ->
             Tree = tree(Tokens),
             %% With a { still open the text goes on, after this }}.
             Open = [1 || {O, _} <- Tree, O in ['(', '[', '{', '<<', 'begin', 'case', 'if', 'receive', 'try', 'fun']] !== [],
-            {Code, S1} = try walk(Open ? Tree : level(Tree, false, code), S) catch throw:{?MODULE, _, Reason} -> throw({?MODULE, At, Reason}) end,
+            {Code, S1} = try walk(Open ? Tree : level(Tree, false, code), S) catch throw:{?MODULE, _, Family, Reason} -> throw({?MODULE, At, Family, Reason}) end,
             {ok, Plain, End} = erl_scan:string(str(io_lib:format("~ts", [Code])), 1),
             %% ?NAME is an expression as NAME is.
             case erl_parse:parse_exprs([T || T <- Plain, element(1, T) !== '?'] ++ [{dot, End}]) of
@@ -10187,9 +10228,9 @@ facts(File, Options) ->
         {ok, B} ->
             case unicode:characters_to_list(B) of
                 Text when is_list(Text) -> facts_string(Text, File, Options);
-                _ -> {error, #{line => 1, column => 1, message => "the file is not UTF-8"}}
+                _ -> {error, error_fact(1, 1, "KYLIX-PARSE-ERROR", ~s"the file is not UTF-8")}
             end;
-        {error, E} -> {error, #{line => 1, column => 1, message => file:format_error(E)}}
+        {error, E} -> {error, error_fact(1, 1, "KYLIX-FILE", file:format_error(E))}
     end.
 
 -spec facts_string(unicode:chardata(), unicode:chardata()) -> {ok, module_facts()} | {error, error_fact()}.
@@ -10207,32 +10248,34 @@ facts_string(Text, File, _Options) ->
                 Trees = [tree(F) || F <- RawForms],
                 {ModName, Exports, ExportTypes, Includes, Attrs, Routes, Types, SpecTexts, Errors0} = collect_header_facts(Trees),
                 {SqlFacts, SqlErrors} = collect_sql_facts(Trees),
+                Policies = lists:append([policy_facts(F) || F <- Trees]),
+                Protected = Policies !== [] orelse [1 || {auth, _, _, _} <- [attribute(F) || F <- Trees]] !== [] orelse [1 || #{policy := _} <- Routes] !== [],
+                Behaviours = [B || {K, _, {group, _, Inner, _}, _} <- [attribute(F) || F <- Trees], K === behaviour orelse K === behavior, [{atom, _, B}] <- [skip(Inner)]],
                 Functions = collect_function_facts(Trees, Exports, SpecTexts),
-                Errors = Errors0 ++ SqlErrors ++ [#{line => F.line, column => F.column,
-                    message => str(io_lib:format("function ~ts/~w missing -spec", [atom(F.name), F.arity]))}
+                Errors = Errors0 ++ SqlErrors ++ [error_fact(F.line, F.column, "KYLIX-SPEC-MISSING", str(io_lib:format("function ~ts/~w missing -spec", [atom(F.name), F.arity])))
                     || Lang === ks, F <- Functions, F.spec_status === missing],
                 Completeness = case Errors of [] -> complete; _ -> partial end,
                 {ok, #{module => ModName, file => FileStr, language => Lang,
                     exports => Exports, export_types => ExportTypes,
                     includes => Includes, attributes => Attrs,
                     routes => Routes, types => Types, functions => Functions,
-                    sqls => SqlFacts,
+                    sqls => SqlFacts, policies => Policies, protected => Protected, behaviours => Behaviours,
                     errors => Errors, completeness => Completeness}};
             {error, {{L, C}, M, Why}} ->
                 {ok, #{module => none, file => FileStr, language => Lang,
                     exports => [], export_types => [],
                     includes => [], attributes => [],
                     routes => [], types => [], functions => [],
-                    errors => [#{line => L, column => C, message => str(M:format_error(Why))}],
+                    errors => [error_fact(L, C, "KYLIX-PARSE-ERROR", str(M:format_error(Why)))],
                     completeness => partial}}
         end
     catch
-        throw:{?MODULE, {EL, EC}, EWhy} ->
+        throw:{?MODULE, {EL, EC}, Code, EWhy} ->
             {ok, #{module => none, file => FileStr, language => Lang,
                 exports => [], export_types => [],
                 includes => [], attributes => [],
                 routes => [], types => [], functions => [],
-                errors => [#{line => EL, column => EC, message => str(EWhy)}],
+                errors => [error_fact(EL, EC, Code, str(EWhy))],
                 completeness => partial}}
     after
         forget()
@@ -10292,9 +10335,9 @@ collect_header_facts(Trees) ->
                                 line => (fact_pos(EAt)).line, column => (fact_pos(EAt)).column}
                         end || {EAt, P, Ms, H, Pol} <- Parsed],
                         {M0, Ex0, All0, ET0, Inc0, [{route, fact_pos(At)} | At0], RFacts ++ R0, T0, Sp0, Er0}
-                    catch throw:{?MODULE, {EL, EC}, EWhy} ->
+                    catch throw:{?MODULE, {EL, EC}, Code, EWhy} ->
                         {M0, Ex0, All0, ET0, Inc0, [{route, fact_pos(At)} | At0], R0, T0, Sp0,
-                            [#{line => EL, column => EC, message => str(EWhy)} | Er0]}
+                            [error_fact(EL, EC, Code, str(EWhy)) | Er0]}
                     end;
                 {TK, _, Rest, _} when TK === type; TK === opaque; TK === nominal; TK === enum ->
                     P = fact_pos(place(hd(skip(Form)))),
@@ -10316,6 +10359,42 @@ collect_header_facts(Trees) ->
     Types = [T#{exported => sets:is_element({T.name, T.arity}, ExpSet)} || T <- lists:reverse(Types0)],
     {Mod, ExpFinal, lists:usort(ExpTypes), lists:reverse(Includes), lists:reverse(Attrs),
      lists:reverse(Routes), Types, Specs, lists:reverse(Errors)}.
+
+%% The -policy of a form. One that is wrong is an error of the compiler, and is not here.
+-spec policy_facts([element()]) -> [policy_fact()].
+policy_facts(Form) ->
+    maybe
+        {policy, Head, {group, _, Inner, _}, _} ?= attribute(Form),
+        [{group, {'{', _}, Inside, _}] ?= skip(Inner),
+        [Name, Map] ?= commas(Inside, []),
+        {[{atom, _, Policy}], [{'#', _}, {group, {'{', _}, Entries, _}]} ?= {skip(Name), skip(Map)},
+        At = place(hd(skip(Head))),
+        #{} = Given ?= try maps:from_list(parse_attr_map(Entries, At, "-policy")) catch throw:_ -> none end,
+        [maps:merge(#{name => Policy, authenticated => is_true(maps:get(authenticated, Given, [])),
+            principals => atoms_of(maps:get(principals, Given, [])),
+            roles => texts_of(maps:get(roles, Given, [])), permissions => texts_of(maps:get(permissions, Given, [])),
+            authorizer => case maps:get(authorizer, Given, []) of [{atom, _, A}] -> A; _ -> none end,
+            authorize => case maps:get(authorize, Given, []) of
+                [{atom, _, F}] -> F;
+                [{group, _, Pair, _}] -> case [skip(P) || P <- commas(Pair, [])] of [[{atom, _, M}], [{atom, _, F}]] -> {M, F}; _ -> none end;
+                _ -> none
+            end}, fact_pos(At))]
+    else
+        _ -> []
+    end.
+
+%% Without the key, a policy asks for who is authenticated.
+-spec is_true([element()]) -> boolean().
+is_true([{atom, _, false}]) -> false;
+is_true(_) -> true.
+
+-spec atoms_of([element()]) -> [atom()].
+atoms_of([{group, _, Inside, _}]) -> [A || [{atom, _, A}] <- [skip(I) || I <- commas(Inside, [])]];
+atoms_of(_) -> [].
+
+-spec texts_of([element()]) -> [binary()].
+texts_of([{group, _, Inside, _}]) -> [unicode:characters_to_binary(T) || [{string, _, T}] <- [skip(I) || I <- commas(Inside, [])]];
+texts_of(_) -> [].
 
 -spec is_export_all(element()) -> boolean().
 is_export_all({group, {'(', _}, Inner, _}) ->
@@ -10777,8 +10856,10 @@ expand_sql_forms(Forms, OwnProps, File) ->
                             record -> sql_validate_record(TargetRec, Parsed.projections, Records, At);
                             _ -> ok
                         end,
-                        {HeaderForms, GenFunForms} = sql_emit_forms(ModName, Name, Mode, TargetRec, Parsed, ExistingTypes, Records, At, str(File)),
-                        {lists:reverse(HeaderForms, Acc), lists:reverse(GenFunForms, FAcc), SeenSql#{Name => true}};
+                        {[First | Others], GenFunForms} = sql_emit_forms(ModName, Name, Mode, TargetRec, Parsed, ExistingTypes, Records, At, str(File)),
+                        %% The space before it has the lines of the declaration that came before.
+                        Space = lists:takewhile(fun is_space/1, Form),
+                        {lists:reverse([Space ++ First | Others], Acc), lists:reverse(GenFunForms, FAcc), SeenSql#{Name => true}};
                     _ ->
                         {[Form | Acc], FAcc, SeenSql}
                 end
@@ -11497,13 +11578,13 @@ sql_emit_forms(ModName, Name, Mode, TargetRec, Parsed, ExistingTypes, Records, {
     {TypeForms, SpecRetStr} = case Mode of
         map ->
             RowFields = lists:join(", ", [sql_proj_type_field(P) || P <- Parsed.projections]),
-            TypeText = str(["-type ", NameStr, "() :: #{", RowFields, "}.\n"]),
+            TypeText = str(["-type ", NameStr, "() :: #{", RowFields, "}. "]),
             {parse_synth_form(TypeText, At), str(["kylix_db:sql_query(", NameStr, "(), ", ParamsTypeStr, ")"])};
         record ->
             RecStr = str(atom(TargetRec)),
             AliasForms = case maps:is_key({Name, 0}, ExistingTypes) of
                 true -> [];
-                false -> parse_synth_form(str(["-type ", NameStr, "() :: #", RecStr, "{}.\n"]), At)
+                false -> parse_synth_form(str(["-type ", NameStr, "() :: #", RecStr, "{}. "]), At)
             end,
             {AliasForms, str(["kylix_db:sql_query(#", RecStr, "{}, ", ParamsTypeStr, ")"])};
         command ->
@@ -11536,11 +11617,11 @@ sql_emit_forms(ModName, Name, Mode, TargetRec, Parsed, ExistingTypes, Records, {
     FunText = case Mode of
         record ->
             BuilderText = sql_record_builder_text(TargetRec, Parsed.projections),
-            str([NameStr, "() -> maps:put(record_builder, ", BuilderText, ", ", io_lib:format("~tp", [DescTerm]), ").\n"]);
+            str([NameStr, "() -> maps:put(record_builder, ", BuilderText, ", ", io_lib:format("~0tp", [DescTerm]), ").\n"]);
         _ ->
-            str([NameStr, "() -> ", io_lib:format("~tp", [DescTerm]), ".\n"])
+            str([NameStr, "() -> ", io_lib:format("~0tp", [DescTerm]), ".\n"])
     end,
-    AttrText = str(["-kylix_sql(", io_lib:format("~tp", [DescTerm]), ").\n"]),
+    AttrText = str(["-kylix_sql(", io_lib:format("~0tp", [DescTerm]), ").\n"]),
     {TypeForms ++ parse_synth_form(AttrText, At), parse_synth_form(SpecText, At) ++ parse_synth_form(FunText, At)}.
 
 -spec sql_record_builder_text(atom(), [sql_proj()]) -> erlang:string().
@@ -11608,8 +11689,8 @@ collect_sql_facts(Forms) ->
                         column => Col
                     },
                     {[Fact | SAcc], EAcc}
-                catch throw:{?MODULE, {EL, EC}, EWhy} ->
-                    {SAcc, [#{line => EL, column => EC, message => str(EWhy)} | EAcc]}
+                catch throw:{?MODULE, {EL, EC}, Code, EWhy} ->
+                    {SAcc, [error_fact(EL, EC, Code, str(EWhy)) | EAcc]}
                 end;
             _ ->
                 {SAcc, EAcc}

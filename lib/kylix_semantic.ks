@@ -5,9 +5,9 @@
 %%% (KSpc / abstract_code / exports) without executing project code.
 %%%-------------------------------------------------------------------
 -module(kylix_semantic).
--export([project/1, project/2, module/2, function/2, references/2, routes/1, sqls/1, to_map/1]).
+-export([project/1, project/2, module/2, function/2, references/2, routes/1, sqls/1, to_map/1, policy/3, format_symbol/3]).
 -export_type([project_snapshot/0, symbol_id/0, module_info/0, function_info/0,
-              type_info/0, route_info/0, sql_info/0, reference_info/0, dependency_info/0,
+              type_info/0, route_info/0, policy_info/0, security_info/0, test_info/0, project_options/0, sql_info/0, reference_info/0, dependency_info/0,
               semantic_error/0]).
 
 -define(SCHEMA_VERSION, 1).
@@ -99,12 +99,39 @@
     completeness := complete | partial,
     collision := boolean()
 }.
--type diagnostic_entry() :: #{
-    file := erlang:string(),
-    line := pos_integer(),
-    column := pos_integer(),
-    message := erlang:string()
+%% Before the symbols are known: the diagnostic is made when all of the project was read.
+-type found() :: kylix_check:found().
+%% A -policy (#200). Its routes are the ones of the module: a policy is of who declares it.
+-type policy_info() :: #{
+    id := binary(),
+    module := module(),
+    name := atom(),
+    authenticated := boolean(),
+    principals := [atom()],
+    roles := [binary()],
+    permissions := [binary()],
+    authorizer := atom(),
+    callback := symbol_id() | none,
+    resolution := resolved | unresolved | none,
+    routes := [route_info()],
+    span := span()
 }.
+%% What is known of the security of a module that has routes, or that calls a provider. It says what was declared, and not
+%% that the module is safe.
+-type security_info() :: #{
+    module := module(),
+    protected := boolean(),
+    routes := non_neg_integer(),
+    public := non_neg_integer(),
+    denied := non_neg_integer(),
+    without_policy := non_neg_integer(),
+    providers := [module()],
+    implements := [atom()],
+    certainty := declared,
+    file := erlang:string()
+}.
+%% A module of tests, and what of the project it reaches directly. What it covers is only known when it runs.
+-type test_info() :: #{module := module(), path := erlang:string(), functions := non_neg_integer(), calls := [symbol_id()], coverage := unknown}.
 -type semantic_error() ::
     {invalid_root, erlang:string()}
   | {not_found, symbol_id() | module()}
@@ -115,7 +142,9 @@
 -type project_options() :: #{
     beam_paths => [string() | erlang:string()],
     include_tests => boolean(),
-    include_deps => boolean()
+    include_deps => boolean(),
+    %% Compiles the modules in memory too: the diagnostics are the ones of the compiler, with the types.
+    check => boolean()
 }.
 
 -type project_snapshot() :: #{
@@ -133,7 +162,10 @@
     sqls => [sql_info()],
     references := [reference_info()],
     dependencies := [dependency_info()],
-    diagnostics := [diagnostic_entry()],
+    policies := [policy_info()],
+    security := [security_info()],
+    tests := [test_info()],
+    diagnostics := [kylix_diag:diagnostic()],
     collisions := [module()],
     unknown_count := non_neg_integer()
 }.
@@ -159,7 +191,7 @@ project(Root0, Opts) ->
                 true -> discover_beams(Root, BeamPaths);
                 false -> lists:append([list_beams(to_chars(P)) || P <- BeamPaths])
             end,
-            build_snapshot(Root, SourceFiles, DepBeams)
+            build_snapshot(Root, SourceFiles, DepBeams, maps:get(check, Opts, false))
     end.
 
 -spec module(project_snapshot(), module()) -> {ok, module_info()} | {error, semantic_error()}.
@@ -190,6 +222,13 @@ references(Snapshot, SymId) ->
 -spec routes(project_snapshot()) -> [route_info()].
 routes(Snapshot) -> Snapshot.routes.
 
+-spec policy(project_snapshot(), module(), atom()) -> {ok, policy_info()} | {error, semantic_error()}.
+policy(Snapshot, Module, Name) ->
+    case [P || P <- Snapshot.policies, P.module === Module, P.name === Name] of
+        [Policy | _] -> {ok, Policy};
+        [] -> {error, {not_found, Module}}
+    end.
+
 -spec sqls(project_snapshot()) -> [sql_info()].
 sqls(Snapshot) -> maps:get(sqls, Snapshot, []).
 
@@ -215,7 +254,9 @@ to_map(Snapshot) ->
         <<"collisions">> => [atom_to_binary(M) || M <- Snapshot.collisions],
         <<"routes">> => [route_to_map(R) || R <- Snapshot.routes],
         <<"sqls">> => [sql_to_map(S) || S <- Sqls],
-        <<"diagnostics">> => [diag_to_map(D) || D <- Snapshot.diagnostics]
+        <<"policy_count">> => length(Snapshot.policies),
+        <<"test_module_count">> => length(Snapshot.tests),
+        <<"diagnostics">> => [kylix_diag:to_map(D) || D <- Snapshot.diagnostics]
     }.
 
 -spec sql_to_map(sql_info()) -> #{binary() => binary() | integer() | boolean() | [binary()]}.
@@ -250,15 +291,6 @@ route_to_map(R) ->
         <<"column">> => R.span.column
     }.
 
--spec diag_to_map(diagnostic_entry()) -> #{binary() => binary() | integer()}.
-diag_to_map(D) ->
-    #{
-        <<"file">> => unicode:characters_to_binary(D.file),
-        <<"line">> => D.line,
-        <<"column">> => D.column,
-        <<"message">> => unicode:characters_to_binary(D.message)
-    }.
-
 -spec format_symbol(module(), atom(), arity()) -> binary().
 format_symbol(M, F, A) ->
     iolist_to_binary([atom_to_binary(M), <<":">>, atom_to_binary(F), <<"/">>, integer_to_binary(A)]).
@@ -267,13 +299,13 @@ format_symbol(M, F, A) ->
 %% Snapshot construction
 %% -------------------------------------------------------------------
 
--spec build_snapshot(erlang:string(), [erlang:string()], [erlang:string()]) ->
+-spec build_snapshot(erlang:string(), [erlang:string()], [erlang:string()], Check :: boolean()) ->
     {ok, project_snapshot()} | {error, semantic_error()}.
-build_snapshot(Root, SourceFiles, BeamFiles) ->
+build_snapshot(Root, SourceFiles, BeamFiles, Check) ->
     SrcEntries = [load_source_entry(Root, F) || F <- lists:sort(SourceFiles)],
     BeamEntries = [load_beam_entry(Root, B) || B <- lists:sort(BeamFiles)],
     AllEntries = SrcEntries ++ BeamEntries,
-    Sources = [S || {S, _, _, _, _, _, _} <- AllEntries],
+    Sources = [S || {S, _, _, _, _, _, _, _} <- AllEntries],
     {Modules, Collisions} = merge_modules(AllEntries),
     Types = merge_types(AllEntries),
     {RawFuncs, RawRoutes, RawSqls, RawDiags} = merge_entities(AllEntries),
@@ -283,13 +315,16 @@ build_snapshot(Root, SourceFiles, BeamFiles) ->
     Functions = attach_func_details(RawFuncs, RouteByHandler, RawRefs),
     Deps = derive_dependencies(RawRefs, Modules),
     UnknownCount = length([R || R <- RawRefs, R.certainty === unknown]),
-    Completeness = case RawDiags === [] andalso Collisions === [] andalso UnknownCount === 0 of
+    {Checked, Whole} = Check ? kylix_check:modules(unicode:characters_to_binary(Root), [unicode:characters_to_binary(S.path) || S <- Sources, S.language !== beam]) : {[], complete},
+    Policies = [policy_info(P, ResolvedRoutes, Functions) || {_, _, _, _, _, _, _, #{policies := Ps}} <- AllEntries, P <- Ps],
+    Completeness = case RawDiags === [] andalso Whole === complete andalso Collisions === [] andalso UnknownCount === 0 of
         true -> complete;
         false -> partial
     end,
-    Target = case os:getenv(~s"KYLIX_TARGET") of false -> ~s"default"; T -> T end,
+    Target = erlang:system_info(system_architecture),
     CompilerVsn = compiler_version(),
     SnapId = compute_snapshot_id(Sources, CompilerVsn, Target),
+    Diagnostics = diagnostics(Root, RawDiags ++ Checked, Functions, unicode:characters_to_binary(SnapId)),
     {ok, #{
         schema_version => ?SCHEMA_VERSION,
         snapshot_id => SnapId,
@@ -305,16 +340,91 @@ build_snapshot(Root, SourceFiles, BeamFiles) ->
         sqls => RawSqls,
         references => RawRefs,
         dependencies => Deps,
-        diagnostics => RawDiags,
+        policies => Policies,
+        security => [security_info(M, Extra, ResolvedRoutes, RawRefs) || {_, #{} = M, _, _, _, _, _, Extra} <- SrcEntries, has_security(M, Extra, ResolvedRoutes, RawRefs)],
+        tests => [test_info(M, RawFuncs, RawRefs) || M <- maps:values(Modules), is_test(M.path)],
+        diagnostics => Diagnostics,
         collisions => Collisions,
         unknown_count => UnknownCount
     }}.
 
+-define(PROVIDERS, [kylix_oauth2, kylix_local_auth, kylix_oidc]).
+-define(SECURITY_BEHAVIOURS, [kylix_authenticator, kylix_authorizer, kylix_identity_manager]).
+
+-spec policy_info(map(), [route_info()], #{symbol_id() => function_info()}) -> policy_info().
+policy_info(#{module := Mod, name := Name} = P, Routes, Functions) ->
+    Callback = case P.authorize of none -> none; {M, F} -> {M, F, 1}; F -> {Mod, F, 1} end,
+    P1 = maps:remove(authorize, P),
+    P1#{id => iolist_to_binary([atom_to_binary(Mod), ":", atom_to_binary(Name)]),
+        callback => Callback,
+        %% The module of another repository is not here, and may well exist.
+        resolution => Callback === none ? none : is_map_key(Callback, Functions) ? resolved : unresolved,
+        routes => [R || R <- Routes, R.module === Mod, R.policy === Name]}.
+
+-spec has_security(module_info(), map(), [route_info()], [reference_info()]) -> boolean().
+has_security(M, Extra, Routes, Refs) ->
+    Extra.protected orelse [1 || R <- Routes, R.module === M.name] !== [] orelse providers(M, Refs) !== [] orelse [B || B <- Extra.behaviours, B in ?SECURITY_BEHAVIOURS] !== [].
+
+-spec providers(module_info(), [reference_info()]) -> [module()].
+providers(M, Refs) -> lists:usort([T || #{source := {Mod, _, _}, target := {T, _, _}} <- Refs, Mod === M.name, T in ?PROVIDERS]).
+
+-spec security_info(module_info(), map(), [route_info()], [reference_info()]) -> security_info().
+security_info(M, Extra, Routes, Refs) ->
+    Policies = [R.policy || R <- Routes, R.module === M.name],
+    #{module => M.name, protected => Extra.protected, routes => length(Policies),
+      public => length([1 || public <- Policies]), denied => length([1 || deny <- Policies]), without_policy => length([1 || none <- Policies]),
+      providers => providers(M, Refs), implements => [B || B <- Extra.behaviours, B in ?SECURITY_BEHAVIOURS],
+      certainty => declared, file => M.path}.
+
+%% By the conventions of the projects: the folder test, or the end of the name.
+-spec is_test(erlang:string()) -> boolean().
+is_test(Path) ->
+    Name = filename:rootname(filename:basename(Path)),
+    ~s"test" in filename:split(filename:dirname(Path)) orelse lists:suffix(~s"_test", Name) orelse lists:suffix(~s"_SUITE", Name).
+
+-spec test_info(module_info(), #{symbol_id() => function_info()}, [reference_info()]) -> test_info().
+test_info(M, Functions, Refs) ->
+    #{module => M.name, path => M.path,
+      functions => length([1 || {Mod, _, _} := _ <- Functions, Mod === M.name]),
+      calls => lists:usort([T || #{source := {Mod, _, _}, target := {To, _, _} = T} <- Refs, Mod === M.name, To !== Mod, is_map_key(T, Functions)]),
+      coverage => unknown}.
+
+%% The errors that two of the steps found are here once. With the function where each one is, and the place of the contract
+%% that it is about.
+-spec diagnostics(erlang:string(), [found()], #{symbol_id() => function_info()}, binary()) -> [kylix_diag:diagnostic()].
+diagnostics(Root, Found, Functions, SnapId) ->
+    Once = maps:values(#{{File, Fact.line, Fact.code, exact === Precision ? Fact.column : unicode:characters_to_binary(Fact.message)} => D || {File, Precision, Fact, _} = D <- lists:reverse(Found)}),
+    ByFile = maps:groups_from_list(({File, _, _, _}) -> File, Once),
+    Starts = maps:groups_from_list(({File, _, _}) -> File, ({_, Line, Id}) -> {Line, Id}, [{unicode:characters_to_binary(F.span.file), F.span.line, F.id} || F <- maps:values(Functions), F.origin === authored]),
+    lists:append([begin
+        Text = case file:read_file(filename:join(Root, File)) of {ok, B} -> B; _ -> <<>> end,
+        Here = lists:sort(maps:get(File, Starts, [])),
+        [begin
+            Symbol = case lists:takewhile(({L, _}) -> L =< Fact.line, Here) of [] -> none; Before -> {_, Id} = lists:last(Before), Id end,
+            D = kylix_diag:from_error(Fact, File, Extra#{
+                symbol => case Symbol of none -> none; {M, F, A} -> format_symbol(M, F, A) end,
+                related => related(maps:get(callee, Extra, none), Symbol, Functions),
+                snapshot_id => SnapId}),
+            Precision === exact andalso Text === <<>> ? D : kylix_diag:with_range(D, Text, Precision)
+        end || {_, Precision, Fact, Extra} <- lists:sort(({_, _, A, _}, {_, _, B, _}) -> {A.line, A.column} =< {B.line, B.column}, Ds)]
+    end || {File, Ds} <- lists:sort(maps:to_list(ByFile))]).
+
+-spec related(mfa() | {atom(), arity()} | none, symbol_id() | none, #{symbol_id() => function_info()}) -> [kylix_diag:related_span()].
+related(Callee, Symbol, Functions) ->
+    Id = case {Callee, Symbol} of {{_, _, _}, _} -> Callee; {{F, A}, {M, _, _}} -> {M, F, A}; _ -> none end,
+    case Functions of
+        #{Id := #{spec_status := declared, span := Span}} ->
+            {M1, F1, A1} = Id,
+            [#{symbol => format_symbol(M1, F1, A1), kind => "contract", file => unicode:characters_to_binary(Span.file), line => Span.line, column => Span.column}];
+        _ -> []
+    end.
+
 -spec compiler_version() -> erlang:string().
 compiler_version() ->
+    _ = application:load(kylix),
     case application:get_key(kylix, vsn) of
         {ok, V} when is_list(V) -> V;
-        _ -> "1.0.5"
+        _ -> ~s"unknown"
     end.
 
 -spec compute_snapshot_id([source_info()], erlang:string(), erlang:string()) -> erlang:string().
@@ -346,9 +456,10 @@ normalize_path(Path) ->
 
 -spec resolve_dots([erlang:string()], [erlang:string()]) -> [erlang:string()].
 resolve_dots([], Acc) -> lists:reverse(Acc);
-resolve_dots(["." | Rest], Acc) -> resolve_dots(Rest, Acc);
-resolve_dots([".." | Rest], [_ | Acc]) -> resolve_dots(Rest, Acc);
-resolve_dots([".." | Rest], []) -> resolve_dots(Rest, []);
+resolve_dots([~s"." | Rest], Acc) -> resolve_dots(Rest, Acc);
+resolve_dots([~s".." | Rest], [~s"/"]) -> resolve_dots(Rest, [~s"/"]);
+resolve_dots([~s".." | Rest], [_ | Acc]) -> resolve_dots(Rest, Acc);
+resolve_dots([~s".." | Rest], []) -> resolve_dots(Rest, []);
 resolve_dots([Part | Rest], Acc) -> resolve_dots(Rest, [Part | Acc]).
 
 -spec is_within_root(erlang:string(), erlang:string()) -> boolean().
@@ -450,7 +561,7 @@ file_hash(Path) ->
 %% Source & BEAM loading (zero code execution)
 %% -------------------------------------------------------------------
 
--type raw_entry() :: {source_info(), module_info() | none, [type_info()], [function_info()], [route_info()], [sql_info()], [diagnostic_entry()]}.
+-type raw_entry() :: {source_info(), module_info() | none, [type_info()], [function_info()], [route_info()], [sql_info()], [found()], Extra :: map()}.
 
 -spec load_source_entry(erlang:string(), erlang:string()) -> raw_entry().
 load_source_entry(Root, File) ->
@@ -458,13 +569,15 @@ load_source_entry(Root, File) ->
     Hash = file_hash(File),
     Lang = lists:suffix(~s".ks", File) ? ks : erl,
     SrcInfo = #{id => Rel, path => Rel, language => Lang, hash => Hash, generated => false},
+    Name = unicode:characters_to_binary(Rel),
+    None = #{policies => [], protected => false, behaviours => []},
     case kylix_ks:facts(File) of
         {ok, F} ->
             Mod = F.module,
-            Diags = [#{file => Rel, line => E.line, column => E.column, message => E.message} || E <- F.errors],
+            Diags = [{Name, exact, E, #{certainty => proven}} || E <- F.errors],
             case Mod of
                 none ->
-                    {SrcInfo, none, [], [], [], [], Diags};
+                    {SrcInfo, none, [], [], [], [], Diags, None};
                 _ ->
                     ModInfo = #{name => Mod, language => Lang, origin => authored,
                         source_id => Rel, path => Rel,
@@ -495,10 +608,11 @@ load_source_entry(Root, File) ->
                         params => S.params, tables => S.tables,
                         span => #{file => Rel, line => S.line, column => S.column}}
                         || S <- maps:get(sqls, F, [])],
-                    {SrcInfo, ModInfo, Types, Funcs, Routes, Sqls, Diags}
+                    Policies = [(maps:without([line, column], P))#{module => Mod, span => #{file => Rel, line => P.line, column => P.column}} || P <- maps:get(policies, F, [])],
+                    {SrcInfo, ModInfo, Types, Funcs, Routes, Sqls, Diags, #{policies => Policies, protected => maps:get(protected, F, false), behaviours => maps:get(behaviours, F, [])}}
             end;
         {error, E} ->
-            {SrcInfo, none, [], [], [], [], [#{file => Rel, line => E.line, column => E.column, message => E.message}]}
+            {SrcInfo, none, [], [], [], [], [{Name, exact, E, #{certainty => proven}}], None}
     end.
 
 -spec raw_call_to_ref(module(), atom(), arity(), erlang:string(), map()) -> reference_info().
@@ -560,7 +674,7 @@ load_beam_entry(Root, BeamPath) ->
             Funcs = [begin
                 {St, Ps, Ret} = case maps:find({F, A}, Specs) of
                     {ok, {PList, RText}} -> {declared, PList, RText};
-                    error -> {unknown, [], ""}
+                    error -> {unknown, [], ~s""}
                 end,
                 #{id => {Mod, F, A}, module => Mod, name => F, arity => A,
                   visibility => public, origin => external,
@@ -576,10 +690,10 @@ load_beam_entry(Root, BeamPath) ->
                 text => lists:flatten(io_lib:format("~tp/~w", [TN, length(Vars)]))}
                 || {attribute, _, TK, {TN, _, Vars}} <- Forms,
                    TK === type orelse TK === opaque orelse TK === nominal],
-            {SrcInfo, ModInfo, Types, Funcs, [], [], []};
+            {SrcInfo, ModInfo, Types, Funcs, [], [], [], #{}};
         {error, _, Reason} ->
             {SrcInfo, none, [], [], [], [],
-             [#{file => Rel, line => 1, column => 1, message => lists:flatten(io_lib:format("beam read error: ~0tp", [Reason]))}]}
+             [{unicode:characters_to_binary(Rel), exact, #{code => "KYLIX-FILE", line => 1, column => 1, message => lists:flatten(io_lib:format("beam read error: ~0tp", [Reason]))}, #{}}], #{}}
     end.
 
 -spec beam_specs([tuple()]) -> #{{atom(), arity()} => {[erlang:string()], erlang:string()}}.
@@ -599,7 +713,7 @@ format_beam_fun_type({type, _, 'fun', [{type, _, product, Args}, Ret]}) ->
     {[erl_pp_type(A) || A <- Args], erl_pp_type(Ret)};
 format_beam_fun_type({type, _, bounded_fun, [Inner, _]}) ->
     format_beam_fun_type(Inner);
-format_beam_fun_type(_) -> {[], "unknown"}.
+format_beam_fun_type(_) -> {[], ~s"unknown"}.
 
 -spec erl_pp_type(tuple()) -> erlang:string().
 erl_pp_type({type, _, N, []}) -> atom_to_list(N) ++ ~s"()";
@@ -618,7 +732,7 @@ erl_pp_type(_) -> ~s"unknown".
 
 -spec merge_modules([raw_entry()]) -> {#{module() => module_info()}, [module()]}.
 merge_modules(Entries) ->
-    lists:foldl(fun({_, ModInfo, _, _, _, _, _}, {Acc, Cols}) ->
+    lists:foldl(fun({_, ModInfo, _, _, _, _, _, _}, {Acc, Cols}) ->
         case ModInfo of
             none -> {Acc, Cols};
             #{name := Name} ->
@@ -634,15 +748,15 @@ merge_modules(Entries) ->
 
 -spec merge_types([raw_entry()]) -> #{{module(), atom(), non_neg_integer()} => type_info()}.
 merge_types(Entries) ->
-    lists:foldl(fun({_, _, Ts, _, _, _, _}, Acc) ->
+    lists:foldl(fun({_, _, Ts, _, _, _, _, _}, Acc) ->
         lists:foldl(fun(T, A) ->
             A#{{T.module, T.name, T.arity} => T}
         end, Acc, Ts)
     end, #{}, Entries).
 
--spec merge_entities([raw_entry()]) -> {#{symbol_id() => function_info()}, [route_info()], [sql_info()], [diagnostic_entry()]}.
+-spec merge_entities([raw_entry()]) -> {#{symbol_id() => function_info()}, [route_info()], [sql_info()], [found()]}.
 merge_entities(Entries) ->
-    {Funcs, RoutesRev, SqlsRev, DiagsRev} = lists:foldl(fun({_, _, _, Fs, Rs, Ss, Ds}, {FAcc, RAcc, SAcc, DAcc}) ->
+    {Funcs, RoutesRev, SqlsRev, DiagsRev} = lists:foldl(fun({_, _, _, Fs, Rs, Ss, Ds, _}, {FAcc, RAcc, SAcc, DAcc}) ->
         FAcc1 = lists:foldl(fun(F, A) -> A#{F.id => F} end, FAcc, Fs),
         {FAcc1, lists:reverse(Rs, RAcc), lists:reverse(Ss, SAcc), lists:reverse(Ds, DAcc)}
     end, {#{}, [], [], []}, Entries),
@@ -666,7 +780,7 @@ index_routes(Routes) ->
 -spec build_references([raw_entry()], #{module() => module_info()}, #{symbol_id() => function_info()}, [route_info()]) ->
     [reference_info()].
 build_references(Entries, _Modules, Funcs, Routes) ->
-    CallRefs = lists:append([lists:append([F.calls || F <- Fs]) || {_, _, _, Fs, _, _, _} <- Entries]),
+    CallRefs = lists:append([lists:append([F.calls || F <- Fs]) || {_, _, _, Fs, _, _, _, _} <- Entries]),
     NormCalls = [normalize_ref(R, Funcs) || R <- CallRefs],
     RouteRefs = [#{source => R.handler, target => R.handler, kind => route,
         certainty => R.resolution === resolved ? resolved : unknown,

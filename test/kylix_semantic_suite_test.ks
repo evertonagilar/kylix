@@ -2,7 +2,7 @@
 %%% Comprehensive test suite for Kylix Semantic Engine Phases 2-8:
 %%% #190 (diagnostics), #191 (query provider), #192 (CLI),
 %%% #193 (MCP server), #194 (effects), #195 (contracts), #196 (mailbox).
-%%% Covers all 8 provider sources, all 7 MCP tools, human & JSON CLI
+%%% Covers all 12 provider sources, all 8 MCP tools, human & JSON CLI
 %%% output, edge cases, and real ecosystem projects.
 %%%-------------------------------------------------------------------
 -module(kylix_semantic_suite_test).
@@ -19,10 +19,13 @@ run(Root0) ->
     try
         Proj = make_fixture(Tmp),
         {ok, Snap} = kylix_semantic:project(Proj),
-        test_diag(Snap),
+        test_diag(Snap, Root),
+        test_check(Tmp),
+        test_security_audit(Tmp),
         test_provider(Snap),
         test_cli(Proj),
         test_mcp(Proj),
+        test_command(Proj),
         test_effects(Snap),
         test_contracts(),
         test_mailbox(Snap),
@@ -94,31 +97,43 @@ make_fixture(Tmp) ->
     Proj.
 
 %% #190
--spec test_diag(kylix_semantic:project_snapshot()) -> ok.
-test_diag(Snap) ->
+-spec test_diag(kylix_semantic:project_snapshot(), erlang:string()) -> ok.
+test_diag(Snap, Root) ->
     true = length(kylix_diag:catalog()) >= 10,
-    D1 = kylix_diag:from_ks_error({12, 4, "function foo/1 must have a -spec"}, "src/foo.ks"),
+    %% The code comes with the error, from who found it
+    D1 = first("-module(m).\n-export([f/0]).\nf() -> ok.\n"),
     true = D1.code === "KYLIX-SPEC-MISSING",
     true = D1.phase === type,
     true = D1.severity === error,
-    Human = kylix_diag:render_human(D1),
-    true = binary:match(Human, "KYLIX-SPEC-MISSING") =/= nomatch,
-    %% Classify other key families
-    DRoute = kylix_diag:from_ks_error({3, 1, "inline route syntax on foo/1 was removed"}, "src/r.ks"),
-    true = DRoute.code === "KYLIX-ROUTE-INLINE",
-    DForb = kylix_diag:from_ks_error({2, 9, "any() is not allowed in .ks"}, "src/t.ks"),
-    true = DForb.code === "KYLIX-TYPE-FORBIDDEN",
-    DChar = kylix_diag:from_ks_error({5, 10, "expected charlist()"}, "src/s.ks"),
-    true = DChar.code === "KYLIX-TYPE-STRING-BOUNDARY",
-    DDb = kylix_diag:from_ks_error({1, 1, "E0401 dynamic database url"}, "src/db.ks"),
-    true = DDb.code === "KYLIX-E0401",
-    DSql = kylix_diag:from_ks_error({4, 14, "kylix_db:query_sql/3 was removed; declare a native -sql query"}, "src/db.ks"),
-    true = DSql.code === "KYLIX-SQL-REMOVED-API",
-    [_] = DSql.fixes,
-    DSec1 = kylix_diag:from_ks_error({3, 1, "-route /x in protected module requires an explicit policy"}, "src/sec.ks"),
-    true = DSec1.code === "KYLIX-SEC-MISSING-POLICY",
-    DSec2 = kylix_diag:from_ks_error({3, 1, "invalid principal_kind servce in -policy principals"}, "src/sec.ks"),
-    true = DSec2.code === "KYLIX-SEC-INVALID-PRINCIPAL",
+    true = binary:match(kylix_diag:render_human(D1), "KYLIX-SPEC-MISSING") =/= nomatch,
+    [begin
+        {ok, Text} = file:read_file(filename:join([Root, "spec/conformance/invalid", ~f"spec_{{File}}.ks"])),
+        D = first(Text),
+        {File, Code} = {File, D.code}
+    end || {Code, Files} <- [
+        {"KYLIX-SPEC-MISSING", ["no_spec"]},
+        {"KYLIX-TYPE-FORBIDDEN", ["vague_type", "strict_flag"]},
+        {"KYLIX-TYPE-UNKNOWN", ["bad_type", "implicit_atoms", "param_type_arity"]},
+        {"KYLIX-TYPE-STRING-BOUNDARY", ["charlist"]},
+        {"KYLIX-ENUM-INVALID", ["duplicate_enum", "empty_enum", "enum_bad_member"]},
+        {"KYLIX-ROUTE-INLINE", ["route_inline"]},
+        {"KYLIX-ROUTE-INVALID", ["route_empty"]},
+        {"KYLIX-SEC-MISSING-POLICY", ["security_missing_policy"]},
+        {"KYLIX-SEC-UNKNOWN-POLICY", ["security_unknown_policy"]},
+        {"KYLIX-SEC-INVALID-PRINCIPAL", ["security_bad_principal"]},
+        {"KYLIX-SQL-INVALID", ["sql_dup_col", "sql_multi_stmt", "sql_param_from", "sql_star"]},
+        {"KYLIX-SQL-REMOVED-API", ["sql_removed_apply", "sql_removed_exec_sql", "sql_removed_fun_ref", "sql_removed_query_sql"]},
+        {"KYLIX-SYNTAX", ["guard_safe", "lazy_sort", "proto_var_size"]}
+    ], File <- Files],
+    Head = "-module(m).\n-export([f/1]).\n",
+    "KYLIX-SEC-INVALID-ATTR" = (first([Head, "-auth(#{default => allow}).\n-spec f(ok) -> ok.\nf(X) -> X.\n"])).code,
+    "KYLIX-PARSE-ERROR" = (first([Head, "-spec f(ok) -> ok.\nf(X) -> \"a.\n"])).code,
+    %% A name of the program does not change the code
+    DName = first([Head, "-type t :: sql_route_policy | integer.\n-spec f(ok) -> ok.\nf(_) -> ok.\n"]),
+    true = DName.code === "KYLIX-TYPE-UNKNOWN",
+    %% All that is emitted is in the catalog, once
+    Codes = [E.code || E <- kylix_diag:catalog()],
+    true = length(Codes) === length(lists:usort(Codes)),
     %% Bearer redaction
     RedBearer = kylix_diag:redact_text("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret"),
     true = binary:match(RedBearer, "eyJhbGciOiJIUzI1NiJ9") =:= nomatch,
@@ -138,18 +153,104 @@ test_diag(Snap) ->
           replacement => "-spec f() -> ok.\n",
           content => <<"f() -> ok.\n">>}),
     true = byte_size(Fix.content_hash) === 64,
+    {ok, <<"-spec f() -> ok.\nf() -> ok.\n">>} = kylix_diag:apply_fix(Fix, <<"f() -> ok.\n">>),
+    {error, stale} = kylix_diag:apply_fix(Fix, <<"f() -> no.\n">>),
+    {error, manual} = kylix_diag:apply_fix(hd(D1.fixes), <<"f() -> ok.\n">>),
+    %% The columns are of characters, and not of bytes
+    Accents = <<"%% ação\nf(\"é\", x)."/utf8>>,
+    Range = fun(Line, From, To) -> #{start => #{line => Line, column => From}, 'end' => #{line => Line, column => To}} end,
+    {ok, <<"%% ação\nf(\"é\", y)."/utf8>>} = kylix_diag:apply_fix(kylix_diag:make_fix(applicable, "", "a", #{range => Range(2, 8, 9), replacement => "y", content => Accents}), Accents),
+    {error, bad_range} = kylix_diag:apply_fix(kylix_diag:make_fix(applicable, "", "a", #{range => Range(2, 8, 99), replacement => "y", content => Accents}), Accents),
+    {error, bad_range} = kylix_diag:apply_fix(kylix_diag:make_fix(applicable, "", "a", #{range => Range(9, 1, 1), replacement => "y", content => Accents}), Accents),
     %% Semantic diagnostics integration
-    [SD | _] = [kylix_diag:from_semantic_diag(D, unicode:characters_to_binary(Snap.snapshot_id)) || D <- Snap.diagnostics],
+    [SD | _] = Snap.diagnostics,
+    true = SD.symbol === "s_util:missing_spec/0",
+    true = SD.range === #{start => #{line => 5, column => 1}, 'end' => #{line => 5, column => 13}},
     true = SD.code === "KYLIX-SPEC-MISSING",
     true = length(kylix_diag:filter([D1, SD], #{code => "KYLIX-SPEC-MISSING"})) === 2,
     true = kylix_diag:filter([D1], #{severity => warning}) === [],
+    ok.
+
+-spec first(iodata()) -> kylix_diag:diagnostic().
+first(Text) ->
+    case kylix_ks:translate(iolist_to_binary(Text), "m.ks", #{}) of
+        {error, E} -> kylix_diag:from_error(E, "m.ks", #{certainty => proven});
+        {ok, _} -> error({no_error_in, iolist_to_binary(Text)})
+    end.
+
+%% The check compiles the modules, and the calls between them too (#190, #192)
+-spec test_check(erlang:string()) -> ok.
+test_check(Tmp) ->
+    Dir = filename:join(Tmp, ~s"check"),
+    Write = fun(Name, Text) -> ok = file:write_file(filename:join(Dir, Name), Text) end,
+    ok = filelib:ensure_path(Dir),
+    Write(~s"a.ks", "-module(a).\n-export([f/0, g/0, h/0]).\n-behaviour(b).\n-spec f() -> integer().\nf() -> b:add(1, \"dois\").\n-spec g() -> integer().\ng() ->\n    b:nope(1).\n-spec h() -> string().\nh() -> 1.\n"),
+    Write(~s"b.ks", "-module(b).\n-export([add/2]).\n-callback f() -> integer().\n-spec add(integer(), integer()) -> integer().\nadd(A, B) -> A + B.\n"),
+    {ok, Snap} = kylix_semantic:project(Dir, #{check => true}),
+    [Arg, Undefined, Return] = Snap.diagnostics,
+    {"KYLIX-TYPE-ARG", "a:f/0", "integer()", "binary()"} = {Arg.code, Arg.symbol, Arg.expected, Arg.actual},
+    [#{symbol := "b:add/2", kind := "contract", file := "b.ks", line := 5}] = Arg.related,
+    {"KYLIX-REF-UNDEFINED", "a:g/0", #{line := 8, column := 5}} = {Undefined.code, Undefined.symbol, Undefined.range.start},
+    {"KYLIX-TYPE-RETURN", "a:h/0"} = {Return.code, Return.symbol},
+    %% The same twice, and nothing left in the project
+    {ok, Again} = kylix_semantic:project(Dir, #{check => true}),
+    true = Again.diagnostics === Snap.diagnostics,
+    {ok, [~s"a.ks", ~s"b.ks"]} = case file:list_dir(Dir) of {ok, Names} -> {ok, lists:sort(Names)} end,
+    %% Corrected, it is as the build
+    Write(~s"a.ks", "-module(a).\n-export([f/0]).\n-behaviour(b).\n-spec f() -> integer().\nf() -> b:add(1, 2).\n"),
+    {ok, Right} = kylix_semantic:project(Dir, #{check => true}),
+    [] = Right.diagnostics,
+    true = Right.snapshot_id =/= Snap.snapshot_id,
+    %% The revision before against this one
+    Before = filename:join(Tmp, ~s"before"),
+    ok = filelib:ensure_path(Before),
+    ok = file:write_file(filename:join(Before, ~s"b.ks"), "-module(b).\n-export([add/2]).\n-spec add(integer(), float()) -> float().\nadd(A, B) -> A + B.\n"),
+    {ok, Diff} = kylix_semantic_cli:diff(Before, Dir),
+    #{"functions" := #{"added" := ["a:f/0"], "removed" := [], "contract_changed" := [#{"symbol" := "b:add/2"}]}, "dependents" := ["a:f/0"], "files_changed" := ["a.ks", "b.ks"]} = Diff,
+    ok.
+
+%% The policies of a project as Kaptain: one shared by routes, callbacks here, in another module and in none, and a module
+%% whose route has no policy (#204)
+-spec test_security_audit(erlang:string()) -> ok.
+test_security_audit(Tmp) ->
+    Dir = filename:join(Tmp, ~s"audit"),
+    ok = filelib:ensure_path(Dir),
+    Write = fun(Name, Text) -> ok = file:write_file(filename:join(Dir, Name), Text) end,
+    Handler = fun(Name) -> ~f"-spec {{Name}}(kylix_request:request()) -> kylix_response:response().\n{{Name}}(R) -> R.json(#{ok => true}).\n" end,
+    Write(~s"clusters.ks", ["-module(clusters).\n-export([list/1, remove/1, watch/1, health/1, closed/1, own/1]).\n-auth(#{default => deny}).\n"
+        "-policy({cluster_admin, #{principals => [user, service_account], roles => [\"admin\"], permissions => [\"clusters:read\", \"clusters:delete\"], authorize => {rules, tenant}}}).\n"
+        "-policy({cluster_owner, #{authorize => own}}).\n-policy({elsewhere, #{authorize => {not_here, allow}}}).\n"
+        "-route(#{path => \"/clusters\", methods => [get, delete], handler => remove, policy => cluster_admin}).\n"
+        "-route(#{path => \"/clusters/watch\", methods => [get], handler => watch, policy => cluster_admin}).\n"
+        "-route(#{path => \"/mine\", methods => [get], handler => list, policy => cluster_owner}).\n"
+        "-route(#{path => \"/healthz\", methods => [get], handler => health, policy => public}).\n"
+        "-route(#{path => \"/closed\", methods => [get], handler => closed, policy => deny}).\n",
+        [Handler(N) || N <- ["list", "remove", "watch", "health", "closed"]],
+        "-spec own(#{atom() => atom()}) -> allow.\nown(_) -> allow.\n"]),
+    Write(~s"rules.ks", "-module(rules).\n-export([tenant/1]).\n-spec tenant(#{atom() => atom()}) -> allow.\ntenant(_) -> allow.\n"),
+    Write(~s"open.ks", ["-module(open).\n-export([a/1, b/1]).\n-auth(#{default => deny}).\n-route({\"/a\", [get], a}).\n", Handler("a"), "-spec b(string()) -> kylix_oauth2:id().\nb(_) -> \"Bearer abc.def.ghi\".\n"]),
+    Write(~s".env", "PASSWORD=segredo\n"),
+    {ok, Project} = kylix_semantic_provider:open(Dir, #{check => true}),
+    [{"clusters:cluster_admin", ["GET /clusters", "DELETE /clusters", "GET /clusters/watch"], "rules:tenant/1", resolved}] =
+        [from P in Project.policies where "clusters:delete" in P.permissions select {P.id, P.routes, P.callback, P.resolution}],
+    [{cluster_owner, "clusters:own/1", resolved}, {elsewhere, "not_here:allow/1", unresolved}] =
+        [from P in Project.policies where P.roles === [] order by P.name select {P.name, P.callback, P.resolution}],
+    [#{public := 1, denied := 1, without_policy := 0, routes := 6}] = [from M in Project.security where M.module === clusters select M],
+    [#{protected := true, without_policy := 1}] = [from M in Project.security where M.module === open select M],
+    [{"KYLIX-SEC-MISSING-POLICY", "open.ks", 4}] = [from D in Project.diagnostics where D.phase === resolve select {D.code, D.file, D.line}],
+    {ok, #{"handlers" := ["clusters:remove/1", "clusters:watch/1"], "callback" := #{"symbol" := "rules:tenant/1", "certainty" := "resolved"}}} =
+        kylix_semantic_cli:impact(Dir, "policy:clusters:cluster_admin"),
+    %% Nothing of the text of the sources or of the environment comes out
+    All = iolist_to_binary([json:encode(element(2, kylix_semantic_provider:search(Project.snapshot, #{"source" => Of, "limit" => 200})))
+        || Of <- ["modules", "functions", "calls", "routes", "policies", "security", "diagnostics"]]),
+    [nomatch = binary:match(All, Secret) || Secret <- ["segredo", "abc.def"]],
     ok.
 
 %% #191
 -spec test_provider(kylix_semantic:project_snapshot()) -> ok.
 test_provider(Snap) ->
     %% All 8 sources execute cleanly through the provider contract
-    Sources = [modules, functions, types, references, calls, dependencies, routes, diagnostics],
+    Sources = [modules, functions, types, references, calls, dependencies, routes, policies, security, sqls, tests, diagnostics],
     lists:foreach(fun(Kind) ->
         Desc = kylix_semantic_provider:source(Snap, Kind),
         true = kylix_query_provider:is_source(Desc),
@@ -176,6 +277,34 @@ test_provider(Snap) ->
     true = Empty === [],
     Diags = kylix_semantic_provider:query(Snap, diagnostics, #{code => <<"KYLIX-SPEC-MISSING">>}),
     true = length(Diags) === 1,
+    %% The queries of the language, over the fields of the project
+    Project = kylix_semantic_provider:sources(Snap),
+    ["missing_spec"] = [from F in Project.functions where F.origin === authored andalso F.spec_status === missing select atom_to_binary(F.name)],
+    [{"/healthz", get}, {"/notes", post}] = [from R in Project.routes order by R.path select {R.path, R.method}],
+    ["s_api:create/1"] = [from C in Project.calls where C.callee === "s_svc:save/1" select C.caller],
+    [{"/notes", declared}] = [from R in Project.routes join F in Project.functions on R.handler === F.id where R.policy =/= public select {R.path, F.spec_status}],
+    [#{name := notes_write, routes := ["POST /notes"]}] = [from P in Project.policies where "notes:write" in P.permissions select #{name => P.name, routes => P.routes}],
+    [#{protected := true, public := 1, denied := 0, without_policy := 0}] = [from M in Project.security select M],
+    {ok, [_]} = kylix_stream:to_list(lazy from F in Project.functions where F.module === s_util limit 1),
+    %% The condition that is data is done at the source, and gives the same
+    Functions = kylix_semantic_provider:source(Snap, functions),
+    {ok, Narrow, [], _} = kylix_semantic_provider:plan(Functions, [{filter, {eq, module, s_svc}}, {filter, {eq, arity, 1}}], #{}),
+    {ok, Pipe} = kylix_semantic_provider:execute(Narrow, [], #{}),
+    {ok, Narrowed} = kylix_stream:to_list(Pipe),
+    true = Narrowed === [from F in Project.functions where F.module === s_svc andalso F.arity === 1 select F],
+    %% And who asks with data
+    Page = kylix_semantic_provider:search(Snap, #{"source" => "functions", "where" => [#{"field" => "module", "value" => "s_svc"}], "select" => ["name"], "order_by" => ["name"], "limit" => 4}),
+    {ok, #{"total" := 6, "rows" := [#{"name" := "cyc_a"}, _, _, _], "next_cursor" := Cursor}} = Page,
+    {ok, #{"rows" := [_, _], "next_cursor" := null}} = kylix_semantic_provider:search(Snap, #{"source" => "functions", "where" => [#{"field" => "module", "value" => "s_svc"}], "limit" => 4, "cursor" => Cursor}),
+    {error, #{"error" := "stale_cursor"}} = kylix_semantic_provider:search(Snap#{snapshot_id := ~s"other"}, #{"source" => "functions", "cursor" => Cursor}),
+    [{error, #{"error" := Wrong}} = kylix_semantic_provider:search(Snap, Request) || {Wrong, Request} <- [
+        {"unknown_source", #{"source" => "files"}}, {"unknown_source", #{}},
+        {"unknown_field", #{"source" => "functions", "select" => ["body"]}},
+        {"unknown_field", #{"source" => "functions", "where" => [#{"field" => "body", "value" => 1}]}},
+        {"unknown_op", #{"source" => "functions", "where" => [#{"field" => "name", "op" => "apply", "value" => 1}]}},
+        {"invalid_where", #{"source" => "functions", "where" => ["halt()"]}},
+        {"invalid_limit", #{"source" => "functions", "limit" => 100000}},
+        {"invalid_cursor", #{"source" => "functions", "cursor" => 1}}]],
     ok.
 
 %% #192
@@ -213,6 +342,16 @@ test_cli(Proj) ->
     ChkMap = json:decode(OutChk),
     true = maps:get(<<"status">>, ChkMap) === <<"errors">>,
     true = maps:get(<<"diagnostic_count">>, ChkMap) >= 1,
+    %% A policy: who it protects
+    {0, OutPolicy} = kylix_semantic_cli:run(["impact", "policy:s_api:notes_write", Proj, "--format=json"]),
+    #{"handlers" := ["s_api:create/1"], "routes" := [#{"path" := "/notes", "method" := "post"}], "callback" := null} = json:decode(OutPolicy),
+    {1, _} = kylix_semantic_cli:run(["impact", "policy:s_api:nope", Proj]),
+    %% Without the arity
+    {0, _} = kylix_semantic_cli:run(["inspect", "s_api:create", Proj]),
+    %% The rows of a source
+    {0, OutQuery} = kylix_semantic_cli:run(["query", "routes", "policy!=public", "--select=path", ~f"--root={{unicode:characters_to_binary(Proj)}}", "--format=json"]),
+    #{"rows" := [#{"path" := "/notes"}], "total" := 1} = json:decode(OutQuery),
+    {2, _} = kylix_semantic_cli:run(["query", "routes", "--write=x"]),
     %% Unknown symbol -> exit code 1 (human & json)
     {1, HErr} = kylix_semantic_cli:run(["inspect", "s_api:nope/9", Proj]),
     true = binary:match(HErr, "error:") =/= nomatch,
@@ -230,12 +369,12 @@ test_mcp(Proj) ->
     PingResp = json:decode(kylix_semantic_mcp:handle_line(Proj,
         <<"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}">>)),
     true = maps:get(<<"result">>, PingResp) === #{},
-    %% tools/list exposes all 7 read-only tools
+    %% tools/list exposes all 8 read-only tools
     ListResp = json:decode(kylix_semantic_mcp:handle_line(Proj,
         <<"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}">>)),
     Tools = maps:get(<<"tools">>, maps:get(<<"result">>, ListResp)),
-    true = length(Tools) === 7,
-    %% Exercise ALL 7 tools
+    true = length(Tools) === 8,
+    %% Exercise ALL 8 tools
     Calls = [
         {<<"semantic_project">>, <<"{}">>, <<"module_count">>},
         {<<"semantic_inspect">>, <<"{\"symbol\":\"s_api:create/1\"}">>, <<"symbol">>},
@@ -243,6 +382,7 @@ test_mcp(Proj) ->
         {<<"semantic_explain">>, <<"{\"symbol\":\"s_api:create/1\"}">>, <<"evidence">>},
         {<<"semantic_diagnostics">>, <<"{\"severity\":\"error\"}">>, <<"diagnostics">>},
         {<<"semantic_references">>, <<"{\"symbol\":\"s_svc:save/1\"}">>, <<"outgoing">>},
+        {<<"semantic_query">>, <<"{\"source\":\"routes\",\"where\":[{\"field\":\"policy\",\"value\":\"public\"}]}">>, <<"rows">>},
         {<<"semantic_check">>, <<"{}">>, <<"status">>}
     ],
     lists:foreach(fun({ToolName, ArgsJson, ExpectKey}) ->
@@ -260,6 +400,12 @@ test_mcp(Proj) ->
     BadTool = json:decode(kylix_semantic_mcp:handle_line(Proj,
         <<"{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"shell_exec\",\"arguments\":{}}}">>)),
     true = maps:get(<<"isError">>, maps:get(<<"result">>, BadTool)) === true,
+    %% The arguments follow the schema of the tool
+    [begin
+        #{"error" := #{"code" := -32602}} = json:decode(kylix_semantic_mcp:handle_line(Proj, ~f"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"{{Tool}}\",\"arguments\":{{Args}}}}"))
+    end || {Tool, Args} <- [{"semantic_inspect", "{}"}, {"semantic_inspect", "{\"symbol\":1}"}, {"semantic_impact", "{\"symbol\":\"a:b/1\",\"max_depth\":99}"},
+        {"semantic_project", "{\"root\":\"/etc\"}"}, {"semantic_query", "{\"source\":\"files\"}"}, {"semantic_query", "{\"source\":\"routes\",\"where\":[{\"fun\":\"halt\"}]}"}, {"semantic_check", "[]"}]],
+    test_mcp_session(Proj),
     %% malformed JSON -> -32700 parse error
     ParseErr = json:decode(kylix_semantic_mcp:handle_line(Proj, <<"{not json">>)),
     true = maps:get(<<"code">>, maps:get(<<"error">>, ParseErr)) === -32700,
@@ -279,6 +425,44 @@ test_mcp(Proj) ->
     noreply = kylix_semantic_mcp:handle_line(Proj,
         <<"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}">>),
     ok.
+
+%% A whole conversation: the version, a request cancelled, two at the same time and the end of the input.
+-spec test_mcp_session(erlang:string()) -> ok.
+test_mcp_session(Proj) ->
+    Table = ets:new(answers, [public, duplicate_bag]),
+    Lines = [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"semantic_check\"}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":2}}",
+        "",
+        "not json",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"três\",\"method\":\"tools/call\",\"params\":{\"name\":\"semantic_inspect\",\"arguments\":{\"symbol\":\"s_api:create/1\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}"
+    ],
+    Next = atomics:new(1, []),
+    ok = kylix_semantic_mcp:serve(Proj, #{
+        read => fun() -> N = atomics:add_get(Next, 1, 1), N =< length(Lines) ? lists:nth(N, Lines) : eof end,
+        write => fun(Line) -> ets:insert(Table, {answer, json:decode(Line)}), ok end}),
+    Answers = [A || {_, A} <- ets:tab2list(Table)],
+    [1, 4, null, "três"] = lists:sort([map_get("id", A) || A <- Answers]),
+    [#{"result" := #{"protocolVersion" := "2025-06-18"}}] = [A || #{"id" := 1} = A <- Answers],
+    ok.
+
+%% The installed command, in the folder of the project: the root is "." and the requests come from a pipe.
+-spec test_command(erlang:string()) -> ok.
+test_command(Proj) ->
+    Kylix = filename:join([code:root_dir(), "bin", "kylix"]),
+    case filelib:is_regular(Kylix) of
+        false -> io:format("  [command] [NOT RUN] there is no ~ts~n", [Kylix]);
+        true ->
+            Run = fun(Command) -> unicode:characters_to_binary(os:cmd(unicode:characters_to_list(~f"cd {{unicode:characters_to_binary(Proj)}} && {{Command}}"))) end,
+            #{"diagnostics" := [#{"file" := "s_util.ks", "code" := "KYLIX-SPEC-MISSING"}]} = json:decode(Run(~f"{{Kylix}} semantic check --format=json")),
+            #{"diagnostic_count" := 1} = json:decode(Run(~f"{{Kylix}} semantic check ../app --format=json")),
+            Request = ~s"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"semantic_inspect\",\"arguments\":{\"symbol\":\"s_api:create/1\"}}}",
+            #{"id" := 7, "result" := #{"structuredContent" := #{"file" := "s_api.ks"}}} = json:decode(Run(~f"echo '{{Request}}' | {{Kylix}} semantic mcp")),
+            ok
+    end.
 
 %% #194
 -spec test_effects(kylix_semantic:project_snapshot()) -> ok.

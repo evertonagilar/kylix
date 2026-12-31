@@ -87,9 +87,10 @@ endif
 programs: build/kylix_vm ## Os nomes dos programas (erl, erlc, kylix...) em build/otp/bin
 	@mkdir -p build/otp/$(ERTS)/bin
 	@[ build/kylix_vm -ef build/otp/$(ERTS)/bin/beam.smp ] || ln -f build/kylix_vm build/otp/$(ERTS)/bin/beam.smp 2>/dev/null || cp build/kylix_vm build/otp/$(ERTS)/bin/beam.smp
-	@for p in $(PROGRAMS); do ln -sfn beam.smp build/otp/$(ERTS)/bin/$$p; ln -sfn ../$(ERTS)/bin/$$p build/otp/bin/$$p; done
+	@# The ones that are there already stay: two make at the same time would fail.
+	@for p in $(PROGRAMS); do [ -e build/otp/$(ERTS)/bin/$$p ] || ln -sfn beam.smp build/otp/$(ERTS)/bin/$$p; [ -e build/otp/bin/$$p ] || ln -sfn ../$(ERTS)/bin/$$p build/otp/bin/$$p; done
 	@mkdir -p build/otp/lib/$(OS_MON)/priv/bin
-	@for p in memsup cpu_sup; do ln -sfn ../../../../$(ERTS)/bin/beam.smp build/otp/lib/$(OS_MON)/priv/bin/$$p; done
+	@for p in memsup cpu_sup; do [ -e build/otp/lib/$(OS_MON)/priv/bin/$$p ] || ln -sfn ../../../../$(ERTS)/bin/beam.smp build/otp/lib/$(OS_MON)/priv/bin/$$p; done
 
 stage3: bootstrap vm ## O mesmo, na VM do Kylix
 	@rm -rf build/stage3 && mkdir -p build/stage3
@@ -290,8 +291,8 @@ test-security: vm build/erl/.ready ## Kylix Security core contracts, DSL e provi
 
 test-semantic: vm build/erl/.ready ## Semantic Engine (#189-#196)
 	@mkdir -p build/test/semantic
-	./build/otp/bin/kylix erl -o build/test/semantic lib/kylix_semantic.ks lib/kylix_diag.ks lib/kylix_semantic_provider.ks lib/kylix_semantic_cli.ks lib/kylix_semantic_mcp.ks lib/kylix_effects.ks lib/kylix_contracts.ks lib/kylix_mailbox.ks test/kylix_semantic_test.ks test/kylix_semantic_suite_test.ks
-	./build/otp/bin/erlc -o build/test/semantic build/test/semantic/kylix_semantic.erl build/test/semantic/kylix_diag.erl build/test/semantic/kylix_semantic_provider.erl build/test/semantic/kylix_semantic_cli.erl build/test/semantic/kylix_semantic_mcp.erl build/test/semantic/kylix_effects.erl build/test/semantic/kylix_contracts.erl build/test/semantic/kylix_mailbox.erl build/test/semantic/kylix_semantic_test.erl build/test/semantic/kylix_semantic_suite_test.erl
+	./build/otp/bin/kylix erl -o build/test/semantic lib/kylix_semantic.ks lib/kylix_check.ks lib/kylix_diag.ks lib/kylix_semantic_provider.ks lib/kylix_semantic_cli.ks lib/kylix_semantic_mcp.ks lib/kylix_effects.ks lib/kylix_contracts.ks lib/kylix_mailbox.ks test/kylix_semantic_test.ks test/kylix_semantic_suite_test.ks
+	./build/otp/bin/erlc -o build/test/semantic build/test/semantic/kylix_semantic.erl build/test/semantic/kylix_check.erl build/test/semantic/kylix_diag.erl build/test/semantic/kylix_semantic_provider.erl build/test/semantic/kylix_semantic_cli.erl build/test/semantic/kylix_semantic_mcp.erl build/test/semantic/kylix_effects.erl build/test/semantic/kylix_contracts.erl build/test/semantic/kylix_mailbox.erl build/test/semantic/kylix_semantic_test.erl build/test/semantic/kylix_semantic_suite_test.erl
 	@cd build/test/semantic && KYLIX_TARGET=128MB timeout 100 ../../otp/bin/erl -pa . -noinput -eval 'kylix_semantic_test:run("$(KYLIX_ROOT)"), kylix_semantic_suite_test:run("$(KYLIX_ROOT)"), halt().'
 
 # The web framework of lib/, with Cowboy in the versions that RabbitMQ 4.4.2 uses, and with Gun for the client of a WebSocket.

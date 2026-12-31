@@ -45,6 +45,7 @@
     {"invalid/spec_removed_tilde_str.ks", "LEX-004", {error, 4, "was removed"}},
     {"invalid/spec_removed_tilde_i.ks", "LEX-004", {error, 4, "was removed"}},
     {"invalid/spec_proto_var_size.ks", "SEM-PROTO-001", {error, 2, "has no fixed size"}},
+    {"invalid/spec_sql_lines.ks", "SEM-SQL-001", {mid_error, 21}},
     {"invalid/spec_sql_star.ks", "SEM-SQL-001", {error, 2, "SELECT * is not allowed"}},
     {"invalid/spec_sql_dup_col.ks", "SEM-SQL-001", {error, 2, "duplicate SQL projection column"}},
     {"invalid/spec_sql_param_from.ks", "SEM-SQL-001", {error, 2, "cannot be used in structural FROM position"}},

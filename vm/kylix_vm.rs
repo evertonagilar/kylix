@@ -12235,7 +12235,8 @@ fn run_program() {
             flags(&["-noinput", "-mode", "minimal", "-boot", "start_clean"], paths)
         }
         "escript" => escript_args(args),
-        "kylix" => flags(&["-noinput", "-boot", "no_dot_erlang", "-s", "kylix_build", "main", "-extra"], args),
+        // The MCP server is the only command that reads its input.
+        "kylix" => flags(&[if args.starts_with(&["semantic".into(), "mcp".into()]) { "-noshell" } else { "-noinput" }, "-boot", "no_dot_erlang", "-s", "kylix_build", "main", "-extra"], args),
         "dialyzer" => flags(&["+B", "-noinput", "-boot", "start_clean", "-run", "dialyzer", "plain_cl", "-extra"], args),
         "typer" => flags(&["+B", "-noinput", "-boot", "start_clean", "-run", "typer", "start", "-extra"], args),
         "kylix_vm" => match args.iter().position(|a| a == "-main") {

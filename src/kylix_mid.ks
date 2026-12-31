@@ -3,8 +3,8 @@
 %%% Transforms Erlang/OTP 29 AST into normalized Core IR.
 %%%-------------------------------------------------------------------
 -module(kylix_mid).
--export([lower/2, type_warnings/2, format_error/1]).
--export_type([var_id/0, ir/0, ir_pattern/0, ir_guard/0, ir_clause/0, ir_function/0, ir_module/0, record_id/0, segment/0, fail_kind/0]).
+-export([lower/2, type_warnings/2, format_error/1, describe_error/1, module_facts/1]).
+-export_type([var_id/0, ir/0, ir_pattern/0, ir_guard/0, ir_clause/0, ir_function/0, ir_module/0, record_id/0, segment/0, fail_kind/0, module_facts/0]).
 
 %% ===================================================================
 %% Types: the intermediate representation
@@ -78,6 +78,7 @@
 %% How a type is read: the module of its names, the values of its variables, and how deep it may still go.
 %% literal: the text that is written there, which is not in a t().
 -type context() :: #{module := module(), vars := #{atom() => {form, form()} | {type, t()}}, depth := integer(), literal => binary()}.
+-type module_facts() :: info().
 -type info() :: #{types := map(), records := map(), refined := map(), specs := map(), exports := all | [fa()]}.
 %% Where a value is wrong, the type as it was written, and what is there.
 -type refuted() :: none | {Path :: [literal_val()], Type :: iodata(), t()}.
@@ -2162,7 +2163,7 @@ type_warnings(Forms, Opts) ->
         false -> [];
         true ->
             %% In a process, so that nothing of it stays.
-            {Pid, Ref} = spawn_monitor(() -> exit({types, check_module(Forms, Types, Slow, warn_missing_clauses in AllOpts)})),
+            {Pid, Ref} = spawn_monitor(() -> exit({types, begin put(types_known, proplists:get_value(known_modules, Opts, #{})), check_module(Forms, Types, Slow, warn_missing_clauses in AllOpts) end})),
             receive
                 {'DOWN', Ref, process, Pid, {types, Ws}} -> Ws;
                 %% A defect here cannot stop a program from being compiled.
@@ -2171,9 +2172,41 @@ type_warnings(Forms, Opts) ->
             end
     end.
 
+%% What the other modules of the program may know of this one. A tool that has the sources, and no .beam, gives it in the option
+%% {known_modules, #{Module => Facts}}.
+-spec module_facts([form()]) -> info().
+module_facts(Forms) ->
+    Open = [1 || {attribute, _, compile, O} <- Forms, export_all in lists:flatten([O])] !== [],
+    Exports = [{module_info, 0}, {module_info, 1} | lists:append([L || {attribute, _, export, L} <- Forms])],
+    (info_of_forms(Forms))#{exports => (Open ? all : Exports)}.
+
 -spec path_text(literal_val()) -> iodata().
 path_text(an_element) -> [$", "an element", $"];
 path_text(P) -> io_lib:format("~0tp", [P]).
+
+%% What an error is, for a tool: the code of the catalog of kylix_diag, and what there is of the function and the two types.
+-spec describe_error(error_reason()) -> #{code := binary(), function => mfa() | fa(), expected => charlist(), actual => charlist()}.
+describe_error({argument, F, _, Expected, Got}) ->
+    #{code => text_boundary(Expected, Got) ? "KYLIX-TYPE-STRING-BOUNDARY" : "KYLIX-TYPE-ARG", function => F, expected => type_text(Expected), actual => type_text(Got)};
+describe_error({arguments, F, Got}) ->
+    #{code => "KYLIX-TYPE-ARG", function => F, actual => unicode:characters_to_list(["(", lists:join(", ", [type_text(T) || T <- Got]), ")"])};
+describe_error({return, F, Expected, Got}) -> #{code => "KYLIX-TYPE-RETURN", function => F, expected => type_text(Expected), actual => type_text(Got)};
+describe_error({field, _, _, Expected, Got}) -> #{code => "KYLIX-TYPE-FIELD", expected => type_text(Expected), actual => type_text(Got)};
+describe_error({operator, _, _, Expected, Got}) -> #{code => "KYLIX-TYPE-OPERATOR", expected => type_text(Expected), actual => type_text(Got)};
+describe_error({expects, _, Expected, Got}) -> #{code => "KYLIX-TYPE-OPERATOR", expected => type_text(Expected), actual => type_text(Got)};
+describe_error({refuted, What, {_, Type, Got}}) ->
+    Of = case What of {argument, F, _} -> #{function => F}; {return, F} -> #{function => F}; _ -> #{} end,
+    Of#{code => "KYLIX-TYPE-REFINED", expected => unicode:characters_to_list(Type), actual => type_text(Got)};
+describe_error({pattern, Got}) -> #{code => "KYLIX-TYPE-PATTERN", actual => type_text(Got)};
+describe_error({missing, T}) -> #{code => "KYLIX-TYPE-MISSING-CLAUSE", actual => type_text(T)};
+describe_error({undefined, M, F, A}) -> #{code => "KYLIX-REF-UNDEFINED", function => {M, F, A}};
+describe_error({removed_api, M, F, A}) -> #{code => "KYLIX-SQL-REMOVED-API", function => {M, F, A}};
+describe_error({slow, _, _}) -> #{code => "KYLIX-PERF-LOOP"};
+describe_error(_) -> #{code => "KYLIX-DIAG-GENERAL"}.
+
+%% A text in UTF-8 where the OTP wants a list of characters.
+-spec text_boundary(t(), t()) -> boolean().
+text_boundary(Expected, Got) -> erl_types:t_is_binary(Got) andalso erl_types:t_is_list(Expected).
 
 -spec format_error(error_reason()) -> iolist().
 format_error({argument, F, N, Expected, Got}) ->
@@ -3192,7 +3225,7 @@ passes(Test, V) ->
 info(Mod) ->
     case get({types_info, Mod}) of
         undefined ->
-            Info = try read_info(Mod) catch _:_ -> none end,
+            Info = case get(types_known) of #{Mod := Known} -> Known; _ -> try read_info(Mod) catch _:_ -> none end end,
             put({types_info, Mod}, Info),
             Info;
         Info -> Info
