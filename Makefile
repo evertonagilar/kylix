@@ -693,7 +693,7 @@ JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto tes
 test-jit: vm ## As mesmas suítes, com código de máquina para tudo
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-native-deps test-db test-properties test-config test-layout test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
+test: test-spec test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-native-deps test-db test-properties test-config test-layout test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
 
 clean: ## Apaga o que foi compilado
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
