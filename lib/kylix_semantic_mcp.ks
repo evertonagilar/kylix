@@ -66,6 +66,7 @@ serve(Root) ->
 %% The lines come from a process, so that a cancellation is seen while a request runs. Each request is a process too.
 -spec serve(string() | erlang:string(), #{read := fun(() -> unicode:chardata() | eof | {error, atom()}), write := fun((binary()) -> ok)}) -> ok.
 serve(Root, #{read := Read, write := Write}) ->
+    kylix_semantic:remember(),
     Me = self(),
     {Reader, Ref} = spawn_monitor(fun() -> lines(Me, Read) end),
     turn(#{root => Root, write => Write, reader => Reader, ref => Ref, running => #{}, waiting => [], open => true}).

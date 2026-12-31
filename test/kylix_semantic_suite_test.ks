@@ -26,6 +26,7 @@ run(Root0) ->
         test_cli(Proj),
         test_mcp(Proj),
         test_command(Proj),
+        test_remember(Proj),
         test_effects(Snap),
         test_contracts(),
         test_mailbox(Snap),
@@ -466,6 +467,38 @@ test_command(Proj) ->
             #{"id" := 7, "result" := #{"structuredContent" := #{"file" := "s_api.ks"}}} = json:decode(Run(~f"echo '{{Request}}' | {{Kylix}} semantic mcp")),
             ok
     end.
+
+%% What is kept answers the same as what is made: with nothing changed, and after a source is changed, added and removed, or a
+%% header, that the check reads.
+-spec test_remember(erlang:string()) -> ok.
+test_remember(Proj) ->
+    New = filename:join(Proj, "s_new.ks"),
+    Header = filename:join(Proj, "s_new.hrl"),
+    Same = fun() ->
+        {ok, Kept} = kylix_semantic:project(Proj, #{check => true}),
+        {ok, Made} = kylix_semantic:project(Proj, #{check => true, beam_paths => []}),
+        true = Kept === Made,
+        {ok, Again} = kylix_semantic:project(Proj, #{check => true}),
+        true = Again === Kept,
+        Kept
+    end,
+    Me = self(),
+    {_, Ref} = spawn_monitor(fun() ->
+        ok = kylix_semantic:remember(),
+        First = Same(),
+        ok = file:write_file(Header, "-define(ANSWER, 1).\n"),
+        ok = file:write_file(New, "-module(s_new).\n-export([a/0]).\n-include(\"s_new.hrl\").\n\n-spec a() -> integer().\na() -> ?ANSWER.\n"),
+        Second = Same(),
+        true = is_map_key(s_new, Second.modules) andalso Second.snapshot_id !== First.snapshot_id,
+        ok = file:write_file(Header, "-define(ANSWER, not_a_number).\n"),
+        Third = Same(),
+        true = length(Third.diagnostics) === length(Second.diagnostics) + 1,
+        ok = file:delete(New),
+        ok = file:delete(Header),
+        true = (Same()).snapshot_id === First.snapshot_id,
+        Me ! remembered
+    end),
+    receive {'DOWN', Ref, process, _, normal} -> receive remembered -> ok end; {'DOWN', Ref, process, _, Why} -> error(Why) end.
 
 %% #194
 -spec test_effects(kylix_semantic:project_snapshot()) -> ok.

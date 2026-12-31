@@ -7,6 +7,7 @@ O módulo [kylix_semantic_mcp.ks](../lib/kylix_semantic_mcp.ks) expõe o **Kylix
 - **Somente leitura:** nenhuma escrita em arquivo, shell, `eval`, `apply` arbitrário ou chamada de rede.
 - **Raiz autorizada:** fixada ao iniciar `kylix_semantic_mcp:serve(Root)`; respeita contenção de caminho e exclusão de arquivos sensíveis (`.env`, `.pem`, `.key`, `.db`, `build/`, symlinks fora da raiz).
 - **Sem átomos arbitrários:** símbolos recebidos do cliente passam por `binary_to_existing_atom/2`.
+- **Reuso:** o servidor guarda o último snapshot do projeto na memória e só o usa enquanto os arquivos são os mesmos (conteúdo das fontes; tamanho e data dos demais). No Kaptain, 47 módulos, uma consulta repetida leva cerca de 60 ms, e o `semantic_check` só recompila depois de uma mudança. As dependências fora da raiz não são vigiadas: ao trocá-las, reinicie o servidor.
 - **Transporte limpo:** apenas JSON-RPC 2.0 UTF-8 em `stdout`; limite de `1 MB` por linha (`-32600`).
 - **Opcional:** compilar e executar aplicações Kylix não depende de MCP nem de nenhum provedor de IA.
 

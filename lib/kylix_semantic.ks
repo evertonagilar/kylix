@@ -5,12 +5,17 @@
 %%% (KSpc / abstract_code / exports) without executing project code.
 %%%-------------------------------------------------------------------
 -module(kylix_semantic).
--export([project/1, project/2, module/2, function/2, references/2, routes/1, sqls/1, to_map/1, policy/3, format_symbol/3]).
+-export([project/1, project/2, remember/0, module/2, function/2, references/2, routes/1, sqls/1, to_map/1, policy/3, format_symbol/3]).
 -export_type([project_snapshot/0, symbol_id/0, module_info/0, function_info/0,
               type_info/0, route_info/0, policy_info/0, security_info/0, test_info/0, project_options/0, sql_info/0, reference_info/0, dependency_info/0,
               semantic_error/0]).
 
+-include_lib("kernel/include/file.hrl").
+
 -define(SCHEMA_VERSION, 1).
+-define(SNAPSHOTS, kylix_semantic_snapshots).
+
+-type made() :: {ok, project_snapshot()} | {error, semantic_error()}.
 
 -type symbol_id() :: {module(), atom(), arity()}.
 -type origin() :: authored | generated | imported | external.
@@ -183,16 +188,53 @@ project(Root0, Opts) ->
     case canonical_root(RootStr) of
         {error, Err} -> {error, Err};
         {ok, Root} ->
-            IncludeTests = maps:get(include_tests, Opts, true),
-            IncludeDeps = maps:get(include_deps, Opts, false),
-            BeamPaths = maps:get(beam_paths, Opts, []),
-            SourceFiles = discover_sources(Root, IncludeTests),
-            DepBeams = case IncludeDeps of
-                true -> discover_beams(Root, BeamPaths);
-                false -> lists:append([list_beams(to_chars(P)) || P <- BeamPaths])
-            end,
-            build_snapshot(Root, SourceFiles, DepBeams, maps:get(check, Opts, false))
+            remembered(Root, Opts, () -> made(Root, Opts))
     end.
+
+%% A server answers many questions about the same project. After this, the last snapshot of each project is kept while the
+%% process that called it lives, and it is used again only while the files are the same.
+-spec remember() -> ok.
+remember() ->
+    ets:whereis(?SNAPSHOTS) === undefined andalso ets:new(?SNAPSHOTS, [named_table, public, {read_concurrency, true}]),
+    ok.
+
+%% The beams of the dependencies are not in the fingerprint: a snapshot with them is always made.
+-spec remembered(erlang:string(), project_options(), fun(() -> made())) -> made().
+remembered(Root, Opts, Make) ->
+    case ets:whereis(?SNAPSHOTS) === undefined orelse maps:keys(Opts) -- [check, include_tests] !== [] of
+        true -> Make();
+        false ->
+            %% Before the snapshot: what changes while it is made is seen by the next question.
+            Now = fingerprint(Root),
+            case ets:lookup(?SNAPSHOTS, {Root, Opts}) of
+                [{_, Now, Snapshot}] -> {ok, Snapshot};
+                _ ->
+                    Made = Make(),
+                    case Made of {ok, New} -> ets:insert(?SNAPSHOTS, {{Root, Opts}, Now, New}); _ -> ok end,
+                    Made
+            end
+    end.
+
+%% The sources by what they have; the headers, templates and the rest that a source may read, by size and time.
+-spec fingerprint(erlang:string()) -> binary().
+fingerprint(Root) ->
+    crypto:hash(sha256, term_to_binary([{File, is_source(File) ? file_hash(File) : file:read_file_info(File, [raw, {time, posix}]).seen()} || File <- walk_dir(Root, Root, true, [])])).
+
+-spec seen({ok, file:file_info()} | {error, atom()}) -> tuple().
+seen({ok, #file_info{size = Size, mtime = Changed, ctime = Touched}}) -> {Size, Changed, Touched};
+seen(Error) -> Error.
+
+-spec made(erlang:string(), project_options()) -> made().
+made(Root, Opts) ->
+    IncludeTests = maps:get(include_tests, Opts, true),
+    IncludeDeps = maps:get(include_deps, Opts, false),
+    BeamPaths = maps:get(beam_paths, Opts, []),
+    SourceFiles = discover_sources(Root, IncludeTests),
+    DepBeams = case IncludeDeps of
+        true -> discover_beams(Root, BeamPaths);
+        false -> lists:append([list_beams(to_chars(P)) || P <- BeamPaths])
+    end,
+    build_snapshot(Root, SourceFiles, DepBeams, maps:get(check, Opts, false)).
 
 -spec module(project_snapshot(), module()) -> {ok, module_info()} | {error, semantic_error()}.
 module(Snapshot, Mod) ->
@@ -483,8 +525,12 @@ is_sensitive_or_ignored(RelPath) ->
 
 -spec discover_sources(erlang:string(), boolean()) -> [erlang:string()].
 discover_sources(Root, IncludeTests) ->
-    walk_dir(Root, Root, IncludeTests, []).
+    [F || F <- walk_dir(Root, Root, IncludeTests, []), is_source(F)].
 
+-spec is_source(erlang:string()) -> boolean().
+is_source(File) -> filename:extension(File) in [~s".ks", ~s".erl"].
+
+%% All of the files of the project, without the ones that are of nobody's concern.
 -spec walk_dir(erlang:string(), erlang:string(), boolean(), [erlang:string()]) -> [erlang:string()].
 walk_dir(Root, Dir, IncludeTests, Acc) ->
     case file:list_dir(Dir) of
@@ -503,10 +549,7 @@ walk_dir(Root, Dir, IncludeTests, Acc) ->
                                     false -> walk_dir(Root, Full, IncludeTests, A)
                                 end;
                             false ->
-                                case lists:suffix(~s".ks", Name) orelse lists:suffix(~s".erl", Name) of
-                                    true -> [Full | A];
-                                    false -> A
-                                end
+                                [Full | A]
                         end
                 end
             end, Acc, lists:sort(Names));
