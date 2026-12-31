@@ -8,7 +8,7 @@ run(Root) ->
     CasesDir = filename:join([Root, "spec", "conformance"]),
     {ok, Text} = file:read_file(Grammar),
     Count = grammar(Text),
-    ok = check_operators(),
+    ok = check_operators(filename:join(Root, "spec")),
     {ok, [Cases]} = file:consult(filename:join(CasesDir, "cases.term")),
     ok = check_manifest(CasesDir, Cases),
     Results = [check_case(CasesDir, Case) || Case <- Cases],
@@ -94,24 +94,69 @@ reachable([N | T], Rules, Seen) ->
         false -> reachable(maps:get(N, Rules) ++ T, Rules, Seen#{N => true})
     end.
 
-check_operators() ->
-    Expected = [
-        {'?=',18,right}, {'=',20,right}, {'!',20,right}, {'?',25,right},
-        {'orelse',30,left}, {'andalso',40,left},
-        {'==',50,left}, {'/=',50,left}, {'=<',50,left}, {'<',50,left},
-        {'>=',50,left}, {'>',50,left}, {'=:=',50,left}, {'=/=',50,left},
-        {in,50,left}, {not_in,50,left}, {is,50,left}, {as,50,left},
-        {union,55,left}, {union_all,55,left}, {except,55,left}, {except_all,55,left},
-        {intersect,57,left}, {intersect_all,57,left}, {'++',60,right}, {'--',60,right},
-        {'..',62,left}, {'..<',62,left}, {'??',65,right},
-        {'+',70,left}, {'-',70,left}, {'bor',70,left}, {'bxor',70,left},
-        {'bsl',70,left}, {'bsr',70,left}, {'or',70,left}, {'xor',70,left},
-        {'*',80,left}, {'/',80,left}, {'div',80,left}, {'rem',80,left},
-        {'band',80,left}, {'and',80,left}
-    ],
-    [] = [{Op, {P,A}, Actual} || {Op,P,A} <- Expected,
-                                Actual <- [kylix_ks:infix_info(Op)], Actual =/= {P,A}],
+check_operators(SpecDir) ->
+    SpecOps = parse_spec_operators(filename:join(SpecDir, "operators.md")),
+    CompilerOps = kylix_ks:infix_operators(),
+    ok = compare_operator_catalogs(SpecOps, CompilerOps),
+    [] = [{Op, {P, A}, Actual} || {Op, P, A} <- SpecOps,
+                                  Actual <- [kylix_ks:infix_info(Op)], Actual =/= {P, A}],
+    %% Self-test bidirectional detection (addition, removal, precedence/assoc drift)
+    {error, #{only_in_compiler := [{synthetic_op, 99, left}]}} =
+        compare_operator_catalogs(SpecOps, [{synthetic_op, 99, left} | CompilerOps]),
+    [{Dropped, P0, A0} | RestComp] = CompilerOps,
+    {error, #{only_in_spec := [{Dropped, P0, A0}]}} =
+        compare_operator_catalogs(SpecOps, RestComp),
+    P1 = P0 + 1,
+    {error, #{only_in_spec := [{Dropped, P0, A0}], only_in_compiler := [{Dropped, P1, A0}]}} =
+        compare_operator_catalogs(SpecOps, [{Dropped, P1, A0} | RestComp]),
     ok.
+
+compare_operator_catalogs(SpecOps, CompilerOps) ->
+    SpecDupes = SpecOps -- lists:usort(SpecOps),
+    CompDupes = CompilerOps -- lists:usort(CompilerOps),
+    SpecSet = lists:usort(SpecOps),
+    CompSet = lists:usort(CompilerOps),
+    OnlyInSpec = SpecSet -- CompSet,
+    OnlyInCompiler = CompSet -- SpecSet,
+    case {SpecDupes, CompDupes, OnlyInSpec, OnlyInCompiler} of
+        {[], [], [], []} -> ok;
+        _ -> {error, #{
+                spec_duplicates => SpecDupes,
+                compiler_duplicates => CompDupes,
+                only_in_spec => OnlyInSpec,
+                only_in_compiler => OnlyInCompiler
+             }}
+    end.
+
+parse_spec_operators(Path) ->
+    {ok, Bin} = file:read_file(Path),
+    Lines = string:split(binary_to_list(Bin), "\n", all),
+    lists:append([parse_operator_row(string:trim(L)) || L <- Lines]).
+
+parse_operator_row([$|| _] = Line) ->
+    Cols = [string:trim(C) || C <- string:split(Line, "|", all), string:trim(C) =/= ""],
+    case Cols of
+        [LevelStr, OpsStr, AssocStr] ->
+            case string:to_integer(LevelStr) of
+                {Level, ""} when Level > 0 ->
+                    Assoc = case AssocStr of
+                        "L" ++ _ -> left;
+                        "R" ++ _ -> right
+                    end,
+                    Ops = [normalize_spec_op(string:trim(O)) || O <- string:split(OpsStr, ",", all)],
+                    [{Op, Level, Assoc} || Op <- Ops];
+                _ -> []
+            end;
+        _ -> []
+    end;
+parse_operator_row(_) -> [].
+
+normalize_spec_op("? :") -> '?';
+normalize_spec_op("not in") -> not_in;
+normalize_spec_op("union all") -> union_all;
+normalize_spec_op("except all") -> except_all;
+normalize_spec_op("intersect all") -> intersect_all;
+normalize_spec_op(S) -> list_to_atom(S).
 
 check_manifest(Dir, Cases) ->
     Paths = [Rel || {Rel, _, _} <- Cases],
