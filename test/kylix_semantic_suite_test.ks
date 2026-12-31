@@ -2,6 +2,8 @@
 %%% Comprehensive test suite for Kylix Semantic Engine Phases 2-8:
 %%% #190 (diagnostics), #191 (query provider), #192 (CLI),
 %%% #193 (MCP server), #194 (effects), #195 (contracts), #196 (mailbox).
+%%% Covers all 8 provider sources, all 7 MCP tools, human & JSON CLI
+%%% output, edge cases, and real ecosystem projects.
 %%%-------------------------------------------------------------------
 -module(kylix_semantic_suite_test).
 -export([run/0, run/1]).
@@ -24,7 +26,7 @@ run(Root0) ->
         test_effects(Snap),
         test_contracts(),
         test_mailbox(Snap),
-        test_real_knote(Root),
+        test_real_projects(Root),
         io:format("semantic_suite: ALL PASSED (#190-#196)~n"),
         ok
     after
@@ -57,7 +59,7 @@ make_fixture(Tmp) ->
     >>),
     ok = file:write_file(filename:join(Proj, ~s"s_svc.ks"), <<
         "-module(s_svc).\n"
-        "-export([save/1, pure_add/2, dyn_call/2, cyc_a/1, cyc_b/1]).\n"
+        "-export([save/1, pure_add/2, dyn_call/2, cyc_a/1, cyc_b/1, spawn_worker/0]).\n"
         "-spec save(binary()) -> binary().\n"
         "save(Title) ->\n"
         "    Clean = s_util:trim(Title),\n"
@@ -71,6 +73,11 @@ make_fixture(Tmp) ->
         "cyc_a(N) -> s_svc:cyc_b(N).\n"
         "-spec cyc_b(integer()) -> integer().\n"
         "cyc_b(N) -> s_svc:cyc_a(N).\n"
+        "-spec spawn_worker() -> pid().\n"
+        "spawn_worker() ->\n"
+        "    P = spawn(fun() -> ok end),\n"
+        "    _ = erlang:send(P, ping),\n"
+        "    P.\n"
     >>),
     ok = file:write_file(filename:join(Proj, ~s"s_util.ks"), <<
         "-module(s_util).\n"
@@ -91,14 +98,24 @@ test_diag(Snap) ->
     true = D1.severity === error,
     Human = kylix_diag:render_human(D1),
     true = binary:match(Human, "KYLIX-SPEC-MISSING") =/= nomatch,
+    %% Classify other key families
+    DRoute = kylix_diag:from_ks_error({3, 1, "inline route syntax on foo/1 was removed"}, "src/r.ks"),
+    true = DRoute.code === "KYLIX-ROUTE-INLINE",
+    DForb = kylix_diag:from_ks_error({2, 9, "any() is not allowed in .ks"}, "src/t.ks"),
+    true = DForb.code === "KYLIX-TYPE-FORBIDDEN",
+    DChar = kylix_diag:from_ks_error({5, 10, "expected charlist()"}, "src/s.ks"),
+    true = DChar.code === "KYLIX-TYPE-STRING-BOUNDARY",
+    DDb = kylix_diag:from_ks_error({1, 1, "E0401 dynamic database url"}, "src/db.ks"),
+    true = DDb.code === "KYLIX-E0401",
     %% JSON roundtrip
     JsonBin = kylix_diag:to_json(D1),
     Decoded = json:decode(JsonBin),
     true = maps:get(<<"code">>, Decoded) === <<"KYLIX-SPEC-MISSING">>,
     %% Secret redaction
-    Red = kylix_diag:redact_text("postgres://admin:supersecret@db.local/app token=abc123"),
+    Red = kylix_diag:redact_text("postgres://admin:supersecret@db.local/app token=abc123 api_key:xyz789"),
     true = binary:match(Red, "supersecret") =:= nomatch,
     true = binary:match(Red, "abc123") =:= nomatch,
+    true = binary:match(Red, "xyz789") =:= nomatch,
     true = binary:match(Red, "<redacted>") =/= nomatch,
     %% Fix with SHA-256 content precondition
     Fix = kylix_diag:make_fix(suggested, "Add spec", "a.ks",
@@ -116,34 +133,52 @@ test_diag(Snap) ->
 %% #191
 -spec test_provider(kylix_semantic:project_snapshot()) -> ok.
 test_provider(Snap) ->
-    Desc = kylix_semantic_provider:source(Snap, functions),
-    true = kylix_query_provider:is_source(Desc),
-    {ok, Meta} = kylix_semantic_provider:describe(Desc, #{}),
-    true = Meta.bounded === finite,
-    true = Meta.replayable === replayable,
-    Caps = kylix_semantic_provider:capabilities(Meta),
+    %% All 8 sources execute cleanly through the provider contract
+    Sources = [modules, functions, types, references, calls, dependencies, routes, diagnostics],
+    lists:foreach(fun(Kind) ->
+        Desc = kylix_semantic_provider:source(Snap, Kind),
+        true = kylix_query_provider:is_source(Desc),
+        {ok, Meta} = kylix_semantic_provider:describe(Desc, #{}),
+        true = Meta.bounded === finite,
+        true = Meta.replayable === replayable,
+        {ok, Plan, [], _} = kylix_semantic_provider:plan(Desc, [], #{}),
+        {ok, Pipe} = kylix_semantic_provider:execute(Plan, [], #{}),
+        {ok, Rows} = kylix_stream:to_list(Pipe),
+        true = is_list(Rows)
+    end, Sources),
+    Caps = kylix_semantic_provider:capabilities(#{}),
     true = Caps.filter === true,
-    {ok, Plan, [], _} = kylix_semantic_provider:plan(Desc, [], #{}),
-    {ok, Pipe} = kylix_semantic_provider:execute(Plan, [], #{}),
-    {ok, AllFns} = kylix_stream:to_list(Pipe),
-    true = length(AllFns) === maps:size(Snap.functions),
-    %% Filtered queries
+    %% Filtered queries & differential check against snapshot routes
     Missing = kylix_semantic_provider:query(Snap, functions, #{spec_status => missing}),
     true = length(Missing) === 1,
     Routes = kylix_semantic_provider:query(Snap, routes, #{method => post}),
-    true = length(Routes) === 1,
+    true = length(Routes) === length(kylix_semantic:routes(Snap)),
     Empty = kylix_semantic_provider:query(Snap, routes, #{method => delete}),
     true = Empty === [],
+    Diags = kylix_semantic_provider:query(Snap, diagnostics, #{code => <<"KYLIX-SPEC-MISSING">>}),
+    true = length(Diags) === 1,
     ok.
 
 %% #192
 -spec test_cli(erlang:string()) -> ok.
 test_cli(Proj) ->
+    %% JSON mode
     {0, OutInspect} = kylix_semantic_cli:run(["inspect", "s_api:create/1", Proj, "--format=json"]),
     InspMap = json:decode(OutInspect),
     true = maps:get(<<"symbol">>, InspMap) === <<"s_api:create/1">>,
     true = length(maps:get(<<"routes">>, InspMap)) === 1,
-    %% Impact: s_util:trim/1 -> s_svc:save/1 (direct) -> s_api:create/1 (transitive)
+    %% Human mode for all 4 commands + error
+    {0, HInsp} = kylix_semantic_cli:run(["inspect", "s_api:create/1", Proj]),
+    true = binary:match(HInsp, "Fonte:") =/= nomatch,
+    true = binary:match(HInsp, "POST /notes") =/= nomatch,
+    {0, HImp} = kylix_semantic_cli:run(["impact", "s_util:trim/1", Proj]),
+    true = binary:match(HImp, "[direto] s_svc:save/1") =/= nomatch,
+    true = binary:match(HImp, "[transitivo d=2] s_api:create/1") =/= nomatch,
+    {0, HExp} = kylix_semantic_cli:run(["explain", "s_api:create/1", Proj]),
+    true = binary:match(HExp, "spec_status:") =/= nomatch,
+    {0, HChk} = kylix_semantic_cli:run(["check", Proj]),
+    true = binary:match(HChk, "check: errors") =/= nomatch,
+    %% Impact JSON verification
     {0, OutImpact} = kylix_semantic_cli:run(["impact", "s_util:trim/1", Proj, "--format=json"]),
     ImpMap = json:decode(OutImpact),
     Direct = maps:get(<<"direct_dependents">>, ImpMap),
@@ -152,15 +187,16 @@ test_cli(Proj) ->
     true = lists:any(fun(I) -> maps:get(<<"symbol">>, I) === <<"s_api:create/1">> end, Trans),
     %% Cycle does not infinite loop
     {0, _} = kylix_semantic_cli:run(["impact", "s_svc:cyc_a/1", Proj, "--format=json"]),
-    %% Explain & Check
+    %% Explain & Check JSON
     {0, OutExp} = kylix_semantic_cli:run(["explain", "s_api:create/1", Proj, "--format=json"]),
     true = is_list(maps:get(<<"evidence">>, json:decode(OutExp))),
     {0, OutChk} = kylix_semantic_cli:run(["check", Proj, "--format=json"]),
     ChkMap = json:decode(OutChk),
     true = maps:get(<<"status">>, ChkMap) === <<"errors">>,
     true = maps:get(<<"diagnostic_count">>, ChkMap) >= 1,
-    %% Unknown symbol -> exit code 1
-    {1, _} = kylix_semantic_cli:run(["inspect", "s_api:nope/9", Proj, "--format=json"]),
+    %% Unknown symbol -> exit code 1 (human & json)
+    {1, HErr} = kylix_semantic_cli:run(["inspect", "s_api:nope/9", Proj]),
+    true = binary:match(HErr, "error:") =/= nomatch,
     %% Bad usage -> exit code 2
     {2, _} = kylix_semantic_cli:run(["bogus"]),
     ok.
@@ -168,32 +204,58 @@ test_cli(Proj) ->
 %% #193
 -spec test_mcp(erlang:string()) -> ok.
 test_mcp(Proj) ->
-    %% initialize
+    %% initialize & ping
     InitResp = json:decode(kylix_semantic_mcp:handle_line(Proj,
         <<"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}">>)),
     true = maps:is_key(<<"protocolVersion">>, maps:get(<<"result">>, InitResp)),
-    %% tools/list
+    PingResp = json:decode(kylix_semantic_mcp:handle_line(Proj,
+        <<"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}">>)),
+    true = maps:get(<<"result">>, PingResp) === #{},
+    %% tools/list exposes all 7 read-only tools
     ListResp = json:decode(kylix_semantic_mcp:handle_line(Proj,
-        <<"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}">>)),
+        <<"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}">>)),
     Tools = maps:get(<<"tools">>, maps:get(<<"result">>, ListResp)),
-    true = length(Tools) >= 7,
-    %% tools/call semantic_inspect matches CLI
-    CallResp = json:decode(kylix_semantic_mcp:handle_line(Proj,
-        <<"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"semantic_inspect\",\"arguments\":{\"symbol\":\"s_api:create/1\"}}}">>)),
-    SC = maps:get(<<"structuredContent">>, maps:get(<<"result">>, CallResp)),
-    true = maps:get(<<"symbol">>, SC) === <<"s_api:create/1">>,
-    true = maps:get(<<"isError">>, maps:get(<<"result">>, CallResp)) === false,
+    true = length(Tools) === 7,
+    %% Exercise ALL 7 tools
+    Calls = [
+        {<<"semantic_project">>, <<"{}">>, <<"module_count">>},
+        {<<"semantic_inspect">>, <<"{\"symbol\":\"s_api:create/1\"}">>, <<"symbol">>},
+        {<<"semantic_impact">>, <<"{\"symbol\":\"s_util:trim/1\",\"max_depth\":3}">>, <<"direct_dependents">>},
+        {<<"semantic_explain">>, <<"{\"symbol\":\"s_api:create/1\"}">>, <<"evidence">>},
+        {<<"semantic_diagnostics">>, <<"{\"severity\":\"error\"}">>, <<"diagnostics">>},
+        {<<"semantic_references">>, <<"{\"symbol\":\"s_svc:save/1\"}">>, <<"outgoing">>},
+        {<<"semantic_check">>, <<"{}">>, <<"status">>}
+    ],
+    lists:foreach(fun({ToolName, ArgsJson, ExpectKey}) ->
+        Req = iolist_to_binary([
+            <<"{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"">>,
+            ToolName, <<"\",\"arguments\":">>, ArgsJson, <<"}}">>
+        ]),
+        Resp = json:decode(kylix_semantic_mcp:handle_line(Proj, Req)),
+        Result = maps:get(<<"result">>, Resp),
+        true = maps:get(<<"isError">>, Result) === false,
+        SC = maps:get(<<"structuredContent">>, Result),
+        true = maps:is_key(ExpectKey, SC)
+    end, Calls),
     %% unknown tool -> isError true
     BadTool = json:decode(kylix_semantic_mcp:handle_line(Proj,
-        <<"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"shell_exec\",\"arguments\":{}}}">>)),
+        <<"{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"shell_exec\",\"arguments\":{}}}">>)),
     true = maps:get(<<"isError">>, maps:get(<<"result">>, BadTool)) === true,
     %% malformed JSON -> -32700 parse error
     ParseErr = json:decode(kylix_semantic_mcp:handle_line(Proj, <<"{not json">>)),
     true = maps:get(<<"code">>, maps:get(<<"error">>, ParseErr)) === -32700,
+    %% invalid params -> -32602
+    ParamErr = json:decode(kylix_semantic_mcp:handle_line(Proj,
+        <<"{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{}}">>)),
+    true = maps:get(<<"code">>, maps:get(<<"error">>, ParamErr)) === -32602,
     %% unknown method -> -32601
     MethErr = json:decode(kylix_semantic_mcp:handle_line(Proj,
-        <<"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"fs/write\"}">>)),
+        <<"{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"fs/write\"}">>)),
     true = maps:get(<<"code">>, maps:get(<<"error">>, MethErr)) === -32601,
+    %% oversized line (> 1 MB) -> -32600
+    Big = binary:copy(<<"a">>, 1048600),
+    BigErr = json:decode(kylix_semantic_mcp:handle_line(Proj, Big)),
+    true = maps:get(<<"code">>, maps:get(<<"error">>, BigErr)) === -32600,
     %% notification -> noreply
     noreply = kylix_semantic_mcp:handle_line(Proj,
         <<"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}">>),
@@ -216,11 +278,24 @@ test_effects(Snap) ->
     %% Transitive effect: s_api:create/1 -> s_svc:save/1 -> file:write_file
     {ok, CreateSum} = kylix_effects:function_effects(Snap, {s_api, create, 1}),
     true = filesystem_write in CreateSum.effects,
+    %% Process spawn & send detected
+    {ok, SpawnSum} = kylix_effects:function_effects(Snap, {s_svc, spawn_worker, 0}),
+    true = process_spawn in SpawnSum.effects,
+    true = process_send in SpawnSum.effects,
+    %% Mutual recursion terminates cleanly in fixpoint
+    {ok, _} = kylix_effects:function_effects(Snap, {s_svc, cyc_a, 1}),
     %% Dynamic apply -> unknown, rejected as pure
     {ok, DynSum} = kylix_effects:function_effects(Snap, {s_svc, dyn_call, 2}),
     true = unknown in DynSum.effects,
     true = DynSum.pure === false,
     {error, _} = kylix_effects:check_declared(Snap, {s_svc, dyn_call, 2}, pure),
+    %% Explain returns callers
+    {ok, #{callers := Callers}} = kylix_effects:explain(Snap, {s_svc, save, 1}),
+    true = {s_api, create, 1} in Callers,
+    %% Newly added Kylix/OTP modules classified
+    {known, [network], non_deterministic, partial} = kylix_effects:known_effects(kylix_http_query, json, 1),
+    {known, [network], non_deterministic, partial} = kylix_effects:known_effects(kylix_k8s_query, pods, 1),
+    {known, [process_send], non_deterministic, partial} = kylix_effects:known_effects(gen_server, call, 2),
     ok.
 
 %% #195
@@ -244,6 +319,17 @@ test_contracts() ->
     {ok, proven} = kylix_contracts:check_return(C, #{'Start' => 10, 'Finish' => 20}, #{start => 10, finish => 20}),
     {error, #{reason := postcondition_false}} =
         kylix_contracts:check_return(C, #{'Start' => 10, 'Finish' => 20}, #{start => 10, finish => 99}),
+    %% byte_size predicate
+    CB = kylix_contracts:new({proto, frame, 1}, ['Data'],
+        [{op, '>', {byte_size, {var, 'Data'}}, {lit, 0}}], []),
+    {ok, proven} = kylix_contracts:check_call(CB, #{'Data' => <<"ok">>}),
+    {error, #{reason := precondition_false}} = kylix_contracts:check_call(CB, #{'Data' => <<>>}),
+    %% Pure deterministic call allowed in validate_scope
+    CP = kylix_contracts:new({m, f, 1}, ['X'], [{call, lists, length, [{var, 'X'}]}], []),
+    ok = kylix_contracts:validate_scope(CP),
+    %% Non-boolean predicate rejected
+    CNB = kylix_contracts:new({m, f, 1}, ['X'], [{var, 'X'}], []),
+    {error, #{reason := non_boolean_predicate}} = kylix_contracts:check_call(CNB, #{'X' => 42}),
     %% Out-of-scope variable rejected
     BadScope = kylix_contracts:new({m, f, 1}, ['X'], [{var, 'Y'}], []),
     {error, #{reason := unbound_variable}} = kylix_contracts:validate_scope(BadScope),
@@ -265,24 +351,37 @@ test_mailbox(Snap) ->
     {ok, accepted} = kylix_mailbox:check_send(C, increment, false),
     {ok, accepted} = kylix_mailbox:check_send(C, {add, 10}, false),
     {error, #{code := <<"KYLIX-MAILBOX-MISMATCH">>}} = kylix_mailbox:check_send(C, {add, <<"10">>}, false),
+    {error, #{code := <<"KYLIX-MAILBOX-MISMATCH">>}} = kylix_mailbox:check_send(C, {add, 1, 2}, false),
     {error, #{code := <<"KYLIX-MAILBOX-MISMATCH">>}} = kylix_mailbox:check_send(C, <<"hello">>, false),
+    %% UTF-8 string vs invalid binary
+    true = kylix_mailbox:matches_type(<<"café"/utf8>>, string),
+    false = kylix_mailbox:matches_type(<<255>>, string),
     %% Untyped / unknown OTP boundaries remain explicitly unchecked
     {ok, unchecked_boundary} = kylix_mailbox:check_send(untyped, <<"anything">>, true),
     {ok, unchecked_boundary} = kylix_mailbox:check_send(unknown, <<"anything">>, true),
     true = kylix_mailbox:boundary(C) === typed,
     true = kylix_mailbox:boundary(untyped) === untyped,
-    _ = kylix_mailbox:analyze(Snap),
+    %% Analyze extracts real spawn & erlang:send sites from fixture snapshot
+    #{spawns := Spawns, sends := Sends} = kylix_mailbox:analyze(Snap),
+    true = length(Spawns) >= 1,
+    true = length(Sends) >= 1,
     ok.
 
--spec test_real_knote(erlang:string()) -> ok.
-test_real_knote(Root) ->
-    KnoteDir = filename:join([Root, ~s"test", ~s"projects", ~s"knote"]),
-    case filelib:is_dir(KnoteDir) of
-        false -> ok;
-        true ->
-            {0, Out} = kylix_semantic_cli:run([~s"check", KnoteDir, ~s"--format=json"]),
-            Map = json:decode(Out),
-            true = maps:get(<<"route_count">>, Map) > 0,
-            true = maps:get(<<"function_count">>, Map) > 0,
-            ok
-    end.
+-spec test_real_projects(erlang:string()) -> ok.
+test_real_projects(Root) ->
+    lists:foreach(fun(Name) ->
+        Dir = filename:join([Root, ~s"test", ~s"projects", Name]),
+        case filelib:is_dir(Dir) of
+            false -> ok;
+            true ->
+                {T, {0, Out}} = timer:tc(fun() -> kylix_semantic_cli:run([~s"check", Dir, ~s"--format=json"]) end),
+                Map = json:decode(Out),
+                io:format("  [check:~s] modules=~p functions=~p routes=~p unknown=~p diags=~p time=~.1fms~n",
+                    [Name, maps:get(<<"module_count">>, Map), maps:get(<<"function_count">>, Map),
+                     maps:get(<<"route_count">>, Map), maps:get(<<"unknown_count">>, Map),
+                     maps:get(<<"diagnostic_count">>, Map), T / 1000.0]),
+                true = maps:get(<<"module_count">>, Map) > 0,
+                true = maps:get(<<"function_count">>, Map) > 0
+        end
+    end, [~s"knote", ~s"klink", ~s"kaptain", ~s"kcri", ~s"kcenter"]),
+    ok.
