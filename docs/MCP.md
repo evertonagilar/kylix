@@ -34,8 +34,13 @@ O módulo [kylix_semantic_mcp.ks](../lib/kylix_semantic_mcp.ks) expõe o **Kylix
 
 ## Exemplo de execução e interação
 
-```erlang
-kylix_semantic_mcp:serve("/caminho/do/projeto").
+```sh
+kylix semantic mcp /caminho/do/projeto
+```
+
+Ou via `erl -noshell` em desenvolvimento:
+```sh
+erl -noshell -s kylix_build main -extra semantic mcp /caminho/do/projeto
 ```
 
 Requisição:

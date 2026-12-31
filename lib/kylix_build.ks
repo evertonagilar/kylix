@@ -42,6 +42,9 @@ usage() ->
     "       kylix vfs list file.kvfs [dir]        list files in a .kvfs image\n"
     "       kylix vfs read file.kvfs path         print a file from a .kvfs image\n"
     "       kylix vfs mount file.kvfs mountpoint  mount a .kvfs image read-only in Linux (FUSE)\n"
+    "       kylix semantic inspect|impact|explain <mod:fun/arity> [root] [--format=json]\n"
+    "       kylix semantic check [root] [--format=json]\n"
+    "       kylix semantic mcp [root]             start local read-only MCP server over stdio\n"
     "  -o File        the executable (default: the name of the program)\n"
     "  -pa Folder     modules to include; with a .app file, also the priv folder of the application\n"
     "  -I Folder      include files\n"
@@ -57,6 +60,9 @@ usage() ->
 -spec main() -> no_return().
 main() ->
     case (try command([unicode:characters_to_binary(A) || A <- init:get_plain_arguments()]) catch throw:Why -> {error, Why} end) of
+        {semantic, Code, Out} ->
+            Out === <<>> orelse io:put_chars(Code === 0 ? standard_io : standard_error, Out),
+            halt(Code);
         {made, Files} -> [io:format("~ts~n", [F]) || F <- Files], halt(0);
         {ok, #{file := File, size := Size, apps := Apps, unknown := Unknown}} ->
             Unknown === [] orelse io:format(standard_error, "Warning: modules called and not found: ~ts~n", [names(Unknown)]),
@@ -65,7 +71,16 @@ main() ->
         {error, Text} -> io:format(standard_error, "~ts~n", [string:trim(Text)]), halt(1)
     end.
 
--spec command([string()]) -> {made, [iodata()]} | {ok, map()} | {error, iodata()}.
+-spec command([string()]) -> {semantic, non_neg_integer(), binary()} | {made, [iodata()]} | {ok, map()} | {error, iodata()}.
+command(["semantic", "mcp"]) ->
+    ok = kylix_semantic_mcp:serve("."),
+    {semantic, 0, <<>>};
+command(["semantic", "mcp", Root]) ->
+    ok = kylix_semantic_mcp:serve(Root),
+    {semantic, 0, <<>>};
+command(["semantic" | Args]) ->
+    {Code, Out} = kylix_semantic_cli:run(Args),
+    {semantic, Code, Out};
 command(["erl" | Args]) when Args !== [] -> translate(Args, "build/erl", on);
 command(["grammar", "check", File]) ->
     case kylix_grammar:check(read(File)) of ok -> {made, [~f"{{File}}: ok"]}; {error, Errors} -> {error, wrong(File, Errors)} end;
