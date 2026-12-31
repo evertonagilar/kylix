@@ -38,7 +38,7 @@ is_valid_email(S) ->
     byte_size(S) >= 5 andalso kylix_string:contains(S, "@") andalso kylix_string:contains(S, ".").
 
 -spec non_bool_or_crash(string()) -> atom() | integer() | binary().
-non_bool_or_crash("crash") -> hd([]);
+non_bool_or_crash("crash") -> 1 div (byte_size(<<"crash">>) - 5);
 non_bool_or_crash("notbool") -> ok;
 non_bool_or_crash("yes") -> true;
 non_bool_or_crash(_) -> false.

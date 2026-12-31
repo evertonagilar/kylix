@@ -429,6 +429,7 @@ test_checks_off_preserves_hooks() ->
           "-export([go/0]).\n"
           "-type nome() :: string() where byte_size(Value) in 1..20.\n"
           "-type item() :: #{name := nome() { setter(_, V) -> V.trim() }, up :: string() { getter(Self) -> Self.name.upper() }}.\n"
+          "-spec go() -> {string(), string()}.\n"
           "go() -> I = #{name => \"  ok  \"} as item(), {I.name, I.up}.\n",
     {ok, ErlBin} = kylix_ks:string(Src, "tmp_prop_checks_off.ks", #{checks => off}),
     {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(ErlBin)),
@@ -538,6 +539,7 @@ test_stripped_beam_cross_module() ->
     %% so kylix_ks MUST resolve remote_contact() from the compiled .beam (-kylix_props + KSpc).
     Src = "-module(tmp_stripped_consumer).\n"
           "-export([go/0]).\n"
+          "-spec go() -> {string(), string(), string()}.\n"
           "go() ->\n"
           "    C = #{first => \"  Linus  \", last => \"  Torvalds  \", tag => \"  OSS \"} as kylix_properties_mod:remote_contact(),\n"
           "    C2 = C#{first := \"  Ken  \", last := \"  Thompson  \"},\n"

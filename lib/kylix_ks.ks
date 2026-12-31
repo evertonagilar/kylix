@@ -4102,7 +4102,7 @@ reject_strict_types_flag(Forms, File, Options) ->
                 [At | _] -> fail(At, "-strict_types was removed; typing is now mandatory in all .ks modules without directives or flags", []);
                 [] -> ok
             end,
-            case is_map_key(strict_types, Options) of
+            case lists:keymember(strict_types, 1, maps:to_list(Options)) of
                 true -> fail({1, 1}, "option strict_types was removed; typing is now mandatory in all .ks modules without options or flags", []);
                 false -> true
             end
@@ -4111,11 +4111,13 @@ reject_strict_types_flag(Forms, File, Options) ->
 -spec check_strict_contracts([[element()]], [{boolean(), boolean(), [element()]}], #{{atom(), arity()} => {[static_type()], static_type()}}, unicode:chardata()) -> ok.
 check_strict_contracts(Trees, Made, Specs, File) ->
     lists:foreach(fun(Form) -> check_strict_type_form(Form, File) end, Trees),
+    Declared = maps:from_list([{{Name, count(Args)}, true} || F <- Trees, {spec, _, T} <- [is_spec(F)],
+        [{atom, _, Name}, {group, {'(', _}, Args, _} | _] <- [skip(T)]]),
     lists:foreach(fun
         ({false, _, F}) ->
             case head_of(F) of
                 {Name, Arity, At} ->
-                    case not is_prop_helper_name(Name) andalso not is_map_key({Name, Arity}, Specs) of
+                    case not is_prop_helper_name(Name) andalso not is_map_key({Name, Arity}, Specs) andalso not is_map_key({Name, Arity}, Declared) of
                         true -> fail(At, "function ~ts/~w must have a -spec (mandatory for public and private functions in .ks)", [atom(Name), Arity]);
                         false -> ok
                     end;

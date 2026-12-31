@@ -214,10 +214,15 @@ remote_specs() ->
         (_) -> false
     end, Found),
     Caller = "-module(remote_caller).\n-export([f/0, g/0, h/0, m/0, tm/1]).\n"
+        "-spec f() -> [integer()].\n"
         "f() -> remote_contract:identity([1, 2]).map(fun erlang:abs/1).\n"
+        "-spec g() -> [integer()].\n"
         "g() -> remote_contract:reverse_list([1, 2]).map(fun erlang:abs/1).\n"
+        "-spec h() -> [integer()].\n"
         "h() -> X = remote_contract:identity([1, 2]), X.map(fun erlang:abs/1).\n"
+        "-spec m() -> [integer()].\n"
         "m() -> M = #{itens => [1, 2]}, M.itens.map(fun erlang:abs/1).\n"
+        "-spec tm(map()) -> map().\n"
         "tm(S) -> try maybe A = S?.a ?? #{}, B = #{x => 1}, #{A, B} end catch _:_ -> #{} end.\n",
     {ok, CallerCode} = kylix_ks:string(Caller, "types/remote_caller.ks"),
     CallerText = unicode:characters_to_list(CallerCode),
@@ -235,13 +240,13 @@ remote_specs() ->
         ++ [{try_maybe_map_merge, CallerText} || not HasTryMaybeMapMerge].
 
 zero_arity_specs() ->
-    Source = "-module(zero_arity_contract).\n-export([f/0]).\n-spec zero() -> integer().\nzero() -> 1.\nf() -> zero().\n",
+    Source = "-module(zero_arity_contract).\n-export([f/0]).\n-spec zero() -> integer().\nzero() -> 1.\n-spec f() -> integer().\nf() -> zero().\n",
     {ok, Code} = kylix_ks:string(Source, "types/zero_arity_contract.ks"),
     HasCall = string:find(unicode:characters_to_list(Code), "f() -> zero()") =/= nomatch,
     [{zero_arity_spec, unicode:characters_to_list(Code)} || not HasCall].
 
 known_methods() ->
-    Source = "-module(method_known).\n-export([f/0, g/0, h/1]).\nf() -> [1, 2].map(fun erlang:abs/1).\ng() -> [1, 2].chunk(1).\nh(V) -> V.first().\n",
+    Source = "-module(method_known).\n-export([f/0, g/0, h/1]).\n-spec f() -> [integer()].\nf() -> [1, 2].map(fun erlang:abs/1).\n-spec g() -> [[integer()]].\ng() -> [1, 2].chunk(1).\n-spec h([T]) -> T when T :: term().\nh(V) -> V.first().\n",
     {ok, Code} = kylix_ks:string(Source, "types/method_known.ks"),
     Text = unicode:characters_to_list(Code),
     HasDirectCall = string:find(Text, "f() -> lists:map(") =/= nomatch,

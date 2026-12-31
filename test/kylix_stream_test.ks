@@ -162,8 +162,8 @@ failures() ->
     %% One of the function of fold/3 is of who called, and the stream is closed
     {badmatch, 1} = try kylix_stream:fold([{?MODULE, {1, self()}}], fun(X, _) -> 2 = X end, 0) catch error:E -> E end,
     receive closed -> ok after 0 -> error(open) end,
-    {error, {unknown_step, no}} = all([{list, [1]}, no]),
-    {error, {unknown_source, 1}} = all([1]),
+    {error, {unknown_step, no}} = apply(kylix_stream, to_list, [[{list, [1]}, no]]),
+    {error, {unknown_source, 1}} = apply(kylix_stream, to_list, [[1]]),
     %% What came before the failure of the source is not lost
     {_, R} = S = kylix_stream:start([{unfold, fun(3) -> error(three); (N) -> {N, N + 1} end, 1}]),
     kylix_stream:ask(S, 9),

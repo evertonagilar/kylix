@@ -743,7 +743,7 @@ capabilities(#{remote := true}) ->
 capabilities(_) ->
     kylix_query_provider:default_capabilities().
 
--spec plan(map(), kylix_query_provider:logical_plan(), kylix_query_provider:context()) -> {ok, kylix_query_provider:plan_result()} | {error, atom() | tuple()}.
+-spec plan(map(), kylix_query_provider:logical_plan(), kylix_query_provider:context()) -> kylix_query_provider:plan_result() | {error, atom() | tuple()}.
 plan(Src, Ops, _Ctx) ->
     case kylix_query_provider:args_of(Src) of
         {mock_sql, _Dialect, Table, _Creds} ->

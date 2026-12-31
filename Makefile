@@ -430,7 +430,7 @@ test-properties: vm build/erl/.ready ## Typed Properties (#185): getters, setter
 	./build/otp/bin/kylix erl -o build/test test/kylix_properties_test.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_properties_mod.erl build/test/kylix_properties_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_properties_test:run(), kylix_properties_test:bench(), halt()."
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_ks.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"kylix_properties_mod.erl\", \"kylix_properties_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}, nowarn_types]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_ks.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"kylix_properties_mod.erl\", \"kylix_properties_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_properties_test:run(), halt()."
 
 test-db: vm build/erl/.ready ## kylix_db (#166, #181 Stage D)
@@ -565,7 +565,7 @@ test-refine: vm build/erl/.ready ## Tipos com condição
 	./build/otp/bin/erlc -o build/test/refine build/test/refine/kylix_refine_ext_test.erl
 	@cd build/test/refine && KYLIX_TARGET=128MB timeout 100 ../../otp/bin/erl -noinput -s kylix_refine_test run
 	@cd build/test/refine && KYLIX_TARGET=128MB timeout 100 ../../otp/bin/erl -noinput -eval "kylix_refine_ext_test:run(), halt()."
-	@cd build/test/refine && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"../other/refine\"}, {i,\"../../../test\"}, debug_info]) || F <- [\"../../erl/kylix_ks.erl\", \"../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"kylix_refine_money.erl\", \"kylix_refine_types.erl\", \"kylix_refine_test.erl\", \"kylix_refine_ext_test.erl\"]], halt()."
+	@cd build/test/refine && $(OTHER) -noinput -eval "[{ok,_} = compile:file(F, [{outdir,\"../other/refine\"}, {i,\"../../../test\"}, debug_info, nowarn_types]) || F <- [\"../../erl/kylix_ks.erl\", \"../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"kylix_refine_money.erl\", \"kylix_refine_types.erl\", \"kylix_refine_test.erl\", \"kylix_refine_ext_test.erl\"]], halt()."
 	@cd build/test/other/refine && timeout 100 $(OTHER) -noinput -s kylix_refine_test run
 	@cd build/test/other/refine && timeout 100 $(OTHER) -noinput -eval "kylix_refine_ext_test:run(), halt()."
 

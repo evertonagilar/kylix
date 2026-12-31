@@ -173,18 +173,18 @@ record() ->
 
 -spec others() -> ok.
 others() ->
-    ok = file:write_file("pt_wire.ks", "-module(pt_wire).\n-export([a/0]).\n-type small() :: bits(4).\n-proto(half, {a = 1 :: small(), b = $a :: small()}).\n-proto(pair, {x = #half{b = 2} :: #half{}, _ :: u8(), y = [] =:= [] :: u8()}).\na() -> ok.\n"),
-    User = "-module(pt_user).\n-use_proto(pt_wire).\n-export([a/1]).\na(<<#half{b = B}/proto>>) -> <<#pair{x = #half{b = B}, y = 9}/proto>>.\n",
+    ok = file:write_file("pt_wire.ks", "-module(pt_wire).\n-export([a/0]).\n-type small() :: bits(4).\n-proto(half, {a = 1 :: small(), b = 16#a :: small()}).\n-proto(pair, {x = #half{b = 2} :: #half{}, _ :: u8(), y = 0 :: u8()}).\n-spec a() -> ok.\na() -> ok.\n"),
+    User = "-module(pt_user).\n-use_proto(pt_wire).\n-export([a/1]).\n-spec a(binary()) -> binary().\na(<<#half{b = B}/proto>>) -> <<#pair{x = #half{b = B}, y = 9}/proto>>.\n",
     {error, {4, 15, _}} = kylix_ks:string("-module(m).\n\n\n-proto(half, {a = 1 :: x4()}).\n", "m.ks"),
     ok = made("pt_user", User), <<1:4, 7:4, 0, 9>> = (pt_user:a(<<16#17>>)),
     %% Without the source, from the module
-    ok = made("pt_wire2", "-module(pt_wire2).\n-export([a/0]).\n-proto(half, {a = 1 :: bits(4), b = 2 :: bits(4)}).\na() -> ok.\n"), ok = file:delete("pt_wire2.ks"),
-    ok = made("pt_user2", "-module(pt_user2).\n-use_proto([pt_wire2]).\n-export([a/0]).\na() -> {<<#half{}/proto>>, #half{}}.\n"), {<<16#12>>, {half, 1, 2}} = (pt_user2:a()),
-    ok = made("pt_late", "-module(pt_late).\n-export([a/0]).\na() -> <<#late{x = 1}/proto>>.\n-proto(late, {x :: u8()}).\n"), <<1>> = (pt_late:a()),
+    ok = made("pt_wire2", "-module(pt_wire2).\n-export([a/0]).\n-proto(half, {a = 1 :: bits(4), b = 2 :: bits(4)}).\n-spec a() -> ok.\na() -> ok.\n"), ok = file:delete("pt_wire2.ks"),
+    ok = made("pt_user2", "-module(pt_user2).\n-use_proto([pt_wire2]).\n-export([a/0]).\n-spec a() -> {binary(), #half{}}.\na() -> {<<#half{}/proto>>, #half{}}.\n"), {<<16#12>>, {half, 1, 2}} = (pt_user2:a()),
+    ok = made("pt_late", "-module(pt_late).\n-export([a/0]).\n-spec a() -> binary().\na() -> <<#late{x = 1}/proto>>.\n-proto(late, {x :: u8()}).\n"), <<1>> = (pt_late:a()),
     ok.
 
 %% The source as a module that is loaded, or the error of the compiler.
--spec made(unicode:chardata(), unicode:chardata()) -> ok | {error, atom() | tuple()} | binary().
+-spec made(unicode:chardata(), unicode:chardata()) -> ok | {error, atom() | tuple()} | {erlang:string(), tuple()} | binary().
 made(Name, Source) ->
     KsFile = unicode:characters_to_list([Name, ".ks"]),
     ErlFile = unicode:characters_to_list([Name, ".erl"]),
@@ -224,8 +224,8 @@ mistakes() ->
 lines() ->
     Head = "-module(pt_lines).\n-export([a/1]).\n-proto(p, {\n  a :: u8(), % one\n  _ :: u8(), % two\n\n  b = 1 ::\n    u8()\n}). % end\n",
     [{T, {<<"pt_lines.ks">>, {L, _}}} = {T, begin {File, {At, _, _}} = made("pt_lines", [Head, T]), {unicode:characters_to_binary(File), At} end} || {T, L} <- [
-        {"a(X) -> X + Y.", 10}, {"a(X) ->\n  <<#p{\n    a = X, % one\n    b = 2\n  }/proto, 1>>,\n  Y.", 15}, {"a(<<#p{\n  a = 1}/proto,\n  X:p/proto>>) ->\n  X, Y.", 13}]],
-    {"pt_lines.ks", {{8, _}, _, _}} = begin {F0, E0} = made("pt_lines", "-module(pt_lines).\n-export([a/1]).\n-proto(p, {\n  a :: u8(), % one\n  _ :: u8(), % two\n\n  c :: u8(),\n  b = x(1) ::\n    u8()\n}).\na(_) -> #p{a = 1, c = 1}.\n"), {unicode:characters_to_binary(F0), E0} end,
+        {"-spec a(integer()) -> integer().\na(X) -> X + Y.", 11}, {"-spec a(integer()) -> integer().\na(X) ->\n  <<#p{\n    a = X, % one\n    b = 2\n  }/proto, 1>>,\n  Y.", 16}, {"-spec a(binary()) -> integer().\na(<<#p{\n  a = 1}/proto,\n  X:p/proto>>) ->\n  X, Y.", 14}]],
+    {"pt_lines.ks", {{8, _}, _, _}} = begin {F0, E0} = made("pt_lines", "-module(pt_lines).\n-export([a/1]).\n-proto(p, {\n  a :: u8(), % one\n  _ :: u8(), % two\n\n  c :: u8(),\n  b = x(1) ::\n    u8()\n}).\n-spec a(integer()) -> #p{}.\na(_) -> #p{a = 1, c = 1}.\n"), {unicode:characters_to_binary(F0), E0} end,
     ok.
 
 %% -------------------------------------------------------------------
@@ -238,7 +238,9 @@ random() ->
     Protos = [{list_to_atom(unicode:characters_to_list(["r", integer_to_list(I)])), [field(N) || N <- lists:seq(1, 1 + rand:uniform(8))]} || I <- lists:seq(1, 300)],
     ok = made("pt_random", unicode:characters_to_list(["-module(pt_random).\n-export([w/1, r/2]).\n",
         [["-proto(", atom_to_list(P), ", {", lists:join(", ", [[atom_to_list(N), " :: ", T] || {N, T, _, _, _} <- Fs]), "}).\n"] || {P, Fs} <- Protos],
+        "-spec w(tuple()) -> bitstring().\n",
         lists:join(";\n", [["w(V) when element(1, V) =:= ", atom_to_list(P), " -> <<V:", atom_to_list(P), "/proto>>"] || {P, _} <- Protos]), ".\n",
+        "-spec r(atom(), bitstring()) -> {tuple(), integer() | float() | bitstring(), bitstring()}.\n",
         lists:join(";\n", [["r(", atom_to_list(P), ", B) -> <<V:", atom_to_list(P), "/proto, R/bits>> = B, <<#", atom_to_list(P), "{", atom_to_list(element(1, lists:last(Fs))), " = L}/proto, _/bits>> = B, {V, L, R}"] || {P, Fs} <- Protos]), ".\n"])),
     [begin
         Values = [value(F) || F <- Fs],
