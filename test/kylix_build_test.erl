@@ -67,18 +67,47 @@ tool() ->
         {"target", {true, true}, {has(alone("KYLIX_TARGET=nothing ./tool args"), "8MB"), has(alone("KYLIX_TARGET=16MB ./tool args"), "rc=0")}}
     ].
 
-%% What a library of Kylix calls goes too: here the client of HTTP and TLS, that the program does not name.
+%% What a library of Kylix calls goes too: here the client of HTTP and TLS, and SQLite, that the program does not name.
 provider() ->
     file("provider.erl", "-module(provider).\n-export([main/1]).\nmain(_) ->\n"
         "    S = #{<<\"provider\">> => <<\"oauth2\">>, <<\"audience\">> => <<\"a\">>, <<\"timeout\">> => 300},\n"
-        "    {ok, A} = kylix_auth:start(S#{<<\"issuer\">> => <<\"https://127.0.0.1:1\">>}),\n"
-        "    {ok, _} = kylix_auth:start(S#{<<\"issuer\">> => <<\"i\">>, <<\"hs256-secret\">> => binary:copy(<<\"a\">>, 32)}),\n"
+        "    Start = fun(More) -> kylix_auth:start(#{<<\"authentication\">> => maps:merge(S, More)}) end,\n"
+        "    {ok, A} = Start(#{<<\"issuer\">> => <<\"https://127.0.0.1:1\">>}),\n"
+        "    {ok, _} = Start(#{<<\"issuer\">> => <<\"i\">>, <<\"hs256-secret\">> => binary:copy(<<\"a\">>, 32)}),\n"
+        "    Storage = #{<<\"driver\">> => <<\"sqlite\">>, <<\"path\">> => <<\"provider_data/identity.db\">>},\n"
+        "    {ok, L} = kylix_auth:start(#{<<\"authentication\">> => #{<<\"provider\">> => <<\"local\">>}, <<\"storage\">> => Storage}),\n"
+        "    {ok, Accounts} = kylix_auth:accounts(L),\n"
+        "    io:format(\"~p ~p ~p~n\", [kylix_local_auth:needs_bootstrap(Accounts), kylix_local_auth:bootstrap_terminal(Accounts), kylix_auth:stop(L)]),\n"
         "    io:format(\"~p~n\", [kylix_auth:stop(A)]).\n"),
+    _ = file:del_dir_r("exe/provider_data"),
     Built = build("-o provider provider.erl"),
+    Ran = alone("./provider 2>/dev/null </dev/null"),
+    Typed = typed("./provider", [{"Username: ", "admin\n"}, {"or more): ", "a long passwordX\b\n"}, {"again: ", "a long password\n"}]),
     [
         {"build of what the libraries call", true, lists:all(fun(A) -> has(Built, A) end, ["kylix", "crypto", "inets", "ssl", "public_key"])},
-        {"a provider chosen by its name", true, has(alone("./provider 2>/dev/null"), "ok\nrc=0")}
+        {"a provider chosen by its name", true, has(Ran, "ok\nrc=0")},
+        {"the local accounts, and no password without a terminal", true, has(Ran, "{ok,true} {error,no_terminal} ok")},
+        {"the first account, by the terminal", {true, false}, {has(Typed, "<<\"admins\">>") andalso has(Typed, "0 of exit"), has(Typed, "long password")}}
     ].
+
+%% A program with a terminal of its own: each text is typed after its question. All that the terminal shows, echo included.
+typed(Program, Answers) ->
+    Plan = [kylix_plan:call(ioctl, [0, 16#540E, 0]), kylix_plan:exec(<<"/bin/sh">>, [<<"-c">>, list_to_binary("cd exe && exec " ++ Program)], [])],
+    typed(kylix_plan:open(Plan, [{pty, "/dev/ptmx"}, binary, exit_status]), Answers, <<>>, <<>>).
+
+typed(Port, [{Question, Answer} | Rest] = Answers, New, All) ->
+    case binary:match(New, list_to_binary(Question)) of
+        nomatch -> more(Port, Answers, New, All);
+        _ -> port_command(Port, Answer), typed(Port, Rest, <<>>, All)
+    end;
+typed(Port, [], New, All) -> more(Port, [], New, All).
+
+more(Port, Answers, New, All) ->
+    receive
+        {Port, {data, Data}} -> typed(Port, Answers, <<New/binary, Data/binary>>, <<All/binary, Data/binary>>);
+        {Port, {exit_status, Status}} -> binary_to_list(All) ++ integer_to_list(Status) ++ " of exit"
+    after 10000 -> binary_to_list(All) ++ " without an end"
+    end.
 
 has(Text, Part) -> string:find(Text, Part) =/= nomatch.
 

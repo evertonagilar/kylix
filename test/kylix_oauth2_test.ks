@@ -164,15 +164,16 @@ of_a_file() ->
           backup: agent
     """]), #{env => #{"AUTH_ISSUER" => "https://i", "AUTH_SECRET" => ?SECRET}}),
     {ok, #{"security" := #{"authentication" := Section}}} = Config,
-    {ok, Provider} = kylix_auth:start(Section),
+    {ok, Provider} = kylix_auth:start(#{"authentication" => Section, "authorization" => #{"provider" => "policy"}}),
     Token = kylix_jwt:sign("HS256", (good("https://i"))#{"azp" => "backup", "realm_access" => #{"roles" => ["reader"]}}, ?SECRET, #{}),
     {ok, P} = kylix_security:authenticate(Provider, #{kind => bearer, token => Token}, #{}),
     true = kylix_security:is_verified_principal(P),
     {agent, ["reader"]} = {P.kind, P.roles},
-    {error, {unknown_option, "an-option-that-nobody-has"}} = kylix_auth:start(Section#{"an-option-that-nobody-has" => 1}),
-    {error, {invalid_option, "hs256_secret"}} = kylix_auth:start(Section#{"hs256-secret" => "short"}),
-    {error, {unknown_provider, "keycloak"}} = kylix_auth:start(Section#{"provider" => "keycloak"}),
-    {error, {missing_option, "provider"}} = kylix_auth:start(#{}),
+    {error, {unknown_option, "an-option-that-nobody-has"}} = kylix_auth:start(#{"authentication" => Section#{"an-option-that-nobody-has" => 1}}),
+    {error, {invalid_option, "hs256_secret"}} = kylix_auth:start(#{"authentication" => Section#{"hs256-secret" => "short"}}),
+    {error, {unknown_provider, "keycloak"}} = kylix_auth:start(#{"authentication" => Section#{"provider" => "keycloak"}}),
+    {error, {unknown_option, "storage"}} = kylix_auth:start(#{"authentication" => Section, "storage" => #{"driver" => "memory"}}),
+    {error, {missing_option, "authentication.provider"}} = kylix_auth:start(#{}),
     ok.
 
 -spec claims() -> ok.

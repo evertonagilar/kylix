@@ -13512,8 +13512,10 @@ pub mod crypto_nif {
 }
 
 // The NIFs of OTP's prim_tty module (prim_tty_nif.c): the descriptors behind
-// `user` and `standard_error`. Terminfo is not available, so prim_tty falls
-// back to cooked mode by itself, as it does with TERM=dumb.
+// `user` and `standard_error`. Terminfo is not available, so the shell falls
+// back to cooked mode by itself, as it does with TERM=dumb. A program with
+// -noshell may ask for raw mode, for what is typed to come at once and without
+// echo: io:get_password/0 needs it.
 pub mod tty_nif {
     use crate::kylix_bif::collect_iolist;
     use crate::*;
@@ -13544,8 +13546,49 @@ pub mod tty_nif {
     const CODESET: c_int = 14;
     const F_GETFD: c_int = 1;
 
+    /// termios of the system: the fourth word has the local modes.
+    type Modes = [u32; 15];
+    const LOCAL: usize = 3;
+    const ICANON_ECHO: u32 = 0o2 | 0o10;
+    /// How the terminal was before raw mode.
+    static BEFORE: std::sync::OnceLock<Modes> = std::sync::OnceLock::new();
+
+    fn set_modes(modes: &Modes) -> bool {
+        extern "C" { fn tcsetattr(fd: c_int, when: c_int, modes: *const Modes) -> c_int; }
+        unsafe { tcsetattr(0, 0, modes) == 0 }
+    }
+
+    /// The terminal must not stay without echo after the program.
+    extern "C" fn restore() { if let Some(before) = BEFORE.get() { set_modes(before); } }
+    extern "C" fn interrupted(signum: c_int) {
+        extern "C" { fn _exit(status: c_int) -> !; }
+        restore();
+        unsafe { _exit(128 + signum) }
+    }
+
+    fn set_raw(raw: bool) -> bool {
+        extern "C" {
+            fn tcgetattr(fd: c_int, modes: *mut Modes) -> c_int;
+            fn atexit(f: extern "C" fn()) -> c_int;
+            fn signal(signum: c_int, handler: usize) -> usize;
+        }
+        // In cooked mode the terminal is as it came.
+        if !raw { restore(); return true; }
+        if unsafe { isatty(0) } != 1 { return false; }
+        let mut modes: Modes = [0; 15];
+        if unsafe { tcgetattr(0, &mut modes) } != 0 { return false; }
+        if BEFORE.set(modes).is_ok() {
+            // Ctrl+C, unless the program ignores it (+Bi).
+            unsafe { atexit(restore); if signal(2, 1) != 1 { signal(2, interrupted as extern "C" fn(c_int) as usize); } }
+        }
+        modes[LOCAL] &= !ICANON_ECHO;
+        set_modes(&modes)
+    }
+
     #[derive(Default)]
     pub struct Ttys {
+        /// The program has -noshell.
+        pub noshell: bool,
         /// Terminal reference -> output descriptor. Input is always descriptor 0.
         open: HashMap<u64, i32>,
         /// Armed tty_select/2 calls: process, terminal and reader reference.
@@ -13592,8 +13635,7 @@ pub mod tty_nif {
                 let Term::Map(opts) = &args[1] else { return badarg(vm) };
                 let (input, raw) = (vm.intern("input"), vm.intern("raw"));
                 match opts.get(&OrdTerm(Term::Atom(input))) {
-                    Some(Term::Atom(a)) if *a == raw => error(vm, "enotsup"),
-                    Some(Term::Atom(_)) => Term::Atom(vm.intern("ok")),
+                    Some(Term::Atom(a)) => if set_raw(*a == raw) { Term::Atom(vm.intern("ok")) } else { error(vm, "enotsup") },
                     _ => return badarg(vm),
                 }
             }
@@ -13652,7 +13694,7 @@ pub mod tty_nif {
                 Term::tuple(vec![Term::Atom(vm.intern("ok")), Term::Int(widths.iter().sum::<i32>().into())])
             }
             "sizeof_wchar" => Term::Int(4),
-            "setupterm_nif" => error(vm, "enotsup"),
+            "setupterm_nif" => if vm.ttys.noshell { Term::Atom(vm.intern("ok")) } else { error(vm, "enotsup") },
             // What curses answers for a capability the terminal does not have.
             "tigetflag_nif" | "tigetnum_nif" => {
                 if collect_iolist(&args[0], &mut vec![]).is_err() { return badarg(vm); }

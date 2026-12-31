@@ -12,11 +12,13 @@ Autenticação, autorização de recurso e administração de identidades são c
 | `kylix_authenticator` | Behaviour de validação de credenciais (`init/1`, `close/1`, `capabilities/1`, `authenticate/3` e callbacks opcionais de login/callback/logout). |
 | `kylix_authorizer` | Behaviour de decisão de autorização (`authorize/1` puro ou `init/1`, `close/1`, `authorize/2` com estado). |
 | `kylix_identity_manager` | Behaviour opcional de administração de usuários e grupos com caller explícito (`get_user/2`, `list_users/2`, `create_user/3`, `disable_user/3`, `list_groups/2`, `set_membership/4`). |
-| `kylix_auth` | Escolhe o provider pela seção `security.authentication` do `application.yaml`. |
+| `kylix_auth` | Escolhe o provider pela seção `security` do `application.yaml`. |
 | `kylix_oauth2` | Provider `oauth2` único (`#201`), para EMSBus, Keycloak e KAuth: token JWT ou introspecção. |
 | `kylix_issuer` | O servidor de autorização: metadados (RFC 8414 e OpenID Connect), chaves e pedidos por TLS. |
 | `kylix_jwt` | Assinar e verificar JWT (RFC 7515 a 7519) com `crypto` e `public_key` do OTP. |
-| `kylix_local_auth` | Authenticator e Identity Manager local (`#203`): senhas com KDF versionado `pbkdf2-sha256` (salt CSPRNG, comparação em tempo constante), sessões opacas server-side com hash SHA-256, rate limiting e controle de acesso administrativo. |
+| `kylix_local_auth` | Provider `local` (`#203`): contas, grupos e sessões de um programa autônomo. |
+| `kylix_local_store` | O SQLite dessas contas, com as migrações e a permissão do arquivo. |
+| `kylix_password` | Como uma senha é guardada (PBKDF2-HMAC-SHA256) e quantas são conferidas por vez. |
 
 ## Invariantes de segurança
 
@@ -57,8 +59,8 @@ security:
 ```
 
 ```erlang
-#{"security" := #{"authentication" := Section}} = kylix_config:load(loja),
-{ok, Authenticator} = kylix_auth:start(Section),
+#{"security" := Security} = kylix_config:load(loja),
+{ok, Authenticator} = kylix_auth:start(Security),
 kylix_flash:run(loja_web, #{authenticator => Authenticator}).
 ```
 
@@ -104,6 +106,79 @@ Uma opção desconhecida, inválida ou que o modo escolhido não usa é erro no 
 - Chaves RSA de 2048 bits ou mais, e EC P-256. Outras são ignoradas.
 
 Custo medido com o Keycloak na mesma máquina, por token: 0,2 ms pela assinatura, 1,9 ms por introspecção e menos de 0,1 ms por introspecção com cache.
+
+## Provider `local` (`#203`)
+
+Contas, grupos e sessões guardados pelo próprio programa, para uma instalação autônoma: sem servidor de banco, de identidade ou cluster. É uma escolha da configuração, e nunca o que se usa quando um servidor de identidade não responde. Não emite tokens para outros programas; isso é do KAuth.
+
+```yaml
+security:
+  authentication:
+    provider: local
+  identity-management:
+    provider: local
+  storage:
+    driver: sqlite
+    path: "${IDENTITY_DB_PATH}"
+  authorization:
+    provider: policy
+```
+
+```erlang
+{ok, Authenticator} = kylix_auth:start(Security),
+{ok, Accounts} = kylix_auth:accounts(Authenticator),
+{ok, #{token := Token}} = kylix_local_auth:login(Accounts, "ana", Password, #{remote_addr => Address}).
+```
+
+**A primeira conta.** Não há usuário nem senha padrão. O programa oferece um comando que chama `kylix_local_auth:bootstrap_terminal(Accounts)`, que pede o nome e a senha no terminal, sem mostrá-la. Sem terminal, ele recusa. Só funciona enquanto não existe nenhuma conta, e de duas chamadas simultâneas só uma cria.
+
+```erlang
+main(["create-admin"]) -> {ok, _} = kylix_local_auth:bootstrap_terminal(accounts());
+```
+
+**Opções**
+
+| Opção | Padrão | O que é |
+|---|---|---|
+| `storage.driver`, `storage.path` | obrigatórias | `sqlite` com o arquivo, separado do banco da aplicação, ou `memory`, que é para testes: as contas acabam com o programa. |
+| `issuer` | `kylix:local` | O emissor no `subject` das contas. |
+| `kdf-iterations` | `600000` | Iterações do PBKDF2-HMAC-SHA256: o que a OWASP recomenda, e também o mínimo em arquivo. |
+| `kdf-workers`, `kdf-queue` | metade dos processadores, `64` | Quantas senhas são conferidas por vez e quantas esperam. As outras recebem `unavailable`. |
+| `password-min` | `15` | Caracteres. É o que o NIST SP 800-63B pede quando a senha é o único fator; o mínimo aceito é 8. |
+| `session-ttl`, `session-idle` | `43200`, `3600` | Segundos desde o login e desde o último uso. |
+
+**Funções**
+
+| Para quê | Funções de `kylix_local_auth` |
+|---|---|
+| Entrar | `login/4` (senha e sessão), `verify_login/3,4` (só a senha), `change_password/4` |
+| Sessão | `verify_session/2`, `rotate_session/2`, `revoke_session/2`, `create_session/2` |
+| Administrar | `create_user/3`, `disable_user/3`, `enable_user/3`, `set_password/4`, `set_membership/4`, `set_roles/4`, `set_permissions/4`, `revoke_user_sessions/3` |
+| Consultar | `get_user/2`, `list_users/2`, `list_groups/2`, `list_audit/3` |
+| Guardar | `backup/3` |
+
+**Garantias**
+
+- Cada senha tem o seu salt, e as iterações ficam junto do hash. Se `kdf-iterations` aumentar, o hash é refeito no próximo login da pessoa.
+- Uma sessão é um token aleatório de 256 bits. O banco só tem o SHA-256 dele. As sessões continuam depois de reiniciar o programa; são no máximo 20 por conta, e a mais antiga sai.
+- Trocar a senha ou desabilitar a conta encerra todas as sessões dela. Grupos e papéis são lidos a cada requisição, então uma mudança vale na hora.
+- Nome errado, senha errada e conta desabilitada têm a mesma resposta e custam o mesmo trabalho.
+- Em um minuto, são aceitas 5 senhas erradas para uma conta vindas de um endereço, 50 para uma conta e 50 de um endereço. O limite por conta é maior para que um estranho não tranque o dono. O endereço é o da conexão; cabeçalhos não contam.
+- Só quem tem o papel `admin` ou a permissão `identity:admin` administra, e isso é conferido no banco na hora da mudança. A última conta que administra não pode ser desabilitada nem perder o direito.
+- Cada mudança e o seu registro de auditoria são uma transação só: valem os dois, ou nenhum. Ficam os 100.000 registros mais novos.
+- `Ana` e `ana`, ou `José` escrito de duas formas em Unicode, são a mesma conta.
+- O arquivo é criado com modo `0600`, em uma pasta `0700`. Se outros usuários da máquina puderem lê-lo, o programa não inicia.
+
+**Limites**
+
+- Não há segundo fator, recuperação de senha por e-mail nem LDAP. Quem esqueceu a senha recebe outra de um administrador (`set_password/4`). Se o único administrador esquecer a sua, a saída é restaurar um backup.
+- A contagem de senhas erradas fica na memória e recomeça com o programa. Atrás de um proxy, o endereço é o do proxy, e o limite por endereço vale para todos os que passam por ele.
+- O arquivo é de uma máquina. Para várias réplicas, use um servidor de identidade e o provider `oauth2`.
+- O backup tem os hashes das senhas: `backup/3` o cria com modo `0600`, e guardá-lo bem é de quem o copia. Para restaurar, pare o programa e ponha a cópia no lugar do arquivo, sem os `-wal` e `-shm` antigos.
+
+**Em produção:** ponha o arquivo em um disco local do serviço, com um usuário só dele; sirva o login por HTTPS; crie um segundo administrador; faça backup.
+
+Medido em uma máquina de 16 threads: um login leva 52 ms, e conferir uma sessão, 0,1 ms. Com 40 logins ao mesmo tempo e 2 workers, conferir uma sessão continuou em 0,1 ms na mediana e 1,8 ms no percentil 99.
 
 ## Auditoria (`#204`)
 

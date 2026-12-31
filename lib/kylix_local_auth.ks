@@ -1,393 +1,680 @@
-%% Local Authenticator and Identity Manager (#203).
+%% Accounts, groups and sessions of a program that stands alone: the provider "local" of Kylix Security (#203).
 %%
-%% Standalone accounts, versioned PBKDF2-HMAC-SHA256 password storage,
-%% server-side opaque sessions (CSPRNG + SHA-256 stored digest), and
-%% authorized identity management. Reusable by KNote and KAuth.
+%%     {ok, Accounts} = kylix_local_auth:init(#{driver => sqlite, path => "data/identity.db"}),
+%%     {ok, #{token := Token}} = kylix_local_auth:login(Accounts, "ana", Password, #{remote_addr => "10.0.0.7"}),
+%%     {ok, Principal} = kylix_local_auth:verify_session(Accounts, Token).
+%%
+%% It is chosen in the configuration, and is never what is used when a server of identity does not answer. It is not an
+%% authorization server: there are no tokens for other programs.
+%%
+%% Three things together: the rows (kylix_local_store), the work of the passwords (kylix_password), and here the rules. Who
+%% manages the accounts gives the principal of the caller, and each change is made with its note, or is not made.
 -module(kylix_local_auth).
 -behaviour(kylix_authenticator).
 
--export([
-    init/1, close/1, capabilities/1, authenticate/3, names/0,
-    hash_password/1, hash_password/2, verify_password/2,
-    bootstrap_admin/4,
-    verify_login/3,
-    create_session/3, verify_session/2, revoke_session/2, revoke_user_sessions/2,
-    get_user/2, list_users/2, create_user/3, disable_user/3,
-    list_groups/2, set_membership/4
-]).
+-export([init/1, close/1, capabilities/1, authenticate/3, names/0]).
+-export([bootstrap_admin/4, bootstrap_terminal/1, needs_bootstrap/1]).
+-export([login/4, verify_login/3, verify_login/4, change_password/4]).
+-export([create_session/2, verify_session/2, rotate_session/2, revoke_session/2, revoke_user_sessions/3]).
+-export([get_user/2, list_users/2, create_user/3, disable_user/3, enable_user/3, set_password/4]).
+-export([list_groups/2, set_membership/4, set_roles/4, set_permissions/4, list_audit/3, backup/3]).
+-export_type([accounts/0, options/0, login/0]).
 
--define(DEFAULT_ITERATIONS, 100000).
--define(MAX_FAILURES, 5).
--define(LOCKOUT_MS, 60000).
--define(MAX_ATTEMPT_ENTRIES, 10000).
--define(SESSION_TTL_MS, 3600000).
--define(DUMMY_SALT, <<"kylix-dummy-salt">>).
-
--type local_state :: #{
-    issuer := binary,
-    users_tab := ets:tid(),
-    sessions_tab := ets:tid(),
-    attempts_tab := ets:tid(),
-    iterations := pos_integer,
-    session_ttl_ms := pos_integer
+%% driver: sqlite, with the path of its file, or memory, that is for tests: the accounts end with the program.
+%% kdf_iterations: of PBKDF2-HMAC-SHA256. kdf_workers and kdf_queue: how many passwords are checked at a time, and how many wait.
+%% session_ttl and session_idle: seconds since the login, and since the last use.
+-type options() :: #{
+    driver := sqlite | memory | binary(),
+    path => binary(),
+    issuer => binary(),
+    kdf_iterations => pos_integer(),
+    kdf_workers => pos_integer(),
+    kdf_queue => non_neg_integer(),
+    password_min => pos_integer(),
+    session_ttl => pos_integer(),
+    session_idle => pos_integer()
 }.
+-type accounts() :: #{store := kylix_local_store:store(), gate := kylix_password:gate(), attempts := ets:table(), settings := map()}.
+-type login() :: #{token := binary(), principal := kylix_security:principal(), expires_at := integer()}.
+-type user() :: kylix_identity_manager:user_record().
+-type caller() :: kylix_security:principal().
+-type fault() :: kylix_security:identity_error().
+-type conn() :: kylix_db:conn().
 
--spec init(#{atom() => kylix_security:sec_val()}) -> {ok, local_state()} | {error, atom()}.
-init(Opts) when is_map(Opts) ->
-    Issuer = to_bin(maps:get(issuer, Opts, <<"kylix:local">>)),
-    Iters = maps:get(kdf_iterations, Opts, ?DEFAULT_ITERATIONS),
-    Ttl = maps:get(session_ttl_ms, Opts, ?SESSION_TTL_MS),
-    case is_integer(Iters) andalso Iters >= 1000 andalso is_integer(Ttl) andalso Ttl > 0 of
-        false ->
-            {error, invalid_config};
-        true ->
-            {ok, #{
-                issuer => Issuer,
-                users_tab => ets:new(kylix_local_users, [set, public]),
-                sessions_tab => ets:new(kylix_local_sessions, [set, public]),
-                attempts_tab => ets:new(kylix_local_attempts, [set, public]),
-                iterations => Iters,
-                session_ttl_ms => Ttl
-            }}
-    end;
-init(_) ->
-    {error, invalid_config}.
+%% What OWASP asks for PBKDF2-HMAC-SHA256. The accounts in memory may have less, for the tests to be fast.
+-define(MIN_ITERATIONS, 600000).
+%% NIST SP 800-63B: the size of a password that is the only factor.
+-define(DEFAULTS, #{issuer => "kylix:local", kdf_iterations => ?MIN_ITERATIONS, kdf_queue => 64, password_min => 15,
+    session_ttl => 43200, session_idle => 3600}).
+-define(MAX_SESSIONS, 20).
+%% In a window, how many wrong passwords: of an account from one address, of an account, and from one address. The first one is
+%% small. The second is not, for nobody to keep the owner of an account out of it.
+-define(WINDOW_MS, 60000).
+-define(MAX_PAIR, 5).
+-define(MAX_ACCOUNT, 50).
+-define(MAX_ORIGIN, 50).
+-define(MAX_ATTEMPTS, 100000).
+-define(MAX_NAME, 256).
 
-%% The options, for kylix_auth.
+%% ------------------------------------------------------------------
+%% The provider
+%% ------------------------------------------------------------------
+
+%% The options of security.authentication. The driver and the path are in security.storage.
 -spec names() -> [atom()].
-names() -> [issuer, kdf_iterations, session_ttl_ms].
+names() -> [issuer, kdf_iterations, kdf_workers, kdf_queue, password_min, session_ttl, session_idle].
 
--spec close(local_state()) -> ok.
-close(#{users_tab := U, sessions_tab := S, attempts_tab := A}) ->
-    [try ets:delete(T) catch _:_ -> ok end || T <- [U, S, A]],
+-spec init(options()) -> {ok, accounts()} | {error, {atom(), binary()}}.
+init(Given) when is_map(Given) ->
+    maybe
+        {ok, Place} ?= place(Given),
+        {ok, Settings} ?= settings(Given, Place),
+        {ok, Store} ?= stored(Place),
+        {ok, Gate} = kylix_password:start_link(#{workers => Settings.kdf_workers, queue => Settings.kdf_queue}),
+        {ok, #{store => Store, gate => Gate, settings => Settings,
+            attempts => ets:new(kylix_local_attempts, [public, {write_concurrency, true}])}}
+    end.
+
+-spec close(accounts()) -> ok.
+close(#{store := Store, gate := Gate, attempts := Attempts}) ->
+    ok = kylix_password:stop(Gate),
+    ok = kylix_local_store:stop(Store),
+    ets:delete(Attempts),
     ok.
 
--spec capabilities(local_state()) -> kylix_security:provider_capabilities().
+-spec place(options()) -> {ok, kylix_local_store:place()} | {error, {atom(), binary()}}.
+place(#{driver := D, path := _}) when D === memory; D === "memory" -> {error, {unused_option, "path"}};
+place(#{driver := D}) when D === memory; D === "memory" -> {ok, memory};
+place(#{driver := D, path := Path}) when (D === sqlite orelse D === "sqlite"), is_binary(Path), Path =/= <<>> ->
+    %% It becomes a part of an address.
+    binary:match(Path, ["?", "#", "%", <<0>>]) === nomatch ? {ok, {file, Path}} : {error, {invalid_option, "path"}};
+place(#{driver := D, path := _}) when D === sqlite; D === "sqlite" -> {error, {invalid_option, "path"}};
+place(#{driver := D}) when D === sqlite; D === "sqlite" -> {error, {missing_option, "path"}};
+place(#{driver := _}) -> {error, {invalid_option, "driver"}};
+place(_) -> {error, {missing_option, "driver"}}.
+
+-spec settings(options(), kylix_local_store:place()) -> {ok, map()} | {error, {atom(), binary()}}.
+settings(Given0, Place) ->
+    Given = maps:without([driver, path], Given0),
+    %% Half of the processors, for the rest of the program to go on.
+    Workers = max(1, erlang:system_info(schedulers_online) div 2),
+    All = maps:merge(maps:merge(#{kdf_workers => Workers}, ?DEFAULTS), Given),
+    Bad = [N || N := V <- maps:iterator(All, ordered), not is_valid(N, V, Place)],
+    case {[N || N := _ <- maps:iterator(Given, ordered), N not in names()], Bad} of
+        {[Name | _], _} -> {error, {unknown_option, atom_to_binary(Name)}};
+        {[], [Name | _]} -> {error, {invalid_option, atom_to_binary(Name)}};
+        {[], []} -> {ok, All}
+    end.
+
+-spec is_valid(atom(), binary() | integer(), kylix_local_store:place()) -> boolean().
+is_valid(issuer, V, _) -> is_binary(V) andalso V =/= <<>>;
+is_valid(kdf_iterations, V, memory) -> is_integer(V) andalso V >= 1000 andalso V =< 10000000;
+is_valid(kdf_iterations, V, _) -> is_integer(V) andalso V >= ?MIN_ITERATIONS andalso V =< 10000000;
+is_valid(kdf_workers, V, _) -> is_integer(V) andalso V >= 1 andalso V =< 1024;
+is_valid(kdf_queue, V, _) -> is_integer(V) andalso V >= 0 andalso V =< 10000;
+is_valid(password_min, V, _) -> is_integer(V) andalso V >= 8 andalso V =< 128;
+is_valid(_, V, _) -> is_integer(V) andalso V > 0.
+
+-spec stored(kylix_local_store:place()) -> {ok, kylix_local_store:store()} | {error, {atom(), binary()}}.
+stored(Place) ->
+    case kylix_local_store:start_link(Place) of
+        {ok, Store} -> {ok, Store};
+        {error, Why} -> {error, {Why, "storage"}}
+    end.
+
+-spec capabilities(accounts()) -> kylix_security:provider_capabilities().
 capabilities(_) ->
-    #{
-        bearer => false,
-        session => true,
-        login_flow => true,
-        read_users => true,
-        write_users => true,
-        read_groups => true,
-        write_groups => true
-    }.
+    #{bearer => false, session => true, login_flow => true, read_users => true, write_users => true, read_groups => true, write_groups => true}.
+
+-spec authenticate(accounts(), kylix_security:credential(), kylix_security:request_context()) -> kylix_security:authn_result().
+authenticate(_, #{kind := none}, _) -> {error, missing_credentials};
+authenticate(Accounts, #{kind := session, token := Token}, _) when is_binary(Token), Token =/= <<>> -> verify_session(Accounts, Token);
+authenticate(Accounts, #{kind := basic, attributes := #{"username" := Name, "password" := Password}}, Context) when is_binary(Name), is_binary(Password) ->
+    verify_login(Accounts, Name, Password, Context);
+authenticate(_, _, _) -> {error, unsupported_credential}.
 
 %% ------------------------------------------------------------------
-%% Versioned KDF password storage (PBKDF2-HMAC-SHA256)
+%% The first account
 %% ------------------------------------------------------------------
 
--spec hash_password(binary()) -> binary().
-hash_password(Password) ->
-    hash_password(Password, ?DEFAULT_ITERATIONS).
+-spec needs_bootstrap(accounts()) -> {ok, boolean()} | {error, unavailable}.
+needs_bootstrap(#{store := Store}) -> kylix_local_store:read(Store, Conn -> kylix_local_store:count(Conn) === 0).
 
--spec hash_password(binary(), pos_integer()) -> binary().
-hash_password(Password, Iterations) when is_binary(Password), byte_size(Password) >= 8, is_integer(Iterations), Iterations >= 1000 ->
-    Salt = crypto:strong_rand_bytes(16),
-    Hash = crypto:pbkdf2_hmac(sha256, Password, Salt, Iterations, 32),
-    SaltB64 = kylix_jwt:encode64(Salt),
-    HashB64 = kylix_jwt:encode64(Hash),
-    IterBin = integer_to_binary(Iterations),
-    <<"pbkdf2-sha256$", IterBin/binary, "$", SaltB64/binary, "$", HashB64/binary>>.
+%% The one that makes the others. Only while there is no account at all, and of two at the same time only one is made.
+-spec bootstrap_admin(accounts(), Username :: binary(), Password :: binary(), DisplayName :: binary()) -> {ok, user()} | {error, fault()}.
+bootstrap_admin(#{store := Store} = Accounts, Username, Password, DisplayName) ->
+    maybe
+        {ok, true} ?= needs_bootstrap(Accounts),
+        {ok, Account} ?= new_account(Accounts, #{username => Username, password => Password, display_name => DisplayName}),
+        kylix_local_store:change(Store, Conn ->
+            case kylix_local_store:count(Conn) of
+                0 -> inserted(Conn, "bootstrap", Account, #{group => ["admins"], role => ["admin"], permission => ["identity:admin"]});
+                _ -> {error, already_exists}
+            end)
+    else
+        {ok, false} -> {error, already_exists};
+        {error, _} = Err -> Err
+    end.
 
--spec verify_password(binary(), binary()) -> boolean().
-verify_password(Password, Stored) when is_binary(Password), is_binary(Stored) ->
-    case binary:split(Stored, <<"$">>, [global]) of
-        [<<"pbkdf2-sha256">>, IterBin, SaltB64, HashB64] ->
-            try
-                Iters = binary_to_integer(IterBin),
-                {ok, Salt} = kylix_jwt:decode64(SaltB64),
-                {ok, Expected} = kylix_jwt:decode64(HashB64),
-                Derived = crypto:pbkdf2_hmac(sha256, Password, Salt, Iters, byte_size(Expected)),
-                byte_size(Derived) === byte_size(Expected) andalso crypto:hash_equals(Derived, Expected)
-            catch
-                _:_ -> false
-            end;
-        _ ->
-            false
-    end;
-verify_password(_, _) ->
-    false.
-
-%% ------------------------------------------------------------------
-%% Bootstrap initial admin (only when user store is empty; no default password)
-%% ------------------------------------------------------------------
-
--spec bootstrap_admin(local_state(), binary(), binary(), binary()) ->
-    {ok, kylix_identity_manager:user_record()} | {error, kylix_security:identity_error()}.
-bootstrap_admin(#{users_tab := UTab, iterations := Iters}, Username, Password, DisplayName)
-    when is_binary(Username), Username =/= <<>>, is_binary(Password), byte_size(Password) >= 8 ->
-    case ets:info(UTab, size) of
-        0 ->
-            Id = gen_id(<<"usr_">>),
-            Hash = hash_password(Password, Iters),
-            Rec = #{
-                id => Id,
-                username => Username,
-                display_name => to_bin(DisplayName),
-                kind => user,
-                enabled => true,
-                groups => [<<"admins">>],
-                roles => [<<"admin">>],
-                permissions => [<<"identity:admin">>]
-            },
-            ets:insert(UTab, {Username, Rec#{password_hash => Hash}}),
-            {ok, strip_secret(Rec)};
-        _ ->
-            {error, already_exists}
-    end;
-bootstrap_admin(_, _, _, _) ->
-    {error, invalid_argument}.
+%% Asks for the name and for the password in the terminal. A program gives it a command of its own:
+%%     main(["create-admin"]) -> {ok, _} = kylix_local_auth:bootstrap_terminal(Accounts).
+-spec bootstrap_terminal(accounts()) -> {ok, user()} | {error, fault() | no_terminal | different_passwords | weak_password}.
+bootstrap_terminal(#{settings := Settings} = Accounts) ->
+    maybe
+        {ok, true} ?= needs_bootstrap(Accounts),
+        Typed = io:get_line("Username: "),
+        true ?= is_list(Typed) orelse is_binary(Typed),
+        Username = string:trim(unicode:characters_to_binary(Typed)),
+        {ok, First} ?= kylix_password:ask(~f"Password ({{Settings.password_min}} characters or more): "),
+        true ?= kylix_password:is_acceptable(First, Settings.password_min) orelse weak_password,
+        {ok, Second} ?= kylix_password:ask("The same password again: "),
+        true ?= First === Second orelse different_passwords,
+        bootstrap_admin(Accounts, Username, First, Username)
+    else
+        {ok, false} -> {error, already_exists};
+        false -> {error, no_terminal};
+        Why when is_atom(Why) -> {error, Why};
+        {error, _} = Err -> Err
+    end.
 
 %% ------------------------------------------------------------------
-%% Authentication (sessions & login with rate limiting)
+%% Login
 %% ------------------------------------------------------------------
 
--spec authenticate(local_state(), kylix_security:credential(), kylix_security:request_context()) ->
-    kylix_security:authn_result().
-authenticate(_State, #{kind := none}, _Ctx) ->
-    {error, missing_credentials};
-authenticate(State, #{kind := session, token := Token}, _Ctx) when is_binary(Token), Token =/= <<>> ->
-    verify_session(State, Token);
-authenticate(State, #{kind := basic, attributes := #{<<"username">> := User, <<"password">> := Pass}}, _Ctx)
-    when is_binary(User), is_binary(Pass) ->
-    verify_login(State, User, Pass);
-authenticate(_, _, _) ->
-    {error, unsupported_credential}.
+%% The password, and a session for who has it. The context is of the server: remote_addr is the address of the connection, and
+%% never what a header says.
+-spec login(accounts(), Username :: binary(), Password :: binary(), kylix_security:request_context()) -> {ok, login()} | {error, kylix_security:authn_error()}.
+login(Accounts, Username, Password, Context) ->
+    maybe
+        {ok, Account} ?= checked(Accounts, Username, Password, Context),
+        {ok, Session} ?= new_session(Accounts, Account.id, "login"),
+        {ok, Session}
+    else
+        {error, not_found} -> {error, invalid_credentials};
+        {error, _} = Err -> Err
+    end.
 
--spec verify_login(local_state(), binary(), binary()) -> kylix_security:authn_result().
-verify_login(#{users_tab := UTab, attempts_tab := ATab, issuer := Iss, iterations := Iters}, Username, Password) ->
-    Now = erlang:system_time(millisecond),
-    case is_locked(ATab, Username, Now) of
+-spec verify_login(accounts(), binary(), binary()) -> kylix_security:authn_result().
+verify_login(Accounts, Username, Password) -> verify_login(Accounts, Username, Password, #{}).
+
+%% Only the password, for who does not want a session.
+-spec verify_login(accounts(), binary(), binary(), kylix_security:request_context()) -> kylix_security:authn_result().
+verify_login(#{store := Store} = Accounts, Username, Password, Context) ->
+    maybe
+        {ok, #{id := Id}} ?= checked(Accounts, Username, Password, Context),
+        %% As it is now: the check took its time.
+        {ok, {ok, #{enabled := true} = Account, Grants}} ?= kylix_local_store:read(Store, Conn -> with_grants(Conn, Id)),
+        principal(Accounts, Account, Grants)
+    else
+        {error, Why} when Why =/= not_found -> {error, Why};
+        _ -> {error, invalid_credentials}
+    end.
+
+%% The answer is the same, and takes the same work, whatever is wrong: the name, the password, or the account being disabled.
+-spec checked(accounts(), binary(), binary(), kylix_security:request_context()) -> {ok, kylix_local_store:account()} | {error, invalid_credentials | unavailable}.
+checked(#{store := Store, gate := Gate, settings := Settings} = Accounts, Username, Password, Context) ->
+    maybe
+        true ?= is_name(Username) andalso is_binary(Password),
+        %% Counted before the work, so that many at the same time do not pass by together.
+        {ok, Attempt} ?= attempted(Accounts, Username, Context),
+        {ok, Found} ?= kylix_local_store:read(Store, Conn -> kylix_local_store:find(Conn, Username)),
+        case Found of
+            {ok, #{enabled := true, password_hash := Kept} = Account} ->
+                case kylix_password:verify(Gate, Password, Kept) of
+                    {ok, true} ->
+                        forgiven(Accounts, Attempt),
+                        upgraded(Accounts, Account, Password),
+                        {ok, Account};
+                    {ok, false} -> {error, invalid_credentials};
+                    {error, busy} -> refused(Accounts, Attempt)
+                end;
+            _ ->
+                case kylix_password:waste(Gate, Password, Settings.kdf_iterations) of
+                    ok -> {error, invalid_credentials};
+                    {error, busy} -> refused(Accounts, Attempt)
+                end
+        end
+    else
+        {error, unavailable} -> {error, unavailable};
+        _ -> {error, invalid_credentials}
+    end.
+
+%% Nothing was checked, so that it does not count.
+-spec refused(accounts(), [tuple()]) -> {error, unavailable}.
+refused(Accounts, Attempt) ->
+    forgiven(Accounts, Attempt),
+    {error, unavailable}.
+
+%% The number of iterations grew since the password was kept.
+-spec upgraded(accounts(), kylix_local_store:account(), binary()) -> ok.
+upgraded(#{store := Store, gate := Gate, settings := #{kdf_iterations := Iterations}}, #{id := Id, password_hash := Kept}, Password) ->
+    case kylix_password:needs_rehash(Kept, Iterations) of
+        false -> ok;
         true ->
-            {error, invalid_credentials};
-        false ->
-            case ets:lookup(UTab, Username) of
-                [{Username, #{enabled := true, password_hash := Hash} = User}] ->
-                    case verify_password(Password, Hash) of
-                        true ->
-                            ets:delete(ATab, Username),
-                            user_to_principal(User, Iss);
-                        false ->
-                            record_failure(ATab, Username, Now),
-                            {error, invalid_credentials}
+            %% When there is no time for it now, there is in the next login.
+            case kylix_password:hash(Gate, Password, Iterations) of
+                {ok, New} -> _ = kylix_local_store:change(Store, Conn -> kylix_local_store:replace_password(Conn, Id, Kept, New)), ok;
+                {error, busy} -> ok
+            end
+    end.
+
+%% The owner changes it, with the one of now. Every session ends, the one of who asks too: a new login is made after it.
+-spec change_password(accounts(), Username :: binary(), Now :: binary(), New :: binary()) -> ok | {error, fault() | kylix_security:authn_error()}.
+change_password(#{store := Store} = Accounts, Username, Old, New) ->
+    maybe
+        {ok, #{id := Id, password_hash := Kept}} ?= checked(Accounts, Username, Old, #{}),
+        {ok, Hash} ?= new_hash(Accounts, New),
+        {ok, _} ?= kylix_local_store:change(Store, Conn ->
+            case kylix_local_store:find_id(Conn, Id) of
+                %% It was not changed, and the account not disabled, in the meantime. The hash may be newer, of the same password.
+                {ok, #{enabled := true, password_hash := Same}} ->
+                    case Same === Kept orelse kylix_password:verify(Old, Same) of
+                        true -> new_password(Conn, Id, Hash, Id, "change-password");
+                        false -> {error, conflict}
                     end;
-                _ ->
-                    %% Equalize KDF work for unknown/disabled accounts to prevent username timing oracle.
-                    _ = crypto:pbkdf2_hmac(sha256, Password, ?DUMMY_SALT, Iters, 32),
-                    record_failure(ATab, Username, Now),
-                    {error, invalid_credentials}
-            end
+                _ -> {error, conflict}
+            end),
+        ok
     end.
 
-%% ------------------------------------------------------------------
-%% Server-side opaque sessions (raw token returned once; SHA-256 stored)
-%% ------------------------------------------------------------------
-
--spec create_session(local_state(), binary(), pos_integer() | default) -> {ok, binary()} | {error, not_found}.
-create_session(#{users_tab := UTab, sessions_tab := STab, session_ttl_ms := DefaultTtl}, Username, TtlOpt) ->
-    case ets:lookup(UTab, Username) of
-        [{Username, #{enabled := true}}] ->
-            RawToken = kylix_jwt:encode64(crypto:strong_rand_bytes(32)),
-            TokenHash = crypto:hash(sha256, RawToken),
-            Ttl = case TtlOpt of default -> DefaultTtl; Ms when is_integer(Ms), Ms > 0 -> Ms end,
-            Exp = erlang:system_time(millisecond) + Ttl,
-            ets:insert(STab, {TokenHash, #{username => Username, expires_at => Exp}}),
-            {ok, RawToken};
-        _ ->
-            {error, not_found}
-    end.
-
--spec verify_session(local_state(), binary()) -> kylix_security:authn_result().
-verify_session(#{users_tab := UTab, sessions_tab := STab, issuer := Iss}, RawToken) when is_binary(RawToken) ->
-    TokenHash = crypto:hash(sha256, RawToken),
-    Now = erlang:system_time(millisecond),
-    case ets:lookup(STab, TokenHash) of
-        [{TokenHash, #{username := Username, expires_at := Exp}}] when Exp > Now ->
-            case ets:lookup(UTab, Username) of
-                [{Username, #{enabled := true} = User}] ->
-                    user_to_principal(User, Iss);
-                _ ->
-                    ets:delete(STab, TokenHash),
-                    {error, invalid_credentials}
-            end;
-        [{TokenHash, _}] ->
-            ets:delete(STab, TokenHash),
-            {error, expired_credentials};
-        [] ->
-            {error, invalid_credentials}
-    end.
-
--spec revoke_session(local_state(), binary()) -> ok.
-revoke_session(#{sessions_tab := STab}, RawToken) when is_binary(RawToken) ->
-    ets:delete(STab, crypto:hash(sha256, RawToken)),
-    ok.
-
--spec revoke_user_sessions(local_state(), binary()) -> ok.
-revoke_user_sessions(#{sessions_tab := STab}, Username) ->
-    [ets:delete(STab, H) || {H, #{username := U}} <- ets:tab2list(STab), U === Username],
-    ok.
+-spec new_password(conn(), Id :: binary(), Hash :: binary(), Actor :: binary(), Action :: binary()) -> ok.
+new_password(Conn, Id, Hash, Actor, Action) ->
+    kylix_local_store:set_password(Conn, Id, Hash, now_s()),
+    kylix_local_store:drop_sessions(Conn, Id),
+    noted(Conn, Actor, Action, Id, "").
 
 %% ------------------------------------------------------------------
-%% Identity Manager operations (caller authorization enforced)
+%% How many wrong passwords
 %% ------------------------------------------------------------------
 
--spec get_user(local_state(), binary()) -> {ok, kylix_identity_manager:user_record()} | {error, kylix_security:identity_error()}.
-get_user(#{users_tab := UTab}, Username) ->
-    case ets:lookup(UTab, to_bin(Username)) of
-        [{_, Rec}] -> {ok, strip_secret(Rec)};
-        [] -> {error, not_found}
-    end.
-
--spec list_users(local_state(), kylix_identity_manager:list_options()) -> {ok, kylix_identity_manager:page_result()} | {error, kylix_security:identity_error()}.
-list_users(#{users_tab := UTab}, Opts) ->
-    All = [strip_secret(Rec) || {_, Rec} <- ets:tab2list(UTab)],
-    paginate(All, Opts).
-
--spec create_user(local_state(), kylix_security:principal(), #{atom() => kylix_security:sec_val()}) ->
-    {ok, kylix_identity_manager:user_record()} | {error, kylix_security:identity_error()}.
-create_user(#{users_tab := UTab, iterations := Iters}, Caller, Params) ->
-    case is_admin_caller(Caller) of
-        false ->
-            {error, forbidden};
+-spec attempted(accounts(), binary(), kylix_security:request_context()) -> {ok, [tuple()]} | {error, locked}.
+attempted(#{attempts := Table}, Username, Context) ->
+    Now = erlang:monotonic_time(millisecond),
+    Name = string:casefold(Username),
+    Origin = maps:get(remote_addr, Context, <<>>),
+    Limits = [{{pair, Name, Origin}, ?MAX_PAIR}, {{account, Name}, ?MAX_ACCOUNT}] ++ [{{origin, Origin}, ?MAX_ORIGIN} || Origin =/= <<>>],
+    ets:info(Table, size) < ?MAX_ATTEMPTS orelse ets:select_delete(Table, [{{'_', '_', '$1'}, [{'=<', '$1', Now}], [true]}]),
+    case ets:info(Table, size) < ?MAX_ATTEMPTS of
         true ->
-            Username = to_bin(maps:get(username, Params, <<>>)),
-            Password = to_bin(maps:get(password, Params, <<>>)),
-            case Username =/= <<>> andalso byte_size(Password) >= 8 of
+            Counts = [{counted(Table, Key, Now), Max} || {Key, Max} <- Limits],
+            Keys = [K || {K, _} <- Limits],
+            case lists:all({Count, Max} -> Count =< Max, Counts) of
+                true -> {ok, Keys};
                 false ->
-                    {error, invalid_argument};
-                true ->
-                    case ets:lookup(UTab, Username) of
-                        [_] ->
-                            {error, already_exists};
-                        [] ->
-                            Kind = case kylix_security:parse_principal_kind(maps:get(kind, Params, user)) of
-                                {ok, K} -> K;
-                                _ -> user
-                            end,
-                            Rec = #{
-                                id => gen_id(<<"usr_">>),
-                                username => Username,
-                                display_name => to_bin(maps:get(display_name, Params, Username)),
-                                kind => Kind,
-                                enabled => true,
-                                groups => [to_bin(G) || G <- maps:get(groups, Params, [])],
-                                roles => [to_bin(R) || R <- maps:get(roles, Params, [])],
-                                permissions => [to_bin(P) || P <- maps:get(permissions, Params, [])]
-                            },
-                            Hash = hash_password(Password, Iters),
-                            ets:insert(UTab, {Username, Rec#{password_hash => Hash}}),
-                            {ok, strip_secret(Rec)}
-                    end
-            end
+                    %% One that was refused is not one more: it would never open again.
+                    [uncounted(Table, K) || K <- Keys],
+                    {error, locked}
+            end;
+        false -> {error, locked}
     end.
 
--spec disable_user(local_state(), kylix_security:principal(), binary()) -> ok | {error, kylix_security:identity_error()}.
-disable_user(#{users_tab := UTab} = State, Caller, Username0) ->
-    case is_admin_caller(Caller) of
-        false ->
-            {error, forbidden};
-        true ->
-            Username = to_bin(Username0),
-            case ets:lookup(UTab, Username) of
-                [{Username, Rec}] ->
-                    ets:insert(UTab, {Username, Rec#{enabled => false}}),
-                    revoke_user_sessions(State, Username),
-                    ok;
-                [] ->
-                    {error, not_found}
-            end
-    end.
-
--spec list_groups(local_state(), kylix_identity_manager:list_options()) -> {ok, kylix_identity_manager:page_result()} | {error, kylix_security:identity_error()}.
-list_groups(#{users_tab := UTab}, Opts) ->
-    GroupMap = lists:foldl(fun({Username, Rec}, Acc) ->
-        lists:foldl(fun(G, A) ->
-            Existing = maps:get(G, A, []),
-            A#{G => [Username | Existing]}
-        end, Acc, maps:get(groups, Rec, []))
-    end, #{}, ets:tab2list(UTab)),
-    Groups = [#{id => G, name => G, members => lists:sort(Ms)} || {G, Ms} <- maps:to_list(GroupMap)],
-    paginate(Groups, Opts).
-
--spec set_membership(local_state(), kylix_security:principal(), binary(), [binary()]) -> ok | {error, kylix_security:identity_error()}.
-set_membership(#{users_tab := UTab}, Caller, Username0, Groups) ->
-    case is_admin_caller(Caller) of
-        false ->
-            {error, forbidden};
-        true ->
-            Username = to_bin(Username0),
-            case ets:lookup(UTab, Username) of
-                [{Username, Rec}] ->
-                    ets:insert(UTab, {Username, Rec#{groups => [to_bin(G) || G <- Groups]}}),
-                    ok;
-                [] ->
-                    {error, not_found}
-            end
-    end.
-
-%% ------------------------------------------------------------------
-%% Internal helpers
-%% ------------------------------------------------------------------
-
--spec is_admin_caller(kylix_security:principal()) -> boolean().
-is_admin_caller(Caller) ->
-    kylix_security:is_verified_principal(Caller) andalso
-        (lists:member(<<"admin">>, maps:get(roles, Caller, [])) orelse
-         lists:member(<<"identity:admin">>, maps:get(permissions, Caller, []))).
-
--spec user_to_principal(#{atom() => kylix_security:sec_val()}, binary()) -> kylix_security:authn_result().
-user_to_principal(#{id := Id, kind := Kind, groups := Gs, roles := Rs} = User, Iss) ->
-    kylix_security:principal_from_claims(#{
-        subject => kylix_security:subject(Iss, Id),
-        kind => Kind,
-        groups => Gs,
-        roles => Rs,
-        permissions => maps:get(permissions, User, []),
-        display_name => maps:get(display_name, User, Id)
-    }, #{provider => local, source => Iss}).
-
--spec strip_secret(#{atom() => kylix_security:sec_val()}) -> kylix_identity_manager:user_record().
-strip_secret(Rec) ->
-    maps:without([password_hash, permissions], Rec).
-
--spec is_locked(ets:tid(), binary(), integer()) -> boolean().
-is_locked(ATab, Username, Now) ->
-    case ets:lookup(ATab, Username) of
-        [{Username, Count, Until}] when Count >= ?MAX_FAILURES, Now < Until -> true;
-        [{Username, _, Until}] when Now >= Until -> ets:delete(ATab, Username), false;
-        _ -> false
-    end.
-
--spec record_failure(ets:tid(), binary(), integer()) -> ok.
-record_failure(ATab, Username, Now) ->
-    case ets:info(ATab, size) >= ?MAX_ATTEMPT_ENTRIES andalso not ets:member(ATab, Username) of
-        true -> ets:delete_all_objects(ATab);
-        false -> ok
+-spec counted(ets:table(), tuple(), integer()) -> pos_integer().
+counted(Table, Key, Now) ->
+    case ets:lookup(Table, Key) of
+        [{_, _, Until}] when Until =< Now -> ets:match_delete(Table, {Key, '_', Until});
+        _ -> true
     end,
-    _ = ets:update_counter(ATab, Username, [{2, 1}, {3, 0, 0, Now + ?LOCKOUT_MS}], {Username, 0, Now + ?LOCKOUT_MS}),
+    ets:update_counter(Table, Key, {2, 1}, {Key, 0, Now + ?WINDOW_MS}).
+
+-spec uncounted(ets:table(), tuple()) -> true.
+uncounted(Table, Key) ->
+    try ets:update_counter(Table, Key, {2, -1, 0, 0}) catch error:badarg -> 0 end,
+    true.
+
+%% The right password is not an attempt. The wrong ones before it stay until the window ends: who has an account cannot clear
+%% with it what was tried on the others.
+-spec forgiven(accounts(), [tuple()]) -> ok.
+forgiven(#{attempts := Table}, Keys) ->
+    [uncounted(Table, K) || K <- Keys],
     ok.
 
--spec paginate([kylix_identity_manager:user_record() | kylix_identity_manager:group_record()], kylix_identity_manager:list_options()) ->
-    {ok, kylix_identity_manager:page_result()}.
-paginate(Items, Opts) ->
-    Total = length(Items),
-    Offset = maps:get(offset, Opts, 0),
-    Limit = maps:get(limit, Opts, 50),
-    Sliced = lists:sublist(lists:nthtail(min(Offset, Total), Items), Limit),
-    {ok, #{items => Sliced, total => Total, has_more => Offset + length(Sliced) < Total}}.
+%% ------------------------------------------------------------------
+%% Sessions. The token is given once, and only its SHA-256 is kept.
+%% ------------------------------------------------------------------
 
--spec gen_id(binary()) -> binary().
-gen_id(Prefix) ->
-    Hex = kylix_jwt:encode64(crypto:strong_rand_bytes(9)),
-    <<Prefix/binary, Hex/binary>>.
-
--spec to_bin(binary() | charlist() | atom()) -> binary().
-to_bin(B) when is_binary(B) -> B;
-to_bin(A) when is_atom(A) -> atom_to_binary(A, utf8);
-to_bin(L) when is_list(L) ->
-    case unicode:characters_to_binary(L) of
-        Bin when is_binary(Bin) -> Bin;
-        _ -> <<>>
+-spec create_session(accounts(), Username :: binary()) -> {ok, login()} | {error, not_found | unavailable}.
+create_session(#{store := Store} = Accounts, Username) ->
+    case kylix_local_store:read(Store, Conn -> kylix_local_store:find(Conn, Username)) of
+        {ok, {ok, #{id := Id}}} -> new_session(Accounts, Id, "session");
+        {ok, error} -> {error, not_found};
+        {error, _} = Err -> Err
     end.
+
+-spec new_session(accounts(), Id :: binary(), Action :: binary()) -> {ok, login()} | {error, not_found | unavailable}.
+new_session(#{store := Store, settings := Settings} = Accounts, Id, Action) ->
+    Token = new_token(),
+    Now = now_s(),
+    Expires = Now + Settings.session_ttl,
+    Added = kylix_local_store:change(Store, Conn ->
+        case with_grants(Conn, Id) of
+            {ok, #{enabled := true} = Account, Grants} ->
+                kylix_local_store:add_session(Conn, #{token_hash => hash_of(Token), account_id => Id, created_at => Now, expires_at => Expires}),
+                kylix_local_store:purge(Conn, #{now => Now, idle_since => Now - Settings.session_idle}, {Id, ?MAX_SESSIONS}),
+                noted(Conn, Id, Action, Id, ""),
+                {Account, Grants};
+            _ -> {error, not_found}
+        end),
+    maybe
+        {ok, {Account, Grants}} ?= Added,
+        {ok, Principal} = principal(Accounts, Account, Grants),
+        {ok, #{token => Token, principal => Principal, expires_at => Expires}}
+    end.
+
+%% The groups and roles are the ones of now, and not the ones of the login.
+-spec verify_session(accounts(), Token :: binary()) -> kylix_security:authn_result().
+verify_session(#{store := Store, settings := Settings} = Accounts, Token) ->
+    Hash = hash_of(Token),
+    Now = now_s(),
+    Found = kylix_local_store:read(Store, Conn ->
+        case kylix_local_store:session(Conn, Hash, times(Settings, Now)) of
+            {ok, #{enabled := true, id := Id} = Account, #{seen_at := Seen}} ->
+                %% Not in every request: a minute, or less when a session ends soon.
+                Now - Seen < min(60, Settings.session_idle div 10) orelse kylix_local_store:touch(Conn, Hash, Now),
+                {found, Account, kylix_local_store:grants(Conn, Id)};
+            {error, expired} -> expired;
+            _ -> invalid
+        end),
+    case Found of
+        {ok, {found, Account, Grants}} -> principal(Accounts, Account, Grants);
+        {ok, expired} -> {error, expired_credentials};
+        {ok, invalid} -> {error, invalid_credentials};
+        {error, unavailable} -> {error, unavailable}
+    end.
+
+%% Another token for the same session, that ends when it would. The one before stops working.
+-spec rotate_session(accounts(), Token :: binary()) -> {ok, binary()} | {error, kylix_security:authn_error()}.
+rotate_session(#{store := Store, settings := Settings}, Token) ->
+    Old = hash_of(Token),
+    New = new_token(),
+    Now = now_s(),
+    Changed = kylix_local_store:change(Store, Conn ->
+        case kylix_local_store:session(Conn, Old, times(Settings, Now)) of
+            {ok, #{enabled := true, id := Id}, #{expires_at := Expires}} ->
+                kylix_local_store:drop_session(Conn, Old),
+                kylix_local_store:add_session(Conn, #{token_hash => hash_of(New), account_id => Id, created_at => Now, expires_at => Expires});
+            _ -> {error, invalid_credentials}
+        end),
+    case Changed of
+        {ok, _} -> {ok, New};
+        {error, Why} -> {error, Why}
+    end.
+
+-spec revoke_session(accounts(), Token :: binary()) -> ok | {error, unavailable}.
+revoke_session(#{store := Store}, Token) ->
+    as_ok(kylix_local_store:read(Store, Conn -> kylix_local_store:drop_session(Conn, hash_of(Token)))).
+
+-spec revoke_user_sessions(accounts(), caller(), Username :: binary()) -> ok | {error, fault()}.
+revoke_user_sessions(Accounts, Caller, Username) ->
+    managed(Accounts, Caller, Username, "revoke-sessions", "", (Conn, #{id := Id}) -> kylix_local_store:drop_sessions(Conn, Id)).
+
+%% ------------------------------------------------------------------
+%% Who manages the accounts
+%% ------------------------------------------------------------------
+
+-spec get_user(accounts(), Username :: binary()) -> {ok, user()} | {error, fault()}.
+get_user(#{store := Store}, Username) ->
+    Found = kylix_local_store:read(Store, Conn ->
+        case kylix_local_store:find(Conn, Username) of
+            {ok, #{id := Id} = Account} -> {ok, user(Account, kylix_local_store:grants(Conn, Id))};
+            error -> {error, not_found}
+        end),
+    case Found of
+        {ok, Answer} -> Answer;
+        {error, _} = Err -> Err
+    end.
+
+-spec list_users(accounts(), kylix_identity_manager:list_options()) -> {ok, kylix_identity_manager:page_result()} | {error, fault()}.
+list_users(#{store := Store}, Options) ->
+    Users = kylix_local_store:read(Store, Conn -> [user(A, kylix_local_store:grants(Conn, A.id)) || A <- kylix_local_store:all(Conn)]),
+    paged(Users, U -> U.username, Options).
+
+-spec create_user(accounts(), caller(), #{atom() => kylix_security:sec_val()}) -> {ok, user()} | {error, fault()}.
+create_user(#{store := Store} = Accounts, Caller, Given) ->
+    maybe
+        %% Before the work of the password, that is not for everybody to ask for.
+        {ok, _} ?= allowed(Accounts, Caller),
+        {ok, Grants} ?= given_grants(Given),
+        {ok, Account} ?= new_account(Accounts, Given),
+        kylix_local_store:change(Store, Conn ->
+            maybe
+                {ok, Actor} ?= is_allowed(Accounts, Conn, Caller),
+                error ?= kylix_local_store:find(Conn, Account.username),
+                inserted(Conn, Actor, Account, Grants)
+            else
+                {ok, _} -> {error, already_exists};
+                {error, _} = Err -> Err
+            end)
+    end.
+
+%% A person that cannot come in any more: the sessions end too. The last one that manages the accounts stays.
+-spec disable_user(accounts(), caller(), Username :: binary()) -> ok | {error, fault()}.
+disable_user(Accounts, Caller, Username) ->
+    managed(Accounts, Caller, Username, "disable", "", (Conn, #{id := Id}) ->
+        maybe
+            ok ?= kylix_local_store:set_enabled(Conn, Id, false, now_s()),
+            ok ?= still_managed(Conn),
+            kylix_local_store:drop_sessions(Conn, Id)
+        end).
+
+-spec enable_user(accounts(), caller(), Username :: binary()) -> ok | {error, fault()}.
+enable_user(Accounts, Caller, Username) ->
+    managed(Accounts, Caller, Username, "enable", "", (Conn, #{id := Id}) -> kylix_local_store:set_enabled(Conn, Id, true, now_s())).
+
+%% For who lost it. The sessions end.
+-spec set_password(accounts(), caller(), Username :: binary(), New :: binary()) -> ok | {error, fault()}.
+set_password(Accounts, Caller, Username, New) ->
+    maybe
+        {ok, _} ?= allowed(Accounts, Caller),
+        {ok, Hash} ?= new_hash(Accounts, New),
+        managed(Accounts, Caller, Username, "set-password", "", (Conn, #{id := Id}) ->
+            maybe
+                ok ?= kylix_local_store:set_password(Conn, Id, Hash, now_s()),
+                kylix_local_store:drop_sessions(Conn, Id)
+            end)
+    end.
+
+-spec set_membership(accounts(), caller(), Username :: binary(), Groups :: [binary()]) -> ok | {error, fault()}.
+set_membership(Accounts, Caller, Username, Groups) -> set_grants(Accounts, Caller, Username, group, Groups).
+
+-spec set_roles(accounts(), caller(), Username :: binary(), Roles :: [binary()]) -> ok | {error, fault()}.
+set_roles(Accounts, Caller, Username, Roles) -> set_grants(Accounts, Caller, Username, role, Roles).
+
+-spec set_permissions(accounts(), caller(), Username :: binary(), Permissions :: [binary()]) -> ok | {error, fault()}.
+set_permissions(Accounts, Caller, Username, Permissions) -> set_grants(Accounts, Caller, Username, permission, Permissions).
+
+-spec set_grants(accounts(), caller(), binary(), kylix_local_store:grant(), [binary()]) -> ok | {error, fault()}.
+set_grants(Accounts, Caller, Username, Type, Names) ->
+    case is_list(Names) andalso lists:all(fun is_name/1, Names) of
+        true ->
+            managed(Accounts, Caller, Username, ~f"set-{{Type}}s", iolist_to_binary(lists:join(",", Names)), (Conn, #{id := Id}) ->
+                maybe
+                    ok ?= kylix_local_store:set_grants(Conn, Id, Type, Names, now_s()),
+                    still_managed(Conn)
+                end);
+        false -> {error, invalid_argument}
+    end.
+
+-spec list_groups(accounts(), kylix_identity_manager:list_options()) -> {ok, kylix_identity_manager:page_result()} | {error, fault()}.
+list_groups(#{store := Store}, Options) ->
+    Members = kylix_local_store:read(Store, Conn ->
+        [{G, A.username} || A <- kylix_local_store:all(Conn), G <- (kylix_local_store:grants(Conn, A.id)).group]),
+    Groups = case Members of
+        {ok, Pairs} ->
+            Named = maps:groups_from_list(fun({G, _}) -> G end, fun({_, U}) -> U end, Pairs),
+            {ok, [#{id => G, name => G, members => Us} || {G, Us} <- lists:sort(maps:to_list(Named))]};
+        {error, _} = Err -> Err
+    end,
+    paged(Groups, G -> G.name, Options).
+
+%% What was done, by whom and to whom, the newest first. The ids are the ones of the accounts.
+-spec list_audit(accounts(), caller(), #{limit => pos_integer(), offset => non_neg_integer()}) -> {ok, [kylix_local_store:note()]} | {error, fault()}.
+list_audit(#{store := Store} = Accounts, Caller, Options) ->
+    maybe
+        {ok, _} ?= allowed(Accounts, Caller),
+        kylix_local_store:read(Store, Conn -> kylix_local_store:notes(Conn, min(1000, maps:get(limit, Options, 50)), maps:get(offset, Options, 0)))
+    end.
+
+%% A copy of the database with the program running. It has the hashes of the passwords.
+-spec backup(accounts(), caller(), Path :: binary()) -> ok | {error, fault()}.
+backup(#{store := Store} = Accounts, Caller, Path) ->
+    maybe
+        {ok, Actor} ?= allowed(Accounts, Caller),
+        {ok, ok} ?= kylix_local_store:read(Store, Conn -> kylix_local_store:backup(Conn, Path)),
+        as_ok(kylix_local_store:read(Store, Conn -> noted(Conn, Actor, "backup", "", Path)))
+    else
+        {ok, {error, _} = Err} -> Err;
+        {error, _} = Err -> Err
+    end.
+
+%% ------------------------------------------------------------------
+%% What they have in common
+%% ------------------------------------------------------------------
+
+%% A change to one account, by who may do it, and its note: all, or nothing.
+-spec managed(accounts(), caller(), binary(), Action :: binary(), Detail :: binary(), fun((conn(), kylix_local_store:account()) -> ok | {error, fault()})) ->
+    ok | {error, fault()}.
+managed(#{store := Store} = Accounts, Caller, Username, Action, Detail, Change) ->
+    as_ok(kylix_local_store:change(Store, Conn ->
+        maybe
+            {ok, Actor} ?= is_allowed(Accounts, Conn, Caller),
+            {ok, #{id := Id} = Account} ?= kylix_local_store:find(Conn, Username),
+            ok ?= Change(Conn, Account),
+            noted(Conn, Actor, Action, Id, Detail)
+        else
+            error -> {error, not_found};
+            {error, _} = Err -> Err
+        end)).
+
+-spec allowed(accounts(), caller()) -> {ok, binary()} | {error, forbidden | unavailable}.
+allowed(#{store := Store} = Accounts, Caller) ->
+    case kylix_local_store:read(Store, Conn -> is_allowed(Accounts, Conn, Caller)) of
+        {ok, Answer} -> Answer;
+        {error, _} = Err -> Err
+    end.
+
+%% Of an account of here, what it may do is what is kept now: the principal may be of before it lost it.
+-spec is_allowed(accounts(), conn(), caller()) -> {ok, Actor :: binary()} | {error, forbidden}.
+is_allowed(#{settings := #{issuer := Issuer}}, Conn, Caller) ->
+    case kylix_security:is_verified_principal(Caller) andalso Caller of
+        #{subject := #{issuer := Issuer, id := Id}} -> Id in kylix_local_store:admins(Conn) ? {ok, Id} : {error, forbidden};
+        #{subject := #{issuer := Other, id := Id}, roles := Roles, permissions := Permissions} ->
+            case "admin" in Roles orelse "identity:admin" in Permissions of
+                true -> {ok, ~f"{{Other}}#{{Id}}"};
+                false -> {error, forbidden}
+            end;
+        _ -> {error, forbidden}
+    end.
+
+-spec still_managed(conn()) -> ok | {error, conflict}.
+still_managed(Conn) -> kylix_local_store:admins(Conn) === [] ? {error, conflict} : ok.
+
+-spec new_account(accounts(), #{atom() => kylix_security:sec_val()}) -> {ok, kylix_local_store:account()} | {error, fault()}.
+new_account(Accounts, #{username := Username, password := Password} = Given) ->
+    maybe
+        true ?= is_name(Username),
+        Name = maps:get(display_name, Given, Username),
+        true ?= is_name(Name),
+        {ok, Kind} ?= kylix_security:parse_principal_kind(maps:get(kind, Given, user)),
+        {ok, Hash} ?= new_hash(Accounts, Password),
+        {ok, #{id => ~f"usr_{{kylix_jwt:encode64(crypto:strong_rand_bytes(12))}}", username => Username, display_name => Name, kind => atom_to_binary(Kind),
+            enabled => true, password_hash => Hash}}
+    else
+        {error, unavailable} -> {error, unavailable};
+        _ -> {error, invalid_argument}
+    end;
+new_account(_, _) -> {error, invalid_argument}.
+
+-spec given_grants(#{atom() => kylix_security:sec_val()}) -> {ok, #{kylix_local_store:grant() => [binary()]}} | {error, invalid_argument}.
+given_grants(Given) ->
+    Grants = #{group => maps:get(groups, Given, []), role => maps:get(roles, Given, []), permission => maps:get(permissions, Given, [])},
+    case lists:all(Names -> is_list(Names) andalso lists:all(fun is_name/1, Names), maps:values(Grants)) of
+        true -> {ok, Grants};
+        false -> {error, invalid_argument}
+    end.
+
+-spec inserted(conn(), Actor :: binary(), kylix_local_store:account(), #{kylix_local_store:grant() => [binary()]}) -> user().
+inserted(Conn, Actor, #{id := Id} = Account, Grants) ->
+    kylix_local_store:insert(Conn, Account),
+    [kylix_local_store:set_grants(Conn, Id, Type, Names, now_s()) || Type := Names <- Grants],
+    noted(Conn, Actor, "create", Id, Account.username),
+    user(Account, kylix_local_store:grants(Conn, Id)).
+
+-spec new_hash(accounts(), binary()) -> {ok, kylix_password:kept()} | {error, invalid_argument | unavailable}.
+new_hash(#{gate := Gate, settings := Settings}, Password) ->
+    case kylix_password:is_acceptable(Password, Settings.password_min) of
+        false -> {error, invalid_argument};
+        true ->
+            case kylix_password:hash(Gate, Password, Settings.kdf_iterations) of
+                {ok, Hash} -> {ok, Hash};
+                {error, busy} -> {error, unavailable}
+            end
+    end.
+
+-spec with_grants(conn(), Id :: binary()) -> {ok, kylix_local_store:account(), map()} | error.
+with_grants(Conn, Id) ->
+    case kylix_local_store:find_id(Conn, Id) of
+        {ok, Account} -> {ok, Account, kylix_local_store:grants(Conn, Id)};
+        error -> error
+    end.
+
+-spec noted(conn(), Actor :: binary(), Action :: binary(), Target :: binary(), Detail :: binary()) -> ok.
+noted(Conn, Actor, Action, Target, Detail) ->
+    kylix_local_store:note(Conn, #{at => now_s(), actor => Actor, action => Action, target => Target, detail => Detail}).
+
+-spec principal(accounts(), kylix_local_store:account(), map()) -> kylix_security:authn_result().
+principal(#{settings := #{issuer := Issuer}}, #{id := Id, kind := Kind, display_name := Name, username := Username}, Grants) ->
+    {ok, KindAtom} = kylix_security:parse_principal_kind(Kind),
+    case kylix_security:principal_from_claims(#{
+        subject => kylix_security:subject(Issuer, Id),
+        kind => KindAtom,
+        groups => Grants.group,
+        roles => Grants.role,
+        permissions => Grants.permission,
+        display_name => Name,
+        attributes => #{"username" => Username}
+    }, #{provider => local, source => Issuer}) of
+        {ok, Principal} -> {ok, Principal};
+        {error, _} -> {error, invalid_credentials}
+    end.
+
+-spec user(kylix_local_store:account(), map()) -> user().
+user(#{id := Id, username := Username, display_name := Name, kind := Kind0, enabled := Enabled}, Grants) ->
+    {ok, Kind} = kylix_security:parse_principal_kind(Kind0),
+    #{id => Id, username => Username, display_name => Name, kind => Kind, enabled => Enabled, groups => Grants.group, roles => Grants.role}.
+
+-spec paged({ok, [T]} | {error, fault()}, fun((T) -> binary()), kylix_identity_manager:list_options()) -> {ok, kylix_identity_manager:page_result()} | {error, fault()}.
+paged({error, _} = Err, _, _) -> Err;
+paged({ok, All}, Name, Options) ->
+    Wanted = case Options of
+        #{filter := F} -> [I || I <- All, string:find(string:casefold(Name(I)), string:casefold(F)) =/= nomatch];
+        _ -> All
+    end,
+    Offset = maps:get(offset, Options, 0),
+    Total = length(Wanted),
+    Items = lists:sublist(lists:nthtail(min(Offset, Total), Wanted), maps:get(limit, Options, 50)),
+    {ok, #{items => Items, total => Total, has_more => Offset + length(Items) < Total}}.
+
+-spec times(map(), integer()) -> #{now := integer(), idle_since := integer()}.
+times(Settings, Now) -> #{now => Now, idle_since => Now - Settings.session_idle}.
+
+%% Of an account, a group or a role: some text, without control characters.
+-spec is_name(kylix_security:sec_val()) -> boolean().
+is_name(Name) when is_binary(Name), Name =/= <<>>, byte_size(Name) =< ?MAX_NAME ->
+    case unicode:characters_to_list(Name) of
+        Characters when is_list(Characters) -> lists:all(C -> C >= 32 andalso C =/= 127, Characters) andalso string:trim(Name) === Name;
+        _ -> false
+    end;
+is_name(_) -> false.
+
+-spec new_token() -> binary().
+new_token() -> kylix_jwt:encode64(crypto:strong_rand_bytes(32)).
+
+-spec hash_of(binary()) -> binary().
+hash_of(Token) -> kylix_jwt:encode64(crypto:hash(sha256, Token)).
+
+-spec now_s() -> integer().
+now_s() -> erlang:system_time(second).
+
+-spec as_ok({ok, ok} | {error, fault()}) -> ok | {error, fault()}.
+as_ok({ok, _}) -> ok;
+as_ok({error, _} = Err) -> Err.

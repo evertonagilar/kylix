@@ -13057,6 +13057,7 @@ fn run_erl(program: &str, name: &str, args: Vec<String>) {
     if distributed && start_epmd { epmd::start(); }
 
     let mut vm = Vm::new();
+    vm.ttys.noshell = boot.iter().take_while(|a| *a != "-extra").any(|a| a == "-noshell");
     signals::init();
     if ignore_break { signals::ignore_break(); }
     for (name, bytes) in kylix_bif::ERTS_MODULES {

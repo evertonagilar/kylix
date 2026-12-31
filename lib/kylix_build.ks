@@ -242,7 +242,8 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
     Places = [{M, code:which(M)} || M <- Called, not lists:keymember(M, 1, Modules)],
     %% kylix.app does not have among its applications what only some of its modules call, as crypto and inets: these are the ones
     %% that this program reaches. The compiler has its own rule.
-    ByKylix = lists:usort([A || M <- through_kylix(Called, []), {ok, A} <- [application_of(code:which(M))], A not in [kylix, compiler, parsetools]]),
+    Reached = through_kylix(Called, []),
+    ByKylix = lists:usort([A || M <- Reached, {ok, A} <- [application_of(code:which(M))], A not in [kylix, compiler, parsetools]]),
     Apps0 = applications([kernel, stdlib] ++ ProjExtraApps ++ Given ++ Named ++ maps:keys(Deps) ++ lists:usort([A || {_, P} <- Places, {ok, A} <- [application_of(P)]]) ++ ByKylix, uses_compiler(Modules, Folders), []),
     Apps = [A || A <- Apps0, A !== ProjAppName],
     BaseOutName = case ProjApp of {ok, AN2, _} -> atom_to_list(AN2); none -> case Own of [{M1, _} | _] -> atom_to_list(M1); [] -> maps:get(start, O) end end,
@@ -274,7 +275,7 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
             {"program", []}
     end,
     StdPrivFiles = HasStdResources ? standard_priv_files(StdResourcesDir, ProgDir) : [],
-    DbManifest = db_driver_manifest(Called, Files, ProgDir),
+    DbManifest = db_driver_manifest(Reached, Files, ProgDir),
     Content = [{"args", lists:join("\n", Args)}, {"bin/no_dot_erlang.boot", read(filename:join([code:root_dir(), "bin", "no_dot_erlang.boot"]))}] ++ Config
         ++ ProgAppFile
         ++ [{~f"lib/{{ProgDir}}/ebin/{{M}}.beam", strip(B)} || {M, B} <- Modules]
@@ -326,16 +327,18 @@ discover_sources(Root) ->
             Ks ++ Erl
     end.
 
-%% Compile-time DB driver manifest (#166 Stage A): emitted only when the application imports kylix_db.
+%% Compile-time DB driver manifest (#166 Stage A): emitted only when the application gets to kylix_db, by itself or through a
+%% library of Kylix. The local accounts have their SQLite, whatever the database of the application is.
 -spec db_driver_manifest([module()], [charlist()], file()) -> [{file(), binary()}].
-db_driver_manifest(Called, Files, ProgDir) ->
-    case lists:member(kylix_db, Called) of
+db_driver_manifest(Reached, Files, ProgDir) ->
+    case lists:member(kylix_db, Reached) of
         false -> [];
         true ->
             Manifest = case kylix_native_deps:analyze_project(Files, #{}) of
                 {ok, Findings} ->
                     case kylix_native_deps:resolve(Findings, #{}) of
-                        {ok, #{drivers := Drivers}} when Drivers !== [] ->
+                        {ok, #{drivers := Named}} when Named !== [] ->
+                            Drivers = lists:usort([sqlite || kylix_local_store in Reached] ++ Named),
                             ManifestBin = unicode_binary(io_lib:format("~tp.~n", [#{drivers => Drivers}])),
                             [{~f"lib/{{ProgDir}}/priv/kylix_db_drivers.term", ManifestBin}];
                         _ -> []

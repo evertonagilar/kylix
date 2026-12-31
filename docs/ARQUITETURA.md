@@ -1181,6 +1181,8 @@ Se o módulo só for carregado depois do helper, os erros que dependem dele vira
 
 **Planos.** `open_port({plan, Passos}, Opções)`, que só existe no Kylix, faz chamadas ao kernel entre a criação do processo e o programa, sem `fork` na VM. O executável começa de novo como `kylix-plan` e trata disso em `main`, antes de criar threads e pools. A biblioteca `kylix_plan` dá nomes às chamadas. Ver [PLANO.md](PLANO.md). A porta de um plano aceita ainda a saída de erros separada (`stderr`), um terminal (`{pty, Arquivo}`) e uma quantidade de mensagens (`{active, N}`), além do fim da entrada, por `port_control`. É o que o `kubectl exec` do Kaptain usa.
 
+**O terminal.** A VM não tem o banco de terminais do sistema (terminfo), e por isso o shell interativo funciona linha a linha, como o Erlang com `TERM=dumb`. Um programa com `-noshell` pode pedir o modo cru, `shell:start_interactive({noshell, raw})`, em que cada tecla chega na hora e nada é mostrado. O `io:get_password/0` precisa dele. O terminal volta a ser como era no fim do programa, também com Ctrl+C.
+
 **Arquivos que mudam.** `open_port({events, inotify}, _)` põe o descritor do `inotify` no mesmo `poll`, e seus dados chegam como os de um programa. A VM só acrescenta e retira arquivos, por `port_control`. Quem pediu o quê, a tradução dos eventos e a limpeza ficam em `kylix_events`. Ver [EVENTOS.md](EVENTOS.md).
 
 ### 8.8 Templates: a linguagem do Jinja em código Erlang

@@ -54,8 +54,11 @@
     applied_at := binary()
 }.
 
+%% scripts: the name and the text of each one, in the place of a folder. For a library, that has no resources of its own in the
+%% programs that use it; Location is then only a name.
 -type migration_opts() :: #{
     app => atom(),
+    scripts => [{binary(), binary()}],
     out_of_order => boolean()
 }.
 
@@ -203,6 +206,7 @@ discover(Location) ->
     discover(Location, #{}).
 
 -spec discover(binary() | charlist(), migration_opts()) -> {ok, [migration_file()]} | {error, migration_error()}.
+discover(_Location, #{scripts := Scripts}) -> checked_scripts([{Name, Name, Sql} || {Name, Sql} <- Scripts], #{}, []);
 discover(Location0, Opts) when is_map(Opts) ->
     Location = to_bin(Location0),
     case find_folder(unicode:characters_to_list(Location), Opts) of
@@ -343,37 +347,31 @@ priv_folders(_) ->
 
 -spec parse_and_validate_files([charlist()]) -> {ok, [migration_file()]} | {error, migration_error()}.
 parse_and_validate_files(Paths) ->
-    parse_files_loop(Paths, #{}, []).
+    Read = [{unicode:characters_to_binary(filename:basename(P)), unicode:characters_to_binary(P), file:read_file(P)} || P <- Paths],
+    case [{Name, Reason} || {Name, _, {error, Reason}} <- Read] of
+        [{Name, Reason} | _] -> {error, {migration_read_failed, Name, Reason}};
+        [] -> checked_scripts([{Name, Path, Sql} || {Name, Path, {ok, Sql}} <- Read], #{}, [])
+    end.
 
--spec parse_files_loop([charlist()], #{pos_integer() => binary()}, [migration_file()]) ->
+-spec checked_scripts([{Name :: binary(), Path :: binary(), Sql :: binary()}], #{pos_integer() => binary()}, [migration_file()]) ->
     {ok, [migration_file()]} | {error, migration_error()}.
-parse_files_loop([], _Seen, Acc) ->
-    Sorted = lists:sort(fun(A, B) -> A.version_num =< B.version_num end, Acc),
-    {ok, Sorted};
-parse_files_loop([PathStr | Rest], Seen, Acc) ->
-    BaseBin = unicode:characters_to_binary(filename:basename(PathStr)),
-    case parse_migration_filename(BaseBin) of
+checked_scripts([], _Seen, Acc) ->
+    {ok, lists:sort(fun(A, B) -> A.version_num =< B.version_num end, Acc)};
+checked_scripts([{Name, Path, Sql} | Rest], Seen, Acc) ->
+    case parse_migration_filename(Name) of
         {error, _} = Err -> Err;
-        {ok, VerNum, Desc} ->
-            case maps:find(VerNum, Seen) of
-                {ok, PrevFile} ->
-                    {error, {duplicate_migration_version, VerNum, PrevFile, BaseBin}};
-                error ->
-                    case file:read_file(PathStr) of
-                        {error, Reason} ->
-                            {error, {migration_read_failed, BaseBin, Reason}};
-                        {ok, SqlBin} ->
-                            Entry = #{
-                                version => BaseBin,
-                                version_num => VerNum,
-                                description => Desc,
-                                path => unicode:characters_to_binary(PathStr),
-                                sql => SqlBin,
-                                checksum => sha256_hex(SqlBin)
-                            },
-                            parse_files_loop(Rest, Seen#{VerNum => BaseBin}, [Entry | Acc])
-                    end
-            end
+        {ok, Number, _} when is_map_key(Number, Seen) ->
+            {error, {duplicate_migration_version, Number, map_get(Number, Seen), Name}};
+        {ok, Number, Desc} ->
+            Entry = #{
+                version => Name,
+                version_num => Number,
+                description => Desc,
+                path => Path,
+                sql => Sql,
+                checksum => sha256_hex(Sql)
+            },
+            checked_scripts(Rest, Seen#{Number => Name}, [Entry | Acc])
     end.
 
 -spec parse_migration_filename(binary()) -> {ok, pos_integer(), binary()} | {error, migration_error()}.

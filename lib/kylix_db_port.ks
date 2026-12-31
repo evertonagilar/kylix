@@ -12,6 +12,8 @@
     db_exec/3
 ]).
 
+-include_lib("kernel/include/file.hrl").
+
 -define(DEFAULT_TIMEOUT, 30000).
 
 -type db_error() :: atom() | {atom(), binary() | integer() | atom() | map() | list() | tuple()}.
@@ -69,7 +71,7 @@ materialize_executable(Path) ->
                         _ -> ~s"/tmp"
                     end,
                     Dest = filename:join(TmpDir, ~s"kylix-db-helper-" ++ Tag),
-                    case filelib:is_regular(Dest) of
+                    case is_ours(Dest) of
                         true -> {ok, Dest};
                         false ->
                             Stage = Dest ++ ~s"." ++ integer_to_list(erlang:unique_integer([positive])),
@@ -80,7 +82,7 @@ materialize_executable(Path) ->
                                         ok -> {ok, Dest};
                                         {error, _} ->
                                             _ = file:delete(Stage),
-                                            case filelib:is_regular(Dest) of
+                                            case is_ours(Dest) of
                                                 true -> {ok, Dest};
                                                 false -> error
                                             end
@@ -90,6 +92,14 @@ materialize_executable(Path) ->
                     end;
                 {error, _} -> error
             end
+    end.
+
+%% The name is known to everybody, and in /tmp anybody makes files: only a file of this user, that no other one can write, is run.
+-spec is_ours(charlist()) -> boolean().
+is_ours(Dest) ->
+    case {file:read_link_info(Dest), file:read_file_info(~s"/proc/self")} of
+        {{ok, #file_info{type = regular, uid = Uid, mode = Mode}}, {ok, #file_info{uid = Uid}}} -> Mode band 8#022 === 0;
+        _ -> false
     end.
 
 %% Adapter entrypoint called by kylix_db.

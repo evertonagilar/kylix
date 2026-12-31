@@ -312,7 +312,9 @@ enforce_named_policy(Sec, PolName, PolSpec, Req) ->
             Cred = extract_credential(Sec, Req),
             ReqCtx = #{
                 method => method_to_atom(maps:get(method, Req, <<"GET">>)),
-                path => maps:get(path, Req, <<"/">>)
+                path => maps:get(path, Req, <<"/">>),
+                %% Of the connection: what a header says is of who sends it.
+                remote_addr => maps:get("REMOTE_ADDR", maps:get(environ, Req, #{}), <<>>)
             },
             Timeout = maps:get(auth_timeout, Sec, 5000),
             case kylix_security:authenticate_with_timeout(AuthnHandle, Cred, ReqCtx, Timeout) of

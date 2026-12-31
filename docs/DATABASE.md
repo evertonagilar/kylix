@@ -101,6 +101,8 @@ Migrações SQL versionadas seguem o layout padrão `src/main/resources/db/migra
 {ok, History} = kylix_db_migration:history(Conn).
 ```
 
+Uma biblioteca, que não tem recursos próprios no programa que a usa, dá os scripts pelo nome e pelo texto: `kylix_db_migration:apply(Conn, "minha_lib", #{scripts => [{"V1__inicio.sql", Sql}]})`.
+
 - Ordenação numérica determinística (`V2` antes de `V10`), rejeição de nomes inválidos e versões duplicadas.
 - Histórico persistente em `schema_migrations (version, checksum, applied_at)` com SHA-256 dos bytes do arquivo: reexecução idempotente, falha explícita em checksum divergente e política `out_of_order => false` por padrão. Todos os arquivos são comparados com o histórico antes de a primeira migração rodar.
 - Uma migração já aplicada que mudou de nome é um erro (`migration_renamed`), e não roda de novo. As que estão no banco e não nos arquivos aparecem em `missing`, no `status/2`.
