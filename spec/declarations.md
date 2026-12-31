@@ -54,7 +54,27 @@ main(_) -> io:format("~ts:~w~n", [config.server.host, config.server.port]).
 - Ler um contexto que não foi publicado é o erro `{no_context, {Aplicacao, Nome}}`, e `principal.campo` fora de um pedido autenticado é `{no_context, principal}`.
 - Nada escreve em um contexto. Os módulos de outra aplicação não veem o nome: para eles, é um átomo. Em `.erl` não há contextos.
 
-Evidência: `lib/kylix_ks.ks` (`contexts/2`), `lib/kylix_config.ks` (`start/3`), `lib/kylix_context.ks`, `vm/kylix_bif.rs` (`context_value`), `docs/CONFIG.md`, `test/kylix_context_test.ks` e os casos `spec_context*`.
+Evidência: `lib/kylix_ks.ks` (`contexts/2`), `lib/kylix_config.ks` (`start/4`), `lib/kylix_context.ks`, `vm/kylix_bif.rs` (`context_value`), `docs/CONFIG.md`, `test/kylix_context_test.ks` e os casos `spec_context*`.
+
+## SEM-KV-001 — stores de chave e valor (`-kv`) (#253)
+`-kv(nome, Chave, Valor).` declara uma **store**: valores por chave, com os dois tipos conhecidos, que qualquer módulo da aplicação usa pelo nome nas funções de `kylix_kv`.
+```erlang
+-module(shop).
+-export([price/1]).
+-type product :: #{name := string, price := float}.
+-kv(products, string, product).
+-spec price(string()) -> {ok, float()} | {error, kylix_kv:kv_error}.
+price(Id) -> maybe {ok, P} ?= kylix_kv:get(products, Id), {ok, P.price} end.
+```
+- Qualquer módulo da aplicação declara. O nome é único entre as stores e os contextos da aplicação. `principal` e `session` são nomes do Kylix.
+- Cada tipo é um nome sem argumentos: do módulo, de outro módulo (`mod:t`) ou do Erlang. `any`, `term` e `dynamic` são erro. Os tipos do próprio módulo passam a ser exportados.
+- O nome em uma expressão é a descrição da store, de tipo `kylix_kv:store(Chave, Valor)`: a chave e o valor errados são erro de compilação. `nome.campo` é erro. Sem aspas em um pattern, ou em uma guarda, o nome é erro; `'nome'` é o átomo, com as mesmas exceções de `SEM-CONTEXT-001`.
+- `from X in nome` e `join X in nome` leem os valores: é `kylix_kv:rows(nome)`, que falha com `{query_error, {too_many_rows, Nome}}` acima do limite.
+- **Início**: abre as stores o módulo com `-configfile` ou, sem ele, cada um com `main/1`, ou com `start/2` e `-behaviour(application)`. A ordem é ler e validar os arquivos, abrir as stores, rodar os eventos, publicar os contextos. Uma falha fecha o que abriu e para o programa. Usar uma store que ninguém abriu é o erro `{no_store, {Modulo, Nome}}`.
+- **Onde ficam**: o campo `kv`, de tipo `kylix_kv:config()`, do tipo de um `-configfile`. Sem o campo, em memória. Com ele, uma store que falta na seção ou que não existe na aplicação é erro no início.
+- Em `.erl` não há stores.
+
+Evidência: `lib/kylix_ks.ks` (`own_stores/1`, `startup/3`), `lib/kylix_kv.ks`, `lib/kylix_kv_provider.ks`, [KV.md](../docs/KV.md), `test/kylix_kv_test.ks` e os casos `spec_kv*`.
 
 ## SEM-SQL-001 — declarações SQL nativas (`-sql`) (#236)
 A declaração `-sql nome :: <bloco>.` define SQL declarativo no cabeçalho do módulo com palavras-chave SQL estritamente contextuais (nunca reservadas globalmente):

@@ -9,6 +9,7 @@ run() ->
         {"cli_new_build_and_run_isolated_from_tests", fun test_cli_new_build_and_run/0},
         {"config_executable_three_modes", fun test_config_executable_three_modes/0},
         {"configfile_executable", fun test_configfile_executable/0},
+        {"stores_executable", fun test_stores_executable/0},
         {"web_new_build_and_conventions", fun test_web_new_build_and_conventions/0},
         {"layout_conflict_and_static_collision", fun test_layout_conflict_and_static_collision/0}
     ],
@@ -195,6 +196,39 @@ test_configfile_executable() ->
     true = string:prefix(M3, "ctxdemo: application.yaml: server.port: ") =/= nomatch,
     nomatch = string:find(M3, "99999"),
     nomatch = string:find(M3, "segredo"),
+    ok.
+
+%% 3c. -kv (#253): the example of the docs, with what the SQLite needs inside; another provider is only another file
+-spec test_stores_executable() -> ok.
+test_stores_executable() ->
+    Dir = tmp_dir("kv"),
+    EmptyDir = tmp_dir("kv_empty"),
+    defer file:del_dir_r(Dir),
+    defer file:del_dir_r(EmptyDir),
+    Example = filename:join([code:root_dir(), ~s"..", ~s"..", ~s"examples", ~s"estado"]),
+    [begin
+        To = filename:join(Dir, F),
+        ok = filelib:ensure_dir(To),
+        {ok, _} = file:copy(filename:join(Example, F), To)
+    end || F <- filelib:wildcard(~s"src/**/*.*", Example)],
+    Built = fun() -> {0, _} = run_cmd(kylix_bin(), [~s"build"], Dir, []), filename:join([Dir, ~s"build", ~s"estado"]) end,
+    Exe = Built(),
+    {0, M1} = run_cmd(Exe, [], EmptyDir, []),
+    "em execução: resumir o relatório (60%)\nnós prontos: 10.0.0.1, 10.0.0.3\ntema dark, partida número 1" = string:trim(M1),
+    {0, M2} = run_cmd(Exe, [], EmptyDir, []),
+    true = string:find(M2, "partida número 2") =/= nomatch,
+    Yaml = filename:join([Dir, ~s"src", ~s"main", ~s"resources", ~s"application.yaml"]),
+    ok = file:write_file(Yaml, "kv:\n  agents: {provider: memory}\n  nodes: {provider: sqlite, url: \"sqlite://./nos.db\"}\n  preferences: {provider: memory}\n"),
+    Other = Built(),
+    [begin
+        {0, M3} = run_cmd(Other, [], EmptyDir, []),
+        true = string:find(M3, "partida número 1") =/= nomatch
+    end || _ <- [1, 2]],
+    true = filelib:is_regular(filename:join(EmptyDir, ~s"nos.db")),
+    ok = file:write_file(Yaml, "kv:\n  agents: {provider: memory}\n  nodes: {provider: memory}\n"),
+    {Code, M4} = run_cmd(Built(), [], EmptyDir, []),
+    true = Code =/= 0,
+    "estado: application.yaml: kv.preferences: it is not in the configuration, that says which provider it has" = string:trim(M4),
     ok.
 
 %% 4. kylix new mysite --template=web -> builds with auto Flash/Jinja/Config conventions

@@ -1217,14 +1217,14 @@ Cada template vira um mapa: `#{name, root => fun(T), blocks => #{title => fun(T,
 | Parte | O que faz |
 |---|---|
 | `kylix_ks` (`contexts/2`) | Acha quem declara, troca o nome por uma chamada e confere o caminho |
-| `kylix_config` (`start/3`) | Lê, converte, roda os eventos e publica |
+| `kylix_config` (`start/4`) | Lê, converte, abre as stores, roda os eventos e publica |
 | VM (`bif_context`) | Guarda e entrega |
 
 **O compilador.** Um módulo da aplicação é o que está na mesma árvore `src/` de quem declara. O nome vira uma função local gerada, `'config.value'/0`, com o tipo na `-spec`, que chama `kylix_context:value(Aplicacao, Nome)`. A aplicação é o nome do módulo que declara, escrito no código: não há busca por PID nem por módulo durante a execução. Os campos são o acesso de mapa e de record de sempre.
 
 **A representação.** A VM tem uma lista de `(aplicação, nome, valor)`, em `Vm.contexts`. Os termos da VM têm contagem de referências e não mudam: publicar guarda mais uma referência ao valor, e um processo que lê recebe outra. Não há cópia, trava, mensagem nem tabela. Por isso criar um processo não custa nada a mais.
 
-**Dono e fim.** Só `kylix_config` publica, e só uma vez por aplicação; a segunda é o erro `installed`. O valor não é de nenhum processo: ele fica enquanto a aplicação ou alguém que o leu tiver uma referência, e o fim de um processo só devolve a dele. Uma aplicação do OTP que parte de novo troca o valor (`restart/2`): quem leu antes continua com o valor antigo, inteiro, e quem lê depois vê o novo. Não há troca enquanto a aplicação roda, e trocar o código de um módulo não relê o arquivo.
+**Dono e fim.** Só `kylix_config` publica, e só uma vez por aplicação; a segunda é o erro `installed`. O valor não é de nenhum processo: ele fica enquanto a aplicação ou alguém que o leu tiver uma referência, e o fim de um processo só devolve a dele. Uma aplicação do OTP que parte de novo troca o valor (`restart/3`): quem leu antes continua com o valor antigo, inteiro, e quem lê depois vê o novo. Não há troca enquanto a aplicação roda, e trocar o código de um módulo não relê o arquivo.
 
 **Quem pede.** O principal é um campo do próprio processo (`RareFields.principal`), que o Flash põe e tira ([SECURITY.md](SECURITY.md)). Ele não está no dicionário do processo, em `process_info/1` nem nos processos criados.
 
@@ -1242,6 +1242,28 @@ No Erlang oficial, que julga os testes, `kylix_context` usa `persistent_term` e 
 | Argumento da função | 9,2 |
 
 Dez mil processos que leem a configuração usam menos de 800 bytes cada um. O contexto não ganha do `persistent_term` em tempo: ganha por ter um tipo, por ser publicado inteiro e por não poder ser mudado por outro módulo.
+
+### 8.10 Chave e valor: uma regra, vários lugares
+
+`-kv(products, string, product)` declara uma store, e a configuração diz onde ela fica ([KV.md](KV.md)).
+
+| Parte | O que faz |
+|---|---|
+| `kylix_ks` (`own_stores/1`, `accessor/3`) | Acha quem declara, troca o nome por uma chamada com os dois tipos |
+| `kylix_config` (`start/4`) | Abre as stores entre a leitura dos arquivos e os eventos |
+| `kylix_kv` | Tipos, codificação, limites, prazo padrão, páginas e consultas |
+| `kylix_kv_provider` (`decide/4`) | O que uma mudança faz |
+| `kylix_kv_memory`, `_sqlite`, `_redis` | Guardam bytes |
+
+**Uma só decisão.** Versão, condição e prazo são decididos em `decide/4`, uma função sem efeitos: recebe o valor que está lá, a mudança, a hora e a próxima versão, e responde gravar, apagar, nada ou erro. Cada provider só garante que ninguém mexe entre a leitura e a gravação: a memória, com um processo; o SQLite, com uma transação que começa gravando, para que outro programa espere ali; o Redis, com `WATCH` e `MULTI`, repetindo quando o servidor recusa. Por isso os testes do contrato são os mesmos para todos.
+
+**A versão** só cresce, também quando a chave é apagada e volta. Uma versão antiga nunca é tomada por uma nova. No Redis ela vem de um contador, pedida depois do `WATCH`: quem grava por último tem a maior.
+
+**O que não se sabe.** Uma falha antes de a gravação ser enviada é `unavailable`. Depois de enviada, sem resposta, é `timeout`. A conexão é fechada, porque uma resposta atrasada seria lida como a do pedido seguinte.
+
+**Os índices do Redis.** As chaves estão também em um conjunto ordenado, para as páginas, e em outro pela hora do fim. O servidor apaga o que venceu, mas não tira dos conjuntos; a cada 30 segundos cada programa tira, vigiando a chave, para não perder uma que voltou.
+
+**Os tipos.** O nome vira `'products.store'/0`, com `kylix_kv:store(Chave, Valor)` na `-spec`. O valor é um mapa com duas funções de teste, geradas de `V is tipo()`. `kylix build` lê a seção `kv` do arquivo para saber se o executável leva o SQLite; um provider que vem do ambiente leva todos.
 
 ## 9. Como o projeto se constrói
 

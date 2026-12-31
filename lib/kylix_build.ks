@@ -242,7 +242,7 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
     Places = [{M, code:which(M)} || M <- Called, not lists:keymember(M, 1, Modules)],
     %% kylix.app does not have among its applications what only some of its modules call, as crypto and inets: these are the ones
     %% that this program reaches. The compiler has its own rule.
-    Reached = through_kylix(Called, []),
+    Reached = through_kylix(Called ++ store_providers(Modules, filename:join([Root, ~s"src", ~s"main", ~s"resources"])), []),
     ByKylix = lists:usort([A || M <- Reached, {ok, A} <- [application_of(code:which(M))], A not in [kylix, compiler, parsetools]]),
     Apps0 = applications([kernel, stdlib] ++ ProjExtraApps ++ Given ++ Named ++ maps:keys(Deps) ++ lists:usort([A || {_, P} <- Places, {ok, A} <- [application_of(P)]]) ++ ByKylix, uses_compiler(Modules, Folders), []),
     Apps = [A || A <- Apps0, A !== ProjAppName],
@@ -330,6 +330,20 @@ discover_sources(Root) ->
             Ks ++ Erl
     end.
 
+%% The providers of Kylix that the stores of -kv have (#253), for what they need. They are in the section kv of a file of
+%% -configfile; one that comes from the environment may be any of them.
+-spec store_providers([{module(), binary()}], file()) -> [module()].
+store_providers(Modules, ResDir) ->
+    case [1 || {_, Beam} <- Modules, {kylix_kv, _} <- attributes(Beam)] of
+        [] -> [];
+        _ ->
+            Files = [filename:join(ResDir, R) || {_, Beam} <- Modules, {kylix_configfile, Rs} <- attributes(Beam), {_, R} <- Rs],
+            %% JSON is YAML too.
+            Names = [Name || F <- Files, {ok, Text} <- [file:read_file(F)], {ok, #{"kv" := #{} = Kv}} <- [kylix_yaml:decode(Text)],
+                #{"provider" := Name} <- maps:values(Kv), is_binary(Name)],
+            [M || {Name, M} <- [{"sqlite", kylix_kv_sqlite}, {"redis", kylix_kv_redis}], lists:any(N -> N === Name orelse binary:match(N, "${") !== nomatch, Names)]
+    end.
+
 %% Compile-time DB driver manifest (#166 Stage A): emitted only when the application gets to kylix_db, by itself or through a
 %% library of Kylix. The local accounts have their SQLite, whatever the database of the application is.
 -spec db_driver_manifest([module()], [charlist()], file()) -> [{file(), binary()}].
@@ -341,7 +355,7 @@ db_driver_manifest(Reached, Files, ProgDir) ->
                 {ok, Findings} ->
                     case kylix_native_deps:resolve(Findings, #{}) of
                         {ok, #{drivers := Named}} when Named !== [] ->
-                            Drivers = lists:usort([sqlite || kylix_local_store in Reached] ++ Named),
+                            Drivers = lists:usort([sqlite || kylix_local_store in Reached orelse kylix_kv_sqlite in Reached] ++ Named),
                             ManifestBin = unicode_binary(io_lib:format("~tp.~n", [#{drivers => Drivers}])),
                             [{~f"lib/{{ProgDir}}/priv/kylix_db_drivers.term", ManifestBin}];
                         _ -> []

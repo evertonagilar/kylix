@@ -106,6 +106,10 @@ O módulo com `-behaviour(application)` declara do mesmo jeito. Os contextos sã
 
 Os módulos de `src/test` leem os contextos da aplicação pelo nome, como os outros. Quem os publica é o `main/1` da aplicação, por exemplo com `knote:main([~s"help"])`. Para ler de novo, com outro `--envfile`, chame antes `kylix_config:remove(knote)`. Um módulo de teste também pode ter o seu próprio `-configfile`.
 
+### As stores de chave e valor
+
+Um campo `kv := kylix_kv:config()` diz onde fica cada store de `-kv`: [KV.md](KV.md).
+
 ### Sem `-configfile`
 
 `kylix_config:load/1,2` devolve o mapa como está no arquivo, com textos como chaves. Serve para quem precisa de um arquivo cujo nome só se conhece na execução:

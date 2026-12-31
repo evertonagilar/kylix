@@ -1,0 +1,10 @@
+# Onde cada store guarda o que tem. O programa não muda quando isto muda.
+kv:
+  agents:
+    provider: memory
+    ttl: 1h
+  nodes:
+    provider: memory
+  preferences:
+    provider: sqlite
+    url: "${PREFERENCES_URL:sqlite://./preferencias.db}"

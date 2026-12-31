@@ -6,6 +6,7 @@ A gramática não replica contratos de cada API mutável. Módulo e specs públi
 | Tipos/propriedades | [TIPOS](../docs/TIPOS.md), [PROPERTIES](../docs/PROPERTIES.md) | test-types, test-properties |
 | Query/streams | [QUERY](../docs/QUERY.md), [QUERY_PROVIDERS](../docs/QUERY_PROVIDERS.md), [STREAM](../docs/STREAM.md) | test-query-provider/test-stream |
 | PEG/proto | [GRAMATICA](../docs/GRAMATICA.md), [PROTO](../docs/PROTO.md) | test-grammar/test-proto |
+| Chave e valor | [KV](../docs/KV.md) | test-kv/test-kv-redis |
 | Config | [CONFIG](../docs/CONFIG.md) | test-config/test-layout |
 | Web | [FLASH](../docs/FLASH.md) | test-flash/test-web |
 | DB/deps | [DATABASE](../docs/DATABASE.md) / kylix_db, kylix_db_migration, kylix_native_deps | test-db/test-sqlite/test-sql/test-native-deps |

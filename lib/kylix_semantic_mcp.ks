@@ -34,7 +34,7 @@ tools() ->
             #{"severity" => #{"type" => "string", "enum" => ["error", "warning", "info"]}, "code" => #{"type" => "string"}, "file" => #{"type" => "string"}, "limit" => Limit, "cursor" => Cursor}, []),
         tool("semantic_references", "List outgoing and incoming references for a symbol.", #{"symbol" => Symbol}, ["symbol"]),
         tool("semantic_query", "Rows of one source of the project, by conditions on its fields. It takes data, never code. An unknown field answers with the ones that there are.",
-            #{"source" => #{"type" => "string", "enum" => ["modules", "functions", "types", "references", "calls", "dependencies", "routes", "policies", "security", "contexts", "sqls", "tests", "diagnostics"]},
+            #{"source" => #{"type" => "string", "enum" => ["modules", "functions", "types", "references", "calls", "dependencies", "routes", "policies", "security", "contexts", "stores", "sqls", "tests", "diagnostics"]},
               "where" => #{"type" => "array", "items" => #{"type" => "object",
                   "properties" => #{"field" => #{"type" => "string"}, "op" => #{"type" => "string", "enum" => ["eq", "ne", "contains", "starts_with", "gt", "lt"]}, "value" => #{}},
                   "required" => ["field", "value"], "additionalProperties" => false}},

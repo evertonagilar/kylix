@@ -22,6 +22,7 @@
 %%%   X is port()   X is not port()       whether a value is of a type
 %%%   grammar ... end.                    -grammar(...) of kylix_grammar
 %%%   -configfile(config, app_config).    config.server.port in all the modules of the application
+%%%   -kv(products, string, product).     kylix_kv:get(products, "P-1") in all the modules of the application
 %%%   principal.subject.id                who asks, in a function that a request of a -policy runs
 %%%
 %%% It becomes Erlang, that any Erlang/OTP 27 or later compiles. Only these
@@ -108,11 +109,13 @@
     authorizer := atom(), authorize := none | atom() | {module(), atom()}, line := pos_integer(), column := pos_integer()}.
 %% A -configfile (#252): what it declares, and never what the file has. Hook: the module has Name.loaded/1.
 -type context_fact() :: #{name := atom(), type := atom(), resource := erlang:string(), hook := boolean(), line := pos_integer(), column := pos_integer()}.
+%% A -kv (#253): the store and its types. Where the entries are is of the configuration.
+-type store_fact() :: #{name := atom(), key := binary(), value := binary(), line := pos_integer(), column := pos_integer()}.
 -type module_facts() :: #{module := atom() | none, file := erlang:string(), language := ks | erl,
     exports := all | [{atom(), arity()}], export_types := [{atom(), arity()}],
     includes := [erlang:string()], attributes := [{atom(), pos_map()}],
     routes := [route_fact()], types := [type_fact()], functions := [func_fact()],
-    sqls => [sql_fact()], policies => [policy_fact()], protected => boolean(), behaviours => [atom()], contexts => [context_fact()],
+    sqls => [sql_fact()], policies => [policy_fact()], protected => boolean(), behaviours => [atom()], contexts => [context_fact()], stores => [store_fact()],
     errors := [error_fact()], completeness := complete | partial}.
 
 -spec file(file:filename()) -> result().
@@ -238,6 +241,7 @@ families() ->
      {"KYLIX-SEC-INVALID-ATTR", ["-auth", "-policy"]},
      {"KYLIX-SQL-INVALID", ["SQL", "-sql", "SELECT", "INSERT", "UPDATE", "DDL", "DML", "CREATE", "DROP"]},
      {"KYLIX-TYPE-REFINED", ["predicate", "no value is a "]},
+     {"KYLIX-KV-INVALID", ["-kv", "the store ~ts", "is the name of a store"]},
      {"KYLIX-CONTEXT-INVALID", ["-configfile", "is the name of a context", "context ~ts", "a hook of "]},
      {"KYLIX-ENUM-INVALID", ["enum "]},
      {"KYLIX-PROPERTY-INVALID", ["property", "getter", "setter"]},
@@ -670,26 +674,42 @@ grammar_transform(Forms) ->
 %%
 %% An application is what there is in src/main/kylix, or in src, and one of its modules has all of its -configfile. A module that
 %% is in none of these folders is an application by itself.
+%%
+%% -kv(products, string, product).                                                                                       (#253)
+%%
+%% The name is of a store, that any module of the application may declare: kylix_kv:get(products, Key), and from P in products.
+%% It becomes a call of 'products.store'/0, that says which store it is and has the types of the key and of the value. The module
+%% with the -configfile opens all of the stores, or the one with main/1 or start/2 when there is no -configfile.
 %% -------------------------------------------------------------------
 
 %% app: the module that declares it
 -type context() :: #{app := module() | self, type := atom(), file := erlang:string(), at := place()}.
+%% A type with a name: of the module that declares the store, of another one, or of Erlang.
+-type kv_type() :: {self | basic | module(), atom()}.
+-type kv_store() :: #{store := true, app := module() | self, key := kv_type(), value := kv_type(), at := place()}.
 %% Where no context can be read
--type places() :: #{Name :: atom() => pattern | guard}.
--type contexts() :: #{Name :: atom() => context() | principal}.
+-type places() :: #{Name :: atom() => {pattern | guard, context | store}}.
+-type contexts() :: #{Name :: atom() => context() | kv_store() | principal}.
 
 -spec contexts([[element()]], file:filename()) -> [[element()]].
 contexts(Forms, File) ->
     Own = own_contexts(Forms),
+    OwnStores = own_stores(Forms),
+    IsTest = is_of_tests(File),
+    {Shared, SharedStores} = shared(File),
     %% A module of src/test reads the ones of the application, or has its own.
-    Others = map_size(Own) > 0 andalso is_of_tests(File) ? #{} : shared_contexts(File),
+    Others = map_size(Own) > 0 andalso IsTest ? #{} : Shared,
+    OtherStores = map_size(OwnStores) > 0 andalso IsTest ? #{} : SharedStores,
     case {maps:keys(Own), maps:values(Others)} of
         {[N | _], [#{app := Other} | _]} -> fail(map_get(at, map_get(N, Own)), "-configfile ~ts: the ones of this application are in ~ts", [atom(N), atom(Other)]);
         _ -> ok
     end,
+    [is_map_key(N, OtherStores) andalso fail(C.at, "-kv ~ts: the one of this application is in ~ts", [atom(N), atom((map_get(N, OtherStores)).app)]) || N := C <- OwnStores],
+    Stores = maps:merge(OwnStores, OtherStores),
     Known = maps:merge(Own, Others),
+    [is_map_key(N, Known) andalso fail(C.app === self ? C.at : {1, 1}, "-kv ~ts: there is a -configfile with this name", [atom(N)]) || N := C <- Stores],
     %% The library of Kylix reads the principal by its functions.
-    All = Known#{principal => principal},
+    All = (maps:merge(Known, Stores))#{principal => principal},
     Dir = filename:dirname(File),
     memory(dir, fun() -> Dir end),
     case map_size(Own) of
@@ -702,16 +722,76 @@ contexts(Forms, File) ->
     end,
     New = [case attribute(F) of
         {configfile, _, _, _} -> [];
+        {kv, _, _, _} -> [];
         _ -> case skip(F) of [{'-', _} | T] -> hook_spec(F, T, Own); _ -> in_clauses(hook(F, Own), head, head, All) end
     end || F <- Forms],
     Uses = [N || N <- maps:keys(All), lists:any(F -> uses_context(F, N), New)],
-    Made = [accessor(N, map_get(N, All), Forms) || N <- Uses] ++ [startup(Own, New) || map_size(Own) > 0],
+    %% Who opens the stores: the one with the -configfile, or the ones where the program begins.
+    Starts = map_size(Own) > 0
+        orelse map_size(Stores) > 0 andalso map_size(Known) === 0 andalso (not IsTest orelse map_size(OwnStores) > 0) andalso beginnings(New) !== [],
+    Made = [accessor(N, map_get(N, All), Forms) || N <- Uses] ++ [startup(Own, Stores, New) || Starts],
     forget(),
     memory(contexts, fun() -> All end),
-    case Made of
-        [] -> New;
-        _ -> [F || F <- (map_size(Own) > 0 ? told(started(New), Own) : New), F !== []] ++ Made.flatmap(T -> parse_synth_form(str(T), {1, 1}))
+    case Made =:= [] andalso map_size(OwnStores) =:= 0 of
+        true -> New;
+        false ->
+            Begun = Starts ? started(New) : New,
+            [F || F <- told(Begun, Own, OwnStores), F !== []] ++ Made.flatmap(T -> parse_synth_form(str(T), {1, 1}))
     end.
+
+%% The -kv(name, Key, Value) of a module.
+-spec own_stores([[element()]]) -> #{atom() => kv_store()}.
+own_stores(Forms) ->
+    case [{G, Es} || F <- Forms, {kv, _, {group, _, Es, _} = G, _} <- [attribute(F)]] of
+        [] -> #{};
+        Found ->
+            Types = [N || F <- Forms, {{N, 0}, _} <- own_types(expand_enum_form(F))],
+            lists:foldl(fun({G, Es}, Acc) ->
+                At = place(G),
+                case [strip(E) || E <- commas(Es, [])] of
+                    [[{atom, _, Name}], Key, Value] ->
+                        Name in [principal, session] andalso fail(At, "-kv ~ts: this name is of Kylix", [atom(Name)]),
+                        is_map_key(Name, Acc) andalso fail(At, "-kv ~ts is there twice", [atom(Name)]),
+                        Acc#{Name => #{store => true, app => self, key => kv_type(Key, Types, At), value => kv_type(Value, Types, At), at => At}};
+                    _ -> fail(At, "-kv takes a name, the type of the key and the type of the value: -kv(products, string, product)", [])
+                end
+            end, #{}, Found)
+    end.
+
+-spec kv_type([element()], Own :: [atom()], place()) -> kv_type().
+kv_type(Es, Own, At) ->
+    {Type, Rest} = case Es of
+        [{atom, _, Of}, {':', _}, {atom, _, Its} | T] -> {{Of, Its}, T};
+        [{atom, _, Bare} | T] -> {{Bare in Own ? self : basic, Bare}, T};
+        _ -> {none, []}
+    end,
+    HasNone = case Rest of [] -> true; [{group, {'(', _}, Args, _}] -> skip(Args) === []; _ -> false end,
+    case Type of
+        {basic, N} when HasNone ->
+            N in [any, term, dynamic, none, no_return] andalso fail(At, "-kv takes a type that says what there is, and ~ts says nothing", [atom(N)]),
+            N in [string, json, charlist] orelse erl_internal:is_type(N, 0) orelse fail(At, "-kv: there is no type ~ts in this module", [atom(N)]);
+        {_, _} when HasNone -> ok;
+        _ -> fail(At, "-kv takes types with a name and without arguments: declare a -type for the others", [])
+    end,
+    Type.
+
+%% The ones that the other modules of the application declare. Each file is read once.
+-spec shared(file:filename()) -> {contexts(), #{atom() => kv_store()}}.
+shared(File) ->
+    Me = filename:absname(str(File)),
+    Found = [{list_to_atom(filename:basename(F, ~s".ks")), own_contexts(Forms), own_stores(Forms)} || F <- application_sources(Me), F !== Me, not is_of_tests(F),
+        {ok, Text} <- [file:read_file(F)], binary:match(Text, [<<"-configfile(">>, <<"-kv(">>]) !== nomatch, Forms <- [source(F)]],
+    Contexts = case [{A, C} || {A, C, _} <- Found, map_size(C) > 0] of
+        [] -> #{};
+        [{App, Cs}] -> #{N => C#{app := App} || N := C <- Cs};
+        More -> fail({1, 1}, "-configfile is in more than one module of this application: ~ts", [lists:join(", ", [atom(A) || {A, _} <- More])])
+    end,
+    {Contexts, lists:foldl(({App, _, Stores}, Acc) -> maps:fold((N, C, Acc1) -> with_store(N, C, App, Acc1), Acc, Stores), #{}, Found)}.
+
+-spec with_store(atom(), kv_store(), module(), #{atom() => kv_store()}) -> #{atom() => kv_store()}.
+with_store(Name, Store, App, Acc) ->
+    is_map_key(Name, Acc) andalso fail({1, 1}, "-kv ~ts is in more than one module of this application: ~ts, ~ts", [atom(Name), atom((map_get(Name, Acc)).app), atom(App)]),
+    Acc#{Name => Store#{app := App}}.
 
 -spec own_contexts([[element()]]) -> contexts().
 own_contexts(Forms) ->
@@ -733,18 +813,6 @@ own_contexts(Forms) ->
         filename:extension(Resource) in [~s".yaml", ~s".yml", ~s".json"] orelse fail(At, "-configfile reads .yaml, .yml and .json: ~ts", [Resource]),
         Acc#{Name => #{app => self, type => Type, file => Resource, at => At}}
     end, #{}, [{G, Es} || F <- Forms, {configfile, _, {group, _, Es, _} = G, _} <- [attribute(F)]]).
-
-%% The ones that another module of the application declares.
--spec shared_contexts(file:filename()) -> contexts().
-shared_contexts(File) ->
-    Me = filename:absname(str(File)),
-    Found = [{list_to_atom(filename:basename(F, ~s".ks")), C} || F <- application_sources(Me), F !== Me, not is_of_tests(F),
-        {ok, Text} <- [file:read_file(F)], binary:match(Text, <<"-configfile(">>) !== nomatch, C <- [own_contexts(source(F))], map_size(C) > 0],
-    case Found of
-        [] -> #{};
-        [{App, Contexts}] -> #{N => C#{app := App} || N := C <- Contexts};
-        _ -> fail({1, 1}, "-configfile is in more than one module of this application: ~ts", [lists:join(", ", [atom(A) || {A, _} <- Found])])
-    end.
 
 -spec application_sources(file:filename()) -> [file:filename()].
 application_sources(File) ->
@@ -801,46 +869,81 @@ hook_clauses(Es, N) ->
 -spec uses_context([element()], atom()) -> boolean().
 uses_context(Es, N) ->
     lists:any(E -> case E of
-        {atom, _, A} -> A === atom_join([atom_to_list(N), ".value"]);
+        {atom, _, A} -> A === atom_join([atom_to_list(N), ".value"]) orelse A === atom_join([atom_to_list(N), ".store"]);
         {string, _, Text} -> string:find(Text, "{{") !== nomatch andalso string:find(Text, atom_to_list(N)) !== nomatch;
         {group, _, Inside, _} -> uses_context(Inside, N);
         _ -> false
     end, Es).
 
--spec accessor(atom(), context() | principal, [[element()]]) -> code().
+-spec accessor(atom(), context() | kv_store() | principal, [[element()]]) -> code().
 accessor(principal, _, _) ->
     ["-compile({nowarn_unused_function, [{'principal.value', 0}]}).\n-spec 'principal.value'() -> kylix_security:principal().\n'principal.value'() -> kylix_context:principal().\n"];
+accessor(Name, #{store := true, app := App, key := Key, value := Value}, Forms) ->
+    F = atom(atom_join([atom_to_list(Name), ".store"])),
+    Type = fun({M, N}) -> [case M of basic -> ""; self when App === self -> ""; self -> [atom(App), ":"]; _ -> [atom(M), ":"] end, atom(N), "()"] end,
+    ["-compile({nowarn_unused_function, [{", F, ", 0}]}).\n-spec ", F, "() -> kylix_kv:store(", Type(Key), ", ", Type(Value), ").\n",
+        F, "() -> kylix_kv:store(", atom(App === self ? module_name(Forms) : App), ", ", atom(Name),
+        ", fun(V) -> V is ", Type(Key), " end, fun(V) -> V is ", Type(Value), " end).\n"];
 accessor(Name, #{app := App, type := Type}, Forms) ->
     F = atom(atom_join([atom_to_list(Name), ".value"])),
     {Of, Owner} = case App of self -> {"", module_name(Forms)}; _ -> {[atom(App), ":"], App} end,
     ["-compile({nowarn_unused_function, [{", F, ", 0}]}).\n-spec ", F, "() -> ", Of, atom(Type), "().\n", F, "() -> kylix_context:value(", atom(Owner), ", ", atom(Name), ").\n"].
 
 -spec module_name([[element()]]) -> atom().
-module_name(Forms) -> case [M || F <- Forms, {module, _, {group, _, Es, _}, _} <- [attribute(F)], [{atom, _, M} | _] <- [skip(Es)]] of [M | _] -> M; [] -> fail({1, 1}, "-configfile needs a -module", []) end.
+module_name(Forms) -> case [M || F <- Forms, {module, _, {group, _, Es, _}, _} <- [attribute(F)], [{atom, _, M} | _] <- [skip(Es)]] of [M | _] -> M; [] -> fail({1, 1}, "-configfile and -kv need a -module", []) end.
 
-%% What kylix_config reads and publishes, and the main/1 or start/2 that asks it to.
--spec startup(contexts(), [[element()]]) -> code().
-startup(Own, Forms) ->
+%% What kylix_config reads, opens and publishes, and the main/1 or start/2 that asks it to.
+-spec startup(contexts(), #{atom() => kv_store()}, [[element()]]) -> code().
+startup(Own, Stores, Forms) ->
     App = module_name(Forms),
     Functions = functions(Forms),
     Names = maps:keys(Own).sort((A, B) -> (map_get(A, Own)).at =< (map_get(B, Own)).at),
-    Resources = lists:join(",\n    ", [begin
+    Resources = [begin
         #{type := T, file := File, at := At} = map_get(N, Own),
         Loaded = atom_join([atom_to_list(N), ".loaded"]),
-        ["#{name => ", atom(N), ", file => ~s", io_lib:write_string(File), ", keys => ", dashes(closed(T, At), 20), ", convert => fun(V) -> V as ", atom(T), "() end, loaded => ",
-            is_map_key({Loaded, 1}, Functions) ? ["fun(V) -> ", atom(Loaded), "(V) end"] : "none", "}"]
-    end || N <- Names]),
-    ["-spec '~resources'() -> [kylix_config:resource()].\n'~resources'() -> [", Resources, "].\n"]
-        ++ [["-spec main([erlang:string()]) -> dynamic().\nmain(Args) -> '~main'(kylix_config:start(", atom(App), ", '~resources'(), Args)).\n"] || is_map_key({main, 1}, Functions)]
-        ++ [["start(Type, Args) -> _ = kylix_config:restart(", atom(App), ", '~resources'()), '~start'(Type, Args).\n"] || is_map_key({start, 2}, Functions), is_application(Forms)].
+        Shape = closed(T, At),
+        Kv = map_size(Stores) === 0 ? none : kv_section(Shape, At),
+        {N, Kv, ["#{name => ", atom(N), ", file => ~s", io_lib:write_string(File), ", keys => ", dashes(Shape, 20), ", convert => fun(V) -> V as ", atom(T), "() end, loaded => ",
+            is_map_key({Loaded, 1}, Functions) ? ["fun(V) -> ", atom(Loaded), "(V) end"] : "none", ", stores => ", Kv === none ? "none" : Kv, "}"]}
+    end || N <- Names],
+    case [N || {N, Kv, _} <- Resources, Kv !== none] of
+        [_, Second | _] -> fail((map_get(Second, Own)).at, "-configfile ~ts: another one has the kv of the stores already", [atom(Second)]);
+        _ -> ok
+    end,
+    Places = [["{", atom(M === self ? App : M), ", ", atom(N), "}"] || N := #{app := M} <- maps:iterator(Stores, ordered)],
+    Given = [atom(App), ", '~resources'(), '~stores'()"],
+    ["-spec '~resources'() -> [kylix_config:resource()].\n'~resources'() -> [", lists:join(",\n    ", [R || {_, _, R} <- Resources]), "].\n",
+        "-spec '~stores'() -> [{module(), atom()}].\n'~stores'() -> [", lists:join(", ", Places), "].\n"]
+        ++ [["-spec main([erlang:string()]) -> dynamic().\nmain(Args) -> '~main'(kylix_config:start(", Given, ", Args)).\n"] || is_map_key({main, 1}, Functions)]
+        ++ [["start(Type, Args) -> _ = kylix_config:restart(", Given, "), '~start'(Type, Args).\n"] || is_map_key({start, 2}, Functions), is_application(Forms)].
 
-%% The other modules have the types of the contexts in their -spec, and kylix build looks for the files.
--spec told([[element()]], contexts()) -> [[element()]].
-told(Forms, Own) ->
+%% The field kv := kylix_kv:config() of a configuration, that says where each store is.
+-spec kv_section(shape(), place()) -> code() | none.
+kv_section(Shape, At) ->
+    {Fields, Head} = case real(Shape) of
+        {map, Ps} -> {[{K, V} || {_, {value, K}, V} <- Ps, is_atom(K)], "#{kv := X}"};
+        {record, _, N, _} = R -> {case fields_of(R) of none -> []; Fs -> Fs end, ["#", atom(N), "{kv = X}"]};
+        _ -> {[], ""}
+    end,
+    case lists:keyfind(kv, 1, Fields) of
+        false -> none;
+        {_, V} ->
+            Config = {named, kylix_kv, config, []},
+            V === Config orelse (case V of {union, Ts} -> Config in Ts; _ -> false end)
+                orelse fail(At, "-kv: the field kv of the configuration is of the type kylix_kv:config()", []),
+            ["fun(", Head, ") when is_map(X) -> X; (_) -> none end"]
+    end.
+
+%% The other modules have the types of the contexts and of the stores in their -spec, and kylix build looks for the files.
+-spec told([[element()]], contexts(), #{atom() => kv_store()}) -> [[element()]].
+told(Forms, Own, Stores) ->
     Public = lists:append([names(plain([G])) || F <- Forms, {export_type, _, G, _} <- [attribute(F)]]),
-    Types = [T || T <- lists:usort([C.type || C <- maps:values(Own)]), {T, 0} not in Public],
+    OfStores = [N || C <- maps:values(Stores), {self, N} <- [C.key, C.value]],
+    Types = [T || T <- lists:usort([C.type || C <- maps:values(Own)] ++ OfStores), {T, 0} not in Public],
     Files = [["{", atom(N), ", ", io_lib:write_string(C.file), "}"] || N := C <- maps:iterator(Own, ordered)],
-    About = [[[". -export_type([", lists:join(", ", [[atom(T), "/0"] || T <- Types]), "])"] || Types !== []], ". -kylix_configfile([", lists:join(", ", Files), "])"],
+    About = [[[". -export_type([", lists:join(", ", [[atom(T), "/0"] || T <- Types]), "])"] || Types !== []],
+        [[". -kylix_configfile([", lists:join(", ", Files), "])"] || Files !== []],
+        [[". -kylix_kv([", lists:join(", ", [atom(N) || N <- lists:sort(maps:keys(Stores))]), "])"] || map_size(Stores) > 0]],
     [case attribute(F) of {module, _, _, _} -> lists:droplast(F) ++ [{raw, About}, lists:last(F)]; _ -> F end || F <- Forms].
 
 -spec is_application([[element()]]) -> boolean().
@@ -849,10 +952,14 @@ is_application(Forms) -> [1 || F <- Forms, {K, _, {group, _, Es, _}, _} <- [attr
 %% The main/1 and start/2 of the source have another name, in their -spec too.
 -spec started([[element()]]) -> [[element()]].
 started(Forms) ->
-    Functions = functions(Forms),
-    Names = [{main, 1} || is_map_key({main, 1}, Functions)] ++ [{start, 2} || is_map_key({start, 2}, Functions), is_application(Forms)],
+    Names = beginnings(Forms),
     Names === [] andalso fail({1, 1}, "-configfile is for the module with main/1, or with start/2 and -behaviour(application)", []),
     Forms.flatmap(F -> renamed(F, Names)).
+
+-spec beginnings([[element()]]) -> [{atom(), arity()}].
+beginnings(Forms) ->
+    Functions = functions(Forms),
+    [{main, 1} || is_map_key({main, 1}, Functions)] ++ [{start, 2} || is_map_key({start, 2}, Functions), is_application(Forms)].
 
 -spec renamed([element()], [{atom(), arity()}]) -> [[element()]].
 renamed(Form, Names) ->
@@ -927,6 +1034,7 @@ dashes(_, 0) -> "none";
 dashes(T, Left) ->
     %% A type with its own conversion has the map as it is.
     case conversions(T) === [] ? real(T) : any of
+        {map, [{_, K, V}]} when not is_tuple(K); element(1, K) =/= value -> case dashes(V, Left - 1) of "none" -> "none"; D -> ["{every, ", D, "}"] end;
         {map, Ps} -> dashed([{K, V} || {_, {value, K}, V} <- Ps, is_atom(K)], Left);
         {record, _, _, _} = R -> dashed(case fields_of(R) of none -> []; Fs -> Fs end, Left);
         {K, E} when K === list; K === nonempty -> case is_text({K, E}) ? "none" : dashes(E, Left - 1) of "none" -> "none"; D -> ["{list, ", D, "}"] end;
@@ -981,7 +1089,11 @@ in_argument(Es, Cs) ->
 %% The atom would be taken for the value, or the value for the atom: who writes says which.
 -spec in_pattern([element()], contexts()) -> [element()].
 in_pattern(Es, Cs) ->
-    in_expression(Es, #{N => pattern || N := C <- Cs, C !== principal}).
+    in_expression(Es, #{N => {pattern, kind_of_name(C)} || N := C <- Cs, C !== principal}).
+
+-spec kind_of_name(context() | kv_store() | {pattern | guard, context | store}) -> context | store.
+kind_of_name({_, Kind}) -> Kind;
+kind_of_name(C) -> is_map_key(store, C) ? store : context.
 
 -spec in_expression([element()], contexts() | places()) -> [element()].
 in_expression(Es, Cs) when map_size(Cs) === 0 -> Es;
@@ -1002,13 +1114,17 @@ in_expression([{atom, _, N} = A | T], Before, Cs) when is_map_key(N, Cs) ->
         true -> [A | in_expression(T, A, Cs)];
         false ->
             At = place(A),
-            case map_get(N, Cs) of
-                pattern -> fail(At, "~ts is the name of a context, that is not a pattern: for the atom, write '~ts'", [atom(N), atom_to_list(N)]);
-                guard -> fail(At, "the context ~ts cannot be read in a guard: put what it has in a variable before", [atom(N)]);
-                principal -> ok;
-                #{app := App, type := Type} -> known_path(T, {named, App, Type, []}, atom_to_list(N))
+            Suffix = case map_get(N, Cs) of
+                {pattern, store} -> fail(At, "~ts is the name of a store, that is not a pattern: for the atom, write '~ts'", [atom(N), atom_to_list(N)]);
+                {guard, store} -> fail(At, "the store ~ts cannot be read in a guard: put what it has in a variable before", [atom(N)]);
+                #{store := true} ->
+                    case T of [{'.', _} | _] -> fail(At, "the store ~ts has no fields: read it with kylix_kv:get(~ts, Key)", [atom(N), atom(N)]); _ -> ".store" end;
+                {pattern, _} -> fail(At, "~ts is the name of a context, that is not a pattern: for the atom, write '~ts'", [atom(N), atom_to_list(N)]);
+                {guard, _} -> fail(At, "the context ~ts cannot be read in a guard: put what it has in a variable before", [atom(N)]);
+                principal -> ".value";
+                #{app := App, type := Type} -> known_path(T, {named, App, Type, []}, atom_to_list(N)), ".value"
             end,
-            [event_atom(atom_join([atom_to_list(N), ".value"]), At), {group, token('(', At), [], token(')', At)} | in_expression(T, none, Cs)]
+            [event_atom(atom_join([atom_to_list(N), Suffix]), At), {group, token('(', At), [], token(')', At)} | in_expression(T, none, Cs)]
     end;
 in_expression([{group, {O, _} = Open, Inside, Close} = G | T], _, Cs) ->
     New = if
@@ -1033,10 +1149,10 @@ in_expression([], _, _) -> [].
 
 %% The after of a receive takes any expression.
 -spec in_guards([element()], head | guard | timeout, contexts()) -> [element()].
-in_guards(Es, As, Cs) -> in_expression(Es, As === timeout ? Cs : #{N => guard || N := C <- Cs, C !== principal}).
+in_guards(Es, As, Cs) -> in_expression(Es, As === timeout ? Cs : #{N => {guard, kind_of_name(C)} || N := C <- Cs, C !== principal}).
 
 %% config(X), config:f(), M:config(), fun config/1, #{config => 1}, X.config, ?config, X as config() and f(config := 1)
--spec is_name(element() | none, After :: [element()], context() | principal | pattern | guard) -> boolean().
+-spec is_name(element() | none, After :: [element()], context() | kv_store() | principal | {pattern | guard, context | store}) -> boolean().
 is_name(Before, T, C) ->
     IsAfter = Before !== none andalso (element(1, Before) in ['.', '?', 'fun'] orelse element(1, Before) === atom andalso element(3, Before) in [is, as]),
     IsAfter orelse case {T, skip(T)} of
@@ -1081,15 +1197,30 @@ in_generator(Es, Cs) ->
         {_, []} -> in_statement(Es, Cs)
     end.
 
-%% from Pattern in List
+%% from Pattern in List, and join Pattern in List
 -spec in_query([element()], contexts() | places()) -> [element()].
 in_query(Es, Cs) ->
-    case lists:splitwith(E -> not (element(1, E) === atom andalso element(3, E) === from), Es) of
+    case lists:splitwith(E -> not (element(1, E) === atom andalso element(3, E) in [from, join]), Es) of
         {Before, [From | T]} ->
             {Pattern, Rest} = lists:splitwith(E -> not (element(1, E) === atom andalso element(3, E) === in), T),
-            with_commas(Before, E -> in_statement(E, Cs)) ++ [From | in_pattern(Pattern, Cs)] ++ in_query(Rest, Cs);
+            with_commas(Before, E -> in_statement(E, Cs)) ++ [From | in_pattern(Pattern, Cs)] ++ in_query(from_store(Rest, Cs), Cs);
         {_, []} -> with_commas(Es, E -> in_statement(E, Cs))
     end.
+
+%% from P in products reads all of the values of the store.
+-spec from_store([element()], contexts() | places()) -> [element()].
+from_store([In | T] = Es, Cs) ->
+    case lists:splitwith(fun is_space/1, T) of
+        {Space, [{atom, _, N} = A | After]} when is_map_key(N, Cs) ->
+            case is_quoted_atom(A) orelse is_name(none, After, map_get(N, Cs)) orelse (case {map_get(N, Cs), After} of {#{store := true}, [{'.', _} | _]} -> true; {#{store := true}, _} -> false; _ -> true end) of
+                true -> Es;
+                false ->
+                    At = place(A),
+                    [In | Space] ++ [token(kylix_kv, At), token(':', At), token(rows, At), {group, token('(', At), [A], token(')', At)} | After]
+            end;
+        _ -> Es
+    end;
+from_store([], _) -> [].
 
 %% config.server.prot: the type says all the keys that there are.
 -spec known_path([element()], shape(), Path :: erlang:string()) -> ok.
@@ -2220,8 +2351,14 @@ types_of(Forms0, Dir, IsKs, M) ->
            [{atom, _, N} | T] <- [skip(Inside)], [{',', _} | T1] <- [skip(T)], [{group, {'{', _}, Fields, _} | _] <- [skip(T1)]],
     Base = #{types => maps:from_list(Types.reverse()), records => maps:from_list(Records), props => Props0, specs => #{},
         helper => case own_type(Forms) of {[N | _], Fs} -> {N, Fs}; _ -> none end,
-        public => lists:append([names(plain([G])) || F <- Forms, {export_type, _, G, _} <- [attribute(F)]]), is_ks => IsKs, interface_hash => none},
+        public => lists:append([names(plain([G])) || F <- Forms, {export_type, _, G, _} <- [attribute(F)]]) ++ told_types(Forms), is_ks => IsKs, interface_hash => none},
     with_partial_types(M, Base, fun() -> Base#{specs := exported_specs(Forms, module_specs(Forms, M))} end).
+
+%% The ones of a -configfile and of a -kv are for the other modules, as told/3 writes.
+-spec told_types([[element()]]) -> [{atom(), arity()}].
+told_types(Forms) ->
+    [{N, 0} || F <- Forms, {K, _, {group, _, Inside, _}, _} <- [attribute(F)], K === configfile orelse K === kv, [_ | Args] <- [commas(Inside, [])],
+        A <- lists:sublist(Args, K === kv ? 2 : 1), {atom, _, N} <- [hd(strip(A) ++ [none])]].
 
 -spec with_partial_types(module() | self, about_types(), fun(() -> T)) -> T.
 with_partial_types(M, Partial, F) ->
@@ -4435,6 +4572,12 @@ rewrite_type_expr([{group, {'(', _} = Open, Params, Close} | T], Prev, OwnTypes)
     end;
 rewrite_type_expr([{group, Open, Inside, Close} | T], _, OwnTypes) ->
     [{group, Open, rewrite_type_expr(Inside, none, OwnTypes), Close} | rewrite_type_expr(T, group, OwnTypes)];
+%% mod:t is a type wherever it is, and never an atom.
+rewrite_type_expr([{atom, _, _} = M, {':', _} = C, {atom, _, _} = N | T], Prev, OwnTypes) when Prev !== ':' ->
+    case skip(T) of
+        [{group, {'(', _}, _, _} | _] -> [M, C, N | rewrite_type_expr(T, atom, OwnTypes)];
+        _ -> At = place(N), [M, C, N, {group, token('(', At), [], token(')', At)} | rewrite_type_expr(T, group, OwnTypes)]
+    end;
 rewrite_type_expr([E | T], Prev, OwnTypes) ->
     NextPrev = is_space(E) ? Prev : element(1, E),
     [E | rewrite_type_expr(T, NextPrev, OwnTypes)].
@@ -10720,14 +10863,15 @@ facts_string(Text, File, _Options) ->
                 Behaviours = [B || {K, _, {group, _, Inner, _}, _} <- [attribute(F) || F <- Trees], K === behaviour orelse K === behavior, [{atom, _, B}] <- [skip(Inner)]],
                 Functions = collect_function_facts(Trees, Exports, SpecTexts),
                 {Contexts, ContextErrors} = context_facts(Trees),
-                Errors = Errors0 ++ SqlErrors ++ ContextErrors ++ [error_fact(F.line, F.column, "KYLIX-SPEC-MISSING", str(io_lib:format("function ~ts/~w missing -spec", [atom(F.name), F.arity])))
+                {Stores, StoreErrors} = store_facts(Trees),
+                Errors = Errors0 ++ SqlErrors ++ ContextErrors ++ StoreErrors ++ [error_fact(F.line, F.column, "KYLIX-SPEC-MISSING", str(io_lib:format("function ~ts/~w missing -spec", [atom(F.name), F.arity])))
                     || Lang === ks, F <- Functions, F.spec_status === missing],
                 Completeness = case Errors of [] -> complete; _ -> partial end,
                 {ok, #{module => ModName, file => FileStr, language => Lang,
                     exports => Exports, export_types => ExportTypes,
                     includes => Includes, attributes => Attrs,
                     routes => Routes, types => Types, functions => Functions,
-                    sqls => SqlFacts, policies => Policies, protected => Protected, behaviours => Behaviours, contexts => Contexts,
+                    sqls => SqlFacts, policies => Policies, protected => Protected, behaviours => Behaviours, contexts => Contexts, stores => Stores,
                     errors => Errors, completeness => Completeness}};
             {error, {{L, C}, M, Why}} ->
                 {ok, #{module => none, file => FileStr, language => Lang,
@@ -10837,6 +10981,16 @@ context_facts(Forms) ->
             || N := C <- maps:iterator(own_contexts(Forms), ordered)], []}
     catch throw:{?MODULE, {L, C}, Code, Why} -> {[], [error_fact(L, C, Code, str(Why))]}
     end.
+
+-spec store_facts([[element()]]) -> {[store_fact()], [error_fact()]}.
+store_facts(Forms) ->
+    Type = fun({M, N}) -> unicode_text(M in [self, basic] ? [atom(N), "()"] : [atom(M), ":", atom(N), "()"]) end,
+    try {[maps:merge(#{name => N, key => Type(C.key), value => Type(C.value)}, fact_pos(C.at)) || N := C <- maps:iterator(own_stores(Forms), ordered)], []}
+    catch throw:{?MODULE, {L, C}, Code, Why} -> {[], [error_fact(L, C, Code, str(Why))]}
+    end.
+
+-spec unicode_text(code()) -> binary().
+unicode_text(Text) -> unicode:characters_to_binary(Text).
 
 -spec policy_facts([element()]) -> [policy_fact()].
 policy_facts(Form) ->

@@ -18,7 +18,7 @@
 ]).
 -export_type([source_kind/0, filter_spec/0, project/0, request/0, page/0]).
 
--enum source_kind { modules, functions, types, references, calls, dependencies, routes, policies, security, contexts, sqls, tests, diagnostics }.
+-enum source_kind { modules, functions, types, references, calls, dependencies, routes, policies, security, contexts, stores, sqls, tests, diagnostics }.
 -type filter_val() :: binary() | integer() | atom() | boolean() | [atom() | binary()].
 -type row() :: #{atom() => filter_val()}.
 -type project() :: #{snapshot := kylix_semantic:project_snapshot(), source_kind() => kylix_query_provider:source_descriptor()}.
@@ -45,7 +45,7 @@ sources(Snapshot) ->
     maps:merge(#{snapshot => Snapshot}, #{Kind => source(Snapshot, Kind) || Kind <- kinds()}).
 
 -spec kinds() -> [source_kind()].
-kinds() -> [modules, functions, types, references, calls, dependencies, routes, policies, security, contexts, sqls, tests, diagnostics].
+kinds() -> [modules, functions, types, references, calls, dependencies, routes, policies, security, contexts, stores, sqls, tests, diagnostics].
 
 -spec source(kylix_semantic:project_snapshot(), source_kind()) -> kylix_query_provider:source_descriptor().
 source(Snapshot, Kind) ->
@@ -232,6 +232,7 @@ fields(dependencies) -> [from, to, kind, certainty];
 fields(routes) -> [module, path, method, handler, policy, resolution, file, line];
 fields(policies) -> [id, module, name, authenticated, principals, roles, permissions, authorizer, callback, resolution, routes, file, line];
 fields(security) -> [module, protected, routes, public, denied, without_policy, providers, implements, certainty, file];
+fields(stores) -> [id, module, name, key, value, file, line];
 fields(contexts) -> [id, module, name, type, resource, hook, file, line];
 fields(sqls) -> [module, name, kind, effect, result_mode, target_record, params, tables, file, line];
 fields(tests) -> [module, path, functions, calls, coverage];
@@ -309,6 +310,9 @@ extract_rows(Snap, security) ->
 extract_rows(Snap, contexts) ->
     [#{id => C.id, module => C.module, name => C.name, type => C.type, resource => C.resource, hook => C.hook,
        file => unicode:characters_to_binary(C.span.file), line => C.span.line} || C <- Snap.contexts];
+extract_rows(Snap, stores) ->
+    [#{id => C.id, module => C.module, name => C.name, key => C.key, value => C.value,
+       file => unicode:characters_to_binary(C.span.file), line => C.span.line} || C <- Snap.stores];
 extract_rows(Snap, sqls) ->
     [#{module => Q.module, name => Q.name, kind => Q.kind, effect => Q.effect, result_mode => Q.result_mode, target_record => Q.target_record,
        params => Q.params, tables => Q.tables, file => unicode:characters_to_binary(Q.span.file), line => Q.span.line} || Q <- kylix_semantic:sqls(Snap)];

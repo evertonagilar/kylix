@@ -27,20 +27,25 @@
     from_yaml/1, from_yaml/2,
     from_yaml_with_origins/1, from_yaml_with_origins/2,
     redact/2,
-    start/3, restart/2, remove/1, format_error/1
+    start/4, restart/3, remove/1, format_error/1
 ]).
 
 -export_type([origin/0, options/0, resource/0, keys/0]).
 
 %% What the compiler makes of each -configfile. keys: the ones of the file that have another name in the type, as idle-timeout.
--type keys :: none | {'list', keys} | #{string() => {string, keys}}.
+%% every: a map with any key, that is the same in both.
+-type keys :: none | {'list', keys} | {'every', keys} | #{string() => {string, keys}}.
 -type resource :: #{
     name := atom,
     file := charlist,
     keys := keys,
     convert := fun((dynamic()) -> dynamic()),
-    loaded := none | fun((dynamic()) -> ok)
+    loaded := none | fun((dynamic()) -> ok),
+    %% The section kv of the value
+    stores := none | fun((dynamic()) -> kylix_kv:config() | none)
 }.
+%% Each -kv of the application, and the module that declares it.
+-type stores :: [{module, atom}].
 
 -type origin ::
     'literal'
@@ -160,36 +165,50 @@ resolve_document(_, _, _) -> {error, {config_yaml, expected_root_mapping}}.
 
 %% --- The contexts of an application (#251, #252) ---
 
-%% Reads all of the files, then runs the hooks, in the order of the -configfile, and then publishes all of the values, once. If
-%% anything fails nothing is published, and the application does not start. The answer is Args without --envfile, that is of here.
+%% Reads all of the files, opens the stores of -kv (#253), then runs the hooks, in the order of the -configfile, and then publishes
+%% all of the values, once. If anything fails nothing is published nor stays open, and the application does not start. The answer is Args without --envfile, that is of here.
 %% Called by the main/1 that the compiler makes. A program that calls its own main/1 again stays as it is.
--spec start(module(), [resource()], [string() | charlist()]) -> [string() | charlist()].
-start(App, Resources, Args) ->
-    kylix_context:is_installed(App) orelse publish(App, Resources, Args),
+-spec start(module(), [resource()], stores(), [string() | charlist()]) -> [string() | charlist()].
+start(App, Resources, Stores, Args) ->
+    kylix_context:is_installed(App) orelse publish(App, Resources, Stores, Args),
     without_envfile(Args).
 
 %% For the start/2 of an application of OTP, that may stop and start again: the files are read each time.
--spec restart(module(), [resource()]) -> ok.
-restart(App, Resources) ->
+-spec restart(module(), [resource()], stores()) -> ok.
+restart(App, Resources, Stores) ->
     remove(App),
-    publish(App, Resources, []).
+    publish(App, Resources, Stores, []).
 
-%% What was published goes away: for the end of an application, and for tests.
+%% What was published goes away, and the stores are closed: for the end of an application, and for tests.
 -spec remove(module()) -> ok.
 remove(App) ->
+    ok = kylix_kv:close(App),
     ok = kylix_context:remove(App),
     ok.
 
--spec publish(module(), [resource()], [string() | charlist()]) -> ok.
-publish(App, Resources, Args) ->
+-spec publish(module(), [resource()], stores(), [string() | charlist()]) -> ok.
+publish(App, Resources, Stores, Args) ->
     Env = case kylix_env:snapshot(#{args => Args}) of
         {ok, Snapshot} -> Snapshot;
         {error, Why} -> failed("--envfile", Why)
     end,
     Values = [{R, read_resource(App, R, Env)} || R <- Resources],
-    [loaded(R, Value) || {R, Value} <- Values],
+    Stores === [] orelse opened(App, Stores, [{R, Config} || {#{stores := Of} = R, Value} <- Values, Of =/= none, Config <- [Of(Value)], Config =/= none]),
+    try [loaded(R, Value) || {R, Value} <- Values]
+    catch error:Why1:Stack ->
+        ok = kylix_kv:close(App),
+        erlang:raise(error, Why1, Stack)
+    end,
     ok = kylix_context:install(App, [{R.name, Value} || {R, Value} <- Values]),
     ok.
+
+-spec opened(module(), stores(), [{resource(), kylix_kv:config()}]) -> ok.
+opened(App, Stores, Found) ->
+    {Resource, Config} = case Found of [{#{file := File}, Of} | _] -> {unicode:characters_to_binary(File), Of}; [] -> {"-kv", none} end,
+    case kylix_kv:open(App, Stores, Config) of
+        ok -> ok;
+        {error, Why} -> failed(Resource, {store, Why})
+    end.
 
 -spec read_resource(module(), resource(), kylix_env:snapshot()) -> dynamic().
 read_resource(App, #{file := File, keys := Keys, convert := Convert}, Env) ->
@@ -254,6 +273,8 @@ decode_resource(_, Text) ->
 renamed(Value, none, _) -> {ok, Value};
 renamed(Values, {list, Keys}, Path) when is_list(Values) ->
     renamed_all([{integer_to_binary(I), V, V, Keys} || {I, V} <- lists:enumerate(Values)], Path, [], fun(L) -> [V || {_, V} <- L] end);
+renamed(Map, {every, Keys}, Path) when is_map(Map) ->
+    renamed_all([{K, K, V, Keys} || {K, V} <- maps:to_list(Map)], Path, [], fun(L) -> maps:from_list(L) end);
 renamed(Map, Keys, Path) when is_map(Map), is_map(Keys) ->
     Twice = [K || {K, {Name, _}} <- maps:to_list(Keys), K =/= Name, is_map_key(K, Map), is_map_key(Name, Map)],
     case Twice of
@@ -307,6 +328,7 @@ said({invalid, Path, #{type := Type}}) -> [path_text(Path), ": expected ", io_li
 said({missing_env_var, Path, Key}) -> [path_text(Path), ": the environment has no ", Key];
 said({config_not_found, App, File}) -> ["there is no ", io_lib:format("~tp", [File]), " in the resources of ", atom_to_list(App)];
 said({duplicate_key, Key}) -> [Key, ": it is there twice"];
+said({store, Why}) -> Why;
 said({hook, _, Why}) when is_binary(Why) -> Why;
 said({hook, Name, Why}) -> [atom_to_list(Name), ".loaded failed: ", atom_to_list(Why)];
 said(Reason) -> io_lib:format("~0tp", [Reason]).

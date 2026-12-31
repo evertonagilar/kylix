@@ -286,7 +286,7 @@ test-security: vm build/erl/.ready ## Kylix Security core contracts, DSL e provi
 	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_local_auth_test:run()."
 	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_oauth2_test:run()."
 	@cd build/test/security && KYLIX_TARGET=32MB timeout 100 ../../otp/bin/erl -pa . -noinput -eval "kylix_login_test:run()."
-	@cd build/test/security && $(OTHER) -noinput -eval 'code:add_patha("../other/security"), [{ok,_} = compile:file(F, [{outdir,"../other/security"}, {i,"../../../lib/include"}, nowarn_types]) || F <- ["../../erl/kylix_ks.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_template.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_run.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_filters.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_flow.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_native_deps.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_yaml.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_context.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_duration.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_env.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_config.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_cert.erl", "kylix_security.erl", "kylix_authenticator.erl", "kylix_authorizer.erl", "kylix_identity_manager.erl", "kylix_jwt.erl", "kylix_issuer.erl", "kylix_oauth2.erl", "kylix_password.erl", "kylix_db_port.erl", "kylix_db.erl", "kylix_db_migration.erl", "kylix_local_store.erl", "kylix_local_auth.erl", "kylix_auth.erl", "kylix_session.erl", "kylix_oidc.erl", "kylix_login.erl", "kylix_request.erl", "kylix_response.erl", "kylix_flash.erl", "kylix_security_test.erl", "kylix_security_dsl_test.erl", "kylix_local_auth_test.erl", "kylix_oauth2_test.erl", "kylix_login_test.erl"]], halt().'
+	@cd build/test/security && $(OTHER) -noinput -eval 'code:add_patha("../other/security"), [{ok,_} = compile:file(F, [{outdir,"../other/security"}, {i,"../../../lib/include"}, nowarn_types]) || F <- ["../../erl/kylix_ks.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_template.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_run.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_jinja_filters.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_flow.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_native_deps.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_yaml.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_context.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_duration.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_env.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_config.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_kv.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_kv_provider.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_kv_memory.erl", "../../otp/lib/kylix-$(VERSION)/src/kylix_cert.erl", "kylix_security.erl", "kylix_authenticator.erl", "kylix_authorizer.erl", "kylix_identity_manager.erl", "kylix_jwt.erl", "kylix_issuer.erl", "kylix_oauth2.erl", "kylix_password.erl", "kylix_db_port.erl", "kylix_db.erl", "kylix_db_migration.erl", "kylix_local_store.erl", "kylix_local_auth.erl", "kylix_auth.erl", "kylix_session.erl", "kylix_oidc.erl", "kylix_login.erl", "kylix_request.erl", "kylix_response.erl", "kylix_flash.erl", "kylix_security_test.erl", "kylix_security_dsl_test.erl", "kylix_local_auth_test.erl", "kylix_oauth2_test.erl", "kylix_login_test.erl"]], halt().'
 	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_security_test:run()."
 	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_security_dsl_test:run()."
 	@cd build/test/security && KYLIX_DB_HELPER="$(CURDIR)/build/otp/lib/kylix-$(VERSION)/priv/bin/kylix-db-helper" timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_local_auth_test:run()."
@@ -454,12 +454,12 @@ test-config: vm build/erl/.ready ## Kylix Config (#182): application.yaml, envfi
 	./build/otp/bin/kylix erl -o build/test test/kylix_config_test.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_config_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_config_test:run(), halt()."
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}, nowarn_types]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_yaml.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_context.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_duration.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_env.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_config.erl\", \"kylix_config_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}, nowarn_types]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_yaml.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_context.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_duration.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_env.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_config.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_kv.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_kv_provider.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_kv_memory.erl\", \"kylix_config_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_config_test:run(), halt()."
 
 # The contexts and -configfile. The modules of kylix_flash too: it says who asks.
-CONTEXT_MODULES = kylix_ks kylix_string kylix_grammar kylix_template kylix_jinja kylix_jinja_run kylix_jinja_filters kylix_stream kylix_flow kylix_query_provider kylix_yaml kylix_context kylix_duration kylix_env kylix_config kylix_request kylix_response kylix_security kylix_login kylix_native_deps kylix_db_port kylix_db kylix_flash
-.PHONY: test-context bench-context
+CONTEXT_MODULES = kylix_ks kylix_string kylix_grammar kylix_template kylix_jinja kylix_jinja_run kylix_jinja_filters kylix_stream kylix_flow kylix_query_provider kylix_yaml kylix_context kylix_duration kylix_env kylix_config kylix_kv kylix_kv_provider kylix_kv_memory kylix_request kylix_response kylix_security kylix_login kylix_native_deps kylix_db_port kylix_db kylix_flash
+.PHONY: test-context bench-context test-kv test-kv-redis
 test-context: vm build/erl/.ready ## Contextos e -configfile (#251, #252): leitura, inicialização, eventos, isolamento e principal
 	@mkdir -p build/test build/test/other
 	./build/otp/bin/kylix erl -o build/test test/kylix_context_test.ks
@@ -467,6 +467,21 @@ test-context: vm build/erl/.ready ## Contextos e -configfile (#251, #252): leitu
 	@cd build/test && KYLIX_TARGET=64MB timeout 100 ../otp/bin/erl -noinput -eval "kylix_context_test:run(), halt()."
 	@cd build/test && $(OTHER) -noinput -eval 'code:add_patha("other"), [{ok,_} = compile:file(F, [{outdir,"other"}, debug_info, {i,"../../lib/include"}, nowarn_types]) || F <- [$(foreach M,$(CONTEXT_MODULES),"../otp/lib/kylix-$(VERSION)/src/$(M).erl"$(comma)) "kylix_context_test.erl"]], halt().'
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_context_test:run(), halt()."
+
+# The stores of -kv. The helper of SQLite is not there on the official Erlang.
+KV_TEST = ./build/otp/bin/kylix erl -o build/test test/kylix_kv_test.ks && ./build/otp/bin/erlc -o build/test build/test/kylix_kv_test.erl
+test-kv: vm build/erl/.ready ## Stores de chave e valor, -kv (#253): o contrato com memória e SQLite, configuração, tipos e erros
+	@mkdir -p build/test
+	$(KV_TEST)
+	@cd build/test && KYLIX_TARGET=64MB timeout 200 ../otp/bin/erl -noinput -eval "kylix_kv_test:run(), halt()."
+	@mkdir -p build/test/other/kv
+	@cd build/test && $(OTHER) -noinput -eval 'code:add_patha("other/kv"), [{ok,_} = compile:file(F, [{outdir,"other/kv"}, debug_info, {i,"../../lib/include"}, nowarn_types]) || F <- [$(foreach M,$(CONTEXT_MODULES) kylix_redis kylix_kv_redis kylix_kv_sqlite,"../otp/lib/kylix-$(VERSION)/src/$(M).erl"$(comma)) "kylix_kv_test.erl"]], halt().'
+	@cd build/test/other/kv && timeout 100 $(OTHER) -noinput -eval "kylix_kv_test:official(), halt()."
+
+test-kv-redis: vm build/erl/.ready ## O mesmo contrato com um Redis real, em um contêiner (Docker)
+	@mkdir -p build/test
+	$(KV_TEST)
+	@cd build/test && KYLIX_TARGET=64MB timeout 200 ../otp/bin/erl -noinput -eval "kylix_kv_test:redis(), halt()."
 
 bench-context: vm ## Mede a leitura de um contexto, contra ETS e persistent_term
 	@mkdir -p build/test
@@ -780,7 +795,7 @@ JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto tes
 test-jit: vm ## As mesmas suítes, com código de máquina para tudo
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-spec test-security test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-native-deps test-db test-properties test-config test-context test-layout test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
+test: test-spec test-security test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-native-deps test-db test-properties test-config test-context test-kv test-layout test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
 
 clean: ## Apaga o que foi compilado
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
