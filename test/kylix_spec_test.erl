@@ -12,10 +12,15 @@ run(Root) ->
     {ok, [Cases]} = file:consult(filename:join(CasesDir, "cases.term")),
     ok = check_manifest(CasesDir, Cases),
     Results = [check_case(CasesDir, Case) || Case <- Cases],
-    Failed = [R || R <- Results, R =/= ok],
+    Failed = [R || {fail, R} <- Results],
+    Counts = count_modalities(Results),
     [io:format("FAIL ~tp~n", [R]) || R <- Failed],
-    io:format("spec: ~w EBNF productions, ~w/~w cases passed~n",
-              [Count, length(Cases) - length(Failed), length(Cases)]),
+    [io:format("NOT RUN (no kylix_mid) ~s [~s]~n", [Rel, Rule]) || {mid_not_run, Rel, Rule} <- Results],
+    io:format("spec: ~w EBNF productions, ~w/~w cases passed (run=~w, lower=~w, error=~w, mid_error=~w, mid_not_run=~w, legacy=~w)~n",
+              [Count, length(Cases) - length(Failed), length(Cases),
+               maps:get(run, Counts, 0), maps:get(lower, Counts, 0),
+               maps:get(error, Counts, 0), maps:get(mid_error, Counts, 0),
+               maps:get(mid_not_run, Counts, 0), maps:get(legacy, Counts, 0)]),
     halt(min(1, length(Failed))).
 
 grammar(Text) ->
@@ -118,43 +123,54 @@ check_manifest(Dir, Cases) ->
     Actual = lists:sort(Paths),
     ok.
 
+count_modalities(Results) ->
+    lists:foldl(fun
+        ({fail, _}, Acc) -> Acc;
+        ({mid_not_run, _, _}, Acc) -> Acc#{mid_not_run => maps:get(mid_not_run, Acc, 0) + 1};
+        ({ok, Mode}, Acc) -> Acc#{Mode => maps:get(Mode, Acc, 0) + 1}
+    end, #{}, Results).
+
 check_case(Dir, {Rel, Rule, Expected}) ->
     Path = filename:join(Dir, Rel),
     try
         case Expected of
             {legacy, Value} ->
-                Value = execute(Path);
+                Value = execute(Path),
+                {ok, legacy};
             _ ->
                 {ok, Source} = file:read_file(Path),
                 Result = kylix_ks:string(Source, Path),
-                verify(Result, Path, Expected)
-        end,
-        ok
-    catch Class:Reason -> {Rel, Rule, Expected, Class, Reason}
+                verify(Result, Path, Rel, Rule, Expected)
+        end
+    catch Class:Reason -> {fail, {Rel, Rule, Expected, Class, Reason}}
     end.
 
-verify({error, {Line, Col, Message}}, _, {error, Line, Fragment}) ->
+verify({error, {Line, Col, Message}}, _, _, _, {error, Line, Fragment}) ->
     true = Col >= 1,
-    true = string:find(Message, Fragment) =/= nomatch;
-verify({ok, Code}, _, lower) ->
+    true = string:find(Message, Fragment) =/= nomatch,
+    {ok, error};
+verify({ok, Code}, _, _, _, lower) ->
     true = is_binary(Code),
-    true = byte_size(Code) > 0;
-verify({ok, Code}, Path, {mid_error, Line}) ->
+    true = byte_size(Code) > 0,
+    {ok, lower};
+verify({ok, Code}, Path, Rel, Rule, {mid_error, Line}) ->
     Output = filename:join("spec-generated", filename:basename(Path, ".ks") ++ ".erl"),
     ok = filelib:ensure_dir(Output),
     ok = file:write_file(Output, Code),
     case code:which(kylix_mid) of
-        non_existing -> ok;
+        non_existing -> {mid_not_run, Rel, Rule};
         _ ->
             {error, _, [{_, Errors}]} = compile:file(Output, [binary, return_errors, return_warnings]),
-            true = lists:any(fun({{L, _}, kylix_mid, _}) -> L =:= Line; (_) -> false end, Errors)
+            true = lists:any(fun({{L, _}, kylix_mid, _}) -> L =:= Line; (_) -> false end, Errors),
+            {ok, mid_error}
     end;
-verify({ok, Code}, Path, {run, Value}) ->
+verify({ok, Code}, Path, _, _, {run, Value}) ->
     Output = filename:join("spec-generated", filename:basename(Path, ".ks") ++ ".erl"),
     ok = filelib:ensure_dir(Output),
     ok = file:write_file(Output, Code),
-    Value = execute(Output);
-verify(Result, _, Expected) ->
+    Value = execute(Output),
+    {ok, run};
+verify(Result, _, _, _, Expected) ->
     error({unexpected_conformance_result, Expected, Result}).
 
 execute(Path) ->

@@ -1,27 +1,27 @@
 # Inventário e compatibilidade
-Base bcd8d596779d17ac0060a9e97d9d353bfca92d98. A = evidência por leitura de código/docs/testes (não executados nesta edição); L = legado aceito; R = removido; P = proposta pendente; D = discrepância/limitação a confirmar. T (teste executado) só se registra depois de executar.
-| Família | Estado base | Evidência |
+Base `f8b0396` (pós #206, #207, #208, #209, #210, #211, #215) + #212. T = teste executado e aprovado; A = evidência por leitura de código/docs/testes; L = legado aceito; R = removido; P = proposta pendente; D = discrepância/limitação conhecida.
+| Família | Estado | Evidência |
 | --- | --- | --- |
-| Unicode strings, regex, multiline/interpolação | A | #153/#177, ks values/lines, test-string |
-| .ks strict specs, flag removida | A | #165 check_strict_contracts/reject_strict_types_flag |
-| Enum/type moderno | A | #180 expand_enum_form/normalize_short_toks/test-ks |
-| -type nome() legado | L | #180; não usar para ocultar erro moderno |
-| Refinements, checker de tipos | A/D | #165/#130, src/kylix_mid.ks, test-types/test-refine, limites |
-| Dot/índice, maps, patterns, records | A | #150/#152/#154/#172/#175/#176, test-ks |
-| Typed Properties | A | #185 docs/PROPERTIES, test-properties |
-| Defaults, named, short fun, defer, safecall, match else | A | #129/#173/#174, test-ks/test-named |
-| Precedência | A | infix_info/1, native_ast |
-| Query, provider, lazy, for/yield | A | #155/#178/#181, test-query-provider/test-stream |
-| Binary/proto/fixed size | A | #113/#179/#130, test-proto |
-| -grammar nomeada | A | #170, test-grammar |
-| grammar ... end. e grammar_file anônimo | L | docs/SINTAX_SUGAR |
-| -route tupla/lista inicial | A | #187, test-ks/test-flash |
-| inline route, -strict_types, ~"...", ~i"..." | R | compiler diagnostics/mistakes, test-spec |
-| -auth/-policy/-route map | P | #198–200, não incluir na norma vigente |
-| Semantic facts/diag/CLI/MCP | A | #189–193, test-semantic |
-| APIs efeitos/contratos/mailbox | A | #194–196, docs/SEMANTIC_ENGINE |
-| -effect/requires/ensures/-mailbox/pid(T) como sintaxe nova | P | docs/SEMANTIC_ENGINE princípio 4 |
-| Config/DB/YAML/HTTP | A (interfaces), capacidades variáveis | #182/#166/#181; não são gramática |
-| OTP forms/macros/processos | A/D | test-compat/test-otp/test-dist; ampliar corpus |
+| Unicode strings, regex, multiline/interpolação | T | #153/#177, `test-ks`, `test-spec` |
+| .ks strict specs, flag removida | T | #165/#209, `test-ks`, `test-types`, `test-spec` |
+| Enum/type moderno | T | #180/#207, `test-ks`, `test-spec` (incl. `mid_error` de enum inválido) |
+| -type nome() legado | L/T | #180, `test-spec`; não usar para ocultar erro moderno |
+| Refinements, checker de tipos | T/D | #165/#130/#209, `src/kylix_mid.ks`, `test-types` (70/70), `test-refine`, `test-spec` |
+| Dot/índice, maps, patterns, records | T | #150/#152/#154/#172/#175/#176, `test-ks`, `test-spec` |
+| Typed Properties | T | #185/#208, `docs/PROPERTIES.md`, `test-properties`, `test-spec` |
+| Defaults, named, short fun, defer, safecall, match else | T | #129/#173/#174, `test-ks`, `test-spec` |
+| Precedência | T | `infix_info/1`, `native_ast`, `test-spec` |
+| Query, provider, lazy, for/yield | T | #155/#178/#181/#210, `test-query-provider` (18/18), `test-stream` (19/19), `test-spec` |
+| Binary/proto/fixed size | T | #113/#179/#130/#215, `test-proto`, `test-compat` (21/21), `test-spec` |
+| -grammar nomeada | T | #170/#210, `test-grammar` (17/17), `test-spec` |
+| grammar ... end. e grammar_file anônimo | L | `docs/SINTAX_SUGAR.md` |
+| -route tupla/lista inicial | T | #187/#207/#210, `test-ks`, `test-flash` (24/24), `test-spec` |
+| inline route, -strict_types, ~"...", ~i"..." | R/T | `test-spec` (casos negativos rastreados) |
+| -auth/-policy/-route map | P | #198–200, ainda não incluído na norma vigente |
+| Semantic facts/diag/CLI/MCP | T | #189–193/#211, `test-semantic` (com `[NOT RUN]` explícito sem submódulos) |
+| APIs efeitos/contratos/mailbox | A | #194–196, `docs/SEMANTIC_ENGINE.md` |
+| -effect/requires/ensures/-mailbox/pid(T) como sintaxe nova | P | `docs/SEMANTIC_ENGINE.md` princípio 4 |
+| Config/DB/YAML/HTTP | T (interfaces), capacidades variáveis | #182/#166/#181; não são gramática |
+| OTP forms/macros/processos | T/D | `test-compat` (21/21), `bootstrap`, `test-spec` (`spec_macros_otp`, `spec_concurrency`) |
 ## Lacunas
-TIPOS.md descreve regime .erl/avisos; check_strict_contracts e type_errors em .ks são mais recentes. Alguns exemplos antigos sem specs/term() e uniões de átomos não são referência moderna. #165 e #180 tratam unificação; verificar nomes curtos, aliases e enum no checker. Não corrigir por suposição. Contextos de macros, termo/pattern, ternário, selectors e função/união requerem ampliação de corpus. A EBNF referencia formas OTP especiais explicitamente (lexical.md); não é transcrição completa de epp e de todos os releases OTP. Testar projetos reais e registrar SHA/resultados. Até isso, edição candidata. Propostas futuras só viram norma após implementação e aceite.
+TIPOS.md descreve regime .erl/avisos; `check_strict_contracts` e `type_errors` em `.ks` são a norma vigente. No Erlang/OTP oficial (`OTHER`), casos `mid_error` reportam `NOT RUN` para a etapa semântica do `kylix_mid`. A EBNF referencia formas OTP especiais explicitamente (`lexical.md`); não é transcrição completa de `epp` e de todos os releases OTP. Propostas futuras (#198–200, #194–196) só passam a norma após implementação, testes de conformidade e aceite.
