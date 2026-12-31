@@ -324,7 +324,7 @@ test_cli(Proj) ->
     true = binary:match(HImp, "[transitivo d=2] s_api:create/1") =/= nomatch,
     {0, HExp} = kylix_semantic_cli:run(["explain", "s_api:create/1", Proj]),
     true = binary:match(HExp, "spec_status:") =/= nomatch,
-    {0, HChk} = kylix_semantic_cli:run(["check", Proj]),
+    {3, HChk} = kylix_semantic_cli:run(["check", Proj]),
     true = binary:match(HChk, "check: errors") =/= nomatch,
     %% Impact JSON verification
     {0, OutImpact} = kylix_semantic_cli:run(["impact", "s_util:trim/1", Proj, "--format=json"]),
@@ -338,7 +338,7 @@ test_cli(Proj) ->
     %% Explain & Check JSON
     {0, OutExp} = kylix_semantic_cli:run(["explain", "s_api:create/1", Proj, "--format=json"]),
     true = is_list(maps:get(<<"evidence">>, json:decode(OutExp))),
-    {0, OutChk} = kylix_semantic_cli:run(["check", Proj, "--format=json"]),
+    {3, OutChk} = kylix_semantic_cli:run(["check", Proj, "--format=json"]),
     ChkMap = json:decode(OutChk),
     true = maps:get(<<"status">>, ChkMap) === <<"errors">>,
     true = maps:get(<<"diagnostic_count">>, ChkMap) >= 1,
@@ -459,6 +459,9 @@ test_command(Proj) ->
             Run = fun(Command) -> unicode:characters_to_binary(os:cmd(unicode:characters_to_list(~f"cd {{unicode:characters_to_binary(Proj)}} && {{Command}}"))) end,
             #{"diagnostics" := [#{"file" := "s_util.ks", "code" := "KYLIX-SPEC-MISSING"}]} = json:decode(Run(~f"{{Kylix}} semantic check --format=json")),
             #{"diagnostic_count" := 1} = json:decode(Run(~f"{{Kylix}} semantic check ../app --format=json")),
+            [Found, "3"] = string:split(string:trim(Run(~f"{{Kylix}} semantic check --format=json 2> /dev/null; echo \" $?\"")), " ", trailing),
+            #{"status" := "errors", "error_count" := 1} = json:decode(string:trim(Found)),
+            {_, _} = binary:match(Run(~f"{{Kylix}} semantic explain s_api:create/1"), "Explicação de s_api:create/1"),
             Request = ~s"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"semantic_inspect\",\"arguments\":{\"symbol\":\"s_api:create/1\"}}}",
             #{"id" := 7, "result" := #{"structuredContent" := #{"file" := "s_api.ks"}}} = json:decode(Run(~f"echo '{{Request}}' | {{Kylix}} semantic mcp")),
             ok

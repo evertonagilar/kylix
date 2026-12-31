@@ -64,7 +64,8 @@ usage() ->
 main() ->
     case (try command([unicode:characters_to_binary(A) || A <- init:get_plain_arguments()]) catch throw:Why -> {error, Why} end) of
         {semantic, Code, Out} ->
-            Out === <<>> orelse io:put_chars(Code === 0 ? standard_io : standard_error, Out),
+            %% 3: the check was made and found errors, which are its answer.
+            Out === <<>> orelse io:put_chars(Code === 0 orelse Code === 3 ? standard_io : standard_error, Out),
             halt(Code);
         {made, Files} -> [io:format("~ts~n", [F]) || F <- Files], halt(0);
         {ok, #{file := File, size := Size, apps := Apps, unknown := Unknown}} ->

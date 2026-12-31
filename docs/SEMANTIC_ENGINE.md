@@ -118,9 +118,10 @@ Antes de alterar código em um projeto Kylix:
 
 | Código | Significado |
 |---|---|
-| `0` | Comando executado com sucesso (inclusive `check` — inspecione `status` e `diagnostics` no JSON) |
+| `0` | Comando executado com sucesso; no `check`, nenhum erro (pode haver avisos em `diagnostics`) |
 | `1` | Erro de projeto inválido, símbolo malformado ou símbolo não encontrado |
 | `2` | Uso/argumentos inválidos |
+| `3` | O `check` foi feito e encontrou erros. O resultado sai no stdout, como no `0` |
 
 ## Testes
 

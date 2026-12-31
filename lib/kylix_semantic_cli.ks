@@ -89,6 +89,8 @@ value("false") -> false;
 value(Text) -> try binary_to_integer(Text) catch error:badarg -> Text end.
 
 -spec render(cli_result(), cli_format()) -> {non_neg_integer(), binary()}.
+%% A check that found errors is a failure, for a script or a CI; the warnings are not.
+render({ok, #{"status" := "errors"} = Data}, Fmt) -> {3, format_output(Data, Fmt)};
 render({ok, Data}, Fmt) -> {0, format_output(Data, Fmt)};
 render({error, Err}, Fmt) -> {1, format_output(Err, Fmt)}.
 
@@ -501,7 +503,7 @@ format_output(#{<<"evidence">> := Ev} = Map, human) ->
     ELines = [[<<"  - ">>, maps:get(<<"fact">>, E), <<": ">>,
                format_ev_val(maps:get(<<"value">>, E)),
                <<" [">>, maps:get(<<"certainty">>, E), <<"]\n">>] || E <- Ev],
-    iolist_to_binary([<<"Explicação de ">>, Sym, <<"\n">>, ELines]);
+    iolist_to_binary(["Explicação de ", Sym, "\n", ELines]);
 format_output(#{<<"status">> := Status, <<"diagnostic_count">> := DC} = Map, human) ->
     iolist_to_binary([
         <<"check: ">>, Status,
