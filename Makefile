@@ -416,12 +416,18 @@ test-reconcile: vm ## kylix_reconcile
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_reconcile_test:run()."
 
 # Streams, on Kylix and on the official Erlang.
-.PHONY: test-stream test-json test-query-provider test-native-deps test-db test-sqlite test-properties test-config test-layout
+.PHONY: test-stream test-json test-query-provider test-native-deps test-db test-sqlite test-sql test-properties test-config test-layout
 test-sqlite: vm build/erl/.ready ## SQLite real via SQLx helper (#166): :memory:, arquivo, tx, cursor e executável
 	@mkdir -p build/test
 	./build/otp/bin/kylix erl -o build/test test/kylix_sqlite_real_test.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_sqlite_real_test.erl
 	@cd build/test && timeout 180 ../otp/bin/erl -noinput -eval "kylix_sqlite_real_test:run(), halt()."
+
+test-sql: vm build/erl/.ready ## Kylix SQL (-sql) e tipos derivados contra SQLite real (#236)
+	@mkdir -p build/test build/test/other
+	./build/otp/bin/kylix erl -o build/test test/kylix_sql_test.ks
+	./build/otp/bin/erlc -o build/test build/test/kylix_sql_test.erl
+	@cd build/test && timeout 180 ../otp/bin/erl -noinput -eval "kylix_sql_test:run()."
 
 test-layout: vm build/erl/.ready ## Standard Project Layout (#183) + kylix new (#184) + Config executável (#182)
 	@mkdir -p build/test

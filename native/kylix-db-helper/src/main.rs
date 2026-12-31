@@ -6,7 +6,7 @@ use futures_util::stream::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
-use sqlx::{Column, Connection, Executor, Row, TypeInfo, ValueRef};
+use sqlx::{Column, Connection, Either, Executor, Row, TypeInfo, ValueRef};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Deserialize)]
@@ -31,6 +31,13 @@ fn default_batch_size() -> usize {
 }
 
 #[derive(Serialize)]
+struct ColumnMeta {
+    name: String,
+    decl_type: String,
+    nullable: Option<bool>,
+}
+
+#[derive(Serialize)]
 struct Response {
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,6 +53,12 @@ struct Response {
     #[serde(skip_serializing_if = "Option::is_none")]
     last_insert_rowid: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    columns: Option<Vec<ColumnMeta>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    param_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema_version: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
@@ -59,6 +72,9 @@ impl Response {
             eof: None,
             rows_affected: None,
             last_insert_rowid: None,
+            columns: None,
+            param_count: None,
+            schema_version: None,
             error: None,
         }
     }
@@ -72,6 +88,9 @@ impl Response {
             eof: None,
             rows_affected: None,
             last_insert_rowid: None,
+            columns: None,
+            param_count: None,
+            schema_version: None,
             error: Some(msg.into()),
         }
     }
@@ -386,6 +405,51 @@ async fn handle(state: &mut State, req: Request) -> Response {
             let mut r = Response::ok_empty();
             r.rows = Some(batch);
             r.eof = Some(reached_eof);
+            r
+        }
+        "prepare" => {
+            let Some(conn) = state.conns.get_mut(&req.conn_id) else {
+                return Response::err(format!("unknown conn_id {}", req.conn_id));
+            };
+            let schema_ver = sqlx::query_scalar::<_, i64>("PRAGMA schema_version")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap_or(0);
+            match conn.describe(&req.sql).await {
+                Ok(desc) => {
+                    let cols: Vec<ColumnMeta> = desc
+                        .columns()
+                        .iter()
+                        .map(|c| ColumnMeta {
+                            name: c.name().to_string(),
+                            decl_type: c.type_info().name().to_string(),
+                            nullable: desc.nullable(c.ordinal()),
+                        })
+                        .collect();
+                    let pcount = match desc.parameters() {
+                        Some(Either::Left(ts)) => ts.len(),
+                        Some(Either::Right(n)) => n,
+                        None => 0,
+                    };
+                    let mut r = Response::ok_empty();
+                    r.columns = Some(cols);
+                    r.param_count = Some(pcount);
+                    r.schema_version = Some(schema_ver);
+                    r
+                }
+                Err(e) => Response::err(format!("prepare failed: {e}")),
+            }
+        }
+        "schema_version" => {
+            let Some(conn) = state.conns.get_mut(&req.conn_id) else {
+                return Response::err(format!("unknown conn_id {}", req.conn_id));
+            };
+            let schema_ver = sqlx::query_scalar::<_, i64>("PRAGMA schema_version")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap_or(0);
+            let mut r = Response::ok_empty();
+            r.schema_version = Some(schema_ver);
             r
         }
         "close_cursor" => {
