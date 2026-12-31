@@ -9,11 +9,11 @@
 
 -spec run() -> no_return().
 run() ->
-    Seed = case os:getenv("REFINE_SEED") of
+    Seed = case os:getenv(~s"REFINE_SEED") of
         false -> ?DEFAULT_SEED;
-        "" -> ?DEFAULT_SEED;
+        ~s"" -> ?DEFAULT_SEED;
         Str ->
-            [A, B, C] = [list_to_integer(X) || X <- string:lexemes(Str, ", ")],
+            [A, B, C] = [list_to_integer(X) || X <- string:lexemes(Str, ~s", ")],
             {A, B, C}
     end,
     run(Seed).
@@ -416,7 +416,7 @@ pred_guard_ok(_) -> true.
 
 -spec fmt_type(atom() | tuple()) -> iodata().
 fmt_type({named, Name}) -> [atom_to_list(Name), "()"];
-fmt_type(any) -> "any()";
+fmt_type(any) -> "fuzz_val()";
 fmt_type(integer) -> "integer()";
 fmt_type(neg_integer) -> "neg_integer()";
 fmt_type(non_neg_integer) -> "non_neg_integer()";
@@ -439,7 +439,7 @@ fmt_type({tuple, Ts}) -> ["{", lists:join(", ", [fmt_type(T) || T <- Ts]), "}"];
 fmt_type({map, Req, Opt, Open}) ->
     Ps = [[atom_to_list(K), " := ", fmt_type(T)] || {K, T} <- Req]
       ++ [[atom_to_list(K), " => ", fmt_type(T)] || {K, T} <- Opt]
-      ++ (case Open of true -> ["any() => any()"]; false -> [] end),
+      ++ (case Open of true -> ["fuzz_val() => fuzz_val()"]; false -> [] end),
     ["#{", lists:join(", ", Ps), "}"];
 fmt_type({record, Name, Fs}) ->
     Ps = [[atom_to_list(F), " :: ", fmt_type(T)] || {F, T} <- Fs],
@@ -534,10 +534,10 @@ build_module(Types) ->
         {I, OrigT} = lists:keyfind(I, 1, OrigIndexed),
         TName = io_lib:format("t~p", [I]),
         [io_lib:format("-type ~s() :: ~s.~n", [TName, fmt_type(T)]),
-         io_lib:format("is_~p(V) -> V is ~s().~n", [I, TName]),
-         io_lib:format("not_~p(V) -> V is not ~s().~n", [I, TName]),
+         io_lib:format("-spec is_~p(fuzz_val()) -> boolean().~nis_~p(V) -> V is ~s().~n", [I, I, TName]),
+         io_lib:format("-spec not_~p(fuzz_val()) -> boolean().~nnot_~p(V) -> V is not ~s().~n", [I, I, TName]),
          case guard_ok(OrigT) of
-             true -> io_lib:format("g_~p(V) when V is ~s() -> true;~ng_~p(_) -> false.~n", [I, TName, I]);
+             true -> io_lib:format("-spec g_~p(fuzz_val()) -> boolean().~ng_~p(V) when V is ~s() -> true;~ng_~p(_) -> false.~n", [I, I, TName, I]);
              false -> ""
          end,
          case has_where(OrigT) of
@@ -548,6 +548,7 @@ build_module(Types) ->
     Source = iolist_to_binary([
         "-module(kylix_refine_fuzz_gen).\n",
         "-export([", lists:join(", ", Exports), "]).\n",
+        "-type fuzz_val() :: integer() | float() | atom() | binary() | bitstring() | list() | tuple() | map().\n",
         "-record(r1, {a = 0, b = ok}).\n",
         "-record(r2, {x = 1, y = 2, z = <<>>}).\n",
         HelperDecls,
@@ -557,7 +558,7 @@ build_module(Types) ->
         {ok, Erl} ->
             {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Erl)),
             Forms = [begin {ok, F} = erl_parse:parse_form(Ts), F end || Ts <- split(Tokens, [])],
-            case compile:forms(Forms, [nowarn_unused_vars, nowarn_unused_function, nowarn_shadow_vars]) of
+            case compile:forms(Forms, [nowarn_unused_vars, nowarn_unused_function, nowarn_shadow_vars, nowarn_types]) of
                 {ok, Mod, Beam} ->
                     {module, Mod} = code:load_binary(Mod, ~s"", Beam),
                     {Mod, Source};

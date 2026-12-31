@@ -403,7 +403,17 @@ mod memory {
 
         pub fn limit() -> usize { unsafe { locked(|p| p.target) } }
 
+        static LOCK_OWNER: AtomicUsize = AtomicUsize::new(0);
+
         unsafe fn locked<R>(f: impl FnOnce(&mut Pager) -> R) -> R {
+            extern "C" {
+                fn pthread_self() -> usize;
+                fn _exit(status: c_int) -> !;
+            }
+            let me = pthread_self();
+            // Async-signal-safe reentrancy guard: a nested fault on the same thread while holding LOCK
+            // would spin forever; abort immediately instead of deadlocking.
+            if LOCK_OWNER.load(Acquire) == me { _exit(134); }
             let mark = 0u8;
             let here = &raw const mark as usize;
             // In the handler of a fault, the stack is another one.
@@ -413,13 +423,19 @@ mod memory {
                 let pages = (here - if ours { NEEDS } else { 0 }) / PAGE..=here / PAGE;
                 if ours { for page in pages.clone() { touch((page * PAGE) as *mut u8); } }
                 while LOCK.swap(true, Acquire) { std::hint::spin_loop(); }
+                LOCK_OWNER.store(me, Release);
                 let p = &mut *PAGER.0.get();
                 if ours {
                     p.sp = here;
                     // Another thread may have taken one of them away.
-                    if !pages.clone().all(|page| p.ready(page - p.base / PAGE)) { LOCK.store(false, Release); continue; }
+                    if !pages.clone().all(|page| p.ready(page - p.base / PAGE)) {
+                        LOCK_OWNER.store(0, Release);
+                        LOCK.store(false, Release);
+                        continue;
+                    }
                 }
                 let r = f(p);
+                LOCK_OWNER.store(0, Release);
                 LOCK.store(false, Release);
                 return r;
             }
