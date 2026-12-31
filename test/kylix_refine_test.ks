@@ -386,15 +386,15 @@ mistakes() ->
         {"f(V) -> V as nothing().", 2, "there is no type nothing/0"},
         {"-type a(T) :: {T, a({T})} | none.\nf(V) -> V is a(1).", 1, "never ends"}]]
     ++ [{Text, ok, Told(Text)} || Text <- [
-        "-type where() :: a.\n-type b() :: where() | {where}.\nwhere() -> where.",
+        "-type where() :: a.\n-type b() :: where() | {where}.\n-spec where() -> where().\nwhere() -> where.",
         "-type a() :: integer() where Value > 1.\n-spec f(no_such_module:t(), a()) -> ok.\nf(_, _) -> ok.",
-        "-spec f(?X) -> ok.\nf(_) -> ok.", "f(is, X) -> X =:= is.", "f(as, X) -> {as, [as], X =:= as}."]].
+        "-spec f(?X) -> ok.\nf(_) -> ok.", "-spec f(atom(), atom()) -> boolean().\nf(is, X) -> X =:= is.", "-spec f(atom(), atom()) -> {atom(), [atom()], boolean()}.\nf(as, X) -> {as, [as], X =:= as}."]].
 
 %% -checks(full), for the tests of a program, and -checks(off). The one of the module comes before the option.
 -spec results() -> [{tuple() | charlist(), list() | {error, tuple()}, list() | {error, tuple()}}].
 results() ->
     Of = fun(Attribute, Options) ->
-        Text = unicode:characters_to_list(["-module(kylix_refine_made).\n-export([f/1, g/1]).\n", Attribute, "\n-type small() :: integer() where Value < 10.\n-spec f(integer()) -> {ok, small()}.\nf(X) -> {ok, X}.\n-spec g(small()) -> term().\ng(X) -> {X, X is small()}.\n"]),
+        Text = unicode:characters_to_list(["-module(kylix_refine_made).\n-export([f/1, g/1]).\n", Attribute, "\n-type small() :: integer() where Value < 10.\n-spec f(integer()) -> {ok, small()}.\nf(X) -> {ok, X}.\n-spec g(small()) -> {small(), boolean()}.\ng(X) -> {X, X is small()}.\n"]),
         {ok, Erl} = kylix_ks:string(Text, "kylix_refine_made.ks", Options),
         {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Erl)),
         {ok, M, Beam} = compile:forms([begin {ok, F} = erl_parse:parse_form(Ts), F end || Ts <- split(Tokens, [])], []),
