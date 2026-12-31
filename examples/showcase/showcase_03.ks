@@ -1,16 +1,28 @@
 -module(showcase_03).
--export([main/1, votar/1]).
+-auth(#{default => deny}).
+-policy({administrar, #{principals => [user], permissions => ["votes:admin"]}}).
+-route(#{path => "/healthz", methods => [get], handler => health, policy => public}).
+-route(#{path => "/voto", methods => [post], handler => votar, policy => public}).
+-route(#{path => "/admin", methods => [get], handler => admin, policy => administrar}).
 
-main(_) ->
-    {ok, 8090} = kylix_flash:run(?MODULE,
-        #{ip => {127,0,0,1}, port => 8090}),
-    timer:sleep(infinity).
+-export([main/1, health/1, votar/1, admin/1]).
 
--type voto() :: #{
-    opcao := gatos | cachorros,
-    peso => 1..10}.
+-enum opcao { gatos, cachorros }.
+-type voto :: #{opcao := opcao, peso => 1..10}.
 
-votar(Req) post "/voto" ->
+-spec health(request()) -> response().
+health(_) -> "ok".
+
+-spec votar(request()) -> response().
+votar(Req) ->
     Voto = Req.json(voto()),
-    {201, #{opcao => Voto.opcao,
-            peso => Voto?.peso ?? 1}}.
+    {201, #{opcao => Voto.opcao, peso => Voto?.peso ?? 1}}.
+
+-spec admin(request()) -> response().
+admin(_) -> "administracao".
+
+%% Local: no authenticator is configured, so /admin must remain inaccessible.
+-spec main([charlist()]) -> ok.
+main(_) ->
+    {ok, 8090} = kylix_flash:run(?MODULE, #{ip => {127,0,0,1}, port => 8090}),
+    timer:sleep(infinity).

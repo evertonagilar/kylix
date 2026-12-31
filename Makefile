@@ -655,6 +655,35 @@ test-kutils: vm ## O projeto kutils
 	$(MAKE) -C test/projects/kutils test
 	$(MAKE) -C test/projects/kutils test BUILD=build/other ERL_BIN=$(dir $(OTHER))
 
+# Showcase: real standalone applications. Build serially (kylix build shares its dependency cache).
+SHOWCASE_SOURCES := $(wildcard examples/showcase/showcase_*.ks)
+SHOWCASE_BINS := $(patsubst examples/showcase/%.ks,build/showcase/%,$(SHOWCASE_SOURCES))
+.PHONY: showcase test-showcase
+showcase: $(SHOWCASE_BINS) ## Compila os 25 exemplos como executáveis independentes
+build/showcase/%: examples/showcase/%.ks vm build/deps/.web
+	@mkdir -p build/showcase
+	ERL_LIBS=$(KYLIX_ROOT)/build/deps ./build/otp/bin/kylix build -o $@ $<
+
+test-showcase: showcase ## Executa os exemplos não interativos; veja docs/EXEMPLOS.md (use -j1)
+	timeout 30 ./build/showcase/showcase_01
+	timeout 30 ./build/showcase/showcase_02
+	timeout 30 ./build/showcase/showcase_04
+	timeout 30 ./build/showcase/showcase_05
+	timeout 30 ./build/showcase/showcase_06
+	timeout 30 ./build/showcase/showcase_07
+	timeout 30 ./build/showcase/showcase_08
+	timeout 30 ./build/showcase/showcase_09
+	timeout 30 ./build/showcase/showcase_10
+	timeout 30 ./build/showcase/showcase_11
+	timeout 30 ./build/showcase/showcase_12
+	timeout 30 ./build/showcase/showcase_14
+	timeout 30 ./build/showcase/showcase_16
+	timeout 30 ./build/showcase/showcase_17
+	timeout 30 ./build/showcase/showcase_18
+	timeout 30 ./build/showcase/showcase_19
+	timeout 30 ./build/showcase/showcase_23
+	timeout 30 ./build/showcase/showcase_24
+
 # Each project is built in a copy, and its README.md has to be true: the links, the targets of make, the options and the examples.
 # make test-projects PROJECT="kaptain klink"
 .PHONY: test-projects

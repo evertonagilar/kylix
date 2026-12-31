@@ -1,13 +1,17 @@
 -module(showcase_06).
 -export([main/1]).
 
+-spec main([charlist()]) -> ok.
 main(_) ->
-    io:format("~p~n", [run()]).
-
-run() ->
     Desired = #{"api", "web", "worker"},
     Actual  = #{"api", "web", "debug"},
 
-    #{missing => (Desired except Actual),
-      unexpected => (Actual except Desired),
-      present => (Desired intersect Actual)}.
+    Missing = Desired except Actual,
+    Unexpected = Actual except Desired,
+    Present = Desired intersect Actual,
+
+    #{"worker" := []} = Missing,
+    #{"debug" := []} = Unexpected,
+    #{"api" := [], "web" := []} = Present,
+    io:format("~p~n", [#{missing => Missing, unexpected => Unexpected,
+                        present => Present}]).
