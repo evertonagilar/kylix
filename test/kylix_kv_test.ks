@@ -23,11 +23,14 @@ run() ->
     _ = file:del_dir_r(~s"kv"),
     ok = filelib:ensure_path(~s"kv"),
     report("kv", contract("memory", #{provider => "memory"})
+        ++ contract("distributed", #{provider => "distributed"})
         ++ contract("sqlite", #{provider => "sqlite", url => "sqlite://./kv/contract.db"})
         ++ contract("sqlite in memory", #{provider => "sqlite", url => "sqlite::memory:"})
         ++ [
-            {"memory: its limit", fun memory_limit/0},
-            {"memory: watching", fun memory_watch/0},
+            {"memory: its limit", fun() -> its_limit("memory") end},
+            {"memory: watching", fun() -> watching("memory") end},
+            {"distributed: its limit", fun() -> its_limit("distributed") end},
+            {"distributed: watching", fun() -> watching("distributed") end},
             {"memory: without its process", fun memory_lost/0},
             {"sqlite: after it closes", fun sqlite_durable/0},
             {"sqlite: two programs", fun sqlite_shared/0},
@@ -42,9 +45,11 @@ run() ->
 
 -spec official() -> ok.
 official() ->
-    report("kv, official", contract("memory", #{provider => "memory"}) ++ [
-        {"memory: its limit", fun memory_limit/0},
-        {"memory: watching", fun memory_watch/0},
+    report("kv, official", contract("memory", #{provider => "memory"}) ++ contract("distributed", #{provider => "distributed"}) ++ [
+        {"memory: its limit", fun() -> its_limit("memory") end},
+        {"memory: watching", fun() -> watching("memory") end},
+        {"distributed: its limit", fun() -> its_limit("distributed") end},
+        {"distributed: watching", fun() -> watching("distributed") end},
         {"memory: without its process", fun memory_lost/0},
         {"redis: nobody answers", fun redis_absent/0},
         {"redis: no answer to the commit", fun redis_ambiguous/0},
@@ -289,9 +294,9 @@ reason(F) -> try F() of _ -> none catch error:Why -> Why end.
 
 %% ---- Of one provider
 
--spec memory_limit() -> ok.
-memory_limit() ->
-    ok = opened(#{provider => "memory", max_entries => 3}),
+-spec its_limit(string()) -> ok.
+its_limit(Provider) ->
+    ok = opened(#{provider => Provider, max_entries => 3}),
     [ok = kylix_kv:put(hits, <<K>>, 1, #{ttl => 1}) || K <- "abc".to_charlist()],
     {error, full} = kylix_kv:put(hits, "d", 1),
     ok = kylix_kv:put(hits, "a", 2),
@@ -299,9 +304,9 @@ memory_limit() ->
     ok = kylix_kv:put(hits, "d", 1),
     ok.
 
--spec memory_watch() -> ok.
-memory_watch() ->
-    ok = opened(#{provider => "memory"}),
+-spec watching(string()) -> ok.
+watching(Provider) ->
+    ok = opened(#{provider => Provider}),
     {ok, W} = kylix_kv:watch(hits),
     ok = kylix_kv:put(hits, "a", 1),
     ok = kylix_kv:delete(hits, "a"),

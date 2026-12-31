@@ -11,7 +11,7 @@
 %% The names, the dates and the signatures are still verified by ssl: only the root is another. The server has to send the
 %% authority too, after its own certificate. The keys are of the curve P-256.
 -module(kylix_cert).
--export([authority/1, server/2, to_pem/1, from_pem/2, fingerprint/1, pinned/1]).
+-export([authority/1, authority/2, server/2, peer/2, to_pem/1, from_pem/2, fingerprint/1, pinned/1]).
 -export_type([pair/0, fingerprint/0]).
 
 -include_lib("public_key/include/public_key.hrl").
@@ -23,8 +23,22 @@
 -type fingerprint() :: binary().    % SHA-256 of the certificate, in base64 for addresses
 
 -spec authority(Name :: binary()) -> pair().
-authority(Name) ->
-    Key = new_key(), Called = {rdnSequence, [[#'AttributeTypeAndValue'{type = ?'id-at-commonName', value = {utf8String, Name}}]]},
+authority(Name) -> authority_of(new_key(), Name).
+
+%% The same authority wherever there is the same secret, that has to be a random one: nobody gives a certificate to anybody. The secret
+%% of a group and what it is for make another authority for each group.
+-spec authority(Name :: binary(), Secret :: binary()) -> pair().
+authority(Name, Secret) ->
+    %% The order of P-256 (SEC 2). 512 bits make every key as probable as the others.
+    Order = 16#FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551,
+    <<Number:512>> = crypto:mac(hmac, sha512, Secret, <<"kylix_cert authority", 0, Name/binary>>),
+    {Public, Private} = crypto:generate_key(ecdh, secp256r1, <<(Number rem (Order - 1) + 1):256>>),
+    Key = #'ECPrivateKey'{version = 1, privateKey = Private, parameters = {namedCurve, ?secp256r1}, publicKey = Public},
+    authority_of(Key, <<Name/binary, " ", (binary:encode_hex(binary:part(crypto:hash(sha256, Public), 0, 8)))/binary>>).
+
+-spec authority_of(#'ECPrivateKey'{}, binary()) -> pair().
+authority_of(Key, Name) ->
+    Called = {rdnSequence, [[#'AttributeTypeAndValue'{type = ?'id-at-commonName', value = {utf8String, Name}}]]},
     sign(Key, Called, Called, Key, [
         extension(?'id-ce-basicConstraints', true, #'BasicConstraints'{cA = true}),
         extension(?'id-ce-keyUsage', true, [keyCertSign, cRLSign])
@@ -32,12 +46,19 @@ authority(Name) ->
 
 %% Names: the names and the IP addresses by which the server is called.
 -spec server(Names :: [binary(), ...], Authority :: pair()) -> pair().
-server([_ | _] = Names, #{cert := Ca, key := CaKey}) ->
+server(Names, Authority) -> issued(Names, [?'id-kp-serverAuth'], Authority).
+
+%% For who connects to the others and gets connections of them.
+-spec peer(Names :: [binary(), ...], Authority :: pair()) -> pair().
+peer(Names, Authority) -> issued(Names, [?'id-kp-serverAuth', ?'id-kp-clientAuth'], Authority).
+
+-spec issued([binary(), ...], [tuple()], pair()) -> pair().
+issued([_ | _] = Names, Uses, #{cert := Ca, key := CaKey}) ->
     #'OTPCertificate'{tbsCertificate = #'OTPTBSCertificate'{subject = Issuer}} = public_key:pkix_decode_cert(Ca, otp),
     %% The names are only in subjectAltName, that has no limit of size.
     sign(new_key(), {rdnSequence, []}, Issuer, CaKey, [
         extension(?'id-ce-keyUsage', true, [digitalSignature]),
-        extension(?'id-ce-extKeyUsage', false, [?'id-kp-serverAuth']),
+        extension(?'id-ce-extKeyUsage', false, Uses),
         extension(?'id-ce-subjectAltName', true, [alternative(N) || N <- Names])
     ]).
 

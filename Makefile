@@ -459,6 +459,8 @@ test-config: vm build/erl/.ready ## Kylix Config (#182): application.yaml, envfi
 
 # The contexts and -configfile. The modules of kylix_flash too: it says who asks.
 CONTEXT_MODULES = kylix_ks kylix_string kylix_grammar kylix_template kylix_jinja kylix_jinja_run kylix_jinja_filters kylix_stream kylix_flow kylix_query_provider kylix_yaml kylix_context kylix_duration kylix_env kylix_config kylix_kv kylix_kv_provider kylix_kv_memory kylix_request kylix_response kylix_security kylix_login kylix_native_deps kylix_db_port kylix_db kylix_flash
+# The provider distributed and its group
+CLUSTER_MODULES = kylix_cert kylix_consensus kylix_cluster_link kylix_cluster_data kylix_cluster_kubernetes kylix_cluster_join kylix_cluster kylix_kv_distributed
 .PHONY: test-context bench-context test-kv test-kv-redis
 test-context: vm build/erl/.ready ## Contextos e -configfile (#251, #252): leitura, inicialização, eventos, isolamento e principal
 	@mkdir -p build/test build/test/other
@@ -475,7 +477,7 @@ test-kv: vm build/erl/.ready ## Stores de chave e valor, -kv (#253): o contrato 
 	$(KV_TEST)
 	@cd build/test && KYLIX_TARGET=64MB timeout 200 ../otp/bin/erl -noinput -eval "kylix_kv_test:run(), halt()."
 	@mkdir -p build/test/other/kv
-	@cd build/test && $(OTHER) -noinput -eval 'code:add_patha("other/kv"), [{ok,_} = compile:file(F, [{outdir,"other/kv"}, debug_info, {i,"../../lib/include"}, nowarn_types]) || F <- [$(foreach M,$(CONTEXT_MODULES) kylix_redis kylix_kv_redis kylix_kv_sqlite,"../otp/lib/kylix-$(VERSION)/src/$(M).erl"$(comma)) "kylix_kv_test.erl"]], halt().'
+	@cd build/test && $(OTHER) -noinput -eval 'code:add_patha("other/kv"), [{ok,_} = compile:file(F, [{outdir,"other/kv"}, debug_info, {i,"../../lib/include"}, nowarn_types]) || F <- [$(foreach M,$(CONTEXT_MODULES) kylix_redis kylix_kv_redis kylix_kv_sqlite $(CLUSTER_MODULES),"../otp/lib/kylix-$(VERSION)/src/$(M).erl"$(comma)) "kylix_kv_test.erl"]], halt().'
 	@cd build/test/other/kv && timeout 100 $(OTHER) -noinput -eval "kylix_kv_test:official(), halt()."
 
 test-kv-redis: vm build/erl/.ready ## O mesmo contrato com um Redis real, em um contêiner (Docker)
@@ -494,6 +496,24 @@ test-session: vm build/erl/.ready ## Sessões, -session (#255): o serviço com m
 	@mkdir -p build/test/other/session
 	@cd build/test && $(OTHER) -noinput -eval 'code:add_patha("other/session"), [{ok,_} = compile:file(F, [{outdir,"other/session"}, debug_info, {i,"../../lib/include"}, nowarn_types]) || F <- [$(foreach M,$(CONTEXT_MODULES) $(SESSION_MODULES),"../otp/lib/kylix-$(VERSION)/src/$(M).erl"$(comma)) "kylix_session_test.erl"]], halt().'
 	@cd build/test/other/session && KYLIX_DB_HELPER="$(CURDIR)/build/otp/lib/kylix-$(VERSION)/priv/bin/kylix-db-helper" timeout 200 $(OTHER) -noinput -eval "kylix_session_test:run(), halt()."
+
+# The programs of the members are processes of the system, that end with kill -9, and between each two of them there is a proxy.
+CLUSTER_TEST = ./build/otp/bin/kylix erl -o build/test test/kylix_consensus_test.ks test/kylix_cluster_test.ks && ./build/otp/bin/erlc -o build/test build/test/kylix_consensus_test.erl build/test/kylix_cluster_test.erl
+.PHONY: test-cluster bench-cluster
+test-cluster: vm build/erl/.ready ## Provider distributed (#254): consenso simulado, e membros reais com kill -9, partição e reinício
+	@mkdir -p build/test
+	$(CLUSTER_TEST)
+	@cd build/test && KYLIX_TARGET=64MB timeout 200 ../otp/bin/erl -noinput -eval "kylix_consensus_test:run(), halt()."
+	@cd build/test && KYLIX_TARGET=64MB timeout 400 ../otp/bin/erl -noinput -eval "kylix_cluster_test:run(), halt()."
+	@mkdir -p build/test/other/cluster
+	@cd build/test && $(OTHER) -noinput -eval 'code:add_patha("other/cluster"), [{ok,_} = compile:file(F, [{outdir,"other/cluster"}, debug_info, {i,"../../lib/include"}, nowarn_types]) || F <- [$(foreach M,$(CONTEXT_MODULES) kylix_kv_sqlite $(filter-out kylix_cert,$(CLUSTER_MODULES)) $(SESSION_MODULES),"../otp/lib/kylix-$(VERSION)/src/$(M).erl"$(comma)) "kylix_consensus_test.erl", "kylix_cluster_test.erl"]], halt().'
+	@cd build/test/other/cluster && timeout 200 $(OTHER) -noinput -eval "kylix_consensus_test:run(), halt()."
+	@cd build/test/other/cluster && timeout 400 $(OTHER) -noinput -eval "kylix_cluster_test:official(), halt()."
+
+bench-cluster: vm build/erl/.ready ## Mede o provider distributed com três membros: vazão, p95, p99, bytes e memória
+	@mkdir -p build/test
+	$(CLUSTER_TEST)
+	@cd build/test && KYLIX_TARGET=64MB timeout 400 ../otp/bin/erl -noinput -eval "kylix_cluster_test:bench(), halt()."
 
 test-session-redis: vm build/erl/.ready ## As sessões com um Redis real, em um contêiner (Docker)
 	@mkdir -p build/test
@@ -812,7 +832,7 @@ JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto tes
 test-jit: vm ## As mesmas suítes, com código de máquina para tudo
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-spec test-security test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-native-deps test-db test-properties test-config test-context test-kv test-session test-layout test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
+test: test-spec test-security test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-native-deps test-db test-properties test-config test-context test-kv test-session test-cluster test-layout test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
 
 clean: ## Apaga o que foi compilado
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db

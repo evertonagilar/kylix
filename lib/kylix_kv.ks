@@ -365,8 +365,9 @@ connected(#{provider := Given, namespace := Namespace} = Config) ->
 provider("memory") -> {ok, kylix_kv_memory};
 provider("sqlite") -> {ok, kylix_kv_sqlite};
 provider("redis") -> {ok, kylix_kv_redis};
+provider("distributed") -> {ok, kylix_kv_distributed};
 provider(Name) ->
-    Unknown = {error, ~f"there is no provider {{Name}}: memory, sqlite, redis, or a module with -behaviour(kylix_kv_provider)"},
+    Unknown = {error, ~f"there is no provider {{Name}}: memory, sqlite, redis, distributed, or a module with -behaviour(kylix_kv_provider)"},
     %% The name is of the configuration, and there are few of them.
     case re:run(Name, "^[a-z][a-z0-9_]{0,63}$", [{capture, none}]) of
         match ->

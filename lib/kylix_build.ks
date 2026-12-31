@@ -342,7 +342,7 @@ store_providers(Modules, ResDir) ->
             Given = [G || F <- Files, {ok, Text} <- [file:read_file(F)], {ok, #{} = G} <- [kylix_yaml:decode(Text)]],
             Sections = lists:append([maps:values(Kv) || #{"kv" := #{} = Kv} <- Given]) ++ [Session || #{"security" := #{"session" := Session}} <- Given],
             Names = [Name || #{"provider" := Name} <- Sections, is_binary(Name)],
-            [M || {Name, M} <- [{"sqlite", kylix_kv_sqlite}, {"redis", kylix_kv_redis}], lists:any(N -> N === Name orelse binary:match(N, "${") !== nomatch, Names)]
+            [M || {Name, M} <- [{"sqlite", kylix_kv_sqlite}, {"redis", kylix_kv_redis}, {"distributed", kylix_kv_distributed}], lists:any(N -> N === Name orelse binary:match(N, "${") !== nomatch, Names)]
     end.
 
 %% Compile-time DB driver manifest (#166 Stage A): emitted only when the application gets to kylix_db, by itself or through a
