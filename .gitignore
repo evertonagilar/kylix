@@ -6,6 +6,8 @@ test/projects/*
 !test/projects/kylix_voting_app
 !test/projects/klink
 !test/projects/kcenter
+!test/projects/knote
+!test/projects/kauth
 erl_crash.dump
 *.beam
 *.dump
