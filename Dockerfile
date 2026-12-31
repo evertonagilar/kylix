@@ -92,7 +92,7 @@ RUN erlc kylix_stencils.erl && erl -noinput -eval 'kylix_stencils:main(["stencil
 # rustc puts together what runs together: about 10% faster. On an old C library, for the package to run in more systems.
 FROM rust AS vm
 COPY --from=stencils /stencils/stencils.bin build/
-RUN set -e; rust() { rustc --edition 2021 -O -C codegen-units=1 -C lto=fat vm/kylix_vm.rs "$@"; }; \
+RUN set -e; rust() { rustc --edition 2021 -O -C codegen-units=1 -C panic=abort -C lto=fat vm/kylix_vm.rs "$@"; }; \
     B=build/otp/erts-17.1.4/bin; mkdir -p $B out; \
     rust -C profile-generate=/profile -o $B/beam.smp; ln -s beam.smp $B/erlc; \
     for m in lists gb_trees io_lib_format; do KYLIX_TARGET=64MB $B/erlc -o out build/otp/lib/stdlib-8.1.3/src/$m.erl; done; \
