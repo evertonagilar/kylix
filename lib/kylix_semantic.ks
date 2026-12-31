@@ -5,9 +5,9 @@
 %%% (KSpc / abstract_code / exports) without executing project code.
 %%%-------------------------------------------------------------------
 -module(kylix_semantic).
--export([project/1, project/2, module/2, function/2, references/2, routes/1, to_map/1]).
+-export([project/1, project/2, module/2, function/2, references/2, routes/1, sqls/1, to_map/1]).
 -export_type([project_snapshot/0, symbol_id/0, module_info/0, function_info/0,
-              type_info/0, route_info/0, reference_info/0, dependency_info/0,
+              type_info/0, route_info/0, sql_info/0, reference_info/0, dependency_info/0,
               semantic_error/0]).
 
 -define(SCHEMA_VERSION, 1).
@@ -44,6 +44,19 @@
     policy := atom(),
     span := span(),
     resolution := resolved | unresolved
+}.
+-type sql_info() :: #{
+    module := module(),
+    name := atom(),
+    kind := select | insert | update | delete | ddl,
+    effect := read | write | schema,
+    result_mode := map | record | command,
+    target_record := atom(),
+    has_returning := boolean(),
+    projections := [map()],
+    params := [atom()],
+    tables := [binary()],
+    span := span()
 }.
 -type reference_info() :: #{
     source := symbol_id(),
@@ -117,6 +130,7 @@
     functions := #{symbol_id() => function_info()},
     types := #{{module(), atom(), non_neg_integer()} => type_info()},
     routes := [route_info()],
+    sqls => [sql_info()],
     references := [reference_info()],
     dependencies := [dependency_info()],
     diagnostics := [diagnostic_entry()],
@@ -176,8 +190,12 @@ references(Snapshot, SymId) ->
 -spec routes(project_snapshot()) -> [route_info()].
 routes(Snapshot) -> Snapshot.routes.
 
+-spec sqls(project_snapshot()) -> [sql_info()].
+sqls(Snapshot) -> maps:get(sqls, Snapshot, []).
+
 -spec to_map(project_snapshot()) -> #{binary() => binary() | integer() | boolean() | [map()]}.
 to_map(Snapshot) ->
+    Sqls = sqls(Snapshot),
     #{
         <<"schema_version">> => Snapshot.schema_version,
         <<"snapshot_id">> => unicode:characters_to_binary(Snapshot.snapshot_id),
@@ -189,13 +207,32 @@ to_map(Snapshot) ->
         <<"function_count">> => maps:size(Snapshot.functions),
         <<"type_count">> => maps:size(Snapshot.types),
         <<"route_count">> => length(Snapshot.routes),
+        <<"sql_count">> => length(Sqls),
         <<"reference_count">> => length(Snapshot.references),
         <<"dependency_count">> => length(Snapshot.dependencies),
         <<"diagnostic_count">> => length(Snapshot.diagnostics),
         <<"unknown_count">> => Snapshot.unknown_count,
         <<"collisions">> => [atom_to_binary(M) || M <- Snapshot.collisions],
         <<"routes">> => [route_to_map(R) || R <- Snapshot.routes],
+        <<"sqls">> => [sql_to_map(S) || S <- Sqls],
         <<"diagnostics">> => [diag_to_map(D) || D <- Snapshot.diagnostics]
+    }.
+
+-spec sql_to_map(sql_info()) -> #{binary() => binary() | integer() | boolean() | [binary()]}.
+sql_to_map(S) ->
+    #{
+        <<"module">> => atom_to_binary(S.module),
+        <<"name">> => atom_to_binary(S.name),
+        <<"kind">> => atom_to_binary(S.kind),
+        <<"effect">> => atom_to_binary(S.effect),
+        <<"result_mode">> => atom_to_binary(S.result_mode),
+        <<"target_record">> => atom_to_binary(S.target_record),
+        <<"has_returning">> => S.has_returning,
+        <<"params">> => [atom_to_binary(P) || P <- S.params],
+        <<"tables">> => S.tables,
+        <<"file">> => unicode:characters_to_binary(S.span.file),
+        <<"line">> => S.span.line,
+        <<"column">> => S.span.column
     }.
 
 -spec route_to_map(route_info()) -> #{binary() => binary() | integer()}.
@@ -236,10 +273,10 @@ build_snapshot(Root, SourceFiles, BeamFiles) ->
     SrcEntries = [load_source_entry(Root, F) || F <- lists:sort(SourceFiles)],
     BeamEntries = [load_beam_entry(Root, B) || B <- lists:sort(BeamFiles)],
     AllEntries = SrcEntries ++ BeamEntries,
-    Sources = [S || {S, _, _, _, _, _} <- AllEntries],
+    Sources = [S || {S, _, _, _, _, _, _} <- AllEntries],
     {Modules, Collisions} = merge_modules(AllEntries),
     Types = merge_types(AllEntries),
-    {RawFuncs, RawRoutes, RawDiags} = merge_entities(AllEntries),
+    {RawFuncs, RawRoutes, RawSqls, RawDiags} = merge_entities(AllEntries),
     ResolvedRoutes = [resolve_route(R, RawFuncs) || R <- RawRoutes],
     RouteByHandler = index_routes(ResolvedRoutes),
     RawRefs = build_references(AllEntries, Modules, RawFuncs, ResolvedRoutes),
@@ -265,6 +302,7 @@ build_snapshot(Root, SourceFiles, BeamFiles) ->
         functions => Functions,
         types => Types,
         routes => ResolvedRoutes,
+        sqls => RawSqls,
         references => RawRefs,
         dependencies => Deps,
         diagnostics => RawDiags,
@@ -412,7 +450,7 @@ file_hash(Path) ->
 %% Source & BEAM loading (zero code execution)
 %% -------------------------------------------------------------------
 
--type raw_entry() :: {source_info(), module_info() | none, [type_info()], [function_info()], [route_info()], [diagnostic_entry()]}.
+-type raw_entry() :: {source_info(), module_info() | none, [type_info()], [function_info()], [route_info()], [sql_info()], [diagnostic_entry()]}.
 
 -spec load_source_entry(erlang:string(), erlang:string()) -> raw_entry().
 load_source_entry(Root, File) ->
@@ -426,7 +464,7 @@ load_source_entry(Root, File) ->
             Diags = [#{file => Rel, line => E.line, column => E.column, message => E.message} || E <- F.errors],
             case Mod of
                 none ->
-                    {SrcInfo, none, [], [], [], Diags};
+                    {SrcInfo, none, [], [], [], [], Diags};
                 _ ->
                     ModInfo = #{name => Mod, language => Lang, origin => authored,
                         source_id => Rel, path => Rel,
@@ -451,10 +489,16 @@ load_source_entry(Root, File) ->
                         policy => maps:get(policy, R, none),
                         span => #{file => Rel, line => R.line, column => R.column},
                         resolution => resolved} || M <- R.methods] || R <- F.routes]),
-                    {SrcInfo, ModInfo, Types, Funcs, Routes, Diags}
+                    Sqls = [#{module => Mod, name => S.name, kind => S.kind, effect => S.effect,
+                        result_mode => S.result_mode, target_record => S.target_record,
+                        has_returning => S.has_returning, projections => S.projections,
+                        params => S.params, tables => S.tables,
+                        span => #{file => Rel, line => S.line, column => S.column}}
+                        || S <- maps:get(sqls, F, [])],
+                    {SrcInfo, ModInfo, Types, Funcs, Routes, Sqls, Diags}
             end;
         {error, E} ->
-            {SrcInfo, none, [], [], [], [#{file => Rel, line => E.line, column => E.column, message => E.message}]}
+            {SrcInfo, none, [], [], [], [], [#{file => Rel, line => E.line, column => E.column, message => E.message}]}
     end.
 
 -spec raw_call_to_ref(module(), atom(), arity(), erlang:string(), map()) -> reference_info().
@@ -532,9 +576,9 @@ load_beam_entry(Root, BeamPath) ->
                 text => lists:flatten(io_lib:format("~tp/~w", [TN, length(Vars)]))}
                 || {attribute, _, TK, {TN, _, Vars}} <- Forms,
                    TK === type orelse TK === opaque orelse TK === nominal],
-            {SrcInfo, ModInfo, Types, Funcs, [], []};
+            {SrcInfo, ModInfo, Types, Funcs, [], [], []};
         {error, _, Reason} ->
-            {SrcInfo, none, [], [], [],
+            {SrcInfo, none, [], [], [], [],
              [#{file => Rel, line => 1, column => 1, message => lists:flatten(io_lib:format("beam read error: ~0tp", [Reason]))}]}
     end.
 
@@ -574,7 +618,7 @@ erl_pp_type(_) -> ~s"unknown".
 
 -spec merge_modules([raw_entry()]) -> {#{module() => module_info()}, [module()]}.
 merge_modules(Entries) ->
-    lists:foldl(fun({_, ModInfo, _, _, _, _}, {Acc, Cols}) ->
+    lists:foldl(fun({_, ModInfo, _, _, _, _, _}, {Acc, Cols}) ->
         case ModInfo of
             none -> {Acc, Cols};
             #{name := Name} ->
@@ -590,19 +634,19 @@ merge_modules(Entries) ->
 
 -spec merge_types([raw_entry()]) -> #{{module(), atom(), non_neg_integer()} => type_info()}.
 merge_types(Entries) ->
-    lists:foldl(fun({_, _, Ts, _, _, _}, Acc) ->
+    lists:foldl(fun({_, _, Ts, _, _, _, _}, Acc) ->
         lists:foldl(fun(T, A) ->
             A#{{T.module, T.name, T.arity} => T}
         end, Acc, Ts)
     end, #{}, Entries).
 
--spec merge_entities([raw_entry()]) -> {#{symbol_id() => function_info()}, [route_info()], [diagnostic_entry()]}.
+-spec merge_entities([raw_entry()]) -> {#{symbol_id() => function_info()}, [route_info()], [sql_info()], [diagnostic_entry()]}.
 merge_entities(Entries) ->
-    {Funcs, RoutesRev, DiagsRev} = lists:foldl(fun({_, _, _, Fs, Rs, Ds}, {FAcc, RAcc, DAcc}) ->
+    {Funcs, RoutesRev, SqlsRev, DiagsRev} = lists:foldl(fun({_, _, _, Fs, Rs, Ss, Ds}, {FAcc, RAcc, SAcc, DAcc}) ->
         FAcc1 = lists:foldl(fun(F, A) -> A#{F.id => F} end, FAcc, Fs),
-        {FAcc1, lists:reverse(Rs, RAcc), lists:reverse(Ds, DAcc)}
-    end, {#{}, [], []}, Entries),
-    {Funcs, lists:reverse(RoutesRev), lists:reverse(DiagsRev)}.
+        {FAcc1, lists:reverse(Rs, RAcc), lists:reverse(Ss, SAcc), lists:reverse(Ds, DAcc)}
+    end, {#{}, [], [], []}, Entries),
+    {Funcs, lists:reverse(RoutesRev), lists:reverse(SqlsRev), lists:reverse(DiagsRev)}.
 
 -spec resolve_route(route_info(), #{symbol_id() => function_info()}) -> route_info().
 resolve_route(R, Funcs) ->
@@ -622,7 +666,7 @@ index_routes(Routes) ->
 -spec build_references([raw_entry()], #{module() => module_info()}, #{symbol_id() => function_info()}, [route_info()]) ->
     [reference_info()].
 build_references(Entries, _Modules, Funcs, Routes) ->
-    CallRefs = lists:append([lists:append([F.calls || F <- Fs]) || {_, _, _, Fs, _, _} <- Entries]),
+    CallRefs = lists:append([lists:append([F.calls || F <- Fs]) || {_, _, _, Fs, _, _, _} <- Entries]),
     NormCalls = [normalize_ref(R, Funcs) || R <- CallRefs],
     RouteRefs = [#{source => R.handler, target => R.handler, kind => route,
         certainty => R.resolution === resolved ? resolved : unknown,
