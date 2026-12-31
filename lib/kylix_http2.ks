@@ -28,7 +28,7 @@
 -type stream() :: {connection(), reference()}.
 -type headers() :: [{iodata(), iodata()}].
 -type response() :: #{status := pos_integer(), headers := #{binary() => binary()}, body := binary(), trailers := #{binary() => binary()}}.
--type from() :: reference().
+-type from() :: {pid(), reference()}.
 %% queue: data that nobody took. taken: how much of the window has to be given back. asks: who waits for the headers or for data
 -type h2_error() :: atom() | tuple().
 -type h2_state_val() :: atom() | tuple() | map() | port() | pid() | reference().

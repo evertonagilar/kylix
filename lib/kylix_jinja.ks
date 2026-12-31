@@ -363,7 +363,7 @@ blocks({block, _, _, _, _, Body} = B) -> [B | blocks(Body)];
 blocks(Node) when is_tuple(Node) -> blocks(tuple_to_list(Node));
 blocks(_) -> [].
 
--spec block_code(ast(), scope()) -> {atom(), code()}.
+-spec block_code(ast(), scope()) -> code().
 block_code({block, At, Name, _, _, Body}, Top) ->
     {Code, _} = body(Body, Top#{top := false, locals := {var, 1, 'L'}, output := false, block := Name}),
     {'fun', line(At, Top.lines), {clauses, [{clause, 1, [{var, 1, 'T'}, {var, 1, 'L'}, {var, 1, '_Level'}], [], in_page(Code, Out -> Out)}]}}.
@@ -636,7 +636,7 @@ expr({Op, At, A, B}, S) -> run(line(At, S.lines), op, [{atom, 1, binary_to_atom(
 optional(undefined, _) -> {atom, 1, null};
 optional(E, S) -> expr(E, S).
 
--spec choice(non_neg_integer(), ast(), ast(), ast(), scope()) -> code().
+-spec choice(non_neg_integer(), ast(), [code()], [code()], scope()) -> code().
 choice(At, Cond, Then, Else, S) ->
     {'case', 1, run(line(At, S.lines), is_true, [expr(Cond, S)]), [{clause, 1, [{atom, 1, true}], [], Then}, {clause, 1, [{atom, 1, false}], [], Else}]}.
 
@@ -662,7 +662,7 @@ filter(At, Name, As, Value, S) ->
     end.
 
 %% Inside of an {% if %} it is wrong only when the page comes there: {% if "money" is filter %}{{ x|money }}{% endif %}
--spec missing(non_neg_integer(), filter | test, binary(), scope()) -> no_return().
+-spec missing(non_neg_integer(), binary(), binary(), scope()) -> code().
 missing(At, Kind, Name, S) ->
     Why = iolist_to_binary(["there is no ", Kind, " ", Name]),
     S?.in_if === true orelse throw({At, Why}),

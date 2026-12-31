@@ -47,6 +47,7 @@ O módulo [kylix_diag.ks](../lib/kylix_diag.ks) define o formato único de diagn
 | `KYLIX-ROUTE-INVALID` | `resolve` | `error` | `-route` malformado, duplicado ou handler inexistente |
 | `KYLIX-PARSE-ERROR` | `parse` | `error` | Erro de sintaxe no scan ou parse |
 | `KYLIX-E0401` | `build` | `error` | URL de banco dinâmica ou driver nativo ausente (`#166`) |
+| `KYLIX-SQL-REMOVED-API` | `resolve` | `error` | API de SQL textual removida; usar `-sql`, Kylix Query, `kylix_db_migration` ou a API administrativa (`#239`) |
 | `KYLIX-REF-UNKNOWN` | `resolve` | `warning` | Referência dinâmica ou não resolvida estaticamente |
 | `KYLIX-EFFECT-MISMATCH` | `effect` | `error` | Efeito declarado não cobre efeitos observados/transitivos (`#194`) |
 | `KYLIX-CONTRACT-FALSE` | `contract` | `error` | Pré ou pós-condição comprovadamente falsa (`#195`) |

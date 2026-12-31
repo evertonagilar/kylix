@@ -141,7 +141,7 @@ big(_) -> {200, [{"Content-Type", "a/b"}], {stream, [{unfold, fun(0) -> done; (N
 upload(#{method := "POST"} = Req) ->
     {ok, {Size, Sum}} = kylix_stream:fold(Req.incoming(), fun(B, {N, C}) -> {N + byte_size(B), erlang:crc32(C, B)} end, {0, 0}),
     {json, [Size, Sum]};
-upload(#{method := "PUT"} = Req) -> _ = Req.body(), kylix_stream:to_list(Req.incoming()).
+upload(#{method := "PUT"} = Req) -> _ = Req.body(), {ok, All} = kylix_stream:to_list(Req.incoming()), {json, length(All)}.
 
 %% A socket that echoes, and does what the text says
 -spec chat(request()) -> {ok, integer()} | {send, iodata(), integer()}.

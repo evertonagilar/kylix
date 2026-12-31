@@ -378,4 +378,4 @@
 
 ## Banco de dados e Kylix SQL
 
-Consultas e comandos SQL declarativos com `-sql`, tipos derivados sem ORM/DTO e SQLite nativo: [docs/DATABASE.md](docs/DATABASE.md); `make test-db`, `make test-sqlite` e `make test-sql`.
+Consultas e comandos SQL declarativos com `-sql`, tipos derivados sem ORM/DTO, migrações versionadas, backup e SQLite nativo: [docs/DATABASE.md](docs/DATABASE.md); `make test-db`, `make test-sqlite` e `make test-sql`.

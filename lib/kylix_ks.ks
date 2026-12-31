@@ -40,7 +40,8 @@
 %% The Erlang that comes out.
 -type code() :: unicode:chardata().
 %% Static type tracked by the compile-time propagation engine (used by #153, #152, #154).
--type static_type() :: string | binary | json | {list, static_type()} | list | {map, #{atom() | binary() => static_type()}} | {typed_map, module() | self, atom()} | map | set | integer | float | atom | boolean | {tuple, [static_type()]} | tuple | regex | {record, atom()} | {fun_ref, atom()} | {remote_ref, module(), atom()} | {typevar, atom()} | any.
+%% json has texts as keys in all its levels. {dict, V} only in the first one: its values are V, with their own keys.
+-type static_type() :: string | binary | json | {dict, static_type()} | {list, static_type()} | list | {map, #{atom() | binary() => static_type()}} | {typed_map, module() | self, atom()} | map | set | integer | float | atom | boolean | {tuple, [static_type()]} | tuple | regex | {record, atom()} | {fun_ref, atom()} | {remote_ref, module(), atom()} | {typevar, atom()} | any.
 -type ks_val() :: atom() | number() | bitstring() | [ks_val()] | tuple() | #{ks_val() => ks_val()}.
 -type helper_key() :: atom() | tuple().
 -type prop_owner() :: {type | record, atom()}.
@@ -3987,7 +3988,8 @@ normalize_short_toks([{atom, _, _} = M, {':', _} = C, {atom, _, _} = T | Rest], 
 normalize_short_toks([{atom, _, A} = Tok | Rest], Prev, OwnTypes, Strict) when Prev !== ':', Prev !== '#', Prev !== '.' ->
     Next = skip(Rest),
     IsCall = case Next of [{group, {'(', _}, _, _} | _] -> true; _ -> false end,
-    IsMapKey = case Next of [{K, _} | _] when K in ['=>', ':='] -> true; _ -> false end,
+    %% #{atom => T} has the key atom, but the names in a union, as binary | atom => T, are types.
+    IsMapKey = Prev =/= '|' andalso case Next of [{K, _} | _] when K in ['=>', ':='] -> true; _ -> false end,
     case IsCall orelse is_quoted_atom(Tok) of
         true -> [Tok | normalize_short_toks(Rest, atom, OwnTypes, Strict)];
         false ->
@@ -5280,8 +5282,9 @@ has_variable(Es) -> has_var(Es).
 -spec has_var([element()]) -> boolean().
 has_var(Es) -> Es.any(fun({var, _, V}) -> V !== '_'; ({group, _, Inside, _}) -> has_var(Inside); (_) -> false end).
 
+%% The names of the types stay as they are: json() and string() still have to become the ones of Erlang.
 -spec one_line_of([element()]) -> [element()].
-one_line_of(Es) -> [{raw, one_line(Es)}].
+one_line_of(Es) -> [case E of {group, Open, Inside, Close} -> {group, Open, one_line_of(Inside), Close}; _ -> is_space(E) ? space() : E end || E <- Es].
 
 %% A default uses only what is before it, and one that is a constant is of the type, when this has a where.
 -spec check_signature(params(), place()) -> [].
@@ -5610,7 +5613,7 @@ shape_static_real(T, N) ->
                 (_) -> false
             end, Pairs),
             case AllBinKeys of
-                true -> json;
+                true -> text_keyed([shape_static(V, N - 1) || {_, _, V} <- Pairs]);
                 false ->
                     Fields = maps:from_list([{A, FT} || {_, {value, A}, VT} <- Pairs, is_atom(A),
                         FT <- [shape_static(VT, N - 1)], FT =/= any]),
@@ -5636,6 +5639,35 @@ shape_static_real(T, N) ->
                 _ -> join_static([shape_static(S, N - 1) || S <- Ts])
             end;
         _ -> any
+    end.
+
+%% A map with texts as keys. It is json, unless its specification says that a value is a common map, whose keys are atoms:
+%% in #{binary() => #{first := atom()}}, M[K].first is the atom.
+-spec text_keyed([static_type()]) -> static_type().
+text_keyed(Values) -> lists:any(fun is_common/1, Values) ? {dict, join_static(Values)} : json.
+
+-spec is_common(static_type()) -> boolean().
+is_common({list, T}) -> is_common(T);
+is_common({tuple, Ts}) -> lists:any(fun is_common/1, Ts);
+is_common({record, _}) -> true;
+is_common(T) -> is_map_static(T).
+
+-spec has_text_keys(static_type()) -> boolean().
+has_text_keys(json) -> true;
+has_text_keys({dict, _}) -> true;
+has_text_keys(_) -> false.
+
+%% What is in a key, or in a path of keys
+-spec value_static(static_type()) -> static_type().
+value_static(json) -> json;
+value_static({dict, V}) -> V;
+value_static(_) -> any.
+
+-spec value_static([element()], static_type()) -> static_type().
+value_static(Key, T) ->
+    case skip(Key) of
+        [_, {'.', _} | Rest] when Rest !== [] -> value_static(Rest, value_static(T));
+        _ -> value_static(T)
     end.
 
 -spec join_static([static_type()]) -> static_type().
@@ -5819,7 +5851,7 @@ rewrite_pat_core([{group, {'[', _} = O, Inside, C}], T, S) ->
     {Inside1, Bs, S1} = rewrite_pat_list_items(Inside, ElemT, T, S),
     {[{group, O, Inside1, C}], Bs, S1};
 rewrite_pat_core([{'#', _} = Hash, {group, {'{', _} = O, Inside, C}], T, S) ->
-    {Inside1, Bs, S1} = rewrite_pat_map_items(Inside, T === json, S),
+    {Inside1, Bs, S1} = rewrite_pat_map_items(Inside, T, S),
     {[Hash, {group, O, Inside1, C}], Bs, S1};
 rewrite_pat_core([{'#', _} = Hash, {atom, _, _} = RecName, {group, {'{', _} = O, Inside, C}], _, S) ->
     {Inside1, Bs, S1} = rewrite_pat_rec_items(Inside, S),
@@ -5883,21 +5915,19 @@ rewrite_pat_list_items(Inside, ElemT, ListT, S) ->
             end
     end.
 
--spec rewrite_pat_map_items([element()], boolean(), state()) -> {[element()], [{atom(), erlang:string()}], state()}.
-rewrite_pat_map_items(Inside, IsJson, S) ->
+-spec rewrite_pat_map_items([element()], static_type(), state()) -> {[element()], [{atom(), erlang:string()}], state()}.
+rewrite_pat_map_items(Inside, T, S) ->
     case skip(Inside) of
         [] -> {Inside, [], S};
         _ ->
             Comma = case lists:keyfind(',', 1, Inside) of false -> token(',', {1, 1}); C -> C end,
-            ValT = IsJson ? json : any,
             {Items, {Bs, S1}} = lists:mapfoldl(fun(P, {BAcc, Sx}) ->
                 case lists:splitwith(fun(E) -> element(1, E) !== ':=' end, P) of
                     {K, [Op | V]} ->
-                        K1 = IsJson ? rewrite_json_key_path(K) : K,
-                        {V1, B1, Sy} = rewrite_pat(V, ValT, Sx),
-                        {K1 ++ [Op | V1], {BAcc ++ B1, Sy}};
+                        {V1, B1, Sy} = rewrite_pat(V, value_static(K, T), Sx),
+                        {rewrite_key_path(K, T) ++ [Op | V1], {BAcc ++ B1, Sy}};
                     _ ->
-                        case expand_shorthand_field(P, map, IsJson) of
+                        case expand_shorthand_field(P, map, has_text_keys(T)) of
                             {ok, Expanded} -> {Expanded, {BAcc, Sx}};
                             no -> {P, {BAcc, Sx}}
                         end
@@ -5996,8 +6026,17 @@ rewrite_json_path_segs([{Word, Loc} = E | T]) ->
     [E1 | rewrite_json_path_segs(T)];
 rewrite_json_path_segs([E | T]) -> [E | rewrite_json_path_segs(T)].
 
--spec rewrite_json_map_update([element()]) -> [element()].
-rewrite_json_map_update(Inside) ->
+-spec rewrite_key_path([element()], static_type()) -> [element()].
+rewrite_key_path(Key, json) -> rewrite_json_key_path(Key);
+rewrite_key_path(Key, {dict, V}) ->
+    case lists:splitwith(fun is_space/1, Key) of
+        {Lead, [First, {'.', _} = Dot | Rest]} -> Lead ++ rewrite_json_key_path([First]) ++ [Dot | rewrite_key_path(Rest, V)];
+        _ -> rewrite_json_key_path(Key)
+    end;
+rewrite_key_path(Key, _) -> Key.
+
+-spec rewrite_json_map_update([element()], static_type()) -> [element()].
+rewrite_json_map_update(Inside, T) ->
     case skip(Inside) of
         [] -> Inside;
         _ ->
@@ -6007,11 +6046,11 @@ rewrite_json_map_update(Inside) ->
                 {Key, [{'=', _} = Eq | Val]} ->
                     case lists:reverse(Key) of
                         [{Sign, _} = Sgn | KRev] when Sign in ['+', '-', '*', '++'] ->
-                            rewrite_json_key_path(lists:reverse(KRev)) ++ [Sgn, Eq | Val];
-                        _ -> rewrite_json_key_path(Key) ++ [Eq | Val]
+                            rewrite_key_path(lists:reverse(KRev), T) ++ [Sgn, Eq | Val];
+                        _ -> rewrite_key_path(Key, T) ++ [Eq | Val]
                     end;
                 {Key, [Op | Val]} ->
-                    rewrite_json_key_path(Key) ++ [Op | Val]
+                    rewrite_key_path(Key, T) ++ [Op | Val]
             end || F <- commas(Inside, [])],
             lists:append(lists:join([Comma], Items))
     end.
@@ -6220,10 +6259,10 @@ bind_pattern(Pat, T, Env) ->
                     length(Pats) === length(Ts) ? lists:foldl(fun({P, ET}, E) -> bind_pattern(P, ET, E) end, Env, lists:zip(Pats, Ts)) : Env;
                 _ -> Env
             end;
-        [{'#', _}, {group, {'{', _}, Inside, _}] when T === json ->
+        [{'#', _}, {group, {'{', _}, Inside, _}] when T === json; element(1, T) === dict ->
             lists:foldl(fun(F, E) ->
                 case lists:splitwith(fun(El) -> element(1, El) !== ':=' end, F) of
-                    {_, [_ | V]} -> bind_pattern(V, json, E);
+                    {K, [_ | V]} -> bind_pattern(V, value_static(K, T), E);
                     _ -> E
                 end
             end, Env, commas(Inside, []));
@@ -6470,6 +6509,7 @@ infer_method_chain(Es, S) ->
             RecT = infer_expr(lists:reverse(RevRec), S),
             case {RecT, elem_prop_key(K)} of
                 {json, _} -> key(K) !== none ? json : any;
+                {{dict, V}, _} -> key(K) !== none ? V : any;
                 {{typed_map, _, _}, PK} when PK !== none -> typed_field_static_type(RecT, PK);
                 {{record, _}, PK} when is_atom(PK) -> typed_field_static_type(RecT, PK);
                 _ -> any
@@ -6478,6 +6518,7 @@ infer_method_chain(Es, S) ->
             RecT = infer_expr(lists:reverse(RevRec), S),
             case {RecT, elem_prop_key(K)} of
                 {json, _} -> key(K) !== none ? json : any;
+                {{dict, V}, _} -> key(K) !== none ? V : any;
                 {{typed_map, _, _}, PK} when PK !== none -> typed_field_static_type(RecT, PK);
                 {{record, _}, PK} when is_atom(PK) -> typed_field_static_type(RecT, PK);
                 {{map, Fields}, PK} when PK !== none -> maps:get(PK, Fields, any);
@@ -6488,6 +6529,7 @@ infer_method_chain(Es, S) ->
         [{group, {'{', _}, _, _}, {'#', _} | RevRec] when RevRec !== [] ->
             case infer_expr(lists:reverse(RevRec), S) of
                 json -> json;
+                {dict, _} = D -> D;
                 {typed_map, _, _} = TM -> TM;
                 {map, _} = MP -> MP;
                 _ -> map
@@ -6504,12 +6546,13 @@ method_return_type(F, _, _) when F in [length, byte_size, grapheme_length, count
 method_return_type(to_float, 0, _) -> float;
 method_return_type(F, _, _) when F in [is_empty, is_blank, contains, starts_with, ends_with, equals_ignore_case, matches] -> boolean;
 method_return_type(F, _, _) when F in [split, lines, words, chars, code_points, graphemes, to_charlist, bytes] -> list;
-method_return_type(F, _, RecT) when F in [select, exclude, with, without, merge, put, remove] -> RecT === json ? json : map;
+method_return_type(F, _, RecT) when F in [select, exclude, with, without, merge, put, remove] -> has_text_keys(RecT) ? RecT : map;
 method_return_type(_, _, _) -> any.
 
 -spec is_map_static(static_type()) -> boolean().
 is_map_static(map) -> true;
 is_map_static({map, _}) -> true;
+is_map_static({dict, _}) -> true;
 is_map_static({typed_map, _, _}) -> true;
 is_map_static(_) -> false.
 
@@ -6554,6 +6597,33 @@ static_map_entry(Item, S) ->
                 _ -> []
             end;
         _ -> []
+    end.
+
+%% What was taken out of the libraries, and what to use in its place (SEM-SQL-002). A call that is only known when the
+%% program runs finds no function.
+-spec removed_api(module(), atom(), place()) -> ok.
+removed_api(kylix_db, query_sql, At) ->
+    fail(At, "kylix_db:query_sql/3 was removed; declare a native -sql query and call kylix_db:query/2,3 (or use Kylix Query, kylix_db_migration, or typed admin APIs in kylix_db)", []);
+removed_api(kylix_db, exec_sql, At) ->
+    fail(At, "kylix_db:exec_sql/3 was removed; declare a native -sql command and call kylix_db:exec/2,3 (or use kylix_db_migration or typed admin APIs in kylix_db)", []);
+removed_api(_, _, _) ->
+    ok.
+
+-spec check_removed_api(module(), atom(), [element()], place()) -> ok.
+check_removed_api(erlang, apply, Args, At) ->
+    case [strip(A) || A <- commas(Args, [])] of
+        [[{atom, _, M}], [{atom, _, F}] | _] -> removed_api(M, F, At);
+        _ -> ok
+    end;
+check_removed_api(M, F, _Args, At) ->
+    removed_api(M, F, At).
+
+%% fun module:name/Arity
+-spec check_removed_ref([element()], place()) -> ok.
+check_removed_ref(Name, At) ->
+    case [E || E <- Name, not is_space(E)] of
+        [{atom, _, M}, {':', _}, {atom, _, F} | _] -> removed_api(M, F, At);
+        _ -> ok
     end.
 
 -spec check_otp_string_boundary(module(), atom(), [element()], place(), state()) -> ok.
@@ -6652,7 +6722,7 @@ walk([E | T] = Es, Start, Acc, S) ->
                     {Space, T1} = lists:splitwith(fun is_space/1, T),
                     case T1 of
                         [{group, {'(', _}, Inside, _} | T2] -> {Code, S1} = walk(Inside, S), walk(T2, Start, [["fun", [text(X) || X <- Space], "(", Code, ")"] | Acc], S1);
-                        _ -> walk(T, Start, ["fun" | Acc], S)
+                        _ -> check_removed_ref(lists:sublist(T1, 8), place(E)), walk(T, Start, ["fun" | Acc], S)
                     end;
                 _ ->
                     case operand(Es, S) of
@@ -6783,7 +6853,9 @@ base([{K, _, _} = V | T], S) when K in [var, atom, integer, float, char] -> {tex
 %% fun name/1 and fun module:name/1. The ones with a body are groups.
 base([{'fun', _} = H | T], S) ->
     case lists:splitwith(E -> element(1, E) in ['?', atom, var, ':', white_space], T) of
-        {[_ | _] = Name, [{'/', _} = Slash, {K, _, _} = Arity | T1]} when K === integer; K === var -> {[text(E) || E <- [H | Name] ++ [Slash, Arity]], T1, S};
+        {[_ | _] = Name, [{'/', _} = Slash, {K, _, _} = Arity | T1]} when K === integer; K === var ->
+            check_removed_ref(Name, place(H)),
+            {[text(E) || E <- [H | Name] ++ [Slash, Arity]], T1, S};
         _ -> none
     end;
 base(_, _) -> none.
@@ -6867,7 +6939,7 @@ map_or_set_brace({group, Open, Inside, _} = G, S) ->
                                 Expect === set ->
                                     {Code, S1} = group(set(G), S0),
                                     {["#", Code], S1#{expect := Expect}};
-                                Expect === map; is_tuple(Expect), element(1, Expect) === map; Expect === json ->
+                                Expect === map; is_tuple(Expect), element(1, Expect) === map; is_tuple(Expect), element(1, Expect) === dict; Expect === json ->
                                     {Code, S1} = emit_map_compose(Classified, S0),
                                     {Code, S1#{expect := Expect}};
                                 AllMap ->
@@ -6946,7 +7018,7 @@ lower_compose_chunk({bare, Es}, S) ->
     inside(Es, S);
 lower_compose_chunk({proj, {RecEs, {group, Open, SelInside, _}}}, S) ->
     RecT = infer_expr(RecEs, S),
-    IsJson = RecT === json,
+    IsJson = has_text_keys(RecT),
     {RecCode, S1} = inside(RecEs, S),
     case skip(SelInside) of
         [] ->
@@ -7575,7 +7647,7 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
     Value = [Code | [text(E) || E <- Space]],
     %% A call can not be followed by these without parentheses.
     Whole = if Kind === plain -> Value; true -> ["(", Code, ")" | [text(E) || E <- Space]] end,
-    IsJson = RecT === json,
+    IsJson = has_text_keys(RecT),
     case T of
         [{group, {'[', _} = Open, Inside, _} | T1] when Space === [] ->
             {IdxCode, S1} = index_expr(Inside, place(Open), S),
@@ -7618,6 +7690,7 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
             PK = elem_prop_key(K),
             FieldT = case {RecT, K} of
                 {json, _} -> json;
+                {{dict, V}, _} -> V;
                 {{typed_map, _, _}, _} when PK !== none -> typed_field_static_type(RecT, PK);
                 {{map, Fields}, {atom, _, A}} -> maps:get(A, Fields, any);
                 {{map, Fields}, {string, _, Str}} -> maps:get(unicode:characters_to_binary(Str), Fields, any);
@@ -7667,7 +7740,7 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
                                     after_it(["'~get'(", Key, ", ", Value, ")"], sugar, NextT, T1, use(get, S))
                             end;
                         _ ->
-                            after_it(["'~get'(", Key, ", ", Value, ")"], sugar, IsJson ? json : any, T1, use(get, S))
+                            after_it(["'~get'(", Key, ", ", Value, ")"], sugar, value_static(RecT), T1, use(get, S))
                     end
             end;
         [{'?', _} = Q, {'?', _}, {var, _, X} | _] when Params !== [] ->
@@ -7695,10 +7768,13 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
                     Arity = count(Args),
                     case maps:is_key({F, Arity}, maps:get(functions, S, #{})) of
                         true -> ok;
-                        false -> check_otp_string_boundary(erlang, F, Args, place(G), S)
+                        false ->
+                            check_removed_api(erlang, F, Args, place(G)),
+                            check_otp_string_boundary(erlang, F, Args, place(G), S)
                     end,
                     case maps:find({F, Arity}, Specs) of {ok, {SpecArgs, Ret}} -> instantiate_spec(SpecArgs, Ret, Args, S); error -> any end;
                 {remote_ref, M, F} ->
+                    check_removed_api(M, F, Args, place(G)),
                     check_otp_string_boundary(M, F, Args, place(G), S),
                     remote_return_type(M, F, Args, S);
                 _ -> any
@@ -7709,7 +7785,7 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
             case T1 of
                 [{group, {'{', _} = Open, Inside, Close} | T2] ->
                     IsJsonMap = IsJson andalso skip(Name) === [],
-                    Inside1 = IsJsonMap ? rewrite_json_map_update(Inside) : Inside,
+                    Inside1 = IsJsonMap ? rewrite_json_map_update(Inside, RecT) : Inside,
                     G1 = {group, Open, Inside1, Close},
                     RecUpdateT = case {skip(Name), RecT} of
                         {[{atom, _, RName}], _} ->
@@ -7718,7 +7794,7 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
                         _ -> none
                     end,
                     NextT = case {IsJsonMap, RecUpdateT, skip(Name)} of
-                        {true, _, _} -> json;
+                        {true, _, _} -> RecT;
                         {_, {typed_map, _, _} = TM1, _} -> TM1;
                         {_, {record, RName1}, _} -> {record, RName1};
                         {_, _, [{atom, _, RName2}]} -> {record, RName2};
@@ -7787,6 +7863,7 @@ index_code_typed(Mode, RecT, _, Idx, Value, S) -> index_code(Mode, RecT, Idx, Va
 -spec index_code(strict | optional, static_type(), code(), code(), state()) -> {code(), state()}.
 index_code(strict, map, Idx, Value, S) -> {["map_get(", Idx, ", ", Value, ")"], S};
 index_code(strict, {map, _}, Idx, Value, S) -> {["map_get(", Idx, ", ", Value, ")"], S};
+index_code(strict, {dict, _}, Idx, Value, S) -> {["map_get(", Idx, ", ", Value, ")"], S};
 index_code(strict, {typed_map, _, _}, Idx, Value, S) -> {["map_get(", Idx, ", ", Value, ")"], S};
 index_code(strict, list, Idx, Value, S) -> {["lists:nth(", Idx, ", ", Value, ")"], S};
 index_code(strict, {list, _}, Idx, Value, S) -> {["lists:nth(", Idx, ", ", Value, ")"], S};
@@ -7797,11 +7874,13 @@ index_code(strict, string, Idx, Value, S) -> {["binary:at(", Value, ", ", Idx, "
 index_code(strict, _, Idx, Value, S) -> {["'~at'(", Idx, ", ", Value, ")"], use(at, S)};
 index_code(optional, map, Idx, Value, S) -> {["maps:get(", Idx, ", ", Value, ", undefined)"], S};
 index_code(optional, {map, _}, Idx, Value, S) -> {["maps:get(", Idx, ", ", Value, ", undefined)"], S};
+index_code(optional, {dict, _}, Idx, Value, S) -> {["maps:get(", Idx, ", ", Value, ", undefined)"], S};
 index_code(optional, {typed_map, _, _}, Idx, Value, S) -> {["maps:get(", Idx, ", ", Value, ", undefined)"], S};
 index_code(optional, _, Idx, Value, S) -> {["'~at_opt'(", Idx, ", ", Value, ")"], use(at_opt, S)}.
 
 -spec index_return_type(static_type(), [element()]) -> static_type().
 index_return_type(json, _) -> json;
+index_return_type({dict, V}, _) -> V;
 index_return_type({list, ElemT}, _) -> ElemT;
 index_return_type(binary, _) -> integer;
 index_return_type(string, _) -> integer;
@@ -8507,6 +8586,7 @@ receiver_types(list) -> [list];
 receiver_types({list, _}) -> [list];
 receiver_types(map) -> [map];
 receiver_types({map, _}) -> [map];
+receiver_types({dict, _}) -> [map];
 receiver_types(json) -> [map];
 receiver_types(set) -> [set];
 receiver_types(tuple) -> [tuple];

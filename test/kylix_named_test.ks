@@ -11,13 +11,13 @@ area(W, H) -> {W, H}.
 -spec same(A :: T, B :: U) -> {T, U} when T :: term(), U :: term().
 same(A, B) -> {A, B}.
 
--spec send(To :: binary(), Body :: json(), Retry :: non_neg_integer() ?= 3, Wait :: pos_integer() ?= Retry * 10) -> {binary(), json(), non_neg_integer(), pos_integer()}.
+-spec send(To :: atom(), Body :: json(), Retry :: non_neg_integer() ?= 3, Wait :: pos_integer() ?= Retry * 10) -> {atom(), json(), non_neg_integer(), pos_integer()}.
 send(To, Body, Retry, Wait) -> {To, Body, Retry, Wait}.
 
 %% Two arities that are not of ?=.
--spec pick(A :: T) -> T when T :: term().
+-spec pick(A :: T) -> {one, T} when T :: term().
 pick(A) -> {one, A}.
--spec pick(A :: T, B :: U, C :: V) -> {T, U, V} when T :: term(), U :: term(), V :: term().
+-spec pick(A :: T, B :: U, C :: V) -> {three, T, U, V} when T :: term(), U :: term(), V :: term().
 pick(A, B, C) -> {three, A, B, C}.
 
 -spec head(A :: T, B :: U, C :: V) -> {T, U, V} when T :: term(), U :: term(), V :: term().
@@ -82,14 +82,16 @@ traced(F) ->
     {R, lists:reverse(erase(trace))}.
 
 %% The column is of the name that is wrong, or of the function.
--spec translate(charlist()) -> ok | {integer(), binary()} | {error, tuple()}.
+-spec translate(binary()) -> ok | {integer(), binary()} | {error, unicode:chardata()}.
 translate(Call) ->
-    Head = "-module(m).\n-export([f/3, t/0]).\n-spec f(Host :: a(), Port :: b(), Time :: c() ?= 1) -> any().\nf(_, _, _) -> ok.\n-spec p(A :: a()) -> any().\np(_) -> ok.\n-spec p(A :: a(), B :: a(), C :: a()) -> any().\np(_, _, _) -> ok.\n-type a() :: any(). -type b() :: any(). -type c() :: any().\nno(_) -> ok.\nq(A, B ?= 1, C, D) -> {A, B, C, D}.\n",
-    Text = unicode:characters_to_list([binary:replace(Head, "q(A, B ?= 1, C, D) -> {A, B, C, D}.\n", <<>>), "t() -> ", Call, ".\n"]),
+    Head = "-module(m).\n-export([f/3, t/0]).\n-spec f(Host :: a(), Port :: b(), Time :: c() ?= 1) -> ok.\nf(_, _, _) -> ok.\n-spec p(A :: a()) -> ok.\np(_) -> ok.\n-spec p(A :: a(), B :: a(), C :: a()) -> ok.\np(_, _, _) -> ok.\n-type a() :: integer(). -type b() :: integer(). -type c() :: integer().\nno(_) -> ok.\nq(A, B ?= 1, C, D) -> {A, B, C, D}.\n",
+    %% Every function needs its -spec, but one is asked about without it.
+    Spec = Call.starts_with("no(") ? "" : "-spec no(integer()) -> ok. ",
+    Text = unicode:characters_to_list([binary:replace(Head, "q(A, B ?= 1, C, D) -> {A, B, C, D}.\n", <<>>), Spec, "-spec t() -> ok. t() -> ", Call, ".\n"]),
     case kylix_ks:string(Text, "/nowhere/m.ks") of
         {ok, _} -> ok;
-        {error, {11, C, Why}} -> {C - 8, unicode:characters_to_binary(Why)};
-        {error, Other} -> Other
+        {error, {11, C, Why}} -> {C - 25 - byte_size(Spec), unicode:characters_to_binary(Why)};
+        {error, {_, _, Why}} -> {error, Why}
     end.
 
 -spec errors() -> [{charlist(), ok | {integer(), binary()}}].
