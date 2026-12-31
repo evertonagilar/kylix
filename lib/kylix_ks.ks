@@ -134,11 +134,11 @@ translated(Text, File, Options) ->
                 Made = [{I > 1, is_safe(D), safecall(D)} || F <- into_json(Plain), {I, D} <- lists:reverse(lists:enumerate(lists:reverse(defaults(F, Signed, ByName))))],
                 Forms = [F || {_, _, F} <- Made],
                 once(Forms),
-                {Checked, Asked} = checked(Made, Plain, checks_of(Trees, Options)),
+                IsKs = reject_strict_types_flag(Trees, File, Options),
+                {Checked, Asked} = checked(Made, Plain, IsKs ? checks_of(Trees, Options) : off),
                 %% A module with routes has what the request and the answer of kylix_flash do.
                 {Type, Exports} = own_type(Forms),
                 Specs = module_specs(Plain),
-                IsKs = reject_strict_types_flag(Trees, File, Options),
                 S0 = #{used => Asked, next => 1, params => [], define => false, functions => maps:without(Exports, functions(Forms)),
                     helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms]) ++ [type_helper(M, filename:dirname(File), {1, 1}) || IsWeb, M <- [kylix_request, kylix_response]],
                     specs => Specs, env => #{}, expect => any},
@@ -1617,7 +1617,7 @@ beam_up_to_date(M, File) ->
     case beam_path(M) of
         none -> false;
         Path ->
-            case lists:prefix(code:root_dir(), Path) of
+            case lists:prefix(code:root_dir(), str(Path)) of
                 true -> true;
                 false ->
                     case {filelib:last_modified(Path), filelib:last_modified(File)} of

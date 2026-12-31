@@ -84,7 +84,8 @@ get_json(Url, Opts) when is_map(Opts) ->
     MaxBytes = Opts?.max_bytes ?? ?DEFAULT_MAX_BYTES,
     ReqHeaders = [{to_charlist(K), to_charlist(V)} || {K, V} <- (Opts?.headers ?? [])],
     Request = {to_charlist(BinUrl), ReqHeaders},
-    HttpOpts = [{timeout, Timeout}, {connect_timeout, Timeout}],
+    HttpOpts = [{timeout, Timeout}, {connect_timeout, Timeout}] ++
+        case BinUrl of <<"http://", _/binary>> -> [{ssl, []}]; _ -> [] end,
     case httpc:request(get, Request, HttpOpts, [{body_format, binary}]) of
         {ok, {{_, Status, _}, RespHeaders, Body}} when Status >= 200, Status =< 299 ->
             case byte_size(Body) > MaxBytes of
