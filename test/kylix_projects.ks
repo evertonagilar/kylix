@@ -103,6 +103,8 @@ hears(Port, Text) ->
 %% ---- What the README.md says
 
 -spec shape(project()) -> [iodata()].
+%% The README.md of the language itself is its showcase, with an order of its own.
+shape(#{name := ~s"kylix", readme := Text}) -> ["there is no part called Documentação" || "Documentação" not in titles(Text)];
 shape(#{readme := Text}) ->
     Titles = titles(Text), Count = length(lines(Text)),
     ["it does not start with # and the name" || binary:first(Text) =/= $#]
@@ -166,7 +168,7 @@ targets(Dir) ->
 %% The words and the options that the program of the project gets have to be in its source.
 -spec commands(project()) -> [iodata()].
 commands(#{name := Name, dir := Dir} = P) ->
-    Sources = iolist_to_binary([element(2, file:read_file(F)) || Mask <- Name =:= ~s"kylix" ? [~s"/lib/kylix_{build,ks,grammar}.ks"] : [~s"/src/*.ks", ~s"/src/main/kylix/**/*.ks"], F <- filelib:wildcard(Dir ++ Mask)]),
+    Sources = iolist_to_binary([element(2, file:read_file(F)) || Mask <- Name =:= ~s"kylix" ? [~s"/lib/kylix_{build,ks,grammar,semantic_cli}.ks"] : [~s"/src/*.ks", ~s"/src/main/kylix/**/*.ks"], F <- filelib:wildcard(Dir ++ Mask)]),
     Programs = [unicode:characters_to_binary(Name)] ++ [filename:basename(F, ".ks") || F <- [unicode:characters_to_binary(X) || X <- filelib:wildcard(Dir ++ ~s"/src/*.ks")]],
     Lines = [words(L) || Block <- blocks(P.readme), Block.language in ["sh", "bash"], L <- lines(re:replace(Block.text, "\\\\\\n", " ", [global, {return, binary}]))],
     [[P1, ": it has no ", W] || [P1 | Args] <- lists:usort(Lines), P1 in Programs, W <- own(Args), binary:match(Sources, [<<"\"", (string:trim(W, leading, ~s"-"))/binary, "\"">>, <<"\"", W/binary>>]) =:= nomatch].

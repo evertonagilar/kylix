@@ -16,7 +16,7 @@ A assinatura passa a valer de verdade:
 - um valor que só se conhece durante a execução é conferido **na entrada da função**;
 - `X is port()` responde se um valor é do tipo, no corpo e em guardas.
 
-Isto cobre três das quatro partes da [issue 126](https://github.com/evertonagilar/kylix/issues/126). O que falta está [no fim](#o-que-ainda-não-existe).
+Isto cobre a [issue 126](https://github.com/evertonagilar/kylix/issues/126). As extensões da `#130` estão [no fim](#extensões-de-refinamento-130).
 
 ## Declarar
 
