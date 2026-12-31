@@ -21,7 +21,9 @@ O Kylix já é utilizado em projetos de infraestrutura e aplicações web:
 - [Kaptain](https://github.com/evertonagilar/kaptain) — clusters locais compatíveis com parte da API Kubernetes, com [kcri](https://github.com/evertonagilar/kcri) e [kcni](https://github.com/evertonagilar/kcni) para contêineres e rede.
 - [KCenter](https://github.com/evertonagilar/kcenter) — acompanhamento de recursos e conectividade dos clusters.
 - [KLink](https://github.com/evertonagilar/klink) e [KProxy](https://github.com/evertonagilar/kproxy) — conectividade entre máquinas e encaminhamento HTTP.
-- [kutils](https://github.com/evertonagilar/kutils) e [Voting App](https://github.com/evertonagilar/kylix_voting_app) — utilitários de terminal e uma aplicação web integrada a RabbitMQ e CouchDB.
+- [KAuth](https://github.com/evertonagilar/kauth) — identidade e segurança, em desenvolvimento.
+
+Os projetos internos, como KNote, KUtils e Voting App, validam os recursos da linguagem em cenários reais; não integram a arquitetura de produtos da plataforma.
 
 ## Experimente
 
@@ -32,11 +34,11 @@ git clone --recurse-submodules https://github.com/evertonagilar/kylix
 cd kylix
 make vm
 export PATH="$PWD/build/otp/bin:$PATH"
-kylix build examples/pedidos.ks
-./pedidos
+kylix build examples/ola.ks
+./ola
 ```
 
-O programa imprime `Lia` e `Ana`, uma por linha. Para desenvolvimento web, experimente também o [exemplo de site e API](../examples/site.ks) com `kylix build examples/site.ks` e `./site` (porta 8090; encerre com Ctrl+C). A primeira compilação pode precisar de internet para baixar dependências.
+O programa imprime `Olá, Ana!`. Para exemplos de web e segurança na sintaxe atual, consulte [Kylix Flash](FLASH.md), [Kylix Security](SECURITY.md) e a [apresentação principal](../README.md). A primeira compilação pode precisar de internet para baixar dependências.
 
 ## Documentação
 

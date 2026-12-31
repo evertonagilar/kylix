@@ -1,6 +1,8 @@
 # Kylix em prática — 25 programas
 
-A vitrine do [README](../README.md), em modo manual. Cada exemplo tem um programa-fonte `.ks` com `main/1`, o comando para compilar e executar, e o resultado esperado. Execute a partir da raiz do repositório com o [ambiente de compilação configurado](USO.md). Os servidores de demonstração escutam apenas no endereço de loopback e devem ser encerrados com Ctrl+C. Saídas apresentadas são expectativas baseadas na documentação, não registros de nova execução; a compilação destes exemplos ainda precisa ser validada no ambiente Kylix.
+Este catálogo preserva os 25 programas do showcase original, com código-fonte, comandos, resultados esperados e documentação individual. A apresentação principal do [README](../README.md) utiliza exemplos selecionados das suítes de conformidade e de integração. O catálogo foi produzido em etapas diferentes da evolução da linguagem; alguns exemplos históricos precisam ser migrados para os contratos obrigatórios e a sintaxe atual. Os resultados são expectativas documentadas, não uma nova validação de todos os programas.
+
+Execute a partir da raiz do repositório com o [ambiente de compilação configurado](USO.md). Os servidores de demonstração escutam apenas no endereço de loopback e devem ser encerrados com Ctrl+C. Os materiais visuais anteriores continuam disponíveis em [reprodução dos exemplos](imagens/exemplos.svg).
 
 - [01. Consultas que parecem SQL](showcase/01.md) — [Código-fonte](../examples/showcase/showcase_01.ks)
 - [02. Agregações sem loops manuais](showcase/02.md) — [Código-fonte](../examples/showcase/showcase_02.ks)

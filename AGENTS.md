@@ -1,79 +1,38 @@
 # Visão do ecossistema
 
-O Kylix é a fundação tecnológica de um ecossistema cujo objetivo é construir uma plataforma Kubernetes baseada nos princípios de concorrência, distribuição e tolerância a falhas do Erlang/OTP. Para isso, desenvolvemos uma linguagem de programação própria, seu compilador, máquina virtual, biblioteca padrão e tecnologias de apoio. O Kaptain constitui o núcleo da plataforma, complementado pelo KCenter, KAuth, KLink, KProxy, KCRI e KCNI. Projetos como KNote e KUtils contribuem para a validação e evolução do Kylix em cenários reais. Todos esses projetos devem ser compreendidos como partes de uma arquitetura integrada, cuja evolução prioriza expressividade, tipagem semântica, segurança, desempenho, programação declarativa e simplicidade operacional. Sempre que uma necessidade comum for identificada nas aplicações, deve-se avaliar sua resolução na própria linguagem ou na biblioteca padrão, evitando duplicação de código e fragmentação arquitetural. O ecossistema é concebido para ser desenvolvido, compreendido e mantido tanto por humanos quanto por agentes de inteligência artificial.
+O Kylix é uma linguagem de programação para sistemas distribuídos, Internet e IA e a fundação tecnológica de um ecossistema cujo objetivo é construir uma plataforma Kubernetes baseada nos princípios de concorrência, distribuição e tolerância a falhas do Erlang/OTP. Desenvolvemos a linguagem, seu compilador, máquina virtual, biblioteca padrão e tecnologias de apoio para que os componentes da plataforma evoluam de maneira integrada. O Kaptain constitui o núcleo da plataforma, complementado pelo KCenter, KAuth, KLink, KProxy, KCRI e KCNI. A evolução prioriza expressividade, tipagem semântica, segurança, desempenho, programação declarativa e simplicidade operacional, tanto para humanos quanto para agentes de inteligência artificial.
 
-## Arquitetura conceitual
+Sempre que uma aplicação revelar uma necessidade comum, avalie sua resolução na linguagem ou na biblioteca padrão antes de criar infraestrutura duplicada. KNote, KUtils e os demais projetos de teste são ambientes internos de validação da linguagem, não componentes da arquitetura de produtos Kubernetes.
+
+## Arquitetura conceitual da plataforma
 
 ```mermaid
 flowchart TB
-    subgraph PLATFORM["Plataforma Kubernetes"]
-        direction TB
-        KC["KCenter<br/>Gestão centralizada"]
-        KA["Kaptain<br/>Orquestração Kubernetes"]
-        AUTH["KAuth<br/>Identidade e segurança"]
+    KC["KCenter<br/>Gestão de clusters"]
+    KA["Kaptain<br/>Orquestração Kubernetes"]
+    AUTH["KAuth<br/>Identidade e segurança"]
+    NET["KLink · KProxy<br/>Conectividade e rede"]
+    INFRA["KCRI · KCNI<br/>Runtime de contêineres e rede"]
+    K["Kylix<br/>Fundação tecnológica"]
 
-        KC --> KA
-        KA --> AUTH
+    KC --> KA
+    KA --> AUTH
+    KA --> NET
+    KA --> INFRA
+    KA --> K
+    AUTH --> K
+    NET --> K
+    INFRA --> K
 
-        subgraph INFRA["Infraestrutura distribuída"]
-            KL["KLink<br/>Conectividade"]
-            KP["KProxy<br/>Rede e proxy"]
-            CRI["KCRI<br/>Container Runtime Interface"]
-            CNI["KCNI<br/>Container Network Interface"]
-        end
-
-        KA --> KL
-        KA --> KP
-        KA --> CRI
-        KA --> CNI
-    end
-
-    subgraph APPS["Aplicações e ferramentas"]
-        KN["KNote<br/>Aplicação web"]
-        KU["KUtils<br/>Ferramentas utilitárias"]
-    end
-
-    subgraph KYLIX["Kylix — Fundação tecnológica"]
-        direction TB
-        LANG["Linguagem Kylix"]
-
-        subgraph LIB["Biblioteca padrão e tecnologias de apoio"]
-            QUERY["Kylix Query"]
-            SQL["Kylix SQL"]
-            SEC["Kylix Security"]
-            WEB["Kylix Flash / Jinja"]
-            SEM["Semantic Engine"]
-            NET["Rede e comunicação"]
-        end
-
-        COMP["Compilador e sistema de tipos"]
-        VM["Kylix VM — Rust"]
-        OTP["Modelo de concorrência e distribuição Erlang/OTP"]
-
-        LANG --> COMP
-        COMP --> VM
-        LIB --> VM
-        VM --- OTP
-    end
-
-    PLATFORM --> KYLIX
-    APPS --> KYLIX
-    APPS -. "Validação e evolução" .-> KYLIX
-
+    classDef foundation fill:#263238,stroke:#546e7a,color:#ffffff
     classDef platform fill:#dbeafe,stroke:#2563eb,color:#172554
-    classDef infra fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
-    classDef core fill:#263238,stroke:#546e7a,color:#ffffff
-    classDef library fill:#d1fae5,stroke:#059669,color:#064e3b
-    classDef apps fill:#fef3c7,stroke:#d97706,color:#78350f
-
-    class KC,KA,AUTH platform
-    class KL,KP,CRI,CNI infra
-    class LANG,COMP,VM,OTP core
-    class QUERY,SQL,SEC,WEB,SEM,NET library
-    class KN,KU apps
+    classDef security fill:#d1fae5,stroke:#059669,color:#064e3b
+    class K foundation
+    class KC,KA,NET,INFRA platform
+    class AUTH security
 ```
 
-O diagrama representa a arquitetura-alvo do ecossistema, incluindo integrações em desenvolvimento, e não uma declaração de que todos os componentes já estão concluídos.
+Este diagrama representa a arquitetura-alvo do ecossistema, incluindo integrações em desenvolvimento. Consulte o [README](README.md) para a arquitetura da linguagem e do Semantic Engine.
 
 # Regras para quem desenvolve este projeto
 
