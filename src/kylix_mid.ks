@@ -3405,10 +3405,9 @@ type({type, _, record, [{atom, _, Name} | Given]}, #{module := M, depth := D} = 
 type({type, _, map, any}, _) -> erl_types:t_map();
 type({type, _, map, Fields}, C) ->
     Pairs = [{case Kind of map_field_exact -> mandatory; _ -> optional end, type(K, C), type(V, C)} || {type, _, Kind, [K, V]} <- Fields],
-    case Pairs.all(({_, K, _}) -> erl_types:t_is_singleton(K)) of
-        true -> erl_types:t_map(lists:ukeysort(1, [{K, Kind, V} || {Kind, K, V} <- Pairs]), ?NONE, ?NONE);
-        false -> erl_types:t_map([], erl_types:t_sup([K || {_, K, _} <- Pairs]), erl_types:t_sup([V || {_, _, V} <- Pairs]))
-    end;
+    %% In #{args := A, atom() => B} the value of args is A: B is of the other keys.
+    {Own, Others} = lists:partition(({_, K, _}) -> erl_types:t_is_singleton(K), Pairs),
+    erl_types:t_map(lists:ukeysort(1, [{K, Kind, V} || {Kind, K, V} <- Own]), erl_types:t_sup([K || {_, K, _} <- Others]), erl_types:t_sup([V || {_, _, V} <- Others]));
 type({type, _, F, []}, _) when F in ['fun', function] -> erl_types:t_fun();
 type({type, _, 'fun', [{type, _, any}, R]}, C) -> erl_types:t_fun(type(R, C));
 type({type, _, 'fun', [{type, _, product, As}, R]}, C) -> erl_types:t_fun([type(A, C) || A <- As], type(R, C));

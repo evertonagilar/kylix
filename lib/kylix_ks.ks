@@ -3988,7 +3988,8 @@ normalize_short_toks([{atom, _, _} = M, {':', _} = C, {atom, _, _} = T | Rest], 
 normalize_short_toks([{atom, _, A} = Tok | Rest], Prev, OwnTypes, Strict) when Prev !== ':', Prev !== '#', Prev !== '.' ->
     Next = skip(Rest),
     IsCall = case Next of [{group, {'(', _}, _, _} | _] -> true; _ -> false end,
-    IsMapKey = case Next of [{K, _} | _] when K in ['=>', ':='] -> true; _ -> false end,
+    %% #{atom => T} has the key atom, but the names in a union, as binary | atom => T, are types.
+    IsMapKey = Prev =/= '|' andalso case Next of [{K, _} | _] when K in ['=>', ':='] -> true; _ -> false end,
     case IsCall orelse is_quoted_atom(Tok) of
         true -> [Tok | normalize_short_toks(Rest, atom, OwnTypes, Strict)];
         false ->
@@ -5281,8 +5282,9 @@ has_variable(Es) -> has_var(Es).
 -spec has_var([element()]) -> boolean().
 has_var(Es) -> Es.any(fun({var, _, V}) -> V !== '_'; ({group, _, Inside, _}) -> has_var(Inside); (_) -> false end).
 
+%% The names of the types stay as they are: json() and string() still have to become the ones of Erlang.
 -spec one_line_of([element()]) -> [element()].
-one_line_of(Es) -> [{raw, one_line(Es)}].
+one_line_of(Es) -> [case E of {group, Open, Inside, Close} -> {group, Open, one_line_of(Inside), Close}; _ -> is_space(E) ? space() : E end || E <- Es].
 
 %% A default uses only what is before it, and one that is a constant is of the type, when this has a where.
 -spec check_signature(params(), place()) -> [].
