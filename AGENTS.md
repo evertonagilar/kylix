@@ -15,7 +15,7 @@
 
 # Especificação da linguagem
 
-- Consulte [spec/README.md](spec/README.md), [gramática EBNF](spec/kylix.ebnf) e regras semânticas antes de propor sintaxe, escrever exemplos ou alterar o compilador. A edição candidata indica explicitamente o que ainda requer revisão/conformidade.
+- Consulte [spec/README.md](spec/README.md), [gramática EBNF](spec/kylix.ebnf) e regras semânticas antes de propor sintaxe, escrever exemplos ou alterar o compilador. A edição 0.1 é a referência normativa do perfil implementado; a matriz de compatibilidade e os testes identificam as lacunas e propostas que ainda exigem validação.
 - Código novo `.ks` usa a sintaxe moderna e contratos obrigatórios; não use formas legadas para contornar tipos/diagnósticos. Declare enums simbólicos fechados. `.erl` mantém a sintaxe Erlang.
 - Mudou sintaxe ou semântica? No mesmo PR, atualize a regra da spec (EBNF se pertinente), implementação, casos válidos/inválidos, documentação e Semantic Engine quando aplicável. Rode `make test-spec` e as suítes afetadas; não declare funcionalidade pendente como implementada.
 - Havendo divergência entre implementação e spec, registre um caso mínimo e peça decisão ao mantenedor; não invente a regra nem crie parser paralelo.
