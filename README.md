@@ -1,8 +1,6 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/imagens/kylix-readme-lockup-dark.png">
-    <img src="docs/imagens/kylix-readme-lockup-light.png" width="420" alt="Kylix">
-  </picture>
+  <a href="docs/imagens/kylix-readme-lockup-light.png#gh-light-mode-only"><img src="docs/imagens/kylix-readme-lockup-light.png#gh-light-mode-only" width="420" alt="Kylix"></a>
+  <a href="docs/imagens/kylix-readme-lockup-dark.png#gh-dark-mode-only"><img src="docs/imagens/kylix-readme-lockup-dark.png#gh-dark-mode-only" width="420" alt="Kylix"></a>
 </p>
 
 <h1 align="center">Uma linguagem para sistemas distribuídos, Internet e IA.</h1>
