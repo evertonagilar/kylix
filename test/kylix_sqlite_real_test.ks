@@ -8,6 +8,8 @@
 
 -export([run/0]).
 
+-include_lib("kylix/include/kylix_db.hrl").
+
 -sql create_notes :: {
     CREATE TABLE notes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -102,11 +104,7 @@ run_one(Name, F) ->
 %% 1. Real sqlite::memory: CRUD via -sql, SQL injection parameter safety, Kylix Query eager & lazy, real tx commit/rollback
 -spec test_sqlite_memory() -> ok.
 test_sqlite_memory() ->
-    {ok, DB} = kylix_db:connect("sqlite::memory:", #{
-        foreign_keys => true,
-        busy_timeout => 5000,
-        journal_mode => wal
-    }),
+    {ok, DB} = kylix_db:connect(#datasource{url = "sqlite::memory:", sqlite = #{foreign_keys => true, busy_timeout => 5000, journal_mode => wal}}),
     defer kylix_db:close_conn(DB),
 
     ok = kylix_db:ping(DB),
@@ -164,13 +162,13 @@ test_sqlite_persistent_file() ->
     defer file:delete(DbFile ++ ~s"-shm"),
 
     Url = unicode:characters_to_binary(~s"sqlite://" ++ DbFile),
-    {ok, DB1} = kylix_db:connect(Url),
+    {ok, DB1} = kylix_db:connect(#datasource{url = Url}),
     {ok, _} = kylix_db:exec(DB1, create_contacts()),
     {ok, _} = kylix_db:exec(DB1, insert_contact(), #{name => "Ada Lovelace"}),
     ok = kylix_db:close_conn(DB1),
 
     %% Reopen fresh connection and verify data persisted
-    {ok, DB2} = kylix_db:connect(Url),
+    {ok, DB2} = kylix_db:connect(#datasource{url = Url}),
     defer kylix_db:close_conn(DB2),
     Names = [from C in kylix_db:table(DB2, "contacts") select C.name],
     ["Ada Lovelace"] = Names,
@@ -185,12 +183,7 @@ test_connect_options_and_diagnostics() ->
     defer file:delete(DbFile ++ ~s"-shm"),
 
     Url = unicode:characters_to_binary(~s"sqlite://" ++ DbFile),
-    {ok, DB} = kylix_db:connect(Url, #{
-        foreign_keys => true,
-        busy_timeout => 7500,
-        journal_mode => wal,
-        synchronous => normal
-    }),
+    {ok, DB} = kylix_db:connect(#datasource{url = Url, sqlite = #{foreign_keys => true, busy_timeout => 7500, journal_mode => wal, synchronous => normal}}),
     defer kylix_db:close_conn(DB),
 
     {ok, #{ok := true, status := "ok"}} = kylix_db:integrity_check(DB),
@@ -218,7 +211,7 @@ test_backup_and_restore() ->
     BadFile = Base ++ ~s"_corrupt.db",
 
     Url = unicode:characters_to_binary(~s"sqlite://" ++ DbFile),
-    {ok, DB} = kylix_db:connect(Url),
+    {ok, DB} = kylix_db:connect(#datasource{url = Url}),
     {ok, _} = kylix_db:exec(DB, create_contacts()),
     {ok, _} = kylix_db:exec(DB, insert_contact(), #{name => "Grace Hopper"}),
     {ok, #{bytes := Bytes}} = kylix_db:backup(DB, BackupFile),
@@ -238,7 +231,7 @@ test_backup_and_restore() ->
     %% Restore into target file
     {ok, #{bytes := RBytes}} = kylix_db:restore(BackupFile, TargetFile),
     true = RBytes > 0,
-    {ok, RDB} = kylix_db:connect(unicode:characters_to_binary(~s"sqlite://" ++ TargetFile)),
+    {ok, RDB} = kylix_db:connect(#datasource{url = unicode:characters_to_binary(~s"sqlite://" ++ TargetFile)}),
     ["Grace Hopper"] = [from C in kylix_db:table(RDB, "contacts") select C.name],
     ok = kylix_db:close_conn(RDB),
 
@@ -257,7 +250,7 @@ test_backup_and_restore() ->
     ok = file:write_file(BadFile, binary:part(Whole, 0, byte_size(Whole) div 2)),
     {error, _} = kylix_db:restore(BadFile, TargetFile, #{overwrite => true}),
     %% Target must still be intact after failed corrupt restore!
-    {ok, RDB2} = kylix_db:connect(unicode:characters_to_binary(~s"sqlite://" ++ TargetFile)),
+    {ok, RDB2} = kylix_db:connect(#datasource{url = unicode:characters_to_binary(~s"sqlite://" ++ TargetFile)}),
     ["Grace Hopper"] = [from C in kylix_db:table(RDB2, "contacts") select C.name],
     {ok, _} = kylix_db:exec(RDB2, insert_contact(), #{name => "Only in the target"}),
     %% Open: refused. Closed: replaced, without the log of the old one.
@@ -265,7 +258,7 @@ test_backup_and_restore() ->
     2 = length([from C in kylix_db:table(RDB2, "contacts") select C.name]),
     ok = kylix_db:close_conn(RDB2),
     {ok, _} = kylix_db:restore(BackupFile, TargetFile, #{overwrite => true}),
-    {ok, RDB3} = kylix_db:connect(unicode:characters_to_binary(~s"sqlite://" ++ TargetFile)),
+    {ok, RDB3} = kylix_db:connect(#datasource{url = unicode:characters_to_binary(~s"sqlite://" ++ TargetFile)}),
     ["Grace Hopper"] = [from C in kylix_db:table(RDB3, "contacts") select C.name],
     ok = kylix_db:close_conn(RDB3),
     %% Nothing half done is left
@@ -298,7 +291,7 @@ test_migrations_full_lifecycle() ->
     ok = file:write_file(filename:join(MigDir, ~s"V10__more.sql"), V10),
 
     Url = unicode:characters_to_binary(~s"sqlite://" ++ DbFile),
-    {ok, DB} = kylix_db:connect(Url),
+    {ok, DB} = kylix_db:connect(#datasource{url = Url}),
     defer kylix_db:close_conn(DB),
 
     %% First apply: deterministic numeric order V001 -> V2 -> V10
@@ -356,7 +349,7 @@ test_migrations_full_lifecycle() ->
     {error, {migration_location_not_found, _}} = kylix_db_migration:apply(DB, "db/none", #{app => stdlib}),
 
     %% Asking for the status does not write
-    {ok, Fresh} = kylix_db:connect("sqlite::memory:"),
+    {ok, Fresh} = kylix_db:connect(#datasource{url = "sqlite::memory:"}),
     {ok, #{applied := [], current_version := none}} = kylix_db_migration:status(Fresh, MigDir),
     {ok, #{schema_version := 0, migrations := []}} = kylix_db:diagnose(Fresh),
     ok = kylix_db:close_conn(Fresh),
@@ -392,7 +385,7 @@ test_migrations_concurrent_startup() ->
     Url = unicode:characters_to_binary(~s"sqlite://" ++ DbFile),
     Parent = self(),
     Pids = [spawn(fun() ->
-        Res = case kylix_db:connect(Url, #{busy_timeout => 10000}) of
+        Res = case kylix_db:connect(#datasource{url = Url, sqlite = #{busy_timeout => 10000}}) of
             {ok, C} ->
                 Applied = kylix_db_migration:apply(C, MigDir),
                 _ = kylix_db:close_conn(C),
@@ -406,7 +399,7 @@ test_migrations_concurrent_startup() ->
     %% Only one of them did it
     [["V001__init.sql"]] = [Rep.applied || {ok, Rep} <- Results, Rep.applied =/= []],
 
-    {ok, CheckConn} = kylix_db:connect(Url),
+    {ok, CheckConn} = kylix_db:connect(#datasource{url = Url}),
     defer kylix_db:close_conn(CheckConn),
     {ok, [#{cnt := 1}]} = kylix_db:query(CheckConn, count_items()),
     ok.
@@ -434,10 +427,11 @@ test_sqlite_standalone_executable() ->
 
     MainKs = "-module(sqlitedemo).\n"
              "-export([main/1]).\n"
+             "-include_lib(\"kylix/include/kylix_db.hrl\").\n"
              "-sql insert_k :: { INSERT INTO t (k) VALUES (:k) }.\n"
              "-spec main([charlist()]) -> ok.\n"
              "main(_) ->\n"
-             "    {ok, DB} = kylix_db:connect(\"sqlite::memory:\"),\n"
+             "    {ok, DB} = kylix_db:connect(#datasource{url = \"sqlite::memory:\"}),\n"
              "    {ok, #{applied := [\"V001__init.sql\"]}} = kylix_db_migration:apply(DB, \"db/migration\"),\n"
              "    {ok, _} = kylix_db:exec(DB, insert_k(), #{k => \"knote-ok\"}),\n"
              "    [Val] = [from R in kylix_db:table(DB, \"t\") select R.k],\n"

@@ -5,10 +5,9 @@ O módulo [`lib/kylix_db.ks`](../lib/kylix_db.ks) implementa o **Database Query 
 ## 1. Uso com Kylix Query
 
 ```erlang
-{ok, Conn} = kylix_db:connect("postgres://localhost/empresa", #{
-    drivers => [postgres],
-    adapter => MeuAdaptador
-}),
+-include_lib("kylix/include/kylix_db.hrl").
+
+{ok, Conn} = kylix_db:connect(#datasource{url = "sqlite:///dados/empresa.db"}),
 
 Pods = kylix_db:table(Conn, "pods"),
 
@@ -39,8 +38,8 @@ Rows = lazy from P in kylix_db:table(Conn, "pods")
 - **Parâmetros vinculados sempre:** valores do usuário nunca são interpolados no SQL.
 - **Validação estrita de identificadores:** nomes fora de `^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$` retornam `{error, {invalid_identifier, Ident}}`.
 - **Pushdown conservador:** quando há filtro residual local, `kylix_db:compile_sql/3` mantém `SELECT *` (para preservar colunas necessárias ao residual) e move `LIMIT`/`OFFSET` para o residual local.
-- **Política remota:** com `policy => #{allow_local => false}`, predicados não traduzíveis são recusados sem varredura da tabela.
-- **Guarda de runtime:** `connect/2` usa `kylix_native_deps:check_url_allowed/2` para rejeitar esquemas fora do conjunto de drivers compilados.
+- **Política remota:** com `policy = #{allow_local => false}` no `#datasource{}`, predicados não traduzíveis são recusados sem varredura da tabela.
+- **Guarda de runtime:** `connect/1` usa `kylix_native_deps:check_url_allowed/2` para rejeitar esquemas fora do conjunto de drivers compilados.
 
 ## 3. Transações (sem SQL textual público, `#239`)
 
@@ -64,7 +63,7 @@ Exceções ou retornos `{error, Reason}` dentro da função disparam `ROLLBACK` 
 
 O backend nativo SQLite é fornecido pelo binário auxiliar externo `native/kylix-db-helper` (~1,7 MB, SQLx + SQLite bundled, compilado fora da VM preservando zero crates em `vm/`), integrado via Erlang Port binário (`lib/kylix_db_port.ks`):
 
-- **Zero configuração para SQLite:** `kylix_db:connect("sqlite::memory:")` e `kylix_db:connect("sqlite:///caminho/app.db")` selecionam `kylix_db_port` automaticamente.
+- **Zero configuração para SQLite:** `#datasource{url = "sqlite::memory:"}` e `#datasource{url = "sqlite:///caminho/app.db"}` selecionam `kylix_db_port` automaticamente.
 - **`sqlite::memory:` persistente na sessão:** mantém uma única conexão persistente na vida do processo worker, permitindo que todas as requisições HTTP (ex: KNote) compartilhem o mesmo banco em memória.
 - **Empacotamento condicional no `kylix build`:** `kylix-db-helper` e o manifesto `priv/kylix_db_drivers.term` só são embutidos no executável quando a aplicação importa `kylix_db`. Aplicações sem banco permanecem leves.
 - **Streaming incremental:** `open_cursor` / `fetch_cursor` / `close_cursor` com `cursor_id` opaco e fechamento imediato em `eof` ou `limit`/`take` antecipado.
@@ -110,13 +109,50 @@ Migrações SQL versionadas seguem o layout padrão `src/main/resources/db/migra
 - O SQLite ignora `PRAGMA foreign_keys` dentro de uma transação: uma migração que recria uma tabela referenciada por outras precisa de uma conexão aberta com `foreign_keys => false`.
 - Nenhuma execução automática durante compilação ou `prepare/2`.
 
-## 7. Configuração de conexão e operações administrativas tipadas (`#239`)
+## 7. A fonte de dados: `#datasource{}` (`#246`)
+
+`connect/1` recebe um `#datasource{}`, o registro que a biblioteca distribui em `kylix/include/kylix_db.hrl`. Os nomes são os do Spring Boot. Ele é só a configuração: a conexão é o `conn()` que `connect/1` devolve.
+
+| Campo | O que é |
+|---|---|
+| `url` | O endereço. O esquema (`sqlite:`, `postgres://`) escolhe o driver |
+| `username`, `password` | As credenciais, fora da URL. Com credenciais também na URL, o resultado é `{error, {conflicting_credentials, _}}` |
+| `sqlite` | O que só o SQLite tem: `foreign_keys`, `busy_timeout`, `journal_mode`, `synchronous`. Com outro banco é um erro |
+| `policy` | O que uma consulta remota pode fazer aqui |
+| `adapter` | Só para extensões e testes: um módulo com `db_exec/3`, ou uma função igual. Não desliga nenhuma conferência |
+
+O endereço passa por três conferências:
+
+1. **A forma**, em qualquer banco: um esquema, algo depois dele e nenhum caractere de controle. Um texto escrito no código é conferido ao compilar, e o que vem de fora, em `connect/1`. Os parâmetros não são conhecidos aqui: um nome novo passa.
+2. **O driver**, pelo esquema. Um que não está no programa é `driver_not_compiled` ou `unsupported_database_scheme`. Se ninguém fala com esse banco, `driver_unavailable`: nunca uma conexão que não existe. Hoje só o SQLite tem driver; os outros estão na `#186`.
+3. **O driver**, ao abrir: os parâmetros, o arquivo, a senha.
+
+A senha vai só para o driver. O `conn()` e os erros têm a URL sem ela.
+
+No `application.yaml`:
+
+```yaml
+datasource:
+  url: ${DATABASE_URL:sqlite::memory:}
+  username: ${DATABASE_USERNAME:}
+  password: ${DATABASE_PASSWORD:}
+  sqlite:
+    busy-timeout: 5000
+```
+
+`kylix_db:datasource/1` converte esse bloco, lido por [`kylix_config`](CONFIG.md), no registro. Uma chave desconhecida é um erro, e um valor vazio é como se não estivesse lá:
 
 ```erlang
-{ok, Conn} = kylix_db:connect(Url, #{
-    foreign_keys => true,
-    busy_timeout => 5000,
-    journal_mode => wal
+{ok, Source} = kylix_db:datasource(Config."datasource"),
+{ok, Conn} = kylix_db:connect(Source).
+```
+
+## 8. Operações administrativas tipadas (`#239`)
+
+```erlang
+{ok, Conn} = kylix_db:connect(#datasource{
+    url = Url,
+    sqlite = #{foreign_keys => true, busy_timeout => 5000, journal_mode => wal}
 }),
 ok = kylix_db:ping(Conn),
 {ok, Integrity} = kylix_db:integrity_check(Conn),
@@ -128,7 +164,7 @@ ok = kylix_db:close_conn(Conn),
 
 | Operação | Escopo | Observações |
 |---|---|---|
-| `connect/2` (`foreign_keys`, `busy_timeout`, `journal_mode`, `synchronous`) | SQLite | Validado antes de abrir a conexão, e o modo do journal é conferido depois; `:memory:` não tem WAL, e fica no seu modo |
+| `connect/1` (`foreign_keys`, `busy_timeout`, `journal_mode`, `synchronous`) | SQLite | Validado antes de abrir a conexão, e o modo do journal é conferido depois; `:memory:` não tem WAL, e fica no seu modo |
 | `ping/1` | Portável | Health check leve (`SELECT 1`) |
 | `integrity_check/1`, `diagnose/1` | SQLite | Integridade, PRAGMAs, `schema_version`, tamanho e histórico de migrações. Só lê, e uma falha do banco volta como erro |
 | `backup/2,3` | SQLite | Consistente, com o banco em uso (`VACUUM INTO ?` ao lado do destino, verificação e troca de nome). Recusa o próprio banco como destino |
@@ -139,7 +175,7 @@ ok = kylix_db:close_conn(Conn),
 
 Drivers ainda sem suporte real (ex.: PostgreSQL/MySQL/ODBC antes da `#186`) retornam `{error, {unsupported_driver_feature, Dialect, Feature}}`, também para uma opção do SQLite em `connect/2`.
 
-## 8. Testes
+## 9. Testes
 
 ```bash
 make test-db       # Suítes do provider/dialeto SQL, transações e rejeição de descritores inválidos (VM Kylix + Erlang/OTP oficial)

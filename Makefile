@@ -86,7 +86,7 @@ endif
 .PHONY: programs
 programs: build/kylix_vm ## Os nomes dos programas (erl, erlc, kylix...) em build/otp/bin
 	@mkdir -p build/otp/$(ERTS)/bin
-	@ln -f build/kylix_vm build/otp/$(ERTS)/bin/beam.smp 2>/dev/null || cp build/kylix_vm build/otp/$(ERTS)/bin/beam.smp
+	@[ build/kylix_vm -ef build/otp/$(ERTS)/bin/beam.smp ] || ln -f build/kylix_vm build/otp/$(ERTS)/bin/beam.smp 2>/dev/null || cp build/kylix_vm build/otp/$(ERTS)/bin/beam.smp
 	@for p in $(PROGRAMS); do ln -sfn beam.smp build/otp/$(ERTS)/bin/$$p; ln -sfn ../$(ERTS)/bin/$$p build/otp/bin/$$p; done
 	@mkdir -p build/otp/lib/$(OS_MON)/priv/bin
 	@for p in memsup cpu_sup; do ln -sfn ../../../../$(ERTS)/bin/beam.smp build/otp/lib/$(OS_MON)/priv/bin/$$p; done
@@ -457,7 +457,7 @@ test-db: vm build/erl/.ready ## kylix_db (#166, #181 Stage D)
 	./build/otp/bin/kylix erl -o build/test test/kylix_db_test.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_db_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_db_test:run()."
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}, nowarn_types]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_native_deps.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_db.erl\", \"kylix_db_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), code:add_pathz(\"../otp/lib/kylix-$(VERSION)/ebin\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}, nowarn_types, {i,\"../otp/lib/kylix-$(VERSION)/include\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_native_deps.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_db.erl\", \"kylix_db_test.erl\"]], halt()."
 	@cd build/test && timeout 100 $(OTHER) -noinput -pa other -eval "kylix_db_test:run()."
 
 test-native-deps: vm build/erl/.ready ## kylix_native_deps (#166)

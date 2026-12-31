@@ -5,6 +5,8 @@
 -module(kylix_sql_test).
 
 -export([run/0, contact/0, contact_rec/0]).
+
+-include_lib("kylix/include/kylix_db.hrl").
 -export_type([contact/0, contact_rec/0]).
 
 -record contact_entity {
@@ -225,13 +227,13 @@ test_dialect_compilation() ->
     {error, {missing_sql_param, phone}} = kylix_db:compile_descriptor(sqlite, Desc, #{id => 7, name => <<"Ana">>}),
     {error, {unexpected_sql_param, extra}} = kylix_db:compile_descriptor(sqlite, Desc, #{id => 7, name => <<"Ana">>, phone => <<"999">>, extra => 1}),
     %% Returning rejected on unsupported dialects
-    {error, {unsupported_dialect_feature, mysql, returning}} = kylix_db:query(#{'__type__' => 'kylix_db_conn', url => <<"mysql://x">>, dialect => mysql, drivers => [mysql]}, insert_contact_returning(), #{user_id => 1, name => <<"A">>, phone => null}),
+    {error, {unsupported_dialect_feature, mysql, returning}} = kylix_db:query(#{'__type__' => 'kylix_db_conn', url => <<"mysql://x">>, dialect => mysql, adapter => kylix_db_port}, insert_contact_returning(), #{user_id => 1, name => <<"A">>, phone => null}),
     ok.
 
 %% 4. SQLite empty query + explicit prepare (never infers from first row, never executes)
 -spec test_sqlite_empty_and_prepare() -> ok.
 test_sqlite_empty_and_prepare() ->
-    {ok, Db} = kylix_db:connect("sqlite::memory:"),
+    {ok, Db} = kylix_db:connect(#datasource{url = "sqlite::memory:"}),
     {ok, _} = kylix_db:exec(Db, create_contacts()),
     {ok, _} = kylix_db:exec(Db, create_events()),
     %% Explicit prepare on empty table succeeds and resolves metadata without executing
@@ -256,7 +258,7 @@ test_sqlite_empty_and_prepare() ->
 %% 5. Maps materialization, LEFT JOIN NULL, dot access & COUNT(*) aggregation
 -spec test_sqlite_maps_left_join() -> ok.
 test_sqlite_maps_left_join() ->
-    {ok, Db} = kylix_db:connect("sqlite::memory:"),
+    {ok, Db} = kylix_db:connect(#datasource{url = "sqlite::memory:"}),
     {ok, _} = kylix_db:exec(Db, create_contacts()),
     {ok, _} = kylix_db:exec(Db, create_events()),
     {ok, #{rows_affected := 1, last_insert_rowid := Id1}} = kylix_db:exec(Db, insert_contact(), #{user_id => 10, name => <<"Maria">>, phone => <<"111">>}),
@@ -279,7 +281,7 @@ test_sqlite_maps_left_join() ->
 %% 6. Record materialization (#contact_entity{}) with defaults
 -spec test_sqlite_records() -> ok.
 test_sqlite_records() ->
-    {ok, Db} = kylix_db:connect("sqlite::memory:"),
+    {ok, Db} = kylix_db:connect(#datasource{url = "sqlite::memory:"}),
     {ok, _} = kylix_db:exec(Db, create_contacts()),
     {ok, #{last_insert_rowid := Id1}} = kylix_db:exec(Db, insert_contact(), #{user_id => 1, name => <<"Carla">>, phone => <<"888">>}),
     {ok, [Rec]} = find_contact_rec(Db, Id1),
@@ -293,7 +295,7 @@ test_sqlite_records() ->
 %% 7. DML, INSERT ... RETURNING, UPDATE, DELETE & transactions (commit + rollback)
 -spec test_sqlite_dml_returning_tx() -> ok.
 test_sqlite_dml_returning_tx() ->
-    {ok, Db} = kylix_db:connect("sqlite::memory:"),
+    {ok, Db} = kylix_db:connect(#datasource{url = "sqlite::memory:"}),
     {ok, _} = kylix_db:exec(Db, create_contacts()),
     %% INSERT ... RETURNING materializes typed map
     {ok, [Created]} = kylix_db:query(Db, insert_contact_returning(), #{user_id => 5, name => <<"Pedro">>, phone => <<"555">>}),
@@ -320,7 +322,7 @@ test_sqlite_dml_returning_tx() ->
 %% 8. SQL Injection protection with real SQLite
 -spec test_sql_injection() -> ok.
 test_sql_injection() ->
-    {ok, Db} = kylix_db:connect("sqlite::memory:"),
+    {ok, Db} = kylix_db:connect(#datasource{url = "sqlite::memory:"}),
     {ok, _} = kylix_db:exec(Db, create_contacts()),
     Payload = <<"'; DROP TABLE contacts; --">>,
     Payload2 = <<"a' OR '1'='1">>,
@@ -339,8 +341,8 @@ test_sql_injection() ->
 %% 9. Schema drift detection & connection isolation
 -spec test_schema_drift_and_isolation() -> ok.
 test_schema_drift_and_isolation() ->
-    {ok, Db1} = kylix_db:connect("sqlite::memory:"),
-    {ok, Db2} = kylix_db:connect("sqlite::memory:"),
+    {ok, Db1} = kylix_db:connect(#datasource{url = "sqlite::memory:"}),
+    {ok, Db2} = kylix_db:connect(#datasource{url = "sqlite::memory:"}),
     {ok, _} = kylix_db:exec(Db1, create_contacts()),
     {ok, _} = kylix_db:exec(Db1, create_events()),
     %% Db1 prepares and caches contact()
@@ -359,7 +361,7 @@ test_schema_drift_and_isolation() ->
 %% 10. Incompatible SQL types rejected during record materialization
 -spec test_incompatible_record_types() -> ok.
 test_incompatible_record_types() ->
-    {ok, Db} = kylix_db:connect("sqlite::memory:"),
+    {ok, Db} = kylix_db:connect(#datasource{url = "sqlite::memory:"}),
     {ok, _} = kylix_db:exec(Db, bad_type_table()),
     {ok, _} = kylix_db:exec(Db, insert_bad_type(), #{id => <<"not-an-int">>, name => 999, phone => <<"x">>}),
     {error, {record_field_type_mismatch, contact_entity, _, _}} = kylix_db:query(Db, contact_rec(), #{id => <<"not-an-int">>}),

@@ -76,7 +76,8 @@
 -type tail() :: none | {fa(), t()}.
 -type spec() :: none | [{Args :: [t()], Result :: t()}].
 %% How a type is read: the module of its names, the values of its variables, and how deep it may still go.
--type context() :: #{module := module(), vars := #{atom() => {form, form()} | {type, t()}}, depth := integer()}.
+%% literal: the text that is written there, which is not in a t().
+-type context() :: #{module := module(), vars := #{atom() => {form, form()} | {type, t()}}, depth := integer(), literal => binary()}.
 -type info() :: #{types := map(), records := map(), refined := map(), specs := map(), exports := all | [fa()]}.
 %% Where a value is wrong, the type as it was written, and what is there.
 -type refuted() :: none | {Path :: [literal_val()], Type :: iodata(), t()}.
@@ -2633,7 +2634,7 @@ check_expr(E, Env, Tail) ->
         {FA, Expected} when T !== ?NONE ->
             M = get(types_module),
             Told = case info(M) of
-                #{specs := #{FA := [Clause]}} -> {_, X, C} = clause_forms(Clause, M), warn_refuted(anno(E), {return, FA}, X, T, C);
+                #{specs := #{FA := [Clause]}} -> {_, X, C} = clause_forms(Clause, M), warn_refuted(E, {return, FA}, X, T, C);
                 _ -> false
             end,
             case not Told andalso erl_types:t_inf(T, Expected) of
@@ -2827,7 +2828,7 @@ record_values(Name, Fields, Declared, Env) ->
             Common ->
                 M = get(types_module),
                 #{records := #{Name := All}} = info(M),
-                Told = [F || {typed_record_field, F1, X} <- All, field_name(F1) === F, T !== erl_types:t_atom(undefined), warn_refuted(anno(E), {field, Name, F}, X, T, #{module => M, vars => #{}, depth => 6})],
+                Told = [F || {typed_record_field, F1, X} <- All, field_name(F1) === F, T !== erl_types:t_atom(undefined), warn_refuted(E, {field, Name, F}, X, T, #{module => M, vars => #{}, depth => 6})],
                 Common === ?NONE andalso Told === [] andalso warn(anno(E), {field, Name, F, Expected, T})
         end,
         {Acc#{F => case T of ?NONE -> ?ANY; _ -> erl_types:t_limit(T, 5) end}, Env2}
@@ -3037,7 +3038,7 @@ refuted_args(M, FA, Name, Args, Ts) ->
     case info(M) of
         #{specs := #{FA := [Clause]}} ->
             {Forms, _, C} = clause_forms(Clause, M),
-            true in [warn_refuted(anno(E), {argument, Name, N}, X, T, C) || {N, {E, X, T}} <- lists:enumerate(lists:zip3(Args, Forms, Ts))];
+            true in [warn_refuted(E, {argument, Name, N}, X, T, C) || {N, {E, X, T}} <- lists:enumerate(lists:zip3(Args, Forms, Ts))];
         _ -> false
     end.
 
@@ -3047,9 +3048,13 @@ clause_forms({type, _, bounded_fun, [Fun, Constraints]}, M) ->
     {Args, R, C#{vars := #{V => {form, T} || {type, _, constraint, [{atom, _, is_subtype}, [{var, _, V}, T]]} <- Constraints}}};
 clause_forms({type, _, 'fun', [{type, _, product, Args}, R]}, M) -> {Args, R, #{module => M, vars => #{}, depth => 6}}.
 
--spec warn_refuted(erl_anno:anno(), error_reason(), form(), t(), context()) -> boolean().
-warn_refuted(Anno, What, Form, T, C) ->
-    case refuted(Form, T, C) of none -> false; Refuted -> report(Anno, {refuted, What, Refuted}), true end.
+-spec warn_refuted(form(), error_reason(), form(), t(), context()) -> boolean().
+warn_refuted(E, What, Form, T, C) ->
+    C1 = case E of
+        {bin, _, _} -> try erl_parse:normalise(E) of B when is_binary(B) -> C#{literal => B} catch _:_ -> C end;
+        _ -> C
+    end,
+    case refuted(Form, T, C1) of none -> false; Refuted -> report(anno(E), {refuted, What, Refuted}), true end.
 
 -spec refuted(form(), t(), context()) -> refuted().
 refuted(_, T, #{depth := D}) when D < 1; T === ?NONE -> none;
@@ -3065,7 +3070,7 @@ refuted({type, _, union, Xs}, T, C) ->
         none -> erl_types:t_inf(type(X, C), T) === ?NONE ? {[], erl_pp_type(X), T} : none;
         Refuted -> Refuted
     end || X <- Xs],
-    none not in Each andalso constants(T) !== unknown ? {[], lists:join(" | ", [Text || {_, Text, _} <- Each]), T} : none;
+    none not in Each andalso (is_map_key(literal, C) orelse constants(T) !== unknown) ? {[], lists:join(" | ", [Text || {_, Text, _} <- Each]), T} : none;
 refuted({type, _, tuple, Xs}, T, C) when is_list(Xs) -> refuted_parts(lists:enumerate(Xs), T, length(Xs), C);
 refuted({type, _, record, [{atom, _, Name} | _]}, T, #{module := M} = C) ->
     case info(M) of
@@ -3091,11 +3096,16 @@ refuted_name(M, Name, Args, T, #{depth := D} = C) ->
             Named = io_lib:format("~tw(~ts)", [Name, lists:join(", ", [erl_pp_type(A) || A <- Args])]),
             %% The arguments of a type belong to who wrote them: they are only read in the same module.
             Bound = M === C.module ? #{V => {form, A} || {V, A} <- Vars.zip(Args)} : #{},
-            Inside = refuted(Form, T, #{module => M, vars => Bound, depth => D - 1}),
+            Inside = refuted(Form, T, C#{module := M, vars := Bound, depth := D - 1}),
             case Refined of
                 #{Key := {Test, Where}} ->
                     Text = [Named, " where ", Where],
-                    case {Inside, none_of(T, V -> passes(Test, V), Text)} of
+                    Asked = case {runs_here(Test, M), C} of
+                        {none, _} -> none;
+                        {Test1, #{literal := B}} -> passes(Test1, B) ? none : {[], Text, T};
+                        {Test1, _} -> none_of(T, V -> passes(Test1, V), Text)
+                    end,
+                    case {Inside, Asked} of
                         {{[], _, _}, _} -> {[], Text, T};
                         {none, Refuted} -> Refuted;
                         _ -> Inside
@@ -3120,7 +3130,7 @@ refuted_parts(Parts, T, Size, C) ->
 
 -spec first_refuted([{literal_val(), form(), t()}], context()) -> refuted().
 first_refuted([{Key, X, T} | Parts], #{depth := D} = C) ->
-    case refuted(X, T, C#{depth := D - 1}) of none -> first_refuted(Parts, C); {Path, Text, V} -> {[Key | Path], Text, V} end;
+    case refuted(X, T, maps:remove(literal, C#{depth := D - 1})) of none -> first_refuted(Parts, C); {Path, Text, V} -> {[Key | Path], Text, V} end;
 first_refuted([], _) -> none.
 
 %% The atoms and integers that a type is, when it is only that.
@@ -3139,8 +3149,37 @@ none_of(T, Test, Text) ->
         unknown -> none
     end.
 
-%% A predicate has only what a guard has, so nothing of the program is executed.
--spec passes(form(), atom() | integer()) -> boolean().
+%% The predicate that may be asked here, or none. Nothing of the program is executed while it compiles: only what a guard has,
+%% what kylix_ks takes as pure, and a function of a library of Kylix for a type of the same library. A call without a module
+%% is of the module of the type.
+-spec runs_here(form(), module()) -> form() | none.
+runs_here(Test, M) ->
+    try own_calls(Test, M) catch throw:{not_here, _} -> none end.
+
+-spec own_calls(T, module()) -> T when T :: term().
+own_calls({call, L, {atom, L1, F}, Args}, M) ->
+    Arity = length(Args),
+    Args1 = own_calls(Args, M),
+    case erl_internal:guard_bif(F, Arity) orelse erl_internal:type_test(F, Arity) of
+        true -> {call, L, {atom, L1, F}, Args1};
+        false -> own_calls({call, L, {remote, L1, {atom, L1, M}, {atom, L1, F}}, Args1}, M)
+    end;
+own_calls({call, L, {remote, _, {atom, _, Mod}, {atom, _, F}} = Name, Args}, M) ->
+    Mod in [erlang, re, string, kylix_string, lists, binary, maps, unicode] orelse Mod === M andalso is_installed(M, F, length(Args)) orelse throw({not_here, {Mod, F}}),
+    {call, L, Name, own_calls(Args, M)};
+own_calls(E, M) when is_tuple(E) -> list_to_tuple(own_calls(tuple_to_list(E), M));
+own_calls([E | Es], M) -> [own_calls(E, M) | own_calls(Es, M)];
+own_calls(E, _) -> E.
+
+%% The program may have a module with the name of an installed one: the function has to be there too.
+-spec is_installed(module(), atom(), arity()) -> boolean().
+is_installed(M, F, Arity) ->
+    case code:which(M) of
+        Path when is_list(Path) -> lists:prefix(code:root_dir(), filename:absname(Path)) andalso code:ensure_loaded(M) === {module, M} andalso erlang:function_exported(M, F, Arity);
+        _ -> false
+    end.
+
+-spec passes(form(), atom() | integer() | binary()) -> boolean().
 passes(Test, V) ->
     try erl_eval:expr(Test, #{'Value' => V}) of {value, R, _} -> R === true catch _:_ -> false end.
 
@@ -3175,7 +3214,6 @@ predicate(Text, Where) ->
         {ok, [E]} ?= erl_parse:parse_exprs(Tokens),
         %% One that has only json() inside has no condition.
         true ?= E /= {atom, 1, true},
-        true ?= erl_lint:is_guard_expr(E),
         {E, Where}
     else
         _ -> none

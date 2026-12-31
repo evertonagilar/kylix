@@ -11,7 +11,7 @@
 
 -export([
     connect/1, close_conn/1, redact_conn/1,
-    valid_db_url/1, datasource/1,
+    valid_db_url/1, datasource/1, sqlite_path/1,
     table/2, table/3,
     compile_sql/3, quote_ident/2, validate_ident/1,
     transaction/2,
@@ -39,6 +39,9 @@
 -include_lib("kernel/include/file.hrl").
 -include("kylix_db.hrl").
 
+%% connect/1 looks at the datasource by itself: what is wrong is an error with a reason, that never shows a password.
+-checks(off).
+
 -enum dialect { postgres, sqlite, mysql, odbc }.
 -enum journal_mode { wal, delete, truncate, persist, memory, off }.
 -enum synchronous_mode { off, normal, full, extra }.
@@ -58,8 +61,8 @@
 -type adapter() :: module() | fun().
 -type datasource() :: #datasource{}.
 
-%% The block datasource: of application.yaml, as kylix_config reads it.
--type db_config() :: #{string() => string() | integer() | boolean() | null | #{string() => string() | integer() | boolean() | null}}.
+%% The block datasource: of application.yaml, as kylix_config reads it, or after X as T, that has atoms for keys.
+-type db_config() :: #{string() | atom() => string() | integer() | boolean() | null | #{string() | atom() => string() | integer() | boolean() | null}}.
 
 %% Of backup/3 and restore/3: without it, a file that is already there is kept.
 -type overwrite_opts() :: #{overwrite => boolean()}.
@@ -238,11 +241,10 @@ connect(#datasource{url = Url} = Source) ->
 %% A value that came from outside was not seen by the compiler.
 -spec check_fields(datasource()) -> ok | {error, db_error()}.
 check_fields(#datasource{url = Url, username = User, password = Password, sqlite = Options, policy = Policy}) ->
-    Text = fun(V) -> V === undefined orelse is_binary(V) end,
     if
         not is_binary(Url) -> {error, {invalid_datasource, url}};
-        not Text(User) -> {error, {invalid_datasource, username}};
-        not Text(Password) -> {error, {invalid_datasource, password}};
+        User =/= undefined, not is_binary(User) -> {error, {invalid_datasource, username}};
+        Password =/= undefined, not is_binary(Password) -> {error, {invalid_datasource, password}};
         not is_map(Options) -> {error, {invalid_datasource, sqlite}};
         not is_map(Policy) -> {error, {invalid_datasource, policy}};
         true ->
@@ -312,7 +314,7 @@ valid_sqlite_option(_, _) -> false.
 %% A key that is not known is an error, and an empty value is as one that is not there.
 -spec datasource(db_config()) -> {ok, datasource()} | {error, db_error()}.
 datasource(Config) when is_map(Config) ->
-    Given = #{K => V || K := V <- Config, V !== null, V !== ""},
+    Given = #{to_bin(K) => V || K := V <- Config, V !== null, V !== ""},
     maybe
         [] ?= [K || K <- lists:sort(maps:keys(Given)), K not in ["url", "username", "password", "sqlite"]],
         {url, Url} ?= {url, maps:get("url", Given, none)},
@@ -337,9 +339,9 @@ datasource(_) -> {error, {invalid_datasource, datasource}}.
 config_text(N) when is_integer(N) -> integer_to_binary(N);
 config_text(Text) -> Text.
 
--spec sqlite_config(#{string() => string() | integer() | boolean() | null}) -> {ok, sqlite_options()} | {error, db_error()}.
+-spec sqlite_config(#{string() | atom() => string() | integer() | boolean() | null}) -> {ok, sqlite_options()} | {error, db_error()}.
 sqlite_config(Config) when is_map(Config) ->
-    Read = [sqlite_config_entry(K, V) || K := V <- maps:iterator(Config, ordered), V !== null, V !== ""],
+    Read = [sqlite_config_entry(to_bin(K), V) || K := V <- maps:iterator(Config, ordered), V !== null, V !== ""],
     case [Err || {error, _} = Err <- Read] of
         [Err | _] -> Err;
         [] -> validate_sqlite_options(sqlite, maps:from_list(Read))
@@ -370,7 +372,7 @@ one_of(V, _) -> V.
 
 -spec ensure_sqlite_parent_dir(binary()) -> ok.
 ensure_sqlite_parent_dir(Url) ->
-    case sqlite_file_path(Url) of
+    case sqlite_path(Url) of
         memory -> ok;
         {file, Path} ->
             %% If it cannot be made, opening the file says why.
@@ -378,8 +380,9 @@ ensure_sqlite_parent_dir(Url) ->
             ok
     end.
 
--spec sqlite_file_path(binary()) -> memory | {file, binary()}.
-sqlite_file_path(Url) ->
+%% The file of a SQLite address.
+-spec sqlite_path(db_url()) -> memory | {file, binary()}.
+sqlite_path(Url) ->
     Lower = unicode:characters_to_binary(string:lowercase(unicode:characters_to_list(Url))),
     case Lower of
         <<"sqlite::memory:">> -> memory;
@@ -1368,7 +1371,7 @@ backup(Conn, DestPath) ->
 -spec backup(conn(), binary() | charlist(), overwrite_opts()) -> {ok, backup_info()} | {error, db_error()}.
 backup(#{dialect := sqlite} = Conn, DestPath, Opts) when is_map(Opts) ->
     Dest = (to_bin(DestPath)).trim(),
-    Source = sqlite_file_path(Conn.url),
+    Source = sqlite_path(Conn.url),
     case check_destination(Dest, Opts) of
         {error, _} = Err -> Err;
         ok ->
@@ -1557,7 +1560,7 @@ diagnose(#{dialect := sqlite} = Conn) ->
             journal_mode => to_bin(pragma(Conn, <<"PRAGMA journal_mode">>)),
             busy_timeout => pragma(Conn, <<"PRAGMA busy_timeout">>),
             schema_version => pragma(Conn, <<"PRAGMA schema_version">>),
-            file_bytes => case sqlite_file_path(Conn.url) of memory -> 0; {file, Path} -> file_bytes(Path) end,
+            file_bytes => case sqlite_path(Conn.url) of memory -> 0; {file, Path} -> file_bytes(Path) end,
             migrations => applied_migrations(Conn),
             checked_at => now_iso()
         }}

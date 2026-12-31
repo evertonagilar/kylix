@@ -11,7 +11,7 @@ O módulo [`lib/kylix_native_deps.ks`](../lib/kylix_native_deps.ks) implementa o
 | `mysql` | `sqlx` | `mysql://`, `mariadb://` | `db-mysql` | sim |
 | `odbc` | `odbc-api` | `odbc://` | `db-odbc` | **não** (requer `libodbc.so`) |
 
-Aplicações sem chamadas `db:connect/1` ou `kylix_db:connect/1` resolvem para `features => []` e mantêm o runtime mínimo.
+Aplicações sem chamadas `kylix_db:connect/1` resolvem para `features => []` e mantêm o runtime mínimo.
 
 ## 2. Inferência estática e diagnósticos
 

@@ -1969,7 +1969,7 @@ meaning({named, M, N, Args} = T) ->
             #{types := #{Key := {Vars, Base, Where}}} ->
                 VarMap = maps:from_list(lists:zip(Vars, Args)),
                 S = shape(Base, {M, VarMap}),
-                {S, Where === none ? none : predicate(Where, S, T, VarMap)};
+                {S, Where === none ? none : predicate(Where, M, S, T, VarMap)};
             _ -> {{unknown, show(T)}, none}
         end
     end).
@@ -2038,15 +2038,47 @@ shown({unknown, Text}) -> Text.
 %% length of a list with another end, is told as not total.
 %% -------------------------------------------------------------------
 
--spec predicate({erlang:string(), [element()] | made, place() | erlang:string()}, shape(), shape(), #{atom() => shape()}) -> predicate().
-predicate({Text, made, Code}, Base, _, VarMap) -> {E, Total} = total(expression_of(Code, {1, 1}, VarMap), true, Base, {1, 1}), {E, Total, Text};
-predicate({Text, Tokens, At}, Base, T, VarMap) ->
+-spec predicate({erlang:string(), [element()] | made, place() | erlang:string()}, module() | self, shape(), shape(), #{atom() => shape()}) -> predicate().
+predicate({Text, made, Code}, M, Base, T, VarMap) ->
+    {E, Total} = total(owned(expression_of(Code, {1, 1}, VarMap), M, made, T, {1, 1}), true, Base, {1, 1}),
+    {E, Total, Text};
+predicate({Text, Tokens, At}, M, Base, T, VarMap) ->
     get({?MODULE, {making, T}}) === undefined orelse fail(At, "the predicate of ~ts asks for ~ts itself", [show(T), show(T)]),
     put({?MODULE, {making, T}}, true),
     skip(Tokens) !== [] orelse fail(At, "there is nothing after where", []),
-    {E, Total} = total(written(Tokens, Base, At, VarMap), true, Base, At),
+    {E, Total} = total(owned(written(Tokens, Base, At, VarMap), M, source, T, At), true, Base, At),
     erase({?MODULE, {making, T}}),
     {E, Total, Text}.
+
+%% A function of the predicate is one of the module of the type, and has to be exported for the others. Of a .beam, it was
+%% verified when that was made.
+-spec owned(T, module() | self, made | source, shape(), place()) -> T when T :: term().
+owned(E, self, _, _, _) -> E;
+owned({call, L, {atom, _, F}, Args}, M, From, Type, At) ->
+    Arity = length(Args),
+    Args1 = owned(Args, M, From, Type, At),
+    case erl_internal:guard_bif(F, Arity) orelse erl_internal:type_test(F, Arity) of
+        true -> {call, L, {atom, L, F}, Args1};
+        false ->
+            is_exported(M, F, Arity, From) orelse fail(At, "the predicate of ~ts calls ~ts/~w, that ~ts does not export", [show(Type), atom(F), Arity, atom(M)]),
+            From === made andalso put({?MODULE, {verified, {M, F, Arity}}}, true),
+            {call, L, {remote, L, {atom, L, M}, {atom, L, F}}, Args1}
+    end;
+owned(E, M, From, Type, At) when is_tuple(E) -> list_to_tuple(owned(tuple_to_list(E), M, From, Type, At));
+owned([E | Es], M, From, Type, At) -> [owned(E, M, From, Type, At) | owned(Es, M, From, Type, At)];
+owned(E, _, _, _, _) -> E.
+
+-spec is_exported(module(), atom(), arity(), made | source) -> boolean().
+is_exported(M, F, Arity, made) ->
+    case beam_lib:chunks(beam_path(M), [exports]) of
+        {ok, {_, [{exports, L}]}} -> {F, Arity} in L;
+        _ -> false
+    end;
+is_exported(M, F, Arity, source) ->
+    case exports(source(filename:join(memory(dir, fun() -> "." end), str([atom_to_list(M), ".ks"])))) of
+        all -> true;
+        L -> {F, Arity} in L
+    end.
 
 %% The Erlang of a predicate, with its variable Value (and bound value params from -type name(N)).
 -spec written([element()], shape(), place(), #{atom() => shape()}) -> expr().
@@ -2277,7 +2309,7 @@ is_impure_erlang_bif(F) ->
 
 -spec check_pure_predicate_call(module() | self, atom(), arity(), place()) -> ok.
 check_pure_predicate_call(M, F, Arity, At) when M !== self ->
-    case is_whitelisted_pure_remote(M, F, Arity) of
+    case is_whitelisted_pure_remote(M, F, Arity) orelse get({?MODULE, {verified, {M, F, Arity}}}) === true of
         true -> ok;
         false ->
             is_impure_module(M) andalso fail(At, "function ~ts:~ts/~w is not allowed in where predicate: side effects are forbidden", [atom(M), atom(F), Arity]),

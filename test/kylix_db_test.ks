@@ -2,6 +2,8 @@
 -module(kylix_db_test).
 -export([run/0]).
 
+-include_lib("kylix/include/kylix_db.hrl").
+
 -sql select_item_id :: #{
     SELECT id
     FROM items
@@ -16,6 +18,10 @@ run() ->
         {partial_pushdown_and_residuals, fun test_partial_pushdown_and_residuals/0},
         {remote_policy_and_explain, fun test_remote_policy_and_explain/0},
         {runtime_driver_guard, fun test_runtime_driver_guard/0},
+        {datasource_url, fun test_datasource_url/0},
+        {datasource_credentials, fun test_datasource_credentials/0},
+        {datasource_driver_decides, fun test_datasource_driver_decides/0},
+        {datasource_config, fun test_datasource_config/0},
         {transactions_commit_rollback, fun test_transactions_commit_rollback/0},
         {query_and_cursor_lifecycle, fun test_query_and_cursor_lifecycle/0}
     ],
@@ -99,8 +105,9 @@ test_partial_pushdown_and_residuals() ->
 
 -spec test_remote_policy_and_explain() -> ok.
 test_remote_policy_and_explain() ->
-    {ok, Conn} = kylix_db:connect("postgres://admin:topsecret@db.local/empresa", #{policy => #{allow_local => false}}),
-    #{url := "postgres://[REDACTED]@db.local/empresa"} = kylix_db:redact_conn(Conn),
+    {ok, Conn} = kylix_db:connect(#datasource{url = "postgres://admin:topsecret@db.local/empresa", policy = #{allow_local => false}, adapter = fun ignoring/3}),
+    %% The connection itself has no credentials.
+    "postgres://[REDACTED]@db.local/empresa" = Conn.url,
     Table = kylix_db:table(Conn, "pods"),
     {error, {unsupported_plan, kylix_db, residual_on_remote, _}} =
         kylix_query_provider:plan_query(Table, [{'filter', {local_only, fun(X) -> X end}}], #{}),
@@ -117,8 +124,81 @@ test_remote_policy_and_explain() ->
 -spec test_runtime_driver_guard() -> ok.
 test_runtime_driver_guard() ->
     {error, {driver_not_compiled, mysql, "mysql", [postgres]}} =
-        kylix_db:connect("mysql://u:p@localhost/db", #{drivers => [postgres]}),
-    {ok, _} = kylix_db:connect("postgres://u:p@localhost/db", #{drivers => [postgres]}),
+        kylix_native_deps:check_url_allowed("mysql://u:p@localhost/db", [postgres]),
+    %% Nobody to talk to the database: it is an error, and never a connection that does not exist.
+    {error, {driver_unavailable, postgres}} = kylix_db:connect(#datasource{url = "postgres://u:p@localhost/db"}),
+    {error, {driver_unavailable, mysql}} = kylix_db:connect(#datasource{url = "mysql://localhost/db"}),
+    {error, {driver_unavailable, postgres}} = kylix_db:connect(#datasource{url = "postgres://localhost/db", adapter = no_such_adapter}),
+    {error, {unsupported_database_scheme, "oracle", _}} = kylix_db:connect(#datasource{url = "oracle://localhost/db", adapter = fun ignoring/3}),
+    ok.
+
+-spec ignoring(kylix_db:conn(), atom(), map() | tuple()) -> ok.
+ignoring(_, _, _) -> ok.
+
+%% The address: its form is what is looked at here, and the parameters are of the driver.
+-spec test_datasource_url() -> ok.
+test_datasource_url() ->
+    [true = kylix_db:valid_db_url(U) || U <- ["sqlite::memory:", "sqlite:knote.db", "sqlite:///dados/knote.db", "sqlite://./data/knote.db",
+        "sqlite:///home/ação e reação.db", "postgres://localhost/empresa", "mysql://localhost/empresa", "postgres:///empresa?host=/run/pg",
+        "postgres://localhost/empresa?sslmode=require&application_name=knote", "postgres://localhost/empresa?not_yet_known=1", "other+x://y"]],
+    [false = kylix_db:valid_db_url(U) || U <- ["", "localhost", "postgres:", "postgres://", "://x", "1db://x", "postgres:// x", "postgres://h/x\n", "sqlite:a\0b"]],
+    %% What came from outside and is wrong is an error with a reason, without the credentials.
+    Connect = fun(Source) -> erlang:apply(kylix_db, connect, [Source]) end,
+    {error, {invalid_database_url, "localhost"}} = Connect(#datasource{url = unicode:characters_to_binary(~s"localhost")}),
+    {error, {invalid_database_url, Shown}} = Connect(#datasource{url = unicode:characters_to_binary(~s"postgres://ana:top\nsecret@h/db")}),
+    false = Shown.contains("secret"),
+    [{error, {invalid_datasource, Field}} = Connect(setelement(N, #datasource{url = "sqlite::memory:"}, 42))
+        || {N, Field} <- [{#datasource.url, url}, {#datasource.username, username}, {#datasource.password, password}, {#datasource.sqlite, sqlite}, {#datasource.policy, policy}, {#datasource.adapter, adapter}]],
+    ok.
+
+-spec test_datasource_credentials() -> ok.
+test_datasource_credentials() ->
+    Me = self(),
+    Adapter = fun(_, open_connection, #{url := Url}) -> Me ! {opened, Url}, {ok, #{}} end,
+    Opened = fun(Source) ->
+        {ok, Conn} = kylix_db:connect(Source),
+        false = binary:match(iolist_to_binary(io_lib:format("~tp", [Conn])), "p@ss") =/= nomatch,
+        receive {opened, Url} -> Url after 0 -> none end
+    end,
+    %% The driver gets them, written as a url asks.
+    "postgres://ana:p%40ss%2F1@db/x?sslmode=require" = Opened(#datasource{url = "postgres://db/x?sslmode=require", username = "ana", password = "p@ss/1", adapter = Adapter}),
+    "postgres://ana@db/x" = Opened(#datasource{url = "postgres://db/x", username = "ana", adapter = Adapter}),
+    "postgres://ana:p@db/x" = Opened(#datasource{url = "postgres://ana:p@db/x", adapter = Adapter}),
+    {error, {conflicting_credentials, "postgres://[REDACTED]@db/x"}} =
+        kylix_db:connect(#datasource{url = "postgres://ana:one@db/x", username = "ana", password = "two", adapter = Adapter}),
+    {error, {invalid_datasource, username}} = kylix_db:connect(#datasource{url = "postgres://db/x", password = "two", adapter = Adapter}),
+    {error, {unsupported_driver_feature, sqlite, credentials}} = kylix_db:connect(#datasource{url = "sqlite::memory:", username = "ana", adapter = Adapter}),
+    ok.
+
+%% An adapter that refuses a parameter of its database: the generic form lets it pass.
+-spec test_datasource_driver_decides() -> ok.
+test_datasource_driver_decides() ->
+    Adapter = fun(_, open_connection, #{url := Url}) ->
+        case binary:match(Url, "bogus=") of nomatch -> {ok, #{}}; _ -> {error, {unknown_parameter, "bogus"}} end
+    end,
+    {ok, _} = kylix_db:connect(#datasource{url = "postgres://db/x?sslmode=require", adapter = Adapter}),
+    {error, {unknown_parameter, "bogus"}} = kylix_db:connect(#datasource{url = "postgres://db/x?bogus=1", adapter = Adapter}),
+    %% And it does not turn the check of the form off.
+    {error, {invalid_database_url, _}} = erlang:apply(kylix_db, connect, [#datasource{url = unicode:characters_to_binary(~s"nothing"), adapter = Adapter}]),
+    ok.
+
+%% The block of application.yaml.
+-spec test_datasource_config() -> ok.
+test_datasource_config() ->
+    {ok, #datasource{url = "sqlite::memory:", username = undefined, password = undefined, sqlite = #{}}} =
+        kylix_db:datasource(#{"url" => "sqlite::memory:", "username" => "", "password" => null}),
+    {ok, #datasource{username = "ana", password = "1234"}} =
+        kylix_db:datasource(#{"url" => "postgres://db/x", "username" => "ana", "password" => 1234}),
+    {ok, #datasource{sqlite = #{busy_timeout := 7000, foreign_keys := true, journal_mode := off, synchronous := full}}} =
+        kylix_db:datasource(#{"url" => "sqlite:x.db", "sqlite" => #{"busy-timeout" => "7000", "foreign-keys" => true, "journal-mode" => "off", "synchronous" => "full"}}),
+    {ok, #datasource{url = "sqlite:x.db", sqlite = #{busy_timeout := 1}}} =
+        kylix_db:datasource(#{url => "sqlite:x.db", sqlite => #{'busy-timeout' => 1}}),
+    {error, {unknown_datasource_key, "usrname"}} = kylix_db:datasource(#{"url" => "sqlite:x.db", "usrname" => "ana"}),
+    {error, {unknown_datasource_key, "sqlite.busy_timeout"}} = kylix_db:datasource(#{"url" => "sqlite:x.db", "sqlite" => #{"busy_timeout" => 1}}),
+    {error, {invalid_db_option, busy_timeout, "soon"}} = kylix_db:datasource(#{"url" => "sqlite:x.db", "sqlite" => #{"busy-timeout" => "soon"}}),
+    {error, {invalid_db_option, journal_mode, "fast"}} = kylix_db:datasource(#{"url" => "sqlite:x.db", "sqlite" => #{"journal-mode" => "fast"}}),
+    {error, {invalid_datasource, url}} = kylix_db:datasource(#{"username" => "ana"}),
+    {error, {invalid_database_url, "localhost"}} = kylix_db:datasource(#{"url" => "localhost"}),
     ok.
 
 -spec test_transactions_commit_rollback() -> ok.
@@ -132,7 +212,7 @@ test_transactions_commit_rollback() ->
             query -> {ok, [#{"id" => 1}]}
         end
     end,
-    {ok, Conn} = kylix_db:connect("sqlite:///tmp/test.db", #{adapter => Adapter}),
+    {ok, Conn} = kylix_db:connect(#datasource{url = "sqlite:///tmp/test.db", adapter = Adapter}),
     {ok, ok_val} = kylix_db:transaction(Conn, fun(Tx) ->
         {ok, [#{id := 1}]} = kylix_db:query(Tx, select_item_id()),
         ok_val
@@ -145,9 +225,9 @@ test_transactions_commit_rollback() ->
     {error, {tx_rolled_back, error, constraint_violation}} = kylix_db:transaction(Conn, fun(_Tx) -> {error, constraint_violation} end),
     {3, 1, 2} = {atomics:get(Log, 1), atomics:get(Log, 2), atomics:get(Log, 3)},
     %% SQLx short forms sqlite::memory: and sqlite:knote.db accepted
-    {ok, MemConn} = kylix_db:connect("sqlite::memory:", #{drivers => [sqlite], adapter => Adapter}),
+    {ok, MemConn} = kylix_db:connect(#datasource{url = "sqlite::memory:", adapter = Adapter}),
     sqlite = MemConn.dialect,
-    {ok, ShortConn} = kylix_db:connect("sqlite:knote.db", #{drivers => [sqlite], adapter => Adapter}),
+    {ok, ShortConn} = kylix_db:connect(#datasource{url = "sqlite:knote.db", adapter = Adapter}),
     sqlite = ShortConn.dialect,
     %% Forged/plain string descriptors rejected at runtime; removed query_sql/exec_sql not exported
     {error, {invalid_sql_descriptor, _}} = erlang:apply(kylix_db, query, [Conn, "SELECT 1", #{}]),
@@ -155,12 +235,12 @@ test_transactions_commit_rollback() ->
     false = erlang:function_exported(kylix_db, query_sql, 3),
     false = erlang:function_exported(kylix_db, exec_sql, 3),
     %% Invalid connect options rejected at runtime
-    {error, {invalid_db_option, busy_timeout, -1}} = erlang:apply(kylix_db, connect, ["sqlite::memory:", #{busy_timeout => -1, adapter => Adapter}]),
-    {error, {invalid_db_option, journal_mode, invalid_mode}} = erlang:apply(kylix_db, connect, ["sqlite::memory:", #{journal_mode => invalid_mode, adapter => Adapter}]),
+    {error, {invalid_db_option, busy_timeout, -1}} = erlang:apply(kylix_db, connect, [#datasource{url = "sqlite::memory:", sqlite = maps:from_list([{busy_timeout, -1}]), adapter = Adapter}]),
+    {error, {invalid_db_option, journal_mode, invalid_mode}} = erlang:apply(kylix_db, connect, [#datasource{url = "sqlite::memory:", sqlite = maps:from_list([{journal_mode, invalid_mode}]), adapter = Adapter}]),
     %% Unsupported driver features reported explicitly
     {error, {unsupported_driver_feature, postgres, foreign_keys}} =
-        kylix_db:connect("postgres://localhost/db", #{drivers => [postgres], adapter => Adapter, foreign_keys => true}),
-    {ok, PgConn} = kylix_db:connect("postgres://localhost/db", #{drivers => [postgres], adapter => Adapter}),
+        kylix_db:connect(#datasource{url = "postgres://localhost/db", adapter = Adapter, sqlite = #{foreign_keys => true}}),
+    {ok, PgConn} = kylix_db:connect(#datasource{url = "postgres://localhost/db", adapter = Adapter}),
     {error, {unsupported_driver_feature, postgres, integrity_check}} = kylix_db:integrity_check(PgConn),
     {error, {unsupported_driver_feature, postgres, backup}} = kylix_db:backup(PgConn, "/tmp/pg.bak"),
     {error, {unsupported_driver_feature, postgres, diagnose}} = kylix_db:diagnose(PgConn),
@@ -192,7 +272,7 @@ test_query_and_cursor_lifecycle() ->
                 ok
         end
     end,
-    {ok, Conn} = kylix_db:connect("postgres://localhost/empresa", #{adapter => Adapter}),
+    {ok, Conn} = kylix_db:connect(#datasource{url = "postgres://localhost/empresa", adapter = Adapter}),
     Table = kylix_db:table(Conn, "pods"),
     %% Direct Kylix Query with incremental cursor_id delivery
     Active = [from P in Table where P.active === true orderby P.name select P.name],

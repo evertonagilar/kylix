@@ -15,9 +15,8 @@ application:
 server:
   host: "${KNOTE_HOST:127.0.0.1}"
   port: "${KNOTE_PORT:8080}"
-database:
-  driver: sqlite
-  path: "${KNOTE_DB_PATH:./data/knote.db}"
+datasource:
+  url: "${KNOTE_DATABASE_URL:sqlite://./data/knote.db}"
 logging:
   level: "${KNOTE_LOG_LEVEL:info}"
 ```
@@ -26,7 +25,6 @@ No código `.ks`:
 
 ```erlang
 -type port_num() :: integer() where Value in 1..65535.
--enum db_driver { sqlite, postgres }.
 -enum log_level { debug, info, warn, error }.
 
 -type server_config :: #{
@@ -37,7 +35,7 @@ No código `.ks`:
 -type application_config :: #{
     application := #{name := string, banner => string},
     server := server_config,
-    database := #{driver := db_driver, path := string},
+    datasource := #{url := string},
     logging := #{level := log_level}
 }.
 
@@ -45,7 +43,7 @@ start(Args) ->
     Config = kylix_config:load(knote, #{args => Args}) as application_config(),
     Port   = Config.server.port,
     Host   = Config.server.host,
-    DbPath = Config.database.path,
+    {ok, Source} = kylix_db:datasource(Config.datasource),
     ...
 ```
 

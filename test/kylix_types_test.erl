@@ -59,6 +59,12 @@ cases() -> [
     {"-kylix_type([{even, [], \"integer()\", \"Value rem 2 =:= 0\", \"Value rem 2 === 0\"}]).\n-type even() :: integer().\n-spec g(even()) -> even().\ng(X) -> X.\n-spec f(integer()) -> even().\nf(X) -> g(2), g(X), g(3), g(X), 5.",
         [{6, 23, "argument 1 of g/1 is 3, and that is not even() where Value rem 2 === 0"}, {6, 33, "what f/1 returns here is 5, and that is not even()"}]},
     {"-kylix_type([{even, [], \"integer()\", \"io:put_chars(Value)\", \"\"}]).\n-type even() :: integer().\n-spec g(even()) -> even().\ng(X) -> X.\nf() -> g(1).", []},
+    %% A text written in the program, by its size and by what is pure. A function of the program is not run
+    {"-kylix_type([{name, [], \"binary()\", \"byte_size(Value) < 4\", \"byte_size(Value) < 4\"}]).\n-type name() :: binary().\n-record(r, {n :: name() | undefined}).\n-spec g(name(), ok) -> ok.\ng(_, X) -> X.\nf(B) -> g(<<\"ana\">>, ok), g(B, ok), g(<<\"maria\"/utf8>>, ok), {#r{n = <<\"bia\">>}, #r{n = <<\"joana\">>}}.",
+        [{6, 39, "argument 1 of g/2 is "}, {6, 89, "field n of the record r is "}]},
+    {"-kylix_type([{url, [], \"binary()\", \"re:run(Value, \\\"^[a-z]+:\\\", [{capture, none}]) =:= match\", \"is_url(Value)\"}]).\n-type url() :: binary().\n-spec g(url()) -> ok.\ng(_) -> ok.\nf() -> g(<<\"a:b\">>), g(<<\"ab\">>).",
+        [{5, 24, "argument 1 of g/1 is "}]},
+    {"-kylix_type([{url, [], \"binary()\", \"m:is_url(Value)\", \"\"}, {own, [], \"binary()\", \"no(Value)\", \"\"}]).\n-type url() :: binary().\n-type own() :: binary().\n-spec g(url(), own()) -> ok.\ng(_, _) -> ok.\nno(_) -> false.\nf() -> g(<<\"a:b\">>, <<\"x\">>), no(1).", []},
     %% Patterns
     {"f(X) -> case string:split(X, \",\") of {A, B} -> {A, B}; [_] -> none end.", [{1, 38, "this pattern never matches: the value is ["}]},
     {"f() -> ok = file:read_file(\"x\").", [{1, 8, "this pattern never matches: the value is {'error',"}]},

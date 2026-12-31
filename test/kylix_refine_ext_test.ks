@@ -5,7 +5,7 @@
 %% - Static interval proofs in kylix_mid ((Id + 1) band 16#FFFF :: u16(), rem, bsr)
 -module(kylix_refine_ext_test).
 
--export([run/0, is_valid_email/1, save_email/1, next_id/1, low_byte/1, high_byte/1, mod10/1]).
+-export([run/0, is_valid_email/1, save_email/1, open/1, next_id/1, low_byte/1, high_byte/1, mod10/1]).
 
 -grammar(slug, {
     root <- [a-z0-9] ([a-z0-9] / "-")* => ok ;
@@ -43,6 +43,10 @@ non_bool_or_crash("notbool") -> ok;
 non_bool_or_crash("yes") -> true;
 non_bool_or_crash(_) -> false.
 
+%% A type of another module, whose predicate is a function of that module
+-spec open(kylix_refine_types:address()) -> ok.
+open(_) -> ok.
+
 %% Guard with exactly 5 optional map keys
 -spec is_cfg5_guard(map() | atom() | integer() | binary()) -> boolean().
 is_cfg5_guard(X) when X is cfg5() -> true;
@@ -70,6 +74,7 @@ run() ->
         {"fixed_binary_runtime", fun test_fixed_binary/0},
         {"optional_map_keys_5_vs_6", fun test_optional_map_keys/0},
         {"pure_predicate_functions", fun test_pure_predicate_functions/0},
+        {"predicate_of_another_module", fun test_predicate_of_another_module/0},
         {"predicate_compile_rejections", fun test_predicate_compile_rejections/0},
         {"interval_proofs_runtime_and_compile", fun test_interval_proofs/0}
     ],
@@ -159,6 +164,22 @@ test_pure_predicate_functions() ->
     catch
         error:{badtype, _} -> ok
     end,
+    ok.
+
+%% The .ks of the type is beside this one when it is translated, and its .beam when the texts below are (#246).
+-spec test_predicate_of_another_module() -> ok.
+test_predicate_of_another_module() ->
+    true = ("a://b" is kylix_refine_types:address()),
+    false = ("a" is kylix_refine_types:address()),
+    false = (1 is kylix_refine_types:address()),
+    ok = ?MODULE:open("a://b"),
+    ok = try ?MODULE:open("a") catch error:{badtype, #{argument := 1}} -> ok end,
+    {ok, Made} = kylix_ks:string("-module(user_246).\n-spec f(string()) -> boolean().\nf(X) -> X is kylix_refine_types:address().\n", "user_246.ks"),
+    true = string:find(Made, ~s"kylix_refine_types:is_address(") =/= nomatch,
+    assert_compile_error(
+        "-module(user_246).\n-spec f(string()) -> boolean().\nf(X) -> X is kylix_refine_types:private_address().\n",
+        "calls is_private/1, that kylix_refine_types does not export"
+    ),
     ok.
 
 -spec test_predicate_compile_rejections() -> ok.

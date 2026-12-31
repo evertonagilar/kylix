@@ -201,6 +201,8 @@ app.ks:12:20: Warning: port of argument 1 of configure/1 is 70000, and that is n
 app.ks:4:24: Warning: field cpu of the record server is 150, and that is not percentage() where Value in 0..100
 ```
 
+Um texto escrito no programa também é comparado, com um `where` de guarda (`byte_size(Value) in 3..32`), com as funções puras da biblioteca padrão e com as de um tipo da própria biblioteca do Kylix, como `kylix_db:db_url()`. Uma função do seu programa nunca roda durante a compilação: o tipo dela é conferido na execução.
+
 Só há aviso quando o erro é certo. O que não é constante é conferido na execução. Com `erlc +type_errors` o aviso impede a compilação.
 
 ## Com `-proto`
@@ -294,6 +296,7 @@ Além de expressões de guarda, predicados `where` aceitam funções verificadas
 Política conservadora:
 - **Permitidas:** funções puras da biblioteca padrão (`kylix_string`, `string:is_empty/length`, `lists:member/prefix/suffix`, `binary:match`, `maps:is_key/size`, `re:run`), validadores `-grammar` (`match/2,3`) e funções locais/vizinhas não-recursivas cuja análise estática não encontra efeitos colaterais.
 - **Rejeitadas ao compilar:** I/O, rede, processo/dicionário (`io:*`, `file:*`, `os:*`, `ets:*`, `put/2`, `receive`, `!`), funções recursivas e chamadas externas não verificáveis.
+- **De outro módulo:** a função é a do módulo do tipo, seja quem for que o use, e por isso ele precisa exportá-la. `X is kylix_db:db_url()` chama `kylix_db:valid_db_url/1`.
 - **Semântica:** o tipo base é sempre conferido antes; o retorno é testado estritamente com `=:= true`; exceções em runtime resultam em `false` (em `is`) ou `{badtype, ...}` (em `as`/contratos). Predicados com funções comuns são recusados em guardas Erlang (use no corpo).
 
 ### Provas estáticas entre expressões (`kylix_mid`)

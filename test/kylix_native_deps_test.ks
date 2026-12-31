@@ -11,6 +11,8 @@ run() ->
             {no_db_zero_features, fun test_no_db_zero_features/0},
             {literal_postgres_only, fun test_literal_postgres_only/0},
             {constant_propagation, fun test_constant_propagation/0},
+            {datasource_record, fun test_datasource_record/0},
+            {redact_url, fun test_redact_url/0},
             {multiple_drivers_and_config, fun test_multiple_drivers_and_config/0},
             {dynamic_unresolved_fails, fun test_dynamic_unresolved_fails/0},
             {unknown_driver_and_scheme, fun test_unknown_driver_and_scheme/0},
@@ -53,6 +55,23 @@ test_constant_propagation() ->
     {ok, Findings} = kylix_native_deps:analyze_source("app.ks", Src),
     {ok, #{drivers := [mysql, sqlite], features := [<<"db-mysql">>, <<"db-sqlite">>]}} =
         kylix_native_deps:resolve(Findings, #{}),
+    ok.
+
+%% The address is in the datasource: inside the call, in another line, or in a variable.
+-spec test_datasource_record() -> ok.
+test_datasource_record() ->
+    Src = "-module(app).\nconn() ->\n    kylix_db:connect(#datasource{\n        sqlite = #{busy_timeout => 1},\n        url = \"sqlite:///var/{x}.db\"\n    }).\n"
+          "other() ->\n  S = #datasource{url = \"mysql://root:pw@db/main\", policy = #{}},\n  %% kylix_db:connect(Nothing)\n  kylix_db:connect(S).\n"
+          "last(Url) -> kylix_db:connect(#datasource{url = Url}).\n",
+    {ok, [#{line := 3, driver := sqlite}, #{line := 10, driver := mysql, url := "mysql://[REDACTED]@db/main"}, #{line := 11, kind := dynamic, expr := "Url"}]} =
+        kylix_native_deps:analyze_source("app.ks", Src),
+    ok.
+
+-spec test_redact_url() -> ok.
+test_redact_url() ->
+    "postgres://[REDACTED]@h/x" = kylix_native_deps:redact_url("postgres://u:p@ss/w@h/x"),
+    "postgres://h/x?sslmode=require&password=[REDACTED]&a=1" = kylix_native_deps:redact_url("postgres://h/x?sslmode=require&password=abc&a=1"),
+    "sqlite:///a@b.db" = kylix_native_deps:redact_url("sqlite:///a@b.db"),
     ok.
 
 -spec test_multiple_drivers_and_config() -> ok.
