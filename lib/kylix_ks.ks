@@ -440,7 +440,7 @@ count(Es) -> case skip(Es) of [] -> 0; _ -> 1 + length([1 || {',', _} <- Es]) en
 grammar(Text0) ->
     Text1 = extract_named_grammars(str(Text0), true, []),
     case re:run(Text1, "^grammar[ \t]*\r?$", [multiline, unicode, {capture, none}]) of
-        match -> re:replace(Text1, "^grammar[ \t]*(\r?\n.*?\n)end\\.", "-grammar(\"\"\"\\1\"\"\").", [multiline, dotall, unicode, global, {return, list}]);
+        match -> re:replace(Text1, "^grammar[ \t]*(\r?\n.*?\n)end\\.", fun(_, [Body]) -> ["-grammar(\"\"\"", Body, "\"\"\")."] end, [multiline, dotall, unicode, global, {return, list}]);
         nomatch -> Text1
     end.
 
