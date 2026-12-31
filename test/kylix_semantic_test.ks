@@ -182,18 +182,28 @@ test_invalid_root(Tmp) ->
 
 -spec test_real_projects(erlang:string()) -> ok.
 test_real_projects(Root) ->
-    lists:foreach(fun(Name) ->
+    Results = lists:map(fun(Name) ->
         Dir = filename:join([Root, ~s"test", ~s"projects", Name]),
-        case filelib:is_dir(Dir) of
-            false -> ok;
-            true ->
+        KsFiles = case filelib:is_dir(Dir) of
+            true -> filelib:wildcard(filename:join([Dir, ~s"**", ~s"*.ks"]));
+            false -> []
+        end,
+        case KsFiles of
+            [] ->
+                io:format("  [~s] [NOT RUN] submodule not initialized (~s); run: git submodule update --init --recursive~n", [Name, Dir]),
+                not_run;
+            _ ->
                 {T, {ok, Snap}} = timer:tc(fun() -> kylix_semantic:project(Dir) end),
-                io:format("  [~s] modules=~p functions=~p types=~p routes=~p refs=~p deps=~p unknown=~p diags=~p time=~.1fms~n",
+                io:format("  [~s] [PASS] modules=~p functions=~p types=~p routes=~p refs=~p deps=~p unknown=~p diags=~p time=~.1fms~n",
                     [Name, maps:size(Snap.modules), maps:size(Snap.functions), maps:size(Snap.types),
                      length(Snap.routes), length(Snap.references), length(Snap.dependencies),
                      Snap.unknown_count, length(Snap.diagnostics), T / 1000.0]),
                 true = maps:size(Snap.modules) > 0,
-                true = maps:size(Snap.functions) > 0
+                true = maps:size(Snap.functions) > 0,
+                passed
         end
     end, [~s"knote", ~s"klink"]),
+    Ran = length([X || X <- Results, X === passed]),
+    Skipped = length([X || X <- Results, X === not_run]),
+    io:format("  real_projects summary: ~p passed, ~p not_run~n", [Ran, Skipped]),
     ok.
