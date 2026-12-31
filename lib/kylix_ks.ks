@@ -80,7 +80,7 @@
 -type type_fact() :: #{name := atom(), arity := non_neg_integer(), kind := type | opaque | nominal | enum,
     line := pos_integer(), column := pos_integer(), exported := boolean(), text := erlang:string()}.
 -type route_fact() :: #{path := erlang:string(), methods := [atom()], handler := atom(),
-    line := pos_integer(), column := pos_integer()}.
+    line := pos_integer(), column := pos_integer(), policy => atom()}.
 -type func_fact() :: #{name := atom(), arity := non_neg_integer(), visibility := public | private,
     origin := authored | generated, line := pos_integer(), column := pos_integer(),
     spec_status := declared | missing, spec_params := [erlang:string()], spec_returns := erlang:string(),
@@ -402,7 +402,7 @@ form(Form, S) ->
             Params = case skip(Inside) of [_, {group, {'(', _}, Ps, _} | _] -> [N || {var, _, N} <- Ps]; _ -> [] end,
             {Code, S1} = walk(Inside, S#{params := Params, define := true}),
             {[[text(E) || E <- Before], text(Open), Code, text(Close), [text(E) || E <- After]], S1#{params := [], define := false}};
-        {Name, _, _, _} when Name in [include, include_lib, file, deprecated, compile, vsn, grammar, grammar_file, templates, static, route, depends, feature, module, export, export_type, import, behaviour, behavior, dialyzer, on_load, nifs, type_helper, use_helper, checks, strict_types, optional_callbacks] ->
+        {Name, _, _, _} when Name in [include, include_lib, file, deprecated, compile, vsn, grammar, grammar_file, templates, static, route, auth, policy, depends, feature, module, export, export_type, import, behaviour, behavior, dialyzer, on_load, nifs, type_helper, use_helper, checks, strict_types, optional_callbacks] ->
             {[text(E) || E <- Form], S};
         none -> walk_function(Form, S);
         _ -> walk(Form, S)
@@ -726,22 +726,34 @@ check_inline_clauses(Form, Name) ->
         _ -> ok
     end.
 
-%% Validate all explicit -route(...) attributes in the module (#187):
+%% Validate all explicit -auth(...), -policy(...), and -route(...) attributes (#187, #200):
 %% 1. Must appear in the module header before any function definitions.
-%% 2. Must be {Path, Methods, Handler} or a list of such tuples.
-%% 3. Path syntax, valid non-empty methods, exported arity-1 handler, no conflicting duplicates.
+%% 2. -route accepts {Path, Methods, Handler}, #{path => ..., methods => [...], handler => ..., policy => ...}, or lists thereof.
+%% 3. In protected modules (-auth, -policy, or any route with policy), every route must declare an explicit valid policy.
 -spec validate_route_attrs([[element()]], #{{atom(), arity()} => true}) -> [{erlang:string(), [atom()], atom()}].
 validate_route_attrs(Forms, Functions) ->
     Attributes = [{N, plain([G])} || F <- Forms, {N, _, G, _} <- [attribute(F)]],
     All = [1 || {compile, G} <- Attributes, {atom, _, export_all} <- G] !== [],
     Exports = lists:append([names(G) || {export, G} <- Attributes]),
-    {Routes, _SeenFun, _SeenKeys} = lists:foldl(fun(Form, {Acc, SeenFun, SeenKeys}) ->
+    {Routes, Policies, HasAuth, _SeenFun, _SeenKeys} = lists:foldl(fun(Form, {Acc, Pols, Auth0, SeenFun, SeenKeys}) ->
         case attribute(Form) of
+            {auth, AttrHead, {group, {'(', _}, Inner, _}, _} ->
+                At = place(hd(skip(AttrHead))),
+                SeenFun andalso fail(At, "-auth must be declared in the module header before function definitions", []),
+                Auth0 andalso fail(At, "duplicate -auth declaration in this module", []),
+                validate_auth_attr(skip(Inner), At),
+                {Acc, Pols, true, SeenFun, SeenKeys};
+            {policy, AttrHead, {group, {'(', _}, Inner, _}, _} ->
+                At = place(hd(skip(AttrHead))),
+                SeenFun andalso fail(At, "-policy must be declared in the module header before function definitions", []),
+                PolName = validate_policy_attr(skip(Inner), Functions, At),
+                maps:is_key(PolName, Pols) andalso fail(At, "duplicate -policy ~ts in this module", [atom(PolName)]),
+                {Acc, Pols#{PolName => At}, Auth0, SeenFun, SeenKeys};
             {route, AttrHead, {group, {'(', _}, Inner, _}, _} ->
                 At = place(hd(skip(AttrHead))),
                 SeenFun andalso fail(At, "-route must be declared in the module header before function definitions", []),
                 Entries = parse_route_attr(skip(Inner), At),
-                {Acc1, SeenKeys1} = lists:foldl(fun({EntryAt, Path, Methods, Handler}, {A0, SK0}) ->
+                {Acc1, SeenKeys1} = lists:foldl(fun({EntryAt, Path, Methods, Handler, Policy}, {A0, SK0}) ->
                     validate_route_path(Path, EntryAt),
                     validate_route_methods(Methods, Handler, EntryAt),
                     {Handler, 1} in Functions orelse fail(EntryAt, "-route handler ~ts/1 is not defined in this module", [atom(Handler)]),
@@ -754,35 +766,195 @@ validate_route_attrs(Forms, Functions) ->
                             false -> SK#{Key => true}
                         end
                     end, SK0, Methods),
-                    {[{Path, Methods, Handler} | A0], SK1}
+                    {[{EntryAt, Path, Methods, Handler, Policy} | A0], SK1}
                 end, {Acc, SeenKeys}, Entries),
-                {Acc1, SeenFun, SeenKeys1};
+                {Acc1, Pols, Auth0, SeenFun, SeenKeys1};
             none ->
                 IsFun = case skip(Form) of
                     [{atom, _, _}, {group, {'(', _}, _, _} | _] -> true;
                     _ -> false
                 end,
-                {Acc, SeenFun orelse IsFun, SeenKeys};
+                {Acc, Pols, Auth0, SeenFun orelse IsFun, SeenKeys};
             _ ->
-                {Acc, SeenFun, SeenKeys}
+                {Acc, Pols, Auth0, SeenFun, SeenKeys}
         end
-    end, {[], false, #{}}, Forms),
-    lists:reverse(Routes).
+    end, {[], #{}, false, false, #{}}, Forms),
+    Ordered = lists:reverse(Routes),
+    Protected = HasAuth orelse map_size(Policies) > 0 orelse lists:any(fun({_, _, _, _, Pol}) -> Pol !== none end, Ordered),
+    [case Pol of
+        none when Protected ->
+            fail(EAt, "-route ~ts in protected module requires an explicit policy (public, deny, or a declared -policy)", [Path]);
+        none ->
+            ok;
+        public ->
+            ok;
+        deny ->
+            ok;
+        Name ->
+            maps:is_key(Name, Policies) orelse fail(EAt, "-route references unknown -policy ~ts", [atom(Name)])
+    end || {EAt, Path, _, _, Pol} <- Ordered],
+    [{Path, Methods, Handler} || {_, Path, Methods, Handler, _} <- Ordered].
 
--spec parse_route_attr([element()], place()) -> [{place(), erlang:string(), [atom()], atom()}].
+-spec validate_auth_attr([element()], place()) -> ok.
+validate_auth_attr([{'#', _}, {group, {'{', _}, Inside, _}], At) ->
+    Entries = parse_attr_map(Inside, At, "-auth"),
+    Entries !== [] orelse fail(At, "-auth map cannot be empty; expected -auth(#{default => deny}).", []),
+    [case K of
+        default ->
+            case V of
+                [{atom, _, deny}] -> ok;
+                _ -> fail(At, "-auth default must be deny", [])
+            end;
+        _ ->
+            fail(At, "unknown key ~ts in -auth; allowed keys: default", [atom(K)])
+    end || {K, V} <- Entries],
+    ok;
+validate_auth_attr(_, At) ->
+    fail(At, "malformed -auth attribute; expected -auth(#{default => deny}).", []).
+
+-spec validate_policy_attr([element()], #{{atom(), arity()} => true}, place()) -> atom().
+validate_policy_attr([{group, {'{', _}, Inside, _}], Functions, At) ->
+    case commas(Inside, []) of
+        [NamePart, SpecPart] ->
+            Name = case skip(NamePart) of
+                [{atom, _, N}] -> N;
+                _ -> fail(At, "-policy name must be an atom", [])
+            end,
+            Name in [public, deny] andalso fail(At, "-policy name ~ts is reserved", [atom(Name)]),
+            case skip(SpecPart) of
+                [{'#', _}, {group, {'{', _}, MapInside, _}] ->
+                    Entries = parse_attr_map(MapInside, At, "-policy"),
+                    Entries !== [] orelse fail(At, "-policy ~ts specification map cannot be empty", [atom(Name)]),
+                    [validate_policy_entry(K, V, Functions, At) || {K, V} <- Entries],
+                    Name;
+                _ ->
+                    fail(At, "-policy ~ts specification must be a map #{...}", [atom(Name)])
+            end;
+        _ ->
+            fail(At, "malformed -policy attribute; expected -policy({name, #{...}}).", [])
+    end;
+validate_policy_attr(_, _Functions, At) ->
+    fail(At, "malformed -policy attribute; expected -policy({name, #{...}}).", []).
+
+-spec validate_policy_entry(atom(), [element()], #{{atom(), arity()} => true}, place()) -> ok.
+validate_policy_entry(authenticated, [{atom, _, B}], _Functions, _At) when B === true; B === false ->
+    ok;
+validate_policy_entry(authenticated, _, _Functions, At) ->
+    fail(At, "-policy authenticated must be true or false", []);
+validate_policy_entry(principals, [{group, {'[', _}, Inside, _}], _Functions, At) ->
+    Items = commas(Inside, []),
+    Items !== [] orelse fail(At, "-policy principals cannot be empty", []),
+    [case skip(Item) of
+        [{atom, _, PK}] when PK in [user, service, agent, service_account] -> ok;
+        [{atom, _, Bad}] -> fail(At, "invalid principal_kind ~ts in -policy principals; expected user, service, agent, or service_account", [atom(Bad)]);
+        _ -> fail(At, "-policy principals must be a list of principal_kind atoms", [])
+    end || Item <- Items],
+    ok;
+validate_policy_entry(principals, _, _Functions, At) ->
+    fail(At, "-policy principals must be a list of principal_kind atoms", []);
+validate_policy_entry(K, [{group, {'[', _}, Inside, _}], _Functions, At) when K === roles; K === permissions ->
+    Items = commas(Inside, []),
+    [case skip(Item) of
+        [{string, _, _}] -> ok;
+        _ -> fail(At, "-policy ~ts must be a list of string literals", [atom(K)])
+    end || Item <- Items],
+    ok;
+validate_policy_entry(K, _, _Functions, At) when K === roles; K === permissions ->
+    fail(At, "-policy ~ts must be a list of string literals", [atom(K)]);
+validate_policy_entry(authorizer, [{atom, _, _}], _Functions, _At) ->
+    ok;
+validate_policy_entry(authorizer, _, _Functions, At) ->
+    fail(At, "-policy authorizer must be a provider atom", []);
+validate_policy_entry(authorize, [{group, {'{', _}, Inside, _}], _Functions, At) ->
+    case commas(Inside, []) of
+        [ModPart, FunPart] ->
+            case {skip(ModPart), skip(FunPart)} of
+                {[{atom, _, _}], [{atom, _, _}]} -> ok;
+                _ -> fail(At, "-policy authorize must be {Module, Function} or a local function atom", [])
+            end;
+        _ ->
+            fail(At, "-policy authorize must be {Module, Function} or a local function atom", [])
+    end;
+validate_policy_entry(authorize, [{atom, _, Fun}], Functions, At) ->
+    {Fun, 1} in Functions orelse fail(At, "-policy authorize callback ~ts/1 is not defined in this module", [atom(Fun)]),
+    ok;
+validate_policy_entry(authorize, _, _Functions, At) ->
+    fail(At, "-policy authorize must be {Module, Function} or a local function atom", []);
+validate_policy_entry(K, _, _Functions, At) ->
+    fail(At, "unknown key ~ts in -policy; allowed keys: authenticated, principals, roles, permissions, authorizer, authorize", [atom(K)]).
+
+-spec parse_attr_map([element()], place(), erlang:string()) -> [{atom(), [element()]}].
+parse_attr_map(Inside, At, Label) ->
+    case skip(Inside) of
+        [] -> [];
+        _ ->
+            Items = commas(Inside, []),
+            {Pairs, _Seen} = lists:foldl(fun(Item, {Acc, Seen}) ->
+                Clean = [E || E <- Item, not is_space(E)],
+                case Clean of
+                    [{atom, _, K}, {'=>', _} | ValToks] ->
+                        maps:is_key(K, Seen) andalso fail(At, "duplicate key ~ts in ~ts map", [atom(K), Label]),
+                        {[{K, ValToks} | Acc], Seen#{K => true}};
+                    _ ->
+                        fail(At, "malformed map entry in ~ts; expected key => value", [Label])
+                end
+            end, {[], #{}}, Items),
+            lists:reverse(Pairs)
+    end.
+
+-spec parse_route_attr([element()], place()) -> [{place(), erlang:string(), [atom()], atom(), atom() | none}].
 parse_route_attr([{group, {'{', _}, _, _} = Tuple], _At) ->
     [parse_route_tuple(Tuple)];
+parse_route_attr([{'#', _}, {group, {'{', _}, _, _} = Map], At) ->
+    [parse_route_map(Map, At)];
 parse_route_attr([{group, {'[', _}, Inside, _}], At) ->
     Items = commas(Inside, []),
     Items !== [] orelse fail(At, "-route list cannot be empty", []),
     [case skip(Item) of
         [{group, {'{', _}, _, _} = T] -> parse_route_tuple(T);
-        _ -> fail(At, "malformed -route entry; expected {Path, [Methods], Handler}", [])
+        [{'#', _}, {group, {'{', _}, _, _} = M] -> parse_route_map(M, At);
+        _ -> fail(At, "malformed -route entry; expected {Path, [Methods], Handler} or #{path => ..., methods => [...], handler => ..., policy => ...}", [])
     end || Item <- Items];
 parse_route_attr(_, At) ->
-    fail(At, "malformed -route attribute; expected -route({Path, [Methods], Handler}).", []).
+    fail(At, "malformed -route attribute; expected -route({Path, [Methods], Handler}). or -route(#{path => ..., methods => [...], handler => ..., policy => ...}).", []).
 
--spec parse_route_tuple(element()) -> {place(), erlang:string(), [atom()], atom()}.
+-spec parse_route_map(element(), place()) -> {place(), erlang:string(), [atom()], atom(), atom() | none}.
+parse_route_map({group, {'{', _} = Open, Inside, _}, _OuterAt) ->
+    At = place(Open),
+    Entries = parse_attr_map(Inside, At, "-route"),
+    [K in [path, methods, handler, policy] orelse fail(At, "unknown key ~ts in -route; allowed keys: path, methods, handler, policy", [atom(K)]) || {K, _} <- Entries],
+    Map = maps:from_list(Entries),
+    Path = case maps:find(path, Map) of
+        {ok, [{string, _, P}]} -> P;
+        {ok, _} -> fail(At, "-route path must be a string literal starting with '/'", []);
+        error -> fail(At, "-route map missing required key path", [])
+    end,
+    Methods = case maps:find(methods, Map) of
+        {ok, [{group, {'[', _}, MInside, _}]} ->
+            case skip(MInside) of
+                [] -> [];
+                _ ->
+                    [case skip(M) of
+                        [{atom, _, MA}] -> MA;
+                        _ -> fail(At, "-route methods must be a list of method atoms", [])
+                    end || M <- commas(MInside, [])]
+            end;
+        {ok, _} -> fail(At, "-route methods must be a non-empty list such as [get]", []);
+        error -> fail(At, "-route map missing required key methods", [])
+    end,
+    Handler = case maps:find(handler, Map) of
+        {ok, [{atom, _, H}]} -> H;
+        {ok, _} -> fail(At, "-route handler must be a function name atom", []);
+        error -> fail(At, "-route map missing required key handler", [])
+    end,
+    Policy = case maps:find(policy, Map) of
+        {ok, [{atom, _, Pol}]} -> Pol;
+        {ok, _} -> fail(At, "-route policy must be an atom (public, deny, or a declared -policy name)", []);
+        error -> none
+    end,
+    {At, Path, Methods, Handler, Policy}.
+
+-spec parse_route_tuple(element()) -> {place(), erlang:string(), [atom()], atom(), none}.
 parse_route_tuple({group, {'{', _} = Open, Inside, _}) ->
     At = place(Open),
     case commas(Inside, []) of
@@ -807,7 +979,7 @@ parse_route_tuple({group, {'{', _} = Open, Inside, _}) ->
                 [{atom, _, H}] -> H;
                 _ -> fail(At, "-route handler must be a function name atom", [])
             end,
-            {At, Path, Methods, Handler};
+            {At, Path, Methods, Handler, none};
         _ ->
             fail(At, "malformed -route tuple; expected {Path, [Methods], Handler}", [])
     end.
@@ -10000,9 +10172,12 @@ collect_header_facts(Trees) ->
                     At = place(G),
                     try
                         Parsed = parse_route_attr(skip(Inner), At),
-                        RFacts = [#{path => P, methods => Ms, handler => H,
-                            line => (fact_pos(EAt)).line, column => (fact_pos(EAt)).column}
-                            || {EAt, P, Ms, H} <- Parsed],
+                        RFacts = [case Pol of
+                            none -> #{path => P, methods => Ms, handler => H,
+                                line => (fact_pos(EAt)).line, column => (fact_pos(EAt)).column};
+                            _ -> #{path => P, methods => Ms, handler => H, policy => Pol,
+                                line => (fact_pos(EAt)).line, column => (fact_pos(EAt)).column}
+                        end || {EAt, P, Ms, H, Pol} <- Parsed],
                         {M0, Ex0, All0, ET0, Inc0, [{route, fact_pos(At)} | At0], RFacts ++ R0, T0, Sp0, Er0}
                     catch throw:{?MODULE, {EL, EC}, EWhy} ->
                         {M0, Ex0, All0, ET0, Inc0, [{route, fact_pos(At)} | At0], R0, T0, Sp0,

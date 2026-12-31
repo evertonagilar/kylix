@@ -28,4 +28,9 @@ Forma atual #187: -route({"/healthz", [get], healthz}). ou lista não vazia de t
 healthz(_) -> "ok".
 ```
 Eventos handler.before(Req), etc. geram funções com ponto; catálogo de eventos/aridades em FLASH.md. Tipos/helpers web são contextualizados. -route não concede segurança.
-Evidência: lib/kylix_ks.ks:routes/1, validate_route_attrs/2, reject_inline_routes/1, check_strict_contracts/4; docs/FLASH.md e SINTAX_SUGAR.md; test/kylix_ks_test.erl.
+## Segurança declarativa (`-auth`, `-policy`, `-route` em mapa) (#200)
+- `-auth(#{default => deny}).` declara escopo protegido no cabeçalho do módulo (antes de qualquer função); apenas `default => deny` é aceito.
+- `-policy({Nome, #{...}}).` declara uma política nomeada no cabeçalho; `public` e `deny` são reservados. Chaves permitidas: `authenticated`, `principals` (catálogo fechado `user | service | agent | service_account`), `roles`, `permissions`, `authorizer`, `authorize`. Chaves desconhecidas são erro de compilação.
+- `-route(#{path => "...", methods => [...], handler => ..., policy => ...}).` amplia `-route` com política explícita. Em módulos protegidos, toda rota exige `policy` (`public`, `deny` ou política declarada); omissão ou referência desconhecida é erro de compilação e startup fail-closed no `kylix_flash`.
+
+Evidência: lib/kylix_ks.ks:routes/1, validate_route_attrs/2, reject_inline_routes/1, check_strict_contracts/4; lib/kylix_flash.ks:app/2, enforce_security/3; docs/FLASH.md, docs/SECURITY.md e SINTAX_SUGAR.md; test/kylix_ks_test.erl, test/kylix_security_dsl_test.ks.
