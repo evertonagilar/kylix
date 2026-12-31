@@ -275,6 +275,15 @@ test-spec: vm build/erl/.ready ## Gramática EBNF e casos de conformidade da lin
 	@cd build/test && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"other"}, nowarn_types]) || F <- ["../erl/kylix_ks.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_string.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_grammar.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_request.erl", "../otp/lib/kylix-$(VERSION)/src/kylix_response.erl", "../../test/kylix_spec_test.erl"]], halt().'
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval 'kylix_spec_test:run("$(KYLIX_ROOT)").'
 
+.PHONY: test-security
+test-security: vm build/erl/.ready ## Kylix Security core contracts, registry, lifecycle e redaction (#199)
+	@mkdir -p build/test/security build/test/other/security
+	./build/otp/bin/kylix erl -o build/test/security lib/kylix_security.ks lib/kylix_authenticator.ks lib/kylix_authorizer.ks lib/kylix_identity_manager.ks test/kylix_security_test.ks
+	./build/otp/bin/erlc -o build/test/security build/test/security/kylix_security.erl build/test/security/kylix_authenticator.erl build/test/security/kylix_authorizer.erl build/test/security/kylix_identity_manager.erl build/test/security/kylix_security_test.erl
+	@cd build/test/security && timeout 60 ../../otp/bin/erl -pa . -noinput -eval "kylix_security_test:run()."
+	@cd build/test/security && $(OTHER) -noinput -eval '[{ok,_} = compile:file(F, [{outdir,"../other/security"}, nowarn_types]) || F <- ["../../erl/kylix_ks.erl", "kylix_security.erl", "kylix_authenticator.erl", "kylix_authorizer.erl", "kylix_identity_manager.erl", "kylix_security_test.erl"]], halt().'
+	@cd build/test/security && timeout 60 $(OTHER) -noinput -pa ../other/security -eval "kylix_security_test:run()."
+
 test-semantic: vm build/erl/.ready ## Semantic Engine (#189-#196)
 	@mkdir -p build/test/semantic
 	./build/otp/bin/kylix erl -o build/test/semantic lib/kylix_semantic.ks lib/kylix_diag.ks lib/kylix_semantic_provider.ks lib/kylix_semantic_cli.ks lib/kylix_semantic_mcp.ks lib/kylix_effects.ks lib/kylix_contracts.ks lib/kylix_mailbox.ks test/kylix_semantic_test.ks test/kylix_semantic_suite_test.ks
@@ -693,7 +702,7 @@ JIT_SUITES ?= test-compat test-bifs test-otp test-fuzz test-dist test-crypto tes
 test-jit: vm ## As mesmas suítes, com código de máquina para tudo
 	KYLIX_JIT=all $(MAKE) $(JIT_SUITES)
 
-test: test-spec test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-native-deps test-db test-properties test-config test-layout test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
+test: test-spec test-security test-compat test-vm test-bifs test-emsutil test-otp test-fuzz test-emsbus test-emsbus-vm test-dist test-crypto test-zstd test-socket test-relay test-json test-aside test-tls test-helper test-grammar test-template test-ks test-flash test-web test-http2 test-grpc test-rpc test-reconcile test-events test-stream test-query-provider test-native-deps test-db test-properties test-config test-layout test-dns test-service test-hosts test-cert test-proto test-refine test-refine-fuzz test-named test-types test-valid test-build test-kproxy test-kutils ## Todos os testes
 
 clean: ## Apaga o que foi compilado
 	rm -rf build erl_crash.dump test/projects/erlangms/ems-bus/priv/db
