@@ -16,7 +16,7 @@ Base bcd8d596779d17ac0060a9e97d9d353bfca92d98. A = evidência por leitura de có
 | -grammar nomeada | A | #170, test-grammar |
 | grammar ... end. e grammar_file anônimo | L | docs/SINTAX_SUGAR |
 | -route tupla/lista inicial | A | #187, test-ks/test-flash |
-| inline route, -strict_types, ~"..." | R | compiler diagnostics/mistakes |
+| inline route, -strict_types, ~"...", ~i"..." | R | compiler diagnostics/mistakes, test-spec |
 | -auth/-policy/-route map | P | #198–200, não incluir na norma vigente |
 | Semantic facts/diag/CLI/MCP | A | #189–193, test-semantic |
 | APIs efeitos/contratos/mailbox | A | #194–196, docs/SEMANTIC_ENGINE |

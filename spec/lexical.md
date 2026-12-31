@@ -17,7 +17,8 @@ Arquivos .ks são texto Unicode; o tradutor trabalha com o scanner Erlang e form
 | <contextual-field-name> | Palavra reconhecida como chave/segmento no contexto após ponto mesmo se reservada em expressão (cf. User.end) |
 | <prelude-atom> | ok, error, true, false, undefined, none, null, eof, nomatch, infinity, normal, shutdown em posição de tipo (#180) |
 | <spaced-question>, <spaced-colon> | ? e : com espaço dos dois lados no ternário; sem espaço pertencem a macros/chamada remota ou outras formas |
-| <adjacent-bracket> | [ imediatamente após receptor; a existência de espaços distingue lista/expressão da indexação |
+| <adjacent-bracket> | `[` imediatamente após receptor; a existência de espaços distingue lista/expressão da indexação |
+| <adjacent-brace> | `{` imediatamente após receptor de record tipado (`Rec{field = Val}`); sem adjacência é expressão separada |
 | <peg-literal>, <peg-class> | Literais e classes do lexer próprio de PEG; gramática.md; preservam escapes e negação de classe |
 | <otp-preprocessor-form>, <macro-invocation> | Formas -define/-include/-ifdef etc. e invocação de macro ?NAME/args; o pré-processador e a configuração de includes têm precedência de reconhecimento contextual |
 | <other-attribute-name>, <otp-attribute-terms> | Atributos e termos da gramática OTP que não conflitam com declarações Kylix dedicadas; atributos não podem contornar as restrições do perfil |
@@ -28,6 +29,6 @@ LEX-002: palavras como from, yield, lazy, where e in são reconhecidas no contex
 
 LEX-003: diagrama de tokenização de campo e terminações: `M.name` é acesso; `M."name"` chave string; `M[2]` adjacente; `M [2]` não é a mesma construção. Considere os tokens de pontuação de ponto final e acesso separadamente, strings/triples e nesting antes de desmembrar interpolação. O lexer de sintaxe de PEG mantém profundidade e escapes em classes/strings. 
 
-LEX-004: `~"abc"` foi removido; `"abc"` representa binário; não introduzir `&&`, `||` como operadores booleanos ou `<=` como operador de comparação (sintaxe já possui outros usos); use andalso, orelse e =<. Strings contêm UTF-8 válido; bytes arbitrários use binary(). O código de fontes utiliza arquivo/linhas originais para diagnósticos; não prometer coluna idêntica após lowering em todos os casos.
+LEX-004: `~"abc"` e `~i"..."` foram removidos; `"abc"` representa binário; não introduzir `&&`, `||` como operadores booleanos ou `<=` como operador de comparação (sintaxe já possui outros usos); use andalso, orelse e =<. Strings contêm UTF-8 válido; bytes arbitrários use binary(). O código de fontes utiliza arquivo/linhas originais para diagnósticos; não prometer coluna idêntica após lowering em todos os casos.
 
 Evidência: lib/kylix_ks.ks (scan/1, grammar/1, scan_peg_body/3, tokenização, infix); docs/SINTAX_SUGAR.md; test/kylix_ks_test.erl (values, mistakes, lines, native_ast). A EBNF não substitui erl_scan nem epp. A validação de formas especiais requer o compilador, em especial macros, sigils e adjacência.
