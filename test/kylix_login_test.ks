@@ -459,25 +459,12 @@ asked(App, Method, Path, Jar, Headers) -> sent(App, Method, Path, Jar, Headers, 
 -spec sent(app(), binary(), binary(), jar(), headers(), binary()) -> answer().
 sent(#{wsgi := Wsgi}, Method, Path, Jar, Headers, Body) ->
     Cookies = [{"cookie", iolist_to_binary(lists:join("; ", [[N, "=", V] || N := V <- Jar]))} || map_size(Jar) > 0],
-    {Me, Ref} = {self(), make_ref()},
-    Environ = kylix_flash:environ(Method, Path, [{"host", "localhost"} | Cookies ++ Headers], Body),
     %% As the server marks a request for a WebSocket
-    Out = Wsgi(lists:keymember("upgrade", 1, Headers) ? Environ#{"kylix.upgrade" => true} : Environ, fun(Status, Got, _) -> Me ! {Ref, Status, Got}, fun(_) -> ok end end),
-    Data = iolist_to_binary(read(Out)),
-    receive {Ref, <<Code:3/binary, _/binary>>, Got} ->
-        Pairs = [{string:lowercase(iolist_to_binary(N)), iolist_to_binary(V)} || {N, V} <- Got],
-        After = lists:foldl(fun({"set-cookie", C}, J) -> kept(C, J); (_, J) -> J end, Jar, Pairs),
-        #{status => binary_to_integer(Code), headers => maps:from_list(Pairs), body => Data, jar => After, cookies => [C || {"set-cookie", C} <- Pairs]}
-    after 1000 -> error(no_answer)
-    end.
-
--spec read(kylix_flash:wsgi_body()) -> iodata().
-read({Next, _}) -> parts(Next);
-read(Next) when is_function(Next, 0) -> parts(Next);
-read(Data) -> Data.
-
--spec parts(kylix_flash:next()) -> iodata().
-parts(Next) -> case Next() of done -> []; {Data, More} -> [Data | parts(More)] end.
+    IsSocket = lists:keymember("upgrade", 1, Headers),
+    {<<Code:3/binary, _/binary>>, Got, Data} = kylix_flash:request((Environ, Start) -> Wsgi(IsSocket ? Environ#{"kylix.upgrade" => true} : Environ, Start), Method, Path, [{"host", "localhost"} | Cookies ++ Headers], Body),
+    Pairs = [{string:lowercase(iolist_to_binary(N)), iolist_to_binary(V)} || {N, V} <- Got],
+    After = lists:foldl(fun({"set-cookie", C}, J) -> kept(C, J); (_, J) -> J end, Jar, Pairs),
+    #{status => binary_to_integer(Code), headers => maps:from_list(Pairs), body => Data, jar => After, cookies => [C || {"set-cookie", C} <- Pairs]}.
 
 -spec kept(binary(), jar()) -> jar().
 kept(Cookie, Jar) ->

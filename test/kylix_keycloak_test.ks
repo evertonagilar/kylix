@@ -149,14 +149,10 @@ browser(Issuer) ->
 
 -spec here(kylix_flash:application(), binary(), binary(), jar()) -> {100..599, jar(), #{binary() | atom() => binary()}}.
 here(Wsgi, Method, Path, Jar) ->
-    {Me, Ref} = {self(), make_ref()},
     Headers = [{"cookie", cookies(Jar)}, {"accept", "text/html"}, {"sec-fetch-site", "same-origin"}],
-    Body = iolist_to_binary(Wsgi(kylix_flash:environ(Method, Path, Headers, ""), fun(Status, Got, _) -> Me ! {Ref, Status, Got}, fun(_) -> ok end end)),
-    receive {Ref, <<Code:3/binary, _/binary>>, Got} ->
-        Pairs = [{string:lowercase(iolist_to_binary(N)), iolist_to_binary(V)} || {N, V} <- Got],
-        {binary_to_integer(Code), kept(Pairs, Jar), (maps:from_list(Pairs))#{body => Body}}
-    after 1000 -> error(no_answer)
-    end.
+    {<<Code:3/binary, _/binary>>, Got, Body} = kylix_flash:request(Wsgi, Method, Path, Headers, ""),
+    Pairs = [{string:lowercase(iolist_to_binary(N)), iolist_to_binary(V)} || {N, V} <- Got],
+    {binary_to_integer(Code), kept(Pairs, Jar), (maps:from_list(Pairs))#{body => Body}}.
 
 -spec there(get | post, binary(), jar(), binary()) -> {100..599, jar(), #{binary() => binary()}, binary()}.
 there(Method, Url, Jar, Form) ->

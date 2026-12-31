@@ -182,17 +182,8 @@ run_one(Name, Fun) ->
 
 -spec call_wsgi(kylix_flash:application(), binary(), binary(), [{binary(), binary()}]) -> {binary(), [{binary(), binary()}], binary()}.
 call_wsgi(Wsgi, Method, Path, Headers) ->
-    Env = kylix_flash:environ(Method, Path, Headers, <<>>),
-    Ref = make_ref(),
-    Self = self(),
-    Start = fun(Status, Hs, _) -> Self ! {Ref, Status, Hs}, ok end,
-    Body0 = Wsgi(Env, Start),
-    Body = iolist_to_binary(Body0),
-    receive
-        {Ref, Status, Hs} -> {Status, Hs, Body}
-    after 2000 ->
-        error(start_response_missing)
-    end.
+    %% By the server of kylix_flash, that checks the answer as the one of the network does.
+    kylix_flash:request(Wsgi, Method, Path, Headers, <<>>).
 
 -spec test_compile_diagnostics() -> ok.
 test_compile_diagnostics() ->

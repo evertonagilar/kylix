@@ -240,7 +240,7 @@ application(App, Environ, StartResponse) ->
                     {R2, A2} = before(App.before ++ event(App, Function, before), App, Req2, Run),
                     {R2, A2, false};
                 {deny, DStatus, DHeaders, DBody} ->
-                    {Req1, {DStatus, DHeaders, DBody}, true}
+                    {Req1, {DStatus, DHeaders, [DBody]}, true}
             end
     end,
     {Status, Headers0, Body0} = case Denied of
