@@ -7,6 +7,7 @@
     {"valid/spec_binary_block.ks", "SEM-BINARY-001", {run, {<<"OK\r\n">>, <<>>}}},
     {"valid/spec_control.ks", "SEM-FLOW-001", {run, {{ok, 42}, [2, 4, 6]}}},
     {"valid/spec_properties.ks", "SEM-PROP-001", {run, <<"Ana">>}},
+    {"valid/spec_properties_compact.ks", "SEM-PROP-001", {run, {<<"Ana">>, <<"@ana">>}}},
     {"valid/spec_peg.ks", "SYN-PEG-001", {run, {true, false, {ok, <<"1234">>}}}},
     {"valid/spec_proto.ks", "SEM-PROTO-001", {run, <<1:8, 42:32>>}},
     {"valid/spec_route_valid.ks", "SEM-ROUTE-001", lower},
