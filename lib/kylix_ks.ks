@@ -27,7 +27,7 @@
 %%% too, and each line stays in its place. See docs/ARQUITETURA.md, 4.4.
 %%%-------------------------------------------------------------------
 -module(kylix_ks).
--export([file/1, file/2, string/2, string/3, facts/1, facts/2, facts_string/2, facts_string/3, is_made/1, parse_expr/1, parse_expr/2, infix_info/1]).
+-export([file/1, file/2, string/2, string/3, facts/1, facts/2, facts_string/2, facts_string/3, is_made/1, parse_expr/1, parse_expr/2, infix_info/1, infix_operators/0]).
 -export_type([checks/0, ks_expr/0, module_facts/0]).
 
 -define(MADE, "%% Made by kylix erl. Change the .ks instead.").
@@ -4507,51 +4507,34 @@ level([E | T], Acc, Guard, Where) -> level(T, [E | Acc], Guard, Where).
 %%   80: * / div rem band and (left)
 %% -------------------------------------------------------------------
 
+-spec infix_operators() -> [{atom(), pos_integer(), left | right}].
+infix_operators() ->
+    [
+        {'?=', 18, right},
+        {'=', 20, right}, {'!', 20, right},
+        {'?', 25, right},
+        {'orelse', 30, left},
+        {'andalso', 40, left},
+        {'==', 50, left}, {'/=', 50, left}, {'=<', 50, left}, {'<', 50, left},
+        {'>=', 50, left}, {'>', 50, left}, {'=:=', 50, left}, {'=/=', 50, left},
+        {'in', 50, left}, {'not_in', 50, left}, {'is', 50, left}, {'as', 50, left},
+        {'union', 55, left}, {'union_all', 55, left}, {'except', 55, left}, {'except_all', 55, left},
+        {'intersect', 57, left}, {'intersect_all', 57, left},
+        {'++', 60, right}, {'--', 60, right},
+        {'..', 62, left}, {'..<', 62, left},
+        {'??', 65, right},
+        {'+', 70, left}, {'-', 70, left}, {'bor', 70, left}, {'bxor', 70, left},
+        {'bsl', 70, left}, {'bsr', 70, left}, {'or', 70, left}, {'xor', 70, left},
+        {'*', 80, left}, {'/', 80, left}, {'div', 80, left}, {'rem', 80, left},
+        {'band', 80, left}, {'and', 80, left}
+    ].
+
 -spec infix_info(atom()) -> {Precedence :: pos_integer(), left | right} | none.
-infix_info('?=')            -> {18, right};
-infix_info('=')             -> {20, right};
-infix_info('!')             -> {20, right};
-infix_info('?')             -> {25, right};
-infix_info('orelse')        -> {30, left};
-infix_info('andalso')       -> {40, left};
-infix_info('==')            -> {50, left};
-infix_info('/=')            -> {50, left};
-infix_info('=<')            -> {50, left};
-infix_info('<')             -> {50, left};
-infix_info('>=')            -> {50, left};
-infix_info('>')             -> {50, left};
-infix_info('=:=')           -> {50, left};
-infix_info('=/=')           -> {50, left};
-infix_info('in')            -> {50, left};
-infix_info('not_in')        -> {50, left};
-infix_info('is')            -> {50, left};
-infix_info('as')            -> {50, left};
-infix_info('union')         -> {55, left};
-infix_info('union_all')     -> {55, left};
-infix_info('except')        -> {55, left};
-infix_info('except_all')    -> {55, left};
-infix_info('intersect')     -> {57, left};
-infix_info('intersect_all') -> {57, left};
-infix_info('++')            -> {60, right};
-infix_info('--')            -> {60, right};
-infix_info('..')            -> {62, left};
-infix_info('..<')           -> {62, left};
-infix_info('??')            -> {65, right};
-infix_info('+')             -> {70, left};
-infix_info('-')             -> {70, left};
-infix_info('bor')           -> {70, left};
-infix_info('bxor')          -> {70, left};
-infix_info('bsl')           -> {70, left};
-infix_info('bsr')           -> {70, left};
-infix_info('or')            -> {70, left};
-infix_info('xor')           -> {70, left};
-infix_info('*')             -> {80, left};
-infix_info('/')             -> {80, left};
-infix_info('div')           -> {80, left};
-infix_info('rem')           -> {80, left};
-infix_info('band')          -> {80, left};
-infix_info('and')           -> {80, left};
-infix_info(_)               -> none.
+infix_info(Op) ->
+    case lists:keyfind(Op, 1, infix_operators()) of
+        {Op, Prec, Assoc} -> {Prec, Assoc};
+        false -> none
+    end.
 
 %% Public structured AST parser for a single Kylix expression (used by tests & tools).
 -spec parse_expr(unicode:chardata()) -> {ok, ks_expr()} | {error, {pos_integer(), pos_integer(), erlang:string()}}.

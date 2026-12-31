@@ -1,5 +1,5 @@
 # Inventário e compatibilidade
-Base `f8b0396` (pós #206, #207, #208, #209, #210, #211, #215) + #212. T = teste executado e aprovado; A = evidência por leitura de código/docs/testes; L = legado aceito; R = removido; P = proposta pendente; D = discrepância/limitação conhecida.
+Base `4a8a037` (pós #206–#215, #199–#201, #203, #229, #230) + #228. T = teste executado e aprovado; A = evidência por leitura de código/docs/testes; L = legado aceito; R = removido; P = proposta pendente; D = discrepância/limitação conhecida.
 | Família | Estado | Evidência |
 | --- | --- | --- |
 | Unicode strings, regex, multiline/interpolação | T | #153/#177, `test-ks`, `test-spec` |
@@ -17,11 +17,11 @@ Base `f8b0396` (pós #206, #207, #208, #209, #210, #211, #215) + #212. T = teste
 | grammar ... end. e grammar_file anônimo | L | `docs/SINTAX_SUGAR.md` |
 | -route tupla/lista inicial | T | #187/#207/#210, `test-ks`, `test-flash` (24/24), `test-spec` |
 | inline route, -strict_types, ~"...", ~i"..." | R/T | `test-spec` (casos negativos rastreados) |
-| -auth/-policy/-route map | T | #199–#200, `lib/kylix_ks.ks`, `lib/kylix_flash.ks`, `test-security`, `test-spec` |
+| -auth/-policy/-route map e contratos Security | T | #199–#201, #203, #229, #230 (`lib/kylix_ks.ks`, `lib/kylix_flash.ks`, `lib/kylix_security*.ks`, `test-security`, `test-spec`) |
 | Semantic facts/diag/CLI/MCP | T | #189–193/#211, `test-semantic` (com `[NOT RUN]` explícito sem submódulos) |
 | APIs efeitos/contratos/mailbox | A | #194–196, `docs/SEMANTIC_ENGINE.md` |
 | -effect/requires/ensures/-mailbox/pid(T) como sintaxe nova | P | `docs/SEMANTIC_ENGINE.md` princípio 4 |
 | Config/DB/YAML/HTTP | T (interfaces), capacidades variáveis | #182/#166/#181; não são gramática |
 | OTP forms/macros/processos | T/D | `test-compat` (21/21), `bootstrap`, `test-spec` (`spec_macros_otp`, `spec_concurrency`) |
 ## Lacunas
-TIPOS.md descreve regime .erl/avisos; `check_strict_contracts` e `type_errors` em `.ks` são a norma vigente. No Erlang/OTP oficial (`OTHER`), casos `mid_error` reportam `NOT RUN` para a etapa semântica do `kylix_mid`. A EBNF referencia formas OTP especiais explicitamente (`lexical.md`); não é transcrição completa de `epp` e de todos os releases OTP. Propostas futuras (#198–200, #194–196) só passam a norma após implementação, testes de conformidade e aceite.
+TIPOS.md descreve regime .erl/avisos; `check_strict_contracts` e `type_errors` em `.ks` são a norma vigente. No Erlang/OTP oficial (`OTHER`), casos `mid_error` reportam `NOT RUN` para a etapa semântica do `kylix_mid`. A EBNF referencia formas OTP especiais explicitamente (`lexical.md`); não é transcrição completa de `epp` e de todos os releases OTP. Fases futuras pendentes (ex.: cliente web OIDC `#202`, auditoria declarativa de segurança no Semantic Engine `#204`, sintaxes novas de `#194–#196`, Typestate `#220`, unidades `#222`, Confidential Types `#226`) só passam a norma após implementação, testes de conformidade e aceite.

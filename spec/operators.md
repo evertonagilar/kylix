@@ -23,4 +23,4 @@ P.frete ?? 0 + 10          %% (P.frete ?? 0) + 10
 ListaA union ListaB intersect ListaC
 Cond ? A : Outra ? B : C   %% Cond ? A : (Outra ? B : C)
 ```
-Nível 18 de ?= inferior a match: produção maybe-match separada, com validação contextual pelo compilador. Pontos de binding (catch, postfix etc.) herdados precisam testes diferenciais; não afirmar equivalência total com a tabela. Evidência: lib/kylix_ks.ks linhas 4335–4379; test/kylix_ks_test.erl:native_ast/0. O runner conformance compara catálogo esperado de toda a tabela.
+Nível 18 de ?= inferior a match: produção maybe-match separada, com validação contextual pelo compilador. Pontos de binding (catch, postfix etc.) herdados precisam testes diferenciais; não afirmar equivalência total com a tabela. Evidência: `lib/kylix_ks.ks` (`infix_operators/0` e `infix_info/1`); `test/kylix_ks_test.erl:native_ast/0`. O runner `test/kylix_spec_test.erl` valida bidirecionalmente o catálogo desta tabela contra `kylix_ks:infix_operators/0` e `kylix_ks:infix_info/1` (#228).
