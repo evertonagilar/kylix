@@ -705,7 +705,7 @@ read_block_scalar(Lines, ParentIndent, Style, Chomp) ->
     end,
     {Final, Rem}.
 
--spec collect_block_lines([{pos_integer(), binary()}], non_neg_integer(), none | non_neg_integer(), [binary()]) -> {[binary()], [{pos_integer(), binary()}]}.
+-spec collect_block_lines([{pos_integer(), binary()}], non_neg_integer(), undefined | non_neg_integer(), [binary()]) -> {[binary()], [{pos_integer(), binary()}]}.
 collect_block_lines([], _, _, Acc) -> {Acc, []};
 collect_block_lines([{_, Line} | Rest] = All, ParentIndent, BlockIndent, Acc) ->
     case Line.trim() of
@@ -731,11 +731,11 @@ collect_block_lines([{_, Line} | Rest] = All, ParentIndent, BlockIndent, Acc) ->
             end
     end.
 
--spec split_key_val(binary()) -> none | {binary(), binary()}.
+-spec split_key_val(binary()) -> none | {ok, binary(), binary()}.
 split_key_val(<<C, _/binary>>) when C === $[; C === ${ -> none;
 split_key_val(Line) -> find_colon(Line, 0, none).
 
--spec find_colon(binary(), non_neg_integer(), none | double | single) -> none | {binary(), binary()}.
+-spec find_colon(binary(), non_neg_integer(), none | double | single) -> none | {ok, binary(), binary()}.
 find_colon(Line, Pos, _) when Pos >= byte_size(Line) -> none;
 find_colon(Line, Pos, none) ->
     case binary:at(Line, Pos) of
@@ -806,7 +806,7 @@ parse_scalar(Bin) ->
         _ -> {ok, decode_bare(Bin)}
     end.
 
--spec parse_flow(binary()) -> {ok, yaml_val()} | {error, tuple()}.
+-spec parse_flow(binary()) -> {ok, yaml_val()} | {error, tuple() | binary()}.
 parse_flow(Bin) ->
     try parse(flow, Bin) of
         {ok, Val} -> {ok, Val};
@@ -815,7 +815,7 @@ parse_flow(Bin) ->
         throw:{duplicate_key, K} -> {error, ~f"duplicate key: {{K}}"}
     end.
 
--spec build_flow_map([{yaml_val(), yaml_val()}]) -> {ok, map()} | {error, tuple()}.
+-spec build_flow_map([{yaml_val(), yaml_val()}]) -> map().
 build_flow_map(Pairs) ->
     lists:foldl(fun({K, V}, Acc) ->
         case maps:is_key(K, Acc) of

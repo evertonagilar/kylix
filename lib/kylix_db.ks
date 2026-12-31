@@ -12,10 +12,13 @@
     connect/1, connect/2, close_conn/1, redact_conn/1,
     table/2, table/3,
     compile_sql/3, quote_ident/2, validate_ident/1,
-    query_sql/3, exec_sql/3, transaction/2,
-    %% Kylix SQL (-sql) typed query / command / prepare API (#236)
+    transaction/2,
+    %% Kylix SQL (-sql) typed query / command / prepare API (#236, #239)
     query/2, query/3, exec/2, exec/3, prepare/2,
     compile_descriptor/3, resolved_type/1,
+    %% Typed administrative & diagnostic operations (#239)
+    ping/1, integrity_check/1, backup/2, backup/3, restore/2, restore/3,
+    diagnose/1,
     %% kylix_query_provider callbacks
     describe/2, capabilities/1, plan/3, execute/3,
     %% kylix_stream callbacks
@@ -23,12 +26,72 @@
 ]).
 
 -export_type([
-    conn/0, dialect/0, sql_plan/0, db_error/0,
+    conn/0, dialect/0, journal_mode/0, synchronous_mode/0,
+    connect_opts/0, overwrite_opts/0, sql_plan/0, db_error/0,
     sql_scalar/0, sql_value/0, sql_param/0,
-    sql_query/2, sql_command/1, exec_result/0, prepared_sql/2
+    sql_query/2, sql_command/1, exec_result/0, prepared_sql/2,
+    integrity_report/0, backup_info/0, restore_info/0,
+    migration_entry/0, db_diagnostics/0
 ]).
 
+-include_lib("kernel/include/file.hrl").
+
 -enum dialect { postgres, sqlite, mysql, odbc }.
+-enum journal_mode { wal, delete, truncate, persist, memory, off }.
+-enum synchronous_mode { off, normal, full, extra }.
+
+-type connect_opts() :: #{
+    drivers => [atom()],
+    adapter => module() | fun(),
+    state => db_state(),
+    policy => kylix_query_provider:policy(),
+    foreign_keys => boolean(),
+    busy_timeout => non_neg_integer(),
+    journal_mode => journal_mode(),
+    synchronous => synchronous_mode()
+}.
+
+%% Of backup/3 and restore/3: without it, a file that is already there is kept.
+-type overwrite_opts() :: #{overwrite => boolean()}.
+
+-type integrity_report() :: #{
+    ok := boolean(),
+    status := binary(),
+    details := [binary()]
+}.
+
+-type backup_info() :: #{
+    path := binary(),
+    bytes := non_neg_integer(),
+    created_at := binary()
+}.
+
+-type restore_info() :: #{
+    source := binary(),
+    target := binary(),
+    bytes := non_neg_integer(),
+    restored_at := binary()
+}.
+
+-type migration_entry() :: #{
+    version := binary(),
+    checksum := binary(),
+    applied_at := binary()
+}.
+
+-type db_diagnostics() :: #{
+    dialect := dialect(),
+    ok := boolean(),
+    integrity := binary(),
+    integrity_details := [binary()],
+    foreign_keys := boolean(),
+    journal_mode := binary(),
+    busy_timeout := non_neg_integer(),
+    schema_version := integer(),
+    file_bytes := non_neg_integer(),
+    migrations := [migration_entry()],
+    checked_at := binary()
+}.
 
 -type db_error() :: atom() | tuple().
 -type sql_scalar() :: integer() | float() | unicode:unicode_binary() | binary() | boolean().
@@ -133,49 +196,134 @@
 -spec connect(binary() | charlist()) -> {ok, conn()} | {error, db_error()}.
 connect(Url) -> connect(Url, #{}).
 
--spec connect(binary() | charlist(), map()) -> {ok, conn()} | {error, db_error()}.
+-spec connect(binary() | charlist(), connect_opts()) -> {ok, conn()} | {error, db_error()}.
 connect(Url, Opts) when is_map(Opts) ->
-    BinUrl = to_bin(Url),
-    CompiledDrivers = case maps:find(drivers, Opts) of
-        {ok, Ds} -> Ds;
-        error -> embedded_drivers()
-    end,
-    case kylix_native_deps:check_url_allowed(BinUrl, CompiledDrivers) of
-        {error, _} = Err -> Err;
-        ok ->
-            {ok, Scheme} = kylix_native_deps:parse_url_scheme(BinUrl),
-            {ok, Driver} = kylix_native_deps:scheme_to_driver(Scheme),
-            Base = #{
-                '__type__' => 'kylix_db_conn',
-                url => BinUrl,
-                dialect => Driver,
-                drivers => CompiledDrivers,
-                policy => Opts?.policy ?? #{}
-            },
-            WithAdapter = case Opts?.adapter ?? none of
-                none ->
-                    case Driver === sqlite andalso kylix_db_port:is_available() of
-                        true -> Base#{adapter => kylix_db_port};
-                        false -> Base
-                    end;
-                Ad -> Base#{adapter => Ad}
+    case validate_connect_opts(Opts) of
+        {error, _} = OptErr -> OptErr;
+        {ok, OpenOpts} ->
+            BinUrl = to_bin(Url),
+            CompiledDrivers = case maps:find(drivers, Opts) of
+                {ok, Ds} -> Ds;
+                error -> embedded_drivers()
             end,
-            Final0 = case Opts?.state ?? none of
-                none -> WithAdapter;
-                St -> WithAdapter#{state => St}
-            end,
-            %% If adapter supports open_connection, verify real connection opening.
-            case Final0?.adapter ?? none of
-                none -> {ok, Final0};
-                _ ->
-                    case invoke_adapter_opt(Final0, open_connection, #{url => BinUrl, dialect => Driver}) of
-                        {ok, ConnState} -> {ok, Final0#{state => ConnState}};
-                        ok -> {ok, Final0};
-                        {error, unsupported_op} -> {ok, Final0};
-                        {error, _} = OpenErr -> OpenErr
+            case kylix_native_deps:check_url_allowed(BinUrl, CompiledDrivers) of
+                {error, _} = Err -> Err;
+                ok ->
+                    {ok, Scheme} = kylix_native_deps:parse_url_scheme(BinUrl),
+                    {ok, Driver} = kylix_native_deps:scheme_to_driver(Scheme),
+                    case Driver =/= sqlite andalso maps:keys(OpenOpts) of
+                        [Option | _] -> {error, {unsupported_driver_feature, Driver, Option}};
+                        _ -> open_url(BinUrl, Driver, CompiledDrivers, OpenOpts, Opts)
                     end
             end
     end.
+
+-spec open_url(binary(), dialect(), [atom()], map(), connect_opts()) -> {ok, conn()} | {error, db_error()}.
+open_url(BinUrl, Driver, CompiledDrivers, OpenOpts, Opts) ->
+    Base = #{
+        '__type__' => 'kylix_db_conn',
+        url => BinUrl,
+        dialect => Driver,
+        drivers => CompiledDrivers,
+        policy => Opts?.policy ?? #{}
+    },
+    WithAdapter = case Opts?.adapter ?? none of
+        none ->
+            case Driver === sqlite andalso kylix_db_port:is_available() of
+                true -> Base#{adapter => kylix_db_port};
+                false -> Base
+            end;
+        Ad -> Base#{adapter => Ad}
+    end,
+    Final0 = case Opts?.state ?? none of
+        none -> WithAdapter;
+        St -> WithAdapter#{state => St}
+    end,
+    %% Ensure parent directory exists for file-backed SQLite databases.
+    case Driver === sqlite of
+        true -> ensure_sqlite_parent_dir(BinUrl);
+        false -> ok
+    end,
+    %% If adapter supports open_connection, verify real connection opening.
+    case Final0?.adapter ?? none of
+        none -> {ok, Final0};
+        _ ->
+            OpenPayload = OpenOpts#{url => BinUrl, dialect => Driver},
+            case invoke_adapter_opt(Final0, open_connection, OpenPayload) of
+                {ok, ConnState} -> {ok, Final0#{state => ConnState}};
+                ok -> {ok, Final0};
+                {error, unsupported_op} -> {ok, Final0};
+                {error, _} = OpenErr -> OpenErr
+            end
+    end.
+
+-spec validate_connect_opts(map()) -> {ok, map()} | {error, db_error()}.
+validate_connect_opts(Opts) ->
+    validate_connect_opt_list([foreign_keys, busy_timeout, journal_mode, synchronous], Opts, #{}).
+
+-spec validate_connect_opt_list([atom()], map(), map()) -> {ok, map()} | {error, db_error()}.
+validate_connect_opt_list([], _Opts, Acc) ->
+    {ok, Acc};
+validate_connect_opt_list([foreign_keys | Rest], Opts, Acc) ->
+    case maps:find(foreign_keys, Opts) of
+        error -> validate_connect_opt_list(Rest, Opts, Acc);
+        {ok, V} when is_boolean(V) -> validate_connect_opt_list(Rest, Opts, Acc#{foreign_keys => V});
+        {ok, Bad} -> {error, {invalid_db_option, foreign_keys, Bad}}
+    end;
+validate_connect_opt_list([busy_timeout | Rest], Opts, Acc) ->
+    case maps:find(busy_timeout, Opts) of
+        error -> validate_connect_opt_list(Rest, Opts, Acc);
+        {ok, V} when is_integer(V), V >= 0, V =< 300000 ->
+            validate_connect_opt_list(Rest, Opts, Acc#{busy_timeout => V});
+        {ok, Bad} -> {error, {invalid_db_option, busy_timeout, Bad}}
+    end;
+validate_connect_opt_list([journal_mode | Rest], Opts, Acc) ->
+    case maps:find(journal_mode, Opts) of
+        error -> validate_connect_opt_list(Rest, Opts, Acc);
+        {ok, V} when V in [wal, delete, truncate, persist, memory, off] ->
+            validate_connect_opt_list(Rest, Opts, Acc#{journal_mode => V});
+        {ok, Bad} -> {error, {invalid_db_option, journal_mode, Bad}}
+    end;
+validate_connect_opt_list([synchronous | Rest], Opts, Acc) ->
+    case maps:find(synchronous, Opts) of
+        error -> validate_connect_opt_list(Rest, Opts, Acc);
+        {ok, V} when V in [off, normal, full, extra] ->
+            validate_connect_opt_list(Rest, Opts, Acc#{synchronous => V});
+        {ok, Bad} -> {error, {invalid_db_option, synchronous, Bad}}
+    end.
+
+-spec ensure_sqlite_parent_dir(binary()) -> ok.
+ensure_sqlite_parent_dir(Url) ->
+    case sqlite_file_path(Url) of
+        memory -> ok;
+        {file, Path} ->
+            %% If it cannot be made, opening the file says why.
+            _ = filelib:ensure_dir(chars(Path)),
+            ok
+    end.
+
+-spec sqlite_file_path(binary()) -> memory | {file, binary()}.
+sqlite_file_path(Url) ->
+    Lower = unicode:characters_to_binary(string:lowercase(unicode:characters_to_list(Url))),
+    case Lower of
+        <<"sqlite::memory:">> -> memory;
+        <<"sqlite://:memory:">> -> memory;
+        _ ->
+            Rest = case Url of
+                <<"sqlite://", R/binary>> -> R;
+                <<"sqlite:", R/binary>> -> R;
+                _ -> Url
+            end,
+            %% As SQLx reads it: options after the '?', and %XX in the path.
+            [Path | _] = binary:split(Rest, <<"?">>),
+            {file, uri_string:percent_decode(Path)}
+    end.
+
+%% The URL of a file, whatever is in its name.
+-spec sqlite_url(binary()) -> binary().
+sqlite_url(Path) ->
+    Escaped = binary:replace(binary:replace(Path, <<"%">>, <<"%25">>, [global]), <<"?">>, <<"%3F">>, [global]),
+    <<"sqlite://", Escaped/binary>>.
 
 -spec embedded_drivers() -> [atom()].
 embedded_drivers() ->
@@ -461,18 +609,18 @@ build_offset(Dialect, {'offset', N}, Idx, Params) ->
 placeholder(postgres, N) -> ~f"${{N}}";
 placeholder(_, _N) -> <<"?">>.
 
-%% --- Explicit SQL escape hatch & transactions ---
+%% --- Internal SQL execution primitives (private infrastructure; never exported) & transactions ---
 
--spec query_sql(conn(), binary() | charlist(), [db_param()]) -> {ok, [map()]} | {error, db_error()}.
-query_sql(Conn, Sql, Params) when is_map(Conn), is_list(Params) ->
+-spec raw_query(conn(), binary() | charlist(), [db_param()]) -> {ok, [map()]} | {error, db_error()}.
+raw_query(Conn, Sql, Params) when is_map(Conn), is_list(Params) ->
     SqlBin = (to_bin(Sql)).trim(),
     case SqlBin of
         <<>> -> {error, empty_sql};
         _ -> invoke_adapter(Conn, query, {SqlBin, Params})
     end.
 
--spec exec_sql(conn(), binary() | charlist(), [db_param()]) -> {ok, map()} | {error, db_error()}.
-exec_sql(Conn, Sql, Params) when is_map(Conn), is_list(Params) ->
+-spec raw_exec(conn(), binary() | charlist(), [db_param()]) -> {ok, map()} | {error, db_error()}.
+raw_exec(Conn, Sql, Params) when is_map(Conn), is_list(Params) ->
     SqlBin = string:trim(to_bin(Sql)),
     case SqlBin of
         <<>> -> {error, empty_sql};
@@ -504,7 +652,7 @@ transaction(Conn, Fun) when is_map(Conn), is_function(Fun, 1) ->
         {error, _} = Err -> Err
     end.
 
--spec invoke_adapter_opt(conn(), atom(), map() | tuple()) -> ok | {ok, map() | binary() | atom() | non_neg_integer()} | {error, db_error()}.
+-spec invoke_adapter_opt(conn(), atom(), map() | tuple()) -> ok | {ok, {hit, map()} | map() | binary() | atom() | non_neg_integer()} | {error, db_error()}.
 invoke_adapter_opt(Conn, Op, Payload) ->
     try invoke_adapter(Conn, Op, Payload)
     catch
@@ -512,7 +660,7 @@ invoke_adapter_opt(Conn, Op, Payload) ->
         error:function_clause -> {error, unsupported_op}
     end.
 
--spec invoke_adapter(conn(), atom(), map() | tuple()) -> ok | {ok, map() | [map()] | binary() | atom() | non_neg_integer()} | {ok, [map()], boolean()} | {error, db_error()}.
+-spec invoke_adapter(conn(), atom(), map() | tuple()) -> ok | {ok, {hit, map()} | map() | [map()] | binary() | atom() | non_neg_integer()} | {ok, [map()], boolean()} | {error, db_error()}.
 invoke_adapter(Conn, Op, Payload) ->
     case Conn?.adapter ?? none of
         none -> {error, {no_database_adapter, Conn.dialect}};
@@ -612,7 +760,7 @@ pull(#state{cursor_id = Cid, rows = [], eof = false, conn = Conn, batch_size = B
         {error, _} = Err -> Err
     end;
 pull(#state{rows = none, conn = Conn, sql = Sql, params = Params} = S) ->
-    case query_sql(Conn, Sql, Params) of
+    case raw_query(Conn, Sql, Params) of
         {ok, []} -> done;
         {ok, [First | Rest]} -> {items, [First], S#state{rows = Rest}};
         {error, _} = Err -> Err
@@ -651,28 +799,37 @@ query(Conn, DescOrPrep) ->
 
 -spec query(conn(), sql_query(Row, Params) | prepared_sql(Row, Params), Params) -> {ok, [Row]} | {error, db_error()}.
 query(Conn, #{'__type__' := kylix_prepared_sql, descriptor := Desc}, Params) ->
-    query(Conn, Desc, Params);
-query(_Conn, #{'__type__' := kylix_sql_descriptor, result_mode := command, name := Name}, _Params) ->
+    run_query(Conn, Desc, Params);
+query(Conn, Desc, Params) ->
+    run_query(Conn, Desc, Params).
+
+%% The contract of query/3 has no commands, and a call that the compiler did not see may bring one.
+-spec run_query(conn(), map(), map()) -> {ok, [Row]} | {error, db_error()} when Row :: term().
+run_query(_Conn, #{'__type__' := kylix_sql_descriptor, result_mode := command, name := Name}, _Params) ->
     {error, {invalid_descriptor_for_query, Name}};
-query(Conn, #{'__type__' := kylix_sql_descriptor} = Desc, Params) when is_map(Conn), is_map(Params) ->
-    Dialect = Conn.dialect,
-    case check_dialect_capabilities(Dialect, Desc) of
-        {error, _} = Err -> Err;
-        ok ->
-            case compile_descriptor(Dialect, Desc, Params) of
+run_query(Conn, #{'__type__' := kylix_sql_descriptor} = Desc, Params) when is_map(Conn), is_map(Params) ->
+    case is_valid_descriptor(Desc) of
+        false -> {error, {invalid_sql_descriptor, Desc}};
+        true ->
+            Dialect = Conn.dialect,
+            case check_dialect_capabilities(Dialect, Desc) of
                 {error, _} = Err -> Err;
-                {ok, SqlBin, BoundParams} ->
-                    case ensure_prepared(Conn, Desc, SqlBin) of
+                ok ->
+                    case compile_descriptor(Dialect, Desc, Params) of
                         {error, _} = Err -> Err;
-                        {ok, Prep} ->
-                            case query_sql(Conn, SqlBin, BoundParams) of
+                        {ok, SqlBin, BoundParams} ->
+                            case ensure_prepared(Conn, Desc, SqlBin) of
                                 {error, _} = Err -> Err;
-                                {ok, RawRows} -> materialize_rows(Desc, Prep, RawRows)
+                                {ok, Prep} ->
+                                    case raw_query(Conn, SqlBin, BoundParams) of
+                                        {error, _} = Err -> Err;
+                                        {ok, RawRows} -> materialize_rows(Desc, Prep, RawRows)
+                                    end
                             end
                     end
             end
     end;
-query(_Conn, Other, _Params) ->
+run_query(_Conn, Other, _Params) ->
     {error, {invalid_sql_descriptor, Other}}.
 
 -spec exec(conn(), sql_command(#{}) | prepared_sql(map(), #{})) -> {ok, exec_result()} | {error, db_error()}.
@@ -685,18 +842,22 @@ exec(Conn, #{'__type__' := kylix_prepared_sql, descriptor := Desc}, Params) ->
 exec(_Conn, #{'__type__' := kylix_sql_descriptor, result_mode := Mode, name := Name}, _Params) when Mode === map; Mode === record ->
     {error, {invalid_descriptor_for_exec, Name}};
 exec(Conn, #{'__type__' := kylix_sql_descriptor} = Desc, Params) when is_map(Conn), is_map(Params) ->
-    Dialect = Conn.dialect,
-    case compile_descriptor(Dialect, Desc, Params) of
-        {error, _} = Err -> Err;
-        {ok, SqlBin, BoundParams} ->
-            case exec_sql(Conn, SqlBin, BoundParams) of
+    case is_valid_descriptor(Desc) of
+        false -> {error, {invalid_sql_descriptor, Desc}};
+        true ->
+            Dialect = Conn.dialect,
+            case compile_descriptor(Dialect, Desc, Params) of
                 {error, _} = Err -> Err;
-                {ok, Res} ->
-                    case Desc.effect of
-                        schema -> _ = invoke_adapter_opt(Conn, cache_clear, #{}), ok;
-                        _ -> ok
-                    end,
-                    {ok, normalize_exec_result(Res)}
+                {ok, SqlBin, BoundParams} ->
+                    case raw_exec(Conn, SqlBin, BoundParams) of
+                        {error, _} = Err -> Err;
+                        {ok, Res} ->
+                            case Desc.effect of
+                                schema -> _ = invoke_adapter_opt(Conn, cache_clear, #{}), ok;
+                                _ -> ok
+                            end,
+                            {ok, normalize_exec_result(Res)}
+                    end
             end
     end;
 exec(_Conn, Other, _Params) ->
@@ -704,15 +865,44 @@ exec(_Conn, Other, _Params) ->
 
 -spec prepare(conn(), sql_query(Row, Params) | sql_command(Params)) -> {ok, prepared_sql(Row, Params)} | {error, db_error()}.
 prepare(Conn, #{'__type__' := kylix_sql_descriptor} = Desc) when is_map(Conn) ->
-    Dialect = Conn.dialect,
-    case check_dialect_capabilities(Dialect, Desc) of
-        {error, _} = Err -> Err;
-        ok ->
-            SqlBin = compile_sql_template(Dialect, Desc.sql_parts),
-            do_prepare(Conn, Desc, SqlBin)
+    case is_valid_descriptor(Desc) of
+        false -> {error, {invalid_sql_descriptor, Desc}};
+        true ->
+            Dialect = Conn.dialect,
+            case check_dialect_capabilities(Dialect, Desc) of
+                {error, _} = Err -> Err;
+                ok ->
+                    SqlBin = compile_sql_template(Dialect, Desc.sql_parts),
+                    do_prepare(Conn, Desc, SqlBin)
+            end
     end;
 prepare(_Conn, Other) ->
     {error, {invalid_sql_descriptor, Other}}.
+
+-spec is_valid_descriptor(map()) -> boolean().
+is_valid_descriptor(#{
+    '__type__' := kylix_sql_descriptor,
+    id := {Mod, Name, _Hash},
+    module := Mod,
+    name := Name,
+    kind := Kind,
+    effect := Effect,
+    result_mode := Mode,
+    params := Params,
+    sql_parts := Parts
+}) when is_atom(Mod), is_atom(Name),
+        Kind in [select, insert, update, delete, ddl],
+        Effect in [read, write, schema],
+        Mode in [map, record, command],
+        is_list(Params), is_list(Parts), Parts !== [] ->
+    lists:all(fun is_atom/1, Params) andalso lists:all(fun is_valid_sql_part/1, Parts);
+is_valid_descriptor(_) ->
+    false.
+
+-spec is_valid_sql_part(T) -> boolean() when T :: term().
+is_valid_sql_part(B) when is_binary(B) -> true;
+is_valid_sql_part({param, A}) when is_atom(A) -> true;
+is_valid_sql_part(_) -> false.
 
 -spec resolved_type(prepared_sql(_Row, _Params)) -> [resolved_col()].
 resolved_type(#{'__type__' := kylix_prepared_sql, columns := Cols}) ->
@@ -1072,3 +1262,267 @@ normalize_exec_result(Res) when is_map(Res) ->
                 error -> #{rows_affected => Rows}
             end
     end.
+
+%% ===================================================================
+%% Typed Administrative & Diagnostic Operations (#239)
+%% ===================================================================
+
+%% Lightweight connection health check (portable across SQL dialects).
+-spec ping(conn()) -> ok | {error, db_error()}.
+ping(Conn) when is_map(Conn) ->
+    case raw_query(Conn, <<"SELECT 1 AS ok">>, []) of
+        {ok, [_ | _]} -> ok;
+        {ok, []} -> {error, ping_failed};
+        {error, _} = Err -> Err
+    end.
+
+%% SQLite integrity verification (`PRAGMA integrity_check`).
+%% It reads the whole file: the time of a query is not enough for a large one, nor for its backup.
+-spec patient(conn()) -> conn().
+patient(#{state := #{timeout := _} = State} = Conn) -> Conn#{state => State#{timeout => infinity}};
+patient(Conn) -> Conn.
+
+-spec integrity_check(conn()) -> {ok, integrity_report()} | {error, db_error()}.
+integrity_check(#{dialect := sqlite} = Conn) ->
+    case raw_query(patient(Conn), <<"PRAGMA integrity_check">>, []) of
+        {error, _} = Err -> Err;
+        {ok, Rows} ->
+            Details = [to_bin(maps:get(<<"integrity_check">>, R, <<"unknown">>)) || R <- Rows],
+            Status = case Details of [First | _] -> First; [] -> <<"empty">> end,
+            {ok, #{ok => Details =:= [<<"ok">>], status => Status, details => Details}}
+    end;
+integrity_check(#{dialect := Dialect}) ->
+    {error, {unsupported_driver_feature, Dialect, integrity_check}}.
+
+%% Consistent online SQLite backup: `VACUUM INTO ?` to a file beside the destination, integrity
+%% verification and rename. An existing destination is kept, unless `overwrite => true`. SQLite only.
+-spec backup(conn(), binary() | charlist()) -> {ok, backup_info()} | {error, db_error()}.
+backup(Conn, DestPath) ->
+    backup(Conn, DestPath, #{}).
+
+-spec backup(conn(), binary() | charlist(), overwrite_opts()) -> {ok, backup_info()} | {error, db_error()}.
+backup(#{dialect := sqlite} = Conn, DestPath, Opts) when is_map(Opts) ->
+    Dest = (to_bin(DestPath)).trim(),
+    Source = sqlite_file_path(Conn.url),
+    case check_destination(Dest, Opts) of
+        {error, _} = Err -> Err;
+        ok ->
+            case Source =/= memory andalso same_file(element(2, Source), Dest) of
+                true -> {error, {backup_same_file, Dest}};
+                false -> write_backup(Conn, Dest, stage_path(Dest))
+            end
+    end;
+backup(#{dialect := Dialect}, _DestPath, _Opts) ->
+    {error, {unsupported_driver_feature, Dialect, backup}}.
+
+-spec write_backup(conn(), binary(), binary()) -> {ok, backup_info()} | {error, db_error()}.
+write_backup(Conn, Dest, Stage) ->
+    Done = case raw_exec(patient(Conn), <<"VACUUM INTO ?">>, [Stage]) of
+        {error, _} = Err -> Err;
+        {ok, _} ->
+            case verify_sqlite_file(Stage) of
+                {error, _} = Err -> Err;
+                ok -> rename(Stage, Dest)
+            end
+    end,
+    case Done of
+        ok -> {ok, #{path => Dest, bytes => file_bytes(Dest), created_at => now_iso()}};
+        {error, _} -> _ = file:delete(chars(Stage)), Done
+    end.
+
+%% Puts a verified backup in the place of a database that is closed. SQLite only.
+%%
+%% Close the connections to TargetPath before, and open them again after. An existing target is kept,
+%% unless `overwrite => true`. The backup is copied beside the target, and the copy is verified and
+%% renamed: in a failure the target is as it was. A target in WAL mode that another connection still
+%% has open is refused with restore_target_in_use; in the other modes SQLite does not tell.
+-spec restore(binary() | charlist(), binary() | charlist()) -> {ok, restore_info()} | {error, db_error()}.
+restore(BackupPath, TargetPath) ->
+    restore(BackupPath, TargetPath, #{}).
+
+-spec restore(binary() | charlist(), binary() | charlist(), overwrite_opts()) -> {ok, restore_info()} | {error, db_error()}.
+restore(BackupPath, TargetPath, Opts) when is_map(Opts) ->
+    Backup = (to_bin(BackupPath)).trim(),
+    Target = (to_bin(TargetPath)).trim(),
+    IsMemory = Backup === <<":memory:">> orelse Target === <<":memory:">>,
+    case not IsMemory andalso filelib:is_regular(chars(Backup)) of
+        false when IsMemory -> {error, cannot_restore_memory_db};
+        false -> {error, {backup_not_found, Backup}};
+        true ->
+            case same_file(Backup, Target) of
+                true -> {error, {restore_same_file, Target}};
+                false ->
+                    case check_destination(Target, Opts) of
+                        {error, _} = Err -> Err;
+                        ok -> write_restore(Backup, Target, stage_path(Target))
+                    end
+            end
+    end.
+
+-spec write_restore(binary(), binary(), binary()) -> {ok, restore_info()} | {error, db_error()}.
+write_restore(Backup, Target, Stage) ->
+    Done = case file:copy(chars(Backup), chars(Stage)) of
+        {error, CopyErr} -> {error, {copy_failed, CopyErr}};
+        {ok, _} ->
+            case verify_sqlite_file(Stage) of
+                {error, _} = Err -> Err;
+                ok ->
+                    case release_target(Target) of
+                        {error, _} = Err -> Err;
+                        ok -> rename(Stage, Target)
+                    end
+            end
+    end,
+    case Done of
+        ok -> {ok, #{source => Backup, target => Target, bytes => file_bytes(Target), restored_at => now_iso()}};
+        {error, _} -> _ = file:delete(chars(Stage)), Done
+    end.
+
+%% Leaving the WAL mode takes a lock that nobody else may have, and puts the log into the file: after it,
+%% no -wal of the old database is left for SQLite to apply to the new one.
+-spec release_target(binary()) -> ok | {error, db_error()}.
+release_target(Target) ->
+    Wal = <<Target/binary, "-wal">>,
+    case filelib:is_regular(chars(Target)) andalso filelib:is_regular(chars(Wal)) of
+        false -> ok;
+        true ->
+            case connect(sqlite_url(Target), #{journal_mode => delete, busy_timeout => 1000}) of
+                {ok, Conn} -> _ = close_conn(Conn), ok;
+                {error, Reason} ->
+                    case is_locked(Reason) of
+                        true -> {error, {restore_target_in_use, Target}};
+                        false ->
+                            %% A damaged database is what a restore is for: its log goes away with it.
+                            _ = file:delete(chars(Wal)),
+                            _ = file:delete(chars(<<Target/binary, "-shm">>)),
+                            ok
+                    end
+            end
+    end.
+
+-spec is_locked(db_error()) -> boolean().
+is_locked({db_error, Text}) when is_binary(Text) -> binary:match(Text, <<"locked">>) =/= nomatch;
+is_locked(_) -> false.
+
+%% SQLite takes an empty file for an empty database, and that is never a backup: the header is asked for.
+-spec verify_sqlite_file(binary()) -> ok | {error, db_error()}.
+verify_sqlite_file(Path) ->
+    case has_sqlite_header(Path) of
+        false -> {error, {invalid_backup, not_a_sqlite_database}};
+        true ->
+            case connect(sqlite_url(Path), #{journal_mode => delete}) of
+                {error, Reason} -> {error, {invalid_backup, Reason}};
+                {ok, Conn} ->
+                    defer close_conn(Conn),
+                    case integrity_check(Conn) of
+                        {ok, #{ok := true}} -> ok;
+                        {ok, #{details := Details}} -> {error, {integrity_check_failed, Details}};
+                        {error, Reason} -> {error, {invalid_backup, Reason}}
+                    end
+            end
+    end.
+
+-spec has_sqlite_header(binary()) -> boolean().
+has_sqlite_header(Path) ->
+    case file:open(chars(Path), [read, raw, binary]) of
+        {error, _} -> false;
+        {ok, File} ->
+            defer file:close(File),
+            file:read(File, 16) =:= {ok, <<"SQLite format 3", 0>>}
+    end.
+
+-spec check_destination(binary(), overwrite_opts()) -> ok | {error, db_error()}.
+check_destination(Path, _Opts) when Path === <<>>; Path === <<":memory:">> ->
+    {error, {invalid_database_path, Path}};
+check_destination(Path, Opts) ->
+    case maps:get(overwrite, Opts, false) of
+        false ->
+            case filelib:is_file(chars(Path)) of
+                true -> {error, {destination_exists, Path}};
+                false -> ensure_dir(Path)
+            end;
+        true -> ensure_dir(Path);
+        Other -> {error, {invalid_db_option, overwrite, Other}}
+    end.
+
+-spec ensure_dir(binary()) -> ok | {error, db_error()}.
+ensure_dir(Path) ->
+    case filelib:ensure_dir(chars(Path)) of
+        ok -> ok;
+        {error, Reason} -> {error, {create_folder_failed, Path, Reason}}
+    end.
+
+%% By the number of the file, so that a link does not deceive it.
+-spec same_file(binary(), binary()) -> boolean().
+same_file(A, B) ->
+    case {file:read_file_info(chars(A)), file:read_file_info(chars(B))} of
+        {{ok, #file_info{major_device = Device, inode = Inode}}, {ok, #file_info{major_device = Device, inode = Inode}}} -> true;
+        _ -> filename:absname(chars(A)) =:= filename:absname(chars(B))
+    end.
+
+%% In the same folder, so that the rename is one step.
+-spec stage_path(binary()) -> binary().
+stage_path(Path) ->
+    <<Path/binary, ".", (list_to_binary(os:getpid()))/binary, "-", (integer_to_binary(erlang:unique_integer([positive])))/binary, ".tmp">>.
+
+-spec rename(binary(), binary()) -> ok | {error, db_error()}.
+rename(From, To) ->
+    case file:rename(chars(From), chars(To)) of
+        ok -> ok;
+        {error, Reason} -> {error, {rename_failed, To, Reason}}
+    end.
+
+-spec file_bytes(binary()) -> non_neg_integer().
+file_bytes(Path) -> filelib:file_size(chars(Path)).
+
+-spec chars(binary()) -> charlist().
+chars(Path) -> unicode:characters_to_list(Path).
+
+%% Generic typed diagnostics (integrity, PRAGMAs, schema_version, file size, migration history).
+-spec diagnose(conn()) -> {ok, db_diagnostics()} | {error, db_error()}.
+diagnose(#{dialect := sqlite} = Conn) ->
+    try
+        Integrity = value(integrity_check(Conn)),
+        {ok, #{
+            dialect => sqlite,
+            ok => Integrity.ok,
+            integrity => Integrity.status,
+            integrity_details => Integrity.details,
+            foreign_keys => pragma(Conn, <<"PRAGMA foreign_keys">>) === 1,
+            journal_mode => to_bin(pragma(Conn, <<"PRAGMA journal_mode">>)),
+            busy_timeout => pragma(Conn, <<"PRAGMA busy_timeout">>),
+            schema_version => pragma(Conn, <<"PRAGMA schema_version">>),
+            file_bytes => case sqlite_file_path(Conn.url) of memory -> 0; {file, Path} -> file_bytes(Path) end,
+            migrations => applied_migrations(Conn),
+            checked_at => now_iso()
+        }}
+    catch
+        throw:{diagnose_failed, Reason} -> {error, Reason}
+    end;
+diagnose(#{dialect := Dialect}) ->
+    {error, {unsupported_driver_feature, Dialect, diagnose}}.
+
+-spec value({ok, T} | {error, db_error()}) -> T when T :: term().
+value({ok, Value}) -> Value;
+value({error, Reason}) -> throw({diagnose_failed, Reason}).
+
+%% The only value of the only row.
+-spec pragma(conn(), binary()) -> sql_value().
+pragma(Conn, Sql) ->
+    [Row] = value(raw_query(Conn, Sql, [])),
+    [Value] = maps:values(Row),
+    Value.
+
+-spec applied_migrations(conn()) -> [migration_entry()].
+applied_migrations(Conn) ->
+    case value(raw_query(Conn, <<"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'">>, [])) of
+        [] -> [];
+        _ ->
+            [#{version => to_bin(V), checksum => to_bin(C), applied_at => to_bin(A)}
+                || #{<<"version">> := V, <<"checksum">> := C, <<"applied_at">> := A}
+                    <- value(raw_query(Conn, <<"SELECT version, checksum, applied_at FROM schema_migrations ORDER BY version ASC">>, []))]
+    end.
+
+-spec now_iso() -> binary().
+now_iso() ->
+    iolist_to_binary(calendar:system_time_to_rfc3339(os:system_time(second), [{offset, ~s"Z"}])).

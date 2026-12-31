@@ -1634,7 +1634,7 @@ listen(#{gun := Gun, ref := Ref, monitor := Monitor, heard := IsHeard, listening
     end.
 
 %% The same commands that the server gives to Cowboy
--spec does([cow_ws:frame()], line(), socket()) -> boolean().
+-spec does([cow_ws:frame() | {active, boolean()} | {set_options, map()}], line(), socket()) -> boolean().
 does([], Line, S) -> listen(Line, S);
 does([{active, Is}, _ | T], Line, S) -> does(T, Line#{listening := Is}, S);
 does(Frames, #{gun := Gun, ref := Ref, monitor := Monitor, sent := Sent0} = Line, S) ->

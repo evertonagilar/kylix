@@ -15,7 +15,9 @@
     {"valid/spec_sql_valid.ks", "SEM-SQL-001", lower},
     {"valid/spec_macros_otp.ks", "LEX-001", {run, {42, <<"olá"/utf8>>}}},
     {"valid/spec_types_expr.ks", "SEM-TYPE-001", {run, {10, true}}},
+    {"valid/spec_type_union_key.ks", "SEM-TYPE-001", {run, [true, false, true, false]}},
     {"valid/spec_map_record.ks", "SEM-MAP-001", {run, {4, 10, #{a => 1, c => 3}}}},
+    {"valid/spec_map_text_keys.ks", "SEM-MAP-001", {run, {y, 3, 0, x, x, x, #{<<"a">> => #{first => z}}, <<"web">>}}},
     {"valid/spec_query_advanced.ks", "SEM-QUERY-001", {run, {[2, 4], true}}},
     {"valid/spec_concurrency.ks", "SEM-PROC-001", {run, 42}},
     {"invalid/spec_empty_enum.ks", "SEM-ENUM-001", {error, 2, "needs at least one member"}},
@@ -45,5 +47,10 @@
     {"invalid/spec_sql_dup_col.ks", "SEM-SQL-001", {error, 2, "duplicate SQL projection column"}},
     {"invalid/spec_sql_param_from.ks", "SEM-SQL-001", {error, 2, "cannot be used in structural FROM position"}},
     {"invalid/spec_sql_multi_stmt.ks", "SEM-SQL-001", {error, 2, "multiple SQL statements are not allowed"}},
+    {"invalid/spec_sql_removed_query_sql.ks", "SEM-SQL-002", {error, 4, "kylix_db:query_sql/3 was removed"}},
+    {"invalid/spec_sql_removed_exec_sql.ks", "SEM-SQL-002", {error, 4, "kylix_db:exec_sql/3 was removed"}},
+    {"invalid/spec_sql_removed_fun_ref.ks", "SEM-SQL-002", {error, 4, "kylix_db:query_sql/3 was removed"}},
+    {"invalid/spec_sql_removed_apply.ks", "SEM-SQL-002", {error, 4, "kylix_db:exec_sql/3 was removed"}},
+    {"invalid/spec_sql_removed_import.ks", "SEM-SQL-002", {mid_error, 5}},
     {"legacy/spec_otp.erl", "SEM-OTP-001", {legacy, true}}
 ].

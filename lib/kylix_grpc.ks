@@ -233,7 +233,7 @@ body(Req) ->
 %% ---- Messages in a body: a byte that tells whether it is compressed, 4 of its size, and the bytes
 
 %% From {Read, State, Buffer, Encoding, Max}. Read(State) gives {Data, State} or done.
--spec message({fun(), cowboy_req:req() | kylix_http2:stream(), binary(), none | undefined | binary(), pos_integer()}) -> done | {ok, binary(), tuple()}.
+-spec message({fun(), cowboy_req:req() | more, binary(), none | undefined | binary(), pos_integer()}) -> done | {ok, binary(), tuple()}.
 message({Read, State, Buffer, Encoding, Max}) ->
     case Buffer of
         <<_, N:32, _/binary>> when N > Max -> fails(resource_exhausted, io_lib:format("a message of ~w bytes, and the most is ~w", [N, Max]));

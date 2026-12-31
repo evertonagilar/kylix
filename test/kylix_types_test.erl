@@ -52,6 +52,9 @@ cases() -> [
     {"-spec g(#{port := 1..1000, a => b}) -> ok.\ng(_) -> ok.\nf(M) -> g(#{port => 1001}), g(#{port => 5}), g(M#{port := 0}).", [{3, 11, "port of argument 1 of g/1 is 1001"}, {3, 49, "port of argument 1 of g/1 is 0"}]},
     {"-spec g(X) -> X when X :: 1..1000 | none.\ng(X) -> X.\nf(B) -> g(none), g(case B of 1 -> 5; _ -> 5000 end), g(5000).", [{3, 56, "argument 1 of g/1 is 5000, and that is not 1..1000 | none"}]},
     {"-record(r, {a = 5000 :: 1..1000, b :: 1..1000}).\nf() -> #r{b = 1001}.", [{1, 17, "field a of the record r is 5000"}, {2, 15, "field b of the record r is 1001"}]},
+    %% A key of its own has its own type, and not the one of the other keys
+    {"-spec g(#{args := #{atom() => binary()}, atom() => pid()}) -> binary().\ng(#{args := #{who := W}}) -> W.\nf(M) -> g(M).", []},
+    {"-spec f(#{n := integer(), atom() => binary()}) -> binary().\nf(#{n := N}) -> N.", [{2, 17, "f/1 returns integer() here, but its specification says binary()"}]},
     %% The predicate of a type of a .ks
     {"-kylix_type([{even, [], \"integer()\", \"Value rem 2 =:= 0\", \"Value rem 2 === 0\"}]).\n-type even() :: integer().\n-spec g(even()) -> even().\ng(X) -> X.\n-spec f(integer()) -> even().\nf(X) -> g(2), g(X), g(3), g(X), 5.",
         [{6, 23, "argument 1 of g/1 is 3, and that is not even() where Value rem 2 === 0"}, {6, 33, "what f/1 returns here is 5, and that is not even()"}]},

@@ -17,7 +17,8 @@
 -export([open/2, end_of_input/1, window/3, more/2, run/1, replace/1, call/2, attempt/2, named/2, exec/3, default_signals/0, write/2, file/3, strings/1]).
 -export_type([plan/0, step/0, step_name/0, argument/0, option/0]).
 
--type step_name() :: atom() | reference() | binary() | integer().
+%% With a tuple, the names of many steps of the same kind: {tree, 1}
+-type step_name() :: atom() | reference() | binary() | integer() | {atom(), atom() | binary() | integer()}.
 -type argument() :: integer() | binary() | {result, step_name()} | {struct, [binary() | {at, binary()}]}.
 -type ready_arg() :: integer() | binary() | {result, pos_integer()} | {struct, [binary() | {at, binary()}]}.
 -type step() :: fork | {call | attempt, atom(), [argument()]} | {named, step_name(), step()}.

@@ -7,7 +7,7 @@ Count = Counts[key],
 Byte = Bin[0],
 Cell = Matrix[2][3].
 ```
-Campo obrigatório falha badkey; ?. retorna undefined para ausência/undefined/null, não receptor inválido. ?? avalia default só se necessário. Índices: listas/tuplas base 1, binário base 0, mapas chave exata; receptor e índice avaliados uma vez. Safe ?[I] retorna ausência também fora de faixa. Chaves .campo atômicas em map comum, binárias em JSON estaticamente conhecido; aspas explícitas string; record tipado usa layout. Guardas só aceitam lowerings guard-safe, ?. e ?? não.
+Campo obrigatório falha badkey; ?. retorna undefined para ausência/undefined/null, não receptor inválido. ?? avalia default só se necessário. Índices: listas/tuplas base 1, binário base 0, mapas chave exata; receptor e índice avaliados uma vez. Safe ?[I] retorna ausência também fora de faixa. Chaves .campo atômicas em map comum, binárias em JSON estaticamente conhecido. Em um tipo de chaves de texto cujo valor é um mapa comum, como #{binary() => #{first := atom()}}, só o primeiro nível tem chaves binárias: M[K].first e M.a.first usam o átomo first; aspas explícitas string; record tipado usa layout. Guardas só aceitam lowerings guard-safe, ?. e ?? não.
 SEM-MAP-001:
 ```erlang
 M2 = M#{count += 1, cfg.port := 443},
