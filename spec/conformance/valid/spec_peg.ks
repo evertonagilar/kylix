@@ -1,0 +1,2 @@
+-module(spec_peg).
+-grammar(pin, { code <- <[0-9]{4}> ; }).

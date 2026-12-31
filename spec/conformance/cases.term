@@ -1,0 +1,20 @@
+[
+    {"valid/spec_enum.ks", "SEM-ENUM-001", {run, user}},
+    {"valid/spec_precedence.ks", "SYN-OP-001", {run, {7, [2, 3, 4], 12, 5}}},
+    {"valid/spec_query.ks", "SEM-QUERY-001", {run, [4, 6]}},
+    {"valid/spec_properties.ks", "SEM-PROP-001", lower},
+    {"valid/spec_peg.ks", "SYN-PEG-001", lower},
+    {"valid/spec_proto.ks", "SEM-PROTO-001", lower},
+    {"invalid/spec_empty_enum.ks", "SEM-ENUM-001", {error, 2, "needs at least one member"}},
+    {"invalid/spec_duplicate_enum.ks", "SEM-ENUM-001", {error, 2, "duplicate enum member"}},
+    {"invalid/spec_bad_type.ks", "SEM-TYPE-001", {error, 2, "unknown type or undeclared atom"}},
+    {"invalid/spec_implicit_atoms.ks", "SEM-TYPE-001", {error, 2, "unknown type or undeclared atom"}},
+    {"invalid/spec_no_spec.ks", "SEM-FUNCTION-001", {error, 3, "must have a -spec"}},
+    {"invalid/spec_strict_flag.ks", "SEM-FUNCTION-001", {error, 2, "strict_types was removed"}},
+    {"invalid/spec_vague_type.ks", "SEM-TYPE-002", {error, 3, "term() is not allowed"}},
+    {"invalid/spec_route_inline.ks", "SEM-ROUTE-001", {error, 4, "inline route syntax on run/1 was removed"}},
+    {"invalid/spec_route_empty.ks", "SEM-ROUTE-001", {error, 2, "methods list cannot be empty"}},
+    {"invalid/spec_charlist.ks", "SEM-STR-001", {error, 4, "expects a charlist()"}},
+    {"invalid/spec_lazy_sort.ks", "SEM-QUERY-002", {error, 4, "requires materialization"}},
+    {"legacy/spec_otp.erl", "SEM-OTP-001", {legacy, true}}
+].

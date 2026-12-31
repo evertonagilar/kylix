@@ -1,0 +1,2 @@
+-module(spec_implicit_atoms).
+-type principal_kind :: user | service.

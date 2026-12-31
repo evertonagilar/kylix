@@ -1,0 +1,2 @@
+-module(spec_bad_type).
+-type principal :: #{kind := principl_kind}.
