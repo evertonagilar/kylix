@@ -1,0 +1,2 @@
+-module(spec_sql_star).
+-sql bad :: #{ SELECT * FROM contacts }.

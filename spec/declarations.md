@@ -34,3 +34,17 @@ Eventos handler.before(Req), etc. geram funções com ponto; catálogo de evento
 - `-route(#{path => "...", methods => [...], handler => ..., policy => ...}).` amplia `-route` com política explícita. Em módulos protegidos, toda rota exige `policy` (`public`, `deny` ou política declarada); omissão ou referência desconhecida é erro de compilação e startup fail-closed no `kylix_flash`.
 
 Evidência: lib/kylix_ks.ks:routes/1, validate_route_attrs/2, reject_inline_routes/1, check_strict_contracts/4; lib/kylix_flash.ks:app/2, enforce_security/3; docs/FLASH.md, docs/SECURITY.md e SINTAX_SUGAR.md; test/kylix_ks_test.erl, test/kylix_security_dsl_test.ks.
+
+## SEM-SQL-001 — declarações SQL nativas (`-sql`) (#236)
+A declaração `-sql nome :: <bloco>.` define SQL declarativo no cabeçalho do módulo com palavras-chave SQL estritamente contextuais (nunca reservadas globalmente):
+- `#{ SELECT ... }` (ou DML com `RETURNING`) gera o tipo de linha derivado `nome/0` (mapa fechado com campos conhecidos; colunas cujo tipo depende do SGBD usam `kylix_db:sql_value()`, sem `any()`/`term()`), a função descritora pura `nome/0` (`kylix_db:sql_query(nome(), Params)`) e o atributo `-kylix_sql(...)`.
+- `#record{ SELECT ... }` valida projeções contra os campos do `-record` alvo em compile-time, respeitando defaults e validação de tipos na materialização.
+- `{ INSERT | UPDATE | DELETE | CREATE | ALTER | DROP ... }` gera um descritor de comando (`kylix_db:sql_command(Params)`), com efeito classificado (`write` ou `schema`).
+
+Regras obrigatórias:
+- Um único statement por declaração `-sql`; múltiplos statements separados por `;` são erro de compilação.
+- `SELECT *` e `tabela.*` são rejeitados em projeções tipadas; colunas/aliases duplicados e expressões sem `AS alias` são erro de compilação.
+- Parâmetros nomeados `:param` são vinculados exclusivamente pelo driver (nunca interpolados) e proibidos em posições estruturais (`FROM`, `JOIN`, `INTO`, `UPDATE`, `SET`, `AS`, `ORDER BY` direction, DDL).
+- Sem `-schema` obrigatório e sem conexão ao banco em compile-time: a preparação preguiçosa (`kylix_db:query/2,3`, `exec/2,3` ou `prepare/2`) resolve metadados no SGBD real (sem inferir da primeira linha) com cache isolado por conexão e detecção de schema drift.
+
+Evidência: `spec/kylix.ebnf`, `lib/kylix_ks.ks` (`sql_preprocess/1`, `expand_sql_forms/3`, `sql_lex/3`, `sql_parse/3`), `src/kylix_mid.ks` (`instantiated_spec/4`), `lib/kylix_db.ks` (`query/2,3`, `exec/2,3`, `prepare/2`), `lib/kylix_db_port.ks`, `native/kylix-db-helper/src/main.rs`, `test/kylix_sql_test.ks`, `test/kylix_spec_test.erl`.

@@ -1,0 +1,2 @@
+-module(spec_sql_multi_stmt).
+-sql bad :: #{ SELECT id FROM contacts; DROP TABLE contacts }.

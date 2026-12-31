@@ -5,7 +5,7 @@
 module-file = { preprocessor-form }, module-declaration, { modern-form }, "<eof>" ;
 legacy-module-file = { preprocessor-form }, module-declaration, { modern-form | legacy-form }, "<eof>" ;
 module-declaration = "-module", "(", atom-name, ")", "." ;
-modern-form = enum-declaration | type-declaration | spec-declaration | modern-record | proto-declaration | grammar-declaration | auth-declaration | policy-declaration | route-declaration | helper-declaration | function-definition | otp-attribute | preprocessor-form ;
+modern-form = enum-declaration | type-declaration | spec-declaration | modern-record | proto-declaration | grammar-declaration | auth-declaration | policy-declaration | route-declaration | helper-declaration | sql-declaration | function-definition | otp-attribute | preprocessor-form ;
 legacy-form = legacy-type | nominal-type | legacy-record | legacy-grammar ;
 preprocessor-form = "<otp-preprocessor-form>" ;
 otp-attribute = "-", "<other-attribute-name>", [ "(", otp-attribute-argument, ")" ], "." ;
@@ -60,6 +60,16 @@ proto-declaration = "-proto", "(", atom-name, ",", "{", proto-field, { ",", prot
 proto-field = ( atom-name | "_" ), [ "=", expression ], "::", type-expression, [ refinement ] ;
 endian = "big" | "little" | "native" ;
 helper-declaration = ( "-type_helper", "(", atom-name, ")" | "-use_helper", "(", module-list, ")" | "-use_proto", "(", module-list, ")" ), "." ;
+sql-declaration = "-sql", atom-name, "::", sql-result-block, "." ;
+sql-result-block = "#{", sql-row-statement, "}" | "#", atom-name, "{", sql-row-statement, "}" | "{", sql-command-statement, "}" ;
+sql-row-statement = sql-select-statement | sql-dml-returning-statement ;
+sql-command-statement = sql-insert-statement | sql-update-statement | sql-delete-statement | sql-ddl-statement ;
+sql-select-statement = "<sql-select-clause>", { "<sql-set-op>", "<sql-select-clause>" } ;
+sql-dml-returning-statement = ( sql-insert-statement | sql-update-statement | sql-delete-statement ), "<sql-returning-clause>" ;
+sql-insert-statement = "<sql-insert-clause>" ;
+sql-update-statement = "<sql-update-clause>" ;
+sql-delete-statement = "<sql-delete-clause>" ;
+sql-ddl-statement = "<sql-ddl-clause>" ;
 module-list = "[", atom-name, { ",", atom-name }, "]" ;
 auth-declaration = "-auth", "(", "#{", "default", "=>", "deny", "}", ")", "." ;
 policy-declaration = "-policy", "(", "{", atom-name, ",", "#{", policy-entry, { ",", policy-entry }, "}", "}", ")", "." ;

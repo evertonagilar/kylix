@@ -86,10 +86,24 @@
     spec_status := declared | missing, spec_params := [erlang:string()], spec_returns := erlang:string(),
     calls := [call_fact()]}.
 -type error_fact() :: #{line := pos_integer(), column := pos_integer(), message := erlang:string()}.
+-type sql_fact() :: #{
+    name := atom(),
+    kind := sql_kind(),
+    effect := sql_effect(),
+    result_mode := sql_mode(),
+    target_record := atom(),
+    has_returning := boolean(),
+    projections := [sql_proj()],
+    params := [atom()],
+    tables := [binary()],
+    line := pos_integer(),
+    column := pos_integer()
+}.
 -type module_facts() :: #{module := atom() | none, file := erlang:string(), language := ks | erl,
     exports := all | [{atom(), arity()}], export_types := [{atom(), arity()}],
     includes := [erlang:string()], attributes := [{atom(), pos_map()}],
     routes := [route_fact()], types := [type_fact()], functions := [func_fact()],
+    sqls => [sql_fact()],
     errors := [error_fact()], completeness := complete | partial}.
 
 -spec file(file:filename()) -> result().
@@ -116,15 +130,16 @@ string(Text, File, Options) ->
 
 -spec translated(unicode:chardata(), unicode:chardata(), #{checks => checks()}) -> result().
 translated(Text, File, Options) ->
-    case scan(grammar(Text)) of
+    case scan(sql_preprocess(grammar(Text))) of
         {ok, Tokens} ->
             try
                 Trees = [tree(F) || F <- forms(Tokens, [])],
                 RoutesTrees = routes(Trees),
                 IsWeb = RoutesTrees !== Trees orelse Trees.any(F -> case attribute(F) of {route, _, _, _} -> true; _ -> false end),
                 {TreesNoProps, PropForms, OwnProps} = extract_properties(RoutesTrees),
+                {TreesWithSql, SqlFunForms} = expand_sql_forms(TreesNoProps, OwnProps, File),
                 memory(own_props, fun() -> OwnProps end),
-                Routed = fun_types(TreesNoProps ++ PropForms),
+                Routed = fun_types(TreesWithSql ++ SqlFunForms ++ PropForms),
                 Dir = filename:dirname(File),
                 memory(dir, fun() -> Dir end),
                 memory(own, fun() -> Routed end),
@@ -143,7 +158,7 @@ translated(Text, File, Options) ->
                     helpers => [{T, self, Exports} || T <- Type] ++ lists:append([type_helpers(F, File) || F <- Forms]) ++ [type_helper(M, filename:dirname(File), {1, 1}) || IsWeb, M <- [kylix_request, kylix_response]],
                     specs => Specs, env => #{}, expect => any},
                 memory(helpers, fun() -> map_get(helpers, S0) end),
-                OwnTypes = [N || F <- Trees, {N, _} <- own_types(F)],
+                OwnTypes = [N || F <- TreesWithSql, {N, _} <- own_types(F)],
                 HasJson = {json, 0} not in OwnTypes,
                 HasString = {string, 0} not in OwnTypes,
                 HasCharlist = {charlist, 0} not in OwnTypes,
@@ -156,9 +171,9 @@ translated(Text, File, Options) ->
                 end) || F <- grammar_transform(Checked)],
                 PropUsed = [{prop_setter, Owner, K} || {Owner, Fields} <- maps:to_list(OwnProps), {K, #{has_setter := true}} <- maps:to_list(Fields)],
                 {Code0, #{used := Used0}} = lists:mapfoldl(fun form/2, S0, [infix(F) || F <- Last]),
-                IsKs andalso check_strict_contracts(Trees, Made, Specs, File),
+                IsKs andalso check_strict_contracts(TreesWithSql, Made, Specs, File),
                 Used = PropUsed ++ Used0,
-                About = [about_types(TreesNoProps, Used, OwnProps), AboutNames, IsKs ? ". -compile(type_errors)" : ""],
+                About = [about_types(TreesWithSql, Used, OwnProps), AboutNames, IsKs ? ". -compile(type_errors)" : ""],
                 Code = [case attribute(F) of {module, _, _, _} -> [Before, After] = string:split(C, ".", trailing), [Before, About, ".", After]; _ -> C end || {F, C} <- lists:zip(Last, Code0)],
                 First = io_lib:format("~ts\n-file(~tp, 0).\n", [?MADE, str(File)]),
                 {ok, unicode:characters_to_binary([First, Code, "\n", helpers(Used)])}
@@ -10073,13 +10088,14 @@ facts_string(Text, File, _Options) ->
     Lang = lists:suffix(~s".ks", FileStr) ? ks : erl,
     forget(),
     try
-        case scan(grammar(Text)) of
+        case scan(sql_preprocess(grammar(Text))) of
             {ok, Tokens} ->
                 RawForms = forms(Tokens, []),
                 Trees = [tree(F) || F <- RawForms],
                 {ModName, Exports, ExportTypes, Includes, Attrs, Routes, Types, SpecTexts, Errors0} = collect_header_facts(Trees),
+                {SqlFacts, SqlErrors} = collect_sql_facts(Trees),
                 Functions = collect_function_facts(Trees, Exports, SpecTexts),
-                Errors = Errors0 ++ [#{line => F.line, column => F.column,
+                Errors = Errors0 ++ SqlErrors ++ [#{line => F.line, column => F.column,
                     message => str(io_lib:format("function ~ts/~w missing -spec", [atom(F.name), F.arity]))}
                     || Lang === ks, F <- Functions, F.spec_status === missing],
                 Completeness = case Errors of [] -> complete; _ -> partial end,
@@ -10087,6 +10103,7 @@ facts_string(Text, File, _Options) ->
                     exports => Exports, export_types => ExportTypes,
                     includes => Includes, attributes => Attrs,
                     routes => Routes, types => Types, functions => Functions,
+                    sqls => SqlFacts,
                     errors => Errors, completeness => Completeness}};
             {error, {{L, C}, M, Why}} ->
                 {ok, #{module => none, file => FileStr, language => Lang,
@@ -10377,3 +10394,1112 @@ scan_calls([_ | Rest], Acc) ->
 -spec scan_group_calls(element(), [call_fact()]) -> [call_fact()].
 scan_group_calls({group, _, Inside, _}, Acc) ->
     lists:reverse(scan_calls(Inside, lists:reverse(Acc))).
+
+
+%% ===================================================================
+%% Kylix SQL (-sql) — declarative SQL, derived types & descriptors (#236)
+%% ===================================================================
+
+-type sql_mode() :: map | record | command.
+-type sql_kind() :: select | insert | update | delete | ddl.
+-type sql_effect() :: read | write | schema.
+-type sql_tok() ::
+    {word, place(), binary(), binary()}
+  | {qident, place(), binary()}
+  | {str, place(), binary()}
+  | {param, place(), atom(), binary()}
+  | {int, place(), binary()}
+  | {float, place(), binary()}
+  | {op, place(), binary()}
+  | {punct, place(), atom()}.
+-type sql_proj() :: #{
+    name := atom(),
+    sql_name := binary(),
+    nullable := true | false | unknown,
+    static_type := pending | integer | non_neg_integer | float | string | binary | boolean | null
+}.
+-type sql_part() :: binary() | {param, atom()}.
+-type sql_parsed() :: #{
+    kind := sql_kind(),
+    effect := sql_effect(),
+    has_returning := boolean(),
+    projections := [sql_proj()],
+    params := [atom()],
+    tables := [binary()],
+    sql_parts := [sql_part()]
+}.
+
+-spec sql_preprocess(unicode:chardata()) -> erlang:string().
+sql_preprocess(Text0) ->
+    sql_scan_text(str(Text0), true, 1, 1, []).
+
+-spec sql_scan_text(erlang:string(), boolean(), pos_integer(), pos_integer(), erlang:string()) -> erlang:string().
+sql_scan_text([], _, _, _, Acc) -> lists:reverse(Acc);
+sql_scan_text([$% | _] = S, _, Line, Col, Acc) ->
+    {Comment, Rest} = lists:splitwith(C -> C !== $\n, S),
+    sql_scan_text(Rest, false, Line, Col + length(Comment), lists:reverse(Comment, Acc));
+sql_scan_text([$\n | T], _, Line, _Col, Acc) ->
+    sql_scan_text(T, true, Line + 1, 1, [$\n | Acc]);
+sql_scan_text([C | T], true, Line, Col, Acc) when C === $\s; C === $\t ->
+    sql_scan_text(T, true, Line, Col + 1, [C | Acc]);
+sql_scan_text([$$, $\\, C | T], _, Line, Col, Acc) ->
+    Line1 = C === $\n ? Line + 1 : Line,
+    Col1 = C === $\n ? 1 : Col + 3,
+    sql_scan_text(T, false, Line1, Col1, [C, $\\, $$ | Acc]);
+sql_scan_text([$$, C | T], _, Line, Col, Acc) ->
+    Line1 = C === $\n ? Line + 1 : Line,
+    Col1 = C === $\n ? 1 : Col + 2,
+    sql_scan_text(T, false, Line1, Col1, [C, $$ | Acc]);
+sql_scan_text([$", $", $" | T], _, Line, Col, Acc) ->
+    {Taken, Rest, Line1, Col1} = sql_skip_triple_quote(T, Line, Col + 3, [$", $", $"]),
+    sql_scan_text(Rest, false, Line1, Col1, Taken ++ Acc);
+sql_scan_text([Q | T], _, Line, Col, Acc) when Q === $"; Q === $' ->
+    {Taken, Rest, Line1, Col1} = sql_skip_erl_quoted(T, Q, Line, Col + 1, [Q]),
+    sql_scan_text(Rest, false, Line1, Col1, Taken ++ Acc);
+sql_scan_text([$-, $s, $q, $l, C | T], true, Line, Col, Acc) when C === $\s; C === $\t; C === $\n; C === $\r ->
+    {Line1, Col1} = C === $\n ? {Line + 1, 1} : {Line, Col + 5},
+    NLs0 = C === $\n ? 1 : 0,
+    case sql_take_decl(T, Line, Col, Line1, Col1, NLs0) of
+        {ok, Repl, Rest, EndLine, EndCol} ->
+            sql_scan_text(Rest, false, EndLine, EndCol, lists:reverse(Repl, Acc));
+        {err, ErrLine, ErrCol, Msg, Rest, EndLine, EndCol, NLs} ->
+            Repl = str(io_lib:format("-kylix_sql_err({~w, ~w, ~ts}).", [ErrLine, ErrCol, io_lib:write_string(Msg)])) ++ lists:duplicate(NLs, $\n),
+            sql_scan_text(Rest, false, EndLine, EndCol, lists:reverse(Repl, Acc))
+    end;
+sql_scan_text([C | T], _, Line, Col, Acc) ->
+    sql_scan_text(T, false, Line, Col + 1, [C | Acc]).
+
+-spec sql_skip_triple_quote(erlang:string(), pos_integer(), pos_integer(), erlang:string()) -> {erlang:string(), erlang:string(), pos_integer(), pos_integer()}.
+sql_skip_triple_quote([], Line, Col, Acc) -> {Acc, [], Line, Col};
+sql_skip_triple_quote([$", $", $" | T], Line, Col, Acc) -> {[$", $", $" | Acc], T, Line, Col + 3};
+sql_skip_triple_quote([$\n | T], Line, _Col, Acc) -> sql_skip_triple_quote(T, Line + 1, 1, [$\n | Acc]);
+sql_skip_triple_quote([C | T], Line, Col, Acc) -> sql_skip_triple_quote(T, Line, Col + 1, [C | Acc]).
+
+-spec sql_skip_erl_quoted(erlang:string(), integer(), pos_integer(), pos_integer(), erlang:string()) -> {erlang:string(), erlang:string(), pos_integer(), pos_integer()}.
+sql_skip_erl_quoted([], _Q, Line, Col, Acc) -> {Acc, [], Line, Col};
+sql_skip_erl_quoted([$\\, C | T], Q, Line, Col, Acc) ->
+    {L1, C1} = C === $\n ? {Line + 1, 1} : {Line, Col + 2},
+    sql_skip_erl_quoted(T, Q, L1, C1, [C, $\\ | Acc]);
+sql_skip_erl_quoted([Q | T], Q, Line, Col, Acc) -> {[Q | Acc], T, Line, Col + 1};
+sql_skip_erl_quoted([$\n | T], Q, Line, _Col, Acc) -> sql_skip_erl_quoted(T, Q, Line + 1, 1, [$\n | Acc]);
+sql_skip_erl_quoted([C | T], Q, Line, Col, Acc) -> sql_skip_erl_quoted(T, Q, Line, Col + 1, [C | Acc]).
+
+-spec sql_skip_ws(erlang:string(), pos_integer(), pos_integer(), non_neg_integer()) -> {erlang:string(), pos_integer(), pos_integer(), non_neg_integer()}.
+sql_skip_ws([$\n | T], Line, _Col, NLs) -> sql_skip_ws(T, Line + 1, 1, NLs + 1);
+sql_skip_ws([C | T], Line, Col, NLs) when C === $\s; C === $\t; C === $\r -> sql_skip_ws(T, Line, Col + 1, NLs);
+sql_skip_ws(S, Line, Col, NLs) -> {S, Line, Col, NLs}.
+
+-spec sql_take_atom(erlang:string(), pos_integer(), pos_integer()) -> {ok, erlang:string(), erlang:string(), pos_integer(), pos_integer()} | error.
+sql_take_atom([$' | T], Line, Col) ->
+    sql_take_quoted_atom(T, Line, Col + 1, [$']);
+sql_take_atom([C | T], Line, Col) when C >= $a, C =< $z ->
+    {More, Rest} = lists:splitwith(X -> (X >= $a andalso X =< $z) orelse (X >= $A andalso X =< $Z) orelse (X >= $0 andalso X =< $9) orelse X === $_ orelse X === $@, T),
+    Name = [C | More],
+    {ok, Name, Rest, Line, Col + length(Name)};
+sql_take_atom(_, _, _) -> error.
+
+-spec sql_take_quoted_atom(erlang:string(), pos_integer(), pos_integer(), erlang:string()) -> {ok, erlang:string(), erlang:string(), pos_integer(), pos_integer()} | error.
+sql_take_quoted_atom([], _, _, _) -> error;
+sql_take_quoted_atom([$\\, C | T], Line, Col, Acc) -> sql_take_quoted_atom(T, Line, Col + 2, [C, $\\ | Acc]);
+sql_take_quoted_atom([$' | T], Line, Col, Acc) -> {ok, lists:reverse([$' | Acc]), T, Line, Col + 1};
+sql_take_quoted_atom([$\n | _], _, _, _) -> error;
+sql_take_quoted_atom([C | T], Line, Col, Acc) -> sql_take_quoted_atom(T, Line, Col + 1, [C | Acc]).
+
+-spec sql_take_decl(erlang:string(), pos_integer(), pos_integer(), pos_integer(), pos_integer(), non_neg_integer()) ->
+    {ok, erlang:string(), erlang:string(), pos_integer(), pos_integer()}
+  | {err, pos_integer(), pos_integer(), erlang:string(), erlang:string(), pos_integer(), pos_integer(), non_neg_integer()}.
+sql_take_decl(S0, StartLine, StartCol, Line0, Col0, NLs0) ->
+    {S1, Line1, Col1, NLs1} = sql_skip_ws(S0, Line0, Col0, NLs0),
+    case sql_take_atom(S1, Line1, Col1) of
+        error ->
+            {err, Line1, Col1, "expected SQL declaration name after -sql", S1, Line1, Col1, NLs1};
+        {ok, NameStr, S2, Line2, Col2} ->
+            {S3, Line3, Col3, NLs3} = sql_skip_ws(S2, Line2, Col2, NLs1),
+            case S3 of
+                [$:, $: | S4] ->
+                    {S5, Line5, Col5, NLs5} = sql_skip_ws(S4, Line3, Col3 + 2, NLs3),
+                    case sql_take_delim(S5, Line5, Col5) of
+                        error ->
+                            {err, Line5, Col5, "expected #{, #record{, or { after :: in -sql declaration", S5, Line5, Col5, NLs5};
+                        {ok, Mode, TargetRecStr, BodyStart, BodyLine, BodyCol} ->
+                            case sql_scan_block(BodyStart, 1, BodyLine, BodyCol, NLs5, []) of
+                                {error, Msg, RestErr, EndL, EndC, NLsErr} ->
+                                    {err, BodyLine, BodyCol, Msg, RestErr, EndL, EndC, NLsErr};
+                                {ok, Body, AfterBrace, Line6, Col6, NLs6} ->
+                                    {S7, Line7, Col7, NLs7} = sql_skip_ws(AfterBrace, Line6, Col6, NLs6),
+                                    case S7 of
+                                        [$. | Rest] ->
+                                            Repl = str(io_lib:format("-kylix_sql_raw({~ts, ~w, ~ts, ~w, ~w, ~ts}).", [
+                                                NameStr, Mode, TargetRecStr, StartLine, StartCol, io_lib:write_string(Body)
+                                            ])) ++ lists:duplicate(NLs7, $\n),
+                                            {ok, Repl, Rest, Line7, Col7 + 1};
+                                        _ ->
+                                            {err, Line7, Col7, "expected '.' to terminate -sql declaration", S7, Line7, Col7, NLs7}
+                                    end
+                            end
+                    end;
+                _ ->
+                    {err, Line3, Col3, "expected '::' after -sql name", S3, Line3, Col3, NLs3}
+            end
+    end.
+
+-spec sql_take_delim(erlang:string(), pos_integer(), pos_integer()) ->
+    {ok, sql_mode(), erlang:string(), erlang:string(), pos_integer(), pos_integer()} | error.
+sql_take_delim([$#, ${ | Rest], Line, Col) ->
+    {ok, map, "none", Rest, Line, Col + 2};
+sql_take_delim([$# | Rest0], Line, Col) ->
+    case sql_take_atom(Rest0, Line, Col + 1) of
+        {ok, RecName, [${ | Rest], Line1, Col1} ->
+            {ok, record, RecName, Rest, Line1, Col1 + 1};
+        _ -> error
+    end;
+sql_take_delim([${ | Rest], Line, Col) ->
+    {ok, command, "none", Rest, Line, Col + 1};
+sql_take_delim(_, _, _) -> error.
+
+-spec sql_scan_block(erlang:string(), pos_integer(), pos_integer(), pos_integer(), non_neg_integer(), erlang:string()) ->
+    {ok, erlang:string(), erlang:string(), pos_integer(), pos_integer(), non_neg_integer()}
+  | {error, erlang:string(), erlang:string(), pos_integer(), pos_integer(), non_neg_integer()}.
+sql_scan_block([], _Depth, Line, Col, NLs, _Acc) ->
+    {error, "unterminated -sql block (missing '}')", [], Line, Col, NLs};
+sql_scan_block([$-, $- | T], Depth, Line, Col, NLs, Acc) ->
+    {Comment, Rest} = lists:splitwith(C -> C !== $\n, T),
+    sql_scan_block(Rest, Depth, Line, Col + 2 + length(Comment), NLs, lists:reverse(Comment, [$-, $- | Acc]));
+sql_scan_block([$/, $* | T], Depth, Line, Col, NLs, Acc) ->
+    case sql_scan_block_comment(T, Line, Col + 2, NLs, [$*, $/ | Acc]) of
+        {ok, Rest, Line1, Col1, NLs1, Acc1} -> sql_scan_block(Rest, Depth, Line1, Col1, NLs1, Acc1);
+        {error, Msg, Line1, Col1, NLs1} -> {error, Msg, [], Line1, Col1, NLs1}
+    end;
+sql_scan_block([$' | T], Depth, Line, Col, NLs, Acc) ->
+    case sql_scan_sql_quoted(T, $', Line, Col + 1, NLs, [$' | Acc]) of
+        {ok, Rest, Line1, Col1, NLs1, Acc1} -> sql_scan_block(Rest, Depth, Line1, Col1, NLs1, Acc1);
+        {error, Msg, Line1, Col1, NLs1} -> {error, Msg, [], Line1, Col1, NLs1}
+    end;
+sql_scan_block([$" | T], Depth, Line, Col, NLs, Acc) ->
+    case sql_scan_sql_quoted(T, $", Line, Col + 1, NLs, [$" | Acc]) of
+        {ok, Rest, Line1, Col1, NLs1, Acc1} -> sql_scan_block(Rest, Depth, Line1, Col1, NLs1, Acc1);
+        {error, Msg, Line1, Col1, NLs1} -> {error, Msg, [], Line1, Col1, NLs1}
+    end;
+sql_scan_block([${ | T], Depth, Line, Col, NLs, Acc) ->
+    sql_scan_block(T, Depth + 1, Line, Col + 1, NLs, [${ | Acc]);
+sql_scan_block([$} | T], 1, Line, Col, NLs, Acc) ->
+    {ok, lists:reverse(Acc), T, Line, Col + 1, NLs};
+sql_scan_block([$} | T], Depth, Line, Col, NLs, Acc) ->
+    sql_scan_block(T, Depth - 1, Line, Col + 1, NLs, [$} | Acc]);
+sql_scan_block([$\n | T], Depth, Line, _Col, NLs, Acc) ->
+    sql_scan_block(T, Depth, Line + 1, 1, NLs + 1, [$\n | Acc]);
+sql_scan_block([C | T], Depth, Line, Col, NLs, Acc) ->
+    sql_scan_block(T, Depth, Line, Col + 1, NLs, [C | Acc]).
+
+-spec sql_scan_block_comment(erlang:string(), pos_integer(), pos_integer(), non_neg_integer(), erlang:string()) ->
+    {ok, erlang:string(), pos_integer(), pos_integer(), non_neg_integer(), erlang:string()}
+  | {error, erlang:string(), pos_integer(), pos_integer(), non_neg_integer()}.
+sql_scan_block_comment([], Line, Col, NLs, _Acc) ->
+    {error, "unterminated SQL block comment '/* ... */'", Line, Col, NLs};
+sql_scan_block_comment([$*, $/ | T], Line, Col, NLs, Acc) ->
+    {ok, T, Line, Col + 2, NLs, [$/, $* | Acc]};
+sql_scan_block_comment([$\n | T], Line, _Col, NLs, Acc) ->
+    sql_scan_block_comment(T, Line + 1, 1, NLs + 1, [$\n | Acc]);
+sql_scan_block_comment([C | T], Line, Col, NLs, Acc) ->
+    sql_scan_block_comment(T, Line, Col + 1, NLs, [C | Acc]).
+
+-spec sql_scan_sql_quoted(erlang:string(), integer(), pos_integer(), pos_integer(), non_neg_integer(), erlang:string()) ->
+    {ok, erlang:string(), pos_integer(), pos_integer(), non_neg_integer(), erlang:string()}
+  | {error, erlang:string(), pos_integer(), pos_integer(), non_neg_integer()}.
+sql_scan_sql_quoted([], Q, Line, Col, NLs, _Acc) ->
+    Msg = Q === $' ? "unterminated SQL string literal" : "unterminated SQL quoted identifier",
+    {error, Msg, Line, Col, NLs};
+sql_scan_sql_quoted([Q, Q | T], Q, Line, Col, NLs, Acc) ->
+    sql_scan_sql_quoted(T, Q, Line, Col + 2, NLs, [Q, Q | Acc]);
+sql_scan_sql_quoted([Q | T], Q, Line, Col, NLs, Acc) ->
+    {ok, T, Line, Col + 1, NLs, [Q | Acc]};
+sql_scan_sql_quoted([$\n | T], Q, Line, _Col, NLs, Acc) ->
+    sql_scan_sql_quoted(T, Q, Line + 1, 1, NLs + 1, [$\n | Acc]);
+sql_scan_sql_quoted([C | T], Q, Line, Col, NLs, Acc) ->
+    sql_scan_sql_quoted(T, Q, Line, Col + 1, NLs, [C | Acc]).
+
+%% --- Expand -kylix_sql_raw forms into derived -type, -spec, descriptor fun/0, and -kylix_sql ---
+
+-spec sql_no_space([element()]) -> [element()].
+sql_no_space(Es) -> [E || E <- Es, not is_space(E)].
+
+-spec expand_sql_forms([[element()]], prop_table(), unicode:chardata()) -> {[[element()]], [[element()]]}.
+expand_sql_forms(Forms, OwnProps, File) ->
+    HasSql = lists:any(fun(F) ->
+        case sql_no_space(F) of
+            [{'-', _}, {atom, _, K} | _] when K === kylix_sql_raw; K === kylix_sql_err -> true;
+            _ -> false
+        end
+    end, Forms),
+    case HasSql of
+        false -> {Forms, []};
+        true ->
+            ModName = sql_module_name(Forms),
+            ExistingFuns = sql_collect_existing_funs(Forms),
+            ExistingTypes = sql_collect_existing_types(Forms),
+            Records = sql_collect_records(Forms, OwnProps),
+            {Expanded, FunFormsRev, _Seen} = lists:foldl(fun(Form, {Acc, FAcc, SeenSql}) ->
+                case sql_no_space(Form) of
+                    [{'-', _}, {atom, _, kylix_sql_err}, {group, {'(', _}, Inside, _}, {dot, _}] ->
+                        {EL, EC, Msg} = sql_extract_err(Inside),
+                        fail({EL, EC}, "~ts", [Msg]);
+                    [{'-', _}, {atom, _, kylix_sql_raw}, {group, {'(', _}, Inside, _}, {dot, _}] ->
+                        {Name, Mode, TargetRec, Line, Col, SqlStr} = sql_extract_raw(Inside),
+                        At = {Line, Col},
+                        case maps:is_key(Name, SeenSql) of
+                            true -> fail(At, "duplicate -sql declaration '~ts'", [atom(Name)]);
+                            false -> ok
+                        end,
+                        case maps:is_key({Name, 0}, ExistingFuns) of
+                            true -> fail(At, "-sql '~ts' collides with existing function ~ts/0", [atom(Name), atom(Name)]);
+                            false -> ok
+                        end,
+                        case Mode === map andalso maps:is_key({Name, 0}, ExistingTypes) of
+                            true -> fail(At, "-sql '~ts' collides with existing type ~ts/0", [atom(Name), atom(Name)]);
+                            false -> ok
+                        end,
+                        Tokens = sql_lex(SqlStr, Line, Col),
+                        Parsed = sql_parse(Tokens, Mode, At),
+                        case Mode of
+                            record -> sql_validate_record(TargetRec, Parsed.projections, Records, At);
+                            _ -> ok
+                        end,
+                        {HeaderForms, GenFunForms} = sql_emit_forms(ModName, Name, Mode, TargetRec, Parsed, ExistingTypes, Records, At, str(File)),
+                        {lists:reverse(HeaderForms, Acc), lists:reverse(GenFunForms, FAcc), SeenSql#{Name => true}};
+                    _ ->
+                        {[Form | Acc], FAcc, SeenSql}
+                end
+            end, {[], [], #{}}, Forms),
+            {lists:reverse(Expanded), lists:reverse(FunFormsRev)}
+    end.
+
+-spec sql_module_name([[element()]]) -> atom().
+sql_module_name([]) -> undefined;
+sql_module_name([F | Rest]) ->
+    case attribute(F) of
+        {module, _, {group, _, Inside, _}, _} ->
+            case skip(Inside) of
+                [{atom, _, M} | _] -> M;
+                _ -> sql_module_name(Rest)
+            end;
+        _ -> sql_module_name(Rest)
+    end.
+
+-spec sql_extract_err([element()]) -> {pos_integer(), pos_integer(), erlang:string()}.
+sql_extract_err(Inside) ->
+    case skip(Inside) of
+        [{group, {'{', _}, Fields, _}] ->
+            Items = [E || E <- skip_commas(Fields)],
+            [{integer, _, L}, {integer, _, C}, {string, _, Msg}] = Items,
+            {L, C, Msg};
+        _ -> {1, 1, "invalid -sql syntax"}
+    end.
+
+-spec sql_extract_raw([element()]) -> {atom(), sql_mode(), atom(), pos_integer(), pos_integer(), erlang:string()}.
+sql_extract_raw(Inside) ->
+    [{group, {'{', _}, Fields, _}] = skip(Inside),
+    [{atom, _, Name}, {atom, _, Mode}, {atom, _, TargetRec}, {integer, _, L}, {integer, _, C}, {string, _, SqlStr}] = skip_commas(Fields),
+    {Name, Mode, TargetRec, L, C, SqlStr}.
+
+-spec skip_commas([element()]) -> [element()].
+skip_commas(Es) -> [E || E <- Es, not is_space(E), element(1, E) !== ','].
+
+-spec sql_collect_existing_funs([[element()]]) -> #{{atom(), arity()} => true}.
+sql_collect_existing_funs(Forms) ->
+    lists:foldl(fun(F, Acc) ->
+        case head_of(F) of
+            {Name, Arity, _} -> Acc#{{Name, Arity} => true};
+            none -> Acc
+        end
+    end, #{}, Forms).
+
+-spec sql_collect_existing_types([[element()]]) -> #{{atom(), arity()} => true}.
+sql_collect_existing_types(Forms) ->
+    lists:foldl(fun(F, Acc) ->
+        lists:foldl(fun({N, A}, M) -> M#{{N, A} => true} end, Acc, own_types(F))
+    end, #{}, Forms).
+
+-spec sql_collect_records([[element()]], prop_table()) -> #{atom() => #{fields := [atom()], required := [atom()], types := #{atom() => erlang:string()}}}.
+sql_collect_records(Forms, OwnProps) ->
+    lists:foldl(fun(F, Acc) ->
+        case sql_no_space(F) of
+            [{'-', _}, {atom, _, record}, {atom, _, RecName}, {group, {'{', _}, Inside, _}, {dot, _}] ->
+                Acc#{RecName => sql_parse_record_fields(RecName, Inside, true, OwnProps)};
+            [{'-', _}, {atom, _, record}, {group, {'(', _}, Inside, _}, {dot, _}] ->
+                case [sql_no_space(P) || P <- sql_split_elements(Inside, ',')] of
+                    [[{atom, _, RecName}], [{group, {'{', _}, FInside, _}]] ->
+                        Acc#{RecName => sql_parse_record_fields(RecName, FInside, false, OwnProps)};
+                    _ -> Acc
+                end;
+            _ -> Acc
+        end
+    end, #{}, Forms).
+
+-spec sql_split_elements([element()], atom()) -> [[element()]].
+sql_split_elements(Es, Sep) ->
+    sql_split_elements_loop(Es, Sep, [], []).
+
+-spec sql_split_elements_loop([element()], atom(), [element()], [[element()]]) -> [[element()]].
+sql_split_elements_loop([], _Sep, Cur, Acc) ->
+    lists:reverse(Cur === [] ? Acc : [lists:reverse(Cur) | Acc]);
+sql_split_elements_loop([E | Rest], Sep, Cur, Acc) ->
+    case element(1, E) === Sep of
+        true -> sql_split_elements_loop(Rest, Sep, [], [lists:reverse(Cur) | Acc]);
+        false -> sql_split_elements_loop(Rest, Sep, [E | Cur], Acc)
+    end.
+
+-spec sql_parse_record_fields(atom(), [element()], boolean(), prop_table()) -> #{fields := [atom()], required := [atom()], types := #{atom() => erlang:string()}}.
+sql_parse_record_fields(RecName, Inside, IsModern, OwnProps) ->
+    Props = maps:get({record, RecName}, OwnProps, #{}),
+    Items = [skip(I) || I <- sql_split_elements(Inside, ','), skip(I) !== []],
+    {Fs, Reqs, Types} = lists:foldl(fun(Item, {FAcc, RAcc, TAcc}) ->
+        case Item of
+            [{atom, _, FName} | Rest] ->
+                IsVirtual = case maps:find(FName, Props) of
+                    {ok, #{kind := virtual}} -> true;
+                    _ -> false
+                end,
+                case IsVirtual of
+                    true -> {FAcc, RAcc, TAcc};
+                    false ->
+                        HasDefault = lists:any(fun(E) -> element(1, E) === '=' end, Rest),
+                        TypeStr = sql_extract_rec_field_type(Rest, IsModern),
+                        RAcc1 = HasDefault ? RAcc : [FName | RAcc],
+                        {[FName | FAcc], RAcc1, TAcc#{FName => TypeStr}}
+                end;
+            _ -> {FAcc, RAcc, TAcc}
+        end
+    end, {[], [], #{}}, Items),
+    #{fields => lists:reverse(Fs), required => lists:reverse(Reqs), types => Types}.
+
+-spec sql_extract_rec_field_type([element()], boolean()) -> erlang:string().
+sql_extract_rec_field_type(Rest, true) ->
+    case skip(Rest) of
+        [{':', _} | After] ->
+            {TypeToks, _} = lists:splitwith(E -> element(1, E) !== '=', After),
+            string:trim(str(raw_tokens_text(TypeToks)));
+        _ -> "sql_value"
+    end;
+sql_extract_rec_field_type(Rest, false) ->
+    case lists:dropwhile(E -> element(1, E) !== '::', Rest) of
+        [{'::', _} | After] -> string:trim(str(raw_tokens_text(After)));
+        _ -> "sql_value"
+    end.
+
+-spec sql_validate_record(atom(), [sql_proj()], #{atom() => #{fields := [atom()], required := [atom()], types := #{atom() => erlang:string()}}}, place()) -> ok.
+sql_validate_record(RecName, Projections, Records, At) ->
+    case maps:find(RecName, Records) of
+        error ->
+            fail(At, "unknown target record #~ts{} in -sql declaration", [atom(RecName)]);
+        {ok, #{fields := Fields, required := Required}} ->
+            ProjNames = [P.name || P <- Projections],
+            lists:foreach(fun(PName) ->
+                case lists:member(PName, Fields) of
+                    true -> ok;
+                    false -> fail(At, "SQL projection '~ts' is not a field of record #~ts{}", [atom(PName), atom(RecName)])
+                end
+            end, ProjNames),
+            lists:foreach(fun(RName) ->
+                case lists:member(RName, ProjNames) of
+                    true -> ok;
+                    false -> fail(At, "record #~ts{} requires field '~ts' which is missing from SQL projection", [atom(RecName), atom(RName)])
+                end
+            end, Required),
+            ok
+    end.
+
+%% --- SQL Lexer ---
+
+-spec sql_lex(erlang:string(), pos_integer(), pos_integer()) -> [sql_tok()].
+sql_lex(Chars, Line, Col) -> sql_lex(Chars, Line, Col, []).
+
+-spec sql_lex(erlang:string(), pos_integer(), pos_integer(), [sql_tok()]) -> [sql_tok()].
+sql_lex([], _Line, _Col, Acc) -> lists:reverse(Acc);
+sql_lex([$\n | T], Line, _Col, Acc) -> sql_lex(T, Line + 1, 1, Acc);
+sql_lex([C | T], Line, Col, Acc) when C === $\s; C === $\t; C === $\r -> sql_lex(T, Line, Col + 1, Acc);
+sql_lex([$-, $- | T], Line, Col, Acc) ->
+    {Comment, Rest} = lists:splitwith(C -> C !== $\n, T),
+    sql_lex(Rest, Line, Col + 2 + length(Comment), Acc);
+sql_lex([$/, $* | T], Line, Col, Acc) ->
+    {Rest, Line1, Col1} = sql_lex_skip_bcomment(T, Line, Col + 2),
+    sql_lex(Rest, Line1, Col1, Acc);
+sql_lex([$' | T], Line, Col, Acc) ->
+    {StrBin, Rest, Line1, Col1} = sql_lex_quoted(T, $', Line, Col + 1, []),
+    sql_lex(Rest, Line1, Col1, [{str, {Line, Col}, StrBin} | Acc]);
+sql_lex([$" | T], Line, Col, Acc) ->
+    {IdBin, Rest, Line1, Col1} = sql_lex_quoted(T, $", Line, Col + 1, []),
+    sql_lex(Rest, Line1, Col1, [{qident, {Line, Col}, IdBin} | Acc]);
+sql_lex([$:, C | T], Line, Col, Acc) when (C >= $a andalso C =< $z); (C >= $A andalso C =< $Z); C === $_ ->
+    {More, Rest} = lists:splitwith(fun sql_is_ident_char/1, T),
+    NameStr = [C | More],
+    OrigBin = unicode:characters_to_binary(NameStr),
+    ParamAtom = list_to_atom(string:lowercase(NameStr)),
+    sql_lex(Rest, Line, Col + 1 + length(NameStr), [{param, {Line, Col}, ParamAtom, OrigBin} | Acc]);
+sql_lex([$: | _], Line, Col, _Acc) ->
+    fail({Line, Col}, "invalid SQL parameter syntax after ':'", []);
+sql_lex([C | T], Line, Col, Acc) when C >= $0, C =< $9 ->
+    {Digits, Rest0} = lists:splitwith(X -> X >= $0 andalso X =< $9, T),
+    case Rest0 of
+        [$., D | Rest1] when D >= $0, D =< $9 ->
+            {Frac, Rest2} = lists:splitwith(X -> X >= $0 andalso X =< $9, Rest1),
+            NumStr = [C | Digits] ++ [$., D | Frac],
+            sql_lex(Rest2, Line, Col + length(NumStr), [{float, {Line, Col}, unicode:characters_to_binary(NumStr)} | Acc]);
+        _ ->
+            NumStr = [C | Digits],
+            sql_lex(Rest0, Line, Col + length(NumStr), [{int, {Line, Col}, unicode:characters_to_binary(NumStr)} | Acc])
+    end;
+sql_lex([C | T], Line, Col, Acc) when (C >= $a andalso C =< $z); (C >= $A andalso C =< $Z); C === $_ ->
+    {More, Rest} = lists:splitwith(fun sql_is_ident_char/1, T),
+    Word = [C | More],
+    OrigBin = unicode:characters_to_binary(Word),
+    UpperBin = unicode:characters_to_binary(string:uppercase(Word)),
+    sql_lex(Rest, Line, Col + length(Word), [{word, {Line, Col}, UpperBin, OrigBin} | Acc]);
+sql_lex([$<, $> | T], Line, Col, Acc) -> sql_lex(T, Line, Col + 2, [{op, {Line, Col}, <<"<>">>} | Acc]);
+sql_lex([$!, $= | T], Line, Col, Acc) -> sql_lex(T, Line, Col + 2, [{op, {Line, Col}, <<"!=">>} | Acc]);
+sql_lex([$<, $= | T], Line, Col, Acc) -> sql_lex(T, Line, Col + 2, [{op, {Line, Col}, <<"<=">>} | Acc]);
+sql_lex([$>, $= | T], Line, Col, Acc) -> sql_lex(T, Line, Col + 2, [{op, {Line, Col}, <<">=">>} | Acc]);
+sql_lex([$|, $| | T], Line, Col, Acc) -> sql_lex(T, Line, Col + 2, [{op, {Line, Col}, <<"||">>} | Acc]);
+sql_lex([$( | T], Line, Col, Acc) -> sql_lex(T, Line, Col + 1, [{punct, {Line, Col}, lparen} | Acc]);
+sql_lex([$) | T], Line, Col, Acc) -> sql_lex(T, Line, Col + 1, [{punct, {Line, Col}, rparen} | Acc]);
+sql_lex([$, | T], Line, Col, Acc) -> sql_lex(T, Line, Col + 1, [{punct, {Line, Col}, comma} | Acc]);
+sql_lex([$. | T], Line, Col, Acc) -> sql_lex(T, Line, Col + 1, [{punct, {Line, Col}, dot} | Acc]);
+sql_lex([$; | T], Line, Col, Acc) -> sql_lex(T, Line, Col + 1, [{punct, {Line, Col}, semi} | Acc]);
+sql_lex([C | T], Line, Col, Acc) when C in [$=, $<, $>, $+, $-, $*, $/, $%] ->
+    sql_lex(T, Line, Col + 1, [{op, {Line, Col}, <<C>>} | Acc]);
+sql_lex([C | _], Line, Col, _Acc) ->
+    fail({Line, Col}, "unexpected character '~c' in SQL statement", [C]).
+
+-spec sql_is_ident_char(integer()) -> boolean().
+sql_is_ident_char(C) ->
+    (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) orelse (C >= $0 andalso C =< $9) orelse C === $_.
+
+-spec sql_lex_skip_bcomment(erlang:string(), pos_integer(), pos_integer()) -> {erlang:string(), pos_integer(), pos_integer()}.
+sql_lex_skip_bcomment([], Line, Col) -> fail({Line, Col}, "unterminated SQL block comment", []);
+sql_lex_skip_bcomment([$*, $/ | T], Line, Col) -> {T, Line, Col + 2};
+sql_lex_skip_bcomment([$\n | T], Line, _Col) -> sql_lex_skip_bcomment(T, Line + 1, 1);
+sql_lex_skip_bcomment([_ | T], Line, Col) -> sql_lex_skip_bcomment(T, Line, Col + 1).
+
+-spec sql_lex_quoted(erlang:string(), integer(), pos_integer(), pos_integer(), erlang:string()) -> {binary(), erlang:string(), pos_integer(), pos_integer()}.
+sql_lex_quoted([], Q, Line, Col, _Acc) ->
+    Msg = Q === $' ? "unterminated SQL string literal" : "unterminated SQL quoted identifier",
+    fail({Line, Col}, "~ts", [Msg]);
+sql_lex_quoted([Q, Q | T], Q, Line, Col, Acc) ->
+    sql_lex_quoted(T, Q, Line, Col + 2, [Q | Acc]);
+sql_lex_quoted([Q | T], Q, Line, Col, Acc) ->
+    {unicode:characters_to_binary(lists:reverse(Acc)), T, Line, Col + 1};
+sql_lex_quoted([$\n | T], Q, Line, _Col, Acc) ->
+    sql_lex_quoted(T, Q, Line + 1, 1, [$\n | Acc]);
+sql_lex_quoted([C | T], Q, Line, Col, Acc) ->
+    sql_lex_quoted(T, Q, Line, Col + 1, [C | Acc]).
+
+%% --- SQL Parser & Static Validator ---
+
+-spec sql_parse([sql_tok()], sql_mode(), place()) -> sql_parsed().
+sql_parse([], _Mode, At) ->
+    fail(At, "empty SQL statement in -sql declaration", []);
+sql_parse(Toks0, Mode, At) ->
+    Toks = sql_check_single_stmt(Toks0, At),
+    sql_check_balanced_parens(Toks, 0, At),
+    case Toks of
+        [] -> fail(At, "empty SQL statement in -sql declaration", []);
+        [{word, _, <<"SELECT">>, _} | _] ->
+            sql_parse_select(Toks, Mode, At);
+        [{punct, _, lparen} | _] ->
+            sql_parse_select(Toks, Mode, At);
+        [{word, _, <<"INSERT">>, _} | _] ->
+            sql_parse_dml(insert, Toks, Mode, At);
+        [{word, _, <<"UPDATE">>, _} | _] ->
+            sql_parse_dml(update, Toks, Mode, At);
+        [{word, _, <<"DELETE">>, _} | _] ->
+            sql_parse_dml(delete, Toks, Mode, At);
+        [{word, _, Kw, _} | _] when Kw === <<"CREATE">>; Kw === <<"ALTER">>; Kw === <<"DROP">> ->
+            sql_parse_ddl(Toks, Mode, At);
+        [Tok | _] ->
+            fail(element(2, Tok), "unsupported or invalid SQL statement in -sql declaration", [])
+    end.
+
+-spec sql_check_single_stmt([sql_tok()], place()) -> [sql_tok()].
+sql_check_single_stmt(Toks, _At) ->
+    case lists:splitwith(T -> element(1, T) !== punct orelse element(3, T) !== semi, Toks) of
+        {Before, []} -> Before;
+        {Before, [{punct, _, semi}]} -> Before;
+        {_, [{punct, Pos, semi} | _]} ->
+            fail(Pos, "multiple SQL statements are not allowed in a single -sql declaration", [])
+    end.
+
+-spec sql_check_balanced_parens([sql_tok()], non_neg_integer(), place()) -> ok.
+sql_check_balanced_parens([], 0, _At) -> ok;
+sql_check_balanced_parens([], _, At) -> fail(At, "unclosed '(' in SQL statement", []);
+sql_check_balanced_parens([{punct, _, lparen} | Rest], D, At) -> sql_check_balanced_parens(Rest, D + 1, At);
+sql_check_balanced_parens([{punct, Pos, rparen} | _], 0, _At) -> fail(Pos, "unexpected ')' in SQL statement", []);
+sql_check_balanced_parens([{punct, _, rparen} | Rest], D, At) -> sql_check_balanced_parens(Rest, D - 1, At);
+sql_check_balanced_parens([_ | Rest], D, At) -> sql_check_balanced_parens(Rest, D, At).
+
+-spec sql_parse_select([sql_tok()], sql_mode(), place()) -> sql_parsed().
+sql_parse_select(_Toks, command, At) ->
+    fail(At, "SELECT statement must use #{ ... } or #record{ ... }, not { ... }", []);
+sql_parse_select(Toks, _Mode, At) ->
+    sql_validate_structural_params(Toks),
+    {ProjToks, FromRest} = sql_extract_select_proj(Toks, At),
+    {Tables, NullableAliases} = sql_collect_tables_and_joins(Toks),
+    Projections = sql_parse_projections(ProjToks, NullableAliases, At),
+    case Projections of
+        [] -> fail(At, "SELECT statement must project at least one column", []);
+        _ -> ok
+    end,
+    _ = FromRest,
+    {Parts, Params} = sql_build_parts_and_params(Toks),
+    #{
+        kind => select,
+        effect => read,
+        has_returning => false,
+        projections => Projections,
+        params => Params,
+        tables => Tables,
+        sql_parts => Parts
+    }.
+
+-spec sql_extract_select_proj([sql_tok()], place()) -> {[sql_tok()], [sql_tok()]}.
+sql_extract_select_proj([{punct, _, lparen} | Rest], At) ->
+    sql_extract_select_proj(Rest, At);
+sql_extract_select_proj([{word, _, <<"SELECT">>, _} | Rest0], _At) ->
+    Rest1 = case Rest0 of
+        [{word, _, <<"DISTINCT">>, _} | R] -> R;
+        [{word, _, <<"ALL">>, _} | R] -> R;
+        _ -> Rest0
+    end,
+    sql_take_until_clause(Rest1, [<<"FROM">>, <<"WHERE">>, <<"GROUP">>, <<"HAVING">>, <<"ORDER">>, <<"LIMIT">>, <<"OFFSET">>, <<"UNION">>, <<"INTERSECT">>, <<"EXCEPT">>], 0, []);
+sql_extract_select_proj([Tok | _], _At) ->
+    fail(element(2, Tok), "expected SELECT keyword", []);
+sql_extract_select_proj([], At) ->
+    fail(At, "expected SELECT keyword", []).
+
+-spec sql_take_until_clause([sql_tok()], [binary()], non_neg_integer(), [sql_tok()]) -> {[sql_tok()], [sql_tok()]}.
+sql_take_until_clause([], _Stops, _Depth, Acc) -> {lists:reverse(Acc), []};
+sql_take_until_clause([{punct, _, lparen} = T | Rest], Stops, Depth, Acc) ->
+    sql_take_until_clause(Rest, Stops, Depth + 1, [T | Acc]);
+sql_take_until_clause([{punct, _, rparen} = T | Rest], Stops, Depth, Acc) when Depth > 0 ->
+    sql_take_until_clause(Rest, Stops, Depth - 1, [T | Acc]);
+sql_take_until_clause([{punct, _, rparen} | _] = Rest, _Stops, 0, Acc) ->
+    {lists:reverse(Acc), Rest};
+sql_take_until_clause([{word, _, Kw, _} | _] = Rest, Stops, 0, Acc) ->
+    case lists:member(Kw, Stops) of
+        true -> {lists:reverse(Acc), Rest};
+        false -> sql_take_until_clause(tl(Rest), Stops, 0, [hd(Rest) | Acc])
+    end;
+sql_take_until_clause([T | Rest], Stops, Depth, Acc) ->
+    sql_take_until_clause(Rest, Stops, Depth, [T | Acc]).
+
+-spec sql_parse_dml(insert | update | delete, [sql_tok()], sql_mode(), place()) -> sql_parsed().
+sql_parse_dml(Kind, Toks, Mode, At) ->
+    sql_validate_structural_params(Toks),
+    sql_validate_dml_header(Kind, Toks, At),
+    {BeforeRet, RetToks} = sql_split_returning(Toks, 0, []),
+    HasRet = RetToks !== [],
+    case {HasRet, Mode} of
+        {true, command} ->
+            fail(At, "DML statement with RETURNING must use #{ ... } or #record{ ... }, not { ... }", []);
+        {false, M} when M === map; M === record ->
+            fail(At, "DML statement without RETURNING must use { ... } command block", []);
+        _ -> ok
+    end,
+    Projections = case HasRet of
+        true -> sql_parse_projections(RetToks, #{}, At);
+        false -> []
+    end,
+    {Tables, _} = sql_collect_tables_and_joins(BeforeRet),
+    {Parts, Params} = sql_build_parts_and_params(Toks),
+    #{
+        kind => Kind,
+        effect => write,
+        has_returning => HasRet,
+        projections => Projections,
+        params => Params,
+        tables => Tables,
+        sql_parts => Parts
+    }.
+
+-spec sql_validate_dml_header(insert | update | delete, [sql_tok()], place()) -> ok.
+sql_validate_dml_header(insert, [{word, _, <<"INSERT">>, _} | Rest], At) ->
+    Rest1 = case Rest of
+        [{word, _, <<"OR">>, _}, {word, _, Kw, _} | R] when Kw === <<"IGNORE">>; Kw === <<"REPLACE">>; Kw === <<"ABORT">>; Kw === <<"FAIL">>; Kw === <<"ROLLBACK">> -> R;
+        _ -> Rest
+    end,
+    case Rest1 of
+        [{word, _, <<"INTO">>, _}, {param, Pos, Name, _} | _] ->
+            fail(Pos, "SQL parameter :~ts cannot be used as table name", [atom(Name)]);
+        [{word, _, <<"INTO">>, _}, Tok | AfterTbl] when element(1, Tok) === word; element(1, Tok) === qident ->
+            sql_validate_insert_cols(AfterTbl);
+        _ ->
+            fail(At, "invalid INSERT syntax: expected INTO <table>", [])
+    end;
+sql_validate_dml_header(update, [{word, _, <<"UPDATE">>, _}, {param, Pos, Name, _} | _], _At) ->
+    fail(Pos, "SQL parameter :~ts cannot be used as table name", [atom(Name)]);
+sql_validate_dml_header(update, [{word, _, <<"UPDATE">>, _}, Tok | Rest], At) when element(1, Tok) === word; element(1, Tok) === qident ->
+    case lists:any(fun({word, _, <<"SET">>, _}) -> true; (_) -> false end, Rest) of
+        true -> ok;
+        false -> fail(At, "invalid UPDATE syntax: missing SET clause", [])
+    end;
+sql_validate_dml_header(delete, [{word, _, <<"DELETE">>, _}, {word, _, <<"FROM">>, _}, {param, Pos, Name, _} | _], _At) ->
+    fail(Pos, "SQL parameter :~ts cannot be used as table name", [atom(Name)]);
+sql_validate_dml_header(delete, [{word, _, <<"DELETE">>, _}, {word, _, <<"FROM">>, _}, Tok | _], _At) when element(1, Tok) === word; element(1, Tok) === qident ->
+    ok;
+sql_validate_dml_header(_, _, At) ->
+    fail(At, "invalid DML statement syntax", []).
+
+-spec sql_validate_insert_cols([sql_tok()]) -> ok.
+sql_validate_insert_cols([{punct, _, lparen} | Rest]) ->
+    {ColToks, _} = sql_take_until_rparen(Rest, 0, []),
+    lists:foreach(fun
+        ({param, Pos, Name, _}) -> fail(Pos, "SQL parameter :~ts cannot be used as column name in INSERT", [atom(Name)]);
+        (_) -> ok
+    end, ColToks);
+sql_validate_insert_cols(_) -> ok.
+
+-spec sql_take_until_rparen([sql_tok()], non_neg_integer(), [sql_tok()]) -> {[sql_tok()], [sql_tok()]}.
+sql_take_until_rparen([], _D, Acc) -> {lists:reverse(Acc), []};
+sql_take_until_rparen([{punct, _, lparen} = T | Rest], D, Acc) -> sql_take_until_rparen(Rest, D + 1, [T | Acc]);
+sql_take_until_rparen([{punct, _, rparen} | Rest], 0, Acc) -> {lists:reverse(Acc), Rest};
+sql_take_until_rparen([{punct, _, rparen} = T | Rest], D, Acc) -> sql_take_until_rparen(Rest, D - 1, [T | Acc]);
+sql_take_until_rparen([T | Rest], D, Acc) -> sql_take_until_rparen(Rest, D, [T | Acc]).
+
+-spec sql_split_returning([sql_tok()], non_neg_integer(), [sql_tok()]) -> {[sql_tok()], [sql_tok()]}.
+sql_split_returning([], _D, Acc) -> {lists:reverse(Acc), []};
+sql_split_returning([{punct, _, lparen} = T | Rest], D, Acc) -> sql_split_returning(Rest, D + 1, [T | Acc]);
+sql_split_returning([{punct, _, rparen} = T | Rest], D, Acc) when D > 0 -> sql_split_returning(Rest, D - 1, [T | Acc]);
+sql_split_returning([{word, _, <<"RETURNING">>, _} | Rest], 0, Acc) -> {lists:reverse(Acc), Rest};
+sql_split_returning([T | Rest], D, Acc) -> sql_split_returning(Rest, D, [T | Acc]).
+
+-spec sql_parse_ddl([sql_tok()], sql_mode(), place()) -> sql_parsed().
+sql_parse_ddl(_Toks, Mode, At) when Mode !== command ->
+    fail(At, "DDL statement must use { ... } command block", []);
+sql_parse_ddl(Toks, command, At) ->
+    lists:foreach(fun
+        ({param, Pos, Name, _}) ->
+            fail(Pos, "SQL parameter :~ts is not allowed in DDL statements", [atom(Name)]);
+        (_) -> ok
+    end, Toks),
+    Tables = sql_collect_ddl_tables(Toks, At),
+    {Parts, Params} = sql_build_parts_and_params(Toks),
+    #{
+        kind => ddl,
+        effect => schema,
+        has_returning => false,
+        projections => [],
+        params => Params,
+        tables => Tables,
+        sql_parts => Parts
+    }.
+
+-spec sql_collect_ddl_tables([sql_tok()], place()) -> [binary()].
+sql_collect_ddl_tables([{word, _, <<"CREATE">>, _}, {word, _, <<"UNIQUE">>, _} | Rest], At) ->
+    sql_collect_ddl_tables([{word, At, <<"CREATE">>, <<"CREATE">>} | Rest], At);
+sql_collect_ddl_tables([{word, _, <<"CREATE">>, _}, {word, _, Kind, _} | Rest], At) when Kind === <<"TABLE">>; Kind === <<"INDEX">> ->
+    Rest1 = case Rest of
+        [{word, _, <<"IF">>, _}, {word, _, <<"NOT">>, _}, {word, _, <<"EXISTS">>, _} | R] -> R;
+        _ -> Rest
+    end,
+    case Rest1 of
+        [Tok | _] when element(1, Tok) === word; element(1, Tok) === qident -> [sql_ident_bin(Tok)];
+        _ -> fail(At, "invalid CREATE ~ts syntax: expected identifier", [Kind])
+    end;
+sql_collect_ddl_tables([{word, _, <<"ALTER">>, _}, {word, _, <<"TABLE">>, _}, Tok | _], _At) when element(1, Tok) === word; element(1, Tok) === qident ->
+    [sql_ident_bin(Tok)];
+sql_collect_ddl_tables([{word, _, <<"DROP">>, _}, {word, _, Kind, _} | Rest], At) when Kind === <<"TABLE">>; Kind === <<"INDEX">> ->
+    Rest1 = case Rest of
+        [{word, _, <<"IF">>, _}, {word, _, <<"EXISTS">>, _} | R] -> R;
+        _ -> Rest
+    end,
+    case Rest1 of
+        [Tok | _] when element(1, Tok) === word; element(1, Tok) === qident -> [sql_ident_bin(Tok)];
+        _ -> fail(At, "invalid DROP ~ts syntax: expected identifier", [Kind])
+    end;
+sql_collect_ddl_tables(_, At) ->
+    fail(At, "invalid or unsupported DDL statement in -sql declaration", []).
+
+-spec sql_validate_structural_params([sql_tok()]) -> ok.
+sql_validate_structural_params([]) -> ok;
+sql_validate_structural_params([{word, _, Kw, _}, {param, Pos, Name, _} | _]) when
+    Kw === <<"FROM">>; Kw === <<"JOIN">>; Kw === <<"INTO">>; Kw === <<"UPDATE">>; Kw === <<"AS">> ->
+    fail(Pos, "SQL parameter :~ts cannot be used in structural ~ts position", [atom(Name), Kw]);
+sql_validate_structural_params([{word, _, <<"SET">>, _}, {param, Pos, Name, _} | _]) ->
+    fail(Pos, "SQL parameter :~ts cannot be used as target column in SET", [atom(Name)]);
+sql_validate_structural_params([{word, _, <<"ORDER">>, _}, {word, _, <<"BY">>, _}, _Col, {param, Pos, Name, _} | _]) ->
+    fail(Pos, "SQL parameter :~ts cannot be used as ORDER BY direction", [atom(Name)]);
+sql_validate_structural_params([_ | Rest]) ->
+    sql_validate_structural_params(Rest).
+
+-spec sql_collect_tables_and_joins([sql_tok()]) -> {[binary()], #{binary() => true}}.
+sql_collect_tables_and_joins(Toks) ->
+    sql_scan_tables(Toks, [], [], #{}).
+
+-spec sql_scan_tables([sql_tok()], [binary()], [binary()], #{binary() => true}) -> {[binary()], #{binary() => true}}.
+sql_scan_tables([], Tables, _AllAliases, NullAliases) ->
+    {lists:usort(Tables), NullAliases};
+sql_scan_tables([{word, _, <<"FROM">>, _}, Tok | Rest], Tables, AllAliases, NullAliases) when element(1, Tok) === word; element(1, Tok) === qident ->
+    Tbl = sql_ident_bin(Tok),
+    {Alias, Rest1} = sql_optional_alias(Rest, Tbl),
+    sql_scan_tables(Rest1, [Tbl | Tables], [Alias | AllAliases], NullAliases);
+sql_scan_tables([{word, _, <<"INTO">>, _}, Tok | Rest], Tables, AllAliases, NullAliases) when element(1, Tok) === word; element(1, Tok) === qident ->
+    Tbl = sql_ident_bin(Tok),
+    sql_scan_tables(Rest, [Tbl | Tables], AllAliases, NullAliases);
+sql_scan_tables([{word, _, <<"UPDATE">>, _}, Tok | Rest], Tables, AllAliases, NullAliases) when element(1, Tok) === word; element(1, Tok) === qident ->
+    Tbl = sql_ident_bin(Tok),
+    sql_scan_tables(Rest, [Tbl | Tables], AllAliases, NullAliases);
+sql_scan_tables([{word, _, JKind, _}, {word, _, <<"OUTER">>, _}, {word, _, <<"JOIN">>, _}, Tok | Rest], Tables, AllAliases, NullAliases) when
+    (JKind === <<"LEFT">> orelse JKind === <<"RIGHT">> orelse JKind === <<"FULL">>), (element(1, Tok) === word orelse element(1, Tok) === qident) ->
+    sql_handle_join(JKind, Tok, Rest, Tables, AllAliases, NullAliases);
+sql_scan_tables([{word, _, JKind, _}, {word, _, <<"JOIN">>, _}, Tok | Rest], Tables, AllAliases, NullAliases) when
+    (JKind === <<"LEFT">> orelse JKind === <<"RIGHT">> orelse JKind === <<"FULL">> orelse JKind === <<"INNER">> orelse JKind === <<"CROSS">>),
+    (element(1, Tok) === word orelse element(1, Tok) === qident) ->
+    sql_handle_join(JKind, Tok, Rest, Tables, AllAliases, NullAliases);
+sql_scan_tables([{word, _, <<"JOIN">>, _}, Tok | Rest], Tables, AllAliases, NullAliases) when element(1, Tok) === word; element(1, Tok) === qident ->
+    sql_handle_join(<<"INNER">>, Tok, Rest, Tables, AllAliases, NullAliases);
+sql_scan_tables([_ | Rest], Tables, AllAliases, NullAliases) ->
+    sql_scan_tables(Rest, Tables, AllAliases, NullAliases).
+
+-spec sql_handle_join(binary(), sql_tok(), [sql_tok()], [binary()], [binary()], #{binary() => true}) -> {[binary()], #{binary() => true}}.
+sql_handle_join(JKind, Tok, Rest, Tables, AllAliases, NullAliases0) ->
+    Tbl = sql_ident_bin(Tok),
+    {Alias, Rest1} = sql_optional_alias(Rest, Tbl),
+    NullAliases1 = case JKind of
+        <<"LEFT">> -> NullAliases0#{Alias => true};
+        <<"RIGHT">> -> lists:foldl(fun(A, M) -> M#{A => true} end, NullAliases0, AllAliases);
+        <<"FULL">> -> lists:foldl(fun(A, M) -> M#{A => true} end, NullAliases0#{Alias => true}, AllAliases);
+        _ -> NullAliases0
+    end,
+    sql_scan_tables(Rest1, [Tbl | Tables], [Alias | AllAliases], NullAliases1).
+
+-spec sql_optional_alias([sql_tok()], binary()) -> {binary(), [sql_tok()]}.
+sql_optional_alias([{word, _, <<"AS">>, _}, Tok | Rest], _Default) when element(1, Tok) === word; element(1, Tok) === qident ->
+    {sql_ident_lower(Tok), Rest};
+sql_optional_alias([{word, _, Upper, Orig} | Rest], Default) ->
+    case sql_is_clause_keyword(Upper) of
+        true -> {unicode:characters_to_binary(string:lowercase(unicode:characters_to_list(Default))), [{word, {1, 1}, Upper, Orig} | Rest]};
+        false -> {unicode:characters_to_binary(string:lowercase(unicode:characters_to_list(Orig))), Rest}
+    end;
+sql_optional_alias([{qident, _, Bin} | Rest], _Default) ->
+    {unicode:characters_to_binary(string:lowercase(unicode:characters_to_list(Bin))), Rest};
+sql_optional_alias(Rest, Default) ->
+    {unicode:characters_to_binary(string:lowercase(unicode:characters_to_list(Default))), Rest}.
+
+-spec sql_is_clause_keyword(binary()) -> boolean().
+sql_is_clause_keyword(Kw) ->
+    lists:member(Kw, [
+        <<"ON">>, <<"WHERE">>, <<"JOIN">>, <<"INNER">>, <<"LEFT">>, <<"RIGHT">>, <<"FULL">>, <<"OUTER">>, <<"CROSS">>,
+        <<"GROUP">>, <<"HAVING">>, <<"ORDER">>, <<"LIMIT">>, <<"OFFSET">>, <<"UNION">>, <<"INTERSECT">>, <<"EXCEPT">>,
+        <<"SET">>, <<"VALUES">>, <<"RETURNING">>, <<"AND">>, <<"OR">>, <<"USING">>
+    ]).
+
+-spec sql_ident_bin(sql_tok()) -> binary().
+sql_ident_bin({word, _, _, Orig}) -> Orig;
+sql_ident_bin({qident, _, Bin}) -> Bin.
+
+-spec sql_ident_lower(sql_tok()) -> binary().
+sql_ident_lower(Tok) ->
+    unicode:characters_to_binary(string:lowercase(unicode:characters_to_list(sql_ident_bin(Tok)))).
+
+%% --- Projections parsing & duplicate/wildcard/type inference ---
+
+-spec sql_parse_projections([sql_tok()], #{binary() => true}, place()) -> [sql_proj()].
+sql_parse_projections(ProjToks, NullableAliases, At) ->
+    Items = sql_split_top_commas(ProjToks, 0, [], []),
+    {Projs, _Seen} = lists:foldl(fun(Item, {Acc, Seen}) ->
+        case Item of
+            [] -> fail(At, "empty projection item in SQL statement", []);
+            _ ->
+                Proj = sql_parse_one_proj(Item, NullableAliases, At),
+                case maps:is_key(Proj.name, Seen) of
+                    true ->
+                        fail(element(2, hd(Item)), "duplicate SQL projection column '~ts'; use AS alias to disambiguate", [atom(Proj.name)]);
+                    false ->
+                        {[Proj | Acc], Seen#{Proj.name => true}}
+                end
+        end
+    end, {[], #{}}, Items),
+    lists:reverse(Projs).
+
+-spec sql_split_top_commas([sql_tok()], non_neg_integer(), [sql_tok()], [[sql_tok()]]) -> [[sql_tok()]].
+sql_split_top_commas([], _D, Cur, Acc) ->
+    lists:reverse(Cur === [] ? Acc : [lists:reverse(Cur) | Acc]);
+sql_split_top_commas([{punct, _, lparen} = T | Rest], D, Cur, Acc) ->
+    sql_split_top_commas(Rest, D + 1, [T | Cur], Acc);
+sql_split_top_commas([{punct, _, rparen} = T | Rest], D, Cur, Acc) when D > 0 ->
+    sql_split_top_commas(Rest, D - 1, [T | Cur], Acc);
+sql_split_top_commas([{punct, _, comma} | Rest], 0, Cur, Acc) ->
+    sql_split_top_commas(Rest, 0, [], [lists:reverse(Cur) | Acc]);
+sql_split_top_commas([T | Rest], D, Cur, Acc) ->
+    sql_split_top_commas(Rest, D, [T | Cur], Acc).
+
+-spec sql_parse_one_proj([sql_tok()], #{binary() => true}, place()) -> sql_proj().
+sql_parse_one_proj([{op, Pos, <<"*">>}], _NullAliases, _At) ->
+    fail(Pos, "SELECT * is not allowed in typed -sql projections; list columns explicitly", []);
+sql_parse_one_proj([_, {punct, _, dot}, {op, Pos, <<"*">>}], _NullAliases, _At) ->
+    fail(Pos, "SELECT table.* is not allowed in typed -sql projections; list columns explicitly", []);
+sql_parse_one_proj(Item, NullAliases, At) ->
+    {ExprToks, OutNameBin} = sql_extract_proj_alias(Item, At),
+    NameAtom = list_to_atom(string:lowercase(unicode:characters_to_list(OutNameBin))),
+    {StaticType, Nullable} = sql_infer_proj_type(ExprToks, NullAliases),
+    #{
+        name => NameAtom,
+        sql_name => OutNameBin,
+        nullable => Nullable,
+        static_type => StaticType
+    }.
+
+-spec sql_extract_proj_alias([sql_tok()], place()) -> {[sql_tok()], binary()}.
+sql_extract_proj_alias(Item, _At) ->
+    Rev = lists:reverse(Item),
+    case Rev of
+        [AliasTok, {word, _, <<"AS">>, _} | RestRev] when (element(1, AliasTok) === word orelse element(1, AliasTok) === qident), RestRev !== [] ->
+            {lists:reverse(RestRev), sql_ident_bin(AliasTok)};
+        [{word, _, _, Orig}] ->
+            {Item, Orig};
+        [{qident, _, Bin}] ->
+            {Item, Bin};
+        [ColTok, {punct, _, dot}, _TblTok] when element(1, ColTok) === word; element(1, ColTok) === qident ->
+            {Item, sql_ident_bin(ColTok)};
+        _ ->
+            fail(element(2, hd(Item)), "SQL projection expression requires an explicit AS alias", [])
+    end.
+
+-spec sql_infer_proj_type([sql_tok()], #{binary() => true}) -> {pending | integer | non_neg_integer | float | string | binary | boolean | null, true | false | unknown}.
+sql_infer_proj_type([{word, _, <<"COUNT">>, _}, {punct, _, lparen} | _], _) ->
+    {non_neg_integer, false};
+sql_infer_proj_type([{int, _, _}], _) ->
+    {integer, false};
+sql_infer_proj_type([{op, _, <<"-">>}, {int, _, _}], _) ->
+    {integer, false};
+sql_infer_proj_type([{float, _, _}], _) ->
+    {float, false};
+sql_infer_proj_type([{str, _, _}], _) ->
+    {string, false};
+sql_infer_proj_type([{word, _, Kw, _}], _) when Kw === <<"TRUE">>; Kw === <<"FALSE">> ->
+    {boolean, false};
+sql_infer_proj_type([{word, _, <<"NULL">>, _}], _) ->
+    {null, true};
+sql_infer_proj_type([{word, _, <<"CAST">>, _}, {punct, _, lparen} | Rest], _) ->
+    case lists:reverse(Rest) of
+        [{punct, _, rparen}, {word, _, TypeKw, _}, {word, _, <<"AS">>, _} | _] ->
+            {sql_cast_type(TypeKw), unknown};
+        _ ->
+            {pending, unknown}
+    end;
+sql_infer_proj_type([TblTok, {punct, _, dot}, _ColTok], NullAliases) when element(1, TblTok) === word; element(1, TblTok) === qident ->
+    TblLower = sql_ident_lower(TblTok),
+    case maps:is_key(TblLower, NullAliases) of
+        true -> {pending, true};
+        false -> {pending, unknown}
+    end;
+sql_infer_proj_type(_, _) ->
+    {pending, unknown}.
+
+-spec sql_cast_type(binary()) -> pending | integer | float | string | binary | boolean.
+sql_cast_type(<<"INTEGER">>) -> integer;
+sql_cast_type(<<"INT">>) -> integer;
+sql_cast_type(<<"BIGINT">>) -> integer;
+sql_cast_type(<<"SMALLINT">>) -> integer;
+sql_cast_type(<<"REAL">>) -> float;
+sql_cast_type(<<"FLOAT">>) -> float;
+sql_cast_type(<<"DOUBLE">>) -> float;
+sql_cast_type(<<"TEXT">>) -> string;
+sql_cast_type(<<"VARCHAR">>) -> string;
+sql_cast_type(<<"CHAR">>) -> string;
+sql_cast_type(<<"BLOB">>) -> binary;
+sql_cast_type(<<"BOOLEAN">>) -> boolean;
+sql_cast_type(<<"BOOL">>) -> boolean;
+sql_cast_type(_) -> pending.
+
+%% --- Reconstruct safe SQL parts + ordered param list ---
+
+-spec sql_build_parts_and_params([sql_tok()]) -> {[sql_part()], [atom()]}.
+sql_build_parts_and_params(Toks) ->
+    {PartsRev, CurBuf, ParamsRev} = sql_build_parts_loop(Toks, none, [], [], []),
+    Parts = case CurBuf of
+        [] -> lists:reverse(PartsRev);
+        _ -> lists:reverse([iolist_to_binary(lists:reverse(CurBuf)) | PartsRev])
+    end,
+    {Parts, sql_unique_order(lists:reverse(ParamsRev), #{}, [])}.
+
+-spec sql_unique_order([atom()], #{atom() => true}, [atom()]) -> [atom()].
+sql_unique_order([], _Seen, Acc) -> lists:reverse(Acc);
+sql_unique_order([P | Rest], Seen, Acc) ->
+    case maps:is_key(P, Seen) of
+        true -> sql_unique_order(Rest, Seen, Acc);
+        false -> sql_unique_order(Rest, Seen#{P => true}, [P | Acc])
+    end.
+
+-spec sql_build_parts_loop([sql_tok()], atom(), [binary()], [sql_part()], [atom()]) -> {[sql_part()], [binary()], [atom()]}.
+sql_build_parts_loop([], _PrevKind, CurBuf, Parts, Params) ->
+    {Parts, CurBuf, Params};
+sql_build_parts_loop([{param, _, ParamAtom, _} | Rest], PrevKind, CurBuf, Parts, Params) ->
+    Sep = sql_needs_space(PrevKind, param) ? [<<" ">>] : [],
+    Buf1 = Sep ++ CurBuf,
+    Parts1 = case Buf1 of
+        [] -> [{param, ParamAtom} | Parts];
+        _ -> [{param, ParamAtom}, iolist_to_binary(lists:reverse(Buf1)) | Parts]
+    end,
+    sql_build_parts_loop(Rest, param, [], Parts1, [ParamAtom | Params]);
+sql_build_parts_loop([Tok | Rest], PrevKind, CurBuf, Parts, Params) ->
+    {Kind, TextBin} = sql_tok_render(Tok),
+    Sep = sql_needs_space(PrevKind, Kind) ? [<<" ">>] : [],
+    sql_build_parts_loop(Rest, Kind, [TextBin | Sep ++ CurBuf], Parts, Params).
+
+-spec sql_tok_render(sql_tok()) -> {atom(), binary()}.
+sql_tok_render({word, _, _, Orig}) -> {word, Orig};
+sql_tok_render({qident, _, Bin}) ->
+    Esc = binary:replace(Bin, <<"\"">>, <<"\"\"">>, [global]),
+    {qident, <<"\"", Esc/binary, "\"">>};
+sql_tok_render({str, _, Bin}) ->
+    Esc = binary:replace(Bin, <<"'">>, <<"''">>, [global]),
+    {str, <<"'", Esc/binary, "'">>};
+sql_tok_render({int, _, Bin}) -> {num, Bin};
+sql_tok_render({float, _, Bin}) -> {num, Bin};
+sql_tok_render({op, _, Bin}) -> {op, Bin};
+sql_tok_render({punct, _, lparen}) -> {lparen, <<"(">>};
+sql_tok_render({punct, _, rparen}) -> {rparen, <<")">>};
+sql_tok_render({punct, _, comma}) -> {comma, <<",">>};
+sql_tok_render({punct, _, dot}) -> {dot, <<".">>};
+sql_tok_render({punct, _, semi}) -> {semi, <<";">>}.
+
+-spec sql_needs_space(atom(), atom()) -> boolean().
+sql_needs_space(none, _) -> false;
+sql_needs_space(_, dot) -> false;
+sql_needs_space(dot, _) -> false;
+sql_needs_space(lparen, _) -> false;
+sql_needs_space(_, rparen) -> false;
+sql_needs_space(_, comma) -> false;
+sql_needs_space(word, lparen) -> false;
+sql_needs_space(_, _) -> true.
+
+%% --- Emit derived -type, -spec, descriptor function/0, and -kylix_sql metadata ---
+
+-spec sql_emit_forms(atom(), atom(), sql_mode(), atom(), sql_parsed(), #{{atom(), arity()} => true},
+    #{atom() => #{fields := [atom()], required := [atom()], types := #{atom() => erlang:string()}}},
+    place(), erlang:string()) -> {[[element()]], [[element()]]}.
+sql_emit_forms(ModName, Name, Mode, TargetRec, Parsed, ExistingTypes, Records, {Line, Col} = At, FileStr) ->
+    NameStr = str(atom(Name)),
+    Fingerprint = sql_fingerprint(ModName, Name, Mode, TargetRec, Parsed),
+    ParamsTypeStr = sql_params_type_str(Parsed.params),
+    {TypeForms, SpecRetStr} = case Mode of
+        map ->
+            RowFields = lists:join(", ", [sql_proj_type_field(P) || P <- Parsed.projections]),
+            TypeText = str(["-type ", NameStr, "() :: #{", RowFields, "}.\n"]),
+            {parse_synth_form(TypeText, At), str(["kylix_db:sql_query(", NameStr, "(), ", ParamsTypeStr, ")"])};
+        record ->
+            RecStr = str(atom(TargetRec)),
+            AliasForms = case maps:is_key({Name, 0}, ExistingTypes) of
+                true -> [];
+                false -> parse_synth_form(str(["-type ", NameStr, "() :: #", RecStr, "{}.\n"]), At)
+            end,
+            {AliasForms, str(["kylix_db:sql_query(#", RecStr, "{}, ", ParamsTypeStr, ")"])};
+        command ->
+            {[], str(["kylix_db:sql_command(", ParamsTypeStr, ")"])}
+    end,
+    RecFieldsInfo = case Mode of
+        record ->
+            #{fields := RFs, types := RTs} = maps:get(TargetRec, Records),
+            #{fields => RFs, types => #{K => unicode:characters_to_binary(V) || {K, V} <- maps:to_list(RTs)}};
+        _ -> none
+    end,
+    DescTerm = #{
+        '__type__' => kylix_sql_descriptor,
+        id => {ModName, Name, Fingerprint},
+        module => ModName,
+        name => Name,
+        kind => Parsed.kind,
+        effect => Parsed.effect,
+        result_mode => Mode,
+        target_record => TargetRec,
+        record_info => RecFieldsInfo,
+        has_returning => Parsed.has_returning,
+        projections => Parsed.projections,
+        params => Parsed.params,
+        tables => Parsed.tables,
+        sql_parts => Parsed.sql_parts,
+        span => #{file => unicode:characters_to_binary(FileStr), line => Line, column => Col}
+    },
+    SpecText = str(["-spec ", NameStr, "() -> ", SpecRetStr, ".\n"]),
+    FunText = case Mode of
+        record ->
+            BuilderText = sql_record_builder_text(TargetRec, Parsed.projections),
+            str([NameStr, "() -> maps:put(record_builder, ", BuilderText, ", ", io_lib:format("~tp", [DescTerm]), ").\n"]);
+        _ ->
+            str([NameStr, "() -> ", io_lib:format("~tp", [DescTerm]), ".\n"])
+    end,
+    AttrText = str(["-kylix_sql(", io_lib:format("~tp", [DescTerm]), ").\n"]),
+    {TypeForms ++ parse_synth_form(AttrText, At), parse_synth_form(SpecText, At) ++ parse_synth_form(FunText, At)}.
+
+-spec sql_record_builder_text(atom(), [sql_proj()]) -> erlang:string().
+sql_record_builder_text(RecName, Projections) ->
+    Indexed = lists:enumerate(Projections),
+    PatFields = lists:join(", ", [str([atom(P.name), " := __SqlV", integer_to_list(I)]) || {I, P} <- Indexed]),
+    RecFields = lists:join(", ", [str([atom(P.name), " = __SqlV", integer_to_list(I)]) || {I, P} <- Indexed]),
+    str(["fun(#{", PatFields, "}) -> #", atom(RecName), "{", RecFields, "} end"]).
+
+-spec sql_proj_type_field(sql_proj()) -> erlang:string().
+sql_proj_type_field(#{name := Name, static_type := ST, nullable := Null}) ->
+    Base = case ST of
+        integer -> "integer()";
+        non_neg_integer -> "non_neg_integer()";
+        float -> "float()";
+        string -> "unicode:unicode_binary()";
+        binary -> "binary()";
+        boolean -> "boolean()";
+        null -> "null";
+        pending -> "kylix_db:sql_value()"
+    end,
+    Final = case {ST, Null} of
+        {pending, _} -> Base;
+        {null, _} -> Base;
+        {_, true} -> Base ++ " | null";
+        _ -> Base
+    end,
+    str([atom(Name), " := ", Final]).
+
+-spec sql_params_type_str([atom()]) -> erlang:string().
+sql_params_type_str([]) -> "#{}";
+sql_params_type_str(Params) ->
+    Fields = lists:join(", ", [str([atom(P), " := kylix_db:sql_param()"]) || P <- Params]),
+    str(["#{", Fields, "}"]).
+
+-spec sql_fingerprint(atom(), atom(), sql_mode(), atom(), sql_parsed()) -> binary().
+sql_fingerprint(ModName, Name, Mode, TargetRec, Parsed) ->
+    Payload = term_to_binary({ModName, Name, Mode, TargetRec, Parsed.kind, Parsed.projections, Parsed.params, Parsed.sql_parts}),
+    Hash = erlang:phash2(Payload, 1 bsl 32),
+    iolist_to_binary(io_lib:format("~8.16.0b", [Hash])).
+
+-spec collect_sql_facts([[element()]]) -> {[sql_fact()], [error_fact()]}.
+collect_sql_facts(Forms) ->
+    {SqlsRev, ErrsRev} = lists:foldl(fun(Form, {SAcc, EAcc}) ->
+        case sql_no_space(Form) of
+            [{'-', _}, {atom, _, kylix_sql_err}, {group, {'(', _}, Inside, _}, {dot, _}] ->
+                {EL, EC, Msg} = sql_extract_err(Inside),
+                {SAcc, [#{line => EL, column => EC, message => Msg} | EAcc]};
+            [{'-', _}, {atom, _, kylix_sql_raw}, {group, {'(', _}, Inside, _}, {dot, _}] ->
+                {Name, Mode, TargetRec, Line, Col, SqlStr} = sql_extract_raw(Inside),
+                try
+                    Tokens = sql_lex(SqlStr, Line, Col),
+                    Parsed = sql_parse(Tokens, Mode, {Line, Col}),
+                    Fact = #{
+                        name => Name,
+                        kind => Parsed.kind,
+                        effect => Parsed.effect,
+                        result_mode => Mode,
+                        target_record => TargetRec,
+                        has_returning => Parsed.has_returning,
+                        projections => Parsed.projections,
+                        params => Parsed.params,
+                        tables => Parsed.tables,
+                        line => Line,
+                        column => Col
+                    },
+                    {[Fact | SAcc], EAcc}
+                catch throw:{?MODULE, {EL, EC}, EWhy} ->
+                    {SAcc, [#{line => EL, column => EC, message => str(EWhy)} | EAcc]}
+                end;
+            _ ->
+                {SAcc, EAcc}
+        end
+    end, {[], []}, Forms),
+    {lists:reverse(SqlsRev), lists:reverse(ErrsRev)}.
