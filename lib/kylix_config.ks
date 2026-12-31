@@ -115,7 +115,8 @@ from_yaml_with_origins(YamlText, Opts) when is_map(Opts) ->
     MaxDepth = maps:get(max_depth, Opts, ?DEFAULT_MAX_DEPTH),
     MaxExp = maps:get(max_expansions, Opts, ?DEFAULT_MAX_EXPANSIONS),
     MaxValBytes = maps:get(max_value_bytes, Opts, ?DEFAULT_MAX_VALUE_BYTES),
-    case kylix_env:snapshot(Opts) of
+    EnvOpts = maps:with([env, envfile, args, max_bytes, max_vars, path], Opts),
+    case kylix_env:snapshot(EnvOpts) of
         {error, _} = Err -> Err;
         {ok, EnvSnap} ->
             case kylix_yaml:decode(YamlText, #{max_bytes => MaxBytes, max_depth => MaxDepth}) of

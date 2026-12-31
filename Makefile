@@ -434,7 +434,7 @@ test-config: vm build/erl/.ready ## Kylix Config (#182): application.yaml, envfi
 	./build/otp/bin/kylix erl -o build/test test/kylix_config_test.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_config_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_config_test:run(), halt()."
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_yaml.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_env.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_config.erl\", \"kylix_config_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}, nowarn_types]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_yaml.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_env.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_config.erl\", \"kylix_config_test.erl\"]], halt()."
 	@cd build/test/other && timeout 100 $(OTHER) -noinput -eval "kylix_config_test:run(), halt()."
 
 test-properties: vm build/erl/.ready ## Typed Properties (#185): getters, setters, computed properties em mapas e records
