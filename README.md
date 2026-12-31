@@ -32,9 +32,9 @@ Sua proposta é elevar responsabilidades tradicionalmente distribuídas entre fr
 
 ## Kylix em código
 
-### SQL nativo, sem ORM e sem DTO obrigatório
+### Mapas e records diretamente a partir de consultas
 
-Declare a consulta no início do módulo e execute-a com parâmetros nomeados. O resultado possui um tipo derivado da projeção; os metadados disponíveis no SGBD são resolvidos na preparação, sem exigir um dump de schema no compilador.
+Declare estruturas de dados a partir da própria consulta. Com Kylix SQL (`-sql`), o tipo de um mapa é derivado automaticamente das colunas selecionadas, ou os resultados são materializados em um record tipado já declarado. Os metadados disponíveis no SGBD são resolvidos na preparação da consulta, sem exigir um dump de schema no compilador.
 
 ```erlang
 -sql contact :: #{
@@ -51,7 +51,7 @@ list_contacts(Db, UserId) ->
     kylix_db:query(Db, contact(), #{user_id => UserId}).
 ```
 
-O SQL deixa de ser uma string montada na aplicação. Parâmetros são vinculados pelo driver, e as linhas podem ser materializadas como mapas ou records.
+A consulta passa a definir também o contrato dos dados de retorno. Os parâmetros nomeados são vinculados pelo driver, sem concatenar strings SQL nem exigir um ORM ou DTO para cada projeção.
 
 [Saiba mais sobre Kylix SQL e datasources](docs/DATABASE.md) · [Teste real com SQLite](test/kylix_sql_test.ks)
 
