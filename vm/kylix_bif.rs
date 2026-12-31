@@ -283,6 +283,7 @@ pub fn try_bif(
             _ => None,
         },
         "lists" => bif_lists(vm, f, args),
+        "kylix_context" => Some(bif_context(vm, proc_idx, f, args)),
         "kylix_helper" => match (f, args) {
             ("list", []) => Some(Ok(helpers(vm))),
             ("json", [Term::Bin(b)]) => { let ok = is_json(b); Some(Ok(b_atom(vm, ok))) }
@@ -629,6 +630,8 @@ pub fn direct(module: &str, function: &str, arity: usize) -> Option<Direct> {
             Some(v) => Some(v.clone()),
             None => Some(take(&mut a[1])),
         },
+        ("kylix_context", "value", 2) => |vm, _, a| if let [Term::Atom(app), Term::Atom(name)] = a { vm.context(*app, *name).cloned() } else { None },
+        ("kylix_context", "principal", 0) => |vm, idx, _| vm.procs[idx].rare.principal.clone(),
         ("ets", "lookup", 2) => |vm, idx, a| ets::lookup(vm, idx, &a[0], &a[1]),
         ("ets", "member", 2) => table!("member"),
         ("ets", "insert", 2) => table!("insert"),
@@ -4656,6 +4659,33 @@ fn bif_records(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>>
         },
         _ => return None,
     })
+}
+
+/// The contexts of the applications, that are installed once and never change, and who is asking in the process that calls.
+/// Only the module that loads the configuration installs, and only the one that authenticates says who asks.
+fn bif_context(vm: &mut Vm, idx: usize, f: &str, args: &[Term]) -> Result<Term, Exc> {
+    let ok = Term::Atom(vm.intern("ok"));
+    let writer = match f { "install" | "remove" => "kylix_config", "bind" | "unbind" => "kylix_flash", _ => "" };
+    if !writer.is_empty() && vm.atoms.get(vm.modules[vm.procs[idx].mod_id].name) != writer { return Err(vm.make_error("not_allowed")); }
+    match (f, args) {
+        ("value", [app, name]) => {
+            let what = Term::tuple(vec![app.clone(), name.clone()]);
+            Err(vm.make_error_tuple("no_context", what))
+        }
+        ("install", [Term::Atom(app), values]) => {
+            if vm.contexts.iter().any(|c| c.0 == *app) { return Err(vm.make_error("installed")); }
+            let pair = |t: &Term| if let Term::Tuple(t) = t { if let [Term::Atom(name), v] = &t[..] { Some((*app, *name, v.clone())) } else { None } } else { None };
+            let Some(new) = values.to_vec().and_then(|l| l.iter().map(pair).collect::<Option<Vec<_>>>()) else { return Err(vm.make_error("badarg")) };
+            vm.contexts.extend(new);
+            Ok(ok)
+        }
+        ("remove", [Term::Atom(app)]) => { vm.contexts.retain(|c| c.0 != *app); Ok(ok) }
+        ("is_installed", [Term::Atom(app)]) => { let is = vm.contexts.iter().any(|c| c.0 == *app); Ok(b_atom(vm, is)) }
+        ("principal", []) => { let what = Term::Atom(vm.intern("principal")); Err(vm.make_error_tuple("no_context", what)) }
+        ("bind", [who]) => { vm.procs[idx].rare.principal = Some(who.clone()); Ok(ok) }
+        ("unbind", []) => { vm.procs[idx].rare.clear_principal(); Ok(ok) }
+        _ => Err(vm.make_error("badarg")),
+    }
 }
 
 fn bif_persistent_term(vm: &mut Vm, f: &str, args: &[Term]) -> Option<Result<Term, Exc>> {
@@ -9178,6 +9208,7 @@ pub mod otp_native {
                 | ("whereis", 0)
                 | ("xregs_count", 1)),
             "kylix_helper" => matches!((function, arity), ("list", 0) | ("use" | "drop" | "json" | "is_utf8", 1)),
+            "kylix_context" => matches!((function, arity), ("value" | "install", 2) | ("remove" | "is_installed" | "bind", 1) | ("unbind" | "principal", 0)),
             "gen_tcp" => matches!((function, arity), ("relay", 2)),
             "error_logger" => matches!((function, arity),
                 ("warning_map", 0)),

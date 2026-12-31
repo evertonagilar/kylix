@@ -4,52 +4,119 @@
 
 ---
 
-## 1. Uso idiomático com Typed Properties (`#185`)
+## 1. `-configfile`: o arquivo vira um nome (`#251`, `#252`)
 
 `src/main/resources/application.yaml`:
 
 ```yaml
 application:
   name: KNote
-  banner: "${application.name} ready"
 server:
   host: "${KNOTE_HOST:127.0.0.1}"
   port: "${KNOTE_PORT:8080}"
+  idle-timeout: 30m
 datasource:
   url: "${KNOTE_DATABASE_URL:sqlite://./data/knote.db}"
 logging:
   level: "${KNOTE_LOG_LEVEL:info}"
 ```
 
-No código `.ks`:
+O módulo que tem `main/1` diz o tipo e o nome:
 
 ```erlang
--type port_num() :: integer() where Value in 1..65535.
--enum log_level { debug, info, warn, error }.
+-module(knote).
+-export([main/1]).
 
--type server_config :: #{
-    host := string { setter(_, V) -> V.trim() },
-    port := port_num
+-type port_num() :: pos_integer() where Value =< 65535.
+-enum log_level { debug, info, warning, error }.
+-type app_config :: #{
+    application := #{name := string},
+    server := #{host := string, port := port_num(), idle_timeout => kylix_duration:duration()},
+    datasource := kylix_db:datasource(),
+    logging := #{level := log_level()}
 }.
 
--type application_config :: #{
-    application := #{name := string, banner => string},
-    server := server_config,
-    datasource := #{url := string},
-    logging := #{level := log_level}
-}.
+-configfile(config, app_config).
 
-start(Args) ->
-    Config = kylix_config:load(knote, #{args => Args}) as application_config(),
-    Port   = Config.server.port,
-    Host   = Config.server.host,
-    {ok, Source} = kylix_db:datasource(Config.datasource),
+-spec main([charlist()]) -> ok.
+main(_Args) -> knote_web:start().
+```
+
+Qualquer módulo da aplicação lê pelo nome, sem import, sem parâmetro e sem chamada:
+
+```erlang
+-module(knote_web).
+-export([start/0]).
+
+-spec start() -> ok.
+start() ->
+    #{host := Host, port := Port} = config.server,
+    {ok, Db} = kylix_db:connect(config.datasource),
     ...
 ```
 
-- `kylix_config:load(App)` / `load(App, Opts)`: fail-fast — lê `code:priv_dir(App)/application.yaml`, resolve placeholders e retorna um mapa imutável (ou levanta `{config_error, Reason}`).
-- `kylix_config:load_safe(App, Opts)`: retorna `{ok, Config} | {error, Reason}`.
-- `kylix_config:from_yaml(YamlBin, Opts)`: função pura para testes com mapa `env => #{...}` injetado.
+`config.server.prt` não compila: o compilador conhece o tipo. Um campo opcional usa os operadores de sempre: `config.server?.idle_timeout ?? 1800`.
+
+### As formas
+
+| Declaração | Lê |
+|---|---|
+| `-configfile(config, app_config).` | `application.yaml` |
+| `-configfile(limits, resource_limits, "limits.yaml").` | `limits.yaml` |
+| `-configfile(services, service_config, "services.json").` | `services.json` |
+
+Uma aplicação pode ter vários, todos no mesmo módulo: o de `main/1`, ou o de `start/2` com `-behaviour(application)`. Os arquivos ficam em `src/main/resources`, e o `kylix build` os guarda no programa. Se faltar um deles, o `kylix build` para. `kylix run` e um programa sem build os procuram na mesma pasta do projeto.
+
+### O que acontece no início
+
+1. Todos os arquivos são lidos, e os `${...}` são resolvidos.
+2. Cada um é convertido para o seu tipo: enums, números, durações (`30m`), `datasource`, refinamentos e setters. Uma chave que o tipo não tem é erro. `idle-timeout` no arquivo é `idle_timeout` no tipo.
+3. Rodam os eventos `nome.loaded`, na ordem das declarações.
+4. Todos os valores são publicados juntos, e `main/1` começa. Ele recebe os argumentos sem o `--envfile`.
+
+Se uma etapa falha, nada é publicado e `main/1` não roda. A mensagem diz o arquivo, o caminho e o que era esperado, e nunca o valor:
+
+```
+knote: application.yaml: server.port: expected port_num() where Value =< 65535
+```
+
+O evento é opcional. Ele recebe o valor pronto e serve para o que depende dele antes do resto:
+
+```erlang
+-spec 'config.loaded'(app_config()) -> ok.
+config.loaded(#{logging := #{level := Level}}) ->
+    logger:set_module_level([knote, knote_web], Level).
+```
+
+Para recusar a configuração, o evento falha: `error("KNOTE_DB_PATH não existe mais: use KNOTE_DATABASE_URL")`. Um texto é mostrado como está, então não ponha nele um segredo. De qualquer outro erro só aparece o tipo.
+
+O que o evento fez fora do programa não é desfeito se um evento seguinte falhar. O arquivo não é lido de novo depois do início.
+
+### O nome e o átomo
+
+`config` em uma expressão é o contexto. O átomo continua a existir, entre aspas: `'config'`. A chave de um mapa, `#{config => 1}`, a função `config(X)` e o módulo `config:f()` não mudam. Em um pattern ou em uma guarda, o nome sem aspas não compila, para que ninguém leia uma coisa pensando em outra; na guarda, ponha antes o valor em uma variável.
+
+Os módulos de outra aplicação da mesma VM não veem o nome. Isso evita enganos, e não protege de código hostil: a VM não é uma sandbox entre módulos.
+
+### Um componente que é uma aplicação do OTP
+
+O módulo com `-behaviour(application)` declara do mesmo jeito. Os contextos são publicados antes de `start/2`, e uma nova partida da aplicação lê os arquivos de novo.
+
+### Nos testes
+
+Os módulos de `src/test` leem os contextos da aplicação pelo nome, como os outros. Quem os publica é o `main/1` da aplicação, por exemplo com `knote:main([~s"help"])`. Para ler de novo, com outro `--envfile`, chame antes `kylix_config:remove(knote)`. Um módulo de teste também pode ter o seu próprio `-configfile`.
+
+### Sem `-configfile`
+
+`kylix_config:load/1,2` devolve o mapa como está no arquivo, com textos como chaves. Serve para quem precisa de um arquivo cujo nome só se conhece na execução:
+
+```erlang
+Raw = kylix_config:load(knote, #{args => Args, file => File}),
+Config = Raw as app_config(),
+```
+
+- `load/1,2` levanta `{config_error, Reason}`; `load_safe/1,2` responde `{ok, Config} | {error, Reason}`.
+- `from_yaml/1,2` é pura, para testes, com `env => #{...}`.
 
 ---
 
@@ -98,7 +165,10 @@ Regras importantes:
 |---|---|---|
 | Arquivo interno | `src/main/resources/application.yaml` | `src/main/resources/application.yaml` (`priv/application.yaml`) |
 | Placeholders | `${VAR}` e `${VAR:default}` | `${VAR}`, `${VAR:default}`, `${a.b}` (ref interna), `\${...}` / `$${...}` |
-| Binding tipado | `@ConfigurationProperties` (reflexão) | `Config = kylix_config:load(App) as app_config()` (estático, `#185`) |
-| Relaxed binding / profiles / SpEL | Sim | Não na v1 (chaves exatas, sem eval de expressões) |
+| Binding tipado | `@ConfigurationProperties` (reflexão) | `-configfile(config, app_config).` (conferido na compilação) |
+| Acesso | Injeção de um bean | `config.server.port`, em qualquer módulo da aplicação |
+| Depois de carregar | `@PostConstruct`, eventos | `config.loaded(Config)` |
+| Relaxed binding | Sim | Só `-` por `_`: `idle-timeout` é `idle_timeout` |
+| Profiles / SpEL | Sim | Não |
 
-Veja a suíte completa de testes em [test/kylix_config_test.ks](../test/kylix_config_test.ks) (`make test-config`).
+Os testes estão em [test/kylix_config_test.ks](../test/kylix_config_test.ks) (`make test-config`) e em [test/kylix_context_test.ks](../test/kylix_context_test.ks) (`make test-context`). Como a VM guarda os contextos: [ARQUITETURA.md](ARQUITETURA.md#89-contextos-a-configuração-e-quem-pede).

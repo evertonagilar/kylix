@@ -5,7 +5,7 @@
 module-file = { preprocessor-form }, module-declaration, { modern-form }, "<eof>" ;
 legacy-module-file = { preprocessor-form }, module-declaration, { modern-form | legacy-form }, "<eof>" ;
 module-declaration = "-module", "(", atom-name, ")", "." ;
-modern-form = enum-declaration | type-declaration | spec-declaration | modern-record | proto-declaration | grammar-declaration | auth-declaration | policy-declaration | route-declaration | helper-declaration | sql-declaration | function-definition | otp-attribute | preprocessor-form ;
+modern-form = enum-declaration | configfile-declaration | type-declaration | spec-declaration | modern-record | proto-declaration | grammar-declaration | auth-declaration | policy-declaration | route-declaration | helper-declaration | sql-declaration | function-definition | otp-attribute | preprocessor-form ;
 legacy-form = legacy-type | nominal-type | legacy-record | legacy-grammar ;
 preprocessor-form = "<otp-preprocessor-form>" ;
 otp-attribute = "-", "<other-attribute-name>", [ "(", otp-attribute-argument, ")" ], "." ;
@@ -72,6 +72,7 @@ sql-delete-statement = "<sql-delete-clause>" ;
 sql-ddl-statement = "<sql-ddl-clause>" ;
 module-list = "[", atom-name, { ",", atom-name }, "]" ;
 auth-declaration = "-auth", "(", "#{", "default", "=>", "deny", "}", ")", "." ;
+configfile-declaration = "-configfile", "(", atom-name, ",", atom-name, [ "(", ")" ], [ ",", "<string>" ], ")", "." ;
 policy-declaration = "-policy", "(", "{", atom-name, ",", "#{", policy-entry, { ",", policy-entry }, "}", "}", ")", "." ;
 policy-entry = "authenticated", "=>", ( "true" | "false" ) | "principals", "=>", "[", atom-name, { ",", atom-name }, "]" | ( "roles" | "permissions" ), "=>", "[", [ string-literal, { ",", string-literal } ], "]" | "authorizer", "=>", atom-name | "authorize", "=>", ( atom-name | "{", atom-name, ",", atom-name, "}" ) ;
 route-declaration = "-route", "(", ( route-entry | "[", route-entry, { ",", route-entry }, "]" ), ")", "." ;
@@ -89,7 +90,7 @@ peg-repetition = "?" | "*" | "+" | "{", integer-literal, [ ",", [ integer-litera
 function-definition = function-clause, { ";", function-clause }, "." ;
 function-clause = function-name, "(", [ function-parameter, { ",", function-parameter } ], ")", [ "safecall" ], [ guard ], "->", body ;
 function-name = atom-name, [ ".", event-name ] ;
-event-name = "before" | "after" | "close" | "text" | "binary" | "info" | "timeout" ;
+event-name = "loaded" | "before" | "after" | "close" | "text" | "binary" | "info" | "timeout" ;
 function-parameter = pattern, [ "?=", expression ] ;
 guard = "when", guard-sequence, { ";", guard-sequence } ;
 guard-sequence = expression, { ",", expression } ;

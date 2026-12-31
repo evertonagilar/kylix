@@ -13,6 +13,10 @@ main() ->
         try (list_to_atom(M)):main(Args) of
             _ -> init:stop()
         catch
+            %% What is wrong in the files of -configfile is of who starts the program.
+            error:{config_error, #{message := Message}} ->
+                io:format(standard_error, "~ts: ~ts~n", [M, Message]),
+                halt(1);
             Class:Reason:Stack ->
                 io:format(standard_error, "kylix_vm runtime error: ~ts:~tp~n~tp~n", [Class, Reason, Stack]),
                 halt(1)

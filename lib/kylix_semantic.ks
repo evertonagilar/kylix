@@ -121,6 +121,16 @@
     routes := [route_info()],
     span := span()
 }.
+%% A -configfile (#252). What the file has is not here: only its name.
+-type context_info() :: #{
+    id := binary(),
+    module := module(),
+    name := atom(),
+    type := atom(),
+    resource := binary(),
+    hook := boolean(),
+    span := span()
+}.
 %% What is known of the security of a module that has routes, or that calls a provider. It says what was declared, and not
 %% that the module is safe.
 -type security_info() :: #{
@@ -168,6 +178,7 @@
     references := [reference_info()],
     dependencies := [dependency_info()],
     policies := [policy_info()],
+    contexts := [context_info()],
     security := [security_info()],
     tests := [test_info()],
     diagnostics := [kylix_diag:diagnostic()],
@@ -297,6 +308,7 @@ to_map(Snapshot) ->
         <<"routes">> => [route_to_map(R) || R <- Snapshot.routes],
         <<"sqls">> => [sql_to_map(S) || S <- Sqls],
         <<"policy_count">> => length(Snapshot.policies),
+        <<"context_count">> => length(Snapshot.contexts),
         <<"test_module_count">> => length(Snapshot.tests),
         <<"diagnostics">> => [kylix_diag:to_map(D) || D <- Snapshot.diagnostics]
     }.
@@ -383,6 +395,7 @@ build_snapshot(Root, SourceFiles, BeamFiles, Check) ->
         references => RawRefs,
         dependencies => Deps,
         policies => Policies,
+        contexts => [C || {_, _, _, _, _, _, _, #{contexts := Cs}} <- AllEntries, C <- Cs],
         security => [security_info(M, Extra, ResolvedRoutes, RawRefs) || {_, #{} = M, _, _, _, _, _, Extra} <- SrcEntries, has_security(M, Extra, ResolvedRoutes, RawRefs)],
         tests => [test_info(M, RawFuncs, RawRefs) || M <- maps:values(Modules), is_test(M.path)],
         diagnostics => Diagnostics,
@@ -613,7 +626,7 @@ load_source_entry(Root, File) ->
     Lang = lists:suffix(~s".ks", File) ? ks : erl,
     SrcInfo = #{id => Rel, path => Rel, language => Lang, hash => Hash, generated => false},
     Name = unicode:characters_to_binary(Rel),
-    None = #{policies => [], protected => false, behaviours => []},
+    None = #{policies => [], contexts => [], protected => false, behaviours => []},
     case kylix_ks:facts(File) of
         {ok, F} ->
             Mod = F.module,
@@ -652,7 +665,10 @@ load_source_entry(Root, File) ->
                         span => #{file => Rel, line => S.line, column => S.column}}
                         || S <- maps:get(sqls, F, [])],
                     Policies = [(maps:without([line, column], P))#{module => Mod, span => #{file => Rel, line => P.line, column => P.column}} || P <- maps:get(policies, F, [])],
-                    {SrcInfo, ModInfo, Types, Funcs, Routes, Sqls, Diags, #{policies => Policies, protected => maps:get(protected, F, false), behaviours => maps:get(behaviours, F, [])}}
+                    Contexts = [#{id => iolist_to_binary([atom_to_binary(Mod), ":", atom_to_binary(C.name)]), module => Mod, name => C.name, type => C.type,
+                        resource => unicode:characters_to_binary(C.resource), hook => C.hook,
+                        span => #{file => Rel, line => C.line, column => C.column}} || C <- maps:get(contexts, F, [])],
+                    {SrcInfo, ModInfo, Types, Funcs, Routes, Sqls, Diags, #{policies => Policies, contexts => Contexts, protected => maps:get(protected, F, false), behaviours => maps:get(behaviours, F, [])}}
             end;
         {error, E} ->
             {SrcInfo, none, [], [], [], [], [{Name, exact, E, #{certainty => proven}}], None}

@@ -21,6 +21,8 @@
 %%%   -type t() :: T where Value > 0.      a type with a test, that a -spec asks of the arguments
 %%%   X is port()   X is not port()       whether a value is of a type
 %%%   grammar ... end.                    -grammar(...) of kylix_grammar
+%%%   -configfile(config, app_config).    config.server.port in all the modules of the application
+%%%   principal.subject.id                who asks, in a function that a request of a -policy runs
 %%%
 %%% It becomes Erlang, that any Erlang/OTP 27 or later compiles. Only these
 %%% places change: the rest of the text is the same, comments and macros
@@ -104,11 +106,13 @@
 %% What a -policy asks for. A callback of this module has no module here.
 -type policy_fact() :: #{name := atom(), authenticated := boolean(), principals := [atom()], roles := [binary()], permissions := [binary()],
     authorizer := atom(), authorize := none | atom() | {module(), atom()}, line := pos_integer(), column := pos_integer()}.
+%% A -configfile (#252): what it declares, and never what the file has. Hook: the module has Name.loaded/1.
+-type context_fact() :: #{name := atom(), type := atom(), resource := erlang:string(), hook := boolean(), line := pos_integer(), column := pos_integer()}.
 -type module_facts() :: #{module := atom() | none, file := erlang:string(), language := ks | erl,
     exports := all | [{atom(), arity()}], export_types := [{atom(), arity()}],
     includes := [erlang:string()], attributes := [{atom(), pos_map()}],
     routes := [route_fact()], types := [type_fact()], functions := [func_fact()],
-    sqls => [sql_fact()], policies => [policy_fact()], protected => boolean(), behaviours => [atom()],
+    sqls => [sql_fact()], policies => [policy_fact()], protected => boolean(), behaviours => [atom()], contexts => [context_fact()],
     errors := [error_fact()], completeness := complete | partial}.
 
 -spec file(file:filename()) -> result().
@@ -146,7 +150,7 @@ translated(Text, File, Options) ->
     case scan(sql_preprocess(grammar(Text))) of
         {ok, Tokens} ->
             try
-                Trees = [tree(F) || F <- forms(Tokens, [])],
+                Trees = contexts([tree(F) || F <- forms(Tokens, [])], File),
                 RoutesTrees = routes(Trees),
                 IsWeb = RoutesTrees !== Trees orelse Trees.any(F -> case attribute(F) of {route, _, _, _} -> true; _ -> false end),
                 {TreesNoProps, PropForms, OwnProps} = extract_properties(RoutesTrees),
@@ -234,6 +238,7 @@ families() ->
      {"KYLIX-SEC-INVALID-ATTR", ["-auth", "-policy"]},
      {"KYLIX-SQL-INVALID", ["SQL", "-sql", "SELECT", "INSERT", "UPDATE", "DDL", "DML", "CREATE", "DROP"]},
      {"KYLIX-TYPE-REFINED", ["predicate", "no value is a "]},
+     {"KYLIX-CONTEXT-INVALID", ["-configfile", "is the name of a context", "context ~ts", "a hook of "]},
      {"KYLIX-ENUM-INVALID", ["enum "]},
      {"KYLIX-PROPERTY-INVALID", ["property", "getter", "setter"]},
      {"KYLIX-TYPE-UNKNOWN", ["unknown type", "there is no type", "expects ~w type argument"]}].
@@ -654,6 +659,452 @@ grammar_transform(Forms) ->
         true -> [case attribute(F) of {module, _, _, _} -> lists:droplast(F) ++ [{raw, ". -compile({parse_transform, kylix_grammar})"}, lists:last(F)]; _ -> F end || F <- Forms];
         false -> Forms
     end.
+
+%% -------------------------------------------------------------------
+%% -configfile(config, app_config, "application.yaml").                                                         (#251, #252)
+%%
+%% The name is of a context: config.server.port, in any function of any module of the application, is the value that was read,
+%% converted to the type and published before main/1 or start/2 began. The name becomes a call of 'config.value'/0, that is made
+%% in each module that uses it, with the type in its -spec: so all that is known of the types is known here too.
+%% principal.subject.id is who asks, while a request that a -policy let in is answered.
+%%
+%% An application is what there is in src/main/kylix, or in src, and one of its modules has all of its -configfile. A module that
+%% is in none of these folders is an application by itself.
+%% -------------------------------------------------------------------
+
+%% app: the module that declares it
+-type context() :: #{app := module() | self, type := atom(), file := erlang:string(), at := place()}.
+%% Where no context can be read
+-type places() :: #{Name :: atom() => pattern | guard}.
+-type contexts() :: #{Name :: atom() => context() | principal}.
+
+-spec contexts([[element()]], file:filename()) -> [[element()]].
+contexts(Forms, File) ->
+    Own = own_contexts(Forms),
+    %% A module of src/test reads the ones of the application, or has its own.
+    Others = map_size(Own) > 0 andalso is_of_tests(File) ? #{} : shared_contexts(File),
+    case {maps:keys(Own), maps:values(Others)} of
+        {[N | _], [#{app := Other} | _]} -> fail(map_get(at, map_get(N, Own)), "-configfile ~ts: the ones of this application are in ~ts", [atom(N), atom(Other)]);
+        _ -> ok
+    end,
+    Known = maps:merge(Own, Others),
+    %% The library of Kylix reads the principal by its functions.
+    All = Known#{principal => principal},
+    Dir = filename:dirname(File),
+    memory(dir, fun() -> Dir end),
+    case map_size(Own) of
+        0 -> ok;
+        _ ->
+            {Stripped, _, Props} = extract_properties([F || F <- Forms, element(1, hd(skip(F))) === '-']),
+            memory(own_props, fun() -> Props end),
+            Typed = fun_types(Stripped),
+            memory(own, fun() -> Typed end)
+    end,
+    New = [case attribute(F) of
+        {configfile, _, _, _} -> [];
+        _ -> case skip(F) of [{'-', _} | T] -> hook_spec(F, T, Own); _ -> in_clauses(hook(F, Own), head, head, All) end
+    end || F <- Forms],
+    Uses = [N || N <- maps:keys(All), lists:any(F -> uses_context(F, N), New)],
+    Made = [accessor(N, map_get(N, All), Forms) || N <- Uses] ++ [startup(Own, New) || map_size(Own) > 0],
+    forget(),
+    memory(contexts, fun() -> All end),
+    case Made of
+        [] -> New;
+        _ -> [F || F <- (map_size(Own) > 0 ? told(started(New), Own) : New), F !== []] ++ Made.flatmap(T -> parse_synth_form(str(T), {1, 1}))
+    end.
+
+-spec own_contexts([[element()]]) -> contexts().
+own_contexts(Forms) ->
+    lists:foldl(fun({G, Es}, Acc) ->
+        At = place(G),
+        {Name, Type, Resource} = case [strip(E) || E <- commas(Es, [])] of
+            [[{atom, _, N}], T | Rest] when length(Rest) < 2 ->
+                {N, case T of
+                    [{atom, _, T1}] -> T1;
+                    [{atom, _, T1}, {group, {'(', _}, Args, _}] -> skip(Args) === [] orelse fail(At, "-configfile takes a type without arguments", []), T1;
+                    _ -> fail(At, "-configfile takes the name of a type of this module", [])
+                end, case Rest of [] -> ~s"application.yaml"; [[{string, _, R}]] -> R; _ -> fail(At, "-configfile takes the name of the file as a text", []) end};
+            _ -> fail(At, "-configfile takes a name, a type and, optionally, a file: -configfile(config, app_config, \"application.yaml\")", [])
+        end,
+        Name in [principal, session] andalso fail(At, "-configfile ~ts: this name is of Kylix", [atom(Name)]),
+        is_map_key(Name, Acc) andalso fail(At, "-configfile ~ts is there twice", [atom(Name)]),
+        filename:pathtype(Resource) === relative andalso ~s".." not in filename:split(Resource)
+            orelse fail(At, "-configfile takes a file of the folder of resources: ~ts", [Resource]),
+        filename:extension(Resource) in [~s".yaml", ~s".yml", ~s".json"] orelse fail(At, "-configfile reads .yaml, .yml and .json: ~ts", [Resource]),
+        Acc#{Name => #{app => self, type => Type, file => Resource, at => At}}
+    end, #{}, [{G, Es} || F <- Forms, {configfile, _, {group, _, Es, _} = G, _} <- [attribute(F)]]).
+
+%% The ones that another module of the application declares.
+-spec shared_contexts(file:filename()) -> contexts().
+shared_contexts(File) ->
+    Me = filename:absname(str(File)),
+    Found = [{list_to_atom(filename:basename(F, ~s".ks")), C} || F <- application_sources(Me), F !== Me, not is_of_tests(F),
+        {ok, Text} <- [file:read_file(F)], binary:match(Text, <<"-configfile(">>) !== nomatch, C <- [own_contexts(source(F))], map_size(C) > 0],
+    case Found of
+        [] -> #{};
+        [{App, Contexts}] -> #{N => C#{app := App} || N := C <- Contexts};
+        _ -> fail({1, 1}, "-configfile is in more than one module of this application: ~ts", [lists:join(", ", [atom(A) || {A, _} <- Found])])
+    end.
+
+-spec application_sources(file:filename()) -> [file:filename()].
+application_sources(File) ->
+    case application_folder(filename:split(filename:dirname(str(File))).reverse()) of
+        none -> [];
+        {Root, Masks} -> [filename:join(Root, F) || F <- lists:usort(lists:append([filelib:wildcard(M, Root) || M <- Masks]))]
+    end.
+
+-spec is_of_tests(file:filename()) -> boolean().
+is_of_tests(File) -> lists:prefix([~s"test", ~s"src"], lists:dropwhile(P -> P !== ~s"test", filename:split(filename:absname(str(File))).reverse())).
+
+%% From the last folder to the first. What is in src/test reads the application, and is not looked at; below another src it goes one folder deep.
+-spec application_folder([file:filename()]) -> none | {file:filename(), Masks :: [erlang:string()]}.
+application_folder(Parts) ->
+    case Parts of
+        [~s"kylix", ~s"main", ~s"src" | _] -> {filename:join(Parts.reverse()), [~s"*.ks", ~s"**/*.ks"]};
+        [~s"src" | _] -> {filename:join(Parts.reverse()), [~s"*.ks", ~s"*/*.ks"]};
+        [~s"test", ~s"src" | T] -> {filename:join([~s"kylix", ~s"main", ~s"src" | T].reverse()), [~s"*.ks", ~s"**/*.ks"]};
+        [_ | T] -> application_folder(T);
+        [] -> none
+    end.
+
+%% config.loaded(Value) -> ok, that runs once, before the value is there for the others.
+-spec hook([element()], contexts()) -> [element()].
+hook(Form, Own) ->
+    case skip(Form) of
+        [{atom, _, N}, {'.', _}, {atom, _, loaded} | _] when is_map_key(N, Own) -> hook_clauses(Form, N);
+        [{atom, _, N} = E, {'.', _}, {atom, _, loaded}, {group, {'(', _}, _, _} | _] -> fail(place(E), "a hook of ~ts, that is not in a -configfile of this module", [atom(N)]);
+        _ -> Form
+    end.
+
+-spec hook_spec([element()], [element()], contexts()) -> [element()].
+hook_spec(Form, T, Own) ->
+    case skip(T) of
+        [{atom, _, spec} = S | T1] ->
+            case skip(T1) of
+                [{atom, _, N}, {'.', _}, {atom, _, loaded} | _] = T2 when is_map_key(N, Own) -> [hd(skip(Form)), S, space() | hook_clauses(T2, N)];
+                _ -> Form
+            end;
+        _ -> Form
+    end.
+
+-spec hook_clauses([element()], atom()) -> [element()].
+hook_clauses(Es, N) ->
+    case Es of
+        [{atom, _, N} = E, {'.', _}, {atom, _, loaded}, {group, {'(', _}, Args, _} = G | T] ->
+            count(Args) === 1 orelse fail(place(E), "a hook of ~ts takes one argument, that is its value", [atom(N)]),
+            [event_atom(atom_join([atom_to_list(N), ".loaded"]), place(E)), G | hook_clauses(T, N)];
+        [E | T] -> [E | hook_clauses(T, N)];
+        [] -> []
+    end.
+
+%% Its name, or an interpolation that may have it.
+-spec uses_context([element()], atom()) -> boolean().
+uses_context(Es, N) ->
+    lists:any(E -> case E of
+        {atom, _, A} -> A === atom_join([atom_to_list(N), ".value"]);
+        {string, _, Text} -> string:find(Text, "{{") !== nomatch andalso string:find(Text, atom_to_list(N)) !== nomatch;
+        {group, _, Inside, _} -> uses_context(Inside, N);
+        _ -> false
+    end, Es).
+
+-spec accessor(atom(), context() | principal, [[element()]]) -> code().
+accessor(principal, _, _) ->
+    ["-compile({nowarn_unused_function, [{'principal.value', 0}]}).\n-spec 'principal.value'() -> kylix_security:principal().\n'principal.value'() -> kylix_context:principal().\n"];
+accessor(Name, #{app := App, type := Type}, Forms) ->
+    F = atom(atom_join([atom_to_list(Name), ".value"])),
+    {Of, Owner} = case App of self -> {"", module_name(Forms)}; _ -> {[atom(App), ":"], App} end,
+    ["-compile({nowarn_unused_function, [{", F, ", 0}]}).\n-spec ", F, "() -> ", Of, atom(Type), "().\n", F, "() -> kylix_context:value(", atom(Owner), ", ", atom(Name), ").\n"].
+
+-spec module_name([[element()]]) -> atom().
+module_name(Forms) -> case [M || F <- Forms, {module, _, {group, _, Es, _}, _} <- [attribute(F)], [{atom, _, M} | _] <- [skip(Es)]] of [M | _] -> M; [] -> fail({1, 1}, "-configfile needs a -module", []) end.
+
+%% What kylix_config reads and publishes, and the main/1 or start/2 that asks it to.
+-spec startup(contexts(), [[element()]]) -> code().
+startup(Own, Forms) ->
+    App = module_name(Forms),
+    Functions = functions(Forms),
+    Names = maps:keys(Own).sort((A, B) -> (map_get(A, Own)).at =< (map_get(B, Own)).at),
+    Resources = lists:join(",\n    ", [begin
+        #{type := T, file := File, at := At} = map_get(N, Own),
+        Loaded = atom_join([atom_to_list(N), ".loaded"]),
+        ["#{name => ", atom(N), ", file => ~s", io_lib:write_string(File), ", keys => ", dashes(closed(T, At), 20), ", convert => fun(V) -> V as ", atom(T), "() end, loaded => ",
+            is_map_key({Loaded, 1}, Functions) ? ["fun(V) -> ", atom(Loaded), "(V) end"] : "none", "}"]
+    end || N <- Names]),
+    ["-spec '~resources'() -> [kylix_config:resource()].\n'~resources'() -> [", Resources, "].\n"]
+        ++ [["-spec main([erlang:string()]) -> dynamic().\nmain(Args) -> '~main'(kylix_config:start(", atom(App), ", '~resources'(), Args)).\n"] || is_map_key({main, 1}, Functions)]
+        ++ [["start(Type, Args) -> _ = kylix_config:restart(", atom(App), ", '~resources'()), '~start'(Type, Args).\n"] || is_map_key({start, 2}, Functions), is_application(Forms)].
+
+%% The other modules have the types of the contexts in their -spec, and kylix build looks for the files.
+-spec told([[element()]], contexts()) -> [[element()]].
+told(Forms, Own) ->
+    Public = lists:append([names(plain([G])) || F <- Forms, {export_type, _, G, _} <- [attribute(F)]]),
+    Types = [T || T <- lists:usort([C.type || C <- maps:values(Own)]), {T, 0} not in Public],
+    Files = [["{", atom(N), ", ", io_lib:write_string(C.file), "}"] || N := C <- maps:iterator(Own, ordered)],
+    About = [[[". -export_type([", lists:join(", ", [[atom(T), "/0"] || T <- Types]), "])"] || Types !== []], ". -kylix_configfile([", lists:join(", ", Files), "])"],
+    [case attribute(F) of {module, _, _, _} -> lists:droplast(F) ++ [{raw, About}, lists:last(F)]; _ -> F end || F <- Forms].
+
+-spec is_application([[element()]]) -> boolean().
+is_application(Forms) -> [1 || F <- Forms, {K, _, {group, _, Es, _}, _} <- [attribute(F)], K === behaviour orelse K === behavior, [{atom, _, application}] <- [strip(Es)]] !== [].
+
+%% The main/1 and start/2 of the source have another name, in their -spec too.
+-spec started([[element()]]) -> [[element()]].
+started(Forms) ->
+    Functions = functions(Forms),
+    Names = [{main, 1} || is_map_key({main, 1}, Functions)] ++ [{start, 2} || is_map_key({start, 2}, Functions), is_application(Forms)],
+    Names === [] andalso fail({1, 1}, "-configfile is for the module with main/1, or with start/2 and -behaviour(application)", []),
+    Forms.flatmap(F -> renamed(F, Names)).
+
+-spec renamed([element()], [{atom(), arity()}]) -> [[element()]].
+renamed(Form, Names) ->
+    {Space, Rest} = lists:splitwith(fun is_space/1, Form),
+    case Rest of
+        [{atom, _, N}, {group, {'(', _}, Args, _} | _] ->
+            case {N, count(Args)} in Names of true -> [Space ++ renamed_clauses(Rest, N)]; false -> [Form] end;
+        [{'-', _} = M, {atom, _, spec} = S | T] ->
+            case skip(T) of
+                [{atom, _, N}, {group, {'(', _}, Args, _} | _] = T1 ->
+                    case {N, count(Args)} in Names of
+                        %% The one of start/2 is for the function that calls it too.
+                        true -> [Space ++ [M, S, space() | renamed_clauses(T1, N)] | [[M, S, space() | T1] || N === start]];
+                        false -> [Form]
+                    end;
+                _ -> [Form]
+            end;
+        _ -> [Form]
+    end.
+
+-spec renamed_clauses([element()], atom()) -> [element()].
+renamed_clauses([{atom, _, N} = E, {group, {'(', _}, _, _} = G | T], N) -> [event_atom(atom_join(["~", atom_to_list(N)]), place(E)), G | renamed_next(T, N)];
+renamed_clauses(Es, _) -> Es.
+
+-spec renamed_next([element()], atom()) -> [element()].
+renamed_next(Es, N) ->
+    case lists:splitwith(E -> element(1, E) !== ';', Es) of
+        {L, [Semi | T]} -> {Space, T1} = lists:splitwith(fun is_space/1, T), L ++ [Semi | Space] ++ (case T1 of [{atom, _, N}, {group, {'(', _}, _, _} | _] -> renamed_clauses(T1, N); _ -> renamed_next(T1, N) end);
+        {L, []} -> L
+    end.
+
+%% A type for a file is a map or a record with all of its keys, or a list of them.
+-spec closed(atom(), place()) -> shape().
+closed(Type, At) ->
+    Shape = {named, self, Type, []},
+    case real(Shape) of
+        {unknown, _} -> fail(At, "-configfile: there is no type ~ts in this module", [atom(Type)]);
+        Map when Map === {basic, map}; Map === {map, [{may, any, any}]} -> fail(At, "-configfile: ~ts takes any key: write the ones of the file", [atom(Type)]);
+        {map, _} -> ok;
+        {record, _, _, _} -> ok;
+        {list, _} -> ok;
+        _ -> fail(At, "-configfile: ~ts is not a map, a record or a list", [atom(Type)])
+    end,
+    case open_field(Shape, [], 20) of
+        [] -> Shape;
+        Path -> fail(At, "-configfile: ~ts of ~ts takes any key: write the ones of the file, or the type of the keys and of the values", [lists:join(".", Path), atom(Type)])
+    end.
+
+%% The path of a field that is map(): what is wrong in it would never be told.
+-spec open_field(shape(), [erlang:string()], Left :: integer()) -> [erlang:string()].
+open_field(_, _, 0) -> [];
+open_field(T, Path, Left) ->
+    case conversions(T) === [] ? real(T) : any of
+        Map when Map === {basic, map}; Map === {map, [{may, any, any}]} -> lists:reverse(Path);
+        {map, Ps} -> open_fields([{K, V} || {_, {value, K}, V} <- Ps, is_atom(K)], Path, Left);
+        {record, _, _, _} = R -> open_fields(case fields_of(R) of none -> []; Fs -> Fs end, Path, Left);
+        {K, E} when K === list; K === nonempty -> is_text({K, E}) ? [] : open_field(E, Path, Left - 1);
+        {union, Ts} -> lists:append([open_field(U, Path, Left - 1) || U <- Ts]);
+        _ -> []
+    end.
+
+-spec open_fields([{atom(), shape()}], [erlang:string()], integer()) -> [erlang:string()].
+open_fields(Fields, Path, Left) ->
+    case [P || {K, V} <- Fields, P <- [open_field(V, [atom_to_list(K) | Path], Left - 1)], P !== []] of
+        [] -> [];
+        [First | _] -> First
+    end.
+
+%% The keys as they are in the file, idle-timeout, and as they are in the type, idle_timeout; and what they have inside.
+-spec dashes(shape(), Left :: integer()) -> code().
+dashes(_, 0) -> "none";
+dashes(T, Left) ->
+    %% A type with its own conversion has the map as it is.
+    case conversions(T) === [] ? real(T) : any of
+        {map, Ps} -> dashed([{K, V} || {_, {value, K}, V} <- Ps, is_atom(K)], Left);
+        {record, _, _, _} = R -> dashed(case fields_of(R) of none -> []; Fs -> Fs end, Left);
+        {K, E} when K === list; K === nonempty -> case is_text({K, E}) ? "none" : dashes(E, Left - 1) of "none" -> "none"; D -> ["{list, ", D, "}"] end;
+        {union, Ts} -> case [D || U <- Ts, D <- [dashes(U, Left - 1)], D !== "none"] of [D | _] -> D; [] -> "none" end;
+        _ -> "none"
+    end.
+
+-spec dashed([{atom(), shape()}], integer()) -> code().
+dashed(Fields, Left) ->
+    case [[$", string:replace(atom_to_list(K), "_", "-", all), "\" => {\"", atom_to_list(K), "\", ", D, "}"]
+            || {K, V} <- Fields, D <- [dashes(V, Left - 1)], D !== "none" orelse lists:member($_, atom_to_list(K))] of
+        [] -> "none";
+        Keys -> ["#{", lists:join(", ", Keys), "}"]
+    end.
+
+%% ---- Where the name is a value: not in a pattern, nor as a key, nor as the name of a function or of a type
+
+%% As: what comes now, the head of a clause, a guard, as in an if and in the after of a receive, or a body. Next: the clauses after it.
+-spec in_clauses([element()], As :: head | guard | timeout | body, Next :: head | guard, contexts()) -> [element()].
+in_clauses([], _, _, _) -> [];
+in_clauses(Es, body, Next, Cs) ->
+    {Body, Rest} = statements(Es, []),
+    with_commas(Body, S -> in_statement(S, Cs)) ++ case Rest of
+        [] -> [];
+        [{dot, _} | _] -> Rest;
+        [{'after', _} = E | T] -> [E | in_clauses(T, lists:keymember('->', 1, T) ? timeout : body, Next, Cs)];
+        [E | T] -> [E | in_clauses(T, Next, Next, Cs)]
+    end;
+in_clauses(Es, As, Next, Cs) ->
+    case lists:splitwith(E -> element(1, E) !== '->', Es) of
+        {Head, [Arrow | T]} ->
+            {Pattern, Guard} = As !== head ? {[], Head} : lists:splitwith(E -> element(1, E) !== 'when', Head),
+            in_pattern(Pattern, Cs) ++ in_guards(Guard, As, Cs) ++ [Arrow | in_clauses(T, body, Next, Cs)];
+        {_, []} -> in_expression(Es, Cs)
+    end.
+
+-spec in_statement([element()], contexts()) -> [element()].
+in_statement(Es, Cs) ->
+    case lists:splitwith(E -> element(1, E) not in ['=', '?='], Es) of
+        {Pattern, [Sign | T]} -> in_pattern(Pattern, Cs) ++ [Sign | in_statement(T, Cs)];
+        {_, []} -> in_expression(Es, Cs)
+    end.
+
+%% X -> Expression, or a value
+-spec in_argument([element()], contexts()) -> [element()].
+in_argument(Es, Cs) ->
+    case lists:splitwith(E -> element(1, E) !== '->', Es) of
+        {Head, [Arrow | Body]} -> in_pattern(Head, Cs) ++ [Arrow | in_expression(Body, Cs)];
+        {_, []} -> in_statement(Es, Cs)
+    end.
+
+%% The atom would be taken for the value, or the value for the atom: who writes says which.
+-spec in_pattern([element()], contexts()) -> [element()].
+in_pattern(Es, Cs) ->
+    in_expression(Es, #{N => pattern || N := C <- Cs, C !== principal}).
+
+-spec in_expression([element()], contexts() | places()) -> [element()].
+in_expression(Es, Cs) when map_size(Cs) === 0 -> Es;
+in_expression(Es, Cs) -> in_expression(Es, none, Cs).
+
+%% Before: the element before this one, and none when it does not matter.
+-spec in_expression([element()], Before :: element() | none, contexts() | places()) -> [element()].
+in_expression([{'#', _} = H | T], _, Cs) ->
+    {Name, T1} = lists:splitwith(E -> element(1, E) in ['?', atom, var, ':'], T),
+    case T1 of
+        [{group, {'{', _} = O, Inside, C} | T2] -> [H | Name] ++ [{group, O, in_fields(Inside, Cs), C} | in_expression(T2, none, Cs)];
+        %% #name.field
+        [{'.', _} = D, K | T2] -> [H | Name] ++ [D, K | in_expression(T2, none, Cs)];
+        _ -> [H | Name] ++ in_expression(T1, none, Cs)
+    end;
+in_expression([{atom, _, N} = A | T], Before, Cs) when is_map_key(N, Cs) ->
+    case is_quoted_atom(A) orelse is_name(Before, T, map_get(N, Cs)) of
+        true -> [A | in_expression(T, A, Cs)];
+        false ->
+            At = place(A),
+            case map_get(N, Cs) of
+                pattern -> fail(At, "~ts is the name of a context, that is not a pattern: for the atom, write '~ts'", [atom(N), atom_to_list(N)]);
+                guard -> fail(At, "the context ~ts cannot be read in a guard: put what it has in a variable before", [atom(N)]);
+                principal -> ok;
+                #{app := App, type := Type} -> known_path(T, {named, App, Type, []}, atom_to_list(N))
+            end,
+            [event_atom(atom_join([atom_to_list(N), ".value"]), At), {group, token('(', At), [], token(')', At)} | in_expression(T, none, Cs)]
+    end;
+in_expression([{group, {O, _} = Open, Inside, Close} = G | T], _, Cs) ->
+    New = if
+        O === 'begin'; O === 'case'; O === 'try'; O === 'maybe'; element(1, Open) === atom -> in_clauses(Inside, body, head, Cs);
+        O === 'fun'; O === 'receive' -> in_clauses(Inside, head, head, Cs);
+        O === 'if' -> in_clauses(Inside, guard, guard, Cs);
+        true ->
+            case {lists:keymember('||', 1, Inside), query(Inside)} of
+                {true, _} -> in_comprehension(Inside, Cs);
+                {_, true} -> in_query(Inside, Cs);
+                _ -> with_commas(Inside, E -> in_argument(E, Cs))
+            end
+    end,
+    [{group, Open, New, Close} | in_expression(T, G, Cs)];
+in_expression([E | T], Before, Cs) ->
+    case is_space(E) andalso Before !== none andalso element(1, Before) === atom of
+        %% X is config
+        true -> [E | in_expression(T, Before, Cs)];
+        false -> [E | in_expression(T, E, Cs)]
+    end;
+in_expression([], _, _) -> [].
+
+%% The after of a receive takes any expression.
+-spec in_guards([element()], head | guard | timeout, contexts()) -> [element()].
+in_guards(Es, As, Cs) -> in_expression(Es, As === timeout ? Cs : #{N => guard || N := C <- Cs, C !== principal}).
+
+%% config(X), config:f(), M:config(), fun config/1, #{config => 1}, X.config, ?config, X as config() and f(config := 1)
+-spec is_name(element() | none, After :: [element()], context() | principal | pattern | guard) -> boolean().
+is_name(Before, T, C) ->
+    IsAfter = Before !== none andalso (element(1, Before) in ['.', '?', 'fun'] orelse element(1, Before) === atom andalso element(3, Before) in [is, as]),
+    IsAfter orelse case {T, skip(T)} of
+        {[{'.', _}, K | _], _} when element(1, K) === atom -> false;
+        {[{'.', _}, K | _], _} -> not erl_scan:reserved_word(element(1, K));
+        {[{group, {'(', _}, _, _} | _], _} -> true;
+        {[{':', _}, {K, _, _} | _], _} when K === atom; K === var -> true;
+        {[{'/', _}, {integer, _, _} | _], _} -> true;
+        {_, [{K, _} | _]} when K === '=>'; K === ':=' -> true;
+        %% Alone, it is the atom.
+        _ -> C === principal
+    end.
+
+-spec in_fields([element()], contexts() | places()) -> [element()].
+in_fields(Inside, Cs) ->
+    case {lists:keymember('||', 1, Inside), query(Inside)} of
+        {true, _} -> in_comprehension(Inside, Cs);
+        {_, true} -> in_query(Inside, Cs);
+        _ -> with_commas(Inside, fun(F) ->
+            case lists:splitwith(E -> element(1, E) not in ['=>', ':=', '='], F) of
+                {Key, [Sign | V]} -> in_key(Key, Cs) ++ [Sign | in_statement(V, Cs)];
+                {Key, []} -> in_key(Key, Cs)
+            end
+        end)
+    end.
+
+%% config and config.server are the names of keys.
+-spec in_key([element()], contexts() | places()) -> [element()].
+in_key(Es, Cs) -> case skip(Es) of [{atom, _, _} | _] -> Es; _ -> in_expression(Es, Cs) end.
+
+-spec in_comprehension([element()], contexts() | places()) -> [element()].
+in_comprehension(Inside, Cs) ->
+    {Made, [Bars | Parts]} = lists:splitwith(E -> element(1, E) !== '||', Inside),
+    with_commas(Made, E -> in_argument(E, Cs)) ++ [Bars | with_commas(Parts, E -> in_generator(E, Cs))].
+
+-spec in_generator([element()], contexts() | places()) -> [element()].
+in_generator(Es, Cs) ->
+    case lists:splitwith(E -> element(1, E) not in ['<-', '<=', '<:-', '<:='], Es) of
+        {Pattern, [Arrow | T]} ->
+            {List, More} = lists:splitwith(E -> element(1, E) !== '&&', T),
+            in_pattern(Pattern, Cs) ++ [Arrow | in_expression(List, Cs)] ++ (case More of [] -> []; [And | T1] -> [And | in_generator(T1, Cs)] end);
+        {_, []} -> in_statement(Es, Cs)
+    end.
+
+%% from Pattern in List
+-spec in_query([element()], contexts() | places()) -> [element()].
+in_query(Es, Cs) ->
+    case lists:splitwith(E -> not (element(1, E) === atom andalso element(3, E) === from), Es) of
+        {Before, [From | T]} ->
+            {Pattern, Rest} = lists:splitwith(E -> not (element(1, E) === atom andalso element(3, E) === in), T),
+            with_commas(Before, E -> in_statement(E, Cs)) ++ [From | in_pattern(Pattern, Cs)] ++ in_query(Rest, Cs);
+        {_, []} -> with_commas(Es, E -> in_statement(E, Cs))
+    end.
+
+%% config.server.prot: the type says all the keys that there are.
+-spec known_path([element()], shape(), Path :: erlang:string()) -> ok.
+known_path([{'.', _}, {_, _, K} = E | T], Shape, Path) when is_atom(K) ->
+    Fields = case is_group_first(T) ? none : real(Shape) of
+        {map, Ps} -> lists:all(({_, S, _}) -> element(1, S) === value, Ps) ? [{F, V} || {_, {value, F}, V} <- Ps] : none;
+        {record, _, _, _} = R -> fields_of(R);
+        _ -> none
+    end,
+    case Fields === none orelse lists:keyfind(K, 1, Fields) of
+        true -> ok;
+        {_, Next} -> known_path(T, Next, str([Path, ".", atom_to_list(K)]));
+        false -> fail(place(E), "the context ~ts has no ~ts: it has ~ts", [Path, atom(K), lists:join(", ", [atom(F) || {F, _} <- Fields, is_atom(F)])])
+    end;
+known_path(_, _, _) -> ok.
 
 %% -------------------------------------------------------------------
 %% The routes of kylix_flash, beside the function that answers them:
@@ -1300,8 +1751,9 @@ used_protos(G, File) -> lists:append([module_protos(M, filename:dirname(File), p
 -spec module_protos(atom() | ks_val(), file:filename(), place()) -> [{atom(), [{atom(), none | erlang:string(), layout()}]}].
 module_protos(M, Dir, At) ->
     is_atom(M) orelse fail(At, "-use_proto takes names of modules: ~tp", [M]),
-    Found = case file:read_file(filename:join(Dir, str([atom_to_list(M), ".ks"]))) of
-        {ok, B} ->
+    Found = case only_ks(files_of(M, Dir)) of
+        [File | _] ->
+            {ok, B} = file:read_file(File),
             Forms = case scan(grammar(unicode:characters_to_list(B))) of {ok, Tokens} -> [tree(F) || F <- forms(Tokens, [])]; _ -> [] end,
             Own = Forms.flatmap(fun own_types/1),
             [declared(G, Own) || F <- Forms, {proto, _, G, _} <- [attribute(F)]];
@@ -1821,19 +2273,32 @@ source(File) ->
         _ -> []
     end.
 
-%% A module of the program: M.ks beside this file, or the .beam that is there.
+%% The source of a module: beside this file or, in the standard layout, in another folder of the application.
+-spec files_of(module() | self, file:filename()) -> [file:filename()].
+files_of(M, Dir) ->
+    case [F || E <- [".ks", ".erl"], F <- [filename:join(Dir, str([atom_to_list(M), E]))], filelib:is_regular(F)] of
+        [] ->
+            Name = str([atom_to_list(M), ".ks"]),
+            [F || F <- memory({application, Dir}, fun() -> application_sources(filename:join(filename:absname(str(Dir)), ~s"x.ks")) end), filename:basename(F) =:= Name];
+        Beside -> Beside
+    end.
+
+-spec only_ks([file:filename()]) -> [file:filename()].
+only_ks(Files) -> [F || F <- Files, lists:suffix(~s".ks", str(F))].
+
+%% A module of the program: its source, or the .beam that is there.
 -spec types_in(module() | self) -> about_types() | none.
 types_in(M) ->
     case get({?MODULE, {types_partial, M}}) of
         undefined -> memory({types, M}, fun() ->
             Dir = memory(dir, fun() -> "." end),
-            case M !== self andalso [F || E <- [".ks", ".erl"], F <- [filename:join(Dir, str([atom_to_list(M), E]))], filelib:is_regular(F)] of
+            case M !== self andalso files_of(M, Dir) of
                 false -> types_of(memory(own, fun() -> [] end), Dir, true, M);
                 [File | _] ->
                     IsKs = lists:suffix([$., $k, $s], str(File)),
                     case not IsKs andalso beam_up_to_date(M, File) of
-                        true -> try types_of_beam(M) catch error:_ -> types_of(source(File), Dir, false, M) end;
-                        false -> types_of(source(File), Dir, IsKs, M)
+                        true -> try types_of_beam(M) catch error:_ -> types_of(source(File), filename:dirname(File), false, M) end;
+                        false -> types_of(source(File), filename:dirname(File), IsKs, M)
                     end;
                 [] -> try types_of_beam(M) catch error:_ -> none end
             end
@@ -2087,6 +2552,7 @@ predicate({Text, Tokens, At}, M, Base, T, VarMap) ->
     get({?MODULE, {making, T}}) === undefined orelse fail(At, "the predicate of ~ts asks for ~ts itself", [show(T), show(T)]),
     put({?MODULE, {making, T}}, true),
     skip(Tokens) !== [] orelse fail(At, "there is nothing after where", []),
+    [1 || {var, _, _} <- plain(Tokens)] !== [] orelse fail(At, "the predicate of ~ts does not look at the value, that is a variable: where Value > 0", [show(T)]),
     {E, Total} = total(owned(written(Tokens, Base, At, VarMap), M, source, T, At), true, Base, At),
     erase({?MODULE, {making, T}}),
     {E, Total, Text}.
@@ -2116,7 +2582,7 @@ is_exported(M, F, Arity, made) ->
         _ -> false
     end;
 is_exported(M, F, Arity, source) ->
-    case exports(source(filename:join(memory(dir, fun() -> "." end), str([atom_to_list(M), ".ks"])))) of
+    case exports(source(hd(files_of(M, memory(dir, fun() -> "." end))))) of
         all -> true;
         L -> {F, Arity} in L
     end.
@@ -2355,12 +2821,11 @@ check_pure_predicate_call(M, F, Arity, At) when M !== self ->
         false ->
             is_impure_module(M) andalso fail(At, "function ~ts:~ts/~w is not allowed in where predicate: side effects are forbidden", [atom(M), atom(F), Arity]),
             Dir = memory(dir, fun() -> "." end),
-            File = filename:join(Dir, str([atom_to_list(M), ".ks"])),
-            case filelib:is_regular(File) of
-                true ->
+            case only_ks(files_of(M, Dir)) of
+                [File | _] ->
                     ModForms = source(File),
                     check_user_fun_pure(ModForms, M, F, Arity, At, []);
-                false ->
+                [] ->
                     fail(At, "function ~ts:~ts/~w cannot be verified as pure for a where predicate", [atom(M), atom(F), Arity])
             end
     end;
@@ -4192,7 +4657,7 @@ may_refine(M) ->
         case code:which(M) of
             Path when is_list(Path), Path !== [] ->
                 not lists:prefix(code:lib_dir(), Path) orelse string:find(Path, "/kylix-") !== nomatch;
-            _ -> filelib:is_regular(filename:join(memory(dir, fun() -> "." end), str([atom_to_list(M), ".ks"])))
+            _ -> only_ks(files_of(M, memory(dir, fun() -> "." end))) !== []
         end
     end).
 
@@ -4283,8 +4748,10 @@ asked(Forms, M) ->
 -spec asked_of(module()) -> asked().
 asked_of(M) ->
     memory({asked, M}, fun() ->
-        File = filename:join(memory(dir, fun() -> "." end), str([atom_to_list(M), ".ks"])),
-        filelib:is_regular(File) ? asked(source(File), M) : #{}
+        case only_ks(files_of(M, memory(dir, fun() -> "." end))) of
+            [File | _] -> asked(source(File), M);
+            [] -> #{}
+        end
     end).
 
 -spec json_clauses([element()], {[boolean()], boolean()}, asked()) -> [element()].
@@ -5138,7 +5605,7 @@ joined(Specs, Defaults) -> maps:merge_with((_, Ps, Ds) -> [{N === '_' ? N1 : N, 
 names_in(M) ->
     memory({names, M}, fun() ->
         Dir = memory(dir, fun() -> "." end),
-        case [F || E <- [".ks", ".erl"], F <- [filename:join(Dir, str([atom_to_list(M), E]))], filelib:is_regular(F)] of
+        case files_of(M, Dir) of
             [File | _] -> Forms = source(File), Names = names_of(Forms), {Names, with_named(Names, exports(Forms))};
             [] -> try names_of_beam(M) catch error:_ -> none end
         end
@@ -8858,7 +9325,7 @@ type_helpers(Form, File) ->
 -spec type_helper(module() | ks_val(), file:filename(), place()) -> helper().
 type_helper(M, Dir, At) ->
     is_atom(M) orelse fail(At, "-use_helper takes names of modules: ~tp", [M]),
-    Sources = [F || E <- [".ks", ".erl"], F <- [filename:join(Dir, str([atom_to_list(M), E]))], filelib:is_regular(F)],
+    Sources = files_of(M, Dir),
     {Types, Exports} = case Sources of
         [Source | _] ->
             {ok, B} = file:read_file(Source),
@@ -9795,7 +10262,7 @@ is_format(_) -> false.
 parse(Text, At, S) ->
     case scan(Text) of
         {ok, Tokens} ->
-            Tree = tree(Tokens),
+            Tree = in_expression(tree(Tokens), memory(contexts, fun() -> #{} end)),
             %% With a { still open the text goes on, after this }}.
             Open = [1 || {O, _} <- Tree, O in ['(', '[', '{', '<<', 'begin', 'case', 'if', 'receive', 'try', 'fun']] !== [],
             {Code, S1} = try walk(Open ? Tree : level(Tree, false, code), S) catch throw:{?MODULE, _, Family, Reason} -> throw({?MODULE, At, Family, Reason}) end,
@@ -10252,14 +10719,15 @@ facts_string(Text, File, _Options) ->
                 Protected = Policies !== [] orelse [1 || {auth, _, _, _} <- [attribute(F) || F <- Trees]] !== [] orelse [1 || #{policy := _} <- Routes] !== [],
                 Behaviours = [B || {K, _, {group, _, Inner, _}, _} <- [attribute(F) || F <- Trees], K === behaviour orelse K === behavior, [{atom, _, B}] <- [skip(Inner)]],
                 Functions = collect_function_facts(Trees, Exports, SpecTexts),
-                Errors = Errors0 ++ SqlErrors ++ [error_fact(F.line, F.column, "KYLIX-SPEC-MISSING", str(io_lib:format("function ~ts/~w missing -spec", [atom(F.name), F.arity])))
+                {Contexts, ContextErrors} = context_facts(Trees),
+                Errors = Errors0 ++ SqlErrors ++ ContextErrors ++ [error_fact(F.line, F.column, "KYLIX-SPEC-MISSING", str(io_lib:format("function ~ts/~w missing -spec", [atom(F.name), F.arity])))
                     || Lang === ks, F <- Functions, F.spec_status === missing],
                 Completeness = case Errors of [] -> complete; _ -> partial end,
                 {ok, #{module => ModName, file => FileStr, language => Lang,
                     exports => Exports, export_types => ExportTypes,
                     includes => Includes, attributes => Attrs,
                     routes => Routes, types => Types, functions => Functions,
-                    sqls => SqlFacts, policies => Policies, protected => Protected, behaviours => Behaviours,
+                    sqls => SqlFacts, policies => Policies, protected => Protected, behaviours => Behaviours, contexts => Contexts,
                     errors => Errors, completeness => Completeness}};
             {error, {{L, C}, M, Why}} ->
                 {ok, #{module => none, file => FileStr, language => Lang,
@@ -10361,6 +10829,15 @@ collect_header_facts(Trees) ->
      lists:reverse(Routes), Types, Specs, lists:reverse(Errors)}.
 
 %% The -policy of a form. One that is wrong is an error of the compiler, and is not here.
+-spec context_facts([[element()]]) -> {[context_fact()], [error_fact()]}.
+context_facts(Forms) ->
+    try
+        Hooks = [N || F <- Forms, [{atom, _, N}, {'.', _}, {atom, _, loaded}, {group, _, _, _} | _] <- [skip(F)]],
+        {[maps:merge(#{name => N, type => C.type, resource => C.file, hook => N in Hooks}, fact_pos(C.at))
+            || N := C <- maps:iterator(own_contexts(Forms), ordered)], []}
+    catch throw:{?MODULE, {L, C}, Code, Why} -> {[], [error_fact(L, C, Code, str(Why))]}
+    end.
+
 -spec policy_facts([element()]) -> [policy_fact()].
 policy_facts(Form) ->
     maybe

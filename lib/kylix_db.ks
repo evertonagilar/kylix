@@ -8,8 +8,10 @@
 -module(kylix_db).
 -behaviour(kylix_query_provider).
 -behaviour(kylix_stream).
+-type_helper(datasource).
 
 -export([
+    from_map/1,
     connect/1, close_conn/1, redact_conn/1,
     valid_db_url/1, datasource/1, sqlite_path/1,
     table/2, table/3,
@@ -333,6 +335,10 @@ datasource(Config) when is_map(Config) ->
         {error, _} = Err -> Err
     end;
 datasource(_) -> {error, {invalid_datasource, datasource}}.
+
+%% The conversion of a map to the type datasource(), as in a -configfile.
+-spec from_map(db_config()) -> {ok, datasource()} | {error, db_error()}.
+from_map(Config) -> datasource(Config).
 
 %% YAML reads a password as 1234 as a number.
 -spec config_text(string() | integer() | undefined) -> string() | undefined.

@@ -8,6 +8,7 @@ run() ->
         {"kylix_new_validations", fun test_kylix_new_validations/0},
         {"cli_new_build_and_run_isolated_from_tests", fun test_cli_new_build_and_run/0},
         {"config_executable_three_modes", fun test_config_executable_three_modes/0},
+        {"configfile_executable", fun test_configfile_executable/0},
         {"web_new_build_and_conventions", fun test_web_new_build_and_conventions/0},
         {"layout_conflict_and_static_collision", fun test_layout_conflict_and_static_collision/0}
     ],
@@ -161,6 +162,39 @@ test_config_executable_three_modes() ->
     %% Fail-fast: invalid port exits non-zero
     {Code4, _} = run_cmd(Exe, [], EmptyDir, [{~s"CFGDEMO_PORT", ~s"99999"}]),
     true = (Code4 =/= 0),
+    ok.
+
+%% 3b. -configfile (#252): two resources inside the executable, another module reads them, and what is missing or wrong stops it
+-spec test_configfile_executable() -> ok.
+test_configfile_executable() ->
+    Dir = tmp_dir("ctx"),
+    EmptyDir = tmp_dir("ctx_empty"),
+    defer file:del_dir_r(Dir),
+    defer file:del_dir_r(EmptyDir),
+    Write = fun(Name, Text) -> F = filename:join(Dir, Name), ok = filelib:ensure_dir(F), ok = file:write_file(F, Text) end,
+    Write(~s"src/main/kylix/ctxdemo.ks", "-module(ctxdemo).\n-export([main/1]).\n-type port_num() :: pos_integer() where Value =< 65535.\n"
+        "-type app_config :: #{server := #{host := string, port := port_num(), idle_timeout := kylix_duration:duration()}, password := string}.\n"
+        "-type limits :: #{max := pos_integer}.\n"
+        "-configfile(config, app_config).\n-configfile(limits, limits, \"limits.json\").\n"
+        "-spec main([charlist()]) -> ok.\nmain(Args) -> io:format(\"~ts ~p~n\", [ctx_web:address(), Args]).\n"),
+    Write(~s"src/main/kylix/web/ctx_web.ks", "-module(ctx_web).\n-export([address/0]).\n-spec address() -> string().\n"
+        "address() -> ~f\"{{config.server.host}}:{{config.server.port}} {{config.server.idle_timeout}} {{limits.max}}\".\n"),
+    Write(~s"src/main/resources/application.yaml", "server:\n  host: \"${CTX_HOST:127.0.0.1}\"\n  port: \"${CTX_PORT:8080}\"\n  idle-timeout: 30m\npassword: \"${CTX_PASSWORD:segredo}\"\n"),
+    {Missing, Why} = run_cmd(kylix_bin(), [~s"build"], Dir, []),
+    true = Missing =/= 0 andalso string:find(Why, "there is no limits.json") =/= nomatch,
+    Write(~s"src/main/resources/limits.json", "{\"max\": 5}"),
+    {0, _} = run_cmd(kylix_bin(), [~s"build"], Dir, []),
+    Exe = filename:join([Dir, ~s"build", ~s"ctxdemo"]),
+    {0, M1} = run_cmd(Exe, [~s"a"], EmptyDir, []),
+    "127.0.0.1:8080 1800 5 [\"a\"]" = string:trim(M1),
+    ok = file:write_file(filename:join(EmptyDir, ~s"local.yaml"), "CTX_PORT: \"9090\"\n"),
+    {0, M2} = run_cmd(Exe, [~s"--envfile=local.yaml", ~s"b"], EmptyDir, []),
+    "127.0.0.1:9090 1800 5 [\"b\"]" = string:trim(M2),
+    {Code, M3} = run_cmd(Exe, [], EmptyDir, [{~s"CTX_PORT", ~s"99999"}]),
+    true = Code =/= 0 andalso string:find(M3, "server.port") =/= nomatch,
+    true = string:prefix(M3, "ctxdemo: application.yaml: server.port: ") =/= nomatch,
+    nomatch = string:find(M3, "99999"),
+    nomatch = string:find(M3, "segredo"),
     ok.
 
 %% 4. kylix new mysite --template=web -> builds with auto Flash/Jinja/Config conventions

@@ -21,6 +21,7 @@
     {"valid/spec_map_text_keys.ks", "SEM-MAP-001", {run, {y, 3, 0, x, x, x, #{<<"a">> => #{first => z}}, <<"web">>}}},
     {"valid/spec_query_advanced.ks", "SEM-QUERY-001", {run, {[2, 4], true}}},
     {"valid/spec_concurrency.ks", "SEM-PROC-001", {run, 42}},
+    {"valid/spec_context.ks", "SEM-CONTEXT-001", {run, {not_started, config, #{config => atom}}}},
     {"invalid/spec_refined_text.ks", "SEM-REFINE-001", {mid_error, 9}},
     {"invalid/spec_empty_enum.ks", "SEM-ENUM-001", {error, 2, "needs at least one member"}},
     {"invalid/spec_duplicate_enum.ks", "SEM-ENUM-001", {error, 2, "duplicate enum member"}},
@@ -55,5 +56,12 @@
     {"invalid/spec_sql_removed_fun_ref.ks", "SEM-SQL-002", {error, 4, "kylix_db:query_sql/3 was removed"}},
     {"invalid/spec_sql_removed_apply.ks", "SEM-SQL-002", {error, 4, "kylix_db:exec_sql/3 was removed"}},
     {"invalid/spec_sql_removed_import.ks", "SEM-SQL-002", {mid_error, 5}},
+    {"invalid/spec_context_unknown_path.ks", "SEM-CONTEXT-001", {error, 6, "the context config.server has no prt"}},
+    {"invalid/spec_context_pattern.ks", "SEM-CONTEXT-001", {error, 6, "config is the name of a context"}},
+    {"invalid/spec_context_guard.ks", "SEM-CONTEXT-001", {error, 6, "cannot be read in a guard"}},
+    {"invalid/spec_context_twice.ks", "SEM-CONTEXT-001", {error, 4, "is there twice"}},
+    {"invalid/spec_context_open_type.ks", "SEM-CONTEXT-001", {error, 4, "server of app_config takes any key"}},
+    {"invalid/spec_context_outside.ks", "SEM-CONTEXT-001", {error, 4, "a file of the folder of resources"}},
+    {"invalid/spec_context_no_start.ks", "SEM-CONTEXT-001", {error, 1, "for the module with main/1"}},
     {"legacy/spec_otp.erl", "SEM-OTP-001", {legacy, true}}
 ].

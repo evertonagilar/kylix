@@ -5408,18 +5408,27 @@ pub struct RareFields {
     pub suspended: usize,
     /// process_flag/2 settings that differ from the defaults.
     pub flags: BTreeMap<AtomId, Term>,
+    /// Who asks, while a request that was authenticated is answered. A new process does not have it.
+    pub principal: Option<Term>,
 }
 
 struct Unset(RareFields);
 // SAFETY: it is empty and never changes.
 unsafe impl Sync for Unset {}
-static UNSET: Unset = Unset(RareFields { monitors: BTreeMap::new(), monitored_by: BTreeMap::new(), aliases: Vec::new(), suspended: 0, flags: BTreeMap::new() });
+static UNSET: Unset = Unset(RareFields { monitors: BTreeMap::new(), monitored_by: BTreeMap::new(), aliases: Vec::new(), suspended: 0, flags: BTreeMap::new(), principal: None });
 
 impl Rare {
     /// Give the memory back if nothing is left.
     fn trim(&mut self) {
         let Some(r) = &self.0 else { return };
-        if r.monitors.is_empty() && r.monitored_by.is_empty() && r.aliases.is_empty() && r.suspended == 0 && r.flags.is_empty() { self.0 = None; }
+        if r.monitors.is_empty() && r.monitored_by.is_empty() && r.aliases.is_empty() && r.suspended == 0 && r.flags.is_empty() && r.principal.is_none() { self.0 = None; }
+    }
+}
+
+impl Rare {
+    pub fn clear_principal(&mut self) {
+        if let Some(r) = &mut self.0 { r.principal = None; }
+        self.trim();
     }
 }
 
@@ -5431,7 +5440,7 @@ impl std::ops::Deref for Rare {
 
 impl std::ops::DerefMut for Rare {
     fn deref_mut(&mut self) -> &mut RareFields {
-        self.0.get_or_insert_with(|| Box::new(RareFields { monitors: BTreeMap::new(), monitored_by: BTreeMap::new(), aliases: Vec::new(), suspended: 0, flags: BTreeMap::new() }))
+        self.0.get_or_insert_with(|| Box::new(RareFields { monitors: BTreeMap::new(), monitored_by: BTreeMap::new(), aliases: Vec::new(), suspended: 0, flags: BTreeMap::new(), principal: None }))
     }
 }
 
@@ -5608,6 +5617,8 @@ pub struct Vm {
     pub app_env: HashMap<(AtomId, AtomId), Term>,
     pub started_apps: Vec<AtomId>,
     pub persistent_terms: BTreeMap<OrdTerm, Term>,
+    /// The configuration of each application: application, name and value. They are few, and looked for one by one.
+    pub contexts: Vec<(AtomId, AtomId, Term)>,
     pub system_monitor: Option<Term>,
     pub last_now: u128,
     pub files: file_nif::Files,
@@ -5702,6 +5713,7 @@ impl Vm {
             app_env: HashMap::new(),
             started_apps: Vec::new(),
             persistent_terms: BTreeMap::new(),
+            contexts: vec![],
             system_monitor: None,
             last_now: 0,
             files: Default::default(),
@@ -6254,6 +6266,9 @@ impl Vm {
         let (native, module, function) = (kylix_bif::is_native(self, m, f, arity), self.atoms.get(m), self.atoms.get(f));
         (native, if native { kylix_bif::direct(module, function, arity) } else if self.replaced(m, f, arity) { None } else { kylix_bif::quick(module, function, arity) })
     }
+
+    #[inline]
+    pub fn context(&self, app: AtomId, name: AtomId) -> Option<&Term> { self.contexts.iter().find(|c| c.0 == app && c.1 == name).map(|c| &c.2) }
 
     /// Whether a helper replaces M:F/A.
     pub fn replaced(&self, m: AtomId, f: AtomId, arity: usize) -> bool {

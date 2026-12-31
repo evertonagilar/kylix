@@ -237,7 +237,7 @@ application(App, Environ, StartResponse) ->
         _ ->
             case enforce_security(App, Function, Req1) of
                 {allow, Req2} ->
-                    {R2, A2} = before(App.before ++ event(App, Function, before), App, Req2, Run),
+                    {R2, A2} = in_name_of(Req2, () -> before(App.before ++ event(App, Function, before), App, Req2, Run)),
                     {R2, A2, false};
                 {deny, DStatus, DHeaders, DBody} ->
                     {Req1, {DStatus, DHeaders, [DBody]}, true}
@@ -245,7 +245,7 @@ application(App, Environ, StartResponse) ->
     end,
     {Status, Headers0, Body0} = case Denied of
         true -> Answer;
-        false -> (event(App, Function, 'after') ++ App.'after').fold(Answer, (F, Complete) -> changed(F, Complete, App, Req))
+        false -> in_name_of(Req, () -> (event(App, Function, 'after') ++ App.'after').fold(Answer, (F, Complete) -> changed(F, Complete, App, Req)))
     end,
     {Headers, Body} = of_somebody(Req, Headers0, Body0),
     StartResponse(status(Status), Headers, undefined),
@@ -260,10 +260,10 @@ application(App, Environ, StartResponse) ->
 %% What was made for who came in is not kept by the browser for the next one, unless the application says otherwise; and a stream
 %% ends with the session of who receives it.
 -spec of_somebody(request(), headers(), wsgi_body()) -> {headers(), wsgi_body()}.
-of_somebody(#{still_in := StillIn, by_cookie := ByCookie}, Headers, Body) ->
+of_somebody(#{still_in := StillIn, by_cookie := ByCookie} = Req, Headers, Body) ->
     IsSaid = Headers.any(fun({N, _}) -> string:lowercase(N) === "cache-control" end),
     {ByCookie andalso not IsSaid ? Headers ++ [{"Cache-Control", "no-store"}] : Headers,
-     case Body of {Next, Close} -> {while_in(StillIn, Next, erlang:monotonic_time(millisecond)), Close}; _ -> Body end};
+     case Body of {Next, Close} -> {while_in(StillIn, in_name_of_next(Req, Next), erlang:monotonic_time(millisecond)), Close}; _ -> Body end};
 of_somebody(_, Headers, Body) -> {Headers, Body}.
 
 %% It is looked at after the wait for the next part, and before it goes.
@@ -278,6 +278,20 @@ while_in(StillIn, Next, Looked) -> fun() ->
                 true -> StillIn() ? {Data, while_in(StillIn, More, Now)} : done
             end
     end
+end.
+
+%% principal.subject.id, in what the application runs for a request that a -policy let in (#251). It ends with the call, however it
+%% ends, and the processes that the call starts do not have it.
+-spec in_name_of(request(), () -> T) -> T.
+in_name_of(#{principal := Principal}, F) ->
+    kylix_security:is_verified_principal(Principal) orelse error({security_violation, unverified_principal}),
+    ok = kylix_context:bind(Principal),
+    try F() after ok = kylix_context:unbind() end;
+in_name_of(_, F) -> F().
+
+-spec in_name_of_next(request(), next()) -> next().
+in_name_of_next(Req, Next) -> fun() ->
+    case in_name_of(Req, Next) of {Data, More} -> {Data, in_name_of_next(Req, More)}; done -> done end
 end.
 
 -spec enforce_security(app(), own() | none, request()) -> {allow, request()} | {deny, status(), headers(), binary()}.
@@ -1541,7 +1555,7 @@ end.
 handled(F, #{timer := Timer} = S0) ->
     Timer === none orelse erlang:cancel_timer(Timer),
     S = S0#{timer := none},
-    {Commands, S1} = result(F, S),
+    {Commands, S1} = result(() -> in_name_of(S.req, F), S),
     {listening() ++ Commands, S1}.
 
 -spec result(() -> term, socket()) -> {list(), socket()}.

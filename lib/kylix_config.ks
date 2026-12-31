@@ -1,9 +1,11 @@
 %% Kylix Config: externalized application configuration via application.yaml,
 %% process environment variables, optional YAML envfile, and ${...} placeholders (RFC #182).
 %%
-%% Idiomatic usage with Typed Properties (#185):
-%%   Config = kylix_config:load(knote) as application_config(),
-%%   Port = Config.server.port.
+%% The way to use it is -configfile (#252), in the module with main/1: the file is read, converted to the type and published
+%% before main/1 begins, and any module of the application reads it by its name.
+%%   -configfile(config, app_config).
+%%   Port = config.server.port.
+%% load/1,2 are for who needs the map as it is in the file, with texts as keys.
 %%
 %% Precedence:
 %%   1. Process environment variable (empty string "" counts as present)
@@ -24,10 +26,21 @@
     load_with_origins/1, load_with_origins/2,
     from_yaml/1, from_yaml/2,
     from_yaml_with_origins/1, from_yaml_with_origins/2,
-    redact/2
+    redact/2,
+    start/3, restart/2, remove/1, format_error/1
 ]).
 
--export_type([origin/0, options/0]).
+-export_type([origin/0, options/0, resource/0, keys/0]).
+
+%% What the compiler makes of each -configfile. keys: the ones of the file that have another name in the type, as idle-timeout.
+-type keys :: none | {'list', keys} | #{string() => {string, keys}}.
+-type resource :: #{
+    name := atom,
+    file := charlist,
+    keys := keys,
+    convert := fun((dynamic()) -> dynamic()),
+    loaded := none | fun((dynamic()) -> ok)
+}.
 
 -type origin ::
     'literal'
@@ -113,38 +126,204 @@ from_yaml_with_origins(YamlText) ->
 from_yaml_with_origins(YamlText, Opts) when is_map(Opts) ->
     MaxBytes = maps:get(max_bytes, Opts, ?DEFAULT_MAX_BYTES),
     MaxDepth = maps:get(max_depth, Opts, ?DEFAULT_MAX_DEPTH),
-    MaxExp = maps:get(max_expansions, Opts, ?DEFAULT_MAX_EXPANSIONS),
-    MaxValBytes = maps:get(max_value_bytes, Opts, ?DEFAULT_MAX_VALUE_BYTES),
     EnvOpts = maps:with([env, envfile, args, max_bytes, max_vars, path], Opts),
     case kylix_env:snapshot(EnvOpts) of
         {error, _} = Err -> Err;
         {ok, EnvSnap} ->
             case kylix_yaml:decode(YamlText, #{max_bytes => MaxBytes, max_depth => MaxDepth}) of
-                {ok, null} ->
-                    {ok, #{}, #{}};
-                {ok, Doc} when is_map(Doc) ->
-                    Ctx0 = #{
-                        root => Doc,
-                        env => EnvSnap,
-                        max_depth => MaxDepth,
-                        max_expansions => MaxExp,
-                        max_value_bytes => MaxValBytes,
-                        expansions => 0,
-                        cache => #{},
-                        origins => #{}
-                    },
-                    try
-                        {Resolved, Ctx1} = resolve_map(Doc, [], [], Ctx0),
-                        {ok, Resolved, maps:get(origins, Ctx1)}
-                    catch
-                        throw:{config_err, Reason} -> {error, Reason}
-                    end;
-                {ok, _Other} ->
-                    {error, {config_yaml, expected_root_mapping}};
-                {error, Reason} ->
-                    {error, {config_yaml, Reason}}
+                {ok, Doc} -> resolve_document(Doc, EnvSnap, Opts);
+                {error, Reason} -> {error, {config_yaml, Reason}}
             end
     end.
+
+%% The placeholders of a document that was read.
+-spec resolve_document(config_val(), kylix_env:snapshot(), options()) -> {ok, map(), #{[binary()] => origin()}} | {error, config_error()}.
+resolve_document(null, _, _) -> {ok, #{}, #{}};
+resolve_document(Doc, EnvSnap, Opts) when is_map(Doc) ->
+    Ctx0 = #{
+        root => Doc,
+        env => EnvSnap,
+        max_depth => maps:get(max_depth, Opts, ?DEFAULT_MAX_DEPTH),
+        max_expansions => maps:get(max_expansions, Opts, ?DEFAULT_MAX_EXPANSIONS),
+        max_value_bytes => maps:get(max_value_bytes, Opts, ?DEFAULT_MAX_VALUE_BYTES),
+        expansions => 0,
+        cache => #{},
+        origins => #{}
+    },
+    try
+        {Resolved, Ctx1} = resolve_map(Doc, [], [], Ctx0),
+        {ok, Resolved, maps:get(origins, Ctx1)}
+    catch
+        throw:{config_err, Reason} -> {error, Reason}
+    end;
+resolve_document(_, _, _) -> {error, {config_yaml, expected_root_mapping}}.
+
+%% --- The contexts of an application (#251, #252) ---
+
+%% Reads all of the files, then runs the hooks, in the order of the -configfile, and then publishes all of the values, once. If
+%% anything fails nothing is published, and the application does not start. The answer is Args without --envfile, that is of here.
+%% Called by the main/1 that the compiler makes. A program that calls its own main/1 again stays as it is.
+-spec start(module(), [resource()], [string() | charlist()]) -> [string() | charlist()].
+start(App, Resources, Args) ->
+    kylix_context:is_installed(App) orelse publish(App, Resources, Args),
+    without_envfile(Args).
+
+%% For the start/2 of an application of OTP, that may stop and start again: the files are read each time.
+-spec restart(module(), [resource()]) -> ok.
+restart(App, Resources) ->
+    remove(App),
+    publish(App, Resources, []).
+
+%% What was published goes away: for the end of an application, and for tests.
+-spec remove(module()) -> ok.
+remove(App) ->
+    ok = kylix_context:remove(App),
+    ok.
+
+-spec publish(module(), [resource()], [string() | charlist()]) -> ok.
+publish(App, Resources, Args) ->
+    Env = case kylix_env:snapshot(#{args => Args}) of
+        {ok, Snapshot} -> Snapshot;
+        {error, Why} -> failed("--envfile", Why)
+    end,
+    Values = [{R, read_resource(App, R, Env)} || R <- Resources],
+    [loaded(R, Value) || {R, Value} <- Values],
+    ok = kylix_context:install(App, [{R.name, Value} || {R, Value} <- Values]),
+    ok.
+
+-spec read_resource(module(), resource(), kylix_env:snapshot()) -> dynamic().
+read_resource(App, #{file := File, keys := Keys, convert := Convert}, Env) ->
+    Name = unicode:characters_to_binary(File),
+    maybe
+        {ok, Text} ?= read_beside(App, File),
+        {ok, Doc} ?= decode_resource(filename:extension(File), Text),
+        {ok, Resolved, _} ?= resolve_document(Doc, Env, #{}),
+        {ok, Renamed} ?= renamed(Resolved, Keys, []),
+        try Convert(Renamed)
+        catch error:{badtype, #{path := Path} = Info} -> failed(Name, {invalid, Path, maps:remove(value, maps:remove(path, Info))})
+        end
+    else
+        {error, Reason} -> failed(Name, Reason)
+    end.
+
+%% The file is in priv, beside the folder of the modules; while the program is not packed, in the src/main/resources of its project.
+-spec read_beside(module(), charlist()) -> {ok, binary()} | {error, config_error()}.
+read_beside(App, File) ->
+    case code:which(App) of
+        Beam when is_list(Beam), Beam =/= [] ->
+            Ebin = filename:dirname(filename:absname(Beam)),
+            Places = [filename:join([filename:dirname(Ebin), "priv", File]) | in_sources(Ebin, File, 5)],
+            case [P || P <- Places, filelib:is_regular(P)] of
+                [Found | _] -> read_yaml_file(Found);
+                [] -> {error, {config_not_found, App, unicode:characters_to_binary(File)}}
+            end;
+        _ -> {error, {config_not_found, App, unicode:characters_to_binary(File)}}
+    end.
+
+-spec in_sources(charlist(), charlist(), non_neg_integer()) -> [charlist()].
+in_sources(_, _, 0) -> [];
+in_sources(Dir, File, Left) ->
+    Up = filename:dirname(Dir),
+    [unicode:characters_to_list(filename:join([Dir, "src", "main", "resources", File])) | (Up =:= Dir ? [] : in_sources(Up, File, Left - 1))].
+
+-spec decode_resource(charlist(), binary()) -> {ok, config_val()} | {error, config_error()}.
+decode_resource(~s".json", Text) when byte_size(Text) > ?DEFAULT_MAX_BYTES -> {error, {config_json, too_large}};
+decode_resource(~s".json", Text) ->
+    Start = fun({Depth, _}) -> Depth < ?DEFAULT_MAX_DEPTH ? {Depth + 1, []} : throw({config_err, max_depth_exceeded}) end,
+    Push = fun(Key, Value, {Depth, Pairs}) ->
+        lists:keymember(Key, 1, Pairs) andalso throw({config_err, {duplicate_key, Key}}),
+        {Depth, [{Key, Value} | Pairs]}
+    end,
+    try json:decode(Text, {0, []}, #{
+        object_start => Start, object_push => Push, object_finish => fun({_, Pairs}, Old) -> {maps:from_list(Pairs), Old} end,
+        array_start => Start, array_push => fun(Value, {Depth, Values}) -> {Depth, [Value | Values]} end, array_finish => fun({_, Values}, Old) -> {lists:reverse(Values), Old} end
+    }) of
+        {Doc, _, Rest} -> string:trim(Rest) =:= "" ? {ok, Doc} : {error, {config_json, more_than_one_value}}
+    catch
+        throw:{config_err, Reason} -> {error, {config_json, Reason}};
+        error:_ -> {error, {config_json, syntax}}
+    end;
+decode_resource(_, Text) ->
+    case kylix_yaml:decode(Text, #{max_bytes => ?DEFAULT_MAX_BYTES, max_depth => ?DEFAULT_MAX_DEPTH}) of
+        {ok, Doc} -> {ok, Doc};
+        {error, Reason} -> {error, {config_yaml, Reason}}
+    end.
+
+%% idle-timeout is idle_timeout in the type, that has the keys as atoms. Both at the same time are one key twice.
+-spec renamed(config_val(), keys(), [binary()]) -> {ok, config_val()} | {error, config_error()}.
+renamed(Value, none, _) -> {ok, Value};
+renamed(Values, {list, Keys}, Path) when is_list(Values) ->
+    renamed_all([{integer_to_binary(I), V, V, Keys} || {I, V} <- lists:enumerate(Values)], Path, [], fun(L) -> [V || {_, V} <- L] end);
+renamed(Map, Keys, Path) when is_map(Map), is_map(Keys) ->
+    Twice = [K || {K, {Name, _}} <- maps:to_list(Keys), K =/= Name, is_map_key(K, Map), is_map_key(Name, Map)],
+    case Twice of
+        [K | _] -> {error, {duplicate_key, lists:join(".", Path ++ [K]).to_binary()}};
+        [] ->
+            renamed_all([case Keys of #{K := {Name, Inside}} -> {K, Name, V, Inside}; _ -> {K, K, V, none} end || {K, V} <- maps:to_list(Map)], Path, [], fun(L) -> maps:from_list(L) end)
+    end;
+renamed(Value, _, _) -> {ok, Value}.
+
+-spec renamed_all([{Key :: binary(), Name :: config_val(), config_val(), keys()}], [binary()], [{config_val(), config_val()}], fun(([{config_val(), config_val()}]) -> config_val())) ->
+    {ok, config_val()} | {error, config_error()}.
+renamed_all([{Key, Name, Value, Keys} | T], Path, Acc, Finish) ->
+    case renamed(Value, Keys, Path ++ [Key]) of
+        {ok, New} -> renamed_all(T, Path, [{Name, New} | Acc], Finish);
+        {error, _} = Error -> Error
+    end;
+renamed_all([], _, Acc, Finish) -> {ok, Finish(lists:reverse(Acc))}.
+
+%% What a hook fails with may have what is in the file, so only its kind is told. A text, as error("use KNOTE_DATABASE_URL"), was
+%% written for who starts the program, and is told as it is.
+-spec loaded(resource(), dynamic()) -> ok.
+loaded(#{loaded := none}, _) -> ok;
+loaded(#{name := Name, file := File, loaded := Loaded}, Value) ->
+    try Loaded(Value) of
+        ok -> ok;
+        _ -> failed(unicode:characters_to_binary(File), {hook, Name, did_not_return_ok})
+    catch
+        error:{config_error, _} = Known -> error(Known);
+        _:Why -> failed(unicode:characters_to_binary(File), {hook, Name, kind_of_error(Why)})
+    end.
+
+-spec kind_of_error(dynamic()) -> atom() | string().
+kind_of_error(Why) when is_atom(Why); is_binary(Why) -> Why;
+kind_of_error(Why) when is_tuple(Why), tuple_size(Why) > 0, is_atom(element(1, Why)) -> element(1, Why);
+kind_of_error(_) -> failed.
+
+-type failure() :: #{resource := string(), reason := config_error(), message := string()}.
+-spec failed(string(), config_error()) -> no_return().
+failed(Resource, Reason) ->
+    error({config_error, #{resource => Resource, reason => Reason, message => format_error(#{resource => Resource, reason => Reason})}}).
+
+%% For who starts the program. It has the path and what was expected there, and never the value.
+-spec format_error(#{resource := string(), reason := config_error(), message => string()}) -> string().
+format_error(#{resource := Resource, reason := Reason}) ->
+    unicode:characters_to_binary([Resource, ": ", said(Reason)]).
+
+-spec said(config_error()) -> iodata().
+said({invalid, Path, #{unknown := true}}) -> [path_text(Path), ": there is no such key"];
+said({invalid, Path, #{reason := {What, Which}}}) when is_atom(What), is_atom(Which) orelse is_binary(Which) -> [path_text(Path), ": ", io_lib:format("~ts, ~ts", [What, Which])];
+said({invalid, Path, #{type := Type}}) -> [path_text(Path), ": expected ", io_lib:format("~ts", [Type])];
+said({missing_env_var, Path, Key}) -> [path_text(Path), ": the environment has no ", Key];
+said({config_not_found, App, File}) -> ["there is no ", io_lib:format("~tp", [File]), " in the resources of ", atom_to_list(App)];
+said({duplicate_key, Key}) -> [Key, ": it is there twice"];
+said({hook, _, Why}) when is_binary(Why) -> Why;
+said({hook, Name, Why}) -> [atom_to_list(Name), ".loaded failed: ", atom_to_list(Why)];
+said(Reason) -> io_lib:format("~0tp", [Reason]).
+
+-spec path_text([binary() | atom() | integer()]) -> iodata().
+path_text([]) -> "the file";
+path_text(Path) -> lists:join(".", [case P of _ when is_atom(P) -> atom_to_binary(P); _ when is_integer(P) -> integer_to_binary(P); _ -> P end || P <- Path]).
+
+%% The other arguments stay as they came.
+-spec without_envfile([string() | charlist()]) -> [string() | charlist()].
+without_envfile([Arg | Rest]) ->
+    case unicode:characters_to_binary(Arg) of
+        "--envfile" -> without_envfile(lists:nthtail(min(1, length(Rest)), Rest));
+        <<"--envfile=", _/binary>> -> without_envfile(Rest);
+        _ -> [Arg | without_envfile(Rest)]
+    end;
+without_envfile([]) -> [].
 
 %% Redact sensitive paths (declared by application schema) for safe logging/inspection.
 -spec redact(map(), [[atom() | binary()]]) -> map().

@@ -35,6 +35,27 @@ Eventos handler.before(Req), etc. geram funções com ponto; catálogo de evento
 
 Evidência: lib/kylix_ks.ks:routes/1, validate_route_attrs/2, reject_inline_routes/1, check_strict_contracts/4; lib/kylix_flash.ks:app/2, enforce_security/3; docs/FLASH.md, docs/SECURITY.md e SINTAX_SUGAR.md; test/kylix_ks_test.erl, test/kylix_security_dsl_test.ks.
 
+## SEM-CONTEXT-001 — contextos e `-configfile` (#251, #252)
+`-configfile(nome, tipo).` e `-configfile(nome, tipo, "arquivo").` declaram um **contexto**: um valor imutável, lido de um arquivo da pasta de recursos antes de o programa começar, que qualquer módulo da aplicação lê pelo nome. Sem o terceiro argumento, o arquivo é `application.yaml`.
+```erlang
+-module(shop).
+-export([main/1]).
+-type app_config :: #{server := #{host := string, port := pos_integer}}.
+-configfile(config, app_config).
+-spec main([charlist()]) -> ok.
+main(_) -> io:format("~ts:~w~n", [config.server.host, config.server.port]).
+```
+- Só um módulo da aplicação declara: o que tem `main/1`, ou `start/2` com `-behaviour(application)`. O nome desse módulo identifica a aplicação. Vários `-configfile` nele são aceitos, com nomes diferentes. `principal` e `session` são nomes do Kylix.
+- O tipo é do próprio módulo, sem argumentos: um mapa ou record com as chaves conhecidas, ou uma lista deles. `map()`, no tipo ou dentro dele, é erro.
+- O arquivo é relativo à pasta de recursos, sem `..`, com a extensão `.yaml`, `.yml` ou `.json`. `idle-timeout` no arquivo é `idle_timeout` no tipo; o resto do nome é exato.
+- **Leitura**: o nome de um contexto em uma expressão é o valor dele, com o tipo declarado: `config.server.port`, `#{server := S} = config`, `from S in config.services`. Um campo que o tipo não tem é erro de compilação.
+- **O átomo continua a existir**: `'config'`, entre aspas, é o átomo, e a chave de um mapa ou de um record, uma chamada `config(...)`, `config:f()` e o nome de um tipo não mudam. Sem aspas em um pattern, ou em uma guarda, o nome é erro. `principal` sozinho é um átomo; só `principal.campo` lê quem pede.
+- **Início**: todos os arquivos são lidos, convertidos e validados; depois rodam os eventos `nome.loaded(Valor)`, na ordem das declarações; depois todos os contextos são publicados, de uma vez. Uma falha em qualquer etapa para o programa e não publica nada. O evento é opcional, responde `ok` e não lê ainda o contexto.
+- Ler um contexto que não foi publicado é o erro `{no_context, {Aplicacao, Nome}}`, e `principal.campo` fora de um pedido autenticado é `{no_context, principal}`.
+- Nada escreve em um contexto. Os módulos de outra aplicação não veem o nome: para eles, é um átomo. Em `.erl` não há contextos.
+
+Evidência: `lib/kylix_ks.ks` (`contexts/2`), `lib/kylix_config.ks` (`start/3`), `lib/kylix_context.ks`, `vm/kylix_bif.rs` (`context_value`), `docs/CONFIG.md`, `test/kylix_context_test.ks` e os casos `spec_context*`.
+
 ## SEM-SQL-001 — declarações SQL nativas (`-sql`) (#236)
 A declaração `-sql nome :: <bloco>.` define SQL declarativo no cabeçalho do módulo com palavras-chave SQL estritamente contextuais (nunca reservadas globalmente):
 - `#{ SELECT ... }` (ou DML com `RETURNING`) gera o tipo de linha derivado `nome/0` (mapa fechado com campos conhecidos; colunas cujo tipo depende do SGBD usam `kylix_db:sql_value()`, sem `any()`/`term()`), a função descritora pura `nome/0` (`kylix_db:sql_query(nome(), Params)`) e o atributo `-kylix_sql(...)`.

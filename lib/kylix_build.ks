@@ -275,6 +275,9 @@ build(O = #{files := Files0, paths := Paths0, apps := Named, include := Include0
             {"program", []}
     end,
     StdPrivFiles = HasStdResources ? standard_priv_files(StdResourcesDir, ProgDir) : [],
+    [filelib:is_regular(filename:join(StdResourcesDir, R)) andalso HasStdResources
+        orelse fail(IsStd ? ~f"{{M}}: there is no {{R}} in src/main/resources, that its -configfile({{N}}) reads"
+            : ~f"{{M}}: -configfile({{N}}) reads {{R}}, of src/main/resources: run kylix build in the folder of the project, without the names of the files") || {M, Beam} <- Own, {kylix_configfile, Rs} <- attributes(Beam), {N, R} <- Rs],
     DbManifest = db_driver_manifest(Reached, Files, ProgDir),
     Content = [{"args", lists:join("\n", Args)}, {"bin/no_dot_erlang.boot", read(filename:join([code:root_dir(), "bin", "no_dot_erlang.boot"]))}] ++ Config
         ++ ProgAppFile

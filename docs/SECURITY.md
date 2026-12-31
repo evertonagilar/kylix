@@ -50,6 +50,24 @@ Módulos web protegidos declaram segurança no cabeçalho usando a gramática no
 - **Validação em compilação (`lib/kylix_ks.ks`):** `-auth`, `-policy` e `-route` precisam estar no cabeçalho antes das funções; `-auth` aceita apenas `default => deny`; `-policy` rejeita nomes reservados (`public`, `deny`), chaves desconhecidas e valores fora do enum fechado `principal_kind` (`user | service | agent | service_account`); em módulos protegidos toda rota exige `policy` explícita e declarada.
 - **Execução fail-closed (`lib/kylix_flash.ks`):** antes de qualquer hook `-before`, `f.before`, upgrade WebSocket ou handler, o Flash remove `principal` forjado, autentica via `authenticator` configurado (com timeout), anexa o `principal` verificado (`Req.principal()`) e avalia a política. Credencial ausente/inválida/expirada retorna `401 Unauthorized` (`WWW-Authenticate: Bearer`), acesso negado retorna `403 Forbidden`, e indisponibilidade ou erro de provider/authorizer retorna `503 Service Unavailable`, sem executar `-before` nem o handler.
 
+## Quem pede: `principal` (`#251`)
+
+Em um pedido autenticado, qualquer função lê quem pede, sem receber o `Req`:
+
+```erlang
+-spec current_user_id() -> string().
+current_user_id() -> principal.subject.id.
+```
+
+O tipo é `kylix_security:principal()`, e um campo que ele não tem não compila. O Flash põe o principal que o provider verificou antes do handler, e o tira depois, também quando o handler falha: o processo que atende o pedido seguinte da mesma conexão começa sem ninguém. Vale também para cada parte de uma resposta em pedaços e para cada evento de um WebSocket.
+
+- Fora de um pedido autenticado, em uma rota `public` inclusive, a leitura é o erro `{no_context, principal}`: falha fechada.
+- Um processo que o handler cria **não** herda o principal. Passe a ele o que ele precisa.
+- Só o Flash escreve. Outra chamada de `kylix_context:bind/1` é o erro `not_allowed`. Isso impede um engano ou um atalho, e não um módulo hostil na mesma VM.
+- `principal` sozinho continua a ser um átomo; só `principal.campo` lê.
+
+Ler o principal não autoriza nada: quem decide é a `-policy`.
+
 ## Provider `oauth2` (`#201`)
 
 ```yaml

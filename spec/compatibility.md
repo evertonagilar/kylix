@@ -18,6 +18,7 @@ Base `4a8a037` (pós #206–#215, #199–#201, #203, #229, #230) + #228. T = tes
 | -route tupla/lista inicial | T | #187/#207/#210, `test-ks`, `test-flash` (24/24), `test-spec` |
 | inline route, -strict_types, ~"...", ~i"..." | R/T | `test-spec` (casos negativos rastreados) |
 | -auth/-policy/-route map e contratos Security | T | #199–#201, #203, #229, #230 (`lib/kylix_ks.ks`, `lib/kylix_flash.ks`, `lib/kylix_security*.ks`, `test-security`, `test-spec`) |
+| `-configfile`, contextos e `principal.campo` | T | #251/#252 (`lib/kylix_ks.ks`, `lib/kylix_config.ks`, `lib/kylix_context.ks`, VM, `test-context`, `test-spec` casos `SEM-CONTEXT-001`) |
 | Kylix SQL (`-sql`), tipos derivados, migrações e admin tipado | T | #236/#239 (`lib/kylix_ks.ks`, `src/kylix_mid.ks`, `lib/kylix_db.ks`, `lib/kylix_db_migration.ks`, `lib/kylix_db_port.ks`, `native/kylix-db-helper`, `test-sql`, `test-db`, `test-sqlite`, `test-spec`) |
 | `kylix_db:query_sql/3`, `kylix_db:exec_sql/3` | R/T | #239 (`lib/kylix_ks.ks`, `src/kylix_mid.ks`, `test-spec` casos negativos `SEM-SQL-002`) |
 | Semantic facts/diag/CLI/MCP | T | #189–193/#211, `test-semantic` (com `[NOT RUN]` explícito sem submódulos) |

@@ -1210,6 +1210,39 @@ Cada template vira um mapa: `#{name, root => fun(T), blocks => #{title => fun(T,
 
 **No Flash**, `-templates` e `-static` são atributos do módulo. Em desenvolvimento, `fresh/1` lê a pasta a cada página e só recompila se o conteúdo mudou. O `kylix build` gera `<módulo>_templates` e grava os arquivos dentro do executável, em `lib/program/static/<módulo>`. A VM os lê de lá como arquivos comuns, então o Flash usa o mesmo código nos dois casos.
 
+### 8.9 Contextos: a configuração e quem pede
+
+`-configfile(config, app_config)` faz `config.server.port` ser um valor que qualquer módulo da aplicação lê ([CONFIG.md](CONFIG.md)). O trabalho é dividido:
+
+| Parte | O que faz |
+|---|---|
+| `kylix_ks` (`contexts/2`) | Acha quem declara, troca o nome por uma chamada e confere o caminho |
+| `kylix_config` (`start/3`) | Lê, converte, roda os eventos e publica |
+| VM (`bif_context`) | Guarda e entrega |
+
+**O compilador.** Um módulo da aplicação é o que está na mesma árvore `src/` de quem declara. O nome vira uma função local gerada, `'config.value'/0`, com o tipo na `-spec`, que chama `kylix_context:value(Aplicacao, Nome)`. A aplicação é o nome do módulo que declara, escrito no código: não há busca por PID nem por módulo durante a execução. Os campos são o acesso de mapa e de record de sempre.
+
+**A representação.** A VM tem uma lista de `(aplicação, nome, valor)`, em `Vm.contexts`. Os termos da VM têm contagem de referências e não mudam: publicar guarda mais uma referência ao valor, e um processo que lê recebe outra. Não há cópia, trava, mensagem nem tabela. Por isso criar um processo não custa nada a mais.
+
+**Dono e fim.** Só `kylix_config` publica, e só uma vez por aplicação; a segunda é o erro `installed`. O valor não é de nenhum processo: ele fica enquanto a aplicação ou alguém que o leu tiver uma referência, e o fim de um processo só devolve a dele. Uma aplicação do OTP que parte de novo troca o valor (`restart/2`): quem leu antes continua com o valor antigo, inteiro, e quem lê depois vê o novo. Não há troca enquanto a aplicação roda, e trocar o código de um módulo não relê o arquivo.
+
+**Quem pede.** O principal é um campo do próprio processo (`RareFields.principal`), que o Flash põe e tira ([SECURITY.md](SECURITY.md)). Ele não está no dicionário do processo, em `process_info/1` nem nos processos criados.
+
+**O que não protege.** Os valores dos contextos podem ir para o disco com as outras páginas, e um despejo da memória os mostra. A proteção de segredos é a issue #226.
+
+No Erlang oficial, que julga os testes, `kylix_context` usa `persistent_term` e o dicionário do processo.
+
+`make bench-context`, em um Ryzen 7 9700X, com a mediana de 21 rodadas de um milhão de leituras:
+
+| Leitura de `config.server.port` | ns |
+|---|---|
+| Contexto | 26,9 |
+| `persistent_term` | 22,2 |
+| `ets:lookup` | 58,0 |
+| Argumento da função | 9,2 |
+
+Dez mil processos que leem a configuração usam menos de 800 bytes cada um. O contexto não ganha do `persistent_term` em tempo: ganha por ter um tipo, por ser publicado inteiro e por não poder ser mudado por outro módulo.
+
 ## 9. Como o projeto se constrói
 
 O compilador é escrito em Erlang e compila a si mesmo. O processo, chamado de *bootstrap*, prova que o resultado é estável:

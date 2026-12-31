@@ -22,6 +22,7 @@ run(Root0) ->
         test_diag(Snap, Root),
         test_check(Tmp),
         test_security_audit(Tmp),
+        test_contexts(Tmp),
         test_provider(Snap),
         test_cli(Proj),
         test_mcp(Proj),
@@ -247,11 +248,31 @@ test_security_audit(Tmp) ->
     [nomatch = binary:match(All, Secret) || Secret <- ["segredo", "abc.def"]],
     ok.
 
+%% A -configfile and who reads it. What the file has does not come out.
+-spec test_contexts(erlang:string()) -> ok.
+test_contexts(Tmp) ->
+    Dir = filename:join(Tmp, ~s"contexts"),
+    Write = fun(Name, Text) -> File = filename:join(Dir, Name), ok = filelib:ensure_dir(File), ok = file:write_file(File, Text) end,
+    Write(~s"src/main/kylix/shop.ks", ["-module(shop).\n-export([main/1]).\n-type app_config :: #{server := #{port := pos_integer}, password := string}.\n-type limits :: #{max := pos_integer}.\n",
+        "-configfile(config, app_config).\n-configfile(limits, limits, \"limits.json\").\n-spec 'config.loaded'(app_config()) -> ok.\nconfig.loaded(_) -> ok.\n-spec main([charlist()]) -> ok.\nmain(_) -> ok.\n"]),
+    Write(~s"src/main/kylix/shop_web.ks", "-module(shop_web).\n-export([port/0]).\n-spec port() -> pos_integer().\nport() -> config.server.port.\n"),
+    Write(~s"src/main/resources/application.yaml", "server:\n  port: 8080\npassword: segredo\n"),
+    {ok, Project} = kylix_semantic_provider:open(Dir, #{check => true}),
+    [] = [from D in Project.diagnostics select {D.code, D.file, D.line, D.message}],
+    [{"shop:config", app_config, "application.yaml", true, 5}, {"shop:limits", limits, "limits.json", false, 6}] =
+        [from C in Project.contexts order by C.name select {C.id, C.type, C.resource, C.hook, C.line}],
+    {ok, Found} = kylix_semantic_provider:search(Project.snapshot, #{"source" => "contexts"}),
+    nomatch = binary:match(iolist_to_binary(json:encode(Found)), "segredo"),
+    Write(~s"src/main/kylix/shop_web.ks", "-module(shop_web).\n-export([port/0]).\n-spec port() -> pos_integer().\nport() -> config.server.prt.\n"),
+    {ok, Wrong} = kylix_semantic_provider:open(Dir, #{check => true}),
+    [{"KYLIX-CONTEXT-INVALID", 4}] = [from D in Wrong.diagnostics select {D.code, D.line}],
+    ok.
+
 %% #191
 -spec test_provider(kylix_semantic:project_snapshot()) -> ok.
 test_provider(Snap) ->
-    %% All 8 sources execute cleanly through the provider contract
-    Sources = [modules, functions, types, references, calls, dependencies, routes, policies, security, sqls, tests, diagnostics],
+    %% All of the sources execute cleanly through the provider contract
+    Sources = [modules, functions, types, references, calls, dependencies, routes, policies, security, contexts, sqls, tests, diagnostics],
     lists:foreach(fun(Kind) ->
         Desc = kylix_semantic_provider:source(Snap, Kind),
         true = kylix_query_provider:is_source(Desc),
