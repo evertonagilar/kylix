@@ -12,6 +12,8 @@ Autenticação, autorização de recurso e administração de identidades são c
 | `kylix_authenticator` | Behaviour de validação de credenciais (`init/1`, `close/1`, `capabilities/1`, `authenticate/3` e callbacks opcionais de login/callback/logout). |
 | `kylix_authorizer` | Behaviour de decisão de autorização (`authorize/1` puro ou `init/1`, `close/1`, `authorize/2` com estado). |
 | `kylix_identity_manager` | Behaviour opcional de administração de usuários e grupos com caller explícito (`get_user/2`, `list_users/2`, `create_user/3`, `disable_user/3`, `list_groups/2`, `set_membership/4`). |
+| `kylix_oauth2` | Provider `oauth2` único (`#201`): validação estrita JWT (`HS256`/`RS256`/`ES256`, rejeição de `alg=none`, checagem de `iss`/`aud`/`exp`/`nbf`), introspecção opaca RFC 7662 e validação de discovery RFC 8414 / OIDC. |
+| `kylix_local_auth` | Authenticator e Identity Manager local (`#203`): senhas com KDF versionado `pbkdf2-sha256` (salt CSPRNG, comparação em tempo constante), sessões opacas server-side com hash SHA-256, rate limiting e controle de acesso administrativo. |
 
 ## Invariantes de segurança
 
