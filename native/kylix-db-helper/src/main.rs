@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures_util::stream::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -24,6 +27,14 @@ struct Request {
     params: Vec<Value>,
     #[serde(default = "default_batch_size")]
     batch_size: usize,
+    #[serde(default)]
+    foreign_keys: Option<bool>,
+    #[serde(default)]
+    busy_timeout: Option<u64>,
+    #[serde(default)]
+    journal_mode: Option<String>,
+    #[serde(default)]
+    synchronous: Option<String>,
 }
 
 fn default_batch_size() -> usize {
@@ -211,7 +222,14 @@ fn row_to_json(row: &SqliteRow) -> Value {
     Value::Object(obj)
 }
 
-async fn open_sqlite(url: &str) -> Result<SqliteConnection, String> {
+struct OpenOpts {
+    foreign_keys: bool,
+    busy_timeout: u64,
+    journal_mode: Option<String>,
+    synchronous: Option<String>,
+}
+
+async fn open_sqlite(url: &str, open_opts: OpenOpts) -> Result<SqliteConnection, String> {
     let normalized = if url.eq_ignore_ascii_case("sqlite::memory:")
         || url.eq_ignore_ascii_case("sqlite://:memory:")
     {
@@ -237,27 +255,129 @@ async fn open_sqlite(url: &str) -> Result<SqliteConnection, String> {
         .await
         .map_err(|e| format!("sqlite connect failed: {e}"))?;
 
-    let _ = conn.execute("PRAGMA foreign_keys = ON").await;
-    let _ = conn.execute("PRAGMA busy_timeout = 5000").await;
+    let fk_sql = if open_opts.foreign_keys {
+        "PRAGMA foreign_keys = ON"
+    } else {
+        "PRAGMA foreign_keys = OFF"
+    };
+    conn.execute(fk_sql)
+        .await
+        .map_err(|e| format!("failed to set foreign_keys: {e}"))?;
+
+    let bt_sql = format!("PRAGMA busy_timeout = {}", open_opts.busy_timeout);
+    conn.execute(bt_sql.as_str())
+        .await
+        .map_err(|e| format!("failed to set busy_timeout: {e}"))?;
+
     if !is_memory {
-        let _ = conn.execute("PRAGMA journal_mode = WAL").await;
+        let mode = match open_opts.journal_mode.as_deref() {
+            Some("wal") | None => "WAL",
+            Some("delete") => "DELETE",
+            Some("truncate") => "TRUNCATE",
+            Some("persist") => "PERSIST",
+            Some("memory") => "MEMORY",
+            Some("off") => "OFF",
+            Some(other) => return Err(format!("invalid journal_mode: {other}")),
+        };
+        set_journal_mode(&mut conn, mode, open_opts.busy_timeout).await?;
+    } else if let Some(ref mode_raw) = open_opts.journal_mode {
+        match mode_raw.as_str() {
+            "wal" | "memory" | "off" | "delete" | "truncate" | "persist" => {
+                // In-memory SQLite does not support WAL; keep default memory mode unless off.
+                if mode_raw == "off" {
+                    conn.execute("PRAGMA journal_mode = OFF")
+                        .await
+                        .map_err(|e| format!("failed to set journal_mode: {e}"))?;
+                }
+            }
+            other => return Err(format!("invalid journal_mode: {other}")),
+        }
     }
+
+    if let Some(ref sync_raw) = open_opts.synchronous {
+        let sync_mode = match sync_raw.as_str() {
+            "off" => "OFF",
+            "normal" => "NORMAL",
+            "full" => "FULL",
+            "extra" => "EXTRA",
+            other => return Err(format!("invalid synchronous mode: {other}")),
+        };
+        let sync_sql = format!("PRAGMA synchronous = {sync_mode}");
+        conn.execute(sync_sql.as_str())
+            .await
+            .map_err(|e| format!("failed to set synchronous: {e}"))?;
+    }
+
     Ok(conn)
+}
+
+/// `PRAGMA journal_mode` does not wait for busy_timeout when another connection is changing the mode too,
+/// and answers with the old mode when it cannot change: try until the time is over, and look at the answer.
+async fn set_journal_mode(conn: &mut SqliteConnection, mode: &str, timeout_ms: u64) -> Result<(), String> {
+    let sql = format!("PRAGMA journal_mode = {mode}");
+    let limit = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let failure = match sqlx::query_scalar::<_, String>(&sql).fetch_one(&mut *conn).await {
+            Ok(now) if now.eq_ignore_ascii_case(mode) => return Ok(()),
+            Ok(now) => return Err(format!("journal_mode is {now}, and could not be changed to {mode}")),
+            Err(e) => e.to_string(),
+        };
+        if !failure.contains("locked") || Instant::now() >= limit {
+            return Err(format!("failed to set journal_mode: {failure}"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// All the statements of a script, or none. SQLite separates them, and not this program: a ';' may be in a
+/// string or in a trigger. A COMMIT or ROLLBACK in the script would leave a part of it done: the hook
+/// refuses the first, and the savepoint, that is no longer there, shows the second.
+async fn exec_script(conn: &mut SqliteConnection, sql: &str) -> Result<sqlx::sqlite::SqliteQueryResult, String> {
+    const CONTROL: &str = "a script cannot control the transaction (BEGIN, COMMIT, ROLLBACK)";
+    conn.execute("SAVEPOINT kylix_script").await.map_err(|e| e.to_string())?;
+    let refused = Arc::new(AtomicBool::new(false));
+    let seen = refused.clone();
+    conn.lock_handle().await.map_err(|e| e.to_string())?.set_commit_hook(move || {
+        seen.store(true, Ordering::Relaxed);
+        false
+    });
+    let done = sqlx::raw_sql(sql).execute(&mut *conn).await;
+    conn.lock_handle().await.map_err(|e| e.to_string())?.remove_commit_hook();
+    let result = match done {
+        _ if refused.load(Ordering::Relaxed) => Err(CONTROL.to_string()),
+        Err(e) => Err(e.to_string()),
+        Ok(done) => match conn.execute("RELEASE kylix_script").await {
+            Ok(_) => return Ok(done),
+            Err(_) => Err(CONTROL.to_string()),
+        },
+    };
+    // Without a savepoint there is nothing to undo, and these fail.
+    let _ = conn.execute("ROLLBACK TO kylix_script").await;
+    let _ = conn.execute("RELEASE kylix_script").await;
+    result
 }
 
 async fn handle(state: &mut State, req: Request) -> Response {
     match req.op.as_str() {
-        "open" => match open_sqlite(&req.url).await {
-            Ok(conn) => {
-                let id = state.next_conn_id;
-                state.next_conn_id += 1;
-                state.conns.insert(id, conn);
-                let mut r = Response::ok_empty();
-                r.conn_id = Some(id);
-                r
+        "open" => {
+            let open_opts = OpenOpts {
+                foreign_keys: req.foreign_keys.unwrap_or(true),
+                busy_timeout: req.busy_timeout.unwrap_or(5000),
+                journal_mode: req.journal_mode,
+                synchronous: req.synchronous,
+            };
+            match open_sqlite(&req.url, open_opts).await {
+                Ok(conn) => {
+                    let id = state.next_conn_id;
+                    state.next_conn_id += 1;
+                    state.conns.insert(id, conn);
+                    let mut r = Response::ok_empty();
+                    r.conn_id = Some(id);
+                    r
+                }
+                Err(e) => Response::err(e),
             }
-            Err(e) => Response::err(e),
-        },
+        }
         "close" => {
             state.cursors.retain(|_, c| c.conn_id != req.conn_id);
             if let Some(conn) = state.conns.remove(&req.conn_id) {
@@ -299,6 +419,20 @@ async fn handle(state: &mut State, req: Request) -> Response {
                     r
                 }
                 Err(e) => Response::err(format!("exec failed: {e}")),
+            }
+        }
+        "exec_script" => {
+            let Some(conn) = state.conns.get_mut(&req.conn_id) else {
+                return Response::err(format!("unknown conn_id {}", req.conn_id));
+            };
+            match exec_script(conn, &req.sql).await {
+                Ok(done) => {
+                    let mut r = Response::ok_empty();
+                    r.rows_affected = Some(done.rows_affected());
+                    r.last_insert_rowid = Some(done.last_insert_rowid());
+                    r
+                }
+                Err(e) => Response::err(format!("exec_script failed: {e}")),
             }
         }
         "begin_tx" => {

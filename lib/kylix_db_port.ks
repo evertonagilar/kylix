@@ -94,7 +94,7 @@ materialize_executable(Path) ->
 
 %% Adapter entrypoint called by kylix_db.
 -spec db_exec(map(), atom(), Payload) -> db_result() when Payload :: term().
-    db_exec(_Conn, open_connection, #{url := Url}) ->
+db_exec(_Conn, open_connection, #{url := Url} = OpenPayload) ->
     case helper_path() of
         error -> {error, {helper_not_found, <<"kylix-db-helper">>}};
         {ok, Exe} ->
@@ -106,9 +106,11 @@ materialize_executable(Path) ->
             end),
             receive
                 {port_ready, Pid, _Port} ->
-                    case rpc_call(Pid, #{<<"op">> => <<"open">>, <<"url">> => Url}) of
+                    Options = maps:with([foreign_keys, busy_timeout, journal_mode, synchronous], OpenPayload),
+                    Limit = ?DEFAULT_TIMEOUT + maps:get(busy_timeout, OpenPayload, 0),
+                    case rpc_call(Pid, Options#{<<"op">> => <<"open">>, <<"url">> => Url}, Limit) of
                         {ok, #{<<"conn_id">> := ConnId}} ->
-                            {ok, #{worker => Pid, conn_id => ConnId}};
+                            {ok, #{worker => Pid, conn_id => ConnId, timeout => Limit}};
                         {error, _} = Err ->
                             Pid ! stop,
                             Err
@@ -125,13 +127,22 @@ db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, close_connection, _Payl
         {ok, _} -> ok;
         {error, _} = Err -> Err
     end;
-db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, query, {Sql, Params}) ->
-    case rpc_call(Pid, #{<<"op">> => <<"query">>, <<"conn_id">> => ConnId, <<"sql">> => Sql, <<"params">> => encode_params(Params)}) of
+db_exec(#{state := #{worker := Pid, conn_id := ConnId} = St}, query, {Sql, Params}) ->
+    case rpc_call(Pid, #{<<"op">> => <<"query">>, <<"conn_id">> => ConnId, <<"sql">> => Sql, <<"params">> => encode_params(Params)}, limit(St)) of
         {ok, #{<<"rows">> := Rows}} -> {ok, Rows};
         {error, _} = Err -> Err
     end;
-db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, exec, {Sql, Params}) ->
-    case rpc_call(Pid, #{<<"op">> => <<"exec">>, <<"conn_id">> => ConnId, <<"sql">> => Sql, <<"params">> => encode_params(Params)}) of
+db_exec(#{state := #{worker := Pid, conn_id := ConnId} = St}, exec, {Sql, Params}) ->
+    case rpc_call(Pid, #{<<"op">> => <<"exec">>, <<"conn_id">> => ConnId, <<"sql">> => Sql, <<"params">> => encode_params(Params)}, limit(St)) of
+        {ok, Resp} ->
+            {ok, #{
+                rows_affected => maps:get(<<"rows_affected">>, Resp, 0),
+                last_insert_rowid => maps:get(<<"last_insert_rowid">>, Resp, 0)
+            }};
+        {error, _} = Err -> Err
+    end;
+db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, exec_script, #{sql := Sql}) ->
+    case rpc_call(Pid, #{<<"op">> => <<"exec_script">>, <<"conn_id">> => ConnId, <<"sql">> => Sql}, infinity) of
         {ok, Resp} ->
             {ok, #{
                 rows_affected => maps:get(<<"rows_affected">>, Resp, 0),
@@ -140,7 +151,7 @@ db_exec(#{state := #{worker := Pid, conn_id := ConnId}}, exec, {Sql, Params}) ->
         {error, _} = Err -> Err
     end;
 db_exec(#{state := #{worker := Pid, conn_id := ConnId} = St}, begin_tx, _Payload) ->
-    case rpc_call(Pid, #{<<"op">> => <<"begin_tx">>, <<"conn_id">> => ConnId}) of
+    case rpc_call(Pid, #{<<"op">> => <<"begin_tx">>, <<"conn_id">> => ConnId}, limit(St)) of
         {ok, _} -> {ok, St};
         {error, _} = Err -> Err
     end;
@@ -197,8 +208,16 @@ db_exec(_Conn, Op, _Payload) ->
 
 %% --- Port worker process (serializes requests per connection, non-blocking to other processes) ---
 
+%% A connection waits for busy_timeout besides its time, and a script for as long as it takes.
+-spec limit(map()) -> timeout().
+limit(#{timeout := Limit}) -> Limit;
+limit(_) -> ?DEFAULT_TIMEOUT.
+
 -spec rpc_call(pid(), map()) -> {ok, map()} | {error, db_error()}.
-rpc_call(Pid, ReqMap) ->
+rpc_call(Pid, ReqMap) -> rpc_call(Pid, ReqMap, ?DEFAULT_TIMEOUT).
+
+-spec rpc_call(pid(), map(), timeout()) -> {ok, map()} | {error, db_error()}.
+rpc_call(Pid, ReqMap, Limit) ->
     Ref = monitor(process, Pid),
     Pid ! {call, self(), Ref, ReqMap},
     receive
@@ -207,7 +226,7 @@ rpc_call(Pid, ReqMap) ->
             Resp;
         {'DOWN', Ref, process, Pid, Reason} ->
             {error, {helper_down, Reason}}
-    after ?DEFAULT_TIMEOUT ->
+    after Limit ->
         demonitor(Ref, [flush]),
         {error, helper_timeout}
     end.
@@ -264,8 +283,7 @@ worker_loop(Port, Cache) ->
                     end;
                 {Port, {exit_status, Code}} ->
                     {error, {helper_exited, Code}}
-            after ?DEFAULT_TIMEOUT ->
-                {error, helper_timeout}
+                %% Without a limit here: the caller has its own, and a late reply must not be taken for that of the next call.
             end,
             From ! {reply, Ref, Resp},
             case Resp of

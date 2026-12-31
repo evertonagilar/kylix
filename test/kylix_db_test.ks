@@ -2,6 +2,11 @@
 -module(kylix_db_test).
 -export([run/0]).
 
+-sql select_item_id :: #{
+    SELECT id
+    FROM items
+}.
+
 -spec run() -> ok.
 run() ->
     Tests = [
@@ -129,7 +134,7 @@ test_transactions_commit_rollback() ->
     end,
     {ok, Conn} = kylix_db:connect("sqlite:///tmp/test.db", #{adapter => Adapter}),
     {ok, ok_val} = kylix_db:transaction(Conn, fun(Tx) ->
-        {ok, [#{"id" := 1}]} = kylix_db:query_sql(Tx, "SELECT id FROM items", []),
+        {ok, [#{id := 1}]} = kylix_db:query(Tx, select_item_id()),
         ok_val
     end),
     {1, 1, 0} = {atomics:get(Log, 1), atomics:get(Log, 2), atomics:get(Log, 3)},
@@ -144,8 +149,21 @@ test_transactions_commit_rollback() ->
     sqlite = MemConn.dialect,
     {ok, ShortConn} = kylix_db:connect("sqlite:knote.db", #{drivers => [sqlite], adapter => Adapter}),
     sqlite = ShortConn.dialect,
-    %% Empty SQL rejected
-    {error, empty_sql} = kylix_db:query_sql(Conn, "   ", []),
+    %% Forged/plain string descriptors rejected at runtime; removed query_sql/exec_sql not exported
+    {error, {invalid_sql_descriptor, _}} = erlang:apply(kylix_db, query, [Conn, "SELECT 1", #{}]),
+    {error, {invalid_sql_descriptor, _}} = erlang:apply(kylix_db, query, [Conn, #{'__type__' => kylix_sql_descriptor, sql_parts => []}, #{}]),
+    false = erlang:function_exported(kylix_db, query_sql, 3),
+    false = erlang:function_exported(kylix_db, exec_sql, 3),
+    %% Invalid connect options rejected at runtime
+    {error, {invalid_db_option, busy_timeout, -1}} = erlang:apply(kylix_db, connect, ["sqlite::memory:", #{busy_timeout => -1, adapter => Adapter}]),
+    {error, {invalid_db_option, journal_mode, invalid_mode}} = erlang:apply(kylix_db, connect, ["sqlite::memory:", #{journal_mode => invalid_mode, adapter => Adapter}]),
+    %% Unsupported driver features reported explicitly
+    {error, {unsupported_driver_feature, postgres, foreign_keys}} =
+        kylix_db:connect("postgres://localhost/db", #{drivers => [postgres], adapter => Adapter, foreign_keys => true}),
+    {ok, PgConn} = kylix_db:connect("postgres://localhost/db", #{drivers => [postgres], adapter => Adapter}),
+    {error, {unsupported_driver_feature, postgres, integrity_check}} = kylix_db:integrity_check(PgConn),
+    {error, {unsupported_driver_feature, postgres, backup}} = kylix_db:backup(PgConn, "/tmp/pg.bak"),
+    {error, {unsupported_driver_feature, postgres, diagnose}} = kylix_db:diagnose(PgConn),
     ok.
 
 -spec test_query_and_cursor_lifecycle() -> ok.
