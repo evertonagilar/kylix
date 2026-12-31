@@ -41,6 +41,7 @@
     path := erlang:string(),
     method := atom(),
     handler := symbol_id(),
+    policy := atom(),
     span := span(),
     resolution := resolved | unresolved
 }.
@@ -205,6 +206,7 @@ route_to_map(R) ->
         <<"path">> => unicode:characters_to_binary(R.path),
         <<"method">> => atom_to_binary(R.method),
         <<"handler">> => format_symbol(M, F, A),
+        <<"policy">> => atom_to_binary(R.policy),
         <<"resolution">> => atom_to_binary(R.resolution),
         <<"file">> => unicode:characters_to_binary(R.span.file),
         <<"line">> => R.span.line,
@@ -446,6 +448,7 @@ load_source_entry(Root, File) ->
                         || Fn <- F.functions],
                     Routes = lists:append([[#{module => Mod, path => R.path, method => M,
                         handler => {Mod, R.handler, 1},
+                        policy => maps:get(policy, R, none),
                         span => #{file => Rel, line => R.line, column => R.column},
                         resolution => resolved} || M <- R.methods] || R <- F.routes]),
                     {SrcInfo, ModInfo, Types, Funcs, Routes, Diags}

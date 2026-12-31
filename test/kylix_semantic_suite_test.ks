@@ -52,8 +52,13 @@ make_fixture(Tmp) ->
     ok = filelib:ensure_dir(filename:join(Proj, ~s"x")),
     ok = file:write_file(filename:join(Proj, ~s"s_api.ks"), <<
         "-module(s_api).\n"
-        "-route({\"/notes\", [post], create}).\n"
-        "-export([create/1]).\n"
+        "-auth(#{default => deny}).\n"
+        "-policy({notes_write, #{principals => [user], permissions => [\"notes:write\"]}}).\n"
+        "-route(#{path => \"/healthz\", methods => [get], handler => healthz, policy => public}).\n"
+        "-route(#{path => \"/notes\", methods => [post], handler => create, policy => notes_write}).\n"
+        "-export([healthz/1, create/1]).\n"
+        "-spec healthz(binary()) -> binary().\n"
+        "healthz(_) -> \"ok\".\n"
         "-spec create(binary()) -> binary().\n"
         "create(Title) -> s_svc:save(Title).\n"
     >>),
@@ -107,6 +112,13 @@ test_diag(Snap) ->
     true = DChar.code === "KYLIX-TYPE-STRING-BOUNDARY",
     DDb = kylix_diag:from_ks_error({1, 1, "E0401 dynamic database url"}, "src/db.ks"),
     true = DDb.code === "KYLIX-E0401",
+    DSec1 = kylix_diag:from_ks_error({3, 1, "-route /x in protected module requires an explicit policy"}, "src/sec.ks"),
+    true = DSec1.code === "KYLIX-SEC-MISSING-POLICY",
+    DSec2 = kylix_diag:from_ks_error({3, 1, "invalid principal_kind servce in -policy principals"}, "src/sec.ks"),
+    true = DSec2.code === "KYLIX-SEC-INVALID-PRINCIPAL",
+    %% Bearer redaction
+    RedBearer = kylix_diag:redact_text("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret"),
+    true = binary:match(RedBearer, "eyJhbGciOiJIUzI1NiJ9") =:= nomatch,
     %% JSON roundtrip
     JsonBin = kylix_diag:to_json(D1),
     Decoded = json:decode(JsonBin),
@@ -152,7 +164,11 @@ test_provider(Snap) ->
     Missing = kylix_semantic_provider:query(Snap, functions, #{spec_status => missing}),
     true = length(Missing) === 1,
     Routes = kylix_semantic_provider:query(Snap, routes, #{method => post}),
-    true = length(Routes) === length(kylix_semantic:routes(Snap)),
+    true = length(Routes) === 1,
+    PubRoutes = kylix_semantic_provider:query(Snap, routes, #{policy => public}),
+    true = length(PubRoutes) === 1,
+    ProtRoutes = kylix_semantic_provider:query(Snap, routes, #{policy => notes_write}),
+    true = length(ProtRoutes) === 1,
     Empty = kylix_semantic_provider:query(Snap, routes, #{method => delete}),
     true = Empty === [],
     Diags = kylix_semantic_provider:query(Snap, diagnostics, #{code => <<"KYLIX-SPEC-MISSING">>}),
