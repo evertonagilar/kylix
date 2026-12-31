@@ -312,9 +312,7 @@ apply_one_tx(Conn, Version, SqlBin, Checksum) ->
 exec_migration_script(#{adapter := Mod} = Conn, SqlBin) when is_atom(Mod) ->
     Mod:db_exec(Conn, exec_script, #{sql => SqlBin});
 exec_migration_script(#{adapter := Fn} = Conn, SqlBin) when is_function(Fn, 3) ->
-    Fn(Conn, exec_script, #{sql => SqlBin});
-exec_migration_script(#{dialect := Dialect}, _SqlBin) ->
-    {error, {no_database_adapter, Dialect}}.
+    Fn(Conn, exec_script, #{sql => SqlBin}).
 
 %% --- Discovery, parsing & ordering ---
 

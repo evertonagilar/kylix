@@ -2,7 +2,7 @@
 %% and content-addressed runtime cache (#166, extensible for #181 providers).
 %%
 %% Features:
-%% - Static analysis of reachable source for `db:connect/1` / `kylix_db:connect/1`
+%% - Static analysis of reachable source for `kylix_db:connect/1` and the `#datasource{}` it gets,
 %%   with literal URL inference and constant propagation (no live DB needed).
 %% - Rejects unresolved dynamic URLs (`KYLIX-E0401`), unknown drivers (`KYLIX-E0402`),
 %%   incompatible targets (`KYLIX-E0403`), and missing offline artifacts (`KYLIX-E0404`).
@@ -16,7 +16,7 @@
 
 -export([
     known_drivers/0, driver_info/1, scheme_to_driver/1,
-    parse_url_scheme/1, redact_url/1,
+    parse_url_scheme/1, redact_url/1, has_credentials/1,
     check_url_allowed/2,
     analyze_source/2, analyze_file/1, analyze_project/2,
     resolve/2,
@@ -160,16 +160,40 @@ parse_url_scheme(Url) when is_binary(Url) ->
             end
     end.
 
-%% Strip userinfo (`user:pass@`) before putting any URL in diagnostics or logs.
+%% Strip userinfo (`user:pass@`) and the parameters that are secrets before putting any URL in diagnostics or logs.
+%% A password with a raw @ or / is wrong in a URL, and must not appear either: all before the last @ goes away.
 -spec redact_url(binary()) -> binary().
 redact_url(Url) when is_binary(Url) ->
-    case binary:split(Url, <<"://">>) of
+    [Address | Parameters] = binary:split(Url, <<"?">>),
+    Clean = case userinfo_of(Address) of
+        none -> Address;
+        {Scheme, _, Host} -> <<Scheme/binary, "://[REDACTED]@", Host/binary>>
+    end,
+    case Parameters of
+        [] -> Clean;
+        [Query] ->
+            Safe = re:replace(Query, "(?i)([^&=]*(?:password|passwd|pwd|secret|token|api_?key)[^&=]*)=[^&]*", "\\1=[REDACTED]", [global, {return, binary}]),
+            <<Clean/binary, "?", Safe/binary>>
+    end.
+
+-spec has_credentials(binary()) -> boolean().
+has_credentials(Url) ->
+    [Address | _] = binary:split(Url, <<"?">>),
+    userinfo_of(Address) !== none.
+
+%% A SQLite address is a path, and an @ there is only a letter of it.
+-spec userinfo_of(binary()) -> none | {Scheme :: binary(), Userinfo :: binary(), Host :: binary()}.
+userinfo_of(Address) ->
+    case binary:split(Address, <<"://">>) of
         [Scheme, Rest] ->
-            case binary:split(Rest, <<"@">>) of
-                [_, HostAndPath] -> ~f"{{Scheme}}://[REDACTED]@{{HostAndPath}}";
-                [_] -> Url
+            case binary:matches(Rest, <<"@">>) of
+                [_ | _] = Found when Scheme =/= <<"sqlite">> ->
+                    {At, _} = lists:last(Found),
+                    <<User:At/binary, _, Host/binary>> = Rest,
+                    {Scheme, User, Host};
+                _ -> none
             end;
-        _ -> Url
+        _ -> none
     end.
 
 %% Runtime guard: rejects any connection URL whose scheme is outside the compiled driver set.
@@ -206,9 +230,30 @@ analyze_source(FileBin, SourceBin) when is_binary(FileBin), is_binary(SourceBin)
     Lines = lists:enumerate(binary:split(SourceBin, <<"\n">>, [global])),
     %% Pass 1: collect literal string constants (`Var = "scheme://..."` and `-define(NAME, "scheme://...")`)
     Consts = collect_url_constants(Lines, #{}),
-    %% Pass 2: find `db:connect(Arg)` / `kylix_db:connect(Arg)` calls
-    Findings = collect_db_calls(Lines, FileBin, Consts, []),
-    {ok, lists:reverse(Findings)}.
+    %% Pass 2: find `kylix_db:connect(Arg)`. Arg is a `#datasource{...}`, or a variable that has one.
+    Code = iolist_to_binary(lists:join(<<"\n">>, [is_comment(Line) ? <<>> : Line || {_, Line} <- Lines])),
+    Sources = collect_datasources(Code),
+    {ok, collect_db_calls(Code, FileBin, Consts, Sources)}.
+
+-spec is_comment(binary()) -> boolean().
+is_comment(Line) -> case Line.trim() of <<"%", _/binary>> -> true; _ -> false end.
+
+%% Var = #datasource{...}: the fields, by the variable.
+-spec collect_datasources(binary()) -> #{binary() => binary()}.
+collect_datasources(Code) ->
+    case re:run(Code, "([A-Z_][A-Za-z0-9_]*)\\s*=\\s*#datasource\\{", [global, {capture, all, index}]) of
+        nomatch -> #{};
+        {match, Found} -> #{binary:part(Code, Var) => fields_from(Code, At + Size) || [{At, Size}, Var] <- Found}
+    end.
+
+%% The inside of the { that ends before From. A brace in a text does not count.
+-spec fields_from(binary(), non_neg_integer()) -> binary().
+fields_from(Code, From) ->
+    <<_:From/binary, Rest/binary>> = Code,
+    case re:run(Rest, "^((?:[^{}\"]|\"(?:[^\"\\\\]|\\\\.)*\"|\\{(?1)\\})*)\\}", [{capture, [1], binary}]) of
+        {match, [Fields]} -> Fields;
+        _ -> <<>>
+    end.
 
 -spec collect_url_constants([{pos_integer(), binary()}], #{binary() => binary()}) -> #{binary() => binary()}.
 collect_url_constants([], Acc) -> Acc;
@@ -223,22 +268,28 @@ collect_url_constants([{_, Line} | Rest], Acc) ->
     end,
     collect_url_constants(Rest, Acc2).
 
--spec collect_db_calls([{pos_integer(), binary()}], binary(), #{binary() => binary()}, [finding()]) -> [finding()].
-collect_db_calls([], _, _, Acc) -> Acc;
-collect_db_calls([{Ln, Line} | Rest], FileBin, Consts, Acc) ->
-    Trimmed = Line.trim(),
-    case Trimmed of
-        <<"%", _/binary>> -> collect_db_calls(Rest, FileBin, Consts, Acc);
-        _ ->
-            case re:run(Line, "\\b(db|kylix_db):connect\\(([^)]+)\\)", [{capture, all_but_first, binary}]) of
-                {match, [ModBin, ArgRaw]} ->
-                    Arg = ArgRaw.trim(),
-                    Mod = ModBin === <<"db">> ? db : kylix_db,
-                    Finding = classify_connect_arg(FileBin, Ln, Mod, Arg, Consts),
-                    collect_db_calls(Rest, FileBin, Consts, [Finding | Acc]);
-                nomatch ->
-                    collect_db_calls(Rest, FileBin, Consts, Acc)
-            end
+-spec collect_db_calls(binary(), binary(), #{binary() => binary()}, #{binary() => binary()}) -> [finding()].
+collect_db_calls(Code, FileBin, Consts, Sources) ->
+    case re:run(Code, "\\b(db|kylix_db):connect\\(\\s*(#datasource\\{|[^)]+)", [global, {capture, all, index}]) of
+        nomatch -> [];
+        {match, Found} ->
+            [begin
+                Mod = binary:part(Code, ModAt) === <<"db">> ? db : kylix_db,
+                Arg = case binary:part(Code, ArgAt).trim() of
+                    <<"#datasource{">> -> url_field(fields_from(Code, From + Size));
+                    Given -> url_field(maps:get(Given, Sources, Given))
+                end,
+                Line = 1 + length(binary:matches(binary:part(Code, 0, At), <<"\n">>)),
+                classify_connect_arg(FileBin, Line, Mod, Arg, Consts)
+            end || [{At, _}, ModAt, {From, Size} = ArgAt] <- Found]
+    end.
+
+%% What is in url = of the fields of a datasource. Without it, what was given: nobody knows its url here.
+-spec url_field(binary()) -> binary().
+url_field(Fields) ->
+    case re:run(Fields, "\\burl\\s*=\\s*(\"(?:[^\"\\\\]|\\\\.)*\"|[^,]+)", [{capture, all_but_first, binary}]) of
+        {match, [Url]} -> Url.trim();
+        nomatch -> Fields
     end.
 
 -spec classify_connect_arg(binary(), pos_integer(), db | kylix_db, binary(), #{binary() => binary()}) -> finding().

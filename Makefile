@@ -61,7 +61,7 @@ bootstrap: stage2 ## Confere que o compilador se compila igual, byte a byte
 .PHONY: otp
 otp: build/otp/.ready ## As bibliotecas do Erlang/OTP, compiladas pelo Kylix
 
-build/otp/.ready: Dockerfile boot/kylix_ks.erl $(KS_SRCS) shim/compile.erl test/kylix_otp_lib.erl $(wildcard lib/*)
+build/otp/.ready: Dockerfile boot/kylix_ks.erl $(KS_SRCS) shim/compile.erl test/kylix_otp_lib.erl $(wildcard lib/* lib/include/*)
 	rm -rf build/otp.new
 	docker build --target otp-runtime --output type=local,dest=build/otp.new .
 	@test -s build/otp.new/lib/$(ERTS)/ebin/init.beam && test -s build/otp.new/bin/start.boot
@@ -624,7 +624,7 @@ test-types: vm build/erl/.ready ## Os erros de tipo
 test-lib-types: vm build/deps/.web ## Os contratos das bibliotecas de lib/
 	@mkdir -p build/test/lib_types
 	@./build/otp/bin/kylix erl -o build/test/lib_types lib/*.ks >/dev/null 2>&1
-	@ERL_LIBS=build/deps ./build/otp/bin/erlc +type_errors -o build/test/lib_types $(patsubst lib/%.ks,build/test/lib_types/%.erl,$(wildcard lib/*.ks))
+	@ERL_LIBS=build/deps ./build/otp/bin/erlc +type_errors -I lib/include -o build/test/lib_types $(patsubst lib/%.ks,build/test/lib_types/%.erl,$(wildcard lib/*.ks))
 	@echo "lib types: $(words $(wildcard lib/*.ks)) modules, all right"
 
 # The sources of the compiler and of lib/ checked by the official Dialyzer. The first time it reads all of the OTP, in a minute or two.

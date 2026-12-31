@@ -4328,13 +4328,14 @@ check_strict_type_form(Form, File) ->
     case skip(Form) of
         [{'-', _}, {atom, _, spec} | Rest] ->
             {Head, _} = lists:splitwith(E -> element(1, E) !== 'when', Rest),
-            forbid_any_term(Head, none, File);
+            %% The first name is the one of the function, and not a type, though it may be map or tuple.
+            forbid_any_term(Head, ':', File);
         [{'-', _}, {atom, _, Kind} | Rest] when Kind in [type, opaque, nominal, record] ->
             forbid_any_term(Rest, none, File);
         _ -> ok
     end.
 
--spec forbid_any_term([element()], atom(), unicode:chardata()) -> ok.
+-spec forbid_any_term([element()], Prev :: atom(), unicode:chardata()) -> ok.
 forbid_any_term([], _, _) -> ok;
 forbid_any_term([{atom, _, Name} = A, {group, {'(', _}, Inside, _} | Rest], Prev, File) when (Name === any orelse Name === term), Prev !== ':' ->
     case skip(Inside) of

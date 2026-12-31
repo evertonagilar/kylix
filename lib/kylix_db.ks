@@ -1,5 +1,6 @@
 %% Database Query Provider & SQL dialect compiler (#166 Stages 3–4, RFC #181 Stage D).
 %%
+%% A connection is opened with the record datasource, of include/kylix_db.hrl (#246).
 %% Implements both `kylix_query_provider` and `kylix_stream` behaviours on top of
 %% `kylix_native_deps` and a pluggable driver adapter (`sqlx`, `odbc`, or custom test
 %% adapter). Generates strictly parameterized SQL with dialect-specific placeholders
@@ -9,7 +10,8 @@
 -behaviour(kylix_stream).
 
 -export([
-    connect/1, connect/2, close_conn/1, redact_conn/1,
+    connect/1, close_conn/1, redact_conn/1,
+    valid_db_url/1, datasource/1,
     table/2, table/3,
     compile_sql/3, quote_ident/2, validate_ident/1,
     transaction/2,
@@ -27,7 +29,7 @@
 
 -export_type([
     conn/0, dialect/0, journal_mode/0, synchronous_mode/0,
-    connect_opts/0, overwrite_opts/0, sql_plan/0, db_error/0,
+    db_url/0, credential/0, sqlite_options/0, adapter/0, datasource/0, db_config/0, overwrite_opts/0, sql_plan/0, db_error/0,
     sql_scalar/0, sql_value/0, sql_param/0,
     sql_query/2, sql_command/1, exec_result/0, prepared_sql/2,
     integrity_report/0, backup_info/0, restore_info/0,
@@ -35,21 +37,29 @@
 ]).
 
 -include_lib("kernel/include/file.hrl").
+-include("kylix_db.hrl").
 
 -enum dialect { postgres, sqlite, mysql, odbc }.
 -enum journal_mode { wal, delete, truncate, persist, memory, off }.
 -enum synchronous_mode { off, normal, full, extra }.
 
--type connect_opts() :: #{
-    drivers => [atom()],
-    adapter => module() | fun(),
-    state => db_state(),
-    policy => kylix_query_provider:policy(),
+%% The form of an address, whatever the database: who knows its parameters is the driver.
+-type db_url() :: string() where valid_db_url(Value).
+-type credential() :: string().
+
+-type sqlite_options() :: #{
     foreign_keys => boolean(),
     busy_timeout => non_neg_integer(),
     journal_mode => journal_mode(),
     synchronous => synchronous_mode()
 }.
+
+%% A module with db_exec/3, or a function as it.
+-type adapter() :: module() | fun().
+-type datasource() :: #datasource{}.
+
+%% The block datasource: of application.yaml, as kylix_config reads it.
+-type db_config() :: #{string() => string() | integer() | boolean() | null | #{string() => string() | integer() | boolean() | null}}.
 
 %% Of backup/3 and restore/3: without it, a file that is already there is kept.
 -type overwrite_opts() :: #{overwrite => boolean()}.
@@ -174,10 +184,10 @@
 
 -type conn() :: #{
     '__type__' := 'kylix_db_conn',
+    %% Without credentials: those go only to the driver.
     url := binary(),
     dialect := dialect(),
-    drivers := [atom()],
-    adapter => module() | fun(),
+    adapter := adapter(),
     state => db_state(),
     policy => kylix_query_provider:policy()
 }.
@@ -193,104 +203,170 @@
 
 %% --- Connection & table descriptors ---
 
--spec connect(binary() | charlist()) -> {ok, conn()} | {error, db_error()}.
-connect(Url) -> connect(Url, #{}).
+%% What connect/1 asks of an address before looking for its driver: a scheme, something after it, and no control characters.
+%% It opens nothing, and does not know the parameters of each database.
+-spec valid_db_url(string()) -> boolean().
+valid_db_url(Url) ->
+    re:run(Url, "^[A-Za-z][A-Za-z0-9+.-]*:/{0,3}[^/\\x00-\\x20\\x7f][^\\x00-\\x1f\\x7f]*$", [dollar_endonly, {capture, none}]) === match.
 
--spec connect(binary() | charlist(), connect_opts()) -> {ok, conn()} | {error, db_error()}.
-connect(Url, Opts) when is_map(Opts) ->
-    case validate_connect_opts(Opts) of
-        {error, _} = OptErr -> OptErr;
-        {ok, OpenOpts} ->
-            BinUrl = to_bin(Url),
-            CompiledDrivers = case maps:find(drivers, Opts) of
-                {ok, Ds} -> Ds;
-                error -> embedded_drivers()
-            end,
-            case kylix_native_deps:check_url_allowed(BinUrl, CompiledDrivers) of
-                {error, _} = Err -> Err;
-                ok ->
-                    {ok, Scheme} = kylix_native_deps:parse_url_scheme(BinUrl),
-                    {ok, Driver} = kylix_native_deps:scheme_to_driver(Scheme),
-                    case Driver =/= sqlite andalso maps:keys(OpenOpts) of
-                        [Option | _] -> {error, {unsupported_driver_feature, Driver, Option}};
-                        _ -> open_url(BinUrl, Driver, CompiledDrivers, OpenOpts, Opts)
-                    end
+%% The driver comes from the scheme of the url, and has to be in the program. The error never has a credential.
+-spec connect(datasource()) -> {ok, conn()} | {error, db_error()}.
+connect(#datasource{url = Url} = Source) ->
+    maybe
+        ok ?= check_fields(Source),
+        {ok, Driver} ?= driver_of(Url),
+        {ok, OpenOpts} ?= validate_sqlite_options(Driver, Source#datasource.sqlite),
+        {ok, FullUrl} ?= with_credentials(Driver, Url, Source#datasource.username, Source#datasource.password),
+        {ok, Adapter} ?= adapter_of(Driver, Source#datasource.adapter),
+        %% The directory of a new SQLite file is made here. If it cannot be, opening the file says why.
+        ok ?= Driver === sqlite ? ensure_sqlite_parent_dir(Url) : ok,
+        Conn = #{
+            '__type__' => 'kylix_db_conn',
+            url => kylix_native_deps:redact_url(Url),
+            dialect => Driver,
+            adapter => Adapter,
+            policy => Source#datasource.policy
+        },
+        case invoke_adapter_opt(Conn, open_connection, OpenOpts#{url => FullUrl, dialect => Driver}) of
+            {ok, State} -> {ok, Conn#{state => State}};
+            ok -> {ok, Conn};
+            {error, unsupported_op} -> {ok, Conn};
+            {error, _} = Err -> Err
+        end
+    end.
+
+%% A value that came from outside was not seen by the compiler.
+-spec check_fields(datasource()) -> ok | {error, db_error()}.
+check_fields(#datasource{url = Url, username = User, password = Password, sqlite = Options, policy = Policy}) ->
+    Text = fun(V) -> V === undefined orelse is_binary(V) end,
+    if
+        not is_binary(Url) -> {error, {invalid_datasource, url}};
+        not Text(User) -> {error, {invalid_datasource, username}};
+        not Text(Password) -> {error, {invalid_datasource, password}};
+        not is_map(Options) -> {error, {invalid_datasource, sqlite}};
+        not is_map(Policy) -> {error, {invalid_datasource, policy}};
+        true ->
+            case valid_db_url(Url) of
+                true -> ok;
+                false -> {error, {invalid_database_url, kylix_native_deps:redact_url(Url)}}
             end
     end.
 
--spec open_url(binary(), dialect(), [atom()], map(), connect_opts()) -> {ok, conn()} | {error, db_error()}.
-open_url(BinUrl, Driver, CompiledDrivers, OpenOpts, Opts) ->
-    Base = #{
-        '__type__' => 'kylix_db_conn',
-        url => BinUrl,
-        dialect => Driver,
-        drivers => CompiledDrivers,
-        policy => Opts?.policy ?? #{}
-    },
-    WithAdapter = case Opts?.adapter ?? none of
-        none ->
-            case Driver === sqlite andalso kylix_db_port:is_available() of
-                true -> Base#{adapter => kylix_db_port};
-                false -> Base
-            end;
-        Ad -> Base#{adapter => Ad}
-    end,
-    Final0 = case Opts?.state ?? none of
-        none -> WithAdapter;
-        St -> WithAdapter#{state => St}
-    end,
-    %% Ensure parent directory exists for file-backed SQLite databases.
-    case Driver === sqlite of
-        true -> ensure_sqlite_parent_dir(BinUrl);
-        false -> ok
-    end,
-    %% If adapter supports open_connection, verify real connection opening.
-    case Final0?.adapter ?? none of
-        none -> {ok, Final0};
-        _ ->
-            OpenPayload = OpenOpts#{url => BinUrl, dialect => Driver},
-            case invoke_adapter_opt(Final0, open_connection, OpenPayload) of
-                {ok, ConnState} -> {ok, Final0#{state => ConnState}};
-                ok -> {ok, Final0};
-                {error, unsupported_op} -> {ok, Final0};
-                {error, _} = OpenErr -> OpenErr
-            end
+-spec driver_of(db_url()) -> {ok, dialect()} | {error, db_error()}.
+driver_of(Url) ->
+    maybe
+        ok ?= kylix_native_deps:check_url_allowed(Url, embedded_drivers()),
+        {ok, Scheme} = kylix_native_deps:parse_url_scheme(Url),
+        kylix_native_deps:scheme_to_driver(Scheme)
     end.
 
--spec validate_connect_opts(map()) -> {ok, map()} | {error, db_error()}.
-validate_connect_opts(Opts) ->
-    validate_connect_opt_list([foreign_keys, busy_timeout, journal_mode, synchronous], Opts, #{}).
+%% Without who talks to the database there is no connection to return.
+-spec adapter_of(dialect(), adapter() | undefined) -> {ok, adapter()} | {error, db_error()}.
+adapter_of(sqlite, undefined) ->
+    kylix_db_port:is_available() ? {ok, kylix_db_port} : {error, {driver_unavailable, sqlite}};
+adapter_of(Driver, undefined) -> {error, {driver_unavailable, Driver}};
+adapter_of(_, Adapter) when is_function(Adapter, 3) -> {ok, Adapter};
+adapter_of(Driver, Adapter) when is_atom(Adapter) ->
+    _ = code:ensure_loaded(Adapter),
+    erlang:function_exported(Adapter, db_exec, 3) ? {ok, Adapter} : {error, {driver_unavailable, Driver}};
+adapter_of(_, _) -> {error, {invalid_datasource, adapter}}.
 
--spec validate_connect_opt_list([atom()], map(), map()) -> {ok, map()} | {error, db_error()}.
-validate_connect_opt_list([], _Opts, Acc) ->
-    {ok, Acc};
-validate_connect_opt_list([foreign_keys | Rest], Opts, Acc) ->
-    case maps:find(foreign_keys, Opts) of
-        error -> validate_connect_opt_list(Rest, Opts, Acc);
-        {ok, V} when is_boolean(V) -> validate_connect_opt_list(Rest, Opts, Acc#{foreign_keys => V});
-        {ok, Bad} -> {error, {invalid_db_option, foreign_keys, Bad}}
-    end;
-validate_connect_opt_list([busy_timeout | Rest], Opts, Acc) ->
-    case maps:find(busy_timeout, Opts) of
-        error -> validate_connect_opt_list(Rest, Opts, Acc);
-        {ok, V} when is_integer(V), V >= 0, V =< 300000 ->
-            validate_connect_opt_list(Rest, Opts, Acc#{busy_timeout => V});
-        {ok, Bad} -> {error, {invalid_db_option, busy_timeout, Bad}}
-    end;
-validate_connect_opt_list([journal_mode | Rest], Opts, Acc) ->
-    case maps:find(journal_mode, Opts) of
-        error -> validate_connect_opt_list(Rest, Opts, Acc);
-        {ok, V} when V in [wal, delete, truncate, persist, memory, off] ->
-            validate_connect_opt_list(Rest, Opts, Acc#{journal_mode => V});
-        {ok, Bad} -> {error, {invalid_db_option, journal_mode, Bad}}
-    end;
-validate_connect_opt_list([synchronous | Rest], Opts, Acc) ->
-    case maps:find(synchronous, Opts) of
-        error -> validate_connect_opt_list(Rest, Opts, Acc);
-        {ok, V} when V in [off, normal, full, extra] ->
-            validate_connect_opt_list(Rest, Opts, Acc#{synchronous => V});
-        {ok, Bad} -> {error, {invalid_db_option, synchronous, Bad}}
+%% username and password are for the driver, that reads them in the url. In both places, which one is right is not known.
+-spec with_credentials(dialect(), db_url(), credential() | undefined, credential() | undefined) -> {ok, binary()} | {error, db_error()}.
+with_credentials(_, Url, undefined, undefined) -> {ok, Url};
+with_credentials(sqlite, _, _, _) -> {error, {unsupported_driver_feature, sqlite, credentials}};
+with_credentials(_, _, undefined, _) -> {error, {invalid_datasource, username}};
+with_credentials(_, Url, User, Password) ->
+    case kylix_native_deps:has_credentials(Url) of
+        true -> {error, {conflicting_credentials, kylix_native_deps:redact_url(Url)}};
+        false ->
+            [Scheme, Rest] = binary:split(Url, <<"://">>),
+            Secret = Password === undefined ? <<>> : <<":", (uri_string:quote(Password))/binary>>,
+            {ok, <<Scheme/binary, "://", (uri_string:quote(User))/binary, Secret/binary, "@", Rest/binary>>}
     end.
+
+-spec validate_sqlite_options(dialect(), sqlite_options()) -> {ok, sqlite_options()} | {error, db_error()}.
+validate_sqlite_options(Driver, Options) ->
+    Bad = [K || K := V <- maps:iterator(Options, ordered), not valid_sqlite_option(K, V)],
+    case {maps:keys(Options), Bad} of
+        {[], _} -> {ok, Options};
+        {[Option | _], _} when Driver =/= sqlite -> {error, {unsupported_driver_feature, Driver, Option}};
+        {_, []} -> {ok, Options};
+        {_, [Option | _]} -> {error, {invalid_db_option, Option, maps:get(Option, Options)}}
+    end.
+
+-spec valid_sqlite_option(atom(), sql_param()) -> boolean().
+valid_sqlite_option(foreign_keys, V) -> is_boolean(V);
+valid_sqlite_option(busy_timeout, V) -> is_integer(V) andalso V >= 0 andalso V =< 300000;
+valid_sqlite_option(journal_mode, V) -> V in [wal, delete, truncate, persist, memory, off];
+valid_sqlite_option(synchronous, V) -> V in [off, normal, full, extra];
+valid_sqlite_option(_, _) -> false.
+
+%% The block datasource: of application.yaml as the record, with the names of Spring Boot:
+%%     datasource:
+%%       url: ${DATABASE_URL:sqlite::memory:}
+%%       username: ${DATABASE_USERNAME:}
+%%       password: ${DATABASE_PASSWORD:}
+%%       sqlite:
+%%         busy-timeout: 5000
+%% A key that is not known is an error, and an empty value is as one that is not there.
+-spec datasource(db_config()) -> {ok, datasource()} | {error, db_error()}.
+datasource(Config) when is_map(Config) ->
+    Given = #{K => V || K := V <- Config, V !== null, V !== ""},
+    maybe
+        [] ?= [K || K <- lists:sort(maps:keys(Given)), K not in ["url", "username", "password", "sqlite"]],
+        {url, Url} ?= {url, maps:get("url", Given, none)},
+        true ?= is_binary(Url) orelse {error, {invalid_datasource, url}},
+        {ok, Options} ?= sqlite_config(maps:get("sqlite", Given, #{})),
+        Source = #datasource{
+            url = Url,
+            username = config_text(maps:get("username", Given, undefined)),
+            password = config_text(maps:get("password", Given, undefined)),
+            sqlite = Options
+        },
+        ok ?= check_fields(Source),
+        {ok, Source}
+    else
+        [Unknown | _] -> {error, {unknown_datasource_key, Unknown}};
+        {error, _} = Err -> Err
+    end;
+datasource(_) -> {error, {invalid_datasource, datasource}}.
+
+%% YAML reads a password as 1234 as a number.
+-spec config_text(string() | integer() | undefined) -> string() | undefined.
+config_text(N) when is_integer(N) -> integer_to_binary(N);
+config_text(Text) -> Text.
+
+-spec sqlite_config(#{string() => string() | integer() | boolean() | null}) -> {ok, sqlite_options()} | {error, db_error()}.
+sqlite_config(Config) when is_map(Config) ->
+    Read = [sqlite_config_entry(K, V) || K := V <- maps:iterator(Config, ordered), V !== null, V !== ""],
+    case [Err || {error, _} = Err <- Read] of
+        [Err | _] -> Err;
+        [] -> validate_sqlite_options(sqlite, maps:from_list(Read))
+    end;
+sqlite_config(_) -> {error, {invalid_datasource, sqlite}}.
+
+-spec sqlite_config_entry(string(), string() | integer() | boolean()) -> {atom(), sql_param()} | {error, db_error()}.
+sqlite_config_entry("foreign-keys", V) -> {foreign_keys, one_of(V, [true, false])};
+sqlite_config_entry("busy-timeout", V) when is_binary(V) ->
+    case string:to_integer(V) of
+        {N, <<>>} when is_integer(N) -> {busy_timeout, N};
+        _ -> {busy_timeout, V}
+    end;
+sqlite_config_entry("busy-timeout", V) -> {busy_timeout, V};
+sqlite_config_entry("journal-mode", V) -> {journal_mode, one_of(V, [wal, delete, truncate, persist, memory, off])};
+sqlite_config_entry("synchronous", V) -> {synchronous, one_of(V, [off, normal, full, extra])};
+sqlite_config_entry(K, _) -> {error, {unknown_datasource_key, <<"sqlite.", K/binary>>}}.
+
+%% The atom of a text, only among these. YAML reads off as false.
+-spec one_of(string() | integer() | boolean(), [atom()]) -> atom() | string() | integer().
+one_of(false, Known) -> false in Known ? false : off;
+one_of(V, Known) when is_binary(V) ->
+    case [K || K <- Known, atom_to_binary(K) === V] of
+        [K] -> K;
+        [] -> V
+    end;
+one_of(V, _) -> V.
 
 -spec ensure_sqlite_parent_dir(binary()) -> ok.
 ensure_sqlite_parent_dir(Url) ->
@@ -339,19 +415,15 @@ embedded_drivers() ->
 
 -spec close_conn(conn()) -> ok | {error, db_error()}.
 close_conn(Conn) when is_map(Conn) ->
-    case Conn?.adapter ?? none of
-        none -> ok;
-        _ ->
-            case invoke_adapter_opt(Conn, close_connection, #{}) of
-                ok -> ok;
-                {error, unsupported_op} -> ok;
-                {error, _} = Err -> Err
-            end
+    case invoke_adapter_opt(Conn, close_connection, #{}) of
+        ok -> ok;
+        {error, unsupported_op} -> ok;
+        {error, _} = Err -> Err
     end.
 
 -spec redact_conn(conn()) -> map().
 redact_conn(Conn) when is_map(Conn) ->
-    Conn#{url => kylix_native_deps:redact_url(Conn.url)}.
+    maps:without([state], Conn).
 
 -spec table(conn(), binary() | charlist() | atom()) -> kylix_query_provider:source_descriptor().
 table(Conn, Table) -> table(Conn, Table, #{}).
@@ -662,8 +734,7 @@ invoke_adapter_opt(Conn, Op, Payload) ->
 
 -spec invoke_adapter(conn(), atom(), map() | tuple()) -> ok | {ok, {hit, map()} | map() | [map()] | binary() | atom() | non_neg_integer()} | {ok, [map()], boolean()} | {error, db_error()}.
 invoke_adapter(Conn, Op, Payload) ->
-    case Conn?.adapter ?? none of
-        none -> {error, {no_database_adapter, Conn.dialect}};
+    case Conn.adapter of
         Fn when is_function(Fn, 3) -> Fn(Conn, Op, Payload);
         Mod when is_atom(Mod) -> Mod:db_exec(Conn, Op, Payload)
     end.
@@ -741,8 +812,6 @@ open({cursor, Conn, Sql, Params}) ->
             {ok, #state{conn = Conn, cursor_id = CursorId, batch_size = BatchSize, rows = [], eof = false, sql = Sql, params = Params}};
         {error, unsupported_op} ->
             {ok, #state{conn = Conn, cursor_id = none, batch_size = BatchSize, rows = none, eof = false, sql = Sql, params = Params}};
-        {error, {no_database_adapter, _}} ->
-            {ok, #state{conn = Conn, cursor_id = none, batch_size = BatchSize, rows = none, eof = false, sql = Sql, params = Params}};
         {error, _} = Err -> Err
     end.
 
@@ -775,13 +844,9 @@ message(_, _) -> ignore.
 
 -spec close(#state{}) -> ok.
 close(#state{conn = Conn, cursor_id = Cid}) ->
-    case Conn?.adapter ?? none of
-        none -> ok;
-        _ ->
-            Payload = Cid === none ? #{} : #{cursor_id => Cid},
-            _ = invoke_adapter(Conn, close_cursor, Payload),
-            ok
-    end.
+    Payload = Cid === none ? #{} : #{cursor_id => Cid},
+    _ = invoke_adapter(Conn, close_cursor, Payload),
+    ok.
 
 -spec to_bin(atom() | binary() | charlist()) -> binary().
 to_bin(A) when is_atom(A) -> atom_to_binary(A);
@@ -1386,7 +1451,7 @@ release_target(Target) ->
     case filelib:is_regular(chars(Target)) andalso filelib:is_regular(chars(Wal)) of
         false -> ok;
         true ->
-            case connect(sqlite_url(Target), #{journal_mode => delete, busy_timeout => 1000}) of
+            case connect(#datasource{url = sqlite_url(Target), sqlite = #{journal_mode => delete, busy_timeout => 1000}}) of
                 {ok, Conn} -> _ = close_conn(Conn), ok;
                 {error, Reason} ->
                     case is_locked(Reason) of
@@ -1410,7 +1475,7 @@ verify_sqlite_file(Path) ->
     case has_sqlite_header(Path) of
         false -> {error, {invalid_backup, not_a_sqlite_database}};
         true ->
-            case connect(sqlite_url(Path), #{journal_mode => delete}) of
+            case connect(#datasource{url = sqlite_url(Path), sqlite = #{journal_mode => delete}}) of
                 {error, Reason} -> {error, {invalid_backup, Reason}};
                 {ok, Conn} ->
                     defer close_conn(Conn),
