@@ -555,15 +555,15 @@ format_beam_fun_type({type, _, bounded_fun, [Inner, _]}) ->
 format_beam_fun_type(_) -> {[], "unknown"}.
 
 -spec erl_pp_type(tuple()) -> erlang:string().
-erl_pp_type({type, _, N, []}) -> atom_to_list(N) ++ "()";
+erl_pp_type({type, _, N, []}) -> atom_to_list(N) ++ ~s"()";
 erl_pp_type({type, _, N, Args}) when is_list(Args) ->
-    atom_to_list(N) ++ "(" ++ lists:flatten(lists:join(", ", [erl_pp_type(A) || A <- Args, is_tuple(A)])) ++ ")";
+    atom_to_list(N) ++ ~s"(" ++ lists:flatten(lists:join(~s", ", [erl_pp_type(A) || A <- Args, is_tuple(A)])) ++ ~s")";
 erl_pp_type({remote_type, _, [{atom, _, M}, {atom, _, N}, Args]}) ->
-    atom_to_list(M) ++ ":" ++ atom_to_list(N) ++ "(" ++ lists:flatten(lists:join(", ", [erl_pp_type(A) || A <- Args, is_tuple(A)])) ++ ")";
+    atom_to_list(M) ++ ~s":" ++ atom_to_list(N) ++ ~s"(" ++ lists:flatten(lists:join(~s", ", [erl_pp_type(A) || A <- Args, is_tuple(A)])) ++ ~s")";
 erl_pp_type({atom, _, A}) -> atom_to_list(A);
 erl_pp_type({integer, _, I}) -> integer_to_list(I);
 erl_pp_type({var, _, V}) -> atom_to_list(V);
-erl_pp_type(_) -> "unknown".
+erl_pp_type(_) -> ~s"unknown".
 
 %% -------------------------------------------------------------------
 %% Graph & entity assembly

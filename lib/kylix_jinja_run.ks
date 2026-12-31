@@ -21,7 +21,7 @@
 %% For the filters
 -export([value/1, is_undefined/1, no_value/1, is_string/1, str/1, repr/1, escape/1, items/1, pairs/1, key/1, equal/2, less/2, type/1]).
 
--type jval() :: atom() | number() | bitstring() | fun() | [jval()] | tuple() | map().
+-type jval() :: atom() | number() | bitstring() | boolean() | null | undefined | fun() | [jval()] | tuple() | #{jval() => jval()}.
 -type template() :: #{name := binary(), root := (page) -> iodata, blocks := #{atom() => (page, map, pos_integer) -> iodata}}.
 %% The key of a template that is being used
 -type page() :: {'$jinja', non_neg_integer()}.
@@ -383,7 +383,6 @@ is_true(V) when is_map(V) -> map_size(V) > 0;
 is_true(_) -> true.
 
 %% The text of a value, as str() of Python
--type jval() :: atom() | number() | bitstring() | boolean() | null | undefined | fun() | [jval()] | tuple() | #{jval() => jval()}.
 -spec str(jval()) -> binary().
 str(V) when is_binary(V) -> V;
 str(V) when is_integer(V) -> integer_to_binary(V);
