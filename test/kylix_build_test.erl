@@ -186,15 +186,15 @@ mistakes() ->
 sources() ->
     _ = os:cmd("rm -rf exe/ks exe/made"),
     file("ks/hi.hrl", "-record(hi, {name}).\n"),
-    file("ks/hi.ks", "-module(hi).\n-include(\"hi.hrl\").\n-export([main/1]).\nmain([N]) ->\n    H = #hi{name = N},\n    io:format(\"~ts~n\", [~f\"Olá, {{H#hi.name:>5}}! {{hi_other:map().trin()}}\"]);\nmain([]) ->\n    error(none).\n"),
-    file("ks/hi_other.ks", "-module(hi_other).\n-export([map/0]).\nmap() -> #{a => 7}.\n"),
+    file("ks/hi.ks", "-module(hi).\n-include(\"hi.hrl\").\n-export([main/1]). -spec main([charlist()]) -> ok.\nmain([N]) ->\n    H = #hi{name = N},\n    io:format(\"~ts~n\", [~f\"Olá, {{H#hi.name:>5}}! {{hi_other:data().trin()}}\"]);\nmain([]) ->\n    error(none).\n"),
+    file("ks/hi_other.ks", "-module(hi_other).\n-export([data/0]). -spec data() -> #{a := integer()}.\ndata() -> #{a => 7}.\n"),
     file("ks/two.ks", "-module(two).\n"), file("ks/two.erl", "-module(two).\n"),
-    file("ks/wrong.ks", "-module(wrong).\n-export([main/1]).\nmain(_) ->\n    ~f\"{{X}}\".\n"),
+    file("ks/wrong.ks", "-module(wrong).\n-export([main/1]). -spec main([charlist()]) -> string().\nmain(_) ->\n    ~f\"{{X}}\".\n"),
     file("ks/open.ks", "-module(open).\nf() ->\n    ~f\"{{X\".\n"),
     K = filename:join([code:root_dir(), "bin", "kylix"]),
     Is = fun(Text, Parts) -> [P || P <- Parts, not has(Text, P)] end,
     Wrong1 = build("-o hi ks/hi.ks ks/hi_other.ks"),
-    file("ks/hi.ks", "-module(hi).\n-include(\"hi.hrl\").\n-export([main/1]).\nmain([N]) ->\n    H = #hi{name = N},\n    io:format(\"~ts~n\", [~f\"Olá, {{H#hi.name:>5}}! {{hi_other:map().a}}\"]);\nmain([]) ->\n    error(none).\n"),
+    file("ks/hi.ks", "-module(hi).\n-include(\"hi.hrl\").\n-export([main/1]). -spec main([charlist()]) -> ok.\nmain([N]) ->\n    H = #hi{name = N},\n    io:format(\"~ts~n\", [~f\"Olá, {{H#hi.name:>5}}! {{hi_other:data().a}}\"]);\nmain([]) ->\n    error(none).\n"),
     Built = build("-o hi ks/hi.ks ks/hi_other.ks"),
     Failed = alone("./hi"),
     Made = sh(K ++ " erl -o made ks/hi.ks ks/hi_other.ks"), Again = sh(K ++ " erl -o made ks/hi.ks"),
@@ -206,7 +206,7 @@ sources() ->
         {"ks: lines of an error", [], Is(Failed, ["{line,8}", "rc=1"])},
         {"kylix erl", {"made/hi.erl\nmade/hi_other.erl\nrc=0\n", "made/hi.erl\nrc=0\n", "rc=0\n"}, {Made, Again, Compiled}},
         {"--checks", {"[[2],1]\nrc=0\n", "[[2],2]\nrc=0\n", "[result,1]\nrc=0\n", []}, begin
-            file("ks/ck.ks", "-module(ck).\n-export([main/1]).\n-type small() :: integer() where Value < 2.\n-spec f(integer()) -> [small()].\nf(X) -> [X].\n-spec g(small()) -> term().\ng(X) -> X.\nt(F, X) -> try F(X) catch error:{badtype, #{argument := A}} -> A end.\nmain(_) -> io:format(\"~w~n\", [[t(fun f/1, 2), t(fun g/1, 2)]]).\n"),
+            file("ks/ck.ks", "-module(ck).\n-export([main/1]). -spec main([charlist()]) -> ok. -spec t(fun((integer()) -> A), integer()) -> A when A :: term().\n-type small() :: integer() where Value < 2.\n-spec f(integer()) -> [small()].\nf(X) -> [X].\n-spec g(small()) -> integer().\ng(X) -> X.\nt(F, X) -> try F(X) catch error:{badtype, #{argument := A}} -> A end.\nmain(_) -> io:format(\"~w~n\", [[t(fun f/1, 2), t(fun g/1, 2)]]).\n"),
             Run = fun(Option) -> _ = build(Option ++ "-o ck ks/ck.ks"), alone("./ck") end,
             {Run(""), Run("--checks off "), Run("--checks full "), Is(build("--checks some -o ck ks/ck.ks"), ["full, on or off", "rc=1"])} end},
         {"kylix erl: a file of the user", {[], "-module(hi).\n"}, {Is(sh(K ++ " erl -o made ks/hi.ks"), ["made/hi.erl was not made by kylix erl", "rc=1"]), binary_to_list(element(2, file:read_file("exe/made/hi.erl")))}},
@@ -244,7 +244,7 @@ dependencies() ->
     Base = fun(V) -> [
         {"Makefile", "PROJECT = base\nPROJECT_DESCRIPTION = Base \\\n  of all\nPROJECT_VERSION = " ++ V ++ "\nLOCAL_DEPS = crypto\ndefine PROJECT_ENV\n[{x, 1}]\nendef\ninclude erlang.mk\n"},
         {"include/base.hrl", "-define(BASE, \"" ++ V ++ "\").\n"},
-        {"src/base.ks", "-module(base).\n-export([name/0]).\nname() -> binary_to_list(~f\"base {{" ++ V ++ "}}\").\n"}] end,
+        {"src/base.ks", "-module(base).\n-export([name/0]). -spec name() -> charlist().\nname() -> binary_to_list(~f\"base {{" ++ V ++ "}}\").\n"}] end,
     repository("shape", "v1", Shape("1")), repository("shape", "v2", Shape("2")),
     repository("base", "1.0", Base("1.0")), repository("base", "2.0", Base("2.0")),
     repository("other", "1", [{"src/other.app.src", "{application, other, [{vsn, \"1\"}, {applications, [kernel, stdlib]}]}."},
@@ -349,6 +349,7 @@ vfs_and_project() ->
     file("proj/src/demo.ks",
         "-module(demo).\n"
         "-export([main/1]).\n"
+        "-spec main([charlist()]) -> ok.\n"
         "main(_) ->\n"
         "    {ok, Root} = file:list_dir(\"/@kylix\"),\n"
         "    {ok, BigFd} = file:open(\"/@kylix/static/big.txt\", [read, raw, binary]),\n"

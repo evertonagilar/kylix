@@ -457,7 +457,7 @@ test-db: vm build/erl/.ready ## kylix_db (#166, #181 Stage D)
 	./build/otp/bin/kylix erl -o build/test test/kylix_db_test.ks
 	./build/otp/bin/erlc -o build/test build/test/kylix_db_test.erl
 	@cd build/test && timeout 100 ../otp/bin/erl -noinput -eval "kylix_db_test:run()."
-	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_native_deps.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_db.erl\", \"kylix_db_test.erl\"]], halt()."
+	@cd build/test && $(OTHER) -noinput -eval "code:add_patha(\"other\"), [{ok,_} = compile:file(F, [{outdir,\"other\"}, nowarn_types]) || F <- [\"../otp/lib/kylix-$(VERSION)/src/kylix_stream.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_native_deps.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_query_provider.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_string.erl\", \"../otp/lib/kylix-$(VERSION)/src/kylix_db.erl\", \"kylix_db_test.erl\"]], halt()."
 	@cd build/test && timeout 100 $(OTHER) -noinput -pa other -eval "kylix_db_test:run()."
 
 test-native-deps: vm build/erl/.ready ## kylix_native_deps (#166)
