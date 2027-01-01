@@ -75,12 +75,14 @@ accounts(_) -> {error, unsupported}.
 %% authenticates, and its credential is another one, with only the rights that it needs. start/1 does not know this section for
 %% oauth2, so that nobody asks for it and does not use it: take it out of what goes there.
 -spec manager(section()) -> {ok, kylix_security:provider_handle()} | none | {error, fault()}.
-manager(#{"identity-management" := #{"provider" := "keycloak"} = Given, "authentication" := #{"issuer" := Issuer} = Authentication}) ->
+manager(#{"identity-management" := #{"provider" := Name} = Given, "authentication" := #{"issuer" := Issuer} = Authentication}) when Name === "keycloak"; Name === "kauth_admin" ->
+    %% By their names, as the providers of above
+    {Provider, Module, Names} = case Name of "keycloak" -> {keycloak, kylix_keycloak, kylix_keycloak:names()}; "kauth_admin" -> {kauth_admin, kylix_kauth, kylix_kauth:names()} end,
     maybe
-        {ok, Own} ?= options(maps:remove("provider", Given), "identity-management.", kylix_keycloak:names()),
+        {ok, Own} ?= options(maps:remove("provider", Given), "identity-management.", Names),
         Trust = case Authentication of #{"cacertfile" := File} -> #{cacertfile => File}; _ -> #{} end,
-        ok = kylix_security:register_provider(identity_manager, keycloak, kylix_keycloak),
-        case kylix_security:start_provider(identity_manager, keycloak, maps:merge(Trust, Own#{issuer => Issuer})) of
+        ok = kylix_security:register_provider(identity_manager, Provider, Module),
+        case kylix_security:start_provider(identity_manager, Provider, maps:merge(Trust, Own#{issuer => Issuer})) of
             {error, Why} when is_atom(Why) -> {error, {Why, "identity-management"}};
             {error, {What, Which}} -> {error, {What, <<"identity-management.", (binary:replace(Which, "_", "-", [global]))/binary>>}};
             Started -> Started

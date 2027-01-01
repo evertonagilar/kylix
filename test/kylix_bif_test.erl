@@ -679,6 +679,9 @@ grp_web_inet_misc() ->
         safe(fun() ->
             Pkt = <<48,42, 2,1,1, 96,37, 2,1,3, 4,22,"uid=admin,dc=unb,dc=br", 128,8,"password">>,
             {Tlv, <<>>} = asn1rt_nif:decode_ber_tlv(Pkt),
+            %% eldap has its packets as lists
+            {Tlv, <<>>} = asn1rt_nif:decode_ber_tlv(binary_to_list(Pkt)),
+            {'EXIT', {badarg, _}} = (catch asn1rt_nif:decode_ber_tlv(48)),
             {Tlv, iolist_to_binary(asn1rt_nif:encode_ber_tlv(Tlv)) =:= Pkt}
         end)
     ].

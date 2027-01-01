@@ -14,6 +14,8 @@ Autenticação, autorização de recurso e administração de identidades são c
 | `kylix_identity_manager` | Behaviour opcional de administração de usuários e grupos com caller explícito (`get_user/2`, `list_users/2`, `create_user/3`, `disable_user/3`, `list_groups/2`, `set_membership/4`). |
 | `kylix_cli_login` | O login de uma pessoa em um programa de terminal, pelo navegador, com o token em um arquivo só dela. |
 | `kylix_keycloak` | O provider `keycloak` de administração: usuários e grupos de um realm, pela API de administração dele. |
+| `kylix_kauth` | O provider `kauth_admin` de administração: as pessoas e os grupos do KAuth. |
+| `kylix_ldap` | Pessoas e grupos de um LDAP ou Active Directory, com a senha conferida nele. |
 | `kylix_auth` | Escolhe o provider pela seção `security` do `application.yaml`. |
 | `kylix_oauth2` | Provider `oauth2` único (`#201`), para EMSBus, Keycloak e KAuth: token JWT ou introspecção. |
 | `kylix_issuer` | O servidor de autorização: metadados (RFC 8414 e OpenID Connect), chaves e pedidos por TLS. |
@@ -265,9 +267,9 @@ Uma transação é da conexão inteira: ninguém pode ler ou gravar no meio dela
 - Em `change/2`, `{error, Motivo}` desfaz tudo e é a resposta. Não chame `read/2` nem `change/2` de dentro de um trabalho: use a conexão que ele recebeu.
 - Uma falha do banco responde `{error, unavailable}`, e o próximo trabalho abre o arquivo de novo.
 
-## Administrar as contas do servidor de identidade (`keycloak`)
+## Administrar as contas do servidor de identidade
 
-O OAuth 2.0 autentica, mas não cria nem desabilita contas: cada servidor tem uma API própria para isso. `kylix_auth:manager/1` escolhe quem fala com ela, pela seção `identity-management`. O endereço vem do mesmo `issuer` que autentica, então nunca é o de outro realm.
+O OAuth 2.0 autentica, mas não cria nem desabilita contas: cada servidor tem uma API própria para isso. `kylix_auth:manager/1` escolhe quem fala com ela, pela seção `identity-management`. O endereço vem do mesmo `issuer` que autentica, então nunca é o de outro servidor.
 
 ```yaml
 security:
@@ -288,6 +290,32 @@ security:
 ok = Manager:disable_user(Realm, Caller, Ana.id).
 ```
 
+O servidor de identidade só conhece o cliente, e não quem pediu. Antes de chamar, o programa confere se a pessoa pode, e registra. Com `kylix_local_auth`, as funções são as mesmas sobre as contas do próprio programa, e recebem o nome da conta no lugar do `id`.
+
+### Com o KAuth (`kauth_admin`)
+
+Registre no KAuth um cliente só para isto, com os escopos de que o programa precisa:
+
+```yaml
+id: loja-identity
+type: confidential
+grant-types: [client_credentials]
+audiences: [kauth-admin]
+scopes: [users.read, users.write, groups.read, groups.write]
+```
+
+| Opção | Padrão | O que é |
+|---|---|---|
+| `client-id`, `client-secret` | obrigatórias | O cliente acima. |
+| `timeout` | `5000` | Milissegundos de cada pedido. |
+
+- `create_user/3` recebe `username` e, se quiser, `first_name` e `last_name`. O KAuth não guarda e-mail, e `email` é `invalid_argument`. O registro volta com `invitation`, o endereço onde a pessoa escolhe a senha. Ele vale uma vez e não aparece de novo.
+- `set_membership/4` troca todos os grupos da pessoa. Se um grupo tem direitos no seu programa, isto os dá: peça mais de quem pode fazê-lo.
+- A conta de quem administra o KAuth não muda por aqui: a resposta é `forbidden`.
+- Se o KAuth não responde, a resposta é `unavailable`, e não se sabe se a mudança foi feita. Repetir não faz dois: `create_user/3` diz `already_exists`, e as outras dão o mesmo resultado.
+
+### Com o Keycloak (`keycloak`)
+
 | Opção | Padrão | O que é |
 |---|---|---|
 | `client-id`, `client-secret` | obrigatórias | Um cliente do realm com conta de serviço, só para isto. |
@@ -296,10 +324,43 @@ ok = Manager:disable_user(Realm, Caller, Ana.id).
 
 Dê à conta de serviço só os papéis de `realm-management` que o programa precisa: `view-users` e `query-groups` para ler, e `manage-users` para criar e desabilitar. `capabilities/1` responde pelo que ela tem de verdade.
 
-- **O Keycloak só conhece o cliente, e não quem pediu.** Antes de chamar, o programa confere se a pessoa pode, e registra.
 - `create_user/3` recebe `username` e, se quiser, `email`, `first_name` e `last_name`. Nenhuma senha passa pelo programa: a conta nasce sem ela, e a pessoa a escolhe pelos meios do Keycloak.
 - `disable_user/3` encerra também as sessões no Keycloak. Um JWT já emitido vale até expirar para quem só confere a assinatura.
-- Com `kylix_local_auth`, as funções são as mesmas sobre as contas do próprio programa, e recebem o nome da conta no lugar do `id`.
+
+## As pessoas de um diretório (`kylix_ldap`)
+
+`kylix_ldap` procura uma pessoa em um LDAP ou Active Directory, confere a senha no próprio diretório e lê os grupos. Ele só lê. É para quem guarda as identidades, como o KAuth: uma aplicação comum usa o provider `oauth2`.
+
+```erlang
+{ok, Directory} = kylix_ldap:open(#{
+    url => "ldaps://ldap.example.com",
+    base_dn => "dc=example,dc=com",
+    bind_dn => "cn=reader,dc=example,dc=com",
+    bind_password => Secret
+}),
+{ok, #{id := Id, username := Name, groups := Groups}} = kylix_ldap:authenticate(Directory, "ana", Password),
+{ok, Now} = kylix_ldap:find(Directory, Id).
+```
+
+| Opção | Padrão | O que é |
+|---|---|---|
+| `url` | obrigatória | `ldaps://host[:porta]`, ou `ldap://` com `start_tls`. Sem TLS, só `127.0.0.1` ou `localhost` |
+| `start_tls` | `false` | TLS sobre a porta comum. Se o diretório recusa, a senha não é enviada |
+| `cacertfile` | as autoridades do sistema | Quem assina o certificado. O certificado e o nome são sempre conferidos |
+| `base_dn`, `group_base_dn` | obrigatória, a mesma | Onde estão as pessoas e os grupos |
+| `bind_dn`, `bind_password` | obrigatórias | Uma conta que só lê |
+| `login_attribute`, `id_attribute`, `name_attribute` | `uid`, `entryUUID`, `cn` | No Active Directory: `sAMAccountName`, `objectGUID` e `displayName` |
+| `member_attribute`, `object_class` | `member`, `person` | O que diz quem está em um grupo, e o que é uma pessoa |
+| `timeout` | `5000` | Milissegundos de cada passo |
+
+- **O que a pessoa digita é um valor do protocolo**, e não parte de um texto de filtro ou de DN. `*` e `)(uid=*` são nomes que não existem.
+- **Uma senha vazia é recusada aqui.** Muitos diretórios respondem "sim" a ela.
+- **`id` não muda** quando a pessoa troca de nome. Guarde-o, e não o DN. Um que não é texto, como `objectGUID`, vem como `hex:...`.
+- **Grupos dentro de grupos** contam, até 8 níveis e 500 grupos. Mais do que isso é erro, e não uma lista pela metade. Os DN vêm na forma de `canonical_dn/1`, própria para comparar.
+- **`unavailable` não é "senha errada".** O diretório não respondeu, ou respondeu algo que não serve: dois com o mesmo nome, um desvio para outro servidor. Nunca deixe a pessoa entrar por outro caminho.
+- Limite as tentativas com `kylix_local_auth:limited/4`. No máximo 16 pedidos correm ao mesmo tempo.
+
+`make test-ldap` testa com um OpenLDAP. Com o Active Directory ainda não houve teste: o que há dele foi simulado.
 
 ## Login pelo navegador (`#202`)
 
@@ -498,6 +559,7 @@ As mesmas consultas, pela linguagem, estão em [SEMANTIC_ENGINE.md](SEMANTIC_ENG
 ```sh
 make test-security
 make test-keycloak      # Keycloak de verdade, em um contêiner só do teste
+make test-ldap          # OpenLDAP de verdade, em um contêiner só do teste
 make test-spec
 make test-flash
 ```

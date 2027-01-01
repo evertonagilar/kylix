@@ -1,0 +1,76 @@
+dn: dc=example,dc=test
+objectClass: dcObject
+objectClass: organization
+dc: example
+o: Example
+
+dn: cn=reader,dc=example,dc=test
+objectClass: organizationalRole
+objectClass: simpleSecurityObject
+cn: reader
+userPassword: reader-of-the-test
+
+dn: ou=people,dc=example,dc=test
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=groups,dc=example,dc=test
+objectClass: organizationalUnit
+ou: groups
+
+dn: uid=ana,ou=people,dc=example,dc=test
+objectClass: inetOrgPerson
+uid: ana
+cn: Ana Lima
+sn: Lima
+userPassword: password-of-ana
+
+dn: uid=bruno,ou=people,dc=example,dc=test
+objectClass: inetOrgPerson
+uid: bruno
+cn: Bruno Sá
+sn: Sá
+userPassword: password-of-bruno
+
+dn: uid=local,ou=people,dc=example,dc=test
+objectClass: inetOrgPerson
+uid: local
+cn: Another person
+sn: Person
+userPassword: password-of-there
+
+dn: uid=twin,ou=people,dc=example,dc=test
+objectClass: inetOrgPerson
+uid: twin
+cn: Twin One
+sn: One
+userPassword: password-of-twin
+
+dn: cn=Twin Two,ou=people,dc=example,dc=test
+objectClass: inetOrgPerson
+uid: twin
+cn: Twin Two
+sn: Two
+userPassword: password-of-twin
+
+dn: cn=Devs,ou=groups,dc=example,dc=test
+objectClass: groupOfNames
+cn: Devs
+member: uid=ana,ou=people,dc=example,dc=test
+
+dn: cn=engineering,ou=groups,dc=example,dc=test
+objectClass: groupOfNames
+cn: engineering
+member: cn=Devs,ou=groups,dc=example,dc=test
+
+dn: cn=circle,ou=groups,dc=example,dc=test
+objectClass: groupOfNames
+cn: circle
+member: cn=engineering,ou=groups,dc=example,dc=test
+member: cn=circle,ou=groups,dc=example,dc=test
+
+dn: cn=admins,ou=groups,dc=example,dc=test
+objectClass: groupOfNames
+cn: admins
+member: uid=ana,ou=people,dc=example,dc=test
+member: uid=bruno,ou=people,dc=example,dc=test

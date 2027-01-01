@@ -16,9 +16,9 @@
 
 -export([init/1, close/1, capabilities/1, authenticate/3, names/1, web/1, logout/2]).
 -export([bootstrap_admin/4, bootstrap_terminal/1, needs_bootstrap/1]).
--export([login/4, verify_login/3, verify_login/4, change_password/4]).
+-export([login/4, verify_login/3, verify_login/4, limited/4, change_password/4]).
 -export([create_session/2, verify_session/2, rotate_session/2, revoke_session/2, revoke_user_sessions/3]).
--export([get_user/2, get_user_by_id/2, list_users/2, create_user/3, disable_user/3, enable_user/3, set_password/4, set_display_name/4]).
+-export([get_user/2, get_user_by_id/2, list_users/2, create_user/3, disable_user/3, enable_user/3, set_password/4, set_display_name/4, rename_user/4]).
 -export([list_groups/2, set_membership/4, set_roles/4, set_permissions/4, list_audit/3, backup/3]).
 -export_type([accounts/0, options/0, login/0]).
 
@@ -256,6 +256,20 @@ verify_login(#{store := Store} = Accounts, Username, Password, Context) ->
         principal(Accounts, Account, Grants)
     else
         {error, Why} when Why =/= not_found -> {error, Why};
+        _ -> {error, invalid_credentials}
+    end.
+
+%% The same limits of wrong passwords, for one that another one checks, as a directory. It is not asked when there were too many.
+-spec limited(accounts(), Username :: binary(), kylix_security:request_context(), fun(() -> {ok, T} | {error, invalid_credentials | unavailable})) ->
+    {ok, T} | {error, invalid_credentials | unavailable}.
+limited(Accounts, Username, Context, Check) ->
+    case is_name(Username) andalso attempted(Accounts, Username, Context) of
+        {ok, Attempt} ->
+            case Check() of
+                {ok, Found} -> forgiven(Accounts, Attempt), {ok, Found};
+                {error, unavailable} -> refused(Accounts, Attempt);
+                {error, _} -> {error, invalid_credentials}
+            end;
         _ -> {error, invalid_credentials}
     end.
 
@@ -508,6 +522,11 @@ enable_user(Accounts, Caller, Username) ->
 -spec set_display_name(accounts(), caller(), Username :: binary(), DisplayName :: binary()) -> ok | {error, fault()}.
 set_display_name(Accounts, Caller, Username, Name) ->
     is_name(Name) ? managed(Accounts, Caller, Username, "set-display-name", "", (Conn, #{id := Id}) -> kylix_local_store:set_name(Conn, Id, Name, now_s())) : {error, invalid_argument}.
+
+%% The id, that the others know it by, stays.
+-spec rename_user(accounts(), caller(), Username :: binary(), New :: binary()) -> ok | {error, fault()}.
+rename_user(Accounts, Caller, Username, New) ->
+    is_name(New) ? managed(Accounts, Caller, Username, "rename", New, (Conn, #{id := Id}) -> kylix_local_store:set_username(Conn, Id, New, now_s())) : {error, invalid_argument}.
 
 %% For who lost it. The sessions end.
 -spec set_password(accounts(), caller(), Username :: binary(), New :: binary()) -> ok | {error, fault()}.

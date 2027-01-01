@@ -5584,9 +5584,9 @@ pub fn asn1_nif(vm: &mut Vm, _: u64, index: usize, args: &[Term]) -> Result<Term
     let error = Term::Atom(vm.intern("error"));
     match ASN1_STUBS[index].0 {
         "decode_ber_tlv_raw" => {
-            let Term::Bin(b) = &args[0] else { return Err(vm.make_error("badarg")) };
-            if b.bit_len() % 8 != 0 { return Err(vm.make_error("badarg")); }
-            let (bytes, mut at) = (b.to_bytes_aligned(), 0);
+            // An iolist, as in OTP: eldap has its packets as lists.
+            let (mut bytes, mut at) = (vec![], 0);
+            if matches!(args[0], Term::Int(_)) || collect_iolist(&args[0], &mut bytes).is_err() { return Err(vm.make_error("badarg")); }
             Ok(match ber_decode(&bytes, &mut at) {
                 Ok(tlv) => Term::tuple(vec![tlv, Term::Bin(BinVal::from_bytes(bytes[at..].to_vec()))]),
                 Err(reason) => Term::tuple(vec![error, Term::tuple(vec![Term::Atom(vm.intern(reason)), Term::int(at as i128)])]),

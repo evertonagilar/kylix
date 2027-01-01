@@ -13,7 +13,7 @@ runtime() ->
     %% Some include files of other applications by the paths of the source tree.
     [ok = file:make_symlink(filename:basename(code:lib_dir(A)), code:lib_dir() ++ "/" ++ atom_to_list(A)) || A <- [kernel, stdlib, compiler]],
     [build_app(A) || A <- [asn1, public_key, os_mon, xmerl, syntax_tools, compiler, odbc, parsetools, tools,
-                           runtime_tools, eunit, tftp, reltool, edoc, ssh, dialyzer]],
+                           runtime_tools, eunit, tftp, reltool, edoc, ssh, dialyzer, eldap]],
     build_erts(),
     build_tree().
 
@@ -65,6 +65,13 @@ asn1_headers() ->
         ok = asn1ct:compile(F, [ber,der,noobj,asn1config,{i,Dir},{i,"asn1"},{outdir,"asn1"}])
     end, filelib:wildcard(Dir ++ "/*.asn1")).
 
+%% The distribution has this module only compiled.
+generated(eldap, Dir) ->
+    ok = filelib:ensure_dir("asn1/x"),
+    ok = asn1ct:compile(Dir ++ "/asn1/ELDAPv3.asn1", [ber,noobj,legacy_erlang_types,{outdir,"asn1"}]),
+    ["asn1/ELDAPv3.erl"];
+generated(_, _) -> [].
+
 build() ->
     {ok,Binary} = file:read_file("exports.etf"),
     All = binary_to_term(Binary),
@@ -94,7 +101,7 @@ build_app(App) ->
     Dest = "otp/lib/" ++ filename:basename(Dir),
     Ebin = Dest ++ "/ebin",
     ok = filelib:ensure_dir(Ebin ++ "/x"),
-    Src = filelib:wildcard(Dir ++ "/src/**/*.erl"),
+    Src = filelib:wildcard(Dir ++ "/src/**/*.erl") ++ generated(App, Dir),
     [_|_] = Src,
     %% Never silently drop a module when the distribution layout changes.
     Names = lists:sort([filename:basename(F,".erl") || F <- Src]),

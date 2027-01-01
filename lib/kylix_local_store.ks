@@ -3,7 +3,7 @@
 %% The connection is with kylix_db_owner. Here there are only rows. Who may do what is with kylix_local_auth.
 -module(kylix_local_store).
 -export([start_link/1, stop/1, read/2, change/2]).
--export([find/2, find_id/2, count/1, all/1, insert/2, set_password/4, replace_password/4, set_enabled/4, set_name/4, grants/2, set_grants/5, admins/1]).
+-export([find/2, find_id/2, count/1, all/1, insert/2, set_password/4, replace_password/4, set_enabled/4, set_name/4, set_username/4, grants/2, set_grants/5, admins/1]).
 -export([drop_sessions/2, note/2, notes/3]).
 -export_type([store/0, place/0, account/0, grant/0, note/0]).
 
@@ -21,6 +21,7 @@
 -define(MAX_NOTES, 100000).
 
 -sql count_accounts :: #{ SELECT COUNT(*) AS total FROM accounts }.
+-sql change_username :: { UPDATE accounts SET username = :username, username_key = :key, updated_at = :now WHERE id = :id }.
 -sql all_accounts :: #{ SELECT id, username, display_name, kind, enabled, password_hash, sessions_from FROM accounts ORDER BY username_key }.
 -sql account_by_name :: #{ SELECT id, username, display_name, kind, enabled, password_hash, sessions_from FROM accounts WHERE username_key = :key }.
 -sql account_by_id :: #{ SELECT id, username, display_name, kind, enabled, password_hash, sessions_from FROM accounts WHERE id = :id }.
@@ -152,6 +153,14 @@ replace_password(Conn, Id, Old, New) ->
 set_enabled(Conn, Id, Enabled, Now) ->
     kylix_db_owner:done(kylix_db:exec(Conn, update_enabled(), #{id => Id, enabled => Enabled ? 1 : 0, now => Now})),
     ok.
+
+%% The name of another account is not taken.
+-spec set_username(conn(), Id :: binary(), Username :: binary(), Now :: integer()) -> ok | {error, already_exists}.
+set_username(Conn, Id, Username, Now) ->
+    case find(Conn, Username) of
+        {ok, #{id := Other}} when Other =/= Id -> {error, already_exists};
+        _ -> kylix_db_owner:done(kylix_db:exec(Conn, change_username(), #{id => Id, username => Username, key => key(Username), now => Now})), ok
+    end.
 
 -spec set_name(conn(), Id :: binary(), DisplayName :: binary(), Now :: integer()) -> ok.
 set_name(Conn, Id, Name, Now) ->

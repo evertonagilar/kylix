@@ -305,6 +305,16 @@ test_management() ->
     {ok, #{display_name := "Ana Lima"}} = kylix_local_auth:get_user(Accounts, "ana"),
     ok = kylix_local_auth:set_display_name(Accounts, Admin, "ana", "Ana Souza"),
     {error, invalid_argument} = kylix_local_auth:set_display_name(Accounts, Admin, "ana", ""),
+    ok = kylix_local_auth:rename_user(Accounts, Admin, "ana", "ana.souza"),
+    {ok, #{id := AnaId}} = kylix_local_auth:get_user(Accounts, "ana.souza"),
+    {error, already_exists} = kylix_local_auth:rename_user(Accounts, Admin, "ana.souza", "ADMIN"),
+    {error, not_found} = kylix_local_auth:rename_user(Accounts, Admin, "ana", "x"),
+    %% One that another one checks has the same limits.
+    Here = #{remote_addr => "203.0.113.77"},
+    {ok, yes} = kylix_local_auth:limited(Accounts, "of-there", Here, () -> {ok, yes}),
+    [{error, unavailable} = kylix_local_auth:limited(Accounts, "of-there", Here, () -> {error, unavailable}) || _ <- lists:seq(1, 30)],
+    [{error, invalid_credentials} = kylix_local_auth:limited(Accounts, "of-there", Here, () -> {error, invalid_credentials}) || _ <- lists:seq(1, 30)],
+    {error, invalid_credentials} = kylix_local_auth:limited(Accounts, "of-there", Here, () -> error(it_is_not_asked)),
     kylix_local_auth:close(Accounts).
 
 %% Without anybody to manage them, the accounts would be lost.

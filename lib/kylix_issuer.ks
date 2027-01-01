@@ -11,9 +11,9 @@
 %% does not pass by it.
 -module(kylix_issuer).
 -behaviour(gen_server).
--export([start_link/1, stop/1, connect/1, keys/2, endpoint/2, says/2, lists/2, post/4, ask/5, recall/2, keep/4, check_metadata/2, is_allowed/2]).
+-export([start_link/1, stop/1, connect/1, keys/2, endpoint/2, says/2, lists/2, post/4, ask/5, program_token/4, forget/2, recall/2, keep/4, check_metadata/2, is_allowed/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
--export_type([issuer/0, options/0, fault/0]).
+-export_type([issuer/0, options/0, metadata/0, fault/0]).
 
 %% jwks_uri: for a server without discovery. refresh: after how many seconds the keys are asked for again. max_age: after how many
 %% they are not used any more, when the server does not answer. wait: milliseconds between two requests, that a token with an
@@ -121,7 +121,7 @@ post(#{options := Options}, Url, Form, Headers) ->
     end.
 
 %% JSON to an address of the server that is not of OAuth 2.0, as its API of administration, with an access token.
--spec ask(issuer(), get | post | put, Url :: binary(), Token :: binary(), Body :: kylix_jwt:json() | none) -> {ok, 100..599, kylix_jwt:json()} | {error, unavailable | invalid_endpoint}.
+-spec ask(issuer(), get | post | put | patch, Url :: binary(), Token :: binary(), Body :: kylix_jwt:json() | none) -> {ok, 100..599, kylix_jwt:json()} | {error, unavailable | invalid_endpoint}.
 ask(#{options := Options}, Method, Url, Token, Body) ->
     Sent = Body === none ? "" : iolist_to_binary(json:encode(Body)),
     maybe
@@ -132,6 +132,30 @@ ask(#{options := Options}, Method, Url, Token, Body) ->
         {error, {unavailable, _}} -> {error, unavailable};
         {error, _} = Error -> Error
     end.
+
+%% The answer with the access token of the program itself, by client_credentials, that is kept under this name until a little before
+%% it expires. forbidden: the server does not know this credential.
+-spec program_token(issuer(), Name :: binary(), {Id :: binary(), Secret :: binary()}, Form :: [{binary(), binary()}]) -> {ok, metadata()} | {error, unavailable | forbidden}.
+program_token(Issuer, Name, {Id, Secret}, Form) ->
+    case recall(Issuer, Name) of
+        {ok, #{"access_token" := _} = Kept} -> {ok, Kept};
+        _ ->
+            Basic = base64:encode(<<(uri_string:quote(Id))/binary, ":", (uri_string:quote(Secret))/binary>>),
+            maybe
+                {ok, Url} ?= endpoint(Issuer, "token_endpoint"),
+                {ok, 200, #{"access_token" := Token} = Answer} ?= post(Issuer, Url, [{"grant_type", "client_credentials"} | Form], [{"authorization", <<"Basic ", Basic/binary>>}]),
+                true ?= is_binary(Token),
+                Seconds = case Answer of #{"expires_in" := N} when is_integer(N) -> N; _ -> 0 end,
+                ok = keep(Issuer, Name, Answer, erlang:monotonic_time(second) + Seconds - 10),
+                {ok, Answer}
+            else
+                {ok, Status, _} when Status === 400; Status === 401 -> {error, forbidden};
+                _ -> {error, unavailable}
+            end
+    end.
+
+-spec forget(issuer(), Name :: binary()) -> ok.
+forget(Issuer, Name) -> keep(Issuer, Name, #{}, 0).
 
 %% What a server answered, by who asked, until a time in the monotonic seconds. It is lost with the process.
 -spec keep(issuer(), Name :: binary(), Value :: metadata(), Until :: integer()) -> ok.
@@ -267,7 +291,7 @@ object(Body) -> try json:decode(Body) of #{} = Map -> Map; _ -> error catch erro
 %% HTTP: no redirect, a limit of time for the whole answer and of bytes
 %% ------------------------------------------------------------------
 
--spec request(get | post | put, binary(), [{binary(), binary()}], {Type :: binary(), binary()} | none, options()) -> {ok, 100..599, binary()} | {error, {unavailable, why()}}.
+-spec request(get | post | put | patch, binary(), [{binary(), binary()}], {Type :: binary(), binary()} | none, options()) -> {ok, 100..599, binary()} | {error, {unavailable, why()}}.
 request(Method, Url, Headers, Body, #{timeout := Timeout} = Options) ->
     Hs = [{K.to_charlist(), V.to_charlist()} || {K, V} <- [{"accept", "application/json"} | Headers]],
     Asked = case Body of

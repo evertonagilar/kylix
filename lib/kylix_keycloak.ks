@@ -203,7 +203,7 @@ asked(#{issuer := Server, base := Base} = State, Method, Path, Body) ->
             _ when Status >= 200, Status < 300 -> {ok, Answer};
             400 -> {error, invalid_argument};
             %% The token of before a change of the client is not used again.
-            _ when Status === 401; Status === 403 -> ok = kylix_issuer:keep(Server, ?TOKEN, #{}, 0), {error, Status === 403 ? forbidden : unavailable};
+            _ when Status === 401; Status === 403 -> ok = kylix_issuer:forget(Server, ?TOKEN), {error, Status === 403 ? forbidden : unavailable};
             404 -> {error, not_found};
             409 -> {error, conflict};
             _ -> {error, unavailable}
@@ -213,25 +213,15 @@ asked(#{issuer := Server, base := Base} = State, Method, Path, Body) ->
         {error, _} -> {error, unavailable}
     end.
 
-%% The one that there is, or another, and the roles that it has of the administration. It came from the realm itself, by TLS, and
-%% it is the realm that verifies it: here it is only read.
+%% And the roles that it has of the administration. It came from the realm itself, by TLS, and it is the realm that verifies it: here
+%% it is only read.
 -spec token(state()) -> {ok, binary(), Roles :: [json()]} | {error, unavailable | forbidden}.
-token(#{issuer := Server, credential := {Id, Secret}}) ->
-    case kylix_issuer:recall(Server, ?TOKEN) of
-        {ok, #{"token" := Token, "roles" := Roles}} when is_binary(Token), is_list(Roles) -> {ok, Token, Roles};
-        _ ->
-            Basic = base64:encode(<<(uri_string:quote(Id))/binary, ":", (uri_string:quote(Secret))/binary>>),
-            maybe
-                {ok, Url} ?= kylix_issuer:endpoint(Server, "token_endpoint"),
-                {ok, 200, #{"access_token" := Token} = Answer} ?= kylix_issuer:post(Server, Url, [{"grant_type", "client_credentials"}], [{"authorization", <<"Basic ", Basic/binary>>}]),
-                true ?= is_binary(Token),
-                {ok, #{claims := Claims}} ?= kylix_jwt:decode(Token),
-                Roles = case Claims of #{"resource_access" := #{"realm-management" := #{"roles" := L}}} when is_list(L) -> L; _ -> [] end,
-                Seconds = case Answer of #{"expires_in" := N} when is_integer(N) -> N; _ -> 0 end,
-                ok = kylix_issuer:keep(Server, ?TOKEN, #{"token" => Token, "roles" => Roles}, erlang:monotonic_time(second) + Seconds - 10),
-                {ok, Token, Roles}
-            else
-                {ok, Status, _} when Status === 400; Status === 401 -> {error, forbidden};
-                _ -> {error, unavailable}
-            end
+token(#{issuer := Server, credential := Credential}) ->
+    maybe
+        {ok, #{"access_token" := Token}} ?= kylix_issuer:program_token(Server, ?TOKEN, Credential, []),
+        {ok, #{claims := Claims}} ?= kylix_jwt:decode(Token),
+        {ok, Token, case Claims of #{"resource_access" := #{"realm-management" := #{"roles" := L}}} when is_list(L) -> L; _ -> [] end}
+    else
+        {error, forbidden} -> {error, forbidden};
+        _ -> {error, unavailable}
     end.

@@ -7,7 +7,7 @@
 %% credential of the program, so with it who calls is authorized before.
 %%
 %% `kylix_local_auth` has it for its own accounts, that it finds by the
-%% name, and `kylix_keycloak` for a realm, by the id.
+%% name, and `kylix_keycloak` and `kylix_kauth` for a server, by the id.
 -module(kylix_identity_manager).
 
 -export_type([user_record/0, group_record/0, list_options/0, page_result/0]).
@@ -20,7 +20,9 @@
     enabled := boolean,
     %% Absent from the lists of a server that asks for them one by one
     groups => [string],
-    roles => [string]
+    roles => [string],
+    %% Only from create_user, and once: the address where who was created chooses a password
+    invitation => string
 }.
 
 -type group_record :: #{
