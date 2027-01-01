@@ -1,0 +1,7 @@
+%% The commit of each dependency, written by kylix build. Keep it with the program; --update makes another.
+{cowboy,"https://github.com/ninenines/cowboy","2.22.0",
+        "bfcf7aa1c12c0b1d0dc3ed1d3bfde73124fcee97"}.
+{cowlib,"https://github.com/ninenines/cowlib","2.23.0",
+        "6df0a44b9d8d9f56ea6d5299f6764797b4a92edf"}.
+{ranch,"https://github.com/ninenines/ranch","2.5.0",
+       "0309a98e766d14445d9bf3863f21d737a150f883"}.

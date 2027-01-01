@@ -1,0 +1,60 @@
+# Três réplicas com os mesmos dados. Antes, o segredo do grupo, que é aleatório:
+#
+#   kubectl create secret generic grupo --from-literal=segredo="$(openssl rand -base64 48)"
+#
+# A conta do pod só lê e grava ConfigMaps e só olha pods, no namespace dela.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: grupo}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: grupo}
+rules:
+- {apiGroups: [""], resources: [configmaps], verbs: [create]}
+- {apiGroups: [""], resources: [configmaps], resourceNames: [kylix-cluster-grupo], verbs: [get, update]}
+- {apiGroups: [""], resources: [pods], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: grupo}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: grupo}
+subjects: [{kind: ServiceAccount, name: grupo}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: grupo}
+spec:
+  selector: {app: grupo}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: grupo}
+spec:
+  replicas: 3
+  selector: {matchLabels: {app: grupo}}
+  # Um novo entra e recebe tudo antes de um antigo sair.
+  strategy: {rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  template:
+    metadata: {labels: {app: grupo}}
+    spec:
+      serviceAccountName: grupo
+      # O pod que termina sai do grupo antes, e leva alguns segundos.
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: grupo
+        image: grupo:1
+        ports:
+        - {name: http, containerPort: 8080}
+        - {name: grupo, containerPort: 7946}
+        env:
+        - {name: KYLIX_CLUSTER, value: kubernetes}
+        - {name: KYLIX_CLUSTER_NAME, value: grupo}
+        - {name: KYLIX_CLUSTER_SECRET_FILE, value: /run/secrets/grupo/segredo}
+        - {name: KYLIX_CLUSTER_MEMBER, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+        - {name: KYLIX_CLUSTER_UID, valueFrom: {fieldRef: {fieldPath: metadata.uid}}}
+        - {name: KYLIX_CLUSTER_ADDRESS, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+        readinessProbe: {httpGet: {path: /pronto, port: http}, periodSeconds: 2, timeoutSeconds: 6}
+        volumeMounts: [{name: segredo, mountPath: /run/secrets/grupo, readOnly: true}]
+      volumes: [{name: segredo, secret: {secretName: grupo}}]

@@ -62,6 +62,8 @@
     %% What the registry of Kubernetes has, and who writes it now
     recorded := none | #{id() => kylix_cluster_link:address()}, recorder := none | {pid(), #{id() => kylix_cluster_link:address()}, Allow :: none | id()}, wants := [id()],
     leaving := none | {from() | none, Deadline :: integer(), Said :: integer()},
+    %% The others that said that they are leaving, and when
+    going := #{id() => integer()},
     counters := counters()
 }.
 
@@ -72,6 +74,7 @@
 -define(GRACE_MS, 4000).
 -define(AGAIN_MS, 500).
 -define(LEAVE_MS, 8000).
+-define(TOGETHER_MS, 1000).
 -define(PROMISE_MS, 10000).
 -define(LOST_MS, 15000).
 -define(SWEEP_MS, 10000).
@@ -303,12 +306,12 @@ init(#{kind := Kind} = Settings) ->
     S = #{settings => Settings, identity => none, secrets => [], listener => none, id => new_id(Settings), address => address(Settings), group => none, promise => none,
         core => none, data => kylix_cluster_data:new(0), applied => 0, is_member => false, offset => none, links => #{}, addresses => #{}, leader => none, without_leader => Now,
         seq => 1, pending => #{}, asking => [], asked => none, behind => [], watchers => #{}, users => 0, joiner => none, checked => Now, swept => Now, renewed => Now,
-        recorded => none, recorder => none, wants => [], leaving => none, counters => #{}},
+        recorded => none, recorder => none, wants => [], leaving => none, going => #{}, counters => #{}},
     _ = erlang:send_after(?TICK_MS, self(), tick),
     case Kind of
         alone -> {ok, begins(new_group(), first_base(S), S)};
         _ ->
-            {ok, _} = application:ensure_all_started(ssl),
+            {ok, _} = application:ensure_all_started([ssl | (maps:get(kind, Settings) =:= kubernetes ? [inets] : [])]),
             #{secrets := From, listen := Where, port := Port} = Settings,
             {ok, Secrets} = read_secrets(From),
             case kylix_cluster_link:listen(Where, Port, self()) of
@@ -536,11 +539,8 @@ heard({raft, Message}, From, S) ->
 %% For the leader. When it is not, who asked says it again to the one that is.
 heard({change, Id, Until, Limits, At, Change}, _, #{leader := Leader, id := Leader} = S) -> proposes(Id, Until, Limits, At, Change, S);
 heard({read, N}, From, #{leader := Leader, id := Leader} = S) -> event({read, {From, N}}, S);
-heard({leave, Id}, From, #{leader := Leader, id := Leader, core := Core} = S) ->
-    case is_map_key(Id, kylix_consensus:committed_config(Core).members) orelse is_map_key(Id, kylix_consensus:config(Core).members) of
-        true -> event({remove, Id}, S);
-        false -> say(From, {left, Id}, S)
-    end;
+%% All of them know who is leaving: any of them may have to lead.
+heard({leave, Id}, From, #{going := Going} = S) -> leaves(Id, From, S#{going := Going#{Id => now_ms()}});
 heard({readable, N, Index, Clock}, _, S) -> readable(N, Index, Clock, S);
 heard({left, Id}, _, #{id := Id} = S) -> has_left(S);
 heard(_, _, S) -> S.
@@ -565,7 +565,7 @@ effect({apply, Index, {data, Bytes}}, #{data := Data} = S) ->
     up_to_date(Answer =:= none ? S1 : given(Answer, S1));
 effect({apply, Index, {config, #{members := Members}}}, #{id := Id, is_member := Member, addresses := Addresses} = S) ->
     New = #{M => A || M := #{address := A} <- Members},
-    S1 = up_to_date(S#{applied := Index, addresses := maps:merge(Addresses, New)}),
+    S1 = without(Members, up_to_date(S#{applied := Index, addresses := maps:merge(Addresses, New)})),
     case is_map_key(Id, Members) of
         true when not Member -> logger:notice("kylix_cluster: this member, ~ts, is of the group", [Id]), S1#{is_member := true};
         true -> S1;
@@ -597,6 +597,12 @@ effect({promote, Id}, S) -> event({allow, Id}, S);
 effect(gone, S) -> out(S);
 %% Who asked says it again.
 effect(_, S) -> S.
+
+%% The leader says it to the ones that left: nothing else of the group gets to them, and it may be about to leave too.
+-spec without(#{id() => kylix_consensus:member()}, state()) -> state().
+without(Members, #{leader := Id, id := Id, going := Going} = S) ->
+    lists:foldl(fun(Gone, Acc) -> say(Gone, {left, Gone}, Acc) end, S#{going := maps:with(maps:keys(Members), Going)}, maps:keys(Going) -- maps:keys(Members));
+without(_, S) -> S.
 
 %% The group does not have this member any more.
 -spec out(state()) -> state().
@@ -796,6 +802,18 @@ secret(_, S) -> S.
 %% Leaving
 %% ------------------------------------------------------------------
 
+%% Another one leaves, and this member leads.
+-spec leaves(id(), id(), state()) -> state().
+leaves(Id, From, #{leader := Leader, id := Leader, core := Core} = S) ->
+    #{members := Members, floor := Floor} = Config = kylix_consensus:config(Core),
+    IsThere = is_map_key(Id, Members) orelse is_map_key(Id, kylix_consensus:committed_config(Core).members),
+    %% A list does not become smaller than its majority: there is nothing to wait for.
+    case IsThere andalso length(kylix_consensus:voters(Config)) > Floor of
+        true -> event({remove, Id}, S);
+        false -> say(From, {left, Id}, S)
+    end;
+leaves(_, _, S) -> S.
+
 -spec leaves(state()) -> {reply, ok, state()} | {noreply, state()}.
 leaves(#{core := none} = S) -> {reply, ok, S#{leaving := none}};
 leaves(#{is_member := false} = S) -> {reply, ok, S#{leaving := none}};
@@ -805,28 +823,49 @@ leaves(S) -> {noreply, S}.
 -spec leaving(integer(), state()) -> state().
 leaving(_, #{leaving := none} = S) -> S;
 leaving(_, #{leaving := {none, _, _}} = S) -> S;
-leaving(Now, #{leaving := {From, Deadline, _}} = S) when Now >= Deadline ->
+%% Without a leader for longer than an election, the others are not there either.
+leaving(Now, #{leaving := {_, _, _}, without_leader := Since, core := Core, id := Id, going := Going} = S)
+  when is_integer(Since), Now - Since >= ?TOGETHER_MS, Now - Since < ?GRACE_MS, Core =/= none ->
+    %% All of them leave, and the one that led is gone: nobody will say it.
+    maps:keys(kylix_consensus:config(Core).members) -- [Id | maps:keys(Going)] =:= [] ? has_left(S) : S;
+leaving(Now, #{leaving := {From, Deadline, _}, without_leader := Since} = S) when Now >= Deadline; is_integer(Since), Now - Since >= ?GRACE_MS ->
     logger:warning("kylix_cluster: this member ends and the group did not answer"),
     gen_server:reply(From, ok),
     S#{leaving := {none, Deadline, Now}};
 leaving(Now, #{leaving := {From, Deadline, Said}, leader := Leader, id := Id, core := Core} = S) when Now - Said >= 300, Leader =/= none, Core =/= none ->
-    S1 = S#{leaving := {From, Deadline, Now}},
     #{members := Members} = Config = kylix_consensus:config(Core),
-    case kylix_consensus:voters(Config) of
-        _ when Leader =/= Id -> say(Leader, {leave, Id}, S1);
+    Voters = kylix_consensus:voters(Config),
+    S1 = lists:foldl(fun(To, Acc) -> say(To, {leave, Id}, Acc) end, S#{leaving := {From, Deadline, Now}}, lists:usort([Leader | Voters]) -- [Id]),
+    case Voters of
+        _ when Leader =/= Id -> S1;
         %% Nobody else has the entries: the group ends with this member.
         [Id] when map_size(Members) =:= 1 -> dissolved(S1);
         %% A learner is about to vote.
         [Id] -> S1;
-        _ -> event(resign, S1)
+        _ ->
+            %% When all of them leave at the same time, the one that leads is the last.
+            Stay = [V || V <- Voters, V =/= Id, Now - maps:get(V, S.going, 0) > 1000 orelse not is_map_key(V, S.going)],
+            if
+                Stay =/= [] -> event({resign, Stay}, S1);
+                length(Voters) =< Config.floor -> dissolved(S1);
+                true -> S1
+            end
     end;
 leaving(_, S) -> S.
 
+%% The group ends with this member. The others that leave may not know yet that they are out: they wait for the word of this one.
 -spec dissolved(state()) -> state().
-dissolved(#{settings := #{kind := kubernetes, name := Name, account := Account}, group := Group, core := Core} = S) ->
-    _ = kylix_cluster_kubernetes:record(Account, Name, #{group => Group, term => kylix_consensus:status(Core).term, voters => #{}}),
-    has_left(S);
-dissolved(S) -> has_left(S).
+dissolved(#{settings := Settings, going := Going, group := Group, core := Core} = S) ->
+    S1 = lists:foldl(fun(Id, Acc) -> say(Id, {left, Id}, Acc) end, S, maps:keys(Going)),
+    case Settings of
+        #{kind := kubernetes, name := Name, account := Account} ->
+            case kylix_cluster_kubernetes:record(Account, Name, #{group => Group, term => kylix_consensus:status(Core).term, voters => #{}}) of
+                ok -> ok;
+                {error, Why} -> logger:warning("kylix_cluster: the registry of the group: ~0tp", [Why])
+            end;
+        _ -> ok
+    end,
+    has_left(S1).
 
 -spec has_left(state()) -> state().
 has_left(#{leaving := {From, Deadline, _}} = S) when From =/= none ->

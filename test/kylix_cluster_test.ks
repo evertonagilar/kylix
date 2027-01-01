@@ -34,6 +34,7 @@ tests() -> [
     {"a leader that stopped, and goes on later", fun stopped/0},
     {"without a majority nothing is answered, and no other group begins", fun majority_lost/0},
     {"one after the other, all of them start again, and nothing is lost", fun rolling/0},
+    {"all of them leave at the same time", fun all_leave/0},
     {"what expires", fun expired/0},
     {"who has another secret, another group or another name does not come in", fun strangers/0},
     {"the secret changes while they run", fun new_secret/0},
@@ -446,6 +447,16 @@ rolling() ->
     end, Members, ["a", "b", "c"]),
     [100 = length(does(M, all, [])) || M <- maps:values(Last)],
     ended(Net, Last).
+
+%% None of them waits for the others until the time ends.
+-spec all_leave() -> ok.
+all_leave() ->
+    {Net, Members} = group(["a", "b", "c"]),
+    At = erlang:monotonic_time(millisecond),
+    [signal(~s"TERM", M) || M <- maps:values(Members)],
+    [exited(P) || #{port := P} <- maps:values(Members)],
+    true = erlang:monotonic_time(millisecond) - At < 4000,
+    ended(Net, Members).
 
 -spec expired() -> ok.
 expired() ->

@@ -1253,7 +1253,7 @@ Dez mil processos que leem a configuração usam menos de 800 bytes cada um. O c
 | `kylix_config` (`start/4`) | Abre as stores entre a leitura dos arquivos e os eventos |
 | `kylix_kv` | Tipos, codificação, limites, prazo padrão, páginas e consultas |
 | `kylix_kv_provider` (`decide/4`) | O que uma mudança faz |
-| `kylix_kv_memory`, `_sqlite`, `_redis` | Guardam bytes |
+| `kylix_kv_memory`, `_sqlite`, `_redis`, `_distributed` | Guardam bytes |
 
 **Uma só decisão.** Versão, condição e prazo são decididos em `decide/4`, uma função sem efeitos: recebe o valor que está lá, a mudança, a hora e a próxima versão, e responde gravar, apagar, nada ou erro. Cada provider só garante que ninguém mexe entre a leitura e a gravação: a memória, com um processo; o SQLite, com uma transação que começa gravando, para que outro programa espere ali; o Redis, com `WATCH` e `MULTI`, repetindo quando o servidor recusa. Por isso os testes do contrato são os mesmos para todos.
 
@@ -1264,6 +1264,8 @@ Dez mil processos que leem a configuração usam menos de 800 bytes cada um. O c
 **Os índices do Redis.** As chaves estão também em um conjunto ordenado, para as páginas, e em outro pela hora do fim. O servidor apaga o que venceu, mas não tira dos conjuntos; a cada 30 segundos cada programa tira, vigiando a chave, para não perder uma que voltou.
 
 **Os tipos.** O nome vira `'products.store'/0`, com `kylix_kv:store(Chave, Valor)` na `-spec`. O valor é um mapa com duas funções de teste, geradas de `V is tipo()`. `kylix build` lê a seção `kv` do arquivo para saber se o executável leva o SQLite; um provider que vem do ambiente leva todos.
+
+**Réplicas.** O `distributed` põe a mesma `decide/4` em cada réplica, na ordem que o Raft dá. A hora e a versão vêm com a mudança, e não da réplica, então todas chegam ao mesmo resultado. O consenso (`kylix_consensus`) é uma função sem efeitos: os testes o rodam em centenas de redes simuladas, com perdas e quedas, sem abrir uma porta. As decisões estão em [CLUSTER.md](CLUSTER.md#8-como-funciona).
 
 ### 8.11 Sessões: um serviço sobre os providers
 

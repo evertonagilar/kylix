@@ -102,6 +102,8 @@ kv:
   hits:
     provider: memory
     ttl: 1h
+  locks:
+    provider: distributed
 ```
 
 Todas as stores estão na seção. Uma que falta, uma que o programa não tem e uma opção que o provider não conhece são erros, antes de o programa começar. Sem um campo `kv` no tipo, todas ficam em memória.
@@ -114,26 +116,27 @@ As stores abrem depois que os arquivos são lidos e antes dos eventos `nome.load
 | `ttl` | todos | sem fim |
 | `max-rows` | todos: o limite de uma consulta | 10000 |
 | `namespace` | todos: separa stores no mesmo lugar | `aplicacao/nome` |
-| `max-entries` | `memory` | 100000 |
+| `max-entries` | `memory`, `distributed` | 100000 |
 | `url` | `sqlite`, `redis` | obrigatória |
 | `username`, `password` | `redis` | |
 | `timeout` | `redis` | 5s |
 
 ### O que cada provider garante
 
-| | `memory` | `sqlite` | `redis` |
-|---|---|---|---|
-| Continua depois que o programa termina | não | sim | depende da instalação |
-| Outro programa vê | não | o que abre o mesmo arquivo, no mesmo computador | sim |
-| O Kylix replica | não | não | não |
-| `watch` | sim | não | não |
-| Relógio do prazo | do processo, não anda para trás | do computador | do servidor |
+| | `memory` | `sqlite` | `redis` | `distributed` |
+|---|---|---|---|---|
+| Continua depois que o programa termina | não | sim | depende da instalação | enquanto a maioria das réplicas estiver no ar |
+| Outro programa vê | não | o que abre o mesmo arquivo, no mesmo computador | sim | as réplicas da aplicação |
+| O Kylix replica | não | não | não | sim |
+| `watch` | sim | não | não | sim |
+| Relógio do prazo | do processo, não anda para trás | do computador | do servidor | de quem lidera, não anda para trás |
 
-Nos três, uma mudança de uma chave é atômica, e quem lê depois da resposta vê o valor novo. Não há transação de várias chaves.
+Em todos, uma mudança de uma chave é atômica, e quem lê depois da resposta vê o valor novo. Não há transação de várias chaves.
 
 - **`memory`**: se o processo que guarda a tabela morre, a store responde `unavailable`. Uma tabela vazia diria que nada existiu.
 - **`sqlite`**: as tabelas são `kylix_kv` e `kylix_kv_version`, criadas pela biblioteca. O arquivo pode ser o da aplicação.
 - **`redis`**: pede o Redis 6.2 ou mais novo, com `maxmemory-policy noeviction`: um servidor que descarta chaves pode descartar a contagem das versões. `rediss://` usa TLS e confere o certificado. Um cluster do Redis não é aceito. O Kylix não promete durabilidade: `capabilities/1` responde `durable => false`.
+- **`distributed`**: cada réplica tem tudo na memória, e uma mudança vale quando a maioria a tem. Sem a maioria, a resposta é `unavailable`. Quem são as réplicas é dito no ambiente, e sem isso o programa é uma réplica só: [CLUSTER.md](CLUSTER.md).
 
 Trocar o provider não leva os dados. Para levar, abra os dois, leia com `scan/2` e grave.
 
@@ -155,4 +158,4 @@ Um módulo com `-behaviour(kylix_kv_provider)` recebe chaves e valores como byte
 ok = kylix_kv:open(my_tests, [{inventory, 'products'}], none)
 ```
 
-abre a store em memória, sem configuração, e `kylix_kv:close(my_tests)` a fecha. `make test-kv` roda os testes da biblioteca, e `make test-kv-redis` os roda com um Redis em um contêiner.
+abre a store em memória, sem configuração, e `kylix_kv:close(my_tests)` a fecha. `make test-kv` roda os testes da biblioteca, `make test-kv-redis` os roda com um Redis em um contêiner, e `make test-cluster` testa as réplicas do `distributed`.

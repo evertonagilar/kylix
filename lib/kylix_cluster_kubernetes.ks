@@ -96,9 +96,9 @@ failed({ok, Code, Body}) ->
 failed({error, Why}) -> {error, Why}.
 
 %% The token changes while the pod runs: it is read each time.
+%% inets runs since before the group, and until after it: nothing starts while the program ends, and the last one of the group still says it.
 -spec asked(get | post | put, account(), binary(), map() | none) -> {ok, integer(), map()} | {error, binary()}.
 asked(Method, Account, Path, Body) ->
-    {ok, _} = application:ensure_all_started([inets, ssl]),
     maybe
         Host = os:getenv(~s"KUBERNETES_SERVICE_HOST", ~s""),
         true ?= Host =/= ~s"" orelse {error, "KUBERNETES_SERVICE_HOST: this program is not in a pod"},

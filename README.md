@@ -282,7 +282,7 @@ Resultado esperado: `Olá, Ana!`. Docker e Kubernetes não são necessários par
 | Dados | [Kylix Query](docs/QUERY.md) · [Providers](docs/QUERY_PROVIDERS.md) · [Kylix SQL](docs/DATABASE.md) |
 | Internet | [Flash](docs/FLASH.md) · [Streaming](docs/STREAM.md) · [Protocolos binários](docs/PROTO.md) · [Security](docs/SECURITY.md) |
 | IA | [Semantic Engine](docs/SEMANTIC_ENGINE.md) · [MCP](docs/MCP.md) |
-| Infraestrutura | [Arquitetura](docs/ARQUITETURA.md) · [Executáveis](docs/EXECUTAVEL.md) · [Configuração](docs/CONFIG.md) · [Chave e valor](docs/KV.md) |
+| Infraestrutura | [Arquitetura](docs/ARQUITETURA.md) · [Executáveis](docs/EXECUTAVEL.md) · [Configuração](docs/CONFIG.md) · [Chave e valor](docs/KV.md) · [Réplicas](docs/CLUSTER.md) |
 
 ## Desenvolvimento e contribuição
 

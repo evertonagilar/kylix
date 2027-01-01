@@ -1,0 +1,4 @@
+# Os itens estão na memória de todos os programas desta aplicação. Quem são eles é da instalação, em KYLIX_CLUSTER_* (docs/CLUSTER.md).
+kv:
+  itens:
+    provider: distributed

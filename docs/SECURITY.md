@@ -18,7 +18,7 @@ Autenticação, autorização de recurso e administração de identidades são c
 | `kylix_jwt` | Assinar e verificar JWT (RFC 7515 a 7519) com `crypto` e `public_key` do OTP. |
 | `kylix_login` | Os endereços `/auth/...` do login em um navegador, o cookie e a conferência da origem (`#202`). |
 | `kylix_oidc` | O OpenID Connect desse login. |
-| `kylix_session` | As sessões, de quem entra por um servidor de identidade ou com as contas locais, em memória, SQLite ou Redis (`#255`). |
+| `kylix_session` | As sessões, de quem entra por um servidor de identidade ou com as contas locais, em memória, SQLite, Redis ou nas réplicas da aplicação (`#255`). |
 | `kylix_local_auth` | Provider `local` (`#203`): contas, grupos e sessões de um programa autônomo. |
 | `kylix_local_store` | O SQLite dessas contas, com as migrações e a permissão do arquivo. |
 | `kylix_password` | Como uma senha é guardada (PBKDF2-HMAC-SHA256) e quantas são conferidas por vez. |
@@ -281,7 +281,7 @@ Uma rota da aplicação em um desses endereços é erro no início (`reserved_ro
 
 **Limites**
 
-- Sem `session.provider`, as sessões do `oidc` ficam na memória: acabam com o programa, e com várias réplicas cada navegador precisa ir sempre à mesma. Com `redis`, qualquer réplica atende.
+- Sem `session.provider`, as sessões do `oidc` ficam na memória: acabam com o programa, e com várias réplicas cada navegador precisa ir sempre à mesma. Com `redis` ou `distributed`, qualquer réplica atende.
 - Sair encerra a sessão deste programa e, se o servidor oferecer, o refresh token e a sessão de lá. Sair em outra aplicação não encerra a daqui: não há back-channel logout. Com `token-validation: introspection`, isso é visto na requisição seguinte.
 - O token da pessoa é para este programa. Não há token exchange (RFC 8693) para chamar outra API em nome dela, e o ID token não serve para isso.
 - O EMSBus não oferece OpenID Connect, então não atende `browser-login`.
@@ -336,11 +336,11 @@ security:
 | Opção | Padrão | O que é |
 |---|---|---|
 | `session.idle-timeout`, `session.absolute-timeout` | `30m`, `8h` | O tempo desde o último uso e desde o login. |
-| `session.provider` | | `memory`, `sqlite`, `redis` ou o nome de um módulo, como em [KV.md](KV.md). Sem ele, as sessões do `oauth2` ficam em memória, e as do `local`, com as contas. |
+| `session.provider` | | `memory`, `sqlite`, `redis`, `distributed` ou o nome de um módulo, como em [KV.md](KV.md). Sem ele, as sessões do `oauth2` ficam em memória, e as do `local`, com as contas. |
 | `session.url`, `session.username`, `session.password`, `session.timeout`, `session.max-entries` | | As do provider. |
 | `session.namespace` | o emissor, e o `client-id` no `oauth2` | Separa as aplicações que usam o mesmo servidor. Todas as réplicas têm o mesmo. |
 
-Com `redis`, qualquer réplica atende qualquer navegador, e sair em uma encerra em todas.
+Com `redis` ou `distributed`, qualquer réplica atende qualquer navegador, e sair em uma encerra em todas. O `distributed` não precisa de nenhum servidor: as sessões ficam na memória das réplicas, e acabam quando todas param ([CLUSTER.md](CLUSTER.md)).
 
 **Garantias**
 

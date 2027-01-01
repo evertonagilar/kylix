@@ -48,6 +48,8 @@
     | {remove, id()}
     %% The snapshot did not get there.
     | {uncopied, id()}
+    %% To one of these, or to any other voter
+    | {resign, [id()]}
     | resign
     | start.
 
@@ -81,6 +83,9 @@
     peers := #{id() => peer()}, beat := integer(),
     %% Reads: the ones that wait for the answers of a round, and the ones that came later and need the next.
     round := non_neg_integer(), open := none | {index(), [ref()]}, waiting := [ref()],
+    %% Who takes the place of this leader, until when that is waited for, and if it was called. In the meantime the log does not grow:
+    %% nobody votes for one that has less.
+    handing := none | {id(), Until :: integer(), Called :: boolean()},
     keep := pos_integer(),
     out := [effect()]
 }.
@@ -104,7 +109,7 @@
 new(#{id := Id, base := Base, now := Now, seed := Seed} = Options) ->
     wait_again(#{id => Id, now => Now, rand => rand:seed_s(exsss, Seed), term => Base.term, vote => none, role => follower, leader => none,
         log => #{}, last => Base.index, commit => Base.index, base => Base, bytes => 0, configs => [], heard => Now - ?ELECTION_MS, deadline => Now, votes => #{},
-        peers => #{}, beat => Now, round => 0, open => none, waiting => [], keep => maps:get(keep, Options, ?KEEP), out => []}).
+        peers => #{}, beat => Now, round => 0, open => none, waiting => [], handing => none, keep => maps:get(keep, Options, ?KEEP), out => []}).
 
 %% The effects are in the order in which they have to be done.
 -spec handle(event(), state()) -> {[effect()], state()}.
@@ -142,7 +147,8 @@ quorum(#{floor := Floor} = C) -> max(Floor, length(voters(C)) div 2 + 1).
 -spec handled(event(), state()) -> state().
 handled({tick, Now}, S) -> ticked(S#{now := max(Now, S.now)});
 handled({message, From, Message}, S) -> received(Message, From, S);
-handled({propose, Ref, Data}, #{role := leader} = S) -> appended({data, Data}, effect({accepted, Ref}, S));
+handled({propose, Ref, Data}, #{role := leader} = S) ->
+    is_handing(S) ? effect({refused, Ref}, S) : appended({data, Data}, effect({accepted, Ref}, S));
 handled({propose, Ref, _}, S) -> effect({refused, Ref}, S);
 handled({read, Ref}, #{role := leader, waiting := Waiting} = S) -> next_round(S#{waiting := [Ref | Waiting]});
 handled({read, Ref}, S) -> effect({unreadable, Ref}, S);
@@ -161,7 +167,7 @@ handled({allow, Id}, S) ->
     end;
 handled({remove, Id}, S) ->
     case can_change(S) andalso is_map_key(Id, config(S).members) of
-        true when Id =:= S.id -> resigned(S);
+        true when Id =:= S.id -> resigned(voters(config(S)), S);
         true -> works_without(Id, S) ? without(Id, S) : S;
         false -> S
     end;
@@ -170,15 +176,16 @@ handled({uncopied, Id}, #{peers := Peers, now := Now} = S) ->
         #{Id := #{copy := Sent} = P} when Sent =/= none -> S#{peers := Peers#{Id := P#{copy := min(Sent, Now - ?COPY_MS + ?FLIGHT_MS)}}};
         _ -> S
     end;
-handled(resign, #{role := leader} = S) -> resigned(S);
-handled(resign, S) -> S;
+handled(resign, S) -> handled({resign, voters(config(S))}, S);
+handled({resign, Among}, #{role := leader} = S) -> resigned(Among, S);
+handled({resign, _}, S) -> S;
 %% The first one of a group has nobody to wait for.
 handled(start, #{id := Id} = S) -> voters(config(S)) =:= [Id] ? prevote(S) : S.
 
 %% One at a time, and not before this leader knows what is committed.
 -spec can_change(state()) -> boolean().
 can_change(#{role := leader, term := Term, commit := Commit, configs := Cs} = S) ->
-    term_at(Commit, S) =:= Term andalso (Cs =:= [] orelse element(1, hd(Cs)) =< Commit);
+    not is_handing(S) andalso term_at(Commit, S) =:= Term andalso (Cs =:= [] orelse element(1, hd(Cs)) =< Commit);
 can_change(_) -> false.
 
 -spec changed(config(), state()) -> state().
@@ -195,13 +202,27 @@ without(Id, S) ->
     C = config(S),
     changed(C#{members := maps:remove(Id, C.members)}, S).
 
-%% Who has the most takes its place. It answers with a vote of a later term.
--spec resigned(state()) -> state().
-resigned(#{id := Id, peers := Peers, term := Term, now := Now} = S) ->
-    case lists:sort([{P.match, V} || V <- voters(config(S)), V =/= Id, #{V := P} <- [Peers], Now - P.heard < ?ELECTION_MS]) of
-        [] -> S;
-        Sorted -> send(element(2, lists:last(Sorted)), {campaign, Term}, S)
+%% Who has the most takes its place, when it has everything.
+-spec resigned([id()], state()) -> state().
+resigned(Among, #{id := Id, peers := Peers, now := Now} = S) ->
+    Ready = lists:sort([{P.match, V} || V <- voters(config(S)), V =/= Id, lists:member(V, Among), #{V := P} <- [Peers], Now - P.heard < ?ELECTION_MS]),
+    case is_handing(S) orelse Ready =:= [] of
+        true -> S;
+        false -> hands(S#{handing := {element(2, lists:last(Ready)), Now + ?ELECTION_MS, false}})
     end.
+
+-spec is_handing(state()) -> boolean().
+is_handing(#{handing := {_, Until, _}, now := Now}) -> Now < Until;
+is_handing(_) -> false.
+
+%% It answers with a vote of a later term.
+-spec hands(state()) -> state().
+hands(#{role := leader, handing := {To, Until, false}, peers := Peers, last := Last, term := Term, now := Now} = S) when Now < Until ->
+    case Peers of
+        #{To := #{match := Last}} -> send(To, {campaign, Term}, S#{handing := {To, Until, true}});
+        _ -> S
+    end;
+hands(S) -> S.
 
 %% ------------------------------------------------------------------
 %% Time
@@ -302,7 +323,7 @@ elected(#{votes := Votes, role := Role} = S) ->
 
 -spec leads(state()) -> state().
 leads(#{id := Id, now := Now} = S) ->
-    S1 = led_by(Id, S#{role := leader, peers := #{}, votes := #{}, open := none, waiting := [], beat := Now}),
+    S1 = led_by(Id, S#{role := leader, peers := #{}, votes := #{}, open := none, waiting := [], handing := none, beat := Now}),
     appended(noop, S1).
 
 %% Follows the leader of this term, if it is known.
@@ -310,7 +331,7 @@ leads(#{id := Id, now := Now} = S) ->
 follows(Term, Leader, #{term := Own, open := Open, waiting := Waiting} = S) ->
     Reads = Waiting ++ (case Open of {_, Refs} -> Refs; none -> [] end),
     S1 = lists:foldl(fun(Ref, Acc) -> effect({unreadable, Ref}, Acc) end, S, Reads),
-    S2 = S1#{term := Term, vote := Term > Own ? none : S.vote, role := follower, peers := #{}, votes := #{}, open := none, waiting := []},
+    S2 = S1#{term := Term, vote := Term > Own ? none : S.vote, role := follower, peers := #{}, votes := #{}, open := none, waiting := [], handing := none},
     led_by(Leader, S2).
 
 -spec led_by(id() | none, state()) -> state().
@@ -374,7 +395,7 @@ received({appended, Term, Yes, Match, Round}, From, #{role := leader, term := Te
         #{From := P} ->
             Heard = P#{heard := Now, round := max(Round, P.round)},
             P1 = Yes ? advanced(Match, Heard) : Heard#{next := max(Heard.match, Match) + 1, flight := none},
-            told_now(From, confirmed(asked_again(From, majority_has(more(From, S#{peers := Peers#{From := P1}})))));
+            hands(told_now(From, confirmed(asked_again(From, majority_has(more(From, S#{peers := Peers#{From := P1}}))))));
         _ -> S
     end;
 received({appended, _, _, _, _}, _, S) -> S;

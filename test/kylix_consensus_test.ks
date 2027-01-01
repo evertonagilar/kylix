@@ -29,6 +29,7 @@ run() -> run(500).
 -spec run(pos_integer()) -> ok.
 run(Worlds) ->
     ok = older_term(),
+    ok = handing_over(),
     Started = erlang:monotonic_time(millisecond),
     Self = self(),
     Each = erlang:system_info(schedulers_online),
@@ -55,6 +56,24 @@ older_term() ->
     #{role := leader, commit := ?FIRST, last := ?FIRST + 2} = kylix_consensus:status(S1),
     {Effects, _} = kylix_consensus:handle({message, "m3", {appended, 2, true, ?FIRST + 2, 0}}, S1),
     [{?FIRST + 1, {data, "old"}}, {?FIRST + 2, noop}] = [{I, C} || {apply, I, C} <- Effects],
+    ok.
+
+%% The next leader is called only when it has everything, and until then nothing else enters. If it does not come, this one goes on.
+-spec handing_over() -> ok.
+handing_over() ->
+    Base = #{index => ?FIRST, term => 0, config => #{members => #{Id => member(Id, voter) || Id <- ["m1", "m2", "m3"]}, floor => 1}},
+    After = fun(Events, From) -> lists:foldl(fun(E, {_, Acc}) -> kylix_consensus:handle(E, Acc) end, {[], From}, Events) end,
+    {_, S} = After([{tick, 10000}, {message, "m2", {prevoted, 1, true}}, {message, "m2", {voted, 1, true}}, {message, "m2", {appended, 1, true, ?FIRST + 1, 1}},
+        {propose, 1, "x"}], kylix_consensus:new(#{id => "m1", base => Base, now => 0, seed => 1})),
+    #{role := leader, last := ?FIRST + 2, commit := ?FIRST + 1} = kylix_consensus:status(S),
+    {[], S1} = After([resign], S),
+    {[{refused, 2}], S2} = After([{propose, 2, "y"}], S1),
+    {Effects, S3} = After([{message, "m2", {appended, 1, true, ?FIRST + 2, 1}}], S2),
+    ["m2"] = [To || {send, To, {campaign, 1}} <- Effects],
+    {Again, S4} = After([{message, "m2", {appended, 1, true, ?FIRST + 2, 1}}], S3),
+    [] = [To || {send, To, {campaign, _}} <- Again],
+    {[{refused, 3}], _} = After([{propose, 3, "y"}], S4),
+    {[{accepted, 4} | _], _} = After([{tick, 11500}, {propose, 4, "y"}], S4),
     ok.
 
 -spec summed(#{atom() => integer()}, #{atom() => integer()}) -> #{atom() => integer()}.
