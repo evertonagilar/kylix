@@ -348,6 +348,9 @@ resolve_request_policy(#{route_policies := RoutePolicies}, none, #{matched_metho
     AllPublic ? public : deny;
 resolve_request_policy(_Sec, none, _Req) ->
     none;
+%% What opens a WebSocket is a GET, and the route of it is another one.
+resolve_request_policy(#{route_policies := RoutePolicies}, Function, #{matched_parts := Parts, matched_socket := true}) ->
+    maps:get({Function, Parts, <<"SOCKET">>}, RoutePolicies, deny);
 resolve_request_policy(#{route_policies := RoutePolicies}, Function, #{matched_parts := Parts, method := Method}) ->
     case maps:find({Function, Parts, Method}, RoutePolicies) of
         {ok, Pol} -> Pol;
@@ -557,7 +560,7 @@ found(#{routes := Routes} = App, #{method := Method, path := Path} = Req) ->
     case [{Ps, F, Args, Ms} || {Ps, Ms, F, Args} <- Found, Wanted.any(M -> M in Ms)] of
         _ when Sockets !== [], is_map_key("kylix.upgrade", Req.environ) ->
             [{Ps, _, F, Args} | _] = Sockets,
-            {F, Req#{args := Args, matched_parts => Ps}, R -> upgrade(App, F, R)};
+            {F, Req#{args := Args, matched_parts => Ps, matched_socket => true}, R -> upgrade(App, F, R)};
         [{_, static, #{filename := Name}, _} | _] when App.static !== none -> {none, Req#{matched_static => true}, R -> static(Name, R)};
         %% For a function that answers get, a HEAD is a get whose body no one sees.
         [{Ps, {Module, F} = Own, Args, Ms} | _] -> {Own, Req#{args := Args, matched_parts => Ps, method := (Method in Ms ? Method : "GET")}, R -> Module:F(R)};

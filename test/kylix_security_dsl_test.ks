@@ -38,10 +38,12 @@
 
 -route(#{path => "/teams/<team>/notes/<int:number>", methods => [get], handler => team_notes, policy => of_team}).
 
+-route(#{path => "/talk", methods => [socket], handler => talk, policy => notes_read}).
+
 -before(track_before).
 -errorhandler({403, refusal}).
 
--export([run/0, healthz/1, notes/1, admin/1, owned/1, broken/1, locked/1, team_notes/1, refusal/1, track_before/1]).
+-export([run/0, healthz/1, notes/1, admin/1, owned/1, broken/1, locked/1, team_notes/1, talk/1, refusal/1, track_before/1]).
 -export([check_owner/1, check_team/1, crashing_authorizer/1]).
 -export([init/1, close/1, capabilities/1, authenticate/3]).
 
@@ -116,6 +118,9 @@ team_notes(#{still_in := StillIn}) ->
     inc(team_closed),
     ~f"{{Before}} {{StillIn()}}".
 
+-spec talk(kylix_flash:request()) -> {send, binary(), none}.
+talk(Req) -> {send, Req.principal().subject.id, none}.
+
 -spec refusal(kylix_flash:request()) -> kylix_flash:response().
 refusal(#{denied := #{reason := Reason, principal := Principal}}) ->
     {403, #{"reason" => atom_to_binary(Reason), "who" => case Principal of none -> "nobody"; _ -> Principal.subject.id end}}.
@@ -183,6 +188,7 @@ run() ->
         {"compile_time_dsl_diagnostics", fun test_compile_diagnostics/0},
         {"runtime_public_and_protected", fun test_runtime_enforcement/0},
         {"runtime_fail_closed_no_authenticator", fun test_no_authenticator/0},
+        {"a_websocket_has_its_policy", fun test_websocket/0},
         {"semantic_facts_include_policy", fun test_semantic_facts/0}
     ],
     Results = [run_one(Name, Fun) || {Name, Fun} <- Tests],
@@ -297,6 +303,30 @@ test_no_authenticator() ->
     {<<"200 OK">>, _, <<"ok">>} = call_wsgi(Wsgi, <<"GET">>, <<"/healthz">>, []),
     {<<"503 Service Unavailable">>, _, _} = call_wsgi(Wsgi, <<"GET">>, <<"/notes">>, [{<<"authorization">>, <<"Bearer user-reader">>}]),
     ok.
+
+%% By the network: a test without it does not open a WebSocket.
+-spec test_websocket() -> ok.
+test_websocket() ->
+    ok = kylix_security:register_provider(authenticator, dsl_mock, ?MODULE),
+    {ok, AuthnH} = kylix_security:start_provider(authenticator, dsl_mock, #{}),
+    {ok, Port} = kylix_flash:run(?MODULE, #{name => dsl_socket, port => 0, ip => {127, 0, 0, 1}, authenticator => AuthnH}),
+    Opened = fun(Token) ->
+        {ok, S} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
+        ok = gen_tcp:send(S, ["GET /talk HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+            [["authorization: Bearer ", Token, "\r\n"] || Token =/= none], "\r\n"]),
+        <<"HTTP/1.1 ", Code:3/binary, _/binary>> = All = received(S, ""),
+        ok = gen_tcp:close(S),
+        {Code, All}
+    end,
+    {"101", Hello} = Opened("user-reader"),
+    true = binary:match(Hello, <<129, 3, "u-1">>) =/= nomatch,
+    ["401", "401", "403", "503"] = [element(1, Opened(T)) || T <- [none, "bogus", "service-tok", "idp-down"]],
+    ok = kylix_flash:stop(dsl_socket),
+    kylix_security:stop_provider(AuthnH).
+
+%% What comes until it is quiet
+-spec received(gen_tcp:socket(), binary()) -> binary().
+received(S, Before) -> case gen_tcp:recv(S, 0, 300) of {ok, Data} -> received(S, <<Before/binary, Data/binary>>); {error, _} -> Before end.
 
 -spec test_semantic_facts() -> ok.
 test_semantic_facts() ->
