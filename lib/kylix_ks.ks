@@ -7465,6 +7465,28 @@ check_otp_string_boundary(M, F, Args, At, S) ->
             end
     end.
 
+%% OTP reads a format that is a binary one byte at a time, as Latin-1. So a literal with something else stays a list of characters.
+-spec with_format(static_type(), element()) -> element().
+with_format({remote_ref, M, F}, {group, Open, Inside, Close} = G) ->
+    Args = commas(Inside, []),
+    N = format_arg(M, F, length(Args)),
+    Texts = N === 0 ? [] : [E || E <- lists:nth(N, Args), not is_space(E)],
+    IsWide = lists:any(fun({string, _, Text}) -> lists:any(C -> C > 127, Text); (_) -> false end, Texts),
+    case IsWide andalso lists:all(E -> element(1, E) === string, Texts) of
+        true -> {group, Open, [lists:member(E, Texts) ? {raw, text(E)} : E || E <- Inside], Close};
+        false -> G
+    end;
+with_format(_, G) -> G.
+
+%% Which argument is the format. 0: none.
+-spec format_arg(module(), atom(), arity()) -> non_neg_integer().
+format_arg(io, F, A) when F === format orelse F === fwrite, A in [1, 2] -> 1;
+format_arg(io, F, 3) when F === format; F === fwrite -> 2;
+format_arg(io_lib, F, A) when F === format orelse F === fwrite, A in [2, 3] -> 1;
+format_arg(logger, log, A) when A in [3, 4] -> 2;
+format_arg(logger, F, A) when A in [2, 3], F in [debug, info, notice, warning, error, critical, alert, emergency] -> 1;
+format_arg(_, _, _) -> 0.
+
 -spec otp_charlist_arg(module(), atom(), arity()) -> false | erlang:string().
 otp_charlist_arg(os, cmd, 1) -> "use .to_charlist()";
 otp_charlist_arg(os, find_executable, A) when A === 1; A === 2 -> "use .to_charlist()";
@@ -8604,7 +8626,7 @@ after_it(Code, Kind, RecT, Es, S = #{params := Params, specs := Specs}) ->
                     remote_return_type(M, F, Args, S);
                 _ -> any
             end,
-            {ArgsCode, S1} = group(G, S), after_it([Whole, ArgsCode], sugar, NextT, T1, S1);
+            {ArgsCode, S1} = group(with_format(RecT, G), S), after_it([Whole, ArgsCode], sugar, NextT, T1, S1);
         [{'#', _} = H | T0] ->
             {Name, T1} = lists:splitwith(E -> not is_group(E, '{') andalso (is_space(E) orelse element(1, E) in ['?', atom, var, ':']), T0),
             case T1 of

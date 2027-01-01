@@ -249,6 +249,9 @@ values() -> [
     %% Semantic string() vs binary() vs charlist() vs erlang:string() (#153 Stage 2)
     {"{\"\" is string(), \"Olá 🚀\" is string(), <<255>> is string(), <<255>> is binary(), <<16#C0, 16#AF>> is string(), <<16#ED, 16#A0, 16#80>> is string(), <<16#C3>> is string(), <<16#F4, 16#90, 16#80, 16#80>> is string(), ~s\"abc\" is string(), ~s\"abc\" is charlist(), ~s\"abc\" is erlang:string()}",
         {true, true, false, true, false, false, false, false, false, true, true}},
+    %% The format of OTP is characters (#261)
+    {"{lists:flatten(io_lib:format(\"n\x{e3}o ~ts\" \" \x{1F680}~n\", [\"\x{e9}\"])), lists:flatten(io_lib:format(\"ok ~ts\", [\"\x{e9}\"]))}",
+        {[$n, 227, $o, 32, 233, 32, 128640, $\n], "ok " ++ [233]}},
     {"{\"abc\" as string(), 42 as string(), ~s\"café\" as string(), \"café\" as charlist(), <<255>> as binary()}",
         {<<"abc">>, <<"42">>, <<"café"/utf8>>, "café", <<255>>}},
     {"<<255>> as string()", error},
