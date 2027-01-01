@@ -50,6 +50,9 @@ Módulos web protegidos declaram segurança no cabeçalho usando a gramática no
 
 - **Validação em compilação (`lib/kylix_ks.ks`):** `-auth`, `-policy` e `-route` precisam estar no cabeçalho antes das funções; `-auth` aceita apenas `default => deny`; `-policy` rejeita nomes reservados (`public`, `deny`), chaves desconhecidas e valores fora do enum fechado `principal_kind` (`user | service | agent | service_account`); em módulos protegidos toda rota exige `policy` explícita e declarada.
 - **Execução fail-closed (`lib/kylix_flash.ks`):** antes de qualquer hook `-before`, `f.before`, upgrade WebSocket ou handler, o Flash remove `principal` forjado, autentica via `authenticator` configurado (com timeout), anexa o `principal` verificado (`Req.principal()`) e avalia a política. Credencial ausente/inválida/expirada retorna `401 Unauthorized` (`WWW-Authenticate: Bearer`), acesso negado retorna `403 Forbidden`, e indisponibilidade ou erro de provider/authorizer retorna `503 Service Unavailable`, sem executar `-before` nem o handler.
+- **O que um `authorizer` recebe:** além do principal e da política, `request` tem `method`, `path`, `args` (o que a rota leu no caminho, igual ao que o handler recebe), `query` e `upgrade` (o pedido abre um WebSocket). Assim uma regra que depende do recurso não precisa interpretar o caminho de novo.
+- **A página da recusa:** com `-errorhandler({403, Função})`, e o mesmo para 401 e 503, a aplicação escreve o corpo. `Req.denied` tem `reason` e `principal` (`none` se ninguém foi identificado). O status e o `WWW-Authenticate` continuam os do Flash.
+- **O que fica aberto:** um stream ou um WebSocket confere a cada 25 segundos quem pediu e a política. Se a credencial acabou ou a permissão foi tirada, ele termina.
 
 ## Quem pede: `principal` (`#251`)
 

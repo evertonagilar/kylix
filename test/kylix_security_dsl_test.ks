@@ -25,6 +25,10 @@
     authorize => crashing_authorizer
 }}).
 
+-policy({of_team, #{
+    authorize => check_team
+}}).
+
 -route(#{path => "/healthz", methods => [get], handler => healthz, policy => public}).
 -route(#{path => "/notes", methods => [get], handler => notes, policy => notes_read}).
 -route(#{path => "/admin", methods => [post], handler => admin, policy => admin_write}).
@@ -32,10 +36,13 @@
 -route(#{path => "/broken", methods => [get], handler => broken, policy => broken_authorizer}).
 -route(#{path => "/locked", methods => [get], handler => locked, policy => deny}).
 
--before(track_before).
+-route(#{path => "/teams/<team>/notes/<int:number>", methods => [get], handler => team_notes, policy => of_team}).
 
--export([run/0, healthz/1, notes/1, admin/1, owned/1, broken/1, locked/1, track_before/1]).
--export([check_owner/1, crashing_authorizer/1]).
+-before(track_before).
+-errorhandler({403, refusal}).
+
+-export([run/0, healthz/1, notes/1, admin/1, owned/1, broken/1, locked/1, team_notes/1, refusal/1, track_before/1]).
+-export([check_owner/1, check_team/1, crashing_authorizer/1]).
 -export([init/1, close/1, capabilities/1, authenticate/3]).
 
 %% ------------------------------------------------------------------
@@ -95,6 +102,23 @@ check_owner(#{principal := #{subject := #{id := <<"owner-1">>}}}) ->
     allow;
 check_owner(_) ->
     {deny, insufficient_permissions}.
+
+%% By what the route read, the query and the kind of request
+-spec check_team(kylix_security:authorization_context()) -> kylix_security:decision().
+check_team(#{request := #{path := <<"/teams/", _/binary>>, args := #{team := <<"blue">>, number := 7}, query := #{"open" := "1"}, upgrade := false}}) ->
+    count(team_closed) === 0 ? allow : {deny, policy_denied};
+check_team(_) -> {deny, missing_permission}.
+
+%% What stays open asks again, for who it is and for what they may do.
+-spec team_notes(kylix_flash:request()) -> binary().
+team_notes(#{still_in := StillIn}) ->
+    Before = StillIn(),
+    inc(team_closed),
+    ~f"{{Before}} {{StillIn()}}".
+
+-spec refusal(kylix_flash:request()) -> kylix_flash:response().
+refusal(#{denied := #{reason := Reason, principal := Principal}}) ->
+    {403, #{"reason" => atom_to_binary(Reason), "who" => case Principal of none -> "nobody"; _ -> Principal.subject.id end}}.
 
 -spec crashing_authorizer(kylix_security:authorization_context()) -> kylix_security:decision().
 crashing_authorizer(_Ctx) ->
@@ -254,6 +278,15 @@ test_runtime_enforcement() ->
     {<<"403 Forbidden">>, _, _} = call_wsgi(Wsgi, <<"OPTIONS">>, <<"/notes">>, []),
     %% 13. OPTIONS on public route still returns 200 OK
     {<<"200 OK">>, _, _} = call_wsgi(Wsgi, <<"OPTIONS">>, <<"/healthz">>, []),
+    %% 14. The authorizer sees the arguments of the route and the query, and a stream ends with the permission
+    Reader = [{<<"authorization">>, <<"Bearer user-reader">>}],
+    {<<"200 OK">>, _, <<"true false">>} = call_wsgi(Wsgi, <<"GET">>, <<"/teams/blue/notes/7?open=1">>, Reader),
+    %% 15. A refusal has the page of the application, with the reason and who it was
+    {<<"403 Forbidden">>, Hs403, Refusal} = call_wsgi(Wsgi, <<"GET">>, <<"/teams/red/notes/7?open=1">>, Reader),
+    #{"reason" := "missing_permission", "who" := "u-1"} = json:decode(Refusal),
+    [<<"application/json", _/binary>>] = [V || {N, V} <- Hs403, string:lowercase(N) === "content-type"],
+    {<<"403 Forbidden">>, _, Locked} = call_wsgi(Wsgi, <<"GET">>, <<"/locked">>, Reader),
+    #{"reason" := "policy_denied", "who" := "nobody"} = json:decode(Locked),
     ok = kylix_security:stop_provider(AuthnH),
     ok.
 

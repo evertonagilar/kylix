@@ -239,8 +239,8 @@ application(App, Environ, StartResponse) ->
                 {allow, Req2} ->
                     {R2, A2} = in_name_of(Req2, () -> before(App.before ++ event(App, Function, before), App, Req2, Run)),
                     {R2, A2, false};
-                {deny, DStatus, DHeaders, DBody} ->
-                    {Req1, {DStatus, DHeaders, [DBody]}, true}
+                {deny, DStatus, DHeaders, DBody, Why} ->
+                    {Req1, refused(App, Req1#{denied => Why}, DStatus, DHeaders, DBody), true}
             end
     end,
     {Status, Headers0, Body0} = case Denied of
@@ -299,14 +299,22 @@ in_name_of_next(Req, Next) -> fun() ->
     case in_name_of(Req, Next) of {Data, More} -> {Data, in_name_of_next(Req, More)}; done -> done end
 end.
 
--spec enforce_security(app(), own() | none, request()) -> {allow, request()} | {deny, status(), headers(), binary()}.
+%% Why, for the page of -errorhandler: what is missing in who asks, or what was not verified. With the principal, if it was.
+-type denied() :: #{reason := atom(), principal := kylix_security:principal() | none}.
+
+%% A request that the security refuses has the page of the application too, and keeps the status.
+-spec refused(app(), request(), status(), headers(), binary()) -> complete().
+refused(#{error_handlers := Handlers} = App, Req, Code, Headers, _) when is_map_key(Code, Handlers) -> failed(App, Req, Code, [H || {N, _} = H <- Headers, N !== "content-type"]);
+refused(_, _, Code, Headers, Body) -> {Code, Headers, [Body]}.
+
+-spec enforce_security(app(), own() | none, request()) -> {allow, request()} | {deny, status(), headers(), binary(), denied()}.
 enforce_security(#{security := #{protected := true} = Sec}, Function, Req) ->
     CleanReq = kylix_security:strip_forged_principal(Req),
     Policy = resolve_request_policy(Sec, Function, CleanReq),
     case Policy of
         none -> {allow, CleanReq};
         public -> {allow, CleanReq};
-        deny -> {deny, 403, [{"content-type", "text/plain"}], <<"Forbidden">>};
+        deny -> {deny, 403, [{"content-type", "text/plain"}], <<"Forbidden">>, #{reason => policy_denied, principal => none}};
         PolName ->
             Policies = maps:get(policies, Sec, #{}),
             PolLookup = case Function of
@@ -320,7 +328,7 @@ enforce_security(#{security := #{protected := true} = Sec}, Function, Req) ->
             end,
             case PolLookup of
                 error ->
-                    {deny, 503, [{"content-type", "text/plain"}], <<"Security policy unavailable">>};
+                    {deny, 503, [{"content-type", "text/plain"}], <<"Security policy unavailable">>, #{reason => unknown_policy, principal => none}};
                 {ok, PolSpec} ->
                     enforce_named_policy(Sec, PolName, PolSpec, CleanReq)
             end
@@ -357,11 +365,11 @@ resolve_request_policy(#{route_policies := RoutePolicies}, Function, _Req) ->
     end.
 
 -spec enforce_named_policy(#{atom() => any_val()}, atom(), kylix_security:policy_spec(), request()) ->
-    {allow, request()} | {deny, status(), headers(), binary()}.
+    {allow, request()} | {deny, status(), headers(), binary(), denied()}.
 enforce_named_policy(Sec, PolName, PolSpec, Req) ->
     case maps:get(authenticator, Sec, none) of
         none ->
-            {deny, 503, [{"content-type", "text/plain"}], <<"Authenticator unavailable">>};
+            {deny, 503, [{"content-type", "text/plain"}], <<"Authenticator unavailable">>, #{reason => unavailable, principal => none}};
         AuthnHandle ->
             Cred = extract_credential(Sec, Req),
             ReqCtx = context(Req),
@@ -371,42 +379,48 @@ enforce_named_policy(Sec, PolName, PolSpec, Req) ->
             Web = maps:get(web, Sec, none),
             case ByCookie andalso Web =/= none andalso is_change(Req) andalso not kylix_login:is_same_origin(Req, Web) ? {error, other_origin} : Authenticate() of
                 {ok, Principal, Session} ->
-                    StillIn = fun() -> element(1, Authenticate()) === ok end,
-                    AuthReq = (kylix_security:attach_principal(Req, Principal))#{still_in => StillIn, by_cookie => ByCookie,
-                        %% A function, for a request that is printed not to have what opens the session.
-                        session_of => {make_ref(), () -> Session}},
-                    AuthzCtx = #{
-                        principal => Principal,
+                    Decide = fun(Who) -> kylix_security:authorize_policy(PolSpec, #{
+                        principal => Who,
                         policy => PolName,
                         policy_spec => PolSpec,
                         action => maps:get(method, Req, <<"GET">>),
                         request => ReqCtx
-                    },
-                    case kylix_security:authorize_policy(PolSpec, AuthzCtx) of
+                    }) end,
+                    %% For what stays open: who it is, and whether the policy still lets them in.
+                    StillIn = fun() -> case Authenticate() of {ok, Now, _} -> Decide(Now) === allow; _ -> false end end,
+                    AuthReq = (kylix_security:attach_principal(Req, Principal))#{still_in => StillIn, by_cookie => ByCookie,
+                        %% A function, for a request that is printed not to have what opens the session.
+                        session_of => {make_ref(), () -> Session}},
+                    case Decide(Principal) of
                         allow ->
                             {allow, AuthReq};
-                        {deny, _Reason} ->
-                            {deny, 403, [{"content-type", "text/plain"}], <<"Forbidden">>};
-                        {error, _Err} ->
-                            {deny, 503, [{"content-type", "text/plain"}], <<"Authorization unavailable">>}
+                        {deny, Reason} ->
+                            {deny, 403, [{"content-type", "text/plain"}], <<"Forbidden">>, #{reason => Reason, principal => Principal}};
+                        {error, Err} ->
+                            {deny, 503, [{"content-type", "text/plain"}], <<"Authorization unavailable">>, #{reason => Err, principal => Principal}}
                     end;
                 {error, other_origin} ->
-                    {deny, 403, [{"content-type", "text/plain"}], <<"This request comes from another site.">>};
+                    {deny, 403, [{"content-type", "text/plain"}], <<"This request comes from another site.">>, #{reason => other_origin, principal => none}};
                 {error, unavailable} ->
-                    {deny, 503, [{"content-type", "text/plain"}], <<"Authentication unavailable">>};
-                {error, _AuthnErr} ->
+                    {deny, 503, [{"content-type", "text/plain"}], <<"Authentication unavailable">>, #{reason => unavailable, principal => none}};
+                {error, AuthnErr} ->
+                    Why = #{reason => AuthnErr, principal => none},
                     case kylix_login:challenge(Web, Req) of
-                        {redirect, Url} -> {deny, 303, [{"location", Url}, {"cache-control", "no-store"}], <<>>};
-                        none -> {deny, 401, [{"content-type", "text/plain"}, {"www-authenticate", "Bearer"}], <<"Unauthorized">>}
+                        {redirect, Url} -> {deny, 303, [{"location", Url}, {"cache-control", "no-store"}], <<>>, Why};
+                        none -> {deny, 401, [{"content-type", "text/plain"}, {"www-authenticate", "Bearer"}], <<"Unauthorized">>, Why}
                     end
             end
     end.
 
 -spec context(request()) -> kylix_security:request_context().
-context(#{environ := Environ, method := Method, path := Path}) ->
+context(#{environ := Environ, method := Method, path := Path, query := Query, args := Args}) ->
     #{
         method => method_to_atom(Method),
         path => Path,
+        %% What the route read in the path, as the handler will get it
+        args => Args,
+        query => Query,
+        upgrade => is_map_key("kylix.upgrade", Environ),
         %% Of the connection: what a header says is of who sends it.
         remote_addr => maps:get("REMOTE_ADDR", Environ, <<>>)
     }.

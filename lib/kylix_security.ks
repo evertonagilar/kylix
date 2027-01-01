@@ -138,6 +138,10 @@
 -type request_context :: #{
     method => atom,
     path => binary,
+    args => #{atom() => binary | integer},
+    query => #{binary() => binary},
+    %% It asks for a WebSocket
+    upgrade => boolean,
     headers => #{binary() => binary},
     remote_addr => binary,
     listener => atom,
