@@ -50,7 +50,7 @@ run() ->
         {"where it goes after", fun next/0}, {"another site", fun other_site/0}, {"pages and programs", fun pages_and_programs/0},
         {"renewal", fun renewal/0}, {"renewal together", fun renewal_together/0}, {"renewal refused", fun renewal_refused/0}, {"renewal without a server", fun renewal_unavailable/0},
         {"the end of a session", fun ends/0}, {"introspection", fun introspection/0}, {"server that is not there", fun no_server/0},
-        {"local accounts", fun local/0}, {"reserved routes", fun reserved/0}, {"what is open ends", fun open_ones/0}
+        {"local accounts", fun local/0}, {"reserved routes", fun reserved/0}, {"what is open ends", fun open_ones/0}, {"a program of the terminal", fun terminal/0}, {"the file of its login", fun terminal_file/0}
     ],
     Me = self(),
     %% Each one has its own server, and one of them waits: they run at the same time.
@@ -423,6 +423,97 @@ open_ones() ->
     {[{close, 1008, _}], _} = kylix_flash:websocket_info({kylix_flash, ask}, Socket(false)),
     finished(Idp, App).
 
+%% The browser comes back to a port that is open only for it (kylix_cli_login, kaptain#37).
+-spec terminal() -> ok.
+terminal() ->
+    Idp = idp(),
+    ets:insert(Idp.table, {methods, ["none"]}),
+    Options = #{issuer => Idp.url, client_id => "web", wait => 10},
+    Browser = fun(Change) -> fun(Url) ->
+        Query = approved(Idp, Url),
+        Back = map_get("redirect_uri", query(Url)),
+        <<"http://127.0.0.1:", _/binary>> = Back,
+        _ = spawn(fun() ->
+            %% One that is never used, a page that is not of it and somebody who does not know the state do not end it.
+            #{port := Port} = uri_string:parse(Back),
+            {ok, _} = gen_tcp:connect({127, 0, 0, 1}, Port, []),
+            404 = visited(binary:replace(Back, "/auth/callback", "/favicon.ico")),
+            400 = visited(<<Back/binary, "?code=x&state=other">>),
+            200 = visited(<<Back/binary, "?", (iolist_to_binary(uri_string:compose_query(maps:to_list(Change(Query)))))/binary>>),
+            timer:sleep(1000)
+        end),
+        ok
+    end end,
+    {ok, #{tokens := #{access := Access, refresh := _, sub := "u-1", until := Until}}} = kylix_cli_login:login(Options, Browser(Q -> Q)),
+    true = Until > erlang:system_time(second) + 200,
+    {ok, #{claims := #{"aud" := ?AUDIENCE}}} = kylix_jwt:decode(Access),
+    {error, denied} = kylix_cli_login:login(Options, Browser(Q -> (maps:remove("code", Q))#{"error" => "access_denied"})),
+    {error, refused} = kylix_cli_login:login(Options, Browser(Q -> Q#{"code" := "invented"})),
+    {error, late} = kylix_cli_login:login(Options#{wait := 1}, _ -> ok),
+    ets:insert(Idp.table, {down, yes}),
+    {error, unavailable} = kylix_cli_login:login(Options, _ -> ok),
+    {error, invalid_server} = kylix_cli_login:login(Options#{issuer := "http://id.example.com"}, _ -> ok),
+    stopped(Idp).
+
+-spec visited(binary()) -> integer().
+visited(Url) ->
+    #{port := Port, path := Path} = Parsed = uri_string:parse(Url),
+    {ok, Socket} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
+    ok = gen_tcp:send(Socket, [~f"GET {{Path}}", [["?", Q] || #{query := Q} <- [Parsed]], " HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n"]),
+    {ok, <<"HTTP/1.1 ", Status:3/binary, _/binary>>} = gen_tcp:recv(Socket, 0, 10000),
+    gen_tcp:close(Socket),
+    binary_to_integer(Status).
+
+-spec terminal_file() -> ok.
+terminal_file() ->
+    Idp = idp(),
+    ets:insert(Idp.table, {methods, ["none"]}),
+    Dir = ~f"/tmp/kylix-cli-login-{{os:getpid()}}",
+    File = ~f"{{Dir}}/inner/dev.json",
+    {ok, Login} = kylix_cli_login:login(#{issuer => Idp.url, client_id => "web"}, fun(Url) ->
+        _ = spawn(fun() -> 200 = visited(<<(map_get("redirect_uri", query(Url)))/binary, "?", (iolist_to_binary(uri_string:compose_query(maps:to_list(approved(Idp, Url)))))/binary>>) end), ok end),
+    try
+        {error, not_found} = kylix_cli_login:token(File),
+        ok = kylix_cli_login:save(File, Login#{more => #{"server" => "https://k"}}),
+        {ok, Info} = file:read_file_info(File),
+        8#600 = element(8, Info) band 8#777,
+        First = Login.tokens.access,
+        {ok, #{token := First}} = kylix_cli_login:token(File),
+        {ok, #{more := #{"server" := "https://k"}}} = kylix_cli_login:read(File),
+        %% It is at the end: of twenty at the same time, one renews it, and the server would refuse a second use.
+        #{tokens := Tokens} = Login,
+        ok = kylix_cli_login:save(File, Login#{tokens := Tokens#{until => erlang:system_time(second) + 5}}),
+        Before = count(Idp, "/token"),
+        Me = self(),
+        _ = [spawn_link(fun() -> Me ! {token, kylix_cli_login:token(File)} end) || _ <- lists:seq(1, 20)],
+        [{ok, #{token := Second}}] = lists:usort([receive {token, T} -> T after 20000 -> late end || _ <- lists:seq(1, 20)]),
+        true = Second =/= First,
+        1 = count(Idp, "/token") - Before,
+        %% Without the server, what there is goes on to its end, and then there is nothing.
+        {ok, #{tokens := Now} = Kept} = kylix_cli_login:read(File),
+        ets:insert(Idp.table, {down, yes}),
+        ok = kylix_cli_login:save(File, Kept#{tokens := Now#{until => erlang:system_time(second) + 5}}),
+        {ok, #{token := Second}} = kylix_cli_login:token(File),
+        ok = kylix_cli_login:save(File, Kept#{tokens := Now#{until => 1}}),
+        {error, unavailable} = kylix_cli_login:token(File),
+        ets:delete(Idp.table, down),
+        {ok, #{token := Third}} = kylix_cli_login:token(File),
+        {ok, _} = kylix_cli_login:logout(File),
+        1 = count(Idp, "/revoke"),
+        {ok, Text} = file:read_file(File),
+        nomatch = binary:match(Text, Third),
+        [{error, ended}, {error, ended}] = [kylix_cli_login:token(File), kylix_cli_login:logout(File)],
+        %% One that the server does not take any more
+        ok = kylix_cli_login:save(File, Kept#{tokens := Now#{until => 1}}),
+        {error, ended} = kylix_cli_login:token(File),
+        ok = file:change_mode(File, 8#644),
+        {error, unsafe_file} = kylix_cli_login:token(File),
+        ok = file:write_file(File, "{"),
+        ok = file:change_mode(File, 8#600),
+        {error, invalid_file} = kylix_cli_login:token(File)
+    after file:del_dir_r(Dir) end,
+    stopped(Idp).
+
 %% ------------------------------------------------------------------
 %% The application and the browser
 %% ------------------------------------------------------------------
@@ -598,7 +689,7 @@ tokens(#{table := T, url := Url, key := Key} = Idp, More) ->
     Id = maps:merge(#{"iss" => Url, "aud" => "web", "sub" => "u-1", "iat" => Now, "exp" => Now + 300, "at_hash" => kylix_jwt:encode64(Half)}, maps:merge(More, ets:lookup_element(T, id, 2, #{}))),
     Refresh = kylix_session:new_token(),
     ets:insert(T, [{{refresh, Refresh}}, {token, Refresh}]),
-    All = #{"access_token" => Access, "token_type" => "Bearer", "expires_in" => 300, "refresh_token" => Refresh,
+    All = #{"access_token" => Access, "token_type" => "Bearer", "expires_in" => ets:lookup_element(T, life, 2, 300), "refresh_token" => Refresh,
         "id_token" => kylix_jwt:sign("ES256", Id, ets:lookup_element(T, id_key, 2, Key), #{"kid" => "k"})},
     ets:member(T, no_id) ? maps:remove("id_token", All) : All.
 

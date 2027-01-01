@@ -23,7 +23,8 @@
     clock_skew := non_neg_integer(),
     key := binary()
 }.
--type tokens() :: #{access := binary(), id => binary(), refresh => binary(), sub => binary()}.
+%% until: when the access token ends, in the seconds of the system, if the server said it
+-type tokens() :: #{access := binary(), id => binary(), refresh => binary(), sub => binary(), until => integer()}.
 -type fault() :: unavailable | invalid_callback | denied | invalid_token.
 
 %% What a server has to have, when it answers at the start.
@@ -151,7 +152,7 @@ exchanged(#{issuer := Issuer, client_id := Id} = Client, Form) ->
         case {Status, Answer} of
             {200, #{"access_token" := Access, "token_type" := Type}} when is_binary(Access), is_binary(Type) ->
                 case string:lowercase(Type) of
-                    "bearer" -> {ok, maps:merge(#{access => Access}, #{K => T || {K, N} <- [{id, "id_token"}, {refresh, "refresh_token"}], #{N := T} <- [Answer], is_binary(T)})};
+                    "bearer" -> {ok, maps:merge(timed(Answer, #{access => Access}), #{K => T || {K, N} <- [{id, "id_token"}, {refresh, "refresh_token"}], #{N := T} <- [Answer], is_binary(T)})};
                     _ -> {error, refused}
                 end;
             _ ->
@@ -162,6 +163,10 @@ exchanged(#{issuer := Issuer, client_id := Id} = Client, Form) ->
     else
         {error, _} -> {error, unavailable}
     end.
+
+-spec timed(kylix_jwt:claims(), tokens()) -> tokens().
+timed(#{"expires_in" := N}, Tokens) when is_integer(N) -> Tokens#{until => erlang:system_time(second) + N};
+timed(_, Tokens) -> Tokens.
 
 -spec proved(client()) -> {[{binary(), binary()}], [{binary(), binary()}]}.
 proved(#{client_id := Id, client_secret := Secret, issuer := Issuer}) ->
@@ -217,7 +222,7 @@ refreshed(Client, #{refresh := Refresh, sub := Sub} = Old) ->
     maybe
         {ok, New} ?= exchanged(Client, [{"grant_type", "refresh_token"}, {"refresh_token", Refresh}]),
         {ok, Sub} ?= is_map_key(id, New) ? identified(Client, New, any) : {ok, Sub},
-        {ok, maps:merge(Old, New)}
+        {ok, maps:merge(maps:remove(until, Old), New)}
     else
         {error, unavailable} -> {error, unavailable};
         _ -> {error, ended}

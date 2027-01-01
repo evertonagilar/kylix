@@ -12,6 +12,7 @@ Autenticação, autorização de recurso e administração de identidades são c
 | `kylix_authenticator` | Behaviour de validação de credenciais (`init/1`, `close/1`, `capabilities/1`, `authenticate/3` e callbacks opcionais de login/callback/logout). |
 | `kylix_authorizer` | Behaviour de decisão de autorização (`authorize/1` puro ou `init/1`, `close/1`, `authorize/2` com estado). |
 | `kylix_identity_manager` | Behaviour opcional de administração de usuários e grupos com caller explícito (`get_user/2`, `list_users/2`, `create_user/3`, `disable_user/3`, `list_groups/2`, `set_membership/4`). |
+| `kylix_cli_login` | O login de uma pessoa em um programa de terminal, pelo navegador, com o token em um arquivo só dela. |
 | `kylix_keycloak` | O provider `keycloak` de administração: usuários e grupos de um realm, pela API de administração dele. |
 | `kylix_auth` | Escolhe o provider pela seção `security` do `application.yaml`. |
 | `kylix_oauth2` | Provider `oauth2` único (`#201`), para EMSBus, Keycloak e KAuth: token JWT ou introspecção. |
@@ -206,6 +207,23 @@ main(["create-admin"]) -> {ok, _} = kylix_local_auth:bootstrap_terminal(accounts
 **Em produção:** ponha o arquivo em um disco local do serviço, com um usuário só dele; sirva o login por HTTPS; crie um segundo administrador; faça backup.
 
 Medido em uma máquina de 16 threads: um login leva 52 ms, e conferir uma sessão, 0,1 ms. Com 40 logins ao mesmo tempo e 2 workers, conferir uma sessão continuou em 0,1 ms na mediana e 1,8 ms no percentil 99.
+
+## Login em um programa de terminal (`kylix_cli_login`)
+
+O programa abre a página do servidor de identidade no navegador e recebe a volta em uma porta de `127.0.0.1`, aberta só durante o login (RFC 8252, código de autorização com PKCE). A senha nunca passa pelo programa.
+
+```erlang
+{ok, Login} = kylix_cli_login:login(#{issuer => Issuer, client_id => "loja-cli"}, fun(Url) -> io:put_chars([Url, "\n"]) end),
+ok = kylix_cli_login:save(File, Login),
+{ok, #{token := Token}} = kylix_cli_login:token(File),
+{ok, _} = kylix_cli_login:logout(File).
+```
+
+- **No servidor de identidade**, crie um cliente público, sem segredo, com o endereço de retorno `http://127.0.0.1/auth/callback` em qualquer porta.
+- `token/1` renova o token que está no fim. Vários processos podem pedir ao mesmo tempo: um renova, e os outros esperam.
+- `logout/1` apaga os tokens do arquivo e revoga o *refresh token* no servidor. O token de acesso já emitido vale até expirar para quem só confere a assinatura.
+- **O arquivo** tem modo `0600`, em uma pasta `0700`, e é recusado se outros usuários puderem lê-lo. Os tokens ficam nele sem criptografia: quem é esse usuário, ou `root`, consegue lê-los. O chaveiro do sistema não é usado.
+- O navegador precisa estar na mesma máquina do programa.
 
 ## Administrar as contas do servidor de identidade (`keycloak`)
 
