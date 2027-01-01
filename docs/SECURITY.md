@@ -22,6 +22,7 @@ Autenticação, autorização de recurso e administração de identidades são c
 | `kylix_oidc` | O OpenID Connect desse login. |
 | `kylix_session` | As sessões, de quem entra por um servidor de identidade ou com as contas locais, em memória, SQLite, Redis ou nas réplicas da aplicação (`#255`). |
 | `kylix_local_auth` | Provider `local` (`#203`): contas, grupos e sessões de um programa autônomo. |
+| `kylix_oauth2_server` | As regras de um servidor de autorização, para quem emite tokens: o KAuth. |
 | `kylix_local_store` | O SQLite dessas contas, com as migrações e a permissão do arquivo. |
 | `kylix_password` | Como uma senha é guardada (PBKDF2-HMAC-SHA256) e quantas são conferidas por vez. |
 
@@ -224,6 +225,45 @@ ok = kylix_cli_login:save(File, Login),
 - `logout/1` apaga os tokens do arquivo e revoga o *refresh token* no servidor. O token de acesso já emitido vale até expirar para quem só confere a assinatura.
 - **O arquivo** tem modo `0600`, em uma pasta `0700`, e é recusado se outros usuários puderem lê-lo. Os tokens ficam nele sem criptografia: quem é esse usuário, ou `root`, consegue lê-los. O chaveiro do sistema não é usado.
 - O navegador precisa estar na mesma máquina do programa.
+
+## As regras de um servidor de autorização (`kylix_oauth2_server`)
+
+O outro lado do provider `oauth2`: quem emite os tokens. O módulo tem só as regras do OAuth 2.0 e do OpenID Connect, sem banco e sem páginas. Ele lê e confere o que foi pedido e faz e confere os tokens. Guardar os códigos e as chaves, e falar com a pessoa, é do programa. O [KAuth](https://github.com/evertonagilar/kauth) é feito com ele.
+
+```erlang
+case kylix_oauth2_server:authorization(QueryString, fun clients:find/1) of
+    {ok, Asked} -> ...;                                          %% login, consentimento e o código
+    {error, {page, Error, Why}} -> ...;                          %% o cliente não é conhecido: ninguém é redirecionado
+    {error, {redirect, To, Error, _}} -> ir(kylix_oauth2_server:answer(To, Issuer, [{"error", atom_to_binary(Error)}]))
+end.
+```
+
+| Função | O que faz |
+|---|---|
+| `authorization/2` | Confere um pedido a `/authorize`: cliente, endereço de retorno, PKCE, escopo, `resource`, `prompt`, `max_age` |
+| `answer/3` | O endereço de volta ao cliente, com `state` e `iss` (RFC 9207) |
+| `fields/1`, `credential/2`, `is_authentic/2` | Os campos de um formulário, quem o cliente diz ser e se é mesmo ele |
+| `exchange/1`, `granted/4`, `is_verifier/2` | O que é trocado em `/token`, o escopo permitido e o PKCE |
+| `access_token/3`, `id_token/3`, `verified/4` | Os dois tokens. Um nunca é aceito no lugar do outro |
+| `metadata/2` | O documento de descoberta |
+
+- **O perfil é o da RFC 9700:** código de autorização sempre com PKCE `S256`, `client_credentials` e *refresh token*. Não há *implicit*, nem senha enviada pelo cliente.
+- **O endereço de retorno é comparado inteiro.** A exceção é a porta de `127.0.0.1` e `[::1]`, só para clientes sem segredo (RFC 8252). `localhost` e curingas são recusados no registro (`is_redirect_uri/1`).
+- **Um parâmetro repetido é recusado**, e um escopo que o cliente não pode pedir é um erro, em vez de ser ignorado.
+
+## Um banco SQLite com um dono (`kylix_db_owner`)
+
+Uma transação é da conexão inteira: ninguém pode ler ou gravar no meio dela. `kylix_db_owner` é o processo que tem a conexão e executa um trabalho por vez. As contas do provider `local` e o KAuth usam o mesmo.
+
+```erlang
+{ok, Db} = kylix_db_owner:start_link({file, "data/app.db"}, Conn -> kylix_db_migration:apply(Conn, "db/migration")),
+{ok, Pedidos} = kylix_db_owner:read(Db, Conn -> pedidos(Conn)),
+{ok, _} = kylix_db_owner:change(Db, Conn -> gravado(Conn, Pedido)).
+```
+
+- O arquivo nasce com modo `0600`, antes de o SQLite o abrir. Um que todos possam ler é recusado (`insecure_file`).
+- Em `change/2`, `{error, Motivo}` desfaz tudo e é a resposta. Não chame `read/2` nem `change/2` de dentro de um trabalho: use a conexão que ele recebeu.
+- Uma falha do banco responde `{error, unavailable}`, e o próximo trabalho abre o arquivo de novo.
 
 ## Administrar as contas do servidor de identidade (`keycloak`)
 

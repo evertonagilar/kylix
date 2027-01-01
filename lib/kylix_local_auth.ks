@@ -18,7 +18,7 @@
 -export([bootstrap_admin/4, bootstrap_terminal/1, needs_bootstrap/1]).
 -export([login/4, verify_login/3, verify_login/4, change_password/4]).
 -export([create_session/2, verify_session/2, rotate_session/2, revoke_session/2, revoke_user_sessions/3]).
--export([get_user/2, list_users/2, create_user/3, disable_user/3, enable_user/3, set_password/4]).
+-export([get_user/2, get_user_by_id/2, list_users/2, create_user/3, disable_user/3, enable_user/3, set_password/4, set_display_name/4]).
 -export([list_groups/2, set_membership/4, set_roles/4, set_permissions/4, list_audit/3, backup/3]).
 -export_type([accounts/0, options/0, login/0]).
 
@@ -450,9 +450,16 @@ revoke_user_sessions(Accounts, Caller, Username) ->
 %% ------------------------------------------------------------------
 
 -spec get_user(accounts(), Username :: binary()) -> {ok, user()} | {error, fault()}.
-get_user(#{store := Store}, Username) ->
+get_user(Accounts, Username) -> user_by(Accounts, Conn -> kylix_local_store:find(Conn, Username)).
+
+%% By the id, that is the one of the subject of the principal.
+-spec get_user_by_id(accounts(), Id :: binary()) -> {ok, user()} | {error, fault()}.
+get_user_by_id(Accounts, Id) -> user_by(Accounts, Conn -> kylix_local_store:find_id(Conn, Id)).
+
+-spec user_by(accounts(), fun((conn()) -> {ok, kylix_local_store:account()} | error)) -> {ok, user()} | {error, fault()}.
+user_by(#{store := Store}, Find) ->
     Found = kylix_local_store:read(Store, Conn ->
-        case kylix_local_store:find(Conn, Username) of
+        case Find(Conn) of
             {ok, #{id := Id} = Account} -> {ok, user(Account, kylix_local_store:grants(Conn, Id))};
             error -> {error, not_found}
         end),
@@ -497,6 +504,10 @@ disable_user(Accounts, Caller, Username) ->
 -spec enable_user(accounts(), caller(), Username :: binary()) -> ok | {error, fault()}.
 enable_user(Accounts, Caller, Username) ->
     managed(Accounts, Caller, Username, "enable", "", (Conn, #{id := Id}) -> kylix_local_store:set_enabled(Conn, Id, true, now_s())).
+
+-spec set_display_name(accounts(), caller(), Username :: binary(), DisplayName :: binary()) -> ok | {error, fault()}.
+set_display_name(Accounts, Caller, Username, Name) ->
+    is_name(Name) ? managed(Accounts, Caller, Username, "set-display-name", "", (Conn, #{id := Id}) -> kylix_local_store:set_name(Conn, Id, Name, now_s())) : {error, invalid_argument}.
 
 %% For who lost it. The sessions end.
 -spec set_password(accounts(), caller(), Username :: binary(), New :: binary()) -> ok | {error, fault()}.
@@ -557,7 +568,7 @@ list_audit(#{store := Store} = Accounts, Caller, Options) ->
 backup(#{store := Store} = Accounts, Caller, Path) ->
     maybe
         {ok, Actor} ?= allowed(Accounts, Caller),
-        {ok, ok} ?= kylix_local_store:read(Store, Conn -> kylix_local_store:backup(Conn, Path)),
+        {ok, ok} ?= kylix_local_store:read(Store, Conn -> kylix_db_owner:backup(Conn, Path)),
         as_ok(kylix_local_store:read(Store, Conn -> noted(Conn, Actor, "backup", "", Path)))
     else
         {ok, {error, _} = Err} -> Err;

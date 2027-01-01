@@ -298,6 +298,13 @@ test_management() ->
     [{"set-roles", ""}, {"set-groups", "loja"}, {"create", "José"}, {"create", "Ana"}, {"create", "admin"}] = [{N.action, N.detail} || N <- Notes],
     [Id, Id] = [N.target || N <- lists:sublist(Notes, 2)],
     [AdminId, AdminId, AdminId, AdminId, "bootstrap"] = [N.actor || N <- Notes],
+    {ok, #{id := AnaId}} = kylix_local_auth:get_user(Accounts, "ana"),
+    {ok, #{username := "Ana"}} = kylix_local_auth:get_user_by_id(Accounts, AnaId),
+    {error, not_found} = kylix_local_auth:get_user_by_id(Accounts, "ana"),
+    ok = kylix_local_auth:set_display_name(Accounts, Admin, "ana", "Ana Lima"),
+    {ok, #{display_name := "Ana Lima"}} = kylix_local_auth:get_user(Accounts, "ana"),
+    ok = kylix_local_auth:set_display_name(Accounts, Admin, "ana", "Ana Souza"),
+    {error, invalid_argument} = kylix_local_auth:set_display_name(Accounts, Admin, "ana", ""),
     kylix_local_auth:close(Accounts).
 
 %% Without anybody to manage them, the accounts would be lost.
