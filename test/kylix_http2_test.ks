@@ -132,6 +132,8 @@ tests() -> [
         send(S, [block(1, nofin, [{":status", "103"}]), <<3:24, 200:8, 0:8, 1:32, "xyz">>, block(1, nofin, [{":status", "200"}, {"x", "1"}, {"x", "2"}]),
             cow_http2:data(1, nofin, "a"), cow_http2:data(1, nofin, <<>>), cow_http2:data(1, nofin, "b"), block(1, fin, [{"grpc-status", "0"}])]),
         {ok, St, Hs} = kylix_http2:answer(A), {St, text(A), kylix_http2:trailers(A), Hs."x"} end)},
+    {"a window that the server chose is given back as it is read, and not only when nothing is left", {given, none}, () ->
+        {half_sent(#{initial_stream_window_size => 131072, stream_window_margin_size => 16384, stream_window_update_threshold => 114688}), half_sent(#{initial_stream_window_size => 131072})}},
     {"a window of ten bytes, and send that waits", [10, 5, 65521], () -> raw(fun(S, C) ->
         {ok, A} = kylix_http2:open(C, "POST", "/"), _ = heard(S, headers), Me = self(),
         spawn_link(fun() -> ok = kylix_http2:send(A, binary:copy("x", 65536)), Me ! first, ok = kylix_http2:send(A, binary:copy("y", 20)), Me ! second, timer:sleep(infinity) end),
@@ -180,6 +182,22 @@ send(S, Frames) -> ok = gen_tcp:send(S, Frames).
 block(Id, IsFin, Headers) ->
     {Block, E} = cow_hpack:encode(Headers, get(encoder)), put(encoder, E),
     cow_http2:headers(Id, IsFin, Block).
+
+%% A part of a window of 128 KB, less than the 64 KB of the connection, goes to a server that reads it: does the stream get more before it asks for the rest?
+-spec half_sent(map()) -> given | none.
+half_sent(Cowboy) -> with(fun(Url) ->
+    #{port := Port} = uri_string:parse(iolist_to_binary(Url)),
+    {ok, S} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]), put(encoder, cow_hpack:init()),
+    send(S, ["PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", cow_http2:settings(#{}), block(1, nofin, [{":method", "POST"}, {":scheme", "http"}, {":authority", "localhost"}, {":path", "/size?fast"}])]),
+    send(S, [cow_http2:data(1, nofin, binary:copy("a", 16384)) || _ <- lists:seq(1, 3)]),
+    Is = more_for_one(S), gen_tcp:close(S), Is end, #{cowboy => Cowboy}).
+-spec more_for_one(gen_tcp:socket()) -> given | none.
+more_for_one(S) ->
+    case gen_tcp:recv(S, 9, 700) of
+        {ok, <<4:24, 8, _, 1:32>>} -> given;
+        {ok, <<Size:24, _/binary>>} -> _ = Size > 0 andalso gen_tcp:recv(S, Size, 700), more_for_one(S);
+        {error, _} -> none
+    end.
 
 %% The next frame of this kind: its size
 -spec heard(gen_tcp:socket(), data | headers | settings_ack) -> non_neg_integer().

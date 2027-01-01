@@ -9,6 +9,10 @@
 %% 2. The end of a body is not lost. If the window ends exactly with the last byte, the empty frame that tells the end stays
 %% in the queue of cowlib for ever. So a byte is held for a moment when the size is one at which a window may end, and the
 %% end goes with it.
+%%
+%% 3. Who chose a window gets it. Cowboy gives back the one of a stream only when nothing is left of it, so who sends stops and waits
+%% for a turn of the network each time. With initial_stream_window_size and stream_window_margin_size in the options, it is given back
+%% as it is read, each time that a margin is missing. Nothing is given back for what nobody reads.
 -module(kylix_flow).
 -behaviour(cowboy_stream).
 -export([init/3, data/4, info/3, terminate/3, early_error/5]).
@@ -24,6 +28,7 @@
 -spec init(pos_integer(), map(), map()) -> {[tuple()], Next} when Next :: term().
 init(Id, Req, Options) ->
     case Req of #{version := 'HTTP/2'} -> ok; _ -> put({?MODULE, Id}, whole) end,
+    case Options of #{initial_stream_window_size := All, stream_window_margin_size := Margin} when All > Margin -> put({?MODULE, room}, All - Margin); _ -> ok end,
     {Commands, Next} = cowboy_stream:init(Id, Req, Options),
     {sent(Id, Commands), Next}.
 
@@ -46,12 +51,14 @@ info(Id, {?MODULE, Total}, Next) ->
         _ -> {[], Next}
     end;
 info(Id, Info, Next0) ->
-    case Info of
-        {read_body, _, _, _, _} -> {Waits, Came} = state(), put(?MODULE, {Waits#{Id => true}, Came});
-        _ -> ok
+    Given = case Info of
+        {read_body, _, _, _, _} ->
+            {Waits, Came} = state(), put(?MODULE, {Waits#{Id => true}, Came}),
+            case {get({?MODULE, room}), get({?MODULE, Id})} of {Room, Kind} when is_integer(Room), Kind =/= whole -> [{flow, Room}, {flow, -Room}]; _ -> [] end;
+        _ -> []
     end,
     {Commands, Next} = cowboy_stream:info(Id, Info, Next0),
-    {sent(Id, Commands), Next}.
+    {Given ++ sent(Id, Commands), Next}.
 
 -spec terminate(pos_integer(), Reason, Next) -> Res when Reason :: term(), Next :: term(), Res :: term().
 terminate(Id, Why, Next) ->

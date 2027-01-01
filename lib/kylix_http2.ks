@@ -209,6 +209,8 @@ start(Owner, {Scheme, Host, Port, Authority}, Options) ->
     end,
     Window = Options?.window ?? 262144,
     {ok, Preface, Machine} = cow_http2_machine:init(client, #{initial_stream_window_size => Window, initial_connection_window_size => 1048576,
+        %% Given back after 128 KB, and not when it is almost over: who sends would wait for it.
+        connection_window_update_threshold => 1048576 - 131072,
         stream_window_data_threshold => 0, max_concurrent_streams => 100, preface_timeout => Time}),
     Me = self(),
     Writer = spawn_link(fun() -> write(Transport, Socket, Me) end),
@@ -397,11 +399,12 @@ given(Id, #{asks := [{How, From} | Asks]} = Side, S) ->
     end;
 given(Id, Side, S) -> S.side(Id, Side).
 
-%% The server may send again what was read, in parts that are worth a frame.
+%% The server may send again what was read, in parts that are worth a frame. An eighth of the window: what was read and is less than a
+%% part is missing while the data of the next turn of the network are on the way, and with a half it was half of the speed.
 -spec taken(pos_integer(), non_neg_integer(), side(), state()) -> state().
 taken(Id, Size, Side, S) ->
     Taken = Side.taken + Size,
-    case Side.ended === false andalso Taken * 2 >= S.window of
+    case Side.ended === false andalso Taken * 8 >= S.window of
         true ->
             M = cow_http2_machine:update_window(Id, Taken, S.machine),
             given(Id, Side#{taken := 0}, out(S#{machine := M}, cow_http2:window_update(Id, Taken)));

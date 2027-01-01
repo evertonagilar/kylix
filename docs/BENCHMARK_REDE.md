@@ -63,4 +63,4 @@ Durante a execução foram corrigidas 3 chamadas `.ks` → Erlang/OTP em `test/k
 
 - Loopback local apenas (sem perda simulada de pacotes, latência WAN ou reconexão).
 - Comparação direta lado a lado com o Erlang/OTP oficial não executada neste ambiente (sem `erl` oficial no `PATH`).
-- Túnel sintético do KLink não incluído nesta execução.
+- O túnel do KLink é medido no projeto dele, com `make bench` e `make bench-wan` (distância simulada, queda e volta da ligação): [O que custa](https://github.com/evertonagilar/klink/blob/main/docs/ARQUITETURA.md#o-que-custa).

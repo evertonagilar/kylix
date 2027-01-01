@@ -91,7 +91,7 @@ A memória tem três freios:
 
 | Onde | Limite |
 |---|---|
-| O que chega de um pedido | A janela dele. Ela só é devolvida ao servidor quando metade foi lida com `next` |
+| O que chega de um pedido | A janela dele. Ela é devolvida ao servidor a cada oitavo lido com `next`. Até 01/01/2027 era a cada metade, e com distância só metade da janela andava |
 | O que sai de um pedido | `send` espera enquanto houver 64 KB dele na fila |
 | O que sai da conexão | `send` espera enquanto houver 256 KB no escritor |
 
@@ -130,4 +130,10 @@ O defeito apareceu no KLink, um projeto que leva muitas conexões dentro de uma 
 
 **2. O fim de um corpo não se perde.** Um corpo enviado aos poucos termina com um quadro vazio. Se a janela do cliente acaba exatamente no último byte, esse quadro fica para sempre na fila do `cowlib`, e o cliente espera sem fim. Acontece também no Erlang oficial, até a versão 2.24 do `cowlib` ([#135](https://github.com/evertonagilar/kylix/issues/135)). As janelas que os programas usam são múltiplas de 1024 ou de 65535. Quando o total enviado chega a um desses tamanhos, o `kylix_flow` segura o último byte por até 20 ms, e o fim sai junto com ele. A janela da *conexão*, que as respostas grandes de um mesmo cliente dividem, não é visível dali: se ela está em zero quando um corpo enviado aos poucos termina, o fim ainda pode se perder. Quem sabe o tamanho evita isso mandando o fim com a última parte, como fazem uma resposta inteira do `kylix_flash`, o `kylix_http2:request` e o KProxy.
 
-Resta um caso: um cliente que não lê, com a janela acabada, e um corpo cujo fim só é conhecido mais de 20 ms depois do último pedaço.
+**3. Quem escolhe uma janela a recebe de volta aos poucos.** O Cowboy só renova a janela de um pedido quando ela acaba por completo. Quem envia um corpo grande manda uma janela, para e espera uma ida e volta da rede. Com `initial_stream_window_size` e `stream_window_margin_size` nas opções do Cowboy, o `kylix_flow` a renova a cada margem lida. `stream_window_update_threshold` precisa ser a diferença entre as duas. O que ninguém lê não é renovado, então a janela continua sendo o limite de memória de um leitor parado. Use isso em um servidor que recebe muito de longe:
+
+```erlang
+cowboy => #{initial_stream_window_size => 524288, stream_window_margin_size => 65536, stream_window_update_threshold => 458752}
+```
+
+Do segundo item resta um caso: um cliente que não lê, com a janela acabada, e um corpo cujo fim só é conhecido mais de 20 ms depois do último pedaço.
