@@ -3,7 +3,11 @@
 %% Identity administration is explicitly separate from authentication and
 %% resource authorization. Every mutation receives the caller's verified
 %% `principal` so implementations can enforce administrative authorization
-%% and prevent privilege escalation.
+%% and prevent privilege escalation. A server of identity only sees the
+%% credential of the program, so with it who calls is authorized before.
+%%
+%% `kylix_local_auth` has it for its own accounts, that it finds by the
+%% name, and `kylix_keycloak` for a realm, by the id.
 -module(kylix_identity_manager).
 
 -export_type([user_record/0, group_record/0, list_options/0, page_result/0]).
@@ -14,25 +18,30 @@
     display_name => string,
     kind := kylix_security:principal_kind,
     enabled := boolean,
-    groups := [string],
-    roles := [string]
+    %% Absent from the lists of a server that asks for them one by one
+    groups => [string],
+    roles => [string]
 }.
 
 -type group_record :: #{
     id := string,
+    %% As it comes in the tokens
     name := string,
-    members := [string]
+    members => [string]
 }.
 
 -type list_options :: #{
     limit => pos_integer,
     offset => non_neg_integer,
-    filter => string
+    %% Part of the name
+    filter => string,
+    %% The whole name
+    name => string
 }.
 
 -type page_result :: #{
     items := [user_record | group_record],
-    total := non_neg_integer,
+    total => non_neg_integer,
     has_more := boolean
 }.
 
@@ -43,6 +52,9 @@
 
 -callback capabilities(kylix_security:sec_val()) ->
     kylix_security:provider_capabilities().
+
+%% If it answers now, and takes the credential of the program.
+-callback status(kylix_security:sec_val()) -> ok | {error, kylix_security:identity_error()}.
 
 -callback get_user(kylix_security:sec_val(), string()) ->
     {ok, user_record()} | {error, kylix_security:identity_error()}.
@@ -62,4 +74,4 @@
 -callback set_membership(kylix_security:sec_val(), kylix_security:principal(), string(), [string()]) ->
     ok | {error, kylix_security:identity_error()}.
 
--optional_callbacks([create_user/3, disable_user/3, set_membership/4]).
+-optional_callbacks([status/1, create_user/3, disable_user/3, set_membership/4]).

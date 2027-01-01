@@ -12,6 +12,7 @@ Autenticação, autorização de recurso e administração de identidades são c
 | `kylix_authenticator` | Behaviour de validação de credenciais (`init/1`, `close/1`, `capabilities/1`, `authenticate/3` e callbacks opcionais de login/callback/logout). |
 | `kylix_authorizer` | Behaviour de decisão de autorização (`authorize/1` puro ou `init/1`, `close/1`, `authorize/2` com estado). |
 | `kylix_identity_manager` | Behaviour opcional de administração de usuários e grupos com caller explícito (`get_user/2`, `list_users/2`, `create_user/3`, `disable_user/3`, `list_groups/2`, `set_membership/4`). |
+| `kylix_keycloak` | O provider `keycloak` de administração: usuários e grupos de um realm, pela API de administração dele. |
 | `kylix_auth` | Escolhe o provider pela seção `security` do `application.yaml`. |
 | `kylix_oauth2` | Provider `oauth2` único (`#201`), para EMSBus, Keycloak e KAuth: token JWT ou introspecção. |
 | `kylix_issuer` | O servidor de autorização: metadados (RFC 8414 e OpenID Connect), chaves e pedidos por TLS. |
@@ -205,6 +206,42 @@ main(["create-admin"]) -> {ok, _} = kylix_local_auth:bootstrap_terminal(accounts
 **Em produção:** ponha o arquivo em um disco local do serviço, com um usuário só dele; sirva o login por HTTPS; crie um segundo administrador; faça backup.
 
 Medido em uma máquina de 16 threads: um login leva 52 ms, e conferir uma sessão, 0,1 ms. Com 40 logins ao mesmo tempo e 2 workers, conferir uma sessão continuou em 0,1 ms na mediana e 1,8 ms no percentil 99.
+
+## Administrar as contas do servidor de identidade (`keycloak`)
+
+O OAuth 2.0 autentica, mas não cria nem desabilita contas: cada servidor tem uma API própria para isso. `kylix_auth:manager/1` escolhe quem fala com ela, pela seção `identity-management`. O endereço vem do mesmo `issuer` que autentica, então nunca é o de outro realm.
+
+```yaml
+security:
+  authentication:
+    provider: oauth2
+    issuer: https://sso.example.com/realms/loja
+    audience: loja-api
+  identity-management:
+    provider: keycloak
+    client-id: loja-admin
+    client-secret: "${IDENTITY_CLIENT_SECRET}"
+```
+
+```erlang
+{ok, Authenticator} = kylix_auth:start(maps:remove("identity-management", Security)),
+{ok, #{module := Manager, state := Realm}} = kylix_auth:manager(Security),
+{ok, #{items := [Ana]}} = Manager:list_users(Realm, #{name => "ana"}),
+ok = Manager:disable_user(Realm, Caller, Ana.id).
+```
+
+| Opção | Padrão | O que é |
+|---|---|---|
+| `client-id`, `client-secret` | obrigatórias | Um cliente do realm com conta de serviço, só para isto. |
+| `group-names` | `path` | O que os tokens têm nos grupos: `path`, como `/empresa/loja`, ou `name`, só `loja`. Segue o *Full group path* do mapper de grupos. |
+| `timeout` | `5000` | Milissegundos de cada pedido. |
+
+Dê à conta de serviço só os papéis de `realm-management` que o programa precisa: `view-users` e `query-groups` para ler, e `manage-users` para criar e desabilitar. `capabilities/1` responde pelo que ela tem de verdade.
+
+- **O Keycloak só conhece o cliente, e não quem pediu.** Antes de chamar, o programa confere se a pessoa pode, e registra.
+- `create_user/3` recebe `username` e, se quiser, `email`, `first_name` e `last_name`. Nenhuma senha passa pelo programa: a conta nasce sem ela, e a pessoa a escolhe pelos meios do Keycloak.
+- `disable_user/3` encerra também as sessões no Keycloak. Um JWT já emitido vale até expirar para quem só confere a assinatura.
+- Com `kylix_local_auth`, as funções são as mesmas sobre as contas do próprio programa, e recebem o nome da conta no lugar do `id`.
 
 ## Login pelo navegador (`#202`)
 

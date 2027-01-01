@@ -27,6 +27,7 @@ run(Base) ->
         {"what is refused", () -> refused(Base, Issuer)},
         {"a new key of the realm", () -> rotation(Base, Admin, Issuer)},
         {"introspection and the end of the session", () -> introspection(Base, Issuer)},
+        {"who manages the users and the groups (kaptain#36)", () -> management(Base, Admin, Issuer)},
         {"a browser, by its page of login (#202)", () -> browser(Issuer)}
     ],
     Failed = [N || {N, F} <- Tests, not passed(N, F)],
@@ -74,6 +75,64 @@ refused(Base, Issuer) ->
     {ok, Renamed} = kylix_oauth2:init(options(binary:replace(Issuer, "127.0.0.1", "localhost"))),
     {error, issuer_mismatch} = who(Renamed, access(Tokens)),
     [ok = kylix_oauth2:close(S) || S <- [State, Elsewhere, Few, Renamed]],
+    ok.
+
+%% The credential of the program is a client of the realm, with the roles of realm-management that it needs.
+-spec management(binary(), binary(), binary()) -> ok.
+management(Base, Admin, Issuer) ->
+    Section = fun(Id, More) -> #{"authentication" => #{"provider" => "oauth2", "issuer" => Issuer}, "identity-management" => maps:merge(#{"provider" => "keycloak", "client-id" => Id, "client-secret" => <<"secret-of-the-", Id/binary>>}, More)} end,
+    ok = may(Base, Admin, "manager", ["view-users", "query-groups", "manage-users"]),
+    ok = may(Base, Admin, "reader", ["view-users", "query-groups"]),
+    {ok, #{module := M, state := S, capabilities := #{read_users := true, write_users := true, read_groups := true, write_groups := false}}} = kylix_auth:manager(Section("manager", #{})),
+    {ok, #{state := Reader, capabilities := #{read_users := true, write_users := false}}} = kylix_auth:manager(Section("reader", #{"group-names" => "name"})),
+    {error, {invalid_option, "identity-management.client-secret"}} = kylix_auth:manager(Section("manager", #{"client-secret" => "wrong"})),
+    {error, {missing_option, "identity-management.client-id"}} = kylix_auth:manager(#{"authentication" => #{"issuer" => Issuer}, "identity-management" => #{"provider" => "keycloak"}}),
+    {error, {unknown_option, "identity-management.password"}} = kylix_auth:manager(Section("manager", #{"password" => "x"})),
+    {error, {unknown_provider, "scim"}} = kylix_auth:manager(Section("manager", #{"provider" => "scim"})),
+    none = kylix_auth:manager(#{"authentication" => #{"provider" => "oauth2"}}),
+    Caller = #{subject => #{issuer => "test", id => "root"}, kind => user, groups => [], roles => [], permissions => []},
+
+    %% The id of the record is the sub of the tokens
+    {ok, #{items := [#{id := AnaId, username := "ana", display_name := "Ana Teste", enabled := true}], has_more := false}} = M:list_users(S, #{name => "ana"}),
+    {ok, #{claims := #{"sub" := AnaId}}} = kylix_jwt:decode(access(of_user(Base, "loja"))),
+    {ok, #{groups := ["/devops"]}} = M:get_user(S, AnaId),
+    {ok, #{groups := ["devops"]}} = M:get_user(Reader, AnaId),
+    {ok, #{items := []}} = M:list_users(S, #{name => "an"}),
+    {error, not_found} = M:get_user(S, "../../loja"),
+    {error, not_found} = M:get_user(S, "no-such-id"),
+
+    {error, forbidden} = M:create_user(Reader, Caller, #{username => "rui"}),
+    {error, invalid_argument} = M:create_user(S, Caller, #{username => "rui", password => "x"}),
+    {ok, #{id := RuiId, username := "rui", display_name := "Rui", enabled := true}} = M:create_user(S, Caller, #{username => "rui", first_name => "Rui", email => "rui@example.com"}),
+    {error, already_exists} = M:create_user(S, Caller, #{username => "rui"}),
+    %% It has no password until it chooses one.
+    {200, #{"requiredActions" := ["UPDATE_PASSWORD"]}} = call(get, <<Base/binary, "/admin/realms/loja/users/", RuiId/binary>>, Admin, none),
+    {ok, #{items := [_], has_more := true}} = M:list_users(S, #{limit => 1}),
+    {ok, #{items := [_], has_more := false}} = M:list_users(S, #{limit => 1, offset => 1}),
+
+    {error, forbidden} = M:disable_user(Reader, Caller, RuiId),
+    ok = M:disable_user(S, Caller, RuiId),
+    ok = M:disable_user(S, Caller, RuiId),
+    {200, #{"enabled" := false, "email" := "rui@example.com", "firstName" := "Rui"}} = call(get, <<Base/binary, "/admin/realms/loja/users/", RuiId/binary>>, Admin, none),
+
+    {ok, #{items := [#{name := "/devops"}]}} = M:list_groups(S, #{}),
+    {ok, #{items := [#{name := "/devops/night"}]}} = M:list_groups(S, #{filter => "NIGHT"}),
+    {ok, #{items := [#{name := "/devops/night"}]}} = M:list_groups(S, #{name => "/devops/night"}),
+    {ok, #{items := [#{name := "night"}]}} = M:list_groups(Reader, #{name => "night"}),
+    {ok, #{items := []}} = M:list_groups(S, #{name => "night"}),
+    [ok = M:close(State) || State <- [S, Reader]],
+    ok.
+
+%% A client with a service account, and its roles
+-spec may(binary(), binary(), binary(), [binary()]) -> ok.
+may(Base, Admin, Id, Roles) ->
+    Realm = <<Base/binary, "/admin/realms/loja">>,
+    {201, _} = call(post, <<Realm/binary, "/clients">>, Admin, #{"clientId" => Id, "secret" => <<"secret-of-the-", Id/binary>>, "serviceAccountsEnabled" => true, "standardFlowEnabled" => false}),
+    One = fun(Name) -> {200, [#{"id" := Found}]} = call(get, <<Realm/binary, "/clients?clientId=", Name/binary>>, Admin, none), Found end,
+    {Client, Management} = {One(Id), One("realm-management")},
+    {200, #{"id" := Account}} = call(get, <<Realm/binary, "/clients/", Client/binary, "/service-account-user">>, Admin, none),
+    Found = [element(2, {200, _} = call(get, <<Realm/binary, "/clients/", Management/binary, "/roles/", R/binary>>, Admin, none)) || R <- Roles],
+    {204, _} = call(post, <<Realm/binary, "/users/", Account/binary, "/role-mappings/clients/", Management/binary>>, Admin, Found),
     ok.
 
 -spec rotation(binary(), binary(), binary()) -> ok.
@@ -211,7 +270,7 @@ realm(Base, Admin, Name) ->
     {201, _} = call(post, <<Base/binary, "/admin/realms">>, Admin, #{
         "realm" => Name, "enabled" => true, "sslRequired" => "none",
         "roles" => #{"realm" => [#{"name" => "operator"}]},
-        "groups" => [#{"name" => "devops"}],
+        "groups" => [#{"name" => "devops", "subGroups" => [#{"name" => "night"}]}],
         "clients" => [
             Client(?AUDIENCE, "secret-of-the-api", #{}),
             Client("web", "secret-of-the-web", #{"directAccessGrantsEnabled" => true, "standardFlowEnabled" => true, "redirectUris" => ["http://127.0.0.1:*"]}),
@@ -236,7 +295,7 @@ got({200, #{} = Json}) -> Json.
 -spec form(binary(), [{binary(), binary()}]) -> {integer(), json()}.
 form(Url, Fields) -> sent(post, {Url.to_charlist(), [], ~s"application/x-www-form-urlencoded", iolist_to_binary(uri_string:compose_query(Fields))}).
 
--spec call(get | post | delete, binary(), binary() | none, #{binary() => json()} | none) -> {integer(), json()}.
+-spec call(get | post | delete, binary(), binary() | none, json() | none) -> {integer(), json()}.
 call(Method, Url, Token, Body) ->
     Headers = [{~s"authorization", (<<"Bearer ", T/binary>>).to_charlist()} || T <- [Token], T !== none],
     sent(Method, Body === none ? {Url.to_charlist(), Headers} : {Url.to_charlist(), Headers, ~s"application/json", iolist_to_binary(json:encode(Body))}).

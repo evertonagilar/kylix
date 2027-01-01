@@ -11,7 +11,7 @@
 %% does not pass by it.
 -module(kylix_issuer).
 -behaviour(gen_server).
--export([start_link/1, stop/1, connect/1, keys/2, endpoint/2, says/2, lists/2, post/4, recall/2, keep/4, check_metadata/2, is_allowed/2]).
+-export([start_link/1, stop/1, connect/1, keys/2, endpoint/2, says/2, lists/2, post/4, ask/5, recall/2, keep/4, check_metadata/2, is_allowed/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 -export_type([issuer/0, options/0, fault/0]).
 
@@ -115,9 +115,22 @@ lists(#{table := Table}, Name) ->
 %% A form to an address of the server, by who called: it does not wait for the others.
 -spec post(issuer(), Url :: binary(), Form :: [{binary(), binary()}], Headers :: [{binary(), binary()}]) -> {ok, 100..599, metadata()} | {error, unavailable}.
 post(#{options := Options}, Url, Form, Headers) ->
-    case request(post, Url, Headers, iolist_to_binary(uri_string:compose_query(Form)), Options) of
+    case request(post, Url, Headers, {"application/x-www-form-urlencoded", iolist_to_binary(uri_string:compose_query(Form))}, Options) of
         {ok, Status, Body} -> try json:decode(Body) of #{} = Map -> {ok, Status, Map}; _ -> {ok, Status, #{}} catch error:_ -> {ok, Status, #{}} end;
         {error, _} -> {error, unavailable}
+    end.
+
+%% JSON to an address of the server that is not of OAuth 2.0, as its API of administration, with an access token.
+-spec ask(issuer(), get | post | put, Url :: binary(), Token :: binary(), Body :: kylix_jwt:json() | none) -> {ok, 100..599, kylix_jwt:json()} | {error, unavailable | invalid_endpoint}.
+ask(#{options := Options}, Method, Url, Token, Body) ->
+    Sent = Body === none ? "" : iolist_to_binary(json:encode(Body)),
+    maybe
+        true ?= is_allowed(Url, Options.issuer) orelse {error, invalid_endpoint},
+        {ok, Status, Text} ?= request(Method, Url, [{"authorization", <<"Bearer ", Token/binary>>}], {"application/json", Sent}, Options),
+        {ok, Status, try json:decode(Text) catch error:_ -> null end}
+    else
+        {error, {unavailable, _}} -> {error, unavailable};
+        {error, _} = Error -> Error
     end.
 
 %% What a server answered, by who asked, until a time in the monotonic seconds. It is lost with the process.
@@ -206,7 +219,7 @@ brought_all(Table, Options) ->
             none -> ets:insert(Table, {keys, [], erlang:monotonic_time(millisecond)}), done;
             _ -> ok
         end,
-        {ok, 200, Body} ?= request(get, Url, [], "", Options),
+        {ok, 200, Body} ?= request(get, Url, [], none, Options),
         #{"keys" := List} = Set ?= object(Body),
         true ?= is_list(List),
         ets:insert(Table, {keys, kylix_jwt:keys(Set), erlang:monotonic_time(millisecond)}),
@@ -240,7 +253,7 @@ well_known(Issuer) ->
 -spec discovered([binary()], options()) -> {ok, metadata()} | {error, fault() | {fault(), why()}}.
 discovered([], _) -> {error, invalid_discovery};
 discovered([Url | More], Options) ->
-    case request(get, Url, [], "", Options) of
+    case request(get, Url, [], none, Options) of
         {ok, 200, Body} -> case object(Body) of #{} = Metadata -> {ok, Metadata}; error -> {error, invalid_discovery} end;
         {ok, 404, _} -> discovered(More, Options);
         {ok, Status, _} -> {error, {unavailable, {status, Status}}};
@@ -254,12 +267,12 @@ object(Body) -> try json:decode(Body) of #{} = Map -> Map; _ -> error catch erro
 %% HTTP: no redirect, a limit of time for the whole answer and of bytes
 %% ------------------------------------------------------------------
 
--spec request(get | post, binary(), [{binary(), binary()}], binary(), options()) -> {ok, 100..599, binary()} | {error, {unavailable, why()}}.
+-spec request(get | post | put, binary(), [{binary(), binary()}], {Type :: binary(), binary()} | none, options()) -> {ok, 100..599, binary()} | {error, {unavailable, why()}}.
 request(Method, Url, Headers, Body, #{timeout := Timeout} = Options) ->
     Hs = [{K.to_charlist(), V.to_charlist()} || {K, V} <- [{"accept", "application/json"} | Headers]],
-    Asked = case Method of
-        get -> {Url.to_charlist(), Hs};
-        post -> {Url.to_charlist(), Hs, "application/x-www-form-urlencoded".to_charlist(), Body}
+    Asked = case Body of
+        _ when Method === get -> {Url.to_charlist(), Hs};
+        {Type, Text} -> {Url.to_charlist(), Hs, Type.to_charlist(), Text}
     end,
     try httpc:request(Method, Asked, [{autoredirect, false}, {timeout, Timeout}, {connect_timeout, Timeout} | tls(Url, Options)], [{sync, false}, {stream, {self, once}}, {body_format, binary}]) of
         {ok, Id} -> answer(Id, erlang:monotonic_time(millisecond) + Timeout);

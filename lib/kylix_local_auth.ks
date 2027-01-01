@@ -684,6 +684,7 @@ user(#{id := Id, username := Username, display_name := Name, kind := Kind0, enab
 paged({error, _} = Err, _, _) -> Err;
 paged({ok, All}, Name, Options) ->
     Wanted = case Options of
+        #{name := N} -> [I || I <- All, Name(I) === N];
         #{filter := F} -> [I || I <- All, string:find(string:casefold(Name(I)), string:casefold(F)) =/= nomatch];
         _ -> All
     end,

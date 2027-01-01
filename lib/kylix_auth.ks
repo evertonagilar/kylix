@@ -7,7 +7,7 @@
 %% It is not in kylix_security so that only who chooses by the configuration has the client of HTTP and TLS, and the driver of the
 %% database, in the executable: a program that names its provider calls kylix_security:start_provider.
 -module(kylix_auth).
--export([start/1, stop/1, accounts/1]).
+-export([start/1, stop/1, accounts/1, manager/1]).
 
 -type section() :: #{binary() => kylix_security:sec_val()}.
 -type fault() :: {atom(), binary()}.
@@ -70,6 +70,26 @@ stop(Authenticator) -> kylix_security:stop_provider(Authenticator).
 -spec accounts(kylix_security:provider_handle()) -> {ok, kylix_local_auth:accounts()} | {error, unsupported}.
 accounts(#{module := kylix_local_auth, state := Accounts}) -> {ok, Accounts};
 accounts(_) -> {error, unsupported}.
+
+%% Who manages the users and the groups of the server of identity, by the section identity-management. It is of the same issuer that
+%% authenticates, and its credential is another one, with only the rights that it needs. start/1 does not know this section for
+%% oauth2, so that nobody asks for it and does not use it: take it out of what goes there.
+-spec manager(section()) -> {ok, kylix_security:provider_handle()} | none | {error, fault()}.
+manager(#{"identity-management" := #{"provider" := "keycloak"} = Given, "authentication" := #{"issuer" := Issuer} = Authentication}) ->
+    maybe
+        {ok, Own} ?= options(maps:remove("provider", Given), "identity-management.", kylix_keycloak:names()),
+        Trust = case Authentication of #{"cacertfile" := File} -> #{cacertfile => File}; _ -> #{} end,
+        ok = kylix_security:register_provider(identity_manager, keycloak, kylix_keycloak),
+        case kylix_security:start_provider(identity_manager, keycloak, maps:merge(Trust, Own#{issuer => Issuer})) of
+            {error, Why} when is_atom(Why) -> {error, {Why, "identity-management"}};
+            {error, {What, Which}} -> {error, {What, <<"identity-management.", (binary:replace(Which, "_", "-", [global]))/binary>>}};
+            Started -> Started
+        end
+    end;
+manager(#{"identity-management" := #{"provider" := "none"} = Given}) when map_size(Given) === 1 -> none;
+manager(#{"identity-management" := #{"provider" := Name}}) when is_binary(Name), Name =/= "none" -> {error, {unknown_provider, Name}};
+manager(#{"identity-management" := _}) -> {error, {invalid_option, "identity-management"}};
+manager(_) -> none.
 
 %% The rest of the section. What it asks for and is not there is an error, and not something that is passed over.
 -spec left(section(), Managers :: [binary()]) -> ok | {error, fault()}.
