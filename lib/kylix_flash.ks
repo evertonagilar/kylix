@@ -16,7 +16,7 @@
 -export([render/1, render/2, compile_templates/3, url_for/1, url_for/2, redirect/1, redirect/2, abort/1, abort/2, json/1, events/2, stream/1]).
 -export([header/2, cookie/2, body/1, form/1, json_body/1, json_body/2, session/1, incoming/1]).
 %% For kylix_login.
--export([security/0, authenticated/1, script/0, is_cookie_secure/0]).
+-export([security/0, authenticated/1, delegated/1, script/0, is_cookie_secure/0]).
 -export([add_header/3, set_cookie/3, set_cookie/4, delete_cookie/2, set_session/2, sign/3, unsign/4]).
 
 -export_type([application/0, environ/0, start_response/0, headers/0, wsgi_body/0, next/0, request/0, response/0, reply/0, complete/0, status/0, session/0, cookie_options/0, options/0]).
@@ -158,11 +158,15 @@ build_security(Attributes, ParsedOwn, Options) ->
         end,
         Acc#{{M, Name} => NormSpec, Name => NormSpec}
     end, maps:get(policies, SecOpt, #{}), RawPolicies),
+    Default = maps:get(default, SecOpt, none),
+    Default === none orelse Default === deny orelse maps:is_key(Default, Policies) orelse error({security_error, {unknown_default_policy, Default}}),
     RoutePolicies = lists:foldl(fun({M, {Parts, Ms, F, Pol}}, Acc) ->
         case Protected of
             true ->
                 case Pol of
-                    none -> error({security_error, {missing_policy, {M, F}}});
+                    none when Default === none -> error({security_error, {missing_policy, {M, F}}});
+                    %% As the routes of kylix_rpc, that are of a library.
+                    none -> lists:foldl(fun(Meth, A) -> A#{{{M, F}, Parts, Meth} => Default} end, Acc, Ms);
                     public ->
                         lists:foldl(fun(Meth, A) -> A#{{{M, F}, Parts, Meth} => public} end, Acc, Ms);
                     deny ->
@@ -440,6 +444,15 @@ security() -> (get(?MODULE)).security.
 authenticated(Req) ->
     Sec = security(),
     kylix_security:authenticate_with_timeout(Sec.authenticator, extract_credential(Sec, Req), context(Req), Sec.auth_timeout).
+
+%% The access token of who came in by the browser, for the application to call another API in the name of this person, that decides
+%% by itself what they may do. Only one that the server of identity made for this API too: a token is never shown to who it is not
+%% for. It is a function, that other processes of the request may call, and that prints no token.
+-spec delegated(request()) -> ((Audience :: binary()) -> {ok, Token :: binary()} | {error, kylix_login:undelegated()}).
+delegated(Req) ->
+    Sec = security(),
+    Credential = Sec?.web =:= undefined ? #{kind => none} : extract_credential(Sec, Req),
+    fun(Audience) -> kylix_login:delegated(Sec?.authenticator ?? none, Credential, Audience) end.
 
 %% What comes before the paths of the application in the addresses of the browser.
 -spec script() -> binary().

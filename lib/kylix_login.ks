@@ -11,12 +11,14 @@
 -module(kylix_login).
 -use_helper([kylix_request, kylix_response]).
 -export([paths/0, web/1, login/1, callback/1, logout/1, session/1]).
--export([credential/2, is_same_origin/2, challenge/2, cookie_name/2, profile/1]).
--export_type([web/0]).
+-export([credential/2, is_same_origin/2, challenge/2, cookie_name/2, profile/1, delegated/3]).
+-export_type([web/0, undelegated/0]).
 
 %% form: the password is asked for here. redirect: by a server of identity. origin: the address of the browser, when it is not the
 %% one of the header Host. cookie: its name, for two programs in one machine.
 -type web() :: #{login := form | redirect, cookie := binary(), login_page => binary(), origin => binary()}.
+%% no_session: who asks did not come in by a server of identity with a browser. other_audience: the token is not for that API.
+-type undelegated() :: no_session | other_audience | unavailable.
 -type request() :: kylix_flash:request().
 -type response() :: kylix_flash:response().
 
@@ -136,6 +138,12 @@ credential(Web, Req) ->
         Token when is_binary(Token), Token =/= <<>> -> #{kind => session, token => Token};
         _ -> #{kind => none}
     end.
+
+%% See kylix_flash:delegated/1. Who has accounts of their own has no token for another API.
+-spec delegated(kylix_security:provider_handle() | none, kylix_security:credential(), Audience :: binary()) -> {ok, binary()} | {error, undelegated()}.
+delegated(#{module := Module, state := State}, #{kind := session, token := Token}, Audience) ->
+    erlang:function_exported(Module, delegated, 3) ? Module:delegated(State, Token, Audience) : {error, no_session};
+delegated(_, _, _) -> {error, no_session}.
 
 %% The browser sends the cookie also in what another site makes it ask for. It says where a request comes from, and a page cannot
 %% change that: Sec-Fetch-Site, or Origin in the older ones. Without any of the two it is refused.

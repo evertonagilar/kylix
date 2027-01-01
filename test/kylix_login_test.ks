@@ -2,7 +2,7 @@
 %% checks what it receives as a real one does, and a browser that is a map of cookies. make test-keycloak does it with a Keycloak.
 -module(kylix_login_test).
 -use_helper([kylix_request]).
--export([run/0, home/1, who/1, change/1, stream/1, health/1]).
+-export([run/0, home/1, who/1, change/1, stream/1, health/1, other_api/1]).
 
 -include_lib("public_key/include/public_key.hrl").
 
@@ -12,6 +12,7 @@
 -route(#{path => "/who", methods => [get], handler => who, policy => signed}).
 -route(#{path => "/change", methods => [post], handler => change, policy => signed}).
 -route(#{path => "/stream", methods => [get], handler => stream, policy => signed}).
+-route(#{path => "/other-api/<audience>", methods => [get], handler => other_api, policy => signed}).
 -route(#{path => "/health", methods => [get], handler => health, policy => public}).
 
 -define(AUDIENCE, "loja-api").
@@ -37,6 +38,14 @@ change(_) -> "changed".
 -spec health(kylix_flash:request()) -> binary().
 health(_) -> "ok".
 
+%% What another API would get, asked for by another process. A real application does not show it.
+-spec other_api(kylix_flash:request()) -> binary().
+other_api(#{args := #{audience := Audience}} = Req) ->
+    Delegated = kylix_flash:delegated(Req),
+    nomatch = binary:match(iolist_to_binary(io_lib:format("~p", [Delegated])), "ey"),
+    {_, Ref} = spawn_monitor(fun() -> exit(Delegated(Audience)) end),
+    receive {'DOWN', Ref, _, _, {ok, Token}} -> Token; {'DOWN', Ref, _, _, {error, Why}} -> atom_to_binary(Why) end.
+
 %% A part each second, without an end.
 -spec stream(kylix_flash:request()) -> kylix_flash:response().
 stream(_) -> kylix_flash:events(fun(N) -> timer:sleep(1000), {integer_to_binary(N), N + 1} end, 1).
@@ -50,6 +59,7 @@ run() ->
         {"where it goes after", fun next/0}, {"another site", fun other_site/0}, {"pages and programs", fun pages_and_programs/0},
         {"renewal", fun renewal/0}, {"renewal together", fun renewal_together/0}, {"renewal refused", fun renewal_refused/0}, {"renewal without a server", fun renewal_unavailable/0},
         {"the end of a session", fun ends/0}, {"introspection", fun introspection/0}, {"server that is not there", fun no_server/0},
+        {"another API", fun another_api/0}, {"routes of a library", fun of_library/0},
         {"local accounts", fun local/0}, {"reserved routes", fun reserved/0}, {"what is open ends", fun open_ones/0}, {"a program of the terminal", fun terminal/0}, {"the file of its login", fun terminal_file/0}
     ],
     Me = self(),
@@ -354,6 +364,44 @@ no_server() ->
     ets:insert(Idp.table, {down, true}),
     #{status := 503, jar := After} = page(App, back(Query), Jar),
     0 = map_size(After),
+    finished(Idp, App).
+
+%% In the name of who came in, and only what is for that API.
+-spec another_api() -> ok.
+another_api() ->
+    Idp = idp(),
+    ets:insert(Idp.table, {access, #{"aud" => [?AUDIENCE, "stock-api"]}}),
+    App = app(section(Idp)),
+    #{jar := Jar} = came_in(Idp, App, "/"),
+    #{status := 200, body := Token} = page(App, "/other-api/stock-api", Jar),
+    {ok, #{claims := #{"sub" := "u-1", "aud" := [_, "stock-api"]}}} = kylix_jwt:decode(Token),
+    #{status := 200, body := "other_audience"} = page(App, "/other-api/bank-api", Jar),
+    %% A token that came in the request stays here.
+    #{status := 200, body := "no_session"} = asked(App, "GET", "/other-api/stock-api", #{}, [{"authorization", ~f"Bearer {{Token}}"}]),
+    finished(Idp, App).
+
+%% With a default, a route without a policy has it. Without one the application does not start.
+-spec of_library() -> ok.
+of_library() ->
+    {Idp, #{provider := Provider} = App} = both(),
+    %% What kylix_rpc:run/2 puts there
+    Own = #{methods => #{}, topics => #{}, connections => counters:new(1, [])},
+    Wsgi = fun(Security) ->
+        Run = kylix_flash:wsgi([?MODULE, kylix_rpc], #{authenticator => Provider, security => Security}),
+        fun(Environ, Start) -> Run(Environ#{"kylix.rpc" => Own}, Start) end
+    end,
+    Wrong = fun(Security) -> try Wsgi(Security) catch error:{security_error, Why} -> Why end end,
+    {missing_policy, {kylix_rpc, _}} = Wrong(#{}),
+    {unknown_default_policy, other} = Wrong(#{default => other}),
+    [begin
+        With = App#{wsgi => Wsgi(#{default => Default})},
+        {Status, _} = {(sent(With, "POST", "/rpc", #{}, [], "{}")).status, Default},
+        #{status := Status} = asked(With, "GET", "/topics/x", #{}, [])
+    end || {Default, Status} <- [{signed, 401}, {deny, 403}]],
+    Signed = App#{wsgi => Wsgi(#{default => signed})},
+    #{jar := Jar} = came_in(Idp, Signed, "/"),
+    #{status := 403} = sent(Signed, "POST", "/rpc", Jar, [], "{}"),
+    #{status := 200} = sent(Signed, "POST", "/rpc", Jar, same(), "{}"),
     finished(Idp, App).
 
 -spec local() -> ok.

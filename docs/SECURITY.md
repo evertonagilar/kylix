@@ -341,8 +341,31 @@ Uma rota da aplicação em um desses endereços é erro no início (`reserved_ro
 
 - Sem `session.provider`, as sessões do `oidc` ficam na memória: acabam com o programa, e com várias réplicas cada navegador precisa ir sempre à mesma. Com `redis` ou `distributed`, qualquer réplica atende.
 - Sair encerra a sessão deste programa e, se o servidor oferecer, o refresh token e a sessão de lá. Sair em outra aplicação não encerra a daqui: não há back-channel logout. Com `token-validation: introspection`, isso é visto na requisição seguinte.
-- O token da pessoa é para este programa. Não há token exchange (RFC 8693) para chamar outra API em nome dela, e o ID token não serve para isso.
+- Não há token exchange (RFC 8693): para chamar outra API em nome da pessoa, o token dela precisa já ter a audiência dessa API (veja abaixo). O ID token não serve para isso.
 - O EMSBus não oferece OpenID Connect, então não atende `browser-login`.
+
+### Chamar outra API em nome da pessoa
+
+Um painel que mostra os dados de outra API deve chamá-la com a credencial de quem está na página, e não com uma do próprio painel: assim quem decide é a outra API, para cada pessoa.
+
+```erlang
+orders(Req) ->
+    Delegated = kylix_flash:delegated(Req),
+    case Delegated("orders-api") of
+        {ok, Token} -> ask_orders(Token);
+        {error, Why} -> refused(Why)
+    end.
+```
+
+O resultado é o access token da sessão, renovado se for preciso, e só se o servidor de identidade o fez também para essa audiência. `other_audience` diz que não fez: no Keycloak, falta um *audience mapper* no cliente. `no_session` é de quem não entrou pelo navegador com um servidor de identidade, e `unavailable`, de um servidor que não responde. O que `delegated/1` devolve é uma função, que pode ir para outro processo e não mostra o token se for impressa. O token não vai para a página, o JavaScript nem o log.
+
+### Rotas de uma biblioteca
+
+Em uma aplicação protegida toda rota tem uma política, e uma sem ela impede o início (`missing_policy`). As rotas que vêm de uma biblioteca, como as do `kylix_rpc`, recebem a da opção `security.default`, que é o nome de uma `-policy` ou `deny`:
+
+```erlang
+kylix_rpc:run(Interface, #{authenticator => Authenticator, modules => [shop_web], security => #{default => signed_in}}).
+```
 
 ## Sessões (`#255`)
 

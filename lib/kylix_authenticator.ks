@@ -39,4 +39,7 @@
 -callback logout(kylix_security:sec_val(), Token :: binary()) ->
     ok | {ok, Url :: binary(), WithoutHint :: binary()} | {error, unavailable}.
 
--optional_callbacks([web/1, login/4, login_url/2, handle_callback/3, logout/2]).
+%% The access token of a session, if it is for this audience: kylix_flash:delegated/1.
+-callback delegated(kylix_security:sec_val(), Token :: binary(), Audience :: binary()) -> {ok, binary()} | {error, kylix_login:undelegated()}.
+
+-optional_callbacks([web/1, login/4, login_url/2, handle_callback/3, logout/2, delegated/3]).

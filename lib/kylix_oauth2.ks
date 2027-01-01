@@ -10,7 +10,7 @@
 -behaviour(kylix_authenticator).
 -include("kylix_session.hrl").
 -export([init/1, close/1, capabilities/1, authenticate/3, verify_jwt/2, names/1]).
--export([web/1, login_url/2, handle_callback/3, logout/2]).
+-export([web/1, login_url/2, handle_callback/3, logout/2, delegated/3]).
 -export_type([options/0, state/0, claim/0]).
 
 %% jwt: the signature is verified here. introspection: each token is a question to the server.
@@ -301,6 +301,20 @@ logout(#{browser := #{client := Client, sessions := Sessions}}, Token) ->
         none -> ok;
         {error, Why} -> {error, Why}
     end.
+
+%% The access token of a session, renewed if it has to be, for an API that it says to be for.
+-spec delegated(state(), Token :: binary(), Audience :: binary()) -> {ok, binary()} | {error, kylix_login:undelegated()}.
+delegated(#{browser := #{sessions := Sessions}} = State, Token, Audience) ->
+    maybe
+        {ok, _, _} ?= of_session(Token, State),
+        {ok, #{private := #{tokens := #{access := Access}}}} ?= kylix_session:find(Sessions, Token),
+        {ok, Claims} ?= claims(Access, State),
+        is_for(maps:get("aud", Claims, none), [Audience]) ? {ok, Access} : {error, other_audience}
+    else
+        {error, unavailable} -> {error, unavailable};
+        _ -> {error, no_session}
+    end;
+delegated(_, _, _) -> {error, no_session}.
 
 %% It is renewed a little before the access token ends: nobody has rights for longer than the server gave.
 -spec kept(kylix_oidc:tokens(), state()) -> {ok, kept()} | {error, kylix_security:authn_error()}.
