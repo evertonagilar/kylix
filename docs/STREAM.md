@@ -62,7 +62,7 @@ O fim chega uma vez, sempre por último, mesmo se o fluxo for morto. O que veio 
 | `{buffer, N}`, `{buffer, N, Ms}` | Listas de até N itens, ou do que veio em `Ms` |
 | `{debounce, Ms}` | Só o último, quando nada mais chega por `Ms` |
 | `{throttle, Ms}` | No máximo um a cada `Ms`; os outros são descartados |
-| `{timeout, Ms}` | Falha se quem pediu esperar mais do que isso |
+| `{timeout, Ms}` | Falha com `timeout` se quem pediu esperar mais do que isso, também quando a função de um `unfold` fica parada |
 | `{queue, N, Politica}` | O que fazer com uma fonte que não espera (abaixo) |
 
 ## Fontes que não esperam

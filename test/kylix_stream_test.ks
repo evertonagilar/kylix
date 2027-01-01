@@ -146,6 +146,9 @@ times() ->
 timeouts() ->
     {error, timeout} = all([{inbox, fun() -> ok end, fun(_) -> ignore end}, {timeout, 50}]),
     {ok, [1, 2]} = all([{every, 30}, {take, 2}, {timeout, 500}]),
+    %% A function that waits inside: for ever, and less than the limit each time
+    {error, timeout} = all([{unfold, fun(N) -> receive never -> {N, N} end end, 1}, {timeout, 50}]),
+    {ok, [1, 2, 3]} = all([{unfold, fun(4) -> done; (N) -> timer:sleep(40), {N, N + 1} end, 1}, {timeout, 100}]),
     %% While nobody asks, time does not count
     {_, R} = S = kylix_stream:start([{every, 10}, {timeout, 50}]),
     timer:sleep(120),

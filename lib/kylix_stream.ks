@@ -81,6 +81,7 @@
     policy: fail | drop_old | drop_new = fail,
     lost: non_neg_integer = 0,
     timeout: timeout = infinity,
+    guard: none | pid = none,
     since: integer = 0
 }.
 
@@ -172,7 +173,7 @@ init(Source, Steps, Owner) ->
         S0 = settings(Steps, #s{owner = monitor(process, Owner), ref = Ref, to = Owner, module = Module, source = none, hot = false, since = now_ms(), steps = []}),
         case open(Module, Args) of
             {error, Why} -> exit(Why);
-            {Kind, State} -> loop(S0#s{source = State, hot = Kind === hot})
+            {Kind, State} -> loop(S0#s{source = State, hot = Kind === hot, guard = guard(Module, Args, S0#s.timeout)})
         end
     end.
 
@@ -213,8 +214,34 @@ wait(#s{ref = Ref, owner = Owner} = S, Ms) ->
     end.
 
 -spec no_message(#s{}) -> #s{}.
-no_message(#s{phase = ready, module = Module, source = State} = S) -> answered(guarded(fun() -> pull(Module, State) end), S);
+no_message(#s{phase = ready, module = Module, source = State, guard = none} = S) -> answered(guarded(fun() -> pull(Module, State) end), S);
+no_message(#s{phase = ready, module = Module, source = State, guard = Guard} = S) ->
+    Guard ! {pull, S#s.since + S#s.timeout},
+    Answer = guarded(fun() -> pull(Module, State) end),
+    Guard ! pulled,
+    answered(Answer, S);
 no_message(S) -> ended(timeout, S).
+
+%% A source that is a function may wait inside it, as who reads the body of a request does. Then nobody here looks at the clock: with
+%% {timeout, Ms}, another process does, and ends this one, that cannot close anything then: what is linked to it ends too.
+-spec guard(module(), sval(), timeout()) -> none | pid().
+guard(_, _, infinity) -> none;
+guard(Module, Source, _) when Module =/= ?MODULE; element(1, Source) === unfold ->
+    Stream = self(),
+    spawn(fun() -> guards(Stream, monitor(process, Stream)) end);
+guard(_, _, _) -> none.
+
+-spec guards(pid(), reference()) -> true | ok.
+guards(Stream, Ref) ->
+    receive
+        {pull, Until} ->
+            receive
+                pulled -> guards(Stream, Ref);
+                {'DOWN', Ref, _, _, _} -> ok
+            after max(0, Until - now_ms()) -> exit(Stream, timeout)
+            end;
+        {'DOWN', Ref, _, _, _} -> ok
+    end.
 
 -spec message(sval(), #s{}) -> #s{}.
 message({ask, Ref, N}, #s{ref = Ref, asked = Asked} = S) -> S#s{asked = Asked + N, since = Asked === 0 ? now_ms() : S#s.since};
