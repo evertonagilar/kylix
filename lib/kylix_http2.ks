@@ -78,7 +78,8 @@ request(C, Method, Path, Headers ?= [], Body ?= "") ->
     case open(C, Method, Path, Sized, Data === "" ? fin : nofin) of
         {ok, S} ->
             %% The answer may come, and even refuse the body, before the body went out.
-            _ = Data === "" orelse (send(S, Data) === ok andalso finish(S)),
+            %% Its end goes with its last byte: by itself, with the window of the connection spent by others, it would be lost.
+            _ = Data === "" orelse send_parts(S, Data, fin),
             case answer(S) of
                 {ok, Status, Hs} ->
                     case rest(S, []) of
@@ -110,13 +111,13 @@ open(C, Method, Path, Headers, IsFin) ->
 
 %% It returns when the connection has room for more.
 -spec send(stream(), iodata()) -> ok | {error, Why :: h2_error()}.
-send(S, Data) -> send_parts(S, iolist_to_binary(Data)).
+send(S, Data) -> send_parts(S, iolist_to_binary(Data), nofin).
 
--spec send_parts(stream(), binary()) -> ok | {error, h2_error()}.
-send_parts({C, Ref} = S, <<Part:?PENDING/binary, Rest/binary>>) when Rest !== <<>> ->
-    case call(C, {send, Ref, nofin, Part}) of ok -> send_parts(S, Rest); Error -> Error end;
-send_parts(_, <<>>) -> ok;
-send_parts({C, Ref}, Data) -> call(C, {send, Ref, nofin, Data}).
+-spec send_parts(stream(), binary(), fin | nofin) -> ok | {error, h2_error()}.
+send_parts({C, Ref} = S, <<Part:?PENDING/binary, Rest/binary>>, IsFin) when Rest !== <<>> ->
+    case call(C, {send, Ref, nofin, Part}) of ok -> send_parts(S, Rest, IsFin); Error -> Error end;
+send_parts(_, <<>>, _) -> ok;
+send_parts({C, Ref}, Data, IsFin) -> call(C, {send, Ref, IsFin, Data}).
 
 %% The end of the body of the request. The answer still comes.
 -spec finish(stream()) -> ok | {error, Why :: h2_error()}.

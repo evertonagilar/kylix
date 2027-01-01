@@ -3574,6 +3574,8 @@ parts_function({union, Ts}, F, Wrong) ->
     First = [[F, "(V) when ", code_of(Sure), " -> true;\n"] || Sure !== false],
     %% With only one that has parts, what is told is the part.
     case {[T || T <- Ts, not is_flat(T, 20)], [T || {T, {_, false, _}} <- Tests]} of
+        %% One of them takes anything, as a type of a library that does not say what it is
+        _ when Sure === true -> {[F, "(_) -> true.\n"], []};
         {[T], Deep} when Deep === []; Deep === [T] -> {[First, F, "(V) -> ", function_name(type, T), "(V).\n"], [{type, T}]};
         {_, Deep} ->
             {[First, F, "(V) -> ", lists:foldr(fun(T, Next) -> ["case ", function_name(type, T), "(V) of true -> true; _ -> ", Next, " end"] end, Wrong, Deep), ".\n"], [{type, T} || T <- Deep]}
@@ -3599,7 +3601,12 @@ each_part(Parts, End) ->
 is_anything(T) -> is_anything(T, 20).
 
 -spec is_anything(shape(), Left :: integer()) -> boolean().
-is_anything({named, _, _, _} = T, N) when N > 0 -> case meaning(T) of {Base, none} -> is_anything(Base, N - 1); _ -> false end;
+is_anything({named, _, _, _} = T, N) when N > 0 ->
+    case meaning(T) of
+        {Base, none} -> Base =:= T orelse is_anything(Base, N - 1);        % itself: a type that could not be found
+        _ -> false
+    end;
+is_anything({union, Ts}, N) when N > 0 -> Ts.any(T -> is_anything(T, N - 1));
 is_anything(T, _) -> T === any.
 
 %% -------------------------------------------------------------------

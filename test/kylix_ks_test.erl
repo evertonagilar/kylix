@@ -501,6 +501,11 @@ whole() ->
         "kcenter_old(Nodes) -> #{Name => All || #{\"metadata\" := #{\"name\" := Name}, \"status\" := #{\"capacity\" := All}} <- Nodes}.\n"
         "-spec kcenter_new([R]) -> map() when R :: term().\n"
         "kcenter_new(Nodes) -> #{Name => All || #{\"metadata\".\"name\" := Name, \"status\".\"capacity\" := All} <- Nodes}.\n", "ks_mappath"),
+    %% A type of a library that is not here takes anything, alone, in a union and by another name: no clause is left without use
+    {ok, Unknown} = kylix_ks:string("-module(ks_unknown).\n-export([a/2, b/1]).\n-type other() :: port() | no_such_module:thing() | {x, integer()}.\n-type named() :: other().\n"
+        "-spec a({named(), 1..9}, {no_such_module:thing(), atom()}) -> #{k := named()}.\na({X, _}, _) -> #{k => X}.\n-spec b([named()]) -> {ok, named()}.\nb([X | _]) -> {ok, X}.\n", "ks_unknown.ks"),
+    ok = file:write_file("ks/ks_unknown.erl", Unknown),
+    {ok, ks_unknown, _, []} = compile:file("ks/ks_unknown.erl", [binary, return_warnings]),
     ok = load("-module(ks_str_type).\n-export([greet/1, nonempty/1, raw/1, legacy/1, otp_path/1]).\n"
         "-type non_empty_str() :: string() where byte_size(Value) > 0.\n"
         "-spec greet(string()) -> string().\ngreet(S) -> S.\n"
